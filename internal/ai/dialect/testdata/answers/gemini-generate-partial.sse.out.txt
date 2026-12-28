@@ -1,0 +1,60 @@
+frame 0 , commits
+0.0 assistant reasoning text at candidates[0].content.parts[0].text
+	text "**Asking for the lamps**\n\n"
+	output "**Asking for the lamps**\n\n", end false
+frame 1 , commits
+0.1 assistant tool call functionCall, id "fc-2", name "find_port"
+	text "find_port"
+	output "find_port", end true
+frame 2 , commits
+0.1 assistant tool call functionCall at candidates[0].content.parts[0].functionCall.partialArgs
+	text "$.city"
+	text "amber "
+	output "amber ", end false
+frame 3 , commits
+0.1 assistant tool call functionCall at candidates[0].content.parts[0].functionCall.partialArgs
+	text "$.city"
+	text "port, é"
+	output "port, é", end false
+frame 4 , commits
+0.1 assistant tool call functionCall at candidates[0].content.parts[0].functionCall.partialArgs
+	text "$.city"
+	text ""
+	text "$.lamps[0].color"
+	text "am"
+	output "", end true
+	output "am", end false
+frame 5 , commits
+0.1 assistant tool call functionCall at candidates[0].content.parts[0].functionCall.partialArgs
+	text "$.lamps[0].color"
+	text "ber"
+	text "$.lamps[0].count"
+	number "4111"
+	output "ber", end true
+	output "4111", end true
+frame 6 , commits
+0.1 assistant tool call functionCall at candidates[0].content.parts[0].functionCall.partialArgs
+	text "$.lamps[0].lit"
+	text "$.lamps[0]['the note']"
+frame 7 , commits
+0.1 assistant tool call functionCall
+frame 8 , commits
+0.2 assistant tool call functionCall at candidates[0].content.parts[0].functionCall.partialArgs, name "find_port"
+	text "find_port"
+	text "$.city"
+	text "lamp"
+0.3 assistant tool call functionCall at candidates[0].content.parts[1].functionCall.args, name "lamp_on"
+	text "lamp_on"
+	name "lamp"
+	text "amber"
+	output "find_port", end true
+	output "lamp", end true
+	output "lamp_on", end true
+	output "{\"lamp\": \"amber\"}", end true
+frame 9 , commits
+0.4 assistant text text at candidates[0].content.parts[0].text
+	text ""
+	output "", end false
+content true, ended false, complete true, refused false
+stop tool "STOP"
+usage final: {Input:40 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:51 Reasoning:18 WebSearches:0 WebFetches:0}

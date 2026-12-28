@@ -4,20 +4,28 @@
 package modelcall_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+	"weak"
 
+	"github.com/ravindu-rev/ruralz/internal/ai"
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
 	"github.com/ravindu-rev/ruralz/internal/ai/estimate"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall/modelcalltest"
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/problem"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -67,6 +75,14 @@ func TestRequestTexts(t *testing.T) {
 			`{"contents":[{"role":"user","parts":[{"text":"secret"}]}]}`,
 			[]string{"secret"},
 			`{"contents":[{"role":"user","parts":[{"text":"[X]"}]}]}`,
+		},
+		{
+			"generateContent, with a string of arguments in pieces", v1alpha1.AIDialectGemini,
+			`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f","partialArgs":[{"jsonPath":"$.q","stringValue":"caf\u00e9 se","willContinue":true},{"jsonPath":"$.n","numberValue":5}],"willContinue":true}}]},` +
+				`{"role":"model","parts":[{"functionCall":{"partialArgs":[{"jsonPath":"$.q","stringValue":"c","willContinue":true},{"jsonPath":"$.q","stringValue":"ret \"b\""},{"jsonPath":"$.r","stringValue":"sec"}]}},{"functionCall":{"partialArgs":[{"jsonPath":"$.r","stringValue":"ret"}]}}]}]}`,
+			[]string{"f", "$.q", `café secret "b"`, "$.n", "5", "$.q", "$.q", "$.r", "sec", "$.r", "ret"},
+			`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f","partialArgs":[{"jsonPath":"$.q","stringValue":"café [X","willContinue":true},{"jsonPath":"$.n","numberValue":5}],"willContinue":true}}]},` +
+				`{"role":"model","parts":[{"functionCall":{"partialArgs":[{"jsonPath":"$.q","stringValue":"]","willContinue":true},{"jsonPath":"$.q","stringValue":" \"b\""},{"jsonPath":"$.r","stringValue":"sec"}]}},{"functionCall":{"partialArgs":[{"jsonPath":"$.r","stringValue":"ret"}]}}]}]}`,
 		},
 		{
 			"Converse, with a document as the result of a tool", v1alpha1.AIDialectBedrock,
@@ -178,18 +194,115 @@ func TestRequestOfAPolicy(t *testing.T) {
 	}
 }
 
+// TestAgain: the Forwarder reads the body of a Policy of the Upstream, which is that
+// of one attempt, by the rules of the Route and in memory of the attempt.
+func TestAgain(t *testing.T) {
+	x := modelcalltest.New(t, modelcalltest.Request{Body: chat})
+	first, err := x.Call.Request(t.Context(), x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := x.Budget.Reserved
+	var attempt filtertest.Budget
+	r, err := x.Call.Again(&attempt, []byte(`{"model":"other","messages":[{"role":"user","content":"other"}]}`))
+	if err != nil || string(r.Decoded.TextBytes(nil, r.Decoded.Texts[0])) != "other" || attempt.Reserved != r.Decoded.Cost() {
+		t.Fatalf("Again = %v, and %d bytes are reserved for the attempt", err, attempt.Reserved)
+	}
+	if now, err := x.Call.Request(t.Context(), x); err != nil || now != first || x.Budget.Reserved != held {
+		t.Errorf("the request of the Route is another one after it: %v, with %d bytes reserved, want %d", err, x.Budget.Reserved, held)
+	}
+	attempt = filtertest.Budget{}
+	var refusal *dialect.Refusal
+	if _, err := x.Call.Again(&attempt, []byte(strings.Replace(chat, "{", `{"stream":true,`, 1))); !errors.As(err, &refusal) || refusal.Field != "stream" {
+		t.Errorf("Again for another kind of answer = %v, want a refusal of stream", err)
+	}
+	if attempt.Reserved != 0 {
+		t.Errorf("%d bytes stay reserved after a refusal", attempt.Reserved)
+	}
+}
+
+// TestForget: a step of a composition whose answer is over has no request any more, so
+// that nothing holds the memory which it has given back. What it has used stays on its
+// record.
+func TestForget(t *testing.T) {
+	x := modelcalltest.New(t, modelcalltest.Request{Body: chat})
+	x.Call.Begin(x.Call.Candidates()[0], time.Unix(10, 0)).End(time.Unix(12, 0), modelcall.End{Settlement: usage.SettlementReported, Usage: ai.Usage{Input: 7, Output: 3}})
+	before := x.Calls.Records()
+	decoded := func() weak.Pointer[dialect.Request] {
+		r, err := x.Call.Request(t.Context(), x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return weak.Make(r.Decoded)
+	}()
+	x.Call.Forget()
+	if runtime.GC(); decoded.Value() != nil {
+		t.Error("the call still holds the request")
+	}
+	if _, err := x.Call.Request(t.Context(), x); !errors.Is(err, filter.ErrNotAvailable) {
+		t.Errorf("Request = %v, want filter.ErrNotAvailable", err)
+	}
+	if f, ok := x.Call.Format(); ok {
+		t.Errorf("Format() = %+v, want none", f)
+	}
+	if got := x.Calls.Records(); len(got) != 1 || got[0].AIModel != before[0].AIModel || !slices.Equal(got[0].Attempts, before[0].Attempts) {
+		t.Errorf("the records are %+v, want %+v", got, before)
+	}
+}
+
+// TestCallFormat is how the client gets the answer, which nobody knows before the
+// request is decoded.
+func TestCallFormat(t *testing.T) {
+	if f, ok := modelcalltest.Aggregate(map[string]modelcall.Share{"a": {}}, "a").Step("a").Format(); ok {
+		t.Errorf("the format of a step that has not run is %+v", f)
+	}
+	for _, c := range []struct {
+		name string
+		r    modelcalltest.Request
+		want dialect.Format
+	}{
+		{"the façade", modelcalltest.Request{Body: chat}, dialect.Format{Dialect: v1alpha1.AIDialectOpenAI, API: dialect.APIChat, Operation: dialect.OpGenerate}},
+		{
+			"a stream of Gemini",
+			modelcalltest.Request{Dialect: v1alpha1.AIDialectGemini, Stream: true, Body: `{"contents":[{"parts":[{"text":"hi"}]}]}`},
+			dialect.Format{Dialect: v1alpha1.AIDialectGemini, API: dialect.APIGemini, Operation: dialect.OpGenerate, Stream: true},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got, ok := modelcalltest.New(t, c.r).Call.Format(); !ok || got != c.want {
+				t.Errorf("Format() = %+v, %v, want %+v", got, ok, c.want)
+			}
+		})
+	}
+}
+
 // TestRequestTakesMemory: what a request and its changes take is reserved, and
-// given back when it is not in use any more.
+// given back when it is not in use any more. A text with escape sequences takes a
+// buffer to read, and so does one in pieces.
 func TestRequestTakesMemory(t *testing.T) {
-	body := `{"model":"chat","messages":[{"role":"user","content":"a \"secret\""}]}`
-	x := modelcalltest.New(t, modelcalltest.Request{Body: body})
+	t.Run("a text with escape sequences", func(t *testing.T) {
+		checkRequestMemory(t, "", `{"model":"chat","messages":[{"role":"user","content":"a \"secret\""}]}`, int64(len(`"a \"secret\""`)))
+	})
+	t.Run("a text in pieces", func(t *testing.T) {
+		checkRequestMemory(
+			t, v1alpha1.AIDialectGemini,
+			`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f","partialArgs":[{"stringValue":"a sec"},{"stringValue":"ret"}]}}]}]}`,
+			int64(len(`"a sec""ret"`)),
+		)
+	})
+}
+
+// checkRequestMemory checks what a request with the body, which has a secret, keeps
+// beside its Cost to read its longest text.
+func checkRequestMemory(t *testing.T, d v1alpha1.AIDialect, body string, longest int64) {
+	x := modelcalltest.New(t, modelcalltest.Request{Dialect: d, Body: body})
 	r, err := x.Call.Request(t.Context(), x)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cost := r.Decoded.Cost()
-	if escaped := jsonval.AllocSize(int64(len(`"a \"secret\""`)), false); x.Budget.Reserved != cost+escaped {
-		t.Errorf("the request keeps %d bytes, want %d and the %d of its text with escape sequences", x.Budget.Reserved, cost, escaped)
+	if buffer := jsonval.AllocSize(longest, false); x.Budget.Reserved != cost+buffer {
+		t.Errorf("the request keeps %d bytes, want %d and the %d of its longest text", x.Budget.Reserved, cost, buffer)
 	}
 	held := x.Budget.Reserved
 	for _, room := range []struct {
@@ -382,16 +495,23 @@ func TestRefuse(t *testing.T) {
 		err    error
 		status int
 		code   string
+		detail string
+		field  string
 	}{
-		{"a refusal", dialect.Refuse("model", "is missing"), http.StatusBadRequest, "RZ-AI-002"},
-		{"a refusal inside of another error", fmt.Errorf("decode: %w", dialect.Refuse("model", "is missing")), http.StatusBadRequest, "RZ-AI-002"},
-		{"too many input tokens", estimate.ErrInput, http.StatusBadRequest, "RZ-AI-003"},
-		{"input that nobody can count", estimate.ErrReference, http.StatusBadRequest, "RZ-AI-002"},
-		{"a status that the registry does not give", &modelcall.StatusError{Status: http.StatusBadGateway, Err: errcode.Errorf("RZ-AI-014", "gone")}, http.StatusBadGateway, "RZ-AI-014"},
-		{"another error with a code", errcode.Errorf("RZ-AI-001", "no model"), http.StatusNotFound, "RZ-AI-001"},
-		{"too large", fmt.Errorf("decode: %w", jsonval.ErrTooLarge), http.StatusRequestEntityTooLarge, "RZ-RT-003"},
-		{"no room", filter.ErrBudget, 0, ""},
-		{"another error", errors.New("broken"), 0, ""},
+		{"a refusal", dialect.Refuse("model", "is missing"), http.StatusBadRequest, "RZ-AI-002", "model is missing", "model"},
+		{"a refusal inside of another error", fmt.Errorf("decode: %w", dialect.Refuse("model", "is missing")), http.StatusBadRequest, "RZ-AI-002", "model is missing", "model"},
+		{"too many input tokens", estimate.ErrInput, http.StatusBadRequest, "RZ-AI-003", "", ""},
+		{"input that nobody can count", estimate.ErrReference, http.StatusBadRequest, "RZ-AI-002", "", ""},
+		{"a status that the registry does not give", &modelcall.StatusError{Status: http.StatusBadGateway, Err: errcode.Errorf("RZ-AI-014", "gone")}, http.StatusBadGateway, "RZ-AI-014", "", ""},
+		{
+			"a status with the field that it is about",
+			&modelcall.StatusError{Status: http.StatusNotFound, Err: errcode.Errorf("RZ-AI-001", "no model"), Field: "model", Detail: "model names none of this Route"},
+			http.StatusNotFound, "RZ-AI-001", "model names none of this Route", "model",
+		},
+		{"another error with a code", errcode.Errorf("RZ-AI-001", "no model"), http.StatusNotFound, "RZ-AI-001", "", ""},
+		{"too large", fmt.Errorf("decode: %w", jsonval.ErrTooLarge), http.StatusRequestEntityTooLarge, "RZ-RT-003", "", ""},
+		{"no room", filter.ErrBudget, 0, "", "", ""},
+		{"another error", errors.New("broken"), 0, "", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := modelcalltest.New(t, modelcalltest.Request{Body: chat})
@@ -399,8 +519,16 @@ func TestRefuse(t *testing.T) {
 			if ok != (c.status != 0) {
 				t.Fatalf("Refuse = %+v, %v", r, ok)
 			}
-			if ok && (r.Status != c.status || r.Code != c.code) {
-				t.Errorf("Refuse = %d %s, want %d %s", r.Status, r.Code, c.status, c.code)
+			if ok && (r.Status != c.status || r.Code != c.code || r.Detail != c.detail) {
+				t.Errorf("Refuse = %d %s %q, want %d %s %q", r.Status, r.Code, r.Detail, c.status, c.code, c.detail)
+			}
+			var body struct {
+				Error struct {
+					Param *string `json:"param"`
+				} `json:"error"`
+			}
+			if _, doc := x.Calls.Problem(problem.Problem{Title: "Refused"}); json.Unmarshal(doc, &body) != nil || body.Error.Param != nil && *body.Error.Param != c.field || body.Error.Param == nil && c.field != "" {
+				t.Errorf("Problem after the refusal = %s, want the param %q", doc, c.field)
 			}
 		})
 	}

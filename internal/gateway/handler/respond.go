@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -116,7 +117,7 @@ func (st *state) writeHead(reply *snapshot.Reply, doc bool) (end string) {
 			// Upstream did not send.
 			hdr[headerContentType] = nil
 		}
-		events := sse.Is(hdr)
+		events := st.x.Streams(hdr)
 		switch {
 		case !reply.Buffered && !reply.Generated && (events || st.feed != nil):
 			// A stream may end before its Upstream does, with words of its
@@ -131,8 +132,9 @@ func (st *state) writeHead(reply *snapshot.Reply, doc bool) (end string) {
 		if events {
 			// An event stream is a session: it counts as one, and its
 			// gateway-added time ends at header commit.
-			st.proto, st.session, st.events, st.framed = emit.ProtoSSE, true, true, !sse.Coded(hdr)
+			st.proto, st.session, st.events = emit.ProtoSSE, true, true
 			st.endGateway(now)
+			st.framed = sse.Is(hdr) && !sse.Coded(hdr)
 		}
 	}
 	st.w.WriteHeader(status)
@@ -224,28 +226,48 @@ func (st *state) problemHead(hdr http.Header, code string, status int) {
 	st.w.WriteHeader(status)
 }
 
-// problemBody prepares the problem document of code in st.scratch and sets
-// its Content-Type, Cache-Control and Content-Length.
+// problemBody prepares the problem document of code in st.scratch, in the shape
+// that the clients of the Route expect of its API where they do
+// (snapshot.Problems), and sets its Content-Type, Cache-Control and
+// Content-Length.
 func (st *state) problemBody(hdr http.Header, code, detail string, status int) {
-	st.problemDoc(code, detail, status)
+	if of, ok := st.decoder().(snapshot.Problems); ok {
+		extra, doc := of.Problem(st.x.Exchange(), st.problemOf(code, detail, status))
+		maps.Copy(hdr, extra)
+		st.scratch = append(st.scratch[:0], doc...)
+	} else {
+		st.problemDoc(code, detail, status)
+	}
 	hdr[headerContentType] = []string{problem.ContentType}
 	hdr[headerCacheControl] = []string{noStore}
 	hdr[headerContentLength] = []string{strconv.Itoa(len(st.scratch))}
 }
 
 // problemDoc writes the RFC 9457 document of code to st.scratch, on one line
-// (docs/architecture/03-data-plane.md "Error response format"). It never
-// echoes request content.
+// (docs/architecture/03-data-plane.md "Error response format").
 func (st *state) problemDoc(code, detail string, status int) {
+	st.scratch = problem.Append(st.scratch[:0], st.problemOf(code, detail, status))
+}
+
+// problemOf returns what the response with code says. It never echoes request
+// content.
+func (st *state) problemOf(code, detail string, status int) problem.Problem {
 	id := ""
 	if st.x != nil {
 		id = st.x.Exchange().RequestID()
 	} else {
 		id = hex.EncodeToString(st.decision.TraceID[:])
 	}
-	st.scratch = problem.Append(st.scratch[:0], problem.Problem{
-		Title: problem.Title(code, status), Status: status, Code: code, RequestID: id, Detail: detail,
-	})
+	return problem.Problem{Title: problem.Title(code, status), Status: status, Code: code, RequestID: id, Detail: detail}
+}
+
+// decoder returns the Decoder of the matched Route, nil for a request without
+// one.
+func (st *state) decoder() snapshot.Decoder {
+	if st.route == nil {
+		return nil
+	}
+	return st.route.Decoder
 }
 
 // writeScratch writes the problem document prepared in st.scratch, unless

@@ -17,6 +17,9 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
+// estimateField is the field of ai that costs an estimate of the request.
+const estimateField = "estimatedInputTokens"
+
 // analysis is what one walk of a checked expression finds: the static
 // facts of expr.Refs, the site findings, and the inputs of the cost
 // estimators.
@@ -137,8 +140,12 @@ func (w *walker) ident(e ast.Expr) {
 		return
 	}
 	w.an.refs.Vars |= bit
-	if bit == expr.VarSteps && w.stepsAt == 0 {
+	switch {
+	case bit == expr.VarSteps && w.stepsAt == 0:
 		w.stepsAt = e.ID()
+	case bit == expr.VarAI:
+		// selection keeps ai.model and the like away from here.
+		w.an.refs.InputTokens = true
 	}
 }
 
@@ -155,6 +162,10 @@ func (w *walker) selection(e ast.Expr) {
 		return
 	case w.isRequestHeaders(op):
 		w.headers[field] = true
+	case op.Kind() == ast.IdentKind && isObject(opType, celtypes.TypeAI) && w.shadow[op.AsIdent()] == 0:
+		w.an.refs.Vars |= expr.VarAI
+		w.an.refs.InputTokens = w.an.refs.InputTokens || field == estimateField
+		return
 	case field == "body" && isObject(opType, celtypes.TypeRequest):
 		w.an.refs.RequestBody = true
 		if !w.se.reqBody {

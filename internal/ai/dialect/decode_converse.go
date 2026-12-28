@@ -41,7 +41,7 @@ func (d *decoder) converse() {
 			d.eachMessage(v, d.converseMessage)
 		case "system":
 			d.role = RoleSystem
-			d.converseBlocks(v)
+			d.converseBlocks(v, false)
 			d.sweep(v)
 			d.role = RoleNone
 		case "inferenceConfig":
@@ -104,14 +104,14 @@ func (d *decoder) converseFormat(v jsonval.Pos) {
 func (d *decoder) converseMessage(m jsonval.Pos) {
 	d.fields(m, "role content")
 	d.speaker(d.get(m, "role"))
-	d.converseBlocks(d.get(m, "content"))
+	d.converseBlocks(d.get(m, "content"), false)
 }
 
 // converseBlocks reads a list of content blocks: of a message, of the
 // system prompt or of the result of a tool. A block holds one thing, so the
 // one with a cache marker holds nothing else, and taking out the marker
-// takes out no content.
-func (d *decoder) converseBlocks(blocks jsonval.Pos) {
+// takes out no content. With pieces the texts of the list are the pieces of one.
+func (d *decoder) converseBlocks(blocks jsonval.Pos, pieces bool) {
 	if !d.array(blocks) {
 		return
 	}
@@ -124,15 +124,19 @@ func (d *decoder) converseBlocks(blocks jsonval.Pos) {
 		case "cachePoint":
 			d.marker(d.element(blocks, b), v)
 		default:
-			d.converseBlock(typ, v)
+			first := len(d.c.Texts)
+			if d.converseBlock(typ, v, false); pieces && typ == "text" {
+				d.strandAt(strandText, first, v)
+			}
 		}
 	}
 }
 
 // converseBlock reads the content block that has the member typ with the
 // value v. A block of a type the API did not have when this release was
-// built is by reference.
-func (d *decoder) converseBlock(typ string, v jsonval.Pos) {
+// built is by reference. own is set for the blocks of an answer itself, in which
+// a list has one text in pieces. The blocks further in have texts of their own.
+func (d *decoder) converseBlock(typ string, v jsonval.Pos, own bool) {
 	switch typ {
 	case "text":
 		d.text(KindText, typ, v)
@@ -157,7 +161,7 @@ func (d *decoder) converseBlock(typ string, v jsonval.Pos) {
 			d.fields(v, converseResultFields)
 			d.text(KindText, "source", d.get(v, "source"))
 			d.text(KindText, "title", d.get(v, "title"))
-			d.converseBlocks(d.get(v, "content"))
+			d.converseBlocks(d.get(v, "content"), false)
 		}
 	case "toolUse":
 		if d.object(v) {
@@ -174,7 +178,7 @@ func (d *decoder) converseBlock(typ string, v jsonval.Pos) {
 			d.typeOf(v)
 			d.setting(d.get(v, "status"))
 			first := len(d.c.Parts)
-			d.converseBlocks(d.get(v, "content"))
+			d.converseBlocks(d.get(v, "content"), own)
 			d.result(typ, first, d.get(v, "toolUseId"), jsonval.NoPos)
 		}
 	case "guardContent":
@@ -188,7 +192,7 @@ func (d *decoder) converseBlock(typ string, v jsonval.Pos) {
 	case "citationsContent":
 		if d.object(v) {
 			d.fields(v, "content citations")
-			d.converseBlocks(d.get(v, "content"))
+			d.converseBlocks(d.get(v, "content"), own)
 			d.shape(d.get(v, "citations"), converseCitationNames, "")
 		}
 	default:
@@ -215,7 +219,7 @@ func (d *decoder) converseGuarded(v jsonval.Pos) {
 			d.setting(d.get(e, "qualifiers"))
 		}
 	case "image":
-		d.converseBlock(name, e)
+		d.converseBlock(name, e, false)
 	default:
 		d.mark(e - 1)
 		d.uninspected(KindReference, typ, e)
@@ -253,7 +257,7 @@ func (d *decoder) converseSource(typ string, s jsonval.Pos) {
 	case "text":
 		d.text(KindText, typ, v)
 	case "content":
-		d.converseBlocks(v)
+		d.converseBlocks(v, false)
 	default:
 		if name == "s3Location" && d.object(v) {
 			d.storedID(d.get(v, "uri"), false)

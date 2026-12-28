@@ -103,7 +103,7 @@ func (f *Framer) Feed(p []byte) iter.Seq2[[]byte, error] {
 			// n is the number of bytes of p that belong to the frame at hand.
 			n, whole, err := f.cut(p)
 			if err == nil && len(f.buf)+n > f.max {
-				err = fmt.Errorf("%w of %d bytes", ErrFrameTooLarge, f.max)
+				err = tooLong(f.max)
 			}
 			if err != nil {
 				f.err = err
@@ -130,6 +130,82 @@ func (f *Framer) Feed(p []byte) iter.Seq2[[]byte, error] {
 		}
 	}
 }
+
+// Splitter finds the frames of a streamed answer in the bytes of a caller that
+// has a buffer of its own for them, where a Framer keeps an incomplete frame
+// itself. The frames are those of a Framer, and it takes no memory.
+type Splitter struct {
+	f Framer
+	// seen is how much of the data it has read and found no end in.
+	seen int
+}
+
+// NewSplitter returns a Splitter for frames of at most maxFrame bytes.
+func NewSplitter(f Framing, maxFrame int) *Splitter {
+	return &Splitter{f: Framer{framing: f, max: maxFrame}}
+}
+
+// Split returns the length of the first frame of data, and 0 as long as data does
+// not hold all of it. Data starts behind the last frame that Split has returned,
+// so after a 0 it is the same bytes and more, of which none is read twice. Eof
+// reports that nothing follows data: what is left is a frame then, as what
+// Framer.Close returns is one.
+//
+// Least is how long the frame is, where it says that itself before it is there,
+// and 0 for any other. The errors are those of a Framer.
+func (s *Splitter) Split(data []byte, eof bool) (n, least int, err error) {
+	if s.f.err == nil {
+		n, least, s.f.err = s.split(data, eof)
+	}
+	if s.f.err != nil {
+		return 0, 0, s.f.err
+	}
+	return n, least, nil
+}
+
+func (s *Splitter) split(data []byte, eof bool) (n, least int, err error) {
+	if s.f.framing == FramingEvents {
+		if n, least, err = messageLen(data, s.f.max); err == nil && n == 0 && eof && len(data) > 0 {
+			err = errInside()
+		}
+		return n, least, err
+	}
+	n, whole, err := s.f.cut(data[s.seen:])
+	if n += s.seen; err == nil && n > s.f.max {
+		err = tooLong(s.f.max)
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if whole || eof {
+		s.seen = 0
+		return n, 0, nil
+	}
+	s.seen = n
+	return 0, 0, nil
+}
+
+// messageLen returns the length of the AWS message that data starts with, as n
+// once data has all of it and as least before that.
+func messageLen(data []byte, most int) (n, least int, err error) {
+	if len(data) < eventstream.PreludeBytes {
+		return 0, eventstream.PreludeBytes, nil
+	}
+	total, err := eventstream.FrameLen(data[:eventstream.PreludeBytes])
+	switch {
+	case err != nil:
+		return 0, 0, fmt.Errorf("%w: %w", ErrMalformed, err)
+	case total > int64(most):
+		return 0, 0, tooLong(most)
+	case int64(len(data)) < total:
+		return 0, int(total), nil
+	default:
+		return int(total), int(total), nil
+	}
+}
+
+// tooLong returns the error of a frame over limit bytes.
+func tooLong(limit int) error { return fmt.Errorf("%w of %d bytes", ErrFrameTooLarge, limit) }
 
 // keptBytes is the largest buffer a Framer or a Reader keeps from one frame
 // to the next, so a stream with one long frame does not hold its memory
@@ -296,15 +372,11 @@ func (f *Framer) cutMessage(p []byte) (int, bool, error) {
 		if len(p) < missing {
 			return len(p), false, nil
 		}
-		prelude := slices.Concat(f.buf, p[:missing])
-		total, err := eventstream.FrameLen(prelude)
+		_, least, err := messageLen(slices.Concat(f.buf, p[:missing]), f.max)
 		if err != nil {
-			return 0, false, fmt.Errorf("%w: %w", ErrMalformed, err)
+			return 0, false, err
 		}
-		if total > int64(f.max) {
-			return 0, false, fmt.Errorf("%w of %d bytes", ErrFrameTooLarge, f.max)
-		}
-		f.need = total
+		f.need = int64(least)
 	}
 	missing := int(f.need) - len(f.buf)
 	if len(p) < missing {

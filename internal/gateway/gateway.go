@@ -186,9 +186,9 @@ type Options struct {
 	// each needs an address of its own.
 	Hosts []string
 	// RootCAs verify the certificates of the OCI registries, the identity
-	// providers and the AWS STS endpoints the Node calls; nil is the system
-	// roots. A process reads those once, so it cannot give each Node its own
-	// through SSL_CERT_FILE.
+	// providers, the AWS STS endpoints and, for a Policy, the LLM providers the
+	// Node calls; nil is the system roots. A process reads those once, so it
+	// cannot give each Node its own through SSL_CERT_FILE.
 	RootCAs *x509.CertPool
 	// Embedded marks a Node that shares its process with others: it
 	// registers no process signal, so the end of its context is what stops
@@ -265,8 +265,9 @@ type process struct {
 	// counts from it. Zero means the process clock's reading at start.
 	start time.Time
 	// roots verify the certificates of the OCI registries, the identity
-	// providers and the AWS STS endpoints the Node calls; nil means the
-	// system roots, which SSL_CERT_FILE and SSL_CERT_DIR extend.
+	// providers, the AWS STS endpoints and, for a Policy, the LLM providers
+	// the Node calls; nil means the system roots, which SSL_CERT_FILE and
+	// SSL_CERT_DIR extend.
 	roots *x509.CertPool
 	// serviceAccountDir is where the kubelet projects the service account
 	// of the Node's Pod; "" means kube.ServiceAccountDir. Tests set it for

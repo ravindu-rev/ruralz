@@ -5,6 +5,7 @@ package dialect
 
 import (
 	"bytes"
+	"errors"
 	"iter"
 	"unicode/utf8"
 
@@ -46,19 +47,86 @@ func (w *walker) charge(n int64) {
 	}
 }
 
+// Memory reserves n bytes more for the work at hand, before the work takes them.
+// Its error, of a Node that has none left, ends the work and is wrapped in what
+// that returns.
+//
+// A frame of a stream takes a few KiB to read, but one that closes a thousand
+// calls takes a thousand times that, and nothing in its length says so. So
+// nobody can reserve the memory ahead, unless it is the bound of the work.
+type Memory func(n int64) error
+
+// aside has the Memory reserve n bytes for what the reader of an answer goes on to
+// remember, which its bound is not about.
+func (w *walker) aside(n int64) {
+	if err := w.beside(n); err != nil && w.err == nil {
+		w.err = err
+	}
+}
+
 // budget counts memory before it is taken.
 type budget struct {
 	// cost is what was taken so far, and max the bound of that, or 0.
 	cost, max int64
+	// memory reserves what is taken, if there is one, and reserved is how much it
+	// has reserved for cost.
+	memory   Memory
+	reserved int64
 }
 
 // take counts n bytes more. The error of a sum over the bound matches
-// jsonval.ErrTooLarge.
+// jsonval.ErrTooLarge, and that of a Memory which has none left is its own.
 func (b *budget) take(n int64) error {
 	if b.cost += n; b.max > 0 && b.cost > b.max {
 		return overBudget()
 	}
+	return b.reserve(0)
+}
+
+// memoryStep is how much a budget asks its Memory for at least.
+const memoryStep = 8 << 10
+
+// reserve has the Memory cover what was taken and n bytes more, which are taken
+// next. It never asks for more than the bound allows.
+func (b *budget) reserve(n int64) error {
+	need := b.cost + n - b.reserved
+	if b.memory == nil || need <= 0 {
+		return nil
+	}
+	step := (need + memoryStep - 1) / memoryStep * memoryStep
+	if b.max > 0 {
+		step = min(step, max(need, b.max-b.reserved))
+	}
+	if err := b.beside(step); err != nil {
+		return err
+	}
+	b.reserved += step
 	return nil
+}
+
+// beside has the Memory reserve n bytes that do not count toward the bound.
+func (b *budget) beside(n int64) error {
+	if b.memory == nil || n <= 0 {
+		return nil
+	}
+	if err := b.memory(n); err != nil {
+		return &memoryError{err}
+	}
+	return nil
+}
+
+// memoryError is the error of a Memory that has none left.
+type memoryError struct{ err error }
+
+func (e *memoryError) Error() string { return "dialect: no memory for the work: " + e.err.Error() }
+
+func (e *memoryError) Unwrap() error { return e.err }
+
+// spent reports whether err says that there is no memory left for some work, and
+// nothing about what the work is on.
+func spent(err error) bool {
+	var none *memoryError
+	return errors.Is(err, jsonval.ErrTooLarge) || errors.As(err, &none)
 }
 
 // room returns an empty slice with room for n bytes.

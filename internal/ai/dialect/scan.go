@@ -5,6 +5,7 @@ package dialect
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -47,6 +48,12 @@ type Scanner struct {
 	// has said it, if it is one of taggedItems.
 	item   string
 	digest []byte
+
+	// memory reserves what the piece at hand takes, if there is one. It has
+	// reserved kept bytes for the storage of the Scanner, and spare for reading
+	// the digest, which each reading of a part of it takes again.
+	memory      Memory
+	kept, spare int64
 }
 
 // level is one open object or array.
@@ -120,9 +127,58 @@ func NewScanner(f Format, o AnswerOptions) *Scanner {
 // ran in gets one if the body has said the type of the item before, as OpenAI
 // does.
 func (s *Scanner) Feed(p []byte) []byte {
+	out, _ := s.FeedWith(p, nil)
+	return out
+}
+
+// FeedWith is Feed, which has m reserve what the Scanner takes for p: the most
+// that it may hold then, less than 2 MiB for an answer of any size, all of which
+// stays in use until Close has returned. The error is that of m, after which the
+// Scanner is not to be used.
+func (s *Scanner) FeedWith(p []byte, m Memory) ([]byte, error) {
 	if s.format.Operation == OpModels {
-		return p
+		return p, nil
 	}
+	s.memory = m
+	if err := s.reserve(p); err != nil {
+		return nil, err
+	}
+	out := s.feed(p)
+	if s.memory = nil; spent(s.err) && !errors.Is(s.err, jsonval.ErrTooLarge) {
+		return nil, s.err
+	}
+	return out, nil
+}
+
+// scannerSize is more than a Scanner takes itself, with the text and the path at
+// hand and the IDs that it makes a tag for, and levelSize the size of a level.
+const (
+	scannerSize = 16 << 10
+	levelSize   = 40
+)
+
+// reserve has the Memory cover what the Scanner holds once it has read p. A list
+// that is full takes twice its room at once, and lets go of the old one only then.
+func (s *Scanner) reserve(p []byte) error {
+	if s.memory == nil {
+		return nil
+	}
+	open := bytes.Count(p, []byte("{")) + bytes.Count(p, []byte("["))
+	levels := min(len(s.levels)+open, jsonval.MaxDepthLimit)
+	// The digest gets no more than p has, and nothing once it is full, but for
+	// what ends its objects and arrays.
+	digest := min(len(s.digest)+len(p)+scanText, digestLimit+scanText+digestPath) + levels
+	need := scannerSize + 3*(taken(int64(levels)*levelSize)+taken(int64(digest)))
+	if n := need - s.kept; n > 0 {
+		if err := s.memory(n); err != nil {
+			return &memoryError{err}
+		}
+		s.kept = need
+	}
+	return nil
+}
+
+func (s *Scanner) feed(p []byte) []byte {
 	var out []byte
 	sent := 0
 	for i := 0; i < len(p) && s.state != lexBroken; {
@@ -529,8 +585,9 @@ func (s *Scanner) stored() (ok, repeated bool) {
 func (s *Scanner) read(doc []byte, more bool) {
 	s.r.more = more
 	e := &Event{framed: framed{framing: FramingNone}}
-	err := s.r.document(e, doc, &budget{max: s.r.maxCost})
-	s.Outcome = s.r.Outcome
+	b := &budget{max: s.r.maxCost, memory: s.memory, reserved: s.spare}
+	err := s.r.document(e, doc, b)
+	s.Outcome, s.spare = s.r.Outcome, b.reserved
 	if e.Failure != nil {
 		s.Failure = e.Failure
 	}
@@ -543,11 +600,15 @@ func (s *Scanner) read(doc []byte, more bool) {
 // JSON or broke off: the client has all of it, and the usage is what the
 // answer had said till then, never the final one. Another call says the same
 // again.
-func (s *Scanner) Close() error {
+func (s *Scanner) Close() error { return s.CloseWith(nil) }
+
+// CloseWith is Close, which has m reserve what it takes as FeedWith does. An
+// error of m comes out of it, and matches neither of the others.
+func (s *Scanner) CloseWith(m Memory) error {
 	if s.closed || s.format.Operation == OpModels {
 		return s.err
 	}
-	s.closed = true
+	s.closed, s.memory = true, m
 	if s.state == lexLiteral && len(s.levels) == 0 {
 		s.endLiteral()
 	}

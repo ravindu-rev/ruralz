@@ -11,15 +11,30 @@ import (
 
 // jsonState is where the next byte sits of a JSON text that arrives in
 // pieces. The zero value is the start of a text.
+//
+// It follows the text however deep that nests, and always takes the same few
+// bytes, since a model may write as many brackets as it likes. So it remembers
+// of the innermost open values alone whether they are objects or arrays. When a
+// text comes back to one that it has forgotten, it learns that again from what
+// follows: a text that is JSON has the state that it would have with a longer
+// memory, and of one that is not, only a bracket that closes the wrong kind of a
+// forgotten value goes unnoticed.
 type jsonState struct {
 	at jsonPlace
-	// name marks the string at hand as the name of a member.
-	name bool
-	// depth is the number of objects and arrays that are open, and bit i of
-	// objects says that the one inside of i others is an object.
-	depth   uint8
+	// then is the place behind the string at hand: jsonNext for a value, jsonColon
+	// for the name of a member, and jsonEnd for one that may be either.
+	then jsonPlace
+	// known is of how many of the innermost open values objects says what they
+	// are, each inside of the next one: bit 0 is set where the innermost one is an
+	// object.
+	known   uint8
 	objects uint64
+	// depth is the number of objects and arrays that are open.
+	depth uint64
 }
+
+// maxKnown is the most that jsonState.known can be.
+const maxKnown = 64
 
 // jsonPlace is a place in the grammar of JSON.
 type jsonPlace uint8
@@ -36,6 +51,11 @@ const (
 	jsonColon
 	// jsonNext follows a value. Nothing but space follows the outermost one.
 	jsonNext
+	// jsonEither follows a comma inside of a value of which nobody remembers
+	// whether it is an object or an array, so it expects a name or a value, and
+	// jsonEnd a string there, which was one or the other.
+	jsonEither
+	jsonEnd
 	// jsonText is inside of a string, and jsonEscape after a backslash there.
 	// The four behind it expect one of the digits of a \u escape.
 	jsonText
@@ -64,20 +84,14 @@ const (
 // literals are the words of JSON.
 const literals = "true false null "
 
-// maxPartialDepth is how deep the state of a text can follow it. One that
-// nests deeper counts as plain text from there on.
-const maxPartialDepth = 64
-
 // next returns the state after c.
 func (s jsonState) next(c byte) jsonState {
 	switch {
 	case s.at == jsonPlain:
 	case s.at == jsonText:
 		switch {
-		case c == '"' && s.name:
-			s.at, s.name = jsonColon, false
 		case c == '"':
-			s.at = jsonNext
+			s.at, s.then = s.then, jsonValue
 		case c == '\\':
 			s.at = jsonEscape
 		case c < ' ':
@@ -173,24 +187,40 @@ func (s jsonState) outside(c byte) jsonState {
 	if isSpace(c) {
 		return s
 	}
+	switch {
+	case s.at == jsonEither && c != '"':
+		// Only an array has something else than a string behind a comma.
+		s.at, s.known = jsonValue, 1
+	case s.at == jsonEnd && c == ':':
+		s.at, s.known, s.objects = jsonColon, 1, 1
+	case s.at == jsonEnd:
+		s.at, s.known = jsonNext, 1
+	}
 	value := s.at == jsonValue || s.at == jsonFirst
 	name := s.at == jsonName || s.at == jsonFirstName
 	switch {
-	case c == '"' && (value || name):
-		s.at, s.name = jsonText, name
-	case (c == '{' || c == '[') && value && s.depth < maxPartialDepth:
-		bit := uint64(1) << s.depth
+	case c == '"' && value:
+		s.at, s.then = jsonText, jsonNext
+	case c == '"' && name:
+		s.at, s.then = jsonText, jsonColon
+	case c == '"' && s.at == jsonEither:
+		s.at, s.then = jsonText, jsonEnd
+	case (c == '{' || c == '[') && value:
 		s.depth++
+		s.known = min(s.known+1, maxKnown)
+		s.objects <<= 1
 		if s.at = jsonFirst; c == '{' {
 			s.at = jsonFirstName
-			s.objects |= bit
-		} else {
-			s.objects &^= bit
+			s.objects |= 1
 		}
 	case c == '}' && s.object() && (s.at == jsonFirstName || s.at == jsonNext),
 		c == ']' && s.array() && (s.at == jsonFirst || s.at == jsonNext):
 		s.at = jsonNext
 		s.depth--
+		s.known = max(s.known, 1) - 1
+		s.objects >>= 1
+	case c == ',' && s.at == jsonNext && s.object() && s.array():
+		s.at = jsonEither
 	case c == ',' && s.at == jsonNext && s.object():
 		s.at = jsonName
 	case c == ',' && s.at == jsonNext && s.array():
@@ -211,11 +241,10 @@ func (s jsonState) outside(c byte) jsonState {
 	return s
 }
 
-// object reports whether the innermost open value is an object.
-func (s jsonState) object() bool { return s.depth > 0 && s.objects>>(s.depth-1)&1 == 1 }
-
-// array reports whether it is an array.
-func (s jsonState) array() bool { return s.depth > 0 && s.objects>>(s.depth-1)&1 == 0 }
+// object reports whether the innermost open value is an object, and array
+// whether it is an array. A forgotten one may be both.
+func (s jsonState) object() bool { return s.depth > 0 && (s.known == 0 || s.objects&1 == 1) }
+func (s jsonState) array() bool  { return s.depth > 0 && s.objects&1 == 0 }
 
 // quoted reports whether the next byte is inside of a string.
 func (s jsonState) quoted() bool { return s.at >= jsonText && s.at <= jsonHex4 }
@@ -295,14 +324,18 @@ func (s jsonState) token(text []byte) int {
 // exponent, that two pieces share and of which a match covers the first part
 // only: the client gets a text that does not parse, and no byte of the match.
 //
+// shown says that a match which starts with the piece goes on from the one
+// before, where the client has its replacement in the text that goes on here: it
+// gets no other there. What it returns as after says that of the next piece.
+//
 // What it takes goes on the budget b, and it overwrites matches.
-func keepPartial(b *budget, text []byte, s jsonState, matches []textRange) ([]textRange, error) {
+func keepPartial(b *budget, text []byte, s jsonState, shown bool, matches []textRange) (out []textRange, after bool, err error) {
 	k := partialKeeper{budget: b, matches: matches[:0], shown: -1}
 	if k.inside, k.err = grow(b, k.inside, len(matches), sliceSize); k.err == nil {
-		k.out, k.err = grow(b, k.out, len(matches), rangeSize)
+		k.out, k.err = grow(b, k.out, len(matches)+1, rangeSize)
 	}
 	if k.err != nil {
-		return nil, k.err
+		return nil, false, k.err
 	}
 	for _, m := range matches {
 		if m.from == m.to {
@@ -310,22 +343,25 @@ func keepPartial(b *budget, text []byte, s jsonState, matches []textRange) ([]te
 		}
 		with, err := b.escaped(m.with)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		k.matches, k.inside = append(k.matches, m), append(k.inside, with)
+	}
+	if shown && len(k.matches) > 0 && k.matches[0].from == 0 {
+		k.shown, k.out = 0, append(k.out, textRange{})
 	}
 	at := 0
 	for at < len(text) && k.next < len(k.matches) && k.err == nil {
 		end := at + s.token(text[at:])
-		after := s
+		then := s
 		for _, c := range text[at:end] {
-			after = after.next(c)
+			then = then.next(c)
 		}
 		word := !s.quoted() && !isDelimiter(text[at])
-		if word && end < len(text) && !after.ends() {
-			after.at = jsonPlain
+		if word && end < len(text) && !then.ends() {
+			then.at = jsonPlain
 		}
-		if after.at == jsonPlain {
+		if then.at == jsonPlain {
 			break
 		}
 		if k.matches[k.next].from < end {
@@ -333,19 +369,28 @@ func keepPartial(b *budget, text []byte, s jsonState, matches []textRange) ([]te
 			case word:
 				k.word(text, at, end, s)
 			case s.quoted() && (s.at != jsonText || text[at] != '"'):
-				k.character(text, at, end, s, after)
+				k.character(text, at, end, s, then)
 			}
 		}
-		at, s = end, after
+		at, s = end, then
 		for k.next < len(k.matches) && k.matches[k.next].to <= at {
 			k.next++
 		}
 	}
-	for ; k.next < len(k.matches); k.next++ {
+	for ; k.next < len(k.matches) && k.err == nil; k.next++ {
 		m := k.matches[k.next]
-		k.add(max(m.from, at), m.to, m.with)
+		if from := max(m.from, at); k.shows(from) {
+			k.out[len(k.out)-1].to = m.to
+		} else {
+			k.add(from, m.to, m.with)
+			k.shown = k.next
+		}
 	}
-	return k.out, k.err
+	if k.err != nil {
+		return nil, false, k.err
+	}
+	last := len(k.out) - 1
+	return k.out, k.shown >= 0 && k.out[last].to == len(text), nil
 }
 
 func isDelimiter(c byte) bool { return strings.IndexByte(jsonDelimiters, c) >= 0 }
@@ -363,7 +408,6 @@ type partialKeeper struct {
 
 	out []textRange
 	// shown is the match whose replacement the last of out ends with, or -1.
-	// What it covers right behind that has no other.
 	shown int
 }
 
@@ -375,6 +419,12 @@ func (k *partialKeeper) add(from, to int, with []byte) {
 	if k.out, k.err = grow(k.budget, k.out, 1, rangeSize); k.err == nil {
 		k.out = append(k.out, textRange{from, to, with})
 	}
+}
+
+// shows reports whether the client has the replacement of the match at hand right
+// before the byte at, behind which it gets no other.
+func (k *partialKeeper) shows(at int) bool {
+	return k.shown == k.next && k.out[len(k.out)-1].to == at
 }
 
 // join returns a and b as one text.
@@ -391,8 +441,7 @@ func (k *partialKeeper) join(a, b []byte) []byte {
 // part of one, that the piece has inside of a string from state s to after.
 func (k *partialKeeper) character(text []byte, at, end int, s, after jsonState) {
 	last := len(k.out) - 1
-	// Right behind the replacement of the same match nothing more shows.
-	more := s.at == jsonText && k.shown == k.next && k.out[last].to == at
+	more := s.at == jsonText && k.shows(at)
 	with := k.inside[k.next]
 	if more {
 		with = k.out[last].with

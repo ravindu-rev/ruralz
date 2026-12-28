@@ -26,7 +26,8 @@ import (
 // snapshot resource, closed at zero pins). It is immutable after Compile
 // and safe for concurrent use.
 type Set struct {
-	m    *Manager
+	m *Manager
+	// ups holds the Upstreams by the name of their runtime.
 	ups  map[string]*Upstream
 	fwd  forwarding
 	plan balance.Plan
@@ -37,7 +38,8 @@ type Set struct {
 
 var _ snapshot.LegRunner = (*Set)(nil)
 
-// Upstream returns the compiled Upstream of name.
+// Upstream returns the compiled Upstream of name, or of the Config.Runtime
+// name.
 func (s *Set) Upstream(name string) (*Upstream, bool) {
 	u, ok := s.ups[name]
 	return u, ok
@@ -70,6 +72,9 @@ func (s *Set) Activate() {
 		return
 	}
 	s.activated = true
+	if m.active != nil {
+		m.active.yield(s)
+	}
 	cleartext := 0
 	for _, u := range s.sorted() {
 		u.rt.activate(u)
@@ -84,6 +89,21 @@ func (s *Set) Activate() {
 		m.status.SetCleartextHops(catalog.HopUpstream, cleartext)
 	}
 	m.poke()
+}
+
+// yield silences the runtimes of s that next, which takes over from s, does
+// not have although it has their Upstream: a candidate that left an ai
+// Upstream, or an Upstream that changed its protocol from or to ai.
+func (s *Set) yield(next *Set) {
+	names := make(map[string]bool, len(next.ups))
+	for _, u := range next.ups {
+		names[u.name] = true
+	}
+	for _, u := range s.sorted() {
+		if _, kept := next.ups[u.rt.name]; !kept && names[u.name] {
+			u.rt.silence()
+		}
+	}
 }
 
 // Close releases the snapshot's references; runtimes no live snapshot
@@ -117,14 +137,14 @@ func (s *Set) releaseLocked() {
 	}
 }
 
-// sorted returns the Upstreams by name, so plans and activations run in a
-// deterministic order.
+// sorted returns the Upstreams by the name of their runtime, so plans and
+// activations run in a deterministic order.
 func (s *Set) sorted() []*Upstream {
 	out := make([]*Upstream, 0, len(s.ups))
 	for _, u := range s.ups {
 		out = append(out, u)
 	}
-	slices.SortFunc(out, func(a, b *Upstream) int { return cmp.Compare(a.name, b.name) })
+	slices.SortFunc(out, func(a, b *Upstream) int { return cmp.Compare(a.rt.name, b.rt.name) })
 	return out
 }
 
@@ -146,6 +166,10 @@ type Upstream struct {
 	active  *health.ActivePolicy
 	source  discovery.Spec
 	hashKey expr.Program
+	// handles are the snapshot's handles, and metrics what the Upstream
+	// records on: the same, but with the runtime's parts as gauges where the
+	// Upstream has several runtimes.
+	handles *emit.UpstreamMetrics
 	metrics *emit.UpstreamMetrics
 	// spanName is ruralz.upstream.<name>.
 	spanName string
@@ -161,6 +185,11 @@ type Upstream struct {
 
 // Name returns the Upstream's metadata.name.
 func (u *Upstream) Name() string { return u.name }
+
+// Open reports whether the circuit breaker would refuse a leg at this moment
+// (RZ-UP-005). Whoever has several Upstreams to choose from, as the candidates
+// of an AIModel, passes over one that is.
+func (u *Upstream) Open() bool { return u.rt.res.Breaker().Refuses() }
 
 // endpointCount returns the size of the Endpoint set the snapshot will
 // serve: the compiled source's when it replaces the current one.
@@ -204,6 +233,14 @@ func (u *Upstream) releaseLocked() {
 	rt.shutdownLocked()
 	if rt.m.runtimes[rt.name] == rt {
 		delete(rt.m.runtimes, rt.name)
+	}
+	if sh := rt.shared; sh != nil {
+		for _, p := range rt.parts {
+			p.leave()
+		}
+		if sh.refs--; sh.refs == 0 && rt.m.shares[u.name] == sh {
+			delete(rt.m.shares, u.name)
+		}
 	}
 }
 

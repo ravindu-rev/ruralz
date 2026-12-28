@@ -23,7 +23,8 @@
 // request's gateway-added timer (Timer), so the Upstream layer excludes its
 // I/O; SetResponse or
 // SetGenerated before onResponse and GateResponse for the response gate
-// (BodyNeeds.ResponseGate); Reply, Tees and RateLimitFields to commit;
+// (BodyNeeds.ResponseGate and DocumentGate); Reply, Tees and RateLimitFields
+// to commit;
 // SetFinal before onLog; FillAccess for the access record; Pool.Put after
 // the record is submitted. Nothing on that path allocates once the pools
 // are warm,

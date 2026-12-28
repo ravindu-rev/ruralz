@@ -194,6 +194,11 @@ const statusClientClosed = 499
 // https://docs.aws.amazon.com/bedrock/latest/userguide/troubleshooting-api-error-codes.html,
 // https://docs.aws.amazon.com/bedrock/latest/APIReference/CommonErrors.html,
 // https://docs.mistral.ai/resources/error-glossary).
+//
+// One word is in no list, since the status beside it says more: api_error is an
+// error of its own to Anthropic, which has a status for that alone, and to Ollama
+// any error but a bad request and a model that is not there, such as a rate limit
+// (https://github.com/ollama/ollama/blob/main/openai/openai.go).
 const (
 	policyWords = "content_filter content_filtered ResponsibleAIPolicyViolation"
 	spendWords  = "insufficient_quota credit_balance_exhausted organization_spend_limit_exceeded " +
@@ -212,7 +217,7 @@ const (
 	rateWords = "rate_limit_error rate_limit_exceeded rate_limited slow_down backend_out_of_capacity " +
 		"RESOURCE_EXHAUSTED Throttling ThrottlingException throttlingException " +
 		"ServiceQuotaExceededException ModelNotReadyException"
-	serverWords = "server_error api_error timeout_error overloaded_error service_unavailable_error " +
+	serverWords = "server_error timeout_error overloaded_error service_unavailable_error " +
 		"server_is_overloaded internal_server_error unreachable_backend vector_store_timeout " +
 		"INTERNAL UNAVAILABLE DEADLINE_EXCEEDED UNKNOWN ABORTED CANCELLED " + //nolint:misspell // the word of the APIs of Google.
 		"InternalFailure InternalServerException internalServerException ModelErrorException " +

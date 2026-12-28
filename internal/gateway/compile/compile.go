@@ -11,9 +11,11 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/estimate"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -97,6 +99,9 @@ type Deps struct {
 	Upstreams *upstream.Manager
 	// Composition is the composition engine. Required.
 	Composition *composition.Engine
+	// Models are what the calls of AI Routes to LLM providers take of the Node.
+	// A Revision with an ai Upstream that a Route reaches requires its Budget.
+	Models ModelDeps
 	// Meter admits each Revision's metric label sets. Required.
 	Meter emit.Meter
 	// Status receives the degraded reasons Filters raise
@@ -145,6 +150,10 @@ type Compiler struct {
 	webSockets *websocket.Engine
 	// grpc is what the Servers of match.grpc Routes share, in every snapshot.
 	grpc *grpc.Library
+	// estimator counts the tokens of every AI Route of the Node. Its
+	// vocabulary takes a while to load and stays in memory, so only the first
+	// Revision with an ai Upstream makes it.
+	estimator func() (*estimate.Estimator, error)
 }
 
 // New returns a Compiler over d. It fails with an error wrapping ErrDeps
@@ -190,6 +199,7 @@ func New(d Deps) (*Compiler, error) {
 	}
 	c.webSockets = websocket.NewEngine(c.clk)
 	c.grpc = grpc.NewLibrary(c.log)
+	c.estimator = sync.OnceValues(func() (*estimate.Estimator, error) { return estimate.New(c.clk) })
 	return c, nil
 }
 
@@ -262,9 +272,9 @@ func (c *Compiled) Activate() {
 
 // Discard releases a compiled snapshot that is never published: it closes
 // the Filters the compile built that the active snapshot does not share,
-// closes the Upstream set and releases the State Store handles. After
-// Activate it does nothing, as the retirer then owns the snapshot's
-// resources; later calls do nothing either.
+// the Upstream set and the credentials of its AIProviders, and releases the
+// State Store handles. After Activate it does nothing, as the retirer then
+// owns the snapshot's resources; later calls do nothing either.
 func (c *Compiled) Discard() {
 	if !c.state.CompareAndSwap(0, 2) {
 		return
@@ -273,17 +283,19 @@ func (c *Compiled) Discard() {
 }
 
 // resources are what one compile opened: the Filters it built that the
-// previous snapshot does not hold, the Upstream set and the State Store
-// handles. release closes them, Filters first, as the retirer does.
+// previous snapshot does not hold, the Upstream set, what the calls to LLM
+// providers hold and the State Store handles. release closes them, Filters
+// first, as the retirer does.
 type resources struct {
 	filters []io.Closer
 	set     *upstream.Set
+	models  []io.Closer
 	handles manager.Handles
 	log     *slog.Logger
 }
 
-// release closes every Filter, the set and the handles. A Filter whose
-// Close panics is logged, and the rest are still closed.
+// release closes every Filter, the set, the credentials and the handles. A
+// Filter whose Close panics is logged, and the rest are still closed.
 func (r *resources) release() {
 	for i := len(r.filters) - 1; i >= 0; i-- {
 		closeContained(r.log, r.filters[i])
@@ -293,6 +305,10 @@ func (r *resources) release() {
 		_ = r.set.Close()
 		r.set = nil
 	}
+	for _, c := range r.models {
+		_ = c.Close()
+	}
+	r.models = nil
 	r.handles.Release()
 	r.handles = manager.Handles{}
 }

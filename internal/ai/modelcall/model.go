@@ -159,12 +159,23 @@ func (m *Model) CaptureContent() bool {
 	return m.Spec.CaptureContent != nil && *m.Spec.CaptureContent
 }
 
+// Dialect returns the dialect that all candidates of the model share behind
+// surface: native, which validation demands of them (RZ-CFG-055). Behind the façade it
+// is that of the first one.
+func (m *Model) Dialect() v1alpha1.AIDialect {
+	if len(m.Candidates) == 0 {
+		return ""
+	}
+	return m.Candidates[0].Provider.Spec.Dialect
+}
+
 // Upstream is an ai Upstream as a snapshot holds it.
 type Upstream struct {
 	// Name is the metadata.name of the Upstream.
 	Name string
-	// Surface is spec.ai.surface, and Dialect the one that all candidates of its
-	// models share behind surface: native, and openai behind the façade.
+	// Surface is spec.ai.surface, and Dialect the one of the API that it has: openai
+	// behind the façade, and that of the first model behind surface: native, where
+	// other models may add the APIs of theirs.
 	Surface v1alpha1.AISurface
 	Dialect v1alpha1.AIDialect
 	// Models are those of spec.ai.models, in their order.
@@ -181,13 +192,53 @@ func (u *Upstream) Model(name string) *Model {
 	return nil
 }
 
-// Decode reads a request in the format of the surface. Its errors are those of
+// Endpoint returns the endpoint that a request with this method and escaped path
+// addresses. Behind surface: native it is one of the first model whose API has the
+// operation (docs/architecture/06-ai-llm-gateway.md "Native passthrough"). The error is
+// that of dialect.Match, for an API that knows the path if there is one.
+func (u *Upstream) Endpoint(method, path string) (dialect.Endpoint, error) {
+	at, fault := dialect.Match(u.Dialect, method, path)
+	if fault == nil || u.Surface != v1alpha1.AISurfaceNative {
+		return at, fault
+	}
+	for _, m := range u.Models {
+		e, err := dialect.Match(m.Dialect(), method, path)
+		if err == nil {
+			return e, nil
+		}
+		if at.Operation == 0 && e.Operation != 0 {
+			at, fault = e, err
+		}
+	}
+	return at, fault
+}
+
+// Speaks returns the dialect of the model that a request names, and "" where it is none
+// of the Upstream: what dialect.Options.Dialect asks for.
+func (u *Upstream) Speaks(named func(model string) bool) v1alpha1.AIDialect {
+	for _, m := range u.Models {
+		if named(m.Name) {
+			return m.Dialect()
+		}
+	}
+	return ""
+}
+
+// Decode reads a request in the format of the surface, behind surface: native in the
+// dialect of the model that it names, unless o says of which. Its errors are those of
 // dialect.Decode and dialect.DecodeFacade.
 func (u *Upstream) Decode(in dialect.Input, o dialect.Options) (*dialect.Request, error) {
-	if u.Surface == v1alpha1.AISurfaceNative {
-		return dialect.Decode(u.Dialect, in, o)
+	if u.Surface != v1alpha1.AISurfaceNative {
+		return dialect.DecodeFacade(in, o)
 	}
-	return dialect.DecodeFacade(in, o)
+	e, err := u.Endpoint(in.Method, in.Path)
+	if err != nil {
+		return nil, err
+	}
+	if o.Dialect == nil {
+		o.Dialect = u.Speaks
+	}
+	return dialect.Decode(e.Dialect, in, o)
 }
 
 // Ratio returns the largest tokenEstimate ratio among the candidates of its

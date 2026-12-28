@@ -30,7 +30,8 @@ type vector struct {
 }
 
 // vectors yields the vectors in body, an answer to OpEmbed in the format f, and
-// at the end the error of one that is not what the API documents
+// at the end the error of one that is not what the API documents, or that has not
+// one vector for each text of the request, at a position of its own
 // (https://github.com/openai/openai-python/blob/main/src/openai/types/embedding.py,
 // https://docs.mistral.ai/openapi.yaml,
 // https://ai.google.dev/api/embeddings#v1beta.BatchEmbedContentsResponse,
@@ -49,6 +50,23 @@ func (f Format) vectors(body []byte) iter.Seq2[vector, error] {
 		default:
 		}
 		n := 0
+		var seen [(maxEmbeddingTexts + 63) / 64]uint64
+		next := func(v jsonval.Token) bool {
+			got := r.vector(v, n, f.API == APIChat)
+			if n++; r.err == nil && got.index >= f.texts {
+				r.fail("an embedding of no text")
+			}
+			if r.err != nil {
+				return true
+			}
+			word, bit := got.index/64, uint64(1)<<(got.index%64)
+			if seen[word]&bit != 0 {
+				r.fail("two embeddings of one text")
+				return true
+			}
+			seen[word] |= bit
+			return yield(got, nil)
+		}
 		if r.token().Kind != jsonval.KindObjectStart {
 			r.fail("no JSON object")
 		}
@@ -56,22 +74,23 @@ func (f Format) vectors(body []byte) iter.Seq2[vector, error] {
 			switch v := r.token(); {
 			case v.Kind == jsonval.KindArrayStart && r.is(k, list):
 				for e := r.token(); r.err == nil && e.Kind != jsonval.KindArrayEnd; e = r.token() {
-					if next := r.vector(e, n); r.err == nil && !yield(next, nil) {
+					if !next(e) {
 						return
 					}
-					n++
 				}
 			case v.Kind == jsonval.KindObjectStart && r.is(k, single):
-				if next := r.vector(v, n); r.err == nil && !yield(next, nil) {
+				if !next(v) {
 					return
 				}
-				n++
 			default:
 				r.value(v)
 			}
 		}
 		if _, err := r.Next(); r.err == nil && !errors.Is(err, io.EOF) {
 			r.fail("something behind the document")
+		}
+		if n != f.texts {
+			r.fail("a text without an embedding")
 		}
 		if r.err != nil {
 			yield(vector{}, r.err)
@@ -121,9 +140,11 @@ func (r *vectorReader) value(t jsonval.Token) []byte {
 }
 
 // vector reads the vector that starts with t, the entry i of its list: an array
-// of numbers, or an object that has one and may say another position.
-func (r *vectorReader) vector(t jsonval.Token, i int) vector {
+// of numbers, or an object that has one. Its text is the one at the same place,
+// unless it is numbered: then the object has to say which one.
+func (r *vectorReader) vector(t jsonval.Token, i int, numbered bool) vector {
 	out := vector{index: i}
+	said := !numbered
 	if t.Kind == jsonval.KindObjectStart {
 		for k := r.token(); k.Kind == jsonval.KindName; k = r.token() {
 			raw := r.value(r.token())
@@ -131,12 +152,12 @@ func (r *vectorReader) vector(t jsonval.Token, i int) vector {
 			case r.err != nil:
 			case r.is(k, "embedding"), r.is(k, "values"):
 				out.raw = raw
-			case r.is(k, "index"):
+			case numbered && r.is(k, "index"):
 				n, ok := jsonval.Integer(raw)
 				if !ok || n < 0 || n >= maxEmbeddingTexts {
 					r.fail("an embedding with no position")
 				}
-				out.index = int(n)
+				out.index, said = int(n), true
 			}
 		}
 	} else {
@@ -147,6 +168,8 @@ func (r *vectorReader) vector(t jsonval.Token, i int) vector {
 		// What there is of the value ends anywhere.
 	case i >= maxEmbeddingTexts:
 		r.fail("more embeddings than texts")
+	case !said:
+		r.fail("an embedding that does not say of which text")
 	case blank(out.raw) || out.raw[0] != '[' || len(bytes.Trim(inside(out.raw), "0123456789+-.eE, \t\r\n")) > 0:
 		r.fail("an embedding that is no list of numbers")
 	}
@@ -203,24 +226,21 @@ func (v vector) base64(w *writer) {
 }
 
 // Vectors returns the vectors in body, the answer to an EmbeddingsCall in the
-// format f, in the order of the texts. Beside them it takes a few KiB: they are
-// at most twice as long as body and 48 KiB. The error matches ErrMalformed, for
-// an answer that is not what the API documents, or one with a number that a
-// float32 has no room for.
+// format f, that of the Call, in the order of the texts. Beside them it takes a few
+// KiB: they are at most twice as long as body and 48 KiB. The error matches
+// ErrMalformed, for an answer that is not what the API documents, that has not one
+// vector for each text of the call, or with a number that a float32 has no room
+// for.
 func (f Format) Vectors(body []byte) ([][]float32, error) {
-	texts, size := 0, 0
+	size := 0
 	for v, err := range f.vectors(body) {
 		if err != nil {
 			return nil, err
 		}
-		texts++
 		size += bytes.Count(v.raw, []byte(",")) + 1
 	}
-	out, all := make([][]float32, texts), make([]float32, 0, size)
+	out, all := make([][]float32, f.texts), make([]float32, 0, size)
 	for v := range f.vectors(body) { //nolint:errcheck // the loop above has read all of body without an error.
-		if v.index >= texts || out[v.index] != nil {
-			return nil, fmt.Errorf("%w: two embeddings of one text", ErrMalformed)
-		}
 		from := len(all)
 		for x, ok := range v.numbers() {
 			if !ok {
@@ -236,11 +256,13 @@ func (f Format) Vectors(body []byte) ([][]float32, error) {
 // embeddings translates the answer to a request for embeddings. What the
 // dialects openai and ollama answer is that of OpenAI already, and what mistral
 // does too, but for a client that wants base64.
-func (t *Translator) embeddings(frame []byte) ([]*Event, error) {
+func (t *Translator) embeddings(frame []byte, b *budget) ([]*Event, error) {
 	f := t.in.format
 	s := NewScanner(f, AnswerOptions{MaxCost: t.o.MaxCost})
-	s.Feed(frame)
-	err := s.Close()
+	_, err := s.FeedWith(frame, b.memory)
+	if err == nil {
+		err = s.CloseWith(b.memory)
+	}
 	if t.in.Outcome = s.Outcome; err != nil {
 		return nil, err
 	}
@@ -249,7 +271,7 @@ func (t *Translator) embeddings(frame []byte) ([]*Event, error) {
 	case s.Failure != nil:
 		e.Hidden, e.Failure = true, s.Failure
 	case f.Dialect == v1alpha1.AIDialectGemini, f.Dialect == v1alpha1.AIDialectMistral && f.base64:
-		doc, err := t.written(func(w *writer) { t.vectors(w, frame) })
+		doc, err := t.written(b, func(w *writer) { t.vectors(w, frame) })
 		if err != nil {
 			return nil, err
 		}

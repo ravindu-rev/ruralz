@@ -74,8 +74,18 @@ func (s *Texts) read(content *dialect.Content, t dialect.Text) []byte {
 	return b
 }
 
+// join returns what the pieces read as that make one text with the text i of content,
+// in the buffer of s.
+func (s *Texts) join(content *dialect.Content, i int) []byte {
+	buf := s.buffer
+	s.buffer = nil
+	b := joined(buf, content, i)
+	s.buffer = b[:0]
+	return b
+}
+
 // bufferSize returns what the buffer of Texts takes for a text with escape
-// sequences that n bytes write.
+// sequences, or in pieces, that n bytes write (longest).
 func bufferSize(n int) int64 { return jsonval.AllocSize(int64(n), false) }
 
 // All yields the texts in the order in which the body has them. The Text is the
@@ -86,6 +96,14 @@ func (s *Texts) All() iter.Seq[*Text] {
 
 // Changed reports whether a text was given other content.
 func (s *Texts) Changed() bool { return len(s.changes) > 0 || s.err != nil }
+
+// Drop lets go of the changes that no Apply has made, and gives back what their list
+// takes. Behind Apply there is nothing to drop, so whoever changes texts defers it for
+// the ways on which it gives up before that.
+func (s *Texts) Drop() {
+	s.budget.Release(listed(cap(s.changes)))
+	s.changes, s.err = nil, nil
+}
 
 // Apply puts the changes into the message, the event or the answer that the texts
 // are of, and does nothing where there are none. It is the last thing that a
@@ -129,10 +147,11 @@ type Text struct {
 	// tool call that the API gives in a string. Outside of its strings only what
 	// keeps it one may change: dialect.RedactJSON sees to that in a whole text, and
 	// a dialect.Arguments for each run in the pieces of one. Inside of them, what a
-	// reader sees may be an escape sequence.
+	// reader sees may be an escape sequence. So it may in a jsonPath, which has the
+	// same ones and is no JSON: one is marked where it may have a backslash.
 	JSON bool
-	// Repeat marks a text that the same stream has given before, and Echo one that
-	// the answer gives back of its request, which no model wrote.
+	// Repeat marks a text that the same stream, or the same body, has given before,
+	// and Echo one that the answer gives back of its request, which no model wrote.
 	Repeat, Echo bool
 
 	// Run names a text that arrives over many events, and is zero for any other.
@@ -157,16 +176,72 @@ type Text struct {
 func (t *Text) reset(content *dialect.Content, i, at int) {
 	c := &content.Texts[i]
 	p := &content.Parts[c.Part]
+	_, again, path := content.Place(i)
 	*t = Text{
 		Kind: p.Kind, Role: p.Role, Type: p.Type,
-		Name: c.Form == dialect.FormName || c.Span == p.Name, JSON: c.Form == dialect.FormJSON || c.Form == dialect.FormPartial,
-		Repeat: p.Repeat, Echo: p.Echo, Last: true,
+		Name:   c.Form == dialect.FormName || c.Span == p.Name,
+		JSON:   c.Form == dialect.FormJSON || c.Form == dialect.FormPartial || path && c.Escaped,
+		Repeat: p.Repeat || again, Echo: p.Echo, Last: true,
 		texts: t.texts, at: at, content: content, index: i,
 	}
 }
 
 // is makes t a text that reads as b.
 func (t *Text) is(b []byte) { t.bytes, t.read = b, true }
+
+// whole yields the texts of content, a body that is no event of a stream. One that
+// the body has in pieces comes once, at the place of the first (dialect.Content.Next),
+// so a Policy reads it as one text.
+func whole(content *dialect.Content, t *Text, yield func(*Text) bool) {
+	for i := range content.Texts {
+		next, first := content.Next(i)
+		if !first {
+			continue
+		}
+		if t.reset(content, i, i); next >= 0 {
+			t.is(t.texts.join(content, i))
+		}
+		if !yield(t) {
+			return
+		}
+	}
+}
+
+// joined returns, in buf where that has the room, what the pieces read as that make
+// one text with the text i of content.
+func joined(buf []byte, content *dialect.Content, i int) []byte {
+	if n := length(content, i); n > cap(buf) {
+		buf = make([]byte, 0, n)
+	}
+	buf = buf[:0]
+	for ; i >= 0; i, _ = content.Next(i) {
+		// A piece with escape sequences is written where it belongs at once.
+		buf = append(buf, content.TextBytes(buf[len(buf):], content.Texts[i])...)
+	}
+	return buf
+}
+
+// length returns how long the text i of content is in the body, with the pieces that
+// make one text with it.
+func length(content *dialect.Content, i int) int {
+	n := 0
+	for ; i >= 0; i, _ = content.Next(i) {
+		n += content.Texts[i].End - content.Texts[i].Start
+	}
+	return n
+}
+
+// longest returns the length of the longest text of content that takes a buffer to
+// read: one with escape sequences, or in pieces.
+func longest(content *dialect.Content) int {
+	most := 0
+	for i, t := range content.Texts {
+		if next, first := content.Next(i); first && (t.Escaped || next >= 0) {
+			most = max(most, length(content, i))
+		}
+	}
+	return most
+}
 
 // Bytes returns what the text reads as, whatever t.Set has made of it. Nobody
 // changes it, and it is valid as long as t.
@@ -243,21 +318,66 @@ func within(b Budget, first, most int64, work func(bound int64) (kept int64, err
 // body included.
 func changeBound(n int) int64 { return 4*int64(n) + 64<<10 }
 
-// rewritten returns body with the changes, as rewrite makes it of them within the
-// bound of the memory for that. The memory is reserved from b while it runs, and
-// held is how much of it stays so, for the new body: none where that is body
-// itself.
-func rewritten(b Budget, body []byte, changes []change, rewrite func(rs []dialect.Rewrite, most int64) ([]byte, error)) (out []byte, held int64, err error) {
+// rewritten returns body with the changes of texts of content, all that stands in it,
+// as rewrite makes it of them within the bound of the memory for that. No event of a
+// stream has such a body. The new content of a text that the body has in pieces goes
+// into those, within the same bound. The memory is reserved from b while it runs, and
+// held is how much of it stays so, for the new body: none where that is body itself.
+func rewritten(b Budget, body []byte, content *dialect.Content, changes []change, rewrite func(rs []dialect.Rewrite, most int64) ([]byte, error)) (out []byte, held int64, err error) {
+	// n is how many texts of the body change, and most the length of the longest of
+	// those that it has in pieces.
+	n, longest := 0, 0
+	for _, c := range changes {
+		if next, _ := content.Next(c.at); next >= 0 {
+			longest = max(longest, length(content, c.at))
+		}
+		for i := c.at; i >= 0; i, _ = content.Next(i) {
+			n++
+		}
+	}
 	most := changeBound(len(body))
-	room := most + listed(len(changes))
+	room := most + listed(n) + bufferSize(longest)
 	if err = b.Reserve(room); err != nil {
 		return nil, 0, err
 	}
-	if out, err = rewrite(rewrites(changes, 0), most); err == nil && !same(out, body) {
+	rs, most, err := placed(content, changes, n, longest, most)
+	if err == nil {
+		out, err = rewrite(rs, most)
+	}
+	if err == nil && !same(out, body) {
 		held = min(jsonval.AllocSize(int64(cap(out)), false), room)
 	}
 	b.Release(room - held)
 	return out, held, err
+}
+
+// placed returns the changes as those of the n texts of content that they are for, in
+// the order of these. longest is the length of the longest one that the body has in
+// pieces. What the pieces get counts against most, and left is what stays of that.
+func placed(content *dialect.Content, changes []change, n, longest int, most int64) (rs []dialect.Rewrite, left int64, err error) {
+	rs = make([]dialect.Rewrite, 0, n)
+	buf := make([]byte, 0, longest)
+	for _, c := range changes {
+		if next, _ := content.Next(c.at); next < 0 {
+			rs = append(rs, dialect.Rewrite{Text: c.at, With: c.with})
+			continue
+		}
+		before := joined(buf, content, c.at)
+		s := newSpread(before, c.with)
+		for i := c.at; i >= 0; i, _ = content.Next(i) {
+			start, size := s.at, content.TextLen(content.Texts[i])
+			part, ok := s.next(size)
+			if !ok {
+				continue
+			}
+			if most -= jsonval.AllocSize(int64(part.size(size)), false); most <= 0 {
+				return nil, 0, errTooLarge()
+			}
+			rs = append(rs, dialect.Rewrite{Text: i, With: part.apply(before[start : start+size])})
+		}
+	}
+	slices.SortFunc(rs, func(a, b dialect.Rewrite) int { return cmp.Compare(a.Text, b.Text) })
+	return rs, most, nil
 }
 
 // same reports whether a and b are the same bytes, not only equal ones. Those of

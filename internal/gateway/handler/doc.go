@@ -103,12 +103,15 @@
 // limit while a leg sent it is 413 RZ-RT-003; one whose read fails while a leg
 // sends it (its framing broke, it ended short of its declared length, its read
 // deadline passed) is no Upstream failure, and the request aborts. A leg
-// failure becomes the problem document of its RZ code; one with an RZ-UP code
-// is an Upstream failure, on which the Response Cache may still serve
-// stale-if-error. A Route that gates its response reads the Upstream body whole
-// before onResponse: over limits.maxResponseBodyBytes 502 RZ-UP-010, a spent
-// budget 503 RZ-RT-004, a body a deadline ended 504 RZ-UP-003, another failed
-// read 502 RZ-UP-004. onResponse runs on the response (executor.Run.Response).
+// failure becomes the problem document of its RZ code; one with an RZ-UP code,
+// or that of a model for which no provider answers, is an Upstream failure, on
+// which the Response Cache may still serve stale-if-error. A Forwarder that has
+// to know whether the client has left asks snapshot.Outbound.Gone. A Route that
+// gates its response reads the Upstream body whole before onResponse, or only
+// one that is no stream (snapshot.BodyNeeds.DocumentGate): over
+// limits.maxResponseBodyBytes 502 RZ-UP-010, a spent budget 503 RZ-RT-004, a
+// body a deadline ended 504 RZ-UP-003, another failed read 502 RZ-UP-004.
+// onResponse runs on the response (executor.Run.Response).
 //
 // # Served requests
 //
@@ -178,8 +181,10 @@
 // quota Policies recorded; the Node's Date on every generated response
 // and on a forwarded one without its own; no sniffed Content-Type. A
 // generated error carries the RFC 9457 problem document of its code with
-// the request's trace ID as requestId; a HEAD request, 1xx, 204 and 304
-// get the header section only. A buffered body is written whole; an
+// the request's trace ID as requestId, in the shape and with the header fields
+// that the clients of the Route's API expect where its Decoder knows them
+// (snapshot.Problems), whoever answers and however early; a HEAD request, 1xx,
+// 204 and 304 get the header section only. A buffered body is written whole; an
 // Upstream body is copied as it arrives through one 32 KiB buffer
 // (CopyBufferBytes), feeding the Response Cache tees, flushed after every
 // read when it has no Content-Length; client writes are outside
@@ -195,8 +200,9 @@
 //
 // # Streams
 //
-// A text/event-stream response with content, and one whose leg reads its
-// messages (snapshot.UpstreamResponse.Source), is a stream of messages
+// A text/event-stream response with content, one whose leg reads its
+// messages (snapshot.UpstreamResponse.Source), and one in a framing that the
+// Decoder of the Route knows (snapshot.Replayer), is a stream of messages
 // (docs/architecture/03-data-plane.md "Streaming",
 // docs/architecture/07-multi-protocol.md "Server-Sent Events"):
 //
@@ -229,8 +235,8 @@
 // the request aborts, and a client that went away or read too slowly gets
 // nothing and leaves no code. A Filter that ends a stream on purpose ends it
 // as a whole one, which the Response Cache still does not store. An event
-// stream is a session in the metrics, under the label sse, and has message
-// counts when its messages were read.
+// stream is a session in the metrics, under the label sse whatever its framing,
+// and has message counts when its messages were read.
 //
 // # Early Hints
 //

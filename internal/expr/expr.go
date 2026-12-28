@@ -322,6 +322,10 @@ type Refs struct {
 	StepBodies []string
 	// AnyStep is true for a non-constant steps key.
 	AnyStep bool
+	// InputTokens is true when ai.estimatedInputTokens is selected, or ai is
+	// passed on whole: the program needs the estimate of a model request, which
+	// is made only where something reads it.
+	InputTokens bool
 }
 
 // Program is an immutable compiled expression, safe for concurrent
@@ -604,7 +608,11 @@ type Tree interface {
 //
 // Both methods write the text into dst from its start, as far as dst reaches, and
 // return how long all of it is. They stop at a text of more than most bytes, and
-// return a number over most then. What they take beside dst, which is a list of
+// return a number over most then. Whoever writes a value that an expression made
+// names such a limit: the value may hold one part of a request in many places, as a
+// map() over one member of a body has another one in each of its elements, and its
+// text is longer than the request by any factor. What the methods take beside dst,
+// which is a list of
 // the names of each object that they are in, comes from b, or from no budget where
 // b is nil; an error of b is returned as it is, and nothing stays reserved.
 type Text interface {

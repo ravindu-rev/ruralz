@@ -446,6 +446,36 @@ func TestBreakerProbeLease(t *testing.T) {
 	}
 }
 
+// TestBreakerRefuses: Refuses says what Allow would answer in every state, and
+// neither takes the probe slot nor moves the breaker.
+func TestBreakerRefuses(t *testing.T) {
+	f := newBreakerFixture()
+	check := func(when string, refuses bool, state State) {
+		t.Helper()
+		for range 2 {
+			if got := f.b.Refuses(); got != refuses || f.b.State() != state {
+				t.Fatalf("%s: Refuses() = %v in state %v, want %v in %v", when, got, f.b.State(), refuses, state)
+			}
+		}
+	}
+	check("closed", false, StateClosed)
+	f.legs(t, 20, LegFailure)
+	check("open", true, StateOpen)
+	f.clk.Advance(24*time.Second - time.Nanosecond)
+	check("before openDuration has passed", true, StateOpen)
+	f.clk.Advance(time.Nanosecond)
+	check("when the probe is due", false, StateOpen)
+	probe, ok := f.b.AllowLease(&f.cfg, f.clk.Now().Add(time.Second))
+	if !ok {
+		t.Fatal("no probe")
+	}
+	check("with the probe in flight", true, StateHalfOpen)
+	f.clk.Advance(time.Second + DefaultOpenDuration)
+	check("once the lease of the probe has ended", false, StateHalfOpen)
+	f.b.Record(&f.cfg, probe, LegSuccess)
+	check("between two probes", false, StateHalfOpen)
+}
+
 // TestBreakerResult: gated legs are not counted; a connect error
 // counts only while more than 50% of the Endpoints are ejected.
 func TestBreakerResult(t *testing.T) {

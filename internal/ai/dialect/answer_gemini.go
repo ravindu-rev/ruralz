@@ -76,8 +76,8 @@ func (a *answer) geminiOutput(p jsonval.Pos) {
 		a.geminiFile(v)
 	}
 	if v := a.get(p, "functionCall"); a.present(v) {
-		a.geminiBlock(KindToolCall, false)
-		a.geminiCall(v)
+		a.geminiBlock(KindToolCall, a.out.flow.more)
+		a.out.flow.more = a.geminiCall(v, Run{Message: a.message, Block: a.block})
 		a.out.calls = true
 	}
 	if v := a.get(p, "executableCode"); a.object(v) {
@@ -109,8 +109,8 @@ func (a *answer) geminiOutput(p jsonval.Pos) {
 }
 
 // geminiBlock moves on to the block of the next part, which Gemini does not
-// number: text goes on in the block of the text before it, and anything else
-// has a block of its own.
+// number: text goes on in the block of the text before it, a call in that of the
+// call before it which has said so, and anything else has a block of its own.
 func (a *answer) geminiBlock(kind Kind, joins bool) {
 	f := &a.out.flow
 	if f.message != a.message {
@@ -118,8 +118,9 @@ func (a *answer) geminiBlock(kind Kind, joins bool) {
 	}
 	if !joins || f.kind != kind {
 		f.block++
+		f.open = nil
 	}
-	f.kind, a.block = kind, f.block
+	f.kind, f.more, a.block = kind, false, f.block
 }
 
 // geminiBlocked sorts the blockReason of a prompt.

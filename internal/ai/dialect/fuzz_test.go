@@ -36,6 +36,7 @@ func nested() map[string][]string {
 		"gemini-generate": {
 			`{"generation_config":null,"contents":{"parts":{"text":"x"}}}`,
 			`{"contents":[{"parts":[{"functionCall":{"args":null,"partialArgs":[{"stringValue":"a b"}]}},{"added":{"a":"b c"}},{"text":"x","added":"b c"}]}]}`,
+			`{"contents":[{"parts":[{"functionCall":{"partialArgs":[{"jsonPath":"$.a","stringValue":"a b","willContinue":true},{"jsonPath":"$.\u0061","stringValue":""}],"willContinue":true}}]},{"parts":[{"functionCall":{"partial_args":[{"json_path":"$.a","string_value":"c d"},{"jsonPath":"$.b","number_value" : 4711},{"stringValue":"x y","numberValue":1}]}}]}]}`,
 		},
 		"bedrock-converse": {
 			`{"messages":[{"role":"user","content":[{"cachePoint":{"type":"default"}},{"toolResult":{"toolUseId":"a","content":[{"cachePoint":{"type":"default"}},{"cachePoint":{"type":"x y"}}]}},{"cachePoint":{"type":"default"}}]}]}`,
@@ -64,6 +65,13 @@ func FuzzRequest(f *testing.F) {
 	for i, fx := range all {
 		f.Add(uint8(i), fx.body(f))
 		for _, body := range nested()[fx.name] {
+			f.Add(uint8(i), []byte(body))
+		}
+		if fx.name != "gemini-generate" {
+			continue
+		}
+		for _, parts := range strewn() {
+			body := `{"contents":[{"role":"model","parts":[` + strings.Join(parts, ",") + `]}]}`
 			f.Add(uint8(i), []byte(body))
 		}
 	}
@@ -120,6 +128,9 @@ func checkContent(t *testing.T, c *Content) {
 		if s.Form != FormNumber && (c.Body[s.Start] != '"' || c.Body[s.End-1] != '"') {
 			t.Fatalf("text %d is no string: %q", i, c.Raw(s.Span))
 		}
+		if n := len(c.TextBytes(nil, s)); c.TextLen(s) != n {
+			t.Fatalf("text %d, %q, reads as %d bytes, and its length is %d", i, c.Raw(s.Span), n, c.TextLen(s))
+		}
 		spans = append(spans, s.Span)
 	}
 	slices.SortFunc(spans, func(a, b Span) int { return a.Start - b.Start })
@@ -134,6 +145,56 @@ func checkContent(t *testing.T, c *Content) {
 	}
 	if size > len(c.Body) {
 		t.Fatalf("the pieces are %d bytes of a body of %d", size, len(c.Body))
+	}
+	checkStrings(t, c)
+}
+
+// checkStrings checks that each text of the body is a piece of one text and of no other,
+// that the pieces of a string of partialArgs are all in one, that no piece whose path
+// says a place is in the string of another place, and that other texts go on only in
+// those of their choice and kind.
+func checkStrings(t *testing.T, c *Content) {
+	t.Helper()
+	of, strung := make([]int, len(c.Texts)), map[Run]int{}
+	for i := range c.Texts {
+		next, first := c.Next(i)
+		if first == (of[i] != 0) {
+			t.Fatalf("text %d begins one: %t, and is a piece of the one of text %d", i, first, of[i]-1)
+		}
+		if first {
+			of[i] = i + 1
+		}
+		if next >= 0 {
+			if next <= i || of[next] != 0 {
+				t.Fatalf("text %d, a piece of the one of text %d, goes on with text %d", i, of[i]-1, next)
+			}
+			of[next] = of[i]
+		}
+		p := c.arg(i)
+		if p == nil {
+			if next < 0 {
+				continue
+			}
+			a, b := &c.Parts[c.Texts[i].Part], &c.Parts[c.Texts[next].Part]
+			if a.Kind > KindToolResult || a.Kind == KindToolCall || a.Kind != b.Kind || a.Type != b.Type || a.Message != b.Message {
+				t.Fatalf("text %d of the part %+v goes on in one of %+v", i, a, b)
+			}
+			if c.Texts[i].Form != FormString || c.Texts[next].Form != FormString {
+				t.Fatalf("%s goes on in %s, and no text does but a string", c.Raw(c.Texts[i].Span), c.Raw(c.Texts[next].Span))
+			}
+			continue
+		}
+		if had, ok := strung[p.run]; ok && had != of[i] {
+			t.Fatalf("the string %+v is in the texts %d and %d", p.run, had-1, of[i]-1)
+		}
+		strung[p.run] = of[i]
+		if p.path < 0 {
+			continue
+		}
+		place, ok := appendPlace(nil, c.TextBytes(nil, c.Texts[p.path]))
+		if ok == p.loose || ok && len(place) <= maxPlace && string(place) != p.run.Place {
+			t.Fatalf("the path %s says %s, %t, and is that of %+v", c.Raw(c.Texts[p.path].Span), place, ok, p.run)
+		}
 	}
 }
 
@@ -201,6 +262,9 @@ func edited(t *testing.T, fx fixture, r *Request) {
 		t.Fatalf("a body that decodes has no room for its edits: %v", err)
 	}
 	if err = jsonval.Validate(out, jsonval.ScanOptions{}); err != nil {
+		if errors.Is(err, jsonval.ErrDuplicateName) && twoValues(r) {
+			return
+		}
 		t.Fatalf("the edited body is no strict JSON: %v\n%s", err, out)
 	}
 	checkKept(t, r, out)
@@ -208,6 +272,10 @@ func edited(t *testing.T, fx fixture, r *Request) {
 	fx.path = r.Path(a.Model)
 	again, err := fx.decode(out)
 	if err != nil {
+		var refusal *Refusal
+		if errors.As(err, &refusal) && refusal.Reason == "is sent under both of its names" && twoValues(r) {
+			return
+		}
 		t.Fatalf("the edited body does not decode: %v\n%s", err, out)
 	}
 	checkContent(t, &again.Content)
@@ -240,6 +308,27 @@ func edited(t *testing.T, fx fixture, r *Request) {
 			t.Errorf("the text %q at %s is left", text, again.Field(s.Span))
 		}
 	}
+}
+
+// twoValues reports whether an entry of partialArgs has a string beside its number,
+// which has a string in its place then. No provider takes an entry with two values, and
+// the body with the two strings is refused: by Redact where both have one name, and
+// where one is stringValue and the other string_value by whoever reads it.
+func twoValues(r *Request) bool {
+	entry := func(t Text) string {
+		field := r.Field(t.Span)
+		return field[:strings.LastIndexByte(field, '.')]
+	}
+	strung := map[string]bool{}
+	for i, t := range r.Texts {
+		if r.arg(i) != nil {
+			strung[entry(t)] = true
+		}
+	}
+	return slices.ContainsFunc(r.Texts, func(t Text) bool {
+		_, ok := r.numberField(t)
+		return ok && strung[entry(t)]
+	})
 }
 
 // holds reports whether a string or a name of body has the text in it.
@@ -323,6 +412,9 @@ func checkKept(t *testing.T, r *Request, out []byte) {
 	}
 	for _, s := range r.Texts {
 		value(s.Span)
+		if name, ok := r.numberField(s); ok {
+			value(name)
+		}
 	}
 	for _, s := range r.logprobs {
 		value(s)

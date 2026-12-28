@@ -203,12 +203,16 @@ func (c *Call) Output() (tokens int64, capped bool) {
 func (c *Call) Share() Share { return c.share }
 
 // Vars returns the CEL variable ai, and nil before the request is decoded. A cap
-// that nobody sets and an estimate that nobody asks for read as 0.
+// that nobody sets and an estimate that nobody asks for read as 0, and the model
+// of a request that names none, for the model list, as "".
 func (c *Call) Vars() *expr.AI {
 	if !c.decoded {
 		return nil
 	}
-	v := &expr.AI{Model: c.model.Name, EstimatedInputTokens: c.input, Stream: c.stream}
+	v := &expr.AI{EstimatedInputTokens: c.input, Stream: c.stream}
+	if c.model != nil {
+		v.Model = c.model.Name
+	}
 	if c.output != nil {
 		v.MaxOutputTokens = *c.output
 	}

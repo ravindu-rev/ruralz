@@ -40,6 +40,13 @@ func TestSizes(t *testing.T) {
 		{reflect.TypeFor[Text](), textSize},
 		{reflect.TypeFor[Span](), spanSize},
 		{reflect.TypeFor[partialStart](), partialStartSize},
+		{reflect.TypeFor[string](), stringSize},
+		{reflect.TypeFor[argPiece](), argPieceSize},
+		{reflect.TypeFor[textLink](), textLinkSize},
+		{reflect.TypeFor[struct {
+			run Run
+			at  int
+		}](), runEntrySize},
 		{reflect.TypeFor[Tool](), toolSize},
 		{reflect.TypeFor[StoredID](), storedIDSize},
 		{reflect.TypeFor[slot](), slotSize},
@@ -450,6 +457,9 @@ func TestReadTakesWhatItSays(t *testing.T) {
 		frame{"many log probabilities", chat, FramingSSE, []byte(`data: {"choices":[` + strings.Repeat(`{"logprobs":{"content":[]}},`, n/28) + "{}]}\n\n")},
 		frame{"many stored IDs", streamOf(v1alpha1.AIDialectOpenAI, APIResponses), FramingSSE, []byte(`data: {"type":"response.completed","response":{"id":"r","output":[` + strings.Repeat(`{"type":"reasoning","id":"a"},`, n/30) + "{}]}}\n\n")},
 		frame{"stored IDs in many data lines", streamOf(v1alpha1.AIDialectOpenAI, APIResponses), FramingSSE, []byte("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[\n" + strings.Repeat("data:{\"type\":\"reasoning\",\"id\":\"a\"},\n", n/35) + "data: {}]}}\n\n")},
+		frame{"many pieces of arguments", streamOf(v1alpha1.AIDialectGemini, APIGemini), FramingSSE, []byte(`data: {"candidates":[{"content":{"parts":[{"functionCall":{"partialArgs":[` + strings.Repeat(`{"jsonPath":"$.a","stringValue":"b"},`, n/40) + `{}]}}]}}]}` + "\n\n")},
+		frame{"many paths of arguments", streamOf(v1alpha1.AIDialectGemini, APIGemini), FramingSSE, []byte(`data: {"candidates":[{"content":{"parts":[{"functionCall":{"partialArgs":[` + numbered(n/40, func(i string) string { return `{"jsonPath":"$.a` + i + `","stringValue":"b"},` }) + `{}]}}]}}]}` + "\n\n")},
+		frame{"many pieces of arguments in a document", Format{Dialect: v1alpha1.AIDialectGemini, API: APIGemini, Operation: OpGenerate}, FramingNone, []byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"partialArgs":[` + numbered(n/40, func(i string) string { return `{"jsonPath":"$.a` + i + `","stringValue":"b"},` }) + `{}]}}]}}]}`)},
 		frame{"many headers", converse, FramingEvents, []byte(awsMessage(t, `{"message":"slow down"}`, append(many, ":message-type", "exception", ":exception-type", "throttlingException")...))},
 		frame{"a long error in a header", converse, FramingEvents, []byte(awsMessage(t, long, ":message-type", "error", ":error-code", "x", ":error-message", strings.Repeat("a\xff", 1<<14)))},
 	)
@@ -687,6 +697,9 @@ func TestRedactionTakesWhatItSays(t *testing.T) {
 		{"all strings of arguments", call(`[` + strings.Repeat(`\"a\",`, n/6) + `1]`), "", 2*n + perValue*n/6},
 		{"all of arguments with little to replace", call(`[` + strings.Repeat(`\"\",`, n/5) + `1]`), "", 2 * n},
 		{"arguments that are no JSON", call(strings.Repeat(`secret\n`, n/8)), "secret", n},
+		{"all strings of arguments that break", call(`[` + strings.Repeat(`\"a\",`, n/6) + `,`), "", n + perValue*n/6},
+		{"all numbers of arguments that break", call(`[` + digits + `,,`), "", n + perValue*n/2},
+		{"all strings of arguments that nest too deep for a scanner", call(strings.Repeat(`[`, jsonval.MaxDepthLimit+1) + strings.Repeat(`\"a\",`, n/6)), "", n + perValue*n/6},
 		{
 			"a name in a schema",
 			`{"model":"m","messages":[` + saysHi + `],"tools":[{"type":"function","function":{"name":"f","parameters":{"secret":[` + digits + `]}}}]}`,

@@ -41,6 +41,10 @@ type Format struct {
 	// the model that the provider got.
 	legacy, base64 bool
 	model          string
+	// texts is how many texts a request for embeddings or for a moderation has.
+	// The answer has one result for each: one that has another number of them says
+	// nothing about some text, and nobody knows of which.
+	texts int
 }
 
 // Format returns how a provider answers the native request r.
@@ -117,7 +121,9 @@ const (
 	StopPolicy
 	// StopGuardrail is a guardrail that the request itself configures.
 	StopGuardrail
-	// StopError is a failure of the model or the provider.
+	// StopError is a failure of the model or the provider. A Reader reports the
+	// one of the provider as the Failure of its Event too, and leaves the output
+	// that a model has spoiled to the client, whose API has a word for that.
 	StopError
 	// StopOther is any other reason.
 	StopOther
@@ -223,7 +229,8 @@ type Event struct {
 	tags []edit
 	// over are the open parts of the stream that end with the frame, and ending
 	// the runs of text that do. An event that Late writes starts with head, and
-	// has the number sequence.
+	// has the number sequence, which is that of the last event of Responses up to
+	// this one, and -1 in front of the first.
 	over     []int
 	ending   []openRun
 	head     []byte
@@ -352,10 +359,14 @@ type Reader struct {
 	// Reader remembers of it in all.
 	open    map[int]*openPart
 	entries int
-	// ended are the output items of a Responses stream that have ended, and
-	// sequence is the number of its last event, -1 before the first one.
-	ended    endedItems
-	sequence int64
+	// most are the largest numbers of entries, of runs and of items that ended
+	// ahead that there have been at once: a map keeps the room it has grown to.
+	most struct{ entries, runs, ended int }
+	// ended are the output items of a Responses stream that have ended, sequence
+	// is the number of its last event, -1 before the first one, and sent that of
+	// the last one that the client has got.
+	ended          endedItems
+	sequence, sent int64
 	// flow is the last part of a Gemini stream, and before what it was in front
 	// of the last frame. closed is set once the JSON array that the stream may be
 	// has ended.
@@ -410,6 +421,11 @@ type givenText struct {
 type flow struct {
 	message, block int
 	kind           Kind
+	// more says that the last part is a call which goes on in the next one, and open
+	// are the places of its strings that wait for another piece, the one that has had
+	// a piece last behind the others. Nobody changes the list.
+	more bool
+	open []string
 }
 
 // maxEntries bounds what a Reader remembers of the open parts of one stream.
@@ -448,7 +464,7 @@ func (e *endedItems) add(i int) {
 func NewReader(f Format, framing Framing, o AnswerOptions) *Reader {
 	return &Reader{
 		Outcome: Outcome{format: f}, framing: framing, maxCost: o.MaxCost, tagger: newTagger(o),
-		flow: flow{block: -1}, sequence: -1, follows: o.Runs,
+		flow: flow{block: -1}, sequence: -1, sent: -1, follows: o.Runs,
 	}
 }
 
@@ -456,10 +472,41 @@ func NewReader(f Format, framing Framing, o AnswerOptions) *Reader {
 // the one keeps the other. An error matches ErrMalformed, for a frame that
 // is not what the API documents, or jsonval.ErrTooLarge; the answer cannot
 // go on after either.
-func (r *Reader) Read(frame []byte) (*Event, error) {
-	// A stream may pause after a long frame, and nobody reserves memory for that.
-	defer r.index.Clear()
-	return r.next(frame, &budget{max: r.maxCost})
+func (r *Reader) Read(frame []byte) (*Event, error) { return r.ReadWith(frame, nil) }
+
+// ReadWith is Read, which has m reserve what it takes: what the Event holds,
+// Event.Cost in all, what Event.Bytes takes for it, what is gone with the
+// reading, and what the Reader keeps, of which Kept says how much that is.
+func (r *Reader) ReadWith(frame []byte, m Memory) (*Event, error) {
+	defer r.release()
+	return r.next(frame, &budget{max: r.maxCost, memory: m})
+}
+
+// release lets go of the frame that was read, and of what that took for the one
+// at hand alone: a stream may pause after a long frame, and nobody reserves
+// memory for that. The Event keeps what it refers to.
+func (r *Reader) release() {
+	r.index.Clear()
+	r.side = Request{}
+}
+
+const (
+	// readerBytes is what a Reader takes with nothing in it.
+	readerBytes = 4 << 10
+	// entryBytes, runBytes and endedBytes are what a Reader keeps at the most for
+	// each part that is open, for each run of text that is, and for each item that
+	// ended ahead of others: the room of the maps that they are in.
+	entryBytes = 512
+	runBytes   = 4*openRunSize + maxAddress
+	endedBytes = 64
+)
+
+// Kept returns a bound of the memory that r has in use between two frames, in
+// bytes, beside that of its AnswerOptions, for a caller that reserves it: a few
+// KiB for most streams, and less than 2 MiB for any.
+func (r *Reader) Kept() int64 {
+	return readerBytes + r.index.Kept() + 8*int64(cap(r.known)) +
+		int64(r.most.entries)*entryBytes + int64(r.most.runs)*runBytes + int64(r.most.ended)*endedBytes
 }
 
 // next is Read with what it takes on the budget b.
@@ -491,6 +538,10 @@ func (r *Reader) next(frame []byte, b *budget) (*Event, error) {
 	if err != nil {
 		return nil, err
 	}
+	e.sequence = r.sequence
+	r.most.entries = max(r.most.entries, r.entries)
+	r.most.runs = max(r.most.runs, len(r.runs))
+	r.most.ended = max(r.most.ended, len(r.ended.ahead))
 	if len(frame) > 0 {
 		r.lacks = lacks(r.framing, frame)
 	}
@@ -503,13 +554,28 @@ func (r *Reader) next(frame []byte, b *budget) (*Event, error) {
 // hold several frames, each of at most maxFrame bytes, and its events have
 // neither tags nor runs that end with them: those of the frame hold for them.
 func (r *Reader) Again(data []byte, maxFrame int) ([]*Event, error) {
+	return r.AgainWith(data, maxFrame, nil)
+}
+
+// AgainWith is Again, which has m reserve what it takes as ReadWith does.
+func (r *Reader) AgainWith(data []byte, maxFrame int, m Memory) ([]*Event, error) {
+	// The Framer takes a copy of what is behind the last whole frame.
+	b := budget{memory: m}
+	if err := b.beside(readerBytes + taken(int64(len(data)))); err != nil {
+		return nil, err
+	}
 	again := NewReader(r.format, r.framing, AnswerOptions{MaxCost: r.maxCost})
-	again.flow, again.sequence = r.before, r.sequence
+	again.flow, again.entries, again.sequence = r.before, len(r.before.open), r.sequence
 	f := NewFramer(r.framing, maxFrame)
 	var events []*Event
 	read := func(frame []byte) error {
-		// The frame may be in a buffer that the next one overwrites.
-		e, err := again.Read(slices.Clone(frame))
+		// The frame may be in a buffer that the next one overwrites. The list of
+		// events doubles its room when that is full.
+		err := b.beside(taken(int64(len(frame))) + 32)
+		if err != nil {
+			return err
+		}
+		e, err := again.ReadWith(slices.Clone(frame), m)
 		if err == nil {
 			events = append(events, e)
 		}
@@ -545,7 +611,7 @@ func (r *Reader) failure(e *Event, b *budget) (err error) {
 	f := &e.framed
 	f.failure = true
 	e.Body, err = openText(&r.index, f.payload, b)
-	if errors.Is(err, jsonval.ErrTooLarge) {
+	if spent(err) {
 		return err
 	}
 	if err != nil || len(f.message.Text(eventstream.HeaderErrorMessage)) > 0 {
@@ -634,13 +700,19 @@ func (a *answer) payload() {
 // index is of a copy then, which has another character of the same length
 // in its place, and the client gets the bytes as they came.
 //
-// The index is not on the budget b, but no larger than what that has left. The
-// copy is on it.
+// The index is not on the budget b, but no larger than what that has left, and
+// the Memory of b has it before it is taken. The copy is on the budget.
 func openText(x *jsonval.Index, text []byte, b *budget) ([]byte, error) {
+	if err := b.index(text); err != nil {
+		return nil, err
+	}
 	o := jsonval.IndexOptions{MaxDepth: jsonval.MaxDepthLimit, MaxCost: b.left(), AllowDuplicateNames: true}
 	err := x.Reset(text, o)
 	if errors.Is(err, jsonval.ErrInvalidUTF8) || errors.Is(err, jsonval.ErrSurrogate) {
-		if err = b.take(taken(int64(len(text)))); err != nil {
+		if err = b.take(taken(int64(len(text)))); err == nil {
+			err = b.index(text)
+		}
+		if err != nil {
 			return nil, err
 		}
 		text, o.MaxCost = repair(text), b.left()
@@ -654,6 +726,27 @@ func openText(x *jsonval.Index, text []byte, b *budget) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
+}
+
+// index has the Memory cover the index of text, which nobody has read yet: an
+// entry for each byte that stands in front of a value or a name at most, and for
+// the text itself. Such a byte may be one of a string. An Index has room for a few
+// hundred at first.
+func (b *budget) index(text []byte) error {
+	if b.memory == nil {
+		return nil
+	}
+	n := int64(1)
+	for _, c := range text {
+		if c == ',' || c == ':' || c == '{' || c == '[' {
+			n++
+		}
+	}
+	n = taken(max(n, 256) * jsonval.IndexEntryBytes)
+	if b.max > 0 {
+		n = min(n, b.left())
+	}
+	return b.reserve(n)
 }
 
 // repair returns text with every byte that is no UTF-8 and every escape of
@@ -694,16 +787,16 @@ func repair(text []byte) []byte {
 
 // hexUnit returns the UTF-16 code unit of the \u escape that text starts
 // with.
-func hexUnit(text []byte) (unit uint32, ok bool) {
+func hexUnit(text []byte) (unit rune, ok bool) {
 	if len(text) < 6 || text[0] != '\\' || text[1] != 'u' {
 		return 0, false
 	}
 	for _, c := range text[2:6] {
 		switch {
 		case c >= '0' && c <= '9':
-			unit = unit<<4 | uint32(c-'0')
+			unit = unit<<4 | rune(c-'0')
 		case c|0x20 >= 'a' && c|0x20 <= 'f':
-			unit = unit<<4 | uint32(c|0x20-'a'+10)
+			unit = unit<<4 | rune(c|0x20-'a'+10)
 		default:
 			return 0, false
 		}
@@ -819,6 +912,13 @@ func (a *answer) number(p jsonval.Pos, i, limit int) int {
 // answer.
 const maxIndex = 1 << 16
 
+// inBlock gives the parts from first on the number of the block that they are in.
+func (a *answer) inBlock(first, block int) {
+	for i := first; i < len(a.c.Parts); i++ {
+		a.c.Parts[i].Block = block
+	}
+}
+
 // tooMany ends an answer with more parts than a Reader keeps apart.
 func (a *answer) tooMany() {
 	if a.err == nil {
@@ -832,6 +932,9 @@ func (a *answer) remember(i int) *openPart {
 	r := a.out
 	if r.entries >= maxEntries {
 		a.tooMany()
+		return nil
+	}
+	if a.aside(entryBytes); a.err != nil {
 		return nil
 	}
 	if r.open == nil {
@@ -888,6 +991,13 @@ func (a *answer) finish() {
 	r.HasContent = r.HasContent || a.filled()
 	if a.e.delta {
 		a.pieces()
+	}
+	a.join(&r.before, &r.flow)
+	if r.entries += len(r.flow.open) - len(r.before.open); r.entries > maxEntries {
+		a.tooMany()
+	}
+	if a.whole {
+		a.link()
 	}
 	a.runs()
 	for _, i := range a.e.over {

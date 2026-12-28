@@ -76,11 +76,17 @@ func (g *Buffer) Release() {
 // empty. A body passing limit is ErrTooLarge, detected by reading at most
 // one byte past it. ctx is checked between reads; the read deadline of the
 // client connection bounds a stalled client. The gauge records the
-// reservation on the request's stripe s. On any error the reservation is
-// returned and no Buffer is returned.
+// reservation on the request's stripe s. On any error, and when r panics, the
+// reservation is returned and no Buffer is returned.
 func ReadGate(ctx context.Context, r io.Reader, declared, limit int64, bud *Budget, s emit.Stripe) (*Buffer, error) {
-	g := &Buffer{}
-	if err := g.fill(ctx, r, declared, limit, bud, s); err != nil {
+	g, returned := &Buffer{}, false
+	defer func() {
+		if !returned {
+			g.Release()
+		}
+	}()
+	err := g.fill(ctx, r, declared, limit, bud, s)
+	if returned = true; err != nil {
 		return nil, err
 	}
 	return g, nil

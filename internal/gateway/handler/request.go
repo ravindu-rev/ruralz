@@ -138,10 +138,11 @@ type state struct {
 
 	// streaming is what the request holds of a stream or session, and guard
 	// watches the writes of a stream the handler sends; the pooled guard keeps
-	// its timer. admitFn is admit, made once.
+	// its timer. admitFn is admit and goneFn clientGone, each made once.
 	streaming
 	guard   writeGuard
 	admitFn func(status int, h http.Header) bool
+	goneFn  func() bool
 
 	// caller is the request an internal request is made for, nil for a
 	// client's own, and only the name of the one Route that may answer it.
@@ -162,7 +163,7 @@ type state struct {
 // newState returns a state for h; its hooks and its Call are made once.
 func newState(h *Handler) *state {
 	st := &state{h: h}
-	st.cancelFn, st.admitFn, st.internalFn = st.cancelRoot, st.admit, st.internal
+	st.cancelFn, st.admitFn, st.goneFn, st.internalFn = st.cancelRoot, st.admit, st.clientGone, st.internal
 	st.guard.clk, st.guard.cut = h.clk, st.cutWrites
 	st.call.st = st
 	return st
@@ -704,10 +705,10 @@ func (st *state) requestPhases(ctx context.Context, rt *snapshot.Route) *filter.
 	if rt.Decoder != nil {
 		st.x.Enter(nil, phase.OnRequestBody, nil)
 		v, refused := rt.Decoder.Decode(ctx, st.x.Exchange())
+		st.x.SetProtocol(v)
 		if refused != nil {
 			return refused
 		}
-		st.x.SetProtocol(v)
 		if s, ok := v.(snapshot.Streamed); ok && s.Streamed() {
 			if !st.enterShare() {
 				return st.nodeResponse(codeFull)
@@ -821,7 +822,7 @@ func requestCode(err error) string {
 func (st *state) outbound() *snapshot.Outbound {
 	o := st.x.Outbound()
 	o.Trace, o.Deadline, o.Hooks, o.Via = &st.decision, st.deadline, st.run, viaEntry(st.r)
-	o.Excluder, o.Reached = &st.up, &st.reached
+	o.Excluder, o.Reached, o.Gone = &st.up, &st.reached, st.goneFn
 	o.Messages.MaxBytes = st.snap.Gateway.Limits.MaxResponseBodyBytes
 	if st.caller != nil {
 		// The Node itself reads the response, and the credentials the request
@@ -927,9 +928,10 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 	st.stream, st.leg = u.Body, u.Leg
 	if u.Generated != nil {
 		x.SetResponse(u)
-		return executor.ResponseGenerated
+		return kindOf(u.Generated.Code)
 	}
-	if st.streamed(u) {
+	streamed := st.streamed(u)
+	if streamed {
 		if gen := st.openStream(ctx, u); gen != nil {
 			// The exchange learns of the Upstream's response all the same: it
 			// may have changed what the Response Cache holds.
@@ -940,7 +942,7 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 	}
 	x.SetResponse(u)
 	st.stream, st.upTrailer = u.Body, u.Trailer
-	if !st.gates() {
+	if !st.gates(streamed) {
 		return executor.ResponseUpstream
 	}
 	err := x.GateResponse(ctx)
@@ -960,11 +962,13 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 	return kindOf(code)
 }
 
-// gates reports whether the response of the request's leg is read whole before
-// the response Phases run: where a Policy of the Route reads it so, for an
-// internal request, whose caller gets it whole, and for a unary call, whose reply
-// is one message.
-func (st *state) gates() bool { return st.caller != nil || st.unary || st.route.Body.ResponseGate }
+// gates reports whether the response of the request's leg, a stream of messages
+// or not, is read whole before the response Phases run: where a Policy of the
+// Route reads it so, for an internal request, whose caller gets it whole, and for a
+// unary call, whose reply is one message.
+func (st *state) gates(streamed bool) bool {
+	return st.caller != nil || st.unary || st.route.Body.ResponseGate || st.route.Body.DocumentGate && !streamed
+}
 
 // redirectTo returns a redirect Route's answer, the response onResponse
 // runs on: the redirect status with the Location r builds from the
@@ -1066,10 +1070,11 @@ func (st *state) clientGone() bool {
 }
 
 // kindOf returns the kind of a Node-generated response with code: an
-// Upstream failure for an RZ-UP code, whose response the Response Cache may
-// still replace under stale-if-error; generated otherwise.
+// Upstream failure where the Upstream, or every provider of a model, could not
+// answer, whose response the Response Cache may still replace under
+// stale-if-error; generated otherwise.
 func kindOf(code string) executor.ResponseKind {
-	if strings.HasPrefix(code, upstreamArea) {
+	if emit.OriginOf(code, false) == emit.OriginDependency {
 		return executor.ResponseUpstreamError
 	}
 	return executor.ResponseGenerated

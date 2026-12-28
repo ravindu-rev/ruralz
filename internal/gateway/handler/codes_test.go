@@ -48,10 +48,17 @@ func TestStatusTable(t *testing.T) {
 }
 
 // TestKindOf checks which Node-generated responses are Upstream failures
-// the Response Cache may replace.
+// the Response Cache may replace: those of a leg, and those of a model without a
+// provider that answers.
 func TestKindOf(t *testing.T) {
-	if kindOf("RZ-UP-005") != executor.ResponseUpstreamError || kindOf("RZ-RT-007") != executor.ResponseGenerated {
-		t.Error("kindOf: an RZ-UP code is an Upstream failure, any other generated")
+	for code, want := range map[string]executor.ResponseKind{
+		"RZ-UP-005": executor.ResponseUpstreamError, "RZ-AI-004": executor.ResponseUpstreamError,
+		"RZ-AI-005": executor.ResponseUpstreamError, "RZ-AI-013": executor.ResponseUpstreamError,
+		"RZ-RT-007": executor.ResponseGenerated, "RZ-AI-002": executor.ResponseGenerated, "": executor.ResponseGenerated,
+	} {
+		if got := kindOf(code); got != want {
+			t.Errorf("kindOf(%q) = %v, want %v", code, got, want)
+		}
 	}
 }
 

@@ -56,11 +56,20 @@ func base64Floats(v []float64) string {
 //   - https://github.com/openai/openai-python/blob/main/src/openai/types/create_embedding_response.py,
 //     which the /v1/ surface of ollama follows, and EmbeddingResponse of
 //     https://docs.mistral.ai/openapi.yaml;
-//   - https://ai.google.dev/api/embeddings;
+//   - https://ai.google.dev/api/embeddings, and for a batch, whose answer has no
+//     usage, BatchEmbedContentsResponse of
+//     https://github.com/googleapis/googleapis/blob/master/google/ai/generativelanguage/v1beta/generative_service.proto;
 //   - https://docs.ollama.com/api/embed.
 func embedding(d v1alpha1.AIDialect, q *request, vectors [][]float64, input int64, mint func(string) string) object {
 	switch q.wire {
 	case wireGemini:
+		if q.batch {
+			all := make([]object, 0, len(vectors))
+			for _, v := range vectors {
+				all = append(all, object{{"values", v}})
+			}
+			return object{{"embeddings", all}}
+		}
 		var values []float64
 		if len(vectors) > 0 {
 			values = vectors[0]

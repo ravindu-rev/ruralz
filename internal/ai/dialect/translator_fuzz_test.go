@@ -176,6 +176,8 @@ func FuzzTranslator(f *testing.F) {
 		add(stream, stream.Framing(""), []byte(body))
 		add(answerOf(a.dialect, false), FramingNone, []byte(a.document))
 	}
+	add(answerOf(v1alpha1.AIDialectOllama, false), FramingNone,
+		[]byte(`{"choices":[{"message":{"content":"a"},"logprobs":{"content":[{"token":"a","logprob":-1e999,"bytes":[0.0]}]}}]}`))
 	f.Fuzz(func(t *testing.T, which uint8, cut uint16, body []byte) {
 		s := all[int(which)%len(all)]
 		if s.framing == FramingEvents {

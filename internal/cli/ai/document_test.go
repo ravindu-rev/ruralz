@@ -187,7 +187,7 @@ func TestCountDocument(t *testing.T) {
 		v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic, v1alpha1.AIDialectGemini,
 		v1alpha1.AIDialectBedrock, v1alpha1.AIDialectMistral, v1alpha1.AIDialectOllama,
 	} {
-		op, err := operationOf(dialect, "", "MODEL", testPrompt)
+		op, err := operationOf(dialect, "MODEL", testPrompt)
 		row := rows["`"+string(dialect)+"`"]
 		if err != nil || len(row) != 4 {
 			t.Errorf("%s: %v, and the row %q", dialect, err, row)

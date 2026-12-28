@@ -96,7 +96,10 @@
 // its own. The leg returns a Source with it, in
 // snapshot.UpstreamResponse.Source, which reads the chunks, decodes them for
 // Filters and frames an early end; the request handler does the rest,
-// deadlines, flushing, going away and the records included. NewReader gives
+// deadlines, flushing, going away and the records included. What decoding a chunk
+// takes is the stream's too: Half.Work has it until Done, Half.Grab without a wait
+// for a Codec, and Half.Keep what stays with the Source between two chunks.
+// NewReader gives
 // the same stream to a caller that reads it whole.
 //
 // # Going away

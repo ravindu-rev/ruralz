@@ -10,9 +10,12 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"weak"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect/eventstream"
@@ -60,6 +63,21 @@ func streams() []streamed {
 		`{"candidates":[{"content":{"parts":[{"text":"t"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2},"modelVersion":"m"}`,
 	}
 	generated := []string{"think secret", "a secret b secret"}
+	// Vertex AI gives the strings of arguments in pieces, each with its place.
+	calling := func(call string) string {
+		return `{"candidates":[{"content":{"parts":[{"functionCall":{` + call + `}}],"role":"model"},"index":0}],"modelVersion":"m"}`
+	}
+	pieces := []string{
+		calling(`"name":"f","willContinue":true`),
+		calling(`"partialArgs":[{"jsonPath":"$.q","stringValue":"a sec","willContinue":true}],"willContinue":true`),
+		calling(`"partialArgs":[{"jsonPath":"$.q","stringValue":"ret b se","willContinue":true},{"jsonPath":"$.n","numberValue":5}],"willContinue":true`),
+		calling(`"partialArgs":[{"jsonPath":"$.q","stringValue":"cret"},{"jsonPath":"$['the secret'][0]","stringValue":"sec","willContinue":true}],"willContinue":true`),
+		calling(`"partialArgs":[{"jsonPath":"$['the secret'][0]","stringValue":"ret or se","willContinue":true}],"willContinue":true`),
+		calling(""),
+		calling(`"name":"g","partialArgs":[{"stringValue":"secret or sec","willContinue":true}],"willContinue":true`),
+		`{"candidates":[{"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2},"modelVersion":"m"}`,
+	}
+	pieced := []string{"a secret b secret", "secret or se", "secret or sec"}
 	chatFrames := []string{
 		`{"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}`,
 		`{"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"a sec"},"finish_reason":null}]}`,
@@ -120,6 +138,12 @@ func streams() []streamed {
 			"generateContent as an array",
 			modelcalltest.Request{Dialect: v1alpha1.AIDialectGemini, Path: "/v1beta/models/chat:streamGenerateContent", Body: gemini},
 			array, generate, generated,
+		},
+		{"generateContent with arguments in pieces", modelcalltest.Request{Dialect: v1alpha1.AIDialectGemini, Stream: true, Body: gemini}, sse, pieces, pieced},
+		{
+			"generateContent with arguments in pieces as an array",
+			modelcalltest.Request{Dialect: v1alpha1.AIDialectGemini, Path: "/v1beta/models/chat:streamGenerateContent", Body: gemini},
+			array, pieces, pieced,
 		},
 		{
 			"Converse",
@@ -194,10 +218,11 @@ func (s streamed) body(t testing.TB) string {
 }
 
 // client is what a client makes of a stream: every run put together, the texts
-// that come whole, and how it ended.
+// that come whole, how many of the pieces say where they stand, and how it ended.
 type client struct {
 	runs    []string
 	whole   []string
+	paths   int
 	outcome *dialect.Outcome
 }
 
@@ -225,7 +250,11 @@ func read(t testing.TB, x *modelcalltest.Exchange, contentType, body string) cli
 			text := string(e.TextBytes(nil, e.Texts[i]))
 			run, ok := e.Run(i)
 			if !ok {
-				out.whole = append(out.whole, text)
+				if _, _, place := e.Place(i); place {
+					out.paths++
+				} else {
+					out.whole = append(out.whole, text)
+				}
 				continue
 			}
 			n, open := at[run]
@@ -571,6 +600,66 @@ func TestChunkOf(t *testing.T) {
 	}
 }
 
+// TestStreamLetsGo: after Clear a Stream refers to nothing of the last event any more,
+// neither to its bytes nor to what a Plugin has made of it, and has no value for one.
+// Until then it holds all of that.
+func TestStreamLetsGo(t *testing.T) {
+	s := chatStream()
+	x := modelcalltest.New(t, s.request)
+	for _, cleared := range []bool{false, true} {
+		data := []byte(`data: {"choices":[{"index":0,"delta":{"content":"` + strings.Repeat("a", 1<<10) + `"}}]}` + "\n\n")
+		reader := dialect.NewReader(x.Format(), dialect.FramingSSE, dialect.AnswerOptions{Runs: true})
+		e, err := reader.Read(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var made weak.Pointer[dialect.Event]
+		stream := x.Call.NewStream(func(data []byte) ([]*dialect.Event, error) {
+			again, err := reader.Again(data, 1<<20)
+			if err == nil {
+				made = weak.Make(again[0])
+			}
+			return again, err
+		})
+		event, sent := weak.Make(e), weak.Make(&data[0])
+		stream.Next(e, data)
+		value := weak.Make(stream.Value(bytes.ReplaceAll(data, []byte("a"), []byte("b"))))
+		if cleared {
+			stream.Clear()
+		}
+		runtime.GC()
+		for name, held := range map[string]bool{
+			"the event": event.Value() != nil, "its bytes": sent.Value() != nil,
+			"the event of a Plugin": made.Value() != nil, "the value of that": value.Value() != nil,
+		} {
+			if held == cleared {
+				t.Errorf("after Clear: %t, the Stream holds %s: %t", cleared, name, held)
+			}
+		}
+		chunk := &filtertest.Exchange{ChunkV: &filtertest.Chunk{Decoded: stream.Value([]byte("data: 1\n\n"))}}
+		if _, err := modelcall.ChunkOf(chunk); errors.Is(err, filter.ErrNotAvailable) != cleared {
+			t.Errorf("after Clear: %t, ChunkOf = %v", cleared, err)
+		}
+	}
+}
+
+// TestReplayed: the chunk of an answer that was read whole has no text for a
+// Policy, and is no error.
+func TestReplayed(t *testing.T) {
+	x := &filtertest.Exchange{ChunkV: &filtertest.Chunk{Bytes: []byte("data: 1\n\n"), Decoded: modelcall.Replayed()}}
+	c, err := modelcall.ChunkOf(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := c.Texts()
+	for text := range texts.All() {
+		t.Errorf("a replayed chunk has the text %q", text.Bytes())
+	}
+	if err := texts.Apply(t.Context(), x); err != nil {
+		t.Errorf("Apply = %v", err)
+	}
+}
+
 // TestAnswerOfEveryAPI reads a stream that the Node holds: each run is one text,
 // and a change of it is spread over the events that it came in.
 func TestAnswerOfEveryAPI(t *testing.T) {
@@ -591,7 +680,7 @@ func TestAnswerOfEveryAPI(t *testing.T) {
 					t.Errorf("the answer reads as %q, without the run %q", got, run)
 				}
 			}
-			if len(got) != len(before.runs)+len(before.whole) {
+			if len(got) != len(before.runs)+len(before.whole)+before.paths {
 				t.Errorf("the answer has the texts %q, want %q and %q", got, before.runs, before.whole)
 			}
 			if err := texts.Apply(t.Context(), x); err != nil {
@@ -679,6 +768,12 @@ func TestAnswerDocument(t *testing.T) {
 			[]string{"a secret"},
 		},
 		{
+			"generateContent with arguments in pieces",
+			modelcalltest.Request{Dialect: v1alpha1.AIDialectGemini, Body: `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`},
+			`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"f","partialArgs":[{"jsonPath":"$.q","stringValue":"secret, <secret>"}],"willContinue":true}},{"functionCall":{"partialArgs":[{"jsonPath":"$.q","stringValue":" and \u00e9"}]}}],"role":"model"},"finishReason":"STOP"}]}`,
+			[]string{"f", "$.q", "secret, <secret> and é", "$.q"},
+		},
+		{
 			"Converse",
 			modelcalltest.Request{Dialect: v1alpha1.AIDialectBedrock, Body: `{"messages":[{"role":"user","content":[{"text":"hello"}]}]}`},
 			`{"output":{"message":{"role":"assistant","content":[{"text":"a secret"}]}},"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3}}`,
@@ -713,6 +808,248 @@ func TestAnswerDocument(t *testing.T) {
 				t.Errorf("the client gets %s\nwant %s", got, want)
 			}
 		})
+	}
+}
+
+// TestAnswerInLists: an answer that is one document may have a text in several strings
+// of a list. A Policy reads it as one, at the place of the first, and what changes goes
+// into the strings that had it (docs/architecture/06-ai-llm-gateway.md "Pattern and
+// deny-list detectors").
+func TestAnswerInLists(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		dialect v1alpha1.AIDialect
+		request string
+		// body has the strings of one text in the places of the @, at the field that the
+		// first has, and others are its other texts.
+		body, field string
+		others      []string
+	}{
+		{
+			"the parts of Gemini", v1alpha1.AIDialectGemini, `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`,
+			`{"candidates":[{"content":{"parts":[{"text":"I see","thought":true},{"text":"@"},{"text":"@"},{"text":"@","thoughtSignature":"QQ=="}],"role":"model"},"finishReason":"STOP"}]}`,
+			"candidates[0].content.parts[1].text",
+			[]string{"I see"},
+		},
+		{
+			"the content of Mistral", v1alpha1.AIDialectMistral, chat,
+			`{"choices":[{"index":0,"message":{"role":"assistant","content":[{"type":"text","text":"@"},{"type":"thinking","thinking":[{"type":"text","text":"I see"}]},{"type":"text","text":"@"},{"type":"text","text":"@"}]},"finish_reason":"stop"}]}`,
+			"choices[0].message.content[0].text",
+			[]string{"I see"},
+		},
+		{
+			"the entries of a choice", v1alpha1.AIDialectOpenAI, chat,
+			`{"choices":[{"index":0,"message":{"role":"assistant","content":"@","reasoning":"I ","reasoning_content":"it "}},{"index":0,"message":{"content":"@","reasoning":"see","reasoning_content":"is"}},` +
+				`{"index":0,"message":{"content":"@"},"finish_reason":"stop"}]}`,
+			"choices[0].message.content",
+			[]string{"I see", "it is"},
+		},
+		{
+			"the citations of Converse", v1alpha1.AIDialectBedrock, `{"messages":[{"role":"user","content":[{"text":"hello"}]}]}`,
+			`{"output":{"message":{"role":"assistant","content":[{"citationsContent":{"content":[{"text":"@"},{"text":"@"},{"text":"@"}],"citations":[]}},{"text":"I see"}]}},"stopReason":"end_turn"}`,
+			"output.message.content[0].citationsContent.content[0].text",
+			[]string{"I see"},
+		},
+		{
+			"the result of a tool of Converse", v1alpha1.AIDialectBedrock, `{"messages":[{"role":"user","content":[{"text":"hello"}]}]}`,
+			`{"output":{"message":{"role":"assistant","content":[{"toolResult":{"toolUseId":"t1","content":[{"text":"@"},{"json":4},{"json":"I see"},{"text":"@"},` +
+				`{"searchResult":{"source":"s","title":"t","content":[{"text":"I see"},{"text":"too"}]}},{"json":{"text":"no"}},{"text":"@"}]}}]}},"stopReason":"end_turn"}`,
+			"output.message.content[0].toolResult.content[0].text",
+			[]string{"4", "I see", "s", "t", "I see", "too", "text", "no", "t1"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			filled := func(texts ...string) string {
+				body := c.body
+				for _, text := range texts {
+					body = strings.Replace(body, "@", text, 1)
+				}
+				return body
+			}
+			x := modelcalltest.New(t, modelcalltest.Request{Dialect: c.dialect, Body: c.request})
+			x.Answer("application/json", filled(`caf\u00e9 se`, `cr`, `et, and \"more\"`))
+			a, err := x.Call.Answer(t.Context(), x)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const want = `café secret, and "more"`
+			texts, found := a.Texts(), 0
+			var others []string
+			for text := range texts.All() {
+				if text.Piece || text.Repeat {
+					t.Errorf("the text %q is a piece: %t, or comes again: %t", text.Bytes(), text.Piece, text.Repeat)
+				}
+				if got := string(text.Bytes()); got != want || text.Field() != c.field {
+					others = append(others, got)
+					continue
+				}
+				found++
+				text.Set([]byte("café [X], and \"more\""))
+			}
+			if found != 1 || !slices.Equal(others, c.others) {
+				t.Errorf("the text at %s is there %d times beside %q, want it once beside %q", c.field, found, others, c.others)
+			}
+			if err := texts.Apply(t.Context(), x); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := x.Body(t), filled("café [X", "]", `, and \"more\"`); got != want {
+				t.Errorf("the client gets %s\nwant %s", got, want)
+			}
+		})
+	}
+}
+
+// TestAnswerValues: the result of a tool may have any values of JSON. Each number and each
+// string of them is a text of its own, however many stand in one list. What a Policy puts in
+// the place of one is a string there, and all the others stay as they are. So does a number
+// that stands where the API has the string of a text, and is none.
+func TestAnswerValues(t *testing.T) {
+	const (
+		converse = `{"output":{"message":{"role":"assistant","content":[*]}},"stopReason":"end_turn"}`
+		result   = `{"toolResult":{"content":[*]}}`
+		generate = `{"candidates":[{"content":{"role":"model","parts":[*]},"finishReason":"STOP"}]}`
+	)
+	in := func(templates ...string) string {
+		out := "*"
+		for _, template := range templates {
+			out = strings.Replace(out, "*", template, 1)
+		}
+		return out
+	}
+	bedrock := modelcalltest.Request{Dialect: v1alpha1.AIDialectBedrock, Body: `{"messages":[{"role":"user","content":[{"text":"hello"}]}]}`}
+	gemini := modelcalltest.Request{Dialect: v1alpha1.AIDialectGemini, Body: `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`}
+	mixed := []string{`4`, `"abc"`, `1`, `"caf\u00e9"`, `-3.5e1`}
+	for _, c := range []struct {
+		name    string
+		request modelcalltest.Request
+		// body has the values in the places of the @, and texts are the numbers of those that
+		// make each text. A value that is no text is in none.
+		body   string
+		values []string
+		texts  [][]int
+	}{
+		{
+			"JSON of Converse", bedrock,
+			in(converse, result, `{"json":@},{"json":@},{"json":@},{"json":@},{"json":@},{"json":@}`),
+			[]string{`4`, `1`, `true`, `4111`, `null`, `-3.5e1`},
+			[][]int{{0}, {1}, {3}, {5}},
+		},
+		{
+			"strings of JSON of Converse", bedrock,
+			in(converse, result, `{"json":@},{"json":@},{"json":@}`),
+			[]string{`"se"`, `"cret"`, `"caf\u00e9"`},
+			[][]int{{0}, {1}, {2}},
+		},
+		{
+			"texts of Converse with both between them", bedrock,
+			in(converse, result, `{"text":@},{"json":@},{"text":@},{"json":@},{"text":@},{"searchResult":{"content":[{"text":@},{"text":@}]}},{"text":@}`),
+			[]string{`"caf\u00e9 se"`, `7`, `"cr"`, `"secret"`, `"et"`, `"x"`, `"y"`, `" b"`},
+			[][]int{{0, 2, 4, 7}, {1}, {3}, {5}, {6}},
+		},
+		{
+			"numbers between the texts of a result", bedrock,
+			in(converse, result, `{"text":@},{"text":@},{"text":@},{"text":@},{"text":@}`), mixed,
+			[][]int{{1, 3}},
+		},
+		{
+			"numbers between the texts of citations", bedrock,
+			in(converse, `{"citationsContent":{"content":[*],"citations":[]}}`, `{"text":@},{"text":@},{"text":@},{"text":@},{"text":@}`), mixed,
+			[][]int{{1, 3}},
+		},
+		{
+			"numbers between the parts of Gemini", gemini,
+			in(generate, `{"text":@},{"text":@},{"text":@},{"text":@},{"text":@}`), mixed,
+			[][]int{{1, 3}},
+		},
+		{
+			"results of the tools of Gemini", gemini,
+			in(generate, `{"codeExecutionResult":{"output":@}},{"codeExecutionResult":{"output":@}},{"toolResponse":{"response":@}},{"toolResponse":{"response":@}},{"toolResponse":{"response":[@,@,@]}}`),
+			[]string{`4`, `1`, `4111`, `"se"`, `"cret"`, `0.5`, `"x"`},
+			[][]int{{0}, {1}, {2}, {3}, {4}, {5}, {6}},
+		},
+		{
+			"numbers between the parts of Mistral",
+			modelcalltest.Request{Dialect: v1alpha1.AIDialectMistral, Body: chat},
+			`{"choices":[{"index":0,"message":{"role":"assistant","content":[{"type":"text","text":@},{"type":"text","text":@},{"type":"text","text":@},{"type":"text","text":@},{"type":"text","text":@}]},"finish_reason":"stop"}]}`,
+			mixed,
+			[][]int{{1, 3}},
+		},
+		{
+			"results of the tools of Responses",
+			modelcalltest.Request{Dialect: v1alpha1.AIDialectOpenAI, Path: "/v1/responses", Body: `{"model":"chat","input":"hello"}`},
+			`{"object":"response","status":"completed","output":[{"type":"mcp_call","name":"f","output":@},{"type":"mcp_call","name":"f","output":@},` +
+				`{"type":"shell_call_output","call_id":"s1","output":[{"stdout":@,"stderr":@},{"stdout":@,"stderr":@}]},{"type":"code_interpreter_call","outputs":[{"logs":@},{"logs":@}]}]}`,
+			[]string{`4`, `1`, `"se"`, `2`, `"cret"`, `3`, `5`, `"x"`},
+			[][]int{{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}},
+		},
+		{
+			"results of the tools of Messages",
+			modelcalltest.Request{Dialect: v1alpha1.AIDialectAnthropic, Body: `{"model":"chat","max_tokens":5,"messages":[{"role":"user","content":"hello"}]}`},
+			`{"type":"message","role":"assistant","content":[{"type":"mcp_tool_result","tool_use_id":"t1","content":[{"type":"text","text":@},{"type":"text","text":@}]},` +
+				`{"type":"code_execution_tool_result","tool_use_id":"t2","content":{"type":"code_execution_result","stdout":@,"stderr":@,"return_code":0}}],"stop_reason":"end_turn"}`,
+			[]string{`4`, `1`, `"se"`, `"cret"`},
+			[][]int{{0}, {1}, {2}, {3}},
+		},
+		{
+			"arguments of Ollama",
+			modelcalltest.Request{Dialect: v1alpha1.AIDialectOllama, Body: `{"model":"chat","stream":false,"messages":[{"role":"user","content":"hello"}]}`},
+			`{"model":"m","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"f","arguments":{"a":@,"b":@,"c":[@,@]}}}]},"done":true,"done_reason":"stop"}`,
+			[]string{`4`, `1`, `"se"`, `"cret"`},
+			[][]int{{0}, {1}, {2}, {3}},
+		},
+	} {
+		filled := func(values []string) string {
+			body := c.body
+			for _, v := range values {
+				body = strings.Replace(body, "@", v, 1)
+			}
+			return body
+		}
+		// The text n changes, and at the end all of them.
+		for n := range len(c.texts) + 1 {
+			t.Run(c.name+"/"+strconv.Itoa(n), func(t *testing.T) {
+				x := modelcalltest.New(t, c.request)
+				x.Answer("application/json", filled(c.values))
+				a, err := x.Call.Answer(t.Context(), x)
+				if err != nil {
+					t.Fatal(err)
+				}
+				values, texts := slices.Clone(c.values), a.Texts()
+				var read, want []string
+				for text := range texts.All() {
+					if text.Name || len(text.Bytes()) == 0 {
+						continue
+					}
+					if at := len(read); at < len(c.texts) && (at == n || n == len(c.texts)) {
+						text.Set([]byte("[X]"))
+						for i, v := range c.texts[at] {
+							values[v] = map[bool]string{true: `"[X]"`, false: `""`}[i == 0]
+						}
+					}
+					read = append(read, string(text.Bytes()))
+				}
+				for _, of := range c.texts {
+					text := ""
+					for _, i := range of {
+						s, err := strconv.Unquote(c.values[i])
+						if err != nil {
+							s = c.values[i]
+						}
+						text += s
+					}
+					want = append(want, text)
+				}
+				if !slices.Equal(read, want) {
+					t.Fatalf("the texts are %q, want %q", read, want)
+				}
+				if err := texts.Apply(t.Context(), x); err != nil {
+					t.Fatal(err)
+				}
+				if got, want := x.Body(t), filled(values); got != want {
+					t.Errorf("the client gets %s\nwant %s", got, want)
+				}
+			})
+		}
 	}
 }
 
@@ -763,6 +1100,66 @@ func TestAnswerIsTooLarge(t *testing.T) {
 		}
 		if x.Budget.Reserved != held {
 			t.Errorf("%s: %d bytes stay reserved, want %d", c.contentType, x.Budget.Reserved, held)
+		}
+	}
+}
+
+// TestPlacesRepeat: what says where a string of the arguments stands comes with each
+// piece of it. Where it is what the piece before has said, letter for letter, it is
+// marked so, in a request, in a document and in a stream that the Node holds, and nobody
+// has to read it again.
+func TestPlacesRepeat(t *testing.T) {
+	parts := []string{
+		`{"functionCall":{"name":"f","partialArgs":[{"jsonPath":"$.a","stringValue":"x","willContinue":true},{"stringValue":"y","jsonPath":"$.b","willContinue":true}],"willContinue":true}}`,
+		`{"functionCall":{"partialArgs":[{"jsonPath":"$.a","stringValue":"z"},{"stringValue":"w","jsonPath":"$.b"},{"jsonPath":"$.n","numberValue":1},{"jsonPath":"$.a","stringValue":""}],"willContinue":true}}`,
+		`{"functionCall":{}}`,
+		`{"functionCall":{"name":"g","partialArgs":[{"jsonPath":"$.a","stringValue":"v"}]}}`,
+		`{"functionCall":{"name":"h","partialArgs":[{"jsonPath":"$.a","stringValue":"1","willContinue":true},{"jsonPath":"$['a']","stringValue":"2","willContinue":true}],"willContinue":true}}`,
+		`{"functionCall":{"partialArgs":[{"jsonPath":"$['a']","stringValue":"3","willContinue":true},{"jsonPath":"$.a","stringValue":"4"}]}}`,
+	}
+	want := []string{
+		"f", "$.a", "xz", "yw", "$.b", "$.a again", "$.b again", "$.n", "1", "$.a again", "g", "$.a", "v",
+		"h", "$.a", "1234", "$['a']", "$['a'] again", "$.a",
+	}
+	marked := func(texts *modelcall.Texts) (out []string) {
+		for text := range texts.All() {
+			s := string(text.Bytes())
+			if text.Repeat {
+				s += " again"
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	content := func(role string, parts ...string) string {
+		return `{"content":{"role":"` + role + `","parts":[` + strings.Join(parts, ",") + `]}}`
+	}
+	x := modelcalltest.New(t, modelcalltest.Request{
+		Dialect: v1alpha1.AIDialectGemini, Stream: true,
+		Body: `{"contents":[` + strings.TrimSuffix(strings.TrimPrefix(content("model", parts...), `{"content":`), "}") + `]}`,
+	})
+	r, err := x.Call.Request(t.Context(), x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := marked(r.Texts()); !slices.Equal(got, want) {
+		t.Errorf("the request has the texts %q, want %q", got, want)
+	}
+	stream := ""
+	for _, p := range parts {
+		stream += `data: {"candidates":[` + content("model", p) + "]}\n\n"
+	}
+	for contentType, body := range map[string]string{
+		"application/json": `{"candidates":[` + content("model", parts...) + `]}`,
+		sse:                stream,
+	} {
+		x.Answer(contentType, body)
+		a, err := x.Call.Answer(t.Context(), x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := marked(a.Texts()); !slices.Equal(got, want) {
+			t.Errorf("the answer as %s has the texts %q, want %q", contentType, got, want)
 		}
 	}
 }

@@ -23,9 +23,10 @@ type Report interface {
 	// nor is one that is cooling or whose breaker is open.
 	Skipped(c *Candidate, err error)
 	// Failed takes each attempt that has ended with a Failure, retries of one
-	// candidate included. Its Settlement tells one that Provider Fallback has
-	// cancelled, SettlementAbandoned, from one that never reached the provider or
-	// got an error status, SettlementFailed.
+	// candidate included. Its Settlement is SettlementFailed for one that never
+	// reached the provider or got an error status. One that the Node has cut short is
+	// SettlementInterrupted here, and SettlementAbandoned from the moment on in which
+	// another attempt follows it.
 	Failed(a *Attempt)
 	// Fallback takes a Provider Fallback as the attempt to begins, at a candidate
 	// other than that of from, the failed attempt before it. Another try at the

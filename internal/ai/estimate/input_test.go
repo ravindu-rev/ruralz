@@ -34,6 +34,7 @@ func text(s string) feed     { return func(in *Input) error { return in.Text([]b
 func jsonText(s string) feed { return func(in *Input) error { return in.JSONText([]byte(s)) } }
 func media() feed            { return (*Input).Media }
 func reference() feed        { return (*Input).Reference }
+func tokenIDs(n int64) feed  { return func(in *Input) error { return in.TokenIDs(n) } }
 
 // the returns n tokens of 4 bytes each, " the".
 func the(n int) string { return strings.Repeat(" the", n) }
@@ -127,6 +128,48 @@ func TestInputRefuses(t *testing.T) {
 				t.Errorf("Code() = %s, want %s", tt.want.Code(), tt.code)
 			}
 		})
+	}
+}
+
+// TestInputPiece: a part counts the same however it is cut, and only its last
+// piece ends it.
+func TestInputPiece(t *testing.T) {
+	count := func(t *testing.T, parts ...feed) int64 {
+		t.Helper()
+		in := newEstimator(clocktest.New(epoch())).Input(InputOptions{Ratio: 1_150_000_000})
+		for _, part := range parts {
+			if err := part(in); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return in.Tokens()
+	}
+	piece := func(s string, end bool) feed { return func(in *Input) error { return in.Piece([]byte(s), end) } }
+
+	const part = "Hello, w\u00f6rld!  It's 12345 \u65e5\u672c\u8a9e \U0001f600\r\n// end"
+	want := count(t, text(part), text(part))
+	for cut := range len(part) + 1 {
+		if got := count(t, piece(part[:cut], false), piece(part[cut:], true), piece(part, true)); got != want {
+			t.Errorf("cut after %d bytes: %d tokens, want %d", cut, got, want)
+		}
+	}
+	for name, long := range map[string]string{
+		"a piece that is too long to encode": strings.Repeat("a", 5_000),
+		"more text than is encoded":          the(65_536 + 750),
+	} {
+		want := count(t, text(long))
+		var cut []feed
+		for rest := long; ; {
+			if n := 4_099; n < len(rest) {
+				cut, rest = append(cut, piece(rest[:n], false)), rest[n:]
+				continue
+			}
+			cut = append(cut, piece(rest, true))
+			break
+		}
+		if got := count(t, cut...); got != want {
+			t.Errorf("%s, cut every 4,099 bytes: %d tokens, want %d", name, got, want)
+		}
 	}
 }
 
@@ -251,6 +294,13 @@ func TestInputTokensAt(t *testing.T) {
 			{"over the step's own limit without that part", InputOptions{MaxTokens: 1_599, Budgeted: true}, 0, ErrInput},
 			{"a budgeted step without a limit", InputOptions{Ratio: sonnet, Budgeted: true}, 0, ErrReference},
 			{"a step without a limit or a budget", InputOptions{Ratio: sonnet}, 1_615, nil},
+		}},
+		{"token IDs", InputOptions{}, []feed{text(the(100)), tokenIDs(50)}, []step{
+			{"at another ratio, which leaves them alone", InputOptions{Ratio: sonnet}, 165, nil},
+			{"over the step's own limit", InputOptions{MaxTokens: 149}, 0, ErrInput},
+		}},
+		{"more token IDs than a budget holds", InputOptions{}, []feed{tokenIDs(math.MaxInt64), tokenIDs(1)}, []step{
+			{"at any ratio", InputOptions{Ratio: sonnet}, jsonval.MaxSafeInteger, nil},
 		}},
 		{"a request with a limit of its own", InputOptions{MaxTokens: 2_000, Budgeted: true}, []feed{text(the(1_000)), reference()}, []step{
 			{"a step with a lower one", InputOptions{MaxTokens: 1_000}, 1_000, nil},

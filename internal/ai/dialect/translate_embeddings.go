@@ -162,7 +162,8 @@ func (f *form) embeddings() embeddings {
 // dialect
 // (https://docs.mistral.ai/openapi.yaml,
 // https://docs.ollama.com/api/openai-compatibility,
-// https://ai.google.dev/api/embeddings#v1beta.models.batchEmbedContents).
+// https://ai.google.dev/api/embeddings#v1beta.models.embedContent, and for
+// several texts https://ai.google.dev/api/embeddings#v1beta.models.batchEmbedContents).
 func (e *embeddings) call(to Endpoint, a Attempt, c *Call) (err error) {
 	write := func(w *writer) {
 		w.object(func() {
@@ -178,9 +179,11 @@ func (e *embeddings) call(to Endpoint, a Attempt, c *Call) (err error) {
 	}
 	switch to.Dialect {
 	case v1alpha1.AIDialectGemini:
-		to.batch = true
+		// The answer for one text says what that has used, and the one for a batch
+		// says nothing of it.
+		to.batch = !e.single()
 		model := geminiModels + a.Model
-		write = func(w *writer) { e.batch(w, model) }
+		write = func(w *writer) { e.contents(w, model, to.batch) }
 	case v1alpha1.AIDialectMistral:
 		// It does not say how it writes a vector in base64, so the Node asks
 		// for numbers and does that itself.
@@ -197,33 +200,53 @@ func (e *embeddings) call(to Endpoint, a Attempt, c *Call) (err error) {
 	default:
 	}
 	c.Path, c.Format.base64 = to.Path(a.Model), e.base64
-	c.Body, err = written(nil, a.MaxBody, write)
-	return err
+	if c.Body, err = written(nil, a.MaxBody, write); err != nil {
+		return err
+	}
+	for range e.all() {
+		c.Format.texts++
+	}
+	return nil
 }
 
-// batch writes the body of batchEmbedContents, which has a request for every
-// text, each with the resource that the model is.
-func (e *embeddings) batch(w *writer, model string) {
-	w.object(func() {
-		w.field("requests").array(func() {
-			for t := range e.all() {
-				w.object(func() {
-					w.field("model").string(model)
-					w.field("content").object(func() {
-						w.field("parts").array(func() {
-							w.object(func() { t.write(w.field("text")) })
-						})
+// single reports whether there is one text.
+func (e *embeddings) single() bool {
+	n := 0
+	for range e.all() {
+		if n++; n > 1 {
+			break
+		}
+	}
+	return n == 1
+}
+
+// contents writes the body of embedContent, a request with one text and the resource
+// that the model is, and in a batch that of batchEmbedContents, which has such a
+// request for every text.
+func (e *embeddings) contents(w *writer, model string, batch bool) {
+	each := func() {
+		for t := range e.all() {
+			w.object(func() {
+				w.field("model").string(model)
+				w.field("content").object(func() {
+					w.field("parts").array(func() {
+						w.object(func() { t.write(w.field("text")) })
 					})
-					if e.dimensions != 0 {
-						w.field("outputDimensionality").int(e.dimensions)
-					}
 				})
-				if w.err != nil {
-					return
+				if e.dimensions != 0 {
+					w.field("outputDimensionality").int(e.dimensions)
 				}
+			})
+			if w.err != nil {
+				return
 			}
-		})
-	})
+		}
+	}
+	if !batch {
+		each()
+		return
+	}
+	w.object(func() { w.field("requests").array(each) })
 }
 
 // EmbeddingsCall returns the call that asks the provider of a for the vectors

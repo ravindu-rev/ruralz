@@ -24,8 +24,8 @@ type Request struct {
 	Decoded *dialect.Request
 	// body is what it was read from.
 	body []byte
-	// buffer is what it takes to read the longest text with escape sequences, and
-	// buffered what is reserved for that.
+	// buffer is what it takes to read the longest text with escape sequences, or in
+	// pieces, and buffered what is reserved for that.
 	buffer, buffered int64
 	call             *Call
 	// budget is that of the Policy which has asked for the request last.
@@ -34,19 +34,7 @@ type Request struct {
 
 // newRequest returns the Request of body.
 func (c *Call) newRequest(body []byte, r *dialect.Request) *Request {
-	return &Request{Decoded: r, body: body, buffer: bufferSize(longest(r.Texts)), call: c}
-}
-
-// longest returns the length of the longest text with escape sequences, which takes a
-// buffer to read.
-func longest(texts []dialect.Text) int {
-	most := 0
-	for _, t := range texts {
-		if t.Escaped {
-			most = max(most, t.End-t.Start)
-		}
-	}
-	return most
+	return &Request{Decoded: r, body: body, buffer: bufferSize(longest(&r.Content)), call: c}
 }
 
 // errChanged reports a body that a Policy has changed into another request.
@@ -71,9 +59,11 @@ func (c *Call) Request(ctx context.Context, x filter.Exchange) (*Request, error)
 	}
 	if c.request == nil || !same(c.request.body, body) {
 		c.dropRequest(x)
-		if err := c.again(x, body); err != nil {
+		r, err := c.Again(x, body)
+		if err != nil {
 			return nil, err
 		}
+		c.request, c.format = r, r.Decoded.Format()
 	}
 	r := c.request
 	if r.budget = x; r.buffer > r.buffered {
@@ -95,21 +85,26 @@ func (c *Call) dropRequest(b Budget) {
 	}
 }
 
-// again decodes a body that a Policy has put in the place of the client's, which
-// is the request of the call from then on.
-func (c *Call) again(x filter.Exchange, body []byte) error {
+// Again decodes a body that a Policy has put in the place of the request, by the
+// rules of Call.Request, which does it for a Policy of the Route. The Forwarder
+// does it for one of the Upstream, whose body is that of one attempt alone. What
+// the Request holds, dialect.Request.Cost, stays reserved from b.
+func (c *Call) Again(b Budget, body []byte) (*Request, error) {
 	in, most := c.in, filter.DecodedLimitFactor*c.calls.options.Limits.RequestBody
 	in.Body = body
+	// The AIModel stays that of the first body, whatever this one names, and so does its
+	// dialect.
+	spoken := func(func(string) bool) v1alpha1.AIDialect { return c.endpoint.Dialect }
 	var r *dialect.Request
-	err := Within(x, int64(len(body)), most, func(bound int64) (int64, error) {
+	err := Within(b, int64(len(body)), most, func(bound int64) (int64, error) {
 		var err error
-		if r, err = c.upstream.Decode(in, dialect.Options{MaxCost: bound}); err != nil {
+		if r, err = c.upstream.Decode(in, dialect.Options{MaxCost: bound, Dialect: spoken}); err != nil {
 			return 0, err
 		}
 		return r.Cost(), nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	switch {
 	case r.Stream != c.stream:
@@ -118,27 +113,21 @@ func (c *Call) again(x filter.Exchange, body []byte) error {
 		err = c.check(r)
 	}
 	if err != nil {
-		x.Release(r.Cost())
-		return err
+		b.Release(r.Cost())
+		return nil, err
 	}
-	c.request, c.format = c.newRequest(body, r), r.Format()
-	return nil
+	return c.newRequest(body, r), nil
 }
 
 // Texts returns all inline text of the request, for the caller alone. Apply puts
 // a new body in the place of the message's.
 func (r *Request) Texts() *Texts {
+	content := &r.Decoded.Content
 	return &Texts{
 		budget: r.budget,
-		source: func(t *Text, yield func(*Text) bool) {
-			for i := range r.Decoded.Texts {
-				if t.reset(&r.Decoded.Content, i, i); !yield(t) {
-					return
-				}
-			}
-		},
+		source: func(t *Text, yield func(*Text) bool) { whole(content, t, yield) },
 		change: func(ctx context.Context, x filter.Exchange, changes []change) error {
-			body, held, err := rewritten(x, r.body, changes, r.Decoded.Rewrite)
+			body, held, err := rewritten(x, r.body, content, changes, content.Rewrite)
 			if err != nil || same(body, r.body) {
 				return err
 			}
@@ -212,7 +201,7 @@ func (r *Request) Uninspected() iter.Seq[Uninspected] {
 // refusal names, which Calls.Problem puts where the API of the client has it.
 //
 //   - A dialect.Refusal is 400 RZ-AI-002, with the field in its detail.
-//   - A StatusError has the status for its code.
+//   - A StatusError has the status for its code, and its own field and detail.
 //   - Any other error with a code, such as one of package estimate, has the
 //     status that the registry gives the code, and 400 for RZ-AI-002.
 //   - A request that takes more memory than the Node allows for it, an error that
@@ -233,7 +222,8 @@ func (c *Call) Refuse(err error) (*filter.Response, bool) {
 		c.refused = refusal.Field
 		return &filter.Response{Status: http.StatusBadRequest, Code: code, Detail: refusal.Detail()}, true
 	case errors.As(err, &status):
-		return &filter.Response{Status: status.Status, Code: code}, true
+		c.refused = status.Field
+		return &filter.Response{Status: status.Status, Code: code, Detail: status.Detail}, true
 	case code == "RZ-AI-002":
 		// The registry gives it no single status, since ai.mcp has others for it.
 		return &filter.Response{Status: http.StatusBadRequest, Code: code}, true

@@ -419,6 +419,10 @@ type BodyNeeds struct {
 	RequestGate bool
 	// ResponseGate buffers the client response before onResponse.
 	ResponseGate bool
+	// DocumentGate buffers a client response that is no stream of messages
+	// before onResponse, for a Policy that reads those of one in onChunk and
+	// any other response whole, as ai.guardrail does.
+	DocumentGate bool
 	// ResponseTee copies the response for the Response Cache store.
 	ResponseTee bool
 	// Chunks is set when a Policy of the Route or of an Upstream it forwards
@@ -608,6 +612,10 @@ type Outbound struct {
 	// whose sessions share them (websocket.mode multiplex). The Server of a
 	// Route with such an Upstream sets it; every other leg leaves it alone.
 	Shares Sharer
+	// Gone reports that the client went away, so that nobody waits for an
+	// answer any more, and false for a request that the Node itself ends. nil
+	// says that nobody knows. It may be called until onLog.
+	Gone func() bool
 }
 
 // Messages is what a leg to a grpc Upstream must know of the call besides its
@@ -733,13 +741,21 @@ type LegRun interface {
 // a leg nobody else did.
 type LegStream struct {
 	run   LegRun
+	first func()
 	then  func()
 	ended atomic.Bool
 }
 
-// NewLegStream returns the LegStream of run, which Keep keeps open. then,
-// when not nil, runs once the leg ended.
+// NewLegStream returns the LegStream of run, which Keep keeps open, or of a leg
+// without hooks, whose end somebody waits for all the same, when run is nil.
+// then, when not nil, runs once the leg ended.
 func NewLegStream(run LegRun, then func()) *LegStream { return &LegStream{run: run, then: then} }
+
+// Before has first run once the leg is to end, before its hooks do: whoever
+// made the calls of the leg writes down how the last one ended, for the onLog
+// Policies to read. The one who returns the leg sets it, before anybody else has
+// the leg.
+func (l *LegStream) Before(first func()) { l.first = first }
 
 // Run returns the leg's hooks, for the executor that began the leg.
 func (l *LegStream) Run() LegRun { return l.run }
@@ -748,14 +764,20 @@ func (l *LegStream) Run() LegRun { return l.run }
 func (l *LegStream) Ended() bool { return l != nil && l.ended.Load() }
 
 // End finishes the leg, once, however often it is called and by whom; a nil
-// LegStream has nothing to end.
+// LegStream has nothing to end. A panic in one of its steps skips none of the
+// others.
 func (l *LegStream) End(ctx context.Context) {
 	if l == nil || !l.ended.CompareAndSwap(false, true) {
 		return
 	}
-	l.run.End(ctx)
 	if l.then != nil {
-		l.then()
+		defer l.then()
+	}
+	if l.run != nil {
+		defer l.run.End(ctx)
+	}
+	if l.first != nil {
+		l.first()
 	}
 }
 
@@ -822,8 +844,14 @@ type UpstreamResponse struct {
 	// GraphQL subscription. nil leaves a text/event-stream Body to the
 	// request handler, which passes its events through.
 	Source stream.Source
-	// Leg is the leg the response came from while a Policy of it still
-	// waits for the messages of Body; nil when the leg ended.
+	// Held says that Body has the whole stream already, on a Route that gates
+	// its streams (BodyNeeds.ResponseGate), and that the Decoder of the Route
+	// finds its messages again (Replayer): the onChunk Policies of the client
+	// chain then see them behind onResponse, as it left them.
+	Held bool
+	// Leg is the leg the response came from while a Policy of it still waits
+	// for the messages of Body, or something else for the end of the response
+	// (LegStream.Before); nil when the leg ended.
 	Leg *LegStream
 	// Generated is set when a leg Filter responded.
 	Generated *filter.Response

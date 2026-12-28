@@ -65,6 +65,13 @@ type attachment struct {
 	// and a Plugin in onUpstreamResponseBody
 	// (registry.Registry.GatesResponse).
 	readsResponse bool
+	// readsDocuments is set when the attachment reads a client response whole
+	// that is no stream of messages, and those of a stream one by one: an
+	// ai.guardrail, whose readsResponse is its streaming: buffer.
+	readsDocuments bool
+	// readsEstimate is set when a CEL field of the Policy reads
+	// ai.estimatedInputTokens there.
+	readsEstimate bool
 	when          expr.Program
 	filter        filter.Filter
 	consumptive   filter.Consumptive
@@ -121,6 +128,10 @@ type build struct {
 	engines     map[string]*hub.CompiledEngine
 	artifacts   []string
 	engineUsage hub.UsageTotal
+
+	// ai is what the AI Routes call providers with, nil without one
+	// (compileModels).
+	ai *modelSet
 
 	// compile fills these.
 	set           *upstream.Set
@@ -242,8 +253,11 @@ func (b *build) attach(e hub.Entry) {
 
 // responseGates decides which attachments read a response body whole
 // (attachment.readsResponse) on the worker pool, before the metric label sets
-// are admitted. An error is ctx's or a fault of the release, since validation
-// checked every attachment.
+// are admitted: those of registry.Registry.GatesResponse, and an ai.guardrail
+// that checks a stream whole in onResponse (config.streaming: buffer). One that
+// checks a stream event by event still reads any other response whole
+// (docs/architecture/06-ai-llm-gateway.md "Guardrails"). An error is ctx's or a
+// fault of the release, since validation checked every attachment.
 func (b *build) responseGates(ctx context.Context) error {
 	errs := make([]error, len(b.atts))
 	if err := parallel(ctx, len(b.atts), b.c.workers, b.c.clk.Now, func(i int) {
@@ -254,30 +268,39 @@ func (b *build) responseGates(ctx context.Context) error {
 			return
 		}
 		a.readsResponse = gates
+		if c, ok := a.res.Config.(*v1alpha1.AIGuardrailConfig); ok && c != nil && a.key.phases.Has(phase.OnResponse) {
+			a.readsDocuments = true
+			a.readsResponse = c.Streaming != nil && *c.Streaming == v1alpha1.GuardrailStreamingBuffer
+		}
 	}); err != nil {
 		return err
 	}
 	return errors.Join(errs...)
 }
 
-// readsRequestBody reports whether one of the CEL expressions of the
-// resource id reads request.body at the site siteOf gives its use; siteOf
-// returns false for a use that does not count. The snapshot's Builder
-// compiled each expression already, for the Filter or the Forwarder that
-// evaluates it there.
-func (b *build) readsRequestBody(id diag.ResourceID, siteOf func(*hub.CELUse) (expr.Site, bool)) bool {
+// reads reports whether one of the CEL expressions of the resource id reads
+// what of says at the site siteOf gives its use; siteOf returns false for a use
+// that does not count. The snapshot's Builder compiled each expression already,
+// for the Filter or the Forwarder that evaluates it there.
+func (b *build) reads(id diag.ResourceID, siteOf func(*hub.CELUse) (expr.Site, bool), of func(expr.Refs) bool) bool {
 	uses := b.uses[id]
 	for i := range uses {
 		site, ok := siteOf(&uses[i])
 		if !ok {
 			continue
 		}
-		if prg, _ := b.builder.Compile(site, uses[i].Expr); prg != nil && prg.Refs().RequestBody {
+		if prg, _ := b.builder.Compile(site, uses[i].Expr); prg != nil && of(prg.Refs()) {
 			return true
 		}
 	}
 	return false
 }
+
+// readsRequestBody is what reads asks for request.body.
+func readsRequestBody(r expr.Refs) bool { return r.RequestBody }
+
+// readsEstimate is what reads asks for ai.estimatedInputTokens.
+func readsEstimate(r expr.Refs) bool { return r.InputTokens }
 
 // shape returns what metric admission needs from the Revision: every
 // listener and Route, and only the Upstreams and Policies some Route

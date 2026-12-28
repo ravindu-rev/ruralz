@@ -71,10 +71,19 @@
 // read. The [Replacement] of each match goes to Content.Redact, after which the
 // new body is decoded like the one of the client, or to Event.Redact, whose
 // frame goes to the client in the place of Event.Bytes. The texts of a stream
-// arrive in pieces: those with the same Message, Block and Kind make one. On the
-// façade the events are those of the Translator, which hold what the client
+// arrive in pieces: Event.Run names the text that one is a piece of, and with
+// AnswerOptions.Runs Event.Ends says which of them end with an event. Who holds
+// back the end of a text, since a match may begin there, gives it out in the last
+// piece of the text, with Event.Rewrite, or in an event of its own that Event.Late
+// makes. What a Policy has found in the JSON text of a tool's arguments goes to
+// RedactJSON, or piece by piece to an [Arguments].
+//
+// On the façade the events are those of the Translator, which hold what the client
 // reads. Part.Echo marks what an answer gives back of its request, which no
-// model wrote.
+// model wrote. Again reads what a Policy has made of an event.
+//
+// [ModerationCall] asks a provider what it makes of texts, and Format.Flagged
+// reads the answer.
 //
 // # Usage record
 //
@@ -128,18 +137,26 @@
 //     return included. 64 KiB and 4 times the length of the body or the frame
 //     will do for all but one that is full of matches.
 //   - A Framer holds one frame that is not whole yet, of at most the length
-//     that NewFramer is given.
+//     that NewFramer is given. A [Splitter] finds the frames in a buffer of its
+//     caller, and takes nothing.
 //   - Reader.Read takes no more than AnswerOptions.MaxCost beside the frame,
 //     with what Event.Bytes takes for the tags of stored IDs, and a Reader keeps
-//     less than 1 MiB from one frame to the next. A read needs several times the
+//     less than 2 MiB from one frame to the next. A read needs several times the
 //     length of a short frame, so this bound is best a multiple of
 //     limits.maxChunkBytes, or of limits.maxResponseBodyBytes for a document.
+//     Most frames need a few KiB, and nobody knows it of one before it is read,
+//     so ReadWith has a [Memory] reserve what it takes as it goes. Of that, what
+//     Event.Cost says stays in use with the event, and what Kept says with the
+//     Reader, which has let go of the frame when the read returns.
 //   - A Scanner takes less than 2 MiB for an answer of any size.
 //   - Translator.Read and Translator.Close take no more than
 //     TranslatorOptions.MaxCost beside the frame, the chunks for the client
 //     included, and TranslatorOptions.MaxBody for the client's answer to a
 //     document. For embeddings they take what a Scanner takes instead of
 //     MaxCost. A Translator keeps less than 2 MiB from one frame to the next.
+//     ReadWith and Kept are those of a Reader, as FeedWith and CloseWith of a
+//     Scanner are.
 //   - Format.Classify takes at most 1 MiB beside the body of the error, and
-//     Format.Vectors at most twice the body and 48 KiB.
+//     Format.Vectors at most twice the body and 48 KiB. ModerationCall takes its
+//     body alone.
 package dialect

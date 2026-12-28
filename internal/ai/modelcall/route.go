@@ -113,10 +113,15 @@ func (v Verdict) String() string {
 }
 
 // StatusError is an error of a call with the status that the client gets, for a
-// code that the registry gives no single one.
+// code that the registry gives no single one, or with what else the client gets
+// to read.
 type StatusError struct {
 	Status int
 	Err    error
+	// Field is the field of the request that the error is about, and "" where it
+	// is about none, as that of a dialect.Refusal. Detail is a sentence for the
+	// client. Both are names of the API and fixed text, and quote no request.
+	Field, Detail string
 }
 
 // Error returns what the cause says.

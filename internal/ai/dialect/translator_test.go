@@ -25,8 +25,8 @@ func facadeAnswers() []answerFixture {
 	var out []answerFixture
 	for _, f := range answerFixtures() {
 		// The façade speaks neither Responses nor the native API of Ollama, and
-		// asks Gemini for server-sent events.
-		if f.api != APIResponses && f.api != APIOllama && f.framing() != FramingArray {
+		// asks Gemini for server-sent events, with whole arguments of the calls.
+		if f.api != APIResponses && f.api != APIOllama && f.framing() != FramingArray && !strings.Contains(f.file, "-partial.") {
 			out = append(out, f)
 		}
 	}
@@ -43,6 +43,12 @@ func options() TranslatorOptions {
 func (f answerFixture) asked(stream bool) Format {
 	out := f.format()
 	out.Stream, out.model = stream, "provider-model"
+	if f.operation == OpEmbed {
+		out.texts = 2
+	}
+	if f.file == "gemini-embed.json" {
+		out.texts = 1
+	}
 	return out
 }
 
@@ -1296,6 +1302,7 @@ func TestTranslatorLogprobs(t *testing.T) {
 		gemini  = v1alpha1.AIDialectGemini
 		mistral = v1alpha1.AIDialectMistral
 		ollama  = v1alpha1.AIDialectOllama
+		odd     = `{"token":"a","logprob":-1,"bytes":[9.7e1,0.0]},{"token":"b","logprob":-1,"bytes":[98,0.5]},{"token":"c","logprob":-1,"bytes":[256]},{"token":"d","logprob":-1,"bytes":[-1]},{"token":"e","logprob":-1,"bytes":["e"]},{"token":"f","logprob":-1e999,"bytes":[]}`
 	)
 	for _, c := range []struct {
 		name             string
@@ -1314,6 +1321,12 @@ func TestTranslatorLogprobs(t *testing.T) {
 			`{"choices":[{"index":0,"delta":{"content":"a b"},"logprobs":{"content":[{"token":"a b"}]},"finish_reason":"stop"}]}`,
 			`{"choices":[{"index":0,"message":{"content":"a b"},"logprobs":{"content":[{"token":"a b","logprob":"x","bytes":"y","top_logprobs":{}}]},"finish_reason":"stop"}]}`,
 			[]string{`"a b" 0 []`},
+		},
+		{
+			"numbers that OpenAI would not write", ollama,
+			`{"choices":[{"index":0,"delta":{"content":"a b"},"logprobs":{"content":[` + odd + `]},"finish_reason":"stop"}]}`,
+			`{"choices":[{"index":0,"message":{"content":"a b"},"logprobs":{"content":[` + odd + `]},"finish_reason":"stop"}]}`,
+			[]string{`"a" -1 [97 0]`, `"b" -1 []`, `"c" -1 []`, `"d" -1 []`, `"e" -1 []`, `"f" 0 []`},
 		},
 		{
 			"Gemini", gemini,

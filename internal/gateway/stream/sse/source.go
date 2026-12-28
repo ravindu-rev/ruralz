@@ -49,9 +49,12 @@ func (s *Source) Sent(b []byte) {
 // Value implements stream.Codec: a Filter reads the bytes of an event.
 func (*Source) Value(stream.Direction, []byte) any { return nil }
 
-// Tail implements stream.Codec: what b lacks of the blank line that ends its
-// last event.
-func (*Source) Tail(_ stream.Direction, b []byte) string {
+// Tail implements stream.Codec.
+func (*Source) Tail(_ stream.Direction, b []byte) string { return Tail(b) }
+
+// Tail returns what b, whole events but for the end of the last one, lacks of
+// the blank line that ends that, and "" where it lacks nothing.
+func Tail(b []byte) string {
 	var at Position
 	at.Write(b)
 	switch {

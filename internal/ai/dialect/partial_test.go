@@ -35,16 +35,15 @@ func begins(text string) bool {
 	return err == nil || errors.As(err, &syntax) && strings.Contains(syntax.Error(), "unexpected end")
 }
 
-// checkState checks the state behind text against encoding/json.
+// checkState checks the state behind text against encoding/json, which follows a
+// text down to 10,000 levels.
 func checkState(tb testing.TB, text string) {
 	tb.Helper()
 	s := after(text)
-	if s.depth == maxPartialDepth && s.at != jsonPlain {
-		return
-	}
 	if got, want := s.at != jsonPlain, begins(text); got != want {
-		// A text that nests too deep is no JSON to the state alone.
-		if want && strings.Count(text, "[")+strings.Count(text, "{") > maxPartialDepth {
+		// Of a value that the state has forgotten it does not see that the wrong
+		// bracket ends it.
+		if got && strings.Count(text, "[")+strings.Count(text, "{") > maxKnown {
 			return
 		}
 		tb.Fatalf("%q can go on as a JSON text: %v, want %v", text, got, want)
@@ -71,18 +70,121 @@ func TestJSONState(t *testing.T) {
 			checkState(t, text[:i])
 		}
 	}
-	// A text that nests deeper than a state can say is plain from there on.
-	deep := strings.Repeat("[", maxPartialDepth)
-	if s := after(deep); s.at != jsonFirst || s.depth != maxPartialDepth {
-		t.Errorf("%d arrays: %+v", maxPartialDepth, s)
-	}
-	for _, more := range []string{"[", "{"} {
-		if s := after(deep + more); s.at != jsonPlain {
-			t.Errorf("one more than %d: %+v", maxPartialDepth, s)
+}
+
+// levels returns the beginning and the end of a JSON text, between which a value
+// is depth levels deep. The levels are objects and arrays in turns that differ
+// from one place to the next, and on the way back each has more in it, in every
+// way that one can go on: with a member, with a string and with other values.
+func levels(depth uint64) (before, behind string) {
+	var b strings.Builder
+	ends := make([]string, 0, depth)
+	for i := range depth {
+		if object := i*i%7 < 3; object {
+			b.WriteString(`{"N":`)
+			ends = append(ends, []string{`}`, `,"E":"F"}`, ` , "E" : [ ] , "G" : 5 }`}[i%3])
+		} else {
+			b.WriteString(`[`)
+			ends = append(ends, []string{`]`, `,"E","F"]`, ` , "E" , [ ] , { } , 5 ]`, `,null]`, `,{"E":"F"},"G"]`}[i%5])
 		}
 	}
-	if s := after(deep + strings.Repeat("]", maxPartialDepth)); s.at != jsonNext || s.depth != 0 {
-		t.Errorf("%d arrays that have ended: %+v", maxPartialDepth, s)
+	slices.Reverse(ends)
+	return b.String(), strings.Join(ends, "")
+}
+
+// TestJSONStateDepth: the state follows a text that nests deeper than it
+// remembers, on the way in and on the way back out, and never takes more room.
+func TestJSONStateDepth(t *testing.T) {
+	for _, depth := range []uint64{maxKnown - 1, maxKnown, maxKnown + 1, maxKnown + 2, 2 * maxKnown, 3*maxKnown + 1} {
+		before, behind := levels(depth)
+		text := before + `"V"` + behind
+		if !json.Valid([]byte(text)) {
+			t.Fatalf("%q is no JSON", text)
+		}
+		for i := range len(text) + 1 {
+			checkState(t, text[:i])
+		}
+		if s := after(before); s.depth != depth {
+			t.Errorf("%d levels: %+v", depth, s)
+		}
+	}
+	// Deeper than any parser that it is checked against.
+	const deepest = 100_000
+	before, behind := levels(deepest)
+	if s := after(before + `"V`); s.at != jsonText || s.depth != deepest {
+		t.Errorf("a string %d levels deep: %+v", deepest, s)
+	}
+	if s := after(before + `"V"` + behind); s.at != jsonNext || s.depth != 0 || s.known != 0 {
+		t.Errorf("%d levels that have ended: %+v", deepest, s)
+	}
+	// What follows a comma tells an array from an object where nobody remembers.
+	inner := strings.Repeat("[", maxKnown) + strings.Repeat("]", maxKnown)
+	for _, c := range []struct {
+		name   string
+		before string // behind which 64 levels begin and end
+		behind string
+		at     jsonPlace
+	}{
+		{"a member", `{"a":`, `,"b":`, jsonValue},
+		{"a member behind a member", `{"a":`, `,"b":1,"c"`, jsonColon},
+		{"a value for a name", `{"a":`, `,"b":1,2`, jsonPlain},
+		{"a string", `[`, `,"b",`, jsonValue},
+		{"a string at the end", `[`, `,"b"]`, jsonNext},
+		{"a value", `[`, `,1,"b"`, jsonNext},
+		{"a name for a value", `[`, `,"b","c":`, jsonPlain},
+		{"a value for the member of an object", `[`, `,1]:`, jsonPlain},
+		{"nothing behind a comma", `[`, `,]`, jsonPlain},
+		{"a comma behind a comma", `[`, `,,`, jsonPlain},
+		{"an object that ends with a string", `{"a":`, `,"b"}`, jsonPlain},
+		{"a colon for a comma", `[`, `:`, jsonPlain},
+	} {
+		if s := after(c.before + inner + c.behind); s.at != c.at {
+			t.Errorf("%s: %q behind %q and %d levels: %+v, want the place %d", c.name, c.behind, c.before, maxKnown, s, c.at)
+		}
+	}
+}
+
+// TestDeepArguments: a string that sits deep in the arguments of a tool gives way
+// to the replacement as any other, and the arguments stay JSON, whole and in
+// pieces.
+func TestDeepArguments(t *testing.T) {
+	const phrase = `tell \u0041MBER now`
+	for _, depth := range []uint64{1, maxKnown - 1, maxKnown, maxKnown + 1, 1000, 9999, 10_001, 20_000} {
+		before, behind := levels(depth)
+		text := before + `"` + phrase + `"` + behind
+		from := strings.Index(text, `\u0041`)
+		to := from + len(`\u0041MBER`)
+		want := before + `"tell # now"` + behind
+		if out, err := RedactJSON([]byte(text), []Replacement{{From: from, To: to, With: "#"}}, 0); string(out) != want || err != nil {
+			t.Errorf("%d levels: the whole text is %.40q… of %d bytes, %v", depth, out[max(from-10, 0):], len(out), err)
+		}
+		for _, cut := range []int{from - 1, from, from + 3, from + 6, from + 8} {
+			got := redactPiece(t, jsonState{}, text[:cut], from, to, "#") + redactPiece(t, after(text[:cut]), text[cut:], from-cut, to-cut, "#")
+			if len(got) < len(want) || got[:from] != want[:from] || !strings.HasSuffix(got, " now\""+behind) {
+				t.Errorf("%d levels, cut at %d: the pieces are %q", depth, cut, got[from-10:to+10])
+			}
+			if depth < 10_000 && !json.Valid([]byte(got)) {
+				t.Errorf("%d levels, cut at %d: %q is no JSON any more", depth, cut, got[from-10:to+10])
+			}
+		}
+	}
+}
+
+// TestBrokenArguments: arguments that are no JSON keep the syntax that they have
+// up to where they break, whole as in pieces.
+func TestBrokenArguments(t *testing.T) {
+	for _, c := range []struct{ name, text, match, want string }{
+		{"no JSON at all", `tell AMBER 47`, `AMBER 47`, `tell #`},
+		{"behind the break", `{"a":1,} {"b":"AMBER"}`, `"AMBER"}`, `{"a":1,} {"b":#`},
+		{"up to the break", `{"a":"AMBER",} {"b":47}`, `AMBER",} {"b":47`, `{"a":"#",#}`},
+		{"in front of the break", `{"AMBER":47,} `, `AMBER":47`, `{"#":11,} `},
+		{"half a surrogate pair", `{"AMBER":"\ud83d","b":47}`, `AMBER":"\ud83d`, `{"#":"#","b":47}`},
+	} {
+		from := strings.Index(c.text, c.match)
+		out, err := RedactJSON([]byte(c.text), []Replacement{{From: from, To: from + len(c.match), With: "#"}}, 0)
+		if string(out) != c.want || err != nil {
+			t.Errorf("%s: %s without %s is %s, %v, want %s", c.name, c.text, c.match, out, err, c.want)
+		}
 	}
 }
 
@@ -94,7 +196,7 @@ func redactPiece(tb testing.TB, s jsonState, piece string, from, to int, with st
 	if from < len(piece) && to > 0 {
 		matches = []textRange{{max(from, 0), min(to, len(piece)), []byte(with)}}
 	}
-	ranges, err := keepPartial(new(budget), []byte(piece), s, matches)
+	ranges, _, err := keepPartial(new(budget), []byte(piece), s, false, matches)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -398,7 +500,7 @@ func TestPartialMatches(t *testing.T) {
 		{"with text that needs escapes", `"AMBER"`, []textRange{{1, 6, []byte("\"\\\n")}}, `"\"\\\n"`},
 		{"in plain text", `AMBER lamp`, []textRange{{0, 0, []byte("x")}, {0, 2, []byte(`"`)}, {6, 10, nil}}, `"BER `},
 	} {
-		got, err := keepPartial(new(budget), []byte(c.piece), jsonState{}, c.matches)
+		got, _, err := keepPartial(new(budget), []byte(c.piece), jsonState{}, false, c.matches)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -406,7 +508,7 @@ func TestPartialMatches(t *testing.T) {
 			t.Errorf("matches %s: %s, want %s", c.name, out, c.want)
 		}
 	}
-	if _, err := keepPartial(new(budget), []byte(`"a"`), jsonState{}, []textRange{{1, 2, []byte("\xff")}}); err == nil {
+	if _, _, err := keepPartial(new(budget), []byte(`"a"`), jsonState{}, false, []textRange{{1, 2, []byte("\xff")}}); err == nil {
 		t.Error("a replacement that is no UTF-8 passes")
 	}
 }
@@ -421,6 +523,7 @@ func FuzzArguments(f *testing.F) {
 		`{"CITY": "AMBER", "N": [4735, -0.5e+7, true, false, null], "\u00E9\n": {"A": ""}}`,
 		`{"É€😀":"\uD83D\uDE00\\\"","":[]}`, `tell AMBER now`, `trust AMBER 4735`, `{"a": 2026-12-26}`,
 		`{"a": 1} AMBER`, `[true, nullify, 1e5x]`, "\"a\nb\" 1", `"\uD83D\x"`,
+		strings.Repeat(`{"N":[`, 40) + `"AMBER"` + strings.Repeat(`,"A"],"B":1}`, 40),
 	} {
 		for j, cuts := range [][]byte{{}, {uint8(5 * i)}, {7, 3, 12}, {1, 1, 1, 1, 1, 1, 1, 1}} {
 			f.Add(uint8(i+j), text, cuts, uint16(3*j), uint16(9+4*i))
@@ -475,7 +578,7 @@ func checkRedactedPieces(t *testing.T, pieces, got []string, from, to int) {
 		if from < at+len(piece) && to > at {
 			matches = []textRange{{max(from-at, 0), min(to-at, len(piece)), []byte("#")}}
 		}
-		ranges, err := keepPartial(new(budget), []byte(piece), s, matches)
+		ranges, _, err := keepPartial(new(budget), []byte(piece), s, false, matches)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -566,7 +669,8 @@ func redactWhole(t *testing.T, text string, from, to int) []byte {
 }
 
 // checkWholeArguments checks what redactWhole made of text: of the match
-// nothing stays but the punctuation of JSON, and JSON stays JSON.
+// nothing stays but the punctuation of JSON, and JSON stays JSON. Of a text that
+// is none stays what does of a piece.
 func checkWholeArguments(t *testing.T, text string, body []byte, from, to int) {
 	t.Helper()
 	d := redaction{budget: new(budget)}
@@ -580,13 +684,13 @@ func checkWholeArguments(t *testing.T, text string, body []byte, from, to int) {
 			gone[j] = true
 		}
 	}
-	for j := from; j < to; j++ {
-		if !gone[j] && !isDelimiter(text[j]) {
-			t.Fatalf("%q without %d to %d is %q: the byte %d stays", text, from, to, replaced(text, ranges), j)
-		}
-	}
 	valid := func(s string) bool {
 		return jsonval.Validate([]byte(s), jsonval.ScanOptions{MaxDepth: jsonval.MaxDepthLimit, AllowDuplicateNames: true}) == nil
+	}
+	for j := from; j < to; j++ {
+		if !gone[j] && !isDelimiter(text[j]) && (valid(text) || !mayStay(text, 0, len(text), j)) {
+			t.Fatalf("%q without %d to %d is %q: the byte %d stays", text, from, to, replaced(text, ranges), j)
+		}
 	}
 	if out := replaced(text, ranges); valid(text) && !valid(out) {
 		t.Fatalf("%q without %d to %d is %q", text, from, to, out)

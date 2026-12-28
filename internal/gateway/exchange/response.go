@@ -150,7 +150,8 @@ func (x *Request) clearResponse() {
 
 // GateResponse reads the Upstream response whole within
 // limits.maxResponseBodyBytes, for a Route that gates it
-// (BodyNeeds.ResponseGate), before onResponse. A body over the limit is
+// (BodyNeeds.ResponseGate, or DocumentGate for one that is no stream of
+// messages), before onResponse. A body over the limit is
 // filter.ErrTooLarge (502 RZ-UP-010), a refused reservation
 // filter.ErrBudget (503 RZ-RT-004); body.Code maps them with
 // body.SideResponse. An event stream that the Route deadline ended is
@@ -192,12 +193,26 @@ func (x *Request) GateResponse(ctx context.Context) error {
 	return nil
 }
 
+// Streams reports whether a response with the header h is a stream of messages:
+// an event stream, or one in the framing of the Route's protocol, which its
+// Decoder knows (snapshot.Replayer).
+func (x *Request) Streams(h http.Header) bool {
+	if sse.Is(h) {
+		return true
+	}
+	if x.route == nil {
+		return false
+	}
+	r, ok := x.route.Decoder.(snapshot.Replayer)
+	return ok && r.Streams(x.Exchange(), h)
+}
+
 // buffersEvents reports whether a gate that is about to read the body of a
-// response with header h reads an event stream, and counts the request's
+// response with header h reads a stream of messages, and counts the request's
 // first one (ruralz_sse_buffered_total): no Policy can act on such a stream
 // while it runs, and its client gets nothing before it ended.
 func (x *Request) buffersEvents(h http.Header) bool {
-	if !sse.Is(h) || x.req.Method == http.MethodHead {
+	if x.req.Method == http.MethodHead || !x.Streams(h) {
 		return false
 	}
 	if !x.sseBuffered {

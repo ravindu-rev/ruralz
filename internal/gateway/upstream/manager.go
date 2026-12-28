@@ -119,8 +119,11 @@ type Manager struct {
 	// lookup or a Kubernetes API request.
 	mu       sync.Mutex
 	runtimes map[string]*runtime
-	active   *Set
-	plan     balance.Plan
+	// shares holds the gauges of the Upstreams whose runtimes have names of
+	// their own (Config.Runtime), by the Upstream's name.
+	shares map[string]*shared
+	active *Set
+	plan   balance.Plan
 }
 
 // NewManager returns a Manager with no Upstream.
@@ -138,6 +141,7 @@ func NewManager(o Options) *Manager {
 		gate:     balance.NewBuildGate(balance.MaxConcurrentBuilds),
 		wake:     make(chan struct{}, 1),
 		runtimes: map[string]*runtime{},
+		shares:   map[string]*shared{},
 	}
 	if m.clk == nil {
 		m.clk = clock.Real()
@@ -348,10 +352,10 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 		if err != nil {
 			return nil, err
 		}
-		if seen[st.name] {
-			return nil, fmt.Errorf("upstream: Upstream %q appears twice", st.name)
+		if seen[st.runtime] {
+			return nil, fmt.Errorf("upstream: Upstream %q appears twice", st.runtime)
 		}
-		seen[st.name] = true
+		seen[st.runtime] = true
 		sts[i] = st
 	}
 	m.compileMu.Lock()
@@ -381,7 +385,7 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 	}
 	plan := m.planLocked(s)
 	for _, u := range s.sorted() {
-		v, fallback := plan.VirtualNodes(u.name)
+		v, fallback := plan.VirtualNodes(u.rt.name)
 		u.rt.mu.Lock()
 		b, err := u.rt.balancerLocked(u.alg, v, fallback)
 		if err == nil {
@@ -422,12 +426,22 @@ func refreshPending(ctx context.Context, s *Set) {
 // entry and, when needed, a new Endpoint source, which Compile resolves
 // next. m.mu is held.
 func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.Store) error {
-	rt := m.runtimes[st.name]
+	rt := m.runtimes[st.runtime]
 	fresh := rt == nil
 	if fresh {
 		rt = newRuntime(m, st)
-		m.runtimes[st.name] = rt
+		m.runtimes[st.runtime] = rt
+		if st.runtime != st.name {
+			sh := m.shares[st.name]
+			if sh == nil {
+				sh = newShared()
+				m.shares[st.name] = sh
+			}
+			sh.refs++
+			rt.shared, rt.parts = sh, sh.parts()
+		}
 	}
+	handles := withNoops(c.Metrics)
 	u := &Upstream{
 		set:      s,
 		rt:       rt,
@@ -441,13 +455,17 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 		active:   st.active,
 		source:   st.source,
 		hashKey:  c.HashKey,
-		metrics:  withNoops(c.Metrics),
+		handles:  handles,
+		metrics:  handles,
 		spanName: catalog.UpstreamSpanName(st.name),
+	}
+	if rt.shared != nil {
+		u.metrics = partsOf(handles, rt.parts)
 	}
 	rt.mu.Lock()
 	rt.refs++
 	rt.mu.Unlock()
-	s.ups[st.name] = u
+	s.ups[st.runtime] = u
 
 	e, err := rt.tlsEntry(st, secrets)
 	if err != nil {
@@ -481,7 +499,7 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 // refresh set.
 func (m *Manager) newSource(st *settings, prev *discovery.Set) (discovery.Provider, error) {
 	src, err := discovery.NewProvider(st.source, discovery.Options{
-		Upstream: st.name,
+		Upstream: st.runtime,
 		Clock:    m.clk,
 		Resolver: m.resolver,
 		Rand:     m.rand,
@@ -549,7 +567,7 @@ func (m *Manager) applyPlanLocked(s *Set, plan balance.Plan) {
 			u.rt.setBudget(false)
 			continue
 		}
-		v, fallback := plan.VirtualNodes(u.name)
+		v, fallback := plan.VirtualNodes(u.rt.name)
 		u.bal.bal.SetPlan(v, fallback)
 		u.rt.setBudget(fallback)
 	}

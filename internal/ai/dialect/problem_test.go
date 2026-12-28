@@ -357,13 +357,19 @@ func TestReaderProblemBehindAnArray(t *testing.T) {
 }
 
 // TestReaderProblemCountsOn: the events of Responses have numbers, and that of
-// the Node has the next one.
+// the Node has the one behind the last event that the client has got. One that the
+// provider has sent and nobody passes on, for it is over the cap or a Policy blocks
+// it, is no reason to leave a number out.
 func TestReaderProblemCountsOn(t *testing.T) {
 	r := NewReader(streamOf(v1alpha1.AIDialectOpenAI, APIResponses), FramingSSE, AnswerOptions{})
-	read := func(number string) int64 {
+	read := func(number string, sent bool) int64 {
 		t.Helper()
-		if _, err := r.Read(frameOf(t, FramingSSE, `{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"a"`+number+`}`)); err != nil {
+		e, err := r.Read(frameOf(t, FramingSSE, `{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"a"`+number+`}`))
+		if err != nil {
 			t.Fatal(err)
+		}
+		if sent {
+			r.Sent(e)
 		}
 		var event struct {
 			Number *int64 `json:"sequence_number"`
@@ -376,17 +382,22 @@ func TestReaderProblemCountsOn(t *testing.T) {
 	}
 	for _, c := range []struct {
 		number string
+		sent   bool
 		want   int64
 	}{
-		{"", 0},
-		{`,"sequence_number":0`, 1},
-		{`,"sequence_number":7`, 8},
-		{"", 8},
-		{`,"sequence_number":"9"`, 8},
-		{`,"sequence_number":` + strconv.FormatInt(math.MaxInt64, 10), math.MaxInt64},
+		{"", true, 0},
+		{`,"sequence_number":0`, false, 0},
+		{"", true, 1},
+		{`,"sequence_number":1`, true, 2},
+		{`,"sequence_number":7`, true, 8},
+		{"", true, 8},
+		{`,"sequence_number":"9"`, true, 8},
+		{`,"sequence_number":8`, false, 8},
+		{`,"sequence_number":9`, false, 8},
+		{`,"sequence_number":` + strconv.FormatInt(math.MaxInt64, 10), true, math.MaxInt64},
 	} {
-		if got := read(c.number); got != c.want {
-			t.Errorf("behind an event with %q the number is %d, want %d", c.number, got, c.want)
+		if got := read(c.number, c.sent); got != c.want {
+			t.Errorf("behind an event with %q, which the client got: %t, the number is %d, want %d", c.number, c.sent, got, c.want)
 		}
 	}
 }

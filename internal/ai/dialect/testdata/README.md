@@ -45,7 +45,7 @@ Every fixture is written by hand from the documentation of its provider. None is
 | `openai-responses*` | <https://github.com/openai/openai-python/tree/main/src/openai/types/responses>, <https://developers.openai.com/api/docs/guides/tools-web-search> |
 | `openai-embeddings` | <https://github.com/openai/openai-python/blob/main/src/openai/types/create_embedding_response.py> |
 | `anthropic-messages*` | <https://github.com/anthropics/anthropic-sdk-python/tree/main/src/anthropic/types>, <https://platform.claude.com/docs/en/build-with-claude/streaming>, <https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons>, <https://platform.claude.com/docs/en/api/errors> |
-| `gemini-*` | <https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta>, <https://ai.google.dev/api/generate-content>, <https://ai.google.dev/api/embeddings>, <https://aistudio.google.com/docs/api-errors> |
+| `gemini-*` | <https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta>, <https://ai.google.dev/api/generate-content>, <https://ai.google.dev/api/embeddings>, <https://aistudio.google.com/docs/api-errors>, <https://docs.cloud.google.com/vertex-ai/generative-ai/docs/multimodal/function-calling> |
 | `bedrock-converse*` | <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html>, <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html> |
 | `mistral-*` | <https://docs.mistral.ai/openapi.yaml> |
 | `ollama-chat*`, `ollama-embed` | <https://docs.ollama.com/api/chat>, <https://docs.ollama.com/api/embed>, <https://github.com/ollama/ollama/blob/main/api/types.go> |

@@ -112,6 +112,16 @@ func repeated() []blocks {
 			`{"Text":"x"}`, "contents[0].parts[1].fileData.fileUri",
 		},
 		{
+			"Gemini pieces of arguments", gemini, generate,
+			`{"contents":[{"parts":[{"functionCall":{"partialArgs":[`, `{"jsonPath":"$.a","stringValue":"b c","willContinue":true}`, `]}}]}]}`,
+			`{"StringValue":"x"}`, "",
+		},
+		{
+			"Gemini calls that go on", gemini, generate,
+			`{"contents":[{"parts":[`, `{"functionCall":{"partialArgs":[{"jsonPath":"$.a","stringValue":"b"}],"willContinue":true}}`, `]}]}`,
+			`{"functionCall":{"WillContinue":true}}`, "",
+		},
+		{
 			"Gemini tools", gemini, generate,
 			`{"tools":[`, `{"fileSearch":{"fileSearchStoreNames":["a"]}}`, `]}`,
 			`{"FileSearch":{}}`, "tools[1].fileSearch.fileSearchStoreNames[0]",

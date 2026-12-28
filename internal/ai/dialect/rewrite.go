@@ -75,13 +75,22 @@ func (c *Content) rewrites(rs []Rewrite, b *budget) (edits []edit, names bool, e
 				return nil, false, err
 			}
 		}
+		if t.Form == FormNumber {
+			if err = d.renumber(t, with, !number); err != nil {
+				return nil, false, err
+			}
+			continue
+		}
+		if d.edits, err = grow(b, d.edits, 1, editSize); err != nil {
+			return nil, false, err
+		}
 		d.edits = append(d.edits, edit{t.Start, t.End, with})
-		names = names || t.Form == FormName
+		d.names = d.names || t.Form == FormName
 	}
 	if err = d.emptyLogprobs(); err != nil {
 		return nil, false, err
 	}
-	return d.edits, names, nil
+	return d.edits, d.names, nil
 }
 
 // RedactJSON returns the JSON text with the replacements made, as Content.Redact
@@ -120,42 +129,3 @@ func (d *redaction) spliced(text []byte, ranges []textRange) ([]byte, error) {
 	}
 	return appendSpliced(out, text, ranges), nil
 }
-
-// Arguments follows a JSON text that arrives in pieces, such as the arguments of
-// a tool call in a stream, so that a redaction leaves the pieces together one.
-// The zero value is at the start of the text. It takes the pieces as they come
-// off the stream or cut in any other way, as by a Policy that holds back the
-// end of one, and every byte of the text once.
-type Arguments struct{ state jsonState }
-
-// Redact returns piece, which follows all that a has got so far, with the
-// replacements made as Event.Redact makes them in a text of FormPartial: they
-// show inside of strings, and what is around these stays JSON. It does not read
-// Replacement.Text. What it returns without a replacement is piece itself.
-//
-// maxCost bounds the memory that this takes, the result included. After an error
-// a is where it was.
-func (a *Arguments) Redact(piece []byte, rs []Replacement, maxCost int64) ([]byte, error) {
-	d := redaction{budget: &budget{max: maxCost}}
-	out := piece
-	if len(rs) > 0 {
-		ranges, err := d.placed(piece, rs)
-		if err != nil {
-			return nil, err
-		}
-		if ranges, err = keepPartial(d.budget, piece, a.state, ranges); err != nil {
-			return nil, err
-		}
-		if out, err = d.spliced(piece, ranges); err != nil {
-			return nil, err
-		}
-	}
-	for _, c := range piece {
-		a.state = a.state.next(c)
-	}
-	return out, nil
-}
-
-// Quoted reports whether the next byte is inside of a string of the text, where
-// a character may stand as an escape sequence.
-func (a *Arguments) Quoted() bool { return a.state.quoted() }

@@ -4,6 +4,7 @@
 package dialect
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"slices"
@@ -27,7 +28,9 @@ type Replacement struct {
 // starts or ends inside a character takes in all of it. Where a text is no
 // string of its own, the JSON value around it stays valid: a number gives
 // way to a string, and in a FormJSON text a match that would break its
-// inner syntax takes in whole values of it instead. The log probabilities
+// inner syntax takes in whole values of it instead. One that is no JSON keeps
+// what it has of its syntax, up to the first byte that JSON does not have where
+// it is, as it would in the pieces of a stream. The log probabilities
 // of the text, which would give it away token by token, go with the first
 // replacement. The body is refused if a changed member name meets another
 // of the same object.
@@ -101,6 +104,8 @@ type redaction struct {
 	// last are the replacements with escape sequences that inside has last
 	// written, since all that a match goes over has the same one.
 	last [2]struct{ with, written []byte }
+	// names says that an edit has changed a member name.
+	names bool
 }
 
 // redactions turns replacements into edits of the body, and reports whether
@@ -134,13 +139,13 @@ func (c *Content) redactions(rs []Replacement, b *budget) (edits []edit, names b
 		if err = d.replace(at, text, ranges); err != nil {
 			return nil, false, err
 		}
-		names = names || c.Texts[at].Form == FormName
+		d.names = d.names || c.Texts[at].Form == FormName
 		rs = rs[n:]
 	}
 	if err = d.emptyLogprobs(); err != nil {
 		return nil, false, err
 	}
-	return d.edits, names, nil
+	return d.edits, d.names, nil
 }
 
 // sorted returns the replacements in an order of their places. It accounts for
@@ -240,15 +245,12 @@ func (d *redaction) replace(i int, text []byte, ranges []textRange) (err error) 
 		if err != nil {
 			return err
 		}
-		if d.edits, err = grow(d.budget, d.edits, 1, editSize); err == nil {
-			d.edits = append(d.edits, edit{t.Start, t.End, with})
-		}
-		return err
+		return d.renumber(t, with, true)
 	case FormJSON:
 		ranges, err = d.keepJSON(text, ranges)
 	case FormPartial:
 		at, _ := slices.BinarySearchFunc(d.c.starts, i, func(s partialStart, i int) int { return s.text - i })
-		ranges, err = keepPartial(d.budget, text, d.c.starts[at].state, ranges)
+		ranges, _, err = keepPartial(d.budget, text, d.c.starts[at].state, false, ranges)
 	case FormString, FormName:
 	}
 	if err != nil {
@@ -270,6 +272,38 @@ func (d *redaction) replace(i int, text []byte, ranges []textRange) (err error) 
 	return nil
 }
 
+// renumber puts with in the place of the number t. A string cannot be the
+// numberValue of partialArgs, whose entry has a stringValue in its place.
+func (d *redaction) renumber(t Text, with []byte, isString bool) (err error) {
+	if d.edits, err = grow(d.budget, d.edits, 2, editSize); err != nil {
+		return err
+	}
+	if name, ok := d.c.numberField(t); ok && isString {
+		d.edits, d.names = append(d.edits, edit{name.Start, name.End, []byte(`"stringValue"`)}), true
+	}
+	d.edits = append(d.edits, edit{t.Start, t.End, with})
+	return nil
+}
+
+// numberField returns the place of the name of the numberValue that t is in
+// partialArgs, and false for any other number.
+func (c *Content) numberField(t Text) (Span, bool) {
+	if !c.Parts[t.Part].partial {
+		return Span{}, false
+	}
+	before, ok := bytes.CutSuffix(bytes.TrimRight(c.Body[:t.Start], " \t\r\n"), []byte(":"))
+	if !ok {
+		return Span{}, false
+	}
+	before = bytes.TrimRight(before, " \t\r\n")
+	for _, name := range [...]string{`"numberValue"`, `"number_value"`} {
+		if rest, ok := bytes.CutSuffix(before, []byte(name)); ok && !bytes.HasSuffix(rest, []byte(`\`)) {
+			return Span{len(rest), len(before)}, true
+		}
+	}
+	return Span{}, false
+}
+
 // inside returns with as it reads inside of a JSON string.
 func (d *redaction) inside(with []byte) ([]byte, error) {
 	for _, l := range d.last {
@@ -288,13 +322,14 @@ func (d *redaction) inside(with []byte) ([]byte, error) {
 }
 
 // keepJSON returns ranges that leave the JSON text a string holds valid.
-// Ranges that do so as they are come back unchanged, as do those of a text
-// that is no JSON in the first place.
+// Ranges that do so as they are come back unchanged.
 func (d *redaction) keepJSON(text []byte, ranges []textRange) (out []textRange, err error) {
 	opts := jsonval.ScanOptions{MaxDepth: jsonval.MaxDepthLimit, AllowDuplicateNames: true}
 	if jsonval.Validate(text, opts) != nil {
-		// It has no syntax to keep.
-		return ranges, nil //nolint:nilerr // a text that is no JSON has no syntax to keep.
+		// It is no JSON, or nests deeper than the scanner follows it, or has half a
+		// surrogate pair, which other parsers take.
+		out, _, err = keepPartial(d.budget, text, jsonState{}, false, ranges)
+		return out, err
 	}
 	if err = d.splice(text, ranges); err != nil || jsonval.Validate(d.trial, opts) == nil {
 		return ranges, err

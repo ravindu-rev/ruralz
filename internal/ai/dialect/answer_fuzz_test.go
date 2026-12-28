@@ -32,6 +32,23 @@ func fuzzAnswer(f *testing.F, d v1alpha1.AIDialect) {
 	all := slices.DeleteFunc(answerFixtures(), func(fx answerFixture) bool { return fx.dialect != d })
 	for i, fx := range all {
 		f.Add(uint8(i), uint16(100*i), readTestdata(f, "answers", fx.file))
+		if fx.framing() == FramingNone && fx.operation == OpGenerate {
+			for _, l := range answersInLists() {
+				if l.api == fx.api {
+					f.Add(uint8(i), uint16(len(l.whole)/2), []byte(l.whole)) //nolint:gosec // one of a few fixtures, and a short body
+				}
+			}
+		}
+		if d != v1alpha1.AIDialectGemini || fx.framing() != FramingSSE {
+			continue
+		}
+		for _, parts := range strewn() {
+			body := ""
+			for _, p := range parts {
+				body += "data: " + geminiChunk(p, "") + "\n\n"
+			}
+			f.Add(uint8(i), uint16(len(body)/2), []byte(body)) //nolint:gosec // one of a few fixtures, and a short body
+		}
 	}
 	f.Fuzz(func(t *testing.T, which uint8, cut uint16, body []byte) {
 		fx := all[int(which)%len(all)]
@@ -105,13 +122,15 @@ func checkSplits(t *testing.T, fx answerFixture, cut int, body []byte) [][]byte 
 // checkAnswer reads the frames of an answer, whatever is in them. No frame
 // makes a Reader panic, take more than it counts or keep more than its bounds,
 // one that nothing changes is the provider's own, a redaction of every text
-// leaves a frame that reads, and the counts stay in the range of ai.Usage.
+// leaves a frame that reads, every run that ends takes one more piece, and the
+// counts stay in the range of ai.Usage.
 func checkAnswer(t *testing.T, fx answerFixture, frames [][]byte) {
 	t.Helper()
 	format, framing := fx.format(), fx.framing()
 	r := NewReader(format, framing, AnswerOptions{})
 	tagging := NewReader(format, framing, AnswerOptions{Tag: tagOf})
 	redacted := NewReader(format, framing, AnswerOptions{})
+	following := NewReader(format, framing, AnswerOptions{Runs: true})
 	state := UsageNone
 	for _, frame := range frames {
 		before := bytes.Clone(frame)
@@ -135,6 +154,9 @@ func checkAnswer(t *testing.T, fx answerFixture, frames [][]byte) {
 		}
 		checkTags(t, tagging, frame)
 		checkRedacted(t, redacted, e, frame)
+		if following != nil && !checkRuns(t, following, frame) {
+			following = nil
+		}
 		if !bytes.Equal(frame, before) {
 			t.Fatalf("the frame %q has changed to %q", before, frame)
 		}
@@ -160,7 +182,7 @@ func checkAnswer(t *testing.T, fx answerFixture, frames [][]byte) {
 // more than its bounds.
 func checkEntries(t *testing.T, r *Reader) {
 	t.Helper()
-	n := 0
+	n := len(r.flow.open)
 	for _, o := range r.open {
 		n += len(o.states) + len(o.given)
 		if len(o.states)+len(o.given) == 0 {
@@ -170,6 +192,49 @@ func checkEntries(t *testing.T, r *Reader) {
 	if n != r.entries || n > maxEntries || len(r.ended.ahead) > maxEntries || 8*cap(r.known) > keptBytes {
 		t.Fatalf("a Reader keeps %d entries, which it counts as %d, %d items and %d bytes", n, r.entries, len(r.ended.ahead), 8*cap(r.known))
 	}
+}
+
+// checkRuns checks that a Reader which follows the runs reads the frame, and that
+// each of those that end with it takes one more piece, in an event that reads as
+// one of the same text. It reports false for a stream with more open runs than the
+// Reader follows, which ends there.
+func checkRuns(t *testing.T, r *Reader, frame []byte) bool {
+	t.Helper()
+	e, err := r.Read(frame)
+	if err != nil {
+		if !errors.Is(err, jsonval.ErrTooLarge) {
+			t.Fatalf("%q: a Reader that follows the runs: %v", frame, err)
+		}
+		return false
+	}
+	for run := range e.Ends() {
+		late, err := e.Late(run, []byte("zq"), 1<<20)
+		if err != nil {
+			t.Fatalf("%q: Late(%+v): %v", frame, run, err)
+		}
+		out, err := late.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := NewReader(r.format, r.framing, AnswerOptions{}).Read(out)
+		if err != nil {
+			t.Fatalf("%q: the late event of %+v is %q: %v", frame, run, out, err)
+		}
+		same := Run{}
+		for i, s := range got.Texts {
+			if string(got.TextBytes(nil, s)) == "zq" && s.Form != FormName {
+				same, _ = got.Run(i)
+			}
+		}
+		if r.format.API == APIGemini || r.format.API == APIOllama {
+			// They do not number their blocks.
+			same.Block = run.Block
+		}
+		if same != run {
+			t.Fatalf("%q: the late event %q is a piece of %+v, want one of %+v", frame, out, same, run)
+		}
+	}
+	return true
 }
 
 // checkTags checks that the frame with its tags reads as the frame, with

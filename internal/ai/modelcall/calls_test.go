@@ -4,6 +4,7 @@
 package modelcall_test
 
 import (
+	"context"
 	"errors"
 	"math"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/price"
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -375,6 +377,53 @@ func TestRecordOfAFailedCallBesideTheAttempts(t *testing.T) {
 	}
 }
 
+// unsent is an Accounts whose calls end before anything is sent.
+type unsent struct{ err error }
+
+// Moderate implements modelcall.Accounts.
+func (a unsent) Moderate(context.Context, filter.Exchange, modelcall.Moderation) (bool, *usage.Attempt, error) {
+	return false, nil, a.err
+}
+
+// Embed implements modelcall.Accounts.
+func (a unsent) Embed(context.Context, filter.Exchange, modelcall.Embedding) ([][]float32, *usage.Attempt, error) {
+	return nil, nil, a.err
+}
+
+// TestSettled: whoever makes a call beside the attempts gets the attempt that the
+// record has, once for each call that was sent, whether or not it was answered.
+func TestSettled(t *testing.T) {
+	gone := errors.New("gone")
+	for _, c := range []struct {
+		name     string
+		accounts modelcall.Accounts
+		want     []usage.Settlement
+	}{
+		{"answered", &modelcalltest.Accounts{Usage: ai.Usage{Input: 3}}, []usage.Settlement{usage.SettlementReported, usage.SettlementReported}},
+		{"without an answer", &modelcalltest.Accounts{Err: gone}, []usage.Settlement{usage.SettlementInterrupted, usage.SettlementInterrupted}},
+		{"not sent", unsent{gone}, nil},
+	} {
+		x := modelcalltest.New(t, modelcalltest.Request{Body: chat, Options: modelcall.Options{Accounts: c.accounts}})
+		var got []usage.Attempt
+		settled := func(a *usage.Attempt) { got = append(got, *a) }
+		_, moderated := x.Calls.Moderate(t.Context(), x, modelcall.Moderation{Provider: "mod", Model: "omni", Texts: slices.Values([][]byte{[]byte("a")}), Settled: settled})
+		_, embedded := x.Calls.Embed(t.Context(), x, modelcall.Embedding{Provider: "emb", Model: "e", Texts: []string{"c"}, Settled: settled})
+		if fails := c.name != "answered"; (moderated != nil) != fails || (embedded != nil) != fails {
+			t.Errorf("%s: the errors are %v and %v", c.name, moderated, embedded)
+		}
+		records := x.Calls.Records()[1:]
+		if len(got) != len(c.want) || len(records) != len(c.want) {
+			t.Errorf("%s: %+v were settled and %+v recorded, want %d of each", c.name, got, records, len(c.want))
+			continue
+		}
+		for i, want := range c.want {
+			if !reflect.DeepEqual(got[i], records[i].Attempts[0]) || got[i].Settlement != want || got[i].Provider != []string{"mod", "emb"}[i] {
+				t.Errorf("%s: the attempt %d is %+v and its record %+v, want the same with %s", c.name, i, got[i], records[i], want)
+			}
+		}
+	}
+}
+
 // TestCurrencies keeps each currency of a reservation once.
 func TestCurrencies(t *testing.T) {
 	calls := modelcall.New(modelcall.Options{})
@@ -442,8 +491,8 @@ func TestVars(t *testing.T) {
 		t.Error("Output() reports a cap that nobody has set")
 	}
 	list := modelcalltest.New(t, modelcalltest.Request{Method: http.MethodGet, Path: "/v1/models", Models: []*modelcall.Model{two(t, nil)}})
-	if list.Call.Vars() != nil || list.Call.Endpoint().Operation != dialect.OpModels {
-		t.Error("a request for the model list names a model")
+	if got := list.Call.Vars(); got == nil || *got != (expr.AI{}) || list.Call.Endpoint().Operation != dialect.OpModels {
+		t.Errorf("Vars() of a request for the model list = %+v, want one that names no model", got)
 	}
 }
 

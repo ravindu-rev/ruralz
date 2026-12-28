@@ -127,12 +127,24 @@ func (r *failingBody) Read(p []byte) (int, error) {
 
 func (r *failingBody) Close() error { return nil }
 
+// lineType is the media type of the streams of lineAPI.
+const lineType = "application/x-ndjson"
+
+// lineAPI is the Decoder of an API whose streams are lines.
+type lineAPI struct{ snapshot.Decoder }
+
+func (lineAPI) Streams(_ filter.Exchange, h http.Header) bool {
+	return h.Get("Content-Type") == lineType
+}
+
+func (lineAPI) Replay(filter.Exchange, http.Header, []byte) stream.Source { return nil }
+
 // eventRoute is a Route that gates its response and counts the event streams
 // it reads whole.
 func eventRoute() (*snapshot.Route, *counterFake) {
 	n := &counterFake{}
 	rt := testRoute("events", snapshot.BodyNeeds{ResponseGate: true, ResponseTee: true})
-	rt.Metrics = &emit.RouteMetrics{SSEBuffered: n}
+	rt.Metrics, rt.Decoder = &emit.RouteMetrics{SSEBuffered: n}, lineAPI{}
 	return rt, n
 }
 
@@ -140,7 +152,7 @@ func eventRoute() (*snapshot.Route, *counterFake) {
 // client response and on the response of a plain leg: it counts once in
 // ruralz_sse_buffered_total, and one that did not end before the Route
 // deadline is filter.ErrStreamTimeout (504 RZ-RT-034), where any other body
-// keeps its own error.
+// keeps its own error. A stream in the framing of the Route's API is one too.
 func TestGatedEventStream(t *testing.T) {
 	const events, plain = sse.MediaType + "; charset=utf-8", "text/plain"
 	timedOut, cancel := context.WithCancelCause(t.Context())
@@ -184,6 +196,8 @@ func TestGatedEventStream(t *testing.T) {
 		{name: "cut by a client that left", contentType: events, err: context.Canceled, ctx: left, counted: 1, want: context.Canceled},
 		{name: "broken", contentType: events, err: io.ErrUnexpectedEOF, counted: 1, want: io.ErrUnexpectedEOF},
 		{name: "another body past the deadline", contentType: plain, err: context.DeadlineExceeded, want: context.DeadlineExceeded},
+		{name: "a stream of the API", contentType: lineType, body: "1\n", counted: 1},
+		{name: "a stream of the API past the deadline", contentType: lineType, err: context.DeadlineExceeded, counted: 1, want: filter.ErrStreamTimeout},
 	} {
 		for side, read := range sides {
 			t.Run(tc.name+"/"+side, func(t *testing.T) {

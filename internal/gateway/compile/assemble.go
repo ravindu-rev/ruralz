@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"time"
 
@@ -39,6 +38,9 @@ func (b *build) compile(ctx context.Context) (diag.List, error) {
 	if err := b.compileGateway(); err != nil {
 		return nil, err
 	}
+	if err := b.compileModels(); err != nil {
+		return nil, err
+	}
 	cfgs, ok, err := b.upstreamConfigs()
 	if err != nil {
 		return nil, err
@@ -59,6 +61,9 @@ func (b *build) compile(ctx context.Context) (diag.List, error) {
 			if err := b.refuse(refusal{res: b.gwRes, path: specPath(), err: err}); err != nil {
 				return nil, err
 			}
+		}
+		if err := b.bindModels(); err != nil {
+			return nil, err
 		}
 	}
 	b.legChains = map[string]*snapshot.LegChain{}
@@ -92,10 +97,11 @@ func sameFinding(a, b diag.Diagnostic) bool { return bytes.Equal(a.AppendText(ni
 // upstreamConfigs returns the configuration of every reached Upstream,
 // with its compiled hashKey, retryOn and failureWhen and its metric
 // handles, checked as the Upstream layer would compile it
-// (upstream.Check). ok is false when it recorded a refusal, which leaves
-// the Upstream set uncompiled.
+// (upstream.Check): for an ai Upstream that of each candidate of its models
+// (candidateConfigs). ok is false when it recorded a refusal, here or before
+// (compileModels), which leaves the Upstream set uncompiled.
 func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
-	ok = true
+	ok = len(b.findings) == 0
 	for _, name := range b.upstreams {
 		res, _ := b.b.Get(hub.ID{Kind: v1alpha1.KindUpstream, Name: name})
 		u, isUp := hub.Object[v1alpha1.Upstream](res)
@@ -130,25 +136,33 @@ func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 			ok = false
 			continue
 		}
-		if cerr := upstream.Check(&cfg, b.secrets); cerr != nil {
-			ok = false
-			if rerr := b.refuse(refusal{res: res, path: specPath(), err: cerr}); rerr != nil {
-				return nil, false, rerr
-			}
-			continue
+		of := []upstream.Config{cfg}
+		if u.Spec.Protocol == v1alpha1.UpstreamProtocolAI {
+			of = b.candidateConfigs(cfg)
 		}
-		cfgs = append(cfgs, cfg)
+		for i := range of {
+			if cerr := upstream.Check(&of[i], b.secrets); cerr != nil {
+				ok = false
+				if rerr := b.refuse(refusal{res: res, path: specPath(), err: cerr}); rerr != nil {
+					return nil, false, rerr
+				}
+				continue
+			}
+			cfgs = append(cfgs, of[i])
+		}
 	}
 	return cfgs, ok, nil
 }
 
-// result assembles the compiled snapshot. Its Resources hold the Upstream
-// set and every Filter that holds resources, those the previous snapshot
-// shares included, so each stays open while a snapshot holding it lives;
-// the retirer closes each instance once (internal/gateway/retire).
+// result assembles the compiled snapshot. Its Resources hold the credentials
+// of the AIProviders, the Upstream set and every Filter that holds resources,
+// those the previous snapshot shares included, so each stays open while a
+// snapshot holding it lives; the retirer closes each instance once, from the
+// last to the first (internal/gateway/retire).
 func (b *build) result() *Compiled {
 	hs := b.opened.handles
-	res := []io.Closer{b.set}
+	res := slices.Clone(b.opened.models)
+	res = append(res, b.set)
 	if len(b.sharers) > 0 {
 		// The shared connections are of the Upstream set, and end before it.
 		res = append(res, b.sharers)

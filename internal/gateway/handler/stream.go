@@ -86,7 +86,7 @@ func (st *state) enterShare() bool {
 // admit is the request's snapshot.Outbound.Admit: an event stream counts as
 // long-lived from its response headers on, on every Route.
 func (st *state) admit(status int, h http.Header) bool {
-	return !bodyAllowed(st.r.Method, status) || !sse.Is(h) || st.enterShare()
+	return !bodyAllowed(st.r.Method, status) || !st.x.Streams(h) || st.enterShare()
 }
 
 // toStreamTimeout moves the request from the deadline its Route gives a
@@ -112,9 +112,9 @@ func (st *state) moveDeadline(d time.Duration) {
 }
 
 // streamed reports whether the client gets u as a stream of messages: an event
-// stream, or one whose leg reads it as such.
+// stream, or one whose leg reads it as such, or has read it already.
 func (st *state) streamed(u *snapshot.UpstreamResponse) bool {
-	return u.Body != nil && bodyAllowed(st.r.Method, u.Status) && (u.Source != nil || sse.Is(u.Header))
+	return u.Body != nil && bodyAllowed(st.r.Method, u.Status) && (u.Source != nil || u.Held || sse.Is(u.Header))
 }
 
 // openStream readies u, a stream of messages, before the response Phases run:
@@ -127,7 +127,7 @@ func (st *state) openStream(ctx context.Context, u *snapshot.UpstreamResponse) *
 	if !st.enterShare() {
 		return st.nodeResponse(codeFull)
 	}
-	if st.gates() {
+	if st.gates(true) {
 		g := st.run.Gate(ctx, u)
 		st.chunks, st.passed = g.Stream, g.Passed
 		return g.Refused
@@ -157,20 +157,36 @@ func (st *state) openStream(ctx context.Context, u *snapshot.UpstreamResponse) *
 // response has no messages for them. It returns the answer in reply's place,
 // as openStream does.
 func (st *state) replayStream(ctx context.Context, reply *snapshot.Reply) *filter.Response {
-	if !reply.Buffered || reply.Generated || st.passed || !sse.Is(reply.Header) ||
+	if !reply.Buffered || reply.Generated || st.passed ||
 		!bodyAllowed(st.r.Method, reply.Status) || !st.run.Subscribed(nil) {
+		return nil
+	}
+	src := st.replayed(reply)
+	if src == nil {
 		return nil
 	}
 	st.endChunks()
 	if sse.Coded(reply.Header) {
 		return st.run.Unread(ctx, nil)
 	}
-	if gen := st.open(sse.NewSource(bytes.NewReader(reply.Body)), st.run.Chunks(nil, nil)); gen != nil {
+	if gen := st.open(src, st.run.Chunks(nil, nil)); gen != nil {
 		return gen
 	}
 	st.replay = true
 	reply.Buffered, reply.Body = false, nil
 	return nil
+}
+
+// replayed returns the messages of the body of reply, nil for one that is no
+// stream.
+func (st *state) replayed(reply *snapshot.Reply) stream.Source {
+	if r, ok := st.decoder().(snapshot.Replayer); ok && r.Streams(st.x.Exchange(), reply.Header) {
+		return r.Replay(st.x.Exchange(), reply.Header, reply.Body)
+	}
+	if !sse.Is(reply.Header) {
+		return nil
+	}
+	return sse.NewSource(bytes.NewReader(reply.Body))
 }
 
 // open opens the stream of src over chain, or returns the 503 RZ-RT-004 of one

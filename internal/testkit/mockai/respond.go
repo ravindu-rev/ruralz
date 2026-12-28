@@ -4,6 +4,7 @@
 package mockai
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -63,6 +64,8 @@ func (s *Server) respond(q *request, a *Answer, mint, store func(prefix string) 
 			}
 		}
 		halved = !q.stream
+	case q.batch && a.Usage != nil:
+		return nil, errors.New("batchEmbedContents of gemini: the API has no Usage")
 	default:
 		doc, err := marshal(s.auxiliary(q, a, mint))
 		if err != nil {

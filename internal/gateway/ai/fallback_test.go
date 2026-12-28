@@ -1,0 +1,797 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package ai
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/ai"
+	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
+	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
+	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// anyFailure is a retryOn that retries whatever it may.
+const anyFailure = `error != null || response.status >= 400`
+
+// raw returns an answer of the bytes of body, with more header fields.
+func raw(body string, header ...string) mockai.Answer {
+	h := http.Header{}
+	for i := 0; i+1 < len(header); i += 2 {
+		h[header[i]] = []string{header[i+1]}
+	}
+	return mockai.Answer{Raw: &mockai.Raw{Writes: [][]byte{[]byte(body)}}, Header: h}
+}
+
+// declined is an answer in which the model writes nothing, since the content policy of
+// its provider forbids it.
+func declined() mockai.Answer { return mockai.Answer{Stop: mockai.StopRefused} }
+
+// TestProviderFallback: each row of the fallback trigger matrix of
+// docs/architecture/06-ai-llm-gateway.md "Provider Fallback", with a retryOn that
+// holds for every failure: whether the same candidate is tried again, whether the
+// next one is asked, and what the client learns where there is none.
+func TestProviderFallback(t *testing.T) {
+	const wide = 200 << 10
+	for _, tc := range []struct {
+		name string
+		// dialect is that of the first candidate, openai by default.
+		dialect v1alpha1.AIDialect
+		native  bool
+		spec    v1alpha1.AIModelSpec
+		more    string
+		// answer is what the first candidate always does; nil is one that cannot be
+		// reached.
+		answer *mockai.Answer
+		// retried and falls say what follows a failure, and settled is how each attempt
+		// at the first candidate is settled, the last one of a call without another
+		// candidate as alone, if that is something else.
+		retried, falls bool
+		settled, alone usage.Settlement
+		status         int
+		code, detail   string
+	}{
+		{
+			name: "a provider that nobody can reach", retried: true, falls: true,
+			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a reset before the header", answer: &mockai.Answer{Fault: &mockai.Fault{Kind: mockai.Cut}}, retried: true, falls: true,
+			settled: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a server error", answer: &mockai.Answer{Failure: mockai.Broken}, retried: true, falls: true,
+			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a provider without capacity", dialect: v1alpha1.AIDialectAnthropic, answer: &mockai.Answer{Failure: mockai.Overloaded}, retried: true, falls: true,
+			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a rate limit", answer: &mockai.Answer{Failure: mockai.RateLimited}, falls: true,
+			settled: usage.SettlementFailed, status: 503, code: "RZ-AI-005",
+		},
+		{
+			name: "a rate limit of bedrock", dialect: v1alpha1.AIDialectBedrock, answer: &mockai.Answer{Failure: mockai.RateLimited}, falls: true,
+			settled: usage.SettlementFailed, status: 503, code: "RZ-AI-005",
+		},
+		{
+			name: "a spend cap", dialect: v1alpha1.AIDialectAnthropic, answer: &mockai.Answer{Failure: mockai.SpendCapped}, falls: true,
+			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a credential that the provider does not know", answer: &mockai.Answer{Failure: mockai.Unauthenticated}, falls: true,
+			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a credential that may not call the model", dialect: v1alpha1.AIDialectGemini, answer: &mockai.Answer{Failure: mockai.Forbidden}, falls: true,
+			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "an input that the model cannot hold", answer: &mockai.Answer{Failure: mockai.ContextExceeded}, falls: true,
+			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a model that the provider does not have", answer: &mockai.Answer{Failure: mockai.UnknownModel}, falls: true,
+			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "an invalid request", answer: &mockai.Answer{Failure: mockai.Invalid},
+			settled: usage.SettlementFailed, status: 400, code: "RZ-AI-011", detail: "the provider refuses the request with status 400 (invalid_request_error)",
+		},
+		{
+			name: "a refusal for the content policy", answer: &mockai.Answer{Failure: mockai.PolicyRefused},
+			settled: usage.SettlementFailed, status: 400, code: "RZ-AI-012", detail: "the content policy of the provider refuses the request with status 400 (invalid_prompt)",
+		},
+		{
+			name: "a refusal under contentPolicyFallback", spec: v1alpha1.AIModelSpec{ContentPolicyFallback: ptr(true)}, answer: &mockai.Answer{Failure: mockai.PolicyRefused}, falls: true,
+			settled: usage.SettlementFailed, status: 400, code: "RZ-AI-012", detail: "the content policy of the provider refuses the request with status 400 (invalid_prompt)",
+		},
+		{
+			name: "an error in the place of the first content", dialect: v1alpha1.AIDialectAnthropic, more: `"stream":true`,
+			answer: &mockai.Answer{Text: []string{"Hi"}, Fault: &mockai.Fault{At: mockai.BeforeContent(), Kind: mockai.Report}}, falls: true,
+			settled: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "an exception in the place of the first content", dialect: v1alpha1.AIDialectBedrock, more: `"stream":true`,
+			answer: &mockai.Answer{Text: []string{"Hi"}, Fault: &mockai.Fault{At: mockai.BeforeContent(), Kind: mockai.Report, Failure: mockai.ModelFailed}}, falls: true,
+			settled: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a stream that breaks off before any content", more: `"stream":true`,
+			answer: &mockai.Answer{Text: []string{"Hi"}, Fault: &mockai.Fault{At: mockai.BeforeContent(), Kind: mockai.Cut}}, falls: true,
+			settled: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a stream that ends before any content", more: `"stream":true`,
+			answer: &mockai.Answer{Text: []string{"Hi"}, Fault: &mockai.Fault{At: mockai.BeforeContent(), Kind: mockai.Quit}}, falls: true,
+			settled: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "an empty answer", answer: ptr(raw("")), falls: true,
+			settled: usage.SettlementNoneReported, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "an answer that is no JSON", dialect: v1alpha1.AIDialectAnthropic, answer: ptr(raw("<html>")), falls: true,
+			settled: usage.SettlementNoneReported, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a stream of no events", more: `"stream":true`, answer: ptr(raw("data: <html>\n\n")), falls: true,
+			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "an answer in a coding that nobody has asked for", answer: ptr(raw("{}", "Content-Encoding", "gzip")), falls: true,
+			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a frame over the cap before any content", more: `"stream":true`, answer: ptr(raw("data: " + strings.Repeat(" ", wide) + "{}\n\n")), falls: true,
+			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-RT-013",
+		},
+		{
+			name: "an answer that the Node cannot hold", dialect: v1alpha1.AIDialectAnthropic,
+			answer:  ptr(raw(`{"type":"message","content":[{"type":"text","text":"` + strings.Repeat("a", 1<<20) + `"}]}`)),
+			settled: usage.SettlementOversized, status: 502, code: "RZ-AI-013",
+		},
+	} {
+		for _, second := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a second candidate: %v", tc.name, second), func(t *testing.T) {
+				g := newRig(t)
+				d := tc.dialect
+				if d == "" {
+					d = v1alpha1.AIDialectOpenAI
+				}
+				first, names := g.provider("acme", d), []string{"acme"}
+				if tc.answer == nil {
+					if err := first.Close(); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := first.SetAnswer(mockai.Generate, *tc.answer); err != nil {
+					t.Fatal(err)
+				}
+				if second {
+					g.provider("second", v1alpha1.AIDialectOpenAI)
+					names = append(names, "second")
+				}
+				spec := tc.spec
+				spec.Limits = &v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(40))}
+				r := g.route(setup{models: []*modelcall.Model{g.model("chat", spec, names...)}, retryOn: anyFailure})
+				s := g.send(r, request{body: chat(tc.more)})
+
+				want := []string{"acme " + string(tc.settled)}
+				if tc.retried {
+					want = append(want, want[0])
+				}
+				if second && tc.falls {
+					want = append(want, "second reported")
+					if s.status() != http.StatusOK || !strings.Contains(s.got.String(), "Hello") {
+						t.Errorf("answered %d %s: %s, want the answer of the second candidate", s.status(), s.code(), s.got.String())
+					}
+				} else {
+					if tc.alone != "" {
+						want[len(want)-1] = "acme " + string(tc.alone)
+					}
+					if s.status() != tc.status || s.code() != tc.code || s.err != nil {
+						t.Errorf("answered %d %s (%v), want %d %s", s.status(), s.code(), s.err, tc.status, tc.code)
+					}
+					if s.refused == nil || s.refused.Detail != tc.detail {
+						t.Errorf("the detail is %+v, want %q", s.refused, tc.detail)
+					}
+					if s.u.Attempts != len(want) || s.u.Upstream != "llm" || s.u.Endpoint == "" {
+						t.Errorf("the response says %d attempts at %q, Endpoint %q; want %d at llm", s.u.Attempts, s.u.Upstream, s.u.Endpoint, len(want))
+					}
+				}
+				if got := s.attempts(); !slices.Equal(got, want) {
+					t.Errorf("the attempts are %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// TestRetryOnDecides: without a retryOn that says so, a call, which is a POST, is
+// tried again only where no connection came about, and retries.attempts counts the
+// tries for each candidate.
+func TestRetryOnDecides(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		retries *v1alpha1.Retries
+		retryOn string
+		want    int
+	}{
+		{"by default", nil, "", 1},
+		{"for a server error", nil, `response.status == 500`, 2},
+		{"three times", &v1alpha1.Retries{Attempts: ptr(int32(3))}, `response.status == 500`, 4},
+		{"never", &v1alpha1.Retries{Attempts: ptr(int32(0))}, `response.status == 500`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			for _, name := range []string{"acme", "second"} {
+				if err := g.provider(name, v1alpha1.AIDialectOpenAI).SetAnswer(mockai.Generate, mockai.Answer{Failure: mockai.Broken}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := g.send(g.route(setup{
+				models: []*modelcall.Model{g.model("chat", capped(), "acme", "second")}, retryOn: tc.retryOn, spec: v1alpha1.UpstreamSpec{Retries: tc.retries},
+			}), request{body: chat("")})
+			if s.status() != 502 || s.code() != "RZ-AI-005" {
+				t.Errorf("answered %d %s, want 502 RZ-AI-005", s.status(), s.code())
+			}
+			for _, name := range []string{"acme", "second"} {
+				if n := len(g.mocks[name].Calls()); n != tc.want {
+					t.Errorf("the provider %s has got %d calls, want %d", name, n, tc.want)
+				}
+			}
+			for i, a := range s.calls.One().Attempts() {
+				if a.Number != i+1 {
+					t.Errorf("the attempt %d has the number %d", i+1, a.Number)
+				}
+			}
+		})
+	}
+}
+
+// TestMaxAttempts: limits.maxAttempts bounds the attempts over all candidates, and a
+// Route with a Token Budget makes two at most where the model says nothing
+// (docs/architecture/06-ai-llm-gateway.md "Model routing").
+func TestMaxAttempts(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		most     *int32
+		budgeted bool
+		want     []string
+	}{
+		{"no bound", nil, false, []string{"acme failed", "acme failed", "second failed", "second failed", "third reported"}},
+		{"three", ptr(int32(3)), false, []string{"acme failed", "acme failed", "second failed"}},
+		{"one", ptr(int32(1)), false, []string{"acme failed"}},
+		{"under a Token Budget", nil, true, []string{"acme failed", "acme failed"}},
+		{"five under a Token Budget", ptr(int32(5)), true, []string{"acme failed", "acme failed", "second failed", "second failed", "third reported"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			for _, name := range []string{"acme", "second", "third"} {
+				if m := g.provider(name, v1alpha1.AIDialectOpenAI); name != "third" {
+					if err := m.SetAnswer(mockai.Generate, mockai.Answer{Failure: mockai.Broken}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			spec := limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(40)), MaxAttempts: tc.most})
+			s := g.send(g.route(setup{
+				options: Options{Budgeted: tc.budgeted}, models: []*modelcall.Model{g.model("chat", spec, "acme", "second", "third")}, retryOn: anyFailure,
+			}), request{body: chat("")})
+			if got := s.attempts(); !slices.Equal(got, tc.want) {
+				t.Errorf("the attempts are %v, want %v", got, tc.want)
+			}
+			if last := tc.want[len(tc.want)-1]; last != "third reported" && (s.status() != 502 || s.code() != "RZ-AI-005") {
+				t.Errorf("answered %d %s, want 502 RZ-AI-005", s.status(), s.code())
+			}
+		})
+	}
+}
+
+// TestNoCandidate: a request for which there is nobody to ask is refused before any
+// attempt, and one that no candidate's API can express is refused with what stands in
+// the way.
+func TestNoCandidate(t *testing.T) {
+	never := func(t *testing.T) expr.Program {
+		return celtest.Program(t, celtest.At(expr.PlaceCandidateWhen), `ai.stream`)
+	}
+	t.Run("no condition holds", func(t *testing.T) {
+		g := newRig(t)
+		g.provider("acme", v1alpha1.AIDialectOpenAI)
+		m := g.model("chat", capped(), "acme")
+		m.Candidates[0].When = never(t)
+		s := g.send(g.route(setup{models: []*modelcall.Model{m}}), request{body: chat("")})
+		if s.status() != 503 || s.code() != "RZ-AI-004" || len(s.attempts()) != 0 {
+			t.Errorf("answered %d %s after %v, want 503 RZ-AI-004 without an attempt", s.status(), s.code(), s.attempts())
+		}
+	})
+	t.Run("a condition holds for the second", func(t *testing.T) {
+		g := newRig(t)
+		g.provider("acme", v1alpha1.AIDialectOpenAI)
+		g.provider("second", v1alpha1.AIDialectOpenAI)
+		m := g.model("chat", capped(), "acme", "second")
+		m.Candidates[0].When = never(t)
+		s := g.send(g.route(setup{models: []*modelcall.Model{m}}), request{body: chat("")})
+		if got := s.attempts(); !slices.Equal(got, []string{"second reported"}) {
+			t.Errorf("the attempts are %v, want one at the second candidate", got)
+		}
+	})
+	t.Run("the circuit breaker of every candidate is open", func(t *testing.T) {
+		g := newRig(t)
+		for _, name := range []string{"acme", "second"} {
+			if err := g.provider(name, v1alpha1.AIDialectOpenAI).SetAnswer(mockai.Generate, mockai.Answer{Failure: mockai.Overloaded}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme", "second")}})
+		for range 20 {
+			if s := g.send(r, request{body: chat("")}); s.code() != "RZ-AI-005" || len(s.attempts()) != 2 {
+				t.Fatalf("answered %s after %v, want RZ-AI-005 after both", s.code(), s.attempts())
+			}
+		}
+		if s := g.send(r, request{body: chat("")}); s.status() != 503 || s.code() != "RZ-AI-004" || len(s.attempts()) != 0 {
+			t.Errorf("answered %d %s after %v, want 503 RZ-AI-004 without an attempt", s.status(), s.code(), s.attempts())
+		}
+	})
+	t.Run("the circuit breaker of the first is open", func(t *testing.T) {
+		g := newRig(t)
+		if err := g.provider("acme", v1alpha1.AIDialectOpenAI).SetAnswer(mockai.Generate, mockai.Answer{Failure: mockai.Overloaded}); err != nil {
+			t.Fatal(err)
+		}
+		g.provider("second", v1alpha1.AIDialectOpenAI)
+		r := g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme", "second")}})
+		for range 20 {
+			g.send(r, request{body: chat("")})
+		}
+		if s := g.send(r, request{body: chat("")}); s.status() != http.StatusOK || !slices.Equal(s.attempts(), []string{"second reported"}) {
+			t.Errorf("answered %d %s after %v, want an answer of the second alone", s.status(), s.code(), s.attempts())
+		}
+	})
+	t.Run("no API can express the request", func(t *testing.T) {
+		g := newRig(t)
+		g.provider("acme", v1alpha1.AIDialectAnthropic)
+		g.provider("second", v1alpha1.AIDialectBedrock)
+		s := g.send(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme", "second")}}), request{body: chat(`"seed":7`)})
+		if s.status() != 400 || s.code() != "RZ-AI-002" || len(s.attempts()) != 0 || !strings.Contains(s.got.String(), `"param":"seed"`) {
+			t.Errorf("answered %d %s after %v: %s, want 400 RZ-AI-002 for the seed", s.status(), s.code(), s.attempts(), s.got.String())
+		}
+	})
+	t.Run("the API of the first cannot", func(t *testing.T) {
+		g := newRig(t)
+		g.provider("acme", v1alpha1.AIDialectAnthropic)
+		g.provider("second", v1alpha1.AIDialectMistral)
+		s := g.send(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme", "second")}}), request{body: chat(`"seed":7`)})
+		if s.status() != http.StatusOK || !slices.Equal(s.attempts(), []string{"second reported"}) || len(g.mocks["acme"].Calls()) != 0 {
+			t.Errorf("answered %d %s after %v, want an answer of the second alone", s.status(), s.code(), s.attempts())
+		}
+	})
+}
+
+// failing is the Credential of an account that the Node cannot authenticate to.
+type failing struct{ err error }
+
+// Attach implements Credential.
+func (f failing) Attach(context.Context, *http.Request) error { return f.err }
+
+// TestCredentialFailure: a credential that the Node cannot obtain costs nothing, for
+// nothing goes to the provider, and the next candidate is asked.
+func TestCredentialFailure(t *testing.T) {
+	for _, second := range []bool{false, true} {
+		g := newRig(t)
+		names := []string{"acme"}
+		g.provider("acme", v1alpha1.AIDialectOpenAI)
+		if second {
+			g.provider("second", v1alpha1.AIDialectOpenAI)
+			names = append(names, "second")
+		}
+		m := g.model("chat", capped(), names...)
+		r := g.route(setup{models: []*modelcall.Model{m}, retryOn: anyFailure})
+		r.up.Targets[m.Candidates[0]].Credential = failing{credential.ErrOrigin}
+		s := g.send(r, request{body: chat("")})
+		want := []string{"acme failed"}
+		if second {
+			want = append(want, "second reported")
+		} else if s.status() != 502 || s.code() != "RZ-AI-005" {
+			t.Errorf("answered %d %s, want 502 RZ-AI-005", s.status(), s.code())
+		}
+		if got := s.attempts(); !slices.Equal(got, want) || len(g.mocks["acme"].Calls()) != 0 {
+			t.Errorf("the attempts are %v after %d calls, want %v without one", got, len(g.mocks["acme"].Calls()), want)
+		}
+		if f := s.calls.One().Attempts()[0].Failure; f.Class != dialect.FailureCredential || !errors.Is(f.Err, credential.ErrOrigin) {
+			t.Errorf("the failure is %+v, want one of the credential", f)
+		}
+	}
+}
+
+// TestDeclinedAnswer: a provider that declines for its content policy within a whole
+// answer has answered, unless the model says contentPolicyFallback: then the next
+// candidate is asked, and the client gets the refusal as it came where none answers
+// (docs/architecture/06-ai-llm-gateway.md "Provider Fallback").
+func TestDeclinedAnswer(t *testing.T) {
+	fallback := capped()
+	fallback.ContentPolicyFallback = ptr(true)
+	for _, stream := range []bool{false, true} {
+		for _, native := range []bool{false, true} {
+			for _, tc := range []struct {
+				name string
+				spec v1alpha1.AIModelSpec
+				// second is what a second candidate does, nil without one.
+				second *mockai.Answer
+				want   []string
+				// answered says that the client reads the answer of the second.
+				answered bool
+			}{
+				{"no fallback", capped(), &mockai.Answer{Text: []string{hello}}, []string{"acme reported"}, false},
+				{"the next candidate", fallback, &mockai.Answer{Text: []string{hello}}, []string{"acme reported", "second reported"}, true},
+				{"no other candidate", fallback, nil, []string{"acme reported"}, false},
+				{"the next candidate fails", fallback, &mockai.Answer{Failure: mockai.Broken}, []string{"acme reported", "second failed"}, false},
+			} {
+				t.Run(fmt.Sprintf("%s, streamed %v, native %v", tc.name, stream, native), func(t *testing.T) {
+					g := newRig(t)
+					names := []string{"acme"}
+					if err := g.provider("acme", v1alpha1.AIDialectAnthropic).SetAnswer(mockai.Generate, declined()); err != nil {
+						t.Fatal(err)
+					}
+					if tc.second != nil {
+						if err := g.provider("second", v1alpha1.AIDialectAnthropic).SetAnswer(mockai.Generate, *tc.second); err != nil {
+							t.Fatal(err)
+						}
+						names = append(names, "second")
+					}
+					more := ""
+					if stream {
+						more = `"stream":true`
+					}
+					o := setup{models: []*modelcall.Model{g.model("chat", tc.spec, names...)}}
+					q := request{body: chat(more)}
+					if native {
+						o.native = v1alpha1.AIDialectAnthropic
+						q.path, q.header = "/v1/messages", http.Header{"Anthropic-Version": {"2023-06-01"}}
+						q.body = strings.TrimSuffix(q.body, "}") + `,"max_tokens":40}`
+					}
+					s := g.send(g.route(o), q)
+					if s.status() != http.StatusOK || s.code() != "" {
+						t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
+					}
+					if got := s.attempts(); !slices.Equal(got, tc.want) {
+						t.Errorf("the attempts are %v, want %v", got, tc.want)
+					}
+					got := s.got.String()
+					refusal := map[bool]string{false: `"finish_reason":"content_filter"`, true: `"stop_reason":"refusal"`}[native]
+					if strings.Contains(got, hello) != tc.answered || strings.Contains(got, refusal) == tc.answered {
+						t.Errorf("the client reads %s, want the answer of the second: %v", got, tc.answered)
+					}
+					a := s.calls.One().Attempts()[0]
+					if a.Failure == nil || a.Failure.Class != dialect.FailureContentPolicy || a.Stop != dialect.StopPolicy || a.Reason != "refusal" {
+						t.Errorf("the first attempt is %+v with %+v, want a refusal for the content policy", a, a.Failure)
+					}
+					if (s.u.Source != nil) != stream {
+						t.Errorf("a stream: %v, want %v", s.u.Source != nil, stream)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestDeadlines: what bounds the wait for an answer, and what the client and the
+// record learn of it (docs/architecture/09-traffic-management-and-resilience.md
+// "Deadlines").
+func TestDeadlines(t *testing.T) {
+	const route, leg, try = time.Minute, 20 * time.Second, 5 * time.Second
+	for _, tc := range []struct {
+		name string
+		more string
+		// at is where the provider stalls, for good.
+		at mockai.Position
+		// spec are timeout and perTryTimeout, and after is when the stall is over.
+		spec   v1alpha1.UpstreamSpec
+		after  time.Duration
+		second bool
+		status int
+		code   string
+		// ended says that a deadline of the whole leg ends the call.
+		ended bool
+		want  []string
+	}{
+		{
+			name: "perTryTimeout, then the next candidate", at: mockai.BeforeHeaders(), after: try, second: true,
+			spec: v1alpha1.UpstreamSpec{Retries: &v1alpha1.Retries{PerTryTimeout: dur(try)}}, status: 200, want: []string{"acme abandoned", "second reported"},
+		},
+		{
+			name: "perTryTimeout and no other candidate", at: mockai.BeforeHeaders(), after: try,
+			spec: v1alpha1.UpstreamSpec{Retries: &v1alpha1.Retries{PerTryTimeout: dur(try)}}, status: 502, code: "RZ-AI-005", want: []string{"acme interrupted"},
+		},
+		{
+			name: "perTryTimeout before the first content", more: `"stream":true`, at: mockai.BeforeContent(), after: try, second: true,
+			spec: v1alpha1.UpstreamSpec{Retries: &v1alpha1.Retries{PerTryTimeout: dur(try)}}, status: 200, want: []string{"acme abandoned", "second reported"},
+		},
+		{
+			name: "timeout of the Upstream", at: mockai.BeforeHeaders(), after: leg, second: true,
+			spec: v1alpha1.UpstreamSpec{Timeout: dur(leg), Retries: &v1alpha1.Retries{Attempts: ptr(int32(0))}},
+			code: "RZ-UP-003", ended: true, want: []string{"acme interrupted"},
+		},
+		{
+			name: "timeout of the Route", at: mockai.BeforeHeaders(), after: route, second: true,
+			spec: v1alpha1.UpstreamSpec{Retries: &v1alpha1.Retries{Attempts: ptr(int32(0))}},
+			code: "RZ-UP-003", ended: true, want: []string{"acme interrupted"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", v1alpha1.AIDialectOpenAI)
+			names := []string{"acme"}
+			if tc.second {
+				g.provider("second", v1alpha1.AIDialectOpenAI)
+				names = append(names, "second")
+			}
+			gate := mockai.NewGate()
+			t.Cleanup(gate.Open)
+			g.enqueue("acme", mockai.Answer{Text: []string{"Hi"}, Holds: []mockai.Hold{{At: tc.at, Gate: gate}}})
+			r := g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), names...)}, spec: tc.spec})
+			wait := g.beside(func(ctx context.Context) error {
+				if err := gate.Wait(ctx, 1); err != nil {
+					return err
+				}
+				g.clk.Advance(tc.after)
+				return nil
+			})
+			s := g.send(r, request{body: chat(tc.more), timeout: route})
+			wait()
+			if s.status() != tc.status || s.code() != tc.code {
+				t.Errorf("answered %d %s (%v), want %d %s", s.status(), s.code(), s.err, tc.status, tc.code)
+			}
+			var end *upstream.LegError
+			if errors.As(s.err, &end) != tc.ended || end != nil && (end.Kind != resilience.KindTimeout || end.Upstream != "llm" || end.Attempts != 1 || end.Endpoint == "") {
+				t.Errorf("the leg ends with %+v, want a timeout: %v", end, tc.ended)
+			}
+			if got := s.attempts(); !slices.Equal(got, tc.want) {
+				t.Errorf("the attempts are %v, want %v", got, tc.want)
+			}
+		})
+	}
+	t.Run("a deadline before any attempt", func(t *testing.T) {
+		g := newRig(t)
+		g.provider("acme", v1alpha1.AIDialectOpenAI)
+		r := g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
+		s := g.send(r, request{body: chat(""), timeout: route, forward: func(*filtertest.Exchange) { g.clk.Advance(route) }})
+		if s.code() != "RZ-RT-007" || len(s.attempts()) != 0 || len(g.mocks["acme"].Calls()) != 0 {
+			t.Errorf("ended with %s (%v) after %v, want RZ-RT-007 without an attempt", s.code(), s.err, s.attempts())
+		}
+	})
+}
+
+// TestClientLeavesBeforeTheAnswer: a client that leaves ends the attempt at once, and
+// no other candidate is asked for nobody.
+func TestClientLeavesBeforeTheAnswer(t *testing.T) {
+	for _, at := range []mockai.Position{mockai.BeforeHeaders(), mockai.BeforeContent()} {
+		g := newRig(t)
+		m := g.provider("acme", v1alpha1.AIDialectAnthropic)
+		g.provider("second", v1alpha1.AIDialectAnthropic)
+		gate := mockai.NewGate()
+		t.Cleanup(gate.Open)
+		g.enqueue("acme", mockai.Answer{Text: []string{"Hi"}, Holds: []mockai.Hold{{At: at, Gate: gate}}})
+		var s *session
+		leave := make(chan *session, 1)
+		wait := g.beside(func(ctx context.Context) error {
+			if err := gate.Wait(ctx, 1); err != nil {
+				return err
+			}
+			gone := <-leave
+			gone.leave()
+			return nil
+		})
+		s = g.send(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme", "second")}, retryOn: anyFailure}), request{
+			body: chat(`"stream":true`), started: func(s *session) { leave <- s },
+		})
+		wait()
+		if !errors.Is(s.err, context.Canceled) {
+			t.Errorf("%v: ended with %v, want the end of the request", at, s.err)
+		}
+		if got := s.attempts(); !slices.Equal(got, []string{"acme disconnect"}) || len(g.mocks["second"].Calls()) != 0 {
+			t.Errorf("%v: the attempts are %v, want the one that nobody waits for", at, got)
+		}
+		if err := m.WaitEnded(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+		if c := g.call("acme", 0); c.Outcome != mockai.Abandoned {
+			t.Errorf("%v: the provider sees the call %q, want it dropped", at, c.Outcome)
+		}
+	}
+}
+
+// heard writes down what a Node learns of the attempts of its calls.
+type heard struct{ lines []string }
+
+func (h *heard) say(format string, a ...any) { h.lines = append(h.lines, fmt.Sprintf(format, a...)) }
+
+// Skipped implements modelcall.Report.
+func (h *heard) Skipped(c *modelcall.Candidate, _ error) { h.say("skipped %s", c.Name) }
+
+// Failed implements modelcall.Report.
+func (h *heard) Failed(a *modelcall.Attempt) {
+	h.say("failed %d %s %s", a.Number, a.Candidate.Name, a.Settlement)
+}
+
+// Fallback implements modelcall.Report.
+func (h *heard) Fallback(from, to *modelcall.Attempt) {
+	h.say("fallback %d %s to %d %s", from.Number, from.Candidate.Name, to.Number, to.Candidate.Name)
+}
+
+// listen has the Node of g report to h.
+func (g *rig) listen(h *heard) {
+	g.env.Report = h
+	g.env.Started = func(c *modelcall.Call, a *modelcall.Attempt, s emit.Span, sent *dialect.Call) {
+		if s == nil || sent == nil || sent.Format.Dialect != a.Candidate.Provider.Spec.Dialect || c.Attempts()[a.Number-1] != a {
+			g.t.Errorf("the attempt %d starts with the span %v and the call %+v", a.Number, s, sent)
+		}
+		h.say("started %d %s", a.Number, a.Candidate.Name)
+	}
+	g.env.Ended = func(_ *modelcall.Call, a *modelcall.Attempt, s emit.Span, more bool) {
+		if of, _ := s.(*span); of == nil || of.ended != 0 {
+			g.t.Errorf("the span of the attempt %d has ended when the Node learns of that", a.Number)
+		}
+		h.say("ended %d %s %s, more: %v", a.Number, a.Candidate.Name, a.Settlement, more)
+	}
+}
+
+// TestReports: a Node learns of every attempt once as it begins and once when it is
+// settled, with its span still open, and then whether another one follows: that tells
+// the last attempt of a call without an answer from the others.
+func TestReports(t *testing.T) {
+	broken := mockai.Answer{Failure: mockai.Broken}
+	for _, tc := range []struct {
+		name string
+		more string
+		// acme and second are what the two candidates answer, one call after the other.
+		acme, second []mockai.Answer
+		native       bool
+		fallback     bool
+		want         []string
+	}{
+		{
+			name: "an answer", want: []string{"started 1 acme", "ended 1 acme reported, more: false"},
+		},
+		{
+			name: "a stream", more: `"stream":true`, want: []string{"started 1 acme", "ended 1 acme reported, more: false"},
+		},
+		{
+			name: "a native document that passes", native: true, want: []string{"started 1 acme", "ended 1 acme reported, more: false"},
+		},
+		{
+			name: "a retry", acme: []mockai.Answer{broken},
+			want: []string{"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: true", "started 2 acme", "ended 2 acme reported, more: false"},
+		},
+		{
+			name: "a fallback", acme: []mockai.Answer{broken, broken},
+			want: []string{
+				"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: true",
+				"started 2 acme", "failed 2 acme failed", "ended 2 acme failed, more: true",
+				"fallback 2 acme to 3 second", "started 3 second", "ended 3 second reported, more: false",
+			},
+		},
+		{
+			name: "no answer at all", acme: []mockai.Answer{broken, broken}, second: []mockai.Answer{broken, broken},
+			want: []string{
+				"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: true",
+				"started 2 acme", "failed 2 acme failed", "ended 2 acme failed, more: true",
+				"fallback 2 acme to 3 second", "started 3 second", "failed 3 second failed", "ended 3 second failed, more: true",
+				"started 4 second", "failed 4 second failed", "ended 4 second failed, more: false",
+			},
+		},
+		{
+			name: "an invalid request", acme: []mockai.Answer{{Failure: mockai.Invalid}},
+			want: []string{"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: false"},
+		},
+		{
+			name: "a stream that breaks off before any content", more: `"stream":true`,
+			acme: []mockai.Answer{{Text: []string{"Hi"}, Fault: &mockai.Fault{At: mockai.BeforeContent(), Kind: mockai.Cut}}},
+			want: []string{
+				"started 1 acme", "failed 1 acme interrupted", "ended 1 acme interrupted, more: true",
+				"fallback 1 acme to 2 second", "started 2 second", "ended 2 second reported, more: false",
+			},
+		},
+		{
+			name: "a stream that breaks off behind some content", more: `"stream":true`,
+			acme: []mockai.Answer{{Text: []string{"Hi", " there"}, Fault: &mockai.Fault{At: mockai.AfterPiece(1), Kind: mockai.Cut}}},
+			want: []string{"started 1 acme", "ended 1 acme interrupted, more: false"},
+		},
+		{
+			name: "a refusal, then an answer", fallback: true, acme: []mockai.Answer{{Failure: mockai.PolicyRefused}},
+			want: []string{
+				"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: true",
+				"fallback 1 acme to 2 second", "started 2 second", "ended 2 second reported, more: false",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", v1alpha1.AIDialectOpenAI)
+			g.provider("second", v1alpha1.AIDialectOpenAI)
+			g.enqueue("acme", tc.acme...)
+			g.enqueue("second", tc.second...)
+			var h heard
+			g.listen(&h)
+			spec := capped()
+			spec.ContentPolicyFallback = &tc.fallback
+			o := setup{models: []*modelcall.Model{g.model("chat", spec, "acme", "second")}, retryOn: anyFailure}
+			if tc.native {
+				o.native = v1alpha1.AIDialectOpenAI
+			}
+			g.send(g.route(o), request{body: chat(tc.more)})
+			if !slices.Equal(h.lines, tc.want) {
+				t.Errorf("the Node learns\n%s\nwant\n%s", strings.Join(h.lines, "\n"), strings.Join(tc.want, "\n"))
+			}
+		})
+	}
+	t.Run("a credential that nobody obtains", func(t *testing.T) {
+		g := newRig(t)
+		g.provider("acme", v1alpha1.AIDialectOpenAI)
+		var h heard
+		g.listen(&h)
+		m := g.model("chat", capped(), "acme")
+		r := g.route(setup{models: []*modelcall.Model{m}, retryOn: anyFailure})
+		r.up.Targets[m.Candidates[0]].Credential = failing{credential.ErrOrigin}
+		g.send(r, request{body: chat("")})
+		if want := []string{"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: false"}; !slices.Equal(h.lines, want) {
+			t.Errorf("the Node learns %q, want %q", h.lines, want)
+		}
+	})
+}
+
+// TestAttemptTimes: an attempt says when it was sent, when its first content came and
+// when it was over, by the clock of the Node.
+func TestAttemptTimes(t *testing.T) {
+	g := newRig(t)
+	g.provider("acme", v1alpha1.AIDialectOpenAI)
+	sent, content := mockai.NewGate(), mockai.NewGate()
+	g.enqueue("acme", mockai.Answer{Text: []string{"Hi", " there"}, Usage: &ai.Usage{Input: 7, Output: 3}, Holds: []mockai.Hold{
+		{At: mockai.BeforeContent(), Gate: sent}, {At: mockai.BeforeEnd(), Gate: content},
+	}})
+	wait := g.beside(func(ctx context.Context) error {
+		if err := sent.Wait(ctx, 1); err != nil {
+			return err
+		}
+		g.clk.Advance(2 * time.Second)
+		sent.Open()
+		if err := content.Wait(ctx, 1); err != nil {
+			return err
+		}
+		return nil
+	})
+	s := g.open(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), request{body: chat(`"stream":true`)})
+	wait()
+	for !strings.Contains(s.got.String(), "there") {
+		if _, ok := s.next(); !ok {
+			t.Fatalf("the stream ends with %v: %s", s.over, s.got.String())
+		}
+	}
+	g.clk.Advance(3 * time.Second)
+	content.Open()
+	s.rest()
+	a := s.calls.One().Attempts()[0]
+	if got := []time.Duration{a.Started.Sub(epoch()), a.FirstContent.Sub(epoch()), a.Ended.Sub(epoch())}; !slices.Equal(got, []time.Duration{0, 2 * time.Second, 5 * time.Second}) {
+		t.Errorf("sent, answered and over after %v, want 0s, 2s and 5s", got)
+	}
+	if a.Usage != (ai.Usage{Input: 7, Output: 3}) || a.Stop != dialect.StopEnd || a.Reason != "stop" || a.Status != http.StatusOK || a.Failure != nil {
+		t.Errorf("the attempt is %+v", a)
+	}
+}

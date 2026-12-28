@@ -122,6 +122,16 @@ func TestClassify(t *testing.T) {
 		{"ollama context", ollama, 400, "", `{"error":"the input length exceeds the context length"}`, FailureContextWindow, ""},
 		{"ollama busy", ollama, 503, "", `{"error":"server busy, please try again.  maximum pending requests exceeded"}`, FailureServer, ""},
 		{"ollama server", ollama, 500, "", `{"error":"model runner has unexpectedly stopped"}`, FailureServer, ""},
+		// https://github.com/ollama/ollama/blob/main/openai/openai.go
+		{"ollama as openai, model", ollama, 404, "", `{"error":{"message":"model 'm' not found","type":"not_found_error","param":null,"code":null}}`, FailureUnknownModel, "not_found_error"},
+		{"ollama as openai, invalid", ollama, 400, "", `{"error":{"message":"invalid temperature","type":"invalid_request_error","param":null,"code":null}}`, FailureInvalid, "invalid_request_error"},
+		{"ollama as openai, key", ollama, 401, "", `{"error":{"message":"unauthorized","type":"api_error","param":null,"code":null}}`, FailureCredential, "api_error"},
+		{"ollama as openai, credits", ollama, 402, "", `{"error":{"message":"required usage credits are depleted","type":"api_error","param":null,"code":null}}`, FailureSpendCap, "api_error"},
+		{"ollama as openai, permission", ollama, 403, "", `{"error":{"message":"insufficient permissions","type":"api_error","param":null,"code":null}}`, FailureCredential, "api_error"},
+		{"ollama as openai, size", ollama, 413, "", `{"error":{"message":"request body too large","type":"api_error","param":null,"code":null}}`, FailureContextWindow, "api_error"},
+		{"ollama as openai, rate limit", ollama, 429, "", `{"error":{"message":"too many requests","type":"api_error","param":null,"code":null}}`, FailureRateLimit, "api_error"},
+		{"ollama as openai, server", ollama, 500, "", `{"error":{"message":"model runner has unexpectedly stopped","type":"api_error","param":null,"code":null}}`, FailureServer, "api_error"},
+		{"ollama as openai, busy", ollama, 503, "", `{"error":{"message":"server busy, please try again.  maximum pending requests exceeded","type":"api_error","param":null,"code":null}}`, FailureServer, "api_error"},
 
 		// Bodies that say nothing leave it to the status.
 		{"no body", openai, 429, "", ``, FailureRateLimit, ""},

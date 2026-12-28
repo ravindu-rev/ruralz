@@ -137,7 +137,7 @@ A candidate of dialect `openai` gets the client's own body with the edits of [Na
 | `image_url` with another URL | `url` source, `http` or `https` | `fileData`, `https` on the open web | Refused | Same, `http` or `https` | Refused |
 | `input_audio` | Refused | WAV, MP3, AIFF, AAC, OGG, FLAC | The formats of Converse | Same | Same |
 | `file` with `file_data` | PDF, plain text | Any type | PDF, Word, Excel, CSV, HTML, plain text, Markdown | `document_url` | Refused |
-| Embeddings | Refused | `batchEmbedContents` | Refused | Same, as numbers | Same |
+| Embeddings | Refused | `embedContent` for one text, `batchEmbedContents`, which reports no usage, for several | Refused | Same, as numbers | Same |
 | Source | ([source](https://platform.claude.com/docs/en/api/messages/create)) ([source](https://platform.claude.com/docs/en/api/openai-sdk)) | ([source](https://ai.google.dev/api/generate-content)) ([source](https://aistudio.google.com/docs/openai)) | ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)) | ([source](https://docs.mistral.ai/openapi.yaml)) | ([source](https://docs.ollama.com/api/openai-compatibility)) ([source](https://github.com/ollama/ollama/blob/main/openai/openai.go)) |
 
 **Messages.** `anthropic`, `gemini` and `bedrock` take turns, so what one side says in several messages becomes one message, with the results of tools on the user's side. On `gemini` those are a content of their own in the order of their calls. Empty texts are left out, on `anthropic` and `bedrock` also those of nothing but space, and a request with nothing beside instructions is refused there.
@@ -186,6 +186,18 @@ With `surface: native`, the client speaks the provider's own API, limited to the
 | Remove explicit cache markers: `cache_control`, `cachePoint`, `prompt_cache_breakpoint` | `cache.prompt.mode: disabled` | Prompt Cache off |
 
 Everything else, including unknown fields, key order and cache markers, passes unchanged; fixtures prove redaction keeps marker positions and `access_token`, `fields` and `key` never reach a provider. All candidates of an `AIModel` behind a native Upstream MUST share one dialect; validation refuses mixed ones with RZ-CFG-055.
+
+The models of one Upstream may speak several dialects, and then it has the API of each. A request belongs to the model that it names, and the Node reads it in the dialect of that model: `openai` and `mistral` have the paths of Chat Completions and of embeddings in common, but not every field. A model whose dialect has no operation at the path is `RZ-AI-001`, like a name that the Upstream does not list. The model list names no model, so it goes to the first candidate of the first model, in the order of their names, whose dialect has one at the path.
+
+Of the header of a provider's answer the client gets only the fields below, on both surfaces. They are those that the SDKs read, and those about this one request. The organization, project and workspace of the account, the state of its rate limits, which all its callers share, cookies, trailer fields and everything else stay with the Node. The Policies of the Upstream see the same fields, and what they set themselves reaches the client. An answer that the façade translates carries none of them, but the header of the body that the Node has made.
+
+| Field | What it says | Source |
+|---|---|---|
+| `content-type`, `content-length`, `content-encoding` | How to read the body | ([source](https://www.rfc-editor.org/rfc/rfc9110.html#section-8)) |
+| `retry-after`, `retry-after-ms`, `x-should-retry` | Whether and when to ask again | ([source](https://github.com/openai/openai-python/blob/main/src/openai/_base_client.py)) ([source](https://platform.claude.com/docs/en/api/errors)) ([source](https://github.com/mistralai/client-python/blob/main/src/mistralai/client/utils/retries.py)) |
+| `x-amzn-errortype` | The exception of an AWS API | ([source](https://github.com/smithy-lang/smithy/blob/main/docs/source-2.0/aws/protocols/aws-restjson1-protocol.rst)) |
+| `x-request-id` of OpenAI, `request-id` of Anthropic, `x-amzn-requestid` of AWS | Which request this was, for the support of the provider | ([source](https://developers.openai.com/api/reference/overview)) ([source](https://platform.claude.com/docs/en/api/overview)) |
+| `openai-processing-ms`, `openai-version` | How long it took, and which version of the API answered | ([source](https://developers.openai.com/api/reference/overview)) |
 
 Two APIs need rules of their own. A Gemini path has the version `v1` or `v1beta`. A content block, a source and a tool entry of Converse are unions ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ContentBlock.html)), so one with two members is `RZ-AI-002`, and removing a marker never removes content with it. Bedrock adds `additionalModelRequestFields` to what the model gets ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)), so a cap, a choice count, a beta, a tool or a cache marker counts there as in its own place.
 
@@ -415,6 +427,7 @@ A client cap above `limits.maxOutputTokens` is lowered, never refused, and the c
 - counts incrementally and stops with `RZ-AI-003` once E exceeds `limits.maxInputTokens`;
 - counts as bytes divided by 3 (hypothesis), under the same ratio, any pre-tokenized piece over 1 KiB (target) and, once 256 KiB of the request's text (target) or 10 ms of encoding (target) are spent, the rest of that text;
 - adds 1,500 tokens (hypothesis) for each inline media part, which no ratio scales;
+- counts input that a client of the native `openai` embeddings sends as token IDs by their number, which no ratio scales either;
 - sets E to `limits.maxInputTokens` when a part is by reference ([Uninspected input](#uninspected-input) lists them), since the Node cannot see its size; a model that leaves that limit unset refuses such a request with `RZ-AI-002` on a Route with `ai.token-budget`, and on any other its parts by reference count nothing.
 
 **Calibration.** `ruralz ai calibrate`, Planned (M3: AI gateway), measures the ratios off the request path. For each candidate model it divides the count the provider's own endpoint gives for sample text, sent as one user message, by the `o200k_base` count, and prints the `tokenEstimate` to author, each ratio rounded up to two decimals ([AI verbs in detail](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)). Prose, code and other languages give different ratios, so `--prompts FILE` measures on the operator's own text instead of the sample the CLI carries; the CLI then sends that text to every provider it measures. Until a Bundle carries measured ratios, budgets over other dialects than `openai` can overshoot: Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)).

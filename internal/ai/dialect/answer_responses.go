@@ -53,7 +53,7 @@ func (a *answer) responsesAnswer() {
 	a.minted(a.get(0, "item_id"))
 	number := a.number(a.get(0, "output_index"), 0, maxIndex)
 	item := number * itemBlocks
-	a.block = item + a.number(a.get(0, "content_index"), 0, summaryBlock)
+	a.block = item + a.partIndex()
 	summary := item + summaryBlock + a.number(a.get(0, "summary_index"), 0, summaryBlock)
 	typ := a.event()
 	switch typ {
@@ -86,11 +86,19 @@ func (a *answer) responsesAnswer() {
 	a.repeats()
 	if typ == "response.output_item.done" {
 		a.ends(number)
+		a.aside(endedBytes)
 		a.out.ended.add(number)
 		if len(a.out.ended.ahead) > maxEntries {
 			a.tooMany()
 		}
 	}
+}
+
+// partIndex returns the number that an event gives to what it adds to in an output item:
+// a part of the content, or in the item of a shell a command or the output of one.
+func (a *answer) partIndex() int {
+	part := a.number(a.get(0, "content_index"), 0, summaryBlock)
+	return a.number(a.get(0, "command_index"), part, summaryBlock)
 }
 
 // response reads the Response object at p. Beside the answer it repeats the
@@ -325,8 +333,21 @@ func (a *answer) responsesText(typ string) {
 	case kind == KindToolCall && strings.HasSuffix(text, "_arguments"):
 		a.call(text, jsonval.NoPos, a.get(0, "name"), v)
 	default:
+		first := len(a.c.Texts)
 		a.plain(v)
-		a.value(kind, text, v)
+		if a.value(kind, text, v); !delta || kind != KindToolResult {
+			break
+		}
+		// What a command has written since the event before
+		// (https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_shell_call_output_content_delta_event.py).
+		for k, e := range a.members(v) {
+			switch {
+			case a.x.Is(k, "stdout"):
+				a.strandAt(strandStdout, first, e)
+			case a.x.Is(k, "stderr"):
+				a.strandAt(strandStderr, first, e)
+			}
+		}
 	}
 	a.logprobs(a.get(0, "logprobs"))
 }

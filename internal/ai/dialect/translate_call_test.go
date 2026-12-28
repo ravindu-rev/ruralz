@@ -155,6 +155,13 @@ func TestEmbeddingsCall(t *testing.T) {
 		if c, err = EmbeddingsCall(a, []string{"Hi"}, 0); err != nil || strings.Contains(strings.ToLower(string(c.Body)), "dimension") {
 			t.Errorf("%s: %v and the dimensions of the model are asked for", to.dialect, err)
 		}
+		if to.dialect == v1alpha1.AIDialectGemini {
+			// Only the answer for one text says what it has used.
+			want := `/v1beta/models/embed-7:embedContent {"model":"models/embed-7","content":{"parts":[{"text":"Hi"}]}}`
+			if got := c.Path + " " + string(c.Body); got != want {
+				t.Errorf("%s: for one text %s\nwant %s", to.dialect, got, want)
+			}
+		}
 		a.MaxBody = 20
 		var size *SizeError
 		if _, err = EmbeddingsCall(a, []string{"Hi"}, 0); !errors.As(err, &size) {

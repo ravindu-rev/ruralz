@@ -21,21 +21,21 @@ var errRun = errors.New("dialect: the run does not end with this event")
 // run (docs/architecture/06-ai-llm-gateway.md "Pattern and deny-list detectors").
 //
 // The text is the only one of the event, and may be a piece of the JSON text that
-// the arguments of a tool call are. An event of Responses gets the
-// sequence_number of e, since the numbers of the events around it are the
-// provider's.
+// the arguments of a tool call are. A string of partialArgs has one in front of it
+// where Paths yields one for r: that jsonPath. An event of Responses gets the
+// sequence_number of e, since the numbers of the events around it are the provider's.
 //
-// maxCost bounds the memory that this takes: twice the length of the text as a
-// JSON string, and less than 8 KiB beside it. The error is that of a text which
-// is no UTF-8 or needs more.
+// maxCost bounds the memory that this takes: twice the length of the text and of
+// the path as JSON strings, and less than 8 KiB beside them. The error is that of a
+// text which is no UTF-8 or needs more.
 func (e *Event) Late(r Run, text []byte, maxCost int64) (*Event, error) {
 	i := slices.IndexFunc(e.ending, func(o openRun) bool { return o.run == r })
 	if i < 0 {
 		return nil, errRun
 	}
-	l := lateEvent{e: e, run: r, address: e.ending[i].address, text: text}
+	l := lateEvent{e: e, run: r, place: e.ending[i].path, address: e.ending[i].address, text: text}
 	b := &budget{max: maxCost}
-	if err := b.take(taken(eventSize) + taken(partSize) + taken(textSize) + taken(partialStartSize)); err != nil {
+	if err := b.take(taken(eventSize) + taken(partSize) + taken(2*textSize) + taken(max(partialStartSize, argPieceSize))); err != nil {
 		return nil, err
 	}
 	frame, err := b.written(l.frame)
@@ -54,28 +54,43 @@ func (e *Event) Late(r Run, text []byte, maxCost int64) (*Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	at := l.at
-	if e.framed.framing != FramingEvents {
-		at.Start, at.End = at.Start-f.pieces[0].Start, at.End-f.pieces[0].Start
+	// place returns where in the payload stands what the frame has at s.
+	place := func(s Span) Span {
+		if e.framed.framing == FramingEvents {
+			return s
+		}
+		return Span{s.Start - f.pieces[0].Start, s.End - f.pieces[0].Start}
 	}
-	form := FormString
-	if r.JSON {
-		form = FormPartial
+	textAt := func(s Span, form Form) Text {
+		return Text{Span: s, Form: form, Escaped: slices.Contains(f.payload[s.Start:s.End], '\\')}
 	}
-	late := &Event{
-		framed: f, api: e.api, delta: true, Commits: true,
-		cost: taken(partSize) + taken(textSize) + taken(partialStartSize) + f.cost(),
-		Content: Content{
-			Body:  f.payload,
-			Parts: []Part{{Kind: r.Kind, Role: RoleAssistant, Message: r.Message, Block: r.Block, Type: r.Type, Value: at}},
-			Texts: []Text{{Span: at, Form: form, Escaped: slices.Contains(f.payload[at.Start:at.End], '\\')}},
-		},
-	}
-	if form == FormPartial {
-		// Nobody says where in the JSON text the piece starts, so a Redact of it
-		// takes it for plain text.
+	at := place(l.at)
+	part := Part{Kind: r.Kind, Role: RoleAssistant, Message: r.Message, Block: r.Block, Type: r.Type, Value: at}
+	late := &Event{framed: f, api: e.api, delta: true, Commits: true, Content: Content{Body: f.payload}}
+	switch {
+	case r.JSON:
+		late.Texts = []Text{textAt(at, FormPartial)}
+		// Where in the JSON text the piece starts knows an Arguments that has got
+		// all before it. A Redact of the event does not, and takes the piece for
+		// plain text, so that nothing of a match stays.
 		late.starts = []partialStart{{0, jsonState{at: jsonPlain}}}
+	case l.call():
+		part.Value, part.partial = place(l.args), true
+		if l.place != "" {
+			late.Texts = []Text{textAt(place(l.path), FormString)}
+		}
+		late.args = []argPiece{{text: len(late.Texts), run: r, path: len(late.Texts) - 1, loose: r.Place == ""}}
+		late.Texts = append(late.Texts, textAt(at, FormString))
+	default:
+		late.Texts = []Text{textAt(at, FormString)}
+		if r.Kind == KindToolResult {
+			part.Type, _, _ = strings.Cut(r.Type, ".")
+			late.Texts[0].strand = strandOf(r.Type)
+		}
 	}
+	late.Parts = []Part{part}
+	late.cost = taken(partSize) + taken(int64(cap(late.Texts))*textSize) + f.cost() +
+		taken(int64(len(late.starts))*partialStartSize) + taken(int64(len(late.args))*argPieceSize)
 	return late, nil
 }
 
@@ -100,15 +115,20 @@ func eventMessage(name string, payload []byte) ([]byte, error) {
 	return eventstream.Append(nil, m)
 }
 
-// lateEvent writes an event with one piece of a run.
+// lateEvent writes an event with one piece of a run, whose jsonPath place is.
 type lateEvent struct {
 	e       *Event
 	run     Run
+	place   string
 	address []byte
 	text    []byte
-	// at is where the text has been written, quotes included.
-	at Span
+	// at is where the text has been written, quotes included, path where place has,
+	// and args where the partialArgs have.
+	at, path, args Span
 }
+
+// call reports whether the run is a string of partialArgs.
+func (l *lateEvent) call() bool { return l.e.api == APIGemini && l.run.Kind == KindToolCall }
 
 // frame writes the frame, and of an AWS message the payload alone.
 func (l *lateEvent) frame(w *writer) {
@@ -203,6 +223,10 @@ func (l *lateEvent) payload(w *writer) {
 				w.field("content").object(func() {
 					w.field("parts").array(func() {
 						w.object(func() {
+							if l.call() {
+								w.field("functionCall").object(func() { l.gemini(w) })
+								return
+							}
 							l.piece(w.field("text"))
 							if l.run.Kind == KindReasoning {
 								w.field("thought").bool(true)
@@ -229,6 +253,26 @@ func (l *lateEvent) payload(w *writer) {
 		})
 		w.field("done").bool(false)
 	}
+}
+
+// gemini writes a part of a call with the string in partialArgs. The call has not
+// ended with the part before it, or the run would have, so it goes on.
+func (l *lateEvent) gemini(w *writer) {
+	w.field("partialArgs")
+	from := len(w.buf)
+	w.array(func() {
+		w.object(func() {
+			if l.place != "" {
+				w.field("jsonPath")
+				at := len(w.buf)
+				w.string(l.place)
+				l.path = Span{at, len(w.buf)}
+			}
+			l.piece(w.field("stringValue"))
+		})
+	})
+	l.args = Span{from, len(w.buf)}
+	w.field("willContinue").bool(true)
 }
 
 // chat writes the delta of a choice.

@@ -46,9 +46,10 @@ type request struct {
 	stream, usage, array bool
 	// prompt are the texts of the prompt, inputs those to embed or moderate.
 	prompt, inputs []string
-	// dimensions is the length asked of an embedding, base64 its form.
-	dimensions int
-	base64     bool
+	// dimensions is the length asked of an embedding, base64 its form, and batch
+	// the call of gemini that embeds several texts.
+	dimensions    int
+	base64, batch bool
 	// container is the container that the call names, previous the response it
 	// follows.
 	container, previous string
@@ -157,6 +158,8 @@ func routeGemini(method, path string, versioned bool) *request {
 		q.stream = true
 	case "embedContent":
 		q.op = Embed
+	case "batchEmbedContents":
+		q.op, q.batch = Embed, true
 	case "countTokens":
 		q.op = CountTokens
 	default:
@@ -234,6 +237,9 @@ func (q *request) read(d v1alpha1.AIDialect, r *http.Request, body []byte, known
 	}
 	switch q.op {
 	case Embed:
+		if q.batch {
+			return q.readBatch(doc)
+		}
 		return q.readEmbed(doc)
 	case Moderate:
 		if q.inputs = moderated(doc["input"]); len(q.inputs) == 0 {
@@ -415,6 +421,34 @@ func (q *request) readEmbed(doc map[string]any) *refusal {
 		}
 		q.dimensions = int(n)
 	}
+	return nil
+}
+
+// readBatch reads a call of batchEmbedContents, which has a request for each
+// text, all for the model of the call
+// (https://github.com/googleapis/googleapis/blob/master/google/ai/generativelanguage/v1beta/generative_service.proto,
+// BatchEmbedContentsRequest). The mock takes one length for all of them.
+func (q *request) readBatch(doc map[string]any) *refusal {
+	requests, _ := get[[]any](doc, "requests")
+	if len(requests) == 0 {
+		return refuse(Invalid, "requests: a list with at least one element is required")
+	}
+	var inputs []string
+	for i, r := range requests {
+		one, _ := r.(map[string]any)
+		if model, _ := get[string](one, "model"); model != "models/"+q.model {
+			return refuse(Invalid, "requests[%d].model: %q is not the model of the batch", i, model)
+		}
+		before := q.dimensions
+		if why := q.readEmbed(one); why != nil {
+			return why
+		}
+		if i > 0 && q.dimensions != before {
+			return refuse(Invalid, "requests[%d]: %d dimensions after %d", i, q.dimensions, before)
+		}
+		inputs = append(inputs, q.inputs...)
+	}
+	q.inputs = inputs
 	return nil
 }
 

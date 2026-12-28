@@ -1,7 +1,7 @@
 one text
   openai     /v1/embeddings {"model":"gpt-5.6","input":"Hi there"}
   anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
-  gemini     /v1beta/models/gemini-3.5-flash:batchEmbedContents {"requests":[{"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi there"}]}}]}
+  gemini     /v1beta/models/gemini-3.5-flash:embedContent {"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi there"}]}}
   bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
   mistral    /v1/embeddings {"model":"mistral-large-latest","input":"Hi there","encoding_format":"float"}
   ollama     /v1/embeddings {"model":"llama4","input":"Hi there"}
@@ -41,7 +41,7 @@ too many dimensions
 base64
   openai     /v1/embeddings {"model":"gpt-5.6","input":["Hi"],"encoding_format":"base64"}
   anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
-  gemini     /v1beta/models/gemini-3.5-flash:batchEmbedContents {"requests":[{"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi"}]}}]}
+  gemini     /v1beta/models/gemini-3.5-flash:embedContent {"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi"}]}}
   bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
   mistral    /v1/embeddings {"model":"mistral-large-latest","input":["Hi"],"encoding_format":"float"}
   ollama     /v1/embeddings {"model":"llama4","input":["Hi"],"encoding_format":"base64"}
@@ -49,7 +49,7 @@ base64
 floats
   openai     /v1/embeddings {"model":"gpt-5.6","input":["Hi"],"encoding_format":"float"}
   anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
-  gemini     /v1beta/models/gemini-3.5-flash:batchEmbedContents {"requests":[{"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi"}]}}]}
+  gemini     /v1beta/models/gemini-3.5-flash:embedContent {"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi"}]}}
   bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
   mistral    /v1/embeddings {"model":"mistral-large-latest","input":["Hi"],"encoding_format":"float"}
   ollama     /v1/embeddings {"model":"llama4","input":["Hi"]}
@@ -81,7 +81,7 @@ lists of tokens
 user
   openai     /v1/embeddings {"model":"gpt-5.6","input":"Hi","user":"u-1"}
   anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
-  gemini     /v1beta/models/gemini-3.5-flash:batchEmbedContents {"requests":[{"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi"}]}}]}
+  gemini     /v1beta/models/gemini-3.5-flash:embedContent {"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi"}]}}
   bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
   mistral    /v1/embeddings {"model":"mistral-large-latest","input":"Hi","encoding_format":"float"}
   ollama     /v1/embeddings {"model":"llama4","input":"Hi"}

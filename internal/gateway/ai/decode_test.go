@@ -1,0 +1,392 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package ai
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/ai/dialect/isolation"
+	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
+	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// limits returns the spec of a model with limits.
+func limits(l v1alpha1.AIModelLimits) v1alpha1.AIModelSpec { return v1alpha1.AIModelSpec{Limits: &l} }
+
+// tagged returns id as the Node gives it to principal for the provider.
+func tagged(t *testing.T, id, principal, provider string) string {
+	t.Helper()
+	k, err := isolation.NewKeeper([]byte(macKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id + k.Tagger(principal, provider)(id)
+}
+
+// TestDecodeRefuses: a request that the Route does not serve is refused with the
+// code, the status and the field of its fault, in the form of the client's API, and
+// reaches no provider.
+func TestDecodeRefuses(t *testing.T) {
+	responses := func(more string) request {
+		return request{path: "/v1/responses", body: `{"model":"chat","input":"Say hello."` + more + `}`, principal: "alice"}
+	}
+	const image = `"messages":[{"role":"user","content":[{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]`
+	for _, tc := range []struct {
+		name    string
+		native  v1alpha1.AIDialect
+		options Options
+		spec    v1alpha1.AIModelSpec
+		// second adds a candidate at another account, and keyless takes the MAC key
+		// from the Node.
+		second, keyless bool
+		q               request
+		status          int
+		code            string
+		// field is what the body of the problem says that the error is about.
+		field, detail string
+	}{
+		{
+			name: "a body that is not JSON", q: request{body: `{"model":"chat"`},
+			status: 400, code: "RZ-AI-002",
+		},
+		{
+			name: "a member twice", q: request{body: chat(`"stream":false,"stream":true`)},
+			status: 400, code: "RZ-AI-002", detail: "not strict JSON",
+		},
+		{
+			name: "a path that the façade does not have", q: request{path: "/v1/responses", body: chat("")},
+			status: 400, code: "RZ-AI-002",
+		},
+		{
+			name: "a method that the operation does not have", q: request{method: http.MethodGet, body: ""},
+			status: 400, code: "RZ-AI-002",
+		},
+		{
+			name: "an operation that no native API lists", native: v1alpha1.AIDialectAnthropic,
+			q:      request{path: "/v1/messages/batches", body: `{}`},
+			status: 400, code: "RZ-AI-002",
+		},
+		{
+			name: "a query parameter that the API does not allow", native: v1alpha1.AIDialectGemini,
+			q:      request{path: "/v1beta/models/chat:generateContent", query: "alt=media", body: `{"contents":[{"parts":[{"text":"hi"}]}]}`},
+			status: 400, code: "RZ-AI-002",
+		},
+		{
+			name: "two choices", q: request{body: chat(`"n":2`)},
+			status: 400, code: "RZ-AI-002", field: "n",
+		},
+		{
+			name: "a model of no Upstream", q: request{body: strings.Replace(chat(""), `"chat"`, `"other"`, 1)},
+			status: 404, code: "RZ-AI-001", field: "model", detail: "model names no model of this Route",
+		},
+		{
+			name: "a model of no Upstream in the path", native: v1alpha1.AIDialectGemini,
+			q:      request{path: "/v1beta/models/other:generateContent", body: `{"contents":[{"parts":[{"text":"hi"}]}]}`},
+			status: 404, code: "RZ-AI-001", detail: "path names no model of this Route",
+		},
+		{
+			name: "a model of another Region", spec: v1alpha1.AIModelSpec{AllowedRegions: []v1alpha1.RegionName{"us-east-1", "us-west-2"}},
+			q: request{body: chat("")}, status: 403, code: "RZ-AI-015",
+		},
+		{
+			name: "a model of no Region at all", spec: v1alpha1.AIModelSpec{AllowedRegions: []v1alpha1.RegionName{}},
+			q: request{body: chat("")}, status: 403, code: "RZ-AI-015",
+		},
+		{
+			name: "more input than the model takes", spec: limits(v1alpha1.AIModelLimits{MaxInputTokens: ptr(int64(2))}),
+			q: request{body: chat("")}, status: 400, code: "RZ-AI-003", detail: "more than the 2 tokens",
+		},
+		{
+			name: "an input by reference under a Token Budget", options: Options{Budgeted: true},
+			q: request{body: `{"model":"chat",` + image + `}`}, status: 400, code: "RZ-AI-002", field: "messages[0].content[1].image_url.url",
+		},
+		{
+			name: "a tool that the provider runs under a Token Budget", native: v1alpha1.AIDialectOpenAI, options: Options{Budgeted: true},
+			q: responses(`,"tools":[{"type":"web_search"}]`), status: 400, code: "RZ-AI-002", field: "tools[0]",
+		},
+		{
+			name: "stored state without a tag", native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: true},
+			q: responses(`,"previous_response_id":"resp_1"`), status: 400, code: "RZ-AI-002", field: "previous_response_id",
+			detail: "without the tag",
+		},
+		{
+			name: "stored state of another caller", native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: true},
+			q:      responses(`,"previous_response_id":"` + tagged(t, "resp_1", "mallory", "acme") + `"`),
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "without the tag",
+		},
+		{
+			name: "stored state of an account that the model does not use", native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: true},
+			q:      responses(`,"previous_response_id":"` + tagged(t, "resp_1", "alice", "elsewhere") + `"`),
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "without the tag",
+		},
+		{
+			name: "stored state of two accounts", native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: true}, second: true,
+			q: request{path: "/v1/responses", principal: "alice", body: `{"model":"chat","previous_response_id":"` + tagged(t, "resp_1", "alice", "acme") +
+				`","input":[{"type":"item_reference","id":"` + tagged(t, "msg_1", "alice", "second") + `"}]}`},
+			status: 400, code: "RZ-AI-002", field: "input[0].id", detail: "another provider",
+		},
+		{
+			name: "stored state for nobody", native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: true},
+			q:      request{path: "/v1/responses", body: `{"model":"chat","input":"hi","previous_response_id":"` + tagged(t, "resp_1", "alice", "acme") + `"}`},
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "without a principal",
+		},
+		{
+			name: "stored state on a Node without a key", native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: true}, keyless: true,
+			q:      responses(`,"previous_response_id":"` + tagged(t, "resp_1", "alice", "acme") + `"`),
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "no key",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			if tc.keyless {
+				g.env.Keeper = nil
+			}
+			d := tc.native
+			if d == "" {
+				d = v1alpha1.AIDialectOpenAI
+			}
+			names := []string{"acme"}
+			g.provider("acme", d)
+			if tc.second {
+				g.provider("second", d)
+				names = append(names, "second")
+			}
+			r := g.route(setup{native: tc.native, options: tc.options, models: []*modelcall.Model{g.model("chat", tc.spec, names...)}})
+			s := g.send(r, tc.q)
+			if s.status() != tc.status || s.code() != tc.code {
+				t.Fatalf("answered %d %s (%v), want %d %s", s.status(), s.code(), s.err, tc.status, tc.code)
+			}
+			if !strings.Contains(s.refused.Detail, tc.detail) {
+				t.Errorf("the detail is %q, want %q in it", s.refused.Detail, tc.detail)
+			}
+			got := s.got.String()
+			if !strings.Contains(got, `"code":"`+tc.code+`"`) || !strings.Contains(got, `"requestId":"request-1"`) {
+				t.Errorf("the client reads %s, want the problem with its code and the ID of the request", got)
+			}
+			if tc.field != "" && !strings.Contains(got, `"param":"`+tc.field+`"`) {
+				t.Errorf("the client reads %s, want the field %s", got, tc.field)
+			}
+			for name, m := range g.mocks {
+				if n := len(m.Calls()); n != 0 {
+					t.Errorf("the provider %s has got %d calls", name, n)
+				}
+			}
+		})
+	}
+}
+
+// TestDecodeOrder: a request with every fault at once learns of them one by one, in
+// the order of docs/architecture/06-ai-llm-gateway.md "Surface decoder".
+func TestDecodeOrder(t *testing.T) {
+	g := newRig(t)
+	g.provider("acme", v1alpha1.AIDialectOpenAI)
+	spec := limits(v1alpha1.AIModelLimits{MaxInputTokens: ptr(int64(2))})
+	spec.AllowedRegions = []v1alpha1.RegionName{"us-east-1"}
+	r := g.route(setup{models: []*modelcall.Model{g.model("chat", spec, "acme")}})
+	const words = `"messages":[{"role":"user","content":"Many more words than the model takes."}]`
+	for _, step := range []struct{ body, region, code string }{
+		{`{"model":"other",` + words + `,"n":2}`, "eu-west-1", "RZ-AI-002"},
+		{`{"model":"other",` + words + `}`, "eu-west-1", "RZ-AI-001"},
+		{`{"model":"chat",` + words + `}`, "eu-west-1", "RZ-AI-015"},
+		{`{"model":"chat",` + words + `}`, "", "RZ-AI-015"},
+		{`{"model":"chat",` + words + `}`, "us-east-1", "RZ-AI-003"},
+		{`{"model":"chat","messages":[{"role":"user","content":""}]}`, "us-east-1", ""},
+	} {
+		g.env.Region = step.region
+		if s := g.send(r, request{body: step.body}); s.code() != step.code {
+			t.Errorf("in Region %q the body %s ends with %q, want %q", step.region, step.body, s.code(), step.code)
+		}
+	}
+}
+
+// TestDecodeMemory: what the decoder takes beside the body is reserved, stays so
+// until the request is over, and goes back at once with a refusal. A body that would
+// take more than its bound is refused like one that is too long, and one for which
+// the Node has no memory is not refused for good.
+func TestDecodeMemory(t *testing.T) {
+	const many = 4000
+	short := `{"model":"chat","messages":[` + strings.Repeat(`{"role":"user","content":"a"},`, many) + `{"role":"user","content":"a"}]}`
+	for _, tc := range []struct {
+		name, body string
+		// limit is limits.maxRequestBodyBytes, and room what the Node can reserve.
+		limit, room int64
+		status      int
+		code        string
+	}{
+		{name: "a request", body: chat(""), status: 200},
+		{name: "a refused request", body: chat(`"n":2`), status: 400, code: "RZ-AI-002"},
+		{name: "a refusal behind the decoder", body: strings.Replace(chat(""), `"chat"`, `"other"`, 1), status: 404, code: "RZ-AI-001"},
+		{name: "more than the decoder may note", body: short, limit: int64(len(short)), status: 413, code: "RZ-RT-003"},
+		{name: "more than the Node has", body: short, room: 64 << 10, status: 503, code: "RZ-RT-004"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			if tc.limit != 0 {
+				g.env.Limits.RequestBody = tc.limit
+			}
+			g.provider("acme", v1alpha1.AIDialectOpenAI)
+			r := g.route(setup{models: []*modelcall.Model{g.model("chat", v1alpha1.AIModelSpec{}, "acme")}})
+			x := &filtertest.Exchange{
+				MethodV: http.MethodPost, PathV: "/v1/chat/completions", Hdr: http.Header{}, VarsV: &expr.Vars{},
+				Msg: &filtertest.Message{Hdr: http.Header{}, Raw: []byte(tc.body), PathV: "/v1/chat/completions"},
+			}
+			x.Budget.Limit = tc.room
+			v, refused := r.Decode(t.Context(), x)
+			calls, _ := v.(*modelcall.Calls)
+			switch {
+			case calls == nil:
+				t.Fatal("the decoder returned no Calls, which give the refusal its form")
+			case refused == nil:
+				if tc.status != 200 {
+					t.Fatalf("not refused, want %d %s", tc.status, tc.code)
+				}
+				x.ProtocolV = v
+				request, err := calls.One().Request(t.Context(), x)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, want := x.Budget.Reserved, request.Decoded.Cost(); got != want || want == 0 {
+					t.Errorf("%d bytes are reserved for a request that takes %d", got, want)
+				}
+			default:
+				if refused.Status != tc.status || refused.Code != tc.code {
+					t.Errorf("refused with %d %s, want %d %s", refused.Status, refused.Code, tc.status, tc.code)
+				}
+				if n := x.Budget.Reserved; n != 0 {
+					t.Errorf("%d bytes stay reserved for a refused request", n)
+				}
+			}
+		})
+	}
+}
+
+// TestDecodeEstimates: the input is estimated where something reads the estimate,
+// and nowhere else, since it costs time for every KiB.
+func TestDecodeEstimates(t *testing.T) {
+	when := func(src string) func(*testing.T) expr.Program {
+		return func(t *testing.T) expr.Program {
+			return celtest.Program(t, celtest.At(expr.PlaceCandidateWhen), src)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		options Options
+		spec    v1alpha1.AIModelSpec
+		when    func(*testing.T) expr.Program
+		want    bool
+	}{
+		{name: "nobody asks"},
+		{name: "a Token Budget", options: Options{Budgeted: true}, want: true},
+		{name: "an expression of the Route", options: Options{Estimated: true}, want: true},
+		{name: "a limit for the input", spec: limits(v1alpha1.AIModelLimits{MaxInputTokens: ptr(int64(100))}), want: true},
+		{name: "a limit for the output", spec: limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(100))})},
+		{name: "the strategy cost", spec: v1alpha1.AIModelSpec{Strategy: v1alpha1.AIModelStrategyCost}, want: true},
+		{name: "a condition that reads it", when: when(`ai.estimatedInputTokens < 1000`), want: true},
+		{name: "a condition that does not", when: when(`!ai.stream`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", v1alpha1.AIDialectOpenAI)
+			m := g.model("chat", tc.spec, "acme")
+			if tc.when != nil {
+				m.Candidates[0].When = tc.when(t)
+			}
+			s := g.send(g.route(setup{options: tc.options, models: []*modelcall.Model{m}}), request{body: chat("")})
+			if s.status() != http.StatusOK {
+				t.Fatalf("answered %d %s", s.status(), s.code())
+			}
+			n, estimated := s.calls.One().Input()
+			if estimated != tc.want || (n > 0) != tc.want {
+				t.Errorf("Input = %d, %v; want an estimate %v", n, estimated, tc.want)
+			}
+		})
+	}
+}
+
+// TestDecodeVars: ai says what the request asks for, with the cap that the Node
+// writes into it, and a stream counts as a long-lived operation.
+func TestDecodeVars(t *testing.T) {
+	g := newRig(t)
+	g.provider("acme", v1alpha1.AIDialectOpenAI)
+	g.provider("claude", v1alpha1.AIDialectAnthropic)
+	capped := limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(500))})
+	facade := g.route(setup{options: Options{Estimated: true}, models: []*modelcall.Model{g.model("chat", capped, "acme"), g.model("open", v1alpha1.AIModelSpec{}, "acme")}})
+	native := g.route(setup{native: v1alpha1.AIDialectAnthropic, models: []*modelcall.Model{g.model("chat", capped, "claude")}})
+	for _, tc := range []struct {
+		name   string
+		route  *Route
+		q      request
+		want   expr.AI
+		stream bool
+	}{
+		{"no cap of the client", facade, request{body: chat("")}, expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 500}, false},
+		{"a smaller cap", facade, request{body: chat(`"max_tokens":20`)}, expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 20}, false},
+		{"a larger cap is lowered", facade, request{body: chat(`"max_completion_tokens":9000`)}, expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 500}, false},
+		{"a stream", facade, request{body: chat(`"stream":true`)}, expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 500, Stream: true}, true},
+		{"no cap at all", facade, request{body: strings.Replace(chat(""), `"chat"`, `"open"`, 1)}, expr.AI{Model: "open", EstimatedInputTokens: -1}, false},
+		{"embeddings", facade, request{path: "/v1/embeddings", body: `{"model":"open","input":"Some words."}`}, expr.AI{Model: "open", EstimatedInputTokens: -1}, false},
+		{"the model list of the façade", facade, request{method: http.MethodGet, path: "/v1/models"}, expr.AI{}, false},
+		{
+			"a native API", native,
+			request{
+				path: "/v1/messages", header: http.Header{"Anthropic-Version": {"2023-06-01"}},
+				body: `{"model":"chat","max_tokens":600,"stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+			},
+			expr.AI{Model: "chat", MaxOutputTokens: 500, Stream: true},
+			true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := g.send(tc.route, tc.q)
+			if s.status() != http.StatusOK {
+				t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
+			}
+			got := *s.x.VarsV.AI
+			if tc.want.EstimatedInputTokens < 0 {
+				if got.EstimatedInputTokens <= 0 {
+					t.Error("there is no estimate")
+				}
+				got.EstimatedInputTokens = -1
+			}
+			if got != tc.want {
+				t.Errorf("ai = %+v, want %+v", got, tc.want)
+			}
+			if s.calls.Streamed() != tc.stream {
+				t.Errorf("Streamed = %v, want %v", s.calls.Streamed(), tc.stream)
+			}
+		})
+	}
+}
+
+// TestDecodeRegion: a model without allowedRegions is served anywhere, and one with
+// them only where the Node says that it runs in one.
+func TestDecodeRegion(t *testing.T) {
+	g := newRig(t)
+	g.provider("acme", v1alpha1.AIDialectOpenAI)
+	free := g.route(setup{models: []*modelcall.Model{g.model("chat", v1alpha1.AIModelSpec{}, "acme")}})
+	bound := g.route(setup{models: []*modelcall.Model{g.model("chat", v1alpha1.AIModelSpec{AllowedRegions: []v1alpha1.RegionName{"eu-central-1", "eu-west-1"}}, "acme")}})
+	for _, tc := range []struct {
+		name, region string
+		route        *Route
+		status       int
+	}{
+		{"no list, no Region", "", free, 200},
+		{"no list", "eu-west-1", free, 200},
+		{"a Region of the list", "eu-west-1", bound, 200},
+		{"another Region", "eu-west-2", bound, 403},
+		{"a list, no Region", "", bound, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g.env.Region = tc.region
+			if s := g.send(tc.route, request{body: chat("")}); s.status() != tc.status {
+				t.Errorf("answered %d %s, want %d", s.status(), s.code(), tc.status)
+			}
+		})
+	}
+}

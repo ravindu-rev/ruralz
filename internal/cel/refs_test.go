@@ -99,6 +99,29 @@ func TestRefs(t *testing.T) {
 			"computed step body", sequential(expr.PlaceStepWhen, "order"), `steps[request.headers["s"]].body.ok == true`,
 			expr.Refs{Vars: expr.VarRequest | expr.VarSteps, AnyStep: true, RequestHeaders: []string{"s"}},
 		},
+		{
+			"what a model request costs nothing to say", at(expr.PlaceCandidateWhen),
+			`ai.model == "chat" && ai.maxOutputTokens < 100 && !ai.stream && region == "eu"`,
+			expr.Refs{Vars: expr.VarAI | expr.VarRegion},
+		},
+		{
+			"the estimate of a model request",
+			expr.Site{Place: expr.PlaceTokenBudgetKey, AI: true},
+			`ai.estimatedInputTokens > 1000 ? "large" : "small"`,
+			expr.Refs{Vars: expr.VarAI, InputTokens: true},
+		},
+		{
+			"whether there is one", at(expr.PlaceCandidateWhen), `has(ai.estimatedInputTokens)`,
+			expr.Refs{Vars: expr.VarAI, InputTokens: true},
+		},
+		{
+			"ai passed on whole", at(expr.PlaceCandidateWhen), `[ai].exists(a, a.estimatedInputTokens > 1000)`,
+			expr.Refs{Vars: expr.VarAI, InputTokens: true},
+		},
+		{
+			"a local named ai", at(expr.PlaceCandidateWhen), `[1].exists(ai, ai == 1) && region == "eu"`,
+			expr.Refs{Vars: expr.VarRegion},
+		},
 	}
 	c := newCompiler(t)
 	for _, tc := range cases {

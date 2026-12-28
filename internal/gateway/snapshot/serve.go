@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/problem"
 )
 
 // Reply is the client response as onResponse left it, which the handler
@@ -50,12 +51,13 @@ type Reply struct {
 // first onRequestBody Policy, so no Policy decides on, reserves for or
 // forwards a request the protocol refuses.
 //
-// Exactly one result is non-nil: the value every later Filter of the
-// request reads from filter.Exchange.Protocol, or the response that refuses
-// the request, which runs the response Phases as any generated response. x
-// is the client view in onRequestBody: its Message holds the request with
-// its body, and a Decoder whose request feeds CEL variables sets them in
-// x.Vars.
+// It returns the value every later Filter of the request reads from
+// filter.Exchange.Protocol, or the response that refuses the request, which
+// runs the response Phases as any generated response. A value that comes with a
+// refusal is what the Decoder knew by then, for the Policies of those Phases and
+// for Problems. x is the client view in onRequestBody: its Message holds the
+// request with its body, and a Decoder whose request feeds CEL variables sets
+// them in x.Vars.
 //
 // The value describes the body the client sent. A Policy that replaces the
 // body afterwards leaves it as it is, so the Route's Forwarder decodes the
@@ -73,6 +75,30 @@ type Decoder interface {
 // (Route.StreamTimeout).
 type Streamed interface {
 	Streamed() bool
+}
+
+// Problems is what a Decoder implements whose clients look for an error where
+// their API has it (docs/architecture/06-ai-llm-gateway.md "Error answers"). The
+// handler asks it for the body of every error that the Node itself answers on the
+// Route.
+type Problems interface {
+	// Problem returns the body that says p, and the header fields that go with
+	// it, if any. Its media type is that of a problem document. x has no
+	// Protocol as long as Decode has not run.
+	Problem(x filter.Exchange, p problem.Problem) (extra http.Header, body []byte)
+}
+
+// Replayer is what a Decoder implements whose responses can be streams in the
+// framing of their protocol, as those of a model API are. Such a stream is an
+// event stream for the handler, whatever its media type.
+type Replayer interface {
+	// Streams reports whether a response to x with the header h is a stream.
+	Streams(x filter.Exchange, h http.Header) bool
+	// Replay returns the messages of body, a stream that answers x with the
+	// header h. The handler asks for those of a response that the Node holds
+	// whole, because a gate has read it, a Filter has set it or a cache had it:
+	// the onChunk Policies of the client chain see them as they go out.
+	Replay(x filter.Exchange, h http.Header, body []byte) stream.Source
 }
 
 // Keeper is what the value of a Decoder implements that keeps what it has read

@@ -6,6 +6,7 @@ package dialect
 import (
 	"bytes"
 	"iter"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
@@ -143,6 +144,8 @@ type Part struct {
 	// does with the instructions and the tools. The client wrote it and no
 	// model, so a rule about output does not apply to it.
 	Echo bool
+	// partial marks a call that has its arguments as the partialArgs of Vertex AI.
+	partial bool
 	// modality is that of media whose Type does not tell it.
 	modality modality
 	// Message is the position of its message in a request, or of its choice
@@ -150,8 +153,8 @@ type Part struct {
 	// the API keeps it apart, a tool definition, a schema.
 	Message int
 	// Block is the position of the part in its message or choice, or among
-	// the parts outside them. The text of a stream arrives in many events:
-	// those with the same Message, Block and Kind make one text.
+	// the parts outside them. A text of a stream has the same one in each of
+	// its events, and Event.Run says what else its pieces have in common.
 	Block int
 	// Type is what the API calls the part, such as input_image, and for a
 	// part of KindOther the name of its field. For a part of an unknown type
@@ -202,6 +205,9 @@ type Text struct {
 	// Escaped reports a string with escape sequences, whose value is not
 	// simply the bytes between its quotes.
 	Escaped bool
+
+	// strand says which text the string is a piece of, where its part does not.
+	strand strand
 }
 
 // Content is the parts of one JSON body: of a request, of a whole answer or
@@ -222,6 +228,86 @@ type Content struct {
 	logprobs []Span
 	// starts say where each text of FormPartial starts, in the order of Texts.
 	starts []partialStart
+	// args are the texts that are strings of partialArgs, in the order of Texts.
+	args []argPiece
+	// links are the texts of an answer that is one JSON document of which some go on
+	// in others, in the order of Texts.
+	links []textLink
+}
+
+// textLink says where a text goes on that an answer has in several strings.
+type textLink struct {
+	// text is the position of the string in Texts, and next that of the one behind it,
+	// or -1.
+	text, next int
+	// later says that a string of the text is in front of it.
+	later bool
+}
+
+// argPiece is a string of partialArgs, in which Vertex AI gives the arguments of a
+// tool call: a piece of the string that stands at one place of the arguments.
+type argPiece struct {
+	// text is its position in Texts, and run the string that it is a piece of.
+	text int
+	run  Run
+	// path is the position in Texts of its jsonPath, and -1 where it has none.
+	path int
+	// loose says that the path says no place. Such a piece ends no string.
+	loose bool
+	// more says that another piece of the string is promised.
+	more bool
+	// later says that a piece of the string is in front of it in the body, and again
+	// that this one has the same path. next is the position in Content.args of the
+	// piece behind it, or 0.
+	later, again bool
+	next         int
+}
+
+// arg returns the piece that the text at the position i of Texts is, and nil for
+// any other text.
+func (c *Content) arg(i int) *argPiece {
+	at, ok := slices.BinarySearchFunc(c.args, i, func(p argPiece, i int) int { return p.text - i })
+	if !ok {
+		return nil
+	}
+	return &c.args[at]
+}
+
+// Next returns the position in Texts of the text that goes on where the one at the
+// position i ends, and -1 where that is all of it that the body has. first is false for
+// a text that goes on from another one there.
+//
+// A body has one text in several strings where Vertex AI has given a string of the
+// arguments of a call so, and an answer that is one JSON document wherever a stream
+// would give them as the pieces of one Run (answer.link). The events of a stream have
+// their Run for that.
+func (c *Content) Next(i int) (next int, first bool) {
+	if at, ok := slices.BinarySearchFunc(c.links, i, func(l textLink, i int) int { return l.text - i }); ok {
+		return c.links[at].next, !c.links[at].later
+	}
+	p := c.arg(i)
+	switch {
+	case p == nil:
+		return -1, true
+	case p.next == 0:
+		return -1, !p.later
+	default:
+		return c.args[p.next].text, !p.later
+	}
+}
+
+// Place returns the string of partialArgs beside which the text at the position i of
+// Texts stands, as its jsonPath, and ok is false for any other text. Each piece of a
+// string has one. again reports that the piece in front of this one (Next) has the same.
+func (c *Content) Place(i int) (of Run, again, ok bool) {
+	at, _ := slices.BinarySearchFunc(c.args, i, func(p argPiece, i int) int { return p.text - i })
+	// An entry has one piece, in front of its place or behind it.
+	for _, p := range c.args[max(at-1, 0):min(at+1, len(c.args))] {
+		if p.path == i {
+			return p.run, p.again, true
+		}
+	}
+	return Run{}, false, false
 }
 
 // partialStart is where the text at the position text of Texts starts in the
@@ -237,7 +323,10 @@ const (
 	partSize         = 112
 	textSize         = 24
 	spanSize         = 16
-	partialStartSize = 24
+	partialStartSize = 32
+	stringSize       = 16
+	argPieceSize     = 88
+	textLinkSize     = 24
 	toolSize         = 40
 	storedIDSize     = 40
 	slotSize         = 24
@@ -274,7 +363,7 @@ func (c *Content) String(s Span) string {
 // without a copy, so the result is read-only; any other is written to buf, or
 // to a new buffer of its own size where buf has no room for it.
 func (c *Content) TextBytes(buf []byte, t Text) []byte {
-	raw := c.written(t)
+	raw := c.unquoted(t)
 	if !t.Escaped {
 		return raw
 	}
@@ -286,20 +375,19 @@ func (c *Content) TextBytes(buf []byte, t Text) []byte {
 
 // TextLen returns the length of what TextBytes returns for t.
 func (c *Content) TextLen(t Text) int {
-	raw := c.written(t)
+	raw := c.unquoted(t)
 	if !t.Escaped {
 		return len(raw)
 	}
 	return jsonval.UnescapedLen(raw)
 }
 
-// written returns t as the body has it, without the quotes of a string.
-func (c *Content) written(t Text) []byte {
-	raw := c.Raw(t.Span)
-	if t.Form != FormNumber {
-		raw = raw[1 : len(raw)-1]
+// unquoted returns t as the body has it, without the quotes of a string.
+func (c *Content) unquoted(t Text) []byte {
+	if t.Form == FormNumber {
+		return c.Raw(t.Span)
 	}
-	return raw
+	return c.inside(t.Span)
 }
 
 // pieceBytes bounds one piece of an escaped text that Pieces unescapes.
@@ -318,7 +406,8 @@ func (c *Content) Pieces() iter.Seq2[[]byte, bool] {
 
 // pieces yields those of the parts whose kind keep takes. With more the
 // strings that are the values of parts go on in another body, so nothing
-// marks their end.
+// marks their end. Of partialArgs, which name the place of each piece anew, it
+// yields the values alone then.
 func (c *Content) pieces(keep func(Kind) bool, more bool) iter.Seq2[[]byte, bool] {
 	return func(yield func(piece []byte, end bool) bool) {
 		var buf []byte
@@ -365,6 +454,20 @@ func (c *Content) pieces(keep func(Kind) bool, more bool) iter.Seq2[[]byte, bool
 			p := &c.Parts[i]
 			switch {
 			case p.Repeat || !keep(p.Kind):
+			case p.partial && more:
+				if !text(p.Name, false) {
+					return
+				}
+				for at := first; at < next; at++ {
+					t := &c.Texts[at]
+					arg := c.arg(at)
+					if arg == nil && t.Form != FormNumber {
+						continue
+					}
+					if !text(t.Span, arg != nil && arg.more) {
+						return
+					}
+				}
 			case p.Kind == KindOther:
 				// Its value may hold parts of their own, so its texts count.
 				for _, t := range c.Texts[first:next] {

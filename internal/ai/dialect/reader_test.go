@@ -127,6 +127,64 @@ func TestRefused(t *testing.T) {
 	}
 }
 
+// TestReasonsThatFail: the reason with which Chat Completions says that the
+// provider has failed is a failure of the answer, streamed or not, with the usage
+// beside it. The reasons of other APIs that find fault with what the model wrote
+// are for the client, who speaks the API, and only a Translator has no word for
+// them.
+func TestReasonsThatFail(t *testing.T) {
+	const (
+		usage   = `"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}`
+		broken  = `"finish_reason":"error"`
+		mistral = v1alpha1.AIDialectMistral
+		openai  = v1alpha1.AIDialectOpenAI
+	)
+	for _, c := range []struct {
+		name    string
+		format  Format
+		payload string
+		want    string
+	}{
+		{"a stream of mistral", streamOf(mistral, APIChat), `{"choices":[{"index":0,"delta":{"content":""},` + broken + `}],` + usage + `}`, "error"},
+		{"a stream of a server with the API of OpenAI", streamOf(openai, APIChat), `{"choices":[{"index":0,"delta":{},` + broken + `}],` + usage + `}`, "error"},
+		{"a document of mistral", Format{Dialect: mistral, API: APIChat, Operation: OpGenerate}, `{"choices":[{"index":0,"message":{"content":"a"},` + broken + `}],` + usage + `}`, "error"},
+		{"an error beside the reason", streamOf(openai, APIChat), `{"error":{"message":"x","type":"server_error"},"choices":[{"index":0,"delta":{},` + broken + `}],` + usage + `}`, "server_error"},
+		{"the schema of Messages", streamOf(v1alpha1.AIDialectAnthropic, APIMessages), `{"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"},"usage":{"input_tokens":3,"output_tokens":2}}`, ""},
+		{"a call of Gemini", streamOf(v1alpha1.AIDialectGemini, APIGemini), `{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}`, ""},
+	} {
+		framing := FramingNone
+		if c.format.Stream {
+			framing = c.format.Framing("")
+		}
+		r := NewReader(c.format, framing, AnswerOptions{})
+		e, err := r.Read(frameOf(t, framing, c.payload))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		got := ""
+		if e.Failure != nil {
+			got = e.Failure.Code
+			if e.Failure.Class != FailurePreContent {
+				t.Errorf("%s: a failure of the class %s", c.name, e.Failure.Class)
+			}
+		}
+		if got != c.want || r.Stop != StopError {
+			t.Errorf("%s: the failure %q and the stop %s, want %q and %s", c.name, got, r.Stop, c.want, StopError)
+		}
+		if u, state := r.Usage(); state != UsageFinal || u.Input != 3 || u.Output != 2 {
+			t.Errorf("%s: the usage %+v is of the state %v", c.name, u, state)
+		}
+		if c.format.Stream {
+			continue
+		}
+		s := NewScanner(c.format, AnswerOptions{})
+		s.Feed([]byte(c.payload))
+		if err := s.Close(); err != nil || s.Failure == nil || s.Failure.Code != c.want {
+			t.Errorf("%s: a Scanner says %+v, %v", c.name, s.Failure, err)
+		}
+	}
+}
+
 // TestComplete: a stream that breaks off has not said how it ends, and one
 // that has may close its connection at once.
 func TestComplete(t *testing.T) {
@@ -518,6 +576,7 @@ func TestReadIsLinear(t *testing.T) {
 		{"Messages, blocks", whole(v1alpha1.AIDialectAnthropic, APIMessages), `{"content":[`, `{"type":"web_search_tool_result","tool_use_id":"t","content":[{"type":"web_search_result","title":"a b","encrypted_content":"a"}]}`, `]}`},
 		{"Messages, iterations", whole(v1alpha1.AIDialectAnthropic, APIMessages), `{"usage":{"iterations":[`, `{"input_tokens":1,"cache_creation":{"ephemeral_5m_input_tokens":1}}`, `]}}`},
 		{"Gemini, parts", whole(v1alpha1.AIDialectGemini, APIGemini), `{"candidates":[{"content":{"parts":[`, `{"functionCall":{"name":"f","args":{"a":"b c"}},"thoughtSignature":"a"}`, `]}}]}`},
+		{"Gemini, pieces of arguments", whole(v1alpha1.AIDialectGemini, APIGemini), `{"candidates":[{"content":{"parts":[`, `{"functionCall":{"partialArgs":[{"jsonPath":"$.a","stringValue":"b c"}],"willContinue":true}}`, `]}}]}`},
 		{"Gemini, citations", whole(v1alpha1.AIDialectGemini, APIGemini), `{"candidates":[{"citationMetadata":{"citationSources":[`, `{"uri":"a b"}`, `]}}]}`},
 		{"Converse, blocks", whole(v1alpha1.AIDialectBedrock, APIConverse), `{"output":{"message":{"content":[`, `{"toolUse":{"toolUseId":"a","name":"f","input":{"a":"b c"}}}`, `]}}}`},
 		{"Converse, cache details", whole(v1alpha1.AIDialectBedrock, APIConverse), `{"usage":{"cacheDetails":[`, `{"ttl":"1h","inputTokens":1}`, `]}}`},

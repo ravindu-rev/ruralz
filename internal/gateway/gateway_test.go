@@ -25,6 +25,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
+	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
@@ -32,6 +35,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
+	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
 // testToken is the admin operator token of the test Nodes.
@@ -255,7 +259,7 @@ func TestNodeRegion(t *testing.T) {
 	defer func() { _ = rt.Shutdown(context.WithoutCancel(t.Context())) }()
 	for _, region := range []string{"eu-central-1", ""} {
 		n := &node{rt: rt, s: setting.Settings{Region: region, Zone: "eu-central-1a"}}
-		if got := n.compileDeps(nil, nil, nil).Region; got != region {
+		if got := n.compileDeps(nil, nil, nil, compile.ModelDeps{}).Region; got != region {
 			t.Errorf("the snapshot compiler of a Node in %q gets the Region %q", region, got)
 		}
 		x := exchange.NewPool(n.exchangeDeps(nil)).Get()
@@ -263,6 +267,43 @@ func TestNodeRegion(t *testing.T) {
 		if got := x.Exchange().Vars().Region; got != region {
 			t.Errorf("a request of a Node in %q reads the region %q", region, got)
 		}
+	}
+}
+
+// TestNodeModelDeps: the calls to LLM providers take their tokens from the registry that
+// the Node's Filters run, which nothing else would refresh, and use its egress guard, its
+// identity and its buffer budget; those of a Policy trust the roots of the Node. Without a
+// MAC key nothing tags the IDs of the state that a provider stores.
+func TestNodeModelDeps(t *testing.T) {
+	filters, err := builtin.New(builtin.Options{Clock: clocktest.New(epoch())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := egress.ParseAllow("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &node{filters: filters, clk: clocktest.New(epoch()), budget: body.NewBudget(1<<20, nil), nodeID: ulid.ULID{1}, p: process{roots: x509.NewCertPool()}}
+	d, err := n.modelDeps(guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := d.Credentials
+	if c.Registry == nil || !slices.Contains(filters.Components(), filter.Component(c.Registry)) {
+		t.Error("the credentials of the AIProviders have no registry that the Node runs")
+	}
+	if c.Guard != guard || c.NodeID() != n.nodeID.String() || c.Clock != n.clk || d.Budget != n.budget {
+		t.Errorf("the calls take %+v of the Node", d)
+	}
+	if c.TLS == nil || c.TLS.RootCAs != n.p.roots {
+		t.Error("the calls of a Policy do not trust the roots of the Node")
+	}
+	if d.Keeper != nil {
+		t.Error("a Node without a MAC key tags stored state")
+	}
+	n.p.roots = nil
+	if d, err := n.modelDeps(guard); err != nil || d.Credentials.TLS != nil {
+		t.Errorf("a Node with the system roots gives %+v, %v", d.Credentials.TLS, err)
 	}
 }
 

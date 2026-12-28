@@ -494,7 +494,11 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("replay: %w", err)
 	}
-	compiler, err := compile.New(n.compileDeps(celc, engine, replayer))
+	models, err := n.modelDeps(guard)
+	if err != nil {
+		return refuse("%s: %w", setting.EnvStateStoreMACKeyFile, err)
+	}
+	compiler, err := compile.New(n.compileDeps(celc, engine, replayer, models))
 	if err != nil {
 		return fail("snapshot compiler: %w", err)
 	}

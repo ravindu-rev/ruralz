@@ -36,10 +36,15 @@ var errNoProbeTarget = errors.New("upstream: probe target is not in the active E
 // snapshot whose Revision holds the Upstream references it; the last
 // reference closes it.
 type runtime struct {
-	m       *Manager
+	m *Manager
+	// name is the Upstream's, or Config.Runtime.
 	name    string
 	tracker *health.Tracker
 	res     *resilience.Runtime
+	// shared holds the gauges of an Upstream with several runtimes, and parts
+	// what this one adds to them; nil for the only runtime of an Upstream.
+	shared *shared
+	parts  []*part
 	// live counts the activated Sets not yet closed that hold the runtime:
 	// the live snapshots /debug/upstreams lists it for. Guarded by
 	// Manager.mu.
@@ -95,9 +100,9 @@ type balancerEntry struct {
 // health policy, attached to the Node's Prober. Active checks start at
 // activation (SetPolicy), when the Upstream they probe through is active.
 func newRuntime(m *Manager, st *settings) *runtime {
-	rt := &runtime{m: m, name: st.name, table: &table{}, tls: map[string]*tlsEntry{}}
+	rt := &runtime{m: m, name: st.runtime, table: &table{}, tls: map[string]*tlsEntry{}}
 	rt.tracker = health.NewTracker(health.Config{
-		Upstream:       st.name,
+		Upstream:       st.runtime,
 		Clock:          m.clk,
 		Passive:        st.passive,
 		MaxConnections: st.res.Bulkhead.MaxConnections,
@@ -305,6 +310,12 @@ func (rt *runtime) activate(u *Upstream) {
 	src := rt.provider
 	rt.mu.Unlock()
 
+	if rt.shared != nil {
+		rt.shared.use(u.handles)
+		for _, p := range rt.parts {
+			p.join()
+		}
+	}
 	rt.target.Store(&probeTarget{up: u, scheme: u.scheme, tls: u.tls})
 	rt.metrics.Store(u.metrics)
 	// The handles switch before the policy, so the first probe of a newly
@@ -332,6 +343,23 @@ func (rt *runtime) activate(u *Upstream) {
 	}
 	for s := range rt.pool {
 		publish(m.PoolConnections[s], &rt.pool[s])
+	}
+}
+
+// silence ends what rt writes on the gauges of its Upstream, which the
+// runtimes that a newly activated snapshot has for that name write from now
+// on. Requests on older snapshots still end on rt.
+func (rt *runtime) silence() {
+	rt.metrics.Store(nil)
+	rt.tracker.SetMetrics(nil)
+	rt.mu.Lock()
+	src := rt.provider
+	rt.mu.Unlock()
+	if src != nil {
+		src.SetMetrics(nil)
+	}
+	for _, p := range rt.parts {
+		p.leave()
 	}
 }
 

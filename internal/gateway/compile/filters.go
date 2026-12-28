@@ -189,8 +189,8 @@ func asKey(v any) any {
 }
 
 // buildOne compiles one attachment: its spec.when at the attachment's
-// site, whether it gates and reads the request body, and its Filter from the
-// Policy type's Factory.
+// site, whether it gates and reads the request body or reads the estimate of a
+// model request, and its Filter from the Policy type's Factory.
 func (b *build) buildOne(ctx context.Context, a *attachment) {
 	scope, phases := a.key.scope, a.key.phases
 	site := func(place expr.PlaceID) expr.Site { return b.c.d.Pipeline.PolicySite(a.res, place, nil, scope, phases) }
@@ -238,10 +238,12 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 		a.filter = f
 		a.consumptive, _ = f.(filter.Consumptive)
 		jr, ok := f.(filter.JSONReader)
-		a.readsRequest = ok && jr.ReadsRequestJSON() || b.readsRequestBody(*a.res.ResourceID(), func(u *hub.CELUse) (expr.Site, bool) {
+		here := func(u *hub.CELUse) (expr.Site, bool) {
 			// The sites of the Policy's other scopes are other attachments'.
 			return b.c.d.Pipeline.PolicySite(a.res, u.Site.Place, u.Path, scope, phases), u.Site.Scope == scope
-		})
+		}
+		a.readsRequest = ok && jr.ReadsRequestJSON() || b.reads(*a.res.ResourceID(), here, readsRequestBody)
+		a.readsEstimate = b.reads(*a.res.ResourceID(), here, readsEstimate)
 	}
 }
 

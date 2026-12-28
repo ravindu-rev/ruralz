@@ -79,16 +79,33 @@
 // reads the body, in a CEL field or by what its Filter says
 // (filter.JSONReader), except on an ai Route, whose Decoder refuses the body
 // itself; the client response is gated for a client transform.response whose
-// config or when reads the body; it is teed for the Response Cache on a Route
-// whose chain holds a cache Policy; and the legs ask their Upstreams for
+// config or when reads the body, and for an ai.guardrail, which leaves a stream
+// that it reads event by event ungated; it is teed for the Response Cache on a
+// Route whose chain holds a cache Policy; and the legs ask their Upstreams for
 // event streams without a content coding where a Policy of the Route or of an
 // Upstream it reaches subscribes to onChunk. One Router compiles per listener
 // from the Routes bound to it, with their compiled match.when.
 //
+// # AI Routes
+//
+// A Route to an ai Upstream compiles to one internal/gateway/ai.Route, which is
+// its Decoder and its Forwarder, over what the snapshot holds once: each AIModel
+// and AIProvider that such an Upstream of some Route names, the provider with its
+// Credential, which the snapshot closes behind the Upstream set, since the last
+// attempts still use it. Each candidate of each model gets a runtime of its own
+// in the Upstream set, an http Upstream whose one Endpoint is the host of the
+// provider's baseUrl, so retries, circuitBreaker, healthCheck and the connections
+// apply for each candidate (docs/architecture/06-ai-llm-gateway.md "Model
+// routing"). Its name, <upstream>/<AIModel>/<candidate>, is that of no Upstream,
+// and /debug/upstreams shows it. What the Policies and the CEL fields of the
+// Route read decides what its calls hold back and estimate (ai.Options). A
+// Revision without such a Route loads no vocabulary and needs no ModelDeps.
+//
 // Every refusal of the compile is a finding: each Filter a Factory
-// refuses, each Upstream the Upstream layer refuses (upstream.Check),
-// each Router, forwarder and composition, and each compiled CEL field
-// (RZ-CFG-014, RZ-CFG-015).
+// refuses, each Upstream the Upstream layer refuses (upstream.Check), each
+// AIProvider that no attempt could reach or authenticate to, each Router,
+// forwarder and composition, and each compiled CEL field (RZ-CFG-014,
+// RZ-CFG-015).
 //
 // # Invalidating Routes
 //
@@ -123,8 +140,8 @@
 // snapshot swap, switches the Node's Upstream runtimes and secret
 // resolver to it; Discard releases one that is never published. A
 // rejected compile, a canceled one and one that panics close every
-// Filter, Upstream set and State Store handle they opened, keeping every
-// Filter the active snapshot shares.
+// Filter, Upstream set, Credential and State Store handle they opened, keeping
+// every Filter the active snapshot shares.
 //
 // A finding's error carries a registered RZ-CFG code; an error without
 // one, or a panic, is a fault of the release, which the caller rejects

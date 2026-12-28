@@ -230,12 +230,13 @@ func (b *build) boundListeners(rt *v1alpha1.Route) []string {
 // an Upstream signs its payload, as each attempt signs the SHA-256 of the
 // body it sends, or when what the Route serves with does (gate): a
 // composition, or a Decoder. The client response is gated for a client
-// transform.response whose config or when reads the body, and for an
-// auth.jwt-sign Policy, which signs into it. It is teed for a cache
-// Policy's store. An event stream is read event by event when a Policy of
-// the client leg or of an Upstream leg subscribes to onChunk. The Upstreams
-// are asked for a response the Node can read when a Policy on either leg
-// reads its events or its body.
+// transform.response whose config or when reads the body, for an
+// auth.jwt-sign Policy, which signs into it, and for an ai.guardrail that
+// checks a stream whole; one that checks it event by event gates only a
+// response that is none. It is teed for a cache Policy's store. An event
+// stream is read event by event when a Policy of the client leg or of an
+// Upstream leg subscribes to onChunk. The Upstreams are asked for a response
+// the Node can read when a Policy on either leg reads its events or its body.
 func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 	n := snapshot.BodyNeeds{RequestGate: gate}
 	if ch == nil {
@@ -248,6 +249,7 @@ func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 		}
 		n.RequestGate = n.RequestGate || a.gatesBody
 		n.ResponseGate = n.ResponseGate || a.readsResponse
+		n.DocumentGate = n.DocumentGate || a.readsDocuments
 		n.ResponseTee = n.ResponseTee || e.Type == v1alpha1.PolicyTypeCache
 	}
 	n.Chunks = len(ch.Client[phase.OnChunk]) > 0
@@ -275,7 +277,7 @@ func (b *build) strictJSON(res *hub.Resource, ch *hub.Chain, p v1alpha1.Upstream
 	if p == v1alpha1.UpstreamProtocolAI {
 		return false
 	}
-	if b.readsRequestBody(*res.ResourceID(), func(u *hub.CELUse) (expr.Site, bool) { return u.Site, true }) {
+	if b.reads(*res.ResourceID(), func(u *hub.CELUse) (expr.Site, bool) { return u.Site, true }, readsRequestBody) {
 		return true
 	}
 	if ch == nil {

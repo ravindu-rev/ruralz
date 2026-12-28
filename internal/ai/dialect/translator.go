@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -89,7 +90,7 @@ type openCall struct {
 // The sizes of what a Translator makes lists of, in bytes.
 const (
 	writerSize    = 224
-	eventSize     = 424
+	eventSize     = 472
 	openCallSize  = 32
 	callDeltaSize = 24
 )
@@ -141,16 +142,26 @@ func (t *Translator) whole() bool { return t.in.framing == FramingNone }
 //
 // The error is that of Reader.Read, or a SizeError for an answer over
 // TranslatorOptions.MaxBody. The answer cannot go on after it.
-func (t *Translator) Read(frame []byte) ([]*Event, error) {
+func (t *Translator) Read(frame []byte) ([]*Event, error) { return t.ReadWith(frame, nil) }
+
+// ReadWith is Read, which has m reserve what it takes, as Reader.ReadWith does,
+// with the document that the client gets.
+func (t *Translator) ReadWith(frame []byte, m Memory) ([]*Event, error) {
 	defer t.release()
-	return t.next(frame, &budget{max: t.o.MaxCost})
+	return t.next(frame, &budget{max: t.o.MaxCost, memory: m})
+}
+
+// Kept returns a bound of the memory that the Translator has in use between two
+// frames, in bytes, as Reader.Kept does.
+func (t *Translator) Kept() int64 {
+	return readerBytes + t.in.Kept() + t.out.Kept() + openCallSize*int64(cap(t.calls))
 }
 
 // release lets go of the frame that was read, and of what that took for the one
 // at hand alone.
 func (t *Translator) release() {
-	t.in.index.Clear()
-	t.out.index.Clear()
+	t.in.release()
+	t.out.release()
 }
 
 // next is Read with what it takes on the budget b, but for embeddings and for
@@ -163,7 +174,7 @@ func (t *Translator) next(frame []byte, b *budget) (events []*Event, err error) 
 	case OpModels:
 		events, err = t.models(frame, b)
 	case OpEmbed:
-		events, err = t.embeddings(frame)
+		events, err = t.embeddings(frame, b)
 	default:
 		events, err = t.answer(frame, b)
 	}
@@ -174,18 +185,26 @@ func (t *Translator) next(frame []byte, b *budget) (events []*Event, err error) 
 // Again is Reader.Again for what the client gets: data stands in the place of the
 // last event that the Translator has returned.
 func (t *Translator) Again(data []byte, maxFrame int) ([]*Event, error) {
+	return t.AgainWith(data, maxFrame, nil)
+}
+
+// AgainWith is Again, which has m reserve what it takes as Reader.AgainWith does.
+func (t *Translator) AgainWith(data []byte, maxFrame int, m Memory) ([]*Event, error) {
 	if t.passes() && t.whole() != t.in.format.Stream {
-		return t.in.Again(data, maxFrame)
+		return t.in.AgainWith(data, maxFrame, m)
 	}
-	return t.out.Again(data, maxFrame)
+	return t.out.AgainWith(data, maxFrame, m)
 }
 
 // Close ends the answer after the last frame, and returns the events that are
 // left for the client. A stream whose provider has not said how it ends has
 // broken off: its Outcome is not Complete, and nothing is left for it.
-func (t *Translator) Close() ([]*Event, error) {
+func (t *Translator) Close() ([]*Event, error) { return t.CloseWith(nil) }
+
+// CloseWith is Close, which has m reserve what it takes as ReadWith does.
+func (t *Translator) CloseWith(m Memory) ([]*Event, error) {
 	defer t.release()
-	return t.end(&budget{max: t.o.MaxCost})
+	return t.end(&budget{max: t.o.MaxCost, memory: m})
 }
 
 // end is Close with what it takes on the budget b.
@@ -209,7 +228,7 @@ func (t *Translator) models(frame []byte, b *budget) ([]*Event, error) {
 		if _, err := openText(x, frame, b); err != nil {
 			return nil, err
 		}
-		doc, err := t.written(func(w *writer) { t.in.format.providerModels(w, x) })
+		doc, err := t.written(b, func(w *writer) { t.in.format.providerModels(w, x) })
 		if err != nil {
 			return nil, err
 		}
@@ -224,18 +243,26 @@ func documentEvent(doc []byte) *Event {
 }
 
 // written is the function written for what the client gets of an answer that is
-// one document.
-func (t *Translator) written(write func(w *writer)) ([]byte, error) {
+// one document. It has a bound of its own beside that of b.
+func (t *Translator) written(b *budget, write func(w *writer)) ([]byte, error) {
 	limit := t.o.MaxBody
 	if limit > 0 {
 		limit = max(limit-t.size, 1)
 	}
-	out, err := written(nil, limit, write)
+	var w writer
+	size, err := w.measure(limit, write)
 	var over *SizeError
 	switch {
 	case errors.As(err, &over):
 		return nil, &SizeError{Limit: t.o.MaxBody}
 	case err != nil:
+		return nil, err
+	}
+	if err = b.beside(taken(int64(size))); err != nil {
+		return nil, err
+	}
+	out, err := w.fill(nil, size, write)
+	if err != nil {
 		return nil, err
 	}
 	t.size += int64(len(out))
@@ -432,7 +459,7 @@ func (p *passage) add(write func(w *writer)) {
 	}
 	var frame []byte
 	if p.t.whole() {
-		frame, p.err = p.t.written(write)
+		frame, p.err = p.t.written(p.budget, write)
 	} else {
 		frame, p.err = p.written(write)
 	}
@@ -940,16 +967,47 @@ func (p *passage) likelies(w *writer, top jsonval.Pos) {
 	})
 }
 
-// logprob writes what the token at e says of itself.
+// logprob writes what the token at e says of itself. A number that no double
+// holds is none that a client can read.
 func (p *passage) logprob(w *writer, e jsonval.Pos) {
 	x := &p.t.in.index
-	number := "logprob"
+	name := "logprob"
 	if p.t.in.format.API == APIGemini {
-		number = "logProbability"
+		name = "logProbability"
+	}
+	number := x.Get(e, name)
+	if _, ok := x.Float(number); !ok {
+		number = jsonval.NoPos
 	}
 	p.member(w, "token", x.Get(e, "token"), jsonval.KindString, `""`)
-	p.member(w, "logprob", x.Get(e, number), jsonval.KindNumber, "0")
-	p.member(w, "bytes", x.Get(e, "bytes"), jsonval.KindArrayStart, "null")
+	p.member(w, "logprob", number, jsonval.KindNumber, "0")
+	p.octets(w.field("bytes"), x.Get(e, "bytes"))
+}
+
+// octets writes the list at v of the bytes that a token stands for, each as an
+// integer, however the provider spells it. A list with anything else in it is
+// none, and a token need not have one.
+func (p *passage) octets(w *writer, v jsonval.Pos) {
+	x := &p.t.in.index
+	some := x.Kind(v) == jsonval.KindArrayStart
+	for _, e := range x.Elements(v) {
+		n, ok := x.Int(e)
+		if some = ok && n >= 0 && n <= math.MaxUint8; !some {
+			break
+		}
+	}
+	if !some {
+		w.null()
+		return
+	}
+	w.array(func() {
+		for _, e := range x.Elements(v) {
+			n, _ := x.Int(e)
+			if w.int(n); w.err != nil {
+				return
+			}
+		}
+	})
 }
 
 // member writes the member name with the value at v if that is one of the kind,

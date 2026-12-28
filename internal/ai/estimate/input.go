@@ -47,9 +47,10 @@ type Input struct {
 	clock   clock.Clock
 	// prefix is how many more bytes of text are encoded, and cpu for how
 	// much longer. Once either runs out, all text counts by its length.
-	prefix    int
-	cpu       time.Duration
-	media     int64
+	prefix int
+	cpu    time.Duration
+	// fixed counts the tokens that no ratio scales.
+	fixed     int64
 	reference bool
 	err       error
 }
@@ -66,14 +67,19 @@ func (e *Estimator) Input(o InputOptions) *Input {
 }
 
 // Text counts a text part, of which it keeps nothing.
-func (in *Input) Text(text []byte) error { return in.text(text, plain) }
+func (in *Input) Text(text []byte) error { return in.text(text, plain, true) }
 
 // JSONText counts a text part where it sits in a JSON body: raw is what is
 // between the quotes of its string, and its escapes count as what they
 // stand for. It keeps nothing of raw.
-func (in *Input) JSONText(raw []byte) error { return in.text(raw, unquoted) }
+func (in *Input) JSONText(raw []byte) error { return in.text(raw, unquoted, true) }
 
-func (in *Input) text(raw []byte, next source) error {
+// Piece counts the next piece of a text part that comes in several, and end
+// marks the last one. Where a part is cut, even inside a character, never
+// changes its count. It keeps nothing of text.
+func (in *Input) Piece(text []byte, end bool) error { return in.text(text, plain, end) }
+
+func (in *Input) text(raw []byte, next source, end bool) error {
 	if in.err != nil {
 		return in.err
 	}
@@ -107,14 +113,23 @@ func (in *Input) text(raw []byte, next source) error {
 			return in.err
 		}
 	}
-	in.flush()
+	if end {
+		in.flush()
+	}
 	in.cpu -= in.clock.Since(start)
 	return in.check()
 }
 
 // Media counts a part that carries an image, sound or a document inline.
 func (in *Input) Media() error {
-	in.media += mediaTokens
+	in.fixed += mediaTokens
+	return in.check()
+}
+
+// TokenIDs counts a part that came as n token IDs. They are those of the
+// provider's own tokenizer, so their number is no estimate and no ratio scales it.
+func (in *Input) TokenIDs(n int64) error {
+	in.fixed = min(in.fixed+min(n, jsonval.MaxSafeInteger), jsonval.MaxSafeInteger)
 	return in.check()
 }
 
@@ -157,7 +172,7 @@ func (in *Input) TokensAt(o InputOptions) (int64, error) {
 // that limit is unset, and no Token Budget needs a bound, such a part counts
 // nothing.
 func (in *Input) estimate(o InputOptions) (int64, error) {
-	seen := min(o.Ratio.tokens(in.units)+in.media, jsonval.MaxSafeInteger)
+	seen := min(o.Ratio.tokens(in.units)+in.fixed, jsonval.MaxSafeInteger)
 	switch {
 	case o.MaxTokens > 0 && seen > o.MaxTokens:
 		return 0, ErrInput

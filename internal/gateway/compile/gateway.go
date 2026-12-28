@@ -294,9 +294,14 @@ func (b *build) warningsOf() []Warning {
 }
 
 // connectionsOf returns the summed circuitBreaker.maxConnections of the
-// reached Upstreams, the default 1,024 for one that sets none.
+// reached Upstreams, the default 1,024 for one that sets none; for an ai
+// Upstream it bounds the connections of each candidate of its models. The
+// AIProviders that Policies call themselves come on top.
 func (b *build) connectionsOf() int {
 	n := 0
+	if b.ai != nil {
+		n = b.ai.calls * accountConnections
+	}
 	for _, name := range b.upstreams {
 		u, ok := b.b.Upstream(name)
 		if !ok {
@@ -305,6 +310,9 @@ func (b *build) connectionsOf() int {
 		c := resilience.DefaultMaxConnections
 		if cb := u.Spec.CircuitBreaker; cb != nil && cb.MaxConnections != nil {
 			c = int(*cb.MaxConnections)
+		}
+		if u.Spec.Protocol == v1alpha1.UpstreamProtocolAI {
+			c *= len(b.ai.upstreams[name].Targets)
 		}
 		n += c
 	}

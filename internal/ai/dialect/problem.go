@@ -32,10 +32,14 @@ func (e Endpoint) Problem(p problem.Problem, field string) (extra http.Header, b
 	return extra, e.problem(p, field, nil)
 }
 
+// Sent tells r that the client has got e, or what a Policy has made of it: the
+// frame of Problem follows it then, and stands for the one behind it.
+func (r *Reader) Sent(e *Event) { r.sent = e.sequence }
+
 // Problem returns the frame with which the Node ends the stream that r reads,
-// for a client that has got every frame of it so far, and nil where the API has
-// no way to say it any more: in an answer that is one JSON document and behind
-// the end of a JSON array. The client then sees the answer cut off.
+// behind the events that Sent was told of, and nil where the API has no way to
+// say it any more: in an answer that is one JSON document and behind the end of a
+// JSON array. The client then sees the answer cut off.
 //
 // The frame says what Endpoint.Problem says, in an event of the name error, a
 // line, an exception or one more element of the array. The SDKs of Google read
@@ -52,7 +56,7 @@ func (r *Reader) Problem(p problem.Problem) []byte {
 		case APIGemini:
 			name = ""
 		case APIResponses:
-			n := r.sequence
+			n := r.sent
 			if n < math.MaxInt64 {
 				n++
 			}

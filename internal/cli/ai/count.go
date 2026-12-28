@@ -15,9 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -187,15 +185,15 @@ type operation struct {
 	timeout time.Duration
 }
 
-// operationOf returns the call that has a provider of dialect d, whose base
-// URL has the path basePath, count the tokens of text as a message to model
+// operationOf returns the call that has a provider of dialect d count the
+// tokens of text as a message to model
 // (docs/architecture/06-ai-llm-gateway.md "Authoritative usage and
 // estimates"). An ollama server has no call for it, but reports the input of
 // a completion, which is capped at one token of output and refused, not cut,
 // when it is longer than the context of the model
 // (https://docs.ollama.com/api/chat, and truncate in
 // https://github.com/ollama/ollama/blob/main/api/types.go).
-func operationOf(d v1alpha1.AIDialect, basePath, model, text string) (operation, error) {
+func operationOf(d v1alpha1.AIDialect, model, text string) (operation, error) {
 	message := []any{map[string]any{"role": "user", "content": text}}
 	parts := []any{map[string]any{"text": text}}
 	switch d {
@@ -210,12 +208,8 @@ func operationOf(d v1alpha1.AIDialect, basePath, model, text string) (operation,
 			body: map[string]any{"model": model, "messages": message},
 		}, nil
 	case v1alpha1.AIDialectGemini:
-		version := "/v1beta"
-		if versioned(basePath) {
-			version = ""
-		}
 		return operation{
-			path: version + "/models/" + url.PathEscape(model) + ":countTokens", member: "totalTokens", timeout: countTimeout,
+			path: "/v1beta/models/" + url.PathEscape(model) + ":countTokens", member: "totalTokens", timeout: countTimeout,
 			body: map[string]any{"contents": []any{map[string]any{"role": "user", "parts": parts}}},
 		}, nil
 	case v1alpha1.AIDialectBedrock:
@@ -237,18 +231,6 @@ func operationOf(d v1alpha1.AIDialect, basePath, model, text string) (operation,
 	}
 }
 
-// versioned reports whether a segment of path is the version of an API, such
-// as v1 or v1beta1: the base URL of Gemini models on Vertex AI ends below
-// one.
-func versioned(path string) bool {
-	const digits = "0123456789"
-	return slices.ContainsFunc(strings.Split(path, "/"), func(segment string) bool {
-		number, ok := strings.CutPrefix(segment, "v")
-		stage := strings.TrimLeft(number, digits)
-		return ok && stage != number && slices.Contains([]string{"", "alpha", "beta"}, strings.TrimRight(stage, digits))
-	})
-}
-
 // request returns the request of op, whose URL keeps the path and the query
 // of the base URL.
 func (e *endpoint) request(ctx context.Context, op operation) (*http.Request, error) {
@@ -256,10 +238,8 @@ func (e *endpoint) request(ctx context.Context, op operation) (*http.Request, er
 	if err != nil {
 		return nil, err
 	}
-	u := *e.base
-	u.User, u.Fragment, u.RawFragment = nil, "", ""
-	u.RawPath = strings.TrimRight(e.base.EscapedPath(), "/") + op.path
-	if u.Path, err = url.PathUnescape(u.RawPath); err != nil {
+	u, err := provider.CallURL(e.dialect, e.base, op.path, "")
+	if err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
@@ -288,7 +268,7 @@ func (e *endpoint) request(ctx context.Context, op operation) (*http.Request, er
 // each kind of failure: what a provider writes into an answer may repeat the
 // text or the credential, and net/http repeats the URL.
 func (e *endpoint) count(ctx context.Context, model, text string) (int64, error) {
-	op, err := operationOf(e.dialect, e.base.Path, model, text)
+	op, err := operationOf(e.dialect, model, text)
 	if err != nil {
 		return 0, err
 	}

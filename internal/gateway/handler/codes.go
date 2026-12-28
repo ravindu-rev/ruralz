@@ -69,9 +69,6 @@ const (
 	codeAfterCommit = "RZ-UP-009"
 )
 
-// upstreamArea is the prefix of the codes of a failed Upstream leg.
-const upstreamArea = "RZ-UP-"
-
 // unmatchedRoute is the route label and access-record route of a request no
 // Route matched (docs/architecture/10-observability.md "Naming and label
 // rules").

@@ -852,3 +852,102 @@ func TestStreamsUnderLoad(t *testing.T) {
 		t.Errorf("%d bytes held and %d streams waiting after the last stream", b.Used(), b.Waiting())
 	}
 }
+
+// TestWorkAndKeep: what a Source takes to read a chunk is the stream's until Done,
+// and what it keeps from one chunk to the next, which takes the place of the work,
+// until it keeps less, both beside the bytes of the chunk and with no cap but the
+// budget.
+func TestWorkAndKeep(t *testing.T) {
+	b := body.NewBudget(4096*kib, nil)
+	s := open(t, b, nil)
+	defer s.Close()
+	h := s.Half(stream.ToClient)
+	wants := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.Scan(t.Context(), bytes.NewReader(message(4*kib)), whole(4*kib)); err != nil {
+		t.Fatal(err)
+	}
+	wants(h.Work(t.Context(), 28*kib))
+	wantUsed(t, b, "with 28 KiB of work beside a buffer of 4,", 32*kib)
+	wants(h.Work(t.Context(), 92*kib))
+	wantUsed(t, b, "with 92 KiB of work,", 96*kib)
+	wants(h.Keep(t.Context(), 32*kib))
+	wantUsed(t, b, "with 32 KiB to keep of that work and the buffer,", 64*kib)
+	if !h.Grab(32 * kib) {
+		t.Fatal("Grab fails with a budget that is free")
+	}
+	wantUsed(t, b, "with 32 KiB more of work,", 96*kib)
+	wants(h.Work(t.Context(), 10*kib))
+	wantUsed(t, b, "with 10 KiB of work,", 64*kib)
+	wants(h.Work(t.Context(), 2048*kib))
+	wantUsed(t, b, "with more work than a chunk may have bytes,", 2112*kib)
+	h.Done()
+	wantUsed(t, b, "after Done, with 32 KiB to keep and 4 of a buffer,", 64*kib)
+	wants(h.Keep(t.Context(), 28*kib))
+	wantUsed(t, b, "with 28 KiB to keep,", 32*kib)
+
+	// The next chunk grows beside what is kept.
+	if _, err := h.Scan(t.Context(), bytes.NewReader(message(36*kib)), whole(36*kib)); err != nil {
+		t.Fatal(err)
+	}
+	wantUsed(t, b, "with a chunk of 36 KiB in a buffer of 64 beside what is kept,", 96*kib)
+	h.Done()
+	wants(h.Keep(t.Context(), 0))
+	h.Done()
+	wantUsed(t, b, "with nothing to keep,", 32*kib)
+	s.Close()
+	wantUsed(t, b, "closed,", 0)
+	if err := h.Work(t.Context(), 1); !errors.Is(err, stream.ErrClosed) {
+		t.Errorf("Work on a closed stream = %v, want %v", err, stream.ErrClosed)
+	}
+	if err := h.Keep(t.Context(), 100*kib); !errors.Is(err, stream.ErrClosed) || h.Grab(100*kib) {
+		t.Errorf("Keep on a closed stream = %v, want %v", err, stream.ErrClosed)
+	}
+}
+
+// TestWorkWaits: the work on a chunk waits for bytes to free up as the chunk does,
+// and Grab does not wait.
+func TestWorkWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := body.NewBudget(512*kib, nil)
+		s := open(t, b, nil)
+		defer s.Close()
+		h := s.Half(stream.ToClient)
+		free := b.Effective() - b.StreamUsed()
+		if err := b.ReserveStream(free, 0); err != nil {
+			t.Fatal(err)
+		}
+		if h.Grab(64 * kib) {
+			t.Fatal("Grab has bytes that nobody has")
+		}
+		done := make(chan error, 1)
+		go func() { done <- h.Work(t.Context(), 64*kib) }()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("Work does not wait: %v", err)
+		default:
+		}
+		b.ReleaseStream(free, 0)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		wantUsed(t, b, "after the wait,", 64*kib)
+
+		ctx, cancel := context.WithCancelCause(t.Context())
+		if err := b.ReserveStream(b.Effective()-b.StreamUsed(), 0); err != nil {
+			t.Fatal(err)
+		}
+		gone := errors.New("the client is gone")
+		go func() { done <- h.Keep(ctx, 96*kib) }()
+		synctest.Wait()
+		cancel(gone)
+		if err := <-done; !errors.Is(err, gone) {
+			t.Errorf("Keep of a request that ends = %v, want %v", err, gone)
+		}
+	})
+}

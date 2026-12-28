@@ -576,7 +576,7 @@ func TestCalibrateAtOnce(t *testing.T) {
 // TestOperationOfAnotherDialect refuses a dialect that has no way to count
 // here, which the schema of a later release may know.
 func TestOperationOfAnotherDialect(t *testing.T) {
-	if _, err := operationOf("other", "", "m", "x"); err == nil || err.Error() != "ruralz knows no count endpoint of dialect other" {
+	if _, err := operationOf("other", "m", "x"); err == nil || err.Error() != "ruralz knows no count endpoint of dialect other" {
 		t.Errorf("operationOf = %v", err)
 	}
 }

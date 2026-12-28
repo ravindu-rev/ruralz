@@ -20,6 +20,12 @@
 // holds the EndpointSlice watches that kubernetes discovery shares, one per
 // Service.
 //
+// An Upstream may have several runtimes, each with a name of its own
+// (Config.Runtime), as an ai Upstream has one for each candidate of its
+// AIModels. They share the Upstream's name in spans, Phases, CEL, errors and
+// metrics, whose gauges hold the sum over them (shared): those a Hot Reload
+// leaves out stop counting at the snapshot swap.
+//
 // Compile builds a snapshot's Set off the request path: each Upstream's
 // settings from Upstream.spec with the schema defaults, a new source when
 // the Revision changed it (resolved now, switched in at activation), the
@@ -185,6 +191,17 @@
 // other than 101 refuses the connection, and no client sees it. An open connection
 // keeps the slot of its attempt until it closes, and nothing else of the request
 // (switchedBody.detach).
+//
+// # Callers
+//
+// The attempts of an ai Upstream do not forward the client's request: a
+// Caller (Target.Caller) makes the request that the Policies see and, from
+// what they leave, the one that goes out, with a credential no Policy gets
+// to see. It reads the start of the response, or all of it, before the
+// Policies and the retry decision, still within the attempt's deadline: a
+// provider that answers 200 and then stalls or reports an error has failed
+// the attempt. The rest of the loop is the same, and the hooks, the attempt
+// numbers and the deadline may span the legs of several candidates.
 //
 // Times come from the injected clock.Clock and randomness from the
 // injected source, so tests run on clocktest.Fake. The package logs

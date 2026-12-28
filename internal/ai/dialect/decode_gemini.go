@@ -28,7 +28,8 @@ const (
 	geminiPartData      = "text inlineData functionCall functionResponse fileData executableCode " +
 		"codeExecutionResult toolCall toolResponse"
 	geminiPartFields     = geminiPartData + " thought thoughtSignature partMetadata videoMetadata mediaResolution"
-	geminiCallFields     = "id name args partialArgs"
+	geminiCallFields     = "id name args partialArgs willContinue"
+	geminiPieceFields    = "jsonPath stringValue numberValue boolValue nullValue willContinue"
 	geminiResponseFields = "id name response parts scheduling"
 	geminiBlobFields     = "mimeType data displayName"
 	geminiFileFields     = "mimeType fileUri displayName"
@@ -296,7 +297,10 @@ func (d *decoder) geminiPart(p jsonval.Pos) {
 		if !d.present(v) {
 			continue
 		}
-		data = data || has(geminiPartData, name)
+		if has(geminiPartData, name) {
+			data = true
+			d.calling = d.calling && name == "functionCall"
+		}
 		switch name {
 		case "text":
 			d.text(kind, name, v)
@@ -305,7 +309,10 @@ func (d *decoder) geminiPart(p jsonval.Pos) {
 		case "fileData":
 			d.geminiFile(v)
 		case "functionCall":
-			d.geminiCall(v)
+			if !d.calling {
+				d.caller = Run{Message: d.message, Block: *d.at()}
+			}
+			d.calling = d.geminiCall(v, d.caller)
 		case "functionResponse":
 			d.geminiResponse(v)
 		case "executableCode", "codeExecutionResult", "toolCall", "toolResponse":
@@ -438,14 +445,15 @@ func oneLine(raw []byte) bool {
 	return true
 }
 
-// geminiCall reads functionCall. Vertex AI streams arguments in pieces, in
-// partialArgs, and takes them back so
+// geminiCall reads functionCall, a part of the call that at names. Vertex AI
+// streams arguments in pieces, in partialArgs, and takes them back so
 // (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/Content).
-// Pieces beside whole arguments are a call of their own here, so that each
-// is read.
-func (d *decoder) geminiCall(p jsonval.Pos) {
+// The parts that have them say, all but the last one, that the next part goes on
+// with the same call, which is what geminiCall returns. Pieces beside whole
+// arguments are a call of their own here, so that each is read.
+func (d *decoder) geminiCall(p jsonval.Pos, at Run) (more bool) {
 	if !d.object(p) {
-		return
+		return false
 	}
 	id, name := jsonval.NoPos, jsonval.NoPos
 	args, pieces := jsonval.NoPos, jsonval.NoPos
@@ -460,15 +468,161 @@ func (d *decoder) geminiCall(p jsonval.Pos) {
 			args = v
 		case field == "partialArgs":
 			pieces = v
+		case field == "willContinue":
+			more = d.bool(v)
 		}
 	}
 	if args != jsonval.NoPos || pieces == jsonval.NoPos {
 		d.call("functionCall", id, name, args)
 	}
 	if pieces != jsonval.NoPos {
-		d.shape(pieces, "jsonPath stringValue numberValue boolValue nullValue willContinue", "")
-		d.call("functionCall", id, name, pieces)
+		d.geminiPieces(id, name, pieces, at)
 	}
+	return more
+}
+
+// partialType is the type of a call, whose arguments may come in pieces.
+const partialType = "functionCall"
+
+// geminiPieces reads partialArgs. Each entry has a value, and says with a JSONPath
+// where in the arguments of the call it stands. A string may come in many of them,
+// which are one text (join).
+func (d *decoder) geminiPieces(id, name, v jsonval.Pos, run Run) {
+	p := d.add(KindToolCall, partialType, v)
+	p.ID, p.Name, p.partial = d.idSpan(id), d.idSpan(name), true
+	run.Kind, run.Type = p.Kind, p.Type
+	d.callID(id)
+	d.scalars(name)
+	// said is the path whose place run has.
+	said := jsonval.NoPos
+	for _, e := range d.protoEach(v) {
+		path, text, more := jsonval.NoPos, jsonval.NoPos, false
+		for field, w := range d.protoFields(e, geminiPieceFields) {
+			switch field {
+			case "jsonPath":
+				path = w
+			case "stringValue":
+				text = w
+			case "willContinue":
+				more = d.bool(w)
+			default:
+			}
+		}
+		piece := d.x.Kind(text) == jsonval.KindString && !d.brief
+		if piece && !d.x.Same(path, said) {
+			run.Place, said = d.placeAt(path), path
+		}
+		arg := argPiece{run: run, path: -1, loose: run.Place == "", more: more || run.Place == ""}
+		for q := range d.all(e) {
+			if d.marked(q) {
+				continue
+			}
+			switch {
+			case q == text:
+				arg.text = len(d.c.Texts)
+			case q == path && d.x.Kind(q) == jsonval.KindString && len(d.inside(q)) > 0:
+				arg.path = len(d.c.Texts)
+			}
+			d.scalar(q, FormString)
+		}
+		if piece {
+			d.c.args = push(&d.walker, d.c.args, arg, argPieceSize)
+		}
+	}
+	d.scalars(v)
+}
+
+// join finds out which strings of partialArgs in the body are the pieces of one text:
+// those of one call whose paths say one place, whatever they say of others that follow.
+//
+// A piece whose path says no place could belong to any string of its call, and must not
+// pass for a text of its own, which nobody would read beside the rest. So it goes on
+// with the string that is open, the one that has had a piece last of those that wait
+// for more, and without one it is a piece of one text with all others like it. before
+// is where a stream stood in front of the body, and has the strings that were open
+// there. The ones that are open behind it go to after, unless that is nil.
+func (d *decoder) join(before, after *flow) {
+	args := d.c.args
+	if len(args) == 0 {
+		if after != nil && !after.more {
+			after.open = nil
+		}
+		return
+	}
+	// A map with room for a quarter more than all of them has no table that is full
+	// before the others, and does not grow. It takes less than what is counted.
+	size := taken(3*int64(len(args))*argPieceSize) + taken(8*int64(len(args)))
+	if d.charge(size); d.err != nil {
+		return
+	}
+	d.scratch += size
+	// last is the last piece of each string so far, and waiting are the pieces of the
+	// call at hand that promise more. One with a piece behind it does not count.
+	last, waiting := make(map[Run]int, len(args)+len(args)/4), make([]int, 0, len(args))
+	var open []string
+	for i := range args {
+		p := &args[i]
+		if i == 0 || !p.run.sameCall(&args[i-1].run) {
+			if waiting, open = waiting[:0], nil; p.run.Message == before.message && p.run.Block == before.block {
+				open = before.open
+			}
+		}
+		if p.loose {
+			for len(waiting) > 0 && args[waiting[len(waiting)-1]].next > 0 {
+				waiting = waiting[:len(waiting)-1]
+			}
+			if n := len(waiting); n > 0 {
+				p.run = args[waiting[n-1]].run
+			} else {
+				open = p.run.still(open, last)
+			}
+		}
+		if at, ok := last[p.run]; ok {
+			args[at].next, p.later = i, true
+			p.again = p.path >= 0 && args[at].path >= 0 &&
+				bytes.Equal(d.c.Raw(d.c.Texts[p.path].Span), d.c.Raw(d.c.Texts[args[at].path].Span))
+		}
+		if last[p.run] = i; p.more {
+			waiting = append(waiting, i)
+		}
+	}
+	if after == nil {
+		return
+	}
+	// What was open there still is in the call that goes on, but for the strings with a
+	// piece here.
+	open, after.open = after.open, nil
+	if !after.more {
+		return
+	}
+	run := Run{Message: after.message, Block: after.block, Kind: KindToolCall, Type: partialType}
+	for _, run.Place = range open {
+		if _, had := last[run]; !had {
+			after.open = push(&d.walker, after.open, run.Place, stringSize)
+		}
+	}
+	for i := range args {
+		if p := &args[i]; p.more && p.next == 0 && p.run.sameCall(&run) {
+			after.open = push(&d.walker, after.open, p.run.Place, stringSize)
+		}
+	}
+}
+
+// sameCall reports whether two strings of partialArgs belong to one call.
+func (r *Run) sameCall(o *Run) bool { return r.Message == o.Message && r.Block == o.Block }
+
+// still makes r, a string without a Place, the last one of open which has no piece in
+// last, and returns open up to there: a string that has one is either among the pieces
+// that wait there, or it is not open any more.
+func (r *Run) still(open []string, last map[Run]int) []string {
+	for ; len(open) > 0; open = open[:len(open)-1] {
+		r.Place = open[len(open)-1]
+		if _, had := last[*r]; !had {
+			return open
+		}
+	}
+	r.Place = ""
+	return nil
 }
 
 // geminiResponse reads functionResponse.

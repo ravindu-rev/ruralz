@@ -68,8 +68,8 @@ func (f *dialFailure) Unwrap() error { return f.err }
 // finds none opens it, and those that come meanwhile wait for that one's attempt. A
 // leg that finds its place sends nothing: it takes no bulkhead slot and counts no
 // attempt.
-func (ls *legState) join(ctx context.Context, a *resilience.Attempt) (step, *snapshot.UpstreamResponse, error) {
-	end := ls.begin(ctx, a)
+func (ls *legState) join(ctx context.Context, a *resilience.Attempt, end *attemptEnd) (step, *snapshot.UpstreamResponse, error) {
+	*end = ls.begin(ctx, a)
 	ch, ep, ok := ls.choose()
 	if !ok {
 		end.finish()
@@ -87,9 +87,9 @@ func (ls *legState) join(ctx context.Context, a *resilience.Attempt) (step, *sna
 	}
 	switch {
 	case err != nil:
-		return ls.unjoined(ctx, a, &end, ep, err)
+		return ls.unjoined(ctx, a, end, ep, err)
 	case d != nil:
-		return ls.dial(ctx, a, &end, ch, ep, d)
+		return ls.dial(ctx, a, end, ch, ep, d)
 	}
 	end.finish()
 	ls.failed = false
@@ -159,7 +159,7 @@ func (ls *legState) dial(ctx context.Context, a *resilience.Attempt, end *attemp
 	next, resp, err := ls.send(ctx, a, end, ch, ep)
 	// The Policies of the leg are over with the request that they ran on.
 	ls.endHooks(ctx)
-	ls.fleg = filter.Leg{}
+	*ls.fleg = filter.Leg{}
 	ls.aim(own)
 	ls.dialing = nil
 	switch {
@@ -195,7 +195,7 @@ func (ls *legState) onAnswer(ctx context.Context, resp *http.Response, end *atte
 	if switched && next != stepRetry {
 		// No Policy of the leg waits for the messages, which are those of others.
 		ls.endHooks(ctx)
-		return stepDone, ls.final(ctx, resp, *end), nil
+		return stepDone, ls.final(ctx, resp, end.hand()), nil
 	}
 	_ = resp.Body.Close()
 	end.finish()
@@ -261,8 +261,8 @@ func replica(r *filter.Response) *filter.Response {
 // Close, while the balancer counts the sessions on the connection in its place.
 func (b *switchedBody) detach() {
 	e := &b.end
-	endSpan(e.span, e.status, e.errType)
-	e.span, e.trace, e.connOpts = nil, nil, nil
+	e.endSpan()
+	e.trace, e.connOpts = nil, nil
 	e.dl.Cancel()
 	e.dl, e.rec = nil, nil
 	e.ep.shared.Add(1)

@@ -61,6 +61,7 @@ func answerFixtures() []answerFixture {
 		{"anthropic-messages-fallback.json", anthropic, APIMessages, OpGenerate},
 		{"gemini-generate.sse", gemini, APIGemini, OpGenerate},
 		{"gemini-generate-blocked.sse", gemini, APIGemini, OpGenerate},
+		{"gemini-generate-partial.sse", gemini, APIGemini, OpGenerate},
 		{"gemini-generate.array", gemini, APIGemini, OpGenerate},
 		{"gemini-generate-error.array", gemini, APIGemini, OpGenerate},
 		{"gemini-generate.json", gemini, APIGemini, OpGenerate},

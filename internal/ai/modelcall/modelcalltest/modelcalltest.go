@@ -245,26 +245,51 @@ type Streamed struct {
 // which is the reverse of the chain in a Node.
 func (x *Exchange) Stream(ctx context.Context, t testing.TB, contentType, body string, filters ...filter.Filter) Streamed {
 	t.Helper()
-	framing := x.format.Framing(contentType)
 	most := int(x.limits.Chunk)
-	reader := dialect.NewReader(x.format, framing, dialect.AnswerOptions{Runs: true, MaxCost: filter.DecodedLimitFactor * x.limits.Chunk})
+	reader := dialect.NewReader(x.format, x.format.Framing(contentType), dialect.AnswerOptions{Runs: true, MaxCost: filter.DecodedLimitFactor * x.limits.Chunk})
 	stream := x.Call.NewStream(func(data []byte) ([]*dialect.Event, error) { return reader.Again(data, most) })
-	defer func() {
-		x.chunk = nil
-		stream.Close()
-	}()
-
-	var out Streamed
-	event := func(frame []byte) bool {
+	defer stream.Clear()
+	next := func(frame []byte) bool {
 		e, err := reader.Read(frame)
 		if err != nil {
 			t.Fatalf("read an event: %v", err)
 		}
-		if e.Hidden {
+		if !e.Hidden {
+			stream.Next(e, frame)
+		}
+		return !e.Hidden
+	}
+	return x.events(ctx, t, contentType, body, next, stream.Value, filters)
+}
+
+// Replay takes x to onChunk with every event of the stream that Answer has given it,
+// as the Policies of onResponse have left that: so a Node gives out a stream that it
+// has held, or one of the Semantic Cache. They have read all of it there, so no event
+// has a text for them.
+func (x *Exchange) Replay(ctx context.Context, t testing.TB, filters ...filter.Filter) Streamed {
+	t.Helper()
+	body, err := x.Msg.Body(ctx)
+	if err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	next := func([]byte) bool { return true }
+	value := func([]byte) *modelcall.Chunk { return modelcall.Replayed() }
+	return x.events(ctx, t, x.Msg.Header().Get("Content-Type"), string(body), next, value, filters)
+}
+
+// events takes x to onChunk with every frame of body which next says is for the
+// client. value returns the value of a chunk with the bytes that it has.
+func (x *Exchange) events(ctx context.Context, t testing.TB, contentType, body string, next func(frame []byte) bool, value func(data []byte) *modelcall.Chunk, filters []filter.Filter) Streamed {
+	t.Helper()
+	most := int(x.limits.Chunk)
+	defer func() { x.chunk = nil }()
+
+	var out Streamed
+	event := func(frame []byte) bool {
+		if !next(frame) {
 			return true
 		}
-		stream.Next(e, frame)
-		x.chunk = &chunk{Chunk: filtertest.Chunk{Bytes: frame, Client: true}, stream: stream}
+		x.chunk = &chunk{Chunk: filtertest.Chunk{Bytes: frame, Client: true}, value: value, most: most}
 		for _, f := range filters {
 			if r := f.Handle(ctx, phase.OnChunk, x); r.Outcome != filter.Continue {
 				out.Undecided = &r
@@ -275,7 +300,7 @@ func (x *Exchange) Stream(ctx context.Context, t testing.TB, contentType, body s
 		out.Ended, out.Code = x.chunk.Ended, x.chunk.Code
 		return !out.Ended
 	}
-	framer := dialect.NewFramer(framing, most)
+	framer := dialect.NewFramer(x.format.Framing(contentType), most)
 	for frame, err := range framer.Feed([]byte(body)) {
 		if err != nil {
 			t.Fatalf("split the stream: %v", err)
@@ -294,14 +319,24 @@ func (x *Exchange) Stream(ctx context.Context, t testing.TB, contentType, body s
 	return out
 }
 
-// chunk is a filter.Chunk whose value is that of a modelcall.Stream.
+// chunk is a filter.Chunk whose value is that of its stream, and which holds at most
+// limits.maxChunkBytes.
 type chunk struct {
 	filtertest.Chunk
-	stream *modelcall.Stream
+	value func(data []byte) *modelcall.Chunk
+	most  int
 }
 
 // Value implements filter.Chunk.
-func (c *chunk) Value() any { return c.stream.Value(c.Bytes) }
+func (c *chunk) Value() any { return c.value(c.Bytes) }
+
+// Replace implements filter.Chunk.
+func (c *chunk) Replace(b []byte) error {
+	if len(b) > c.most {
+		return filter.ErrTooLarge
+	}
+	return c.Chunk.Replace(b)
+}
 
 // Accounts is a modelcall.Accounts that a test scripts. It keeps what it was asked,
 // and serves one goroutine.

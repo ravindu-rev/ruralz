@@ -122,21 +122,21 @@ contents[1].parts[2].functionCall{"added_later":...}	other text	other text
 contents[1].parts[2].functionCall{"added_later":{"items":[...]}}	other text	other text
 contents[1].parts[2].functionCall{...:true}	other text	-
 contents[1].parts[2].functionCall.name	tool call	tool call
-contents[1].parts[2].functionCall.partialArgs	tool call	tool call
-contents[1].parts[2].functionCall.partialArgs[0]	tool call	tool call
+contents[1].parts[2].functionCall.partialArgs	refused	refused
+contents[1].parts[2].functionCall.partialArgs[0]	refused	refused
 contents[1].parts[2].functionCall.partialArgs[0]{"added_later":...}	tool call	tool call
 contents[1].parts[2].functionCall.partialArgs[0]{"added_later":{"items":[...]}}	tool call	tool call
 contents[1].parts[2].functionCall.partialArgs[0]{...:true}	tool call	tool call
 contents[1].parts[2].functionCall.partialArgs[0].jsonPath	tool call	tool call
 contents[1].parts[2].functionCall.partialArgs[0].stringValue	tool call	tool call
-contents[1].parts[2].functionCall.partialArgs[0].willContinue	tool call	tool call
-contents[1].parts[2].functionCall.partialArgs[1]	tool call	tool call
+contents[1].parts[2].functionCall.partialArgs[0].willContinue	refused	refused
+contents[1].parts[2].functionCall.partialArgs[1]	refused	refused
 contents[1].parts[2].functionCall.partialArgs[1]{"added_later":...}	tool call	tool call
 contents[1].parts[2].functionCall.partialArgs[1]{"added_later":{"items":[...]}}	tool call	tool call
 contents[1].parts[2].functionCall.partialArgs[1]{...:true}	tool call	tool call
 contents[1].parts[2].functionCall.partialArgs[1].jsonPath	tool call	tool call
 contents[1].parts[2].functionCall.partialArgs[1].numberValue	tool call	tool call
-contents[1].parts[2].functionCall.willContinue	other text	other text
+contents[1].parts[2].functionCall.willContinue	refused	refused
 contents[1].parts[3]	refused	refused
 contents[1].parts[3]{"added_later":...}	other text	other text
 contents[1].parts[3]{"added_later":{"items":[...]}}	other text	other text

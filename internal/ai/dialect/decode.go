@@ -30,6 +30,12 @@ type Options struct {
 	// error that matches jsonval.ErrTooLarge and is no Refusal. A few KiB that
 	// every decode takes do not count. Zero means no bound.
 	MaxCost int64
+	// Dialect returns the dialect of the model that a body names, for a caller whose
+	// models speak several: openai and mistral have operations at the same path, whose
+	// bodies they do not read alike. named reports whether the model has a name. Decode
+	// asks before it reads anything else of the body, and keeps to its own dialect for
+	// one that has no such operation, "" included. nil keeps to it always.
+	Dialect func(named func(model string) bool) v1alpha1.AIDialect
 }
 
 // Decode decodes a request of an ai Upstream with surface: native, whose
@@ -61,6 +67,8 @@ func DecodeFacade(in Input, o Options) (*Request, error) {
 	if e.API != APIChat {
 		return nil, refuse("path", "names no operation of the façade")
 	}
+	// The API of the façade is that of openai, whatever a model speaks.
+	o.Dialect = nil
 	return decode(e, true, in, o)
 }
 
@@ -92,6 +100,13 @@ func newDecoder(e Endpoint, facade bool, in Input, o Options) (*decoder, error) 
 	if x.Kind(0) != jsonval.KindObjectStart {
 		return nil, refuse("", "is not a JSON object")
 	}
+	if o.Dialect != nil && !e.ModelInPath {
+		model := x.Get(0, "model")
+		named := func(name string) bool { return model != jsonval.NoPos && x.Is(model, name) }
+		if to, err := Match(o.Dialect(named), in.Method, in.Path); err == nil {
+			e = to
+		}
+	}
 	r := &Request{Endpoint: e, Facade: facade, Model: e.Model, Stream: e.Stream, Content: Content{Body: in.Body}}
 	d := &decoder{walker: walker{x: x, budget: budget{max: o.MaxCost}}, r: r, c: &r.Content, message: -1}
 	if d.open(nil); d.err != nil {
@@ -121,6 +136,7 @@ func (d *decoder) request() (*Request, error) {
 		d.ollama()
 	}
 	d.sweep(0)
+	d.join(new(flow), nil)
 	if d.err == nil && r.Model == "" {
 		d.err = refuse("model", "is missing")
 	}
@@ -160,6 +176,11 @@ type decoder struct {
 	outside        int
 	role           Role
 	repeat         bool
+
+	// caller names the functionCall of Gemini that was read last in a request, and
+	// calling says that the next one goes on with it.
+	caller  Run
+	calling bool
 
 	// brief is set for a reader that has to know no more of the parts than
 	// whether one of them is content: only the last one is kept, in last, and
@@ -495,13 +516,18 @@ func (d *decoder) topField(name string) place {
 	return out
 }
 
+// at returns the number that the next part has in its message or outside of them.
+func (d *decoder) at() *int {
+	if d.message < 0 {
+		return &d.outside
+	}
+	return &d.block
+}
+
 // add appends a part that is the value v, or that no value of its own holds.
 // It returns the part until the next one is added.
 func (d *decoder) add(k Kind, typ string, v jsonval.Pos) *Part {
-	block := &d.block
-	if d.message < 0 {
-		block = &d.outside
-	}
+	block := d.at()
 	p := Part{
 		Kind: k, Role: d.role, Repeat: d.repeat, Message: d.message, Block: *block, Type: typ,
 	}

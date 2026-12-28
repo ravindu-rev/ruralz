@@ -28,10 +28,12 @@ func (a *answer) converseAnswer() {
 		m := a.get(0, "output", "message")
 		a.outline(m, "role content", "role")
 		for i, b := range a.elements(a.get(m, "content")) {
-			a.block = i
+			// A citationsContent has its text in a list, and is one block for all that.
+			first := len(a.c.Parts)
 			if typ, v := a.union(b, converseBlockFields); typ != "" {
-				a.converseBlock(typ, v)
+				a.converseBlock(typ, v, true)
 			}
+			a.inBlock(first, i)
 		}
 		a.stop(a.get(0, "stopReason"), converseStop)
 		a.converseMetadata()
@@ -94,7 +96,17 @@ func (a *answer) converseDelta(d jsonval.Pos) {
 		a.outline(v, "input", "")
 		a.call(typ, jsonval.NoPos, jsonval.NoPos, a.get(v, "input"))
 	case "toolResult":
+		// A list of pieces, each with a text or a json
+		// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolResultBlockDelta.html).
+		first := len(a.c.Texts)
 		a.value(KindToolResult, typ, v)
+		for _, b := range a.elements(v) {
+			for k, e := range a.members(b) {
+				if a.x.Is(k, "text") {
+					a.strandAt(strandText, first, e)
+				}
+			}
+		}
 	case "reasoningContent":
 		switch name, e := a.union(v, "text signature redactedContent"); name {
 		case "text":

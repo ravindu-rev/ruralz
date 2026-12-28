@@ -35,8 +35,8 @@
 // onResponse those of Call.Answer, which is nil where onChunk has the text. In each
 // Phase it goes through Texts.All, gives a text other content with Text.Set, and
 // ends with Texts.Apply. A stream that it has to end it ends with filter.Chunk.End
-// and the code, after the Apply that leaves only what may go on. Calls.Moderate
-// asks a provider for its verdict, and Call.Decide records each decision.
+// and the code, and takes the event at hand out of it. Calls.Moderate asks a
+// provider for its verdict, and Call.Decide records each decision.
 //
 // ai.semantic-cache reads the same Call.Request, asks Calls.Embed for the vector
 // of the prompt, and records what it has found with Call.Cached. A completion that
@@ -48,7 +48,13 @@
 // Forwarder makes the attempts: Call.Begin and Attempt.End are the record of each,
 // Call.Another says whether limits.maxAttempts leaves one, and Call.Exhausted what
 // the client gets where none is left. For a stream it keeps a Stream, whose Value is
-// that of each chunk.
+// that of each chunk and which lets go of an event once the client has it. What the
+// Policies have read whole goes out with Replayed as the value of each chunk.
+//
+// Call.Unfit takes a candidate whose dialect cannot express the request, which gets
+// no attempt, and Call.PolicyRefusal says which refusal of a provider the client gets
+// in the end. The Report of the Query hears of each candidate whose condition fails,
+// of each failed attempt and of each Provider Fallback.
 //
 // Call.Unfit takes a candidate whose dialect cannot express the request, which gets
 // no attempt, and Call.PolicyRefusal says which refusal of a provider the client gets
@@ -56,8 +62,9 @@
 // of each failed attempt and of each Provider Fallback.
 //
 // CEL reads Call.Vars as the variable ai. Telemetry reads Calls.Records in onLog,
-// and of each Attempt what a usage record leaves out: the times, the status, the
-// reason to stop and why it failed.
+// those of the calls that Policies have made included, and of each Attempt what a
+// usage record leaves out: the times, the status, the reason to stop and why it
+// failed.
 //
 // # How long it is valid
 //

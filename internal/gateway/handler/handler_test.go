@@ -405,19 +405,27 @@ func (staleServer) Substitute(context.Context, filter.Exchange) *filter.Response
 
 // TestUpstreamFailureKind checks which Node-generated responses the
 // Response Cache may replace: an RZ-UP failure is an Upstream failure it
-// serves stale over, a Route timeout before any attempt is not.
+// serves stale over, and so is a model that no provider answers for, a Route
+// timeout before any attempt is not. It makes no difference whether the
+// Forwarder fails with the code or answers with it.
 func TestUpstreamFailureKind(t *testing.T) {
 	for _, tt := range []struct {
 		code   string
+		answer bool
 		status int
 		body   string
 	}{
-		{"RZ-UP-005", http.StatusOK, "stale"},
-		{"RZ-RT-007", http.StatusGatewayTimeout, ""},
+		{"RZ-UP-005", false, http.StatusOK, "stale"},
+		{"RZ-RT-007", false, http.StatusGatewayTimeout, ""},
+		{"RZ-AI-005", true, http.StatusOK, "stale"},
+		{"RZ-AI-011", true, http.StatusBadRequest, ""},
 	} {
 		t.Run(tt.code, func(t *testing.T) {
 			k := newKit(t)
 			fwd := handlertest.ForwardFunc(func(context.Context, *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+				if tt.answer {
+					return &snapshot.UpstreamResponse{Status: tt.status, Generated: &filter.Response{Status: tt.status, Code: tt.code}}, nil
+				}
 				return nil, errcode.Wrap(tt.code, errors.New("leg"))
 			})
 			k.publish(handlertest.Spec{Routes: []handlertest.Route{route("r", fwd,

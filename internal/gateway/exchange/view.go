@@ -156,6 +156,11 @@ func (v *view) Stripe() emit.Stripe { return v.stripe }
 // RouteMetrics implements filter.Exchange; never nil.
 func (v *view) RouteMetrics() *emit.RouteMetrics { return (*Request)(v).routeMetrics() }
 
+// Excluder returns the request's gateway-added timer. What makes a declared remote
+// call for a Policy marks on it how long that takes, which is no time of the gateway
+// (docs/architecture/10-observability.md "Gateway-added time").
+func (v *view) Excluder() emit.Excluder { return &v.timer }
+
 // Internal implements filter.Exchange: Start.Internal runs q while a request
 // Phase runs.
 func (v *view) Internal(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error) {

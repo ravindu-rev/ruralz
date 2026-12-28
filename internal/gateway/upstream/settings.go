@@ -4,6 +4,7 @@
 package upstream
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
@@ -40,6 +41,13 @@ type Config struct {
 	// here, so a canonical form without materialized defaults compiles the
 	// same.
 	Upstream *v1alpha1.Upstream
+	// Runtime is the name of the Upstream's runtime on the Node and in the
+	// Set; "" means the resource's own name. Each candidate of an ai Upstream
+	// has connections, health and a breaker of its own, so it is compiled as
+	// an http Upstream with a Runtime of its own, while spans, Phases, CEL,
+	// errors and metrics go by the one name of the resource, whose gauges
+	// then hold the sum over its runtimes (shared).
+	Runtime string
 	// HashKey is the compiled loadBalancing.hashKey; required with
 	// ring-hash.
 	HashKey expr.Program
@@ -58,7 +66,9 @@ type Config struct {
 // settings is one Upstream's configuration in one snapshot: Upstream.spec
 // converted, with the defaults applied.
 type settings struct {
-	name     string
+	name string
+	// runtime is Config.Runtime, name when it is empty.
+	runtime  string
 	protocol v1alpha1.UpstreamProtocol
 	scheme   string
 	// version is httpVersion, auto when absent.
@@ -134,7 +144,7 @@ func parseSettings(c *Config) (settings, error) {
 	default:
 		return settings{}, errcode.Errorf(codeUnserved, "Upstream %q: protocol %q is not served by this release", name, sp.Protocol)
 	}
-	st := settings{name: name, protocol: sp.Protocol, scheme: "http", passive: health.PassivePolicy{}.WithDefaults(), ws: webSocketOf(sp)}
+	st := settings{name: name, runtime: cmp.Or(c.Runtime, name), protocol: sp.Protocol, scheme: "http", passive: health.PassivePolicy{}.WithDefaults(), ws: webSocketOf(sp)}
 	var err error
 	if st.version, err = httpVersion(name, sp); err != nil {
 		return settings{}, err

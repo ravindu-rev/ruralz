@@ -37,19 +37,32 @@ func (e *SizeError) Is(target error) bool { return target == jsonval.ErrTooLarge
 // other takes its own size at once: a text never moves while it grows. So write
 // has to write the same both times.
 func written(dst []byte, limit int64, write func(w *writer)) ([]byte, error) {
-	w := writer{counts: true, limit: limit}
-	w.held = w.names[:0]
-	if write(&w); w.err != nil {
-		return dst, w.err
+	var w writer
+	size, err := w.measure(limit, write)
+	if err != nil {
+		return dst, err
 	}
-	size := w.size
-	w = writer{}
+	return w.fill(dst, size, write)
+}
+
+// measure returns the size of the text that write writes, within limit as in
+// written. The writer has nothing of another text after it, nor of this one.
+func (w *writer) measure(limit int64, write func(w *writer)) (int, error) {
+	*w = writer{counts: true, limit: limit}
 	w.held = w.names[:0]
-	w.buf = dst
+	write(w)
+	return w.size, w.err
+}
+
+// fill appends to dst the text that write writes, whose size measure has
+// returned.
+func (w *writer) fill(dst []byte, size int, write func(w *writer)) ([]byte, error) {
+	*w = writer{buf: dst}
+	w.held = w.names[:0]
 	if room := len(dst) + size; room > cap(dst) {
 		w.buf = append(make([]byte, 0, room), dst...)
 	}
-	if write(&w); w.err != nil {
+	if write(w); w.err != nil {
 		return dst, w.err
 	}
 	return w.buf, nil
@@ -58,14 +71,18 @@ func written(dst []byte, limit int64, write func(w *writer)) ([]byte, error) {
 // written is the function written for a text that goes on the budget. The error
 // of one that is larger than what is left of it is that of the budget.
 func (b *budget) written(write func(w *writer)) ([]byte, error) {
-	out, err := written(nil, b.left(), write)
+	var w writer
+	size, err := w.measure(b.left(), write)
 	switch {
 	case errors.Is(err, jsonval.ErrTooLarge):
 		return nil, overBudget()
 	case err != nil:
 		return nil, err
 	}
-	return out, b.take(taken(int64(len(out))))
+	if err = b.take(taken(int64(size))); err != nil {
+		return nil, err
+	}
+	return w.fill(nil, size, write)
 }
 
 // writer writes one JSON text from its start to its end, and puts the commas.

@@ -1015,6 +1015,41 @@ func TestEmbeddings(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a batch of gemini", func(t *testing.T) {
+		const path = "/v1beta/models/m:batchEmbedContents"
+		request := func(model, text, more string) string {
+			return `{"model":"` + model + `","content":{"parts":[{"text":"` + text + `"}]}` + more + `}`
+		}
+		s := start(t, v1alpha1.AIDialectGemini, nil)
+		res := send(t, s, path, `{"requests":[`+request("models/m", "one", `,"outputDimensionality":3`)+`,`+request("models/m", "two", `,"outputDimensionality":3`)+`]}`)
+		var doc struct{ Embeddings []struct{ Values []float64 } }
+		if err := json.Unmarshal(res.body, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Embeddings) != 2 || !slices.Equal(doc.Embeddings[0].Values, vector("one", 3)) || !slices.Equal(doc.Embeddings[1].Values, vector("two", 3)) {
+			t.Errorf("the answer is %s, want the vectors of both texts", res.body)
+		}
+		if strings.Contains(string(res.body), "usageMetadata") {
+			t.Errorf("the answer %s has a usage, which the API does not document", res.body)
+		}
+		for name, body := range map[string]string{
+			"nothing to embed": `{"requests":[]}`,
+			"another model":    `{"requests":[` + request("models/n", "one", "") + `]}`,
+			"no model":         `{"requests":[{"content":{"parts":[{"text":"one"}]}}]}`,
+			"no text":          `{"requests":[{"model":"models/m"}]}`,
+			"two lengths":      `{"requests":[` + request("models/m", "one", "") + `,` + request("models/m", "two", `,"outputDimensionality":3`) + `]}`,
+		} {
+			if res := send(t, s, path, body); res.status != http.StatusBadRequest {
+				t.Errorf("%s: status %d, want 400", name, res.status)
+			}
+		}
+		if err := s.Enqueue(Embed, Answer{Usage: &ai.Usage{Input: 77}}); err != nil {
+			t.Fatal(err)
+		}
+		if res := send(t, s, path, `{"requests":[`+request("models/m", "one", "")+`]}`); res.status != http.StatusInternalServerError {
+			t.Errorf("a usage that the API has no place for is answered with %d", res.status)
+		}
+	})
 	t.Run("in base64", func(t *testing.T) {
 		s := start(t, v1alpha1.AIDialectOpenAI, nil)
 		res := send(t, s, "/v1/embeddings", `{"model":"m","input":"one","dimensions":3,"encoding_format":"base64"}`)

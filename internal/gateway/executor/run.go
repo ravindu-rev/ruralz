@@ -33,9 +33,10 @@ const (
 	// (filter.Response.Cached), on which every onResponse Policy runs.
 	ResponseGenerated
 	// ResponseUpstreamError is Node-generated after the Upstream leg failed
-	// (an RZ-UP code, the breaker included). transform.response,
-	// auth.jwt-sign and ai.semantic-cache do not run on it; cache does, so
-	// stale-if-error can replace it.
+	// (an RZ-UP code, the breaker included), or where no provider of a model
+	// answers (RZ-AI-004, 005 and 013). transform.response, auth.jwt-sign and
+	// ai.semantic-cache do not run on it; cache does, so stale-if-error can
+	// replace it.
 	ResponseUpstreamError
 )
 

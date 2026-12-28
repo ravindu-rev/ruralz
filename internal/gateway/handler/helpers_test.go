@@ -70,6 +70,8 @@ type kitOptions struct {
 	noConn     bool
 	// decode has the exchanges read bodies as JSON, as a Node's do.
 	decode bool
+	// region is the Node's Region.
+	region string
 	// mirrors runs the Node's mirror Runner, on the kit's clock.
 	mirrors bool
 	// wall, when set, is the handler's wall clock, apart from its clock.
@@ -95,7 +97,7 @@ func newKit(t *testing.T, mods ...func(*kitOptions)) *kit {
 	k.streams = stream.NewRegistry(k.clk, rand.NewPCG(1, 2))
 	k.conn = handlertest.NewConn(handlertest.ListenerName, "192.0.2.10:40000")
 	k.tap = tap.New(tap.Config{Dropped: &handlertest.Counter{}, Clock: k.clk})
-	xd := exchange.Deps{Budget: k.budget}
+	xd := exchange.Deps{Budget: k.budget, Region: o.region}
 	if o.decode {
 		xd.Decoder = celtest.Compiler(t)
 	}

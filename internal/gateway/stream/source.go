@@ -21,11 +21,14 @@ type Source interface {
 	Codec
 	// Next returns the next piece of the response, read through h, the
 	// ToClient side of the stream, valid until h.Done, and io.EOF after the
-	// last. A Source that keeps more than h does reserves it with h.Hold.
-	// An error without an RZ code is a failure of the Upstream.
+	// last. A Source that keeps more than h does reserves it, with h.Hold, with
+	// h.Work what it takes to read the piece, and with h.Keep what it holds after
+	// Sent, for a stream can be silent for minutes with that. An error without an
+	// RZ code is a failure of the Upstream.
 	Next(ctx context.Context, h *Half) (Piece, error)
 	// Sent tells the Source what the client got of the last piece, once it
-	// was forwarded: its bytes, those a Filter put in their place, or none.
+	// was forwarded: its bytes, those a Filter put in their place, or none. The
+	// Source lets go of the piece then, since its memory goes back with h.Done.
 	Sent(b []byte)
 	// End returns the bytes that tell the client why the stream ends before
 	// its end, written behind what it got so far. nil says the protocol has

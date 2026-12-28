@@ -220,7 +220,7 @@ func (c *Calls) Moderate(ctx context.Context, x filter.Exchange, m Moderation) (
 		return false, errNoAccounts
 	}
 	flagged, attempt, err := c.options.Accounts.Moderate(ctx, x, m)
-	c.note(attempt)
+	c.note(attempt, m.Settled)
 	return flagged, err
 }
 
@@ -232,14 +232,19 @@ func (c *Calls) Embed(ctx context.Context, x filter.Exchange, e Embedding) (vect
 		return nil, errNoAccounts
 	}
 	vectors, attempt, err := c.options.Accounts.Embed(ctx, x, e)
-	c.note(attempt)
+	c.note(attempt, e.Settled)
 	return vectors, err
 }
 
-// note keeps the record of a call beside the attempts, if one was sent.
-func (c *Calls) note(a *usage.Attempt) {
-	if a != nil {
-		c.beside = append(c.beside, usage.Record{Attempts: []usage.Attempt{*a}})
+// note keeps the record of a call beside the attempts, if one was sent, and tells
+// the Policy that has made it.
+func (c *Calls) note(a *usage.Attempt, settled func(*usage.Attempt)) {
+	if a == nil {
+		return
+	}
+	c.beside = append(c.beside, usage.Record{Attempts: []usage.Attempt{*a}})
+	if settled != nil {
+		settled(a)
 	}
 }
 

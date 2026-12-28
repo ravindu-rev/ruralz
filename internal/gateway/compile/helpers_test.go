@@ -26,7 +26,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
@@ -100,6 +103,8 @@ type harness struct {
 	meter  *recordingMeter
 	logs   *logRecorder
 	facs   map[v1alpha1.PolicyType]*fakeFactory
+	// tokens is the registry of the access tokens of AIProviders.
+	tokens *upstreamcred.Registry
 	deps   Deps
 	comp   *Compiler
 }
@@ -123,6 +128,7 @@ func newHarnessOf(t *testing.T, toolchain func() (*toolchain, error), edit ...fu
 		opens: &openers{fail: map[statestore.Role]error{}}, logs: &logRecorder{},
 		facs: map[v1alpha1.PolicyType]*fakeFactory{},
 	}
+	h.tokens = upstreamcred.NewRegistry(upstreamcred.Options{Clock: h.clk})
 	h.cel = &recordingCEL{Compiler: tc.cel, fail: map[string]string{}}
 	h.res, err = resolver.NewResolver(resolver.Config{Root: t.TempDir(), LookupEnv: h.env.lookup, Clock: h.clk})
 	if err != nil {
@@ -154,6 +160,7 @@ func newHarnessOf(t *testing.T, toolchain func() (*toolchain, error), edit ...fu
 		Composition: composition.New(composition.Deps{Clock: h.clk}), Meter: h.meter,
 		Status: &nopStatus{}, Clock: h.clk, Logger: slog.New(h.logs), Replayer: nopReplayer{}, Rand: fixedSource{},
 		Workers: 2,
+		Models:  ModelDeps{Credentials: credential.Factory{Registry: h.tokens, Clock: h.clk}, Budget: body.NewBudget(64<<20, nil)},
 	}
 	for _, e := range edit {
 		e(&h.deps)

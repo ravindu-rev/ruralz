@@ -66,6 +66,12 @@ func (a *answer) chatChoice(i int, c jsonval.Pos) {
 	a.logprobs(a.get(c, "prompt_logprobs"))
 	if a.stop(a.get(c, "finish_reason"), chatStop) {
 		a.ends(a.message)
+		if a.out.Stop == StopError && a.e.Failure == nil {
+			// Where the other APIs send an error, this one ends the answer with the
+			// word for it, and mistral says no more than that.
+			a.e.Failure = &Failure{Class: FailurePreContent, Code: a.out.Reason}
+			a.out.Ended = true
+		}
 	}
 }
 
@@ -73,13 +79,11 @@ func (a *answer) chatChoice(i int, c jsonval.Pos) {
 func (a *answer) chatOutput(m jsonval.Pos) {
 	a.outline(m, chatOutputFields, "role")
 	a.block = 0
-	a.content(a.get(m, "content"), func(p jsonval.Pos) {
-		if !a.whole {
-			// In a stream each part goes on with the one text of its kind.
-			a.block = 0
-		}
-		a.chatPart(p)
-	})
+	first := len(a.c.Parts)
+	if a.content(a.get(m, "content"), a.chatPart); !a.whole {
+		// In a stream each part goes on with the one text of its kind.
+		a.inBlock(first, 0)
+	}
 	for _, name := range []string{"reasoning", "reasoning_content"} {
 		a.block = 0
 		a.text(KindReasoning, name, a.get(m, name))

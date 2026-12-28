@@ -71,7 +71,8 @@ func marks(name string, scope phase.Scope) *snapshot.Policy {
 func TestWholeAndGate(t *testing.T) {
 	// A stream read whole passes the Policies of its leg: those of the client
 	// chain see the response the client gets, so a gate leaves them to its
-	// commit, but for a stream nobody can tell the messages of apart by then.
+	// commit, but for a stream nobody can tell the messages of apart by then. The
+	// Decoder of the Route can for one that the Forwarder has held.
 	const in = "data: 1\n\ndata: 2\n\n"
 	other := func(b *legBody, leg *snapshot.LegStream) *snapshot.UpstreamResponse {
 		u := eventStream(b, leg)
@@ -111,6 +112,20 @@ func TestWholeAndGate(t *testing.T) {
 		},
 		{name: "an event stream without Policies on its leg", noLeg: true, resp: func(b *legBody, leg *snapshot.LegStream) *snapshot.UpstreamResponse {
 			return eventStream(b, leg)
+		}, whole: in, gate: in},
+		{
+			name: "a held stream whose leg waits for it",
+			resp: func(b *legBody, leg *snapshot.LegStream) *snapshot.UpstreamResponse {
+				u := other(b, leg)
+				u.Source, u.Held = &halves{*sse.NewSource(b)}, true
+				return u
+			},
+			whole: "leg(data)\n\nleg(data)\n\n", gate: "leg(data)\n\nleg(data)\n\n",
+		},
+		{name: "a held stream", noLeg: true, resp: func(b *legBody, leg *snapshot.LegStream) *snapshot.UpstreamResponse {
+			u := eventStream(b, leg)
+			u.Held = true
+			return u
 		}, whole: in, gate: in},
 		{name: "any other response", resp: other, whole: in, gate: in},
 	} {

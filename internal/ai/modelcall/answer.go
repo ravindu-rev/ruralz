@@ -34,7 +34,8 @@ type Answer struct {
 	// document is an answer that is one JSON document.
 	document *dialect.Event
 	// items are the texts of a stream, a run at the place of its first piece, and
-	// runs the numbers of the runs among them.
+	// runs the numbers of the runs among them. The path of the last piece of a run is
+	// in runs as well, as that of one of the kind 0.
 	items []item
 	runs  map[dialect.Run]int
 }
@@ -52,11 +53,12 @@ type item struct {
 }
 
 const (
-	// itemCost is what an item counts against the bound of an answer, in bytes.
-	itemCost = 512
+	// itemCost is what an item counts against the bound of an answer, in bytes, with the
+	// room that a list and the map of the runs double.
+	itemCost = 640
 	// itemSize is the size of an item, and runSize that of an entry of runs.
-	itemSize = 200
-	runSize  = 48
+	itemSize = 216
+	runSize  = 64
 )
 
 const (
@@ -81,7 +83,7 @@ func readerNotes(n int) int64 { return min(16*int64(n), readerRoom) }
 func (c *Call) Answer(ctx context.Context, x filter.Exchange) (*Answer, error) {
 	m := x.Message()
 	switch {
-	case !c.decoded || c.passing || c.endpoint.Operation != dialect.OpGenerate:
+	case c.request == nil || c.passing || c.endpoint.Operation != dialect.OpGenerate:
 		return nil, nil
 	case m.Generated() || m.Status() < http.StatusOK || m.Status() >= http.StatusMultipleChoices:
 		return nil, nil
@@ -100,7 +102,7 @@ func (c *Call) Answer(ctx context.Context, x filter.Exchange) (*Answer, error) {
 	err = a.read(filter.DecodedLimitFactor * c.calls.options.Limits.ResponseBody)
 	switch {
 	case errors.Is(err, jsonval.ErrTooLarge):
-		return nil, &StatusError{http.StatusBadGateway, errcode.Wrap("RZ-AI-013", err)}
+		return nil, &StatusError{Status: http.StatusBadGateway, Err: errcode.Wrap("RZ-AI-013", err)}
 	case err != nil:
 		return nil, err
 	}
@@ -145,7 +147,7 @@ func (a *Answer) readDocument(bound, limit int64) (kept int64, err error) {
 	if a.document, err = r.Read(a.body); err != nil {
 		return 0, err
 	}
-	cost, n := a.document.Cost(), longest(a.document.Texts)
+	cost, n := a.document.Cost(), longest(&a.document.Content)
 	if cost+int64(n) > limit {
 		return 0, errTooLarge()
 	}
@@ -238,6 +240,15 @@ func (a *Answer) addText(s *streamTexts, e *dialect.Event, i int) error {
 	run, piece := e.Run(i)
 	if !piece {
 		raw := e.Raw(text.Span)
+		if of, _, ok := e.Place(i); ok {
+			// It is the path of a run, and says it again where the last one was the same.
+			of.Kind = 0
+			last, said := a.runs[of]
+			it.text.Repeat = said && bytes.Equal(raw, a.items[last].raw)
+			if err := a.addRun(s, of, len(a.items)); err != nil {
+				return err
+			}
+		}
 		if err := s.take(int64(len(raw)), jsonval.AllocSize(int64(len(raw)), false)); err != nil {
 			return err
 		}
@@ -280,13 +291,12 @@ func (a *Answer) addText(s *streamTexts, e *dialect.Event, i int) error {
 // addItem adds an item to the list.
 func (a *Answer) addItem(s *streamTexts, it item) error {
 	size := func(n int) int64 { return jsonval.AllocSize(int64(n)*itemSize, true) }
-	words := jsonval.AllocSize(int64(len(it.text.Type)), false) + jsonval.AllocSize(int64(len(it.text.Run.Type)), false)
 	was, room := cap(a.items), cap(a.items)
 	if len(a.items) == was {
 		room = max(was+was/2, 4)
 	}
 	// The old list is there until it is copied.
-	if err := s.take(itemCost, words+size(room)); err != nil {
+	if err := s.take(itemCost, jsonval.AllocSize(int64(len(it.text.Type)), false)+size(room)); err != nil {
 		return err
 	}
 	if room > was {
@@ -297,14 +307,17 @@ func (a *Answer) addItem(s *streamTexts, it item) error {
 	return nil
 }
 
-// addRun notes that the item at is that of the run.
+// addRun notes that the item at is that of the run, or the last one with its path.
 func (a *Answer) addRun(s *streamTexts, run dialect.Run, at int) error {
-	n := int64(len(a.runs))
-	size := jsonval.MapSizeOf(n+1, runSize)
-	// One table of the map at a time is there until its entries have moved.
-	was := min(jsonval.MapSizeOf(n, runSize), jsonval.MapSpare(math.MaxInt32, runSize))
-	if more := size - jsonval.MapSizeOf(n, runSize); more > 0 {
-		if err := s.take(0, more+was); err != nil {
+	if _, there := a.runs[run]; !there {
+		n := int64(len(a.runs))
+		words := jsonval.AllocSize(int64(len(run.Type)), false) + jsonval.AllocSize(int64(len(run.Place)), false)
+		more, was := jsonval.MapSizeOf(n+1, runSize)-jsonval.MapSizeOf(n, runSize), int64(0)
+		if more > 0 {
+			// One table of the map at a time is there until its entries have moved.
+			was = min(jsonval.MapSizeOf(n, runSize), jsonval.MapSpare(math.MaxInt32, runSize))
+		}
+		if err := s.take(0, words+more+was); err != nil {
 			return err
 		}
 		defer s.give(0, was)
@@ -325,11 +338,7 @@ func (a *Answer) Texts() *Texts {
 // texts is Texts.source.
 func (a *Answer) texts(t *Text, yield func(*Text) bool) {
 	if a.document != nil {
-		for i := range a.document.Texts {
-			if t.reset(&a.document.Content, i, i); !yield(t) {
-				return
-			}
-		}
+		whole(&a.document.Content, t, yield)
 		return
 	}
 	for i := range a.items {
@@ -353,7 +362,7 @@ func (a *Answer) apply(ctx context.Context, x filter.Exchange, changes []change)
 	var held int64
 	var err error
 	if a.document != nil {
-		body, held, err = rewritten(x, a.body, changes, a.document.Rewrite)
+		body, held, err = rewritten(x, a.body, &a.document.Content, changes, a.document.Rewrite)
 	} else {
 		body, held, err = a.rewriteStream(x, changes)
 	}

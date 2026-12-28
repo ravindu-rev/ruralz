@@ -20,8 +20,11 @@ type Attempt struct {
 	// Number counts the attempts of the call from 1.
 	Number int
 	// Started is when it was sent. FirstContent is when its first content event
-	// came, or for an answer that is one document the whole of it, and is zero
-	// for an attempt that never got any. Ended is when it was over.
+	// came, or for an answer that is one document the first bytes of it, which a
+	// provider sends once the model has written all: the blank lines that some send
+	// before are none. It is zero for an attempt that never got any, and as long as a
+	// stream that had to be committed without any goes on without. Ended is when it
+	// was over.
 	Started, FirstContent, Ended time.Time
 	// Status is the HTTP status of the answer, and 0 where none came.
 	Status int

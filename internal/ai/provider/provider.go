@@ -12,6 +12,7 @@ package provider
 import (
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/awspartition"
@@ -62,4 +63,40 @@ func BaseURL(p *v1alpha1.AIProviderSpec) string {
 	default:
 		return ""
 	}
+}
+
+// CallURL returns the URL at which the provider of dialect d with the base URL
+// base serves path, the escaped path of an operation of its API, with query,
+// a raw query. The path follows that of base, and the query of base stays in
+// front of query. The path of a gemini base that holds a version of the API,
+// as that of Gemini models on Vertex AI does, stands for the version path
+// starts with (docs/architecture/06-ai-llm-gateway.md "Authoritative usage and
+// estimates"). base itself does not change.
+func CallURL(d v1alpha1.AIDialect, base *url.URL, path, query string) (*url.URL, error) {
+	if d == v1alpha1.AIDialectGemini && slices.ContainsFunc(strings.Split(base.Path, "/"), version) {
+		if first, rest, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/"); ok && version(first) {
+			path = "/" + rest
+		}
+	}
+	u := *base
+	u.User, u.Fragment, u.RawFragment = nil, "", ""
+	u.RawPath = strings.TrimRight(base.EscapedPath(), "/") + path
+	var err error
+	if u.Path, err = url.PathUnescape(u.RawPath); err != nil {
+		return nil, err
+	}
+	if u.RawQuery != "" && query != "" {
+		u.RawQuery += "&"
+	}
+	u.RawQuery += query
+	return &u, nil
+}
+
+// version reports whether segment, one of a path, is the version of an API,
+// such as v1 or v1beta1.
+func version(segment string) bool {
+	const digits = "0123456789"
+	number, ok := strings.CutPrefix(segment, "v")
+	stage := strings.TrimLeft(number, digits)
+	return ok && stage != number && slices.Contains([]string{"", "alpha", "beta"}, strings.TrimRight(stage, digits))
 }

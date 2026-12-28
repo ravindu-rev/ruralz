@@ -4,6 +4,7 @@
 package dialect
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -74,8 +75,8 @@ func TestTranslatedEmbeddings(t *testing.T) {
 			`{"object":"list","data":[{"object":"embedding","index":0,"embedding":"` + long + `"},{"object":"embedding","index":1,"embedding":"` + short + `"}],"model":"embedder-1","usage":{"prompt_tokens":4,"total_tokens":4}}`,
 		},
 		{
-			"Gemini without its usage", v1alpha1.AIDialectGemini, floats, `{"embeddings":[]}`,
-			`{"object":"list","data":[],"model":"embedder-1"}`,
+			"Gemini without its usage", v1alpha1.AIDialectGemini, floats, `{"embeddings":[{"values":[1]},{"values":[2]}]}`,
+			`{"object":"list","data":[{"object":"embedding","index":0,"embedding":[1]},{"object":"embedding","index":1,"embedding":[2]}],"model":"embedder-1"}`,
 		},
 	} {
 		events, tr := translation(t, embeddingOf(t, c.dialect, c.request), FramingNone, options(), c.answer)
@@ -122,7 +123,7 @@ func TestBase64Vectors(t *testing.T) {
 // TestEmbeddingsFailures: an answer that is no list of vectors ends without a
 // document for the client, and an error in it is the failure that it reports.
 func TestEmbeddingsFailures(t *testing.T) {
-	const coded = `{"model":"m","input":["a","b"],"encoding_format":"base64"}`
+	const coded = `{"model":"m","input":"a","encoding_format":"base64"}`
 	gemini, mistral := embeddingOf(t, v1alpha1.AIDialectGemini, coded), embeddingOf(t, v1alpha1.AIDialectMistral, coded)
 	for name, c := range map[string]struct {
 		format Format
@@ -139,7 +140,7 @@ func TestEmbeddingsFailures(t *testing.T) {
 		"an embedding without a number":    {gemini, `{"embeddings":[{"values":[ ]}]}`},
 		"an embedding of another shape":    {gemini, `{"embeddings":[{"values":[[1]]}]}`},
 		"an embedding with a word":         {gemini, `{"embeddings":[{"values":[1,true]}]}`},
-		"an embedding that is a string":    {mistral, `{"data":[{"embedding":"AACAPw=="}]}`},
+		"an embedding that is a string":    {mistral, `{"data":[{"embedding":"AACAPw==","index":0}]}`},
 		"a number over that of a float32":  {gemini, `{"embeddings":[{"values":[1,1e39]}]}`},
 		"a number over that of a float64":  {gemini, `{"embeddings":[{"values":[-1e400,1]}]}`},
 		"an embedding of a text below one": {mistral, `{"data":[{"embedding":[1],"index":-1}]}`},
@@ -163,7 +164,7 @@ func TestEmbeddingsFailures(t *testing.T) {
 	o := options()
 	o.MaxBody = 100
 	var tooLarge *SizeError
-	if _, err := NewTranslator(gemini, FramingNone, o).Read([]byte(`{"embeddings":[{"values":[1]},{"values":[2]}]}`)); !errors.As(err, &tooLarge) || tooLarge.Limit != 100 {
+	if _, err := NewTranslator(gemini, FramingNone, o).Read([]byte(`{"embeddings":[{"values":[` + strings.Repeat("1,", 50) + `1]}]}`)); !errors.As(err, &tooLarge) || tooLarge.Limit != 100 {
 		t.Errorf("an answer over its limit: %v", err)
 	}
 }
@@ -181,12 +182,12 @@ func TestVectors(t *testing.T) {
 		"Gemini": {APIGemini, `{"usageMetadata":{},"embeddings":[{"values":[1, 2.5, -3e-3],"shape":[3]},{"values":[4]},{"values":[5,6]}]}`},
 		"Ollama": {APIOllama, `{"model":"m","embeddings":[[1, 2.5, -3e-3],[4],[5,6]],"prompt_eval_count":3}`},
 	} {
-		f := Format{API: c.api, Operation: OpEmbed}
+		f := Format{API: c.api, Operation: OpEmbed, texts: 3}
 		if got, err := f.Vectors([]byte(c.answer)); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: the vectors are %v, %v, want %v", name, got, err, want)
 		}
 	}
-	single := Format{API: APIGemini, Operation: OpEmbed}
+	single := Format{API: APIGemini, Operation: OpEmbed, texts: 1}
 	if got, err := single.Vectors([]byte(`{"embedding":{"values":[4]}}`)); err != nil || !reflect.DeepEqual(got, want[1:2]) {
 		t.Errorf("one embedding of Gemini: %v, %v", got, err)
 	}
@@ -194,19 +195,56 @@ func TestVectors(t *testing.T) {
 	if got, err := f.Vectors([]byte(`{"data":[]}`)); err != nil || got == nil || len(got) != 0 {
 		t.Errorf("no embedding: %v, %v", got, err)
 	}
+	f.texts = maxEmbeddingTexts
 	// As many as OpenAI takes texts, and one more.
 	entry := func(i string) string { return `{"embedding":[` + i + `],"index":` + i + `},` }
 	most := strings.TrimSuffix(numbered(maxEmbeddingTexts, entry), ",")
 	if got, err := f.Vectors([]byte(`{"data":[` + most + `]}`)); err != nil || len(got) != maxEmbeddingTexts || got[7][0] != 7 {
 		t.Errorf("%d embeddings: %d, %v", maxEmbeddingTexts, len(got), err)
 	}
-	for name, answer := range map[string]string{
-		"more embeddings than texts":  `{"data":[` + most + `,{"embedding":[1]}]}`,
-		"two embeddings of one text":  `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":0}]}`,
-		"an embedding of a text more": `{"data":[{"embedding":[1],"index":1}]}`,
+	if got, err := f.Vectors([]byte(`{"data":[` + most + `,{"embedding":[1],"index":1}]}`)); !errors.Is(err, ErrMalformed) || got != nil {
+		t.Errorf("one more than OpenAI takes texts: %d vectors, %v, want %v", len(got), err, ErrMalformed)
+	}
+}
+
+// TestVectorsOfOtherTexts: an answer that has not one embedding for each text, at
+// a position of its own, is malformed for the Node and for a client of the façade:
+// some text would get the vector of another one.
+func TestVectorsOfOtherTexts(t *testing.T) {
+	const openai, mistral, gemini, ollama = v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral, v1alpha1.AIDialectGemini, v1alpha1.AIDialectOllama
+	for _, c := range []struct {
+		name, answer string
+		dialects     []v1alpha1.AIDialect
+		ok           bool
+	}{
+		{"both, the last first", `{"data":[{"embedding":[1],"index":1},{"embedding":[2],"index":0}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, true},
+		{"one for two texts", `{"data":[{"embedding":[1],"index":0}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
+		{"three for two texts", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":1},{"embedding":[3],"index":2}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
+		{"two of one text", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":0}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
+		{"one of a text that is none", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":2}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
+		{"one that does not say of which", `{"data":[{"embedding":[1],"index":0},{"embedding":[2]}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
+		{"one of no position", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":null}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
+		{"none", `{"data":[]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
+		{"two of Gemini", `{"embeddings":[{"values":[1]},{"values":[2]}]}`, []v1alpha1.AIDialect{gemini}, true},
+		{"one of Gemini for two texts", `{"embeddings":[{"values":[1]}]}`, []v1alpha1.AIDialect{gemini}, false},
+		{"three of Gemini for two texts", `{"embeddings":[{"values":[1]},{"values":[2]},{"values":[3]}]}`, []v1alpha1.AIDialect{gemini}, false},
 	} {
-		if got, err := f.Vectors([]byte(answer)); !errors.Is(err, ErrMalformed) || got != nil {
-			t.Errorf("%s: %d vectors, %v, want %v", name, len(got), err, ErrMalformed)
+		for _, d := range c.dialects {
+			call, err := EmbeddingsCall(Attempt{Provider: &v1alpha1.AIProviderSpec{Dialect: d}, Model: "m"}, []string{"a", "b"}, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := call.Format.Vectors([]byte(c.answer)); (err == nil) != c.ok || !c.ok && (!errors.Is(err, ErrMalformed) || got != nil) {
+				t.Errorf("%s of %s: %v, %v, want an error: %t", c.name, d, got, err, !c.ok)
+			}
+			if d == openai || d == ollama {
+				// What they answer goes to a client of the façade as it is.
+				continue
+			}
+			tr := NewTranslator(embeddingOf(t, d, `{"model":"m","input":["a","b"],"encoding_format":"base64"}`), FramingNone, options())
+			if _, err := tr.Read([]byte(c.answer)); (err == nil) != c.ok || !c.ok && !errors.Is(err, ErrMalformed) {
+				t.Errorf("%s of %s for a client: %v, want an error: %t", c.name, d, err, !c.ok)
+			}
 		}
 	}
 }
@@ -245,6 +283,7 @@ func TestVectorsTakeLittle(t *testing.T) {
 	} {
 		numbers := n / (len(c.number) + 1)
 		body := []byte(`{"embeddings":[{"values":[` + strings.Repeat(c.number+",", numbers) + c.number + strings.Repeat(c.entry+c.number, 1000) + `]}]}`)
+		f.texts = bytes.Count(body, []byte("values"))
 		var got [][]float32
 		var err error
 		took := allocated(func() { got, err = f.Vectors(body) })
@@ -281,14 +320,16 @@ func FuzzVectors(f *testing.F) {
 		`{"data":[{"embedding":[1,,2]},{"embedding":[1e39]},{"embedding":[01]},{"embedding":"AA=="}]}`,
 	} {
 		for api := range uint8(3) {
-			f.Add(api, []byte(body))
+			for texts := range uint8(4) {
+				f.Add(api, texts, []byte(body))
+			}
 		}
 	}
-	f.Fuzz(func(t *testing.T, which uint8, body []byte) {
+	f.Fuzz(func(t *testing.T, which, texts uint8, body []byte) {
 		format := []Format{
 			{Dialect: v1alpha1.AIDialectMistral, API: APIChat}, {Dialect: v1alpha1.AIDialectGemini, API: APIGemini}, {Dialect: v1alpha1.AIDialectOllama, API: APIOllama},
 		}[which%3]
-		format.Operation = OpEmbed
+		format.Operation, format.texts = OpEmbed, int(texts)
 		var vectors [][]float32
 		var err error
 		if took := allocated(func() { vectors, err = format.Vectors(body) }); took > int64(2*len(body)+48<<10+fewKiB) {
@@ -299,6 +340,9 @@ func FuzzVectors(f *testing.F) {
 				t.Fatalf("%d vectors, %v", len(vectors), err)
 			}
 			return
+		}
+		if len(vectors) != int(texts) {
+			t.Fatalf("%d vectors for %d texts", len(vectors), texts)
 		}
 		if format.API == APIOllama {
 			// The façade does not speak it.

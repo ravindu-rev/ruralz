@@ -47,10 +47,11 @@ type Gated struct {
 // Gate is Whole for the client response of a Route that gates it. The client
 // chain's onChunk Policies follow onResponse, so they see the events of a
 // gated event stream when it commits. Two streams they are done with once
-// they are gated: that of a Source, the only one that can tell its messages
-// apart, and one in a content coding, which nobody can read (Unread).
+// they are gated: that of a Source which alone can tell its messages apart, so
+// not one that the Route's Decoder reads again (UpstreamResponse.Held), and one
+// in a content coding, which nobody can read (Unread).
 func (r *Run) Gate(ctx context.Context, u *snapshot.UpstreamResponse) Gated {
-	g := Gated{Passed: u.Source != nil || (sse.Is(u.Header) && sse.Coded(u.Header))}
+	g := Gated{Passed: u.Source != nil && !u.Held || sse.Is(u.Header) && sse.Coded(u.Header)}
 	var ofRun []*snapshot.Policy
 	if g.Passed {
 		ofRun = r.clientChunks()
@@ -69,7 +70,9 @@ func (r *Run) whole(ctx context.Context, u *snapshot.UpstreamResponse, ofRun []*
 	src := u.Source
 	switch {
 	case src != nil:
-	case !sse.Is(u.Header):
+	case u.Held, !sse.Is(u.Header):
+		// No Policy of the leg waits for the messages of a held stream without
+		// a Source.
 		return nil, nil
 	case sse.Coded(u.Header):
 		return nil, r.unread(ctx, r.subscribe(u.Leg, ofRun, nil))

@@ -105,6 +105,12 @@ func (p *Part) ServerTool() bool {
 	}
 }
 
+// Partial reports a call whose Value is a list of pieces of its arguments, as Vertex
+// AI gives them in partialArgs, and not the arguments themselves. In an answer all
+// the lists of one call, and the empty part that may end it, have the same Message
+// and Block.
+func (p *Part) Partial() bool { return p.partial }
+
 // Head returns the start of raw, the text between the quotes of a JSON string:
 // all of it where that is at most n bytes long, and otherwise as much as fits in
 // them without a part of an escape sequence, a surrogate pair or a character at
@@ -119,21 +125,3 @@ func Head(raw []byte, n int) []byte {
 // Limit sets the AnswerOptions.MaxCost of the reads that follow, for a caller
 // that reserves the memory of each by the length of its frame.
 func (r *Reader) Limit(maxCost int64) { r.maxCost = maxCost }
-
-const (
-	// readerBytes is what a Reader takes with nothing in it.
-	readerBytes = 4 << 10
-	// entryBytes and endedBytes are what a Reader keeps at the most for each part
-	// that is open and for each item that ended ahead of others: the room of the
-	// maps that they are in.
-	entryBytes = 400
-	endedBytes = 48
-)
-
-// Kept returns a bound of the memory that r has in use between two frames, in
-// bytes, beside that of its AnswerOptions: a few KiB for most streams, and less
-// than 1 MiB for any.
-func (r *Reader) Kept() int64 {
-	return readerBytes + r.index.Kept() + 8*int64(cap(r.known)) +
-		int64(r.entries)*entryBytes + int64(len(r.ended.ahead))*endedBytes
-}
