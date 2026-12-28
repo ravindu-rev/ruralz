@@ -540,7 +540,7 @@ func TestCRDNameOfTheGitSource(t *testing.T) {
 // makes the builds that are missing and writes the conditions, and nothing
 // follows the objects twice.
 func TestCRDLeaderChange(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	k := h.inKubernetes()
 	reg := h.pluginRegistry()
 	first := h.trustedServe(reg.settings + crdSettings)

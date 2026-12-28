@@ -502,7 +502,7 @@ func TestConversionWebhook(t *testing.T) {
 // Service alone, which it renews. One without a leader converts on, and the
 // next leader finds the definitions as they are to be.
 func TestConversionWebhookOfEveryReplica(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	h.settings = crdSettings
 	k := h.install("v1alpha1", "v1beta1")
 	k.opened()
@@ -635,7 +635,7 @@ func (h *harness) earlierLeader() {
 // certificate it knows nothing of. The upgraded replica gets its others all the
 // same, and warns of nothing; it has the last one once a leader knows it.
 func TestConversionWebhookUnderAnEarlierLeader(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	k := h.install("v1alpha1")
 	h.binary, k.serving = "0.3.0", milestone.Released()
 	h.earlierLeader()
@@ -823,9 +823,9 @@ func TestRetiredDeploymentLeavesTheDefinitions(t *testing.T) {
 	n.closes(t, "the retired leader")
 	k.say(`{"strategy":"None"}`)
 	k.readable("once the deployment is retired")
-	if out := n.out.String(); !strings.Contains(out, "this deployment is retired, and names its webhook no longer") {
-		t.Errorf("the log does not say why the definitions name no webhook:\n%s", out)
-	}
+	waitFor(t, "the log to say why the definitions name no webhook", func() bool {
+		return strings.Contains(n.out.String(), "this deployment is retired, and names its webhook no longer")
+	})
 	left := k.changes()
 	n.stop()
 	n.start()

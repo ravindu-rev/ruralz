@@ -653,7 +653,7 @@ func TestStreamSpans(t *testing.T) {
 // ends a stream there, and as the replica stops it sends the Nodes it holds
 // to the others.
 func TestNodesOnAFollower(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	n1 := h.firstServe("")
 	b := h.bootstrap(t, n1)
 	auth := bearer(b.adminToken)
