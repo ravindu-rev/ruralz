@@ -102,13 +102,14 @@ func (c *Call) last(list []byte, b *graphql.Budget) error {
 	if err != nil {
 		return &graphql.Error{Code: graphql.CodeResult, Message: messageErrors, Cause: err}
 	}
-	h := &held{call: c, memory: b}
+	h := newHeld(c, b)
 	h.text("[")
 	h.reported(list, c.opening.from)
 	h.text("]")
-	if h.err != nil {
+	made, err := h.end()
+	if err != nil {
 		b.Free()
-		return h.err
+		return err
 	}
-	return &Errors{List: h.out}
+	return &Errors{List: made.Text}
 }

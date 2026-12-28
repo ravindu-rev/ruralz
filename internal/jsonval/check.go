@@ -21,8 +21,8 @@ type ObjectChecker struct {
 // then keeps from one text to the next.
 func (c *ObjectChecker) Grow(names int) {
 	set := &c.scan.names
-	if names > cap(set.keys) {
-		set.keys = make([]nameKey, 0, names)
+	if names > cap(set.store) {
+		set.store = make([]nameKey, 0, names)
 	}
 	set.keep = max(set.keep, names)
 }

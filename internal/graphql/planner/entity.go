@@ -4,13 +4,17 @@
 package planner
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"hash/maphash"
 	"io"
+	"strconv"
 
 	"github.com/wundergraph/astjson"
 	"github.com/wundergraph/graphql-go-tools/v2/pkg/engine/resolve"
+
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // representation returns the object by which t writes an entity, and makes it
@@ -49,54 +53,136 @@ func (c *counted) RenderVariable(ctx context.Context, object *astjson.Value, out
 		return err
 	}
 	t := of.tallyOf(c.number)
-	t.begin(out)
-	if err := c.VariableRenderer.RenderVariable(ctx, object, t); err != nil {
+	t.one.Clear()
+	if err := c.VariableRenderer.RenderVariable(ctx, object, t); err != nil && t.one.Err() == nil {
 		return err
 	}
-	// The engine has the text, and the request has it again.
-	return of.take(of.values, entityBytes+2*t.end())
+	n, err := t.add()
+	if err != nil {
+		return of.end(err)
+	}
+	size := int64(len(t.one.Bytes()))
+	if err := of.take(of.values, entityBytes+2*size, entityBytes); err != nil {
+		return err
+	}
+	return t.name(n, out)
 }
 
-// tally counts for how many objects of the result a request is, by what it
-// says of each of them. The engine writes that for one object after the other,
-// and asks for equal ones once.
+// tally has what a request says of the objects that it is for: each text once, and for
+// how many objects of the result it is. The engine writes these texts for one object
+// after the other, and asks for equal ones once. It gets the number of a text in the
+// place of it, for it would have each some times over, in buffers that keep all arrays
+// that they have outgrown and that serve the requests of others afterwards.
 type tally struct {
-	to     io.Writer
-	bytes  int64
-	text   maphash.Hash
-	places map[uint64]int64
+	// one is the text that is written.
+	one jsonval.Buffer
+	// texts are those that differ, one after the other. The text n ends at ends[n],
+	// and is for places[n] objects.
+	texts  jsonval.Buffer
+	ends   []int
+	places []int64
+	// numbers finds the number of a text by its hash.
+	seed    maphash.Seed
+	numbers map[uint64]int
+	// digits is the last number that was written.
+	digits []byte
 }
 
-func newTally() *tally { return &tally{places: map[uint64]int64{}} }
-
-// begin has t pass on to out what is written for an object.
-func (t *tally) begin(out io.Writer) {
-	t.to, t.bytes = out, 0
-	t.text.Reset()
+// newTally returns a tally of nothing, whose texts take their memory from b.
+func newTally(b jsonval.Budget) *tally {
+	t := &tally{seed: maphash.MakeSeed(), numbers: map[uint64]int{}}
+	t.one.Reset(b, 0)
+	t.texts.Reset(b, 0)
+	t.texts.Grow(512)
+	return t
 }
 
-// Write implements io.Writer.
+// Write implements io.Writer, for the text of an object.
 func (t *tally) Write(p []byte) (int, error) {
-	t.bytes += int64(len(p))
-	_, _ = t.text.Write(p)
-	return t.to.Write(p)
+	t.one.Append(p)
+	return len(p), t.one.Err()
 }
 
-// end counts the object, and returns how many bytes it has.
-func (t *tally) end() int64 {
-	t.places[t.text.Sum64()]++
-	return t.bytes
+// text returns the text n.
+func (t *tally) text(n int) []byte {
+	from := 0
+	if n > 0 {
+		from = t.ends[n-1]
+	}
+	return t.texts.Bytes()[from:t.ends[n]]
 }
 
-// placesOf returns for how many objects of the result the text of one stands
-// among those that a request asks for. The engine compares the texts when their
-// own hashes are the same, but only with the last, so a text can come twice:
-// the first then stands for all.
-func (t *tally) placesOf(object []byte) int64 {
-	hash := maphash.Bytes(t.text.Seed(), object)
-	n := t.places[hash]
-	t.places[hash] = 0
-	return max(1, n)
+// numberOf returns the number of a text, and whether there is one. Texts of one hash
+// are compared, but only with the last.
+func (t *tally) numberOf(text []byte) (hash uint64, n int, ok bool) {
+	hash = maphash.Bytes(t.seed, text)
+	n, ok = t.numbers[hash]
+	return hash, n, ok && bytes.Equal(t.text(n), text)
+}
+
+// add counts the object whose text is written, and returns the number of the text. Its
+// error is that of the memory for it.
+func (t *tally) add() (int, error) {
+	if err := t.one.Err(); err != nil {
+		return 0, err
+	}
+	hash, n, ok := t.numberOf(t.one.Bytes())
+	if !ok {
+		t.texts.Append(t.one.Bytes())
+		if err := t.texts.Err(); err != nil {
+			return 0, err
+		}
+		n = len(t.ends)
+		t.numbers[hash] = n
+		t.ends = append(t.ends, len(t.texts.Bytes()))
+		t.places = append(t.places, 0)
+	}
+	t.places[n]++
+	return n, nil
+}
+
+// name writes the number n to out, or its text where the engine looks for that: it has
+// no request for a null and for an object without a field.
+func (t *tally) name(n int, out io.Writer) error {
+	text := t.text(n)
+	if string(text) != "null" && string(text) != "{}" {
+		t.digits = strconv.AppendInt(t.digits[:0], int64(n), 10)
+		text = t.digits
+	}
+	_, err := out.Write(text)
+	return err
+}
+
+// takes returns for how many objects of the result the text n is among those that a
+// request asks for. The engine compares what it has when its own hashes of that are the
+// same, but only with the last, so a text can come twice: the first then is for all.
+func (t *tally) takes(n int) int64 {
+	places := t.places[n]
+	t.places[n] = 0
+	return max(1, places)
+}
+
+// drop gives back the memory of the texts.
+func (t *tally) drop() {
+	t.one.Drop()
+	t.texts.Drop()
+}
+
+// named is the other way of name: it returns the number of what the engine has at the
+// token first of s, or false for what it has from nobody.
+func (t *tally) named(s *jsonval.Scanner, first jsonval.Token) (int, bool) {
+	text := s.Bytes(first)
+	if first.Kind == jsonval.KindObjectStart {
+		if end, err := s.Next(); err != nil || end.Kind != jsonval.KindObjectEnd {
+			return 0, false
+		}
+		text = []byte("{}")
+	}
+	if n, ok := jsonval.Integer(text); ok {
+		return int(n), n >= 0 && n < int64(len(t.ends))
+	}
+	_, n, ok := t.numberOf(text)
+	return n, ok
 }
 
 // under adds the paths of the field f and of all that is under it.

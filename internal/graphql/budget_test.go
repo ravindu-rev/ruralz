@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // TestBudget takes bytes up to a budget and past it.
@@ -25,6 +27,26 @@ func TestBudget(t *testing.T) {
 	}
 	if b.Used() != 100 {
 		t.Errorf("Used() = %d, want 100", b.Used())
+	}
+}
+
+// TestBudgetRoom asks whether there is room for some bytes, and takes none.
+func TestBudgetRoom(t *testing.T) {
+	t.Parallel()
+	b := NewResultBudget(100, nil)
+	if err := b.Take(60); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int64{0, 40, 40} {
+		if err := b.Room(n); err != nil {
+			t.Errorf("Room(%d) with 60 of 100 used = %v", n, err)
+		}
+	}
+	for _, n := range []int64{41, math.MaxInt64} {
+		wantRefusal(t, b.Room(n), CodeResult, "larger than a response may be")
+	}
+	if b.Used() != 60 {
+		t.Errorf("Used() = %d, want 60", b.Used())
 	}
 }
 
@@ -156,6 +178,82 @@ func TestBudgetReserves(t *testing.T) {
 	wantRefusal(t, b.Take(1), CodeTooLarge, "more memory")
 	if len(m.asked) != 4 {
 		t.Errorf("a refused Take asked for memory: %v", m.asked)
+	}
+}
+
+// TestBudgetMemory checks that what is reserved for the work does not count toward
+// the bound and may be more than that, that what counts reserves nothing, and that
+// what is given back goes back to the memory but for one step.
+func TestBudgetMemory(t *testing.T) {
+	t.Parallel()
+	m := &bank{}
+	b := NewBudget(100, m)
+	if err := b.Count(100); err != nil || m.held != 0 || b.Used() != 100 {
+		t.Errorf("Count(100) = %v, with %d bytes used and %d in the memory", err, b.Used(), m.held)
+	}
+	wantRefusal(t, b.Count(1), CodeTooLarge, "more memory")
+	if err := b.Reserve(5 * budgetStep); err != nil || m.held != 5*budgetStep || b.Used() != 100 {
+		t.Errorf("Reserve = %v, with %d bytes used and %d in the memory", err, b.Used(), m.held)
+	}
+	b.Release(budgetStep)
+	if m.held != 5*budgetStep {
+		t.Errorf("after one step went back the memory holds %d bytes, want them all for what comes next", m.held)
+	}
+	asked := len(m.asked)
+	if err := b.Reserve(budgetStep); err != nil || len(m.asked) != asked {
+		t.Errorf("Reserve of what is there = %v, asked for %v", err, m.asked)
+	}
+	b.Release(3 * budgetStep)
+	if m.held != 3*budgetStep {
+		t.Errorf("with two steps in use the memory holds %d bytes, want %d", m.held, 3*budgetStep)
+	}
+	if b.Free(); m.held != 0 || b.Used() != 0 {
+		t.Errorf("after Free the memory holds %d bytes, and %d are used", m.held, b.Used())
+	}
+
+	// Those that a budget has made share the memory, and each gives back its own.
+	of := NewResultBudget(1<<20, m)
+	answers := of.Answers(0)
+	if err := errors.Join(of.Reserve(2*budgetStep), answers.Reserve(3*budgetStep)); err != nil {
+		t.Fatal(err)
+	}
+	if answers.Free(); m.held != 2*budgetStep {
+		t.Errorf("without the answers the memory holds %d bytes, want %d", m.held, 2*budgetStep)
+	}
+	if of.Free(); m.held != 0 {
+		t.Errorf("at the end the memory holds %d bytes", m.held)
+	}
+
+	without := NewBudget(100, nil)
+	for range 3 {
+		if err := without.Reserve(math.MaxInt64); err != nil {
+			t.Fatal(err)
+		}
+	}
+	without.Release(1)
+	if err := without.Take(100); err != nil {
+		t.Errorf("without a memory, Take = %v", err)
+	}
+	without.Free()
+}
+
+// TestBudgetNeedsNoStep checks that a memory with just what is needed now serves a
+// budget that would have some more ahead, and that one with a byte less does not.
+func TestBudgetNeedsNoStep(t *testing.T) {
+	t.Parallel()
+	none := errors.New("no memory")
+	for _, n := range []int64{1, budgetStep - 1, budgetStep, 3 * budgetStep} {
+		m := &allocs.Ledger{Limit: n, Refusal: none}
+		b := NewBudget(1<<30, m)
+		if err := b.Take(n); err != nil || m.Reserved != n {
+			t.Errorf("Take(%d) of a memory of so many = %v, %d reserved", n, err, m.Reserved)
+		}
+		if err := b.Take(1); !errors.Is(err, none) || b.Used() != n || m.Reserved != n {
+			t.Errorf("one more = %v, with %d used and %d reserved", err, b.Used(), m.Reserved)
+		}
+		if b.Free(); m.Reserved != 0 {
+			t.Errorf("%d bytes stay reserved", m.Reserved)
+		}
 	}
 }
 

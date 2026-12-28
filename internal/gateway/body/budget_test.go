@@ -8,17 +8,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // Tests for the Node buffer budget (one per Node, carried across Hot
 // Reloads, 32 KiB increments, 25% stream share gates cannot take,
 // ErrBudget 503 RZ-RT-004, gauge ruralz_node_buffered_bytes), handover
-// external usage and decoded values (reserved in increments, 4x cap).
+// external usage and the memory of a copy.
 
 // sumGauge is an emit.Gauge summing its adds across stripes.
 type sumGauge struct{ v atomic.Int64 }
@@ -377,43 +380,228 @@ func TestAccountUnbound(t *testing.T) {
 	}
 }
 
-// TestDecodedValues charges decoded values at their built size up to
-// 4x the raw limit.
-func TestDecodedValues(t *testing.T) {
-	const raw = 10 * kib
+// TestAccountMove: bytes that move from one account to another stay reserved all
+// the time, each account with the increments of its own bytes; a move that needs an
+// increment more than there is leaves both as they are.
+func TestAccountMove(t *testing.T) {
 	tests := []struct {
-		name  string
-		built int64
-		err   error
+		name string
+		// from and to are what the accounts have, and move is what moves.
+		from, to, move int64
+		// free is what the budget has left, in increments.
+		free int64
+		err  error
+		// left and got are what the accounts then have, and peak the most
+		// increments that were reserved.
+		left, got, peak int64
 	}{
-		{"small", 100, nil},
-		{"exactly 4x", 4 * raw, nil},
-		{"4x plus one is oversized", 4*raw + 1, ErrTooLarge},
+		{name: "all of it", from: 100 * kib, move: 100 * kib, left: 0, got: 100 * kib, peak: 4},
+		{name: "a part", from: 100 * kib, move: 36 * kib, free: 1, left: 64 * kib, got: 36 * kib, peak: 4},
+		{name: "a part that splits an increment", from: 100 * kib, move: 40 * kib, free: 1, left: 60 * kib, got: 40 * kib, peak: 4},
+		{name: "one byte", from: 32 * kib, move: 1, free: 1, left: 32*kib - 1, got: 1, peak: 2},
+		{name: "one byte, no increment left", from: 32 * kib, move: 1, err: ErrBudget, left: 32 * kib, got: 0, peak: 1},
+		{name: "beside what is there", from: 40 * kib, to: 30 * kib, move: 40 * kib, left: 0, got: 70 * kib, peak: 3},
+		{name: "an increment falls free", from: 33 * kib, to: 1 * kib, move: 1 * kib, left: 32 * kib, got: 2 * kib, peak: 3},
+		{name: "more than there is", from: 10 * kib, move: 1 << 30, left: 0, got: 10 * kib, peak: 1},
+		{name: "nothing", from: 10 * kib, left: 10 * kib, peak: 1},
+		{name: "less than nothing", from: 10 * kib, move: -1, left: 10 * kib, peak: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := &allocs.Gauge[emit.Stripe]{}
+			b := NewBudget(1<<20, g)
+			var from, to, other Account
+			from.Bind(b, Gate, 0)
+			to.Bind(b, Gate, 0)
+			if err := errors.Join(from.Reserve(tt.from), to.Reserve(tt.to)); err != nil {
+				t.Fatal(err)
+			}
+			other.Bind(b, Gate, 0)
+			taken := b.Effective() - b.StreamShare() - b.GateUsed() - tt.free*Increment
+			if err := other.Reserve(taken); err != nil {
+				t.Fatal(err)
+			}
+			if err := from.Move(tt.move, &to); !errors.Is(err, tt.err) || (tt.err == nil && err != nil) {
+				t.Fatalf("Move = %v, want %v", err, tt.err)
+			}
+			if from.Charged() != tt.left || to.Charged() != tt.got {
+				t.Errorf("the accounts have %d and %d bytes, want %d and %d", from.Charged(), to.Charged(), tt.left, tt.got)
+			}
+			if from.Reserved() != increments(tt.left)*Increment || to.Reserved() != increments(tt.got)*Increment {
+				t.Errorf("reserved %d and %d for %d and %d bytes", from.Reserved(), to.Reserved(), tt.left, tt.got)
+			}
+			if got := (g.Peak - taken) / Increment; got != tt.peak {
+				t.Errorf("%d increments reserved at most, want %d", got, tt.peak)
+			}
+			other.ReleaseAll()
+			if used := from.Reserved() + to.Reserved(); b.GateUsed() != used {
+				t.Errorf("the budget counts %d bytes, the accounts %d", b.GateUsed(), used)
+			}
+			from.ReleaseAll()
+			to.ReleaseAll()
+			if b.Used() != 0 {
+				t.Errorf("Used = %d after every release", b.Used())
+			}
+		})
+	}
+}
+
+// TestGrowthKeepsBothArrays: while a gate or a tee copies its bytes into a larger
+// array, both are reserved; where the budget has no room for the old one, the body
+// still passes when it fits.
+func TestGrowthKeepsBothArrays(t *testing.T) {
+	gate := func(b *Budget, size int) (reserved int64, release func(), err error) {
+		g, err := ReadGate(t.Context(), bytes.NewReader(pattern(size)), int64(size), 64<<20, b, 0)
+		if err != nil {
+			return 0, nil, err
+		}
+		if !bytes.Equal(g.Bytes(), pattern(size)) {
+			t.Error("the gate does not have the body")
+		}
+		return g.Reserved(), g.Release, nil
+	}
+	tee := func(b *Budget, size int) (reserved int64, release func(), err error) {
+		c := b.NewTee(64<<20, nil, 0)
+		for part := range slices.Chunk(pattern(size), 32*kib) {
+			_, _ = c.Write(part)
+		}
+		c.Complete()
+		if got, ok := c.Result(); !ok || !bytes.Equal(got, pattern(size)) {
+			return 0, nil, ErrBudget
+		}
+		return c.Reserved(), c.Release, nil
+	}
+	tests := []struct {
+		name string
+		read func(b *Budget, size int) (reserved int64, release func(), err error)
+		size int
+		// room is what gates may reserve, and peak the most that is, in
+		// increments; 0 is a body with no room.
+		room, peak int64
+	}{
+		{name: "a gate of one array", read: gate, size: 32 * kib, room: 100, peak: 1},
+		{name: "a gate of two arrays", read: gate, size: 64 * kib, room: 100, peak: 1 + 2},
+		{name: "a gate of many", read: gate, size: 1 << 20, room: 100, peak: 16 + 32},
+		{name: "a gate whose last array is as long as the body", read: gate, size: 20 * 32 * kib, room: 100, peak: 16 + 20},
+		{name: "a gate with room for both, and no more", read: gate, size: 1 << 20, room: 48, peak: 48},
+		{name: "a gate with room for the body alone", read: gate, size: 1 << 20, room: 32, peak: 32},
+		{name: "a gate without room", read: gate, size: 1 << 20, room: 31},
+		{name: "a tee of one array", read: tee, size: 32 * kib, room: 100, peak: 1},
+		{name: "a tee of two arrays", read: tee, size: 64 * kib, room: 100, peak: 1 + 2},
+		{name: "a tee of many", read: tee, size: 1 << 20, room: 100, peak: 16 + 32},
+		{name: "a tee with room for the body alone", read: tee, size: 1 << 20, room: 32, peak: 32},
+		{name: "a tee without room", read: tee, size: 1 << 20, room: 31},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := &allocs.Gauge[emit.Stripe]{}
+			b := NewBudget(1<<30, g)
+			var other Account
+			other.Bind(b, Gate, 0)
+			taken := b.Effective() - b.StreamShare() - tt.room*Increment
+			if err := other.Reserve(taken); err != nil {
+				t.Fatal(err)
+			}
+			reserved, release, err := tt.read(b, tt.size)
+			if tt.peak == 0 {
+				if !errors.Is(err, ErrBudget) || b.GateUsed() != taken {
+					t.Fatalf("%v, with %d bytes left reserved, want ErrBudget and none", err, b.GateUsed()-taken)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := (g.Peak - taken) / Increment; got != tt.peak {
+				t.Errorf("%d increments reserved at most, want %d", got, tt.peak)
+			}
+			if b.GateUsed()-taken != reserved || reserved != increments(int64(tt.size))*Increment {
+				t.Errorf("%d bytes stay reserved, %d of them for the body, want %d", b.GateUsed()-taken, reserved, tt.size)
+			}
+			release()
+			if b.GateUsed() != taken {
+				t.Errorf("%d bytes left reserved", b.GateUsed()-taken)
+			}
+		})
+	}
+}
+
+// TestBesideTakesTurns: with room in the budget, copies run at once and each has its
+// old array reserved; without it, one runs at a time, so the Node holds one array more
+// than it reserved at most, and each of them runs in the end.
+func TestBesideTakesTurns(t *testing.T) {
+	tests := []struct {
+		name string
+		kind Kind
+		// room is how many copies the budget has room for.
+		room int64
+		// most is how many copies may run at once.
+		most int64
+	}{
+		{"no room for a gate", Gate, 0, 1},
+		{"no room for a stream", Stream, 0, 1},
+		{"room for two gates", Gate, 2, 3},
+		{"room for two streams", Stream, 2, 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := NewBudget(1<<20, nil)
-			var a Account
-			a.Bind(b, Gate, 0)
-			err := a.ReserveDecoded(tt.built, raw)
-			if !errors.Is(err, tt.err) || (tt.err == nil && err != nil) {
-				t.Fatalf("ReserveDecoded(%d) = %v, want %v", tt.built, err, tt.err)
+			var other Account
+			other.Bind(b, tt.kind, 0)
+			free := b.Effective()
+			if tt.kind == Gate {
+				free -= b.StreamShare()
 			}
-			if tt.err != nil && b.Used() != 0 {
-				t.Fatal("an oversized value was charged")
+			taken := free - 2*tt.room*Increment
+			if err := other.Reserve(taken); err != nil {
+				t.Fatal(err)
 			}
-			if tt.err == nil && a.Reserved() != increments(tt.built)*Increment {
-				t.Fatalf("reserved %d for %d built bytes", a.Reserved(), tt.built)
+			var running, most, done atomic.Int64
+			var wg sync.WaitGroup
+			for range 16 {
+				wg.Go(func() {
+					b.Beside(tt.kind, 2*Increment, 0, func() {
+						n := running.Add(1)
+						for old := most.Load(); n > old && !most.CompareAndSwap(old, n); {
+							old = most.Load()
+						}
+						for range 100 {
+							runtime.Gosched()
+						}
+						running.Add(-1)
+						done.Add(1)
+					})
+				})
 			}
-			a.ReleaseAll()
+			wg.Wait()
+			if most.Load() > tt.most || done.Load() != 16 {
+				t.Errorf("%d copies at once, want %d at most, and %d of 16 done", most.Load(), tt.most, done.Load())
+			}
+			if b.Used() != taken {
+				t.Errorf("%d bytes left reserved", b.Used()-taken)
+			}
 		})
 	}
-	// The budget refusing a decoded value is ErrBudget, not oversize.
-	b := NewBudget(64*kib, nil)
-	var a Account
-	a.Bind(b, Gate, 0)
-	if err := a.ReserveDecoded(100*kib, raw*4); !errors.Is(err, ErrBudget) {
-		t.Fatalf("ReserveDecoded over the budget = %v, want ErrBudget", err)
+}
+
+// TestBesideEndsWithAPanic: a copy that panics leaves neither its bytes nor its turn
+// behind.
+func TestBesideEndsWithAPanic(t *testing.T) {
+	for _, total := range []int64{1 << 20, 0} {
+		b := NewBudget(total, nil)
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("the panic is gone")
+				}
+			}()
+			b.Beside(Gate, Increment, 0, func() { panic("copy") })
+		}()
+		ran := false
+		b.Beside(Gate, Increment, 0, func() { ran = true })
+		if !ran || b.Used() != 0 {
+			t.Errorf("total %d: the next copy ran: %v, with %d bytes left reserved", total, ran, b.Used())
+		}
 	}
 }
 

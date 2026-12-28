@@ -202,11 +202,11 @@ func refusal(document string, off int, message string) *Error {
 func refuse(message string) *Error { return refusal("", -1, message) }
 
 // syntaxError returns the refusal of a document the syntax package does not
-// read.
-func syntaxError(document string, err error) *Error {
+// read, and the error of the memory that reading it takes as it is.
+func syntaxError(document string, err error) error {
 	var e *syntax.Error
 	if errors.As(err, &e) {
 		return refusal(document, e.Offset, e.Msg)
 	}
-	return refuse(err.Error())
+	return err
 }

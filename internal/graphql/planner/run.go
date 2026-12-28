@@ -92,7 +92,7 @@ func (c *Call) result(ctx context.Context, r *Resolver, event *sent, b *graphql.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	h := &held{call: c, memory: b}
+	h := newHeld(c, b)
 	if event != nil {
 		h.event = event.errors
 		// An event is no larger than the answers to a query together.
@@ -126,7 +126,7 @@ func (r *Resolver) run(ctx context.Context, event *sent, h *held) error {
 	h.of = of
 	var data []byte
 	if event != nil && event.data != nil {
-		if err := of.take(of.values, event.takes); err != nil {
+		if err := of.take(of.values, event.takes, event.takes); err != nil {
 			return err
 		}
 		data = event.data
@@ -172,39 +172,84 @@ type running struct {
 	tallies []*tally
 	// event is set where the event that the result begins with has errors.
 	event bool
+	// lists are errors in the form of the engine's, as a JSON list, for the lists in the
+	// data that are null in others, nil for none.
+	lists []byte
+	// result has the bytes that the client gets.
+	result *graphql.Budget
 	// stop ends the context of the requests.
 	stop context.CancelFunc
 
 	// mu guards what follows, for some requests run at one time.
 	mu sync.Mutex
-	// texts are the bytes of the answers, and values those of what they become.
+	// texts are the bytes of the answers, and values those of what they become. longest is
+	// how long the longest of the answers is, or the event.
 	texts, values *graphql.Budget
+	longest       int64
 	// past is why one of these has no more, and panicked the first panic of a
 	// transport. The operation has ended with either.
 	past     error
 	panicked *legPanic
 }
 
-// take takes n bytes from b, which is one of the two of r. Without them the
-// operation ends: what is underway of it is over, and nothing more is sent.
-func (r *running) take(b *graphql.Budget, n int64) error {
+// take counts n bytes toward the bound of b, which is one of the two of r, and holds
+// so many of memory. Without room for both the operation ends, as end says.
+func (r *running) take(b *graphql.Budget, n, held int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.past == nil {
-		if r.past = b.Take(n); r.past != nil {
+		if r.past = b.Count(n); r.past == nil {
+			r.past = b.Reserve(held)
+		}
+		if r.past != nil {
 			r.stop()
 		}
 	}
 	return r.past
 }
 
+// end ends the operation for err, unless it has ended: what is underway of it is over,
+// and nothing more is sent. It returns why the operation has ended.
+func (r *running) end(err error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.past == nil {
+		r.past = err
+		r.stop()
+	}
+	return r.past
+}
+
+// share is one of the two budgets of a running for a jsonval.Buffer, which may do
+// with less than it asks for at first. So a refusal does not end the operation here.
+type share struct {
+	of     *running
+	budget *graphql.Budget
+}
+
+// Reserve implements jsonval.Budget.
+func (s share) Reserve(n int64) error {
+	s.of.mu.Lock()
+	defer s.of.mu.Unlock()
+	return s.budget.Reserve(n)
+}
+
+// Release implements jsonval.Budget.
+func (s share) Release(n int64) {
+	s.of.mu.Lock()
+	defer s.of.mu.Unlock()
+	s.budget.Release(n)
+}
+
 // over reports whether the operation has ended before its time. The engine
 // has returned, or writes the result.
 func (r *running) over() bool { return r.past != nil || r.panicked != nil }
 
-// close gives the memory back once the engine has returned.
+// close lets go of what the requests came to once the engine has returned, and gives
+// the memory of it back.
 func (r *running) close() {
 	r.stop()
+	r.answers, r.tallies, r.lists = nil, nil, nil
 	r.texts.Free()
 	r.values.Free()
 }
@@ -212,7 +257,7 @@ func (r *running) close() {
 // tallyOf returns the tally of the request with the number.
 func (r *running) tallyOf(number int) *tally {
 	if r.tallies[number] == nil {
-		r.tallies[number] = newTally()
+		r.tallies[number] = newTally(share{r, r.values})
 	}
 	return r.tallies[number]
 }
@@ -273,12 +318,11 @@ func (r *running) guard(err *error) {
 // that begins with event, or with nothing for nil. No other function makes one,
 // so that no result is made without what keeps it apart from those of others.
 func (c *Call) context(ctx context.Context, event *sent, b *graphql.Budget) *resolve.Context {
-	r := &running{Call: c, answers: make([]answer, len(c.sources)), tallies: make([]*tally, len(c.sources)), values: b.Values()}
-	size := 0
+	r := &running{Call: c, answers: make([]answer, len(c.sources)), tallies: make([]*tally, len(c.sources)), result: b, values: b.Values()}
 	if event != nil {
-		size, r.event = len(event.text), event.errors != nil
+		r.longest, r.event = int64(len(event.text)), event.errors != nil
 	}
-	r.texts = b.Answers(int64(size))
+	r.texts = b.Answers(r.longest)
 	ctx, r.stop = context.WithCancel(ctx)
 	own := resolve.NewContext(context.WithValue(ctx, runningKey{}, r))
 	own.ExecutionOptions.DisableSubgraphRequestDeduplication = true

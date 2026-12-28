@@ -12,6 +12,7 @@ import (
 	"weak"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // shelf is the holder of an inbox, which looks at what still refers to a message
@@ -44,6 +45,9 @@ func (s *shelf) Release(n int) {
 	s.held -= n
 }
 
+// Beside implements holder.
+func (*shelf) Beside(_ int, move func()) { move() }
+
 // newShelf returns an empty inbox for messages of most bytes and its holder.
 func newShelf(t *testing.T, most int) (*inbox, *shelf) {
 	s := &shelf{t: t, data: map[int]weak.Pointer[byte]{}}
@@ -64,7 +68,7 @@ func (s *shelf) add(b *inbox, n int) {
 	if now, err := b.put(textOf(strings.Repeat("a", n)), 0); now.Status != 0 || err != nil {
 		s.t.Fatalf("a message of %d bytes = %+v, %v", n, now, err)
 	}
-	s.data[n+messageCost] = weak.Make(&b.last.data[0])
+	s.data[takes(n)] = weak.Make(&b.last.data[0])
 }
 
 // TestInboxBounds checks what a client that takes nothing costs: the messages that
@@ -102,7 +106,7 @@ func TestInboxBounds(t *testing.T) {
 		held := 0
 		for _, n := range tt.before {
 			s.add(b, n)
-			held += n + messageCost
+			held += takes(n)
 		}
 		if tt.busy {
 			b.front()
@@ -114,11 +118,37 @@ func TestInboxBounds(t *testing.T) {
 		}
 		taken := len(tt.before)
 		if tt.end.Status == 0 {
-			taken, held = taken+1, held+tt.next+messageCost
+			taken, held = taken+1, held+takes(tt.next)
 		}
 		if s.held != held || b.gate.inHand != taken {
 			t.Errorf("%s: %d bytes are held for %d messages in hand, want %d for %d", tt.name, s.held, b.gate.inHand, held, taken)
 		}
+	}
+}
+
+// TestInboxReservesWhatMessagesTake checks that what an inbox reserves for a message is
+// the memory it takes there, however long it is.
+func TestInboxReservesWhatMessagesTake(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	b, s := newShelf(t, 1<<20)
+	for _, n := range []int{0, 1, 100, 2305, 9000, 33 * kib, 100_000} {
+		text := textOf(strings.Repeat("a", n))
+		was := s.held
+		took := allocs.Held(func() any {
+			if now, err := b.put(text, 0); now.Status != 0 || err != nil {
+				t.Errorf("a message of %d bytes = %+v, %v", n, now, err)
+			}
+			return nil
+		})
+		// A byte shares its block with others.
+		if held := int64(s.held - was); held < took || held > took+16 {
+			t.Errorf("a message of %d bytes takes %d, and %d are held", n, took, held)
+		}
+		runtime.KeepAlive(text)
+	}
+	b.clear()
+	if s.held != 0 {
+		t.Errorf("%d bytes are held for no message", s.held)
 	}
 }
 
@@ -184,12 +214,12 @@ func TestInboxLetsGo(t *testing.T) {
 		t.Fatalf("the first message has %d bytes, want 100", len(m.data))
 	}
 	b.done()
-	if m.data != nil || s.held != 900+3*messageCost {
+	if m.data != nil || s.held != takes(200)+takes(300)+takes(400) || b.size != 900+3*messageCost {
 		t.Errorf("%d bytes are held for three messages, and the first one has %d", s.held, len(m.data))
 	}
 	m, _ = b.next(t.Context())
 	b.clear()
-	if len(m.data) != 200 || s.held != 200+messageCost || b.gate.inHand != 1 {
+	if len(m.data) != 200 || s.held != takes(200) || b.gate.inHand != 1 {
 		t.Errorf("%d bytes are held for %d messages while one with %d is on its way out", s.held, b.gate.inHand, len(m.data))
 	}
 	b.done()

@@ -99,7 +99,7 @@ func past(field, src string, off int, message string) *Error {
 func (l Limits) check(z *sizer, def *syntax.Operation, size Size) error {
 	src := z.document.Source
 	if size.Introspection && !l.Introspection {
-		return past(fieldIntrospection, src, z.introspects(def.Selections, map[string]bool{}), "the operation selects __schema or __type, and introspection is off")
+		return past(fieldIntrospection, src, z.introspects(def.Selections, make([]bool, len(z.fragments))), "the operation selects __schema or __type, and introspection is off")
 	}
 	if size.Depth > l.MaxDepth {
 		return past(fieldDepth, src, z.beyond(def.Selections, l.MaxDepth), over("the operation nests its fields", size.Depth, "levels deep", l.MaxDepth))

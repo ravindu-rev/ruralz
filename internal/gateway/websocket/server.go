@@ -246,7 +246,7 @@ func (s *Server) introduce(x filter.Exchange, p *seat, chunks *stream.Stream, cl
 		return nil, errcode.Wrap(codeFault, err)
 	case len(open) > p.c.limit:
 		return nil, errcode.Wrap(stream.CodeTooLarge, errEnvelopeLimit)
-	case !chunks.Reserve(cap(open)):
+	case !chunks.Reserve(sizeOf(open)):
 		return nil, errcode.Wrap(stream.CodeBudget, filter.ErrBudget)
 	}
 	return open, nil

@@ -10,12 +10,15 @@ import (
 	"io"
 	"net/http"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"testing/synctest"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/supergraph"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // ends checks that a call has ended with the error of the code about what a
@@ -211,46 +214,100 @@ type User @join__type(graph: A, key: "id") @join__type(graph: B, key: "id") { id
 
 // TestMissingValues has a request without an answer, or with one that knows no
 // entity, for objects that cannot be without a value. The engine writes an
-// error for each of them, which can take more memory than the object.
+// error for each of them, which counts toward the bound of what a result may be
+// made of.
 func TestMissingValues(t *testing.T) {
 	const users = 1000
-	var all strings.Builder
-	for i := range users {
-		fmt.Fprintf(&all, `,{"__typename":"User","id":"%d"}`, i)
-	}
-	// holds returns the most that an operation holds at a time, for users whose
-	// mail has the type mail.
-	holds := func(mail, answer string) int64 {
+	all := listed(users, func(i int) string { return fmt.Sprintf(`{"__typename":"User","id":"%d"}`, i) })
+	// least returns the smallest bound of a result that the operation runs with, for
+	// users whose mail has the type mail.
+	least := func(mail, answer string) int {
 		t.Helper()
 		sdl := strings.NewReplacer("[User!]", "[User]", "mail(x: Int = 5, y: [Int]): String", "mail(x: Int = 5, y: [Int]): "+mail).Replace(accounts)
-		p := New(mustGraph(t, mustRead(t, compose(sdl, "a", "b"))), func(of *supergraph.Subgraph) Leg {
+		c := mustCall(t, New(mustGraph(t, mustRead(t, compose(sdl, "a", "b"))), func(of *supergraph.Subgraph) Leg {
 			return Leg{Transport: answers(func(r *http.Request) (*http.Response, error) {
 				switch {
 				case of.Name == "a":
-					return respond(r, []byte(`{"data":{"users":[`+all.String()[1:]+`]}}`)), nil
+					return respond(r, []byte(`{"data":{"users":[`+all+`]}}`)), nil
 				case answer == "":
 					return nil, errors.New("it is down")
 				default:
 					return respond(r, []byte(answer)), nil
 				}
 			})}
-		}, nil)
-		m := &highest{}
-		if _, err := mustCall(t, p, `{ users { mail } }`, "").Resolve(t.Context(), newResolver(t), graphql.NewResultBudget(1<<20, m)); err != nil {
-			t.Fatal(explained(err))
-		}
-		return m.most
+		}, nil), `{ users { mail } }`, "")
+		r := newResolver(t)
+		return sort.Search(1<<20, func(most int) bool {
+			_, err := c.Resolve(t.Context(), r, graphql.NewResultBudget(int64(most), nil))
+			var e *graphql.Error
+			if err != nil && (!errors.As(err, &e) || e.Code != graphql.CodeResult) {
+				t.Fatal(explained(err))
+			}
+			return err == nil
+		})
 	}
 	for name, answer := range map[string]string{
 		"no answer":   "",
 		"no entities": `{"errors":[{"message":"m"}],"data":{"_entities":[` + strings.Repeat("null,", users-1) + `null]}}`,
 	} {
-		// The path of each error has three steps.
-		more, want := holds("String!", answer)-holds("String", answer), int64(users*(faultBytes+3*stepBytes))
-		if step := int64(32 << 10); more < want-step || more > want+step {
-			t.Errorf("with %s the operation holds %d bytes more where there must be a value, want %d", name, more, want)
+		// What a result is made of may have four times as many bytes. The path of each
+		// error has three steps.
+		if more, want := least("String!", answer)-least("String", answer), users*(faultBytes+3*stepBytes)/4; more != want {
+			t.Errorf("with %s the bound of the result is %d more where there must be a value, want %d", name, more, want)
 		}
 	}
+}
+
+// TestErrorsPastTheResult ends an operation before the engine makes the errors that are
+// more than its result may have, and before the memory of them is held. Errors that the
+// result does not have count nothing.
+func TestErrorsPastTheResult(t *testing.T) {
+	const most = 1 << 20
+	graph := mustGraph(t, mustRead(t, compose(people, "a", "b")))
+	for _, tt := range []struct {
+		name, fields, item string
+		items, errors      int64
+	}{
+		{"no value", "nick", `{"nick":null}`, 15_000, 15_000},
+		{"another value", "size", `{"size":""}`, 13_000, 13_000},
+		{"no object", "nick", `true`, 100_000, 100_000},
+		{"an unknown value", "a: kind b: kind", `{"a":"x","b":"HIDDEN"}`, 8_000, 16_000},
+	} {
+		// An error has some eighty bytes in the result, and several hundred in memory.
+		text := `{"data":{"users":[` + listed(int(tt.items), func(int) string { return tt.item }) + `]}}`
+		for kind, c := range (&conversation{document: `{ users { ` + tt.fields + ` } }`, a: text}).planned(t, graph) {
+			for code, budget := range budgets() {
+				t.Run(tt.name+" for "+kind+" "+code, func(t *testing.T) {
+					m, r := &highest{}, newResolver(t)
+					before := allocated()
+					err := serve(t.Context(), r, c, budget(most, m), func(*Result) error { return nil })
+					took := allocated() - before
+					var e *graphql.Error
+					if !errors.As(err, &e) || e.Code != code || !strings.Contains(e.Message, "the result of the operation is larger than") {
+						t.Errorf("the operation ends with %v, want %s for the result", explained(err), code)
+					}
+					if made := 500 * tt.errors; took > made || m.most > made || m.held != 0 {
+						t.Errorf("the operation has allocated %d bytes, and held %d at most and %d after it, want less than the %d of the errors", took, m.most, m.held, made)
+					}
+				})
+			}
+		}
+	}
+	t.Run("errors that the result does not have", func(t *testing.T) {
+		const users = 15_000
+		text := `{"errors":[{"message":"m"}],"data":{"users":[` + listed(users, func(int) string { return `{"nick":null}` }) + `]}}`
+		for kind, c := range (&conversation{document: `{ users { nick } }`, a: text}).planned(t, graph) {
+			var got client
+			if err := serve(t.Context(), newResolver(t), c, graphql.NewResultBudget(most, nil), got.takes); err != nil {
+				t.Errorf("%s ends with %v", kind, explained(err))
+				continue
+			}
+			want := `{"errors":[{"message":"m","path":["users"]}],"data":{"users":[` + listed(users, func(int) string { return "null" }) + `]}}`
+			if len(got.texts) != 1 || got.texts[0] != want {
+				t.Errorf("%s has the results %.300q, want %.300q", kind, got.texts, want)
+			}
+		}
+	})
 }
 
 // highest is a Memory that knows how much it has had at a time.
@@ -264,47 +321,267 @@ func (h *highest) Reserve(n int64) error {
 
 func (h *highest) Release(n int64) { h.held -= n }
 
+// people has users in one subgraph, and in another what only that knows of them. For
+// a card it has to be told the name.
+const people = `
+type Query @join__type(graph: A) @join__type(graph: B) {
+  me: User @join__field(graph: A) users: [User] @join__field(graph: A) numbers: [Int] @join__field(graph: A) rows: [[Int!]] @join__field(graph: A)
+}
+type Subscription @join__type(graph: A) { me: User users: [User] numbers: [Int] rows: [[Int!]] }
+enum Kind @join__type(graph: A) { PLAIN @join__enumValue(graph: A) HIDDEN @join__enumValue(graph: A) @inaccessible }
+type User @join__type(graph: A, key: "id") @join__type(graph: B, key: "id") {
+  id: ID! name: String @join__field(graph: A) @join__field(graph: B, external: true)
+  nick: String! @join__field(graph: A) size: Int @join__field(graph: A) kind: Kind @join__field(graph: A)
+  mail: String @join__field(graph: B) phone: String! @join__field(graph: B) card: String @join__field(graph: B, requires: "name")
+}`
+
+// conversation is a document for people with the answers of the two subgraphs, the first of
+// which is the event of a subscription too.
+type conversation struct{ name, document, a, b string }
+
+// planned returns what runs the document, and a subscription for it.
+func (c *conversation) planned(t *testing.T, g *Graph) map[string]*Call {
+	t.Helper()
+	text := map[string][]byte{"a": []byte(c.a), "b": []byte(c.b)}
+	p := New(g, func(of *supergraph.Subgraph) Leg {
+		return Leg{Subscribe: delivers(t, nil, c.a), Transport: answers(func(r *http.Request) (*http.Response, error) {
+			return respond(r, text[of.Name]), nil
+		})}
+	}, nil)
+	return map[string]*Call{"a query": mustCall(t, p, c.document, ""), "an event": mustCall(t, p, "subscription "+c.document, "")}
+}
+
+// listed returns n of what one returns for the numbers from 0 on, with commas between
+// them.
+func listed(n int, one func(i int) string) string {
+	var b strings.Builder
+	for i := range n {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(one(i))
+	}
+	return b.String()
+}
+
+// weighty returns documents whose results take the most memory for what they are, each
+// by one part of the answers, and one as clients send them. Lists have n items, and
+// long is a text of any length.
+func weighty(n int, long string) []conversation {
+	users := func(one func(i int) string) string { return `{"data":{"users":[` + listed(n, one) + `]}}` }
+	user := func(i int) string { return fmt.Sprintf(`{"__typename":"User","id":"%d","name":"n"}`, i) }
+	me := func(id, name, more string) string {
+		return `{"data":{"me":{"__typename":"User","id":"` + id + `","name":"` + name + `"` + more + `}}}`
+	}
+	entities := func(n int, more string) string {
+		return `{"data":{"_entities":[` + listed(n, func(int) string { return `{"__typename":"User",` + more + `}` }) + `]}}`
+	}
+	refused := func(errors string) string { return `{"errors":[` + errors + `],"data":{"_entities":[null]}}` }
+	same := func(text string) string { return users(func(int) string { return text }) }
+	const one, all, card = `{ me { name mail } }`, `{ users { name mail } }`, `{ users { name card } }`
+	const nick, kind = `{ users { nick } }`, `{ users { a: kind b: kind c: kind } }`
+	mails := entities(n, `"mail":"m"`)
+	return []conversation{
+		{"a common one", one, userAnswer, mailAnswer},
+		{"a long text", one, me("1", long, ""), mailAnswer},
+		{"a long text with an escape", one, me("1", `\n`+long, ""), mailAnswer},
+		{"a long key", one, me(long, "n", ""), mailAnswer},
+		{"a long key with an escape", one, me(`\n`+long, "n", ""), mailAnswer},
+		{"a long text from the other", one, userAnswer, `{"data":{"_entities":[{"__typename":"User","mail":"` + long + `"}]}}`},
+		{"many objects", all, users(user), mails},
+		{"many objects with long keys", all, users(func(i int) string {
+			return fmt.Sprintf(`{"__typename":"User","id":"%s%d","name":"n"}`, long[:300], i)
+		}), mails},
+		{"one object at many places", all, users(func(int) string { return user(1) }), mailAnswer},
+		{"one object with a long key at many places", all, users(func(int) string {
+			return `{"__typename":"User","id":"` + long[:1000] + `","name":"n"}`
+		}), mailAnswer},
+		{"objects that are left out", card, strings.TrimSuffix(users(func(i int) string {
+			if i%2 == 0 {
+				return fmt.Sprintf(`{"__typename":"User","id":"%d","name":null}`, i)
+			}
+			return user(i)
+		}), "}") + `,"errors":[{"message":"m"}]}`, entities(n/2, `"card":"c"`)},
+		{"numbers", `{ numbers }`, `{"data":{"numbers":[` + listed(10*n, func(int) string { return "1" }) + `]}}`, ``},
+
+		{"members that nobody asked for", one, me("1", "n", ","+listed(10*n, func(i int) string { return fmt.Sprintf(`"a%d":1`, i) })), mailAnswer},
+		{"names with an escape", one, me("1", "n", ","+listed(10*n, func(i int) string { return fmt.Sprintf(`"\na%d":1`, i) })), mailAnswer},
+		{"objects that nobody asked for", one, me("1", "n", `,"l":[`+listed(10*n, func(int) string { return `{"a":{}}` })+`]`), mailAnswer},
+		{"lists that nobody asked for", one, me("1", "n", `,"l":[`+listed(10*n, func(int) string { return `[]` })+`]`), mailAnswer},
+		{"texts with an escape", one, me("1", "n", `,"l":[`+listed(10*n, func(int) string { return `"\n` + long[:33] + `"` })+`]`), mailAnswer},
+		{"long texts with an escape", one, me("1", "n", `,"l":[`+listed(30, func(int) string { return `"\n` + long[:33_000] + `"` })+`]`), mailAnswer},
+		{"a long name", one, me("1", "n", `,"`+long+`":1`), mailAnswer},
+		{"a long name with an escape", one, me("1", "n", `,"\n`+long+`":1`), mailAnswer},
+		{"extensions", one, strings.TrimSuffix(userAnswer, "}") + `,"extensions":{` + listed(10*n, func(i int) string { return fmt.Sprintf(`"a%d":1`, i) }) + `}}`, mailAnswer},
+
+		{"many errors", one, userAnswer, refused(listed(10*n, func(int) string { return `{"message":"m","path":["_entities",0,"mail"]}` }))},
+		{"an error with a long message", one, userAnswer, refused(`{"message":"` + long + `","path":["_entities",0,"mail"]}`)},
+		{"an error with a long path", one, userAnswer, refused(`{"message":"m","path":["_entities",0,"` + long + `"]}`)},
+		{"an answer that is no result", one, userAnswer, strings.Repeat("[", len(long))},
+
+		{"no value where there has to be one", nick, same(`{"nick":null}`), ``},
+		{"no value from the other", `{ users { phone } }`, users(user), entities(n, `"phone":null`)},
+		{"no objects from the other", `{ users { phone } }`, users(user), `{"errors":[{"message":"m"}],"data":{"_entities":[` + listed(n, func(int) string { return "null" }) + `]}}`},
+		{"no answer from the other", `{ users { phone } }`, users(user), ``},
+		{"items that are no objects", nick, same(`true`), ``},
+		{"objects of another type", nick, same(`{"__typename":"None"}`), ``},
+		{"texts where there have to be numbers", `{ users { size } }`, same(`{"size":"` + long[:200] + `"}`), ``},
+		{"a long text where there has to be a number", `{ me { size } }`, `{"data":{"me":{"size":"` + long + `"}}}`, ``},
+		{"one with many escapes", `{ me { size } }`, `{"data":{"me":{"size":"` + strings.Repeat(`\"\u0001`, len(long)/8) + `"}}}`, ``},
+		{"a long number where there has to be a text", `{ me { name } }`, `{"data":{"me":{"name":1` + strings.Repeat("0", len(long)) + `}}}`, ``},
+		{"a long list where there has to be a text", `{ me { name } }`, `{"data":{"me":{"name":[` + listed(10*n, func(int) string { return `{"a":""}` }) + `]}}}`, ``},
+		{"a long name of a type", nick, `{"data":{"users":[{"__typename":"` + long + `"}]}}`, ``},
+		{"other values of an enum", kind, same(`{"a":"HIDDEN","b":"x","c":"PLAIN"}`), ``},
+		{"a long value of an enum", kind, `{"data":{"users":[{"a":"` + long + `"}]}}`, ``},
+		{"lists in lists with null", `{ rows }`, `{"data":{"rows":[` + listed(n, func(int) string { return `[null]` }) + `]}}`, ``},
+	}
+}
+
+// TestResolveReservesFirst: whatever a result is made of is reserved before it is there,
+// and while the client has the result, only that is.
+func TestResolveReservesFirst(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector gives each small allocation a block of its own")
+	}
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	// beside is what the engine and the transport have of their own for a result,
+	// however large that is.
+	const beside = 16 << 10
+	graph := mustGraph(t, mustRead(t, compose(people, "a", "b")))
+	for _, tt := range weighty(3000, strings.Repeat("x", 1<<20)) {
+		for kind, c := range tt.planned(t, graph) {
+			t.Run(tt.name+" for "+kind, func(t *testing.T) {
+				r := newResolver(t)
+				run := func(m *allocs.Ledger, next func(made *Result)) {
+					t.Helper()
+					if err := serve(t.Context(), r, c, graphql.NewResultBudget(1<<30, m), func(made *Result) error {
+						next(made)
+						return nil
+					}); err != nil {
+						t.Fatal(explained(err))
+					}
+					if m.Reserved != 0 {
+						t.Errorf("%d bytes are reserved after it", m.Reserved)
+					}
+				}
+				// The first times leave what the engine makes once.
+				run(&allocs.Ledger{}, func(*Result) {})
+				run(&allocs.Ledger{}, func(*Result) {})
+				m := &allocs.Ledger{}
+				m.Heap = allocs.Watch()
+				run(m, func(made *Result) {
+					m.Heap.Compare(m.Reserved)
+					t.Logf("%d bytes of answers: %d reserved at most, and %d for the %d of the result", len(tt.a)+len(tt.b), m.Peak, m.Reserved, len(made.Text))
+					if want := jsonval.AllocSize(int64(len(made.Text)), false); m.Reserved < want || m.Reserved > want*4/3+512 {
+						t.Errorf("%d bytes are reserved while the client has the result, whose size is %d", m.Reserved, want)
+					}
+				})
+				over := m.Heap.Over
+				if c.opening != nil {
+					// The event belongs to who sends it.
+					over -= jsonval.AllocSize(int64(len(tt.a)), false)
+				}
+				if over > beside {
+					t.Errorf("the heap was %d bytes above what was reserved", over)
+				}
+			})
+		}
+	}
+}
+
+// TestCallReserves: a request has reserved what it keeps of its plan, of its variables
+// and of what it reads of the schema.
+func TestCallReserves(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector gives each small allocation a block of its own")
+	}
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	p := mustPlanner(t, mustRead(t, compose(accounts, "a", "b")), nil, nil)
+	many := func(n int, field string) string {
+		return listed(n, func(i int) string { return fmt.Sprintf("a%d: %s", i, field) })
+	}
+	numbers := `{"y":[1` + strings.Repeat(",1", 100_000) + `]}`
+	for _, tt := range []struct{ name, document, values string }{
+		{"a common one", `{ me { name mail } }`, ``},
+		{"many fields", `{ me { ` + many(1000, "name") + ` } }`, ``},
+		{"many requests", `{ ` + many(50, "me { name mail }") + ` }`, ``},
+		{"a long variable", `query ($y: [Int]) { me(y: $y) { name mail(y: $y) } }`, numbers},
+		{"a subscription with a long variable", `subscription ($y: [Int]) { me(y: $y) { name mail(y: $y) } }`, numbers},
+		{"the schema", `{ ` + many(20, "__schema { types { name fields { name args { name } } } }") + ` }`, ``},
+		{"many types", `{ ` + many(1000, `__type(name: "User") { name }`) + ` }`, ``},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := mustOperation(t, tt.document)
+			var values []byte
+			if tt.values != "" {
+				values = []byte(tt.values)
+			}
+			plan := func(m *allocs.Ledger) (*Call, *graphql.Budget) {
+				b := graphql.NewBudget(1<<30, m)
+				c, err := p.Plan(t.Context(), o, values, wide(), b)
+				if err != nil {
+					t.Fatal(explained(err))
+				}
+				return c, b
+			}
+			// The first times leave what the engine makes once.
+			plan(&allocs.Ledger{})
+			plan(&allocs.Ledger{})
+			m := &allocs.Ledger{}
+			var b *graphql.Budget
+			live := allocs.Held(func() any {
+				var c *Call
+				c, b = plan(m)
+				return c
+			})
+			runtime.KeepAlive(o)
+			runtime.KeepAlive(values)
+			t.Logf("%d bytes are reserved for the %d that the request keeps", m.Reserved, live)
+			// What the requests to subgraphs take is reserved before they are made.
+			if reserved := m.Reserved - b.Used(); live > m.Reserved+2<<10 || reserved > 3*live+32<<10 {
+				t.Errorf("%d bytes are reserved for the %d that the request keeps, and %d counted", m.Reserved, live, b.Used())
+			}
+			if b.Free(); m.Reserved != 0 {
+				t.Errorf("%d bytes are reserved after Free", m.Reserved)
+			}
+		})
+	}
+}
+
 // TestAnyLackOfMemory runs out of memory at each point where an operation asks
 // for some, and ends with that and without anything held.
 func TestAnyLackOfMemory(t *testing.T) {
-	users := func(more string) string {
-		var b strings.Builder
-		for i := range 500 {
-			fmt.Fprintf(&b, `,{"__typename":"User",%s"id":"%d"}`, more, i)
-		}
-		return "[" + b.String()[1:] + "]"
-	}
-	sdl := strings.Replace(accounts, "type Subscription @join__type(graph: A) { ", "type Subscription @join__type(graph: A) { users: [User!] ", 1)
-	first := `{"data":{"users":` + users(`"name":"some name",`) + `}}`
-	second := `{"errors":[{"message":"m"}],"data":{"_entities":` + users(`"mail":"some mail",`) + `}}`
-	p := New(mustGraph(t, mustRead(t, compose(sdl, "a", "b"))), func(of *supergraph.Subgraph) Leg {
-		answer := map[string]string{"a": first, "b": second}[of.Name]
-		return Leg{Subscribe: delivers(t, nil, first), Transport: answers(func(r *http.Request) (*http.Response, error) {
-			return respond(r, []byte(answer)), nil
-		})}
-	}, nil)
-	for kind, document := range map[string]string{"a query": `{ users { name mail } }`, "an event": `subscription { users { name mail } }`} {
-		t.Run(kind, func(t *testing.T) {
-			c, r := mustCall(t, p, document, ""), newResolver(t)
-			ended := 0
-			for most := int64(0); ; most += 32 << 10 {
-				m := &bank{most: most}
-				var got client
-				err := serve(t.Context(), r, c, graphql.NewResultBudget(1<<20, m), got.takes)
-				if m.held != 0 {
-					t.Fatalf("with %d bytes, %d are held after it", most, m.held)
+	graph := mustGraph(t, mustRead(t, compose(people, "a", "b")))
+	for _, tt := range weighty(500, strings.Repeat("x", 100<<10)) {
+		for kind, c := range tt.planned(t, graph) {
+			t.Run(tt.name+" for "+kind, func(t *testing.T) {
+				r, ended := newResolver(t), int64(0)
+				all := &highest{}
+				if err := serve(t.Context(), r, c, graphql.NewResultBudget(1<<30, all), func(*Result) error { return nil }); err != nil {
+					t.Fatal(explained(err))
 				}
-				if err == nil {
-					if len(got.texts) != 1 || ended < 15 {
-						t.Errorf("with %d bytes there are %d results, after %d runs without one", most, len(got.texts), ended)
+				// The budget has some ahead where there is as much, so an operation that
+				// takes little needs far less than its most.
+				step, least := max(8<<10, all.most/50), all.most/2-32<<10
+				for most := int64(0); ; most += step {
+					m := &bank{most: most}
+					var got client
+					err := serve(t.Context(), r, c, graphql.NewResultBudget(1<<30, m), got.takes)
+					if m.held != 0 {
+						t.Fatalf("with %d bytes, %d are held after it", most, m.held)
 					}
-					return
+					if err == nil {
+						if len(got.texts) != 1 || ended == 0 || most < least {
+							t.Errorf("with %d of %d bytes there are %d results, after %d runs without one", most, all.most, len(got.texts), ended)
+						}
+						return
+					}
+					if ended++; !errors.Is(err, errNoMemory) || len(got.texts) > 0 {
+						t.Fatalf("with %d of %d bytes it ends with %v, and %d results, want no memory", most, all.most, explained(err), len(got.texts))
+					}
 				}
-				if ended++; !errors.Is(err, errNoMemory) || len(got.texts) > 0 {
-					t.Fatalf("with %d bytes it ends with %v, and %d results, want no memory", most, explained(err), len(got.texts))
-				}
-			}
-		})
+			})
+		}
 	}
 }
 

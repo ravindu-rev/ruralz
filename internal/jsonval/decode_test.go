@@ -297,8 +297,8 @@ func checkNamesReleased(t *testing.T, ns *nameSet) {
 	if len(ns.keys) != 0 || len(ns.from) != 0 {
 		t.Fatalf("%d names of %d objects are left", len(ns.keys), len(ns.from))
 	}
-	if cap(ns.keys) > maxScratchNames || cap(ns.from) > maxScratchLevels {
-		t.Fatalf("kept room for %d names and %d levels", cap(ns.keys), cap(ns.from))
+	if cap(ns.store) > maxScratchNames || cap(ns.from) > maxScratchLevels {
+		t.Fatalf("kept room for %d names and %d levels", cap(ns.store), cap(ns.from))
 	}
 }
 
@@ -314,21 +314,42 @@ func TestDecoderReuse(t *testing.T) {
 			t.Fatalf("%s: reused decoder %v, fresh %v", in, v, w)
 		}
 	}
-	// A decoder releases the input and drops scratch over 64 KiB, so a
-	// pooled decoder never pins a large body.
-	big := []byte(`"` + strings.Repeat(`\n`, 100<<10) + `"`)
-	if _, _, err := d.Decode(big); err != nil {
-		t.Fatal(err)
+	// A decoder releases the input and its values, and drops scratch over 64
+	// KiB, so a pooled decoder never pins a large body.
+	for _, big := range []string{
+		"[" + strings.Repeat("0,", 100<<10) + "0]",
+		"[" + strings.Repeat(`{"a":[0]},`, 100<<10) + "0]",
+		string(manyMembers(100 << 10)),
+	} {
+		if _, _, err := d.Decode([]byte(big)); err != nil {
+			t.Fatal(err)
+		}
+		if d.s.data != nil {
+			t.Fatal("the decoder kept its input")
+		}
+		checkPileReleased(t, &d.elements, blockOf(slotBytes))
+		checkPileReleased(t, &d.members, blockOf(memberBytes))
 	}
-	if d.buf != nil || d.s.data != nil {
-		t.Fatalf("decoder kept %d bytes of scratch or the input", cap(d.buf))
+	if cap(d.elements.first) == 0 || cap(d.members.first) == 0 {
+		t.Error("the decoder keeps no scratch for the next text")
 	}
-	small := []byte(`"\n"`)
-	if _, _, err := d.Decode(small); err != nil {
-		t.Fatal(err)
+}
+
+// checkPileReleased fails when a pile that is not in use refers to a value, or
+// keeps more than the block of so many items.
+func checkPileReleased[T comparable](t *testing.T, p *pile[T], block int) {
+	t.Helper()
+	if p.top != nil || p.under != nil || p.spare != nil || p.held != 0 || p.firstUsed != 0 {
+		t.Fatalf("the pile is still in use: %d items, %d blocks, spare %v, %d bytes", len(p.top), len(p.under), p.spare != nil, p.held)
 	}
-	if d.buf == nil || cap(d.buf) > maxScratch {
-		t.Fatalf("small scratch not kept: %d", cap(d.buf))
+	if cap(p.first) > block {
+		t.Fatalf("the pile keeps room for %d items", cap(p.first))
+	}
+	var zero T
+	for i, item := range p.first[:cap(p.first)] {
+		if item != zero {
+			t.Fatalf("the pile refers to item %d", i)
+		}
 	}
 }
 
@@ -347,8 +368,8 @@ func TestDecoderReleasesNameScratch(t *testing.T) {
 		}
 		ns := &d.s.names
 		checkNamesReleased(t, ns)
-		if ns.keys != nil {
-			t.Fatalf("%+v: kept room for %d names", o, cap(ns.keys))
+		if ns.store != nil {
+			t.Fatalf("%+v: kept room for %d names", o, cap(ns.store))
 		}
 		if len(d.s.stack) != 0 || cap(d.s.stack) > MaxDepthLimit/64+1 {
 			t.Fatalf("%+v: stack %d words", o, cap(d.s.stack))
@@ -357,7 +378,7 @@ func TestDecoderReleasesNameScratch(t *testing.T) {
 		if _, _, err := d.Decode(manyMembers(100)); err != nil {
 			t.Fatal(err)
 		}
-		if cap(ns.keys) < 100 {
+		if cap(ns.store) < 100 {
 			t.Fatalf("%+v: small scratch not kept", o)
 		}
 	}

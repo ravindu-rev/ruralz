@@ -26,7 +26,11 @@ type Texts struct {
 	// change puts the changes, which are in the order of the texts, into the body.
 	change func(ctx context.Context, x filter.Exchange, changes []change) error
 
+	// budget is what the list of the changes is reserved from.
+	budget  Budget
 	changes []change
+	// err is why a change is not in the list: it had no room in the budget.
+	err error
 	// buffer is storage for what a text with escape sequences reads as.
 	buffer []byte
 }
@@ -37,6 +41,43 @@ type change struct {
 	with []byte
 }
 
+// changeSize is the size of a change, and that of a dialect.Rewrite, in bytes.
+const changeSize = 32
+
+// listed returns what a list of n changes, or of n rewrites, takes.
+func listed(n int) int64 { return jsonval.AllocSize(int64(n)*changeSize, true) }
+
+// add puts c at the end of the changes.
+func (s *Texts) add(c change) {
+	if n := len(s.changes); n == cap(s.changes) {
+		room := max(2*n, 8)
+		if err := s.budget.Reserve(listed(room)); err != nil {
+			s.err = err
+			return
+		}
+		s.changes = append(make([]change, 0, room), s.changes...)
+		s.budget.Release(listed(n))
+	}
+	s.changes = append(s.changes, c)
+}
+
+// read returns what the text reads as, one with escape sequences in the buffer of s.
+func (s *Texts) read(content *dialect.Content, t dialect.Text) []byte {
+	if !t.Escaped {
+		return content.TextBytes(nil, t)
+	}
+	buf := s.buffer
+	// The next buffer takes the place of this one: they are never both there.
+	s.buffer = nil
+	b := content.TextBytes(buf, t)
+	s.buffer = b[:0]
+	return b
+}
+
+// bufferSize returns what the buffer of Texts takes for a text with escape
+// sequences that n bytes write.
+func bufferSize(n int) int64 { return jsonval.AllocSize(int64(n), false) }
+
 // All yields the texts in the order in which the body has them. The Text is the
 // same value each time, with another content.
 func (s *Texts) All() iter.Seq[*Text] {
@@ -44,29 +85,32 @@ func (s *Texts) All() iter.Seq[*Text] {
 }
 
 // Changed reports whether a text was given other content.
-func (s *Texts) Changed() bool { return len(s.changes) > 0 }
+func (s *Texts) Changed() bool { return len(s.changes) > 0 || s.err != nil }
 
 // Apply puts the changes into the message, the event or the answer that the texts
 // are of, and does nothing where there are none. It is the last thing that a
-// Policy does with the Texts, in the call that they were made for.
+// Policy does with the Texts, and with the Request or the Answer that they are of,
+// in the call that they were made for.
 //
-// It fails with filter.ErrBudget where the budget has no room for the new body,
-// and with an error that matches jsonval.ErrTooLarge or filter.ErrTooLarge where
-// that would be too large, and nothing has changed then
+// It fails with filter.ErrBudget where the budget has no room for the changes or
+// for the new body, and with an error that matches jsonval.ErrTooLarge or
+// filter.ErrTooLarge where that would be too large, and nothing has changed then
 // (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic").
 func (s *Texts) Apply(ctx context.Context, x filter.Exchange) error {
-	if len(s.changes) == 0 {
-		return nil
+	all, err := s.changes, s.err
+	s.changes, s.err = nil, nil
+	defer x.Release(listed(cap(all)))
+	if err != nil || len(all) == 0 {
+		return err
 	}
 	// The last change of a text counts.
-	slices.SortStableFunc(s.changes, func(a, b change) int { return cmp.Compare(a.at, b.at) })
-	changes := s.changes[:0]
-	for i, c := range s.changes {
-		if i+1 == len(s.changes) || s.changes[i+1].at != c.at {
+	slices.SortStableFunc(all, func(a, b change) int { return cmp.Compare(a.at, b.at) })
+	changes := all[:0]
+	for i, c := range all {
+		if i+1 == len(all) || all[i+1].at != c.at {
 			changes = append(changes, c)
 		}
 	}
-	s.changes = nil
 	return s.change(ctx, x, changes)
 }
 
@@ -128,26 +172,23 @@ func (t *Text) is(b []byte) { t.bytes, t.read = b, true }
 // changes it, and it is valid as long as t.
 func (t *Text) Bytes() []byte {
 	if !t.read {
-		c := t.content.Texts[t.index]
-		b := t.content.TextBytes(t.texts.buffer, c)
-		if c.Escaped {
-			t.texts.buffer = b[:0]
-		}
-		t.is(b)
+		t.is(t.texts.read(t.content, t.content.Texts[t.index]))
 	}
 	return t.bytes
 }
 
 // Set gives the text other content, in UTF-8, which Texts.Apply puts there as it
 // is: see JSON. An empty one leaves an empty text. It is not copied, so the caller
-// leaves it alone until the request, the event or the answer is over.
+// leaves it alone until the request, the event or the answer is over. What it makes
+// for it the caller reserves until Apply has returned: from then on what is still
+// in use is reserved here.
 func (t *Text) Set(with []byte) {
 	s := t.texts
 	if n := len(s.changes); n > 0 && s.changes[n-1].at == t.at {
 		s.changes = s.changes[:n-1]
 	}
 	if !bytes.Equal(with, t.Bytes()) {
-		s.changes = append(s.changes, change{t.at, with})
+		s.add(change{t.at, with})
 	}
 }
 
@@ -178,7 +219,12 @@ type Budget interface {
 // what the Node allows for it (docs/architecture/06-ai-llm-gateway.md "Memory of
 // AI traffic").
 func Within(b Budget, n, most int64, work func(bound int64) (kept int64, err error)) error {
-	for bound := min(8*n+64<<10, most); ; bound = most {
+	return within(b, 8*n+64<<10, most, work)
+}
+
+// within is Within with another first bound.
+func within(b Budget, first, most int64, work func(bound int64) (kept int64, err error)) error {
+	for bound := min(first, most); ; bound = most {
 		if err := b.Reserve(bound); err != nil {
 			return err
 		}
@@ -197,13 +243,32 @@ func Within(b Budget, n, most int64, work func(bound int64) (kept int64, err err
 // body included.
 func changeBound(n int) int64 { return 4*int64(n) + 64<<10 }
 
-// changing runs work, which changes texts of a body of n bytes, with the memory
-// for it reserved from b while it runs.
-func changing(b Budget, n int, work func(most int64) error) error {
-	most := changeBound(n)
-	if err := b.Reserve(most); err != nil {
-		return err
+// rewritten returns body with the changes, as rewrite makes it of them within the
+// bound of the memory for that. The memory is reserved from b while it runs, and
+// held is how much of it stays so, for the new body: none where that is body
+// itself.
+func rewritten(b Budget, body []byte, changes []change, rewrite func(rs []dialect.Rewrite, most int64) ([]byte, error)) (out []byte, held int64, err error) {
+	most := changeBound(len(body))
+	room := most + listed(len(changes))
+	if err = b.Reserve(room); err != nil {
+		return nil, 0, err
 	}
-	defer b.Release(most)
-	return work(most)
+	if out, err = rewrite(rewrites(changes, 0), most); err == nil && !same(out, body) {
+		held = min(jsonval.AllocSize(int64(cap(out)), false), room)
+	}
+	b.Release(room - held)
+	return out, held, err
+}
+
+// same reports whether a and b are the same bytes, not only equal ones. Those of
+// two bodies that are both in use never are.
+func same(a, b []byte) bool { return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0]) }
+
+// replace makes body, for which held bytes are reserved, the body of the message.
+func replace(ctx context.Context, x filter.Exchange, body []byte, held int64) error {
+	err := x.Message().SetReservedBody(ctx, body, held)
+	if err != nil {
+		x.Release(held)
+	}
+	return err
 }

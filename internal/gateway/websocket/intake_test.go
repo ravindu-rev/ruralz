@@ -16,6 +16,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // inlet is an intake over the stream of a shared connection, whose
@@ -162,6 +164,33 @@ func TestIntakeReserves(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestIntakeReservesTheCopy checks that the buffer that a text outgrows stays reserved
+// beside the larger one until the text is in that.
+func TestIntakeReservesTheCopy(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	g := &allocs.Gauge[emit.Stripe]{}
+	b := body.NewBudget(8<<20, g)
+	text := message(sessionID, strings.Repeat("a", 1000*kib), false)
+	e := NewEngine(clocktest.New(epoch()))
+	g.Watch()
+	s, err := stream.Open(stream.Config{Budget: b, MaxChunk: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	in := e.newIntake(1<<20, s)
+	if got, err := in.next(&Message{Text: true, src: strings.NewReader(text)}); err != nil || len(got.data.raw) != 1000*kib {
+		t.Fatalf("an envelope of %d bytes = %d bytes, %v", len(text), len(got.data.raw), err)
+	}
+	if g.Peak != 1536*kib || b.Used() != 1024*kib {
+		t.Errorf("%d KiB are reserved at most and %d at the end, want 1536 and 1024", g.Peak/kib, b.Used()/kib)
+	}
+	if g.Heap.Over > 2*kib {
+		t.Errorf("the heap was %d bytes above what was reserved", g.Heap.Over)
+	}
+	in.done()
 }
 
 // TestIntakeOverTheLimit checks that an envelope over the read limit costs only

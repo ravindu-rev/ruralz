@@ -126,6 +126,14 @@ func (b *ledger) ReleaseStream(n int64, s emit.Stripe) {
 	b.Budget.ReleaseStream(n, s)
 }
 
+// BesideStream implements stream.Budget.
+func (b *ledger) BesideStream(n int64, s emit.Stripe, move func()) {
+	b.Budget.BesideStream(n, s, func() {
+		b.note()
+		move()
+	})
+}
+
 // desk is an Endpoint that counts the sessions on it.
 type desk struct{ sessions atomic.Int64 }
 

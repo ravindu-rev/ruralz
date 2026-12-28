@@ -9,6 +9,18 @@ import (
 	"testing"
 )
 
+// headsOf returns the heads that src shows, up to what is wrong with it.
+func headsOf(src string) ([]Head, error) {
+	var hs []Head
+	for h, err := range Heads(src) {
+		if err != nil {
+			return hs, err
+		}
+		hs = append(hs, h)
+	}
+	return hs, nil
+}
+
 // TestHeads: the operations a beginning of a document shows, and those whose
 // name or type may still go on, which it does not.
 func TestHeads(t *testing.T) {
@@ -37,14 +49,21 @@ func TestHeads(t *testing.T) {
 		{"a block string", `{a(s:"""}query X{""")}query B{`, []Head{{q, ""}, {q, "B"}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := Heads(c.src)
+			got, err := headsOf(c.src)
 			if err != nil || !slices.Equal(got, c.want) {
 				t.Errorf("Heads(%q) = %v, %v, want %v", c.src, got, err, c.want)
 			}
 		})
 	}
-	if _, err := Heads("query A{;"); err == nil {
-		t.Error("Heads reads over a character that starts no token")
+	if hs, err := headsOf("query A{;"); err == nil || !slices.Equal(hs, []Head{{q, "A"}}) {
+		t.Errorf("Heads = %v, %v for a character that starts no token, want the error after the head before it", hs, err)
+	}
+	for h, err := range Heads("{a}query B{c};") {
+		if err != nil || h != (Head{q, ""}) {
+			t.Errorf("the first head is %v, %v", h, err)
+		}
+		// Nothing follows for a reader that wants no more.
+		break
 	}
 }
 
@@ -66,7 +85,7 @@ subscription C { e }
 	}
 	seen := 0
 	for i := range len(doc) + 1 {
-		hs, err := Heads(doc[:i])
+		hs, err := headsOf(doc[:i])
 		if err != nil {
 			t.Fatalf("Heads of the first %d bytes: %v", i, err)
 		}
@@ -82,7 +101,7 @@ subscription C { e }
 
 // TestHeadsIsLinear: a beginning of any shape is read once, however deep.
 func TestHeadsIsLinear(t *testing.T) {
-	if hs, err := Heads("query A" + strings.Repeat("{a", 1_000_000)); err != nil || len(hs) != 1 {
+	if hs, err := headsOf("query A" + strings.Repeat("{a", 1_000_000)); err != nil || len(hs) != 1 {
 		t.Errorf("Heads of a million levels = %d heads, %v", len(hs), err)
 	}
 }

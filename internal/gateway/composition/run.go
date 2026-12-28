@@ -170,11 +170,12 @@ func (e *Engine) putRun(r *run) {
 	for i := range r.res {
 		res := &r.res[i]
 		closeBody(res.stream)
-		if res.buf != nil {
-			res.buf.Release()
-		}
-		res.acct.ReleaseAll()
+		buf, acct := res.buf, res.acct
 		*res = result{}
+		if buf != nil {
+			buf.Release()
+		}
+		acct.ReleaseAll()
 	}
 	r.steps.Reset()
 	r.c, r.o = nil, nil
@@ -301,8 +302,9 @@ func (r *run) settle(ctx context.Context, i int) bool {
 	if res.buf != nil && !r.c.steps[i].merges {
 		// Gated only for later steps, which have decoded it: no passthrough
 		// needs the bytes any more.
-		res.buf.Release()
+		buf := res.buf
 		res.buf, res.data = nil, nil
+		buf.Release()
 	}
 	if res.failed || !res.deferred {
 		return false

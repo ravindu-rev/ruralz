@@ -196,12 +196,12 @@ func (o *oracle) target(v any, d int) (nv any, drop bool, err error) {
 		if !ok {
 			return nil, false, &PathError{Reason: NotString, Segment: d - 1}
 		}
-		out, changed := o.r.Replace(nil, []byte(s))
-		if !changed {
+		out := limited(0)
+		if !o.r.Replace(out, []byte(s), false) {
 			return v, false, nil
 		}
 		o.n++
-		return string(out), false, nil
+		return string(out.Bytes()), false, nil
 	case opAppend:
 		a, ok := v.([]any)
 		if !ok {
@@ -218,12 +218,12 @@ func (o *oracle) target(v any, d int) (nv any, drop bool, err error) {
 		if err != nil {
 			o.tb.Fatalf("oracle: encode object: %v", err)
 		}
-		out, err := o.rw.Rewrite(nil, text)
-		if err != nil {
+		out := limited(0)
+		if err := o.rw.Rewrite(out, text); err != nil {
 			return nil, false, err
 		}
 		o.n++
-		return decodeTree(o.tb, out), false, nil
+		return decodeTree(o.tb, out.Bytes()), false, nil
 	default:
 		return v, false, nil
 	}

@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/problem"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -997,6 +999,61 @@ func TestInternalRequestBudget(t *testing.T) {
 		}
 	}
 	k.idle(snap)
+}
+
+// TestInternalAnswerMemory checks that the array of an internal response's body is
+// reserved before it is made, with its spare room and with the one it replaces
+// while the body moves over, whether the body comes whole or in parts; and that a
+// response the budget has no room for, at whatever point, leaves nothing reserved.
+func TestInternalAnswerMemory(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	const size = 1 << 20
+	content := []byte(strings.Repeat("0123456789abcdef", size/16))
+	send := func(b *allocs.Ledger, part int) (*filter.InternalResponse, error) {
+		w := &internalAnswer{}
+		w.body.Reset(b, 0)
+		for p := range slices.Chunk(content, part) {
+			if n, err := w.Write(p); err != nil {
+				if n != 0 || !errors.Is(err, filter.ErrBudget) {
+					t.Errorf("Write = %d, %v", n, err)
+				}
+				break
+			}
+		}
+		return w.response("")
+	}
+	for _, tt := range []struct {
+		name string
+		part int
+		// most is how many bytes are reserved for each of the body at most.
+		most float64
+	}{
+		{"whole", size, 1},
+		{"in the parts an Upstream's body is copied in", CopyBufferBytes, 2.3},
+		{"in small parts", 100, 2.3},
+	} {
+		b := &allocs.Ledger{Refusal: filter.ErrBudget}
+		if !raceEnabled {
+			b.Heap = allocs.Watch()
+		}
+		r, err := send(b, tt.part)
+		if err != nil || string(r.Body) != string(content) || r.Status != http.StatusOK {
+			t.Fatalf("%s: response = %+v, %v", tt.name, r, err)
+		}
+		if b.Reserved != int64(cap(r.Body)) || float64(b.Peak) > tt.most*size {
+			t.Errorf("%s: %d bytes reserved with a peak of %d for an array of %d", tt.name, b.Reserved, b.Peak, cap(r.Body))
+		}
+		if b.Heap != nil && b.Heap.Over > 1<<10 {
+			t.Errorf("%s: the heap was %d bytes above what was reserved", tt.name, b.Heap.Over)
+		}
+		calls := b.Calls
+		for after := 1; after < calls; after++ {
+			b := &allocs.Ledger{After: after, Refusal: filter.ErrBudget}
+			if r, err := send(b, tt.part); r != nil || !errors.Is(err, filter.ErrBudget) || b.Reserved != 0 {
+				t.Errorf("%s: refused after %d reservations: response %v, %v, with %d bytes still reserved", tt.name, after, r, err, b.Reserved)
+			}
+		}
+	}
 }
 
 // TestInternalRequestTime checks that the time of an internal request is its

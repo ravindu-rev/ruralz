@@ -135,7 +135,7 @@ func TestAppendRequest(t *testing.T) {
 			if string(b) != want {
 				t.Errorf("AppendRequest = %s, want %s", b, want)
 			}
-			if _, err := DecodeBody(b[1:]); err != nil {
+			if _, err := DecodeBody(b[1:], nil); err != nil {
 				t.Errorf("the request is none: %v", err)
 			}
 		})
@@ -218,7 +218,7 @@ func TestReadResult(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := ReadResult([]byte(tt.body), target)
+			got, err := ReadResult([]byte(tt.body), target, nil)
 			if tt.refused != "" {
 				if err == nil {
 					t.Fatalf("ReadResult = %s, want a failure", got.Value)

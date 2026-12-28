@@ -271,8 +271,8 @@ func TestCallResponse(t *testing.T) {
 			if text != tc.want || isError != tc.isError || res.StructuredContent != nil {
 				t.Errorf("result %q, isError %v, structured %s, want %q, %v", text, isError, res.StructuredContent, tc.want, tc.isError)
 			}
-			if got := x.Budget.Reserved; got != int64(len(r.Body)) {
-				t.Errorf("reserved %d, want the %d bytes of the answer", got, len(r.Body))
+			if got := x.Budget.Reserved; got != taken(r.Body) {
+				t.Errorf("reserved %d, want what the %d bytes of the answer take", got, len(r.Body))
 			}
 		})
 	}
@@ -395,42 +395,47 @@ func TestBudget(t *testing.T) {
 	f := server(t, doc)
 	args := `{"orderId":"1","carrier":"c","note":"` + strings.Repeat("n", 1000) + `"}`
 	const body = `{"id":1}`
-	// The steps that reserve: the arguments with their validation, the body, the
-	// result with its validation, the answer.
+	// The steps that reserve: the names of the message, the arguments, their
+	// validation, the path, the body, the result, its validation, the answer.
+	const steps, before = 8, 5
 	x := &reserving{Exchange: reply(call("t", args), http.StatusOK, body)}
 	r := f.Handle(t.Context(), phase.OnRequestBody, x)
-	if r.Outcome != filter.Respond || r.Response.Status != http.StatusOK || len(x.asked) != 4 {
-		t.Fatalf("Handle = %+v after reservations %v, want an answer after four", r, x.asked)
+	if r.Outcome != filter.Respond || r.Response.Status != http.StatusOK || len(x.asked) != steps {
+		t.Fatalf("Handle = %+v after reservations %v, want an answer after %d", r, x.asked, steps)
 	}
-	if got, want := x.asked[1], int64(len(args)); got != want {
-		t.Errorf("the body reserved %d, want at most the %d bytes of the arguments", got, want)
+	request := taken([]byte(x.Internals[0].Path)) + taken([]byte(args))
+	if got, want := x.Budget.Reserved, request+taken(r.Response.Body); got != want {
+		t.Errorf("reserved %d at the end, want the request and the answer, %d", got, want)
 	}
-	if got, want := x.Budget.Reserved, int64(len(args)+len(r.Response.Body)); got != want {
-		t.Errorf("reserved %d at the end, want the body and the answer, %d", got, want)
-	}
-	for i := range 4 {
+	for i := range steps {
 		x := &reserving{Exchange: reply(call("t", args), http.StatusOK, body), refuse: i + 1}
 		r := f.Handle(t.Context(), phase.OnRequestBody, x)
-		if r.Outcome != filter.CannotDecide || !errors.Is(r.Err, filter.ErrBudget) {
+		if r.Outcome != filter.CannotDecide || r.Code != CodeUndecided || !errors.Is(r.Err, filter.ErrBudget) {
 			t.Errorf("no room for reservation %d: %+v, want filter.ErrBudget", i+1, r)
 		}
-		if ran, want := len(x.Internals), min(i/2, 1); ran != want {
+		if ran, want := len(x.Internals), min(i/before, 1); ran != want {
 			t.Errorf("no room for reservation %d: %d internal requests, want %d", i+1, ran, want)
+		}
+		// What only the step held is given back: the request of the tool stays with
+		// that of the client.
+		if left := x.Budget.Reserved; left > request || (i >= before) != (left == request) {
+			t.Errorf("no room for reservation %d: %d bytes left reserved", i+1, left)
 		}
 	}
 }
 
-// reserving is an Exchange that records the reservations and refuses one.
+// reserving is an Exchange that records the reservations and refuses some.
 type reserving struct {
 	*filtertest.Exchange
 	asked []int64
-	// refuse is the number of the reservation that finds no room, 0 for none.
+	// refuse is the number of the first reservation that finds no room, 0 for
+	// none.
 	refuse int
 }
 
 func (x *reserving) Reserve(n int64) error {
 	x.asked = append(x.asked, n)
-	if len(x.asked) == x.refuse {
+	if x.refuse > 0 && len(x.asked) >= x.refuse {
 		return filter.ErrBudget
 	}
 	return x.Exchange.Reserve(n)

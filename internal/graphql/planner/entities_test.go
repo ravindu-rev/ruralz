@@ -4,33 +4,61 @@
 package planner
 
 import (
-	"bytes"
+	"encoding/json"
 	"errors"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 )
 
-// mustEntities returns the entities of list for a request whose body begins
-// with head, as if the engine had written each of the texts in for once.
+// mustEntities returns the objects of list as the entities of a request, with the text
+// that the request has once they are added to head. The engine has written each of the
+// texts in written for one object of the result, or those of list where there are none,
+// and has what the tally has called them.
 func mustEntities(t *testing.T, head, list string, without bool, written ...string) (string, *entities) {
 	t.Helper()
-	count := newTally()
-	var out bytes.Buffer
+	var objects []json.RawMessage
+	if err := json.Unmarshal([]byte(list), &objects); err != nil {
+		t.Fatal(err)
+	}
+	if written == nil {
+		for _, text := range objects {
+			written = append(written, string(text))
+		}
+	}
+	count, names := newTally(memory()), map[string]string{}
 	for _, text := range written {
-		count.begin(&out)
+		count.one.Clear()
 		for _, b := range []byte(text) {
 			if _, err := count.Write([]byte{b}); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if n := count.end(); n != int64(len(text)) {
-			t.Fatalf("%s has %d bytes", text, n)
+		n, err := count.add()
+		if err != nil {
+			t.Fatal(err)
 		}
+		var name strings.Builder
+		if err := count.name(n, &name); err != nil {
+			t.Fatal(err)
+		}
+		names[text] = name.String()
 	}
-	body, e, err := entitiesOf([]byte(list), without, count, []byte(head))
+	for i, text := range objects {
+		objects[i] = json.RawMessage(names[string(text)])
+	}
+	named, err := json.Marshal(objects)
 	if err != nil {
-		t.Fatalf("entitiesOf(%s) = %v", list, err)
+		t.Fatal(err)
+	}
+	e, err := entitiesOf(named, without, count)
+	if err != nil {
+		t.Fatalf("entitiesOf(%s) for %s = %v", named, list, err)
+	}
+	body := e.write([]byte(head))
+	if added := int64(len(body) - len(head)); added != e.length() {
+		t.Errorf("the objects of %s have %d bytes, and take %d", list, e.length(), added)
 	}
 	return string(body), e
 }
@@ -158,9 +186,20 @@ func TestNoEntities(t *testing.T) {
 			}
 		}
 	}
-	for _, list := range []string{``, `{}`, `null`, `[{"id":1}`, `[1,`, `[{]`} {
-		if body, e, err := entitiesOf([]byte(list), false, newTally(), nil); !errors.Is(err, errInput) || e != nil || body != nil {
-			t.Errorf("entitiesOf(%s) = %s, %v, %v, want %v", list, body, e, err, errInput)
+	// The tally has two texts, the second of which is a null.
+	for _, list := range []string{``, `{}`, `0`, `[0`, `[0,`, `[{]`, `[0,{}]`, `[{"id":1}]`, `["0"]`, `[true]`, `[-1]`, `[2]`, `[0.5]`} {
+		count := newTally(memory())
+		for _, text := range []string{`{"id":1}`, `null`} {
+			count.one.Clear()
+			if _, err := count.Write([]byte(text)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := count.add(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if e, err := entitiesOf([]byte(list), false, count); !errors.Is(err, errInput) || e != nil {
+			t.Errorf("entitiesOf(%s) = %v, %v, want %v", list, e, err, errInput)
 		}
 	}
 }

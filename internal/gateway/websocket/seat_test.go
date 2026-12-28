@@ -412,7 +412,7 @@ func TestSlowClientBesideAFastOne(t *testing.T) {
 func TestQueueReservesWhatItHolds(t *testing.T) {
 	l := newLobby(t)
 	u, g := l.first()
-	msg := strings.Repeat("a", 30*kib)
+	msg := strings.Repeat("a", 28*kib)
 	for _, want := range []int64{32, 64, 96, 128} {
 		// The queue has them from the moment the reader is at the next envelope.
 		u.say(g, msg)
@@ -427,6 +427,45 @@ func TestQueueReservesWhatItHolds(t *testing.T) {
 	}
 	u.wantWorks(g)
 	waitFor(t, "return of the bytes", func() bool { return l.budget.Used() == stream.Reservation })
+}
+
+// TestMessageNeedsRoomTwice checks what a message of the Upstream needs of the buffer
+// budget: its connection room for the text of its envelope, in an array that doubles
+// until that fits, and its session room for the message, which takes whole pages in the
+// queue and a record beside them (docs/architecture/07-multi-protocol.md "End of a
+// multiplexed session"). Where either is missing the session ends.
+func TestMessageNeedsRoomTwice(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		size int
+		// line is all the room of the connection, and session that of the session.
+		line, session int64
+		fits          bool
+	}{
+		{"what both have anyway", 28 * kib, 32 * kib, 32 * kib, true},
+		{"an increment more for either", 56 * kib, 64 * kib, 64 * kib, true},
+		{"none more for the envelope", 56 * kib, 32 * kib, 64 * kib, false},
+		{"none more for the message", 56 * kib, 64 * kib, 32 * kib, false},
+		{"a page more than the session has room for", 56*kib + 1, 64 * kib, 64 * kib, false},
+		{"room for that page", 56*kib + 1, 64 * kib, 96 * kib, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := newLobby(t, func(o *lobbyOptions) { o.wire, o.total = tt.line, tt.session })
+			u, g := l.first()
+			msg := strings.Repeat("a", tt.size)
+			u.say(g, msg)
+			if !tt.fits {
+				g.wantGoodbye(Close{Code: CodeTryAgain})
+				u.wantBye(g, Close{Code: CodeTryAgain, Reason: "RZ-RT-035"})
+				g.wantOver(CodeTryAgain, "RZ-RT-035")
+				return
+			}
+			if op, got, _ := g.Message(); op != text || string(got) != msg {
+				t.Errorf("the client got a message of type %d with %d bytes, want the text", op, len(got))
+			}
+			u.wantWorks(g)
+		})
+	}
 }
 
 // TestGoingAwayWithMessagesThatWait checks a session that is asked to go away while

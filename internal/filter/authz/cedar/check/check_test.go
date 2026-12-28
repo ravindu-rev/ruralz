@@ -137,6 +137,48 @@ func TestReadsBody(t *testing.T) {
 	}
 }
 
+// TestParsed checks where in the request body the analysis finds the texts that a
+// policy has Cedar parse as an address or a decimal, whose error would quote them.
+func TestParsed(t *testing.T) {
+	for name, tt := range map[string]struct {
+		when string
+		want [][]string
+	}{
+		"none":               {`context.request.body.a == "x"`, nil},
+		"literals":           {`context.source.ip.isInRange(ip("192.0.2.0/24")) && context.request.body.n.lessThan(decimal("1.5"))`, nil},
+		"a header":           {`ip(context.request.headers["x-from"]).isIpv4()`, nil},
+		"a member":           {`decimal(context.request.body.amount).lessThan(decimal("1.5"))`, [][]string{{"amount"}}},
+		"members":            {`ip(context.request.body.from["the address"]).isIpv4() || decimal(context.request.body.a).lessThan(decimal(context.request.body.b))`, [][]string{{"a"}, {"b"}, {"from", "the address"}}},
+		"one twice":          {`ip(context.request.body.a).isIpv4() || ip(context.request.body.a).isIpv6()`, [][]string{{"a"}}},
+		"the body itself":    {`ip(context.request.body).isIpv4()`, [][]string{{}}},
+		"one of two":         {`ip(if context.request.body has b then context.request.body.b else context.request.body.c).isIpv4()`, [][]string{{"b"}, {"c"}}},
+		"of a part":          {`ip((if context.request.body.x then context.request.body.b else {"c": "1"}).c).isIpv4()`, [][]string{{"b"}, {"x"}}},
+		"of a record":        {`ip({"c": context.request.body.a}.c).isIpv4()`, [][]string{{"a"}}},
+		"of the request":     {`ip((if true then context.request else context.request).body.a).isIpv4()`, [][]string{{}}},
+		"of the context":     {`ip((if true then context else context).request.body.a).isIpv4()`, [][]string{{}}},
+		"a time, not quoted": {`datetime(context.request.body.at) < datetime("2026-01-01")`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ce, fs, err := New().Inline(t.Context(), &v1alpha1.AuthzCedarConfig{Policies: "permit(principal, action, resource) when { " + tt.when + " };"})
+			if err != nil || len(fs) > 0 {
+				t.Fatalf("Inline: %+v, %v", fs, err)
+			}
+			prog := ce.Value.(*Program)
+			if !slices.EqualFunc(prog.Parsed, tt.want, slices.Equal) {
+				t.Errorf("Parsed = %q, want %q", prog.Parsed, tt.want)
+			}
+			// The policy runs with the others, or alone.
+			run := 0
+			if len(tt.want) > 0 {
+				run = 1
+			}
+			if len(prog.Runs) != 1+run || prog.Runs[run].Get("policies:0") == nil {
+				t.Errorf("%d runs, want the policy in the one at %d", len(prog.Runs), run)
+			}
+		})
+	}
+}
+
 // layer is a policy artifact layer.
 func layer(mediaType, title, data string) hub.PolicyLayer {
 	return hub.PolicyLayer{MediaType: mediaType, Title: title, Data: []byte(data)}

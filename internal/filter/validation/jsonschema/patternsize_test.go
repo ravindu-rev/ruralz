@@ -545,8 +545,7 @@ func TestHandleMatcherCharge(t *testing.T) {
 	}
 	f := buildFilter(t, schema, 0)
 	x, _ := exchange("application/json", []byte(`{}`))
-	px := &peakExchange{Exchange: x}
-	if r := f.Handle(t.Context(), phase.OnRequestBody, px); r.Outcome != filter.Continue || px.peak > 64<<10 {
-		t.Errorf("Handle({}) = %+v, reserved %d, want Continue with a few kilobytes", r, px.peak)
+	if r := f.Handle(t.Context(), phase.OnRequestBody, x); r.Outcome != filter.Continue || x.Budget.Peak > 64<<10 {
+		t.Errorf("Handle({}) = %+v, reserved %d, want Continue with a few kilobytes", r, x.Budget.Peak)
 	}
 }

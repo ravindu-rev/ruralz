@@ -35,6 +35,19 @@ type Request struct {
 	// found is set once a document was found by its hash: it is not the
 	// client's to register.
 	found bool
+	// mem is what is reserved for the Request and its Operation.
+	mem account
+}
+
+// Free gives back what is reserved for r and for its Operation, once nothing refers
+// to them any more but to the texts in kept, for which their memory stays reserved
+// until a later Free. Such a text is one of its own, as Operation.Text is.
+func (r *Request) Free(kept ...string) {
+	held := int64(0)
+	for _, s := range kept {
+		held += jsonval.StringSize(int64(len(s)))
+	}
+	r.mem.backTo(held)
 }
 
 // The members of a GraphQL request, which are the parameters of a query
@@ -64,21 +77,24 @@ const (
 )
 
 // Read returns the GraphQL request that an HTTP request carries: in the query
-// string of a GET, or in the body of a POST whose Content-Type is JSON. Its
-// error is an *Error (docs/architecture/07-multi-protocol.md "Reading a
-// request").
+// string of a GET, or in the body of a POST whose Content-Type is JSON
+// (docs/architecture/07-multi-protocol.md "Reading a request").
+//
+// Whatever it takes beside the body is reserved in m first, until Request.Free
+// gives it back; a nil m reserves nothing. Its error is an *Error, or that of m as
+// it is, and nothing stays reserved with one.
 //
 // A request stands in one place and reads one way. Whatever another reader
 // may take for a part of it is refused, since the operation that runs there
 // would not be the one that was checked: a parameter in the query string of a
 // POST, the body of a GET, a second spelling of a name.
-func Read(method, contentType, rawQuery string, body []byte) (*Request, error) {
+func Read(method, contentType, rawQuery string, body []byte, m Memory) (*Request, error) {
 	switch method {
 	case http.MethodGet:
 		if len(body) > 0 {
 			return nil, refuse("a GET has its GraphQL request in the query string, and this one has a body too")
 		}
-		return DecodeQuery(rawQuery)
+		return DecodeQuery(rawQuery, m)
 	case http.MethodPost:
 	default:
 		return nil, refuse("a GraphQL request is a GET or a POST")
@@ -93,15 +109,15 @@ func Read(method, contentType, rawQuery string, body []byte) (*Request, error) {
 	if named {
 		return nil, refuse("the query string of a POST names a part of the GraphQL request that its body holds")
 	}
-	return DecodeBody(body)
+	return DecodeBody(body, m)
 }
 
 // DecodeBody returns the GraphQL request that a JSON request body holds. The
-// Request keeps parts of body, which must not change. Its error is an *Error:
-// CodeNotJSON for a body that is not strict JSON, CodeRefused for one that is
-// no request.
-func DecodeBody(body []byte) (*Request, error) {
-	v, err := view(body, true)
+// Request keeps parts of body, which must not change. Its memory and its errors
+// are those of Read: CodeNotJSON for a body that is not strict JSON, CodeRefused
+// for one that is no request.
+func DecodeBody(body []byte, m Memory) (*Request, error) {
+	v, err := view(body, true, m)
 	if err != nil {
 		return nil, err
 	}
@@ -126,19 +142,27 @@ type bodyView struct {
 	opened bool
 }
 
-// view reads a request body, or with complete false the beginning of one. Its
-// error is an *Error, given for a beginning only when every body that begins
-// so is refused.
-func view(data []byte, complete bool) (*bodyView, error) {
+// view reads a request body, or with complete false the beginning of one, with the
+// memory of m. Its error is an *Error, given for a beginning only when every body
+// that begins so is refused, or that of m.
+func view(data []byte, complete bool, m Memory) (_ *bodyView, err error) {
 	if !complete {
 		data = wholeRunes(data)
 	}
-	v := &bodyView{}
-	s := jsonval.NewScanner(data, jsonval.ScanOptions{})
+	v := &bodyView{request: Request{mem: account{memory: m}}}
+	defer func() {
+		if err != nil {
+			v.request.Free()
+		}
+	}()
+	s := jsonval.NewScanner(data, jsonval.ScanOptions{Budget: &v.request.mem})
 	// The first member that is no part of a request; a body that is not
 	// strict JSON to its end is refused as that first.
 	var wrong *Error
-	err := func() error {
+	// query is where the document ends that data ends within, behind the name of
+	// its member.
+	query := -1
+	err = func() error {
 		t, err := s.Next()
 		if err != nil {
 			return err
@@ -161,8 +185,8 @@ func view(data []byte, complete bool) (*bodyView, error) {
 			if t.Kind == jsonval.KindObjectEnd {
 				return afterEnd(s)
 			}
-			name := s.Text(t)
-			err = v.request.member(s, data, name)
+			name, other := partNamed(data[t.Offset+1 : t.End-1])
+			err = v.request.member(s, data, name, other)
 			var e *Error
 			switch {
 			case errors.As(err, &e):
@@ -171,7 +195,7 @@ func view(data []byte, complete bool) (*bodyView, error) {
 				}
 			case err != nil:
 				if name == memberQuery {
-					v.open, v.opened = openString(data[t.End:])
+					query = t.End
 				}
 				return err
 			default:
@@ -181,15 +205,26 @@ func view(data []byte, complete bool) (*bodyView, error) {
 			}
 		}
 	}()
+	// The names that the scanner has in mind go back.
+	s.Reset(nil, jsonval.ScanOptions{})
 	if err != nil {
 		var e *jsonval.Error
-		if complete || !errors.As(err, &e) || e.Kind != jsonval.ErrSyntax || e.Offset < len(data) { //nolint:errorlint // the Kind itself: an error for invalid UTF-8 wraps ErrSyntax too.
-			return nil, notStrict(err)
+		if !errors.As(err, &e) {
+			// The memory has no more.
+			return nil, err
+		}
+		if complete || e.Kind != jsonval.ErrSyntax || e.Offset < len(data) { //nolint:errorlint // the Kind itself: an error for invalid UTF-8 wraps ErrSyntax too.
+			return nil, notStrict(e)
 		}
 		v.cut = true
 	}
 	if wrong != nil {
 		return nil, wrong
+	}
+	if v.cut && query >= 0 {
+		if v.open, v.opened, err = v.request.openString(data[query:]); err != nil {
+			return nil, err
+		}
 	}
 	return v, nil
 }
@@ -202,11 +237,31 @@ func afterEnd(s *jsonval.Scanner) error {
 	return nil
 }
 
-// member reads the value of the member called name into r. Its error is an
-// *Error, after which s is past the value, or the scanner's own. A member no
-// request has is skipped, unless its name is that of a part in other letters:
-// there are JSON readers that take the one for the other.
-func (r *Request) member(s *jsonval.Scanner, data []byte, name string) error {
+// partNamed returns the name of the part of a GraphQL request that a member is
+// whose name is raw between its quotes, or the empty string. other says that it is
+// one in other letters, which nobody may take for the part.
+func partNamed(raw []byte) (name string, other bool) {
+	for _, part := range parts() {
+		if jsonval.TextIs(raw, part) {
+			return part, false
+		}
+	}
+	// A character of the name of a part, in whatever letter, takes no more bytes
+	// than an escape has.
+	const longest = len(memberOperationName) * len(`\u0000`)
+	if len(raw) > longest {
+		return "", false
+	}
+	var text [longest]byte
+	return "", partCalled(string(jsonval.AppendUnescaped(text[:0], raw))) != ""
+}
+
+// member reads the value of a member into r, the part called name or, for an empty
+// name, none. Its error is an *Error, after which s is past the value, or that of
+// the scanner or of the memory. A member no request has is skipped, unless its name
+// is that of a part in other letters: there are JSON readers that take the one for
+// the other.
+func (r *Request) member(s *jsonval.Scanner, data []byte, name string, other bool) error {
 	t, err := s.Next()
 	if err != nil {
 		return err
@@ -219,8 +274,8 @@ func (r *Request) member(s *jsonval.Scanner, data []byte, name string) error {
 		}
 		switch t.Kind {
 		case jsonval.KindString:
-			*into = s.Text(t)
-			return nil
+			*into, err = r.text(data[t.Offset+1 : t.End-1])
+			return err
 		case jsonval.KindNull:
 			return nil
 		default:
@@ -254,14 +309,14 @@ func (r *Request) member(s *jsonval.Scanner, data []byte, name string) error {
 			if n.Kind == jsonval.KindObjectEnd {
 				break
 			}
-			isHash := s.Text(n) == memberPersisted
+			isHash := jsonval.TextIs(data[n.Offset+1:n.End-1], memberPersisted)
 			v, err := s.Next()
 			if err != nil {
 				return err
 			}
 			if !isHash {
 				err = skipValue(s, v)
-			} else if r.Hash, err = persistedHash(s, v); refusedBy(err) {
+			} else if r.Hash, err = persistedHash(s, data, v); refusedBy(err) {
 				wrong, err = err, nil
 			}
 			if err != nil {
@@ -271,17 +326,25 @@ func (r *Request) member(s *jsonval.Scanner, data []byte, name string) error {
 		r.Extensions = data[t.Offset:s.Offset()]
 		return wrong
 	default:
-		if partCalled(name) != "" {
+		if other {
 			return wrongValue(s, t, messageMemberCase)
 		}
 		return skipValue(s, t)
 	}
 }
 
-// persistedHash reads the value of extensions.persistedQuery, whose first
+// text returns the string that raw writes between its quotes.
+func (r *Request) text(raw []byte) (string, error) {
+	if err := r.mem.Reserve(jsonval.StringSize(int64(jsonval.UnescapedLen(raw)))); err != nil {
+		return "", err
+	}
+	return jsonval.Unescaped(raw), nil
+}
+
+// persistedHash reads the value of extensions.persistedQuery in data, whose first
 // token is t: null, or an object with the version 1 of the protocol and the
 // hash of the document. A refusal leaves s past the value.
-func persistedHash(s *jsonval.Scanner, t jsonval.Token) (string, error) {
+func persistedHash(s *jsonval.Scanner, data []byte, t jsonval.Token) (string, error) {
 	switch t.Kind {
 	case jsonval.KindNull:
 		return "", nil
@@ -298,16 +361,20 @@ func persistedHash(s *jsonval.Scanner, t jsonval.Token) (string, error) {
 		if n.Kind == jsonval.KindObjectEnd {
 			break
 		}
-		name := s.Text(n)
+		name := data[n.Offset+1 : n.End-1]
 		v, err := s.Next()
 		if err != nil {
 			return "", err
 		}
+		text := data[v.Offset:v.End]
 		switch {
-		case name == "version":
-			version = v.Kind == jsonval.KindNumber && s.Text(v) == "1"
-		case name == "sha256Hash" && v.Kind == jsonval.KindString:
-			hash = s.Text(v)
+		case jsonval.TextIs(name, "version"):
+			version = string(text) == "1"
+		case jsonval.TextIs(name, "sha256Hash") && v.Kind == jsonval.KindString:
+			// A hash is no longer than this, however it is written.
+			if len(text) <= len(`""`)+hashLen*len(`\u0000`) {
+				hash = jsonval.Unescaped(text[1 : len(text)-1])
+			}
 		default:
 		}
 		if err := skipValue(s, v); err != nil {
@@ -350,27 +417,38 @@ func skipValue(s *jsonval.Scanner, t jsonval.Token) error {
 
 // notStrict returns the refusal of a body that the scanner does not read. Its
 // message holds the scanner's reason, which is fixed text.
-func notStrict(err error) *Error {
-	message := messageNotStrict
-	var e *jsonval.Error
-	if errors.As(err, &e) {
-		message += ": " + e.Msg
-	}
-	return &Error{Code: CodeNotJSON, Message: message}
+func notStrict(e *jsonval.Error) *Error {
+	return &Error{Code: CodeNotJSON, Message: messageNotStrict + ": " + e.Msg}
 }
 
 // DecodeQuery returns the GraphQL request that the query string of a GET
 // holds in the parameters query, operationName, variables and extensions, the
 // last two as JSON texts. An empty parameter is one that is not there, and
-// one the request has twice is refused. Its error is an *Error.
-func DecodeQuery(rawQuery string) (*Request, error) {
-	r := &Request{get: true}
+// one the request has twice is refused. Its memory and its errors are those of
+// Read. The Request may keep rawQuery.
+func DecodeQuery(rawQuery string, m Memory) (_ *Request, err error) {
+	r := &Request{get: true, mem: account{memory: m}}
+	// Each parameter is there twice for a moment: its value, and that as the text
+	// of a JSON object. An allocation takes a quarter more than its bytes at most,
+	// and 16 bytes.
+	n := int64(len(rawQuery))
+	copies := 2 * (n + n/4 + partCount*16)
+	defer func() {
+		if err != nil {
+			r.Free()
+		}
+	}()
+	if err := r.mem.Reserve(copies); err != nil {
+		return nil, err
+	}
+	kept := int64(0)
 	seen := map[string]bool{}
-	err := parameters(rawQuery, func(name, value string) error {
+	err = parameters(rawQuery, func(name, value string) error {
 		if seen[name] {
 			return refuse("a parameter of the query string stands there twice")
 		}
 		seen[name] = true
+		kept += jsonval.AllocSize(int64(len(value)), false)
 		switch name {
 		case memberQuery:
 			r.Query = value
@@ -387,20 +465,23 @@ func DecodeQuery(rawQuery string) (*Request, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.mem.Release(copies - kept)
 	return r, nil
 }
 
 // parameter reads the JSON text of the parameter variables or extensions.
 func (r *Request) parameter(name string, text []byte) error {
-	s := jsonval.NewScanner(text, jsonval.ScanOptions{})
-	err := r.member(s, text, name)
+	s := jsonval.NewScanner(text, jsonval.ScanOptions{Budget: &r.mem})
+	err := r.member(s, text, name, false)
 	if err == nil {
 		err = afterEnd(s)
 	}
-	if err == nil || refusedBy(err) {
-		return err
+	s.Reset(nil, jsonval.ScanOptions{})
+	var e *jsonval.Error
+	if errors.As(err, &e) {
+		return refuse("the parameter " + name + " is not strict JSON")
 	}
-	return refuse("the parameter " + name + " is not strict JSON")
+	return err
 }
 
 // parameters calls f for each parameter of a query string that names a part
@@ -443,10 +524,18 @@ func parameters(rawQuery string, f func(name, value string) error) error {
 	return nil
 }
 
+// partCount is how many parts a GraphQL request has.
+const partCount = 4
+
+// parts returns the names of the parts of a GraphQL request.
+func parts() [partCount]string {
+	return [...]string{memberQuery, memberOperationName, memberVariables, memberExtensions}
+}
+
 // partCalled returns the name of the part of a GraphQL request that name is
 // but for the case of its letters, or the empty string.
 func partCalled(name string) string {
-	for _, part := range [...]string{memberQuery, memberOperationName, memberVariables, memberExtensions} {
+	for _, part := range parts() {
 		if strings.EqualFold(name, part) {
 			return part
 		}

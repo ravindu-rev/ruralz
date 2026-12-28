@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -73,6 +74,17 @@ type Decoder interface {
 // (Route.StreamTimeout).
 type Streamed interface {
 	Streamed() bool
+}
+
+// Keeper is what the value of a Decoder implements that keeps what it has read
+// of a body, for the Policies after the one that asked for it first. When
+// another body, or another response, is about to take the place of the request's,
+// or with response of the response's, LetGo tells it. The value drops what it has
+// of that body, whose bytes go back to limits.maxBufferedBytes, and gives back to
+// b, the account of the request, what is reserved for it
+// (docs/architecture/02-configuration-model.md "Body buffering and limits").
+type Keeper interface {
+	LetGo(b expr.Budget, response bool)
 }
 
 // Server serves the requests of a Route whose protocol frames its exchange
@@ -167,6 +179,11 @@ type Call interface {
 	// refuses the request when b is over limits.maxRequestBodyBytes, 413
 	// RZ-RT-003, or cannot be reserved, 503 RZ-RT-004, else nil. The caller
 	// must not change b afterwards.
+	//
+	// GateBody reserves b from then on. While the Server reads it, and all
+	// that it holds beside it, such as the compressed message, it reserves
+	// the memory itself before it takes it, with Exchange().Reserve, and
+	// gives that back once GateBody has returned.
 	GateBody(ctx context.Context, b []byte) *filter.Response
 	// Phase runs one request Phase, onRequestHeaders, onRequestBody or
 	// onRoute, and returns the response a Filter ended the request with,

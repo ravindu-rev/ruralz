@@ -4,6 +4,7 @@
 package supergraph
 
 import (
+	"errors"
 	"math"
 	"strconv"
 
@@ -27,45 +28,76 @@ const (
 // declare say nothing. Its error is a *graphql.Error or the budget's.
 func (c *checker) coerce(raw []byte) error {
 	defs := c.o.Definition.Variables
-	given, ok := c.members(raw)
-	if !ok {
+	defer c.scan.Reset(nil, jsonval.ScanOptions{})
+	if !c.members(raw) {
 		return c.refuse(c.o.Definition.Offset, messageVariables)
 	}
-	c.values = newValues(c.budget)
+	c.values = newValues(c.budget, &c.mem)
 	w := &c.values.out
 	for i := range defs {
 		def := &defs[i]
-		text, ok := given[def.Name]
-		if !ok && def.Default == nil {
+		of := c.variables[def.Name]
+		text := of.given
+		of.given = nil
+		if text == nil && def.Default == nil {
 			if def.Type.NonNull {
 				return c.refuse(def.Offset, messageVariableGiven)
 			}
 			continue
 		}
 		c.values.open(def.Name)
-		if ok {
+		ok := false
+		if text != nil {
 			ok = c.variable(w, text, def)
 		} else {
 			ok = c.literal(w, def.Default, def.Type)
 		}
 		switch {
-		case w.err != nil:
-			return w.err
+		case w.err() != nil:
+			return w.err()
 		case !ok:
 			return c.refuse(def.Offset, messageVariable)
 		default:
 		}
 		c.values.close()
 	}
-	return nil
+	return c.mem.failure()
+}
+
+// scanner returns the scanner of c on text, which it reads until the next call.
+func (c *checker) scanner(text []byte) *jsonval.Scanner {
+	c.scan.Reset(text, jsonval.ScanOptions{Budget: &c.mem})
+	return &c.scan
+}
+
+// reads reports whether err, that of a scanner, says that there is a token. One of
+// the budget is no fault of the text.
+func (c *checker) reads(err error) bool {
+	if wrong := (*jsonval.Error)(nil); err != nil && !errors.As(err, &wrong) {
+		c.mem.fail(err)
+	}
+	return err == nil
+}
+
+// stringOf returns what the string or the name t reads as that s has read. It is
+// valid until the next call.
+func (c *checker) stringOf(s *jsonval.Scanner, t jsonval.Token) []byte {
+	raw := s.Bytes(t)
+	raw = raw[1 : len(raw)-1]
+	if !t.Escaped {
+		return raw
+	}
+	c.scratch.Clear()
+	c.scratch.Extend(jsonval.UnescapedLen(raw), func(dst []byte) ([]byte, error) { return jsonval.AppendUnescaped(dst, raw), nil })
+	return c.scratched()
 }
 
 // variable writes the JSON text that the request gives the variable def, and
 // reports whether it is a value of its type.
 func (c *checker) variable(w *output, text []byte, def *syntax.VariableDefinition) bool {
-	s := jsonval.NewScanner(text, jsonval.ScanOptions{})
+	s := c.scanner(text)
 	t, err := s.Next()
-	if err != nil {
+	if !c.reads(err) {
 		return false
 	}
 	if t.Kind == jsonval.KindNull && def.Type.NonNull {
@@ -75,36 +107,34 @@ func (c *checker) variable(w *output, text []byte, def *syntax.VariableDefinitio
 	return c.json(w, s, t, def.Type)
 }
 
-// members returns the texts of the members of the JSON object raw that are
-// variables of the operation, and whether raw is one; a nil raw is an empty
-// one.
-func (c *checker) members(raw []byte) (map[string][]byte, bool) {
+// members has each variable of the operation know its text in the JSON object raw,
+// and reports whether raw is one; a nil raw is an empty one.
+func (c *checker) members(raw []byte) bool {
 	if raw == nil {
-		return nil, true
+		return true
 	}
-	out := make(map[string][]byte, len(c.variables))
-	s := jsonval.NewScanner(raw, jsonval.ScanOptions{})
-	if t, err := s.Next(); err != nil || t.Kind != jsonval.KindObjectStart {
-		return nil, false
+	s := c.scanner(raw)
+	if t, err := s.Next(); !c.reads(err) || t.Kind != jsonval.KindObjectStart {
+		return false
 	}
 	for {
 		t, err := s.Next()
-		if err != nil {
-			return nil, false
+		if !c.reads(err) {
+			return false
 		}
 		if t.Kind == jsonval.KindObjectEnd {
-			return out, true
+			return true
 		}
-		name := s.Text(t)
-		if t, err = s.Next(); err != nil {
-			return nil, false
+		of := c.variables[string(c.stringOf(s, t))]
+		if t, err = s.Next(); !c.reads(err) {
+			return false
 		}
-		text, ok := valueText(s, t)
+		text, ok := c.valueText(s, t)
 		if !ok {
-			return nil, false
+			return false
 		}
-		if c.variables[name] != nil {
-			out[name] = text
+		if of != nil {
+			of.given = text
 		}
 	}
 }
@@ -116,7 +146,7 @@ func (c *checker) members(raw []byte) (map[string][]byte, bool) {
 func (c *checker) json(w *output, s *jsonval.Scanner, t jsonval.Token, typ *syntax.Type) bool {
 	if t.Kind == jsonval.KindNull {
 		w.text("null")
-		return !typ.NonNull && w.err == nil
+		return !typ.NonNull && w.err() == nil
 	}
 	if typ.Elem != nil {
 		return c.jsonList(w, s, t, typ.Elem)
@@ -126,12 +156,12 @@ func (c *checker) json(w *output, s *jsonval.Scanner, t jsonval.Token, typ *synt
 	case named.def.Kind == syntax.InputDefinition:
 		return c.jsonObject(w, s, t, named)
 	case named.def.Kind == syntax.EnumDefinition:
-		if t.Kind != jsonval.KindString || !named.values[s.Text(t)] {
+		if t.Kind != jsonval.KindString || !named.values[string(c.stringOf(s, t))] {
 			return false
 		}
 		w.bytes(s.Bytes(t))
 	case !builtin(typ.Name):
-		if !compact(w, s, t) {
+		if !c.compact(w, s, t) {
 			return false
 		}
 	default:
@@ -139,7 +169,7 @@ func (c *checker) json(w *output, s *jsonval.Scanner, t jsonval.Token, typ *synt
 			return false
 		}
 	}
-	return w.err == nil
+	return w.err() == nil
 }
 
 // jsonList is json for a list of values of the type elem.
@@ -148,16 +178,16 @@ func (c *checker) jsonList(w *output, s *jsonval.Scanner, t jsonval.Token, elem 
 	if t.Kind != jsonval.KindArrayStart {
 		ok := c.json(w, s, t, elem)
 		w.text("]")
-		return ok && w.err == nil
+		return ok && w.err() == nil
 	}
 	for i := 0; ; i++ {
 		t, err := s.Next()
-		if err != nil {
+		if !c.reads(err) {
 			return false
 		}
 		if t.Kind == jsonval.KindArrayEnd {
 			w.text("]")
-			return w.err == nil
+			return w.err() == nil
 		}
 		if i > 0 {
 			w.text(",")
@@ -177,14 +207,14 @@ func (c *checker) jsonObject(w *output, s *jsonval.Scanner, t jsonval.Token, of 
 	needed := 0
 	for i := 0; ; i++ {
 		t, err := s.Next()
-		if err != nil {
+		if !c.reads(err) {
 			return false
 		}
 		if t.Kind == jsonval.KindObjectEnd {
 			w.text("}")
-			return needed == of.required && (!of.oneOf || i == 1) && w.err == nil
+			return needed == of.required && (!of.oneOf || i == 1) && w.err() == nil
 		}
-		def := of.fields[s.Text(t)]
+		def := of.fields[string(c.stringOf(s, t))]
 		if def == nil {
 			return false
 		}
@@ -192,7 +222,7 @@ func (c *checker) jsonObject(w *output, s *jsonval.Scanner, t jsonval.Token, of 
 			needed++
 		}
 		w.member(i, def.Name)
-		if t, err = s.Next(); err != nil || of.oneOf && t.Kind == jsonval.KindNull {
+		if t, err = s.Next(); !c.reads(err) || of.oneOf && t.Kind == jsonval.KindNull {
 			return false
 		}
 		if !c.json(w, s, t, def.Type) {
@@ -221,23 +251,23 @@ func jsonScalar(w *output, s *jsonval.Scanner, t jsonval.Token, name string) boo
 		if name != "String" && name != "ID" {
 			return false
 		}
-		w.str(s.Text(t))
+		w.quoted(s.Bytes(t), t.Escaped)
 		return true
 	case t.Kind != jsonval.KindNumber:
 		return false
 	default:
 	}
-	number := string(s.Bytes(t))
+	number := s.Bytes(t)
 	switch name {
 	case "Int":
-		n, err := strconv.ParseFloat(number, 64)
-		if err != nil || n != math.Trunc(n) || n < math.MinInt32 || n > math.MaxInt32 {
+		n, ok := jsonval.Double(number)
+		if !ok || n != math.Trunc(n) || n < math.MinInt32 || n > math.MaxInt32 {
 			return false
 		}
 		w.text(strconv.FormatInt(int64(n), 10))
 		return true
 	case "Float":
-		w.text(number)
+		w.bytes(number)
 		return finite(number)
 	case "ID":
 		id, ok := whole(number)
@@ -248,15 +278,20 @@ func jsonScalar(w *output, s *jsonval.Scanner, t jsonval.Token, name string) boo
 	}
 }
 
+// int64Len is how long the number of 64 bits with the longest text is.
+const int64Len = len("-9223372036854775808")
+
 // whole returns the whole number that the JSON number text is without a
 // point and an exponent, and whether it is one that a reader of 64-bit
 // numbers takes for the same.
-func whole(text string) (string, bool) {
-	if _, err := strconv.ParseInt(text, 10, 64); err == nil {
-		return text, true
+func whole(text []byte) (string, bool) {
+	if len(text) <= int64Len {
+		if _, err := strconv.ParseInt(string(text), 10, 64); err == nil {
+			return string(text), true
+		}
 	}
-	n, err := strconv.ParseFloat(text, 64)
-	if err != nil || n != math.Trunc(n) || math.Abs(n) > jsonval.MaxSafeInteger {
+	n, ok := jsonval.Double(text)
+	if !ok || n != math.Trunc(n) || math.Abs(n) > jsonval.MaxSafeInteger {
 		return "", false
 	}
 	return strconv.FormatInt(int64(n), 10), true
@@ -266,26 +301,27 @@ func whole(text string) (string, bool) {
 // without spaces, and reports whether it is one: what a scalar of the graph
 // takes is for its subgraph to say. It counts the spaces and the longer
 // escapes of the value too.
-func compact(w *output, s *jsonval.Scanner, t jsonval.Token) bool {
-	text, ok := valueText(s, t)
-	if !ok || !w.take(len(text)) {
+func (c *checker) compact(w *output, s *jsonval.Scanner, t jsonval.Token) bool {
+	text, ok := c.valueText(s, t)
+	if !ok || !w.count(len(text)) {
 		return false
 	}
-	var c jsonval.Compactor
-	buf, err := c.Append(w.buf, text)
-	if err != nil {
-		return false
-	}
-	w.buf = buf
-	return true
+	ok = false
+	w.buf.Extend(len(text), func(dst []byte) ([]byte, error) {
+		compactor := jsonval.Compactor{Options: jsonval.ScanOptions{Budget: &c.mem}}
+		dst, err := compactor.Append(dst, text)
+		ok = c.reads(err)
+		return dst, nil
+	})
+	return ok
 }
 
 // valueText returns the text of the value whose first token t was read from
 // s, and leaves s behind it.
-func valueText(s *jsonval.Scanner, t jsonval.Token) ([]byte, bool) {
+func (c *checker) valueText(s *jsonval.Scanner, t jsonval.Token) ([]byte, bool) {
 	if t.Kind == jsonval.KindObjectStart || t.Kind == jsonval.KindArrayStart {
 		for outside := s.Depth() - 1; s.Depth() > outside; {
-			if _, err := s.Next(); err != nil {
+			if _, err := s.Next(); !c.reads(err) {
 				return nil, false
 			}
 		}
@@ -306,7 +342,13 @@ func (c *checker) literal(w *output, v *syntax.Value, t *syntax.Type) bool {
 		if ok && t != nil && t.NonNull && string(text) == "null" {
 			w.fail(c.refuse(v.Offset, messageVariableNull))
 		}
-		w.bytes(text)
+		if w.count(len(text)) {
+			// The value is often in the text that w writes, which moves to where
+			// there is room.
+			w.buf.Grow(len(text))
+			text, _ = c.values.get(v.Text)
+			w.buf.Append(text)
+		}
 		return ok
 	case syntax.NullValue:
 		w.text("null")
@@ -345,7 +387,7 @@ func (c *checker) literal(w *output, v *syntax.Value, t *syntax.Type) bool {
 // element without a value is null.
 func (c *checker) literalList(w *output, v *syntax.Value, elem *syntax.Type) {
 	w.text("[")
-	for i := 0; i < len(v.List) && w.err == nil; i++ {
+	for i := 0; i < len(v.List) && w.err() == nil; i++ {
 		if i > 0 {
 			w.text(",")
 		}
@@ -365,18 +407,19 @@ func (c *checker) literalObject(w *output, v *syntax.Value, t *syntax.Type) {
 	}
 	w.text("{")
 	n := 0
-	for i := 0; i < len(v.Fields) && w.err == nil; i++ {
+	for i := 0; i < len(v.Fields) && w.err() == nil; i++ {
 		f := &v.Fields[i]
+		if f.Value.Kind == syntax.VariableValue {
+			if _, ok := c.values.get(f.Value.Text); !ok {
+				continue
+			}
+		}
 		var of *syntax.Type
 		if def := fields[f.Name]; def != nil {
 			of = def.Type
 		}
-		before := len(w.buf)
 		w.member(n, f.Name)
-		if !c.literal(w, &f.Value, of) {
-			w.buf = w.buf[:before]
-			continue
-		}
+		c.literal(w, &f.Value, of)
 		n++
 	}
 	w.text("}")

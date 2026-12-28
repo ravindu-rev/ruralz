@@ -103,7 +103,7 @@ func (c *call) blocking(fn, key string, kind statestore.OpKind, prepare func(*st
 // key, ERR_ABSENT when it is missing, ERR_UNAVAILABLE when the call failed,
 // timed out or was skipped.
 func hostStateGet(c *call, m api.Memory, stack []uint64) int32 {
-	key := memString(m, u32(stack, 0), u32(stack, 1))
+	key := text(m, u32(stack, 0), u32(stack, 1), stateKeyBytes)
 	o, n := u32(stack, 2), u32(stack, 3)
 	checkRange(m, o, n)
 	r, code := c.blocking("state_get", key, statestore.OpPluginGet, func(*statestore.PluginState) {})
@@ -125,7 +125,7 @@ func hostStateGet(c *call, m api.Memory, stack []uint64) int32 {
 // it has none, and writes the new value at out; in onLog it queues the
 // write asynchronously, once per request, writing nothing at out.
 func hostStateIncr(c *call, m api.Memory, stack []uint64) int32 {
-	key := memString(m, u32(stack, 0), u32(stack, 1))
+	key := text(m, u32(stack, 0), u32(stack, 1), stateKeyBytes)
 	delta, ttlMillis, out := s64(stack, 2), s64(stack, 3), u32(stack, 4)
 	checkRange(m, out, 8)
 	ttl := time.Duration(ttlMillis) * time.Millisecond

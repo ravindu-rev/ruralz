@@ -45,20 +45,27 @@ const (
 	// entityBytes is for an object that a request asks for, beside the texts
 	// that say which it is.
 	entityBytes = 320
-	// faultBytes is for an error about a value that is missing where none can
-	// be, and stepBytes for each step of the path to it.
+	// faultBytes is what an error about a value that is missing where none can be
+	// counts toward the bound of the values, and stepBytes for each step of the path
+	// to it. The memory of these errors is held apart from that, by a lookout.
 	faultBytes = 128
 	stepBytes  = 128
 )
 
 // weightOf returns what the engine takes for a part of a value beside its
-// text, by the first token of it.
-func weightOf(k jsonval.Kind) int64 {
-	switch k {
+// text, by the first token of it. It has a string without its escapes in an
+// array of its own.
+func weightOf(t jsonval.Token) int64 {
+	own := int64(0)
+	if t.Escaped {
+		n := int64(t.End - t.Offset)
+		own = jsonval.AllocSize(n, false) - n
+	}
+	switch t.Kind {
 	case jsonval.KindObjectStart, jsonval.KindArrayStart, jsonval.KindString, jsonval.KindNumber:
-		return valueBytes
+		return valueBytes + own
 	case jsonval.KindName:
-		return memberBytes
+		return memberBytes + own
 	case jsonval.KindNull, jsonval.KindTrue, jsonval.KindFalse:
 		return wordBytes
 	default:

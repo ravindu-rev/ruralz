@@ -40,11 +40,18 @@
 // that ends with the Route's deadline, and cancel it to end a wait or, with
 // the read, a stream that has to go away.
 //
+// What is reserved is the memory that the buffers take, whole size classes and
+// pages of the allocator, those for what Filters put in a chunk's place included.
+// A buffer that a chunk outgrows counts until its bytes are in the larger one;
+// where the budget has no room for both, one buffer at a time on the Node moves
+// without, so that a chunk the budget has room for never waits for that.
+//
 // A protocol whose source must not wait for a slow reader, because others read
 // from it too, holds messages in a queue of its own. Stream.Reserve charges each
 // of them beside the chunks, without a wait, and Stream.Release gives its bytes
 // back once it was forwarded; what the queue may hold, and what becomes of a
-// stream whose message finds no bytes, is the protocol's. Stream.Lend and Return
+// stream whose message finds no bytes, is the protocol's. Stream.Beside counts the
+// buffer of such a protocol that a message outgrew, as above. Stream.Lend and Return
 // keep the bytes of a message reserved that somebody still reads once its stream
 // is closed.
 //

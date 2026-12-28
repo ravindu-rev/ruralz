@@ -559,7 +559,7 @@ func TestMultiplexerIdle(t *testing.T) {
 // wspeer.Watchdog.
 func lasting(peers ...*wspeer.Peer) {
 	for _, p := range peers {
-		_ = p.Conn().SetDeadline(time.Now().Add(deadlineWait))
+		p.Within(deadlineWait)
 	}
 }
 
@@ -779,9 +779,12 @@ func TestMultiplexerBudget(t *testing.T) {
 		r := g.do(t, p, request{Target: sharedTarget("ws"), Header: handshakeFields(wspeer.UpgradeKey, "13")})
 		wantProblem(t, r, http.StatusServiceUnavailable, "RZ-RT-004")
 	})
-	// A message of this length takes another reservation twice: for the text of its
-	// envelope, and then for itself.
-	long := strings.Repeat("a", 2*stream.Reservation-1<<10)
+	// This message takes another reservation twice, which is all that two sessions leave.
+	// The text of its envelope outgrows the 32 KiB that the connection has, and fits in an
+	// array of twice that. The message itself takes whole pages in the queue and a record
+	// beside them: with a page less than two reservations the record has room, too.
+	const page = 8 << 10
+	long := strings.Repeat("a", 2*stream.Reservation-page)
 	for _, s := range live[:2] {
 		l.Say(s.open.Session, long)
 		s.wantOver(alike(1013, "RZ-RT-035"))

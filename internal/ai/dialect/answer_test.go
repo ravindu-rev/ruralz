@@ -408,6 +408,19 @@ func TestFramerSplits(t *testing.T) {
 			if joined := bytes.Join(want, nil); !bytes.Equal(joined, body) {
 				t.Errorf("the frames are not the body: %q", joined)
 			}
+			at := 0
+			for frame, err := range Frames(f.framing(), body) {
+				if err != nil || len(want) == 0 || !bytes.Equal(frame, want[0]) {
+					t.Fatalf("Frames yields %q, %v at %d, want %q", frame, err, at, want)
+				}
+				if &frame[0] != &body[at] {
+					t.Errorf("Frames yields a copy at %d", at)
+				}
+				at, want = at+len(frame), want[1:]
+			}
+			if len(want) > 0 {
+				t.Errorf("Frames leaves out %q", want)
+			}
 		})
 	}
 }

@@ -62,7 +62,12 @@ type Call struct {
 	estimated  bool
 	output     *int64
 	check      func(*dialect.Request) error
-	request    *Request
+	// decoded reports a call that has a request, and format how its answer reads.
+	decoded bool
+	format  dialect.Format
+	// request is what the body reads as, and nil where a Policy has replaced that
+	// and nobody has asked for the request since.
+	request *Request
 	// refused is the field that the last Refuse was about.
 	refused string
 
@@ -83,7 +88,8 @@ type Call struct {
 // Decoded is what the surface decoder makes of a request
 // (docs/architecture/06-ai-llm-gateway.md "Surface decoder").
 type Decoded struct {
-	// In is what the decoder has read, and Request what it has made of it.
+	// In is what the decoder has read, and Request what it has made of it, for which
+	// it has reserved dialect.Request.Cost from the budget of the request.
 	In      dialect.Input
 	Request *dialect.Request
 	// Model is the AIModel that the request names. A request for the model list
@@ -120,7 +126,10 @@ func (c *Call) Decode(d Decoded) {
 	if c.candidates = d.Candidates; c.candidates == nil && d.Model != nil {
 		c.candidates = d.Model.Candidates
 	}
-	c.request = newRequest(d.In.Body, d.Request)
+	// Only the request keeps the body, which a Policy may replace.
+	c.in.Body = nil
+	c.decoded, c.format = true, d.Request.Format()
+	c.request = c.newRequest(d.In.Body, d.Request)
 	if !c.reserved {
 		c.share = Share{Input: d.Input, Candidates: c.candidates}
 		if d.Output != nil {

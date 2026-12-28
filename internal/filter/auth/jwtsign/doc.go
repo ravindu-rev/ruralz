@@ -67,7 +67,7 @@
 // bytes are strict JSON (dotpath.Editor.Normalize). With config.paths an empty
 // body passes unchanged; with config.claims an empty body starts from an empty
 // object and takes Content-Type application/json. A rewritten body is the
-// response's own copy (filter.Message.SetBody recomputes Content-Length and
+// response's own (filter.Message.SetReservedBody recomputes Content-Length and
 // drops Content-Encoding and the body digests); each strong ETag turns weak
 // and Accept-Ranges is removed (transform.MarkRewritten). A body no path
 // matched keeps its bytes.
@@ -94,4 +94,16 @@
 // with 502 RZ-RT-012 and no unsigned claims reach the client. A spent
 // buffer budget stays 503 RZ-RT-004 (filter.ErrBudget), and a body past
 // its decoded limit filter.ErrTooLarge.
+//
+// # Memory
+//
+// Whatever a call builds from the body is reserved from limits.maxBufferedBytes
+// before it is built (filter.Exchange.Reserve), at the size that it takes
+// (docs/architecture/02-configuration-model.md "Body buffering and limits").
+// Beside the body that the response holds, that is with config.paths the current
+// document and the next one, into which each token is written where it goes, and
+// with config.claims the document, the JSON text of the claims, their token and the
+// document with it. A token's length is known before it is signed, so one that
+// passes the output cap is not signed at all. The rewritten body passes to the
+// response together with its reservation.
 package jwtsign

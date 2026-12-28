@@ -23,6 +23,26 @@ func operationOf(t *testing.T, document, name string) *Operation {
 	return o
 }
 
+// bodyOf returns the normalized request of o as a body.
+func bodyOf(t *testing.T, o *Operation) string {
+	t.Helper()
+	b, _, err := o.Body(nil)
+	if err != nil {
+		t.Fatalf("Body: %v", err)
+	}
+	return string(b)
+}
+
+// queryOf returns the normalized request of o as a query string.
+func queryOf(t *testing.T, o *Operation) string {
+	t.Helper()
+	q, _, err := o.QueryString("", nil)
+	if err != nil {
+		t.Fatalf("QueryString: %v", err)
+	}
+	return q
+}
+
 // TestOperationSelection checks which operation of its document a request
 // runs, and the canonical text of that operation: with the fragments it
 // uses, each once in the order of its first use, and nothing else.
@@ -97,7 +117,7 @@ func TestOperationRefusals(t *testing.T) {
 func TestOperationOfAGet(t *testing.T) {
 	t.Parallel()
 	for _, q := range []string{"query={a}", "query=subscription{a}", "query=mutation+M{m}+query+Q{a}&operationName=Q"} {
-		r, err := DecodeQuery(q)
+		r, err := DecodeQuery(q, nil)
 		if err != nil {
 			t.Fatalf("DecodeQuery(%q): %v", q, err)
 		}
@@ -105,7 +125,7 @@ func TestOperationOfAGet(t *testing.T) {
 			t.Errorf("the operation of ?%s: %v", q, err)
 		}
 	}
-	r, err := DecodeQuery("query=mutation{m}")
+	r, err := DecodeQuery("query=mutation{m}", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +224,7 @@ func TestAppendBody(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			r, err := DecodeBody([]byte(tt.body))
+			r, err := DecodeBody([]byte(tt.body), nil)
 			if err != nil {
 				t.Fatalf("DecodeBody: %v", err)
 			}
@@ -212,20 +232,22 @@ func TestAppendBody(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Operation: %v", err)
 			}
-			got := string(o.AppendBody([]byte("x")))
-			if got != "x"+tt.want {
-				t.Errorf("AppendBody = %s, want x%s", got, tt.want)
+			if got := bodyOf(t, o); got != tt.want {
+				t.Errorf("Body = %s, want %s", got, tt.want)
 			}
-			if q := string(o.AppendQuery(nil)); q != tt.query {
-				t.Errorf("AppendQuery = %s, want %s", q, tt.query)
+			if q := queryOf(t, o); q != tt.query {
+				t.Errorf("QueryString = %s, want %s", q, tt.query)
+			}
+			if q, _, err := o.QueryString("a=%20&b", nil); err != nil || q != tt.query+"&a=%20&b" {
+				t.Errorf("QueryString with parameters beside it = %s, %v", q, err)
 			}
 			// Another reader of the normalized request reads the same one,
 			// from the body and from the query string.
-			again, err := DecodeBody([]byte(tt.want))
+			again, err := DecodeBody([]byte(tt.want), nil)
 			if err != nil {
 				t.Fatalf("DecodeBody of the normalized request: %v", err)
 			}
-			fromQuery, err := DecodeQuery(tt.query)
+			fromQuery, err := DecodeQuery(tt.query, nil)
 			if err != nil {
 				t.Fatalf("DecodeQuery of the normalized request: %v", err)
 			}
@@ -234,7 +256,7 @@ func TestAppendBody(t *testing.T) {
 				if err != nil {
 					t.Fatalf("the operation of the normalized request: %v", err)
 				}
-				if b := string(o.AppendBody(nil)); b != tt.want {
+				if b := bodyOf(t, o); b != tt.want {
 					t.Errorf("the normalized request normalizes to %s, want %s", b, tt.want)
 				}
 			}
@@ -265,7 +287,7 @@ func TestNormalizedRequestInProportion(t *testing.T) {
 		"nothing":         `{a}`,
 	} {
 		body := `{"query":` + string(appendJSON(nil, document)) + `}`
-		r, err := DecodeBody([]byte(body))
+		r, err := DecodeBody([]byte(body), nil)
 		if err != nil {
 			t.Fatalf("%s: DecodeBody: %v", name, err)
 		}
@@ -273,20 +295,20 @@ func TestNormalizedRequestInProportion(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Operation: %v", name, err)
 		}
-		if got, most := len(o.AppendBody(nil)), 2*len(body)+64; got > most {
-			t.Errorf("%s: AppendBody writes %d bytes for a body of %d, want at most %d", name, got, len(body), most)
+		if got, most := len(bodyOf(t, o)), 2*len(body)+64; got > most {
+			t.Errorf("%s: Body writes %d bytes for a body of %d, want at most %d", name, got, len(body), most)
 		}
 		// The shortest query string leaves everything as it is that has no
 		// meaning in one.
 		query := "query=" + strings.NewReplacer("%", "%25", "+", "%2B", "&", "%26", "#", "%23", ";", "%3B", "\n", "%0A", "\t", "%09").Replace(document)
-		if r, err = DecodeQuery(query); err != nil {
+		if r, err = DecodeQuery(query, nil); err != nil {
 			t.Fatalf("%s: DecodeQuery: %v", name, err)
 		}
 		if o, err = r.Operation(); err != nil {
 			t.Fatalf("%s: Operation of the query string: %v", name, err)
 		}
-		if got, most := len(o.AppendQuery(nil)), 6*len(query)+64; got > most {
-			t.Errorf("%s: AppendQuery writes %d bytes for a query string of %d, want at most %d", name, got, len(query), most)
+		if got, most := len(queryOf(t, o)), 6*len(query)+64; got > most {
+			t.Errorf("%s: QueryString writes %d bytes for a query string of %d, want at most %d", name, got, len(query), most)
 		}
 	}
 }

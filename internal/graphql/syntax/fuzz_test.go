@@ -54,10 +54,10 @@ func theirs(src string) bool {
 }
 
 // FuzzParseExecutable: a document this package reads has a canonical text
-// that reads as itself; the engine, which plans an operation from that text,
-// reads the same operations and fragments in it, and in the document as sent
-// if it takes that and has no way of its own to read it; and the beginnings
-// of the document show the operations it has.
+// that reads as itself, as long as OperationLen says; the engine, which plans
+// an operation from that text, reads the same operations and fragments in it,
+// and in the document as sent if it takes that and has no way of its own to
+// read it; and the beginnings of the document show the operations it has.
 func FuzzParseExecutable(f *testing.F) {
 	for _, s := range seeds() {
 		f.Add(s)
@@ -81,12 +81,19 @@ func FuzzParseExecutable(f *testing.F) {
 		if got, err := engineReading(src); err == nil && got != text && !theirs(src) {
 			t.Fatalf("the engine reads %q as %q, want %q", src, got, text)
 		}
-		all := make([]Head, len(d.Operations))
+		all, fs := make([]Head, len(d.Operations)), make([]*Fragment, len(d.Fragments))
+		for i := range d.Fragments {
+			fs[i] = &d.Fragments[i]
+		}
 		for i := range d.Operations {
-			all[i] = Head{d.Operations[i].Type, d.Operations[i].Name}
+			op := &d.Operations[i]
+			all[i] = Head{op.Type, op.Name}
+			if got, want := OperationLen(op, fs), len(AppendOperation(nil, op, fs)); got != want {
+				t.Fatalf("OperationLen of operation %d of %q = %d, want %d", i, src, got, want)
+			}
 		}
 		for _, end := range []int{len(src) / 3, len(src) / 2, len(src) - 1, len(src)} {
-			hs, err := Heads(strings.ToValidUTF8(src[:end], ""))
+			hs, err := headsOf(strings.ToValidUTF8(src[:end], ""))
 			if err != nil || len(hs) > len(all) || !slices.Equal(hs, all[:len(hs)]) {
 				t.Fatalf("Heads of %q = %v, %v, of %v", src[:end], hs, err, all)
 			}

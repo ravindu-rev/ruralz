@@ -94,19 +94,24 @@ func (c *Chunk) Replace(b []byte) error {
 		// The first replacement since Mark leaves the marked bytes alone.
 		i = (i + 1) % len(c.spares)
 	}
-	buf := c.spares[i]
-	if n > cap(buf) {
-		size := (n + spareStep - 1) / spareStep * spareStep
-		take := c.h.size() + int64(size-cap(buf))
-		if !s.acct.grab(c.h.d, take) {
-			return filter.ErrBudget
-		}
-		c.h.charged = take
-		buf = make([]byte, 0, size)
+	put := func(buf []byte) {
+		buf = append(append(buf[:0], b...), tail...)
+		c.spares[i] = buf
+		c.now.data, c.now.buf, c.now.value, c.now.decoded = buf, i, nil, false
 	}
-	buf = append(append(buf[:0], b...), tail...)
-	c.spares[i] = buf
-	c.now.data, c.now.buf, c.now.value, c.now.decoded = buf, i, nil, false
+	had := cap(c.spares[i])
+	if n <= had {
+		put(c.spares[i])
+		return nil
+	}
+	size := taken((n + spareStep - 1) / spareStep * spareStep)
+	take := c.h.size() + size - taken(had)
+	if !s.acct.grab(c.h.d, take) {
+		return filter.ErrBudget
+	}
+	c.h.charged = take
+	// b may be from the smaller buffer, which is there until b was copied then.
+	s.acct.beside(taken(had), func() { put(make([]byte, 0, size)) })
 	return nil
 }
 
@@ -133,4 +138,4 @@ func (c *Chunk) Restore() { c.now = c.mark }
 func (c *Chunk) clear() { c.read, c.now, c.mark = nil, content{}, content{} }
 
 // size returns what the buffers of replaced chunks take.
-func (c *Chunk) size() int64 { return int64(cap(c.spares[0]) + cap(c.spares[1])) }
+func (c *Chunk) size() int64 { return taken(cap(c.spares[0])) + taken(cap(c.spares[1])) }

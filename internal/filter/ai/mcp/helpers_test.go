@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -152,6 +153,9 @@ func reply(x *filtertest.Exchange, status int, body string) *filtertest.Exchange
 	}
 	return x
 }
+
+// taken returns what an array of the bytes b takes.
+func taken(b []byte) int64 { return jsonval.AllocSize(int64(len(b)), false) }
 
 // rpcError is the JSON-RPC error of an answer.
 type rpcError struct {

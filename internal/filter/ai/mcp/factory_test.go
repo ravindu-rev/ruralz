@@ -225,7 +225,7 @@ func TestHugeList(t *testing.T) {
 	if err := json.Unmarshal(r.Body, &a); err != nil || len(a.Result.Tools) != 1003 || a.Result.NextCursor != nil {
 		t.Errorf("tools/list has %d tools, cursor %v, %v, want all 1003 in one page", len(a.Result.Tools), a.Result.NextCursor, err)
 	}
-	if x.Budget.Reserved != int64(len(r.Body)) {
+	if x.Budget.Reserved != taken(r.Body) {
 		t.Errorf("reserved %d for %d bytes", x.Budget.Reserved, len(r.Body))
 	}
 }

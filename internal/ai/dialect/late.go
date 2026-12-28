@@ -64,6 +64,7 @@ func (e *Event) Late(r Run, text []byte, maxCost int64) (*Event, error) {
 	}
 	late := &Event{
 		framed: f, api: e.api, delta: true, Commits: true,
+		cost: taken(partSize) + taken(textSize) + taken(partialStartSize) + f.cost(),
 		Content: Content{
 			Body:  f.payload,
 			Parts: []Part{{Kind: r.Kind, Role: RoleAssistant, Message: r.Message, Block: r.Block, Type: r.Type, Value: at}},

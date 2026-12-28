@@ -72,7 +72,10 @@ type Chain interface {
 // Codec is what a protocol's chunks mean to the subscribers.
 type Codec interface {
 	// Value decodes b, a chunk going d, for the Filters that know the
-	// protocol (filter.Chunk.Value); nil when there is nothing for them.
+	// protocol (filter.Chunk.Value); nil when there is nothing for them. The
+	// Stream has the bytes of b reserved and nothing for what Value makes of
+	// them: a Codec whose values take more than a few of them reserves it
+	// (Stream.Reserve) before it makes them.
 	Value(d Direction, b []byte) any
 	// Tail returns what b, bytes that go d, lacks at its end for the
 	// protocol's reader to find whole chunks in it, such as the blank line
@@ -151,6 +154,12 @@ func (s *Stream) Reserve(n int) bool { return s.acct.park(int64(n)) }
 // Release gives back n of the bytes Reserve charged. What is left of them ends
 // with the stream.
 func (s *Stream) Release(n int) { s.acct.unpark(int64(n)) }
+
+// Beside runs move, which copies a buffer of n bytes into the larger one that takes
+// its place, both reserved already, with those of the smaller one reserved for as long
+// as both are there. Where the budget has no room for that, move waits for its turn:
+// one buffer at a time on the Node is copied without. Any goroutine may call it.
+func (s *Stream) Beside(n int, move func()) { s.acct.beside(int64(n), move) }
 
 // Lend has n of the bytes that the stream holds, in a chunk or reserved, stay
 // reserved beyond its Close, until Return: for whoever still reads them then,

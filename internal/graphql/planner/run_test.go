@@ -24,6 +24,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/supergraph"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // caller is the key of a context for the credentials of who runs an operation.
@@ -572,8 +573,8 @@ func TestMemoryComesBack(t *testing.T) {
 				raised, err := func() (value any, err error) {
 					defer func() { value = recover() }()
 					return nil, serve(ctx, NewResolver(t.Context(), 1), c, b, func(made *Result) error { //nolint:contextcheck // a Resolver outlives its requests.
-						if string(made.Text) != userResult || m.held != int64(len(made.Text)) {
-							t.Errorf("the client has the result %s, and %d bytes are held for it, want %s with its bytes", made.Text, m.held, userResult)
+						if want := jsonval.AllocSize(int64(len(userResult)), false); string(made.Text) != userResult || m.held != want {
+							t.Errorf("the client has the result %s, and %d bytes are held for it, want %s with %d", made.Text, m.held, userResult, want)
 						}
 						if tc.next != nil {
 							return tc.next()

@@ -165,12 +165,12 @@ func (q *Request) SetStream(body io.Reader, declared, limit int64) {
 	q.mode, q.st, q.declared = modeStream, st, declared
 }
 
-// Replace replaces a gated body with b, a body rewritten by a transform: b
-// is reserved from the budget like a decoded value (ErrBudget, 503
-// RZ-RT-004, leaves the body unchanged), then the superseded body's
-// reservation is returned. Readers opened before are stale afterwards. q
-// takes b; the caller must not modify it. Replacing a streamed or empty
-// body makes it gated.
+// Replace replaces a gated body with b: what b takes, its spare capacity
+// included, is reserved from the budget (ErrBudget, 503 RZ-RT-004, leaves the
+// body unchanged), then the superseded body's reservation is returned. Readers
+// opened before are stale afterwards. q takes b; the caller must not modify it.
+// Replacing a streamed or empty body makes it gated. Whoever builds b for this
+// reserves its memory first and calls ReplaceReserved.
 //
 // b may be, or share memory with, the current gated body (a Filter passing
 // back the slice it got from Message.Body, unchanged, truncated, emptied or
@@ -182,15 +182,39 @@ func (q *Request) SetStream(body io.Reader, declared, limit int64) {
 func (q *Request) Replace(b []byte) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	var next Account
-	next.Bind(q.bud, Gate, q.stripe)
-	if err := next.Reserve(int64(len(b))); err != nil {
-		return err
-	}
+	return q.replaceLocked(b, 0, new(Account))
+}
+
+// ReplaceReserved is Replace with a body whose memory is reserved already: held of
+// the bytes that from has charged, which pass to q and go back with the body. After
+// an error they are still from's, which is bound to the budget that q got from
+// Prepare. A body that takes less than held leaves the rest to the budget.
+func (q *Request) ReplaceReserved(b []byte, held int64, from *Account) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.replaceLocked(b, min(max(held, 0), from.Charged()), from)
+}
+
+// replaceLocked makes b the body, of which held bytes are charged to from.
+func (q *Request) replaceLocked(b []byte, held int64, from *Account) error {
+	size, shared := int64(cap(b)), q.gate != nil && overlaps(b, q.gate.b)
 	switch {
 	case len(b) == 0:
-		b = []byte{}
-	case q.gate != nil && overlaps(b, q.gate.b):
+		b, size = []byte{}, 0
+	case shared:
+		size = int64(len(b))
+	}
+	var next Account
+	next.Bind(q.bud, Gate, q.stripe)
+	if err := next.Reserve(size - held); err != nil {
+		return err
+	}
+	if err := from.Move(held, &next); err != nil {
+		next.ReleaseAll()
+		return err
+	}
+	next.Release(next.Charged() - size)
+	if shared {
 		b = bytes.Clone(b)
 	}
 	q.clearLocked()
@@ -223,6 +247,7 @@ func (q *Request) Reset() {
 // clearLocked empties q and invalidates its readers.
 func (q *Request) clearLocked() {
 	q.gen++
+	q.mode, q.cur, q.declared = modeEmpty, nil, 0
 	if q.gate != nil {
 		q.gate.Release()
 		q.gate = nil
@@ -235,7 +260,6 @@ func (q *Request) clearLocked() {
 		q.st.mu.Unlock()
 		q.st = nil
 	}
-	q.mode, q.cur, q.declared = modeEmpty, nil, 0
 }
 
 // Gated returns the gated (or rewritten) body and true, or nil and false

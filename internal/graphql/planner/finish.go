@@ -51,7 +51,8 @@ func (e *engine) finish(p *supergraph.Prepared, raw plan.Plan) (*Plan, error) {
 	for _, s := range f.out.sources {
 		s.fault = top.fault(s)
 	}
-	f.out.size = f.size
+	f.out.response.Fetches = behind(f.out.response.Fetches, data)
+	f.out.size = f.size + fetchBytes
 	return f.out, nil
 }
 

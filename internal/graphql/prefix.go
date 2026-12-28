@@ -6,6 +6,7 @@ package graphql
 import (
 	"bytes"
 	"context"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
@@ -37,12 +38,14 @@ type Needs struct {
 // names it by its hash alone, and may be nil. Its error is an *Error:
 // CodeBeyondPrefix when what a Route needs may stand after prefix,
 // CodeQueryNotFound for a hash that docs does not know, and the refusal of
-// DecodeBody or Request.Operation for a request that no Route can run.
+// DecodeBody or Request.Operation for a request that no Route can run. What
+// reading takes is reserved in m, whose error it is too, as it is, and has gone
+// back when SelectBody returns; a nil m reserves nothing.
 //
 // An answer for the beginning of a body is the answer for each body that
 // begins so and is not refused whole.
-func SelectBody(ctx context.Context, prefix []byte, complete bool, needs Needs, docs Documents) (Selector, error) {
-	v, err := view(prefix, complete)
+func SelectBody(ctx context.Context, prefix []byte, complete bool, needs Needs, docs Documents, m Memory) (Selector, error) {
+	v, err := view(prefix, complete, m)
 	if err != nil {
 		return Selector{}, err
 	}
@@ -51,8 +54,8 @@ func SelectBody(ctx context.Context, prefix []byte, complete bool, needs Needs, 
 
 // SelectQuery returns the Selector of a GET with the given query string, as
 // SelectBody does of a whole body.
-func SelectQuery(ctx context.Context, rawQuery string, needs Needs, docs Documents) (Selector, error) {
-	r, err := DecodeQuery(rawQuery)
+func SelectQuery(ctx context.Context, rawQuery string, needs Needs, docs Documents, m Memory) (Selector, error) {
+	r, err := DecodeQuery(rawQuery, m)
 	if err != nil {
 		return Selector{}, err
 	}
@@ -60,8 +63,18 @@ func SelectQuery(ctx context.Context, rawQuery string, needs Needs, docs Documen
 	return v.selector(ctx, needs, docs)
 }
 
-// selector returns the Selector of the request that v shows.
+// selector returns the Selector of the request that v shows, and gives back what v
+// takes.
 func (v *bodyView) selector(ctx context.Context, needs Needs, docs Documents) (Selector, error) {
+	s, err := v.find(ctx, needs, docs)
+	// The name is a part of the document, which goes.
+	s.Name = strings.Clone(s.Name)
+	v.request.Free()
+	return s, err
+}
+
+// find returns the Selector of the request that v shows.
+func (v *bodyView) find(ctx context.Context, needs Needs, docs Documents) (Selector, error) {
 	r := &v.request
 	switch {
 	case !needs.Type && (!needs.Name || r.OperationName != ""):
@@ -94,7 +107,7 @@ func (v *bodyView) selector(ctx context.Context, needs Needs, docs Documents) (S
 
 // ofDocument returns the Selector of the operation that runs of a document.
 func (v *bodyView) ofDocument(document string) (Selector, error) {
-	d, err := syntax.ParseExecutable(document, MaxTokens)
+	d, _, err := syntax.ParseWithin(document, MaxTokens, &v.request.mem)
 	if err != nil {
 		return Selector{}, syntaxError(document, err)
 	}
@@ -114,20 +127,23 @@ func (v *bodyView) ofDocument(document string) (Selector, error) {
 // ofHeads returns the Selector of the operation that runs of a document that
 // goes on beyond the prefix.
 func (v *bodyView) ofHeads() (Selector, error) {
-	heads, err := syntax.Heads(v.open)
-	if err != nil {
-		return Selector{}, syntaxError(v.open, err)
-	}
 	name := v.request.OperationName
-	for _, h := range heads {
+	runs, found := Selector{}, false
+	for h, err := range syntax.Heads(v.open) {
+		if err != nil {
+			return Selector{}, syntaxError(v.open, err)
+		}
 		// Without an operationName the operation is the only one. That it is
 		// shows for an anonymous one, which stands alone, and for the first
 		// one of a request that gives no operationName.
-		if name != "" && h.Name == name || name == "" && (h.Name == "" || v.name) {
-			return Selector(h), nil
+		if !found && (name != "" && h.Name == name || name == "" && (h.Name == "" || v.name)) {
+			runs, found = Selector(h), true
 		}
 	}
-	return Selector{}, beyondPrefix()
+	if !found {
+		return Selector{}, beyondPrefix()
+	}
+	return runs, nil
 }
 
 // beyondPrefix is the refusal of a request whose operation is not known from
@@ -154,16 +170,16 @@ func wholeRunes(data []byte) []byte {
 // openString returns the text of a string value that data ends within, where
 // data begins right after the name of the value's member and is JSON as far
 // as it goes. It leaves out an escape that is cut, and reports false for a
-// value that is no string or did not begin.
-func openString(data []byte) (string, bool) {
+// value that is no string or did not begin. Its error is that of the memory.
+func (r *Request) openString(data []byte) (string, bool, error) {
 	const space = " \t\r\n"
 	data, ok := bytes.CutPrefix(bytes.TrimLeft(data, space), []byte(":"))
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	data, ok = bytes.CutPrefix(bytes.TrimLeft(data, space), []byte(`"`))
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	end := 0
 	for end < len(data) {
@@ -175,14 +191,17 @@ func openString(data []byte) (string, bool) {
 		}
 		end += n
 	}
-	text := make([]byte, 0, end+2)
-	text = append(append(append(text, '"'), data[:end]...), '"')
-	s := jsonval.NewScanner(text, jsonval.ScanOptions{})
-	t, err := s.Next()
-	if err != nil {
-		return "", false
+	quoted := jsonval.AllocSize(int64(end)+2, false)
+	if err := r.mem.Reserve(quoted); err != nil {
+		return "", false, err
 	}
-	return s.Text(t), true
+	defer r.mem.Release(quoted)
+	text := append(append(append(make([]byte, 0, end+2), '"'), data[:end]...), '"')
+	if _, err := jsonval.NewScanner(text, jsonval.ScanOptions{}).Next(); err != nil {
+		return "", false, nil // What is wrong with the value was found before.
+	}
+	open, err := r.text(data[:end])
+	return open, err == nil, err
 }
 
 // escapeLength returns the length of the escape sequence that data begins

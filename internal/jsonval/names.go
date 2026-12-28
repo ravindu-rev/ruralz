@@ -82,44 +82,78 @@ func repeated(keys []nameKey, split nameSplit, same func(a, b int) bool) (first,
 // objects of a text that are open. It holds a nameKey for each of their names
 // and no copy of any.
 type nameSet struct {
-	// keys are the names of the open objects, one object after the other.
-	keys []nameKey
+	// keys are the names of the open objects, one object after the other, with
+	// room for as many as the budget knows of. They lie in store, which is
+	// larger where an earlier text needed more.
+	keys, store []nameKey
 	// from says for each open object where its names start in keys.
 	from   []int
 	split  nameSplit
 	seeded bool
 	seed   maphash.Seed
+	// budget is what the room for keys is taken from, unless it is nil.
+	budget Budget
 	// keep is how many keys reset leaves room for where that is more than
 	// maxScratchNames.
 	keep int
 }
 
-// reset closes every open object, drops storage over the scratch bounds and
-// makes the set ready for a text of size bytes.
-func (ns *nameSet) reset(size int) {
-	ns.keys, ns.from = ns.keys[:0], ns.from[:0]
-	if cap(ns.keys) > max(maxScratchNames, ns.keep) {
-		ns.keys = nil
+// reset closes every open object, gives the budget back what the set took of it,
+// drops storage over the scratch bounds and makes the set ready for a text of
+// size bytes, with the memory of the next names taken from b.
+func (ns *nameSet) reset(size int, b Budget) {
+	if ns.budget != nil {
+		ns.budget.Release(keyBytes(cap(ns.keys)))
+	}
+	if cap(ns.store) > max(maxScratchNames, ns.keep) {
+		ns.store = nil
 	}
 	if cap(ns.from) > maxScratchLevels {
 		ns.from = nil
 	}
+	ns.keys, ns.from, ns.budget = nil, ns.from[:0], b
+	if b == nil {
+		ns.keys = ns.store[:0]
+	}
 	ns.split = splitFor(size)
 }
+
+// keyBytes returns what the room for n keys takes.
+func keyBytes(n int) int64 { return AllocSize(int64(n)*NameBytes, false) }
 
 // open starts an object.
 func (ns *nameSet) open() { ns.from = append(ns.from, len(ns.keys)) }
 
-// full reports whether the next name takes more storage than reset keeps. The
-// caller then makes room for all the names to come, so that add never leaves
-// the storage of a large text half empty, nor moves it twice.
-func (ns *nameSet) full() bool {
-	return len(ns.keys) == cap(ns.keys) && len(ns.keys) >= maxScratchNames
+// full reports whether there is no room for another name.
+func (ns *nameSet) full() bool { return len(ns.keys) == cap(ns.keys) }
+
+// grow makes room for n names, or returns the error of the budget.
+func (ns *nameSet) grow(n int) error {
+	had := keyBytes(cap(ns.keys))
+	if n <= cap(ns.store) {
+		if ns.budget != nil {
+			if err := ns.budget.Reserve(keyBytes(n) - had); err != nil {
+				return err
+			}
+		}
+		ns.keys = ns.store[:len(ns.keys):n]
+		return nil
+	}
+	if ns.budget != nil {
+		// The names are in both places while they move.
+		if err := ns.budget.Reserve(keyBytes(n)); err != nil {
+			return err
+		}
+		defer ns.budget.Release(had)
+	}
+	ns.store = append(make([]nameKey, 0, n), ns.keys...)
+	ns.keys = ns.store
+	return nil
 }
 
-// add records the member name t of the innermost object, and returns the offset
-// of the name in there that it repeats, or -1. It looks for one only up to
-// linearNames names: close does for a larger object.
+// add records the member name t of the innermost object, for which there is
+// room, and returns the offset of the name in there that it repeats, or -1. It
+// looks for one only up to linearNames names: close does for a larger object.
 func (ns *nameSet) add(text []byte, t Token) int {
 	k := ns.split.key(ns.hash(text, t), t.Offset)
 	if own := ns.keys[ns.from[len(ns.from)-1]:]; len(own) < linearNames {
@@ -128,9 +162,6 @@ func (ns *nameSet) add(text []byte, t Token) int {
 				return ns.split.at(first)
 			}
 		}
-	}
-	if n := len(ns.keys); n == cap(ns.keys) {
-		ns.keys = append(make([]nameKey, 0, max(linearNames, 2*n)), ns.keys...)
 	}
 	ns.keys = append(ns.keys, k)
 	return -1

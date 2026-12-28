@@ -47,14 +47,23 @@
 // and, for a write, a member name on an array or an index past an array's
 // end are *PathError values, as are a Replace match that is not a string,
 // a RewriteObjects match that is not an object and an Append target that
-// is not an array. An operation whose output passes Editor.Limit stops
-// with ErrOutputCap.
+// is not an array. An operation whose output gets longer than its
+// jsonval.Buffer allows stops with jsonval.ErrOutputTooLarge.
 //
-// # Cost
+// # Memory and cost
 //
 // The Editor scans with a reused jsonval.Scanner and writes into the
 // caller's buffers, copying every untouched value as a byte range, so
 // after warm-up Normalize and every operation allocate nothing beyond the
 // growth of those buffers; a Replacer may allocate, as a regexp
 // replacement does.
+//
+// Those buffers reserve their memory before they take it (jsonval.Buffer), and
+// whatever else an operation takes comes from the budget of the one it writes:
+// the names that Normalize and Valid compare, and the text of a string with
+// escapes that a Replacer reads. Each operation asks first for as much as its
+// output takes at most: the document, for Set and Append with the value, once.
+// Only what grows by more than that, as with a value at every match of "*", is
+// moved to a larger array on the way. An error of the budget ends the operation
+// and is returned as it is.
 package dotpath

@@ -10,48 +10,64 @@ import "strings"
 type writer struct {
 	buf   []byte
 	loose bool
+	// count has the writer count the bytes in size and write none of them.
+	count bool
+	size  int
 	// word is set after a name, a number or a string, which needs a space
 	// before another one and before a spread.
 	word bool
 }
 
+// add writes s as it is.
+func (w *writer) add(s string) {
+	if w.count {
+		w.size += len(s)
+		return
+	}
+	w.buf = append(w.buf, s...)
+}
+
+// apart writes the space between two words.
+func (w *writer) apart() {
+	if w.word {
+		w.add(" ")
+	}
+}
+
 // punct writes a punctuator other than a spread.
 func (w *writer) punct(s string) {
-	w.buf = append(w.buf, s...)
+	w.add(s)
 	w.word = false
 }
 
 // spread writes a spread.
 func (w *writer) spread() {
-	if w.word {
-		w.buf = append(w.buf, ' ')
-	}
+	w.apart()
 	w.punct("...")
 }
 
 // text writes a name or a number.
 func (w *writer) text(s string) {
-	if w.word {
-		w.buf = append(w.buf, ' ')
-	}
-	w.buf = append(w.buf, s...)
+	w.apart()
+	w.add(s)
 	w.word = true
 }
 
 // str writes a string.
 func (w *writer) str(s string) {
-	if w.word {
-		w.buf = append(w.buf, ' ')
+	w.apart()
+	if w.count {
+		w.size += stringLen(s)
+	} else {
+		w.buf = AppendString(w.buf, s)
 	}
-	w.buf = AppendString(w.buf, s)
 	w.word = true
 }
 
 // space writes a space in a loose document, where a tight one has none.
 func (w *writer) space() {
 	if w.loose {
-		w.buf = append(w.buf, ' ')
-		w.word = false
+		w.punct(" ")
 	}
 }
 
@@ -63,6 +79,19 @@ func (w *writer) space() {
 // with an exponent has a point.
 func AppendOperation(dst []byte, op *Operation, fs []*Fragment) []byte {
 	w := writer{buf: dst}
+	w.operation(op, fs)
+	return w.buf
+}
+
+// OperationLen returns how many bytes AppendOperation appends for op and fs.
+func OperationLen(op *Operation, fs []*Fragment) int {
+	w := writer{count: true}
+	w.operation(op, fs)
+	return w.size
+}
+
+// operation writes an operation and the fragments fs.
+func (w *writer) operation(op *Operation, fs []*Fragment) {
 	w.text(string(op.Type))
 	if op.Name != "" {
 		w.text(op.Name)
@@ -90,7 +119,6 @@ func AppendOperation(dst []byte, op *Operation, fs []*Fragment) []byte {
 		w.directives(f.Directives)
 		w.selections(f.Selections)
 	}
-	return w.buf
 }
 
 // selections writes a selection set.
@@ -220,10 +248,12 @@ func (w *writer) value(v *Value) {
 // without a point gets it with a zero after it, since the engine that plans
 // operations does not read 2e-3 and reads 2.0e-3.
 func (w *writer) float(lit string) {
-	if i := strings.IndexAny(lit, ".eE"); lit[i] != '.' {
-		lit = lit[:i] + ".0" + lit[i:]
+	i := strings.IndexAny(lit, ".eE")
+	w.text(lit[:i])
+	if lit[i] != '.' {
+		w.add(".0")
 	}
-	w.text(lit)
+	w.add(lit[i:])
 }
 
 // AppendString appends s as a string value on one line: a quote, a backslash
@@ -260,12 +290,34 @@ func AppendString(dst []byte, s string) []byte {
 	return append(dst, '"')
 }
 
+// stringLen returns how many bytes AppendString appends for s.
+func stringLen(s string) int {
+	n := len(`""`) + len(s)
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c == '"', c == '\\', c == '\b', c == '\f', c == '\n', c == '\r', c == '\t':
+			n++
+		case c < ' ':
+			n += len(`\u0000`) - 1
+		default:
+		}
+	}
+	return n
+}
+
 // AppendValue appends v as a document writes it, with a comma and a space
 // between the values of a list and the fields of an input object.
 func AppendValue(dst []byte, v *Value) []byte {
 	w := writer{buf: dst, loose: true}
 	w.value(v)
 	return w.buf
+}
+
+// ValueLen returns how many bytes AppendValue appends for v.
+func ValueLen(v *Value) int {
+	w := writer{loose: true, count: true}
+	w.value(v)
+	return w.size
 }
 
 // AppendType appends t as a document writes it.

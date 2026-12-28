@@ -5,13 +5,13 @@ package supergraph
 
 import (
 	"crypto/sha256"
-	"io"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // Prepared is an operation that is valid against the supergraph, in the form
@@ -44,6 +44,14 @@ type Prepared struct {
 	measure measure
 }
 
+// Drop lets go of all but Variables and Introspected and gives back the memory of it,
+// for a caller that has the plan of the operation. It is called once.
+func (p *Prepared) Drop() {
+	m := p.measure.c.mem
+	p.Text, p.Renames, p.measure = "", nil, measure{}
+	m.backTo(0)
+}
+
 // Rename says that Text has the response key Key for the client's Client.
 type Rename struct {
 	Key    string
@@ -62,13 +70,18 @@ type Introspected struct {
 // plan of a supergraph serves.
 func (p *Prepared) PlanKey() [sha256.Size]byte {
 	h := sha256.New()
-	// A hash never fails. No text has a line end, so no two of them run
-	// into each other.
+	// A hash never fails, and takes a copy of what it gets. No text has a line end,
+	// so no two of them run into each other.
+	var piece [512]byte
 	line := func(parts ...string) {
 		for _, s := range parts {
-			_, _ = io.WriteString(h, s)
+			for s != "" {
+				n := copy(piece[:], s)
+				_, _ = h.Write(piece[:n])
+				s = s[n:]
+			}
 		}
-		_, _ = io.WriteString(h, "\n")
+		_, _ = h.Write([]byte("\n"))
 	}
 	line(p.Text)
 	for _, r := range p.Renames {
@@ -86,9 +99,9 @@ const (
 	// and leaves it out of the result.
 	placeholder = "__internal_typename"
 	// selectionBytes is what each field, spread and inline fragment of an
-	// operation takes from the budget, once for each place it stands in when
-	// every fragment does where it is spread: about what comparing it and
-	// writing it anew hold of it (target).
+	// operation counts toward the bound of the budget, once for each place it
+	// stands in when every fragment does where it is spread: about what
+	// comparing it and writing it anew hold of it (target).
 	selectionBytes = 128
 	// longName is the length from which a name that the client made up, a
 	// response key or that of a variable, has another one in the text. The
@@ -101,8 +114,9 @@ const (
 // the planner takes it. It checks everything that needs no subgraph: the
 // limits that hold in both modes, the rules of the GraphQL specification, the
 // types of the variables and the complexity. What it writes for the request
-// it takes from b first. Its error is a *graphql.Error, or what the reserve
-// function of b returned.
+// counts toward the bound of b first, and b has the memory for it and for the
+// work, until it is freed or Drop has given back what is over with the plan.
+// Its error is a *graphql.Error, or that of the Memory of b.
 func (s *Supergraph) Prepare(o *graphql.Operation, variables []byte, l graphql.Limits, b *graphql.Budget) (*Prepared, error) {
 	c := newChecker(s.schema, o, b)
 	if err := l.Check(o); err != nil {
@@ -136,102 +150,157 @@ func (s *Supergraph) PrepareAny(o *graphql.Operation, l graphql.Limits, b *graph
 // prepare returns the operation that c found valid, with its values unless
 // there are none yet.
 func (s *Supergraph) prepare(c *checker, l graphql.Limits) (*Prepared, error) {
-	points, selections := c.complexity(l.DefaultListSize)
+	points, selections, err := c.complexity(l.DefaultListSize)
+	if err != nil {
+		return nil, err
+	}
 	if err := l.CheckComplexity(c.o, points); err != nil {
 		return nil, err
 	}
 	// The work from here on is on the operation with its fragments in their
 	// places, which may be far larger than its document and, by fragments
 	// that hold hardly a field, than its points.
-	if err := c.budget.Take(selections * selectionBytes); err != nil {
+	if err := c.budget.Count(selections * selectionBytes); err != nil {
 		return nil, err
 	}
 	if err := c.merge(); err != nil {
 		return nil, err
 	}
-	b := &builder{
-		c: c, keys: s.renames(c.o), told: map[string]bool{}, left: map[*syntax.Selection]bool{}, texts: map[*selected]string{},
-		scopes: map[*typ]*scope{}, given: map[string]int{}, taken: map[string]bool{}, body: tokens{output: output{budget: c.budget}},
-	}
+	b := &builder{c: c, keys: s.renames(c), body: tokens{output: newOutput(c.budget)}}
+	b.line.Reset(&c.mem, 0)
 	for name := range c.variables {
-		b.taken[name] = true
+		b.taken.set(&c.mem, name, true)
 	}
 	def := c.o.Definition
 	on := c.schema.types[c.schema.roots[def.Type]]
-	var root level
-	b.collect(&root, b.scope(on), def.Selections)
-	b.write(&root)
-	head := output{budget: c.budget, err: b.body.err}
+	root := &level{}
+	b.collect(root, b.scope(on), def.Selections)
+	b.write(root)
+	head := newOutput(c.budget)
+	head.fail(b.failure())
 	b.head(&head, def.Type)
-	if head.err != nil {
-		return nil, head.err
-	}
-	p := &Prepared{
-		Type: def.Type, Text: string(head.buf) + string(b.body.buf), Renames: b.renamed, Points: points,
-		measure: measure{s: s, c: c, texts: b.texts, head: string(head.buf), root: &root, on: on},
-	}
-	for _, n := range b.introspected {
-		p.Introspected = append(p.Introspected, Introspected{Key: b.key(n.field)})
-	}
-	if c.values == nil {
-		return p, nil
-	}
-	if err := b.introspect(p.Introspected); err != nil {
+	head.fail(b.failure())
+	text, before := b.join(&head)
+	if err := head.err(); err != nil {
 		return nil, err
 	}
-	p.Variables = make(map[string][]byte, len(b.declared))
-	for _, d := range b.declared {
-		if text, ok := c.values.get(d.value); ok {
-			p.Variables[d.name] = text
+	p := &Prepared{
+		Type: def.Type, Text: text, Renames: b.renamed, Points: points,
+		measure: measure{s: s, c: c, texts: b.texts.at, head: text[:before], root: root, on: on},
+	}
+	for _, n := range b.introspected {
+		p.Introspected = push(&c.kept, p.Introspected, Introspected{Key: c.own(b.key(n.field))})
+	}
+	if c.values != nil {
+		if err := b.introspect(p.Introspected); err != nil {
+			return nil, err
 		}
+		p.Variables = b.values()
+	}
+	c.scratch.Drop()
+	c.scratch = jsonval.Buffer{}
+	if err := c.mem.failure(); err != nil {
+		return nil, err
 	}
 	return p, nil
 }
 
-// renames returns the response keys of o that Text does not have, with those
-// it has instead. The planner adds fields to an operation, such as those of a
-// key, under their own names, so a client must not have another field under
-// one of these names, or the same with arguments. Long keys have short ones.
-func (s *Supergraph) renames(o *graphql.Operation) map[string]string {
-	keys, clash := map[string]bool{}, map[string]string{}
+// own returns a copy of s that the request keeps, which refers to nothing of the
+// document, or nothing without the memory for it.
+func (c *checker) own(s string) string {
+	if !c.kept.take(jsonval.StringSize(int64(len(s)))) {
+		return ""
+	}
+	return strings.Clone(s)
+}
+
+// join returns the text of the operation, whose first before bytes are those of
+// head, in the place of head and of the body that they were written into.
+func (b *builder) join(head *output) (text string, before int) {
+	first, rest := head.written(), b.body.written()
+	if head.err() == nil && b.c.mem.take(jsonval.StringSize(int64(len(first)+len(rest)))) {
+		var t strings.Builder
+		t.Grow(len(first) + len(rest))
+		t.Write(first)
+		t.Write(rest)
+		text, before = t.String(), len(first)
+	}
+	head.fail(b.c.mem.failure())
+	b.line.Drop()
+	b.body.buf.Drop()
+	if head.err() == nil {
+		head.buf.Drop()
+	}
+	b.line, b.body = jsonval.Buffer{}, tokens{}
+	return text, before
+}
+
+// values returns the values of the variables of the text by their names.
+func (b *builder) values() map[string][]byte {
+	if !b.c.kept.take(mapSize[string, []byte](len(b.declared))) {
+		return nil
+	}
+	out := make(map[string][]byte, len(b.declared))
+	for _, d := range b.declared {
+		if text, ok := b.c.values.get(d.value); ok {
+			out[d.name] = text
+		}
+	}
+	return out
+}
+
+// renames returns the response keys of the operation of c that Text does not
+// have, with those it has instead. The planner adds fields to an operation, such
+// as those of a key, under their own names, so a client must not have another
+// field under one of these names, or the same with arguments. Long keys have
+// short ones.
+func (s *Supergraph) renames(c *checker) map[string]string {
+	var keys table[string, bool]
+	var clash table[string, string]
 	var order []string
+	mem := c.mem.beside()
+	defer mem.backTo(0)
 	var visit func(ss []syntax.Selection)
 	visit = func(ss []syntax.Selection) {
 		for i := range ss {
 			f := &ss[i]
 			if f.Kind == syntax.Field {
 				key := f.ResponseKey()
-				keys[key] = true
+				keys.set(&mem, key, true)
 				alias, same := key != f.Name, key == f.Name && len(f.Arguments) == 0
-				if _, ok := clash[key]; !ok && (!same && s.added[key] || alias && (strings.HasPrefix(key, "__") || len(key) > longName)) {
-					clash[key] = ""
-					order = append(order, key)
+				if _, ok := clash.at[key]; !ok && (!same && s.added[key] || alias && (strings.HasPrefix(key, "__") || len(key) > longName)) {
+					clash.set(&c.mem, key, "")
+					order = push(&mem, order, key)
 				}
 			}
 			visit(f.Selections)
 		}
 	}
-	visit(o.Definition.Selections)
-	for _, f := range o.Fragments {
+	visit(c.o.Definition.Selections)
+	for _, f := range c.o.Fragments {
 		visit(f.Selections)
 	}
 	// numbers has the last number that went to a name, so that many keys of
 	// one name do not count up from the first each.
-	numbers := map[string]int{}
+	var numbers table[string, int]
 	for _, key := range order {
-		base := strings.TrimLeft(key, "_") + "_"
-		if len(base) > longName {
-			base = "k_"
+		base := "k_"
+		if name := strings.TrimLeft(key, "_"); len(name) < longName {
+			base = name + "_"
 		}
-		n := numbers[base] + 1
-		for keys[base+strconv.Itoa(n)] || s.added[base+strconv.Itoa(n)] {
+		n := numbers.at[base] + 1
+		for keys.at[base+strconv.Itoa(n)] || s.added[base+strconv.Itoa(n)] {
 			n++
 		}
-		numbers[base] = n
-		clash[key] = base + strconv.Itoa(n)
-		keys[clash[key]] = true
+		to := base + strconv.Itoa(n)
+		if !mem.take(jsonval.StringSize(int64(len(base)))) || !c.kept.take(jsonval.StringSize(int64(len(to)))) {
+			break
+		}
+		numbers.set(&mem, base, n)
+		clash.set(&c.mem, key, to)
+		keys.set(&mem, to, true)
 	}
-	return clash
+	return clash.at
 }
 
 // scope says for which objects of a level a selection is: those that are of
@@ -243,15 +312,29 @@ type scope struct {
 	types []*typ
 	// within are the scopes of the fragments met in this one, by their
 	// types.
-	within map[*typ]*scope
+	within table[*typ, *scope]
 }
 
-// scope returns the scope of all objects of a level of the type t.
+// newScope returns a scope without types and with the memory for n of them, or
+// nil without the memory.
+func (b *builder) newScope(n int) *scope {
+	s := made[scope](&b.c.mem)
+	if s == nil || !b.c.mem.take(jsonval.ListSize[*typ](n)) {
+		return nil
+	}
+	s.types = make([]*typ, 0, n)
+	return s
+}
+
+// scope returns the scope of all objects of a level of the type t, or nil without
+// the memory for it.
 func (b *builder) scope(t *typ) *scope {
-	s := b.scopes[t]
+	s := b.scopes.at[t]
 	if s == nil {
-		s = &scope{types: []*typ{t}}
-		b.scopes[t] = s
+		if s = b.newScope(1); s != nil {
+			s.types = append(s.types, t)
+			b.scopes.set(&b.c.mem, t, s)
+		}
 	}
 	return s
 }
@@ -259,13 +342,10 @@ func (b *builder) scope(t *typ) *scope {
 // fragment returns the scope of what a fragment on the type to selects in s,
 // nil when no object is of all the types.
 func (b *builder) fragment(s *scope, to *typ) *scope {
-	in, ok := s.within[to]
+	in, ok := s.within.at[to]
 	if !ok {
 		in = b.narrow(s, to)
-		if s.within == nil {
-			s.within = map[*typ]*scope{}
-		}
-		s.within[to] = in
+		s.within.set(&b.c.mem, to, in)
 	}
 	return in
 }
@@ -295,7 +375,11 @@ func (b *builder) narrow(s *scope, to *typ) *scope {
 		return s
 	default:
 	}
-	in := &scope{types: []*typ{level}}
+	in := b.newScope(len(s.types) + 1)
+	if in == nil {
+		return nil
+	}
+	in.types = append(in.types, level)
 	if to.def.Kind != syntax.ObjectDefinition {
 		// The conditions that go on beside to, but for those it implies.
 		for _, t := range s.types[1:] {
@@ -324,8 +408,8 @@ func (t *typ) implements(to *typ) bool {
 // first places in the operation.
 type level struct {
 	nodes []*node
-	// at finds a node once there are more than a few.
-	at map[id]*node
+	// by finds a node once there are more than a few.
+	by *table[id, *node]
 }
 
 // node is a field or a fragment of the text, with what is under it.
@@ -348,40 +432,48 @@ type id struct {
 // few is how many nodes of a level are looked through one by one.
 const few = 8
 
-// node returns the node i of l, which is new if there was none.
-func (l *level) node(i id) *node {
-	if n := l.at[i]; n != nil {
-		return n
-	}
-	if l.at == nil {
+// node returns the node i of l, which is new if there was none, or nil without the
+// memory for it.
+func (l *level) node(m *memory, i id) *node {
+	if l.by == nil {
 		for _, n := range l.nodes {
 			if n.id == i {
 				return n
 			}
 		}
+	} else if n := l.by.at[i]; n != nil {
+		return n
 	}
-	n := &node{id: i}
-	l.nodes = append(l.nodes, n)
-	switch {
-	case l.at != nil:
-		l.at[i] = n
-	case len(l.nodes) > few:
-		l.at = make(map[id]*node, 2*len(l.nodes))
-		for _, of := range l.nodes {
-			l.at[of.id] = of
+	n := made[node](m)
+	if n == nil {
+		return nil
+	}
+	n.id = i
+	l.nodes = push(m, l.nodes, n)
+	if l.by != nil {
+		l.by.set(m, i, n)
+	} else if len(l.nodes) > few {
+		if l.by = made[table[id, *node]](m); l.by != nil {
+			for _, of := range l.nodes {
+				l.by.set(m, of.id, of)
+			}
 		}
-	default:
 	}
 	return n
 }
 
-// field returns the node of the field f in the scope in of l.
-func (l *level) field(in *scope, f *selected) *node {
+// field returns the node of the field f in the scope in of l, or nil without the
+// memory for it.
+func (l *level) field(m *memory, in *scope, f *selected) *node {
 	for _, t := range in.types[1:] {
-		l = &l.node(id{on: t.def.Name}).under
+		n := l.node(m, id{on: t.def.Name})
+		if n == nil {
+			return nil
+		}
+		l = &n.under
 	}
-	n := l.node(id{key: f.key, directives: f.directives})
-	if n.field == nil {
+	n := l.node(m, id{key: f.key, directives: f.directives})
+	if n != nil && n.field == nil {
 		n.field = f
 	}
 	return n
@@ -395,26 +487,35 @@ type builder struct {
 	// the text, renamed those that the text has, and told which these are.
 	keys    map[string]string
 	renamed []Rename
-	told    map[string]bool
+	told    table[string, bool]
 	// left says whether the directives of a selection leave it in, for those
 	// that have directives, and texts holds the texts of the fields without
 	// what is under them. Both are worked out once.
-	left  map[*syntax.Selection]bool
-	texts map[*selected]string
+	left  table[*syntax.Selection, bool]
+	texts table[*selected, string]
 	// scopes are the scopes of whole levels, by their types.
-	scopes map[*typ]*scope
+	scopes table[*typ, *scope]
 	// introspected are the fields that read the schema.
 	introspected []*node
-	// declared are the variables of the text, given finds one by what it
-	// stands for, taken holds the names that are in use, and numbered is the
-	// last number that went into one.
-	declared []declared
-	given    map[string]int
-	taken    map[string]bool
-	numbered int
+	// declared are the variables of the text. given finds one by the value that it
+	// stands for, with its type, and clients one of the client's by its name there.
+	// taken holds the names that are in use, and numbered is the last number that
+	// went into one.
+	declared       []declared
+	given, clients table[string, int]
+	taken          table[string, bool]
+	numbered       int
+	// line is the text of one field while it is written.
+	line jsonval.Buffer
 	// body is the root selection set as it is written. An error of the
 	// operation ends it as well.
 	body tokens
+}
+
+// failure returns why the text of the operation is not whole, or nil.
+func (b *builder) failure() error {
+	b.body.fail(b.c.mem.failure())
+	return b.body.err()
 }
 
 // declared is a variable of the text. Its value, if it has one, is that of
@@ -429,10 +530,10 @@ func (b *builder) included(s *syntax.Selection) bool {
 	if len(s.Directives) == 0 {
 		return true
 	}
-	in, ok := b.left[s]
+	in, ok := b.left.at[s]
 	if !ok {
 		in = b.leaves(s.Directives)
-		b.left[s] = in
+		b.left.set(&b.c.mem, s, in)
 	}
 	return in
 }
@@ -465,10 +566,14 @@ func (b *builder) leaves(ds []syntax.Directive) bool {
 	return true
 }
 
-// collect adds to l what is left of ss in the scope in.
+// collect adds to l what is left of ss in the scope in, nil without the memory for
+// one.
 func (b *builder) collect(l *level, in *scope, ss []syntax.Selection) {
+	if in == nil {
+		return
+	}
 	on := in.types[len(in.types)-1]
-	for i := range ss {
+	for i := 0; i < len(ss) && !b.c.mem.failed(); i++ {
 		s := &ss[i]
 		if !b.included(s) {
 			continue
@@ -477,7 +582,10 @@ func (b *builder) collect(l *level, in *scope, ss []syntax.Selection) {
 		switch s.Kind {
 		case syntax.Field:
 			f := b.c.selected(on, s)
-			if n := l.field(in, f); len(under) > 0 {
+			if f == nil {
+				return
+			}
+			if n := l.field(&b.c.mem, in, f); n != nil && len(under) > 0 {
 				b.collect(&n.under, b.scope(b.c.schema.types[f.def.Type.Named()]), under)
 			}
 			continue
@@ -503,8 +611,8 @@ type tokens struct {
 	word bool
 }
 
-// token writes t, one token or several that belong together, after a space if
-// the grammar needs one.
+// token writes t, one token or several that belong together and never none, after
+// a space if the grammar needs one.
 func (w *tokens) token(t string) {
 	if w.word && (word(t[0]) || t[0] == '.') {
 		w.text(" ")
@@ -538,7 +646,7 @@ func (b *builder) write(l *level) {
 
 // nodes writes what is in l.
 func (b *builder) nodes(l *level) {
-	for i := 0; i < len(l.nodes) && b.body.err == nil; i++ {
+	for i := 0; i < len(l.nodes) && b.body.err() == nil; i++ {
 		n := l.nodes[i]
 		if n.field == nil {
 			b.body.fragment(n.on)
@@ -546,10 +654,14 @@ func (b *builder) nodes(l *level) {
 			b.body.token("}")
 			continue
 		}
-		b.body.token(b.text(n.field))
+		text := b.text(n.field)
+		if b.failure() != nil {
+			return
+		}
+		b.body.token(text)
 		switch {
 		case b.c.schema.reads(n.field.def):
-			b.introspected = append(b.introspected, n)
+			b.introspected = push(&b.c.mem, b.introspected, n)
 		case len(n.field.field.Selections) > 0:
 			b.write(&n.under)
 		default:
@@ -569,9 +681,9 @@ func (b *builder) key(f *selected) string {
 	if !ok {
 		return key
 	}
-	if !b.told[key] {
-		b.told[key] = true
-		b.renamed = append(b.renamed, Rename{Key: to, Client: key})
+	if !b.told.at[key] {
+		b.told.set(&b.c.mem, key, true)
+		b.renamed = push(&b.c.mem, b.renamed, Rename{Key: to, Client: key})
 	}
 	return to
 }
@@ -580,48 +692,66 @@ func (b *builder) key(f *selected) string {
 // the schema another one stands: no subgraph is asked for the __typename of
 // the query type.
 func (b *builder) text(f *selected) string {
-	text, ok := b.texts[f]
-	if ok {
-		return text
+	text, ok := b.texts.at[f]
+	if !ok {
+		text = b.spell(f)
+		b.texts.set(&b.c.mem, f, text)
 	}
-	key := b.key(f)
-	if b.c.schema.reads(f.def) {
-		text = key + ":" + typename
-	} else {
-		var t strings.Builder
-		if key != f.field.Name {
-			t.WriteString(key + ":")
-		}
-		t.WriteString(f.field.Name)
-		b.arguments(&t, f.field.Arguments, f.def.Arguments)
+	return text
+}
+
+// spell works out text, which is nothing without the memory for it.
+func (b *builder) spell(f *selected) string {
+	key, name, reads := b.key(f), f.field.Name, b.c.schema.reads(f.def)
+	if reads {
+		name = typename
+	}
+	if key == name && len(f.field.Arguments) == 0 && f.directives == 0 {
+		return name
+	}
+	b.line.Clear()
+	if key != name {
+		b.line.AppendText(key)
+		b.line.AppendByte(':')
+	}
+	b.line.AppendText(name)
+	if !reads {
+		b.arguments(f.field.Arguments, f.def.Arguments)
 		for i := range f.field.Directives {
 			if d := &f.field.Directives[i]; forwards(d) {
-				t.WriteString("@" + d.Name)
-				b.arguments(&t, d.Arguments, b.c.schema.directive(d.Name).Arguments)
+				b.line.AppendByte('@')
+				b.line.AppendText(d.Name)
+				b.arguments(d.Arguments, b.c.schema.directive(d.Name).Arguments)
 			}
 		}
-		text = t.String()
 	}
-	b.texts[f] = text
-	return text
+	b.c.mem.fail(b.line.Err())
+	text := b.line.Bytes()
+	if !b.c.mem.take(jsonval.StringSize(int64(len(text)))) {
+		return ""
+	}
+	return string(text)
 }
 
 // forwards reports whether the directive d of a field goes to the subgraph
 // with it.
 func forwards(d *syntax.Directive) bool { return d.Name != "skip" && d.Name != "include" }
 
-// arguments writes the arguments given, in the order of their names, with a
-// variable for each value.
-func (b *builder) arguments(t *strings.Builder, given []syntax.Argument, defined []syntax.FieldDefinition) {
+// arguments writes the arguments given into line, in the order of their names,
+// with a variable for each value.
+func (b *builder) arguments(given []syntax.Argument, defined []syntax.FieldDefinition) {
 	if len(given) == 0 {
 		return
 	}
-	sep := "("
-	for _, a := range sorted(given) {
-		t.WriteString(sep + a.Name + ":$" + b.variable(&a.Value, argument(defined, a.Name)))
-		sep = " "
-	}
-	t.WriteString(")")
+	sep := byte('(')
+	b.c.sorted(given, func(a *syntax.Argument) {
+		b.line.AppendByte(sep)
+		b.line.AppendText(a.Name)
+		b.line.AppendText(":$")
+		b.line.AppendText(b.variable(&a.Value, argument(defined, a.Name)))
+		sep = ' '
+	})
+	b.line.AppendByte(')')
 }
 
 // variable returns the name of the variable that has the value v of the
@@ -632,19 +762,26 @@ func (b *builder) variable(v *syntax.Value, def *syntax.FieldDefinition) string 
 	if v.Kind == syntax.VariableValue {
 		return b.client(v, def)
 	}
-	key := def.Type.String() + " " + string(appendSorted(nil, v))
-	if i, ok := b.given[key]; ok {
+	c := b.c
+	c.scratch.Clear()
+	c.scratch.AppendText(def.Type.String())
+	c.scratch.AppendByte(' ')
+	c.arrangeValue(v)
+	if c.mem.failed() {
+		return ""
+	}
+	if i, ok := b.given.at[string(c.scratched())]; ok {
 		return b.declared[i].name
 	}
+	b.given.set(&c.mem, c.taken(), len(b.declared))
 	name := b.free()
-	if vs := b.c.values; vs != nil {
+	if vs := c.values; vs != nil {
 		vs.open(name)
-		b.c.literal(&vs.out, v, def.Type)
+		c.literal(&vs.out, v, def.Type)
 		vs.close()
-		b.body.fail(vs.out.err)
+		b.body.fail(vs.out.err())
 	}
-	b.given[key] = len(b.declared)
-	b.declared = append(b.declared, declared{name: name, value: name, typ: def.Type})
+	b.declared = push(&c.mem, b.declared, declared{name: name, value: name, typ: def.Type})
 	return name
 }
 
@@ -652,8 +789,9 @@ func (b *builder) variable(v *syntax.Value, def *syntax.FieldDefinition) string 
 func (b *builder) free() string {
 	for {
 		b.numbered++
-		if name := "v" + strconv.Itoa(b.numbered); !b.taken[name] {
-			b.taken[name] = true
+		if name := "v" + strconv.Itoa(b.numbered); !b.taken.at[name] {
+			name = b.c.own(name)
+			b.taken.set(&b.c.mem, name, true)
 			return name
 		}
 	}
@@ -663,16 +801,20 @@ func (b *builder) free() string {
 // argument def, and declares it once.
 func (b *builder) client(v *syntax.Value, def *syntax.FieldDefinition) string {
 	of := b.c.variables[v.Text].def
-	key := "$" + v.Text
-	i, ok := b.given[key]
+	i, ok := b.clients.at[v.Text]
 	if !ok {
-		name := v.Text
-		if len(name) > longName {
+		var name string
+		if len(v.Text) > longName {
 			name = b.free()
+		} else {
+			name = b.c.own(v.Text)
 		}
 		i = len(b.declared)
-		b.given[key] = i
-		b.declared = append(b.declared, declared{name: name, value: v.Text, typ: of.Type})
+		b.clients.set(&b.c.mem, v.Text, i)
+		b.declared = push(&b.c.mem, b.declared, declared{name: name, value: v.Text, typ: of.Type})
+	}
+	if b.c.mem.failed() {
+		return ""
 	}
 	d := &b.declared[i]
 	if !def.Type.NonNull || d.typ.NonNull {
@@ -687,7 +829,10 @@ func (b *builder) client(v *syntax.Value, def *syntax.FieldDefinition) string {
 	// the argument alone there may be none, and then the argument has its
 	// default.
 	if of.Default != nil {
-		d.typ = &syntax.Type{Name: d.typ.Name, Elem: d.typ.Elem, NonNull: true}
+		if t := made[syntax.Type](&b.c.mem); t != nil {
+			t.Name, t.Elem, t.NonNull = d.typ.Name, d.typ.Elem, true
+			d.typ = t
+		}
 	}
 	return d.name
 }
@@ -700,7 +845,10 @@ func (b *builder) head(w *output, t syntax.OperationType) {
 		if i == 0 {
 			w.text("(")
 		}
-		w.text("$" + d.name + ":" + d.typ.String())
+		w.text("$")
+		w.text(d.name)
+		w.text(":")
+		w.text(d.typ.String())
 	}
 	if len(b.declared) > 0 {
 		w.text(")")

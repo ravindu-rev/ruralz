@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // Message is an in-memory filter.Message. Set Unavailable to model a
@@ -37,8 +38,12 @@ type Message struct {
 	PathV string
 	Code  int
 	Gen   bool
-	// Budget, when non-nil, is charged by SetBody.
+	// Budget, when non-nil, is charged with the body that SetBody and
+	// SetReservedBody set, until the next one takes its place. It is the
+	// Exchange's own in a test that counts what a Filter leaves reserved.
 	Budget *Budget
+	// taken is what the body takes of Budget.
+	taken int64
 }
 
 var _ filter.Message = (*Message)(nil)
@@ -60,11 +65,20 @@ func (m *Message) Body(context.Context) ([]byte, error) {
 }
 
 // SetBody implements filter.Message.
-func (m *Message) SetBody(_ context.Context, b []byte) error {
+func (m *Message) SetBody(ctx context.Context, b []byte) error { return m.SetReservedBody(ctx, b, 0) }
+
+// SetReservedBody implements filter.Message: held bytes of Budget are the body's
+// from then on, and what b takes beyond them is charged.
+func (m *Message) SetReservedBody(_ context.Context, b []byte, held int64) error {
 	if m.Budget != nil {
-		if err := m.Budget.Reserve(int64(len(b))); err != nil {
-			return err
+		if more := int64(cap(b)) - held; more > 0 {
+			if err := m.Budget.Reserve(more); err != nil {
+				return err
+			}
+			held += more
 		}
+		m.Budget.Release(m.taken)
+		m.taken = held
 	}
 	m.Raw = b
 	m.DecodedValue, m.DecodedErr = nil, nil
@@ -101,20 +115,32 @@ func (m *Message) Generated() bool { return m.Gen }
 
 // Budget models limits.maxBufferedBytes.
 type Budget struct {
-	mu        sync.Mutex
-	Limit     int64
-	Reserved  int64
-	Exhausted bool
+	mu    sync.Mutex
+	Limit int64
+	// Reserved is what is reserved now, and Peak the most that was.
+	Reserved, Peak int64
+	Exhausted      bool
+	// Calls counts the calls of Reserve; those beyond the first After ones are all
+	// refused, 0 for none.
+	Calls, After int
+	// Heap, when set, compares what is reserved with the heap in use each time
+	// that more is reserved.
+	Heap *allocs.Heap
 }
 
 // Reserve charges n bytes; ErrBudget past Limit (Limit 0 is unlimited).
 func (b *Budget) Reserve(n int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.Exhausted || (b.Limit > 0 && b.Reserved+n > b.Limit) {
+	if b.Heap != nil {
+		b.Heap.Compare(b.Reserved)
+	}
+	b.Calls++
+	if b.Exhausted || (b.Limit > 0 && b.Reserved+n > b.Limit) || (b.After > 0 && b.Calls > b.After) {
 		return filter.ErrBudget
 	}
 	b.Reserved += n
+	b.Peak = max(b.Peak, b.Reserved)
 	return nil
 }
 

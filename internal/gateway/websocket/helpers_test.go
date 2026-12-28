@@ -360,6 +360,9 @@ func (budget) AwaitStream(_ context.Context, _, most int64, _ emit.Stripe) (int6
 // ReleaseStream implements stream.Budget.
 func (budget) ReleaseStream(int64, emit.Stripe) {}
 
+// BesideStream implements stream.Budget.
+func (budget) BesideStream(_ int64, _ emit.Stripe, move func()) { move() }
+
 // policies are the onChunk subscribers of a session as one function.
 type policies func(c filter.Chunk) error
 

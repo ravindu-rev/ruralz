@@ -5,11 +5,11 @@ package supergraph
 
 import (
 	"math"
-	"strconv"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // checker checks one operation against the schema that clients see, by the
@@ -27,16 +27,26 @@ type checker struct {
 	// variables, nil when there is no request yet.
 	budget *graphql.Budget
 	values *values
+	// mem has what is of use until the operation is planned, and kept what the
+	// request has until its end.
+	mem, kept memory
 	// fields are what the fields of the document select, as far as it was
 	// worked out, with the numbers of their texts.
-	fields  map[*syntax.Selection]*selected
-	numbers map[string]int
+	fields  table[*syntax.Selection, *selected]
+	numbers table[string, int]
+	// scan reads the values of variables, one after the other, and scratch is for
+	// one text at a time that is only looked at.
+	scan    jsonval.Scanner
+	scratch jsonval.Buffer
 }
 
 // variable is a variable that the operation declares.
 type variable struct {
 	def  *syntax.VariableDefinition
 	used bool
+	// given is the JSON text that the request has for it, until it is read, and nil
+	// for none.
+	given []byte
 }
 
 // The messages of a refused operation. They hold no text of the document.
@@ -73,28 +83,45 @@ const (
 )
 
 // refuse returns the refusal of the operation at the byte offset off of its
-// document.
+// document. Where there was no memory for something, that is the error: what is
+// missing then is no fault of the operation.
 func (c *checker) refuse(off int, message string) error {
+	if c.mem.failed() {
+		return c.mem.failure()
+	}
 	return &graphql.Error{Code: graphql.CodeRefused, Message: message, Position: syntax.PositionOf(c.o.Document.Source, off)}
 }
 
 // newChecker returns a checker of o, which writes at most what b has.
 func newChecker(s *schema, o *graphql.Operation, b *graphql.Budget) *checker {
-	return &checker{
-		schema: s, o: o, budget: b, variables: make(map[string]*variable, len(o.Definition.Variables)), fragments: map[string]bool{},
-		fields: map[*syntax.Selection]*selected{}, numbers: map[string]int{},
-	}
+	c := &checker{schema: s, o: o, budget: b, mem: newMemory(b)}
+	c.kept = c.mem.beside()
+	c.scratch.Reset(&c.mem, 0)
+	return c
+}
+
+// scratched returns what was written into the scratch, which is valid until that is
+// used again.
+func (c *checker) scratched() []byte {
+	c.mem.fail(c.scratch.Err())
+	return c.scratch.Bytes()
 }
 
 // document checks everything but whether the fields of one name go together,
 // which takes work that grows with what the fragments expand to. Its error is
-// a *graphql.Error.
+// a *graphql.Error or the budget's.
 func (c *checker) document() error {
 	def := c.o.Definition
 	root := c.schema.roots[def.Type]
 	if root == "" {
 		return c.refuse(def.Offset, messageNoRoot)
 	}
+	n := len(def.Variables)
+	if !c.mem.take(mapSize[string, *variable](n) + jsonval.ListSize[variable](n) + mapSize[string, bool](len(c.o.Fragments))) {
+		return c.mem.failure()
+	}
+	c.variables, c.fragments = make(map[string]*variable, n), make(map[string]bool, len(c.o.Fragments))
+	variables := make([]variable, n)
 	for i := range def.Variables {
 		v := &def.Variables[i]
 		if t := c.schema.types[v.Type.Named()]; t == nil || t.composite() {
@@ -108,7 +135,8 @@ func (c *checker) document() error {
 		if err := c.directives(v.Directives, locationVariableDefinition); err != nil {
 			return err
 		}
-		c.variables[v.Name] = &variable{def: v}
+		variables[i].def = v
+		c.variables[v.Name] = &variables[i]
 	}
 	if err := c.directives(def.Directives, strings.ToUpper(string(def.Type))); err != nil {
 		return err
@@ -133,7 +161,12 @@ func (c *checker) document() error {
 // same one.
 func (c *checker) oneRoot(def *syntax.Operation) error {
 	var key string
-	seen := map[string]bool{}
+	size := mapSize[string, bool](len(c.o.Fragments))
+	if !c.mem.take(size) {
+		return c.mem.failure()
+	}
+	defer c.mem.Release(size)
+	seen := make(map[string]bool, len(c.o.Fragments))
 	var visit func(ss []syntax.Selection) error
 	visit = func(ss []syntax.Selection) error {
 		for i := range ss {
@@ -473,7 +506,10 @@ func (c *checker) object(v *syntax.Value, t *typ) error {
 func scalar(v *syntax.Value, name string) string {
 	switch name {
 	case "Int":
-		if _, err := strconv.ParseInt(v.Text, 10, 32); v.Kind != syntax.IntValue || err != nil {
+		if v.Kind != syntax.IntValue {
+			return messageInt
+		}
+		if n, ok := jsonval.Integer(v.Text); !ok || n < math.MinInt32 || n > math.MaxInt32 {
 			return messageInt
 		}
 	case "Float":
@@ -497,7 +533,7 @@ func scalar(v *syntax.Value, name string) string {
 }
 
 // finite reports whether the number that text writes is one of 64 bits.
-func finite(text string) bool {
-	n, err := strconv.ParseFloat(text, 64)
-	return err == nil && !math.IsInf(n, 0)
+func finite[T ~string | ~[]byte](text T) bool {
+	_, ok := jsonval.Double(text)
+	return ok
 }

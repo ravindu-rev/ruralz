@@ -218,6 +218,49 @@ func TestScannerErrors(t *testing.T) {
 	}
 }
 
+// TestScannerStopsAtEveryByte puts each byte at each place of a string, among
+// characters that stand for themselves, and behind escapes and longer characters. The
+// string ends at a quote, and the scan fails at a byte that no string has.
+func TestScannerStopsAtEveryByte(t *testing.T) {
+	const places = 20
+	for _, before := range []string{"", `\n`, "\u00e9", "\u4e16\u754c, ", `\u00e9\\`, "\U0001f600" + `\"`} {
+		for at := range places {
+			head := `"` + before + strings.Repeat("a", at)
+			for c := range 256 {
+				text := head + string([]byte{byte(c)}) + strings.Repeat("b", places-at) + `"`
+				type found struct {
+					end, bad int
+					kind     error
+				}
+				want := found{end: len(text)}
+				switch {
+				case c == '"':
+					want.end = len(head) + 1
+				case c < 0x20:
+					want = found{bad: len(head), kind: ErrSyntax}
+				case c >= 0x80:
+					want = found{bad: len(head), kind: ErrInvalidUTF8}
+				default:
+					// A backslash makes the next character an escape.
+				}
+				var got found
+				token, err := NewScanner([]byte(text), ScanOptions{}).Next()
+				if e := (*Error)(nil); errors.As(err, &e) {
+					got.bad, got.kind = e.Offset, e.Kind
+				} else {
+					got.end = token.End
+				}
+				if got != want {
+					t.Fatalf("the string of %q ends at %d, or fails at %d with %v, want %d, or %d with %v", text, got.end, got.bad, got.kind, want.end, want.bad, want.kind)
+				}
+			}
+			if _, err := NewScanner([]byte(head), ScanOptions{}).Next(); !errors.Is(err, ErrSyntax) {
+				t.Fatalf("%q without a quote at its end: %v, want %v", head, err, ErrSyntax)
+			}
+		}
+	}
+}
+
 func TestErrorText(t *testing.T) {
 	// Messages never quote input.
 	secret := `{"password":"hunter2","password":"x"}`

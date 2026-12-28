@@ -24,16 +24,25 @@ const (
 	MaxRegisteredBytes = 64 << 10
 )
 
+// hashLen is the length of a Hash.
+const hashLen = 2 * sha256.Size
+
 // Hash returns the lower-case hexadecimal SHA-256 of a document, by which
-// clients name it.
+// clients name it. It reads the document in pieces and makes no copy of it.
 func Hash(document string) string {
-	sum := sha256.Sum256([]byte(document))
-	return hex.EncodeToString(sum[:])
+	h := sha256.New()
+	var piece [512]byte
+	for rest := document; rest != ""; {
+		n := copy(piece[:], rest)
+		_, _ = h.Write(piece[:n])
+		rest = rest[n:]
+	}
+	return hex.EncodeToString(h.Sum(piece[:0]))
 }
 
 // IsHash reports whether s has the form of a Hash.
 func IsHash(s string) bool {
-	if len(s) != hex.EncodedLen(sha256.Size) {
+	if len(s) != hashLen {
 		return false
 	}
 	for i := range len(s) {

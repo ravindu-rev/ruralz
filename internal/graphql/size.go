@@ -3,7 +3,10 @@
 
 package graphql
 
-import "github.com/ravindu-rev/ruralz/internal/graphql/syntax"
+import (
+	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
+)
 
 // Size is how large an operation is once every fragment stands where it is
 // spread. Counts past MaxCount are MaxCount.
@@ -39,26 +42,60 @@ func count(n int64) int { return int(min(n, MaxCount)) }
 // once, at its first spread, so its work is that of reading the document
 // whatever the document expands to.
 type sizer struct {
-	document  *syntax.Document
-	fragments map[string]*fragmentSize
+	document *syntax.Document
+	// index has the place of each fragment of the document by its name, and
+	// fragments what is known of the size of each, in their places.
+	index     map[string]int32
+	fragments []fragmentSize
+	// mem is where the memory of the operations of the document comes from.
+	mem *account
 }
 
-// fragmentSize is one fragment and what is known of its size: nothing yet,
-// that its measuring is under way, or the size itself.
+// fragmentSize is what is known of the size of one fragment: nothing yet, that
+// its measuring is under way, or the size itself.
 type fragmentSize struct {
-	fragment *syntax.Fragment
-	open     bool
-	done     bool
-	size     Size
+	open bool
+	done bool
+	size Size
 }
 
-// newSizer returns a sizer of the selection sets of d.
+// newSizer returns a sizer of the selection sets of d, a document of a Bundle.
 func newSizer(d *syntax.Document) *sizer {
-	z := &sizer{document: d, fragments: make(map[string]*fragmentSize, len(d.Fragments))}
-	for i := range d.Fragments {
-		z.fragments[d.Fragments[i].Name] = &fragmentSize{fragment: &d.Fragments[i]}
-	}
+	z, _ := newSizerWithin(d, &account{})
 	return z
+}
+
+// newSizerWithin returns a sizer of the selection sets of d, a document of a
+// request, which takes its memory from mem, and returns the error of that.
+func newSizerWithin(d *syntax.Document, mem *account) (*sizer, error) {
+	z := &sizer{document: d, mem: mem}
+	n := int64(len(d.Fragments))
+	if n == 0 {
+		return z, nil
+	}
+	spare := jsonval.MapSpare(n, indexEntryBytes)
+	if err := mem.Reserve(jsonval.MapSizeOf(n, indexEntryBytes) + spare + jsonval.AllocSize(n*fragmentSizeBytes, false)); err != nil {
+		return nil, err
+	}
+	z.index, z.fragments = make(map[string]int32, n), make([]fragmentSize, n)
+	for i := range d.Fragments {
+		z.index[d.Fragments[i].Name] = int32(i) // No document has more than MaxTokens of them.
+	}
+	mem.Release(spare)
+	return z, nil
+}
+
+// What a sizer takes for each fragment: an entry of its index, and a fragmentSize.
+const indexEntryBytes, fragmentSizeBytes = 24, 40
+
+// fragment returns the fragment called name and what is known of its size, or nil
+// for one that the document does not define.
+func (z *sizer) fragment(name string) (*syntax.Fragment, *fragmentSize) {
+	i, ok := z.index[name]
+	if !ok {
+		return nil, nil
+	}
+	return &z.document.Fragments[i], &z.fragments[i]
 }
 
 // selections returns the size of a selection set. Its error is an *Error for
@@ -92,7 +129,7 @@ func (z *sizer) selections(ss []syntax.Selection) (Size, error) {
 
 // spread returns the size of the fragment that s spreads.
 func (z *sizer) spread(s *syntax.Selection) (Size, error) {
-	f := z.fragments[s.Name]
+	fragment, f := z.fragment(s.Name)
 	switch {
 	case f == nil:
 		return Size{}, refusal(z.document.Source, s.Offset, "a spread names a fragment that the document does not define")
@@ -103,7 +140,7 @@ func (z *sizer) spread(s *syntax.Selection) (Size, error) {
 	default:
 	}
 	f.open = true
-	size, err := z.selections(f.fragment.Selections)
+	size, err := z.selections(fragment.Selections)
 	if err != nil {
 		return size, err
 	}
@@ -115,8 +152,8 @@ func (z *sizer) spread(s *syntax.Selection) (Size, error) {
 func isIntrospection(name string) bool { return name == "__schema" || name == "__type" }
 
 // introspects returns the offset of the first field under ss that reads the
-// schema, or -1. seen holds the fragments searched before.
-func (z *sizer) introspects(ss []syntax.Selection, seen map[string]bool) int {
+// schema, or -1. seen says of each fragment whether it was searched before.
+func (z *sizer) introspects(ss []syntax.Selection, seen []bool) int {
 	for i := range ss {
 		s := &ss[i]
 		under := s.Selections
@@ -124,11 +161,12 @@ func (z *sizer) introspects(ss []syntax.Selection, seen map[string]bool) int {
 		case s.Kind == syntax.Field && isIntrospection(s.Name):
 			return s.Offset
 		case s.Kind == syntax.Spread:
-			if seen[s.Name] {
+			f := z.index[s.Name]
+			if seen[f] {
 				continue
 			}
-			seen[s.Name] = true
-			under = z.fragments[s.Name].fragment.Selections
+			seen[f] = true
+			under = z.document.Fragments[f].Selections
 		default:
 		}
 		if at := z.introspects(under, seen); at >= 0 {
@@ -152,11 +190,11 @@ func (z *sizer) beyond(ss []syntax.Selection, levels int) int {
 			}
 			left--
 		case syntax.Spread:
-			f := z.fragments[s.Name]
+			fragment, f := z.fragment(s.Name)
 			if f.size.Depth <= levels {
 				continue
 			}
-			under = f.fragment.Selections
+			under = fragment.Selections
 		default:
 		}
 		if at := z.beyond(under, left); at >= 0 {

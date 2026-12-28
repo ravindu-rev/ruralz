@@ -25,7 +25,8 @@ func written(introspected map[string][]byte, event string) *held {
 		planner:      &Planner{engine: &engine{of: of}},
 		introspected: introspected,
 	}
-	h := &held{call: c, of: &running{Call: c}, memory: room()}
+	h := newHeld(c, room())
+	h.of = &running{Call: c}
 	if event != "" {
 		h.event = []byte(event)
 	}

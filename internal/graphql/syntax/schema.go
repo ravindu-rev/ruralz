@@ -8,6 +8,7 @@ package syntax
 // definitions say together is the caller's. Its error is an *Error.
 func ParseSchema(src string) (*Schema, error) {
 	var p parser
+	p.mem.Begin(nil)
 	if err := p.start(src, 0); err != nil {
 		return nil, err
 	}
@@ -29,6 +30,7 @@ func ParseSchema(src string) (*Schema, error) {
 // error is an *Error.
 func ParseType(src string) (*Type, error) {
 	var p parser
+	p.mem.Begin(nil)
 	if err := p.start(src, 0); err != nil {
 		return nil, err
 	}
@@ -47,7 +49,10 @@ func (p *parser) text() (string, error) {
 	if p.tok.kind != kString && p.tok.kind != kBlock {
 		return "", nil
 	}
-	v := stringText(p.lex.src, p.tok)
+	v, err := p.str()
+	if err != nil {
+		return "", err
+	}
 	return v, p.advance()
 }
 
@@ -255,9 +260,7 @@ func (p *parser) roots(d *Definition) error {
 		if p.tok.kind != kName {
 			return p.want("an operation type")
 		}
-		switch r.Operation = OperationType(p.word()); r.Operation {
-		case Query, Mutation, Subscription:
-		default:
+		if r.Operation = operationType(p.word()); r.Operation == "" {
 			return fault(p.tok.start, "expected query, mutation or subscription")
 		}
 		if err = p.advance(); err != nil {

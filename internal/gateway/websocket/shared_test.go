@@ -327,6 +327,9 @@ func TestTextsAtTheCap(t *testing.T) {
 		most = 1 << 20
 		// bound is the longest envelope for that cap: six times as long, and 32 KiB.
 		bound = 6176 * kib
+		// moving is what is reserved while the text of one goes into the array for that
+		// length: it, and the longest one that doubles from 4 KiB below it.
+		moving = bound + 4096*kib
 	)
 	for _, tt := range []struct{ name, char string }{
 		{"control characters", "\x01"},
@@ -352,8 +355,8 @@ func TestTextsAtTheCap(t *testing.T) {
 				t.Errorf("the client got a message of type %d with %d bytes, want the text", op, len(b))
 			}
 			u.wantWorks(other)
-			if got := l.wire.peak(); got > bound {
-				t.Errorf("%d KiB were reserved for the envelopes, more than the longest one has", got/kib)
+			if got := l.wire.peak(); got > moving {
+				t.Errorf("%d KiB were reserved for the envelopes, more than the longest one takes", got/kib)
 			}
 		})
 	}
@@ -377,11 +380,12 @@ func TestHalfOfACharacter(t *testing.T) {
 // session that it names ends as with any other message that is too large, behind the
 // messages that came before, wherever its name stands and however the envelope
 // arrives; the others go on; and what is reserved is never more than the longest
-// envelope takes.
+// envelope takes, the array included that its text outgrows last.
 func TestEnvelopeOverTheLimit(t *testing.T) {
 	const (
-		most  = 32 * kib
-		bound = 224 * kib
+		most   = 32 * kib
+		bound  = 224 * kib
+		moving = bound + 128*kib
 	)
 	for _, last := range []bool{false, true} {
 		for name, size := range map[string]int{"in one frame": 1 << 20, "in many": 1000} {
@@ -400,8 +404,8 @@ func TestEnvelopeOverTheLimit(t *testing.T) {
 				u.wantBye(g, Close{Code: CodeTooLarge, Reason: "RZ-RT-013"})
 				g.wantOver(CodeTooLarge, "RZ-RT-013")
 				u.wantWorks(other)
-				if got := l.wire.peak(); got > bound {
-					t.Errorf("%d KiB were reserved, more than the longest envelope has", got/kib)
+				if got := l.wire.peak(); got > moving {
+					t.Errorf("%d KiB were reserved, more than the longest envelope takes", got/kib)
 				}
 			})
 		}

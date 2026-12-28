@@ -364,6 +364,95 @@ func TestAppendEscaped(t *testing.T) {
 	}
 }
 
+// TestEscapedLen checks the length of strings of every number of bytes up to a few
+// words, with each character that needs an escape, or is not ASCII, at each place.
+func TestEscapedLen(t *testing.T) {
+	for n := range 27 {
+		for at := range n + 1 {
+			for _, c := range []string{"", `"`, `\`, "\x00", "\n", "\x1f", " ", "\x7f", "\u00e9", "\U0001F600"} {
+				s := strings.Repeat("a", at) + c + strings.Repeat("!", n-at)
+				text, err := AppendString(nil, s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := EscapedLen(s); got != len(text)-2 {
+					t.Errorf("EscapedLen(%q) = %d, want %d", s, got, len(text)-2)
+				}
+			}
+		}
+	}
+}
+
+// TestEncode checks that Encode returns what Append writes, in a slice without
+// room to spare whose memory it reserved, for random trees and each form of
+// output; that it refuses what Append does, before it reserves anything; and that
+// without room for the text it takes none.
+func TestEncode(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 4)) //nolint:gosec // G404: a fixed seed makes the test the same each time; nothing here is secret.
+	trees := []any{
+		nil, true, "", "a\"\x01", json.Number("1.50"), 7, uint8(3), int64(-9), 1.5, float32(0.1),
+		[]any{},
+		[]any(nil), (*Object)(nil), map[string]any(nil),
+		&Object{},
+		map[string]any{},
+		[]any{nil},
+		map[string]any{"a": []any{1.0, "x"}},
+	}
+	for i := range 100 {
+		w := writer{Rand: rng, left: rng.IntN(300)}
+		w.value(i % 2)
+		for _, form := range forms() {
+			v, _, err := Decode([]byte(w.b.String()), form.o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			trees = append(trees, v)
+		}
+	}
+	for _, v := range trees {
+		for _, o := range []EncodeOptions{{}, {Order: OrderInsertion}, {Order: OrderUTF16, Numbers: NumbersCanonical}} {
+			want, err := (&Encoder{Options: o}).Append(nil, v)
+			if err != nil {
+				t.Fatalf("Append(%v) = %v", v, err)
+			}
+			l := ledger(0)
+			for _, most := range []int{0, len(want), len(want) + 1} {
+				o.MaxBytes = most
+				got, held, err := (&Encoder{Options: o}).Encode(v, l)
+				if err != nil || !bytes.Equal(got, want) || cap(got) != len(want) || held != AllocSize(int64(len(want)), false) || l.Reserved != held {
+					t.Fatalf("Encode with a limit of %d = %.200s, %d of %d reserved bytes, %v; want %.200s", most, got, held, l.Reserved, err, want)
+				}
+				l.Release(held)
+			}
+			if o.MaxBytes = len(want) - 1; o.MaxBytes > 0 {
+				if got, held, err := (&Encoder{Options: o}).Encode(v, l); got != nil || held != 0 || !errors.Is(err, ErrOutputTooLarge) || l.Peak > AllocSize(int64(len(want)), false) {
+					t.Errorf("Encode over its limit = %s, %d, %v", got, held, err)
+				}
+			}
+			o.MaxBytes = 0
+			if got, held, err := (&Encoder{Options: o}).Encode(v, ledger(int64(len(want))-1)); len(want) > 1 && (got != nil || held != 0 || !errors.Is(err, errNoRoom)) {
+				t.Errorf("Encode without room = %s, %d, %v", got, held, err)
+			}
+		}
+	}
+	cycle := []any{nil}
+	cycle[0] = cycle
+	for name, tc := range map[string]struct {
+		v    any
+		want error
+	}{
+		"a type that is no JSON": {[]any{struct{}{}}, ErrUnsupportedType},
+		"a number that is none":  {map[string]any{"a": json.Number("x")}, ErrInvalidNumber},
+		"text that is no UTF-8":  {&Object{members: []Member{{"\xff", 1}}}, ErrInvalidUTF8},
+		"a value inside itself":  {cycle, ErrDepth},
+	} {
+		l := ledger(0)
+		if got, held, err := (&Encoder{}).Encode(tc.v, l); got != nil || held != 0 || !errors.Is(err, tc.want) || l.Reserved != 0 {
+			t.Errorf("Encode of %s = %s, %d, %v with %d reserved, want %v", name, got, held, err, l.Reserved, tc.want)
+		}
+	}
+}
+
 func TestAppendMaxBytes(t *testing.T) {
 	// The output cap is enforced while encoding.
 	v := mustDecode(t, string(readOrders(t)))

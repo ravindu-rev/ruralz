@@ -151,8 +151,8 @@ func TestRequestOfAPolicy(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			before := x.Budget.Reserved
-			if err := x.Msg.SetBody(t.Context(), []byte(c.body)); err != nil {
+			body := []byte(c.body)
+			if err := x.Msg.SetBody(t.Context(), body); err != nil {
 				t.Fatal(err)
 			}
 			r, err := x.Call.Request(t.Context(), x)
@@ -163,13 +163,13 @@ func TestRequestOfAPolicy(t *testing.T) {
 				if refusal := (*dialect.Refusal)(nil); errors.As(err, &refusal) && refusal.Field != c.field {
 					t.Errorf("the refusal names %q, want %q", refusal.Field, c.field)
 				}
-				if x.Budget.Reserved != before {
-					t.Errorf("%d bytes stay reserved after a refusal, want %d", x.Budget.Reserved, before)
+				if want := int64(cap(body)); x.Budget.Reserved != want {
+					t.Errorf("%d bytes stay reserved after a refusal, want the %d of the body", x.Budget.Reserved, want)
 				}
 				return
 			}
-			if r == first || x.Call.Model() != m || x.Budget.Reserved != r.Decoded.Cost() {
-				t.Errorf("the request keeps %d bytes and names the AIModel %s, want %d and %s", x.Budget.Reserved, x.Call.Model().Name, r.Decoded.Cost(), m.Name)
+			if want := r.Decoded.Cost() + int64(cap(body)); r == first || x.Call.Model() != m || x.Budget.Reserved != want {
+				t.Errorf("the request keeps %d bytes and names the AIModel %s, want %d and %s", x.Budget.Reserved, x.Call.Model().Name, want, m.Name)
 			}
 			if input, _ := x.Call.Input(); input != 5 {
 				t.Errorf("E is %d after a change, want the 5 of the client's request", input)
@@ -188,24 +188,38 @@ func TestRequestTakesMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	cost := r.Decoded.Cost()
-	if escaped := int64(len(`"a \"secret\""`)); x.Budget.Reserved != cost+escaped {
+	if escaped := jsonval.AllocSize(int64(len(`"a \"secret\""`)), false); x.Budget.Reserved != cost+escaped {
 		t.Errorf("the request keeps %d bytes, want %d and the %d of its text with escape sequences", x.Budget.Reserved, cost, escaped)
 	}
-	texts := r.Texts()
-	mask(texts)
 	held := x.Budget.Reserved
-	x.Budget.Limit = held + 1
-	if err := texts.Apply(t.Context(), x); !errors.Is(err, filter.ErrBudget) || x.Body(t) != body {
-		t.Errorf("Apply without room = %v, and the body %s, want filter.ErrBudget and the client's", err, x.Body(t))
+	for _, room := range []struct {
+		name string
+		left int64
+	}{
+		{"for the list of changes", 1}, {"for the new body", 1 << 10},
+	} {
+		x.Budget.Limit = held + room.left
+		texts := r.Texts()
+		if mask(texts); !texts.Changed() {
+			t.Errorf("without room %s nothing has changed", room.name)
+		}
+		if err := texts.Apply(t.Context(), x); !errors.Is(err, filter.ErrBudget) || x.Body(t) != body {
+			t.Errorf("Apply without room %s = %v, and the body %s, want filter.ErrBudget and the client's", room.name, err, x.Body(t))
+		}
+		if x.Budget.Reserved != held {
+			t.Errorf("%d bytes are reserved after an Apply without room %s, want %d", x.Budget.Reserved, room.name, held)
+		}
 	}
 	x.Budget.Limit = 0
-	if x.Budget.Reserved != held {
-		t.Errorf("%d bytes are reserved after an Apply, want %d", x.Budget.Reserved, held)
-	}
-	texts = r.Texts()
+	texts := r.Texts()
 	mask(texts)
-	if err := texts.Apply(t.Context(), x); err != nil || x.Budget.Reserved != held {
-		t.Errorf("Apply = %v, and %d bytes are reserved, want %d", err, x.Budget.Reserved, held)
+	if err := texts.Apply(t.Context(), x); err != nil {
+		t.Fatal(err)
+	}
+	// The request goes with the body that it was read from.
+	held = jsonval.AllocSize(int64(len(x.Body(t))), false)
+	if x.Budget.Reserved != held {
+		t.Errorf("%d bytes are reserved after an Apply, want the %d of the new body", x.Budget.Reserved, held)
 	}
 	x.Budget.Limit = held + 1
 	if _, err := x.Call.Request(t.Context(), x); !errors.Is(err, filter.ErrBudget) || x.Budget.Reserved != held {
@@ -219,17 +233,16 @@ func TestRequestIsTooLarge(t *testing.T) {
 	limits := modelcalltest.Limits()
 	limits.RequestBody = 2 << 10
 	x := modelcalltest.New(t, modelcalltest.Request{Body: chat, Options: modelcall.Options{Limits: limits}})
-	held := x.Budget.Reserved
-	large := `{"model":"chat","messages":[` + strings.Repeat(`{"role":"user","content":"a"},`, 60) + `{"role":"user","content":"a"}]}`
-	if err := x.Msg.SetBody(t.Context(), []byte(large)); err != nil {
+	large := []byte(`{"model":"chat","messages":[` + strings.Repeat(`{"role":"user","content":"a"},`, 60) + `{"role":"user","content":"a"}]}`)
+	if err := x.Msg.SetBody(t.Context(), large); err != nil {
 		t.Fatal(err)
 	}
 	_, err := x.Call.Request(t.Context(), x)
 	if r, ok := x.Call.Refuse(err); !errors.Is(err, jsonval.ErrTooLarge) || !ok || r.Status != http.StatusRequestEntityTooLarge || r.Code != "RZ-RT-003" {
 		t.Errorf("Request = %v, answered with %+v, want 413 RZ-RT-003", err, r)
 	}
-	if x.Budget.Reserved != held {
-		t.Errorf("%d bytes stay reserved, want %d", x.Budget.Reserved, held)
+	if held := int64(cap(large)); x.Budget.Reserved != held {
+		t.Errorf("%d bytes stay reserved, want the %d of the body", x.Budget.Reserved, held)
 	}
 }
 

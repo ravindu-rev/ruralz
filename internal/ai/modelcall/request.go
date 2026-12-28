@@ -24,26 +24,29 @@ type Request struct {
 	Decoded *dialect.Request
 	// body is what it was read from.
 	body []byte
-	// longest is the length of the longest text with escape sequences, which takes
-	// a buffer to read, and buffered what is reserved for one.
-	longest, buffered int64
+	// buffer is what it takes to read the longest text with escape sequences, and
+	// buffered what is reserved for that.
+	buffer, buffered int64
+	call             *Call
+	// budget is that of the Policy which has asked for the request last.
+	budget Budget
 }
 
 // newRequest returns the Request of body.
-func newRequest(body []byte, r *dialect.Request) *Request {
-	out := &Request{Decoded: r, body: body}
-	for _, t := range r.Texts {
-		if t.Escaped {
-			out.longest = max(out.longest, int64(t.End-t.Start))
-		}
-	}
-	return out
+func (c *Call) newRequest(body []byte, r *dialect.Request) *Request {
+	return &Request{Decoded: r, body: body, buffer: bufferSize(longest(r.Texts)), call: c}
 }
 
-// reads reports whether r was read from these very bytes. Those of another body
-// are never at the same place, since r keeps its own.
-func (r *Request) reads(body []byte) bool {
-	return len(body) == len(r.body) && (len(body) == 0 || &body[0] == &r.body[0])
+// longest returns the length of the longest text with escape sequences, which takes a
+// buffer to read.
+func longest(texts []dialect.Text) int {
+	most := 0
+	for _, t := range texts {
+		if t.Escaped {
+			most = max(most, t.End-t.Start)
+		}
+	}
+	return most
 }
 
 // errChanged reports a body that a Policy has changed into another request.
@@ -59,34 +62,42 @@ const errChanged = "is not what the client asked for: a Policy has changed it"
 // filter.ErrBudget, or one of Message.Body.
 func (c *Call) Request(ctx context.Context, x filter.Exchange) (*Request, error) {
 	m := x.Message()
-	if c.request == nil || m == nil || m.Status() != 0 {
+	if !c.decoded || m == nil || m.Status() != 0 {
 		return nil, filter.ErrNotAvailable
 	}
 	body, err := m.Body(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if c.request == nil || !same(c.request.body, body) {
+		c.dropRequest(x)
+		if err := c.again(x, body); err != nil {
+			return nil, err
+		}
+	}
 	r := c.request
-	if !r.reads(body) {
-		if r, err = c.again(x, body); err != nil {
+	if r.budget = x; r.buffer > r.buffered {
+		if err := x.Reserve(r.buffer - r.buffered); err != nil {
 			return nil, err
 		}
-	}
-	if r.longest > r.buffered {
-		if err := x.Reserve(r.longest - r.buffered); err != nil {
-			return nil, err
-		}
-		r.buffered = r.longest
-	}
-	if r != c.request {
-		x.Release(c.request.Decoded.Cost() + c.request.buffered)
-		c.request = r
+		r.buffered = r.buffer
 	}
 	return r, nil
 }
 
-// again decodes a body that a Policy has put in the place of the client's.
-func (c *Call) again(x filter.Exchange, body []byte) (*Request, error) {
+// dropRequest lets go of the request, whose body a Policy has replaced, and gives
+// back to b what is reserved for it.
+func (c *Call) dropRequest(b Budget) {
+	if r := c.request; r != nil {
+		held := r.Decoded.Cost() + r.buffered
+		c.request = nil
+		b.Release(held)
+	}
+}
+
+// again decodes a body that a Policy has put in the place of the client's, which
+// is the request of the call from then on.
+func (c *Call) again(x filter.Exchange, body []byte) error {
 	in, most := c.in, filter.DecodedLimitFactor*c.calls.options.Limits.RequestBody
 	in.Body = body
 	var r *dialect.Request
@@ -98,7 +109,7 @@ func (c *Call) again(x filter.Exchange, body []byte) (*Request, error) {
 		return r.Cost(), nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	switch {
 	case r.Stream != c.stream:
@@ -108,15 +119,17 @@ func (c *Call) again(x filter.Exchange, body []byte) (*Request, error) {
 	}
 	if err != nil {
 		x.Release(r.Cost())
-		return nil, err
+		return err
 	}
-	return newRequest(body, r), nil
+	c.request, c.format = c.newRequest(body, r), r.Format()
+	return nil
 }
 
 // Texts returns all inline text of the request, for the caller alone. Apply puts
 // a new body in the place of the message's.
 func (r *Request) Texts() *Texts {
 	return &Texts{
+		budget: r.budget,
 		source: func(t *Text, yield func(*Text) bool) {
 			for i := range r.Decoded.Texts {
 				if t.reset(&r.Decoded.Content, i, i); !yield(t) {
@@ -125,15 +138,15 @@ func (r *Request) Texts() *Texts {
 			}
 		},
 		change: func(ctx context.Context, x filter.Exchange, changes []change) error {
-			var body []byte
-			err := changing(x, len(r.body), func(most int64) (err error) {
-				body, err = r.Decoded.Rewrite(rewrites(changes, 0), most)
-				return err
-			})
-			if err != nil {
+			body, held, err := rewritten(x, r.body, changes, r.Decoded.Rewrite)
+			if err != nil || same(body, r.body) {
 				return err
 			}
-			return x.Message().SetBody(ctx, body)
+			if err := replace(ctx, x, body, held); err != nil {
+				return err
+			}
+			r.call.dropRequest(x)
+			return nil
 		},
 	}
 }

@@ -15,19 +15,51 @@ import (
 // text between the quotes of a string a Scanner or an Index accepted.
 func AppendUnescaped(dst, raw []byte) []byte { return appendUnescaped(dst, raw) }
 
+// unescapeBytes is the buffer, on the stack, where a string with escapes is put
+// together before it is copied: a piece of it at a time when it is longer.
+const unescapeBytes = 512
+
 // Unescaped returns what AppendUnescaped appends for raw as a string. It takes
 // the memory of that string and no more.
 func Unescaped(raw []byte) string {
 	if bytes.IndexByte(raw, '\\') < 0 {
 		return string(raw)
 	}
+	var buf [unescapeBytes]byte
+	if len(raw) <= len(buf) {
+		return string(appendUnescaped(buf[:0], raw))
+	}
 	var b strings.Builder
 	b.Grow(UnescapedLen(raw))
-	u := Unescaper{Raw: raw}
-	for piece := u.Next(); piece != nil; piece = u.Next() {
+	for len(raw) > 0 {
+		var piece []byte
+		piece, raw = unescapePiece(buf[:0], raw)
 		b.Write(piece)
 	}
 	return b.String()
+}
+
+// unescapePiece appends as much of what raw reads as to dst as there is room for
+// without an allocation, and returns what is left of raw.
+func unescapePiece(dst, raw []byte) (piece, rest []byte) {
+	for len(raw) > 0 {
+		room := cap(dst) - len(dst)
+		if at := bytes.IndexByte(raw[:min(room, len(raw))], '\\'); at < 0 {
+			at = min(room, len(raw))
+			dst, raw = append(dst, raw[:at]...), raw[at:]
+		} else {
+			dst, raw = append(dst, raw[:at]...), raw[at:]
+			if room-at < utf8.UTFMax {
+				break
+			}
+			at = escapeLen(raw)
+			dst, raw = appendUnescaped(dst, raw[:at]), raw[at:]
+		}
+		if len(dst) == cap(dst) {
+			break
+		}
+	}
+	return dst, raw
 }
 
 // UnescapedLen returns the number of bytes that AppendUnescaped appends for raw.
@@ -38,10 +70,17 @@ func UnescapedLen(raw []byte) int {
 		if at < 0 {
 			return size
 		}
-		n := escapeLen(raw[at:])
-		var buf [utf8.UTFMax]byte
-		size -= n - len(appendUnescaped(buf[:0], raw[at:at+n]))
-		raw = raw[at+n:]
+		raw = raw[at:]
+		n, one := 2, 1
+		if raw[1] == 'u' {
+			r, _ := hex4(raw, 2)
+			if n, one = 6, utf8.RuneLen(r); one < 0 {
+				// Both halves of a surrogate pair.
+				n, one = 12, utf8.UTFMax
+			}
+		}
+		size -= n - one
+		raw = raw[n:]
 	}
 }
 

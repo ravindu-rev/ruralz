@@ -76,14 +76,17 @@
 // onUpstreamResponseBody within the leg's filter.Leg.MaxBodyBytes (a
 // composition step's maxBodyBytes; 0 means limits.maxResponseBodyBytes),
 // where the gated body replaces the leg's response body and keeps its
-// buffer until that body is closed. SetBody reserves the
-// new body from limits.maxBufferedBytes, sets Content-Length, removes
-// Content-Encoding and the body digests, and invalidates the decoded body
-// and its CEL view. A body is decoded once per version through the Decoder,
-// charged to the request (or leg) at the size the decoder builds, and fails
-// as filter.ErrTooLarge past filter.DecodedLimitFactor times the raw limit
-// it arrived under; a body that is empty, not application/json or +json, or
-// not strict JSON is not JSON: CEL reads null, and Decoded returns nil, with
+// buffer until that body is closed. SetBody reserves the new body from
+// limits.maxBufferedBytes, or takes over the reservation of a Filter that
+// reserved it before it wrote it (SetReservedBody), sets Content-Length,
+// removes Content-Encoding and the body digests, and invalidates the decoded
+// body and its CEL view. The body of a response that a Filter of a leg
+// generates stays reserved until the request ends. A body is decoded once per
+// version through the Decoder, in memory that the request (or leg) reserves
+// before the decoder takes it. It fails as filter.ErrBudget where there is no
+// room, and as filter.ErrTooLarge past filter.DecodedLimitFactor times the raw
+// limit it arrived under; a body that is empty, not application/json or +json,
+// or not strict JSON is not JSON: CEL reads null, and Decoded returns nil, with
 // filter.ErrInvalidJSON for one that claims to be JSON, by any part of its
 // Content-Type, and is not strict JSON or not under one media type
 // (jsonval.ClaimsJSON). Where a CEL field or a Policy of the Route reads the
@@ -92,6 +95,10 @@
 // Policy meets one only where an earlier Policy wrote it. The request body's
 // decoded view is shared with the legs, which read it concurrently, so it is
 // built once under a lock.
+//
+// What the decoded request of the Route's protocol keeps of a body of the client
+// exchange goes with that body: a snapshot.Keeper is told before the body gives its
+// bytes back, whether a Policy sets another one or replaces the whole response.
 //
 // A Policy without a body need runs while the body streams on: the client
 // bodies are gated only as the Route's BodyNeeds say, and in

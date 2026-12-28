@@ -33,6 +33,14 @@
 // space the grammar can do without. Two documents with one canonical text
 // differ in nothing a GraphQL service reads.
 //
+// # Memory
+//
+// A Document refers to the text that it was read from, and takes far more than
+// that where the tokens are short. ParseWithin reserves all that it makes from a
+// budget first: up to 160 bytes a token for the Document, up to 280 while it is
+// read, and the bytes of each string that the text does not have as it is. Heads
+// and OperationLen allocate nothing.
+//
 // # Concurrency
 //
 // Package functions are safe for concurrent use. A parsed document may be

@@ -6,6 +6,8 @@ package syntax
 import (
 	"strconv"
 	"unicode/utf8"
+
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // MaxNesting is how many levels the selection sets, the list and object
@@ -26,6 +28,9 @@ type parser struct {
 	// selections is the stack of the selection sets under way, from which
 	// each set is copied at its exact size once it is complete.
 	selections []Selection
+	// mem is where the memory of what is read comes from. A schema is part of a
+	// Bundle, which no limit of a request holds for, so it reserves nothing.
+	mem jsonval.Meter
 }
 
 // start checks the text and reads the first token.
@@ -92,6 +97,9 @@ func (p *parser) name() (string, error) {
 	return n, p.advance()
 }
 
+// str returns the value of the current token, a string.
+func (p *parser) str() (string, error) { return stringText(&p.mem, p.lex.src, p.tok) }
+
 // enter goes one level down, which leave takes back.
 func (p *parser) enter() error {
 	if p.depth == MaxNesting {
@@ -106,14 +114,40 @@ func (p *parser) leave() { p.depth-- }
 // ParseExecutable reads an executable document of at most maxTokens tokens,
 // or of any number for 0. Its error is an *Error.
 func ParseExecutable(src string, maxTokens int) (*Document, error) {
+	d, _, err := ParseWithin(src, maxTokens, nil)
+	return d, err
+}
+
+// ParseWithin is ParseExecutable with the memory taken from b: whatever it
+// allocates is reserved before, at the size that the allocator gives it. The
+// Document refers to src, which the caller has reserved. On success held is what
+// the Document takes, which stays reserved until the caller gives it back
+// together with it. The rest is given back, and on a failure all of it. When b
+// refuses, the reading ends there and returns the error of b as it is. A nil b
+// refuses nothing.
+func ParseWithin(src string, maxTokens int, b jsonval.Budget) (d *Document, held int64, err error) {
 	var p parser
+	p.mem.Begin(b)
+	if d, err = p.document(src, maxTokens); err != nil {
+		p.mem.Drop()
+		return nil, 0, err
+	}
+	p.mem.Release(jsonval.ListSize[Selection](cap(p.selections)))
+	return d, p.mem.End(), nil
+}
+
+// document reads an executable document.
+func (p *parser) document(src string, maxTokens int) (*Document, error) {
 	if err := p.start(src, maxTokens); err != nil {
 		return nil, err
 	}
-	d := &Document{Source: src}
 	if p.tok.kind == kEOF {
 		return nil, fault(p.tok.start, "the document is empty")
 	}
+	if err := p.mem.Reserve(jsonval.ListSize[Document](1)); err != nil {
+		return nil, err
+	}
+	d := &Document{Source: src}
 	anonymous := -1
 	for p.tok.kind != kEOF {
 		at := p.tok.start
@@ -122,7 +156,7 @@ func ParseExecutable(src string, maxTokens int) (*Document, error) {
 			return nil, err
 		}
 		switch {
-		case p.keyword("query"), p.keyword("mutation"), p.keyword("subscription"), p.tok.kind == kBraceL && !described:
+		case p.tok.kind == kName && operationType(p.word()) != "", p.tok.kind == kBraceL && !described:
 			op, err := p.operation()
 			if err != nil {
 				return nil, err
@@ -130,13 +164,17 @@ func ParseExecutable(src string, maxTokens int) (*Document, error) {
 			if op.Name == "" && anonymous < 0 {
 				anonymous = op.Offset
 			}
-			d.Operations = append(d.Operations, op)
+			if d.Operations, err = jsonval.Add(&p.mem, d.Operations, op); err != nil {
+				return nil, err
+			}
 		case p.keyword("fragment"):
 			f, err := p.fragment()
 			if err != nil {
 				return nil, err
 			}
-			d.Fragments = append(d.Fragments, f)
+			if d.Fragments, err = jsonval.Add(&p.mem, d.Fragments, f); err != nil {
+				return nil, err
+			}
 		case p.tok.kind == kName && isTypeSystem(p.word()):
 			return nil, fault(p.tok.start, "the document holds a type system definition, and only operations and fragments run")
 		case described:
@@ -148,11 +186,11 @@ func ParseExecutable(src string, maxTokens int) (*Document, error) {
 	if anonymous >= 0 && len(d.Operations) > 1 {
 		return nil, fault(anonymous, "an operation without a name stands beside another one")
 	}
-	if off, ok := repeated(len(d.Operations), func(i int) (string, int) { return d.Operations[i].Name, d.Operations[i].Offset }); ok {
-		return nil, fault(off, "two operations have one name")
+	if err := p.distinct(len(d.Operations), func(i int) (string, int) { return d.Operations[i].Name, d.Operations[i].Offset }, "two operations have one name"); err != nil {
+		return nil, err
 	}
-	if off, ok := repeated(len(d.Fragments), func(i int) (string, int) { return d.Fragments[i].Name, d.Fragments[i].Offset }); ok {
-		return nil, fault(off, "two fragments have one name")
+	if err := p.distinct(len(d.Fragments), func(i int) (string, int) { return d.Fragments[i].Name, d.Fragments[i].Offset }, "two fragments have one name"); err != nil {
+		return nil, err
 	}
 	return d, nil
 }
@@ -192,9 +230,28 @@ func repeated(n int, thing func(int) (string, int)) (int, bool) {
 	return 0, false
 }
 
-// repeatedArgument is repeated for arguments and input object fields.
-func repeatedArgument(as []Argument) (int, bool) {
-	return repeated(len(as), func(i int) (string, int) { return as[i].Name, as[i].Offset })
+// distinct refuses n named things of which two have one name, with message at the
+// later one.
+func (p *parser) distinct(n int, thing func(int) (string, int), message string) error {
+	index := int64(0)
+	if n >= indexed {
+		name := jsonval.SizeOf[string]()
+		index = jsonval.MapSizeOf(int64(n), name) + jsonval.MapSpare(int64(n), name)
+	}
+	if err := p.mem.Reserve(index); err != nil {
+		return err
+	}
+	off, ok := repeated(n, thing)
+	p.mem.Release(index)
+	if ok {
+		return fault(off, message)
+	}
+	return nil
+}
+
+// distinctArguments is distinct for arguments and input object fields.
+func (p *parser) distinctArguments(as []Argument, message string) error {
+	return p.distinct(len(as), func(i int) (string, int) { return as[i].Name, as[i].Offset }, message)
 }
 
 // description reads the description before a definition, which says nothing
@@ -210,7 +267,7 @@ func (p *parser) description() (bool, error) {
 func (p *parser) operation() (Operation, error) {
 	op := Operation{Type: Query, Offset: p.tok.start}
 	if p.tok.kind == kName {
-		op.Type = OperationType(p.word())
+		op.Type = operationType(p.word())
 		err := p.advance()
 		if err != nil {
 			return op, err
@@ -265,22 +322,24 @@ func (p *parser) variables() ([]VariableDefinition, error) {
 		if v.Directives, err = p.directives(true); err != nil {
 			return nil, err
 		}
-		vs = append(vs, v)
+		if vs, err = jsonval.Add(&p.mem, vs, v); err != nil {
+			return nil, err
+		}
 		if done, err := p.skip(kParenR); err != nil {
 			return nil, err
 		} else if done {
 			break
 		}
 	}
-	if off, ok := repeated(len(vs), func(i int) (string, int) { return vs[i].Name, vs[i].Offset }); ok {
-		return nil, fault(off, "two variables have one name")
-	}
-	return vs, nil
+	return vs, p.distinct(len(vs), func(i int) (string, int) { return vs[i].Name, vs[i].Offset }, "two variables have one name")
 }
 
 // defaultValue reads a default value, if one is next.
 func (p *parser) defaultValue() (*Value, error) {
 	if ok, err := p.skip(kEquals); !ok || err != nil {
+		return nil, err
+	}
+	if err := p.mem.Reserve(jsonval.ListSize[Value](1)); err != nil {
 		return nil, err
 	}
 	v, err := p.value(true)
@@ -292,6 +351,9 @@ func (p *parser) defaultValue() (*Value, error) {
 
 // typeRef reads a type reference.
 func (p *parser) typeRef() (*Type, error) {
+	if err := p.mem.Reserve(jsonval.ListSize[Type](1)); err != nil {
+		return nil, err
+	}
 	t := &Type{Offset: p.tok.start}
 	switch p.tok.kind {
 	case kBracketL:
@@ -338,7 +400,9 @@ func (p *parser) directives(constant bool) ([]Directive, error) {
 		if d.Arguments, err = p.arguments(constant); err != nil {
 			return nil, err
 		}
-		ds = append(ds, d)
+		if ds, err = jsonval.Add(&p.mem, ds, d); err != nil {
+			return nil, err
+		}
 	}
 	return ds, nil
 }
@@ -354,17 +418,16 @@ func (p *parser) arguments(constant bool) ([]Argument, error) {
 		if err != nil {
 			return nil, err
 		}
-		as = append(as, a)
+		if as, err = jsonval.Add(&p.mem, as, a); err != nil {
+			return nil, err
+		}
 		if done, err := p.skip(kParenR); err != nil {
 			return nil, err
 		} else if done {
 			break
 		}
 	}
-	if off, ok := repeatedArgument(as); ok {
-		return nil, fault(off, "two arguments have one name")
-	}
-	return as, nil
+	return as, p.distinctArguments(as, "two arguments have one name")
 }
 
 // argument reads one name, its colon and its value.
@@ -401,7 +464,11 @@ func (p *parser) value(constant bool) (Value, error) {
 	case kFloat:
 		v.Kind, v.Text = FloatValue, p.word()
 	case kString, kBlock:
-		v.Kind, v.Text = StringValue, stringText(p.lex.src, p.tok)
+		var err error
+		if v.Text, err = p.str(); err != nil {
+			return v, err
+		}
+		v.Kind = StringValue
 	case kName:
 		switch w := p.word(); w {
 		case "null":
@@ -435,7 +502,9 @@ func (p *parser) list(constant bool) (Value, error) {
 		if err != nil {
 			return v, err
 		}
-		v.List = append(v.List, e)
+		if v.List, err = jsonval.Add(&p.mem, v.List, e); err != nil {
+			return v, err
+		}
 	}
 	p.leave()
 	return v, p.advance()
@@ -455,10 +524,12 @@ func (p *parser) object(constant bool) (Value, error) {
 		if err != nil {
 			return v, err
 		}
-		v.Fields = append(v.Fields, f)
+		if v.Fields, err = jsonval.Add(&p.mem, v.Fields, f); err != nil {
+			return v, err
+		}
 	}
-	if off, ok := repeatedArgument(v.Fields); ok {
-		return v, fault(off, "two fields of an input object have one name")
+	if err := p.distinctArguments(v.Fields, "two fields of an input object have one name"); err != nil {
+		return v, err
 	}
 	p.leave()
 	return v, p.advance()
@@ -510,10 +581,15 @@ func (p *parser) selectionSet() ([]Selection, error) {
 		if err != nil {
 			return nil, err
 		}
-		p.selections = append(p.selections, s)
+		if p.selections, err = jsonval.Add(&p.mem, p.selections, s); err != nil {
+			return nil, err
+		}
 		if p.tok.kind == kBraceR {
 			break
 		}
+	}
+	if err := p.mem.Reserve(jsonval.ListSize[Selection](len(p.selections) - base)); err != nil {
+		return nil, err
 	}
 	set := make([]Selection, len(p.selections)-base)
 	copy(set, p.selections[base:])

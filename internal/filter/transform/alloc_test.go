@@ -15,14 +15,14 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// keptMessage is a message whose SetBody only keeps the body, so an
+// keptMessage is a message whose SetReservedBody only keeps the body, so an
 // allocation count holds the Filter's own allocations alone.
 type keptMessage struct {
 	filtertest.Message
 }
 
-// SetBody keeps b.
-func (m *keptMessage) SetBody(_ context.Context, b []byte) error {
+// SetReservedBody keeps b.
+func (m *keptMessage) SetReservedBody(_ context.Context, b []byte, _ int64) error {
 	m.Raw = b
 	return nil
 }

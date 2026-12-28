@@ -29,14 +29,25 @@
 //
 // # Memory
 //
+// Whoever reads a request gives the Memory that it comes out of, the buffer budget
+// of the Node. What becomes of the request is reserved there before it is made, at
+// the size that the allocator gives it: the texts that the client sent with
+// escapes, the document, which can take a hundred times the bytes of its text, the
+// canonical text and the normalized request. Request.Free gives it back, and a
+// request that fails keeps none of it. The error of a Memory that has no more is
+// returned as it is, and never as a refusal of the request. Not reserved is the
+// stack of the goroutine that walks through a document, up to 1 MiB where 15,000
+// tokens lie in each other, which the collector takes back.
+//
 // What this package writes for a request is in proportion to it: the
 // normalized request that Policies read is at most twice as long as a body,
 // and six times as long as a query string. In federation mode a request can
 // become far more than it is, since each fragment and each variable then
-// stands wherever the document names it, so the work on it takes every byte
-// from its Budget before the byte is written. A result is held until it is
-// whole, and takes its bytes from a Budget of its own. The caller says how
-// large each is and where its memory comes from.
+// stands wherever the document names it, so every byte that is written for it
+// counts toward the bound of its Budget first, and that Budget has reserved
+// each array, map and list of the work before it is made. A result is held
+// until it is whole, and has a Budget of its own. The caller says how large
+// the bound of each is and where its memory comes from.
 //
 // # Errors
 //

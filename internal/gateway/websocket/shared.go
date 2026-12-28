@@ -259,7 +259,7 @@ func (c *shared) take() (t turn, ok bool) {
 	}
 	// The session may be over before its envelope went out, and its bytes are
 	// reserved for as long as somebody reads them.
-	p.chunks.Lend(cap(t.data))
+	p.chunks.Lend(sizeOf(t.data))
 	if p.waits && !c.line(p) {
 		c.mute(p)
 	}
@@ -308,7 +308,7 @@ func (c *shared) pong(p []byte) {
 // its memory any more when the bytes go back.
 func (c *shared) send(ctx context.Context, t *turn) error {
 	defer func() {
-		n := cap(t.data)
+		n := sizeOf(t.data)
 		t.data = nil
 		t.p.sentOff(t.kind, n)
 		c.loop.gate.leave()

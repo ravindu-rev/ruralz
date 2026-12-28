@@ -139,7 +139,10 @@ func TestComplexityWork(t *testing.T) {
 		if err := c.document(); err != nil {
 			t.Fatal(err)
 		}
-		points, _ := c.complexity(10)
+		points, _, err := c.complexity(10)
+		if err != nil {
+			t.Fatal(err)
+		}
 		return points
 	}
 	var doubling strings.Builder

@@ -64,6 +64,10 @@ func (b *Budget) AwaitStream(ctx context.Context, least, most int64, s emit.Stri
 	return 0, context.Cause(ctx)
 }
 
+// BesideStream is Beside for a buffer of a subscribed stream: it takes what is free,
+// and never waits for bytes.
+func (b *Budget) BesideStream(n int64, s emit.Stripe, move func()) { b.Beside(Stream, n, s, move) }
+
 // Waiting returns the number of stream reservations waiting for bytes.
 func (b *Budget) Waiting() int { return int(b.waiting.Load()) }
 

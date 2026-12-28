@@ -8,6 +8,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/supergraph"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // Planner plans the operations that the clients of one Route send, and has
@@ -66,20 +67,31 @@ type Call struct {
 // Plan checks the operation o of a request with the JSON object variables,
 // nil for none, as supergraph.Supergraph.Prepare does, and returns how it
 // runs. What it writes for the request, the requests to the subgraphs
-// included, comes from b. The memory that planning takes meanwhile does not:
-// that is bounded by the workers of the Cache. Its error is a *graphql.Error,
-// what the Memory of b returned, or that of ctx.
+// included, comes from b, and so does the memory of the plan. The memory that
+// planning takes meanwhile does not: that is bounded by the workers of the Cache.
+// Its error is a *graphql.Error, what the Memory of b returned, or that of ctx.
 func (p *Planner) Plan(ctx context.Context, o *graphql.Operation, variables []byte, l graphql.Limits, b *graphql.Budget) (*Call, error) {
 	prepared, err := p.engine.of.Prepare(o, variables, l, b)
 	if err != nil {
 		return nil, err
 	}
 	made, err := p.engine.planned(ctx, o, prepared, p.cache)
+	prepared.Drop()
 	if err != nil {
 		return nil, err
 	}
 	opens, each := made.bytes(prepared.Variables)
 	if err := b.Take(opens + each); err != nil {
+		return nil, err
+	}
+	// Others may share the plan, but the Cache can let go of it while this request
+	// goes on.
+	keeps := made.size + jsonval.AllocSize(opens, false) - opens
+	if n := int64(len(prepared.Introspected)); n > 0 {
+		member := jsonval.SizeOf[string]() + jsonval.SizeOf[[]byte]()
+		keeps += jsonval.MapSizeOf(n, member) + jsonval.MapSpare(n, member)
+	}
+	if err := b.Reserve(keeps); err != nil {
 		return nil, err
 	}
 	c := &Call{Plan: made, Points: prepared.Points, Bytes: each, planner: p, variables: prepared.Variables}

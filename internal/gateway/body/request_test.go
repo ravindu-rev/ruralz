@@ -15,6 +15,8 @@ import (
 	"testing/iotest"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // Tests for snapshot.RequestBody over the gate or the client stream:
@@ -731,6 +733,140 @@ func TestReplaceAliasedBody(t *testing.T) {
 	}
 	if got, _ := q.Gated(); &got[0] != &fresh[0] || string(got) != "fresh" {
 		t.Fatalf("Gated = %q", got)
+	}
+	q.Reset()
+}
+
+// TestReplaceReserved: a body in memory that its writer reserved takes the
+// reservation over, whole or in part, so that it never counts twice; a refused one
+// leaves the body, and what the writer has reserved, as they are.
+func TestReplaceReserved(t *testing.T) {
+	tests := []struct {
+		name string
+		// reserved is what the writer has, and held what it hands over.
+		reserved, held int64
+		// body returns the new body; cur is the gated one.
+		body func(cur []byte) []byte
+		// free is what the budget has left, in increments.
+		free int64
+		err  error
+		// left is what the writer then has, and used and peak what is reserved then
+		// and at most, beside the writer's and without the old body, in increments.
+		left, used, peak int64
+	}{
+		{
+			name: "its own memory", reserved: 100 * kib, held: 100 * kib,
+			body: func([]byte) []byte { return pattern(100 * kib) }, used: 4, peak: 4,
+		},
+		{
+			name: "a part of what the writer has", reserved: 130 * kib, held: 100 * kib, free: 1,
+			body: func([]byte) []byte { return pattern(100 * kib) }, left: 30 * kib, used: 4, peak: 5,
+		},
+		{
+			name: "no room for the increment that the two need", reserved: 130 * kib, held: 97 * kib,
+			body: func([]byte) []byte { return pattern(97 * kib) }, err: ErrBudget, left: 130 * kib, used: 0, peak: 5,
+		},
+		{
+			name: "less than the body takes", reserved: 32 * kib, held: 32 * kib, free: 3,
+			body: func([]byte) []byte { return pattern(100 * kib) }, used: 4, peak: 4,
+		},
+		{
+			name: "no room for the rest of the body", reserved: 32 * kib, held: 32 * kib, free: 2,
+			body: func([]byte) []byte { return pattern(100 * kib) }, err: ErrBudget, left: 32 * kib, used: 0, peak: 1,
+		},
+		{
+			name: "more than the body takes", reserved: 200 * kib, held: 200 * kib,
+			body: func([]byte) []byte { return pattern(20 * kib) }, used: 1, peak: 7,
+		},
+		{
+			name: "more than the writer has", reserved: 10 * kib, held: 20 * kib,
+			body: func([]byte) []byte { return pattern(10 * kib) }, used: 1, peak: 1,
+		},
+		{
+			name: "spare capacity counts", reserved: 100 * kib, held: 100 * kib,
+			body: func([]byte) []byte { return pattern(100 * kib)[:10] }, used: 4, peak: 4,
+		},
+		{
+			name: "an empty body", reserved: 100 * kib, held: 100 * kib,
+			body: func([]byte) []byte { return pattern(100 * kib)[:0] }, used: 0, peak: 4,
+		},
+		{
+			name: "a part of the old body, which is copied", reserved: 40 * kib, held: 40 * kib,
+			body: func(cur []byte) []byte { return cur[kib : 41*kib] }, used: 2, peak: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := &allocs.Gauge[emit.Stripe]{}
+			bud := NewBudget(4<<20, g)
+			var q Request
+			old := pattern(60 * kib)
+			if err := q.Prepare(t.Context(), bytes.NewReader(old), -1, true, 1<<20, bud, 0); err != nil {
+				t.Fatal(err)
+			}
+			var writer, other Account
+			writer.Bind(bud, Gate, 0)
+			other.Bind(bud, Gate, 0)
+			if err := writer.Reserve(tt.reserved); err != nil {
+				t.Fatal(err)
+			}
+			taken := bud.Effective() - bud.StreamShare() - bud.GateUsed() - tt.free*Increment
+			if err := other.Reserve(taken); err != nil {
+				t.Fatal(err)
+			}
+			cur, _ := q.Gated()
+			b := tt.body(cur)
+			want := bytes.Clone(b)
+			g.Peak = 0
+			err := q.ReplaceReserved(b, tt.held, &writer)
+			if !errors.Is(err, tt.err) || (err == nil) != (tt.err == nil) {
+				t.Fatalf("ReplaceReserved = %v, want %v", err, tt.err)
+			}
+			got, _ := q.Gated()
+			if err != nil {
+				want = old
+			}
+			if !bytes.Equal(got, want) {
+				t.Errorf("the body is %d bytes, want the %d of the right one", len(got), len(want))
+			}
+			if writer.Charged() != tt.left {
+				t.Errorf("the writer has %d bytes, want %d", writer.Charged(), tt.left)
+			}
+			gate := int64(2)
+			if g.Peak > 0 {
+				if peak := (g.Peak-taken)/Increment - gate; peak > tt.peak {
+					t.Errorf("%d increments reserved at most, want %d", peak, tt.peak)
+				}
+			}
+			if err == nil {
+				gate = 0
+			}
+			if used := (bud.GateUsed()-taken-writer.Reserved())/Increment - gate; used != tt.used {
+				t.Errorf("%d increments reserved for the body, want %d", used, tt.used)
+			}
+			q.Reset()
+			writer.ReleaseAll()
+			other.ReleaseAll()
+			if bud.Used() != 0 {
+				t.Errorf("Used = %d after every release", bud.Used())
+			}
+		})
+	}
+}
+
+// TestReplaceCountsCapacity: a body holds the array that it is in, whatever its
+// length.
+func TestReplaceCountsCapacity(t *testing.T) {
+	bud := NewBudget(1<<20, nil)
+	var q Request
+	if err := q.Prepare(t.Context(), strings.NewReader("{}"), -1, true, 1<<20, bud, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Replace(make([]byte, 10, 100*kib)); err != nil {
+		t.Fatal(err)
+	}
+	if bud.GateUsed() != 4*Increment {
+		t.Errorf("%d bytes reserved for an array of %d", bud.GateUsed(), 100*kib)
 	}
 	q.Reset()
 }

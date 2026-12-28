@@ -12,10 +12,11 @@ import (
 )
 
 // Decoder decodes one JSON body for CEL and Filters; expr.Compiler
-// implements it. budget is the decoded-size cap: past it the decoder fails
-// with expr.ErrTooLarge. built is the size of the values it built.
+// implements it. Past limit the decoder fails with expr.ErrTooLarge. It reserves
+// from b what it takes before it takes it, held is what v keeps of that, and an
+// error of b ends the decode as it is.
 type Decoder interface {
-	DecodeJSON(data []byte, budget int64) (v expr.Value, built int64, err error)
+	DecodeJSON(data []byte, limit int64, b expr.Budget) (v expr.Value, held int64, err error)
 }
 
 // Deps are the Node-wide dependencies of every Request.

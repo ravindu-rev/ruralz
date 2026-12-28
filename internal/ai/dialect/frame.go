@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"slices"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect/eventstream"
@@ -148,10 +149,36 @@ func (f *Framer) Close() ([]byte, error) {
 	}
 	f.err = errFramer
 	if f.framing == FramingEvents && len(f.buf) > 0 {
-		return nil, fmt.Errorf("%w: the stream ends inside a message", ErrMalformed)
+		return nil, errInside()
 	}
 	return f.buf, nil
 }
+
+// Frames yields the frames of a body that is all there, in order: those that a
+// Framer for frames of any length finds in it, and what its Close returns after
+// them. Each aliases the body, of which nothing is copied. An error comes last.
+func Frames(framing Framing, body []byte) iter.Seq2[[]byte, error] {
+	return func(yield func([]byte, error) bool) {
+		f := NewFramer(framing, math.MaxInt)
+		for len(body) > 0 {
+			n, whole, err := f.cut(body)
+			if err == nil && !whole && framing == FramingEvents {
+				err = errInside()
+			}
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			if !yield(body[:n:n], nil) {
+				return
+			}
+			body = body[n:]
+		}
+	}
+}
+
+// errInside returns the error of an AWS event stream that ends inside a message.
+func errInside() error { return fmt.Errorf("%w: the stream ends inside a message", ErrMalformed) }
 
 // cut returns how many bytes of p belong to the frame at hand and whether
 // they complete it.
@@ -383,6 +410,15 @@ func openFrame(framing Framing, frame []byte, b *budget) (framed, error) {
 		}
 	}
 	return f, nil
+}
+
+// cost returns what f holds beside its frame and its payload.
+func (f *framed) cost() int64 {
+	n := taken(int64(len(f.pieces))*spanSize) + taken(int64(len(f.name)))
+	if f.framing == FramingEvents {
+		n += taken(eventstream.Cost(f.frame))
+	}
+	return n
 }
 
 // openSSE reads the fields of an event.

@@ -32,11 +32,11 @@ type Leg interface {
 }
 
 // Decoder decodes one JSON body for CEL, the value later steps read as
-// steps.<name>.body; expr.Compiler implements it. budget is the decoded
-// size cap, past which it fails with expr.ErrTooLarge; built is the size
-// of the values it built.
+// steps.<name>.body; expr.Compiler implements it. Past limit it fails with
+// expr.ErrTooLarge. It reserves from b what it takes before it takes it, held is
+// what v keeps of that, and an error of b ends the decode as it is.
 type Decoder interface {
-	DecodeJSON(data []byte, budget int64) (v expr.Value, built int64, err error)
+	DecodeJSON(data []byte, limit int64, b expr.Budget) (v expr.Value, held int64, err error)
 }
 
 // Deps are the Node-wide dependencies of the engine.
@@ -68,8 +68,9 @@ type Engine struct {
 	units  *admission.Units
 	dec    Decoder
 	log    *slog.Logger
-	// runs pools the per-request state.
-	runs sync.Pool
+	// runs pools the per-request state, and decoders the decoders of the bodies
+	// that steps merge (*jsonval.Decoder).
+	runs, decoders sync.Pool
 }
 
 // New returns an Engine over d.

@@ -10,6 +10,7 @@ import (
 	"io"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // loss says why the data of a message is not in what intake.next returns: the
@@ -39,7 +40,13 @@ const (
 type holder interface {
 	Reserve(n int) bool
 	Release(n int)
+	// Beside runs move, which copies a buffer of n bytes into the one that takes
+	// its place, with the bytes of both charged.
+	Beside(n int, move func())
 }
+
+// sizeOf returns what the memory of b takes, all of its capacity.
+func sizeOf(b []byte) int { return int(jsonval.AllocSize(int64(cap(b)), false)) }
 
 // intake reads the envelopes of one shared connection. What it holds of an
 // envelope is reserved while it does, and it never waits for that: the messages
@@ -110,7 +117,7 @@ func (in *intake) grow() bool {
 	if size == had || !in.held.Reserve(size-had) {
 		return false
 	}
-	in.buf = append(make([]byte, 0, size), in.buf...)
+	in.held.Beside(had, func() { in.buf = append(make([]byte, 0, size), in.buf...) })
 	return true
 }
 

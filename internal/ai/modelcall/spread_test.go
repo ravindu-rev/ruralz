@@ -43,12 +43,16 @@ func TestSpread(t *testing.T) {
 			var got []string
 			whole := ""
 			for _, p := range c.pieces {
-				with, changed := s.next([]byte(p))
+				cut, changed := s.next(len(p))
 				if !changed {
 					got, whole = append(got, same), whole+p
 					continue
 				}
-				got, whole = append(got, string(with)), whole+string(with)
+				with := string(cut.apply([]byte(p)))
+				if len(with) != cut.size(len(p)) {
+					t.Errorf("%q has %d bytes, and the cut says %d", with, len(with), cut.size(len(p)))
+				}
+				got, whole = append(got, with), whole+with
 			}
 			if whole != c.after {
 				t.Errorf("the pieces make %q, want %q", whole, c.after)
@@ -75,11 +79,11 @@ func FuzzSpread(f *testing.F) {
 			for n < len(rest) && !starts([]byte(rest), n) {
 				n++
 			}
-			with, changed := s.next([]byte(rest[:n]))
-			if !changed {
-				with = []byte(rest[:n])
+			if cut, changed := s.next(n); changed {
+				whole += string(cut.apply([]byte(rest[:n])))
+			} else {
+				whole += rest[:n]
 			}
-			whole += string(with)
 			if rest = rest[n:]; rest == "" {
 				break
 			}

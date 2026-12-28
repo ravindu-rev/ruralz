@@ -13,6 +13,18 @@ const (
 	Subscription OperationType = "subscription"
 )
 
+// operationType returns the operation type that a document names with the word w, or
+// the empty string for any other word. It is no part of the document, so whoever
+// keeps it keeps nothing of that.
+func operationType(w string) OperationType {
+	for _, t := range [...]OperationType{Query, Mutation, Subscription} {
+		if w == string(t) {
+			return t
+		}
+	}
+	return ""
+}
+
 // Document is an executable document: its operations and fragments, each in
 // the order the document has them.
 type Document struct {

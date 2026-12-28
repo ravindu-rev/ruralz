@@ -538,18 +538,30 @@ Of a request's document one operation runs, the one `operationName` names or the
 
 ### What a request becomes
 
-In pass-through mode the normalized request is at most twice as long as the body that a client sent, and at most six times as long as its query string (target). In federation mode a short request can become a long one: fragments that each spread the next one twice double with every level, and one long variable can stand in a thousand places. Depth, aliases and cost are therefore counted without expanding the operation, and what Ruralz writes for a request is taken from the budget of that request before it is written:
+What Ruralz makes of a request is reserved from `maxBufferedBytes` before it is made, at the size that it takes in memory, else the request gets 503 `RZ-RT-004`. Reading a request takes this in both modes:
 
-| Part | Taken from the budget |
+| Part | Memory |
+|---|---|
+| Texts that the client sent with escapes, in the body or in the query string | The bytes of each without them |
+| The document | Up to 160 bytes for each token, and up to 280 while it is read (target). One of 15,000 tokens takes up to 4 MB, however short its text |
+| The canonical text and the normalized request | Their bytes. The normalized request is at most twice as long as the body that a client sent, and at most six times as long as its query string (target) |
+
+The normalized request is held as long as a body is, and the rest until the checks have ended.
+
+In federation mode a short request can become a long one: fragments that each spread the next one twice double with every level, and one long variable can stand in a thousand places. Depth, aliases and cost are therefore counted without expanding the operation, and what Ruralz writes for a request counts toward a bound before it is written:
+
+| Part | Counts toward the bound |
 |---|---|
 | Variables | The JSON text of each, with every value in each place that names it |
 | Operation | Its text with every fragment in each place that spreads it, and 128 bytes (target) for each field, spread and inline fragment in it |
 | `__schema` and `__type` | The answer, which Ruralz writes without a subgraph |
 | Subgraph requests | The body of each request of the plan, without the entities that it asks for, which are part of [the result](#results). Each event of a subscription takes it anew |
 
-The budget is 4 times `limits.maxRequestBodyBytes` (target), as for every body that is decoded ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)). It is reserved from `maxBufferedBytes` in steps of 32 KiB (target) as it is used, else the request gets 503 `RZ-RT-004`. A request past its budget is refused with 413 `RZ-RT-003`, an operation on a session with an `error` of that code.
+The bound is 4 times `limits.maxRequestBodyBytes` (target), as for every body that is decoded ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)). A request past it is refused with 413 `RZ-RT-003`, an operation on a session with an `error` of that code.
 
-The names that a client chooses count as well. An alias or a variable whose name is longer than 64 bytes (target) goes to the subgraphs by a short one, and the client gets its own back.
+The memory for this work is more than these texts, and is reserved apart from the bound, in steps of 32 KiB (target): the arrays that the texts stand in, both of them while a longer one takes the place of another, and the maps, lists and records of the work. Most of it is given back once the operation has its plan. Until the request ends it holds its variables, the answer to `__schema` and `__type`, and its plan, which the cache of plans can let go of sooner: some 500 bytes for each field of the result and 3 KiB for each subgraph request (target).
+
+The names that a client chooses count toward the bound as well. An alias or a variable whose name is longer than 64 bytes (target) goes to the subgraphs by a short one, and the client gets its own back.
 
 ### Planning
 
@@ -592,21 +604,24 @@ A subgraph is never told that a value is null where it may only be missing. Wher
 
 A result is made in memory and goes out whole, so a slow client holds nothing but its own result. A Node makes a bounded number of results at a time. An operation waits for a place before its first subgraph request and gives it back once the last byte of the result is in memory, so the place stands for the work of the engine and the wait for subgraphs, never for a client that reads slowly or a subscription that waits for its next event.
 
-The limit on what the client may get bounds the result and all that it is made of: `limits.maxResponseBodyBytes` for a response, `limits.maxChunkBytes` for each event of a subscription and each result on a session. All of it is reserved from `maxBufferedBytes` before it is used:
+The limit on what the client may get bounds the result and all that it is made of: `limits.maxResponseBodyBytes` for a response, `limits.maxChunkBytes` for each event of a subscription and each result on a session. All of it is reserved from `maxBufferedBytes` before it is made, at the size that it takes in memory:
 
 | Part of a result | Bound | Reserved until |
 |---|---|---|
 | The result | The limit | It is sent, or the client is gone |
 | The answers of the subgraphs, with the event of a subscription | The limit, all of them together | The result is made |
-| What the answers become: the values that the engine reads, the entities that requests name, the errors for entities without an answer | 4 times the limit (target) | The result is made |
+| What the answers become: the values that the engine reads, the entities that requests name, 128 bytes and as many for each step of its path for a value that an entity without an answer must have (target) | 4 times the limit (target) | The result is made |
+| The engine's own errors, for values that are missing or do not fit their field: some 1 KiB each (target), and up to 6 times the text of a value that one quotes | As many as the result has room for | The result is made |
 
 Past a bound the operation ends, with 502 `RZ-RT-015` for a response and an `error` with `RZ-RT-013` otherwise. Without memory it ends with `RZ-RT-004`, a 503 or an `error` too. Either way the subgraph requests underway are canceled, no other is sent, and the client gets no part of the result. Answers that the engine cannot join, such as a list where another subgraph has an object, end it with 502 `RZ-RT-015` too.
+
+The engine writes its errors as it goes through the joined data, a hundred times the bytes of a small value, and has no bound for them. So Ruralz goes through the data before the engine does, once the last answer is there: it counts the errors that the engine will write, reserves the memory for them, and ends the operation where they alone are more than the result may have.
 
 The values of usual answers take 5 to 9 times their text in memory (hypothesis), so a result of usual answers ends at about half of the limit, and one of many small values sooner. An entity counts once for each object of the result that it stands for. The engine goes through all of these, and a few small answers can make millions: a list of a thousand times one product whose related products are such a list too.
 
 ### Errors in a result
 
-A subgraph that fails does not end the operation. The result goes out with status 200, null in `data` where the subgraph had a value to give, and an entry for it in `errors`. A null that a field cannot have makes the object around it null, as in any GraphQL service ([source](https://spec.graphql.org/September2025/)).
+A subgraph that fails does not end the operation. The result goes out with status 200, null in `data` where the subgraph had a value to give, and an entry for it in `errors`. A null that a field or an item of a list cannot have makes the object or the list around it null, as in any GraphQL service ([source](https://spec.graphql.org/September2025/)).
 
 One rule decides what a client sees of an error that a subgraph sends, whether in the answer to a request, in an event, or as the end of a subscription:
 
@@ -675,7 +690,7 @@ A fixed operation runs and answers like one step of a composition ([Composition 
 4. Never match an upgrade against `match.graphql`: host and path route a session, and its operations stay on that Route.
 5. Never match a request against it that is neither a `GET` nor a `POST` with a JSON media type, since it carries no operation.
 
-What the prefix says of the operation is what the whole body says, whatever comes after it: where the rest could change the answer, the request gets the 413, and one that [Reading a request](#reading-a-request) or [Reading a document](#reading-a-document) refuses by its prefix gets that refusal.
+What the prefix says of the operation is what the whole body says, whatever comes after it: where the rest could change the answer, the request gets the 413, and one that [Reading a request](#reading-a-request) or [Reading a document](#reading-a-document) refuses by its prefix gets that refusal. The memory that reading it takes is reserved as in [What a request becomes](#what-a-request-becomes), and given back once the Router has its answer.
 
 ### Subscriptions
 
@@ -878,7 +893,7 @@ A session opens in the steps of [Session lifecycle](#session-lifecycle), where a
 | Per session | One in-flight unit, and 32 KiB (target) of the stream share from before its 101 to its end, which grows with what the session holds. The default share alone admits about 4,000 sessions per Node (hypothesis); one without room is refused with 503 `RZ-RT-004` ([Streaming](03-data-plane.md#streaming)) |
 | Per message | The Node wraps a message whole, so each is a chunk of at most `limits.maxChunkBytes`, whether an `onChunk` subscriber reads it or not |
 | Client to Upstream | Each session has one envelope at a time wait for the shared writer, in the order they came, and reads the client's next message once that one went out. A slow Upstream so pushes back on every client through TCP, and a client that sends without end takes one turn like any other |
-| Upstream to client | The shared reader never pauses. What a client did not take yet waits in its session's queue, reserved while it does in 32 KiB (target) increments. The queue takes one message of any length, and more while all of them together, with 64 bytes (target) for each, fit in `limits.maxChunkBytes`. A client too far behind loses its session, and no other client waits for it |
+| Upstream to client | The shared reader never pauses. What a client did not take yet waits in its session's queue, and the memory that it takes there is reserved while it does, in 32 KiB (target) increments: the bytes of each message, past 32 KiB in whole pages of 8 KiB, and a record of 48 bytes. The queue takes one message of any length, and more while all of them together, with 64 bytes (target) for each, fit in `limits.maxChunkBytes`. A client too far behind loses its session, and no other client waits for it |
 | Writes | One to a client that stays blocked for `writeTimeout` ends its session; one to the Upstream ends the shared connection |
 
 #### Envelope format
@@ -903,7 +918,7 @@ Each envelope is one JSON object in one text message on the shared connection, w
 
 - Order: the Node sends `open` before a session's first `message` and `close` last. Only the Node opens sessions. An envelope and a `close` may cross on the way, so either side drops a `message` or `close` for a session that is unknown to it or over.
 - Members: the Node takes them in any order, each once, and no others: one that is misspelled would else go unnoticed. An Upstream may send `binary` as `false` and leave out `reason`. Base64 has the standard alphabet, padding and no line breaks ([source](https://www.rfc-editor.org/rfc/rfc4648#section-4)). An escape of half a surrogate pair, which an Upstream writes that cuts a text by its UTF-16 units, stands for U+FFFD, as such a half does in a browser's `send` ([source](https://websockets.spec.whatwg.org/#dom-websocket-send)).
-- Size: `limits.maxChunkBytes` applies to the decoded payload in each direction. An envelope is at most six times the cap plus 32 KiB long, rounded up to a multiple of 8 KiB, so 6,176 KiB by default (target) and never over 2 GiB: a JSON string takes up to six bytes for one of its text, as in `\u0001`, and a serializer that writes ASCII alone escapes every other character. Base64 takes a third more than its payload, so it fits unless a serializer escapes most of it. This is the read limit of the shared connection and the longest envelope the Node sends, so an Upstream sets its own read limit no lower: a lower one lets the message of one client end the connection under every session. What the Node holds of an envelope is reserved while it does, in 32 KiB (target) increments, so a short one costs what it needs.
+- Size: `limits.maxChunkBytes` applies to the decoded payload in each direction. An envelope is at most six times the cap plus 32 KiB long, rounded up to a multiple of 8 KiB, so 6,176 KiB by default (target) and never over 2 GiB: a JSON string takes up to six bytes for one of its text, as in `\u0001`, and a serializer that writes ASCII alone escapes every other character. Base64 takes a third more than its payload, so it fits unless a serializer escapes most of it. This is the read limit of the shared connection and the longest envelope the Node sends, so an Upstream sets its own read limit no lower: a lower one lets the message of one client end the connection under every session. What the Node holds of an envelope is reserved while it does, in 32 KiB (target) increments, so a short one costs what it needs: an array that doubles from 4 KiB until the text fits, and while the text moves to the next one, both of them.
 - Long envelopes: one over the read limit ends the session it names, and no other, as a payload over the cap does; for a session that is unknown or over it is dropped. The Node reads it to its end, however many frames it has, keeps nothing more of it, and finds `session` wherever it stands, behind `data` too.
 - Protocol errors: a message that is binary or not a valid envelope, or an Upstream `open`, ends the shared connection with 1002, whose reason says which rule was broken and nothing of what came. An envelope over the read limit is one only when it cannot be the `message` of a session, as far as that can be told without its strings: no JSON object, no `session` or two, or another `type`.
 
@@ -931,6 +946,7 @@ The first of these events ends a session. The client gets a close frame as in [d
 
 - A `close` envelope of the Upstream, its message over the cap and the end of the shared connection come behind the messages that wait for the client, which it still gets. A retired snapshot and a Drain let those pass for up to 5 s (target), as the messages in hand of a direct session. Every other end drops them.
 - The `close` envelope waits for its turn as a message does and is the last of its session. A session that is over before its `open` went out leaves no trace at the Upstream.
+- An Upstream message needs room in the buffer budget twice: on the shared connection for the text of its envelope, until the queue has the message, and then on its session for the message, until the client has it. Where either finds none, that session ends, and what it held is free for the others by the time its end is recorded. The connection and the session have 32 KiB (target) each anyway: a plain text of 28 KiB fits in them while the session holds nothing else, and one of 56 KiB needs 32 KiB more for either.
 
 #### End of a shared connection
 

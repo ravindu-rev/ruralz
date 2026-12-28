@@ -18,16 +18,16 @@ import (
 )
 
 // generated calls do with operations that an asker makes up over supergraphs
-// that a draft makes up: per operations for each of the seeds. With alone, one
+// that a draft makes up: ten operations for each of the seeds. With alone, one
 // subgraph alone resolves each field that has an interface or a union.
-func generated(t *testing.T, seeds, per int, alone bool, do func(w *world, p *Planner, document string)) {
+func generated(t *testing.T, seeds int, alone bool, do func(w *world, p *Planner, document string)) {
 	t.Helper()
 	for seed := range seeds {
 		sdl := newDraft(rand.New(rand.NewPCG(uint64(seed), 1)), alone).sdl() //nolint:gosec // The seeds are fixed, so that each run has the same supergraphs.
 		s := mustRead(t, sdl)
 		w := newWorld(t, s)
 		p := mustPlanner(t, s, w, nil)
-		for i := range per {
+		for i := range 10 {
 			a := &asker{r: rand.New(rand.NewPCG(uint64(seed), uint64(i)+2)), types: w.whole} //nolint:gosec // The seeds are fixed, so that each run has the same operations.
 			do(w, p, a.document(4))
 			if t.Failed() {
@@ -47,7 +47,7 @@ func TestPlansAnswer(t *testing.T) {
 	_, values := variables()
 	var all int
 	var refused []string
-	generated(t, 100, 10, false, func(w *world, p *Planner, document string) {
+	generated(t, 100, false, func(w *world, p *Planner, document string) {
 		all++
 		c, err := p.Plan(t.Context(), mustOperation(t, document), []byte(values), wide(), memory())
 		var e *graphql.Error
@@ -84,7 +84,7 @@ func TestPlansAnswer(t *testing.T) {
 func TestMeasureIsEnough(t *testing.T) {
 	_, values := variables()
 	for _, alone := range []bool{false, true} {
-		generated(t, 60, 10, alone, func(_ *world, p *Planner, document string) {
+		generated(t, 60, alone, func(_ *world, p *Planner, document string) {
 			_, with := mustMeasure(t, p, document, values)
 			raw, err := p.engine.raw(with, &meter{})
 			if err != nil {
@@ -108,7 +108,7 @@ func TestMeasureIsNear(t *testing.T) {
 	const most = 3
 	_, values := variables()
 	compared := 0
-	generated(t, 60, 10, true, func(_ *world, p *Planner, document string) {
+	generated(t, 60, true, func(_ *world, p *Planner, document string) {
 		prepared, with := mustMeasure(t, p, document, values)
 		for _, text := range []string{with.Text, prepared.Text} {
 			as := with

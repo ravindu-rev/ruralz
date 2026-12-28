@@ -16,6 +16,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 )
 
@@ -45,7 +46,8 @@ func (st *state) internal(ctx context.Context, q *filter.InternalRequest) (*filt
 	defer func() { timer.Leave(h.clk.Now()) }()
 
 	r := st.internalRequest(q, fields) //nolint:contextcheck // begin gives the request the context of this call.
-	w := &internalAnswer{x: st.x.Exchange()}
+	w := &internalAnswer{}
+	w.body.Reset(st.x.Exchange(), 0)
 	if !h.units.TryAcquire(1) {
 		// As a client's request that finds the ceiling full: no record, no
 		// /tap event.
@@ -61,15 +63,15 @@ func (st *state) internal(ctx context.Context, q *filter.InternalRequest) (*filt
 	switch {
 	case st.clientGone():
 		st.abort = true
-		return nil, filter.ErrNoResponse
+		return w.refuse(filter.ErrNoResponse)
 	case !whole:
-		return nil, filter.ErrNoResponse
+		return w.refuse(filter.ErrNoResponse)
 	case in.generated:
 		return w.response(in.code)
-	case int64(len(w.body)) > st.snap.Gateway.Limits.MaxResponseBodyBytes:
+	case int64(len(w.body.Bytes())) > st.snap.Gateway.Limits.MaxResponseBodyBytes:
 		// The Upstream's body was within the limit, so a Policy of the Route
 		// wrote this one.
-		return nil, filter.ErrTooLarge
+		return w.refuse(filter.ErrTooLarge)
 	default:
 		return w.response("")
 	}
@@ -247,16 +249,13 @@ func (st *state) internalHeader(q *filter.InternalRequest, fields []string) http
 }
 
 // internalAnswer is the http.ResponseWriter of an internal request: it keeps the
-// response for the Filter that made the request, each byte of the body
-// reserved from the buffer budget until the client's request ends. It has no
-// deadline and nothing to flush.
+// response for the Filter that made the request. The array of the body is
+// reserved from the buffer budget before it is made, and stays so until the
+// client's request ends. It has no deadline and nothing to flush.
 type internalAnswer struct {
-	x      filter.Exchange
 	hdr    http.Header
 	status int
-	body   []byte
-	// err is why the body is not whole.
-	err error
+	body   jsonval.Buffer
 }
 
 // Header implements http.ResponseWriter.
@@ -279,24 +278,27 @@ func (w *internalAnswer) WriteHeader(status int) {
 // good when the buffer budget has no room for it.
 func (w *internalAnswer) Write(p []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
-	if w.err == nil {
-		w.err = w.x.Reserve(int64(len(p)))
+	w.body.Append(p)
+	if err := w.body.Err(); err != nil {
+		return 0, err
 	}
-	if w.err != nil {
-		return 0, w.err
-	}
-	w.body = append(w.body, p...)
 	return len(p), nil
 }
 
 // response returns what was written, with the RZ code of a response the Node
 // generated.
 func (w *internalAnswer) response(code string) (*filter.InternalResponse, error) {
-	switch {
-	case w.err != nil:
-		return nil, w.err
+	switch err := w.body.Err(); {
+	case err != nil:
+		return w.refuse(err)
 	case w.status == 0:
-		return nil, filter.ErrNoResponse
+		return w.refuse(filter.ErrNoResponse)
 	}
-	return &filter.InternalResponse{Status: w.status, Code: code, Header: w.Header().Clone(), Body: w.body}, nil
+	return &filter.InternalResponse{Status: w.status, Code: code, Header: w.Header().Clone(), Body: w.body.Bytes()}, nil
+}
+
+// refuse returns err in place of the response, whose memory nothing keeps.
+func (w *internalAnswer) refuse(err error) (*filter.InternalResponse, error) {
+	w.body.Drop()
+	return nil, err
 }

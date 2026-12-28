@@ -58,10 +58,13 @@
 // # Memory
 //
 // What a message makes the Filter hold comes from the buffer budget of the
-// request: the decoded arguments with the working set of their validation, a body
-// built from them, the response of the Route, a decoded result with its
-// validation, and the answer. Past limits.maxBufferedBytes the request ends with
-// 503 RZ-RT-004.
+// request, and is reserved before the Filter takes it: the names of its members
+// while the reader looks for one that repeats another, the decoded arguments with
+// the working set of their validation, the path and the query or the body built
+// from them, the response of the Route, a decoded result with its validation, and
+// the answer. A string that is only compared, such as the method or the name of a
+// tool, is read where it stands in the body. Past limits.maxBufferedBytes the
+// request ends with 503 RZ-RT-004.
 //
 // # Configuration
 //

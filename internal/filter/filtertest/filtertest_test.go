@@ -116,17 +116,30 @@ func TestMessageSetBody(t *testing.T) {
 	}
 }
 
+// TestMessageSetBodyBudget: a body takes the place of the one before it in the
+// budget too, with its spare capacity, and a refused one changes nothing.
 func TestMessageSetBodyBudget(t *testing.T) {
 	b := &Budget{Limit: 8}
 	m := &Message{Budget: b, Raw: []byte("keep")}
-	if err := m.SetBody(t.Context(), []byte("12345")); err != nil {
+	first := append(make([]byte, 0, 5), "1234"...)
+	if err := m.SetBody(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SetBody(t.Context(), []byte("6789")); !errors.Is(err, filter.ErrBudget) {
+	if err := m.SetBody(t.Context(), make([]byte, 4)); !errors.Is(err, filter.ErrBudget) {
 		t.Fatalf("SetBody past the budget = %v, want ErrBudget", err)
 	}
-	if string(m.Raw) != "12345" || b.Reserved != 5 {
-		t.Fatalf("a refused SetBody changed the body %q or reservation %d", m.Raw, b.Reserved)
+	if string(m.Raw) != "1234" || b.Reserved != 5 {
+		t.Fatalf("a refused SetBody changed the body %q or the reservation %d", m.Raw, b.Reserved)
+	}
+	// A body in memory that is reserved already, but for a byte.
+	if err := b.Reserve(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetReservedBody(t.Context(), make([]byte, 3), 2); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Raw) != 3 || b.Reserved != 3 || b.Peak != 8 {
+		t.Fatalf("%d bytes set, %d reserved, %d at most; want 3, 3 and 8", len(m.Raw), b.Reserved, b.Peak)
 	}
 }
 
@@ -179,6 +192,15 @@ func TestBudget(t *testing.T) {
 	ex := &Budget{Exhausted: true}
 	if err := ex.Reserve(1); !errors.Is(err, filter.ErrBudget) {
 		t.Fatalf("Reserve on an exhausted budget = %v", err)
+	}
+	two := &Budget{After: 2}
+	for i := range 4 {
+		if err := two.Reserve(1); errors.Is(err, filter.ErrBudget) != (i >= 2) {
+			t.Errorf("Reserve %d on a budget that serves two = %v", i+1, err)
+		}
+	}
+	if two.Calls != 4 || two.Reserved != 2 {
+		t.Errorf("%d calls and %d reserved, want 4 and 2", two.Calls, two.Reserved)
 	}
 }
 

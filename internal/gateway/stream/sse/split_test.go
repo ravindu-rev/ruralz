@@ -26,7 +26,8 @@ func (freeBudget) ReserveStream(int64, emit.Stripe) error { return nil }
 func (freeBudget) AwaitStream(_ context.Context, _, most int64, _ emit.Stripe) (int64, error) {
 	return most, nil
 }
-func (freeBudget) ReleaseStream(int64, emit.Stripe) {}
+func (freeBudget) ReleaseStream(int64, emit.Stripe)                 {}
+func (freeBudget) BesideStream(_ int64, _ emit.Stripe, move func()) { move() }
 
 // reads returns its strings one Read each and then err.
 type reads struct {

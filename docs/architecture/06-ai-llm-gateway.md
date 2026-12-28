@@ -214,16 +214,16 @@ An error that the Node itself answers on an AI Route is the problem document of 
 
 ### Memory of AI traffic
 
-Whatever the Node allocates for a request or an answer, temporary copies included, is within a bound that it knows before it starts, so it can reserve the memory from `limits.maxBufferedBytes` first ([Bounded resources](03-data-plane.md#bounded-resources)). Work that would need more ends with an error instead of a larger allocation. What the Node notes of a body or a frame may take 4 times the limit that it arrived under (target), as values decoded for CEL may ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)).
+Whatever the Node allocates for a request or an answer, temporary copies included, is within a bound that it knows before it starts, so it can reserve the memory from `limits.maxBufferedBytes` first ([Bounded resources](03-data-plane.md#bounded-resources)). Work that would need more ends with an error instead of a larger allocation. What the Node notes of a body or a frame may take 4 times the limit that it arrived under (target), the factor of values decoded for CEL ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)). It gives back what it has read of a body as soon as a Policy puts another one in its place.
 
 | Work | Bound | Need |
 |---|---|---|
 | Decode a request | 4 times `limits.maxRequestBodyBytes` (target) | Next to nothing for long texts, twice the body for messages of 200 characters, 20 times the body for the shortest ones (hypothesis) |
 | Edit or translate it for one attempt | A cost that the decode yields, and the new body: at most 8 times the client's and 1 KiB (target), for embeddings on `gemini` also 256 bytes and the model's name for each text | Beside the new body less than a tenth of the client's for long texts and media, 3 to 5 times it for many short messages (hypothesis) |
 | Read a frame of a stream | 4 times `limits.maxChunkBytes`, and 2 MiB from one frame to the next (target) | Several times the length of a short frame (hypothesis) |
-| Read an answer whole | 4 times `limits.maxResponseBodyBytes` (target) | As a request |
+| Read an answer whole | 4 times `limits.maxResponseBodyBytes` for what stays of it (target); while it reads a stream that it holds, up to 10 times and 2 MiB, one event and the lists that grow included (target) | As a request |
 | Scan a native answer that nothing reads whole | 2 MiB, whatever the size of the answer (target) | The bound |
-| Replace the matches of a guardrail | 4 times the body or the frame, and 64 KiB (target) | The new body, and less than 200 bytes for each match (hypothesis) |
+| Replace the matches of a guardrail | 4 times the body or the frame, and 64 KiB (target); in a stream that the Node holds, up to 12 times the body and 2.2 MiB beside the new one, which has at most twice its length and 32 KiB (target) | The new body, and less than 200 bytes for each match (hypothesis) |
 
 So an attempt for a request of 10 MiB with one long document takes some 11 MiB (hypothesis). A stream that keeps more than 1,024 texts and tool calls open at once (target) ends like one with a frame over `limits.maxChunkBytes`.
 
@@ -872,7 +872,7 @@ The Router matches the internal request on headers like any request, so its Rout
 
 The target's response is a gate within `maxResponseBodyBytes`. A 2xx response becomes a result whose `content` is one text part holding the body, plus `structuredContent` when the tool has an `outputSchema`. Any other status, including the target Route's 401, 403 or 429 and its `RZ-*` code, becomes a result with `isError: true` whose text is the status line, an empty line and the body, so the model sees the refusal. A response that cannot be a result is `isError` with 502 and a problem document in the place of the body: `RZ-UP-010` for one that is too large, `RZ-AI-002` for one that has a content coding, is not UTF-8 or does not conform to the `outputSchema`. A client disconnect cancels the internal request.
 
-Everything a call holds is reserved from the buffer budget: the arguments and the response, both decoded forms, and the answer. When the budget is spent, the MCP request ends with 503 `RZ-RT-004`; an internal request that ends without a response for another reason ends it with 503 `RZ-AI-014`.
+Everything a call holds is reserved from the buffer budget before the Node builds it: the arguments and the response, both decoded forms, the path and the query or the body made of the arguments, and the answer. When the budget is spent, the MCP request ends with 503 `RZ-RT-004`; an internal request that ends without a response for another reason ends it with 503 `RZ-AI-014`.
 
 *Figure 4: `tools/call` dispatch from the MCP Server Route onto a target Route.*
 

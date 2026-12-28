@@ -8,6 +8,8 @@ import (
 
 	"github.com/wundergraph/graphql-go-tools/v2/pkg/ast"
 	"github.com/wundergraph/graphql-go-tools/v2/pkg/astparser"
+
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // engineReading returns the canonical text of the document as the parser of
@@ -34,6 +36,14 @@ func engineReading(src string) (string, error) {
 		}
 	}
 	return printDocument(d), nil
+}
+
+// textOf is stringText without a budget.
+func textOf(src string, t token) string {
+	var m jsonval.Meter
+	m.Begin(nil)
+	text, _ := stringText(&m, src, t)
+	return text
 }
 
 // engineTree turns the engine's tree into the one of this package.
@@ -121,11 +131,11 @@ func (e engineTree) value(v ast.Value) Value {
 	case ast.ValueKindString:
 		// The engine keeps the text between the quotes.
 		raw := e.doc.StringValueContentString(v.Ref)
+		quoted, kind := `"`+raw+`"`, kString
 		if e.doc.StringValueIsBlockString(v.Ref) {
-			return Value{Kind: StringValue, Text: blockValue(raw)}
+			quoted, kind = `"""`+raw+`"""`, kBlock
 		}
-		quoted := `"` + raw + `"`
-		return Value{Kind: StringValue, Text: stringText(quoted, token{kind: kString, end: len(quoted)})}
+		return Value{Kind: StringValue, Text: textOf(quoted, token{kind: kind, end: len(quoted)})}
 	case ast.ValueKindBoolean:
 		return Value{Kind: BooleanValue, Text: map[bool]string{true: "true", false: "false"}[bool(e.doc.BooleanValue(v.Ref))]}
 	case ast.ValueKindInteger:

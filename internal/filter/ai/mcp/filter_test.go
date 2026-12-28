@@ -130,8 +130,8 @@ func TestMessages(t *testing.T) {
 			if h := r.Header; h.Get("Content-Type") != "application/json" || h.Get("Cache-Control") != "no-store" || h.Get("Mcp-Session-Id") != "" {
 				t.Errorf("header = %v, want JSON that nobody stores, and no session", h)
 			}
-			if got := tc.x.Budget.Reserved; got != int64(len(r.Body)) {
-				t.Errorf("reserved %d, want the %d bytes of the answer", got, len(r.Body))
+			if got := tc.x.Budget.Reserved; got != taken(r.Body) {
+				t.Errorf("reserved %d, want what the %d bytes of the answer take", got, len(r.Body))
 			}
 		})
 	}

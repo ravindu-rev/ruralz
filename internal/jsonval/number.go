@@ -157,17 +157,20 @@ type decimal struct {
 	// value has the sign of the literal, and is the nearest bound of an int64
 	// where that has no room for it.
 	value int64
-	// head are the first digits, and n is the number of all of them, 0 for a
-	// literal that is zero.
-	head [19]byte
+	// head is the integer of the first headDigits digits, and n is the number of
+	// all of them, 0 for a literal that is zero.
+	head uint64
 	n    int
 	exp  int64
 }
 
+// headDigits is how many digits an uint64 has room for, whatever they are.
+const headDigits = 19
+
 // add puts the digit c behind those of d.
 func (d *decimal) add(c byte) {
-	if d.n < len(d.head) {
-		d.head[d.n] = c
+	if d.n < headDigits {
+		d.head = d.head*10 + uint64(c-'0')
 	}
 	d.n++
 	d.value = shiftDigit(d.value, c, d.neg)
@@ -263,10 +266,10 @@ func Integer[T ~string | ~[]byte](lit T) (v int64, ok bool) {
 	return v, true
 }
 
-// Double returns the double that the number literal lit stands for. ok is false
-// when lit is no RFC 8259 number or out of the range of a double. Of a literal
-// with more than 19 digits it reads the first ones, so the double may be the
-// one next to the nearest. It takes no memory, however long the literal is.
+// Double returns the double nearest to the number that the literal lit stands
+// for, as strconv.ParseFloat does. ok is false when lit is no RFC 8259 number or
+// out of the range of a double. It takes less than 2 KiB, however long the literal
+// is, where ParseFloat keeps a copy of one that is out of range in its error.
 func Double[T ~string | ~[]byte](lit T) (v float64, ok bool) {
 	if len(lit) == 0 {
 		return 0, false
@@ -275,19 +278,65 @@ func Double[T ~string | ~[]byte](lit T) (v float64, ok bool) {
 		return 0, false
 	}
 	d := readDecimal(lit)
-	// A sign, the digits and an exponent of at most 12 bytes: a string of that
-	// size needs no memory of its own.
+	exp := d.exp + int64(max(d.n-headDigits, 0))
+	v, ok = shortDouble(d.neg, d.head, exp)
+	if d.n <= headDigits {
+		return v, ok
+	}
+	// What follows the head adds less than one to its last digit, so where that
+	// one makes no other double, neither does what follows.
+	if next, fits := shortDouble(d.neg, d.head+1, exp); next == v && fits == ok {
+		return v, ok
+	}
+	return longDouble(lit, d)
+}
+
+// farExponent is past the exponents that a double has with an integer of any
+// uint64 before it.
+const farExponent = 1000
+
+// shortDouble returns the double nearest to m × 10^exp.
+func shortDouble(neg bool, m uint64, exp int64) (float64, bool) {
+	// A sign, at most 20 digits and an exponent of at most 6 bytes: a string of
+	// that size needs no memory of its own.
 	var buf [32]byte
+	out := buf[:0]
+	if neg {
+		out = append(out, '-')
+	}
+	out = append(strconv.AppendUint(out, m, 10), 'e')
+	exp = min(max(exp, -farExponent), farExponent)
+	return finiteDouble(string(strconv.AppendInt(out, exp, 10)))
+}
+
+// decidingDigits is more than the digits of any number halfway between two
+// doubles: which of the two is the nearest one is known from as many digits, and
+// from whether another follows that is not 0.
+const decidingDigits = 800
+
+// longDouble is Double for a literal whose first digits leave two doubles.
+func longDouble[T ~string | ~[]byte](lit T, d decimal) (float64, bool) {
+	var buf [decidingDigits + 32]byte
 	out := buf[:0]
 	if d.neg {
 		out = append(out, '-')
 	}
-	if d.n == 0 {
-		out = append(out, '0')
+	// ParseFloat reads an exponent behind more than 800 digits without a point
+	// as that of the first 800, so all of them follow one.
+	out = append(out, "0."...)
+	keep := min(d.n, decidingDigits)
+	for i, n := 0, 0; n < keep; i++ {
+		// Neither the sign, the point nor a leading 0 is one of the digits.
+		if c := lit[i]; c > '0' || c == '0' && n > 0 {
+			out = append(out, c)
+			n++
+		}
 	}
-	n := min(d.n, len(d.head))
-	out = append(append(out, d.head[:n]...), 'e')
-	return finiteDouble(string(strconv.AppendInt(out, d.exp+int64(d.n-n), 10)))
+	if d.n > keep {
+		// The last digit of all is not 0.
+		out = append(out, '1')
+	}
+	return finiteDouble(string(strconv.AppendInt(append(out, 'e'), d.exp+int64(d.n), 10)))
 }
 
 // safeInteger returns the magnitude of a valid number literal that is an

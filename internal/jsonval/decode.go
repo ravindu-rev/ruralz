@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 )
 
 // Cost accounting. Decode charges every value it builds, before building
-// it, at an estimate of the bytes the Go value occupies; Cost computes the
-// same figure for an existing tree. A value costs CostValue for its
-// interface slot plus:
+// it, at an estimate of the bytes that its parts occupy; Cost computes the
+// same figure for an existing tree. The cost is what limits measure a body
+// with. What the values take of the memory is another number, which leaves
+// nothing out (AllocSize). A value costs CostValue for its interface slot plus:
 //
 //   - null, true, false: nothing more;
 //   - a string or number: CostString plus its decoded bytes;
@@ -81,72 +83,126 @@ type Options struct {
 // string, and true, false and null bool and nil. Failures are *Error values;
 // cost is then the charge up to the failure.
 func Decode(data []byte, o Options) (v any, cost int64, err error) {
-	d := NewDecoder(o)
-	return d.Decode(data)
+	return NewDecoder(o).Decode(data)
 }
 
 // Decoder decodes JSON texts with fixed options, reusing its scanner and
 // scratch buffers between calls; the zero Decoder uses the zero Options.
-// After each call it drops its reference to the input and every scratch
-// structure over about 64 KiB (the unescape buffer and the scanner's member
-// names, see Scanner), so a Decoder a caller keeps in a sync.Pool never pins a
-// large body.
+// Its scratch is the elements of the open arrays, the members of the open
+// objects and the scanner's member names (see Scanner). After each call it
+// refers to nothing of the input or the values, and keeps 64 KiB of each at
+// most, so a Decoder that a caller keeps in a sync.Pool never pins a large
+// body.
 type Decoder struct {
 	opts Options
 	s    Scanner
-	buf  []byte
-	cost int64
+	mem  Meter
+	// cost is what the text costs so far, and most what it may.
+	cost, most int64
+	// widest is what Widest returns.
+	widest int
+	// elements and members are those of the arrays and objects that are open.
+	elements pile[any]
+	members  pile[Member]
+	// buf is where a short string with escapes is put together.
+	buf [unescapeBytes]byte
 }
 
 // NewDecoder returns a Decoder with options o.
 func NewDecoder(o Options) *Decoder { return &Decoder{opts: o} }
 
+// Reset gives the Decoder the options o for the next texts.
+func (d *Decoder) Reset(o Options) { d.opts = o }
+
+// Widest returns the most members that one object of the last text has, which
+// tells how much a list of the names of any of them takes.
+func (d *Decoder) Widest() int { return d.widest }
+
 // Decode decodes data as the package function Decode does.
 func (d *Decoder) Decode(data []byte) (v any, cost int64, err error) {
-	d.s.Reset(data, ScanOptions{MaxDepth: d.opts.MaxDepth, AllowDuplicateNames: d.opts.AllowDuplicateNames})
-	d.cost = 0
-	defer d.release()
+	v, cost, _, err = d.DecodeWithin(data, nil)
+	return v, cost, err
+}
+
+// DecodeWithin is Decode with the memory taken from b. Whatever it allocates is
+// reserved before, at the size that the allocator gives it: the values
+// (StringSize, ArraySize, ObjectSize and MapSize), and what decoding them takes
+// beside that, the scratch that the Decoder has from an earlier text included.
+// On success held is what the values hold, which stays reserved until the caller
+// releases it together with them; members that a later one of the same name
+// replaced count too. The rest is given back, and on a failure all of it. When b
+// refuses, the decode ends there and returns the error of b as it is. A nil b
+// refuses nothing.
+func (d *Decoder) DecodeWithin(data []byte, b Budget) (v any, cost, held int64, err error) {
+	d.mem.Begin(b)
+	d.s.Reset(data, ScanOptions{MaxDepth: d.opts.MaxDepth, AllowDuplicateNames: d.opts.AllowDuplicateNames, Budget: &d.mem})
+	d.cost, d.most, d.widest = 0, d.opts.MaxCost, 0
+	if d.most <= 0 {
+		d.most = math.MaxInt64
+	}
+	v, err = d.document()
+	d.s.Reset(nil, ScanOptions{})
+	d.elements.drop(&d.mem)
+	d.members.drop(&d.mem)
+	if err != nil {
+		d.mem.Drop()
+	}
+	return v, d.cost, d.mem.End(), err
+}
+
+// document builds the value of the whole text.
+func (d *Decoder) document() (any, error) {
 	t, err := d.s.Next()
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	v, err = d.value(t)
+	v, err := d.value(t)
 	if err != nil {
-		return nil, d.cost, err
+		return nil, err
 	}
 	// After the top-level value the scanner yields io.EOF or an error.
 	if _, err = d.s.Next(); !errors.Is(err, io.EOF) {
-		return nil, d.cost, err
+		return nil, err
 	}
-	return v, d.cost, nil
+	return v, nil
 }
 
-// release drops references to the input and oversized scratch.
-func (d *Decoder) release() {
-	d.s.Reset(nil, ScanOptions{})
-	if cap(d.buf) > maxScratch {
-		d.buf = nil
-	}
-}
-
-// charge adds n to the running cost, failing at t when over the budget.
-func (d *Decoder) charge(n int64, t Token) error {
-	d.cost += n
-	if d.opts.MaxCost > 0 && d.cost > d.opts.MaxCost {
-		return &Error{Kind: ErrTooLarge, Msg: msgTooLarge, Offset: t.Offset, Other: -1}
+// charge adds n to the running cost, failing at the offset at when over the
+// budget.
+func (d *Decoder) charge(n int64, at int) error {
+	if d.cost += n; d.cost > d.most {
+		return tooLarge(at)
 	}
 	return nil
 }
 
-// text returns the decoded string of a string or name token after charging
-// base plus its length.
-func (d *Decoder) text(t Token, base int64) (string, error) {
+// take charges n bytes of a string, name or number at the offset at on top of
+// cost, and reserves their string on top of box.
+func (d *Decoder) take(at, n int, cost, box int64) error {
+	if err := d.charge(cost+int64(n), at); err != nil {
+		return err
+	}
+	return d.mem.Reserve(box + StringSize(int64(n)))
+}
+
+// text returns what a string or name token reads as, for the cost and the memory
+// that take adds to its bytes.
+func (d *Decoder) text(t Token, cost, box int64) (string, error) {
 	raw := d.s.data[t.Offset+1 : t.End-1]
 	if t.Escaped {
-		d.buf = appendUnescaped(d.buf[:0], raw)
-		raw = d.buf
+		if len(raw) > len(d.buf) {
+			if err := d.take(t.Offset, UnescapedLen(raw), cost, box); err != nil {
+				return "", err
+			}
+			return Unescaped(raw), nil
+		}
+		raw = appendUnescaped(d.buf[:0], raw)
 	}
-	if err := d.charge(base+int64(len(raw)), t); err != nil {
+	n := int64(len(raw))
+	if err := d.charge(cost+n, t.Offset); err != nil {
+		return "", err
+	}
+	if err := d.mem.Reserve(box + StringSize(n)); err != nil {
 		return "", err
 	}
 	return string(raw), nil
@@ -156,19 +212,22 @@ func (d *Decoder) text(t Token, base int64) (string, error) {
 func (d *Decoder) value(t Token) (any, error) {
 	switch t.Kind {
 	case KindNull:
-		return nil, d.charge(CostValue, t)
+		return nil, d.charge(CostValue, t.Offset)
 	case KindTrue:
-		return true, d.charge(CostValue, t)
+		return true, d.charge(CostValue, t.Offset)
 	case KindFalse:
-		return false, d.charge(CostValue, t)
+		return false, d.charge(CostValue, t.Offset)
 	case KindNumber:
-		lit := d.s.data[t.Offset:t.End]
-		if err := d.charge(CostValue+CostString+int64(len(lit)), t); err != nil {
+		if err := d.take(t.Offset, t.End-t.Offset, CostValue+CostString, boxBytes); err != nil {
 			return nil, err
 		}
-		return json.Number(lit), nil
+		return json.Number(d.s.Bytes(t)), nil
 	case KindString:
-		return d.text(t, CostValue+CostString)
+		s, err := d.text(t, CostValue+CostString, boxBytes)
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
 	case KindArrayStart:
 		return d.array(t)
 	case KindObjectStart:
@@ -182,66 +241,109 @@ func (d *Decoder) value(t Token) (any, error) {
 	}
 }
 
-// array builds an array after its start token.
+// array builds an array after its start token. Its elements wait on the pile
+// until it ends, except where it has only one.
 func (d *Decoder) array(start Token) (any, error) {
-	if err := d.charge(CostValue+CostArray, start); err != nil {
+	if err := d.charge(CostValue+CostArray, start.Offset); err != nil {
 		return nil, err
 	}
-	a := []any{}
-	for {
+	var first any
+	for n := 0; ; n++ {
 		t, err := d.s.Next()
 		if err != nil {
 			return nil, err
 		}
 		if t.Kind == KindArrayEnd {
-			return a, nil
+			return d.arrayOf(n, first)
 		}
 		v, err := d.value(t)
 		if err != nil {
 			return nil, err
 		}
-		a = append(a, v)
+		switch n {
+		case 0:
+			first = v
+			continue
+		case 1:
+			if err := d.elements.push(&d.mem, slotBytes, first); err != nil {
+				return nil, err
+			}
+		}
+		if err := d.elements.push(&d.mem, slotBytes, v); err != nil {
+			return nil, err
+		}
 	}
 }
 
-// object builds an *Object after its start token. An object of more than
-// indexedMembers members leaves with its name index built, so a decoded
-// tree is safe for concurrent reads; the index is charged per member before
-// it is built.
-func (d *Decoder) object(start Token) (any, error) {
-	if err := d.charge(CostValue+CostObject, start); err != nil {
+// arrayOf returns the array of the last n elements, the first of which is not on
+// the pile when it is the only one.
+func (d *Decoder) arrayOf(n int, first any) (any, error) {
+	if err := d.mem.Reserve(ArraySize(int64(n))); err != nil {
 		return nil, err
 	}
-	o := &Object{}
-	for {
-		nt, name, v, done, err := d.member()
+	switch n {
+	case 0:
+		return []any{}, nil
+	case 1:
+		return []any{first}, nil
+	}
+	a := make([]any, n)
+	for left := n; left > 0; {
+		last := d.elements.pop(&d.mem, left)
+		left -= len(last)
+		copy(a[left:], last)
+	}
+	return a, nil
+}
+
+// object builds an *Object after its start token, as array does an array.
+func (d *Decoder) object(start Token) (any, error) {
+	if err := d.charge(CostValue+CostObject, start.Offset); err != nil {
+		return nil, err
+	}
+	var first Member
+	for n := 0; ; n++ {
+		t, err := d.s.Next()
 		if err != nil {
 			return nil, err
 		}
-		if done {
-			if o.index == nil {
-				o.reindex()
-			}
-			return o, nil
+		if t.Kind == KindObjectEnd {
+			return d.objectOf(n, first, t)
 		}
-		if d.opts.AllowDuplicateNames {
-			// Last wins, in the first position.
-			if i := o.Index(name); i >= 0 {
-				o.members[i].Value = v
-				continue
-			}
-		}
-		if err := d.charge(indexCost(len(o.members)+1), nt); err != nil {
+		m, err := d.member(t)
+		if err != nil {
 			return nil, err
 		}
-		o.members = append(o.members, Member{Name: name, Value: v})
-		if d.opts.AllowDuplicateNames {
-			// Later names are looked up, so keep the index current. Without
-			// duplicates the scanner has checked them, and the index is
-			// built once at the end.
-			o.indexAppended()
+		if !d.opts.AllowDuplicateNames {
+			if err := d.charge(indexCost(n+1), t.Offset); err != nil {
+				return nil, err
+			}
+		}
+		switch n {
+		case 0:
+			first = m
+			continue
+		case 1:
+			if err := d.members.push(&d.mem, memberBytes, first); err != nil {
+				return nil, err
+			}
+		}
+		if err := d.members.push(&d.mem, memberBytes, m); err != nil {
+			return nil, err
 		}
 	}
+}
+
+// member reads the member whose name token is t.
+func (d *Decoder) member(t Token) (m Member, err error) {
+	if m.Name, err = d.text(t, CostMember, 0); err != nil {
+		return m, err
+	}
+	if t, err = d.s.Next(); err != nil {
+		return m, err
+	}
+	m.Value, err = d.value(t)
+	return m, err
 }
 
 // indexCost returns the index charge for growing an *Object to n members:
@@ -257,42 +359,82 @@ func indexCost(n int) int64 {
 	}
 }
 
-// mapObject builds a map[string]any after its start token.
-func (d *Decoder) mapObject(start Token) (any, error) {
-	if err := d.charge(CostValue+CostObject, start); err != nil {
+// objectOf returns the *Object of the last n members, which ends with the token
+// end. The first of them is not on the pile when it is the only one. An object
+// of more than indexedMembers leaves with its name index built, so a decoded
+// tree is safe for concurrent reads.
+func (d *Decoder) objectOf(n int, first Member, end Token) (any, error) {
+	if err := d.mem.Reserve(ObjectSize(int64(n))); err != nil {
 		return nil, err
 	}
-	m := map[string]any{}
+	d.widest = max(d.widest, n)
+	switch n {
+	case 0:
+		return &Object{}, nil
+	case 1:
+		return &Object{members: []Member{first}}, nil
+	}
+	if n > mapTableFull {
+		split := splitBytes()
+		if err := d.mem.Reserve(split); err != nil {
+			return nil, err
+		}
+		defer d.mem.Release(split)
+	}
+	o := &Object{members: make([]Member, n)}
+	for left := n; left > 0; {
+		last := d.members.pop(&d.mem, left)
+		left -= len(last)
+		copy(o.members[left:], last)
+	}
+	if !d.opts.AllowDuplicateNames {
+		o.reindex()
+		return o, nil
+	}
+	o.unite()
+	if n = len(o.members); n > indexedMembers {
+		return o, d.charge(int64(n)*CostIndexEntry, end.Offset)
+	}
+	return o, nil
+}
+
+// mapObject builds a map[string]any after its start token. The map grows with
+// its members, and what it takes then is reserved before it does.
+func (d *Decoder) mapObject(start Token) (any, error) {
+	if err := d.charge(CostValue+CostObject, start.Offset); err != nil {
+		return nil, err
+	}
+	// The first members get their room with the map, and an empty one gives it
+	// back.
+	m, room, size := map[string]any{}, mapGroup, int64(smallMapBytes)
+	if err := d.mem.Reserve(size); err != nil {
+		return nil, err
+	}
 	for {
-		_, name, v, done, err := d.member()
+		t, err := d.s.Next()
 		if err != nil {
 			return nil, err
 		}
-		if done {
+		if t.Kind == KindObjectEnd {
+			d.widest = max(d.widest, len(m))
+			if len(m) == 0 || room > mapTableFull {
+				d.mem.Release(size - MapSize(int64(len(m))))
+			}
 			return m, nil
 		}
-		m[name] = v
+		member, err := d.member(t)
+		if err != nil {
+			return nil, err
+		}
+		moved := int64(0)
+		if len(m) == room {
+			had := size
+			room, size, moved = MapGrowth(room, mapSlotBytes)
+			if err := d.mem.Reserve(size - had + moved); err != nil {
+				return nil, err
+			}
+		}
+		m[member.Name] = member.Value
+		d.mem.Release(moved)
 	}
-}
-
-// member reads one member and returns its name token, or reports the
-// object end with done.
-func (d *Decoder) member() (nt Token, name string, v any, done bool, err error) {
-	nt, err = d.s.Next()
-	if err != nil {
-		return nt, "", nil, false, err
-	}
-	if nt.Kind == KindObjectEnd {
-		return nt, "", nil, true, nil
-	}
-	name, err = d.text(nt, CostMember)
-	if err != nil {
-		return nt, "", nil, false, err
-	}
-	t, err := d.s.Next()
-	if err != nil {
-		return nt, "", nil, false, err
-	}
-	v, err = d.value(t)
-	return nt, name, v, false, err
 }

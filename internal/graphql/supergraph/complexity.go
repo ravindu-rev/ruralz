@@ -4,13 +4,14 @@
 package supergraph
 
 import (
+	"bytes"
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // listSize is what @listSize says of the lists a field returns.
@@ -78,7 +79,7 @@ type points struct {
 	// sized are those of lists whose fields a @listSize names, by the names.
 	// The points of each fragment are kept, so they hold no names that a
 	// client alone chooses.
-	sized map[string]int64
+	sized table[string, int64]
 	// selections counts the fields, spreads and inline fragments that the
 	// set holds once every fragment stands where it is spread, one each
 	// however long a list is.
@@ -92,20 +93,17 @@ func mul(a, b int64) int64 { return min(a*b, graphql.MaxCount) }
 
 // size adds each points for one element of the lists of the field that a
 // @listSize names.
-func (p *points) size(field string, each int64) {
-	if p.sized == nil {
-		p.sized = map[string]int64{}
-	}
-	p.sized[field] = add(p.sized[field], each)
+func (p *points) size(m *memory, field string, each int64) {
+	p.sized.set(m, field, add(p.sized.at[field], each))
 }
 
 // add adds what a fragment that stands in the set costs.
-func (p *points) add(of *points) {
+func (p *points) add(m *memory, of points) {
 	p.fixed = add(p.fixed, of.fixed)
 	p.lists = add(p.lists, of.lists)
 	p.selections = add(p.selections, of.selections)
-	for field, each := range of.sized {
-		p.size(field, each)
+	for field, each := range of.sized.at {
+		p.size(m, field, each)
 	}
 }
 
@@ -120,8 +118,8 @@ func (p *points) total(unsized, given int, sized []string) int64 {
 	rest := p.lists
 	if given > 0 {
 		for _, field := range sized {
-			rest -= p.sized[field]
-			n = add(n, mul(p.sized[field], int64(given)))
+			rest -= p.sized.at[field]
+			n = add(n, mul(p.sized.at[field], int64(given)))
 		}
 	}
 	return add(n, mul(rest, int64(unsized)))
@@ -132,8 +130,10 @@ func (p *points) total(unsized, given int, sized []string) int64 {
 type counter struct {
 	c       *checker
 	unsized int
-	// fragments holds the points of the fragments counted before.
-	fragments map[string]*points
+	// fragments holds the points of the fragments counted before, and mem what
+	// counting takes until it is done.
+	fragments table[string, points]
+	mem       memory
 }
 
 // complexity returns the points of the operation that c found valid
@@ -142,39 +142,42 @@ type counter struct {
 // the size that its arguments first, last or limit or its @listSize give, or
 // unsized elements. selections counts what the operation holds once every
 // fragment stands where it is spread. Neither count needs that to be done,
-// and either one stops at graphql.MaxCount.
-func (c *checker) complexity(unsized int) (total int, selections int64) {
-	n := &counter{c: c, unsized: max(unsized, 1), fragments: map[string]*points{}}
+// and either one stops at graphql.MaxCount. The error is the budget's.
+func (c *checker) complexity(unsized int) (total int, selections int64, err error) {
+	n := &counter{c: c, unsized: max(unsized, 1), mem: c.mem.beside()}
+	defer n.mem.backTo(0)
 	def := c.o.Definition
 	p := n.selections(c.schema.roots[def.Type], def.Selections)
-	return int(p.total(n.unsized, 0, nil)), p.selections
+	return int(p.total(n.unsized, 0, nil)), p.selections, n.mem.failure()
 }
 
-// selections returns the points of a selection set on the type called on.
-func (n *counter) selections(on string, ss []syntax.Selection) *points {
-	p := &points{}
-	for i := range ss {
+// selections returns the points of a selection set on the type called on. The
+// caller gives back what they take, unless it keeps them.
+func (n *counter) selections(on string, ss []syntax.Selection) points {
+	var p points
+	for i := 0; i < len(ss) && !n.mem.failed(); i++ {
 		s := &ss[i]
 		p.selections = add(p.selections, 1)
-		var of *points
 		switch s.Kind {
 		case syntax.Field:
-			n.field(p, on, s)
-			continue
+			n.field(&p, on, s)
 		case syntax.Spread:
-			if of = n.fragments[s.Name]; of == nil {
+			of, ok := n.fragments.at[s.Name]
+			if !ok {
 				f := n.c.o.Fragment(s.Name)
 				of = n.selections(f.On, f.Selections)
-				n.fragments[s.Name] = of
+				n.fragments.set(&n.mem, s.Name, of)
 			}
+			p.add(&n.mem, of)
 		default:
 			to := on
 			if s.Name != "" {
 				to = s.Name
 			}
-			of = n.selections(to, s.Selections)
+			of := n.selections(to, s.Selections)
+			p.add(&n.mem, of)
+			n.mem.Release(of.sized.size)
 		}
-		p.add(of)
 	}
 	return p
 }
@@ -187,6 +190,7 @@ func (n *counter) field(p *points, on string, s *syntax.Selection) {
 	}
 	f := n.c.schema.field(on, s.Name)
 	of := n.selections(f.Type.Named(), s.Selections)
+	defer n.mem.Release(of.sized.size)
 	p.selections = add(p.selections, of.selections)
 	given, sized := n.given(n.c.schema.types[on].sizes[s.Name], f, s)
 	// The lists in a list have no size of their own.
@@ -205,7 +209,7 @@ func (n *counter) field(p *points, on string, s *syntax.Selection) {
 		each := mul(inner, of.total(n.unsized, 0, nil))
 		p.lists = add(p.lists, each)
 		if n.c.schema.sized[s.Name] {
-			p.size(s.Name, each)
+			p.size(&n.mem, s.Name, each)
 		}
 	}
 }
@@ -245,7 +249,13 @@ func (n *counter) number(s *syntax.Selection, a *syntax.FieldDefinition) int {
 		if n.c.values != nil {
 			if text, ok := n.c.values.get(v.Text); ok {
 				// A scalar of the graph may write its number as a string.
-				return size(strings.Trim(string(text), `"`))
+				text = bytes.Trim(text, `"`)
+				held := jsonval.StringSize(int64(len(text)))
+				if !n.mem.take(held) {
+					return 0
+				}
+				defer n.mem.Release(held)
+				return n.size(string(text))
 			}
 			v = a.Default
 		} else if v = n.c.variables[v.Text].def.Default; v == nil {
@@ -255,5 +265,16 @@ func (n *counter) number(s *syntax.Selection, a *syntax.FieldDefinition) int {
 	if v == nil {
 		return 0
 	}
-	return size(v.Text)
+	return n.size(v.Text)
+}
+
+// size is size for a text of a client, of which strconv has a copy in its error
+// when it is no number.
+func (n *counter) size(text string) int {
+	held := jsonval.StringSize(int64(len(text)))
+	if !n.mem.take(held) {
+		return 0
+	}
+	defer n.mem.Release(held)
+	return size(text)
 }

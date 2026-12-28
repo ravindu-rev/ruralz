@@ -34,24 +34,23 @@
 // records; otherwise the request misses, uri-miss or vary-miss, and the
 // Node learns the partition's names.
 //
-// A stored response serves as revalidate.Freshness.Use decides: fresh as
-// a hit; stale inside stale-while-revalidate or the request's max-stale
-// at once, queuing a background revalidation (revalidate.Revalidator); or
+// A stored response serves as revalidate.Freshness.Use decides: fresh as a
+// hit; stale inside stale-while-revalidate or the request's max-stale at
+// once, queuing a background revalidation (revalidate.Revalidator); or
 // after a request-path validation, which forwards the stored validators in
 // place of the client's own preconditions and Range. A credentialed entry
 // is never revalidated in the background: it validates on the request
-// path. A hit reserves its size from limits.maxBufferedBytes first, else
-// the request bypasses the cache. A served response is filter.Response
-// Cached, so onResponse runs every Policy on it: a 304 when the client's
-// own preconditions validate its copy, a 206 for one satisfiable byte
-// range, else the stored response, each with Age; an unsatisfiable range
-// is 416 RZ-RT-026. Where a Policy of the Route reads the body of the
-// response (filter.Received.Whole) no Range applies, since the stored body has
-// not passed that Policy and a part of it never would. After a validation,
-// Substitute serves the stored response a selecting 304 freshened, whose
-// refresh Finish queues, or, under stale-if-error, the stored response in place
-// of a 500, 502, 503 or 504. A request with only-if-cached that no stored
-// response serves gets 504 RZ-RT-018 and is never forwarded.
+// path. A served response is filter.Response Cached, so onResponse runs
+// every Policy on it: a 304 when the client's own preconditions validate
+// its copy, a 206 for one satisfiable byte range, else the stored
+// response, each with Age; an unsatisfiable range is 416 RZ-RT-026. Where a
+// Policy of the Route reads the body of the response (filter.Received.Whole)
+// no Range applies, since the stored body has not passed that Policy and a
+// part of it never would. After a validation, Substitute serves the stored
+// response a selecting 304 freshened, whose refresh Finish queues, or, under
+// stale-if-error, the stored response in place of a 500, 502, 503 or 504. A
+// request with only-if-cached that no stored response serves gets 504
+// RZ-RT-018 and is never forwarded.
 //
 // A request with a body, no-store, a config.key that fails to evaluate or
 // an authenticated request without a principal bypasses the cache. A
@@ -75,6 +74,20 @@
 // request that carried Authorization, Proxy-Authorization, Cookie or an
 // auth.api-key field, or that auth.api-key or auth.basic authenticated,
 // stores a credentialed entry.
+//
+// # Memory
+//
+// Each copy of an entry that a request holds is reserved from
+// limits.maxBufferedBytes until Finish: the stored response that its lookup
+// found, whether it serves or validates it, else the request bypasses the
+// cache; the entry of the leader whose body a follower reuses, else the
+// follower fetches alone; and the encoded entry that a store or a refresh
+// queues, else there is no store, counted buffer_budget. An entry has at
+// most [MaxEntry], which is what a lookup reads before it knows the size,
+// and the tee reserves its own copy. What outlives the request has bounds
+// of its own: the hot-entry layer, the store class of the post-commit
+// queue, and one entry for each of the background revalidations that are
+// queued or running.
 //
 // # Invalidation
 //

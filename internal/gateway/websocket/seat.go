@@ -227,7 +227,7 @@ func (c *shared) mute(p *seat) {
 	p.over = true
 	delete(c.seats, p.id)
 	c.unline(p)
-	n := cap(p.open)
+	n := sizeOf(p.open)
 	p.open, p.data, p.waits = nil, nil, false
 	if n > 0 {
 		p.chunks.Release(n)

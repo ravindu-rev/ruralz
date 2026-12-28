@@ -274,10 +274,7 @@ func (c *Content) String(s Span) string {
 // without a copy, so the result is read-only; any other is written to buf, or
 // to a new buffer of its own size where buf has no room for it.
 func (c *Content) TextBytes(buf []byte, t Text) []byte {
-	raw := c.Raw(t.Span)
-	if t.Form != FormNumber {
-		raw = raw[1 : len(raw)-1]
-	}
+	raw := c.written(t)
 	if !t.Escaped {
 		return raw
 	}
@@ -285,6 +282,24 @@ func (c *Content) TextBytes(buf []byte, t Text) []byte {
 		buf = make([]byte, 0, n)
 	}
 	return jsonval.AppendUnescaped(buf[:0], raw)
+}
+
+// TextLen returns the length of what TextBytes returns for t.
+func (c *Content) TextLen(t Text) int {
+	raw := c.written(t)
+	if !t.Escaped {
+		return len(raw)
+	}
+	return jsonval.UnescapedLen(raw)
+}
+
+// written returns t as the body has it, without the quotes of a string.
+func (c *Content) written(t Text) []byte {
+	raw := c.Raw(t.Span)
+	if t.Form != FormNumber {
+		raw = raw[1 : len(raw)-1]
+	}
+	return raw
 }
 
 // pieceBytes bounds one piece of an escaped text that Pieces unescapes.

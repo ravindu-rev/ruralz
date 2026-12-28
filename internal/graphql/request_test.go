@@ -61,7 +61,7 @@ func TestDecodeBody(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			r, err := DecodeBody([]byte(tt.body))
+			r, err := DecodeBody([]byte(tt.body), nil)
 			if err != nil {
 				t.Fatalf("DecodeBody: %v", err)
 			}
@@ -124,7 +124,7 @@ func TestDecodeBodyRefusals(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			r, err := DecodeBody([]byte(tt.body))
+			r, err := DecodeBody([]byte(tt.body), nil)
 			if err == nil {
 				t.Fatalf("DecodeBody = %+v, want a refusal", r)
 			}
@@ -155,7 +155,7 @@ func TestDecodeQuery(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			r, err := DecodeQuery(tt.query)
+			r, err := DecodeQuery(tt.query, nil)
 			if err != nil {
 				t.Fatalf("DecodeQuery(%q): %v", tt.query, err)
 			}
@@ -186,7 +186,7 @@ func TestDecodeQueryRefusals(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			r, err := DecodeQuery(tt.query)
+			r, err := DecodeQuery(tt.query, nil)
 			if err == nil {
 				t.Fatalf("DecodeQuery(%q) = %+v, want a refusal", tt.query, r)
 			}
@@ -224,7 +224,7 @@ func TestRead(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			r, err := Read(tt.method, tt.contentType, tt.rawQuery, []byte(tt.body))
+			r, err := Read(tt.method, tt.contentType, tt.rawQuery, []byte(tt.body), nil)
 			switch {
 			case tt.refused && err == nil:
 				t.Fatalf("Read = %+v, want a refusal", r)
@@ -296,7 +296,7 @@ func TestReadOneWay(t *testing.T) {
 				if method == http.MethodPost {
 					query, body, want = tt.query, `{"query":"{a}"}`, tt.post
 				}
-				r, err := Read(method, "application/json", query, []byte(body))
+				r, err := Read(method, "application/json", query, []byte(body), nil)
 				switch {
 				case want != "" && err == nil:
 					t.Errorf("Read of the %s with %q = %+v, want a refusal", method, query, r)
@@ -312,7 +312,7 @@ func TestReadOneWay(t *testing.T) {
 	}
 	// The case the semicolon rule is for on a GET alone: with it the document
 	// would go on to the next ampersand for one reader and stop for another.
-	_, err := Read(http.MethodGet, "", "query={a};operationName=B", nil)
+	_, err := Read(http.MethodGet, "", "query={a};operationName=B", nil, nil)
 	wantRefusal(t, err, CodeRefused, semicolon)
 }
 
@@ -367,7 +367,7 @@ func TestOtherReadersAgree(t *testing.T) {
 				for _, separator := range []string{"&", ";", "%26", "%3B"} {
 					hidden := fmt.Sprintf(spelling, name) + "={b}"
 					get, post := "query={a}"+separator+hidden, "x=1"+separator+hidden
-					r, err := Read(http.MethodGet, "", get, nil)
+					r, err := Read(http.MethodGet, "", get, nil, nil)
 					if err == nil {
 						passed++
 					}
@@ -381,7 +381,7 @@ func TestOtherReadersAgree(t *testing.T) {
 								t.Errorf("a GET with %q says %v, and a reader with %s finds %v", get, want, other.name, got)
 							}
 						}
-						if _, err := Read(http.MethodPost, "application/json", post, []byte(`{"query":"{a}"}`)); err == nil {
+						if _, err := Read(http.MethodPost, "application/json", post, []byte(`{"query":"{a}"}`), nil); err == nil {
 							if got := read(other.split, other.key, post); len(got) != 0 {
 								t.Errorf("a POST with %q passes, and a reader with %s finds %v", post, other.name, got)
 							}

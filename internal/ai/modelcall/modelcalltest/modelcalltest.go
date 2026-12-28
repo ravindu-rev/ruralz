@@ -176,11 +176,12 @@ func New(t testing.TB, r Request) *Exchange {
 	x := &Exchange{
 		Exchange: &filtertest.Exchange{
 			MethodV: r.Method, PathV: r.Path, Hdr: r.Header, ProtocolV: calls,
-			Msg:   &filtertest.Message{Hdr: r.Header, Raw: in.Body, PathV: r.Path, Query: r.Query},
 			VarsV: &expr.Vars{AI: call.Vars()},
 		},
 		Calls: calls, Call: call, limits: r.Options.Limits, format: decoded.Format(),
 	}
+	// A body that a Policy puts in the place of the client's is on the budget too.
+	x.Msg = &filtertest.Message{Hdr: r.Header, Raw: in.Body, PathV: r.Path, Query: r.Query, Budget: &x.Budget}
 	if err := x.Reserve(decoded.Cost()); err != nil {
 		t.Fatalf("reserve the decoded request: %v", err)
 	}
@@ -223,7 +224,7 @@ func (x *Exchange) Format() dialect.Format { return x.format }
 // Answer takes x to onResponse with a whole answer in the format of the client: a
 // JSON document, or for a contentType of a stream one that the Node holds.
 func (x *Exchange) Answer(contentType, body string) {
-	x.Msg = &filtertest.Message{Hdr: http.Header{"Content-Type": {contentType}}, Raw: []byte(body), Code: http.StatusOK}
+	x.Msg = &filtertest.Message{Hdr: http.Header{"Content-Type": {contentType}}, Raw: []byte(body), Code: http.StatusOK, Budget: &x.Budget}
 	x.chunk = nil
 }
 
@@ -248,7 +249,10 @@ func (x *Exchange) Stream(ctx context.Context, t testing.TB, contentType, body s
 	most := int(x.limits.Chunk)
 	reader := dialect.NewReader(x.format, framing, dialect.AnswerOptions{Runs: true, MaxCost: filter.DecodedLimitFactor * x.limits.Chunk})
 	stream := x.Call.NewStream(func(data []byte) ([]*dialect.Event, error) { return reader.Again(data, most) })
-	defer func() { x.chunk = nil }()
+	defer func() {
+		x.chunk = nil
+		stream.Close()
+	}()
 
 	var out Streamed
 	event := func(frame []byte) bool {

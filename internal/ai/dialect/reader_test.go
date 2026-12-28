@@ -593,7 +593,7 @@ func TestFramerLimit(t *testing.T) {
 
 // TestFramerEnds: what a stream ends with is a frame too, but for a message
 // of AWS that is cut in two, and a Framer that failed or that its caller
-// left reads nothing more.
+// left reads nothing more. Frames ends as that and its Close do.
 func TestFramerEnds(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -631,6 +631,14 @@ func TestFramerEnds(t *testing.T) {
 			if err == nil {
 				t.Errorf("%s: a closed Framer yields %q", c.name, frame)
 			}
+		}
+		n, failed = 0, nil
+		last := ""
+		for frame, err := range Frames(c.framing, c.body) {
+			n, failed, last = n+1, err, string(frame)
+		}
+		if want := c.frames + 1; n != want || last != c.rest || !errors.Is(failed, c.err) {
+			t.Errorf("%s: Frames ends with the %dth, %q, %v, want the %dth, %q, %v", c.name, n, last, failed, want, c.rest, c.err)
 		}
 	}
 	f := NewFramer(FramingSSE, 1<<10)

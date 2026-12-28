@@ -256,11 +256,11 @@ func TestReadsAsTheEngine(t *testing.T) {
 			all[i] = Head{d.Operations[i].Type, d.Operations[i].Name}
 		}
 		end := g.r.IntN(len(src) + 1)
-		hs, err := Heads(strings.ToValidUTF8(src[:end], ""))
+		hs, err := headsOf(strings.ToValidUTF8(src[:end], ""))
 		if err != nil || len(hs) > len(all) || !slices.Equal(hs, all[:len(hs)]) {
 			t.Fatalf("seed %d: Heads of %q = %v, %v, of %v", seed, src[:end], hs, err, all)
 		}
-		if hs, err = Heads(src); err != nil || !slices.Equal(hs, all) {
+		if hs, err = headsOf(src); err != nil || !slices.Equal(hs, all) {
 			t.Fatalf("seed %d: Heads of the whole %q = %v, %v, want %v", seed, src, hs, err, all)
 		}
 	}

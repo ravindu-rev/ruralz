@@ -4,6 +4,8 @@
 package graphql
 
 import (
+	"errors"
+
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
@@ -171,9 +173,12 @@ func AppendVariables(dst []byte, vs map[string]any) ([]byte, error) {
 
 // Result is what a fixed operation answers its client with.
 type Result struct {
-	// Value is the JSON text of the answer, a part of the result's bytes or
-	// null.
+	// Value is the JSON text of the answer: a part of the result's bytes, null, or
+	// for a target with a "*" a text of its own.
 	Value []byte
+	// Held is what stays reserved for a text of its own, until whoever has the
+	// Value lets go of it.
+	Held int64
 	// Partial is set for a value beside errors, of which the client learns
 	// in ruralz-partial.
 	Partial bool
@@ -188,23 +193,39 @@ type Result struct {
 // one list of what the elements have, without those that have nothing. A
 // result without errors may have null, or a null above target: the answer is
 // null.
-func ReadResult(body []byte, target jsonval.DotPath) (Result, error) {
-	p := picker{body: body, s: jsonval.NewScanner(body, jsonval.ScanOptions{})}
+//
+// What it takes beside the body is reserved in m first, whose error is returned as
+// it is; a nil m reserves nothing.
+func ReadResult(body []byte, target jsonval.DotPath, m Memory) (Result, error) {
+	p := picker{body: body, s: jsonval.NewScanner(body, jsonval.ScanOptions{Budget: m}), star: target.HasStar()}
+	p.list.Reset(m, 0)
+	defer p.list.Drop()
 	data, failed, err := p.result(target)
+	p.s.Reset(nil, jsonval.ScanOptions{})
 	if err != nil {
+		var broken *jsonval.Error
+		if !errors.As(err, &broken) {
+			return Result{}, err
+		}
 		return Result{}, &Error{Code: CodeResult, Message: "the answer to the operation is not strict JSON", Cause: err}
 	}
 	if !data && !failed {
 		return Result{}, &Error{Code: CodeResult, Message: "the answer to the operation is no GraphQL result: it has neither data nor errors"}
 	}
-	value := p.value(target.HasStar())
-	switch null := value == nil || string(value) == "null"; {
+	r := Result{Value: p.value, Partial: failed}
+	if p.listed {
+		p.list.AppendByte(']')
+		if r.Value, r.Held, err = p.list.Take(); err != nil {
+			return Result{}, err
+		}
+	}
+	switch null := r.Value == nil || string(r.Value) == "null"; {
 	case failed && null:
 		return Result{}, &Error{Code: CodeResult, Message: "the result of the operation has errors, and no value at the target"}
 	case null:
 		return Result{Value: []byte("null")}, nil
 	default:
-		return Result{Value: value, Partial: failed}, nil
+		return r, nil
 	}
 }
 
@@ -213,10 +234,13 @@ func ReadResult(body []byte, target jsonval.DotPath) (Result, error) {
 type picker struct {
 	body []byte
 	s    *jsonval.Scanner
-	// found are the texts of the values the path names, and listed is set
-	// once a "*" of it met a list.
-	found  [][]byte
+	// value is the text that a path without a "*" names, nil for nothing.
+	value []byte
+	// star is set for a path with a "*". listed is once that met a list, and list
+	// is then the text of the list of what the path names, but for its end.
+	star   bool
 	listed bool
+	list   jsonval.Buffer
 }
 
 // result reads the whole body, and reports whether it has the member data,
@@ -242,16 +266,15 @@ func (p *picker) result(target jsonval.DotPath) (data, failed bool, err error) {
 		if name.Kind == jsonval.KindObjectEnd {
 			return data, failed, afterEnd(p.s)
 		}
-		member := p.s.Text(name)
 		v, err := p.s.Next()
 		if err != nil {
 			return false, false, err
 		}
-		switch member {
-		case "data":
+		switch {
+		case p.named(name, "data"):
 			data = true
 			err = p.pick(v, target)
-		case "errors":
+		case p.named(name, "errors"):
 			failed, err = p.errors(v)
 		default:
 			err = skipValue(p.s, v)
@@ -260,6 +283,11 @@ func (p *picker) result(target jsonval.DotPath) (data, failed bool, err error) {
 			return false, false, err
 		}
 	}
+}
+
+// named reports whether t, the name of a member, is s.
+func (p *picker) named(t jsonval.Token, s string) bool {
+	return jsonval.TextIs(p.body[t.Offset+1:t.End-1], s)
 }
 
 // errors reads the member errors, whose first token is t, and reports
@@ -287,15 +315,17 @@ func (p *picker) pick(t jsonval.Token, target jsonval.DotPath) error {
 		if err := skipValue(p.s, t); err != nil {
 			return err
 		}
-		p.found = append(p.found, p.body[t.Offset:p.s.Offset()])
-		return nil
+		return p.keep(p.body[t.Offset:p.s.Offset()])
 	}
 	seg, rest := target[0], target[1:]
 	index, numeric := seg.Index()
 	switch {
 	case t.Kind == jsonval.KindObjectStart && !seg.Star:
 	case t.Kind == jsonval.KindArrayStart && (seg.Star || numeric):
-		p.listed = p.listed || seg.Star
+		if seg.Star && !p.listed {
+			p.listed = true
+			p.list.AppendByte('[')
+		}
 	default:
 		return skipValue(p.s, t)
 	}
@@ -309,7 +339,7 @@ func (p *picker) pick(t jsonval.Token, target jsonval.DotPath) error {
 		case jsonval.KindObjectEnd, jsonval.KindArrayEnd:
 			return nil
 		case jsonval.KindName:
-			here = p.s.Text(v) == seg.Name
+			here = p.named(v, seg.Name)
 			if v, err = p.s.Next(); err != nil {
 				return err
 			}
@@ -326,26 +356,15 @@ func (p *picker) pick(t jsonval.Token, target jsonval.DotPath) error {
 	}
 }
 
-// value returns the JSON text of what was kept, or nil for nothing: the one
-// value of a path without a "*", or the list of the values of one with it.
-func (p *picker) value(star bool) []byte {
-	switch {
-	case !star && len(p.found) > 0:
-		return p.found[0]
-	case !star || !p.listed:
+// keep keeps text, a value that the path names. Its error is that of the memory.
+func (p *picker) keep(text []byte) error {
+	if !p.star {
+		p.value = text
 		return nil
-	default:
 	}
-	size := len("[]")
-	for _, v := range p.found {
-		size += len(v) + len(",")
+	if len(p.list.Bytes()) > len("[") {
+		p.list.AppendByte(',')
 	}
-	out := append(make([]byte, 0, size), '[')
-	for i, v := range p.found {
-		if i > 0 {
-			out = append(out, ',')
-		}
-		out = append(out, v...)
-	}
-	return append(out, ']')
+	p.list.Append(text)
+	return p.list.Err()
 }

@@ -4,6 +4,7 @@
 package supergraph
 
 import (
+	"bytes"
 	"strconv"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
@@ -15,70 +16,85 @@ import (
 type pick struct {
 	key  string
 	name string
-	// deprecated is the argument includeDeprecated, and typ the argument
-	// name of __type.
+	// deprecated is the argument includeDeprecated, and typ the type that the
+	// argument name of __type names, nil for none.
 	deprecated bool
-	typ        string
-	under      []*pick
+	typ        *typ
+	under      []pick
 }
 
 // picks returns what l selects. The types of introspection have no interface
 // and no union, so l has no fragment.
-func (b *builder) picks(l *level, w *output) []*pick {
-	out := make([]*pick, 0, len(l.nodes))
-	for _, n := range l.nodes {
-		out = append(out, b.pick(n, w))
+func (b *builder) picks(l *level, w *output) []pick {
+	if !b.c.mem.take(jsonval.ListSize[pick](len(l.nodes))) {
+		return nil
+	}
+	out := make([]pick, len(l.nodes))
+	for i, n := range l.nodes {
+		b.pick(&out[i], n, w)
 	}
 	return out
 }
 
-// pick returns what the field n selects. It ends w with the refusal of an
+// pick has p say what the field n selects. It ends w with the refusal of an
 // argument that is null.
-func (b *builder) pick(n *node, w *output) *pick {
+func (b *builder) pick(p *pick, n *node, w *output) {
 	f := n.field.field
-	p := &pick{key: f.ResponseKey(), name: f.Name, under: b.picks(&n.under, w)}
+	p.key, p.name, p.under = f.ResponseKey(), f.Name, b.picks(&n.under, w)
 	for i := range f.Arguments {
 		a := &f.Arguments[i]
-		value := output{budget: b.c.budget}
-		ok := b.c.literal(&value, &a.Value, argument(n.field.def.Arguments, a.Name).Type)
-		w.fail(value.err)
+		if a.Name != "name" {
+			p.deprecated = a.Value.Text == "true"
+		} else {
+			p.typ = b.c.schema.types[a.Value.Text]
+		}
+		if a.Value.Kind != syntax.VariableValue {
+			continue
+		}
+		text, ok := b.c.values.get(a.Value.Text)
 		switch {
 		case !ok:
+			// The argument has its default, or none at all.
+			p.deprecated, p.typ = false, nil
+		case string(text) == "null":
+			w.fail(b.c.refuse(a.Value.Offset, messageVariableNull))
 		case a.Name != "name":
-			p.deprecated = string(value.buf) == "true"
+			p.deprecated = string(text) == "true"
 		default:
-			sc := jsonval.NewScanner(value.buf, jsonval.ScanOptions{})
-			if t, err := sc.Next(); err == nil {
-				p.typ = sc.Text(t)
-			}
+			// The text has escapes for what no name has.
+			p.typ = b.c.schema.types[string(bytes.Trim(text, `"`))]
 		}
 	}
-	return p
 }
 
 // introspect sets the values of the fields that read the schema, which are in
 // the order of b.introspected. Its error is a *graphql.Error or the budget's.
 func (b *builder) introspect(fields []Introspected) error {
-	x := &introspector{schema: b.c.schema, output: output{budget: b.c.budget}}
+	x := &introspector{schema: b.c.schema, output: newOutput(b.c.budget)}
+	if len(fields) == 0 || !b.c.mem.take(jsonval.ListSize[int](len(fields))) {
+		return b.c.mem.failure()
+	}
 	ends := make([]int, len(fields))
 	for i, n := range b.introspected {
-		p := b.pick(n, &x.output)
+		var p pick
+		b.pick(&p, n, &x.output)
+		x.fail(b.c.mem.failure())
 		switch {
 		case p.name == "__schema":
 			x.root(p.under)
-		case x.schema.types[p.typ] == nil:
+		case p.typ == nil:
 			x.text("null")
 		default:
-			x.typ(&syntax.Type{Name: p.typ}, p.under)
+			x.typ(&syntax.Type{Name: p.typ.def.Name}, p.under)
 		}
-		ends[i] = len(x.buf)
+		ends[i] = len(x.written())
 	}
 	start := 0
 	for i, end := range ends {
-		fields[i].Value = x.buf[start:end:end]
+		fields[i].Value = x.written()[start:end:end]
 		start = end
 	}
-	return x.err
+	return x.err()
 }
 
 // introspector writes what introspection reads of a schema.
@@ -89,12 +105,13 @@ type introspector struct {
 
 // object writes an object of the introspection type called of, with the
 // value of each field from value.
-func (x *introspector) object(of string, ps []*pick, value func(p *pick)) {
+func (x *introspector) object(of string, ps []pick, value func(p *pick)) {
 	x.text("{")
-	for i, p := range ps {
-		if x.err != nil {
+	for i := range ps {
+		if x.err() != nil {
 			return
 		}
+		p := &ps[i]
 		x.member(i, p.key)
 		if p.name == typename {
 			x.str(of)
@@ -108,7 +125,7 @@ func (x *introspector) object(of string, ps []*pick, value func(p *pick)) {
 // list writes the list of the n values that value writes.
 func (x *introspector) list(n int, value func(i int)) {
 	x.text("[")
-	for i := 0; i < n && x.err == nil; i++ {
+	for i := 0; i < n && x.err() == nil; i++ {
 		if i > 0 {
 			x.text(",")
 		}
@@ -127,7 +144,7 @@ func (x *introspector) optional(s string) {
 }
 
 // root writes the __Schema.
-func (x *introspector) root(ps []*pick) {
+func (x *introspector) root(ps []pick) {
 	s := x.schema
 	named := func(name string, p *pick) {
 		if name == "" {
@@ -173,7 +190,7 @@ func kindOf(k syntax.DefinitionKind) string {
 }
 
 // typ writes the __Type of t.
-func (x *introspector) typ(t *syntax.Type, ps []*pick) {
+func (x *introspector) typ(t *syntax.Type, ps []pick) {
 	if t.NonNull || t.Elem != nil {
 		x.object("__Type", ps, func(p *pick) {
 			switch {
@@ -258,7 +275,7 @@ func (x *introspector) deprecation(ds []syntax.Directive, reason bool) {
 }
 
 // field writes the __Field of f.
-func (x *introspector) field(f *syntax.FieldDefinition, ps []*pick) {
+func (x *introspector) field(f *syntax.FieldDefinition, ps []pick) {
 	x.object("__Field", ps, func(p *pick) {
 		switch p.name {
 		case "name":
@@ -326,7 +343,7 @@ func (x *introspector) enumValues(vs []syntax.EnumValueDefinition, p *pick) {
 }
 
 // directive writes the __Directive of d.
-func (x *introspector) directive(d *syntax.Definition, ps []*pick) {
+func (x *introspector) directive(d *syntax.Definition, ps []pick) {
 	x.object("__Directive", ps, func(p *pick) {
 		switch p.name {
 		case "name":

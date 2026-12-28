@@ -242,8 +242,7 @@ func TestHandleSmallLimits(t *testing.T) {
 }
 
 // TestHandleBudget covers the budget: what Handle reserves from
-// limits.maxBufferedBytes (the decoded values at the decoder's charge, what
-// their maps, arrays and strings hold beyond it, and the decision pass's
+// limits.maxBufferedBytes (the decoded values, and the decision pass's
 // working set; TestHandleLocationPass pins the sum) is refused with
 // filter.ErrBudget (503 RZ-RT-004 through the executor), and released when
 // validation ends, pass or fail.
@@ -347,19 +346,19 @@ func TestHandleNumberPaths(t *testing.T) {
 
 // TestHandleCanceled covers a request that has ended, for which validation,
 // which the library cannot stop, never starts: a canceled context is cannot
-// decide with its error, before anything is reserved.
+// decide with its error, before anything is reserved for a pass.
 func TestHandleCanceled(t *testing.T) {
 	f := buildFilter(t, matrixSchema, testLimit)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	x, _ := exchange("application/json", []byte(`{"id":1}`))
-	px := &peakExchange{Exchange: x}
-	r := f.Handle(ctx, phase.OnRequestBody, px)
+	const body = `{"id":1}`
+	x, _ := exchange("application/json", []byte(body))
+	r := f.Handle(ctx, phase.OnRequestBody, x)
 	if r.Outcome != filter.CannotDecide || !errors.Is(r.Err, context.Canceled) {
 		t.Errorf("Handle with a canceled context = %+v, want CannotDecide with context.Canceled", r)
 	}
-	if px.peak != 0 {
-		t.Errorf("reserved %d", px.peak)
+	if peak, _ := decoding(t, f, body); x.Budget.Peak != peak || x.Budget.Reserved != 0 {
+		t.Errorf("reserved %d, left %d; want the %d of the decode, released", x.Budget.Peak, x.Budget.Reserved, peak)
 	}
 }
 

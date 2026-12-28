@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
@@ -40,14 +39,11 @@ const notifications = "notifications/"
 // written as an escape.
 const maxEscape = len(`\u0000`)
 
-// maxNameText is the longest JSON text of a member name that the reader decodes:
-// that of the longest name it knows, each of its bytes escaped. A longer one is
-// none of them.
-const maxNameText = maxEscape*len(metaCapabilities) + len(`""`)
+// longestMember is the length of the longest member name that the reader knows.
+const longestMember = len(metaCapabilities)
 
-// maxStringText is the JSON text up to which a string is decoded, unless a tool
-// name is longer still.
-const maxStringText = 64 << 10
+// maxMethod is the longest JSON text of a method that may be a notification.
+const maxMethod = 64 << 10
 
 // message is one JSON-RPC message of a client: a request, or a notification,
 // which has no id. The slices of its values alias the body.
@@ -73,15 +69,49 @@ type value struct {
 	// kind is the kind of its first token; KindInvalid for a value the message
 	// does not have.
 	kind jsonval.Kind
-	raw  []byte
-	// text is what a string holds. It is empty for a string whose JSON text is
-	// longer than that of any the server knows, which long says.
-	text string
-	long bool
+	// raw is its JSON text. What a string holds is read there, without a copy.
+	raw []byte
 }
 
 // is reports whether v is the string s.
-func (v *value) is(s string) bool { return v.kind == jsonval.KindString && !v.long && v.text == s }
+func (v *value) is(s string) bool {
+	return v.kind == jsonval.KindString && jsonval.TextIs(inner(v.raw), s)
+}
+
+// begins reports whether v is a string that begins with prefix.
+func (v *value) begins(prefix string) bool {
+	if v.kind != jsonval.KindString {
+		return false
+	}
+	u := jsonval.Unescaper{Raw: inner(v.raw)}
+	for prefix != "" {
+		piece := u.Next()
+		n := min(len(piece), len(prefix))
+		if n == 0 || string(piece[:n]) != prefix[:n] {
+			return false
+		}
+		prefix = prefix[n:]
+	}
+	return true
+}
+
+// inner returns the text between the quotes of a string.
+func inner(raw []byte) []byte { return raw[1 : len(raw)-1] }
+
+// short returns what a string holds whose text between the quotes is raw, for a
+// search among names of at most longest bytes: nil when it can be none of them, as
+// its text is longer than one of theirs with every byte escaped. It is raw itself or
+// stands in scratch until the next call.
+func short(scratch *[]byte, raw []byte, longest int) []byte {
+	switch {
+	case len(raw) > maxEscape*longest:
+		return nil
+	case bytes.IndexByte(raw, '\\') < 0:
+		return raw
+	}
+	*scratch = jsonval.AppendUnescaped((*scratch)[:0], raw)
+	return *scratch
+}
 
 // reading is what a body is.
 type reading uint8
@@ -100,44 +130,46 @@ const (
 type reader struct {
 	sc   jsonval.Scanner
 	body []byte
-	// scratch holds the string of an escaped token until the next one.
+	// scratch holds a name that was written with escapes until the next one
+	// (short).
 	scratch []byte
-	// longest is the longest JSON text of a string that is decoded.
-	longest int
 	// invalid is set once the body cannot be a message, whatever follows.
 	invalid bool
 }
 
 // read reads the message of body. The whole body is read either way, so a body
-// that is no JSON is malformed whatever its beginning says.
-func (r *reader) read(body []byte) (message, reading) {
+// that is no JSON is malformed whatever its beginning says. What the search for
+// repeated member names holds is memory of x, whose error is the only one.
+func (r *reader) read(body []byte, x jsonval.Budget) (message, reading, error) {
 	r.invalid = false
-	r.open(body)
+	r.open(body, jsonval.ScanOptions{Budget: x})
 	defer r.close()
-	var m message
+	var (
+		m      message
+		syntax *jsonval.Error
+	)
 	switch err := r.message(&m); {
+	case errors.As(err, &syntax):
+		return message{}, readMalformed, nil
 	case err != nil:
-		return message{}, readMalformed
+		return message{}, readMalformed, err
 	case r.invalid:
-		return message{}, readInvalid
+		return message{}, readInvalid, nil
 	default:
-		return m, readMessage
+		return m, readMessage, nil
 	}
 }
 
 // open starts reading body.
-func (r *reader) open(body []byte) {
+func (r *reader) open(body []byte, o jsonval.ScanOptions) {
 	r.body = body
-	r.sc.Reset(body, jsonval.ScanOptions{})
+	r.sc.Reset(body, o)
 }
 
-// close lets go of the body, and of a scratch that one long name made large.
+// close lets go of the body and of what was reserved to read it.
 func (r *reader) close() {
 	r.body = nil
 	r.sc.Reset(nil, jsonval.ScanOptions{})
-	if cap(r.scratch) > r.longest {
-		r.scratch = nil
-	}
 }
 
 // message reads the text of a body into m.
@@ -193,7 +225,7 @@ func (r *reader) object(m *message) error {
 	case id.kind == jsonval.KindInvalid:
 		// Without an id nobody could take the answer of a request, so one is
 		// no message, rather than a call that runs unseen.
-		r.invalid = r.invalid || !strings.HasPrefix(m.method.text, notifications)
+		r.invalid = r.invalid || len(m.method.raw) > maxMethod || !m.method.begins(notifications)
 	case id.kind == jsonval.KindString, id.kind == jsonval.KindNumber && !bytes.ContainsAny(id.raw, ".eE"):
 		m.id = id.raw
 	default:
@@ -249,10 +281,7 @@ func (r *reader) members(visit func(name []byte, t jsonval.Token) error) error {
 		if err != nil || t.Kind == jsonval.KindObjectEnd {
 			return err
 		}
-		var name []byte
-		if t.End-t.Offset <= maxNameText {
-			name = r.unquote(t)
-		}
+		name := short(&r.scratch, inner(r.sc.Bytes(t)), longestMember)
 		if t, err = r.sc.Next(); err != nil {
 			return err
 		}
@@ -278,17 +307,10 @@ func (r *reader) is(name []byte, member string) bool {
 
 // value reads the value whose first token is t to its end.
 func (r *reader) value(t jsonval.Token) (value, error) {
-	v := value{kind: t.Kind}
-	if t.Kind == jsonval.KindString {
-		if v.long = t.End-t.Offset > r.longest; !v.long {
-			v.text = string(r.unquote(t))
-		}
-	}
 	if err := r.skip(t); err != nil {
 		return value{}, err
 	}
-	v.raw = r.body[t.Offset:r.sc.Offset()]
-	return v, nil
+	return value{kind: t.Kind, raw: r.body[t.Offset:r.sc.Offset()]}, nil
 }
 
 // skip reads the rest of the value whose first token is t.
@@ -304,20 +326,11 @@ func (r *reader) skip(t jsonval.Token) error {
 	return nil
 }
 
-// unquote returns what the string or name t holds, valid until the next call.
-func (r *reader) unquote(t jsonval.Token) []byte {
-	if !t.Escaped {
-		return r.body[t.Offset+1 : t.End-1]
-	}
-	r.scratch = r.sc.AppendText(r.scratch[:0], t)
-	return r.scratch
-}
-
 // without appends the JSON object raw to dst without the members whose names
-// drop holds; the others stay as they were written, in their order. raw is an
-// object that read accepted.
-func (r *reader) without(dst, raw []byte, drop map[string]struct{}) ([]byte, error) {
-	r.open(raw)
+// drop holds, each of at most longest bytes; the others stay as they were written, in
+// their order. raw is an object that read accepted, so no name repeats another.
+func (r *reader) without(dst, raw []byte, drop map[string]struct{}, longest int) ([]byte, error) {
+	r.open(raw, jsonval.ScanOptions{AllowDuplicateNames: true})
 	defer r.close()
 	if _, err := r.sc.Next(); err != nil {
 		return nil, err
@@ -332,7 +345,7 @@ func (r *reader) without(dst, raw []byte, drop map[string]struct{}) ([]byte, err
 		if name.Kind == jsonval.KindObjectEnd {
 			return append(dst, '}'), nil
 		}
-		_, dropped := drop[string(r.unquote(name))]
+		_, dropped := drop[string(short(&r.scratch, inner(r.sc.Bytes(name)), longest))]
 		t, err := r.sc.Next()
 		if err != nil {
 			return nil, err

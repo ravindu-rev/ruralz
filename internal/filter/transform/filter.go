@@ -4,7 +4,6 @@
 package transform
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -48,17 +47,17 @@ var (
 	// errNotJSONResult is a config.body string or bytes result under a
 	// JSON contentType that is not one JSON value.
 	errNotJSONResult = errors.New("result under a JSON contentType is not one JSON value")
-	// errNoNestedJSON is a value without a nested JSON form.
-	errNoNestedJSON = errors.New("value has no JSON form")
+	// errNoText is a value without a JSON form.
+	errNoText = errors.New("value has no JSON form")
 	// errOutputCap is a body over the output cap.
 	errOutputCap = errors.New("body over its output cap")
 	// errQueryValue is a computed query value over the cap.
 	errQueryValue = errors.New("query value longer than " + strconv.Itoa(httpfield.MaxQueryValueBytes) + " bytes")
 )
 
-// maxScratch is the largest scratch buffer a pooled scratch keeps between
-// calls, so a Filter never pins a large body.
-const maxScratch = 64 << 10
+// maxQuery is the largest buffer for a query that a pooled scratch keeps between
+// calls.
+const maxQuery = 64 << 10
 
 // Filter is a compiled transform Policy at one attachment environment. It
 // is immutable and safe for concurrent use; the field lines it hands out
@@ -130,14 +129,15 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	return filter.Next()
 }
 
-// scratch is the pooled working state of one call.
+// scratch is the pooled working state of one call. The memory of its buffers is
+// reserved from the Exchange while they hold something.
 type scratch struct {
 	ed dotpath.Editor
-	// buf holds the documents of a call: at most two are in use at once,
-	// the current body and its normalized form, so one is always spare.
-	buf [3][]byte
+	// buf holds the documents of a call: at most one of them is in use before
+	// each step, which writes the other.
+	buf [2]jsonval.Buffer
 	// capt holds the values a move or append takes, val one JSON value.
-	capt, val []byte
+	capt, val jsonval.Buffer
 	q         httpfield.Query
 	qbuf      []byte
 	strs      []string
@@ -162,27 +162,30 @@ func (f *Filter) get() *scratch {
 	return s
 }
 
-// put drops every reference s holds to request data, and every buffer
-// over maxScratch, and returns it to the pool.
+// put drops every reference s holds to request data, gives back what its buffers
+// have reserved, and returns it to the pool.
 func (f *Filter) put(s *scratch) {
 	clear(s.strs)
 	clear(s.vals)
 	clear(s.edits)
 	s.edits = s.edits[:0]
 	s.q.Reset("")
-	for i := range s.buf {
-		s.buf[i] = trim(s.buf[i])
+	if cap(s.qbuf) > maxQuery {
+		s.qbuf = nil
 	}
-	s.capt, s.val, s.qbuf = trim(s.capt), trim(s.val), trim(s.qbuf)
+	s.reset(nil, 0)
 	f.pool.Put(s)
 }
 
-// trim returns b emptied, or nil when its capacity is over maxScratch.
-func trim(b []byte) []byte {
-	if cap(b) > maxScratch {
-		return nil
+// reset empties the buffers for a call whose bodies are at most limit bytes long,
+// 0 for any length, and take their memory from b.
+func (s *scratch) reset(b jsonval.Budget, limit int) {
+	for i := range s.buf {
+		s.buf[i].Reset(b, limit)
 	}
-	return b[:0]
+	s.val.Reset(b, limit)
+	// What a move or append takes is a part of a body.
+	s.capt.Reset(b, 0)
 }
 
 // run is one call's state: the current body and the edits to commit.
@@ -196,9 +199,9 @@ type run struct {
 	// limit is the output cap of the call, 0 for none.
 	limit int64
 	// cur is the current body: the message's own bytes until the Policy
-	// rewrites it, then a scratch buffer, curBuf (-1 for the message's
-	// bytes). docBuf is the scratch buffer holding cur's normalized form,
-	// -1 when there is none; when both are set they are equal.
+	// rewrites it, then the text of scratch buffer curBuf (-1 for the
+	// message's bytes). docBuf is the scratch buffer holding cur's normalized
+	// form, -1 when there is none; when both are set they are equal.
 	cur            []byte
 	curBuf, docBuf int
 	// ctJSON is set when the body's media type names JSON; changed once
@@ -226,10 +229,7 @@ func (r *run) do() error {
 			r.limit = l.MaxBodyBytes
 		}
 	}
-	r.s.ed.Limit = 0
-	if r.limit > 0 {
-		r.s.ed.Limit = int(min(r.limit, math.MaxInt))
-	}
+	r.s.reset(r.x, int(min(r.limit, math.MaxInt)))
 	bodyOK := f.side == Request || hasContent(r.x, r.m)
 	if bodyOK && f.side == Response && f.rewrites && partial(r.m) {
 		return r.fail(f.rewriteAt(), errTypeNullBody, errPartialBody)
@@ -383,19 +383,35 @@ func (r *run) fail(at, kind string, err error) error {
 	return &opError{typ: r.f.typ, at: at, kind: kind, err: err}
 }
 
-// editFail classifies an Editor error of the entry at: path_error,
-// output_cap, invalid_value for a rewritten string that is not UTF-8, and
-// null_body for a body that is not JSON.
+// editFail classifies an error of an operation of the entry at: path_error,
+// output_cap, invalid_value for a rewritten string that is not UTF-8, null_body
+// for a body that is not JSON, and the SPI sentinel for a spent buffer budget.
 func (r *run) editFail(at string, err error) error {
 	switch {
+	case errors.Is(err, filter.ErrBudget):
+		return err
 	case errors.Is(err, dotpath.ErrPath):
 		return r.fail(at, errTypePath, err)
-	case errors.Is(err, dotpath.ErrOutputCap):
-		return r.fail(at, errTypeOutputCap, err)
+	case errors.Is(err, jsonval.ErrOutputTooLarge):
+		return r.fail(at, errTypeOutputCap, errOutputCap)
 	case errors.Is(err, jsonval.ErrInvalidUTF8):
 		return r.fail(at, errTypeInvalidValue, err)
 	default:
 		return r.fail(at, errTypeNullBody, errNullBody)
+	}
+}
+
+// writeFail classifies an error of writing the CEL result of the field at:
+// output_cap for a text over the output cap, result_type for a value without a
+// JSON form, and the SPI sentinel for a spent buffer budget.
+func (r *run) writeFail(at string, err error) error {
+	switch {
+	case errors.Is(err, filter.ErrBudget):
+		return err
+	case errors.Is(err, jsonval.ErrOutputTooLarge):
+		return r.fail(at, errTypeOutputCap, errOutputCap)
+	default:
+		return r.fail(at, errTypeResultType, err)
 	}
 }
 
@@ -404,36 +420,42 @@ func (r *run) editFail(at string, err error) error {
 // JSON contentType a string or bytes result must be one JSON value. The
 // body takes Content-Type contentType.
 func (r *run) buildBody() error {
-	i := r.spare(-1)
-	out, err := r.bodyVal.AppendBody(r.s.buf[i][:0])
-	r.s.buf[i] = out
-	if err != nil {
-		return r.fail("config.body", errTypeResultType, err)
+	val, ok := r.bodyVal.(expr.Text)
+	if !ok {
+		return r.fail("config.body", errTypeResultType, errNoText)
 	}
-	if r.limit > 0 && int64(len(out)) > r.limit {
-		return r.fail("config.body", errTypeOutputCap, errOutputCap)
+	i, buf := r.spare()
+	buf.Fill(func(dst []byte, most int) (int, error) { return val.PutBody(dst, most, r.x) })
+	if err := buf.Err(); err != nil {
+		return r.writeFail("config.body", err)
 	}
-	if r.f.ctJSON && !r.s.ed.Valid(out) && r.textResult(out) {
-		return r.fail("config.body", errTypeInvalidValue, errNotJSONResult)
+	if r.f.ctJSON {
+		if err := r.checkJSON(val, buf.Bytes()); err != nil {
+			return err
+		}
 	}
-	r.cur, r.curBuf, r.docBuf = out, i, -1
-	r.changed, r.ctJSON = true, r.f.ctJSON
+	r.built(i)
+	r.ctJSON = r.f.ctJSON
 	r.edit(keyContentType, r.f.ctLine)
 	return nil
 }
 
-// textResult reports whether config.body's result, written as out, is a
-// top-level string or bytes, which AppendBody writes as its contents: its
-// nested JSON form differs from out. Any other value is JSON by
+// checkJSON checks that config.body's result val, written as out, is a JSON value.
+// Only a top-level string or bytes may be none, as they are written as their
+// contents: their nested JSON form is longer than out. Any other value is JSON by
 // construction, however deep it nests.
-func (r *run) textResult(out []byte) bool {
-	nj, ok := r.bodyVal.(expr.NestedJSON)
-	if !ok {
-		return true
+func (r *run) checkJSON(val expr.Text, out []byte) error {
+	if err := r.s.ed.Valid(out, r.x); !errors.Is(err, dotpath.ErrNotJSON) {
+		return err
 	}
-	j, err := nj.AppendJSON(r.s.val[:0])
-	r.s.val = j
-	return err != nil || !bytes.Equal(j, out)
+	n, err := val.PutJSON(nil, math.MaxInt, r.x)
+	switch {
+	case errors.Is(err, filter.ErrBudget):
+		return err
+	case err != nil || n != len(out):
+		return r.fail("config.body", errTypeInvalidValue, errNotJSONResult)
+	}
+	return nil
 }
 
 // apply applies one entry.
@@ -486,17 +508,14 @@ func (r *run) queryEditor() *httpfield.Query {
 	return &r.s.q
 }
 
-// spare returns a scratch buffer that holds neither the current body, its
-// normalized form nor buffer not.
-func (r *run) spare(not int) int {
-	for i := range len(r.s.buf) {
-		if i != r.curBuf && i != r.docBuf && i != not {
-			return i
-		}
+// spare returns the scratch buffer that the next step writes, and its index: the
+// one that holds neither the current body nor its normalized form.
+func (r *run) spare() (int, *jsonval.Buffer) {
+	i := 0
+	if r.curBuf == 0 || r.docBuf == 0 {
+		i = 1
 	}
-	// Unreachable: at most two buffers are in use when a third is asked
-	// for, and not is one of them.
-	return 0
+	return i, &r.s.buf[i]
 }
 
 // doc returns the current body as a normalized document for a JSON
@@ -508,32 +527,46 @@ func (r *run) doc(at string) (doc []byte, empty bool, err error) {
 		return r.f.emptyDoc, true, nil
 	}
 	if r.docBuf >= 0 {
-		return r.s.buf[r.docBuf], false, nil
+		return r.s.buf[r.docBuf].Bytes(), false, nil
 	}
 	if !r.ctJSON {
 		return nil, false, r.fail(at, errTypeNullBody, errNullBody)
 	}
-	i := r.spare(-1)
-	out, err := r.s.ed.Normalize(r.s.buf[i][:0], r.cur)
-	r.s.buf[i] = out
-	if err != nil {
+	i, buf := r.spare()
+	if err := r.s.ed.Normalize(buf, r.cur); err != nil {
 		return nil, false, r.editFail(at, err)
 	}
-	r.docBuf = i
 	if r.changed {
-		// The normalized form replaces a rewritten body, so at most one
-		// buffer stays in use before the operation.
-		r.cur, r.curBuf = out, i
+		// The normalized form replaces a rewritten body.
+		r.took(i)
 	}
-	return out, false, nil
+	r.docBuf = i
+	return buf.Bytes(), false, nil
 }
 
-// took makes out, in scratch buffer i, the current body and its
-// normalized form.
-func (r *run) took(out []byte, i int) {
-	r.s.buf[i] = out
-	r.cur, r.curBuf, r.docBuf = out, i, i
+// built makes the text of scratch buffer i, of any form, the current body, and
+// gives the memory of the one before it back.
+func (r *run) built(i int) {
+	r.cur, r.curBuf, r.docBuf = r.s.buf[i].Bytes(), i, -1
 	r.changed = true
+	r.s.buf[1-i].Drop()
+}
+
+// took does the same for a text in the transform form, which is its own normalized
+// form.
+func (r *run) took(i int) {
+	r.built(i)
+	r.docBuf = i
+}
+
+// edited ends an operation that wrote the document in scratch buffer i with n
+// values changed: with none, the body stays as it is.
+func (r *run) edited(i, n int) {
+	if n > 0 {
+		r.took(i)
+		return
+	}
+	r.s.buf[i].Drop()
 }
 
 // setBody writes a set entry's value at its dot path, creating missing
@@ -544,26 +577,29 @@ func (r *run) setBody(o *op) error {
 	if err != nil {
 		return err
 	}
-	nj, ok := r.s.vals[o.slot].(expr.NestedJSON)
+	res, ok := r.s.vals[o.slot].(expr.Text)
 	if !ok {
-		return r.fail(o.at, errTypeResultType, errNoNestedJSON)
+		return r.fail(o.at, errTypeResultType, errNoText)
 	}
-	val, err := nj.AppendJSON(r.s.val[:0])
-	r.s.val = val
-	if err != nil {
-		return r.fail(o.at, errTypeResultType, err)
+	val := &r.s.val
+	val.Fill(func(dst []byte, most int) (int, error) { return res.PutJSON(dst, most, r.x) })
+	i, buf := r.spare()
+	werr := val.Err()
+	if werr != nil && !errors.Is(werr, jsonval.ErrOutputTooLarge) {
+		return r.writeFail(o.at, werr)
 	}
-	i := r.spare(-1)
-	out, n, err := r.s.ed.Set(r.s.buf[i][:0], doc, o.path, val)
-	r.s.buf[i] = out
-	if err != nil {
+	n, err := r.s.ed.Set(buf, doc, o.path, val.Bytes())
+	switch {
+	case werr != nil && n > 0:
+		// The value alone is over the output cap, and the path has a place for it.
+		return r.writeFail(o.at, werr)
+	case err != nil:
 		return r.editFail(o.at, err)
 	}
-	if n > 0 {
-		r.took(out, i)
-		if empty {
-			r.created()
-		}
+	val.Drop()
+	r.edited(i, n)
+	if n > 0 && empty {
+		r.created()
 	}
 	return nil
 }
@@ -581,15 +617,12 @@ func (r *run) remove(o *op) error {
 	if err != nil || empty {
 		return err
 	}
-	i := r.spare(-1)
-	out, n, err := r.s.ed.Remove(r.s.buf[i][:0], doc, o.path)
-	r.s.buf[i] = out
+	i, buf := r.spare()
+	n, err := r.s.ed.Remove(buf, doc, o.path)
 	if err != nil {
 		return r.editFail(o.at, err)
 	}
-	if n > 0 {
-		r.took(out, i)
-	}
+	r.edited(i, n)
 	return nil
 }
 
@@ -600,27 +633,30 @@ func (r *run) move(o *op) error {
 	if err != nil || empty {
 		return err
 	}
-	i := r.spare(-1)
-	out, capt, n, err := r.s.ed.Extract(r.s.buf[i][:0], doc, o.path, r.s.capt[:0])
-	r.s.buf[i], r.s.capt = out, capt
+	i, buf := r.spare()
+	capt, star := &r.s.capt, o.path.HasStar()
+	if star {
+		capt.AppendByte('[')
+	}
+	n, err := r.s.ed.Extract(buf, doc, o.path, capt)
+	if star {
+		capt.AppendByte(']')
+	}
+	if err == nil {
+		err = capt.Err()
+	}
 	if err != nil {
 		return r.editFail(o.at, err)
 	}
-	if n == 0 {
-		return nil
+	r.edited(i, n)
+	if n > 0 {
+		i, buf = r.spare()
+		if _, err := r.s.ed.Set(buf, r.cur, o.to, capt.Bytes()); err != nil {
+			return r.editFail(o.at, err)
+		}
+		r.took(i)
 	}
-	val := capt
-	if o.path.HasStar() {
-		r.s.val = append(append(append(r.s.val[:0], '['), capt...), ']')
-		val = r.s.val
-	}
-	j := r.spare(i)
-	out2, _, err := r.s.ed.Set(r.s.buf[j][:0], out, o.to, val)
-	r.s.buf[j] = out2
-	if err != nil {
-		return r.editFail(o.at, err)
-	}
-	r.took(out2, j)
+	capt.Drop()
 	return nil
 }
 
@@ -633,21 +669,19 @@ func (r *run) appendTo(o *op) error {
 		// On an empty body from matches nothing, so nothing is appended.
 		return err
 	}
-	capt, n, err := r.s.ed.Collect(doc, o.path, r.s.capt[:0])
-	r.s.capt = capt
+	capt := &r.s.capt
+	n, err := r.s.ed.Collect(doc, o.path, capt)
 	if err != nil {
 		return r.editFail(o.at, err)
 	}
-	if n == 0 {
-		return nil
+	if n > 0 {
+		i, buf := r.spare()
+		if err := r.s.ed.Append(buf, doc, o.to, capt.Bytes()); err != nil {
+			return r.editFail(o.at, err)
+		}
+		r.took(i)
 	}
-	i := r.spare(-1)
-	out, err := r.s.ed.Append(r.s.buf[i][:0], doc, o.to, capt)
-	r.s.buf[i] = out
-	if err != nil {
-		return r.editFail(o.at, err)
-	}
-	r.took(out, i)
+	capt.Drop()
 	return nil
 }
 
@@ -657,15 +691,12 @@ func (r *run) replace(o *op) error {
 	if err != nil || empty {
 		return err
 	}
-	i := r.spare(-1)
-	out, n, err := r.s.ed.Replace(r.s.buf[i][:0], doc, o.path, o.repl)
-	r.s.buf[i] = out
+	i, buf := r.spare()
+	n, err := r.s.ed.Replace(buf, doc, o.path, o.repl)
 	if err != nil {
 		return r.editFail(o.at, err)
 	}
-	if n > 0 {
-		r.took(out, i)
-	}
+	r.edited(i, n)
 	return nil
 }
 
@@ -676,17 +707,14 @@ func (r *run) replaceRaw(o *op) error {
 	if !r.changed && len(r.cur) > 0 && httpfield.NamesCoding(r.h[keyContentEncoding]) {
 		return r.fail(o.at, errTypeNullBody, errCodedBody)
 	}
-	i := r.spare(-1)
-	out, changed := o.repl.Replace(r.s.buf[i][:0], r.cur)
-	r.s.buf[i] = out
-	if !changed {
-		return nil
+	i, buf := r.spare()
+	changed := o.repl.Replace(buf, r.cur, false)
+	if err := buf.Err(); err != nil {
+		return r.editFail(o.at, err)
 	}
-	if r.limit > 0 && int64(len(out)) > r.limit {
-		return r.fail(o.at, errTypeOutputCap, errOutputCap)
+	if changed {
+		r.built(i)
 	}
-	r.cur, r.curBuf, r.docBuf = out, i, -1
-	r.changed = true
 	return nil
 }
 
@@ -697,9 +725,7 @@ func (r *run) replaceRaw(o *op) error {
 func (r *run) commit() error {
 	f := r.f
 	if r.changed {
-		body := make([]byte, len(r.cur))
-		copy(body, r.cur)
-		if err := r.m.SetBody(r.ctx, body); err != nil {
+		if err := r.commitBody(); err != nil {
 			return err
 		}
 	}
@@ -727,6 +753,24 @@ func (r *run) commit() error {
 	}
 	if r.pathSet {
 		r.m.SetPath(r.path)
+	}
+	return nil
+}
+
+// commitBody makes the current body, which is in a scratch buffer, the message's,
+// together with the bytes that are reserved for it.
+func (r *run) commitBody() error {
+	body, held, err := r.s.buf[r.curBuf].Take()
+	if err != nil {
+		return err
+	}
+	// The message drops what was decoded of the body before, so nothing here may
+	// refer to that any more.
+	r.cur, r.bodyVal = nil, nil
+	clear(r.s.vals)
+	if err := r.m.SetReservedBody(r.ctx, body, held); err != nil {
+		r.x.Release(held)
+		return err
 	}
 	return nil
 }

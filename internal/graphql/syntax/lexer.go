@@ -4,9 +4,12 @@
 package syntax
 
 import (
+	"iter"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // kind is the kind of a token.
@@ -595,79 +598,148 @@ func IsName(s string) bool {
 	return true
 }
 
-// stringText returns the value of the string token t of src.
-func stringText(src string, t token) string {
+// stringText returns the value of the string token t of src: a part of src where
+// that has it as it is, and else a text of its own, whose memory is reserved in m
+// before it is made.
+func stringText(m *jsonval.Meter, src string, t token) (string, error) {
 	if t.kind == kBlock {
-		return blockValue(src[t.start+3 : t.end-3])
+		return blockText(m, src[t.start+3:t.end-3])
 	}
 	raw := src[t.start+1 : t.end-1]
 	if t.plain {
-		return raw
+		return raw, nil
+	}
+	size := len(raw)
+	for at := toEscape(raw, 0); at < len(raw); {
+		r, n, _ := escape(raw[at:])
+		size += utf8.RuneLen(r) - n
+		at = toEscape(raw, at+n)
+	}
+	return written(m, size, func(b *strings.Builder) {
+		for from := 0; ; {
+			at := toEscape(raw, from)
+			b.WriteString(raw[from:at])
+			if at == len(raw) {
+				return
+			}
+			r, n, _ := escape(raw[at:])
+			b.WriteRune(r)
+			from = at + n
+		}
+	})
+}
+
+// toEscape returns the offset of the first escape sequence of raw from the offset
+// from on, or its end.
+func toEscape(raw string, from int) int {
+	if n := strings.IndexByte(raw[from:], '\\'); n >= 0 {
+		return from + n
+	}
+	return len(raw)
+}
+
+// written returns the text of size bytes that write writes, whose memory is
+// reserved in m first.
+func written(m *jsonval.Meter, size int, write func(b *strings.Builder)) (string, error) {
+	if err := m.Reserve(jsonval.AllocSize(int64(size), false)); err != nil {
+		return "", err
 	}
 	var b strings.Builder
-	b.Grow(len(raw))
-	for i := 0; i < len(raw); {
-		if raw[i] != '\\' {
-			j := strings.IndexByte(raw[i:], '\\')
-			if j < 0 {
-				j = len(raw) - i
-			}
-			b.WriteString(raw[i : i+j])
-			i += j
+	b.Grow(size)
+	write(&b)
+	return b.String(), nil
+}
+
+// blockText returns the value of a block string from its text between the quotes,
+// as stringText does.
+func blockText(m *jsonval.Meter, raw string) (string, error) {
+	parts := blockParts(raw)
+	size, n, last := 0, 0, ""
+	for part := range parts {
+		size, n, last = size+len(part), n+1, part
+	}
+	if n <= 1 {
+		return last, nil
+	}
+	return written(m, size, func(b *strings.Builder) {
+		for part := range parts {
+			b.WriteString(part)
+		}
+	})
+}
+
+// blockParts yields the value of a block string, whose text between the quotes is
+// raw, in parts: its lines with a line feed between them, without the indentation
+// that they share, the first one aside, and without the blank lines at its
+// beginning and end. It keeps no list of the lines, since that would take many
+// times what the text does where they are short.
+func blockParts(raw string) iter.Seq[string] {
+	const quotes = `\"""`
+	// indent is what the lines share, and first and last are the ones between
+	// which the value lies.
+	indent, first, last := 0, -1, -1
+	for i, l := range lines(raw) {
+		n := indentation(l)
+		if n == len(l) {
 			continue
 		}
-		r, n, _ := escape(raw[i:])
-		b.WriteRune(r)
-		i += n
-	}
-	return b.String()
-}
-
-// blockValue returns the value of a block string from its text between the
-// quotes: without the indentation its lines share, the first one aside, and
-// without the blank lines at its beginning and end.
-func blockValue(raw string) string {
-	raw = strings.ReplaceAll(raw, `\"""`, `"""`)
-	lines := splitLines(raw)
-	indent := -1
-	for _, l := range lines[1:] {
-		if n := indentation(l); n < len(l) && (indent < 0 || n < indent) {
+		if i > 0 && (last <= 0 || n < indent) {
 			indent = n
 		}
-	}
-	if indent > 0 {
-		for i, l := range lines[1:] {
-			lines[i+1] = l[min(indent, len(l)):]
+		if last = i; first < 0 {
+			first = i
 		}
 	}
-	for len(lines) > 0 && indentation(lines[0]) == len(lines[0]) {
-		lines = lines[1:]
+	quoted := strings.Contains(raw, quotes)
+	return func(yield func(string) bool) {
+		for i, l := range lines(raw) {
+			if i > last {
+				return
+			}
+			if i < first {
+				continue
+			}
+			if i > first && !yield("\n") {
+				return
+			}
+			if i > 0 {
+				l = l[min(indent, len(l)):]
+			}
+			for quoted {
+				before, after, found := strings.Cut(l, quotes)
+				if !found {
+					break
+				}
+				if !yield(before) || !yield(quotes[1:]) {
+					return
+				}
+				l = after
+			}
+			if !yield(l) {
+				return
+			}
+		}
 	}
-	for len(lines) > 0 && indentation(lines[len(lines)-1]) == len(lines[len(lines)-1]) {
-		lines = lines[:len(lines)-1]
-	}
-	return strings.Join(lines, "\n")
 }
 
-// splitLines splits s at its line ends; it returns at least one line.
-func splitLines(s string) []string {
-	var lines []string
-	start := 0
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\r':
-			lines = append(lines, s[start:i])
-			if i+1 < len(s) && s[i+1] == '\n' {
-				i++
+// lines yields the lines of s, of which there is one at least, without their ends,
+// and the number of each from 0 on.
+func lines(s string) iter.Seq2[int, string] {
+	return func(yield func(int, string) bool) {
+		for i := 0; ; i++ {
+			end := 0
+			for end < len(s) && s[end] != '\n' && s[end] != '\r' {
+				end++
 			}
-			start = i + 1
-		case '\n':
-			lines = append(lines, s[start:i])
-			start = i + 1
-		default:
+			if !yield(i, s[:end]) || end == len(s) {
+				return
+			}
+			if strings.HasPrefix(s[end:], "\r\n") {
+				end++
+			}
+			s = s[end+1:]
 		}
 	}
-	return append(lines, s[start:])
 }
 
 // indentation counts the spaces and tabs s starts with.

@@ -4,9 +4,12 @@
 package modelcall
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"math"
 	"net/http"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
@@ -20,6 +23,11 @@ import (
 // its last event, as streaming: buffer of ai.guardrail asks for. It is valid for
 // the one call.
 type Answer struct {
+	call *Call
+	// budget is that of the Policy which has asked for the answer last, and kept what
+	// is reserved for the answer beside its body.
+	budget  Budget
+	kept    int64
 	body    []byte
 	format  dialect.Format
 	framing dialect.Framing
@@ -43,8 +51,24 @@ type item struct {
 	joined  []byte
 }
 
-// itemCost is what an item takes, in bytes, with the room that a list doubles.
-const itemCost = 512
+const (
+	// itemCost is what an item counts against the bound of an answer, in bytes.
+	itemCost = 512
+	// itemSize is the size of an item, and runSize that of an entry of runs.
+	itemSize = 200
+	runSize  = 48
+)
+
+const (
+	// readerRoom is more than a dialect.Reader keeps from one event to the next.
+	readerRoom = 1 << 20
+	// pageBytes is the most that the allocator adds to one piece of memory.
+	pageBytes = 8 << 10
+)
+
+// readerNotes returns more than a dialect.Reader adds to what it keeps for n bytes of
+// a stream.
+func readerNotes(n int) int64 { return min(16*int64(n), readerRoom) }
 
 // Answer returns the whole answer, in onResponse. It is nil for one that passes
 // event by event, whose texts are those of onChunk, for one that no model wrote,
@@ -57,7 +81,7 @@ const itemCost = 512
 func (c *Call) Answer(ctx context.Context, x filter.Exchange) (*Answer, error) {
 	m := x.Message()
 	switch {
-	case c.request == nil || c.passing || c.endpoint.Operation != dialect.OpGenerate:
+	case !c.decoded || c.passing || c.endpoint.Operation != dialect.OpGenerate:
 		return nil, nil
 	case m.Generated() || m.Status() < http.StatusOK || m.Status() >= http.StatusMultipleChoices:
 		return nil, nil
@@ -66,18 +90,14 @@ func (c *Call) Answer(ctx context.Context, x filter.Exchange) (*Answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if a := c.answer; a != nil && len(body) == len(a.body) && (len(body) == 0 || &body[0] == &a.body[0]) {
+	if a := c.answer; a != nil && same(body, a.body) {
+		a.budget = x
 		return a, nil
 	}
-	a := &Answer{body: body, format: c.request.Decoded.Format()}
+	c.dropAnswer(x)
+	a := &Answer{call: c, budget: x, body: body, format: c.format}
 	a.framing = a.format.Framing(m.Header().Get("Content-Type"))
-	most := filter.DecodedLimitFactor * c.calls.options.Limits.ResponseBody
-	err = Within(x, int64(len(body)), most, func(bound int64) (int64, error) {
-		if a.framing == dialect.FramingNone {
-			return a.readDocument(bound)
-		}
-		return a.readStream(bound)
-	})
+	err = a.read(filter.DecodedLimitFactor * c.calls.options.Limits.ResponseBody)
 	switch {
 	case errors.Is(err, jsonval.ErrTooLarge):
 		return nil, &StatusError{http.StatusBadGateway, errcode.Wrap("RZ-AI-013", err)}
@@ -88,104 +108,209 @@ func (c *Call) Answer(ctx context.Context, x filter.Exchange) (*Answer, error) {
 	return a, nil
 }
 
-// readDocument reads an answer that is one JSON document.
-func (a *Answer) readDocument(bound int64) (kept int64, err error) {
-	r := dialect.NewReader(a.format, a.framing, dialect.AnswerOptions{MaxCost: bound})
+// read reads the texts, which may take limit, with memory from the budget.
+func (a *Answer) read(limit int64) error {
+	first, most, texts := 8*int64(len(a.body))+64<<10, limit+pageBytes, a.readDocument
+	if a.framing != dialect.FramingNone {
+		// The texts of a stream, with half as much again while their lists grow, and
+		// beside them the event at hand and what the Reader knows.
+		first, most, texts = first+readerNotes(len(a.body)), limit+limit/2+limit+2*readerRoom, a.readStream
+	}
+	return within(a.budget, first, most, func(bound int64) (kept int64, err error) {
+		if kept, err = texts(bound, limit); err == nil && kept > bound {
+			err = errTooLarge()
+		}
+		if err != nil {
+			a.document, a.items, a.runs = nil, nil, nil
+		}
+		a.kept = kept
+		return kept, err
+	})
+}
+
+// dropAnswer lets go of the answer that a Policy has read last, and gives back to b
+// what is reserved for it.
+func (c *Call) dropAnswer(b Budget) {
+	if a := c.answer; a != nil {
+		held := a.kept
+		c.answer = nil
+		b.Release(held)
+	}
+}
+
+// readDocument reads an answer that is one JSON document. bound is all that it may
+// have in use, and limit what counts for an answer.
+func (a *Answer) readDocument(bound, limit int64) (kept int64, err error) {
+	r := dialect.NewReader(a.format, a.framing, dialect.AnswerOptions{MaxCost: min(bound, limit)})
 	if a.document, err = r.Read(a.body); err != nil {
 		return 0, err
 	}
-	kept = a.document.Cost()
-	longest := 0
-	for _, t := range a.document.Texts {
-		if t.Escaped {
-			longest = max(longest, t.End-t.Start)
-		}
-	}
-	if kept += int64(longest); kept > bound {
+	cost, n := a.document.Cost(), longest(a.document.Texts)
+	if cost+int64(n) > limit {
 		return 0, errTooLarge()
 	}
-	return kept, nil
+	return cost + bufferSize(n), nil
 }
 
-// events calls do for every event of the stream, with a bound of what reading one
-// may take.
-func (a *Answer) events(bound int64, do func(e *dialect.Event) error) error {
-	r := dialect.NewReader(a.format, a.framing, dialect.AnswerOptions{MaxCost: bound})
-	f := dialect.NewFramer(a.framing, len(a.body))
-	read := func(frame []byte) error {
+// events calls do for every event of the stream. room returns what is left for the
+// next one, with what the Reader knows of the stream, and limit is the most that
+// reading one may take. do gets what is left beside the event.
+func (a *Answer) events(limit int64, room func() int64, do func(e *dialect.Event, left int64) error) error {
+	r := dialect.NewReader(a.format, a.framing, dialect.AnswerOptions{})
+	for frame, err := range dialect.Frames(a.framing, a.body) {
+		if err != nil {
+			return err
+		}
+		most := min(room()-r.Kept()-readerNotes(len(frame)), limit)
+		if most <= 0 {
+			return errTooLarge()
+		}
+		r.Limit(most)
 		e, err := r.Read(frame)
 		if err != nil {
 			return err
 		}
-		return do(e)
-	}
-	for frame, err := range f.Feed(a.body) {
-		if err == nil {
-			err = read(frame)
-		}
-		if err != nil {
+		if err = do(e, room()-r.Kept()-e.Cost()); err != nil {
 			return err
 		}
 	}
-	rest, err := f.Close()
-	if err != nil || len(rest) == 0 {
-		return err
-	}
-	return read(rest)
+	return nil
 }
 
-// readStream reads the texts of a stream, those of each run put together.
-func (a *Answer) readStream(bound int64) (kept int64, err error) {
-	a.items, a.runs = nil, map[dialect.Run]int{}
-	longest := 0
-	take := func(n int) error {
-		if kept += int64(n); kept+int64(longest) > bound {
-			return errTooLarge()
-		}
-		return nil
+// streamTexts is the memory of the texts of a stream while they are read.
+type streamTexts struct {
+	// cost is what the texts count against limit, that of an answer.
+	cost, limit int64
+	// held is what they have in use, and left what they may have beside that and the
+	// event at hand.
+	held, left int64
+	// longest is the length of the longest text with escape sequences, which takes a
+	// buffer to read.
+	longest int
+}
+
+// take counts n bytes that are about to be taken, for which cost counts against the
+// limit.
+func (s *streamTexts) take(cost, n int64) error {
+	s.cost += cost
+	s.held += n
+	s.left -= n
+	if s.cost+int64(s.longest) > s.limit || s.left < 0 {
+		return errTooLarge()
 	}
-	err = a.events(bound, func(e *dialect.Event) error {
+	return nil
+}
+
+// give counts n bytes that are not in use any more, of which cost has counted
+// against the limit.
+func (s *streamTexts) give(cost, n int64) {
+	s.cost -= cost
+	s.held -= n
+	s.left += n
+}
+
+// readStream reads the texts of a stream, those of each run put together. bound is
+// all that it may have in use, and limit what counts for the texts, and what one
+// event may take.
+func (a *Answer) readStream(bound, limit int64) (kept int64, err error) {
+	a.items, a.runs = nil, map[dialect.Run]int{}
+	s := &streamTexts{limit: limit, held: jsonval.MapSizeOf(0, runSize)}
+	inUse := func() int64 { return s.held + bufferSize(s.longest) }
+	err = a.events(limit, func() int64 { return bound - inUse() }, func(e *dialect.Event, left int64) error {
+		s.left = left
 		for i := range e.Texts {
-			var t Text
-			t.reset(&e.Content, i, 0)
-			t.content = nil
-			run, piece := e.Run(i)
-			if !piece {
-				raw := e.Raw(e.Texts[i].Span)
-				if err := take(itemCost + len(raw)); err != nil {
-					return err
-				}
-				if e.Texts[i].Escaped {
-					longest = max(longest, len(raw))
-				}
-				a.items = append(a.items, item{text: t, raw: raw, form: e.Texts[i].Form, escaped: e.Texts[i].Escaped})
-				continue
+			if err := a.addText(s, e, i); err != nil {
+				return err
 			}
-			at, open := a.runs[run]
-			if !open {
-				if err := take(itemCost); err != nil {
-					return err
-				}
-				at, a.runs[run] = len(a.items), len(a.items)
-				t.Run = run
-				a.items = append(a.items, item{text: t})
-			}
-			text := e.TextBytes(nil, e.Texts[i])
-			joined := &a.items[at].joined
-			if len(*joined)+len(text) > cap(*joined) {
-				// The old one is there until it is copied.
-				room := 2*cap(*joined) + len(text)
-				if err := take(room); err != nil {
-					return err
-				}
-				kept -= int64(cap(*joined))
-				*joined = append(make([]byte, 0, room), *joined...)
-			}
-			*joined = append(*joined, text...)
 		}
 		return nil
 	})
-	return kept + int64(longest), err
+	return inUse(), err
+}
+
+// addText adds the text i of an event to the items: to that of its run, or as one of
+// its own.
+func (a *Answer) addText(s *streamTexts, e *dialect.Event, i int) error {
+	text := e.Texts[i]
+	it := item{form: text.Form, escaped: text.Escaped}
+	it.text.reset(&e.Content, i, 0)
+	it.text.content = nil
+	run, piece := e.Run(i)
+	if !piece {
+		raw := e.Raw(text.Span)
+		if err := s.take(int64(len(raw)), jsonval.AllocSize(int64(len(raw)), false)); err != nil {
+			return err
+		}
+		// A copy: the event goes, with all that it holds.
+		it.raw = bytes.Clone(raw)
+		if err := a.addItem(s, it); err != nil {
+			return err
+		}
+		if text.Escaped {
+			s.longest = max(s.longest, len(raw))
+		}
+		return nil
+	}
+	at, open := a.runs[run]
+	if !open {
+		at, it.text.Run = len(a.items), run
+		if err := a.addItem(s, it); err != nil {
+			return err
+		}
+		if err := a.addRun(s, run, at); err != nil {
+			return err
+		}
+	}
+	joined := &a.items[at].joined
+	n := e.TextLen(text)
+	if len(*joined)+n > cap(*joined) {
+		// The old one is there until it is copied.
+		old, room := int64(cap(*joined)), int64(2*cap(*joined)+n)
+		if err := s.take(room, jsonval.AllocSize(room, false)); err != nil {
+			return err
+		}
+		*joined = append(make([]byte, 0, room), *joined...)
+		s.give(old, jsonval.AllocSize(old, false))
+	}
+	// A text with escape sequences is written to its place right away.
+	*joined = append(*joined, e.TextBytes((*joined)[len(*joined):], text)...)
+	return nil
+}
+
+// addItem adds an item to the list.
+func (a *Answer) addItem(s *streamTexts, it item) error {
+	size := func(n int) int64 { return jsonval.AllocSize(int64(n)*itemSize, true) }
+	words := jsonval.AllocSize(int64(len(it.text.Type)), false) + jsonval.AllocSize(int64(len(it.text.Run.Type)), false)
+	was, room := cap(a.items), cap(a.items)
+	if len(a.items) == was {
+		room = max(was+was/2, 4)
+	}
+	// The old list is there until it is copied.
+	if err := s.take(itemCost, words+size(room)); err != nil {
+		return err
+	}
+	if room > was {
+		a.items = append(make([]item, 0, room), a.items...)
+	}
+	a.items = append(a.items, it)
+	s.give(0, size(was))
+	return nil
+}
+
+// addRun notes that the item at is that of the run.
+func (a *Answer) addRun(s *streamTexts, run dialect.Run, at int) error {
+	n := int64(len(a.runs))
+	size := jsonval.MapSizeOf(n+1, runSize)
+	// One table of the map at a time is there until its entries have moved.
+	was := min(jsonval.MapSizeOf(n, runSize), jsonval.MapSpare(math.MaxInt32, runSize))
+	if more := size - jsonval.MapSizeOf(n, runSize); more > 0 {
+		if err := s.take(0, more+was); err != nil {
+			return err
+		}
+		defer s.give(0, was)
+	}
+	a.runs[run] = at
+	return nil
 }
 
 // Texts returns every text of the answer. The pieces of a run come as one, at the
@@ -194,7 +319,7 @@ func (a *Answer) readStream(bound int64) (kept int64, err error) {
 // place of the message's, in which the new content of a run is spread over the
 // events that had what it changes.
 func (a *Answer) Texts() *Texts {
-	return &Texts{source: a.texts, change: a.apply}
+	return &Texts{source: a.texts, change: a.apply, budget: a.budget}
 }
 
 // texts is Texts.source.
@@ -214,12 +339,7 @@ func (a *Answer) texts(t *Text, yield func(*Text) bool) {
 		if t.texts, t.at = texts, i; it.raw == nil {
 			t.is(it.joined)
 		} else {
-			content := dialect.Content{Body: it.raw}
-			b := content.TextBytes(texts.buffer, dialect.Text{Span: dialect.Span{End: len(it.raw)}, Form: it.form, Escaped: it.escaped})
-			if it.escaped {
-				texts.buffer = b[:0]
-			}
-			t.is(b)
+			t.is(texts.read(&dialect.Content{Body: it.raw}, dialect.Text{Span: dialect.Span{End: len(it.raw)}, Form: it.form, Escaped: it.escaped}))
 		}
 		if !yield(t) {
 			return
@@ -230,81 +350,161 @@ func (a *Answer) texts(t *Text, yield func(*Text) bool) {
 // apply is Texts.change.
 func (a *Answer) apply(ctx context.Context, x filter.Exchange, changes []change) error {
 	var body []byte
-	err := changing(x, len(a.body), func(most int64) (err error) {
-		if a.document != nil {
-			body, err = a.document.Rewrite(rewrites(changes, 0), most)
-			return err
-		}
-		body, err = a.rewritten(changes, most)
-		return err
-	})
-	if err != nil {
+	var held int64
+	var err error
+	if a.document != nil {
+		body, held, err = rewritten(x, a.body, changes, a.document.Rewrite)
+	} else {
+		body, held, err = a.rewriteStream(x, changes)
+	}
+	if err != nil || same(body, a.body) {
 		return err
 	}
-	return x.Message().SetBody(ctx, body)
+	if err := replace(ctx, x, body, held); err != nil {
+		return err
+	}
+	a.call.dropAnswer(x)
+	return nil
 }
 
-// rewritten returns the body of a stream with the changes.
-func (a *Answer) rewritten(changes []change, most int64) ([]byte, error) {
-	size := len(a.body)
-	spreads := map[int]*spread{}
-	with := make(map[int][]byte, len(changes))
+// rewriteStream returns the body of a stream with the changes, of which held bytes
+// stay reserved. Half of changeBound is that of the new body, and of what reading
+// one event takes and changing it.
+func (a *Answer) rewriteStream(x filter.Exchange, changes []change) (body []byte, held int64, err error) {
+	bound := changeBound(len(a.body))
+	size, written := int64(len(a.body)), int64(len(a.body))
 	for _, c := range changes {
+		size, written = size+int64(len(c.with)), written+int64(jsonval.EscapedLen(c.with)+len(`""`))
+	}
+	if size > bound/2 {
+		return nil, 0, errTooLarge()
+	}
+	notes := jsonval.AllocSize(int64(len(changes))*spreadSize, true)
+	if err := x.Reserve(notes); err != nil {
+		return nil, 0, err
+	}
+	defer x.Release(notes)
+	var out jsonval.Buffer
+	defer out.Drop()
+	// What the texts of an event read as and will read as is there beside it.
+	err = within(x, bound+readerNotes(len(a.body)), 3*bound+2*readerRoom, func(most int64) (int64, error) {
+		out.Reset(x, int(bound/2))
+		out.Grow(int(min(written, bound/2)))
+		r := newRewriter(a, changes)
+		err := a.events(bound/2, func() int64 { return most }, func(e *dialect.Event, left int64) error {
+			frame, err := r.frame(e, left, bound/2)
+			if err != nil {
+				return err
+			}
+			out.Append(frame)
+			return out.Err()
+		})
+		if errors.Is(err, jsonval.ErrOutputTooLarge) {
+			err = errTooLarge()
+		}
+		return 0, err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return out.Take()
+}
+
+// rewriter puts changes into the events of a stream, one after the other.
+type rewriter struct {
+	runs map[dialect.Run]int
+	// changes are in the order of their items, and spreads are those of the runs
+	// among them.
+	changes []change
+	spreads []spread
+	// at is the number of the next item: a text that is no piece, or a run whose first
+	// piece has not come yet.
+	at int
+}
+
+// spreadSize is the size of a spread, in bytes.
+const spreadSize = 56
+
+// newRewriter returns the rewriter for the changes of a.
+func newRewriter(a *Answer, changes []change) *rewriter {
+	r := &rewriter{runs: a.runs, changes: changes, spreads: make([]spread, len(changes))}
+	for i, c := range changes {
 		if it := &a.items[c.at]; it.raw == nil {
-			spreads[c.at] = newSpread(it.joined, c.with)
-		} else {
-			with[c.at] = c.with
+			r.spreads[i] = newSpread(it.joined, c.with)
 		}
-		size += len(c.with)
 	}
-	// The new body, and what reading and changing one event takes beside it.
-	if int64(size) > most/2 {
-		return nil, errTooLarge()
+	return r
+}
+
+// find returns which of the changes is that of the text i of the event, or that of
+// the run that it is a piece of, and -1 for none.
+func (r *rewriter) find(e *dialect.Event, i int) (at int, piece bool) {
+	item := r.at
+	run, piece := e.Run(i)
+	if piece {
+		item = r.runs[run]
 	}
-	out := make([]byte, 0, size)
-	bound := most / 2
-	at, runs := 0, map[dialect.Run]int{}
-	err := a.events(bound, func(e *dialect.Event) error {
-		var rs []dialect.Rewrite
-		for i := range e.Texts {
-			run, piece := e.Run(i)
-			n, open := at, false
-			if piece {
-				n, open = runs[run]
-			}
-			if !open {
-				n = at
-				at++
-				if piece {
-					runs[run] = n
-				}
-			}
-			if !piece {
-				if w, ok := with[n]; ok {
-					rs = append(rs, dialect.Rewrite{Text: i, With: w})
-				}
-				continue
-			}
-			if s := spreads[n]; s != nil {
-				if w, ok := s.next(e.TextBytes(nil, e.Texts[i])); ok {
-					rs = append(rs, dialect.Rewrite{Text: i, With: w})
-				}
-			}
+	if item == r.at {
+		r.at++
+	}
+	at, ok := slices.BinarySearchFunc(r.changes, item, func(c change, item int) int { return c.at - item })
+	if !ok {
+		return -1, piece
+	}
+	return at, piece
+}
+
+// frame returns the frame of the event with the changes. What it takes is at most
+// left, and for the new frame by itself limit.
+func (r *rewriter) frame(e *dialect.Event, left, limit int64) ([]byte, error) {
+	first, changed := r.at, 0
+	for i := range e.Texts {
+		if at, _ := r.find(e, i); at >= 0 {
+			changed++
 		}
-		frame, err := e.Bytes()
-		if len(rs) > 0 {
-			frame, err = e.Rewrite(rs, bound)
-		}
-		if err != nil {
-			return err
-		}
-		if int64(len(out)+len(frame)) > most/2 {
+	}
+	if changed == 0 {
+		return e.Bytes()
+	}
+	take := func(n int64) error {
+		if left -= n; left <= 0 {
 			return errTooLarge()
 		}
-		out = append(out, frame...)
 		return nil
-	})
-	return out, err
+	}
+	if err := take(listed(changed)); err != nil {
+		return nil, err
+	}
+	rs := make([]dialect.Rewrite, 0, changed)
+	r.at = first
+	for i, t := range e.Texts {
+		at, piece := r.find(e, i)
+		if at < 0 {
+			continue
+		}
+		with := r.changes[at].with
+		if piece {
+			n := e.TextLen(t)
+			c, ok := r.spreads[at].next(n)
+			if !ok {
+				continue
+			}
+			if t.Escaped {
+				if err := take(jsonval.AllocSize(int64(n), false)); err != nil {
+					return nil, err
+				}
+			}
+			if err := take(jsonval.AllocSize(int64(c.size(n)), false)); err != nil {
+				return nil, err
+			}
+			with = c.apply(e.TextBytes(nil, t))
+		}
+		rs = append(rs, dialect.Rewrite{Text: i, With: with})
+	}
+	if len(rs) == 0 {
+		return e.Bytes()
+	}
+	return e.Rewrite(rs, min(left, limit))
 }
 
 // spread gives a run other content over the pieces that it has. What the old and
@@ -324,7 +524,7 @@ type spread struct {
 
 // newSpread returns the spread of a run that read as before and reads as after
 // from now on.
-func newSpread(before, after []byte) *spread {
+func newSpread(before, after []byte) spread {
 	from := 0
 	for from < len(before) && from < len(after) && before[from] == after[from] {
 		from++
@@ -339,7 +539,7 @@ func newSpread(before, after []byte) *spread {
 	for end > 0 && (!starts(before, len(before)-end) || !starts(after, len(after)-end)) {
 		end--
 	}
-	s := &spread{from: from, to: len(before) - end, new: after[from : len(after)-end]}
+	s := spread{from: from, to: len(before) - end, new: after[from : len(after)-end]}
 	s.done = s.from == s.to && len(s.new) == 0
 	return s
 }
@@ -347,26 +547,39 @@ func newSpread(before, after []byte) *spread {
 // starts reports whether a character starts at i of b, or b ends there.
 func starts(b []byte, i int) bool { return i == len(b) || utf8.RuneStart(b[i]) }
 
-// next returns what the next piece of the run reads as, and false where it stays
-// as it is.
-func (s *spread) next(piece []byte) ([]byte, bool) {
+// next returns what becomes of the next piece of the run, of n bytes, and false where
+// it stays as it is.
+func (s *spread) next(n int) (cut, bool) {
 	start := s.at
-	end := start + len(piece)
+	end := start + n
 	s.at = end
 	if s.done || end < s.from || end == s.from && end < s.to {
-		return nil, false
+		return cut{}, false
 	}
 	// The piece has something of what changes: the bytes [from, to) of it.
-	from, to := max(s.from-start, 0), min(s.to, end)-start
-	n := len(s.new)
+	c := cut{from: max(s.from-start, 0), to: min(s.to, end) - start}
+	m := len(s.new)
 	if s.done = end >= s.to; !s.done {
-		n = min(to-from, n)
-		for n > 0 && !starts(s.new, n) {
-			n--
+		m = min(c.to-c.from, m)
+		for m > 0 && !starts(s.new, m) {
+			m--
 		}
 	}
-	out := make([]byte, 0, len(piece)-(to-from)+n)
-	out = append(append(append(out, piece[:from]...), s.new[:n]...), piece[to:]...)
-	s.new = s.new[n:]
-	return out, true
+	c.with, s.new = s.new[:m], s.new[m:]
+	return c, true
+}
+
+// cut puts with in the place of the bytes [from, to) of a piece.
+type cut struct {
+	from, to int
+	with     []byte
+}
+
+// size returns the length that a piece of n bytes has afterwards.
+func (c cut) size(n int) int { return n - (c.to - c.from) + len(c.with) }
+
+// apply returns what the piece reads as afterwards, in memory of its own.
+func (c cut) apply(piece []byte) []byte {
+	out := append(make([]byte, 0, c.size(len(piece))), piece[:c.from]...)
+	return append(append(out, c.with...), piece[c.to:]...)
 }

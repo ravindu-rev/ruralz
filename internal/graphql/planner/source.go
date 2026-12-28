@@ -136,7 +136,9 @@ func (s *source) Load(ctx context.Context, _ http.Header, objects []byte) (out [
 		return nil, err
 	}
 	got, a := s.ask(ctx, of, objects)
-	if err := of.take(of.values, adding(got.takes, got.lost, s.fault)); err != nil {
+	// The memory for the errors that the engine writes is held before it begins with
+	// them, by a lookout.
+	if err := of.take(of.values, adding(got.takes, got.lost, s.fault), got.takes); err != nil {
 		return nil, err
 	}
 	head := `{"data":`
@@ -153,7 +155,7 @@ func (s *source) Load(ctx context.Context, _ http.Header, objects []byte) (out [
 		data = []byte("null")
 	}
 	size := len(head) + len(data) + 1
-	if err := of.take(of.values, int64(size)); err != nil {
+	if err := of.take(of.values, int64(size), jsonval.AllocSize(int64(size), false)); err != nil {
 		return nil, err
 	}
 	out = append(append(make([]byte, 0, size), head...), data...)
@@ -199,6 +201,10 @@ func (s *source) ask(ctx context.Context, of *running, objects []byte) (sent, an
 	}
 	got, err := resultIn(text)
 	if err == nil && got.data != nil && asked != nil {
+		// Where objects are left out the data is written anew.
+		if err := of.take(of.values, 0, asked.anew(got.data)); err != nil {
+			return fail(graphql.CodeResult, messageNoAnswer, err)
+		}
 		if err = asked.fit(&got); err != nil && got.errors != nil {
 			// The errors of the subgraph say why there are no such entities.
 			got.data, err = nil, nil
@@ -226,14 +232,25 @@ func (s *source) ask(ctx context.Context, of *running, objects []byte) (sent, an
 // transport may still send it once it has the answer, for a service can answer
 // before it has read all.
 func (s *source) body(of *running, objects []byte) ([]byte, *entities, error) {
-	size := lengthOf(s.head, of.variables) + int64(len(objects)) + lengthOf(s.foot, of.variables)
-	body := write(make([]byte, 0, size), s.head, of.variables)
+	own := lengthOf(s.head, of.variables) + lengthOf(s.foot, of.variables)
+	size := own
 	var asked *entities
 	if s.entities {
 		var err error
-		if body, asked, err = entitiesOf(objects, of.short(s), of.tallyOf(s.number), body); err != nil {
+		if asked, err = entitiesOf(objects, of.short(s), of.tallyOf(s.number)); err != nil {
 			return nil, nil, err
 		}
+		size += asked.length()
+	}
+	// The Budget of the request has the memory for what it says itself.
+	if err := of.take(of.values, 0, jsonval.AllocSize(size, false)-own); err != nil {
+		return nil, nil, err
+	}
+	body := write(make([]byte, 0, size), s.head, of.variables)
+	if asked != nil {
+		body = asked.write(body)
+		of.tallies[s.number].drop()
+		asked.of, of.tallies[s.number] = nil, nil
 	}
 	return write(body, s.foot, of.variables), asked, nil
 }
@@ -268,23 +285,33 @@ func (r *running) send(ctx context.Context, graph int, body []byte) (int, []byte
 	return answer.StatusCode, text, err
 }
 
-// read reads the body of an answer. Its bytes are taken as they come from what
-// all answers may have together.
+// read reads the body of an answer. Its bytes are counted as they come in what
+// all answers may have together, and read into memory that is there for them.
 func (r *running) read(body io.Reader) ([]byte, error) {
-	text := make([]byte, 0, 512)
+	var text jsonval.Buffer
+	text.Reset(share{r, r.texts}, 0)
+	text.Grow(512)
 	for {
-		n, err := body.Read(text[len(text):cap(text)])
-		text = text[:len(text)+n]
-		if over := r.take(r.texts, int64(n)); over != nil {
-			return nil, over
+		var n int
+		var err error
+		text.Extend(1, func(dst []byte) ([]byte, error) {
+			n, err = body.Read(dst[len(dst):cap(dst)])
+			return dst[:len(dst)+n], nil
+		})
+		if lack := text.Err(); lack != nil {
+			return nil, r.end(lack)
+		}
+		if past := r.take(r.texts, int64(n), 0); past != nil {
+			return nil, past
 		}
 		switch {
 		case errors.Is(err, io.EOF):
-			return text, nil
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.longest = max(r.longest, int64(len(text.Bytes())))
+			return text.Bytes(), nil
 		case err != nil:
 			return nil, err
-		case len(text) == cap(text):
-			text = append(text, 0)[:len(text)]
 		default:
 		}
 	}
@@ -345,7 +372,7 @@ func resultIn(text []byte) (sent, error) {
 			continue
 		}
 		count++
-		member := s.Text(name)
+		is := func(member string) bool { return isName(s, name, member) }
 		first, err := s.Next()
 		if err != nil {
 			return sent{}, err
@@ -355,21 +382,28 @@ func resultIn(text []byte) (sent, error) {
 			return sent{}, err
 		}
 		switch {
-		case member == "data" && first.Kind == jsonval.KindObjectStart:
+		case is("data") && first.Kind == jsonval.KindObjectStart:
 			got.data, got.takes, found = value, takes, true
-		case member == "errors" && first.Kind == jsonval.KindArrayStart:
+		case is("errors") && first.Kind == jsonval.KindArrayStart:
 			if got.errors, found = nil, true; len(within(value)) > 0 {
 				got.errors = value
 			}
-		case member == "data" && first.Kind != jsonval.KindNull:
+		case is("data") && first.Kind != jsonval.KindNull:
 			return sent{}, errNoData
-		case member == "errors" && first.Kind != jsonval.KindNull:
+		case is("errors") && first.Kind != jsonval.KindNull:
 			return sent{}, errNoErrors
-		case member == "data":
+		case is("data"):
 			got.data, got.takes, found = nil, 0, true
 		default:
 		}
 	}
+}
+
+// isName reports whether the name t that s has read is member. A name can be as long
+// as an answer, so none is copied for that.
+func isName(s *jsonval.Scanner, t jsonval.Token, member string) bool {
+	raw := s.Bytes(t)
+	return jsonval.TextIs(raw[1:len(raw)-1], member)
 }
 
 // reading returns how the JSON texts of subgraphs are read: a member may stand
@@ -388,14 +422,14 @@ func valueOf(s *jsonval.Scanner, text []byte, first jsonval.Token) ([]byte, erro
 // weighed is valueOf, and returns with the text how many bytes the engine
 // takes for the value.
 func weighed(s *jsonval.Scanner, text []byte, first jsonval.Token) ([]byte, int64, error) {
-	takes, end := weightOf(first.Kind), first.End
+	takes, end := weightOf(first), first.End
 	if first.Kind == jsonval.KindObjectStart || first.Kind == jsonval.KindArrayStart {
 		for around := s.Depth() - 1; s.Depth() > around; {
 			t, err := s.Next()
 			if err != nil {
 				return nil, 0, err
 			}
-			takes += weightOf(t.Kind)
+			takes += weightOf(t)
 		}
 		end = s.Offset()
 	}

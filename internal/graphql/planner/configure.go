@@ -109,11 +109,17 @@ func (e *engine) share(name string, types map[string]struct{}) (map[string]struc
 // what the engine says.
 func line(s string) string {
 	const most = 400
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > most {
-		s = strings.ToValidUTF8(s[:most], "") + "..."
+	var b strings.Builder
+	for word := range strings.FieldsSeq(s) {
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		// One byte more than there may be shows that there are more.
+		if b.WriteString(word[:min(len(word), max(0, most+1-b.Len()))]); b.Len() > most {
+			return strings.ToValidUTF8(b.String()[:most], "") + "..."
+		}
 	}
-	return s
+	return b.String()
 }
 
 // schemaOf parses the SDL of the whole graph.

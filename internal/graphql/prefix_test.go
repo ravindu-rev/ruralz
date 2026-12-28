@@ -96,7 +96,7 @@ func TestSelectBody(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			body, _, cut := strings.Cut(tt.body, "|")
-			got, err := SelectBody(t.Context(), []byte(body), !cut, tt.needs, docs)
+			got, err := SelectBody(t.Context(), []byte(body), !cut, tt.needs, docs, nil)
 			if tt.code != "" {
 				if err == nil {
 					t.Fatalf("SelectBody = %+v, want %s", got, tt.code)
@@ -119,12 +119,12 @@ func TestSelectBody(t *testing.T) {
 func TestSelectBodyWithoutTheStore(t *testing.T) {
 	t.Parallel()
 	down := errors.New("no connection")
-	_, err := SelectBody(t.Context(), []byte(`{`+hashOf("{a}")+`}`), true, both, failingStore{down})
+	_, err := SelectBody(t.Context(), []byte(`{`+hashOf("{a}")+`}`), true, both, failingStore{down}, nil)
 	wantRefusal(t, err, CodeQueryNotFound, "PersistedQueryNotFound")
 	if !errors.Is(err, down) {
 		t.Errorf("the error %v does not lead to the store's", err)
 	}
-	_, err = SelectBody(t.Context(), []byte(`{`+hashOf("{a}")+`}`), true, both, nil)
+	_, err = SelectBody(t.Context(), []byte(`{`+hashOf("{a}")+`}`), true, both, nil, nil)
 	wantRefusal(t, err, CodeQueryNotFound, "PersistedQueryNotFound")
 }
 
@@ -152,7 +152,7 @@ func TestSelectQuery(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := SelectQuery(t.Context(), tt.query, tt.needs, docs)
+			got, err := SelectQuery(t.Context(), tt.query, tt.needs, docs, nil)
 			if tt.code != "" {
 				if err == nil {
 					t.Fatalf("SelectQuery = %+v, want %s", got, tt.code)
@@ -173,7 +173,7 @@ func TestSelectQuery(t *testing.T) {
 // fullSelector reads a whole body the long way, as the Route's checks do,
 // and returns what match.graphql compares.
 func fullSelector(ctx context.Context, body []byte, docs Store) (Selector, error) {
-	r, err := DecodeBody(body)
+	r, err := DecodeBody(body, nil)
 	if err != nil {
 		return Selector{}, err
 	}
@@ -196,7 +196,7 @@ func checkPrefix(t *testing.T, body []byte, n int, needs Needs, docs Store) {
 	if err != nil {
 		return
 	}
-	got, err := SelectBody(t.Context(), body[:n], n == len(body), needs, docs)
+	got, err := SelectBody(t.Context(), body[:n], n == len(body), needs, docs, nil)
 	var e *Error
 	if errors.As(err, &e) && e.Code == CodeBeyondPrefix && n < len(body) {
 		return

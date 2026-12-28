@@ -5,8 +5,10 @@ package jsonval
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
+	"math/bits"
 	"slices"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -104,6 +106,13 @@ type ScanOptions struct {
 	// offsets. It finds one among the first 16 names of an object at that
 	// name, and any other at the end of the object.
 	AllowDuplicateNames bool
+	// Budget is what the memory of the duplicate name check is taken from: it
+	// is reserved before the check uses it, that which the Scanner has from an
+	// earlier text included. Next returns the error of a Budget that refuses, as
+	// it is, and returns it again from then on. The Scanner gives everything back
+	// at the next Reset, so a caller that sets a Budget calls that when it is
+	// done. Nil reserves nothing.
+	Budget Budget
 }
 
 // depth returns the effective nesting limit.
@@ -138,8 +147,9 @@ const (
 // a sync.Pool after Reset(nil, ScanOptions{}), never pins a large body.
 //
 // The duplicate check holds NameBytes for each member of the objects that are
-// open, and about 64 KiB beside that. A member takes about as much of the text
-// at least, so the check of a large text holds no more than the text does.
+// open, and up to 64 KiB beside that, which it takes from ScanOptions.Budget. A
+// member takes about as much of the text at least, so the check of a large text
+// holds no more than the text does.
 type Scanner struct {
 	data     []byte
 	pos      int
@@ -162,8 +172,9 @@ func NewScanner(data []byte, o ScanOptions) *Scanner {
 	return s
 }
 
-// Reset starts scanning data with options o. It keeps internal buffers up
-// to the scratch bounds and drops larger ones.
+// Reset starts scanning data with options o, and gives the Budget of the last
+// text back what the Scanner took of it. It keeps internal buffers up to the
+// scratch bounds and drops larger ones.
 func (s *Scanner) Reset(data []byte, o ScanOptions) {
 	s.data = data
 	s.pos = 0
@@ -173,7 +184,7 @@ func (s *Scanner) Reset(data []byte, o ScanOptions) {
 	s.checkDup = !o.AllowDuplicateNames
 	s.err = nil
 	s.stack = s.stack[:0]
-	s.names.reset(len(data))
+	s.names.reset(len(data), o.Budget)
 }
 
 // Depth returns the number of open objects and arrays.
@@ -360,7 +371,9 @@ func (s *Scanner) name(i int) (Token, error) {
 	s.state = stColon
 	if s.checkDup {
 		if s.names.full() {
-			s.growNames()
+			if s.err = s.growNames(); s.err != nil {
+				return Token{}, s.err
+			}
 		}
 		if first := s.names.add(s.data, t); first >= 0 {
 			return s.duplicate(first, i)
@@ -376,11 +389,21 @@ func (s *Scanner) duplicate(first, second int) (Token, error) {
 	return Token{}, s.err
 }
 
-// growNames makes room for the member names that are in open objects at one
-// time from the name at hand to the end of the text, which it counts, or to
-// the failure that ends the scan. So the names of a large text move once, and
-// take no more than they need.
-func (s *Scanner) growNames() {
+// growNames makes room for the name at hand: for twice as many as there are, up to
+// what the Scanner keeps for the next text, and from there on for all that come.
+// So the names of a large text move once, and take no more than they need.
+func (s *Scanner) growNames() error {
+	n := len(s.names.keys)
+	if n < maxScratchNames {
+		return s.names.grow(max(4*linearNames, 2*n))
+	}
+	return s.names.grow(s.openNames())
+}
+
+// openNames returns how many member names are in open objects at one time at
+// most, from the name at hand to the end of the text or to the failure that ends
+// the scan.
+func (s *Scanner) openNames() int {
 	rest := Scanner{data: s.data, pos: s.pos, depth: s.depth, maxDepth: s.maxDepth, state: s.state, stack: slices.Clone(s.stack)}
 	from := slices.Clone(s.names.from)
 	n := len(s.names.keys) + 1
@@ -388,7 +411,7 @@ func (s *Scanner) growNames() {
 	for {
 		t, err := rest.Next()
 		if err != nil {
-			break
+			return most
 		}
 		switch t.Kind {
 		case KindObjectStart:
@@ -401,7 +424,6 @@ func (s *Scanner) growNames() {
 		default:
 		}
 	}
-	s.names.keys = append(make([]nameKey, 0, most), s.names.keys...)
 }
 
 // open starts an object or array at i.
@@ -466,13 +488,7 @@ func (s *Scanner) scanString(i int) (end int, escaped bool, err error) {
 	n := len(data)
 	j := i + 1
 	for {
-		for j < n {
-			c := data[j]
-			if c < 0x20 || c == '"' || c == '\\' || c >= utf8.RuneSelf {
-				break
-			}
-			j++
-		}
+		j = skipPlain(data, j)
 		if j >= n {
 			_, err = s.fail(ErrSyntax, msgEOF, n)
 			return 0, false, err
@@ -482,31 +498,65 @@ func (s *Scanner) scanString(i int) (end int, escaped bool, err error) {
 			return j + 1, escaped, nil
 		case c == '\\':
 			escaped = true
-			var bad int
-			j, bad = scanEscape(data, j)
-			if bad >= 0 {
-				switch {
-				case j < 0:
-					_, err = s.fail(ErrSurrogate, msgSurrogate, bad)
-				case bad >= n:
-					_, err = s.fail(ErrSyntax, msgEOF, n)
-				default:
-					_, err = s.fail(ErrSyntax, msgEscape, bad)
+			// Escapes come in runs, and so do longer characters.
+			for j < n && data[j] == '\\' {
+				var bad int
+				j, bad = scanEscape(data, j)
+				if bad >= 0 {
+					switch {
+					case j < 0:
+						_, err = s.fail(ErrSurrogate, msgSurrogate, bad)
+					case bad >= n:
+						_, err = s.fail(ErrSyntax, msgEOF, n)
+					default:
+						_, err = s.fail(ErrSyntax, msgEscape, bad)
+					}
+					return 0, false, err
 				}
-				return 0, false, err
 			}
 		case c < 0x20:
 			_, err = s.fail(ErrSyntax, msgControl, j)
 			return 0, false, err
 		default:
-			r, size := utf8.DecodeRune(data[j:])
-			if r == utf8.RuneError && size == 1 {
-				_, err = s.fail(ErrInvalidUTF8, msgUTF8, j)
-				return 0, false, err
+			for j < n && data[j] >= utf8.RuneSelf {
+				r, size := utf8.DecodeRune(data[j:])
+				if r == utf8.RuneError && size == 1 {
+					_, err = s.fail(ErrInvalidUTF8, msgUTF8, j)
+					return 0, false, err
+				}
+				j += size
+				// Between the words of such a text are few plain characters, which take
+				// less one by one.
+				for end := min(j+4, n); j < end && isPlain(data[j]); {
+					j++
+				}
 			}
-			j += size
 		}
 	}
+}
+
+// isPlain reports whether c is an ASCII character that stands for itself in a
+// string: no quote, backslash or control character, and no part of a longer
+// character.
+func isPlain(c byte) bool { return c >= 0x20 && c < utf8.RuneSelf && c != '"' && c != '\\' }
+
+// skipPlain returns the offset of the first byte at or after j for which isPlain is
+// false. It looks at eight bytes at a time.
+func skipPlain(data []byte, j int) int {
+	const ones, high = 0x0101010101010101, 0x8080808080808080
+	for ; len(data)-j >= 8; j += 8 {
+		w := binary.LittleEndian.Uint64(data[j:])
+		// The high bit of a byte is set where that byte stops the search. A byte
+		// past one that does may have it set too, so the first one counts.
+		control, quote, slash := w-ones*0x20, (w^ones*'"')-ones, (w^ones*'\\')-ones
+		if stop := (w | control | quote | slash) & high; stop != 0 {
+			return j + bits.TrailingZeros64(stop)>>3
+		}
+	}
+	for j < len(data) && isPlain(data[j]) {
+		j++
+	}
+	return j
 }
 
 // scanEscape checks the escape sequence at data[j] == '\\'. It returns the
@@ -690,6 +740,7 @@ func appendUnescaped(dst, raw []byte) []byte {
 func Validate(data []byte, o ScanOptions) error {
 	var s Scanner
 	s.Reset(data, o)
+	defer s.Reset(nil, ScanOptions{})
 	for {
 		if _, err := s.Next(); err != nil {
 			if errors.Is(err, io.EOF) {

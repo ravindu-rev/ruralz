@@ -251,13 +251,12 @@ func TestNestingLimit(t *testing.T) {
 		t.Errorf("a failing body 27 deep: %q, want a mismatch", got)
 	}
 	x, _ := exchange("application/json", []byte(quotes(12)))
-	px := &peakExchange{Exchange: x}
-	r := f.Handle(t.Context(), phase.OnRequestBody, px)
+	r := f.Handle(t.Context(), phase.OnRequestBody, x)
 	if r.Outcome != filter.CannotDecide || !errors.Is(r.Err, errNestingTooDeep) || !errors.Is(r.Err, filter.ErrTooLarge) {
 		t.Errorf("text 29 deep: %+v, want CannotDecide with the nesting ErrTooLarge", r)
 	}
-	if px.peak != 0 {
-		t.Errorf("a refused body reserved %d", px.peak)
+	if peak, _ := decoding(t, f, quotes(12)); x.Budget.Peak != peak {
+		t.Errorf("a refused body reserved %d, want no more than its decode, %d", x.Budget.Peak, peak)
 	}
 	// A number out of range is still the deterministic 400, wherever it is.
 	if got := detailOf(t, handle(t, f, strings.Replace(quotes(12), `"x"`, `"x","attrs":{"level":1e1001}`, 1))); got != DetailNumber {

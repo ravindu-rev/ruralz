@@ -4,6 +4,7 @@
 package planner
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -119,6 +120,12 @@ const (
 // so the client gets others.
 func (h *held) engine(list []byte) {
 	h.odd(faultsIn(list, func(f fault) error {
+		// The words can quote a value of a subgraph, however long that is.
+		size := jsonval.StringSize(int64(len(f.message)))
+		if !h.reserve(size) {
+			return h.err
+		}
+		defer h.memory.Release(size)
 		words := textOf(f.message)
 		if s, rest := h.marked(words); s != nil && rest == "" {
 			if a := h.of.answers[s.number]; a.failed != nil {
@@ -169,7 +176,7 @@ func (h *held) explained(path []byte) bool {
 		}
 	}
 	at, out := h.root(), false
-	err := steps(path, func(key string, index []byte) bool {
+	err := h.steps(path, func(key string, index []byte) bool {
 		if index != nil {
 			at = at.item()
 		} else if at = at.field(key); at != nil && at.given {
@@ -229,11 +236,11 @@ func faultIn(s *jsonval.Scanner, text []byte, first jsonval.Token) (fault, error
 		return fault{}, err
 	}
 	var f fault
-	err := members(s, func(name string, first jsonval.Token) error {
-		if name == "extensions" && first.Kind == jsonval.KindObjectStart {
-			return members(s, func(name string, first jsonval.Token) error {
+	err := members(s, func(name, first jsonval.Token) error {
+		if first.Kind == jsonval.KindObjectStart && isName(s, name, "extensions") {
+			return members(s, func(name, first jsonval.Token) error {
 				value, err := valueOf(s, text, first)
-				if name == "code" && (first.Kind == jsonval.KindString || first.Kind == jsonval.KindNumber) {
+				if (first.Kind == jsonval.KindString || first.Kind == jsonval.KindNumber) && isName(s, name, "code") {
 					f.code = value
 				}
 				return err
@@ -241,9 +248,9 @@ func faultIn(s *jsonval.Scanner, text []byte, first jsonval.Token) (fault, error
 		}
 		value, err := valueOf(s, text, first)
 		switch {
-		case name == "message" && first.Kind == jsonval.KindString:
+		case first.Kind == jsonval.KindString && isName(s, name, "message"):
 			f.message = value
-		case name == "path" && first.Kind == jsonval.KindArrayStart && len(within(value)) > 0:
+		case first.Kind == jsonval.KindArrayStart && isName(s, name, "path") && len(within(value)) > 0:
 			f.path = value
 		default:
 		}
@@ -254,18 +261,17 @@ func faultIn(s *jsonval.Scanner, text []byte, first jsonval.Token) (fault, error
 
 // members calls each for the members of the object whose bracket s has read
 // last, with the first token of the value, which each has s read to its end.
-func members(s *jsonval.Scanner, each func(name string, first jsonval.Token) error) error {
+func members(s *jsonval.Scanner, each func(name, first jsonval.Token) error) error {
 	for {
 		name, err := s.Next()
 		if err != nil || name.Kind == jsonval.KindObjectEnd {
 			return err
 		}
-		text := s.Text(name)
 		first, err := s.Next()
 		if err != nil {
 			return err
 		}
-		if err := each(text, first); err != nil {
+		if err := each(name, first); err != nil {
 			return err
 		}
 	}
@@ -329,9 +335,9 @@ func (s *spot) blame(r *source, bad bool) {
 	s.gives(r, func(f *spot) { f.given, f.blamed = true, f.blamed || bad })
 }
 
-// fault returns how many bytes the engine takes for the error that it writes
-// for each object in the result s that the request r has no value for: none,
-// where all that r is to give there can be null.
+// fault returns how many bytes count for the error that the engine writes for
+// each object in the result s that the request r has no value for: none, where
+// all that r is to give there can be null.
 func (s *spot) fault(r *source) int64 {
 	path := 1
 	for _, p := range r.at {
@@ -442,7 +448,7 @@ func (w *way) index(n []byte) {
 // for entities say which of them it is.
 func (w *way) follow(path []byte, entities bool) error {
 	n := 0
-	return steps(path, func(key string, index []byte) bool {
+	return w.to.steps(path, func(key string, index []byte) bool {
 		n++
 		switch {
 		case entities && n == 1:
@@ -461,7 +467,7 @@ func (w *way) follow(path []byte, entities bool) error {
 // steps calls each for the steps of path, the JSON list of a path in a result,
 // until that is false or there is something else than a name or a whole number.
 // index is the text of a number, and nil for a name.
-func steps(path []byte, each func(key string, index []byte) bool) error {
+func (h *held) steps(path []byte, each func(key string, index []byte) bool) error {
 	s := jsonval.NewScanner(path, reading())
 	if _, err := s.Next(); err != nil {
 		return err
@@ -474,8 +480,13 @@ func steps(path []byte, each func(key string, index []byte) bool) error {
 		on := false
 		switch {
 		case t.Kind == jsonval.KindString:
+			size := jsonval.StringSize(int64(t.End - t.Offset))
+			if !h.reserve(size) {
+				return h.err
+			}
 			on = each(s.Text(t), nil)
-		case t.Kind == jsonval.KindNumber && strings.Trim(string(s.Bytes(t)), "0123456789") == "":
+			h.memory.Release(size)
+		case t.Kind == jsonval.KindNumber && len(bytes.TrimLeft(s.Bytes(t), "0123456789")) == 0:
 			on = each("", s.Bytes(t))
 		default:
 		}

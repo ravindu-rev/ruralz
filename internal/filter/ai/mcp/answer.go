@@ -54,7 +54,7 @@ func (a *answer) send(status int, code string, ps []piece) filter.Result {
 	for _, p := range ps {
 		n += p.size()
 	}
-	if err := a.x.Reserve(int64(n)); err != nil {
+	if err := a.x.Reserve(jsonval.AllocSize(int64(n), false)); err != nil {
 		return filter.Undecided(CodeUndecided, fmt.Errorf("ai.mcp: answer: %w", err))
 	}
 	body := make([]byte, 0, n)

@@ -56,8 +56,9 @@ type Filter struct {
 	tools     map[string]*tool
 	targets   []string
 	limits    filter.Limits
-	// longestTarget is the longest request target that a call builds.
-	longestTarget int
+	// longestTarget is the longest request target that a call builds, and
+	// longestName the length of the longest name of a tool.
+	longestTarget, longestName int
 	// schemas holds the compiled schemas by document, for the next Revision.
 	schemas map[[32]byte]*jsonschema.Schema
 
@@ -126,7 +127,10 @@ func (f *Filter) serve(ctx context.Context, x filter.Exchange) filter.Result {
 	if err != nil {
 		return filter.Undecided(CodeUndecided, fmt.Errorf("ai.mcp: request body: %w", err))
 	}
-	m, is := f.read(body)
+	m, is, err := f.read(body, x)
+	if err != nil {
+		return filter.Undecided(CodeUndecided, fmt.Errorf("ai.mcp: request body: %w", err))
+	}
 	switch is {
 	case readMalformed:
 		return a.refuse(http.StatusBadRequest, rpcParse, "Parse error: the body is not strict JSON")
@@ -144,10 +148,11 @@ func (f *Filter) serve(ctx context.Context, x filter.Exchange) filter.Result {
 		return a.unsupported(v)
 	}
 	a.stateless = v == versionStateless
-	c, err := f.callOf(&m)
+	c, err := f.callOf(x, &m)
 	if err != nil {
 		return filter.Undecided(CodeUndecided, err)
 	}
+	defer c.drop(x)
 	if a.stateless {
 		if fault := mirrored(h, &m, c.tool, c.args); fault != "" {
 			return a.refuse(http.StatusBadRequest, rpcHeaderMismatch, "Header mismatch: "+fault)
@@ -162,11 +167,11 @@ func (f *Filter) serve(ctx context.Context, x filter.Exchange) filter.Result {
 		// connected, and a client that leaves cancels its own.
 		return filter.Reply(&filter.Response{Status: http.StatusAccepted, Body: []byte{}})
 	}
-	return f.request(ctx, a, &m, c)
+	return f.request(ctx, a, &m, &c)
 }
 
 // request answers the request m, which passed every check.
-func (f *Filter) request(ctx context.Context, a *answer, m *message, c toolCall) filter.Result {
+func (f *Filter) request(ctx context.Context, a *answer, m *message, c *toolCall) filter.Result {
 	switch {
 	case m.method.is(methodCall):
 		return f.call(ctx, a, c)
@@ -214,23 +219,33 @@ type toolCall struct {
 	fault string
 	tool  *tool
 	// raw is the JSON text of the arguments, nil when the client sent none, args
-	// what it holds and cost what that takes, as the decoder counts it.
+	// what it holds, and held what that takes of the budget.
 	raw  []byte
 	args map[string]any
-	cost int64
+	held int64
 }
 
-// callOf returns the call that m is. An error is a request that the Node refuses
-// for its size.
-func (f *Filter) callOf(m *message) (toolCall, error) {
+// drop lets go of the decoded arguments and gives x back what they take.
+func (c *toolCall) drop(x filter.Exchange) {
+	held := c.held
+	c.args, c.held = nil, 0
+	x.Release(held)
+}
+
+// callOf returns the call that m is, whose arguments it decodes into memory of x,
+// which the caller gives back with drop. An error is a request that the Node
+// refuses for its size, or has no room for.
+func (f *Filter) callOf(x filter.Exchange, m *message) (toolCall, error) {
 	if m.notification() || !m.method.is(methodCall) {
 		return toolCall{}, nil
 	}
 	c := toolCall{args: map[string]any{}}
 	p := &m.params
-	switch t := f.tools[p.name.text]; {
-	case p.name.kind != jsonval.KindString:
+	if p.name.kind != jsonval.KindString {
 		return toolCall{fault: "Invalid params: name is not a string"}, nil
+	}
+	var scratch []byte
+	switch t := f.tools[string(short(&scratch, inner(p.name.raw), f.longestName))]; {
 	case t == nil:
 		return toolCall{fault: "Unknown tool"}, nil
 	case p.arguments.kind == jsonval.KindInvalid:
@@ -241,18 +256,21 @@ func (f *Filter) callOf(m *message) (toolCall, error) {
 	default:
 		c.tool, c.raw = t, p.arguments.raw
 	}
-	v, cost, err := decode(f.arguments, c.raw)
-	if err != nil {
+	v, held, err := decode(f.arguments, c.raw, x)
+	switch {
+	case errors.Is(err, filter.ErrBudget):
+		return toolCall{}, fmt.Errorf("ai.mcp: arguments: %w", err)
+	case err != nil:
 		// The text was read as strict JSON, so only its size is left.
 		return toolCall{}, errDecoded
 	}
 	c.args, _ = v.(map[string]any)
-	c.cost = cost
+	c.held = held
 	return c, nil
 }
 
 // call runs the tool of c and answers with what its Route answered.
-func (f *Filter) call(ctx context.Context, a *answer, c toolCall) filter.Result {
+func (f *Filter) call(ctx context.Context, a *answer, c *toolCall) filter.Result {
 	if c.fault != "" {
 		return a.refuse(http.StatusOK, rpcInvalidParams, c.fault)
 	}
@@ -260,16 +278,20 @@ func (f *Filter) call(ctx context.Context, a *answer, c toolCall) filter.Result 
 		return filter.Undecided(CodeUndecided, err)
 	}
 	t := c.tool
-	held, at, ok, err := t.input.ValidateReserved(c.args, c.cost, f.limits.MaxRequestBodyBytes, a.x)
+	at, ok, err := t.input.ValidateReserved(c.args, c.held, f.limits.MaxRequestBodyBytes, a.x)
 	switch {
 	case err != nil:
 		return filter.Undecided(CodeUndecided, fmt.Errorf("ai.mcp: arguments: %w", err))
 	case !ok:
 		return a.failure("The arguments do not conform to the input schema of the tool" + keyword(at))
 	}
-	path, query, refusal := t.target(c.args, f.longestTarget)
-	a.x.Release(held)
-	if refusal != "" {
+	path, query, refusal, err := t.target(a.x, c.args, f.longestTarget)
+	// The Route runs without them.
+	c.drop(a.x)
+	switch {
+	case err != nil:
+		return filter.Undecided(CodeUndecided, fmt.Errorf("ai.mcp: target: %w", err))
+	case refusal != "":
 		return a.failure(refusal)
 	}
 	q := &filter.InternalRequest{Route: t.route, Method: t.method, Host: t.host, Path: path, RawQuery: query}
@@ -300,12 +322,12 @@ func (f *Filter) content(x filter.Exchange, t *tool, args []byte) ([]byte, error
 	case len(t.captures) == 0:
 		return args, nil
 	}
-	if err := x.Reserve(int64(len(args))); err != nil {
+	if err := x.Reserve(jsonval.AllocSize(int64(len(args)), false)); err != nil {
 		return nil, fmt.Errorf("ai.mcp: body: %w", err)
 	}
 	r, _ := f.readers.Get().(*reader)
 	defer f.readers.Put(r)
-	return r.without(make([]byte, 0, len(args)), args, t.captures)
+	return r.without(make([]byte, 0, len(args)), args, t.captures, t.longestCapture)
 }
 
 // answerOf returns the result that the response r of a tool's Route becomes.
@@ -324,14 +346,17 @@ func (f *Filter) answerOf(ctx context.Context, a *answer, t *tool, r *filter.Int
 		return filter.Undecided(CodeUndecided, err)
 	}
 	const refused = "the response of the tool's Route does not conform to the output schema"
-	v, cost, err := decode(f.results, r.Body)
+	v, held, err := decode(f.results, r.Body, a.x)
 	switch {
+	case errors.Is(err, filter.ErrBudget):
+		return filter.Undecided(CodeUndecided, fmt.Errorf("ai.mcp: result: %w", err))
 	case errors.Is(err, jsonval.ErrTooLarge):
 		return a.unusable(CodeRefused, tooLarge)
 	case err != nil:
 		return a.unusable(CodeRefused, refused+": it is not strict JSON")
 	}
-	held, at, ok, err := t.output.ValidateReserved(v, cost, f.limits.MaxResponseBodyBytes, a.x)
+	at, ok, err := t.output.ValidateReserved(v, held, f.limits.MaxResponseBodyBytes, a.x)
+	a.x.Release(held)
 	switch {
 	case errors.Is(err, filter.ErrTooLarge):
 		return a.unusable(CodeRefused, tooLarge)
@@ -340,7 +365,6 @@ func (f *Filter) answerOf(ctx context.Context, a *answer, t *tool, r *filter.Int
 	case !ok:
 		return a.unusable(CodeRefused, refused+keyword(at))
 	}
-	a.x.Release(held)
 	return a.content(false, r.Body, r.Body)
 }
 
@@ -356,17 +380,19 @@ func keyword(at string) string {
 	return ", at " + at
 }
 
-// read reads the message of body with a pooled reader.
-func (f *Filter) read(body []byte) (message, reading) {
+// read reads the message of body with a pooled reader, in memory of x.
+func (f *Filter) read(body []byte, x filter.Exchange) (message, reading, error) {
 	r, _ := f.readers.Get().(*reader)
 	defer f.readers.Put(r)
-	return r.read(body)
+	return r.read(body, x)
 }
 
 // decode decodes the JSON text b with a decoder of pool, objects as maps, whose
-// numbers keep their digits.
-func decode(pool *sync.Pool, b []byte) (v any, cost int64, err error) {
+// numbers keep their digits, into memory that it reserves of x before it takes it:
+// held bytes, which the caller releases once it has dropped v.
+func decode(pool *sync.Pool, b []byte, x filter.Exchange) (v any, held int64, err error) {
 	d, _ := pool.Get().(*jsonval.Decoder)
 	defer pool.Put(d)
-	return d.Decode(b)
+	v, _, held, err = d.DecodeWithin(b, x)
+	return v, held, err
 }

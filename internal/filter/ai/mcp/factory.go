@@ -72,7 +72,6 @@ func (Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, e
 	if err != nil {
 		return nil, err
 	}
-	longest := maxStringText
 	targets := map[string]struct{}{}
 	for i := range cfg.Tools {
 		t := &cfg.Tools[i]
@@ -86,10 +85,10 @@ func (Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, e
 		}
 		f.tools[t.Name] = compiled
 		targets[t.Route] = struct{}{}
-		longest = max(longest, maxEscape*len(t.Name)+len(`""`))
+		f.longestName = max(f.longestName, len(t.Name))
 	}
 	f.targets = slices.Sorted(maps.Keys(targets))
-	f.readers = &sync.Pool{New: func() any { return &reader{longest: longest} }}
+	f.readers = &sync.Pool{New: func() any { return new(reader) }}
 	if err := f.texts(cfg, env.Revision); err != nil {
 		return nil, errcode.Errorf(CodeConfig, "ai.mcp: %w", err)
 	}

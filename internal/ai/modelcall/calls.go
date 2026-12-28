@@ -11,6 +11,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai"
 	"github.com/ravindu-rev/ruralz/internal/ai/price"
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/problem"
@@ -75,6 +76,21 @@ func (c *Calls) One() *Call {
 		return nil
 	}
 	return c.calls[0]
+}
+
+// LetGo drops what the calls keep of the body of the request, or with response of
+// that of the answer, and gives back to b what is reserved for it. The data plane
+// calls it before another body takes the place of that one (snapshot.Keeper): then
+// nothing of the old one stays in memory until somebody asks for the new.
+func (c *Calls) LetGo(b expr.Budget, response bool) {
+	o := c.One()
+	switch {
+	case o == nil:
+	case response:
+		o.dropAnswer(b)
+	default:
+		o.dropRequest(b)
+	}
 }
 
 // All returns every call, those of the steps in the order of the composition.

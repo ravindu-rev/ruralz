@@ -204,24 +204,32 @@ func (s *accessSignal) Write(p []byte) (int, error) {
 // allocNode is a Node serving allocBundle, as the ruralzd wiring builds it.
 type allocNode struct {
 	h      *Handler
-	rt     *telemetry.Runtime
-	conn   *handlertest.Conn
 	req    *http.Request
 	w      *discardWriter
 	access *accessSignal
 	up     *cannedUpstream
 }
 
-// newAllocNode assembles the Node and publishes the compiled snapshot of
-// allocBundle.
-func newAllocNode(tb testing.TB) *allocNode {
+// nodeParts are the parts that a test gives a Node of its own.
+type nodeParts struct {
+	// bundle is the Node's configuration.
+	bundle string
+	clock  clock.Clock
+	// stdout takes the access log.
+	stdout io.Writer
+	// upstream is the transport of every attempt.
+	upstream http.RoundTripper
+	// buffers is the Node's buffer budget; nil has the default size.
+	buffers *body.Budget
+}
+
+// newNode assembles a Node and publishes the compiled snapshot of its Bundle.
+func newNode(tb testing.TB, p nodeParts) *Handler {
 	tb.Helper()
-	ctx := tb.Context()
-	clk := clock.Real()
-	access := &accessSignal{ch: make(chan struct{}, 1024)}
+	ctx, clk := tb.Context(), p.clock
 	rt, err := telemetry.New(telemetry.Options{
 		Service: telemetry.ServiceGateway, NodeID: "01J9Z8Q4W6X3V5T7R2N0M1K8H4", Version: "0.0.0-test",
-		Stdout: access, Level: slog.LevelError, Clock: clk,
+		Stdout: p.stdout, Level: slog.LevelError, Clock: clk,
 	})
 	if err != nil {
 		tb.Fatal(err)
@@ -249,10 +257,12 @@ func newAllocNode(tb testing.TB) *allocNode {
 		Openers: manager.Openers{Memory: memory.Open},
 	})
 	tb.Cleanup(func() { _ = stores.Close(context.Background()) })
-	canned := newCannedUpstream()
-	ups := upstream.NewManager(upstream.Options{Clock: clk, Status: rt, Tracer: rt.Tracer(), Send: canned})
+	ups := upstream.NewManager(upstream.Options{Clock: clk, Status: rt, Tracer: rt.Tracer(), Send: p.upstream})
 	units := admission.NewUnits(admission.DefaultUnits)
-	budget := body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
+	budget := p.buffers
+	if budget == nil {
+		budget = body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
+	}
 	engine := composition.New(composition.Deps{Clock: clk, Budget: budget, Units: units, Decoder: celc, Logger: rt.Logger("composition")})
 	exchanges := exchange.NewPool(exchange.Deps{Budget: budget, Decoder: celc})
 	exec := executor.New(executor.Deps{Clock: clk, Tracer: rt.Tracer(), Logger: rt.Logger("filter")})
@@ -267,14 +277,14 @@ func newAllocNode(tb testing.TB) *allocNode {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	fsys := fstest.MapFS{"ruralz.yaml": {Data: []byte(allocBundle)}}
+	fsys := fstest.MapFS{"ruralz.yaml": {Data: []byte(p.bundle)}}
 	pr, err := pipe.Run(ctx, pipeline.Request{Source: loader.Source{FS: fsys, Path: "."}})
 	if err != nil || pr.Validated == nil {
-		tb.Fatalf("allocBundle: %v %v", err, pr.Diagnostics)
+		tb.Fatalf("the Bundle: %v %v", err, pr.Diagnostics)
 	}
 	c, ds, err := compiler.Compile(ctx, compile.Input{Validated: pr.Validated, Files: pr.Files})
 	if err != nil || len(ds) > 0 {
-		tb.Fatalf("compile allocBundle: %v %v", err, ds)
+		tb.Fatalf("compile the Bundle: %v %v", err, ds)
 	}
 	// A Control-mode Node also counts the request for its Rollout.
 	rollouts := rollout.New(meter.Stripes())
@@ -295,12 +305,21 @@ func newAllocNode(tb testing.TB) *allocNode {
 	conn := handlertest.NewConn("http", "10.1.0.7:40000")
 	conn.StripeV = meter.NewStripe()
 	h.connOf = func(context.Context) Conn { return conn }
+	return h
+}
+
+// newAllocNode assembles the Node that serves allocBundle.
+func newAllocNode(tb testing.TB) *allocNode {
+	tb.Helper()
+	access := &accessSignal{ch: make(chan struct{}, 1024)}
+	canned := newCannedUpstream()
+	h := newNode(tb, nodeParts{bundle: allocBundle, clock: clock.Real(), stdout: access, upstream: canned})
 	req := (&http.Request{
 		Method: http.MethodGet, URL: &url.URL{Path: "/v1/items/1k"}, RequestURI: "/v1/items/1k",
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Host: "shop.example:8080", RemoteAddr: "10.1.0.7:40000",
 		Header: http.Header{"User-Agent": {"shop/1.0"}, "Accept": {"*/*"}}, Body: http.NoBody,
-	}).WithContext(ctx)
-	return &allocNode{h: h, rt: rt, conn: conn, req: req, w: &discardWriter{h: http.Header{}}, access: access, up: canned}
+	}).WithContext(tb.Context())
+	return &allocNode{h: h, req: req, w: &discardWriter{h: http.Header{}}, access: access, up: canned}
 }
 
 // serve runs one whole request and waits until its access record was

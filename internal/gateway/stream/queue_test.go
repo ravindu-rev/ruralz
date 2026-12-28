@@ -34,7 +34,7 @@ func TestReserveBesideTheChunks(t *testing.T) {
 		wantUsed(t, b, "with a message more,", step.want*kib)
 	}
 	h := s.Half(stream.ToClient)
-	msg := message(30 * kib)
+	msg := message(28 * kib)
 	if _, err := h.Read(t.Context(), bytes.NewReader(msg), int64(len(msg))); err != nil {
 		t.Fatal(err)
 	}

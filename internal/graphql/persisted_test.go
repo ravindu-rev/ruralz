@@ -225,7 +225,7 @@ func TestRegisteredOnce(t *testing.T) {
 	store := &countingStore{Cache: NewCache(CacheBytes)}
 	p := PersistedQueries{Automatic: true, Store: store}
 	send := func(body string) (*Operation, error) {
-		r, err := DecodeBody([]byte(body))
+		r, err := DecodeBody([]byte(body), nil)
 		if err != nil {
 			return nil, err
 		}

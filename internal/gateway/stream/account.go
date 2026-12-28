@@ -29,6 +29,11 @@ type Budget interface {
 	AwaitStream(ctx context.Context, least, most int64, s emit.Stripe) (int64, error)
 	// ReleaseStream returns n reserved bytes.
 	ReleaseStream(n int64, s emit.Stripe)
+	// BesideStream runs move, which copies a buffer of n bytes into the one that
+	// takes its place, with those bytes reserved too until it is done. Where there
+	// is no room for them, move waits for its turn: one buffer at a time on the
+	// Node is copied without.
+	BesideStream(n int64, s emit.Stripe, move func())
 }
 
 // errCovered is the cause an account ends the wait of a direction with that
@@ -150,6 +155,31 @@ func (a *account) grab(d Direction, n int64) bool {
 		a.units += k
 	}
 	a.take(d, n)
+	return true
+}
+
+// beside runs move, which copies a buffer of n bytes into the one that takes its
+// place, for which the stream has its bytes already. The two are there at once, so
+// the n bytes count too until it is done: among what the stream has reserved where
+// they fit in that, and else as Budget.BesideStream says.
+func (a *account) beside(n int64, move func()) {
+	if a.spare(n) {
+		move()
+		a.unpark(n)
+		return
+	}
+	a.budget.BesideStream(n, a.stripe, move)
+}
+
+// spare is park for bytes that the stream has reserved already, and false where it
+// has not.
+func (a *account) spare(n int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed.Load() || increments(a.held[ToClient]+a.held[ToUpstream]+a.parked+n) > a.units {
+		return false
+	}
+	a.parked += n
 	return true
 }
 

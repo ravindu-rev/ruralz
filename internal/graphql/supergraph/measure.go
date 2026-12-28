@@ -251,12 +251,12 @@ func (m *measure) write() error {
 	m.places, m.covers, m.choices = map[*load]*places{}, map[pair]bool{}, map[*returned]*choice{}
 	m.left, m.elsewhere, m.unprovided = map[*returned][]returned{}, map[Coordinate]bool{}, map[Coordinate]bool{}
 	m.shared, m.named = map[Coordinate]*below{}, 0
-	m.text = tokens{output: output{budget: graphql.NewBudget(maxText, nil)}}
+	m.text = tokens{output: newOutput(graphql.NewBudget(maxText, nil))}
 	m.fields, m.most, m.spread, m.tries, m.compared, m.listed = 0, 0, "", 0, 0, 0
 	m.text.text(m.head)
 	m.set([]*level{m.root}, m.on, above{})
 	size := strconv.Itoa(MaxFields) + " fields"
-	if m.text.err != nil {
+	if m.text.err() != nil {
 		size = strconv.Itoa(maxText) + " bytes"
 	}
 	switch {
@@ -264,9 +264,9 @@ func (m *measure) write() error {
 		return m.refuse("it has too many fragments on interfaces with many object types")
 	case m.listed > maxListed:
 		return m.refuse("it has too many fields on interfaces with many object types")
-	case (m.fields > MaxFields || m.text.err != nil) && m.spread != "":
+	case (m.fields > MaxFields || m.text.err() != nil) && m.spread != "":
 		return m.refuse("it has more than " + size + " once what it selects on " + quote(m.spread) + " is written for each object type")
-	case m.fields > MaxFields || m.text.err != nil:
+	case m.fields > MaxFields || m.text.err() != nil:
 		return m.refuse("it has more than " + size)
 	case m.tries > maxTries:
 		return m.refuse("it nests types that some subgraphs return without a key")
@@ -279,7 +279,7 @@ func (m *measure) write() error {
 // do without. Its error refuses an operation for which it is too much to look
 // for the ways between them.
 func (m *measure) participants() (Participants, error) {
-	p := Participants{Text: string(m.text.buf), Fields: m.fields, Elsewhere: coordinates(m.elsewhere), Unprovided: coordinates(m.unprovided)}
+	p := Participants{Text: string(m.text.written()), Fields: m.fields, Elsewhere: coordinates(m.elsewhere), Unprovided: coordinates(m.unprovided)}
 	for i, takes := range m.part {
 		if takes {
 			p.Subgraphs = append(p.Subgraphs, i)
@@ -496,7 +496,7 @@ func (m *measure) takes(t *typ, field string) {
 
 // full reports whether the operation is more than what is planned already.
 func (m *measure) full() bool {
-	return m.fields > MaxFields || m.compared > maxCompared || m.listed > maxListed || m.text.err != nil
+	return m.fields > MaxFields || m.compared > maxCompared || m.listed > maxListed || m.text.err() != nil
 }
 
 // set writes the selection sets ls, which are one on objects of the type t

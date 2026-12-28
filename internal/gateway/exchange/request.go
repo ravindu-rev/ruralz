@@ -122,8 +122,11 @@ type Request struct {
 	shared map[string]*filter.SharedSlot
 
 	ident *filter.Identity
-	// acct charges decoded values and Filter reservations.
+	// acct charges decoded values, a kept leg body and Filter reservations.
 	acct body.Account
+	// replies charges, under rec.mu, what the Filters of ended legs reserved for
+	// the responses that they made.
+	replies body.Account
 
 	// The request body, whether PrepareBody or GateBody gated it, and its
 	// decoded view.
@@ -212,6 +215,7 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	x.timer.Reset(s.Time)
 
 	x.acct.Bind(x.pool.budget, body.Gate, s.Stripe)
+	x.replies.Bind(x.pool.budget, body.Gate, s.Stripe)
 	x.out = snapshot.Outbound{X: (*view)(x), Body: &x.reqBody, Stripe: s.Stripe, Excluder: &x.timer}
 }
 
@@ -309,7 +313,7 @@ func (x *Request) strictJSON() error {
 // filter.ErrTooLarge and a refused reservation filter.ErrBudget, and the
 // request body is then empty; body.Code maps both with body.SideRequest. b is
 // held to strict JSON as in PrepareBody. The caller must not change b
-// afterwards.
+// afterwards, and has reserved b itself until GateBody returns.
 func (x *Request) GateBody(ctx context.Context, b []byte) error {
 	x.invalidateRequestView()
 	x.gated = false
@@ -331,6 +335,14 @@ func (x *Request) GateBody(ctx context.Context, b []byte) error {
 // SetProtocol makes v the decoded request of the Route's protocol, which
 // Filters read from filter.Exchange.Protocol until Put.
 func (x *Request) SetProtocol(v any) { x.proto = v }
+
+// letGo tells the decoded request of the Route's protocol, before the body of the
+// request or of the response goes, to keep nothing of it (snapshot.Keeper).
+func (x *Request) letGo(response bool) {
+	if k, ok := x.proto.(snapshot.Keeper); ok {
+		k.LetGo(&x.acct, response)
+	}
+}
 
 // RequestBody returns the request body, the snapshot.RequestBody of
 // Outbound.Body.
@@ -557,12 +569,11 @@ func (x *Request) routeMetrics() *emit.RouteMetrics {
 	return &x.pool.noop
 }
 
-// reset drops everything x holds for the next request, keeping memory;
-// endLegs has ended its legs.
+// reset drops everything x holds for the next request, keeping memory, and then
+// what was reserved for it; endLegs has ended its legs.
 func (x *Request) reset() {
 	x.reqBody.Reset()
 	x.respBody.Reset()
-	x.acct.ReleaseAll()
 	for _, t := range x.tees {
 		t.Release()
 	}
@@ -610,4 +621,6 @@ func (x *Request) reset() {
 	}
 	x.legStatus, x.legHdr, x.legBody = 0, nil, x.legBody[:0]
 	x.legKept, x.legLost, x.legLostBudget = false, false, false
+	x.acct.ReleaseAll()
+	x.replies.ReleaseAll()
 }

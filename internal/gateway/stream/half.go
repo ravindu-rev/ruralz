@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
+
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 const (
@@ -19,7 +21,13 @@ const (
 	// idleBuffers bounds the buffers a direction keeps between two chunks:
 	// those of both fit in the Reservation, so they are not charged.
 	idleBuffers = Reservation / 2
+	// page is what the allocator hands large buffers out in: one of whole pages
+	// takes no more than it has room for.
+	page = 8 << 10
 )
+
+// taken returns what a buffer with room for n bytes takes of the heap.
+func taken(n int) int64 { return jsonval.AllocSize(int64(n), false) }
 
 // Piece is what a direction read off its stream.
 type Piece struct {
@@ -140,7 +148,8 @@ func (h *Half) Done() {
 	case len(rest) == 0:
 		h.buf, h.off = h.buf[:0], 0
 	case cap(h.buf) > Reservation && len(rest) < cap(h.buf)/2:
-		h.buf, h.off = append([]byte(nil), rest...), 0
+		size := taken(len(rest))
+		h.s.acct.beside(size, func() { h.buf, h.off = append(make([]byte, 0, size), rest...), 0 })
 	}
 	if h.size() > idleBuffers {
 		h.chunk.spares = [2][]byte{}
@@ -162,7 +171,7 @@ func (h *Half) Hold(ctx context.Context, n int) error {
 	if int64(n) > h.s.max {
 		return tooLarge(h.s.max)
 	}
-	h.lent = int64(n)
+	h.lent = taken(n)
 	return h.charge(ctx)
 }
 
@@ -281,8 +290,8 @@ func (h *Half) Scan(ctx context.Context, r io.Reader, sp Splitter) (Piece, error
 // grow gives buf, with the bytes it holds, room for least bytes, and for
 // twice what it has room for now when the budget has that free.
 func (h *Half) grow(ctx context.Context, least int64) error {
-	had, limit := int64(cap(h.buf)), h.s.max
-	if least <= had {
+	had, limit := cap(h.buf), h.s.max
+	if least <= int64(had) {
 		return nil
 	}
 	if least > limit {
@@ -290,13 +299,25 @@ func (h *Half) grow(ctx context.Context, least int64) error {
 	}
 	// No chunk is on its way, so what the last one was replaced with goes.
 	h.chunk.spares = [2][]byte{}
-	most := max(least, min(max(2*had, minBuffer), limit))
+	least = taken(int(least))
+	most := max(least, taken(int(min(max(2*int64(had), minBuffer), limit))))
 	n, err := h.s.acct.hold(ctx, h.d, h.lent+least, h.lent+most)
 	if err != nil {
 		return waited(err)
 	}
 	h.charged = n
-	h.buf = append(make([]byte, 0, n-h.lent), h.buf...)
+	size := n - h.lent
+	if taken(int(size)) != size {
+		// The budget has a part of most, which need not be what a buffer takes.
+		size = max(least, size/page*page)
+	}
+	room := min(size, limit)
+	if len(h.buf) == 0 {
+		h.buf = nil
+		h.buf = make([]byte, 0, size)[:0:room]
+		return nil
+	}
+	h.s.acct.beside(taken(had), func() { h.buf = append(make([]byte, 0, size)[:0:room], h.buf...) })
 	return nil
 }
 
@@ -318,7 +339,7 @@ func (h *Half) charge(ctx context.Context) error {
 }
 
 // size returns what the direction's buffers take.
-func (h *Half) size() int64 { return int64(cap(h.buf)) + h.lent + h.chunk.size() }
+func (h *Half) size() int64 { return taken(cap(h.buf)) + h.lent + h.chunk.size() }
 
 // waited is the end of a wait for bytes with err, the cause of its context.
 func waited(err error) error {

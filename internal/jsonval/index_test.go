@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"errors"
 	"hash/maphash"
-	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -427,55 +426,6 @@ func TestIndexClear(t *testing.T) {
 	}
 }
 
-// TestInteger checks that an integer is read whatever its spelling, that a
-// fraction is none and that one out of range saturates.
-func TestInteger(t *testing.T) {
-	for _, c := range []struct {
-		lit  string
-		want int64
-		ok   bool
-	}{
-		{"0", 0, true},
-		{"-0", 0, true},
-		{"0.0", 0, true},
-		{"0e999999999999999999999", 0, true},
-		{"1000", 1000, true},
-		{"1000.0", 1000, true},
-		{"1e3", 1000, true},
-		{"10.0E+2", 1000, true},
-		{"100000e-2", 1000, true},
-		{"0.001e6", 1000, true},
-		{"-12e1", -120, true},
-		{"9223372036854775807", math.MaxInt64, true},
-		{"9223372036854775808", math.MaxInt64, true},
-		{"-9223372036854775809", math.MinInt64, true},
-		{"1e400", math.MaxInt64, true},
-		{"-1e400", math.MinInt64, true},
-		{"1e99999999999999999999", math.MaxInt64, true},
-		{"1.5", 0, false},
-		{"1e-1", 0, false},
-		{"1e-99999999999999999999", 0, false},
-		{"1.0000000000000000000000001", 0, false},
-		{"", 0, false},
-		{"01", 0, false},
-		{"1e", 0, false},
-		{" 1", 0, false},
-		{"-9223372036854775807", -math.MaxInt64, true},
-		{"-9223372036854775808", math.MinInt64, true},
-		{"922337203685477580.7e1", math.MaxInt64, true},
-		{"-922337203685477580700e-2", -math.MaxInt64, true},
-		{"1" + strings.Repeat("0", 5000) + "e-4999", 10, true},
-		{"0." + strings.Repeat("0", 5000) + "12e5002", 12, true},
-		{"0." + strings.Repeat("0", 5000) + "12e5001", 0, false},
-		{strings.Repeat("9", 5000), math.MaxInt64, true},
-		{"1e2147483648", math.MaxInt64, true},
-	} {
-		if v, ok := Integer(c.lit); v != c.want || ok != c.ok {
-			t.Errorf("Integer(%.40q) = %d, %v, want %d, %v", c.lit, v, ok, c.want, c.ok)
-		}
-	}
-}
-
 // TestIndexKept: an Index says what storage it has for its next text, which
 // that of a small text keeps when the Index is cleared.
 func TestIndexKept(t *testing.T) {
@@ -494,33 +444,6 @@ func TestIndexKept(t *testing.T) {
 	x.Clear()
 	if got := x.Kept(); got != small || got == 0 {
 		t.Errorf("Clear leaves storage of %d bytes after a small text, want the %d that it has", got, small)
-	}
-}
-
-// TestDouble checks that a literal reads as the double that strconv makes of
-// it, that one of any length takes no memory, and that what is no RFC 8259
-// number is none, also where strconv would read it.
-func TestDouble(t *testing.T) {
-	long := []byte("-0." + strings.Repeat("0", 5000) + strings.Repeat("7", 5000) + "e5001")
-	for _, lit := range []string{
-		"0", "-0", "7", "-1.5", "1E3", "10.0e+2", "0.1", "5e-324", "1.7976931348623157e308", "1e309", "-1e309", "1e-400",
-		"9007199254740993", "0.30000000000000004", string(long),
-	} {
-		want, err := strconv.ParseFloat(lit, 64)
-		if got, ok := Double(lit); ok != (err == nil) || ok && (got != want || math.Signbit(got) != math.Signbit(want)) {
-			t.Errorf("Double(%.40q) = %v, %v, want %v", lit, got, ok, want)
-		}
-		if got, ok := Double([]byte(lit)); ok != (err == nil) || ok && got != want {
-			t.Errorf("Double of the bytes %.40q = %v, %v, want %v", lit, got, ok, want)
-		}
-	}
-	for _, lit := range []string{"", "-", "01", "1.", "1e", "+1", ".5", " 1", "1 ", "1,", "NaN", "Inf", "0x1p4", "1_000", `"1"`, "null"} {
-		if got, ok := Double(lit); ok {
-			t.Errorf("Double(%q) = %v, want none", lit, got)
-		}
-	}
-	if got := testing.AllocsPerRun(10, func() { _, _ = Double(long) }); got != 0 {
-		t.Errorf("a literal of %d bytes takes %v allocations", len(long), got)
 	}
 }
 
@@ -621,11 +544,11 @@ func FuzzIndex(f *testing.F) {
 		if invalid == nil {
 			c.Grow(MemberNames(quoted[1 : len(quoted)-1]))
 		}
-		room := cap(c.scan.names.keys)
+		room := cap(c.scan.names.store)
 		object := bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{"))
 		if err := c.Check(data); (err == nil) != (want == nil && object) {
 			t.Fatalf("Check = %v, Validate = %v", err, want)
-		} else if invalid == nil && cap(c.scan.names.keys) != room {
+		} else if invalid == nil && cap(c.scan.names.store) != room {
 			t.Fatalf("a text has more than %d names", room)
 		}
 		if err != nil {

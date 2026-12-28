@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // selected is what a field of the document selects. It is worked out once for
@@ -25,38 +26,71 @@ type selected struct {
 	key, what, directives int
 }
 
-// selected returns what the field s of the type on selects.
+// selected returns what the field s of the type on selects, or nil without the
+// memory for it.
 func (c *checker) selected(on *typ, s *syntax.Selection) *selected {
-	if f := c.fields[s]; f != nil {
+	if f := c.fields.at[s]; f != nil {
 		return f
 	}
-	f := &selected{field: s, on: on, def: c.schema.field(on.def.Name, s.Name), key: c.number(s.ResponseKey())}
+	f := made[selected](&c.mem)
+	if f == nil {
+		return nil
+	}
+	*f = selected{field: s, on: on, def: c.schema.field(on.def.Name, s.Name), key: c.number(s.ResponseKey())}
 	if len(s.Arguments) == 0 {
 		f.what = c.number(s.Name)
 	} else {
-		f.what = c.number(string(appendArguments([]byte(s.Name), s.Arguments)))
+		c.scratch.Clear()
+		c.scratch.AppendText(s.Name)
+		c.arrange(s.Arguments)
+		f.what = c.numbered()
 	}
-	var with []byte
+	c.scratch.Clear()
+	with := false
 	for i := range s.Directives {
 		if d := &s.Directives[i]; forwards(d) {
-			with = appendArguments(append(append(with, '@'), d.Name...), d.Arguments)
+			with = true
+			c.scratch.AppendByte('@')
+			c.scratch.AppendText(d.Name)
+			c.arrange(d.Arguments)
 		}
 	}
-	if with != nil {
-		f.directives = c.number(string(with))
+	if with {
+		f.directives = c.numbered()
 	}
-	c.fields[s] = f
+	c.fields.set(&c.mem, s, f)
+	if c.mem.failed() {
+		return nil
+	}
 	return f
 }
 
 // number returns the number of text, which is above 0.
 func (c *checker) number(text string) int {
-	n, ok := c.numbers[text]
+	n, ok := c.numbers.at[text]
 	if !ok {
-		n = len(c.numbers) + 1
-		c.numbers[text] = n
+		n = len(c.numbers.at) + 1
+		c.numbers.set(&c.mem, text, n)
 	}
 	return n
+}
+
+// numbered returns the number of the text in the scratch.
+func (c *checker) numbered() int {
+	if n, ok := c.numbers.at[string(c.scratched())]; ok {
+		return n
+	}
+	return c.number(c.taken())
+}
+
+// taken returns the text in the scratch as one of its own, or nothing without the
+// memory for that.
+func (c *checker) taken() string {
+	text := c.scratched()
+	if !c.mem.take(jsonval.StringSize(int64(len(text)))) {
+		return ""
+	}
+	return string(text)
 }
 
 // merger checks that the fields of one response key go together wherever they
@@ -66,6 +100,8 @@ func (c *checker) number(text string) int {
 // budget bounds, and not with the pairs of them.
 type merger struct {
 	c *checker
+	// mem has the uses on the way to those that are compared.
+	mem memory
 	// compared counts the uses that were compared, for a test.
 	compared int
 }
@@ -78,49 +114,57 @@ type use struct {
 }
 
 // merge checks the fields of the operation that c found valid otherwise. Its
-// error is a *graphql.Error.
+// error is a *graphql.Error or the budget's.
 func (c *checker) merge() error { return newMerger(c).check() }
 
 // newMerger returns a merger of the operation of c.
-func newMerger(c *checker) *merger { return &merger{c: c} }
+func newMerger(c *checker) *merger { return &merger{c: c, mem: c.mem.beside()} }
 
 // check checks the fields of the operation.
 func (m *merger) check() error {
+	defer m.mem.backTo(0)
 	def := m.c.o.Definition
 	var g groups
 	m.collect(&g, m.c.schema.types[m.c.schema.roots[def.Type]], def.Selections, nil)
-	return m.under(&g)
+	if err := m.under(&g); err != nil {
+		return err
+	}
+	return m.mem.failure()
 }
 
 // groups are the uses at one path of response keys, by the next key, in the
 // order of their first use.
 type groups struct {
-	at   map[int]int
+	by   table[int, int]
 	uses [][]*use
 }
 
 // add adds u to the uses of its key.
-func (g *groups) add(u *use) {
-	if g.at == nil {
-		g.at = map[int]int{}
-	}
-	i, ok := g.at[u.key]
+func (m *merger) add(g *groups, u *use) {
+	i, ok := g.by.at[u.key]
 	if !ok {
 		i = len(g.uses)
-		g.at[u.key] = i
-		g.uses = append(g.uses, nil)
+		g.by.set(&m.mem, u.key, i)
+		g.uses = push(&m.mem, g.uses, nil)
 	}
-	g.uses[i] = append(g.uses[i], u)
+	if !m.mem.failed() {
+		g.uses[i] = push(&m.mem, g.uses[i], u)
+	}
 }
 
 // collect adds the fields that ss selects on the type on, below the use
 // above.
 func (m *merger) collect(g *groups, on *typ, ss []syntax.Selection, above *use) {
-	for i := range ss {
+	for i := 0; i < len(ss) && !m.mem.failed(); i++ {
 		s := &ss[i]
 		switch s.Kind {
 		case syntax.Field:
-			g.add(&use{selected: m.c.selected(on, s), above: above})
+			f, u := m.c.selected(on, s), made[use](&m.mem)
+			if f == nil || u == nil {
+				return
+			}
+			u.selected, u.above = f, above
+			m.add(g, u)
 		case syntax.Spread:
 			f := m.c.o.Fragment(s.Name)
 			m.collect(g, m.c.schema.types[f.On], f.Selections, above)
@@ -134,9 +178,16 @@ func (m *merger) collect(g *groups, on *typ, ss []syntax.Selection, above *use) 
 	}
 }
 
-// under checks each group of g and what lies under it.
+// under checks each group of g and what lies under it. It has no error for what
+// it cannot check without memory.
 func (m *merger) under(g *groups) error {
+	held := m.mem.held
 	for _, us := range g.uses {
+		// What was made for the last group is no longer in use.
+		m.mem.backTo(held)
+		if m.mem.failed() {
+			return nil
+		}
 		first := us[0]
 		for _, u := range us[1:] {
 			if !m.sameShape(first.def.Type, u.def.Type) {
@@ -144,6 +195,9 @@ func (m *merger) under(g *groups) error {
 			}
 		}
 		if at := slices.IndexFunc(us, func(u *use) bool { return u.what != first.what }); at > 0 {
+			if !m.mem.take(jsonval.ListSize[step](len(us))) {
+				return nil
+			}
 			steps := make([]step, len(us))
 			for i, u := range us {
 				steps[i] = step{u, u}
@@ -151,6 +205,7 @@ func (m *merger) under(g *groups) error {
 			if m.within(steps) {
 				return m.c.refuse(us[at].field.Offset, messageMerge)
 			}
+			m.mem.backTo(held)
 		}
 		var next groups
 		for _, u := range us {
@@ -202,19 +257,17 @@ func (m *merger) apart(us, vs []step) bool {
 // split parts us by the object type that has the field a step is at, and
 // moves each step up. The uses on an interface or a union meet those on any
 // type.
-func split(us []step) (objects map[string][]step, abstract []step) {
+func (m *merger) split(us []step) (objects map[string][]step, abstract []step) {
+	var of table[string, []step]
 	for _, s := range us {
 		up := step{s.use, s.at.above}
-		if s.at.on.def.Kind != syntax.ObjectDefinition {
-			abstract = append(abstract, up)
-			continue
+		if on := s.at.on.def; on.Kind != syntax.ObjectDefinition {
+			abstract = push(&m.mem, abstract, up)
+		} else {
+			of.set(&m.mem, on.Name, push(&m.mem, of.at[on.Name], up))
 		}
-		if objects == nil {
-			objects = map[string][]step{}
-		}
-		objects[s.at.on.def.Name] = append(objects[s.at.on.def.Name], up)
 	}
-	return objects, abstract
+	return of.at, abstract
 }
 
 // within reports whether two uses of us, all at one path, select different
@@ -228,7 +281,8 @@ func (m *merger) within(us []step) bool {
 	if us[0].at == nil {
 		return true
 	}
-	objects, abstract := split(us)
+	defer m.mem.backTo(m.mem.held)
+	objects, abstract := m.split(us)
 	if m.within(abstract) {
 		return true
 	}
@@ -250,8 +304,9 @@ func (m *merger) between(us, vs []step) bool {
 	if us[0].at == nil {
 		return true
 	}
-	uo, ua := split(us)
-	vo, va := split(vs)
+	defer m.mem.backTo(m.mem.held)
+	uo, ua := m.split(us)
+	vo, va := m.split(vs)
 	if m.between(ua, va) {
 		return true
 	}
@@ -268,49 +323,59 @@ func (m *merger) between(us, vs []step) bool {
 	return false
 }
 
-// appendArguments appends arguments in the order of their names, the fields
+// arrange adds arguments to the scratch in the order of their names, the fields
 // of input objects in the order of theirs, so that what is the same is
 // written the same.
-func appendArguments(dst []byte, as []syntax.Argument) []byte {
-	dst = append(dst, '(')
-	for _, a := range sorted(as) {
-		dst = append(dst, a.Name...)
-		dst = append(dst, ':')
-		dst = appendSorted(dst, &a.Value)
-	}
-	return append(dst, ')')
+func (c *checker) arrange(as []syntax.Argument) {
+	w := &c.scratch
+	w.AppendByte('(')
+	c.sorted(as, func(a *syntax.Argument) {
+		w.AppendText(a.Name)
+		w.AppendByte(':')
+		c.arrangeValue(&a.Value)
+	})
+	w.AppendByte(')')
 }
 
-// appendSorted appends v with the fields of each input object in the order
-// of their names.
-func appendSorted(dst []byte, v *syntax.Value) []byte {
+// arrangeValue adds v to the scratch with the fields of each input object in the
+// order of their names.
+func (c *checker) arrangeValue(v *syntax.Value) {
+	w := &c.scratch
 	switch v.Kind {
 	case syntax.ListValue:
-		dst = append(dst, '[')
+		w.AppendByte('[')
 		for i := range v.List {
-			dst = append(appendSorted(dst, &v.List[i]), ' ')
+			c.arrangeValue(&v.List[i])
+			w.AppendByte(' ')
 		}
-		return append(dst, ']')
+		w.AppendByte(']')
 	case syntax.ObjectValue:
-		dst = append(dst, '{')
-		for _, f := range sorted(v.Fields) {
-			dst = append(dst, f.Name...)
-			dst = append(dst, ':')
-			dst = append(appendSorted(dst, &f.Value), ' ')
-		}
-		return append(dst, '}')
+		w.AppendByte('{')
+		c.sorted(v.Fields, func(f *syntax.Argument) {
+			w.AppendText(f.Name)
+			w.AppendByte(':')
+			c.arrangeValue(&f.Value)
+			w.AppendByte(' ')
+		})
+		w.AppendByte('}')
 	default:
-		return syntax.AppendValue(dst, v)
+		w.Extend(syntax.ValueLen(v), func(dst []byte) ([]byte, error) { return syntax.AppendValue(dst, v), nil })
 	}
 }
 
-// sorted returns as in the order of their names.
-func sorted(as []syntax.Argument) []syntax.Argument {
+// sorted calls each for as in the order of their names.
+func (c *checker) sorted(as []syntax.Argument, each func(a *syntax.Argument)) {
 	byName := func(a, b syntax.Argument) int { return strings.Compare(a.Name, b.Name) }
-	if slices.IsSortedFunc(as, byName) {
-		return as
+	if !slices.IsSortedFunc(as, byName) {
+		size := jsonval.ListSize[syntax.Argument](len(as))
+		if !c.mem.take(size) {
+			return
+		}
+		defer c.mem.Release(size)
+		as = slices.Clone(as)
+		slices.SortFunc(as, byName)
 	}
-	as = slices.Clone(as)
-	slices.SortFunc(as, byName)
-	return as
+	for i := range as {
+		each(&as[i])
+	}
 }

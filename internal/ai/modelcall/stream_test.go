@@ -782,10 +782,10 @@ func TestAnswerTakesMemory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		held := x.Budget.Reserved
+		x.Budget.Limit = held + 1<<10
 		texts := a.Texts()
 		mask(texts)
-		held := x.Budget.Reserved
-		x.Budget.Limit = held + 1
 		if err := texts.Apply(t.Context(), x); !errors.Is(err, filter.ErrBudget) || x.Body(t) != s.body(t) || x.Budget.Reserved != held {
 			t.Errorf("Apply without room = %v, and %d bytes are reserved, want filter.ErrBudget and %d", err, x.Budget.Reserved, held)
 		}

@@ -49,6 +49,8 @@ func (*budget) AwaitStream(_ context.Context, _, most int64, _ emit.Stripe) (int
 
 func (*budget) ReleaseStream(int64, emit.Stripe) {}
 
+func (*budget) BesideStream(_ int64, _ emit.Stripe, move func()) { move() }
+
 // stream opens a stream of r with the Policies of leg and the client chain.
 func (h *harness) stream(r *Run, leg *snapshot.LegStream, deliver func([]byte)) *stream.Stream {
 	h.t.Helper()

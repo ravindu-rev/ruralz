@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // Result is what a query, a mutation or one event of a subscription came to.
@@ -42,7 +43,9 @@ type held struct {
 	// before those of the engine, nil for none.
 	event []byte
 
-	out    []byte
+	// out is the text. Each piece counts toward the bound of memory before it is
+	// written, and memory has the array that it is written into.
+	out    jsonval.Buffer
 	errors int
 	causes []error
 	// top is the place that all paths begin at, nil until one is needed, and
@@ -55,6 +58,14 @@ type held struct {
 	pieces         int
 	listed, quoted bool
 	err            error
+}
+
+// newHeld returns a result of c without anything, in the memory of b.
+func newHeld(c *Call, b *graphql.Budget) *held {
+	h := &held{call: c, memory: b}
+	h.out.Reset(b, 0)
+	h.out.Grow(512)
+	return h
 }
 
 // errPieces is for an engine that writes in another way than the one that
@@ -75,37 +86,31 @@ func (h *held) Write(p []byte) (int, error) {
 	switch {
 	case h.quoted:
 		h.quoted = false
-	case h.pieces == 3 && string(h.out) == `{"` && string(p) == "errors":
+	case h.pieces == 3 && string(h.out.Bytes()) == `{"` && string(p) == "errors":
 		h.listed = true
 		h.add(p)
-	case h.pieces == 3 && string(h.out) == `{"` && string(p) == "data":
-		if h.event != nil {
-			h.text(`errors":[`)
-			h.reported(h.event, h.call.opening.from)
-			h.text(`],"`)
+	case h.pieces == 3 && string(h.out.Bytes()) == `{"` && string(p) == "data":
+		if h.event != nil || h.of != nil && h.of.lists != nil {
+			h.text(`errors":`)
+			h.all(nil)
+			h.text(`,"`)
 		}
 		h.add(p)
 	case h.pieces == 3, h.pieces == 6 && h.listed && !isList(p):
 		h.odd(errPieces)
 	case h.pieces == 6 && h.listed:
-		h.text("[")
-		if h.event != nil {
-			h.reported(h.event, h.call.opening.from)
-		}
-		h.engine(p)
-		h.text("]")
+		h.all(p)
 	case bytes.HasPrefix(p, []byte(schemaMark)):
 		value, ok := h.call.introspected[string(p[len(schemaMark):])]
-		before, quote := bytes.CutSuffix(h.out, []byte(`"`))
-		if !ok || !quote || len(value) == 0 {
+		text := h.out.Bytes()
+		if !ok || !bytes.HasSuffix(text, []byte(`"`)) || len(value) == 0 {
 			h.odd(errPieces)
 			break
 		}
-		// The value has the place of the quote before it, and its byte.
-		if h.err = h.memory.Take(int64(len(value) - 1)); h.err == nil {
-			h.out = append(h.out[:len(before)], value...)
-			h.quoted = true
-		}
+		// The value begins in the place of the quote before it.
+		text[len(text)-1] = value[0]
+		h.add(value[1:])
+		h.quoted = true
 	default:
 		h.add(p)
 	}
@@ -115,11 +120,27 @@ func (h *held) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// all writes the list of the errors: those of an event, then those in list, which the
+// engine has written, nil for none, and then those of the lists that are null in others.
+func (h *held) all(list []byte) {
+	h.text("[")
+	if h.event != nil {
+		h.reported(h.event, h.call.opening.from)
+	}
+	if list != nil {
+		h.engine(list)
+	}
+	if h.of != nil && h.of.lists != nil {
+		h.engine(h.of.lists)
+	}
+	h.text("]")
+}
+
 // nothing writes a result that has the errors of an event and no data.
 func (h *held) nothing() {
-	h.text(`{"errors":[`)
-	h.reported(h.event, h.call.opening.from)
-	h.text(`],"data":null}`)
+	h.text(`{"errors":`)
+	h.all(nil)
+	h.text(`,"data":null}`)
 }
 
 // fail keeps err, if it is one, as the reason why there is no result, unless
@@ -138,16 +159,37 @@ func (h *held) odd(why error) {
 	}
 }
 
-func (h *held) text(s string) { h.add([]byte(s)) }
+// text adds s to the result, once there is room for it.
+func (h *held) text(s string) {
+	if h.counts(len(s)) {
+		h.out.AppendText(s)
+		h.fail(h.out.Err())
+	}
+}
 
-// add adds p to the result, once there is memory for it.
+// add is text for bytes.
 func (h *held) add(p []byte) {
-	if h.err != nil {
-		return
+	if h.counts(len(p)) {
+		h.out.Append(p)
+		h.fail(h.out.Err())
 	}
-	if h.err = h.memory.Take(int64(len(p))); h.err == nil {
-		h.out = append(h.out, p...)
+}
+
+// counts counts n bytes of the result, and reports whether it may have them.
+func (h *held) counts(n int) bool {
+	if h.err == nil {
+		h.err = h.memory.Count(int64(n))
 	}
+	return h.err == nil
+}
+
+// reserve holds n bytes for work on the result, which the caller gives back to
+// memory, and reports whether there are as many.
+func (h *held) reserve(n int64) bool {
+	if h.err == nil {
+		h.err = h.memory.Reserve(n)
+	}
+	return h.err == nil
 }
 
 // end returns the result once all of it is written, or why there is none.
@@ -158,7 +200,14 @@ func (h *held) end() (*Result, error) {
 	if h.err != nil {
 		return nil, h.err
 	}
-	return &Result{Text: h.out, Errors: h.errors, Causes: h.causes}, nil
+	// It may be a while until the client has the text, which has an array of its own
+	// length for that. The Budget gives back all that is held for it.
+	text, _, err := h.out.Take()
+	if err != nil {
+		return nil, err
+	}
+	h.memory.Settle()
+	return &Result{Text: text, Errors: h.errors, Causes: h.causes}, nil
 }
 
 // isList reports whether p is the text of a list.

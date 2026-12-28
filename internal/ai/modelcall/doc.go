@@ -80,10 +80,17 @@
 // method gets, before it is taken, by the bounds of
 // docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic" (Within). What a
 // decoded request or an answer holds stays reserved until the request ends, or
-// until another request takes its place: the Decoder has reserved dialect.Request.Cost
-// for the one that it hands to Call.Decode. Texts.Apply gives back what the change
-// took, and the new body, message or chunk is reserved by the one that takes it. An
-// event of a stream is no larger than limits.maxChunkBytes, and the source of the
-// stream reserves what it takes to read and to show one. A few hundred bytes for
-// each call, attempt and event do not count.
+// until another body takes the place of the one that it was read from: Texts.Apply
+// lets go of it then, and Calls.LetGo does where another Policy has written that
+// body. The Decoder has reserved dialect.Request.Cost for the request that it hands
+// to Call.Decode.
+//
+// A Policy reserves the content that it makes for Text.Set until Texts.Apply has
+// returned. That reserves the new body before it writes it, and the message takes the
+// reservation over (filter.Message.SetReservedBody).
+//
+// An event of a stream is no larger than limits.maxChunkBytes, and the source of the
+// stream reserves what it takes to read one, until the next one or the end of the
+// stream. As long is reserved what the Policies have made of it (Stream.Next,
+// Stream.Close). A few hundred bytes for each call, attempt and event do not count.
 package modelcall

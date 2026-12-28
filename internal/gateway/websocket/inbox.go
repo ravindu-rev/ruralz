@@ -8,14 +8,23 @@ import (
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // codeSlow is the client of a multiplexed session that the Node can hold no
 // messages for: none of the buffer budget is left, or the client takes nothing.
 const codeSlow = "RZ-RT-035"
 
-// messageCost is what a message takes in an inbox beside its payload.
-const messageCost = 64
+const (
+	// messageCost is what a message counts beside its payload among those that
+	// limits.maxChunkBytes has room for in an inbox, so that empty ones fill it too.
+	messageCost = 64
+	// parcelBytes is the memory of a parcel without its data.
+	parcelBytes = 48
+)
+
+// takes returns the memory of a message with a payload of n bytes in an inbox.
+func takes(n int) int { return int(jsonval.AllocSize(int64(n), false)) + parcelBytes }
 
 // inbox has the messages that wait for the client of a multiplexed session. The
 // reader of the shared connection puts them there and waits for nothing, since
@@ -33,7 +42,7 @@ type inbox struct {
 
 	mu sync.Mutex
 	// first is the message that waits longest, and busy says that it is on its
-	// way out. size is what all of them take.
+	// way out. size is what all of them count against max.
 	first, last *parcel
 	busy        bool
 	size        int
@@ -79,7 +88,7 @@ func (b *inbox) put(p payload, lost loss) (now End, err error) {
 		refused = Both(CodeTooLarge, stream.CodeTooLarge)
 	case lost != lossBudget && b.first != nil && b.size+cost > b.max:
 		refused = Both(CodeTryAgain, stream.CodeTooLarge)
-	case lost == lossBudget || !b.held.Reserve(cost):
+	case lost == lossBudget || !b.held.Reserve(takes(n)):
 		refused = Both(CodeTryAgain, codeSlow)
 	}
 	if refused.Status != 0 {
@@ -96,7 +105,7 @@ func (b *inbox) put(p payload, lost loss) (now End, err error) {
 	data, err := p.decode()
 	if err != nil {
 		b.gate.leave()
-		b.held.Release(cost)
+		b.held.Release(takes(n))
 		return End{}, err
 	}
 	m := &parcel{text: !p.binary, data: data}
@@ -175,13 +184,13 @@ func (b *inbox) done() {
 // caller holds mu.
 func (b *inbox) drop() {
 	m := b.first
-	cost := len(m.data) + messageCost
+	n := len(m.data)
 	if b.first = m.next; b.first == nil {
 		b.last = nil
 	}
 	m.data, m.next = nil, nil
-	b.size -= cost
-	b.held.Release(cost)
+	b.size -= n + messageCost
+	b.held.Release(takes(n))
 	b.gate.leave()
 }
 

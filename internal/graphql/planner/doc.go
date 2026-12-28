@@ -71,20 +71,28 @@
 //
 // The caller hands over a graphql.Budget that is for the result alone. The
 // bound of it is the most that the result may have, and its Memory reserves
-// what the result takes, each part before the engine has it:
+// what the result takes, each part before it is made and as large as it is in
+// the heap, so a text is as large as the array that it stands in:
 //
 //   - The texts of the answers, as they come. With that of the event they may
 //     have as many bytes together as the result itself.
-//   - What they become: the values that the engine reads them into, what the
-//     requests for entities say of these, and the errors that the engine writes
-//     for entities without an answer. That is some times the texts, and at most
-//     four times what the result may have, the bound of every decoded body.
+//   - What they become: the values that the engine reads them into, and what
+//     the requests for entities say of these. That is some times the texts, and
+//     at most four times what the result may have, the bound of every decoded
+//     body.
+//   - The errors that the engine writes for values that are missing or do not
+//     fit their field. Behind the requests of each plan is a step of Ruralz's
+//     own that has the data as the engine does next: it goes through that in the
+//     same way, counts these errors, and ends the operation where they alone are
+//     more than the result may have.
 //   - The result, until the Budget is freed. The others go back with the slot.
 //
 // An entity is counted for each object of the result that it stands for. The
 // engine has its values once, but goes through all places of the result, and a
 // few small answers can make millions of those: a list of a thousand times the
-// one object, which has such a list itself.
+// one object, which has such a list itself. What the engine knows an entity by
+// is a number, and the text that the number stands for is only in a request:
+// the engine would have more copies of it than anyone counts.
 //
 // Past a bound the operation ends with the code of the Budget, and without
 // memory with the error of the Memory: the requests that are underway are over,
@@ -96,10 +104,10 @@
 // next returns.
 //
 // So a Leg neither bounds nor reserves an answer. One that opens subscriptions
-// holds each event while next has it, and the bytes of the requests are taken
-// from the Budget of the request, in Planner.Plan. One thing is in no Budget:
-// an error of the engine for each object in which a subgraph has a null where
-// its own schema has none.
+// holds each event while next has it. The Budget of the request, which
+// Planner.Plan has, holds the texts of the requests and the plan itself, for the
+// Cache can let go of that while it runs. In no Budget is what the engine has of
+// its own for a result however large that is, less than 16 KiB (target).
 //
 // # Errors
 //
@@ -113,6 +121,9 @@
 //
 // There is one error for each place in the result. A field that cannot be null
 // and has no value gets none where the request that was to give it has one.
+// An error in a list that is the item of another makes that list null, as any
+// other: the engine panics there, so the step behind the requests has put null
+// in the data, and the error is one of Ruralz's own.
 // And no request says that a value is null where it may be missing for an
 // error: a subgraph would work out a wrong value from that.
 //

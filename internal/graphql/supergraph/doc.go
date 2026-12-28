@@ -57,10 +57,14 @@
 // with every level, and one variable can stand in thousands of places. The
 // depth, the aliases and the points of an operation are therefore counted
 // without expanding it, by sums that stop at graphql.MaxCount, and compared
-// with the limits first. What is written for the request comes from its
-// graphql.Budget, each piece before it is written: the variables, 128 bytes
-// for each field and fragment of the expanded operation, its text, and the
-// answer to __schema and __type.
+// with the limits first. What is written for the request counts toward the
+// bound of its graphql.Budget, each piece before it is written: the variables,
+// 128 bytes for each field and fragment of the expanded operation, its text,
+// and the answer to __schema and __type. The memory of the work is more than
+// these texts, and the Budget holds that apart from the bound: the arrays that
+// the texts stand in, and the maps, lists and records, each before it is made
+// and as large as it is in the heap. Prepared.Drop gives back what only the
+// planner needs, once an operation has its plan.
 //
 // The work of the planner grows faster than the operation, in ways that are
 // known before it begins. A selection that is written once for each object

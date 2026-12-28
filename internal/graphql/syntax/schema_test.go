@@ -231,6 +231,9 @@ func TestAppendValue(t *testing.T) {
 			t.Fatalf("ParseExecutable(%s): %v", src, err)
 		}
 		v := &d.Operations[0].Selections[0].Arguments[0].Value
+		if n := ValueLen(v); n != len(want) {
+			t.Errorf("ValueLen(%s) = %d, want %d", src, n, len(want))
+		}
 		if got := string(AppendValue([]byte("="), v)); got != "="+want {
 			t.Errorf("AppendValue(%s) = %s, want =%s", src, got, want)
 		}

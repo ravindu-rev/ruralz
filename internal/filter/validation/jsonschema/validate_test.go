@@ -6,7 +6,7 @@ package jsonschema
 import (
 	"encoding/json"
 	"errors"
-	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -172,107 +172,88 @@ func TestValidateWithin(t *testing.T) {
 }
 
 // TestValidateReserved covers the reservation of a caller on the request path,
-// such as the arguments of a tool call: what the value and the pass that runs
-// hold is reserved before the library runs, an accepted value keeps its own
-// part until its caller drops it, every refusal leaves nothing reserved, and a
-// value that does not fit is refused as Handle refuses a body.
+// such as the arguments of a tool call: beside the value, whose memory the caller
+// reserved when it decoded it, the pass that runs is reserved before the library
+// runs; nothing of a pass stays reserved, whatever it finds; and a value that does
+// not fit is refused as Handle refuses a body.
 func TestValidateReserved(t *testing.T) {
 	s := mustCompile(t, recordsSchema)
-	decode := func(t *testing.T, body string) (any, int64) {
+	// decode decodes body as a caller does, and records what is reserved after.
+	decode := func(t *testing.T, body string) (v any, held int64, x *recordingExchange, passes *[]int64) {
 		t.Helper()
-		v, cost, err := jsonval.Decode([]byte(body), jsonval.Options{MapObjects: true})
+		x, passes = &recordingExchange{Exchange: &filtertest.Exchange{}}, new([]int64)
+		v, _, held, err := jsonval.NewDecoder(jsonval.Options{MapObjects: true}).DecodeWithin([]byte(body), x.Exchange)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v, cost
+		x.onReserve = func(n int64) { *passes = append(*passes, n) }
+		return v, held, x, passes
 	}
 	failingBody := strings.Replace(records(1000), `"qty":1,`, `"qty":0,`, 1)
 
-	t.Run("an accepted value stays reserved", func(t *testing.T) {
+	t.Run("an accepted value", func(t *testing.T) {
 		body := records(10)
-		v, cost := decode(t, body)
 		_, scan := scanBody(t, s, body)
-		x := &recordingExchange{Exchange: &filtertest.Exchange{}}
-		var asked int64
-		x.onReserve = func(n int64) { asked += n }
-		held, loc, ok, err := s.ValidateReserved(v, cost, testLimit, x)
-		if !ok || loc != "" || err != nil {
+		v, held, x, passes := decode(t, body)
+		if loc, ok, err := s.ValidateReserved(v, held, testLimit, x); !ok || loc != "" || err != nil {
 			t.Fatalf("ValidateReserved = %q, %v, %v, want it accepted", loc, ok, err)
 		}
-		if want := cost + scan.extra; held != want || x.Budget.Reserved != want {
-			t.Errorf("held %d, reserved %d, want the %d bytes of the value", held, x.Budget.Reserved, want)
-		}
-		if want := held + scan.decideMemory(); asked != want {
-			t.Errorf("reserved %d while it ran, want %d with the working set", asked, want)
-		}
-		x.Release(held)
-		if x.Budget.Reserved != 0 {
-			t.Errorf("%d bytes left after the release of held", x.Budget.Reserved)
+		if want := []int64{scan.decideMemory()}; !slices.Equal(*passes, want) || x.Budget.Reserved != held {
+			t.Errorf("reserved %d and left %d, want %d and the %d bytes of the value", *passes, x.Budget.Reserved, want, held)
 		}
 	})
-	t.Run("a refused value leaves nothing", func(t *testing.T) {
-		v, cost := decode(t, failingBody)
+	t.Run("a refused value", func(t *testing.T) {
 		_, scan := scanBody(t, s, failingBody)
-		x := &recordingExchange{Exchange: &filtertest.Exchange{}}
-		var asked int64
-		x.onReserve = func(n int64) { asked += n }
-		held, loc, ok, err := s.ValidateReserved(v, cost, testLimit, x)
-		if ok || loc != "/$defs/item/properties/qty/minimum" || err != nil {
+		v, held, x, passes := decode(t, failingBody)
+		if loc, ok, err := s.ValidateReserved(v, held, testLimit, x); ok || loc != "/$defs/item/properties/qty/minimum" || err != nil {
 			t.Errorf("ValidateReserved = %q, %v, %v, want the failing keyword", loc, ok, err)
 		}
-		if want := cost + scan.extra + scan.locateMemory(); scan.locateMemory() <= scan.decideMemory() || asked != want {
-			t.Errorf("reserved %d while it ran, want %d with the location pass", asked, want)
-		}
-		if held != 0 || x.Budget.Reserved != 0 {
-			t.Errorf("held %d, %d bytes left, want none", held, x.Budget.Reserved)
+		if want := []int64{scan.decideMemory(), scan.locateMemory() - scan.decideMemory()}; !slices.Equal(*passes, want) || x.Budget.Reserved != held {
+			t.Errorf("reserved %d and left %d, want %d and the %d bytes of the value", *passes, x.Budget.Reserved, want, held)
 		}
 	})
 	t.Run("no room for the location pass", func(t *testing.T) {
-		v, cost := decode(t, failingBody)
-		x := &recordingExchange{Exchange: &filtertest.Exchange{}, reserveErr: filter.ErrBudget, reserveFrom: 2}
-		held, loc, ok, err := s.ValidateReserved(v, cost, testLimit, x)
-		if held != 0 || ok || loc != "" || err != nil || x.calls != 2 || x.Budget.Reserved != 0 {
-			t.Errorf("ValidateReserved = %d, %q, %v, %v after %d reservations, %d bytes left, want not ok at the root", held, loc, ok, err, x.calls, x.Budget.Reserved)
+		v, held, x, _ := decode(t, failingBody)
+		x.reserveErr, x.reserveFrom = filter.ErrBudget, 2
+		if loc, ok, err := s.ValidateReserved(v, held, testLimit, x); ok || loc != "" || err != nil || x.calls != 2 || x.Budget.Reserved != held {
+			t.Errorf("ValidateReserved = %q, %v, %v after %d reservations, %d bytes left, want not ok at the root", loc, ok, err, x.calls, x.Budget.Reserved)
 		}
 		// A location pass past the working-set limit never asks for room.
-		x = &recordingExchange{Exchange: &filtertest.Exchange{}}
-		if _, loc, ok, err := s.ValidateReserved(v, cost, 1000, x); ok || loc != "" || err != nil || x.calls != 1 || x.Budget.Reserved != 0 {
+		v, held, x, _ = decode(t, failingBody)
+		if loc, ok, err := s.ValidateReserved(v, held, 1000, x); ok || loc != "" || err != nil || x.calls != 1 || x.Budget.Reserved != held {
 			t.Errorf("a location pass over the limit: %q, %v, %v after %d reservations, %d bytes left", loc, ok, err, x.calls, x.Budget.Reserved)
 		}
 	})
 	t.Run("a number out of range", func(t *testing.T) {
-		v, cost := decode(t, `[{"sku":"x","qty":1e1001}]`)
-		x := &recordingExchange{Exchange: &filtertest.Exchange{}}
-		if held, loc, ok, err := s.ValidateReserved(v, cost, testLimit, x); held != 0 || ok || loc != "" || err != nil || x.calls != 0 {
-			t.Errorf("ValidateReserved = %d, %q, %v, %v after %d reservations, want not ok at the root before any", held, loc, ok, err, x.calls)
+		v, held, x, _ := decode(t, `[{"sku":"x","qty":1e1001}]`)
+		if loc, ok, err := s.ValidateReserved(v, held, testLimit, x); ok || loc != "" || err != nil || x.calls != 0 {
+			t.Errorf("ValidateReserved = %q, %v, %v after %d reservations, want not ok at the root before any", loc, ok, err, x.calls)
 		}
 	})
-	t.Run("no room for the value", func(t *testing.T) {
-		v, cost := decode(t, records(10))
+	t.Run("no room for the decision pass", func(t *testing.T) {
 		for name, reason := range map[string]error{"the budget": filter.ErrBudget, "another error": errors.New("boom")} {
-			x := &recordingExchange{Exchange: &filtertest.Exchange{}, reserveErr: reason}
-			held, _, ok, err := s.ValidateReserved(v, cost, testLimit, x)
-			if held != 0 || ok || !errors.Is(err, filter.ErrBudget) || !errors.Is(err, reason) || x.Budget.Reserved != 0 {
-				t.Errorf("%s: ValidateReserved = %d, %v, %v, %d bytes left, want filter.ErrBudget", name, held, ok, err, x.Budget.Reserved)
+			v, held, x, _ := decode(t, records(10))
+			x.reserveErr = reason
+			if _, ok, err := s.ValidateReserved(v, held, testLimit, x); ok || !errors.Is(err, filter.ErrBudget) || !errors.Is(err, reason) || x.Budget.Reserved != held {
+				t.Errorf("%s: ValidateReserved = %v, %v, %d bytes left, want filter.ErrBudget", name, ok, err, x.Budget.Reserved)
 			}
 		}
 	})
 	for _, tc := range []struct {
 		name, schema, body string
-		cost, rawLimit     int64
+		held, rawLimit     int64
 		want               error
 	}{
 		{"working set", `{"items":` + oneOfConsts(8) + `}`, denseArray(20000, `"x"`, 0), 0, 1000, errWorkingSetTooLarge},
 		{"work", allOfRefs(800, `{"minProperties":0}`), wideObject(3000), 0, testLimit, errWorkTooLarge},
 		{"nesting", richText, quotes(12), 0, 0, errNestingTooDeep},
 		{"reservation", recordsSchema, records(10), ReservationFactor * testLimit, testLimit, errReservationTooLarge},
-		{"a decoder's charge past the largest number", recordsSchema, records(10), math.MaxInt64, testLimit, errReservationTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			x := &recordingExchange{Exchange: &filtertest.Exchange{}}
-			held, _, ok, err := mustCompile(t, tc.schema).ValidateReserved(decodeInstance(t, tc.body), tc.cost, tc.rawLimit, x)
-			if held != 0 || ok || !errors.Is(err, tc.want) || !errors.Is(err, filter.ErrTooLarge) || x.calls != 0 {
-				t.Errorf("ValidateReserved = %d, %v, %v after %d reservations, want %v before any", held, ok, err, x.calls, tc.want)
+			_, ok, err := mustCompile(t, tc.schema).ValidateReserved(decodeInstance(t, tc.body), tc.held, tc.rawLimit, x)
+			if ok || !errors.Is(err, tc.want) || !errors.Is(err, filter.ErrTooLarge) || x.calls != 0 {
+				t.Errorf("ValidateReserved = %v, %v after %d reservations, want %v before any", ok, err, x.calls, tc.want)
 			}
 		})
 	}

@@ -48,10 +48,17 @@ func (d *drawing) tree(n *resolve.FetchTreeNode) {
 			d.fetch(child.Item)
 		}
 		d.turn++
+	case isLookout(n.Item):
 	default:
 		d.fetch(n.Item)
 		d.turn++
 	}
+}
+
+// isLookout reports whether item is what is behind the requests.
+func isLookout(item *resolve.FetchItem) bool {
+	f, ok := item.Fetch.(*resolve.EntityFetch)
+	return ok && f.DataSource == nil
 }
 
 func (d *drawing) fetch(item *resolve.FetchItem) {
