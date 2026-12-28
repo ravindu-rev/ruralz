@@ -41,6 +41,9 @@ type epState struct {
 
 var _ snapshot.SharedEndpoint = (*epState)(nil)
 
+// Identity implements snapshot.SharedEndpoint.
+func (e *epState) Identity() string { return e.identity }
+
 // Enter implements snapshot.SharedEndpoint.
 func (e *epState) Enter() { e.sessions.Add(1) }
 

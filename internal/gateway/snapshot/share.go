@@ -16,6 +16,11 @@ import (
 // Upstream asks for a place on one where another leg opens a connection of its
 // own, once for each attempt, with the Endpoint that balancing picked for it.
 type Sharer interface {
+	// Admit says whether the request may have a place on the connection to the
+	// Endpoint e of the Upstream of that name, before the leg asks Join for one. It
+	// runs on the goroutine of the leg, which ends with err and without an attempt
+	// when there is no place for this request, whatever the connection.
+	Admit(ctx context.Context, upstream string, e SharedEndpoint) error
 	// Join returns a place on the connection to the Endpoint e of the Upstream
 	// of that name, which is the Body of the 101 the leg returns; closing it
 	// gives the place back. While there is no connection, one caller gets the
@@ -29,6 +34,8 @@ type Sharer interface {
 // as it stays in its Upstream's set, so two of them compare equal when they are
 // one. It counts the sessions on it, for the balancer.
 type SharedEndpoint interface {
+	// Identity names the Endpoint, as UpstreamResponse.Endpoint does.
+	Identity() string
 	// Enter counts a session, and Leave ends that.
 	Enter()
 	Leave()

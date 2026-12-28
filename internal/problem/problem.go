@@ -68,7 +68,7 @@ func Title(code string, status int) string {
 	case "RZ-RT-007":
 		return "Route timeout before any Upstream attempt"
 	case "RZ-RT-008":
-		return "CORS preflight rejected"
+		return "Cross-origin request rejected"
 	case "RZ-RT-009":
 		return "Request body failed validation"
 	case "RZ-RT-010":

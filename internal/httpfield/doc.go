@@ -64,6 +64,11 @@
 // text in another charset than UTF-8, and [NamesCoding] the content that is not
 // the bytes a message carries.
 //
+// # Authorities
+//
+// [SameAuthority] compares the host and port that two fields name, such as those of
+// Host and Origin.
+//
 // # Query editor
 //
 // [Query] edits a raw query string without reordering or re-encoding the

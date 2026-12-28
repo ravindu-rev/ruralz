@@ -137,6 +137,9 @@ func (b *ledger) BesideStream(n int64, s emit.Stripe, move func()) {
 // desk is an Endpoint that counts the sessions on it.
 type desk struct{ sessions atomic.Int64 }
 
+// Identity implements snapshot.SharedEndpoint.
+func (*desk) Identity() string { return "10.0.0.1:80" }
+
 // Enter implements snapshot.SharedEndpoint.
 func (d *desk) Enter() { d.sessions.Add(1) }
 
@@ -222,6 +225,9 @@ func newLobby(t *testing.T, mods ...func(*lobbyOptions)) *lobby {
 
 // Forward implements snapshot.Forwarder.
 func (l *lobby) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+	if err := o.Shares.Admit(ctx, "chat", l.ep); err != nil {
+		return nil, err
+	}
 	place, d, err := o.Shares.Join(ctx, "chat", l.ep)
 	if d != nil {
 		place, err = l.open(ctx, d)
@@ -229,7 +235,7 @@ func (l *lobby) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.Up
 	if err != nil {
 		return nil, err
 	}
-	return &snapshot.UpstreamResponse{Status: http.StatusSwitchingProtocols, Header: http.Header{}, Body: place, Upstream: "chat"}, nil
+	return &snapshot.UpstreamResponse{Status: http.StatusSwitchingProtocols, Header: http.Header{}, Body: place, Upstream: "chat", Live: true}, nil
 }
 
 // open is the attempt of a leg that opens the connection.
@@ -344,6 +350,8 @@ type visit struct {
 	// response Phases leave of the 101.
 	refused error
 	answer  *snapshot.Reply
+	// gone is a client that went away before the response Phases ran.
+	gone bool
 	// bare is a session in direct mode, whose messages no Policy subscribes to.
 	bare   bool
 	cancel context.CancelCauseFunc
@@ -351,9 +359,10 @@ type visit struct {
 	// What the Server said is read once it is done.
 
 	// failed is the error that the client got its answer for, and answered says
-	// that there was one.
+	// that there was one. asked are the responses that the response Phases got.
 	failed   error
 	answered bool
+	asked    []snapshot.UpstreamResponse
 	// status and code are the record of the session, and in and out count its
 	// messages.
 	status  int
@@ -400,7 +409,11 @@ func (v *visit) Apart(context.Context) (*snapshot.Apart, error) {
 
 // Respond implements snapshot.Call.
 func (v *visit) Respond(_ context.Context, u *snapshot.UpstreamResponse) (snapshot.Reply, bool) {
-	if v.answer != nil {
+	v.asked = append(v.asked, *u)
+	switch {
+	case v.gone:
+		return snapshot.Reply{}, false
+	case v.answer != nil:
 		return *v.answer, true
 	}
 	return snapshot.Reply{Status: u.Status, Header: u.Header}, true

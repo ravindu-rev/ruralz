@@ -345,6 +345,8 @@ A `cors` Policy answers the CORS protocol of the Fetch standard in its Filter cl
 
 An origin is allowed when `allowOrigins` lists it byte for byte, `null` included, or holds `*`; `Access-Control-Allow-Origin` is `*` when `allowOrigins` holds `*`, else the request's origin. The wildcards `*` and the `null` origin are for requests without credentials: a browser does not honor them for credentialed requests, so validation refuses them with `allowCredentials: true`. Methods match byte for byte. `onResponse` adds `Origin` to `Vary` on every response of the Route, CORS request or not, unless `Vary` lists `Origin` or `*`, so caches keep the variants apart. The fields and their validation are registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents).
 
+A browser holds a WebSocket session to none of this, so the Node itself checks the fields of the 101 for the sessions whose handshake it answers ([Pages of other origins](07-multi-protocol.md#pages-of-other-origins)).
+
 ### Streaming
 
 Bodies stream unless the gate and tee rules of [Body buffering and limits](02-configuration-model.md#body-buffering-and-limits) require reading them whole. A declared `Content-Length` above `limits.maxRequestBodyBytes` gets 413 `RZ-RT-003` before the handler reads any of the body: on HTTP/1.1, `net/http` sends it at once and closes the connection after it when the request expects `100-continue` or more than 256 KiB of the body remain, and otherwise first reads and discards the rest of the body, keeping the connection ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/server.go)); otherwise `limits.maxBufferedBytes` is reserved in 32 KiB increments as bytes arrive (target), and in the same increments for decoded values, before the decoder takes the memory for them, and for whatever else is built from a body. A failed reservation fails a gate with 503 `RZ-RT-004`, or a step under its `optional` rule. Gates cannot take the stream share, 25% of `limits.maxBufferedBytes` (target), so gate traffic never ends a stream.
@@ -717,7 +719,7 @@ A committed event stream carries the problem document in an `error` event; its `
 | RZ-RT-005 | 503 | The Node in-flight ceiling, or the share of it that long-lived operations may hold, is full |
 | RZ-RT-006 | 500 | `match.when` runtime error; no fallthrough |
 | RZ-RT-007 | 504 | Route `timeout` expired before any Upstream attempt |
-| RZ-RT-008 | 403 | Rejected by a `cors` Policy |
+| RZ-RT-008 | 403 | A CORS preflight that a `cors` Policy rejects, or the page of another origin that may not open a WebSocket session the Node itself answers ([Pages of other origins](07-multi-protocol.md#pages-of-other-origins)) |
 | RZ-RT-009 | 400 | Rejected by a `validation.json-schema` Policy |
 | RZ-RT-010 | 404 | A composition ran no step: no `conditional` or `sequential` step's `when` is true |
 | RZ-RT-011 | 503 | A Policy could not decide under `closed` without a code of its own: `cors`, `validation.*`, `headers`, `transform.*`, a recovered fault in an admission or cache Policy, or a Policy's own answer to a gRPC call that is no reply of its method ([Policies on calls](07-multi-protocol.md#policies-on-calls)) |

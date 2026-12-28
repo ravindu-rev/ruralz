@@ -100,6 +100,9 @@ type chat struct {
 	conns []*opened
 }
 
+// Identity implements snapshot.SharedEndpoint.
+func (*chat) Identity() string { return "10.0.0.1:80" }
+
 // Enter implements snapshot.SharedEndpoint.
 func (c *chat) Enter() { c.sessions.Add(1) }
 
@@ -109,6 +112,9 @@ func (c *chat) Leave() { c.sessions.Add(-1) }
 // Forward implements snapshot.Forwarder.
 func (c *chat) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 	if o.Shares != nil {
+		if err := o.Shares.Admit(ctx, "chat", c); err != nil {
+			return nil, err
+		}
 		place, d, err := o.Shares.Join(ctx, "chat", c)
 		if d != nil {
 			place, err = c.open(ctx, d)
@@ -116,7 +122,7 @@ func (c *chat) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.Ups
 		if err != nil {
 			return nil, err
 		}
-		return &snapshot.UpstreamResponse{Status: http.StatusSwitchingProtocols, Header: http.Header{}, Body: place, Upstream: "chat"}, nil
+		return &snapshot.UpstreamResponse{Status: http.StatusSwitchingProtocols, Header: http.Header{}, Body: place, Upstream: "chat", Live: true}, nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

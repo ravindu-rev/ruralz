@@ -24,16 +24,29 @@
 // stream's reservation and limits.maxChunkBytes, both of which count what a
 // compressed message decompresses to.
 //
+// # Pages of other origins
+//
+// A browser opens a WebSocket for any page, and sends the credentials of its user with
+// the handshake. In direct mode the Upstream gets the Origin of that and judges the
+// page. Where the 101 is the Node's own (snapshot.UpstreamResponse.Live), as on a shared
+// connection and for a protocol that the Node speaks itself, nobody behind the Node
+// learns of it, so the Node judges: a page of another origin gets a session only where a
+// browser would let it read the 101, as the response Phases leave that, as the answer to
+// any other request (offer; docs/architecture/07-multi-protocol.md "Pages of other
+// origins"). There is one function for that, so no Server has a rule of its own.
+//
 // # Sessions that share a connection
 //
 // In multiplex mode the sessions of many clients share one connection to an
 // Endpoint, each message in an envelope that names its session
 // (docs/architecture/07-multi-protocol.md "Multiplexing"). A share has the
 // connections of one Route on one snapshot, and the snapshot closes it at its own
-// end. A leg asks it for a place through snapshot.Sharer. The first one to an
-// Endpoint gets the dial instead, whose handshake is no client's, and those that
-// come meanwhile wait for how that goes. A place is a seat, the Body of the 101 of
-// its leg, and gives itself back when it is closed.
+// end. A leg asks it for a place through snapshot.Sharer, once Admit of that has let the
+// session in: a page that may have none takes no place and has nobody dial, so the
+// response Phases run before the leg goes on for a page of another origin, and stand for
+// those of the place. The first session to an Endpoint gets the dial instead, whose
+// handshake is no client's, and those that come meanwhile wait for how that goes. A place
+// is a seat, the Body of the 101 of its leg, and gives itself back when it is closed.
 //
 // The connection is a shared. Its loop is a Session of its own without a client,
 // which goes away when the share closes, and has two Tasks. The one that reads
@@ -125,7 +138,7 @@
 // the peer still has CloseTimeout to take what is on its way and the close frame
 // behind it. The request handler's own bound of a client's write (snapshot.
 // LongLived.WriteTimeout), which fails the write and with it the connection,
-// has to be longer by more than that, as that of Server is.
+// has to be longer by more than that, which Admit sees to.
 //
 // # Going away
 //
@@ -139,13 +152,15 @@
 // A protocol whose sessions are none of Server, such as that of GraphQL
 // subscriptions, takes these steps on the request's goroutine:
 //
-//	if gen := Check(c, r); gen != nil { ... }          // before any Phase
-//	// its Phases, Call.LongLived, and what it needs of an Upstream
-//	client, ok := e.Accept(c, r, reply, settings)      // after Call.Respond or Refuse
+//	r, ok := Admit(ctx, c, timeout)                     // Check, the request Phases, Call.LongLived
+//	// what it needs of an Upstream; Fail(ctx, c, err) without
+//	client, ok := e.Welcome(ctx, c, r, res, settings)   // the response Phases, the page, Accept
 //	s := e.NewSession(client, nil, c)
-//	end := s.Run(ctx, read, write)                     // Tasks of its own
+//	end := s.Run(ctx, read, write)                      // Tasks of its own
 //	c.End(int(end.Status), end.Code)
 //
+// Where ok is false the client has its answer. res is a 101 with the subprotocol, and
+// Live where the Node itself speaks the protocol, by which Welcome judges the page.
 // Either hop may be missing, as on both sides of a shared connection. A read Task
 // calls Conn.Next and hands the message to stream.Half.Read, which holds it whole;
 // a write Task takes what waits for the client from a bounded queue and calls

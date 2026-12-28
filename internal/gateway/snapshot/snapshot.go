@@ -949,6 +949,11 @@ type UpstreamResponse struct {
 	// its last step too: what the Response Cache keeps of it comes from a run of the
 	// whole composition and from none of its Upstreams alone.
 	Composed bool
+	// Live says that the header section is the Node's own: that of a session whose
+	// handshake the Node answers itself, so that nobody behind it has judged which page
+	// asks for the session (docs/architecture/07-multi-protocol.md "Pages of other
+	// origins").
+	Live bool
 }
 
 // Switched is the Body of the 101 of a leg to a websocket Upstream, the one

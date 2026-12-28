@@ -69,8 +69,9 @@ func muxing(serve func(c io.ReadWriteCloser)) http.HandlerFunc {
 type commons struct {
 	// hooks are those of the Upstream's Policies on the request that a dial sends.
 	hooks *hooks
-	// apart is what Outbound fails with, and refuse what Open does.
-	apart, refuse error
+	// apart is what Outbound fails with, and refuse what Open does. closed is why a
+	// request gets no place at all.
+	apart, refuse, closed error
 	// settle runs before a dial is over for those who wait, and joined is closed once
 	// both legs of a pair are there.
 	settle func()
@@ -81,6 +82,8 @@ type commons struct {
 	// events are the ends of the dials, with what the hooks last heard of before.
 	events  []string
 	waiting int
+	// asked are the Endpoints that a request asked for a place on.
+	asked []string
 }
 
 // common is the connection to an Endpoint, or the dial of one.
@@ -92,6 +95,13 @@ type common struct {
 
 func newCommons() *commons {
 	return &commons{links: map[snapshot.SharedEndpoint]*common{}, settle: func() {}, joined: make(chan struct{})}
+}
+
+func (c *commons) Admit(_ context.Context, upstream string, ep snapshot.SharedEndpoint) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.asked = append(c.asked, upstream+" "+ep.Identity())
+	return c.closed
 }
 
 func (c *commons) Join(ctx context.Context, _ string, ep snapshot.SharedEndpoint) (io.ReadCloser, snapshot.SharedDial, error) {
@@ -391,6 +401,52 @@ func TestSharedConnection(t *testing.T) {
 	}
 	if got := held(); got != [4]int64{0, 0, 1, 0} || load() != 0 {
 		t.Errorf("after the connection: slots, active connections, durations and in-flight attempts = %v with a load of %d, want 0 0 1 0 with 0", got, load())
+	}
+}
+
+// TestSharedAdmission checks a session that gets no place, whatever the connection: its
+// leg asks for the Endpoint that balancing picked, and ends with the reason before
+// anything is done for it, although it has retries left. That a connection is there
+// already makes no difference.
+func TestSharedAdmission(t *testing.T) {
+	srv := newServer(t, muxing(echo))
+	f := newFixture(t)
+	met := newMetrics()
+	u := sharedUpstream(srv.addr)
+	u.Spec.Retries = nil
+	up := f.upstream(f.compile(nil, Config{Upstream: u, Metrics: met.m}), "chat")
+	c := newCommons()
+	st, _ := up.rt.lookup(srv.addr)
+	refused := func(sessions, dials int64) {
+		t.Helper()
+		c.closed = errcode.Errorf("RZ-RT-008", "no session for this page")
+		o := c.outbound(upgrading("/chat"))
+		r, err := up.Leg(t.Context(), o, Target{})
+		c.closed = nil
+		var le *LegError
+		if r != nil || !errors.As(err, &le) || codeOf(err) != "RZ-RT-008" {
+			t.Fatalf("Leg = %+v, %v; want RZ-RT-008", r, err)
+		}
+		if le.Upstream != "chat" || le.Endpoint != "" || le.Attempts != 0 || le.Kind != resilience.KindNone || o.Reached.Load() {
+			t.Errorf("the leg ended at %q after %d attempts of kind %v, want none", le.Endpoint, le.Attempts, le.Kind)
+		}
+		if n := srv.hits.Load(); n != dials || int64(len(c.list())) != dials || int64(len(met.attempts.list())) != dials || int64(len(f.tracer.list())) != dials {
+			t.Errorf("%d handshakes, dials %q, attempts %q and %d spans, want %d", n, c.list(), met.attempts.list(), len(f.tracer.list()), dials)
+		}
+		if slots, legs := up.rt.res.Bulkhead().InFlight(), up.rt.res.Breaker().Stats().WindowFailures; int64(slots) != dials || legs != 0 || st.inflight.Load() != dials || st.sessions.Load() != sessions {
+			t.Errorf("%d slots, %d failures, %d attempts and %d sessions, want %d, 0, %d and %d", slots, legs, st.inflight.Load(), st.sessions.Load(), dials, dials, sessions)
+		}
+	}
+	refused(0, 0)
+	r, err := up.Leg(t.Context(), c.outbound(upgrading("/chat")), Target{})
+	p := seatedOn(t, r, err, srv.addr, 1)
+	if !r.Live {
+		t.Error("the 101 of a place is not the Node's own")
+	}
+	refused(1, 1)
+	_ = p.Close()
+	if want := slices.Repeat([]string{"chat " + srv.addr}, 3); !slices.Equal(c.asked, want) {
+		t.Errorf("the legs asked for %q, want %q", c.asked, want)
 	}
 }
 

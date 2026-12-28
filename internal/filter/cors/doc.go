@@ -27,7 +27,7 @@
 // Access-Control-Max-Age (maxAge in whole seconds, truncated, when set)
 // and Vary: Origin, Access-Control-Request-Method,
 // Access-Control-Request-Headers. Otherwise the answer is 403 RZ-RT-008,
-// "CORS preflight rejected", without CORS fields
+// "Cross-origin request rejected", without CORS fields
 // (docs/architecture/03-data-plane.md "RZ-RT registry"). A browser lists
 // only CORS-unsafe request headers in Access-Control-Request-Headers, so
 // without allowHeaders only requests whose headers are all CORS-safelisted
@@ -41,7 +41,10 @@
 // any value the Upstream sent, Access-Control-Allow-Credentials when
 // allowCredentials, and Access-Control-Expose-Headers (exposeHeaders, or
 // "*" when it holds "*") when set; otherwise the Policy adds no CORS
-// field.
+// field. A browser holds a WebSocket session to none of that, so package
+// internal/gateway/websocket checks these fields itself for the sessions whose
+// handshake the Node answers (docs/architecture/07-multi-protocol.md "Pages of
+// other origins").
 //
 // An origin is allowed when allowOrigins lists it, byte for byte, or holds
 // "*". Access-Control-Allow-Origin is "*" when allowOrigins holds "*",

@@ -349,6 +349,25 @@ func (g *gateway) open(t testing.TB, p proto, target string, header, answer http
 	return s
 }
 
+// refused checks that the handshake of the session gets 403 RZ-RT-008, as that of a page
+// which may not have the session, and that it is no session in the access record.
+func (s *session) refused(p proto, target string, header http.Header) {
+	s.t.Helper()
+	res := s.ask(p, target, header)
+	if s.client != nil {
+		s.t.Fatalf("a page with the fields %v has a session", header)
+	}
+	body, err := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	wantProblem(s.t, &response{Proto: res.Proto, Status: res.StatusCode, Header: res.Header, Body: body}, http.StatusForbidden, "RZ-RT-008")
+	if rec := s.g.record(s.t, s.trace); rec["status"] != float64(http.StatusForbidden) || rec["code"] != "RZ-RT-008" || rec["messages_in"] != nil {
+		s.t.Errorf("access record %v, want that of a request that was refused", rec)
+	}
+}
+
 // fromClient and fromUpstream are what the Plugin of messagesGuest makes of a
 // message in each direction.
 func fromClient(message string) string   { return "0:" + message }

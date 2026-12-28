@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -58,10 +59,25 @@ func (e *Engine) newShare(upstreams map[string]Settings, maxMessage int64, log *
 	}
 }
 
-// joiner is the share for the legs of one request.
+// joiner is the share for the legs of one request, whose handshake is asks.
 type joiner struct {
 	*share
 	call snapshot.Call
+	asks *http.Request
+}
+
+// Admit implements snapshot.Sharer. Nothing on a shared connection says where the page
+// of a session is from, so the Node judges it, before it takes a place for it or opens
+// a connection: the response Phases run on the 101 that the page would get, which then
+// stands for that of the place.
+func (j joiner) Admit(ctx context.Context, upstream string, ep snapshot.SharedEndpoint) error {
+	if !foreign(j.call, j.asks) {
+		return nil
+	}
+	_, err := offer(ctx, j.call, j.asks, &snapshot.UpstreamResponse{
+		Status: http.StatusSwitchingProtocols, Header: http.Header{}, Upstream: upstream, Endpoint: ep.Identity(), Live: true,
+	})
+	return err
 }
 
 // Join implements snapshot.Sharer.

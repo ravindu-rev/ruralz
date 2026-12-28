@@ -257,6 +257,9 @@ type Source struct {
 	Peer netip.AddrPort
 	// FromHeader is true when IP came from Forwarded or X-Forwarded-For.
 	FromHeader bool
+	// PeerTrusted is true when Peer is one of Gateway.spec.trustedProxies, whose
+	// forwarding fields the Node believes.
+	PeerTrusted bool
 }
 
 // ConnTLS is the TLS state of the client connection.

@@ -34,6 +34,10 @@ type streaming struct {
 	// event stream, or what a Server declared long-lived. unmeasured is set
 	// for the latter, which has no gateway-added time.
 	session, unmeasured bool
+	// left is what the response Phases have left of the Node's own header section of
+	// a session (snapshot.UpstreamResponse.Live), nil before. They run once, so what
+	// the client gets in its place has these fields.
+	left http.Header
 	// counted is set once messages were counted: in came from the client, out
 	// went to it.
 	counted bool

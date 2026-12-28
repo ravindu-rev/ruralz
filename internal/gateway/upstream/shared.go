@@ -67,7 +67,7 @@ func (f *dialFailure) Unwrap() error { return f.err }
 // Endpoint of the session, which gets its place on the connection there; the leg that
 // finds none opens it, and those that come meanwhile wait for that one's attempt. A
 // leg that finds its place sends nothing: it takes no bulkhead slot and counts no
-// attempt.
+// attempt. Nor does one that gets no place at all (snapshot.Sharer.Admit).
 func (ls *legState) join(ctx context.Context, a *resilience.Attempt, end *attemptEnd) (step, *snapshot.UpstreamResponse, error) {
 	*end = ls.begin(ctx, a)
 	ch, ep, ok := ls.choose()
@@ -75,6 +75,10 @@ func (ls *legState) join(ctx context.Context, a *resilience.Attempt, end *attemp
 		end.finish()
 		ls.leg.AbandonAttempt(resilience.GateNoEndpoint)
 		return stepStop, nil, nil
+	}
+	if err := ls.o.Shares.Admit(ctx, ls.u.name, ep); err != nil {
+		end.finish()
+		return ls.unserved(ctx, err)
 	}
 	// The wait for a dial is one for the Upstream, out of gateway-added time.
 	ex := ls.o.Excluder
@@ -98,9 +102,9 @@ func (ls *legState) join(ctx context.Context, a *resilience.Attempt, end *attemp
 	return stepDone, ls.seated(place, ep, o.Attempts), nil
 }
 
-// seated returns the 101 of a session with its place on the connection to ep. It has
-// no header field: those the Endpoint sent are about the connection, which is of no
-// one client.
+// seated returns the 101 of a session with its place on the connection to ep, which is
+// the Node's own. It has no header field: those the Endpoint sent are about the
+// connection, which is of no one client.
 func (ls *legState) seated(place io.ReadCloser, ep *epState, attempts int) *snapshot.UpstreamResponse {
 	if r := ls.o.Reached; r != nil {
 		r.Store(true)
@@ -112,6 +116,7 @@ func (ls *legState) seated(place io.ReadCloser, ep *epState, attempts int) *snap
 		Upstream: ls.u.name,
 		Endpoint: ep.identity,
 		Attempts: attempts,
+		Live:     true,
 	}
 }
 

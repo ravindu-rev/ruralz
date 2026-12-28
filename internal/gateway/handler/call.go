@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -180,8 +181,20 @@ func (c *call) Outbound() *snapshot.Outbound { return c.st.outbound() }
 
 // Respond implements snapshot.Call.
 func (c *call) Respond(ctx context.Context, u *snapshot.UpstreamResponse) (snapshot.Reply, bool) {
-	c.st.legOf(u, nil)
-	return c.reply(ctx, c.st.answered(ctx, u))
+	st := c.st
+	if !u.Live && u.Generated == nil {
+		// No Policy has seen anything of what an Upstream answers.
+		st.left = nil
+	}
+	st.legOf(u, nil)
+	r, ok := c.reply(ctx, st.answered(ctx, u))
+	if ok && u.Live {
+		// What the session does from here on, its leg and its operations, is about the
+		// request.
+		st.left = r.Header
+		st.x.Enter(nil, phase.OnRoute, nil)
+	}
+	return r, ok
 }
 
 // Refuse implements snapshot.Call.
@@ -197,23 +210,41 @@ func (c *call) Fail(ctx context.Context, err error) (snapshot.Reply, bool) {
 	return c.reply(ctx, c.st.failed(err))
 }
 
-// reply runs the response Phases on the client response of kind and returns
-// what they left; false for an aborted request, which gets none. The reply of a
-// unary call whose client gets its JSON form may not have one any more, now that a
-// Policy changed it, and is refused then. The handler closes the response's
-// stream as it ends the request.
+// reply runs the response Phases on the client response of kind, unless they have run
+// on a header section before it, and returns what they left; false for an aborted
+// request, which gets none. The reply of a unary call whose client gets its JSON form
+// may not have one any more, now that a Policy changed it, and is refused then. The
+// handler closes the response's stream as it ends the request.
 func (c *call) reply(ctx context.Context, kind executor.ResponseKind) (snapshot.Reply, bool) {
 	st := c.st
 	if st.abort {
 		return snapshot.Reply{}, false
 	}
-	st.run.Response(ctx, kind)
+	if st.left != nil {
+		st.carryOver()
+	} else {
+		st.run.Response(ctx, kind)
+	}
 	if err := st.x.ReadyReply(); err != nil {
 		refused := st.nodeResponse(replyCode(err))
 		refused.Detail = detailOf(err)
 		st.x.SetGenerated(refused)
 	}
 	return st.x.Reply(), true
+}
+
+// carryOver gives the client response the header fields that the response Phases have
+// left of the header section it comes after (streaming.left), unless it has them itself.
+// They have run for this one too. An error gets no subprotocol, which only a session
+// has.
+func (st *state) carryOver() {
+	r := st.x.Reply()
+	for name, lines := range st.left {
+		if _, ok := r.Header[name]; ok || r.Generated && name == handshake.FieldProtocol {
+			continue
+		}
+		r.Header[name] = lines
+	}
 }
 
 // replyCode returns the RZ code of a reply that was refused with err.

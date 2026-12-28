@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -34,6 +35,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/statestore/memory"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -74,14 +76,17 @@ type served struct {
 }
 
 // newServed returns a Node whose Upstreams answer with answer, and whose Policies
-// of the types in replace are built by the Factories there.
-func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, answer func(sent) reply) *served {
+// of the types in replace are built by the Factories there, on a kit that mods change.
+func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, answer func(sent) reply, mods ...func(*kitOptions)) *served {
 	t.Helper()
 	tools, err := sharedPreview()
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &served{kit: newKit(t, func(o *kitOptions) { o.decode = true }), tools: tools, ups: &upstreams{answer: answer}}
+	n := &served{
+		kit: newKit(t, append(mods, func(o *kitOptions) { o.decode = true })...), tools: tools,
+		ups: &upstreams{t: t, answer: answer, sockets: make(chan *socket, 256)},
+	}
 	meter, err := aggregate.New(aggregate.Options{Clock: n.clk, Stripes: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -200,6 +205,8 @@ type reply struct {
 	status int
 	header http.Header
 	body   string
+	// live, unless it is nil, is a body that goes on, in the place of body.
+	live io.ReadCloser
 	// err is the error of a transport that gets no answer.
 	err error
 }
@@ -209,12 +216,34 @@ func jsonReply(body string) reply {
 	return reply{status: http.StatusOK, header: http.Header{"Content-Type": {"application/json"}}, body: body}
 }
 
+// socket is the end of an Upstream of a connection that a leg has opened there, whose
+// part the test plays.
+type socket struct {
+	*wspeer.Peer
+	// asked is the opening handshake.
+	asked sent
+}
+
 // upstreams is the transport of every Upstream of a Node. It keeps what they are
 // sent, in order.
 type upstreams struct {
+	t      *testing.T
 	answer func(sent) reply
-	mu     sync.Mutex
-	got    []sent
+	// sockets has the connections of the handshakes that were answered with a 101.
+	sockets chan *socket
+	mu      sync.Mutex
+	got     []sent
+}
+
+// opens is the answer of an Upstream that opens the connection which the handshake s asks
+// for, with the subprotocol that this offers.
+func (u *upstreams) opens(s sent) reply {
+	near, far := net.Pipe()
+	u.sockets <- &socket{wspeer.NewServer(u.t, far), s}
+	return reply{status: http.StatusSwitchingProtocols, live: near, header: http.Header{
+		"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-Websocket-Accept": {wspeer.Accept(s.header.Get("Sec-Websocket-Key"))},
+		"Sec-Websocket-Protocol": s.header["Sec-Websocket-Protocol"],
+	}}
 }
 
 // RoundTrip implements http.RoundTripper.
@@ -238,9 +267,13 @@ func (u *upstreams) RoundTrip(r *http.Request) (*http.Response, error) {
 	if a.header == nil {
 		a.header = http.Header{}
 	}
+	content, length := a.live, int64(-1)
+	if content == nil {
+		content, length = io.NopCloser(bytes.NewReader([]byte(a.body))), int64(len(a.body))
+	}
 	return &http.Response{
 		Status: http.StatusText(a.status), StatusCode: a.status, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
-		Header: a.header, Body: io.NopCloser(bytes.NewReader([]byte(a.body))), ContentLength: int64(len(a.body)), Request: r,
+		Header: a.header, Body: content, ContentLength: length, Request: r,
 	}, nil
 }
 

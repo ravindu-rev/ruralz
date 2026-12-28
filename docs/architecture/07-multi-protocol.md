@@ -1035,7 +1035,28 @@ A session opens in these steps. Until the last one everything the client gets is
 | 4. The answer | Runs `onUpstreamResponseHeaders` for each attempt and `onResponse` for the last. Any status but 101, from the Upstream or from a Policy, is the response to the client, and no session opens |
 | 5. The 101 | Sends the client the fields those Phases left, the subprotocol the Upstream chose and, when the hop agreed on one, the extension. It commits the session |
 
-The Node judges no `Origin`: a browser sends one with every handshake and no CORS preflight before it, so a `cors` Policy lets the handshake pass and the Upstream decides which pages may open a session. An Upstream's connection that gets no session, since a Policy answered in its place, is closed with 1001.
+An Upstream's connection that gets no session, since a Policy answered in its place, is closed with 1001.
+
+### Pages of other origins
+
+A browser may send a user's cookies and client certificate with a WebSocket handshake whatever page asks for it. No CORS preflight comes before the handshake, and the page reads the whole session whatever the 101 says. So the server has to judge the page by its `Origin`, which a browser sends with every handshake ([source](https://www.rfc-editor.org/rfc/rfc6455#section-10.2)). Who does depends on who answers the handshake:
+
+| Session | Who judges the page |
+|---|---|
+| In direct mode | The Upstream, which gets `Origin` with the client's handshake. The Node judges no `Origin`, and a `cors` Policy lets the handshake pass |
+| On a [shared connection](#shared-connections), or of [GraphQL operations](#subscriptions) | The Node, which answers the handshake itself: nobody behind it learns of the page |
+
+The Node gives a session to three kinds of handshake:
+
+- One without `Origin`, whose client is no page of a browser.
+- One whose `Origin` is the origin that it was sent to: the same scheme, host and port, where a default port equals none.
+- One of any other origin, `null` included, whose page a browser would let read the answer to the same `GET` over HTTP. The 101 as the response Phases leave it has to pass the CORS check of the Fetch standard ([source](https://fetch.spec.whatwg.org/#concept-cors-check)): `Access-Control-Allow-Origin` is that origin, or `*` for a handshake without credentials. With a `Cookie` or `Authorization` field, which counts also where a Policy took it off, or a client certificate of the connection, it needs the origin by name and `Access-Control-Allow-Credentials: true`.
+
+So a `cors` Policy admits a page with its origin in `allowOrigins`, `GET` in `allowMethods` and, where credentials come along, `allowCredentials: true`; a `headers` Policy that sets these fields does as well. Every other handshake, one with two `Origin` lines included, is 403 `RZ-RT-008`. It opens no session and no connection to the Upstream, takes no place on one, and gives its in-flight unit back.
+
+Behind a peer in `Gateway.spec.trustedProxies` the origin that the handshake was sent to is the one the proxy reports: `proto` and `host` of the `Forwarded` element that gave `source.ip`, else the first value of `X-Forwarded-Proto` and of `X-Forwarded-Host`, else what the Node got itself. A load balancer that ends TLS therefore belongs in that list and sends one of these fields. Without them the pages of its own site, which came over `https`, are of another origin to the Node, and only a `cors` Policy admits them. A page can set none of these fields in a handshake.
+
+The response Phases run once for a session. On a shared connection they run before the dial where the page is of another origin, on the 101 that it would get, and the 101 or the error that follows has the fields that they left. They run again in one case: the breaker or the bulkhead of an Upstream in `multiplex` mode refuses the dial, and the leg goes on to an Upstream of the Route in direct mode, whose 101 is its own.
 
 ### Messages and frames
 
@@ -1091,7 +1112,7 @@ The multiplexer mode, Planned (M3: WebSocket and SSE), keeps one Upstream connec
 | Handshake | A request of the Node's own, `GET /`, which offers the subprotocol `ruralz.mux.v1` and, with `compression`, permessage-deflate. It has nothing of a client: no header field, `Origin`, credential or address. An Endpoint that answers with anything but a 101 that selects the subprotocol fails the attempt with error kind `reset`, and no client sees that answer |
 | Phases | The Policies of the Upstream run once, on this handshake, without a Consumer or claims: `onUpstreamRequest` and `onUpstreamResponseHeaders`. They give it the fields and credentials that the Upstream asks for, or a path other than `/` through `transform.request` (OQ-multi-protocol-28). Those of the Gateway and the Route run for each client, at the upgrade and in `onChunk` |
 | Later sessions | A session that finds the connection open sends the Upstream nothing before its 101. No breaker, retry budget or bulkhead applies, and no attempt counts in the metrics |
-| A client's 101 | It holds what the Policies of the Gateway and the Route set, and no field of the Endpoint. The subprotocols a client offers go unanswered unless one of these Policies sets `Sec-WebSocket-Protocol` to one of them (OQ-multi-protocol-27) |
+| A client's 101 | It holds what the Policies of the Gateway and the Route set, and no field of the Endpoint. A page of another origin gets one only where it could read it ([Pages of other origins](#pages-of-other-origins)). The subprotocols a client offers go unanswered unless one of these Policies sets `Sec-WebSocket-Protocol` to one of them (OQ-multi-protocol-27) |
 | Cost | A connection holds one `circuitBreaker.maxConnections` slot and 32 KiB (target) of the stream share while it is open, however many sessions it has, and no in-flight unit |
 | Revisions | Each snapshot has connections of its own, so the sessions of two Revisions never share one |
 
@@ -1525,3 +1546,5 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-45 | Should a transcoded message take a body in a content coding, in either direction? | (a) No: 400 for a request, and `RZ-UP-004` for the response of an API, which is asked for none (current); (b) gzip, as the messages of a call do | multi-protocol | No |
 | OQ-multi-protocol-46 | How does the client of a transcoded request get the trailing metadata of the call? | (a) As trailer fields, which most HTTP clients leave unread (current); (b) As header fields with a prefix, since the response starts only once the call is over; (c) Not at all | multi-protocol | No |
 | OQ-multi-protocol-47 | By whose rules is a request transcoded on a Route with several `grpc` Upstreams? | (a) By those of the first one in the list, for the methods that all of them have (current); (b) By those of the Upstream that is picked, so a request may be a call at one and 404 at another | multi-protocol | No |
+| OQ-multi-protocol-48 | Which pages may open a session whose handshake the Node answers itself? | (a) Those of the origin it was sent to, and those that a browser would let read the answer to the same `GET`, so the `cors` Policy of the Route decides (current); (b) Those in a list of origins beside `websocket.mode` and in `Route.spec.graphql`, apart from `cors`; (c) All, so that a page of any site acts for a user whose cookies reach the Route | multi-protocol | No |
+| OQ-multi-protocol-49 | Which origin was a handshake sent to that comes through a proxy? | (a) The one that a peer in `trustedProxies` reports in `Forwarded`, or in `X-Forwarded-Proto` and `X-Forwarded-Host` (current); (b) Always the scheme and `Host` that the Node got, so a site behind a load balancer that ends TLS needs a `cors` Policy for its own pages | security-and-identity | No |

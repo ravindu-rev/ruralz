@@ -8,10 +8,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -160,6 +163,124 @@ func TestCallRefuse(t *testing.T) {
 			}
 			if ev := k.plan.ListenerHandles(handlertest.ListenerName).Requests.Events(); len(ev) != 1 || ev[0].Status != tt.status || ev[0].Origin != tt.origin {
 				t.Errorf("listener requests = %+v, want one %d of origin %d", ev, tt.status, tt.origin)
+			}
+		})
+	}
+}
+
+// TestCallRespondFirst checks a Server that responds with the Node's own header section
+// before the leg of its session, to know what the Policies make of it. The response
+// Phases run on that, once: whatever the client gets after it has the fields that they
+// left there, beside its own and without the subprotocol where it is an error. Only what
+// an Upstream has sent itself is news to them. In between the exchange is about the
+// request, and the record has the leg that came last.
+func TestCallRespondFirst(t *testing.T) {
+	own := func(endpoint string, attempts int, fields ...string) *snapshot.UpstreamResponse {
+		h := http.Header{}
+		for i := 0; i < len(fields); i += 2 {
+			h.Add(fields[i], fields[i+1])
+		}
+		return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: h, Upstream: "chat", Endpoint: endpoint, Attempts: attempts, Live: true}
+	}
+	respond := func(u func() *snapshot.UpstreamResponse) func(*testing.T, context.Context, snapshot.Call) snapshot.Reply {
+		return func(t *testing.T, ctx context.Context, c snapshot.Call) snapshot.Reply {
+			r, live := c.Respond(ctx, u())
+			if !live {
+				t.Error("the client is reported as gone")
+			}
+			return r
+		}
+	}
+	denied := func() *filter.Response {
+		return &filter.Response{Status: http.StatusForbidden, Code: "RZ-RT-008", Header: http.Header{"X-First": {"its own"}}}
+	}
+	for _, tt := range []struct {
+		name string
+		then func(*testing.T, context.Context, snapshot.Call) snapshot.Reply
+		// status and code are those of the reply, and header what it has beside the
+		// fields of a problem document.
+		status int
+		code   string
+		header http.Header
+		// ran is how often the response Phases run, and endpoint and attempts are
+		// those of the record.
+		ran      int
+		endpoint string
+		attempts int
+	}{
+		{
+			name:   "its session",
+			then:   respond(func() *snapshot.UpstreamResponse { return own("10.0.0.2:80", 1, "X-Place", "2") }),
+			status: http.StatusOK, ran: 1, endpoint: "10.0.0.2:80", attempts: 1,
+			header: http.Header{"X-First": {"1"}, "X-Place": {"2"}, "X-Resp": {"1"}, "Sec-Websocket-Protocol": {"chat"}},
+		},
+		{
+			name: "a leg that failed",
+			then: func(t *testing.T, ctx context.Context, c snapshot.Call) snapshot.Reply {
+				r, live := c.Fail(ctx, &upstream.LegError{Upstream: "chat", Attempts: 2, Err: errUpstream("RZ-UP-001")})
+				if !live {
+					t.Error("the client is reported as gone")
+				}
+				return r
+			},
+			status: http.StatusBadGateway, code: "RZ-UP-001", ran: 1, attempts: 2,
+			header: http.Header{"X-First": {"1"}, "X-Resp": {"1"}},
+		},
+		{
+			name: "a refusal",
+			then: func(_ *testing.T, ctx context.Context, c snapshot.Call) snapshot.Reply {
+				return c.Refuse(ctx, denied())
+			},
+			status: http.StatusForbidden, code: "RZ-RT-008", ran: 1, endpoint: "10.0.0.1:80",
+			header: http.Header{"X-First": {"its own"}, "X-Resp": {"1"}},
+		},
+		{
+			name: "what a Policy of the leg answers",
+			then: respond(func() *snapshot.UpstreamResponse {
+				return &snapshot.UpstreamResponse{Upstream: "chat", Generated: denied()}
+			}),
+			status: http.StatusForbidden, code: "RZ-RT-008", ran: 1,
+			header: http.Header{"X-First": {"its own"}, "X-Resp": {"1"}},
+		},
+		{
+			name: "what an Upstream has sent",
+			then: respond(func() *snapshot.UpstreamResponse {
+				return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{"X-Up": {"1"}}, Upstream: "chat", Endpoint: "10.0.0.3:80", Attempts: 1, Body: http.NoBody}
+			}),
+			status: http.StatusOK, ran: 2, endpoint: "10.0.0.3:80", attempts: 1,
+			header: http.Header{"X-Up": {"1"}, "X-Resp": {"2"}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			k, ran := newKit(t), 0
+			count := filterFunc(func(_ context.Context, _ phase.Phase, x filter.Exchange) filter.Result {
+				ran++
+				x.Message().Header().Set("X-Resp", strconv.Itoa(ran))
+				return filter.Next()
+			})
+			res := k.serveOne(func(ctx context.Context, c snapshot.Call) {
+				r, live := c.Respond(ctx, own("10.0.0.1:80", 0, "X-First", "1", "Sec-Websocket-Protocol", "chat"))
+				if !live || r.Header.Get("X-Resp") != "1" || r.Header.Get("X-First") != "1" {
+					t.Errorf("the first Respond = %+v, %t, want its fields with that of onResponse", r, live)
+				}
+				if path := c.Exchange().Message().Path(); path != "/pkg.Service/Method" {
+					t.Errorf("the message between the two is %q, want the request", path)
+				}
+				r = tt.then(t, ctx, c)
+				got := maps.Clone(r.Header)
+				for _, name := range []string{"Content-Type", "Cache-Control", "Content-Length"} {
+					delete(got, name)
+				}
+				if r.Status != tt.status || r.Code != tt.code || !maps.EqualFunc(got, tt.header, slices.Equal[[]string]) {
+					t.Errorf("the reply is %d %s with %v, want %d %s with %v", r.Status, r.Code, got, tt.status, tt.code, tt.header)
+				}
+				c.Answer(ctx)
+			}, "", handlertest.Policy("count", phase.ClassTransform, v1alpha1.PolicyTypeHeaders, count, phase.OnResponse))
+			if res.Code != tt.status || ran != tt.ran {
+				t.Errorf("answered %d after %d runs of onResponse, want %d after %d", res.Code, ran, tt.status, tt.ran)
+			}
+			if rec := k.record(); rec.Status != tt.status || rec.Code != tt.code || rec.Upstream != "chat" || rec.Endpoint != tt.endpoint || rec.Attempts != tt.attempts {
+				t.Errorf("record = %+v, want %d %s of chat at %q after %d attempts", rec, tt.status, tt.code, tt.endpoint, tt.attempts)
 			}
 		})
 	}

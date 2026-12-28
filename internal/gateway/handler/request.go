@@ -508,7 +508,7 @@ func (st *state) source() filter.Source {
 		peer = ap
 	}
 	res := st.view.trusted.Resolve(peer, st.r.Header)
-	return filter.Source{IP: res.IP, Port: res.Port, Peer: res.Peer, FromHeader: res.FromHeader()}
+	return filter.Source{IP: res.IP, Port: res.Port, Peer: res.Peer, FromHeader: res.FromHeader(), PeerTrusted: res.PeerTrusted}
 }
 
 // connTLS returns the request's TLS state, nil on cleartext.

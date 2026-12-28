@@ -6,18 +6,22 @@ package websocket
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	coder "github.com/coder/websocket"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
+	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/problem"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -34,6 +38,93 @@ const (
 // the least package bufio makes. It reads the frames' headers through one, and
 // writes nothing.
 const tinyBuffer = 16
+
+// guardMargin is what the request handler's own bound of a write to the client
+// has on top of the session's, so that a write past the latter still has
+// CloseTimeout to be taken, with the close frame behind it.
+const guardMargin = CloseTimeout + time.Second
+
+// Admit admits the session that the request of c asks for, whatever its protocol
+// does with the messages: the request is an opening handshake (Check), the request
+// Phases let it pass, and it counts among the long-lived operations from then on.
+// writeTimeout is the longest write bound that the session may have. r is the
+// request as the client sent it, for Welcome. ok is false when no session follows:
+// the client then has its answer.
+func Admit(ctx context.Context, c snapshot.Call, writeTimeout time.Duration) (r *http.Request, ok bool) {
+	r = c.Request(ctx)
+	refused := Check(c, r)
+	for _, ph := range []phase.Phase{phase.OnRequestHeaders, phase.OnRoute} {
+		if refused == nil {
+			refused = c.Phase(ctx, ph)
+		}
+	}
+	if refused != nil {
+		c.Refuse(ctx, refused)
+		c.Answer(ctx)
+		return nil, false
+	}
+	if err := c.LongLived(snapshot.LongLived{WriteTimeout: writeTimeout + guardMargin}); err != nil {
+		Fail(ctx, c, err)
+		return nil, false
+	}
+	return r, true
+}
+
+// Ends of a handshake that have no code of their own.
+var (
+	// errAnswered is a session in whose place a Policy answers.
+	errAnswered = errors.New("websocket: a Policy answers in the place of the session")
+	// errGone is a request that was aborted, because its client went away.
+	errGone = errors.New("websocket: nobody waits for the session any more")
+)
+
+// Fail answers the client, which has no session because of err: with the RZ code of
+// err, or with what a Policy put in the place of the session.
+func Fail(ctx context.Context, c snapshot.Call, err error) {
+	switch {
+	case errors.Is(err, errGone):
+		return
+	case errors.Is(err, errAnswered):
+	default:
+		if _, live := c.Fail(ctx, err); !live {
+			return
+		}
+	}
+	c.Answer(ctx)
+}
+
+// Welcome answers the handshake r, that of Admit, with the 101 res as the response
+// Phases leave it, and returns the hop to the client. ok is false when no session
+// follows: the client then has its answer.
+//
+// The 101 is an Upstream's, which has seen the handshake and has judged it, or the
+// Node's own (snapshot.UpstreamResponse.Live), which not every page may have (offer).
+func (e *Engine) Welcome(ctx context.Context, c snapshot.Call, r *http.Request, res *snapshot.UpstreamResponse, s Settings) (client *Conn, ok bool) {
+	reply, err := offer(ctx, c, r, res)
+	if err != nil {
+		Fail(ctx, c, err)
+		return nil, false
+	}
+	return e.Accept(c, r, reply, s)
+}
+
+// offer runs the response Phases on res, the 101 for the handshake r, that of Admit,
+// and returns what they left of it. err says why there is no session, for Fail. A page
+// of another origin gets the Node's own 101 only if it could read that as the answer to
+// any other request, since its browser asks nobody (docs/architecture/07-multi-protocol.md
+// "Pages of other origins").
+func offer(ctx context.Context, c snapshot.Call, r *http.Request, res *snapshot.UpstreamResponse) (snapshot.Reply, error) {
+	reply, live := c.Respond(ctx, res)
+	switch {
+	case !live:
+		return snapshot.Reply{}, errGone
+	case reply.Generated || reply.Status != http.StatusSwitchingProtocols:
+		return snapshot.Reply{}, errAnswered
+	case res.Live && foreign(c, r) && !readable(c, r, reply.Header):
+		return snapshot.Reply{}, errOrigin
+	}
+	return reply, nil
+}
 
 // Check returns the response that refuses r, the request c serves, as an
 // opening handshake (RFC 6455 section 4.2.1), nil for one that is: 400
@@ -91,8 +182,8 @@ func (e *Engine) Accept(c snapshot.Call, r *http.Request, reply snapshot.Reply, 
 		}
 	}
 	lib, err := coder.Accept(&takeover{ResponseWriter: w, conn: conn}, r, &coder.AcceptOptions{
-		// The origin of a browser's page is for the Policies of the Route, and
-		// for the Upstream, to judge.
+		// Whoever answers the handshake has judged where it comes from: the
+		// Upstream, or offer.
 		InsecureSkipVerify: true, CompressionMode: coder.CompressionDisabled,
 	})
 	if err != nil {

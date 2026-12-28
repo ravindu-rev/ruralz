@@ -15,14 +15,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
-	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
-
-// guardMargin is what the request handler's own bound of a write to the client
-// has on top of the session's, so that a write past the latter still has
-// CloseTimeout to be taken, with the close frame behind it.
-const guardMargin = CloseTimeout + time.Second
 
 // Config is what the Server of a Route is made of.
 type Config struct {
@@ -49,8 +43,8 @@ type Config struct {
 type Server struct {
 	e   *Engine
 	cfg Config
-	// window is the handler's bound of a write to the client, whichever
-	// Upstream the session goes to.
+	// window is the longest write bound of the Upstreams, since a session has its
+	// Upstream only once it is admitted.
 	window time.Duration
 	// share has the connections to the Upstreams in multiplex mode, nil for a
 	// Route without one.
@@ -67,7 +61,7 @@ func (e *Engine) NewServer(cfg Config) *Server {
 	}
 	s := &Server{e: e, cfg: cfg}
 	for _, u := range cfg.Upstreams {
-		s.window = max(s.window, u.WriteTimeout+guardMargin)
+		s.window = max(s.window, u.WriteTimeout)
 		if u.Multiplex && s.share == nil {
 			s.share = e.newShare(cfg.Upstreams, cfg.MaxMessage, cfg.Logger)
 		}
@@ -94,30 +88,17 @@ func (s *Server) Close() error {
 // connection to the Upstream, or takes a place on one; the response Phases run on what
 // it answered; and a 101 begins the session.
 func (s *Server) Serve(ctx context.Context, c snapshot.Call) {
-	r := c.Request(ctx)
-	if gen := Check(c, r); gen != nil {
-		c.Refuse(ctx, gen)
-		c.Answer(ctx)
-		return
-	}
-	for _, ph := range []phase.Phase{phase.OnRequestHeaders, phase.OnRoute} {
-		if gen := c.Phase(ctx, ph); gen != nil {
-			c.Refuse(ctx, gen)
-			c.Answer(ctx)
-			return
-		}
-	}
-	if err := c.LongLived(snapshot.LongLived{WriteTimeout: s.window}); err != nil {
-		fail(ctx, c, err)
+	r, ok := Admit(ctx, c, s.window)
+	if !ok {
 		return
 	}
 	o := c.Outbound()
 	if s.share != nil {
-		o.Shares = joiner{share: s.share, call: c}
+		o.Shares = joiner{share: s.share, call: c, asks: r}
 	}
 	res, err := s.cfg.Forward.Forward(ctx, o)
 	if err != nil {
-		fail(ctx, c, err)
+		Fail(ctx, c, err)
 		return
 	}
 	if res.Generated == nil {
@@ -135,13 +116,6 @@ func (s *Server) Serve(ctx context.Context, c snapshot.Call) {
 	}
 }
 
-// fail answers the client with the RZ code of err.
-func fail(ctx context.Context, c snapshot.Call, err error) {
-	if _, live := c.Fail(ctx, err); live {
-		c.Answer(ctx)
-	}
-}
-
 // direct serves the session whose leg opened the connection sw with the 101 res, in
 // answer to the handshake r.
 func (s *Server) direct(ctx context.Context, c snapshot.Call, r *http.Request, sw snapshot.Switched, res *snapshot.UpstreamResponse) {
@@ -149,20 +123,20 @@ func (s *Server) direct(ctx context.Context, c snapshot.Call, r *http.Request, s
 	up, err := s.e.adopt(ctx, sw, settings)
 	if err != nil {
 		res.Leg.End(ctx)
-		fail(ctx, c, err)
+		Fail(ctx, c, err)
 		return
 	}
 	chunks, err := c.Stream(snapshot.StreamConfig{Leg: res.Leg})
 	if err != nil {
 		up.Dismiss()
 		res.Leg.End(ctx)
-		fail(ctx, c, err)
+		Fail(ctx, c, err)
 		return
 	}
 	if chunks != nil {
 		defer chunks.Close()
 	}
-	client, ok := s.accept(ctx, c, r, res, settings)
+	client, ok := s.e.Welcome(ctx, c, r, res, settings)
 	if !ok {
 		up.Dismiss()
 		return
@@ -179,22 +153,6 @@ func (s *Server) direct(ctx context.Context, c snapshot.Call, r *http.Request, s
 	c.End(int(end.Status), end.Code)
 }
 
-// accept answers the handshake r with the 101 res, as the response Phases leave it,
-// and returns the hop to the client. ok is false when no session follows: the client
-// then has its answer.
-func (s *Server) accept(ctx context.Context, c snapshot.Call, r *http.Request, res *snapshot.UpstreamResponse, settings Settings) (client *Conn, ok bool) {
-	reply, live := c.Respond(ctx, res)
-	if !live {
-		return nil, false
-	}
-	if reply.Generated || reply.Status != http.StatusSwitchingProtocols {
-		// A Policy answers in the place of the session.
-		c.Answer(ctx)
-		return nil, false
-	}
-	return s.e.Accept(c, r, reply, settings)
-}
-
 // multiplexed serves the session that has the place p on a shared connection, in
 // answer to the handshake r. res is the 101 of its leg, which no response Phase of an
 // Upstream's Policy ran on: those run once, on that of the connection
@@ -206,17 +164,17 @@ func (s *Server) multiplexed(ctx context.Context, c snapshot.Call, r *http.Reque
 	chunks, err := c.Stream(snapshot.StreamConfig{Leg: res.Leg, Always: true})
 	if err != nil {
 		res.Leg.End(ctx)
-		fail(ctx, c, err)
+		Fail(ctx, c, err)
 		return
 	}
 	defer chunks.Close()
 	open, err := s.introduce(c.Exchange(), p, chunks, settings.Claims)
 	if err != nil {
 		res.Leg.End(ctx)
-		fail(ctx, c, err)
+		Fail(ctx, c, err)
 		return
 	}
-	client, ok := s.accept(ctx, c, r, res, settings)
+	client, ok := s.e.Welcome(ctx, c, r, res, settings)
 	if !ok {
 		return
 	}

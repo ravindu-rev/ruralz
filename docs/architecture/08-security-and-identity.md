@@ -483,6 +483,8 @@ For both, a `deny` match refuses; otherwise a non-empty `allow` refuses every ad
 
 **Client address** uses two fields: `listeners[].proxyProtocol: true` requires a PROXY protocol v2 header on every connection, whose source replaces the TCP peer, and `Gateway.spec.trustedProxies` lists trusted-proxy CIDRs. Over HTTP/3, Planned (M3: HTTP/3), the peer of a request is the address its QUIC connection has when the request starts: a client may move a connection to another address, which QUIC validates before the connection uses it (RFC 9000 section 9). QUIC carries no PROXY protocol header, so `proxyProtocol: true` beside `http3: true` is RZ-CFG-005. `source.ip` is the peer unless the list holds it; then it is the rightmost `Forwarded` (preferred) or `X-Forwarded-For` address outside the list, from at most 16 parsed (target). A trusted proxy not managing `Forwarded` MUST remove or overwrite a client's `Forwarded` (OQ-security-and-identity-33). Forwarding headers from untrusted peers are overwritten, never appended. Behind a load balancer without either field, `source.ip` controls collapse to one key.
 
+The forwarding fields of a trusted proxy also say which scheme and host the client used. They decide which pages are of the Node's own origin where it judges a WebSocket handshake itself ([Pages of other origins](07-multi-protocol.md#pages-of-other-origins)).
+
 ## Consumers and tiers
 
 A `Consumer` is a Bundle caller identity with credentials, a Tier, Quotas and tags ([Configuration model](02-configuration-model.md#consumer)); authentication binds at most one, readable as `consumer`.

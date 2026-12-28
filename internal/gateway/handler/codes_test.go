@@ -186,24 +186,6 @@ func TestRecordHelpers(t *testing.T) {
 	}
 }
 
-// TestSameAuthority checks the HTTP/2 Host comparison: lowercased, the
-// scheme's default port dropped.
-func TestSameAuthority(t *testing.T) {
-	for _, tt := range []struct {
-		a, b, scheme string
-		want         bool
-	}{
-		{"API.example:443", "api.example", "https", true},
-		{"api.example:80", "api.example", "https", false},
-		{"api.example:80", "api.example", "http", true},
-		{"other.example", "api.example", "http", false},
-	} {
-		if got := sameAuthority(tt.a, tt.b, tt.scheme); got != tt.want {
-			t.Errorf("sameAuthority(%q, %q, %s) = %t, want %t", tt.a, tt.b, tt.scheme, got, tt.want)
-		}
-	}
-}
-
 // TestDateCache checks the Date value: HTTP date format in UTC, one value
 // per second.
 func TestDateCache(t *testing.T) {

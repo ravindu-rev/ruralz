@@ -65,6 +65,8 @@ type sharedRoute struct {
 //     message, and open with the same Plugin under failureMode open;
 //   - fields with Policies that set a field of the request and one of the
 //     response, and the subprotocol;
+//   - pages-ws and pages-wss with a cors Policy for the pages of pageOrigin, with
+//     credentials;
 //   - brief with a timeout of briefTimeout.
 //
 // The one to known asks a client for a token.
@@ -83,6 +85,8 @@ func sharedRoutes() []sharedRoute {
 		{name: "marked-wss", upstream: "wss", policies: "{name: mark}"},
 		{name: "open", upstream: "ws", policies: "{name: mark-open}"},
 		{name: "fields", upstream: "ws", policies: "{name: fields}, {name: answer}"},
+		{name: "pages-ws", upstream: "ws", policies: "{name: pages}"},
+		{name: "pages-wss", upstream: "wss", policies: "{name: pages}"},
 		{name: "brief", upstream: "ws", timeout: briefTimeout},
 	}
 }
@@ -151,7 +155,12 @@ apiVersion: ruralz/v1alpha1
 kind: Policy
 metadata: {name: hub}
 spec: {type: transform.request, config: {set: [{target: path, valueExpression: '"%[4]s"'}]}}
-`, idp.Issuer(), idp.JWKSURL(), chosenProtocol, hubPath)
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: pages}
+spec: {type: cors, config: {allowOrigins: ["%[5]s"], allowMethods: [GET], allowCredentials: true}}
+`, idp.Issuer(), idp.JWKSURL(), chosenProtocol, hubPath, pageOrigin)
 	for _, u := range sharedUpstreams(o) {
 		fmt.Fprintf(&b, `---
 apiVersion: ruralz/v1alpha1
@@ -396,6 +405,7 @@ func TestMultiplexer(t *testing.T) {
 		run  func(t *testing.T, g *multiplexer)
 	}{
 		{"one connection for every client", caseSharedHandshake},
+		{"the pages of other origins", caseSharedPages},
 		{"the clients that come at once", caseSharedCrowd},
 		{"the Policies of the Upstream run once", caseSharedPolicies},
 		{"the subprotocols of a client", caseSharedProtocols},
@@ -421,7 +431,8 @@ func TestMultiplexer(t *testing.T) {
 // what the Endpoint said to it. The Upstream learns of each client in an envelope,
 // each message reaches the session it is of, and one session ends without the other.
 func caseSharedHandshake(t *testing.T, g *multiplexer) {
-	eachHop(t, func(t *testing.T, p proto, route string) {
+	eachHop(t, func(t *testing.T, p proto, upstream string) {
+		route := "pages-" + upstream
 		before := len(g.handshakes(route, 0))
 		l, one := g.connect(t, p, route, http.Header{
 			"Origin": {pageOrigin}, "Cookie": {"session=1"}, "Authorization": {"Bearer none"}, "X-Client-Field": {"dropped"},
@@ -477,6 +488,49 @@ func caseSharedHandshake(t *testing.T, g *multiplexer) {
 		wantSession(t, two.wantOver(alike(1000, "")), route, 2, 2)
 		if n := len(g.handshakes(route, before)); n != 1 {
 			t.Errorf("the Upstream saw %d handshakes for two sessions, want one", n)
+		}
+	})
+}
+
+// caseSharedPages checks which pages have a session on a shared connection, where nobody
+// behind the Node learns of the page: one of the origin that the client asked, and one of
+// another origin that a cors Policy lets read the 101, a cookie included. Any other gets
+// 403 RZ-RT-008 in the place of the 101, and the Upstream hears nothing of it: no
+// connection is opened for the page, and no session begins on one that is open.
+func caseSharedPages(t *testing.T, g *multiplexer) {
+	eachHop(t, func(t *testing.T, p proto, upstream string) {
+		// The client asks for this host (wspeer.Open).
+		own := "http://api.example"
+		if p.isTLS() {
+			own = "https://api.example"
+		}
+		from := func(origin string) http.Header { return http.Header{"Cookie": {"session=1"}, "Origin": {origin}} }
+		for _, tt := range []struct{ name, route, may, mayNot, allowed string }{
+			{"no Policy for pages", upstream, own, pageOrigin, ""},
+			{"a cors Policy", "pages-" + upstream, pageOrigin, "https://evil.conformance.test", pageOrigin},
+		} {
+			t.Log(tt.name)
+			before := len(g.handshakes(tt.route, 0))
+			refused := func() { g.newSession(t).refused(p, sharedTarget(tt.route)+"&refused", from(tt.mayNot)) }
+			refused()
+			if n := len(g.handshakes(tt.route, before)); n != 0 {
+				t.Errorf("the Upstream saw %d handshakes for a page that has no session, want none", n)
+			}
+			l, one := g.connect(t, p, tt.route, from(tt.may))
+			if got := one.header.Get("Access-Control-Allow-Origin"); got != tt.allowed {
+				t.Errorf("the 101 of the page allows the origin %q, want %q", got, tt.allowed)
+			}
+			refused()
+			two := l.join(theOther(p), nil)
+			for _, s := range []*member{one, two} {
+				if s.open.Path != sharedTarget(tt.route) {
+					t.Errorf("the open envelope is %+v, want one of a page that has a session", s.open)
+				}
+				s.works()
+			}
+			if n := len(g.handshakes(tt.route, before)); n != 1 {
+				t.Errorf("the Upstream saw %d handshakes, want one", n)
+			}
 		}
 	})
 }

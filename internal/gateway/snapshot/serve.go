@@ -355,6 +355,13 @@ type Call interface {
 	// Phases run once per request, so a Server calls one of Respond, Refuse
 	// and Fail, once. The handler ends u.Leg once Serve returned; the legs of
 	// responses that go elsewhere, as a session's, the Server ends itself.
+	//
+	// The header section that opens a session is the Node's own (u.Live), so a
+	// Server that has to know what the Policies make of it may respond with it
+	// before the leg of the session. It then calls Respond, Refuse or Fail for how
+	// that came out: the client response gets the header fields that the Phases
+	// have left on the first one, and they do not run again, but for a response
+	// that an Upstream itself has sent.
 	Respond(ctx context.Context, u *UpstreamResponse) (r Reply, ok bool)
 	// Refuse makes gen the client response, runs the response Phases on it
 	// and returns what they left.
