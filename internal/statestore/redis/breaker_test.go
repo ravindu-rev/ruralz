@@ -98,11 +98,8 @@ func TestBreakerClosesAfterPingProbes(t *testing.T) {
 	f := newFixture(t, fixtureOptions{})
 	f.ready()
 	f.openBreaker()
-	f.advanceWhile("the breaker to close", func() bool { return f.d.single.brk.State() == breaker.Closed }, 100*time.Millisecond)
-	if f.logs.count("state store breaker closed") != 1 {
-		t.Fatal("the closing is not logged")
-	}
-	if f.d.Status().BreakerNotClosed {
+	f.advanceWhile("the breaker to close, which is logged last", func() bool { return f.logs.count("state store breaker closed") == 1 }, 100*time.Millisecond)
+	if f.d.single.brk.State() != breaker.Closed || f.d.Status().BreakerNotClosed {
 		t.Fatal("Status still reports the breaker")
 	}
 	c := gcraCall(statestore.DigestOf("k"), oneLimit())

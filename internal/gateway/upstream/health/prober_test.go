@@ -407,6 +407,8 @@ func TestProbesSkipped(t *testing.T) {
 	if started != 1 || skipped != 1 {
 		t.Fatalf("stats %d/%d", started, skipped)
 	}
+	// The timeout of the blocked probe counts from when it runs.
+	waitFor(t, "the blocked probe", func() bool { return s.count() == 1 })
 	// Stop probing: the window drains and the reason clears within a
 	// minute plus a second.
 	h.p.Detach(tr)
