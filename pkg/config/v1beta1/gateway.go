@@ -257,7 +257,7 @@ type StateStore struct {
 	// Nodes is how many Nodes share this State Store and that of cache. The caches size what one Node may write by it. A Node of a Cluster learns the number from Ruralz Control and does not read it; without either, a Node counts with 1000. Driver redis only.
 	// +ruralz:minimum=1
 	Nodes *int32 `json:"nodes,omitempty"`
-	// Cache is a second connection that serves only the Response Cache. Without it the cache shares this connection under the State Store memory protection rules, and a Node warns at startup when it shares it with limit Policies.
+	// Cache is a second connection that serves only the caches: the Response Cache and the Semantic Cache. Without it they share this connection under the State Store memory protection rules, and a Node warns at each activation when they share it with limit Policies.
 	Cache *StateStoreCache `json:"cache,omitempty"`
 }
 
@@ -281,10 +281,11 @@ type StateStoreTLS struct {
 	ClientKey *SecretValue `json:"clientKey,omitempty"`
 }
 
-// StateStoreCache is the State Store connection of the Response Cache: a
-// redis deployment separate from the main State Store, so cache entries
-// never evict Rate Limit, Quota or Token Budget keys. Cache Policies still
-// default their stateStoreTimeout to the main connection's timeout.
+// StateStoreCache is the State Store connection of the Response Cache and
+// the Semantic Cache: a redis deployment separate from the main State Store,
+// so cache entries never evict Rate Limit, Quota or Token Budget keys. Cache
+// Policies still default their stateStoreTimeout to the main connection's
+// timeout.
 type StateStoreCache struct {
 	// Topology is the redis deployment shape.
 	// +ruralz:default=standalone

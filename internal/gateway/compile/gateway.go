@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/clientaddr"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -272,17 +273,24 @@ func altSvc(port int32) []string {
 }
 
 // warningsOf returns the activation warnings: one when the Revision
-// attaches cache and a limit Policy type without stateStore.cache, so the
-// Response Cache shares the connection that holds limit keys
-// (docs/architecture/09-traffic-management-and-resilience.md "Response
-// caching"), then the balancer budget's warnings, by Upstream.
+// attaches cache or ai.semantic-cache and a limit Policy type without
+// stateStore.cache, so that cache entries share the State Store that holds
+// limit keys (docs/architecture/11-scalability-and-distributed-state.md
+// "Distributed caches"), then the balancer budget's warnings, by Upstream.
 func (b *build) warningsOf() []Warning {
 	var out []Warning
-	if b.cachePolicies && b.limitPolicies && (b.gw.Spec.StateStore == nil || b.gw.Spec.StateStore.Cache == nil) {
+	var types, caches []string
+	if b.cachePolicies {
+		types, caches = append(types, string(v1alpha1.PolicyTypeCache)), append(caches, "Response Cache")
+	}
+	if b.semanticPolicies {
+		types, caches = append(types, string(v1alpha1.PolicyTypeAISemanticCache)), append(caches, "Semantic Cache")
+	}
+	if len(types) > 0 && b.limitPolicies && (b.gw.Spec.StateStore == nil || b.gw.Spec.StateStore.Cache == nil) {
 		out = append(out, Warning{
 			Resource: b.gwRes.ResourceID(),
-			Message: "the Revision attaches cache and limit Policies (ratelimit, quota or ai.token-budget) without stateStore.cache: " +
-				"Response Cache entries share the State Store connection that holds limit keys",
+			Message: "the Revision attaches " + strings.Join(types, ", ") + " and limit Policies (ratelimit, quota or ai.token-budget) without stateStore.cache: " +
+				strings.Join(caches, " and ") + " entries share the State Store that holds limit keys",
 		})
 	}
 	if b.set != nil {

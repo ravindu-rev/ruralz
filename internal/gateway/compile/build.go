@@ -108,9 +108,10 @@ type build struct {
 	byKey     map[attachKey]*attachment
 	upstreams []string
 	uses      map[diag.ResourceID][]hub.CELUse
-	// limitPolicies and cachePolicies report a reached ratelimit, quota
-	// or ai.token-budget Policy and a reached cache Policy.
-	limitPolicies, cachePolicies bool
+	// limitPolicies reports a reached ratelimit, quota or ai.token-budget
+	// Policy, cachePolicies a reached cache Policy and semanticPolicies a
+	// reached ai.semantic-cache Policy.
+	limitPolicies, cachePolicies, semanticPolicies bool
 	// semantic is the indexes the Routes' Semantic Caches use.
 	semantic []statestore.SemanticUse
 
@@ -253,6 +254,8 @@ func (b *build) attach(e hub.Entry) {
 		b.limitPolicies = true
 	case v1alpha1.PolicyTypeCache:
 		b.cachePolicies = true
+	case v1alpha1.PolicyTypeAISemanticCache:
+		b.semanticPolicies = true
 	default:
 	}
 }

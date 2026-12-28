@@ -289,8 +289,9 @@ func TestListenerHTTP3(t *testing.T) {
 }
 
 // TestWarnings covers the activation warnings: a Revision whose Routes
-// reach cache and a limit Policy (ratelimit or quota) without
-// stateStore.cache gets one, naming the Gateway; with stateStore.cache, or
+// reach cache or ai.semantic-cache, whichever Routes these are, and a limit
+// Policy (ratelimit, quota or ai.token-budget) without stateStore.cache gets
+// one, naming the Gateway and each of the caches; with stateStore.cache, or
 // without either reached, none; and each Upstream the balancer budget
 // falls back for gets one naming it.
 func TestWarnings(t *testing.T) {
@@ -299,32 +300,46 @@ func TestWarnings(t *testing.T) {
 		"  quotas:\n    - name: daily\n      unit: requests\n      limit: 1000\n      window: 24h\n"
 	cacheSpec := "  stateStore:\n    driver: redis\n    url: {secretRef: {provider: env, name: RURALZ_SECRET_REDIS}}\n" +
 		"    cache:\n      url: {secretRef: {provider: env, name: RURALZ_SECRET_CACHE}}\n"
+	none := []string{"hdr"}
 	for _, tc := range []struct {
 		name, spec string
-		attached   []string
-		want       bool
+		// attached are the Policies of the http Route, and chat those of the ai
+		// Route.
+		attached, chat []string
+		// types and caches are what the warning names, "" for none.
+		types, caches string
 	}{
-		{name: "cache and ratelimit", attached: []string{"cache", "rl"}, want: true},
-		{name: "cache and quota", attached: []string{"cache", "quota"}, want: true},
-		{name: "cache connection", spec: cacheSpec, attached: []string{"cache", "rl"}},
-		{name: "cache alone", attached: []string{"cache"}},
-		{name: "ratelimit alone", attached: []string{"rl"}},
+		{name: "cache and ratelimit", attached: []string{"cache", "rl"}, chat: none, types: "cache", caches: "Response Cache"},
+		{name: "cache and quota", attached: []string{"cache", "quota"}, chat: none, types: "cache", caches: "Response Cache"},
+		{name: "cache and ai.token-budget", attached: []string{"cache"}, chat: []string{"budget"}, types: "cache", caches: "Response Cache"},
+		{name: "ai.semantic-cache and ratelimit", attached: []string{"rl"}, chat: []string{"semantic"}, types: "ai.semantic-cache", caches: "Semantic Cache"},
+		{name: "ai.semantic-cache and quota", attached: none, chat: []string{"quota", "semantic"}, types: "ai.semantic-cache", caches: "Semantic Cache"},
+		{name: "ai.semantic-cache and ai.token-budget", attached: none, chat: []string{"budget", "semantic"}, types: "ai.semantic-cache", caches: "Semantic Cache"},
+		{name: "both caches", attached: []string{"cache", "rl"}, chat: []string{"budget", "semantic"}, types: "cache, ai.semantic-cache", caches: "Response Cache and Semantic Cache"},
+		{name: "cache connection", spec: cacheSpec, attached: []string{"cache", "rl"}, chat: []string{"budget", "semantic"}},
+		{name: "cache alone", attached: []string{"cache"}, chat: none},
+		{name: "ai.semantic-cache alone", attached: none, chat: []string{"semantic"}},
+		{name: "limits alone", attached: []string{"rl"}, chat: []string{"budget"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
+			h := aiHarness(t)
 			h.env.set("RURALZ_SECRET_REDIS", "redis://u:p@main.internal:6379")
 			h.env.set("RURALZ_SECRET_CACHE", "redis://u:p@cache.internal:6379")
 			c := h.mustCompile(h.validate(
-				gateway(tc.spec), upstreamDoc("up", "127.0.0.1:9000", ""),
-				routeDoc("r", "/", "up", attach(tc.attached...)),
-				policyDoc("cache", "cache", cacheConfig, ""), policyDoc("rl", "ratelimit", rateLimitConfig, ""),
+				gateway(tc.spec), upstreamDoc("up", "127.0.0.1:9000", ""), aiProviderDoc("openai", "openai", ""),
+				aiModelDoc("chat", "  limits: {maxOutputTokens: 256}\n  cache: {semantic: {similarityThreshold: 0.9, ttl: 1h}}\n", "name: only, provider: openai, model: gpt-4.1-mini"),
+				aiUpstreamDoc("llm", "chat"),
+				routeDoc("r", "/", "up", attach(tc.attached...)), routeDoc("chat", "/v1", "llm", attach(tc.chat...)),
+				policyDoc("cache", "cache", cacheConfig, ""), policyDoc("rl", "ratelimit", rateLimitConfig, ""), policyDoc("hdr", "headers", headersConfig, ""),
+				policyDoc("semantic", "ai.semantic-cache", "{embedding: {provider: openai, model: text-small, dimensions: 256}}", ""),
+				policyDoc("budget", "ai.token-budget", `{key: '"all"', limits: [{tokens: 1000, window: 1h}]}`, ""),
 				policyDoc("quota", "quota", `{"consumerQuota":"daily"}`, ""), quotaConsumer,
 			), nil)
-			if tc.want {
+			if tc.types != "" {
 				want := Warning{
 					Resource: &diag.ResourceID{Kind: "Gateway", Name: "edge"},
-					Message: "the Revision attaches cache and limit Policies (ratelimit, quota or ai.token-budget) without stateStore.cache: " +
-						"Response Cache entries share the State Store connection that holds limit keys",
+					Message: "the Revision attaches " + tc.types + " and limit Policies (ratelimit, quota or ai.token-budget) without stateStore.cache: " +
+						tc.caches + " entries share the State Store that holds limit keys",
 				}
 				if len(c.Warnings) != 1 || *c.Warnings[0].Resource != *want.Resource || c.Warnings[0].Message != want.Message {
 					t.Errorf("Warnings = %+v, want %+v", c.Warnings, want)
