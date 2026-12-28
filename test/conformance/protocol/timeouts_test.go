@@ -124,7 +124,8 @@ func TestTimeouts(t *testing.T) {
 
 // wantNoPins checks that no request holds a snapshot of g's Node. A handler
 // gives its pin back only after its client saw the request end, so the last
-// ones get time to; a blocked handler never does.
+// ones get time to; a blocked handler never does. Every request has then been
+// measured, so wantMeasured looks at that too.
 func wantNoPins(t *testing.T, g *gateway) {
 	t.Helper()
 	held := heldSnapshots(t, g)
@@ -133,6 +134,20 @@ func wantNoPins(t *testing.T, g *gateway) {
 	}
 	for _, s := range held {
 		t.Errorf("snapshot %s holds %d pins after every deadline expired: a blocked handler was not freed", s.Revision, s.Pins)
+	}
+	wantMeasured(t, g)
+}
+
+// wantMeasured checks that g's Node took the time it added to none of its
+// requests for a clock anomaly: the sections that do not count lie within the
+// time measured, whatever the protocol
+// (docs/architecture/10-observability.md "Gateway-added time").
+func wantMeasured(t *testing.T, g *gateway) {
+	t.Helper()
+	m := g.metrics(guard(t, exchangeGuard), t)
+	if n := m.Sum(catalog.HTTPGatewayDurationSkippedTotal, nil); n != 0 {
+		t.Errorf("%s = %v, want every request measured: %v with %v of them", catalog.HTTPGatewayDurationSkippedTotal, n,
+			catalog.HTTPGatewayDurationSeconds, m.Sum(catalog.HTTPGatewayDurationSeconds+"_count", nil))
 	}
 }
 

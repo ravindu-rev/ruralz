@@ -23,8 +23,9 @@ const (
 // State Store round trips, declared remote calls). One word packs the
 // excluded depth and the start of the current excluded run and is updated
 // by compare and swap, so sections nest and parallel legs overlap safely;
-// the zero value is ready after Reset. It implements Excluder and is
-// meant to live in a pooled per-request structure.
+// the zero value is ready after Reset. End fixes the result, whatever
+// sections follow. It implements Excluder and is meant to live in a pooled
+// per-request structure.
 //
 // A caller reads the clock before its compare and swap lands, so with
 // parallel legs the swaps can land in another order than the clock
@@ -53,6 +54,11 @@ type GatewayTimer struct {
 	floor    atomic.Uint64
 	excluded atomic.Int64
 	anomaly  atomic.Bool
+
+	// ended is set by End, and added and sound are the Result it found.
+	ended bool
+	added time.Duration
+	sound bool
 }
 
 var _ Excluder = (*GatewayTimer)(nil)
@@ -65,6 +71,7 @@ func (g *GatewayTimer) Reset(start time.Time) {
 	g.floor.Store(0)
 	g.excluded.Store(0)
 	g.anomaly.Store(false)
+	g.ended, g.added, g.sound = false, 0, false
 }
 
 // offset returns now as nanoseconds since the start, false when it is
@@ -183,14 +190,26 @@ func (g *GatewayTimer) Result(end time.Time) (time.Duration, bool) {
 	return d, true
 }
 
-// Observe records the result into h on stripe s, or counts skipped when
-// it is a clock anomaly.
-func (g *GatewayTimer) Observe(end time.Time, s Stripe, h Histogram, skipped Counter) (time.Duration, bool) {
-	d, ok := g.Result(end)
-	if !ok {
+// End ends the measurement at now, where the request's gateway-added time
+// does. A section that is open counts as excluded up to now, and one that
+// comes later, such as the next read of an event stream, changes nothing any
+// more. The first End stands. Only the goroutine that answers the request
+// calls End and Observe.
+func (g *GatewayTimer) End(now time.Time) {
+	if g.ended {
+		return
+	}
+	g.added, g.sound = g.Result(now)
+	g.ended = true
+}
+
+// Observe records the result of the measurement, which End ended, into h on
+// stripe s, or counts skipped when it is a clock anomaly.
+func (g *GatewayTimer) Observe(s Stripe, h Histogram, skipped Counter) (time.Duration, bool) {
+	if !g.sound {
 		skipped.Add(s, 1)
 		return 0, false
 	}
-	h.Record(s, uint64(d)) //nolint:gosec // G115: d is not negative.
-	return d, true
+	h.Record(s, uint64(g.added)) //nolint:gosec // G115: a sound result is not negative.
+	return g.added, true
 }

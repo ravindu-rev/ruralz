@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
@@ -402,6 +403,103 @@ func TestEventStreamCopy(t *testing.T) {
 	}
 	if n := k.units.LongLived(); n != 0 || k.units.InUse() != 0 {
 		t.Errorf("units = %d long-lived of %d after the stream, want none", n, k.units.InUse())
+	}
+}
+
+// timedBody is an Upstream body whose every read takes a while, marked on ex as
+// the Upstream layer marks it.
+type timedBody struct {
+	io.ReadCloser
+	clk  *clocktest.Fake
+	ex   emit.Excluder
+	read time.Duration
+}
+
+func (b *timedBody) Read(p []byte) (int, error) {
+	b.ex.Enter(b.clk.Now())
+	b.clk.Advance(b.read)
+	n, err := b.ReadCloser.Read(p)
+	b.ex.Leave(b.clk.Now())
+	return n, err
+}
+
+// timedWriter is a client whose every write takes a while.
+type timedWriter struct {
+	*httptest.ResponseRecorder
+	clk   *clocktest.Fake
+	write time.Duration
+}
+
+func (w *timedWriter) Write(p []byte) (int, error) {
+	w.clk.Advance(w.write)
+	return w.ResponseRecorder.Write(p)
+}
+
+// TestGatewayTimeEnds checks where the time that the gateway adds to a request
+// ends (docs/architecture/10-observability.md "Gateway-added time"): at the last
+// byte of a response, and at the header section of an event stream. What the
+// Upstream, the Policies and the client take for the events after that is no part
+// of it, nor does it make the measurement a clock anomaly.
+func TestGatewayTimeEnds(t *testing.T) {
+	const (
+		headers, wait = 2 * time.Millisecond, 30 * time.Millisecond
+		read, chunk   = 5 * time.Second, 7 * time.Millisecond
+		write, onLog  = 3 * time.Second, 11 * time.Millisecond
+	)
+	parts := []string{"data: a\n\n", "data: b\n\n"}
+	tests := []struct {
+		name   string
+		header http.Header
+		chunks bool
+		want   time.Duration
+	}{
+		{"events copied", eventHeader(), false, headers},
+		{"events read by a Policy", eventHeader(), true, headers},
+		{"another response", http.Header{"Content-Type": {"text/plain"}}, false, headers},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k := newKit(t)
+			takes := func(d time.Duration) filter.Filter {
+				return filterFunc(func(context.Context, phase.Phase, filter.Exchange) filter.Result {
+					k.clk.Advance(d)
+					return filter.Next()
+				})
+			}
+			ps := []*snapshot.Policy{
+				handlertest.Policy("before", phase.ClassAdmission, v1alpha1.PolicyTypeRateLimit, takes(headers), phase.OnRequestHeaders),
+				handlertest.Policy("after", phase.ClassCustom, v1alpha1.PolicyTypePlugin, takes(onLog), phase.OnLog),
+			}
+			if tt.chunks {
+				ps = append(ps, handlertest.Policy("chunks", phase.ClassCustom, v1alpha1.PolicyTypePlugin, takes(chunk), phase.OnChunk))
+			}
+			k.publish(handlertest.Spec{Routes: []handlertest.Route{{
+				Name: "r", Timeout: time.Hour, Policies: ps,
+				Forward: handlertest.ForwardFunc(func(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+					o.Excluder.Enter(k.clk.Now())
+					k.clk.Advance(wait)
+					o.Excluder.Leave(k.clk.Now())
+					body := &timedBody{ReadCloser: &partBody{parts: slices.Clone(parts)}, clk: k.clk, ex: o.Excluder, read: read}
+					return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: tt.header.Clone(), Body: body}, nil
+				}),
+			}}})
+			w := &timedWriter{ResponseRecorder: httptest.NewRecorder(), clk: k.clk, write: write}
+			k.h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+			if got := w.Body.String(); got != strings.Join(parts, "") {
+				t.Fatalf("the client got %q, want both parts", got)
+			}
+			rec, upstream := k.record(), wait+time.Duration(len(parts)+1)*read
+			if rec.GatewayDuration != tt.want || rec.GatewayDurationSkipped || rec.UpstreamDuration != upstream {
+				t.Errorf("record = gateway duration %v (skipped %t), Upstream %v, want %v and %v", rec.GatewayDuration, rec.GatewayDurationSkipped, rec.UpstreamDuration, tt.want, upstream)
+			}
+			want := []uint64{uint64(tt.want)} //nolint:gosec // G115: no result is negative.
+			if v := k.plan.ListenerHandles(handlertest.ListenerName).Gateway.Values(); !slices.Equal(v, want) {
+				t.Errorf("gateway durations = %v, want %v", v, want)
+			}
+			if n := k.node.Skipped.Value(); n != 0 {
+				t.Errorf("%d measurements were skipped as a clock anomaly, want none", n)
+			}
+		})
 	}
 }
 

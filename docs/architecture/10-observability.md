@@ -217,7 +217,7 @@ The union takes constant space, however many sections or chunks a request has. O
 
 1. Entering a section increments the depth; the 0-to-1 transition stores the run start.
 2. Leaving it decrements the depth; the 1-to-0 transition adds the run to the request's excluded total with `atomic.AddInt64`.
-3. The result is wall-clock time minus that total, read once at the end.
+3. The result is wall-clock time minus that total, read once where the gateway-added time of the request ends. What comes later, such as the reads and writes of an event stream or `onLog`, changes nothing any more.
 
 One goroutine's sections never overlap, and parallel `aggregate` legs overlap only in the depth, so the union is exact with no cap and no lock; only the legs of one request share the word. A result below 0 or above wall-clock time is skipped and counted with reason `clock_anomaly`, the only use of `ruralz_http_gateway_duration_skipped_total`.
 

@@ -56,15 +56,13 @@ func (st *state) commit(ctx context.Context) {
 	doc := reply.Generated && reply.Code != "" && !reply.Buffered
 	if end := st.writeHead(&reply, doc); end != "" || doc {
 		st.writeScratch()
-		st.gwEnd = st.h.clk.Now()
+		st.endGateway(st.h.clk.Now())
 		return
 	}
 	if bodyAllowed(st.r.Method, st.status) && st.writeBody(ctx, &reply) {
 		st.writeTrailers(reply.Stream, reply.Generated || reply.Cached)
 	}
-	if st.gwEnd.IsZero() {
-		st.gwEnd = st.h.clk.Now()
-	}
+	st.endGateway(st.h.clk.Now())
 	st.afterBody()
 }
 
@@ -132,7 +130,8 @@ func (st *state) writeHead(reply *snapshot.Reply, doc bool) (end string) {
 		if events {
 			// An event stream is a session: it counts as one, and its
 			// gateway-added time ends at header commit.
-			st.proto, st.session, st.events, st.framed, st.gwEnd = emit.ProtoSSE, true, true, !sse.Coded(hdr), now
+			st.proto, st.session, st.events, st.framed = emit.ProtoSSE, true, true, !sse.Coded(hdr)
+			st.endGateway(now)
 		}
 	}
 	st.w.WriteHeader(status)
@@ -188,7 +187,7 @@ func (st *state) commitBareStatus(code string, status int) bool {
 		return false
 	}
 	st.writeScratch()
-	st.gwEnd = st.h.clk.Now()
+	st.endGateway(st.h.clk.Now())
 	return true
 }
 

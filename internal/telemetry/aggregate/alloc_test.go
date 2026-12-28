@@ -106,7 +106,8 @@ func TestHotPathZeroAllocs(t *testing.T) {
 			g.Reset(epoch())
 			g.Enter(epoch().Add(time.Microsecond))
 			g.Leave(epoch().Add(2 * time.Microsecond))
-			g.Observe(epoch().Add(3*time.Microsecond), 0, h.l.GatewayDuration, r.Node().GatewayDurationSkipped)
+			g.End(epoch().Add(3 * time.Microsecond))
+			g.Observe(0, h.l.GatewayDuration, r.Node().GatewayDurationSkipped)
 		},
 	}
 	for name, f := range cases {

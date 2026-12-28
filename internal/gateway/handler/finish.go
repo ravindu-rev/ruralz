@@ -57,6 +57,7 @@ func (u *upstreamClock) spent(start, end time.Time) time.Duration {
 func (st *state) finish(ctx context.Context) {
 	h, x := st.h, st.x
 	end := h.clk.Now()
+	st.endGateway(end)
 	dur := end.Sub(st.start)
 	lctx := context.WithoutCancel(ctx)
 	st.endStream(lctx)
@@ -69,20 +70,27 @@ func (st *state) finish(ctx context.Context) {
 	if st.run != nil {
 		st.run.Log(lctx)
 	}
-	if st.gwEnd.IsZero() {
-		st.gwEnd = end
-	}
 	var (
 		gw   time.Duration
 		gwOK bool
 	)
 	if !st.unmeasured {
-		gw, gwOK = x.Timer().Observe(st.gwEnd, st.stripe, st.lm.GatewayDuration, h.node.GatewayDurationSkipped)
+		gw, gwOK = x.Timer().Observe(st.stripe, st.lm.GatewayDuration, h.node.GatewayDurationSkipped)
 	}
 	st.count(status, end, dur)
 	st.accessRecord(status, dur, end, gw, gwOK)
 	st.publishTap(status, dur)
 	st.endSpan(status)
+}
+
+// endGateway ends the gateway-added time of the request at now, if it has not
+// ended yet: at the last byte of the response, or at the header section of an
+// event stream. What follows, such as the events or onLog, is no part of it
+// (docs/architecture/10-observability.md "Gateway-added time").
+func (st *state) endGateway(now time.Time) {
+	if st.x != nil {
+		st.x.Timer().End(now)
+	}
 }
 
 // requestBytes returns the body bytes read from the client: those its

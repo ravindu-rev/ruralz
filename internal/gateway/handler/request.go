@@ -115,7 +115,6 @@ type state struct {
 	upstream     string
 	endpoint     string
 	attempts     int
-	gwEnd        time.Time
 	stream       io.ReadCloser
 	upTrailer    http.Header
 	trailerKeys  []string
@@ -186,7 +185,7 @@ func (st *state) reset() {
 	st.redirect, st.offer = snapshot.RedirectRequest{}, mirror.Offer{}
 	clear(st.locHdr)
 	st.status, st.code, st.generated, st.fromUpstream, st.abort, st.respBytes = 0, "", false, false, false, 0
-	st.upstream, st.endpoint, st.attempts, st.gwEnd, st.stream, st.upTrailer = "", "", 0, time.Time{}, nil, nil
+	st.upstream, st.endpoint, st.attempts, st.stream, st.upTrailer = "", "", 0, nil, nil
 	st.proto, st.callIO, st.hijacked, st.endStatus, st.endSet = 0, nil, nil, 0, false
 	st.streaming = streaming{}
 	st.caller, st.only = nil, ""

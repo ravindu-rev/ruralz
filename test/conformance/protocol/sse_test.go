@@ -29,12 +29,16 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
 // sseDoc is the document of the event stream rules.
 const sseDoc = "docs/architecture/07-multi-protocol.md#server-sent-events"
+
+// gatewayTimeDoc is the document of the time that a Node adds to a request.
+const gatewayTimeDoc = "docs/architecture/10-observability.md#gateway-added-time"
 
 // eventStreams returns the item whose release serves event streams.
 func eventStreams() milestone.Item { return milestone.Item{Milestone: 3, Track: milestone.AI} }
@@ -739,6 +743,43 @@ func TestEventStreamTimeout(t *testing.T) {
 	}
 	for p, answer := range gated {
 		t.Run("gated/"+p.String(), func(t *testing.T) { wantProblem(t, answer(), http.StatusGatewayTimeout, "RZ-RT-034") })
+	}
+}
+
+// TestEventStreamGatewayTime checks that the time a Node adds to an event
+// stream ends with the header section of its response: every stream is
+// measured, and the wait for its next event is no part of the measure. The
+// clock of the Node stands still but for one move, while the streams wait.
+func TestEventStreamGatewayTime(t *testing.T) {
+	t.Parallel()
+	needsTestClock(t)
+	g := startStreams(t, 0)
+	t.Logf("rule: %s", gatewayTimeDoc)
+	ctx := guard(t, holdWait)
+	before := g.metrics(ctx, t)
+	live := map[*eventStream]string{}
+	for _, p := range servedProtos() {
+		for route, mark := range map[string]string{"copied": "", "marked": eventMark} {
+			s := g.openEvents(ctx, t, p, "/"+route+"/h1/"+bEvents)
+			s.send(ctx, "data: one\n\n")
+			s.want(ctx, mark+"data: one\n\n")
+			live[s] = mark
+		}
+	}
+	if err := g.top.Advance(ctx, briefTimeout); err != nil {
+		t.Fatal(err)
+	}
+	for s, mark := range live {
+		s.feed(ctx, piece{text: "data: two\n\n", end: true})
+		s.wantEnd(ctx, mark+"data: two\n\n")
+	}
+	wantNoPins(t, g)
+	after := g.metrics(ctx, t)
+	if n := promtext.Delta(before, after, catalog.HTTPGatewayDurationSeconds+"_count", nil); n != float64(len(live)) {
+		t.Errorf("%s has %v of %d event streams", catalog.HTTPGatewayDurationSeconds, n, len(live))
+	}
+	if sum := promtext.Delta(before, after, catalog.HTTPGatewayDurationSeconds+"_sum", nil); sum != 0 {
+		t.Errorf("%s rose by %v s, want 0: no time passed before the header sections", catalog.HTTPGatewayDurationSeconds, sum)
 	}
 }
 

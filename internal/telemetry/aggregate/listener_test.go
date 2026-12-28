@@ -29,12 +29,14 @@ func TestGatewayTimerObserve(t *testing.T) {
 	g.Reset(epoch())
 	g.Enter(epoch().Add(time.Millisecond))
 	g.Leave(epoch().Add(3 * time.Millisecond))
-	if d, ok := g.Observe(epoch().Add(3100*time.Microsecond), 0, h, skipped); !ok || d != 1100*time.Microsecond {
+	g.End(epoch().Add(3100 * time.Microsecond))
+	if d, ok := g.Observe(0, h, skipped); !ok || d != 1100*time.Microsecond {
 		t.Errorf("Observe = %v, %v", d, ok)
 	}
 	g.Reset(epoch())
 	g.Leave(epoch())
-	if _, ok := g.Observe(epoch().Add(time.Millisecond), 0, h, skipped); ok {
+	g.End(epoch().Add(time.Millisecond))
+	if _, ok := g.Observe(0, h, skipped); ok {
 		t.Error("anomaly recorded")
 	}
 	pts := collectNow(t, r, clk)
