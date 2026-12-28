@@ -62,8 +62,9 @@
 // is bounded by Options.MaxOutputBytes for the whole render, because one
 // variable used many times multiplies its value, the amplification for
 // which RZ-CFG-003 refuses YAML aliases. Each call
-// records at most Options.MaxDiagnostics+1 diagnostics, so the caller's cap
-// appends its RZ-CFG-001, and calls its Yield function every 256 work
+// records at most Options.MaxDiagnostics+1 errors, where it stops, and as
+// many warnings, which stop nothing, so the caller's cap adds its
+// RZ-CFG-001, and calls its Yield function every 256 work
 // units. Each diagnostic carries at most maxShown bytes of any input text
 // in each place, as config/canonical bounds them: a name its message
 // quotes, the kind and name of its resource, and each member name, list key
@@ -172,16 +173,15 @@ type Options struct {
 	// while the Substituter is in use. Leave it nil for the process
 	// environment, whose names are never suggested.
 	HintNames []string
-	// MaxDiagnostics is the run's diagnostic cap, which counts warnings
-	// too (DefaultMaxDiagnostics when zero or less), so one resource
-	// cannot allocate more than the run may report. Each call records
-	// the first MaxDiagnostics+1 diagnostics in walk order and stops
-	// once it has, leaving the rest of the resource unsubstituted:
-	// MaxDiagnostics+1 results mean the call stopped early. The caller
-	// appends the single RZ-CFG-001 "too many diagnostics" error, as the
-	// loader's diag.Collector given the same cap does on the extra one;
-	// that error, which a run of warnings alone reaches too, keeps the
-	// incomplete resource from use.
+	// MaxDiagnostics is the run's diagnostic cap (DefaultMaxDiagnostics
+	// when zero or less), so one resource cannot allocate more than the
+	// run may report. Each call records the first MaxDiagnostics+1 errors
+	// in walk order and stops once it has, leaving the rest of the
+	// resource unsubstituted: MaxDiagnostics+1 errors mean the call
+	// stopped early. Warnings stop nothing: the call records the first
+	// MaxDiagnostics+1 of them and substitutes on. The caller adds the
+	// single RZ-CFG-001 "too many diagnostics" of a list cut to the same
+	// cap (diag.List.Cut).
 	MaxDiagnostics int
 	// MaxOutputBytes bounds the text substitution writes, summed over
 	// every call on the Substituter (DefaultMaxOutputBytes when zero or
@@ -248,8 +248,9 @@ func (s *Substituter) Apply(res *tree.Resource) diag.List { return s.ApplyWith(r
 // the stage E diagnostics: RZ-CFG-005 for a malformed expression,
 // RZ-CFG-010 per undefined variable (in a malformed scalar too, read
 // leniently), RZ-CFG-011 in forbidden positions and RZ-CFG-013 warnings,
-// at most Options.MaxDiagnostics+1, or LimitDiagnostic alone once the
-// output limit is spent; RZ-CFG-007 instead when res has no schema. A
+// at most Options.MaxDiagnostics+1 errors and as many warnings, or
+// LimitDiagnostic alone once the output limit is spent; RZ-CFG-007 instead
+// when res has no schema. A
 // scalar with an error keeps its authored text. Each substituted scalar
 // records its variables in tree.Node.Vars, so schema validation names
 // them when a re-typed value does not fit. res is rewritten in place

@@ -32,13 +32,12 @@ type Result struct {
 	// so a later stage can tell a reference to one of them from a reference
 	// to nothing. The trees are shared: treat them as read-only.
 	Dropped []*tree.Resource
-	// Diagnostics are the findings of the run, sorted: at most
-	// Limits.MaxDiagnostics, then one RZ-CFG-001 "too many diagnostics"
-	// when there were more, as a diag.Collector of that cap holds them.
+	// Diagnostics are the findings of the run, sorted and cut to
+	// Limits.MaxDiagnostics (diag.List.Cut).
 	Diagnostics diag.List
 	// Stopped reports a load that did not reach the end of stage E: a
-	// limit, the diagnostics cap, the substitution output limit or an
-	// Environment that cannot be used.
+	// limit, more errors than the diagnostics cap, the substitution output
+	// limit or an Environment that cannot be used.
 	Stopped bool
 	// Environment names the Environment rendered; "" without one.
 	Environment string

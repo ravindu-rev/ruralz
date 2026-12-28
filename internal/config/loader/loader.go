@@ -114,8 +114,8 @@ type Limits struct {
 	// MaxIgnorePatterns bounds the patterns of every .ruralzignore of a
 	// Bundle together.
 	MaxIgnorePatterns int
-	// MaxDiagnostics is the cap of one run: past it the load stops with
-	// one RZ-CFG-001 "too many diagnostics".
+	// MaxDiagnostics is the cap of one run: it reports no more, but for one
+	// RZ-CFG-001 "too many diagnostics", and more errors stop the load.
 	MaxDiagnostics int
 }
 

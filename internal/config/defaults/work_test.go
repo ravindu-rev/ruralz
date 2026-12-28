@@ -253,8 +253,8 @@ func warnings(n int) diag.List {
 // resource rejects it when its error diagnostic is dropped by the
 // resource's budget: an object-less document, an unserved apiVersion, a
 // failed conversion, a normalization error, a decode error and an
-// unknown kind; a clean resource is still accepted. At the cap, Run
-// returns no Bundle even when every diagnostic it kept is a warning.
+// unknown kind; a clean resource is still accepted. However many warnings
+// a resource or a Run has, the error that fails it is among what it keeps.
 func TestDroppedErrorsStillReject(t *testing.T) {
 	s := newStage(t)
 	f := newFixture()
@@ -283,22 +283,39 @@ func TestDroppedErrorsStillReject(t *testing.T) {
 	if obj, cfg, ds, failed := decode(hubIndex(t), nil, &tree.Resource{ID: tree.ID{Kind: "Nope"}, Root: mustParse(t, `{}`)}, nil, w, nil); obj != nil || cfg != nil || len(ds) != 0 || !failed {
 		t.Errorf("decode of an unknown kind without a budget = %v %v %q %v", obj, cfg, texts(ds), failed)
 	}
-	// Two converter warnings fill a cap of one plus one: the decode error
-	// after them is dropped, and the resource and the run still fail.
-	warned := convertedStage(t, Options{MaxDiagnostics: 1}, func(doc *tree.Node) (*tree.Node, diag.List) { return doc, warnings(2) })
+	// Five converter warnings pass a cap of one plus one: the decode error
+	// after them is kept, by the resource and by the run.
+	warned := convertedStage(t, Options{MaxDiagnostics: 1}, func(doc *tree.Node) (*tree.Node, diag.List) { return doc, warnings(5) })
 	bad := f.resource(t, "d.json", route(`{"match": {}, "upstreams": [{"name": "u", "weight": 4294967296}]}`))
-	if h, ds := warned.Resource(bad, f.files); h != nil || len(ds) != 2 || ds.HasErrors() {
-		t.Errorf("warnings then a dropped error: Resource = %v, %q", h, texts(ds))
+	if h, ds := warned.Resource(bad, f.files); h != nil || len(ds) != 3 || ds[2].Severity != diag.SeverityError {
+		t.Errorf("warnings, then an error: Resource = %v, %q; want two warnings and the error", h, texts(ds))
 	}
 	bad = f.resource(t, "d.json", route(`{"match": {}, "upstreams": [{"name": "u", "weight": 4294967296}]}`))
 	good := f.resource(t, "g.json", route(`{"match": {}}`))
-	if b, ds, err := warned.Run(t.Context(), []*tree.Resource{good, bad}, f.files, 2); b != nil || err != nil || len(ds) != 2 || ds.HasErrors() {
-		t.Errorf("Run with a dropped error = %v, %q, %v; want no Bundle and the two kept warnings", b, texts(ds), err)
+	if b, ds, err := warned.Run(t.Context(), []*tree.Resource{good, bad}, f.files, 2); b != nil || err != nil || len(ds) != 2 || !ds.HasErrors() {
+		t.Errorf("Run with warnings and an error = %v, %q, %v; want no Bundle, the error and one warning", b, texts(ds), err)
 	}
 	// Warnings alone keep the resource and the Bundle.
 	good = f.resource(t, "g.json", route(`{"match": {}}`))
 	if b, ds, err := warned.Run(t.Context(), []*tree.Resource{good}, f.files, 1); b == nil || err != nil || len(ds) != 2 {
 		t.Errorf("Run with warnings only = %v, %q, %v; want the Bundle", b, texts(ds), err)
+	}
+}
+
+// TestKeeperWarnings: with room for n, the keeper of Run keeps errors before
+// warnings, and returns both in the order diag.List.Sort gives them.
+func TestKeeperWarnings(t *testing.T) {
+	at := func(line int, s diag.Severity) diag.Diagnostic {
+		return diag.Diagnostic{Code: CodeSchema, Severity: s, Location: diag.Location{File: "a.json", Line: line}, Message: "m"}
+	}
+	k := newKeeper(3)
+	for i := range 20 {
+		k.add(i, diag.List{at(2+i, diag.SeverityWarning)})
+	}
+	k.add(20, diag.List{at(40, diag.SeverityError), at(30, diag.SeverityError), at(1, diag.SeverityWarning)})
+	want := []string{"a.json:1 warning RZ-CFG-005: m", "a.json:30 error RZ-CFG-005: m", "a.json:40 error RZ-CFG-005: m"}
+	if got := texts(k.list()); !slices.Equal(got, want) {
+		t.Errorf("list = %q, want %q", got, want)
 	}
 }
 
@@ -370,21 +387,26 @@ func TestKeeper(t *testing.T) {
 	}
 }
 
-// TestWorkAdmit covers the per-resource budget helpers.
+// TestWorkAdmit covers the per-resource budgets, one for errors and one for
+// warnings.
 func TestWorkAdmit(t *testing.T) {
 	w := newWork()
 	w.keep = 2
 	w.begin()
-	ds := diag.List{{Code: CodeSchema}, {Code: CodeSchema}, {Code: CodeUnserved}}
-	if got := w.admit(ds); len(got) != 2 || w.take() {
-		t.Errorf("admit = %d, then take %v; want 2, false", len(got), w.take())
+	ds := append(warnings(3), diag.List{{Code: CodeSchema}, {Code: CodeSchema}, {Code: CodeUnserved}}...)
+	got := w.admit(ds)
+	if want := []string{"RZ-CFG-025", "RZ-CFG-025", CodeSchema, CodeSchema}; len(got) != len(want) || got[1].Code != want[1] || got[2].Code != want[2] || got[3].Code != want[3] {
+		t.Errorf("admit = %q; want two warnings and two errors", texts(got))
+	}
+	if w.take(diag.SeverityError) || w.take(diag.SeverityWarning) {
+		t.Error("a spent budget takes another diagnostic")
 	}
 	w.begin()
-	if !w.take() {
-		t.Error("begin did not reset the budget")
+	if !w.take(diag.SeverityError) || !w.take(diag.SeverityWarning) {
+		t.Error("begin did not reset the budgets")
 	}
-	if w := newWork(); w.keep != DefaultMaxDiagnostics+1 || w.left != w.keep {
-		t.Errorf("default budget = %d, %d", w.keep, w.left)
+	if w := newWork(); w.keep != DefaultMaxDiagnostics+1 || w.left != w.keep || w.leftWarnings != w.keep {
+		t.Errorf("default budgets = %d, %d, %d", w.keep, w.left, w.leftWarnings)
 	}
 }
 

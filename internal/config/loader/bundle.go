@@ -116,7 +116,8 @@ func (b *Bundle) Overlays() []string { return slices.Clone(b.overlayNames) }
 func (b *Bundle) Diagnostics() diag.List { return b.keep.clone().result() }
 
 // Stopped reports a Bundle whose stages A to C stopped the load, at a
-// limit or the diagnostics cap: every Render of it stops too, reporting
+// limit or at more errors than the diagnostics cap: every Render of it stops
+// too, reporting
 // the Bundle's diagnostics alone.
 func (b *Bundle) Stopped() bool { return b.stopped || b.keep.full() }
 

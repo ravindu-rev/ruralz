@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
@@ -23,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -284,6 +287,51 @@ func TestRunWarningsKeepTheRevision(t *testing.T) {
 	}
 	if res.Validated == nil {
 		t.Error("a run with warnings only has no Revision")
+	}
+}
+
+// TestRunWarningsPastTheCap: a Bundle has its Revision however many of its
+// resources warn, in stage E, in stage G or in both: warnings past
+// Limits.MaxDiagnostics are left out, one RZ-CFG-001 warning says so, and an
+// error among them is always reported.
+func TestRunWarningsPastTheCap(t *testing.T) {
+	const left = "- warning RZ-CFG-001: too many diagnostics; warnings past 3 diagnostics are left out"
+	files := map[string]string{"ruralz.yaml": gatewayDoc}
+	for i := range 9 {
+		name := "u" + strconv.Itoa(i)
+		files[name+".yaml"] = upstreamDoc(name) + "  tls:\n    sni: ${API_TOKEN:-" + name + ".internal}\n"
+	}
+	for _, tc := range []struct {
+		name  string
+		conv  *convert.Registry
+		files map[string]string
+		want  []string
+	}{
+		{"credentials in stage E", versions.All(), files, []string{left, "u0.yaml", "u1.yaml", "u2.yaml"}},
+		{"a deprecated apiVersion in stage G", versions.Deprecating(), files, []string{left, "ruralz.yaml", "u0.yaml", "u0.yaml"}},
+	} {
+		p := newPipeline(t, Options{Converters: tc.conv, Limits: loader.Limits{MaxDiagnostics: 3}})
+		in := make(map[string]string, len(tc.files))
+		for path, text := range tc.files {
+			in[path] = alpha(text)
+		}
+		res := run(t, p, bundle(in), Request{})
+		var got []string
+		for i, d := range res.Diagnostics {
+			if i == 0 {
+				got = append(got, string(d.AppendText(nil)))
+				continue
+			}
+			got = append(got, d.File)
+		}
+		if !slices.Equal(got, tc.want) || res.Stopped || res.Validated == nil {
+			t.Errorf("%s: %q, Stopped %v, a Revision %v; want %q and the Revision", tc.name, texts(res.Diagnostics), res.Stopped, res.Validated != nil, tc.want)
+		}
+		in["z.yaml"] = alpha(routeDoc("z", "nowhere", ""))
+		res = run(t, p, bundle(in), Request{})
+		if d, ok := res.Diagnostics.FirstError(); !ok || d.File != "z.yaml" || d.Code != "RZ-CFG-009" || len(res.Diagnostics) != 4 || res.Stopped || res.Validated != nil {
+			t.Errorf("%s, with an error: %q, Stopped %v, a Revision %v; want the error among 3 diagnostics", tc.name, texts(res.Diagnostics), res.Stopped, res.Validated != nil)
+		}
 	}
 }
 

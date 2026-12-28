@@ -38,10 +38,10 @@
 // declares, an RZ-CFG-031 or RZ-CFG-032 judged against the default of a
 // limit a failed Gateway authors, and an RZ-CFG-005 of a GraphQL document
 // judged by limits that a failed Policy, Upstream or Gateway may replace. A
-// limit, the diagnostics cap, the substitution output limit or an
-// Environment that cannot be used ends a run; L and M run only when no stage
-// found an error, so every error of a Bundle comes back in one run and an
-// invalid Bundle has no Revision.
+// limit, more errors than the diagnostics cap, the substitution output limit
+// or an Environment that cannot be used ends a run; L and M run only when no
+// stage found an error, so every error of a Bundle comes back in one run and
+// an invalid Bundle has no Revision.
 //
 // The ${VAR} values are the Environment's spec.variables with
 // Request.Environment, never the process environment, and
@@ -86,9 +86,11 @@
 //
 // # Diagnostics
 //
-// A run's diagnostics are in diag.List.Sort order and capped at
-// Limits.MaxDiagnostics, with one RZ-CFG-001 "too many diagnostics" when
-// there were more, the same for every worker count.
+// A run's diagnostics are in diag.List.Sort order and cut to
+// Limits.MaxDiagnostics, errors before warnings, with one RZ-CFG-001 "too
+// many diagnostics" when there were more, the same for every worker count.
+// More errors than the cap stop the run; no number of warnings does, and a
+// Bundle without errors has its Revision however many it has.
 //
 // # Stage J
 //

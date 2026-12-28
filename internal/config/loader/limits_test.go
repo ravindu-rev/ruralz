@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // TestLimitDefaults covers the default limits: 64 MiB of source text,
@@ -185,6 +186,37 @@ func TestMaxDiagnostics(t *testing.T) {
 	r := load(t, newLoader(t, Options{Limits: Limits{MaxDiagnostics: 12}}), m)
 	if len(r.Diagnostics) != 12 || r.Stopped {
 		t.Errorf("at the cap: %d diagnostics, stopped %v", len(r.Diagnostics), r.Stopped)
+	}
+}
+
+// TestWarningsPastMaxDiagnostics: warnings never stop a load, so more of
+// them than Limits.MaxDiagnostics leave every resource loaded and
+// substituted, whatever the worker count, and one RZ-CFG-001 warning says
+// that some are left out.
+func TestWarningsPastMaxDiagnostics(t *testing.T) {
+	m := mapFS(minimal())
+	for i := range 12 {
+		name := "u" + strconv.Itoa(i)
+		m[name+".yaml"] = &fstest.MapFile{Data: []byte(upstream(name) + "  tls:\n    sni: ${API_TOKEN:-" + name + ".internal}\n")}
+	}
+	for _, workers := range []int{1, 7} {
+		r := load(t, newLoader(t, Options{Workers: workers, Limits: Limits{MaxDiagnostics: 2}}), m)
+		got := texts(r.Diagnostics)
+		if len(got) != 3 || got[0] != "- warning RZ-CFG-001: too many diagnostics; warnings past 2 diagnostics are left out" ||
+			!strings.HasPrefix(got[1], "u0.yaml:") || !strings.HasPrefix(got[2], "u1.yaml:") {
+			t.Errorf("workers %d: %q", workers, got)
+		}
+		if r.Stopped || r.HasErrors() || len(r.Resources) != 13 {
+			t.Fatalf("workers %d: stopped %v with %d resources, want all 13", workers, r.Stopped, len(r.Resources))
+		}
+		for _, res := range r.Resources {
+			if res.ID.Kind != v1alpha1.KindUpstream {
+				continue
+			}
+			if text := at(t, res.Root, "spec.tls.sni").Text; text != res.ID.Name+".internal" {
+				t.Errorf("workers %d: %s is not substituted: %q", workers, res.ID, text)
+			}
+		}
 	}
 }
 

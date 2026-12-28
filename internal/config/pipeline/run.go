@@ -63,13 +63,12 @@ type Result struct {
 	Environment string
 	// Overlay names the overlay applied; "" when none was.
 	Overlay string
-	// Diagnostics are every finding of the run in diag.List.Sort order: at
-	// most Limits.MaxDiagnostics, then one RZ-CFG-001 "too many
-	// diagnostics" when there were more, which stops the run.
+	// Diagnostics are every finding of the run in diag.List.Sort order, cut
+	// to Limits.MaxDiagnostics (diag.List.Cut).
 	Diagnostics diag.List
 	// Stopped reports a run that ended before its last stage: at a limit
-	// (RZ-CFG-001), the diagnostics cap, the substitution output limit or
-	// an Environment that cannot be used.
+	// (RZ-CFG-001), at more errors than the diagnostics cap, at the
+	// substitution output limit or at an Environment that cannot be used.
 	Stopped bool
 	// Unanswered reports errors that are all of pinned content whose place,
 	// such as Ruralz Control's relay or a registry, did not answer: the run
@@ -101,9 +100,10 @@ func (r *Result) HasErrors() bool { return r.Diagnostics.HasErrors() }
 // stage when the request asks for it. Each stage runs on what passed the
 // stages before it: stage G on the resources stage F accepted and stages H
 // to K on the Bundle of the resources stage G built, leaving out a finding
-// that only restates a failure of an earlier stage; a limit, the diagnostics
-// cap, the substitution output limit or an Environment that cannot be used
-// ends the run there. Stages L and M run only when no stage found an
+// that only restates a failure of an earlier stage; a limit, more errors
+// than the diagnostics cap, the substitution output limit or an Environment
+// that cannot be used ends the run there. Stages L and M run only when no
+// stage found an
 // error, so every error of the Bundle comes back in one run.
 //
 // The error is loader.ErrOptions for an Environment without an
@@ -408,9 +408,9 @@ func (r *Result) end(keep *keeper) {
 	r.Diagnostics, r.Unanswered = keep.result(), keep.allUnanswered()
 }
 
-// stop ends a run before its last stage: at the diagnostics cap, with the
-// kept findings and their one RZ-CFG-001, or at a pinned file past the source
-// limit.
+// stop ends a run before its last stage: at more errors than the diagnostics
+// cap, with the kept findings and their one RZ-CFG-001, or at a pinned file
+// past the source limit.
 func (r *Result) stop(keep *keeper) {
 	r.end(keep)
 	r.Stopped = true
