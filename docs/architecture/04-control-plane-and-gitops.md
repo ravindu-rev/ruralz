@@ -818,7 +818,7 @@ The process that holds the data directory lock is the Node's only end of the Con
 |---|---|
 | It starts | Waits up to 5 s (target) for a first delivery, and boots Last-Known-Good without one; once the wait ended, with a delivery or without, it is detached whenever no stream is established. A successor serves its predecessor's Revision and has the same 5 s (target) before it counts as detached |
 | A stream opens | Sends `Hello`, then a `Heartbeat` at once, which Ruralz Control answers even when it has nothing to deliver. The stream is established from the first message the Node receives until it ends |
-| Nothing arrives | Ends the stream after three heartbeat intervals without a message, never before 60 s (target) |
+| Nothing arrives | Ends the stream after three heartbeat intervals without a message, never before 60 s (target). The time it takes to apply a message does not count |
 | A stream ends or does not open | Dials again by the backoff of bound 7, which starts over once a stream lasted one heartbeat interval |
 | `Reconnect` arrives | Dials after `retryAfter`, at most 5 minutes, plus a random wait of up to as much again, or of up to 1 s when that is longer (target) |
 | SIGHUP arrives | Dials at once when detached, and tries at once to enroll when it has to |
