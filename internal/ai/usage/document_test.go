@@ -98,9 +98,9 @@ func TestDocumentExample(t *testing.T) {
 		t.Errorf("Append writes the example as\n%s\nwant\n%s", got, want.String())
 	}
 
-	input, output, cached := v1alpha1.Decimal("3.00"), v1alpha1.Decimal("15.00"), v1alpha1.Decimal("0.30")
+	cached := v1alpha1.Decimal("0.30")
 	table, err := price.NewTable(&v1alpha1.Pricing{Currency: "USD", Version: "2026-09-01", Models: []v1alpha1.ModelPrice{{
-		Model: "claude-sonnet-4-5", InputPerMillionTokens: &input, OutputPerMillionTokens: &output, CachedInputPerMillionTokens: &cached,
+		Model: "claude-sonnet-4-5", InputPerMillionTokens: "3.00", OutputPerMillionTokens: "15.00", CachedInputPerMillionTokens: &cached,
 	}}})
 	if err != nil {
 		t.Fatal(err)

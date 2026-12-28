@@ -1,0 +1,1 @@
+ruralz.yaml:31:15 error RZ-CFG-005 AIModel/chat spec.cache.semantic: missing required field ttl

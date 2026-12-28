@@ -52,7 +52,7 @@ func TestTelemetryOfSemanticCache(t *testing.T) {
 			n := newMeteredNode(t, "", connect)
 			n.accounts()
 			n.answer("acme", mockai.Answer{Text: []string{"Hello", " there."}})
-			n.provider("embedder", v1alpha1.AIDialectOpenAI, `pricing: {currency: USD, version: "7", models: [{model: embed, inputPerMillionTokens: "10"}]}`)
+			n.provider("embedder", v1alpha1.AIDialectOpenAI, `pricing: {currency: USD, version: "7", models: [{model: embed, inputPerMillionTokens: "10", outputPerMillionTokens: "0"}]}`)
 			n.serve(
 				aiModel("chat", "captureContent: true, cache: {semantic: {similarityThreshold: 0.9, ttl: 1h}}", "acme"),
 				aiUpstream(v1alpha1.AISurfaceOpenAI, "", "chat"), aiRoute("", "keys", "answers"), consumer("ann"),

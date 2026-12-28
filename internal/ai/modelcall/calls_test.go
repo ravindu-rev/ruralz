@@ -151,10 +151,8 @@ func TestReservation(t *testing.T) {
 	m := two(t, &v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(1000))})
 	other := modelcalltest.Model(t, "other", v1alpha1.AIModelSpec{Candidates: []v1alpha1.AIModelCandidate{{Name: "eur", Provider: "c", Model: "m"}}},
 		[]*modelcall.Provider{modelcalltest.Provider(t, "c", modelcalltest.Priced(v1alpha1.AIDialectOpenAI, "m", "EUR", "1", "1"))})
-	halfPriced := modelcalltest.Priced(v1alpha1.AIDialectOpenAI, "m", "USD", "1", "1")
-	halfPriced.Pricing.Models[0].OutputPerMillionTokens = nil
-	half := modelcalltest.Model(t, "half", v1alpha1.AIModelSpec{Candidates: []v1alpha1.AIModelCandidate{{Name: "h", Provider: "c", Model: "m"}}},
-		[]*modelcall.Provider{modelcalltest.Provider(t, "c", halfPriced)})
+	unpriced := modelcalltest.Model(t, "unpriced", v1alpha1.AIModelSpec{Candidates: []v1alpha1.AIModelCandidate{{Name: "u", Provider: "c", Model: "m"}}},
+		[]*modelcall.Provider{modelcalltest.Provider(t, "c", modelcalltest.Priced(v1alpha1.AIDialectOpenAI, "another", "USD", "1", "1"))})
 	for _, c := range []struct {
 		name   string
 		steps  map[string]modelcall.Share
@@ -170,7 +168,7 @@ func TestReservation(t *testing.T) {
 		{"a step with a price in another currency", map[string]modelcall.Share{
 			"a": {Input: 3000, Output: 1000, Candidates: m.Candidates}, "b": {Input: 1, Output: 1, Candidates: other.Candidates},
 		}, []string{"a", "b"}, 4002, ""},
-		{"a candidate without a price for output", map[string]modelcall.Share{"a": {Input: 1, Output: 1, Candidates: half.Candidates}}, []string{"a"}, 2, ""},
+		{"a candidate without a price", map[string]modelcall.Share{"a": {Input: 1, Output: 1, Candidates: unpriced.Candidates}}, []string{"a"}, 2, ""},
 		{"nothing to reserve", map[string]modelcall.Share{"a": {Candidates: m.Candidates}}, []string{"a"}, 0, "0"},
 		{"as much as a budget holds", map[string]modelcall.Share{
 			"a": {Input: jsonval.MaxSafeInteger, Output: 1, Candidates: m.Candidates[:0]}, "b": {Input: math.MaxInt64 / 4, Candidates: m.Candidates[:0]},

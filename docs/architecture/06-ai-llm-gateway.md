@@ -133,7 +133,7 @@ A candidate of dialect `openai` gets the client's own body with the edits of [Na
 | Chat Completions | `anthropic` | `gemini` | `bedrock` | `mistral` | `ollama` |
 |---|---|---|---|---|---|
 | `system` and `developer` messages | `system` blocks | `systemInstruction` | `system` blocks | Role `system`, in place | Role `system`, in place |
-| C | `max_tokens`; a request without C is refused | `maxOutputTokens` | `maxTokens` | `max_tokens` | `max_tokens` |
+| C | `max_tokens`; since a request without C is refused, the `AIModel` sets `limits.maxOutputTokens`, else RZ-CFG-034 | `maxOutputTokens` | `maxTokens` | `max_tokens` | `max_tokens` |
 | `temperature`, at most | 1 | 2 | 1 | 1.5 | 2 |
 | `stop` | `stop_sequences`, none of only space | `stopSequences` | `stopSequences` | Same | Same |
 | `presence_penalty`, `frequency_penalty` other than 0 | Refused | Same | Refused | Same | Same |
@@ -354,7 +354,7 @@ Model routing runs in `onRoute`. Body-dependent criteria choose only among the `
 
 - **`weighted`.** A candidate without `weight` counts as 1. The first pick follows the weight rule of [Load balancing](09-traffic-management-and-resilience.md#load-balancing): weight 0 is never picked while another candidate that can be asked weighs more, and where all of them weigh 0 each has the same chance. A first pick that gets no attempt is drawn again among the others.
 - **`latency`.** The time to first token runs from sending the request to the first content event, or, where the answer is one document, to the first byte of that document. The blank lines that some providers send while the model works are not part of it ([source](https://api-docs.deepseek.com/quick_start/rate_limit)). A Node averages streams and documents apart, orders a request by the averages of its own kind, and lets each sample lose half its weight every 5 minutes (target). Candidates without a sample come last, in list order. A first pick that explores goes to any candidate but the fastest, each with the same chance.
-- **`cost`.** A candidate is priced when `pricing` holds both an input and an output price for its model. Without an output cap, C counts as 0. Candidates of equal cost keep their list order.
+- **`cost`.** A candidate is priced when `pricing` holds its model. Without an output cap, C counts as 0. Candidates of equal cost keep their list order.
 
 **State on the Node.** Averages and [cooldowns](#provider-fallback) belong to a candidate on one Node: its `AIModel`, `name` and `model`, and its account, which is the `AIProvider`'s name, `dialect`, `baseUrl` and `credentials`. Every Upstream that serves the `AIModel` shares them. A Revision that changes anything else, such as a `weight` or a price, keeps them, and one that changes the model or the account starts anew. The Node forgets them with the last snapshot that names the candidate.
 
@@ -470,7 +470,7 @@ A client cap above `limits.maxOutputTokens` is lowered, never refused, and the c
 | `mistral` | `POST /v1/responses/input_tokens` | `input_tokens` | ([source](https://docs.mistral.ai/openapi.yaml)) |
 | `ollama` | None documented: the input usage of a completion by `POST /api/chat`, capped at one output token, with `truncate: false`, so that a text longer than the model's context fails instead of being cut | `prompt_eval_count` | ([source](https://docs.ollama.com/api/chat)) ([source](https://github.com/ollama/ollama/blob/main/api/types.go)) |
 
-The endpoint's path follows the path of `baseUrl`, whose query stays. Where the path of a `gemini` `baseUrl` holds a version of the API, as on Vertex AI, the endpoint's starts with `/models`. Some Claude models, such as those that Amazon Bedrock serves only by cross-Region inference, have no count endpoint at `bedrock-runtime`; an `AIProvider` with `dialect: anthropic`, the `baseUrl` `https://bedrock-mantle.<region>.api.aws/anthropic` and an Amazon Bedrock API key measures them ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/count-tokens.html)).
+The endpoint's path follows the path of `baseUrl`. Where the path of a `gemini` `baseUrl` holds a version of the API, as on Vertex AI, the endpoint's starts with `/models`. Some Claude models, such as those that Amazon Bedrock serves only by cross-Region inference, have no count endpoint at `bedrock-runtime`; an `AIProvider` with `dialect: anthropic`, the `baseUrl` `https://bedrock-mantle.<region>.api.aws/anthropic` and an Amazon Bedrock API key measures them ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/count-tokens.html)).
 
 ### Streaming guard
 
@@ -696,7 +696,7 @@ OpenAI's own explicit marker, `prompt_cache_breakpoint` ([source](https://develo
 
 ### Semantic Cache
 
-A Route caches only with an `ai.semantic-cache` Policy (Filter class cache, Route scope, default `failureMode: open`), using the selected `AIModel`'s `cache.semantic`. An `AIModel` without both of its parameters, or with a `ttl` of 0, is never cached. Each request for an answer of a model that reaches the Policy counts once, as a hit, a miss or a bypass ([AI metrics](10-observability.md#ai-metrics)); one for the list of models or for embeddings has no part in the cache.
+A Route caches only with an `ai.semantic-cache` Policy (Filter class cache, Route scope, default `failureMode: open`), using the selected `AIModel`'s `cache.semantic`. An `AIModel` without it is never cached. Each request for an answer of a model that reaches the Policy counts once, as a hit, a miss or a bypass ([AI metrics](10-observability.md#ai-metrics)); one for the list of models or for embeddings has no part in the cache.
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -867,6 +867,7 @@ A run is one text however an answer cuts it. A stream cuts it into events, and a
 | Limit | Value |
 |---|---|
 | Detectors | 1,000 (target) |
+| `moderation` detectors among them, each a call of its own in every Phase, one after the other | 8 (target) |
 | A `pattern` | 1 KiB (target) |
 | The patterns together | 32,768 RE2 instructions (target): about one per character, class or operator, with every repetition written out, so `{0,500}` counts what it repeats 500 times, and one more per eight ranges of a class, so `\pL` counts as about 85 |
 | A phrase | 1 KiB (target) |
@@ -994,11 +995,11 @@ An `ai.mcp` Policy turns one Route into an MCP Server whose tools are existing R
 | `tools[].route` | Route reference, required | Target Route; a missing one is RZ-CFG-009 |
 | `tools[].method` | string | HTTP method, one that the target Route's `match.methods` lists, or any where it lists none; default: its only entry |
 | `tools[].description` | string, required | Description the model reads |
-| `tools[].inputSchema` | JSON Schema (draft 2020-12) object | Inline schema whose root is `type: object` |
+| `tools[].inputSchema` | JSON Schema (draft 2020-12) object | Inline schema whose root is `type: object` and lists every template capture of the target Route in `properties` and in `required`, since the argument of that name fills the capture |
 | `tools[].inputSchemaFrom` | `openapi` | Takes the input schema from the operation that `ruralz bundle export openapi` describes for that Route and method: one required property of type string per template capture, beside the properties of the body schema of an attached `validation.json-schema` Policy. The canonical form holds that schema in the place of this field, so the Revision digest covers it |
 | `tools[].outputSchema` | JSON Schema object | Optional, its root `type: object`; listed in `tools/list`. A 2xx body is then also returned as `structuredContent` and MUST conform |
 
-Each tool has exactly one of `inputSchema` and `inputSchemaFrom` (RZ-CFG-005). A target Route qualifies only when a request can match it on headers alone: its `listeners` include every listener of the MCP Route, `match.hosts` has an entry without `*.`, `match.path` is `exact` or `template`, and it sets no `headers`, `when`, `grpc`, `graphql` or `topic`. The first such entry of `match.hosts`, in the byte order of a `set`, is the host of every call, so each of those listeners that sets `hostnames` admits it. The Route uses `http` Upstreams or `composition` and carries no `ai.mcp` Policy, so dispatch never nests. Any other target is RZ-CFG-060.
+Each tool has exactly one of `inputSchema` and `inputSchemaFrom`, and an `inputSchema` that leaves out a capture is RZ-CFG-005 as well. A target Route qualifies only when a request can match it on headers alone: its `listeners` include every listener of the MCP Route, `match.hosts` has an entry without `*.`, `match.path` is `exact` or `template`, and it sets no `headers`, `when`, `grpc`, `graphql` or `topic`. The first such entry of `match.hosts`, in the byte order of a `set`, is the host of every call, so each of those listeners that sets `hostnames` admits it. The Route uses `http` Upstreams or `composition` and carries no `ai.mcp` Policy, so dispatch never nests. Any other target is RZ-CFG-060.
 
 **Input schema of the Route.** `inputSchemaFrom` adds the captures to the body schema: as properties, first in `required` in path order, and counted by the root's `minProperties` and `maxProperties`. Every other keyword stays, so a call's arguments conform exactly when the body they leave does. A body schema that cannot give this is RZ-CFG-005 at the field, and the tool needs an `inputSchema` of its own:
 
@@ -1951,13 +1952,11 @@ ruralz test run --bundle ./model-comparison-bundle ./tests/model-comparison.yaml
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
 | OQ-ai-llm-gateway-23 | How does an operator let the Consumers of an authenticated Route share stored provider resources that the Node never returned, such as uploaded files? | (a) They are refused (current); (b) a set of shared IDs on `AIProvider` (proposed); (c) only on a Route without an auth-class Policy | security-and-identity | No |
-| OQ-ai-llm-gateway-24 | How many `moderation` detectors may one `ai.guardrail` Policy have? Each is a call of its own per Phase, one after the other, and a usage record | (a) As many as detectors, 1,000 (target) (current); (b) at most 8 (target), above which the Policy is RZ-CFG-005 (proposed) | ai-llm-gateway | No |
 | OQ-ai-llm-gateway-25 | Where does an operator find out which detector has fired on a request without a sampled span? | (a) Nowhere but in the `debug` line of the process log (current); (b) in a list `detectors` of each entry of `guardrails` in the usage record (proposed) | observability | No |
 | OQ-ai-llm-gateway-26 | What becomes of a request whose `partialArgs` have a `jsonPath` that says no single place? | (a) Its entry goes on with the string that is open (current); (b) the request is 400 `RZ-AI-002`, as one that a guardrail may read otherwise than the provider does; (c) as (b), but only on a Route with an `ai.guardrail` | ai-llm-gateway | No |
 | OQ-ai-llm-gateway-27 | How does `redact` treat a `thinking` block, whose signature Anthropic checks when the block comes back? | (a) As any text, so the provider refuses the block (current); (b) a `thinking` text in which something is found is emptied, which the API takes ([source](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks)), so a stream holds each such block back to its end (proposed); (c) `redact` ends such a message as `block` does | ai-llm-gateway | No |
 | OQ-ai-llm-gateway-28 | Which part of a request does the Semantic Cache compare by its meaning? | (a) The text of the user's last turn, and all the rest to the letter (current); (b) the whole conversation, which finds more, and takes any two questions about one long text for alike; (c) what a field of `config` names | ruralz-core | No |
 | OQ-ai-llm-gateway-29 | Does a Semantic Cache entry end with a Revision that changes the `candidates` of its `AIModel`, so that another model would answer? | (a) No, it lives until its `ttl`, and another constant in `config.key` starts an empty cache (current); (b) a digest of the `candidates` splits the partitions | ruralz-core | No |
 | OQ-ai-llm-gateway-30 | How does a client learn that its answer comes from the Semantic Cache? | (a) Not at all, only the access log says so (current); (b) by a `Cache-Status` member, as from the Response Cache (proposed) | ai-llm-gateway | No |
-| OQ-ai-llm-gateway-31 | What becomes of an `AIModel` that sets only one parameter of `cache.semantic`, or a `ttl` of 0? | (a) It is never cached, without a diagnostic (current); (b) RZ-CFG-005 (proposed) | configuration-model | No |
 | OQ-ai-llm-gateway-32 | Who tells an operator that one State Store deployment holds both a Semantic Cache and the keys of an `ai.token-budget`? | (a) Nobody (current); (b) each activation of a Revision that attaches both without `stateStore.cache` logs one warning, as for `cache` (proposed) | scalability-and-distributed-state | No |
 | OQ-ai-llm-gateway-33 | May a client ask for a new answer where the Semantic Cache has one, or that its answer is not stored? | (a) No, whatever its `Cache-Control` says (current); (b) as with the [Response Cache](09-traffic-management-and-resilience.md#response-caching), `no-cache` or `max-age=0` asks the model and stores what it answers, and `no-store` bypasses the cache (proposed) | ai-llm-gateway | No |

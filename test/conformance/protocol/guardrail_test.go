@@ -508,7 +508,13 @@ func guardedBundle(mocks map[string]*mockai.Server, opt guardedOptions) []byte {
 		if name == guardedJudge || name == guardedJury {
 			continue
 		}
-		doc("AIModel", name, "\n  strategy: fallback\n  candidates: [{name: only, provider: "+name+", model: "+name+"-1}]")
+		limits := ""
+		if accounts[name] == v1alpha1.AIDialectAnthropic {
+			// The dialect refuses a request without a cap, so the AIModel sets one, that of
+			// the requests (RZ-CFG-034).
+			limits = "\n  limits: {maxOutputTokens: 100000}"
+		}
+		doc("AIModel", name, "\n  strategy: fallback"+limits+"\n  candidates: [{name: only, provider: "+name+", model: "+name+"-1}]")
 		models = append(models, "{name: "+name+"}")
 		upstreams[guardedNative+name] = "\n    surface: native\n    models: [{name: " + name + "}]"
 	}

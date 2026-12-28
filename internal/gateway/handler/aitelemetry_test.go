@@ -908,7 +908,7 @@ func TestTextBehindGuardrails(t *testing.T) {
 				n := newMeteredNode(t, "")
 				acme := n.provider("acme", surface.dialect, "")
 				n.answer("acme", mockai.Answer{Text: pieces})
-				n.serve(aiModel("chat", "captureContent: true", "acme"), aiUpstream(surface.surface, "", "chat"), aiRoute("", "guard"),
+				n.serve(aiModel("chat", "captureContent: true, limits: {maxOutputTokens: 40}", "acme"), aiUpstream(surface.surface, "", "chat"), aiRoute("", "guard"),
 					document("Policy", "guard", `{type: ai.guardrail, config: {action: `+tt.action+`, streaming: `+tt.streaming+`, detectors: [{name: keys, pattern: "sk-live-[0-9]{4}"}]}}`))
 				tapped := subscribe(t, n.kit)
 				r := n.chatRequest(fmt.Sprintf(`{"model":"chat","max_tokens":40,"stream":%v,"messages":[{"role":"user","content":%q}]}`, tt.stream, tt.prompt), "Anthropic-Version", "2023-06-01")

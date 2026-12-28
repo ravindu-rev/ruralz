@@ -67,7 +67,7 @@ func (r *router) sort(call *modelcall.Call, candidates []*modelcall.Candidate) {
 		input, _ := call.Input()
 		output, _ := call.Output()
 		ascending(candidates, price.Cost.Cmp, func(c *modelcall.Candidate) (price.Cost, bool) {
-			if c.Price == nil || !c.Price.Complete() {
+			if c.Price == nil {
 				return price.Cost{}, false
 			}
 			return c.Price.Estimate(input, output), true

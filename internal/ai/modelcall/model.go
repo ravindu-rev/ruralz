@@ -131,17 +131,14 @@ func (m *Model) MaxOutputTokens() *int64 {
 
 // Semantic returns the parameters that cache.semantic of an AIModel sets: how similar
 // two questions have to be at least for one answer, and how long an answer serves. It
-// is false for a model that sets not both, or a ttl of zero, whose answers the Semantic
-// Cache never keeps (docs/architecture/02-configuration-model.md "Policy").
+// is false for a model without cache.semantic, whose answers the Semantic Cache never
+// keeps (docs/architecture/06-ai-llm-gateway.md "Semantic Cache").
 func Semantic(spec *v1alpha1.AIModelSpec) (similarity float64, ttl time.Duration, ok bool) {
 	if spec.Cache == nil || spec.Cache.Semantic == nil {
 		return 0, 0, false
 	}
 	s := spec.Cache.Semantic
-	if s.SimilarityThreshold == nil || s.TTL == nil || *s.TTL <= 0 {
-		return 0, 0, false
-	}
-	return *s.SimilarityThreshold, time.Duration(*s.TTL), true
+	return s.SimilarityThreshold, time.Duration(s.TTL), true
 }
 
 // budgetedAttempts is how many attempts one request may make on a Route with an

@@ -27,12 +27,12 @@ type Share struct {
 func (s Share) Tokens() int64 { return min(s.Input+s.Output, jsonval.MaxSafeInteger) }
 
 // Cost returns what E and C cost in the currency at the dearest of the
-// candidates (price.Dearest). It is false where one of them has no price for
-// input or output in the currency.
+// candidates (price.Dearest). It is false where one of them has no price in the
+// currency.
 func (s Share) Cost(currency string) (price.Cost, bool) {
 	models := make([]*price.Model, 0, len(s.Candidates))
 	for _, c := range s.Candidates {
-		if c.Price == nil || !c.Price.Complete() || c.Currency() != currency {
+		if c.Price == nil || c.Currency() != currency {
 			return price.Cost{}, false
 		}
 		models = append(models, c.Price)

@@ -44,10 +44,11 @@ func Provider(t testing.TB, name string, spec v1alpha1.AIProviderSpec) *modelcal
 // Priced returns the spec of an AIProvider of dialect d that prices the model in
 // the currency, for each million of input and of output tokens.
 func Priced(d v1alpha1.AIDialect, model, currency, input, output string) v1alpha1.AIProviderSpec {
-	in, out := v1alpha1.Decimal(input), v1alpha1.Decimal(output)
 	return v1alpha1.AIProviderSpec{Dialect: d, Pricing: &v1alpha1.Pricing{
 		Currency: currency, Version: "2026-01-01",
-		Models: []v1alpha1.ModelPrice{{Model: model, InputPerMillionTokens: &in, OutputPerMillionTokens: &out}},
+		Models: []v1alpha1.ModelPrice{{
+			Model: model, InputPerMillionTokens: v1alpha1.Decimal(input), OutputPerMillionTokens: v1alpha1.Decimal(output),
+		}},
 	}}
 }
 

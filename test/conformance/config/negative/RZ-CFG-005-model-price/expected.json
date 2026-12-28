@@ -1,0 +1,22 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 23,
+    "column": 9,
+    "resource": {
+      "kind": "AIProvider",
+      "name": "provider"
+    },
+    "path": [
+      "spec",
+      "pricing",
+      "models",
+      {
+        "model": "text-embedding-3-small"
+      }
+    ],
+    "message": "missing required field outputPerMillionTokens"
+  }
+]

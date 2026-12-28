@@ -337,9 +337,8 @@ func TestCalibrateAddress(t *testing.T) {
 	}
 }
 
-// TestCalibrateBaseURL calls the API below the path of a baseUrl and keeps
-// its query, and adds no second version to that of Gemini models on
-// Vertex AI.
+// TestCalibrateBaseURL calls the API below the path of a baseUrl, and adds
+// no second version to that of Gemini models on Vertex AI.
 func TestCalibrateBaseURL(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -352,7 +351,6 @@ func TestCalibrateBaseURL(t *testing.T) {
 		{"a path", v1alpha1.AIDialectAnthropic, "m", "/anthropic", "/anthropic/v1/messages/count_tokens"},
 		{"a path with a slash", v1alpha1.AIDialectAnthropic, "m", "/anthropic/", "/anthropic/v1/messages/count_tokens"},
 		{"an escaped path", v1alpha1.AIDialectOllama, "m", "/a%2Fb", "/a%2Fb/api/chat"},
-		{"a query", v1alpha1.AIDialectMistral, "m", "/x?tenant=a%20b", "/x/v1/responses/input_tokens?tenant=a%20b"},
 		{"Gemini behind a path", v1alpha1.AIDialectGemini, "m", "/google", "/google/v1beta/models/m:countTokens"},
 		{
 			"Gemini on Vertex AI", v1alpha1.AIDialectGemini, "m", "/v1/projects/p/locations/global/publishers/google",

@@ -6,7 +6,7 @@ spec:
   config:
     serverName: shop
     tools:
-      - {name: get-order, route: get-order, method: GET, description: One order., inputSchema: {type: object}}
+      - {name: get-order, route: get-order, method: GET, description: One order., inputSchema: {type: object, properties: {orderId: {type: string}}, required: [orderId]}}
 ---
 apiVersion: ruralz/v1alpha1
 kind: Upstream

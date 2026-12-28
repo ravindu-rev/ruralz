@@ -4,6 +4,7 @@
 package validate
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
@@ -14,8 +15,9 @@ import (
 )
 
 // aiProvider checks an AIProvider
-// (docs/architecture/02-configuration-model.md "AIProvider"): an https
-// baseUrl (RZ-CFG-058) and, each RZ-CFG-005, a baseUrl where nothing else
+// (docs/architecture/02-configuration-model.md "AIProvider"): a baseUrl that
+// is an https URL with nothing behind its path (RZ-CFG-058) and, each
+// RZ-CFG-005, a baseUrl where nothing else
 // names a place, the credentials its dialect takes, the values of
 // allowedBetas, the ratios of tokenEstimate and the tools of
 // pricing.serverTools. The schema holds what a dialect requires, the form of
@@ -34,15 +36,23 @@ func (u *unit) aiProvider() {
 }
 
 // baseURL checks where a provider is called: every call runs over TLS, an
-// ollama server's included, and an API key of Amazon Bedrock tells no AWS
-// Region whose endpoint could be the default.
+// ollama server's included, and adds its path to the URL, and an API key of
+// Amazon Bedrock tells no AWS Region whose endpoint could be the default.
 func (u *unit) baseURL(sp *v1alpha1.AIProviderSpec) {
 	at := specPath(diag.Field("baseUrl"))
 	switch {
 	case sp.BaseURL != "" || u.f.node(at) != nil:
-		if _, err := provider.ParseBaseURL(sp.BaseURL); err != nil {
-			u.report(CodeProviderURL, at, "baseUrl "+quote(sp.BaseURL)+" "+err.Error(),
-				"every call to a provider runs over TLS", nil)
+		_, err := provider.ParseBaseURL(sp.BaseURL)
+		switch {
+		case err == nil:
+		case errors.Is(err, provider.ErrUserInfo):
+			// The user information may be a secret, so the message leaves it out.
+			u.report(CodeProviderURL, at, "baseUrl "+err.Error()+", which no call sends", "authenticate to the provider by credentials", nil)
+		case errors.Is(err, provider.ErrNotBase):
+			u.report(CodeProviderURL, at, "baseUrl "+quote(sp.BaseURL)+" "+err.Error()+", and every call adds the path of its operation to it",
+				"write the URL without ? and #", nil)
+		default:
+			u.report(CodeProviderURL, at, "baseUrl "+quote(sp.BaseURL)+" "+err.Error(), "every call to a provider runs over TLS", nil)
 		}
 	case sp.Dialect == v1alpha1.AIDialectBedrock && provider.BaseURL(sp) == "":
 		u.report(CodeSchema, at, "a bedrock provider without credentials.sigv4 needs a baseUrl, since nothing names its AWS Region",
@@ -78,17 +88,18 @@ func (u *unit) providerCredentials(sp *v1alpha1.AIProviderSpec) {
 	}
 }
 
-// allowedBetas checks the beta values a client may send: only a dialect
-// with a beta header has any, and each entry is one member of that
-// header's comma-separated list.
+// allowedBetas checks the beta values a client may send: only a dialect whose
+// requests name some, in a header or, on bedrock, in the anthropic_beta of a
+// Converse body, has any, and each entry is one value, as a member of the
+// header's comma-separated list is.
 func (u *unit) allowedBetas(sp *v1alpha1.AIProviderSpec) {
 	if len(sp.AllowedBetas) == 0 {
 		return
 	}
 	at := specPath(diag.Field("allowedBetas"))
-	if provider.BetaHeader(sp.Dialect) == "" {
-		u.report(CodeSchema, at, "allowedBetas are values of a beta header, which dialect "+string(sp.Dialect)+" does not have",
-			"only the dialects anthropic and openai have one", nil)
+	if !provider.Betas(sp.Dialect) {
+		u.report(CodeSchema, at, "allowedBetas are the beta values of a request, and one of dialect "+string(sp.Dialect)+" has none",
+			"only the dialects anthropic, openai and bedrock have them", nil)
 		return
 	}
 	for _, b := range sp.AllowedBetas {
@@ -100,7 +111,7 @@ func (u *unit) allowedBetas(sp *v1alpha1.AIProviderSpec) {
 	}
 }
 
-// betaProblem says why b is no value of a beta header, or "".
+// betaProblem says why b is not one beta value, or "".
 func betaProblem(b string) string {
 	switch {
 	case b == "":

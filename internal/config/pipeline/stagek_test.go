@@ -86,7 +86,6 @@ func TestStageKBudgetPrices(t *testing.T) {
 		eur     = "  pricing: {currency: EUR, version: v1, models: [{model: small, inputPerMillionTokens: \"1\", outputPerMillionTokens: \"2\"}]}\n"
 		inUSD   = "  pricing: {currency: USD, version: v1, models: [{model: small, inputPerMillionTokens: \"1\", outputPerMillionTokens: \"2\"}]}\n"
 		other   = "  pricing: {currency: USD, version: v1, models: [{model: other, inputPerMillionTokens: \"1\", outputPerMillionTokens: \"2\"}]}\n"
-		half    = "  pricing: {currency: USD, version: v1, models: [{model: small, inputPerMillionTokens: \"1\"}]}\n"
 		attach  = "  policies:\n    - name: budget\n"
 		money   = "  config:\n    limits:\n      - {tokens: 1000, window: 1m}\n      - {amount: \"5\", currency: USD, window: 24h}\n"
 		message = `, but a Token Budget in USD on a Route that reaches the AIModel charges its cost (no currency is converted: give AIProvider "second" an input and an output price for the model in USD) (budgeted in p.yaml:10:33) (reached from Route "chat" in r.yaml:1:1) (AIProvider "second" in ai.yaml:`
@@ -103,9 +102,6 @@ func TestStageKBudgetPrices(t *testing.T) {
 			`ai.yaml:9:7 error RZ-CFG-056 AIModel/m spec.candidates[name=second]: candidate "second" has no price for model "small"` + message + "30:3)",
 		}},
 		{"a price table without the model", other, money, routeDoc("chat", "llm", attach), []string{
-			`ai.yaml:9:7 error RZ-CFG-056 AIModel/m spec.candidates[name=second]: candidate "second" has no price for model "small"` + message + "32:12)",
-		}},
-		{"an input price alone", half, money, routeDoc("chat", "llm", attach), []string{
 			`ai.yaml:9:7 error RZ-CFG-056 AIModel/m spec.candidates[name=second]: candidate "second" has no price for model "small"` + message + "32:12)",
 		}},
 		{"a budget in tokens", eur, "  config:\n    limits: [{tokens: 1000, window: 1m}]\n", routeDoc("chat", "llm", attach), nil},

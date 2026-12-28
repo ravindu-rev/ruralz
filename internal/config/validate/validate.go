@@ -50,6 +50,10 @@ const (
 	// CodeStepBodies is RZ-CFG-032: step maxBodyBytes values that exceed
 	// limits.maxResponseBodyBytes or leave no default share.
 	CodeStepBodies = "RZ-CFG-032"
+	// CodeOutputCap is RZ-CFG-034: an AIModel without limits.maxOutputTokens
+	// that an ai Upstream with ai.surface openai serves with a candidate of
+	// dialect anthropic. Stage K raises it for one that a Token Budget reaches.
+	CodeOutputCap = "RZ-CFG-034"
 	// CodeDestination is RZ-CFG-041: one secretRef used with two
 	// destinations (secret-to-destination binding).
 	CodeDestination = "RZ-CFG-041"
@@ -63,7 +67,7 @@ const (
 	// authenticates to it or names a credential header.
 	CodeCredentialHeader = "RZ-CFG-057" //nolint:gosec // G101: a code, not a credential.
 	// CodeProviderURL is RZ-CFG-058: an AIProvider baseUrl that is not an
-	// https URL.
+	// https URL, or that holds user information, a query or a fragment.
 	CodeProviderURL = "RZ-CFG-058"
 	// CodeRegion is RZ-CFG-059: an AIProvider without a region, or with one
 	// outside the allowedRegions of an AIModel whose data it processes.

@@ -27,7 +27,7 @@ func costing(name, input, output, ratio string) func(*v1alpha1.AIProviderSpec) {
 	return func(s *v1alpha1.AIProviderSpec) {
 		s.TokenEstimate = &v1alpha1.TokenEstimate{Ratio: ptr(v1alpha1.Decimal(ratio))}
 		s.Pricing = &v1alpha1.Pricing{Currency: "USD", Version: "1", Models: []v1alpha1.ModelPrice{{
-			Model: name + "-model", InputPerMillionTokens: ptr(v1alpha1.Decimal(input)), OutputPerMillionTokens: ptr(v1alpha1.Decimal(output)),
+			Model: name + "-model", InputPerMillionTokens: v1alpha1.Decimal(input), OutputPerMillionTokens: v1alpha1.Decimal(output),
 		}}}
 	}
 }

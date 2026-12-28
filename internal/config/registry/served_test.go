@@ -4,6 +4,9 @@
 package registry
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -276,6 +279,68 @@ func TestFeatures(t *testing.T) {
 		}
 		if !slices.Contains(reg.features.byPath[r.Kind][r.Path], r) {
 			t.Errorf("row %+v not indexed", r)
+		}
+	}
+}
+
+// TestDocumentedFeatures: the RZ-CFG-040 row of
+// docs/architecture/02-configuration-model.md "Error codes" names each Policy type,
+// field and Upstream protocol that the release does not serve, and nothing else.
+func TestDocumentedFeatures(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "architecture", "02-configuration-model.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := ""
+	for line := range strings.Lines(string(data)) {
+		if strings.HasPrefix(line, "| RZ-CFG-040 |") {
+			_, list, _ = strings.Cut(line, "Not yet served: ")
+		}
+	}
+	// Each part of the list is about one kind, and names what it means in code format.
+	about := map[string]v1alpha1.Kind{
+		"Policy type": v1alpha1.KindPolicy, "Upstream": v1alpha1.KindUpstream, "listener": v1alpha1.KindGateway, "Route": v1alpha1.KindRoute,
+	}
+	quoted := regexp.MustCompile("`([^`]+)`")
+	got := map[v1alpha1.Kind][]string{}
+	for part := range strings.SplitSeq(list, "; ") {
+		for word, kind := range about {
+			if strings.Contains(part, word) {
+				for _, m := range quoted.FindAllStringSubmatch(part, -1) {
+					got[kind] = append(got[kind], m[1])
+				}
+			}
+		}
+	}
+
+	want := map[v1alpha1.Kind][]string{}
+	reg := NewFor(milestone.Released())
+	for _, typ := range reg.Types() {
+		if !reg.Served(typ) {
+			want[v1alpha1.KindPolicy] = append(want[v1alpha1.KindPolicy], string(typ))
+		}
+	}
+	// The row has the protocols that are served, for they are fewer.
+	protocols := []string{"http", "grpc", "graphql", "websocket", "kafka", "nats", "mqtt", "ai"}
+	all := len(protocols)
+	for _, f := range Features() {
+		if f.Value == "" {
+			want[f.Kind] = append(want[f.Kind], strings.TrimPrefix(strings.TrimPrefix(f.Path, "spec."), "listeners[]."))
+			continue
+		}
+		if f.Kind != v1alpha1.KindUpstream || f.Path != "spec.protocol" {
+			t.Fatalf("this test does not know the values of %s %s", f.Kind, f.Path)
+		}
+		protocols = slices.DeleteFunc(protocols, func(p string) bool { return p == f.Value })
+	}
+	if len(protocols) < all {
+		want[v1alpha1.KindUpstream] = append(append(want[v1alpha1.KindUpstream], "protocol"), protocols...)
+	}
+	for _, kind := range about {
+		slices.Sort(got[kind])
+		slices.Sort(want[kind])
+		if !slices.Equal(got[kind], want[kind]) {
+			t.Errorf("of %s the row names %q, want %q", kind, got[kind], want[kind])
 		}
 	}
 }

@@ -216,7 +216,7 @@ func (n *dialectNode) bundle() []byte {
 	for _, d := range spoken() {
 		name, a := string(d), n.accounts[d]
 		betas := ""
-		if d == v1alpha1.AIDialectOpenAI || d == v1alpha1.AIDialectAnthropic {
+		if d == v1alpha1.AIDialectOpenAI || d == v1alpha1.AIDialectAnthropic || d == v1alpha1.AIDialectBedrock {
 			betas = "\n  allowedBetas: [" + allowedBeta + "]"
 		}
 		doc("AIProvider", name, "\n  dialect: "+name+"\n  baseUrl: "+a.mock.URL()+betas+a.spec)
@@ -270,7 +270,7 @@ func (n *dialectNode) called(t testing.TB, d v1alpha1.AIDialect) mockai.Call {
 	}
 	allowed := append([]string{"Accept", "Accept-Encoding", "Content-Length", "Content-Type", "Traceparent", "Tracestate"}, a.fields...)
 	switch d {
-	case v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic:
+	case v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic, v1alpha1.AIDialectBedrock:
 		// allowedBetas names values, in whichever of the two fields a client has them.
 		allowed = append(allowed, "Openai-Beta", "Anthropic-Beta", "Anthropic-Version")
 	default:
@@ -367,6 +367,11 @@ func nativeCalls() []nativeCall {
 		{name: "models of gemini", dialect: gemini, op: list, path: "/v1beta/models"},
 		{name: "converse", dialect: bedrock, op: generate, path: "/model/%m/converse", body: `{` + blocks + `, "inferenceConfig":{"maxTokens":%c}}`, asks: clientCap, sent: nodeCap},
 		{name: "converse-stream", dialect: bedrock, op: generate, path: "/model/%m/converse-stream", stream: true, body: `{` + blocks + `%c}`, sent: `,"inferenceConfig":{"maxTokens":` + nodeCap + `}`},
+		{
+			name: "converse with betas", dialect: bedrock, op: generate, path: "/model/%m/converse", body: `{` + blocks + `, %c}`,
+			asks: `"inferenceConfig":{"maxTokens":` + clientCap + `}, "additionalModelRequestFields":{"anthropic_beta":["` + allowedBeta + `", "other-beta"]}`,
+			sent: `"inferenceConfig":{"maxTokens":` + nodeCap + `}, "additionalModelRequestFields":{"anthropic_beta":["` + allowedBeta + `"]}`,
+		},
 		{name: "chat of mistral", dialect: mistral, op: generate, path: chat, body: `{` + said + `, "model":"%m","safe_prompt":false,%c}`, asks: maxTokens, sent: nodeTokens},
 		{name: "chat of mistral, streamed", dialect: mistral, op: generate, path: chat, stream: true, body: `{` + said + `,"stream":true,"model":"%m"%c}`, sent: `,` + nodeTokens},
 		{name: "embeddings of mistral", dialect: mistral, op: embed, path: "/v1/embeddings", body: texts},

@@ -22,7 +22,7 @@ import (
 
 // modelsTable is the table of modelsBundle.
 const modelsTable = `AIMODEL       STRATEGY  CANDIDATE  PROVIDER        DIALECT    REGION  MODEL              WEIGHT  INPUT  OUTPUT  CURRENCY  WHEN
-draft         fallback  only       anthropic-prod  anthropic  us      claude-input-only  -       1      -       USD       -
+draft         fallback  only       anthropic-prod  anthropic  us      claude-small-2026  -       1      5       USD       -
 support-chat  weighted  primary    anthropic-prod  anthropic  us      claude-sonnet-4-5  9       3      15      USD       -
 support-chat  weighted  backup     openai-prod     openai     -       gpt-4.1-mini       0       -      -       -         ai.estimatedInputTokens < 100000 && region == "eu"
 `
@@ -36,11 +36,12 @@ const modelsJSON = `[
     "provider": "anthropic-prod",
     "dialect": "anthropic",
     "region": "us",
-    "model": "claude-input-only",
+    "model": "claude-small-2026",
     "price": {
       "currency": "USD",
       "version": "2026-09-01",
-      "inputPerMillionTokens": "1"
+      "inputPerMillionTokens": "1",
+      "outputPerMillionTokens": "5"
     }
   },
   {
@@ -174,7 +175,7 @@ spec:
 
 // prodTable is the table of overlaid for the Environment prod.
 const prodTable = `AIMODEL       STRATEGY  CANDIDATE  PROVIDER        DIALECT    REGION  MODEL              WEIGHT  INPUT  OUTPUT  CURRENCY  WHEN
-draft         fallback  only       anthropic-prod  anthropic  us      claude-input-only  -       1      -       USD       -
+draft         fallback  only       anthropic-prod  anthropic  us      claude-small-2026  -       1      5       USD       -
 support-chat  weighted  primary    anthropic-prod  anthropic  us      claude-opus-4-1    9       -      -       -         -
 `
 
@@ -197,8 +198,8 @@ spec:
 func TestModelsOfAnEnvironment(t *testing.T) {
 	dir, envs := writeBundle(t, overlaid()), writeFile(t, "environments.yaml", environments)
 	run(t, nil, "ai", "models", dir, "--env", "prod", "--environments", envs).want(t, "--environments", command.ExitOK, prodTable, "")
-	run(t, []string{"MODEL=claude-input-only"}, "ai", "models", dir).want(t, "the process environment", command.ExitOK,
-		strings.Replace(modelsTable, "claude-sonnet-4-5  9       3      15 ", "claude-input-only  9       1      -  ", 1), "")
+	run(t, []string{"MODEL=claude-small-2026"}, "ai", "models", dir).want(t, "the process environment", command.ExitOK,
+		strings.Replace(modelsTable, "claude-sonnet-4-5  9       3      15 ", "claude-small-2026  9       1      5  ", 1), "")
 
 	c := resttest.New(t, map[string]http.HandlerFunc{
 		"GET /api/v1/environments/{name}": resttest.JSON(http.StatusOK, `{"name":"prod","spec":{"variables":{"MODEL":"claude-opus-4-1"}},"clusters":[]}`),

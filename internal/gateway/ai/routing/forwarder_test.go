@@ -49,8 +49,8 @@ type candidate struct {
 	dialect               v1alpha1.AIDialect
 	weight                *int32
 	when                  string
-	// input and output are what a million tokens cost in USD, "" where the
-	// account has no such price.
+	// input and output are what a million tokens cost in USD, both "" where the
+	// account does not price the model.
 	input, output string
 }
 
@@ -71,15 +71,10 @@ func aimodel(t testing.TB, spec v1alpha1.AIModelSpec, candidates ...candidate) *
 			}
 			accounts[c.provider] = account
 		}
-		if c.input != "" || c.output != "" {
-			p := v1alpha1.ModelPrice{Model: c.model}
-			if c.input != "" {
-				p.InputPerMillionTokens = ptr(v1alpha1.Decimal(c.input))
-			}
-			if c.output != "" {
-				p.OutputPerMillionTokens = ptr(v1alpha1.Decimal(c.output))
-			}
-			account.Pricing.Models = append(account.Pricing.Models, p)
+		if c.input != "" {
+			account.Pricing.Models = append(account.Pricing.Models, v1alpha1.ModelPrice{
+				Model: c.model, InputPerMillionTokens: v1alpha1.Decimal(c.input), OutputPerMillionTokens: v1alpha1.Decimal(c.output),
+			})
 		}
 		if c.when != "" {
 			conditions[i] = celtest.Program(t, celtest.At(expr.PlaceCandidateWhen), c.when)

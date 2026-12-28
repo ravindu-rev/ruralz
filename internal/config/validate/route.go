@@ -22,7 +22,7 @@ import (
 // descriptors of those it transcodes for serve it (RZ-CFG-061; transcoding.go), its
 // composition fits the Gateway limits (RZ-CFG-031, RZ-CFG-032), its
 // redirect builds a Location (RZ-CFG-005) and its mirrors copy an upstreams
-// leg (RZ-CFG-005).
+// leg to Upstreams of its protocol (RZ-CFG-005).
 func (u *unit) route(ctx context.Context) {
 	rt, ok := hub.Object[v1alpha1.Route](u.r)
 	if !ok || rt == nil {
@@ -55,12 +55,44 @@ func (u *unit) route(ctx context.Context) {
 	if r := rt.Spec.Redirect; r != nil {
 		u.redirect(r, &rt.Spec.Match)
 	}
-	if len(rt.Spec.Mirrors) > 0 && len(rt.Spec.Upstreams) == 0 {
-		// Without upstreams there is no leg whose first attempt a mirror
-		// copies.
-		u.report(CodeSchema, specPath(diag.Field("mirrors")),
-			"mirrors copy the first attempt of the upstreams leg, and this Route "+t.without,
+	u.mirrors(&rt.Spec, &t)
+}
+
+// mirrors checks what the mirrors of a Route copy, and to where
+// (docs/architecture/09-traffic-management-and-resilience.md "Mirroring"), each
+// RZ-CFG-005: the first attempt of its upstreams leg, so there is one; an HTTP
+// request, a gRPC call or a GraphQL request, and neither a model request, which
+// would be paid for twice, nor a session; and to Upstreams that speak the
+// protocol of upstreams, since a copy stays as it is.
+func (u *unit) mirrors(sp *v1alpha1.RouteSpec, t *routeTarget) {
+	if len(sp.Mirrors) == 0 {
+		return
+	}
+	at := specPath(diag.Field("mirrors"))
+	if len(sp.Upstreams) == 0 {
+		u.report(CodeSchema, at, "mirrors copy the first attempt of the upstreams leg, and this Route "+t.without,
 			"remove mirrors, or forward the Route with upstreams", nil)
+		return
+	}
+	switch t.protocol {
+	case "":
+		// The protocols of upstreams are a finding of their own.
+		return
+	case v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolGRPC, v1alpha1.UpstreamProtocolGraphQL:
+	default:
+		_, declared, _ := u.protocolOf(t.upstream)
+		u.report(CodeSchema, at, "mirrors copy what a Route sends to http, grpc or graphql Upstreams, and Upstream "+quote(t.upstream)+
+			" has protocol "+string(t.protocol), "remove mirrors", declared)
+		return
+	}
+	for _, m := range sp.Mirrors {
+		p, declared, ok := u.protocolOf(m.Upstream)
+		if !ok || p == t.protocol {
+			continue
+		}
+		u.report(CodeSchema, at.Append(diag.Keyed("upstream", m.Upstream), diag.Field("upstream")),
+			"mirror Upstream "+quote(m.Upstream)+" has protocol "+string(p)+", and Upstream "+quote(t.upstream)+", whose requests are copied, has protocol "+
+				string(t.protocol), "a copy goes out as it is, so both speak one protocol", declared)
 	}
 }
 

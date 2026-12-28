@@ -1,0 +1,1 @@
+ruralz.yaml:60:17 error RZ-CFG-005 Route/orders spec.mirrors[upstream=llm].upstream: mirror Upstream "llm" has protocol ai, and Upstream "orders", whose requests are copied, has protocol http (a copy goes out as it is, so both speak one protocol) (declared in ruralz.yaml:30:1)

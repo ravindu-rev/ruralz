@@ -31,7 +31,7 @@ func TestServingGraphQL(t *testing.T) {
 	h := servingHarness(t)
 	s := h.mustCompile(h.validate(
 		gateway(attach("limits")), graphQLDoc("shop"), graphQLDoc("stock"), upstreamDoc("orders", "127.0.0.1:9001", ""),
-		routeDoc("graph", "/graph", "shop", "    - name: stock\n  mirrors:\n    - upstream: orders\n"+attach("rule")),
+		routeDoc("graph", "/graph", "shop", "    - name: stock\n  mirrors:\n    - upstream: stock\n"+attach("rule")),
 		routeDoc("web", "/web", "orders", "  mirrors:\n    - upstream: orders\n"+attach("rule")),
 		policyDoc("limits", "validation.graphql", `{"maxDepth":3}`, ""),
 		policyDoc("rule", "authz.cel", `{"rule":"request.body != null"}`, ""),

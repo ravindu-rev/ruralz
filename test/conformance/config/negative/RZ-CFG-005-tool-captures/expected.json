@@ -1,0 +1,33 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 46,
+    "column": 23,
+    "resource": {
+      "kind": "Policy",
+      "name": "shop-tools"
+    },
+    "path": [
+      "spec",
+      "config",
+      "tools",
+      {
+        "name": "get_order"
+      },
+      "inputSchema",
+      "properties"
+    ],
+    "message": "the input schema of tool \"get_order\" has no property \"orderId\", which fills the capture of that name in the path of Route \"orders\"",
+    "hint": "list every capture of match.path in properties and in required, at the root of the schema",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 27,
+        "column": 22,
+        "message": "captured in"
+      }
+    ]
+  }
+]

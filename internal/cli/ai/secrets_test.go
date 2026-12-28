@@ -502,18 +502,19 @@ func TestCalibratePrivate(t *testing.T) {
 	}
 }
 
-// TestCalibrateUserInformation leaves user information in a baseUrl, which
-// validation warns of, out of the call, whose credential is that of the
-// provider.
+// TestCalibrateUserInformation calls no provider whose baseUrl holds user
+// information: the Bundle does not validate, and no message shows the
+// password.
 func TestCalibrateUserInformation(t *testing.T) {
 	l := newLab(t)
 	s := l.mock(mockai.Config{Dialect: v1alpha1.AIDialectOpenAI})
 	l.provider("main", v1alpha1.AIDialectOpenAI, strings.Replace(s.URL(), "https://", "https://user:"+testKey+"@", 1), ownKey, "a")
 	r := l.calibrate()
-	if r.code != command.ExitOK || r.stdout != ratioDoc("main", "a", "1.5") || !strings.Contains(r.stderr, " warning RZ-CFG-013 AIProvider/main spec.baseUrl: ") {
-		t.Errorf("calibrate = exit %d, stdout\n%s\nstderr %q", r.code, r.stdout, r.stderr)
+	if r.code != command.ExitNoResult || r.stdout != "" || !strings.Contains(r.stderr, " error RZ-CFG-058 AIProvider/main spec.baseUrl: ") ||
+		strings.Contains(r.stderr, testKey) {
+		t.Errorf("calibrate = exit %d, stdout %q, stderr\n%s", r.code, r.stdout, r.stderr)
 	}
-	if calls := s.Calls(); len(calls) != 1 || calls[0].Auth != mockai.AuthKey || calls[0].Problem != "" {
-		t.Errorf("calls = %+v", calls)
+	if calls := s.Calls(); len(calls) != 0 {
+		t.Errorf("calls = %+v, want none", calls)
 	}
 }

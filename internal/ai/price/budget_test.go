@@ -20,13 +20,13 @@ func TestReserve(t *testing.T) {
 	// prompt above 1,100 tokens.
 	long := func(input, output v1alpha1.Decimal) *v1alpha1.Pricing {
 		return only(func(m *v1alpha1.ModelPrice) {
-			m.InputPerMillionTokens, m.OutputPerMillionTokens = dec("4.00"), dec("10.00")
+			m.InputPerMillionTokens, m.OutputPerMillionTokens = "4.00", "10.00"
 			m.LongPrompt = &v1alpha1.LongPromptPrice{AboveTokens: 1_100, InputPerMillionTokens: input, OutputPerMillionTokens: output}
 		})
 	}
 	flat := func(input, write, extended v1alpha1.Decimal) *v1alpha1.Pricing {
 		return only(func(m *v1alpha1.ModelPrice) {
-			m.InputPerMillionTokens, m.OutputPerMillionTokens = dec(input), dec("15.00")
+			m.InputPerMillionTokens, m.OutputPerMillionTokens = input, "15.00"
 			if write != "" {
 				m.CacheWriteInputPerMillionTokens = dec(write)
 			}
@@ -90,7 +90,7 @@ func TestReserveMargin(t *testing.T) {
 		{9_007_199_254_740_991, math.MaxInt64, true},
 	} {
 		m := model(t, only(func(m *v1alpha1.ModelPrice) {
-			m.InputPerMillionTokens, m.OutputPerMillionTokens = dec("0"), dec("1")
+			m.InputPerMillionTokens, m.OutputPerMillionTokens = "0", "1"
 			m.LongPrompt = &v1alpha1.LongPromptPrice{AboveTokens: tt.above, InputPerMillionTokens: "0", OutputPerMillionTokens: "2"}
 		}))
 		want := "0.000001"
@@ -108,13 +108,13 @@ func TestReserveMargin(t *testing.T) {
 // less than any of them.
 func TestDearest(t *testing.T) {
 	input := model(t, only(func(m *v1alpha1.ModelPrice) {
-		m.InputPerMillionTokens, m.OutputPerMillionTokens = dec("10"), dec("1")
+		m.InputPerMillionTokens, m.OutputPerMillionTokens = "10", "1"
 	}))
 	output := model(t, only(func(m *v1alpha1.ModelPrice) {
-		m.InputPerMillionTokens, m.OutputPerMillionTokens = dec("1"), dec("30")
+		m.InputPerMillionTokens, m.OutputPerMillionTokens = "1", "30"
 	}))
 	free := model(t, only(func(m *v1alpha1.ModelPrice) {
-		m.InputPerMillionTokens, m.OutputPerMillionTokens = dec("0"), dec("0")
+		m.InputPerMillionTokens, m.OutputPerMillionTokens = "0", "0"
 	}))
 	for _, tt := range []struct {
 		name       string

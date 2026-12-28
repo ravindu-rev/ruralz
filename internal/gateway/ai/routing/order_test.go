@@ -368,9 +368,7 @@ func TestCost(t *testing.T) {
 		{"equal costs keep the order of the list", [2]string{"5", "5"}, [2]string{"1", "2"}, [2]string{"2", "1"}, 1000, ptr(int64(1000)), "b c a"},
 		{"a cost of nothing", [2]string{"1", "1"}, [2]string{"0", "0"}, [2]string{"0.000001", "0"}, 1, ptr(int64(1)), "b c a"},
 		{"one without a price comes last", [2]string{}, [2]string{"100", "100"}, [2]string{"1", "1"}, 1000, ptr(int64(1000)), "c b a"},
-		{"one without a price for output comes last", [2]string{"0.01", ""}, [2]string{"100", "100"}, [2]string{"1", "1"}, 1000, ptr(int64(1000)), "c b a"},
-		{"one without a price for input comes last", [2]string{"", "0.01"}, [2]string{"100", "100"}, [2]string{"1", "1"}, 1000, ptr(int64(1000)), "c b a"},
-		{"those without a price keep the order of the list", [2]string{"", "1"}, [2]string{}, [2]string{"1", "1"}, 1000, ptr(int64(1000)), "c a b"},
+		{"those without a price keep the order of the list", [2]string{}, [2]string{}, [2]string{"1", "1"}, 1000, ptr(int64(1000)), "c a b"},
 		{"no price at all", [2]string{}, [2]string{}, [2]string{}, 1000, ptr(int64(1000)), "a b c"},
 		{"no cap, so the input alone", [2]string{"3", "1"}, [2]string{"2", "9"}, [2]string{"1", "100"}, 1000, nil, "c b a"},
 	} {

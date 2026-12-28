@@ -1,0 +1,40 @@
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: tools}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - {name: no-properties, route: one-order, description: A tool., inputSchema: {type: object}}
+      - {name: one-property, route: one-order, description: A tool., inputSchema: {type: object, properties: {shopId: {type: string}}, required: [shopId, orderId]}}
+      - {name: one-required, route: one-order, description: A tool., inputSchema: {type: object, properties: {shopId: {type: string}, orderId: {type: string}}, required: [shopId]}}
+      - {name: none-required, route: one-order, description: A tool., inputSchema: {type: object, properties: {shopId: {type: string}, orderId: {type: string}}}}
+      - {name: below-the-root, route: one-order, description: A tool., inputSchema: {type: object, allOf: [{properties: {shopId: {type: string}, orderId: {type: string}}, required: [shopId, orderId]}]}}
+      - {name: other-letters, route: one-order, description: A tool., inputSchema: {type: object, properties: {shopid: {type: string}, orderId: {type: string}}, required: [shopid, orderId]}}
+      - {name: every-capture, route: one-order, description: A tool., inputSchema: {type: object, properties: {note: {type: string}, orderId: {type: integer}, shopId: {type: string}}, required: [orderId, shopId]}}
+      - {name: no-captures, route: orders-of-today, description: A tool., inputSchema: {type: object}}
+      - {name: composed, route: composed-order, description: A tool., inputSchema: {type: object, properties: {note: {type: string}}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: one-order}
+spec:
+  match: {hosts: [api.shop.example], path: {template: "/v1/shops/{shopId}/orders/{orderId}"}, methods: [GET]}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: orders-of-today}
+spec:
+  match: {hosts: [api.shop.example], path: {exact: /v1/orders}, methods: [GET]}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: composed-order}
+spec:
+  match: {hosts: [api.shop.example], path: {template: "/v2/orders/{orderId}"}, methods: [GET]}
+  composition:
+    mode: sequential
+    steps: [{name: order, upstream: orders, path: /orders/latest}]

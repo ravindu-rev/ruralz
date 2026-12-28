@@ -19,21 +19,36 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// ErrNotHTTPS is a base URL the Node never calls: one that is no absolute
-// https URL with a host. The caller names the field.
-var ErrNotHTTPS = errors.New("is not an https URL")
+// What is wrong with a base URL that the Node never calls. The caller names the
+// field.
+var (
+	// ErrNotHTTPS is one that is no absolute https URL with a host: every call to
+	// a provider runs over TLS.
+	ErrNotHTTPS = errors.New("is not an https URL")
+	// ErrUserInfo is one with a user name or a password, which no call sends: the
+	// credentials of an AIProvider alone authenticate to it. Whoever reports it
+	// leaves the URL out, which may hold a secret.
+	ErrUserInfo = errors.New("holds user information")
+	// ErrNotBase is one with a query or a fragment, behind which no path fits.
+	ErrNotBase = errors.New("has a query or a fragment")
+)
 
-// ParseBaseURL parses raw, the base URL of a provider, and refuses with
-// ErrNotHTTPS one that is not an https URL with a host: every call to a
-// provider runs over TLS
-// (docs/architecture/06-ai-llm-gateway.md "Credentials and trust
-// boundaries").
+// ParseBaseURL parses raw, the base URL of a provider: an https URL with a host
+// and, where the API is served behind one, a path
+// (docs/architecture/02-configuration-model.md "AIProvider"). It refuses any
+// other one with ErrNotHTTPS, ErrUserInfo or ErrNotBase.
 func ParseBaseURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
+	switch {
+	case err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "":
 		return nil, ErrNotHTTPS
+	case u.User != nil:
+		return nil, ErrUserInfo
+	case strings.ContainsAny(raw, "?#"):
+		return nil, ErrNotBase
+	default:
+		return u, nil
 	}
-	return u, nil
 }
 
 // BaseURL returns the base URL the Node calls the provider p at: its
@@ -66,12 +81,12 @@ func BaseURL(p *v1alpha1.AIProviderSpec) string {
 }
 
 // CallURL returns the URL at which the provider of dialect d with the base URL
-// base serves path, the escaped path of an operation of its API, with query,
-// a raw query. The path follows that of base, and the query of base stays in
-// front of query. The path of a gemini base that holds a version of the API,
-// as that of Gemini models on Vertex AI does, stands for the version path
-// starts with (docs/architecture/06-ai-llm-gateway.md "Authoritative usage and
-// estimates"). base itself does not change.
+// base, one that ParseBaseURL accepts, serves path, the escaped path of an
+// operation of its API, with query, a raw query. The path follows that of base.
+// The path of a gemini base that holds a version of the API, as that of Gemini
+// models on Vertex AI does, stands for the version path starts with
+// (docs/architecture/06-ai-llm-gateway.md "Authoritative usage and estimates").
+// base itself does not change.
 func CallURL(d v1alpha1.AIDialect, base *url.URL, path, query string) (*url.URL, error) {
 	if d == v1alpha1.AIDialectGemini && slices.ContainsFunc(strings.Split(base.Path, "/"), version) {
 		if first, rest, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/"); ok && version(first) {
@@ -79,16 +94,11 @@ func CallURL(d v1alpha1.AIDialect, base *url.URL, path, query string) (*url.URL,
 		}
 	}
 	u := *base
-	u.User, u.Fragment, u.RawFragment = nil, "", ""
-	u.RawPath = strings.TrimRight(base.EscapedPath(), "/") + path
+	u.RawPath, u.RawQuery = strings.TrimRight(base.EscapedPath(), "/")+path, query
 	var err error
 	if u.Path, err = url.PathUnescape(u.RawPath); err != nil {
 		return nil, err
 	}
-	if u.RawQuery != "" && query != "" {
-		u.RawQuery += "&"
-	}
-	u.RawQuery += query
 	return &u, nil
 }
 

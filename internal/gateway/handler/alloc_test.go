@@ -398,7 +398,7 @@ func TestAllocationsBesideAI(t *testing.T) {
 	alone := measure()
 	beside := measure(
 		document("AIProvider", "acme", `{dialect: openai, baseUrl: "https://provider.example", credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ACME}}}, `+
-			`pricing: {currency: USD, version: "1", models: [{model: acme-model, inputPerMillionTokens: "2"}]}}`),
+			`pricing: {currency: USD, version: "1", models: [{model: acme-model, inputPerMillionTokens: "2", outputPerMillionTokens: "8"}]}}`),
 		aiModel("chat", "captureContent: true", "acme"),
 		document("Upstream", "llm", "{protocol: ai, ai: {surface: openai, models: [{name: chat}]}}"),
 		aiRoute(""),

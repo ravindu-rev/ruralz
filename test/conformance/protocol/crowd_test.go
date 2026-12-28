@@ -477,7 +477,7 @@ func TestCrowdOfModelCalls(t *testing.T) {
 		mocks[d], secrets["file:"+guardedKey(name)] = mock, []byte(key)
 		document("AIProvider", name, "\n  dialect: "+name+"\n  baseUrl: "+mock.URL()+"\n  credentials:\n    apiKey: {secretRef: {provider: file, name: "+guardedKey(name)+"}}")
 		for _, of := range []string{"held", "alone", "free"} {
-			document("AIModel", name+"-"+of, "\n  strategy: fallback\n  candidates: [{name: only, provider: "+name+", model: "+of+"}]")
+			document("AIModel", name+"-"+of, "\n  strategy: fallback\n  limits: {maxOutputTokens: 100000}\n  candidates: [{name: only, provider: "+name+", model: "+of+"}]")
 			names = append(names, "{name: "+name+"-"+of+"}")
 		}
 	}

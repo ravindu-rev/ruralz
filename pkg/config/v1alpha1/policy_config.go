@@ -902,6 +902,7 @@ type SemanticEmbedding struct {
 	// Model is the provider's embedding model identifier.
 	// +ruralz:required
 	// +ruralz:minLength=1
+	// +ruralz:maxLength=256
 	// +ruralz:since=2
 	Model string `json:"model"`
 	// Dimensions is the length of the vectors the Node asks for and builds the index with.
@@ -960,7 +961,7 @@ const (
 // detector is RZ-CFG-005.
 // +ruralz:policyType=ai.guardrail
 type AIGuardrailConfig struct {
-	// Detectors find text in requests and completions: at least one and at most 1,000, with at most 32,768 RE2 instructions of patterns and 1 MiB of phrases together, else RZ-CFG-005.
+	// Detectors find text in requests and completions: at least one and at most 1,000, of which at most 8 moderations, with at most 32,768 RE2 instructions of patterns and 1 MiB of phrases together, else RZ-CFG-005.
 	// +ruralz:required
 	// +ruralz:minItems=1
 	// +ruralz:list=map,key=name
@@ -1018,6 +1019,7 @@ type GuardrailModeration struct {
 	// Model is the provider's moderation model identifier.
 	// +ruralz:required
 	// +ruralz:minLength=1
+	// +ruralz:maxLength=256
 	// +ruralz:since=2
 	Model string `json:"model"`
 	// Timeout bounds the call; it is not zero.
@@ -1084,7 +1086,7 @@ type MCPTool struct {
 	// +ruralz:minLength=1
 	// +ruralz:since=2
 	Description string `json:"description"`
-	// InputSchema is the JSON Schema (draft 2020-12) of the tool's arguments, its root of type object.
+	// InputSchema is the JSON Schema (draft 2020-12) of the tool's arguments, its root of type object, whose properties and required name every template capture of the Route's path (RZ-CFG-005).
 	// +ruralz:since=2
 	InputSchema map[string]any `json:"inputSchema,omitempty"`
 	// InputSchemaFrom derives the schema of the arguments instead: openapi takes the Route's path parameters and the body schema of its validation.json-schema Policy.

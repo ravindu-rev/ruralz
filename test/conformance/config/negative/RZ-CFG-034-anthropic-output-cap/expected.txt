@@ -1,0 +1,1 @@
+ruralz.yaml:39:9 error RZ-CFG-034 Upstream/llm spec.ai.models[name=chat]: AIModel "chat" sets no limits.maxOutputTokens, and its candidate "primary" has dialect anthropic, which refuses a request without a cap; a client of ai.surface openai may leave it out (set limits.maxOutputTokens on the AIModel) (AIModel declared in ruralz.yaml:25:3) (candidate declared in ruralz.yaml:27:7)

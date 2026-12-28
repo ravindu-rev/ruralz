@@ -211,7 +211,13 @@ func (n *routedNode) bundle(models ...routedModel) []byte {
 			}
 			list.WriteString("}")
 		}
-		doc("AIModel", m.name, "\n  strategy: "+string(cmp.Or(m.strategy, v1alpha1.AIModelStrategyFallback))+m.more+"\n  candidates:"+list.String())
+		limits := ""
+		if !strings.Contains(m.more, "limits:") && slices.ContainsFunc(m.candidates, func(c routedCandidate) bool { return c.provider == west }) {
+			// The dialect refuses a request without a cap, so the AIModel sets one, that of
+			// the requests (RZ-CFG-034).
+			limits = "\n  limits: {maxOutputTokens: 100}"
+		}
+		doc("AIModel", m.name, "\n  strategy: "+string(cmp.Or(m.strategy, v1alpha1.AIModelStrategyFallback))+m.more+limits+"\n  candidates:"+list.String())
 	}
 	policies := ""
 	if n.opt.policy != "" {
@@ -703,6 +709,7 @@ func TestModelRoutingRevision(t *testing.T) {
 	n.complete(t, m.name, "").want(t, http.StatusOK, "second.", second)
 
 	moved := kept
+	moved.more = "\n  limits: {maxAttempts: 3, maxOutputTokens: 100}"
 	moved.candidates = []routedCandidate{{provider: west}, {provider: south}}
 	n.answer(t, moved, 0, mockai.Answer{})
 	n.reload(t, n.bundle(moved))

@@ -39,6 +39,7 @@ metadata: {name: support-chat}
 spec:
   strategy: fallback
   candidates: [{name: primary, provider: anthropic, model: claude-sonnet-4-5}]
+  limits: {maxOutputTokens: 4096}
 ---
 apiVersion: ruralz/v1alpha1
 kind: AIProvider

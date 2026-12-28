@@ -67,16 +67,17 @@ func (b *build) protocolOf(rt *v1alpha1.Route) v1alpha1.UpstreamProtocol {
 // subscription or a WebSocket session: spec.timeout for both, else, and for
 // 0, the defaults computed from the protocol
 // (docs/architecture/09-traffic-management-and-resilience.md "Deadlines"):
-// 15 s, and 1 h for those operations and for every request of a websocket
-// or ai Route.
-func timeoutsOf(rt *v1alpha1.Route, p v1alpha1.UpstreamProtocol) (timeout, stream time.Duration) {
+// 15 s, and 1 h for those operations, for every request of a websocket Route,
+// and where models says that the Route calls some, itself or by an ai step of its
+// composition.
+func timeoutsOf(rt *v1alpha1.Route, p v1alpha1.UpstreamProtocol, models bool) (timeout, stream time.Duration) {
 	if t := rt.Spec.Timeout; t != nil && *t > 0 {
 		return time.Duration(*t), time.Duration(*t)
 	}
-	switch p {
-	case v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolAI:
+	switch {
+	case models, p == v1alpha1.UpstreamProtocolWebSocket:
 		return resilience.DefaultStreamTimeout, resilience.DefaultStreamTimeout
-	case v1alpha1.UpstreamProtocolGRPC, v1alpha1.UpstreamProtocolGraphQL:
+	case p == v1alpha1.UpstreamProtocolGRPC, p == v1alpha1.UpstreamProtocolGraphQL:
 		return resilience.DefaultRouteTimeout, resilience.DefaultStreamTimeout
 	default:
 		return resilience.DefaultRouteTimeout, resilience.DefaultRouteTimeout
@@ -95,13 +96,13 @@ func (b *build) servingOf(ctx context.Context, rt *v1alpha1.Route, res *hub.Reso
 	calls := rt.Spec.Match.GRPC != nil
 	switch p {
 	case v1alpha1.UpstreamProtocolHTTP:
-		if r := b.httpUnserved(rt, res); r != nil {
-			return serving{}, r
+		if !calls {
+			return b.httpServing(rt, res)
 		}
-		if calls {
-			return b.reverseServing(ctx, rt, res)
+		if len(rt.Spec.Mirrors) > 0 {
+			return serving{}, unserved(res, specPath("mirrors"), mirrorsNoCalls)
 		}
-		return b.httpServing(rt, res)
+		return b.reverseServing(ctx, rt, res)
 	case v1alpha1.UpstreamProtocolWebSocket:
 		return b.webSocketServing(rt, res)
 	case v1alpha1.UpstreamProtocolGRPC:
@@ -215,22 +216,6 @@ func (b *build) httpServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *re
 // mirrorsNoCalls says why the release refuses the mirrors of a Route that serves
 // calls, or makes them.
 const mirrorsNoCalls = "this release mirrors no gRPC calls"
-
-// httpUnserved returns the refusal of what the release does not serve on a Route
-// to http Upstreams: a mirror of calls, and one that is a grpc Upstream, for which a
-// request would have to become a call.
-func (b *build) httpUnserved(rt *v1alpha1.Route, res *hub.Resource) *refusal {
-	if rt.Spec.Match.GRPC != nil && len(rt.Spec.Mirrors) > 0 {
-		return unserved(res, specPath("mirrors"), mirrorsNoCalls)
-	}
-	for _, m := range rt.Spec.Mirrors {
-		if u, ok := b.b.Upstream(m.Upstream); ok && u.Spec.Protocol == v1alpha1.UpstreamProtocolGRPC {
-			return unserved(res, specPath("mirrors").Append(diag.Keyed("upstream", m.Upstream)),
-				"Upstream "+m.Upstream+" has protocol grpc, and this release mirrors to http Upstreams only")
-		}
-	}
-	return nil
-}
 
 // unserved returns the RZ-CFG-040 of resource res at path.
 func unserved(res *hub.Resource, path diag.Path, message string) *refusal {

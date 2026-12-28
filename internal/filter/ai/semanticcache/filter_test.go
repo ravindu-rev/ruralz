@@ -112,7 +112,7 @@ func TestSimilarity(t *testing.T) {
 	v := statestoretest.Embedding("france", dimensions)
 	fx.embedder.means(france, v)
 	fx.learn(t, flt, facade(), france, "Paris.")
-	strict := func(r *modelcalltest.Request) { r.Models = models(t, model{cache: semantic(0.99, ttl)}) }
+	strict := func(r *modelcalltest.Request) { r.Models = models(t, model{cache: semantic(0.99)}) }
 	for _, c := range []struct {
 		question string
 		cos      float64
@@ -182,7 +182,7 @@ func TestPartitions(t *testing.T) {
 		{name: "the native surface of the same API", request: func(r *modelcalltest.Request) { r.Dialect = v1alpha1.AIDialectOpenAI }},
 		{name: "another AIModel", request: func(r *modelcalltest.Request) {
 			body(`"chat"`, `"chat-2"`)(r)
-			r.Models = models(t, model{name: "chat-2", cache: semantic(threshold, ttl)})
+			r.Models = models(t, model{name: "chat-2", cache: semantic(threshold)})
 		}},
 		{name: "another embedding provider", config: embedding(func(e *v1alpha1.SemanticEmbedding) { e.Provider = "embedder-2" })},
 		{name: "another embedding model", config: embedding(func(e *v1alpha1.SemanticEmbedding) { e.Model = "embed-large" })},
@@ -332,9 +332,6 @@ func TestBypass(t *testing.T) {
 		paid   bool
 	}{
 		{name: "an AIModel without cache.semantic", request: cached(nil), reason: "model"},
-		{name: "one without a similarityThreshold", request: cached(&v1alpha1.SemanticCache{TTL: ptr(v1alpha1.Duration(ttl))}), reason: "model"},
-		{name: "one without a ttl", request: cached(&v1alpha1.SemanticCache{SimilarityThreshold: ptr(threshold)}), reason: "model"},
-		{name: "one with a ttl of 0", request: cached(semantic(threshold, 0)), reason: "model"},
 		{name: "a Route without an auth-class Policy", request: ask(france), edit: func(x *modelcalltest.Exchange) { x.Ident = nil }, reason: "principal"},
 		{name: "a client without a principal", request: ask(france), edit: func(x *modelcalltest.Exchange) { x.Ident = &filter.Identity{Method: "jwt"} }, reason: "principal"},
 		{name: "a config.key with a runtime error", key: byName, request: ask(france), edit: func(x *modelcalltest.Exchange) {
@@ -647,7 +644,7 @@ func TestChargeHits(t *testing.T) {
 			flt := fx.build(t, cfg)
 			ask := func(currency string, edits ...func(*modelcalltest.Exchange)) *trip {
 				r := facade().request(france, false)
-				r.Models = models(t, model{currency: currency, cache: semantic(threshold, ttl)})
+				r.Models = models(t, model{currency: currency, cache: semantic(threshold)})
 				r.Options.Budgeted = c.budgeted
 				return fx.begin(t, flt, r, edits...)
 			}

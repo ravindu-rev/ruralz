@@ -42,7 +42,8 @@
 //     on an aggregate step; a literal step path that passes the hardening
 //     of the client path with no dot segment, a step target that is a dot
 //     path, and a non-empty group beside collection: true (step); mirrors
-//     only beside upstreams, and a redirect status of 301, 302, 307 or
+//     only beside upstreams of protocol http, grpc or graphql, each to an
+//     Upstream of the same protocol; a redirect status of 301, 302, 307 or
 //     308, a redirect host in host[:port] form (internal/netaddr), a
 //     redirect path or prefix that passes the step path rule without ?
 //     or #, and a prefix only on a Route matching a path prefix; an
@@ -55,14 +56,19 @@
 //     file of pinned content as a path below the Bundle root; the
 //     credentials an AIProvider's dialect takes, a baseUrl where nothing
 //     names the AWS Region of a bedrock one, allowedBetas that are single
-//     values of a beta header the dialect has, tokenEstimate ratios above
-//     zero, and server tool prices for calls the dialect's usage reports;
+//     beta values of a dialect whose requests name some, tokenEstimate ratios
+//     above zero, and server tool prices for calls the dialect's usage reports;
+//     a cache.semantic.ttl of an AIModel above zero;
 //     an AIProvider whose dialect embeds for ai.semantic-cache and
 //     moderates for ai.guardrail; an ai.mcp tool's method, one its Route
-//     allows, and the body schema its inputSchemaFrom names, a type: object
-//     that takes the captures of the path as further properties, without a
+//     allows, its inputSchema, whose root has and requires a property for each
+//     capture of the path, and the body schema its inputSchemaFrom names, a
+//     type: object that takes the captures as further properties, without a
 //     keyword that would judge them as members of the body, and without an
 //     x-mcp-header annotation MCP forbids (internal/ai/mcpschema).
+//   - RZ-CFG-034: an AIModel without limits.maxOutputTokens and with a
+//     candidate of dialect anthropic behind an ai Upstream with ai.surface
+//     openai, the default.
 //   - RZ-CFG-055: an AIModel with candidates of more than one dialect
 //     behind an ai Upstream with ai.surface native.
 //   - RZ-CFG-056: an AIModel with strategy cost whose priced candidates use
@@ -70,7 +76,8 @@
 //   - RZ-CFG-057: an ai Upstream's auth.upstream-* Policy, and its headers
 //     or transform.request Policy with an entry that names a credential
 //     header (internal/ai/provider).
-//   - RZ-CFG-058: an AIProvider baseUrl that is not an https URL.
+//   - RZ-CFG-058: an AIProvider baseUrl that is not an https URL, or that has
+//     user information, a query or a fragment.
 //   - RZ-CFG-059: an AIModel with allowedRegions and an AIProvider, of a
 //     candidate or of an ai.semantic-cache or ai.guardrail Policy in the
 //     effective chain of a Route that reaches the model, that processes
@@ -128,9 +135,10 @@
 // zone map zone outside 1 to 63 characters of [a-z0-9-]. Stage J decides
 // the x-ruralz-validations rules of a configSchema (RZ-CFG-021) and the CEL
 // fields of an ai Upstream's Policies that read a credential header
-// (RZ-CFG-057); RZ-CFG-034, RZ-CFG-056 for a candidate without a price in
-// the currency of a Token Budget that reaches it, and the GraphQL documents
-// of a Bundle belong to stage K, and RZ-CFG-040 to the Node's serve check.
+// (RZ-CFG-057); RZ-CFG-034 for an AIModel that a Token Budget reaches,
+// RZ-CFG-056 for a candidate without a price in the currency of such a budget,
+// and the GraphQL documents of a Bundle belong to stage K, and RZ-CFG-040 to
+// the Node's serve check.
 //
 // # Secrets
 //

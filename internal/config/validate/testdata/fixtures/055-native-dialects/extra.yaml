@@ -38,6 +38,7 @@ spec:
     - {name: backup, provider: anthropic-other-account, model: sonnet}
     - {name: other, provider: openai, model: gpt}
     - {name: last, provider: openai, model: gpt-mini}
+  limits: {maxOutputTokens: 4096}
 ---
 apiVersion: ruralz/v1alpha1
 kind: Upstream

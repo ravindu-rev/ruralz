@@ -200,7 +200,7 @@ func TestModelStepRefusals(t *testing.T) {
 		status     int
 		code, says string
 	}{
-		{"stream of the façade", v1alpha1.AIDialectAnthropic, facade, "/v1/chat/completions", asking("chat", `"stream":true`), "", "", 400, "RZ-AI-002", "stream asks for a stream"},
+		{"stream of the façade", v1alpha1.AIDialectAnthropic, facade, "/v1/chat/completions", asking("chat", `"stream":true`), "", "limits: {maxOutputTokens: 40}", 400, "RZ-AI-002", "stream asks for a stream"},
 		{"stream of openai", v1alpha1.AIDialectOpenAI, native, "/v1/chat/completions", asking("chat", `"stream":true`), "", "", 400, "RZ-AI-002", "stream asks for a stream"},
 		{"stream of anthropic", v1alpha1.AIDialectAnthropic, native, "/v1/messages", asking("chat", `"max_tokens":9,"stream":true`), "", "", 400, "RZ-AI-002", "stream asks for a stream"},
 		{"stream of gemini", v1alpha1.AIDialectGemini, native, "/v1beta/models/chat:streamGenerateContent", contents, "", "", 400, "RZ-AI-002", "path asks for a stream"},
@@ -270,7 +270,7 @@ func TestPoliciesOfLaterCandidates(t *testing.T) {
 					t.Fatal(err)
 				}
 				two := n.provider("two", v1alpha1.AIDialectOpenAI, "")
-				n.serve(aiModel("chat", "", "one", "two"), aiUpstream(v1alpha1.AISurfaceOpenAI, "policies: [{name: sign}], retries: {attempts: 0}", "chat"), signed, route.doc)
+				n.serve(aiModel("chat", "limits: {maxOutputTokens: 40}", "one", "two"), aiUpstream(v1alpha1.AISurfaceOpenAI, "policies: [{name: sign}], retries: {attempts: 0}", "chat"), signed, route.doc)
 				if res := n.do(n.chatRequest(tt.body)); res.Code != http.StatusOK {
 					t.Fatalf("%d %s, want the answer of the second candidate", res.Code, res.Body)
 				}

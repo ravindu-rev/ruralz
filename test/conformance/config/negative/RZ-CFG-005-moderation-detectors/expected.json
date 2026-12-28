@@ -1,0 +1,20 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 49,
+    "column": 7,
+    "resource": {
+      "kind": "Policy",
+      "name": "moderation"
+    },
+    "path": [
+      "spec",
+      "config",
+      "detectors"
+    ],
+    "message": "there are 9 moderation detectors, more than 8",
+    "hint": "each asks a provider for itself, one after the other; use one model that knows all the categories"
+  }
+]

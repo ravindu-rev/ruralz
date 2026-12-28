@@ -173,7 +173,7 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 		}
 		ch := b.v.Chains[name]
 		protocol := b.protocolOf(rt)
-		timeout, streamTimeout := timeoutsOf(rt, protocol)
+		timeout, streamTimeout := timeoutsOf(rt, protocol, len(aiUpstreams(b.b, rt)) > 0)
 		out := &snapshot.Route{
 			Index: index, Name: name, View: b.views[name], Listeners: b.boundListeners(rt),
 			Protocol: protocol, Timeout: timeout, StreamTimeout: streamTimeout, Captures: captures, Chain: b.chainOf(ch), Metrics: b.plan.Route(name),

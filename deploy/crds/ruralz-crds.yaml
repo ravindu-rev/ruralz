@@ -1933,6 +1933,7 @@ spec:
                     properties:
                       amount:
                         description: "Amount is the cost allowed per window, a decimal string above zero with at most six decimals; with unit currency only, and required there."
+                        maxLength: 32
                         pattern: "^[0-9]+(\\.[0-9]+)?$"
                         type: string
                       calendar:
@@ -2110,13 +2111,13 @@ spec:
               description: "AIProviderSpec is the spec of an AIProvider."
               properties:
                 allowedBetas:
-                  description: "AllowedBetas are the values a client may send in the provider's beta header, anthropic-beta or OpenAI-Beta, behind ai.surface native; the Node removes any other. Dialects anthropic and openai only."
+                  description: "AllowedBetas are the beta values a client may send behind ai.surface native, in the header anthropic-beta or OpenAI-Beta or in the anthropic_beta of a Converse body; the Node removes any other. Dialects anthropic, openai and bedrock only."
                   items:
                     type: string
                   type: array
                   x-kubernetes-list-type: set
                 baseUrl:
-                  description: "BaseURL overrides the dialect's default base URL; required for ollama. It is where credentials.apiKey is sent; it MUST be https (RZ-CFG-058)."
+                  description: "BaseURL overrides the dialect's default base URL; required for ollama. It is where credentials.apiKey is sent; it MUST be an https URL without user information, query and fragment (RZ-CFG-058)."
                   type: string
                 credentials:
                   description: "Credentials authenticate to the provider; required except for ollama."
@@ -2434,18 +2435,22 @@ spec:
                         properties:
                           cacheWriteInputPerMillionTokens:
                             description: "CacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's default lifetime."
+                            maxLength: 32
                             pattern: "^[0-9]+(\\.[0-9]+)?$"
                             type: string
                           cachedInputPerMillionTokens:
                             description: "CachedInputPerMillionTokens is the cached input token price."
+                            maxLength: 32
                             pattern: "^[0-9]+(\\.[0-9]+)?$"
                             type: string
                           extendedCacheWriteInputPerMillionTokens:
                             description: "ExtendedCacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's longer lifetime."
+                            maxLength: 32
                             pattern: "^[0-9]+(\\.[0-9]+)?$"
                             type: string
                           inputPerMillionTokens:
                             description: "InputPerMillionTokens is the input token price."
+                            maxLength: 32
                             pattern: "^[0-9]+(\\.[0-9]+)?$"
                             type: string
                           longPrompt:
@@ -2457,22 +2462,27 @@ spec:
                                 type: integer
                               cacheWriteInputPerMillionTokens:
                                 description: "CacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's default lifetime."
+                                maxLength: 32
                                 pattern: "^[0-9]+(\\.[0-9]+)?$"
                                 type: string
                               cachedInputPerMillionTokens:
                                 description: "CachedInputPerMillionTokens is the cached input token price."
+                                maxLength: 32
                                 pattern: "^[0-9]+(\\.[0-9]+)?$"
                                 type: string
                               extendedCacheWriteInputPerMillionTokens:
                                 description: "ExtendedCacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's longer lifetime."
+                                maxLength: 32
                                 pattern: "^[0-9]+(\\.[0-9]+)?$"
                                 type: string
                               inputPerMillionTokens:
                                 description: "InputPerMillionTokens is the input token price."
+                                maxLength: 32
                                 pattern: "^[0-9]+(\\.[0-9]+)?$"
                                 type: string
                               outputPerMillionTokens:
                                 description: "OutputPerMillionTokens is the output token price."
+                                maxLength: 32
                                 pattern: "^[0-9]+(\\.[0-9]+)?$"
                                 type: string
                             required:
@@ -2482,13 +2492,18 @@ spec:
                             type: object
                           model:
                             description: "Model is the provider model identifier."
+                            maxLength: 256
+                            minLength: 1
                             type: string
                           outputPerMillionTokens:
-                            description: "OutputPerMillionTokens is the output token price."
+                            description: "OutputPerMillionTokens is the output token price, \"0\" for a model without output, such as one for embeddings."
+                            maxLength: 32
                             pattern: "^[0-9]+(\\.[0-9]+)?$"
                             type: string
                         required:
                           - model
+                          - inputPerMillionTokens
+                          - outputPerMillionTokens
                         type: object
                       type: array
                       x-kubernetes-list-map-keys:
@@ -2501,6 +2516,7 @@ spec:
                         properties:
                           perThousandCalls:
                             description: "PerThousandCalls is the price of a thousand calls."
+                            maxLength: 32
                             pattern: "^[0-9]+(\\.[0-9]+)?$"
                             type: string
                           tool:
@@ -2519,6 +2535,8 @@ spec:
                       x-kubernetes-list-type: map
                     version:
                       description: "Version names the price table."
+                      maxLength: 128
+                      minLength: 1
                       type: string
                   required:
                     - currency
@@ -2537,9 +2555,12 @@ spec:
                         properties:
                           model:
                             description: "Model is the provider model identifier."
+                            maxLength: 256
+                            minLength: 1
                             type: string
                           ratio:
                             description: "Ratio multiplies the local estimate for the model; a decimal string above zero."
+                            maxLength: 32
                             pattern: "^[0-9]+(\\.[0-9]+)?$"
                             type: string
                         required:
@@ -2552,6 +2573,7 @@ spec:
                       x-kubernetes-list-type: map
                     ratio:
                       description: "Ratio multiplies every local estimate for the provider; a decimal string above zero. Default: \"1.0\"."
+                      maxLength: 32
                       pattern: "^[0-9]+(\\.[0-9]+)?$"
                       type: string
                   type: object
@@ -2715,9 +2737,12 @@ spec:
                           minimum: 0
                           type: number
                         ttl:
-                          description: "TTL is how long an entry lives."
+                          description: "TTL is how long an entry lives; above 0."
                           pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
                           type: string
+                      required:
+                        - similarityThreshold
+                        - ttl
                       type: object
                   type: object
                 candidates:
@@ -2727,9 +2752,13 @@ spec:
                     properties:
                       model:
                         description: "Model is the provider's model identifier."
+                        maxLength: 256
+                        minLength: 1
                         type: string
                       name:
                         description: "Name identifies the candidate."
+                        maxLength: 63
+                        minLength: 1
                         type: string
                       provider:
                         description: "Provider is the metadata.name of an AIProvider."
@@ -2770,7 +2799,7 @@ spec:
                       minimum: 1
                       type: integer
                     maxOutputTokens:
-                      description: "MaxOutputTokens caps output tokens and lowers a client's larger cap; required when a Route with ai.token-budget reaches this model (RZ-CFG-034)."
+                      description: "MaxOutputTokens caps output tokens and lowers a client's larger cap; required when a Route with ai.token-budget reaches this model, and when an Upstream with ai.surface openai offers it with a candidate of dialect anthropic (RZ-CFG-034)."
                       minimum: 1
                       type: integer
                   type: object
@@ -3165,7 +3194,7 @@ spec:
                       type: string
                   type: object
                 mirrors:
-                  description: "Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams."
+                  description: "Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams, to Upstreams of the same protocol, and never on a Route to ai or websocket Upstreams (RZ-CFG-005)."
                   items:
                     description: "RouteMirror sends a copy of a sampled share of a Route's requests to one Upstream: what the upstreams leg's first attempt sends after its onUpstreamRequest Policies, with no Policy or retry of its own, its response discarded. A mirror never delays or fails the request it copies."
                     properties:
@@ -3179,7 +3208,7 @@ spec:
                         minimum: 0
                         type: integer
                       upstream:
-                        description: "Upstream is the metadata.name of the Upstream the copies go to."
+                        description: "Upstream is the metadata.name of the Upstream the copies go to, one of the protocol of the Route's upstreams."
                         type: string
                     required:
                       - upstream

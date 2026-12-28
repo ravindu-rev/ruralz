@@ -10,7 +10,7 @@ spec:
       - {name: any-body, route: any-body, description: A tool., inputSchemaFrom: openapi}
       - {name: capture-in-body, route: capture-in-body, description: A tool., inputSchemaFrom: openapi}
       - {name: annotated-body, route: annotated-body, description: A tool., inputSchemaFrom: openapi}
-      - {name: own-schema, route: array-body, description: A tool., inputSchema: {type: object}}
+      - {name: own-schema, route: array-body, description: A tool., inputSchema: {type: object, properties: {id: {type: string}}, required: [id]}}
       - {name: merged, route: merged, description: A tool., inputSchemaFrom: openapi}
       - {name: no-body, route: no-body, description: A tool., inputSchemaFrom: openapi}
 ---

@@ -89,7 +89,7 @@ type reader struct{ err error }
 // model reads the prices of one model.
 func (r *reader) model(p *v1alpha1.ModelPrice) *Model {
 	at := "models[" + p.Model + "]."
-	m := &Model{base: r.rates(at, p.InputPerMillionTokens, p.OutputPerMillionTokens,
+	m := &Model{base: r.rates(at, &p.InputPerMillionTokens, &p.OutputPerMillionTokens,
 		p.CachedInputPerMillionTokens, p.CacheWriteInputPerMillionTokens, p.ExtendedCacheWriteInputPerMillionTokens)}
 	if l := p.LongPrompt; l != nil {
 		long := r.rates(at+"longPrompt.", &l.InputPerMillionTokens, &l.OutputPerMillionTokens,
@@ -155,20 +155,14 @@ func (t *Table) Model(name string) (*Model, bool) {
 	return m, ok
 }
 
-// Complete reports whether input and output tokens both have a price. A
-// model without both can neither back a Token Budget in currency, whose
-// Reserve would leave out what it cannot price, nor be compared with others
-// by the strategy cost.
-func (m *Model) Complete() bool { return !m.base.input.missing && !m.base.output.missing }
-
 // Cost returns what an attempt that used u costs, at the longPrompt prices
 // once its input tokens, cache reads and writes included, pass aboveTokens.
 //
 // The cost is approximate when u counts something the pricing has no price
 // for: a cache price, which another price stands in for, or the price of a
-// server tool, of input or of output, whose count then costs nothing. It is
-// too when otherTools says that the request offered a server tool whose
-// calls no usage reports, such as code execution billed by container time.
+// server tool, whose calls then cost nothing. It is too when otherTools says
+// that the request offered a server tool whose calls no usage reports, such as
+// code execution billed by container time.
 func (m *Model) Cost(u ai.Usage, otherTools bool) (cost Cost, approximate bool) {
 	r := &m.base
 	if m.long != nil && u.AllInput() > m.aboveTokens {
