@@ -1,0 +1,26 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+// Package transcode turns the HTTP messages of a JSON API into those of unary
+// gRPC calls, and back, by the google.api.http rules of a descriptor set
+// (docs/architecture/07-multi-protocol.md "HTTP/JSON transcoding and
+// reflection"). A [Transcoder] serves both sides of a gateway:
+//
+//   - A Route with HTTP criteria to a grpc Upstream:
+//     [Transcoder.ReadRequest] makes the message of the call,
+//     [Transcoder.WriteResponse] the response from the message of the reply,
+//     and [Transcoder.WriteStatus] the response from a status.
+//   - A Route with match.grpc to an http Upstream: [Transcoder.WriteRequest]
+//     makes the request from the message of the call, and
+//     [Transcoder.ReadResponse] the message or the status of the reply from the
+//     response.
+//
+// Which method a request calls is decided by an [httprule.Table] of the
+// [Transcoder.Bindings] that the Route can reach.
+//
+// Every function takes the limit of what it returns in bytes, with the meaning
+// that it has in package message: it includes what the conversion holds beside
+// the result, but for the first 64 KiB. Whatever a message or its HTTP form
+// holds, a function allocates at most 16 KiB and 64 bytes for each byte of
+// both, and its time grows with their size in the same way.
+package transcode

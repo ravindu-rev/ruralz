@@ -157,10 +157,10 @@ linters:
             - pkg: golang.org/x/crypto
               desc: no binary imports x/crypto itself (gate G3); the tests' Git server and signature tests speak SSH with it
         connect:
-          files: ["$all", "!**/internal/gen/proto/**", "!**/internal/controlstream/**", "!**/test/study/grpc/**"]
+          files: ["$all", "!**/internal/gen/proto/**", "!**/internal/controlstream/**", "!**/internal/gateway/grpc/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/study/grpc/**"]
           deny:
             - pkg: connectrpc.com/connect
-              desc: the Control Stream's connect client and server live in internal/controlstream, beside the generated internal/gen/proto (ADR-0007)
+              desc: connect serves the Control Stream in internal/controlstream, beside the generated internal/gen/proto (ADR-0007), and the clients of gRPC Routes in internal/gateway/grpc
         graphql:
           files: ["$all", "!**/internal/graphql/**", "!**/internal/gateway/graphql/**", "!**/test/study/graphql/**"]
           deny:
@@ -300,10 +300,10 @@ linters:
             - pkg: github.com/prometheus
               desc: /metrics exposition is internal/telemetry's
         grpc:
-          files: ["$all", "!**/internal/telemetry/**", "!**/internal/testkit/otlpsink/**", "!**/internal/cli/testrun/*_test.go", "!**/test/study/grpc/**"]
+          files: ["$all", "!**/internal/telemetry/**", "!**/internal/gateway/grpc/**", "!**/internal/testkit/**", "!**/internal/cli/testrun/*_test.go", "!**/test/conformance/protocol/**", "!**/test/study/grpc/**"]
           deny:
             - pkg: google.golang.org/grpc
-              desc: gRPC links only for OTLP export in internal/telemetry, and in the gRPC study and the tests of internal/cli/testrun, until M3
+              desc: gRPC links for OTLP export in internal/telemetry and for grpc Upstreams in internal/gateway/grpc, and in tests
         xsys:
           files: ["$all", "!**/internal/gateway/reuseport/**", "!**/internal/gateway/handover/**", "!**/internal/testkit/proc/**"]
           deny:
@@ -320,7 +320,7 @@ linters:
             - pkg: github.com/testcontainers
               desc: test tooling, never linked into a binary
         testsupport:
-          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**"]
+          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**", "!**/internal/grpc/descriptor/descriptortest/**"]
           deny:
             - pkg: github.com/ravindu-rev/ruralz/internal/testkit
               desc: test support is imported by tests only
@@ -340,6 +340,8 @@ linters:
             - pkg: github.com/ravindu-rev/ruralz/internal/signing/signingtest
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest
+              desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest
               desc: test support is imported by tests only
         secretresolver:
           files: ["**/internal/cli/**", "!**/internal/cli/ai/**", "**/internal/config/**", "**/internal/control/**", "**/internal/filter/**"]

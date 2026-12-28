@@ -207,7 +207,7 @@ func All() []Code {
 		{ID: "RZ-RT-026", Area: AreaRT, Status: 416, Meaning: "A Range request that the stored Response Cache entry cannot satisfy"},
 		{ID: "RZ-RT-027", Area: AreaRT, Status: 500, Meaning: "A redirect without a valid `Location`: its `locationExpression` failed at runtime or yielded an invalid `Location`"},
 		{ID: "RZ-RT-028", Area: AreaRT, Status: 400, Meaning: "A request body with a JSON media type that is not strict JSON, on a Route that reads it"},
-		{ID: "RZ-RT-029", Area: AreaRT, Status: 400, Meaning: "A transcoded request whose path, query or body does not fit the method's request message"},
+		{ID: "RZ-RT-029", Area: AreaRT, Status: 400, Meaning: "A transcoded request whose path, query or body does not fit the method's request message, or a message that no HTTP rule of its method carries"},
 		{ID: "RZ-RT-030", Area: AreaRT, Status: 426, Meaning: "A plain request on a Route whose Upstream protocol is `websocket`"},
 		{ID: "RZ-RT-031", Area: AreaRT, Status: 408, Meaning: "The body prefix that `match.graphql` reads did not arrive in time"},
 		{ID: "RZ-RT-032", Area: AreaRT, Status: 413, Meaning: "A field `match.graphql` needs lies beyond the body prefix it reads"},

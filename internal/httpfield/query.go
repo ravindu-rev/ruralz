@@ -121,6 +121,28 @@ func AppendQueryEscape(dst []byte, s string) []byte {
 	return dst
 }
 
+// AppendQueryUnescape appends to dst what s, a name or a value as it stands in
+// a query, stands for: "+" is a space and "%XX" the byte, as [Query] compares
+// names. It returns dst as it was, and false, for an s with an invalid percent
+// escape.
+func AppendQueryUnescape(dst []byte, s string) ([]byte, bool) {
+	if !validEscapes(s) {
+		return dst, false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '+':
+			c = ' '
+		case '%':
+			c = unhex(s[i+1])<<4 | unhex(s[i+2])
+			i += 2
+		}
+		dst = append(dst, c)
+	}
+	return dst, true
+}
+
 // isUnreserved reports an RFC 3986 unreserved byte: ALPHA, DIGIT, "-",
 // ".", "_" or "~".
 func isUnreserved(c byte) bool {

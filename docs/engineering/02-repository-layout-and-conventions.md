@@ -73,6 +73,8 @@ github.com/ravindu-rev/ruralz
 │   │                            package per noun
 │   ├── config/                  diag, tree, hub, revision, stages loader to canonical, pipeline
 │   ├── expr/, cel/              CEL contracts (stdlib only) and the cel-go implementation
+│   ├── grpc/                    descriptor sets, HTTP rules, the JSON form of messages, transcoding and the reach
+│   │                            of a Route, shared by configuration, Nodes and the CLI
 │   ├── ai/                      what the AI gateway shares with the CLI and Ruralz Control: usage and its record in
 │   │                            the access log, token estimates, prices, providers, the rules of MCP on tool schemas
 │   ├── filter/                  Filter SPI; built-in Filters, one package per Policy type; builtin
@@ -218,10 +220,12 @@ L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    fil
       gateway/stream{,/sse}    signed    controlstore
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
       telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema}
+      grpc/{wire,descriptor,httprule,message,transcode,reach}
       ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition
       serviceaccount    pkg/config/{v1alpha1,v1beta1}    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
 test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    cel/celtest    gateway/handler/handlertest
+      grpc/descriptor/descriptortest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest
       pluginhost/pluginhosttest    telemetry/aggregate/aggregatetest    cli/launch/launchtest    cli/restclient/resttest
       testkit/{binaries,proc,pki,faultproxy,canary,promtext,corpus,allocs}

@@ -658,7 +658,7 @@ A fault outside any request, while the Node validates, compiles or activates a R
 
 ### Error response format
 
-This document owns the error response format (pack 8.6): an RFC 9457 problem document (`application/problem+json`) with extension members `code` and `requestId`, the request's OpenTelemetry trace ID ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)). On an AI Route the members in which the client's API has an error stand in front of them ([Error answers](06-ai-llm-gateway.md#error-answers)).
+This document owns the error response format (pack 8.6): an RFC 9457 problem document (`application/problem+json`) with extension members `code` and `requestId`, the request's OpenTelemetry trace ID ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)).
 
 ```json
 {"title": "No matching Route", "status": 404, "code": "RZ-RT-001", "requestId": "4bf92f3577b34da6a3ce929d0e0e4736"}

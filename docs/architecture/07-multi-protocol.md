@@ -169,13 +169,13 @@ connect-go encodes each outcome per protocol, with the `RZ-<AREA>-<NNN>` code in
 | Other Upstream leg failure or retries exhausted | 502 | `UNAVAILABLE` |
 | Deadline expired | 504 | `DEADLINE_EXCEEDED` |
 | No matching Route or procedure | 404; a Connect call 501, connect-go's mapping | `UNIMPLEMENTED` |
-| Transcoded request whose path, query or body does not fit the method's request message (`RZ-RT-029`) | 400 | `INVALID_ARGUMENT` |
+| Transcoded request whose path, query or body does not fit the method's request message, or a message that no HTTP rule of its method carries (`RZ-RT-029`) | 400 | `INVALID_ARGUMENT` |
 
 An Upstream's own non-OK `grpc-status` passes through with its message and details; `RZ-UP` codes mark only leg failures (pack 8.6).
 
 ### HTTP/JSON transcoding and reflection
 
-A Route matching HTTP criteria to a `grpc` Upstream transcodes unary calls: `google.api.http` annotations name the method, path parameters, query and JSON body build the request, and the reply becomes JSON (protobuf runtime: `google.golang.org/protobuf`, [Tech stack](../engineering/01-tech-stack-and-libraries.md#library-catalog)); reverse transcoding applies them the other way.
+A Route matching HTTP criteria to a `grpc` Upstream transcodes unary calls: `google.api.http` annotations name the method, path parameters, query and JSON body build the request, and the reply becomes JSON. A `match.grpc` Route to an `http` Upstream applies them the other way ([Reverse transcoding](#reverse-transcoding)). The mapping is that of the comment in `google/api/http.proto` ([source](https://github.com/googleapis/googleapis/blob/master/google/api/http.proto)), and the JSON of a message is ProtoJSON ([source](https://protobuf.dev/programming-guides/json/)). Both leave cases open on which implementations differ, and the parts below say what a Node does in each.
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -211,6 +211,8 @@ spec:
 
 `Upstream.spec.grpc.descriptors` holds exactly one of `file`, a Bundle-relative FileDescriptorSet with its `digest`, or `image`, an OCI reference with a required `@sha256:` digest ([Content pinned by digest](02-configuration-model.md#content-pinned-by-digest)). The pin sits in the resource, so the Revision digest covers the set, and content that does not hash to it is RZ-CFG-027. `grpc` Upstreams take it, and `http` Upstreams for reverse transcoding. Without usable descriptors validation refuses a transcoding Route with RZ-CFG-061, and a JSON-codec call on a `match.grpc` Route still gets `UNIMPLEMENTED` at runtime.
 
+The transcoder takes the request as its request Phases leave it, just before `onRoute`. So the Policies of the Gateway and the Route work on the client's HTTP messages, and those of the Upstream on the messages of the call, in their [JSON form](#json-form-of-messages). Where a `transform.request` rewrites the path, the HTTP rules read the path it wrote, the one an `http` Upstream would get.
+
 Server reflection is an ordinary `match.grpc` Route for `grpc.reflection.v1.ServerReflection` to one Upstream, which answers for its own services; the Node synthesizes no view from `grpc.descriptors`.
 
 *Figure 1: gRPC-JSON transcoding through Ruralz Gateway for the `cart-rest` Route.*
@@ -243,6 +245,190 @@ sequenceDiagram
     end
     GW->>FC: onLog, read-only
 ```
+
+#### Descriptor sets
+
+A set holds its `.proto` files together with every file they import, which is what `protoc` writes with `--include_imports` and `--descriptor_set_out` ([source](https://protobuf.dev/programming-guides/techniques/#self-description)) and `buf build` with `--as-file-descriptor-set` ([source](https://buf.build/docs/reference/cli/buf/build/)). Files of proto2, proto3 and the editions 2023 and 2024 are read, their groups, required fields and extensions included.
+
+Only a digest vouches for the bytes, so every binary reads a set with one reader that never panics and that counts each part before it builds it:
+
+| Part of a set | At most |
+|---|---|
+| Bytes | 64 MiB (target) |
+| Files, and the imports of all files | 16,384 and 262,144 (target) |
+| Message types, the entries of maps included | 65,536 (target) |
+| Fields, oneofs and extensions together | 262,144 (target) |
+| Enums and enum values together | 262,144 (target) |
+| Services and methods together | 16,384 (target) |
+| HTTP rules, `additional_bindings` included | 65,536 (target) |
+| Path segments and field names in the paths of all HTTP rules | 262,144 (target) |
+| Message types declared inside one another | 32 levels (target) |
+| A full name, and a path template | 1,024 bytes each (target) |
+| Memory to read it | 256 MiB, and for a small set 1 MiB and 64 bytes for each of its own (target) |
+
+A set that cannot be read is RZ-CFG-061 at the field that pins it, in one sentence that names the file, the type or the method at fault:
+
+- It is no binary FileDescriptorSet, holds no file, breaks off, or is over a limit.
+- It lacks a file that another one imports, or its files import each other in a circle.
+- It declares a file or a name twice, or two fields of one message with one number or with JSON names that no reader could tell apart.
+- It names a type that it does not declare, or breaks another rule of protobuf on which the wire format or the JSON form depends, such as an extension outside the ranges of its message.
+- It holds a MessageSet, which has no JSON form, or a type such as `google.protobuf.Timestamp` with other fields than its own.
+
+Comments, reserved names and numbers, default values and the options that no part below names are not read, so a set that breaks a rule about one of them is taken.
+
+One read set serves every Upstream and Route that pins its digest, and says how much memory it holds. On one AMD Ryzen 9 9950X3D the hostile sets of 64 MiB took at most 0.22 s to read and 152 MiB beside their own bytes, and a set near most limits at once, with 61,440 message types, 245,760 fields and 61,440 rules, took 86 ms and holds 73 MiB (hypothesis).
+
+#### HTTP rules
+
+A method has the rule of its annotation and one more for each entry of its `additional_bindings`; one without an annotation has no HTTP form. A path template matches the normalized path of the [Router](03-data-plane.md#router), so a request never reaches the method of a path that the Router tells apart from its own:
+
+| In a template | Matches |
+|---|---|
+| A literal | One segment that is the same, byte for byte, once both are normalized |
+| `*` | One segment that is not empty |
+| `**`, only at the end | Every segment that is left, none and empty ones included |
+| `{field=<segments>}`, and `{field}` for `{field=*}` | What its segments match, which becomes the value of the field |
+| `:verb` at the end | The text behind the last `:` of the path's last segment; a `:` before it is part of the literal |
+| `/` alone, which the grammar lacks | The root path |
+
+A trailing slash makes an empty last segment, which only `**` matches. The value of a variable has its percent escapes decoded, but for `%2F` in one that can match several segments: there it stays escaped, apart from the slashes between the segments.
+
+Where several templates match a path, the first segment from the left in which they differ decides: a literal goes before `*`, and `*` before `**`. A template that has the path's verb goes before all that have none, and one that ends before one that goes on with `**`. On one template a rule for the request's HTTP method goes before one of the kind `*`, and a template with neither gives way to the next. The rules of a Route form one tree, so finding one takes a time that grows with the path and not with their number: 87 to 126 ns among 65,000 rules on one AMD Ryzen 9 9950X3D (hypothesis). The rules of a set are compiled once for all its Routes, each into at most 1 KiB and 160 bytes for every segment and field name of its path (target).
+
+For a Route that transcodes, every rule of the set has to hold, whichever methods the Route reaches. These are RZ-CFG-061, in one sentence that names the method:
+
+| Annotation | Reason |
+|---|---|
+| A rule without a pattern; a `custom` kind that is empty, no HTTP method or `CONNECT`; `additional_bindings` inside `additional_bindings` | No request could follow it, or the specification rules it out |
+| A template outside the grammar: a wildcard or a variable that is part of a segment, a variable inside a variable, anything but a verb behind `**`, an empty segment or a dot segment, a character that no path holds | It matches no path, or not the one it seems to |
+| A path variable on a field that does not exist, is a list, a map or a message, or lies behind more than 64 messages or a message type that its path has entered before | The specification maps single values, of the fields that the request message expands to |
+| Two path variables on one field, or on two fields of one oneof | One of the values would be lost |
+| `body` on GET, DELETE, HEAD or TRACE | Rules for the first two never have one ([source](https://google.aip.dev/127)), and the content of the others means nothing in HTTP ([source](https://www.rfc-editor.org/rfc/rfc9110.html#name-head)) |
+| A `body` that is no field of the request message itself, that the path binds too, or that shares a oneof with a field of the path | As for two variables |
+| A path variable inside a body that is a `google.api.HttpBody` | The body is such a message as a whole |
+| A `response_body` that is no field of the response message | No reply has it |
+
+Two rules that match the same paths with the same HTTP method, both within reach of one Route, are RZ-CFG-061 too, and the error names both. So are templates that overlap so much that one path would stand at more than 32 places of the tree (target).
+
+#### Transcoded requests
+
+The path is read first, then the query, then the body, and the first thing that does not fit ends the request with 400 `RZ-RT-029`. The error names the field, or the number of the parameter, and never a value or a name of the client.
+
+| Part of the request | Rule |
+|---|---|
+| Name of a parameter | The names of fields with points between them, each by its JSON name or its name in the `.proto` file; one that the message does not have is refused |
+| Text of the query | `+` is a space, percent escapes are decoded, only `&` separates parameters, and empty parts are skipped |
+| Value of a parameter or a path variable | The text that a JSON string has for the field: a number in the range of its type, an enum value by name or number, `true` or `false`, bytes in either base64 alphabet with or without padding |
+| A list in the query | One parameter for each element, in order |
+| A message in the query | One parameter for each of its fields. A `Timestamp`, a `Duration`, a `FieldMask` or a wrapper is one value as well, in its JSON form, such as `mask=name,address.city` |
+| A map, a list of messages, a `Struct` or a `ListValue` in the query | Refused, since no parameter names a part of one |
+| A rule with `body: "*"` | Every field that the path does not bind is in the body, and every parameter is refused |
+| A rule with a field as `body` | The body is the value of the field, and no parameter sets it |
+| A rule without `body` | The request has no body, or the empty object `{}` |
+| No body where the rule has one | The fields of the body stay unset |
+| A field that is set twice | Refused: by two parameters unless it is a list, by two parts of the request, under both of its names, and as two fields of one oneof. Only a field of the path may come again in the body, with the same value |
+| A required field that is not set | Refused, but for one of the message in an `Any`, which its receiver checks |
+| `Content-Type` of a body | One JSON media type, as for [every body](03-data-plane.md#transform-policies) that the Node reads as JSON |
+| A body that is a `google.api.HttpBody` | Its bytes as they are; at most one `Content-Type` field line gives the `content_type` |
+| A body that is not strict JSON, or whose `Content-Type` names JSON and is not one media type | 400 `RZ-RT-028` |
+| A message over `limits.maxRequestBodyBytes` | 413 `RZ-RT-003` |
+
+#### JSON form of messages
+
+Transcoding, JSON calls, CEL and body Policies share one form:
+
+| Of a message | Written | Read |
+|---|---|---|
+| Names | JSON names, in the order in which the message holds its fields | JSON names and those of the `.proto` file |
+| A field without presence | Left out when it has its default value, so CEL asks for it with `has()` | Unset when it is missing or null |
+| A field with presence | Whenever it is set, its default value included | Unset when it is missing or null, but for a type that null is a value of: `google.protobuf.Value` and `NullValue` |
+| Enum values | By name; a number that the enum does not declare as a number | By name or number |
+| 64-bit integers | As strings | As strings or numbers, exact beyond 2^53; `1.0` and `1e3` are integers |
+| `float` and `double` | The shortest number that reads back; `"NaN"`, `"Infinity"` and `"-Infinity"` | The same, and numbers as strings, within the range of the type |
+| Bytes | Standard base64 with padding | Either alphabet, with or without padding |
+| `google.protobuf.Any` | `@type` beside the fields of its message, or beside `value` for a type with a form of its own. `value` is the base64 text of the bytes when the set does not declare the type | The same |
+| A field that the type does not declare | Left out ([JSON calls and edited messages](#json-calls-and-edited-messages)) | Refused in a request, left out of the response of an `http` Upstream |
+
+A member that occurs twice, by one of its names or by both, is refused, and so is a null in a list or a map whose type has no such value. These messages have no JSON form: one with a `Timestamp` outside the years 1 to 9999, with a `Duration` or a `FieldMask` that ProtoJSON cannot write, with a `google.protobuf.Value` that has no value, with a string that is no UTF-8, or with more than 64 levels of objects and lists, those in an `Any` included.
+
+A conversion keeps no second copy of a message or a text, so its time and memory grow with its input and its result: at most 64 bytes for each byte of both, over 16 KiB and a table of the fields of its largest type (target), and twice as much for an edited message. What it writes is counted as it is written, with what the conversion holds beside it past 64 KiB (target). A message that grows as JSON, and a text that grows as a message, therefore end at the limit and not behind it.
+
+#### Transcoded responses and statuses
+
+A reply is a 200 with its message as `application/json`, or with the field of it that `response_body` names. A `google.api.HttpBody` in the place of either is the content of the response as it is, under its `content_type`, or under `application/octet-stream` when it has bytes and names none, so that no client guesses. A reply that is no message of the method, or that has no JSON form, is 502 `RZ-UP-004`, and one whose response passes `limits.maxResponseBodyBytes` 502 `RZ-UP-010`.
+
+A call that fails at the Upstream has the HTTP status of its gRPC status, by the mapping of `google/rpc/code.proto` ([source](https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto)), and its `google.rpc.Status` in JSON as the body. A detail whose type neither the set nor `google.rpc` declares, or that is no message of its type, has its bytes as base64 text. A body that would pass the limit loses the details, and then the message. What the Node itself refuses stays a problem document.
+
+```json
+{"code": 5, "message": "no such cart", "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "GONE"}]}
+```
+
+| gRPC status | HTTP status it becomes | HTTP statuses that become it ([Reverse transcoding](#reverse-transcoding)) |
+|---|---|---|
+| `OK` | 200 | 200 to 299 |
+| `CANCELLED` | 499 | 499 |
+| `UNKNOWN` | 500 | Every status that this table does not name |
+| `INVALID_ARGUMENT` | 400 | 400, 422 |
+| `DEADLINE_EXCEEDED` | 504 | 408, 504 |
+| `NOT_FOUND` | 404 | 404 |
+| `ALREADY_EXISTS` | 409 | None |
+| `PERMISSION_DENIED` | 403 | 403 |
+| `RESOURCE_EXHAUSTED` | 429 | 413, 429 |
+| `FAILED_PRECONDITION` | 400 | 412 |
+| `ABORTED` | 409 | 409 |
+| `OUT_OF_RANGE` | 400 | 416 |
+| `UNIMPLEMENTED` | 501 | 501 |
+| `INTERNAL` | 500 | 500 |
+| `UNAVAILABLE` | 503 | 502, 503 |
+| `DATA_LOSS` | 500 | None |
+| `UNAUTHENTICATED` | 401 | 401 |
+
+#### Reverse transcoding
+
+A unary call on a `match.grpc` Route to an `http` Upstream becomes the request of one of the rules of its method: the first one, that of the annotation before its `additional_bindings`, whose path holds the values of its fields and whose query holds every field that neither the path nor the body has.
+
+| Part of the request | Rule |
+|---|---|
+| HTTP method | That of the rule, and POST for the kind `*`, since POST promises nothing about the call |
+| Path | The value of a variable is escaped, but for the slashes between the segments that it may have. It needs the segments that its template asks for, and a field with presence has to be set |
+| Query | JSON names with points between them, one parameter for each element of a list, bytes in the URL alphabet of base64 |
+| What no query carries | A map, a list of messages and a message without a field that is set |
+| Body | `application/json`, or the bytes of a `google.api.HttpBody` under its own type |
+| Size | At most 8 KiB of path and 64 KiB of query (target); `limits.maxRequestBodyBytes` for the whole request |
+
+A rule with a wildcard outside a variable names no path to send to and is passed over. Of the others the first 256 are looked at, and the first 8 of these whose paths fit are tried (target). A message that no rule carries ends the call with `INVALID_ARGUMENT` and `RZ-RT-029`. Fields that the descriptors do not declare have no name in a request and are left out.
+
+A response of the class 2xx is the reply. Its body is strict JSON under one JSON `Content-Type`, read as the message or as the field that `response_body` names. Members and enum values that the descriptors do not declare are left out, since an API may gain some before the set does. An empty body is a message without fields, and a `google.api.HttpBody` takes any content. A body that does not fit is `RZ-UP-004`, and a message over `limits.maxResponseBodyBytes` `RZ-UP-010`.
+
+Every other response ends the call with the gRPC status of the table above. A body that is a `google.rpc.Status` in JSON, by itself or as the member `error` ([source](https://google.aip.dev/193)), gives its code, message and details, but only when its code has the HTTP status of the response. The first 64 details are read, and message and details are cut to 7 KiB of trailer fields (target), since a gRPC client may refuse more than 8 KiB of them ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md)). Without such a body the message names the HTTP status and nothing of the body.
+
+#### JSON calls and edited messages
+
+A call with `application/grpc+json`, `application/connect+json` or `application/json` on a `match.grpc` Route to a `grpc` Upstream is converted message by message, both ways and in the form above. A message of the client that does not fit is `RZ-RT-028` or `RZ-RT-029`, and one of the Upstream without a JSON form `RZ-UP-004`.
+
+CEL and body Policies read a unary message in the same form. One that no Policy changes is forwarded byte for byte, and a changed form becomes a message again. The form lacks the fields that the descriptors do not declare, so the new message takes them over from the one before the change:
+
+- The message itself, a field of it that is still set, the value of a map under its key and the content of an `Any` that keeps its type each keep their own.
+- An element of a list has those of the element with the same content, wherever it stood. Failing that it has those of the element at its place, when the list kept its length and none of its other elements moved.
+- A message that a Policy removes takes its own along.
+
+Where a message with such fields is gone and another one of its type has come, nothing says whether it is the same one. The Policy then cannot decide ([Transform Policies](03-data-plane.md#transform-policies)), and no field is lost unnoticed.
+
+#### What a Route reaches
+
+Which methods the requests of a Route can reach follows from its criteria, before there is a request. Validation compares them with each HTTP rule of a Route that transcodes to a `grpc` Upstream, and with each method for a `match.grpc` Route, and proves that none of its requests pass, or that all do, or leaves it at some:
+
+| Criterion | What it proves |
+|---|---|
+| `path` with `exact`, `prefix` or `template`; `grpc` | Everything: the answer is always the right one |
+| `path.regex` | Everything for a rule that matches one path. For one with a wildcard, that no path fits both; an assertion such as `\b` counts as met. An expression of more than 16,384 instructions proves nothing, and neither does what is left after 2^24 steps over the rules (target) |
+| `methods` | Everything, compared as the Router compares them |
+| `path` where a Policy of the Route rewrites it | Nothing, since the HTTP rules read another path |
+| `hosts`, `headers`, `when` and all others | Nothing, since they say nothing about a method |
+
+A native call to a method is a POST on `/<service>/<method>`, and for a unary method that is marked `NO_SIDE_EFFECTS` a Connect GET as well ([source](https://connectrpc.com/docs/protocol/#unary-get-request)).
+
+A Route that reaches no unary method with a rule is RZ-CFG-061, as is one to an `http` Upstream when no request can be made by such a rule. The rules within its reach, those of streaming methods included, are the ones that its requests are matched against. A request that none of them matches, by its path or only by its HTTP method, or whose method streams, is 404 `RZ-RT-001`. For [RZ-CFG-064](#validation-rules), a `match.grpc` Route is unary when the descriptors declare what it names and every method of it is unary; a service or a method that they lack proves nothing.
 
 ## GraphQL
 
@@ -784,7 +970,7 @@ An RZ-CFG-064 sits at the `PolicyRef` that attaches the Policy, with three excep
 | One protocol across `upstreams`; `composition` steps only to `http` and, Planned (M3: AI gateway), `ai` Upstreams | All Routes | Dispatch is per Route, and an `ai` step decodes the body it sends ([Several models in one Route](06-ai-llm-gateway.md#several-models-in-one-route)) | RZ-CFG-005 |
 | `match.grpc` only with `grpc` or `http` `upstreams` | All Routes | A gRPC call is forwarded or transcoded, and nothing else answers one | RZ-CFG-005 |
 | No `match.graphql` | `match.grpc` Routes, and Routes to a `websocket` Upstream | Neither a gRPC call nor an upgrade carries an operation the match could read, so the Route would match nothing | RZ-CFG-005 |
-| `grpc.descriptors` on the Upstream, with a method the Route can reach | Routes matching HTTP criteria to a `grpc` Upstream; `match.grpc` Routes to an `http` Upstream | Transcoding needs descriptors | RZ-CFG-061 |
+| `grpc.descriptors` on the Upstream that a Node can read, whose [HTTP rules](#http-rules) hold, with a unary method that the Route [can reach](#what-a-route-reaches) by one of them and no two equal rules among those it reaches | Routes matching HTTP criteria to a `grpc` Upstream; `match.grpc` Routes to an `http` Upstream | Transcoding needs descriptors | RZ-CFG-061 |
 | A `graphql.supergraph` that parses, and each subgraph it names mapped once to a `graphql` Upstream | Routes with `graphql.supergraph` | Federation plans only against a pinned supergraph | RZ-CFG-062 |
 | One query or mutation within the operation limits | Routes with `graphql.operation` | A fixed document fails at validation, never per request | RZ-CFG-005 |
 
@@ -811,3 +997,10 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-14 | Should AMQP (consumer and producer), Azure Service Bus, Google Cloud Pub/Sub, Amazon SNS or Amazon SQS join `Upstream.spec.protocol`? | (a) Not planned in M0 to M5 (current); (b) New values by ADR; (c) Plugins | multi-protocol | No |
 | OQ-multi-protocol-18 | Should an ADR record the P7 exception for per-message routing and its pack 8.12 interaction, with a pack section 4 amendment for a Route-less `onRequestHeaders` at MQTT CONNECT? | (a) Yes (proposed); (b) A session Route at CONNECT, PUBLISH as `onChunk`, conforming to P7; (c) No per-message routing; (d) Exempt slot `auth` on `match.topic` Routes, which an `overridable: false` Gateway baseline blocks, and allow mixed Routes | vision-and-positioning | Yes, for event ingress, Planned (M4) |
 | OQ-multi-protocol-19 | Should the embedded broker offer persistent sessions, retained messages or SUBSCRIBE? | (a) No (current); (b) State Store-backed, under pack 8.7 limits; (c) A bridge from an external broker | multi-protocol | No |
+| OQ-multi-protocol-20 | Which answer gets a transcoded request that no HTTP rule within the Route's reach matches, or only one for another HTTP method, or whose method streams? | (a) 404 `RZ-RT-001` for all three (proposed); (b) A code of its own, and 405 with `Allow` where only the HTTP method differs | multi-protocol | Yes, for transcoding, Planned (M3: gRPC and GraphQL) |
+| OQ-multi-protocol-21 | Should a transcoded request with a query parameter that its message does not declare, such as one that a tracker adds, be refused? | (a) Yes, since a typo is an error then, and a `transform.request` can remove what is known to come (current); (b) No, the parameter is left out; (c) A list in the Upstream names the parameters to leave out | multi-protocol | No |
+| OQ-multi-protocol-22 | Should an Upstream choose how its messages look in JSON: default values written, enum values as numbers, names of the `.proto` file? | (a) No, one form for all (current); (b) Fields beside `grpc.descriptors` | multi-protocol | No |
+| OQ-multi-protocol-23 | Which body has the response to a transcoded call that fails at the Upstream? | (a) Its `google.rpc.Status` in JSON (current); (b) The object of AIP-193, `error` with the HTTP status, the name of the gRPC status, message and details; (c) A problem document with message and details as extensions | multi-protocol | No |
+| OQ-multi-protocol-24 | Should a method without a `google.api.http` annotation have an HTTP form? | (a) No, since a Connect call in JSON on a `match.grpc` Route is a plain POST on `/<service>/<method>` (current); (b) That POST on a Route with HTTP criteria as well, chosen by a field of the Upstream | multi-protocol | No |
+| OQ-multi-protocol-25 | How does a Route choose between two services of one set with equal HTTP rules? | (a) By a narrower match, else RZ-CFG-061 (current); (b) By a list of services beside `grpc.descriptors` | multi-protocol | No |
+| OQ-multi-protocol-26 | Should a call that streams its replies have an HTTP form? | (a) No (current); (b) One JSON object per line; (c) Server-Sent Events | multi-protocol | No |

@@ -4,6 +4,8 @@
 package httpfield
 
 import (
+	"bytes"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -78,6 +80,39 @@ func TestQueryEdits(t *testing.T) {
 				t.Errorf("result = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestAppendQueryUnescape(t *testing.T) {
+	for _, tt := range []struct {
+		s, want string
+		ok      bool
+	}{
+		{"", "", true},
+		{"a-z_0.9~", "a-z_0.9~", true},
+		{"a+b", "a b", true},
+		{"a%2Bb%2fc", "a+b/c", true},
+		{"%C3%A9%00%ff", "é\x00\xff", true},
+		{"a;b=c", "a;b=c", true},
+		{"%", "", false},
+		{"a%4", "", false},
+		{"a%zz", "", false},
+		{"a%4gb", "", false},
+	} {
+		got, ok := AppendQueryUnescape([]byte("x="), tt.s)
+		if ok != tt.ok || string(got) != "x="+tt.want {
+			t.Errorf("AppendQueryUnescape(%q) = %q, %t, want %q, %t", tt.s, got, ok, "x="+tt.want, tt.ok)
+		}
+		if want, err := url.QueryUnescape(tt.s); (err == nil) != ok || (ok && string(got) != "x="+want) {
+			t.Errorf("AppendQueryUnescape(%q) = %q, %t, and url.QueryUnescape gives %q, %v", tt.s, got, ok, want, err)
+		}
+	}
+	all := make([]byte, 256)
+	for i := range all {
+		all[i] = byte(i)
+	}
+	if got, ok := AppendQueryUnescape(nil, string(AppendQueryEscape(nil, string(all)))); !ok || !bytes.Equal(got, all) {
+		t.Errorf("the escaped form of every byte reads back as %q, %t", got, ok)
 	}
 }
 
