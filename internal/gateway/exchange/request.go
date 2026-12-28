@@ -456,10 +456,11 @@ func (x *Request) Timer() *emit.GatewayTimer { return &x.timer }
 // SetFinal records the request outcome Exchange.Final returns in onLog and
 // Finish (status, code, committed, whether an attempt reached an
 // Upstream; RejectedAfter is computed per calling Policy, LegStatus is the
-// status SetResponse recorded) and the request
-// duration, CEL duration.
+// status SetResponse recorded), CEL response.code with that code, and the
+// request duration, CEL duration.
 func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 	x.final = filter.Final{Status: f.Status, Code: f.Code, Committed: f.Committed, UpstreamReached: f.UpstreamReached}
+	x.respV.Code = f.Code
 	x.vars.Duration = d
 }
 

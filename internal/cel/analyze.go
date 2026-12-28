@@ -176,6 +176,10 @@ func (w *walker) selection(e ast.Expr) {
 		if !w.se.respBody {
 			w.add(e.ID(), "response.body is not available here", "the response body is read only by transform.response")
 		}
+	case field == "code" && isObject(opType, celtypes.TypeResponse):
+		if !w.se.respCode {
+			w.add(e.ID(), "response.code is not available here", "the code is known once the request has ended, so only "+string(expr.PlaceAccessLogWhen)+" reads it")
+		}
 	case field == "body" && isObject(opType, celtypes.TypeStep):
 		if key, ok := w.constStepKey(op); ok {
 			w.stepBodies[key] = true

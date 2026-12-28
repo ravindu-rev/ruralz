@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -30,14 +31,23 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/redact"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // TestAccessLogWhen checks Gateway.spec.telemetry.accessLog.when over the
 // onLog variables: a false result writes no record, a true one writes it,
 // and a runtime error writes it and counts
-// ruralz_telemetry_access_log_cel_errors_total.
+// ruralz_telemetry_access_log_cel_errors_total. response.code is the RZ code
+// that the request ended with, also when that came behind the response, and ""
+// without one, as for an error of the Upstream.
 func TestAccessLogWhen(t *testing.T) {
+	refused := handlertest.ForwardFunc(func(context.Context, *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+		return nil, errcode.Wrap(codeUpstreamTimeout, errors.New("deadline"))
+	})
+	breaks := handlertest.ForwardFunc(func(context.Context, *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+		return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: &errReader{data: []byte("par"), err: errors.New("connection reset")}}, nil
+	})
 	tests := []struct {
 		name    string
 		src     string
@@ -49,6 +59,11 @@ func TestAccessLogWhen(t *testing.T) {
 		{"true", `response.status >= 500`, handlertest.Respond("orders", http.StatusBadGateway, http.Header{}, ""), 1, 0},
 		{"upstream and duration", `upstream.name == "orders" && duration >= duration("0s")`, ok(), 1, 0},
 		{"runtime error", `request.headers["x-missing"] == "a"`, ok(), 1, 1},
+		{"a response without a code", `response.code != ""`, ok(), 0, 0},
+		{"the code is empty", `response.code == "" && !has(response.code)`, ok(), 1, 0},
+		{"an error of the Upstream has no code", `response.code != ""`, handlertest.Respond("orders", http.StatusBadGateway, http.Header{}, ""), 0, 0},
+		{"a response of the Node has its code", `response.status == 504 && response.code == "` + codeUpstreamTimeout + `"`, refused, 1, 0},
+		{"a response that breaks off", `response.status == 200 && response.code == "` + codeAfterCommit + `"`, breaks, 1, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -70,7 +85,7 @@ func TestAccessLogWhen(t *testing.T) {
 // the client got, not the one it stands for: the 503 of a Drain whose deadline passed
 // after the Upstream had answered.
 func TestAccessLogWhenOfAnEndedRequest(t *testing.T) {
-	const gone = `response.status == 503 && !("x-from" in response.headers)`
+	const gone = `response.status == 503 && response.code == "` + codeDrain + `" && !("x-from" in response.headers)`
 	from := http.Header{"X-From": {"orders"}}
 	coded := eventHeader("Content-Encoding", "gzip", "X-From", "orders")
 	for _, tt := range []struct {
@@ -104,6 +119,58 @@ func TestAccessLogWhenOfAnEndedRequest(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAccessLogOfSessions covers accessLog.when over WebSocket sessions, in direct mode
+// and on a shared connection (docs/architecture/10-observability.md "Access logs"). The
+// response.status of a session is that of its 101, whatever ends it, so response.code
+// selects the one that fails, and not the one that ends in good order.
+func TestAccessLogOfSessions(t *testing.T) {
+	const when = "  telemetry:\n    accessLog:\n      when: 'response.status >= 400 || response.code != \"\"'\n"
+	for _, tt := range []struct {
+		name, upstream string
+		shared         bool
+	}{
+		{name: "direct", upstream: "  protocol: websocket\n  endpoints:\n"},
+		{name: "on a shared connection", upstream: sharedChat, shared: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := talks{edge: when, docs: []string{
+				resource("Upstream", "chat", tt.upstream+"    - address: \"chat.example:9000\"\n"),
+				resource("Route", "chat", "  match:\n    path:\n      exact: /chat\n  upstreams:\n    - name: chat\n"),
+			}}.open(t)
+
+			g := n.join("/chat", "")
+			s := n.socket()
+			if u := (wspeer.Mux{Peer: s.Peer}); tt.shared {
+				open := u.WantOpen()
+				g.leaves()
+				u.WantClosed(open.Session, 1000, "")
+			} else {
+				g.Bye(1000, "")
+				s.WantGoodbye(1000, "")
+				g.ends(1000, "")
+			}
+			if recs := n.alog.Records(); len(recs) != 0 {
+				t.Errorf("records of a session that ends in good order = %+v, want none", recs)
+			}
+
+			g = n.join("/chat", "")
+			if tt.shared {
+				wspeer.Mux{Peer: s.Peer}.WantOpen()
+			} else {
+				s = n.socket()
+			}
+			s.Leave()
+			g.ends(1011, "")
+			if rec := n.record(); rec.Status != 1011 || rec.Code != codeAfterCommit {
+				t.Errorf("record of a session whose Upstream vanishes = %d %q, want 1011 %s", rec.Status, rec.Code, codeAfterCommit)
+			}
+			if v := n.node.CELErrors.Value(); v != 0 {
+				t.Errorf("access log CEL errors = %d, want 0", v)
+			}
+		})
 	}
 }
 

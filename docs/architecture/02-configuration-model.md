@@ -994,7 +994,7 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | `Upstream.spec.loadBalancing.hashKey` | string | Endpoint selection | Base | Random Endpoint | |
 | `Upstream.spec.retries.retryOn` | bool | After each attempt | `request` (no body), `response`, `error`, `attempt`, `upstream` | No retry | |
 | `Upstream.spec.circuitBreaker.failureWhen` | bool | After each attempt | `request` (no body), `response`, `error`, `upstream` | Counted as failure | |
-| `Gateway.spec.telemetry.accessLog.when` | bool | onLog | Base, `response`, `upstream`, `duration` | Entry written | |
+| `Gateway.spec.telemetry.accessLog.when` | bool | onLog | Base, `response` with `code`, `upstream`, `duration` | Entry written | |
 | `Upstream.spec.messaging.key` | string | onUpstreamRequest | Base | 502 | Planned (M4) |
 | `AIModel.spec.candidates[].when` | bool | Model routing, after onRequestBody | Base, `ai`, `region` | Candidate skipped | |
 | `x-ruralz-validations[].rule` | bool | Validation time only | `self` | Validation error | |
@@ -1008,7 +1008,7 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | `route` | `name`, `labels` |
 | `consumer` | `name`, `tier`, `tags`, `labels`, `quotas` (quota names); null before auth or when anonymous |
 | `auth` | `method`, `claims` (as `dyn`); null before auth |
-| `response` | `status`, `headers`, `body` in body Phases; null when an attempt got no response |
+| `response` | `status`, `headers`, `body` in body Phases, `code` in `accessLog.when` (the `RZ` code that the request, stream or session ended with, empty without one); null when an attempt got no response |
 | `error` | `kind` (`connect`, `timeout`, `reset`, `tls`); null when a response arrived |
 | `upstream`, `attempt` | `name`, `endpoint`; attempt number from 1 |
 | `steps` | Per completed step: `status`, `headers`, `body` |
@@ -1016,7 +1016,7 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | `region` | The Node's Region, its `RURALZ_REGION`; empty when unset |
 | `duration`, `now`, `self` | Request duration, request start time, object under validation |
 
-Each occurrence of a field refines its place's variables by attachment. `Policy.spec.when` has `response` only when the Policy's first Phase at that attachment is a response Phase, and the transform fields have `upstream` only at Upstream scope. `request.body` is read only in the composition fields, the `graphql.operation` variables, Planned (M3: gRPC and GraphQL), the `transform.request` fields, the `authz.cel` rule and the `when` of a Policy that gates the request body at its attachment; `response.body` only in the `transform.response` fields, the `auth.jwt-sign` `config.claims` and the `when` of a `transform.response` or `auth.jwt-sign` Policy. `steps` is read only in a `sequential` composition, and a constant key, as in `steps.order`, names an earlier step. Any other reference is RZ-CFG-014.
+Each occurrence of a field refines its place's variables by attachment. `Policy.spec.when` has `response` only when the Policy's first Phase at that attachment is a response Phase, and the transform fields have `upstream` only at Upstream scope. `request.body` is read only in the composition fields, the `graphql.operation` variables, Planned (M3: gRPC and GraphQL), the `transform.request` fields, the `authz.cel` rule and the `when` of a Policy that gates the request body at its attachment; `response.body` only in the `transform.response` fields, the `auth.jwt-sign` `config.claims` and the `when` of a `transform.response` or `auth.jwt-sign` Policy. `response.code` is read only in `accessLog.when`, the one field with a `response` that is evaluated after the end of the request. `steps` is read only in a `sequential` composition, and a constant key, as in `steps.order`, names an earlier step. Any other reference is RZ-CFG-014.
 
 `request.method` in `retryOn` and `failureWhen` is the method that the leg sends, which a composition step or, Planned (M3: gRPC and GraphQL), a `graphql.operation` or a [request to a subgraph](07-multi-protocol.md#subgraph-requests) may have of its own. The rest of `request` in these fields, and all of it in `hashKey`, is the client's. A Policy on the leg reads the request of the attempt, as [Transform Policies](03-data-plane.md#transform-policies) states.
 

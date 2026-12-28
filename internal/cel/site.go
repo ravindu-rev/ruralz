@@ -12,9 +12,10 @@ import (
 )
 
 // siteEnv is the environment of one site: the variables it declares and the
-// bodies it may select (docs/architecture/02-configuration-model.md
-// "Allowed places" and "Variables": a body is read in body Phases and
-// composition only).
+// fields it may select that not every site has
+// (docs/architecture/02-configuration-model.md "Allowed places" and
+// "Variables": a body is read in body Phases and composition only, and the
+// code of the response once the exchange has ended).
 type siteEnv struct {
 	// place is the site's place.
 	place expr.Place
@@ -30,6 +31,9 @@ type siteEnv struct {
 	// reqBody and respBody report whether request.body and response.body
 	// may be selected.
 	reqBody, respBody bool
+	// respCode reports whether response.code may be selected. The place alone
+	// decides it, so it is no part of key.
+	respCode bool
 	// composition is set for the composition places, with the mode and the
 	// earlier steps in list order.
 	composition bool
@@ -111,6 +115,9 @@ func resolve(site expr.Site) (siteEnv, bool) {
 		// auth.jwt-sign gates the response body it writes the token into,
 		// so its claims may read it.
 		se.respBody = true
+	case expr.PlaceAccessLogWhen:
+		// It alone is evaluated once the exchange has ended.
+		se.respCode = true
 	default:
 		// Every other place declares its whole union and reads no body.
 	}

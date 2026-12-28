@@ -832,6 +832,9 @@ type Response struct {
 	Header http.Header
 	// Body is the decoded JSON body; nil when not available.
 	Body Value
+	// Code is the RZ code that the exchange ended with, "" without one. Only
+	// accessLog.when reads it, which is evaluated once the exchange has ended.
+	Code string
 }
 
 // AttemptError is the error variable: kind is connect, timeout, reset or tls.

@@ -82,6 +82,23 @@ func TestResolveRefinesBySite(t *testing.T) {
 	}
 }
 
+// TestResolveResponseCode checks that accessLog.when alone selects response.code:
+// every other place with a response is evaluated before the exchange has ended.
+func TestResolveResponseCode(t *testing.T) {
+	for _, p := range expr.Places() {
+		for _, first := range []phase.Phase{phase.OnRequestHeaders, phase.OnUpstreamResponseHeaders, phase.OnResponse, phase.OnChunk, phase.OnLog} {
+			site := expr.Site{Place: p.ID, FirstPhase: first}
+			se, ok := resolve(site)
+			if !ok {
+				t.Fatalf("resolve(%+v) failed", site)
+			}
+			if want := p.ID == expr.PlaceAccessLogWhen; se.respCode != want {
+				t.Errorf("%s first evaluated in %s selects response.code: %v, want %v", p.ID, first, se.respCode, want)
+			}
+		}
+	}
+}
+
 // TestResolveKeepsCompositionFields checks that only the composition places
 // carry the mode and earlier steps into the site key.
 func TestResolveKeepsCompositionFields(t *testing.T) {

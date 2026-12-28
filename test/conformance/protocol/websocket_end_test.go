@@ -6,6 +6,7 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"maps"
@@ -306,6 +307,84 @@ func casePolicyEnds(_ *testing.T, open func() *session) {
 		s := open()
 		s.passes(s.ways()[way][0], s.ways()[way][1], last, want)
 		s.wantEnd(both(1000, ""))
+	}
+}
+
+// accessLogDoc is the document of which requests a Node logs.
+const accessLogDoc = "docs/architecture/10-observability.md#access-logs"
+
+// TestWebSocketAccessLog checks an accessLog.when that selects failures, on the sessions
+// of one Node. response.status is that of the answer to the handshake, and response.code
+// says how the session ended behind its 101: a session that its Upstream or a Policy fails
+// has an access record, as a handshake has that gets an error, and one that ends with a
+// close frame, or whose client breaks the protocol or vanishes, has none.
+func TestWebSocketAccessLog(t *testing.T) {
+	t.Parallel()
+	t.Logf("rule: %s", accessLogDoc)
+	g := newSessions(t, 0)
+	const limits = "  limits:\n"
+	all := g.bundle
+	g.bundle = func(note string) []byte {
+		when := "  telemetry:\n    accessLog:\n      when: 'response.status >= 400 || response.code != \"\"'\n"
+		return bytes.Replace(all(note), []byte(limits), []byte(when+limits), 1)
+	}
+	g.start(t)
+
+	// logged and silent are the traces of the sessions with a record and of those without.
+	var logged, silent []string
+	for _, p := range h1Protos() {
+		open := func(route string, traces *[]string) *session {
+			s := g.open(t, p, "/"+route+"/"+bSession, nil, nil)
+			*traces = append(*traces, s.trace)
+			return s
+		}
+		for _, route := range []string{"copied/ws", "marked/wss"} {
+			s := open(route, &silent)
+			s.works()
+			s.client.Bye(4001, "done")
+			s.upstream.WantGoodbye(4001, "done")
+			s.client.WantClose(4001, "done")
+			s.client.WantEnd()
+
+			s = open(route, &silent)
+			violations()[0].commit(s.client)
+			s.client.WantGoodbye(1002, "")
+			s.upstream.WantGoodbye(1001, "")
+
+			s = open(route, &silent)
+			s.client.Leave()
+			s.upstream.WantGoodbye(1001, "")
+
+			caseUpstreamVanishes(t, func() *session { return open(route, &logged) })
+		}
+		casePolicyFails(t, func() *session { return open("marked/ws", &logged) })
+
+		s := g.newSession(t)
+		res := s.ask(p, "/copied/nobody/"+bSession, nil)
+		_ = res.Body.Close()
+		if rec := g.record(t, s.trace); res.StatusCode != http.StatusBadGateway || rec["status"] != float64(http.StatusBadGateway) || rec["code"] != "RZ-UP-001" {
+			t.Errorf("a handshake that no Upstream answers gets %d with the access record %v, want 502 RZ-UP-001 for both", res.StatusCode, rec)
+		}
+		logged = append(logged, s.trace)
+	}
+
+	// A Node that has stopped has written every record that it will write.
+	var code int
+	ctx := guard(t, deadlineWait)
+	if err := advancing(ctx, g.top, func() (err error) {
+		code, err = g.node.Stop(ctx)
+		return err
+	}); err != nil || code != 0 {
+		t.Fatalf("the Node exited %d (%v), want 0", code, err)
+	}
+	out, _ := g.node.Process().Output()
+	for _, trace := range silent {
+		if bytes.Contains(out, []byte(`"msg":"access","trace_id":"`+trace+`"`)) {
+			t.Errorf("trace %s of a session without an error code has an access record", trace)
+		}
+	}
+	if n := bytes.Count(out, []byte(`"msg":"access"`)); n != len(logged) {
+		t.Errorf("the Node has written %d access records, want one for each of the %d failures", n, len(logged))
 	}
 }
 

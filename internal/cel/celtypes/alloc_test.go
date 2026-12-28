@@ -41,7 +41,7 @@ func celFields() map[reflect.Type]map[string]string {
 		reflect.TypeFor[expr.Route]():        {"Name": "name", "Labels": "labels", "Prepared": ""},
 		reflect.TypeFor[expr.Consumer]():     {"Name": "name", "Tier": "tier", "TierIndex": "", "Tags": "tags", "Labels": "labels", "Quotas": "quotas", "QuotaByName": "", "Prepared": ""},
 		reflect.TypeFor[expr.Auth]():         {"Method": "method", "Claims": "claims"},
-		reflect.TypeFor[expr.Response]():     {"Status": "status", "Header": "headers", "Body": "body"},
+		reflect.TypeFor[expr.Response]():     {"Status": "status", "Header": "headers", "Body": "body", "Code": "code"},
 		reflect.TypeFor[expr.AttemptError](): {"Kind": "kind"},
 		reflect.TypeFor[expr.Upstream]():     {"Name": "name", "Endpoint": "endpoint", "Composed": ""},
 		reflect.TypeFor[expr.Step]():         {"Status": "status", "Header": "headers", "Body": "body"},

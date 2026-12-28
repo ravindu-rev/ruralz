@@ -127,6 +127,26 @@ func TestCheckRejects(t *testing.T) {
 			Message: "CEL headers config.response.set[].valueExpression: response.body is not available here",
 			Hint:    "the response body is read only by transform.response",
 		}},
+		{"response code in headers", at(expr.PlaceHeadersResponseValue), `response.code`, expr.Issue{
+			Code: "RZ-CFG-014", Offset: 8, Line: 1, Column: 9,
+			Message: "CEL headers config.response.set[].valueExpression: response.code is not available here",
+			Hint:    "the code is known once the request has ended, so only Gateway.spec.telemetry.accessLog.when reads it",
+		}},
+		{"response code presence test in when", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse}, `has(response.code)`, expr.Issue{
+			Code: "RZ-CFG-014", Offset: 3, Line: 1, Column: 4,
+			Message: "CEL Policy.spec.when: response.code is not available here",
+			Hint:    "the code is known once the request has ended, so only Gateway.spec.telemetry.accessLog.when reads it",
+		}},
+		{"response code of an attempt", at(expr.PlaceRetryOn), `response.status == 503 && response.code != ""`, expr.Issue{
+			Code: "RZ-CFG-014", Offset: 34, Line: 1, Column: 35,
+			Message: "CEL Upstream.spec.retries.retryOn: response.code is not available here",
+			Hint:    "the code is known once the request has ended, so only Gateway.spec.telemetry.accessLog.when reads it",
+		}},
+		{"response code of a local", at(expr.PlaceTransformResponseValue), `[response].exists(r, r.code == "") ? "a" : "b"`, expr.Issue{
+			Code: "RZ-CFG-014", Offset: 22, Line: 1, Column: 23,
+			Message: "CEL transform.response config.set[].valueExpression: response.code is not available here",
+			Hint:    "the code is known once the request has ended, so only Gateway.spec.telemetry.accessLog.when reads it",
+		}},
 		{"request body in when without a gate", expr.Site{Place: expr.PlacePolicyWhen}, `request.body.x == 1`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 7, Line: 1, Column: 8,
 			Message: "CEL Policy.spec.when: request.body is not available here",
@@ -282,6 +302,8 @@ func TestCheckAccepts(t *testing.T) {
 		{at(expr.PlaceFailureWhen), expr.DefaultFailureWhen},
 		{at(expr.PlaceAccessLogWhen), `response.status >= 400 || duration > duration("1s")`},
 		{at(expr.PlaceAccessLogWhen), `response.status >= 400`},
+		{at(expr.PlaceAccessLogWhen), `response.status >= 400 || response.code != ""`},
+		{at(expr.PlaceAccessLogWhen), `has(response.code) && response.code.startsWith("RZ-UP-")`},
 		{sequential(expr.PlaceStepPathExpression), `"/orders/" + request.pathParams.orderId`},
 		{sequential(expr.PlaceStepPathExpression, "order"), `"/stock?order=" + string(steps.order.body.id)`},
 		{sequential(expr.PlaceStepWhen, "order"), `has(steps.order) && steps["order"].status == 200 && "order" in steps`},

@@ -40,7 +40,7 @@ func testVars() *expr.Vars {
 		Route:    &expr.Route{Name: "orders", Labels: map[string]string{"team": "core"}},
 		Consumer: &expr.Consumer{Name: "acme", Tier: "gold", Quotas: []string{"daily-tokens"}},
 		Auth:     &expr.Auth{Method: "jwt", Claims: celtypes.FromNative(map[string]any{"scope": "orders:read orders:write"})},
-		Response: &expr.Response{Status: 503, Header: http.Header{"Retry-After": {"5"}}, Body: celtypes.FromNative(map[string]any{"total": json.Number("12.5")})},
+		Response: &expr.Response{Status: 503, Header: http.Header{"Retry-After": {"5"}}, Body: celtypes.FromNative(map[string]any{"total": json.Number("12.5")}), Code: "RZ-UP-003"},
 		Upstream: &expr.Upstream{Name: "orders-v1", Endpoint: "10.0.0.7:8080"},
 		Attempt:  1,
 		Now:      time.Date(2026, 9, 26, 10, 30, 0, 0, time.UTC),
@@ -80,6 +80,8 @@ func TestEvalBoolAndString(t *testing.T) {
 		{at(expr.PlaceAuthzCELRule), `consumer != null && "daily-tokens" in consumer.quotas`, true},
 		{at(expr.PlaceAuthzCELRule), `request.body.items.map(i, i + "!") == ["a!", "b!"]`, true},
 		{at(expr.PlaceAccessLogWhen), `response.status >= 400 || duration > duration("1s")`, true},
+		{at(expr.PlaceAccessLogWhen), `response.code != ""`, true},
+		{at(expr.PlaceAccessLogWhen), `response.code == "RZ-UP-003" && !response.code.startsWith("RZ-RT-")`, true},
 		{at(expr.PlaceRetryOn), `error != null ? error.kind in ["connect", "reset"] : response.status == 503`, true},
 		{expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse}, `response.status == 200`, false},
 	}

@@ -17,7 +17,7 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden files under testdata")
 
-// example is one expression of the documents' example Bundle in its site.
+// example is one expression of the documents in its site.
 type example struct {
 	site expr.Site
 	src  string
@@ -25,7 +25,9 @@ type example struct {
 
 // examples returns every CEL expression of the complete annotated example
 // Bundle of docs/architecture/02-configuration-model.md, in document order,
-// with the site its field and attachment give it.
+// with the site its field and attachment give it, and behind them the
+// accessLog.when of docs/architecture/10-observability.md, which selects
+// failures and slow requests.
 func examples() []example {
 	return []example{
 		{at(expr.PlaceAccessLogWhen), `response.status >= 400 || duration > duration("1s")`},
@@ -40,6 +42,7 @@ func examples() []example {
 		{expr.Site{Place: expr.PlaceHeadersRequestValue, Scope: phase.ScopeRoute}, `consumer == null ? "anonymous" : consumer.name`},
 		{at(expr.PlaceCandidateWhen), `ai.estimatedInputTokens < 50000`},
 		{expr.Site{Place: expr.PlaceQuotaKey, Scope: phase.ScopeRoute}, `consumer.name`},
+		{at(expr.PlaceAccessLogWhen), `response.status >= 400 || response.code != "" || duration > duration("1s")`},
 	}
 }
 
@@ -59,8 +62,8 @@ func exampleCaps() expr.InputCaps {
 	}
 }
 
-// TestExampleBundleEstimates checks that every expression of the example
-// Bundle passes RZ-CFG-014 and RZ-CFG-015 in its site, the authz-orders rule
+// TestExampleBundleEstimates checks that every expression of examples
+// passes RZ-CFG-014 and RZ-CFG-015 in its site, the authz-orders rule
 // included, and pins each estimate and tracking decision, with every input
 // unbounded and with the example caps, in testdata/estimates.golden, so a
 // cel-go upgrade that moves either shows in review. -update rewrites it.

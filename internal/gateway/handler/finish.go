@@ -167,8 +167,9 @@ func (st *state) count(status int, end time.Time, dur time.Duration) {
 
 // accessRecord writes the access record when the snapshot's
 // Gateway.spec.telemetry.accessLog.when selects it, over the onLog
-// variables (Base, response, upstream, duration); a runtime error writes it
-// and counts ruralz_telemetry_access_log_cel_errors_total. The record of a
+// variables (Base, response with its code, upstream, duration); a runtime
+// error writes it and counts
+// ruralz_telemetry_access_log_cel_errors_total. The record of a
 // request that called an AIProvider is written without asking when, since the
 // usage of the call is read from it. The writer copies every field at Submit,
 // so the record never references the request's memory.

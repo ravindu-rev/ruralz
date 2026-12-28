@@ -103,6 +103,7 @@ func TestOutputTypes(t *testing.T) {
 		`response.status`:          "int",
 		`response.headers`:         "map(string, string)",
 		`response.body`:            "dyn",
+		`response.code`:            "string",
 		`error.kind`:               "string",
 		`upstream.name`:            "string",
 		`upstream.endpoint`:        "string",
@@ -167,6 +168,7 @@ func TestEveryField(t *testing.T) {
 		{name: "response.status", src: `response.status`, want: 503},
 		{name: "response.headers", src: `response.headers`, want: map[string]string{"retry-after": "5"}},
 		{name: "response.body", src: `response.body.total`, want: 12.5},
+		{name: "response.code", src: `response.code`, want: "RZ-UP-003"},
 		{name: "error.kind", src: `error.kind`, want: "reset"},
 		{name: "upstream.name", src: `upstream.name`, want: "orders-v1"},
 		{name: "upstream.endpoint", src: `upstream.endpoint`, want: "10.0.0.7:8080"},
@@ -454,6 +456,11 @@ func TestLegVariables(t *testing.T) {
 		v.Now = time.Date(2026, 9, 26, 12, 30, 0, 0, time.FixedZone("CEST", 2*3600))
 		return v
 	}
+	noCode := func() *expr.Vars {
+		v := fullVars()
+		v.Response.Code = ""
+		return v
+	}
 	runEval(t, []evalCase{
 		{name: "steps presence", src: `has(steps.order) && "order" in steps`, want: true},
 		{name: "steps absence", src: `!has(steps.later) && !("later" in steps)`, want: true},
@@ -475,7 +482,8 @@ func TestLegVariables(t *testing.T) {
 		{name: "now is UTC", vars: nonUTC, src: `now.getHours()`, want: 10},
 		{name: "now fixed", vars: nonUTC, src: `string(now)`, want: "2026-09-26T10:30:00Z"},
 		{name: "response headers join", src: `response.headers["retry-after"]`, want: "5"},
-		{name: "response has", src: `has(response.status) && has(response.body) && has(response.headers)`, want: true},
+		{name: "response has", src: `has(response.status) && has(response.body) && has(response.headers) && has(response.code)`, want: true},
+		{name: "response without a code", vars: noCode, src: `response.code == "" && !has(response.code)`, want: true},
 		{name: "error has", src: `has(error.kind)`, want: true},
 		{name: "upstream has", src: `has(upstream.name) && has(upstream.endpoint)`, want: true},
 		{name: "ai has", src: `has(ai.model) && has(ai.stream) && has(ai.estimatedInputTokens) && has(ai.maxOutputTokens)`, want: true},

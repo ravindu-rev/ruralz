@@ -47,7 +47,7 @@
 // (request, source, now) and the Node's region from Begin, route from
 // SetRoute, consumer and auth from SetIdentity (Security and identity rule 2:
 // a second binding is filter.ErrSecondBinding), response and upstream from
-// SetResponse, and duration from SetFinal.
+// SetResponse, and duration and response.code from SetFinal.
 //
 // Internal hands a request that a Filter makes for its client to
 // Start.Internal, while a request Phase of the client view runs; a leg and a
