@@ -108,7 +108,7 @@
           "x-ruralz-since": 2
         },
         "detectors": {
-          "description": "Detectors find text in requests and completions; at least one.",
+          "description": "Detectors find text in requests and completions: at least one and at most 1,000, with at most 32,768 RE2 instructions of patterns and 1 MiB of phrases together, else RZ-CFG-005.",
           "items": {
             "$ref": "#/$defs/GuardrailDetector"
           },
@@ -3299,7 +3299,7 @@
       "description": "GuardrailDetector is one detector of an ai.guardrail Policy: exactly one of pattern, denyList and moderation.",
       "properties": {
         "denyList": {
-          "description": "DenyList finds any of its phrases, compared after Unicode case folding; an empty phrase is RZ-CFG-005.",
+          "description": "DenyList finds every place that holds one of its phrases, inside a longer word too, compared after simple Unicode case folding; a phrase that is empty or over 1 KiB is RZ-CFG-005.",
           "items": {
             "type": "string"
           },
@@ -3904,7 +3904,7 @@
               "$ref": "#/$defs/Substitution"
             }
           ],
-          "description": "HTTP3 adds HTTP/3 on UDP on the same port; https only. Planned (M3: HTTP/3); off in FIPS builds."
+          "description": "HTTP3 adds HTTP/3 on UDP on the same port; https only, and not beside proxyProtocol: true. Planned (M3: HTTP/3); refused in FIPS 140-3 mode."
         },
         "http3AdvertisedPort": {
           "anyOf": [
@@ -3958,7 +3958,7 @@
             }
           ],
           "default": false,
-          "description": "ProxyProtocol, when true, requires PROXY protocol v2 on this listener.",
+          "description": "ProxyProtocol, when true, requires PROXY protocol v2 on this listener; not beside http3: true.",
           "x-ruralz-impact": [
             "security"
           ]
@@ -4222,6 +4222,7 @@
         },
         "name": {
           "description": "Name is the tool's name, unique within the Policy.",
+          "minLength": 1,
           "type": "string",
           "x-ruralz-since": 2
         },

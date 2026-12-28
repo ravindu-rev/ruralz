@@ -1,0 +1,95 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package detect
+
+import "math/bits"
+
+// cover says which bytes of a text belong to a match, a bit for each, so
+// matches that overlap or touch are one run, and what it takes is an eighth
+// of the text that is held, however many matches that has.
+type cover struct {
+	// base is the place in the text of the first bit, a multiple of 64.
+	base int
+	bits []uint64
+	// floor is where the text that is still held starts.
+	floor int
+	// from and to are the run that the last match belongs to.
+	from, to int
+}
+
+// reset forgets the text and starts another.
+func (c *cover) reset() { *c = cover{bits: c.bits[:0]} }
+
+// add marks the text of a match. A match goes on a character at a time as
+// long as a longer one is preferred, so only what the last run does not
+// have is marked.
+func (c *cover) add(from, to int) {
+	from = max(from, c.floor)
+	if from >= to {
+		return
+	}
+	if to < c.from || c.to < from {
+		c.mark(from, to)
+		c.from, c.to = from, to
+		return
+	}
+	if from < c.from {
+		c.mark(from, c.from)
+		c.from = from
+	}
+	if c.to < to {
+		c.mark(c.to, to)
+		c.to = to
+	}
+}
+
+// mark sets the bits of from up to to.
+func (c *cover) mark(from, to int) {
+	from, to = max(from, c.floor)-c.base, to-c.base
+	for len(c.bits) <= (to-1)>>6 {
+		c.bits = append(c.bits, 0)
+	}
+	for from < to {
+		next := min(to, (from|63)+1)
+		c.bits[from>>6] |= ^uint64(0) >> (64 - (next - from)) << (from & 63)
+		from = next
+	}
+}
+
+// next returns the first run at or after from that starts before end, cut
+// off there, or end twice when there is none.
+func (c *cover) next(from, end int) (start, stop int) {
+	start = c.scan(from, end, 0)
+	return start, c.scan(start, end, ^uint64(0))
+}
+
+// past returns the end of the run that the byte at is in, or at. Text that
+// has left is not looked at.
+func (c *cover) past(at, end int) int { return c.scan(max(at, c.floor), end, ^uint64(0)) }
+
+// scan returns the first byte at or after from and before end whose bit is
+// not that of same, or end.
+func (c *cover) scan(from, end int, same uint64) int {
+	for at := from - c.base; at < end-c.base; at = (at | 63) + 1 {
+		word := uint64(0)
+		if at>>6 < len(c.bits) {
+			word = c.bits[at>>6]
+		} else if same == 0 {
+			break
+		}
+		if word = (word ^ same) >> (at & 63); word != 0 {
+			return min(end, c.base+at+bits.TrailingZeros64(word))
+		}
+	}
+	return end
+}
+
+// drop forgets the text before until, which has left.
+func (c *cover) drop(until int) {
+	c.floor = until
+	if words := (until - c.base) >> 6; words > 0 {
+		c.base += words << 6
+		c.bits = c.bits[:copy(c.bits, c.bits[min(words, len(c.bits)):])]
+	}
+}

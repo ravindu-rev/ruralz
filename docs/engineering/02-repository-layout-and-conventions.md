@@ -206,7 +206,7 @@ L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,co
       control/{config,keys,backup,pki,join,access,fleet,registry,relay,signer,satoken}
 L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    filter/auth/upstreamcred
       filter/auth/{jwt,upstreamsigv4}/check    filter/authz/{geoip,opa,cedar}/check
-      filter/ai/{tokenbudget,semanticcache,guardrail}/check
+      filter/ai/{tokenbudget,semanticcache,guardrail}/check    filter/ai/guardrail/detect
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
       telemetry/{aggregate,tracing,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
       gateway/{setting,admission,body}    gateway/listener/h3    gateway/upstream/{balance,discovery,h3,health,resilience}

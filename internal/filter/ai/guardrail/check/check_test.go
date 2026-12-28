@@ -4,6 +4,7 @@
 package check
 
 import (
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ func check(t *testing.T, cfg any) []string {
 	r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindPolicy, Name: "guard"}, Config: cfg}
 	var out []string
 	Check(r, func(p diag.Path) diag.Location { return diag.Location{File: p.String()} }, func(d diag.Diagnostic) {
-		if d.Code != CodeConfig || d.Severity != diag.SeverityError || d.Location.File != d.Path.String() || d.Resource == nil || d.Resource.Name != "guard" {
+		if d.Code != CodeConfig || d.Severity != diag.SeverityError || d.File != d.Path.String() || d.Resource == nil || d.Resource.Name != "guard" {
 			t.Errorf("Check reported %+v, want an %s error at its own path", d, CodeConfig)
 		}
 		out = append(out, strings.TrimPrefix(d.Path.String(), "spec.config.")+": "+d.Message)
@@ -30,9 +31,11 @@ func check(t *testing.T, cfg any) []string {
 }
 
 // TestCheck: every rule of a detector the schema cannot state is reported
-// at its own field: a pattern over 1 KiB in bytes or that RE2 refuses, an
-// empty phrase of a denyList and a moderation without time to run; and
-// action redact beside a moderation, whose result has no position.
+// at its own field: a pattern over 1 KiB in bytes or that RE2 refuses, a
+// phrase of a denyList that is empty or over 1 KiB and a moderation without
+// time to run; then, at all detectors, more of them, of the instructions of
+// their patterns or of the bytes of their phrases than a Policy may have;
+// and action redact beside a moderation, whose result has no position.
 func TestCheck(t *testing.T) {
 	pattern := func(name, p string) v1alpha1.GuardrailDetector {
 		return v1alpha1.GuardrailDetector{Name: name, Pattern: p}
@@ -49,6 +52,10 @@ func TestCheck(t *testing.T) {
 		return v1alpha1.GuardrailDetector{Name: name, Moderation: m}
 	}
 	const redact, block, flag = v1alpha1.GuardrailActionRedact, v1alpha1.GuardrailActionBlock, v1alpha1.GuardrailActionFlag
+	many := func(n int, d v1alpha1.GuardrailDetector) []v1alpha1.GuardrailDetector {
+		return slices.Repeat([]v1alpha1.GuardrailDetector{d}, n)
+	}
+	kib := strings.Repeat("k", MaxPhraseBytes)
 	tests := []struct {
 		name      string
 		action    v1alpha1.GuardrailAction
@@ -74,6 +81,24 @@ func TestCheck(t *testing.T) {
 		}},
 		{"empty phrase", "", []v1alpha1.GuardrailDetector{phrases("names", "x", "")}, []string{
 			`detectors[name=names].denyList[item=""]: denyList holds an empty phrase, which every text contains`,
+		}},
+		{"phrase of 1 KiB", "", []v1alpha1.GuardrailDetector{phrases("names", kib)}, nil},
+		{"phrases over 1 KiB, named by their place", "", []v1alpha1.GuardrailDetector{phrases("names", "x", kib+"k", kib+kib)}, []string{
+			"detectors[name=names].denyList: phrase 2 of denyList is 1025 bytes, more than 1024",
+			"detectors[name=names].denyList: phrase 3 of denyList is 2048 bytes, more than 1024",
+		}},
+		{"1 MiB of phrases", "", []v1alpha1.GuardrailDetector{phrases("a", slices.Repeat([]string{kib}, 1_000)...), phrases("b", slices.Repeat([]string{kib}, 24)...)}, nil},
+		{"more phrases", "", []v1alpha1.GuardrailDetector{phrases("a", slices.Repeat([]string{kib}, 1_000)...), phrases("b", slices.Repeat([]string{kib}, 24)...), phrases("c", "x")}, []string{
+			"detectors: the phrases of all denyLists together are 1048577 bytes, more than 1048576",
+		}},
+		{"1,000 detectors", "", many(MaxDetectors, phrases("a", "x")), nil},
+		{"more detectors", "", many(MaxDetectors+1, phrases("a", "x")), []string{"detectors: there are 1001 detectors, more than 1000"}},
+		{"patterns of 32,768 instructions", "", many(32, pattern("a", "a{1000}a{22}")), nil},
+		{"patterns of more", "", append(many(32, pattern("a", "a{1000}a{22}")), pattern("b", "x")), []string{
+			"detectors: the patterns together take 32771 RE2 instructions, more than 32768",
+		}},
+		{"one pattern of too many", "", []v1alpha1.GuardrailDetector{pattern("a", "(?:"+strings.Repeat("a", 33)+"){1000}")}, []string{
+			"detectors: the patterns together take 33002 RE2 instructions, more than 32768",
 		}},
 		{"moderation without time", "", []v1alpha1.GuardrailDetector{moderation("mod", 0)}, []string{
 			"detectors[name=mod].moderation.timeout: timeout is not above zero, so every moderation call would fail",
@@ -123,4 +148,60 @@ func TestCheckIgnoresOthers(t *testing.T) {
 	}
 	Check(nil, nil, func(d diag.Diagnostic) { t.Errorf("Check(nil) reported %v", d) })
 	Check(&hub.Resource{Config: &v1alpha1.AIGuardrailConfig{Detectors: []v1alpha1.GuardrailDetector{{Pattern: "("}}}}, nil, nil)
+}
+
+// TestInstructions: what a pattern counts for is never less than the
+// instructions of its program, and not much more, whatever it repeats. The
+// program itself is never built for that, since it may be huge.
+func TestInstructions(t *testing.T) {
+	for _, pattern := range []string{
+		"", "a", "abc", "a|b", "ab|cd|e", "(a)(b)", "a*", "a+?", "a??", "(?:a?)*", "(?:a*)+", "(?:|a)+", "^a$", `\bab\B`, "(?i)kiss",
+		"a{3}", "a{0}", "a{0,1}", "a{0,5}", "a{2,5}", "a{2,}", "a{0,}", "a{1,}", "(?:a?){3,}", "(?:ab|c){2,4}", "(a{2,3}|b){0,4}",
+		"[^a]", ".", "(?s).", `\d{3}-\d{4}`, "[[:^ascii:]]", `[^\x00-\x{10FFFF}]`, `a[^\x00-\x{10FFFF}]b`, "((a{10}){10}){2}",
+	} {
+		re, err := syntax.Parse(pattern, syntax.Perl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prog, err := syntax.Compile(re.Simplify())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, n := size(re), len(prog.Inst); got < n || got > n+n/4+2 {
+			t.Errorf("size(%q) = %d for a program of %d instructions", pattern, got, n)
+		}
+	}
+	for pattern, want := range map[string]int{
+		`\pL`:        85, // One for the class, and one for eight ranges.
+		`[\pL]{100}`: 185,
+		`\pL\pL`:     170,
+	} {
+		re, err := syntax.Parse(pattern, syntax.Perl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The tables of Unicode grow with its versions.
+		if got := size(re); got < want || got > want+want/4 {
+			t.Errorf("size(%q) = %d, want about %d", pattern, got, want)
+		}
+	}
+}
+
+// TestCheckQuotesNoPhrase: a phrase may be the secret that the Policy keeps
+// from leaving, so nothing that is reported holds one.
+func TestCheckQuotesNoPhrase(t *testing.T) {
+	const secret = "nightjar"
+	list := slices.Repeat([]string{secret}, MaxPhrasesBytes/len(secret)+1)
+	list = append(list, strings.Repeat(secret, MaxPhraseBytes), "")
+	cfg := &v1alpha1.AIGuardrailConfig{Detectors: []v1alpha1.GuardrailDetector{{Name: "names", DenyList: list}}}
+	n := 0
+	Check(&hub.Resource{Config: cfg}, nil, func(d diag.Diagnostic) {
+		n++
+		if text := d.Path.String() + d.Message + d.Hint; strings.Contains(text, secret) {
+			t.Errorf("Check reported %q", text)
+		}
+	})
+	if err := Problem(cfg); n != 3 || err == nil || strings.Contains(err.Error(), secret) {
+		t.Errorf("Problem = %v after %d findings", err, n)
+	}
 }

@@ -562,7 +562,7 @@ spec:
 | Detector | Finds | Runs on |
 |---|---|---|
 | `pattern` | Text that an RE2 expression of up to 1 KiB (target) matches | Every Phase below |
-| `denyList` | Any of its phrases, compared after Unicode case folding | Every Phase below |
+| `denyList` | Every place that holds one of its phrases, inside a longer word too, compared after simple Unicode case folding | Every Phase below |
 | `moderation` | Text the `POST /v1/moderations` endpoint of an `openai` or `mistral` `AIProvider` reports: `flagged` from `openai` ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/moderation.py)), any category that is true from `mistral` ([source](https://docs.mistral.ai/openapi.yaml)) | Requests and whole completions, never a chunk |
 
 A `moderation` detector makes one call per Phase with all the inline text parts, within its `timeout`, default 2 s (target). It is a declared remote call (pack 8.7) that sends the text to that provider, so none runs unless configured. Its result names no position, so `action: redact` beside it is RZ-CFG-005.
@@ -570,13 +570,52 @@ A `moderation` detector makes one call per Phase with all the inline text parts,
 | Phase | Input seen | Actions |
 |---|---|---|
 | `onRequestBody` | Inline text parts, including tool results | Block (400, `RZ-AI-010`), redact in place before routing and caching, flag |
-| `onChunk` | Each output chunk with a bounded sliding window | End the stream (`RZ-AI-010` error event), redact a held-back chunk, flag |
+| `onChunk` | Each run of output text as it arrives, its end held back in a window of up to 4 KiB (target) | End the stream (`RZ-AI-010` error event), redact, flag |
 | `onResponse` | Whole completion: non-streamed, replayed or held by `streaming: buffer` | Replace with an error before commit, redact, flag |
 | `onLog` (Plugins only) | Usage, decisions, sizes | Audit only |
 
-**Streamed output.** Under `streaming: incremental` the detectors see partial text in `onChunk`, so a late violation truncates a stream, and no `moderation` detector reads it. Under `buffer` the Node holds a streamed completion to its last event, within `maxResponseBodyBytes` (`RZ-AI-013` beyond), and every detector checks it whole in `onResponse` before anything is committed. Provider Fallback therefore applies until that last event. `perTryTimeout` still ends at the first content event, and the Route `timeout` bounds the rest.
+**Streamed output.** Under `streaming: incremental` the `pattern` and `denyList` detectors read the text in `onChunk` while it arrives ([Pattern and deny-list detectors](#pattern-and-deny-list-detectors)), so a late violation truncates a stream, and no `moderation` detector reads it. Under `buffer` the Node holds a streamed completion to its last event, within `maxResponseBodyBytes` (`RZ-AI-013` beyond), and every detector checks it whole in `onResponse` before anything is committed. Provider Fallback therefore applies until that last event. `perTryTimeout` still ends at the first content event, and the Route `timeout` bounds the rest.
 
 A block is a decision (`RZ-AI-010`), never `RZ-STS`. A Plugin trap or limit applies `failureMode` with an `RZ-PLG` code, a CEL error or a failed moderation call with `RZ-AI-014`: under `closed`, 503 in `onRequestBody`, 502 in `onResponse` and a stream end in `onChunk` (pack 8.10). Provider-side guardrails such as Bedrock `guardrailConfig` pass through natively; Ruralz hosts no classifier and never executes a model's tool calls.
+
+### Pattern and deny-list detectors
+
+These two run in the Node, over one text at a time: a part of a request, or a run of output, which is one choice, one content block or the arguments of one tool call. No match goes from one text into the next.
+
+| Rule | `pattern` | `denyList` |
+|---|---|---|
+| What it finds | What RE2 matches one after the other: the leftmost match, of those that start there the one the expression prefers, then the next from its end on | Every place where the text holds one of its phrases, whatever is around it, so `art` is in `party`; a list of whole words is a `pattern` with `\b` |
+| Case | As written; under `(?i)`, simple case folding | Always simple case folding |
+| Edges | `^` and `$` are those of the text, or under `(?m)` of a line; `\b`, `\w` and `\d` know ASCII characters alone | None |
+| Finds nothing | An empty match | An empty phrase is RZ-CFG-005 |
+
+**Case folding.** Simple case folding takes one character for one: every case of a letter, and the letters Unicode folds beside them, are the same, as are k and the Kelvin sign (U+212A), s and ſ, σ and ς, ß and ẞ. Full case folding would also compare one character with several, and does not apply: ß is not ss, the ligature ﬁ is not fi, and İ is not i with a dot above; İ and ı fold together with nothing. Characters that only look alike or mean the same stay apart: the composed and the decomposed form of an accent, a word with a zero-width character in it and without, and letters of two scripts. An operator who needs such a form lists it. An invalid byte reads as U+FFFD.
+
+**Redaction.** Under `redact` every match of every detector goes, and one `█` (U+2588) takes the place of all those that overlap or touch. The marker needs no escape in JSON, and says neither what was there nor how long it was. A match of nothing but markers is no finding, whichever detector and action it is, so a conversation that sends redacted text back is not found again for its markers.
+
+**What is reported.** Under `block` and `flag` a request or a whole answer is read until every detector has found something or it ends, so each one that did is named, and under `block` a stream names those that did by the time it ends. Of a finding, only the detector's name and the place in the text leave the detectors: no error, log line or metric holds the text that was found or a phrase.
+
+**In a stream.** Where the provider cuts its text into events never changes what is found or redacted, for every match within the window. `redact` and `block` hold back only the end of a run that may still become part of a match, so ordinary text goes on with its event:
+
+| `action` | While a run arrives | Once a match is certain |
+|---|---|---|
+| `redact` | Holds back what may still become part of a match | The marker goes on, and the rest of the match does not |
+| `block` | The same, so that no text of a match has gone on when the stream ends | The stream ends; what is held never goes on |
+| `flag` | Holds nothing | The detector is named |
+
+What is held is at most as long as the longest match any of the detectors can have, and at most 4 KiB (target); the end of the run releases it. A phrase always fits. Of a longer match, the text that the window has no room for has gone on when the match becomes certain; then `block` still ends the stream, `flag` still names the detector, and `redact` takes the part that is still held. An expression that any text may start, such as `.*secret`, holds back every line up to the whole window. `streaming: buffer` has no window.
+
+**Limits.** RZ-CFG-005 refuses a Policy beyond any of these, which keep its compiled detectors within 32 MiB (target):
+
+| Limit | Value |
+|---|---|
+| Detectors | 1,000 (target) |
+| A `pattern` | 1 KiB (target) |
+| The patterns together | 32,768 RE2 instructions (target): about one per character, class or operator, with every repetition written out, so `{0,500}` counts what it repeats 500 times, and one more per eight ranges of a class, so `\pL` counts as about 85 |
+| A phrase | 1 KiB (target) |
+| The phrases together | 1 MiB (target) |
+
+The work grows in proportion to the text, whatever an expression repeats and nests: for each character, at worst one step per instruction, and one pass for all phrases together. One core reads 1 MiB of prose in about 2 ms with one detector, 15 ms with ten and 40 ms with a hundred (target); an expression that any text may start adds about 3 ms by itself (target). A search looks at the request's context every few milliseconds of work at the latest (target), so it ends with its request.
 
 ### Uninspected input
 

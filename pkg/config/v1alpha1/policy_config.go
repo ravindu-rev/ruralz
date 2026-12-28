@@ -959,7 +959,7 @@ const (
 // detector is RZ-CFG-005.
 // +ruralz:policyType=ai.guardrail
 type AIGuardrailConfig struct {
-	// Detectors find text in requests and completions; at least one.
+	// Detectors find text in requests and completions: at least one and at most 1,000, with at most 32,768 RE2 instructions of patterns and 1 MiB of phrases together, else RZ-CFG-005.
 	// +ruralz:required
 	// +ruralz:minItems=1
 	// +ruralz:list=map,key=name
@@ -996,7 +996,7 @@ type GuardrailDetector struct {
 	// +ruralz:maxLength=1024
 	// +ruralz:since=2
 	Pattern string `json:"pattern,omitempty"`
-	// DenyList finds any of its phrases, compared after Unicode case folding; an empty phrase is RZ-CFG-005.
+	// DenyList finds every place that holds one of its phrases, inside a longer word too, compared after simple Unicode case folding; a phrase that is empty or over 1 KiB is RZ-CFG-005.
 	// +ruralz:minItems=1
 	// +ruralz:list=set
 	// +ruralz:since=2
@@ -1067,6 +1067,7 @@ type AIMCPConfig struct {
 type MCPTool struct {
 	// Name is the tool's name, unique within the Policy.
 	// +ruralz:required
+	// +ruralz:minLength=1
 	// +ruralz:since=2
 	Name string `json:"name"`
 	// Route is the metadata.name of the Route a call runs.
