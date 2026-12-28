@@ -4,6 +4,7 @@
 package dialect
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"unicode/utf8"
@@ -49,7 +50,13 @@ func (c *Content) redact(rs []Replacement, b *budget) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := b.edited(c.Body, edits)
+	return b.redacted(c.Body, edits, names)
+}
+
+// redacted returns the body with edits. With names, one of them has changed a
+// member name, which must not meet another of the same object.
+func (b *budget) redacted(body []byte, edits []edit, names bool) ([]byte, error) {
+	out, err := b.edited(body, edits)
 	if err != nil {
 		return nil, refuseEdit(err)
 	}
@@ -87,6 +94,10 @@ type redaction struct {
 	// text and trial are storage for one text after the other: for what it
 	// reads as, and for that with its replacements.
 	text, trial []byte
+	// with is the last replacement as bytes, and shown says that there is one:
+	// all that one Policy puts in has the same.
+	with  []byte
+	shown bool
 	// last are the replacements with escape sequences that inside has last
 	// written, since all that a match goes over has the same one.
 	last [2]struct{ with, written []byte }
@@ -95,76 +106,103 @@ type redaction struct {
 // redactions turns replacements into edits of the body, and reports whether
 // one of them changes a member name. What it takes goes on the budget b.
 func (c *Content) redactions(rs []Replacement, b *budget) (edits []edit, names bool, err error) {
-	n := int64(len(rs))
-	if err = b.take(taken(n*replacementSize) + taken(n*rangeSize)); err != nil {
+	d := redaction{budget: b, c: c}
+	rs, err = d.sorted(rs, func(a, b Replacement) int { return cmp.Or(a.Text-b.Text, a.From-b.From) })
+	if err != nil {
 		return nil, false, err
 	}
-	rs = slices.Clone(rs)
-	slices.SortStableFunc(rs, func(a, b Replacement) int {
-		if a.Text != b.Text {
-			return a.Text - b.Text
-		}
-		return a.From - b.From
-	})
-	d := redaction{budget: b, c: c}
 	if d.edits, err = grow(b, d.edits, len(rs), editSize); err != nil {
 		return nil, false, err
 	}
 	storage := make([]textRange, 0, len(rs))
-	var with []byte
-	for i := 0; i < len(rs); {
-		at := rs[i].Text
+	for len(rs) > 0 {
+		at, n := rs[0].Text, 1
 		if at < 0 || at >= len(c.Texts) {
 			return nil, false, errReplacement
+		}
+		for n < len(rs) && rs[n].Text == at {
+			n++
 		}
 		text, err := d.read(c.Texts[at])
 		if err != nil {
 			return nil, false, err
 		}
-		ranges := storage
-		last, end := 0, 0
-		for ; i < len(rs) && rs[i].Text == at; i++ {
-			r := rs[i]
-			if r.From < last || r.To < r.From || r.To > len(text) {
-				return nil, false, errReplacement
-			}
-			last = r.To
-			// Both ends move out to those of a character.
-			for r.From > end && r.From < len(text) && !utf8.RuneStart(text[r.From]) {
-				r.From--
-			}
-			for r.To < len(text) && !utf8.RuneStart(text[r.To]) {
-				r.To++
-			}
-			r.From = max(r.From, end)
-			end = max(r.From, r.To)
-			if i == 0 || r.With != rs[i-1].With {
-				if with, err = b.room(len(r.With)); err != nil {
-					return nil, false, err
-				}
-				with = append(with, r.With...)
-			}
-			ranges = append(ranges, textRange{r.From, end, with})
+		ranges, err := d.ranges(storage, text, rs[:n])
+		if err != nil {
+			return nil, false, err
 		}
 		if err = d.replace(at, text, ranges); err != nil {
 			return nil, false, err
 		}
 		names = names || c.Texts[at].Form == FormName
+		rs = rs[n:]
 	}
-	if len(d.edits) > 0 {
-		if d.edits, err = grow(b, d.edits, len(c.logprobs), editSize); err != nil {
-			return nil, false, err
-		}
-		list, object := []byte("[]"), []byte("{}")
-		for _, s := range c.logprobs {
-			empty := object
-			if c.Body[s.Start] == '[' {
-				empty = list
-			}
-			d.edits = append(d.edits, edit{s.Start, s.End, empty})
-		}
+	if err = d.emptyLogprobs(); err != nil {
+		return nil, false, err
 	}
 	return d.edits, names, nil
+}
+
+// sorted returns the replacements in an order of their places. It accounts for
+// their ranges too.
+func (d *redaction) sorted(rs []Replacement, order func(a, b Replacement) int) ([]Replacement, error) {
+	n := int64(len(rs))
+	if err := d.take(taken(n*replacementSize) + taken(n*rangeSize)); err != nil {
+		return nil, err
+	}
+	rs = slices.Clone(rs)
+	slices.SortStableFunc(rs, order)
+	return rs, nil
+}
+
+// ranges appends the replacements rs of one text, in their order, to out as
+// ranges of it. Both ends of each move out to those of a character.
+func (d *redaction) ranges(out []textRange, text []byte, rs []Replacement) ([]textRange, error) {
+	last, end := 0, 0
+	for _, r := range rs {
+		if r.From < last || r.To < r.From || r.To > len(text) {
+			return nil, errReplacement
+		}
+		last = r.To
+		for r.From > end && r.From < len(text) && !utf8.RuneStart(text[r.From]) {
+			r.From--
+		}
+		for r.To < len(text) && !utf8.RuneStart(text[r.To]) {
+			r.To++
+		}
+		r.From = max(r.From, end)
+		end = max(r.From, r.To)
+		if !d.shown || r.With != string(d.with) {
+			with, err := d.room(len(r.With))
+			if err != nil {
+				return nil, err
+			}
+			with = append(with, r.With...)
+			d.with, d.shown = with, true
+		}
+		out = append(out, textRange{r.From, end, d.with})
+	}
+	return out, nil
+}
+
+// emptyLogprobs empties the lists of log probabilities in the body, which would
+// give away token by token what an edit has changed.
+func (d *redaction) emptyLogprobs() (err error) {
+	if len(d.edits) == 0 {
+		return nil
+	}
+	if d.edits, err = grow(d.budget, d.edits, len(d.c.logprobs), editSize); err != nil {
+		return err
+	}
+	list, object := []byte("[]"), []byte("{}")
+	for _, s := range d.c.logprobs {
+		empty := object
+		if d.c.Body[s.Start] == '[' {
+			empty = list
+		}
+		d.edits = append(d.edits, edit{s.Start, s.End, empty})
+	}
+	return nil
 }
 
 // read returns what t reads as, until the next text is read.
@@ -256,7 +294,7 @@ func (d *redaction) keepJSON(text []byte, ranges []textRange) (out []textRange, 
 	opts := jsonval.ScanOptions{MaxDepth: jsonval.MaxDepthLimit, AllowDuplicateNames: true}
 	if jsonval.Validate(text, opts) != nil {
 		// It has no syntax to keep.
-		return ranges, nil
+		return ranges, nil //nolint:nilerr // a text that is no JSON has no syntax to keep.
 	}
 	if err = d.splice(text, ranges); err != nil || jsonval.Validate(d.trial, opts) == nil {
 		return ranges, err
@@ -325,25 +363,35 @@ func (d *redaction) keepJSON(text []byte, ranges []textRange) (out []textRange, 
 			}
 		}
 	}
-	return out, nil
+	return out, nil //nolint:nilerr // the scan of a valid text ends with io.EOF.
 }
 
 // splice puts text with the ranges replaced into d.trial.
 func (d *redaction) splice(text []byte, ranges []textRange) error {
+	if err := d.reuse(&d.trial, splicedLen(text, ranges)); err != nil {
+		return err
+	}
+	d.trial = appendSpliced(d.trial, text, ranges)
+	return nil
+}
+
+// splicedLen returns the length of text with the ranges replaced.
+func splicedLen(text []byte, ranges []textRange) int {
 	size := len(text)
 	for _, r := range ranges {
 		size += len(r.with) - (r.to - r.from)
 	}
-	if err := d.reuse(&d.trial, size); err != nil {
-		return err
-	}
+	return size
+}
+
+// appendSpliced appends text to dst with the ranges replaced.
+func appendSpliced(dst, text []byte, ranges []textRange) []byte {
 	at := 0
 	for _, r := range ranges {
-		d.trial = append(append(d.trial, text[at:r.from]...), r.with...)
+		dst = append(append(dst, text[at:r.from]...), r.with...)
 		at = r.to
 	}
-	d.trial = append(d.trial, text[at:]...)
-	return nil
+	return append(dst, text[at:]...)
 }
 
 // rawCursor walks the text between the quotes of a JSON string, forward

@@ -85,6 +85,9 @@ type AnswerOptions struct {
 	// has checked. An ID that the answer repeats from its request gets a tag
 	// if it is one of them, and passes without one if it is not.
 	StoredIDs []string
+	// Runs asks for Event.Ends. Only a Policy that holds back the end of a run
+	// needs it, and a Reader then keeps some 700 bytes for each run that is open.
+	Runs bool
 	// MaxCost bounds the memory that a read takes beside the frame, and
 	// Event.Bytes after it, as that of Options bounds a decode. What a Reader
 	// keeps of a stream from one frame to the next is less than 1 MiB and does
@@ -218,13 +221,25 @@ type Event struct {
 	delta bool
 	// tags put the tags behind stored IDs.
 	tags []edit
-	// over are the open parts of the stream that end with the frame.
-	over []int
+	// over are the open parts of the stream that end with the frame, and ending
+	// the runs of text that do. An event that Late writes starts with head, and
+	// has the number sequence.
+	over     []int
+	ending   []openRun
+	head     []byte
+	sequence int64
+	api      API
+	// cost is what the event holds beside its frame.
+	cost int64
 	// output is the frame of the provider with what the model wrote: the event
 	// itself, or for one that a Translator wrote the frame that it is made of,
 	// and nil where another event of that frame has it.
 	output *Event
 }
+
+// Cost returns the memory that the event holds beside its frame, in bytes, for a
+// caller that keeps it.
+func (e *Event) Cost() int64 { return taken(eventSize) + e.cost }
 
 // Name returns the event that an SSE frame or an AWS message names.
 func (e *Event) Name() string { return e.framed.name }
@@ -341,10 +356,18 @@ type Reader struct {
 	// sequence is the number of its last event, -1 before the first one.
 	ended    endedItems
 	sequence int64
-	// flow is the last part of a Gemini stream, and closed is set once the JSON
-	// array that it may be has ended.
-	flow   flow
-	closed bool
+	// flow is the last part of a Gemini stream, and before what it was in front
+	// of the last frame. closed is set once the JSON array that the stream may be
+	// has ended.
+	flow, before flow
+	closed       bool
+	// follows is AnswerOptions.Runs. runs are the runs of text that have begun and
+	// not ended, began counts all that have begun, and head are the members that
+	// each chunk of the answer repeats.
+	follows bool
+	runs    map[Run]openRun
+	began   int
+	head    []byte
 	// lacks are the line ends that the last frame has come without.
 	lacks string
 }
@@ -425,7 +448,7 @@ func (e *endedItems) add(i int) {
 func NewReader(f Format, framing Framing, o AnswerOptions) *Reader {
 	return &Reader{
 		Outcome: Outcome{format: f}, framing: framing, maxCost: o.MaxCost, tagger: newTagger(o),
-		flow: flow{block: -1}, sequence: -1,
+		flow: flow{block: -1}, sequence: -1, follows: o.Runs,
 	}
 }
 
@@ -443,8 +466,8 @@ func (r *Reader) next(frame []byte, b *budget) (*Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Event{framed: f, Content: Content{Body: f.payload}}
-	e.output = e
+	e := &Event{framed: f, Content: Content{Body: f.payload}, api: r.format.API}
+	e.output, r.before = e, r.flow
 	switch {
 	case f.failure:
 		err = r.failure(e, b)
@@ -453,6 +476,7 @@ func (r *Reader) next(frame []byte, b *budget) (*Event, error) {
 		// Nothing follows, so the counts of a chunk before the last one are
 		// the final ones too.
 		r.Ended, r.final = true, r.final || r.report.any()
+		err = r.endRuns(e, all, b)
 	default:
 		err = r.document(e, f.payload, b)
 		if errors.Is(err, ErrMalformed) && r.framing == FramingSSE && f.name == errorEvent {
@@ -470,6 +494,41 @@ func (r *Reader) next(frame []byte, b *budget) (*Event, error) {
 	}
 	r.closed = r.closed || r.framing == FramingArray && len(f.pieces) == 0 && bytes.IndexByte(frame, ']') >= 0
 	return e, nil
+}
+
+// Again reads data that stands in the place of the last frame that r has read,
+// such as what a Plugin has made of it, and changes nothing of r. The data may
+// hold several frames, each of at most maxFrame bytes, and its events have
+// neither tags nor runs that end with them: those of the frame hold for them.
+func (r *Reader) Again(data []byte, maxFrame int) ([]*Event, error) {
+	again := NewReader(r.format, r.framing, AnswerOptions{MaxCost: r.maxCost})
+	again.flow, again.sequence = r.before, r.sequence
+	f := NewFramer(r.framing, maxFrame)
+	var events []*Event
+	read := func(frame []byte) error {
+		// The frame may be in a buffer that the next one overwrites.
+		e, err := again.Read(slices.Clone(frame))
+		if err == nil {
+			events = append(events, e)
+		}
+		return err
+	}
+	for frame, err := range f.Feed(data) {
+		if err == nil {
+			err = read(frame)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	rest, err := f.Close()
+	if err == nil && len(rest) > 0 {
+		err = read(rest)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return events, nil
 }
 
 // errorEvent is the name of an SSE event that reports an error in every API,
@@ -531,7 +590,7 @@ func (r *Reader) read(e *Event, b *budget) error {
 		}
 		a.payload()
 	}
-	*b = a.budget
+	*b, e.cost = a.budget, a.cost-a.scratch
 	return a.err
 }
 
@@ -828,6 +887,7 @@ func (a *answer) finish() {
 	if a.e.delta {
 		a.pieces()
 	}
+	a.runs()
 	for _, i := range a.e.over {
 		r.end(i)
 	}

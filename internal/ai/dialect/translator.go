@@ -89,7 +89,7 @@ type openCall struct {
 // The sizes of what a Translator makes lists of, in bytes.
 const (
 	writerSize    = 224
-	eventSize     = 352
+	eventSize     = 424
 	openCallSize  = 32
 	callDeltaSize = 24
 )
@@ -105,7 +105,7 @@ func NewTranslator(f Format, framing Framing, o TranslatorOptions) *Translator {
 	t := &Translator{in: NewReader(f, framing, o.AnswerOptions), o: o, seed: maphash.MakeSeed()}
 	t.out = NewReader(Format{
 		Dialect: v1alpha1.AIDialectOpenAI, API: APIChat, Operation: f.Operation, Stream: f.Stream,
-	}, t.Framing(), AnswerOptions{Tag: o.Tag, StoredIDs: o.StoredIDs})
+	}, t.Framing(), AnswerOptions{Tag: o.Tag, StoredIDs: o.StoredIDs, Runs: o.Runs})
 	return t
 }
 
@@ -161,6 +161,15 @@ func (t *Translator) next(frame []byte, b *budget) (events []*Event, err error) 
 	}
 	t.over = t.over || t.whole() || err != nil
 	return events, err
+}
+
+// Again is Reader.Again for what the client gets: data stands in the place of the
+// last event that the Translator has returned.
+func (t *Translator) Again(data []byte, maxFrame int) ([]*Event, error) {
+	if t.passes() && t.whole() != t.in.format.Stream {
+		return t.in.Again(data, maxFrame)
+	}
+	return t.out.Again(data, maxFrame)
 }
 
 // Close ends the answer after the last frame, and returns the events that are

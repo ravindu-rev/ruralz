@@ -210,7 +210,7 @@ L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,co
       control/{config,keys,backup,pki,join,access,fleet,registry,relay,signer,satoken}
 L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    filter/auth/upstreamcred
       filter/auth/{jwt,upstreamsigv4}/check    filter/authz/{geoip,opa,cedar}/check
-      filter/ai/{tokenbudget,semanticcache,guardrail}/check    filter/ai/guardrail/detect
+      filter/ai/{tokenbudget,semanticcache,guardrail}/check    filter/ai/guardrail/detect    ai/modelcall
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
       telemetry/{aggregate,tracing,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
       gateway/{setting,admission,body}    gateway/listener/h3    gateway/upstream/{balance,discovery,h3,health,resilience}
@@ -227,6 +227,7 @@ L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
 test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    cel/celtest    gateway/handler/handlertest
       grpc/descriptor/descriptortest
+      ai/modelcall/modelcalltest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest
       pluginhost/pluginhosttest    telemetry/aggregate/aggregatetest    cli/launch/launchtest    cli/restclient/resttest
       testkit/{binaries,proc,pki,faultproxy,canary,promtext,corpus,allocs}

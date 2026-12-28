@@ -73,6 +73,7 @@ func TestSizes(t *testing.T) {
 		{reflect.TypeFor[writer](), writerSize},
 		{reflect.TypeFor[Event](), eventSize},
 		{reflect.TypeFor[openCall](), openCallSize},
+		{reflect.TypeFor[openRun](), openRunSize},
 		{reflect.TypeFor[callDelta](), callDeltaSize},
 	} {
 		if got := int(c.of.Size()); got > c.size || strconv.IntSize == 64 && got != c.size { //nolint:gosec // a size of a few bytes
