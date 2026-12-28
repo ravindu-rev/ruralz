@@ -665,6 +665,15 @@ type Excluder interface {
 	Leave(now time.Time)
 }
 
+// NoopExcluder returns an Excluder that marks nothing, for what no request
+// waits for.
+func NoopExcluder() Excluder { return noopExcluder{} }
+
+type noopExcluder struct{}
+
+func (noopExcluder) Enter(time.Time) {}
+func (noopExcluder) Leave(time.Time) {}
+
 // AccessRecord is one access log record, filled on the request goroutine
 // in onLog. Strings must be immutable values (net/http request strings are),
 // never views of pooled buffers; the writer truncates and encodes. Messages

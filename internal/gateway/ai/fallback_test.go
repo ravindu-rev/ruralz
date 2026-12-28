@@ -18,11 +18,13 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -399,7 +401,7 @@ func TestNoCandidate(t *testing.T) {
 type failing struct{ err error }
 
 // Attach implements Credential.
-func (f failing) Attach(context.Context, *http.Request) error { return f.err }
+func (f failing) Attach(context.Context, emit.Excluder, *http.Request) error { return f.err }
 
 // TestCredentialFailure: a credential that the Node cannot obtain costs nothing, for
 // nothing goes to the provider, and the next candidate is asked.
@@ -428,6 +430,48 @@ func TestCredentialFailure(t *testing.T) {
 		if f := s.calls.One().Attempts()[0].Failure; f.Class != dialect.FailureCredential || !errors.Is(f.Err, credential.ErrOrigin) {
 			t.Errorf("the failure is %+v, want one of the credential", f)
 		}
+	}
+}
+
+// fetched is the Credential of an account whose token the Node has to get first, which
+// takes d.
+type fetched struct {
+	Credential
+	clk *clocktest.Fake
+	d   time.Duration
+}
+
+// Attach implements Credential.
+func (f fetched) Attach(ctx context.Context, wait emit.Excluder, r *http.Request) error {
+	wait.Enter(f.clk.Now())
+	f.clk.Advance(f.d)
+	wait.Leave(f.clk.Now())
+	return f.Credential.Attach(ctx, wait, r)
+}
+
+// TestCredentialWait: the time which an attempt waits for the credential of its provider
+// is none that the gateway adds and none of the provider either
+// (docs/architecture/10-observability.md "Gateway-added time").
+func TestCredentialWait(t *testing.T) {
+	const own, token = 3 * time.Millisecond, 700 * time.Millisecond
+	g := newRig(t)
+	g.provider("acme", v1alpha1.AIDialectOpenAI)
+	m := g.model("chat", capped(), "acme")
+	r := g.route(setup{models: []*modelcall.Model{m}})
+	to := r.up.Targets[m.Candidates[0]]
+	to.Credential = fetched{to.Credential, g.clk, token}
+	s := g.send(r, request{body: chat(""), forward: func(x *filtertest.Exchange) {
+		x.Timer.Reset(g.clk.Now())
+		g.clk.Advance(own)
+	}})
+	if s.status() != http.StatusOK {
+		t.Fatalf("answered %d %s", s.status(), s.code())
+	}
+	if d, ok := s.x.Timer.Result(g.clk.Now()); !ok || d != own {
+		t.Errorf("the gateway added %v (%t), want %v", d, ok, own)
+	}
+	if d, ok := s.apart.Result(g.clk.Now()); !ok || d != token {
+		t.Errorf("%v (%t) of the attempt are no Upstream I/O, want %v: the token endpoint is not the provider", d, ok, token)
 	}
 }
 

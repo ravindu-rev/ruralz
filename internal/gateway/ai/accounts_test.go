@@ -26,7 +26,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/secret"
-	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -65,20 +64,11 @@ func (g *rig) accounts(allow string, names ...string) *Accounts {
 	return NewAccounts(g.clk, g.env.Limits, g.budget, of)
 }
 
-// timedExchange is the Exchange of a request whose gateway-added time is measured.
-type timedExchange struct {
-	*filtertest.Exchange
-	timer emit.GatewayTimer
-}
-
-// Excluder is that of the Exchange of a Node.
-func (x *timedExchange) Excluder() emit.Excluder { return &x.timer }
-
 // exchange returns the Exchange of a request whose Policies make calls, and checks in
 // the end that they hold nothing any more.
-func (g *rig) exchange() *timedExchange {
-	x := &timedExchange{Exchange: &filtertest.Exchange{ID: "request-1"}}
-	x.timer.Reset(g.clk.Now())
+func (g *rig) exchange() *filtertest.Exchange {
+	x := &filtertest.Exchange{ID: "request-1"}
+	x.Timer.Reset(g.clk.Now())
 	g.t.Cleanup(func() {
 		if n := x.Budget.Reserved; n != 0 {
 			g.t.Errorf("%d bytes stay reserved for the calls of the Policies", n)
@@ -541,7 +531,7 @@ func TestAccountTime(t *testing.T) {
 			}
 			wait()
 			g.clk.Advance(4 * time.Millisecond)
-			if d, ok := x.timer.Result(g.clk.Now()); !ok || d != 7*time.Millisecond {
+			if d, ok := x.Timer.Result(g.clk.Now()); !ok || d != 7*time.Millisecond {
 				t.Errorf("the gateway has added %s (%t), want 7ms", d, ok)
 			}
 		})

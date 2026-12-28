@@ -762,6 +762,11 @@ type Exchange interface {
 	// uses the value. It holds nil at the request's first use and is
 	// dropped when the request ends; never nil.
 	SharedState() *SharedSlot
+	// Excluder returns where a declared remote call of the Policy (pack 8.7
+	// rule 6) marks how long the request waits for it, which is no time that the
+	// gateway adds (docs/architecture/10-observability.md "Gateway-added time");
+	// never nil.
+	Excluder() emit.Excluder
 	// Stripe returns the request's metric stripe for emit handles.
 	Stripe() emit.Stripe
 	// RouteMetrics returns the matched Route's handles (the Response Cache

@@ -58,6 +58,9 @@ type Start struct {
 	// StateClock marks the State Store round trips of the request's Policies,
 	// on its legs too; nil is the request's Timer.
 	StateClock emit.Excluder
+	// CallClock marks their declared remote calls (filter.Exchange.Excluder) in
+	// the same way.
+	CallClock emit.Excluder
 }
 
 // Request is one client request's pooled state: the snapshot.RequestState
@@ -103,6 +106,8 @@ type Request struct {
 	// budget is the State Store budget, whose round trips stateClock marks.
 	budget     statestore.RequestBudget
 	stateClock emit.Excluder
+	// callClock marks the declared remote calls (Start.CallClock).
+	callClock emit.Excluder
 	// uncached is what the Decoder of the Route says of the request
 	// (filter.Received.Uncached).
 	uncached bool
@@ -225,6 +230,9 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	}
 	if x.stateClock = s.StateClock; x.stateClock == nil {
 		x.stateClock = &x.timer
+	}
+	if x.callClock = s.CallClock; x.callClock == nil {
+		x.callClock = &x.timer
 	}
 	x.setBudget(0)
 
@@ -725,7 +733,7 @@ func (x *Request) reset() {
 	x.start, x.listener, x.path = time.Time{}, "", ""
 	x.hdr, x.src, x.tls, x.stripe, x.limits, x.hreq = nil, filter.Source{}, nil, 0, snapshot.Limits{}, nil
 	x.internal, x.made, x.uncached = nil, false, false
-	x.route, x.budget, x.stateClock = nil, statestore.RequestBudget{}, nil
+	x.route, x.budget, x.stateClock, x.callClock = nil, statestore.RequestBudget{}, nil, nil
 	x.vars, x.req, x.srcView, x.auth = expr.Vars{}, expr.Request{}, expr.Source{}, expr.Auth{}
 	x.respV, x.up = expr.Response{}, expr.Upstream{}
 	x.written.Reset("")

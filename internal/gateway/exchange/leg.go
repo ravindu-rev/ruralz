@@ -1050,6 +1050,14 @@ func (v *legView) Stripe() emit.Stripe {
 	return 0
 }
 
+// Excluder implements filter.Exchange: that of the leg's request; never nil.
+func (v *legView) Excluder() emit.Excluder {
+	if x := v.parent(); x != nil {
+		return x.callClock
+	}
+	return emit.NoopExcluder()
+}
+
 // RouteMetrics implements filter.Exchange; never nil.
 func (v *legView) RouteMetrics() *emit.RouteMetrics {
 	if x := v.parent(); x != nil {

@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -87,7 +89,7 @@ func TestAttach(t *testing.T) {
 			call := callOf(tt.dialect)
 			r := request(t.Context(), t, s.URL(), call)
 			for _, attempt := range []string{"the attempt", "its retry"} {
-				if err := c.Attach(t.Context(), r); err != nil {
+				if err := c.Attach(t.Context(), emit.NoopExcluder(), r); err != nil {
 					t.Fatalf("Attach of %s: %v", attempt, err)
 				}
 				if status := g.roundTrip(r); status != http.StatusOK {
@@ -148,7 +150,7 @@ func TestAttachReadsRotatedSecrets(t *testing.T) {
 	signature := g.build("signed", v1alpha1.AIDialectBedrock, signatures.URL(), signed(true))
 	send := func(c *Credential, s *mockai.Server, d v1alpha1.AIDialect) int {
 		r := request(t.Context(), t, s.URL(), callOf(d))
-		if err := c.Attach(t.Context(), r); err != nil {
+		if err := c.Attach(t.Context(), emit.NoopExcluder(), r); err != nil {
 			t.Fatal(err)
 		}
 		return g.roundTrip(r)
@@ -184,7 +186,7 @@ func TestAttachRefreshesTokens(t *testing.T) {
 	second := g.build("vertex", v1alpha1.AIDialectGemini, s.URL(), g.oauth())
 	send := func(c *Credential) int {
 		r := request(t.Context(), t, s.URL(), callOf(v1alpha1.AIDialectGemini))
-		if err := c.Attach(t.Context(), r); err != nil {
+		if err := c.Attach(t.Context(), emit.NoopExcluder(), r); err != nil {
 			t.Fatal(err)
 		}
 		return g.roundTrip(r)
@@ -215,6 +217,51 @@ func TestAttachRefreshesTokens(t *testing.T) {
 	}
 }
 
+// waits is an Excluder that counts what is marked on it.
+type waits struct{ entered, left int }
+
+func (w *waits) Enter(time.Time) { w.entered++ }
+func (w *waits) Leave(time.Time) { w.left++ }
+
+// TestAttachMarksItsWait: an attempt marks that it waits for a credential the Node
+// has to get first, also when it gets none, and nothing with one that the Node has.
+func TestAttachMarksItsWait(t *testing.T) {
+	g := newRig(t)
+	keyless := &v1alpha1.AICredentials{SigV4: &v1alpha1.AISigV4{
+		Region: "eu-west-1", Source: v1alpha1.SigV4CredentialsWebIdentity,
+		RoleARN: "arn:aws:iam::123456789012:role/gateway", WebIdentityTokenFile: filepath.Join(t.TempDir(), "missing"),
+	}}
+	for _, tt := range []struct {
+		name    string
+		dialect v1alpha1.AIDialect
+		creds   *v1alpha1.AICredentials
+		// first is how often the first attempt waits, and fails that it gets
+		// no credential.
+		first int
+		fails bool
+	}{
+		{"token", v1alpha1.AIDialectGemini, g.oauth(), 1, false},
+		{"web identity without its token file", v1alpha1.AIDialectBedrock, keyless, 1, true},
+		{"key", v1alpha1.AIDialectOpenAI, keyed(), 0, false},
+		{"static signature", v1alpha1.AIDialectBedrock, signed(false), 0, false},
+		{"no credentials", v1alpha1.AIDialectOllama, nil, 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := g.build(tt.name, tt.dialect, "https://llm.example", tt.creds)
+			for i, want := range []int{tt.first, 0} {
+				w := &waits{}
+				err := c.Attach(t.Context(), w, request(t.Context(), t, "https://llm.example", callOf(tt.dialect)))
+				if (err != nil) != tt.fails {
+					t.Fatalf("attempt %d: Attach = %v", i+1, err)
+				}
+				if w.entered != want || w.left != want {
+					t.Errorf("attempt %d marks %d waits and %d ends, want %d", i+1, w.entered, w.left, want)
+				}
+			}
+		})
+	}
+}
+
 // TestAttachWithoutToken: a token endpoint that refuses the Node fails the
 // attempt with RZ-AUTH-020 before anything reaches the provider, names the
 // AIProvider in one log entry and holds no secret there or in the error; it
@@ -227,7 +274,7 @@ func TestAttachWithoutToken(t *testing.T) {
 	c := g.build("vertex", v1alpha1.AIDialectGemini, s.URL(), g.oauth())
 	attach := func() (*http.Request, error) {
 		r := request(t.Context(), t, s.URL(), callOf(v1alpha1.AIDialectGemini))
-		return r, c.Attach(t.Context(), r)
+		return r, c.Attach(t.Context(), emit.NoopExcluder(), r)
 	}
 	for _, want := range []error{nil, upstreamcred.ErrHoldoff} {
 		r, err := attach()
@@ -275,7 +322,7 @@ func TestAttachEndsWithItsAttempt(t *testing.T) {
 	cause := errors.New("the client left")
 	cancel(cause)
 	r := request(t.Context(), t, "https://llm.example", callOf(v1alpha1.AIDialectGemini))
-	err := c.Attach(ctx, r)
+	err := c.Attach(ctx, emit.NoopExcluder(), r)
 	if code, _ := errcode.CodeOf(err); code != CodeNotObtained || !errors.Is(err, cause) {
 		t.Errorf("Attach = %v, want %s caused by %v", err, CodeNotObtained, cause)
 	}
@@ -312,7 +359,7 @@ func TestAttachOnlyToTheBaseURL(t *testing.T) {
 			r := request(t.Context(), t, base, callOf(v1alpha1.AIDialectAnthropic))
 			r.Host, r.URL.User = "", url.UserPassword("client", clientKey)
 			tt.change(r)
-			err := c.Attach(t.Context(), r)
+			err := c.Attach(t.Context(), emit.NoopExcluder(), r)
 			if tt.reaches {
 				if err != nil || r.Header.Get("X-Api-Key") != apiKey || r.URL.User != nil {
 					t.Errorf("Attach = %v, with the header %v", err, r.Header)
@@ -338,7 +385,7 @@ func TestAttachUnusableKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g.secrets.set("KEY", value)
 			r := request(t.Context(), t, "https://llm.example", callOf(v1alpha1.AIDialectOpenAI))
-			err := c.Attach(t.Context(), r)
+			err := c.Attach(t.Context(), emit.NoopExcluder(), r)
 			if code, _ := errcode.CodeOf(err); code != CodeNotObtained || strings.Contains(err.Error(), "hidden") {
 				t.Errorf("Attach = %v, want %s without the key", err, CodeNotObtained)
 			}
@@ -347,7 +394,7 @@ func TestAttachUnusableKey(t *testing.T) {
 	}
 	g.secrets.drop("KEY")
 	r := request(t.Context(), t, "https://llm.example", callOf(v1alpha1.AIDialectOpenAI))
-	if err := c.Attach(t.Context(), r); !errors.Is(err, errGone) {
+	if err := c.Attach(t.Context(), emit.NoopExcluder(), r); !errors.Is(err, errGone) {
 		t.Errorf("Attach = %v, want %v", err, errGone)
 	}
 }
@@ -359,7 +406,7 @@ func TestAttachSignsWhatIsSent(t *testing.T) {
 	c := g.build("account", v1alpha1.AIDialectBedrock, "https://llm.example", signed(true))
 	r := request(t.Context(), t, "https://llm.example", callOf(v1alpha1.AIDialectBedrock))
 	r.Body, r.GetBody = io.NopCloser(bytes.NewReader([]byte("{}"))), nil
-	err := c.Attach(t.Context(), r)
+	err := c.Attach(t.Context(), emit.NoopExcluder(), r)
 	if code, _ := errcode.CodeOf(err); code != CodeNotObtained {
 		t.Errorf("Attach = %v, want %s", err, CodeNotObtained)
 	}
@@ -428,10 +475,10 @@ func TestBuildDefaults(t *testing.T) {
 		v1alpha1.AIDialectBedrock:   {signed(false), "https://bedrock-runtime.eu-west-1.amazonaws.com"},
 	} {
 		c := g.build("account", d, "", tt.creds)
-		if err := c.Attach(t.Context(), request(t.Context(), t, tt.base, callOf(d))); err != nil {
+		if err := c.Attach(t.Context(), emit.NoopExcluder(), request(t.Context(), t, tt.base, callOf(d))); err != nil {
 			t.Errorf("%s: Attach to %s = %v", d, tt.base, err)
 		}
-		if err := c.Attach(t.Context(), request(t.Context(), t, "https://llm.example", callOf(d))); !errors.Is(err, ErrOrigin) {
+		if err := c.Attach(t.Context(), emit.NoopExcluder(), request(t.Context(), t, "https://llm.example", callOf(d))); !errors.Is(err, ErrOrigin) {
 			t.Errorf("%s: Attach to another host = %v", d, err)
 		}
 	}
@@ -463,7 +510,7 @@ func TestCloseReleasesTokenSources(t *testing.T) {
 		}
 	}
 	r := request(t.Context(), t, base, callOf(v1alpha1.AIDialectGemini))
-	err := held[0].Attach(t.Context(), r)
+	err := held[0].Attach(t.Context(), emit.NoopExcluder(), r)
 	if code, _ := errcode.CodeOf(err); code != CodeNotObtained || !errors.Is(err, upstreamcred.ErrClosed) {
 		t.Errorf("Attach after Close = %v, want %s", err, upstreamcred.ErrClosed)
 	}
@@ -480,7 +527,7 @@ func TestAttachConcurrently(t *testing.T) {
 		for d, c := range map[v1alpha1.AIDialect]*Credential{v1alpha1.AIDialectGemini: token, v1alpha1.AIDialectBedrock: signature} {
 			r := request(t.Context(), t, "https://llm.example", callOf(d))
 			wg.Go(func() {
-				if err := c.Attach(t.Context(), r); err != nil || len(r.Header["Authorization"]) != 1 {
+				if err := c.Attach(t.Context(), emit.NoopExcluder(), r); err != nil || len(r.Header["Authorization"]) != 1 {
 					t.Errorf("%s: Attach = %v with %v", d, err, r.Header["Authorization"])
 				}
 			})
@@ -502,7 +549,7 @@ func TestCredentialFormatsNoSecret(t *testing.T) {
 		g.build("b", v1alpha1.AIDialectBedrock, "https://llm.example", signed(true)),
 		g.build("c", v1alpha1.AIDialectOpenAI, "https://llm.example", g.oauth()),
 	} {
-		if err := c.Attach(t.Context(), request(t.Context(), t, "https://llm.example", callOf(v1alpha1.AIDialectOpenAI))); err != nil {
+		if err := c.Attach(t.Context(), emit.NoopExcluder(), request(t.Context(), t, "https://llm.example", callOf(v1alpha1.AIDialectOpenAI))); err != nil {
 			t.Fatal(err)
 		}
 		hidden(t, fmt.Sprintf("%v %+v %#v", c, *c, *c))

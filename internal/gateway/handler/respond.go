@@ -314,14 +314,8 @@ func (st *state) timer() emit.Excluder {
 	if st.x != nil {
 		return st.x.Timer()
 	}
-	return noExcluder{}
+	return emit.NoopExcluder()
 }
-
-// noExcluder marks nothing.
-type noExcluder struct{}
-
-func (noExcluder) Enter(time.Time) {}
-func (noExcluder) Leave(time.Time) {}
 
 // readyBuffer makes the buffer Upstream bodies are copied through.
 func (st *state) readyBuffer() {

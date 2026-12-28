@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	sigv4check "github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamsigv4/check"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -220,7 +221,7 @@ type staticKeys struct {
 // Credentials implements CredentialSource. The values are trimmed of
 // surrounding white space, as a key file ends with a newline; AWS keys and
 // session tokens hold none.
-func (k *staticKeys) Credentials(context.Context) (Credentials, error) {
+func (k *staticKeys) Credentials(context.Context, emit.Excluder) (Credentials, error) {
 	v, ok := k.secrets.Get(k.key)
 	if !ok {
 		return Credentials{}, fmt.Errorf("%s.%w", k.at, errKeyGone)
@@ -252,9 +253,9 @@ func trimmed(v secret.Value) secret.Value {
 type leased struct{ lease *upstreamcred.Lease }
 
 // Credentials implements CredentialSource: the entry's credentials valid
-// now, fetched first on a miss, waited for within ctx.
-func (l *leased) Credentials(ctx context.Context) (Credentials, error) {
-	c, _, err := l.lease.Get(ctx)
+// now, fetched first on a miss, waited for within ctx and marked on wait.
+func (l *leased) Credentials(ctx context.Context, wait emit.Excluder) (Credentials, error) {
+	c, _, err := l.lease.Get(ctx, wait)
 	if err != nil {
 		return Credentials{}, err
 	}

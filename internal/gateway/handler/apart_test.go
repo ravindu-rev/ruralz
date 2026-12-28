@@ -117,8 +117,9 @@ func TestCallApartRunsTheLegPhases(t *testing.T) {
 }
 
 // TestCallApartCountsForTheRequest checks what does stay with the request that waits:
-// the time its Upstream takes, and the State Store for a Policy of that Upstream, is
-// none that the gateway added, and an Upstream that was reached was reached for it.
+// the time its Upstream takes, and the State Store and a declared remote call for a
+// Policy of that Upstream, is none that the gateway added, and an Upstream that was
+// reached was reached for it.
 func TestCallApartCountsForTheRequest(t *testing.T) {
 	k := newKit(t)
 	var final filter.Final
@@ -136,6 +137,10 @@ func TestCallApartCountsForTheRequest(t *testing.T) {
 		b.Begin(k.clk.Now())
 		k.clk.Advance(7 * time.Millisecond)
 		b.Spend(7 * time.Millisecond)
+		wait := a.Out.X.Excluder()
+		wait.Enter(k.clk.Now())
+		k.clk.Advance(11 * time.Millisecond)
+		wait.Leave(k.clk.Now())
 		a.Done()
 		a.Held.Close()
 		k.clk.Advance(5 * time.Millisecond)

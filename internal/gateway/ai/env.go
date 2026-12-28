@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // Env is what the AI Routes of a snapshot take from their Node. It never
@@ -88,8 +89,9 @@ type Runtime interface {
 // *credential.Credential.
 type Credential interface {
 	// Attach puts the credential on r, the request as it is about to go out, and
-	// takes every other one off.
-	Attach(ctx context.Context, r *http.Request) error
+	// takes every other one off. It marks on wait how long it waits for a
+	// credential that the Node has to get first.
+	Attach(ctx context.Context, wait emit.Excluder, r *http.Request) error
 }
 
 // Options is what the Policies of a Route ask of its model calls, which the

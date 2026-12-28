@@ -333,7 +333,7 @@ type result struct {
 func getAsync(ctx context.Context, l *Lease) <-chan result {
 	ch := make(chan result, 1)
 	go func() {
-		c, _, err := l.Get(ctx)
+		c, _, err := l.Get(ctx, emit.NoopExcluder())
 		ch <- result{c, err}
 	}()
 	return ch
@@ -366,6 +366,6 @@ func wantValue(t *testing.T, c Credential, err error, want string) {
 // get runs Get and fails unless it returned want.
 func get(t *testing.T, l *Lease, want string) {
 	t.Helper()
-	c, _, err := l.Get(t.Context())
+	c, _, err := l.Get(t.Context(), emit.NoopExcluder())
 	wantValue(t, c, err, want)
 }

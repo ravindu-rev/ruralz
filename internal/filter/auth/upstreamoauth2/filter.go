@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -150,11 +151,11 @@ type Tokens struct {
 
 // Authorization returns the value of the Authorization field that carries a
 // token valid now, "Bearer <token>": the held token without a wait, else
-// the one a fetch obtains, waited for within ctx (package documentation
-// "Tokens in the upstream credential registry"). Its error carries
-// RZ-AUTH-020 and never a secret or a token.
-func (t *Tokens) Authorization(ctx context.Context) (string, error) {
-	v, err := t.authorization(ctx)
+// the one a fetch obtains, waited for within ctx and marked on wait (package
+// documentation "Tokens in the upstream credential registry"). Its error
+// carries RZ-AUTH-020 and never a secret or a token.
+func (t *Tokens) Authorization(ctx context.Context, wait emit.Excluder) (string, error) {
+	v, err := t.authorization(ctx, wait)
 	if err != nil {
 		return "", errcode.Wrap(CodeUpstreamAuth, err)
 	}
@@ -162,8 +163,8 @@ func (t *Tokens) Authorization(ctx context.Context) (string, error) {
 }
 
 // authorization is Authorization with an error that carries no code.
-func (t *Tokens) authorization(ctx context.Context) (string, error) {
-	cred, _, err := t.lease.Get(ctx)
+func (t *Tokens) authorization(ctx context.Context, wait emit.Excluder) (string, error) {
+	cred, _, err := t.lease.Get(ctx, wait)
 	if err != nil {
 		return "", err
 	}
@@ -207,7 +208,7 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if h == nil {
 		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-oauth2: %w", errNoRequest))
 	}
-	v, err := f.authorization(ctx)
+	v, err := f.authorization(ctx, x.Excluder())
 	if err != nil {
 		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-oauth2: %w", err))
 	}

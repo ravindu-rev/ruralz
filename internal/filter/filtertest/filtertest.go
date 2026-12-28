@@ -264,6 +264,9 @@ type Exchange struct {
 	Shared        *filter.SharedSlot
 	StripeV       emit.Stripe
 	RouteMetricsV *emit.RouteMetrics
+	// Timer is what Excluder returns: once a test Resets it, its Result tells how
+	// much of a time counts as the gateway's.
+	Timer emit.GatewayTimer
 	// PolicyName names the calling Policy in the Charges it makes.
 	PolicyName string
 	// InternalFn answers the internal requests of the Filter under test; nil
@@ -442,6 +445,9 @@ func (x *Exchange) SharedState() *filter.SharedSlot {
 	}
 	return x.Shared
 }
+
+// Excluder implements filter.Exchange.
+func (x *Exchange) Excluder() emit.Excluder { return &x.Timer }
 
 // Stripe implements filter.Exchange.
 func (x *Exchange) Stripe() emit.Stripe { return x.StripeV }

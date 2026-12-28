@@ -30,7 +30,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
-	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // Account is an AIProvider that Policies call beside the attempts of a request.
@@ -297,17 +296,12 @@ func (a *Accounts) exchange(ctx context.Context, to *Account, made *dialect.Call
 	return u, how, err
 }
 
-// timed is the Exchange of a request whose gateway-added time is measured.
-type timed interface{ Excluder() emit.Excluder }
-
 // fetch sends the call and returns the whole answer to it, or how the attempt has ended
 // without one.
 func (a *Accounts) fetch(ctx context.Context, to *Account, made *dialect.Call, x filter.Exchange) (*body.Buffer, usage.Settlement, error) {
-	if t, ok := x.(timed); ok {
-		ex := t.Excluder()
-		ex.Enter(a.clock.Now())
-		defer func() { ex.Leave(a.clock.Now()) }()
-	}
+	wait := x.Excluder()
+	wait.Enter(a.clock.Now())
+	defer func() { wait.Leave(a.clock.Now()) }()
 	u, err := provider.CallURL(to.Provider.Spec.Dialect, to.Base, made.Path, made.Query)
 	if err != nil {
 		return nil, usage.SettlementFailed, err
@@ -328,7 +322,7 @@ func (a *Accounts) fetch(ctx context.Context, to *Account, made *dialect.Call, x
 		GetBody: func() (io.ReadCloser, error) { return sent.reader(), nil },
 	}).WithContext(ctx)
 	// Nothing changes, logs or copies the request behind its credential.
-	if err := to.Credential.Attach(ctx, r); err != nil {
+	if err := to.Credential.Attach(ctx, wait, r); err != nil {
 		return nil, usage.SettlementFailed, err
 	}
 	resp, err := to.Client.Do(r)

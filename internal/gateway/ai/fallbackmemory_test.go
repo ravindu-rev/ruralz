@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -97,11 +98,11 @@ type markedCall struct {
 }
 
 // Attach implements Credential.
-func (c markedCall) Attach(ctx context.Context, r *http.Request) error {
+func (c markedCall) Attach(ctx context.Context, wait emit.Excluder, r *http.Request) error {
 	if p, ok := r.Body.(*payloadReader); ok {
 		c.into.add(p.p.data)
 	}
-	return c.Credential.Attach(ctx, r)
+	return c.Credential.Attach(ctx, wait, r)
 }
 
 // TestMemoryOfAFallback: while the next candidate is asked, and once that has

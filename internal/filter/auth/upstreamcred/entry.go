@@ -195,10 +195,12 @@ type Lease struct {
 // Get returns a credential valid now and the Registry clock's now: the
 // held credential without a lock or a wait, else the result of the fetch
 // a miss joins or starts, waited for within ctx (package documentation
-// "Single flight and refresh"). It records the credential's age when it
-// changed.
-func (l *Lease) Get(ctx context.Context) (Credential, time.Time, error) {
-	c, now, err := l.e.get(ctx)
+// "Single flight and refresh"). That wait, and nothing else, is marked on
+// wait: it is a declared remote call, no time that the gateway adds
+// (docs/architecture/10-observability.md "Gateway-added time"). It records
+// the credential's age when it changed.
+func (l *Lease) Get(ctx context.Context, wait emit.Excluder) (Credential, time.Time, error) {
+	c, now, err := l.e.get(ctx, wait)
 	if err != nil {
 		return Credential{}, now, err
 	}
@@ -218,19 +220,19 @@ func (l *Lease) Close() {
 }
 
 // get returns a credential valid now and the Registry clock's now.
-func (e *entry) get(ctx context.Context) (*Credential, time.Time, error) {
+func (e *entry) get(ctx context.Context, wait emit.Excluder) (*Credential, time.Time, error) {
 	now := e.reg.clock.Now()
 	if c := e.cred.Load(); c != nil && now.Before(c.Expires) {
 		return c, now, nil
 	}
-	return e.miss(ctx)
+	return e.miss(ctx, wait)
 }
 
 // miss joins the entry's fetch or creates one for Run to start, then
-// waits for its result or the end of ctx. Within MinFetchInterval of a
-// failed fetch, once the entry closed and once Run returned, it fails at
-// once.
-func (e *entry) miss(ctx context.Context) (*Credential, time.Time, error) {
+// waits, marked on wait, for its result or the end of ctx. Within
+// MinFetchInterval of a failed fetch, once the entry closed and once Run
+// returned, it fails at once.
+func (e *entry) miss(ctx context.Context, wait emit.Excluder) (*Credential, time.Time, error) {
 	e.mu.Lock()
 	now := e.reg.clock.Now()
 	if c := e.cred.Load(); c != nil && now.Before(c.Expires) {
@@ -259,6 +261,8 @@ func (e *entry) miss(ctx context.Context) (*Credential, time.Time, error) {
 	} else {
 		e.mu.Unlock()
 	}
+	wait.Enter(now)
+	defer func() { wait.Leave(e.reg.clock.Now()) }()
 	select {
 	case <-f.done:
 		if f.err != nil {

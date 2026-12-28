@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -195,7 +196,7 @@ func TestTokensServeAnAIProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = first.Close() }()
-	if v, err := first.Authorization(t.Context()); err != nil || v != "Bearer tok-1" {
+	if v, err := first.Authorization(t.Context(), emit.NoopExcluder()); err != nil || v != "Bearer tok-1" {
 		t.Fatalf("Authorization = %q, %v; want Bearer tok-1", v, err)
 	}
 	second, err := h.fa.Tokens(testPolicy, cfg, holder)
@@ -203,11 +204,11 @@ func TestTokensServeAnAIProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = second.Close() }()
-	if v, err := second.Authorization(t.Context()); err != nil || v != "Bearer tok-1" {
+	if v, err := second.Authorization(t.Context(), emit.NoopExcluder()); err != nil || v != "Bearer tok-1" {
 		t.Errorf("a second snapshot's Authorization = %q, %v; want the token held", v, err)
 	}
 	policy := h.build(testPolicy, cfg)
-	if v, err := policy.Authorization(t.Context()); err != nil || v != "Bearer tok-2" {
+	if v, err := policy.Authorization(t.Context(), emit.NoopExcluder()); err != nil || v != "Bearer tok-2" {
 		t.Errorf("the Policy of that name = %q, %v; want a token of its own", v, err)
 	}
 	if n := h.reg.Len(); n != 2 {
@@ -219,7 +220,7 @@ func TestTokensServeAnAIProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = refused.Close() }()
-	_, err = refused.Authorization(t.Context())
+	_, err = refused.Authorization(t.Context(), emit.NoopExcluder())
 	if code, _ := errcode.CodeOf(err); code != CodeUpstreamAuth || strings.Contains(err.Error(), testSecret) {
 		t.Errorf("Authorization of a refused fetch = %v, want %s without the secret", err, CodeUpstreamAuth)
 	}
@@ -243,7 +244,7 @@ func TestTokensEndWithTheirRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := tokens.Authorization(ctx)
+		_, err := tokens.Authorization(ctx, emit.NoopExcluder())
 		done <- err
 	}()
 	h.ts.waitArrival(t, 1)

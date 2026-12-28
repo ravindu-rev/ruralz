@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -68,6 +69,11 @@ func TestStaleLegHandleIsInert(t *testing.T) {
 		t.Errorf("stale Reserve() = %v, want ErrNotAvailable", err)
 	}
 	staleView.Release(1)
+	staleView.Excluder().Enter(testStart())
+	staleView.Excluder().Leave(testStart().Add(time.Second))
+	if d, ok := x.Timer().Result(testStart().Add(time.Second)); !ok || d != time.Second {
+		t.Errorf("a stale view marked a call on the request's clock, which leaves %v, %t", d, ok)
+	}
 	if d, _ := first.When(p); d {
 		t.Error("a stale handle reads the new owner's decision")
 	}

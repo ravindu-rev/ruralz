@@ -17,7 +17,8 @@ import (
 // Response Cache replay, a request without a client that no forwarding field
 // speaks of (docs/architecture/03-data-plane.md "Upstream layer"), so what the
 // legs of it open belongs to nobody. It has the request's deadline, since the
-// request waits for it, and marks its Upstream I/O on the request's timer.
+// request waits for it, and marks its Upstream I/O and what its Policies wait for
+// on the request's timer.
 func (c *call) Apart(ctx context.Context) (*snapshot.Apart, error) {
 	st := c.st
 	h, snap := st.h, st.snap
@@ -32,7 +33,7 @@ func (c *call) Apart(ctx context.Context) (*snapshot.Apart, error) {
 	x := h.pool.Get()
 	x.Begin(r, &exchange.Start{
 		TraceID: trace.TraceID, Time: h.clk.Now(), Scheme: "http", Path: r.URL.Path,
-		Stripe: st.stripe, Limits: snap.Gateway.Limits, StateClock: &st.state,
+		Stripe: st.stripe, Limits: snap.Gateway.Limits, StateClock: &st.state, CallClock: st.x.Timer(),
 	})
 	x.SetRoute(st.route, nil)
 	if err := x.PrepareBody(ctx); err != nil {

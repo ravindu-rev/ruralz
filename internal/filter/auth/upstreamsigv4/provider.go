@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	sigv4check "github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamsigv4/check"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -52,17 +53,17 @@ func (s Sources) Signer(name string, c *v1alpha1.AISigV4, h upstreamcred.Holder)
 }
 
 // Sign signs r, the outgoing request of an attempt as it will be sent, at
-// t, with the credentials valid now, which it waits for within ctx when
-// they must be fetched first (package documentation "Signing at the
-// transport-time hook"). Nothing may change r afterwards. Credentials that
+// t, with the credentials valid now, which it waits for within ctx, marked
+// on wait, when they must be fetched first (package documentation "Signing at
+// the transport-time hook"). Nothing may change r afterwards. Credentials that
 // cannot be obtained and a request that cannot be signed, such as one whose
 // body streams, are errors with RZ-AUTH-020 that carry no secret, and r is
 // not to be sent.
-func (g *Signer) Sign(ctx context.Context, r *http.Request, t time.Time) error {
+func (g *Signer) Sign(ctx context.Context, wait emit.Excluder, r *http.Request, t time.Time) error {
 	if r == nil {
 		return errcode.Wrap(CodeUpstreamAuth, errNoRequest)
 	}
-	c, err := g.src.Credentials(ctx)
+	c, err := g.src.Credentials(ctx, wait)
 	if err != nil {
 		return errcode.Wrap(CodeUpstreamAuth, fmt.Errorf("credentials: %w", err))
 	}

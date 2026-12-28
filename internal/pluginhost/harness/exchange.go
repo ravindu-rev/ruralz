@@ -299,6 +299,9 @@ func (x *Exchange) SharedState() *filter.SharedSlot { return &x.shared }
 // Protocol implements filter.Exchange: a harness request is not decoded.
 func (x *Exchange) Protocol() any { return nil }
 
+// Excluder implements filter.Exchange: a harness measures no request.
+func (x *Exchange) Excluder() emit.Excluder { return emit.NoopExcluder() }
+
 // Stripe implements filter.Exchange.
 func (x *Exchange) Stripe() emit.Stripe { return 0 }
 

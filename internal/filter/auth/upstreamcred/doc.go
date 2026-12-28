@@ -30,7 +30,8 @@
 // Get returns the held credential while it is valid, without a lock or a
 // wait. A miss joins the entry's fetch, or creates one that Run starts,
 // and waits for it within the request's own context: one fetch per entry
-// and Node, however many requests miss together. Each fetch is bounded by
+// and Node, however many requests miss together. The request marks that wait
+// as one for a declared remote call. Each fetch is bounded by
 // the Key's timeout. A credential lives from the time its request was sent
 // (Credential.Obtained) until Credential.Expires, and is never served
 // after it. Run refreshes a fetched credential in the background at two

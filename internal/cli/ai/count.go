@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamoauth2"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -140,7 +141,7 @@ func (m *meter) open(ctx context.Context, registry *upstreamcred.Registry, a *ac
 		}
 		e.release = func() { _ = tokens.Close() }
 		e.credential = func(ctx context.Context) (string, string, error) {
-			value, err := tokens.Authorization(ctx)
+			value, err := tokens.Authorization(ctx, emit.NoopExcluder())
 			return "Authorization", value, err
 		}
 		if _, _, err := e.credential(ctx); err != nil {

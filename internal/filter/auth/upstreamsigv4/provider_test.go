@@ -14,7 +14,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
+	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/awssig"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -72,7 +74,7 @@ func TestSignerStatic(t *testing.T) {
 		const body = `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`
 		r := converse(body)
 		r.Header.Set("Authorization", "Bearer from-a-client")
-		if err := g.Sign(t.Context(), r, at); err != nil {
+		if err := g.Sign(t.Context(), emit.NoopExcluder(), r, at); err != nil {
 			t.Fatalf("Sign: %v", err)
 		}
 		if path := r.URL.EscapedPath(); path != "/model/anthropic.claude-3-haiku-20240307-v1%3A0/converse" {
@@ -96,9 +98,9 @@ func TestSignerStatic(t *testing.T) {
 	sign("rotated-key")
 
 	secrets.drop(tokenRef())
-	wantAuthError(t, g.Sign(t.Context(), converse("{}"), at), errTokenGone, "credentials.sigv4.sessionToken")
+	wantAuthError(t, g.Sign(t.Context(), emit.NoopExcluder(), converse("{}"), at), errTokenGone, "credentials.sigv4.sessionToken")
 	secrets.drop(keyRef())
-	wantAuthError(t, g.Sign(t.Context(), converse("{}"), at), errKeyGone, "credentials.sigv4.secretAccessKey")
+	wantAuthError(t, g.Sign(t.Context(), emit.NoopExcluder(), converse("{}"), at), errKeyGone, "credentials.sigv4.secretAccessKey")
 }
 
 // wantAuthError fails unless err is target with RZ-AUTH-020 and names what.
@@ -118,7 +120,7 @@ func TestSignerKeyless(t *testing.T) {
 	verify := func(g *Signer, k awssig.Keys) {
 		t.Helper()
 		r := converse("{}")
-		if err := g.Sign(t.Context(), r, h.clk.Now()); err != nil {
+		if err := g.Sign(t.Context(), emit.NoopExcluder(), r, h.clk.Now()); err != nil {
 			t.Fatalf("Sign: %v", err)
 		}
 		if _, err := awssig.Verify(r, []byte("{}"), k); err != nil {
@@ -159,6 +161,53 @@ func TestSignerKeyless(t *testing.T) {
 	verify(imds, awssig.Keys{AccessKeyID: imdsKeyID, SecretAccessKey: "imds-secret", SessionToken: "imds-token"})
 }
 
+// TestKeylessWaitIsNoGatewayTime: the time which a request waits for STS or for
+// the instance metadata service is none that the gateway adds
+// (docs/architecture/10-observability.md "Gateway-added time"), for the Filter and
+// for the Signer of an AIProvider.
+func TestKeylessWaitIsNoGatewayTime(t *testing.T) {
+	const own = 3 * time.Millisecond
+	for _, source := range []v1alpha1.SigV4Credentials{v1alpha1.SigV4CredentialsWebIdentity, v1alpha1.SigV4CredentialsInstanceMetadata} {
+		for name, sign := range map[string]func(*testing.T, *keylessHarness, *v1alpha1.AuthUpstreamSigV4Config, *filtertest.Exchange){
+			"Filter": func(t *testing.T, h *keylessHarness, cfg *v1alpha1.AuthUpstreamSigV4Config, x *filtertest.Exchange) {
+				t.Helper()
+				signOn(t, h.build(testPolicy, cfg).Filter, x)
+			},
+			"Signer": func(t *testing.T, h *keylessHarness, cfg *v1alpha1.AuthUpstreamSigV4Config, x *filtertest.Exchange) {
+				t.Helper()
+				g := signer(t, h.src, &v1alpha1.AISigV4{
+					Region: cfg.Region, Source: cfg.Credentials, RoleARN: cfg.RoleARN, WebIdentityTokenFile: cfg.WebIdentityTokenFile,
+				}, upstreamcred.Holder{})
+				if err := g.Sign(t.Context(), x.Excluder(), converse("{}"), h.clk.Now()); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			t.Run(string(source)+"/"+name, func(t *testing.T) {
+				h := newKeyless(t)
+				for _, s := range []*awsServer{h.sts, h.imds} {
+					answer := *s.respond.Load()
+					s.setResponder(func(n int, r awsRequest, w http.ResponseWriter) {
+						h.clk.Advance(200 * time.Millisecond)
+						answer(n, r, w)
+					})
+				}
+				cfg := h.webConfig()
+				if source == v1alpha1.SigV4CredentialsInstanceMetadata {
+					cfg = imdsConfig()
+				}
+				x := leg(converse("{}"))
+				x.Timer.Reset(h.clk.Now())
+				h.clk.Advance(own)
+				sign(t, h, cfg, x)
+				if d, ok := x.Timer.Result(h.clk.Now()); !ok || d != own {
+					t.Errorf("the gateway added %v (%t), want %v: the rest was the credential endpoint's", d, ok, own)
+				}
+			})
+		}
+	}
+}
+
 // TestSignerKeylessFailure: credentials that STS refuses fail the attempt
 // with RZ-AUTH-020 and are counted in the handles of the AIProvider, and
 // neither the error nor the log holds what STS or the Node sent.
@@ -167,7 +216,7 @@ func TestSignerKeylessFailure(t *testing.T) {
 	h.sts.setResponder(stsError(http.StatusForbidden, "AccessDenied"))
 	failures := &recCounter{}
 	g := signer(t, h.src, &v1alpha1.AISigV4{Region: "eu-west-1", Source: v1alpha1.SigV4CredentialsWebIdentity, RoleARN: testRoleARN, WebIdentityTokenFile: h.tokens}, upstreamcred.Holder{Failures: failures})
-	err := g.Sign(t.Context(), converse("{}"), h.clk.Now())
+	err := g.Sign(t.Context(), emit.NoopExcluder(), converse("{}"), h.clk.Now())
 	if code, _ := errcode.CodeOf(err); code != CodeUpstreamAuth || !strings.Contains(err.Error(), "AccessDenied") {
 		t.Fatalf("Sign = %v, want %s with the STS error code", err, CodeUpstreamAuth)
 	}
@@ -225,12 +274,12 @@ func TestSignRefusals(t *testing.T) {
 	secrets.set(tokenRef(), exampleToken)
 	g := signer(t, Sources{}, staticProvider(), upstreamcred.Holder{Secrets: secrets})
 	at := keylessStart()
-	wantAuthError(t, g.Sign(t.Context(), nil, at), errNoRequest, "no outgoing request")
+	wantAuthError(t, g.Sign(t.Context(), emit.NoopExcluder(), nil, at), errNoRequest, "no outgoing request")
 	streamed := converse("{}")
 	streamed.GetBody = nil
-	wantAuthError(t, g.Sign(t.Context(), streamed, at), errStreamedBody, "streams")
+	wantAuthError(t, g.Sign(t.Context(), emit.NoopExcluder(), streamed, at), errStreamedBody, "streams")
 	secrets.set(keyRef(), " \n")
-	wantAuthError(t, g.Sign(t.Context(), converse("{}"), at), errNoCredentials, "secret access key")
+	wantAuthError(t, g.Sign(t.Context(), emit.NoopExcluder(), converse("{}"), at), errNoCredentials, "secret access key")
 }
 
 // TestSignerWaitEnds: an attempt whose context ends while its credentials
@@ -240,5 +289,5 @@ func TestSignerWaitEnds(t *testing.T) {
 	g := signer(t, Sources{Registry: reg}, &v1alpha1.AISigV4{Region: "eu-west-1", Source: v1alpha1.SigV4CredentialsInstanceMetadata}, upstreamcred.Holder{})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	wantAuthError(t, g.Sign(ctx, converse("{}"), keylessStart()), upstreamcred.ErrWait, "credentials")
+	wantAuthError(t, g.Sign(ctx, emit.NoopExcluder(), converse("{}"), keylessStart()), upstreamcred.ErrWait, "credentials")
 }

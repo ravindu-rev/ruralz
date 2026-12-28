@@ -20,6 +20,7 @@ import (
 	sigv4check "github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamsigv4/check"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -88,8 +89,9 @@ func (c Credentials) keys() (aws.Credentials, error) {
 // implements io.Closer is closed by the Close of the Filter built on it.
 type CredentialSource interface {
 	// Credentials returns the credentials to sign with now, waiting
-	// within ctx when the source must obtain them first.
-	Credentials(ctx context.Context) (Credentials, error)
+	// within ctx when the source must obtain them first, which it marks on
+	// wait.
+	Credentials(ctx context.Context, wait emit.Excluder) (Credentials, error)
 }
 
 // Factory builds auth.upstream-sigv4 Filters (filter.Factory).
@@ -176,7 +178,7 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if l := x.Leg(); l == nil || l.Request == nil {
 		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-sigv4: %w", errNoRequest))
 	}
-	c, err := f.src.Credentials(ctx)
+	c, err := f.src.Credentials(ctx, x.Excluder())
 	if err != nil {
 		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-sigv4: credentials: %w", err))
 	}

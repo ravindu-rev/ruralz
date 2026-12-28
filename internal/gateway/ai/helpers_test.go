@@ -449,6 +449,8 @@ type session struct {
 	gone atomic.Bool
 
 	calls *modelcall.Calls
+	// apart measures the time since the Forwarder began that is no Upstream I/O.
+	apart emit.GatewayTimer
 	// refused is the response of the Node in the place of an answer, and err the
 	// error of the Forwarder.
 	refused *filter.Response
@@ -539,7 +541,8 @@ func (g *rig) open(r *Route, q request) *session {
 	if q.started != nil {
 		q.started(s)
 	}
-	o := &snapshot.Outbound{X: x, Deadline: deadline, Gone: s.gone.Load, Trace: q.trace}
+	s.apart.Reset(g.clk.Now())
+	o := &snapshot.Outbound{X: x, Deadline: deadline, Gone: s.gone.Load, Trace: q.trace, Excluder: &s.apart}
 	if q.hooks != nil {
 		o.Hooks = q.hooks
 	}

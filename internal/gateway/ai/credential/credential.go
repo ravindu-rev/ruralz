@@ -74,6 +74,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamoauth2"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamsigv4"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -166,7 +167,7 @@ func (Factory) key(c *Credential, d v1alpha1.AIDialect, ref secret.Ref, secrets 
 	if _, ok := secrets.Get(ref); !ok {
 		return errcode.Errorf(CodeUnresolved, "credentials.apiKey %s is not resolved", ref)
 	}
-	c.attach = func(_ context.Context, r *http.Request) error {
+	c.attach = func(_ context.Context, _ emit.Excluder, r *http.Request) error {
 		v, ok := secrets.Get(ref)
 		if !ok {
 			return errcode.Wrap(CodeNotObtained, errGone)
@@ -196,7 +197,9 @@ func (f Factory) signature(c *Credential, name string, s *v1alpha1.AISigV4, h up
 	if clk == nil {
 		clk = clock.Real()
 	}
-	c.attach = func(ctx context.Context, r *http.Request) error { return signer.Sign(ctx, r, clk.Now()) }
+	c.attach = func(ctx context.Context, wait emit.Excluder, r *http.Request) error {
+		return signer.Sign(ctx, wait, r, clk.Now())
+	}
 	c.release = signer.Close
 	return nil
 }
@@ -208,8 +211,8 @@ func (f Factory) token(c *Credential, name string, o *v1alpha1.AuthUpstreamOAuth
 	if err != nil {
 		return err
 	}
-	c.attach = func(ctx context.Context, r *http.Request) error {
-		v, err := tokens.Authorization(ctx)
+	c.attach = func(ctx context.Context, wait emit.Excluder, r *http.Request) error {
+		v, err := tokens.Authorization(ctx, wait)
 		if err != nil {
 			return err
 		}
@@ -227,18 +230,19 @@ type Credential struct {
 	origin string
 	// attach puts the credential on a request without one; nil for a
 	// provider without credentials.
-	attach func(ctx context.Context, r *http.Request) error
+	attach func(ctx context.Context, wait emit.Excluder, r *http.Request) error
 	// release gives back the hold on a token source; nil without one.
 	release func() error
 }
 
 // Attach takes every other credential off r, the request of one attempt as
 // it is about to be sent, and puts that of the provider on it, waiting
-// within ctx for a token that has to be fetched first. A signature covers
+// within ctx for a token that has to be fetched first, which it marks on
+// wait (upstreamcred.Lease.Get). A signature covers
 // the body, which Attach reads through r.GetBody. An error carries
 // RZ-AUTH-020 and no secret, and r, which then holds no credential at all,
 // is not to be sent.
-func (c *Credential) Attach(ctx context.Context, r *http.Request) error {
+func (c *Credential) Attach(ctx context.Context, wait emit.Excluder, r *http.Request) error {
 	strip(r)
 	if !c.reaches(r) {
 		return errcode.Wrap(CodeNotObtained, ErrOrigin)
@@ -249,7 +253,7 @@ func (c *Credential) Attach(ctx context.Context, r *http.Request) error {
 	if r.Header == nil {
 		r.Header = http.Header{}
 	}
-	if err := c.attach(ctx, r); err != nil {
+	if err := c.attach(ctx, wait, r); err != nil {
 		strip(r)
 		return err
 	}

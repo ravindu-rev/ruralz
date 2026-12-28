@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/awssig"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -46,7 +47,7 @@ const (
 // credentials with a session token.
 type staticCredentials struct{}
 
-func (staticCredentials) Credentials(context.Context) (upstreamsigv4.Credentials, error) {
+func (staticCredentials) Credentials(context.Context, emit.Excluder) (upstreamsigv4.Credentials, error) {
 	return upstreamsigv4.Credentials{
 		AccessKeyID:     sigv4KeyID,
 		SecretAccessKey: secret.NewValue([]byte(sigv4Secret)),

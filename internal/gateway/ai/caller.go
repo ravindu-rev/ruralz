@@ -92,7 +92,7 @@ func (r *run) Send(ctx context.Context, q *http.Request) (*http.Request, error) 
 	r.attempt = r.call.Begin(r.to, r.env.Clock.Now())
 	r.begun()
 	// Nothing changes, logs or copies the request behind its credential.
-	if err := r.target.Credential.Attach(ctx, out); err != nil {
+	if err := r.target.Credential.Attach(ctx, r.out.X.Excluder(), out); err != nil {
 		if ctx.Err() == nil || resilience.Expired(ctx) {
 			r.failure = &modelcall.Failure{Class: dialect.FailureCredential, Err: err}
 			r.reroute()
