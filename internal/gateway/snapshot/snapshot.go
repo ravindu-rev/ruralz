@@ -644,6 +644,10 @@ type Outbound struct {
 	// goes back as it arrived for the caller to answer in its place. nil
 	// admits every response, and a composition step never asks.
 	Admit func(status int, h http.Header) bool
+	// Gates is told of the stream that a Forwarder reads whole itself where the
+	// Route gates its streams (BodyNeeds.ResponseGate), before it reads on; nil is
+	// told nothing, and a composition step tells nobody.
+	Gates StreamGates
 	// Messages is what a leg to a grpc Upstream must know of the call.
 	Messages Messages
 	// Transcoded has every leg send what it makes of the request, and makes the
@@ -694,6 +698,16 @@ type EarlyHints interface {
 	// RelayHints writes the fields of h as a 103 response to the client
 	// while token is current and nothing final was written.
 	RelayHints(token uint64, h http.Header)
+}
+
+// StreamGates counts the requests whose stream of messages is read whole before
+// the client gets any of it (ruralz_sse_buffered_total). The exchange of the
+// request implements it.
+type StreamGates interface {
+	// GatesStream reports whether a response with the header h is a stream of
+	// messages, and counts the request with its first one. Whoever is about to read
+	// the body whole calls it, on the goroutine of the request.
+	GatesStream(h http.Header) bool
 }
 
 // ErrNotReplayable is returned by RequestBody.Open when the body cannot be

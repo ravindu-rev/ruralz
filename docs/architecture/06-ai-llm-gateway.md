@@ -211,7 +211,7 @@ Gateway-added time to first token for bodies up to 16 KiB, excluding State Store
 
 ### Error answers
 
-An error that the Node itself answers on an AI Route is the problem document of the [Error response format](03-data-plane.md#error-response-format), with those members in front of its own in which the client's API has an error, since the SDK of a provider reads no others. They say `<title>: <detail> (<code>)` and the API's own word for the status, such as `rate_limit_error`, `RESOURCE_EXHAUSTED` or `ThrottlingException` for 429. The media type stays `application/problem+json`. After commit the same document ends the stream in an event of its framing, while a JSON document that has begun can only be cut off.
+An error that the Node itself answers on an AI Route is the problem document of the [Error response format](03-data-plane.md#error-response-format), with those members in front of its own in which the client's API has an error, since the SDK of a provider reads no others. They say `<title>: <detail> (<code>)` and the API's own word for the status, such as `rate_limit_error`, `RESOURCE_EXHAUSTED` or `ThrottlingException` for 429. The media type stays `application/problem+json`. After commit the same document ends the stream in an event of its framing, while a JSON document that has begun can only be cut off, and so is a stream that is still open at the deadline of a Drain or when the grace period of its snapshot ends ([Early end of an event stream](07-multi-protocol.md#early-end-of-an-event-stream)).
 
 | API | Members in front | Event that ends a stream | Source |
 |---|---|---|---|
@@ -371,7 +371,7 @@ Cooldowns honor `retry-after` and reset headers; they and breakers stay Node-loc
 
 Sources: OpenAI ([source](https://developers.openai.com/api/docs/guides/error-codes)), Anthropic ([source](https://platform.claude.com/docs/en/api/errors)), Google ([source](https://aistudio.google.com/docs/api-errors)), AWS ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/troubleshooting-api-error-codes.html)), Mistral ([source](https://docs.mistral.ai/resources/error-glossary)) and Ollama ([source](https://docs.ollama.com/api/errors)).
 
-**Cooldowns.** A cooldown starts when the attempt ends and lasts as long as `retry-after-ms` or `retry-after` says, as a number or a date. Without them it ends at the last `anthropic-ratelimit-*-reset` of a limit that has nothing remaining, or after the `retryDelay` in a Google error. OpenAI's `x-ratelimit-reset-*` say when a limit is full again ([source](https://developers.openai.com/api/docs/guides/rate-limits)), not when to come back, so they set none. Where the provider names no time, as for a spend cap, the candidate cools for the `circuitBreaker.openDuration` of its Upstream. No cooldown is longer than a year (target), and of two the one that ends later counts.
+**Cooldowns.** A cooldown starts when the attempt ends and lasts as long as `retry-after-ms` or `retry-after` says, as a number or a date. Without them it ends at the last `anthropic-ratelimit-*-reset` of a limit that has nothing remaining, or after the `retryDelay` in a Google error. OpenAI's `x-ratelimit-reset-*` say when a limit is full again ([source](https://developers.openai.com/api/docs/guides/rate-limits)), not when to come back, so they set none. Where the provider names no time, as for a spend cap, the candidate cools for the `circuitBreaker.openDuration` of its Upstream, and with `0s` not at all. No cooldown is longer than a year (target), and of two the one that ends later counts.
 
 Each candidate cools on its own, also beside another on the same account, since providers limit each model apart ([source](https://platform.claude.com/docs/en/api/rate-limits)) ([source](https://developers.openai.com/api/docs/guides/rate-limits)). A spend cap of the whole account therefore costs each of its candidates one failed attempt.
 
@@ -445,7 +445,7 @@ The endpoint's path follows the path of `baseUrl`, whose query stays. Where the 
 
 ### Streaming guard
 
-The guard counts output in `onChunk` with the attempted candidate's `tokenEstimate` ratio, keeping a running count and a bounded tail for BPE boundaries. It ends the stream with `RZ-AI-008` once the count passes C by more than 10% (target), a tolerance for tokenizer drift (pack 8.9). Hidden reasoning is never streamed, so only the provider's cap bounds it.
+The guard counts output in `onChunk` with the attempted candidate's `tokenEstimate` ratio, keeping a running count and a bounded tail for BPE boundaries. It ends the stream with `RZ-AI-008` once the count passes C by more than 10% (target), a tolerance for tokenizer drift (pack 8.9). The client of a stream that the Node holds to its last event ([Guardrail hooks](#guardrail-hooks)) has got nothing by then, so it gets 502 with that code. Hidden reasoning is never streamed, so only the provider's cap bounds it.
 
 ### Streaming final-usage chunk
 
@@ -1448,7 +1448,7 @@ The access log adds Consumer, candidate chain, per-attempt usage and cost, and c
 | RZ-AI-005 | Provider Fallback exhausted, or `limits.maxAttempts` reached | 503 when every failure was a rate limit, else 502 |
 | RZ-AI-006 | Token Budget cannot cover the reservation | 429 with `retry-after` |
 | RZ-AI-007 | Consumer missing or lacks the named quota in tokens or currency | 403 |
-| RZ-AI-008 | Streaming guard: the local output count passed C by more than its tolerance | Error event, stream ends |
+| RZ-AI-008 | Streaming guard: the local output count passed C by more than its tolerance | 502 before commit; error event after |
 | RZ-AI-009 | Provider failure after commit | Error event, stream ends |
 | RZ-AI-010 | Guardrail block | 400 before commit; error event after |
 | RZ-AI-011 | Provider rejected the request as invalid | 400 |

@@ -35,10 +35,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/routing"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/problem"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -177,6 +179,7 @@ type rig struct {
 	ca      *pki.CA
 	secrets secrets
 	manager *upstream.Manager
+	routing *routing.Set
 	spans   *spans
 	factory credential.Factory
 	budget  *body.Budget
@@ -217,6 +220,7 @@ func newRig(t *testing.T) *rig {
 	}
 	var d net.Dialer
 	g.manager = upstream.NewManager(upstream.Options{Clock: g.clk, Rand: lowSource{}, Dial: d.DialContext, Tracer: g.spans})
+	g.routing = routing.New(routing.Options{Clock: g.clk, Rand: lowSource{}}).NewSet()
 	g.factory = credential.Factory{Registry: upstreamcred.NewRegistry(upstreamcred.Options{Clock: g.clk}), Clock: g.clk}
 	g.env = Env{
 		Clock: g.clk, Region: "eu-west-1", Estimator: estimator, Keeper: keeper, Budget: g.budget, Random: &counting{},
@@ -297,6 +301,7 @@ func (g *rig) route(s setup) *Route {
 	up := &Upstream{
 		Upstream: &modelcall.Upstream{Name: "llm", Surface: v1alpha1.AISurfaceOpenAI, Dialect: v1alpha1.AIDialectOpenAI, Models: s.models},
 		Targets:  map[*modelcall.Candidate]*Target{},
+		Routers:  map[*modelcall.Model]modelcall.Router{},
 	}
 	if s.native != "" {
 		up.Surface, up.Dialect = v1alpha1.AISurfaceNative, s.native
@@ -308,8 +313,13 @@ func (g *rig) route(s setup) *Route {
 	if s.retryOn != "" {
 		retryOn = celtest.Program(g.t, celtest.At(expr.PlaceRetryOn), s.retryOn)
 	}
+	openDuration := resilience.DefaultOpenDuration
+	if cb := s.spec.CircuitBreaker; cb != nil && cb.OpenDuration != nil {
+		openDuration = time.Duration(*cb.OpenDuration)
+	}
 	var configs []upstream.Config
 	for _, m := range s.models {
+		up.Routers[m] = g.routing.Router(m, openDuration)
 		for _, c := range m.Candidates {
 			t := &Target{}
 			var err error

@@ -169,11 +169,7 @@ func (r *run) begin(ctx context.Context, o *snapshot.Outbound) {
 
 // forward asks one candidate after the other.
 func (r *run) forward(ctx context.Context) (*snapshot.UpstreamResponse, error) {
-	router := r.up.Routers[r.call.Model()]
-	if router == nil {
-		router = Listed{}
-	}
-	r.routing = router.Route(modelcall.Query{
+	r.routing = r.up.Routers[r.call.Model()].Route(modelcall.Query{
 		Call: r.call, Vars: r.out.X.Vars(), Report: r.env.Report,
 		Open: func(c *modelcall.Candidate) bool { return r.up.Targets[c].Runtime.Open() },
 	})
@@ -342,6 +338,9 @@ func (r *run) give(ctx context.Context, u *snapshot.UpstreamResponse) *snapshot.
 	switch {
 	case !streamed:
 	case r.o.HoldStreams, read:
+		if g := r.out.Gates; g != nil && !read {
+			g.GatesStream(u.Header)
+		}
 		if u = r.hold(ctx, u, s, read); u == nil {
 			return nil
 		}

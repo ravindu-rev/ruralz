@@ -898,13 +898,14 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 		o.Trailer = st.r.Trailer
 	}
 	if _, composed := rt.Forward.(*composition.Composition); !composed {
-		// Only the one leg of a Route with upstreams relays 103s, and asks
-		// whether its event stream is admitted: both are about the response
-		// the client gets, a composition step's is not that.
+		// Only the one leg of a Route with upstreams relays 103s, asks
+		// whether its event stream is admitted, and tells that it reads that
+		// whole: all are about the response the client gets, a composition
+		// step's is not that.
 		if st.hints {
 			o.Hints = st
 		}
-		o.Admit = st.admitFn
+		o.Admit, o.Gates = st.admitFn, x
 	}
 	if len(rt.Mirrors) > 0 && st.h.mirror != nil {
 		o.Mirror = st

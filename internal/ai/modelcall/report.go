@@ -18,10 +18,10 @@ import (
 // counted (docs/architecture/10-observability.md "AI metrics"). It is called on
 // the goroutine of the call, and never blocks.
 type Report interface {
-	// Skipped takes a candidate that the request passes over because its
-	// condition has failed with err. One whose condition is false is not reported,
-	// nor is one that is cooling or whose breaker is open.
-	Skipped(c *Candidate, err error)
+	// Skipped takes a candidate that call passes over because its condition has
+	// failed with err. One whose condition is false is not reported, nor is one that
+	// is cooling or whose breaker is open.
+	Skipped(call *Call, c *Candidate, err error)
 	// Failed takes each attempt that has ended with a Failure, retries of one
 	// candidate included. Its Settlement is SettlementFailed for one that never
 	// reached the provider or got an error status. One that the Node has cut short is

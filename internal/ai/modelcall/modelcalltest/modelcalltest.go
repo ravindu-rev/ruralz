@@ -8,6 +8,7 @@
 package modelcalltest
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"testing"
@@ -67,6 +68,9 @@ func Model(t testing.TB, name string, spec v1alpha1.AIModelSpec, providers []*mo
 // Request describes the request of a call. What it leaves out is that of a request
 // of the façade for the model that it names.
 type Request struct {
+	// Upstream is the name of the ai Upstream that the request goes through. "" is
+	// llm.
+	Upstream string
 	// Dialect makes the surface native, with the API of the dialect. "" is the
 	// façade.
 	Dialect v1alpha1.AIDialect
@@ -152,7 +156,7 @@ func New(t testing.TB, r Request) *Exchange {
 	if r.Options.Limits == (modelcall.Limits{}) {
 		r.Options.Limits = Limits()
 	}
-	u := &modelcall.Upstream{Name: "llm", Surface: v1alpha1.AISurfaceOpenAI, Dialect: v1alpha1.AIDialectOpenAI, Models: r.Models}
+	u := &modelcall.Upstream{Name: cmp.Or(r.Upstream, "llm"), Surface: v1alpha1.AISurfaceOpenAI, Dialect: v1alpha1.AIDialectOpenAI, Models: r.Models}
 	if r.Dialect != "" {
 		u.Surface, u.Dialect = v1alpha1.AISurfaceNative, r.Dialect
 	}

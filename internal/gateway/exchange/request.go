@@ -196,7 +196,10 @@ type Request struct {
 	rec record
 }
 
-var _ snapshot.RequestState = (*Request)(nil)
+var (
+	_ snapshot.RequestState = (*Request)(nil)
+	_ snapshot.StreamGates  = (*Request)(nil)
+)
 
 // Begin starts x for r, whose Body and ContentLength PrepareBody reads
 // later. It builds the pre-route activation (request without body, source,

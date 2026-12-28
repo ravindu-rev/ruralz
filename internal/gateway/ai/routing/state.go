@@ -12,7 +12,6 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/clock"
-	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -138,12 +137,9 @@ func (s *State) NewSet() *Set { return &Set{state: s} }
 
 // Router returns the Router of the AIModel for the requests of one ai Upstream. A
 // rate limit or a spend cap for which the provider names no time cools a candidate
-// for openDuration, which is circuitBreaker.openDuration of the Upstream; 0 means
-// its default.
+// for openDuration, which is circuitBreaker.openDuration of the Upstream. With 0 it
+// does not cool then, just as the breaker lets a probe through at once.
 func (s *Set) Router(m *modelcall.Model, openDuration time.Duration) modelcall.Router {
-	if openDuration <= 0 {
-		openDuration = resilience.DefaultOpenDuration
-	}
 	r := &router{state: s.state, model: m, openDuration: openDuration}
 	s.state.mu.Lock()
 	defer s.state.mu.Unlock()

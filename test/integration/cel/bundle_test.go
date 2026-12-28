@@ -74,8 +74,10 @@ func responseHeader(name, value string) string {
 func modes() []string { return []string{"closed", "open"} }
 
 // bundle is the Revision of every place: the main mock answers the
-// Upstreams u, u-hash and u-breaker, the retry mock u-retry.
-func bundle(main, retry string) string {
+// Upstreams u, u-hash and u-breaker, the retry mock u-retry, and the AI
+// provider at the URL provider those of the AI Routes, which a Node without
+// a provider does not have.
+func bundle(main, retry, provider string) string {
 	var b strings.Builder
 	b.WriteString("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n" +
 		"  admin:\n    port: 9901\n" +
@@ -167,6 +169,9 @@ func bundle(main, retry string) string {
 	// A Route whose timeout ends a request its Upstream holds, so that
 	// accessLog.when evaluates past the Route deadline.
 	b.WriteString(routeDoc("deadline", "/deadline", "", "u") + "  timeout: " + routeDeadline.String() + "\n")
+	if provider != "" {
+		b.WriteString(aiDocs(provider))
+	}
 	return b.String()
 }
 

@@ -113,6 +113,23 @@ func TestCooldownOfTheUpstream(t *testing.T) {
 	}
 }
 
+// TestNoCooldownOfTheUpstream: an openDuration of 0 lets the next request try the
+// candidate again, unless the provider names a time.
+func TestNoCooldownOfTheUpstream(t *testing.T) {
+	n := newNode(aimodel(t, v1alpha1.AIModelSpec{Strategy: fallback}, named("a", "b")...))
+	n.openDuration = 0
+	n.publish(n.model)
+	n.answers["a"] = []answer{
+		lost(dialect.FailureRateLimit), lost(dialect.FailureSpendCap), status(http.StatusTooManyRequests, "", "Retry-After", "2"), {},
+	}
+	n.asks(t, "a b")
+	n.asks(t, "a b")
+	n.asks(t, "a b")
+	n.asks(t, "b")
+	n.clk.Advance(2 * time.Second)
+	n.asks(t, "a")
+}
+
 // TestCooldownStartsWithTheAnswer: what the provider asks for counts from its answer,
 // not from the request.
 func TestCooldownStartsWithTheAnswer(t *testing.T) {

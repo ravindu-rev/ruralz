@@ -355,7 +355,8 @@ type RouteMetrics struct {
 	// workers record into the handles of the Route that queued the job.
 	Revalidations [NumRevalidationResults]Counter
 	// SSEBuffered counts ruralz_sse_buffered_total: the event streams a
-	// response body gate read whole before the client got any of them.
+	// response body gate reads whole before the client gets any of them, each
+	// as the gate begins, whatever becomes of it.
 	SSEBuffered Counter
 	// AI is what the Policies of the Route record about AI requests.
 	AI RouteAIMetrics

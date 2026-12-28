@@ -56,15 +56,10 @@
 // in the end. The Report of the Query hears of each candidate whose condition fails,
 // of each failed attempt and of each Provider Fallback.
 //
-// Call.Unfit takes a candidate whose dialect cannot express the request, which gets
-// no attempt, and Call.PolicyRefusal says which refusal of a provider the client gets
-// in the end. The Report of the Query hears of each candidate whose condition fails,
-// of each failed attempt and of each Provider Fallback.
-//
-// CEL reads Call.Vars as the variable ai. Telemetry reads Calls.Records in onLog,
-// those of the calls that Policies have made included, and of each Attempt what a
-// usage record leaves out: the times, the status, the reason to stop and why it
-// failed.
+// CEL reads Call.Vars as the variable ai. The request handler puts Calls.Records,
+// those of the calls that Policies have made included, into the access record once
+// onLog is over. Of each Attempt telemetry reads what a usage record leaves out: the
+// times, the status, the reason to stop and why it failed.
 //
 // # How long it is valid
 //

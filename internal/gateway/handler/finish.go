@@ -53,9 +53,10 @@ func (u *upstreamClock) spent(start, end time.Time) time.Duration {
 
 // finish ends the request after its response: what it held of a stream, the
 // outcome Final reports, onLog and every Finish (on a context that the
-// client's departure does not cancel), the request metrics, the access record,
-// the /tap event and the server span (docs/architecture/03-data-plane.md
-// "Phases"; docs/architecture/10-observability.md "Access logs").
+// client's departure does not cancel), the usage records of its model calls,
+// the request metrics, the access record, the /tap event and the server span
+// (docs/architecture/03-data-plane.md "Phases";
+// docs/architecture/10-observability.md "Access logs").
 func (st *state) finish(ctx context.Context) {
 	h, x := st.h, st.x
 	end := h.clk.Now()
@@ -72,6 +73,7 @@ func (st *state) finish(ctx context.Context) {
 	if st.run != nil {
 		st.run.Log(lctx)
 	}
+	st.modelUsage()
 	var (
 		gw   time.Duration
 		gwOK bool

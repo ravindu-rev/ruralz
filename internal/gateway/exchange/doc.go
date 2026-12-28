@@ -126,10 +126,11 @@
 // client response and for a leg's, on the Node's budget and with chunks up to
 // limits.maxChunkBytes, and SetChunk gives a Filter the chunk of its call
 // (filter.Exchange.Chunk). An event stream that a gate reads whole, on the
-// client response or on a plain leg's, counts once per request in
-// ruralz_sse_buffered_total, and is filter.ErrStreamTimeout when the Route
-// deadline ended it. Of a stream that a Filter ended on purpose the client
-// gets what came, and no tee copies it.
+// client response or on a plain leg's, is filter.ErrStreamTimeout when the
+// Route deadline ended it. It counts once per request in
+// ruralz_sse_buffered_total as the reading begins, that of a Forwarder which
+// reads the stream itself included (GatesStream). Of a stream that a Filter
+// ended on purpose the client gets what came, and no tee copies it.
 //
 // # Paths
 //

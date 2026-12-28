@@ -21,14 +21,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
 // bins is the ruralzd under test, built once by TestMain: the
-// controllable-clock build of this commit, or the build
-// RURALZ_TEST_BIN_DIR names.
+// controllable-clock build of this commit, which serves the whole milestone
+// in progress, or the build RURALZ_TEST_BIN_DIR names.
 var bins binaries.Set
 
 func TestMain(m *testing.M) { os.Exit(runSuite(m)) }
@@ -47,7 +48,7 @@ func runSuite(m *testing.M) int {
 		return 1
 	}
 	bins, err = binaries.Build(context.Background(), root, dir, binaries.BuildOptions{
-		TestClock: true, Commands: []string{binaries.Ruralzd},
+		TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
@@ -71,14 +72,21 @@ func epoch() time.Time { return time.Date(2026, time.March, 1, 12, 0, 0, 0, time
 
 // revisionDigest returns the topology's digest function: the Revision
 // digest the configuration pipeline computes for a one-file Bundle, as a
-// file-mode Node loads it without ${VAR} values.
+// file-mode Node of the build under test loads it without ${VAR} values.
 func revisionDigest(t *testing.T) func([]byte) (string, error) {
 	t.Helper()
 	celc, err := cel.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: epoch})
+	serving := milestone.Released()
+	if bins.Preview {
+		serving = milestone.Preview()
+	}
+	p, err := pipeline.New(pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(),
+		GRPCMethods: checks.GRPCMethods(), CEL: celc, Serving: &serving, Now: epoch,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

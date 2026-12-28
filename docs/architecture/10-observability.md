@@ -180,7 +180,7 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 | `ruralz_plugin_memory_reserved_bytes` | Gauge | bytes | `plugin` | Linear memory the Plugin's instances reserve against the Node cap; a pool that Policies of several Plugins share counts once, under the Plugin first by name |
 | `ruralz_plugin_guest_events_total` | Counter | events | `policy`, `name` | Guest `metric_add`, at most 16 names (target); a name's series starts with its first call |
 | `ruralz_plugin_guest_logs_total` | Counter | lines | `policy`, `result` | Guest log lines: written, truncated (written, cut at the message limit), dropped past the call's or the Policy's limit ([Default limits](05-wasm-plugin-system.md#default-limits)) |
-| `ruralz_sse_buffered_total` | Counter | responses | `route` | SSE buffered for a gate; only a Route whose effective chain or Upstreams hold a response-body gate has the label set |
+| `ruralz_sse_buffered_total` | Counter | responses | `route` | SSE buffered for a gate, once per request as the gate begins to read, whatever becomes of the stream; only a Route whose effective chain or Upstreams hold a response-body gate has the label set |
 | `ruralz_ingress_paused_partitions` | Gauge | partitions | `route`, `protocol` | Paused by poison messages |
 | `ruralz_ingress_hold_expiries_total` | Counter | holds | `route`, `protocol` | Backpressure holds that ended so `AckWait` redelivers |
 | `ruralz_config_revision_info` | Gauge | info | `revision`, `role` | active, lkg |

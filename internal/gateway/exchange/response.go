@@ -171,7 +171,7 @@ func (x *Request) GateResponse(ctx context.Context) error {
 		x.respGate.R = r.stream
 		src = &x.respGate
 	}
-	events := x.buffersEvents(r.header)
+	events := x.GatesStream(r.header)
 	err := x.respBody.Prepare(ctx, src, declaredLength(r.header), true, x.limits.MaxResponseBodyBytes, x.pool.budget, x.stripe)
 	x.legLost = x.legLost || x.respGate.Cut
 	x.respGate = stream.Gated{}
@@ -207,11 +207,11 @@ func (x *Request) Streams(h http.Header) bool {
 	return ok && r.Streams(x.Exchange(), h)
 }
 
-// buffersEvents reports whether a gate that is about to read the body of a
-// response with header h reads a stream of messages, and counts the request's
-// first one (ruralz_sse_buffered_total): no Policy can act on such a stream
-// while it runs, and its client gets nothing before it ended.
-func (x *Request) buffersEvents(h http.Header) bool {
+// GatesStream implements snapshot.StreamGates: whether a gate that is about to
+// read the body of a response with header h reads a stream of messages. It counts
+// the request's first one (ruralz_sse_buffered_total): no Policy can act on such a
+// stream while it runs, and its client gets nothing before it ended.
+func (x *Request) GatesStream(h http.Header) bool {
 	if x.req.Method == http.MethodHead || !x.Streams(h) {
 		return false
 	}

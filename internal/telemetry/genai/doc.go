@@ -17,7 +17,7 @@
 //   - Candidate.End on the same span before its End, with the usage record of
 //     the attempt and the Outcome of the reader of its answer.
 //   - Request on the server span at the end of the request, which the request
-//     handler does from the usage records that filter.Exchange.AddUsage took.
+//     handler does from the usage records of the access record.
 //
 // # Content
 //

@@ -225,18 +225,95 @@ func NewMirror() *MirrorHandles {
 	return m
 }
 
+// UpstreamHandles are an Upstream's readable handles; M is what the compiler
+// takes, whose other handles are nil, which the Upstream layer fills.
+type UpstreamHandles struct {
+	M *emit.UpstreamMetrics
+	// CELErrors are indexed by the emit.CEL* field.
+	CELErrors [emit.NumCELFields]*Counter
+}
+
+// NewUpstream returns readable Upstream handles.
+func NewUpstream() *UpstreamHandles {
+	u := &UpstreamHandles{M: &emit.UpstreamMetrics{}}
+	for i := range u.CELErrors {
+		u.CELErrors[i] = &Counter{}
+		u.M.CELErrors[i] = u.CELErrors[i]
+	}
+	return u
+}
+
+// maxCandidates is how many candidates an AIModel of a test may have.
+const maxCandidates = 8
+
+// AIModelHandles are the readable handles of an AIModel on a Route; M is what the
+// compiler takes, whose Candidates record nothing.
+type AIModelHandles struct {
+	M *emit.AIModelMetrics
+}
+
+// NewAIModel returns readable handles for an AIModel of at most maxCandidates
+// candidates.
+func NewAIModel() *AIModelHandles {
+	m := emit.NoopAIModel(maxCandidates)
+	f := &emit.AIFallbackMetrics{
+		Provider: make([]int, maxCandidates), Providers: maxCandidates, Counters: make([][emit.NumAIErrorClasses]emit.Counter, maxCandidates*maxCandidates),
+	}
+	for i := range f.Provider {
+		f.Provider[i] = i
+	}
+	for i := range f.Counters {
+		for class := range f.Counters[i] {
+			f.Counters[i][class] = &Counter{}
+		}
+	}
+	m.Fallbacks = f
+	return &AIModelHandles{M: m}
+}
+
+// Fallbacks returns every Provider Fallback counted, how often by the indexes of the
+// candidate that failed and of the next one, and by the emit.AIError* class.
+func (h *AIModelHandles) Fallbacks() map[[3]int]int64 {
+	out := map[[3]int]int64{}
+	for i, classes := range h.M.Fallbacks.Counters {
+		for class := range classes {
+			if c, ok := classes[class].(*Counter); ok && c.Value() != 0 {
+				out[[3]int{i / maxCandidates, i % maxCandidates, class}] = c.Value()
+			}
+		}
+	}
+	return out
+}
+
 // Plan is an emit.Plan over readable handles, created on first use; its
 // Route("_unmatched") is the requests no Route matched.
 type Plan struct {
 	mu        sync.Mutex
 	listeners map[string]*Listener
 	routes    map[string]*RouteHandles
+	upstreams map[string]*UpstreamHandles
 	mirrors   map[[2]string]*MirrorHandles
+	models    map[[2]string]*AIModelHandles
 }
 
 // NewPlan returns an empty Plan.
 func NewPlan() *Plan {
-	return &Plan{listeners: map[string]*Listener{}, routes: map[string]*RouteHandles{}, mirrors: map[[2]string]*MirrorHandles{}}
+	return &Plan{
+		listeners: map[string]*Listener{}, routes: map[string]*RouteHandles{}, upstreams: map[string]*UpstreamHandles{},
+		mirrors: map[[2]string]*MirrorHandles{}, models: map[[2]string]*AIModelHandles{},
+	}
+}
+
+// handlesOf returns the handles at k of m, made by of on first use.
+func handlesOf[K comparable, H any](mu *sync.Mutex, m map[K]*H, k K, of func() *H) *H {
+	mu.Lock()
+	defer mu.Unlock()
+	h := m[k]
+	if h == nil {
+		h = of()
+		m[k] = h
+	}
+	return h
 }
 
 // Mirror implements emit.Plan.
@@ -247,15 +324,7 @@ func (p *Plan) Mirror(route, upstream string) *emit.MirrorMetrics {
 // MirrorHandles returns the readable handles of the mirror of route to
 // upstream.
 func (p *Plan) MirrorHandles(route, upstream string) *MirrorHandles {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	k := [2]string{route, upstream}
-	m := p.mirrors[k]
-	if m == nil {
-		m = NewMirror()
-		p.mirrors[k] = m
-	}
-	return m
+	return handlesOf(&p.mu, p.mirrors, [2]string{route, upstream}, NewMirror)
 }
 
 // Listener implements emit.Plan.
@@ -264,35 +333,33 @@ func (p *Plan) Listener(name string) *emit.ListenerMetrics { return p.ListenerHa
 // Route implements emit.Plan.
 func (p *Plan) Route(name string) *emit.RouteMetrics { return p.RouteHandles(name).M }
 
-// Upstream implements emit.Plan; no handle is readable.
-func (*Plan) Upstream(string) *emit.UpstreamMetrics { return nil }
+// Upstream implements emit.Plan.
+func (p *Plan) Upstream(name string) *emit.UpstreamMetrics { return p.UpstreamHandles(name).M }
+
+// UpstreamHandles returns the readable handles of Upstream name.
+func (p *Plan) UpstreamHandles(name string) *UpstreamHandles {
+	return handlesOf(&p.mu, p.upstreams, name, NewUpstream)
+}
 
 // Policy implements emit.Plan; no handle is readable.
 func (*Plan) Policy(string) *emit.PolicyMetrics { return nil }
 
-// AIModel implements emit.Plan; no handle is readable.
-func (*Plan) AIModel(string, string) *emit.AIModelMetrics { return nil }
+// AIModel implements emit.Plan.
+func (p *Plan) AIModel(route, aimodel string) *emit.AIModelMetrics {
+	return p.AIModelHandles(route, aimodel).M
+}
+
+// AIModelHandles returns the readable handles of the AIModel on route.
+func (p *Plan) AIModelHandles(route, aimodel string) *AIModelHandles {
+	return handlesOf(&p.mu, p.models, [2]string{route, aimodel}, NewAIModel)
+}
 
 // ListenerHandles returns the readable handles of listener name.
 func (p *Plan) ListenerHandles(name string) *Listener {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	l := p.listeners[name]
-	if l == nil {
-		l = NewListener()
-		p.listeners[name] = l
-	}
-	return l
+	return handlesOf(&p.mu, p.listeners, name, NewListener)
 }
 
 // RouteHandles returns the readable handles of Route name.
 func (p *Plan) RouteHandles(name string) *RouteHandles {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	r := p.routes[name]
-	if r == nil {
-		r = NewRoute()
-		p.routes[name] = r
-	}
-	return r
+	return handlesOf(&p.mu, p.routes, name, NewRoute)
 }

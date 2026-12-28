@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/routing"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -119,8 +120,8 @@ type Deps struct {
 	// request path.
 	Replayer filter.Replayer
 	// Rand draws the weighted picks of the plain-upstreams forwarders and
-	// must be safe for concurrent use; nil means the math/rand/v2 runtime
-	// generator.
+	// the first candidates of the strategies weighted and latency. It must be
+	// safe for concurrent use; nil means the math/rand/v2 runtime generator.
 	Rand rand.Source
 	// Region is the Node's Region, its RURALZ_REGION; empty when unset. The
 	// decoder of an AI Route holds the allowedRegions of the model a request
@@ -160,6 +161,9 @@ type Compiler struct {
 	// (docs/architecture/07-multi-protocol.md "Depth, complexity and persisted
 	// queries").
 	documents *graphql.Cache
+	// routing is what the Node learns of the candidates of its AIModels from
+	// its own traffic, which a Revision that leaves a candidate alone keeps.
+	routing *routing.State
 }
 
 // New returns a Compiler over d. It fails with an error wrapping ErrDeps
@@ -207,6 +211,7 @@ func New(d Deps) (*Compiler, error) {
 	c.grpc = grpc.NewLibrary(c.log)
 	c.estimator = sync.OnceValues(func() (*estimate.Estimator, error) { return estimate.New(c.clk) })
 	c.documents = graphql.NewCache(graphql.CacheBytes)
+	c.routing = routing.New(routing.Options{Clock: c.clk, Rand: d.Rand})
 	return c, nil
 }
 
@@ -279,9 +284,9 @@ func (c *Compiled) Activate() {
 
 // Discard releases a compiled snapshot that is never published: it closes
 // the Filters the compile built that the active snapshot does not share,
-// the Upstream set and the credentials of its AIProviders, and releases the
-// State Store handles. After Activate it does nothing, as the retirer then
-// owns the snapshot's resources; later calls do nothing either.
+// the Upstream set and what the calls to its AIProviders hold, and releases
+// the State Store handles. After Activate it does nothing, as the retirer
+// then owns the snapshot's resources; later calls do nothing either.
 func (c *Compiled) Discard() {
 	if !c.state.CompareAndSwap(0, 2) {
 		return
@@ -291,8 +296,9 @@ func (c *Compiled) Discard() {
 
 // resources are what one compile opened: the Filters it built that the
 // previous snapshot does not hold, the Upstream set, what the calls to LLM
-// providers hold and the State Store handles. release closes them, Filters
-// first, as the retirer does.
+// providers hold, which is the credentials, the connections and what the
+// snapshot names of the Node's model routing, and the State Store handles.
+// release closes them, Filters first, as the retirer does.
 type resources struct {
 	filters []io.Closer
 	set     *upstream.Set
@@ -301,8 +307,9 @@ type resources struct {
 	log     *slog.Logger
 }
 
-// release closes every Filter, the set, the credentials and the handles. A
-// Filter whose Close panics is logged, and the rest are still closed.
+// release closes every Filter, the set, what the calls to LLM providers hold and
+// the handles. A Filter whose Close panics is logged, and the rest are still
+// closed.
 func (r *resources) release() {
 	for i := len(r.filters) - 1; i >= 0; i-- {
 		closeContained(r.log, r.filters[i])

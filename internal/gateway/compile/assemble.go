@@ -154,8 +154,8 @@ func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 	return cfgs, ok, nil
 }
 
-// result assembles the compiled snapshot. Its Resources hold the credentials
-// of the AIProviders, the Upstream set and every Filter that holds resources,
+// result assembles the compiled snapshot. Its Resources hold what the calls to
+// AIProviders do, the Upstream set and every Filter that holds resources,
 // those the previous snapshot shares included, so each stays open while a
 // snapshot holding it lives; the retirer closes each instance once, from the
 // last to the first (internal/gateway/retire).

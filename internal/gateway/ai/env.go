@@ -65,8 +65,7 @@ type Upstream struct {
 	Timeout time.Duration
 	// Targets says of each candidate how it is called.
 	Targets map[*modelcall.Candidate]*Target
-	// Routers holds the routing of each model. One that has none goes through its
-	// candidates in the order of the Bundle (Listed).
+	// Routers chooses the candidates of each model.
 	Routers map[*modelcall.Model]modelcall.Router
 }
 

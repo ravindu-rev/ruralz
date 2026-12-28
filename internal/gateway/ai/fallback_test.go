@@ -624,7 +624,9 @@ type heard struct{ lines []string }
 func (h *heard) say(format string, a ...any) { h.lines = append(h.lines, fmt.Sprintf(format, a...)) }
 
 // Skipped implements modelcall.Report.
-func (h *heard) Skipped(c *modelcall.Candidate, _ error) { h.say("skipped %s", c.Name) }
+func (h *heard) Skipped(_ *modelcall.Call, c *modelcall.Candidate, _ error) {
+	h.say("skipped %s", c.Name)
+}
 
 // Failed implements modelcall.Report.
 func (h *heard) Failed(a *modelcall.Attempt) {

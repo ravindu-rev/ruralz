@@ -235,10 +235,11 @@
 //     every message before the next is read, so a client that reads slowly
 //     stalls its own Upstream and nothing else. One write may take
 //     WriteWindow; a client that takes longer loses the stream.
-//   - A Route that gates its response reads the stream whole instead. The
-//     client's onChunk Policies run behind onResponse, so they see the events
-//     of a gated, a replaced and a stored body as those go out (replayStream).
-//     A gate that the Route deadline ended is 504 RZ-RT-034.
+//   - A Route that gates its response reads the stream whole instead, or its
+//     Forwarder does and tells so (snapshot.Outbound.Gates). The client's
+//     onChunk Policies run behind onResponse, so they see the events of a
+//     gated, a replaced and a stored body as those go out (replayStream). A
+//     gate that the Route deadline ended is 504 RZ-RT-034.
 //
 // An open stream ends early in the words of its protocol: with a retry hint
 // and no code when it has to go away, because its snapshot becomes closing or
@@ -281,12 +282,13 @@
 // onLog variables; a runtime error writes it and counts
 // ruralz_telemetry_access_log_cel_errors_total, and the record of a request
 // that called an AIProvider (filter.Exchange.AddUsage) is written whatever
-// when selects. The record holds the handler's fields beside the exchange's
-// (exchange.Request.FillAccess): span, Revision, protocol, status, code,
-// durations (upstream_duration from the Upstream layer's sections), body
-// sizes, message counts, client address, TLS version and the last leg. /tap
-// gets the exchange, redacted with the Revision's credential headers, while a
-// subscriber listens.
+// when selects. The calls of an AI Route are recorded there between onLog and
+// the access record, from its modelcall.Calls. The record holds the handler's
+// fields beside the exchange's (exchange.Request.FillAccess): span, Revision,
+// protocol, status, code, durations (upstream_duration from the Upstream
+// layer's sections), body sizes, message counts, client address, TLS version
+// and the last leg. /tap gets the exchange, redacted with the Revision's
+// credential headers, while a subscriber listens.
 //
 // # Faults
 //

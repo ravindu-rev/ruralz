@@ -546,8 +546,8 @@ func TestCredentialsReleased(t *testing.T) {
 		t.Errorf("%d tokens after a Discard of the active snapshot, want 1", n)
 	}
 	rs := second.Snapshot.Resources
-	if i := slices.IndexFunc(rs, func(c io.Closer) bool { return c == io.Closer(second.Upstreams) }); i != 1 {
-		t.Errorf("the Upstream set is the Resource %d of %d, want it right after the credential", i, len(rs))
+	if i := slices.IndexFunc(rs, func(c io.Closer) bool { return c == io.Closer(second.Upstreams) }); i != 2 {
+		t.Errorf("the Upstream set is the Resource %d of %d, want it right after the routing and the credential", i, len(rs))
 	}
 	for _, c := range slices.Backward(rs) {
 		if err := c.Close(); err != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -137,7 +138,7 @@ func start() time.Time { return time.Date(2026, time.March, 1, 12, 0, 0, 0, time
 func newNode(m *modelcall.Model) *node {
 	clk := clocktest.New(start())
 	n := &node{
-		clk: clk, state: New(Options{Clock: clk, Rand: rand.NewPCG(1, 2)}),
+		clk: clk, state: New(Options{Clock: clk, Rand: rand.NewPCG(1, 2)}), openDuration: resilience.DefaultOpenDuration,
 		open: map[string]bool{}, answers: map[string][]answer{},
 	}
 	n.publish(m)
@@ -272,7 +273,10 @@ type outcome struct {
 }
 
 // Skipped implements modelcall.Report.
-func (o *outcome) Skipped(c *modelcall.Candidate, err error) {
+func (o *outcome) Skipped(call *modelcall.Call, c *modelcall.Candidate, err error) {
+	if call != o.call {
+		o.told = append(o.told, "skipped by another call")
+	}
 	o.told = append(o.told, fmt.Sprintf("skipped %s: %v", c.Name, err))
 }
 

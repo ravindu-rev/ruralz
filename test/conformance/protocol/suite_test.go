@@ -62,9 +62,15 @@
 //
 // Model routing: docs/architecture/06-ai-llm-gateway.md "Model routing" and
 // "Provider Fallback", with internal/testkit/mockai as accounts of two dialects:
-// the rows of the fallback trigger matrix that a provider can cause, the order in
-// which a request tries the candidates, and cooldowns and breakers on the Node
-// clock, also across a Hot Reload.
+// the rows of the fallback trigger matrix, those of a stream that the Node holds and
+// of its own decisions included, the order in which a request tries the candidates,
+// the Regions of a model, and cooldowns and breakers on the Node clock, also across a
+// Hot Reload and on two Routes that share an AIModel.
+//
+// Token Budgets: what docs/architecture/06-ai-llm-gateway.md "Token Budget" and
+// "Error answers" say of a refusal, in the words of every API of both surfaces, and
+// each member of ai in the when of a Policy. What a budget counts is a matter of
+// test/integration/statestore.
 //
 // WebSocket sessions: docs/architecture/07-multi-protocol.md "WebSocket" in
 // direct mode, over HTTP/1.1 and HTTP/1.1 over TLS, to an Upstream in cleartext

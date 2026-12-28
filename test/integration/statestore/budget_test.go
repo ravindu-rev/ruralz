@@ -184,16 +184,23 @@ func (target) Release() {}
 // values.
 func (d *direct) stored(prefix string) map[string]string {
 	d.t.Helper()
+	return stored(d.t, d.dep, prefix)
+}
+
+// stored returns the keys that the servers of dep hold under prefix, with their
+// values.
+func stored(t *testing.T, dep *redisserver.Deployment, prefix string) map[string]string {
+	t.Helper()
 	out := map[string]string{}
-	for _, srv := range d.dep.Nodes() {
-		found, err := srv.Do(d.t.Context(), "KEYS", prefix+"*")
+	for _, srv := range dep.Nodes() {
+		found, err := srv.Do(t.Context(), "KEYS", prefix+"*")
 		if err != nil {
-			d.t.Fatalf("KEYS on %s: %v", srv.Name(), err)
+			t.Fatalf("KEYS on %s: %v", srv.Name(), err)
 		}
 		for _, k := range found.Elems {
-			v, err := srv.Do(d.t.Context(), "GET", k.Str)
+			v, err := srv.Do(t.Context(), "GET", k.Str)
 			if err != nil {
-				d.t.Fatalf("GET %s on %s: %v", k.Str, srv.Name(), err)
+				t.Fatalf("GET %s on %s: %v", k.Str, srv.Name(), err)
 			}
 			out[k.Str] = v.Str
 		}

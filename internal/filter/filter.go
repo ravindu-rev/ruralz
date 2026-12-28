@@ -707,13 +707,13 @@ type Exchange interface {
 	SetCacheResult(result string)
 	// AddUsage records one model call of the request for the member ai of its
 	// access record (docs/architecture/10-observability.md "Usage in the
-	// access log"): what forwards to an ai Upstream records its call, with the
-	// cache embeddings and the moderation calls that Filters have made beside it
-	// (modelcall.Calls.Records), and a composition that of each ai step. Each is
-	// recorded once, with its attempts settled, at the latest in Finish. A
-	// request with an attempt at an AIProvider is logged whatever
-	// accessLog.when selects. Legs may call it at the same time, and a leg
-	// view records on its request.
+	// access log"), with its attempts settled. No Filter has to: behind
+	// Finish the request handler records every call of an AI Route once, that
+	// of its Upstream, that of each ai step of a composition, and each cache
+	// embedding and moderation call (modelcall.Calls.Records). A request with
+	// an attempt at an AIProvider is logged whatever accessLog.when selects.
+	// Legs may call it at the same time, and a leg view records on its
+	// request.
 	AddUsage(r usage.Record)
 	// Annotate adds an attribute to the current Filter span.
 	Annotate(key string, v slog.Value)

@@ -199,8 +199,8 @@ func (c *Calls) ChargeCost(currency string) price.Cost {
 }
 
 // Records returns the usage records of the request, once its attempts have
-// ended, in onLog: one for each call that has named a model, and one for each
-// embedding and moderation call.
+// ended, in onLog or after it: one for each call that has named a model, and one
+// for each embedding and moderation call.
 func (c *Calls) Records() []usage.Record {
 	records := make([]usage.Record, 0, len(c.calls)+len(c.beside))
 	for _, o := range c.calls {

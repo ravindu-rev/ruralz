@@ -101,6 +101,13 @@
 // Route read decides what its calls hold back and estimate (ai.Options). A
 // Revision without such a Route loads no vocabulary and needs no ModelDeps.
 //
+// A Router for each model of each Upstream chooses the candidates. All of them
+// come from one routing.State, which the Compiler keeps for the Node, so that a
+// candidate which cools does so for every Route and in the next Revision too. The
+// snapshot closes its routing.Set last, and the State forgets what no snapshot
+// names. The calls of each Route have a Report of their own, which counts the
+// fallbacks and the conditions that fail.
+//
 // Every refusal of the compile is a finding: each Filter a Factory
 // refuses, each Upstream the Upstream layer refuses (upstream.Check), each
 // AIProvider that no attempt could reach or authenticate to, each Router,
@@ -157,8 +164,8 @@
 // snapshot swap, switches the Node's Upstream runtimes and secret
 // resolver to it; Discard releases one that is never published. A
 // rejected compile, a canceled one and one that panics close every
-// Filter, Upstream set, Credential and State Store handle they opened, keeping
-// every Filter the active snapshot shares.
+// Filter, Upstream set, Credential, routing.Set and State Store handle they
+// opened, keeping every Filter the active snapshot shares.
 //
 // A finding's error carries a registered RZ-CFG code; an error without
 // one, or a panic, is a fault of the release, which the caller rejects

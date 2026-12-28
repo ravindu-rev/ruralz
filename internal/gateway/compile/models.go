@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/routing"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
@@ -56,7 +57,9 @@ type ModelDeps struct {
 // the AIModels and the ai Upstreams that some Route reaches, each once. One that was
 // refused is nil.
 type modelSet struct {
-	env       ai.Env
+	env ai.Env
+	// routing is what the snapshot names of the model routing of the Node.
+	routing   *routing.Set
 	accounts  map[string]*account
 	models    map[string]*modelcall.Model
 	upstreams map[string]*ai.Upstream
@@ -171,8 +174,10 @@ func (b *build) openModels() error {
 			},
 			Created: b.c.clk.Now(),
 		},
+		routing:  b.c.routing.NewSet(),
 		accounts: map[string]*account{}, models: map[string]*modelcall.Model{}, upstreams: map[string]*ai.Upstream{},
 	}
+	b.opened.models = append(b.opened.models, b.ai.routing)
 	if b.ai.env.Random == nil {
 		b.ai.env.Random = rand.Reader
 	}
@@ -181,9 +186,6 @@ func (b *build) openModels() error {
 
 // modelUpstream compiles the ai Upstream u but for the runtimes of its candidates
 // (bindModels). It is nil where a model or a provider was refused.
-//
-// A model without an entry in Routers goes through its candidates in the order of the
-// Bundle (ai.Listed).
 func (b *build) modelUpstream(u *v1alpha1.Upstream) (*ai.Upstream, error) {
 	up := &ai.Upstream{
 		Upstream: &modelcall.Upstream{Name: u.Metadata.Name, Surface: v1alpha1.AISurfaceOpenAI, Dialect: v1alpha1.AIDialectOpenAI},
@@ -218,6 +220,7 @@ func (b *build) modelUpstream(u *v1alpha1.Upstream) (*ai.Upstream, error) {
 	if s := u.Spec.AI.Surface; s != nil && *s == v1alpha1.AISurfaceNative && len(up.Models) > 0 {
 		up.Surface, up.Dialect = v1alpha1.AISurfaceNative, up.Models[0].Dialect()
 	}
+	b.routeModels(up, &u.Spec)
 	return up, nil
 }
 
@@ -368,8 +371,7 @@ func (b *build) bindModels() error {
 
 // modelServing returns the serving of a Route to an ai Upstream, the one entry of its
 // upstreams: the surface decoder, which reads the body before the first onRequestBody
-// Policy, and the Forwarder that calls the providers. Each Route has an ai.Env of its
-// own, for what is told apart by Route.
+// Policy, and the Forwarder that calls the providers.
 func (b *build) modelServing(rt *v1alpha1.Route) serving {
 	if b.ai == nil || len(rt.Spec.Upstreams) == 0 {
 		return serving{}
@@ -378,8 +380,7 @@ func (b *build) modelServing(rt *v1alpha1.Route) serving {
 	if up == nil {
 		return serving{}
 	}
-	env := b.ai.env
-	r := ai.NewRoute(&env, up, b.modelOptions(rt))
+	r := ai.NewRoute(b.modelEnv(rt), up, b.modelOptions(rt))
 	return serving{forward: r, decoder: r}
 }
 

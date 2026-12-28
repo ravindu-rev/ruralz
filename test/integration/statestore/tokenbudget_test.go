@@ -193,21 +193,27 @@ type tallies map[string]int64
 func (d *direct) holds(what string, reservations int, want tallies) {
 	d.t.Helper()
 	waitFor(d.t, what, func() bool { return len(d.stored(keys.PrefixReservation)) == reservations })
+	if got := tally(d.t, d.dep, ""); !maps.Equal(got, want) {
+		d.t.Errorf("%s: the counters hold %v, want %v", what, got, want)
+	}
+}
+
+// tally returns the tallies of the counters of dep whose keys end with tag.
+func tally(t *testing.T, dep *redisserver.Deployment, tag string) tallies {
+	t.Helper()
 	got := tallies{}
 	for prefix, parts := range map[string]int{keys.PrefixQuota: 3, keys.PrefixBudget: 4} {
-		for key, v := range d.stored(prefix) {
+		for key, v := range stored(t, dep, prefix) {
 			n, err := strconv.ParseInt(v, 10, 64)
 			if err != nil {
-				d.t.Fatalf("%s: counter %s holds %q", what, key, v)
+				t.Fatalf("counter %s holds %q", key, v)
 			}
-			if n != 0 {
+			if n != 0 && strings.HasSuffix(key, tag) {
 				got[strings.Join(strings.Split(key, ":")[:parts], ":")] = n
 			}
 		}
 	}
-	if !maps.Equal(got, want) {
-		d.t.Errorf("%s: the counters hold %v, want %v", what, got, want)
-	}
+	return got
 }
 
 // budgetWindow returns a window that stays open for a whole test.

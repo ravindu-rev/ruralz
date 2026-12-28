@@ -43,7 +43,7 @@ func (r *router) Route(q modelcall.Query) modelcall.Routing {
 		switch {
 		case err != nil:
 			if q.Report != nil {
-				q.Report.Skipped(c, err)
+				q.Report.Skipped(q.Call, c, err)
 			}
 		case eligible:
 			out.left = append(out.left, c)

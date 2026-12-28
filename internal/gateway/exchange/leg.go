@@ -607,7 +607,7 @@ func (l *leg) gateResponse(ctx context.Context) (*legBody, error) {
 	}
 	resp := a.Response
 	lb := &legBody{orig: resp.Body}
-	events := l.step == "" && l.parent.buffersEvents(resp.Header)
+	events := l.step == "" && l.parent.GatesStream(resp.Header)
 	if err := lb.q.Prepare(ctx, resp.Body, resp.ContentLength, true, l.responseLimit(), l.pool.budget, l.parent.stripe); err != nil {
 		if events {
 			err = streamTimeout(ctx, err)

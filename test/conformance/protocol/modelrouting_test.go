@@ -32,9 +32,6 @@ const (
 	providerFallbackDoc = "docs/architecture/06-ai-llm-gateway.md#provider-fallback"
 )
 
-// modelsUnserved is why the cases of model routing do not run.
-const modelsUnserved = "ruralzd serves no ai Upstream yet"
-
 // The AIProviders of the cases. North and south are two accounts of dialect
 // openai, and west is one of dialect anthropic. The Node does not trust the
 // certificate of the stranger, and keyless is the account north with a token
@@ -96,8 +93,12 @@ type routedAccount struct {
 type routedOptions struct {
 	// upstream are the lines of the ai Upstream that shape its attempts.
 	upstream string
-	// policy are the lines of the spec of a Policy that the Route has.
-	policy string
+	// policy are the lines of the spec of a Policy that the Route has, and route
+	// further lines of the Route itself.
+	policy, route string
+	// other adds the Upstream and the Route "other", which serve the same AIModels
+	// to the requests with the header field X-Route: other.
+	other bool
 	// env is added to the environment of the Node.
 	env []string
 }
@@ -112,7 +113,6 @@ type routedNode struct {
 // startRouted starts one Node that serves models over the accounts of the cases.
 func startRouted(t *testing.T, opt routedOptions, models ...routedModel) *routedNode {
 	t.Helper()
-	t.Skip(modelsUnserved)
 	node.NeedServed(t, agentTraffic())
 	needsTestClock(t)
 	top := newTopology(t)
@@ -144,6 +144,7 @@ func startRouted(t *testing.T, opt routedOptions, models ...routedModel) *routed
 		key := "/etc/ruralz/ai/" + name + ".key"
 		secrets["file:"+key] = []byte(cfg.Credentials.APIKey)
 		n.accounts[name] = routedAccount{dialect: cfg.Dialect, mock: mock, spec: `
+  region: eu
   credentials:
     apiKey: {secretRef: {provider: file, name: ` + key + `}}` + more}
 	}
@@ -217,8 +218,14 @@ func (n *routedNode) bundle(models ...routedModel) []byte {
 		doc("Policy", "routed", n.opt.policy)
 		policies = "\n  policies:\n    - name: routed"
 	}
-	doc("Upstream", "routed", "\n  protocol: ai\n  ai:\n    surface: openai\n    models: ["+strings.Join(names, ", ")+"]"+n.opt.upstream)
-	doc("Route", "routed", "\n  match:\n    path: {prefix: /v1/}\n  upstreams:\n    - name: routed"+policies)
+	serve := func(name, match string) {
+		doc("Upstream", name, "\n  protocol: ai\n  ai:\n    surface: openai\n    models: ["+strings.Join(names, ", ")+"]"+n.opt.upstream)
+		doc("Route", name, "\n  match:\n    path: {prefix: /v1/}"+match+"\n  upstreams:\n    - name: "+name+n.opt.route+policies)
+	}
+	serve("routed", "")
+	if n.opt.other {
+		serve("other", "\n    headers: [{name: x-route, exact: other}]")
+	}
 	return []byte(b.String())
 }
 
@@ -325,40 +332,96 @@ func failing(f mockai.Failure, header ...string) mockai.Answer {
 	return a
 }
 
+// broken returns an answer of the first candidate that breaks at a Position.
+func broken(at mockai.Position, kind mockai.FaultKind, f mockai.Failure) mockai.Answer {
+	return mockai.Answer{Text: []string{"The answer of the ", "first."}, Fault: &mockai.Fault{At: at, Kind: kind, Failure: f}}
+}
+
+// streamed is the member of a body that asks for a stream.
+const streamed = `,"stream":true`
+
+// matrixRow is a request for an AIModel of two candidates, and what becomes of it.
+type matrixRow struct {
+	name string
+	// from and to are the providers of the candidates first and second, north and
+	// south where they are "", and one and two what they answer with.
+	from, to string
+	one, two mockai.Answer
+	// spec are further lines of the AIModel, and body further members of the body.
+	spec, body string
+	// tried are the candidates of the attempts, the first unsent of which never
+	// reached a provider.
+	tried  []string
+	unsent int
+	// status is 200 where it is 0, and code then what the body holds, else the code
+	// of the problem document.
+	status int
+	code   string
+	// class is the error class of the Provider Fallback, if there was one.
+	class string
+}
+
+// runMatrix sends the request of each row to a Node with opt, and checks what the
+// client gets, which candidates it took and how many calls each provider got. A
+// Provider Fallback counts once in ruralz_ai_fallbacks_total, with the class of the
+// failure before it. It returns the Node.
+func runMatrix(t *testing.T, opt routedOptions, rows []matrixRow) *routedNode {
+	t.Helper()
+	models := make([]routedModel, len(rows))
+	for i, c := range rows {
+		models[i] = routedModel{name: c.name, more: c.spec, candidates: []routedCandidate{
+			{provider: cmp.Or(c.from, north), answer: c.one}, {provider: cmp.Or(c.to, south), answer: c.two},
+		}}
+	}
+	n := startRouted(t, opt, models...)
+	for i, c := range rows {
+		t.Run(c.name, func(t *testing.T) {
+			r := n.complete(t, c.name, c.body)
+			if c.status == 0 && c.code == "" {
+				c.code = "second."
+			}
+			r.want(t, cmp.Or(c.status, http.StatusOK), c.code, c.tried...)
+			for k, name := range []string{first, second} {
+				want := 0
+				for _, tried := range c.tried[c.unsent:] {
+					if tried == name {
+						want++
+					}
+				}
+				if got := n.calls(models[i], k); got != want {
+					t.Errorf("the provider of the candidate %s got %d calls, want %d", name, got, want)
+				}
+			}
+		})
+	}
+	t.Run("counted", func(t *testing.T) {
+		got := n.metrics(guard(t, exchangeGuard), t)
+		for i, c := range rows {
+			all := promtext.L("aimodel", c.name)
+			if c.class == "" {
+				if sum := got.Sum("ruralz_ai_fallbacks_total", all); sum != 0 {
+					t.Errorf("%s: ruralz_ai_fallbacks_total is %v, want 0", c.name, sum)
+				}
+				continue
+			}
+			one := promtext.L("aimodel", c.name, "from", models[i].candidates[0].provider, "to", models[i].candidates[1].provider, "error_class", c.class)
+			if a, b := got.Sum("ruralz_ai_fallbacks_total", one), got.Sum("ruralz_ai_fallbacks_total", all); a != 1 || b != 1 {
+				t.Errorf("%s: ruralz_ai_fallbacks_total is %v of %v, want 1 with %v", c.name, a, b, one)
+			}
+		}
+	})
+	return n
+}
+
 // TestModelRoutingFallback checks the rows of the fallback trigger matrix that a
 // provider can cause: which candidates a request tries, how often each, and what
-// the client gets in the end. A Provider Fallback counts once in
-// ruralz_ai_fallbacks_total, with the class of the failure before it.
+// the client gets in the end.
 func TestModelRoutingFallback(t *testing.T) {
 	t.Parallel()
 	t.Logf("rule: %s", providerFallbackDoc)
-	broken := func(at mockai.Position, kind mockai.FaultKind, f mockai.Failure) mockai.Answer {
-		return mockai.Answer{Text: []string{"The answer of the ", "first."}, Fault: &mockai.Fault{At: at, Kind: kind, Failure: f}}
-	}
-	const (
-		stream   = `,"stream":true`
-		onPolicy = "\n  contentPolicyFallback: true"
-	)
+	const onPolicy = "\n  contentPolicyFallback: true"
 	declined := mockai.Answer{Stop: mockai.StopRefused}
-	cases := []struct {
-		name string
-		// from and to are the providers of the candidates first and second, north and
-		// south where they are "", and one and two what they answer with.
-		from, to string
-		one, two mockai.Answer
-		// spec are further lines of the AIModel, and body further members of the body.
-		spec, body string
-		// tried are the candidates of the attempts, the first unsent of which never
-		// reached a provider.
-		tried  []string
-		unsent int
-		// status is 200 where it is 0, and code then what the body holds, else the code
-		// of the problem document.
-		status int
-		code   string
-		// class is the error class of the Provider Fallback, if there was one.
-		class string
-	}{
+	runMatrix(t, routedOptions{upstream: retried}, []matrixRow{
 		{name: "tls-failure", from: stranger, tried: []string{first, first, second}, unsent: 2, class: "connect"},
 		{name: "reset-before-headers", one: broken(mockai.BeforeHeaders(), mockai.Cut, ""), tried: []string{first, first, second}, class: "connect"},
 		{name: "rate-limit", one: failing(mockai.RateLimited), tried: []string{first, second}, class: "rate_limit"},
@@ -367,11 +430,11 @@ func TestModelRoutingFallback(t *testing.T) {
 		{name: "overloaded", from: west, one: failing(mockai.Overloaded), tried: []string{first, first, second}, class: "server_error"},
 		{
 			name: "error-event-before-content", from: west, one: broken(mockai.BeforeContent(), mockai.Report, mockai.Overloaded),
-			body: stream, tried: []string{first, second}, class: "pre_content",
+			body: streamed, tried: []string{first, second}, class: "pre_content",
 		},
 		{
 			name: "cut-before-content", one: broken(mockai.BeforeContent(), mockai.Cut, ""),
-			body: stream, tried: []string{first, second}, class: "pre_content",
+			body: streamed, tried: []string{first, second}, class: "pre_content",
 		},
 		{name: "unauthenticated", one: failing(mockai.Unauthenticated), tried: []string{first, second}, class: "credential"},
 		{name: "forbidden", one: failing(mockai.Forbidden), tried: []string{first, second}, class: "credential"},
@@ -403,7 +466,7 @@ func TestModelRoutingFallback(t *testing.T) {
 		},
 		{
 			name: "cut-after-content", one: broken(mockai.AfterPiece(1), mockai.Cut, ""),
-			body: stream, tried: []string{first}, code: "RZ-AI-009",
+			body: streamed, tried: []string{first}, code: "RZ-AI-009",
 		},
 		{
 			name: "server-errors-everywhere", one: failing(mockai.Broken), two: failing(mockai.Broken),
@@ -417,49 +480,6 @@ func TestModelRoutingFallback(t *testing.T) {
 			name: "attempts-used-up", one: failing(mockai.Broken), spec: "\n  limits: {maxAttempts: 2}",
 			tried: []string{first, first}, status: http.StatusBadGateway, code: "RZ-AI-005",
 		},
-	}
-	models := make([]routedModel, len(cases))
-	for i, c := range cases {
-		models[i] = routedModel{name: c.name, more: c.spec, candidates: []routedCandidate{
-			{provider: cmp.Or(c.from, north), answer: c.one}, {provider: cmp.Or(c.to, south), answer: c.two},
-		}}
-	}
-	n := startRouted(t, routedOptions{upstream: retried}, models...)
-	for i, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			r := n.complete(t, c.name, c.body)
-			if c.status == 0 && c.code == "" {
-				c.code = "second."
-			}
-			r.want(t, cmp.Or(c.status, http.StatusOK), c.code, c.tried...)
-			for k, name := range []string{first, second} {
-				want := 0
-				for _, tried := range c.tried[c.unsent:] {
-					if tried == name {
-						want++
-					}
-				}
-				if got := n.calls(models[i], k); got != want {
-					t.Errorf("the provider of the candidate %s got %d calls, want %d", name, got, want)
-				}
-			}
-		})
-	}
-	t.Run("counted", func(t *testing.T) {
-		got := n.metrics(guard(t, exchangeGuard), t)
-		for i, c := range cases {
-			all := promtext.L("aimodel", c.name)
-			if c.class == "" {
-				if sum := got.Sum("ruralz_ai_fallbacks_total", all); sum != 0 {
-					t.Errorf("%s: ruralz_ai_fallbacks_total is %v, want 0", c.name, sum)
-				}
-				continue
-			}
-			one := promtext.L("aimodel", c.name, "from", models[i].candidates[0].provider, "to", models[i].candidates[1].provider, "error_class", c.class)
-			if a, b := got.Sum("ruralz_ai_fallbacks_total", one), got.Sum("ruralz_ai_fallbacks_total", all); a != 1 || b != 1 {
-				t.Errorf("%s: ruralz_ai_fallbacks_total is %v of %v, want 1 with %v", c.name, a, b, one)
-			}
-		}
 	})
 }
 

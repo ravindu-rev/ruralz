@@ -145,6 +145,30 @@ func TestTokenBudgetSeeds(t *testing.T) {
 	}
 }
 
+// TestTokenBudgetOvershoot is the SM-10 measurement
+// (docs/vision/01-vision-and-positioning.md "Success metrics"), an exit criterion of the
+// AI gateway track (docs/roadmap/01-roadmap-and-milestones.md): concurrent streams pass a
+// Token Budget by what their estimates missed at most, and by 1% of it or less. It runs
+// the seeds of the scenario by themselves and logs what each comes to.
+func TestTokenBudgetOvershoot(t *testing.T) {
+	for _, s := range tbSeeds() {
+		if s.scenario != tbStreams {
+			continue
+		}
+		t.Run(s.name, func(t *testing.T) {
+			w := newTBWorld(t, s.seed, tbBroken{})
+			defer w.close()
+			o := w.streams(s.events)
+			t.Logf("SM-10: overshoot %d of %d tokens, %.2f%%: %+d charged, %+d used, and the estimates missed %d",
+				o.most(), o.budget, 100*float64(o.most())/float64(o.budget), o.charged, o.used, o.missed)
+			// Without an overshoot there is nothing that the bound could catch.
+			if short := slices.ContainsFunc(s.events, func(b byte) bool { return b < 255 }); !short && (o.charged <= 0 || o.used <= 0) {
+				t.Error("streams that use all of their cap stay within the budget")
+			}
+		})
+	}
+}
+
 // runTokenBudgets runs one input and returns what it came across. broken has the
 // parts that take the place of those of the Node.
 func runTokenBudgets(t testing.TB, in tbSeed, broken tbBroken) map[string]bool {
@@ -224,11 +248,24 @@ func (w *tbWorld) event(b byte) {
 	}
 }
 
-// streams runs the scenario of SM-10: a budget of 1,000,000 tokens and 200
-// concurrent streams of 2,000-token prompts with max_tokens = 4,096, whose
-// provider counts 2% more prompt tokens than the Node and drops the usage of
+// tbOvershoot is what the scenario of SM-10 measures, in tokens.
+type tbOvershoot struct {
+	budget int64
+	// charged is how far what the streams were charged passes the budget, and used how
+	// far what their provider used does, below 0 for what is left of it.
+	charged, used int64
+	// missed is the sum of what the estimates of the streams missed.
+	missed int64
+}
+
+// most returns the overshoot: the larger of charged and used, and 0 or more.
+func (o tbOvershoot) most() int64 { return max(o.charged, o.used, 0) }
+
+// streams runs the scenario of SM-10 and checks its overshoot: a budget of 1,000,000
+// tokens and 200 concurrent streams of 2,000-token prompts with max_tokens = 4,096,
+// whose provider counts 2% more prompt tokens than the Node and drops the usage of
 // every twentieth. Each event ends a stream, and another takes its place.
-func (w *tbWorld) streams(events []byte) {
+func (w *tbWorld) streams(events []byte) tbOvershoot {
 	w.t.Helper()
 	const budget, streams, prompt, maxTokens = 1_000_000, 200, 2_000, 4_096
 	model := w.modelOf(0, v1alpha1.AIModelLimits{MaxOutputTokens: new(int64(maxTokens)), MaxAttempts: new(int32(1))}, tbProvider{
@@ -277,17 +314,16 @@ func (w *tbWorld) streams(events []byte) {
 	w.finish()
 
 	l := w.ledgers[w.order[0]]
-	var spend, missed int64
+	o := tbOvershoot{budget: budget, charged: l.used() - budget, used: -budget}
 	for _, s := range l.holds {
-		spend += s.req.spend.tokens
-		missed += s.req.allowance.tokens
+		o.used += s.req.spend.tokens
+		o.missed += s.req.allowance.tokens
 	}
-	for what, over := range map[string]int64{"charged": l.used() - budget, "used": spend - budget} {
-		if over > missed || over > budget/100 {
-			w.t.Fatalf("SM-10: %d tokens %s beyond the budget, want at most the estimate errors, %d, and 1%% of it, %d", over, what, missed, budget/100)
-		}
+	if over := o.most(); over > o.missed || over > budget/100 {
+		w.t.Fatalf("SM-10: the budget is passed by %d tokens charged and %d used, want at most what the estimates missed, %d, and 1%% of it, %d", o.charged, o.used, o.missed, budget/100)
 	}
 	w.whole()
+	return o
 }
 
 // finish ends every request and settles what is left to settle.

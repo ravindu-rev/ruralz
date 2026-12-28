@@ -81,8 +81,10 @@ type modelNode struct {
 	// the name of the Policy.
 	scripts map[string]filter.Filter
 	mocks   map[string]*mockai.Server
-	// providers are the documents of the AIProviders.
+	// providers are the documents of the AIProviders, and gateway further fields of the
+	// Gateway.
 	providers []string
+	gateway   string
 }
 
 // providerSecret is the API key of every provider account.
@@ -254,7 +256,7 @@ func member(more string) string {
 // serve publishes the Revision that docs describe, beside a Gateway and the providers.
 func (n *modelNode) serve(docs ...string) *snapshot.Snapshot {
 	n.t.Helper()
-	all := append([]string{document("Gateway", "edge", "{listeners: [{name: public, protocol: http, port: 8080}]}")}, n.providers...)
+	all := append([]string{document("Gateway", "edge", "{listeners: [{name: public, protocol: http, port: 8080}]"+member(n.gateway)+"}")}, n.providers...)
 	fs := fstest.MapFS{"ruralz.yaml": {Data: []byte(strings.Join(append(all, docs...), "---\n"))}}
 	res, err := n.tools.pipe.Run(n.t.Context(), pipeline.Request{Source: loader.Source{FS: fs, Path: "."}})
 	if err != nil {
