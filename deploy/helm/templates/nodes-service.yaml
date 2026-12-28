@@ -2,9 +2,15 @@
 Copyright 2026 Revington
 SPDX-License-Identifier: Apache-2.0
 
-The clients' way to the Nodes: a TCP load balancer. externalTrafficPolicy
-Local keeps the client's address, which source.ip and per-client limits
-read, and sends traffic only to Kubernetes nodes with a ready Node.
+The clients' way to the Nodes: a TCP load balancer, which nodes.http3 has
+serve UDP as well. externalTrafficPolicy Local keeps the client's address,
+which source.ip and per-client limits read, and sends traffic only to
+Kubernetes nodes with a ready Node.
+
+A client-side merge, that of Helm 3, tells the ports of a Service apart by
+their number alone. The https port comes first and names its protocol only
+beside the http3 port: such an upgrade then leaves it on TCP when nodes.http3
+turns true, and keeps it when nodes.http3 turns false.
 */ -}}
 {{- $labels := dict "root" . "component" "nodes" }}
 apiVersion: v1
@@ -26,3 +32,10 @@ spec:
     - name: https
       port: 8443
       targetPort: https
+      {{- if .Values.nodes.http3 }}
+      protocol: TCP
+    - name: http3
+      port: 8443
+      targetPort: http3
+      protocol: UDP
+      {{- end }}

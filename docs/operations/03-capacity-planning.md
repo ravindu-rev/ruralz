@@ -28,7 +28,7 @@ Collect one row per Route class: Routes sharing protocol, Filter Chain (`ruralz 
 | Merged body; AI prompt size (KiB) | β_r; e_r | Access-log `response_bytes`, `request_bytes` by `route` |
 | Plugin Phase calls per request | p_r | `Plugin.spec.phases` of attached `plugin` Policies |
 | Mean duration with Upstream; session lifetime | W_r; L | `ruralz_http_request_duration_seconds` (unary); access-log `duration` |
-| Client connections; new TLS connections per second | C; λ_hs | `ruralz_listener_open_connections`; `ruralz_listener_connections_total` |
+| Client connections, a QUIC connection, Planned (M3: HTTP/3), counted as the 16 connection slots it takes; new TLS and QUIC connections per second | C; λ_hs | `ruralz_listener_open_connections`, its `protocol="http3"` series times 16; `ruralz_listener_connections_total` |
 | Stream opens per second; streams; subscribed streams | λ_open; S; S_sub | `ruralz_http_requests_total` of streaming Routes; S = λ_open × L; S_sub on chains with `onChunk` |
 | Chunks or messages per stream per second | r_chunk | `ruralz_ai_time_per_output_chunk_seconds` or message rate |
 | State Store calls: blocking, post-commit, per open | s_r; w_r; s_open | [State Store sizing](#state-store-sizing); `ruralz_state_calls_total` by `op` checks them |
@@ -36,7 +36,7 @@ Collect one row per Route class: Routes sharing protocol, Filter Chain (`ruralz 
 | Keys; cache entries and mean size | K_rl, K_q; E_c, b_c | Cardinality of `config.key`, Consumers and Quotas; K_q counts the requests under way that hold a Token Budget too |
 | Upstream attempts per second; duration; pooled connections | λ_u; W_u; C_up | Σ λ_r × legs; `ruralz_upstream_attempt_duration_seconds`; `ruralz_upstream_pool_connections` |
 | Routes; snapshot size | R; s_snap | `ruralz bundle build`; K-18 |
-| L4 connection cap per Node; client reconnect window | C_cap; W_rc | Balancer setting; client jitter, a (hypothesis) for the client owner |
+| L4 connection cap per Node, a UDP flow counted as 16; client reconnect window | C_cap; W_rc | Balancer setting; client jitter, a (hypothesis) for the client owner |
 | Zones; Regions | Z; R_g | Topology |
 | Nodes planned, at maxReplicas, serving; largest Rollout batch | N; N_max; N_serving; n_batch | This model; autoscaler; `ruralz_control_cluster_nodes`; [Rollout plan](../architecture/04-control-plane-and-gitops.md#rollout-plan-batches-and-gates): N under `all-at-once`, half the non-canary Nodes under `canary` (target) |
 | Nodes of one Ruralz Control deployment | N_all | Σ `ruralz_control_connected_nodes` over replicas and Clusters |
@@ -212,6 +212,8 @@ Ruralz Control deployment
 ```
 
 Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accepts h2c ([Listeners](../architecture/03-data-plane.md#listeners-and-protocols)), so 80 connections can hold all 20,000 units (target): an L4 connection cap alone does not bound memory, and M_flood charges I_max × m_u, 6,250 MiB (hypothesis), on every Node until OQ-capacity-planning-5 closes. `ruralz_http_active_requests` counts requests and sessions, not parallel steps or the GraphQL operations of a session, undercounting units by (1 + q_r) on composition Routes and by u_s on such sessions.
+
+A QUIC connection, Planned (M3: HTTP/3), is 16 connections of this model: it takes 16 slots of C_max, and its worst case before a handler runs is 16 × m_c (hypothesis). M_flood leaves out what quic-go takes for a connection beside that ([Bounded resources](../architecture/03-data-plane.md#bounded-resources), OQ-data-plane-20). For planned traffic M_node holds: the 16 × m_tls it charges per QUIC connection, 1.5 MiB, leaves room for it (hypothesis).
 
 ## Worked examples
 
@@ -497,7 +499,7 @@ Each trigger is measured or a checkable event, and reruns the model for its Cell
 | Traffic growth | `ruralz_http_requests_total` peak | Above 1.15 × planned λ (target) | Recompute N and n_shard |
 | CPU above plan | Container CPU at peak | Above u_z on three days in seven (target) | Recompute c_r, then N |
 | Gateway-added latency | `ruralz_http_gateway_duration_seconds` p99 | Above the 1 ms of SLO-GW-2 for 5 minutes (target) | Profile, then re-plan |
-| Ceilings | `ruralz_listener_open_connections`; `ruralz_http_active_requests` × units per request; `ruralz_node_buffered_bytes` | Above the autoscaling thresholds at peak (target) | Recompute N_conn, N_unit, N_buf |
+| Ceilings | `ruralz_listener_open_connections`, its `protocol="http3"` series, Planned (M3: HTTP/3), times 16; `ruralz_http_active_requests` × units per request; `ruralz_node_buffered_bytes` | Above the autoscaling thresholds at peak (target) | Recompute N_conn, N_unit, N_buf |
 | Overload | `RZ-RT-005` or `RZ-UP-006` in `ruralz_http_node_responses_total` | Any outside a declared incident (target) | Add Nodes or raise `maxConnections`, then re-plan |
 | Memory | `ruralz_runtime_heap_bytes` | Above 70% of `GOMEMLIMIT` at peak (target) | Resize containers |
 | Shard CPU | Script CPU; `ruralz_state_call_duration_seconds{op="gcra"}` by `zone` | Above 50% of a shard, or p99 above 1 ms for `zone="same"` or 2 ms for `zone="cross"` (hypothesis) | Add a shard or split the hot key |

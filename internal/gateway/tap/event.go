@@ -24,7 +24,7 @@ type Event struct {
 	// TraceID is the request's trace ID, the requestId of its errors.
 	TraceID [16]byte
 	// Listener, Protocol and Route are the listener name, the request's
-	// protocol label (http1, http2, sse) and the matched Route, or
+	// protocol label (http1, http2, http3, sse) and the matched Route, or
 	// _unmatched.
 	Listener, Protocol, Route string
 	// Method and Host are the request method and host.

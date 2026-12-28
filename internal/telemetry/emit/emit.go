@@ -61,10 +61,11 @@ type Exemplar struct {
 // Label value indexes. Each enumerated label of catalog.Families is an
 // index into the handle arrays below; Num* is the array length.
 
-// Protocols of a connection: http1, http2.
+// Protocols of a connection: http1, http2, http3.
 const (
 	ProtoHTTP1 = iota
 	ProtoHTTP2
+	ProtoHTTP3
 	NumProtocols
 )
 

@@ -285,7 +285,7 @@ func Families() []Family {
 	up := Label{Name: "upstream"}
 	pol := Label{Name: "policy"}
 	lis := Label{Name: "listener"}
-	proto := Label{Name: "protocol", Values: []string{"http1", "http2"}}
+	proto := Label{Name: "protocol", Values: []string{"http1", "http2", "http3"}}
 	session := Label{Name: proto.Name, Values: SessionProtocols()}
 	reqProto := Label{Name: proto.Name, Values: slices.Concat(proto.Values, session.Values)}
 	sc := Label{Name: "status_class", Values: statusClasses()}

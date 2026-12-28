@@ -103,6 +103,9 @@ type Listener struct {
 	Port
 	// Protocol is http or https.
 	Protocol string
+	// HTTP3 reports a listener with http3: ruralzd also binds its port for
+	// UDP.
+	HTTP3 bool
 }
 
 // URL returns the loopback URL ruralzd serves the listener on.
@@ -376,7 +379,10 @@ func (r *Renderer) rewriteGateway(ctx context.Context, gw *tree.Node, out *Rende
 				l.Set("port", tree.Pos{}, intNode(test))
 				changed = true
 			}
-			out.Listeners = append(out.Listeners, Listener{Port: Port{Name: name, Port: port, TestPort: test}, Protocol: protocol})
+			http3, set := l.Get("http3")
+			out.Listeners = append(out.Listeners, Listener{
+				Port: Port{Name: name, Port: port, TestPort: test}, Protocol: protocol, HTTP3: set && http3.Bool,
+			})
 		}
 	}
 	admin, ok := spec.Get("admin")

@@ -251,6 +251,42 @@ func TestListeners(t *testing.T) {
 	}
 }
 
+// TestListenerHTTP3 covers the HTTP/3 side of an https listener: off without
+// http3, and with it the Alt-Svc value naming http3AdvertisedPort, by
+// default the listener's port, neither of which makes it another listener
+// to a Hot Reload.
+func TestListenerHTTP3(t *testing.T) {
+	ca, err := pki.NewCA(pki.CAOptions{NotBefore: t0.Add(-time.Hour), NotAfter: t0.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessOf(t, previewToolchain)
+	h.env.set("RURALZ_SECRET_CRT", string(ca.CertPEM))
+	h.env.set("RURALZ_SECRET_KEY", string(ca.KeyPEM))
+	key := snapshot.ListenerKey{Name: "edge", Port: 8443, Protocol: v1alpha1.ListenerProtocolHTTPS}
+	for _, tt := range []struct {
+		fields string
+		http3  bool
+		altSvc []string
+	}{
+		{"", false, nil},
+		{"      http3: false\n", false, nil},
+		{"      http3: true\n", true, []string{`h3=":8443"; ma=3600`}},
+		{"      http3: true\n      http3AdvertisedPort: 443\n", true, []string{`h3=":443"; ma=3600`}},
+	} {
+		s := h.mustCompile(h.validate(
+			doc("Gateway", "edge", "  listeners:\n    - name: edge\n      protocol: https\n      port: 8443\n"+tt.fields+"      tls:\n        certificates:\n"+
+				"          - name: c\n            certificate: {secretRef: {provider: env, name: RURALZ_SECRET_CRT}}\n"+
+				"            privateKey: {secretRef: {provider: env, name: RURALZ_SECRET_KEY}}\n"),
+			upstreamDoc("up", "127.0.0.1:9000", ""), routeDoc("r", "/", "up", ""),
+		), nil).Snapshot
+		l := s.Listeners[0]
+		if l.HTTP3 != tt.http3 || !slices.Equal(l.AltSvc, tt.altSvc) || l.Key() != key {
+			t.Errorf("%q: HTTP3 %v, AltSvc %q, key %+v; want %v, %q, %+v", tt.fields, l.HTTP3, l.AltSvc, l.Key(), tt.http3, tt.altSvc, key)
+		}
+	}
+}
+
 // TestWarnings covers the activation warnings: a Revision whose Routes
 // reach cache and a limit Policy (ratelimit or quota) without
 // stateStore.cache gets one, naming the Gateway; with stateStore.cache, or

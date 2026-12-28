@@ -139,9 +139,9 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 | `ruralz_http_gateway_duration_skipped_total` | Counter | requests | `reason` | clock_anomaly |
 | `ruralz_http_request_body_bytes`, `ruralz_http_response_body_bytes` | Histogram, bytes | bytes | `listener` | Body sizes |
 | `ruralz_http_active_requests` | Gauge | requests | `listener` | In flight |
-| `ruralz_listener_open_connections` | Gauge | connections | `listener`, `protocol` | Open connections; `http1` until a connection is known to speak HTTP/2 (ALPN `h2` or the h2c preface) |
-| `ruralz_listener_connections_total` | Counter | connections | `listener`, `protocol`, `result` | accepted, tls_failure, refused; once per connection, accepted with its protocol once known, and `http1` before it is known, so every tls_failure and refused counts under `http1` |
-| `ruralz_listener_tls_handshake_duration_seconds` | Histogram, request | seconds | `listener` | TLS handshake; QUIC from Planned (M3: HTTP/3) |
+| `ruralz_listener_open_connections` | Gauge | connections | `listener`, `protocol` | Open connections; `http1` until a connection is known to speak HTTP/2 (ALPN `h2` or the h2c preface); a QUIC connection is `http3` from its first packet on, Planned (M3: HTTP/3) |
+| `ruralz_listener_connections_total` | Counter | connections | `listener`, `protocol`, `result` | accepted, tls_failure, refused; once per connection, accepted with its protocol once known, and `http1` before it is known, so every tls_failure and refused of a TCP connection counts under `http1`; every result of a QUIC connection counts under `http3`, a refusal once however many packets the client sends within 1 s (target), Planned (M3: HTTP/3) |
+| `ruralz_listener_tls_handshake_duration_seconds` | Histogram, request | seconds | `listener` | TLS handshake; the QUIC handshake, from the client's first packet to its end, Planned (M3: HTTP/3) |
 | `ruralz_filter_duration_seconds` | Histogram, fast | seconds | `policy`, `phase` | One Filter or Plugin call |
 | `ruralz_filter_short_circuits_total` | Counter | responses | `policy`, `phase`, `status_class` | Policy responses |
 | `ruralz_filter_failures_total` | Counter | failures | `policy`, `phase`, `mode` | open, closed |

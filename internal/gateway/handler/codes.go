@@ -75,6 +75,7 @@ const unmatchedRoute = "_unmatched"
 const (
 	protoHTTP1 = "http1"
 	protoHTTP2 = "http2"
+	protoHTTP3 = "http3"
 	protoSSE   = "sse"
 )
 
@@ -116,10 +117,14 @@ func (h *Handler) statusOf(code string) int {
 // protoIndex returns the protocol label index of the HTTP version r came
 // over.
 func protoIndex(r *http.Request) int {
-	if r.ProtoMajor >= 2 {
+	switch r.ProtoMajor {
+	case 3:
+		return emit.ProtoHTTP3
+	case 2:
 		return emit.ProtoHTTP2
+	default:
+		return emit.ProtoHTTP1
 	}
-	return emit.ProtoHTTP1
 }
 
 // protoLabel returns the protocol label value of the label index i.
@@ -127,6 +132,8 @@ func protoLabel(i int) string {
 	switch i {
 	case emit.ProtoHTTP2:
 		return protoHTTP2
+	case emit.ProtoHTTP3:
+		return protoHTTP3
 	case emit.ProtoSSE:
 		return protoSSE
 	default:
@@ -139,7 +146,9 @@ func protoLabel(i int) string {
 // intermediary behavior").
 func viaEntry(r *http.Request) string {
 	switch {
-	case r.ProtoMajor >= 2:
+	case r.ProtoMajor == 3:
+		return "3 ruralz"
+	case r.ProtoMajor == 2:
 		return "2 ruralz"
 	case r.ProtoMinor == 0:
 		return "1.0 ruralz"

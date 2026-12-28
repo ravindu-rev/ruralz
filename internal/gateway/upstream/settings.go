@@ -58,8 +58,10 @@ type Config struct {
 // settings is one Upstream's configuration in one snapshot: Upstream.spec
 // converted, with the defaults applied.
 type settings struct {
-	name    string
-	scheme  string
+	name   string
+	scheme string
+	// version is httpVersion, auto when absent.
+	version v1alpha1.UpstreamHTTPVersion
 	source  discovery.Spec
 	alg     balance.Algorithm
 	res     resilience.Config
@@ -69,10 +71,10 @@ type settings struct {
 	tls *tlsconf.ClientSpec
 	// conn holds the connection bounds of the Upstream's pools.
 	conn connBounds
-	// poolKey is the protocol, TLS and connection-bound part of the
-	// connection pool key (docs/architecture/03-data-plane.md "Upstream
-	// layer": pools are keyed by protocol, TLS settings, connection bounds
-	// and Endpoint).
+	// poolKey is the protocol, HTTP version, TLS and connection-bound part
+	// of the connection pool key (docs/architecture/03-data-plane.md
+	// "Upstream layer": pools are keyed by protocol, httpVersion, TLS
+	// settings, connection bounds and Endpoint).
 	poolKey string
 }
 
@@ -80,10 +82,10 @@ type settings struct {
 // (docs/architecture/09-traffic-management-and-resilience.md "Deadlines"
 // and "Health checking and outlier detection"): the dial (connectTimeout,
 // whose expiry is error kind connect), the TLS handshake
-// (tls.handshakeTimeout, error kind tls) and the HTTP/2 ping
-// (healthCheck.pingTimeout, which closes the connection). The bounds are
-// part of the pool key, since an http.Transport fixes its HTTP/2 ping
-// timeout when it starts.
+// (tls.handshakeTimeout, error kind tls) and the ping of an HTTP/2 or HTTP/3
+// connection (healthCheck.pingTimeout, which closes the connection). The
+// bounds are part of the pool key, since an http.Transport fixes its HTTP/2
+// ping timeout when it starts, and a QUIC connection its own.
 type connBounds struct {
 	connect   time.Duration
 	handshake time.Duration
@@ -126,6 +128,10 @@ func parseSettings(c *Config) (settings, error) {
 		return settings{}, errcode.Errorf(codeUnserved, "Upstream %q: protocol %q is not served by this release", name, sp.Protocol)
 	}
 	st := settings{name: name, scheme: "http", passive: health.PassivePolicy{}.WithDefaults()}
+	var err error
+	if st.version, err = httpVersion(name, sp); err != nil {
+		return settings{}, err
+	}
 	src, err := sourceSpec(name, sp)
 	if err != nil {
 		return settings{}, err
@@ -159,8 +165,34 @@ func parseSettings(c *Config) (settings, error) {
 		st.tls = clientSpec(t)
 		st.conn.handshake = bound(t.HandshakeTimeout, resilience.DefaultHandshakeTimeout)
 	}
-	st.poolKey = poolKey(sp.Protocol, st.tls, st.conn)
+	st.poolKey = poolKey(sp.Protocol, st.version, st.tls, st.conn)
 	return st, nil
+}
+
+// httpVersion returns spec.httpVersion, auto when absent. h2c is cleartext
+// and http3 always encrypted (docs/architecture/07-multi-protocol.md "Upstream
+// HTTP versions"), so h2c with tls and http3 without it are shapes validation
+// rejects first.
+func httpVersion(name string, sp *v1alpha1.UpstreamSpec) (v1alpha1.UpstreamHTTPVersion, error) {
+	if sp.HTTPVersion == nil {
+		return v1alpha1.UpstreamHTTPVersionAuto, nil
+	}
+	switch v := *sp.HTTPVersion; v {
+	case v1alpha1.UpstreamHTTPVersionAuto:
+		return v, nil
+	case v1alpha1.UpstreamHTTPVersionH2C:
+		if sp.TLS != nil {
+			return "", errcode.Errorf(codeSchema, "Upstream %q: httpVersion h2c does not take tls", name)
+		}
+		return v, nil
+	case v1alpha1.UpstreamHTTPVersionHTTP3:
+		if sp.TLS == nil {
+			return "", errcode.Errorf(codeSchema, "Upstream %q: httpVersion http3 requires tls", name)
+		}
+		return v, nil
+	default:
+		return "", errcode.Errorf(codeSchema, "Upstream %q: unknown httpVersion %q", name, v)
+	}
 }
 
 // sourceSpec builds the Endpoint source: static endpoints with the weight
@@ -275,13 +307,18 @@ func clientSpec(t *v1alpha1.UpstreamTLS) *tlsconf.ClientSpec {
 	return cs
 }
 
-// poolKey is the pool key part of an Upstream's settings: the protocol;
-// for a TLS setting (cs not nil) its SNI, its references (never values)
-// and its handshake bound; then the dial and ping bounds. A Hot Reload that
-// keeps them keeps the pools and their connections.
-func poolKey(p v1alpha1.UpstreamProtocol, cs *tlsconf.ClientSpec, conn connBounds) string {
+// poolKey is the pool key part of an Upstream's settings: the protocol; the
+// HTTP version when it is not auto; for a TLS setting (cs not nil) its SNI,
+// its references (never values) and its handshake bound; then the dial and
+// ping bounds. A Hot Reload that keeps them keeps the pools and their
+// connections.
+func poolKey(p v1alpha1.UpstreamProtocol, v v1alpha1.UpstreamHTTPVersion, cs *tlsconf.ClientSpec, conn connBounds) string {
 	var b strings.Builder
 	b.WriteString(string(p))
+	if v != v1alpha1.UpstreamHTTPVersionAuto {
+		b.WriteByte('|')
+		b.WriteString(string(v))
+	}
 	if cs != nil {
 		b.WriteString("|tls|")
 		b.WriteString(cs.SNI)

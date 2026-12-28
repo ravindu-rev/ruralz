@@ -189,8 +189,8 @@ func imageSpecs() []imageSpec {
 	return []imageSpec{
 		{
 			Name: "ruralzd", Description: "Ruralz Gateway", Binaries: []string{"ruralzd"},
-			// Traffic, then the admin API.
-			Ports: []string{"8080/tcp", "8443/tcp", "9901/tcp"},
+			// Traffic, that of HTTP/3 over UDP, then the admin API.
+			Ports: []string{"8080/tcp", "8443/tcp", "8443/udp", "9901/tcp"},
 		},
 		{
 			// `ruralz control serve` and `ruralz control join` run in the

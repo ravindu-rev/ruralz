@@ -47,12 +47,18 @@
 #   helm           make lint and make integration: the lint and the render
 #                  tests of the chart in deploy/helm/; the release: the audit
 #                  of the packaged chart
+#   h2spec, h3spec make integration: the external HTTP/2 cases, and those of
+#                  QUIC and HTTP/3, that the protocol suite runs
 #
-# Pins cover linux and darwin on amd64 and arm64. The SHA-256 values come
-# from each release's checksums file; shellcheck, TinyGo and the WASI SDK
-# publish none, so their values are the digests GitHub records for the release
-# assets, read when the version was pinned, and pnpm's are those of the packages
-# that matched the SHA-512 integrity the npm registry signs then.
+# Pins cover linux and darwin on amd64 and arm64, but for h2spec, which is
+# released for amd64 alone, and h3spec, for linux on amd64 and darwin on
+# arm64: elsewhere nothing is installed, and the protocol suite skips their
+# cases. The SHA-256 values come from each release's checksums file; the
+# releases of shellcheck, TinyGo, the WASI SDK and h3spec have none, so their
+# values are the digests GitHub records for the release assets, read when the
+# version was pinned, pnpm's are those of the packages that matched the SHA-512
+# integrity the npm registry signs then, and h2spec's, which nobody publishes,
+# those of the archives read when the version was pinned.
 # TOOLS_BIN overrides the install directory (default bin/).
 set -euo pipefail
 
@@ -69,6 +75,8 @@ NODE_VERSION=26.15.1
 PNPM_VERSION=12.18.0
 HELM_VERSION=4.3.3
 SCORECARD_VERSION=5.7.0
+H2SPEC_VERSION=2.6.0
+H3SPEC_VERSION=0.1.15
 
 # pin <tool> <os>-<arch> prints the SHA-256 of that tool's release asset.
 pin() {
@@ -125,6 +133,10 @@ pin() {
     "scorecard linux-arm64") echo 4e1e472e629689aff5877ddf160e3df0d0bc9a94694342d91b17a5f3f83581e2 ;;
     "scorecard darwin-amd64") echo d996794804b497d8bb267b8e7c6d5d91416437218cfbae97ecf85c7030c103dc ;;
     "scorecard darwin-arm64") echo 5b9d68508787a16edadabc9559743d0ef8388b730dbccaaf3052788947050202 ;;
+    "h2spec linux-amd64") echo 157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318 ;;
+    "h2spec darwin-amd64") echo 981cb9f90a6f5e36300063022bd4eb7438d3dcf66d63a146a8541359697d1601 ;;
+    "h3spec linux-amd64") echo c3c5f497153f4ba81f82023791ba7f9a4bc46d4141211e614196f141c5996830 ;;
+    "h3spec darwin-arm64") echo a8ca5692abd82ffe09c9f8595b91b87a1700acd6900617b81d8434558006ac32 ;;
     *) echo "install-tools: no pinned $1 for $2" >&2; return 1 ;;
   esac
 }
@@ -182,6 +194,8 @@ current() {
     helm) "$bin/$1" version --template '{{.Version}}' 2>/dev/null | grep -qx "v$2" ;;
     scorecard) "$bin/$1" version 2>&1 | grep -q "^GitVersion: *v$2\$" ;;
     wasi-sdk) [[ -x "$bin/$1/bin/clang" && -f "$bin/$1/go.mod" ]] && head -n 1 "$bin/$1/VERSION" | grep -Eqx "${2//./\\.}(\+.*)?" ;;
+    h2spec) "$bin/$1" --version 2>&1 | grep -q "^Version: $2 " ;;
+    h3spec) "$bin/$1" -v 2>&1 | grep -qx "h3spec $2" ;;
     *) return 1 ;;
   esac
 }
@@ -392,6 +406,41 @@ install_scorecard() {
     scorecard
 }
 
+# unreleased <tool> <platform> says that a tool's release has no asset for the
+# host and removes one that another version left.
+unreleased() {
+  rm -f "$bin/$1"
+  echo "install-tools: $1 has no release for $2: the protocol suite skips its cases"
+}
+
+install_h2spec() {
+  local plat
+  plat=$(platform)
+  if [[ "$plat" != *-amd64 ]]; then
+    unreleased h2spec "$plat"
+    return
+  fi
+  install_archive h2spec "$H2SPEC_VERSION" \
+    "https://github.com/summerwind/h2spec/releases/download/v$H2SPEC_VERSION/h2spec_${plat/-/_}.tar.gz" \
+    h2spec
+}
+
+install_h3spec() {
+  local plat asset
+  plat=$(platform)
+  # The h3spec release assets name the platforms linux-x86_64 and mac-arm64.
+  case "$plat" in
+    linux-amd64) asset=linux-x86_64 ;;
+    darwin-arm64) asset=mac-arm64 ;;
+    *)
+      unreleased h3spec "$plat"
+      return
+      ;;
+  esac
+  install_binary h3spec "$H3SPEC_VERSION" \
+    "https://github.com/kazu-yamamoto/h3spec/releases/download/v$H3SPEC_VERSION/h3spec-$asset"
+}
+
 # install_protoc_plugin <tool> <module> <package> builds a protoc plugin from
 # the module at its go.mod version, which a dependency update moves, so the
 # check compares the installed binary's version with go.mod each time.
@@ -427,7 +476,7 @@ install_govulncheck() {
 # supply-chain, integration, pdk-typescript and console); otherwise only the
 # named ones.
 tools=("$@")
-(( ${#tools[@]} )) || tools=(golangci-lint govulncheck actionlint shellcheck buf protoc-gen-go protoc-gen-connect-go promtool tinygo node pnpm wasi-sdk helm)
+(( ${#tools[@]} )) || tools=(golangci-lint govulncheck actionlint shellcheck buf protoc-gen-go protoc-gen-connect-go promtool tinygo node pnpm wasi-sdk helm h2spec h3spec)
 for tool in "${tools[@]}"; do
   case "$tool" in
     golangci-lint) install_golangci_lint ;;
@@ -446,6 +495,8 @@ for tool in "${tools[@]}"; do
     wasi-sdk) install_wasi_sdk ;;
     helm) install_helm ;;
     scorecard) install_scorecard ;;
+    h2spec) install_h2spec ;;
+    h3spec) install_h3spec ;;
     *) echo "install-tools: unknown tool $tool" >&2; exit 2 ;;
   esac
 done

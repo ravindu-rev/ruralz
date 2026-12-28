@@ -30,7 +30,7 @@ func TestNoopSpans(t *testing.T) {
 func TestProtocolVersion(t *testing.T) {
 	for in, want := range map[string]string{
 		"http1": "1.1", "HTTP/1.1": "1.1", "1.1": "1.1", "HTTP/1.0": "1.0", "1.0": "1.0",
-		"http2": "2", "HTTP/2.0": "2", "HTTP/2": "2", "2": "2", "": "", "h3": "h3",
+		"http2": "2", "HTTP/2.0": "2", "HTTP/2": "2", "2": "2", "http3": "3", "HTTP/3.0": "3", "HTTP/3": "3", "3": "3", "": "", "h3": "h3",
 	} {
 		if got := protocolVersion(in); got != want {
 			t.Errorf("protocolVersion(%q) = %q, want %q", in, got, want)

@@ -151,6 +151,11 @@ func TestCompileRejects(t *testing.T) {
 	noPort.Spec.Discovery = &v1alpha1.Discovery{Type: v1alpha1.DiscoveryTypeDNS, Service: "orders.svc"}
 	tlsMissing := newUpstream("orders", "10.0.0.1:443")
 	tlsMissing.Spec.TLS = &v1alpha1.UpstreamTLS{CACertificate: &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: v1alpha1.SecretProviderFile, Name: "/missing.pem"}}}
+	speaks := func(v v1alpha1.UpstreamHTTPVersion, tls *v1alpha1.UpstreamTLS) *v1alpha1.Upstream {
+		u := newUpstream("orders", "10.0.0.1:443")
+		u.Spec.HTTPVersion, u.Spec.TLS = &v, tls
+		return u
+	}
 	for _, tc := range []struct {
 		name string
 		u    *v1alpha1.Upstream
@@ -163,6 +168,9 @@ func TestCompileRejects(t *testing.T) {
 		{"invalid address", addr, "RZ-CFG-005"},
 		{"dns without port", noPort, "RZ-CFG-005"},
 		{"unresolved CA", tlsMissing, "RZ-CFG-026"},
+		{"h2c with tls", speaks(v1alpha1.UpstreamHTTPVersionH2C, &v1alpha1.UpstreamTLS{}), "RZ-CFG-005"},
+		{"http3 without tls", speaks(v1alpha1.UpstreamHTTPVersionHTTP3, nil), "RZ-CFG-005"},
+		{"unknown httpVersion", speaks("spdy", nil), "RZ-CFG-005"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -218,8 +226,8 @@ func TestParseSettingsDefaults(t *testing.T) {
 	if want := (connBounds{connect: time.Second, handshake: 2 * time.Second, ping: 5 * time.Second}); st.conn != want {
 		t.Errorf("default connection bounds = %+v, want %+v", st.conn, want)
 	}
-	if st.poolKey != "http|connect=1s|ping=5s" {
-		t.Errorf("default pool key = %q", st.poolKey)
+	if st.version != v1alpha1.UpstreamHTTPVersionAuto || st.poolKey != "http|connect=1s|ping=5s" {
+		t.Errorf("default httpVersion = %q, pool key %q; want auto", st.version, st.poolKey)
 	}
 	if len(st.source.Static) != 1 || st.source.Static[0].Weight != 1 {
 		t.Errorf("static source = %+v, want one Endpoint of weight 1", st.source.Static)
@@ -268,6 +276,29 @@ func TestParseSettingsDefaults(t *testing.T) {
 		t.Errorf("algorithm %v, scheme %s, weight %d, pool key %q", st.alg, st.scheme, st.source.Static[0].Weight, st.poolKey)
 	}
 
+	// Every httpVersion has pools of its own, and auto those of no
+	// httpVersion.
+	for _, tc := range []struct {
+		version v1alpha1.UpstreamHTTPVersion
+		tls     *v1alpha1.UpstreamTLS
+		key     string
+	}{
+		{v1alpha1.UpstreamHTTPVersionAuto, nil, "http|connect=1s|ping=5s"},
+		{v1alpha1.UpstreamHTTPVersionH2C, nil, "http|h2c|connect=1s|ping=5s"},
+		{v1alpha1.UpstreamHTTPVersionAuto, &v1alpha1.UpstreamTLS{}, "http|tls|||||handshake=2s|connect=1s|ping=5s"},
+		{v1alpha1.UpstreamHTTPVersionHTTP3, &v1alpha1.UpstreamTLS{}, "http|http3|tls|||||handshake=2s|connect=1s|ping=5s"},
+	} {
+		u := newUpstream("orders", "10.0.0.1:80")
+		u.Spec.HTTPVersion, u.Spec.TLS = &tc.version, tc.tls
+		st, err := parseSettings(&Config{Upstream: u})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.version != tc.version || st.poolKey != tc.key {
+			t.Errorf("httpVersion %s: version %s, pool key %q; want %q", tc.version, st.version, st.poolKey, tc.key)
+		}
+	}
+
 	// A zero bound, which the schema admits, takes the default.
 	zero := newUpstream("orders", "10.0.0.1:80")
 	zero.Spec.ConnectTimeout = dur(0)
@@ -283,13 +314,17 @@ func TestParseSettingsDefaults(t *testing.T) {
 }
 
 // TestActivateReportsCleartextHops checks that activation sets the upstream
-// cleartext hop count: Upstreams without tls.
+// cleartext hop count: Upstreams without tls, those of h2c included.
 func TestActivateReportsCleartextHops(t *testing.T) {
 	srv := newTLSServer(t, status(http.StatusOK, ""))
 	f := newFixture(t)
 	secure := newUpstream("secure", srv.addr)
 	secure.Spec.TLS = &v1alpha1.UpstreamTLS{CACertificate: &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: v1alpha1.SecretProviderFile, Name: caRef().Name}}}
-	f.compile(caStore(srv.Server), Config{Upstream: newUpstream("plain", "10.0.0.1:80")}, Config{Upstream: secure}, Config{Upstream: newUpstream("plain2", "10.0.0.2:80")})
+	h2c := newUpstream("h2c", "10.0.0.2:80")
+	h2c.Spec.HTTPVersion = ptr(v1alpha1.UpstreamHTTPVersionH2C)
+	http3 := newUpstream("http3", "10.0.0.3:443")
+	http3.Spec.HTTPVersion, http3.Spec.TLS = ptr(v1alpha1.UpstreamHTTPVersionHTTP3), &v1alpha1.UpstreamTLS{}
+	f.compile(caStore(srv.Server), Config{Upstream: newUpstream("plain", "10.0.0.1:80")}, Config{Upstream: secure}, Config{Upstream: h2c}, Config{Upstream: http3})
 	if n := f.status.hopCount(catalog.HopUpstream); n != 2 {
 		t.Errorf("upstream cleartext hops = %d, want 2", n)
 	}
@@ -538,6 +573,64 @@ func TestPoolsCountAndCarry(t *testing.T) {
 	if conns != 1 {
 		t.Errorf("connections opened = %d across the reload, want 1 (pool carried)", conns)
 	}
+}
+
+// busyTransport is a transport that counts no connection as idle, as net/http
+// does while it still ends the HTTP/2 streams of attempts that are over.
+type busyTransport struct{ roundTripper }
+
+func (busyTransport) CloseIdleConnections() {}
+
+// TestPoolClosesWithItsLastAttempt checks that the connections of a retired
+// pool, one whose Endpoint or TLS setting left, close when its last attempt
+// ends, even those its transport still counts as busy, and not before; that a
+// connection whose dial outlived the pool closes at once; and that no attempt
+// gets a closed pool.
+func TestPoolClosesWithItsLastAttempt(t *testing.T) {
+	const addr = "10.0.0.1:80"
+	f := newFixture(t)
+	met := newMetrics()
+	u := f.upstream(f.compile(nil, Config{Upstream: newUpstream("orders", addr), Metrics: met.m}), "orders")
+	st, ok := u.rt.lookup(addr)
+	if !ok {
+		t.Fatal("no Endpoint state")
+	}
+	first := u.rt.poolFor(st, u.tls)
+	first.tr = busyTransport{first.tr}
+	if second := u.rt.poolFor(st, u.tls); second != first {
+		t.Fatal("two attempts got two pools")
+	}
+	open := func(p *pool) {
+		near, far := net.Pipe()
+		t.Cleanup(func() { _ = far.Close() })
+		p.track(near)
+	}
+	count := func(when string, want int64) {
+		t.Helper()
+		if active, idle := met.connections(); active != 0 || idle != want {
+			t.Errorf("%s: %d connections active and %d idle, want 0 and %d", when, active, idle, want)
+		}
+	}
+	open(first)
+	open(first)
+	first.retire()
+	count("retired with two attempts", 2)
+	first.done()
+	count("after the first attempt", 2)
+	first.done()
+	count("after the last attempt", 0)
+	open(first)
+	count("after a late dial", 0)
+	next := u.rt.poolFor(st, u.tls)
+	if next == first {
+		t.Fatal("an attempt got the closed pool")
+	}
+	next.tr = busyTransport{next.tr}
+	open(next)
+	next.done()
+	count("another pool without an attempt", 1)
+	next.retire()
+	count("retired without an attempt", 0)
 }
 
 // TestEgressGuard checks that Endpoint connections pass the egress guard:

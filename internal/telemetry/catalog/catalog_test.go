@@ -30,7 +30,7 @@ type family struct {
 
 const (
 	sc    = "status_class=1xx|2xx|3xx|4xx|5xx"
-	proto = "protocol=http1|http2"
+	proto = "protocol=http1|http2|http3"
 	// reqProto are the protocols a request counts under, sessionProto
 	// those of the ones measured as sessions.
 	reqProto     = proto + "|sse"

@@ -17,6 +17,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,9 +25,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
@@ -46,10 +49,38 @@ const (
 	// h2TLS is HTTP/2 over TLS on the https listener, negotiated by ALPN
 	// h2.
 	h2TLS
+	// h3 is HTTP/3 over QUIC on the UDP port of the https listener, which
+	// sets http3.
+	h3
 )
 
 // protos returns every client protocol.
-func protos() []proto { return []proto{h1, h1TLS, h2c, h2TLS} }
+func protos() []proto { return []proto{h1, h1TLS, h2c, h2TLS, h3} }
+
+// http3Item is the roadmap item that holds HTTP/3 toward clients, and h2c and
+// HTTP/3 toward Upstreams.
+func http3Item() milestone.Item { return milestone.Item{Milestone: 3, Track: milestone.HTTP3} }
+
+// servesHTTP3 reports whether the Node under test serves http3Item, which a
+// release build does not before the HTTP/3 track exits.
+func servesHTTP3() bool { return node.Serves(http3Item()) }
+
+// servedProtos returns the client protocols the Node under test serves, for a
+// case that holds them all at once.
+func servedProtos() []proto {
+	if servesHTTP3() {
+		return protos()
+	}
+	return slices.DeleteFunc(protos(), func(p proto) bool { return p == h3 })
+}
+
+// need skips t when the Node under test does not serve p.
+func (p proto) need(t testing.TB) {
+	t.Helper()
+	if p == h3 {
+		node.NeedServed(t, http3Item())
+	}
+}
 
 // String names the protocol.
 func (p proto) String() string {
@@ -62,16 +93,21 @@ func (p proto) String() string {
 		return "h2c"
 	case h2TLS:
 		return "h2"
+	case h3:
+		return "h3"
 	default:
 		return "proto(" + strconv.Itoa(int(p)) + ")"
 	}
 }
 
+// isH1 reports an HTTP/1.x protocol.
+func (p proto) isH1() bool { return p == h1 || p == h1TLS }
+
 // isH2 reports an HTTP/2 protocol.
 func (p proto) isH2() bool { return p == h2c || p == h2TLS }
 
-// isTLS reports a protocol over TLS.
-func (p proto) isTLS() bool { return p == h1TLS || p == h2TLS }
+// isTLS reports a protocol over TLS, which QUIC carries for HTTP/3.
+func (p proto) isTLS() bool { return p == h1TLS || p == h2TLS || p == h3 }
 
 // scheme returns the listener's scheme.
 func (p proto) scheme() string {
@@ -81,12 +117,17 @@ func (p proto) scheme() string {
 	return "http"
 }
 
-// via returns the Via entry the client hop adds on HTTP/1.1 or HTTP/2.
+// via returns the Via entry the client hop adds on HTTP/1.1, HTTP/2 or
+// HTTP/3.
 func (p proto) via() string {
-	if p.isH2() {
+	switch {
+	case p.isH2():
 		return "2 ruralz"
+	case p == h3:
+		return "3 ruralz"
+	default:
+		return "1.1 ruralz"
 	}
-	return "1.1 ruralz"
 }
 
 // Listener names of the suite's Bundles.
@@ -95,6 +136,8 @@ const (
 	plainListener = "web"
 	// secureListener is the https listener.
 	secureListener = "secure"
+	// namedListener is the https listener limited to namedHost.
+	namedListener = "named"
 )
 
 // gateway is one Node of a test and the means to reach it: its listener
@@ -108,7 +151,7 @@ type gateway struct {
 	creds  *credentials
 }
 
-// addr returns the loopback address of the listener p reaches.
+// addr returns the loopback address of the listener p reaches, UDP for h3.
 func (g *gateway) addr(p proto) string {
 	if p.isTLS() {
 		return g.node.Addr(secureListener)
@@ -121,12 +164,13 @@ type request struct {
 	// Method defaults to GET.
 	Method string
 	// Target is the request target: origin-form, "*" or, on HTTP/1.x,
-	// absolute-form. On HTTP/2 it is :path.
+	// absolute-form. On HTTP/2 and HTTP/3 it is :path.
 	Target string
-	// Host is the Host field on HTTP/1.x and :authority on HTTP/2;
-	// default the listener address.
+	// Host is the Host field on HTTP/1.x and :authority on HTTP/2 and
+	// HTTP/3; default the listener address.
 	Host string
-	// Header holds the fields in order; names are lowercased on HTTP/2.
+	// Header holds the fields in order; names are lowercased on HTTP/2 and
+	// HTTP/3.
 	Header [][2]string
 	// Body is sent with a declared length unless Chunked.
 	Body []byte
@@ -134,13 +178,14 @@ type request struct {
 	// length.
 	Trailer [][2]string
 	// Chunked sends the body without a declared length: chunked on
-	// HTTP/1.1, without content-length on HTTP/2.
+	// HTTP/1.1, without content-length on HTTP/2 and HTTP/3.
 	Chunked bool
 	// HTTP10 sends an HTTP/1.0 request on an HTTP/1.x protocol.
 	HTTP10 bool
 	// NoHost sends no Host field on HTTP/1.x.
 	NoHost bool
-	// Pseudo replaces the HTTP/2 pseudo-header fields when set.
+	// Pseudo replaces the pseudo-header fields of HTTP/2 and HTTP/3 when
+	// set.
 	Pseudo [][2]string
 }
 
@@ -209,10 +254,10 @@ func (r request) h1Body() []byte {
 	return b.Bytes()
 }
 
-// h2Fields returns the HTTP/2 header list of r: the pseudo-header fields,
-// then the regular fields lowercased, then content-length for a body sent
-// with a declared length.
-func (r request) h2Fields(p proto, authority string) [][2]string {
+// fieldList returns the HTTP/2 or HTTP/3 field list of r: the pseudo-header
+// fields, then the regular fields lowercased, then content-length for a body
+// sent with a declared length.
+func (r request) fieldList(p proto, authority string) [][2]string {
 	var out [][2]string
 	if r.Pseudo != nil {
 		out = append(out, r.Pseudo...)
@@ -240,7 +285,8 @@ type interim struct {
 
 // response is what the client saw of one exchange.
 type response struct {
-	// Proto is the response's protocol: HTTP/1.0, HTTP/1.1 or HTTP/2.0.
+	// Proto is the response's protocol: HTTP/1.0, HTTP/1.1, HTTP/2.0 or
+	// HTTP/3.0.
 	Proto   string
 	Interim []interim
 	// Status is 0 when no final response arrived.
@@ -251,8 +297,10 @@ type response struct {
 	// Close reports an HTTP/1.x response that carried Connection: close,
 	// which http.ReadResponse takes out of Header.
 	Close bool
-	// Reset is the RST_STREAM code of an HTTP/2 stream the server reset.
+	// Reset is the RST_STREAM code of an HTTP/2 stream the server reset, and
+	// H3Reset the RESET_STREAM code of an HTTP/3 one.
 	Reset     http2.ErrCode
+	H3Reset   http3.ErrCode
 	WasReset  bool
 	GoAway    http2.ErrCode
 	SawGoAway bool
@@ -268,7 +316,10 @@ func (r *response) String() string {
 	for _, i := range r.Interim {
 		fmt.Fprintf(&b, " [1xx %d]", i.Status)
 	}
-	if r.WasReset {
+	switch {
+	case r.WasReset && r.Proto == "HTTP/3.0":
+		fmt.Fprintf(&b, " RESET_STREAM %v", r.H3Reset)
+	case r.WasReset:
 		fmt.Fprintf(&b, " RST_STREAM %v", r.Reset)
 	}
 	if r.SawGoAway {
@@ -321,12 +372,22 @@ func wantProblem(t testing.TB, r *response, status int, code string) {
 	}
 }
 
-// wantPlain fails t unless r is a status answered by net/http itself,
-// before any handler: no problem document.
+// wantPlain fails t unless r is a status answered by net/http or, on HTTP/3,
+// quic-go itself, before any handler: no problem document.
 func wantPlain(t testing.TB, r *response, status int) {
 	t.Helper()
 	if r.Status != status || r.isProblem() {
-		t.Fatalf("response %v (%s), want net/http's plain %d", r, r.Header.Get("Content-Type"), status)
+		t.Fatalf("response %v (%s), want a plain %d of the protocol library", r, r.Header.Get("Content-Type"), status)
+	}
+}
+
+// wantMalformed fails t unless r is what an HTTP/3 request gets that RFC
+// 9114 section 4.1.2 calls malformed: its stream reset with H3_MESSAGE_ERROR,
+// without a response.
+func wantMalformed(t testing.TB, what string, r *response) {
+	t.Helper()
+	if !r.WasReset || r.H3Reset != http3.ErrCodeMessageError || r.Status != 0 {
+		t.Errorf("%s: response %v, want RESET_STREAM H3_MESSAGE_ERROR without a response", what, r)
 	}
 }
 
@@ -344,11 +405,16 @@ func (g *gateway) do(t testing.TB, p proto, req request) *response {
 	t.Helper()
 	ctx := guard(t, exchangeGuard)
 	var r *response
-	if p.isH2() {
+	switch {
+	case p.isH2():
 		c := g.dialH2(t, p)
 		defer c.close()
 		r = c.roundTrip(ctx, p, req)
-	} else {
+	case p == h3:
+		c := g.dialH3(t)
+		defer c.close()
+		r = c.roundTrip(ctx, req)
+	default:
 		c := g.dialH1(t, p)
 		defer c.close()
 		r = c.exchange(ctx, req.method(), req.h1Bytes(g.addr(p)))
@@ -374,8 +440,8 @@ func (g *gateway) capture(r *response) {
 // dialTimeout bounds a dial of the suite's clients.
 const dialTimeout = 10 * time.Second
 
-// dial opens a TCP connection to the listener of p, TLS with the ALPN
-// protocols alpn on a TLS protocol.
+// dial opens a TCP connection to the listener of p, which is not h3, TLS with
+// the ALPN protocols alpn on a TLS protocol.
 func (g *gateway) dial(t testing.TB, p proto, alpn ...string) net.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), dialTimeout)
@@ -879,7 +945,7 @@ func (c *h2Conn) sendBody(ctx context.Context, id uint32, body []byte, trailer [
 	return nil
 }
 
-// lowerFields lowercases the field names, as HTTP/2 requires.
+// lowerFields lowercases the field names, as HTTP/2 and HTTP/3 require.
 func lowerFields(fields [][2]string) [][2]string {
 	out := make([][2]string, len(fields))
 	for i, f := range fields {
@@ -901,7 +967,7 @@ func (c *h2Conn) roundTrip(ctx context.Context, p proto, req request) *response 
 // and trailer section, which a goroutine writes within the flow-control
 // windows until the stream closes.
 func (c *h2Conn) send(ctx context.Context, p proto, id uint32, req request) error {
-	fields := req.h2Fields(p, c.c.RemoteAddr().String())
+	fields := req.fieldList(p, c.c.RemoteAddr().String())
 	end := req.Body == nil && len(req.Trailer) == 0
 	if err := c.writeHeaders(id, fields, end); err != nil {
 		return err

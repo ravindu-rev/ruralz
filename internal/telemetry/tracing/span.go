@@ -408,6 +408,8 @@ func protocolVersion(p string) string {
 		return "1.0"
 	case "http2", "HTTP/2.0", "HTTP/2", "2":
 		return "2"
+	case "http3", "HTTP/3.0", "HTTP/3", "3":
+		return "3"
 	default:
 		return p
 	}

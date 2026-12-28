@@ -99,6 +99,13 @@ spec:
               containerPort: 8080
             - name: https
               containerPort: 8443
+              {{- /* In this order, as in the Service <release>-nodes. */ -}}
+              {{- if .Values.nodes.http3 }}
+              protocol: TCP
+            - name: http3
+              containerPort: 8443
+              protocol: UDP
+              {{- end }}
             - name: admin
               containerPort: 9901
           {{- include "ruralz.probes" $admin | trim | nindent 10 }}

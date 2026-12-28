@@ -614,6 +614,9 @@ func TestImagePortsAndDataDirectory(t *testing.T) {
 		for _, m := range regexp.MustCompile(`\*\*(\d+)\*\*`).FindAllStringSubmatch(row[i+1], -1) {
 			want = append(want, m[1]+"/tcp")
 		}
+		for _, m := range regexp.MustCompile(`\bUDP (\d+)\b`).FindAllStringSubmatch(row[i+1], -1) {
+			want = append(want, m[1]+"/udp")
+		}
 		slices.Sort(want)
 		if got := imageSpecNamed(t, name).Ports; !slices.Equal(got, want) {
 			t.Errorf("the %s image exposes %q, but foundation pack section 2 names %q", name, got, want)

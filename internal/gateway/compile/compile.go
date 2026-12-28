@@ -108,6 +108,9 @@ type Deps struct {
 	// must be safe for concurrent use; nil means the math/rand/v2 runtime
 	// generator.
 	Rand rand.Source
+	// FIPS is set on a Node in FIPS 140-3 mode, which refuses HTTP/3 on a
+	// listener and on an Upstream (docs/adr/0009-http-stack-net-http-quic-go.md).
+	FIPS bool
 	// Workers is the most Filter builds that run at once; zero means
 	// Pipeline.Workers(), as the Node's activation runs the pipeline.
 	Workers int

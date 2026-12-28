@@ -56,7 +56,7 @@ type Listener struct {
 	// +ruralz:minimum=1
 	// +ruralz:maximum=65535
 	Port int32 `json:"port"`
-	// HTTP3 adds HTTP/3 on UDP on the same port; https only. Planned (M3: HTTP/3); off in FIPS builds.
+	// HTTP3 adds HTTP/3 on UDP on the same port; https only, and not beside proxyProtocol: true. Planned (M3: HTTP/3); refused in FIPS 140-3 mode.
 	// +ruralz:planned=M3:http3
 	HTTP3 *bool `json:"http3,omitempty"`
 	// HTTP3AdvertisedPort is the UDP port clients reach, which Alt-Svc advertises where a balancer maps another UDP port to the listener's; default port. Only with http3: true. Planned (M3: HTTP/3).
@@ -65,7 +65,7 @@ type Listener struct {
 	// +ruralz:minimum=1
 	// +ruralz:maximum=65535
 	HTTP3AdvertisedPort *int32 `json:"http3AdvertisedPort,omitempty"`
-	// ProxyProtocol, when true, requires PROXY protocol v2 on this listener.
+	// ProxyProtocol, when true, requires PROXY protocol v2 on this listener; not beside http3: true.
 	// +ruralz:default=false
 	// +ruralz:impact=security
 	ProxyProtocol *bool `json:"proxyProtocol,omitempty"`

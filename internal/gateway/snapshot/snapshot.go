@@ -169,12 +169,18 @@ type Listener struct {
 	// Hostnames limits the listener; empty accepts any host.
 	Hostnames []string
 	// TLS is set for https.
-	TLS     *ListenerTLS
+	TLS *ListenerTLS
+	// HTTP3 serves HTTP/3 on the UDP port of the same number; https only.
+	HTTP3 bool
+	// AltSvc is the Alt-Svc field of every HTTP/1.1 and HTTP/2 response,
+	// which sends clients to HTTP/3: one value, read-only, or nil without
+	// HTTP3.
+	AltSvc  []string
 	Metrics *emit.ListenerMetrics
 }
 
 // ListenerKey is the identity that decides whether a Hot Reload needs a
-// new socket: TLS and hostnames changes never do.
+// new TCP socket: TLS, hostnames and HTTP/3 changes never do.
 type ListenerKey struct {
 	Name          string
 	Port          int
@@ -513,7 +519,7 @@ type Outbound struct {
 	// Via is the entry every leg request gains after the Via entries the
 	// client sent (docs/architecture/07-multi-protocol.md "HTTP
 	// intermediary behavior"): the client hop's protocol version and the
-	// pseudonym ruralz, such as "1.1 ruralz" or "2 ruralz"; "" adds none,
+	// pseudonym ruralz: "1.1 ruralz", "2 ruralz" or "3 ruralz"; "" adds none,
 	// as for a Response Cache replay, which has no client hop.
 	Via string
 	// Trailer is the client request's trailer section

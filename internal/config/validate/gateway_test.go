@@ -66,8 +66,10 @@ func TestChunkCap(t *testing.T) {
 }
 
 // TestListenerHTTP3: http3 needs an https listener, since HTTP/3 has no
-// cleartext form, and http3AdvertisedPort a listener that serves HTTP/3,
-// which any other would ignore (RZ-CFG-005 at the field).
+// cleartext form, and one without proxyProtocol, since a QUIC connection
+// carries no PROXY protocol header; http3AdvertisedPort needs a listener
+// that serves HTTP/3, which any other would ignore (RZ-CFG-005 at the
+// field).
 func TestListenerHTTP3(t *testing.T) {
 	const http = "    - name: https\n" // where the http listener ends
 	tests := []struct {
@@ -77,6 +79,12 @@ func TestListenerHTTP3(t *testing.T) {
 		{"https", "      tls:\n", "      http3: true\n", ""},
 		{"https with an advertised port", "      tls:\n", "      http3: true\n      http3AdvertisedPort: 443\n", ""},
 		{"http with http3 off", http, "      http3: false\n", ""},
+		{"https with proxyProtocol off", "      tls:\n", "      http3: true\n      proxyProtocol: false\n", ""},
+		{"proxyProtocol with http3 off", "      tls:\n", "      http3: false\n      proxyProtocol: true\n", ""},
+		{
+			"proxyProtocol", "      tls:\n", "      http3: true\n      proxyProtocol: true\n",
+			`spec.listeners[name=https].http3: listener "https" requires a PROXY protocol header on every connection, which an HTTP/3 connection cannot carry (remove http3, or serve it on a listener without proxyProtocol)`,
+		},
 		{
 			"http", http, "      http3: true\n",
 			`spec.listeners[name=http].http3: listener "http" has protocol http, and HTTP/3 runs over TLS only (use protocol https, or remove http3)`,

@@ -16,12 +16,12 @@
 // controllable-clock build (the build tag ruralz_testclock) and a preview
 // build, which serves the whole milestone in progress (the build tag
 // ruralz_preview), or takes the build RURALZ_TEST_BIN_DIR names. Every test
-// runs its Nodes on the
-// process harness, internal/testkit/topology: a private test render, admin
-// TLS, and one clock the test advances. Against a release build in
-// RURALZ_TEST_BIN_DIR the topology runs in real time, and the cases that
-// need the controllable clock, or an item that release does not serve, skip
-// with a reason (needsTestClock, binaries.Set.NeedServed).
+// runs its Nodes on the process harness, internal/testkit/topology: a
+// private test render, admin TLS, and one clock the test advances. Against a
+// release build in RURALZ_TEST_BIN_DIR the topology runs in real time, and
+// the cases that need the controllable clock, or an item that release does
+// not serve, such as HTTP/3, skip with a reason (needsTestClock,
+// binaries.Set.NeedServed).
 //
 // # Cases
 //
@@ -29,10 +29,11 @@
 // "Listeners and protocols" and "Error response format",
 // docs/architecture/08-security-and-identity.md "Request hardening" and
 // docs/architecture/07-multi-protocol.md "HTTP intermediary behavior", on
-// every client protocol: HTTP/1.1, HTTP/1.1 over TLS, h2c and HTTP/2 over
-// TLS. A case whose behavior crosses the hop (framing, trailers,
-// hop-by-hop fields, 1xx) runs on every pairing with an http Upstream over
-// HTTP/1.1, HTTP/1.1 over TLS and HTTP/2 over TLS.
+// every client protocol: HTTP/1.1, HTTP/1.1 over TLS, h2c, HTTP/2 over TLS
+// and HTTP/3. A case whose behavior crosses the hop (framing, trailers,
+// hop-by-hop fields, 1xx, resets and aborts) runs on every pairing with an
+// http Upstream over HTTP/1.1, HTTP/1.1 over TLS, h2c, HTTP/2 over TLS and
+// HTTP/3.
 //
 // Event streams: docs/architecture/07-multi-protocol.md "Server-Sent Events"
 // and the HTTP and SSE column of "Termination per protocol", one step at a
@@ -50,17 +51,30 @@
 // "Bounded resources" and the settings the Node advertises, and the one
 // GOAWAY of a Drain with the rest of its listener shutdown.
 //
+// HTTP/3 frames: the same for the HTTP/3 rows, with a client on QUIC alone,
+// and the GOAWAY and the close of a Drain on that side.
+//
+// HTTP/3 listeners: discovery through Alt-Svc, Hot Reloads that keep
+// HTTP/3, change it and turn it on and off, a binary upgrade, and the
+// refusal in FIPS 140-3 mode.
+//
+// Upstream HTTP versions: what each httpVersion gives, without a fallback
+// to another one.
+//
 // Timeouts: ReadHeaderTimeout, IdleTimeout, the body read and write
 // deadlines and the pre-routing write deadline, in real time and in
 // parallel, each expiry asserted between its value and its value plus 2 s:
-// the Go runtime enforces socket deadlines on the real clock in every
-// build.
+// the Go runtime enforces socket deadlines, and quic-go those of a QUIC
+// connection, on the real clock in every build.
 //
-// The clients are the suite's own: raw HTTP/1.x connections and an HTTP/2
-// client on the Framer, so a case can send what net/http's client never
-// would and see every interim response, trailer field and frame. The
-// Upstreams are in-process net/http servers (origin) that record what
-// crossed the hop.
+// External suites: h2spec and h3spec, the clients that make tools installs,
+// with a list of the cases left out and the reason of each.
+//
+// The other clients are the suite's own: raw HTTP/1.x connections, an HTTP/2
+// client on the Framer and an HTTP/3 client on quic-go's streams, so a case
+// can send what no HTTP library would and see every interim response,
+// trailer field and frame. The Upstreams are in-process servers of net/http
+// and, for HTTP/3, of quic-go (origin) that record what crossed the hop.
 package protocol
 
 import (
@@ -103,6 +117,12 @@ func runSuite(m *testing.M) int {
 		return 1
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
+	// quic-go warns on stderr when the kernel caps the receive buffer of a
+	// socket, which costs the suite's own clients and origins nothing.
+	if err := os.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true"); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "protocol: %v\n", err)
+		return 1
+	}
 	root, err := binaries.RepoRoot(".")
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "protocol: %v\n", err)

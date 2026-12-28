@@ -49,6 +49,10 @@ nodes:
   # path of a Bundle, such as /etc/ruralzd/files/bundle.yaml. Empty is this
   # release's Ruralz Control.
   config: ""
+  # Adds UDP 8443 to the Service and the pods, for the HTTP/3 of an https
+  # listener with http3: true. The Service then needs a load balancer that
+  # serves TCP and UDP at one address.
+  http3: false
   image:
     # Tag of ghcr.io/ravindu-rev/ruralzd, as control.image.tag. An upgrade
     # moves Ruralz Control first: pin the running version here until then.

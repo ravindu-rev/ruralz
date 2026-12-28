@@ -255,9 +255,9 @@ const maxUnwrap = 8
 
 // PeerOf returns the connection peer of c for the client-address rule: it
 // follows NetConn() wrappers (a *tls.Conn, a counting wrapper) down to a
-// *Conn and returns its Peer; without one it returns c's remote TCP
-// address, unmapped and without zone, or the zero AddrPort when c is not a
-// TCP connection.
+// *Conn and returns its Peer; without one it returns c's remote TCP address,
+// or UDP address for a QUIC connection, unmapped and without zone, or the
+// zero AddrPort when c has neither.
 func PeerOf(c net.Conn) netip.AddrPort {
 	if c == nil {
 		return netip.AddrPort{}
@@ -278,12 +278,14 @@ func PeerOf(c net.Conn) netip.AddrPort {
 	return addrPortOf(c.RemoteAddr())
 }
 
-// addrPortOf converts a TCP address, unmapped and without zone.
+// addrPortOf converts a TCP or UDP address, unmapped and without zone.
 func addrPortOf(a net.Addr) netip.AddrPort {
 	switch v := a.(type) {
 	case nil:
 		return netip.AddrPort{}
 	case *net.TCPAddr:
+		return normalizeAddrPort(v.AddrPort())
+	case *net.UDPAddr:
 		return normalizeAddrPort(v.AddrPort())
 	}
 	if a.Network() != "tcp" && a.Network() != "tcp4" && a.Network() != "tcp6" {

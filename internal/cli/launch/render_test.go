@@ -23,15 +23,17 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // sharedPipeline is the pipeline of every render test: every binary's
-// checks and CEL compiler on a fake clock. Compiling the schema views
-// takes a while, so the tests share it.
+// checks and CEL compiler on a fake clock, serving the milestone in progress
+// too. Compiling the schema views takes a while, so the tests share it.
 var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 	c, err := cel.New()
 	if err != nil {
@@ -39,7 +41,8 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 	}
 	return pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: runtime.GOMAXPROCS(0),
-		Now: clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)).Now,
+		Now:      clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)).Now,
+		Registry: registry.NewFor(milestone.Preview()),
 	})
 })
 
@@ -279,6 +282,16 @@ func TestRenderBundle(t *testing.T) {
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
+
+// TestRenderHTTP3: a listener with http3 is reported as one, so the CLI also
+// checks its UDP port.
+func TestRenderHTTP3(t *testing.T) {
+	src := writeTestFile(t, t.TempDir(), "bundle.yaml", strings.Replace(testBundle, "port: 8443\n", "port: 8443\n      http3: true\n", 1))
+	rend := mustRender(t, NewRenderer(testPipeline(t), newTestWorkspace(t), Request{Source: src}))
+	if len(rend.Listeners) != 2 || rend.Listeners[0].HTTP3 || !rend.Listeners[1].HTTP3 {
+		t.Errorf("listeners %+v, want HTTP/3 on secure alone", rend.Listeners)
+	}
+}
 
 // TestRenderMemoryStateStore: the Gateway's stateStore becomes driver
 // memory, its redis URL reference gone.

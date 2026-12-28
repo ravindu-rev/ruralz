@@ -44,20 +44,31 @@
 //
 // # Connection pools
 //
-// Pools are keyed by protocol, TLS setting (SNI and secret references,
-// never values), connection bounds (connectTimeout, tls.handshakeTimeout,
-// healthCheck.pingTimeout) and Endpoint, and carried across Hot Reloads
-// that keep the key. A pool is an http.Transport whose dialer reaches only
+// Pools are keyed by protocol, httpVersion, TLS setting (SNI and secret
+// references, never values), connection bounds (connectTimeout,
+// tls.handshakeTimeout, healthCheck.pingTimeout) and Endpoint, and carried
+// across Hot Reloads that keep the key. The dialer of a pool reaches only
 // its Endpoint: the cached addresses in answer order within one
-// connectTimeout (1 s by default), each through the egress guard; TLS
+// connectTimeout (1 s by default), each through the egress guard, and TLS
 // within tls.handshakeTimeout (2 s by default) with the rotating client
-// configuration, h2 or http/1.1 by ALPN; cleartext is HTTP/1.1. HTTP/2
-// connections ping after 1 s of silence (health.PingAfter, fixed) and
-// close after healthCheck.pingTimeout (5 s by default) unanswered; a
-// server's stream limit opens another connection. The transport never asks for or decodes compression,
-// and caps a response header block at the client header ceiling, 256 KiB
-// (MaxResponseHeaderBytes). Connections count in
-// ruralz_upstream_pool_connections, active while an attempt uses them.
+// configuration.
+//
+// httpVersion decides what a pool speaks
+// (docs/architecture/07-multi-protocol.md "Upstream HTTP versions"). With
+// auto it is an http.Transport, for HTTP/1.1 in cleartext and for h2 or
+// http/1.1 by ALPN over TLS; with h2c an http.Transport for HTTP/2 alone,
+// with prior knowledge and without TLS; with http3 an h3.Pool on quic-go.
+// Nothing probes and nothing falls back: an Endpoint that speaks another
+// version fails the attempt. A QUIC handshake is dial and TLS handshake in
+// one, so connectTimeout bounds it until a server answers and
+// tls.handshakeTimeout from there on.
+//
+// HTTP/2 and HTTP/3 connections ping after 1 s of silence (health.PingAfter,
+// fixed) and close after healthCheck.pingTimeout (5 s by default)
+// unanswered; a server's stream limit opens another connection. No pool asks
+// for or decodes compression, and each caps a response header block at the
+// client header ceiling, 256 KiB (MaxResponseHeaderBytes). Connections count
+// in ruralz_upstream_pool_connections, active while an attempt uses them.
 // Idle connections close after 90 s (IdleConnTimeout).
 //
 // # The attempt loop

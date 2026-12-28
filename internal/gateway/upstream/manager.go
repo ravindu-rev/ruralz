@@ -504,7 +504,7 @@ func (rt *runtime) tlsEntry(st *settings, secrets secret.Store) (*tlsEntry, erro
 		e.refs++
 		return e, nil
 	}
-	e := &tlsEntry{key: st.poolKey, maxConns: st.res.Bulkhead.MaxConnections, conn: st.conn}
+	e := &tlsEntry{key: st.poolKey, version: st.version, maxConns: st.res.Bulkhead.MaxConnections, conn: st.conn}
 	if st.tls != nil {
 		cfg, err := tlsconf.Upstream(*st.tls, secrets)
 		if err != nil {

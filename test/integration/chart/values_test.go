@@ -78,6 +78,7 @@ func TestRefusedValues(t *testing.T) {
 		{"an unknown field of a scaling rule", []string{"--set-json", `nodes.autoscaling.behavior.scaleDown={"policy":[]}`}, "at '/nodes/autoscaling/behavior/scaleDown': additional properties 'policy' not allowed"},
 		{"a number as text", []string{"--set-string", "control.replicas=3"}, "at '/control/replicas': got string, want integer"},
 		{"text as a switch", []string{"--set-string", "control.enabled=true"}, "at '/control/enabled': got string, want boolean"},
+		{"a mapping as the switch of HTTP/3", []string{"--set", "nodes.http3.enabled=true"}, "at '/nodes/http3': got object, want boolean"},
 		{"a mapping as a list", []string{"--set", "nodes.rbac.discoveryNamespaces.shop=true"}, "at '/nodes/rbac/discoveryNamespaces': got object, want array"},
 		{"no replica", []string{"--set", "control.replicas=0"}, "at '/control/replicas': minimum: got 0, want 1"},
 		{"no Node", []string{"--set", "nodes.autoscaling.minReplicas=0"}, "at '/nodes/autoscaling/minReplicas': minimum: got 0, want 1"},

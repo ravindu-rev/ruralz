@@ -454,7 +454,7 @@ func TestVerifyImage(t *testing.T) {
 		{"user", func(s *platformFixture) { s.configOf()["User"] = "0:0" }, `USER "0:0", want 65532:65532`},
 		{
 			"ports", func(s *platformFixture) { s.configOf()["ExposedPorts"].(map[string]any)["22/tcp"] = map[string]any{} },
-			"exposes [22/tcp 8080/tcp 8443/tcp 9901/tcp], want [8080/tcp 8443/tcp 9901/tcp]",
+			"exposes [22/tcp 8080/tcp 8443/tcp 8443/udp 9901/tcp], want [8080/tcp 8443/tcp 8443/udp 9901/tcp]",
 		},
 		{"entrypoint", func(s *platformFixture) { s.configOf()["Entrypoint"] = []any{"/bin/sh"} }, `entrypoint ["/bin/sh"]`},
 		{"command", func(s *platformFixture) { s.configOf()["Cmd"] = []any{"--help"} }, `and command ["--help"], want [/usr/local/bin/ruralzd] alone`},

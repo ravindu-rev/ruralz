@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -145,7 +146,7 @@ type Topology struct {
 	ports     map[int]bool // every port handed out
 	// held keeps the ports handed out bound until the teardown
 	// (freePort).
-	held   []*reuseport.Socket
+	held   []io.Closer
 	stores map[string]*StateStore
 	// trusted are the CAs TrustCA added to the bundle, PEM.
 	trusted    [][]byte
@@ -354,15 +355,14 @@ func (t *Topology) writeBundle() error {
 }
 
 // freePort returns a loopback port free on 127.0.0.1 and, where the host
-// has IPv6, on ::1 (a Node under RURALZ_BIND_LOOPBACK binds both) that the
-// topology has not handed out before. On Linux the topology holds the port
-// until its teardown with sockets bound to it that never listen
-// (reservePort): the kernel gives a bound port to no connection's
-// ephemeral port and no bind of port 0, while a Node, whose sockets set
-// SO_REUSEADDR, binds it and listens all the same. So no other socket
-// takes the port between the render that names it and the Node's bind.
+// has IPv6, on ::1 (a Node under RURALZ_BIND_LOOPBACK binds both), for TCP
+// and for UDP, which a listener with http3 binds as well, that the topology
+// has not handed out before. On Linux the topology holds the port until its
+// teardown (reservePort), so no other socket takes it between the render
+// that names it and the Node's bind.
 func (t *Topology) freePort(ctx context.Context) (int, error) {
-	const attempts = 100
+	// Windows reserves whole blocks of ports, others for UDP than for TCP.
+	const attempts = 1024
 	for range attempts {
 		port, held, err := reservePort(ctx)
 		if errors.Is(err, syscall.EADDRINUSE) {
@@ -391,12 +391,15 @@ func (t *Topology) freePort(ctx context.Context) (int, error) {
 }
 
 // reservePort binds sockets that never listen to 127.0.0.1 on a port the
-// kernel picks and, where the host has IPv6, to ::1 on the same port, and
-// returns the port and the sockets holding it; an error matching
-// syscall.EADDRINUSE means ::1 already uses the port. Where only listening
-// sockets bind (reuseport.Bind is Linux only), it probes the port with
-// listeners it closes at once and holds nothing.
-func reservePort(ctx context.Context) (int, []*reuseport.Socket, error) {
+// kernel picks and, where the host has IPv6, to ::1 on the same port, holds
+// the UDP port of that number (holdUDP), and returns the port and the
+// sockets holding it. The kernel gives a bound port to no connection's
+// ephemeral port and no bind of port 0, while a Node, whose sockets set
+// SO_REUSEADDR, binds it and listens all the same. An error matching
+// syscall.EADDRINUSE means ::1 or a UDP socket already uses the port. Where
+// only listening sockets bind (reuseport.Bind is Linux only), it probes the
+// port with sockets it closes at once and holds nothing.
+func reservePort(ctx context.Context) (int, []io.Closer, error) {
 	v4, err := reuseport.Bind(ctx, "127.0.0.1:0")
 	if errors.Is(err, errors.ErrUnsupported) {
 		port, err := probePort(ctx)
@@ -405,23 +408,64 @@ func reservePort(ctx context.Context) (int, []*reuseport.Socket, error) {
 	if err != nil {
 		return 0, nil, err
 	}
+	held := []io.Closer{v4}
 	port := v4.Addr().(*net.TCPAddr).Port
 	v6, err := reuseport.Bind(ctx, net.JoinHostPort("::1", strconv.Itoa(port)))
 	switch {
 	case err == nil:
-		return port, []*reuseport.Socket{v4, v6}, nil
+		held = append(held, v6)
 	case errors.Is(err, syscall.EADDRINUSE):
-		_ = v4.Close()
+		closeAll(held)
 		return 0, nil, err
-	default:
-		// Any other failure means the host has no IPv6 loopback.
-		return port, []*reuseport.Socket{v4}, nil
 	}
+	// Any other failure means the host has no IPv6 loopback.
+	udp, err := holdUDP(ctx, port)
+	if err != nil {
+		closeAll(held)
+		return 0, nil, err
+	}
+	return port, append(held, udp), nil
+}
+
+// holdUDP holds a UDP port that is free on 127.0.0.1 and on ::1 for the Node
+// that binds it there, until the socket it returns closes. UDP has no bind
+// without its receiving, so the holder has another loopback address,
+// 127.0.0.2, and shares its port with nobody: the kernel then gives the port
+// to no socket that sends before it binds and to no bind of port 0 on every
+// address, those of quic-go's clients included. A test's own UDP server on
+// 127.0.0.1 takes the number of a TCP port it holds, which is never one the
+// topology holds. An error matching syscall.EADDRINUSE means that a socket
+// uses the port.
+func holdUDP(ctx context.Context, port int) (net.PacketConn, error) {
+	holder, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp4", net.JoinHostPort("127.0.0.2", strconv.Itoa(port)))
+	if err != nil {
+		return nil, err
+	}
+	if err := probeUDP(ctx, port); err != nil {
+		_ = holder.Close()
+		return nil, err
+	}
+	return holder, nil
+}
+
+// probeUDP binds the UDP port on 127.0.0.1 and, where the host has IPv6, on
+// ::1 with sockets it closes at once, and returns why it could not.
+func probeUDP(ctx context.Context, port int) error {
+	if err := reuseport.ProbeUDP(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); err != nil {
+		return err
+	}
+	err := reuseport.ProbeUDP(ctx, net.JoinHostPort("::1", strconv.Itoa(port)))
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return err
+	}
+	// Any other failure means the host has no IPv6 loopback.
+	return nil
 }
 
 // probePort returns a port free on 127.0.0.1 and, where the host has
-// IPv6, on ::1, found with listeners it closes at once; an error matching
-// syscall.EADDRINUSE means ::1 already uses the port.
+// IPv6, on ::1, for TCP and UDP, found with sockets it closes at once; an
+// error matching syscall.EADDRINUSE means that the port the kernel picked for
+// TCP on 127.0.0.1 is not free elsewhere.
 func probePort(ctx context.Context) (int, error) {
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -437,6 +481,9 @@ func probePort(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	// Any other failure means the host has no IPv6 loopback.
+	if err := probeUDP(ctx, port); err != nil {
+		return 0, fmt.Errorf("%w: %w", syscall.EADDRINUSE, err)
+	}
 	return port, nil
 }
 

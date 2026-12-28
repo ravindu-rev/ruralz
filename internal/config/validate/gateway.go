@@ -192,8 +192,9 @@ func (u *unit) chunkCap(l *v1alpha1.Limits) {
 // listeners checks each listener of g: its own port, not the admin port
 // (admin.port, else its default); tls with at least one certificate on an
 // https listener and no tls on an http one, which ignores it; http3 on an
-// https listener only, and http3AdvertisedPort only with it; hostnames in
-// the match.hosts forms.
+// https listener only, and not with proxyProtocol, whose header a QUIC
+// connection cannot carry; http3AdvertisedPort only with http3; hostnames
+// in the match.hosts forms.
 func (u *unit) listeners(g *v1alpha1.Gateway) {
 	admin := setting{value: u.v.defaults.adminPort}
 	if a := g.Spec.Admin; a != nil && a.Port != nil {
@@ -236,6 +237,10 @@ func (u *unit) listeners(g *v1alpha1.Gateway) {
 		case http3 && li.Protocol != v1alpha1.ListenerProtocolHTTPS:
 			u.report(CodeSchema, lp.Append(diag.Field("http3")),
 				"listener "+quote(li.Name)+" has protocol "+string(li.Protocol)+", and HTTP/3 runs over TLS only", "use protocol https, or remove http3", nil)
+		case http3 && li.ProxyProtocol != nil && *li.ProxyProtocol:
+			u.report(CodeSchema, lp.Append(diag.Field("http3")),
+				"listener "+quote(li.Name)+" requires a PROXY protocol header on every connection, which an HTTP/3 connection cannot carry",
+				"remove http3, or serve it on a listener without proxyProtocol", nil)
 		case !http3 && li.HTTP3AdvertisedPort != nil:
 			u.report(CodeSchema, lp.Append(diag.Field("http3AdvertisedPort")),
 				"listener "+quote(li.Name)+" advertises a port for HTTP/3 without http3: true, which would serve it", "set http3: true, or remove http3AdvertisedPort", nil)

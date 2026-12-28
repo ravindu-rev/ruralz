@@ -66,6 +66,7 @@ func TestViaEntryAndProtocol(t *testing.T) {
 		{1, 0, "1.0 ruralz", protoHTTP1, emit.ProtoHTTP1},
 		{1, 1, "1.1 ruralz", protoHTTP1, emit.ProtoHTTP1},
 		{2, 0, "2 ruralz", protoHTTP2, emit.ProtoHTTP2},
+		{3, 0, "3 ruralz", protoHTTP3, emit.ProtoHTTP3},
 	}
 	for _, tt := range tests {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)

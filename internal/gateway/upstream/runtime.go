@@ -209,24 +209,25 @@ func (rt *runtime) dropPoolLocked(st *epState, e *tlsEntry) {
 }
 
 // poolFor returns st's pool of e, building it on first use (once per
-// Endpoint and TLS setting).
+// Endpoint and TLS setting), held for an attempt that ends with pool.done.
 func (rt *runtime) poolFor(st *epState, e *tlsEntry) *pool {
-	if p := st.pools.Load().find(e); p != nil {
+	if p := st.pools.Load().find(e); p != nil && p.take() {
 		return p
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	l := st.pools.Load()
-	if p := l.find(e); p != nil {
+	if p := l.find(e); p != nil && p.take() {
 		return p
 	}
 	p := newPool(rt, st, e)
 	if st.removed.Load() || e.refs <= 0 || rt.closed {
 		// An attempt that selected the Endpoint just before it left keeps a
 		// pool of its own, closed when it ends.
-		p.retired.Store(true)
+		p.state.Store(poolRetired | 1)
 		return p
 	}
+	p.state.Store(1)
 	next := &poolList{pools: append(slices.Clip(l.list()), p)}
 	st.pools.Store(next)
 	return p

@@ -155,12 +155,13 @@ func (st *state) replyHead(hdr http.Header, reply *snapshot.Reply, now time.Time
 // nodeFields puts the fields the Node adds to every response in hdr, the
 // header section of the response st recorded: its Date on a generated
 // response and on a forwarded one without its own, as an Upstream's passes
-// (docs/architecture/07-multi-protocol.md "HTTP intermediary behavior"), and
-// the applied limits.
+// (docs/architecture/07-multi-protocol.md "HTTP intermediary behavior"), the
+// listener's Alt-Svc and the applied limits.
 func (st *state) nodeFields(hdr http.Header, now time.Time) {
 	if st.generated || len(hdr[headerDate]) == 0 {
 		hdr[headerDate] = st.h.date.get(now)
 	}
+	altSvcField(hdr, st.lis, st.proto)
 	st.rateLimitFields(hdr, st.status)
 }
 
@@ -459,6 +460,7 @@ func (h *Handler) writeBareProblem(w http.ResponseWriter, r *http.Request, code 
 	hdr[headerCacheControl] = []string{noStore}
 	hdr[headerContentLength] = []string{strconv.Itoa(len(doc))}
 	hdr[headerDate] = h.date.get(h.clk.Now())
+	h.altSvcBare(hdr, r)
 	w.WriteHeader(status)
 	if bodyAllowed(r.Method, status) {
 		_, _ = w.Write(doc)

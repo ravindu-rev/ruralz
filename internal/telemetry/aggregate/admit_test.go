@@ -32,8 +32,8 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 			catalog.HTTPRequestBodyBytes:                1,
 			catalog.HTTPResponseBodyBytes:               1,
 			catalog.HTTPActiveRequests:                  1,
-			catalog.ListenerOpenConnections:             2,
-			catalog.ListenerConnectionsTotal:            6,
+			catalog.ListenerOpenConnections:             3,
+			catalog.ListenerConnectionsTotal:            9,
 			catalog.ListenerTLSHandshakeDurationSeconds: 1,
 		}
 		for name, n := range want {

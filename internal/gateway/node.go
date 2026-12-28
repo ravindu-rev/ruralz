@@ -5,6 +5,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/fips140"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -501,7 +502,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: n.artifacts,
 		PinnedImages: n.artifacts.Pinned(), Secrets: n.res, LookupEnv: n.p.lookupEnv,
 		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: meter, Status: rt, Clock: clk,
-		Logger: rt.Logger(componentCompile), Replayer: replayer,
+		Logger: rt.Logger(componentCompile), Replayer: replayer, FIPS: fips140.Enabled(),
 	})
 	if err != nil {
 		return fail("snapshot compiler: %w", err)

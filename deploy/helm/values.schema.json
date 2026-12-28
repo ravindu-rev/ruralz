@@ -804,6 +804,10 @@
           "type": "string",
           "pattern": "^(|ruralz-control://[^/@?#]+:[0-9]+|oci://.+|/.+)$"
         },
+        "http3": {
+          "description": "Whether the Service and the pods have UDP 8443, which carries HTTP/3.",
+          "type": "boolean"
+        },
         "image": {
           "description": "The image ghcr.io/ravindu-rev/ruralzd.",
           "$ref": "#/$defs/image"

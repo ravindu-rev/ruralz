@@ -14,7 +14,8 @@
 // Every ceiling is fixed: there is no adaptive limiter.
 // The request path uses only atomics; the connection limiter blocks the
 // accept loop (never a request goroutine) behind a mutex, and only an
-// accept loop holding a connection waits for a slot.
+// accept loop holding a TCP connection waits for a slot: a QUIC connection
+// takes its slots at once or is refused.
 package admission
 
 import (
@@ -35,6 +36,10 @@ const (
 	// DefaultConnections is the Node-wide client connection ceiling across
 	// all client listeners.
 	DefaultConnections = 20_000
+	// QUICSlots is how many slots of DefaultConnections one QUIC connection
+	// takes: its worst case is 9.25 MiB, 16 × the 592 KiB of an HTTP/2
+	// connection, so at most 1,250 are open.
+	QUICSlots = 16
 	// AdminConnections is the admin listener's own connection ceiling; the
 	// admin listener is not counted against DefaultConnections.
 	AdminConnections = 256

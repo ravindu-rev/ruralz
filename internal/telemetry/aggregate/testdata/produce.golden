@@ -51,6 +51,21 @@ ruralz_http_listener_requests_total{listener="internal",origin="dependency",prot
 ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http2",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http3",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http3",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http3",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="sse",status_class="1xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="sse",status_class="1xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="sse",status_class="1xx"} 0 start=0s
@@ -96,6 +111,21 @@ ruralz_http_listener_requests_total{listener="public",origin="dependency",protoc
 ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http2",status_class="5xx"} 1 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http3",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http3",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http3",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="sse",status_class="1xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="node",protocol="sse",status_class="1xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="sse",status_class="1xx"} 0 start=0s
@@ -138,8 +168,10 @@ ruralz_http_active_requests{listener="public"} 1 start=0s
 # ruralz_listener_open_connections gauge {connections}
 ruralz_listener_open_connections{listener="internal",protocol="http1"} 0 start=0s
 ruralz_listener_open_connections{listener="internal",protocol="http2"} 0 start=0s
+ruralz_listener_open_connections{listener="internal",protocol="http3"} 0 start=0s
 ruralz_listener_open_connections{listener="public",protocol="http1"} 2 start=0s
 ruralz_listener_open_connections{listener="public",protocol="http2"} 0 start=0s
+ruralz_listener_open_connections{listener="public",protocol="http3"} 0 start=0s
 # ruralz_listener_connections_total counter {connections} monotonic=true cumulative=true
 ruralz_listener_connections_total{listener="internal",protocol="http1",result="accepted"} 0 start=0s
 ruralz_listener_connections_total{listener="internal",protocol="http1",result="tls_failure"} 0 start=0s
@@ -147,12 +179,18 @@ ruralz_listener_connections_total{listener="internal",protocol="http1",result="r
 ruralz_listener_connections_total{listener="internal",protocol="http2",result="accepted"} 0 start=0s
 ruralz_listener_connections_total{listener="internal",protocol="http2",result="tls_failure"} 0 start=0s
 ruralz_listener_connections_total{listener="internal",protocol="http2",result="refused"} 0 start=0s
+ruralz_listener_connections_total{listener="internal",protocol="http3",result="accepted"} 0 start=0s
+ruralz_listener_connections_total{listener="internal",protocol="http3",result="tls_failure"} 0 start=0s
+ruralz_listener_connections_total{listener="internal",protocol="http3",result="refused"} 0 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http1",result="accepted"} 3 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http1",result="tls_failure"} 0 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http1",result="refused"} 0 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http2",result="accepted"} 0 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http2",result="tls_failure"} 0 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http2",result="refused"} 0 start=0s
+ruralz_listener_connections_total{listener="public",protocol="http3",result="accepted"} 0 start=0s
+ruralz_listener_connections_total{listener="public",protocol="http3",result="tls_failure"} 0 start=0s
+ruralz_listener_connections_total{listener="public",protocol="http3",result="refused"} 0 start=0s
 # ruralz_listener_tls_handshake_duration_seconds histogram s bounds=[0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 60] cumulative=true
 ruralz_listener_tls_handshake_duration_seconds{listener="internal"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_listener_tls_handshake_duration_seconds{listener="public"} count=1 sum=0.003 buckets=[0 1 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
@@ -728,7 +766,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_events_total"
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_logs_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_sse_buffered_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 2257 start=0s
+ruralz_telemetry_series{state="live"} 2295 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s

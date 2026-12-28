@@ -14,15 +14,16 @@
 // Each Node serves its own private test render of a rendered Bundle, as
 // ruralz test run --bundle does (docs/reference/01-cli-and-api-surface.md
 // "Local ruralzd launched by the CLI"): every listener port and admin.port
-// is rewritten to a free loopback port, kept across re-renders while an
-// added listener gets a new one, which on Linux the topology holds until
-// its teardown with sockets bound to it that never listen, so no other
-// socket takes it before the Node binds it, and every secretRef, a
-// SecretValue's or a Consumer API key's, becomes a file reference under the
-// Node's own RURALZ_SECRET_ROOT that keeps its key, but those
-// NodeOptions.AuthoredSecrets keeps as authored for a case that supplies
-// their values itself, such as the env provider and secret root cases of the
-// security suite.
+// is rewritten to a loopback port free for TCP and for UDP, which a listener
+// with http3 binds as well, kept across re-renders while an added listener
+// gets a new one. On Linux the topology holds it until its teardown with
+// sockets bound to it that never listen, and for UDP with one on another
+// loopback address, so no other socket takes it before the Node binds it.
+// Every secretRef, a SecretValue's or a Consumer API key's, becomes a file
+// reference under the Node's own RURALZ_SECRET_ROOT that keeps its key, but
+// those NodeOptions.AuthoredSecrets keeps as authored for a case that
+// supplies their values itself, such as the env provider and secret root
+// cases of the security suite.
 // That is how several Nodes share one host. A Node reports its test digest,
 // the Revision digest of the rewritten file it loads, beside the Revision
 // digest of the unmodified render; Config.Digest computes both, since the

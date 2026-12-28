@@ -24,7 +24,7 @@ These follow from P2, P4, P9 and P10 ([Vision](../vision/01-vision-and-positioni
 | Term | Meaning |
 |---|---|
 | Hot Reload | One Node activating a new Revision without a restart: compile off the request path, then one atomic snapshot swap; in-flight requests keep their snapshot |
-| Drain | Graceful shutdown of a Node: readiness fails, listeners stop accepting, HTTP/2 GOAWAY is sent, and in-flight requests finish within a bounded time |
+| Drain | Graceful shutdown of a Node: readiness fails, listeners stop accepting, GOAWAY is sent on HTTP/2 and HTTP/3, and in-flight requests finish within a bounded time |
 | Zero-Downtime Upgrade | Replacing the `ruralzd` binary: the new process binds with `SO_REUSEPORT` and reports ready, then the old process Drains |
 
 | ID | Guarantee |
@@ -38,7 +38,7 @@ These follow from P2, P4, P9 and P10 ([Vision](../vision/01-vision-and-positioni
 | ZG-7 | An apiVersion migration yields the same Revision digest and an empty `ruralz bundle diff` |
 | ZG-8 | Every rollback this document owns takes three steps or fewer, chained paths included |
 
-Not guaranteed: QUIC connections on UDP 8443 surviving steering (OQ-system-overview-18; HTTP/3 Planned (M3: HTTP/3)), long-lived connections migrating, or Node-local state such as token buckets surviving a new process, which admits at most one extra ceiling per key (target) ([Stateless data plane](../architecture/11-scalability-and-distributed-state.md#stateless-data-plane)).
+Not guaranteed: QUIC connections on UDP 8443, Planned (M3: HTTP/3), surviving the steering of a handover (OQ-system-overview-18) or of a Hot Reload that replaces their listener (OQ-data-plane-16), long-lived connections migrating, or Node-local state such as token buckets surviving a new process, which admits at most one extra ceiling per key (target) ([Stateless data plane](../architecture/11-scalability-and-distributed-state.md#stateless-data-plane)).
 
 ## Configuration hot reload
 
@@ -56,7 +56,7 @@ The Node re-runs the [Configuration model](../architecture/02-configuration-mode
 | 4 | `storeEpoch` and `assignmentSeq` at or above the persisted pair; Environment and Cluster match the `EnrollResponse` | RZ-CFG-033 | Transient for a lower pair, which a stale replica sends; deterministic for a wrong binding |
 | 5 | Every apiVersion served, every field at or below the Node's schema level | RZ-CFG-007, RZ-CFG-024 | Deterministic |
 | 6 | Re-validation from reference resolution onward | Any Configuration model code from that stage | Deterministic |
-| 7 | Every resource uses only features this release serves ([RZ-CFG-040](../architecture/02-configuration-model.md#error-codes)) | RZ-CFG-040 | Deterministic |
+| 7 | Every resource uses only features this release serves and, on a Node in FIPS 140-3 mode, none uses HTTP/3 ([RZ-CFG-040](../architecture/02-configuration-model.md#error-codes)) | RZ-CFG-040 | Deterministic |
 | 8 | Plugin artifacts fetched by digest and signed; ABI and exported Phases equal `spec.abi` and `spec.phases`, requested Capabilities a subset of `spec.capabilities`, ABI level at or below the Node's ([ADR-0005](../adr/0005-plugin-abi-v1.md)) | RZ-CFG-028, RZ-CFG-033 | Deterministic for a spec mismatch; transient for a fetch failure or a level above the Node's, not reproducible ([rule 2](../engineering/04-release-versioning-and-compatibility.md#plugin-abi-versioning)) |
 | 8 | The policy artifacts of `authz.opa` and `authz.cedar` fetched by digest and signed, their layers a policy artifact of their engine, compiled within the engine caps and the Revision-wide ceiling ([OPA and Cedar schemas](../architecture/08-security-and-identity.md#opa-and-cedar-schemas)) | RZ-CFG-054, RZ-CFG-053, RZ-CFG-046 | Transient for a registry that does not answer, not reproducible; deterministic otherwise |
 | 8 | Planned (M3: gRPC and GraphQL): [content pinned by digest](../architecture/02-configuration-model.md#content-pinned-by-digest) read from the artifact cache or fetched, a pinned `image` signed, all matching their pins and passing the rules of their fields | RZ-CFG-063, RZ-CFG-027, RZ-CFG-005, RZ-CFG-061, RZ-CFG-062, RZ-CFG-064 | Transient for RZ-CFG-063 while a registry or the relay does not answer, not reproducible; deterministic otherwise |
@@ -142,11 +142,12 @@ sequenceDiagram
         Old-->>New: refused with a reason, New exits holding no listening socket
     else accepted
         Old-->>New: accepted, with live connection, unit, buffer, Plugin memory and RSS usage and its watchdog interval
-        New->>K: listen on TCP ports, still pinned to Old
+        New->>K: listen on TCP ports and bind UDP 8443, still pinned to Old
         Old->>K: swap each CBPF program to select the new sockets, 9901 included
+        Old-->>C: GOAWAY on QUIC connections
         Old->>Old: keep accepting for the 3 s linger, target
         Old->>Old: close idle admin connections, Connection close on admin responses
-        Old->>K: close listeners, tcp_migrate_req moves any rest, QUIC flows lost
+        Old->>K: close listeners, tcp_migrate_req moves any rest, QUIC connections closed
         Old->>Old: Drain start, readyz 503 seen by no probe
         Old->>CT: last Heartbeat with draining, close the Control Stream
         Old-->>New: file lock released at Drain start
@@ -161,9 +162,9 @@ sequenceDiagram
 
 1. **Start** with the same `RURALZ_CONFIG`, `RURALZ_DATA_DIR` and effective user ID, as `SO_REUSEPORT` requires ([source](https://man7.org/linux/man-pages/man7/socket.7.html)); a live lock holder means handover ([handover rules](../architecture/01-system-overview.md#hot-reload-rollout-and-zero-downtime-upgrade)).
 2. **Boot** the holder's active Revision from its verified candidate without the boot wait (pack 8.2), through the full gate; when the holder has no active Revision, boot by the file-mode order instead, the source, else Last-Known-Good, in Control mode Last-Known-Good alone, since only the lock holder dials Ruralz Control. From `accepted` until its Drain the holder activates nothing, so a source change waits for the new process.
-3. **Bind, not listen.** Binding each `listeners` `port` and `admin.port` catches port errors; listening only once accepted queues nothing on a process that may exit. The new process skips the probe bind a starting lock holder runs ([Listeners and protocols](../architecture/03-data-plane.md#listeners-and-protocols)), since the holder's sockets listen on these ports. The holder's `SO_ATTACH_REUSEPORT_CBPF` programs, one per group with UDP 8443 included, select its own sockets until step 5.
+3. **Bind, not listen.** Binding each `listeners` `port` and `admin.port` catches port errors; listening only once accepted queues nothing on a process that may exit. UDP has no listen step, and a socket joins its group as it binds. So of the UDP port of an `http3` listener, Planned (M3: HTTP/3), the new process only checks here that it may bind it, closing that socket again, and binds it for good once accepted. The new process skips the probe bind a starting lock holder runs ([Listeners and protocols](../architecture/03-data-plane.md#listeners-and-protocols)), since the holder's sockets listen on these ports. The holder's `SO_ATTACH_REUSEPORT_CBPF` programs, one per group with UDP 8443 included, select its own sockets until step 5.
 4. **Gate.** The [handover protocol](#handover-protocol) runs over the owner-only `${RURALZ_DATA_DIR}/handover.sock`, the peer's user checked by `SO_PEERCRED`; probes meanwhile reach only the holder, `/readyz` 200. The gate lasts 60 s (target) from the new process's start: it connects to the socket, retrying every 1 s (target) while the socket is missing or unanswered, and exits 1 when not accepted in time. If the holder exits first, the new process takes the lock, listens and, as in step 7, reads `RURALZ_CONFIG`.
-5. **Steer.** Accepted, the new process listens; the holder swaps each program to select it through `golang.org/x/sys/unix`, keeps accepting for a 3 s linger (target), covering handshakes begun before the swap and one SYN-ACK retransmission, then closes its listeners, 9901 included, before its Drain releases the lock, losing QUIC connections. Hosts SHOULD set `net.ipv4.tcp_migrate_req=1` (Linux 5.14+, per network namespace), complementing steering, so closing migrates queued children and in-progress handshakes to the new socket, by hash despite CBPF. A new process that sends no `listening` within 10 s (target) of `accepted`, or whose socket closes first, aborts the handover; one lost during the linger, its socket closed, makes the holder re-pin each group to its own sockets, skip its Drain and keep serving.
+5. **Steer.** Accepted, the new process listens; the holder swaps each program to select it through `golang.org/x/sys/unix`, keeps accepting for a 3 s linger (target), covering handshakes begun before the swap and one SYN-ACK retransmission, then closes its listeners, 9901 included, before its Drain releases the lock. A QUIC connection cannot follow, since from the steering on the kernel gives its packets to the new process: the holder sends it a GOAWAY as it steers and closes it with its listeners, and its client connects again. Hosts SHOULD set `net.ipv4.tcp_migrate_req=1` (Linux 5.14+, per network namespace), complementing steering, so closing migrates queued children and in-progress handshakes to the new socket, by hash despite CBPF. A new process that sends no `listening` within 10 s (target) of `accepted`, or whose socket closes first, aborts the handover; one lost during the linger, its socket closed, makes the holder re-pin each group to its own sockets, skip its Drain and keep serving.
 6. **Move readiness.** During the linger, closing idle admin connections and answering in-flight admin requests with `Connection: close` moves keep-alive health checkers to the new process, so no balancer sees the Drain's 503.
 7. **Move identity.** At Drain start the old process sends a last `Heartbeat` with `draining`, closes its Control Stream and releases the lock; the new one takes it, in file mode reads `RURALZ_CONFIG` at once and activates it when its digest differs from the active one, and in Control mode dials 8091 with `Hello`, which any replica takes at once: the new stream supersedes the old one, wherever that one is still held ([Admission on 8091](../architecture/04-control-plane-and-gitops.md#admission-on-8091)). A failed dial is repeated with full jitter, base 1 s, cap 60 s (target), the Node staying ready (pack 8.5). Only the lock holder writes Last-Known-Good (pack 8.11).
 8. **Drain** on the handover timeline below.
@@ -234,14 +235,19 @@ Before, Kubernetes    preStop sleep hook: 5 s                                   
                       within 1 s; lock and holder.json released                         (target)
 0 to 5 s              accept window while balancers observe /readyz: 5 s                (target)
 5 s                   stop accepting: each client listener's dispatching listener
-                      closes, so its server shards take no new connection               (target)
+                      closes, so its server shards take no new connection; Planned
+                      (M3: HTTP/3), its UDP socket refuses new QUIC connections and
+                      stays open for those it has                                       (target)
 5 to 15 s             the K = 8 server shards of each listener shut down one at a
                       time, shard i of every listener at one uniformly random time
                       within the i-th eighth of the 10 s jitter window: its Shutdown
                       sends one HTTP/2 GOAWAY (NO_ERROR) on each of its connections
                       and closes its idle HTTP/1.1 ones, and each of its busy
                       HTTP/1.1 connections gets Connection: close on its next
-                      response; Planned (M3: AI gateway), the going-away signals to long-lived
+                      response; Planned (M3: HTTP/3), its HTTP/3 shard sends one
+                      GOAWAY on each of its QUIC connections and closes each once it
+                      runs no request, 5 s after its last response at the soonest;
+                      Planned (M3: AI gateway), the going-away signals to long-lived
                       connections, spread uniformly                                     (target)
 25 s                  Drain deadline, 20 s after stop-accepting: remaining work ends
                       with RZ-RT-016 through the Data plane ending protocol             (target)
@@ -251,7 +257,7 @@ Kubernetes            terminationGracePeriodSeconds 45 s                        
 systemd               TimeoutStopSec 40 s                                               (target)
 ```
 
-The Drain sends one GOAWAY per HTTP/2 connection, not the RFC 9113 pair ([source](https://www.rfc-editor.org/rfc/rfc9113.html)). `Server.Shutdown` closes a server's listeners and idle connections and sends every one of its GOAWAYs at once, and ignores hijacked connections such as WebSockets ([source](https://pkg.go.dev/net/http#Server.Shutdown)). So each client listener serves through K = 8 `http.Server` shards (target) that share the handler: a dispatching listener accepts every connection and hands it round-robin to the shards' channel-fed listeners, in one turn order every client listener of the Node shares, so shard i of every listener together holds an eighth of the Node's connections, and the Drain shuts the shards down one at a time across the window. Clients thus reconnect in K waves, without a per-connection GOAWAY API or the banned `golang.org/x/net/http2` Server.
+The Drain sends one GOAWAY per HTTP/2 connection, not the RFC 9113 pair ([source](https://www.rfc-editor.org/rfc/rfc9113.html)), and one per HTTP/3 connection, Planned (M3: HTTP/3): a request that crosses it on the way is refused with `H3_REQUEST_REJECTED`, so its client may send it again on a new connection ([source](https://www.rfc-editor.org/rfc/rfc9114.html#section-5.2)). `Server.Shutdown` closes a server's listeners and idle connections and sends every one of its GOAWAYs at once, and ignores hijacked connections such as WebSockets ([source](https://pkg.go.dev/net/http#Server.Shutdown)). So each client listener serves through K = 8 `http.Server` shards (target) that share the handler: a dispatching listener accepts every connection and hands it round-robin to the shards' channel-fed listeners, in one turn order every client listener of the Node shares, so shard i of every listener together holds an eighth of the Node's connections, and the Drain shuts the shards down one at a time across the window. A listener with `http3: true`, Planned (M3: HTTP/3), has K HTTP/3 shards beside them, which its QUIC connections join in the same turn order. Clients thus reconnect in K waves, without a per-connection GOAWAY API or the banned `golang.org/x/net/http2` Server.
 
 The Node keeps a registry of its long-lived streams and sessions, hijacked connections included, since a GOAWAY ends none of them. At stop-accepting the Drain gives each a uniformly random time within the jitter window, and one that opens later a time within what is left of it. A stream told to go away ends behind the chunk in hand, in the words of its protocol. A model's completion and a gRPC call end by themselves and are not told, and a Drain that a second signal sends to its deadline tells none.
 
@@ -277,7 +283,7 @@ gantt
     section Listeners
     Accept window for balancer probes         :l1, 5, 5s
     Stopped accepting                         :l2, 10, 25s
-    section HTTP/2 and HTTP/1.1
+    section HTTP/1.1, HTTP/2 and HTTP/3
     Shard shutdowns in 8 jittered waves       :g1, 10, 10s
     section Long-lived connections
     WebSocket 1001 and SSE end, jittered      :s1, 10, 10s
@@ -299,7 +305,7 @@ Long-lived connections never migrate, so they end early with a jittered reconnec
 | AI completions over SSE from `ai` Upstreams | Keep flowing: a cut without usage charges the full reservation (pack 8.9) | Keep flowing | Ended; charged per pack 8.9 |
 | gRPC streams | GOAWAY; new calls go elsewhere | Keep flowing | Trailers with `UNAVAILABLE` |
 | MQTT embedded broker sessions | Keep flowing | MQTT 5 DISCONNECT 0x8B; 3.1.1 connection closed | Closed |
-| Other requests | Keep flowing until their listener shard shuts down | At their shard's jittered shutdown: GOAWAY on an HTTP/2 connection, an idle HTTP/1.1 connection closed, `Connection: close` on a busy one's next response; requests finish | 503 `RZ-RT-016` before commit, else a reset |
+| Other requests | Keep flowing until their listener shard shuts down | At their shard's jittered shutdown: GOAWAY on an HTTP/2 or HTTP/3 connection, an idle HTTP/1.1 connection closed, `Connection: close` on a busy one's next response; requests finish | 503 `RZ-RT-016` before commit, else a reset |
 
 ```text
 Reconnects   a Node holding 20,000 sessions sends about 2,000 per second over the

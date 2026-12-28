@@ -39,6 +39,8 @@ PNPM := $(BIN)/pnpm
 WASI_SDK := $(BIN)/wasi-sdk
 HELM := $(BIN)/helm
 SCORECARD := $(BIN)/scorecard
+H2SPEC := $(BIN)/h2spec
+H3SPEC := $(BIN)/h3spec
 
 # The Go PDK, a module of its own.
 GO_PDK := sdk/go
@@ -180,7 +182,7 @@ TEST_FLAGS ?=
 help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
-tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(PROMTOOL) $(TINYGO) $(NODE) $(PNPM) $(WASI_SDK)/bin/clang $(HELM) ## Install the pinned, checksum-verified developer tools into bin/
+tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(PROMTOOL) $(TINYGO) $(NODE) $(PNPM) $(WASI_SDK)/bin/clang $(HELM) $(H2SPEC) $(H3SPEC) ## Install the pinned, checksum-verified developer tools into bin/
 
 $(GOLANGCI_LINT): scripts/install-tools.sh
 	bash scripts/install-tools.sh golangci-lint
@@ -234,6 +236,14 @@ $(HELM): scripts/install-tools.sh
 
 $(SCORECARD): scripts/install-tools.sh
 	bash scripts/install-tools.sh scorecard
+
+# On a platform that their releases lack, these two install nothing and
+# succeed: the protocol suite skips their cases there.
+$(H2SPEC): scripts/install-tools.sh
+	bash scripts/install-tools.sh h2spec
+
+$(H3SPEC): scripts/install-tools.sh
+	bash scripts/install-tools.sh h3spec
 
 lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(HELM) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module, on the Go PDK for the host and wasip1 and on the Go example Plugins for wasip1, cargo fmt and clippy on the Rust workspaces (cargo fmt alone on the engine of the TypeScript PDK, whose clippy needs a C compiler), actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate; and helm lint --strict on the chart with each test values file
 	$(GOLANGCI_LINT) config verify
@@ -331,12 +341,12 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 		go run ./internal/tool/releasekit pdk-next; \
 	fi
 
-# The promtool, tinygo, node, npm, helm and scorecard of bin/ come first on
-# PATH, for the alert rule tests, the conformance guests of the Go PDK and of
-# the TypeScript PDK, which pdk-typescript builds, the packages npm makes and
-# publishes, the chart's render tests and the test that releasekit reads what
-# Scorecard writes.
-integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) pdk-typescript ## make pdk-typescript, then the integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests), the State Store, CLI and Node suites, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
+# The promtool, tinygo, node, npm, helm, scorecard, h2spec and h3spec of bin/
+# come first on PATH, for the alert rule tests, the conformance guests of the
+# Go PDK and of the TypeScript PDK, which pdk-typescript builds, the packages
+# npm makes and publishes, the chart's render tests, the test that releasekit
+# reads what Scorecard writes and the protocol suite's external cases.
+integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) pdk-typescript ## make pdk-typescript, then the integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
 	PATH="$(BIN):$$PATH" CGO_ENABLED=1 go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
 
 # The TypeScript PDK (docs/engineering/02-repository-layout-and-conventions.md,

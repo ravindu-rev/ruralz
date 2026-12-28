@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/h3"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 )
@@ -25,19 +26,21 @@ const lostPingText = "http2: client connection lost"
 // (resilience.ClassifyStage).
 //
 // Causes follow docs/architecture/09-traffic-management-and-resilience.md
-// "Health checking and outlier detection": connect errors and the HTTP/2
-// ping close bypass the ejection cap (health.CauseConnect), a deadline is
-// health.CauseTimeout (an ejection at once on a suspect Endpoint),
-// anything else health.CauseOther. A ping close is error kind reset: an
-// idempotent request retries it, others get 502 RZ-UP-004.
+// "Health checking and outlier detection": connect errors and the close of a
+// connection whose ping went unanswered bypass the ejection cap
+// (health.CauseConnect), a deadline is health.CauseTimeout (an ejection at
+// once on a suspect Endpoint), anything else health.CauseOther. A ping close
+// is error kind reset: an idempotent request retries it, others get 502
+// RZ-UP-004.
 func classify(actx context.Context, err error) (resilience.Kind, health.Cause) {
 	stage := resilience.StageUnknown
 	var de *dialError
 	var he *handshakeError
+	var qe *h3.HandshakeError
 	switch {
 	case errors.As(err, &de):
 		stage = resilience.StageDial
-	case errors.As(err, &he):
+	case errors.As(err, &he), errors.As(err, &qe):
 		stage = resilience.StageTLS
 	}
 	kind := resilience.ClassifyStage(actx, err, stage)
@@ -58,8 +61,9 @@ func classify(actx context.Context, err error) (resilience.Kind, health.Cause) {
 	}
 }
 
-// lostPing reports a stream reset by an HTTP/2 ping close. The error is
-// unexported in net/http, so its text is the only handle.
+// lostPing reports a stream that ended with its connection because a ping
+// went unanswered. The error of net/http's HTTP/2 transport is unexported, so
+// its text is the only handle.
 func lostPing(err error) bool {
-	return err != nil && strings.Contains(err.Error(), lostPingText)
+	return errors.Is(err, h3.ErrSilent) || err != nil && strings.Contains(err.Error(), lostPingText)
 }

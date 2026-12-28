@@ -783,7 +783,8 @@ func (ls *legState) final(ctx context.Context, resp *http.Response, end attemptE
 	rec := end.rec
 	fb := &rec.body
 	fb.rc, fb.resp, fb.end, fb.ex, fb.clk = resp.Body, resp, end, ls.o.Excluder, ls.u.rt.m.clk
-	fb.sized = resp.ContentLength >= 0 || resp.Body == http.NoBody
+	fb.empty = !contentAllowed(rec.req.Method, resp.StatusCode)
+	fb.sized = fb.empty || resp.ContentLength >= 0 || resp.Body == http.NoBody
 	resp.Body = fb
 	ls.fleg.Response = resp
 	var replace *filter.Response
@@ -1138,6 +1139,12 @@ func endSpan(s emit.Span, status int, errType string) {
 	}
 }
 
+// contentAllowed reports whether a response with status to a request with
+// method may have content (RFC 9110 section 6.4.1).
+func contentAllowed(method string, status int) bool {
+	return method != http.MethodHead && status >= 200 && status != http.StatusNoContent && status != http.StatusNotModified
+}
+
 // finalBody is the body of the leg's response. The attempt ends when it is
 // closed or read to its end (or fails), whichever is first: the bulkhead
 // slot is held for the whole response, streaming included.
@@ -1155,6 +1162,8 @@ type finalBody struct {
 	// closed is set by the first Close, which recycles the request's
 	// header.
 	closed atomic.Bool
+	// empty reports a response that cannot have content (contentAllowed).
+	empty bool
 	// sized reports a body whose end is known before it comes: one of a
 	// declared length, or none.
 	sized bool
@@ -1169,8 +1178,14 @@ var _ stream.Interrupter = (*finalBody)(nil)
 
 // Read reads the response body, as Upstream I/O; the first error (io.EOF
 // included) ends the attempt. The end of a body that was cut off is an
-// error, never io.EOF.
+// error, never io.EOF. A response that cannot have content ends at once:
+// its Content-Length is that of the content another request would have got,
+// which net/http's HTTP/2 client waits for in vain.
 func (b *finalBody) Read(p []byte) (int, error) {
+	if b.empty {
+		b.finish()
+		return 0, io.EOF
+	}
 	if b.ex != nil {
 		b.ex.Enter(b.clk.Now())
 	}

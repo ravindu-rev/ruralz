@@ -209,7 +209,7 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
       filter/ai/{tokenbudget,semanticcache,guardrail}/check
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
       telemetry/{aggregate,tracing,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
-      gateway/{setting,admission,body}    gateway/upstream/{balance,discovery,health,resilience}
+      gateway/{setting,admission,body}    gateway/listener/h3    gateway/upstream/{balance,discovery,h3,health,resilience}
       clientaddr    egress    tlsconf    adminauth    redact    signing    enrolltoken    enrollcred    sdnotify
       controlstream    controlstore/raft    cli/{command,completion,export,audit,wasmlink}
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}

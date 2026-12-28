@@ -6,6 +6,7 @@ package compile
 import (
 	"cmp"
 	"crypto/tls"
+	"fmt"
 	"maps"
 	"net/netip"
 	"slices"
@@ -209,7 +210,9 @@ func (b *build) compileGateway() error {
 // compileListeners returns the client listeners in name order, an https
 // listener with its TLS settings: the minimum version, the certificates
 // in name order as secret references, and a client certificate request
-// when a Route bound to it holds auth.mtls in its effective chain.
+// when a Route bound to it holds auth.mtls in its effective chain. With
+// http3 it also serves HTTP/3, which its Alt-Svc value advertises on
+// http3AdvertisedPort, by default the listener's port.
 func (b *build) compileListeners() []*snapshot.Listener {
 	mtls := map[string]bool{}
 	for _, rt := range b.routes {
@@ -243,11 +246,28 @@ func (b *build) compileListeners() []*snapshot.Listener {
 			}
 			slices.SortFunc(t.Certificates, func(x, y snapshot.Certificate) int { return cmp.Compare(x.Name, y.Name) })
 			sl.TLS = t
+			if l.HTTP3 != nil && *l.HTTP3 {
+				port := l.Port
+				if l.HTTP3AdvertisedPort != nil {
+					port = *l.HTTP3AdvertisedPort
+				}
+				sl.HTTP3, sl.AltSvc = true, altSvc(port)
+			}
 		}
 		out = append(out, sl)
 	}
 	slices.SortFunc(out, func(x, y *snapshot.Listener) int { return cmp.Compare(x.Name, y.Name) })
 	return out
+}
+
+// altSvcMaxAge is how many seconds a client may remember that a listener
+// serves HTTP/3 (target) (docs/architecture/03-data-plane.md "Listeners
+// and protocols").
+const altSvcMaxAge = 3600
+
+// altSvc returns the Alt-Svc field (RFC 7838) that offers HTTP/3 on port.
+func altSvc(port int32) []string {
+	return []string{fmt.Sprintf(`h3=":%d"; ma=%d`, port, altSvcMaxAge)}
 }
 
 // warningsOf returns the activation warnings: one when the Revision

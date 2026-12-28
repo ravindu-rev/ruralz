@@ -114,7 +114,7 @@ LABEL org.opencontainers.image.title="ruralzd" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${COMMIT}"
 USER 65532:65532
-EXPOSE 8080/tcp 8443/tcp 9901/tcp
+EXPOSE 8080/tcp 8443/tcp 8443/udp 9901/tcp
 ENTRYPOINT ["/usr/local/bin/ruralzd"]
 
 # The REST API and Ruralz Console, the Control Stream, replication and join,

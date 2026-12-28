@@ -48,9 +48,9 @@ func newClusterOn(t *testing.T, ln net.Listener) cluster {
 }
 
 // render renders the chart with access to the cluster.
-func (c cluster) render(t *testing.T, name string) manifest {
+func (c cluster) render(t *testing.T, name string, args ...string) manifest {
 	t.Helper()
-	return renderChart(t, chartDir, c.kubeconfig, name)
+	return renderChart(t, chartDir, c.kubeconfig, name, args...)
 }
 
 // TestUpgradeKeepsTheBootstrapCredential holds the chart to generate the

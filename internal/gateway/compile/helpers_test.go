@@ -31,6 +31,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -57,14 +58,29 @@ var sharedToolchain = sync.OnceValues(func() (*toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	// No offline checks of the Policy types: the fake Factories decide
-	// what a Build refuses.
-	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: c, Workers: 1})
+	return newToolchain(c, registry.New())
+})
+
+// previewToolchain is sharedToolchain for a build that serves every track
+// of the milestone in progress.
+var previewToolchain = sync.OnceValues(func() (*toolchain, error) {
+	c, err := cel.New()
+	if err != nil {
+		return nil, err
+	}
+	return newToolchain(c, registry.NewFor(milestone.Preview()))
+})
+
+// newToolchain returns the pipeline and CEL compiler of a build that serves
+// what reg does. It runs no offline checks of the Policy types: the fake
+// Factories decide what a Build refuses.
+func newToolchain(c *cel.Compiler, reg *registry.Registry) (*toolchain, error) {
+	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: c, Registry: reg, Workers: 1})
 	if err != nil {
 		return nil, err
 	}
 	return &toolchain{pipe: p, cel: c}, nil
-})
+}
 
 // harness compiles Revisions as a Node's activation does: a real
 // configuration pipeline, CEL compiler, secret resolver, State Store
@@ -93,7 +109,13 @@ type harness struct {
 // builds the Compiler.
 func newHarness(t *testing.T, edit ...func(*Deps)) *harness {
 	t.Helper()
-	tc, err := sharedToolchain()
+	return newHarnessOf(t, sharedToolchain, edit...)
+}
+
+// newHarnessOf is newHarness for the build toolchain returns.
+func newHarnessOf(t *testing.T, toolchain func() (*toolchain, error), edit ...func(*Deps)) *harness {
+	t.Helper()
+	tc, err := toolchain()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +142,7 @@ func newHarness(t *testing.T, edit ...func(*Deps)) *harness {
 	}
 	h.meter = &recordingMeter{Meter: meter}
 	factories := map[v1alpha1.PolicyType]filter.Factory{}
-	for _, e := range registry.New().Entries() {
+	for _, e := range tc.pipe.Registry().Entries() {
 		if e.Served {
 			f := &fakeFactory{typ: e.Type, behave: map[string]behavior{}}
 			h.facs[e.Type] = f

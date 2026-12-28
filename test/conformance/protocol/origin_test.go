@@ -22,13 +22,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
+
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
-// upstream is the transport of one test Upstream: the Node reaches it as
-// an http Upstream over HTTP/1.1, HTTP/1.1 over TLS or HTTP/2 over TLS
-// (docs/architecture/07-multi-protocol.md "Streams and chunks": HTTP/1.1
-// in cleartext, HTTP/2 by ALPN over TLS).
+// upstream is the transport of one test Upstream: the Node reaches it as an
+// http Upstream over the HTTP version its httpVersion names
+// (docs/architecture/07-multi-protocol.md "Upstream HTTP versions"): under
+// auto HTTP/1.1 in cleartext and, over TLS, what ALPN agrees on, HTTP/2 in
+// cleartext under h2c, and HTTP/3 under http3.
 type upstream int
 
 // Upstream transports.
@@ -40,6 +43,12 @@ const (
 	upH1TLS
 	// upH2 is HTTP/2 over TLS: the server offers only h2 by ALPN.
 	upH2
+	// upH2C is HTTP/2 in cleartext. The server speaks HTTP/1.1 too, so a
+	// request that took it shows itself.
+	upH2C
+	// upH3 is HTTP/3. TCP on the same port serves HTTP/2 and HTTP/1.1 over
+	// TLS, so a request that took one of them shows itself.
+	upH3
 	// upWire is HTTP/1.1 in cleartext to a raw origin that records each
 	// request head as its bytes arrived, which net/http's server would
 	// normalize; it answers 200 "ok" and closes the connection.
@@ -52,7 +61,39 @@ const (
 )
 
 // upstreams returns every Upstream transport.
-func upstreams() []upstream { return []upstream{upH1, upH1TLS, upH2} }
+func upstreams() []upstream { return []upstream{upH1, upH1TLS, upH2, upH2C, upH3} }
+
+// isH1 reports an HTTP/1.1 transport, the only one with a Connection field:
+// the servers of the others drop it (RFC 9113 section 8.2.2, RFC 9114 section
+// 4.2), so a field it names reaches the Node as an end-to-end field.
+func (u upstream) isH1() bool { return u == upH1 || u == upH1TLS }
+
+// httpVersion returns the Upstream's httpVersion, empty for the default.
+func (u upstream) httpVersion() string {
+	switch u {
+	case upH2C:
+		return "h2c"
+	case upH3:
+		return "http3"
+	default:
+		return ""
+	}
+}
+
+// isTLS reports an Upstream with tls.
+func (u upstream) isTLS() bool { return u == upH1TLS || u == upH2 || u == upH3 || u == upBlackhole }
+
+// served reports whether the Node under test reaches u: a release build
+// refuses an httpVersion before the HTTP/3 track exits.
+func (u upstream) served() bool { return u.httpVersion() == "" || servesHTTP3() }
+
+// need skips t when the Node under test does not reach u.
+func (u upstream) need(t testing.TB) {
+	t.Helper()
+	if !u.served() {
+		node.NeedServed(t, http3Item())
+	}
+}
 
 // String names the transport; it is also the Upstream's metadata.name.
 func (u upstream) String() string {
@@ -63,6 +104,10 @@ func (u upstream) String() string {
 		return "h1tls"
 	case upH2:
 		return "h2"
+	case upH2C:
+		return "h2c"
+	case upH3:
+		return "h3"
 	case upWire:
 		return "wire"
 	case upBlackhole:
@@ -136,7 +181,19 @@ const (
 	// bFlakyEvents answers 503 to the first attempt of a case and an event
 	// stream of two events to the next.
 	bFlakyEvents = "flaky-events"
+	// bCut answers 200, writes cutContent, waits until the case is released
+	// and aborts the response, so its content never ends.
+	bCut = "cut"
+	// bAltSvc answers with the Alt-Svc field originAltSvc.
+	bAltSvc = "alt-svc"
 )
+
+// originAltSvc is the Alt-Svc field of a bAltSvc response, which names the
+// origin's own HTTP/3 port.
+const originAltSvc = `h3=":4433"; ma=60`
+
+// cutContent is the content of a bCut response before the abort.
+const cutContent = "the first half, "
 
 // seen is what one request carried when it reached the origin.
 type seen struct {
@@ -169,8 +226,10 @@ type origin struct {
 	changed chan struct{}
 	release map[string]chan struct{}
 	feeds   map[string]chan piece
-	held    map[string]int
-	peak    map[string]int
+	// held counts the requests of a case the origin has under way, and peak
+	// the most it had at once.
+	held map[string]int
+	peak map[string]int
 
 	ids atomic.Int64
 }
@@ -179,9 +238,9 @@ type origin struct {
 // guard.
 const originReadHeaderTimeout = 30 * time.Second
 
-// startOrigin starts the three transports of the origin on loopback, the
-// TLS ones with certificates from the topology's CA, which every Node
-// trusts. They end with the test.
+// startOrigin starts every transport of the origin on loopback, the TLS ones
+// with certificates from the topology's CA, which every Node trusts. They end
+// with the test.
 func startOrigin(t testing.TB, top *topology.Topology) *origin {
 	t.Helper()
 	o := &origin{
@@ -189,52 +248,109 @@ func startOrigin(t testing.TB, top *topology.Topology) *origin {
 		release: map[string]chan struct{}{}, feeds: map[string]chan piece{}, held: map[string]int{}, peak: map[string]int{},
 	}
 	for _, u := range upstreams() {
-		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var protos http.Protocols
-		srv := &http.Server{
-			Handler:           o.handler(u),
-			ReadHeaderTimeout: originReadHeaderTimeout,
-			ErrorLog:          slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
-			Protocols:         &protos,
-		}
-		switch u {
-		case upH1:
-			protos.SetHTTP1(true)
-		case upH1TLS, upH2:
-			cfg, err := top.ServerTLS()
-			if err != nil {
+		var tlsConfig *tls.Config
+		if u.isTLS() {
+			var err error
+			if tlsConfig, err = top.ServerTLS(); err != nil {
 				t.Fatal(err)
 			}
-			if u == upH1TLS {
-				protos.SetHTTP1(true)
-				cfg.NextProtos = []string{"http/1.1"}
-			} else {
-				protos.SetHTTP2(true)
-				cfg.NextProtos = []string{"h2"}
-			}
-			srv.TLSConfig = cfg
-			ln = tls.NewListener(ln, cfg)
-		default:
-			t.Fatalf("unknown upstream %v", u)
 		}
-		o.addrs[u] = ln.Addr().String()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			_ = srv.Serve(ln)
-		}()
-		t.Cleanup(func() {
-			o.releaseAll()
-			_ = srv.Close()
-			<-done
-		})
+		if u != upH3 {
+			o.startHTTP(t, u, listenTCP(t), tlsConfig)
+			continue
+		}
+		ln, pc := listenBoth(t)
+		o.startQUIC(t, pc, tlsConfig.Clone())
+		o.startHTTP(t, u, ln, tlsConfig)
 	}
 	o.startWire(t)
 	o.startBlackhole(t)
 	return o
+}
+
+// listenTCP returns a listener on a free loopback port.
+func listenTCP(t testing.TB) net.Listener {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ln
+}
+
+// portTries bounds the search for a port that is free over TCP and UDP.
+const portTries = 100
+
+// listenBoth returns a TCP listener and a UDP socket on one free loopback
+// port. The TCP listener comes first: the harness gives its Nodes no port
+// that is taken over TCP.
+func listenBoth(t testing.TB) (net.Listener, net.PacketConn) {
+	t.Helper()
+	for range portTries {
+		ln := listenTCP(t)
+		pc, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", ln.Addr().String())
+		if err == nil {
+			return ln, pc
+		}
+		// Another socket has the number over UDP.
+		_ = ln.Close()
+	}
+	t.Fatalf("no loopback port of %d is free over TCP and UDP", portTries)
+	return nil, nil
+}
+
+// startHTTP serves transport u on ln through net/http, with cfg over TLS.
+func (o *origin) startHTTP(t testing.TB, u upstream, ln net.Listener, cfg *tls.Config) {
+	t.Helper()
+	var protos http.Protocols
+	protos.SetHTTP1(u != upH2)
+	protos.SetHTTP2(u == upH2 || u == upH3)
+	protos.SetUnencryptedHTTP2(u == upH2C)
+	srv := &http.Server{
+		Handler:           o.handler(u),
+		ReadHeaderTimeout: originReadHeaderTimeout,
+		ErrorLog:          slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
+		Protocols:         &protos,
+	}
+	if cfg != nil {
+		cfg.NextProtos = nil
+		if protos.HTTP2() {
+			cfg.NextProtos = append(cfg.NextProtos, "h2")
+		}
+		if protos.HTTP1() {
+			cfg.NextProtos = append(cfg.NextProtos, "http/1.1")
+		}
+		srv.TLSConfig = cfg
+		ln = tls.NewListener(ln, cfg)
+	}
+	o.addrs[u] = ln.Addr().String()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(ln)
+	}()
+	t.Cleanup(func() {
+		o.releaseAll()
+		_ = srv.Close()
+		<-done
+	})
+}
+
+// startQUIC serves upH3 on pc, over HTTP/3.
+func (o *origin) startQUIC(t testing.TB, pc net.PacketConn, cfg *tls.Config) {
+	t.Helper()
+	srv := &http3.Server{Handler: o.handler(upH3), TLSConfig: http3.ConfigureTLSConfig(cfg), Logger: slog.New(slog.DiscardHandler)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(pc)
+	}()
+	t.Cleanup(func() {
+		o.releaseAll()
+		_ = srv.Close()
+		<-done
+		_ = pc.Close()
+	})
 }
 
 // addr returns the loopback address of transport u.
@@ -326,19 +442,20 @@ func (o *origin) releaseAll() {
 	}
 }
 
-// holding counts a request of case id as held until done.
-func (o *origin) holding(id string) (done func()) {
+// begin counts a request of case id in, and end counts it out.
+func (o *origin) begin(id string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.held[id]++
 	o.peak[id] = max(o.peak[id], o.held[id])
 	o.signalLocked()
-	return func() {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		o.held[id]--
-		o.signalLocked()
-	}
+}
+
+func (o *origin) end(id string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.held[id]--
+	o.signalLocked()
 }
 
 // piece is one step of an event stream of the origin: text, which goes out at
@@ -372,14 +489,14 @@ func (o *origin) send(ctx context.Context, id string, p piece) error {
 	}
 }
 
-// maxHeld returns the most requests of case id held at once.
+// maxHeld returns the most requests of case id under way at once.
 func (o *origin) maxHeld(id string) int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.peak[id]
 }
 
-// waitHeld waits until exactly n requests of case id are held, or ctx
+// waitHeld waits until exactly n requests of case id are under way, or ctx
 // ends.
 func (o *origin) waitHeld(ctx context.Context, id string, n int) error {
 	for {
@@ -392,7 +509,7 @@ func (o *origin) waitHeld(ctx context.Context, id string, n int) error {
 		select {
 		case <-ch:
 		case <-ctx.Done():
-			return fmt.Errorf("%d requests of %s held, want %d: %w", held, id, n, ctx.Err())
+			return fmt.Errorf("%d requests of %s under way, want %d: %w", held, id, n, ctx.Err())
 		}
 	}
 }
@@ -408,10 +525,7 @@ func (o *origin) signalLocked() {
 // their goroutines.
 func (o *origin) startWire(t testing.TB) {
 	t.Helper()
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln := listenTCP(t)
 	o.addrs[upWire] = ln.Addr().String()
 	var (
 		wg   sync.WaitGroup
@@ -454,10 +568,7 @@ func (o *origin) startWire(t testing.TB) {
 // connection and never answers; the cleanup closes them all.
 func (o *origin) startBlackhole(t testing.TB) {
 	t.Helper()
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln := listenTCP(t)
 	o.addrs[upBlackhole] = ln.Addr().String()
 	var (
 		mu    sync.Mutex
@@ -541,6 +652,8 @@ const fixedDate = "Mon, 02 Jan 2006 15:04:05 GMT"
 func (o *origin) handler(u upstream) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get(caseHeader)
+		o.begin(id)
+		defer o.end(id)
 		behavior := path.Base(r.URL.Path)
 		s := seen{
 			Upstream: u, Proto: r.Proto, Method: r.Method, RequestURI: r.RequestURI, Host: r.Host,
@@ -576,7 +689,6 @@ const eventStreamType = "text/event-stream"
 // events answers with the event stream of case id, which holds the request
 // until a piece ends it or the request ends.
 func (o *origin) events(w http.ResponseWriter, r *http.Request, id string) {
-	defer o.holding(id)()
 	w.Header().Set("Content-Type", eventStreamType)
 	rc := http.NewResponseController(w)
 	_ = rc.Flush()
@@ -600,11 +712,9 @@ func (o *origin) events(w http.ResponseWriter, r *http.Request, id string) {
 // hold records the request head, then waits for the case's release or the
 // request's end before answering 200.
 func (o *origin) hold(w http.ResponseWriter, r *http.Request, id string, s seen) {
-	ch := o.holdChan(id)
-	defer o.holding(id)()
 	o.record(id, s)
 	select {
-	case <-ch:
+	case <-o.holdChan(id):
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, "released")
 	case <-r.Context().Done():
@@ -710,6 +820,18 @@ func (o *origin) respond(w http.ResponseWriter, r *http.Request, u upstream, beh
 	case bVia:
 		h.Set("Via", "1.1 origin-proxy")
 		_, _ = io.WriteString(w, "ok")
+	case bAltSvc:
+		h.Set("Alt-Svc", originAltSvc)
+		_, _ = io.WriteString(w, "ok")
+	case bCut:
+		h.Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, cutContent)
+		_ = http.NewResponseController(w).Flush()
+		select {
+		case <-o.holdChan(r.Header.Get(caseHeader)):
+		case <-r.Context().Done():
+		}
+		panic(http.ErrAbortHandler)
 	default:
 		h.Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, "ok")
@@ -719,10 +841,10 @@ func (o *origin) respond(w http.ResponseWriter, r *http.Request, u upstream, beh
 // rawTrailers writes a chunked response by hand whose trailer section
 // holds a declared field, an undeclared one, and hop-by-hop and framing
 // fields that net/http's server refuses to send: an HTTP/1.1 transport
-// only; on HTTP/2 it answers like bTrailers.
+// only; on HTTP/2 and HTTP/3 it answers like bTrailers.
 func (o *origin) rawTrailers(w http.ResponseWriter, u upstream) {
 	hj, ok := w.(http.Hijacker)
-	if u == upH2 || !ok {
+	if !u.isH1() || !ok {
 		h := w.Header()
 		h.Set("Trailer", "X-Trailer-Declared")
 		w.WriteHeader(http.StatusOK)

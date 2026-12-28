@@ -6,6 +6,8 @@
 package chart
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -24,6 +26,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
 )
 
 // TestObjects holds every object of every render to what they share: a name
@@ -527,24 +530,110 @@ func TestZoneSpread(t *testing.T) {
 	})
 }
 
-// TestNodeService holds the T4 row "Node Service".
+// TestNodeService holds the T4 row "Node Service": UDP 8443 is there with
+// nodes.http3 alone, since not every load balancer serves it beside TCP.
 func TestNodeService(t *testing.T) {
-	eachValues(t, func(t *testing.T, _ string, m manifest) {
+	eachValues(t, func(t *testing.T, name string, m manifest) {
 		s := get[*corev1.Service](t, m, release+"-nodes")
 		equal(t, "type", s.Spec.Type, corev1.ServiceTypeLoadBalancer)
 		// source.ip and per-client limits read the client's own address.
 		equal(t, "externalTrafficPolicy", s.Spec.ExternalTrafficPolicy, corev1.ServiceExternalTrafficPolicyLocal)
 		c := container(t, get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec, "ruralzd")
-		var ports []int32
+		var ports, targets []string
 		for _, p := range s.Spec.Ports {
-			ports = append(ports, p.Port)
-			equal(t, p.Name+": pod port", targetPort(t, c, p.TargetPort), p.Port)
-			if p.Protocol != "" && p.Protocol != corev1.ProtocolTCP {
-				t.Errorf("port %d is %s: HTTP/3 has no listener yet", p.Port, p.Protocol)
-			}
+			ports = append(ports, fmt.Sprintf("%s %d/%s", p.Name, p.Port, cmp.Or(p.Protocol, corev1.ProtocolTCP)))
+			targets = append(targets, fmt.Sprintf("%s %d/%s", p.Name, targetPort(t, c, p.TargetPort), targetProtocol(c, p.TargetPort)))
 		}
-		equal(t, "ports", ports, []int32{8080, 8443})
+		want := []string{"http 8080/TCP", "https 8443/TCP"}
+		if name == "large" {
+			want = append(want, "http3 8443/UDP")
+		}
+		equal(t, "ports", ports, want)
+		equal(t, "pod ports", targets, want)
 	})
+}
+
+// targetProtocol returns the protocol of the port a named target port reaches.
+func targetProtocol(c corev1.Container, p intstr.IntOrString) corev1.Protocol {
+	for _, cp := range c.Ports {
+		if cp.Name == p.StrVal {
+			return cmp.Or(cp.Protocol, corev1.ProtocolTCP)
+		}
+	}
+	return ""
+}
+
+// clientMerge returns live, the object rendered as before and completed by the
+// API server, once a client-side merge took it to after: the upgrade of
+// Helm 3, and of Helm 4 for a release Helm 3 installed.
+func clientMerge[T any](t *testing.T, before, after, live T) T {
+	t.Helper()
+	var docs [3][]byte
+	for i, v := range []T{before, after, live} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs[i] = b
+	}
+	var out T
+	meta, err := strategicpatch.NewPatchMetaFromStruct(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch, err := strategicpatch.CreateThreeWayMergePatch(docs[0], docs[1], docs[2], meta, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := strategicpatch.StrategicMergePatchUsingLookupPatchMeta(docs[2], patch, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestHTTP3SwitchKeepsHTTPS turns nodes.http3 on and off by a client-side
+// merge, which knows the ports of a Service and of a container by their number
+// alone, so the TCP and the UDP port 8443 are one to it: whatever becomes of
+// the UDP port, the Service and the pods keep the TCP one.
+func TestHTTP3SwitchKeepsHTTPS(t *testing.T) {
+	off, on := render(t, ""), render(t, "", "--set", "nodes.http3=true")
+	for _, tt := range []struct {
+		name          string
+		before, after manifest
+	}{{"on", off, on}, {"off", on, off}} {
+		t.Run(tt.name, func(t *testing.T) {
+			// The API server names the protocol of every port.
+			before, after := get[*corev1.Service](t, tt.before, release+"-nodes").Spec, get[*corev1.Service](t, tt.after, release+"-nodes").Spec
+			live := before.DeepCopy()
+			for i := range live.Ports {
+				live.Ports[i].Protocol = cmp.Or(live.Ports[i].Protocol, corev1.ProtocolTCP)
+			}
+			has := func(p corev1.ServicePort) bool {
+				return p.Name == "https" && p.Port == 8443 && cmp.Or(p.Protocol, corev1.ProtocolTCP) == corev1.ProtocolTCP && p.TargetPort.StrVal == "https"
+			}
+			if got := clientMerge(t, before, after, *live).Ports; !slices.ContainsFunc(got, has) {
+				t.Errorf("the Service has the ports %+v, without https", got)
+			}
+
+			pod := func(m manifest) *corev1.PodSpec {
+				return &get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec
+			}
+			running := pod(tt.before).DeepCopy()
+			for _, c := range running.Containers {
+				for i, p := range c.Ports {
+					c.Ports[i].Protocol = cmp.Or(p.Protocol, corev1.ProtocolTCP)
+				}
+			}
+			c := container(t, clientMerge(t, *pod(tt.before), *pod(tt.after), *running), "ruralzd")
+			https := intstr.FromString("https")
+			equal(t, "pod port", targetPort(t, c, https), int32(8443))
+			equal(t, "pod protocol", targetProtocol(c, https), corev1.ProtocolTCP)
+		})
+	}
 }
 
 // TestProbes holds the T4 row "Probes": /readyz and /healthz on the admin
