@@ -235,7 +235,7 @@ test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    ce
       ai/modelcall/modelcalltest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest
       pluginhost/pluginhosttest    telemetry/aggregate/aggregatetest    cli/launch/launchtest    cli/restclient/resttest
-      testkit/{binaries,proc,pki,faultproxy,canary,promtext,corpus,allocs}
+      testkit/{binaries,proc,pki,faultproxy,canary,promtext,promrules,corpus,allocs}
       testkit/{mockup,mockidp,mockcontrol,mockai,mockgrpc,awssig,otlpsink,loadgen,topology,kubeapi,wspeer}
       testkit/{gitserver,ociregistry,pluginartifact,pluginbuild,mcpclient,authenticator}
       test/conformance/{config,protocol,plugin}    test/{property,t5}    test/study/{grpc,graphql}

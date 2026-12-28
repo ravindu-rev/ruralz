@@ -30,6 +30,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest/respproxy"
 	"github.com/ravindu-rev/ruralz/internal/testkit/faultproxy"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
+	"github.com/ravindu-rev/ruralz/internal/testkit/promrules"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -55,6 +56,8 @@ type cacheEnv struct {
 	*aiEnv
 	// clients are the API keys of the Consumers.
 	clients map[string]string
+	// asked counts the questions of another.
+	asked int
 }
 
 // newCacheEnv is newAIEnv with the two Consumers. Its servers have a maxmemory, without
@@ -259,6 +262,32 @@ func (e *cacheEnv) skipped(route, reason string) float64 {
 	return v
 }
 
+// another returns a question for the Route that nobody has asked yet.
+func (e *cacheEnv) another(route string) question {
+	e.asked++
+	return question{route: route, who: "acme", text: fmt.Sprintf("What does item %d cost?", e.asked)}
+}
+
+// runsLow leaves dep little more memory than it uses, and nothing is stored above 70% of
+// its maxmemory: it asks on the Route, whose client gets text, until the Node counts an
+// answer as not stored for that reason.
+func (e *cacheEnv) runsLow(dep *redisserver.Deployment, route, text string) {
+	e.t.Helper()
+	info, err := dep.Primary().Info(e.t.Context(), "memory")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	used, err := strconv.ParseInt(info["used_memory"], 10, 64)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	onEvery(e.t, dep, "CONFIG", "SET", "maxmemory", strconv.FormatInt(used*6/5, 10))
+	e.waitFor("an answer that is not stored for want of memory", func() bool {
+		e.gets("a server that is nearly full", e.node, e.another(route), text)
+		return e.skipped(route, "memory") > 0
+	})
+}
+
 // TestSemanticCacheNodeOnEveryKind checks what clients get on each kind of State Store.
 // One with vector search gives a question that is asked again the answer that it had, as
 // a document and as a stream, whichever of the two it was before, and to nobody but the
@@ -411,35 +440,41 @@ func TestSemanticCacheNodeFaults(t *testing.T) {
 			e.says("I have asked again")
 			e.gets("a hit on the server that was empty", e.node, strict, "It has arrived")
 
-			// Nothing is stored above 70% of maxmemory, and a server that is full either
-			// answers lookups or fails them: Redis does the one and valkey-search the other.
-			info, err := next.Primary().Info(t.Context(), "memory")
-			if err != nil {
-				t.Fatal(err)
-			}
-			used, err := strconv.ParseInt(info["used_memory"], 10, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			onEvery(t, next, "CONFIG", "SET", "maxmemory", strconv.FormatInt(used*6/5, 10))
-			asked := 0
-			another := func(route string) question {
-				asked++
-				return question{route: route, who: "acme", text: fmt.Sprintf("What does item %d cost?", asked)}
-			}
-			e.waitFor("an answer that is not stored for want of memory", func() bool {
-				e.gets("a server that is nearly full", e.node, another("strict"), "I have asked again")
-				return e.skipped("strict", "memory") > 0
-			})
+			// A server that is full either answers lookups or fails them: Redis does the one
+			// and valkey-search the other.
+			e.runsLow(next, "strict", "I have asked again")
 			onEvery(t, next, "CONFIG", "SET", "maxmemory", "1mb")
-			e.gets("a full server, under failureMode open", e.node, another("lax"), "I have asked again")
+			e.gets("a full server, under failureMode open", e.node, e.another("lax"), "I have asked again")
 			onEvery(t, next, "CONFIG", "SET", "maxmemory", roomy)
-			last := another("strict")
+			last := e.another("strict")
 			e.remembers(last, next)
 			e.says("I have asked once more")
 			e.gets("a hit once there is room", e.node, last, "I have asked again")
 		})
 	}
+}
+
+// TestSemanticCacheQueries: a Node whose lookups hit and miss, and whose State Store then
+// lacks memory for minutes on end, has data for every query of the shipped dashboards on
+// the metrics of the Semantic Cache, and their alert fires
+// (docs/architecture/10-observability.md "Grafana dashboard pack" and "Alert rules").
+func TestSemanticCacheQueries(t *testing.T) {
+	e := newCacheEnv(t, envOptions{kind: redisserver.Redis8})
+	dep := e.stores["main"].Deployment()
+	e.startAI(1, e.docs("1h", "embed"))
+	before := e.metrics()
+
+	q := question{route: "strict", who: "acme", text: "Where is my order?"}
+	e.says("It is on its way")
+	e.remembers(q, dep)
+	e.gets("a hit", e.node, q, "It is on its way")
+	e.runsLow(dep, "strict", "It is on its way")
+	promrules.Check{
+		Node: e.node.Name(), Before: before, After: e.metrics(),
+		Covers: func(name string) bool { return strings.HasPrefix(name, "ruralz_ai_semantic_cache_") },
+		Alerts: []string{`alertname="RuralzAISemanticCacheMemory"`},
+		Rounds: 12, // The alert waits 10 minutes.
+	}.Run(t)
 }
 
 // TestSemanticCacheNodeExpires checks an entry whose time is over: whoever asks in the

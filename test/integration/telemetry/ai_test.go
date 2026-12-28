@@ -13,9 +13,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -26,9 +23,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
-	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
+	"github.com/ravindu-rev/ruralz/internal/testkit/promrules"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -801,10 +798,9 @@ func TestAICapturedText(t *testing.T) {
 // alerts of the AI gateway look at. Every metric of the AI gateway has moved, from a series
 // that existed before, and every query of the shipped dashboards and alerts returns a
 // number, not only parses (docs/architecture/10-observability.md "Grafana dashboard pack"
-// and "Alert rules"). Those of the Semantic Cache are left out: it needs a State Store
-// with vector search, and this suite has none.
+// and "Alert rules"). TestSemanticCacheQueries of the State Store suite runs those of the
+// Semantic Cache, which needs a State Store with vector search.
 func TestAIQueries(t *testing.T) {
-	const semanticCache = "ruralz_ai_semantic_cache_"
 	n := newAINode(t)
 	n.start(nil,
 		n.provider("acme", v1alpha1.AIDialectOpenAI, "large"), n.provider("claude", v1alpha1.AIDialectAnthropic, "small"), n.provider("side", v1alpha1.AIDialectOpenAI),
@@ -854,149 +850,15 @@ func TestAIQueries(t *testing.T) {
 		t.Fatalf("a request whose first candidate is late gets %d %s", r.status, r.body)
 	}
 	gate.Open()
-	after := scrape(t, n.top, n.node)
-
-	type input struct {
-		Series string `json:"series"`
-		Values string `json:"values"`
-	}
-	var inputs []input
-	for _, f := range catalog.Families() {
-		if !strings.HasPrefix(f.Name, aiMetrics) || strings.HasPrefix(f.Name, semanticCache) {
-			continue
-		}
-		moved := false
-		for _, s := range after.Families[f.Name].Samples {
-			was, err := before.Value(s.Name, s.Labels)
-			if err != nil {
-				t.Errorf("%s%s did not exist before the first request, which Prometheus then never sees move", s.Name, s.Labels)
-			}
-			moved = moved || s.Value > was
-			labels := maps.Clone(s.Labels)
-			labels["instance"], labels["job"] = n.node.Name(), "ruralz"
-			first, then := strconv.FormatFloat(was, 'g', -1, 64), strconv.FormatFloat(s.Value, 'g', -1, 64)
-			// Two scrapes before the requests, and four after them.
-			inputs = append(inputs, input{s.Name + labels.String(), strings.Join([]string{first, first, then, then, then, then}, " ")})
-		}
-		if !moved {
-			t.Errorf("%s has not moved, so its queries prove nothing", f.Name)
-		}
-	}
-
-	t.Run("promtool", func(t *testing.T) {
-		promtool, err := exec.LookPath("promtool")
-		if err != nil {
-			t.Skip("promtool is not installed (make tools installs the pinned release into bin/)")
-		}
-		root, err := binaries.RepoRoot(".")
-		if err != nil {
-			t.Fatal(err)
-		}
-		deploy := filepath.Join(root, "deploy", "grafana")
-		rules := filepath.Join(deploy, "rules", "ruralz.rules.yaml")
-		type sample struct {
-			Labels string  `json:"labels"`
-			Value  float64 `json:"value"`
-		}
-		type expression struct {
-			Expr string   `json:"expr"`
-			At   string   `json:"eval_time"`
-			Want []sample `json:"exp_samples"`
-		}
-		var queries []expression
-		// A query has data where it returns a sample that equals itself, which NaN does not.
-		data := func(expr string) {
-			queries = append(queries, expression{expr, "5m", []sample{{"{}", 1}}})
-		}
-		for _, expr := range dashboardQueries(t, filepath.Join(deploy, "dashboards")) {
-			if strings.Contains(expr, aiMetrics) && !strings.Contains(expr, semanticCache) {
-				data(fmt.Sprintf("count((%s) == (%[1]s)) > bool 0", expr))
-			}
-		}
-		if len(queries) == 0 {
-			t.Fatal("no dashboard has a query of the AI gateway")
-		}
-		alerts := []string{
+	promrules.Check{
+		Node: n.node.Name(), Before: before, After: scrape(t, n.top, n.node),
+		Covers: func(name string) bool {
+			return strings.HasPrefix(name, aiMetrics) && !strings.HasPrefix(name, "ruralz_ai_semantic_cache_")
+		},
+		Alerts: []string{
 			`alertname="RuralzAIProviderCredential"`,
 			`alertname="RuralzErrorBudgetBurnPage",slo="SLO-AI-1"`,
 			`alertname="RuralzErrorBudgetBurnTicket",slo="SLO-AI-1"`,
-		}
-		for _, alert := range alerts {
-			data(fmt.Sprintf(`count(ALERTS{alertstate="firing",%s}) > bool 0`, alert))
-		}
-		text, err := os.ReadFile(rules) //nolint:gosec // G304: a file of the repository under test.
-		if err != nil {
-			t.Fatal(err)
-		}
-		watched := 0
-		for line := range strings.Lines(string(text)) {
-			if strings.Contains(line, "expr:") && strings.Contains(line, aiMetrics) && !strings.Contains(line, semanticCache) {
-				watched++
-			}
-		}
-		if watched != len(alerts) {
-			t.Errorf("%s has %d alerts on the metrics of the AI gateway, of which this test fires %d", rules, watched, len(alerts))
-		}
-
-		file, err := json.Marshal(map[string]any{
-			"rule_files": []string{rules}, "evaluation_interval": "1m",
-			"tests": []any{map[string]any{"interval": "1m", "input_series": inputs, "promql_expr_test": queries}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(t.TempDir(), "queries.test.yaml")
-		if err := os.WriteFile(path, file, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if out, err := exec.CommandContext(t.Context(), promtool, "test", "rules", path).CombinedOutput(); err != nil { //nolint:gosec // G204: promtool from PATH with a file of this test.
-			t.Errorf("queries without data: %v\n%s", err, out)
-		}
-	})
-}
-
-// dashboardQueries returns the expressions of the panels of every dashboard in dir, with
-// every variable at All and the interval of rates at 5 minutes.
-func dashboardQueries(t *testing.T, dir string) []string {
-	t.Helper()
-	type panel struct {
-		Panels  []json.RawMessage
-		Targets []struct{ Expr string }
-	}
-	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no dashboard in %s (%v)", dir, err)
-	}
-	var out []string
-	for _, name := range files {
-		text, err := os.ReadFile(name) //nolint:gosec // G304: a file of the repository under test.
-		if err != nil {
-			t.Fatal(err)
-		}
-		var d struct {
-			panel
-			Templating struct {
-				List []struct{ Name, AllValue string }
-			}
-		}
-		if err := json.Unmarshal(text, &d); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		values := []string{"$__rate_interval", "5m"}
-		for _, v := range d.Templating.List {
-			values = append(values, "$"+v.Name, v.AllValue)
-		}
-		variables := strings.NewReplacer(values...)
-		for left := d.Panels; len(left) > 0; left = left[1:] {
-			var p panel
-			if err := json.Unmarshal(left[0], &p); err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			left = append(left, p.Panels...)
-			for _, target := range p.Targets {
-				out = append(out, variables.Replace(target.Expr))
-			}
-		}
-	}
-	return out
+		},
+	}.Run(t)
 }
