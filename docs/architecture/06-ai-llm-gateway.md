@@ -110,7 +110,7 @@ The Node buffers the step's response within its `maxBodyBytes` and never streams
 
 ### OpenAI-compatible façade
 
-With `surface: openai`, the Node accepts Chat Completions, streamed or not, embeddings and the model list. It decodes the body into one internal form, encodes it for the candidate's dialect, and translates the response back into OpenAI chunks ending with `data: [DONE]`; a feature the dialect cannot express, such as Bedrock `guardrailConfig`, is `RZ-AI-002`. A non-streamed response is a gate within `maxResponseBodyBytes`, reserved from `maxBufferedBytes` ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)); a larger one gets 502 `RZ-AI-013`.
+With `surface: openai`, the Node accepts Chat Completions, streamed or not, embeddings and the model list. It decodes the body into one internal form, encodes it for the candidate's dialect, and translates the response back into OpenAI chunks ending with `data: [DONE]`; a candidate whose dialect cannot express a feature, such as Bedrock `guardrailConfig`, is left out, and the request is `RZ-AI-002` where no candidate can ([Model routing](#model-routing)). A non-streamed response is a gate within `maxResponseBodyBytes`, reserved from `maxBufferedBytes` ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)); a larger one gets 502 `RZ-AI-013`.
 
 A candidate of dialect `openai` gets the client's own body with the edits of [Native passthrough](#native-passthrough), and its answer passes as it is. For any other dialect the Node writes a new body in which each field of the client is translated, left out because the answer is the same without it, or refused with its name, so no request is answered as if a setting had been followed that was not.
 
@@ -222,8 +222,12 @@ Whatever the Node allocates for a request or an answer, temporary copies include
 | Edit or translate it for one attempt | A cost that the decode yields, and the new body: at most 8 times the client's and 1 KiB (target), for embeddings on `gemini` also 256 bytes and the model's name for each text | Beside the new body less than a tenth of the client's for long texts and media, 3 to 5 times it for many short messages (hypothesis) |
 | Read a frame of a stream | 4 times `limits.maxChunkBytes`, and 2 MiB from one frame to the next (target) | Several times the length of a short frame (hypothesis) |
 | Read an answer whole | 4 times `limits.maxResponseBodyBytes` for what stays of it (target); while it reads a stream that it holds, up to 10 times and 2 MiB, one event and the lists that grow included (target) | As a request |
+| Compare a request for the Semantic Cache | Its question, 24 bytes for each part, tool and marker of it, and 6 KiB; then the vector, and 32 KiB for the entry (target) | The bound |
+| Replay an entry of the Semantic Cache as a stream | 1 MiB (target) | 3 to 10 times the answer (hypothesis) |
+| Copy an answer for the Semantic Cache | 1 MiB, and 2 MiB more where it keeps the answer as the model gave it (target) | 3 to 8 times the answer (hypothesis) |
 | Scan a native answer that nothing reads whole | 2 MiB, whatever the size of the answer (target) | The bound |
-| Replace the matches of a guardrail | 4 times the body or the frame, and 64 KiB (target); in a stream that the Node holds, up to 12 times the body and 2.2 MiB beside the new one, which has at most twice its length and 32 KiB (target) | The new body, and less than 200 bytes for each match (hypothesis) |
+| Look for matches in a text | What the detectors keep, at most some 3 MiB with all patterns at their limit and twice that in a stream of arguments that are no JSON; under `redact` a quarter of the text; and a copy of arguments with escape sequences (target) | Less than 16 KiB for a hundred detectors (hypothesis) |
+| Replace the matches of a guardrail | 4 times the body or the frame, and 64 KiB, beside the list of the changes and a copy of the longest text that the body has in pieces (target). Before that, for the arguments of a tool call that are a JSON text in a string, 4 times these, and 64 KiB (target). In a stream that the Node holds, up to 12 times the body and 2.2 MiB beside the new one, which has at most twice its length and 32 KiB (target) | The new body, and less than 200 bytes for each match (hypothesis) |
 
 So an attempt for a request of 10 MiB with one long document takes some 11 MiB (hypothesis). A stream that keeps more than 1,024 texts and tool calls open at once (target) ends like one with a frame over `limits.maxChunkBytes`.
 
@@ -298,8 +302,9 @@ Each row allows the listed operations and query parameters, with fixtures for ca
 
 Model routing runs in `onRoute`. Body-dependent criteria choose only among the `AIModel`'s candidates, never another Route (pack section 4):
 
-1. Evaluate each candidate's `when` (CEL over base variables, `ai` and `region`, the Node's own Region; [ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)); a runtime error skips it. With `region`, Nodes in several Regions share one `AIModel` and each calls the provider Region nearest to it.
-2. Order eligible candidates by `strategy`, skipping open breakers and cooling candidates, and attempt the first.
+1. Evaluate each candidate's `when` once (CEL over base variables, `ai` and `region`, the Node's own Region; [ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)). A candidate without one, or whose `when` is true, is eligible; a runtime error skips the candidate and counts in `ruralz_upstream_cel_errors_total` with the field `when`. With `region`, Nodes in several Regions share one `AIModel` and each calls the provider Region nearest to it.
+2. Order the eligible candidates by `strategy` and attempt the first. One whose breaker is open or that is cooling is passed over whenever a candidate is picked, so it can still get its turn later in the same request.
+3. Write the request for the candidate's dialect. A candidate whose dialect cannot express a façade request gets no attempt, and the next one is picked. Where no eligible candidate's dialect can, the client gets 400 `RZ-AI-002` with what the first of them refused.
 
 | `strategy` | Order of attempts | Signal |
 |---|---|---|
@@ -308,7 +313,13 @@ Model routing runs in `onRoute`. Body-dependent criteria choose only among the `
 | `latency` | Ascending time to first token | Node-local decaying average; 5% of first picks explore (hypothesis) |
 | `cost` | Ascending estimated cost of E input plus C output tokens | `pricing`, unpriced last; priced candidates in two currencies are RZ-CFG-056 |
 
-`retries` and `circuitBreaker` apply per candidate, so a request makes at most (`retries.attempts` + 1) x candidates attempts. `limits.maxAttempts` caps the attempts of one request over all candidates; where an `AIModel` leaves it unset, a Route with `ai.token-budget` allows 2 (target), since every attempt that loses its usage costs R ([Settlement](#settlement)). A request that reaches the cap without an answer fails with `RZ-AI-005`.
+- **`weighted`.** A candidate without `weight` counts as 1. The first pick follows the weight rule of [Load balancing](09-traffic-management-and-resilience.md#load-balancing): weight 0 is never picked while another candidate that can be asked weighs more, and where all of them weigh 0 each has the same chance. A first pick that gets no attempt is drawn again among the others.
+- **`latency`.** The time to first token runs from sending the request to the first content event, or, where the answer is one document, to the first byte of that document. The blank lines that some providers send while the model works are not part of it ([source](https://api-docs.deepseek.com/quick_start/rate_limit)). A Node averages streams and documents apart, orders a request by the averages of its own kind, and lets each sample lose half its weight every 5 minutes (target). Candidates without a sample come last, in list order. A first pick that explores goes to any candidate but the fastest, each with the same chance.
+- **`cost`.** A candidate is priced when `pricing` holds both an input and an output price for its model. Without an output cap, C counts as 0. Candidates of equal cost keep their list order.
+
+**State on the Node.** Averages and [cooldowns](#provider-fallback) belong to a candidate on one Node: its `AIModel`, `name` and `model`, and its account, which is the `AIProvider`'s name, `dialect`, `baseUrl` and `credentials`. Every Upstream that serves the `AIModel` shares them. A Revision that changes anything else, such as a `weight` or a price, keeps them, and one that changes the model or the account starts anew. The Node forgets them with the last snapshot that names the candidate.
+
+`retries` and `circuitBreaker` apply per candidate, so a request makes at most (`retries.attempts` + 1) x candidates attempts. `limits.maxAttempts` caps the attempts of one request over all candidates; where an `AIModel` leaves it unset, a Route with `ai.token-budget` allows 2 (target), since every attempt that loses its usage costs R ([Settlement](#settlement)). A request that reaches the cap without an answer fails with `RZ-AI-005`, or with the refusal of a provider that gave one for its content policy ([Provider Fallback](#provider-fallback)).
 
 ### Provider Fallback
 
@@ -325,6 +336,7 @@ Fallback trigger matrix ("if exhausted" means no eligible candidate remains or `
 | Timeout or stream error before content | `perTryTimeout`, Anthropic `error`, Bedrock `modelStreamErrorException` | No | Yes | If exhausted |
 | Provider credential failure | 401 or 403; a credential the Node cannot obtain (`RZ-AUTH-020`) | No | Yes, alerting with `RZ-AUTH` | If exhausted |
 | Context window exceeded | Input too long | No | Yes | If exhausted |
+| Unknown model | 404 that names the model | No | Yes | If exhausted |
 | Invalid request | Other 4xx | No | No | Yes, `RZ-AI-011` |
 | Content-policy refusal | Safety block before any content (below) | No | Only with `contentPolicyFallback: true` | Yes; an error as `RZ-AI-012` |
 | Local decision | `RZ-AI-001`, `RZ-AI-003`, `RZ-AI-006`, `RZ-AI-010`, `RZ-AI-015` | No | No | Yes, no provider call |
@@ -339,6 +351,7 @@ Cooldowns honor `retry-after` and reset headers; they and breakers stay Node-loc
 | Content-policy refusal | `content_filter`, `content_filtered`, `ResponsibleAIPolicyViolation`, codes that end in `_policy` or `_policy_violation`, `invalid_prompt` where the message speaks of a policy | None |
 | Provider spend cap | `insufficient_quota`, `credit_balance_exhausted`, `billing_error`, codes for a spend or usage limit that is reached, `billing_*` of `mistral`, and Anthropic's message about a limit its customer has set | 402 |
 | Context window exceeded | `context_length_exceeded`, `invalid_request_prompt_too_long`, `request_too_large`, and the messages of Anthropic, Google, Bedrock and Ollama | 413 |
+| Unknown model | `model_not_found`, `invalid_model`, `ResourceNotFoundException`, `DeploymentNotFound`, Bedrock's message about an invalid model identifier, and `not_found_error` or `NOT_FOUND` with a message about a model | 404 with a message about a model |
 | Provider credential failure | `authentication_error`, `permission_error`, `invalid_api_key`, `API_KEY_INVALID`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `FAILED_PRECONDITION`, `AccessDeniedException` and AWS's other names for one | 401, 403 |
 | Provider rate limit | `rate_limit_error`, `rate_limit_exceeded`, `rate_limited`, `slow_down`, `RESOURCE_EXHAUSTED`, `ThrottlingException`, `ServiceQuotaExceededException`, `ModelNotReadyException` | 429 |
 | Provider server error | `server_error`, `api_error`, `overloaded_error`, `INTERNAL`, `UNAVAILABLE`, `InternalServerException` and the like | 5xx, 408, 499 |
@@ -346,9 +359,11 @@ Cooldowns honor `retry-after` and reset headers; they and breakers stay Node-loc
 
 Sources: OpenAI ([source](https://developers.openai.com/api/docs/guides/error-codes)), Anthropic ([source](https://platform.claude.com/docs/en/api/errors)), Google ([source](https://aistudio.google.com/docs/api-errors)), AWS ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/troubleshooting-api-error-codes.html)), Mistral ([source](https://docs.mistral.ai/resources/error-glossary)) and Ollama ([source](https://docs.ollama.com/api/errors)).
 
-A cooldown lasts as long as `retry-after-ms` or `retry-after` says, as a number or a date. Without them it ends at the last `anthropic-ratelimit-*-reset` of a limit that has nothing remaining, or after the `retryDelay` in a Google error. It is never longer than a year (target). OpenAI's `x-ratelimit-reset-*` say when a limit is full again ([source](https://developers.openai.com/api/docs/guides/rate-limits)), not when to come back, so they set none.
+**Cooldowns.** A cooldown starts when the attempt ends and lasts as long as `retry-after-ms` or `retry-after` says, as a number or a date. Without them it ends at the last `anthropic-ratelimit-*-reset` of a limit that has nothing remaining, or after the `retryDelay` in a Google error. OpenAI's `x-ratelimit-reset-*` say when a limit is full again ([source](https://developers.openai.com/api/docs/guides/rate-limits)), not when to come back, so they set none. Where the provider names no time, as for a spend cap, the candidate cools for the `circuitBreaker.openDuration` of its Upstream. No cooldown is longer than a year (target), and of two the one that ends later counts.
 
-**Content-policy refusals.** A refusal is an error status that the provider puts down to its content policy, or an answer that ends for that reason without any content, such as Anthropic `stop_reason: refusal` ([source](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/handle-streaming-refusals)), Gemini `promptFeedback.blockReason` ([source](https://github.com/googleapis/googleapis/blob/master/google/ai/generativelanguage/v1beta/generative_service.proto)) or Bedrock `stopReason: content_filtered` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)). The client gets it at once: an error status as 400 `RZ-AI-012`, an answer as the provider gave it. With `contentPolicyFallback: true` the Node tries the next candidate first, and answers that way only when none is left.
+Each candidate cools on its own, also beside another on the same account, since providers limit each model apart ([source](https://platform.claude.com/docs/en/api/rate-limits)) ([source](https://developers.openai.com/api/docs/guides/rate-limits)). A spend cap of the whole account therefore costs each of its candidates one failed attempt.
+
+**Content-policy refusals.** A refusal is an error status that the provider puts down to its content policy, or an answer that ends for that reason without any content, such as Anthropic `stop_reason: refusal` ([source](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/handle-streaming-refusals)), Gemini `promptFeedback.blockReason` ([source](https://github.com/googleapis/googleapis/blob/master/google/ai/generativelanguage/v1beta/generative_service.proto)) or Bedrock `stopReason: content_filtered` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)). The client gets it at once: an error status as 400 `RZ-AI-012`, an answer as the provider gave it. With `contentPolicyFallback: true` the Node tries the next candidate first, and answers that way only when no candidate answers, with the last refusal of several. A candidate that calls the request invalid ends it with `RZ-AI-011` even then.
 
 The field is opt-in per `AIModel`, since the next provider may answer what the first one refused. It never bypasses a guardrail: a block by `ai.guardrail` or by a guardrail the request itself configures, Bedrock `stopReason: guardrail_intervened`, is no refusal of this kind. A refused attempt that reports usage is charged like any other.
 
@@ -367,8 +382,10 @@ flowchart TD
     D --> E{"Eligible candidate left?"}
     E -- "none at all" --> X3["Fail with RZ-AI-004"]
     E -- "none after fallbacks, or maxAttempts reached" --> X4["Fail with RZ-AI-005"]
+    E -- "none whose dialect can express the request" --> X8["Reject with RZ-AI-002"]
     E -- "yes" --> F["Translate to the candidate dialect and write C"]
-    F --> G["Attempt on the AIProvider"]
+    F -- "not expressible" --> E
+    F -- "written" --> G["Attempt on the AIProvider"]
     G --> H{"Outcome before commit"}
     H -- "first content event" --> I["Commit headers, stream with onChunk"]
     H -- "retryable, attempts left" --> G
@@ -1359,7 +1376,7 @@ The access log adds Consumer, candidate chain, per-attempt usage and cost, and c
 | RZ-AI-001 | `model` is not an `AIModel` in the Upstream's `ai.models` | 404 |
 | RZ-AI-002 | Invalid, ambiguous or untranslatable body; disallowed operation, parameter, field, part, stored ID or server tool; a message or header `ai.mcp` refuses | 400; for `ai.mcp`, the status [MCP Server](#mcp-server) gives the refusal |
 | RZ-AI-003 | Estimated input exceeds `limits.maxInputTokens` | 400 |
-| RZ-AI-004 | No eligible candidate before any attempt | 503 |
+| RZ-AI-004 | No candidate to attempt: none is eligible, or each that could take the request is cooling or behind an open breaker | 503 |
 | RZ-AI-005 | Provider Fallback exhausted, or `limits.maxAttempts` reached | 503 when every failure was a rate limit, else 502 |
 | RZ-AI-006 | Token Budget cannot cover the reservation | 429 with `retry-after` |
 | RZ-AI-007 | Consumer missing or lacks the named quota in tokens or currency | 403 |

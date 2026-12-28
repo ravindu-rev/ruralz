@@ -234,6 +234,8 @@ tests:
         values: '0x40'
       - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="content_policy"}'
         values: '0x40'
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="unknown_model"}'
+        values: '0x40'
       - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="error"}'
         values: '0x40'
       - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="truncated"}'

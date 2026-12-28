@@ -50,6 +50,11 @@
 // the client gets where none is left. For a stream it keeps a Stream, whose Value is
 // that of each chunk.
 //
+// Call.Unfit takes a candidate whose dialect cannot express the request, which gets
+// no attempt, and Call.PolicyRefusal says which refusal of a provider the client gets
+// in the end. The Report of the Query hears of each candidate whose condition fails,
+// of each failed attempt and of each Provider Fallback.
+//
 // CEL reads Call.Vars as the variable ai. Telemetry reads Calls.Records in onLog,
 // and of each Attempt what a usage record leaves out: the times, the status, the
 // reason to stop and why it failed.
@@ -87,10 +92,11 @@
 //
 // A Policy reserves the content that it makes for Text.Set until Texts.Apply has
 // returned. That reserves the new body before it writes it, and the message takes the
-// reservation over (filter.Message.SetReservedBody).
+// reservation over (filter.Message.SetReservedBody). The list of the changes is
+// reserved until then too, or until Texts.Drop, by a Policy that does not get there.
 //
 // An event of a stream is no larger than limits.maxChunkBytes, and the source of the
-// stream reserves what it takes to read one, until the next one or the end of the
-// stream. As long is reserved what the Policies have made of it (Stream.Next,
-// Stream.Close). A few hundred bytes for each call, attempt and event do not count.
+// stream reserves what it takes to read one, until the client has it. As long is
+// reserved what the Policies have made of it (Stream.Next, Stream.Clear). A few
+// hundred bytes for each call, attempt and event do not count.
 package modelcall

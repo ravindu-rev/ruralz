@@ -513,12 +513,15 @@ ruralz_upstream_degraded_info{reason="balancer_budget",upstream="users-svc"} 0 s
 ruralz_upstream_cel_errors_total{field="hashKey",upstream="_overflow"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="retryOn",upstream="_overflow"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="failureWhen",upstream="_overflow"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="when",upstream="_overflow"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="hashKey",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="retryOn",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="failureWhen",upstream="orders-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="when",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="hashKey",upstream="users-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="retryOn",upstream="users-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="failureWhen",upstream="users-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="when",upstream="users-svc"} 0 start=0s
 # ruralz_upstream_pool_connections gauge {connections}
 ruralz_upstream_pool_connections{state="idle",upstream="_overflow"} 0 start=0s
 ruralz_upstream_pool_connections{state="active",upstream="_overflow"} 0 start=0s
@@ -853,7 +856,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_semantic_cache_store_sk
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_guardrail_decisions_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_cache_markers_dropped_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 2900 start=0s
+ruralz_telemetry_series{state="live"} 2906 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s
@@ -911,6 +914,7 @@ ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="pre_content",from="_o
 ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="credential",from="_overflow",to="_overflow"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="context_window",from="_overflow",to="_overflow"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="content_policy",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="unknown_model",from="_overflow",to="_overflow"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="connect",from="anthropic-prod",to="openai-prod"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="rate_limit",from="anthropic-prod",to="openai-prod"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="spend_cap",from="anthropic-prod",to="openai-prod"} 0 start=0s
@@ -919,6 +923,7 @@ ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="pre_content",from=
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="credential",from="anthropic-prod",to="openai-prod"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="context_window",from="anthropic-prod",to="openai-prod"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="content_policy",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="unknown_model",from="anthropic-prod",to="openai-prod"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="connect",from="openai-prod",to="anthropic-prod"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="rate_limit",from="openai-prod",to="anthropic-prod"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="spend_cap",from="openai-prod",to="anthropic-prod"} 0 start=0s
@@ -927,6 +932,7 @@ ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="pre_content",from=
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="credential",from="openai-prod",to="anthropic-prod"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="context_window",from="openai-prod",to="anthropic-prod"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="content_policy",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="unknown_model",from="openai-prod",to="anthropic-prod"} 0 start=0s
 # ruralz_ai_failed_attempts_total counter {attempts} monotonic=true cumulative=true
 ruralz_ai_failed_attempts_total{model="_overflow",provider="_overflow"} 0 start=0s
 ruralz_ai_failed_attempts_total{model="claude-sonnet-4-5",provider="anthropic-prod"} 0 start=0s

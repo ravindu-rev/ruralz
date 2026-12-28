@@ -19,8 +19,8 @@ import (
 type Router interface {
 	// Route starts the routing of one call, in onRoute: it evaluates the
 	// condition of each candidate in q.Call.Candidates once, a runtime error
-	// leaving the candidate out, and orders those that remain. It keeps nothing
-	// of q beyond the last call of the Routing.
+	// leaving the candidate out, orders those that remain, and says so to the call
+	// (Call.Routed). It keeps nothing of q beyond the last call of the Routing.
 	Route(q Query) Routing
 }
 
@@ -33,12 +33,21 @@ type Query struct {
 	// Open reports a candidate whose circuit breaker lets nothing through at
 	// this moment. nil reports none.
 	Open func(*Candidate) bool
+	// Report hears what becomes of the candidates and the attempts. nil is nobody.
+	Report Report
 }
 
 // Routing is the order of the candidates for one call. The Forwarder asks it
 // from the goroutine of the call, one question at a time:
 //
 //	for c := routing.Next(); c != nil; c = routing.Next() {
+//		sent, err := request.Call(header, attemptAt(c))
+//		switch {
+//		case call.Unfit(c, err):
+//			continue // its dialect cannot express the request, so nothing is sent
+//		case err != nil:
+//			return err
+//		}
 //		for {
 //			a := call.Begin(c, now)
 //			// The attempt runs. It is committed, or it ends with a Failure.
@@ -48,14 +57,18 @@ type Query struct {
 //			}
 //			verdict := routing.Failed(a)
 //			if verdict == Fail {
-//				return // the client gets the failure
+//				return call.Exhausted()
 //			}
 //			if verdict != Retry || !call.Another() || !retries(a) {
 //				break
 //			}
 //		}
 //	}
-//	// No candidate is left: the client gets call.Exhausted().
+//	return call.Exhausted()
+//
+// A refusal for the content policy that comes as an answer is a failed attempt too.
+// The Forwarder keeps the answer, and the client gets it in the end where
+// Call.PolicyRefusal returns that attempt.
 type Routing interface {
 	// Next returns the candidate of the next attempt, and nil where none is left
 	// or Call.Another says that no attempt is. It skips a candidate whose breaker
@@ -112,18 +125,31 @@ func (e *StatusError) Error() string { return e.Err.Error() }
 // Unwrap returns the cause, which has the code.
 func (e *StatusError) Unwrap() error { return e.Err }
 
-// Exhausted returns why the call ends without an answer where Next has no
-// candidate for it: RZ-AI-004 with 503 if no attempt was made, and RZ-AI-005
-// after one, with 503 if every attempt failed for a rate limit and 502
-// otherwise (docs/architecture/06-ai-llm-gateway.md "RZ-AI error codes").
+// Exhausted returns why the call ends without an answer: after a failure that no
+// other candidate may follow (Fail), or where Next has none for it
+// (docs/architecture/06-ai-llm-gateway.md "Provider Fallback" and "RZ-AI error
+// codes").
+//
+//   - RZ-AI-011 with 400, if the provider of the last attempt calls the request
+//     invalid.
+//   - RZ-AI-012 with 400, if a provider has refused the request for its content
+//     policy (PolicyRefusal), whatever became of the candidates after it.
+//   - RZ-AI-002 with 400, if no attempt was made since no eligible candidate has a
+//     dialect that can express the request: what the first one refuses.
+//   - RZ-AI-004 with 503, if no attempt was made for any other reason.
+//   - RZ-AI-005 after all other attempts, with 503 if every one of them failed for a
+//     rate limit and 502 otherwise.
 func (c *Call) Exhausted() *StatusError {
+	if err := c.rejected(); err != nil {
+		return err
+	}
 	if len(c.attempts) == 0 {
-		return &StatusError{http.StatusServiceUnavailable, errcode.Errorf("RZ-AI-004", "no candidate of AIModel %s is eligible", c.model.Name)}
+		return &StatusError{Status: http.StatusServiceUnavailable, Err: errcode.Errorf("RZ-AI-004", "no candidate of AIModel %s is eligible", c.model.Name)}
 	}
 	for _, a := range c.attempts {
 		if !a.Failure.RateLimited() {
-			return &StatusError{http.StatusBadGateway, errcode.Errorf("RZ-AI-005", "%d attempts failed at AIModel %s", len(c.attempts), c.model.Name)}
+			return &StatusError{Status: http.StatusBadGateway, Err: errcode.Errorf("RZ-AI-005", "%d attempts failed at AIModel %s", len(c.attempts), c.model.Name)}
 		}
 	}
-	return &StatusError{http.StatusServiceUnavailable, errcode.Errorf("RZ-AI-005", "a rate limit ended all %d attempts at AIModel %s", len(c.attempts), c.model.Name)}
+	return &StatusError{Status: http.StatusServiceUnavailable, Err: errcode.Errorf("RZ-AI-005", "a rate limit ended all %d attempts at AIModel %s", len(c.attempts), c.model.Name)}
 }

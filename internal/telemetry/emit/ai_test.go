@@ -30,7 +30,7 @@ func TestAILabelIndexes(t *testing.T) {
 		num           int
 	}{
 		{catalog.AITokensTotal, "type", "input cache_read cache_write output reasoning", []int{AITokensInput, AITokensCacheRead, AITokensCacheWrite, AITokensOutput, AITokensReasoning}, NumAITokenTypes},
-		{catalog.AIFallbacksTotal, "error_class", "connect rate_limit spend_cap server_error pre_content credential context_window content_policy", []int{AIErrorConnect, AIErrorRateLimit, AIErrorSpendCap, AIErrorServer, AIErrorPreContent, AIErrorCredential, AIErrorContextWindow, AIErrorContentPolicy}, NumAIErrorClasses},
+		{catalog.AIFallbacksTotal, "error_class", "connect rate_limit spend_cap server_error pre_content credential context_window content_policy unknown_model", []int{AIErrorConnect, AIErrorRateLimit, AIErrorSpendCap, AIErrorServer, AIErrorPreContent, AIErrorCredential, AIErrorContextWindow, AIErrorContentPolicy, AIErrorUnknownModel}, NumAIErrorClasses},
 		{catalog.AIBudgetDecisionsTotal, "result", "reserved denied no_quota fail_closed fail_open", []int{AIBudgetReserved, AIBudgetDenied, AIBudgetNoQuota, AIBudgetFailClosed, AIBudgetFailOpen}, NumAIBudgetResults},
 		{catalog.AIUsageMissingTotal, "reason", "disconnect interrupted none_reported abandoned oversized", []int{AIUsageDisconnect, AIUsageInterrupted, AIUsageNoneReported, AIUsageAbandoned, AIUsageOversized}, NumAIUsageMissingReasons},
 		{catalog.AISemanticCacheRequestsTotal, "result", "hit miss bypass", []int{AICacheHit, AICacheMiss, AICacheBypass}, NumAICacheResults},
@@ -79,7 +79,7 @@ func TestAILabelsOfRecords(t *testing.T) {
 	if i := dialect.FailureClass(0).Label(); i != -1 {
 		t.Errorf("no class has the label index %d", i)
 	}
-	if i := (dialect.FailureContentPolicy + 1).Label(); i != -1 {
+	if i := (dialect.FailureUnknownModel + 1).Label(); i != -1 {
 		t.Errorf("an unknown class has the label index %d", i)
 	}
 	for _, tt := range []struct {

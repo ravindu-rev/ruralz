@@ -98,7 +98,7 @@ func m1Families() []family {
 		{UpstreamHealthyEndpoints, Gauge, BoundsNone, "{endpoints}", []string{"upstream"}, U, false},
 		{UpstreamProbesSkippedTotal, Counter, BoundsNone, "{probes}", []string{"upstream"}, U, false},
 		{UpstreamDegradedInfo, Gauge, BoundsNone, "1", []string{"upstream", "reason=panic|discovery_stale|balancer_budget"}, U, false},
-		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []string{"upstream", "field=hashKey|retryOn|failureWhen"}, U, false},
+		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []string{"upstream", "field=hashKey|retryOn|failureWhen|when"}, U, false},
 		{UpstreamPoolConnections, Gauge, BoundsNone, "{connections}", []string{"upstream", "state=idle|active"}, U, false},
 		{UpstreamMirrorsTotal, Counter, BoundsNone, "{mirrors}", []string{"route", "upstream", "result=sent|dropped|failed"}, R, false},
 		{StateCallDurationSeconds, Histogram, BoundsFast, "s", []string{"op=" + ops, "zone=same|cross|unknown"}, L, true},

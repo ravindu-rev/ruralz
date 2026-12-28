@@ -165,7 +165,7 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 | `ruralz_upstream_healthy_endpoints` | Gauge | endpoints | `upstream` | Eligible Endpoints |
 | `ruralz_upstream_probes_skipped_total` | Counter | probes | `upstream` | Active health probes skipped for lack of probe slots |
 | `ruralz_upstream_degraded_info` | Gauge | info | `upstream`, `reason` | panic, discovery_stale, balancer_budget |
-| `ruralz_upstream_cel_errors_total` | Counter | errors | `upstream`, `field` | hashKey, retryOn, failureWhen |
+| `ruralz_upstream_cel_errors_total` | Counter | errors | `upstream`, `field` | hashKey, retryOn, failureWhen; when: the condition of a candidate of an `AIModel`, which the request then passes over ([Model routing](06-ai-llm-gateway.md#model-routing)) |
 | `ruralz_upstream_pool_connections` | Gauge | connections | `upstream`, `state` | idle, active |
 | `ruralz_upstream_mirrors_total` | Counter | mirrors | `route`, `upstream`, `result` | sent, dropped, failed: each sampled copy of a Route's request to a mirror Upstream ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
 | `ruralz_state_call_duration_seconds` | Histogram, fast | seconds | `op`, `zone` | SLI of SLO-GW-5, `zone="same"` calls only |
@@ -451,7 +451,7 @@ The telemetry backend then holds personal data that clients put into prompts, in
 | `ruralz_ai_request_duration_seconds` | Histogram, control | seconds | `aimodel`, `provider`, `model` | `gen_ai.client.inference.duration` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)) |
 | `ruralz_ai_time_to_first_token_seconds` | Histogram, request | seconds | `aimodel`, `provider`, `model` | `gen_ai.client.inference.time_to_first_chunk` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)) |
 | `ruralz_ai_time_per_output_chunk_seconds` | Histogram, request | seconds | `aimodel`, `provider`, `model` | `gen_ai.client.inference.time_per_output_chunk` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)); added here |
-| `ruralz_ai_fallbacks_total` | Counter | fallbacks | `aimodel`, `from`, `to`, `error_class` | `AIProvider` names; connect, rate_limit, spend_cap, server_error, pre_content, credential, context_window, content_policy |
+| `ruralz_ai_fallbacks_total` | Counter | fallbacks | `aimodel`, `from`, `to`, `error_class` | `AIProvider` names; connect, rate_limit, spend_cap, server_error, pre_content, credential, context_window, content_policy, unknown_model |
 | `ruralz_ai_failed_attempts_total`, `ruralz_ai_abandoned_attempts_total` | Counter | attempts | `provider`, `model` | Error status or abandoned, no usage |
 | `ruralz_ai_budget_decisions_total` | Counter | decisions | `policy`, `result` | reserved, denied, no_quota, fail_closed, fail_open; a Policy that takes an earlier Policy's decision for a Consumer quota already charged counts that decision |
 | `ruralz_ai_settlements_total` | Counter | settlements | `provider`, `model` | Attempts settled with reported usage |
@@ -750,17 +750,17 @@ The table counts the worst case of one Revision (hypothesis):
 - 50 `AIModel`s of two candidates with a price, no model twice, and four Tiers;
 - 300 Policy and Phase pairs: 50 `plugin` Policies in one Phase, and 25 Policies each of `auth.jwt`, `ratelimit`, `quota`, `ai.token-budget` and `ai.guardrail` in every Phase of their type.
 
-It is about 72,700 series per Node (hypothesis):
+It is about 73,100 series per Node (hypothesis):
 
 | Families | Series |
 |---|---|
 | Route duration histogram; Route status counter | 16,000; 5,000 (hypothesis) |
 | Filter, upstream attempt, Plugin and AI histograms | 4,800; 4,800; 2,400; 6,400 (hypothesis) |
-| AI token and cost counters at their limits; other AI counters | 12,000; 2,150 (hypothesis) |
+| AI token and cost counters at their limits; other AI counters | 12,000; 2,250 (hypothesis) |
 | Cache counters; Plugin guest events; guest logs | 5,000; 800; 150 (hypothesis) |
-| Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 7,800; 2,775; 2,600 (hypothesis) |
+| Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 8,100; 2,775; 2,600 (hypothesis) |
 
-With the Route histogram at its limit it is about 88,700 (hypothesis): about 8.9 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
+With the Route histogram at its limit it is about 89,100 (hypothesis): about 8.9 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
 
 ## Open questions
 

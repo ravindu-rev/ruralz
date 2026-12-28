@@ -15,7 +15,7 @@ unauthenticated: anthropic messages: 401
 forbidden: anthropic messages: 403
   {"type":"error","error":{"type":"permission_error","message":"Your API key does not have permission to use the specified resource."},"request_id":"req_000000000000000000000008"}
 unknown model: anthropic messages: 404
-  {"type":"error","error":{"type":"not_found_error","message":"The requested resource could not be found."},"request_id":"req_000000000000000000000009"}
+  {"type":"error","error":{"type":"not_found_error","message":"model: claude-unknown"},"request_id":"req_000000000000000000000009"}
 unknown endpoint: anthropic messages: 404
   {"type":"error","error":{"type":"not_found_error","message":"Not found"},"request_id":"req_000000000000000000000010"}
 context exceeded: anthropic messages: 400
@@ -47,7 +47,7 @@ forbidden: anthropic messages stream:
   data: {"type":"error","error":{"type":"permission_error","message":"Your API key does not have permission to use the specified resource."}}
 unknown model: anthropic messages stream:
   event: error
-  data: {"type":"error","error":{"type":"not_found_error","message":"The requested resource could not be found."}}
+  data: {"type":"error","error":{"type":"not_found_error","message":"model: claude-unknown"}}
 unknown endpoint: anthropic messages stream:
   event: error
   data: {"type":"error","error":{"type":"not_found_error","message":"Not found"}}

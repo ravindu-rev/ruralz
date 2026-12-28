@@ -56,7 +56,7 @@ func TestLabelIndexes(t *testing.T) {
 		{catalog.UpstreamBreakerStateInfo, "state", map[int]string{BreakerClosed: "closed", BreakerOpen: "open", BreakerHalfOpen: "half_open"}, NumBreakerStates},
 		{catalog.UpstreamEjectionsTotal, "reason", map[int]string{EjectPassive: "passive", EjectActive: "active"}, NumEjectReasons},
 		{catalog.UpstreamDegradedInfo, "reason", map[int]string{UpDegradedPanic: "panic", UpDegradedDiscoveryStale: "discovery_stale", UpDegradedBalancerBudget: "balancer_budget"}, NumUpDegraded},
-		{catalog.UpstreamCELErrorsTotal, "field", map[int]string{CELHashKey: "hashKey", CELRetryOn: "retryOn", CELFailureWhen: "failureWhen"}, NumCELFields},
+		{catalog.UpstreamCELErrorsTotal, "field", map[int]string{CELHashKey: "hashKey", CELRetryOn: "retryOn", CELFailureWhen: "failureWhen", CELWhen: "when"}, NumCELFields},
 		{catalog.UpstreamPoolConnections, "state", map[int]string{PoolIdle: "idle", PoolActive: "active"}, NumPoolStates},
 		{catalog.StateCallsTotal, "result", map[int]string{StateResultOK: "ok", StateResultError: "error", StateResultTimeout: "timeout", StateResultSkipped: "skipped"}, NumStateResults},
 		{catalog.StateCallDurationSeconds, "zone", map[int]string{StateZoneSame: "same", StateZoneCross: "cross", StateZoneUnknown: "unknown"}, NumStateZones},

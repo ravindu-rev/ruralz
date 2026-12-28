@@ -40,6 +40,7 @@ func AITokenTypes() []string {
 func AIErrorClasses() []string {
 	return []string{
 		"connect", "rate_limit", "spend_cap", "server_error", "pre_content", "credential", "context_window", "content_policy",
+		"unknown_model",
 	}
 }
 

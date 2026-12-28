@@ -132,7 +132,7 @@ func TestAIFamiliesPrecreated(t *testing.T) {
 		catalog.AITimeToFirstTokenSeconds:        {4, 1},
 		catalog.AITimePerOutputChunkSeconds:      {4, 1},
 		catalog.AICacheMarkersDroppedTotal:       {4, 1},
-		catalog.AIFallbacksTotal:                 {3 * 8, 8}, // two AIProviders both ways, and OpenAI to itself
+		catalog.AIFallbacksTotal:                 {3 * 9, 9}, // two AIProviders both ways, and OpenAI to itself
 		catalog.AIFailedAttemptsTotal:            {6, 1},
 		catalog.AIAbandonedAttemptsTotal:         {6, 1},
 		catalog.AISettlementsTotal:               {6, 1},
@@ -547,7 +547,7 @@ func TestAIFolding(t *testing.T) {
 			folded: map[string]int{
 				catalog.AITokensTotal: 25, catalog.AICostTotal: 4, catalog.AIUnpricedRequestsTotal: 1, catalog.AIRequestDurationSeconds: 5,
 				catalog.AITimeToFirstTokenSeconds: 3, catalog.AITimePerOutputChunkSeconds: 3, catalog.AIEstimateErrorRatio: 3,
-				catalog.AIFallbacksTotal: 24, catalog.AIUsageMissingTotal: 25, catalog.AIFailedAttemptsTotal: 1,
+				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 25, catalog.AIFailedAttemptsTotal: 1,
 				catalog.AIAbandonedAttemptsTotal: 1, catalog.AISettlementsTotal: 1, catalog.AIGuardrailDecisionsTotal: 9,
 				catalog.AISemanticCacheStoreSkippedTotal: 7,
 			},
@@ -571,7 +571,7 @@ func TestAIFolding(t *testing.T) {
 			folded: map[string]int{
 				catalog.AITokensTotal: 30, catalog.AICostTotal: 8, catalog.AIUnpricedRequestsTotal: 5, catalog.AIRequestDurationSeconds: 6,
 				catalog.AITimeToFirstTokenSeconds: 4, catalog.AITimePerOutputChunkSeconds: 4, catalog.AIEstimateErrorRatio: 4,
-				catalog.AIFallbacksTotal: 24, catalog.AIUsageMissingTotal: 30, catalog.AIFailedAttemptsTotal: 6,
+				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 30, catalog.AIFailedAttemptsTotal: 6,
 				catalog.AIAbandonedAttemptsTotal: 6, catalog.AISettlementsTotal: 6, catalog.AIGuardrailDecisionsTotal: 12,
 				catalog.AIBudgetDecisionsTotal: 5, catalog.AISemanticCacheRequestsTotal: 3, catalog.AISemanticCacheStoreSkippedTotal: 7,
 				catalog.AICacheMarkersDroppedTotal: 4,

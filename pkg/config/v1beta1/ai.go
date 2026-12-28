@@ -268,7 +268,8 @@ type AIModelCandidate struct {
 	// Model is the provider's model identifier.
 	// +ruralz:required
 	Model string `json:"model"`
-	// Weight applies to the weighted strategy only.
+	// Weight is the candidate's share of the first picks, for the weighted strategy
+	// only; a candidate without it counts as 1.
 	// +ruralz:minimum=0
 	Weight *int32 `json:"weight,omitempty"`
 	// When skips the candidate when false.

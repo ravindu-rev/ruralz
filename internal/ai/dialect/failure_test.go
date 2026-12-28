@@ -51,7 +51,11 @@ func TestClassify(t *testing.T) {
 		{"openai context", openai, 400, "", `{"error":{"message":"This model's maximum context length is 128000 tokens.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}`, FailureContextWindow, "context_length_exceeded"},
 		{"openai context in words", openai, 400, "", `{"error":{"message":"This model's maximum context length is 4096 tokens. However, you requested 5000 tokens.","type":"BadRequestError","param":null,"code":400}}`, FailureContextWindow, "BadRequestError"},
 		{"openai parameter", openai, 400, "", `{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model.","type":"invalid_request_error","param":"max_tokens","code":"unsupported_parameter"}}`, FailureInvalid, "invalid_request_error"},
-		{"openai model", openai, 404, "", `{"error":{"message":"The model does not exist","type":"invalid_request_error","param":null,"code":"model_not_found"}}`, FailureInvalid, "invalid_request_error"},
+		{"openai model", openai, 404, "", `{"error":{"message":"The model does not exist","type":"invalid_request_error","param":null,"code":"model_not_found"}}`, FailureUnknownModel, "model_not_found"},
+		{"openai model of another project", openai, 403, "", `{"error":{"message":"Project proj_1 does not have access to model gpt-0","type":"invalid_request_error","param":null,"code":"model_not_found"}}`, FailureUnknownModel, "model_not_found"},
+		{"openai deployment", openai, 404, "", `{"error":{"code":"DeploymentNotFound","message":"The API deployment for this resource does not exist."}}`, FailureUnknownModel, "DeploymentNotFound"},
+		{"openai path", openai, 404, "", `{"error":{"message":"Invalid URL (POST /v1/chat/completion)","type":"invalid_request_error","param":null,"code":null}}`, FailureInvalid, "invalid_request_error"},
+		{"openai stored response", openai, 404, "", `{"error":{"message":"Previous response with id 'resp_1' not found.","type":"invalid_request_error","param":"previous_response_id","code":"previous_response_not_found"}}`, FailureInvalid, "invalid_request_error"},
 		{"openai server", openai, 500, "", `{"error":{"message":"The server had an error while processing your request.","type":"server_error","param":null,"code":null}}`, FailureServer, "server_error"},
 		{"openai overload", openai, 503, "", `{"error":{"message":"x","type":"service_unavailable_error","param":null,"code":"server_is_overloaded"}}`, FailureServer, "service_unavailable_error"},
 
@@ -63,7 +67,8 @@ func TestClassify(t *testing.T) {
 		{"anthropic key", anthropic, 401, "", `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`, FailureCredential, "authentication_error"},
 		{"anthropic billing", anthropic, 402, "", `{"type":"error","error":{"type":"billing_error","message":"x"}}`, FailureSpendCap, "billing_error"},
 		{"anthropic permission", anthropic, 403, "", `{"type":"error","error":{"type":"permission_error","message":"x"}}`, FailureCredential, "permission_error"},
-		{"anthropic model", anthropic, 404, "", `{"type":"error","error":{"type":"not_found_error","message":"model: claude-0"}}`, FailureInvalid, "not_found_error"},
+		{"anthropic model", anthropic, 404, "", `{"type":"error","error":{"type":"not_found_error","message":"model: claude-0"}}`, FailureUnknownModel, "not_found_error"},
+		{"anthropic path", anthropic, 404, "", `{"type":"error","error":{"type":"not_found_error","message":"Not found"}}`, FailureInvalid, "not_found_error"},
 		{"anthropic size", anthropic, 413, "", `{"type":"error","error":{"type":"request_too_large","message":"Request exceeds the maximum size"}}`, FailureContextWindow, "request_too_large"},
 		{"anthropic rate limit", anthropic, 429, "", `{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your rate limit"}}`, FailureRateLimit, "rate_limit_error"},
 		{"anthropic spend cap", anthropic, 429, "", `{"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits: ...","details":{"error_code":"enforced_spend_limit_reached"}},"request_id":"req_2"}`, FailureSpendCap, "enforced_spend_limit_reached"},
@@ -76,7 +81,8 @@ func TestClassify(t *testing.T) {
 		{"gemini key", gemini, 400, "", `{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}`, FailureCredential, "API_KEY_INVALID"},
 		{"gemini region", gemini, 400, "", `{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}`, FailureCredential, "FAILED_PRECONDITION"},
 		{"gemini permission", gemini, 403, "", `{"error":{"code":403,"message":"x","status":"PERMISSION_DENIED"}}`, FailureCredential, "PERMISSION_DENIED"},
-		{"gemini model", gemini, 404, "", `{"error":{"code":404,"message":"models/x is not found","status":"NOT_FOUND"}}`, FailureInvalid, "NOT_FOUND"},
+		{"gemini model", gemini, 404, "", `{"error":{"code":404,"message":"models/x is not found","status":"NOT_FOUND"}}`, FailureUnknownModel, "NOT_FOUND"},
+		{"gemini file", gemini, 404, "", `{"error":{"code":404,"message":"The requested file was not found.","status":"NOT_FOUND"}}`, FailureInvalid, "NOT_FOUND"},
 		{"gemini quota", gemini, 429, "", `{"error":{"code":429,"message":"You exceeded your current quota","status":"RESOURCE_EXHAUSTED"}}`, FailureRateLimit, "RESOURCE_EXHAUSTED"},
 		{"gemini streamed error", gemini, 429, "", `[{"error":{"code":429,"message":"x","status":"RESOURCE_EXHAUSTED"}}]`, FailureRateLimit, "RESOURCE_EXHAUSTED"},
 		{"gemini cancelled", gemini, 499, "", `{"error":{"code":499,"message":"The operation was cancelled.","status":"CANCELLED"}}`, FailureServer, "CANCELLED"}, //nolint:misspell // Google's spelling.
@@ -88,7 +94,10 @@ func TestClassify(t *testing.T) {
 		{"bedrock throttling", bedrock, 429, "ThrottlingException:http://internal.amazon.com/coral/com.amazon.bedrock/", `{"message":"Too many requests, please wait before trying again."}`, FailureRateLimit, "ThrottlingException"},
 		{"bedrock access", bedrock, 403, "AccessDeniedException", `{"message":"You don't have access to the model with the specified model ID."}`, FailureCredential, "AccessDeniedException"},
 		{"bedrock token", bedrock, 403, "", `{"__type":"com.amazon.coral.service#ExpiredTokenException","message":"The security token included in the request is expired"}`, FailureCredential, "ExpiredTokenException"},
-		{"bedrock invalid", bedrock, 400, "ValidationException", `{"message":"The provided model identifier is invalid."}`, FailureInvalid, "ValidationException"},
+		{"bedrock model", bedrock, 404, "ResourceNotFoundException", `{"message":"The specified resource ARN was not found."}`, FailureUnknownModel, "ResourceNotFoundException"},
+		{"bedrock model name", bedrock, 400, "ValidationException", `{"message":"The provided model identifier is invalid."}`, FailureUnknownModel, "ValidationException"},
+		{"bedrock invalid", bedrock, 400, "ValidationException", `{"message":"The text field in the ContentBlock object at messages.0.content.0 is blank."}`, FailureInvalid, "ValidationException"},
+		{"bedrock path", bedrock, 404, "UnknownOperationException", `{"message":"The action or operation requested is not valid."}`, FailureInvalid, "UnknownOperationException"},
 		{"bedrock context", bedrock, 400, "ValidationException", `{"message":"Input is too long for requested model."}`, FailureContextWindow, "ValidationException"},
 		{"bedrock quota", bedrock, 400, "ServiceQuotaExceededException", `{"message":"x"}`, FailureRateLimit, "ServiceQuotaExceededException"},
 		{"bedrock timeout", bedrock, 408, "ModelTimeoutException", `{"message":"x"}`, FailureServer, "ModelTimeoutException"},
@@ -101,12 +110,15 @@ func TestClassify(t *testing.T) {
 		{"mistral credit", mistral, 402, "", `{"object":"error","message":"Out of credits. Top up your balance to restore access.","type":"billing_wallet_depleted","param":null,"code":"2308","raw_status_code":402}`, FailureSpendCap, "billing_wallet_depleted"},
 		{"mistral billing hold", mistral, 403, "", `{"object":"error","message":"Billing spend check denied.","type":"billing_spend_check_denied","param":null,"code":"2307","raw_status_code":403}`, FailureSpendCap, "billing_spend_check_denied"},
 		{"mistral context", mistral, 400, "", `{"object":"error","message":"Prompt contains 40000 tokens, too large for model with 32768 maximum context length","type":"invalid_request_prompt_too_long","param":null,"code":"3059"}`, FailureContextWindow, "invalid_request_prompt_too_long"},
+		{"mistral model", mistral, 400, "", `{"object":"error","message":"Invalid model: mistral-0","type":"invalid_model","param":null,"code":"1500","raw_status_code":400}`, FailureUnknownModel, "invalid_model"},
+		{"mistral path", mistral, 404, "", `{"detail":"Not Found"}`, FailureInvalid, ""},
 		{"mistral key", mistral, 401, "", `{"detail":"Invalid API Key"}`, FailureCredential, ""},
 		{"mistral field", mistral, 422, "", `{"object":"error","message":{"detail":[{"type":"extra_forbidden","loc":["body","store"],"msg":"Extra inputs are not permitted","input":true}]},"type":"invalid_request_error","param":null,"code":null}`, FailureInvalid, "extra_forbidden"},
 		{"mistral backend", mistral, 503, "", `{"object":"error","message":"Internal server error","type":"unreachable_backend","param":null,"code":"1100"}`, FailureServer, "unreachable_backend"},
 
-		// https://github.com/ollama/ollama/blob/main/docs/api.md
-		{"ollama model", ollama, 404, "", `{"error":"model 'm' not found"}`, FailureInvalid, ""},
+		// https://docs.ollama.com/api/errors
+		{"ollama model", ollama, 404, "", `{"error":"model 'm' not found"}`, FailureUnknownModel, ""},
+		{"ollama path", ollama, 404, "", `404 page not found`, FailureInvalid, ""},
 		{"ollama context", ollama, 400, "", `{"error":"the input length exceeds the context length"}`, FailureContextWindow, ""},
 		{"ollama busy", ollama, 503, "", `{"error":"server busy, please try again.  maximum pending requests exceeded"}`, FailureServer, ""},
 		{"ollama server", ollama, 500, "", `{"error":"model runner has unexpectedly stopped"}`, FailureServer, ""},
@@ -119,6 +131,7 @@ func TestClassify(t *testing.T) {
 		{"timeout", openai, 408, "", ``, FailureServer, ""},
 		{"too large", openai, 413, "", ``, FailureContextWindow, ""},
 		{"a teapot", openai, 418, "", `{}`, FailureInvalid, ""},
+		{"nothing there", openai, 404, "", ``, FailureInvalid, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			header := http.Header{}
@@ -225,10 +238,12 @@ func TestStreamFailure(t *testing.T) {
 	}{
 		{"anthropic overload", v1alpha1.AIDialectAnthropic, APIMessages, sse, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n", FailurePreContent, 0, "overloaded_error"},
 		{"anthropic rate limit", v1alpha1.AIDialectAnthropic, APIMessages, sse, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"x\"}}\n\n", FailureRateLimit, 0, "rate_limit_error"},
+		{"anthropic model", v1alpha1.AIDialectAnthropic, APIMessages, sse, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: claude-0\"}}\n\n", FailureUnknownModel, 0, "not_found_error"},
 		{"anthropic invalid", v1alpha1.AIDialectAnthropic, APIMessages, sse, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"x\"}}\n\n", FailureInvalid, 0, "invalid_request_error"},
 		{"anthropic of another shape", v1alpha1.AIDialectAnthropic, APIMessages, sse, "event: error\ndata: {\"message\":\"gone\"}\n\n", FailurePreContent, 0, ""},
 		{"openai", v1alpha1.AIDialectOpenAI, APIChat, sse, "data: {\"error\":{\"message\":\"x\",\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n", FailurePreContent, 0, "server_error"},
 		{"openai with a status", v1alpha1.AIDialectOpenAI, APIChat, sse, "data: {\"error\":{\"message\":\"x\",\"type\":\"BadRequestError\",\"param\":null,\"code\":400}}\n\n", FailureInvalid, 400, "BadRequestError"},
+		{"openai model", v1alpha1.AIDialectOpenAI, APIChat, sse, "data: {\"error\":{\"message\":\"x\",\"type\":\"invalid_request_error\",\"code\":\"model_not_found\"}}\n\n", FailureUnknownModel, 0, "model_not_found"},
 		{"openai named event", v1alpha1.AIDialectOpenAI, APIChat, sse, "event: error\ndata: {\"code\":\"rate_limit_exceeded\",\"message\":\"x\"}\n\n", FailureRateLimit, 0, "rate_limit_exceeded"},
 		{"openai filter", v1alpha1.AIDialectOpenAI, APIChat, sse, "data: {\"error\":{\"message\":\"x\",\"code\":\"content_filter\"}}\n\n", FailureContentPolicy, 0, "content_filter"},
 		{"openai responses", v1alpha1.AIDialectOpenAI, APIResponses, sse, "event: error\ndata: {\"type\":\"error\",\"code\":null,\"message\":\"x\",\"param\":null,\"sequence_number\":3}\n\n", FailurePreContent, 0, ""},
@@ -494,9 +509,9 @@ func TestFailureThatDoesNotFit(t *testing.T) {
 // TestFailureClassNames: the classes have the values of the error_class
 // label of ruralz_ai_fallbacks_total.
 func TestFailureClassNames(t *testing.T) {
-	want := "invalid connect rate_limit spend_cap server_error pre_content credential context_window content_policy unknown"
+	want := "invalid connect rate_limit spend_cap server_error pre_content credential context_window content_policy unknown_model unknown"
 	var got []string
-	for c := FailureInvalid; c <= FailureContentPolicy+1; c++ {
+	for c := FailureInvalid; c <= FailureUnknownModel+1; c++ {
 		got = append(got, c.String())
 	}
 	if strings.Join(got, " ") != want {

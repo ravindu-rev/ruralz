@@ -43,7 +43,8 @@ const (
 
 // Error classes of a Provider Fallback, in catalog.AIErrorClasses() order:
 // connect, rate_limit, spend_cap, server_error, pre_content, credential,
-// context_window, content_policy. dialect.FailureClass.Label maps onto them.
+// context_window, content_policy, unknown_model. dialect.FailureClass.Label
+// maps onto them.
 const (
 	AIErrorConnect = iota
 	AIErrorRateLimit
@@ -53,6 +54,7 @@ const (
 	AIErrorCredential
 	AIErrorContextWindow
 	AIErrorContentPolicy
+	AIErrorUnknownModel
 	NumAIErrorClasses
 )
 

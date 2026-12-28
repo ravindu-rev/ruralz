@@ -256,7 +256,7 @@
               "$ref": "#/$defs/Substitution"
             }
           ],
-          "description": "Weight applies to the weighted strategy only."
+          "description": "Weight is the candidate's share of the first picks, for the weighted strategy only; a candidate without it counts as 1."
         },
         "when": {
           "description": "When skips the candidate when false.",

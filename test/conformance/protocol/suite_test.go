@@ -46,6 +46,12 @@
 // suite's own, with internal/testkit/mcpclient as the MCP client and with
 // servers and agents of the suite behind the Node.
 //
+// Model routing: docs/architecture/06-ai-llm-gateway.md "Model routing" and
+// "Provider Fallback", with internal/testkit/mockai as accounts of two dialects:
+// the rows of the fallback trigger matrix that a provider can cause, the order in
+// which a request tries the candidates, and cooldowns and breakers on the Node
+// clock, also across a Hot Reload.
+//
 // WebSocket sessions: docs/architecture/07-multi-protocol.md "WebSocket" in
 // direct mode, over HTTP/1.1 and HTTP/1.1 over TLS, to an Upstream in cleartext
 // and to one over TLS: the opening handshake, the messages, and one case for

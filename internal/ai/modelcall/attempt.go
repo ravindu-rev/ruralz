@@ -29,7 +29,9 @@ type Attempt struct {
 	Stop   dialect.Stop
 	Reason string
 	// Failure says why the attempt gave the client no answer, and is nil for one
-	// whose answer was committed, whatever became of it then.
+	// whose answer was committed, whatever became of it then. A refusal for the
+	// content policy that came as an answer has one, even where the client gets that
+	// answer in the end (Call.PolicyRefusal).
 	Failure *Failure
 
 	// Settlement says how the attempt ended for whoever pays, and is empty until

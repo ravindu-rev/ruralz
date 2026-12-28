@@ -113,7 +113,7 @@ func forms(d v1alpha1.AIDialect) []form {
 			{TimedOut, http.StatusGatewayTimeout, "timeout_error", "", "The request timed out while processing."},
 			{Unauthenticated, http.StatusUnauthorized, "authentication_error", "", "invalid x-api-key"},
 			{Forbidden, http.StatusForbidden, "permission_error", "", "Your API key does not have permission to use the specified resource."},
-			{UnknownModel, http.StatusNotFound, "not_found_error", "", "The requested resource could not be found."},
+			{UnknownModel, http.StatusNotFound, "not_found_error", "", "model: claude-unknown"},
 			{UnknownEndpoint, http.StatusNotFound, "not_found_error", "", "Not found"},
 			{ContextExceeded, http.StatusBadRequest, "invalid_request_error", "", "prompt is too long"},
 			{Invalid, http.StatusBadRequest, "invalid_request_error", "", "The request is invalid."},

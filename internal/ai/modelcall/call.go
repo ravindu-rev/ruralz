@@ -71,8 +71,16 @@ type Call struct {
 	// refused is the field that the last Refuse was about.
 	refused string
 
-	// What the Forwarder has written.
+	// What the Router has said (Routed): how many candidates are eligible, all of
+	// them until it does, and who hears what becomes of them.
+	eligible int
+	report   Report
+
+	// What the Forwarder has written. unfit is the number of candidates whose
+	// dialect cannot express the request, and misfit says why the first one cannot.
 	attempts []*Attempt
+	unfit    int
+	misfit   error
 
 	// What Policies have written.
 	cache      usage.CacheResult
@@ -126,6 +134,7 @@ func (c *Call) Decode(d Decoded) {
 	if c.candidates = d.Candidates; c.candidates == nil && d.Model != nil {
 		c.candidates = d.Model.Candidates
 	}
+	c.eligible = len(c.candidates)
 	// Only the request keeps the body, which a Policy may replace.
 	c.in.Body = nil
 	c.decoded, c.format = true, d.Request.Format()
@@ -142,6 +151,15 @@ func (c *Call) Decode(d Decoded) {
 // so that a refusal of it has the shape of its API too. Decode records it as well.
 func (c *Call) Addressed(e dialect.Endpoint) { c.endpoint = e }
 
+// Forget lets go of the request, whose memory goes back before that of the exchange
+// does: that of a step of a composition, once its answer is over. What the request
+// has used and may use stays, and so does its Endpoint, but nothing says what it
+// asked for any more.
+func (c *Call) Forget() {
+	c.in, c.request, c.check, c.answer = dialect.Input{}, nil, nil, nil
+	c.decoded, c.format = false, dialect.Format{}
+}
+
 // Step returns the name of the step of the composition that makes the call, and
 // "" for the ai Upstream of the Route itself.
 func (c *Call) Step() string { return c.step }
@@ -152,6 +170,11 @@ func (c *Call) Upstream() *Upstream { return c.upstream }
 // Endpoint returns the operation of the API that the client has called. Its zero
 // value is that of a step that has not run.
 func (c *Call) Endpoint() dialect.Endpoint { return c.endpoint }
+
+// Format returns how the client gets the answer, in the API that it has called:
+// what a dialect.Reader reads a stream by that every Policy has read whole. It is
+// false before the request is decoded.
+func (c *Call) Format() (f dialect.Format, ok bool) { return c.format, c.decoded }
 
 // Model returns the AIModel that the client has named, and nil for a request that
 // names none or a step that has not run.
@@ -182,7 +205,7 @@ func (c *Call) Share() Share { return c.share }
 // Vars returns the CEL variable ai, and nil before the request is decoded. A cap
 // that nobody sets and an estimate that nobody asks for read as 0.
 func (c *Call) Vars() *expr.AI {
-	if c.model == nil {
+	if !c.decoded {
 		return nil
 	}
 	v := &expr.AI{Model: c.model.Name, EstimatedInputTokens: c.input, Stream: c.stream}
@@ -193,9 +216,14 @@ func (c *Call) Vars() *expr.AI {
 }
 
 // Begin starts an attempt at the candidate at the time now. The Forwarder calls
-// it for each request that it is about to send, a retry included.
+// it for each request that it is about to send, a retry included. An attempt that
+// follows one at another candidate is a Provider Fallback, which the Report of the
+// call hears of.
 func (c *Call) Begin(to *Candidate, now time.Time) *Attempt {
 	a := &Attempt{Candidate: to, Number: len(c.attempts) + 1, Started: now}
+	if n := len(c.attempts); n > 0 && c.report != nil && c.attempts[n-1].Candidate != to {
+		c.report.Fallback(c.attempts[n-1], a)
+	}
 	c.attempts = append(c.attempts, a)
 	return a
 }

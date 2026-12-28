@@ -230,11 +230,13 @@ const (
 	NumUpDegraded
 )
 
-// Upstream CEL fields: hashKey, retryOn, failureWhen.
+// CEL fields that a request to an Upstream evaluates: hashKey, retryOn and
+// failureWhen of the Upstream, and when of the candidates of its AIModels.
 const (
 	CELHashKey = iota
 	CELRetryOn
 	CELFailureWhen
+	CELWhen
 	NumCELFields
 )
 

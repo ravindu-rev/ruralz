@@ -44,6 +44,9 @@ const (
 	// FailureContentPolicy is a refusal for the content policy of the
 	// provider.
 	FailureContentPolicy
+	// FailureUnknownModel is a model that the provider does not have, or not
+	// for the account: the fault of the candidate, not of the request.
+	FailureUnknownModel
 )
 
 // String returns the class as the error_class label of
@@ -70,6 +73,8 @@ func (c FailureClass) String() string {
 		return "context_window"
 	case FailureContentPolicy:
 		return "content_policy"
+	case FailureUnknownModel:
+		return "unknown_model"
 	default:
 		return "unknown"
 	}
@@ -79,7 +84,7 @@ func (c FailureClass) String() string {
 // ruralz_ai_fallbacks_total, which emit.AIModelMetrics.Fallback counts it by,
 // and -1 for FailureInvalid, after which no Provider Fallback comes.
 func (c FailureClass) Label() int {
-	if c < FailureConnect || c > FailureContentPolicy {
+	if c < FailureConnect || c > FailureUnknownModel {
 		return -1
 	}
 	return int(c - FailureConnect)
@@ -195,7 +200,10 @@ const (
 		"project_spend_limit_exceeded api_key_spend_limit_exceeded organization_usage_limit_exceeded " +
 		"enforced_spend_limit_reached contract_spend_limit_reached linked_organization_spend_limit_reached " +
 		"billing_error"
-	contextWords    = "context_length_exceeded invalid_request_prompt_too_long request_too_large"
+	contextWords = "context_length_exceeded invalid_request_prompt_too_long request_too_large"
+	// AWS names a model that its Region does not have, or that has reached the
+	// end of its life, as any other resource, and Azure a deployment of one.
+	modelWords      = "model_not_found invalid_model ResourceNotFoundException DeploymentNotFound"
 	credentialWords = "authentication_error permission_error invalid_api_key API_KEY_INVALID " +
 		"UNAUTHENTICATED PERMISSION_DENIED FAILED_PRECONDITION " +
 		"AccessDeniedException ExpiredToken ExpiredTokenException IncompleteSignature " +
@@ -212,6 +220,8 @@ const (
 		"ServiceUnavailableException serviceUnavailableException"
 	invalidWords = "invalid_request_error invalid_prompt invalid_image INVALID_ARGUMENT NOT_FOUND " +
 		"not_found_error ValidationException validationException"
+	// missingWords stand for a 404, whatever it is that is not there.
+	missingWords = "not_found_error NOT_FOUND"
 )
 
 // class returns the class that the words and the sentence of an error stand
@@ -264,6 +274,12 @@ func (w *errorWords) class(d v1alpha1.AIDialect, status int) (FailureClass, stri
 	if status == http.StatusPaymentRequired {
 		return FailureSpendCap, first
 	}
+	if word, ok := find(in(modelWords)); ok {
+		return FailureUnknownModel, word
+	}
+	if w.contains(modelSentences) || (status == http.StatusNotFound || w.any(missingWords)) && w.contains("model") {
+		return FailureUnknownModel, first
+	}
 	for _, c := range []struct {
 		class FailureClass
 		names string
@@ -293,6 +309,8 @@ const (
 		"maximum context length\n" +
 		"input token limit\n" +
 		"maximum number of tokens allowed"
+	// Bedrock calls a model that it does not know an invalid request.
+	modelSentences = "model identifier is invalid"
 )
 
 // errorWords is what the body of an error says.
