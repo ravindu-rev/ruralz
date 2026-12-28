@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -206,21 +207,87 @@ func TestBodyPhase(t *testing.T) {
 		t.Errorf("onRequestHeaders result %+v, want Next", res)
 	}
 	for _, gate := range []error{filter.ErrTooLarge, filter.ErrBudget} {
-		res := f.Handle(t.Context(), phase.OnRequestBody, &filtertest.Exchange{VarsV: vars(t), Msg: &failingBody{err: gate}})
+		res := f.Handle(t.Context(), phase.OnRequestBody, &filtertest.Exchange{VarsV: vars(t), Msg: &filtertest.Message{DecodedErr: gate}})
 		if res.Outcome != filter.CannotDecide || !errors.Is(res.Err, gate) {
 			t.Errorf("gate %v: result %+v", gate, res)
 		}
 	}
 }
 
-// failingBody is a request message whose decoded body fails with err.
-type failingBody struct {
-	filtertest.Message
-	err error
+// buildBundle builds the Filter of policies that came as a policy artifact,
+// with readsBody as the config declares it, subscribed to the Phases the
+// registry gives it for that.
+func buildBundle(tb testing.TB, policies string, readsBody bool, rec *decisions) *Filter {
+	tb.Helper()
+	cfg := &v1alpha1.AuthzCedarConfig{Bundle: "registry.example/p@sha256:" + strings.Repeat("a", 64), ReadsBody: &readsBody}
+	ce, fs, err := check.New().Artifact(context.Background(), cfg, []hub.PolicyLayer{{MediaType: hub.MediaTypeCedar, Title: "p.cedar", Data: []byte(policies)}})
+	if err != nil || len(fs) > 0 {
+		tb.Fatalf("Artifact: %+v, %v", fs, err)
+	}
+	phases := headersOnly
+	if readsBody {
+		phases = bodyOnly
+	}
+	e := env(tb, &v1alpha1.AuthzCedarConfig{Policies: "permit(principal, action, resource);"}, phases, rec)
+	e.Config, e.Engine = cfg, ce
+	f, err := Factory{}.Build(context.Background(), e)
+	if err != nil {
+		tb.Fatalf("Build: %v", err)
+	}
+	return f.(*Filter)
 }
 
-// Decoded returns the injected error.
-func (m *failingBody) Decoded(context.Context) (expr.Value, error) { return nil, m.err }
+// TestReadsRequestJSON checks what the Filter says of itself to the snapshot
+// compiler: it reads the JSON of the request body when an inline policy may,
+// or when the config declares it of a bundle, whatever the bundle then does.
+func TestReadsRequestJSON(t *testing.T) {
+	const reads, head = `permit(principal, action, resource) when { context.request.body.ok };`, `permit(principal, action, resource);`
+	for name, tt := range map[string]struct {
+		f    *Filter
+		want bool
+	}{
+		"inline policy that reads it":        {build(t, reads, nil, bodyOnly, nil), true},
+		"inline policy that does not":        {build(t, head, nil, headersOnly, nil), false},
+		"bundle that declares it":            {buildBundle(t, reads, true, nil), true},
+		"bundle that declares it needlessly": {buildBundle(t, head, true, nil), true},
+		"bundle that does not":               {buildBundle(t, head, false, nil), false},
+	} {
+		if got := tt.f.ReadsRequestJSON(); got != tt.want {
+			t.Errorf("%s: ReadsRequestJSON() = %t, want %t", name, got, tt.want)
+		}
+	}
+}
+
+// TestBodyThatIsNotItsJSON checks a body that claims to be JSON and is not
+// strict JSON, which only an earlier Policy can have written: it cannot
+// decide, although the policies would admit a request without a body
+// attribute, inline and as a bundle. An empty body, or one of another media
+// type, is an absent attribute, the policies' to judge.
+func TestBodyThatIsNotItsJSON(t *testing.T) {
+	const policies = `permit(principal, action, resource);
+forbid(principal, action, resource) when { context.request has body && context.request.body.role == "admin" };`
+	for kind, build := range map[string]func(rec *decisions) *Filter{
+		"inline": func(rec *decisions) *Filter { return build(t, policies, nil, bodyOnly, rec) },
+		"bundle": func(rec *decisions) *Filter { return buildBundle(t, policies, true, rec) },
+	} {
+		t.Run(kind, func(t *testing.T) {
+			rec := &decisions{}
+			f := build(rec)
+			v := vars(t)
+			v.Request.Body = nil
+			if res := f.Handle(t.Context(), phase.OnRequestBody, &filtertest.Exchange{VarsV: v, Msg: &filtertest.Message{}}); res.Outcome != filter.Continue || rec.allows != 1 {
+				t.Fatalf("absent body: %+v, want an allow", res)
+			}
+			res := f.Handle(t.Context(), phase.OnRequestBody, &filtertest.Exchange{VarsV: v, Msg: &filtertest.Message{DecodedErr: filter.ErrInvalidJSON}})
+			if res.Outcome != filter.CannotDecide || res.Code != "RZ-AUTH-015" || !errors.Is(res.Err, filter.ErrInvalidJSON) {
+				t.Errorf("result %+v, want cannot decide, RZ-AUTH-015", res)
+			}
+			if rec.allows != 1 || !slices.Equal(rec.denies, []string{"RZ-AUTH-015"}) {
+				t.Errorf("%d allows, denials %v, want the refusal counted", rec.allows, rec.denies)
+			}
+		})
+	}
+}
 
 // TestBuildRefusals covers Build's refusals and its inline fallback.
 func TestBuildRefusals(t *testing.T) {

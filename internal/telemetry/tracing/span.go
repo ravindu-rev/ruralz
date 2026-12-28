@@ -148,6 +148,15 @@ func (s *span) SetAttr(key string, v slog.Value) {
 	s.put(kv)
 }
 
+// Event adds an event to the span, at most MaxSpanEvents of them.
+func (s *span) Event(name, code string) {
+	if code == "" {
+		s.sdk.AddEvent(name)
+		return
+	}
+	s.sdk.AddEvent(name, trace.WithAttributes(attribute.String(catalog.AttrCode, code)))
+}
+
 // SpanID returns the span's ID.
 func (s *span) SpanID() [8]byte { return s.id }
 
@@ -290,6 +299,9 @@ var _ emit.Span = noopSpan{}
 // SetAttr does nothing.
 func (noopSpan) SetAttr(string, slog.Value) {}
 
+// Event does nothing.
+func (noopSpan) Event(string, string) {}
+
 // SpanID returns the zero ID.
 func (noopSpan) SpanID() [8]byte { return [8]byte{} }
 
@@ -306,6 +318,9 @@ var _ emit.Span = (*noopServer)(nil)
 
 // SetAttr does nothing.
 func (*noopServer) SetAttr(string, slog.Value) {}
+
+// Event does nothing.
+func (*noopServer) Event(string, string) {}
 
 // SpanID returns the Decision's server span ID.
 func (n *noopServer) SpanID() [8]byte { return n.ServerSpanID }

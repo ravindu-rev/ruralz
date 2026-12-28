@@ -64,7 +64,8 @@ type state struct {
 	w    http.ResponseWriter
 	r    *http.Request
 	conn Conn
-	// proto is the protocol label index the request is counted under.
+	// proto is the protocol label index the request is counted under: that of
+	// its connection until its response, or its Server, makes it a session's.
 	proto int
 	// start is the request start on the handler's clock; wallStart the
 	// same instant on the wall clock, which dates the socket deadlines.
@@ -134,16 +135,23 @@ type state struct {
 	endStatus int
 	endSet    bool
 
+	// streaming is what the request holds of a stream or session, and guard
+	// watches the writes of a stream the handler sends; the pooled guard keeps
+	// its timer. admitFn is admit, made once.
+	streaming
+	guard   writeGuard
+	admitFn func(status int, h http.Header) bool
+
 	buf     []byte
 	scratch []byte
 	ev      tap.Event
 }
 
-// newState returns a state for h; its cancel hook and its Call are made
-// once.
+// newState returns a state for h; its hooks and its Call are made once.
 func newState(h *Handler) *state {
 	st := &state{h: h}
-	st.cancelFn = st.cancelRoot
+	st.cancelFn, st.admitFn = st.cancelRoot, st.admit
+	st.guard.clk, st.guard.cut = h.clk, st.cutWrites
 	st.call.st = st
 	return st
 }
@@ -170,6 +178,7 @@ func (st *state) reset() {
 	st.status, st.code, st.generated, st.fromUpstream, st.abort, st.respBytes = 0, "", false, false, false, 0
 	st.upstream, st.endpoint, st.attempts, st.gwEnd, st.stream, st.upTrailer = "", "", 0, time.Time{}, nil, nil
 	st.proto, st.callIO, st.hijacked, st.endStatus, st.endSet = 0, nil, nil, 0, false
+	st.streaming = streaming{}
 	clear(st.trailerKeys)
 	st.trailerKeys = st.trailerKeys[:0]
 	st.scratch = st.scratch[:0]
@@ -229,9 +238,11 @@ func (st *state) unpublished() {
 }
 
 // release ends the request's use of its pooled parts, before the pin goes:
-// no 103 relay writes from now on, the Route deadline timer stops, the
-// connection a Server took over and the Upstream body close, and the
-// executor run and the exchange return to their pools.
+// no 103 relay writes from now on, the Route deadline timer stops, nobody
+// reaches the request's stream or session any more, the connection a Server
+// took over and the Upstream body, with a leg that waited for its messages,
+// close, the executor run and the exchange return to their pools, and the
+// request's in-flight unit leaves the share of long-lived operations.
 func (st *state) release() {
 	st.wmu.Lock()
 	st.done = true
@@ -239,6 +250,7 @@ func (st *state) release() {
 	if st.deadlineTimer != nil {
 		st.deadlineTimer.Stop()
 	}
+	st.leaveStream()
 	if st.hijacked != nil {
 		_ = st.hijacked.Close()
 		st.hijacked = nil
@@ -254,6 +266,10 @@ func (st *state) release() {
 	if st.x != nil {
 		st.h.pool.Put(st.x)
 		st.x = nil
+	}
+	if st.shared {
+		st.h.units.LeaveLongLived()
+		st.shared = false
 	}
 }
 
@@ -562,7 +578,7 @@ func (st *state) proxy(ctx context.Context, rt *snapshot.Route) {
 	}
 	if !st.abort {
 		st.run.Response(ctx, kind)
-		st.commit()
+		st.commit(ctx)
 	}
 	st.finish(ctx)
 	if st.abort {
@@ -600,8 +616,10 @@ func (st *state) upgradeRequired() *filter.Response {
 // authentication and Rate Limits still apply and no body is read
 // (docs/architecture/09-traffic-management-and-resilience.md "Redirects");
 // otherwise the request body, the Route's Decoder, which reads the request
-// for every Policy that follows or refuses it, onRequestBody and onRoute,
-// unless the request aborted.
+// for every Policy that follows or refuses it, and tells one that asks for a
+// stream, so a full share of long-lived operations refuses that before a
+// Policy reserves for it, onRequestBody and onRoute, unless the request
+// aborted.
 func (st *state) requestPhases(ctx context.Context, rt *snapshot.Route) *filter.Response {
 	if gen := st.run.Request(ctx, phase.OnRequestHeaders); gen != nil {
 		return gen
@@ -619,6 +637,12 @@ func (st *state) requestPhases(ctx context.Context, rt *snapshot.Route) *filter.
 			return refused
 		}
 		st.x.SetProtocol(v)
+		if s, ok := v.(snapshot.Streamed); ok && s.Streamed() {
+			if !st.enterShare() {
+				return st.nodeResponse(codeFull)
+			}
+			st.toStreamTimeout()
+		}
 	}
 	if gen := st.run.Request(ctx, phase.OnRequestBody); gen != nil || st.abort {
 		return gen
@@ -686,8 +710,9 @@ func upgradesToWebSocket(r *http.Request) bool {
 // prepareBody sets the request body up after onRequestHeaders
 // (exchange.Request.PrepareBody): a gated body is read whole now, as
 // client I/O outside gateway-added time. A declared or read body over
-// limits.maxRequestBodyBytes is 413 RZ-RT-003 and a spent buffer budget
-// 503 RZ-RT-004; a body that cannot be read (the client went away, its
+// limits.maxRequestBodyBytes is 413 RZ-RT-003, a spent buffer budget
+// 503 RZ-RT-004 and a body that is not the strict JSON its Route reads 400
+// RZ-RT-028; a body that cannot be read (the client went away, its
 // read deadline passed, its framing broke) leaves nothing to answer, so
 // the request aborts.
 func (st *state) prepareBody(ctx context.Context) *filter.Response {
@@ -703,16 +728,25 @@ func (st *state) prepareBody(ctx context.Context) *filter.Response {
 	if err == nil {
 		return nil
 	}
-	if code := body.Code(err, body.SideRequest); code != "" {
+	if code := requestCode(err); code != "" {
 		return st.nodeResponse(code)
 	}
 	st.abort = true
 	return nil
 }
 
+// requestCode returns the RZ code of a request body that was refused with
+// err, "" for one that could not be read.
+func requestCode(err error) string {
+	if code, _ := errcode.CodeOf(err); code != "" {
+		return code
+	}
+	return body.Code(err, body.SideRequest)
+}
+
 // outbound returns the input of the request's legs, without what only an
-// HTTP exchange hands on: the client's trailers, the 103 relay and the
-// mirrors.
+// HTTP exchange hands on: the client's trailers, the 103 relay, the
+// admission of an event stream and the mirrors.
 func (st *state) outbound() *snapshot.Outbound {
 	o := st.x.Outbound()
 	o.Trace, o.Deadline, o.Hooks, o.Via = &st.decision, st.deadline, st.run, viaEntry(st.r)
@@ -741,11 +775,14 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 		httpfield.StripNamed(st.r.Trailer, st.connOpts)
 		o.Trailer = st.r.Trailer
 	}
-	if _, composed := rt.Forward.(*composition.Composition); st.hints && !composed {
-		// Only a Route with upstreams relays 103s: its one leg's hints
-		// describe the response the client gets, a composition step's do
-		// not.
-		o.Hints = st
+	if _, composed := rt.Forward.(*composition.Composition); !composed {
+		// Only the one leg of a Route with upstreams relays 103s, and asks
+		// whether its event stream is admitted: both are about the response
+		// the client gets, a composition step's is not that.
+		if st.hints {
+			o.Hints = st
+		}
+		o.Admit = st.admitFn
 	}
 	if len(rt.Mirrors) > 0 && st.h.mirror != nil {
 		o.Mirror = st
@@ -799,28 +836,43 @@ func (st *state) failed(err error) executor.ResponseKind {
 
 // answered makes u, what the request's leg returned, the client response,
 // reading its body whole on a Route that gates it, and returns the kind of
-// that response. A failed gate answers in u's place, or aborts the request
-// of a client that went away.
+// that response. A stream the Node has no room for, a stream a closed Policy
+// cannot read and a failed gate are answered in u's place; the request of a
+// client that went away meanwhile aborts.
 func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) executor.ResponseKind {
 	x := st.x
-	x.SetResponse(u)
+	st.stream, st.leg = u.Body, u.Leg
 	if u.Generated != nil {
+		x.SetResponse(u)
 		return executor.ResponseGenerated
 	}
-	st.upTrailer = u.Trailer
-	if st.route.Body.ResponseGate {
-		if gerr := x.GateResponse(ctx); gerr != nil {
-			code := st.gateCode(ctx, gerr)
-			if code == "" {
-				st.abort = true
-				return executor.ResponseGenerated
-			}
-			st.upTrailer = nil
-			x.SetGenerated(st.nodeResponse(code))
-			return kindOf(code)
+	if st.streamed(u) {
+		if gen := st.openStream(ctx, u); gen != nil {
+			// The exchange learns of the Upstream's response all the same: it
+			// may have changed what the Response Cache holds.
+			x.SetResponse(u)
+			x.SetGenerated(gen)
+			return kindOf(gen.Code)
 		}
 	}
-	return executor.ResponseUpstream
+	x.SetResponse(u)
+	st.stream, st.upTrailer = u.Body, u.Trailer
+	if !st.route.Body.ResponseGate {
+		return executor.ResponseUpstream
+	}
+	err := x.GateResponse(ctx)
+	st.endChunks()
+	if err == nil {
+		return executor.ResponseUpstream
+	}
+	code := st.gateCode(ctx, err)
+	if code == "" {
+		st.abort = true
+		return executor.ResponseGenerated
+	}
+	st.upTrailer = nil
+	x.SetGenerated(st.nodeResponse(code))
+	return kindOf(code)
 }
 
 // redirectTo returns a redirect Route's answer, the response onResponse
@@ -880,10 +932,19 @@ func (st *state) legOf(u *snapshot.UpstreamResponse, err error) {
 }
 
 // gateCode maps a failed response gate: over limits.maxResponseBodyBytes
-// 502 RZ-UP-010, a spent budget 503 RZ-RT-004, a body a deadline ended
-// 504 RZ-UP-003 and any other failed read 502 RZ-UP-004; "" when the
-// client went away and nothing is left to answer.
+// 502 RZ-UP-010, a spent budget 503 RZ-RT-004, an event stream the Route
+// deadline ended 504 RZ-RT-034, any other body a deadline ended 504
+// RZ-UP-003, a stream a Policy ended the code it gave, and any other failed
+// read 502 RZ-UP-004; "" when the client went away and nothing is left to
+// answer.
 func (st *state) gateCode(ctx context.Context, err error) string {
+	if errors.Is(err, filter.ErrStreamTimeout) {
+		return codeStreamTimeout
+	}
+	// RZ-UP-009 tells of a response that was committed, which this one is not.
+	if code, _ := errcode.CodeOf(err); code != "" && code != codeAfterCommit {
+		return code
+	}
 	if code := body.Code(err, body.SideResponse); code != "" {
 		return code
 	}

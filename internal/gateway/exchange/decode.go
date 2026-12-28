@@ -5,6 +5,7 @@ package exchange
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"sync"
@@ -17,13 +18,16 @@ import (
 )
 
 // decoded is one body version's decoded JSON form: val is the decoded body,
-// nil when the body is not JSON (empty, another media type, or not valid
-// JSON) or on err; built is the size charged to the holder's account.
+// nil when the body is not JSON (empty, another media type, or not strict
+// JSON) or on err; built is the size charged to the holder's account. invalid
+// is why a body that claims to be JSON is not strict JSON, an error that
+// wraps filter.ErrInvalidJSON.
 type decoded struct {
-	done  bool
-	val   expr.Value
-	err   error
-	built int64
+	done    bool
+	val     expr.Value
+	err     error
+	invalid error
+	built   int64
 }
 
 // cel returns the CEL value of the body: the decoded body, JSON null when
@@ -37,6 +41,14 @@ func (v *decoded) cel() expr.Value {
 	default:
 		return v.val
 	}
+}
+
+// value returns what filter.Message.Decoded returns of the body.
+func (v *decoded) value() (expr.Value, error) {
+	if v.err == nil && v.invalid != nil {
+		return nil, filter.ErrInvalidJSON
+	}
+	return v.val, v.err
 }
 
 // drop releases the view's charge from acct and forgets it.
@@ -67,13 +79,19 @@ func (nullBody) AppendBody(dst []byte) ([]byte, error) { return append(dst, "nul
 func (nullBody) Native() (any, error) { return nil, nil }
 
 // decode decodes b, a body under the header h that arrived under rawLimit,
-// and charges the built values to acct. A body that is empty, whose one
-// Content-Type field line is not application/json or +json, or that is not
-// valid JSON is not JSON (no value, no error). Past filter.DecodedLimitFactor
-// times rawLimit it is filter.ErrTooLarge, and a refused charge is
-// filter.ErrBudget.
+// and charges the built values to acct. A body that is empty, whose
+// Content-Type is not JSON (jsonval.IsJSONContent), or that is not strict JSON
+// is not JSON (no value, no error). Past filter.DecodedLimitFactor times
+// rawLimit it is filter.ErrTooLarge, and a refused charge is filter.ErrBudget.
 func (p *Pool) decode(acct *body.Account, h http.Header, b []byte, rawLimit int64) decoded {
-	if len(b) == 0 || !jsonBody(h) || p.dec == nil {
+	if len(b) == 0 || p.dec == nil {
+		return decoded{done: true}
+	}
+	switch lines := h["Content-Type"]; {
+	case jsonval.IsJSONContent(lines):
+	case jsonval.ClaimsJSON(lines):
+		return decoded{done: true, invalid: errMediaTypes}
+	default:
 		return decoded{done: true}
 	}
 	limit := body.DecodedCap(rawLimit)
@@ -86,7 +104,9 @@ func (p *Pool) decode(acct *body.Account, h http.Header, b []byte, rawLimit int6
 	switch {
 	case errors.Is(err, expr.ErrTooLarge):
 		return decoded{done: true, err: filter.ErrTooLarge}
-	case err != nil, v == nil:
+	case err != nil:
+		return decoded{done: true, invalid: fmt.Errorf("%w: %w", filter.ErrInvalidJSON, err)}
+	case v == nil:
 		return decoded{done: true}
 	}
 	if err := acct.ReserveDecoded(built, rawLimit); err != nil {
@@ -95,13 +115,10 @@ func (p *Pool) decode(acct *body.Account, h http.Header, b []byte, rawLimit int6
 	return decoded{done: true, val: v, built: built}
 }
 
-// jsonBody reports whether h has exactly one Content-Type field line and
-// it names JSON (jsonval.IsJSONMediaType); a repeated Content-Type is
-// ambiguous, so the body is not JSON.
-func jsonBody(h http.Header) bool {
-	lines := h["Content-Type"]
-	return len(lines) == 1 && jsonval.IsJSONMediaType(lines[0])
-}
+// errMediaTypes is a body whose Content-Type names JSON but is not one media
+// type (jsonval.ClaimsJSON): which part of it counts is each reader's choice, so
+// no reader of the Node takes the body for JSON while the Upstream may.
+var errMediaTypes = fmt.Errorf("%w: its Content-Type is not one media type", filter.ErrInvalidJSON)
 
 // setBodyFields updates the fields a replaced body of n bytes makes wrong:
 // Content-Length is set, and Content-Encoding (limits count decoded bytes)

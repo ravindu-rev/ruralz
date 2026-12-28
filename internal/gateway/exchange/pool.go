@@ -47,7 +47,7 @@ type Pool struct {
 // NewPool returns a Pool over d.
 func NewPool(d Deps) *Pool {
 	p := &Pool{budget: d.Budget, dec: d.Decoder}
-	p.noop = emit.RouteMetrics{Requests: noopStatus{}, Duration: noopHistogram{}}
+	p.noop = emit.RouteMetrics{Requests: noopStatus{}, Duration: noopHistogram{}, SSEBuffered: noopCounter{}}
 	for i := range p.noop.Cache {
 		p.noop.Cache[i] = noopCounter{}
 	}

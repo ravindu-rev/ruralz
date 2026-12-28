@@ -80,6 +80,9 @@ func (v *view) Protocol() any { return v.proto }
 // Leg implements filter.Exchange: nil, the client view has no leg.
 func (*view) Leg() *filter.Leg { return nil }
 
+// Chunk implements filter.Exchange: the chunk SetChunk set.
+func (v *view) Chunk() filter.Chunk { return v.chunk }
+
 // Vars implements filter.Exchange: the CEL activation of the current
 // Phase.
 func (v *view) Vars() *expr.Vars { return (*Request)(v).activation() }

@@ -6,6 +6,7 @@ package exchange
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream/sse"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -139,8 +142,10 @@ func (x *Request) clearResponse() {
 // (BodyNeeds.ResponseGate), before onResponse. A body over the limit is
 // filter.ErrTooLarge (502 RZ-UP-010), a refused reservation
 // filter.ErrBudget (503 RZ-RT-004); body.Code maps them with
-// body.SideResponse. A generated response, or one already gated, needs
-// nothing.
+// body.SideResponse. An event stream that the Route deadline ended is
+// filter.ErrStreamTimeout (504 RZ-RT-034). Of a stream that a Filter ended on
+// purpose the client gets what came, which nothing stores. A generated
+// response, or one already gated, needs nothing.
 func (x *Request) GateResponse(ctx context.Context) error {
 	r := &x.resp
 	switch {
@@ -149,13 +154,51 @@ func (x *Request) GateResponse(ctx context.Context) error {
 	case r.gateErr != nil:
 		return r.gateErr
 	}
-	err := x.respBody.Prepare(ctx, r.stream, declaredLength(r.header), true, x.limits.MaxResponseBodyBytes, x.pool.budget, x.stripe)
+	var src io.Reader
+	if r.stream != nil {
+		x.respGate.R = r.stream
+		src = &x.respGate
+	}
+	events := x.buffersEvents(r.header)
+	err := x.respBody.Prepare(ctx, src, declaredLength(r.header), true, x.limits.MaxResponseBodyBytes, x.pool.budget, x.stripe)
+	x.legLost = x.legLost || x.respGate.Cut
+	x.respGate = stream.Gated{}
 	if err != nil {
+		if events {
+			err = streamTimeout(ctx, err)
+		}
 		r.gateErr = err
 		return err
 	}
 	r.gated = true
 	return nil
+}
+
+// buffersEvents reports whether a gate that is about to read the body of a
+// response with header h reads an event stream, and counts the request's
+// first one (ruralz_sse_buffered_total): no Policy can act on such a stream
+// while it runs, and its client gets nothing before it ended.
+func (x *Request) buffersEvents(h http.Header) bool {
+	if !sse.Is(h) || x.req.Method == http.MethodHead {
+		return false
+	}
+	if !x.sseBuffered {
+		x.sseBuffered = true
+		if c := x.routeMetrics().SSEBuffered; c != nil {
+			c.Add(x.stripe, 1)
+		}
+	}
+	return true
+}
+
+// streamTimeout returns err, the failure of a gate that read an event stream,
+// as filter.ErrStreamTimeout when a deadline ended it: only the Route's bounds
+// a response body.
+func streamTimeout(ctx context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", filter.ErrStreamTimeout, err)
+	}
+	return err
 }
 
 // responseBody returns the whole client response body for onResponse: the

@@ -99,7 +99,7 @@ Timeouts, retries, breakers, bulkheads, health checks and TLS settings mean the 
 
 Chunked encoding, DATA frames and QUIC packets are never `onChunk` units.
 
-Streams follow the [Data plane](03-data-plane.md#streaming) chunk rule: a subscribed stream reserves 32 KiB (target) from the stream share of `maxBufferedBytes` at admission, else 503 `RZ-RT-004` before commit. Each chunk, one event or message, grows the reservation toward the Gateway's `limits.maxChunkBytes`, default 1 MiB (target); an unreservable chunk pauses reads on its sending side, bounded by the Route `timeout`, and only a chunk over the cap ends the stream (`RZ-RT-013`). Unsubscribed WebSocket and SSE streams copy through 32 KiB (target) buffers, uncapped; gRPC streams and GraphQL subscription operations always reserve, since the pass-through codec and the engine hold messages and events whole. Services that stream larger messages raise the cap: grpc-go clients accept 4 MiB by default ([source](https://pkg.go.dev/google.golang.org/grpc#MaxCallRecvMsgSize)).
+Streams follow the [Data plane](03-data-plane.md#streaming) chunk rule: a subscribed stream reserves 32 KiB (target) from the stream share of `maxBufferedBytes` before it commits, else 503 `RZ-RT-004`. Each chunk, one event or message, grows the reservation toward the Gateway's `limits.maxChunkBytes`, default 1 MiB (target); an unreservable chunk pauses reads on its sending side, bounded by the Route `timeout`, and only a chunk over the cap ends the stream (`RZ-RT-013`). Unsubscribed WebSocket and SSE streams copy through 32 KiB (target) buffers, uncapped; gRPC streams and GraphQL subscription operations always reserve, since the pass-through codec and the engine hold messages and events whole. Services that stream larger messages raise the cap: grpc-go clients accept 4 MiB by default ([source](https://pkg.go.dev/google.golang.org/grpc#MaxCallRecvMsgSize)).
 
 Each WebSocket session, streamed gRPC call, SSE response and GraphQL subscription operation holds one in-flight unit, for both directions, up to the Route `timeout`. Together they take at most `limits.maxLongLivedPercent` of the Node's units, default 50% (target), so they never starve ordinary requests; one past the share gets 503 `RZ-RT-005` before commit, or a GraphQL `error` on its session ([Bounded resources](03-data-plane.md#bounded-resources)). The default stream share holds about 4,000 subscribed streams per Node (hypothesis).
 
@@ -553,11 +553,33 @@ sequenceDiagram
 | Use cases | Notifications, LLM token streams and GraphQL subscriptions |
 | Kind mapping | An ordinary HTTP Route; `Upstream.spec.protocol: http` answering `text/event-stream`, `ai` for LLM streams or `graphql` for subscriptions |
 | Policy applicability | All request-Phase types; `onChunk` per event; response-body gates buffer (below) |
-| Limits | An event read by an `onChunk` subscriber is a chunk, at most `limits.maxChunkBytes`; the stream ends at the Route `timeout`; each write has a deadline; one in-flight unit of the long-lived share per response |
+| Limits | An event read by an `onChunk` subscriber is a chunk, at most `limits.maxChunkBytes`; the stream ends at the Route `timeout`; each write to the client takes 30 s at most (target, [Bounded resources](03-data-plane.md#bounded-resources)); one in-flight unit of the long-lived share per response |
 
-`http.ResponseController` provides `Flush` and write deadlines, replacing an SSE library ([source](https://pkg.go.dev/net/http#ResponseController)). SSE is known only at runtime, so validation cannot reject a response-body gate such as `transform.response`; one buffers the stream, answers 502 `RZ-UP-010` at `maxResponseBodyBytes` or 504 `RZ-RT-034` at the Route `timeout`, and counts `ruralz_sse_buffered_total` ([Observability](10-observability.md)). Otherwise the Node flushes after every Upstream read, parsing events only for `onChunk` subscribers.
+`http.ResponseController` provides `Flush` and write deadlines, replacing an SSE library ([source](https://pkg.go.dev/net/http#ResponseController)). SSE is known only at runtime, so validation cannot reject a response-body gate such as `transform.response`; one buffers the stream, answers 502 `RZ-UP-010` at `maxResponseBodyBytes` or 504 `RZ-RT-034` at the Route `timeout`, and counts `ruralz_sse_buffered_total` ([Observability](10-observability.md)). Otherwise the Node flushes after every Upstream read, parsing events only for `onChunk` subscribers. The header section goes out when the response commits, before the first event, and without the Upstream's `Content-Length`, since a Policy or the end of the stream may change the length.
 
-`Last-Event-ID` is forwarded so the Upstream can resume; gateway-side replay is Not planned, since it needs a shared-state write per event. A Response Cache tees a stream up to its limit.
+A response is an event stream when its `Content-Type` names `text/event-stream`, on any of its field lines and beside any other media type. A client may read such a response as one, so no field of an Upstream, or of a proxy in front of it, takes the events past the Policies that read them.
+
+`Last-Event-ID` is forwarded so the Upstream can resume; gateway-side replay is Not planned, since it needs a shared-state write per event. A Response Cache tees a stream up to its limit, each event as the Policies of the leg left it, and stores only one that came whole.
+
+### Events as chunks
+
+A chunk is an event's own bytes, from its first field line to the blank line that ends it, comments between its lines included ([source](https://html.spec.whatwg.org/multipage/server-sent-events.html)). A byte order mark, comments and blank lines between two events reach no Policy and are forwarded as they arrive, so a comment that keeps a connection busy still does. What a Policy puts in an event's place gets the blank line it lacks. An event the stream ended in the middle of is a chunk too, which never gets one: its client drops an event without its blank line, and with it what replaced it.
+
+On a Route that reads the stream whole, for a gate or as a composition step, the `onChunk` Policies of the leg see each event as the Node reads it. Those of the client chain see the events of the body that `onResponse` left as the response goes out, and those of a stream the Response Cache serves the same way.
+
+The Node decodes no content coding, so it cannot tell the events of a coded stream apart. Every leg of a Route with an `onChunk` subscriber therefore asks for `Accept-Encoding: identity`. A stream that comes coded all the same leaves each subscriber unable to decide before commit: 502 under `closed`, and passed unread under `open`.
+
+### Early end of an event stream
+
+A stream that ends before its Upstream ended it says so in its own words, and the response then ends as a whole one:
+
+| Ended by | What the client gets last |
+|---|---|
+| A failed Upstream or the Route `timeout`, both `RZ-UP-009`; a closed Policy, with its code; an event over the cap, `RZ-RT-013` | An `error` event whose `data` is the [problem document](03-data-plane.md#error-response-format) of the code |
+| A closing snapshot or the Drain, neither with a code | A `retry` field of 1 to 10 s (target) and no event, so the client connects again after it and resumes with `Last-Event-ID` |
+| A Policy that ends it on purpose, without a code | The event it ended the stream behind |
+
+An `error` event needs a place between two events. A stream that no Policy reads is forwarded as it arrives, so its Upstream can fail inside an event; the client then gets a reset on HTTP/2 or a closed connection on HTTP/1.1 instead, and never takes part of an event for all of it. A stream in a content coding has room for neither form and is cut in both cases, as every stream is that is still open when its snapshot's grace period ends (`RZ-RT-014`) or at the Drain deadline (`RZ-RT-016`).
 
 ## Kafka, NATS JetStream and MQTT
 

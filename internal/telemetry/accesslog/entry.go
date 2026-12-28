@@ -118,8 +118,8 @@ const numClasses = 5
 func classSize(c int) int { return 256 << c }
 
 // entryOverhead is the fixed part of a record's actual size: its start
-// time, trace and span IDs, status, durations, byte counts and attempts.
-// Submit adds the bytes copied into the arena.
+// time, trace and span IDs, status, durations, byte and message counts and
+// attempts. Submit adds the bytes copied into the arena.
 const entryOverhead = 128
 
 // entry is a queued record: fixed fields by value and every string copied,
@@ -141,6 +141,9 @@ type entry struct {
 	stateStoreDur time.Duration
 	requestBytes  int64
 	responseBytes int64
+	messages      bool // whether the record has message counts
+	messagesIn    int64
+	messagesOut   int64
 	attempts      int
 	scPhase       string // constant Phase spelling of the short circuit
 	present       uint32 // bit per field: the source value was not empty
@@ -214,6 +217,7 @@ func (e *entry) fill(r *emit.AccessRecord) {
 	e.stateStoreDur = r.StateStoreDuration
 	e.requestBytes = r.RequestBytes
 	e.responseBytes = r.ResponseBytes
+	e.messages, e.messagesIn, e.messagesOut = r.Messages, r.MessagesIn, r.MessagesOut
 	e.attempts = r.Attempts
 
 	e.put(fieldRevision, r.Revision, MaxRecordBytes)

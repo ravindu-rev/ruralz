@@ -107,6 +107,7 @@ const (
 	HTTPListenerRequestsTotal           = "ruralz_http_listener_requests_total"
 	HTTPNodeResponsesTotal              = "ruralz_http_node_responses_total"
 	HTTPRequestDurationSeconds          = "ruralz_http_request_duration_seconds"
+	HTTPSessionDurationSeconds          = "ruralz_http_session_duration_seconds"
 	HTTPGatewayDurationSeconds          = "ruralz_http_gateway_duration_seconds"
 	HTTPGatewayDurationSkippedTotal     = "ruralz_http_gateway_duration_skipped_total"
 	HTTPRequestBodyBytes                = "ruralz_http_request_body_bytes"
@@ -157,6 +158,7 @@ const (
 	PluginMemoryReservedBytes           = "ruralz_plugin_memory_reserved_bytes"
 	PluginGuestEventsTotal              = "ruralz_plugin_guest_events_total"
 	PluginGuestLogsTotal                = "ruralz_plugin_guest_logs_total"
+	SSEBufferedTotal                    = "ruralz_sse_buffered_total"
 	ConfigRevisionInfo                  = "ruralz_config_revision_info"
 	ConfigActivationsTotal              = "ruralz_config_activations_total"
 	ConfigActivationDurationSeconds     = "ruralz_config_activation_duration_seconds"
@@ -188,6 +190,14 @@ const (
 
 // Enumerations used as label values.
 func statusClasses() []string { return []string{"1xx", "2xx", "3xx", "4xx", "5xx"} }
+
+// SessionProtocols returns, in label order, the protocol values of the
+// requests that last as long as their client and Upstream talk, which
+// ruralz_http_session_duration_seconds measures: a response that is an
+// event stream. In the request families they follow the protocols of a
+// connection, since a request counts under one or the other
+// (docs/architecture/10-observability.md "Naming and label rules").
+func SessionProtocols() []string { return []string{"sse"} }
 
 // Ops returns the State Store op values: those of the core gateway, of the
 // Plugin host, then of Token Budgets.
@@ -276,6 +286,8 @@ func Families() []Family {
 	pol := Label{Name: "policy"}
 	lis := Label{Name: "listener"}
 	proto := Label{Name: "protocol", Values: []string{"http1", "http2"}}
+	session := Label{Name: proto.Name, Values: SessionProtocols()}
+	reqProto := Label{Name: proto.Name, Values: slices.Concat(proto.Values, session.Values)}
 	sc := Label{Name: "status_class", Values: statusClasses()}
 	ph := Label{Name: "phase", Values: []string{
 		"onRequestHeaders", "onRequestBody", "onRoute", "onUpstreamRequest",
@@ -284,9 +296,10 @@ func Families() []Family {
 	code := Label{Name: "code", Code: true}
 	return []Family{
 		{HTTPRequestsTotal, Counter, BoundsNone, "{requests}", []Label{route, sc}, ClassRoute, true},
-		{HTTPListenerRequestsTotal, Counter, BoundsNone, "{requests}", []Label{lis, proto, sc, {Name: "origin", Values: []string{"upstream", "node", "dependency"}}}, ClassListener, true},
+		{HTTPListenerRequestsTotal, Counter, BoundsNone, "{requests}", []Label{lis, reqProto, sc, {Name: "origin", Values: []string{"upstream", "node", "dependency"}}}, ClassListener, true},
 		{HTTPNodeResponsesTotal, Counter, BoundsNone, "{responses}", []Label{code}, ClassListener, false},
 		{HTTPRequestDurationSeconds, Histogram, BoundsRequest, "s", []Label{route}, ClassRoute, true},
+		{HTTPSessionDurationSeconds, Histogram, BoundsControl, "s", []Label{lis, session}, ClassListener, false},
 		{HTTPGatewayDurationSeconds, Histogram, BoundsFast, "s", []Label{lis}, ClassListener, true},
 		{HTTPGatewayDurationSkippedTotal, Counter, BoundsNone, "{requests}", []Label{{Name: "reason", Values: []string{"clock_anomaly"}}}, ClassListener, false},
 		{HTTPRequestBodyBytes, Histogram, BoundsBytes, "By", []Label{lis}, ClassListener, true},
@@ -337,6 +350,7 @@ func Families() []Family {
 		{PluginMemoryReservedBytes, Gauge, BoundsNone, "By", []Label{{Name: "plugin"}}, ClassPlugin, false},
 		{PluginGuestEventsTotal, Counter, BoundsNone, "{events}", []Label{pol, {Name: "name"}}, ClassPolicy, false},
 		{PluginGuestLogsTotal, Counter, BoundsNone, "{lines}", []Label{pol, {Name: "result", Values: GuestLogResults()}}, ClassPolicy, false},
+		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []Label{route}, ClassRoute, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []Label{{Name: "revision"}, {Name: "role", Values: []string{"active", "lkg"}}}, ClassListener, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []Label{{Name: "result", Values: []string{"activated", "rejected"}}, code}, ClassListener, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []Label{{Name: "stage", Values: []string{"verify", "plugin_compile", "compile", "swap", "total"}}, {Name: "size_class", Values: []string{"le1000", "le10000", "gt10000"}}}, ClassListener, false},
@@ -721,12 +735,20 @@ const (
 	AttrStateBatch    = "ruralz.state.batch"
 	AttrAttempt       = "ruralz.upstream.attempt"
 	AttrCompStep      = "ruralz.composition.step"
+	// The span of an onChunk Policy covers a whole stream: the chunks it saw
+	// and the time its calls took.
+	AttrChunkCount    = "ruralz.chunk.count"
+	AttrChunkDuration = "ruralz.chunk.duration"
 
 	// Resource attributes of an enrolled Node, which the span of a batch of
 	// a Rollout has too.
 	AttrCluster     = "ruralz.cluster"
 	AttrEnvironment = "ruralz.environment"
 )
+
+// EventStreamEnded names the event on the span of an onChunk Policy whose
+// closed failure ended the stream; it has ruralz.code.
+const EventStreamEnded = "ruralz.stream.ended"
 
 // AttrNode is the span attribute key of a Control Stream RPC, beside
 // ruralz.cluster and ruralz.code: the node.id of the Node it served.

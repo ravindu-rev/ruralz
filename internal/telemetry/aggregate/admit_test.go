@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -25,7 +26,8 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 	pts := collectNow(t, r, clk)
 	for _, l := range []string{"admin-b", "public-a"} {
 		want := map[string]int{
-			catalog.HTTPListenerRequestsTotal:           2 * 5 * 3,
+			catalog.HTTPListenerRequestsTotal:           emit.NumRequestProtocols * 5 * 3,
+			catalog.HTTPSessionDurationSeconds:          emit.NumSessionProtocols,
 			catalog.HTTPGatewayDurationSeconds:          1,
 			catalog.HTTPRequestBodyBytes:                1,
 			catalog.HTTPResponseBodyBytes:               1,
@@ -56,13 +58,16 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 	}
 	m := pl.Listener("public-a")
 	m.Requests.Inc(1, emit.ProtoHTTP2, 503, emit.OriginDependency)
-	m.Requests.Inc(1, 7, 200, emit.OriginNode) // invalid protocol: dropped
-	m.Requests.Inc(1, emit.ProtoHTTP1, 200, 9) // invalid origin: dropped
+	m.Requests.Inc(0, emit.ProtoSSE, 200, emit.OriginUpstream)
+	m.Requests.Inc(1, emit.NumRequestProtocols, 200, emit.OriginNode) // invalid protocol: dropped
+	m.Requests.Inc(1, emit.ProtoHTTP1, 200, 9)                        // invalid origin: dropped
+	m.Session(emit.ProtoSSE).Record(0, uint64(90*time.Second))
 	m.Conns[emit.ProtoHTTP1][emit.ConnTLSFailure].Add(0, 2)
 	m.OpenConns[emit.ProtoHTTP2].Add(0, 3)
 	pts = collectNow(t, r, clk)
 	for k, v := range map[string]float64{
 		catalog.HTTPListenerRequestsTotal + `{listener="public-a",origin="dependency",protocol="http2",status_class="5xx"}`: 1,
+		catalog.HTTPListenerRequestsTotal + `{listener="public-a",origin="upstream",protocol="sse",status_class="2xx"}`:     1,
 		catalog.ListenerConnectionsTotal + `{listener="public-a",protocol="http1",result="tls_failure"}`:                    2,
 		catalog.ListenerOpenConnections + `{listener="public-a",protocol="http2"}`:                                          3,
 	} {
@@ -74,8 +79,11 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 	for _, p := range familySeries(pts, catalog.HTTPListenerRequestsTotal) {
 		total += p.value
 	}
-	if total != 1 {
-		t.Errorf("listener requests total = %v, want 1 (invalid indexes dropped)", total)
+	if total != 2 {
+		t.Errorf("listener requests total = %v, want 2 (invalid indexes dropped)", total)
+	}
+	if p := mustGet(t, pts, catalog.HTTPSessionDurationSeconds+`{listener="public-a",protocol="sse"}`); p.count != 1 || p.sum != 90 {
+		t.Errorf("event stream duration = %d records of %v s, want one of 90 s", p.count, p.sum)
 	}
 }
 
@@ -380,6 +388,45 @@ func TestCachedRoutes(t *testing.T) {
 	}
 }
 
+// Only the Routes with a response body gate can buffer an event stream, so
+// only they have a ruralz_sse_buffered_total label set: the others record
+// nothing and spend none of the family's budget; a gated name that is not a
+// Route is rejected, and a repeated one counts once.
+func TestGatedRoutes(t *testing.T) {
+	r, clk := newTestRegistry(t, func(o *Options) { o.Limits = Limits{CounterFamily: 5} })
+	pl, bind := admitBind(t, r, emit.Shape{
+		Routes:      []string{"f", "e", "d", "c", "b", "a", "g"},
+		GatedRoutes: []string{"c", "f", "c"},
+	})
+	defer bind.Release()
+	if got := pl.Folded(catalog.SSEBufferedTotal); got != 0 {
+		t.Errorf("folded = %d, want 0", got)
+	}
+	for _, name := range []string{"a", "c", "f"} {
+		pl.Route(name).SSEBuffered.Add(0, 1)
+	}
+	pl.Route("f").SSEBuffered.Add(1, 1)
+	got := familySeries(collectNow(t, r, clk), catalog.SSEBufferedTotal)
+	for route, want := range map[string]float64{"c": 1, "f": 2, Overflow: 0} {
+		if v := mustGet(t, got, fmt.Sprintf(`%s{route=%q}`, catalog.SSEBufferedTotal, route)).value; v != want {
+			t.Errorf("%s = %v, want %v", route, v, want)
+		}
+	}
+	if len(got) != 3 {
+		t.Errorf("label sets %v, want those of c, f and _overflow", got)
+	}
+	for _, s := range []emit.Shape{
+		{Routes: []string{"a"}, GatedRoutes: []string{"b"}},
+		{GatedRoutes: []string{"a"}},
+		{Routes: []string{"a"}, GatedRoutes: []string{""}},
+		{Routes: []string{"a"}, GatedRoutes: []string{Overflow}},
+	} {
+		if _, err := r.Admit(s); !errors.Is(err, ErrShape) {
+			t.Errorf("Admit(%+v) err = %v, want ErrShape", s, err)
+		}
+	}
+}
+
 // TestRouteMirrors: ruralz_upstream_mirrors_total has one label set per
 // result for each Route mirror the Shape names, keyed by the Route and the
 // mirror's Upstream, admitted after the Routes' own families in (Route,
@@ -641,6 +688,9 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 		if rng.IntN(2) == 0 {
 			s.CachedRoutes = append(s.CachedRoutes, name)
 		}
+		if rng.IntN(2) == 0 {
+			s.GatedRoutes = append(s.GatedRoutes, name)
+		}
 		for _, up := range names("m", rng.IntN(3)) {
 			s.Mirrors = append(s.Mirrors, emit.MirrorShape{Route: name, Upstream: up})
 		}
@@ -678,7 +728,7 @@ func permute(rng *rand.Rand, s emit.Shape) emit.Shape {
 	}
 	o := emit.Shape{
 		Listeners: shuffle(s.Listeners), Routes: shuffle(s.Routes), Upstreams: shuffle(s.Upstreams),
-		CachedRoutes: shuffle(s.CachedRoutes), Mirrors: slices.Clone(s.Mirrors),
+		CachedRoutes: shuffle(s.CachedRoutes), GatedRoutes: shuffle(s.GatedRoutes), Mirrors: slices.Clone(s.Mirrors),
 	}
 	rng.Shuffle(len(o.Mirrors), func(i, j int) { o.Mirrors[i], o.Mirrors[j] = o.Mirrors[j], o.Mirrors[i] })
 	for _, p := range s.Policies {

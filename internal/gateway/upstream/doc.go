@@ -117,7 +117,10 @@
 // start. The final response runs onUpstreamResponseBody, its body capped by
 // the Target's MaxBodyBytes (a composition step's maxBodyBytes,
 // filter.Leg.MaxBodyBytes), and keeps its bulkhead slot until its body is
-// closed or read to the end; the body's Trailer method gives the
+// closed or read to the end. On a plain upstreams leg snapshot.Outbound.Admit
+// is asked before that Phase, so an event stream that the Node has no room
+// for is not read whole first; one it does not admit goes back unread, for
+// the caller to answer in its place. The body's Trailer method gives the
 // response's trailer section once it was read, fields the Upstream did not
 // declare included, without the fields the response's Connection field
 // names, which are hop-by-hop in either section (RFC 9110 section 7.6.1).

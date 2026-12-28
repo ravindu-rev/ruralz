@@ -241,8 +241,8 @@ type Result struct {
 	// Response is the response after the call.
 	ResponseHeader http.Header
 	ResponseBody   []byte
-	// Chunk is the chunk a chunk_replace set, nil when none; EndStream
-	// reports an END_STREAM.
+	// Chunk is the chunk a chunk_replace set, empty for an empty one and nil
+	// when none did; EndStream reports an END_STREAM.
 	Chunk     []byte
 	EndStream bool
 }
@@ -258,7 +258,7 @@ func (x *Exchange) Call(ctx context.Context, ph phase.Phase) (Result, error) {
 		Result:        r,
 		RequestHeader: maps.Clone(x.header), RequestBody: slices.Clone(x.reqMsg.body),
 		ResponseHeader: maps.Clone(x.respMsg.header), ResponseBody: slices.Clone(x.respMsg.body),
-		Chunk: slices.Clone(x.replaced), EndStream: x.stream,
+		Chunk: slices.Clone(x.chunk.replaced), EndStream: x.chunk.ended,
 	}
 	return out, nil
 }

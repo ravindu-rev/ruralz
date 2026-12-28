@@ -739,27 +739,37 @@ func TestSpansNeedExporterAndSample(t *testing.T) {
 	if got := flushed(ctx, t, tr, mem); len(got) != 0 {
 		t.Fatalf("spans after the exporter was removed: %v", names(got))
 	}
-	// Nil decision and a no-op StartChunk.
+	// Nil decision and a no-op Filter span.
 	if _, s := tr.StartServer(ctx, nil, http.MethodGet, emit.ServerAttrs{}); s.SpanID() != ([8]byte{}) {
 		t.Fatal("nil decision")
 	}
-	if c, s := tr.StartChunk(ctx, catalog.FilterSpanName("c"), emit.FilterAttrs{Phase: phase.OnChunk}); c != ctx || s.SpanID() != ([8]byte{}) {
-		t.Fatal("StartChunk without a span")
+	c, s := tr.StartFilter(ctx, catalog.FilterSpanName("c"), emit.FilterAttrs{Phase: phase.OnChunk})
+	if c != ctx || s.SpanID() != ([8]byte{}) {
+		t.Fatal("StartFilter without a span")
 	}
+	s.Event(catalog.EventStreamEnded, "RZ-PLG-001")
 }
 
-// TestStartChunk covers the M3 helper.
-func TestStartChunk(t *testing.T) {
+// TestChunkSpan: the span of an onChunk Policy's stream is a child of the
+// server span and holds the event of a closed failure that ended the stream,
+// with its code.
+func TestChunkSpan(t *testing.T) {
 	tr, mem := newMemTracer(t, Options{})
 	var d emit.Decision
 	tr.Decide(nil, 1, &d)
 	sctx, s := tr.StartServer(context.Background(), &d, http.MethodGet, emit.ServerAttrs{})
-	_, c := tr.StartChunk(sctx, catalog.FilterSpanName("stream"), emit.FilterAttrs{PolicyType: "ai.guard", Phase: phase.OnChunk})
+	_, c := tr.StartFilter(sctx, catalog.FilterSpanName("stream"), emit.FilterAttrs{PolicyType: "ai.guard", Phase: phase.OnChunk})
+	c.Event(catalog.EventStreamEnded, "RZ-PLG-001")
+	c.Event("bare", "")
 	c.End(0, "", "")
 	s.End(http.StatusOK, "", "")
 	cs, ok := byName(flushed(t.Context(), t, tr, mem), catalog.FilterSpanName("stream"))
 	if !ok || attrs(cs)[catalog.AttrPhase].AsString() != "onChunk" || cs.Parent.SpanID() != d.ServerSpanID {
 		t.Fatalf("chunk span %+v", cs)
+	}
+	if ev := cs.Events; len(ev) != 2 || ev[0].Name != "ruralz.stream.ended" || len(ev[0].Attributes) != 1 ||
+		ev[0].Attributes[0] != attribute.String("ruralz.code", "RZ-PLG-001") || ev[1].Name != "bare" || len(ev[1].Attributes) != 0 {
+		t.Errorf("events %+v", ev)
 	}
 }
 

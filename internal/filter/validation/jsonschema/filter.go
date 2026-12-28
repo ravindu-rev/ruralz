@@ -436,12 +436,12 @@ func (f *Filter) reject(detail string) filter.Result {
 	return filter.Reply(&filter.Response{Status: f.status, Code: CodeRejected, Detail: detail})
 }
 
-// jsonContentType checks the Content-Type field lines for JSON: one
-// line naming application/json or a */*+json type, whose parameters are
-// all charset=utf-8 (name and value case-insensitive, the value optionally
-// quoted); empty parameters are allowed as RFC 9110 allows them.
+// jsonContentType checks the Content-Type field lines for JSON
+// (jsonval.IsJSONContent), with parameters that are all charset=utf-8 (name and
+// value case-insensitive, the value optionally quoted); empty parameters are
+// allowed as RFC 9110 allows them.
 func jsonContentType(lines []string) bool {
-	if len(lines) != 1 || !jsonval.IsJSONMediaType(lines[0]) {
+	if !jsonval.IsJSONContent(lines) {
 		return false
 	}
 	_, params, found := strings.Cut(lines[0], ";")

@@ -3,14 +3,15 @@
 
 // Package admission bounds what a Node admits before any routing work: the
 // in-flight units every request (and every parallel composition step and
-// stream pump) holds, the pre-routing responses written at once, and the
+// GraphQL operation on a session) holds, the share of them that streams and
+// sessions may hold, the pre-routing responses written at once, and the
 // client connections open across all client listeners
 // (docs/architecture/03-data-plane.md "Bounded resources"). During an
 // in-place handover each ceiling is lowered by the usage the other process
 // reports ("In-place handover" in
 // docs/operations/02-zero-downtime-upgrades-and-hot-reload.md).
 //
-// Every ceiling is fixed in M1: no adaptive limiter.
+// Every ceiling is fixed: there is no adaptive limiter.
 // The request path uses only atomics; the connection limiter blocks the
 // accept loop (never a request goroutine) behind a mutex, and only an
 // accept loop holding a connection waits for a slot.
@@ -43,12 +44,12 @@ const (
 )
 
 // CodeFull is the RZ code of a request rejected because the in-flight
-// ceiling is full: 503, written at once and never queued.
+// ceiling, or for a long-lived operation its share of it, is full: 503,
+// written at once and never queued.
 const CodeFull = "RZ-RT-005"
 
 // ErrFull reports a full in-flight ceiling; errcode.CodeOf returns CodeFull.
-// Callers that take units for parallel composition steps or stream pumps
-// return it.
+// Callers that take units for parallel composition steps return it.
 var ErrFull = errcode.Wrap(CodeFull, errors.New("admission: in-flight ceiling is full"))
 
 // effective returns limit lowered by external, never below zero.

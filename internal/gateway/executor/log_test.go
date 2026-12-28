@@ -14,7 +14,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
-	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Tests for logging (no request data; filter.Result.Err is logged),
@@ -130,9 +129,9 @@ func TestFinishPanicIsContained(t *testing.T) {
 }
 
 func TestLegChunkOnlyAndSkippedLegPolicies(t *testing.T) {
-	// A leg chain whose only subscriber is onChunk still gets a leg state
-	// (M3 sources); leg Policies skipped by when are not called in any leg
-	// Phase and get no Finish.
+	// A leg chain whose only subscriber is onChunk still gets a leg state,
+	// for the stream its response may turn out to be; leg Policies skipped by
+	// when are not called in any leg Phase and get no Finish.
 	h := newHarness(t)
 	chunk := policy(spec{name: "chunk", class: phase.ClassCustom, scope: phase.ScopeUpstream, phases: []phase.Phase{phase.OnChunk}, f: &fakeFilter{name: "chunk", ev: h.ev}})
 	skipped := policy(spec{
@@ -157,38 +156,6 @@ func TestLegChunkOnlyAndSkippedLegPolicies(t *testing.T) {
 	l.End(ctx)
 	if len(h.ev.list()) != 0 {
 		t.Fatalf("calls %v", h.ev.list())
-	}
-}
-
-func TestChunkSkipsAndEnds(t *testing.T) {
-	// onChunk (M3 sources): a when-skipped Policy is not called; open
-	// passes the chunk, closed ends the stream (FP 4).
-	h := newHarness(t)
-	skip := policy(spec{name: "skip", class: phase.ClassCustom, when: &constProgram{ok: false}, phases: []phase.Phase{phase.OnChunk}, f: h.filter("skip", nil)})
-	open := policy(spec{
-		name: "open", class: phase.ClassCustom, mode: v1alpha1.FailureModeOpen, phases: []phase.Phase{phase.OnChunk},
-		f: h.filter("open", map[phase.Phase]result{phase.OnChunk: undecided("")}),
-	})
-	r := h.e.Begin(h.st, chain([]*snapshot.Policy{skip, open}, nil), nil)
-	defer r.Release()
-	for range 2 {
-		if r.Chunk(context.Background()) {
-			t.Fatal("open ended the stream")
-		}
-	}
-	// The second chunk skips the failed-open Policy.
-	if evs := h.ev.list(); len(evs) != 1 {
-		t.Fatalf("events %v", evs)
-	}
-	// Chunk never batches Consumptive Filters: Handle is called.
-	h2 := newHarness(t)
-	c := h2.consumer("budget")
-	p := policy(spec{name: "budget", class: phase.ClassAdmission, phases: []phase.Phase{phase.OnChunk}, f: c})
-	r2 := h2.e.Begin(h2.st, chain([]*snapshot.Policy{p}, nil), h2.store)
-	defer r2.Release()
-	r2.Chunk(context.Background())
-	if c.callCount() != 1 || h2.store.Trips != 0 {
-		t.Fatalf("Handle %d trips %d", c.callCount(), h2.store.Trips)
 	}
 }
 

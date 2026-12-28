@@ -12,10 +12,17 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/signing"
+	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
+	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
+	"github.com/ravindu-rev/ruralz/internal/testkit/pluginartifact"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
@@ -122,6 +129,32 @@ func listenerSecrets(t testing.TB, top *topology.Topology) map[string][]byte {
 		t.Fatal(err)
 	}
 	return map[string][]byte{refMainCert: mainCert, refMainKey: mainKey, refAltCert: altCert, refAltKey: altKey}
+}
+
+// pushPlugin pushes the Plugin binary guest, signed by a fresh key, to a
+// registry the Nodes of top trust, and returns its image and the environment
+// that gives a Node the trust policy with that key.
+func pushPlugin(t *testing.T, top *topology.Topology, guest []byte) (image string, env []string) {
+	t.Helper()
+	reg := ociregistry.Start(t, ociregistry.Options{})
+	if err := top.TrustCA(reg.CA().CertPEM); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := signing.NewRepository(signing.Reference{Registry: reg.Host(), Repository: "acme/plugins"}, signing.RegistryOptions{RootCAs: reg.RootCAs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := signingtest.NewKey(t)
+	md := pluginartifact.Push(t.Context(), t, repo, guest, pluginartifact.Options{Sign: signer})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "plugins.pem"), signer.PublicKeyPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trust := filepath.Join(dir, "trust.yaml")
+	if err := os.WriteFile(trust, []byte("plugins:\n  keys: [plugins.pem]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return reg.Host() + "/acme/plugins:1.0.0@" + md.Digest.String(), []string{setting.EnvTrustPolicyFile + "=" + trust}
 }
 
 // composedPath returns the path of the one step of the composition Route

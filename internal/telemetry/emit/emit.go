@@ -61,11 +61,21 @@ type Exemplar struct {
 // Label value indexes. Each enumerated label of catalog.Families is an
 // index into the handle arrays below; Num* is the array length.
 
-// Protocols: http1, http2.
+// Protocols of a connection: http1, http2.
 const (
 	ProtoHTTP1 = iota
 	ProtoHTTP2
 	NumProtocols
+)
+
+// Protocols of a session, in catalog.SessionProtocols() order: sse. A
+// request counts under one of them or under its connection's protocol, so
+// their indexes follow those.
+const (
+	ProtoSSE = iota + NumProtocols
+	NumRequestProtocols
+	// NumSessionProtocols is how many protocols sessions have.
+	NumSessionProtocols = NumRequestProtocols - NumProtocols
 )
 
 // Origins: upstream, node, dependency.
@@ -299,7 +309,8 @@ const (
 	NumGuestLogResults
 )
 
-// ListenerRequests counts ruralz_http_listener_requests_total.
+// ListenerRequests counts ruralz_http_listener_requests_total; protocol is
+// a connection's or a session's.
 type ListenerRequests interface {
 	Inc(s Stripe, protocol int, status int, origin int)
 }
@@ -314,7 +325,14 @@ type ListenerMetrics struct {
 	OpenConns       [NumProtocols]Gauge
 	Conns           [NumProtocols][NumConnResults]Counter
 	TLSHandshake    Histogram
+	// Sessions records ruralz_http_session_duration_seconds; Session
+	// returns the handle of a protocol.
+	Sessions [NumSessionProtocols]Histogram
 }
+
+// Session returns the histogram of the sessions of protocol, one of the
+// session protocols.
+func (m *ListenerMetrics) Session(protocol int) Histogram { return m.Sessions[protocol-NumProtocols] }
 
 // RouteMetrics are one Route's handles (folded Routes share _overflow).
 type RouteMetrics struct {
@@ -325,6 +343,9 @@ type RouteMetrics struct {
 	// Revalidation* result; the Response Cache's background revalidation
 	// workers record into the handles of the Route that queued the job.
 	Revalidations [NumRevalidationResults]Counter
+	// SSEBuffered counts ruralz_sse_buffered_total: the event streams a
+	// response body gate read whole before the client got any of them.
+	SSEBuffered Counter
 }
 
 // MirrorMetrics are one Route mirror's handles: ruralz_upstream_mirrors_total
@@ -464,6 +485,12 @@ type Shape struct {
 	// label sets; every other Route's RouteMetrics.Cache and Revalidations
 	// hold no-op handles.
 	CachedRoutes []string
+	// GatedRoutes are the names (a subset of Routes) of the Routes a Policy
+	// of which reads or replaces a response body, whatever scope attaches
+	// it. Only these can buffer an event stream, so only they get a
+	// ruralz_sse_buffered_total label set; every other Route's
+	// RouteMetrics.SSEBuffered is a no-op handle.
+	GatedRoutes []string
 	// Mirrors are the Route mirrors, each named by its Route (one of
 	// Routes) and the Upstream it copies requests to: each gets the label
 	// sets of ruralz_upstream_mirrors_total.
@@ -550,6 +577,9 @@ const (
 // nothing. End must be called exactly once.
 type Span interface {
 	SetAttr(key string, v slog.Value)
+	// Event adds an event to the span, such as catalog.EventStreamEnded,
+	// with the RZ code it happened with, "" for none.
+	Event(name, code string)
 	SpanID() [8]byte
 	End(status int, code, errorType string)
 }
@@ -607,7 +637,10 @@ type Excluder interface {
 
 // AccessRecord is one access log record, filled on the request goroutine
 // in onLog. Strings must be immutable values (net/http request strings are),
-// never views of pooled buffers; the writer truncates and encodes.
+// never views of pooled buffers; the writer truncates and encodes. Messages
+// is true for a stream or session whose messages were counted, MessagesIn
+// those the client sent and MessagesOut those it got; the record of any
+// other request holds no counts.
 type AccessRecord struct {
 	Start                                time.Time
 	TraceID                              [16]byte
@@ -620,6 +653,8 @@ type AccessRecord struct {
 	Code                                 string
 	Duration                             time.Duration
 	RequestBytes, ResponseBytes          int64
+	Messages                             bool
+	MessagesIn, MessagesOut              int64
 	GatewayDuration                      time.Duration
 	GatewayDurationSkipped               bool
 	UpstreamDuration, StateStoreDuration time.Duration

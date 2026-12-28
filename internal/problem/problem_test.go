@@ -276,11 +276,11 @@ func TestNew(t *testing.T) {
 }
 
 func TestTitle(t *testing.T) {
-	// Every RZ-RT code that produces a document has its own title. One that
-	// answers with no status, such as RZ-RT-013, which ends a stream, or
-	// RZ-RT-035, which closes a session, never produces one.
+	// Every RZ-RT code that produces a document has its own title: also
+	// RZ-RT-013, which has no status of its own but ends an event stream with
+	// a document in an error event. RZ-RT-035 only closes a session.
 	for _, c := range errcode.All() {
-		if c.Area != errcode.AreaRT || strings.HasPrefix(c.StatusNote, "None") {
+		if c.Area != errcode.AreaRT || c.ID == "RZ-RT-035" {
 			continue
 		}
 		title := Title(c.ID, c.Status)
@@ -288,10 +288,8 @@ func TestTitle(t *testing.T) {
 			t.Errorf("%s has no dedicated title (got %q)", c.ID, title)
 		}
 	}
-	for _, code := range []string{"RZ-RT-013", "RZ-RT-035"} {
-		if got := Title(code, 0); got != "Error" {
-			t.Errorf("Title(%s, 0) = %q, want Error", code, got)
-		}
+	if got := Title("RZ-RT-035", 0); got != "Error" {
+		t.Errorf("Title(RZ-RT-035, 0) = %q, want Error", got)
 	}
 	if got := Title("RZ-AUTH-010", 403); got != "Forbidden" {
 		t.Errorf("Title(RZ-AUTH-010, 403) = %q, want Forbidden", got)

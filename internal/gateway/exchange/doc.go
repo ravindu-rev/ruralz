@@ -79,9 +79,15 @@
 // charged to the request (or leg) at the size the decoder builds, and fails
 // as filter.ErrTooLarge past filter.DecodedLimitFactor times the raw limit
 // it arrived under; a body that is empty, not application/json or +json, or
-// not valid JSON is not JSON: Decoded returns nil and CEL reads null. The
-// request body's decoded view is shared with the legs, which read it
-// concurrently, so it is built once under a lock.
+// not strict JSON is not JSON: CEL reads null, and Decoded returns nil, with
+// filter.ErrInvalidJSON for one that claims to be JSON, by any part of its
+// Content-Type, and is not strict JSON or not under one media type
+// (jsonval.ClaimsJSON). Where a CEL field or a Policy of the Route reads the
+// JSON of the request body (BodyNeeds.StrictJSON), a gated request body of
+// that last kind fails with CodeRequestJSON before a Policy reads it, so a
+// Policy meets one only where an earlier Policy wrote it. The request body's
+// decoded view is shared with the legs, which read it concurrently, so it is
+// built once under a lock.
 //
 // A Policy without a body need runs while the body streams on: the client
 // bodies are gated only as the Route's BodyNeeds say, and in
@@ -90,6 +96,18 @@
 // transform.response that edits only headers leaves it streaming
 // (docs/architecture/02-configuration-model.md "Body buffering and
 // limits").
+//
+// # Streams
+//
+// A response whose messages Policies read one at a time (onChunk) is no body
+// to gate. OpenStream opens the stream.Stream its chunks pass through, for the
+// client response and for a leg's, on the Node's budget and with chunks up to
+// limits.maxChunkBytes, and SetChunk gives a Filter the chunk of its call
+// (filter.Exchange.Chunk). An event stream that a gate reads whole, on the
+// client response or on a plain leg's, counts once per request in
+// ruralz_sse_buffered_total, and is filter.ErrStreamTimeout when the Route
+// deadline ended it. Of a stream that a Filter ended on purpose the client
+// gets what came, and no tee copies it.
 //
 // # Paths
 //

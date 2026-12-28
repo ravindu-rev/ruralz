@@ -220,6 +220,56 @@ func TestBuildErrors(t *testing.T) {
 	}
 }
 
+// TestReadsRequestJSON covers what the Filter says of itself to the snapshot
+// compiler: a transform.request reads the JSON of the request body for an
+// entry that edits it as JSON, at every scope; not for one that rewrites its
+// bytes or writes another body first, nor for a transform.response, nor for a
+// CEL field, which the compiler finds itself.
+func TestReadsRequestJSON(t *testing.T) {
+	request := func(edit func(*v1alpha1.TransformRequestConfig)) *v1alpha1.TransformRequestConfig {
+		c := &v1alpha1.TransformRequestConfig{}
+		edit(c)
+		return c
+	}
+	for _, tt := range []struct {
+		name string
+		cfg  any
+		want bool
+	}{
+		{"set in the body", request(func(c *v1alpha1.TransformRequestConfig) {
+			c.Set = []v1alpha1.TransformRequestSet{reqSet("header", "x-a", `"a"`), reqSet("body", "a", `"b"`)}
+		}), true},
+		{"remove from the body", request(func(c *v1alpha1.TransformRequestConfig) {
+			c.Remove = []v1alpha1.TransformRequestRemove{reqRemove("body", "a")}
+		}), true},
+		{"move", request(func(c *v1alpha1.TransformRequestConfig) { c.ArrayOps = []v1alpha1.ArrayOp{arrayOp("move", "a", "b")} }), true},
+		{"append", request(func(c *v1alpha1.TransformRequestConfig) { c.ArrayOps = []v1alpha1.ArrayOp{arrayOp("append", "a", "b")} }), true},
+		{"delete", request(func(c *v1alpha1.TransformRequestConfig) {
+			c.ArrayOps = []v1alpha1.ArrayOp{arrayOp("delete", "a.0", "")}
+		}), true},
+		{"replace at a path", request(func(c *v1alpha1.TransformRequestConfig) { c.Replace = []v1alpha1.Replace{literally("a", "x", "y")} }), true},
+		{"replace in the bytes", request(func(c *v1alpha1.TransformRequestConfig) { c.Replace = []v1alpha1.Replace{literally("", "x", "y")} }), false},
+		{"edits of another body", request(func(c *v1alpha1.TransformRequestConfig) {
+			c.Body, c.Remove = `{"a": 1, "b": 2}`, []v1alpha1.TransformRequestRemove{reqRemove("body", "a")}
+		}), false},
+		{"header, query and path", request(func(c *v1alpha1.TransformRequestConfig) {
+			c.Set = []v1alpha1.TransformRequestSet{reqSet("header", "x-a", `"a"`), reqSet("query", "q", "request.path"), reqSet("path", "", `"/a"`)}
+			c.Remove = []v1alpha1.TransformRequestRemove{reqRemove("header", "x-b"), reqRemove("query", "r")}
+		}), false},
+		{"CEL over the body", request(func(c *v1alpha1.TransformRequestConfig) {
+			c.Set = []v1alpha1.TransformRequestSet{reqSet("header", "x-a", "string(request.body.id)")}
+		}), false},
+		{"nothing", &v1alpha1.TransformRequestConfig{}, false},
+		{"remove from a response", &v1alpha1.TransformResponseConfig{Remove: []v1alpha1.TransformResponseRemove{respRemove("body", "a")}}, false},
+	} {
+		for _, scope := range []phase.Scope{phase.ScopeGateway, phase.ScopeRoute, phase.ScopeUpstream} {
+			if got := build(t, tt.cfg, scope).ReadsRequestJSON(); got != tt.want {
+				t.Errorf("%s at %v: ReadsRequestJSON() = %t, want %t", tt.name, scope, got, tt.want)
+			}
+		}
+	}
+}
+
 // TestBuildBodyNeedMatchesRegistry covers the body need: a Filter reads
 // the body exactly when the registry tells the snapshot compiler to gate
 // it (registry.Registry.TransformBody), at every scope.

@@ -25,8 +25,7 @@ const (
 	// next runs the next Policy of the Phase.
 	next verdict = iota
 	// respond ends the Phase with a response: a short-circuit in a request
-	// Phase (the leg's response in onUpstreamRequest), or the end of the
-	// stream in onChunk.
+	// Phase (the leg's response in onUpstreamRequest).
 	respond
 	// replace replaces the response in a response Phase before commit.
 	replace
@@ -186,16 +185,17 @@ func (c *cursor) settle(ctx context.Context, p *snapshot.Policy, ph phase.Phase,
 	return c.fail(ctx, p, ph, r, span, gen)
 }
 
-// fail applies failureMode to a cannot decide: the SPI sentinels first
-// (ErrBudget is 503 RZ-RT-004 and ErrTooLarge 413 RZ-RT-003, 502
-// RZ-UP-010 or 502 RZ-RT-015, under either failureMode); onLog failures
+// fail applies failureMode to a cannot decide in a Phase before commit or in
+// onLog (subscriber.fail does so in onChunk): the SPI sentinels first
+// (ErrBudget is 503 RZ-RT-004, ErrTooLarge 413 RZ-RT-003, 502 RZ-UP-010 or
+// 502 RZ-RT-015, and ErrStreamTimeout 504 RZ-RT-034, under either
+// failureMode); onLog failures
 // reach telemetry only; open skips p for the rest of the request; closed
 // responds in a request Phase with the class status and the Filter's
-// code or the class default, ends the stream in onChunk, and replaces an
-// Upstream response in a response Phase with 502 (the cache store is
-// skipped instead). A closed-failure 401 of an auth-class Policy carries
-// that Policy's own challenge. A response that is already generated is
-// never replaced again.
+// code or the class default, and replaces an Upstream response in a
+// response Phase with 502 (the cache store is skipped instead). A
+// closed-failure 401 of an auth-class Policy carries that Policy's own
+// challenge. A response that is already generated is never replaced again.
 func (c *cursor) fail(ctx context.Context, p *snapshot.Policy, ph phase.Phase, r filter.Result, span emit.Span, gen bool) (verdict, *filter.Response) {
 	var (
 		mode     = modeOf(p)
@@ -212,6 +212,8 @@ func (c *cursor) fail(ctx context.Context, p *snapshot.Policy, ph phase.Phase, r
 	case errors.Is(r.Err, filter.ErrTooLarge):
 		sentinel = true
 		status, code = c.e.tooLarge(ph, c.step)
+	case errors.Is(r.Err, filter.ErrStreamTimeout):
+		sentinel, status, code = true, c.e.streamTimeoutStatus, CodeStreamTimeout
 	}
 	if sentinel {
 		mode = emit.ModeClosed
@@ -229,15 +231,6 @@ func (c *cursor) fail(ctx context.Context, p *snapshot.Policy, ph phase.Phase, r
 				code = rule.reqCode
 			}
 			header = challenge(p, status)
-		}
-		act = respond
-	case ph == phase.OnChunk:
-		// After commit: closed ends the stream (M3 sources).
-		if !sentinel {
-			rule := c.e.rule(p.Class)
-			if code == "" {
-				code = rule.respCode
-			}
 		}
 		act = respond
 	default:

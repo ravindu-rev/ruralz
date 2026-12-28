@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -13,9 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream/sse"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/problem"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -32,39 +34,58 @@ const (
 	headerLocation      = "Location"
 	headerUpgrade       = "Upgrade"
 	noStore             = "no-store"
-	eventStream         = "text/event-stream"
 	webSocketProtocol   = "websocket"
 )
 
 // commit writes the client response onResponse left (snapshot.Reply): the
 // header section under the commit locks, then the body: a problem document
-// for a generated error, the whole buffered body, or the Upstream stream
-// copied as it arrives, then the Upstream's trailers. Every write is bound
-// by the connection deadlines, not by the request context.
-func (st *state) commit() {
+// for a generated error, the whole buffered body, or the Upstream's as it
+// arrives, copied or, for a stream of messages, through its onChunk Policies,
+// then the Upstream's trailers. An event stream whose bytes the Node holds
+// already passes those Policies here too (replayStream), and one that cannot
+// is answered with a problem document of its own. Every write is bound by the
+// connection deadlines, not by the request context, and those of a stream by
+// their write window besides.
+func (st *state) commit(ctx context.Context) {
 	reply := st.x.Reply()
-	st.stream = reply.Stream
+	if gen := st.replayStream(ctx, &reply); gen != nil {
+		st.x.SetGenerated(gen)
+		st.commitBareStatus(gen.Code, gen.Status)
+		return
+	}
 	doc := reply.Generated && reply.Code != "" && !reply.Buffered
 	if end := st.writeHead(&reply, doc); end != "" || doc {
 		st.writeScratch()
 		st.gwEnd = st.h.clk.Now()
 		return
 	}
-	switch {
-	case !bodyAllowed(st.r.Method, st.status):
-	case reply.Buffered:
-		if st.writeClient(reply.Body) {
-			st.writeTrailers(reply.Stream, reply.Generated || reply.Cached)
-		}
-	case reply.Stream != nil:
-		if st.copyBody(reply.Stream, flushes(st.w.Header())) {
-			st.writeTrailers(reply.Stream, reply.Generated || reply.Cached)
-		}
+	if bodyAllowed(st.r.Method, st.status) && st.writeBody(ctx, &reply) {
+		st.writeTrailers(reply.Stream, reply.Generated || reply.Cached)
 	}
 	if st.gwEnd.IsZero() {
 		st.gwEnd = st.h.clk.Now()
 	}
 	st.afterBody()
+}
+
+// writeBody writes the body of reply, whose header section went out, and
+// reports whether the client has all of it. The Upstream's body never follows
+// the header section of a generated or a stored response, which stands in its
+// place.
+func (st *state) writeBody(ctx context.Context, reply *snapshot.Reply) bool {
+	own := reply.Generated || reply.Cached
+	switch {
+	case reply.Buffered:
+		return st.writeClient(reply.Body)
+	case st.feed != nil && (st.replay || !own):
+		return st.runStream(ctx, reply.Stream)
+	case own || reply.Stream == nil:
+		return false
+	case st.events:
+		return st.copyEvents(reply.Stream)
+	default:
+		return st.copyBody(reply.Stream, flushes(st.w.Header()))
+	}
 }
 
 // writeHead writes the status and header section of reply under wmu and
@@ -81,7 +102,7 @@ func (st *state) writeHead(reply *snapshot.Reply, doc bool) (end string) {
 	hdr := st.w.Header()
 	if code := retire.Code(st.rec.Ended); code != "" {
 		clear(hdr)
-		st.problemHead(hdr, code, "")
+		st.problemHead(hdr, code, st.h.statusOf(code))
 		return code
 	}
 	now := st.h.clk.Now()
@@ -96,18 +117,25 @@ func (st *state) writeHead(reply *snapshot.Reply, doc bool) (end string) {
 			// Upstream did not send.
 			hdr[headerContentType] = nil
 		}
-		if reply.Buffered && len(hdr[headerContentLength]) == 0 {
+		events := sse.Is(hdr)
+		switch {
+		case !reply.Buffered && !reply.Generated && (events || st.feed != nil):
+			// A stream may end before its Upstream does, with words of its
+			// own, and a Policy may change what its messages take.
+			delete(hdr, headerContentLength)
+		case reply.Buffered && len(hdr[headerContentLength]) == 0:
 			hdr[headerContentLength] = []string{strconv.Itoa(len(reply.Body))}
 		}
 		if !reply.Generated && !reply.Cached {
 			st.declareTrailers(hdr)
 		}
+		if events {
+			// An event stream is a session: it counts as one, and its
+			// gateway-added time ends at header commit.
+			st.proto, st.session, st.events, st.framed, st.gwEnd = emit.ProtoSSE, true, true, !sse.Coded(hdr), now
+		}
 	}
 	st.w.WriteHeader(status)
-	if isEventStream(hdr) {
-		// Gateway-added time of an event stream ends at header commit.
-		st.gwEnd = now
-	}
 	return ""
 }
 
@@ -136,10 +164,10 @@ func (st *state) nodeFields(hdr http.Header, now time.Time) {
 	st.rateLimitFields(hdr, st.status)
 }
 
-// codeHead records the Node-generated response of code at its status and
-// puts the Node's fields in hdr.
-func (st *state) codeHead(hdr http.Header, code string) {
-	st.status, st.code, st.generated, st.fromUpstream = st.h.statusOf(code), code, true, false
+// codeHead records the Node-generated response of code with status and puts
+// the Node's fields in hdr.
+func (st *state) codeHead(hdr http.Header, code string, status int) {
+	st.status, st.code, st.generated, st.fromUpstream = status, code, true, false
 	st.nodeFields(hdr, st.h.clk.Now())
 }
 
@@ -149,7 +177,13 @@ func (st *state) codeHead(hdr http.Header, code string) {
 // gets its end code instead. It returns false when a response was already
 // committed.
 func (st *state) commitBare(code string) bool {
-	if !st.headBare(code) {
+	return st.commitBareStatus(code, st.h.statusOf(code))
+}
+
+// commitBareStatus is commitBare for a code whose status depends on what it
+// refuses.
+func (st *state) commitBareStatus(code string, status int) bool {
+	if !st.headBare(code, status) {
 		return false
 	}
 	st.writeScratch()
@@ -159,7 +193,7 @@ func (st *state) commitBare(code string) bool {
 
 // headBare writes the bare problem's header section under the commit
 // locks; false when something was committed already.
-func (st *state) headBare(code string) bool {
+func (st *state) headBare(code string, status int) bool {
 	st.wmu.Lock()
 	defer st.wmu.Unlock()
 	if st.committed {
@@ -169,27 +203,35 @@ func (st *state) headBare(code string) bool {
 	defer st.rec.Mu.Unlock()
 	st.rec.Committed, st.committed = true, true
 	if c := retire.Code(st.rec.Ended); c != "" {
-		code = c
+		code, status = c, st.h.statusOf(c)
 	}
 	hdr := st.w.Header()
 	clear(hdr)
-	st.problemHead(hdr, code, "")
+	st.problemHead(hdr, code, status)
 	return true
 }
 
-// problemHead fills hdr for the problem document of code at its status,
-// with the rate-limit fields Filters recorded, and writes the status.
-func (st *state) problemHead(hdr http.Header, code, detail string) {
-	st.codeHead(hdr, code)
-	st.problemBody(hdr, code, detail, st.status)
-	st.w.WriteHeader(st.status)
+// problemHead fills hdr for the problem document of code with status, with
+// the rate-limit fields Filters recorded, and writes the status.
+func (st *state) problemHead(hdr http.Header, code string, status int) {
+	st.codeHead(hdr, code, status)
+	st.problemBody(hdr, code, "", status)
+	st.w.WriteHeader(status)
 }
 
-// problemBody prepares the RFC 9457 document of code in st.scratch and
-// sets its Content-Type, Cache-Control and Content-Length
+// problemBody prepares the problem document of code in st.scratch and sets
+// its Content-Type, Cache-Control and Content-Length.
+func (st *state) problemBody(hdr http.Header, code, detail string, status int) {
+	st.problemDoc(code, detail, status)
+	hdr[headerContentType] = []string{problem.ContentType}
+	hdr[headerCacheControl] = []string{noStore}
+	hdr[headerContentLength] = []string{strconv.Itoa(len(st.scratch))}
+}
+
+// problemDoc writes the RFC 9457 document of code to st.scratch, on one line
 // (docs/architecture/03-data-plane.md "Error response format"). It never
 // echoes request content.
-func (st *state) problemBody(hdr http.Header, code, detail string, status int) {
+func (st *state) problemDoc(code, detail string, status int) {
 	id := ""
 	if st.x != nil {
 		id = st.x.Exchange().RequestID()
@@ -199,9 +241,6 @@ func (st *state) problemBody(hdr http.Header, code, detail string, status int) {
 	st.scratch = problem.Append(st.scratch[:0], problem.Problem{
 		Title: problem.Title(code, status), Status: status, Code: code, RequestID: id, Detail: detail,
 	})
-	hdr[headerContentType] = []string{problem.ContentType}
-	hdr[headerCacheControl] = []string{noStore}
-	hdr[headerContentLength] = []string{strconv.Itoa(len(st.scratch))}
 }
 
 // writeScratch writes the problem document prepared in st.scratch, unless
@@ -242,33 +281,35 @@ type noExcluder struct{}
 func (noExcluder) Enter(time.Time) {}
 func (noExcluder) Leave(time.Time) {}
 
-// copyBody copies an Upstream body to the client as it arrives, through
-// the CopyBufferBytes buffer, feeding every Response Cache tee the bytes it
-// writes and completing them at the body's end; it flushes after every
-// Upstream read when flush is set (no Content-Length, or an event stream).
-// It reports whether the whole body was written. A failed Upstream read
-// after commit ends the stream with an error: the request aborts so the
-// client never takes a cut body as whole, with the read's code or
-// RZ-UP-009; a failed client write ends the copy.
-func (st *state) copyBody(src io.Reader, flush bool) bool {
+// readyBuffer makes the buffer Upstream bodies are copied through.
+func (st *state) readyBuffer() {
 	if st.buf == nil {
 		st.buf = make([]byte, CopyBufferBytes)
 	}
-	tees := st.x.Tees()
+}
+
+// copyBody copies an Upstream body to the client as it arrives, through
+// the CopyBufferBytes buffer, feeding every Response Cache tee the bytes it
+// writes and completing them at the body's end; it flushes after every
+// Upstream read when flush is set (no Content-Length). It reports whether the
+// whole body was written. A failed Upstream read after commit ends the
+// response with an error: the request aborts so the client never takes a cut
+// body as whole, with the read's code or RZ-UP-009, or none when the client
+// went away; a failed client write ends the copy, and so does a Filter that
+// ended the stream behind the body on purpose (stream.ErrEnd), which nothing
+// stores as whole.
+func (st *state) copyBody(src io.Reader, flush bool) bool {
+	st.readyBuffer()
 	t, clk := st.timer(), st.h.clk
 	for {
 		n, rerr := src.Read(st.buf)
 		if n > 0 {
 			p := st.buf[:n]
-			for _, tee := range tees {
-				_, _ = tee.Write(p)
-			}
+			st.tee(p)
 			t.Enter(clk.Now())
 			w, werr := st.w.Write(p)
 			if werr == nil && flush {
-				if ferr := st.rc.Flush(); ferr != nil && !errors.Is(ferr, http.ErrNotSupported) {
-					werr = ferr
-				}
+				werr = st.flush()
 			}
 			t.Leave(clk.Now())
 			st.respBytes += int64(w)
@@ -279,16 +320,12 @@ func (st *state) copyBody(src io.Reader, flush bool) bool {
 		switch {
 		case rerr == nil:
 		case errors.Is(rerr, io.EOF):
-			for _, tee := range tees {
-				tee.Complete()
-			}
+			st.completeTees()
 			return true
+		case errors.Is(rerr, stream.ErrEnd):
+			return false
 		default:
-			code, _ := errcode.CodeOf(rerr)
-			if code == "" {
-				code = codeAfterCommit
-			}
-			st.code, st.abort = code, true
+			st.code, st.abort = st.streamCode(rerr), true
 			return false
 		}
 	}
@@ -441,19 +478,7 @@ func bodyAllowed(method string, status int) bool {
 	}
 }
 
-// flushes reports whether an Upstream body is flushed after every read:
-// it has no Content-Length or is an event stream
+// flushes reports whether an Upstream body other than an event stream, which
+// always is, is flushed after every read: it has no Content-Length
 // (docs/architecture/03-data-plane.md "Streaming").
-func flushes(h http.Header) bool {
-	return len(h[headerContentLength]) == 0 || isEventStream(h)
-}
-
-// isEventStream reports a text/event-stream response.
-func isEventStream(h http.Header) bool {
-	vs := h[headerContentType]
-	if len(vs) == 0 {
-		return false
-	}
-	mt, _, _ := strings.Cut(vs[0], ";")
-	return strings.EqualFold(strings.TrimSpace(mt), eventStream)
-}
+func flushes(h http.Header) bool { return len(h[headerContentLength]) == 0 }

@@ -267,6 +267,7 @@ func TestBodyUnchanged(t *testing.T) {
 func TestNullBody(t *testing.T) {
 	form := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
 	twice := http.Header{"Content-Type": {"application/json", "application/json"}}
+	list := http.Header{"Content-Type": {"application/json; x=1, text/plain"}}
 	jsonCT := jsonHeader()
 	deep := strings.Repeat("[", 65) + strings.Repeat("]", 65)
 	failing := []struct {
@@ -279,6 +280,7 @@ func TestNullBody(t *testing.T) {
 		{"duplicate names", jsonCT, `{"a": 1, "a": 2}`},
 		{"too deep", jsonCT, deep},
 		{"two Content-Type lines", twice, `{"a": 1}`},
+		{"a list of Content-Types", list, `{"a": 1}`},
 		{"invalid UTF-8", jsonCT, "{\"a\": \"\xff\"}"},
 	}
 	for _, tc := range failing {

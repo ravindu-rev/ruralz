@@ -144,6 +144,13 @@ var (
 	// RZ-RT-003 (request), 502 RZ-UP-010 (plain upstreams response) or a
 	// step failure RZ-RT-015.
 	ErrTooLarge = errors.New("filter: body over limit")
+	// ErrInvalidJSON: a body that is not empty claims to be JSON and is not
+	// strict JSON (Message.Decoded). It names no part of the body.
+	ErrInvalidJSON = errors.New("filter: body is not strict JSON")
+	// ErrStreamTimeout: a text/event-stream response that a Policy reads
+	// whole did not end within the Route timeout. 504 RZ-RT-034 under either
+	// failureMode.
+	ErrStreamTimeout = errors.New("filter: event stream did not end in time")
 	// ErrSecondBinding: SetIdentity after a successful authentication
 	// (401 RZ-AUTH-002, Security and identity rule 2).
 	ErrSecondBinding = errors.New("filter: second authentication")
@@ -289,8 +296,16 @@ type Message interface {
 	// (ErrBudget), sets Content-Length, removes Content-Encoding and body
 	// digests, and invalidates the decoded body and CEL views.
 	SetBody(ctx context.Context, b []byte) error
-	// Decoded returns the shared read-only decoded JSON body (nil when not
-	// JSON); ErrTooLarge past DecodedLimitFactor times the raw limit.
+	// Decoded returns the shared read-only decoded JSON body, nil for an
+	// empty body and for one of another media type. ErrTooLarge past
+	// DecodedLimitFactor times the raw limit, and ErrInvalidJSON for a body
+	// that claims to be JSON, by a Content-Type that names application/json
+	// or a +json type, and is not strict JSON: invalid UTF-8, a member name
+	// twice in one object, more than 64 levels, no JSON at all, or a
+	// Content-Type that is not one well-formed media type, such as a list
+	// (jsonval.ClaimsJSON). CEL reads null for such a body, while another
+	// JSON reader may take a value from it, so a Filter that decides on the
+	// body must not treat it as absent.
 	Decoded(ctx context.Context) (expr.Value, error)
 	// RawQuery returns the raw query of a request message; "" otherwise.
 	RawQuery() string
@@ -311,6 +326,43 @@ type Message interface {
 	Status() int
 	// Generated reports a Node- or Filter-generated response.
 	Generated() bool
+}
+
+// Chunk is one message of a stream as an onChunk subscriber gets it
+// (docs/architecture/03-data-plane.md "Streaming"): a Server-Sent Event, a
+// WebSocket or gRPC message, a GraphQL event or an LLM chunk. It is valid
+// only during the Handle call it is read in.
+type Chunk interface {
+	// Data returns the chunk's bytes: an event with the blank line that ends
+	// it, which only the one a stream was over inside of lacks, or the payload
+	// of a message. They are read only. Before a Replace they are what earlier
+	// subscribers left, valid until the call returns, whatever Replace does
+	// meanwhile; after one, what it put there, valid until the next.
+	Data() []byte
+	// ToClient reports the direction: true for an Upstream's chunk, false
+	// for a client's.
+	ToClient() bool
+	// Value returns the chunk decoded, a value of the protocol's shared
+	// package which a Filter of that protocol asserts, as Exchange.Protocol
+	// is for the request; nil for a protocol that decodes nothing. It is
+	// read only.
+	Value() any
+	// Replace forwards a copy of b in the chunk's place, which later
+	// subscribers see: an empty b is an empty message and, in an event
+	// stream, no event at all, and b may hold several events there. The last
+	// of them gets the blank line it lacks, unless the event it stands for has
+	// none, which the client then drops with it. Replace returns ErrTooLarge
+	// over limits.maxChunkBytes and ErrBudget when the buffer budget has no
+	// room for b, leaving the chunk as it was.
+	Replace(b []byte) error
+	// End ends the stream after this chunk, in both directions: with an
+	// empty code as if it were complete, otherwise as the protocol ends a
+	// stream with that RZ code
+	// (docs/architecture/07-multi-protocol.md "Termination per protocol").
+	// The remaining subscribers still run and the chunk is forwarded, so a
+	// Filter that withholds it replaces it with nothing first. The first
+	// code given stands.
+	End(code string)
 }
 
 // Leg describes the current upstream attempt in upstream-leg Phases.
@@ -503,6 +555,10 @@ type Exchange interface {
 	Protocol() any
 	// Leg returns the current attempt in upstream-leg Phases; nil otherwise.
 	Leg() *Leg
+	// Chunk returns the chunk an onChunk call is for; nil in every other
+	// Phase. The calls of one stream never overlap, whatever the direction
+	// of their chunks.
+	Chunk() Chunk
 	// Vars returns the CEL activation of the current Phase.
 	Vars() *expr.Vars
 	// Identity returns the request identity; nil before authentication.
@@ -693,6 +749,26 @@ type Consumptive interface {
 	// member that decided in Prepare gets Undo only when an earlier member
 	// denied or failed closed.
 	Undo(x Exchange)
+}
+
+// JSONReader is implemented by a Filter that reads the JSON of the request
+// body by other means than the CEL fields of its config, which the snapshot
+// compiler knows itself: the policy engines of authz.opa and authz.cedar,
+// the body operations of transform.request. On a Route whose chain, on the
+// client leg or on an Upstream leg, holds a Filter that says so, a request
+// body that claims to be JSON and is not strict JSON is refused with
+// RZ-RT-028 before any Policy reads it, so the Filter never judges another
+// value than the Upstream acts on
+// (docs/architecture/06-ai-llm-gateway.md "Surface decoder",
+// docs/architecture/03-data-plane.md "Transform Policies"). A Filter that
+// refuses such a body itself, as validation.json-schema does under either
+// failureMode, need not implement it, and one that reads raw bytes, to sign
+// or replace them, does not read JSON.
+type JSONReader interface {
+	Filter
+	// ReadsRequestJSON reports whether the Filter, as it was built, may read
+	// the JSON of the request body.
+	ReadsRequestJSON() bool
 }
 
 // Closer is implemented by Filters holding pools, goroutines or secret

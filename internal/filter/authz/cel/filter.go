@@ -143,15 +143,16 @@ var _ filter.Filter = (*Filter)(nil)
 // admits, false is 403 RZ-AUTH-010 and a runtime error cannot decide (403
 // RZ-AUTH-015 under closed). Before a body rule, a decoded body over its
 // cap or a refused buffer reservation cannot decide with filter.ErrTooLarge
-// or filter.ErrBudget, counted as no decision. Admitting allocates nothing
-// beyond the rule's evaluation.
+// or filter.ErrBudget, counted as no decision, and one that claims to be JSON
+// and is not strict JSON cannot decide, 403 RZ-AUTH-015. Admitting allocates
+// nothing beyond the rule's evaluation.
 func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != f.decide {
 		return filter.Next()
 	}
 	if f.body {
-		if err := bodyError(ctx, x); err != nil {
-			return filter.Undecided("", err)
+		if r, ok := f.ReadBody(ctx, x); !ok {
+			return r
 		}
 	}
 	ok, err := f.rule.EvalBool(x.Vars())
@@ -163,22 +164,6 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	default:
 		return f.Allow(x)
 	}
-}
-
-// bodyError returns the decoded request body's filter.ErrTooLarge or
-// filter.ErrBudget, the gate failures that decide the request's answer
-// before the rule; nil otherwise, so a body that is not available or not
-// JSON reaches the rule as CEL sees it.
-func bodyError(ctx context.Context, x filter.Exchange) error {
-	m := x.Message()
-	if m == nil {
-		return nil
-	}
-	_, err := m.Decoded(ctx)
-	if errors.Is(err, filter.ErrTooLarge) || errors.Is(err, filter.ErrBudget) {
-		return err
-	}
-	return nil
 }
 
 // ruleError is a runtime error of the rule. It names the span's error.type,

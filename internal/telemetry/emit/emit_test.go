@@ -41,7 +41,7 @@ func TestLabelIndexes(t *testing.T) {
 		index map[int]string
 		num   int
 	}{
-		{catalog.HTTPListenerRequestsTotal, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2"}, NumProtocols},
+		{catalog.HTTPListenerRequestsTotal, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoSSE: "sse"}, NumRequestProtocols},
 		{catalog.ListenerOpenConnections, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2"}, NumProtocols},
 		{catalog.HTTPListenerRequestsTotal, "origin", map[int]string{OriginUpstream: "upstream", OriginNode: "node", OriginDependency: "dependency"}, NumOrigins},
 		{catalog.ListenerConnectionsTotal, "result", map[int]string{ConnAccepted: "accepted", ConnTLSFailure: "tls_failure", ConnRefused: "refused"}, NumConnResults},
@@ -75,6 +75,34 @@ func TestLabelIndexes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSessionIndexes checks that ListenerMetrics.Session finds the handle
+// of a session protocol, whose index follows those of the connections, in
+// the order of catalog.HTTPSessionDurationSeconds's label.
+func TestSessionIndexes(t *testing.T) {
+	values := labelValues(t, catalog.HTTPSessionDurationSeconds, "protocol")
+	if len(values) != NumSessionProtocols {
+		t.Fatalf("NumSessionProtocols = %d, catalog has %v", NumSessionProtocols, values)
+	}
+	requests := labelValues(t, catalog.HTTPListenerRequestsTotal, "protocol")
+	var m ListenerMetrics
+	handles := make([]namedHistogram, len(values))
+	for i, v := range values {
+		handles[i].name = v
+		m.Sessions[i] = &handles[i]
+	}
+	for i := NumProtocols; i < NumRequestProtocols; i++ {
+		if got := m.Session(i).(*namedHistogram).name; got != requests[i] {
+			t.Errorf("Session(%d) records %q, want %q", i, got, requests[i])
+		}
+	}
+}
+
+// namedHistogram is a Histogram that only says which one it is.
+type namedHistogram struct {
+	Histogram
+	name string
 }
 
 func at(values []string, i int) string {

@@ -233,5 +233,6 @@ func (nopTracer) Inject(context.Context, *emit.Decision, http.Header) {}
 type nopSpan struct{}
 
 func (nopSpan) SetAttr(string, slog.Value) {}
+func (nopSpan) Event(string, string)       {}
 func (nopSpan) SpanID() [8]byte            { return [8]byte{} }
 func (nopSpan) End(int, string, string)    {}

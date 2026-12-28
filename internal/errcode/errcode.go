@@ -191,7 +191,7 @@ func All() []Code {
 		{ID: "RZ-RT-010", Area: AreaRT, Status: 404, Meaning: "A composition ran no step: no `conditional` or `sequential` step's `when` is true"},
 		{ID: "RZ-RT-011", Area: AreaRT, Status: 503, Meaning: "A Policy could not decide under `closed` without a code of its own: `cors`, `validation.*`, `headers`, `transform.*`, or a recovered fault in an admission or cache Policy"},
 		{ID: "RZ-RT-012", Area: AreaRT, Status: 502, Meaning: "A response-Phase Policy failed under `closed`"},
-		{ID: "RZ-RT-013", Area: AreaRT, StatusNote: "None; stream ended", Meaning: "A streamed chunk exceeded its cap"},
+		{ID: "RZ-RT-013", Area: AreaRT, StatusNote: "502 before commit; stream ended after", Meaning: "A streamed chunk exceeded its cap"},
 		{ID: "RZ-RT-014", Area: AreaRT, StatusNote: "503 before commit; stream ended after", Meaning: "The pinned snapshot's grace period ended"},
 		{ID: "RZ-RT-015", Area: AreaRT, Status: 502, Meaning: "A composition step, or a Route's fixed GraphQL operation, failed on a CEL runtime error, a computed path request hardening refuses, a body over `maxBodyBytes`, a body the merge rules cannot take or a recovered fault"},
 		{ID: "RZ-RT-016", Area: AreaRT, StatusNote: "503 before commit; stream ended after", Meaning: "The Drain deadline was reached"},

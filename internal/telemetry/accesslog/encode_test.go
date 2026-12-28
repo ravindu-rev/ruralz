@@ -133,6 +133,17 @@ func TestAccessOmissions(t *testing.T) {
 	}
 }
 
+// The record of a stream or session whose messages were counted has both
+// counts behind its bytes, one of 0 too; any other record has neither, as
+// TestAccessFieldOrder and TestAccessOmissions show.
+func TestAccessMessageCounts(t *testing.T) {
+	line := encode(&emit.AccessRecord{Protocol: "sse", ResponseBytes: 187, Messages: true, MessagesOut: 12})
+	if want := `"response_bytes":187,"messages_in":0,"messages_out":12,"gateway_duration":`; !strings.Contains(line, want) {
+		t.Errorf("line %s\nlacks %s", line, want)
+	}
+	object(t, line)
+}
+
 // TestAccessTruncation covers the host, path and user_agent caps:
 // truncated names the cut fields, and no query string is written.
 func TestAccessTruncation(t *testing.T) {

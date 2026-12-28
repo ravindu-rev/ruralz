@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -67,10 +68,16 @@ type result struct {
 	trailer http.Header
 	stream  io.ReadCloser
 	gen     *filter.Response
+	// source and leg go with stream when it is one of messages
+	// (snapshot.UpstreamResponse).
+	source stream.Source
+	leg    *snapshot.LegStream
 	// buf is the gated body and data its bytes (or a generated response's
-	// literal body).
+	// literal body); cut is set when a Filter ended the stream it came from
+	// before its end.
 	buf  *body.Buffer
 	data []byte
+	cut  bool
 	// celBody is the body later steps read as steps.<name>.body; contrib
 	// is the value the step merges.
 	celBody expr.Value

@@ -27,9 +27,9 @@ func BodyRewritable(x filter.Exchange, m filter.Message) bool {
 	return bodyAllowed(x, m, m.Header())
 }
 
-// JSONContent reports whether h has exactly one Content-Type field line
-// and it names JSON, application/json or a +json type: the rule by which
-// CEL reads a body as JSON and a body operation edits it.
+// JSONContent reports whether h says that the body is JSON: its Content-Type is
+// one well-formed media type, application/json or a +json type. It is the rule
+// by which CEL reads a body as JSON and a body operation edits it.
 func JSONContent(h http.Header) bool { return jsonContent(h) }
 
 // MarkRewritten applies to h, the header of a response whose body a Policy

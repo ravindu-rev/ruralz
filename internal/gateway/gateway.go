@@ -35,7 +35,9 @@
 // signed feed, the built-in Filter tables and their Components, the
 // State Store manager with the memory and redis openers and the Node's
 // RURALZ_ZONE, the Upstream manager, the composition engine, the in-flight
-// unit and connection ceilings, the buffer budget, the retirer, the request
+// unit and connection ceilings, the buffer budget, the registry of the
+// long-lived streams and sessions, which a retiring snapshot and the Drain
+// ask to end (internal/gateway/stream), the retirer, the request
 // handler with the Response Cache replayer, the client listeners, the
 // readiness tracker, the admin server and its sockets, the /tap hub,
 // Last-Known-Good, the source watcher, the activation loader, sd_notify
@@ -253,8 +255,10 @@ type process struct {
 	hosts []string
 	// fileLimit returns the soft RLIMIT_NOFILE; nil reads the process's.
 	fileLimit func() (uint64, bool)
-	// rand draws the Drain jitter, the retry backoffs and the sampling of
-	// the Routes' mirrors; nil means the math/rand/v2 runtime generator.
+	// rand draws the Drain jitter, of the server shards and of the long-lived
+	// streams, the retry hints, the retry backoffs and the sampling of the
+	// Routes' mirrors; it is safe for concurrent use. nil means the
+	// math/rand/v2 runtime generator.
 	rand rand.Source
 	// start is when the process started: a handover successor's gate
 	// counts from it. Zero means the process clock's reading at start.

@@ -543,6 +543,9 @@ type behavior struct {
 	plain bool
 	// closePanics makes the Filter's Close panic.
 	closePanics bool
+	// readsJSON makes the Filter say that it reads the JSON of the request
+	// body.
+	readsJSON bool
 }
 
 // fakeFactory is the Factory of one Policy type: it records every
@@ -600,7 +603,7 @@ func (f *fakeFactory) Build(ctx context.Context, env filter.BuildEnv) (filter.Fi
 // newLocked records and returns a new fake Filter of f's type for Policy
 // name; f.mu is held.
 func (f *fakeFactory) newLocked(name string, scope phase.Scope, b behavior) filter.Filter {
-	base := &fakeFilter{policy: name, scope: scope, closePanics: b.closePanics}
+	base := &fakeFilter{policy: name, scope: scope, closePanics: b.closePanics, readsJSON: b.readsJSON}
 	f.built = append(f.built, base)
 	switch f.typ {
 	case v1alpha1.PolicyTypeCache:
@@ -627,11 +630,13 @@ func (f *fakeFactory) envsOf(name string) []filter.BuildEnv {
 
 // fakeFilter is a built Filter that counts its Close calls.
 type fakeFilter struct {
-	policy      string
-	scope       phase.Scope
-	closePanics bool
-	closes      atomic.Int32
+	policy                 string
+	scope                  phase.Scope
+	closePanics, readsJSON bool
+	closes                 atomic.Int32
 }
+
+func (f *fakeFilter) ReadsRequestJSON() bool { return f.readsJSON }
 
 func (*fakeFilter) Handle(context.Context, phase.Phase, filter.Exchange) filter.Result {
 	return filter.Result{}

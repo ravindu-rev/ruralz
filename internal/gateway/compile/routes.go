@@ -196,8 +196,9 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 				out.Mirrors = b.mirrorsOf(rt, inFlight)
 			}
 		}
-		if out.Redirect == nil {
+		if rt.Spec.Redirect == nil {
 			out.Body = b.bodyNeeds(ch, gate)
+			out.Body.StrictJSON = b.strictJSON(res, ch, protocol)
 		}
 		out.StateStoreMax = b.stateStoreMax(&out.Chain)
 		b.routes[i] = out
@@ -231,17 +232,15 @@ func (b *build) boundListeners(rt *v1alpha1.Route) []string {
 // composition, or a Decoder. The client response is gated for a client
 // transform.response whose config or when reads the body, and for an
 // auth.jwt-sign Policy, which signs into it. It is teed for a cache
-// Policy's store.
+// Policy's store. An event stream is read event by event when a Policy of
+// the client leg or of an Upstream leg subscribes to onChunk.
 func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 	n := snapshot.BodyNeeds{RequestGate: gate}
 	if ch == nil {
 		return n
 	}
-	att := func(e hub.Entry) *attachment {
-		return b.byKey[attachKey{policy: e.Policy, scope: e.Scope, phases: e.Phases}]
-	}
 	for _, e := range distinct(&ch.Client) {
-		a := att(e)
+		a := b.attachmentOf(e)
 		if a == nil {
 			continue
 		}
@@ -249,14 +248,43 @@ func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 		n.ResponseGate = n.ResponseGate || a.readsResponse
 		n.ResponseTee = n.ResponseTee || e.Type == v1alpha1.PolicyTypeCache
 	}
+	n.Chunks = len(ch.Client[phase.OnChunk]) > 0
 	for i := range ch.Legs {
 		for _, e := range distinct(&ch.Legs[i].Phases) {
-			if a := att(e); a != nil && a.gatesBody {
+			if a := b.attachmentOf(e); a != nil && a.gatesBody {
 				n.RequestGate = true
 			}
 		}
+		n.Chunks = n.Chunks || len(ch.Legs[i].Phases[phase.OnChunk]) > 0
 	}
 	return n
+}
+
+// strictJSON reports whether the JSON request bodies of a Route, resource
+// res of protocol p, have to be strict JSON: a CEL field of the Route reads
+// request.body, or a Policy on its client leg or on an Upstream leg reads the
+// body (attachment.readsRequest), so what they read and what the Upstream
+// reads must be one value under each name (docs/architecture/03-data-plane.md
+// "Transform Policies"). On an ai Route the Decoder reads the body first and
+// refuses any other in the client's API
+// (docs/architecture/06-ai-llm-gateway.md "Surface decoder").
+func (b *build) strictJSON(res *hub.Resource, ch *hub.Chain, p v1alpha1.UpstreamProtocol) bool {
+	if p == v1alpha1.UpstreamProtocolAI {
+		return false
+	}
+	if b.readsRequestBody(*res.ResourceID(), func(u *hub.CELUse) (expr.Site, bool) { return u.Site, true }) {
+		return true
+	}
+	if ch == nil {
+		return false
+	}
+	reads := func(e hub.Entry) bool {
+		a := b.attachmentOf(e)
+		return a != nil && a.readsRequest
+	}
+	return slices.ContainsFunc(distinct(&ch.Client), reads) || slices.ContainsFunc(ch.Legs, func(l hub.Leg) bool {
+		return slices.ContainsFunc(distinct(&l.Phases), reads)
+	})
 }
 
 // stateStoreMax returns the largest effective stateStoreTimeout of the

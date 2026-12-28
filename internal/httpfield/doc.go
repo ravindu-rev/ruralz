@@ -3,7 +3,8 @@
 
 // Package httpfield holds the RFC 9110 field rules shared by the headers and
 // transform Policies, the request handler, the Upstream layer, the Response
-// Cache and the Plugin host, so that no two of them can drift.
+// Cache, the Plugin host and every reader of a Content-Type, so that no two of
+// them can drift.
 //
 // # Names and values
 //
@@ -44,6 +45,16 @@
 // A Connection option names hop-by-hop fields of the whole message, so
 // [StripNamed] applies the options read from a header section to the
 // message's trailer section before it is forwarded.
+//
+// # Media types
+//
+// [MediaType] reads a value that is one well-formed media type (RFC 9110
+// section 8.3.1). Content-Type takes exactly one, but a peer can send several
+// lines, and any proxy on the way may join them into one line (section 5.3),
+// so [NamesMediaType] answers the same for both forms: one well-formed media
+// type decides by its type, and anything else, several lines, a list or a
+// malformed value, names a type when any part between two commas does, commas
+// inside quotes included, since another reader may take any of the parts.
 //
 // # Query editor
 //

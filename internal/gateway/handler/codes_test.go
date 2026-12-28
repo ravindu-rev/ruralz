@@ -18,15 +18,17 @@ import (
 )
 
 // TestStatusOf checks the status of a Node-generated response: the
-// registered one, 503 for the end codes, 500 for a fault, 502 for an
-// Upstream code without a single status.
+// registered one, the one before commit of a code that has another end after
+// it, 502 for a code without any, which tells of a response that did not
+// pass, and 500 for an unknown one.
 func TestStatusOf(t *testing.T) {
 	h := newKit(t).h
 	for code, want := range map[string]int{
 		codeNoRoute: 404, codeHeaderTooLarge: 431, codeBodyTooLarge: 413, codeFull: 503, codeWhen: 500,
 		codeGrace: 503, codeDrain: 503, codeRejected: 400, codeWebSocket: 400, codeUpgradeRequired: 426, codeFault: 500,
 		codeUpstreamTimeout: 504, codeUpstreamReset: 502, codeAfterCommit: 502, "RZ-UP-010": 502,
-		"RZ-AUTH-001": 401, "RZ-RL-001": 429,
+		"RZ-AUTH-001": 401, "RZ-RL-001": 429, "RZ-AI-010": 400, "RZ-RT-033": 400,
+		"RZ-RT-013": 502, "RZ-PLG-001": 502, "RZ-AI-008": 502, "RZ-RT-" + "999": 500, "": 500,
 	} {
 		if got := h.statusOf(code); got != want {
 			t.Errorf("statusOf(%s) = %d, want %d", code, got, want)
@@ -34,13 +36,13 @@ func TestStatusOf(t *testing.T) {
 	}
 }
 
-// TestStatusTable checks that the table holds every registered code with a
-// single status, and only those.
+// TestStatusTable checks that the table holds every registered code, one with
+// a single status with that.
 func TestStatusTable(t *testing.T) {
 	m := statusTable()
 	for _, c := range errcode.All() {
-		if got, ok := m[c.ID]; ok != (c.Status != 0) || got != c.Status {
-			t.Errorf("statusTable()[%s] = %d (present %t), want %d", c.ID, got, ok, c.Status)
+		if got := m[c.ID]; got == 0 || c.Status != 0 && got != c.Status {
+			t.Errorf("statusTable()[%s] = %d, want %d", c.ID, got, c.Status)
 		}
 	}
 }
@@ -132,17 +134,14 @@ func TestBodyAllowed(t *testing.T) {
 	}
 }
 
-// TestFlushes checks the flush rule's input: no Content-Length, or an
-// event stream in any case and with parameters.
+// TestFlushes checks the flush rule's input: no Content-Length.
 func TestFlushes(t *testing.T) {
 	for name, tt := range map[string]struct {
 		h    http.Header
 		want bool
 	}{
-		"no length":    {http.Header{}, true},
-		"length":       {http.Header{"Content-Length": {"3"}}, false},
-		"event stream": {http.Header{"Content-Length": {"3"}, "Content-Type": {" text/EVENT-stream ;charset=utf-8"}}, true},
-		"json":         {http.Header{"Content-Length": {"3"}, "Content-Type": {"application/json"}}, false},
+		"no length": {http.Header{}, true},
+		"length":    {http.Header{"Content-Length": {"3"}}, false},
 	} {
 		if got := flushes(tt.h); got != tt.want {
 			t.Errorf("flushes(%s) = %t, want %t", name, got, tt.want)

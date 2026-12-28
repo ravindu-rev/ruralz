@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -79,6 +80,9 @@ type leg struct {
 	rb      *legBody
 	rbErr   error
 	respDec decoded
+
+	// chunk is the chunk of the current onChunk call.
+	chunk filter.Chunk
 
 	// scratch serves a message whose attempt has no request or response.
 	scratch http.Header
@@ -213,6 +217,23 @@ func (h *legHandle) SetLeg(a *filter.Leg) {
 	}
 }
 
+// SetChunk implements snapshot.RequestState: the chunk of the onChunk call
+// that follows, nil after it.
+func (h *legHandle) SetChunk(c filter.Chunk) {
+	if l := h.leg(); l != nil {
+		l.chunk = c
+	}
+}
+
+// OpenStream implements snapshot.RequestState: a stream of the leg's request;
+// on a released handle, a stream that is refused.
+func (h *legHandle) OpenStream(chain stream.Chain, codec stream.Codec) (*stream.Stream, error) {
+	if l := h.leg(); l != nil {
+		return l.parent.OpenStream(chain, codec)
+	}
+	return stream.Open(stream.Config{Chain: chain, Codec: codec})
+}
+
 // When implements snapshot.RequestState: p's decision on this leg.
 func (h *legHandle) When(p *snapshot.Policy) (decided, skip bool) {
 	if l := h.leg(); l != nil {
@@ -301,7 +322,7 @@ func (l *leg) enter(p *snapshot.Policy, ph phase.Phase, span emit.Span) {
 	switch ph {
 	case phase.OnUpstreamRequest:
 		l.vars.Response = nil
-	case phase.OnUpstreamResponseHeaders, phase.OnUpstreamResponseBody:
+	case phase.OnUpstreamResponseHeaders, phase.OnUpstreamResponseBody, phase.OnChunk:
 		l.vars.Response = nil
 		if a := l.attempt; a != nil && a.Response != nil {
 			l.respV.Status, l.respV.Header = a.Response.StatusCode, a.Response.Header
@@ -358,7 +379,7 @@ func (l *leg) reset() {
 	l.cur, l.ph, l.span = nil, 0, nil
 	l.attempt, l.attemptN, l.budget = nil, noAttempt, statestore.RequestBudget{}
 	l.rewritten, l.reqBytes, l.reqDec = false, nil, decoded{}
-	l.rb, l.rbErr, l.respDec = nil, nil, decoded{}
+	l.rb, l.rbErr, l.respDec, l.chunk = nil, nil, decoded{}, nil
 }
 
 // activation returns the leg's CEL activation of the current Phase:
@@ -461,7 +482,8 @@ func installBody(r *http.Request, b []byte) {
 // (responseLimit) and puts the gated body in its place, once per attempt.
 // The gated body owns its buffer and reservation until it is closed (the
 // response may stream to the client after the leg ended); its Close closes
-// the original body.
+// the original body. The event stream of a plain leg, which is the client's
+// response, is told apart as in Request.GateResponse.
 func (l *leg) gateResponse(ctx context.Context) (*legBody, error) {
 	switch {
 	case l.rb != nil:
@@ -475,7 +497,11 @@ func (l *leg) gateResponse(ctx context.Context) (*legBody, error) {
 	}
 	resp := a.Response
 	lb := &legBody{orig: resp.Body}
+	events := l.step == "" && l.parent.buffersEvents(resp.Header)
 	if err := lb.q.Prepare(ctx, resp.Body, resp.ContentLength, true, l.responseLimit(), l.pool.budget, l.parent.stripe); err != nil {
+		if events {
+			err = streamTimeout(ctx, err)
+		}
 		l.rbErr = err
 		return nil, err
 	}
@@ -777,6 +803,14 @@ func (v *legView) Protocol() any {
 func (v *legView) Leg() *filter.Leg {
 	if l := v.state(); l != nil {
 		return l.attempt
+	}
+	return nil
+}
+
+// Chunk implements filter.Exchange: the chunk SetChunk set.
+func (v *legView) Chunk() filter.Chunk {
+	if l := v.state(); l != nil {
+		return l.chunk
 	}
 	return nil
 }

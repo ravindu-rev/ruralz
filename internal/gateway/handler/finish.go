@@ -48,16 +48,17 @@ func (u *upstreamClock) spent(start, end time.Time) time.Duration {
 	return end.Sub(start) - d
 }
 
-// finish ends the request after its response: the outcome Final reports,
-// onLog and every Finish (on a context that the client's departure does
-// not cancel), the request metrics, the access record, the /tap event and
-// the server span (docs/architecture/03-data-plane.md "Phases";
-// docs/architecture/10-observability.md "Access logs").
+// finish ends the request after its response: what it held of a stream, the
+// outcome Final reports, onLog and every Finish (on a context that the
+// client's departure does not cancel), the request metrics, the access record,
+// the /tap event and the server span (docs/architecture/03-data-plane.md
+// "Phases"; docs/architecture/10-observability.md "Access logs").
 func (st *state) finish(ctx context.Context) {
 	h, x := st.h, st.x
 	end := h.clk.Now()
 	dur := end.Sub(st.start)
 	lctx := context.WithoutCancel(ctx)
+	st.endStream(lctx)
 	status := st.status
 	if !st.committed {
 		// The client went away before any response.
@@ -70,7 +71,13 @@ func (st *state) finish(ctx context.Context) {
 	if st.gwEnd.IsZero() {
 		st.gwEnd = end
 	}
-	gw, gwOK := x.Timer().Observe(st.gwEnd, st.stripe, st.lm.GatewayDuration, h.node.GatewayDurationSkipped)
+	var (
+		gw   time.Duration
+		gwOK bool
+	)
+	if !st.unmeasured {
+		gw, gwOK = x.Timer().Observe(st.gwEnd, st.stripe, st.lm.GatewayDuration, h.node.GatewayDurationSkipped)
+	}
 	st.count(status, end, dur)
 	st.accessRecord(status, dur, end, gw, gwOK)
 	st.publishTap(status, dur)
@@ -98,8 +105,10 @@ func (st *state) finalStatus(status int) int {
 }
 
 // count records the request metrics: ruralz_http_requests_total and
-// ruralz_http_request_duration_seconds on the Route (or _unmatched),
-// ruralz_http_listener_requests_total with the response's origin,
+// ruralz_http_request_duration_seconds on the Route (or _unmatched), or for a
+// session ruralz_http_session_duration_seconds of its protocol in the
+// latter's place, ruralz_http_listener_requests_total with the response's
+// origin,
 // ruralz_http_node_responses_total for a Node-generated response with a
 // code, the body sizes, and in Control mode the counts of the Rollout that
 // assigned the snapshot's Revision, which Rollout gates read. A request
@@ -117,10 +126,14 @@ func (st *state) count(status int, end time.Time, dur time.Duration) {
 	if c := st.snap.Rollout; c != nil {
 		c.Observe(s, status, st.x.Rejected())
 	}
-	if d := uint64(max(dur, 0)); st.decision.Sampled {
-		rm.Duration.RecordExemplar(s, d, emit.Exemplar{TraceID: st.decision.TraceID, SpanID: st.decision.ServerSpanID, Time: end})
+	hist, d := rm.Duration, uint64(max(dur, 0))
+	if st.session && st.proto >= emit.NumProtocols {
+		hist = st.lm.Session(st.proto)
+	}
+	if st.decision.Sampled {
+		hist.RecordExemplar(s, d, emit.Exemplar{TraceID: st.decision.TraceID, SpanID: st.decision.ServerSpanID, Time: end})
 	} else {
-		rm.Duration.Record(s, d)
+		hist.Record(s, d)
 	}
 	if st.generated && st.code != "" {
 		h.node.NodeResponses.Inc(s, st.code)
@@ -158,6 +171,7 @@ func (st *state) accessRecord(status int, dur time.Duration, end time.Time, gw t
 	rec.Status, rec.Code = st.finalStatus(status), st.code
 	rec.Duration = dur
 	rec.RequestBytes, rec.ResponseBytes = st.requestBytes(), st.respBytes
+	rec.Messages, rec.MessagesIn, rec.MessagesOut = st.counted, st.in, st.out
 	rec.GatewayDuration, rec.GatewayDurationSkipped = gw, !gwOK
 	rec.UpstreamDuration = st.up.spent(st.start, end)
 	rec.ClientAddress = addrText(st.src, st.r.RemoteAddr)
@@ -186,6 +200,7 @@ func (st *state) publishTap(status int, dur time.Duration) {
 		Route: route, Method: st.r.Method, Host: x.Exchange().Host(), Path: st.path,
 		Status: st.finalStatus(status), Code: st.code, Duration: dur,
 		RequestBytes: st.requestBytes(), ResponseBytes: st.respBytes,
+		Messages: st.counted, MessagesIn: st.in, MessagesOut: st.out,
 		Upstream: st.upstream, Endpoint: st.endpoint, Consumer: consumer,
 		RequestHeaders: st.r.Header, ResponseHeaders: st.w.Header(), Credentials: st.view.creds,
 	}

@@ -41,12 +41,14 @@ const (
 
 // Run is one request's Filter Chain execution over its client
 // RequestState. It is used by the request goroutine only, except BeginLeg,
-// which concurrent legs may call. Run implements snapshot.LegHooks, so the
+// which concurrent legs may call, and the Chains Chunks returns, which the
+// goroutines of a stream call. Run implements snapshot.LegHooks, so the
 // handler passes it as snapshot.Outbound.Hooks.
 //
 // The handler calls Request for onRequestHeaders, onRequestBody and
-// onRoute, BeginLeg through the Forwarder, Response for onResponse, Log
-// for onLog and Finish, and Release after every leg has ended.
+// onRoute, BeginLeg through the Forwarder, Response for onResponse, Chunks
+// for the onChunk Policies of a stream, Log for onLog and Finish once every
+// stream is closed, and Release after every leg has ended.
 type Run struct {
 	cursor
 
@@ -61,6 +63,9 @@ type Run struct {
 
 	// legMu serializes RequestState.Leg for concurrent legs.
 	legMu sync.Mutex
+	// chunkMu serializes the onChunk calls of the request's streams, and
+	// with them the end of a leg whose Policies they call.
+	chunkMu sync.Mutex
 
 	// Consumptive batching scratch (reused through the pool).
 	members []member
@@ -296,26 +301,6 @@ func excluded(t v1alpha1.PolicyType, upstreamErr bool) bool {
 	default:
 		return false
 	}
-}
-
-// Chunk runs the client onChunk subscribers for one chunk (M3 sources; the
-// executor accepts subscribers and never calls the State Store from it).
-// It reports whether the stream must end: a closed failure or an SPI
-// sentinel after commit (FP 4).
-func (r *Run) Chunk(ctx context.Context) (end bool) {
-	if r.chain == nil {
-		return false
-	}
-	for _, p := range r.chain.Client[phase.OnChunk] {
-		run, whenErr := r.admit(ctx, p, phase.OnChunk)
-		if !run {
-			continue
-		}
-		if v, _ := r.invoke(ctx, p, phase.OnChunk, true, whenErr); v == respond {
-			return true
-		}
-	}
-	return false
 }
 
 // Log runs onLog in request order, read-only (failures reach telemetry

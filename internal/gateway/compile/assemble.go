@@ -28,6 +28,9 @@ import (
 // ends it at once.
 func (b *build) compile(ctx context.Context) (diag.List, error) {
 	b.prepare()
+	if err := b.responseGates(ctx); err != nil {
+		return nil, err
+	}
 	plan, err := b.c.d.Meter.Admit(b.shape())
 	if err != nil {
 		return nil, fmt.Errorf("compile: admit the metric label sets: %w", err)

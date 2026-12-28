@@ -177,6 +177,8 @@ tests:
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_plugin_guest_logs_total"}'
         values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_sse_buffered_total"}'
+        values: '0x40'
     alert_rule_test:
       - eval_time: 1m
         alertname: RuralzNodeDegradedPage

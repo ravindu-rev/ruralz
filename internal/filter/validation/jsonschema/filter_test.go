@@ -450,6 +450,8 @@ func TestJSONContentType(t *testing.T) {
 		{[]string{`application/json; charset="utf-8`}, false},
 		{[]string{"application/json; charset=utf8"}, false},
 		{[]string{"application/json", "application/json"}, false},
+		{[]string{"application/json, application/json"}, false},
+		{[]string{"application/json; charset=utf-8, text/plain"}, false},
 		{nil, false},
 	} {
 		if got := jsonContentType(tc.lines); got != tc.want {

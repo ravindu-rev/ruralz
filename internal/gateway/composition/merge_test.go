@@ -94,9 +94,9 @@ func TestMergeRules(t *testing.T) {
 	}
 }
 
-// TestMergeContentType checks that a merged body is JSON by its one
-// Content-Type field line: application/json or a +json type, parameters
-// allowed; another type, no field or two lines fail the step.
+// TestMergeContentType checks that a merged body is JSON by its Content-Type,
+// one media type: application/json or a +json type, parameters allowed;
+// another type, no field, two lines or a list fail the step.
 func TestMergeContentType(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -108,6 +108,7 @@ func TestMergeContentType(t *testing.T) {
 		{"another type", []string{"text/plain"}, false},
 		{"no Content-Type", nil, false},
 		{"two lines", []string{"application/json", "application/json"}, false},
+		{"a list", []string{"application/json; x=1, text/plain"}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t, "a")

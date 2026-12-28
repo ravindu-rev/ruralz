@@ -466,6 +466,7 @@ type Span struct {
 
 	mu     sync.Mutex
 	Attrs  map[string]string
+	Events []string
 	Status int
 	Code   string
 	Ended  bool
@@ -476,6 +477,13 @@ func (s *Span) SetAttr(key string, v slog.Value) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Attrs[key] = v.String()
+}
+
+// Event implements emit.Span: Events gets "<name> <code>".
+func (s *Span) Event(name, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Events = append(s.Events, name+" "+code)
 }
 
 // SpanID implements emit.Span.

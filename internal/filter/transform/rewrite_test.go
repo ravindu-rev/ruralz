@@ -43,7 +43,7 @@ func TestBodyRewritable(t *testing.T) {
 	}
 }
 
-// TestJSONContent: exactly one Content-Type field line naming JSON.
+// TestJSONContent: a Content-Type that is one media type naming JSON.
 func TestJSONContent(t *testing.T) {
 	for _, c := range []struct {
 		lines []string
@@ -53,6 +53,7 @@ func TestJSONContent(t *testing.T) {
 		{[]string{"application/problem+json; charset=utf-8"}, true},
 		{[]string{"text/plain"}, false},
 		{[]string{"application/json", "application/json"}, false},
+		{[]string{"application/json; x=1, text/plain"}, false},
 		{nil, false},
 	} {
 		h := http.Header{}

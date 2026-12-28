@@ -61,7 +61,7 @@ github.com/ravindu-rev/ruralz
 │   ├── ruralz-control-kube/     main package of the Helm chart's helper
 │   └── ruralz/                  main package of the CLI
 ├── internal/
-│   ├── gateway/                 ruralzd supervisor; snapshot, handler, exchange, executor, router,
+│   ├── gateway/                 ruralzd supervisor; snapshot, handler, exchange, executor, stream, router,
 │   │                            listener, upstream, admin, reload, lkg, drain, handover (Package layers)
 │   ├── control/                 ruralz-control's replica: configuration, REST API, Control Stream server, Git and
 │   │                            CRD sources, Revision builds, Rollouts, revocation, keys, backup (Package layers)
@@ -214,7 +214,7 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
       controlstream    controlstore/raft    cli/{command,completion,export,audit,wasmlink}
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/{snapshot,rollout}
-      signed    controlstore
+      gateway/stream{,/sse}    signed    controlstore
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
       telemetry/catalog    ai{,/estimate,/price,/provider,/mcpschema}
       ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition

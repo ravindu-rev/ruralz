@@ -43,8 +43,9 @@ type normShape struct {
 	policies  []emit.PolicyShape
 	// plugins are the Plugins the plugin Policies name, sorted, each once.
 	plugins []string
-	// cached holds the Routes with a cache Policy (Shape.CachedRoutes).
-	cached map[string]bool
+	// cached holds the Routes with a cache Policy (Shape.CachedRoutes),
+	// gated those with a response body gate (Shape.GatedRoutes).
+	cached, gated map[string]bool
 	// mirrors are the Route mirrors (Shape.Mirrors), sorted by Route, then
 	// Upstream.
 	mirrors []emit.MirrorShape
@@ -52,9 +53,9 @@ type normShape struct {
 
 // normalize sorts every list by name bytes, sorts and deduplicates each
 // Policy's codes, and rejects empty, reserved and duplicate names, a
-// plugin Policy without a Plugin and another one with it, a cached Route
-// that is not a Route and a mirror of a Route that is not a Route, so any
-// permutation of a Shape admits identically. A cached Route
+// plugin Policy without a Plugin and another one with it, a cached or gated
+// Route that is not a Route and a mirror of a Route that is not a Route, so
+// any permutation of a Shape admits identically. A cached or gated Route
 // may repeat (a Route with cache Policies at two scopes): it is marked
 // once, as Policy codes are deduplicated.
 func normalize(s emit.Shape) (normShape, error) {
@@ -66,12 +67,11 @@ func normalize(s emit.Shape) (normShape, error) {
 	if n.routes, err = sortedNames("Route", s.Routes); err != nil {
 		return n, err
 	}
-	n.cached = make(map[string]bool, len(s.CachedRoutes))
-	for _, name := range s.CachedRoutes {
-		if _, ok := slices.BinarySearch(n.routes, name); !ok {
-			return n, fmt.Errorf("%w: cached Route %q is not a Route", ErrShape, name)
-		}
-		n.cached[name] = true
+	if n.cached, err = markedRoutes("cached", s.CachedRoutes, n.routes); err != nil {
+		return n, err
+	}
+	if n.gated, err = markedRoutes("gated", s.GatedRoutes, n.routes); err != nil {
+		return n, err
 	}
 	if n.upstreams, err = sortedNames("Upstream", s.Upstreams); err != nil {
 		return n, err
@@ -102,6 +102,33 @@ func normalize(s emit.Shape) (normShape, error) {
 	}
 	slices.SortFunc(n.policies, func(a, b emit.PolicyShape) int { return cmp.Compare(a.Name, b.Name) })
 	return n, nil
+}
+
+// markedRoutes returns the set of names, each one of routes (sorted); kind
+// is what they have in common.
+func markedRoutes(kind string, names, routes []string) (map[string]bool, error) {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		if _, ok := slices.BinarySearch(routes, name); !ok {
+			return nil, fmt.Errorf("%w: %s Route %q is not a Route", ErrShape, kind, name)
+		}
+		set[name] = true
+	}
+	return set, nil
+}
+
+// records reports whether the Route named name records family f: the
+// Response Cache families only with a cache Policy, the count of buffered
+// event streams only with a response body gate, and every other one always.
+func (n *normShape) records(f *family, name string) bool {
+	switch f.cat.Name {
+	case catalog.CacheRequestsTotal, catalog.CacheRevalidationsTotal:
+		return n.cached[name]
+	case catalog.SSEBufferedTotal:
+		return n.gated[name]
+	default:
+		return true
+	}
 }
 
 func sortedNames(kind string, in []string) ([]string, error) {
@@ -212,7 +239,7 @@ func (r *Registry) decide(n normShape) []unit {
 			units = append(units, u)
 		}
 	}
-	units = r.decideResources(b, units, roleRoute, n.routes, n.cached, b.lim.StripedRoutes)
+	units = r.decideResources(b, units, roleRoute, n.routes, n.records, b.lim.StripedRoutes)
 	units = r.decideMirrors(b, units, n.mirrors)
 	return r.decideResources(b, units, roleUpstream, n.upstreams, nil, b.lim.StripedUpstreams)
 }
@@ -236,14 +263,13 @@ func (r *Registry) decideMirrors(b *budget, units []unit, mirrors []emit.MirrorS
 }
 
 // decideResources appends the units of the Plugins, Routes or Upstreams in
-// names.
-// Only the Routes in cached get the Response Cache families' label sets
-// (cacheFamily): the others' cache handles stay no-ops and spend none of
-// those families' budget.
-func (r *Registry) decideResources(b *budget, units []unit, kind role, names []string, cached map[string]bool, stripedCap int) []unit {
+// names. A resource gets no label set of a family it does not record, with
+// a records not nil: its handles of that family stay no-ops and spend none
+// of the family's budget.
+func (r *Registry) decideResources(b *budget, units []unit, kind role, names []string, records func(*family, string) bool, stripedCap int) []unit {
 	for _, name := range names {
 		for _, f := range r.fams {
-			if f.role != kind || f.subLabel != "" || (cacheFamily(f.cat.Name) && !cached[name]) {
+			if f.role != kind || f.subLabel != "" || (records != nil && !records(f, name)) {
 				continue
 			}
 			u := unit{fam: f, kind: kind, res: name, phases: []int8{-1}, fan: f.n}
@@ -259,12 +285,6 @@ func (r *Registry) decideResources(b *budget, units []unit, kind role, names []s
 		}
 	}
 	return units
-}
-
-// cacheFamily reports a Route family only Routes with a cache Policy
-// record: Response Cache requests and background revalidations.
-func cacheFamily(name string) bool {
-	return name == catalog.CacheRequestsTotal || name == catalog.CacheRevalidationsTotal
 }
 
 // admit decides one resource unit against the family and Revision limits.
@@ -468,7 +488,7 @@ func (r *Registry) overflowGroups(f *family, now time.Time) {
 }
 
 // unmatchedRoute returns the Route handles of requests no Route matched
-// (route="_unmatched"); cache families never record them.
+// (route="_unmatched"); the families only some Routes record never do.
 func (r *Registry) unmatchedRoute(now time.Time) *emit.RouteMetrics {
 	m := noopRouteMetrics()
 	for _, f := range r.fams {

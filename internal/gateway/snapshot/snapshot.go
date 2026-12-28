@@ -12,9 +12,10 @@
 // and LegRun (Upstream layer to executor), RequestBody (body buffering to
 // Upstream layer), RequestState (exchange to executor), Redirector
 // (redirect to handler), Decoder, Server and Call (the protocols beside
-// HTTP to handler), and MirrorSink and MirrorLegs (Upstream layer to
+// HTTP to handler), LegStream (Upstream layer to whoever reads a leg's
+// response as a stream), and MirrorSink and MirrorLegs (Upstream layer to
 // handler, mirror legs to Upstream layer). It holds data and interfaces
-// only, plus the pin stripes.
+// only, plus the pin stripes and the once-only end of a LegStream.
 package snapshot
 
 import (
@@ -32,6 +33,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -97,6 +99,10 @@ type Snapshot struct {
 	PluginTimeout time.Duration
 	// Pins counts requests running on the snapshot.
 	Pins *Pins
+	// Streams are its long-lived streams and sessions, which the Node's
+	// stream.Registry guards and tells to go away once the snapshot becomes
+	// closing.
+	Streams stream.Group
 }
 
 // StoreHandle is a snapshot's reference to a State Store driver.
@@ -387,6 +393,17 @@ type BodyNeeds struct {
 	ResponseGate bool
 	// ResponseTee copies the response for the Response Cache store.
 	ResponseTee bool
+	// Chunks is set when a Policy of the Route or of an Upstream it forwards
+	// to subscribes to onChunk: it reads the events of an event stream, so
+	// the legs ask their Upstreams for one without a content coding
+	// (Outbound.Uncoded).
+	Chunks bool
+	// StrictJSON is set when a CEL field of the Route, or a Policy on its
+	// client leg or on an Upstream leg, reads the JSON of the request body: a
+	// body that claims to be JSON and is not strict JSON is refused before a
+	// Policy reads it, 400 RZ-RT-028 (docs/architecture/03-data-plane.md
+	// "Transform Policies").
+	StrictJSON bool
 }
 
 // Chain is a Route's compiled Filter Chain, built from hub.Chain.
@@ -509,6 +526,10 @@ type Outbound struct {
 	// Replay marks a Response Cache revalidation (internal/gateway/replay):
 	// every leg removes the forwarding fields and adds none.
 	Replay bool
+	// Uncoded has every leg ask for a response without a content coding,
+	// Accept-Encoding: identity in place of the client's
+	// (BodyNeeds.Chunks).
+	Uncoded bool
 	// Hints relays the 103 Early Hints responses of a plain upstreams leg
 	// to the client before the final response; nil relays none, and a
 	// composition step never relays.
@@ -517,6 +538,13 @@ type Outbound struct {
 	// with mirrors; nil mirrors nothing, and a composition step never
 	// mirrors.
 	Mirror MirrorSink
+	// Admit is asked about the final response of a plain upstreams leg, by
+	// its status and header section, before an onUpstreamResponseBody Policy
+	// reads its body: an event stream needs room among the Node's long-lived
+	// operations. When it reports false none of them runs, and the response
+	// goes back as it arrived for the caller to answer in its place. nil
+	// admits every response, and a composition step never asks.
+	Admit func(status int, h http.Header) bool
 	// Reached, when set, records that an attempt of the request reached an
 	// Upstream: the transport gave it a connection, connected and past
 	// TLS, so the Upstream may have served it. Composition steps share the
@@ -573,11 +601,23 @@ type LegHooks interface {
 	// composition step. Legs of an aggregate composition run concurrently,
 	// each with its own LegRun.
 	BeginLeg(ctx context.Context, upstream, step string) LegRun
+	// Whole readies u, what a leg returned, for a caller that reads its Body
+	// to the end instead of handing it to the client: a composition step's
+	// gate, or a Response Cache revalidation. When u is a stream of messages
+	// (Source, or an event stream whose leg goes on for its onChunk
+	// Policies), Body then reads them as those Policies leave them, and fails
+	// with the error of a stream one of them ended (stream.NewReader). A
+	// stream that cannot be opened is refused before it is read: Body is
+	// closed and nil, and Generated the response in its place. It leaves any
+	// other response as it is. The legs of a request may call it at once,
+	// each with its own u.
+	Whole(ctx context.Context, u *UpstreamResponse)
 }
 
 // LegRun is one leg's hooks; its methods are called from the leg's
 // goroutine only. End must be called exactly once, after the leg's last
-// attempt; it runs Finish for the leg's Filters and releases the leg view.
+// attempt or, when Keep says so, after its response's stream; it runs Finish
+// for the leg's Filters and releases the leg view.
 type LegRun interface {
 	// OnUpstreamRequest runs per attempt; a non-nil response ends the leg
 	// without retry.
@@ -599,8 +639,48 @@ type LegRun interface {
 	OnUpstreamResponseHeaders(ctx context.Context, leg *filter.Leg) (retry bool, replace *filter.Response)
 	// OnUpstreamResponseBody runs once per leg when subscribed.
 	OnUpstreamResponseBody(ctx context.Context, leg *filter.Leg) *filter.Response
+	// Keep reports whether a Policy of the leg subscribes to onChunk, the
+	// last Phase of a leg. The leg then outlives the call that ran it: it
+	// goes back in UpstreamResponse.Leg, and ends with the stream. leg is
+	// its final attempt, which Keep copies, and attempt the attempt's span,
+	// under which the onChunk spans start until End.
+	Keep(leg *filter.Leg, attempt emit.Span) bool
 	// End finishes the leg.
 	End(ctx context.Context)
+}
+
+// LegStream is an upstream leg whose response went back to the request while
+// its onChunk Policies (LegRun.Keep) wait for the messages of the response's
+// stream. Whoever reads the response runs them (Call.Stream, and the request
+// handler for an event stream) and ends the leg after the last message, so
+// that its records reach the access record; closing the response's body ends
+// a leg nobody else did.
+type LegStream struct {
+	run   LegRun
+	then  func()
+	ended atomic.Bool
+}
+
+// NewLegStream returns the LegStream of run, which Keep keeps open. then,
+// when not nil, runs once the leg ended.
+func NewLegStream(run LegRun, then func()) *LegStream { return &LegStream{run: run, then: then} }
+
+// Run returns the leg's hooks, for the executor that began the leg.
+func (l *LegStream) Run() LegRun { return l.run }
+
+// Ended reports whether End was called; a nil LegStream never ends.
+func (l *LegStream) Ended() bool { return l != nil && l.ended.Load() }
+
+// End finishes the leg, once, however often it is called and by whom; a nil
+// LegStream has nothing to end.
+func (l *LegStream) End(ctx context.Context) {
+	if l == nil || !l.ended.CompareAndSwap(false, true) {
+		return
+	}
+	l.run.End(ctx)
+	if l.then != nil {
+		l.then()
+	}
 }
 
 // RequestState is the per-request state the executor drives, implemented
@@ -616,6 +696,9 @@ type RequestState interface {
 	Enter(p *Policy, ph phase.Phase, span emit.Span)
 	// SetLeg sets the attempt of a leg state (Leg and Message follow it).
 	SetLeg(l *filter.Leg)
+	// SetChunk sets the chunk of the onChunk call that follows, nil after it
+	// (Chunk follows it).
+	SetChunk(c filter.Chunk)
 	// When returns p's recorded spec.when decision: decided is false until
 	// SetWhen, skip is true when the Policy is skipped. A client state
 	// records one decision per request, a leg state one per leg.
@@ -628,6 +711,10 @@ type RequestState interface {
 	// Filter metrics labels and /tap.
 	RecordShortCircuit(p *Policy, ph phase.Phase, status int)
 	RecordFailure(p *Policy, ph phase.Phase, mode v1alpha1.FailureMode)
+	// OpenStream opens a stream over chain on the Node's buffer budget, with
+	// chunks up to limits.maxChunkBytes (stream.Open), which the caller
+	// closes.
+	OpenStream(chain stream.Chain, codec stream.Codec) (*stream.Stream, error)
 	// Budget is the per-request State Store deadline and stripe.
 	Budget() *statestore.RequestBudget
 	// Leg returns a leg state: the client request read-only, and its own
@@ -646,8 +733,21 @@ type UpstreamResponse struct {
 	Status  int
 	Header  http.Header
 	Trailer http.Header
-	// Body streams the response; Close releases the bulkhead slot.
+	// Body streams the response; Close releases the bulkhead slot. One that
+	// implements stream.Interrupter can be ended while another goroutine
+	// reads it, as an event stream is that has to go away: with any other,
+	// that waits for the Upstream's next bytes. A Read that ends in
+	// stream.ErrEnd ends a stream that a Filter ended on purpose: what came is
+	// all the client gets, and nothing stores it as a whole response.
 	Body io.ReadCloser
+	// Source reads Body as the messages of a protocol of its own, whose
+	// events it writes for the client: a model provider's stream, or a
+	// GraphQL subscription. nil leaves a text/event-stream Body to the
+	// request handler, which passes its events through.
+	Source stream.Source
+	// Leg is the leg the response came from while a Policy of it still
+	// waits for the messages of Body; nil when the leg ended.
+	Leg *LegStream
 	// Generated is set when a leg Filter responded.
 	Generated *filter.Response
 	// Partial sets ruralz-partial: true (optional steps failed).

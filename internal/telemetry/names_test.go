@@ -34,6 +34,7 @@ func fixedShape() emit.Shape {
 			{Name: "tenant", Type: "plugin", Plugin: "tenant-header", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestHeaders)},
 		},
 		CachedRoutes: []string{"orders"},
+		GatedRoutes:  []string{"stock"},
 	}
 }
 

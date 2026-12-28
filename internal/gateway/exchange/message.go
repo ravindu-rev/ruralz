@@ -71,7 +71,7 @@ func (m *requestMessage) Decoded(context.Context) (expr.Value, error) {
 	if !ok {
 		return nil, filter.ErrNotAvailable
 	}
-	return d.val, d.err
+	return d.value()
 }
 
 // RawQuery returns the client request's raw query.
@@ -145,7 +145,7 @@ func (m *responseMessage) Decoded(ctx context.Context) (expr.Value, error) {
 	if !x.resp.generated {
 		x.respV.Body = d.cel()
 	}
-	return d.val, d.err
+	return d.value()
 }
 
 // RawQuery returns "": a response has none.
@@ -225,7 +225,7 @@ func (m *legRequestMessage) Decoded(context.Context) (expr.Value, error) {
 	if !ok {
 		return nil, filter.ErrNotAvailable
 	}
-	return d.val, d.err
+	return d.value()
 }
 
 // RawQuery returns the outgoing request's raw query.
@@ -340,7 +340,7 @@ func (m *legResponseMessage) Decoded(ctx context.Context) (expr.Value, error) {
 	}
 	d := l.responseDecoded(ctx)
 	l.respV.Body = d.cel()
-	return d.val, d.err
+	return d.value()
 }
 
 // RawQuery returns "": a response has none.

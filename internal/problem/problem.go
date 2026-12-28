@@ -77,6 +77,8 @@ func Title(code string, status int) string {
 		return "Policy could not decide"
 	case "RZ-RT-012":
 		return "Response Policy failed"
+	case "RZ-RT-013":
+		return "Streamed chunk too large"
 	case "RZ-RT-014":
 		return "Configuration snapshot retired"
 	case "RZ-RT-015":

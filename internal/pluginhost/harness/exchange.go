@@ -64,26 +64,49 @@ type Response struct {
 
 // Exchange is one request of a Plugin: its Phase calls share the
 // per-request state a Node keeps across them, such as the guest's
-// context_set values. It implements filter.Exchange and the host's
-// Chunker. It is not safe for concurrent use.
+// context_set values. It implements filter.Exchange. It is not safe for
+// concurrent use.
 type Exchange struct {
-	p        *Plugin
-	req      Request
-	header   http.Header
-	reqMsg   *message
-	respMsg  *message
-	cur      filter.Message
-	leg      *filter.Leg
-	ident    *filter.Identity
-	route    *expr.Route
-	state    any
-	shared   filter.SharedSlot
-	budget   statestore.RequestBudget
-	start    time.Time
-	chunk    []byte
+	p       *Plugin
+	req     Request
+	header  http.Header
+	reqMsg  *message
+	respMsg *message
+	cur     filter.Message
+	leg     *filter.Leg
+	ident   *filter.Identity
+	route   *expr.Route
+	state   any
+	shared  filter.SharedSlot
+	budget  statestore.RequestBudget
+	start   time.Time
+	ph      phase.Phase
+	chunk   chunk
+	done    bool
+}
+
+// chunk is the chunk of a request's onChunk calls and what they did to it.
+type chunk struct {
+	data     []byte
+	toClient bool
 	replaced []byte
-	stream   bool
-	done     bool
+	ended    bool
+}
+
+var _ filter.Chunk = (*chunk)(nil)
+
+func (c *chunk) Data() []byte {
+	if c.replaced != nil {
+		return c.replaced
+	}
+	return c.data
+}
+func (c *chunk) ToClient() bool { return c.toClient }
+func (*chunk) Value() any       { return nil }
+func (c *chunk) End(string)     { c.ended = true }
+func (c *chunk) Replace(b []byte) error {
+	c.replaced = append([]byte{}, b...)
+	return nil
 }
 
 // message is a request or response body and header a Filter reads and
@@ -144,7 +167,7 @@ func newExchange(p *Plugin, r Request) *Exchange {
 		route:   &expr.Route{Name: r.Route},
 		budget:  statestore.NewRequestBudget(time.Minute, 0),
 		start:   p.o.Clock.Now(),
-		chunk:   r.Chunk,
+		chunk:   chunk{data: r.Chunk, toClient: r.ChunkToClient},
 	}
 	if c := r.Consumer; c != nil {
 		x.ident = &filter.Identity{
@@ -164,7 +187,7 @@ func newExchange(p *Plugin, r Request) *Exchange {
 // the request until the upstream leg, the leg's request and response in
 // its Phases, the client response from onResponse.
 func (x *Exchange) enter(ph phase.Phase) {
-	x.leg = nil
+	x.leg, x.ph = nil, ph
 	switch ph {
 	case phase.OnRequestHeaders, phase.OnRequestBody, phase.OnRoute:
 		x.cur = x.reqMsg
@@ -299,16 +322,12 @@ func (x *Exchange) Charge(c filter.Counter) (*filter.Charge, bool) {
 // Final implements filter.Exchange.
 func (x *Exchange) Final() filter.Final { return filter.Final{Status: x.respMsg.status} }
 
-// Chunk implements the host's Chunker: the onChunk call's chunk.
-func (x *Exchange) Chunk() ([]byte, bool) { return x.chunk, x.req.ChunkToClient }
-
-// ReplaceChunk implements the host's Chunker.
-func (x *Exchange) ReplaceChunk(b []byte) error {
-	x.replaced = append([]byte(nil), b...)
-	return nil
+// Chunk implements filter.Exchange: the Request's chunk, in onChunk.
+func (x *Exchange) Chunk() filter.Chunk {
+	if x.ph != phase.OnChunk {
+		return nil
+	}
+	return &x.chunk
 }
-
-// EndStream implements the host's Chunker.
-func (x *Exchange) EndStream() { x.stream = true }
 
 var _ filter.Exchange = (*Exchange)(nil)

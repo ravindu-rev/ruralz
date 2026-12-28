@@ -51,6 +51,21 @@ ruralz_http_listener_requests_total{listener="internal",origin="dependency",prot
 ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http2",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="sse",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="sse",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="sse",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="sse",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="sse",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="sse",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http1",status_class="1xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http1",status_class="1xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http1",status_class="1xx"} 0 start=0s
@@ -81,6 +96,21 @@ ruralz_http_listener_requests_total{listener="public",origin="dependency",protoc
 ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http2",status_class="5xx"} 1 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="sse",status_class="2xx"} 1 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="sse",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="sse",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="sse",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="sse",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="sse",status_class="5xx"} 0 start=0s
 # ruralz_http_node_responses_total counter {responses} monotonic=true cumulative=true
 ruralz_http_node_responses_total{code="RZ-RT-001"} 1 start=0s
 # ruralz_http_request_duration_seconds histogram s bounds=[0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 60] cumulative=true
@@ -88,6 +118,9 @@ ruralz_http_request_duration_seconds{route="_overflow"} count=0 sum=0 buckets=[0
 ruralz_http_request_duration_seconds{route="_unmatched"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_http_request_duration_seconds{route="orders"} count=2 sum=0.0035 buckets=[1 1 0 0 0 0 0 0 0 0 0 0 0 0] start=0s exemplar=0.0025@1.5s trace=4bf92f3577b34da6a3ce929d0e0e4736 span=00f067aa0ba902b7
 ruralz_http_request_duration_seconds{route="users"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_http_session_duration_seconds histogram s bounds=[0.01 0.05 0.1 0.25 0.5 1 2 5 10 30 60 120 3600] cumulative=true
+ruralz_http_session_duration_seconds{listener="internal",protocol="sse"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_http_session_duration_seconds{listener="public",protocol="sse"} count=1 sum=45 buckets=[0 0 0 0 0 0 0 0 0 0 1 0 0 0] start=0s
 # ruralz_http_gateway_duration_seconds histogram s bounds=[1e-05 2.5e-05 5e-05 0.0001 0.00015 0.00025 0.0005 0.001 0.0025 0.005 0.01 0.025 0.1] cumulative=true
 ruralz_http_gateway_duration_seconds{listener="internal"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_http_gateway_duration_seconds{listener="public"} count=1 sum=0.00012 buckets=[0 0 0 0 1 0 0 0 0 0 0 0 0 0] start=0s
@@ -557,6 +590,9 @@ ruralz_plugin_guest_logs_total{policy="_overflow",result="dropped"} 0 start=0s
 ruralz_plugin_guest_logs_total{policy="tenant-default",result="written"} 1 start=0s
 ruralz_plugin_guest_logs_total{policy="tenant-default",result="truncated"} 0 start=0s
 ruralz_plugin_guest_logs_total{policy="tenant-default",result="dropped"} 0 start=0s
+# ruralz_sse_buffered_total counter {responses} monotonic=true cumulative=true
+ruralz_sse_buffered_total{route="_overflow"} 0 start=0s
+ruralz_sse_buffered_total{route="orders"} 1 start=0s
 # ruralz_config_revision_info gauge 1
 ruralz_config_revision_info{revision="rev-0123456789ab",role="active"} 1 start=1s
 # ruralz_config_activations_total counter {activations} monotonic=true cumulative=true
@@ -690,8 +726,9 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_pool_instances"} 0 
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_memory_reserved_bytes"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_events_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_logs_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_sse_buffered_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 2192 start=0s
+ruralz_telemetry_series{state="live"} 2257 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s

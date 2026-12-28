@@ -27,6 +27,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -173,6 +174,8 @@ func (h *hooks) list() []string {
 	return slices.Clone(h.begun)
 }
 
+func (*hooks) Whole(context.Context, *snapshot.UpstreamResponse) {}
+
 // legRun runs no Filter.
 type legRun struct{}
 
@@ -185,6 +188,7 @@ func (legRun) OnUpstreamResponseHeaders(context.Context, *filter.Leg) (bool, *fi
 }
 
 func (legRun) OnUpstreamResponseBody(context.Context, *filter.Leg) *filter.Response { return nil }
+func (legRun) Keep(*filter.Leg, emit.Span) bool                                     { return false }
 func (legRun) End(context.Context)                                                  {}
 
 // server is a loopback Upstream that counts requests.

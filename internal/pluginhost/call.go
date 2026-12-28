@@ -69,8 +69,12 @@ type call struct {
 	timer *callTimer
 	// inst is the instance the call runs on.
 	inst *instance
-	// chunkOff is where the call's next chunk_read starts.
-	chunkOff int
+	// chunk is the chunk of an onChunk call as the call got it, which its
+	// chunk_reads read from chunkOff on, whatever a chunk_replace put in its
+	// place meanwhile. chunkSeen is set by the first of them.
+	chunk     []byte
+	chunkOff  int
+	chunkSeen bool
 }
 
 // stripe is the metric stripe of the call's request; an instantiation runs

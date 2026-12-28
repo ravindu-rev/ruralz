@@ -92,7 +92,7 @@ type listenerReqH struct{ p atomic.Pointer[slot] }
 // Inc implements emit.ListenerRequests; a protocol or origin outside its
 // enumeration records nothing.
 func (h *listenerReqH) Inc(s emit.Stripe, protocol int, status int, origin int) {
-	if uint(protocol) >= emit.NumProtocols || uint(origin) >= emit.NumOrigins {
+	if uint(protocol) >= emit.NumRequestProtocols || uint(origin) >= emit.NumOrigins {
 		return
 	}
 	i := (protocol*numClasses+statusClass(status))*emit.NumOrigins + origin
@@ -280,12 +280,15 @@ func noopListenerMetrics() *emit.ListenerMetrics {
 			m.Conns[p][r] = noopCounter{}
 		}
 	}
+	for p := range m.Sessions {
+		m.Sessions[p] = noopHist{}
+	}
 	return m
 }
 
 // noopRouteMetrics returns Route handles that record nothing.
 func noopRouteMetrics() *emit.RouteMetrics {
-	m := &emit.RouteMetrics{Requests: noopStatus{}, Duration: noopHist{}}
+	m := &emit.RouteMetrics{Requests: noopStatus{}, Duration: noopHist{}, SSEBuffered: noopCounter{}}
 	for i := range m.Cache {
 		m.Cache[i] = noopCounter{}
 	}

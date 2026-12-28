@@ -30,6 +30,12 @@
 // revalidation worker's own bound, still cancels it, and so does the
 // ending protocol.
 //
+// The response is what a live leg would give the Response Cache: the messages
+// of a stream pass the onChunk Policies of the leg as the body is read, and
+// none of the client chain's (snapshot.LegHooks.Whole). A body that such a
+// Policy ended early, on purpose or not, ends in an error, so the caller
+// never takes it for a whole one.
+//
 // A replay starts a new, unsampled root trace, whatever traceparent the
 // saved request carries, and writes no access record and no Route request
 // metrics: only the Upstream metrics count it. A response the Node

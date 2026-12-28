@@ -34,9 +34,16 @@
 // hop-by-hop fields, 1xx) runs on every pairing with an http Upstream over
 // HTTP/1.1, HTTP/1.1 over TLS and HTTP/2 over TLS.
 //
-// Phase mapping: the HTTP column of docs/architecture/07-multi-protocol.md
-// "Filter Chain applicability per protocol", read from the ruralz.filter
-// spans an OTLP sink receives and the access record onLog writes.
+// Event streams: docs/architecture/07-multi-protocol.md "Server-Sent Events"
+// and the HTTP and SSE column of "Termination per protocol", one step at a
+// time: the origin sends a piece only once the client got what came of the
+// last one. Streams run on every pairing as above, the ends the Node gives
+// them on every client protocol.
+//
+// Phase mapping: the HTTP and SSE columns of
+// docs/architecture/07-multi-protocol.md "Filter Chain applicability per
+// protocol", read from the ruralz.filter spans an OTLP sink receives and the
+// access record onLog writes.
 //
 // HTTP/2 frames: Ruralz-written cases on the golang.org/x/net/http2
 // Framer for the HTTP/2 rows of docs/architecture/03-data-plane.md
@@ -68,8 +75,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
@@ -128,6 +137,14 @@ func newTopology(t testing.TB) *topology.Topology {
 // which never decide a digest.
 func pipelineEpoch() time.Time { return time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC) }
 
+// served returns what the Node under test serves.
+func served() milestone.Serving {
+	if node.Preview {
+		return milestone.Preview()
+	}
+	return milestone.Released()
+}
+
 // revisionDigest returns the topology's digest function: the Revision
 // digest the configuration pipeline computes for a one-file Bundle, as a
 // file-mode Node loads it without ${VAR} values.
@@ -137,7 +154,10 @@ func revisionDigest(t testing.TB) func([]byte) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: pipelineEpoch})
+	p, err := pipeline.New(pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc,
+		Registry: registry.NewFor(served()), Now: pipelineEpoch,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

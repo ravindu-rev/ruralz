@@ -11,10 +11,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -120,17 +122,24 @@ type Request struct {
 	// proto is the decoded request of the Route's protocol
 	// (filter.Exchange.Protocol).
 	proto any
+	// chunk is the chunk of the current onChunk call.
+	chunk filter.Chunk
 
-	// The client response and its gated or replaced body.
-	resp     response
-	respBody body.Request
-	respDec  decoded
+	// The client response and its gated or replaced body, and what a gate
+	// reads it from. sseBuffered is set once a gate of the request read an
+	// event stream.
+	resp        response
+	respBody    body.Request
+	respDec     decoded
+	respGate    stream.Gated
+	sseBuffered bool
 	// The leg response kept for the Response Cache store
 	// (filter.Exchange.LegResponse, TeeResponse): its status, a copy of its
 	// header on a Route that tees, and, once an onResponse Policy replaced
 	// a gated body, a copy of the body the leg delivered, charged to acct.
 	// legLost is set when that body can no longer be copied (a streamed
-	// body replaced whole, or a refused reservation, legLostBudget).
+	// body replaced whole, a stream a Filter ended, or a refused reservation,
+	// legLostBudget).
 	legStatus     int
 	legHdr        http.Header
 	legBody       []byte
@@ -211,18 +220,19 @@ func (x *Request) ParamBuf() []expr.Param { return x.params[:0] }
 
 // SetRoute fixes the matched Route rt and its template captures (the
 // MatchResult's Params): CEL route and request.pathParams, the Route's
-// metric handles and the State Store budget of its largest
-// stateStoreTimeout. A nil rt leaves the request unmatched.
+// metric handles, the State Store budget of its largest stateStoreTimeout
+// and whether its legs ask for a response without a content coding
+// (Outbound.Uncoded). A nil rt leaves the request unmatched.
 func (x *Request) SetRoute(rt *snapshot.Route, params []expr.Param) {
 	x.route = rt
 	x.req.PathParams = params
 	if cap(params) > cap(x.params) {
 		x.params = params[:0]
 	}
-	x.vars.Route = nil
+	x.vars.Route, x.out.Uncoded = nil, false
 	maxWait := time.Duration(0)
 	if rt != nil {
-		x.vars.Route = rt.View
+		x.vars.Route, x.out.Uncoded = rt.View, rt.Body.Chunks
 		maxWait = rt.StateStoreMax
 	}
 	x.budget = statestore.NewRequestBudget(maxWait, x.stripe)
@@ -231,12 +241,18 @@ func (x *Request) SetRoute(rt *snapshot.Route, params []expr.Param) {
 // Route returns the matched Route, nil when none.
 func (x *Request) Route() *snapshot.Route { return x.route }
 
+// CodeRequestJSON refuses a request body that claims to be JSON and is not
+// strict JSON, on a Route that reads it (BodyNeeds.StrictJSON): 400.
+const CodeRequestJSON = "RZ-RT-028"
+
 // PrepareBody sets the request body up after onRequestHeaders, for
 // onRequestBody and the Forwarder (body.Request.Prepare): when the Route
 // gates it (BodyNeeds.RequestGate) the whole body is read now within
 // limits.maxRequestBodyBytes, otherwise it streams, cut at that limit. A
 // declared length over the limit is filter.ErrTooLarge before any byte is
-// read; body.Code maps the errors with body.SideRequest.
+// read; body.Code maps the errors with body.SideRequest. On a Route that
+// needs strict JSON (BodyNeeds.StrictJSON) a gated body that claims to be
+// JSON and is not fails with CodeRequestJSON, and no Policy reads it.
 func (x *Request) PrepareBody(ctx context.Context) error {
 	gate := x.route != nil && x.route.Body.RequestGate
 	var (
@@ -249,7 +265,26 @@ func (x *Request) PrepareBody(ctx context.Context) error {
 		return err
 	}
 	x.gated = gate
-	return nil
+	return x.strictJSON()
+}
+
+// strictJSON holds the gated request body to what its media type says, where
+// a CEL field or a Policy of the Route reads it, so no reader of the Node and
+// the Upstream ever see two different values under one name
+// (docs/architecture/03-data-plane.md "Transform Policies"). The view it
+// decodes is the one CEL and the Policies read.
+func (x *Request) strictJSON() error {
+	if !x.gated || x.route == nil || !x.route.Body.StrictJSON {
+		return nil
+	}
+	x.ensureRequestView()
+	err := x.bodyDec.v.invalid
+	if err == nil {
+		return nil
+	}
+	x.invalidateRequestView()
+	x.gated = false
+	return errcode.Wrap(CodeRequestJSON, err)
 }
 
 // GateBody makes b the gated request body, for a protocol whose server
@@ -257,8 +292,9 @@ func (x *Request) PrepareBody(ctx context.Context) error {
 // (snapshot.Call): onRequestBody and onRoute Policies read and rewrite it as
 // a body PrepareBody gated. b over limits.maxRequestBodyBytes is
 // filter.ErrTooLarge and a refused reservation filter.ErrBudget, and the
-// request body is then empty; body.Code maps both with body.SideRequest. The
-// caller must not change b afterwards.
+// request body is then empty; body.Code maps both with body.SideRequest. b is
+// held to strict JSON as in PrepareBody. The caller must not change b
+// afterwards.
 func (x *Request) GateBody(ctx context.Context, b []byte) error {
 	x.invalidateRequestView()
 	x.gated = false
@@ -274,7 +310,7 @@ func (x *Request) GateBody(ctx context.Context, b []byte) error {
 		return err
 	}
 	x.gated = true
-	return nil
+	return x.strictJSON()
 }
 
 // SetProtocol makes v the decoded request of the Route's protocol, which
@@ -285,9 +321,9 @@ func (x *Request) SetProtocol(v any) { x.proto = v }
 // Outbound.Body.
 func (x *Request) RequestBody() *body.Request { return &x.reqBody }
 
-// Outbound returns the Forwarder's input with X, Body, Stripe and Excluder
-// (the request's gateway-added timer, which the Upstream layer marks with
-// its I/O) set; the handler sets Trace, Deadline and Hooks. It is x's
+// Outbound returns the Forwarder's input with X, Body, Stripe, Uncoded and
+// Excluder (the request's gateway-added timer, which the Upstream layer marks
+// with its I/O) set; the handler sets Trace, Deadline and Hooks. It is x's
 // memory, valid until Put.
 func (x *Request) Outbound() *snapshot.Outbound { return &x.out }
 
@@ -331,6 +367,20 @@ func (x *Request) Enter(p *snapshot.Policy, ph phase.Phase, span emit.Span) {
 
 // SetLeg implements snapshot.RequestState; the client state has no leg.
 func (*Request) SetLeg(*filter.Leg) {}
+
+// SetChunk implements snapshot.RequestState: the chunk of the onChunk call
+// that follows (filter.Exchange.Chunk), nil after it.
+func (x *Request) SetChunk(c filter.Chunk) { x.chunk = c }
+
+// OpenStream implements snapshot.RequestState. It is safe for concurrent use,
+// as the legs of a composition open the streams of their responses at once.
+func (x *Request) OpenStream(chain stream.Chain, codec stream.Codec) (*stream.Stream, error) {
+	cfg := stream.Config{Stripe: x.stripe, MaxChunk: x.limits.MaxChunkBytes, Chain: chain, Codec: codec}
+	if b := x.pool.budget; b != nil {
+		cfg.Budget = b
+	}
+	return stream.Open(cfg)
+}
 
 // When implements snapshot.RequestState: p's recorded spec.when decision.
 func (x *Request) When(p *snapshot.Policy) (decided, skip bool) { return x.whens.get(p.Index) }
@@ -527,8 +577,9 @@ func (x *Request) reset() {
 	x.respV, x.up = expr.Response{}, expr.Upstream{}
 	x.match, x.out = snapshot.MatchRequest{}, snapshot.Outbound{}
 	x.cur, x.ph, x.span, x.ident = nil, 0, nil, nil
-	x.gated, x.proto = false, nil
+	x.gated, x.proto, x.chunk = false, nil, nil
 	x.resp, x.respDec, x.final, x.cache = response{}, decoded{}, filter.Final{}, ""
+	x.sseBuffered = false
 	// A kept leg body's array stays with the pooled Request only up to
 	// body.PoolMax, as the budget's pools keep no larger buffer.
 	if cap(x.legBody) > body.PoolMax {

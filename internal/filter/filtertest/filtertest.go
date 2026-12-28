@@ -28,8 +28,9 @@ type Message struct {
 	// Raw is the body; Unavailable makes Body return ErrNotAvailable.
 	Raw         []byte
 	Unavailable bool
-	// DecodedValue is returned by Decoded.
+	// DecodedValue and DecodedErr are returned by Decoded.
 	DecodedValue expr.Value
+	DecodedErr   error
 	Query        string
 	// PathV is the forwarded path of a request message (Path, SetPath).
 	PathV string
@@ -65,7 +66,7 @@ func (m *Message) SetBody(_ context.Context, b []byte) error {
 		}
 	}
 	m.Raw = b
-	m.DecodedValue = nil
+	m.DecodedValue, m.DecodedErr = nil, nil
 	h := m.Header()
 	h.Set("Content-Length", strconv.Itoa(len(b)))
 	h.Del("Content-Encoding")
@@ -77,7 +78,7 @@ func (m *Message) SetBody(_ context.Context, b []byte) error {
 }
 
 // Decoded implements filter.Message.
-func (m *Message) Decoded(context.Context) (expr.Value, error) { return m.DecodedValue, nil }
+func (m *Message) Decoded(context.Context) (expr.Value, error) { return m.DecodedValue, m.DecodedErr }
 
 // RawQuery implements filter.Message.
 func (m *Message) RawQuery() string { return m.Query }
@@ -138,6 +139,51 @@ func (t *Tee) Result() ([]byte, bool) { return t.Body, t.Complete }
 // Stopped implements filter.Tee.
 func (t *Tee) Stopped() <-chan struct{} { return t.Stop }
 
+// Chunk is an in-memory filter.Chunk of an onChunk call. What a Filter does
+// to it is readable after Handle returns.
+type Chunk struct {
+	// Bytes is the chunk, which Replace replaces; Client is its direction,
+	// true for an Upstream's chunk, and Decoded what Value returns until
+	// then.
+	Bytes   []byte
+	Client  bool
+	Decoded any
+	// Refuse, when not nil, is what Replace fails with.
+	Refuse error
+	// Replaced is set by a Replace, and Ended by an End, whose first code
+	// is Code.
+	Replaced, Ended bool
+	Code            string
+}
+
+var _ filter.Chunk = (*Chunk)(nil)
+
+// Data implements filter.Chunk.
+func (c *Chunk) Data() []byte { return c.Bytes }
+
+// ToClient implements filter.Chunk.
+func (c *Chunk) ToClient() bool { return c.Client }
+
+// Value implements filter.Chunk.
+func (c *Chunk) Value() any { return c.Decoded }
+
+// Replace implements filter.Chunk.
+func (c *Chunk) Replace(b []byte) error {
+	if c.Refuse != nil {
+		return c.Refuse
+	}
+	c.Bytes, c.Decoded, c.Replaced = append([]byte{}, b...), nil, true
+	return nil
+}
+
+// End implements filter.Chunk.
+func (c *Chunk) End(code string) {
+	c.Ended = true
+	if c.Code == "" {
+		c.Code = code
+	}
+}
+
 // Exchange is an in-memory filter.Exchange. Zero values are usable;
 // recorded effects (identity, rate-limit fields, cache result, annotations,
 // replaced response) are readable after Handle returns.
@@ -155,8 +201,9 @@ type Exchange struct {
 	SourceV   filter.Source
 	TLSV      *filter.ConnTLS
 	Msg       filter.Message
-	// ProtocolV is what Protocol returns.
+	// ProtocolV is what Protocol returns, and ChunkV what Chunk does.
 	ProtocolV     any
+	ChunkV        *Chunk
 	LegV          *filter.Leg
 	VarsV         *expr.Vars
 	Ident         *filter.Identity
@@ -248,6 +295,14 @@ func (x *Exchange) Protocol() any { return x.ProtocolV }
 
 // Leg implements filter.Exchange.
 func (x *Exchange) Leg() *filter.Leg { return x.LegV }
+
+// Chunk implements filter.Exchange.
+func (x *Exchange) Chunk() filter.Chunk {
+	if x.ChunkV == nil {
+		return nil
+	}
+	return x.ChunkV
+}
 
 // Vars implements filter.Exchange.
 func (x *Exchange) Vars() *expr.Vars {

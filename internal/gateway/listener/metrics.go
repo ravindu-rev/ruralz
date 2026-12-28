@@ -22,6 +22,9 @@ func metricsOf(l *snapshot.Listener) *emit.ListenerMetrics {
 		Active:          nopGauge{},
 		TLSHandshake:    nopHistogram{},
 	}
+	for i := range m.Sessions {
+		m.Sessions[i] = nopHistogram{}
+	}
 	for p := range m.OpenConns {
 		m.OpenConns[p] = nopGauge{}
 		for r := range m.Conns[p] {

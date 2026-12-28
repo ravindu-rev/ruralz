@@ -9,7 +9,9 @@
 //   - Budget is limits.maxBufferedBytes, one per Node, carried across Hot
 //     Reloads, reserved in 32 KiB increments; 25% is a stream share that
 //     gates cannot take. The gauge records each change on
-//     the holder's request stripe.
+//     the holder's request stripe. A gate the budget cannot cover fails at
+//     once; an open stream whose next chunk it cannot cover waits for bytes
+//     (AwaitStream).
 //   - Account charges one holder's bytes (decoded values, rewritten bodies)
 //     to the budget, with the decoded-value cap of DecodedFactor times the
 //     raw limit.

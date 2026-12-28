@@ -31,8 +31,12 @@ type family struct {
 const (
 	sc    = "status_class=1xx|2xx|3xx|4xx|5xx"
 	proto = "protocol=http1|http2"
-	ph    = "phase=onRequestHeaders|onRequestBody|onRoute|onUpstreamRequest|onUpstreamResponseHeaders|onUpstreamResponseBody|onResponse|onLog|onChunk"
-	ops   = "gcra|quota|cache_get|script_multi|pipeline|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle"
+	// reqProto are the protocols a request counts under, sessionProto
+	// those of the ones measured as sessions.
+	reqProto     = proto + "|sse"
+	sessionProto = "protocol=sse"
+	ph           = "phase=onRequestHeaders|onRequestBody|onRoute|onUpstreamRequest|onUpstreamResponseHeaders|onUpstreamResponseBody|onResponse|onLog|onChunk"
+	ops          = "gcra|quota|cache_get|script_multi|pipeline|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle"
 	// singleOps is the `kind` of ruralz_state_ops_total, "any
 	// single-operation op" in Observability: ops without the round-trip
 	// labels.
@@ -57,9 +61,10 @@ func m1Families() []family {
 	L, R, U, P, G := ClassListener, ClassRoute, ClassUpstream, ClassPolicy, ClassPlugin
 	return []family{
 		{HTTPRequestsTotal, Counter, BoundsNone, "{requests}", []string{"route", sc}, R, true},
-		{HTTPListenerRequestsTotal, Counter, BoundsNone, "{requests}", []string{"listener", proto, sc, "origin=upstream|node|dependency"}, L, true},
+		{HTTPListenerRequestsTotal, Counter, BoundsNone, "{requests}", []string{"listener", reqProto, sc, "origin=upstream|node|dependency"}, L, true},
 		{HTTPNodeResponsesTotal, Counter, BoundsNone, "{responses}", []string{"code!"}, L, false},
 		{HTTPRequestDurationSeconds, Histogram, BoundsRequest, "s", []string{"route"}, R, true},
+		{HTTPSessionDurationSeconds, Histogram, BoundsControl, "s", []string{"listener", sessionProto}, L, false},
 		{HTTPGatewayDurationSeconds, Histogram, BoundsFast, "s", []string{"listener"}, L, true},
 		{HTTPGatewayDurationSkippedTotal, Counter, BoundsNone, "{requests}", []string{"reason=clock_anomaly"}, L, false},
 		{HTTPRequestBodyBytes, Histogram, BoundsBytes, "By", []string{"listener"}, L, true},
@@ -110,6 +115,7 @@ func m1Families() []family {
 		{PluginMemoryReservedBytes, Gauge, BoundsNone, "By", []string{"plugin"}, G, false},
 		{PluginGuestEventsTotal, Counter, BoundsNone, "{events}", []string{"policy", "name"}, P, false},
 		{PluginGuestLogsTotal, Counter, BoundsNone, "{lines}", []string{"policy", "result=written|truncated|dropped"}, P, false},
+		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []string{"route"}, R, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []string{"revision", "role=active|lkg"}, L, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []string{"result=activated|rejected", "code!"}, L, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []string{"stage=verify|plugin_compile|compile|swap|total", "size_class=le1000|le10000|gt10000"}, L, false},
@@ -507,6 +513,7 @@ func TestSpansAndKeys(t *testing.T) {
 		AttrRoute, AttrListener, AttrRevision, AttrConsumer, AttrTier, AttrCode, AttrPolicyType, AttrPhase,
 		AttrOutcome, AttrFailureMode, AttrStateOp, AttrStateDuration, AttrStateBatch, AttrAttempt, AttrCompStep,
 		AttrCluster, AttrEnvironment, AttrRollout, AttrRolloutBatch, AttrRolloutNodes, AttrNode, AttrOperation,
+		AttrChunkCount, AttrChunkDuration, EventStreamEnded,
 	}
 	attr := regexp.MustCompile(`^ruralz\.[a-z_]+(\.[a-z_]+)*$`)
 	for _, a := range attrs {

@@ -245,6 +245,7 @@ type fakeSpan struct {
 }
 
 func (*fakeSpan) SetAttr(string, slog.Value) {}
+func (*fakeSpan) Event(string, string)       {}
 func (*fakeSpan) SpanID() [8]byte            { return [8]byte{1} }
 
 func (s *fakeSpan) End(status int, _, errType string) {
@@ -271,6 +272,8 @@ type hooks struct {
 	onSign    func(leg *filter.Leg) *filter.Response
 	onHeaders func(leg *filter.Leg) (bool, *filter.Response)
 	onBody    func(leg *filter.Leg) *filter.Response
+	// keep makes the leg one with an onChunk Policy.
+	keep bool
 }
 
 func (h *hooks) record(format string, args ...any) {
@@ -301,6 +304,9 @@ func (h *hooks) BeginLeg(_ context.Context, upstream, step string) snapshot.LegR
 	h.record("begin %s %q", upstream, step)
 	return &legRun{h: h}
 }
+
+// Whole is for the callers of a leg, which are none of these tests.
+func (*hooks) Whole(context.Context, *snapshot.UpstreamResponse) {}
 
 // legRun is the LegRun of hooks.
 type legRun struct {
@@ -354,6 +360,14 @@ func (r *legRun) OnUpstreamResponseBody(ctx context.Context, leg *filter.Leg) *f
 	}
 	r.h.recordUnder(ctx, "body", leg.Attempt)
 	return resp
+}
+
+func (r *legRun) Keep(leg *filter.Leg, attempt emit.Span) bool {
+	if r.h.keep {
+		s, _ := attempt.(*fakeSpan)
+		r.h.record("keep %d %d under %d", leg.Attempt, leg.Response.StatusCode, s.attrs.Attempt)
+	}
+	return r.h.keep
 }
 
 func (r *legRun) End(context.Context) {

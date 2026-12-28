@@ -57,6 +57,14 @@
 // body that fails while it is read whole is an Upstream error: RZ-UP-003
 // when a deadline ended it, else RZ-UP-004.
 //
+// The messages of a gated body that is a stream pass the onChunk Policies of
+// the step's Upstream as it is read (snapshot.LegHooks.Whole). A closed
+// failure of one, or a message over limits.maxChunkBytes, fails the step with
+// its code, and a stream that one ends on purpose is whole with what came
+// until then, though nothing stores it. The stream of a final step that
+// streams goes back to the request with its leg, whose Policies run as it
+// passes to the client.
+//
 // # Modes
 //
 // aggregate runs every step at once, one goroutine each, after taking one
@@ -87,11 +95,11 @@
 // # Merge rules
 //
 // A merged body is decoded under the Transform Policies rule (a body that
-// is empty, not valid JSON or not JSON by its one Content-Type field line
-// fails the step) within filter.DecodedLimitFactor times maxBodyBytes,
-// charged to limits.maxBufferedBytes. target unwraps a nested value: a
-// missing value or a path through a scalar fails the step, and a "*"
-// segment collects, as a transform read does, the array of the matches,
+// is empty, not valid JSON or not JSON by its Content-Type, which has to be
+// one media type, fails the step) within filter.DecodedLimitFactor times
+// maxBodyBytes, charged to limits.maxBufferedBytes. target unwraps a nested
+// value: a missing value or a path through a scalar fails the step, and a
+// "*" segment collects, as a transform read does, the array of the matches,
 // over a missing array none. With collection the value must be an array
 // of objects, else an object; select keeps the named members and rename
 // renames them; the value then merges under group, or member by member at

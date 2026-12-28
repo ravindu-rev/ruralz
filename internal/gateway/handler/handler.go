@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -101,6 +102,11 @@ type Deps struct {
 	// Mirrors runs the mirror legs of the Routes with mirrors; nil mirrors
 	// nothing.
 	Mirrors *mirror.Runner
+	// Streams is the Node's Registry of open streams and sessions, which asks
+	// them to go away when their snapshot retires (retire.Config.OnClosing)
+	// and when the Node drains (drain.Config.GoAway); nil makes one nobody
+	// else reaches.
+	Streams *stream.Registry
 	// Clock times requests: the request start every Phase and CEL now
 	// see, the Route deadline the Upstream layer checks and the timer that
 	// ends it, durations and the Date field. ruralzd passes the process
@@ -139,12 +145,14 @@ type Handler struct {
 	wall   clock.Clock // dates the socket deadlines
 	log    *slog.Logger
 	connOf func(ctx context.Context) Conn
+	// streams holds the open streams and sessions.
+	streams *stream.Registry
 
 	states sync.Pool // *state
 	view   atomic.Pointer[snapView]
 	date   dateCache
 	noop   noopHandles
-	// statuses is the registered status of each code with a single one
+	// statuses is the status of a response with each registered code
 	// (statusTable), read-only after New.
 	statuses map[string]int
 }
@@ -181,6 +189,9 @@ func New(d Deps) (*Handler, error) {
 	}
 	if h.connOf == nil {
 		h.connOf = connFrom
+	}
+	if h.streams = d.Streams; h.streams == nil {
+		h.streams = stream.NewRegistry(h.clk, nil)
 	}
 	h.noop.init()
 	if h.node == nil {

@@ -23,8 +23,9 @@ type Event struct {
 	Time time.Time
 	// TraceID is the request's trace ID, the requestId of its errors.
 	TraceID [16]byte
-	// Listener, Protocol and Route are the listener name, its protocol
-	// label (http1, http2) and the matched Route, or _unmatched.
+	// Listener, Protocol and Route are the listener name, the request's
+	// protocol label (http1, http2, sse) and the matched Route, or
+	// _unmatched.
 	Listener, Protocol, Route string
 	// Method and Host are the request method and host.
 	Method, Host string
@@ -39,6 +40,10 @@ type Event struct {
 	Duration time.Duration
 	// RequestBytes and ResponseBytes count body bytes.
 	RequestBytes, ResponseBytes int64
+	// Messages is set for a stream or session whose messages were counted:
+	// MessagesIn those the client sent, MessagesOut those it got.
+	Messages                bool
+	MessagesIn, MessagesOut int64
 	// Upstream and Endpoint describe the last upstream leg, Consumer the
 	// authenticated Consumer; "" for none.
 	Upstream, Endpoint, Consumer string
@@ -84,6 +89,12 @@ func appendLine(dst []byte, ev *Event) []byte {
 	dst = strconv.AppendInt(dst, ev.RequestBytes, 10)
 	dst = append(dst, `,"responseBytes":`...)
 	dst = strconv.AppendInt(dst, ev.ResponseBytes, 10)
+	if ev.Messages {
+		dst = append(dst, `,"messagesIn":`...)
+		dst = strconv.AppendInt(dst, ev.MessagesIn, 10)
+		dst = append(dst, `,"messagesOut":`...)
+		dst = strconv.AppendInt(dst, ev.MessagesOut, 10)
+	}
 	dst = appendOptional(dst, `,"upstream":`, ev.Upstream)
 	dst = appendOptional(dst, `,"endpoint":`, ev.Endpoint)
 	dst = appendOptional(dst, `,"consumer":`, ev.Consumer)

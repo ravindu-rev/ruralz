@@ -126,6 +126,41 @@ func TestMetricShape(t *testing.T) {
 	}
 }
 
+// TestGatedRoutes covers Shape.GatedRoutes: the Routes on which a Policy
+// reads a response body whole, a transform.response at Gateway or Route scope
+// or on a leg, by its config or its when, and an auth.jwt-sign Policy, but
+// neither one that writes headers only nor a redirect Route, which has no
+// Upstream response.
+func TestGatedRoutes(t *testing.T) {
+	const (
+		body   = `{"remove":[{"target":"body","name":"secret"}]}`
+		header = `{"set":[{"target":"header","name":"x-r","valueExpression":"\"1\""}]}`
+	)
+	h := newHarness(t)
+	h.env.set(signingKeyEnv, "unread")
+	h.mustCompile(h.validate(
+		gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""), upstreamDoc("legs", "127.0.0.1:9002", attach("body")),
+		routeDoc("config", "/config", "orders", attach("body")), routeDoc("header", "/header", "orders", attach("header")),
+		routeDoc("leg", "/leg", "legs", ""), routeDoc("none", "/none", "orders", ""),
+		routeDoc("sign", "/sign", "orders", attach("sign")), routeDoc("when", "/when", "orders", attach("when")),
+		policyDoc("body", "transform.response", body, ""), policyDoc("header", "transform.response", header, ""),
+		policyDoc("when", "transform.response", header, "  when: response.body.ok == true\n"),
+		policyDoc("sign", "auth.jwt-sign", signConfig("ES256"), ""),
+	), nil)
+	if s, want := h.meter.lastShape(t), []string{"config", "leg", "sign", "when"}; !slices.Equal(s.GatedRoutes, want) {
+		t.Errorf("GatedRoutes = %v, want %v", s.GatedRoutes, want)
+	}
+
+	h.mustCompile(h.validate(
+		gateway(attach("body")), upstreamDoc("orders", "127.0.0.1:9001", ""),
+		routeDoc("a", "/a", "orders", ""), redirectRouteDoc("moved", "/v1", "    prefix: /v2\n"),
+		policyDoc("body", "transform.response", body, ""),
+	), nil)
+	if s, want := h.meter.lastShape(t), []string{"a"}; !slices.Equal(s.GatedRoutes, want) {
+		t.Errorf("GatedRoutes under a Gateway Policy = %v, want %v", s.GatedRoutes, want)
+	}
+}
+
 // TestBuildEnv covers the BuildEnv of each attachment: the typed Policy
 // and config, the attachment's scope and Phase set, the Revision and its
 // compiled Consumers, the snapshot's one CEL Builder with the sites stage

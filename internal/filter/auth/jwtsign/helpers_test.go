@@ -332,8 +332,7 @@ var decoder = sync.OnceValues(cel.New)
 // decodes it: the decoded document for a JSON body, null otherwise.
 func bodyValue(tb testing.TB, h http.Header, body string) expr.Value {
 	tb.Helper()
-	ct := h.Values("Content-Type")
-	if body == "" || len(ct) != 1 || !jsonval.IsJSONMediaType(ct[0]) {
+	if body == "" || !jsonval.IsJSONContent(h["Content-Type"]) {
 		return celtypes.Null()
 	}
 	c, err := decoder()

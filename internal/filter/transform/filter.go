@@ -78,8 +78,9 @@ type Filter struct {
 	nstr, nval, lines int
 	// rewrites is set when the config may rewrite the body; needsBody when
 	// the Filter reads the body whole; valuesReadBody when a header, query
-	// or path valueExpression reads it.
-	rewrites, needsBody, valuesReadBody bool
+	// or path valueExpression reads it; editsJSON when an entry edits the
+	// JSON of the message's own body, not of one that config.body wrote.
+	rewrites, needsBody, valuesReadBody, editsJSON bool
 	// fold holds the canonical keys of the fields the Filter may write;
 	// lens is the lenBit union of their lengths.
 	fold []string
@@ -91,7 +92,12 @@ type Filter struct {
 	pool     sync.Pool
 }
 
-var _ filter.Filter = (*Filter)(nil)
+var _ filter.JSONReader = (*Filter)(nil)
+
+// ReadsRequestJSON reports whether an entry of a transform.request edits the
+// JSON of the request body (package documentation, "Operations"). The CEL
+// fields that read it are the snapshot compiler's to find.
+func (f *Filter) ReadsRequestJSON() bool { return f.side == Request && f.editsJSON }
 
 // Handle runs the Policy in its Phase and continues in every other one. A
 // failure of the package documentation ("Failures") cannot decide with the
@@ -272,13 +278,9 @@ func bodyAllowed(x filter.Exchange, m filter.Message, h http.Header) bool {
 	return method != http.MethodHead
 }
 
-// jsonContent reports whether h has exactly one Content-Type field line
-// and it names JSON (jsonval.IsJSONMediaType), the rule CEL request.body
-// and response.body follow.
-func jsonContent(h http.Header) bool {
-	lines := h[keyContentType]
-	return len(lines) == 1 && jsonval.IsJSONMediaType(lines[0])
-}
+// jsonContent reports whether h says that the body is JSON
+// (jsonval.IsJSONContent), the rule CEL request.body and response.body follow.
+func jsonContent(h http.Header) bool { return jsonval.IsJSONContent(h[keyContentType]) }
 
 // evaluate runs every CEL field of the call before any edit, over the
 // message as it reached the Policy, so no entry reads another's output:

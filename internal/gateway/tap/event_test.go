@@ -41,6 +41,7 @@ func TestLineIsTheAdminTapEvent(t *testing.T) {
 	}{
 		{"full", fullEvent},
 		{"sparse", sparseEvent},
+		{"session", sessionEvent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ev, want := tc.make()

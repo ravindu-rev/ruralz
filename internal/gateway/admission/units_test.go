@@ -186,3 +186,100 @@ func TestUnitsAcquireError(t *testing.T) {
 		t.Fatalf("InUse = %d", u.InUse())
 	}
 }
+
+// TestLongLivedShare moves held units into the share of long-lived
+// operations: it fills at its percentage of the ceiling, leaves every other
+// unit to ordinary requests, frees what an ended operation gives back, and
+// shrinks and grows with the ceiling a handover lowers.
+func TestLongLivedShare(t *testing.T) {
+	for _, tt := range []struct {
+		limit    int64
+		external int64
+		percent  int
+		share    int64
+	}{
+		{100, 0, 50, 50},
+		{100, 0, 1, 1},
+		{100, 0, 100, 100},
+		{DefaultUnits, 0, 50, 10_000},
+		{100, 60, 50, 20},
+		{99, 0, 50, 49},
+		{100, 100, 50, 0},
+	} {
+		u := NewUnits(tt.limit)
+		if !u.TryAcquire(tt.limit) {
+			t.Fatalf("%+v: setup failed", tt)
+		}
+		u.SetExternal(tt.external)
+		var n int64
+		for u.EnterLongLived(tt.percent) {
+			n++
+		}
+		if n != tt.share || u.LongLived() != n || u.InUse() != tt.limit {
+			t.Errorf("%+v: %d long-lived operations entered; LongLived %d, InUse %d", tt, n, u.LongLived(), u.InUse())
+		}
+	}
+
+	u := NewUnits(10)
+	for range 5 {
+		if !u.TryAcquire(1) || !u.EnterLongLived(50) {
+			t.Fatal("setup failed")
+		}
+	}
+	if !u.TryAcquire(1) || u.EnterLongLived(50) {
+		t.Fatal("an operation past the share was admitted")
+	}
+	// Its unit serves the refusal, and the rest serve ordinary requests.
+	if !u.TryAcquire(4) || u.TryAcquire(1) {
+		t.Fatal("a full share takes units from ordinary requests")
+	}
+	u.LeaveLongLived()
+	u.Release(1)
+	if u.LongLived() != 4 || !u.TryAcquire(1) || !u.EnterLongLived(50) || u.EnterLongLived(50) {
+		t.Fatalf("the share did not get its unit back: %d", u.LongLived())
+	}
+	u.SetExternal(4)
+	u.LeaveLongLived()
+	u.LeaveLongLived()
+	if u.EnterLongLived(50) {
+		t.Fatal("an operation past the lowered share was admitted")
+	}
+	u.SetExternal(0)
+	if !u.EnterLongLived(50) || u.LongLived() != 4 {
+		t.Fatalf("the full share was not restored: %d", u.LongLived())
+	}
+}
+
+// TestLongLivedShareUnderContention enters and leaves the share from many
+// goroutines while counting who is in it: never more than the share, and the
+// count returns to zero.
+func TestLongLivedShareUnderContention(t *testing.T) {
+	const ceiling, workers, rounds = 64, 64, 400
+	u := NewUnits(ceiling)
+	var in, peak atomic.Int64
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			if !u.TryAcquire(1) {
+				t.Error("no unit for every worker")
+				return
+			}
+			defer u.Release(1)
+			for range rounds {
+				if !u.EnterLongLived(25) {
+					continue
+				}
+				raise(&peak, in.Add(1))
+				in.Add(-1)
+				u.LeaveLongLived()
+			}
+		})
+	}
+	wg.Wait()
+	if p := peak.Load(); p > ceiling/4 || p == 0 {
+		t.Fatalf("peak %d, want 1..%d", p, ceiling/4)
+	}
+	if u.LongLived() != 0 || u.InUse() != 0 {
+		t.Fatalf("LongLived = %d, InUse = %d after churn, want 0", u.LongLived(), u.InUse())
+	}
+}

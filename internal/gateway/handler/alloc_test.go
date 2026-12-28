@@ -100,9 +100,12 @@ spec:
 // allocBody is the canned Upstream response's 1 KiB body.
 var allocBody = bytes.Repeat([]byte("r"), 1024)
 
+// allocEvent is one event of the canned event stream.
+var allocEvent = []byte("id: 7\ndata: {\"price\":42}\n\n")
+
 // cannedUpstream is the Upstream's canned transport: every attempt gets
-// the same 200 response with a 1 KiB body, rebuilt in place, so it
-// allocates nothing and the leg's own allocations are counted. Requests
+// the same 200 response, a 1 KiB body or a stream of events, rebuilt in place,
+// so it allocates nothing and the leg's own allocations are counted. Requests
 // run one at a time.
 type cannedUpstream struct {
 	resp http.Response
@@ -110,12 +113,21 @@ type cannedUpstream struct {
 	hdr  http.Header
 	ct   []string
 	cl   []string
+	// events is the number of events of an event stream; 0 answers the 1 KiB
+	// body.
+	events int
+	es     []string
 }
 
-// cannedBody reads allocBody once per attempt.
-type cannedBody struct{ off int }
+// cannedBody reads allocBody once per attempt, or allocEvent once per event,
+// a read each.
+type cannedBody struct{ off, events int }
 
 func (b *cannedBody) Read(p []byte) (int, error) {
+	if b.events > 0 {
+		b.events--
+		return copy(p, allocEvent), nil
+	}
 	if b.off >= len(allocBody) {
 		return 0, io.EOF
 	}
@@ -127,7 +139,7 @@ func (b *cannedBody) Read(p []byte) (int, error) {
 func (*cannedBody) Close() error { return nil }
 
 func newCannedUpstream() *cannedUpstream {
-	return &cannedUpstream{hdr: http.Header{}, ct: []string{"application/octet-stream"}, cl: []string{"1024"}}
+	return &cannedUpstream{hdr: http.Header{}, ct: []string{"application/octet-stream"}, cl: []string{"1024"}, es: []string{"text/event-stream"}}
 }
 
 func (c *cannedUpstream) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -136,10 +148,16 @@ func (c *cannedUpstream) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	clear(c.hdr)
 	c.hdr["Content-Type"], c.hdr["Content-Length"] = c.ct, c.cl
-	c.body.off = 0
+	c.body = cannedBody{}
 	c.resp = http.Response{
 		Status: "200 OK", StatusCode: http.StatusOK, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
 		Header: c.hdr, Body: &c.body, ContentLength: int64(len(allocBody)), Request: r,
+	}
+	if c.events > 0 {
+		delete(c.hdr, "Content-Length")
+		c.hdr["Content-Type"] = c.es
+		c.body = cannedBody{off: len(allocBody), events: c.events}
+		c.resp.ContentLength = -1
 	}
 	return &c.resp, nil
 }
@@ -191,6 +209,7 @@ type allocNode struct {
 	req    *http.Request
 	w      *discardWriter
 	access *accessSignal
+	up     *cannedUpstream
 }
 
 // newAllocNode assembles the Node and publishes the compiled snapshot of
@@ -230,7 +249,8 @@ func newAllocNode(tb testing.TB) *allocNode {
 		Openers: manager.Openers{Memory: memory.Open},
 	})
 	tb.Cleanup(func() { _ = stores.Close(context.Background()) })
-	ups := upstream.NewManager(upstream.Options{Clock: clk, Status: rt, Tracer: rt.Tracer(), Send: newCannedUpstream()})
+	canned := newCannedUpstream()
+	ups := upstream.NewManager(upstream.Options{Clock: clk, Status: rt, Tracer: rt.Tracer(), Send: canned})
 	units := admission.NewUnits(admission.DefaultUnits)
 	budget := body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
 	engine := composition.New(composition.Deps{Clock: clk, Budget: budget, Units: units, Decoder: celc, Logger: rt.Logger("composition")})
@@ -280,7 +300,7 @@ func newAllocNode(tb testing.TB) *allocNode {
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Host: "shop.example:8080", RemoteAddr: "10.1.0.7:40000",
 		Header: http.Header{"User-Agent": {"shop/1.0"}, "Accept": {"*/*"}}, Body: http.NoBody,
 	}).WithContext(ctx)
-	return &allocNode{h: h, rt: rt, conn: conn, req: req, w: &discardWriter{h: http.Header{}}, access: access}
+	return &allocNode{h: h, rt: rt, conn: conn, req: req, w: &discardWriter{h: http.Header{}}, access: access, up: canned}
 }
 
 // serve runs one whole request and waits until its access record was
@@ -313,5 +333,31 @@ func TestRequestAllocations(t *testing.T) {
 	t.Logf("allocations per request: %.1f (at most %d)", got, maxRequestAllocs)
 	if got > maxRequestAllocs {
 		t.Errorf("allocations per request = %.1f, want at most %d", got, maxRequestAllocs)
+	}
+}
+
+// TestEventStreamAllocations checks what an event stream nobody subscribes to
+// allocates: nothing for an event, however many there are, and no more than
+// maxRequestAllocs for the whole request, its place in the share and in the
+// Registry and the watch over its writes included.
+func TestEventStreamAllocations(t *testing.T) {
+	if raceEnabled {
+		t.Skip("sync.Pool drops items at random under -race")
+	}
+	n := newAllocNode(t)
+	measure := func(events int) float64 {
+		n.up.events = events
+		for range 200 {
+			n.serve()
+		}
+		if n.w.status != http.StatusOK || n.w.n != events*len(allocEvent) {
+			t.Fatalf("the request answered %d with %d bytes, want 200 with %d events", n.w.status, n.w.n, events)
+		}
+		return testing.AllocsPerRun(1000, n.serve)
+	}
+	one, many := measure(1), measure(500)
+	t.Logf("allocations per request: %.1f with 1 event, %.1f with 500 (at most %d)", one, many, maxRequestAllocs)
+	if one > maxRequestAllocs || many > one {
+		t.Errorf("allocations per request = %.1f with 1 event and %.1f with 500, want no more, and at most %d", one, many, maxRequestAllocs)
 	}
 }

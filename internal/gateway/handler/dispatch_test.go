@@ -24,7 +24,7 @@ func serverNamed(seen *[]string, name string) snapshot.Server {
 	return handlertest.ServerFunc(func(ctx context.Context, c snapshot.Call) {
 		*seen = append(*seen, name)
 		c.Refuse(ctx, &filter.Response{Status: http.StatusOK, Body: []byte(name)})
-		c.Answer()
+		c.Answer(ctx)
 	})
 }
 

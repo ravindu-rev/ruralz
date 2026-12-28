@@ -32,9 +32,20 @@
 // error included (strict built-in errors), or the deadline, the smaller of
 // the time left in the request and Deadline, cannot decide: 403
 // RZ-AUTH-015 under closed. Each decision counts in
-// ruralz_auth_decisions_total. Before a body evaluation, a decoded body
-// over its cap is filter.ErrTooLarge (413 RZ-RT-003) and a refused buffer
-// reservation filter.ErrBudget (503 RZ-RT-004), no decision.
+// ruralz_auth_decisions_total.
+//
+// # Body
+//
+// A Filter that decides in onRequestBody reads the body
+// (filter.JSONReader), so its Route refuses a client's body that claims to be
+// JSON and is not strict JSON before any Policy runs (400 RZ-RT-028). Before
+// the evaluation, a decoded body over its cap is filter.ErrTooLarge (413
+// RZ-RT-003) and a refused buffer reservation filter.ErrBudget (503
+// RZ-RT-004), no decision; a body an earlier Policy wrote that claims to be
+// JSON and is not strict JSON cannot decide, 403 RZ-AUTH-015, since a rule
+// such as `deny if input.request.body.role == "admin"` is undefined over a
+// null body while the Upstream may read the role. Only an empty body and one
+// of another media type are null in input.
 package opa
 
 import (
@@ -237,17 +248,21 @@ type Filter struct {
 	clk      clock.Clock
 }
 
-var _ filter.Filter = (*Filter)(nil)
+var _ filter.JSONReader = (*Filter)(nil)
+
+// ReadsRequestJSON reports whether the query decides over the request body:
+// the inline module may read it, or readsBody says that the bundle's does.
+func (f *Filter) ReadsRequestJSON() bool { return f.body }
 
 // Handle decides in its Phase and continues in every other one (package
-// documentation, "Decision").
+// documentation, "Decision" and "Body").
 func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != f.decide {
 		return filter.Next()
 	}
 	if f.body {
-		if err := bodyError(ctx, x); err != nil {
-			return filter.Undecided("", err)
+		if r, ok := f.ReadBody(ctx, x); !ok {
+			return r
 		}
 	}
 	in, err := expr.BaseJSON(x.Vars(), f.body)
@@ -284,22 +299,6 @@ func allowed(rs rego.ResultSet) bool {
 	}
 	b, ok := rs[0].Expressions[0].Value.(bool)
 	return ok && b
-}
-
-// bodyError returns the decoded request body's filter.ErrTooLarge or
-// filter.ErrBudget, the gate failures that decide the request's answer
-// before the query; nil otherwise, so a body that is not available or not
-// JSON reaches the query as null.
-func bodyError(ctx context.Context, x filter.Exchange) error {
-	m := x.Message()
-	if m == nil {
-		return nil
-	}
-	_, err := m.Decoded(ctx)
-	if errors.Is(err, filter.ErrTooLarge) || errors.Is(err, filter.ErrBudget) {
-		return err
-	}
-	return nil
 }
 
 // redact keeps of an evaluation error what holds no request data: an OPA

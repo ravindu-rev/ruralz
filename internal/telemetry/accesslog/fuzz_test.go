@@ -27,7 +27,7 @@ func worstFramingRecord() *emit.AccessRecord {
 		Start: time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC), Sampled: true,
 		Revision: "r", Listener: "l", Protocol: "p", Route: "r", Method: "m", Host: "h", Path: "/",
 		Status: math.MinInt64, Code: "c", Duration: math.MinInt64, RequestBytes: math.MinInt64,
-		ResponseBytes: math.MinInt64, GatewayDuration: math.MinInt64, UpstreamDuration: math.MinInt64,
+		ResponseBytes: math.MinInt64, Messages: true, MessagesIn: math.MaxInt64, MessagesOut: math.MinInt64, GatewayDuration: math.MinInt64, UpstreamDuration: math.MinInt64,
 		StateStoreDuration: math.MinInt64, ClientAddress: "a", UserAgent: "u", TLSVersion: "t",
 		Consumer: "c", Tier: "t", AuthMethod: "a", Upstream: "u", Endpoint: "e", Attempts: math.MinInt64,
 		ShortCircuitPolicy: "s", ShortCircuitPhase: phase.OnUpstreamResponseHeaders, Cache: "c",

@@ -6,6 +6,7 @@ package exchange
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -227,11 +228,12 @@ func TestRequestSetBody(t *testing.T) {
 
 // TestDecodedRequestBody checks the decoded request body and request.body:
 // a JSON body (application/json or +json) decodes once per body version,
-// shared by Decoded and CEL; a body that is empty, of another media type,
-// with two Content-Type lines or not valid JSON is not JSON (Decoded
-// returns nil, CEL reads null); past 4 times the raw limit it is
-// filter.ErrTooLarge and a refused charge filter.ErrBudget, and CEL then
-// reads no body (a runtime error).
+// shared by Decoded and CEL; a body that is empty or of another media type is
+// not JSON (Decoded returns nil, CEL reads null), and one that claims to be
+// JSON and is not strict JSON, or whose Content-Type names JSON among several
+// lines or in a list, is filter.ErrInvalidJSON, where CEL reads null too; past
+// 4 times the raw limit it is filter.ErrTooLarge and a refused charge
+// filter.ErrBudget, and CEL then reads no body (a runtime error).
 func TestDecodedRequestBody(t *testing.T) {
 	dense := "[" + strings.Repeat("0,", 400) + "0]"
 	for _, tc := range []struct {
@@ -248,9 +250,16 @@ func TestDecodedRequestBody(t *testing.T) {
 		{"object", `{"a":[1,2]}`, jsonHeader(), true, false, nil, 1},
 		{"plus json", `{"a":1}`, http.Header{"Content-Type": {"application/vnd.acme+json; charset=utf-8"}}, true, false, nil, 1},
 		{"other media type", `{"a":1}`, http.Header{"Content-Type": {"text/plain"}}, false, true, nil, 0},
-		{"two content types", `{"a":1}`, http.Header{"Content-Type": {"application/json", "application/json"}}, false, true, nil, 0},
-		{"invalid", `{"a":`, jsonHeader(), false, true, nil, 1},
+		{"two JSON content types", `{"a":1}`, http.Header{"Content-Type": {"application/json", "application/json"}}, false, true, filter.ErrInvalidJSON, 0},
+		{"a JSON content type after another", `{"a":1}`, http.Header{"Content-Type": {"text/plain", "application/json"}}, false, true, filter.ErrInvalidJSON, 0},
+		{"two other content types", `{"a":1}`, http.Header{"Content-Type": {"text/plain", "text/plain"}}, false, true, nil, 0},
+		{"a list with a JSON content type", `{"a":1}`, http.Header{"Content-Type": {"text/plain, application/json"}}, false, true, filter.ErrInvalidJSON, 0},
+		{"a list of other content types", `{"a":1}`, http.Header{"Content-Type": {"text/plain, text/html"}}, false, true, nil, 0},
+		{"a quoted comma in a parameter", `{"a":1}`, http.Header{"Content-Type": {`application/json; a="x, y"`}}, true, false, nil, 1},
+		{"invalid", `{"a":`, jsonHeader(), false, true, filter.ErrInvalidJSON, 1},
+		{"a member twice", `{"a":1,"a":2}`, jsonHeader(), false, true, filter.ErrInvalidJSON, 1},
 		{"empty", "", jsonHeader(), false, true, nil, 0},
+		{"empty with two content types", "", http.Header{"Content-Type": {"application/json", "application/json"}}, false, true, nil, 0},
 		{"dense", dense, jsonHeader(), false, false, filter.ErrTooLarge, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -269,7 +278,7 @@ func TestDecodedRequestBody(t *testing.T) {
 				t.Error("request.body is not the decoded body")
 			case tc.null && (cel == nil || !cel.IsNull()):
 				t.Errorf("request.body = %v, want null", cel)
-			case tc.err != nil && cel != nil:
+			case tc.err != nil && !tc.null && cel != nil:
 				t.Errorf("request.body = %v after %v, want none", cel, tc.err)
 			}
 			_, _ = x.Exchange().Message().Decoded(ctx)
@@ -277,6 +286,64 @@ func TestDecodedRequestBody(t *testing.T) {
 				t.Errorf("decoded %d times, want %d", n, tc.calls)
 			}
 		})
+	}
+}
+
+// TestInvalidJSONOfAnEarlierPolicy checks a body that a Policy wrote in place
+// of the client's strict JSON: the next Policy, on the client leg and on an
+// Upstream leg, learns that it claims to be JSON and is not strict JSON
+// (filter.ErrInvalidJSON), where one that names another media type is no
+// JSON body at all. Its bytes stay readable, and CEL reads null for both.
+func TestInvalidJSONOfAnEarlierPolicy(t *testing.T) {
+	ctx := t.Context()
+	for name, wrote := range map[string]string{
+		"a member twice": `{"role":"user","role":"admin"}`,
+		"invalid UTF-8":  "{\"role\":\"\xff\"}",
+		"65 levels":      strings.Repeat("[", 65) + strings.Repeat("]", 65),
+	} {
+		for _, leg := range []bool{false, true} {
+			for contentType, want := range map[string]error{"application/json": filter.ErrInvalidJSON, "text/plain": nil} {
+				t.Run(fmt.Sprintf("%s/leg=%t/%s", name, leg, contentType), func(t *testing.T) {
+					f := newFixture(t)
+					x := f.gatedRequest(t, `{"role":"user"}`, jsonHeader()) //nolint:contextcheck // the fixture's requests run on the test's context.
+					defer f.pool.Put(x)
+					exchange := x.Exchange
+					enter := func(position int) {
+						x.Enter(testPolicy("p", position, phase.ClassAuthz, phase.ScopeRoute, position), phase.OnRequestBody, nil)
+					}
+					if leg {
+						l := x.Leg("orders", "")
+						defer l.Release()
+						l.SetLeg(&filter.Leg{Upstream: "orders", Attempt: 1, Request: outRequest(t, x, "")})
+						exchange = l.Exchange
+						enter = func(position int) {
+							l.Enter(testPolicy("p", position, phase.ClassTransform, phase.ScopeUpstream, position), phase.OnUpstreamRequest, nil)
+						}
+					}
+					enter(0)
+					m := exchange().Message()
+					if v, err := m.Decoded(ctx); v == nil || err != nil {
+						t.Fatalf("Decoded() of the client's body = %v, %v", v, err)
+					}
+					if err := m.SetBody(ctx, []byte(wrote)); err != nil {
+						t.Fatal(err)
+					}
+					m.Header()["Content-Type"] = []string{contentType}
+
+					enter(1)
+					m = exchange().Message()
+					if v, err := m.Decoded(ctx); v != nil || !errors.Is(err, want) {
+						t.Errorf("Decoded() = %v, %v, want %v", v, err, want)
+					}
+					if b, err := m.Body(ctx); string(b) != wrote || err != nil {
+						t.Errorf("Body() = %q, %v, want what the first Policy wrote", b, err)
+					}
+					if v := exchange().Vars().Request.Body; v == nil || !v.IsNull() {
+						t.Errorf("request.body = %v, want null", v)
+					}
+				})
+			}
+		}
 	}
 }
 

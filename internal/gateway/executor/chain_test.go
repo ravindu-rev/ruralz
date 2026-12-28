@@ -97,8 +97,8 @@ func TestEmptyPhaseMakesNoCall(t *testing.T) {
 	ch := chain(nil, nil)
 	h.fullRun(ch)
 	r := h.e.Begin(h.st, ch, nil)
-	if end := r.Chunk(context.Background()); end {
-		t.Fatal("an empty onChunk ended the stream")
+	if r.Chunks(nil, nil) != nil {
+		t.Fatal("an empty onChunk has a Chain")
 	}
 	l := r.BeginLeg(context.Background(), "missing", "")
 	if l.OnUpstreamRequest(context.Background(), &filter.Leg{}) != nil {
@@ -118,7 +118,7 @@ func TestEmptyPhaseMakesNoCall(t *testing.T) {
 	// A nil chain runs nothing either.
 	r = h.e.Begin(h.st, nil, nil)
 	defer r.Release()
-	if r.Request(context.Background(), phase.OnRequestHeaders) != nil || r.Response(context.Background(), ResponseUpstream) != nil || r.Chunk(context.Background()) {
+	if r.Request(context.Background(), phase.OnRequestHeaders) != nil || r.Response(context.Background(), ResponseUpstream) != nil || r.Chunks(nil, nil) != nil {
 		t.Fatal("a nil chain ran")
 	}
 	r.Log(context.Background())

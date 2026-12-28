@@ -68,8 +68,8 @@ func TestCallExchange(t *testing.T) {
 		if !live || r.Status != http.StatusCreated || r.Header.Get("X-Resp") != "1" || r.Generated {
 			t.Errorf("Respond = %+v, %t, want the leg's 201 with onResponse's X-Resp", r, live)
 		}
-		c.Answer()
-		c.Answer() // nothing more to answer
+		c.Answer(ctx)
+		c.Answer(ctx) // nothing more to answer
 	}, "",
 		handlertest.Policy("log", phase.ClassAuth, v1alpha1.PolicyTypeAuthJWT, phaseLog(&phases, "log"), phase.OnRequestHeaders, phase.OnRequestBody, phase.OnRoute, phase.OnResponse, phase.OnLog),
 		handlertest.Policy("hdr", phase.ClassTransform, v1alpha1.PolicyTypeHeaders, respHeader(), phase.OnResponse),
@@ -143,7 +143,7 @@ func TestCallRefuse(t *testing.T) {
 			k := newKit(t)
 			res := k.serveOne(func(ctx context.Context, c snapshot.Call) {
 				tt.serve(t, ctx, c)
-				c.Answer()
+				c.Answer(ctx)
 			}, "",
 				handlertest.Policy("auth", phase.ClassAuth, v1alpha1.PolicyTypeAuthJWT, deny, phase.OnRequestHeaders),
 				handlertest.Policy("hdr", phase.ClassTransform, v1alpha1.PolicyTypeHeaders, respHeader(), phase.OnResponse),
@@ -443,7 +443,7 @@ func TestCallResponseGate(t *testing.T) {
 			if !live || r.Status != tt.want.Status || r.Generated != tt.want.Generated || r.Code != tt.want.Code || r.Buffered != tt.want.Buffered || string(r.Body) != string(tt.want.Body) {
 				t.Errorf("Respond of %q = %+v, %t, want %+v", tt.body, r, live, tt.want)
 			}
-			c.Answer()
+			c.Answer(ctx)
 		})
 		rt.Body = snapshot.BodyNeeds{ResponseGate: true}
 		k.publish(handlertest.Spec{Limits: snapshot.Limits{MaxResponseBodyBytes: 4}, Routes: []handlertest.Route{rt}})
@@ -484,7 +484,7 @@ func TestCallRequest(t *testing.T) {
 				t.Errorf("a library's edit reached the Filters: X-Added = %q", v)
 			}
 			c.Refuse(ctx, &filter.Response{Status: http.StatusNoContent})
-			c.Answer()
+			c.Answer(ctx)
 		}),
 	}}})
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/chat", nil)
@@ -514,17 +514,17 @@ func TestCallGateBody(t *testing.T) {
 	gate := func(ctx context.Context, c snapshot.Call) {
 		if gen := c.GateBody(ctx, []byte("message")); gen != nil {
 			c.Refuse(ctx, gen)
-			c.Answer()
+			c.Answer(ctx)
 			return
 		}
 		if gen := c.Phase(ctx, phase.OnRequestBody); gen != nil {
 			c.Refuse(ctx, gen)
-			c.Answer()
+			c.Answer(ctx)
 			return
 		}
 		sent = string(c.Outbound().Body.Buffered())
 		c.Respond(ctx, textResp(http.StatusOK, ""))
-		c.Answer()
+		c.Answer(ctx)
 	}
 	policy := func() *snapshot.Policy {
 		return handlertest.Policy("t", phase.ClassTransform, v1alpha1.PolicyTypeTransformRequest, rewrite, phase.OnRequestBody)
@@ -560,7 +560,7 @@ func TestCallProtocolValue(t *testing.T) {
 		c.SetProtocol("decoded")
 		c.Phase(ctx, phase.OnRoute)
 		c.Respond(ctx, textResp(http.StatusOK, ""))
-		c.Answer()
+		c.Answer(ctx)
 	}, "", handlertest.Policy("p", phase.ClassTransform, v1alpha1.PolicyTypeHeaders, filterFunc(func(_ context.Context, _ phase.Phase, x filter.Exchange) filter.Result {
 		got = x.Protocol()
 		return filter.Next()
@@ -643,7 +643,7 @@ func TestCallWriterOutlivesRequest(t *testing.T) {
 		}
 		late.WriteHeader(http.StatusTeapot)
 		c.Refuse(ctx, c.Problem(codeUpgradeRequired))
-		c.Answer()
+		c.Answer(ctx)
 	})}})
 	if res := k.get("/"); !res.aborted {
 		t.Fatal("the first request did not abort")
@@ -768,7 +768,7 @@ func TestCallHijackRefused(t *testing.T) {
 			t.Errorf("Hijack over a writer without one = %v, want http.ErrNotSupported", err)
 		}
 		c.Refuse(ctx, c.Problem(codeWebSocket))
-		c.Answer()
+		c.Answer(ctx)
 	}, "")
 	if rec := k.record(); rec.Status != http.StatusBadRequest {
 		t.Errorf("record status = %d, want 400: a refused Hijack commits nothing", rec.Status)

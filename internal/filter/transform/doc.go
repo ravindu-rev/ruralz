@@ -64,15 +64,24 @@
 // (filter.Message.SetBody recomputes Content-Length and drops
 // Content-Encoding and the body digests).
 //
-// A body is JSON when the message has exactly one Content-Type field line
-// naming JSON and the bytes are strict JSON as CEL decodes a body: valid
-// UTF-8, no duplicate member names, at most 64 levels deep; after body, by
-// contentType and the bytes it wrote. A JSON operation on a body that is
-// not JSON but not empty cannot decide (null_body), while header, query
-// and path operations, replace without path and a body that ignores the
-// body still apply. On an empty body remove, replace with path, move and
-// delete do nothing, set and append start from an empty object, and a body
-// they write takes Content-Type application/json.
+// A body is JSON when the message's Content-Type is one well-formed media
+// type that names JSON (jsonval.IsJSONContent) and the bytes are strict JSON
+// as CEL decodes a body: valid UTF-8, no duplicate member names, at most 64
+// levels deep; after body, by contentType and the bytes it wrote. A JSON
+// operation on a body that is not JSON but not empty cannot decide
+// (null_body), while header, query and path operations, replace without path
+// and a body that ignores the body still apply. On an empty body remove,
+// replace with path, move and delete do nothing, set and append start from an
+// empty object, and a body they write takes Content-Type application/json.
+//
+// A transform.request with a JSON operation on the message's own body, not on
+// one that body wrote, says that it reads the request's JSON
+// (filter.JSONReader), as do its CEL fields that read request.body. Its Route
+// then refuses a client's body that claims to be JSON and is not strict JSON
+// before any Policy runs (400 RZ-RT-028), so under failureMode open such a
+// body never passes the operation by, with a member it was to remove. The
+// null_body of a transform.request is thus a body of another media type, or
+// one an earlier Policy wrote.
 //
 // # Absent bodies and validators
 //

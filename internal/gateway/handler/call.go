@@ -9,14 +9,16 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/filter"
-	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -79,7 +81,7 @@ func (c *call) GateBody(ctx context.Context, b []byte) *filter.Response {
 	if err == nil {
 		return nil
 	}
-	code := body.Code(err, body.SideRequest)
+	code := requestCode(err)
 	if code == "" {
 		code = codeFault
 	}
@@ -125,15 +127,13 @@ func (c *call) reply(ctx context.Context, kind executor.ResponseKind) (snapshot.
 		return snapshot.Reply{}, false
 	}
 	st.run.Response(ctx, kind)
-	r := st.x.Reply()
-	st.stream = r.Stream
-	return r, true
+	return st.x.Reply(), true
 }
 
 // Answer implements snapshot.Call.
-func (c *call) Answer() {
+func (c *call) Answer(ctx context.Context) {
 	if !c.st.committed {
-		c.st.commit()
+		c.st.commit(ctx)
 	}
 }
 
@@ -151,7 +151,7 @@ func (c *call) Commit(r snapshot.Reply) (end string) {
 	hdr := st.w.Header()
 	if code := retire.Code(st.rec.Ended); code != "" {
 		clear(hdr)
-		st.codeHead(hdr, code)
+		st.codeHead(hdr, code, st.h.statusOf(code))
 		return code
 	}
 	st.replyHead(hdr, &r, st.h.clk.Now())
@@ -178,6 +178,66 @@ func (c *call) Count(request, response int64) {
 // Abort implements snapshot.Call.
 func (c *call) Abort() { c.st.abort = true }
 
+// LongLived implements snapshot.Call.
+func (c *call) LongLived(o snapshot.LongLived) error {
+	st := c.st
+	if st.going != nil {
+		return nil
+	}
+	if !st.enterShare() {
+		return admission.ErrFull
+	}
+	st.session, st.unmeasured = true, true
+	st.toStreamTimeout()
+	window := o.WriteTimeout
+	if window <= 0 {
+		window = WriteWindow
+	}
+	st.callIO.guard.start(window)
+	st.going = make(chan string, 1)
+	st.enter(o.Stays)
+	return nil
+}
+
+// GoingAway implements snapshot.Call.
+func (c *call) GoingAway() <-chan string { return c.st.going }
+
+// Stream implements snapshot.Call.
+func (c *call) Stream(o snapshot.StreamConfig) (*stream.Stream, error) {
+	st := c.st
+	if !o.Always && !st.run.Subscribed(o.Leg) {
+		return nil, nil
+	}
+	return st.x.OpenStream(st.run.Chunks(o.Leg, nil), o.Codec)
+}
+
+// Operation implements snapshot.Call.
+func (c *call) Operation(longLived bool) (done func(), err error) {
+	units, limits := c.st.h.units, &c.st.snap.Gateway.Limits
+	if err := units.Acquire(1); err != nil {
+		return nil, err
+	}
+	if longLived && !units.EnterLongLived(limits.MaxLongLivedPercent) {
+		units.Release(1)
+		return nil, admission.ErrFull
+	}
+	return sync.OnceFunc(func() {
+		if longLived {
+			units.LeaveLongLived()
+		}
+		units.Release(1)
+	}), nil
+}
+
+// Messages implements snapshot.Call.
+func (c *call) Messages(in, out int64) { c.st.messages(in, out) }
+
+// CountAs implements snapshot.Call.
+func (c *call) CountAs(protocol int) { c.st.proto = protocol }
+
+// EndCode implements snapshot.Call.
+func (c *call) EndCode(err error) string { return c.st.streamCode(err) }
+
 // callIO is the client's side of one served request, the request body and
 // the response writer a Server's protocol library works on. It is made per
 // request, not pooled, so a library that still holds a part of it once the
@@ -186,6 +246,8 @@ func (c *call) Abort() { c.st.abort = true }
 type callIO struct {
 	r callBody
 	w callWriter
+	// guard watches the writes of a session (call.LongLived).
+	guard writeGuard
 }
 
 // newCallIO returns the client's side of st's request.
@@ -195,10 +257,13 @@ func newCallIO(st *state) *callIO {
 	if src == nil {
 		src = http.NoBody
 	}
-	return &callIO{
+	c := &callIO{
 		r: callBody{src: src, t: t, clk: clk},
 		w: callWriter{st: st, gen: st.gen, w: st.w, rc: http.NewResponseController(st.w), t: t, clk: clk},
 	}
+	c.guard.clk, c.guard.cut = clk, st.cutWrites
+	c.w.guard = &c.guard
+	return c
 }
 
 // callBody is the request body of a served request: its reads are client
@@ -236,6 +301,8 @@ type callWriter struct {
 	t   emit.Excluder
 	clk clock.Clock
 	n   atomic.Int64
+	// guard bounds each write of a session.
+	guard *writeGuard
 	// final is set once the final header section was written, or the
 	// connection taken over.
 	final bool
@@ -269,6 +336,8 @@ func (w *callWriter) WriteHeader(status int) {
 // that of a 200 first.
 func (w *callWriter) Write(p []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
+	w.guard.begin()
+	defer w.guard.end()
 	w.t.Enter(w.clk.Now())
 	n, err := w.w.Write(p)
 	w.t.Leave(w.clk.Now())
@@ -283,6 +352,8 @@ func (w *callWriter) Flush() { _ = w.FlushError() }
 // written to the client, with the header section of a 200 when none was.
 func (w *callWriter) FlushError() error {
 	w.WriteHeader(http.StatusOK)
+	w.guard.begin()
+	defer w.guard.end()
 	w.t.Enter(w.clk.Now())
 	err := w.rc.Flush()
 	w.t.Leave(w.clk.Now())
@@ -293,7 +364,8 @@ func (w *callWriter) FlushError() error {
 // with what was written of the response flushed to it. The ending protocol
 // lets go of the connection first, so it never moves a deadline the Server
 // set, and from then on only cancels the request's context; the connection
-// of a request it already ended is refused with its end code. The handler
+// of a request it already ended is refused with its end code. Each write to
+// the connection of a session stays bounded (call.LongLived). The handler
 // closes the connection once the Server returned.
 func (w *callWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hj, ok := w.w.(http.Hijacker)
@@ -311,8 +383,19 @@ func (w *callWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		w.final = true
 		w.commit(http.StatusSwitchingProtocols)
 	}
-	w.st.hijacked = c
-	return c, brw, nil
+	w.st.takeConn(c)
+	g := &guardedConn{Conn: c, guard: w.guard}
+	// What the reader holds of the client's bytes stays with it; the writer
+	// holds nothing and writes around the guard.
+	return g, bufio.NewReadWriter(brw.Reader, bufio.NewWriter(g)), nil
+}
+
+// takeConn makes c, the connection the Server took over, the one the handler
+// closes and a guard cuts.
+func (st *state) takeConn(c net.Conn) {
+	st.rec.Mu.Lock()
+	defer st.rec.Mu.Unlock()
+	st.hijacked = c
 }
 
 // releaseConn takes the connection's deadlines from the ending protocol, or

@@ -586,8 +586,9 @@ type closerFunc func() error
 
 func (f closerFunc) Close() error { return f() }
 
-// TestOnClosingHook ends the streams of a snapshot that becomes
-// closing (the M3 hook: no stream kind is served yet).
+// TestOnClosingHook: a snapshot that becomes closing, the oldest beyond the K
+// retired ones, is handed to the hook that ends its streams; a retired one is
+// not.
 func TestOnClosingHook(t *testing.T) {
 	got := make(chan *snapshot.Snapshot, 1)
 	x := newHarness(t, Config{K: 1, OnClosing: func(s *snapshot.Snapshot) { got <- s }}, true)

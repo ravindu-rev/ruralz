@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // role is how a family's label sets are keyed and admitted.
@@ -320,7 +321,7 @@ func (f *family) checkLayout() error {
 			return bad("[status_class]")
 		}
 	case layoutListenerRequests:
-		if f.n != 2*numClasses*3 || len(f.enums) != 3 || f.enums[1].Name != labelStatusClass {
+		if f.n != emit.NumRequestProtocols*numClasses*emit.NumOrigins || len(f.enums) != 3 || f.enums[1].Name != labelStatusClass {
 			return bad("[protocol status_class origin]")
 		}
 	case layoutAttempts:

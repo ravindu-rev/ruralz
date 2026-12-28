@@ -44,7 +44,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/replay"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
@@ -145,6 +147,7 @@ type node struct {
 	units     *admission.Units
 	conns     *admission.ConnLimiter
 	budget    *body.Budget
+	streams   *stream.Registry
 	retirer   *retire.Holder
 	mirrors   *mirror.Runner
 	tracker   *readiness.Tracker
@@ -480,9 +483,11 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	})
 	exchanges := exchange.NewPool(exchange.Deps{Budget: n.budget, Decoder: celc})
 	exec := executor.New(executor.Deps{Clock: n.p.wall, Tracer: rt.Tracer(), Logger: rt.Logger(componentFilter)})
+	n.streams = stream.NewRegistry(clk, n.p.rand)
 	n.retirer = retire.New(retire.Config{
 		Clock: clk, Wall: n.p.wall, Logger: rt.Logger(componentRetire), Stripes: meter.Stripes(), NewStripe: meter.NewStripe,
 		RetiredSnapshots: nm.Config.RetiredSnapshots, RetirementEnded: nm.Config.RetirementEnded, Status: rt,
+		OnClosing: func(s *snapshot.Snapshot) { n.streams.Retire(&s.Streams) },
 	})
 	tracer := rt.Tracer()
 	requestID := admin.RequestID(tracer)
@@ -511,7 +516,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	h, err := handler.New(handler.Deps{
 		Snapshots: n.retirer, Units: n.units, PreRouting: admission.NewPreRouting(admission.DefaultPreRouting, n.p.wall),
 		Exchanges: exchanges, Executor: exec, Tracer: tracer, AccessLog: rt.AccessLog(), Node: nm, Tap: hub,
-		Mirrors: n.mirrors, Clock: clk, Wall: n.p.wall, Logger: rt.Logger(componentHandler),
+		Mirrors: n.mirrors, Streams: n.streams, Clock: clk, Wall: n.p.wall, Logger: rt.Logger(componentHandler),
 	})
 	if err != nil {
 		return fail("request handler: %w", err)
@@ -628,7 +633,8 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 	var err error
 	n.drainer, err = drain.New(drain.Config{
 		Readiness: n.tracker, Listeners: n.set, Retirer: n.retirer, Notifier: n.notifier, Lock: n.lock,
-		StopSource: n.loader.Stop, Connections: n.conns.Open, Steps: steps, Clock: n.clk, Rand: n.p.rand,
+		StopSource: n.loader.Stop, GoAway: n.streams.Drain,
+		Connections: n.conns.Open, Steps: steps, Clock: n.clk, Rand: n.p.rand,
 		Logger: n.rt.Logger(componentDrain),
 	})
 	if err != nil {

@@ -7,8 +7,10 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
 
@@ -62,12 +64,25 @@ type Decoder interface {
 	Decode(ctx context.Context, x filter.Exchange) (v any, refused *filter.Response)
 }
 
+// Streamed is what the value of a Decoder implements whose request may ask
+// for a stream: a model's answer in events, or a GraphQL subscription over
+// SSE. When Streamed reports that it does, the handler counts the request
+// among the Node's long-lived operations before the first onRequestBody
+// Policy, so a full share refuses it, 503 RZ-RT-005, before one of them
+// reserves for it, and its deadline becomes the Route's for streams
+// (Route.StreamTimeout).
+type Streamed interface {
+	Streamed() bool
+}
+
 // Server serves the requests of a Route whose protocol frames its exchange
 // with the client itself: a WebSocket session, or a gRPC, gRPC-Web or
 // Connect call (docs/architecture/07-multi-protocol.md "One listener,
 // dispatch after the match"). It takes the request at the match, before any
 // Phase, runs the Phases its protocol has through c, and answers through
-// c.Answer or, after c.Commit, through c.Writer.
+// c.Answer or, after c.Commit, through c.Writer. A session, or an exchange
+// whose messages stream, is a long-lived operation and says so with
+// c.LongLived.
 //
 // Serve runs on the request's goroutine and returns once the exchange with
 // the client is over and nothing uses c, its writer or its request body any
@@ -82,10 +97,39 @@ type Server interface {
 	Serve(ctx context.Context, c Call)
 }
 
+// LongLived is what a Server says about the session or stream it serves
+// (Call.LongLived).
+type LongLived struct {
+	// Stays has a Drain leave it alone until the Drain deadline, because it
+	// ends by itself, as a gRPC stream does. Any other is asked to go away
+	// within the Drain's jitter window. A closing snapshot asks both.
+	Stays bool
+	// WriteTimeout is how long one write to the client may take; 0 selects
+	// the Node's own bound.
+	WriteTimeout time.Duration
+}
+
+// StreamConfig is what a Server opens a stream of messages with
+// (Call.Stream).
+type StreamConfig struct {
+	// Leg is the leg the stream's messages to the client come from,
+	// UpstreamResponse.Leg: its onChunk Policies run with those of the Route
+	// and the Gateway. nil when none of them waits.
+	Leg *LegStream
+	// Codec is what the messages mean to a Filter; nil gives it their bytes.
+	Codec stream.Codec
+	// Always opens the stream without a subscriber too, for a protocol whose
+	// messages the Node holds whole either way, as those of gRPC: they are
+	// reserved, capped and counted all the same.
+	Always bool
+}
+
 // Call is one request a Server serves; the request handler implements it
 // over the request's pooled state, so it is not used once Serve returned.
 // Its methods run on the request's goroutine, but Writer and the body of
-// Request, which one goroutine each may use at a time.
+// Request, which one goroutine each may use at a time, and Stream, Operation,
+// Ended and EndCode, which any of the Server's goroutines may call once
+// LongLived returned.
 type Call interface {
 	// Request returns the client request with ctx as its context, for the
 	// library that serves the protocol: a copy of the header fields as the
@@ -133,19 +177,22 @@ type Call interface {
 	// answers in u's place. ok is false when the client went away and
 	// nothing is left to answer: the request is then aborted. The response
 	// Phases run once per request, so a Server calls one of Respond, Refuse
-	// and Fail, once.
+	// and Fail, once. The handler ends u.Leg once Serve returned; the legs of
+	// responses that go elsewhere, as a session's, the Server ends itself.
 	Respond(ctx context.Context, u *UpstreamResponse) (r Reply, ok bool)
 	// Refuse makes gen the client response, runs the response Phases on it
 	// and returns what they left.
 	Refuse(ctx context.Context, gen *filter.Response) Reply
-	// Fail makes the Node-generated response of err's RZ code, a leg's
-	// error, the client response, runs the response Phases on it and
-	// returns what they left; ok is as for Respond.
+	// Fail makes the Node-generated response of err's RZ code, the error of
+	// a leg, LongLived, Stream or Operation, the client response, runs the
+	// response Phases on it and returns what they left; ok is as for
+	// Respond.
 	Fail(ctx context.Context, err error) (r Reply, ok bool)
 	// Answer writes the client response onResponse left as an ordinary HTTP
-	// response, a problem document for a generated error, and ends the
-	// exchange. It does nothing once a response was committed.
-	Answer()
+	// response, a problem document for a generated error and an event stream
+	// with its onChunk Policies, and ends the exchange. It does nothing once
+	// a response was committed.
+	Answer(ctx context.Context)
 	// Commit commits r as the client response for a Server that writes it
 	// in its protocol's framing: it puts r's header fields, with those the
 	// Node adds to every response, in Writer's header map, and records r's
@@ -168,6 +215,51 @@ type Call interface {
 	// Count adds body bytes read from and written to a connection the
 	// Server took over, which Writer and the request body no longer see.
 	Count(request, response int64)
+	// LongLived makes the request a long-lived operation, before its Server
+	// answers and as soon as its protocol says that it is one
+	// (docs/architecture/03-data-plane.md "Bounded resources"): its in-flight
+	// unit moves into the share those have, its deadline becomes the Route's
+	// for streams (Route.StreamTimeout), each of its writes to the client,
+	// on a connection the Server takes over too, gets a deadline of its own,
+	// and the Node asks it to go away in time (GoingAway). Its metrics are
+	// those of a session under the label of CountAs. While the share is full
+	// it returns an error with RZ-RT-005, for Fail. A second call changes
+	// nothing.
+	LongLived(o LongLived) error
+	// GoingAway returns the channel of the one signal that asks the session
+	// or stream to end, the code of why: RZ-RT-014 when its snapshot became
+	// closing, RZ-RT-016 when its Node drains. The Server then says goodbye
+	// in the words of its protocol and returns; what is open past the grace
+	// period or the Drain deadline ends hard (Ended). The channel is nil,
+	// which never signals, before LongLived.
+	GoingAway() <-chan string
+	// Stream opens a stream whose messages pass the request's onChunk
+	// Policies (package stream). It is nil without a subscriber, when o does
+	// not want one all the same: the Server then copies bytes. The error of
+	// one that finds no room in the buffer budget has RZ-RT-004, for Fail
+	// before commit. The Server closes the stream before it ends its Leg and
+	// before Serve returns, whatever happens in between. The Filters of a
+	// stream share the request's exchange with those of a Phase, so the
+	// response Phases run before its first message does.
+	Stream(o StreamConfig) (*stream.Stream, error)
+	// Operation takes the in-flight unit of an operation the session carries
+	// beside its own, such as a GraphQL operation, and one of the long-lived
+	// share for one that lasts, such as a subscription. done gives them back,
+	// once, before Serve returns. A full ceiling or share is an error with
+	// RZ-RT-005.
+	Operation(longLived bool) (done func(), err error)
+	// Messages records the messages that came from the client and those that
+	// went to it, for the access record and /tap.
+	Messages(in, out int64)
+	// CountAs has the request counted, logged and tapped under protocol, a
+	// protocol label index of package emit, in place of its connection's.
+	CountAs(protocol int)
+	// EndCode returns the RZ code a committed exchange ends with after err,
+	// what a read, a write or a stream failed with: the code of the ending
+	// protocol when that ended the request, err's own, or RZ-UP-009 for one
+	// without, a failure of the Upstream. It is "" when the client went away,
+	// which is no failure.
+	EndCode(err error) string
 	// Abort ends the exchange without an answer: the handler resets the
 	// HTTP/2 stream or closes the HTTP/1.1 connection.
 	Abort()

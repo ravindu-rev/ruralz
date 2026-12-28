@@ -47,8 +47,10 @@ func (e engineFake) Artifact(_ context.Context, _ any, layers []hub.PolicyLayer)
 // artifactsFake serves layers by reference, or an error, and records
 // what it fetched and what Retain kept.
 type artifactsFake struct {
-	mu       sync.Mutex
-	layers   map[string]string
+	mu     sync.Mutex
+	layers map[string]string
+	// types holds the media types of the layers that are not Rego.
+	types    map[string]string
 	errs     map[string]error
 	fetched  []string
 	retained [][]string
@@ -61,7 +63,11 @@ func (a *artifactsFake) Fetch(_ context.Context, ref string) ([]hub.PolicyLayer,
 	if err := a.errs[ref]; err != nil {
 		return nil, err
 	}
-	return []hub.PolicyLayer{{MediaType: hub.MediaTypeRego, Title: "m.rego", Data: []byte(a.layers[ref])}}, nil
+	typ, title := hub.MediaTypeRego, "m.rego"
+	if t, ok := a.types[ref]; ok {
+		typ, title = t, "m"
+	}
+	return []hub.PolicyLayer{{MediaType: typ, Title: title, Data: []byte(a.layers[ref])}}, nil
 }
 
 func (a *artifactsFake) Retain(_ context.Context, refs []string) {

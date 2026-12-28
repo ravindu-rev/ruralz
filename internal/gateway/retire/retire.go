@@ -6,7 +6,9 @@
 // request pins with the lock-free protocol: load the pointer, increment the
 // request's stripe, re-load the pointer and, when it changed, undo and
 // retry. Publish swaps the pointer and retires the previous snapshot; at
-// most K = 2 snapshots stay retired, plus at most one closing or ending. A
+// most K = 2 snapshots stay retired, plus at most one closing or ending. The
+// long-lived streams and sessions of a snapshot that becomes closing are told
+// to go away at once (Config.OnClosing), as they would hold it until then. A
 // closing snapshot gets a 30 s grace period, after which it is ending: the
 // ending protocol walks its pinned requests with bounded goroutines, marks
 // each ended, moves its connection deadlines and cancels its root context,
@@ -138,11 +140,12 @@ type Config struct {
 	// Status raises and clears snapshot_ending_overdue; nil reports
 	// nothing.
 	Status emit.NodeStatus
-	// OnClosing ends the streams of a snapshot that becomes closing
-	// (WebSocket 1001, gRPC UNAVAILABLE, SSE retry hint). No stream kind is
-	// served yet, so the wiring leaves it nil; M3 sets the stream registry's
-	// hook.
-	// It runs on a goroutine the Holder owns.
+	// OnClosing ends the long-lived streams and sessions of a snapshot that
+	// becomes closing, in the words of their protocols: a WebSocket closes
+	// with 1001, a gRPC call ends with UNAVAILABLE and an event stream with a
+	// retry hint. The wiring passes stream.Registry.Retire with the
+	// snapshot's Streams. It runs once per snapshot, on a goroutine the
+	// Holder owns; nil on a Node without streams.
 	OnClosing func(*snapshot.Snapshot)
 }
 

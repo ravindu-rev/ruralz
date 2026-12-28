@@ -200,7 +200,9 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 		return nil, fmt.Errorf("replay: %w", err)
 	case u == nil:
 		return nil, fmt.Errorf("replay: no response: %w", filter.ErrNotAvailable)
-	case u.Generated != nil:
+	}
+	c.run.Whole(ctx, u)
+	if u.Generated != nil {
 		if u.Body != nil {
 			_ = u.Body.Close()
 		}

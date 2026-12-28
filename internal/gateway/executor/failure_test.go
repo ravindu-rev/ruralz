@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -54,7 +55,8 @@ func (h *harness) filter(name string, script map[phase.Phase]result) *fakeFilter
 type ran struct {
 	resp  *filter.Response
 	retry bool
-	end   bool
+	// end is what a chunk ended its stream with, nil when it passed.
+	end error
 	// leg is the leg state of an upstream-leg Phase.
 	leg *fakeState
 }
@@ -89,7 +91,9 @@ func (h *harness) runPhase(ph phase.Phase, ch *snapshot.Chain, step string) ran 
 	case phase.OnLog:
 		r.Log(ctx)
 	case phase.OnChunk:
-		out.end = r.Chunk(ctx)
+		s := h.stream(r, nil, nil)
+		_, out.end = s.Half(stream.ToClient).Run(ctx, stream.Piece{Data: []byte("x")})
+		s.Close()
 	default:
 		h.t.Fatalf("phase %v", ph)
 	}
@@ -187,12 +191,17 @@ func TestFailureModeTableEveryClassPhaseMode(t *testing.T) {
 					out := h.runPhase(ph, ch, "")
 
 					var wantResp *want
-					wantEnd := false
+					wantEnd := ""
 					if mode == v1alpha1.FailureModeClosed {
 						switch {
 						case ph == phase.OnLog:
 						case ph == phase.OnChunk:
-							wantEnd = true
+							// The response default, the cache's too: a stream
+							// has no store to skip in its place.
+							wantEnd = "RZ-RT-012"
+							if class == phase.ClassCustom {
+								wantEnd = "RZ-PLG-001"
+							}
 						case ph.CanShortCircuit():
 							w := requestRow(class)
 							wantResp = &w
@@ -205,8 +214,8 @@ func TestFailureModeTableEveryClassPhaseMode(t *testing.T) {
 					if wantResp == nil && out.resp != nil || wantResp != nil && got(out.resp) != wantResp.String() {
 						t.Fatalf("response = %s, want %v", got(out.resp), wantResp)
 					}
-					if out.end != wantEnd || out.retry {
-						t.Fatalf("end = %v retry = %v, want end %v", out.end, out.retry, wantEnd)
+					if end, _ := errcode.CodeOf(out.end); end != wantEnd || (out.end != nil) != (wantEnd != "") || out.retry {
+						t.Fatalf("end = %v retry = %v, want end %q", out.end, out.retry, wantEnd)
 					}
 					applied := emit.ModeClosed
 					if mode == v1alpha1.FailureModeOpen {
@@ -361,6 +370,7 @@ func TestStatusesComeFromTheRegistry(t *testing.T) {
 		{CodeRequestTooLarge, e.requestLargeStatus},
 		{CodeResponseTooLarge, e.responseLargeStatus},
 		{CodeStepFailed, e.stepFailedStatus},
+		{CodeStreamTimeout, e.streamTimeoutStatus},
 		{CodeUpstreamAuth, e.rules[phase.ClassUpstreamAuth].reqStatus},
 		{CodeUndecided, e.rules[phase.ClassTransform].reqStatus},
 		{CodeResponseFailed, e.rules[phase.ClassTransform].respStatus},
@@ -374,7 +384,7 @@ func TestStatusesComeFromTheRegistry(t *testing.T) {
 	for _, c := range []string{
 		CodeAuthSkipped, CodeAuthUndecided, CodeAuthzUndecided, CodeUpstreamAuth,
 		CodeRequestTooLarge, CodeBudget, CodeUndecided, CodeResponseFailed, CodeStepFailed,
-		CodeResponseTooLarge, CodePluginFault,
+		CodeResponseTooLarge, CodePluginFault, CodeStreamTimeout,
 	} {
 		if _, ok := errcode.Lookup(c); !ok {
 			t.Errorf("%s is not registered", c)
@@ -390,7 +400,8 @@ func TestSentinelsIgnoreFailureMode(t *testing.T) {
 	// filter.ErrBudget is 503 RZ-RT-004 under either failureMode in any
 	// Phase before commit; filter.ErrTooLarge is 413 RZ-RT-003 on the
 	// request side, 502 RZ-UP-010 on a plain upstreams response and 502
-	// RZ-RT-015 on a composition step.
+	// RZ-RT-015 on a composition step; filter.ErrStreamTimeout is 504
+	// RZ-RT-034.
 	tests := []struct {
 		ph   phase.Phase
 		err  error
@@ -408,6 +419,8 @@ func TestSentinelsIgnoreFailureMode(t *testing.T) {
 		{phase.OnUpstreamResponseBody, filter.ErrTooLarge, "", want{502, "RZ-UP-010"}},
 		{phase.OnUpstreamResponseBody, filter.ErrTooLarge, "step-a", want{502, "RZ-RT-015"}},
 		{phase.OnResponse, filter.ErrTooLarge, "", want{502, "RZ-UP-010"}},
+		{phase.OnUpstreamResponseBody, filter.ErrStreamTimeout, "", want{504, "RZ-RT-034"}},
+		{phase.OnResponse, filter.ErrStreamTimeout, "", want{504, "RZ-RT-034"}},
 	}
 	for _, tt := range tests {
 		for _, mode := range []v1alpha1.FailureMode{v1alpha1.FailureModeOpen, v1alpha1.FailureModeClosed} {
@@ -562,6 +575,7 @@ func TestErrorTypes(t *testing.T) {
 		{fmt.Errorf("x: %w", ErrInvalidResult), "invalid_result"},
 		{filter.ErrBudget, "buffer_budget"},
 		{filter.ErrTooLarge, "too_large"},
+		{fmt.Errorf("gate: %w", filter.ErrStreamTimeout), "deadline"},
 		{fmt.Errorf("key: %w", newEvalError()), "cel_error"},
 		{statestore.ErrTimeout, "state_store"},
 		{fmt.Errorf("wrapped: %w", typedErr("path_error")), "path_error"},

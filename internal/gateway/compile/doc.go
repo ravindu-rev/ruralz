@@ -71,14 +71,19 @@
 // maxInFlight bounds the Node across Hot Reloads, and its
 // ruralz_upstream_mirrors_total handles; its Route timeout (15 s); the
 // largest stateStoreTimeout of its State Store Policies; and its body
-// needs: the request body is
-// gated when a client Policy gates it (an onRequestBody Policy, a
-// transform.request whose config needs the body), when an Upstream-scope
-// transform.request needs it, or when its composition does; the client
-// response is gated for a client transform.response whose config or when
-// reads the body; it is teed for the Response Cache on a Route whose
-// chain holds a cache Policy. One Router compiles per listener from the
-// Routes bound to it, with their compiled match.when.
+// needs: the request body is gated when a client Policy gates it (an
+// onRequestBody Policy, a transform.request whose config needs the body),
+// when an Upstream-scope transform.request needs it, or when its composition
+// does, and a JSON body has to be strict JSON where a CEL field of the Route
+// reads request.body, or a Policy on its client leg or on an Upstream leg
+// reads the body, in a CEL field or by what its Filter says
+// (filter.JSONReader), except on an ai Route, whose Decoder refuses the body
+// itself; the client response is gated for a client transform.response whose
+// config or when reads the body; it is teed for the Response Cache on a Route
+// whose chain holds a cache Policy; and the legs ask their Upstreams for
+// event streams without a content coding where a Policy of the Route or of an
+// Upstream it reaches subscribes to onChunk. One Router compiles per listener
+// from the Routes bound to it, with their compiled match.when.
 //
 // Every refusal of the compile is a finding: each Filter a Factory
 // refuses, each Upstream the Upstream layer refuses (upstream.Check),

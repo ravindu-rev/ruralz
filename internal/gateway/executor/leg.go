@@ -10,6 +10,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // BeginLeg starts one upstream leg (snapshot.LegHooks): an Upstream leg of
@@ -33,7 +34,7 @@ func (r *Run) BeginLeg(_ context.Context, upstream, step string) snapshot.LegRun
 	}
 	l.bind(r.e, ls)
 	l.step, l.track = step != "", true
-	l.chain = lc
+	l.chain, l.run = lc, r
 	return l
 }
 
@@ -51,7 +52,13 @@ func hasLegPolicies(lc *snapshot.LegChain) bool {
 // from the leg's goroutine only (snapshot.LegRun).
 type legRun struct {
 	cursor
+	run   *Run
 	chain *snapshot.LegChain
+	// kept is set once Keep kept the leg for its stream: last is then its
+	// final attempt, and the onChunk spans start under attempt.
+	kept    bool
+	last    filter.Leg
+	attempt emit.Span
 }
 
 var _ snapshot.LegRun = (*legRun)(nil)
@@ -161,20 +168,39 @@ func (l *legRun) OnUpstreamResponseBody(ctx context.Context, leg *filter.Leg) *f
 	return nil
 }
 
+// Keep readies the leg for the onChunk calls of its response's stream, when
+// it has a subscriber: they see leg, the final attempt, which Keep copies,
+// and their spans start under attempt.
+func (l *legRun) Keep(leg *filter.Leg, attempt emit.Span) bool {
+	if len(l.chain.Phases[phase.OnChunk]) == 0 {
+		return false
+	}
+	l.kept, l.last, l.attempt = true, *leg, attempt
+	l.rs.SetLeg(&l.last)
+	return true
+}
+
 // End finishes the leg: Finish on every leg Policy that ran and implements
 // filter.Finisher, in request order (class, scope, position), then the leg
 // state is released and the LegRun returned to its pool. End must be called
-// exactly once, after the leg's last attempt.
+// exactly once, after the leg's last attempt or, for one that Keep kept,
+// when its stream is over: it waits for an onChunk call in progress, and the
+// Chain calls none after it (LegStream.Ended).
 func (l *legRun) End(ctx context.Context) {
 	if l.rs == nil {
 		return
+	}
+	if l.kept {
+		mu := &l.run.chunkMu
+		mu.Lock()
+		defer mu.Unlock()
 	}
 	slices.SortStableFunc(l.ran, requestOrder)
 	l.finishRan(ctx, l.ran, false)
 	l.rs.Release()
 	e := l.e
 	l.reset()
-	l.chain = nil
+	l.run, l.chain, l.kept, l.last, l.attempt = nil, nil, false, filter.Leg{}, nil
 	e.legs.Put(l)
 }
 
@@ -207,6 +233,9 @@ func (noLeg) OnUpstreamResponseHeaders(context.Context, *filter.Leg) (bool, *fil
 
 // OnUpstreamResponseBody does nothing.
 func (noLeg) OnUpstreamResponseBody(context.Context, *filter.Leg) *filter.Response { return nil }
+
+// Keep keeps nothing: no Policy subscribes to onChunk.
+func (noLeg) Keep(*filter.Leg, emit.Span) bool { return false }
 
 // End does nothing.
 func (noLeg) End(context.Context) {}

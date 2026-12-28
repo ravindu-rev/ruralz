@@ -141,6 +141,8 @@ type Listener struct {
 	RequestBody  *Histogram
 	ResponseBody *Histogram
 	Active       *Gauge
+	// Sessions are indexed by protocol, as emit.ListenerMetrics.Session is.
+	Sessions map[int]*Histogram
 }
 
 // NewListener returns readable listener handles.
@@ -156,6 +158,11 @@ func NewListener() *Listener {
 			l.M.Conns[p][r] = &Counter{}
 		}
 	}
+	l.Sessions = make(map[int]*Histogram, emit.NumSessionProtocols)
+	for i := range l.M.Sessions {
+		h := &Histogram{}
+		l.M.Sessions[i], l.Sessions[emit.NumProtocols+i] = h, h
+	}
 	return l
 }
 
@@ -165,12 +172,14 @@ type RouteHandles struct {
 	Requests *StatusCounter
 	Duration *Histogram
 	Cache    [emit.NumCacheResults]*Counter
+	// Buffered is RouteMetrics.SSEBuffered.
+	Buffered *Counter
 }
 
 // NewRoute returns readable Route handles.
 func NewRoute() *RouteHandles {
-	r := &RouteHandles{Requests: &StatusCounter{}, Duration: &Histogram{}}
-	r.M = &emit.RouteMetrics{Requests: r.Requests, Duration: r.Duration}
+	r := &RouteHandles{Requests: &StatusCounter{}, Duration: &Histogram{}, Buffered: &Counter{}}
+	r.M = &emit.RouteMetrics{Requests: r.Requests, Duration: r.Duration, SSEBuffered: r.Buffered}
 	for i := range r.Cache {
 		r.Cache[i] = &Counter{}
 		r.M.Cache[i] = r.Cache[i]

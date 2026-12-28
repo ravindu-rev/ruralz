@@ -131,7 +131,10 @@ func (n *noopHandles) init() {
 			n.listener.Conns[p][r] = c
 		}
 	}
-	n.route = emit.RouteMetrics{Requests: noopStatus{}, Duration: hi}
+	for p := range n.listener.Sessions {
+		n.listener.Sessions[p] = hi
+	}
+	n.route = emit.RouteMetrics{Requests: noopStatus{}, Duration: hi, SSEBuffered: c}
 	for i := range n.route.Cache {
 		n.route.Cache[i] = c
 	}

@@ -305,29 +305,15 @@ func (t *Tracer) StartRouteMatch(ctx context.Context) (context.Context, emit.Spa
 
 // StartFilter starts ruralz.filter.<name> (INTERNAL) under the span in
 // ctx, which is the leg span for upstream-scoped Policies; spanName is
-// precomputed per snapshot (catalog.FilterSpanName). onLog creates no
+// precomputed per snapshot (catalog.FilterSpanName). The span is one call of
+// the Policy or, in onChunk, all its calls on one stream; onLog creates no
 // span.
 func (t *Tracer) StartFilter(ctx context.Context, spanName string, a emit.FilterAttrs) (context.Context, emit.Span) {
-	if a.Phase.String() == onLogPhase {
-		return ctx, noopSpan{}
-	}
-	return t.startPolicy(ctx, spanName, &a)
-}
-
-// StartChunk starts the span of one Policy's onChunk subscription on a
-// stream. It is the M3 extension point: no stream is served yet, so it has
-// no caller.
-func (t *Tracer) StartChunk(ctx context.Context, spanName string, a emit.FilterAttrs) (context.Context, emit.Span) {
-	return t.startPolicy(ctx, spanName, &a)
-}
-
-// startPolicy starts an INTERNAL Policy span under the span in ctx.
-func (t *Tracer) startPolicy(ctx context.Context, spanName string, a *emit.FilterAttrs) (context.Context, emit.Span) {
-	if !trace.SpanFromContext(ctx).IsRecording() {
+	if a.Phase.String() == onLogPhase || !trace.SpanFromContext(ctx).IsRecording() {
 		return ctx, noopSpan{}
 	}
 	sctx, s := t.start(ctx, spanName, kindFilter, t.internalOpts)
-	s.filterStart(a)
+	s.filterStart(&a)
 	return sctx, s
 }
 

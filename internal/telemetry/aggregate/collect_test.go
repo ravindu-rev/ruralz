@@ -92,6 +92,7 @@ func goldenRegistry(t testing.TB) *Registry {
 		}),
 		// Every Route is cached, so the golden covers the cache family.
 		CachedRoutes: []string{"orders", "users", "legacy"},
+		GatedRoutes:  []string{"orders"},
 	}
 	p1, b1 := admitBind(t, r, shape)
 	p1.Route("legacy").Requests.Inc(0, 200) // ends with the fold
@@ -105,6 +106,8 @@ func goldenRegistry(t testing.TB) *Registry {
 	pub := p2.Listener("public")
 	pub.Requests.Inc(0, emit.ProtoHTTP1, 200, emit.OriginUpstream)
 	pub.Requests.Inc(1, emit.ProtoHTTP2, 503, emit.OriginDependency)
+	pub.Requests.Inc(1, emit.ProtoSSE, 200, emit.OriginUpstream)
+	pub.Session(emit.ProtoSSE).Record(1, 45_000_000_000)
 	pub.GatewayDuration.Record(0, 120_000)
 	pub.RequestBody.Record(0, 512)
 	pub.ResponseBody.Record(2, 70_000)
@@ -123,6 +126,7 @@ func goldenRegistry(t testing.TB) *Registry {
 		Time:    epoch().Add(1500 * time.Millisecond),
 	})
 	orders.Cache[emit.CacheMiss].Add(0, 1)
+	orders.SSEBuffered.Add(0, 1)
 	p2.Route(Unmatched).Requests.Inc(0, 404)
 	up := p2.Upstream("orders-svc")
 	up.Attempts.Inc(0, 200, emit.ErrNone)

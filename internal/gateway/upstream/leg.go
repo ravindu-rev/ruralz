@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
@@ -124,7 +125,9 @@ const (
 // unchanged; its Body releases the bulkhead slot when closed or read to
 // the end. A leg without a response returns a *LegError with the code of
 // the selection rule (504 RZ-UP-003, 502 RZ-UP-007, RZ-UP-001, RZ-UP-002
-// or RZ-UP-004). Each attempt is one ruralz.upstream.<name> span and one
+// or RZ-UP-004). A leg whose Policies subscribe to onChunk goes on as the
+// response's Leg until the stream ends. Each attempt is one
+// ruralz.upstream.<name> span and one
 // ruralz_upstream_attempts_total count; its round trip and the reads of
 // the leg's response body are excluded from gateway-added time through
 // o.Excluder.
@@ -770,8 +773,9 @@ func (ls *legState) decide(in resilience.RetryInput) step {
 }
 
 // final returns the leg's response: the breaker counts the leg,
-// onUpstreamResponseBody runs, the leg's hooks end, and the body keeps
-// the attempt open until it is closed or read to the end.
+// onUpstreamResponseBody runs, the leg's hooks end unless a Policy waits for
+// the messages of the response (keep), and the body keeps the attempt open
+// until it is closed or read to the end.
 func (ls *legState) final(ctx context.Context, resp *http.Response, end attemptEnd) *snapshot.UpstreamResponse {
 	u := ls.u
 	o := ls.leg.Outcome(true, resilience.KindNone)
@@ -783,7 +787,7 @@ func (ls *legState) final(ctx context.Context, resp *http.Response, end attemptE
 	resp.Body = fb
 	ls.fleg.Response = resp
 	var replace *filter.Response
-	if ls.hooks != nil {
+	if ls.hooks != nil && ls.admitted(resp) {
 		// The body Phase runs on the leg context, since reading the body to
 		// its end finishes the attempt and cancels the attempt context,
 		// under the attempt's span, which stays open until the Phase ends:
@@ -815,17 +819,42 @@ func (ls *legState) final(ctx context.Context, resp *http.Response, end attemptE
 		// the attempt, if the Phase did not.
 		body = &joinedBody{ReadCloser: r.Body, attempt: fb}
 	}
+	kept := ls.keep(ctx, fb)
 	ls.endHooks(ctx)
 	rec.resp = snapshot.UpstreamResponse{
 		Status:   r.StatusCode,
 		Header:   r.Header,
 		Trailer:  r.Trailer,
 		Body:     body,
+		Leg:      kept,
 		Upstream: u.name,
 		Endpoint: ls.endpoint,
 		Attempts: o.Attempts,
 	}
 	return &rec.resp
+}
+
+// admitted reports whether the request takes in the response of a plain leg
+// (Outbound.Admit). onUpstreamResponseBody does not run on one it does not.
+func (ls *legState) admitted(resp *http.Response) bool {
+	admit := ls.o.Admit
+	return admit == nil || ls.t.Step != "" || admit(resp.StatusCode, resp.Header)
+}
+
+// keep hands the leg on when a Policy of it subscribes to onChunk, and
+// returns nil when none does. Whoever reads the response's messages ends the
+// leg, or closing fb does, the body of its last attempt, whose span stays
+// open until then: the onChunk spans are its children.
+func (ls *legState) keep(ctx context.Context, fb *finalBody) *snapshot.LegStream {
+	if ls.hooks == nil || !ls.hooks.Keep(&ls.fleg, fb.end.span) {
+		return nil
+	}
+	span := fb.end.span
+	fb.end.span = nil
+	kept := snapshot.NewLegStream(ls.hooks, func() { endSpan(span, fb.end.status, fb.end.errType) })
+	fb.endLeg = func() { kept.End(ctx) }
+	ls.hooks = nil
+	return kept
 }
 
 // generated ends the leg with a leg Filter's response.
@@ -1131,7 +1160,12 @@ type finalBody struct {
 	sized bool
 	// cut is the error of a body that was cut off (cutOff).
 	cut error
+	// endLeg ends a leg that outlived its attempts (legState.keep); nil for
+	// one that did not.
+	endLeg func()
 }
+
+var _ stream.Interrupter = (*finalBody)(nil)
 
 // Read reads the response body, as Upstream I/O; the first error (io.EOF
 // included) ends the attempt. The end of a body that was cut off is an
@@ -1173,16 +1207,24 @@ func (b *finalBody) cutOff() error {
 	return b.cut
 }
 
-// Close closes the response body and ends the attempt; the first Close
-// also recycles the request's header, which net/http no longer reads.
+// Close closes the response body and ends the attempt; the first Close also
+// ends a leg that waited for the body's messages, and then recycles the
+// request's header, which neither net/http nor a Policy reads any more.
 func (b *finalBody) Close() error {
 	err := b.rc.Close()
 	b.finish()
 	if b.closed.CompareAndSwap(false, true) {
+		if b.endLeg != nil {
+			b.endLeg()
+		}
 		b.end.recycle()
 	}
 	return err
 }
+
+// Interrupt implements stream.Interrupter: the end of the attempt's context
+// fails the read in progress and every later one.
+func (b *finalBody) Interrupt() { b.end.rec.dl.Cancel() }
 
 // finish ends the attempt once.
 func (b *finalBody) finish() {
@@ -1208,12 +1250,18 @@ type joinedBody struct {
 	attempt *finalBody
 }
 
+var _ stream.Interrupter = (*joinedBody)(nil)
+
 // Close closes the replacement and ends the attempt.
 func (b *joinedBody) Close() error {
 	err := b.ReadCloser.Close()
 	_ = b.attempt.Close()
 	return err
 }
+
+// Interrupt implements stream.Interrupter for a replacement that reads the
+// Upstream's body.
+func (b *joinedBody) Interrupt() { b.attempt.Interrupt() }
 
 // Trailer returns the trailer section of the Upstream's response
 // (finalBody.Trailer).

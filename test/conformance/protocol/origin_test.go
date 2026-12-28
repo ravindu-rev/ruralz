@@ -129,6 +129,13 @@ const (
 	bBig = "big"
 	// bVia answers with a Via field of its own.
 	bVia = "via"
+	// bEvents answers with an event stream: its header section at once, then
+	// each piece the test sends the case (origin.send), until one ends the
+	// response or the request ends.
+	bEvents = "events"
+	// bFlakyEvents answers 503 to the first attempt of a case and an event
+	// stream of two events to the next.
+	bFlakyEvents = "flaky-events"
 )
 
 // seen is what one request carried when it reached the origin.
@@ -161,6 +168,7 @@ type origin struct {
 	seen    map[string][]seen
 	changed chan struct{}
 	release map[string]chan struct{}
+	feeds   map[string]chan piece
 	held    map[string]int
 	peak    map[string]int
 
@@ -178,7 +186,7 @@ func startOrigin(t testing.TB, top *topology.Topology) *origin {
 	t.Helper()
 	o := &origin{
 		t: t, seen: map[string][]seen{}, changed: make(chan struct{}),
-		release: map[string]chan struct{}{}, held: map[string]int{}, peak: map[string]int{},
+		release: map[string]chan struct{}{}, feeds: map[string]chan piece{}, held: map[string]int{}, peak: map[string]int{},
 	}
 	for _, u := range upstreams() {
 		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -315,6 +323,52 @@ func (o *origin) releaseAll() {
 		default:
 			close(ch)
 		}
+	}
+}
+
+// holding counts a request of case id as held until done.
+func (o *origin) holding(id string) (done func()) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.held[id]++
+	o.peak[id] = max(o.peak[id], o.held[id])
+	o.signalLocked()
+	return func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.held[id]--
+		o.signalLocked()
+	}
+}
+
+// piece is one step of an event stream of the origin: text, which goes out at
+// once, and whether the response is over behind it, as a complete one (end) or
+// cut off (cut).
+type piece struct {
+	text     string
+	end, cut bool
+}
+
+// feed returns the channel the event stream of case id takes its pieces from.
+func (o *origin) feed(id string) chan piece {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	ch, ok := o.feeds[id]
+	if !ok {
+		ch = make(chan piece)
+		o.feeds[id] = ch
+	}
+	return ch
+}
+
+// send gives the event stream of case id its next piece, once the one before
+// went out.
+func (o *origin) send(ctx context.Context, id string, p piece) error {
+	select {
+	case o.feed(id) <- p:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("no event stream of %s takes a piece: %w", id, ctx.Err())
 	}
 }
 
@@ -508,25 +562,46 @@ func (o *origin) handler(u upstream) http.Handler {
 		}
 		s.Body, s.Trailer = body, r.Trailer.Clone()
 		attempt := o.record(id, s)
+		if behavior == bEvents {
+			o.events(w, r, id)
+			return
+		}
 		o.respond(w, r, u, behavior, attempt)
 	})
+}
+
+// eventStreamType is the media type of an event stream.
+const eventStreamType = "text/event-stream"
+
+// events answers with the event stream of case id, which holds the request
+// until a piece ends it or the request ends.
+func (o *origin) events(w http.ResponseWriter, r *http.Request, id string) {
+	defer o.holding(id)()
+	w.Header().Set("Content-Type", eventStreamType)
+	rc := http.NewResponseController(w)
+	_ = rc.Flush()
+	for feed := o.feed(id); ; {
+		select {
+		case p := <-feed:
+			_, _ = io.WriteString(w, p.text)
+			_ = rc.Flush()
+			switch {
+			case p.cut:
+				panic(http.ErrAbortHandler)
+			case p.end:
+				return
+			}
+		case <-r.Context().Done():
+			return
+		}
+	}
 }
 
 // hold records the request head, then waits for the case's release or the
 // request's end before answering 200.
 func (o *origin) hold(w http.ResponseWriter, r *http.Request, id string, s seen) {
 	ch := o.holdChan(id)
-	o.mu.Lock()
-	o.held[id]++
-	o.peak[id] = max(o.peak[id], o.held[id])
-	o.signalLocked()
-	o.mu.Unlock()
-	defer func() {
-		o.mu.Lock()
-		o.held[id]--
-		o.signalLocked()
-		o.mu.Unlock()
-	}()
+	defer o.holding(id)()
 	o.record(id, s)
 	select {
 	case <-ch:
@@ -612,6 +687,15 @@ func (o *origin) respond(w http.ResponseWriter, r *http.Request, u upstream, beh
 			return
 		}
 		_, _ = io.WriteString(w, "ok")
+	case bFlakyEvents:
+		if attempt == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		h.Set("Content-Type", eventStreamType)
+		_, _ = io.WriteString(w, "data: one\n\n")
+		_ = http.NewResponseController(w).Flush()
+		_, _ = io.WriteString(w, "data: two\n\n")
 	case bBig:
 		size, _ := strconv.Atoi(r.URL.Query().Get("size"))
 		h.Set("Content-Length", strconv.Itoa(size))

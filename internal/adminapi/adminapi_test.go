@@ -27,6 +27,8 @@ func golden(t *testing.T, name string) []byte {
 
 func ptr(s string) *string { return &s }
 
+func count(n int64) *int64 { return &n }
+
 func TestGoldens(t *testing.T) {
 	tests := []struct {
 		file string
@@ -51,6 +53,12 @@ func TestGoldens(t *testing.T) {
 			Time: "2026-09-26T12:00:01Z", TraceID: "4bf92f3577b34da6a3ce929d0e0e4736", Listener: "public",
 			Protocol: "http1", Route: "_unmatched", Method: "POST", Host: "api.example", Path: "/nowhere",
 			Status: 404, DurationMs: 0.05, RequestBytes: 12, ResponseBytes: 110,
+		}},
+		{"tap-event-session.json", TapEvent{
+			Time: "2026-09-26T12:00:02Z", TraceID: "4bf92f3577b34da6a3ce929d0e0e4736", Listener: "public",
+			Protocol: "sse", Route: "prices", Method: "GET", Host: "api.example", Path: "/prices",
+			Status: 200, DurationMs: 61000, ResponseBytes: 4096, MessagesIn: new(int64), MessagesOut: count(128),
+			Upstream: "quotes", Endpoint: "10.0.0.9:8080",
 		}},
 		{"tap-dropped.json", TapDropped{Dropped: 3}},
 		{"snapshots.json", Snapshots{

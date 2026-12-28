@@ -13,7 +13,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -190,7 +189,8 @@ func asKey(v any) any {
 }
 
 // buildOne compiles one attachment: its spec.when at the attachment's
-// site, its body needs and its Filter from the Policy type's Factory.
+// site, whether it gates and reads the request body, and its Filter from the
+// Policy type's Factory.
 func (b *build) buildOne(ctx context.Context, a *attachment) {
 	scope, phases := a.key.scope, a.key.phases
 	site := func(place expr.PlaceID) expr.Site { return b.c.d.Pipeline.PolicySite(a.res, place, nil, scope, phases) }
@@ -204,16 +204,6 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 			return
 		}
 		a.when = prg
-	}
-	if scope != phase.ScopeUpstream {
-		// A leg's own response body is gated by its Phase, below the client
-		// response this decides on.
-		gates, err := b.c.reg.GatesResponse(registry.Attachment{Policy: a.pol, Config: a.res.Config, Scope: scope}, phases, b.c.d.CEL)
-		if err != nil {
-			a.failed = &refusal{res: a.res, path: specPath("config"), err: fmt.Errorf("compile: body need of Policy %q: %w", a.key.policy, err)}
-			return
-		}
-		a.readsResponse = gates
 	}
 	fac, ok := b.c.d.Filters.Factory(a.pol.Spec.Type)
 	if !ok {
@@ -247,6 +237,11 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 	default:
 		a.filter = f
 		a.consumptive, _ = f.(filter.Consumptive)
+		jr, ok := f.(filter.JSONReader)
+		a.readsRequest = ok && jr.ReadsRequestJSON() || b.readsRequestBody(*a.res.ResourceID(), func(u *hub.CELUse) (expr.Site, bool) {
+			// The sites of the Policy's other scopes are other attachments'.
+			return b.c.d.Pipeline.PolicySite(a.res, u.Site.Place, u.Path, scope, phases), u.Site.Scope == scope
+		})
 	}
 }
 
