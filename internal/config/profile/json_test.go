@@ -84,6 +84,31 @@ func TestJSONErrors(t *testing.T) {
 	}
 }
 
+// TestExactNumbers keeps the text of integers that 64 bits do not hold, and
+// of -0, only where the caller asks for it.
+func TestExactNumbers(t *testing.T) {
+	const src = `{"a": 9223372036854775807, "b": 9223372036854775808, "c": -9223372036854775809, "d": -0, "e": 1e400}`
+	docs, diags, err := Parse(t.Context(), []byte(src), 0, "f.json", FormatJSON, Options{ExactNumbers: true})
+	if err != nil || len(diags) != 0 || len(docs) != 1 {
+		t.Fatalf("Parse = %d documents, %q, %v", len(docs), codes(diags), err)
+	}
+	for _, tt := range []struct {
+		field string
+		kind  tree.Kind
+		text  string
+	}{
+		{"a", tree.KindInt, "9223372036854775807"},
+		{"b", tree.KindFloat, "9223372036854775808"},
+		{"c", tree.KindFloat, "-9223372036854775809"},
+		{"d", tree.KindFloat, "-0"},
+		{"e", tree.KindFloat, "1e400"},
+	} {
+		if n, ok := docs[0].Root.Get(tt.field); !ok || n.Kind != tt.kind || n.Text != tt.text {
+			t.Errorf("%s = %+v, want %v %s", tt.field, n, tt.kind, tt.text)
+		}
+	}
+}
+
 // TestJSONDuplicates reports every duplicate name with both positions.
 func TestJSONDuplicates(t *testing.T) {
 	docs, diags := parseJSON(t, "{\"a\": 1,\n \"b\": {\"x\": 1, \"x\": 2},\n \"a\": 3, \"\\u0061\": 4}")

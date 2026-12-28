@@ -182,6 +182,15 @@ ruralz-control://{{ .Release.Name }}-control-stream.{{ .Release.Namespace }}.svc
 {{- end }}
 
 {{- /*
+ruralz.conversionWebhook is "true" in the chart of a release that serves more
+than one version of ruralz.io, whose ruralz-control answers the conversion
+requests of the API server on 8093, Planned (M3). It brings the port, its
+Service and the right to name that in the CustomResourceDefinitions.
+*/ -}}
+{{- define "ruralz.conversionWebhook" -}}
+{{- end }}
+
+{{- /*
 ruralz.helper is the rest of a container that runs the chart's helper
 program, which the ruralz-control image holds.
 */ -}}

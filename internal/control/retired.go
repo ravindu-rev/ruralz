@@ -169,13 +169,9 @@ func (r *replica) endService(ctx context.Context) {
 // leadUntilRetired runs every service's leader half for one term, or until
 // the Control Store holds the retirement record of this deployment: from
 // then on nothing polls a Git source, builds, promotes or writes a status
-// that the deployment in its place now writes.
+// that the deployment in its place now writes, and each service only ends what
+// it has outside of the deployment.
 func (r *replica) leadUntilRetired(term context.Context) {
-	select {
-	case <-r.retirement.committed:
-		return
-	default:
-	}
 	ctx, cancel := context.WithCancel(term)
 	defer cancel()
 	var watch sync.WaitGroup
@@ -186,7 +182,16 @@ func (r *replica) leadUntilRetired(term context.Context) {
 		case <-ctx.Done():
 		}
 	})
-	r.leadServices(ctx)
+	select {
+	case <-r.retirement.committed:
+	default:
+		r.leadServices(ctx)
+	}
 	cancel()
 	watch.Wait()
+	select {
+	case <-r.retirement.committed:
+		r.leaveServices(term)
+	default:
+	}
 }

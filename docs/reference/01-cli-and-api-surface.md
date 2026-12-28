@@ -717,7 +717,7 @@ The CLI's admin client follows these rules, whichever command calls it:
 
 ## Ruralz Control REST and gRPC APIs
 
-Besides [9902](#ruralz-control-admin-api-on-9902), Ruralz Control serves the REST API and Ruralz Console on 8090, the Control Stream on 8091 (never used by the CLI) and the peer layer on 8092.
+Besides [9902](#ruralz-control-admin-api-on-9902), Ruralz Control serves the REST API and Ruralz Console on 8090, the Control Stream on 8091 (never used by the CLI), the peer layer on 8092 and, Planned (M3), the conversion webhook on 8093, which only a Kubernetes API server calls.
 
 *Figure 4: surfaces commands call; dashed edges need Ruralz Control; version and completion are local.*
 
@@ -766,7 +766,7 @@ The REST API lives under `/api/v1/`, published as OpenAPI and additive within `v
 | `/api/v1/trust` with `/rotate`, `/anchor-sets`, `/root-links` | GET, POST | The trust root's chain, the accepted anchor set, the online keys and the next anchor set to sign; create the next online key; upload a root-signed anchor set or root link | Rotate: `admin`; uploads: `security-admin` with step-up; GET also the bootstrap credential and the chart's replacement Job token |
 | `/api/v1/drift` | GET, POST | Drift, critical first; `redeliver` or `quarantine` as `action` on a `nodeId` | `operator` |
 | `/api/v1/audit` with `/verify`, `/export` | GET | Entries newest first, `limit` (1 to 1,000, default 100) at a time from the `cursor` the previous page's `next` gives, filtered by `action`, `actor`, `since` and `until`; chain verification; NDJSON export oldest first | `auditor`, also for reads |
-| `/api/v1/sources` | GET | The Git branches Ruralz Control follows, each with the Environments built from it, its newest commit and the failure of its last fetch; how the Environment and Cluster definitions stand: the change that applies, the promotion that holds what waits for approval, and the diagnostics of a refused change | Read only |
+| `/api/v1/sources` | GET | The Git branches Ruralz Control follows, each with the Environments built from it, its newest commit and the failure of its last fetch; how the Environment and Cluster definitions stand: the change that applies, the promotion that holds what waits for approval, and the diagnostics of a refused change; Planned (M3), how each of the ten CRDs stands: its versions, the stored one, the conversion webhook it names, its status and what there is to do | Read only |
 | `/api/v1/changes` with `/files`, `/file`, `/validate` | GET, POST | Ruralz Console write-back to a Git branch of its own; the files of the Bundle an Environment is built from, at the tracked branch's newest commit or an earlier one, and one file's content; validation of an edit, which answers the diagnostics, digest and diff of its build and records nothing | `editor`; `/validate`: `viewer`, but `editor` with `online` |
 | `/api/v1/replicas`, `/api/v1/replicas/{serverId}` with `/transfer` | GET, POST, DELETE | Replicas with their peer addresses, versions, log indexes and configuration digests; one-time join token; voter removal; leadership transfer | `admin`, also for reads; DELETE: step-up; all but `/transfer` also the chart's replacement Job token, without step-up; POST of a join token also the bootstrap credential |
 | `/api/v1/replicas/health` | GET | Replica health: membership, leadership, version, whether each reports, the majority, the restore hold | Read only |
@@ -813,9 +813,13 @@ Semantics are in [Control Stream](../architecture/04-control-plane-and-gitops.md
 
 8092 is not public: it admits only replicas, relays (Planned (M4)) and the token `Join` of `ruralz control join` ([API authentication](#api-authentication)), authorizing by certificate role and rejecting Node certificates. The `postgres` Control Store, Planned (M4), leaves it unused.
 
+### Conversion webhook on 8093
+
+Planned (M3): `POST /convert` answers a `ConversionReview` of `apiextensions.k8s.io/v1`, the request by which a Kubernetes API server converts an object of the CRDs from one version to another. 8093 serves nothing else, and no command calls it ([Conversion webhook](../architecture/04-control-plane-and-gitops.md#conversion-webhook)).
+
 ## API authentication
 
-Every surface denies by default; only `/healthz` and `/readyz` MAY be open (pack section 8.4; [Trust boundaries](../architecture/01-system-overview.md#trust-boundaries) TB-5, TB-6, TB-9, TB-11).
+Every surface denies by default; only `/healthz`, `/readyz` and, Planned (M3), the conversion webhook MAY be open (pack section 8.4; [Trust boundaries](../architecture/01-system-overview.md#trust-boundaries) TB-5, TB-6, TB-7, TB-9, TB-11).
 
 | Surface | Port | Credential | Authorization | On failure | Planned |
 |---|---|---|---|---|---|
@@ -827,6 +831,7 @@ Every surface denies by default; only `/healthz` and `/readyz` MAY be open (pack
 | Control Stream `Enroll` | 8091 | One-time token, or in Kubernetes a projected service account token whose issuer, audience and subject an `enrollment.serviceAccounts[]` entry of Ruralz Control's process configuration admits, over TLS with a pinned server CA (TB-5) | One Cluster: the token's, or the entry's `cluster`; a one-time token is consumed | `RZ-CP-001` (token rejected), `RZ-CP-002` (`node.id` already enrolled), `RZ-CP-010` (a service account token whose issuer's keys cannot be read now; retry); lockout per source address and the token's Cluster ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)) | |
 | Control Stream `Stream` (including renewal) | 8091 | Per-Node certificate (mTLS), the only source of `node.id` | That Node and its Cluster | `RZ-CP-002`, `RZ-CP-003` | |
 | Peer layer | 8092 | Peer or relay certificate (mTLS); one-time `admin` token for `Join` over the peer CA the token pins (TB-11; OQ-control-plane-and-gitops-15) | Class by certificate role | Connection refused | Relay Planned (M4) |
+| Conversion webhook | 8093 | None, since the Kubernetes API server presents none by default; TLS 1.3 with a certificate of the server CA, which the CRDs name (TB-7) | Converts the objects of a request, and reads, keeps and writes none | A `ConversionReview` that says `Failed`, or an HTTP error for a request that is none | Planned (M3) |
 
 ### Admin API
 

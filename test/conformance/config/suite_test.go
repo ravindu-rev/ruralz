@@ -22,7 +22,8 @@
 //     check after the digest (nodePath).
 //   - ruralz-control: its Revision builder over a Control Store, with the
 //     definitions of the case, for a commit of a Git source, a push, and the
-//     objects of a namespace (controlPath). Each reports what the build
+//     objects of a namespace, applied in the version that is stored and in
+//     the one served beside it (controlPath). Each reports what the build
 //     records or the push answers.
 //
 // They report the same diagnostics for the stages all of them run. The
@@ -43,6 +44,8 @@
 // The corpus is written in ruralz/v1alpha1. TestGoldenConversion migrates its
 // golden Bundles and the examples to ruralz/v1beta1 and back, on a pipeline
 // that serves both, and holds what the trees give to the same files.
+// TestGoldenObjects has the conversion webhook of ruralz-control do the same
+// with their resources as Kubernetes objects.
 //
 // # Regeneration
 //

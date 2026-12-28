@@ -93,6 +93,24 @@ func (r *replica) address(port int) string {
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(r.ports[port]))
 }
 
+// advertise is the address by which the other replicas know this one: that of
+// its Pod in a Kubernetes cluster.
+func (r *replica) advertise() string {
+	if k := r.d.kubernetes; k != nil {
+		return k.pod(r)
+	}
+	return r.address(control.PortPeer)
+}
+
+// dial opens a connection of the replica.
+func (r *replica) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	address, err := r.d.resolve(address) //nolint:contextcheck // the harness asks the pods on the test's context.
+	if err != nil {
+		return nil, err
+	}
+	return r.link.dial(ctx, network, address)
+}
+
 // start starts the replica's process, or starts it again.
 func (r *replica) start(t *testing.T) {
 	t.Helper()
@@ -104,6 +122,7 @@ func (r *replica) start(t *testing.T) {
 	r.elected.Store(false)
 	registered := make(chan chan<- os.Signal, 1)
 	exit := make(chan int, 1)
+	runs := r.d.runs
 	o := control.Options{
 		Getenv: func(k string) string { return r.env[k] },
 		Clock:  r.d.clk,
@@ -120,13 +139,22 @@ func (r *replica) start(t *testing.T) {
 		Raft: func(c *raft.Config) {
 			c.HeartbeatTimeout, c.ElectionTimeout, c.LeaderLeaseTimeout = electionTimeout, electionTimeout, electionTimeout
 			c.CommitTimeout = 5 * time.Millisecond
-			c.Dial = r.link.dial
+			c.Dial = r.dial
 			c.Logger = slog.New(elections{Handler: c.Logger.Handler(), elected: &r.elected})
+			if runs.version != "" {
+				c.BinaryVersion = runs.version
+			}
 		},
 		Stream:             r.d.tap.wrap(r),
 		Embedded:           true,
 		PasswordIterations: passwordIterations,
 		RegistryCAs:        r.d.registryCAs,
+		Dial:               r.dial,
+		Serving:            runs.serving,
+		Releases:           runs.releases,
+	}
+	if r.d.kubernetes != nil {
+		o.ServiceAccountDir = r.d.kubernetes.account
 	}
 	go func() { exit <- control.RunWith(context.Background(), nil, r.log, r.log, o) }()
 	r.sigs, r.exit, r.member = <-registered, exit, true

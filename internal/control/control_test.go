@@ -79,8 +79,10 @@ type harness struct {
 	// system roots.
 	registryCAs *x509.CertPool
 	// pods is the Kubernetes cluster the replicas made next run in, nil for
-	// none.
-	pods *kubernetes
+	// none, and chart the deployment of the Helm chart there that they are of,
+	// nil for none.
+	pods  *kubernetes
+	chart *release
 	// tweak changes the options of the replicas that start next; nil
 	// changes nothing.
 	tweak func(*Options)
@@ -120,6 +122,9 @@ type node struct {
 	// pod is the service account directory of the replica's Pod, "" outside
 	// Kubernetes.
 	pod string
+	// address is the peer address of a replica of the Helm chart, "" of
+	// another one, which advertises its loopback port.
+	address string
 }
 
 // newNode prepares a replica with a fresh data directory, a configuration
@@ -133,6 +138,9 @@ func (h *harness) newNode(extra string) *node {
 	n.env = map[string]string{EnvConfig: n.cfgFile, EnvDataDir: n.dir, "RURALZ_ADMIN_TOKEN_FILE": h.token}
 	if h.pods != nil {
 		h.pods.host(n)
+	}
+	if h.chart != nil {
+		h.chart.host(n)
 	}
 	h.t.Cleanup(func() {
 		if out := n.out.String(); h.t.Failed() && out != "" {
@@ -152,7 +160,27 @@ func (n *node) writeConfig(extra string) {
 }
 
 // advertise is the replica's peer address.
-func (n *node) advertise() string { return "127.0.0.1:" + n.peerPort }
+func (n *node) advertise() string {
+	if n.address != "" {
+		return n.address
+	}
+	return "127.0.0.1:" + n.peerPort
+}
+
+// host is the name in the replica's certificates.
+func (n *node) host() string {
+	host, _, _ := net.SplitHostPort(n.advertise())
+	return host
+}
+
+// joinClient returns the client by which another replica joins.
+func (h *harness) joinClient() join.Client {
+	c := join.Client{Clock: h.clk}
+	if h.chart != nil {
+		c.Dial = h.chart.dial
+	}
+	return c
+}
 
 // options are the replica's dependencies: its settings, the harness's
 // clock, loopback ports with 8092 fixed, and fast raft timing.
@@ -180,6 +208,9 @@ func (n *node) options() Options {
 		ServiceAccountDir: n.pod, RegistryCAs: n.h.registryCAs,
 		// The race detector makes the hashes of a real count take seconds.
 		PasswordIterations: 1000,
+	}
+	if n.h.chart != nil {
+		n.h.chart.options(n, &o)
 	}
 	if n.h.tweak != nil {
 		n.h.tweak(&o)

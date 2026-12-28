@@ -63,6 +63,18 @@
 // written by a server-side apply under the client's user agent, held to the
 // resourceVersion the condition is about.
 //
+// # Definitions
+//
+// Definitions reads CustomResourceDefinitions by name and writes their
+// spec.conversion, which names the conversion webhook of Ruralz Control
+// (docs/architecture/04-control-plane-and-gitops.md "Conversion webhook"). It
+// needs get and patch on those definitions, which a ClusterRole can grant by
+// their names. The write is a server-side apply under a field manager of its
+// own, and a merge patch where it takes the webhook out, held to the
+// resourceVersion of the definition it was decided on.
+// Objects.Reads tells whether the API server reads an object in a version,
+// for which it calls that webhook unless the version is the stored one.
+//
 // # Token issuer
 //
 // TokenIssuer is the API server as the issuer of its cluster's service

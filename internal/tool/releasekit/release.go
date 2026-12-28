@@ -198,8 +198,8 @@ func imageSpecs() []imageSpec {
 			// its image holds both too.
 			Name: "ruralz-control", Description: "Ruralz Control", Binaries: []string{"ruralz-control", "ruralz", "ruralz-control-kube"},
 			// The API with Ruralz Console, the Control Stream, the replicas'
-			// Raft and the admin API.
-			Ports: []string{"8090/tcp", "8091/tcp", "8092/tcp", "9902/tcp"},
+			// Raft, the conversion webhook and the admin API.
+			Ports: []string{"8090/tcp", "8091/tcp", "8092/tcp", "8093/tcp", "9902/tcp"},
 		},
 	}
 }

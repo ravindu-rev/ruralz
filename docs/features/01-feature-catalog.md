@@ -97,7 +97,7 @@ Ruralz treats configuration as code: a Bundle in Git is validated, rendered, dif
 | Graphviz DOT export | 0.2.0 | `ruralz bundle export dot` emits a DOT graph of `Route`, `Policy` and `Upstream` resources | [CLI and API surface: Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports) |
 | Plugin project scaffolding | 0.2.0 | `ruralz plugin init` scaffolds a `Plugin` project with the Rust or TinyGo PDK; TypeScript Planned (M3), C# Planned (M4) | [WASM plugin system: SDK matrix](../architecture/05-wasm-plugin-system.md#sdk-matrix) |
 | Plugin build, test and publishing | 0.2.0 | `ruralz plugin build` compiles to WASM for Plugin ABI v1; `ruralz plugin test` runs on the same wazero host as `ruralzd`; `ruralz plugin push` publishes and signs; `ruralz plugin inspect` shows ABI, Phases and Capabilities | [WASM plugin system: Plugin commands](../architecture/05-wasm-plugin-system.md#plugin-commands) |
-| Kubernetes CRDs and Helm chart | 0.2.0 | CRDs in `ruralz.io/v1alpha1` mirroring every kind, and a Helm chart ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Configuration model: Kubernetes mapping](../architecture/02-configuration-model.md#kubernetes-mapping) |
+| Kubernetes CRDs and Helm chart | 0.2.0 | CRDs in `ruralz.io/v1alpha1` and, Planned (M3), `ruralz.io/v1beta1`, mirroring every kind, and a Helm chart ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Configuration model: Kubernetes mapping](../architecture/02-configuration-model.md#kubernetes-mapping) |
 
 ## Request and response transformation
 

@@ -173,15 +173,19 @@ func (j *jsonParser) object(n *tree.Node) error {
 }
 
 // number types a JSON number: an integer literal is KindInt in normalized
-// decimal (-0 is 0) and must fit in int64, as YAML integers must; any
-// other literal is KindFloat with its exact text, already RFC 8259
-// syntax.
+// decimal (-0 is 0) and must fit in int64, as YAML integers must, unless
+// ExactNumbers keeps its text; any other literal is KindFloat with its exact
+// text, already RFC 8259 syntax.
 func (j *jsonParser) number(n *tree.Node, lit string) {
 	if strings.ContainsAny(lit, ".eE") {
 		n.Kind, n.Text = tree.KindFloat, lit
 		return
 	}
 	text, ok := normalizeInt(lit)
+	if j.p.opts.ExactNumbers && (!ok || text != lit) {
+		n.Kind, n.Text = tree.KindFloat, lit
+		return
+	}
 	if !ok {
 		j.p.add(j.p.errorAt(codeSchema, n.Pos, "integer "+clip(lit)+" is outside the 64-bit range (not representable in the JSON data model)"))
 		j.failed = true

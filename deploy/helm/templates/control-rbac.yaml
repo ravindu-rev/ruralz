@@ -4,7 +4,8 @@ SPDX-License-Identifier: Apache-2.0
 
 The service account of ruralz-control and the rights of its CRD source: a
 Role in each bound namespace for the kinds of a Bundle, and a ClusterRole
-for the cluster-scoped Environment and Cluster kinds.
+for the cluster-scoped Environment and Cluster kinds and for the
+CustomResourceDefinitions, whose conversion webhook the leader names.
 */ -}}
 {{- if .Values.control.enabled }}
 {{- $root := . }}
@@ -56,7 +57,8 @@ subjects:
     name: {{ $name }}
     namespace: {{ $root.Release.Namespace }}
 {{- end }}
-{{- if and $crd.bindings $crd.controlKinds }}
+{{- $webhook := include "ruralz.conversionWebhook" . }}
+{{- if and $crd.bindings (or $crd.controlKinds $webhook) }}
 ---
 # Cluster-scoped, so its name holds the release's namespace.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -66,12 +68,31 @@ metadata:
   labels:
     {{- include "ruralz.labels" $labels | nindent 4 }}
 rules:
+  {{- if $crd.controlKinds }}
   - apiGroups: ["ruralz.io"]
     resources: [environments, clusters]
     verbs: [list, watch]
   - apiGroups: ["ruralz.io"]
     resources: [environments/status, clusters/status]
     verbs: [patch]
+  {{- end }}
+  {{- if $webhook }}
+  # These ten by name, and no other definition of the cluster.
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: [customresourcedefinitions]
+    resourceNames:
+      - gateways.ruralz.io
+      - routes.ruralz.io
+      - upstreams.ruralz.io
+      - policies.ruralz.io
+      - plugins.ruralz.io
+      - consumers.ruralz.io
+      - aiproviders.ruralz.io
+      - aimodels.ruralz.io
+      - environments.ruralz.io
+      - clusters.ruralz.io
+    verbs: [get, patch]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

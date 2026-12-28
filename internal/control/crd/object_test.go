@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cel"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
@@ -23,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // testTime is when every test starts.
@@ -106,7 +108,8 @@ func TestEntryChangedIsTheNewestChange(t *testing.T) {
 
 func TestKindsAreTheGeneratedDefinitions(t *testing.T) {
 	// Every kind of deploy/crds/ruralz-crds.yaml is read under the plural,
-	// group, version and scope it is generated with.
+	// group and scope it is generated with, in the version that is stored,
+	// however many are served.
 	data, err := os.ReadFile("../../../deploy/crds/ruralz-crds.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -126,13 +129,19 @@ func TestKindsAreTheGeneratedDefinitions(t *testing.T) {
 			}
 			return n.Text
 		}
+		var stored []string
 		versions, _ := spec.Get("versions")
-		if len(versions.Items) != 1 {
-			t.Fatalf("%d versions, want 1", len(versions.Items))
+		for _, v := range versions.Items {
+			if storage, _ := v.Get("storage"); storage.Bool {
+				name, _ := v.Get("name")
+				stored = append(stored, name.Text)
+			}
 		}
-		version, _ := versions.Items[0].Get("name")
 		k := get("names", "kind")
-		generated[k] = kube.Resource{Group: get("group"), Version: version.Text, Kind: k, Plural: get("names", "plural")}
+		if len(stored) != 1 {
+			t.Fatalf("%s is stored in the versions %v, want one", k, stored)
+		}
+		generated[k] = kube.Resource{Group: get("group"), Version: stored[0], Kind: k, Plural: get("names", "plural")}
 		scopes[k] = get("scope")
 	}
 	if n := len(bundleKinds()) + len(controlKinds()); len(generated) != n {
@@ -162,7 +171,7 @@ func TestAssemble(t *testing.T) {
 		{"two Gateways", []*entry{gateway("a"), gateway("b"), route}, "---\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, err := assemble(t.Context(), tc.entries)
+			f, err := assemble(t.Context(), tc.entries, convert.Default())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -183,10 +192,24 @@ func TestAssemble(t *testing.T) {
 		})
 	}
 
+	// An object that does not convert to the successor of its version stays as
+	// it is, for the pipeline to refuse.
+	conv, err := convert.NewRegistry(convert.Lifecycle{APIVersions: map[string]convert.Notice{
+		v1alpha1.APIVersion: {Removal: "9.9.0", Replacement: v1beta1.APIVersion},
+	}}, convert.V1alpha1(), convert.V1beta1())
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := newEntry(v1alpha1.KindRoute, kube.Object{Name: "broken", Spec: []byte(`{`)})
+	f, err := assemble(t.Context(), []*entry{route, broken}, conv)
+	if err != nil || string(f["routes/broken.json"]) != string(broken.text) || string(f["routes/orders.json"]) != strings.Replace(string(route.text), "v1alpha1", "v1beta1", 1) {
+		t.Errorf("in the successor of their version the files are %s and %s, %v", f["routes/broken.json"], f["routes/orders.json"], err)
+	}
+
 	// A Gateway the YAML form cannot hold stays as its JSON text, for the
 	// pipeline to refuse with a location in the root file.
 	deep := newEntry(v1alpha1.KindGateway, kube.Object{Name: "deep", Spec: []byte(strings.Repeat(`{"a":`, 70) + "1" + strings.Repeat("}", 70))})
-	f, err := assemble(t.Context(), []*entry{deep})
+	f, err = assemble(t.Context(), []*entry{deep}, convert.Default())
 	if err != nil || string(f[loader.RootFile]) != string(deep.text)+"\n" {
 		t.Errorf("a Gateway nested too deep is %q, %v, want its JSON", f[loader.RootFile], err)
 	}
@@ -257,7 +280,7 @@ func assembled(t *testing.T, objects map[v1alpha1.Kind][]kube.Object) Files {
 		}
 	}
 	slices.SortFunc(entries, func(a, b *entry) int { return compareIDs(a.id, b.id) })
-	files, err := assemble(t.Context(), entries)
+	files, err := assemble(t.Context(), entries, convert.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +390,7 @@ func TestNamespaceHasNoOverlays(t *testing.T) {
 // assembledGateway returns the files of a namespace that holds a Gateway.
 func assembledGateway(t *testing.T) Files {
 	t.Helper()
-	files, err := assemble(t.Context(), []*entry{newEntry(v1alpha1.KindGateway, kube.Object{Name: "shop", Spec: []byte(`{"listeners":[{"name":"http","port":8080,"protocol":"http"}]}`)})})
+	files, err := assemble(t.Context(), []*entry{newEntry(v1alpha1.KindGateway, kube.Object{Name: "shop", Spec: []byte(`{"listeners":[{"name":"http","port":8080,"protocol":"http"}]}`)})}, convert.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

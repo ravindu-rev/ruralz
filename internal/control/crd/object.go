@@ -11,19 +11,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
+	"github.com/ravindu-rev/ruralz/internal/config/render"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// group is the API group of the CustomResourceDefinitions: Kubernetes
+// Group is the API group of the CustomResourceDefinitions: Kubernetes
 // refuses the Bundle's ruralz, a group without a dot
 // (docs/architecture/02-configuration-model.md "Kubernetes mapping").
-const group = "ruralz.io"
+const Group = "ruralz.io"
 
 // kind is a kind a CRD source reads, with its plural in
 // deploy/crds/ruralz-crds.yaml.
@@ -52,11 +54,28 @@ func controlKinds() []kind {
 	return []kind{{v1alpha1.KindEnvironment, "environments"}, {v1alpha1.KindCluster, "clusters"}}
 }
 
-// resource returns the kind as the API server serves it: the Bundle's
-// version of the kind in the group of the CustomResourceDefinitions.
+// Resources returns the ten kinds as the API server serves them to a CRD
+// source, those of a namespace and those of the cluster. Each one's String is
+// the name of its CustomResourceDefinition.
+func Resources() (namespaced, cluster []kube.Resource) {
+	for _, k := range bundleKinds() {
+		namespaced = append(namespaced, k.resource())
+	}
+	for _, k := range controlKinds() {
+		cluster = append(cluster, k.resource())
+	}
+	return namespaced, cluster
+}
+
+// resource returns the kind as the API server serves it, in the version it
+// stores: the Bundle's version of the kind in the group of the
+// CustomResourceDefinitions. Objects are read in no other version, so that a
+// source does not depend on the conversion webhook, which the same replicas
+// serve, and every release reads the same through an upgrade and back
+// (docs/architecture/04-control-plane-and-gitops.md "CRD sources").
 func (k kind) resource() kube.Resource {
 	_, version, _ := strings.Cut(v1alpha1.APIVersion, "/")
-	return kube.Resource{Group: group, Version: version, Kind: string(k.name), Plural: k.plural}
+	return kube.Resource{Group: Group, Version: version, Kind: string(k.name), Plural: k.plural}
 }
 
 // entry is an object of a set, translated to the Bundle form: only the
@@ -150,16 +169,32 @@ func (e *entry) path() string {
 // assemble returns a namespace's objects as the files of a Bundle. The
 // root file is there without a Gateway too, and holds each one when there
 // are more, so the pipeline counts them (RZ-CFG-016).
-func assemble(ctx context.Context, entries []*entry) (Files, error) {
+//
+// The objects are read in the version the API server stores, whichever one
+// their authors wrote them in, and the API server warns an author of a
+// deprecated one. Once conv serves the successor of the stored version they
+// are assembled in that, so that no build warns of what no author can change.
+func assemble(ctx context.Context, entries []*entry, conv *convert.Registry) (Files, error) {
 	files := make(Files, len(entries)+1)
+	successor := conv.Successor(v1alpha1.APIVersion)
 	var root bytes.Buffer
 	for _, e := range entries {
-		p := e.path()
+		text, p := e.text, e.path()
+		if successor != "" {
+			out, _, err := render.ConvertObject(ctx, text, successor, conv)
+			if err != nil {
+				return nil, err
+			}
+			// One that does not convert stays: the build says what it is.
+			if out != nil {
+				text = out
+			}
+		}
 		if p != loader.RootFile {
-			files[p] = e.text
+			files[p] = text
 			continue
 		}
-		text, err := yamlOf(ctx, e.text)
+		text, err := yamlOf(ctx, text)
 		if err != nil {
 			return nil, err
 		}

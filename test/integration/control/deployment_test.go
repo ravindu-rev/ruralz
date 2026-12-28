@@ -6,10 +6,12 @@
 package control_test
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -64,6 +66,11 @@ type site struct {
 	// serving is what every Node serves of the roadmap; nil is what this
 	// build serves.
 	serving *milestone.Serving
+	// runs is the release of Ruralz Control that a replica is from its next
+	// start on, and kubernetes the cluster that the deployment is in; nil for
+	// replicas on hosts of their own.
+	runs       product
+	kubernetes *kubernetes
 	// deployments are those of Ruralz Control that were set up here, and
 	// nodes the Nodes.
 	deployments []*deployment
@@ -143,6 +150,9 @@ func (s *site) close(t *testing.T) {
 			r.ended(t)
 		}
 	}
+	if s.kubernetes != nil {
+		s.kubernetes.Close()
+	}
 	s.tap.checkAnswers(t)
 	if !t.Failed() {
 		return
@@ -221,11 +231,17 @@ func (s *site) newDeployment(t *testing.T, name, more string, bundles ...binding
 			d: d, name: fmt.Sprintf("%s-%d", name, i+1), dir: filepath.Join(dir, "data"), config: filepath.Join(dir, "ruralz-control.yaml"),
 			log: &logBuffer{}, link: newLink(), ports: map[int]int{},
 		}
-		for _, p := range []int{control.PortAPI, control.PortStream, control.PortPeer, control.PortAdmin} {
+		for _, p := range []int{control.PortAPI, control.PortStream, control.PortPeer, control.PortWebhook, control.PortAdmin} {
 			r.ports[p] = proc.FreePort(s.owner)
 		}
 		r.env = map[string]string{control.EnvConfig: r.config, control.EnvDataDir: r.dir, "RURALZ_ADMIN_TOKEN_FILE": s.adminToken}
+		if s.kubernetes != nil {
+			maps.Copy(r.env, s.kubernetes.Env())
+		}
 		d.replicas = append(d.replicas, r)
+	}
+	if s.kubernetes != nil {
+		s.kubernetes.d = d
 	}
 	kek := make([]byte, keys.KEKSize)
 	_, _ = rand.Read(kek)
@@ -266,7 +282,7 @@ func (s *site) bringUp(t *testing.T, name, more string, bundles ...binding) *dep
 	t.Helper()
 	d := s.newDeployment(t, name, more, bundles...)
 	first := d.replicas[0]
-	first.env[control.EnvAdvertise] = first.address(control.PortPeer)
+	first.env[control.EnvAdvertise] = first.advertise()
 	first.start(t)
 	d.hire(t)
 	d.anchor(t)
@@ -364,6 +380,9 @@ type member struct {
 	Address    string `json:"address"`
 	Membership string `json:"membership"`
 	Leader     bool   `json:"leader"`
+	// AppliedIndex is that of its Control Store at LastReport.
+	AppliedIndex uint64    `json:"appliedIndex"`
+	LastReport   time.Time `json:"lastReport"`
 }
 
 // members lists the replicas of the membership.
@@ -386,13 +405,34 @@ func (d *deployment) join(t *testing.T, r *replica) {
 	d.staff.root.call(t, http.MethodPost, "/api/v1/replicas", nil, &minted)
 	token := filepath.Join(t.TempDir(), "join-token")
 	writeFile(t, token, minted.Token+"\n")
-	d.must(t, nil, nil, "control", "join", "--data-dir", r.dir, "--peer", d.leader(t).address(control.PortPeer),
-		"--advertise", r.address(control.PortPeer), "--join-token-file", token)
+	d.must(t, nil, nil, "control", "join", "--data-dir", r.dir, "--peer", d.leader(t).advertise(),
+		"--advertise", r.advertise(), "--join-token-file", token)
 	r.start(t)
 	d.clk.until(t, "replica "+r.name+" to vote and serve", 0, func() bool {
 		return r.ready() && slices.ContainsFunc(d.members(t), func(m member) bool {
-			return m.Address == r.address(control.PortPeer) && m.Membership == "voter"
+			return m.Address == r.advertise() && m.Membership == "voter"
 		})
+	})
+}
+
+// restart starts a replica again and waits until it is ready and has caught up
+// with the others, as an operator does before the next one.
+func (d *deployment) restart(t *testing.T, r *replica) {
+	t.Helper()
+	began, reached := d.clk.Now(), uint64(0)
+	r.start(t)
+	d.clk.until(t, "replica "+r.name+" to be ready and to catch up", 0, func() bool {
+		if !r.ready() {
+			return false
+		}
+		all := d.members(t)
+		if slices.ContainsFunc(all, func(m member) bool { return !m.LastReport.After(began) }) {
+			return false
+		}
+		if reached == 0 {
+			reached = slices.MaxFunc(all, func(a, b member) int { return cmp.Compare(a.AppliedIndex, b.AppliedIndex) }).AppliedIndex
+		}
+		return slices.ContainsFunc(all, func(m member) bool { return m.Address == r.advertise() && m.AppliedIndex >= reached })
 	})
 }
 

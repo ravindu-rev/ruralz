@@ -52,7 +52,7 @@ func (n *node) client(t *testing.T) *apiClient {
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	return &apiClient{t: t, n: n, http: &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13, Time: n.h.clk.Now},
+		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: n.host(), MinVersion: tls.VersionTLS13, Time: n.h.clk.Now},
 	}}}
 }
 

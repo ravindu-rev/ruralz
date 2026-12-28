@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,6 +37,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/sourcetree"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/testkit/gitserver"
@@ -147,9 +149,12 @@ func (c controlCase) sum() [sha256.Size]byte {
 // whose pipeline takes a while to compile, one that links the stand-ins, and
 // the Control Store of the run under way.
 type control struct {
-	s                *suite
-	store            runStore
-	release, standIn *builder.Builder
+	s     *suite
+	store runStore
+	// release is the builder of this release, preview that of a build which
+	// serves the milestone in progress and with it two apiVersions, and
+	// standIn that of the stand-ins.
+	release, preview, standIn *builder.Builder
 	// views check the Environments a namespace holds, compiled once.
 	views *schemaview.Set
 
@@ -172,7 +177,12 @@ func newControl(s *suite, si *standIns) (*control, error) {
 	if c.release, err = builder.New(o); err != nil {
 		return nil, err
 	}
-	o.Schemas, o.Views, o.Converters = si.schemas, si.views, si.conv
+	serving := milestone.Preview()
+	o.Serving = &serving
+	if c.preview, err = builder.New(o); err != nil {
+		return nil, err
+	}
+	o.Serving, o.Schemas, o.Views, o.Converters = nil, si.schemas, si.views, si.conv
 	c.standIn, err = builder.New(o)
 	return c, err
 }
@@ -189,6 +199,14 @@ func (c *control) open(in controlCase, clk *clocktest.Fake) (*controlstoretest.S
 	}
 	c.store.Store(store)
 	return store, b
+}
+
+// openPreview starts a run as open does, with the builder that serves the
+// milestone in progress. No release's version serves all that it does either.
+func (c *control) openPreview(clk *clocktest.Fake) (*controlstoretest.Store, *builder.Builder) {
+	store := controlstoretest.NewAt(clk, controlstore.Version{})
+	c.store.Store(store)
+	return store, c.preview
 }
 
 // runStore is the Control Store of the run under way.
@@ -288,9 +306,10 @@ func (p *controlPath) validate(ctx context.Context, r run) (outcome, error) {
 func (c *control) paths(t testing.TB) []runner {
 	if c.t != t {
 		c.t, c.joined = t, []runner{
-			&controlPath{s: c.s, t: t, from: "a commit", build: c.fromCommit(t)},
+			&controlPath{s: c.s, t: t, from: "a commit", build: c.fromCommit(t, nil)},
 			&controlPath{s: c.s, t: t, from: "a push", build: c.fromPush, single: true},
-			&controlPath{s: c.s, t: t, from: "the objects of a namespace", build: c.fromNamespace(t), holds: c.s.inNamespace},
+			&controlPath{s: c.s, t: t, from: "the objects of a namespace", build: c.fromNamespace(t, storedVersion), holds: c.s.inNamespace},
+			&controlPath{s: c.s, t: t, from: "the objects of a namespace in " + laterVersion, build: c.fromNamespace(t, laterVersion), holds: c.s.inNamespace},
 		}
 	}
 	return c.joined
@@ -299,13 +318,16 @@ func (c *control) paths(t testing.TB) []runner {
 // fromCommit builds cases as the Git source does
 // (docs/architecture/04-control-plane-and-gitops.md "GitOps model"): each is
 // the first commit of a repository of its own, whose control/ the source
-// applies and whose bundle/ it builds for every Environment.
-func (c *control) fromCommit(t testing.TB) func(context.Context, controlCase, run) (map[string]outcome, error) {
+// applies and whose bundle/ it builds for every Environment. Requests to the
+// Git server go to intercept first, unless it is nil
+// (gitserver.Server.Intercept).
+func (c *control) fromCommit(t testing.TB, intercept func(http.ResponseWriter, *http.Request) bool) func(context.Context, controlCase, run) (map[string]outcome, error) {
 	var server *gitserver.Server
 	n := 0
 	return func(ctx context.Context, in controlCase, _ run) (map[string]outcome, error) {
 		if server == nil {
 			server = gitserver.Start(t, gitserver.Options{}) //nolint:contextcheck // the server serves the later cases too.
+			server.Intercept(intercept)
 		}
 		n++
 		repo := "case-" + strconv.Itoa(n)
@@ -337,7 +359,7 @@ func (c *control) fromCommit(t testing.TB) func(context.Context, controlCase, ru
 			<-done
 		}()
 		var out map[string]outcome
-		err = awaitRecords(ctx, store, nil, func(v controlstore.View) (ok bool, err error) {
+		err = awaitRecords(ctx, store, clk, func(v controlstore.View) (ok bool, err error) {
 			out, ok, err = recorded(v, fleet.SourceGit, commit, in.environments)
 			return ok, err
 		})
@@ -346,15 +368,12 @@ func (c *control) fromCommit(t testing.TB) func(context.Context, controlCase, ru
 }
 
 // awaitRecords waits until done holds of the committed state, while a
-// second of clk passes with every millisecond: nothing a run waits for
-// takes real time, and a nil clk stands still.
+// second of clk passes with every millisecond, so what a source waits for,
+// such as the next try after a fetch that failed, takes no real time. No
+// source limits a call of its own on clk.
 func awaitRecords(ctx context.Context, store *controlstoretest.Store, clk *clocktest.Fake, done func(controlstore.View) (bool, error)) error {
-	var tick <-chan time.Time
-	if clk != nil {
-		ticker := time.NewTicker(time.Millisecond)
-		defer ticker.Stop()
-		tick = ticker.C
-	}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
 	for {
 		changed := store.Changed()
 		var ok bool
@@ -364,11 +383,38 @@ func awaitRecords(ctx context.Context, store *controlstoretest.Store, clk *clock
 		}
 		select {
 		case <-changed:
-		case <-tick:
+		case <-ticker.C:
 			clk.Advance(time.Second)
 		case <-ctx.Done():
 			return fmt.Errorf("ruralz-control records no outcome: %w", context.Cause(ctx))
 		}
+	}
+}
+
+// TestCommitIsFetchedAgain: a run whose first fetches fail, as on a machine
+// that has no socket left for a moment, ends as every other one, since the
+// time that the Git source waits before the next one passes.
+func TestCommitIsFetchedAgain(t *testing.T) {
+	s := mustSuite(t)
+	var asked atomic.Int32
+	p := &controlPath{s: s, t: t, from: "a commit", build: s.control.fromCommit(t, func(w http.ResponseWriter, _ *http.Request) bool {
+		if asked.Add(1) > 3 {
+			return false
+		}
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return true
+	})}
+	r := run{bundle: filepath.Join(examplesWith(t, s), shopRestBundle)}
+	got, err := p.validate(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := cliPath{s}.validate(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.digest != want.digest || got.digest == "" || asked.Load() < 4 {
+		t.Errorf("digest %q after %d requests, want %q after 4 or more", got.digest, asked.Load(), want.digest)
 	}
 }
 

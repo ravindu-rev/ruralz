@@ -109,7 +109,7 @@ func (h *harness) joined(t *testing.T, n *node, extra string) *node {
 		t.Fatal(err)
 	}
 	second := h.newNode(extra)
-	res, err := join.Client{Clock: h.clk}.JoinDir(t.Context(), replicadir.Dir{Root: second.dir}, tok.String(), "", second.advertise())
+	res, err := h.joinClient().JoinDir(t.Context(), replicadir.Dir{Root: second.dir}, tok.String(), "", second.advertise())
 	if err != nil {
 		t.Fatal(err)
 	}

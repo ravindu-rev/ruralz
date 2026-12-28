@@ -7,7 +7,6 @@ package chart
 
 import (
 	"maps"
-	"net"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -29,13 +28,14 @@ type cluster struct {
 // newCluster starts the API of the release's namespace.
 func newCluster(t *testing.T) cluster {
 	t.Helper()
-	return newClusterOn(t, nil)
+	return newClusterOf(t, kubeapi.Options{})
 }
 
-// newClusterOn starts the API as newCluster does, on ln unless it is nil.
-func newClusterOn(t *testing.T, ln net.Listener) cluster {
+// newClusterOf starts the API as newCluster does, with these options.
+func newClusterOf(t *testing.T, o kubeapi.Options) cluster {
 	t.Helper()
-	s, err := kubeapi.New(kubeapi.Options{Namespace: namespace, Listener: ln})
+	o.Namespace = namespace
+	s, err := kubeapi.New(o)
 	if err != nil {
 		t.Fatal(err)
 	}

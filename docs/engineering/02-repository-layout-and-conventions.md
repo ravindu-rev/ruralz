@@ -193,7 +193,7 @@ L8    cmd/ruralzd -> gateway    cmd/ruralz -> cli    cmd/ruralz-control -> contr
       cmd/ruralz-control-kube -> chart
 L7    gateway (Run)    cli (root)    control (Run)    chart (Run)
 L6    gateway/{reload,lkg,source,session,enrollment}    cli/{ai,bundle,launch,dev,control,plugin,testrun}
-      control/{gitops,crd,stream,rest}
+      control/{gitops,crd,conversion,stream,rest}
 L5    config/pipeline    gateway/{handler,handover,compile}    filter/builtin    filter/builtin/checks
       cli/{node,rollout,envflags}    control/{builder,rollout}
 L4    config/{loader,validate,diff,render,delta}    gateway/{composition,drain,replay}    gateway/upstream/forward
@@ -465,14 +465,14 @@ The Configuration model publishes one JSON Schema (draft 2020-12) per apiVersion
 | Generator | `internal/tool/schemagen`, invoked by a `//go:generate` directive in the `doc.go` of each package |
 | Output path | `authoring.schema.json` and `rendered.schema.json` in `api/schema/ruralz/<version>/`, each holding one definition per kind. The run of `pkg/config/v1alpha1`, whose field set the hub has, also writes the served-feature table `internal/config/registry/planned_gen.go`, from the `+ruralz:planned` markers |
 | Embedding | Package `api/schema` embeds the files of every apiVersion with `go:embed`, so every source-loading path validates against identical bytes; `internal/config/convert` says which apiVersions a build serves ([Release milestone and tracks](#release-milestone-and-tracks)) |
-| Derived output | `deploy/crds/ruralz-crds.yaml` and `deploy/crds/control-only-checks.md`, from the rendered view of `ruralz/v1alpha1` ([Kubernetes definitions](#kubernetes-definitions)) |
+| Derived output | `deploy/crds/ruralz-crds.yaml` and `deploy/crds/control-only-checks.md`, which the run of `pkg/config/v1alpha1` writes from the rendered view of every apiVersion the release serves ([Kubernetes definitions](#kubernetes-definitions)) |
 | Published | Committed under `api/schema/` and embedded in every binary; the two files of each apiVersion a release serves also ship with it ([Release artifacts](04-release-versioning-and-compatibility.md)); their `$id` uses a Revington-owned domain, an identifier that no binary fetches ([apiVersion lifecycle](04-release-versioning-and-compatibility.md#apiversion-lifecycle-and-deprecation-windows)) |
 
 An apiVersion is a source package and an output directory of its own, and no package uses a type of another. The hub, whose Go types are those of `pkg/config/v1alpha1`, and the conversions stay in `internal/config/hub` and `internal/config/convert`, because the hub is never public ([Configuration model](../architecture/02-configuration-model.md#hub-and-spoke-conversion)).
 
 The packages of `ruralz/v1alpha1` and `ruralz/v1beta1` declare the same kinds, fields, types, defaults and checks, so a resource converts between the two as it stands. A change to one package is therefore made in the other too, all but the schema level: the fields of an apiVersion's first release are level 0, so `pkg/config/v1beta1` holds no `+ruralz:since` until a release has shipped `ruralz/v1beta1`. `TestVersionsAgree` compares the two packages, descriptions and markers included, and names the file, the field and the edit that make them agree. `go generate ./pkg/config/...` then regenerates both versions, and one commit holds both packages with their output.
 
-*Figure 2: the Go types of each apiVersion generate its two schema views, and those of `ruralz/v1alpha1` the served-feature table and the Kubernetes definitions too.*
+*Figure 2: the Go types of each apiVersion generate its two schema views, those of `ruralz/v1alpha1` the served-feature table too, and the served views the Kubernetes definitions.*
 
 ```mermaid
 flowchart LR
@@ -497,7 +497,7 @@ flowchart LR
   emb --> bins
   table --> bins
   auth --> eds
-  rend -- "v1alpha1" --> crd
+  rend -- "served versions" --> crd
   gen -.-> drift
 ```
 
@@ -542,7 +542,7 @@ Markers on a type declaration apply to its definition; markers on a field apply 
 | HTTP/3 | `http3` | `+ruralz:planned=M3:http3` | `Planned (M3: HTTP/3)` |
 
 - An item is served once `Release` reaches its milestone, or its track is in the list. The served-feature table, the Policy type registry, the CLI command table, the languages of `ruralz plugin init` and `ruralz plugin build` and the case members and protocols of `ruralz test run` all decide by this one rule, and the message that refuses an item names its milestone and track in the form of the document tag.
-- The table of apiVersions in `internal/config/convert` follows the same rule. An apiVersion the build does not serve is refused like an unknown one, with RZ-CFG-007, and everything that lists apiVersions holds the served ones alone: the hint of that error, `ruralz version`, the schema levels a Node advertises, the targets of `ruralz bundle render --api-version`, and the schema files and notes of a release ([Release artifacts](04-release-versioning-and-compatibility.md#release-artifacts)).
+- The table of apiVersions in `internal/config/convert` follows the same rule. An apiVersion the build does not serve is refused like an unknown one, with RZ-CFG-007, and everything that lists apiVersions holds the served ones alone: the hint of that error, `ruralz version`, the schema levels a Node advertises, the targets of `ruralz bundle render --api-version`, the versions of the [Kubernetes definitions](#kubernetes-definitions), whether `ruralz-control` serves the [conversion webhook](../architecture/04-control-plane-and-gitops.md#conversion-webhook), and the schema files and notes of a release ([Release artifacts](04-release-versioning-and-compatibility.md#release-artifacts)). The Helm chart reads no Go constant: its named template `ruralz.conversionWebhook` says whether the chart has the objects of the webhook, and a test of its suite fails while that and the release differ.
 - An item several tracks need carries the tag of the one that exits first, in the order of the table and of [Steps](../roadmap/02-steps.md).
 - An M3 item outside the four tracks, such as the TypeScript PDK or `ruralz/v1beta1`, names no track, and is served when M3 exits.
 - The change that adds a track to the list also removes its markers, from every source package, and its tags. When M3 exits, `Release` becomes 3 and the list is empty again.
@@ -597,7 +597,7 @@ type PolicySpec struct {
 
 ### Kubernetes definitions
 
-From the rendered view of `ruralz/v1alpha1` schemagen writes `deploy/crds/ruralz-crds.yaml`, one `CustomResourceDefinition` per kind, and `deploy/crds/control-only-checks.md`, the list of every check those definitions do not hold with its reason ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). Kubernetes takes only a structural schema ([source](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#specifying-a-structural-schema)), so each construct of the view has one form there. A construct or keyword without a row here fails generation, so no check is lost in silence.
+From the rendered view of every apiVersion the release serves schemagen writes `deploy/crds/ruralz-crds.yaml`, one `CustomResourceDefinition` per kind with an entry per version, and `deploy/crds/control-only-checks.md`, the list of every check those definitions do not hold with its reason ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). Kubernetes takes only a structural schema ([source](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#specifying-a-structural-schema)), so each construct of the view has one form there. A construct or keyword without a row here fails generation, so no check is lost in silence.
 
 | Rendered view | `CustomResourceDefinition` |
 |---|---|
@@ -612,9 +612,9 @@ From the rendered view of `ruralz/v1alpha1` schemagen writes `deploy/crds/ruralz
 | `x-ruralz-ref`, `x-ruralz-cel`, `x-ruralz-since`, and a `config` schema chosen by `Policy.spec.type` | A row of `control-only-checks.md` |
 | `x-ruralz-impact`, `x-ruralz-secret` | Dropped: they drive diffs and rendering, and a secret field's own schema already takes only a `secretRef` |
 
-The API server refuses a definition with a rule it estimates above 10,000,000 cost units over all the values the rule runs on, or with rules above 100,000,000 together ([source](https://github.com/kubernetes/apiextensions-apiserver/blob/v0.37.4/pkg/apis/apiextensions/validation/validation.go)). schemagen bounds each rule from above by the terms of that estimate, with a list or map without a maximum holding whatever a 3 MiB request can. A rule over a limit becomes a row of `control-only-checks.md`, and so does one the API server cannot run or schemagen cannot bound: one that reads a variable other than `self` or content stored without a schema, compares whole lists or objects, builds a map, or calls a function other than `has`, `size`, `startsWith`, `endsWith`, `contains`, `matches` and the list macros.
+The API server refuses a definition with a rule it estimates above 10,000,000 cost units over all the values the rule runs on, or with rules above 100,000,000 together in one version ([source](https://github.com/kubernetes/apiextensions-apiserver/blob/v0.37.4/pkg/apis/apiextensions/validation/validation.go)). schemagen bounds each rule from above by the terms of that estimate, with a list or map without a maximum holding whatever a 3 MiB request can. A rule over a limit becomes a row of `control-only-checks.md`, and so does one the API server cannot run or schemagen cannot bound: one that reads a variable other than `self` or content stored without a schema, compares whole lists or objects, builds a map, or calls a function other than `has`, `size`, `startsWith`, `endsWith`, `contains`, `matches` and the list macros.
 
-The envelope of each definition follows ADR-0016: names, scope, category, the `status` subresource with its conditions, `conversion.strategy: None` and printer columns, which show a kind's main field, then `Accepted`, `Programmed` and the age. Strings that a YAML 1.1 reader such as `kubectl` would take for booleans (`yes`, `on`) are quoted. Each definition stays below the 262,144 bytes that a client-side `kubectl apply` can keep in its annotation ([source](https://github.com/kubernetes/apimachinery/blob/v0.38.0/pkg/api/validation/objectmeta.go)).
+The envelope of each definition follows ADR-0016: names, scope, category, the `status` subresource with its conditions, and printer columns, which show a kind's main field, then `Accepted`, `Programmed` and the age. With one version it says `conversion.strategy: None`; with several, Planned (M3), objects are stored in `ruralz.io/v1alpha1`, a deprecated version names in its `deprecationWarning` what RZ-CFG-025 does, the release that removes it and its successor, and the definition leaves `conversion` out, so that an apply keeps the webhook the leader of Ruralz Control names there. Strings that a YAML 1.1 reader such as `kubectl` would take for booleans (`yes`, `on`) are quoted. Each definition stays below the 262,144 bytes that a client-side `kubectl apply` can keep in its annotation ([source](https://github.com/kubernetes/apimachinery/blob/v0.38.0/pkg/api/validation/objectmeta.go)). The tests of schemagen hold the committed definitions and those of the whole milestone in progress, which they generate, to every rule of this section.
 
 ### Generator rules
 

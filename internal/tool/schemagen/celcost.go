@@ -22,7 +22,7 @@ const (
 	celRequestBytes = 3 << 20
 	// celRuleBudget is the largest estimate of one rule over every value
 	// it runs on, and celCRDBudget the largest sum over the rules of one
-	// CustomResourceDefinition.
+	// version of a CustomResourceDefinition.
 	celRuleBudget = 10_000_000
 	celCRDBudget  = 100_000_000
 

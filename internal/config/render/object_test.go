@@ -52,6 +52,59 @@ func TestConvertObject(t *testing.T) {
 	}
 }
 
+// storedOddity is what the API server may hold and no Bundle: numbers past 64
+// bits, a minus zero, null, a control character, a field nobody defines and
+// the annotation that a later release's converter left.
+const storedOddity = `{"metadata":{"name":"p","annotations":{"ruralz.io/conversion-data":"{}"}},"kind":"Policy",` +
+	`"spec":{"type":"plugin","config":{"a":100000000000000000000,"b":-0,"c":null,"d":"\u0000","e":-9223372036854775809}},"apiVersion":"ruralz.io/v1beta1","unknown":{}}`
+
+// TestConvertObjectKeepsStoredObjects converts objects no Bundle may hold: a
+// webhook that refused them would keep the API server from reading them.
+// Between versions with the same fields nothing changes but the apiVersion, to
+// the byte; a converter that rewrites the object keeps every value too.
+func TestConvertObjectKeepsStoredObjects(t *testing.T) {
+	const alpha = "ruralz.io/v1alpha1"
+	rewriting, err := convert.NewRegistry(convert.Lifecycle{}, convert.V1alpha1(), knowing{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaced := "\n{ \"apiVersion\" :\t\"ruralz.io/v1beta1\", \"kind\": \"Route\", \"spec\": { } }\n"
+	for _, tt := range []struct {
+		name, object string
+		conv         *convert.Registry
+		want         string
+	}{
+		{"versions with the same fields", storedOddity, preview(), strings.Replace(storedOddity, "ruralz.io/v1beta1", alpha, 1)},
+		{"white space", spaced, preview(), strings.Replace(spaced, "ruralz.io/v1beta1", alpha, 1)},
+		{"a converter", storedOddity, rewriting, strings.NewReplacer(
+			"ruralz.io/v1beta1", alpha, `,"annotations":{"ruralz.io/conversion-data":"{}"}`, "", `"unknown"`, `"known"`,
+			"100000000000000000000", "100000000000000000000.0", `"b":-0`, `"b":-0.0`, "775809", "775809.0",
+		).Replace(storedOddity)},
+	} {
+		got, ds, err := ConvertObject(t.Context(), []byte(tt.object), alpha, tt.conv)
+		if err != nil || len(ds) > 0 || string(got) != tt.want {
+			t.Errorf("%s: ConvertObject =\n%s\n%s%v, want\n%s", tt.name, got, diagText(t, ds), err, tt.want)
+		}
+	}
+}
+
+// knowing is a ruralz/v1beta1 converter whose field unknown is known in the
+// hub.
+type knowing struct{}
+
+func (knowing) APIVersion() string { return v1beta1.APIVersion }
+
+func (knowing) ToHub(_ string, doc *tree.Node, _ bool) (*tree.Node, diag.List) {
+	for i := range doc.Members {
+		if doc.Members[i].Key == "unknown" {
+			doc.Members[i].Key = "known"
+		}
+	}
+	return doc, nil
+}
+
+func (knowing) FromHub(_ string, doc *tree.Node, _ bool) (*tree.Node, diag.List) { return doc, nil }
+
 // refusing is a ruralz/v1beta1 converter that warns of every object, and
 // refuses one that names an Upstream "bad".
 type refusing struct{}
@@ -90,6 +143,12 @@ func TestConvertObjectFindings(t *testing.T) {
 	}{
 		{"no JSON", `{"apiVersion": }`, beta, preview(), []string{"- error RZ-CFG-001: invalid JSON: invalid character at start of value"}},
 		{"no object", `[]`, beta, preview(), []string{"- error RZ-CFG-005: a resource must be a mapping"}},
+		{"a cut object", `{"apiVersion":"ruralz.io/v1alpha1","kind":"Route"`, beta, preview(), []string{"- error RZ-CFG-001: invalid JSON: unexpected end of input"}},
+		{"two apiVersions", `{"apiVersion":"ruralz.io/v1alpha1","kind":"Route","apiVersion":"ruralz.io/v1beta1"}`, beta, preview(), []string{
+			`- error RZ-CFG-002: duplicate key "apiVersion"`,
+		}},
+		{"an apiVersion that is no string", `{"apiVersion":1,"kind":"Route"}`, beta, preview(), []string{`- error RZ-CFG-007 apiVersion: apiVersion ""` + served}},
+		{"an empty kind", `{"apiVersion":"ruralz.io/v1alpha1","kind":""}`, beta, preview(), []string{"- error RZ-CFG-007 kind: kind is required"}},
 		{"no kind", `{"apiVersion":"ruralz.io/v1alpha1"}`, beta, preview(), []string{"- error RZ-CFG-007 kind: kind is required"}},
 		{"no apiVersion", `{"kind":"Route","metadata":{"name":"r"}}`, beta, preview(), []string{`- error RZ-CFG-007 Route/r apiVersion: apiVersion ""` + served}},
 		{"an unserved apiVersion", strings.Replace(route(""), "v1alpha1", "v9", 1), beta, preview(), []string{`- error RZ-CFG-007 Route/r apiVersion: apiVersion "ruralz/v9"` + served}},

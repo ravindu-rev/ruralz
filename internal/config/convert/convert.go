@@ -189,6 +189,13 @@ type Lifecycle struct {
 //	return Lifecycle{APIVersions: map[string]Notice{v1alpha1.APIVersion: {Removal: "<release>", Replacement: v1beta1.APIVersion}}}
 func lifecycle() Lifecycle { return Lifecycle{} }
 
+// Deprecated returns the notice of a deprecated apiVersion in the release's
+// deprecation table, and false for one that is not deprecated.
+func Deprecated(apiVersion string) (Notice, bool) {
+	n, ok := lifecycle().APIVersions[apiVersion]
+	return n, ok
+}
+
 // clone returns a deep copy, so a Registry never shares the caller's maps.
 func (lc Lifecycle) clone() Lifecycle {
 	out := Lifecycle{APIVersions: maps.Clone(lc.APIVersions)}
@@ -294,6 +301,28 @@ func (r *Registry) Serves(apiVersion string) bool {
 func (r *Registry) Converter(apiVersion string) (Converter, bool) {
 	c, ok := r.byVersion[apiVersion]
 	return c, ok
+}
+
+// Alike reports that r serves both apiVersions and that each has the hub's
+// fields as they are, so that a resource converts from one to the other by
+// its apiVersion alone.
+func (r *Registry) Alike(a, b string) bool {
+	for _, v := range []string{a, b} {
+		if _, ok := r.byVersion[v].(identity); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// Successor returns the apiVersion that the deprecation table names in place
+// of apiVersion, "" for one that is not deprecated and while r does not serve
+// the other.
+func (r *Registry) Successor(apiVersion string) string {
+	if n := r.lifecycle.APIVersions[apiVersion]; r.Serves(n.Replacement) {
+		return n.Replacement
+	}
+	return ""
 }
 
 // CheckServed reports an apiVersion no converter serves as RZ-CFG-007 at

@@ -10,6 +10,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/builder"
+	"github.com/ravindu-rev/ruralz/internal/control/conversion"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/gitops"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
@@ -29,6 +30,10 @@ type GitOps struct {
 	// configuration names an Environment: a push reaches it although it
 	// requires approval.
 	AllowUngated func(environment string) bool
+	// CustomResources returns how the CustomResourceDefinitions of the
+	// Kubernetes cluster stand, on the leader of a deployment that reads their
+	// objects; nil knows of none.
+	CustomResources func() []conversion.State
 }
 
 // gitOps returns the access to the sources; a server without one serves no
@@ -50,11 +55,13 @@ func sourcesResource() resource {
 	}
 }
 
-// sourceList is the tracked branches, that of git.url first, and the state
-// of the Environment and Cluster definitions per kind of source.
+// sourceList is the tracked branches, that of git.url first, the state of the
+// Environment and Cluster definitions per kind of source, and the
+// CustomResourceDefinitions that define the objects of the CRD source.
 type sourceList struct {
-	Git         []trackedBranch   `json:"git"`
-	Definitions []definitionState `json:"definitions"`
+	Git                       []trackedBranch   `json:"git"`
+	Definitions               []definitionState `json:"definitions"`
+	CustomResourceDefinitions []customResource  `json:"customResourceDefinitions,omitempty"`
 }
 
 // trackedBranch is a branch Ruralz Control follows.
@@ -89,6 +96,20 @@ type definitionState struct {
 	// Code and Diagnostics say why a change applies nothing.
 	Code        string          `json:"code,omitempty"`
 	Diagnostics json.RawMessage `json:"diagnostics,omitempty"`
+}
+
+// customResource is how a CustomResourceDefinition stands.
+type customResource struct {
+	Name string `json:"name"`
+	// Versions are those it serves, and Storage the one its objects are stored
+	// in.
+	Versions []string `json:"versions"`
+	Storage  string   `json:"storage,omitempty"`
+	// Webhook is what its spec.conversion names: a Service, as
+	// NAMESPACE/NAME, or a URL.
+	Webhook string            `json:"webhook,omitempty"`
+	Status  conversion.Status `json:"status"`
+	Message string            `json:"message,omitempty"`
 }
 
 // listSources lists the sources.
@@ -126,6 +147,13 @@ func (s *Server) listSources(w http.ResponseWriter, _ *request) error {
 	}
 	if failed != nil {
 		return failed
+	}
+	if g.CustomResources != nil {
+		for _, d := range g.CustomResources() {
+			out.CustomResourceDefinitions = append(out.CustomResourceDefinitions, customResource{
+				Name: d.Name, Versions: append([]string{}, d.Versions...), Storage: d.Storage, Webhook: d.Webhook, Status: d.Status, Message: d.Message,
+			})
+		}
 	}
 	return writeJSON(w, http.StatusOK, out)
 }

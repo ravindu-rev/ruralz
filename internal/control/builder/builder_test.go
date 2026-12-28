@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
-	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
@@ -611,10 +610,29 @@ func newVersionRig(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t, func(r *rig, o *Options) {
 		o.Store = controlstoretest.NewAt(r.clk, controlstore.Version{Major: 0, Minor: 3})
-		o.Converters = convert.DefaultFor(milestone.Preview())
+		serving := milestone.Preview()
+		o.Serving = &serving
+		o.Releases = append(releases(), Release{Version: controlstore.Version{Major: 0, Minor: 4}, Levels: map[string]int{v1alpha1.APIVersion: 2, v1beta1.APIVersion: 0}})
 	})
-	r.releases = append(releases(), release{version: controlstore.Version{Major: 0, Minor: 4}, levels: map[string]int{v1alpha1.APIVersion: 2, v1beta1.APIVersion: 0}})
 	return r
+}
+
+// TestConverters: a source converts what it reads between the apiVersions
+// that a render reads, which another one joins once the upgrade to the
+// release that serves it is finalized.
+func TestConverters(t *testing.T) {
+	r := newVersionRig(t)
+	serves := func(want ...string) {
+		t.Helper()
+		if c, err := r.Converters(); err != nil || !slices.Equal(c.Served(), want) {
+			t.Errorf("Converters = %v, %v, want those of %v", c.Served(), err, want)
+		}
+	}
+	serves(v1alpha1.APIVersion)
+	if err := r.store.Advance(); err != nil {
+		t.Fatal(err)
+	}
+	serves(v1alpha1.APIVersion, v1beta1.APIVersion)
 }
 
 // TestBuildNewVersion builds from no source in an apiVersion that the
@@ -701,10 +719,10 @@ func TestLevelsOf(t *testing.T) {
 		}
 	}
 	all := releases()
-	if last := all[len(all)-1]; !maps.Equal(last.levels, own) {
-		t.Errorf("the newest row of releases is %s with levels %v, and this release serves %v: a release that raises a level or first serves an apiVersion adds its row", last.version, last.levels, own)
+	if last := all[len(all)-1]; !maps.Equal(last.Levels, own) {
+		t.Errorf("the newest row of releases is %s with levels %v, and this release serves %v: a release that raises a level or first serves an apiVersion adds its row", last.Version, last.Levels, own)
 	}
-	if !slices.IsSortedFunc(all, func(a, b release) int { return a.version.Compare(b.version) }) {
+	if !slices.IsSortedFunc(all, func(a, b Release) int { return a.Version.Compare(b.Version) }) {
 		t.Error("releases is not in version order")
 	}
 }

@@ -118,7 +118,7 @@ EXPOSE 8080/tcp 8443/tcp 8443/udp 9901/tcp
 ENTRYPOINT ["/usr/local/bin/ruralzd"]
 
 # The REST API and Ruralz Console, the Control Stream, replication and join,
-# then the admin API.
+# the conversion webhook of the Kubernetes definitions, then the admin API.
 FROM scratch AS ruralz-control
 ARG TARGETARCH
 ARG VERSION=0.0.0-dev
@@ -146,5 +146,5 @@ LABEL org.opencontainers.image.title="ruralz-control" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${COMMIT}"
 USER 65532:65532
-EXPOSE 8090/tcp 8091/tcp 8092/tcp 9902/tcp
+EXPOSE 8090/tcp 8091/tcp 8092/tcp 8093/tcp 9902/tcp
 ENTRYPOINT ["/usr/local/bin/ruralz-control"]

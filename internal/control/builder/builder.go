@@ -38,6 +38,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -108,6 +109,13 @@ type Options struct {
 	Schemas    *schemaidx.Set
 	Views      *schemaview.Set
 	Converters *convert.Registry
+	// Serving is pipeline.Options' too: what the build serves; nil is
+	// milestone.Current().
+	Serving *milestone.Serving
+	// Releases are the releases that decide the levels under a Control Store
+	// version, oldest first; nil is those up to this one. A test of an upgrade
+	// to a release that is not made yet adds its row.
+	Releases []Release
 }
 
 // Builder builds and records Revisions. It is safe for concurrent use.
@@ -117,8 +125,8 @@ type Builder struct {
 	p    *pipeline.Pipeline
 	enc  *canonical.Encoder
 	diff *diff.Engine
-	// releases are the rows of releases().
-	releases []release
+	// releases are Options.Releases.
+	releases []Release
 	// renders holds the renders of requests; records the one change of
 	// builds, Revisions and signatures under way, so what it read of the
 	// Control Store still holds when it commits.
@@ -142,6 +150,9 @@ func New(o Options) (*Builder, error) {
 	if o.Failed == nil {
 		o.Failed = func(string, string) {}
 	}
+	if o.Releases == nil {
+		o.Releases = releases()
+	}
 	c, err := cel.New()
 	if err != nil {
 		return nil, fmt.Errorf("builder: %w", err)
@@ -150,7 +161,7 @@ func New(o Options) (*Builder, error) {
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(),
 		PolicyArtifacts: o.PolicyArtifacts, PluginArtifacts: o.PluginArtifacts, Plugins: pluginhost.Checker{Clock: o.Clock},
 		Pinned: checks.Pinned(), PinnedImages: o.PinnedImages,
-		CEL: c, Workers: o.Workers, Now: o.Clock.Now, Schemas: o.Schemas, Views: o.Views, Converters: o.Converters,
+		CEL: c, Workers: o.Workers, Now: o.Clock.Now, Schemas: o.Schemas, Views: o.Views, Converters: o.Converters, Serving: o.Serving,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("builder: %w", err)
@@ -160,7 +171,7 @@ func New(o Options) (*Builder, error) {
 		return nil, fmt.Errorf("builder: %w", err)
 	}
 	return &Builder{
-		o: o, log: o.Logger.With(slog.String(catalog.KeyComponent, "builder")), p: p, enc: canonical.NewEncoder(p.HubIndex()), diff: d, releases: releases(),
+		o: o, log: o.Logger.With(slog.String(catalog.KeyComponent, "builder")), p: p, enc: canonical.NewEncoder(p.HubIndex()), diff: d, releases: o.Releases,
 		renders: make(chan struct{}, Renders), records: make(chan struct{}, 1),
 	}, nil
 }

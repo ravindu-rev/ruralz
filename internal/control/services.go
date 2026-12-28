@@ -22,6 +22,9 @@ type service struct {
 	run func(ctx context.Context)
 	// lead runs on the leader for one term; nil runs nothing.
 	lead func(ctx context.Context)
+	// leave runs on the leader instead of lead once the deployment is
+	// retired, and ends what the service has outside of it; nil runs nothing.
+	leave func(ctx context.Context)
 	// status answers, on the leader, the status-forwarding kinds the
 	// service's replicas send over 8092.
 	status map[string]statusHandler
@@ -46,6 +49,7 @@ func (r *replica) buildServices() ([]service, error) {
 		r.streamService,
 		r.gitService,
 		r.crdService,
+		r.conversionService,
 		r.rolloutService,
 		r.relayService,
 	} {
@@ -74,6 +78,18 @@ func (r *replica) leadServices(term context.Context) {
 	for _, s := range r.services {
 		if s.lead != nil {
 			wg.Go(func() { s.lead(term) })
+		}
+	}
+	wg.Wait()
+}
+
+// leaveServices has every service of a retired deployment end what it has
+// outside of it, and returns once each did or the term ended.
+func (r *replica) leaveServices(term context.Context) {
+	var wg sync.WaitGroup
+	for _, s := range r.services {
+		if s.leave != nil {
+			wg.Go(func() { s.leave(term) })
 		}
 	}
 	wg.Wait()

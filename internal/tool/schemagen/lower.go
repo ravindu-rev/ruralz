@@ -13,8 +13,9 @@ import (
 	"strings"
 )
 
-// lowering rewrites definitions of the rendered view as the Kubernetes
-// structural schema of one CustomResourceDefinition
+// lowering rewrites definitions of the rendered view of a version as the
+// Kubernetes structural schema of that version of one
+// CustomResourceDefinition
 // (docs/engineering/02-repository-layout-and-conventions.md, "Schema
 // generation from Go types"). What has no structural form and is a rule
 // over the fields of one object becomes a validation rule; what neither

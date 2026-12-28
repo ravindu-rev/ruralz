@@ -208,9 +208,9 @@ func (p *person) session(t *testing.T) map[string]string {
 	return header
 }
 
-// with returns header with one more.
-func with(header map[string]string, name, value string) map[string]string {
-	out := map[string]string{name: value}
+// withCode returns header with the one-time code beside it.
+func withCode(header map[string]string, code string) map[string]string {
+	out := map[string]string{rest.HeaderTOTP: code}
 	for k, v := range header {
 		out[k] = v
 	}
@@ -266,7 +266,7 @@ func (d *deployment) hire(t *testing.T) {
 	d.staff.root = d.account(t, first, "root", access.RoleAdmin)
 	d.staff.sec = d.account(t, first, "sec", access.RoleSecurityAdmin)
 	s := d.staff.root.session(t)
-	stepUp := func() map[string]string { return with(s, rest.HeaderTOTP, d.staff.root.code()) }
+	stepUp := func() map[string]string { return withCode(s, d.staff.root.code()) }
 	d.staff.lead = d.account(t, stepUp, "lead", access.RoleAdmin, access.RoleSecurityAdmin, access.RoleOperator, access.RoleApprover)
 	d.staff.ops = d.account(t, stepUp, "ops", access.RoleOperator)
 	d.staff.appr = d.account(t, stepUp, "appr", access.RoleApprover)
@@ -287,7 +287,7 @@ func (d *deployment) equip(t *testing.T) {
 func (d *deployment) token(t *testing.T, session map[string]string, p *person, role string) {
 	t.Helper()
 	in := map[string]any{"user": p.name, "grants": []any{grant(role)}, "days": tokenDays}
-	out, refused := d.send(t, http.MethodPost, "/api/v1/access/tokens", with(session, rest.HeaderTOTP, d.staff.lead.code()), in)
+	out, refused := d.send(t, http.MethodPost, "/api/v1/access/tokens", withCode(session, d.staff.lead.code()), in)
 	if refused != nil {
 		t.Fatalf("mint an API token for %s: %s", p.name, refused)
 	}
@@ -305,7 +305,7 @@ func (d *deployment) token(t *testing.T, session map[string]string, p *person, r
 func (d *deployment) editor(t *testing.T) *person {
 	t.Helper()
 	s := d.staff.root.session(t)
-	stepUp := func() map[string]string { return with(s, rest.HeaderTOTP, d.staff.root.code()) }
+	stepUp := func() map[string]string { return withCode(s, d.staff.root.code()) }
 	p := d.account(t, stepUp, "dev", access.RoleEditor)
 	d.token(t, d.staff.lead.session(t), p, access.RoleEditor)
 	return p
@@ -323,7 +323,7 @@ func (p *person) once(t *testing.T, method, path string, in, out any) *problem {
 	t.Helper()
 	got, refused := p.d.send(t, method, path, p.bearer(t), in)
 	if refused != nil && refused.StepUp {
-		got, refused = p.d.send(t, method, path, with(p.bearer(t), rest.HeaderTOTP, p.code()), in)
+		got, refused = p.d.send(t, method, path, withCode(p.bearer(t), p.code()), in)
 	}
 	if refused == nil && out != nil {
 		if err := json.Unmarshal(got.body, out); err != nil {
@@ -371,7 +371,7 @@ func (d *deployment) ruralz(t *testing.T, p *person, environment []string, args 
 	var out, errs bytes.Buffer
 	sio := command.NewIO(&out, &errs, environment, d.clk.Now, "linux")
 	specs := slices.Concat(
-		clicontrol.Specs(clicontrol.Options{Clock: d.clk, Prompt: func(context.Context, string) (string, error) { return totp, nil }}),
+		clicontrol.Specs(clicontrol.Options{Clock: d.clk, Dial: d.dial, Prompt: func(context.Context, string) (string, error) { return totp, nil }}),
 		clitrust.Specs(clitrust.Options{Clock: d.clk}),
 		clinode.Specs(clinode.Options{Clock: d.clk}),
 		bundle.Specs(bundle.Options{Clock: d.clk, RegistryCAs: d.registryCAs}),

@@ -601,7 +601,7 @@ func TestImagePortsAndDataDirectory(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	if got, want := imageSpecNamed(t, "ruralz-control").Ports, tcp(control.PortAPI, control.PortStream, control.PortPeer, control.PortAdmin); !slices.Equal(got, want) {
+	if got, want := imageSpecNamed(t, "ruralz-control").Ports, tcp(control.PortAPI, control.PortStream, control.PortPeer, control.PortWebhook, control.PortAdmin); !slices.Equal(got, want) {
 		t.Errorf("the ruralz-control image exposes %q, want %q", got, want)
 	}
 	pack := readRepo(t, "docs/_meta/foundation-pack.md")

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pinned"
@@ -31,13 +32,14 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// The path of ruralz-control that builds the objects of a Kubernetes
+// The paths of ruralz-control that build the objects of a Kubernetes
 // namespace (docs/architecture/04-control-plane-and-gitops.md "CRD
 // sources"): the resources of a Bundle and the Environments of its run,
 // applied to a fake API server as a client applies them, which the CRD
-// source follows with the client of the shipped binary. The server checks
-// no schema, so what the CustomResourceDefinitions refuse reaches Ruralz
-// Control as well.
+// source follows with the client of the shipped binary. One path applies
+// them in the version that is stored, and one in a version that the
+// CustomResourceDefinitions serve beside it (webhook). The server checks no
+// schema, so what the definitions refuse reaches Ruralz Control as well.
 //
 // An object has no file, so the path compares what each diagnostic says and
 // the resource and field it is about, not where it is (unplaced), and a
@@ -57,7 +59,7 @@ const (
 	noText    unreachable = "an object holds values, not the text of a file"
 	noFile    unreachable = "an object is in no file"
 	noPinned  unreachable = "no file stands beside an object for it to pin"
-	noKind    unreachable = "the API server serves the kinds of a Bundle in one version"
+	noKind    unreachable = "the API server serves no such kind or apiVersion"
 	noName    unreachable = "an object has a name, which no other of its kind has"
 )
 
@@ -87,13 +89,13 @@ func (s *suite) inNamespace(ctx context.Context, in controlCase, r run) error {
 	} else if overlay {
 		return noOverlay
 	}
-	_, err := objectsOf(ctx, s, in, r)
+	_, err := objectsOf(ctx, s, in, r, storedVersion)
 	return err
 }
 
 // objectsOf returns the objects that hold the base files of a run's Bundle,
-// each as the JSON its author applies, or why no object can.
-func objectsOf(ctx context.Context, s *suite, in controlCase, r run) ([]string, error) {
+// each as the JSON its author applies in apiVersion, or why no object can.
+func objectsOf(ctx context.Context, s *suite, in controlCase, r run, apiVersion string) ([]string, error) {
 	b, err := s.cli.Parse(ctx, loaderSource(r.bundle))
 	if err != nil {
 		return nil, err
@@ -137,7 +139,7 @@ func objectsOf(ctx context.Context, s *suite, in controlCase, r run) ([]string, 
 				return nil, noPinned
 			}
 			seen[res.ID] = true
-			text, err := objectOf(d)
+			text, err := objectOf(d, apiVersion)
 			if err != nil {
 				return nil, err
 			}
@@ -173,10 +175,10 @@ func documentsOf(ctx context.Context, name string, data []byte) ([]profile.Docum
 	return docs, err
 }
 
-// objectOf returns a document as the object of a client that applies it:
-// only the group of its apiVersion is another one
+// objectOf returns a document as the object of a client that applies it in
+// apiVersion, such as ruralz.io/v1alpha1, the one thing that differs
 // (docs/architecture/02-configuration-model.md "Kubernetes mapping").
-func objectOf(d profile.Document) (string, error) {
+func objectOf(d profile.Document, apiVersion string) (string, error) {
 	var text bytes.Buffer
 	if err := profile.EncodeJSON(&text, d.Root, profile.EncodeOptions{Verbatim: true}); err != nil {
 		return "", err
@@ -187,17 +189,21 @@ func objectOf(d profile.Document) (string, error) {
 	if err := dec.Decode(&o); err != nil {
 		return "", err
 	}
-	kind := kubeapi.RuralzKinds()[0]
-	o["apiVersion"] = kind.Group + "/" + kind.Version
+	o["apiVersion"] = apiVersion
 	out, err := json.Marshal(o)
 	return string(out), err
 }
 
 // fromNamespace builds a case as the CRD source does, from the objects of a
-// namespace bound to every Environment of the run that has no overlay.
-func (c *control) fromNamespace(t testing.TB) func(context.Context, controlCase, run) (map[string]outcome, error) {
+// namespace bound to every Environment of the run that has no overlay. They
+// are applied in apiVersion: the stored one, which is the one version of the
+// cluster's definitions and of the release, or the later one, in the cluster
+// of a release that serves both, whose API server converts every object
+// through the webhook.
+func (c *control) fromNamespace(t testing.TB, apiVersion string) func(context.Context, controlCase, run) (map[string]outcome, error) {
+	var hook *webhook
 	return func(ctx context.Context, in controlCase, r run) (map[string]outcome, error) {
-		objects, err := objectsOf(ctx, c.s, in, r)
+		objects, err := objectsOf(ctx, c.s, in, r, apiVersion)
 		if err != nil {
 			return nil, err
 		}
@@ -212,7 +218,17 @@ func (c *control) fromNamespace(t testing.TB) func(context.Context, controlCase,
 			}
 		}
 		clk := clocktest.New(cliEpoch())
-		api, err := kubeapi.New(kubeapi.Options{Kinds: kubeapi.RuralzKinds(), Now: clk.Now}) //nolint:contextcheck // the API server runs until Close.
+		var api *kubeapi.Server
+		if apiVersion == storedVersion {
+			api, err = kubeapi.New(kubeapi.Options{Kinds: kubeapi.RuralzKinds(), Now: clk.Now}) //nolint:contextcheck // the API server runs until Close.
+		} else {
+			if hook == nil {
+				if hook, err = newWebhook(t); err != nil { //nolint:contextcheck // the webhook serves the later cases too.
+					return nil, err
+				}
+			}
+			api, err = hook.cluster(clk) //nolint:contextcheck // the API server runs until Close.
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -222,7 +238,7 @@ func (c *control) fromNamespace(t testing.TB) func(context.Context, controlCase,
 			return nil, err
 		}
 		for _, d := range environments {
-			text, err := objectOf(d)
+			text, err := objectOf(d, apiVersion)
 			if err != nil {
 				return nil, err
 			}
@@ -237,6 +253,9 @@ func (c *control) fromNamespace(t testing.TB) func(context.Context, controlCase,
 		}
 		env := api.Env()
 		store, b := c.open(in, clk)
+		if apiVersion != storedVersion {
+			store, b = c.openPreview(clk)
+		}
 		source := crd.New(crd.Options{
 			Store: store, Clock: clk, Settings: func() controlconfig.CRD { return settings },
 			Connect: func() (crd.API, error) {
@@ -268,6 +287,11 @@ func (c *control) fromNamespace(t testing.TB) func(context.Context, controlCase,
 		}); err != nil {
 			return nil, err
 		}
+		if apiVersion != storedVersion {
+			if err := converted(api); err != nil {
+				return nil, err
+			}
+		}
 		for name, o := range out {
 			if o, err = outcomeOf(unplaced(o.list), o.digest); err != nil {
 				return nil, err
@@ -291,6 +315,16 @@ func unplaced(ds diag.List) diag.List {
 	}
 	slices.SortStableFunc(out, func(a, b diag.Diagnostic) int { return bytes.Compare(a.AppendText(nil), b.AppendText(nil)) })
 	return out
+}
+
+// unchosen returns ds without the warning that an apiVersion is deprecated.
+// An object has the version it is stored in, which its author did not choose,
+// so Ruralz Control does not warn of it; the API server warns of the one they
+// wrote (docs/architecture/02-configuration-model.md "Kubernetes mapping").
+func unchosen(ds diag.List) diag.List {
+	return slices.DeleteFunc(slices.Clone(ds), func(d diag.Diagnostic) bool {
+		return d.Code == convert.CodeDeprecated && d.Path.String() == "apiVersion"
+	})
 }
 
 // outOfNamespace returns the negative fixtures whose Bundle the objects of a

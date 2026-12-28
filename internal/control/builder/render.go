@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/diff"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -123,6 +124,16 @@ func (b *Builder) renderSource(ctx context.Context, env fleet.Environment, src l
 func (b *Builder) Levels() (map[string]uint32, error) {
 	l, err := b.levels()
 	return unsigned(l), err
+}
+
+// Converters returns the converters of the apiVersions a render reads now
+// (Levels).
+func (b *Builder) Converters() (*convert.Registry, error) {
+	l, err := b.levels()
+	if err != nil {
+		return nil, err
+	}
+	return b.p.Converters().At(l), nil
 }
 
 // levels returns the schema levels of the Control Store's version.

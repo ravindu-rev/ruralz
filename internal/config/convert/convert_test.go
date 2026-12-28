@@ -139,6 +139,13 @@ func TestLifecycleNamesServed(t *testing.T) {
 			t.Errorf("fields of %s are deprecated and the release does not serve it: remove their rows", name)
 		}
 	}
+	// Deprecated reads the table, and knows of no other apiVersion.
+	for _, name := range append(order, "ruralz/v1alpha0") {
+		want, deprecated := lc.APIVersions[name]
+		if n, ok := Deprecated(name); ok != deprecated || n != want {
+			t.Errorf("Deprecated(%s) = %+v, %v, want %+v, %v", name, n, ok, want, deprecated)
+		}
+	}
 }
 
 // TestAt: a run at the schema levels of another version serves only the
@@ -188,6 +195,55 @@ func TestAt(t *testing.T) {
 	}
 	if none := full.At(map[string]int{}); len(none.Served()) != 0 {
 		t.Errorf("at no level at all, Served() = %v", none.Served())
+	}
+}
+
+// TestSuccessor: a deprecated apiVersion has the successor that the table
+// names, once the registry serves it.
+func TestSuccessor(t *testing.T) {
+	r, err := NewRegistry(Lifecycle{APIVersions: map[string]Notice{
+		v1: {Removal: "9.9.9", Replacement: v1b}, v1b: {Removal: "9.9.9", Replacement: "ruralz/v1"}, "ruralz/v1": {Removal: "9.9.9"},
+	}}, V1alpha1(), V1beta1())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for version, want := range map[string]string{v1: v1b, v1b: "", "ruralz/v1": "", "ruralz/v9": "", "": ""} {
+		if got := r.Successor(version); got != want {
+			t.Errorf("Successor(%s) = %q, want %q", version, got, want)
+		}
+	}
+	if got := r.At(map[string]int{v1: 2}).Successor(v1); got != "" {
+		t.Errorf("Successor at levels that leave it out = %q, want none", got)
+	}
+	if got := Default().Successor(v1b); got != "" {
+		t.Errorf("Successor of the newest apiVersion = %q, want none", got)
+	}
+}
+
+// TestAlike: a resource converts by its apiVersion alone between two served
+// versions that both have the hub's fields, and between no others.
+func TestAlike(t *testing.T) {
+	full := preview()
+	moved, err := NewRegistry(Lifecycle{}, V1alpha1(), fixedConverter{identity{version: v1b}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		r    *Registry
+		a, b string
+		want bool
+	}{
+		{"both have the hub's fields", full, v1, v1b, true},
+		{"a version and itself", full, v1b, v1b, true},
+		{"one nobody serves", full, v1, "ruralz/v9", false},
+		{"one the levels leave out", full.At(map[string]int{v1: 0}), v1, v1b, false},
+		{"one with a converter that changes fields", moved, v1, v1b, false},
+		{"the same from the other side", moved, v1b, v1, false},
+	} {
+		if got := tt.r.Alike(tt.a, tt.b); got != tt.want {
+			t.Errorf("%s: Alike(%s, %s) = %v, want %v", tt.name, tt.a, tt.b, got, tt.want)
+		}
 	}
 }
 

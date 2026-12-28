@@ -3,12 +3,12 @@
 
 // Command schemagen generates the authoring and rendered views of the JSON
 // Schema of one configuration apiVersion from the Go types of its source
-// package, pkg/config/v1alpha1 or pkg/config/v1beta1. From the package whose
-// field set is the hub form's, pkg/config/v1alpha1, it also generates the
+// package, pkg/config/v1alpha1 or pkg/config/v1beta1. The run of the package
+// whose field set is the hub form's, pkg/config/v1alpha1, also generates the
 // Kubernetes CustomResourceDefinitions of deploy/crds, through the rendered
-// view, and the served-feature table
-// internal/config/registry/planned_gen.go, from the types' +ruralz:planned
-// markers, checked against what the release serves (internal/milestone). It
+// view of every apiVersion the release serves (internal/milestone), and the
+// served-feature table internal/config/registry/planned_gen.go, from the
+// types' +ruralz:planned markers, checked against what the release serves. It
 // runs through `go generate` in each source package's directory and uses
 // only the standard library and this module.
 package main
@@ -53,10 +53,10 @@ func outputs() map[view]string {
 
 // run generates the version whose sources are in src: both schema views
 // into out and, for the hub's version, the served-feature table into
-// registry and the CustomResourceDefinitions with the list of the checks
-// they do not hold into manifests. Every output is computed before the
-// first is written, so a marker refused for release, in either version,
-// leaves the committed files as they were.
+// registry and the CustomResourceDefinitions of every version that release
+// serves, with the list of the checks they do not hold, into manifests.
+// Every output is computed before the first is written, so a marker refused
+// for release, in either version, leaves the committed files as they were.
 func run(src, out, registry, manifests string, release milestone.Serving) error {
 	if out == "" {
 		return errors.New("-out is required")
@@ -85,7 +85,11 @@ func run(src, out, registry, manifests string, release milestone.Serving) error 
 	}
 	dirs := []string{out}
 	if in.hub {
-		definitions, list, err := crds(files[filepath.Join(out, outputs()[rendered])])
+		served, err := definedVersions(src, release)
+		if err != nil {
+			return fmt.Errorf("custom resource definitions: %w", err)
+		}
+		definitions, list, err := crds(served)
 		if err != nil {
 			return fmt.Errorf("custom resource definitions: %w", err)
 		}

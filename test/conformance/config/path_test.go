@@ -87,8 +87,8 @@ type outcome struct {
 	list diag.List
 	// recorded are diagnostics as Ruralz Control records them, which ends a
 	// list past builder.MaxDiagnosticsBytes with what it leaves out, and
-	// unplaced ones without positions, in the order of unplaced: those of a
-	// Bundle that has no files.
+	// unplaced ones without positions, in the order of unplaced: those of
+	// Kubernetes objects, which have no files.
 	recorded, unplaced bool
 }
 
@@ -106,6 +106,9 @@ func (o outcome) like(other outcome) (outcome, error) {
 	var ds diag.List
 	if err := json.Unmarshal(o.json, &ds); err != nil {
 		return o, err
+	}
+	if other.unplaced {
+		ds = unchosen(ds)
 	}
 	if other.recorded {
 		record, err := ds.Compact(builder.MaxDiagnosticsBytes)
@@ -125,7 +128,7 @@ func (o outcome) like(other outcome) (outcome, error) {
 }
 
 // runner runs Bundles as one binary does, on one of its paths. The
-// in-process runners are cliPath, nodePath and the three of controlPath; the
+// in-process runners are cliPath, nodePath and the four of controlPath; the
 // integration-tagged cases add the built binaries (binaryRunners).
 type runner interface {
 	// binary is the binary the runner stands for: ruralz, ruralz-control

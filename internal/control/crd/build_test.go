@@ -82,6 +82,7 @@ func newBuildRig(t *testing.T, edit ...func(*builder.Options)) *buildRig {
 	for _, e := range edit {
 		e(&o)
 	}
+	r.store = o.Store.(*controlstoretest.Store)
 	b, err := builder.New(o)
 	if err != nil {
 		t.Fatal(err)
@@ -207,12 +208,17 @@ func TestRevisionsBuild(t *testing.T) {
 }
 
 // TestRevisionsOfADeprecatedVersion builds the objects of a namespace once a
-// release deprecates the apiVersion they become resources of, through a
-// lifecycle table that no release has: the build of each Environment succeeds
-// and warns once for each object, naming it and the release that removes the
-// apiVersion.
+// release deprecates the version that the API server stores, through a
+// lifecycle table that no release has. The API server warns the authors: once
+// the Control Store's version serves the successor, no build warns of the
+// version an object is stored in, and the Revision stays the same.
 func TestRevisionsOfADeprecatedVersion(t *testing.T) {
 	r := newBuildRig(t, func(o *builder.Options) {
+		o.Store = controlstoretest.NewAt(o.Clock, controlstore.Version{Major: 0, Minor: 3})
+		o.Releases = []builder.Release{
+			{Version: controlstore.Version{Major: 0, Minor: 3}, Levels: map[string]int{v1alpha1.APIVersion: 2}},
+			{Version: controlstore.Version{Major: 0, Minor: 4}, Levels: map[string]int{v1alpha1.APIVersion: 2, v1beta1.APIVersion: 0}},
+		}
 		var err error
 		if o.Converters, err = convert.NewRegistry(convert.Lifecycle{APIVersions: map[string]convert.Notice{
 			v1alpha1.APIVersion: {Removal: "9.9.0", Replacement: v1beta1.APIVersion},
@@ -220,7 +226,59 @@ func TestRevisionsOfADeprecatedVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	var entries []*entry
+	r.define(t, "dev", "orders.dev:80")
+	build := func(want ...string) (Files, fleet.Build) {
+		t.Helper()
+		conv, err := r.Converters()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := shop("dev")
+		c.Source.Ref += strings.Join(want, "")
+		if c.Files, err = assemble(t.Context(), orders(), conv); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Build(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		_, b := r.newest(t, "dev")
+		var found diag.List
+		if len(b.Diagnostics) > 0 {
+			if err := json.Unmarshal(b.Diagnostics, &found); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got []string
+		for _, d := range found {
+			got = append(got, fmt.Sprintf("%s %s %s %s/%s: %s (%s)", d.File, d.Severity, d.Code, d.Resource.Kind, d.Resource.Name, d.Message, d.Hint))
+		}
+		if !b.Succeeded() || !slices.Equal(got, want) {
+			t.Errorf("succeeded %t with\n%s\nwant a Revision with\n%s", b.Succeeded(), strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		return c.Files, b
+	}
+	var warnings []string
+	for _, e := range []string{"routes/orders.json warning RZ-CFG-025 Route/orders", "ruralz.yaml warning RZ-CFG-025 Gateway/edge", "upstreams/orders.json warning RZ-CFG-025 Upstream/orders"} {
+		warnings = append(warnings, e+": apiVersion ruralz/v1alpha1 is deprecated and is removed in 9.9.0 (use ruralz/v1beta1)")
+	}
+	before, first := build(warnings...)
+	if err := r.store.Advance(); err != nil {
+		t.Fatal(err)
+	}
+	after, second := build()
+	for name, text := range before {
+		if want := strings.ReplaceAll(string(text), v1alpha1.APIVersion, v1beta1.APIVersion); string(after[name]) != want || want == string(text) {
+			t.Errorf("%s = %s\nwant %s", name, after[name], want)
+		}
+	}
+	if first.ID == second.ID || first.Digest != second.Digest {
+		t.Errorf("builds %s of %s and %s of %s, want another one of the same Revision", first.ID, first.Digest, second.ID, second.Digest)
+	}
+}
+
+// orders are the objects of shop as a source reads them.
+func orders() []*entry {
+	var out []*entry
 	for _, o := range []struct {
 		kind       v1alpha1.Kind
 		name, spec string
@@ -229,36 +287,9 @@ func TestRevisionsOfADeprecatedVersion(t *testing.T) {
 		{v1alpha1.KindRoute, "orders", `{"match":{"path":{"prefix":"/orders"}},"upstreams":[{"name":"orders"}]}`},
 		{v1alpha1.KindUpstream, "orders", `{"protocol":"http","endpoints":[{"address":"${ORDERS_ADDR}"}]}`},
 	} {
-		entries = append(entries, newEntry(o.kind, kube.Object{Name: o.name, Spec: []byte(o.spec)}))
+		out = append(out, newEntry(o.kind, kube.Object{Name: o.name, Spec: []byte(o.spec)}))
 	}
-	c := shop("dev", "prod")
-	var err error
-	if c.Files, err = assemble(t.Context(), entries); err != nil {
-		t.Fatal(err)
-	}
-	r.define(t, "dev", "orders.dev:80")
-	r.define(t, "prod", "orders.prod:80")
-	if err := r.Build(t.Context(), c); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"dev", "prod"} {
-		_, b := r.newest(t, name)
-		var found diag.List
-		if err := json.Unmarshal(b.Diagnostics, &found); err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for _, d := range found {
-			got = append(got, fmt.Sprintf("%s %s %s %s/%s: %s (%s)", d.File, d.Severity, d.Code, d.Resource.Kind, d.Resource.Name, d.Message, d.Hint))
-		}
-		var want []string
-		for _, e := range []string{"routes/orders.json warning RZ-CFG-025 Route/orders", "ruralz.yaml warning RZ-CFG-025 Gateway/edge", "upstreams/orders.json warning RZ-CFG-025 Upstream/orders"} {
-			want = append(want, e+": apiVersion ruralz/v1alpha1 is deprecated and is removed in 9.9.0 (use ruralz/v1beta1)")
-		}
-		if !b.Succeeded() || !slices.Equal(got, want) {
-			t.Errorf("%s: succeeded %t with\n%s\nwant a Revision with\n%s", name, b.Succeeded(), strings.Join(got, "\n"), strings.Join(want, "\n"))
-		}
-	}
+	return out
 }
 
 func TestRevisionsWithoutAnArtifact(t *testing.T) {

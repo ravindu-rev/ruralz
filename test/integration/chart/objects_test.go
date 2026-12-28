@@ -414,11 +414,12 @@ func TestHelperArguments(t *testing.T) {
 	}
 }
 
-// TestControlServices holds the T4 row "ruralz-control Services".
+// TestControlServices holds the T4 row "ruralz-control Services", that of the
+// conversion webhook included.
 func TestControlServices(t *testing.T) {
-	m := render(t, "defaults")
+	m := renderChart(t, webhookChart(t, true), "", "defaults")
 	spec := get[*appsv1.StatefulSet](t, m, release+"-control").Spec.Template.Spec
-	for name, port := range map[string]int32{"api": 8090, "stream": 8091, "peers": 8092} {
+	for name, port := range map[string]int32{"api": 8090, "stream": 8091, "peers": 8092, "webhook": 8093} {
 		s := get[*corev1.Service](t, m, release+"-control-"+name)
 		equal(t, name+": type", s.Spec.Type, corev1.ServiceTypeClusterIP)
 		equal(t, name+": number of ports", len(s.Spec.Ports), 1)
@@ -429,8 +430,8 @@ func TestControlServices(t *testing.T) {
 		equal(t, name+": publishNotReadyAddresses", s.Spec.PublishNotReadyAddresses, name == "peers")
 		equal(t, name+": headless", s.Spec.ClusterIP == corev1.ClusterIPNone, name == "peers")
 	}
-	if n := len(all[*corev1.Service](m)); n != 4 {
-		t.Errorf("%d Services, want the three of ruralz-control and the Nodes': no conversion webhook exists", n)
+	if n := len(all[*corev1.Service](m)); n != 5 {
+		t.Errorf("%d Services, want the four of ruralz-control and the Nodes'", n)
 	}
 }
 
@@ -931,7 +932,7 @@ func TestUpgradeReplacesNoPodByItself(t *testing.T) {
 // its object, a Job and a Service 63 characters and a CronJob 52.
 func TestNames(t *testing.T) {
 	long := strings.Repeat("r", 32)
-	out, errs, err := helm(t, "", "template", long, chartDir, "--namespace", strings.Repeat("n", 63))
+	out, errs, err := helm(t, "", "template", long, webhookChart(t, true), "--namespace", strings.Repeat("n", 63))
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, errs)
 	}

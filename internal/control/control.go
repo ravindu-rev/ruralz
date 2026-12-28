@@ -8,8 +8,10 @@
 // when the file changes; it runs the Control Store over Raft on 8092,
 // with the CAs the first serve of an empty Control Store creates or
 // loads, replica join and certificate renewal over 8092, the REST API on
-// 8090, the Control Stream on 8091 and port 9902. SIGTERM fails /readyz,
-// sends the Nodes to other replicas, transfers leadership and stops.
+// 8090, the Control Stream on 8091 and port 9902, and, as a replica of the
+// Helm chart whose build serves several apiVersions, the conversion webhook
+// on 8093. SIGTERM fails /readyz, sends the Nodes to other replicas,
+// transfers leadership and stops.
 //
 // Run is what ruralz-control calls. It is RunWith on the real machine, so
 // test/integration/control, which runs several replicas in one process
@@ -32,7 +34,10 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/adminauth"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/control/builder"
+	"github.com/ravindu-rev/ruralz/internal/control/conversion"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/logsink"
 )
@@ -64,10 +69,11 @@ const (
 
 // Ports of a replica (docs/_meta/foundation-pack.md section 2).
 const (
-	PortAPI    = 8090
-	PortStream = 8091
-	PortPeer   = 8092
-	PortAdmin  = 9902
+	PortAPI     = 8090
+	PortStream  = 8091
+	PortPeer    = 8092
+	PortWebhook = conversion.Port
+	PortAdmin   = 9902
 )
 
 // DefaultReloadInterval is how often a replica checks its process
@@ -169,6 +175,15 @@ type Options struct {
 	// RegistryCAs verify the certificates of registries[]; nil uses the
 	// system roots.
 	RegistryCAs *x509.CertPool
+	// Dial reaches the Services of the Kubernetes cluster the replica runs
+	// in; nil is a net.Dialer.
+	Dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// Serving is what the replica serves of the roadmap's apiVersions, kinds
+	// and Policy types; nil is milestone.Current().
+	Serving *milestone.Serving
+	// Releases are builder.Options.Releases, for a test that upgrades to a
+	// release that is not made yet; nil is those up to this one.
+	Releases []builder.Release
 }
 
 // getenv returns the configured settings reader.
@@ -198,6 +213,14 @@ func (o Options) listen(ctx context.Context, port int, loopback bool) (net.Liste
 	}
 	var lc net.ListenConfig
 	return lc.Listen(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+}
+
+// serving returns what the replica serves.
+func (o Options) serving() milestone.Serving {
+	if o.Serving == nil {
+		return milestone.Current()
+	}
+	return *o.Serving
 }
 
 // reloadInterval returns the configuration check interval.

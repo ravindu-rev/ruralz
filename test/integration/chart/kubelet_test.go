@@ -53,7 +53,8 @@ const accountDir = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 // kubelet stands in for what runs the chart's pods: the controllers that
 // create them, the scheduler, the kubelet and the container runtime of a
-// Kubernetes node, and the cluster's DNS. It runs the rendered pod templates
+// Kubernetes node, the cluster's Services and its DNS. It runs the rendered
+// pod templates
 // as they are: each pod in a network namespace of its own, each container as
 // the image's binary in an empty, read-only root directory with the volumes,
 // arguments and variables its spec gives it, init containers first and one
@@ -73,10 +74,13 @@ type kubelet struct {
 	user     bool
 	accounts map[string]kubeapi.Account
 
-	mu      sync.Mutex
-	pods    map[string]*podRun
-	created int
-	next    netip.Addr
+	mu       sync.Mutex
+	pods     map[string]*podRun
+	services []*corev1.Service
+	created  int
+	next     netip.Addr
+	// reached counts the connections of the API server to Services.
+	reached int
 }
 
 // newKubelet starts a cluster without pods, in the network namespace of a
@@ -95,10 +99,11 @@ func newKubelet(t *testing.T, images map[string][]string) *kubelet {
 		t.Fatal(err)
 	}
 	k := &kubelet{
-		cluster: newClusterOn(t, ln), t: t, dir: t.TempDir(), images: images,
+		t: t, dir: t.TempDir(), images: images,
 		user: os.Getenv(proc.EnvNetNSUser) != "1", accounts: map[string]kubeapi.Account{}, pods: map[string]*podRun{},
 		next: netip.MustParseAddr(firstPod),
 	}
+	k.cluster = newClusterOf(t, kubeapi.Options{Listener: ln, Services: k.reach})
 	dns, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", net.JoinHostPort(bridgeAddr, "53"))
 	if err != nil {
 		t.Fatal(err)
@@ -162,10 +167,13 @@ func (k *kubelet) mkdir(name string, mode os.FileMode) string {
 }
 
 // install creates in the API what Helm creates there and the pods' programs
-// reach: the Secrets and ConfigMaps of m, and its service accounts with
-// what the Roles bound to them grant.
+// reach: the Secrets, ConfigMaps and Services of m, and its service accounts
+// with what the Roles and ClusterRoles bound to them grant.
 func (k *kubelet) install(m manifest) {
 	k.t.Helper()
+	k.mu.Lock()
+	k.services = all[*corev1.Service](m)
+	k.mu.Unlock()
 	for _, o := range all[*corev1.Secret](m) {
 		data := map[string]string{}
 		for key, v := range o.Data {
@@ -177,15 +185,24 @@ func (k *kubelet) install(m manifest) {
 		k.SetData(kubeapi.ConfigMaps, o.Name, o.Data)
 	}
 	for _, account := range all[*corev1.ServiceAccount](m) {
-		var rules []kubeapi.Rule
+		var granted []rbacv1.PolicyRule
+		bound := func(subjects []rbacv1.Subject) bool {
+			return slices.ContainsFunc(subjects, func(s rbacv1.Subject) bool { return s.Name == account.Name && s.Namespace == namespace })
+		}
 		for _, b := range all[*rbacv1.RoleBinding](m) {
-			if !slices.ContainsFunc(b.Subjects, func(s rbacv1.Subject) bool { return s.Name == account.Name && s.Namespace == namespace }) {
-				continue
+			if bound(b.Subjects) {
+				granted = append(granted, get[*rbacv1.Role](k.t, m, b.RoleRef.Name).Rules...)
 			}
-			for _, r := range get[*rbacv1.Role](k.t, m, b.RoleRef.Name).Rules {
-				for _, resource := range r.Resources {
-					rules = append(rules, kubeapi.Rule{Resource: resource, Verbs: r.Verbs, Names: r.ResourceNames})
-				}
+		}
+		for _, b := range all[*rbacv1.ClusterRoleBinding](m) {
+			if bound(b.Subjects) {
+				granted = append(granted, get[*rbacv1.ClusterRole](k.t, m, b.RoleRef.Name).Rules...)
+			}
+		}
+		var rules []kubeapi.Rule
+		for _, r := range granted {
+			for _, resource := range r.Resources {
+				rules = append(rules, kubeapi.Rule{Resource: resource, Verbs: r.Verbs, Names: r.ResourceNames})
 			}
 		}
 		k.accounts[account.Name] = k.Account(account.Name, rules...)
@@ -684,6 +701,13 @@ func (p *podRun) wait() (int, string) {
 	return p.code, p.message
 }
 
+// serves reports whether Services lead to the pod: it is ready, and stays.
+func (p *podRun) serves() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ready && !p.stopping
+}
+
 // state returns the states of the pod's init containers and whether it is
 // ready.
 func (p *podRun) state() ([]kubeapi.Container, bool) {
@@ -790,7 +814,9 @@ func (k *kubelet) project(v keyedVolume) bool {
 
 // addresses returns the addresses the cluster's DNS holds for a name, and
 // whether the name exists: a headless Service that publishes addresses that
-// are not ready has one per pod, and so has each pod's name in it.
+// are not ready has one per pod, and so has each pod's name in it. For the one
+// address of any other Service, which leads to the pods it selects that are
+// ready, it returns theirs: the chart's Services have the ports of their pods.
 func (k *kubelet) addresses(name string) ([]netip.Addr, bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -801,7 +827,32 @@ func (k *kubelet) addresses(name string) ([]netip.Addr, bool) {
 			out = append(out, p.addr)
 		}
 	}
+	for _, s := range k.services {
+		if s.Spec.ClusterIP == corev1.ClusterIPNone || name != s.Name+"."+s.Namespace+".svc.cluster.local" {
+			continue
+		}
+		for _, p := range k.pods {
+			if p.serves() && matches(s.Spec.Selector, p.labels) {
+				out = append(out, p.addr)
+			}
+		}
+		slices.SortFunc(out, netip.Addr.Compare)
+		return out, true
+	}
 	return out, len(out) > 0
+}
+
+// reach connects the API server to a port of a Service, each time to the next
+// of the pods behind it.
+func (k *kubelet) reach(ctx context.Context, namespace, name string, port int) (net.Conn, error) {
+	addrs, _ := k.addresses(name + "." + namespace + ".svc.cluster.local")
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("no endpoints available for service %q", name)
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.reached++
+	return (&net.Dialer{}).DialContext(ctx, "tcp", netip.AddrPortFrom(addrs[k.reached%len(addrs)], uint16(port)).String()) //nolint:gosec // G115: a port of a Service.
 }
 
 // The parts of a DNS message (RFC 1035) that answer handles.

@@ -102,6 +102,11 @@ type Options struct {
 	// shared with the load's other files (see Budget). It bounds JSON
 	// files too, which otherwise only MaxBytes bounds.
 	Budget *Budget
+	// ExactNumbers keeps an integer literal of a JSON file that 64 bits do
+	// not hold, and -0, as the number it is written as (tree.KindFloat),
+	// where a Bundle's is refused and normalized: the Kubernetes API server
+	// writes such numbers in the objects it holds.
+	ExactNumbers bool
 	// MaxDiagnostics bounds the findings kept for one file
 	// (DefaultMaxDiagnostics): after MaxDiagnostics+1 the file stops, so a
 	// file of a million anchors costs no more than the pipeline's cap,

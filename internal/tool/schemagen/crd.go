@@ -9,11 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 const (
@@ -78,10 +81,60 @@ func conditionColumns() []crdColumn {
 	}
 }
 
-// crds writes the CustomResourceDefinitions of the kinds of the rendered
-// view, one YAML document per kind in the view's order, and the list of
-// the checks only Ruralz Control runs.
-func crds(view []byte) (manifests, list []byte, err error) {
+// definedVersion is one apiVersion the definitions serve.
+type definedVersion struct {
+	// view is its rendered view.
+	view []byte
+	// storage is set for the one version the API server stores objects in.
+	storage bool
+	// notice announces the version's removal; nil while it is not
+	// deprecated.
+	notice *convert.Notice
+}
+
+// definedVersions returns the apiVersions that release serves, oldest first,
+// each from the source package beside src, the directory of the hub's
+// version. So the definitions serve what a Bundle may name
+// (internal/config/convert), and a milestone that exits adds a version to
+// both.
+//
+// Objects are stored in the hub's version: a version that a release adds
+// becomes the storage version no earlier than the next minor
+// (docs/engineering/04-release-versioning-and-compatibility.md "Control plane
+// and data plane version skew").
+func definedVersions(src string, release milestone.Serving) ([]definedVersion, error) {
+	var out []definedVersion
+	for _, v := range versions() {
+		if !release.Serves(convert.Planned(v.apiVersion)) {
+			continue
+		}
+		in, err := readInput(filepath.Join(src, "..", v.name))
+		if err != nil {
+			return nil, err
+		}
+		view, err := generate(in, rendered)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", v.apiVersion, err)
+		}
+		d := definedVersion{view: view, storage: v.hub}
+		if n, ok := convert.Deprecated(v.apiVersion); ok {
+			d.notice = &n
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// definedView is what the definitions read of a rendered view.
+type definedView struct {
+	// version is the version part of the view's apiVersion.
+	version string
+	kinds   []string
+	defs    map[string]any
+}
+
+// readView decodes the rendered view of a version.
+func readView(view []byte) (definedView, error) {
 	var root struct {
 		Properties struct {
 			APIVersion struct {
@@ -96,27 +149,65 @@ func crds(view []byte) (manifests, list []byte, err error) {
 	dec := json.NewDecoder(bytes.NewReader(view))
 	dec.UseNumber()
 	if err := dec.Decode(&root); err != nil {
-		return nil, nil, err
+		return definedView{}, err
 	}
 	group, version, ok := strings.Cut(root.Properties.APIVersion.Const, "/")
 	if !ok || group != bundleGroup {
-		return nil, nil, fmt.Errorf("the view's apiVersion %q is not %s/<version>", root.Properties.APIVersion.Const, bundleGroup)
+		return definedView{}, fmt.Errorf("the view's apiVersion %q is not %s/<version>", root.Properties.APIVersion.Const, bundleGroup)
+	}
+	return definedView{version: version, kinds: root.Properties.Kind.Enum, defs: root.Defs}, nil
+}
+
+// crds writes the CustomResourceDefinitions of the kinds of the rendered
+// views, one YAML document per kind in the views' order with one entry per
+// version, and the list of the checks only Ruralz Control runs.
+func crds(served []definedVersion) (manifests, list []byte, err error) {
+	views := make([]definedView, 0, len(served))
+	storage := 0
+	for _, s := range served {
+		v, err := readView(s.view)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, other := range views {
+			if other.version == v.version {
+				return nil, nil, fmt.Errorf("two views of %s/%s", bundleGroup, v.version)
+			}
+			if !slices.Equal(other.kinds, v.kinds) {
+				return nil, nil, fmt.Errorf("%[1]s/%[2]s has the kinds %[3]v and %[1]s/%[4]s has %[5]v", bundleGroup, other.version, other.kinds, v.version, v.kinds)
+			}
+		}
+		if s.storage {
+			storage++
+		}
+		views = append(views, v)
+	}
+	if storage != 1 {
+		return nil, nil, fmt.Errorf("%d of %d versions are the storage version, want 1", storage, len(served))
 	}
 	kinds := crdKinds()
 	found := &checks{}
 	var docs []*tree.Node
-	for _, kind := range root.Properties.Kind.Enum {
+	for _, kind := range views[0].kinds {
 		k, ok := kinds[kind]
 		if !ok {
 			return nil, nil, fmt.Errorf("the kind %s has no CustomResourceDefinition names", kind)
 		}
 		delete(kinds, kind)
-		l := &lowering{defs: root.Defs, checks: found}
-		schema, err := l.resource(kind, version)
-		if err != nil {
-			return nil, nil, err
+		entries := make([]any, len(views))
+		for i, v := range views {
+			// The API server bounds the cost of the rules per version, so each
+			// starts from none.
+			l := &lowering{defs: v.defs, checks: found}
+			schema, err := l.resource(kind, v.version)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s/%s: %w", bundleGroup, v.version, err)
+			}
+			if entries[i], err = crdVersion(kind, k, v.version, served[i], schema); err != nil { //nolint:gosec // G602: views has one of each of served.
+				return nil, nil, err
+			}
 		}
-		doc, err := yamlNode(crd(kind, k, version, schema))
+		doc, err := yamlNode(crd(kind, k, entries))
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", kind, err)
 		}
@@ -127,6 +218,10 @@ func crds(view []byte) (manifests, list []byte, err error) {
 	}
 	var out bytes.Buffer
 	out.WriteString(crdHeader)
+	if len(views) > 1 {
+		out.WriteString(conversionNote)
+	}
+	out.WriteString("---\n")
 	if err := profile.EncodeWith(&out, docs, profile.EncodeOptions{Verbatim: true, YAML11: true}); err != nil {
 		return nil, nil, err
 	}
@@ -138,39 +233,78 @@ const crdHeader = `# Copyright 2026 Revington
 #
 # Code generated by schemagen from the rendered view of the configuration
 # schema. DO NOT EDIT. Regenerate with "go generate ./pkg/config/v1alpha1".
----
 `
 
-// crd returns the CustomResourceDefinition of a kind around its schema.
-func crd(kind string, k crdKind, version string, schema map[string]any) map[string]any {
+// conversionNote says, in a file of several versions, who names the
+// conversion webhook.
+const conversionNote = `#
+# spec.conversion is left out, which keeps what a definition in the cluster
+# says: the leader of Ruralz Control names its conversion webhook there.
+`
+
+// maxWarning is the longest deprecationWarning the API server takes, in
+// bytes.
+const maxWarning = 256
+
+// crdVersion returns the entry of one version of a kind around its schema.
+func crdVersion(kind string, k crdKind, version string, d definedVersion, schema map[string]any) (map[string]any, error) {
+	var columns []any
+	for _, c := range append(append([]crdColumn{}, k.columns...), conditionColumns()...) {
+		columns = append(columns, map[string]any{"name": c.name, "type": c.kind, "jsonPath": c.path})
+	}
+	entry := map[string]any{
+		"name": version, "served": true, "storage": d.storage,
+		"subresources":             map[string]any{"status": map[string]any{}},
+		"additionalPrinterColumns": columns,
+		"schema":                   map[string]any{"openAPIV3Schema": schema},
+	}
+	if d.notice != nil {
+		// The API server gives the text to whoever names the version, as
+		// Ruralz gives RZ-CFG-025 to the author of a Bundle.
+		text := fmt.Sprintf("%s/%s %s is deprecated and is removed in %s", crdGroup, version, kind, d.notice.Removal)
+		if to, ok := strings.CutPrefix(d.notice.Replacement, bundleGroup+"/"); ok {
+			text += fmt.Sprintf("; use %s/%s", crdGroup, to)
+		}
+		if len(text) > maxWarning {
+			return nil, fmt.Errorf("%s: the deprecation warning of %s/%s has %d bytes, over the API server's limit of %d", kind, crdGroup, version, len(text), maxWarning)
+		}
+		entry["deprecated"], entry["deprecationWarning"] = true, text
+	}
+	return entry, nil
+}
+
+// crd returns the CustomResourceDefinition of a kind around the entries of
+// its versions.
+//
+// One version needs no conversion, and the definition says so. With several,
+// it leaves spec.conversion out: a file cannot know the Service and the CA
+// bundle of a release's conversion webhook, which the leader of Ruralz
+// Control writes (docs/architecture/04-control-plane-and-gitops.md
+// "Conversion webhook"), and an apply keeps what the file does not name. A
+// definition that nobody wrote it to converts by the apiVersion alone, which
+// is what the webhook does while the versions hold the same fields.
+func crd(kind string, k crdKind, versions []any) map[string]any {
 	scope := "Namespaced"
 	if k.cluster {
 		scope = "Cluster"
 	}
-	var columns []any
-	for _, c := range append(append([]crdColumn{}, k.columns...), conditionColumns()...) {
-		columns = append(columns, map[string]any{"name": c.name, "type": c.kind, "jsonPath": c.path})
+	spec := map[string]any{
+		"group": crdGroup,
+		"names": map[string]any{
+			"kind": kind, "listKind": kind + "List", "plural": k.plural, "singular": strings.ToLower(kind),
+			"shortNames": []any{k.short}, "categories": []any{crdCategory},
+		},
+		"scope":    scope,
+		"versions": versions,
+	}
+	if len(versions) == 1 {
+		spec["conversion"] = map[string]any{"strategy": "None"}
 	}
 	return map[string]any{
 		"apiVersion": "apiextensions.k8s.io/v1",
 		"kind":       "CustomResourceDefinition",
 		"metadata":   map[string]any{"name": k.plural + "." + crdGroup},
-		"spec": map[string]any{
-			"group": crdGroup,
-			"names": map[string]any{
-				"kind": kind, "listKind": kind + "List", "plural": k.plural, "singular": strings.ToLower(kind),
-				"shortNames": []any{k.short}, "categories": []any{crdCategory},
-			},
-			"scope": scope,
-			// One served version needs no conversion webhook.
-			"conversion": map[string]any{"strategy": "None"},
-			"versions": []any{map[string]any{
-				"name": version, "served": true, "storage": true,
-				"subresources":             map[string]any{"status": map[string]any{}},
-				"additionalPrinterColumns": columns,
-				"schema":                   map[string]any{"openAPIV3Schema": schema},
-			}},
-		},
+		"spec":       spec,
 	}
 }
 

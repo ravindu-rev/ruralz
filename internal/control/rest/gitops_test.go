@@ -32,6 +32,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/builder"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
+	"github.com/ravindu-rev/ruralz/internal/control/conversion"
 	"github.com/ravindu-rev/ruralz/internal/control/definition"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/gitops"
@@ -628,6 +629,42 @@ func TestListSources(t *testing.T) {
 	}
 	if a := r.send(t, http.MethodGet, "/api/v1/sources", scoped, nil, nil); a.status != http.StatusForbidden || a.Code != access.CodeDenied {
 		t.Errorf("one Environment's editor: %d %s", a.status, a.body)
+	}
+}
+
+// TestListCustomResourceDefinitions shows how the leader last saw the
+// CustomResourceDefinitions, and nothing of them where none is looked at.
+func TestListCustomResourceDefinitions(t *testing.T) {
+	r := newGitRig(t)
+	viewer := r.token(t, "vic", access.RoleViewer, "")
+	list := func() string {
+		a := r.send(t, http.MethodGet, "/api/v1/sources", viewer, nil, nil)
+		if a.status != http.StatusOK {
+			t.Fatalf("sources.list = %d %s", a.status, a.body)
+		}
+		_, definitions, _ := strings.Cut(string(a.body), `"customResourceDefinitions":`)
+		return definitions
+	}
+	if got := list(); got != "" {
+		t.Errorf("without CustomResourceDefinitions sources.list answers %s", got)
+	}
+	var states []conversion.State
+	g, err := r.gitOps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.CustomResources = func() []conversion.State { return states }
+	if got := list(); got != "" {
+		t.Errorf("before a look at them sources.list answers %s", got)
+	}
+	states = []conversion.State{
+		{Name: "routes.ruralz.io", Versions: []string{"v1alpha1", "v1beta1"}, Storage: "v1alpha1", Webhook: "gateways/ruralz-control-webhook", Status: conversion.Named},
+		{Name: "policies.ruralz.io", Status: conversion.Unread, Message: "no right"},
+	}
+	const want = `[{"name":"routes.ruralz.io","versions":["v1alpha1","v1beta1"],"storage":"v1alpha1","webhook":"gateways/ruralz-control-webhook","status":"named"},` +
+		`{"name":"policies.ruralz.io","versions":[],"status":"unread","message":"no right"}]}`
+	if got := strings.TrimSpace(list()); got != want {
+		t.Errorf("sources.list answers\n%s\nwant\n%s", got, want)
 	}
 }
 

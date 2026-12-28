@@ -15,8 +15,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 )
 
-// TestServices: a service's replica half runs until the replica stops and
-// its leader half for one term, its status kinds and 8091 paths are found
+// TestServices: a service's replica half runs until the replica stops, its
+// leader half for one term, and what it does once the deployment is retired
+// for one term too, its status kinds and 8091 paths are found
 // beside other services', what no service serves is refused, and what a
 // service serves ends as the replica stops.
 func TestServices(t *testing.T) {
@@ -38,7 +39,7 @@ func TestServices(t *testing.T) {
 	r := &replica{ctx: ctx, services: []service{
 		{name: "idle"},
 		{
-			name: "a", run: runs("run"), lead: runs("lead"), drain: func() { note("drain") },
+			name: "a", run: runs("run"), lead: runs("lead"), leave: runs("leave"), drain: func() { note("drain") },
 			status: map[string]statusHandler{"kindA": func(_ context.Context, _ controlstore.PeerIdentity, p json.RawMessage) (json.RawMessage, error) {
 				return p, nil
 			}},
@@ -49,10 +50,11 @@ func TestServices(t *testing.T) {
 	term, end := context.WithCancel(ctx)
 	end()
 	r.leadServices(term)
+	r.leaveServices(term)
 	r.drainServices()
 	cancel()
 	r.wg.Wait()
-	if want := []string{"lead", "drain", "run"}; !slices.Equal(log, want) {
+	if want := []string{"lead", "leave", "drain", "run"}; !slices.Equal(log, want) {
 		t.Errorf("services ended in %v, want %v", log, want)
 	}
 	h := r.serviceStatus("kindA")

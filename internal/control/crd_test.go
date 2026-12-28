@@ -36,15 +36,24 @@ type kubernetes struct {
 	pod string
 }
 
-// inKubernetes has the replicas made from now on run in a cluster.
+// inKubernetes has the replicas made from now on run in a cluster that serves
+// the kinds.
 func (h *harness) inKubernetes() *kubernetes {
 	h.t.Helper()
-	s, err := kubeapi.New(kubeapi.Options{Kinds: kubeapi.RuralzKinds(), Now: h.clk.Now})
+	return h.in(kubeapi.Options{Kinds: kubeapi.RuralzKinds()})
+}
+
+// in has the replicas made from now on run in the cluster of o, whose clock is
+// theirs; rules are rights of their service account beside those to read the
+// objects and to write their status.
+func (h *harness) in(o kubeapi.Options, rules ...kubeapi.Rule) *kubernetes {
+	h.t.Helper()
+	o.Now = h.clk.Now
+	s, err := kubeapi.New(o)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	h.t.Cleanup(s.Close)
-	var rules []kubeapi.Rule
 	for _, k := range kubeapi.RuralzKinds() {
 		rules = append(rules, kubeapi.Rule{Resource: k.Plural, Verbs: []string{"list", "watch"}}, kubeapi.Rule{Resource: k.Plural + "/status", Verbs: []string{"patch"}})
 	}
@@ -61,13 +70,20 @@ func (k *kubernetes) host(n *node) {
 	n.pod = k.pod
 }
 
-// apply creates or changes objects as a client does, each "KIND NAME SPEC".
+// apply creates or changes objects as a client does, each "KIND NAME SPEC", in
+// ruralz.io/v1alpha1.
 func (k *kubernetes) apply(manager, namespace string, objects ...string) {
+	k.h.t.Helper()
+	k.applyIn("ruralz.io/v1alpha1", manager, namespace, objects...)
+}
+
+// applyIn is apply in another apiVersion.
+func (k *kubernetes) applyIn(apiVersion, manager, namespace string, objects ...string) {
 	k.h.t.Helper()
 	for _, o := range objects {
 		kind, rest, _ := strings.Cut(o, " ")
 		name, spec, _ := strings.Cut(rest, " ")
-		text := `{"apiVersion":"ruralz.io/v1alpha1","kind":"` + kind + `","metadata":{"name":"` + name + `"},"spec":` + spec + `}`
+		text := `{"apiVersion":"` + apiVersion + `","kind":"` + kind + `","metadata":{"name":"` + name + `"},"spec":` + spec + `}`
 		if err := k.Apply(manager, namespace, text); err != nil {
 			k.h.t.Fatalf("%s: %v", o, err)
 		}

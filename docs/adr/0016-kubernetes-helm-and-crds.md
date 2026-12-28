@@ -36,11 +36,11 @@ Chosen option: "Helm chart and mirrored CRDs, Gateway API deferred", because it 
 |---|---|---|
 | Chart | `oci://ghcr.io/ravindu-rev/charts/ruralz` at the product version, Apache-2.0 and Sigstore-signed ([Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts)). It installs `ruralz-control` and Nodes, or Nodes alone, as StatefulSets with separate image tags and two upgrades, Ruralz Control first; Ruralz Control replicas roll one at a time through StatefulSet partitions, each step gated on readiness and leadership transfer. `values.schema.json` validates its values, two maps closed to unknown keys ([chart values](../operations/01-deployment-topologies.md#chart-values)): `control`, whose `config` is Ruralz Control's process configuration file with the CRD bindings, and `nodes`, whose `config` is the Node's `RURALZ_CONFIG`, its scheme selecting the mode. No value holds a secret: the operator's Secrets have fixed names | |
 | Chart helper | `ruralz-control-kube`, a program only the `ruralz-control` image holds, decides on each volume whether a replica serves or joins, redeems its join token, and runs the two Jobs that mint the tokens and replace a lost replica, so replicas join without an operator ([Install and replacement of replicas](../operations/01-deployment-topologies.md#install-and-replacement-of-replicas)). It is no feature of Ruralz Control: every step is a REST call or a CLI verb an operator can run without Kubernetes (P2) | |
-| CRDs | `ruralz-crds.yaml`, generated into `deploy/crds/` from the rendered JSON Schema view: one CRD per kind, group `ruralz.io`, version `v1alpha1`, category `ruralz`. Kind names are unchanged; short names are `rz` plus the lower-case kind, except `rzgw` and `rzenv` (OQ-configuration-model-3 (a)). [Lowering](../engineering/02-repository-layout-and-conventions.md#kubernetes-definitions) inlines `$ref` (recursion fails generation); checks with no structural equivalent, over the Kubernetes CEL cost budget or using Ruralz-only variables run only in Ruralz Control, which the generator lists in `deploy/crds/control-only-checks.md` | |
+| CRDs | `ruralz-crds.yaml`, generated into `deploy/crds/` from the rendered JSON Schema view: one CRD per kind, group `ruralz.io`, category `ruralz`, with every version the release serves: `v1alpha1`, the one objects are stored in, and `v1beta1`, Planned (M3). Kind names are unchanged; short names are `rz` plus the lower-case kind, except `rzgw` and `rzenv` (OQ-configuration-model-3 (a)). [Lowering](../engineering/02-repository-layout-and-conventions.md#kubernetes-definitions) inlines `$ref` (recursion fails generation); checks with no structural equivalent, over the Kubernetes CEL cost budget or using Ruralz-only variables run only in Ruralz Control, which the generator lists in `deploy/crds/control-only-checks.md` | |
 | CRD translation | Of `metadata`, `name`, `labels` and `annotations` stay; the rest, which the API server and controllers set, and `status` are dropped. Otherwise only the group changes. One bound namespace becomes one Bundle holding exactly one `Gateway` (RZ-CFG-016); `Environment` and `Cluster` are cluster-scoped. `x-ruralz-validations` and the rules on which fields go together become `x-kubernetes-validations` where lowering allows; `${VAR}` in non-string fields is rejected; a status subresource carries `Accepted`, `ResolvedRefs` and `Programmed` ([Status conditions](../architecture/02-configuration-model.md#status-conditions-in-the-crd-path)) | |
 | Reader | Only the Ruralz Control leader watches CRDs, off until process configuration binds a namespace to an Environment. It assembles a namespace into a Bundle and runs the Git pipeline once its object set is quiet for a 5 s debounce window (target), or 60 s after the first change (target), so one multi-object apply yields one Revision ([CRD sources](../architecture/04-control-plane-and-gitops.md#crd-sources)). `ruralzd` never reads CRDs (OQ-configuration-model-2 (a)); without Ruralz Control, Kubernetes installs use T2 | |
 | CRD source | One primary source per Environment, a Git path or one bound namespace, whose CRD objects Ruralz Control converts and assembles into a Bundle through the same Revision pipeline as a Git path. A namespace source is a normal source: its object sets build Revisions and promote through `promotion.from` and `requireApproval` with the same gates and audit as commits, so it shows no Git divergence Drift | |
-| CRD versions | While only `ruralz.io/v1alpha1` is served, `conversion.strategy: None` needs no webhook. From `ruralz.io/v1beta1`, every Ruralz Control replica serves the conversion webhook on port 8093 ([Network and ports](../operations/01-deployment-topologies.md#network-and-ports)). A new served version applies only once every replica runs N, and becomes the storage version no earlier than the next minor | `ruralz.io/v1beta1` and the webhook Planned (M3) |
+| CRD versions | While only `ruralz.io/v1alpha1` is served, `conversion.strategy: None` needs no webhook. From `ruralz.io/v1beta1`, every Ruralz Control replica serves the [conversion webhook](../architecture/04-control-plane-and-gitops.md#conversion-webhook) on port 8093 ([Network and ports](../operations/01-deployment-topologies.md#network-and-ports)). `ruralz-crds.yaml` leaves `spec.conversion` out, because no file can know the Service and the CA of a deployment; the leader names both there, once every version of the CRD converts. A new served version applies only after finalize, when every replica runs N, and becomes the storage version no earlier than the next minor | `ruralz.io/v1beta1` and the webhook Planned (M3) |
 | Gateway API | No conformance work; a later adapter would map Gateway API objects to existing kinds (OQ-vision-and-positioning-4) | Not planned within M0 to M5: mirrored CRDs already expose every feature |
 
 *Figure 1: the CRD path; dashed edges are off the request path.*
@@ -48,7 +48,7 @@ Chosen option: "Helm chart and mirrored CRDs, Gateway API deferred", because it 
 ```mermaid
 flowchart LR
     helm["Helm chart: oci://ghcr.io/ravindu-rev/charts/ruralz"]
-    crds["ruralz-crds.yaml: ten CRDs in ruralz.io/v1alpha1"]
+    crds["ruralz-crds.yaml: ten CRDs of the group ruralz.io"]
     users["Kubernetes users, Helm and GitOps tools"]
     api["Kubernetes API server"]
     git["Git repository"]
@@ -57,6 +57,7 @@ flowchart LR
             watch["CRD watch, bound namespaces only"]
             asm["Debounce, then assemble one namespace into a Bundle, group ruralz.io to ruralz"]
             pipe["Git pipeline: validate, render, sign Revision, Rollout"]
+            names["Names the webhook in the CRDs, Planned (M3)"]
         end
         conv["Conversion webhook on every replica, from ruralz.io/v1beta1, Planned (M3)"]
     end
@@ -69,6 +70,7 @@ flowchart LR
     watch --> asm
     asm --> pipe
     git -.->|"other Environments"| pipe
+    names -.->|"spec.conversion"| api
     api -.->|"conversion requests, Planned (M3)"| conv
     pipe -.->|"changed status conditions"| api
     nodes -.->|"Control Stream, Node dials 8091"| pipe
@@ -111,14 +113,14 @@ sequenceDiagram
 - Bad, because admission checks only the structural schema and emitted `x-kubernetes-validations`: reference and slot errors appear only as conditions after apply, and Plugin `configSchema` rules run only in Ruralz Control, since Policy `config` is schemaless in the CRD.
 - Bad, because client-side `kubectl apply`, Helm and Argo CD metadata change the digest of equal resources, and a non-atomic apply slower than the debounce window can expose an intermediate object set.
 - Bad, because an object records no user, only field managers, which name themselves: the authors of a CRD change are never verified, so where approval is required it always needs two distinct approvers.
-- Bad, because once a second version is served, reads in a non-storage version fail while every Ruralz Control replica is down.
+- Bad, because once a second version is served, Planned (M3), reads in a non-storage version fail while every Ruralz Control replica is down. The leader also needs the right to read and change the ten CRDs, which are cluster-scoped, and an uninstall that leaves the CRDs in place needs an operator to take the webhook out of them.
 
 ### Confirmation
 
 - **Generated drift check**: the PR pipeline regenerates `deploy/crds/` and fails on any difference from the committed files ([PR pipeline](../engineering/03-testing-and-quality-strategy.md#pr-pipeline)).
 - **Chart tests**: the PR pipeline lints the chart strictly, decodes every object it renders into the Kubernetes API types, and installs and replaces replicas with the real binaries in the rendered pod specs ([Helm chart suite](../engineering/03-testing-and-quality-strategy.md#helm-chart-suite)).
-- **Equivalence test**: the golden-corpus example Bundle rendered for `prod`, applied by `kubectl apply --server-side` without tool labels or annotations to a bound namespace in kind (Kubernetes in Docker), MUST yield its Git render's digest and RZ-CFG diagnostics ([Golden tests](../engineering/03-testing-and-quality-strategy.md#golden-tests)); once the translation drops tool-managed labels and annotations, it MUST also cover Helm and client-side applies. The tests of `internal/control/crd` hold the translation and the assembly alone to the same digest, for both example Bundles in every Environment.
-- **Upgrade test**, Planned (M3): `ruralz-crds.yaml` applies in [Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts) order and fails on a served-version addition before finalize.
+- **Equivalence test**: the golden-corpus example Bundle rendered for `prod`, applied by `kubectl apply --server-side` without tool labels or annotations to a bound namespace in kind (Kubernetes in Docker), MUST yield its Git render's digest and RZ-CFG diagnostics ([Golden tests](../engineering/03-testing-and-quality-strategy.md#golden-tests)); once the translation drops tool-managed labels and annotations, it MUST also cover Helm and client-side applies, and once the CRDs serve several versions, Planned (M3), objects applied and read in each of them through the webhook. The tests of `internal/control/crd` hold the translation and the assembly alone to the same digest, for both example Bundles in every Environment.
+- **Upgrade test**, Planned (M3): the [Ruralz Control suite](../engineering/03-testing-and-quality-strategy.md#ruralz-control-suite) upgrades a deployment that reads a namespace, with `ruralz-crds.yaml` applied in [Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts) order. A served version added before finalize MUST be reported and MUST leave the CRDs without a webhook. In either order, and back to N-1, every object stays readable, the same objects yield the same Revision in both versions, and no request to a Node fails.
 - **Amendment trigger**: a pull request adding a Gateway API resource, a CRD reader outside Ruralz Control, or a CRD field absent from the Configuration model MUST amend this ADR.
 
 ## Pros and cons of the options
@@ -149,6 +151,6 @@ sequenceDiagram
 
 ## More information
 
-- Owning document: [Deployment topologies](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds); CRD mapping: [Configuration model](../architecture/02-configuration-model.md#kubernetes-mapping); CRD source: [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#crd-sources); non-goal 7 in [Vision and positioning](../vision/01-vision-and-positioning.md#product-non-goals).
+- Owning document: [Deployment topologies](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds); CRD mapping: [Configuration model](../architecture/02-configuration-model.md#kubernetes-mapping); CRD source and conversion: [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#crd-sources); non-goal 7 in [Vision and positioning](../vision/01-vision-and-positioning.md#product-non-goals).
 - client-go is linked into both binaries and the chart's helper ([Tech stack and libraries](../engineering/01-tech-stack-and-libraries.md#library-catalog)); Nodes watch only EndpointSlices and `provider: kubernetes` Secrets.
 - Revisit when OQ-vision-and-positioning-4 schedules conformance.

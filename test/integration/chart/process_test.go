@@ -41,6 +41,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/ravindu-rev/ruralz/internal/capin"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
@@ -426,6 +427,89 @@ func TestControlPods(t *testing.T) {
 	equal(t, "members after a restart", op.members(token), after)
 	if code, message := k.start(bootstrap.Name+"-2", "", bootstrap.Spec.Template, nil).wait(); code != 0 {
 		t.Errorf("the bootstrap Job of an installed release = %d: %s", code, message)
+	}
+}
+
+// TestConversionWebhookPods installs the chart of a release with the conversion
+// webhook, with the real ruralz-control, in a cluster whose definitions serve
+// two versions of ruralz.io. With the rights that the chart grants it the
+// leader names the chart's Service in all ten, and the API server converts
+// through it: an object can be read and changed in either version, whichever
+// replica answers, and while the replicas restart one by one.
+func TestConversionWebhookPods(t *testing.T) {
+	bins, ok := inNetwork(t, binaries.BuildOptions{Commands: []string{binaries.RuralzControl, binaries.RuralzControlKube}, Preview: true})
+	if !ok {
+		return
+	}
+	bins.NeedServed(t, convert.Planned("ruralz/v1beta1"))
+	k := newKubelet(t, map[string][]string{binaries.RuralzControl: {bins.RuralzControl, bins.RuralzControlKube}})
+	const set, bound = release + "-control", "shop-prod"
+	if err := k.Define("kubectl", kubeapi.ClientSide, definitions(t, "v1alpha1", "v1beta1")...); err != nil {
+		t.Fatal(err)
+	}
+	rootKey, _ := trustRoot(t)
+	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"key-encryption-key": randomKey(t), "trust-root.pem": rootKey})
+	m := renderChart(t, webhookChart(t, true), k.kubeconfig, "", "--set-json", bindings)
+	k.install(m)
+	control, bootstrap := get[*appsv1.StatefulSet](t, m, set), job(t, m)
+	pods := k.replicas(control)
+	if code, message := k.start(bootstrap.Name+"-1", "", bootstrap.Spec.Template, nil).wait(); code != 0 {
+		t.Fatalf("the bootstrap Job ended with %d: %s", code, message)
+	}
+	ready(t, "every replica is ready", pods)
+
+	eventually(t, "every definition names the webhook of the release", func() bool {
+		return !slices.ContainsFunc(definitionNames(t), func(name string) bool {
+			o, _ := k.Definition(name)
+			b, err := json.Marshal(o["spec"])
+			var spec struct {
+				Conversion struct {
+					Webhook struct {
+						ClientConfig struct{ Service corev1.ObjectReference }
+					}
+				}
+			}
+			if err != nil || json.Unmarshal(b, &spec) != nil {
+				t.Fatalf("the definition %s: %v", name, o)
+			}
+			return spec.Conversion.Webhook.ClientConfig.Service.Name != webhookName
+		})
+	})
+	versions := []string{"v1alpha1", "v1beta1"}
+	readable := func(when, timeout string) {
+		t.Helper()
+		for range pods {
+			for _, v := range versions {
+				o, err := k.Get(t.Context(), "ruralz.io/"+v, "routes", bound, "orders")
+				if spec, _ := o["spec"].(map[string]any); err != nil || o["apiVersion"] != "ruralz.io/"+v || spec["timeout"] != timeout {
+					t.Errorf("%s: the Route in %s = %v, %v; want the timeout %s", when, v, o, err, timeout)
+				}
+			}
+		}
+	}
+	for i, v := range versions {
+		timeout := fmt.Sprintf("%ds", i+1)
+		route := fmt.Sprintf(`{"apiVersion":"ruralz.io/%s","kind":"Route","metadata":{"name":"orders"},"spec":{"timeout":%q}}`, v, timeout)
+		if err := k.Apply("kubectl", bound, route); err != nil {
+			t.Fatalf("a Route in %s is refused: %v", v, err)
+		}
+		readable("applied in "+v, timeout)
+	}
+	for i, p := range pods {
+		p.stop()
+		readable(p.name+" is away", "2s")
+		pods[i] = k.replica(control, i)
+		ready(t, "the replica is back", pods)
+	}
+	readable("after the restarts", "2s")
+	calls := k.Conversions()
+	if len(calls) == 0 {
+		t.Error("the API server called no webhook")
+	}
+	for _, c := range calls {
+		if c.Err != "" || c.Service != webhookName || c.Namespace != namespace {
+			t.Errorf("a conversion by the webhook = %+v", c)
+		}
 	}
 }
 

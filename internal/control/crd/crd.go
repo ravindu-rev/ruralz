@@ -70,6 +70,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
@@ -144,6 +145,9 @@ type Builder interface {
 	// Stands reports whether last, the newest build of env that no push
 	// made, is what building source for it now would record again.
 	Stands(env fleet.Environment, last fleet.Build, source fleet.Source) (bool, error)
+	// Converters returns the converters of the apiVersions that a build reads
+	// now.
+	Converters() (*convert.Registry, error)
 	// Build builds, signs and records the Revision of each Environment of c,
 	// from which its promotion starts as for a commit, or records a failed
 	// build with the diagnostics of a Bundle that does not validate. It

@@ -517,7 +517,7 @@ func TestVerifyImage(t *testing.T) {
 			"ports of the other image", func(s *platformFixture) {
 				s.configOf()["ExposedPorts"] = map[string]any{"8080/tcp": map[string]any{}, "8443/tcp": map[string]any{}, "9901/tcp": map[string]any{}}
 			},
-			"exposes [8080/tcp 8443/tcp 9901/tcp], want [8090/tcp 8091/tcp 8092/tcp 9902/tcp]",
+			"exposes [8080/tcp 8443/tcp 9901/tcp], want [8090/tcp 8091/tcp 8092/tcp 8093/tcp 9902/tcp]",
 		},
 		{
 			"the CLI as entrypoint", func(s *platformFixture) { s.configOf()["Entrypoint"] = []any{"/usr/local/bin/ruralz"} },

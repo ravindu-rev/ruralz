@@ -33,7 +33,7 @@ Accepted costs: `net/http` and `quic-go` allocate more than fasthttp (hypothesis
 | Component | Role | Binary and image | Default ports | On request path? | Milestone |
 |---|---|---|---|---|---|
 | Ruralz Gateway | Stateless data plane; each process is a Node (`node.id`, a ULID) | `ruralzd`, `ghcr.io/ravindu-rev/ruralzd` | 8080 HTTP, 8443 TLS (plus UDP 8443 for HTTP/3, Planned (M3: HTTP/3)), 9901 admin | Yes | HTTP/3 Planned (M3: HTTP/3) |
-| Ruralz Control | Optional control plane: Revisions, Rollouts, RBAC, audit log, Drift detection | `ruralz-control`, `ghcr.io/ravindu-rev/ruralz-control` | 8090 REST API and Ruralz Console, 8091 Control Stream (mTLS, Nodes dial), 8092 Raft peer transport (mTLS), 9902 admin | No | |
+| Ruralz Control | Optional control plane: Revisions, Rollouts, RBAC, audit log, Drift detection | `ruralz-control`, `ghcr.io/ravindu-rev/ruralz-control` | 8090 REST API and Ruralz Console, 8091 Control Stream (mTLS, Nodes dial), 8092 Raft peer transport (mTLS), 8093 CRD conversion webhook, Planned (M3), 9902 admin | No | |
 | Ruralz Console | React and TypeScript SPA in `ruralz-control` | Served at `/console` | 8090 | No | |
 | `ruralz` CLI | `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control` and `test` commands | `ruralz` | None | No | `ai` Planned (M3: AI gateway), per command in pack 9 |
 | State Store | Rate Limits, Quotas, Response Cache; Token Budgets, Semantic Cache Planned (M3: AI gateway) | `memory` (single Node) or `redis` (Redis, Valkey, Dragonfly over RESP3) | Operator-defined | Stateful Policies only | |
@@ -323,7 +323,7 @@ The config loader, off the request path:
 6. Writes the Revision and its canonical source under `${RURALZ_DATA_DIR}/lkg/` as a candidate.
 7. Retires the old snapshot.
 
-A failure before step 4 NACKs with `RZ-CFG-<NNN>` and leaves the running snapshot untouched. At most K = 2 retired snapshots are kept, plus at most one closing or ending (target). When a third would be retired, the oldest becomes closing: its streams end at once with per-stream closes (WebSocket 1001, gRPC `UNAVAILABLE` trailers, an SSE end with a retry hint), never an HTTP/2 GOAWAY, and after a 30 s grace period (target) requests still pinned end with `RZ-RT-014`. A grace period is never cut short: the loader keeps only the latest pending Revision and activates it once that snapshot is freed; [Data plane](03-data-plane.md#why-no-in-flight-request-is-dropped) owns the rules.
+A failure before step 4 NACKs with `RZ-CFG-<NNN>` and leaves the running snapshot untouched. At most K = 2 retired snapshots are kept, plus at most one closing or ending (target). When a third would be retired, the oldest becomes closing: its streams end at once with per-stream closes (WebSocket 1001, gRPC `UNAVAILABLE` trailers, an SSE end with a retry hint), never a GOAWAY, and after a 30 s grace period (target) requests still pinned end with `RZ-RT-014`. A grace period is never cut short: the loader keeps only the latest pending Revision and activates it once that snapshot is freed; [Data plane](03-data-plane.md#why-no-in-flight-request-is-dropped) owns the rules.
 
 Building router structures and chains for 10,000 Routes takes 2 s or less on one core (target), excluding cold Plugin compilation. Peak configuration memory is (K + 2) times snapshot size (hypothesis); [Data plane](03-data-plane.md) owns the numbers.
 
@@ -384,7 +384,7 @@ A watched directory is unsigned, so the filesystem is the trust root; it SHOULD 
 
 A Cell is one Cluster plus the State Store it uses, in one Region (pack 8.13); a State Store outage degrades only its Cell. No request crosses a Region to reach a State Store; each Region resolves its own `stateStore.url` through `secretRef`, so Regions share one Revision. A regional Ruralz Control serves one Region's Clusters, Planned (M4), off the request path; its storage role is OQ-system-overview-16, and Raft voters SHOULD stay in one Region. The `memory` driver multiplies every limit by the Node count (pack 8.8).
 
-On Kubernetes, a Helm chart deploys both components, and CRDs mirror the kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)): they use `ruralz.io/v1alpha1`, translated to the Bundle `ruralz/v1alpha1` by changing only the group, and only Ruralz Control watches them. Each Environment has one primary source, a Git path or one bound namespace; Ruralz Control converts a namespace's CRD objects and assembles them into a Bundle through the same Revision pipeline as a Git path. [Deployment topologies](../operations/01-deployment-topologies.md) owns layouts.
+On Kubernetes, a Helm chart deploys both components, and CRDs mirror the kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)): they use `ruralz.io/v1alpha1` and, Planned (M3), `ruralz.io/v1beta1`, translated to the Bundle's version by changing only the group, and only Ruralz Control watches them. Each Environment has one primary source, a Git path or one bound namespace; Ruralz Control converts a namespace's CRD objects and assembles them into a Bundle through the same Revision pipeline as a Git path. [Deployment topologies](../operations/01-deployment-topologies.md) owns layouts.
 
 ## Cross-cutting concerns
 
@@ -408,7 +408,7 @@ On Kubernetes, a Helm chart deploys both components, and CRDs mirror the kinds (
 
 ### Hot Reload, Rollout and Zero-Downtime Upgrade
 
-A **Hot Reload** activates a Revision on one Node without a restart. A **Zero-Downtime Upgrade** replaces the `ruralzd` binary: the new process binds the same ports with `SO_REUSEPORT` and reports ready, then the old one Drains with HTTP/2 GOAWAY ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)). [Zero-downtime upgrades and hot reload](../operations/02-zero-downtime-upgrades-and-hot-reload.md) owns procedures. Handover rules:
+A **Hot Reload** activates a Revision on one Node without a restart. A **Zero-Downtime Upgrade** replaces the `ruralzd` binary: the new process binds the same ports with `SO_REUSEPORT` and reports ready, then the old one Drains with GOAWAY ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)). [Zero-downtime upgrades and hot reload](../operations/02-zero-downtime-upgrades-and-hot-reload.md) owns procedures. Handover rules:
 
 1. Before closing a TCP listener, `SO_ATTACH_REUSEPORT_CBPF` (through `golang.org/x/sys/unix`) steers new connections to the new socket while the old accept queue empties; hosts SHOULD also set `net.ipv4.tcp_migrate_req`, which complements steering, and the old process keeps accepting through a 3 s linger (target).
 2. In-flight QUIC connections on UDP 8443 are lost and reconnect (OQ-system-overview-18).
@@ -457,6 +457,7 @@ flowchart LR
     ops -->|"TB-6 RBAC and audit, 8090"| ctl
     ctl -->|"TB-7 repository credentials, HMAC webhooks"| git
     ctl -->|"TB-7 service account, CRD watch"| kapi
+    kapi -->|"TB-7 conversion requests to 8093, Planned (M3)"| ctl
     gw -->|"TB-8 pull by digest, Sigstore verified"| oci
     ctl -->|"TB-8 digest pulls, host credentials"| oci
     ops -->|"TB-9 token or mTLS except health"| adm
@@ -477,7 +478,7 @@ flowchart LR
 | TB-4 | Ruralz Gateway to State Store | TLS and authentication; contents are never configuration; with `RURALZ_STATE_STORE_MAC_KEY_FILE` set, cached entries carry an HMAC checked on read (pack 2) | `failureMode` within the deadline |
 | TB-5 | Node to Ruralz Control (8091) | mTLS with a per-Node enrollment certificate for every RPC but `Enroll`, which redeems a one-time token over server-authenticated TLS with the server CA the token pins; Revisions signed by Ruralz Control, always verified against Enrollment trust anchors ([ADR-0017](../adr/0017-artifact-signing.md)) | NACK; keep active Revision |
 | TB-6 | Operators to Ruralz Control (8090) | Sessions or tokens, RBAC, audit log; Ruralz Console SSO/SAML Planned (M5) | Deny by default |
-| TB-7 | Ruralz Control to Git and the Kubernetes API, and Git webhooks to Ruralz Control | Repository credentials from Ruralz Control's process configuration, never a Bundle, over verified TLS or SSH to a known host key; HMAC-signed webhooks; a service account for the CRD watch, over verified TLS | Invalid content never becomes a Revision |
+| TB-7 | Ruralz Control to Git and the Kubernetes API, Git webhooks to Ruralz Control and, Planned (M3), CRD conversion requests of the Kubernetes API server to 8093 | Repository credentials from Ruralz Control's process configuration, never a Bundle, over verified TLS or SSH to a known host key; HMAC-signed webhooks; a service account for the CRD watch, over verified TLS; the API server verifies the conversion webhook against the server CA the CRDs name and presents no credential of its own | Invalid content never becomes a Revision |
 | TB-8 | Nodes and Ruralz Control to OCI registry | Digest-only pulls, registry credentials sent only to their host; Sigstore signatures on Revisions, Plugins, OCI policy artifacts and, Planned (M3: gRPC and GraphQL), images pinned by digest, verified offline before activation, `enforce` by default | Mismatch or bad signature rejected |
 | TB-9 | Operators to admin ports 9901 and 9902 | 9901 and 9902 bind all interfaces for kubelet probes, 9901 binding loopback only under `RURALZ_BIND_LOOPBACK`; only `/healthz` and `/readyz` MAY be unauthenticated, and the rest MUST require a token or mTLS on every interface, loopback included ([Admin ports](08-security-and-identity.md#admin-ports)); `/tap` redacts credentials; `/config/dump` omits resolved secrets | Deny by default |
 | TB-10 | Node to IdP and JWKS | TLS with server verification; pinned issuer | Cached keys until expiry, then fail closed |
