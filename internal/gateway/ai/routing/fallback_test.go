@@ -82,7 +82,7 @@ func TestTriggerMatrix(t *testing.T) {
 		{
 			name: "context window exceeded", class: dialect.FailureContextWindow,
 			fails: status(http.StatusBadRequest, problem("invalid_request_error", "context_length_exceeded", "Your input exceeds the context window")),
-			asked: next, alone: "502 RZ-AI-005",
+			asked: next, alone: "400 RZ-AI-011",
 		},
 		{
 			name: "unknown model", class: dialect.FailureUnknownModel,
@@ -259,11 +259,12 @@ func TestMaxAttempts(t *testing.T) {
 	}
 }
 
-// TestRanOut: a request whose attempts have all failed ends with 502, and with 503
-// where a rate limit was the reason of each.
+// TestRanOut: a request whose attempts have all failed ends with 502, with 503 where a
+// rate limit was the reason of each, and with 400 where its prompt is too long for all.
 func TestRanOut(t *testing.T) {
 	limit, server := status(http.StatusTooManyRequests, ""), status(http.StatusBadGateway, "")
 	spent := status(http.StatusTooManyRequests, problem("insufficient_quota", "insufficient_quota", "You exceeded your current quota"))
+	long := status(http.StatusBadRequest, problem("invalid_request_error", "context_length_exceeded", "Your input exceeds the context window"))
 	for _, c := range []struct {
 		name   string
 		a, b   answer
@@ -274,6 +275,9 @@ func TestRanOut(t *testing.T) {
 		{"a server that is down and a rate limit", server, limit, "502 RZ-AI-005"},
 		{"a rate limit and a spend cap", limit, spent, "502 RZ-AI-005"},
 		{"two that are down", server, server, "502 RZ-AI-005"},
+		{"two prompts that are too long", long, long, "400 RZ-AI-011"},
+		{"a prompt that is too long and a server that is down", long, server, "502 RZ-AI-005"},
+		{"a rate limit and a prompt that is too long", limit, long, "502 RZ-AI-005"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n := newNode(aimodel(t, v1alpha1.AIModelSpec{Strategy: fallback}, named("a", "b")...))

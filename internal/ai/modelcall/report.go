@@ -109,5 +109,20 @@ func (c *Call) rejected() *StatusError {
 	if a := c.PolicyRefusal(); a != nil {
 		return says("RZ-AI-012", "refuses the request for its content policy", a)
 	}
+	if c.overlong() {
+		return says("RZ-AI-011", "finds the prompt too long", c.attempts[len(c.attempts)-1])
+	}
 	return nil
+}
+
+// overlong reports whether the prompt was too long for every candidate that got an
+// attempt, by the last one at each. The attempts at a candidate follow each other.
+func (c *Call) overlong() bool {
+	for i, a := range c.attempts {
+		last := i+1 == len(c.attempts) || c.attempts[i+1].Candidate != a.Candidate
+		if last && a.class() != dialect.FailureContextWindow {
+			return false
+		}
+	}
+	return true
 }

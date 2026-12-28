@@ -268,7 +268,7 @@ func All() []Code {
 		{ID: "RZ-AI-008", Area: AreaAI, StatusNote: "502 before commit; error event after", Meaning: "Streaming guard: the local output count passed C by more than its tolerance"},
 		{ID: "RZ-AI-009", Area: AreaAI, StatusNote: "Error event, stream ends", Meaning: "Provider failure after commit"},
 		{ID: "RZ-AI-010", Area: AreaAI, StatusNote: "400 before commit; error event after", Meaning: "Guardrail block"},
-		{ID: "RZ-AI-011", Area: AreaAI, Status: 400, Meaning: "Provider rejected the request as invalid"},
+		{ID: "RZ-AI-011", Area: AreaAI, Status: 400, Meaning: "Provider rejected the request as invalid, or the prompt is too long for every candidate tried"},
 		{ID: "RZ-AI-012", Area: AreaAI, Status: 400, Meaning: "Provider content-policy refusal"},
 		{ID: "RZ-AI-013", Area: AreaAI, Status: 502, Meaning: "A provider response the Node holds whole exceeds `maxResponseBodyBytes`"},
 		{ID: "RZ-AI-014", Area: AreaAI, StatusNote: "503 before commit; 502 in `onResponse`; error event in `onChunk`", Meaning: "An AI Policy could not decide (CEL error, failed declared remote call) under `failureMode: closed`"},

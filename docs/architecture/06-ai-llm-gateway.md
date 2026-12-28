@@ -368,7 +368,7 @@ Model routing runs in `onRoute`. Body-dependent criteria choose only among the `
 
 **State on the Node.** Averages and [cooldowns](#provider-fallback) belong to a candidate on one Node: its `AIModel`, `name` and `model`, and its account, which is the `AIProvider`'s name, `dialect`, `baseUrl` and `credentials`. Every Upstream that serves the `AIModel` shares them. A Revision that changes anything else, such as a `weight` or a price, keeps them, and one that changes the model or the account starts anew. The Node forgets them with the last snapshot that names the candidate.
 
-`retries` and `circuitBreaker` apply per candidate, so a request makes at most (`retries.attempts` + 1) x candidates attempts. `limits.maxAttempts` caps the attempts of one request over all candidates; where an `AIModel` leaves it unset, a Route with `ai.token-budget` allows 2 (target), since every attempt that loses its usage costs R ([Settlement](#settlement)). A request that reaches the cap without an answer fails with `RZ-AI-005`, or with the refusal of a provider that gave one for its content policy ([Provider Fallback](#provider-fallback)).
+`retries` and `circuitBreaker` apply per candidate, so a request makes at most (`retries.attempts` + 1) x candidates attempts. `limits.maxAttempts` caps the attempts of one request over all candidates; where an `AIModel` leaves it unset, a Route with `ai.token-budget` allows 2 (target), since every attempt that loses its usage costs R ([Settlement](#settlement)). A request that reaches the cap without an answer fails with `RZ-AI-005`, with `RZ-AI-011` where the prompt was too long for each candidate tried, or with the refusal of a provider that gave one for its content policy ([Provider Fallback](#provider-fallback)).
 
 Each candidate has a runtime of its own, whose one Endpoint is the host of `baseUrl`, with its own connections, breaker and health. `/debug/upstreams` lists it as `<upstream>/<AIModel>/<candidate>` ([Admin endpoints](03-data-plane.md#admin-endpoints)), while the metrics of the Upstream count its candidates together. The `timeout` of the Upstream bounds the wait for the response header over all of them. An attempt goes to the path of its API behind the path of `baseUrl`, by the rule for the [count endpoints](#authoritative-usage-and-estimates). Where a provider answers with an error status, the Policies of the Upstream, `retryOn` and `failureWhen` see that status and the header, but never the body, which may quote the prompt.
 
@@ -386,7 +386,7 @@ Fallback trigger matrix ("if exhausted" means no eligible candidate remains or `
 | Provider server error | 5xx | Yes, per `retryOn` | Yes | If exhausted |
 | Timeout or stream error before content | `perTryTimeout`, Anthropic `error`, Bedrock `modelStreamErrorException` | No | Yes | If exhausted |
 | Provider credential failure | 401 or 403; a credential the Node cannot obtain (`RZ-AUTH-020`) | No | Yes, alerting with `RZ-AUTH` | If exhausted |
-| Context window exceeded | Input too long | No | Yes | If exhausted |
+| Context window exceeded | Input too long | No | Yes | If exhausted; as `RZ-AI-011` when it was the last failure of each candidate tried |
 | Unknown model | 404 that names the model | No | Yes | If exhausted |
 | Invalid request | Other 4xx | No | No | Yes, `RZ-AI-011` |
 | Content-policy refusal | Safety block before any content (below) | No | Only with `contentPolicyFallback: true` | Yes; an error as `RZ-AI-012` |
@@ -416,6 +416,8 @@ Each candidate cools on its own, also beside another on the same account, since 
 
 **When to come back.** A client that gets `RZ-AI-004` or `RZ-AI-005` because every candidate that could have taken its request is at a rate limit or a spend cap also gets `retry-after`: the seconds until the first of them stops cooling, rounded up and at least 1. A candidate could not have taken the request where its `when` is not true or its dialect cannot express it. There is no `retry-after` when anything else has stopped one of them, such as another failure, an open breaker or `limits.maxAttempts`, or when nobody knows the time, as behind a limit that names none under `openDuration: 0s`. The field comes on both surfaces, beside the error in the form of the client's API, and with the error of a composition step that the client gets. It tells the client nothing else of the limits or of the requests of other callers.
 
+**Prompts that are too long.** The next candidate may have a larger context window, so the request goes on to it. When this was the last failure of each candidate tried, the client gets 400 `RZ-AI-011`, whose `detail` says that the prompt is too long, since the same request would fail again. With other failures among them the code stays `RZ-AI-005`.
+
 **Content-policy refusals.** A refusal is an error status that the provider puts down to its content policy, or an answer that ends for that reason without any content, such as Anthropic `stop_reason: refusal` ([source](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/handle-streaming-refusals)), Gemini `promptFeedback.blockReason` ([source](https://github.com/googleapis/googleapis/blob/master/google/ai/generativelanguage/v1beta/generative_service.proto)) or Bedrock `stopReason: content_filtered` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)). The client gets it at once: an error status as 400 `RZ-AI-012`, an answer as the provider gave it. With `contentPolicyFallback: true` the Node tries the next candidate first, and answers that way only when no candidate answers, with the last refusal of several. A candidate that calls the request invalid ends it with `RZ-AI-011` even then.
 
 The field is opt-in per `AIModel`, since the next provider may answer what the first one refused. It never bypasses a guardrail: a block by `ai.guardrail` or by a guardrail the request itself configures, Bedrock `stopReason: guardrail_intervened`, is no refusal of this kind. A refused attempt that reports usage is charged like any other.
@@ -435,6 +437,7 @@ flowchart TD
     D --> E{"Eligible candidate left?"}
     E -- "none at all" --> X3["Fail with RZ-AI-004"]
     E -- "none after fallbacks, or maxAttempts reached" --> X4["Fail with RZ-AI-005"]
+    E -- "none, and the prompt too long for each one tried" --> X9["Reject with RZ-AI-011"]
     E -- "none whose dialect can express the request" --> X8["Reject with RZ-AI-002"]
     E -- "yes" --> F["Translate to the candidate dialect and write C"]
     F -- "not expressible" --> E
@@ -1568,7 +1571,7 @@ The access log adds Consumer, candidate chain, per-attempt usage and cost, and c
 | RZ-AI-008 | Streaming guard: the local output count passed C by more than its tolerance | 502 before commit; error event after |
 | RZ-AI-009 | Provider failure after commit | Error event, stream ends |
 | RZ-AI-010 | Guardrail block | 400 before commit; error event after |
-| RZ-AI-011 | Provider rejected the request as invalid | 400 |
+| RZ-AI-011 | Provider rejected the request as invalid, or the prompt is too long for every candidate tried | 400 |
 | RZ-AI-012 | Provider content-policy refusal | 400 |
 | RZ-AI-013 | A provider response the Node holds whole exceeds `maxResponseBodyBytes` | 502 |
 | RZ-AI-014 | An AI Policy could not decide (CEL error, failed declared remote call, text that a guardrail cannot read or redact) under `failureMode: closed`; under either mode, held text of a stream that cannot go on | 503 before commit; 502 in `onResponse`; error event in `onChunk` |

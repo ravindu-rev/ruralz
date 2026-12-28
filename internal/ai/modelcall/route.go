@@ -145,7 +145,7 @@ func (e *StatusError) Unwrap() error { return e.Err }
 // codes").
 //
 //   - RZ-AI-011 with 400, if the provider of the last attempt calls the request
-//     invalid.
+//     invalid, or if the prompt was too long for every candidate that got an attempt.
 //   - RZ-AI-012 with 400, if a provider has refused the request for its content
 //     policy (PolicyRefusal), whatever became of the candidates after it.
 //   - RZ-AI-002 with 400, if no attempt was made since no eligible candidate has a

@@ -314,6 +314,9 @@ func (r *run) none(ctx context.Context) (*snapshot.UpstreamResponse, error) {
 	switch g.Code {
 	case codeInvalid:
 		g.Detail = "the provider refuses the request" + said(last)
+		if last.Class == dialect.FailureContextWindow {
+			g.Detail = "the prompt is too long: " + g.Detail
+		}
 	case codePolicy:
 		g.Detail = "the content policy of the provider refuses the request" + said(declined.Failure)
 	case codeNone, codeExhausted:

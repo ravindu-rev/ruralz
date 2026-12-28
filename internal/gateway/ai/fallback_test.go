@@ -107,7 +107,13 @@ func TestProviderFallback(t *testing.T) {
 		},
 		{
 			name: "an input that the model cannot hold", answer: &mockai.Answer{Failure: mockai.ContextExceeded}, falls: true,
-			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+			settled: usage.SettlementFailed, status: 400, code: "RZ-AI-011",
+			detail: "the prompt is too long: the provider refuses the request with status 400 (context_length_exceeded)",
+		},
+		{
+			name: "an input that the model of anthropic cannot hold", dialect: v1alpha1.AIDialectAnthropic, answer: &mockai.Answer{Failure: mockai.ContextExceeded}, falls: true,
+			settled: usage.SettlementFailed, status: 400, code: "RZ-AI-011",
+			detail: "the prompt is too long: the provider refuses the request with status 400 (invalid_request_error)",
 		},
 		{
 			name: "a model that the provider does not have", answer: &mockai.Answer{Failure: mockai.UnknownModel}, falls: true,

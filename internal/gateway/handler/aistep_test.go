@@ -328,6 +328,7 @@ func TestModelStepFailures(t *testing.T) {
 		{"broken in a merge", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "group: ask", 502, "RZ-AI-005", "", usage.SettlementFailed},
 		{"rate limited", v1alpha1.AIDialectAnthropic, mockai.Answer{Failure: mockai.RateLimited}, "group: ask", 503, "RZ-AI-005", "30", usage.SettlementFailed},
 		{"refused", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Invalid}, "group: ask", 400, "RZ-AI-011", "", usage.SettlementFailed},
+		{"a prompt too long", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.ContextExceeded}, "group: ask", 400, "RZ-AI-011", "", usage.SettlementFailed},
 		{"content policy", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.PolicyRefused}, "group: ask", 400, "RZ-AI-012", "", usage.SettlementFailed},
 		{"cut", v1alpha1.AIDialectOpenAI, mockai.Answer{Fault: &mockai.Fault{At: mockai.BeforeUsage(), Kind: mockai.Cut}}, "", 502, "RZ-AI-005", "", usage.SettlementInterrupted},
 		{"too long", v1alpha1.AIDialectOpenAI, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 64", 502, "RZ-RT-015", "", usage.SettlementOversized},

@@ -446,6 +446,14 @@ func TestModelRoutingFallback(t *testing.T) {
 		{name: "forbidden", one: failing(mockai.Forbidden), tried: []string{first, second}, class: "credential"},
 		{name: "no-credential", from: keyless, tried: []string{first, second}, unsent: 1, class: "credential"},
 		{name: "context-window", one: failing(mockai.ContextExceeded), tried: []string{first, second}, class: "context_window"},
+		{
+			name: "too-long-everywhere", to: west, one: failing(mockai.ContextExceeded), two: failing(mockai.ContextExceeded),
+			tried: []string{first, second}, status: http.StatusBadRequest, code: "RZ-AI-011", class: "context_window",
+		},
+		{
+			name: "too-long-then-rate-limit", one: failing(mockai.ContextExceeded), two: failing(mockai.RateLimited),
+			tried: []string{first, second}, status: http.StatusBadGateway, code: "RZ-AI-005", class: "context_window",
+		},
 		{name: "unknown-model", one: failing(mockai.UnknownModel), tried: []string{first, second}, class: "unknown_model"},
 		{name: "invalid", one: failing(mockai.Invalid), tried: []string{first}, status: http.StatusBadRequest, code: "RZ-AI-011"},
 		{name: "content-policy", one: failing(mockai.PolicyRefused), tried: []string{first}, status: http.StatusBadRequest, code: "RZ-AI-012"},
