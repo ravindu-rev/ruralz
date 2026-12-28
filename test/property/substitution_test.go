@@ -14,7 +14,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
-	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -49,19 +48,19 @@ const (
 func FuzzSubstitution(f *testing.F) {
 	values := []string{"a: b\n- c", "{x: [1, 2]}", "${HOME} $${X} $${", "", "# not a comment", "\"q\" 'q' \\", "line\nbreak\ttab", "8080", "true"}
 	for i, s := range seeds(f) {
-		a := corpus.Archive{Comment: []byte(s.name + "\n"), Files: s.files}
-		f.Add(a.Format(), values[i%len(values)], uint64(i)+1)
+		f.Add(archiveOf(s.name, s.files), values[i%len(values)], uint64(i)+1)
 	}
 	f.Fuzz(func(t *testing.T, archive []byte, value string, seed uint64) {
 		if !utf8.ValidString(value) || len(value) > 4096 {
 			t.Skip("the restricted profile reads UTF-8 only")
 		}
 		tc := tools(t)
-		src, ok := tc.parseSource(t, newMemBundle(corpus.ParseArchive(archive).Files, nil))
+		m := newMemBundle(archive, nil)
+		src, ok := tc.parseSource(t, m)
 		if !ok {
 			t.Skip("stages A to C refuse the Bundle")
 		}
-		e := &substExperiment{t: t, tc: tc, r: newRand(seed), src: src}
+		e := &substExperiment{t: t, tc: tc, r: newRand(seed), bundle: m, src: src}
 		e.base = e.build(nil, subst.Map{})
 		if e.base.Validated == nil || e.base.HasErrors() {
 			t.Skip("the Bundle does not build without variables: the negative corpus covers invalid input")
@@ -78,11 +77,13 @@ func FuzzSubstitution(f *testing.F) {
 
 // substExperiment edits one document of src at a time.
 type substExperiment struct {
-	t    *testing.T
-	tc   *toolchain
-	r    *rand.Rand
-	src  []sourceFile
-	base *pipeline.Result
+	t  *testing.T
+	tc *toolchain
+	r  *rand.Rand
+	// bundle holds the documents of src and what they pin.
+	bundle memBundle
+	src    []sourceFile
+	base   *pipeline.Result
 }
 
 // docRef names one base document of src.
@@ -113,7 +114,7 @@ func (e *substExperiment) build(ed *edit, vars subst.Map) *pipeline.Result {
 			files[sf.path] = yamlOf(e.t, docs)
 		}
 	}
-	return e.tc.run(e.t, memBundle{}.withFiles(files), noEnv, vars, true)
+	return e.tc.run(e.t, e.bundle.withDocuments(e.t, e.src, files), noEnv, vars, true)
 }
 
 // baseDocs returns every base document of src.

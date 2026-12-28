@@ -399,24 +399,30 @@
 // # Runtime
 //
 // In onRequestBody the Filter accepts application/json and any */*+json
-// media type whose only parameter is charset=utf-8, refuses an empty body,
-// decodes the body strictly with internal/jsonval (one RFC 8259 value,
-// valid UTF-8, depth at most 64, duplicate member names refused, numbers
-// kept as their literal text), and walks the decoded body once to check it
-// against the schema's limits before the library runs, which takes no
-// context. Each limit is a multiple of limits.maxRequestBodyBytes (10 MiB
-// when the snapshot leaves the limit unset), and a body past one is
-// filter.ErrTooLarge (413 RZ-RT-003) before anything is reserved: decoded
-// values costing more than filter.DecodedLimitFactor times it; a decision
+// media type whose only parameter is charset=utf-8, refuses a body in a
+// content coding, which the Node does not decode, and an empty one, decodes
+// the body strictly with internal/jsonval (one RFC 8259 value, valid UTF-8,
+// depth at most 64, duplicate member names refused, numbers kept as their
+// literal text), and walks the decoded body once to check it against the
+// schema's limits before the library runs, which takes no context. The
+// decoder reserves from limits.maxBufferedBytes whatever it builds, before it
+// builds it and at the size that it takes, and the values stay reserved until
+// validation ends. Each limit is a multiple of limits.maxRequestBodyBytes
+// (10 MiB when the snapshot leaves the limit unset), and a body past one is
+// filter.ErrTooLarge (413 RZ-RT-003) before anything is reserved beside its
+// values: decoded values costing more than filter.DecodedLimitFactor times
+// it, which ends the decode there; a decision
 // pass that may hold more than WorkingSetFactor times it besides the
 // decoded values (see "Working set"); work over WorkPerByte work units per
-// byte of it (see "Work bound"); a reservation, the decoded values
-// with what their maps, arrays and strings hold beyond the decoder's
-// charge and the decision pass's working set, over ReservationFactor
-// times it, so that with the raw body the request side holds at most 13
-// times the limit (130 MiB at the default); and a body value nested
+// byte of it (see "Work bound"); a reservation, what the decoded values hold
+// and the decision pass's working set, over ReservationFactor times it, so
+// that with the raw body the request side holds at most 13 times the limit
+// (130 MiB at the default) while it is validated; and a body value nested
 // as deep as the schema's nesting limit on a path whose state does
-// not bound it. The working-set, reservation and work limits scale
+// not bound it. A body whose values alone take more than that is known only
+// once they are decoded, and holds at most 18 times the limit until then (180
+// MiB at the default, for objects of one member that lie one in the other). The
+// working-set, reservation and work limits scale
 // from MinScaledLimit (128 KiB) at least, 1 MiB, 1.5 MiB and 2^25 work
 // units (proposed): what any body's validation holds and takes has parts
 // that do not grow with the body, the decision pass's wrapper, a
@@ -426,11 +432,12 @@
 // under true at 1 and 2 KiB, a 616-byte order composed four levels
 // deep at 16 KiB). Every maxRequestBodyBytes therefore works for small
 // bodies, while the decoded limit still scales from the raw limit,
-// filter.DecodedLimitFactor times it. A reservation the budget refuses is
-// filter.ErrBudget (503 RZ-RT-004); the executor answers both under either
-// failureMode. A request whose context has ended is cannot decide before
-// anything is reserved. Schema.ValidateWithin applies the same limits, but
-// for the reservation, to a value its caller decoded.
+// filter.DecodedLimitFactor times it. A reservation the budget refuses, for
+// the values or for a pass, is filter.ErrBudget (503 RZ-RT-004) and ends the
+// decode where it is; the executor answers both under either failureMode. A
+// request whose context has ended is cannot decide before anything is
+// reserved for a pass. Schema.ValidateWithin applies the same limits, but for
+// the reservation, to a value its caller decoded.
 //
 // Validation then runs in up to two passes. The decision pass validates
 // for a boolean result, through a second resource whose not applies the
@@ -607,26 +614,21 @@
 // discriminator, so a valid document of unions or recursive blocks reserves
 // more than it holds.
 //
-// A valid body reserves its decoded values and the decision pass's working
-// set. The decoder charges a value its headers and bytes (internal/jsonval)
-// but not the hash table of an object, a group of 8 slots up to 8 members
-// and a power of two slots past them, nor the spare capacity of an array's
-// backing array (a one-member object holds 336 bytes, of which the decoder
-// charges 80, so valid arrays of small objects would hold up to 3.8
-// times the reservation); the scan adds both, and the rounding of every
-// string to its allocation size class, or from 2 to 15 bytes its share of
-// the allocator's 16-byte blocks, at most its own block or twice its bytes
-// (mapExtra, arrayExtra and stringExtra; maps and arrays measured within
-// 1% on Go 1.27, strings of 9 to 15 bytes, each alone in its
-// block, at their charge; charged their bytes alone, the 9-byte tags of an
-// order would hold Handle's live heap 3.6% over its reservation). So the
-// reservation covers the decoded tree, measured after a collection, and the
-// tiny allocator's blocks, counted by address
-// (TestHandleReservesDecodedMaps, TestHandleMeasuredFit and
-// TestTinyBlocks). The decoded limit, filter.DecodedLimitFactor times the
-// raw limit, still applies to the decoder's charge, and the reservation
-// limit to the whole (without it, arrays of one-member objects would
-// reserve up to 17.6 times the raw limit).
+// A valid body reserves what its decoded values hold and the decision pass's
+// working set. What the values hold is more than the decoder charges them for
+// the decoded limit (internal/jsonval "Memory"): the hash table of an object, a
+// group of 8 slots up to 8 members and a power of two slots past them (a
+// one-member object holds 336 bytes, of which the decoder charges 80, so valid
+// arrays of small objects would hold up to 3.8 times their charge), and the
+// size class of every array and string. The decoder reserves all of it, so the
+// reservation covers the decoded tree, measured after a collection
+// (TestHandleReservesDecodedMaps and TestHandleMeasuredFit), and the heap at
+// every step of the decode (TestHandleReservesFirst). The decoded limit,
+// filter.DecodedLimitFactor times the raw limit, applies to the decoder's
+// charge, and the reservation limit to the whole (without it, arrays of
+// one-member objects would reserve up to 17.6 times the raw limit), but for the
+// 16 bytes by which the allocator's header may round up an array of 64 items or
+// more (arrayHeaderBytes, proposed).
 //
 // The measured fit at the 10 MiB default (typical records fit up to about
 // 70 to 84% of the limit, dense enum, union, numeric and uniqueItems

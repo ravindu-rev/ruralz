@@ -6,6 +6,7 @@ package defaults
 import (
 	"math"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -60,12 +61,12 @@ type work struct {
 	last time.Time
 	// yields counts the yields, for tests.
 	yields int
-	// keep is the number of diagnostics one resource records: the cap of
-	// the run plus one (Options.MaxDiagnostics).
+	// keep is the number of errors, and of warnings, one resource
+	// records: the cap of the run plus one (Options.MaxDiagnostics).
 	keep int
-	// left is the number of diagnostics the current resource may still
-	// record; begin resets it.
-	left int
+	// left is the number of errors the current resource may still record,
+	// and leftWarnings that of warnings; begin resets both.
+	left, leftWarnings int
 	// chunk, when positive, replaces decodeChunk, so tests can split
 	// every value.
 	chunk int
@@ -86,17 +87,20 @@ type work struct {
 }
 
 // newWork returns the state of a worker without a yield timer that keeps
-// DefaultMaxDiagnostics+1 diagnostics per resource, as the exported step
+// DefaultMaxDiagnostics+1 errors per resource, as the exported step
 // functions (Materialize, Normalize, Decode) use.
 func newWork() *work {
-	return &work{keep: keepOf(DefaultMaxDiagnostics), left: keepOf(DefaultMaxDiagnostics)}
+	w := &work{keep: keepOf(DefaultMaxDiagnostics)}
+	w.begin()
+	return w
 }
 
 // newWork returns the state of one worker of s: its yield timer starts
-// now, and each resource keeps the cap of s plus one diagnostics.
+// now, and each resource keeps the cap of s plus one errors, and as many
+// warnings.
 func (s *Stage) newWork() *work {
-	keep := keepOf(s.maxDiagnostics)
-	w := &work{now: s.now, after: s.yieldAfter, keep: keep, left: keep}
+	w := &work{now: s.now, after: s.yieldAfter, keep: keepOf(s.maxDiagnostics)}
+	w.begin()
 	if w.now != nil {
 		w.last = w.now()
 	}
@@ -111,8 +115,8 @@ func keepOf(maxDiagnostics int) int {
 	return min(maxDiagnostics, math.MaxInt-1) + 1
 }
 
-// begin starts a resource: its diagnostic budget is reset.
-func (w *work) begin() { w.left = w.keep }
+// begin starts a resource: its diagnostic budgets are reset.
+func (w *work) begin() { w.left, w.leftWarnings = w.keep, w.keep }
 
 // tick counts one work unit and, every yieldCheck units, yields when due.
 // A nil w does nothing, for the helpers tests call without a worker.
@@ -171,23 +175,24 @@ func (w *work) bytesLimit() int {
 	return decodeBytes
 }
 
-// take reserves room for one diagnostic of the current resource. It
-// returns false when the budget is spent: the caller then drops the
-// diagnostic, and the resource still fails when it was an error.
-func (w *work) take() bool {
-	if w.left <= 0 {
+// take reserves room for one diagnostic of severity s of the current
+// resource. It returns false when the budget of its severity is spent: the
+// caller then drops the diagnostic, and the resource still fails when it
+// was an error. Warnings have a budget of their own, so however many of them
+// a resource has, the error that fails it is recorded.
+func (w *work) take(s diag.Severity) bool {
+	left := &w.left
+	if s == diag.SeverityWarning {
+		left = &w.leftWarnings
+	}
+	if *left <= 0 {
 		return false
 	}
-	w.left--
+	*left--
 	return true
 }
 
-// admit returns the prefix of ds the budget has room for.
+// admit returns the diagnostics of ds that the budgets have room for.
 func (w *work) admit(ds diag.List) diag.List {
-	for i := range ds {
-		if !w.take() {
-			return ds[:i]
-		}
-	}
-	return ds
+	return slices.DeleteFunc(ds, func(d diag.Diagnostic) bool { return !w.take(d.Severity) })
 }

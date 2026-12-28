@@ -34,9 +34,28 @@ type Object struct {
 // indexedMembers is the member count above which lookups use an index.
 const indexedMembers = 8
 
-// NewObject returns an empty object with room for n members.
+// NewObject returns an empty object with room for n members, and for their name
+// index where so many need one.
 func NewObject(n int) *Object {
-	return &Object{members: make([]Member, 0, max(n, 0))}
+	o := &Object{members: make([]Member, 0, max(n, 0))}
+	if n > indexedMembers {
+		o.index = make(map[string]int, n)
+	}
+	return o
+}
+
+// NewObjectWithin is NewObject with the memory taken from b, before it is taken.
+// held is how much that is, all that n members need beside their names and
+// values; the caller releases it with the object. An error is that of b.
+func NewObjectWithin(n int, b Budget) (o *Object, held int64, err error) {
+	held = ObjectSize(int64(n))
+	if n > mapTableFull {
+		held = plus(held, splitBytes())
+	}
+	if err := b.Reserve(held); err != nil {
+		return nil, 0, err
+	}
+	return NewObject(n), held, nil
 }
 
 // Len returns the number of members.
@@ -110,6 +129,45 @@ func (o *Object) indexAppended() {
 	case n > indexedMembers:
 		o.reindex()
 	}
+}
+
+// Rename gives every member the name that f returns for its name, and removes
+// those for which f returns false. Of the members that have the same name then,
+// the first keeps its position and takes the value of the last. The object takes
+// no more memory for it.
+func (o *Object) Rename(f func(name string) (to string, keep bool)) {
+	if o == nil {
+		return
+	}
+	members, index := o.members, o.index
+	o.members, o.index = members[:0], nil
+	for _, m := range members {
+		name, keep := f(m.Name)
+		if !keep {
+			continue
+		}
+		if i := o.Index(name); i >= 0 {
+			o.members[i].Value = m.Value
+			continue
+		}
+		o.members = append(o.members, Member{Name: name, Value: m.Value})
+		if len(o.members) == indexedMembers+1 {
+			o.index = index
+			o.reindex()
+		} else if o.index != nil {
+			o.index[name] = len(o.members) - 1
+		}
+	}
+	clear(members[len(o.members):])
+}
+
+// unite makes one member of those with the same name, in the first position and
+// with the last value, and indexes the object.
+func (o *Object) unite() {
+	if len(o.members) > indexedMembers {
+		o.index = make(map[string]int, len(o.members))
+	}
+	o.Rename(func(name string) (string, bool) { return name, true })
 }
 
 // Get returns the value of member name.

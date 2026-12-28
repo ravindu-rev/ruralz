@@ -423,7 +423,29 @@ func (t *Term) blocked(ctx context.Context, cluster fleet.Cluster, d controlstor
 	if Skew(meta.Levels, nodes, Members(nodes, unserved)) != "" {
 		return CodeSkew + ": Nodes of Cluster " + cluster.Name + " serve a lower schema level than the Revision needs", CodeSkew, nil
 	}
+	raises, err := t.raises(cluster.Name, meta.Levels)
+	if err != nil {
+		return "", "", err
+	}
+	if raises && t.reconnecting(cluster.Name) {
+		t.at(t.steady().Add(ReconnectGrace))
+		return "Cluster " + cluster.Name + ": its Nodes have not all reported which schema levels they serve", "", nil
+	}
 	return "", "", nil
+}
+
+// raises reports whether a Revision that needs levels needs more than the
+// one that completed last in a Cluster, which its Nodes serve.
+func (t *Term) raises(cluster string, levels map[string]uint32) (bool, error) {
+	var served map[string]uint32
+	if last := t.st.lastComplete(cluster); last != nil {
+		meta, _, err := t.meta(last.Environment, last.Digest)
+		if err != nil {
+			return false, err
+		}
+		served = meta.Levels
+	}
+	return behind(levels, served) != "", nil
 }
 
 // welcome brings what an Environment runs to a Cluster it gained since its

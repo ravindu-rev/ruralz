@@ -162,10 +162,8 @@ func forced(v *View, res *tree.Resource, files *tree.FileTable, limit int) *mapp
 }
 
 // TestSweepKeepsResults checks that sweeping the memo never changes a
-// result: with a sweep at nearly every new step and text, every
-// document of memoryDocs, the yield and span cases, the long sibling
-// segments, the scale cases, the keyed zeros and the error-mapping golden
-// inputs, with and without source positions, at the default cap and at
+// result: with a sweep at nearly every new step and text, every document of
+// everyDoc, with and without source positions, at the default cap and at
 // caps 1 and 10, returns what Validate returns without them, so a path
 // built again after its text was dropped interns consistently (sweep.go).
 func TestSweepKeepsResults(t *testing.T) {
@@ -173,6 +171,42 @@ func TestSweepKeepsResults(t *testing.T) {
 		t.Skip("validates every scale document twice; the run without -race checks it")
 	}
 	v := testView(t)
+	docs := everyDoc(t)
+	sweeps := 0
+	for name, src := range docs {
+		for _, stripped := range []bool{false, true} {
+			for _, limit := range []int{MaxDiagnostics, 10, 1} {
+				label := name + "/cap " + strconv.Itoa(limit)
+				if stripped {
+					label += "/no positions"
+				}
+				t.Run(label, func(t *testing.T) {
+					files := &tree.FileTable{}
+					res := memoryResource(t, files, src)
+					if stripped {
+						stripPositions(res)
+					}
+					want := texts(v.check(res, files, limit, Options{}).result())
+					m := forced(v, res, files, limit)
+					if got := texts(m.result()); got != want {
+						t.Errorf("with sweeps:\n%s\nwant\n%s", got, want)
+					}
+					sweeps += m.memo.sweeps
+				})
+			}
+		}
+	}
+	if sweeps == 0 {
+		t.Error("no case swept the memo")
+	}
+}
+
+// everyDoc returns by name the documents that make stage F work in every way
+// this package bounds: those of memoryDocs, the yield and span cases, the
+// long sibling segments, the scale cases, the keyed zeros and the
+// error-mapping golden inputs.
+func everyDoc(t *testing.T) map[string]string {
+	t.Helper()
 	docs := map[string]string{}
 	for name, src := range memoryDocs(300) {
 		docs["memory "+name] = src
@@ -209,33 +243,7 @@ func TestSweepKeepsResults(t *testing.T) {
 		}
 		docs["golden "+filepath.Base(in)] = string(data)
 	}
-	sweeps := 0
-	for name, src := range docs {
-		for _, stripped := range []bool{false, true} {
-			for _, limit := range []int{MaxDiagnostics, 10, 1} {
-				label := name + "/cap " + strconv.Itoa(limit)
-				if stripped {
-					label += "/no positions"
-				}
-				t.Run(label, func(t *testing.T) {
-					files := &tree.FileTable{}
-					res := memoryResource(t, files, src)
-					if stripped {
-						stripPositions(res)
-					}
-					want := texts(v.check(res, files, limit, Options{}).result())
-					m := forced(v, res, files, limit)
-					if got := texts(m.result()); got != want {
-						t.Errorf("with sweeps:\n%s\nwant\n%s", got, want)
-					}
-					sweeps += m.memo.sweeps
-				})
-			}
-		}
-	}
-	if sweeps == 0 {
-		t.Error("no case swept the memo")
-	}
+	return docs
 }
 
 // TestCostlyStepsKept checks that a step whose resolution read at least

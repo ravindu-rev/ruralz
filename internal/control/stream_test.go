@@ -14,8 +14,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -209,8 +211,12 @@ type gateway struct {
 // server CA and offers the certificate once there is one.
 func (g *gateway) client(n *node) *controlstream.Client {
 	g.t.Helper()
+	at := n.r.lns[1].Addr()
 	o := controlstream.ClientOptions{
-		Address: n.r.lns[1].Addr().String(), ServerCAs: func() []string { return []string{g.pin} }, Clock: g.h.clk,
+		Address: net.JoinHostPort(n.host(), strconv.Itoa(PortStream)), ServerCAs: func() []string { return []string{g.pin} }, Clock: g.h.clk,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, at.Network(), at.String())
+		},
 	}
 	if g.cert != nil {
 		o.Certificate = func() (*tls.Certificate, error) { return g.cert, nil }
@@ -647,7 +653,7 @@ func TestStreamSpans(t *testing.T) {
 // ends a stream there, and as the replica stops it sends the Nodes it holds
 // to the others.
 func TestNodesOnAFollower(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	n1 := h.firstServe("")
 	b := h.bootstrap(t, n1)
 	auth := bearer(b.adminToken)

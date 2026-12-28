@@ -6,7 +6,9 @@ package kubeapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -176,8 +178,14 @@ type events struct {
 // watch opens a watch of the shop's Routes and reports its status.
 func (c *client) watch(t *testing.T, from string) (*events, int) {
 	t.Helper()
+	return c.watchAt(t, routesOfShop, from)
+}
+
+// watchAt opens a watch of the collection at a path.
+func (c *client) watchAt(t *testing.T, path, from string) (*events, int) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.root+routesOfShop+"?watch=true&allowWatchBookmarks=true&timeoutSeconds=600&resourceVersion="+from, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.root+path+"?watch=true&allowWatchBookmarks=true&timeoutSeconds=600&resourceVersion="+from, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,6 +215,12 @@ func (e *events) next() string {
 		return ev.Type + " " + at(ev.Object, "code")
 	}
 	return ev.Type + " " + at(ev.Object, "metadata", "name") + " " + at(ev.Object, "metadata", "resourceVersion")
+}
+
+// ended reports that the server ended the watch.
+func (e *events) ended() bool {
+	var ev any
+	return errors.Is(e.dec.Decode(&ev), io.EOF)
 }
 
 func TestCustomWatches(t *testing.T) {

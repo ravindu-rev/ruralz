@@ -5,11 +5,11 @@
 // the PR pipeline's ci job runs, over the packages each binary links, per
 // shipped platform (`go list -deps -test=false` with CGO_ENABLED=0), the
 // same gates over the Go PDK, and the non-Go license gate over the crates a
-// Rust PDK ships and the npm packages Ruralz Console ships, as
-// docs/engineering/01-tech-stack-and-libraries.md fixes:
+// Rust PDK ships, the engine an npm PDK ships and the npm packages Ruralz
+// Console ships, as docs/engineering/01-tech-stack-and-libraries.md fixes:
 //
 //		depgate [-C DIR] [-notices DIR] [-pnpm FILE]
-//		depgate [-C DIR] [-notices DIR | -check DIR] -gomod DIR | -cargo FILE
+//		depgate [-C DIR] [-notices DIR | -check DIR] -gomod DIR | -cargo FILE [-npm DIR]
 //
 //	  - G2 license gate: Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause or ISC;
 //	    MPL-2.0 only for the named modules; EDL-1.0 where elected. A linked
@@ -45,9 +45,9 @@
 //
 // -gomod DIR gates a Go PDK instead of the binaries: the module in DIR,
 // over the packages it links for wasip1/wasm, a Plugin's platform. A PDK's
-// package, the Go module and the Rust crate alike, carries NOTICE and
-// THIRD_PARTY_LICENSES of its own: -notices DIR writes them into DIR, which
-// must be absent or empty, and -check DIR compares the ones committed in
+// package, be it a Go module, a Rust crate or an npm package, carries NOTICE
+// and THIRD_PARTY_LICENSES of its own: -notices DIR writes them into DIR,
+// which must be absent or empty, and -check DIR compares the ones committed in
 // the package's directory DIR with them.
 //
 // The non-Go license gate (ADR-0002) reads recorded output, from a file
@@ -63,7 +63,13 @@
 //   - -cargo FILE reads a Rust PDK's `cargo metadata --format-version 1`
 //     output and gates the crates the PDK ships, its normal dependencies
 //     without proc-macro crates, build-dependencies and dev-dependencies,
-//     instead of the Go binaries.
+//     instead of the Go binaries. A crate that builds native code ships more
+//     than its manifest declares, so each version of one needs a review, whose
+//     findings the gate covers and the notices list too.
+//   - -npm DIR with -cargo gates the npm package of an engine-based PDK in DIR,
+//     whose engine the crates build: besides the crates and what they bring, the
+//     libraries of the pinned Rust toolchain, reviewed per version, and a
+//     package.json that depends on no other package.
 //   - -pnpm FILE reads Ruralz Console's `pnpm licenses list --prod --json`
 //     output and gates the packages it reports besides the Go binaries;
 //     ruralz-control, which embeds the Console, lists them in its notices.
@@ -96,6 +102,7 @@ func runMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	fs.StringVar(&o.dir, "C", ".", "module root")
 	fs.StringVar(&o.notices, "notices", "", "write each artifact's THIRD_PARTY_LICENSES and NOTICE under this directory once the gates pass")
 	fs.StringVar(&o.check, "check", "", "compare the THIRD_PARTY_LICENSES and NOTICE committed in this package directory of a PDK with what -notices would write; with -gomod or -cargo")
+	fs.StringVar(&o.npm, "npm", "", "with -cargo: the crates build the engine that the npm package in this directory ships; gate and title that package")
 	fs.StringVar(&o.gomod, "gomod", "", "gate the modules a Go PDK links, the module in this directory, instead of the Go binaries")
 	fs.StringVar(&o.cargo, "cargo", "", "gate the crates a Rust PDK ships, from this file of `cargo metadata --format-version 1` output (- for standard input), instead of the Go binaries")
 	fs.StringVar(&o.pnpm, "pnpm", "", "gate also the npm packages Ruralz Console ships, from this file of `pnpm licenses list --prod --json` output (- for standard input); ruralz-control's notices list them")
@@ -115,6 +122,9 @@ func runMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	switch {
 	case len(gated) > 1:
 		_, _ = fmt.Fprintf(stderr, "depgate: %s gate different artifacts; give one of them\n", strings.Join(gated, " and "))
+		return 2
+	case o.npm != "" && o.cargo == "":
+		_, _ = fmt.Fprintln(stderr, "depgate: -npm names the package whose engine the crates of -cargo build; give -cargo with it")
 		return 2
 	case o.check != "" && o.cargo == "" && o.gomod == "":
 		_, _ = fmt.Fprintln(stderr, "depgate: -check compares the committed notices of a PDK; give -gomod or -cargo with it")

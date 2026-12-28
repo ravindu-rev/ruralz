@@ -246,12 +246,20 @@ func (r *Recorder) Open(name string) (fs.File, error) {
 	return f, nil
 }
 
-// Tree returns the files opened so far with their content.
-func (r *Recorder) Tree() (*Tree, error) {
+// Tree returns the files opened so far with their content, less those that
+// without names.
+func (r *Recorder) Tree(without ...string) (*Tree, error) {
+	left := make(map[string]bool, len(without))
+	for _, name := range without {
+		left[name] = true
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	files := make([]File, 0, len(r.read))
 	for name := range r.read {
+		if left[name] {
+			continue
+		}
 		data, err := fs.ReadFile(r.fsys, name)
 		if err != nil {
 			return nil, err

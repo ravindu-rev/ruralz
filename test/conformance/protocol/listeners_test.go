@@ -9,7 +9,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
-	"encoding/binary"
 	"net"
 	"net/http"
 	"regexp"
@@ -54,16 +53,19 @@ func TestListeners(t *testing.T) {
 }
 
 // caseProtocols checks the protocol table: HTTP/1.1 by default, HTTP/2
-// over TLS by ALPN h2 on https, h2c by prior knowledge on http; the
-// Upstream sees the client hop's protocol in Via.
+// over TLS by ALPN h2 on https, h2c by prior knowledge on http, HTTP/3 over
+// UDP on the https port; the Upstream sees the client hop's protocol in Via.
 func caseProtocols(t *testing.T, g *gateway) {
 	eachProto(t, protos(), func(t *testing.T, p proto) {
 		id := g.origin.newCase()
 		r := g.do(t, p, request{Target: upH1.path(bOK), Header: withCase(id)})
 		wantOK(t, r)
 		want := "HTTP/1.1"
-		if p.isH2() {
+		switch {
+		case p.isH2():
 			want = "HTTP/2.0"
+		case p == h3:
+			want = "HTTP/3.0"
 		}
 		if r.Proto != want {
 			t.Errorf("answered over %s, want %s", r.Proto, want)
@@ -110,32 +112,36 @@ func caseRouteListeners(t *testing.T, g *gateway) {
 // caseListenerHostnames checks that a listener's hostnames bound it: a host
 // outside them reaches no Route, 404 RZ-RT-001.
 func caseListenerHostnames(t *testing.T, g *gateway) {
-	for _, p := range []proto{h1TLS, h2TLS} {
-		t.Run(p.String(), func(t *testing.T) {
-			named := &gateway{top: g.top, node: g.node, origin: g.origin, tls: g.tls.Clone(), creds: g.creds}
-			named.tls.ServerName = namedHost
-			addr := g.node.Addr("named")
-			do := func(host string) *response {
-				ctx := guard(t, exchangeGuard)
-				req := request{Target: "/named/" + bOK, Host: host, Header: withCase(g.origin.newCase())}
-				nc := named.dialAddr(t, p, addr)
-				if p.isH2() {
-					c := newH2Conn(t, nc, h2Options{})
-					defer c.close()
-					c.handshake(h2Options{})
-					return c.roundTrip(ctx, p, req)
-				}
-				c := &h1Conn{t: t, c: nc, br: bufio.NewReader(nc)}
+	eachProto(t, []proto{h1TLS, h2TLS, h3}, func(t *testing.T, p proto) {
+		named := &gateway{top: g.top, node: g.node, origin: g.origin, tls: g.tls.Clone(), creds: g.creds}
+		named.tls.ServerName = namedHost
+		addr := g.node.Addr(namedListener)
+		do := func(host string) *response {
+			ctx := guard(t, exchangeGuard)
+			req := request{Target: "/named/" + bOK, Host: host, Header: withCase(g.origin.newCase())}
+			if p == h3 {
+				c := named.dialH3(t, h3Options{Addr: addr})
 				defer c.close()
-				return c.exchange(ctx, req.method(), req.h1Bytes(addr))
+				return c.roundTrip(ctx, req)
 			}
-			wantOK(t, do(namedHost))
-			wantProblem(t, do("other.example"), http.StatusNotFound, "RZ-RT-001")
-		})
-	}
+			nc := named.dialAddr(t, p, addr)
+			if p.isH2() {
+				c := newH2Conn(t, nc, h2Options{})
+				defer c.close()
+				c.handshake(h2Options{})
+				return c.roundTrip(ctx, p, req)
+			}
+			c := &h1Conn{t: t, c: nc, br: bufio.NewReader(nc)}
+			defer c.close()
+			return c.exchange(ctx, req.method(), req.h1Bytes(addr))
+		}
+		wantOK(t, do(namedHost))
+		wantProblem(t, do("other.example"), http.StatusNotFound, "RZ-RT-001")
+	})
 }
 
-// dialAddr opens a TLS connection to addr with the ALPN protocol of p.
+// dialAddr opens a TLS connection to addr with the ALPN protocol of p, which
+// is not h3.
 func (g *gateway) dialAddr(t testing.TB, p proto, addr string) net.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), dialTimeout)
@@ -154,13 +160,13 @@ func (g *gateway) dialAddr(t testing.TB, p proto, addr string) net.Conn {
 }
 
 // caseLoopback checks the loopback binding of RURALZ_BIND_LOOPBACK, which
-// the process harness sets: every listener and the admin listener serve on
-// 127.0.0.1 and, where the host has IPv6, on ::1.
+// the process harness sets: every listener, over TCP and UDP, and the admin
+// listener serve on 127.0.0.1 and, where the host has IPv6, on ::1.
 func caseLoopback(t *testing.T, g *gateway) {
 	if !hasIPv6Loopback(t) {
 		t.Skip("the host has no IPv6 loopback; 127.0.0.1 is checked by every other case")
 	}
-	for _, l := range []string{plainListener, secureListener, "named"} {
+	for _, l := range []string{plainListener, secureListener, namedListener} {
 		port, ok := g.node.Port(l)
 		if !ok {
 			t.Fatalf("no port for listener %s", l)
@@ -176,6 +182,11 @@ func caseLoopback(t *testing.T, g *gateway) {
 	defer c.close()
 	req := request{Target: upH1.path(bOK), Header: withCase(g.origin.newCase())}
 	wantOK(t, c.exchange(ctx, req.method(), req.h1Bytes("[::1]")))
+	if servesHTTP3() {
+		udp := g.dialH3(t, h3Options{Addr: net.JoinHostPort("::1", strconv.Itoa(mustPort(t, g, secureListener)))})
+		defer udp.close()
+		wantOK(t, udp.roundTrip(ctx, request{Target: upH1.path(bOK), Header: withCase(g.origin.newCase())}))
+	}
 }
 
 // hasIPv6Loopback reports whether the host can listen on ::1.
@@ -212,7 +223,7 @@ func mustPort(t testing.TB, g *gateway, l string) int {
 }
 
 // caseSNI checks that an https listener picks its certificate by SNI from
-// tls.certificates.
+// tls.certificates, over TCP and QUIC.
 func caseSNI(t *testing.T, g *gateway) {
 	for _, tt := range []struct {
 		sni, want string
@@ -227,9 +238,16 @@ func caseSNI(t *testing.T, g *gateway) {
 				t.Fatalf("handshake with SNI %s: %v", tt.sni, err)
 			}
 			defer func() { _ = c.Close() }()
-			leaf := c.(*tls.Conn).ConnectionState().PeerCertificates[0]
-			if !slices.Contains(leaf.DNSNames, tt.want) {
-				t.Errorf("SNI %s got the certificate for %v", tt.sni, leaf.DNSNames)
+			states := map[string]tls.ConnectionState{"TCP": c.(*tls.Conn).ConnectionState()}
+			if servesHTTP3() {
+				udp := g.dialH3(t, h3Options{ServerName: tt.sni})
+				defer udp.close()
+				states["QUIC"] = udp.qc.ConnectionState().TLS
+			}
+			for transport, st := range states {
+				if leaf := st.PeerCertificates[0]; !slices.Contains(leaf.DNSNames, tt.want) {
+					t.Errorf("over %s, SNI %s got the certificate for %v", transport, tt.sni, leaf.DNSNames)
+				}
 			}
 		})
 	}
@@ -240,8 +258,8 @@ func caseSNI(t *testing.T, g *gateway) {
 const processHeaderCeiling = 256 << 10
 
 // caseProcessHeaderCeiling checks that a header block above the 256 KiB
-// process ceiling is refused by net/http before any handler, with a plain
-// 431.
+// process ceiling is refused by net/http, or quic-go on HTTP/3, before any
+// handler, with a plain 431.
 func caseProcessHeaderCeiling(t *testing.T, g *gateway) {
 	eachProto(t, h1Protos(), func(t *testing.T, p proto) {
 		id := g.origin.newCase()
@@ -269,6 +287,36 @@ func caseProcessHeaderCeiling(t *testing.T, g *gateway) {
 		}
 		r := c.collect(guard(t, exchangeGuard), id)
 		wantPlain(t, r, http.StatusRequestHeaderFieldsTooLarge)
+	})
+	t.Run(h3.String(), func(t *testing.T) {
+		c := g.dialH3(t)
+		defer c.close()
+		if limit, ok := c.settings[h3SettingMaxFieldSectionSize]; !ok || limit != h3HeaderCeiling {
+			t.Errorf("SETTINGS_MAX_FIELD_SECTION_SIZE %d (sent %t), want %d", limit, ok, h3HeaderCeiling)
+		}
+		// A frame of more bytes than the ceiling, and one below it whose
+		// fields count more, at 32 bytes each beside their names and values.
+		frameSize := func(req request) int { return len(encodeSection(req.fieldList(h3, g.addr(h3)))) }
+		listSize := func(req request) int { return fieldListSize(h3, req, g.addr(h3)) }
+		for _, tt := range []struct {
+			name  string
+			value int
+			size  func(request) int
+		}{{"a longer frame", 4000, frameSize}, {"many short fields", 1, listSize}} {
+			id := g.origin.newCase()
+			req := request{Target: upH1.path(bOK), Header: withCase(id)}
+			for i := 0; tt.size(req) <= h3HeaderCeiling; i++ {
+				req.Header = append(req.Header, [2]string{"X-Pad-" + strconv.Itoa(i), strings.Repeat("a", tt.value)})
+			}
+			if n := frameSize(req); (n > h3HeaderCeiling) != (tt.value > 1) {
+				t.Fatalf("%s: built a frame of %d bytes", tt.name, n)
+			}
+			wantPlain(t, c.roundTrip(guard(t, exchangeGuard), req), http.StatusRequestHeaderFieldsTooLarge)
+			if n := len(g.origin.requests(id)); n != 0 {
+				t.Errorf("%s: the origin saw %d requests", tt.name, n)
+			}
+		}
+		wantOK(t, c.roundTrip(guard(t, exchangeGuard), request{Target: upH1.path(bOK), Header: withCase(g.origin.newCase())}))
 	})
 }
 
@@ -303,22 +351,8 @@ func overCeilingBlock(p proto, authority string, limit uint32) []byte {
 // 6.2.3).
 func appendLiteral(dst []byte, name, value string) []byte {
 	dst = append(dst, 0x10)
-	dst = appendHPACKString(dst, name)
-	return appendHPACKString(dst, value)
-}
-
-// appendHPACKString appends s as an HPACK string literal without Huffman
-// coding: its length as an integer with a 7-bit prefix, then its bytes
-// (RFC 7541 sections 5.1 and 5.2). A length of 127 or more fills the
-// prefix and continues in 7-bit groups, least significant first, each but
-// the last with its high bit set: an unsigned varint.
-func appendHPACKString(dst []byte, s string) []byte {
-	if n := len(s); n < 127 {
-		dst = append(dst, byte(n))
-	} else {
-		dst = binary.AppendUvarint(append(dst, 127), uint64(len(s))-127)
-	}
-	return append(dst, s...)
+	dst = appendString(dst, 0, 7, name)
+	return appendString(dst, 0, 7, value)
 }
 
 // fieldListSize returns the size request hardening counts for req on p
@@ -345,9 +379,15 @@ func caseHeaderLimit(t *testing.T, g *gateway) { headerLimitCases(t, g, headerLi
 
 // headerLimitCases checks the handler's header limit of g, limit bytes: a
 // header block of exactly limit bytes of field-list size passes, and one
-// byte more is 431 RZ-RT-002.
+// byte more is 431 RZ-RT-002. Where the ceiling of HTTP/3 is lower than limit,
+// quic-go judges first, and exactly: a block at that ceiling passes, and one
+// byte more is its plain 431.
 func headerLimitCases(t *testing.T, g *gateway, limit int) {
 	eachProto(t, protos(), func(t *testing.T, p proto) {
+		limit, quicFirst := limit, false
+		if p == h3 && limit > h3HeaderCeiling {
+			limit, quicFirst = h3HeaderCeiling, true
+		}
 		for _, tt := range []struct {
 			name  string
 			extra int
@@ -361,14 +401,17 @@ func headerLimitCases(t *testing.T, g *gateway, limit int) {
 				t.Fatalf("built a %d-byte block, want %d", got, limit+tt.extra)
 			}
 			r := g.do(t, p, req)
-			switch tt.want {
-			case http.StatusOK:
+			if tt.want == http.StatusOK {
 				wantOK(t, r)
-			default:
+				continue
+			}
+			if quicFirst {
+				wantPlain(t, r, tt.want)
+			} else {
 				wantProblem(t, r, tt.want, "RZ-RT-002")
-				if n := len(g.origin.requests(id)); n != 0 {
-					t.Errorf("%s: the origin saw %d requests", tt.name, n)
-				}
+			}
+			if n := len(g.origin.requests(id)); n != 0 {
+				t.Errorf("%s: the origin saw %d requests", tt.name, n)
 			}
 		}
 	})
@@ -380,7 +423,7 @@ func headerLimitCases(t *testing.T, g *gateway, limit int) {
 // protocols"; docs/architecture/10-observability.md "Degraded states"):
 // the Node raises it, and a header block one byte over the ceiling, which
 // net/http lets through, is 431 RZ-RT-002 though the Revision allows 512
-// KiB.
+// KiB. quic-go lets no such block through on HTTP/3.
 func TestHeaderLimitCapped(t *testing.T) {
 	t.Parallel()
 	t.Logf("rule: %s, a larger Revision value is capped", listenersDoc)
@@ -393,8 +436,9 @@ func TestHeaderLimitCapped(t *testing.T) {
 }
 
 // caseFieldLines checks the 256 field line cap (target): 256 lines pass,
-// 257 are 431 RZ-RT-002, pseudo-header fields excluded, and HTTP/2 cookie
-// crumbs, which net/http joins into one Cookie, count as one line.
+// 257 are 431 RZ-RT-002, pseudo-header fields excluded, and the cookie
+// crumbs of HTTP/2 and HTTP/3, which net/http and quic-go join into one
+// Cookie, count as one line.
 func caseFieldLines(t *testing.T, g *gateway) {
 	lines := func(id string, n int, name string) [][2]string {
 		h := withCase(id)
@@ -416,8 +460,12 @@ func caseFieldLines(t *testing.T, g *gateway) {
 			}
 			return h
 		}
-		eachProto(t, h2Protos(), func(t *testing.T, p proto) {
-			wantOK(t, g.do(t, p, request{Target: upH1.path(bOK), Header: crumbs(g.origin.newCase())}))
+		eachProto(t, append(h2Protos(), h3), func(t *testing.T, p proto) {
+			id := g.origin.newCase()
+			wantOK(t, g.do(t, p, request{Target: upH1.path(bOK), Header: crumbs(id)}))
+			if got := g.origin.only(t, id).Header["Cookie"]; len(got) != 1 || strings.Count(got[0], "; ") != 299 {
+				t.Errorf("the origin got Cookie %.80q, want the 300 crumbs joined into one", got)
+			}
 		})
 		eachProto(t, h1Protos(), func(t *testing.T, p proto) {
 			wantProblem(t, g.do(t, p, request{Target: upH1.path(bOK), Header: crumbs(g.origin.newCase())}),
@@ -431,8 +479,9 @@ func caseFieldLines(t *testing.T, g *gateway) {
 // two Transfer-Encoding lines, with a plain 501, and reads a request with
 // both Transfer-Encoding: chunked and Content-Length by its chunked
 // framing alone, dropping Content-Length, so the Upstream request carries
-// one framing of the Node's own; on HTTP/2 Transfer-Encoding makes the
-// request malformed, a plain 400.
+// one framing of the Node's own; on HTTP/2 and HTTP/3 Transfer-Encoding makes
+// the request malformed, a plain 400 or a stream reset with
+// H3_MESSAGE_ERROR.
 func caseConflictingFraming(t *testing.T, g *gateway) {
 	eachProto(t, h1Protos(), func(t *testing.T, p proto) {
 		for _, te := range []string{
@@ -499,6 +548,16 @@ func caseConflictingFraming(t *testing.T, g *gateway) {
 			t.Errorf("the origin saw %d requests", n)
 		}
 	})
+	t.Run(h3.String(), func(t *testing.T) {
+		id := g.origin.newCase()
+		wantMalformed(t, "transfer-encoding: chunked", g.do(t, h3, request{
+			Method: http.MethodPost, Target: upWire.path(bOK), Body: []byte("hello"),
+			Header: withCase(id, [2]string{"transfer-encoding", "chunked"}),
+		}))
+		if n := len(g.origin.requests(id)); n != 0 {
+			t.Errorf("the origin saw %d requests", n)
+		}
+	})
 }
 
 // hopByHopFields are the request fields an intermediary never forwards
@@ -542,14 +601,26 @@ func caseHopByHop(t *testing.T, g *gateway) {
 				}
 			}
 		})
-		eachPairing(t, h2Protos(), func(t *testing.T, p proto, u upstream) {
-			// HTTP/2 carries no connection-specific field; the Proxy-*
-			// fields are the hop-by-hop fields it can carry.
+		eachPairing(t, append(h2Protos(), h3), func(t *testing.T, p proto, u upstream) {
+			// HTTP/2 and HTTP/3 carry no connection-specific field; the
+			// Proxy-* fields are the hop-by-hop fields they can carry.
 			id := g.origin.newCase()
 			wantOK(t, g.do(t, p, request{Target: u.path(bOK), Header: withCase(id,
 				[2]string{"proxy-authorization", "Basic cHJveHk6cHJveHk="})}))
 			if v, ok := g.origin.only(t, id).Header["Proxy-Authorization"]; ok {
 				t.Errorf("the Upstream got Proxy-Authorization %q", v)
+			}
+		})
+		t.Run("h3-connection-specific", func(t *testing.T) {
+			// RFC 9114 section 4.2: such a field makes the request malformed.
+			for _, f := range [][2]string{
+				{"connection", "x-client-private"}, {"keep-alive", "timeout=5"}, {"proxy-connection", "keep-alive"},
+			} {
+				id := g.origin.newCase()
+				wantMalformed(t, f[0], g.do(t, h3, request{Target: upH1.path(bOK), Header: withCase(id, f)}))
+				if n := len(g.origin.requests(id)); n != 0 {
+					t.Errorf("%s: the origin saw %d requests", f[0], n)
+				}
 			}
 		})
 	})
@@ -558,10 +629,7 @@ func caseHopByHop(t *testing.T, g *gateway) {
 			r := g.do(t, p, request{Target: u.path(bHopByHop), Header: withCase(g.origin.newCase())})
 			wantOK(t, r)
 			dropped := []string{"Keep-Alive", "Proxy-Authenticate", "Proxy-Connection"}
-			if u != upH2 {
-				// HTTP/2 has no Connection field (RFC 9113 section 8.2.2):
-				// net/http's server drops it, so the field it named
-				// reaches the Node as an end-to-end field.
+			if u.isH1() {
 				dropped = append(dropped, "X-Origin-Private")
 			}
 			for _, f := range dropped {
@@ -579,7 +647,9 @@ func caseHopByHop(t *testing.T, g *gateway) {
 	})
 }
 
-// caseConnect checks that CONNECT matches no Route: 404 RZ-RT-001.
+// caseConnect checks that CONNECT matches no Route: 404 RZ-RT-001, the
+// extended CONNECT of HTTP/3 (RFC 9220) included, whose setting quic-go
+// always sends.
 func caseConnect(t *testing.T, g *gateway) {
 	eachProto(t, h1Protos(), func(t *testing.T, p proto) {
 		wantProblem(t, g.do(t, p, request{Method: http.MethodConnect, Target: "example.test:443", Host: "example.test:443"}),
@@ -588,5 +658,20 @@ func caseConnect(t *testing.T, g *gateway) {
 	eachProto(t, h2Protos(), func(t *testing.T, p proto) {
 		wantProblem(t, g.do(t, p, request{Pseudo: [][2]string{{":method", http.MethodConnect}, {":authority", "example.test:443"}}}),
 			http.StatusNotFound, "RZ-RT-001")
+	})
+	t.Run(h3.String(), func(t *testing.T) {
+		wantProblem(t, g.do(t, h3, request{Pseudo: [][2]string{{":method", http.MethodConnect}, {":authority", "example.test:443"}}}),
+			http.StatusNotFound, "RZ-RT-001")
+		id := g.origin.newCase()
+		wantProblem(t, g.do(t, h3, request{Header: withCase(id), Pseudo: [][2]string{
+			{":method", http.MethodConnect},
+			{":protocol", "websocket"},
+			{":scheme", "https"},
+			{":authority", g.addr(h3)},
+			{":path", upH1.path(bOK)},
+		}}), http.StatusNotFound, "RZ-RT-001")
+		if n := len(g.origin.requests(id)); n != 0 {
+			t.Errorf("the origin saw %d requests of an extended CONNECT", n)
+		}
 	})
 }

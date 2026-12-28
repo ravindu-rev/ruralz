@@ -219,6 +219,7 @@ func TestT3(t *testing.T) {
 		commit := repo.push(t, "Release 4", map[string]string{"bundle/ruralz.yaml": release("4").bundle()})
 		next := d.revision(t, prod, commit)
 		o := d.reaches(t, brisk, euWest, next, canary)
+		r.oneServes(t, realTime, next, nodes...)
 		operator.runs(t, "rollout", "rollback", o.ID)
 		o = d.reaches(t, brisk, euWest, next, rolledBack)
 		if o.Previous != served {

@@ -1,0 +1,12 @@
+data: {"id":"chatcmpl-42","object":"chat.completion.chunk","created":1790000030,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning":"Which lamp?"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-42","object":"chat.completion.chunk","created":1790000030,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"The amber lamp"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-42","object":"chat.completion.chunk","created":1790000030,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"","tool_calls":[{"id":"call_b1","index":0,"type":"function","function":{"name":"find_port","arguments":"{\"city\":\"amber\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-42","object":"chat.completion.chunk","created":1790000030,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"timings":{"prompt_n":26,"prompt_ms":342.546,"prompt_per_token_ms":13.1,"prompt_per_second":75.9,"predicted_n":30,"predicted_ms":453.5,"predicted_per_token_ms":15.1,"predicted_per_second":66.1}}
+
+data: {"id":"chatcmpl-42","object":"chat.completion.chunk","created":1790000030,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[],"usage":{"prompt_tokens":26,"prompt_tokens_details":{"cached_tokens":10},"completion_tokens":30,"total_tokens":56}}
+
+data: [DONE]
+

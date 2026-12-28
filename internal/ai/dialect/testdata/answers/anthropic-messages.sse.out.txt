@@ -1,0 +1,77 @@
+frame 0 message_start
+	tag behind "msg_01" at message.id
+frame 1 content_block_start
+0.0 assistant reasoning thinking at content_block.thinking
+	text ""
+	output "", end false
+frame 2 ping
+frame 3 content_block_delta, commits
+0.0 assistant reasoning thinking_delta at delta.thinking
+	text "The amber lamp first.\n"
+	output "The amber lamp first.\n", end false
+frame 4 content_block_delta, commits
+frame 5 content_block_stop
+frame 6 content_block_start
+0.1 assistant reference (by-reference) redacted_thinking at content_block.data
+frame 7 content_block_stop
+frame 8 content_block_start
+0.2 assistant text text at content_block.text
+	text ""
+	output "", end false
+frame 9 content_block_delta, commits
+0.2 assistant text text_delta at delta.text
+	text "The amber "
+	output "The amber ", end false
+frame 10 content_block_delta, commits
+-1.0  other text cited_text at delta.citation.cited_text
+	text "amber lamps are warm"
+-1.1  other text url at delta.citation.url
+	text "https://example.com/lamps"
+-1.2  other text title at delta.citation.title
+	text "All lamps"
+frame 11 content_block_delta, commits
+0.2 assistant text text_delta at delta.text
+	text "lamp «is» on"
+	output "lamp «is» on", end false
+frame 12 content_block_stop
+frame 13 content_block_start
+0.3 assistant tool call server_tool_use, id "srvtoolu_01", name "web_search"
+	text "web_search"
+	output "web_search", end true
+frame 14 content_block_delta, commits
+0.3 assistant tool call input_json_delta at delta.partial_json
+	partial JSON ""
+	output "", end false
+frame 15 content_block_delta, commits
+0.3 assistant tool call input_json_delta at delta.partial_json
+	partial JSON "{\"query\": \"amber"
+	output "{\"query\": \"amber", end false
+frame 16 content_block_delta, commits
+0.3 assistant tool call input_json_delta at delta.partial_json
+	partial JSON " lamp\"}"
+	output " lamp\"}", end false
+frame 17 content_block_stop
+frame 18 content_block_start
+0.4 assistant tool result web_search_tool_result at content_block.content, id "srvtoolu_01"
+	text "All lamps"
+	text "https://example.com/lamps"
+frame 19 content_block_stop
+frame 20 content_block_start
+0.5 assistant tool call tool_use, id "toolu_01", name "find_port"
+	text "find_port"
+	output "find_port", end true
+frame 21 content_block_delta, commits
+0.5 assistant tool call input_json_delta at delta.partial_json
+	partial JSON "{\"city\": \"amb"
+	output "{\"city\": \"amb", end false
+frame 22 content_block_delta, commits
+0.5 assistant tool call input_json_delta at delta.partial_json
+	partial JSON "er\", \"n\": 4111}"
+	output "er\", \"n\": 4111}", end false
+frame 23 content_block_stop
+frame 24 message_delta
+	tag behind "container_01" at delta.container.id
+frame 25 message_stop
+content true, ended true, complete true, refused false
+stop tool "tool_use"
+usage final: {Input:30 CacheRead:2000 CacheWrite:300 ExtendedCacheWrite:600 Output:89 Reasoning:20 WebSearches:1 WebFetches:0}

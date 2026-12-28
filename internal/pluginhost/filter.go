@@ -255,8 +255,9 @@ func (f *Filter) Handle(ctx context.Context, ph phase.Phase, x filter.Exchange) 
 	case r.result == resultRespond:
 		return filter.Reply(r.resp)
 	case r.result == resultEndStream:
-		if ch, ok := x.(Chunker); ok {
-			ch.EndStream()
+		// The guest ends the stream on purpose, so its end carries no code.
+		if ch := x.Chunk(); ch != nil {
+			ch.End("")
 		}
 		return filter.Next()
 	default:

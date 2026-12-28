@@ -1,0 +1,1 @@
+ruralz.yaml:43:54 error RZ-CFG-005 Route/top-products spec.graphql.operation.document: the operation nests its fields 3 levels deep, over the limit of 2 (config.maxDepth of a validation.graphql Policy sets the limit) (limit set in ruralz.yaml:27:15)

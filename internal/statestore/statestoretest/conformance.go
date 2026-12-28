@@ -58,12 +58,26 @@ type Harness struct {
 	// lives in its own process, as memory's does, has no peer. The suite
 	// closes the driver.
 	OpenPeer func(t *testing.T, d statestore.Driver, o OpenOptions) statestore.Driver
+	// VectorSearch says that the driver offers the vector search of the
+	// Semantic Cache. Without it the suite wants RZ-STS-005 of every lookup
+	// and store.
+	VectorSearch bool
+	// ReadSemantic returns the Semantic Cache entry of v in k's partition as
+	// it stands in the store of driver d, and WriteSemantic puts one there
+	// past every script and check, as whoever can write to the State Store
+	// could. Both are set or neither; nil skips the cases of the entry MAC
+	// that need them.
+	ReadSemantic  func(t *testing.T, d statestore.Driver, k statestore.SemanticKey, v []float32) SemanticRecord
+	WriteSemantic func(t *testing.T, d statestore.Driver, r SemanticRecord)
 }
 
 // OpenOptions configure one driver.
 type OpenOptions struct {
 	// MACKey is statestore.Deps.MACKey.
 	MACKey []byte
+	// Limits is statestore.Deps.Limits, of which the suite sets the caps of
+	// the Semantic Cache; the driver takes a default for each 0.
+	Limits statestore.Limits
 }
 
 // KeyKind is the kind of stored key Inspect reads.
@@ -83,6 +97,11 @@ const (
 	KeyCachePartition
 	// KeyCacheLease is a partition lease: Value is the decimal token.
 	KeyCacheLease
+	// KeyBudget is a Token Budget counter: Value is the decimal count.
+	KeyBudget
+	// KeyReservation is the record of a Token Budget reservation: Value is
+	// the driver's own.
+	KeyReservation
 )
 
 // Key names one stored key in driver-neutral terms.
@@ -99,6 +118,10 @@ type Key struct {
 	Digest      statestore.Digest
 	// Cache names the cache keys (Cache.URI alone for a generation).
 	Cache statestore.CacheKey
+	// Counter, WindowStart and Digest name a KeyBudget; ID and Digest name a
+	// KeyReservation.
+	Counter statestore.BudgetCounter
+	ID      statestore.ReservationID
 }
 
 // Stored is one key's value and remaining time to live (PTTL).
@@ -132,13 +155,26 @@ const (
 // consumptive grouping, deadline and entry MAC cases, against h.
 func RunConformance(t *testing.T, h Harness) {
 	t.Helper()
+	runCases(t, h, conformanceCases())
+}
+
+// RunSemanticConformance runs the cases of RunConformance that concern the
+// Semantic Cache alone, for a driver that runs the others against another
+// server.
+func RunSemanticConformance(t *testing.T, h Harness) {
+	t.Helper()
+	runCases(t, h, semanticCases())
+}
+
+func runCases(t *testing.T, h Harness, cases []conformanceCase) {
+	t.Helper()
 	if h.Open == nil || h.Advance == nil {
 		t.Fatal("statestoretest: Harness.Open and Harness.Advance are required")
 	}
 	if h.Exact && h.Now == nil {
 		t.Fatal("statestoretest: an Exact harness needs Now")
 	}
-	for _, c := range conformanceCases() {
+	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			if h.Parallel {
 				t.Parallel()
@@ -163,14 +199,19 @@ type conformanceCase struct {
 
 // suite is one case's driver, model and key material.
 type suite struct {
-	t     *testing.T
-	h     Harness
-	d     statestore.Driver
+	t *testing.T
+	h Harness
+	d statestore.Driver
+	// opts are what the driver was opened with.
+	opts  OpenOptions
 	nonce string
 	model *Model
 	// unit is the case time unit: 1 with a fake clock, 10 against real
 	// time, so scheduling noise stays far below every interval.
 	unit time.Duration
+	// skew is how far ahead of the store's time the Node clock is that
+	// checkScript gives the model.
+	skew time.Duration
 }
 
 func newSuite(t *testing.T, h Harness, o OpenOptions) *suite {
@@ -189,7 +230,7 @@ func newSuite(t *testing.T, h Harness, o OpenOptions) *suite {
 	if !h.Exact {
 		unit = 10
 	}
-	return &suite{t: t, h: h, d: d, nonce: hex.EncodeToString(b[:]), model: NewModel(), unit: unit}
+	return &suite{t: t, h: h, d: d, opts: o, nonce: hex.EncodeToString(b[:]), model: NewModel(), unit: unit}
 }
 
 // peer returns the case's view of a second driver on s's store
@@ -204,7 +245,7 @@ func (s *suite) peer(o OpenOptions) *suite {
 		}
 	})
 	p := *s
-	p.d = d
+	p.d, p.opts = d, o
 	return &p
 }
 
@@ -448,7 +489,7 @@ func (s *suite) lookup(what string, k statestore.CacheKey, v statestore.Digest) 
 
 func (s *suite) store(what string, cs statestore.CacheStore) bool {
 	s.t.Helper()
-	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTimeout, Cache: cs}
+	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTimeout, Cache: &cs}
 	s.write(w)
 	if w.Err != nil {
 		s.t.Fatalf("%s: store failed: %v", what, w.Err)
@@ -458,7 +499,7 @@ func (s *suite) store(what string, cs statestore.CacheStore) bool {
 
 func (s *suite) leaseOp(what string, l statestore.CacheLease) bool {
 	s.t.Helper()
-	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTimeout, Lease: l}
+	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTimeout, Lease: &l}
 	s.write(w)
 	if w.Err != nil {
 		s.t.Fatalf("%s: lease failed: %v", what, w.Err)
@@ -520,6 +561,13 @@ func needInspect(h Harness) string {
 	return ""
 }
 
+func needDigestSlot(h Harness) string {
+	if h.DigestSlot == nil {
+		return "harness has no DigestSlot"
+	}
+	return ""
+}
+
 func needSkew(h Harness) string {
 	if h.SkewNode == nil {
 		return "harness cannot skew the Node clock"
@@ -532,8 +580,11 @@ func conformanceCases() []conformanceCase {
 	cs = append(cs, gcraCases()...)
 	cs = append(cs, quotaCases()...)
 	cs = append(cs, consumeCases()...)
+	cs = append(cs, budgetCases()...)
 	cs = append(cs, cacheCases()...)
 	cs = append(cs, pluginCases()...)
+	cs = append(cs, semanticCases()...)
+	cs = append(cs, clockCases()...)
 	return cs
 }
 
@@ -1086,12 +1137,7 @@ func quotaWindowCases() []conformanceCase {
 			}
 			s.ttlNear("quota key", st.TTL, q.WindowStart.Add(48*time.Hour).Sub(q.ServerNow), q.ServerNow)
 		}},
-		{name: "quota/skew", skip: func(h Harness) string {
-			if h.SkewNode == nil {
-				return "harness cannot skew the Node clock"
-			}
-			return ""
-		}, run: func(s *suite) {
+		{name: "quota/skew", skip: needSkew, run: func(s *suite) {
 			// Node clock 0.6 of a window ahead near the end of the server
 			// window: RZ-STS-002; 0.4 ahead: the server's window. The 0.6
 			// call must reach the store before its window ends.
@@ -1175,12 +1221,7 @@ func consumeCases() []conformanceCase {
 				s.t.Fatalf("quota used %d after the skipped call, want 1", got.Used)
 			}
 		}},
-		{name: "consume/other-slot", skip: func(h Harness) string {
-			if h.DigestSlot == nil {
-				return "harness has no DigestSlot"
-			}
-			return ""
-		}, run: func(s *suite) {
+		{name: "consume/other-slot", skip: needDigestSlot, run: func(s *suite) {
 			// [GCRA k1, Quota k2] in different slots: two single trips.
 			d1 := s.digest("k1")
 			var d2 statestore.Digest
@@ -1219,32 +1260,24 @@ func consumeCases() []conformanceCase {
 			}
 		}},
 		{name: "consume/spent-budget", run: func(s *suite) {
-			// After the per-request deadline, calls are not attempted
-			// (RZ-STS-004) and change nothing. The first call must answer
-			// within the budget, and the fresh request charge its window.
-			budget := 10 * time.Millisecond
-			if !s.h.Exact {
-				budget = time.Second
-			}
+			// Once a request has waited its per-request deadline, calls are
+			// not attempted (RZ-STS-004) and change nothing.
 			s.timed(func(try int) (func(), bool) {
 				n, d := s.name("q"+tryTag(try)), s.digest("k"+tryTag(try))
-				start := s.serverNow()
-				rb := statestore.NewRequestBudget(budget, 0)
+				rb := statestore.NewRequestBudget(callTimeout, 0)
 				first := quotaCall(n, time.Hour, 5, d)
 				s.d.Consume(context.Background(), &rb, []*statestore.Call{first})
-				inBudget := s.serverNow().Before(start.Add(budget))
 				if first.Done && first.Err == nil {
 					s.checkQuota("first", first)
 				}
-				s.advance(2 * budget)
+				rb.Spend(callTimeout)
 				late := quotaCall(n, time.Hour, 5, d)
 				s.d.Consume(context.Background(), &rb, []*statestore.Call{late})
 				fresh := quotaCall(n, time.Hour, 5, d)
 				s.consume(fresh)
 				if first.Done && first.Err == nil {
 					// A first call that timed out may still have charged,
-					// which the model cannot know: then only the span,
-					// which it missed, decides.
+					// which the model cannot know.
 					s.checkQuota("fresh request", fresh)
 				}
 				return func() {
@@ -1256,7 +1289,32 @@ func consumeCases() []conformanceCase {
 					if fresh.Quota.Used != 2 {
 						s.t.Fatalf("used %d, want 2: the late call must not charge", fresh.Quota.Used)
 					}
-				}, inBudget && (!first.Done || sameWindow(&first.Quota, &fresh.Quota))
+				}, !first.Done || sameWindow(&first.Quota, &fresh.Quota)
+			})
+		}},
+		{name: "consume/budget-counts-waits-only", run: func(s *suite) {
+			// Time between two calls that no State Store call took, such as
+			// a body that arrives slowly or a declared remote call, leaves
+			// the per-request deadline as it was.
+			s.timed(func(try int) (func(), bool) {
+				n, d := s.name("q"+tryTag(try)), s.digest("k"+tryTag(try))
+				budget := 10 * time.Millisecond
+				if !s.h.Exact {
+					budget = time.Second
+				}
+				rb := statestore.NewRequestBudget(budget, 0)
+				first := quotaCall(n, time.Hour, 5, d)
+				s.d.Consume(context.Background(), &rb, []*statestore.Call{first})
+				s.advance(2 * budget)
+				second := quotaCall(n, time.Hour, 5, d)
+				s.d.Consume(context.Background(), &rb, []*statestore.Call{second})
+				return func() {
+					s.answered("first", first)
+					s.answered("after the pause", second)
+					if second.Quota.Used != 2 {
+						s.t.Fatalf("used %d after the pause, want 2", second.Quota.Used)
+					}
+				}, first.Done && second.Err != statestore.ErrTimeout && (!second.Done || sameWindow(&first.Quota, &second.Quota))
 			})
 		}},
 		{name: "consume/zero-timeout", run: func(s *suite) {

@@ -35,7 +35,7 @@ func TestNativeDefaultsEqualCEL(t *testing.T) {
 	ls := &legState{u: &Upstream{name: "orders"}}
 	for _, m := range methods {
 		ls.base = &expr.Vars{Request: &expr.Request{Method: m, Header: http.Header{}}}
-		ls.method = m
+		ls.asked = m
 		for _, k := range kinds {
 			for _, s := range statuses {
 				var resp *http.Response

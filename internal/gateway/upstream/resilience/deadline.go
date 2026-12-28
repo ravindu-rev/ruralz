@@ -164,6 +164,13 @@ func (d *Deadline) Init(cancel context.CancelCauseFunc, clk clock.Clock, deadlin
 	timer.ResetAt(deadline)
 }
 
+// InitAfter arms d as Init does, with a timer of its own, for the context and
+// on the clock of before: an attempt whose deadline was stopped gets another
+// one.
+func (d *Deadline) InitAfter(before *Deadline, deadline time.Time, cause error) {
+	d.Init(before.cancel, before.clk, deadline, cause, nil)
+}
+
 // Fire cancels the context at the deadline unless Stop came first. A call
 // before the deadline does nothing: a reused timer's function may still
 // run for an earlier attempt after the timer was reset for this one.

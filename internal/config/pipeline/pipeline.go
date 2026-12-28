@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/validate"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -68,19 +69,41 @@ type Options struct {
 	// without both the stage fails every Plugin with RZ-CFG-028.
 	PluginArtifacts hub.PluginArtifacts
 	Plugins         hub.PluginChecker
+	// Pinned are the hooks that read the content a Bundle pins by digest:
+	// each binary passes internal/filter/builtin/checks.Pinned(), so
+	// internal/config imports no parser. The content of a field without a
+	// hook is read and verified, no more.
+	Pinned hub.PinnedHooks
+	// PinnedImages fetches pinned images for the online stage; nil fails
+	// each there with RZ-CFG-063.
+	PinnedImages hub.PinnedImages
 	// CEL is the CEL compiler (internal/cel in every binary): stage I asks
-	// it which authz.cel rules read the request body, and stage J compiles
-	// every expression with it. Required.
+	// it which authz.cel rules read the request body and which transforms
+	// read the body they act on, and stage J compiles every expression with
+	// it. Required.
 	CEL expr.Compiler
+	// GRPCMethods reads the descriptors that Upstream.spec.grpc.descriptors
+	// pins, for stage I's RZ-CFG-064 on a match.grpc Route
+	// (precedence.Options.Methods). Without it, as for a pin whose content
+	// it does not know, stage I reports only Upstreams without descriptors
+	// and leaves the others to the online stage.
+	GRPCMethods precedence.MethodOracle
+	// Serving is what the build serves (internal/milestone), which decides
+	// the apiVersions, the Policy types and the features of a Pipeline that
+	// is given no Converters or no Registry; nil means milestone.Current().
+	Serving *milestone.Serving
 	// Schemas indexes the rendered schema of every served apiVersion; nil
-	// indexes the schemas embedded in api/schema.
+	// indexes those that api/schema embeds of the apiVersions Converters
+	// serves.
 	Schemas *schemaidx.Set
 	// Views compiles the same schemas for stage F; nil compiles the
 	// embedded views of Schemas.
 	Views *schemaview.Set
-	// Converters is the conversion registry; nil means convert.Default().
+	// Converters is the conversion registry; nil means convert.DefaultFor
+	// of Serving.
 	Converters *convert.Registry
-	// Registry is the Policy type registry; nil means registry.New().
+	// Registry is the Policy type registry; nil means registry.NewFor of
+	// Serving.
 	Registry *registry.Registry
 	// Limits bound each run: the loader's source, file, resource, nesting,
 	// node and ignore-pattern limits, and the diagnostics cap of every
@@ -103,6 +126,8 @@ type Options struct {
 // packages, and the online stage. It is immutable and safe for
 // concurrent use.
 type Pipeline struct {
+	// maxRequest is the default of the Gateway's limits.maxRequestBodyBytes.
+	maxRequest int64
 	schemas    *schemaidx.Set
 	views      *schemaview.Set
 	hub        *schemaidx.Index
@@ -113,17 +138,20 @@ type Pipeline struct {
 	artifacts  hub.PolicyArtifacts
 	pluginArts hub.PluginArtifacts
 	plugins    hub.PluginChecker
-	body       phaseOracle
-	loader     *loader.Loader
-	defaults   *defaults.Stage
-	validator  *validate.Validator
-	resolver   *precedence.Resolver
-	encoder    *canonical.Encoder
-	decoder    *canonical.Decoder
-	limits     loader.Limits
-	workers    int
-	now        func() time.Time
-	yieldAfter time.Duration
+	// pinnedHooks and pinnedImages are Options.Pinned and PinnedImages.
+	pinnedHooks  hub.PinnedHooks
+	pinnedImages hub.PinnedImages
+	body         phaseOracle
+	loader       *loader.Loader
+	defaults     *defaults.Stage
+	validator    *validate.Validator
+	resolver     *precedence.Resolver
+	encoder      *canonical.Encoder
+	decoder      *canonical.Decoder
+	limits       loader.Limits
+	workers      int
+	now          func() time.Time
+	yieldAfter   time.Duration
 }
 
 // New returns a Pipeline. It compiles the embedded schemas when o leaves
@@ -148,22 +176,27 @@ func New(o Options) (*Pipeline, error) {
 	p := &Pipeline{
 		schemas: o.Schemas, views: o.Views, reg: o.Registry, conv: o.Converters, cel: o.CEL,
 		engines: o.Engines, artifacts: o.PolicyArtifacts, pluginArts: o.PluginArtifacts, plugins: o.Plugins,
+		pinnedHooks: o.Pinned, pinnedImages: o.PinnedImages,
 		body:    phaseOracle{cel: o.CEL, engines: o.Engines},
 		workers: o.Workers, now: o.Now, yieldAfter: cmp.Or(o.YieldAfter, loader.DefaultYieldAfter),
 	}
 	if p.workers == 0 {
 		p.workers = max(1, runtime.GOMAXPROCS(0)/2)
 	}
+	serving := milestone.Current()
+	if o.Serving != nil {
+		serving = *o.Serving
+	}
 	if p.reg == nil {
-		p.reg = registry.New()
+		p.reg = registry.NewFor(serving)
 	}
 	if p.conv == nil {
-		p.conv = convert.Default()
+		p.conv = convert.DefaultFor(serving)
 	}
 	conv := p.conv
 	var err error
 	if p.schemas == nil {
-		if p.schemas, err = schemaidx.Embedded(); err != nil {
+		if p.schemas, err = schemaidx.EmbeddedOf(conv.Served()...); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 		}
 	}
@@ -186,14 +219,17 @@ func New(o Options) (*Pipeline, error) {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
 	p.hub = p.defaults.HubIndex()
+	if p.maxRequest, err = validate.GatewayDefault(p.hub, "limits", "maxRequestBodyBytes"); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
+	}
 	if p.validator, err = validate.New(validate.Options{
 		Schemas: p.schemas, Registry: p.reg, Checks: o.Checks, ConfigSchemas: o.ConfigSchemas,
-		MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
+		MaxDiagnostics: maxDiags, MaxContentBytes: p.limits.MaxSourceBytes, Now: o.Now, YieldAfter: p.yieldAfter,
 	}); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
 	if p.resolver, err = precedence.New(p.reg, precedence.Options{
-		Body: p.body, MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
+		Body: p.body, Refs: o.CEL, Methods: o.GRPCMethods, MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
 	}); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
@@ -217,6 +253,10 @@ func (p *Pipeline) Schemas() *schemaidx.Set { return p.schemas }
 // HubIndex returns the schema index of the hub representation, which the
 // diff engine reads (diff.New).
 func (p *Pipeline) HubIndex() *schemaidx.Index { return p.hub }
+
+// CEL returns the CEL compiler the stages share, which ruralz bundle audit
+// asks for the residency terms of a candidate (expr.Compiler.Residency).
+func (p *Pipeline) CEL() expr.Compiler { return p.cel }
 
 // Registry returns the Policy type registry the stages share.
 func (p *Pipeline) Registry() *registry.Registry { return p.reg }
@@ -245,9 +285,11 @@ func (p *Pipeline) ReadEnvironments(ctx context.Context, src loader.Source) (*lo
 
 // ReadDefinitions reads the Environments and Clusters of a directory's
 // configuration files, such as the control/ of a Git source, with the rules
-// of an environments file (loader.Loader.ReadDefinitions).
-func (p *Pipeline) ReadDefinitions(ctx context.Context, src loader.Source) (*loader.Definitions, error) {
-	return p.loader.ReadDefinitions(ctx, src)
+// of an environments file (loader.Loader.ReadDefinitions). Like
+// Request.Levels, levels names the apiVersions they may be in; nil is every
+// served one.
+func (p *Pipeline) ReadDefinitions(ctx context.Context, src loader.Source, levels map[string]int) (*loader.Definitions, error) {
+	return p.loader.At(levels).ReadDefinitions(ctx, src)
 }
 
 // Resolver returns stage I, whose Rows give the effective Filter Chain
@@ -267,7 +309,10 @@ func (p *Pipeline) Decoder() *canonical.Decoder { return p.decoder }
 // filter.BuildEnv.Site. For Policy.spec.when the site holds the first
 // Phase there, which declares response when it is a response Phase, and
 // whether the Policy gates the request body there, which lets the
-// condition read request.body (configuration model, "Variables"). For a
+// condition read request.body (configuration model, "Variables"). One
+// Filter serves every Route its Policy runs on, so a site declares ai
+// where any Route may: stage J compiled the field for each of them and
+// refused one that reads ai where the Route has none. For a
 // transform set[] valueExpression it holds the result the entry's target
 // takes (expr.TransformValueResult); a nil path names no entry and keeps
 // the place's result, which a transform Filter narrows itself by the

@@ -1,0 +1,3 @@
+extra.yaml:16:34 error RZ-CFG-062 Route/mapped-to-http spec.graphql.subgraphs[name=orders].upstream: subgraph "orders" is mapped to Upstream "orders" of protocol http, and only a graphql Upstream serves a subgraph (declared in upstreams.yaml:1:1)
+extra.yaml:25:5 error RZ-CFG-062 Route/no-subgraphs spec.graphql.subgraphs: graphql.supergraph has no subgraphs entry that maps a subgraph to its Upstream
+extra.yaml:34:16 error RZ-CFG-062 Route/no-supergraph spec.graphql.subgraphs: graphql.subgraphs maps the subgraphs of graphql.supergraph, which this Route does not set

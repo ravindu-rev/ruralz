@@ -4,12 +4,22 @@
 package main
 
 import (
+	"embed"
+	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 )
+
+// licenseTexts are the legal texts of software that ships without them, each
+// component's in a directory of its own, as its project publishes them.
+//
+//go:embed licenses
+var licenseTexts embed.FS
 
 // Kinds of legal texts a module ships.
 const (
@@ -75,6 +85,34 @@ func readLegal(dir string) ([]legalText, error) {
 		out = append(out, legalText{Rel: e.Name(), Kind: kind, Text: normalizeText(string(data))})
 	}
 	slices.SortFunc(out, func(a, b legalText) int { return strings.Compare(a.Rel, b.Rel) })
+	return out, nil
+}
+
+// reviewedTexts returns the legal texts of the directory dir of licenses/,
+// sorted, with Rel set to their paths in it.
+func reviewedTexts(dir string) ([]legalText, error) {
+	root := path.Join("licenses", dir)
+	var out []legalText
+	err := fs.WalkDir(licenseTexts, root, func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := licenseTexts.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		// A directory of licenses/ holds nothing else, so a name that says
+		// nothing, such as COPYRIGHT, is a license too.
+		kind := legalKind(path.Base(name))
+		if kind == "" {
+			kind = kindLicense
+		}
+		out = append(out, legalText{Rel: strings.TrimPrefix(name, root+"/"), Kind: kind, Text: normalizeText(string(data))})
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the reviewed legal texts of %s: %w", dir, err)
+	}
 	return out, nil
 }
 

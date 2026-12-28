@@ -4,6 +4,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -135,6 +136,47 @@ func (d *Decider) Authenticated(x filter.Exchange, id *filter.Identity) filter.R
 		return d.Undecided(x, "", err)
 	}
 }
+
+// ReadBody looks at the request body before an authz Policy decides on it,
+// and returns the Policy's answer and false for one it cannot decide on. A
+// body over its decoded cap (filter.ErrTooLarge, 413 RZ-RT-003) and a refused
+// buffer reservation (filter.ErrBudget, 503 RZ-RT-004) are the request's
+// answer before the Policy, and no decision. A body that claims to be JSON and
+// is not strict JSON (filter.ErrInvalidJSON) cannot decide, 403 RZ-AUTH-015,
+// and is counted: a rule would read null, so one that denies by a member of
+// the body would not see the member an Upstream with a lax JSON reader acts
+// on. A client's body of that kind never gets here, since its Route refuses it
+// (RZ-RT-028); one that an earlier Policy wrote does. Every other body is the
+// Policy's to judge, as null when it is empty, has another media type or is
+// not available.
+func (d *Decider) ReadBody(ctx context.Context, x filter.Exchange) (r filter.Result, ok bool) {
+	m := x.Message()
+	if m == nil {
+		return filter.Result{}, true
+	}
+	switch _, err := m.Decoded(ctx); {
+	case errors.Is(err, filter.ErrTooLarge), errors.Is(err, filter.ErrBudget):
+		return filter.Undecided("", err), false
+	case errors.Is(err, filter.ErrInvalidJSON):
+		return d.Undecided(x, "", bodyError{}), false
+	default:
+		return filter.Result{}, true
+	}
+}
+
+// bodyError is why a Policy that reads the request body cannot decide on one
+// that is not the JSON it claims to be. It names the span's error.type and
+// nothing of the body.
+type bodyError struct{}
+
+// Error returns filter.ErrInvalidJSON's text.
+func (bodyError) Error() string { return filter.ErrInvalidJSON.Error() }
+
+// Unwrap returns filter.ErrInvalidJSON.
+func (bodyError) Unwrap() error { return filter.ErrInvalidJSON }
+
+// ErrorType returns the span's error.type.
+func (bodyError) ErrorType() string { return "input" }
 
 // Undecided counts the closed failure and returns CannotDecide with code,
 // or the class default (401 RZ-AUTH-002 for auth, 403 RZ-AUTH-015 for

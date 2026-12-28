@@ -373,6 +373,16 @@ func (s *Store) setFailing(on bool) {
 	}
 }
 
+// WriteFailed counts a write that did not start as a failed one, such as
+// that of a Revision while the artifact cache cannot hold what it pins
+// (docs/architecture/03-data-plane.md "Activation"): it raises
+// lkg_write_failed until a write succeeds.
+func (s *Store) WriteFailed() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setFailing(true)
+}
+
 // Failing reports whether lkg_write_failed is raised: the last write
 // failed.
 func (s *Store) Failing() bool {

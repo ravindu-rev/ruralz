@@ -48,11 +48,17 @@ func (f *fixture) mem() memSnapshot {
 	return memSnapshot{read: m.read, used: m.used, max: m.max, blocked: m.blocked, budget: m.budget}
 }
 
-// readingOf advances the fake clock until the shard holds a reading of
-// used bytes.
+// readingOf lets one step after another go by until the shard holds a reading
+// of used bytes, the first that finds them: another one would find no growth.
+// With a step of 0 no time passes, and it is the reading of the first pass.
 func (f *fixture) readingOf(used int64, step time.Duration) {
 	f.t.Helper()
-	f.advanceWhile("the reading", func() bool { m := f.mem(); return m.read && m.used == used }, step)
+	read := func() bool { m := f.mem(); return m.read && m.used == used }
+	if step == 0 {
+		waitFor(f.t, "the first reading", read)
+		return
+	}
+	f.steps("the reading", read, step, 2*f.d.lim.MemoryPollSlow)
 }
 
 // cacheKey is a partition key for the admission tests.
@@ -255,7 +261,7 @@ func TestMaxmemoryZeroAdmitsNothing(t *testing.T) {
 	}
 	f.srv.setInfo(memInfo(101, 0, noEviction))
 	f.readingOf(101, time.Second)
-	if got := f.logs.count("state store reports maxmemory 0; Response Cache stores skip"); got != 1 {
+	if got := f.logs.count("state store reports maxmemory 0; cache stores under the memory rules skip"); got != 1 {
 		t.Fatalf("%d maxmemory warnings, want 1", got)
 	}
 }

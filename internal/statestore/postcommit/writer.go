@@ -42,23 +42,29 @@ func (q *Queue) next(dst []item) (int, statestore.WriteClass) {
 	return 0, 0
 }
 
-// run is one writer: it writes batches until ctx ends, waiting for work
-// when every class is empty.
-func (q *Queue) run(ctx context.Context) {
-	items := make([]item, q.lim.Batch)
-	writes := make([]*statestore.Write, q.lim.Batch)
+// nextSemantic pops one batch of the semantic class, whose writer takes no
+// turn.
+func (q *Queue) nextSemantic(dst []item) (int, statestore.WriteClass) {
+	return q.classes[statestore.ClassSemantic-1].pop(dst, q.depth()), statestore.ClassSemantic
+}
+
+// run is one writer: it writes the batches of up to batch writes that next
+// finds until ctx ends, waiting on wake when next finds none.
+func (q *Queue) run(ctx context.Context, batch int, wake <-chan struct{}, next func(dst []item) (int, statestore.WriteClass)) {
+	items := make([]item, batch)
+	writes := make([]*statestore.Write, batch)
 	for ctx.Err() == nil {
-		n, cl := q.next(items)
+		n, cl := next(items)
 		if n == 0 {
 			select {
 			case <-ctx.Done():
-			case <-q.wake:
+			case <-wake:
 			}
 			continue
 		}
 		if q.Len() > 0 {
 			// More work: wake another writer before this one is busy.
-			q.signal()
+			q.signal(cl)
 		}
 		q.write(ctx, cl, items[:n], writes)
 		clear(items[:n])
@@ -85,7 +91,7 @@ func (q *Queue) write(ctx context.Context, cl statestore.WriteClass, items []ite
 		clear(group)
 		for j := i; j < len(items); j++ {
 			if items[j].b == b {
-				q.settle(cl, items[j])
+				q.settle(ctx, cl, items[j])
 			}
 		}
 	}
@@ -104,8 +110,7 @@ func (q *Queue) send(ctx context.Context, t Target, batch []*statestore.Write) {
 					w.Err = statestore.ErrFailed
 				}
 			}
-			q.log.ErrorContext(ctx, "post-commit write panicked",
-				slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", v)), slog.String(catalog.KeyStack, string(debug.Stack())))
+			q.panicked(ctx, "post-commit write panicked", v)
 		}
 	}()
 	t.Write(ctx, batch)
@@ -116,7 +121,7 @@ func (q *Queue) send(ctx context.Context, t Target, batch []*statestore.Write) {
 // cannot be queued; a write the store skipped (breaker open, not
 // attempted, unsupported) is dropped at once; every other outcome is
 // final. A dropped write is counted.
-func (q *Queue) settle(cl statestore.WriteClass, it item) {
+func (q *Queue) settle(ctx context.Context, cl statestore.WriteClass, it item) {
 	if err := it.w.Err; err != nil {
 		switch err.Failure() {
 		case statestore.FailTimeout, statestore.FailError:
@@ -124,7 +129,7 @@ func (q *Queue) settle(cl statestore.WriteClass, it item) {
 				if !it.retry {
 					it.retry = true
 					if q.classes[cl-1].push(it, &q.closed, q.depth()) {
-						q.signal()
+						q.signal(cl)
 						return
 					}
 				}
@@ -134,6 +139,28 @@ func (q *Queue) settle(cl statestore.WriteClass, it item) {
 			q.dropped(it.w.Kind.WriteLabel())
 		}
 	}
+	q.observe(ctx, it.w)
 	it.b.t.Release()
 	q.done(1)
+}
+
+// observe tells the Observer of a Semantic Cache store what became of it. A
+// panic of the Observer is logged, and the writer goes on.
+func (q *Queue) observe(ctx context.Context, w *statestore.Write) {
+	if w.Semantic == nil || w.Semantic.Observer == nil {
+		return
+	}
+	defer func() {
+		if v := recover(); v != nil {
+			q.panicked(ctx, "post-commit observer panicked", v)
+		}
+	}()
+	w.Semantic.Observer.SemanticStored(w.Semantic, w.Err)
+}
+
+// panicked logs a panic that a writer recovered from, by its type alone: its
+// value may hold a client's data.
+func (q *Queue) panicked(ctx context.Context, msg string, v any) {
+	q.log.ErrorContext(ctx, msg, //nolint:sloglint // one of two constant messages
+		slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", v)), slog.String(catalog.KeyStack, string(debug.Stack())))
 }

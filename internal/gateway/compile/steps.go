@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -37,10 +39,51 @@ func Serve(pl *pipeline.Pipeline, v *hub.Validated, files *tree.FileTable) (diag
 // serve is the serve check, step 7 of the validation gate: every resource
 // of v, whether a Route reaches it or not, against the served-feature
 // table (registry.Registry.CheckFeatures) and, for a Policy, the Policy
-// type registry (CheckServed). It returns every RZ-CFG-040 finding,
-// sorted.
+// type registry (CheckServed), and on a Node in FIPS 140-3 mode against
+// what that mode excludes. It returns every RZ-CFG-040 finding, sorted.
 func (c *Compiler) serve(v *hub.Validated, loc locator) (diag.List, error) {
-	return serve(c.d.Pipeline, v, loc)
+	out, err := serve(c.d.Pipeline, v, loc)
+	if err != nil || !c.d.FIPS {
+		return out, err
+	}
+	for _, r := range v.Bundle.Resources() {
+		for _, path := range http3Fields(r) {
+			d := loc.finding(registry.CodeUnserved, r, path, errFIPS)
+			// The release may refuse the field already.
+			if !slices.ContainsFunc(out, func(o diag.Diagnostic) bool {
+				return o.Location == d.Location && o.Path.String() == d.Path.String()
+			}) {
+				out = append(out, d)
+			}
+		}
+	}
+	out.Sort()
+	return out, nil
+}
+
+// errFIPS is the finding of a field that asks for HTTP/3 on a Node in FIPS
+// 140-3 mode: quic-go protects the first packets of a connection outside
+// the validated module (docs/engineering/01-tech-stack-and-libraries.md
+// "FIPS build").
+var errFIPS = errors.New("HTTP/3 is not served in FIPS 140-3 mode")
+
+// http3Fields returns the fields of r that ask for HTTP/3: http3 of a
+// listener and httpVersion of an Upstream.
+func http3Fields(r *hub.Resource) []diag.Path {
+	var out []diag.Path
+	if gw, ok := hub.Object[v1alpha1.Gateway](r); ok && gw != nil {
+		for _, l := range gw.Spec.Listeners {
+			if l.HTTP3 != nil && *l.HTTP3 {
+				out = append(out, specPath("listeners").Append(diag.Keyed("name", l.Name), diag.Field("http3")))
+			}
+		}
+	}
+	if u, ok := hub.Object[v1alpha1.Upstream](r); ok && u != nil {
+		if v := u.Spec.HTTPVersion; v != nil && *v == v1alpha1.UpstreamHTTPVersionHTTP3 {
+			out = append(out, specPath("httpVersion"))
+		}
+	}
+	return out
 }
 
 // serve is the serve check with pl's hub index and registry.
@@ -124,7 +167,7 @@ func (b *build) stores(ctx context.Context) (diag.List, error) {
 		// out every SpecOf error.
 		return nil, fmt.Errorf("compile: stateStore: %w", err)
 	}
-	spec.Limits, spec.Caches = b.limitPolicies, b.cachePolicies
+	spec.Limits, spec.Caches, spec.Semantic = b.limitPolicies, b.cachePolicies, b.semantic
 	hs, err := b.c.d.StateStores.Acquire(ctx, spec)
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {

@@ -24,9 +24,12 @@ func TestPlacesTable(t *testing.T) {
 	base := VarsBase
 	// Every place, with its result, variables, rule and milestone.
 	want := map[PlaceID]Place{
-		PlaceRouteMatchWhen:     {PlaceRouteMatchWhen, ResultBool, VarRequest | VarSource | VarNow, RuleInternalError, "M1"},
-		PlaceRedirectLocation:   {PlaceRedirectLocation, ResultString, base, RuleRedirectFails, "M2"},
-		PlacePolicyWhen:         {PlacePolicyWhen, ResultBool, base | VarResponse, RulePolicyWhen, "M1"},
+		PlaceRouteMatchWhen:   {PlaceRouteMatchWhen, ResultBool, VarRequest | VarSource | VarNow, RuleInternalError, "M1"},
+		PlaceRedirectLocation: {PlaceRedirectLocation, ResultString, base, RuleRedirectFails, "M2"},
+		// A GraphQL operation's variables are the values of a map, each any
+		// JSON value.
+		PlaceOperationVariables: {PlaceOperationVariables, ResultDyn, base, RuleOperationFails, "M3"},
+		PlacePolicyWhen:         {PlacePolicyWhen, ResultBool, base | VarResponse | VarAI, RulePolicyWhen, "M1"},
 		PlaceStepPathExpression: {PlaceStepPathExpression, ResultString, base | VarSteps, RuleStepFails, "M1"},
 		PlaceStepWhen:           {PlaceStepWhen, ResultBool, base | VarSteps, RuleStepFails, "M1"},
 		PlaceAuthzCELRule:       {PlaceAuthzCELRule, ResultBool, base, RuleAuthzUndecided, "M1"},
@@ -51,7 +54,8 @@ func TestPlacesTable(t *testing.T) {
 		PlaceFailureWhen:            {PlaceFailureWhen, ResultBool, VarRequest | VarResponse | VarError | VarUpstream, RuleCountFailure, "M1"},
 		PlaceAccessLogWhen:          {PlaceAccessLogWhen, ResultBool, base | VarResponse | VarUpstream | VarDuration, RuleWriteEntry, "M1"},
 		PlaceSemanticCacheKey:       {PlaceSemanticCacheKey, ResultString, base | VarAI, RuleCacheBypass, "M3"},
-		PlaceCandidateWhen:          {PlaceCandidateWhen, ResultBool, base | VarAI, RuleSkipCandidate, "M3"},
+		PlaceTokenBudgetKey:         {PlaceTokenBudgetKey, ResultString, base | VarAI, RuleFailureMode, "M3"},
+		PlaceCandidateWhen:          {PlaceCandidateWhen, ResultBool, base | VarAI | VarRegion, RuleSkipCandidate, "M3"},
 		PlaceMessagingKey:           {PlaceMessagingKey, ResultString, base, RuleBadGateway, "M4"},
 		PlaceValidationRule:         {PlaceValidationRule, ResultBool, VarSelf, RuleValidationFails, "M2"},
 	}
@@ -102,7 +106,7 @@ func TestVarNames(t *testing.T) {
 	for v := VarRequest; v <= VarSelf; v <<= 1 {
 		all |= v
 	}
-	want := []string{"request", "source", "route", "consumer", "auth", "now", "response", "error", "upstream", "attempt", "steps", "duration", "ai", "self"}
+	want := []string{"request", "source", "route", "consumer", "auth", "now", "response", "error", "upstream", "attempt", "steps", "duration", "ai", "region", "self"}
 	if got := all.Names(); !slices.Equal(got, want) {
 		t.Fatalf("Names() of every variable = %v", got)
 	}
@@ -192,7 +196,7 @@ func TestVarsReset(t *testing.T) {
 		Request: &Request{}, Source: &Source{IP: netip.MustParseAddr("192.0.2.1")}, Route: &Route{Name: "r"},
 		Consumer: &Consumer{Name: "c"}, Auth: &Auth{Method: "jwt"}, Response: &Response{Status: 200},
 		Error: &AttemptError{Kind: "connect"}, Upstream: &Upstream{Name: "u"}, Attempt: 2, Steps: &Steps{},
-		AI: &AI{Model: "m"}, Now: time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC), Duration: time.Second,
+		AI: &AI{Model: "m"}, Region: "eu-central-1", Now: time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC), Duration: time.Second,
 	}
 	rv := reflect.ValueOf(v).Elem()
 	for i := range rv.NumField() {

@@ -14,7 +14,6 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
-	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 )
 
 // FuzzCanonicalForm is the Canonical form row of the Required properties:
@@ -27,7 +26,8 @@ import (
 // base documents move to other files under other names, the members of
 // every mapping and the entries of every map and set list are shuffled,
 // and each file takes another layout: block YAML with comments, blank
-// lines and document markers, flow YAML, or one JSON document per file.
+// lines and document markers, flow YAML, or one JSON document per file. The
+// content that a Bundle pins stays where its resources name it.
 // A second variant writes every document as JSON: the Gateway as JSON text
 // in ruralz.yaml and each other document, overlays included, as its own
 // .json file.
@@ -35,7 +35,7 @@ func FuzzCanonicalForm(f *testing.F) {
 	addBundleSeeds(f, 1)
 	f.Fuzz(func(t *testing.T, archive, envs []byte, seed uint64) {
 		tc := tools(t)
-		m := newMemBundle(corpus.ParseArchive(archive).Files, envs)
+		m := newMemBundle(archive, envs)
 		renders := tc.renders(t, m)
 		want := tc.digests(t, m, renders)
 		if !slices.ContainsFunc(want, func(d string) bool { return d != "" }) {
@@ -53,7 +53,7 @@ func FuzzCanonicalForm(f *testing.F) {
 			{"reordered and reformatted", reshape(t, tc, r, src, false)},
 			{"every document as JSON", reshape(t, tc, r, src, true)},
 		} {
-			got := tc.digests(t, m.withFiles(v.files), renders)
+			got := tc.digests(t, m.withDocuments(t, src, v.files), renders)
 			if !slices.Equal(got, want) {
 				t.Fatalf("%s: the renders %q build %q, want %q\n%s", v.name, renders, got, want, dumpFiles(v.files))
 			}

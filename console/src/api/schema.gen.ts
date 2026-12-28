@@ -1034,6 +1034,31 @@ export interface Sources {
     code?: string;
     diagnostics?: Diagnostics;
   }[];
+  /**
+   * The CustomResourceDefinitions of ruralz.io in the cluster that Ruralz Control runs in, as the
+   * leader last saw them. Missing in a release that serves one apiVersion, while the process
+   * configuration reads no objects, and until a new leader has looked.
+   */
+  customResourceDefinitions?: readonly {
+    /** The definition's name, such as routes.ruralz.io. */
+    name: string;
+    /** The versions it serves, such as v1alpha1; none for one that was not read. */
+    versions: readonly string[];
+    /** The version its objects are stored in. */
+    storage?: string;
+    /** The conversion webhook it names, a Service as NAMESPACE/NAME or a URL; missing for none. */
+    webhook?: string;
+    /**
+     * How it stands. A single one has one version, which nothing converts; named and other ones
+     * name a webhook that answers, of this deployment or of another; an unnamed one names none, and
+     * a failing one names one that fails; an early one has a version that this deployment does not
+     * serve yet; a foreign one is kept by somebody else; a missing one is not installed, and an
+     * unread one was not read.
+     */
+    status: "single" | "named" | "other" | "unnamed" | "failing" | "early" | "foreign" | "missing" | "unread";
+    /** What there is to know or to do. */
+    message?: string;
+  }[];
 }
 
 /** A length of time as a Bundle writes it, such as 30s or 10m. */
@@ -1288,7 +1313,10 @@ export interface ResourcePage {
 
 /** A Bundle resource in a Revision. */
 export interface Resource {
-  /** The resource in its canonical form, with apiVersion, kind, metadata and spec. */
+  /**
+   * The resource in its canonical form, with kind, metadata and spec. It names no apiVersion, since
+   * a Revision is the same whichever one its source is written in.
+   */
   resource: Readonly<Record<string, unknown>>;
   conditions: readonly Condition[];
 }
@@ -2168,8 +2196,9 @@ export interface OperationTypes {
     answer?: never;
   };
   /**
-   * The Git branches Ruralz Control follows with the state of their last fetch, and how the
-   * Environment and Cluster definitions stand.
+   * The Git branches Ruralz Control follows with the state of their last fetch, how the Environment
+   * and Cluster definitions stand, and how the CustomResourceDefinitions of the Kubernetes cluster
+   * do.
    */
   "sources.list": {
     answer: Sources;

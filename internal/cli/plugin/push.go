@@ -18,6 +18,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/typescript"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
 	"github.com/ravindu-rev/ruralz/internal/signing"
@@ -68,7 +69,7 @@ func (c *pushCommand) Run(ctx context.Context, sio command.IO, args []string) er
 	if err := c.signing.Check(); err != nil {
 		return err
 	}
-	p, err := loadProject(ctx, sio, projectDir(args[1:]))
+	p, err := c.opts.loadProject(ctx, sio, projectDir(args[1:]))
 	if err != nil {
 		return err
 	}
@@ -108,7 +109,7 @@ func (c *pushCommand) Run(ctx context.Context, sio command.IO, args []string) er
 	published, err := ociclient.Publisher{Repository: repo, Signer: signer, Verifier: verifier}.Publish(ctx, ref.Tag, ociclient.Artifact{
 		Type:   hub.ArtifactTypePlugin,
 		Config: ociclient.Blob{MediaType: hub.MediaTypePluginConfig, Content: cfg},
-		Layer:  ociclient.Blob{MediaType: hub.MediaTypeWasm, Content: b.module, Annotations: map[string]string{signing.AnnotationTitle: p.Name + ".wasm"}},
+		Layers: []ociclient.Blob{{MediaType: hub.MediaTypeWasm, Content: b.module, Annotations: map[string]string{signing.AnnotationTitle: p.Name + ".wasm"}}},
 	}, c.opts.clock().Now())
 	switch {
 	case errors.Is(err, ociclient.ErrUnverified):
@@ -157,8 +158,8 @@ func artifactConfig(p *Project, b built, pdk string) ([]byte, error) {
 }
 
 // pdkVersion returns the PDK version the project builds with: the Go PDK
-// module's version its go.mod requires, or the ruralz-pdk version its
-// Cargo.lock resolved.
+// module's version its go.mod requires, the ruralz-pdk version its
+// Cargo.lock resolved, or the @ruralz/pdk version its packages hold.
 func pdkVersion(p *Project) (string, error) {
 	switch p.Language {
 	case LanguageGo:
@@ -220,6 +221,8 @@ func pdkVersion(p *Project) (string, error) {
 			}
 		}
 		return "", fmt.Errorf("%s resolves no %s", filepath.Join(p.Dir, "Cargo.lock"), rustPDKCrate)
+	case LanguageTypeScript:
+		return typescript.PDKVersion(p.Dir)
 	}
 	return "", fmt.Errorf("language %q", p.Language)
 }

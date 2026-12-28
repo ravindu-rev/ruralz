@@ -1,0 +1,35 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: products
+spec:
+  protocol: graphql
+  endpoints:
+    - address: "products.shop.svc:4000"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: top-products
+spec:
+  match:
+    path: {exact: /top-products}
+    methods: [GET]
+  upstreams:
+    - name: products
+  graphql:
+    operation:
+      document: "query { topProducts(first: 5) { name price } }"
+    subgraphs:
+      - name: products
+        upstream: products

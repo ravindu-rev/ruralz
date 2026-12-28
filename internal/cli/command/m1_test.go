@@ -228,7 +228,7 @@ func TestUsageErrors(t *testing.T) {
 		{
 			"planned M3 noun", "linux",
 			[]string{"ai", "cost"},
-			"ruralz ai cost is Planned (M3) and not in this build\n",
+			"ruralz ai cost is Planned (M3: AI gateway) and not in this build\n",
 		},
 		{
 			"help of a planned verb", "linux",

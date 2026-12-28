@@ -31,6 +31,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/filter/quota"
 	"github.com/ravindu-rev/ruralz/internal/filter/ratelimit"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
@@ -57,17 +58,19 @@ func newTable(t *testing.T, o Options) *filter.Registry {
 }
 
 // TestNewServesExactlyTheServedTypes: the table holds a Factory for every
-// Policy type the registry serves in this release and for no other, so a
-// Revision the serve check passes never meets a type without a Factory,
-// and an unserved type (RZ-CFG-040) has none.
+// Policy type the registry serves in this release, so a Revision the serve
+// check passes never meets a type without a Factory, and for no other type but
+// one of the milestone in progress, which the serve check keeps from a release
+// (RZ-CFG-040).
 func TestNewServesExactlyTheServedTypes(t *testing.T) {
 	tab := newTable(t, Options{})
+	preview := registry.NewFor(milestone.Preview())
 	for _, e := range registry.New().Entries() {
 		f, ok := tab.Factory(e.Type)
 		switch {
 		case e.Served && (!ok || f == nil):
 			t.Errorf("%s is served (Planned (%s)) but has no Factory", e.Type, e.Planned)
-		case !e.Served && ok:
+		case !preview.Served(e.Type) && ok:
 			t.Errorf("%s is not served (Planned (%s)) but has a Factory", e.Type, e.Planned)
 		}
 	}

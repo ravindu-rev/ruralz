@@ -1,0 +1,29 @@
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: cart-rest
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {template: "/v1/carts/{cartId}"}
+    methods: [GET]
+  upstreams:
+    - name: cart          # protocol grpc; its descriptors carry the google.api.http annotations
+  timeout: 2s
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: cart
+spec:
+  protocol: grpc
+  endpoints:
+    - address: "cart.shop.svc:9000"
+  tls:
+    sni: cart.shop.svc
+    caCertificate: {secretRef: {provider: file, name: /etc/ruralz/ca/ca.crt}}
+  grpc:
+    descriptors:
+      file: protos/cart.binpb   # FileDescriptorSet carrying the google.api.http annotations
+      digest: "sha256:e41febccc08cac6a976dee2d092b67e82e4498dd9d208d6ea4c981cc0b08a39d"
+  timeout: 2s

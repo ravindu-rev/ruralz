@@ -13,9 +13,11 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// Tests for TransformBody: which transform attachments gate the body they
-// act on (docs/architecture/03-data-plane.md "Transform Policies") and
-// which run while it streams on.
+// Tests for TransformBody, GatesRequest and GatesResponse: which
+// attachments gate the body they act on
+// (docs/architecture/03-data-plane.md "Transform Policies",
+// docs/architecture/02-configuration-model.md "Body buffering and limits")
+// and which run while it streams on.
 
 // fakeRefs answers References from a table of sources and records every
 // site it was asked at.
@@ -164,5 +166,159 @@ func TestTransformBodyErrors(t *testing.T) {
 	// A nil config reads as an empty one.
 	if got, err := reg.TransformBody(Attachment{Policy: policy("tr", v1alpha1.PolicyTypeTransformRequest), Scope: rt}, nil); err != nil || got {
 		t.Errorf("TransformBody of a nil config = %v, %v; want false", got, err)
+	}
+}
+
+// gated is an attachment of a type and config at a scope, the Phases it
+// runs in and whether it reads a body whole.
+type gated struct {
+	name   string
+	typ    v1alpha1.PolicyType
+	scope  phase.Scope
+	js     string // spec.config, "" for a nil one
+	when   string
+	phases phase.Set
+	want   bool
+}
+
+func (g gated) attachment(t *testing.T) Attachment {
+	t.Helper()
+	p := policy("p", g.typ)
+	p.Spec.When = g.when
+	a := Attachment{Policy: p, Scope: g.scope}
+	if g.js != "" {
+		a.Config = decode(t, g.typ, g.js)
+	}
+	return a
+}
+
+// TestGatesRequest covers which attachments read the request body whole: a
+// transform.request whose config needs it, at every scope and whatever its
+// Phase; an auth.upstream-sigv4 that signs its payload, which is the
+// default; and every other Policy that runs in onRequestBody, and no other.
+func TestGatesRequest(t *testing.T) {
+	const plainHeader = `{"set":[{"target":"header","name":"x","valueExpression":"plain"}]}`
+	body, upReq := phase.Of(phase.OnRequestBody), phase.Of(phase.OnUpstreamRequest)
+	for _, tc := range []gated{
+		{"transform.request with a body", v1alpha1.PolicyTypeTransformRequest, rt, `{"body":"plain"}`, "", body, true},
+		{"transform.request with a body at Upstream", v1alpha1.PolicyTypeTransformRequest, ups, `{"body":"plain"}`, "", upReq, true},
+		{
+			"transform.request reading the body into a header", v1alpha1.PolicyTypeTransformRequest, gw,
+			`{"set":[{"target":"header","name":"x","valueExpression":"readsReq"}]}`, "", body, true,
+		},
+		{"transform.request of a header, in onRequestBody", v1alpha1.PolicyTypeTransformRequest, rt, plainHeader, "", body, false},
+		{"auth.upstream-sigv4 by default", v1alpha1.PolicyTypeAuthUpstreamSigV4, ups, `{}`, "", upReq, true},
+		{"auth.upstream-sigv4 without a config", v1alpha1.PolicyTypeAuthUpstreamSigV4, ups, "", "", upReq, true},
+		{"auth.upstream-sigv4 signed", v1alpha1.PolicyTypeAuthUpstreamSigV4, ups, `{"payload":"signed"}`, "", upReq, true},
+		{"auth.upstream-sigv4 unsigned", v1alpha1.PolicyTypeAuthUpstreamSigV4, ups, `{"payload":"unsigned"}`, "", upReq, false},
+		{"validation.json-schema", v1alpha1.PolicyTypeValidationJSONSchema, rt, `{}`, "", body, true},
+		{"plugin in onRequestBody", v1alpha1.PolicyTypePlugin, rt, "", "", body, true},
+		{"plugin in onRequestHeaders", v1alpha1.PolicyTypePlugin, rt, "", "", phase.Of(phase.OnRequestHeaders), false},
+		{"plugin in onChunk", v1alpha1.PolicyTypePlugin, rt, "", "", phase.Of(phase.OnChunk), false},
+		{"transform.response with a body", v1alpha1.PolicyTypeTransformResponse, rt, `{"body":"plain"}`, "", phase.Of(phase.OnResponse), false},
+		{"headers", v1alpha1.PolicyTypeHeaders, ups, `{}`, "", upReq, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := New().GatesRequest(tc.attachment(t), tc.phases, bodyRefs())
+			if err != nil || got != tc.want {
+				t.Errorf("GatesRequest = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestGatesResponse covers which attachments read a response body whole: a
+// transform.response whose config needs it or whose spec.when reads it, an
+// auth.jwt-sign, and every other Policy that runs in
+// onUpstreamResponseBody, and no other.
+func TestGatesResponse(t *testing.T) {
+	const plainHeader = `{"set":[{"target":"header","name":"x","valueExpression":"plain"}]}`
+	resp, upResp := phase.Of(phase.OnResponse), phase.Of(phase.OnUpstreamResponseBody)
+	for _, tc := range []gated{
+		{"transform.response with a body", v1alpha1.PolicyTypeTransformResponse, rt, `{"body":"plain"}`, "", resp, true},
+		{"transform.response with a body at Upstream", v1alpha1.PolicyTypeTransformResponse, ups, `{"body":"plain"}`, "", upResp, true},
+		{
+			"transform.response reading the body into a header", v1alpha1.PolicyTypeTransformResponse, gw,
+			`{"set":[{"target":"header","name":"x","valueExpression":"readsResp"}]}`, "", resp, true,
+		},
+		{"transform.response of a header", v1alpha1.PolicyTypeTransformResponse, rt, plainHeader, "", resp, false},
+		{"transform.response of a header, in onUpstreamResponseBody", v1alpha1.PolicyTypeTransformResponse, ups, plainHeader, "", upResp, false},
+		{"transform.response whose when reads the body", v1alpha1.PolicyTypeTransformResponse, rt, plainHeader, "readsResp", resp, true},
+		{"transform.response whose when reads the request body", v1alpha1.PolicyTypeTransformResponse, rt, plainHeader, "readsReq", resp, false},
+		{"transform.response whose when does not compile", v1alpha1.PolicyTypeTransformResponse, rt, plainHeader, "broken", resp, false},
+		{"auth.jwt-sign", v1alpha1.PolicyTypeAuthJWTSign, rt, `{}`, "", resp, true},
+		{"plugin in onUpstreamResponseBody", v1alpha1.PolicyTypePlugin, ups, "", "", upResp, true},
+		{"plugin in onResponse", v1alpha1.PolicyTypePlugin, rt, "", "", resp, false},
+		{"plugin in onChunk", v1alpha1.PolicyTypePlugin, rt, "", "", phase.Of(phase.OnChunk), false},
+		{"transform.request with a body", v1alpha1.PolicyTypeTransformRequest, rt, `{"body":"plain"}`, "", phase.Of(phase.OnRequestBody), false},
+		{"headers whose when reads the body", v1alpha1.PolicyTypeHeaders, rt, `{}`, "readsResp", resp, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := New().GatesResponse(tc.attachment(t), tc.phases, bodyRefs())
+			if err != nil || got != tc.want {
+				t.Errorf("GatesResponse = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestGatesResponseSite checks the site GatesResponse asks a spec.when at,
+// against the CEL compiler itself: the when place, the attachment's scope,
+// the type, and the first Phase it runs in, which tells what it may read.
+func TestGatesResponseSite(t *testing.T) {
+	refs := bodyRefs()
+	g := gated{typ: v1alpha1.PolicyTypeTransformResponse, scope: rt, js: `{}`, when: "plain"}
+	if _, err := New().GatesResponse(g.attachment(t), phase.Of(phase.OnResponse), refs); err != nil {
+		t.Fatal(err)
+	}
+	if len(refs.sites) != 1 || refs.sites[0].Place != expr.PlacePolicyWhen || refs.sites[0].Scope != rt ||
+		refs.sites[0].PolicyType != g.typ || refs.sites[0].FirstPhase != phase.OnResponse || !refs.sites[0].AI {
+		t.Errorf("sites = %+v, want one at the when of a transform.response in onResponse", refs.sites)
+	}
+	c := celtest.Compiler(t)
+	for when, want := range map[string]bool{`response.body.ok == true`: true, `response.status == 200`: false, `size(request.path) > 1`: false} {
+		g.when = when
+		if got, err := New().GatesResponse(g.attachment(t), phase.Of(phase.OnResponse), c); err != nil || got != want {
+			t.Errorf("GatesResponse with when %q = %v, %v; want %v", when, got, err, want)
+		}
+	}
+}
+
+// TestGatesErrors covers the errors of GatesRequest and GatesResponse: a nil
+// Policy, those of TransformBody, and a field to ask without CELRefs, a
+// spec.when included, which no other type needs.
+func TestGatesErrors(t *testing.T) {
+	reg := New()
+	if _, err := reg.GatesRequest(Attachment{Scope: rt}, 0, bodyRefs()); err == nil {
+		t.Error("GatesRequest of a nil Policy succeeded")
+	}
+	if _, err := reg.GatesResponse(Attachment{Scope: rt}, 0, bodyRefs()); err == nil {
+		t.Error("GatesResponse of a nil Policy succeeded")
+	}
+	const header = `{"set":[{"target":"header","name":"x","valueExpression":"plain"}]}`
+	request := gated{typ: v1alpha1.PolicyTypeTransformRequest, scope: rt, js: header}
+	response := gated{typ: v1alpha1.PolicyTypeTransformResponse, scope: rt, js: header}
+	when := gated{typ: v1alpha1.PolicyTypeTransformResponse, scope: rt, js: `{}`, when: "plain"}
+	if _, err := reg.GatesRequest(request.attachment(t), phase.Of(phase.OnRequestBody), nil); !errors.Is(err, ErrNoCELRefs) {
+		t.Errorf("GatesRequest without CELRefs = %v, want ErrNoCELRefs", err)
+	}
+	for _, g := range []gated{response, when} {
+		if _, err := reg.GatesResponse(g.attachment(t), phase.Of(phase.OnResponse), nil); !errors.Is(err, ErrNoCELRefs) {
+			t.Errorf("GatesResponse of %+v without CELRefs = %v, want ErrNoCELRefs", g, err)
+		}
+	}
+	other := gated{typ: v1alpha1.PolicyTypeHeaders, scope: rt, js: `{}`, when: "readsResp"}
+	if got, err := reg.GatesResponse(other.attachment(t), phase.Of(phase.OnResponse), nil); err != nil || got {
+		t.Errorf("GatesResponse of a headers Policy without CELRefs = %v, %v; want false", got, err)
+	}
+	wrong := request.attachment(t)
+	wrong.Config = &v1alpha1.TransformResponseConfig{}
+	if _, err := reg.GatesRequest(wrong, phase.Of(phase.OnRequestBody), bodyRefs()); err == nil {
+		t.Error("GatesRequest of a config of another type succeeded")
+	}
+	wrong = response.attachment(t)
+	wrong.Config = &v1alpha1.TransformRequestConfig{}
+	if _, err := reg.GatesResponse(wrong, phase.Of(phase.OnResponse), bodyRefs()); err == nil {
+		t.Error("GatesResponse of a config of another type succeeded")
 	}
 }

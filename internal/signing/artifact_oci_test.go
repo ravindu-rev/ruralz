@@ -7,9 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
@@ -266,6 +269,116 @@ func TestPullArtifactCodes(t *testing.T) {
 	other.LayerMediaType = "x/z"
 	if _, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, other); !errors.Is(err, ErrArtifactLayout) || !hasCode(err, "RZ-CFG-028") {
 		t.Errorf("another layout: %v, want RZ-CFG-028", err)
+	}
+}
+
+// pushImage pushes an OCI image manifest without an artifact type over the
+// config of an image, as common tools write one, and returns its descriptor.
+func pushImage(ctx context.Context, t *testing.T, r *Repository, layers ...testLayer) Descriptor {
+	t.Helper()
+	cfg, err := r.PushBlob(ctx, "application/vnd.oci.image.config.v1+json", []byte(`{"architecture":"unknown"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := referrerManifest{SchemaVersion: 2, MediaType: MediaTypeImageManifest, Config: jsonDescriptor(cfg)}
+	for _, l := range layers {
+		d, err := r.PushBlob(ctx, l.mediaType, l.data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Layers = append(m.Layers, jsonDescriptor(d))
+	}
+	content, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md, err := r.PushManifest(ctx, MediaTypeImageManifest, content, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return md
+}
+
+// TestPullPinnedImage covers the image that a Bundle pins by digest: an OCI
+// image manifest with exactly one layer, whatever its artifact type, config
+// and media types, whose bytes are the content; bytes that do not hash to
+// their digest are RZ-CFG-027 and every other failure of the image is
+// RZ-CFG-063, while a registry that does not answer carries no code.
+func TestPullPinnedImage(t *testing.T) {
+	ctx := t.Context()
+	k := signingtest.NewKey(t)
+	sdl := testLayer{"text/plain", "", []byte("type Query { a: Int }")}
+	down := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || !strings.Contains(r.URL.Path, "/blobs/") {
+			return false
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		return true
+	}
+	artifact := func(t *testing.T, r *Repository) Descriptor {
+		return pushArtifact(ctx, t, r, "application/vnd.acme.supergraph", sdl)
+	}
+	for _, tt := range []struct {
+		name     string
+		push     func(t *testing.T, r *Repository) Descriptor
+		unsigned bool
+		change   func(s *ociregistry.Server, m Descriptor)
+		want     string
+		code     string
+		is       error
+	}{
+		{name: "an image", push: func(t *testing.T, r *Repository) Descriptor { return pushImage(ctx, t, r, sdl) }, want: string(sdl.data)},
+		{name: "an artifact", push: artifact, want: string(sdl.data)},
+		{name: "empty content", push: func(t *testing.T, r *Repository) Descriptor {
+			return pushImage(ctx, t, r, testLayer{"x/y", "", nil})
+		}},
+		{name: "two layers", push: func(t *testing.T, r *Repository) Descriptor {
+			return pushImage(ctx, t, r, sdl, testLayer{"x/y", "", []byte("more")})
+		}, code: hub.CodePinnedContent, is: ErrArtifactLayout},
+		{name: "no layer", push: func(t *testing.T, r *Repository) Descriptor { return pushImage(ctx, t, r) }, code: hub.CodePinnedContent, is: ErrArtifactLayout},
+		{name: "an index", push: func(t *testing.T, r *Repository) Descriptor {
+			const index = "application/vnd.oci.image.index.v1+json"
+			d, err := r.PushManifest(ctx, index, []byte(`{"schemaVersion":2,"mediaType":"`+index+`","manifests":[]}`), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return d
+		}, code: hub.CodePinnedContent, is: ErrArtifactLayout},
+		{name: "unsigned", push: artifact, unsigned: true, code: hub.CodePinnedContent, is: ErrUnsigned},
+		{name: "a tampered layer", push: artifact, change: func(s *ociregistry.Server, _ Descriptor) {
+			s.Tamper(revision.Sum(sdl.data).String(), []byte("type Query { b: Int }"))
+		}, code: hub.CodePinnedDigest, is: ErrMismatch},
+		{name: "a tampered manifest", push: artifact, change: func(s *ociregistry.Server, m Descriptor) {
+			s.Tamper(m.Digest.String(), []byte(`{}`))
+		}, code: hub.CodePinnedDigest, is: ErrMismatch},
+		{name: "a registry that stops answering", push: artifact, change: func(s *ociregistry.Server, _ Descriptor) { s.Intercept(down) }, is: ErrUnavailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := ociregistry.Start(t, ociregistry.Options{}) //nolint:contextcheck // the registry serves on the test's context.
+			r := newRepo(t, s, nil)
+			m := tt.push(t, r)
+			if !tt.unsigned {
+				signWith(ctx, t, r, k, m)
+			}
+			o := PinnedImageOptions(trustKeys(t, k))
+			if tt.change != nil {
+				tt.change(s, m)
+				if errors.Is(tt.is, ErrUnavailable) {
+					o = PinnedImageOptions(nil)
+				}
+			}
+			p, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, o)
+			if tt.is != nil {
+				code, coded := errcode.CodeOf(err)
+				if !errors.Is(err, tt.is) || code != tt.code || coded != (tt.code != "") {
+					t.Fatalf("PullArtifact = %+v, %v, want %s %v", p, err, tt.code, tt.is)
+				}
+				return
+			}
+			if err != nil || len(p.Layers) != 1 || string(p.Layers[0].Data) != tt.want {
+				t.Fatalf("PullArtifact = %+v, %v, want %q", p, err, tt.want)
+			}
+		})
 	}
 }
 

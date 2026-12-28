@@ -7,8 +7,9 @@
 // (docs/engineering/03-testing-and-quality-strategy.md "Conformance
 // suites", docs/architecture/05-wasm-plugin-system.md "Test harness"): the
 // promise to Plugin authors that a PDK passing it runs on every Node. It
-// builds the conformance guests of each PDK, the Go PDK's with TinyGo and
-// the Rust PDK's with cargo for each wasm32 target, from testdata, and
+// builds the conformance guests of each PDK, the Go PDK's with TinyGo, the
+// Rust PDK's with cargo for each wasm32 target and the TypeScript PDK's as
+// ruralz plugin build does, from testdata, and
 // runs them on the Plugin host a Node runs through
 // internal/pluginhost/harness: every Host Function and its error results,
 // the header list encoding, the WASI table, advisory and sticky errors,

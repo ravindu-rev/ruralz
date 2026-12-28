@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
@@ -23,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -132,7 +135,7 @@ func TestRunReportsEveryStageInOneRun(t *testing.T) {
 
 // TestRunLeavesOutRestatedFindings covers stages G to K running on what
 // passed the stages before them: a finding that only restates a failure of
-// stage F or G is left out, and one that does not stays.
+// stage C, F or G is left out, and one that does not stays.
 func TestRunLeavesOutRestatedFindings(t *testing.T) {
 	steps := func(n int) string {
 		s := "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: comp\nspec:\n  match:\n    path: {prefix: /comp}\n  composition:\n    mode: aggregate\n    steps:\n"
@@ -146,11 +149,43 @@ func TestRunLeavesOutRestatedFindings(t *testing.T) {
 		return "apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  bogus: 1\n  credentials:\n    apiKeys:\n      - name: primary\n        hash: \"sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6\"\n  quotas:\n    - name: " + quota + "\n      unit: requests\n      limit: 10\n      window: 1h\n"
 	}
 	quota := policyDoc("q", "quota", "  config:\n    consumerQuota: daily\n") + "---\n" + routeDoc("quota-route", "orders", "  policies:\n    - name: q\n")
+	unserved := func(doc string) string { return versions.In("ruralz/v9", doc) }
 	tests := []struct {
 		name  string
 		files map[string]string
 		want  []string
 	}{
+		{"reference to a resource stage C dropped", map[string]string{
+			"ruralz.yaml": gatewayDoc,
+			"u.yaml":      unserved(upstreamDoc("orders")),
+			"r.yaml":      routeDoc("a", "orders", ""),
+		}, []string{"RZ-CFG-007"}},
+		{"reference to a resource of the overlay stage C dropped", map[string]string{
+			"ruralz.yaml":          gatewayDoc,
+			"overlays/prod/u.yaml": unserved(upstreamDoc("orders")),
+			"r.yaml":               routeDoc("a", "orders", ""),
+		}, []string{"RZ-CFG-007"}},
+		{"reference to a missing target named like a dropped resource of another kind", map[string]string{
+			"ruralz.yaml": gatewayDoc,
+			"p.yaml":      unserved(policyDoc("pol", "headers", "  config:\n    response:\n      set: [{name: x-a, value: b}]\n")),
+			"r.yaml":      routeDoc("a", "pol", ""),
+		}, []string{"RZ-CFG-007", "RZ-CFG-009"}},
+		{"quota a dropped Consumer declares", map[string]string{
+			"ruralz.yaml": gatewayDoc, "u.yaml": upstreamDoc("orders"), "c.yaml": unserved(consumer("daily")), "q.yaml": quota,
+		}, []string{"RZ-CFG-007"}},
+		{"quota no dropped Consumer declares", map[string]string{
+			"ruralz.yaml": gatewayDoc, "u.yaml": upstreamDoc("orders"), "c.yaml": unserved(consumer("weekly")), "q.yaml": quota,
+		}, []string{"RZ-CFG-007", "RZ-CFG-009"}},
+		{"quota a dropped overlay document declares for a sound Consumer", map[string]string{
+			"ruralz.yaml": gatewayDoc, "u.yaml": upstreamDoc("orders"), "q.yaml": quota,
+			"c.yaml":               strings.Replace(consumer("weekly"), "  bogus: 1\n", "", 1),
+			"overlays/prod/c.yaml": unserved(consumer("daily")),
+		}, []string{"RZ-CFG-007"}},
+		{"step limit a dropped Gateway authors", map[string]string{
+			"ruralz.yaml": unserved(gatewayDoc + "  limits:\n    maxCompositionSteps: 20\n"),
+			"u.yaml":      upstreamDoc("orders"),
+			"r.yaml":      steps(17),
+		}, []string{"RZ-CFG-007"}},
 		{"reference to a resource that failed stage F", map[string]string{
 			"ruralz.yaml": gatewayDoc,
 			"u.yaml":      upstreamDoc("orders") + "---\n" + upstreamDoc("broken") + "  unknown: 1\n",
@@ -206,9 +241,10 @@ func TestRunLeavesOutRestatedFindings(t *testing.T) {
 		}, []string{"RZ-CFG-006", "RZ-CFG-031"}},
 	}
 	p := newPipeline(t, Options{})
+	prod := loader.Source{FS: fstest.MapFS{"envs.yaml": {Data: []byte(environmentDoc("prod", " {}"))}}, Path: "envs.yaml"}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			res := run(t, p, bundle(tc.files), Request{})
+			res := run(t, p, bundle(tc.files), Request{Environments: prod, Environment: "prod"})
 			got := codes(res.Diagnostics)
 			slices.Sort(got)
 			want := slices.Sorted(slices.Values(tc.want))
@@ -251,6 +287,51 @@ func TestRunWarningsKeepTheRevision(t *testing.T) {
 	}
 	if res.Validated == nil {
 		t.Error("a run with warnings only has no Revision")
+	}
+}
+
+// TestRunWarningsPastTheCap: a Bundle has its Revision however many of its
+// resources warn, in stage E, in stage G or in both: warnings past
+// Limits.MaxDiagnostics are left out, one RZ-CFG-001 warning says so, and an
+// error among them is always reported.
+func TestRunWarningsPastTheCap(t *testing.T) {
+	const left = "- warning RZ-CFG-001: too many diagnostics; warnings past 3 diagnostics are left out"
+	files := map[string]string{"ruralz.yaml": gatewayDoc}
+	for i := range 9 {
+		name := "u" + strconv.Itoa(i)
+		files[name+".yaml"] = upstreamDoc(name) + "  tls:\n    sni: ${API_TOKEN:-" + name + ".internal}\n"
+	}
+	for _, tc := range []struct {
+		name  string
+		conv  *convert.Registry
+		files map[string]string
+		want  []string
+	}{
+		{"credentials in stage E", versions.All(), files, []string{left, "u0.yaml", "u1.yaml", "u2.yaml"}},
+		{"a deprecated apiVersion in stage G", versions.Deprecating(), files, []string{left, "ruralz.yaml", "u0.yaml", "u0.yaml"}},
+	} {
+		p := newPipeline(t, Options{Converters: tc.conv, Limits: loader.Limits{MaxDiagnostics: 3}})
+		in := make(map[string]string, len(tc.files))
+		for path, text := range tc.files {
+			in[path] = alpha(text)
+		}
+		res := run(t, p, bundle(in), Request{})
+		var got []string
+		for i, d := range res.Diagnostics {
+			if i == 0 {
+				got = append(got, string(d.AppendText(nil)))
+				continue
+			}
+			got = append(got, d.File)
+		}
+		if !slices.Equal(got, tc.want) || res.Stopped || res.Validated == nil {
+			t.Errorf("%s: %q, Stopped %v, a Revision %v; want %q and the Revision", tc.name, texts(res.Diagnostics), res.Stopped, res.Validated != nil, tc.want)
+		}
+		in["z.yaml"] = alpha(routeDoc("z", "nowhere", ""))
+		res = run(t, p, bundle(in), Request{})
+		if d, ok := res.Diagnostics.FirstError(); !ok || d.File != "z.yaml" || d.Code != "RZ-CFG-009" || len(res.Diagnostics) != 4 || res.Stopped || res.Validated != nil {
+			t.Errorf("%s, with an error: %q, Stopped %v, a Revision %v; want the error among 3 diagnostics", tc.name, texts(res.Diagnostics), res.Stopped, res.Validated != nil)
+		}
 	}
 }
 

@@ -102,8 +102,9 @@ func (p PassivePolicy) WithDefaults() PassivePolicy {
 // ActivePolicy is healthCheck.active of one snapshot; its presence turns
 // probing on. Zero fields take their defaults.
 type ActivePolicy struct {
-	// Path is the probe request path.
-	Path string
+	// Path is the probe request path, and Service the service that the health
+	// check of a grpc Upstream asks about, the server as a whole when empty.
+	Path, Service string
 	// Interval is the time between probes of one Endpoint.
 	Interval time.Duration
 	// Timeout bounds one probe.

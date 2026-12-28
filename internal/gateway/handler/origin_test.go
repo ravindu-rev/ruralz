@@ -1,0 +1,246 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package handler
+
+import (
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// Tests for docs/architecture/07-multi-protocol.md "Pages of other origins", with the
+// Filters of the release, for the sessions whose handshake the Node answers itself.
+
+const (
+	// homePage is the origin of a page of the Node that a test asks, and shopPage that
+	// of a page of another site.
+	homePage, shopPage = "http://example.com", "https://shop.example"
+	// sharedChat is the spec of a websocket Upstream whose sessions share their
+	// connection to each Endpoint, before its Endpoints.
+	sharedChat = "  protocol: websocket\n  websocket:\n    mode: multiplex\n  endpoints:\n"
+)
+
+// ruled is a Policy of a test: its name and its document.
+type ruled struct{ name, doc string }
+
+// corsRule returns a cors Policy with the spec lines extra.
+func corsRule(config, extra string) ruled {
+	return ruled{"origins", policy("origins", v1alpha1.PolicyTypeCORS, config, extra)}
+}
+
+// fieldRule returns a headers Policy.
+func fieldRule(name, config string) ruled {
+	return ruled{name, policy(name, v1alpha1.PolicyTypeHeaders, config, "")}
+}
+
+// welcoming returns a Node with the Route chat, whose sessions share their connection to
+// the Upstream chat, so that the Node answers each handshake itself. The Policies rules
+// run on it in this order, behind one that adds a field to every response. gateway has the
+// spec lines of its Gateway.
+func welcoming(t *testing.T, gateway string, rules ...ruled) *served {
+	t.Helper()
+	served := fieldRule("served", `{response: {add: [{name: X-Served, value: once}]}}`)
+	var names, docs []string
+	for _, r := range append(slices.Clone(rules), served) {
+		names, docs = append(names, r.name), append(docs, r.doc)
+	}
+	return opening(t, append(docs, edge(gateway),
+		resource("Upstream", "chat", sharedChat+"    - address: \"chat.example:9000\"\n"),
+		chatRoute("    - name: chat\n", names...))...)
+}
+
+// chatRoute returns the Route chat on /chat to upstreams, spec lines, with the Policies
+// of these names.
+func chatRoute(upstreams string, policies ...string) string {
+	return resource("Route", "chat", "  match:\n    path:\n      exact: /chat\n  upstreams:\n"+upstreams+attached(policies...))
+}
+
+// refusedPage checks that the handshake of g was refused as that of a page which may not
+// have the session, by the Node alone, on the Route to the Upstream of this name.
+func (g *guest) refusedPage(upstream string) {
+	n := g.n
+	n.t.Helper()
+	<-g.over
+	wantProblem(n.t, result{ResponseRecorder: g.w.ResponseRecorder}, http.StatusForbidden, "RZ-RT-008")
+	if got := g.w.Header()["X-Served"]; !slices.Equal(got, []string{"once"}) {
+		n.t.Errorf("the refusal has X-Served %q, want what the response Phases left, once", got)
+	}
+	if got := n.ups.take(); len(got) != 0 {
+		n.t.Errorf("an Upstream got %+v", got)
+	}
+	rec := n.last()
+	if rec.Protocol != protoLabel(emit.ProtoHTTP1) || rec.Status != http.StatusForbidden || rec.Code != "RZ-RT-008" || rec.Messages || rec.Upstream != upstream || rec.Endpoint != "" || rec.Attempts != 0 {
+		n.t.Errorf("record = %+v, want a request that ended with 403 RZ-RT-008 and without an attempt", rec)
+	}
+}
+
+// admitted checks that the session of g begins, with a 101 on which the response Phases
+// ran once, and goes through it.
+func (g *guest) admitted() {
+	n := g.n
+	n.t.Helper()
+	s := n.socket()
+	u := wspeer.Mux{Peer: s.Peer}
+	open := u.WantOpen()
+	if h := s.asked.header; open.Path != "/chat?room=7" || open.Route != "chat" || len(h["Origin"]) != 0 || len(h["Cookie"]) != 0 {
+		n.t.Errorf("the Upstream got the session %+v on a connection with %v, want the target alone of the client's handshake", open, h)
+	}
+	g.Send(inText, "hello")
+	u.WantText(open.Session, "hello")
+	g.leaves()
+	u.WantClosed(open.Session, 1000, "")
+	s.Leave()
+	if got := g.w.Header()["X-Served"]; g.w.Code != http.StatusSwitchingProtocols || !slices.Equal(got, []string{"once"}) {
+		n.t.Errorf("the handshake is answered with %d and X-Served %q, want a 101 that the response Phases ran on once", g.w.Code, got)
+	}
+}
+
+// TestPagesOfOtherOrigins covers which page may open a session that the Node itself
+// answers: one of the origin that the client sent the handshake to, and one of another
+// origin where a browser would let it read the answer to that same request, whichever
+// Policy says so. Everybody else is refused before anything is done for the session,
+// and a client that is no page needs no permission.
+func TestPagesOfOtherOrigins(t *testing.T) {
+	const cookie, session = "Cookie", "session=1"
+	const byName = `{allowOrigins: ["https://shop.example"], allowMethods: [GET]}`
+	const withCookies = `{allowOrigins: ["https://shop.example"], allowMethods: [GET], allowCredentials: true}`
+	const everyPage = `{allowOrigins: ["*"], allowMethods: [GET]}`
+	const embedded = "  when: \"'x-embedded' in request.headers\"\n"
+	for _, tt := range []struct {
+		name    string
+		rules   []ruled
+		fields  []string
+		refused bool
+	}{
+		{name: "no page"},
+		{name: "a page of the origin", fields: []string{"Origin", homePage, cookie, session}},
+		{name: "a page of the origin, with its port", fields: []string{"Origin", homePage + ":80"}},
+		{name: "a page of the origin over https", fields: []string{"Origin", "https://example.com"}, refused: true},
+		{name: "another page", fields: []string{"Origin", shopPage}, refused: true},
+		{name: "a page without an origin", fields: []string{"Origin", "null"}, refused: true},
+		{name: "allowed by name", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", shopPage}},
+		{name: "another one is allowed", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", "https://evil.example"}, refused: true},
+		{name: "the page and another one", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", shopPage, "Origin", "https://evil.example"}, refused: true},
+		{name: "allowed for another method", rules: []ruled{corsRule(`{allowOrigins: ["https://shop.example"], allowMethods: [POST]}`, "")}, fields: []string{"Origin", shopPage}, refused: true},
+		{name: "every page", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", shopPage}},
+		{name: "every page, with a cookie", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", shopPage, cookie, session}, refused: true},
+		{name: "every page, with a user", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", shopPage, "Authorization", "Basic YTpi"}, refused: true},
+		{
+			name: "every page, with a cookie that a Policy takes off", fields: []string{"Origin", shopPage, cookie, session}, refused: true,
+			rules: []ruled{corsRule(everyPage, ""), fieldRule("bare", `{request: {remove: [Cookie]}}`)},
+		},
+		{name: "by name, with a cookie", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", shopPage, cookie, session}, refused: true},
+		{name: "by name with credentials, with a cookie", rules: []ruled{corsRule(withCookies, "")}, fields: []string{"Origin", shopPage, cookie, session}},
+		{name: "null by name", rules: []ruled{corsRule(`{allowOrigins: ["null"], allowMethods: [GET]}`, "")}, fields: []string{"Origin", "null"}},
+		{name: "a cors Policy for others", rules: []ruled{corsRule(byName, embedded)}, fields: []string{"Origin", shopPage}, refused: true},
+		{name: "a cors Policy for this one", rules: []ruled{corsRule(byName, embedded)}, fields: []string{"Origin", shopPage, "X-Embedded", "1"}},
+		{
+			name: "allowed by a headers Policy", fields: []string{"Origin", shopPage},
+			rules: []ruled{fieldRule("open", `{response: {set: [{name: Access-Control-Allow-Origin, valueExpression: "request.headers['origin']"}]}}`)},
+		},
+		{
+			name: "by a headers Policy, with a cookie", fields: []string{"Origin", shopPage, cookie, session}, refused: true,
+			rules: []ruled{fieldRule("open", `{response: {set: [{name: Access-Control-Allow-Origin, value: "https://shop.example"}]}}`)},
+		},
+		{
+			name: "by a headers Policy with credentials, with a cookie", fields: []string{"Origin", shopPage, cookie, session},
+			rules: []ruled{fieldRule("open", `{response: {set: [{name: Access-Control-Allow-Origin, value: "https://shop.example"}, {name: Access-Control-Allow-Credentials, value: "true"}]}}`)},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := welcoming(t, "", tt.rules...)
+			timers := n.clk.Pending()
+			g := n.join("/chat?room=7", tt.fields...)
+			if tt.refused {
+				g.refusedPage("chat")
+			} else {
+				g.admitted()
+			}
+			waitUntil(t, "the end of everything about the session", func() bool {
+				return n.units.InUse() == 0 && n.units.LongLived() == 0 && pins(n.active) == 0 && n.budget.Used() == 0 && n.clk.Pending() == timers
+			})
+		})
+	}
+}
+
+// TestPageBehindAProxy checks that the origin of a page is held against the scheme and
+// the host that the client used, which a trusted proxy in front of the Node reports: the
+// one that ends TLS there is reached over https, and the Node over http. Nobody else's
+// word counts.
+func TestPageBehindAProxy(t *testing.T) {
+	outside := []string{"X-Forwarded-For", "203.0.113.9", "X-Forwarded-Proto", "https", "X-Forwarded-Host", "shop.example"}
+	for _, tt := range []struct {
+		name, trusted, origin string
+		refused               bool
+	}{
+		{name: "the page of the site", trusted: "192.0.2.0/24", origin: shopPage},
+		{name: "another page", trusted: "192.0.2.0/24", origin: "https://evil.example", refused: true},
+		{name: "a page of the host that the proxy asked for", trusted: "192.0.2.0/24", origin: homePage, refused: true},
+		{name: "a proxy that nobody trusts", trusted: "198.51.100.0/24", origin: shopPage, refused: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := welcoming(t, "  trustedProxies: [\""+tt.trusted+"\"]\n")
+			g := n.join("/chat?room=7", append(slices.Clone(outside), "Origin", tt.origin)...)
+			if tt.refused {
+				g.refusedPage("chat")
+			} else {
+				g.admitted()
+			}
+		})
+	}
+}
+
+// TestPageOnAMixedRoute checks a Route whose sessions share a connection at one Upstream
+// and have one of their own at another, for a page of another origin that a Policy
+// allows. Where the first Upstream has no room for a connection, the leg goes on to the
+// second one, whose answer is its own and passes the response Phases like any other.
+// A page that may not have the session gets it from neither.
+func TestPageOnAMixedRoute(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		n := opening(t, edge(""),
+			resource("Upstream", "many", sharedChat+"    - address: \"many-1.example:9000\"\n    - address: \"many-2.example:9000\"\n  circuitBreaker:\n    maxConnections: 1\n    maxPendingRequests: 0\n"),
+			resource("Upstream", "one", "  protocol: websocket\n  endpoints:\n    - address: \"one.example:9000\"\n"),
+			chatRoute("    - name: many\n      weight: 1\n    - name: one\n      weight: 0\n", "origins", "served"),
+			corsRule(`{allowOrigins: ["https://shop.example"], allowMethods: [GET]}`, "").doc,
+			fieldRule("served", `{response: {add: [{name: X-Served, value: once}]}}`).doc)
+		first := n.join("/chat")
+		u := wspeer.Mux{Peer: n.socket().Peer}
+		id := u.WantOpen().Session
+		n.ups.take()
+
+		page := shopPage
+		if !allowed {
+			page = "https://evil.example"
+		}
+		g := n.join("/chat", "Origin", page)
+		if allowed {
+			s := n.socket()
+			if s.asked.host != "one.example:9000" || !slices.Equal(s.asked.header["Origin"], []string{page}) {
+				t.Errorf("the session of the page went to %s with the Origin %q, want one with the page", s.asked.host, s.asked.header["Origin"])
+			}
+			g.Send(inText, "hello")
+			s.Want(inText, "hello")
+			g.Bye(1000, "")
+			s.WantGoodbye(1000, "")
+			g.ends(1000, "")
+			if got := g.w.Header()["X-Served"]; !slices.Equal(got, []string{"once"}) || g.w.Header().Get("Access-Control-Allow-Origin") != page {
+				t.Errorf("the 101 of the Upstream has %v, want what the response Phases give it", g.w.Header())
+			}
+			if rec := n.last(); rec.Upstream != "one" || rec.Attempts != 1 || rec.Status != 1000 {
+				t.Errorf("record = %+v, want a session with the second Upstream", rec)
+			}
+		} else {
+			g.refusedPage("many")
+		}
+		works(first.Peer, u, id)
+		first.Bye(1000, "")
+		first.ends(1000, "")
+		u.WantClosed(id, 1000, "")
+		u.Leave()
+	}
+}

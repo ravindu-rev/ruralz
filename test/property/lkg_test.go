@@ -53,8 +53,8 @@ const (
 	srcParse
 	// srcRef fails stage H, references: RZ-CFG-009.
 	srcRef
-	// srcUnserved passes the pipeline and fails the Node's serve check:
-	// RZ-CFG-040.
+	// srcUnserved has a protocol of a later milestone, so it passes the
+	// pipeline and fails the Node's serve check: RZ-CFG-040.
 	srcUnserved
 	// srcSecret names a file secret that does not exist yet: the
 	// transient RZ-CFG-026.
@@ -408,7 +408,7 @@ func lkgBundle(n int, kind lkgKind, secret string) map[string][]byte {
 	ann := fmt.Sprintf("{property.ruralz.test/render: %q}", strconv.Itoa(n))
 	protocol, upstream := "http", "u"
 	if kind == srcUnserved {
-		protocol = "grpc"
+		protocol = "kafka"
 	}
 	if kind == srcRef {
 		upstream = "missing"

@@ -6,6 +6,8 @@
 package chart
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -24,6 +26,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
 )
 
 // TestObjects holds every object of every render to what they share: a name
@@ -411,11 +414,12 @@ func TestHelperArguments(t *testing.T) {
 	}
 }
 
-// TestControlServices holds the T4 row "ruralz-control Services".
+// TestControlServices holds the T4 row "ruralz-control Services", that of the
+// conversion webhook included.
 func TestControlServices(t *testing.T) {
-	m := render(t, "defaults")
+	m := renderChart(t, webhookChart(t, true), "", "defaults")
 	spec := get[*appsv1.StatefulSet](t, m, release+"-control").Spec.Template.Spec
-	for name, port := range map[string]int32{"api": 8090, "stream": 8091, "peers": 8092} {
+	for name, port := range map[string]int32{"api": 8090, "stream": 8091, "peers": 8092, "webhook": 8093} {
 		s := get[*corev1.Service](t, m, release+"-control-"+name)
 		equal(t, name+": type", s.Spec.Type, corev1.ServiceTypeClusterIP)
 		equal(t, name+": number of ports", len(s.Spec.Ports), 1)
@@ -426,8 +430,8 @@ func TestControlServices(t *testing.T) {
 		equal(t, name+": publishNotReadyAddresses", s.Spec.PublishNotReadyAddresses, name == "peers")
 		equal(t, name+": headless", s.Spec.ClusterIP == corev1.ClusterIPNone, name == "peers")
 	}
-	if n := len(all[*corev1.Service](m)); n != 4 {
-		t.Errorf("%d Services, want the three of ruralz-control and the Nodes': no conversion webhook exists", n)
+	if n := len(all[*corev1.Service](m)); n != 5 {
+		t.Errorf("%d Services, want the four of ruralz-control and the Nodes'", n)
 	}
 }
 
@@ -466,6 +470,7 @@ func TestNodeStatefulSet(t *testing.T) {
 				equal(t, "RURALZ_ZONE", e.ValueFrom.FieldRef.FieldPath, "metadata.labels['topology.kubernetes.io/zone']")
 			}
 		}
+		equal(t, "RURALZ_REGION", env(c)["RURALZ_REGION"], map[string]string{"large": "eu-west-1"}[name])
 
 		// The scheme of RURALZ_CONFIG selects the mode.
 		config := map[string]string{
@@ -527,24 +532,110 @@ func TestZoneSpread(t *testing.T) {
 	})
 }
 
-// TestNodeService holds the T4 row "Node Service".
+// TestNodeService holds the T4 row "Node Service": UDP 8443 is there with
+// nodes.http3 alone, since not every load balancer serves it beside TCP.
 func TestNodeService(t *testing.T) {
-	eachValues(t, func(t *testing.T, _ string, m manifest) {
+	eachValues(t, func(t *testing.T, name string, m manifest) {
 		s := get[*corev1.Service](t, m, release+"-nodes")
 		equal(t, "type", s.Spec.Type, corev1.ServiceTypeLoadBalancer)
 		// source.ip and per-client limits read the client's own address.
 		equal(t, "externalTrafficPolicy", s.Spec.ExternalTrafficPolicy, corev1.ServiceExternalTrafficPolicyLocal)
 		c := container(t, get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec, "ruralzd")
-		var ports []int32
+		var ports, targets []string
 		for _, p := range s.Spec.Ports {
-			ports = append(ports, p.Port)
-			equal(t, p.Name+": pod port", targetPort(t, c, p.TargetPort), p.Port)
-			if p.Protocol != "" && p.Protocol != corev1.ProtocolTCP {
-				t.Errorf("port %d is %s: HTTP/3 has no listener yet", p.Port, p.Protocol)
-			}
+			ports = append(ports, fmt.Sprintf("%s %d/%s", p.Name, p.Port, cmp.Or(p.Protocol, corev1.ProtocolTCP)))
+			targets = append(targets, fmt.Sprintf("%s %d/%s", p.Name, targetPort(t, c, p.TargetPort), targetProtocol(c, p.TargetPort)))
 		}
-		equal(t, "ports", ports, []int32{8080, 8443})
+		want := []string{"http 8080/TCP", "https 8443/TCP"}
+		if name == "large" {
+			want = append(want, "http3 8443/UDP")
+		}
+		equal(t, "ports", ports, want)
+		equal(t, "pod ports", targets, want)
 	})
+}
+
+// targetProtocol returns the protocol of the port a named target port reaches.
+func targetProtocol(c corev1.Container, p intstr.IntOrString) corev1.Protocol {
+	for _, cp := range c.Ports {
+		if cp.Name == p.StrVal {
+			return cmp.Or(cp.Protocol, corev1.ProtocolTCP)
+		}
+	}
+	return ""
+}
+
+// clientMerge returns live, the object rendered as before and completed by the
+// API server, once a client-side merge took it to after: the upgrade of
+// Helm 3, and of Helm 4 for a release Helm 3 installed.
+func clientMerge[T any](t *testing.T, before, after, live T) T {
+	t.Helper()
+	var docs [3][]byte
+	for i, v := range []T{before, after, live} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs[i] = b
+	}
+	var out T
+	meta, err := strategicpatch.NewPatchMetaFromStruct(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch, err := strategicpatch.CreateThreeWayMergePatch(docs[0], docs[1], docs[2], meta, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := strategicpatch.StrategicMergePatchUsingLookupPatchMeta(docs[2], patch, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestHTTP3SwitchKeepsHTTPS turns nodes.http3 on and off by a client-side
+// merge, which knows the ports of a Service and of a container by their number
+// alone, so the TCP and the UDP port 8443 are one to it: whatever becomes of
+// the UDP port, the Service and the pods keep the TCP one.
+func TestHTTP3SwitchKeepsHTTPS(t *testing.T) {
+	off, on := render(t, ""), render(t, "", "--set", "nodes.http3=true")
+	for _, tt := range []struct {
+		name          string
+		before, after manifest
+	}{{"on", off, on}, {"off", on, off}} {
+		t.Run(tt.name, func(t *testing.T) {
+			// The API server names the protocol of every port.
+			before, after := get[*corev1.Service](t, tt.before, release+"-nodes").Spec, get[*corev1.Service](t, tt.after, release+"-nodes").Spec
+			live := before.DeepCopy()
+			for i := range live.Ports {
+				live.Ports[i].Protocol = cmp.Or(live.Ports[i].Protocol, corev1.ProtocolTCP)
+			}
+			has := func(p corev1.ServicePort) bool {
+				return p.Name == "https" && p.Port == 8443 && cmp.Or(p.Protocol, corev1.ProtocolTCP) == corev1.ProtocolTCP && p.TargetPort.StrVal == "https"
+			}
+			if got := clientMerge(t, before, after, *live).Ports; !slices.ContainsFunc(got, has) {
+				t.Errorf("the Service has the ports %+v, without https", got)
+			}
+
+			pod := func(m manifest) *corev1.PodSpec {
+				return &get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec
+			}
+			running := pod(tt.before).DeepCopy()
+			for _, c := range running.Containers {
+				for i, p := range c.Ports {
+					c.Ports[i].Protocol = cmp.Or(p.Protocol, corev1.ProtocolTCP)
+				}
+			}
+			c := container(t, clientMerge(t, *pod(tt.before), *pod(tt.after), *running), "ruralzd")
+			https := intstr.FromString("https")
+			equal(t, "pod port", targetPort(t, c, https), int32(8443))
+			equal(t, "pod protocol", targetProtocol(c, https), corev1.ProtocolTCP)
+		})
+	}
 }
 
 // TestProbes holds the T4 row "Probes": /readyz and /healthz on the admin
@@ -668,8 +759,61 @@ func rights(rules []rbacv1.PolicyRule) []string {
 	return out
 }
 
+// grants returns every rule the chart grants, by the Role that holds it, and
+// the service accounts whose pods get a token of the Kubernetes API. It fails t
+// for a Role that is not bound to the one service account it is for.
+func grants(t *testing.T, m manifest) map[string][]string {
+	t.Helper()
+	got := map[string][]string{}
+	bound := map[string]string{}
+	for _, o := range all[*rbacv1.Role](m) {
+		got["Role "+o.Namespace+"/"+o.Name] = rights(o.Rules)
+	}
+	for _, o := range all[*rbacv1.ClusterRole](m) {
+		got["ClusterRole /"+o.Name] = rights(o.Rules)
+	}
+	subject := func(id string, ref rbacv1.RoleRef, name string, subjects []rbacv1.Subject) {
+		equal(t, id+": role", ref.Name, name)
+		if len(subjects) != 1 || subjects[0].Kind != "ServiceAccount" || subjects[0].Namespace != namespace {
+			t.Errorf("%s: subjects %v, want one service account of %s", id, subjects, namespace)
+			return
+		}
+		get[*corev1.ServiceAccount](t, m, subjects[0].Name)
+		bound[ref.Kind+" "+id] = subjects[0].Name
+	}
+	for _, o := range all[*rbacv1.RoleBinding](m) {
+		subject(o.Namespace+"/"+o.Name, o.RoleRef, o.Name, o.Subjects)
+	}
+	for _, o := range all[*rbacv1.ClusterRoleBinding](m) {
+		subject("/"+o.Name, o.RoleRef, o.Name, o.Subjects)
+	}
+	for id := range got {
+		account := bound[id]
+		if account == "" || !strings.Contains(id, account) {
+			t.Errorf("%s is bound to %q", id, account)
+		}
+	}
+
+	// A pod gets a token of the Kubernetes API only when it calls it:
+	// the Jobs always do.
+	for _, p := range pods(m) {
+		account := get[*corev1.ServiceAccount](t, m, p.template.Spec.ServiceAccountName)
+		equal(t, account.Name+": automountServiceAccountToken", *account.AutomountServiceAccountToken, false)
+		token := *p.template.Spec.AutomountServiceAccountToken
+		if strings.HasPrefix(p.owner, "StatefulSet") {
+			if token {
+				got["ServiceAccount token of "+account.Name+" "] = nil
+			}
+			continue
+		}
+		equal(t, p.owner+": automountServiceAccountToken", token, true)
+	}
+	return got
+}
+
 // TestRBAC holds the T4 row "RBAC": every rule the chart grants, by the
-// Role that holds it.
+// Role that holds it, in the chart of a release without the conversion webhook
+// and in that of one with it.
 func TestRBAC(t *testing.T) {
 	jobs := map[string][]string{
 		"Role edge/shop-control-bootstrap": {
@@ -694,68 +838,38 @@ func TestRBAC(t *testing.T) {
 		maps.Copy(out, more)
 		return out
 	}
-	want := map[string]map[string][]string{
-		"defaults": jobs, "large": jobs, "nodes-only": {}, "file-path": {},
-		"crd": with(map[string][]string{
-			"Role shop-staging/shop-control-crds":   crds(kinds...),
-			"Role shop-prod/shop-control-crds":      crds(kinds...),
-			"ClusterRole /edge-shop-control-crds":   crds("environments", "clusters"),
-			"ServiceAccount token of shop-control ": nil,
-		}),
-		"file-oci": {
-			"Role edge/shop-nodes-secrets":        {"get,watch secrets [oidc-client partner.keys]"},
-			"Role shop/shop-nodes-discovery":      {"list,watch endpointslices.discovery.k8s.io"},
-			"Role payments/shop-nodes-discovery":  {"list,watch endpointslices.discovery.k8s.io"},
-			"ServiceAccount token of shop-nodes ": nil,
-		},
+	control := []string{"environments", "clusters"}
+	names := make([]string, 0, len(kinds)+len(control))
+	for _, k := range slices.Concat(kinds, control) {
+		names = append(names, k+".ruralz.io")
 	}
-	eachValues(t, func(t *testing.T, name string, m manifest) {
-		got := map[string][]string{}
-		bound := map[string]string{}
-		for _, o := range all[*rbacv1.Role](m) {
-			got["Role "+o.Namespace+"/"+o.Name] = rights(o.Rules)
+	for _, webhook := range []bool{false, true} {
+		cluster := crds(control...)
+		if webhook {
+			cluster = append(cluster, "get,patch customresourcedefinitions.apiextensions.k8s.io ["+strings.Join(names, " ")+"]")
 		}
-		for _, o := range all[*rbacv1.ClusterRole](m) {
-			got["ClusterRole /"+o.Name] = rights(o.Rules)
+		want := map[string]map[string][]string{
+			"defaults": jobs, "large": jobs, "nodes-only": {}, "file-path": {},
+			"crd": with(map[string][]string{
+				"Role shop-staging/shop-control-crds":   crds(kinds...),
+				"Role shop-prod/shop-control-crds":      crds(kinds...),
+				"ClusterRole /edge-shop-control-crds":   cluster,
+				"ServiceAccount token of shop-control ": nil,
+			}),
+			"file-oci": {
+				"Role edge/shop-nodes-secrets":        {"get,watch secrets [oidc-client partner.keys]"},
+				"Role shop/shop-nodes-discovery":      {"list,watch endpointslices.discovery.k8s.io"},
+				"Role payments/shop-nodes-discovery":  {"list,watch endpointslices.discovery.k8s.io"},
+				"ServiceAccount token of shop-nodes ": nil,
+			},
 		}
-		subject := func(id string, ref rbacv1.RoleRef, name string, subjects []rbacv1.Subject) {
-			equal(t, id+": role", ref.Name, name)
-			if len(subjects) != 1 || subjects[0].Kind != "ServiceAccount" || subjects[0].Namespace != namespace {
-				t.Errorf("%s: subjects %v, want one service account of %s", id, subjects, namespace)
-				return
-			}
-			get[*corev1.ServiceAccount](t, m, subjects[0].Name)
-			bound[ref.Kind+" "+id] = subjects[0].Name
+		chart := webhookChart(t, webhook)
+		for _, name := range valuesFiles(t) {
+			t.Run(fmt.Sprintf("%s, conversion webhook %t", name, webhook), func(t *testing.T) {
+				equal(t, "rights", grants(t, renderChart(t, chart, "", name)), want[name])
+			})
 		}
-		for _, o := range all[*rbacv1.RoleBinding](m) {
-			subject(o.Namespace+"/"+o.Name, o.RoleRef, o.Name, o.Subjects)
-		}
-		for _, o := range all[*rbacv1.ClusterRoleBinding](m) {
-			subject("/"+o.Name, o.RoleRef, o.Name, o.Subjects)
-		}
-		for id := range got {
-			account := bound[id]
-			if account == "" || !strings.Contains(id, account) {
-				t.Errorf("%s is bound to %q", id, account)
-			}
-		}
-
-		// A pod gets a token of the Kubernetes API only when it calls it:
-		// the Jobs always do.
-		for _, p := range pods(m) {
-			account := get[*corev1.ServiceAccount](t, m, p.template.Spec.ServiceAccountName)
-			equal(t, account.Name+": automountServiceAccountToken", *account.AutomountServiceAccountToken, false)
-			token := *p.template.Spec.AutomountServiceAccountToken
-			if strings.HasPrefix(p.owner, "StatefulSet") {
-				if token {
-					got["ServiceAccount token of "+account.Name+" "] = nil
-				}
-				continue
-			}
-			equal(t, p.owner+": automountServiceAccountToken", token, true)
-		}
-		equal(t, "rights", got, want[name])
-	})
+	}
 }
 
 // TestSizing holds the defaults to
@@ -842,7 +956,7 @@ func TestUpgradeReplacesNoPodByItself(t *testing.T) {
 // its object, a Job and a Service 63 characters and a CronJob 52.
 func TestNames(t *testing.T) {
 	long := strings.Repeat("r", 32)
-	out, errs, err := helm(t, "", "template", long, chartDir, "--namespace", strings.Repeat("n", 63))
+	out, errs, err := helm(t, "", "template", long, webhookChart(t, true), "--namespace", strings.Repeat("n", 63))
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, errs)
 	}

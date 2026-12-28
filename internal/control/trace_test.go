@@ -79,7 +79,7 @@ func spansOf(t *testing.T, sink *otlpsink.Sink, n *node) []otlpsink.Span {
 func TestRESTSpans(t *testing.T) {
 	const caller, rollout = "00f067aa0ba902b7", "01JZ5N3K9W2X8Y7V6T5S4R3Q2P"
 	sink, telemetry := collector(t)
-	h := newHarness(t)
+	h := newGroup(t)
 	n1 := h.firstServe(telemetry)
 	b := h.bootstrap(t, n1)
 	n1.flush(t) // the joining replica moves the clock

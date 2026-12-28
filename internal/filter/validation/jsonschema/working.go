@@ -6,6 +6,7 @@ package jsonschema
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/big"
 	"math/bits"
@@ -14,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	sjs "github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // The working set and the work of validation (package documentation
@@ -133,177 +136,26 @@ func listedItems(n int64) int64 {
 	return max(n, 2)
 }
 
-// The hash table of a decoded object (a map[string]any, Go's swiss
-// tables), which internal/jsonval charges as its 48-byte header and, per
-// member, the 32 bytes of the name's and the value's headers in its slot
-// (mapObject). Measured on Go 1.27 (linux/amd64): within 1% of
-// mapBytes for every member count to 3,000 and at powers of two to
-// 200,000.
-const (
-	// mapSmallBytes is the one group of 8 slots of a map of up to
-	// mapGroupSlots members (8 control bytes and 8 slots of 32 bytes, in
-	// the 288-byte size class).
-	mapSmallBytes, mapGroupSlots = 288, 8
-	// mapSlotBytes is one slot of a larger table with its control byte,
-	// in a table of a power of two slots, at least 16 and at most
-	// mapTableSlots, filled to at most 7/8; mapTableBytes its header and
-	// directory.
-	mapSlotBytes, mapTableBytes, mapTableSlots = 33, 160, 1024
-	// mapMemberBytes is what a map of several tables holds per member: a
-	// table that splits leaves two of half the members (measured at most
-	// 91.5).
-	mapMemberBytes = 96
-	// mapChargedBytes is what jsonval charges per member in the slot.
-	mapChargedBytes = 32
-)
-
-// mapExtra returns what the map of a decoded object of n members holds
-// beyond what jsonval charges for it (a one-member object holds 336 bytes,
-// of which jsonval charges 80, so arrays of small objects would otherwise
-// hold up to 3.8 times what Handle reserves).
-func mapExtra(n int64) int64 {
-	var table int64
-	switch {
-	case n == 0:
-		return 0
-	case n <= mapGroupSlots:
-		table = mapSmallBytes
-	case n <= mapTableSlots*7/8:
-		slots := int64(16)
-		for slots*7/8 < n {
-			slots *= 2
-		}
-		// Rounded up to its allocation size class, at most a quarter more.
-		table = slots*mapSlotBytes*5/4 + mapTableBytes
-	default:
-		table = mulCap(n, mapMemberBytes)
-	}
-	return max(0, table-mapChargedBytes*n)
-}
-
-// sizeClasses returns the allocation size classes of Go 1.27 from
-// 16 bytes to 32 KiB (internal/runtime/gc/sizeclasses.go); past them an
-// allocation is rounded up to whole 8 KiB pages.
-func sizeClasses() [66]uint16 {
-	return [66]uint16{
-		16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 288, 320, 352, 384, 416, 448,
-		480, 512, 576, 640, 704, 768, 896, 1024, 1152, 1280, 1408, 1536, 1792, 2048, 2304, 2688, 3072, 3200, 3456,
-		4096, 4864, 5376, 6144, 6528, 6784, 6912, 8192, 9472, 9728, 10240, 10880, 12288, 13568, 14336, 16384, 18432,
-		19072, 20480, 21760, 24576, 27264, 28672, 32768,
-	}
-}
-
-// pageBytes is the page size an allocation past the size classes is
-// rounded up to.
-const pageBytes = 8 << 10
-
-// tinyBlockBytes is the block of the allocator's tiny allocator, which
-// takes every allocation without pointers shorter than it, and
-// tinyBlockFill the fewest bytes of such allocations of 2 bytes or more a
-// block holds once the allocator has left it (stringExtra).
-const tinyBlockBytes, tinyBlockFill = 16, 8
-
-// stringExtra returns what the bytes of a decoded string, member name or
-// number literal of n bytes hold beyond the n bytes jsonval charges: the
-// rounding up to their allocation size class. One byte takes none: Go's
-// conversion of one byte to a string returns a static string (runtime
-// slicebytetostring). From 2 to 15 bytes, the allocator places them in
-// shared 16-byte blocks (its tiny allocator, runtime mallocgcTiny in Go
-// 1.27), aligned, starting a new block whenever the next does not
-// fit in the current one and keeping whichever block has more room left.
-// A block it leaves therefore holds at least tinyBlockFill bytes of them
-// (TestTinyBlocks), and every string at most its own block or
-// 16/tinyBlockFill times its bytes (charged their bytes alone, strings of
-// 9 to 15 bytes, each alone in its block, would hold the decoded tree of
-// composed orders 2.6% over its charge, and an order's 9-byte tags would
-// hold Handle's live heap 3.6% over its reservation). Another goroutine's
-// allocations on the same processor while the decoder runs can leave at
-// most one more block unfilled at each switch.
-func stringExtra(n int64) int64 {
-	if n <= 1 {
-		return 0
-	}
-	if n < tinyBlockBytes {
-		return min(tinyBlockBytes, (tinyBlockBytes*n+tinyBlockFill-1)/tinyBlockFill) - n
-	}
-	if n > 32<<10 {
-		return (n+pageBytes-1)/pageBytes*pageBytes - n
-	}
-	classes := sizeClasses()
-	i, _ := slices.BinarySearch(classes[:], uint16(n))
-	return int64(classes[i]) - n
-}
-
 // copyBytes returns what the library's copy of a string of n bytes takes,
 // which every evaluation at the string makes (validator.go strValidate):
 // its allocation size, from 1 to 15 bytes at most the 16-byte block of
 // the allocator's tiny allocator it may start (the copy of a 100,000-byte
 // string takes 106,496 bytes and one of 32,769 bytes 40,960,
 // TestCopySizes).
-func copyBytes(n int64) int64 {
-	switch {
-	case n <= 0:
-		return 0
-	case n < tinyBlockBytes:
-		return tinyBlockBytes
-	}
-	return n + stringExtra(n)
-}
-
-// mallocHeaderBytes is the header the allocator puts in front of an
-// object holding pointers past 512 bytes (runtime mallocgc in Go 1.27).
-const mallocHeaderBytes = 8
+func copyBytes(n int64) int64 { return jsonval.AllocSize(n, false) }
 
 // namesBytes returns what hashing an object of n members for uniqueItems
 // holds while it hashes them (util.go writeHash): the sorted slice of its
-// names, hashNameBytes a name, rounded up to its allocation size with the
-// header the allocator puts in front of a slice of pointers (the names of
-// an object of 50,000 members take 802,824 bytes, their headers alone
+// names, hashNameBytes a name, at its allocation size (the names of an
+// object of 50,000 members take 802,816 bytes, their headers alone
 // 800,000, TestCopySizes).
-func namesBytes(n int64) int64 {
-	if n <= 0 {
-		return 0
-	}
-	b := mulCap(n, hashNameBytes)
-	if b > 512 {
-		b = addCap(b, mallocHeaderBytes)
-	}
-	return addCap(b, stringExtra(b))
-}
+func namesBytes(n int64) int64 { return jsonval.AllocSize(mulCap(n, hashNameBytes), true) }
 
-// arraySlotBytes is one item's slot in a decoded array's backing array,
-// which internal/jsonval charges as the item's CostValue.
-const arraySlotBytes = 16
-
-// arrayCaps returns the capacities append grows a decoded array through
-// up to 1,023 items, measured on Go 1.27: it doubles, and past
-// 512 bytes the allocation header moves the size class.
-func arrayCaps() [10]int64 { return [10]int64{2, 4, 8, 16, 32, 71, 143, 303, 591, 1023} }
-
-// arrayExtra returns what the backing array of a decoded array of n items
-// holds beyond what jsonval charges for it, the spare capacity append
-// leaves: exactly up to 1,023 items (arrayCaps), and past it, measured to
-// 4,000,000 items, at most two thirds of the items up to 4,095 and 0.31
-// past (growth by a quarter, rounded to pages).
-func arrayExtra(n int64) int64 {
-	var spare int64
-	switch {
-	case n == 0:
-		return 0
-	case n < 1024:
-		for _, c := range arrayCaps() {
-			if c >= n {
-				spare = c - n
-				break
-			}
-		}
-	case n < 4096:
-		spare = n * 3 / 4
-	default:
-		spare = n * 3 / 8
-	}
-	return mulCap(spare, arraySlotBytes)
-}
+// arrayHeaderBytes is what the allocator's header may add to a decoded array of
+// roundedItems items or more, where it moves the array to the next size class.
+// It is reserved with the array, but the reservation limit does not count it
+// (bodyScan.rounded, proposed).
+const roundedItems, arrayHeaderBytes = 64, 16
 
 // Work, in work units: one unit is about a nanosecond of the library on
 // the reference machine (a shared 4-vCPU 2.8 GHz Xeon, Go 1.27). Each
@@ -504,8 +356,7 @@ func walkWork(maxPointer int) int64 {
 // are gone by then, so the pass is charged the larger of the two
 // (locateMemory).
 func walkBytes(maxPointer int) int64 {
-	n := int64(maxPointer)
-	return 4 * (n + stringExtra(n))
+	return 4 * jsonval.StringSize(int64(maxPointer))
 }
 
 // maxNumberWork is numberWork of the costliest literal within the number
@@ -1108,11 +959,9 @@ type bodyScan struct {
 	// location pass's; path is the largest stack and unevaluated copies
 	// along one path; transient the largest temporary copy. work sums the
 	// work of every value, the same bound for either pass, and walk the
-	// work of the location pass's walk over its error tree. extra sums the
-	// bytes the decoded objects' hash tables, the arrays' spare capacity and
-	// the strings' size classes hold beyond what the decoder charged them
-	// (mapExtra, arrayExtra, stringExtra), reserved with the decoded values.
-	decide, locate, path, transient, work, walk, extra int64
+	// work of the location pass's walk over its error tree. rounded sums the
+	// arrayHeaderBytes of the arrays of roundedItems items or more.
+	decide, locate, path, transient, work, walk, rounded int64
 	// compare is the most other items that an item of an enclosing
 	// uniqueItems array may be compared with; objects the const and enum
 	// objects that the enclosing values' evaluations compare with them
@@ -1319,7 +1168,9 @@ func child(s *evalState, f func(*evalState) int) int {
 // item or the root) of an object in state parent (nil when unknown or not
 // a member), below frames evaluations on the path, and returns the stack
 // and unevaluated copies on the costliest path from v down and the error
-// tree the decision pass may hold for v.
+// tree the decision pass may hold for v. It panics for a value that the data
+// model does not have (Validate), of which it cannot say what it takes; a
+// number of a Go type, which the library takes too, has no text.
 func (b *bodyScan) value(v any, d int, name string, frames int64, st int, parent *evalState) (path, decide int64) {
 	if d >= b.ws.limit && !b.bounded(st) {
 		b.deep = true
@@ -1331,12 +1182,11 @@ func (b *bodyScan) value(v any, d int, name string, frames int64, st int, parent
 	a := b.enter(d, name, frames, st, parent, v)
 	c, work, own := a.c, a.work, a.own
 	switch t := v.(type) {
+	case nil, bool, float32, float64, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 	case string:
-		b.extra = addCap(b.extra, stringExtra(int64(len(t))))
 		return b.str(a, int64(len(t))), a.decide
 	case json.Number:
 		lit := string(t)
-		b.extra = addCap(b.extra, stringExtra(int64(len(lit))))
 		if b.numbers && (a.st == nil || c[dimParses] > 0 || c[dimHash] > 0 || b.comparing > 0) && !numberInRange(lit) {
 			b.bad = true
 			return 0, 0
@@ -1351,6 +1201,8 @@ func (b *bodyScan) value(v any, d int, name string, frames int64, st int, parent
 		return b.array(t, d, a)
 	case map[string]any:
 		return b.object(t, d, a)
+	default:
+		panic(fmt.Errorf("validation.json-schema: a %T in a decoded value", v))
 	}
 	b.addWork(work)
 	return own, a.decide
@@ -1379,7 +1231,9 @@ func (b *bodyScan) quoWork(a valueCharge, lit string) int64 {
 func (b *bodyScan) array(t []any, d int, a valueCharge) (path, decide int64) {
 	c, work, own := a.c, a.work, a.own
 	n := int64(len(t))
-	b.extra = addCap(b.extra, arrayExtra(n))
+	if n >= roundedItems {
+		b.rounded += arrayHeaderBytes
+	}
 	if b.ws.flags.uneItems {
 		// Every evaluation that may copy the indexes works on its copy,
 		// but only those of one in-place chain hold theirs at once: the
@@ -1438,7 +1292,6 @@ func (b *bodyScan) array(t []any, d int, a valueCharge) (path, decide int64) {
 func (b *bodyScan) object(t map[string]any, d int, a valueCharge) (path, decide int64) {
 	c, work, own := a.c, a.work, a.own
 	n := int64(len(t))
-	b.extra = addCap(b.extra, mapExtra(n))
 	work = addCap(work, mulCap(mulCap(a.evals, n), memberUnits))
 	if b.ws.flags.uneProps {
 		// As for the indexes (array): the copies of one in-place chain.
@@ -1495,7 +1348,6 @@ func (b *bodyScan) object(t map[string]any, d int, a valueCharge) (path, decide 
 		if b.stop() {
 			break
 		}
-		b.extra = addCap(b.extra, stringExtra(int64(len(k))))
 		if b.ws.flags.names {
 			// The name is a string value of its own (propertyNames),
 			// validated on top of the current path; its errors, located

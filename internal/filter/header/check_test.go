@@ -25,7 +25,8 @@ import (
 )
 
 // schemaDiagnostics validates the JSON Policy document src against the
-// embedded rendered schema (stage F) and returns its findings.
+// embedded rendered schema of its apiVersion (stage F) and returns its
+// findings.
 func schemaDiagnostics(t *testing.T, src string) diag.List {
 	t.Helper()
 	idx, err := schemaidx.Embedded()
@@ -42,13 +43,14 @@ func schemaDiagnostics(t *testing.T, src string) diag.List {
 	if err != nil || len(ds) != 0 || len(docs) != 1 {
 		t.Fatalf("profile.Parse = %d documents, %v, %v", len(docs), ds, err)
 	}
+	version, _ := docs[0].Root.Get("apiVersion")
 	res := &tree.Resource{
 		ID:         tree.ID{Kind: v1alpha1.KindPolicy, Name: "headers-test"},
-		APIVersion: "ruralz/v1alpha1", Root: docs[0].Root, Start: docs[0].Start,
+		APIVersion: version.Text, Root: docs[0].Root, Start: docs[0].Start,
 	}
 	out, ok := set.Validate(res, files)
 	if !ok {
-		t.Fatal("ruralz/v1alpha1 is not served")
+		t.Fatalf("%s has no view", version.Text)
 	}
 	return out
 }

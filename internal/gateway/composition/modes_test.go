@@ -82,6 +82,51 @@ func TestSequentialPassthrough(t *testing.T) {
 	}
 }
 
+// TestComposed checks that whatever a composition answers with is marked as such,
+// the response of a last step that streams through as well: the Response Cache keeps
+// it for the whole composition and not for the Upstream that the step went to.
+func TestComposed(t *testing.T) {
+	broken := func(context.Context, upstream.Target) (*snapshot.UpstreamResponse, error) {
+		return &snapshot.UpstreamResponse{Status: 401, Generated: &filter.Response{Status: 401, Code: "RZ-AUTH-020"}}, nil
+	}
+	for _, tt := range []struct {
+		name string
+		mode v1alpha1.CompositionMode
+		b    func(context.Context, upstream.Target) (*snapshot.UpstreamResponse, error)
+	}{
+		{"merged", v1alpha1.CompositionModeAggregate, nil},
+		{"the last step's", v1alpha1.CompositionModeSequential, nil},
+		{"generated for the last step", v1alpha1.CompositionModeSequential, broken},
+		{"the chosen step's", v1alpha1.CompositionModeConditional, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, "a", "b")
+			if tt.b != nil {
+				f.leg("b").fn = tt.b
+			}
+			first := stepTo("a", "a", "/a")
+			if tt.mode == v1alpha1.CompositionModeConditional {
+				first = whenStep("a", "a", "/a", `false`)
+			}
+			resp, err := f.forward(f.compile(composition(tt.mode, first, stepTo("b", "b", "/b"))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !resp.Composed {
+				t.Errorf("%d of the Upstream %q is not marked as a composition's", resp.Status, resp.Upstream)
+			}
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+		})
+	}
+	f := newFixture(t, "a")
+	f.leg("a").fn = answer(func() *snapshot.UpstreamResponse { return jsonResp(http.StatusOK, `<1>`) })
+	if resp, err := f.single().Forward(t.Context(), f.outbound(exchange(http.MethodGet, "/", ""), "")); err != nil || !resp.Composed {
+		t.Errorf("the one leg answers %+v, %v, want an answer marked as a composition's", resp, err)
+	}
+}
+
 // TestSequentialNonFinal checks a non-2xx result of a step that merges
 // nothing: it fails the step once a later step runs, as a non-final step,
 // with 502 RZ-UP-011 (or its generated response); optional leaves it out

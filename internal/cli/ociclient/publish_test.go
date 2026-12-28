@@ -17,6 +17,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
@@ -75,17 +76,20 @@ func thing() Artifact {
 	return Artifact{
 		Type:   "application/vnd.example.thing.v1",
 		Config: Blob{MediaType: signing.MediaTypeEmpty, Content: []byte(signing.EmptyConfig)},
-		Layer: Blob{
-			MediaType: "application/vnd.example.layer.v1", Content: []byte("layer"),
-			Annotations: map[string]string{signing.AnnotationTitle: "thing.bin"},
+		Layers: []Blob{
+			{
+				MediaType: "application/vnd.example.layer.v1", Content: []byte("layer"),
+				Annotations: map[string]string{signing.AnnotationTitle: "thing.bin"},
+			},
+			{MediaType: "application/vnd.example.extra.v1", Content: []byte("extra")},
 		},
 		Signed: map[string]string{"example.com/note": "signed"},
 	}
 }
 
-// TestPublish: the manifest carries the artifact type, the layer's title
-// and the push time, its signature signs the annotations, and the tag is
-// written last, once the signature is there.
+// TestPublish: the manifest carries the artifact type, the layers in their
+// order with their titles and the push time, its signature signs the
+// annotations, and the tag is written last, once the signature is there.
 func TestPublish(t *testing.T) {
 	reg := ociregistry.Start(t, ociregistry.Options{})
 	key := signingtest.NewKey(t)
@@ -97,12 +101,23 @@ func TestPublish(t *testing.T) {
 	raw, _ := reg.Manifest("acme/thing", got.Manifest.String())
 	var m struct {
 		ArtifactType string
-		Layers       []struct{ Annotations map[string]string }
-		Annotations  map[string]string
+		Layers       []struct {
+			MediaType, Digest string
+			Annotations       map[string]string
+		}
+		Annotations map[string]string
 	}
-	if err := json.Unmarshal(raw, &m); err != nil || m.ArtifactType != thing().Type || len(m.Layers) != 1 ||
+	if err := json.Unmarshal(raw, &m); err != nil || m.ArtifactType != thing().Type || len(m.Layers) != 2 ||
 		m.Layers[0].Annotations[signing.AnnotationTitle] != "thing.bin" || m.Annotations[signing.AnnotationCreated] != "2026-12-18T09:00:00Z" {
 		t.Errorf("manifest = %s (%v)", raw, err)
+	}
+	for i, l := range thing().Layers {
+		if got := m.Layers[i]; got.MediaType != l.MediaType || got.Digest != revision.Sum(l.Content).String() {
+			t.Errorf("layer %d = %+v, want the descriptor of %q", i, got, l.Content)
+		}
+		if data, err := p.Repository.FetchBlob(t.Context(), l.descriptor(), 64); err != nil || string(data) != string(l.Content) {
+			t.Errorf("the blob of layer %d = %q, %v", i, data, err)
+		}
 	}
 	refs := reg.Referrers("acme/thing", got.Manifest.String())
 	if len(refs) != 1 || refs[0].Digest != got.Signature.String() || got.Signer != "key "+key.ID(t) {

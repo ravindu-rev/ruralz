@@ -23,7 +23,13 @@ import (
 // name, without a cluster.
 func notes(t *testing.T, name string, args ...string) string {
 	t.Helper()
-	all := append([]string{"install", release, chartDir, "--namespace", namespace, "--dry-run=client", "--values", filepath.Join(valuesDir, name+".yaml")}, args...)
+	return notesOf(t, chartDir, name, args...)
+}
+
+// notesOf is notes for the chart in dir.
+func notesOf(t *testing.T, dir, name string, args ...string) string {
+	t.Helper()
+	all := append([]string{"install", release, dir, "--namespace", namespace, "--dry-run=client", "--values", filepath.Join(valuesDir, name+".yaml")}, args...)
 	out, errs, err := helm(t, "", all...)
 	if err != nil {
 		t.Fatalf("helm install: %v\n%s", err, errs)

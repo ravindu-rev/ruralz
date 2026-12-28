@@ -16,6 +16,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -26,8 +28,10 @@ import (
 // 03-data-plane.md "Precedence" and Figure 2 literally: every (Route,
 // host entry) pair whose host and path match is ranked with
 // routematch.Compare, and the first whose other criteria hold wins; a
-// match.when error stops. It shares only the routematch primitives with
-// the Router, not its trie or its lists.
+// match.when error stops. A Route with match.graphql has the operation of the
+// request read, as far as it compares it, and only when everything else about
+// the Route matches. It shares only the routematch primitives with the Router,
+// not its trie or its lists.
 
 // refRoute is a Route as the reference matcher sees it.
 type refRoute struct {
@@ -42,10 +46,14 @@ type refResult struct {
 	route  int32
 	params []expr.Param
 	code   string
+	// read is set when a Route needed the operation, and known has the members
+	// of it that were compared.
+	read  bool
+	known graphql.Needs
 }
 
-// referenceMatch answers one request.
-func referenceMatch(hostnames []string, routes []refRoute, method, rawHost, path string, h http.Header) refResult {
+// referenceMatch answers one request, which carries op, nil for no operation.
+func referenceMatch(hostnames []string, routes []refRoute, method, rawHost, path string, h http.Header, op *graphql.Selector) refResult {
 	none := refResult{route: -1}
 	host := routematch.NormalizeHost(rawHost)
 	if len(hostnames) > 0 && !slices.ContainsFunc(hostnames, func(s string) bool {
@@ -108,15 +116,37 @@ func referenceMatch(hostnames []string, routes []refRoute, method, rawHost, path
 			v := &expr.Vars{Request: &expr.Request{Method: method, Host: host, Path: path, Header: h, PathParams: c.params}}
 			ok, err := c.rt.when.EvalBool(v)
 			if err != nil {
-				return refResult{route: -1, code: "RZ-RT-006"}
+				none.code = "RZ-RT-006"
+				return none
 			}
 			if !ok {
 				continue
 			}
 		}
-		return refResult{route: c.rt.index, params: c.params}
+		if g := c.rt.c.GraphQL; g != nil && !refGraphQL(g, op, &none) {
+			continue
+		}
+		return refResult{route: c.rt.index, params: c.params, read: none.read, known: none.known}
 	}
 	return none
+}
+
+// refGraphQL checks a graphql criterion against op and records in got what it
+// takes to know that: nothing more once a member that is known already differs,
+// else every member that the criterion sets.
+func refGraphQL(g *routematch.GraphQLCriteria, op *graphql.Selector, got *refResult) bool {
+	sameType := g.OperationType == "" || op != nil && string(op.Type) == string(g.OperationType)
+	sameName := g.OperationName == "" || op != nil && op.Name == g.OperationName
+	if op != nil && (got.known.Type && !sameType || got.known.Name && !sameName) {
+		return false
+	}
+	got.read = true
+	if op == nil {
+		return false
+	}
+	got.known.Type = got.known.Type || g.OperationType != ""
+	got.known.Name = got.known.Name || g.OperationName != ""
+	return sameType && sameName
 }
 
 // refPath matches a path criterion and returns the decoded captures.
@@ -306,7 +336,35 @@ func genMatch(g *gen) v1alpha1.RouteMatch {
 	if i := g.n(len(whenSources()) + 3); i < len(whenSources()) {
 		m.When = whenSources()[i]
 	}
+	switch g.n(8) {
+	case 1:
+		m.GraphQL = byOperation("query", "")
+	case 2:
+		m.GraphQL = byOperation("", "Orders")
+	case 3:
+		m.GraphQL = byOperation("mutation", "Orders")
+	case 4:
+		m.GraphQL = &v1alpha1.GraphQLMatch{}
+	}
 	return m
+}
+
+// genOperation returns the operation of a generated request, nil for none.
+func genOperation(g *gen) *graphql.Selector {
+	switch g.n(6) {
+	case 1:
+		return &graphql.Selector{Type: syntax.Query}
+	case 2:
+		return &graphql.Selector{Type: syntax.Query, Name: "Orders"}
+	case 3:
+		return &graphql.Selector{Type: syntax.Mutation, Name: "Orders"}
+	case 4:
+		return &graphql.Selector{Type: syntax.Mutation, Name: "Other"}
+	case 5:
+		return &graphql.Selector{Type: syntax.Subscription}
+	default:
+		return nil
+	}
 }
 
 // genRequest returns a generated request with its path normalized; half
@@ -414,16 +472,20 @@ func checkReference(t *testing.T, progs map[string]expr.Program, data []byte) {
 		}
 		t.Fatalf("Compile: %v", err)
 	}
-	params := make([]expr.Param, 0, r.MaxParams())
 	for range 1 + g.n(6) {
 		method, host, path, h := genRequest(g, matches)
-		want := referenceMatch(hostnames, refs, method, host, path, h)
+		op := genOperation(g)
+		want := referenceMatch(hostnames, refs, method, host, path, h, op)
 		v := &expr.Vars{Request: &expr.Request{Method: method, Host: routematch.NormalizeHost(host), Path: path, Header: h}}
-		res := r.Match(&snapshot.MatchRequest{Host: host, Path: path, Method: method, Header: h, Vars: v}, params)
-		code, _ := errcode.CodeOf(res.Err)
-		if res.Route != want.route || code != want.code || !slices.Equal(res.Params, want.params) {
-			t.Fatalf("listener %q, Routes %+v:\n%s %s%s %v: Match = %d %v %q, reference %d %v %q",
-				hostnames, refs, method, host, path, h, res.Route, res.Params, code, want.route, want.params, want.code)
+		q := &snapshot.MatchRequest{Host: host, Path: path, Method: method, Header: h, Vars: v}
+		res, _ := choose(t, r, q, op)
+		if code := errCode(res.Err); res.Route != want.route || code != want.code || !slices.Equal(res.Params, want.params) {
+			t.Fatalf("listener %q, Routes %+v:\n%s %s%s %v, operation %v: Match = %d %v %q, reference %d %v %q",
+				hostnames, refs, method, host, path, h, op, res.Route, res.Params, code, want.route, want.params, want.code)
+		}
+		if q.Operation.Read != want.read || q.Operation.Known != want.known {
+			t.Fatalf("listener %q, Routes %+v:\n%s %s%s %v, operation %v: read %t for %+v, reference %t for %+v",
+				hostnames, refs, method, host, path, h, op, q.Operation.Read, q.Operation.Known, want.read, want.known)
 		}
 	}
 }

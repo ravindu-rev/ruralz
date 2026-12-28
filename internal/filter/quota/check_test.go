@@ -18,8 +18,8 @@ import (
 // and the Consumer's quotas[].calendar beside window.
 
 // schemaDiagnostics validates the JSON document src, a resource of kind
-// named name, against the embedded rendered schema (stage F) and returns
-// its findings.
+// named name, against the embedded rendered schema of its apiVersion
+// (stage F) and returns its findings.
 func schemaDiagnostics(t *testing.T, kind v1alpha1.Kind, name, src string) diag.List {
 	t.Helper()
 	idx, err := schemaidx.Embedded()
@@ -36,13 +36,14 @@ func schemaDiagnostics(t *testing.T, kind v1alpha1.Kind, name, src string) diag.
 	if err != nil || len(ds) != 0 || len(docs) != 1 {
 		t.Fatalf("profile.Parse = %d documents, %v, %v", len(docs), ds, err)
 	}
+	version, _ := docs[0].Root.Get("apiVersion")
 	res := &tree.Resource{
 		ID:         tree.ID{Kind: kind, Name: name},
-		APIVersion: "ruralz/v1alpha1", Root: docs[0].Root, Start: docs[0].Start,
+		APIVersion: version.Text, Root: docs[0].Root, Start: docs[0].Start,
 	}
 	out, ok := set.Validate(res, files)
 	if !ok {
-		t.Fatal("ruralz/v1alpha1 is not served")
+		t.Fatalf("%s has no view", version.Text)
 	}
 	return out
 }

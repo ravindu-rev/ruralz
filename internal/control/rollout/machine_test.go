@@ -291,22 +291,6 @@ func TestPendingRolloutWaits(t *testing.T) {
 		{"for Nodes on the way to their first Revision", func(s *scene) {
 			s.reset(names(11)...)
 		}, "", "9 Nodes are connected beside 11 that acknowledged no Revision yet, fewer than half of the 20"},
-		{"for every Node to serve its schema level", func(s *scene) {
-			s.in.Levels = map[string]uint32{"ruralz/v1alpha1": 2}
-			for i := range s.in.Nodes {
-				s.in.Nodes[i].SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 2}
-			}
-			s.node("node-0004").SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 1}
-		}, CodeSkew, "1 Nodes serve a lower schema level of ruralz/v1alpha1 than the Revision needs, node-0004 the first"},
-		{"for a Node that nothing is served to too", func(s *scene) {
-			s.in.Levels = map[string]uint32{"ruralz/v1alpha1": 2}
-			for i := range s.in.Nodes {
-				s.in.Nodes[i].SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 2}
-			}
-			s.reset("node-0007")
-			s.in.Unserved = map[string]bool{"node-0007": true}
-			s.node("node-0007").SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 1}
-		}, CodeSkew, "node-0007 the first"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -319,6 +303,64 @@ func TestPendingRolloutWaits(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSkewedRolloutIsDiscarded discards a pending Rollout once a member serves
+// a lower schema level than its Revision needs: it delivered nothing, and as
+// long as it stands no other Revision reaches the Cluster.
+func TestSkewedRolloutIsDiscarded(t *testing.T) {
+	tests := []struct {
+		name string
+		set  func(*scene)
+		want string
+	}{
+		{"a member", func(s *scene) {
+			s.in.Levels = map[string]uint32{"ruralz/v1alpha1": 2}
+			for i := range s.in.Nodes {
+				s.in.Nodes[i].SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 2}
+			}
+			s.node("node-0004").SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 1}
+		}, "1 Nodes serve a lower schema level of ruralz/v1alpha1 than the Revision needs, node-0004 the first"},
+		{"a Node that nothing is served to", func(s *scene) {
+			s.in.Levels = map[string]uint32{"ruralz/v1alpha1": 2}
+			for i := range s.in.Nodes {
+				s.in.Nodes[i].SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 2}
+			}
+			s.reset("node-0007")
+			s.in.Unserved = map[string]bool{"node-0007": true}
+			s.node("node-0007").SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 1}
+		}, "node-0007 the first"},
+		{"a member that knows the apiVersion the Bundle was written in", func(s *scene) {
+			// A field of level 2 in ruralz/v1alpha1 is one of level 0 in
+			// ruralz/v1beta1, which every Node here knows.
+			s.in.Levels = map[string]uint32{"ruralz/v1alpha1": 2}
+			for i := range s.in.Nodes {
+				s.in.Nodes[i].SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 2, "ruralz/v1beta1": 0}
+			}
+			s.node("node-0004").SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 1, "ruralz/v1beta1": 0}
+		}, "1 Nodes serve a lower schema level of ruralz/v1alpha1 than the Revision needs, node-0004 the first"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newScene(t, 20)
+			tt.set(s)
+			d := s.step()
+			if !d.Discard || d.Code != CodeSkew || !strings.Contains(d.Waiting, tt.want) || len(s.delivered) != 0 {
+				t.Errorf("discarded %t for %q %q, and delivered %v; want it discarded for %s with %q and nothing", d.Discard, d.Code, d.Waiting, s.delivered, CodeSkew, tt.want)
+			}
+		})
+	}
+	t.Run("not while Nodes may still be reconnecting", func(t *testing.T) {
+		s := newScene(t, 20)
+		tests[0].set(s)
+		s.in.Steady, s.in.Missing = s.in.Now, 3
+		for i := range 3 {
+			s.in.Nodes[i].Connected = false
+		}
+		if d := s.step(); d.Discard || d.Code != "" || d.Wake != s.in.Now.Add(ReconnectGrace) {
+			t.Errorf("the step is %+v, want it to wait for the end of the grace", d)
+		}
+	})
 }
 
 func TestPendingRolloutDispatches(t *testing.T) {
@@ -357,6 +399,22 @@ func TestPendingRolloutDispatches(t *testing.T) {
 		s.is(fleet.RolloutCanary)
 		if s.in.Rollout.Members != 20 || len(s.batch(0)) != 2 {
 			t.Errorf("the plan has %d members and a canary set of %d, want 20 and 2", s.in.Rollout.Members, len(s.batch(0)))
+		}
+	})
+	t.Run("to Nodes that do not know the apiVersion its Bundle was written in", func(t *testing.T) {
+		// The content names no apiVersion, so a Node needs the level of the
+		// hub's form only: Nodes that know ruralz/v1beta1 and Nodes that do
+		// not run one Revision.
+		s := newScene(t, 20)
+		s.in.Levels = map[string]uint32{"ruralz/v1alpha1": 2}
+		for i := range s.in.Nodes {
+			s.in.Nodes[i].SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 2}
+		}
+		s.node("node-0004").SchemaLevels = map[string]uint32{"ruralz/v1alpha1": 2, "ruralz/v1beta1": 0}
+		s.step()
+		s.is(fleet.RolloutCanary)
+		if s.in.Rollout.Members != 20 {
+			t.Errorf("the plan has %d members, want all 20", s.in.Rollout.Members)
 		}
 	})
 	t.Run("within the grace once the whole count is connected", func(t *testing.T) {

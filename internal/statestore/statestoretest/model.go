@@ -15,11 +15,11 @@ import (
 const Epoch2026 = 1767225600
 
 // Model is the reference arithmetic of the ruralz_v1.lua sub-operations
-// g (GCRA), q (Quota reserve) and r (Quota refund), written for clarity
-// rather than speed. Drivers must agree with it exactly for identical
-// inputs: the conformance suite feeds it the ServerNow each reply
-// reports and compares every outcome, and property tests drive it with
-// a fake clock.
+// g (GCRA), q (Quota reserve), r (Quota refund), b (Token Budget reserve)
+// and t (Token Budget settle), written for clarity rather than speed.
+// Drivers must agree with it exactly for identical inputs: the conformance
+// suite feeds it the ServerNow each reply reports and compares every
+// outcome, and property tests drive it with a fake clock.
 //
 // Two choices the algorithms leave open are fixed here, and the drivers
 // follow them: a denial names the non-conforming limit with the largest raw
@@ -27,12 +27,15 @@ const Epoch2026 = 1767225600
 // ties; the Quota window candidates compare 2 × (node_ms - A) < A's
 // length, which is node_ms - A < length / 2 without integer division.
 //
-// The Model keeps no TTLs: an expired TAT is always at or before now - τ,
-// so it decides exactly as an absent one, and a Quota counter is only
-// read inside its own window. A Model is not safe for concurrent use.
+// The Model keeps no TTLs but those of reservations: an expired TAT is
+// always at or before now - τ, so it decides exactly as an absent one, and
+// a counter is only read inside its own window, but a settlement may
+// arrive after its reservation or a counter expired. A Model is not safe
+// for concurrent use.
 type Model struct {
-	tats   map[ModelLimit]float64
-	counts map[ModelWindow]int64
+	tats         map[ModelLimit]float64
+	counts       map[ModelWindow]int64
+	reservations map[modelID]modelReservation
 }
 
 // ModelLimit names one GCRA key: rz:rl:<policy>:<requests>/<window>:{<digest>}.
@@ -43,10 +46,14 @@ type ModelLimit struct {
 	Digest   statestore.Digest
 }
 
-// ModelWindow names one Quota counter: rz:qt:<name>:<window>:<start>:{<digest>},
-// with Month and no Window for a calendar month.
+// ModelWindow names one counter, with Month and no Window for a calendar
+// month: that of a Consumer quota, rz:qt:<name>:<window>:<start>:{<digest>},
+// or, with Policy and Unit and no Name, that of an entry of a Token
+// Budget's config.limits, rz:tb:<policy>:<unit>:<window>:<start>:{<digest>}.
 type ModelWindow struct {
 	Name   string
+	Policy string
+	Unit   string
 	Window time.Duration
 	Month  bool
 	Start  int64 // Unix milliseconds
@@ -63,7 +70,7 @@ func modelWindow(name string, window time.Duration, month bool, start int64, d s
 
 // NewModel returns an empty model.
 func NewModel() *Model {
-	return &Model{tats: map[ModelLimit]float64{}, counts: map[ModelWindow]int64{}}
+	return &Model{tats: map[ModelLimit]float64{}, counts: map[ModelWindow]int64{}, reservations: map[modelID]modelReservation{}}
 }
 
 // GCRAMicros returns t as the script's time base: microseconds since the
@@ -82,6 +89,43 @@ func GCRAParams(l statestore.GCRALimit) (t, tau float64, ok bool) {
 		return 0, 0, false
 	}
 	return w / float64(l.Requests), float64(l.Burst) * w / float64(l.Requests), true
+}
+
+// Consume runs calls as one script, operation c, at server time now, with
+// the window candidates the Node computes from its clock node: in order,
+// marking the calls it decided Done, up to the first deny; its budgets
+// reserve if no call denied. A Plugin increment always allows, and its
+// value is not modeled. False is an error reply: a call the library
+// refuses, or a window neither candidate matches; the GCRA and Quota calls
+// before it keep their charge, the budgets reserve nothing.
+func (m *Model) Consume(node, now time.Time, calls []*statestore.Call) bool {
+	budgets := m.Budgets(node, now)
+	for _, c := range calls {
+		ok, skew, allowed := true, false, true
+		switch c.Kind {
+		case statestore.OpGCRA:
+			ok = m.GCRA(now, &c.GCRA)
+			allowed = c.GCRA.Allowed
+		case statestore.OpQuota:
+			ok, skew = m.Quota(node, now, &c.Quota)
+			allowed = c.Quota.Allowed
+		case statestore.OpBudget:
+			ok, skew = budgets.Decide(&c.Budget)
+			allowed = c.Budget.Allowed
+		case statestore.OpPluginIncr:
+		default:
+			ok = false
+		}
+		if !ok || skew {
+			return false
+		}
+		c.Done = true
+		if !allowed {
+			return true
+		}
+	}
+	budgets.Reserve()
+	return true
 }
 
 // GCRA decides g at server time now like sub-operation g, charging

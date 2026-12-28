@@ -856,7 +856,7 @@ func (r *Revalidator) lease(ctx context.Context, j *Job, deadline time.Time, l s
 	w := &statestore.Write{
 		Kind:    statestore.OpCacheSet,
 		Timeout: max(min(j.Timeout, deadline.Sub(r.clk.Now())), 0),
-		Lease:   l,
+		Lease:   &l,
 	}
 	j.Store.Write(ctx, []*statestore.Write{w})
 	return w

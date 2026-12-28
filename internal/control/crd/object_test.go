@@ -16,13 +16,17 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cel"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/render"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/kube"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // testTime is when every test starts.
@@ -30,13 +34,15 @@ func testTime() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 func TestEntryIsTheBundleFormOfItsObject(t *testing.T) {
 	// The group changes, and of the metadata the name, labels and
-	// annotations stay; every number keeps the text the API server sent.
+	// annotations stay; every number keeps the text the API server sent. The
+	// API server answers in the version objects are stored in, whose content
+	// is the hub's.
 	e := newEntry(v1alpha1.KindRoute, kube.Object{
 		Name: "orders", Version: "12", Generation: 3, Labels: map[string]string{"team": "a&b"}, Annotations: map[string]string{"note": "${HOST}"},
 		Spec: []byte(`{"timeouts":{"request":"5s"},"weight":9007199254740993}`), Created: testTime(),
 		Changes: []kube.Change{{Manager: "kubectl", Time: testTime()}}, Conditions: []kube.Condition{{Type: typeAccepted}},
 	})
-	want := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"annotations":{"note":"${HOST}"},"labels":{"team":"a\u0026b"},"name":"orders"},` +
+	want := `{"apiVersion":"` + v1alpha1.APIVersion + `","kind":"Route","metadata":{"annotations":{"note":"${HOST}"},"labels":{"team":"a\u0026b"},"name":"orders"},` +
 		`"spec":{"timeouts":{"request":"5s"},"weight":9007199254740993}}`
 	if string(e.text) != want {
 		t.Errorf("text\n%s\nwant\n%s", e.text, want)
@@ -49,7 +55,7 @@ func TestEntryIsTheBundleFormOfItsObject(t *testing.T) {
 	}
 
 	bare := newEntry(v1alpha1.KindConsumer, kube.Object{Name: "ana"})
-	if want := `{"apiVersion":"ruralz/v1alpha1","kind":"Consumer","metadata":{"name":"ana"}}`; string(bare.text) != want {
+	if want := `{"apiVersion":"` + v1alpha1.APIVersion + `","kind":"Consumer","metadata":{"name":"ana"}}`; string(bare.text) != want {
 		t.Errorf("an object without a spec is %s, want %s", bare.text, want)
 	}
 }
@@ -106,7 +112,8 @@ func TestEntryChangedIsTheNewestChange(t *testing.T) {
 
 func TestKindsAreTheGeneratedDefinitions(t *testing.T) {
 	// Every kind of deploy/crds/ruralz-crds.yaml is read under the plural,
-	// group, version and scope it is generated with.
+	// group and scope it is generated with, in the version that is stored,
+	// however many are served.
 	data, err := os.ReadFile("../../../deploy/crds/ruralz-crds.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -126,13 +133,19 @@ func TestKindsAreTheGeneratedDefinitions(t *testing.T) {
 			}
 			return n.Text
 		}
-		versions, _ := spec.Get("versions")
-		if len(versions.Items) != 1 {
-			t.Fatalf("%d versions, want 1", len(versions.Items))
+		var stored []string
+		served, _ := spec.Get("versions")
+		for _, v := range served.Items {
+			if storage, _ := v.Get("storage"); storage.Bool {
+				name, _ := v.Get("name")
+				stored = append(stored, name.Text)
+			}
 		}
-		version, _ := versions.Items[0].Get("name")
 		k := get("names", "kind")
-		generated[k] = kube.Resource{Group: get("group"), Version: version.Text, Kind: k, Plural: get("names", "plural")}
+		if len(stored) != 1 {
+			t.Fatalf("%s is stored in the versions %v, want one", k, stored)
+		}
+		generated[k] = kube.Resource{Group: get("group"), Version: stored[0], Kind: k, Plural: get("names", "plural")}
 		scopes[k] = get("scope")
 	}
 	if n := len(bundleKinds()) + len(controlKinds()); len(generated) != n {
@@ -148,6 +161,7 @@ func TestKindsAreTheGeneratedDefinitions(t *testing.T) {
 }
 
 func TestAssemble(t *testing.T) {
+	older, newer := convert.DefaultFor(milestone.Serving{Release: 2}), convert.DefaultFor(milestone.Serving{Release: 3})
 	gateway := func(name string) *entry {
 		return newEntry(v1alpha1.KindGateway, kube.Object{Name: name, Spec: []byte(`{"telemetry":{"otlp":{"endpoint":"${OTLP}"}}}`)})
 	}
@@ -161,32 +175,44 @@ func TestAssemble(t *testing.T) {
 		{"no Gateway", []*entry{route}, ""},
 		{"two Gateways", []*entry{gateway("a"), gateway("b"), route}, "---\n"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, err := assemble(t.Context(), tc.entries)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := fstest.TestFS(f, loader.RootFile, "routes/orders.json"); err != nil {
-				t.Error(err)
-			}
-			if string(f["routes/orders.json"]) != string(route.text) {
-				t.Errorf("the Route's file is %s", f["routes/orders.json"])
-			}
-			root := string(f[loader.RootFile])
-			if tc.name == "two Gateways" {
-				if strings.Count(root, "kind: Gateway") != 2 || strings.Count(root, tc.root) != 1 {
-					t.Errorf("root file\n%s\nwant two documents", root)
+		// Whatever version is stored, the files are in the newest one that a
+		// build reads.
+		for version, conv := range map[string]*convert.Registry{v1alpha1.APIVersion: older, v1beta1.APIVersion: newer} {
+			t.Run(tc.name+"/"+version, func(t *testing.T) {
+				f, err := assemble(t.Context(), tc.entries, conv)
+				if err != nil {
+					t.Fatal(err)
 				}
-			} else if root != tc.root {
-				t.Errorf("root file\n%s\nwant\n%s", root, tc.root)
-			}
-		})
+				if err := fstest.TestFS(f, loader.RootFile, "routes/orders.json"); err != nil {
+					t.Error(err)
+				}
+				if got, want := string(f["routes/orders.json"]), versions.In(version, string(route.text)); got != want {
+					t.Errorf("the Route's file is %s, want %s", got, want)
+				}
+				root := string(f[loader.RootFile])
+				if tc.name == "two Gateways" {
+					if strings.Count(root, "apiVersion: "+version+"\nkind: Gateway") != 2 || strings.Count(root, tc.root) != 1 {
+						t.Errorf("root file\n%s\nwant two documents of %s", root, version)
+					}
+				} else if want := versions.In(version, tc.root); root != want {
+					t.Errorf("root file\n%s\nwant\n%s", root, want)
+				}
+			})
+		}
+	}
+
+	// An object that does not convert stays as it is, for the pipeline to
+	// refuse.
+	broken := newEntry(v1alpha1.KindRoute, kube.Object{Name: "broken", Spec: []byte(`{`)})
+	f, err := assemble(t.Context(), []*entry{route, broken}, newer)
+	if err != nil || string(f["routes/broken.json"]) != string(broken.text) || string(f["routes/orders.json"]) != versions.In(v1beta1.APIVersion, string(route.text)) {
+		t.Errorf("beside one that does not convert the files are %s and %s, %v", f["routes/broken.json"], f["routes/orders.json"], err)
 	}
 
 	// A Gateway the YAML form cannot hold stays as its JSON text, for the
 	// pipeline to refuse with a location in the root file.
 	deep := newEntry(v1alpha1.KindGateway, kube.Object{Name: "deep", Spec: []byte(strings.Repeat(`{"a":`, 70) + "1" + strings.Repeat("}", 70))})
-	f, err := assemble(t.Context(), []*entry{deep})
+	f, err = assemble(t.Context(), []*entry{deep}, older)
 	if err != nil || string(f[loader.RootFile]) != string(deep.text)+"\n" {
 		t.Errorf("a Gateway nested too deep is %q, %v, want its JSON", f[loader.RootFile], err)
 	}
@@ -257,7 +283,7 @@ func assembled(t *testing.T, objects map[v1alpha1.Kind][]kube.Object) Files {
 		}
 	}
 	slices.SortFunc(entries, func(a, b *entry) int { return compareIDs(a.id, b.id) })
-	files, err := assemble(t.Context(), entries)
+	files, err := assemble(t.Context(), entries, convert.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +315,7 @@ func buildFor(t *testing.T, p *pipeline.Pipeline, src loader.Source, environment
 // builds the same Revision.
 func TestNamespaceBuildsTheRevisionOfItsGitRender(t *testing.T) {
 	p := newPipeline(t)
-	for _, bundle := range []string{"shop-bundle", "shop-rest-bundle"} {
+	for _, bundle := range []string{"shop-bundle", "shop-rest-bundle", "mcp-server-bundle", "model-comparison-bundle"} {
 		for _, environment := range []string{"staging", "prod"} {
 			t.Run(bundle+"/"+environment, func(t *testing.T) {
 				git := buildFor(t, p, loader.Source{Path: filepath.Join(examplesDir, bundle)}, environment, true)
@@ -367,7 +393,7 @@ func TestNamespaceHasNoOverlays(t *testing.T) {
 // assembledGateway returns the files of a namespace that holds a Gateway.
 func assembledGateway(t *testing.T) Files {
 	t.Helper()
-	files, err := assemble(t.Context(), []*entry{newEntry(v1alpha1.KindGateway, kube.Object{Name: "shop", Spec: []byte(`{"listeners":[{"name":"http","port":8080,"protocol":"http"}]}`)})})
+	files, err := assemble(t.Context(), []*entry{newEntry(v1alpha1.KindGateway, kube.Object{Name: "shop", Spec: []byte(`{"listeners":[{"name":"http","port":8080,"protocol":"http"}]}`)})}, convert.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

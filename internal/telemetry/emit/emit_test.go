@@ -41,8 +41,8 @@ func TestLabelIndexes(t *testing.T) {
 		index map[int]string
 		num   int
 	}{
-		{catalog.HTTPListenerRequestsTotal, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2"}, NumProtocols},
-		{catalog.ListenerOpenConnections, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2"}, NumProtocols},
+		{catalog.HTTPListenerRequestsTotal, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3", ProtoSSE: "sse", ProtoWebSocket: "websocket", ProtoGRPC: "grpc", ProtoGraphQL: "graphql"}, NumRequestProtocols},
+		{catalog.ListenerOpenConnections, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3"}, NumProtocols},
 		{catalog.HTTPListenerRequestsTotal, "origin", map[int]string{OriginUpstream: "upstream", OriginNode: "node", OriginDependency: "dependency"}, NumOrigins},
 		{catalog.ListenerConnectionsTotal, "result", map[int]string{ConnAccepted: "accepted", ConnTLSFailure: "tls_failure", ConnRefused: "refused"}, NumConnResults},
 		{catalog.CacheRequestsTotal, "result", map[int]string{CacheHit: "hit", CacheMiss: "miss", CacheBypass: "bypass", CacheStale: "stale", CacheStaleError: "stale_error", CacheCoalesced: "coalesced"}, NumCacheResults},
@@ -56,11 +56,11 @@ func TestLabelIndexes(t *testing.T) {
 		{catalog.UpstreamBreakerStateInfo, "state", map[int]string{BreakerClosed: "closed", BreakerOpen: "open", BreakerHalfOpen: "half_open"}, NumBreakerStates},
 		{catalog.UpstreamEjectionsTotal, "reason", map[int]string{EjectPassive: "passive", EjectActive: "active"}, NumEjectReasons},
 		{catalog.UpstreamDegradedInfo, "reason", map[int]string{UpDegradedPanic: "panic", UpDegradedDiscoveryStale: "discovery_stale", UpDegradedBalancerBudget: "balancer_budget"}, NumUpDegraded},
-		{catalog.UpstreamCELErrorsTotal, "field", map[int]string{CELHashKey: "hashKey", CELRetryOn: "retryOn", CELFailureWhen: "failureWhen"}, NumCELFields},
+		{catalog.UpstreamCELErrorsTotal, "field", map[int]string{CELHashKey: "hashKey", CELRetryOn: "retryOn", CELFailureWhen: "failureWhen", CELWhen: "when"}, NumCELFields},
 		{catalog.UpstreamPoolConnections, "state", map[int]string{PoolIdle: "idle", PoolActive: "active"}, NumPoolStates},
 		{catalog.StateCallsTotal, "result", map[int]string{StateResultOK: "ok", StateResultError: "error", StateResultTimeout: "timeout", StateResultSkipped: "skipped"}, NumStateResults},
 		{catalog.StateCallDurationSeconds, "zone", map[int]string{StateZoneSame: "same", StateZoneCross: "cross", StateZoneUnknown: "unknown"}, NumStateZones},
-		{catalog.StateWritesDroppedTotal, "kind", map[int]string{WriteRefund: "refund", WriteCacheSet: "cache_set", WriteCacheInvalidate: "cache_invalidate", WritePluginIncr: "plugin_incr"}, NumWriteKinds},
+		{catalog.StateWritesDroppedTotal, "kind", map[int]string{WriteRefund: "refund", WriteCacheSet: "cache_set", WriteCacheInvalidate: "cache_invalidate", WritePluginIncr: "plugin_incr", WriteSettle: "settle", WriteSemanticSet: "semantic_set"}, NumWriteKinds},
 	}
 	for _, tt := range tests {
 		t.Run(tt.family+"/"+tt.label, func(t *testing.T) {
@@ -77,6 +77,34 @@ func TestLabelIndexes(t *testing.T) {
 	}
 }
 
+// TestSessionIndexes checks that ListenerMetrics.Session finds the handle
+// of a session protocol, whose index follows those of the connections, in
+// the order of catalog.HTTPSessionDurationSeconds's label.
+func TestSessionIndexes(t *testing.T) {
+	values := labelValues(t, catalog.HTTPSessionDurationSeconds, "protocol")
+	if len(values) != NumSessionProtocols {
+		t.Fatalf("NumSessionProtocols = %d, catalog has %v", NumSessionProtocols, values)
+	}
+	requests := labelValues(t, catalog.HTTPListenerRequestsTotal, "protocol")
+	var m ListenerMetrics
+	handles := make([]namedHistogram, len(values))
+	for i, v := range values {
+		handles[i].name = v
+		m.Sessions[i] = &handles[i]
+	}
+	for i := NumProtocols; i < NumRequestProtocols; i++ {
+		if got := m.Session(i).(*namedHistogram).name; got != requests[i] {
+			t.Errorf("Session(%d) records %q, want %q", i, got, requests[i])
+		}
+	}
+}
+
+// namedHistogram is a Histogram that only says which one it is.
+type namedHistogram struct {
+	Histogram
+	name string
+}
+
 func at(values []string, i int) string {
 	if i < 0 || i >= len(values) {
 		return "<out of range>"
@@ -91,7 +119,8 @@ func TestStateOpIndexes(t *testing.T) {
 	want := map[int]string{
 		StateOpGCRA: "gcra", StateOpQuota: "quota", StateOpCacheGet: "cache_get", StateOpScriptMulti: "script_multi",
 		StateOpPipeline: "pipeline", StateOpCacheSet: "cache_set", StateOpCacheInvalidate: "cache_invalidate", StateOpRefund: "refund",
-		StateOpPluginGet: "plugin_get", StateOpPluginIncr: "plugin_incr",
+		StateOpPluginGet: "plugin_get", StateOpPluginIncr: "plugin_incr", StateOpBudget: "budget", StateOpSettle: "settle",
+		StateOpSemanticGet: "semantic_get", StateOpSemanticSet: "semantic_set",
 	}
 	ops := catalog.Ops()
 	if NumStateOps != len(ops) || len(want) != len(ops) {
@@ -116,7 +145,7 @@ func TestStateOpIndexes(t *testing.T) {
 		}
 	}
 	kinds := catalog.WriteKinds()
-	for i, name := range map[int]string{WriteRefund: "refund", WriteCacheSet: "cache_set", WriteCacheInvalidate: "cache_invalidate", WritePluginIncr: "plugin_incr"} {
+	for i, name := range map[int]string{WriteRefund: "refund", WriteCacheSet: "cache_set", WriteCacheInvalidate: "cache_invalidate", WritePluginIncr: "plugin_incr", WriteSettle: "settle", WriteSemanticSet: "semantic_set"} {
 		if kinds[i] != name {
 			t.Errorf("Write index %d is %q in catalog.WriteKinds(), want %q", i, kinds[i], name)
 		}

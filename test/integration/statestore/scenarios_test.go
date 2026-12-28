@@ -20,8 +20,8 @@ import (
 // The required State Store scenarios of
 // docs/engineering/03-testing-and-quality-strategy.md "Integration tests"
 // that M1 serves: the script cache flush, the full post-commit queue and
-// the sentinel failover. The vector search scenarios belong to
-// ai.semantic-cache, Planned (M3).
+// the sentinel failover. Those of the vector search are in
+// semantic_test.go, on the storage of the Semantic Cache.
 
 // TestNoScriptAfterFlush checks, on every kind, that after a script cache
 // flush the EVALSHA of the next request meets NOSCRIPT and that request
@@ -155,7 +155,7 @@ func TestFullPostCommitQueue(t *testing.T) {
 // Bounds of the full-queue scenario: the counting proxy holds the
 // writers' replies for queueHold, below the State client's 10 s keepalive,
 // and the test sends unsafe requests queueBatch at a time; the class holds
-// 6,400 items or 1 MiB, about 2,180 bumps, and the eight writers 512 more.
+// 6,400 items or 1 MiB, about 1,560 bumps, and the eight writers 512 more.
 const (
 	queueHold       = 9 * time.Second
 	queueBatch      = 500
@@ -214,7 +214,7 @@ func TestSentinelFailover(t *testing.T) {
 			expect(t, "a request before the failover", e.get("/limited", "x-client", "f"), http.StatusOK, "")
 			dep := e.stores["main"].Deployment()
 			promoted := dep.Replica()
-			before := commandStats(e, promoted)
+			before := commandStats(t, promoted)
 			if err := dep.Failover(e.t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -230,14 +230,14 @@ func TestSentinelFailover(t *testing.T) {
 					advanced += time.Second
 				}
 				r, err := e.send(e.client, http.MethodGet, "/limited", nil, "x-client", "f")
-				after := commandStats(e, promoted)
+				after := commandStats(t, promoted)
 				followed = err == nil && r.status == http.StatusOK && after["EVALSHA"] > before["EVALSHA"]
 				time.Sleep(10 * pollEvery)
 			}
 			if !followed {
 				t.Fatalf("the Node did not follow the promoted replica within %v", failoverWithin)
 			}
-			if got := commandStats(e, promoted); got["SCRIPT LOAD"] <= before["SCRIPT LOAD"] {
+			if got := commandStats(t, promoted); got["SCRIPT LOAD"] <= before["SCRIPT LOAD"] {
 				t.Errorf("the promoted replica served EVALSHA without a SCRIPT LOAD")
 			}
 		})
@@ -249,11 +249,11 @@ func TestSentinelFailover(t *testing.T) {
 const failoverWithin = 15 * time.Second
 
 // commandStats returns srv's INFO commandstats calls by command name.
-func commandStats(e *env, srv *redisserver.Server) map[string]int64 {
-	e.t.Helper()
-	info, err := srv.Info(e.t.Context(), "commandstats")
+func commandStats(t *testing.T, srv *redisserver.Server) map[string]int64 {
+	t.Helper()
+	info, err := srv.Info(t.Context(), "commandstats")
 	if err != nil {
-		e.t.Fatalf("INFO commandstats on %s: %v", srv.Name(), err)
+		t.Fatalf("INFO commandstats on %s: %v", srv.Name(), err)
 	}
 	out := map[string]int64{}
 	for k, v := range info {

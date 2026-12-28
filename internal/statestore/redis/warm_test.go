@@ -4,6 +4,7 @@
 package redis
 
 import (
+	"slices"
 	"strconv"
 	"testing"
 
@@ -88,6 +89,42 @@ func TestWarmOpensOnePipelinedConnection(t *testing.T) {
 	}
 }
 
+// TestWarmAgainstRefusals: the first pass opens every pipelined connection
+// also for an ACL user who may not send PING, and on a server that does not
+// say which connection answered. That one is asked as often as opens them all
+// for certain, and by a client that keeps one connection once.
+func TestWarmAgainstRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		refused   string
+		pipelined int
+		// asked is how many HELLOs the pass sends, 0 for as many as the
+		// client's choice of connections takes.
+		asked int
+	}{
+		{"a user without PING", "PING", 2, 0},
+		{"a server that names no connection", "HELLO ID", 2, maxHellos},
+		{"a server that names no connection, one kept", "HELLO ID", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, fixtureOptions{
+				limits: statestore.Limits{PipelinedPerShard: tc.pipelined},
+				setup: func(s *fakeServer) {
+					s.inject(&fault{cmd: tc.refused, err: "NOPERM User narrow has no permissions to run this command"})
+				},
+			})
+			f.ready()
+			f.awaitIdle()
+			if got := f.srv.warmedUp(); got != tc.pipelined {
+				t.Errorf("the warm-up reached %d connections, want %d", got, tc.pipelined)
+			}
+			if got := f.srv.count("HELLO ID"); tc.asked != 0 && got != tc.asked {
+				t.Errorf("the warm-up sent %d HELLOs, want %d", got, tc.asked)
+			}
+		})
+	}
+}
+
 // TestWarmRunsOncePerShard checks that the warm-up opens a shard's
 // pipelined connections only when the shard first serves: once they
 // closed, later maintenance passes dial nothing, and the next call redials
@@ -113,6 +150,97 @@ func TestWarmRunsOncePerShard(t *testing.T) {
 	if f.srv.connections() == accepted {
 		t.Fatal("the call after the connections closed did not redial")
 	}
+}
+
+// lateSeeds holds the answers of a cluster's primaries to the next client
+// that dials them as its seeds: rueidis asks every seed at once and goes on
+// with the first that answers, and the connection of each other seed, which
+// it closes when the answer comes, stays open until then.
+type lateSeeds struct {
+	t         *testing.T
+	primaries []*fakeServer
+	asked     []int
+	first     chan struct{}
+	late      chan struct{}
+}
+
+// holdSeeds holds the first answer of each primary to a HELLO.
+func holdSeeds(t *testing.T, primaries []*fakeServer) *lateSeeds {
+	l := &lateSeeds{t: t, primaries: primaries, first: make(chan struct{}), late: make(chan struct{})}
+	for i, s := range primaries {
+		hold := l.late
+		if i == 0 {
+			hold = l.first
+		}
+		l.asked = append(l.asked, s.count("HELLO"))
+		s.inject(&fault{cmd: "HELLO", times: 1, hold: hold})
+	}
+	return l
+}
+
+// answerFirst lets the first primary answer once the client asked them all.
+func (l *lateSeeds) answerFirst() {
+	l.t.Helper()
+	waitFor(l.t, "the client to ask every seed", func() bool {
+		for i, s := range l.primaries {
+			if s.count("HELLO") == l.asked[i] {
+				return false
+			}
+		}
+		return true
+	})
+	close(l.first)
+}
+
+// answerLate lets the other primaries answer.
+func (l *lateSeeds) answerLate() { close(l.late) }
+
+// TestLateSeedsAreNoPipelinedConnections: the connection to a seed that
+// answers after another one carries no command and closes when the answer
+// comes, so the first maintenance pass does not take it for one of the
+// shard's pipelined connections, and opens each of them beside it. With the
+// late connections gone and every new one refused, calls to each primary
+// still succeed.
+func TestLateSeedsAreNoPipelinedConnections(t *testing.T) {
+	var seeds *lateSeeds
+	f := newFixture(t, fixtureOptions{cluster: 3, setupCluster: func(primaries []*fakeServer) { seeds = holdSeeds(t, primaries) }})
+	seeds.answerFirst()
+	f.ready()
+	f.awaitIdle()
+	pipelined := pipelinedConns(statestore.DefaultLimits().PipelinedPerShard)
+	for i, s := range f.nodes {
+		if got := s.warmedUp(); got != pipelined {
+			t.Errorf("the warm-up reached %d connections to primary %d, want its %d pipelined connections", got, i, pipelined)
+		}
+		s.setReject(true)
+	}
+	seeds.answerLate()
+	waitFor(t, "the late connections to close", func() bool { return f.dropped.Load() == int64(len(f.nodes)-1) })
+	for i := range f.nodes {
+		for n := range 20 {
+			c := gcraCall(f.digestFor(i, "late"+strconv.Itoa(n)), oneLimit())
+			if f.consume(c); c.Err != nil || !c.Done {
+				t.Fatalf("call %d to primary %d with new connections refused: Done %v Err %v, want an answer on an open connection", n, i, c.Done, c.Err)
+			}
+		}
+	}
+}
+
+// warmedUp returns how many connections of the State client carried a command
+// of the driver before any INFO memory. The first maintenance pass sends that
+// right after the warm-up, on one of the pipelined connections, which it dials
+// when the warm-up left that one out.
+func (s *fakeServer) warmedUp() int {
+	n := 0
+	for _, ops := range s.carriedBy() {
+		i := slices.IndexFunc(ops, func(op string) bool {
+			return op != "AUTH" && op != "SCRIPT LOAD" && op != "HELLO" && op != "CLIENT SETINFO"
+		})
+		if i >= 0 && ops[i] != "INFO" {
+			n++
+		}
+	}
+	return n
 }
 
 // shardFor returns the driver's shard of server s.

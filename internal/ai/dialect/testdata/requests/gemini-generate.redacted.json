@@ -1,0 +1,83 @@
+{
+  "model": "models/assistant",
+  "systemInstruction": {"role": "system", "parts": [{"text": "Answer in one sentence."}, {"text": "Use the metric system."}]},
+  "contents": [
+    {"role": "user", "parts": [
+      {"text": "What is in \u0022these\u0022 <*****>?"},
+      {"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo=", "displayName": "cat one.png"}, "mediaResolution": {"level": "MEDIA_RESOLUTION_LOW"}},
+      {"fileData": {"mimeType": "video/mp4", "fileUri": "https://generativelanguage.googleapis.com/v1beta/files/abc-123", "displayName": "clip one.mp4"}, "videoMetadata": {"startOffset": "10s", "endOffset": "20s", "fps": 2}},
+      {"file_data": {"file_uri": "https://www.youtube.com/watch?v=abc"}},
+      {"text": "And with a note", "partMetadata": {"source": "the archive"}}
+    ]},
+    {"role": "model", "parts": [
+      {"text": "They want the weather.", "thought": true},
+      {"functionCall": {"id": "call_1", "name": "look_up", "args": {"<****>": "<****>", "days": 3}}, "thoughtSignature": "CgYIARIAGgA="},
+      {"functionCall": {"name": "other", "partialArgs": [{"jsonPath": "$.<****>", "stringValue": "Rome is", "willContinue": true}, {"jsonPath": "$.days", "numberValue": 3}], "willContinue": false}},
+      {"executableCode": {"language": "PYTHON", "code": "print(1)"}},
+      {"codeExecutionResult": {"outcome": "OUTCOME_OK", "output": "1 line"}},
+      {"toolCall": {"toolType": "GOOGLE_SEARCH_WEB", "id": "tc_1", "args": {"queries": ["weather in Oslo"]}}},
+      {"toolResponse": {"toolType": "GOOGLE_SEARCH_WEB", "id": "tc_1", "response": {"search_suggestions": "a b"}}}
+    ]},
+    {"role": "function", "parts": [
+      {"functionResponse": {"id": "call_1", "name": "look_up", "response": {"temperature": 7, "sky": "clear all day"}, "parts": [{"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo="}}, {"fileData": {"fileUri": "gs://bucket/map.png", "mimeType": "image/png"}}], "willContinue": false, "scheduling": "SILENT"}}
+    ]}
+  ],
+  "tools": [
+    {
+      "functionDeclarations": [
+        {"name": "look_up", "description": "Weather of a <****>", "parameters": {"type": "OBJECT", "properties": {"<****>": {"type": "STRING", "description": "A <****>"}}, "required": ["<****>"]}, "behavior": "BLOCKING"},
+        {"name": "other", "parametersJsonSchema": {"type": "object"}, "responseJsonSchema": {"type": "string"}}
+      ],
+      "googleSearch": {"timeRangeFilter": {"startTime": "2026-01-01T00:00:00Z"}, "searchTypes": {"webSearch": {}}}
+    },
+    {"codeExecution": {}},
+    {"url_context": {}},
+    {"googleSearchRetrieval": {"dynamicRetrievalConfig": {"mode": "MODE_DYNAMIC", "dynamicThreshold": 0.5}}},
+    {"computerUse": {"environment": "ENVIRONMENT_BROWSER", "excludedPredefinedFunctions": ["drag_and_drop"]}},
+    {"fileSearch": {"fileSearchStoreNames": ["fileSearchStores/store-1"], "topK": 3, "metadataFilter": "author = \"Ada L.\""}},
+    {"mcpServers": [{"name": "mail box", "streamableHttpTransport": {"url": "https://mail.example.com/mcp", "headers": {"X-Token": "token"}}}]},
+    {"googleMaps": {"enableWidget": false}},
+    {"retrieval": {"vertexAiSearch": {"datastore": "projects/p/locations/l/collections/c/dataStores/d"}}},
+    {"enterpriseWebSearch": {}}
+  ],
+  "toolConfig": {
+    "functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": ["look_up"]},
+    "retrievalConfig": {"languageCode": "en", "latLng": {"latitude": 59.9, "longitude": 10.7}},
+    "includeServerSideToolInvocations": true
+  },
+  "safetySettings": [{"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"}],
+  "generationConfig": {
+    "candidateCount": 1,
+    "stopSequences": ["END OF", "fin"],
+    "maxOutputTokens": 4000,
+    "temperature": 1.0,
+    "topP": 0.9,
+    "topK": 40,
+    "seed": 7,
+    "responseMimeType": "application/json",
+    "responseSchema": {"type": "OBJECT", "properties": {"<*****>": {"type": "INTEGER", "description": "How many"}}},
+    "responseJsonSchema": {"type": "object", "title": "The <*****>"},
+    "_responseJsonSchema": {"type": "object", "title": "Of old"},
+    "responseFormat": {"text": {"mimeType": "application/json", "schema": {"type": "object", "title": "The newest"}}},
+    "presencePenalty": 0.1,
+    "frequencyPenalty": 0.1,
+    "responseLogprobs": true,
+    "logprobs": 2,
+    "enableEnhancedCivicAnswers": false,
+    "responseModalities": ["TEXT", "AUDIO"],
+    "speechConfig": {
+      "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}},
+      "multiSpeakerVoiceConfig": {"speakerVoiceConfigs": [{"speaker": "Dr. Ada", "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Puck"}}}]},
+      "languageCode": "en-US"
+    },
+    "thinkingConfig": {"includeThoughts": true, "thinkingBudget": 1024, "thinkingLevel": "LOW"},
+    "imageConfig": {"aspectRatio": "16:9", "imageSize": "2K", "imageOutputOptions": {"mimeType": "image/jpeg", "compressionQuality": 75}},
+    "mediaResolution": "MEDIA_RESOLUTION_LOW",
+    "audioTimestamp": false
+  },
+  "cachedContent": "cachedContents/abc-123",
+  "serviceTier": "standard",
+  "store": false,
+  "continuationToken": "CgYIARIAGgA=",
+  "labels": {"team": "north or south"}
+}

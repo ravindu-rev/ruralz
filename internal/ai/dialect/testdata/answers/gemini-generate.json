@@ -1,0 +1,53 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {"text": "Which lamp?", "thought": true},
+          {"text": "The amber\tlamp", "thoughtSignature": "EqQBCgIYAhIM"},
+          {"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo=", "displayName": "lamp plot"}},
+          {"executableCode": {"id": "ec-1", "language": "PYTHON", "code": "print('amber')"}},
+          {"codeExecutionResult": {"id": "ec-1", "outcome": "OUTCOME_OK", "output": "amber\n"}},
+          {"toolCall": {"id": "tc-1", "toolType": "GOOGLE_SEARCH_WEB", "args": {"queries": ["amber lamp"]}}},
+          {"toolResponse": {"id": "tc-1", "toolType": "GOOGLE_SEARCH_WEB", "response": {"search_suggestions": "warm lamps"}}},
+          {"fileData": {"mimeType": "video/mp4", "fileUri": "https://example.com/lamp.mp4"}},
+          {"functionCall": {"id": "fc-2", "name": "find_port", "args": {"city": "amber", "deep": [true, null, 4111]}}, "thoughtSignature": "CtQBAVSoXO7k"}
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "finishMessage": "Model chose to stop",
+      "safetyRatings": [{"category": "HARM_CATEGORY_HARASSMENT", "probability": "NEGLIGIBLE", "blocked": false}],
+      "citationMetadata": {"citationSources": [{"startIndex": 0, "endIndex": 9, "uri": "https://example.com/lamps", "license": "mit"}]},
+      "tokenCount": 30,
+      "groundingMetadata": {
+        "webSearchQueries": ["amber lamp"],
+        "searchEntryPoint": {"renderedContent": "<b>amber lamp</b>", "sdkBlob": "W3siYSI6MX1d"},
+        "groundingChunks": [{"web": {"uri": "https://example.com/lamps", "title": "All lamps"}}],
+        "groundingSupports": [{"segment": {"startIndex": 0, "endIndex": 9, "text": "The amber"}, "groundingChunkIndices": [0], "confidenceScores": [0.9]}],
+        "retrievalMetadata": {"googleSearchDynamicRetrievalScore": 0.96}
+      },
+      "avgLogprobs": -0.12,
+      "logprobsResult": {
+        "topCandidates": [{"candidates": [{"token": "The", "tokenId": 651, "logProbability": -0.01}]}],
+        "chosenCandidates": [{"token": "The", "tokenId": 651, "logProbability": -0.01}]
+      },
+      "urlContextMetadata": {"urlMetadata": [{"retrievedUrl": "https://example.com/lamps", "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_SUCCESS"}]},
+      "index": 0
+    }
+  ],
+  "promptFeedback": {"safetyRatings": [{"category": "HARM_CATEGORY_HATE_SPEECH", "probability": "LOW"}]},
+  "usageMetadata": {
+    "promptTokenCount": 1000,
+    "cachedContentTokenCount": 600,
+    "candidatesTokenCount": 30,
+    "toolUsePromptTokenCount": 70,
+    "thoughtsTokenCount": 45,
+    "totalTokenCount": 1145,
+    "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 1000}]
+  },
+  "modelVersion": "gemini-4-carbon",
+  "responseId": "lyH5aJ3eF6Ccz7IP0sKp-Qw",
+  "createTime": "2026-12-26T11:00:00Z",
+  "modelStatus": {"modelStage": "LEGACY", "retirementTime": "2027-06-01T00:00:00Z", "message": "Retires in June"}
+}

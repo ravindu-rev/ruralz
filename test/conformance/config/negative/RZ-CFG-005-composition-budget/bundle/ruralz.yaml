@@ -1,0 +1,69 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: llm
+spec:
+  protocol: ai
+  ai:
+    surface: openai
+    models:
+      - name: support-chat
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: support-chat
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: local
+      model: small
+  limits:
+    maxOutputTokens: 512
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: local
+spec:
+  dialect: ollama
+  baseUrl: https://models.shop.example
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: digest
+spec:
+  match:
+    path: {exact: /digest}
+  policies:
+    - name: token-budget
+  composition:
+    mode: sequential
+    steps:
+      - name: summary
+        upstream: llm
+        method: POST
+        path: /v1/chat/completions
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: token-budget
+spec:
+  type: ai.token-budget
+  config:
+    limits:
+      - tokens: 100000
+        window: 1h

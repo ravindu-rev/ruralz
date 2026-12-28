@@ -263,8 +263,12 @@ func TestRunAgainstHTTP(t *testing.T) {
 		t.Errorf("offered %d success %d statuses %v over %d connections", res.Offered, res.Outcomes[Success], res.Statuses, srv.conns.Load())
 	}
 
+	due := fk.Now().Add(time.Second)
 	g = start(t, newTarget(t, HTTPConfig{URL: srv.url + "/hang"}), Config{Rate: 1, Duration: time.Second, Timeout: time.Second, Clock: fk})
-	waitFor(t, "the request's timeout to be armed", func() bool { return fk.Pending() == 1 })
+	// The generator's own timer is armed for a moment, too.
+	if err := fk.BlockUntilDue(t.Context(), due); err != nil {
+		t.Fatal(err)
+	}
 	fk.Advance(time.Second)
 	res, err := g.Wait()
 	if err != nil {

@@ -16,7 +16,8 @@
 // admission. [URIDigest] gives U from the request as it arrived, its
 // query's escapes normalized; [PartitionDigest] gives P from the Route
 // name and the partition value: config.key's result, else the principal
-// of an authenticated request, else "". [Names] is a stored response's
+// of an authenticated request, else "". Requests the Node makes for a
+// Filter have partitions of their own. [Names] is a stored response's
 // Vary names, the partition's n, and [Variant] the variant digest V of a
 // request under them; V is computed from the names the Node last learned
 // for the URI, kept in an LRU of [MaxLearnedURIs] URIs (65,536, target).
@@ -33,45 +34,64 @@
 // records; otherwise the request misses, uri-miss or vary-miss, and the
 // Node learns the partition's names.
 //
-// A stored response serves as revalidate.Freshness.Use decides: fresh as
-// a hit; stale inside stale-while-revalidate or the request's max-stale
-// at once, queuing a background revalidation (revalidate.Revalidator); or
+// A stored response serves as revalidate.Freshness.Use decides: fresh as a
+// hit; stale inside stale-while-revalidate or the request's max-stale at
+// once, queuing a background revalidation (revalidate.Revalidator); or
 // after a request-path validation, which forwards the stored validators in
 // place of the client's own preconditions and Range. A credentialed entry
 // is never revalidated in the background: it validates on the request
-// path. A hit reserves its size from limits.maxBufferedBytes first, else
-// the request bypasses the cache. A served response is filter.Response
-// Cached, so onResponse runs every Policy on it: a 304 when the client's
-// own preconditions validate its copy, a 206 for one satisfiable byte
-// range, else the stored response, each with Age; an unsatisfiable range
-// is 416 RZ-RT-026. After a validation, Substitute serves the stored
-// response a selecting 304 freshened, whose refresh Finish queues, or,
-// under stale-if-error, the stored response in place of a 500, 502, 503 or
-// 504. A request with only-if-cached that no stored response serves gets
-// 504 RZ-RT-018 and is never forwarded.
+// path. A served response is filter.Response Cached, so onResponse runs
+// every Policy on it: a 304 when the client's own preconditions validate
+// its copy, a 206 for one satisfiable byte range, else the stored
+// response, each with Age; an unsatisfiable range is 416 RZ-RT-026. Where a
+// Policy of the Route reads the body of the response (filter.Received.Whole)
+// no Range applies, since the stored body has not passed that Policy and a
+// part of it never would. After a validation, Substitute serves the stored
+// response a selecting 304 freshened, whose refresh Finish queues, or, under
+// stale-if-error, the stored response in place of a 500, 502, 503 or 504. A
+// request with only-if-cached that no stored response serves gets 504
+// RZ-RT-018 and is never forwarded.
 //
-// A request with a body, no-store, a config.key that fails to evaluate or
-// an authenticated request without a principal bypasses the cache. A
+// A request with a body, no-store, a config.key that fails to evaluate, an
+// authenticated request without a principal or a request that the protocol of its
+// Route keeps out of the cache (filter.Received.Uncached) bypasses it. A
 // failed lookup is the State Store's RZ-STS failure under the Policy's
 // failureMode, recorded as a bypass.
 //
 // # Misses and stores
 //
 // Concurrent GET misses of one key on one Node share the first one's fetch
-// through a coalesce.Table keyed by the partition and the token the
-// lookup read; a HEAD or Range miss only follows, and a request asking
-// for revalidation takes no part. In onResponse a forwarded GET's leg
-// response, as the leg delivered it, is stored when it is storable with
-// TTL left: the entry ([MaxEntry], 128 KiB, target) is encoded without its
-// body and a tee copies the body into the room left; encoded header blocks
-// and saved request alone past MaxEntry count size_limit. Finish publishes
-// the complete response to the flight and queues the store on the
-// post-commit queue, under the lookup's token or creating the generation
-// key with a fresh one, when the memory rules admit its bytes (else
-// memory). The saved request keeps no credentials: a request that carried
-// Authorization, Proxy-Authorization, Cookie or an auth.api-key field, or
-// that auth.api-key or auth.basic authenticated, stores a credentialed
-// entry.
+// through a coalesce.Table keyed by the partition and the token the lookup
+// read; a HEAD miss only follows, as does one for a Range that applies, and
+// a request asking for revalidation takes no part. In onResponse a
+// forwarded GET's leg response, as the leg delivered it, is stored when it
+// is storable with TTL left: the entry ([MaxEntry], 128 KiB, target) is
+// encoded without its body and a tee copies the body into the room left;
+// encoded header blocks and saved request alone past MaxEntry count
+// size_limit. Finish publishes the complete response to the flight and
+// queues the store on the post-commit queue, under the lookup's token or
+// creating the generation key with a fresh one, when the memory rules admit
+// its bytes (else memory). The saved request is what the leg sent, its path
+// and its query string as the request Phases left them, with the path that the
+// client asked for beside it where the two differ; the response of a
+// composition names no Upstream, so a replay runs the whole Route
+// (filter.Replayer). It keeps no credentials: a request that carried
+// Authorization, Proxy-Authorization, Cookie or an auth.api-key field, or that
+// auth.api-key or auth.basic authenticated, stores a credentialed entry.
+//
+// # Memory
+//
+// Each copy of an entry that a request holds is reserved from
+// limits.maxBufferedBytes until Finish: the stored response that its lookup
+// found, whether it serves or validates it, else the request bypasses the
+// cache; the entry of the leader whose body a follower reuses, else the
+// follower fetches alone; and the encoded entry that a store or a refresh
+// queues, else there is no store, counted buffer_budget. An entry has at
+// most [MaxEntry], which is what a lookup reads before it knows the size,
+// and the tee reserves its own copy. What outlives the request has bounds
+// of its own: the hot-entry layer, the store class of the post-commit
+// queue, and one entry for each of the background revalidations that are
+// queued or running.
 //
 // # Invalidation
 //

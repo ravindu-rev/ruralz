@@ -272,11 +272,11 @@ func TestUnserved(t *testing.T) {
 		},
 		{
 			"a kind the apiVersion does not serve", `{"apiVersion":"ruralz/v1alpha1","kind":"Rout","metadata":{"name":"r"},"spec":{}}`,
-			`r.yaml:1:40 error RZ-CFG-007 Rout/r kind: kind "Rout" is not served by apiVersion "ruralz/v1alpha1"`,
+			`r.yaml:1:39 error RZ-CFG-007 Rout/r kind: kind "Rout" is not served by apiVersion "` + v1 + `"`,
 		},
 		{
 			"a long kind is clipped", `{"apiVersion":"ruralz/v1alpha1","kind":"` + long + `","metadata":{"name":"r"},"spec":{}}`,
-			`r.yaml:1:40 error RZ-CFG-007 ` + long[:maxShown] + `.../r kind: kind "` + long[:maxShown] + `..." is not served by apiVersion "ruralz/v1alpha1"`,
+			`r.yaml:1:39 error RZ-CFG-007 ` + long[:maxShown] + `.../r kind: kind "` + long[:maxShown] + `..." is not served by apiVersion "` + v1 + `"`,
 		},
 		{
 			"an apiVersion holding a newline is quoted", `{"apiVersion":"ruralz/v1\nalpha1","kind":"Route","metadata":{"name":"r"},"spec":{}}`,
@@ -284,7 +284,7 @@ func TestUnserved(t *testing.T) {
 		},
 		{
 			"a kind holding a newline is quoted", `{"apiVersion":"ruralz/v1alpha1","kind":"Ro\nute","metadata":{"name":"r"},"spec":{}}`,
-			`r.yaml:1:40 error RZ-CFG-007 "Ro\nute"/r kind: kind "Ro\nute" is not served by apiVersion "ruralz/v1alpha1"`,
+			`r.yaml:1:39 error RZ-CFG-007 "Ro\nute"/r kind: kind "Ro\nute" is not served by apiVersion "` + v1 + `"`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,7 +302,7 @@ func TestUnserved(t *testing.T) {
 			Root: &tree.Node{Kind: tree.KindMap, Members: []tree.Member{{Key: "kind", Value: &tree.Node{Kind: tree.KindString, Text: "Rout"}}}},
 		}
 		ds := New(Options{Schemas: schemas(t), Files: files}).Apply(res)
-		want := `r.yaml:3:1 error RZ-CFG-007 Rout/r kind: kind "Rout" is not served by apiVersion "ruralz/v1alpha1"`
+		want := `r.yaml:3:1 error RZ-CFG-007 Rout/r kind: kind "Rout" is not served by apiVersion "` + v1 + `"`
 		if got := texts(ds); !slices.Equal(got, []string{want}) {
 			t.Errorf("diagnostics = %q, want %q", got, want)
 		}
@@ -318,8 +318,8 @@ func TestUnserved(t *testing.T) {
 // A use with a default, a defined variable, an expression inside the
 // malformed one and a forbidden position take none.
 func TestMalformedUndefined(t *testing.T) {
-	malformed := "r.yaml:1:106 error RZ-CFG-005 Route/r spec.match.path.prefix: malformed substitution (%s); write $${ for a literal ${"
-	undefined := `r.yaml:1:106 error RZ-CFG-010 Route/r spec.match.path.prefix: variable "%s" is not defined and has no default`
+	malformed := "r.yaml:1:105 error RZ-CFG-005 Route/r spec.match.path.prefix: malformed substitution (%s); write $${ for a literal ${"
+	undefined := `r.yaml:1:105 error RZ-CFG-010 Route/r spec.match.path.prefix: variable "%s" is not defined and has no default`
 	f := func(format, arg string) string { return strings.Replace(format, "%s", arg, 1) }
 	for _, tc := range []struct {
 		name, text string

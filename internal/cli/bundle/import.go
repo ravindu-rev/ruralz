@@ -84,7 +84,10 @@ func (c *importCommand) Run(ctx context.Context, sio command.IO, args []string) 
 	if err != nil {
 		return importLoadError(sio, file, err)
 	}
-	b := openapi.Import(doc, openapi.ImportOptions{Server: c.server})
+	b, err := openapi.Import(doc, openapi.ImportOptions{Server: c.server, Converters: inv.p.Converters()})
+	if err != nil {
+		return command.NoResult(err)
+	}
 	for _, w := range b.Warnings {
 		_, _ = sio.Stderr.Write([]byte("warning: " + w.String() + "\n"))
 	}

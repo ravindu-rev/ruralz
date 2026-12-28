@@ -23,7 +23,8 @@ const (
 // Tee is the store side of the Response Cache: a copy of the response kept
 // while it streams on to the client. Its backing array is reserved from the
 // budget (Gate kind) in whole increments before it is allocated, so the
-// reservation always covers the memory the copy holds. Past its limit or
+// reservation always covers the memory the copy holds, while a larger array
+// takes its place included (Budget.Beside). Past its limit or
 // when the budget refuses an increment, it stops copying, returns its
 // reservation at once, counts ruralz_cache_store_skipped_total with reason
 // size_limit or buffer_budget, and never fails the response. It implements
@@ -101,10 +102,7 @@ func (t *Tee) grow(n int64) bool {
 	if got == 0 {
 		return false
 	}
-	t.held += got
-	nb := append(t.bud.array(t.held*Increment), t.b...)
-	t.bud.recycle(t.b)
-	t.b = nb
+	t.bud.enlarge(&t.b, &t.held, got, t.stripe)
 	return true
 }
 
@@ -151,11 +149,12 @@ func (t *Tee) markStopped() {
 
 // drop returns the reservation and recycles the array.
 func (t *Tee) drop() {
-	if t.bud != nil {
-		t.bud.release(Gate, t.held, t.stripe)
-		t.bud.recycle(t.b)
-	}
+	b, held := t.b, t.held
 	t.b, t.held = nil, 0
+	if t.bud != nil {
+		t.bud.recycle(b)
+		t.bud.release(Gate, held, t.stripe)
+	}
 }
 
 // Complete records that the response body reached its end; only a complete

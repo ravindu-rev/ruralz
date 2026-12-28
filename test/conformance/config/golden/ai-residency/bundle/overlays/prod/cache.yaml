@@ -1,0 +1,16 @@
+# A Semantic Cache beside candidates in two Regions, and prompts on the spans of
+# the model with one class.
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: support-chat
+spec:
+  policies:
+    - name: answers
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: support-chat-eu
+spec:
+  captureContent: true

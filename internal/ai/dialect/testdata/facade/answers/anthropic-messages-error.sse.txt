@@ -1,0 +1,9 @@
+stream true
+frame 0 message_start
+frame 1 error
+	failure pre_content, status 0, code "overloaded_error"
+end
+content false, ended true, complete true, refused false
+stop error "overloaded_error"
+usage partial: {Input:25 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:1 Reasoning:0 WebSearches:0 WebFetches:0}
+

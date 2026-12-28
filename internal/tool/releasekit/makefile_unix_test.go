@@ -16,9 +16,9 @@ import (
 )
 
 // makeFixture is a small repository with the real Makefile, whose recipes
-// run stand-ins for go, cargo, docker, cosign, syft, scorecard and pnpm that
-// log their command lines. One whose command line holds the variable FAIL
-// fails.
+// run stand-ins for go, cargo, docker, cosign, syft, scorecard, node, npm and
+// pnpm that log their command lines. One whose command line holds the variable
+// FAIL fails.
 type makeFixture struct {
 	t *testing.T
 	// root is the repository, at commit, and bin the stand-ins' directory;
@@ -41,19 +41,31 @@ func newMakeFixture(t *testing.T) *makeFixture {
 		f.standIn(tool)
 	}
 	writeFile(t, filepath.Join(f.root, "Makefile"), readRepo(t, "Makefile")+f.console())
-	writeFile(t, filepath.Join(f.root, ".gitignore"), "/dist/\n/bin/\n/log\n")
+	writeFile(t, filepath.Join(f.root, ".gitignore"), "/dist/\n/bin/\n/log\n/sdk/typescript/dist/\n")
 	writeFile(t, filepath.Join(f.root, "LICENSE"), "license\n")
 	writeFile(t, filepath.Join(f.root, "go.mod"), "module m\n")
 	writeFile(t, filepath.Join(f.root, "go.sum"), "")
 	writeFile(t, filepath.Join(f.root, "sdk", "go", "go.mod"), "module m\n")
 	writeFile(t, filepath.Join(f.root, "sdk", "rust", "Cargo.toml"), "[package]\n")
+	writeFile(t, filepath.Join(f.root, "sdk", "typescript", "package.json"), "{}\n")
+	writeFile(t, filepath.Join(f.root, "sdk", "typescript", "engine", "wasi-sdk-version"), "35.0\n")
 	// deploy/grafana, and its committed copy in the Helm chart.
 	for _, dir := range []string{"deploy/grafana", chartSource + "/files/grafana"} {
 		writeFile(t, filepath.Join(f.root, filepath.FromSlash(dir), "dashboards", "nodes.json"), "{}\n")
 		writeFile(t, filepath.Join(f.root, filepath.FromSlash(dir), "rules", "nodes.rules.yaml"), "groups: []\n")
 	}
-	// make installs the pinned tools of bin/ through this script.
-	writeFile(t, filepath.Join(f.root, "scripts", "install-tools.sh"), "mkdir -p bin && for tool; do cp \""+filepath.Join(f.bin, "go")+"\" \"bin/$tool\"; done\n")
+	// make installs the pinned tools of bin/ through this script, npm with
+	// node.
+	writeFile(t, filepath.Join(f.root, "scripts", "install-tools.sh"), `mkdir -p bin
+for tool; do
+	case "$tool" in
+	node) names="node npm" ;;
+	wasi-sdk) names="wasi-sdk/bin/clang" ;;
+	*) names=$tool ;;
+	esac
+	for name in $names; do mkdir -p "$(dirname "bin/$name")"; cp "`+filepath.Join(f.bin, "go")+`" "bin/$name"; done
+done
+`)
 	writeFile(t, filepath.Join(f.root, "internal", "console", "dist", "index.html"), "placeholder\n")
 	gitIn(t, f.root, "init", "--quiet")
 	f.commitAll()
@@ -85,7 +97,7 @@ set -eu
 tool=$(basename "$0")
 line="$tool $*"
 line=${line//$ROOT\//}
-last=; dir=; out=; target=; notices=
+last=; dir=; out=; target=; notices=; pack=
 args=("$@")
 for ((i = 0; i < $#; i++)); do
 	case "${args[i]}" in
@@ -93,6 +105,7 @@ for ((i = 0; i < $#; i++)); do
 	-dir) dir=${args[i + 1]} ;;
 	-o | -out | --output) out=${args[i + 1]} ;;
 	--target-dir) target=${args[i + 1]} ;;
+	--pack-destination) pack=${args[i + 1]} ;;
 	cyclonedx-json@1.7=*) last=${args[i]#*=} ;;
 	esac
 done
@@ -104,13 +117,19 @@ case "$line" in
 "go run ./internal/tool/releasekit push-chart "*) echo ghcr.io/ravindu-rev/charts/ruralz@sha256:chart ;;
 "go run ./internal/tool/releasekit package "*) mkdir -p "$out"; echo a >"$out/a.tar.gz"; echo z >"$out/z.zip" ;;
 "go run ./internal/tool/releasekit checksums "*) cd "$dir" && sha256sum a.tar.gz z.zip >SHA256SUMS ;;
-"go run ./internal/tool/releasekit pdk-package "*) mkdir -p "$out"; echo c >"$out/ruralz-pdk-1.0.0.crate" ;;
+"go run ./internal/tool/releasekit pdk-package "*) mkdir -p "$out"; echo c >"$out/ruralz-pdk-1.0.0.crate"; echo n >"$out/ruralz-pdk-1.0.0.tgz" ;;
 "scorecard "*) [[ -n "${NO_RESULT:-}" ]] || echo '{}' >"$out" ;;
 "cargo metadata "*) echo '{}' ;;
 "go run ./internal/tool/depgate "*)
 	[[ "$line" != *" -cargo - "* ]] || cat >/dev/null
 	[[ -z "$notices" ]] || { mkdir -p "$notices"; echo notice >"$notices/NOTICE"; echo texts >"$notices/THIRD_PARTY_LICENSES"; } ;;
 "cargo package "*) mkdir -p "$target/package"; echo c >"$target/package/ruralz-pdk-1.0.0.crate" ;;
+"cargo clippy "* | "cargo build "*)
+	line="$line in ${PWD#"$ROOT"/} by ${CC_wasm32_unknown_unknown#"$ROOT"/} and ${AR_wasm32_unknown_unknown#"$ROOT"/}"
+	release="$target/wasm32-unknown-unknown/release"; mkdir -p "$release"; echo engine >"$release/engine.wasm"; chmod 755 "$release/engine.wasm" ;;
+"pnpm --dir sdk/typescript exec tsc") mkdir -p "$ROOT/sdk/typescript/dist"; echo js >"$ROOT/sdk/typescript/dist/index.js" ;;
+"npm pack "*) echo n >"$pack/ruralz-pdk-1.0.0.tgz"; line="$line in ${PWD#"$ROOT"/}" ;;
+"node --test") line="$line in ${PWD#"$ROOT"/}" ;;
 "pnpm "*) echo '{}' ;;
 esac
 [[ -z "$last" ]] || echo '{}' >"$last"
@@ -166,7 +185,7 @@ func TestMakefileNamesTheArtifacts(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"IMAGES": strings.Join(images, " "), "IMAGE_REGISTRY": imageRegistry, "IMAGE_PLATFORMS": strings.Join(imagePlatforms(), " "),
-		"CHART": chartSource, "GO_PDK": goPDKDir, "RUST_PDK": rustPDKDir, "SCORECARD_REPO": strings.TrimPrefix(repoURL, "https://"),
+		"CHART": chartSource, "GO_PDK": goPDKDir, "RUST_PDK": rustPDKDir, "TS_PDK": typeScriptPDKDir, "SCORECARD_REPO": strings.TrimPrefix(repoURL, "https://"),
 	} {
 		m := regexp.MustCompile(`(?m)^` + name + ` := (.*)$`).FindStringSubmatch(makefile)
 		if m == nil || m[1] != want {
@@ -441,18 +460,67 @@ func TestMakeReleasePackage(t *testing.T) {
 		}))
 }
 
-// pdkMetadata is the cargo command that lists what the Rust PDK ships.
-const pdkMetadata = "cargo metadata --locked --format-version 1 --all-features --filter-platform wasm32-unknown-unknown --filter-platform wasm32v1-none"
+// pdkMetadata is the cargo command that lists what the Rust PDK ships, and
+// engineMetadata the one that lists what the engine of the TypeScript PDK
+// does.
+const (
+	pdkMetadata    = "cargo metadata --locked --format-version 1 --all-features --filter-platform wasm32-unknown-unknown --filter-platform wasm32v1-none"
+	engineMetadata = "cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown"
+)
 
-// inPipeOrder puts the cargo command that writes a pipe before the depgate
+// inPipeOrder puts each cargo command that writes a pipe before the depgate
 // that reads it, as the two log in either order.
 func inPipeOrder(commands []string) []string {
 	for i := 1; i < len(commands); i++ {
-		if commands[i] == pdkMetadata && strings.Contains(commands[i-1], "depgate -cargo -") {
-			commands[i-1], commands[i] = commands[i], commands[i-1]
+		reader := commands[i-1]
+		if !strings.Contains(reader, "depgate -cargo -") {
+			continue
+		}
+		if ofEngine := strings.Contains(reader, " -npm "); commands[i] == pdkMetadata && !ofEngine || commands[i] == engineMetadata && ofEngine {
+			commands[i-1], commands[i] = commands[i], reader
 		}
 	}
 	return commands
+}
+
+// buildPDKTypeScript are the commands of make pdk-typescript.
+func buildPDKTypeScript() []string {
+	const by = " in sdk/typescript/engine by bin/wasi-sdk/bin/clang and bin/wasi-sdk/bin/llvm-ar"
+	return []string{
+		"pnpm --dir sdk/typescript install --frozen-lockfile",
+		"pnpm --dir sdk/typescript exec prettier --config .prettierrc.json --check . ../../test/conformance/plugin/testdata/typescript ../../internal/cli/plugin/typescript/bundle.mjs",
+		"cargo clippy --locked --release --target-dir dist/engine -- -D warnings" + by,
+		"cargo build --locked --release --target-dir dist/engine" + by,
+		"pnpm --dir sdk/typescript exec tsc",
+		"node --test in sdk/typescript",
+	}
+}
+
+// TestMakePDKTypeScript: make pdk-typescript builds the TypeScript PDK with
+// the pinned tools into a dist/ that holds nothing of an earlier build, and
+// tests what it built. The integration tests, some of which skip without it,
+// run after it and not when it fails.
+func TestMakePDKTypeScript(t *testing.T) {
+	f := newMakeFixture(t)
+	dist := filepath.Join(f.root, "sdk", "typescript", "dist")
+	writeFile(t, filepath.Join(dist, "old.js"), "an earlier build\n")
+	got, out := f.make(true, nil, "pdk-typescript")
+	wantCommands(t, got, buildPDKTypeScript())
+	if !strings.Contains(out, "pdk-typescript: the engine is 7 bytes\n") {
+		t.Errorf("the size of the engine goes unsaid: %s", out)
+	}
+	if got, want := filesBelow(t, dist), []string{"engine.wasm", "index.js"}; !slices.Equal(got, want) {
+		t.Errorf("dist/ holds %q, want %q", got, want)
+	}
+	if info, err := os.Stat(filepath.Join(dist, "engine.wasm")); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("engine.wasm: %v, %v; want the mode of a file no program runs", info, err)
+	}
+
+	tests := "go test -race -shuffle=on -tags integration,netgo,osusergo -timeout 30m ./..."
+	got, _ = f.make(true, nil, "integration")
+	wantCommands(t, got, append(buildPDKTypeScript(), tests))
+	got, _ = f.make(false, []string{"FAIL=cargo clippy"}, "integration")
+	wantCommands(t, got, buildPDKTypeScript()[:3])
 }
 
 // TestMakeSupplyChain: the gates of the module come first, then what each
@@ -464,6 +532,7 @@ func TestMakeSupplyChain(t *testing.T) {
 		"go mod verify", "govulncheck ./...", "go run ./internal/tool/depgate", "go mod verify", "govulncheck ./...",
 		"go run ./internal/tool/depgate -gomod sdk/go -check sdk/go",
 		pdkMetadata, "go run ./internal/tool/depgate -cargo - -check sdk/rust",
+		engineMetadata, "go run ./internal/tool/depgate -cargo - -npm sdk/typescript -check sdk/typescript",
 	}
 	const next = "go run ./internal/tool/releasekit pdk-next"
 	got, _ := f.make(true, nil, "supply-chain")
@@ -487,7 +556,7 @@ func TestMakeGenerate(t *testing.T) {
 	if _, out := f.make(false, nil, "generate"); !strings.Contains(out, "untracked generated files: sdk/go/LICENSE") {
 		t.Errorf("new legal files pass uncommitted: %s", out)
 	}
-	for _, dir := range []string{goPDKDir, rustPDKDir} {
+	for _, dir := range []string{goPDKDir, rustPDKDir, typeScriptPDKDir} {
 		for name, want := range map[string]string{licenseMember: "license\n", noticeMember: "notice\n", thirdPartyMember: "texts\n"} {
 			if got := string(readBack(t, filepath.Join(f.root, dir, name))); got != want {
 				t.Errorf("%s/%s is %q, want %q", dir, name, got, want)
@@ -499,7 +568,8 @@ func TestMakeGenerate(t *testing.T) {
 	if want := []string{
 		"go run ./internal/tool/depgate -gomod sdk/go -notices dist/pdk-notices/go",
 		pdkMetadata, "go run ./internal/tool/depgate -cargo - -notices dist/pdk-notices/rust",
-	}; len(got) < 3 || !slices.Equal(inPipeOrder(got)[len(got)-3:], want) {
+		engineMetadata, "go run ./internal/tool/depgate -cargo - -npm sdk/typescript -notices dist/pdk-notices/typescript",
+	}; len(got) < len(want) || !slices.Equal(inPipeOrder(got)[len(got)-len(want):], want) {
 		t.Errorf("commands %q do not end with %q", got, want)
 	}
 	writeFile(t, filepath.Join(f.root, rustPDKDir, noticeMember), "stale\n")
@@ -528,23 +598,34 @@ func TestMakeGenerate(t *testing.T) {
 }
 
 // TestMakeReleasePDK: the pdk part gates what each PDK ships against its
-// committed legal files, lets cargo build the crate from its package and
-// audits both packages. A release packages committed files only and asks
-// crates.io about the crate; neither publishes. An unknown part is refused.
+// committed legal files, lets cargo build the crate from its package, builds
+// the TypeScript PDK anew and lets npm pack it, and audits the three packages.
+// A release packages committed files only and asks crates.io about the crate
+// and npm about the npm package; neither publishes. An unknown part is
+// refused.
 func TestMakeReleasePDK(t *testing.T) {
 	f := newMakeFixture(t)
 	steps := func(dirty string) []string {
-		return []string{
+		return slices.Concat([]string{
 			"go run ./internal/tool/depgate -gomod sdk/go -check sdk/go",
 			pdkMetadata, "go run ./internal/tool/depgate -cargo - -check sdk/rust",
+			engineMetadata, "go run ./internal/tool/depgate -cargo - -npm sdk/typescript -check sdk/typescript",
 			"cargo package --locked " + dirty + "--all-features --target wasm32-unknown-unknown --target-dir dist/crate",
-			"go run ./internal/tool/releasekit pdk-package -version 0.2.0 -commit " + f.commit + " -crate dist/crate/package/ruralz-pdk-1.0.0.crate -out dist/pdk",
-		}
+		}, buildPDKTypeScript(), []string{
+			"npm pack --ignore-scripts --no-update-notifier --pack-destination dist/npm in sdk/typescript",
+			"go run ./internal/tool/releasekit pdk-package -version 0.2.0 -commit " + f.commit + " -crate dist/crate/package/ruralz-pdk-1.0.0.crate -npm dist/npm/ruralz-pdk-1.0.0.tgz -out dist/pdk",
+		})
 	}
+	// An earlier build's package of another version is never taken for this
+	// one's.
+	writeFile(t, filepath.Join(f.root, "dist", "npm", "ruralz-pdk-0.9.0.tgz"), "old\n")
 	got, _ := f.make(true, nil, "release-dry-run", "RELEASE_PART=pdk")
 	wantCommands(t, inPipeOrder(got), steps("--allow-dirty "))
 	got, _ = f.make(true, nil, "release", "RELEASE_PART=pdk")
-	wantCommands(t, inPipeOrder(got), append(steps(""), "go run ./internal/tool/releasekit publish-crate -check -crate dist/pdk/ruralz-pdk-1.0.0.crate"))
+	wantCommands(t, inPipeOrder(got), append(steps(""),
+		"go run ./internal/tool/releasekit publish-crate -check -crate dist/pdk/ruralz-pdk-1.0.0.crate",
+		"go run ./internal/tool/releasekit publish-npm -check -package dist/pdk/ruralz-pdk-1.0.0.tgz",
+	))
 
 	for _, target := range []string{"release", "release-dry-run"} {
 		if got, out := f.make(false, nil, target, "RELEASE_PART=crate"); len(got) != 0 || !strings.Contains(out, "RELEASE_PART=crate is not image, chart, scorecard, package or pdk") {

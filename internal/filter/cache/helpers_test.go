@@ -101,18 +101,22 @@ type queued struct {
 }
 
 // testQueue writes every enqueued write to its store at once, recording
-// it; drop makes it refuse.
+// it; drop makes it refuse. offered, when set, is called first.
 type testQueue struct {
-	mu     sync.Mutex
-	store  statestore.Store
-	writes []queued
-	drop   bool
+	mu      sync.Mutex
+	store   statestore.Store
+	writes  []queued
+	drop    bool
+	offered func()
 }
 
 // Enqueue implements statestore.Enqueuer.
 func (q *testQueue) Enqueue(class statestore.WriteClass, w *statestore.Write) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.offered != nil {
+		q.offered()
+	}
 	if q.drop {
 		return false
 	}
@@ -258,6 +262,8 @@ type leg struct {
 	failed int
 	// incomplete stops the tee before the body ends; noTee refuses it.
 	incomplete, noTee bool
+	// composed marks the response of a composition whose last step it is.
+	composed bool
 }
 
 // outcome is what a client received.
@@ -314,7 +320,7 @@ func (h *harness) respond(ctx context.Context, x *filtertest.Exchange, l leg, o 
 		}
 		x.LegStatusV, x.LegHeaderV = l.status, hdr.Clone()
 		x.Msg = &filtertest.Message{Hdr: hdr.Clone(), Code: l.status, Raw: []byte(l.body)}
-		x.VarsV.Upstream = &expr.Upstream{Name: testUpstream}
+		x.VarsV.Upstream = &expr.Upstream{Name: testUpstream, Composed: l.composed}
 		if !l.noTee {
 			x.TeeV = &filtertest.Tee{Body: []byte(l.body), Complete: !l.incomplete}
 		}

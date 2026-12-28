@@ -58,6 +58,24 @@ trust.get, replicas.list, replicas.create and replicas.delete:
     --from-file=token=TOKEN_FILE
 
 Without the token its Jobs fail while a replica waits.
+{{- if and (include "ruralz.conversionWebhook" .) (get .Values.control.config "crd" | default dict).bindings }}
+
+CUSTOM RESOURCE DEFINITIONS
+
+The definitions of the objects that Ruralz Control reads are not in this chart.
+Apply those of the same release: before an install, before an upgrade that adds
+no version of ruralz.io, and after ruralz control finalize of one that adds one.
+
+  kubectl apply -f ruralz-crds.yaml
+
+The API server converts objects from one version to another through the Service
+{{ $release }}-control-webhook, which Ruralz Control names in the definitions
+within a minute. GET /api/v1/sources of port 8090 says how each of them stands.
+Once this release is uninstalled, objects are read in their stored version alone
+until the definitions name no webhook:
+
+  kubectl replace -f ruralz-crds.yaml
+{{- end }}
 {{- $admitted := false }}
 {{- range (get .Values.control.config "enrollment" | default dict).serviceAccounts }}
 {{- if has $subject .subjects }}

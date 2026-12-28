@@ -1,0 +1,21 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 13,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "grpc",
+      "descriptors",
+      "file"
+    ],
+    "message": "file \"../descriptors/orders.binpb\" is not a path below the Bundle root: it holds a .. segment",
+    "hint": "write it relative to the Bundle root, with / separators and no empty, . or .. segment"
+  }
+]

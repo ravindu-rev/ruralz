@@ -1,0 +1,49 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+// The source of cart.binpb, which the Upstream cart pins. In protos/, with a
+// checkout of github.com/googleapis/googleapis beside it:
+//
+//	protoc -I . -I ../googleapis --include_imports \
+//	  --descriptor_set_out=cart.binpb shop/cart/v1/cart.proto
+
+syntax = "proto3";
+
+package shop.cart.v1;
+
+import "google/api/annotations.proto";
+
+// CartService is served over gRPC.
+service CartService {
+  // GetCart returns a cart.
+  rpc GetCart(GetCartRequest) returns (Cart) {
+    option (google.api.http) = {get: "/v1/carts/{cart_id}"};
+  }
+
+  // AddItem puts an article into a cart.
+  rpc AddItem(AddItemRequest) returns (Cart) {
+    option (google.api.http) = {
+      post: "/v1/carts/{cart_id}/items"
+      body: "item"
+    };
+  }
+}
+
+message GetCartRequest {
+  string cart_id = 1;
+}
+
+message AddItemRequest {
+  string cart_id = 1;
+  Item item = 2;
+}
+
+message Cart {
+  string cart_id = 1;
+  repeated Item items = 2;
+}
+
+message Item {
+  string sku = 1;
+  int32 quantity = 2;
+}

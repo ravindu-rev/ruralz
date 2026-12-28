@@ -1,0 +1,59 @@
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: a-openai}
+spec:
+  dialect: openai
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_LLM}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: b-mistral}
+spec:
+  dialect: mistral
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_LLM}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: c-session}
+spec:
+  dialect: bedrock
+  credentials:
+    sigv4:
+      region: eu-central-1
+      source: static
+      accessKeyId: AKIDEXAMPLE
+      secretAccessKey: {secretRef: {provider: env, name: RURALZ_SECRET_AWS}}
+      sessionToken: {secretRef: {provider: env, name: RURALZ_SECRET_SESSION}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: d-session}
+spec:
+  dialect: bedrock
+  credentials:
+    sigv4:
+      region: us-east-1
+      source: static
+      accessKeyId: AKIDEXAMPLE
+      secretAccessKey: {secretRef: {provider: env, name: RURALZ_SECRET_AWS}}
+      sessionToken: {secretRef: {provider: env, name: RURALZ_SECRET_SESSION}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: e-vertex}
+spec:
+  dialect: gemini
+  baseUrl: https://eu-vertex.example
+  credentials:
+    oauth2:
+      tokenUrl: https://login.example/token
+      clientId: gateway
+      clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_CLIENT}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: f-vertex}
+spec:
+  dialect: gemini
+  baseUrl: https://eu-vertex.example
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_CLIENT}}}

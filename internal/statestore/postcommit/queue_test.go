@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,20 +19,22 @@ import (
 
 // Class shorthands.
 const (
-	settleC = statestore.ClassSettle
-	invC    = statestore.ClassInvalidate
-	storeC  = statestore.ClassStore
-	pluginC = statestore.ClassPlugin
+	settleC   = statestore.ClassSettle
+	invC      = statestore.ClassInvalidate
+	storeC    = statestore.ClassStore
+	pluginC   = statestore.ClassPlugin
+	semanticC = statestore.ClassSemantic
 )
 
 // TestDefaultLimits checks the fixed sizes of "Post-commit write queue":
 // 32,000 items and 16 MiB for settlement, 6,400 and 1 MiB for
-// invalidations (the reserved 10%), 16,000 and 64 MiB for stores and
-// 9,600 and 4 MiB for Plugin writes, 64,000 items and 85 MiB in all,
-// eight writers, 64 writes per batch and a 5 s flush at Drain.
+// invalidations, 16,000 and 64 MiB for stores, 9,600 and 4 MiB for Plugin
+// writes and 1,600 and 16 MiB for Semantic Cache stores, 65,600 items and
+// 101 MiB in all, eight writers besides the semantic one, 64 writes per
+// batch, 8 of the semantic class, and a 5 s flush at Drain.
 func TestDefaultLimits(t *testing.T) {
 	l := DefaultLimits()
-	want := [NumClasses]ClassLimit{{32_000, 16 << 20}, {6_400, 1 << 20}, {16_000, 64 << 20}, {9_600, 4 << 20}}
+	want := [NumClasses]ClassLimit{{32_000, 16 << 20}, {6_400, 1 << 20}, {16_000, 64 << 20}, {9_600, 4 << 20}, {1_600, 16 << 20}}
 	if l.Classes != want {
 		t.Errorf("DefaultLimits().Classes = %v, want %v", l.Classes, want)
 	}
@@ -40,14 +43,11 @@ func TestDefaultLimits(t *testing.T) {
 		items += c.Items
 		bytes += c.Bytes
 	}
-	if items != 64_000 || bytes != 85<<20 {
-		t.Errorf("totals = %d items, %d bytes; want 64,000 and 85 MiB", items, bytes)
+	if items != 65_600 || bytes != 101<<20 {
+		t.Errorf("totals = %d items, %d bytes; want 65,600 and 101 MiB", items, bytes)
 	}
-	if l.Classes[invC-1].Items*10 != items {
-		t.Errorf("invalidations hold %d of %d items, not the reserved 10%%", l.Classes[invC-1].Items, items)
-	}
-	if l.Writers != 8 || l.Batch != 64 || l.Flush != 5*time.Second {
-		t.Errorf("writers %d, batch %d, flush %v; want 8, 64, 5s", l.Writers, l.Batch, l.Flush)
+	if l.Writers != 8 || l.Batch != 64 || l.SemanticBatch != 8 || l.Flush != 5*time.Second {
+		t.Errorf("writers %d, batches %d and %d, flush %v; want 8, 64 and 8, 5s", l.Writers, l.Batch, l.SemanticBatch, l.Flush)
 	}
 	if DefaultLimits() != l {
 		t.Error("DefaultLimits is not a pure function")
@@ -60,10 +60,10 @@ func TestLimitsWithDefaults(t *testing.T) {
 	if got := (Limits{}).withDefaults(); got != DefaultLimits() {
 		t.Errorf("zero Limits = %+v, want the defaults", got)
 	}
-	l := Limits{Batch: 65, Writers: 2}
+	l := Limits{Batch: 65, SemanticBatch: 65, Writers: 2}
 	l.Classes[storeC-1] = ClassLimit{Items: 3}
 	got := l.withDefaults()
-	if got.Batch != DefaultBatch || got.Writers != 2 || got.Classes[storeC-1] != (ClassLimit{3, 64 << 20}) {
+	if got.Batch != DefaultBatch || got.SemanticBatch != DefaultSemanticBatch || got.Writers != 2 || got.Classes[storeC-1] != (ClassLimit{3, 64 << 20}) {
 		t.Errorf("withDefaults = %+v", got)
 	}
 }
@@ -255,24 +255,43 @@ func TestItemOverhead(t *testing.T) {
 }
 
 // TestSize checks the retained memory a write counts against its class:
-// ItemOverhead plus its key and payload bytes, a refund's Quota name, a
-// store's Vary names and entry and a lease's entry, byte slices by their
-// capacity.
+// ItemOverhead plus what it holds, a refund's Quota name, a settlement with
+// its charges and their counters' names, a cache store with its Vary names
+// and entry, a lease with its entry, a Plugin's key, and a Semantic Cache
+// store with its names, vector and completion, slices by their capacity.
 func TestSize(t *testing.T) {
 	o := ItemOverhead()
-	lease := &statestore.Write{Kind: statestore.OpCacheSet, Lease: statestore.CacheLease{Mode: statestore.LeaseRefresh, Entry: make([]byte, 7)}}
+	size := func(typ reflect.Type) int64 {
+		return int64(typ.Size()) //nolint:gosec // G115: a Go type size, far below 2^63
+	}
+	settlement, charge := size(reflect.TypeOf(statestore.Settlement{})), size(reflect.TypeOf(statestore.BudgetCharge{}))
+	cached, leased := size(reflect.TypeOf(statestore.CacheStore{})), size(reflect.TypeOf(statestore.CacheLease{}))
+	settle := &statestore.Write{Kind: statestore.OpSettle, Settle: &statestore.Settlement{Charges: append(
+		make([]statestore.BudgetCharge, 0, 3),
+		statestore.BudgetCharge{BudgetCounter: statestore.BudgetCounter{Quota: "daily"}},
+		statestore.BudgetCharge{BudgetCounter: statestore.BudgetCounter{Policy: "team", Unit: "USD"}},
+	)}}
+	plugin := &statestore.Write{Kind: statestore.OpPluginIncr, Plugin: statestore.PluginState{Key: "rzplg:prod:1:pk"}}
+	lease := &statestore.Write{Kind: statestore.OpCacheSet, Lease: &statestore.CacheLease{Mode: statestore.LeaseRefresh, Entry: make([]byte, 7)}}
 	spare := store("accept", 0)
 	spare.Cache.Entry = make([]byte, 10, 4096)
+	sem := &statestore.Write{Kind: statestore.OpSemanticSet, Semantic: &statestore.SemanticStore{
+		Key:    statestore.SemanticKey{Index: statestore.SemanticIndex{AIModel: "chat", Provider: "embed", Model: "text-1", Dimensions: 3}},
+		Vector: make([]float32, 3, 8), Entry: statestore.SemanticEntry{Completion: make([]byte, 5, 64), Currency: "USD"},
+	}}
 	tests := []struct {
 		name string
 		w    *statestore.Write
 		want int64
 	}{
 		{"refund", refund("checkout"), o + 8},
-		{"store", store("accept", 100), o + 106},
-		{"store entry by capacity", spare, o + 6 + 4096},
-		{"lease", lease, o + 7},
+		{"settlement", settle, o + settlement + 3*charge + 5 + 4 + 3},
+		{"plugin increment", plugin, o + 15},
+		{"store", store("accept", 100), o + cached + 106},
+		{"store entry by capacity", spare, o + cached + 6 + 4096},
+		{"lease", lease, o + leased + 7},
 		{"invalidation", invalidation(1), o},
+		{"Semantic Cache store", sem, o + size(reflect.TypeOf(statestore.SemanticStore{})) + 4 + 5 + 6 + 8*4 + 64 + 3},
 	}
 	for _, tt := range tests {
 		if got := Size(tt.w); got != tt.want {
@@ -283,7 +302,7 @@ func TestSize(t *testing.T) {
 
 // TestInvalidationBytesBindBeforeItems checks the default invalidation
 // class: its 1 MiB of retained memory fills before its 6,400 items, so
-// the byte cap is what bounds the reserved slice.
+// the byte cap is what bounds the class.
 func TestInvalidationBytesBindBeforeItems(t *testing.T) {
 	q, m, _, _ := testQueue(t, DefaultLimits())
 	b := q.Bind(newTarget())
@@ -303,6 +322,31 @@ func TestInvalidationBytesBindBeforeItems(t *testing.T) {
 	}
 }
 
+// TestItemsBindBeforeBytes checks that the settlement and Plugin classes hold
+// as many writes as their item caps say: refunds, settlements of one counter
+// and Plugin increments whose names and keys are of usual length stay below
+// the byte caps.
+func TestItemsBindBeforeBytes(t *testing.T) {
+	lim := DefaultLimits().Classes
+	settlement := &statestore.Write{Kind: statestore.OpSettle, Settle: &statestore.Settlement{Charges: []statestore.BudgetCharge{
+		{BudgetCounter: statestore.BudgetCounter{Quota: "monthly-completion-tokens", Unit: "tokens"}},
+	}}}
+	key := "rzplg:production-eu:1:" + strings.Repeat("k", 78)
+	for _, tt := range []struct {
+		name  string
+		class ClassLimit
+		w     *statestore.Write
+	}{
+		{"refund", lim[settleC-1], refund(strings.Repeat("q", 63))},
+		{"settlement of one counter", lim[settleC-1], settlement},
+		{"Plugin increment", lim[pluginC-1], &statestore.Write{Kind: statestore.OpPluginIncr, Plugin: statestore.PluginState{Key: key}}},
+	} {
+		if got := int64(tt.class.Items) * Size(tt.w); got > tt.class.Bytes {
+			t.Errorf("%d times a %s of %d bytes take %d, over the class's %d bytes", tt.class.Items, tt.name, Size(tt.w), got, tt.class.Bytes)
+		}
+	}
+}
+
 // TestEnqueueRefusals checks the refusals of Enqueue: a nil write or a
 // kind that is not a post-commit write is refused uncounted; an invalid
 // class, a closed Target and a closed queue drop the write and count it.
@@ -316,7 +360,7 @@ func TestEnqueueRefusals(t *testing.T) {
 	if b.Enqueue(settleC, &statestore.Write{Kind: statestore.OpGCRA}) {
 		t.Error("a GCRA call was queued as a write")
 	}
-	for _, cl := range []statestore.WriteClass{0, pluginC + 1} {
+	for _, cl := range []statestore.WriteClass{0, semanticC + 1} {
 		if b.Enqueue(cl, refund("r")) {
 			t.Errorf("class %d accepted a write", cl)
 		}
@@ -513,7 +557,7 @@ func TestRetryIntoFullClassDrops(t *testing.T) {
 	}
 	fill(t, b, invC, 1, func(int) *statestore.Write { return invalidation(2) }) // the class is full again
 	dst[0].w.Err = statestore.ErrTimeout
-	q.settle(invC, dst[0])
+	q.settle(t.Context(), invC, dst[0])
 	if got := m.drops(statestore.OpCacheInvalidate); got != 1 {
 		t.Errorf("cache_invalidate drops = %d, want 1", got)
 	}

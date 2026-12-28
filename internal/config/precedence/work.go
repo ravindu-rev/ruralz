@@ -37,7 +37,8 @@ const byteUnit = 64
 // (the ObjectMeta.name maxLength and pattern), so 63 bytes, and stage I
 // runs only after it. No schema rule bounds a reference itself
 // (PolicyRef.name, RouteUpstream.name, CompositionStep.upstream,
-// PolicySpec.plugin), so stage I treats a longer one as unresolved
+// RouteSubgraph.upstream, PolicySpec.plugin), so stage I treats a longer
+// one as unresolved
 // (RZ-CFG-009 is stage H's) before it hashes or compares it.
 const maxRefBytes = 63
 
@@ -141,6 +142,7 @@ const (
 	siteShared                       // newSharedPhase: an onRequestBody entry scanned
 	siteExclude                      // route: a spec.excludePolicies entry
 	siteLongExclude                  // route: an exclusion too long to resolve
+	siteOne                          // route: a Gateway entry whose type reads one protocol
 	siteKept                         // route: a valid Route entry
 	siteRemoved                      // route: a removed Gateway entry
 	siteRemovedSort                  // route: a comparison sorting removals
@@ -162,7 +164,13 @@ const (
 	siteLongLeg                      // legs: an Upstream name too long to resolve
 	siteLegSort                      // legs: a comparison
 	siteLegStep                      // legs: a composition step
+	siteLegSubgraph                  // legs: a subgraph
 	siteLegDedupe                    // legs: a name looked up and deduplicated
+	siteStreamLeg                    // streamOf: a leg of a match.grpc Route
+	siteFitKept                      // checkProtocol: a kept entry
+	siteFitGateway                   // checkInherited: a Gateway entry some protocol cannot run
+	siteFitLeg                       // checkLegs: an Upstream entry no gRPC stream can run
+	siteSessionItem                  // checkSessions: an entry of a websocket Upstream
 	siteChain                        // run: a chain indexed
 	siteOffer                        // worker: a diagnostic offered
 	siteFlush                        // flush: a diagnostic merged or a comparison merging it

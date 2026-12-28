@@ -1,0 +1,77 @@
+frame 0 messageStart
+frame 1 contentBlockDelta, commits
+0.0 assistant reasoning reasoningContent at delta.reasoningContent.text
+	text "The amber lamp first."
+	output "The amber lamp first.", end false
+frame 2 contentBlockDelta, commits
+frame 3 contentBlockStop
+frame 4 contentBlockDelta, commits
+0.1 assistant reference (by-reference) redactedContent at delta.reasoningContent.redactedContent
+frame 5 contentBlockStop
+frame 6 contentBlockDelta, commits
+0.2 assistant text text at delta.text
+	text "The amber "
+	output "The amber ", end false
+frame 7 contentBlockDelta, commits
+-1.0  other text title at delta.citation.title
+	text "Lamp guide"
+-1.1  other text source at delta.citation.source
+	text "https://example.com/lamps"
+-1.2  other text text at delta.citation.sourceContent[0].text
+	text "amber lamps are warm"
+frame 8 contentBlockDelta, commits
+0.2 assistant text text at delta.text
+	text "lamp «is» on"
+	output "lamp «is» on", end false
+frame 9 contentBlockStop
+frame 10 contentBlockStart
+0.3 assistant tool call toolUse, id "tooluse_1", name "find_port"
+	text "find_port"
+	output "find_port", end true
+frame 11 contentBlockDelta, commits
+0.3 assistant tool call toolUse at delta.toolUse.input
+	partial JSON ""
+	output "", end false
+frame 12 contentBlockDelta, commits
+0.3 assistant tool call toolUse at delta.toolUse.input
+	partial JSON "{\"city\": \"amb"
+	output "{\"city\": \"amb", end false
+frame 13 contentBlockDelta, commits
+0.3 assistant tool call toolUse at delta.toolUse.input
+	partial JSON "er\", \"n\": 4111}"
+	output "er\", \"n\": 4111}", end false
+frame 14 contentBlockStop
+frame 15 contentBlockStart
+0.4 assistant tool call server_tool_use, id "tooluse_2", name "nova_grounding"
+	text "nova_grounding"
+	output "nova_grounding", end true
+frame 16 contentBlockDelta, commits
+0.4 assistant tool call toolUse at delta.toolUse.input
+	partial JSON "{\"query\":\"amber\"}"
+	output "{\"query\":\"amber\"}", end false
+frame 17 contentBlockStop
+frame 18 contentBlockStart
+frame 19 contentBlockDelta, commits
+0.5 assistant tool result toolResult at delta.toolResult
+	name "text"
+	text "warm lamps"
+	name "json"
+	name "found"
+	text "amber lane"
+	number "2"
+frame 20 contentBlockStop
+frame 21 contentBlockStart
+frame 22 contentBlockDelta, commits
+0.6 assistant media (inline-media) image at delta.image.source.bytes
+frame 23 contentBlockStop
+frame 24 messageStop
+-1.0  other text stop_details at additionalModelResponseFields.stop_details
+	text "amber words left"
+frame 25 metadata
+-1.0  other text guardrail at trace.guardrail
+	text "amber alarm"
+	text "NONE"
+	text "No action."
+content true, ended true, complete true, refused false
+stop tool "tool_use"
+usage final: {Input:50 CacheRead:300 CacheWrite:200 ExtendedCacheWrite:500 Output:75 Reasoning:0 WebSearches:0 WebFetches:0}

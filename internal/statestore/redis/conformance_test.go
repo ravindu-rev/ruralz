@@ -6,6 +6,7 @@ package redis
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,7 +30,9 @@ type harnessState struct {
 	node *skewClock
 }
 
-func fakeHarness(exact bool) statestoretest.Harness {
+// fakeHarness runs the suite against fake servers of identity id, on a fake
+// clock when exact.
+func fakeHarness(exact bool, id fakeIdentity) statestoretest.Harness {
 	var mu sync.Mutex
 	reg := map[statestore.Driver]*harnessState{}
 	get := func(d statestore.Driver) *harnessState {
@@ -48,9 +51,9 @@ func fakeHarness(exact bool) statestoretest.Harness {
 				base = hs.fake
 			}
 			hs.node = &skewClock{base: base}
-			hs.srv = newFakeServer(t, base, fakeOptions{})
+			hs.srv = newFakeServer(t, base, fakeOptions{identity: id})
 			d, err := New(context.Background(), statestore.Config{Driver: statestore.DriverRedis, URL: hs.srv.url()},
-				statestore.Deps{Clock: hs.node, MACKey: o.MACKey, Logger: slog.New(slog.DiscardHandler)},
+				statestore.Deps{Clock: hs.node, MACKey: o.MACKey, Limits: o.Limits, Logger: slog.New(slog.DiscardHandler)},
 				Options{Rand: lowRand})
 			if err != nil {
 				t.Fatal(err)
@@ -70,7 +73,7 @@ func fakeHarness(exact bool) statestoretest.Harness {
 			}
 			peer := &harnessState{srv: hs.srv, fake: hs.fake, node: &skewClock{base: base}}
 			pd, err := New(context.Background(), statestore.Config{Driver: statestore.DriverRedis, URL: hs.srv.url()},
-				statestore.Deps{Clock: peer.node, MACKey: o.MACKey, Logger: slog.New(slog.DiscardHandler)},
+				statestore.Deps{Clock: peer.node, MACKey: o.MACKey, Limits: o.Limits, Logger: slog.New(slog.DiscardHandler)},
 				Options{Rand: lowRand})
 			if err != nil {
 				t.Fatal(err)
@@ -107,6 +110,16 @@ func fakeHarness(exact bool) statestoretest.Harness {
 				t.Fatal("no stored variant to tamper with")
 			}
 		},
+		VectorSearch: id.vsim || strings.Contains(id.version, "valkey_version") && id.ft,
+		ReadSemantic: func(t *testing.T, d statestore.Driver, k statestore.SemanticKey, v []float32) statestoretest.SemanticRecord {
+			t.Helper()
+			r, ok := get(d).srv.record(k, v)
+			if !ok {
+				t.Fatal("no Semantic Cache entry to read")
+			}
+			return r
+		},
+		WriteSemantic: func(_ *testing.T, d statestore.Driver, r statestoretest.SemanticRecord) { get(d).srv.put(r) },
 	}
 }
 
@@ -118,6 +131,10 @@ func inspectKey(k statestoretest.Key) (key, field string) {
 		return string(keys.AppendRateLimit(nil, k.Policy, k.Limit, k.Digest)), ""
 	case statestoretest.KeyQuota:
 		return string(keys.AppendQuotaCounter(nil, k.Name, k.Window, k.Month, k.WindowStart, k.Digest)), ""
+	case statestoretest.KeyBudget:
+		return string(keys.AppendBudgetCounter(nil, k.Counter, k.WindowStart, k.Digest)), ""
+	case statestoretest.KeyReservation:
+		return string(keys.AppendReservation(nil, k.ID, k.Digest)), ""
 	case statestoretest.KeyCacheGeneration:
 		return string(keys.AppendCacheGeneration(nil, k.Cache.URI)), ""
 	case statestoretest.KeyCachePartition:
@@ -127,13 +144,32 @@ func inspectKey(k statestoretest.Key) (key, field string) {
 	}
 }
 
+// TestConformanceFakeClock runs the whole suite on a server without vector
+// search, and what concerns the Semantic Cache on one of each engine at its
+// floor.
 func TestConformanceFakeClock(t *testing.T) {
-	statestoretest.RunConformance(t, fakeHarness(true))
+	statestoretest.RunConformance(t, fakeHarness(true, redisIdentity("7.4.0")))
+}
+
+func TestSemanticConformanceFakeClock(t *testing.T) {
+	for name, id := range map[string]fakeIdentity{"vector sets": vectorSets(), "valkey-search": valkeySearch()} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			statestoretest.RunSemanticConformance(t, fakeHarness(true, id))
+		})
+	}
 }
 
 func TestConformanceRealClock(t *testing.T) {
 	if testing.Short() {
 		t.Skip("sleeps about 20 s of real time")
 	}
-	statestoretest.RunConformance(t, fakeHarness(false))
+	statestoretest.RunConformance(t, fakeHarness(false, vectorSets()))
+}
+
+func TestSemanticConformanceRealClock(t *testing.T) {
+	if testing.Short() {
+		t.Skip("sleeps about 10 s of real time")
+	}
+	statestoretest.RunSemanticConformance(t, fakeHarness(false, valkeySearch()))
 }

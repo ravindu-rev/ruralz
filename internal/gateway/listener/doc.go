@@ -5,7 +5,9 @@
 // (docs/architecture/03-data-plane.md "Listeners and protocols" and
 // "Bounded resources"): a Set binds one SO_REUSEPORT socket per Gateway
 // listener (internal/gateway/reuseport) and feeds it to [Shards] net/http
-// Server shards that call one http.Handler for every request.
+// Server shards that call one http.Handler for every request. An https
+// listener with http3 has a UDP socket on the same port too, whose QUIC
+// connections as many HTTP/3 shards serve through the same http.Handler.
 //
 // # Servers
 //
@@ -30,9 +32,18 @@
 // unset: the handler sets body and write deadlines. An https listener
 // serves HTTP/1.1 and HTTP/2 negotiated by ALPN h2; an http listener
 // serves HTTP/1.1 and h2c by prior knowledge only (no Upgrade: h2c).
-// Server.ErrorLog goes to the telemetry error-log bridge. HTTP/3 needs
-// quic-go, which is not an admitted module yet, so no listener serves
-// UDP.
+// Server.ErrorLog goes to the telemetry error-log bridge.
+//
+// # HTTP/3
+//
+// internal/gateway/listener/h3 wraps quic-go: an Endpoint per UDP socket
+// takes the QUIC connections and a Server per shard serves them, with the
+// HTTP/3 values of the Bounded resources. An accept loop per socket hands
+// each connection whose handshake completed to the next shard, in the turn
+// order the TCP connections follow, so a Drain wave shuts both down
+// together. The HTTP/3 side of a listener is a part of its own: a Hot
+// Reload that turns http3 on or off opens or closes it and leaves the TCP
+// sockets as they are.
 //
 // # Addresses
 //
@@ -42,8 +53,9 @@
 // IPv6, ::1 ("Listeners and protocols"). The sockets of a listener share
 // its Server shards; each has its own dispatching listener and its own
 // reuseport group, which the kernel keys by address, so pinning and
-// steering cover every group. [BindAdminPorts] binds the admin port the
-// same way, one [AdminPort] per host.
+// steering cover every group. The UDP sockets follow the same hosts and
+// have groups of their own. [BindAdminPorts] binds the admin port the same
+// way, one [AdminPort] per host.
 //
 // # Connections
 //
@@ -59,6 +71,11 @@
 // listener name, the connection's stripe, the client-address peer, the
 // per-connection cache of auth.mtls and whether the handshake requested a
 // client certificate.
+//
+// Of what a client sent over TCP and the Node has not read, the kernel holds about
+// 256 KiB, and of what the Node wrote to it 128 KiB unsent. A connection has both
+// bounds from the socket that accepted it (internal/sockbuf), the admin port's
+// too, so they hold while it waits for a slot as well.
 //
 // TLS comes from internal/tlsconf: each handshake reads the listener's
 // current state, which picks the certificate by SNI and sets the minimum
@@ -76,6 +93,17 @@
 // handshake, refused for a missing, malformed or late PROXY v2 header.
 // Failures count under http1, the default protocol, and a connection closed
 // locally first counts no failure.
+//
+// A QUIC connection takes admission.QUICSlots slots of the ceiling before
+// its handshake and gives them back as it ends. With fewer slots free it is
+// refused at once, before any stream, and counts as refused; nothing waits,
+// so its client stays on TCP. From 64 handshakes under way on the Node a new
+// client first proves its address with a Retry, so forged addresses never
+// take the slots of more connections than that. The metrics count a QUIC
+// connection under http3 from the start: accepted, tls_failure and refused,
+// open connections and the handshake duration, which runs from the client's
+// first packet to the handshake's end. Its Conn.Peer follows a client that
+// moves to another address, once QUIC has validated the new one.
 //
 // # Hot Reload
 //
@@ -99,6 +127,16 @@
 // http listeners as cleartext client hops. [Plan.Abort] releases what
 // Prepare bound when the activation fails before the swap.
 //
+// The UDP sockets of http3 are bound and started in the same steps, and
+// HTTP/3 shards follow a changed client-certificate request mode as the TCP
+// ones do. They differ in how they end, because one UDP socket carries every
+// QUIC connection of its port. A listener that is removed or turns http3 off
+// refuses new QUIC connections at once, sends GOAWAY, and keeps the socket
+// until the last open connection ended. A listener replaced on the same port
+// loses its QUIC connections: from the steering on, their packets reach the
+// new socket, so they get GOAWAY, finish what still reaches them, and are
+// closed when the Linger ends.
+//
 // # Drain and Zero-Downtime Upgrade
 //
 // In the process that holds the data-directory lock (Options.Steer, or
@@ -117,6 +155,15 @@
 // group's last socket into the place of one that closes, so no socket of
 // the holder may close while the successor's socket is in its group.
 //
+// A UDP socket is in its group from its bind on, with no listen after it. A
+// successor therefore binds each UDP port only to learn whether it may,
+// closes it, and binds it for good once the holder accepted the handover and
+// changes no socket any more; until it is steered to, the socket receives
+// nothing. When the holder steers away, its QUIC connections get GOAWAY and
+// end with the linger at the latest, for their packets reach the successor;
+// when the successor is lost meanwhile, the holder's sockets take new QUIC
+// connections again.
+//
 // [AdminPort] keeps the admin listener's socket the same way: probe-bound
 // and pinned by the lock holder, bound without listening by a successor
 // until its handover is accepted, steered and re-pinned with the client
@@ -125,7 +172,8 @@
 // The Drain (internal/gateway/drain) drives the rest: [Set.Bound] tells
 // whether any socket accepts; [Set.StopAccepting] closes every socket,
 // and so every dispatching listener, while the shards keep serving (also
-// a handover's linger end); [Set.ShutdownShard] starts the one
+// a handover's linger end), and refuses new QUIC connections, whose sockets
+// stay open for the ones it has; [Set.ShutdownShard] starts the one
 // Server.Shutdown of shard i of every listener, without waiting, at its
 // jittered time; at the Drain deadline [Set.Shutdown] shuts down every
 // shard left and waits for the connections within its context, then

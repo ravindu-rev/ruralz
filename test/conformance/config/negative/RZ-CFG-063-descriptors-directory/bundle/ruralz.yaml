@@ -1,0 +1,23 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+# A directory stands at the path of the pin.
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: grpc
+  endpoints:
+    - address: "orders.shop.svc:9090"
+  grpc:
+    descriptors:
+      file: raw/orders
+      digest: "sha256:2f39e8c3f2714435e73485719dee5cd2c3ed9c03572c65cee5c3f5342a92f83a"

@@ -352,6 +352,21 @@ func TestSeverity(t *testing.T) {
 			t.Errorf("Severity(%d).MarshalText() = %q, %v", tt.s, b, err)
 		}
 	}
+	// Compare tells errors, of whatever number, from warnings alone.
+	for _, tt := range []struct {
+		a, b Severity
+		want int
+	}{
+		{SeverityError, SeverityWarning, -1},
+		{SeverityWarning, SeverityError, 1},
+		{0, SeverityWarning, -1},
+		{SeverityError, 0, 0},
+		{SeverityWarning, SeverityWarning, 0},
+	} {
+		if got := tt.a.Compare(tt.b); got != tt.want {
+			t.Errorf("Severity(%d).Compare(%d) = %d, want %d", tt.a, tt.b, got, tt.want)
+		}
+	}
 }
 
 func TestPathString(t *testing.T) {
@@ -560,7 +575,7 @@ func TestSortOrder(t *testing.T) {
 	}
 }
 
-func TestHasErrorsAndFirstErrorCode(t *testing.T) {
+func TestHasErrorsAndFirstError(t *testing.T) {
 	// Only warnings (RZ-CFG-013, -025) let a Revision through; every other
 	// severity, the zero value included, is an error, exactly as
 	// Severity.String prints it.
@@ -587,6 +602,9 @@ func TestHasErrorsAndFirstErrorCode(t *testing.T) {
 			if got := tt.l.FirstErrorCode(); got != tt.first {
 				t.Errorf("FirstErrorCode = %q, want %q", got, tt.first)
 			}
+			if d, ok := tt.l.FirstError(); d.Code != tt.first || ok != tt.hasErrors {
+				t.Errorf("FirstError = %+v, %v, want %q, %v", d, ok, tt.first, tt.hasErrors)
+			}
 			// What blocks must be what prints as "error" (and the reverse).
 			for _, d := range tt.l {
 				if printed := d.Severity.String() == "error"; printed != (List{d}).HasErrors() {
@@ -597,8 +615,112 @@ func TestHasErrorsAndFirstErrorCode(t *testing.T) {
 	}
 }
 
+// TestWithout: a run's findings less those its caller reports once: one per
+// copy that shared holds, by the whole text of a finding, and the rest in
+// their order.
+func TestWithout(t *testing.T) {
+	at := func(line int, message string) Diagnostic {
+		return Diagnostic{Code: "RZ-CFG-005", Severity: SeverityError, Location: Location{File: "a.yaml", Line: line}, Message: message}
+	}
+	all := List{at(1, "x"), at(1, "x"), at(2, "x"), at(1, "y"), at(3, "z")}
+	for _, tt := range []struct {
+		name         string
+		shared, want List
+	}{
+		{"nothing is shared", nil, all},
+		{"one of two copies", List{at(1, "x")}, List{at(1, "x"), at(2, "x"), at(1, "y"), at(3, "z")}},
+		{"both copies and another", List{at(3, "z"), at(1, "x"), at(1, "x")}, List{at(2, "x"), at(1, "y")}},
+		{"one that the run does not hold", List{at(9, "x")}, all},
+		{"everything", all, List{}},
+	} {
+		got := all.Without(tt.shared)
+		if !slices.EqualFunc(got, tt.want, func(a, b Diagnostic) bool { return string(a.AppendText(nil)) == string(b.AppendText(nil)) }) {
+			t.Errorf("%s: Without = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if len(all) != 5 || all[0].Message != "x" || all[4].Line != 3 {
+		t.Errorf("Without changed its receiver: %v", all)
+	}
+}
+
+// TestCut cuts a list to a run's cap: errors before warnings, each the first
+// in sort order, and one RZ-CFG-001, which is an error only when an error is
+// left out. What the same cap cut before counts once and takes no place.
+func TestCut(t *testing.T) {
+	at := func(s Severity, lines ...int) List {
+		var l List
+		for _, n := range lines {
+			l = append(l, Diagnostic{Code: "RZ-CFG-025", Severity: s, Location: Location{File: "a.yaml", Line: n}, Message: "m"})
+		}
+		return l
+	}
+	const (
+		stopped = "- error RZ-CFG-001: too many diagnostics; stopped after 3"
+		left    = "- warning RZ-CFG-001: too many diagnostics; warnings past 3 diagnostics are left out"
+	)
+	line := func(s Severity, n int) string {
+		return "a.yaml:" + strconv.Itoa(n) + " " + s.String() + " RZ-CFG-025: m"
+	}
+	const e, w = SeverityError, SeverityWarning
+	for _, tt := range []struct {
+		name string
+		l    List
+		max  int
+		want []string
+	}{
+		{"nothing", nil, 3, nil},
+		{"up to the cap", slices.Concat(at(w, 3, 1), at(e, 2)), 3, []string{line(w, 1), line(e, 2), line(w, 3)}},
+		{"a warning past it", slices.Concat(at(w, 4, 1, 3), at(e, 2)), 3, []string{left, line(w, 1), line(e, 2), line(w, 3)}},
+		{"warnings alone", at(w, 5, 4, 3, 2, 1), 3, []string{left, line(w, 1), line(w, 2), line(w, 3)}},
+		{"errors after more warnings", slices.Concat(at(w, 1, 2, 3, 4), at(e, 8, 9)), 3, []string{left, line(w, 1), line(e, 8), line(e, 9)}},
+		{"errors at the cap", slices.Concat(at(w, 1), at(e, 7, 8, 9)), 3, []string{left, line(e, 7), line(e, 8), line(e, 9)}},
+		{"an error past it", slices.Concat(at(w, 1), at(e, 9, 8, 7, 6)), 3, []string{stopped, line(e, 6), line(e, 7), line(e, 8)}},
+		{"no cap", at(w, 2, 1), 0, []string{line(w, 1), line(w, 2)}},
+		{"a list cut before", slices.Concat(at(w, 1, 2, 3, 4).Cut(3), at(e, 5)), 3, []string{left, line(w, 1), line(w, 2), line(e, 5)}},
+		{"two lists cut before", slices.Concat(at(w, 1, 2, 3, 4).Cut(3), at(e, 5, 6, 7, 8).Cut(3)), 3, []string{stopped, line(e, 5), line(e, 6), line(e, 7)}},
+		{"a list cut before that fits", slices.Concat(at(e, 5, 6, 7, 8).Cut(3)[:2], at(w, 1)), 3, []string{stopped, line(w, 1), line(e, 5)}},
+		{"a list another cap cut", at(w, 1, 2).Cut(1), 3, []string{"- warning RZ-CFG-001: too many diagnostics; warnings past 1 diagnostics are left out", line(w, 1)}},
+	} {
+		var got []string
+		before := slices.Clone(tt.l)
+		for _, d := range tt.l.Cut(tt.max) {
+			got = append(got, string(d.AppendText(nil)))
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s: Cut(%d) =\n%s\nwant\n%s", tt.name, tt.max, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+		}
+		if !slices.EqualFunc(before, tt.l, func(a, b Diagnostic) bool { return a.Line == b.Line && a.Severity == b.Severity }) {
+			t.Errorf("%s: Cut changed its receiver", tt.name)
+		}
+	}
+}
+
+// TestCollectorWarnings: warnings past the cap are left out and never make a
+// Collector full, and the errors that follow them are kept.
+func TestCollectorWarnings(t *testing.T) {
+	c := NewCollector(3)
+	for i := range 5000 {
+		if !c.Add(Diagnostic{Code: "RZ-CFG-025", Severity: SeverityWarning, Location: Location{File: "a.yaml", Line: i + 1}}) {
+			t.Fatalf("warning %d refused", i)
+		}
+	}
+	if c.Full() || len(c.list) != 4 {
+		t.Errorf("after 5000 warnings: full %v, %d held, want 4", c.Full(), len(c.list))
+	}
+	if !c.AddAll(List{{Code: "RZ-CFG-005"}, {Code: "RZ-CFG-006"}, {Code: "RZ-CFG-007"}}) || c.Full() {
+		t.Error("the third error is refused")
+	}
+	l := c.List()
+	if len(l) != 4 || !l.HasErrors() || l[0].Code != "RZ-CFG-001" || l[0].Severity != SeverityWarning || l[3].Code != "RZ-CFG-007" {
+		t.Errorf("List = %v, want the three errors and a warning that warnings are left out", l)
+	}
+	if c.Add(Diagnostic{Code: "RZ-CFG-008"}) || !c.Full() || c.List()[0].Severity != SeverityError {
+		t.Errorf("the fourth error does not end the run: %v", c.List())
+	}
+}
+
 func TestCollectorCap(t *testing.T) {
-	// On reaching the cap, one RZ-CFG-001 "too many diagnostics".
+	// On passing the cap, one RZ-CFG-001 "too many diagnostics".
 	c := NewCollector(3)
 	for i := range 3 {
 		if !c.Add(Diagnostic{Code: "RZ-CFG-005", Severity: SeverityError, Location: Location{File: "f.yaml", Line: 3 - i}}) {
@@ -608,7 +730,7 @@ func TestCollectorCap(t *testing.T) {
 	if c.Full() {
 		t.Fatal("Full before the cap was exceeded")
 	}
-	if c.Add(Diagnostic{Code: "RZ-CFG-005"}) {
+	if c.Add(Diagnostic{Code: "RZ-CFG-005", Location: Location{File: "z.yaml"}}) {
 		t.Fatal("Add past the cap succeeded")
 	}
 	if c.Add(Diagnostic{Code: "RZ-CFG-006"}) || c.AddAll(List{{Code: "RZ-CFG-006"}}) {
@@ -882,25 +1004,34 @@ func FuzzHumanPath(f *testing.F) {
 	})
 }
 
-// TestCompact bounds the findings a record keeps and says what it leaves
-// out.
+// TestCompact bounds the findings a record keeps, errors before warnings and
+// both in their order, and says what it leaves out: a record has an error
+// exactly when its list has one.
 func TestCompact(t *testing.T) {
-	var l List
-	for i := range 5000 {
-		l = append(l, Diagnostic{Code: "RZ-CFG-013", Severity: SeverityWarning, Location: Location{File: "a.yaml", Line: i + 1, Column: 1}, Message: strings.Repeat("x", 80)})
+	many := func(s Severity, n int) List {
+		var l List
+		for i := range n {
+			l = append(l, Diagnostic{Code: "RZ-CFG-013", Severity: s, Location: Location{File: "a.yaml", Line: i + 1, Column: 1}, Message: strings.Repeat("x", 80)})
+		}
+		return l
 	}
+	l := many(SeverityWarning, 5000)
 	const limit = 256 << 10
+	missing := List{{Code: "RZ-CFG-009", Severity: SeverityError, Location: Location{File: "z.yaml", Line: 1}, Message: "missing"}}
 	for _, tc := range []struct {
 		name string
-		last Severity
 		l    List
+		last Severity
+		errs int
 	}{
-		{"warnings", SeverityWarning, l},
-		{"an error among them", SeverityError, append(slices.Clone(l), Diagnostic{Code: "RZ-CFG-009", Severity: SeverityError, Message: "missing"})},
+		{"warnings", l, SeverityWarning, 0},
+		{"an error after them", slices.Concat(l, missing), SeverityWarning, 1},
+		{"an error between them", slices.Concat(l[:4000], missing, l[4000:]), SeverityWarning, 1},
+		{"errors", slices.Concat(l[:10], many(SeverityError, 5000)), SeverityError, -1},
 	} {
 		b, err := tc.l.Compact(limit)
 		var got List
-		if err != nil || len(b) > limit+300 || bytes.ContainsRune(b, '\n') {
+		if err != nil || len(b) > limit+300 || len(b) < limit-300 || bytes.ContainsRune(b, '\n') {
 			t.Fatalf("%s: %d bytes, %v", tc.name, len(b), err)
 		}
 		if err := json.Unmarshal(b, &got); err != nil {
@@ -908,12 +1039,28 @@ func TestCompact(t *testing.T) {
 		}
 		last := got[len(got)-1]
 		if want := fmt.Sprintf("too many diagnostics to record: %d of %d are left out", len(tc.l)-len(got)+1, len(tc.l)); last.Code != "RZ-CFG-001" || last.Severity != tc.last || last.Message != want {
-			t.Errorf("%s end with %+v, want %q", tc.name, last, want)
+			t.Errorf("%s end with %+v, want %v %q", tc.name, last, tc.last, want)
+		}
+		errs := 0
+		for i, d := range got[:len(got)-1] {
+			if d.Severity == SeverityError {
+				errs++
+			}
+			if i > 0 && d.File == got[i-1].File && d.Line <= got[i-1].Line {
+				t.Fatalf("%s: line %d comes after line %d", tc.name, d.Line, got[i-1].Line)
+			}
+		}
+		if tc.errs < 0 {
+			tc.errs = len(got) - 1
+		}
+		if errs != tc.errs {
+			t.Errorf("%s: %d errors among %d findings, want %d", tc.name, errs, len(got)-1, tc.errs)
 		}
 	}
-	b, err := l[:3].Compact(limit)
+	mixed := slices.Concat(l[:2], missing, l[2:3])
+	b, err := mixed.Compact(limit)
 	var got List
-	if err != nil || json.Unmarshal(b, &got) != nil || !slices.EqualFunc(got, l[:3], func(a, b Diagnostic) bool { return a.Line == b.Line && a.Message == b.Message }) {
+	if err != nil || json.Unmarshal(b, &got) != nil || !slices.EqualFunc(got, mixed, func(a, b Diagnostic) bool { return a.Line == b.Line && a.Message == b.Message }) {
 		t.Errorf("Compact within the limit = %s, %v", b, err)
 	}
 	if b, err := List(nil).Compact(limit); b != nil || err != nil {

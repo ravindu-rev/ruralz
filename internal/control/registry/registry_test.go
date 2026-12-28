@@ -18,6 +18,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signing"
@@ -354,26 +355,92 @@ func TestPolicies(t *testing.T) {
 	}
 }
 
+// TestPinned fetches the one layer of a signed image whatever its types say,
+// remembers who signed it, and codes every lasting failure RZ-CFG-063: a
+// registry outside registries[], an image not pinned by digest, one with
+// another number of layers and one whose signature does not pass. A layer of
+// another digest is RZ-CFG-027, and a registry that does not answer carries
+// no code.
+func TestPinned(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	ctx := t.Context()
+	k := signingtest.NewKey(t)
+	trusted := trustPolicy(t, k)
+	set := &settings{registries: []config.Registry{{Host: s.Host()}}, policy: trusted}
+	c := set.client(s)
+	image := func(sign *signingtest.Key, layers ...string) string {
+		return pushImage(ctx, t, s, "acme/descriptors", sign, "application/x-descriptors", "application/x-protobuf", layers...)
+	}
+	signed := image(k, "\x0a\x01descriptors")
+	if got, err := c.Pinned().Fetch(ctx, signed); err != nil || string(got) != "\x0a\x01descriptors" {
+		t.Fatalf("Fetch = %q, %v", got, err)
+	}
+	if got, ok := c.Signatures(signed); !ok || len(got.Signers) != 1 {
+		t.Errorf("the signatures of a pinned image = %+v, %t", got, ok)
+	}
+	unsigned, digest := image(nil, "u"), "@sha256:"+strings.Repeat("a", 64)
+	for name, tt := range map[string]struct {
+		policy json.RawMessage
+		ref    string
+		code   string
+	}{
+		"unsigned":                    {trusted, unsigned, hub.CodePinnedContent},
+		"two layers":                  {trusted, image(k, "a", "b"), hub.CodePinnedContent},
+		"not pinned":                  {trusted, s.Host() + "/acme/descriptors:latest", hub.CodePinnedContent},
+		"malformed":                   {trusted, "no registry", hub.CodePinnedContent},
+		"a registry not listed":       {trusted, "registry.example/acme/descriptors" + digest, hub.CodePinnedContent},
+		"no trust policy":             {nil, signed, hub.CodePinnedContent},
+		"an unusable trust policy":    {json.RawMessage(`{"keys":["x"]}`), signed, hub.CodePinnedContent},
+		"a repository it cannot open": {trusted, s.Host() + "/acme/none" + digest, ""},
+	} {
+		set.policy = tt.policy
+		_, err := c.Pinned().Fetch(ctx, tt.ref)
+		if code, _ := errcode.CodeOf(err); err == nil || code != tt.code {
+			t.Errorf("%s: Fetch = %v, want code %q", name, err, tt.code)
+		}
+	}
+	set.policy = json.RawMessage(`{"mode":"off"}`)
+	if got, err := c.Pinned().Fetch(ctx, unsigned); err != nil || string(got) != "u" {
+		t.Errorf("an unsigned image under mode off = %q, %v", got, err)
+	}
+	tampered := image(k, "written")
+	s.Tamper(revision.Sum([]byte("written")).String(), []byte("altered"))
+	if _, err := c.Pinned().Fetch(ctx, tampered); err == nil || !strings.Contains(err.Error(), hub.CodePinnedDigest) {
+		t.Errorf("a layer of other bytes: Fetch = %v, want RZ-CFG-027", err)
+	}
+}
+
 // pushPolicy pushes a policy artifact of one Cedar file, signed with sign
 // when set, and returns its reference.
 func pushPolicy(ctx context.Context, t *testing.T, s *ociregistry.Server, sign *signingtest.Key, policy string) string {
 	t.Helper()
-	repo := open(t, s, "acme/policies")
+	return pushImage(ctx, t, s, "acme/policies", sign, hub.ArtifactTypePolicy, hub.MediaTypeCedar, policy)
+}
+
+// pushImage pushes an image of the given types, whose layers are titled
+// p.cedar, signed with sign when set, and returns its reference.
+func pushImage(ctx context.Context, t *testing.T, s *ociregistry.Server, repository string, sign *signingtest.Key, artifactType, mediaType string, layers ...string) string {
+	t.Helper()
+	repo := open(t, s, repository)
 	cfg, err := repo.PushBlob(ctx, signing.MediaTypeEmpty, []byte("{}"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := repo.PushBlob(ctx, hub.MediaTypeCedar, []byte(policy))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(map[string]any{
-		"schemaVersion": 2, "mediaType": signing.MediaTypeImageManifest, "artifactType": hub.ArtifactTypePolicy,
-		"config": map[string]any{"mediaType": cfg.MediaType, "digest": cfg.Digest.String(), "size": cfg.Size},
-		"layers": []any{map[string]any{
+	pushed := make([]any, len(layers))
+	for i, data := range layers {
+		l, err := repo.PushBlob(ctx, mediaType, []byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pushed[i] = map[string]any{
 			"mediaType": l.MediaType, "digest": l.Digest.String(), "size": l.Size,
 			"annotations": map[string]string{signing.AnnotationTitle: "p.cedar"},
-		}},
+		}
+	}
+	raw, err := json.Marshal(map[string]any{
+		"schemaVersion": 2, "mediaType": signing.MediaTypeImageManifest, "artifactType": artifactType,
+		"config": map[string]any{"mediaType": cfg.MediaType, "digest": cfg.Digest.String(), "size": cfg.Size},
+		"layers": pushed,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -391,5 +458,5 @@ func pushPolicy(ctx context.Context, t *testing.T, s *ociregistry.Server, sign *
 			t.Fatal(err)
 		}
 	}
-	return s.Host() + "/acme/policies@" + md.Digest.String()
+	return s.Host() + "/" + repository + "@" + md.Digest.String()
 }

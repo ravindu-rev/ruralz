@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // verifyOptions are the flags of `releasekit verify`.
@@ -180,9 +182,9 @@ func runVerify(ctx context.Context, o verifyOptions, d verifyDeps) ([]string, er
 		}
 	}
 
-	// The schema files, byte copies of every file under
-	// api/schema/ruralz/, and the other file assets.
-	schemas, err := schemaSources(o.root)
+	// The schema files, byte copies of those of every served apiVersion
+	// under api/schema/ruralz/, and the other file assets.
+	schemas, err := schemaSources(o.root, milestone.Released())
 	if err != nil {
 		return nil, err
 	}

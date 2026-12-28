@@ -1,0 +1,5 @@
+Chat Completions embed, model "vectors", stream false, usage chunk false
+cap none, choices 1, cache key "" false, extended cache false, 0 markers
+approximate false
+-1.0  tokens (by-reference) input at input[0], 2 tokens
+-1.1  tokens (by-reference) input at input[1], 1 tokens

@@ -21,7 +21,9 @@
 // carries the dependencies: the clock of the admin client's deadlines, of
 // the pipeline's yield timer and of a push, the admin client's randomness,
 // the CLI's build version and standard input; the zero value is the real
-// machine. Each run builds one pipeline.
+// machine. Each run builds one pipeline. A command of another noun that
+// reads one Bundle or Revision, such as ruralz ai models, runs it through a
+// Reader.
 //
 // # Sources and Bundle flags
 //
@@ -31,7 +33,9 @@
 // source limit. A directory without ruralz.yaml is RZ-CFG-016, while a
 // source that is missing, unreadable or neither a directory nor a regular
 // file exits 2. The loader's limits, 64 MiB of source and 20,000 resources
-// among them, are RZ-CFG-001.
+// among them, are RZ-CFG-001. The files that a Bundle pins by digest lie at
+// their path under the directory, or under that of the one file; standard
+// input has none, so a Bundle read from it pins images instead (RZ-CFG-063).
 //
 // --env NAME renders with that Environment's spec.overlay and
 // spec.variables from the local --environments FILE or, without the file,
@@ -56,7 +60,7 @@
 // --output json one JSON array of diagnostics, [] when clean. It exits 1
 // when a diagnostic is an error and 0 otherwise, warnings included.
 // --online adds the online stage, which fetches and checks each Plugin
-// artifact and policy artifact as ruralz bundle build does.
+// artifact, policy artifact and pinned image as ruralz bundle build does.
 //
 // # ruralz bundle render
 //
@@ -78,7 +82,9 @@
 // "<env>: <source Revision> -> <converted Revision> equal", ending in
 // differs or invalid, then the human diff of each Environment whose
 // Revisions differ; a tree's diagnostics print on standard error after
-// "source: " or "converted: ". An unserved VERSION is RZ-CFG-007 and exits
+// "source: " or "converted: ". DIR gets no file that the Bundle pins: the
+// converted tree is built with those of the source Bundle. An unserved
+// VERSION is RZ-CFG-007 and exits
 // 2; a source document whose apiVersion is not served, or any other finding
 // of stages A to C, which leaves a file that cannot be rewritten whole,
 // exits 1; neither writes anything. The command exits 1 unless every
@@ -105,7 +111,9 @@
 // pipeline, a dump or a Revision through canonical re-entry, and the diff
 // engine (internal/config/diff) compares them; the command exits 0 without
 // changes, 1 with changes and 2 for errors, a side that fails on its
-// diagnostics included.
+// diagnostics included. Pinned content compares by its digest: the files of a
+// Bundle and the layers of an OCI Revision are held against their pins, and
+// those of a dump or of a Revision of Ruralz Control are not read.
 //
 // # ruralz bundle build
 //
@@ -113,24 +121,27 @@
 // --output json an object with digest, revision, environment (with --env)
 // and diagnostics, a failed build leaving out digest and revision. The
 // online stage runs unless --offline is set, so a Bundle that holds a
-// Plugin exits 1 when its artifact does not pass the Plugin check.
+// Plugin exits 1 when its artifact does not pass the Plugin check, and one
+// that pins an image when that cannot be verified.
 // --output-file receives the ruralz.canonical.v1 content, which hashes to
 // the printed digest.
 //
 // # ruralz bundle push
 //
 // Renders the Bundle for the required --env, offline, and sends its source
-// files with the digest to the Ruralz Control that --control names, which
-// renders them too and records the Revision when both digests are equal. A
-// one-file Bundle is sent, and so rendered, as the ruralz.yaml of a
-// directory. It prints "rev-<12 hex> sha256:<64 hex>" and what the server's
+// files, those that any overlay pins included, with the digest to the Ruralz
+// Control that --control names, which renders them too and records the
+// Revision when both digests are equal. A one-file Bundle is sent, and so
+// rendered, as the ruralz.yaml of a directory that holds the files it pins.
+// It prints "rev-<12 hex> sha256:<64 hex>" and what the server's
 // online stage found on standard error, or with --output json an object with
 // digest, revision, environment, source, at and diagnostics. A Bundle that is
 // invalid here or there exits 1, and any other refusal 2.
 //
 // With --oci REFERENCE, a repository and tag, it instead publishes the
-// Revision as a signed OCI Revision for file-mode Nodes, once the online
-// stage passed, which --offline skips. The signature binds
+// Revision as a signed OCI Revision for file-mode Nodes, with a layer for
+// each file it pins, once the online stage passed, which --offline skips. The
+// signature binds
 // the Environment and the next sequence of the repository
 // (signing.NextSequence), is made by --key or keyless, and verifies under
 // the revisions policy of the trust policy file before anything is
@@ -194,6 +205,7 @@ package bundle
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net/http"
@@ -207,11 +219,13 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
@@ -235,6 +249,14 @@ type Options struct {
 	// stage, for a process that runs many commands: compiling one takes
 	// longer than most runs. Nil compiles one per run, as NewPipeline does.
 	Pipeline *pipeline.Pipeline
+	// Serving is what the build serves, which decides the apiVersions and the
+	// Policy types of a pipeline that a run compiles; nil is milestone.Current().
+	Serving *milestone.Serving
+	// RegistryCAs verify the certificates of the OCI registries that a push,
+	// an online stage and an OCI side of a diff call; nil uses the system
+	// roots. A process reads those once, so one that runs many commands cannot
+	// give each its own through SSL_CERT_FILE.
+	RegistryCAs *x509.CertPool
 
 	// terminal reports whether a stream is a terminal that takes ANSI
 	// color; nil is isTerminal. Tests set it.
@@ -242,19 +264,16 @@ type Options struct {
 	// pipelineFunc builds the configuration pipeline of one run; nil is
 	// NewPipeline. Tests set it.
 	pipelineFunc func(o Options) (*pipeline.Pipeline, error)
-	// artifacts and plugins fetch policy and Plugin artifacts for the
-	// online stage of a run that has one (ruralz bundle build, ruralz
-	// bundle push --oci, ruralz bundle validate --online); nil without one.
+	// artifacts, plugins and images fetch policy artifacts, Plugin
+	// artifacts and pinned images for the online stage of a run that has one
+	// (ruralz bundle build, ruralz bundle push --oci, ruralz bundle validate
+	// --online); nil without one.
 	artifacts hub.PolicyArtifacts
 	plugins   hub.PluginArtifacts
+	images    hub.PinnedImages
 	// env reads the environment and home directory the registry flags
 	// use; the zero Env reads the process's. Tests set it.
 	env ociclient.Env
-	// registry is the base of every registry connection of a push, of an
-	// online stage and of an OCI side of a diff, its root CAs and
-	// transport; the credentials and user agent come from the command.
-	// Tests set it.
-	registry signing.RegistryOptions
 	// http calls the Sigstore services and the CI's token service; nil is
 	// a client through the proxy variables. Tests set it.
 	http *http.Client
@@ -264,13 +283,25 @@ type Options struct {
 	fetchersFunc func(ctx context.Context) (ociclient.Fetchers, error)
 }
 
-// fetchers returns the online stage's artifact fetches: the test hook's,
-// or those of the registry flags fl.
-func (o Options) fetchers(ctx context.Context, fl *ociclient.Flags) (ociclient.Fetchers, error) {
-	if o.fetchersFunc != nil {
-		return o.fetchersFunc(ctx)
+// online returns o with the online stage's artifact fetches: the test
+// hook's, or those of the registry flags fl.
+func (o Options) online(ctx context.Context, fl *ociclient.Flags) (Options, error) {
+	fetchers := o.fetchersFunc
+	if fetchers == nil {
+		fetchers = func(ctx context.Context) (ociclient.Fetchers, error) { return fl.Fetchers(ctx, o.env, o.registry()) }
 	}
-	return fl.Fetchers(ctx, o.env, o.registry)
+	f, err := fetchers(ctx)
+	if err != nil {
+		return Options{}, err
+	}
+	o.artifacts, o.plugins, o.images = f.Policies, f.Plugins, f.Pinned
+	return o, nil
+}
+
+// registry returns the base of every registry connection of the command, whose
+// credentials and user agent ociclient adds.
+func (o Options) registry() signing.RegistryOptions {
+	return signing.RegistryOptions{RootCAs: o.RegistryCAs}
 }
 
 // api returns the dependencies of a REST API client of the command.
@@ -284,6 +315,16 @@ func (o Options) timer() clock.Clock {
 		return clock.Real()
 	}
 	return o.Clock
+}
+
+// newest returns the newest apiVersion of the build, the one a command's help
+// gives as the example.
+func (o Options) newest() string {
+	s := milestone.Current()
+	if o.Serving != nil {
+		s = *o.Serving
+	}
+	return convert.DefaultFor(s).Newest()
 }
 
 // stdin returns the configured standard input, or the process's.
@@ -331,8 +372,8 @@ func dirArg() command.Arg {
 }
 
 // NewPipeline builds the configuration pipeline every binary builds: the
-// offline Policy checks of checks.Table() and the CEL compiler, with
-// GOMAXPROCS workers per stage, as the CLI runs it.
+// offline Policy checks of checks.Table(), the readers of pinned content and
+// the CEL compiler, with GOMAXPROCS workers per stage, as the CLI runs it.
 func NewPipeline(o Options) (*pipeline.Pipeline, error) {
 	c, err := cel.New()
 	if err != nil {
@@ -341,6 +382,7 @@ func NewPipeline(o Options) (*pipeline.Pipeline, error) {
 	return pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), PolicyArtifacts: o.artifacts,
 		PluginArtifacts: o.plugins, Plugins: pluginhost.Checker{Clock: o.timer()}, CEL: c,
+		Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), PinnedImages: o.images, Serving: o.Serving,
 		Workers: runtime.GOMAXPROCS(0), Now: o.timer().Now,
 	})
 }
@@ -356,7 +398,7 @@ type invocation struct {
 // start builds the pipeline of one run, unless the options hold one for it;
 // a failure exits 2.
 func start(sio command.IO, o Options) (*invocation, error) {
-	if o.Pipeline != nil && o.artifacts == nil && o.plugins == nil {
+	if o.Pipeline != nil && o.artifacts == nil && o.plugins == nil && o.images == nil {
 		return &invocation{sio: sio, opts: o, p: o.Pipeline}, nil
 	}
 	build := o.pipelineFunc

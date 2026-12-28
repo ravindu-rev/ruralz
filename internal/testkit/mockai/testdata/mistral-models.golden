@@ -1,0 +1,1 @@
+{"object":"list","data":[{"id":"model-a","object":"model","created":1767225600,"owned_by":"mistralai","max_context_length":131072},{"id":"model-b","object":"model","created":1767225600,"owned_by":"mistralai","max_context_length":131072}]}

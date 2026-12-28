@@ -1,0 +1,32 @@
+[
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "agent-token",
+    "type": "auth.jwt",
+    "filterClass": "auth",
+    "slot": "auth",
+    "from": "Route",
+    "reason": "slot auth"
+  },
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "agent-scope",
+    "type": "authz.cel",
+    "filterClass": "authz",
+    "slot": "agent-scope",
+    "from": "Route",
+    "reason": "own slot"
+  },
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "agent-rate",
+    "type": "ratelimit",
+    "filterClass": "admission",
+    "slot": "agent-rate",
+    "from": "Route",
+    "reason": "own slot"
+  }
+]

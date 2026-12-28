@@ -118,7 +118,7 @@ func (src *source) grant(ctx context.Context, secrets secret.Store, start time.T
 	case grantTokenExchange:
 		return src.tokenExchange(ctx, secrets, start)
 	default:
-		return nil, errGrant
+		return nil, fmt.Errorf("grantType %w", errGrant)
 	}
 }
 

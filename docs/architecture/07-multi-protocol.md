@@ -16,28 +16,28 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Ingress | `http` | `grpc` | `graphql` | `websocket` | `kafka` | `nats` | `mqtt` | `ai` |
 |---|---|---|---|---|---|---|---|---|
-| REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Planned (M3) | Planned (M3) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Planned (M3) |
-| REST and plain HTTP over HTTP/3 | Planned (M3) | Planned (M3) | Planned (M3) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Planned (M3) |
-| gRPC | Planned (M3) | Planned (M3) | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
-| gRPC-Web and Connect | Planned (M3) | Planned (M3) | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
-| GraphQL query and mutation | Not planned | Not planned | Planned (M3) | N/A | Not planned | Not planned | Not planned | N/A |
-| GraphQL subscription | N/A | N/A | Planned (M3) | N/A | Not planned | Not planned | Not planned | N/A |
-| WebSocket | N/A | N/A | N/A | Planned (M3) | Not planned | Not planned | Not planned | N/A |
-| Server-Sent Events | Planned (M3) | Not planned | Planned (M3) | N/A | Not planned | Not planned | Not planned | Planned (M3) |
+| REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Planned (M3: gRPC and GraphQL) | Planned (M3: gRPC and GraphQL) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Yes |
+| REST and plain HTTP over HTTP/3 | Planned (M3: HTTP/3) | Planned (M3: HTTP/3) | Planned (M3: HTTP/3) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Planned (M3: HTTP/3) |
+| gRPC | Planned (M3: gRPC and GraphQL) | Planned (M3: gRPC and GraphQL) | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
+| gRPC-Web and Connect | Planned (M3: gRPC and GraphQL) | Planned (M3: gRPC and GraphQL) | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
+| GraphQL query and mutation | Not planned | Not planned | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | N/A |
+| GraphQL subscription | N/A | N/A | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | N/A |
+| WebSocket | N/A | N/A | N/A | Planned (M3: WebSocket and SSE) | Not planned | Not planned | Not planned | N/A |
+| Server-Sent Events | Yes | Not planned | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | Yes |
 | MQTT, embedded broker mode | Planned (M4) | Not planned | Not planned | N/A | Planned (M4) | Planned (M4) | Planned (M4) | N/A |
 | Topic consumption from Kafka, NATS or MQTT | Planned (M4) | Not planned | Not planned | N/A | Planned (M4) | Planned (M4) | Planned (M4) | N/A |
 | Kafka or NATS wire protocol from clients | N/A | N/A | N/A | N/A | Not planned | Not planned | N/A | N/A |
 
-- REST to `grpc` (transcoding) and gRPC to `http` (reverse) need descriptors from the proposed `grpc.descriptors` (OQ-multi-protocol-1); REST to `graphql` is a fixed-operation adapter (OQ-multi-protocol-4).
+- REST to `grpc` (transcoding) and gRPC to `http` (reverse) need descriptors from `grpc.descriptors` ([HTTP/JSON transcoding](#httpjson-transcoding-and-reflection)); REST to `graphql` sends one fixed operation ([Fixed operations](#fixed-operations)).
 - Not planned: GraphQL and gRPC to each other (no schema mapping); MQTT and consumed messages to `grpc` or `graphql` (no message contract, OQ-multi-protocol-10); RPC and sessions to brokers (no per-message Route); SSE from `grpc` (use gRPC-Web or Connect); wire ingress ([stance](#native-wire-proxy-stance)).
 
 ## HTTP/1.1, HTTP/2 and HTTP/3
 
 | Aspect | Design |
 |---|---|
-| Milestone | HTTP/1.1, HTTP/2 and h2c; HTTP/3 Planned (M3) ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) |
+| Milestone | HTTP/1.1, HTTP/2 and h2c; HTTP/3 Planned (M3: HTTP/3) ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) |
 | Use cases | REST APIs, webhooks, browsers, and the carrier for gRPC-Web, Connect, GraphQL and SSE; HTTP/3 for lossy networks |
-| Kind mapping | `Gateway.spec.listeners[]` with `protocol: http` or `https`, `http3: true` on `https`; `Route.spec.match` on `hosts`, `path`, `methods`, `headers`, `when`; `Upstream.spec.protocol: http` |
+| Kind mapping | `Gateway.spec.listeners[]` with `protocol: http` or `https`, `http3: true` on `https`; `Route.spec.match` on `hosts`, `path`, `methods`, `headers`, `when`; `Upstream.spec.protocol: http`, with `httpVersion`, Planned (M3: HTTP/3), for h2c and HTTP/3 |
 | Policy applicability | Every registered Policy type at its registered Phases and scopes (pack 10) |
 | Limits | Gateway `limits.maxRequestHeaderBytes`, `maxRequestBodyBytes`, `maxResponseBodyBytes`, `maxBufferedBytes`; Route `timeout` |
 
@@ -47,91 +47,197 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Route after the match | Handler | Planned |
 |---|---|---|
-| `match.grpc` | connect-go generic handler | Planned (M3) |
-| `path` match to a `grpc` Upstream | HTTP/JSON transcoder | Planned (M3) |
-| `Upgrade: websocket` to a `websocket` or `graphql` Upstream | WebSocket session | Planned (M3) |
-| Other requests to a `graphql` Upstream | GraphQL engine | Planned (M3) |
+| `match.grpc` | gRPC, gRPC-Web and Connect calls ([gRPC](#grpc)) | Planned (M3: gRPC and GraphQL) |
+| `path` match to a `grpc` Upstream | HTTP/JSON transcoder | Planned (M3: gRPC and GraphQL) |
+| `Upgrade: websocket` to a `websocket` or `graphql` Upstream or a supergraph, without `graphql.operation` | WebSocket session | Planned (M3: gRPC and GraphQL); to a `websocket` Upstream Planned (M3: WebSocket and SSE) |
+| Other requests to a `graphql` Upstream or a supergraph | GraphQL pass-through, or with a supergraph the engine, with the client's operation or that of `graphql.operation` | Planned (M3: gRPC and GraphQL) |
+| `ai` Upstream | AI surface decoder ([Surface decoder](06-ai-llm-gateway.md#surface-decoder)) | |
+| No Upstream, an `ai.mcp` Policy | MCP Server ([MCP Server](06-ai-llm-gateway.md#mcp-server)) | |
 | `kafka`, `nats` or `mqtt` Upstream | Publisher | Planned (M4) |
-| Anything else | HTTP reverse proxy: a response without `Content-Length` or with `text/event-stream` flushes after every Upstream read, trailers follow the body and a 103 Early Hints is relayed ([Streaming](03-data-plane.md#streaming), [Upstream layer](03-data-plane.md#upstream-layer)) | SSE events as `onChunk` units Planned (M3) |
+| Anything else | HTTP reverse proxy: a response without `Content-Length` or with `text/event-stream` flushes after every Upstream read, trailers follow the body and a 103 Early Hints is relayed ([Streaming](03-data-plane.md#streaming), [Upstream layer](03-data-plane.md#upstream-layer)) | |
 
-A WebSocket upgrade, `Upgrade: websocket`, on a Route whose Upstream protocol is `http` is rejected after the match and before `onRequestHeaders` with 400 `RZ-RT-023`, and the response Phases run on it as on any generated response. Any other `Upgrade` token, `h2c` included, is dropped with the other hop-by-hop fields, and the request is served as HTTP/1.1. A plain request to a `websocket` Upstream gets 426, Planned (M3) (code: OQ-multi-protocol-16).
+A WebSocket upgrade, `Upgrade: websocket`, on a Route that serves no session, such as one whose Upstream protocol is `http`, is rejected after the match and before `onRequestHeaders` with 400 `RZ-RT-023`, and the response Phases run on it as on any generated response. Any other `Upgrade` token, `h2c` included, is dropped with the other hop-by-hop fields, and the request is served as HTTP/1.1. A plain request to a `websocket` Upstream is rejected at the same point with 426 `RZ-RT-030` and `Upgrade: websocket`, a field an HTTP/2 or HTTP/3 client does not get, Planned (M3: WebSocket and SSE).
+
+The body of a request comes ahead of the Node that reads it by about 256 KiB (target) over HTTP/1.1 and HTTP/3, and by 64 KiB (target) over HTTP/2 ([Bounded resources](03-data-plane.md#bounded-resources)). About as much comes in one round trip, so one large upload over HTTP/1.1 from a client 50 ms away has 5 MB/s, from 10 ms away 28 MB/s and from 1 ms away 280 MB/s, and one over HTTP/2 about a quarter of that (hypothesis). Several uploads on connections of their own do not share that bound.
 
 ### HTTP intermediary behavior
 
-Toward the client the Node answers as the origin server, and toward the Upstream it is the client: a gateway in the terms of RFC 9110 section 3.7. Beside the framing, hop-by-hop and header-limit rules of [Data plane](03-data-plane.md#listeners-and-protocols) and [Request hardening](08-security-and-identity.md#request-hardening), it treats these HTTP/1.1 and HTTP/2 cases as follows; the [protocol conformance suite](../engineering/03-testing-and-quality-strategy.md#conformance-suites) holds one case per row.
+Toward the client the Node answers as the origin server, and toward the Upstream it is the client: a gateway in the terms of RFC 9110 section 3.7. Beside the framing, hop-by-hop and header-limit rules of [Data plane](03-data-plane.md#listeners-and-protocols) and [Request hardening](08-security-and-identity.md#request-hardening), it treats these cases as follows; the [protocol conformance suite](../engineering/03-testing-and-quality-strategy.md#conformance-suites) holds one case per row. A malformed HTTP/3 request reaches no handler: quic-go resets its stream with `H3_MESSAGE_ERROR` ([source](https://github.com/quic-go/quic-go/blob/v0.67.0/http3/headers.go)).
 
 | Case | The Node's answer | Rule |
 |---|---|---|
-| `Expect: 100-continue` | A request Phase that rejects sends its final status without reading the body; otherwise `100 Continue` goes out when the Node first reads the body. The Upstream request carries no `Expect`. On HTTP/1.1, `net/http` answers any other expectation with a plain 417 before any handler, and ignores the `100-continue` of an HTTP/1.0 request ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/server.go)); on HTTP/2 another expectation is dropped | RFC 9110 section 10.1.1 |
-| `Upgrade` | On HTTP/1.1, `websocket` on a Route whose Upstream protocol is `http` is 400 `RZ-RT-023`; any other token, `h2c` included, is dropped and the request is served as HTTP/1.1 ([above](#one-listener-dispatch-after-the-match)). On HTTP/2, `Upgrade` is a connection-specific field that makes the request malformed, and `net/http` answers it with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 7.8; RFC 9113 section 8.2.2 |
+| `Expect: 100-continue` | A request Phase that rejects sends its final status without reading the body; otherwise `100 Continue` goes out when the Node first reads the body. The Upstream request carries no `Expect`. On HTTP/1.1, `net/http` answers any other expectation with a plain 417 before any handler, and ignores the `100-continue` of an HTTP/1.0 request ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/server.go)); on HTTP/2 and HTTP/3 another expectation is dropped | RFC 9110 section 10.1.1 |
+| `Upgrade` | On HTTP/1.1, `websocket` on a Route whose Upstream protocol is `http` is 400 `RZ-RT-023`, and on one to a `websocket` Upstream it opens a session, Planned (M3: WebSocket and SSE) ([Session lifecycle](#session-lifecycle)); any other token, `h2c` included, is dropped and the request is served as HTTP/1.1 ([above](#one-listener-dispatch-after-the-match)). An HTTP/1.0 request's `Upgrade` is ignored. On HTTP/2 and HTTP/3, `Upgrade` is a connection-specific field that makes the request malformed, which `net/http` answers with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 7.8; RFC 9113 section 8.2.2; RFC 9114 section 4.2 |
 | 1xx responses | An Upstream's 103 Early Hints on a Route with `upstreams` is relayed to an HTTP/1.1 or later client before the final response, as [Upstream layer](03-data-plane.md#upstream-layer) states; an HTTP/1.0 client gets no 1xx. `100 Continue` is handled per hop: a client sees only the Node's own (the `Expect` row), never an Upstream's. Other 1xx responses are not forwarded | RFC 9110 section 15.2 |
-| Trailer fields | An Upstream's trailers reach the client as [Upstream layer](03-data-plane.md#upstream-layer) states; a client's request trailers reach the Upstream after the body by the same rule, without hop-by-hop and framing fields. No Phase reads or edits them | RFC 9110 section 6.5; RFC 9112 section 7.1.2; RFC 9113 section 8.1 |
-| `TE` | Hop-by-hop: a `trailers` member reaches the Upstream as exactly `TE: trailers`, and no other member does. An HTTP/2 request whose `TE` holds anything else is malformed, and `net/http` answers it with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 10.1.4; RFC 9113 sections 8.1.1 and 8.2.2 |
-| `Via` | Each Upstream request gains an entry after any the client sent, naming the client hop's protocol and the pseudonym `ruralz`: `1.0 ruralz`, `1.1 ruralz` or `2 ruralz`. A Response Cache replay, which has no client hop, adds none. Responses get none | RFC 9110 section 7.6.3 |
+| Trailer fields | An Upstream's trailers reach the client as [Upstream layer](03-data-plane.md#upstream-layer) states; a client's request trailers reach the Upstream after the body by the same rule, without hop-by-hop and framing fields, and those of an HTTP/2 or HTTP/3 request only when its `Trailer` field announced them. No Phase reads or edits them | RFC 9110 section 6.5; RFC 9112 section 7.1.2; RFC 9113 section 8.1; RFC 9114 section 4.1 |
+| `TE` | Hop-by-hop: a `trailers` member reaches the Upstream as exactly `TE: trailers`, and no other member does. An HTTP/2 or HTTP/3 request whose `TE` holds anything else is malformed, which `net/http` answers with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 10.1.4; RFC 9113 sections 8.1.1 and 8.2.2; RFC 9114 section 4.2 |
+| `Via` | Each Upstream request gains an entry after any the client sent, naming the client hop's protocol and the pseudonym `ruralz`: `1.0 ruralz`, `1.1 ruralz`, `2 ruralz` or `3 ruralz`. A Response Cache replay, which has no client hop, adds none. Responses get none | RFC 9110 section 7.6.3 |
 | `Server` and `Date` | The Node adds no `Server`; an Upstream's passes unless a `headers` Policy removes it. An Upstream's `Date` passes unchanged; a forwarded response without one, and each generated response, gets the Node's | RFC 9110 sections 6.6.1 and 10.2.4 |
 | Absolute-form target | Accepted on HTTP/1.1; its authority replaces `Host` for routing and forwarding. A scheme other than the listener's, `http` on an `http` listener and `https` on an `https` one, is 400 `RZ-RT-017` | RFC 9112 section 3.2.2 |
-| Asterisk-form target | `OPTIONS *` matches no Route: 404 `RZ-RT-001`. The listeners' servers set `DisableGeneralOptionsHandler`, so `net/http` passes the request on instead of answering 200 itself ([source](https://pkg.go.dev/net/http#Server)) | RFC 9112 section 3.2.4 |
-| `Host` and `:authority` | An HTTP/2 request whose `Host` names another host than `:authority`, compared lowercased and without a default port, is malformed and gets 400 `RZ-RT-017`. `net/http` answers an HTTP/1.1 request without `Host`, or with two, with a plain 400 ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/server.go)). Toward the Upstream, `Host` is the Endpoint authority, and the client's host travels in `X-Forwarded-Host` ([Client address](08-security-and-identity.md#ip-filtering-and-geoip)) | RFC 9112 section 3.2; RFC 9113 section 8.3.1 |
-| `Content-Length` | Equal repeated field lines count as one; differing values, or a comma-separated list, get a plain 400 from `net/http`, which closes the connection ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/transfer.go)). On HTTP/2, a `content-length` that differs from the DATA payload makes the request malformed, and the Upstream never receives it complete: `net/http` resets the stream with `PROTOCOL_ERROR` for DATA beyond the declared length, for differing `content-length` field lines and for content declared on a stream that ends with its HEADERS; a value that is not a decimal number, such as a comma-separated list, which its HTTP/2 server reads as 0, reaches the handler's framing check, 400 `RZ-RT-017` ([Data plane](03-data-plane.md#listeners-and-protocols)); a stream that ends short is reset with the `INTERNAL_ERROR` of an aborted request, since a handler cannot choose the reset code ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 8.6; RFC 9112 section 6.3; RFC 9113 section 8.1.1 |
-| `HEAD` and 304 | `methods` match literally: a HEAD meets a Route whose `methods` list HEAD, or that sets none. A forwarded HEAD stays HEAD, and its response keeps the Upstream's framing fields without content; a 304 has no content; a generated response to a HEAD sends its header section only | RFC 9110 sections 9.3.2 and 15.4.5; RFC 9112 section 6.3 |
+| Asterisk-form target | `OPTIONS *` matches no Route: 404 `RZ-RT-001`. The listeners' servers set `DisableGeneralOptionsHandler`, so `net/http` passes the request on instead of answering 200 itself ([source](https://pkg.go.dev/net/http#Server)), as quic-go does | RFC 9112 section 3.2.4 |
+| `Host` and `:authority` | An HTTP/2 request whose `Host` names another host than `:authority`, compared lowercased and without a default port, is malformed and gets 400 `RZ-RT-017`; an HTTP/3 request is malformed once the two are not the same letter for letter. `net/http` answers an HTTP/1.1 request without `Host`, or with two, with a plain 400 ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/server.go)). Toward the Upstream, `Host` is the Endpoint authority, and the client's host travels in `X-Forwarded-Host` ([Client address](08-security-and-identity.md#ip-filtering-and-geoip)) | RFC 9112 section 3.2; RFC 9113 section 8.3.1; RFC 9114 section 4.3.1 |
+| `Content-Length` | Equal repeated field lines count as one; differing values, or a comma-separated list, get a plain 400 from `net/http`, which closes the connection ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/transfer.go)). On HTTP/2, a `content-length` that differs from the DATA payload makes the request malformed, and the Upstream never receives it complete: `net/http` resets the stream with `PROTOCOL_ERROR` for DATA beyond the declared length, for differing `content-length` field lines and for content declared on a stream that ends with its HEADERS; a value that is not a decimal number, such as a comma-separated list, which its HTTP/2 server reads as 0, reaches the handler's framing check, 400 `RZ-RT-017` ([Data plane](03-data-plane.md#listeners-and-protocols)); a stream that ends short is reset with the `INTERNAL_ERROR` of an aborted request, since a handler cannot choose the reset code ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)). On HTTP/3, a length that differs from the content, field lines that differ and a value that is not one decimal number each make the request malformed. On both, content is known to end where it should only once the stream did, so the last of a declared length goes to the Upstream after that | RFC 9110 section 8.6; RFC 9112 section 6.3; RFC 9113 section 8.1.1; RFC 9114 section 4.1.2 |
+| `HEAD` and 304 | `methods` match literally: a HEAD meets a Route whose `methods` list HEAD, or that sets none. A forwarded HEAD stays HEAD, and its response keeps the Upstream's framing fields without content; a transcoded one is a call, of whose reply the client gets the header section ([HTTP rules](#http-rules)); a 304 has no content; a generated response to a HEAD sends its header section only | RFC 9110 sections 9.3.2 and 15.4.5; RFC 9112 section 6.3 |
 
 ### HTTP/3
 
-With `http3: true`, `quic-go` `http3` serves the same Routes on UDP 8443; native gRPC and WebSocket need TCP. quic-go is pinned, since pre-1.0 minors such as v0.63.0 break APIs ([source](https://github.com/quic-go/quic-go/releases/tag/v0.63.0)), and off in FIPS builds, since it skips FIPS enforcement for Initial packets ([source](https://github.com/quic-go/quic-go/blob/master/FIPS140.md)); binary upgrades lose QUIC connections ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)).
+With `http3: true`, `quic-go` `http3` serves the same Routes on UDP 8443, which clients find through `Alt-Svc` at the listener's `http3AdvertisedPort` ([Listeners and protocols](03-data-plane.md#listeners-and-protocols)); native gRPC and WebSocket need TCP, while gRPC-Web and Connect do not. quic-go is pinned, since pre-1.0 minors such as v0.63.0 break APIs ([source](https://github.com/quic-go/quic-go/releases/tag/v0.63.0)), and refused in FIPS 140-3 mode, since it skips FIPS enforcement for Initial packets ([source](https://github.com/quic-go/quic-go/blob/master/FIPS140.md)); binary upgrades lose QUIC connections ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)).
+
+The handler sees an HTTP/3 request as it sees an HTTP/2 one, so the Phases, the limits and the table above hold for both. One fact has to be waited for: the HEADERS frame of an HTTP/2 request without content says that the request ends with it, while an HTTP/3 request ends with its QUIC stream. A client sends that end in the packet of the header section, so only loss, reordering or content on its way keeps it back. The Node waits for it, 200 ms at most (target), before it serves a request without `Content-Length` whose method defines no content (`GET`, `HEAD`, `DELETE`, `OPTIONS`, `TRACE`) and one that declares a length of 0. A request found to have no content is retried and cached as over HTTP/2; any other without `Content-Length` goes to the Upstream as one of unknown length.
+
+### Upstream HTTP versions
+
+An `http` or `graphql` Upstream picks the HTTP version of its connections with `httpVersion`, Planned (M3: HTTP/3):
+
+| `httpVersion` | Connections | Needs |
+|---|---|---|
+| `auto` (default) | HTTP/1.1 in cleartext; over TLS, HTTP/2 when ALPN agrees on it, else HTTP/1.1 | Nothing |
+| `h2c` | HTTP/2 in cleartext with prior knowledge, `UnencryptedHTTP2` of `net/http` ([source](https://pkg.go.dev/net/http#Protocols)) | No `tls` |
+| `http3` | HTTP/3 over QUIC, on client connections of `quic-go`'s `http3` ([source](https://pkg.go.dev/github.com/quic-go/quic-go/http3#ClientConn)) that the Node pools itself | `tls` |
+
+`h2c` and `http3` are what the operator says the service speaks, so the Node neither probes for them nor falls back: an attempt on an Endpoint that speaks another version fails, with error kind `reset` under `h2c` and `connect` under `http3`. The other protocols fix their version: `grpc` always uses HTTP/2, in cleartext with prior knowledge, `websocket` HTTP/1.1, and `ai` providers are reached as under `auto`. A Node in FIPS 140-3 mode refuses `httpVersion: http3` as it refuses `http3: true` on a listener.
+
+Timeouts, retries, breakers, bulkheads, health checks and TLS settings mean the same under every version. A QUIC handshake is dial and TLS handshake in one: a server silent for `connectTimeout` is error kind `connect`, and from its first answer on, a handshake that fails or is unfinished after `tls.handshakeTimeout` is `tls`. A silent QUIC connection is pinged and closed under the rule of `healthCheck.pingTimeout` ([Health checking](09-traffic-management-and-resilience.md#health-checking-and-outlier-detection)). The Node sends no request in 0-RTT data, which could be replayed.
+
+The body of a request goes to an HTTP/2 server in frames of at most 32 KiB (target), whatever longer ones the server takes. `net/http` reads a body into a buffer as long as the longest frame of the server, up to 512 KiB, and holds it until the body has ended ([source](https://github.com/golang/go/blob/go1.27.0/src/net/http/internal/http2/transport.go)). So the Node lowers what a server says of its frames, and a request holds the [32 KiB for each direction](03-data-plane.md#bounded-resources) that it has under the other versions.
+
+A response comes about 256 KiB (target) ahead of the client that takes it, under every version ([Bounded resources](03-data-plane.md#bounded-resources)). About as much comes in one round trip, so one large response from an Upstream 50 ms away has 5 MB/s, from 10 ms away 25 MB/s and from 1 ms away 200 MB/s (hypothesis). Several at once do not share that bound: over HTTP/2 and HTTP/3 each response has its own, and over HTTP/1.1 its own connection.
+
+Requests share HTTP/3 connections as they share HTTP/2 ones. quic-go's own `http3.Transport` keeps one connection per host and lets requests wait at its stream limit, so the Node pools the connections itself:
+
+- A connection carries 100 requests at once, the least RFC 9114 section 6.1 asks servers to allow, until the server proves to allow fewer: a request that gets no stream within 5 ms (target) takes another connection, within `circuitBreaker.maxConnections`, and the number of streams the first one reached is the limit of the Endpoint's connections for a minute (target).
+- A request the server never processed, because its connection closed before it got a stream or the server rejected it with `H3_REQUEST_REJECTED`, is sent on another connection, three times in all at most (target), and stays one attempt. Any other failure ends the attempt, for `retries` to judge.
+- A response may end before the server took the whole request. A server that then neither takes nor refuses the rest for 1 s gets no further request on that connection (target).
+- An attempt takes five 1xx responses at most, and a sixth fails it ([source](https://github.com/quic-go/quic-go/blob/v0.67.0/http3/client.go)).
 
 ### Streams and chunks
 
-`http` Upstreams use HTTP/1.1 in cleartext and HTTP/2 by ALPN over TLS (others: OQ-multi-protocol-12); chunked encoding and DATA frames are never `onChunk` units.
+Chunked encoding, DATA frames and QUIC packets are never `onChunk` units.
 
-Streams follow the [Data plane](03-data-plane.md#streaming) chunk rule: a subscribed stream reserves 32 KiB (target) from the stream share of `maxBufferedBytes` at admission, else 503 `RZ-RT-004` before commit. Each chunk, one event or message, grows the reservation toward the 1 MiB cap (target); an unreservable chunk pauses reads on its sending side, bounded by the Route `timeout`, and only a chunk over the cap ends the stream (`RZ-RT-013`). Unsubscribed WebSocket and SSE streams copy through 32 KiB (target) buffers, uncapped; gRPC streams and GraphQL subscription operations always reserve, since the pass-through codec and the engine hold messages and events whole.
+Streams follow the [Data plane](03-data-plane.md#streaming) chunk rule: a subscribed stream reserves 32 KiB (target) of `maxBufferedBytes` before it commits, from the stream share or else from free general budget, and gets 503 `RZ-RT-004` where neither has room. Each chunk, one event or message, grows the reservation toward the Gateway's `limits.maxChunkBytes`, default 1 MiB (target); an unreservable chunk pauses reads on its sending side, bounded by the Route `timeout`, and only a chunk over the cap ends the stream (`RZ-RT-013`). Unsubscribed WebSocket and SSE streams copy through 32 KiB (target) buffers, uncapped; gRPC streams and GraphQL subscription operations always reserve, since the pass-through codec and the engine hold messages and events whole, and so does a [compressed WebSocket message](#messages-and-frames) while it is read. Services that stream larger messages raise the cap: grpc-go clients accept 4 MiB by default ([source](https://pkg.go.dev/google.golang.org/grpc#MaxCallRecvMsgSize)).
 
-Each stream, session or long-lived operation holds one in-flight unit (503 `RZ-RT-005` when full) up to the Route `timeout`; OQ-multi-protocol-20 proposes capping them at a share of the Node ceiling. The default stream share holds about 4,000 subscribed streams per Node (hypothesis).
+Each WebSocket session, streamed gRPC call, SSE response and GraphQL subscription operation holds one in-flight unit, for both directions, up to the Route `timeout`. Together they take at most `limits.maxLongLivedPercent` of the Node's units, default 50% (target), so they never starve ordinary requests; one past the share gets 503 `RZ-RT-005` before commit, or a GraphQL `error` on its session ([Bounded resources](03-data-plane.md#bounded-resources)). The default stream share holds about 4,000 subscribed streams per Node (hypothesis).
 
 ## gRPC
 
 | Aspect | Design |
 |---|---|
-| Milestone | Planned (M3) |
+| Milestone | Planned (M3: gRPC and GraphQL) |
 | Use cases | Service and mobile RPC; browsers through gRPC-Web or Connect; REST clients through transcoding |
-| Kind mapping | `Route.spec.match.grpc.service`, optional `method`, or `path` and `methods` for transcoding; `Upstream.spec.protocol: grpc` (`http` for reverse transcoding); descriptors in a proposed `Upstream` `grpc.descriptors` (OQ-multi-protocol-1) |
-| Policy applicability | Header-Phase types read metadata as headers; body-Phase types and `cache` only on unary calls (below); `cors` only for browser clients |
-| Limits | Unary messages are bodies; stream messages are chunks (proposed, OQ-multi-protocol-17) failing over 1 MiB (target), even native unary calls without descriptors (OQ-multi-protocol-15); `grpc-timeout` clamped by Route `timeout`; native gRPC needs HTTP/2 |
+| Kind mapping | `Route.spec.match.grpc.service`, optional `method`, or `path` and `methods` for transcoding; `Upstream.spec.protocol: grpc` (`http` for reverse transcoding); descriptors in `Upstream.spec.grpc.descriptors` |
+| Policy applicability | Header-Phase types read metadata as headers; body-Phase types and `cache` only on unary calls ([Policies on calls](#policies-on-calls)); `cors` only for browser clients. On requests that become calls, every type as on HTTP ([HTTP/JSON transcoding](#httpjson-transcoding-and-reflection)) |
+| Limits | The message of a unary call is a body, held to `limits.maxRequestBodyBytes` and `maxResponseBodyBytes`; each message of any other call, a native unary call without descriptors included, is a chunk, held to `limits.maxChunkBytes`. The Route `timeout` clamps the time a client gives its call. Native gRPC needs HTTP/2, or HTTP/1.1 for a call with one request message |
 
 ### Libraries and pass-through
 
-`connectrpc.com/connect` serves gRPC, gRPC-Web and Connect on `net/http` ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)); `WithRequestGate` lets `auth.*` reject a call before decompression ([source](https://github.com/connectrpc/connect-go/releases/tag/v1.21.0)). Each call opens one grpc-go client stream; grpc-go's `ServeHTTP` requires HTTP/2, so ingress avoids it ([source](https://github.com/grpc/grpc-go/blob/master/server.go)).
+`connectrpc.com/connect` writes the header section and the end of an answer in gRPC, gRPC-Web and Connect on `net/http` ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)), and each call opens one grpc-go client stream. grpc-go's `ServeHTTP` requires HTTP/2, so ingress avoids it ([source](https://github.com/grpc/grpc-go/blob/master/server.go)). The messages between the two are bytes, which the Node reads and writes itself, so that it knows of each what it takes in memory before it is there ([Memory of messages](#memory-of-messages)).
 
-The gRPC and GraphQL study (R-1) measured this pass-through as the tests of `test/study/grpc`, on connect-go v1.21.1 and grpc-go v1.86.0:
+A connect-go handler would read and decompress the first message of a client before it runs ([source](https://github.com/connectrpc/connect-go/blob/v1.21.1/handler.go)). The Node reads it once `onRequestHeaders` is over, so `auth.*` decides on the header section alone, and a call it refuses costs no message.
 
-- Generic handlers carry all four stream types for gRPC over HTTP/2, with prior knowledge and over TLS, gRPC-Web and Connect over HTTP/2 and HTTP/1.1, and gRPC over HTTP/1.1 for unary and server-streaming calls, with payloads, text and binary metadata, response headers and trailers intact. One handler serves every method of a service prefix, the procedure taken from the request path.
-- The pass-through codec forwards messages as bytes yet still marshals Protobuf messages: connect-go encodes the `google.rpc.Status` of `grpc-status-details-bin` with the handler's `proto` codec, and a codec of bytes alone turns every gRPC or gRPC-Web error carrying details into `INTERNAL`. Headers become metadata, binary ones decoded, and the Upstream's headers and trailers pass back.
-- The Upstream's status reaches every protocol with its code, message, details and trailers. Over `net/http`, connect-go sends a gRPC error that precedes every message as headers followed by HTTP trailers, never as one HEADERS frame, so `grpc-status` is a trailer; a gRPC-Web error without response headers is trailers-only, `grpc-status` a header.
-- The client's deadline, from `grpc-timeout` or `connect-timeout-ms`, reaches the Upstream through the handler's context, clamped by the Route `timeout`, which also applies to a call without one.
+gRPC-Web has a text form, `application/grpc-web-text`, which is base64 around the bytes of the binary form ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md)). The JavaScript client of the gRPC project uses it by default, and streams replies in no other ([source](https://github.com/grpc/grpc-web)). connect-go does not know it, so the Node takes the base64 off what it reads and puts it around what goes out. An answer has the form that the client's `Accept` names, and that of the request when it names neither.
+
+What the Node relies on in the two libraries was measured by the gRPC and GraphQL study (R-1), as the tests of `test/study/grpc` on connect-go v1.21.1 and grpc-go v1.86.0:
+
+- All four stream types pass as bytes: gRPC over HTTP/2, with prior knowledge and over TLS, gRPC-Web and Connect over HTTP/2 and HTTP/1.1, and gRPC over HTTP/1.1 for unary and server-streaming calls, with payloads, text and binary metadata, response headers and trailers intact.
+- A codec of bytes still has to marshal Protobuf messages: connect-go encodes the `google.rpc.Status` of `grpc-status-details-bin` with the handler's `proto` codec, and one of bytes alone turns every gRPC or gRPC-Web error carrying details into `INTERNAL`.
+- The Upstream's status reaches every protocol with its code, message, details and trailers. A gRPC error that precedes every message goes out as headers followed by HTTP trailers, never as one HEADERS frame, so `grpc-status` is a trailer; a gRPC-Web error without response headers is trailers-only, `grpc-status` a header. Over HTTP/1.0, which has no trailers, the Node puts the status of gRPC there too.
 - A client resetting its stream cancels the Upstream stream at once: grpc-go clients reset on cancellation, connect-go clients when they close the response. A client's half-close reaches the Upstream as the end of its messages.
-- A procedure no Route matches, and a JSON call without descriptors, get `UNIMPLEMENTED` from connect-go's `ErrorWriter` in the client's protocol without a byte of the request body read.
-- A Connect GET reaches the unary handler when the handler is marked free of side effects, for every procedure that handler serves.
-- The pass-through adds connect-go, 0.3 MiB stripped, to a `ruralzd` that already links grpc-go for OTLP export. On one AMD Ryzen 9 9950X3D under Docker, a 1 KiB unary call took 191 µs direct and 504 µs proxied, with 247 more allocations (hypothesis: the second loopback hop dominates).
+- connect-go adds 0.3 MiB, stripped, to a `ruralzd` that already links grpc-go for OTLP export. On one AMD Ryzen 9 9950X3D under Docker, a 1 KiB unary call took 191 µs direct and 504 µs proxied, with 247 more allocations (hypothesis: the second loopback hop dominates).
 
 ### Method types, retries and balancing
 
-Without descriptors the Node cannot tell unary from streaming methods:
+A call is unary or a stream by its protocol, and by what the descriptors say of the method that its path names. Without descriptors the Node cannot tell unary from streaming methods:
 
 | Call | Treated as | Retries |
 |---|---|---|
 | Connect unary (`application/proto`, `application/json`, GET) | Unary | Replay rule ([System overview](01-system-overview.md#request-lifecycle)) |
-| Enveloped call whose descriptors (OQ-multi-protocol-1) prove every matched method unary | Unary | Replay rule |
+| Enveloped call to a method that the `grpc.descriptors` of every Upstream of the Route prove unary | Unary | Replay rule |
 | Other enveloped calls on HTTP/1.x | Half-duplex server stream: one request message, then responses; a second request message is an error | Before the request message is forwarded |
-| Other enveloped calls on HTTP/2 or HTTP/3, including all without descriptors | Bidirectional stream: `onChunk` per message (proposed, OQ-multi-protocol-17); no body Phases or `cache` | Before the first request message is forwarded |
+| Other enveloped calls on HTTP/2 or HTTP/3, including all without descriptors | Bidirectional stream: `onChunk` per message; no body Phases or `cache` | Before the first request message is forwarded |
 
-connect-go serves a bidirectional handler only over HTTP/2, answering HTTP/1.x with 505 and a closed connection, so the protocol version also picks the handler ([gRPC proxying](../engineering/01-tech-stack-and-libraries.md#grpc-proxying)): on HTTP/1.x a server-streaming handler serves enveloped calls half-duplex, and a second request message gets `UNIMPLEMENTED`. connect-go clients refuse a bidirectional stream over HTTP/1.1 before sending.
+Over HTTP/1.x a request ends before its response begins, so every enveloped call there is half-duplex, native gRPC over HTTP/1.1 included; connect-go clients refuse a bidirectional stream over HTTP/1.1 before sending. A unary or half-duplex call without a message, or with a second one, gets `UNIMPLEMENTED`, as gRPC has it for a server whose method takes one ([source](https://github.com/grpc/grpc/blob/master/doc/statuscodes.md)). Native gRPC over HTTP/1.0 or HTTP/3 gets the same status.
+
+The Node reads a call before it picks one of the Route's Upstreams, so the descriptors of all of them count. They describe a method when each set declares it, and prove it unary, a stream of requests with one reply, or free of side effects only when each says so. Messages have the types of the first Upstream in the list, and an `Any` those of every set. A Connect GET is served for a method that is marked `NO_SIDE_EFFECTS`, and gets `UNIMPLEMENTED` for any other.
+
+Active health checks of a `grpc` Upstream call `grpc.health.v1` for the service that `healthCheck.active.service` names ([Health checking](09-traffic-management-and-resilience.md#health-checking-and-outlier-detection)).
 
 A unary message is a gate reserved from `maxBufferedBytes`: over `maxRequestBodyBytes` it gets 413 (`RESOURCE_EXHAUSTED`), and unreservable 503 `RZ-RT-004` (`UNAVAILABLE`), before commit.
 
-JSON-codec calls to a `grpc` Upstream need descriptors, else `UNIMPLEMENTED`. Half-close and cancellation propagate; balancing picks an Endpoint per call. grpc-go reports a message-less Upstream error as a status, not frames, and the Node presents it to `retryOn` as `response.headers["grpc-status"]`, so `retryOn` can test `response != null && "grpc-status" in response.headers && response.headers["grpc-status"] == "14"`.
+JSON-codec calls to a `grpc` Upstream need descriptors, else `UNIMPLEMENTED`. Half-close and cancellation propagate; balancing picks an Endpoint per call. grpc-go reports a message-less Upstream error as a status, not frames, and the Node presents it to `retryOn` as `response.headers["grpc-status"]`, so `retryOn` can test `response != null && "grpc-status" in response.headers && response.headers["grpc-status"] == "14"`. A call is a POST, so the default `retryOn` repeats it after an error of kind `connect` alone.
+
+### The leg to a grpc Upstream
+
+An attempt is one HTTP/2 stream that grpc-go opens on a connection of the Node's own. The [Upstream layer](03-data-plane.md#upstream-layer) dials, balances, retries and checks health as for an `http` Upstream, so whatever grpc-go would decide of that is off: each of its client connections gets one open connection, and never another.
+
+- Calls share a connection up to the stream limit that its server states, and another one opens when none has a place left, within `circuitBreaker.maxConnections`. A connection without calls closes after 90 s.
+- A server that takes a connection and speaks no HTTP/2 on it, or does not say so within `connectTimeout`, is error kind `connect`, since nothing of the call reached it. Over TLS a server that does not agree on `h2` by ALPN is `tls`.
+- A call that its server took no notice of, because the connection was closing or the server refused the stream, goes to another connection, three times in all at most (target), and stays one attempt.
+- A unary call that ends with `OK` and without a message, or with two, is a protocol error, kind `reset`.
+
+Only the end of a unary call tells how it went, so an attempt has the whole of its time for it, and says so as `grpc-timeout`. The client of a stream sends when it likes. The bounds up to the response headers, `retries.perTryTimeout`, the Upstream `timeout` and `healthCheck.stallTimeout`, therefore stand still from the open stream until the Upstream has something to answer, and start anew then. That is the first message, or the last one for a method that the descriptors prove to take a stream and give one reply. The Route `timeout` runs all the time, and a stream has it as its `grpc-timeout`. When it ends such a wait, the client gets `RZ-UP-003`, and neither the breaker nor passive ejection counts the leg.
+
+An Upstream that ends a call before its first message has answered it. The response has the HTTP status of its gRPC status, by the [table of both](#transcoded-responses-and-statuses), for `retryOn`, `failureWhen`, passive ejection, metrics and Policies alike, so by default `UNAVAILABLE` and `DEADLINE_EXCEEDED` count as failures. A stream whose response headers came is a 200, whatever status ends it; the access record and the spans have that one ([Span model](10-observability.md#span-model)).
+
+A reply over `limits.maxResponseBodyBytes` is 502 `RZ-UP-010`, and a message of a stream over `limits.maxChunkBytes` ends it with `RZ-RT-013`; the client gets `RESOURCE_EXHAUSTED` for both. A message has to have its [memory](#memory-of-messages) before the Upstream sends all of it.
+
+Policies of the Upstream see an attempt as a request: a POST on `/<service>/<method>` with the metadata as header fields. `auth.upstream-sigv4` signs what goes out: the metadata in the form that a call gives it, the content type of gRPC, and as the body the message behind the five bytes that gRPC puts before one.
+
+### Metadata and status
+
+Header fields are the metadata of a call, in both directions. These are not, since HTTP or one of the three protocols reads them for itself: `Host`, `User-Agent`, `TE`, `Expect`, `Accept-Encoding`, `Content-Type`, `Content-Length`, `Content-Encoding`, the hop-by-hop and framing fields, `grpc-timeout`, `grpc-encoding`, `grpc-accept-encoding`, `grpc-message-type`, the fields of the status, `x-grpc-web`, `x-user-agent` and all that begin with `connect-`. The user agent an Upstream sees is that of grpc-go.
+
+gRPC lets metadata hold less than HTTP lets a field ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md)). A name with other characters than letters, digits, `-`, `_` and `.`, a value outside printable ASCII and one of a `-bin` name that is no base64 are left out, and the call goes on. The base64 of a `-bin` value may be padded or not, with several values behind commas; the Node writes one value per field, without padding.
+
+Response headers of the Upstream are the header section that response Policies read and change. Its trailing metadata reaches the client behind the messages, in the form of the client's protocol, and no Policy sees it. An Upstream that ends a call without a message sends all of its metadata in one block. Policies find that in the header section, and the client gets it as trailing metadata, with what a Policy added ahead of it as response headers. A gRPC client has no trailing metadata, so request trailers are dropped.
+
+A call that fails before its first message has its status in the header section too, as the fields `grpc-status`, `grpc-message` and `grpc-status-details-bin`. What the response Policies leave there is what the client gets: a `grpc-status` other than 0 ends the call with that status, whoever wrote it, and without one an HTTP status outside 2xx ends it with the gRPC status of the [table below](#status-mapping).
+
+### Compression
+
+A client compresses its messages with gzip or not at all. Any other coding gets `UNIMPLEMENTED`, with gzip named in the field that says what a server takes. Limits count what a message decompresses to.
+
+An answer is compressed for a client that compresses its own messages or says that it takes gzip, but only from 1 KiB on (target), since a smaller message takes one packet either way (hypothesis). An answer to a Connect GET says `Vary: Accept-Encoding`.
+
+The compression of a client ends at the Node. A message goes to the Upstream uncompressed, and the call offers the Upstream gzip, and nothing else, for its own messages. A message in another coding is a protocol error.
+
+### Memory of messages
+
+What a call holds of its messages is reserved from `limits.maxBufferedBytes` before it is there, for a unary call as for any body that is held whole ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)), and for a stream from the stream share ([Streams and chunks](#streams-and-chunks)):
+
+| Of a message | What it takes |
+|---|---|
+| Of the client | Its bytes, as they arrive. A compressed one counts for what it decompresses to, as it does, and takes 48 KiB more for that from its first byte to its last (target) |
+| Of the Upstream, on its way in | Its bytes, in pieces of 16 KiB (target). 64 KiB of a stream may arrive before the Node asks for them (target), and the Upstream gets leave to send the rest of a longer message once there is room for the whole |
+| Of the Upstream, as the call goes on with it | The copy that the Policies and the client get, for which the pieces go back as they are read. A compressed message is decompressed into it, with 48 KiB more meanwhile (target) |
+| [JSON form](#json-form-of-messages), or message made of a JSON text | The text as it grows, and both arrays while a longer one takes the place of another; the lists and tables that the conversion holds beside it |
+| In the coding of its reader | The compressed text |
+
+A unary call without room gets 503 `RZ-RT-004` (`UNAVAILABLE`). In a stream the side that sends waits for room, within the Route `timeout`: the client is not read, and the rest of a message of the Upstream stays with it.
+
+Not reserved are, for each call, the 64 KiB of the Upstream that come unasked and as much of messages that grpc-go copied and did not send yet (target). The compressors, of about 0.75 MiB each (hypothesis), are not reserved either: there are as many as the Node has processors, and a message waits for one.
+
+### Policies on calls
+
+Which Phases run is in [Filter Chain applicability per protocol](#filter-chain-applicability-per-protocol). In the body Phases of a unary call, Policies, Plugins and CEL know a message in one form, its [JSON form](#json-form-of-messages), whatever the client speaks. Only the Policies of an `http` Upstream work on the messages of its API ([Reverse transcoding](#reverse-transcoding)):
+
+| Of a unary call | What a Policy finds, or what becomes of its answer |
+|---|---|
+| Request message | The JSON form, `{}` for a message without fields. It is made of the message, which for a JSON client is made of its text first, so a Policy never reads that text itself |
+| `Content-Type` | `application/json` where the Route reads the message: on the request from `onRequestBody` on, on the response in the Phases that have its body. The records of the request have the client's own |
+| A message that the Policy changes | Becomes a message again at once ([JSON calls and edited messages](#json-calls-and-edited-messages)) |
+| Reply | The JSON form as well. A call that failed has no message, and a Policy cannot give it one |
+| The Policy's own answer, 2xx | Its body is the JSON form of the reply, and no body a message without fields. A body that is no reply of the method is a Policy that cannot decide, 503 `RZ-RT-011` |
+| The Policy's own answer, any other status | The gRPC status of the table below, or the `grpc-status` that the Policy sets. The client gets no body |
+
+The JSON form is made when something first reads it, with [memory](#memory-of-messages) of its own beside the message. A Route on which nothing reads messages thus forwards those of a Protobuf client unread. On one where something does, a message that is none of its method, or has no JSON form, gets `INVALID_ARGUMENT` with `RZ-RT-029`, and a call to a method that the descriptors do not declare `UNIMPLEMENTED`, whatever its type.
+
+A Policy on `onChunk` gets each message of a stream as Protobuf bytes, for a JSON client too. The messages of both directions pass the Policies one at a time, those of the client only while an attempt waits for them, so none passes twice when the first attempt fails. A Policy that ends the stream behind a message of the client lets the Upstream have that message, and the client gets `OK`.
+
+The `cache` Policy serves and stores the calls that come as a Connect GET, since any other is a POST ([Response caching](09-traffic-management-and-resilience.md#response-caching)). The codec, the compression and the message stand in the URI, so each has an entry of its own. An entry holds the reply as a message and no trailing metadata.
 
 ### Status mapping
 
-connect-go encodes each outcome per protocol, with the `RZ-<AREA>-<NNN>` code in the status message:
+Each call ends with a gRPC status, encoded for its protocol by connect-go. An outcome of the Node or of a Policy has the message `<RZ code>: <title>`, with the detail of the [problem document](03-data-plane.md#error-response-format) behind it, and this status:
 
 | Ruralz outcome | HTTP status | gRPC status |
 |---|---|---|
@@ -141,14 +247,24 @@ connect-go encodes each outcome per protocol, with the `RZ-<AREA>-<NNN>` code in
 | Closed non-security `failureMode`, Node overload, open breaker, full bulkhead, no Endpoint | 503 | `UNAVAILABLE` (14) |
 | Other Upstream leg failure or retries exhausted | 502 | `UNAVAILABLE` |
 | Deadline expired | 504 | `DEADLINE_EXCEEDED` |
-| No matching Route or procedure | 404; a Connect call 501, connect-go's mapping | `UNIMPLEMENTED` |
-| Transcoded request that fails to parse (code: OQ-multi-protocol-16) | 400 | `INVALID_ARGUMENT` |
+| No matching Route or procedure (`RZ-RT-001`), or a call that none can take: in another codec than Protobuf and JSON, in another compression than gzip, or without exactly one message where the method takes one | 404; a Connect call 501, connect-go's mapping | `UNIMPLEMENTED` |
+| A call that breaks its protocol (`RZ-RT-017`): framing, a timeout or a version that cannot be read, data that is no gzip or no base64, a Connect GET without a message | 400 | `INVALID_ARGUMENT` |
+| Transcoded request whose path, query or body does not fit the method's request message, a message that no HTTP rule of its method carries, or a message of a call that does not fit its method (`RZ-RT-029`); text of a JSON call that is no strict JSON (`RZ-RT-028`) | 400 | `INVALID_ARGUMENT` |
+| A fault of the Node (`RZ-RT-025`) | 500 | `INTERNAL` |
+
+The HTTP status is the one that Policies and metrics see. Of the clients only that of a Connect unary call gets one, by the table of its protocol ([source](https://connectrpc.com/docs/protocol/#error-codes)); every other answer to a call is a 200 that carries the status in its own way.
 
 An Upstream's own non-OK `grpc-status` passes through with its message and details; `RZ-UP` codes mark only leg failures (pack 8.6).
 
+What the Node refuses about a call by itself, such as its codec, waits until `onRequestHeaders` is over, so a client that `auth.*` refuses learns nothing about a method.
+
+A request that no Route takes, or that is refused before the match, is answered as a call when its header section leaves no doubt that it is one: `application/grpc`, `application/grpc-web`, `application/grpc-web-text`, `application/connect+<codec>` or `application/proto` as its `Content-Type`, JSON with `Connect-Protocol-Version`, or a GET with `connect=v1`. On a Route with HTTP criteria every request gets problem documents. On a `match.grpc` Route a JSON POST is a Connect call as well, and a request that is no call gets 404 `RZ-RT-001`, except for the preflight of a browser, which the `cors` Policy answers.
+
 ### HTTP/JSON transcoding and reflection
 
-A Route matching HTTP criteria to a `grpc` Upstream transcodes unary calls: `google.api.http` annotations name the method, path parameters, query and JSON body build the request, and the reply becomes JSON (protobuf runtime: `google.golang.org/protobuf`, [Tech stack](../engineering/01-tech-stack-and-libraries.md#library-catalog)); reverse transcoding applies them the other way.
+A Route matching HTTP criteria to a `grpc` Upstream transcodes unary calls: `google.api.http` annotations name the method, path parameters, query and JSON body build the request, and the reply becomes JSON. A `match.grpc` Route to an `http` Upstream applies them the other way ([Reverse transcoding](#reverse-transcoding)). The mapping is that of the comment in `google/api/http.proto` ([source](https://github.com/googleapis/googleapis/blob/master/google/api/http.proto)), and the JSON of a message is ProtoJSON ([source](https://protobuf.dev/programming-guides/json/)). Both leave cases open on which implementations differ, and the parts below say what a Node does in each.
+
+`examples/transcoding-bundle/cart.yaml`, a Route for REST clients to a service that speaks gRPC:
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -161,7 +277,7 @@ spec:
     path: {template: "/v1/carts/{cartId}"}
     methods: [GET]
   upstreams:
-    - name: cart          # protocol grpc; google.api.http annotations come from descriptors, whose source is OQ-multi-protocol-1
+    - name: cart          # protocol grpc; its descriptors carry the google.api.http annotations
   timeout: 2s
 ---
 apiVersion: ruralz/v1alpha1
@@ -175,16 +291,28 @@ spec:
   tls:
     sni: cart.shop.svc
     caCertificate: {secretRef: {provider: file, name: /etc/ruralz/ca/ca.crt}}
-  grpc:                   # proposed (OQ-multi-protocol-1); not yet a Configuration model field
+  grpc:
     descriptors:
       file: protos/cart.binpb   # FileDescriptorSet carrying the google.api.http annotations
-      digest: "sha256:92743b066bff8238e590203210b92ddea02e26659db70750d976374a195d257a"
+      digest: "sha256:e41febccc08cac6a976dee2d092b67e82e4498dd9d208d6ea4c981cc0b08a39d"
   timeout: 2s
 ```
 
-Descriptors come from a proposed `Upstream` field, OQ-multi-protocol-1 option (a), submitted for Configuration model registration: `grpc.descriptors` holds exactly one of `file`, a Bundle-relative FileDescriptorSet with its `digest`, or `image`, an OCI reference with a required `@sha256:` digest. The pin sits in the resource, so the Revision digest covers the set, and content that does not hash to it is RZ-CFG-027. It is allowed on `grpc` Upstreams and, for reverse transcoding, on `http` Upstreams. Without it, validation rejects a transcoding Route ([Validation rules](#validation-rules), code: OQ-multi-protocol-13), and a JSON-codec call on a `match.grpc` Route still gets `UNIMPLEMENTED` at runtime.
+`Upstream.spec.grpc.descriptors` holds exactly one of `file`, a Bundle-relative FileDescriptorSet with its `digest`, or `image`, an OCI reference with a required `@sha256:` digest ([Content pinned by digest](02-configuration-model.md#content-pinned-by-digest)). The pin sits in the resource, so the Revision digest covers the set, and content that does not hash to it is RZ-CFG-027. `grpc` Upstreams take it, and `http` Upstreams for reverse transcoding. Without usable descriptors validation refuses a transcoding Route with RZ-CFG-061, and a JSON-codec call on a `match.grpc` Route still gets `UNIMPLEMENTED` at runtime.
 
-Server reflection is an ordinary `match.grpc` Route for `grpc.reflection.v1.ServerReflection` to one Upstream; a synthesized view depends on OQ-multi-protocol-1.
+The transcoder takes the request as its request Phases leave it, just before `onRoute`. So the Policies of the Gateway and the Route work on the client's HTTP messages, and those of the Upstream on the messages of the call, in their [JSON form](#json-form-of-messages). Where a `transform.request` rewrites the path, the HTTP rules read the path it wrote, the one an `http` Upstream would get. To its client such a Route is one of an HTTP API, and only its legs are calls:
+
+| On a Route that transcodes requests | Rule |
+|---|---|
+| Request body | Held whole, since the message needs all of it. One over `limits.maxRequestBodyBytes` is refused before `onRequestBody`, whether or not a Policy reads bodies |
+| Header fields | The metadata of the call, by the rules of [Metadata and status](#metadata-and-status), as `onRoute` leaves them |
+| Policies of the Gateway and the Route | Every type works as on a Route to an `http` Upstream: `cors` answers the preflight, `cache` stores the HTTP response, and the body Policies read and write the client's JSON |
+| `retryOn`, `failureWhen` and passive ejection | `request` is that of the client, so a GET is repeated by default where a call is not; `response.status` is the HTTP status of the gRPC status |
+| Metrics, access record and spans | The HTTP version of the client and the HTTP status of the response; the spans of the attempts are those of calls ([Span model](10-observability.md#span-model)) |
+
+Every Upstream of a Route that transcodes pins descriptors. A Node reads a request before it picks one of the Upstreams, so the rules and the types of the first one in the list say what a request means, for the methods that the sets of all of them declare unary. A call becomes a request once the Upstream is picked, and by the rules of that one.
+
+Server reflection is an ordinary `match.grpc` Route for `grpc.reflection.v1.ServerReflection` to one Upstream, which answers for its own services; the Node synthesizes no view from `grpc.descriptors`.
 
 *Figure 1: gRPC-JSON transcoding through Ruralz Gateway for the `cart-rest` Route.*
 
@@ -196,7 +324,7 @@ sequenceDiagram
     participant FC as Filter Chain
     participant TC as Transcoder
     participant UP as cart Upstream, protocol grpc
-    Note over C,UP: depends on OQ-multi-protocol-1, descriptors from the proposed grpc.descriptors
+    Note over C,UP: annotations from the descriptors in the cart Upstream's grpc.descriptors
     C->>GW: GET /v1/carts/42 over HTTP/1.1, HTTP/2 or HTTP/3
     GW->>GW: header match fixes Route cart-rest
     GW->>FC: onRequestHeaders, auth and ratelimit
@@ -217,31 +345,336 @@ sequenceDiagram
     GW->>FC: onLog, read-only
 ```
 
+#### Descriptor sets
+
+A set holds its `.proto` files together with every file they import, which is what `protoc` writes with `--include_imports` and `--descriptor_set_out` ([source](https://protobuf.dev/programming-guides/techniques/#self-description)) and `buf build` with `--as-file-descriptor-set` ([source](https://buf.build/docs/reference/cli/buf/build/)). Files of proto2, proto3 and the editions 2023 and 2024 are read, their groups, required fields and extensions included.
+
+Only a digest vouches for the bytes, so every binary reads a set with one reader that never panics and that counts each part before it builds it:
+
+| Part of a set | At most |
+|---|---|
+| Bytes | 64 MiB (target) |
+| Files, and the imports of all files | 16,384 and 262,144 (target) |
+| Message types, the entries of maps included | 65,536 (target) |
+| Fields, oneofs and extensions together | 262,144 (target) |
+| Enums and enum values together | 262,144 (target) |
+| Services and methods together | 16,384 (target) |
+| HTTP rules, `additional_bindings` included | 65,536 (target) |
+| Path segments and field names in the paths of all HTTP rules | 262,144 (target) |
+| Message types declared inside one another | 32 levels (target) |
+| A full name, and a path template | 1,024 bytes each (target) |
+| Memory to read it | 256 MiB, and for a small set 1 MiB and 64 bytes for each of its own (target) |
+
+A set that cannot be read is RZ-CFG-061 at the field that pins it, in one sentence that names the file, the type or the method at fault:
+
+- It is no binary FileDescriptorSet, holds no file, breaks off, or is over a limit.
+- It lacks a file that another one imports, or its files import each other in a circle.
+- It declares a file or a name twice, or two fields of one message with one number or with JSON names that no reader could tell apart.
+- It names a type that it does not declare, or breaks another rule of protobuf on which the wire format or the JSON form depends, such as an extension outside the ranges of its message.
+- It holds a MessageSet, which has no JSON form, or a type such as `google.protobuf.Timestamp` with other fields than its own.
+
+Comments, reserved names and numbers, default values and the options that no part below names are not read, so a set that breaks a rule about one of them is taken.
+
+One read set serves every Upstream and Route that pins its digest, and says how much memory it holds. On one AMD Ryzen 9 9950X3D the hostile sets of 64 MiB took at most 0.22 s to read and 152 MiB beside their own bytes, and a set near most limits at once, with 61,440 message types, 245,760 fields and 61,440 rules, took 86 ms and holds 73 MiB (hypothesis).
+
+#### HTTP rules
+
+A method has the rule of its annotation and one more for each entry of its `additional_bindings`; one without an annotation has no HTTP form. A path template matches the normalized path of the [Router](03-data-plane.md#router), so a request never reaches the method of a path that the Router tells apart from its own:
+
+| In a template | Matches |
+|---|---|
+| A literal | One segment that is the same, byte for byte, once both are normalized |
+| `*` | One segment that is not empty |
+| `**`, only at the end | Every segment that is left, none and empty ones included |
+| `{field=<segments>}`, and `{field}` for `{field=*}` | What its segments match, which becomes the value of the field |
+| `:verb` at the end | The text behind the last `:` of the path's last segment; a `:` before it is part of the literal |
+| `/` alone, which the grammar lacks | The root path |
+
+A trailing slash makes an empty last segment, which only `**` matches. The value of a variable has its percent escapes decoded, but for `%2F` in one that can match several segments: there it stays escaped, apart from the slashes between the segments.
+
+Where several templates match a path, the first segment from the left in which they differ decides: a literal goes before `*`, and `*` before `**`. A template that has the path's verb goes before all that have none, and one that ends before one that goes on with `**`. On one template a rule for the request's HTTP method goes before one of the kind `*`, and a template with neither gives way to the next. The rules of a Route form one tree, so finding one takes a time that grows with the path and not with their number: 87 to 126 ns among 65,000 rules on one AMD Ryzen 9 9950X3D (hypothesis). The rules of a set are compiled once for all its Routes, each into at most 1 KiB and 160 bytes for every segment and field name of its path (target).
+
+A HEAD takes a rule of its own kind, else that for GET, else one of the kind `*`, and its response has the header section of the reply, `Content-Length` included. Every other HTTP method takes a rule of its own kind or one of the kind `*`, and OPTIONS is no exception: a preflight that no `cors` Policy answers is a request like any other.
+
+For a Route that transcodes, every rule of the set has to hold, whichever methods the Route reaches. These are RZ-CFG-061, in one sentence that names the method:
+
+| Annotation | Reason |
+|---|---|
+| A rule without a pattern; a `custom` kind that is empty, no HTTP method or `CONNECT`; `additional_bindings` inside `additional_bindings` | No request could follow it, or the specification rules it out |
+| A template outside the grammar: a wildcard or a variable that is part of a segment, a variable inside a variable, anything but a verb behind `**`, an empty segment or a dot segment, a character that no path holds | It matches no path, or not the one it seems to |
+| A path variable on a field that does not exist, is a list, a map or a message, or lies behind more than 64 messages or a message type that its path has entered before | The specification maps single values, of the fields that the request message expands to |
+| Two path variables on one field, or on two fields of one oneof | One of the values would be lost |
+| `body` on GET, DELETE, HEAD or TRACE | Rules for the first two never have one ([source](https://google.aip.dev/127)), and the content of the others means nothing in HTTP ([source](https://www.rfc-editor.org/rfc/rfc9110.html#name-head)) |
+| A `body` that is no field of the request message itself, that the path binds too, or that shares a oneof with a field of the path | As for two variables |
+| A path variable inside a body that is a `google.api.HttpBody` | The body is such a message as a whole |
+| A `response_body` that is no field of the response message | No reply has it |
+
+Two rules that match the same paths with the same HTTP method, both within reach of one Route, are RZ-CFG-061 too, and the error names both. So are templates that overlap so much that one path would stand at more than 32 places of the tree (target).
+
+#### Transcoded requests
+
+The path is read first, then the query, then the body, and the first thing that does not fit ends the request with 400 `RZ-RT-029`. The error names the field, or the number of the parameter, and never a value or a name of the client.
+
+| Part of the request | Rule |
+|---|---|
+| Name of a parameter | The names of fields with points between them, each by its JSON name or its name in the `.proto` file; one that the message does not have is refused |
+| Text of the query | `+` is a space, percent escapes are decoded, only `&` separates parameters, and empty parts are skipped |
+| Value of a parameter or a path variable | The text that a JSON string has for the field: a number in the range of its type, an enum value by name or number, `true` or `false`, bytes in either base64 alphabet with or without padding |
+| A list in the query | One parameter for each element, in order |
+| A message in the query | One parameter for each of its fields. A `Timestamp`, a `Duration`, a `FieldMask` or a wrapper is one value as well, in its JSON form, such as `mask=name,address.city` |
+| A map, a list of messages, a `Struct` or a `ListValue` in the query | Refused, since no parameter names a part of one |
+| A rule with `body: "*"` | Every field that the path does not bind is in the body, and every parameter is refused |
+| A rule with a field as `body` | The body is the value of the field, and no parameter sets it |
+| A rule without `body` | The request has no body, or the empty object `{}` |
+| No body where the rule has one | The fields of the body stay unset |
+| A field that is set twice | Refused: by two parameters unless it is a list, by two parts of the request, under both of its names, and as two fields of one oneof. Only a field of the path may come again in the body, with the same value |
+| A required field that is not set | Refused, but for one of the message in an `Any`, which its receiver checks |
+| `Content-Type` of a body | One JSON media type, as for [every body](03-data-plane.md#transform-policies) that the Node reads as JSON |
+| A body that is a `google.api.HttpBody` | Its bytes as they are; at most one `Content-Type` field line gives the `content_type` |
+| A body in a content coding | Refused, since nothing decodes it and a message has no field for the coding |
+| A body that is not strict JSON or is JSON in a content coding, or whose `Content-Type` names JSON and is not one media type | 400 `RZ-RT-028` |
+| A message over `limits.maxRequestBodyBytes` | 413 `RZ-RT-003` |
+
+#### JSON form of messages
+
+Transcoding, JSON calls, CEL and body Policies share one form:
+
+| Of a message | Written | Read |
+|---|---|---|
+| Names | JSON names, in the order in which the message holds its fields | JSON names and those of the `.proto` file |
+| A field without presence | Left out when it has its default value, so CEL asks for it with `has()` | Unset when it is missing or null |
+| A field with presence | Whenever it is set, its default value included | Unset when it is missing or null, but for a type that null is a value of: `google.protobuf.Value` and `NullValue` |
+| Enum values | By name; a number that the enum does not declare as a number | By name or number |
+| 64-bit integers | As strings | As strings or numbers, exact beyond 2^53; `1.0` and `1e3` are integers |
+| `float` and `double` | The shortest number that reads back; `"NaN"`, `"Infinity"` and `"-Infinity"` | The same, and numbers as strings, within the range of the type |
+| Bytes | Standard base64 with padding | Either alphabet, with or without padding |
+| `google.protobuf.Any` | `@type` beside the fields of its message, or beside `value` for a type with a form of its own. `value` is the base64 text of the bytes when the set does not declare the type | The same |
+| A field that the type does not declare | Left out ([JSON calls and edited messages](#json-calls-and-edited-messages)) | Refused in a request, left out of the response of an `http` Upstream |
+
+A member that occurs twice, by one of its names or by both, is refused, and so is a null in a list or a map whose type has no such value. These messages have no JSON form: one with a `Timestamp` outside the years 1 to 9999, with a `Duration` or a `FieldMask` that ProtoJSON cannot write, with a `google.protobuf.Value` that has no value, with a string that is no UTF-8, or with more than 64 levels of objects and lists, those in an `Any` included.
+
+A conversion keeps no second copy of a message or a text, so its time and memory grow with its input and its result: at most 64 bytes for each byte of both, over 16 KiB and a table of the fields of its largest type (target), and twice as much for an edited message. What it writes is counted as it is written, with what the conversion holds beside it past 64 KiB (target). A message that grows as JSON, and a text that grows as a message, therefore end at the limit and not behind it. The [memory](#memory-of-messages) for all of it is reserved piece by piece ahead of the work. A conversion for which the Node has no room ends there with `RZ-RT-004`, and one in a stream waits for the room and begins anew.
+
+#### Transcoded responses and statuses
+
+A reply is a 200 with its message as `application/json`, or with the field of it that `response_body` names. A `google.api.HttpBody` in the place of either is the content of the response as it is, under its `content_type`, or under `application/octet-stream` when it has bytes and names none, so that no client guesses. A reply that is no message of the method, or that has no JSON form, is 502 `RZ-UP-004`, and one whose response passes `limits.maxResponseBodyBytes` 502 `RZ-UP-010`.
+
+The metadata that the Upstream sends ahead of its reply is the header section of the response, and what it sends behind the reply is the trailer section, for a call that fails as well. HTTP/1.1 frames a response with trailer fields as chunks, and an HTTP/1.0 client gets none of them. The fields that are [no metadata](#metadata-and-status) stay out of both, since the content is another one.
+
+A call that fails at the Upstream has the HTTP status of its gRPC status, by the mapping of `google/rpc/code.proto` ([source](https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto)), and its `google.rpc.Status` in JSON as the body. A detail whose type neither the set nor `google.rpc` declares, or that is no message of its type, has its bytes as base64 text. A body that would pass the limit loses the details, and then the message. What the Node itself refuses stays a problem document.
+
+```json
+{"code": 5, "message": "no such cart", "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "GONE"}]}
+```
+
+| gRPC status | HTTP status it becomes | HTTP statuses that become it ([Reverse transcoding](#reverse-transcoding)) |
+|---|---|---|
+| `OK` | 200 | 200 to 299 |
+| `CANCELLED` | 499 | 499 |
+| `UNKNOWN` | 500 | Every status that this table does not name |
+| `INVALID_ARGUMENT` | 400 | 400, 422 |
+| `DEADLINE_EXCEEDED` | 504 | 408, 504 |
+| `NOT_FOUND` | 404 | 404 |
+| `ALREADY_EXISTS` | 409 | None |
+| `PERMISSION_DENIED` | 403 | 403 |
+| `RESOURCE_EXHAUSTED` | 429 | 413, 429 |
+| `FAILED_PRECONDITION` | 400 | 412 |
+| `ABORTED` | 409 | 409 |
+| `OUT_OF_RANGE` | 400 | 416 |
+| `UNIMPLEMENTED` | 501 | 501 |
+| `INTERNAL` | 500 | 500 |
+| `UNAVAILABLE` | 503 | 502, 503 |
+| `DATA_LOSS` | 500 | None |
+| `UNAUTHENTICATED` | 401 | 401 |
+
+#### Reverse transcoding
+
+A unary call on a `match.grpc` Route to an `http` Upstream becomes the request of one of the rules of its method: the first one, that of the annotation before its `additional_bindings`, whose path holds the values of its fields and whose query holds every field that neither the path nor the body has.
+
+`examples/transcoding-bundle/inventory.yaml`, a Route for gRPC clients to a REST API:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: inventory-grpc
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    grpc: {service: shop.inventory.v1.InventoryService}
+  upstreams:
+    - name: inventory     # protocol http; its descriptors say which request a call becomes
+  timeout: 2s
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: inventory
+spec:
+  protocol: http
+  endpoints:
+    - address: "inventory.shop.svc:8080"
+  grpc:
+    descriptors:
+      file: protos/inventory.binpb
+      digest: "sha256:f691b86133151b8cb27b5cd8de3f7566fd06ab020a35f526bd9271c1ac1d4887"
+  timeout: 2s
+```
+
+To its client such a Route is one of calls, in all three protocols and both codecs, and only its legs are requests of the API:
+
+| On a Route that transcodes calls | Rule |
+|---|---|
+| Method | A unary one with a rule that names a whole path. Any other gets `UNIMPLEMENTED` with `RZ-RT-001`: once `onRequestHeaders` is over when it streams or is not in the descriptors, and just before `onRoute` when it has no such rule, since a `transform.request` that writes the path names another method |
+| Policies of the Gateway and the Route | They work on the call, as [Policies on calls](#policies-on-calls) says |
+| Policies of the Upstream | They work on the messages of the API: the request that the call became, and the response with the events of one that streams. A 2xx that such a Policy answers itself is read as the response of the API, and any other status ends the call by the table above, or with the `grpc-status` that the Policy sets |
+| `retryOn`, `failureWhen` and passive ejection | `response` is that of the API with its own status, and `request` that of the client. A call is a POST, so the default `retryOn` repeats one after an error of kind `connect` alone, and a Connect GET as any GET |
+| Metrics, access record and spans | Those of a call; the spans of the attempts are those of HTTP requests ([Span model](10-observability.md#span-model)) |
+
+| Part of the request | Rule |
+|---|---|
+| HTTP method | That of the rule, and POST for the kind `*`, since POST promises nothing about the call |
+| Path | The value of a variable is escaped, but for the slashes between the segments that it may have. It needs the segments that its template asks for, and a field with presence has to be set |
+| Query | JSON names with points between them, one parameter for each element of a list, bytes in the URL alphabet of base64 |
+| What no query carries | A map, a list of messages and a message without a field that is set |
+| Body | `application/json`, or the bytes of a `google.api.HttpBody` under its own type |
+| Header fields | The metadata of the call and the `User-Agent` of its client; `Accept: application/json`, or none for a reply that is a `google.api.HttpBody`; `Accept-Encoding: identity`, and nothing of `accept-charset`, `range`, `if-range` and `a-im` in the metadata, since the Node [reads the response](02-configuration-model.md#body-buffering-and-limits) |
+| Size | At most 8 KiB of path and 64 KiB of query (target); `limits.maxRequestBodyBytes` for the whole request |
+
+A rule with a wildcard outside a variable names no path to send to and is passed over. Of the others the first 256 are looked at, and the first 8 of these whose paths fit are tried (target). A message that no rule carries ends the call with `INVALID_ARGUMENT` and `RZ-RT-029`. Fields that the descriptors do not declare have no name in a request and are left out.
+
+A response of the class 2xx is the reply. Its body is strict JSON under one JSON `Content-Type`, read as the message or as the field that `response_body` names. Members and enum values that the descriptors do not declare are left out, since an API may gain some before the set does. An empty body is a message without fields, and a `google.api.HttpBody` takes any content. A body that does not fit, or that is in a content coding all the same, is `RZ-UP-004`, and a message over `limits.maxResponseBodyBytes` `RZ-UP-010`. The header fields of every response are the metadata ahead of the reply, and its trailer fields the metadata behind it.
+
+Every other response ends the call with the gRPC status of the table above. A body that is a `google.rpc.Status` in JSON gives its code, message and details, and so does the object `error` of AIP-193 ([source](https://google.aip.dev/193)), whose member `status` names the code; both only when the code has the HTTP status of the response. The first 64 details are read, and message and details are cut to 7 KiB of trailer fields (target), since a gRPC client may refuse more than 8 KiB of them ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md)). Without such a body the message names the HTTP status and nothing of the body. A 304 is the one status that is no failure: it answers a Connect GET whose client, or the Response Cache in its place, asked with `If-None-Match` or `If-Modified-Since`.
+
+#### JSON calls and edited messages
+
+A call with `application/grpc+json`, `application/grpc-web+json`, `application/connect+json` or `application/json` on a `match.grpc` Route to a `grpc` Upstream is converted message by message, both ways and in the form above. A message of the client that does not fit is `RZ-RT-028` or `RZ-RT-029`, and one of the Upstream without a JSON form `RZ-UP-004`. A limit holds for the text and for the message: that of the body of a unary call, `RZ-RT-003` and `RZ-UP-010`, and `limits.maxChunkBytes` for each message of a stream, `RZ-RT-013`.
+
+CEL and body Policies read a unary message in the same form. One that no Policy changes is forwarded byte for byte, and a changed form becomes a message again. The form lacks the fields that the descriptors do not declare, so the new message takes them over from the one before the change:
+
+- The message itself, a field of it that is still set, the value of a map under its key and the content of an `Any` that keeps its type each keep their own.
+- An element of a list has those of the element with the same content, wherever it stood. Failing that it has those of the element at its place, when the list kept its length and none of its other elements moved.
+- A message that a Policy removes takes its own along.
+
+Where a message with such fields is gone and another one of its type has come, nothing says whether it is the same one. The Policy then cannot decide ([Transform Policies](03-data-plane.md#transform-policies)), and no field is lost unnoticed.
+
+#### What a Route reaches
+
+Which methods the requests of a Route can reach follows from its criteria, before there is a request. Validation compares them with each HTTP rule of a Route that transcodes to a `grpc` Upstream, and with each method for a `match.grpc` Route, and proves that none of its requests pass, or that all do, or leaves it at some:
+
+| Criterion | What it proves |
+|---|---|
+| `path` with `exact`, `prefix` or `template`; `grpc` | Everything: the answer is always the right one |
+| `path.regex` | Everything for a rule that matches one path. For one with a wildcard, that no path fits both; an assertion such as `\b` counts as met. An expression of more than 16,384 instructions proves nothing, and neither does what is left after 2^24 steps over the rules (target) |
+| `methods` | Everything, compared as the Router compares them. HEAD reaches the rules of its own kind, of GET and of the kind `*` |
+| `path` and `grpc` where a Policy of the Route rewrites the path | Nothing, since the HTTP rules read another path |
+| `hosts`, `headers`, `when` and all others | Nothing, since they say nothing about a method |
+
+A native call to a method is a POST on `/<service>/<method>`, and for a unary method that is marked `NO_SIDE_EFFECTS` a Connect GET as well ([source](https://connectrpc.com/docs/protocol/#unary-get-request)).
+
+A Route that reaches no unary method with a rule is RZ-CFG-061, as is one to an `http` Upstream when no request can be made by such a rule. The rules within its reach, those of streaming methods included, are the ones that its requests are matched against. A request that none of them matches, by its path or only by its HTTP method, or whose method streams, is 404 `RZ-RT-001`. For [RZ-CFG-064](#validation-rules), a `match.grpc` Route is unary when the descriptors declare what it names and every method of it is unary; a service or a method that they lack proves nothing.
+
+#### Example Bundle
+
+`examples/transcoding-bundle/` holds the Routes `cart-rest` and `inventory-grpc` behind one Gateway. The Upstreams pin `protos/cart.binpb` and `protos/inventory.binpb`, and the `.proto` texts that these were compiled from are beside them. `AddItem` of the cart service has an HTTP rule as well, `POST /v1/carts/{cart_id}/items`, but no request that meets `cart-rest` has that path, so the Route publishes `GetCart` alone.
+
+`examples/transcoding-bundle/ruralz.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http                    # gRPC clients without TLS speak HTTP/2 with prior knowledge here
+      port: 8080
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["api.shop.example"]
+      tls:
+        certificates:
+          - name: api-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  admin:
+    port: 9901
+```
+
+`examples/tests/transcoding.yaml`, the [cases](../reference/01-cli-and-api-surface.md#test-case-format) that `ruralz test run --bundle examples/transcoding-bundle examples/tests` sends in both directions:
+
+```yaml
+format: ruralz.test.v1
+name: transcoding
+cases:
+  - name: reads a cart as JSON
+    request: {method: GET, path: /v1/carts/c-42, headers: {host: api.shop.example}}
+    expect:
+      status: 200
+      headers: {content-type: application/json}
+      json: {cartId: c-42}
+  - name: names no cart that the service does not have
+    request: {method: GET, path: /v1/carts/none, headers: {host: api.shop.example}}
+    expect:
+      status: 404
+      json: {code: 5}                   # the gRPC status NOT_FOUND
+  - name: reads the stock of an article over gRPC
+    protocol: grpc
+    request:
+      path: /shop.inventory.v1.InventoryService/GetStock
+      headers: {host: api.shop.example}
+      messages: [{sku: a-1, warehouse: eu}]
+    expect:
+      messages: [{sku: a-1}]
+  - name: names no article that the API does not have
+    protocol: grpc
+    request:
+      path: /shop.inventory.v1.InventoryService/GetStock
+      headers: {host: api.shop.example}
+      messages: [{sku: none}]
+    expect: {grpcStatus: 5}             # the HTTP status 404
+```
+
 ## GraphQL
 
 | Aspect | Design |
 |---|---|
-| Milestone | Planned (M3) |
+| Milestone | Planned (M3: gRPC and GraphQL) |
 | Use cases | One API over several services (federation); pass-through with limits; subscriptions; REST clients calling GraphQL |
-| Kind mapping | `Route.spec.match` on `path`, plus `match.graphql` for non-upgrade requests; `Upstream.spec.protocol: graphql` per subgraph or service; federation through proposed `Route.spec.graphql.supergraph` and `graphql.subgraphs` (OQ-multi-protocol-4) |
-| Policy applicability | Header-Phase types as for HTTP; `onRequestBody` types see each normalized operation; `cache` only for GET with a persisted-query hash |
-| Limits | Rules below; `maxRequestBodyBytes`; subgraph bodies within `maxResponseBodyBytes`; each event a reserved chunk, subscriber or not; subscriptions end at the Route `timeout` |
+| Kind mapping | `Route.spec.match` on `path`, plus `match.graphql` for non-upgrade requests; `Upstream.spec.protocol: graphql` per subgraph or service; federation through `Route.spec.graphql.supergraph` and `graphql.subgraphs`; one fixed operation through `graphql.operation` |
+| Policy applicability | Header-Phase types as for HTTP; `onRequestBody` types see each normalized operation; `validation.graphql` sets the operation limits; `cache` only for a `GET` with a persisted-query hash, which any other request bypasses, and on a fixed operation as for HTTP ([Response caching](09-traffic-management-and-resilience.md#response-caching)) |
+| Limits | Rules below; `maxRequestBodyBytes`; a federated result and the subgraph answers it is made of, each within `maxResponseBodyBytes`; each event a reserved chunk, subscriber or not; subscriptions end at the Route `timeout` |
 
 ### Engine
 
 The engine is graphql-go-tools v2 ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)): federation versions 1 and 2, batched entity calls, and subscriptions over graphql-ws, graphql-transport-ws and SSE ([source](https://github.com/wundergraph/graphql-go-tools)).
 
-Pass-through mode forwards each operation to one `graphql` Upstream, enforcing syntax, depth, alias and field-count limits. Federation mode would plan against a supergraph SDL composed outside Ruralz and pinned by digest (OQ-multi-protocol-4), since the engine has no composition package ([source](https://github.com/wundergraph/graphql-go-tools/tree/master/v2)).
+Pass-through mode forwards each operation to one `graphql` Upstream, enforcing syntax, depth, alias and field-count limits, and needs no engine. Federation mode plans against a supergraph SDL composed outside Ruralz and pinned by digest, since the engine has no composition package ([source](https://github.com/wundergraph/graphql-go-tools/tree/master/v2)). There the engine works only on text that Ruralz wrote, and calls no subgraph itself:
+
+| Step of a federated operation | Done by |
+|---|---|
+| Read the supergraph, check the operation against it, count its cost, write it anew, answer `__schema` and `__type` | Ruralz ([Supergraph](#supergraph), [What a request becomes](#what-a-request-becomes)) |
+| Plan the operation across subgraphs | The engine, within bounds; Ruralz shows each plan to be right before its first use ([Planning](#planning)) |
+| Send the subgraph requests, read the answers, open the subgraph subscriptions | Ruralz, each on the leg of the subgraph's Upstream ([Subgraph requests](#subgraph-requests), [Subscriptions](#subscriptions)) |
+| Start each request once those before it are answered, batch the entities, join the answers, write the data of the result | The engine |
+| Hold the result, bound it and what it is made of, write its errors | Ruralz ([Results](#results), [Errors in a result](#errors-in-a-result)) |
 
 The gRPC and GraphQL study (R-1) measured the engine as the tests of `test/study/graphql`, on v2.38.0 with a products and a reviews subgraph:
 
 - Planning needs no client: the zero-value `graphql_datasource` planner factory plans federated queries and subscriptions against version 1 and version 2 subgraphs, and a factory over a transport refusing every request is never called. An uncached plan of a two-subgraph query took 421 µs and 1,700 allocations on one AMD Ryzen 9 9950X3D under Docker, so Nodes cache plans by operation.
-- The engine reads no supergraph SDL: it plans from each subgraph's upstream schema, `_service` SDL, root and child nodes, keys, `@requires` and `@provides`. A version 1 subgraph's upstream schema must define the entity types its SDL extends, as composition gives it; its `_service` SDL alone fails to plan an entity fetch. Option (c) of OQ-multi-protocol-4 therefore needs a Ruralz reader deriving that configuration from the supergraph's `@join__` directives.
-- Each subgraph's fetches go through the `http.Client` of its planner factory, so a factory per subgraph gives each upstream leg its client; the reviews of both products came in one batched `_entities` fetch.
-- `ResolveGraphQLResponse` never shares a request with another client's; `ArenaResolveGraphQLResponse` shares identical concurrent requests unless `DisableInboundRequestDeduplication` is set ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/resolve/resolve.go)). Nodes resolve with `ResolveGraphQLResponse`; the loader still deduplicates identical subgraph requests within one operation.
+- The engine reads no supergraph SDL: it plans from each subgraph's upstream schema, `_service` SDL, root and child nodes, keys, `@requires` and `@provides`. A version 1 subgraph's upstream schema must define the entity types its SDL extends, as composition gives it; its `_service` SDL alone fails to plan an entity fetch. A Ruralz reader therefore derives that configuration from the supergraph's `@join__` directives.
+- The engine's own data source sends each subgraph's fetches through the `http.Client` of its planner factory, and the reviews of both products came in one batched `_entities` fetch. Nodes put a data source of Ruralz in its place, so planning has no client there either.
+- `ResolveGraphQLResponse` never shares a result with another client; `ArenaResolveGraphQLResponse` does so for identical concurrent requests unless `DisableInboundRequestDeduplication` is set ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/resolve/resolve.go)). Both share identical subgraph requests among all clients unless `DisableSubgraphRequestDeduplication` is set ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/resolve/loader.go)). Nodes resolve with the first and set both options ([Subgraph requests](#subgraph-requests)).
 - Linking the engine grows stripped `ruralzd` by 12.6 MiB; planning alone grows the CLI by 12.0 MiB, since `graphql_datasource` imports the resolver, the subscription client over coder/websocket, the gRPC data source over connect-go and protocompile, and, from a non-test file, `stretchr/testify`; that growth is accepted, so planning errors surface in `ruralz bundle validate` ([Tech stack](../engineering/01-tech-stack-and-libraries.md#dependency-graph)), and validation without planning would have cost 8.4 MiB.
 
-Proposed Route fields, OQ-multi-protocol-4 option (c), submitted for Configuration model registration, declare it. `graphql.supergraph` is a Bundle-relative `file` with its `digest` or a pinned OCI `image`, as for `grpc.descriptors`, so the Revision digest covers the SDL. `graphql.subgraphs` is a map keyed by the supergraph's subgraph name whose `upstream` names a `graphql` Upstream. `graphql` replaces `upstreams`, as `composition` does. A missing supergraph or an unmapped, unknown or non-`graphql` subgraph is rejected ([Validation rules](#validation-rules), code: OQ-multi-protocol-13), offline for a `file` and at the online stage for an `image`. REST-to-GraphQL operations stay open.
+### Supergraph
+
+`Route.spec.graphql` declares federation. `graphql.supergraph` is a Bundle-relative `file` with its `digest` or a pinned OCI `image`, as for `grpc.descriptors`, so the Revision digest covers the SDL; it stands instead of `upstreams`, as `composition` does. `graphql.subgraphs` is a map keyed by the supergraph's subgraph name whose `upstream` names a `graphql` Upstream. A supergraph that is missing, does not parse or needs what Ruralz does not support, or an unmapped, unknown or non-`graphql` subgraph, is RZ-CFG-062, offline for a `file` and at the online stage for an `image`.
+
+A subgraph is called on its Upstream's Endpoints, with the Upstream's TLS settings, at the path of its `url` in the supergraph, or at `/graphql` when the supergraph gives none; the scheme, host and query of that `url` are not used. A `url` whose path a Node would not forward, such as one with a `..` segment ([Router](03-data-plane.md#router)), is RZ-CFG-062.
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -252,7 +685,7 @@ spec:
   match:
     hosts: ["api.shop.example"]
     path: {exact: /graphql}
-  graphql:                        # proposed (OQ-multi-protocol-4); replaces upstreams
+  graphql:                        # instead of upstreams
     supergraph:
       file: graphql/shop.supergraph.graphql   # composed outside Ruralz
       digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"
@@ -264,35 +697,281 @@ spec:
   timeout: 5s
 ```
 
+Ruralz reads the supergraphs of federation version 1, whose `@join__` directives follow the `join` specification v0.1, and those of version 2, v0.2 to v0.5. From these directives it works out what the engine has to know of each subgraph: its schema, the types and fields it resolves, its keys and its field sets. Whatever a supergraph says is obeyed or is a finding with its line and column, never a plan without it, and a supergraph gets at most 50 findings (target):
+
+| In the supergraph | What Ruralz does |
+|---|---|
+| Keys, nested and compound ones and `resolvable: false` included, `@shareable`, `@external`, `@requires`, `@provides`, `@override`, entity interfaces and interface objects | Plans with them |
+| Arguments in a field set | Sends those that `@requires` gives a field. RZ-CFG-062 in a key and in `@provides`, for an argument that the field does not have, for a required one without a value, and for a field that one `@requires` names with arguments and another one without |
+| `@override` with a label | The label `percent(0)` moves no request and `percent(100)` each one. Any other label is RZ-CFG-062, since Ruralz does not divide requests by it |
+| `@authenticated`, `@requiresScopes`, `@policy` | RZ-CFG-062: a Node does not enforce them, and must not serve the fields without them. Policies guard the Route |
+| Arguments that a field takes from a context, connectors to services that are not GraphQL | RZ-CFG-062 |
+| Any other specification that the supergraph links | RZ-CFG-062 when the link has a purpose, `for: SECURITY` or `for: EXECUTION`. Otherwise it only describes the graph, as `@tag` does, and is passed over |
+| A type without a `@join__` directive | Version 1: a type of every subgraph that can return it. Version 2: RZ-CFG-062, but for a scalar |
+| Directives that contradict the types of the supergraph, a field that no subgraph resolves, a type that extends another, is defined twice or has no field, value or member, a type that implements an interface and not one which that implements | RZ-CFG-062 |
+
+Clients see the supergraph without what is `@inaccessible`: their operations are checked against that schema, and introspection shows it. It has to be whole without the hidden parts, so these are RZ-CFG-062 too: a required argument or input field that is hidden or of a hidden type, a default value that names something hidden, and a hidden field that implements a visible one. A directive with a visible argument of a hidden type is none of the clients' schema. A hidden type or enum value that a subgraph returns is null for the client, with an error that does not name it.
+
+Where several subgraphs resolve a field whose type is an interface or a union, each may have other object types for it. The one that is asked answers, and a fragment on a type that it does not have selects nothing.
+
+The fields of a mutation run one after the other, each in a request of its own and with all that other subgraphs add to it before the next one begins. A field runs although one before it failed, and none is ever run in two subgraphs.
+
+### Reading a request
+
+Ruralz takes a GraphQL request in two forms of GraphQL over HTTP ([source](https://graphql.github.io/graphql-over-http/draft/)):
+
+| Form | Request |
+|---|---|
+| `GET` | The parameters `query`, `operationName`, `variables` and `extensions` of the query string, the last two as JSON texts. An empty parameter is an absent one. The operation is never a mutation, and the request has no body |
+| `POST` | One strict JSON object with the members of these names, under one JSON media type and without a content coding; null is an absent one. A list, which is a batch of requests, is refused |
+
+Any other request carries no operation, and a Route that takes operations refuses it: a form, an upload and one of another method. An `OPTIONS` is among these, so a browser's preflight needs a `cors` Policy, which answers it before.
+
+A request stands in one place and reads one way. One that another reader could take for a different request is refused, since the operation that runs there would not be the one that was checked:
+
+- The parameters of a query string are split at `&` alone and decoded once. A query string that holds an unescaped `;`, where some servers begin the next parameter, is refused for a `GET` and a `POST` alike, whatever its parameters are called: a client that means the character sends `%3B`. So is an escape that does not decode to UTF-8.
+- A `POST` whose query string names a part of the request is refused, and so is a `GET` that names one twice, even with one value, or that has a body.
+- In both forms a parameter is refused when the first word of its name, the first run of letters, digits, `_` and `-`, is a part's name in any letter case while the whole name is not exactly that: `Query`, `query[]`, `variables.id`, `+query` and `query%00x` are parts to some servers. A member of the body is refused when it differs from a part's name in letter case alone. Other names, such as `tenant`, `query_id` or `x[query]`, say nothing about the request.
+- The body of a `POST` is UTF-8, and a `Content-Type` with any other `charset` is refused, also where it names UTF-8 beside it. So is one that spells the parameter in the extended or the continued form, as `charset*`, `charset*0` or `charset*0*` ([source](https://www.rfc-editor.org/rfc/rfc2231), [source](https://www.rfc-editor.org/rfc/rfc8187)), whatever its value: a reader that knows these forms would decode the body by it, and no client writes them for JSON.
+
+These refusals are 400 `RZ-RT-033`, and a body that is not strict JSON is 400 `RZ-RT-028`. A Route gives them after the Policies of `onRequestHeaders`, whose denials come first, and before those of `onRequestBody`.
+
+### Reading a document
+
+Ruralz reads every document itself, a client's, a Bundle's and a supergraph, by the grammar of the GraphQL specification's September 2025 edition ([source](https://spec.graphql.org/September2025/)), and hands the engine only text that Ruralz wrote. The engine's own reader is lenient where a service is strict: it ends a text at a zero byte, reads an unknown byte as a name and takes an empty argument list, so the two could see two operations in one text. Beyond the grammar, a document is refused that:
+
+- holds more than 15,000 tokens (target), or nests selection sets, list and object values and list types more than 200 levels deep together (target);
+- holds a control character other than a tab, a line feed and a carriage return, in a comment or a string too;
+- repeats the name of an argument, an input field, a variable of one operation, an operation or a fragment, or has an anonymous operation beside another one;
+- has a type system definition among its operations, or an operation that spreads a fragment which is missing or spreads itself.
+
+Of a request's document one operation runs, the one `operationName` names or the only one. Its canonical text is the operation and the fragments it uses, in the order of their first use, without comments, commas, descriptions and unused definitions, each string in its quoted form, and with no space but one between two words and one between a word and a spread. The normalized request is `query` with the canonical text, `operationName` when the operation has a name, `variables` with the values that the client sent, and `extensions` without `persistedQuery`.
+
+`onRequestBody` Policies read the normalized request as a body of `application/json`, for a `GET` too, and it alone goes to an Upstream. In pass-through mode it goes in the client's form, as the body of a `POST` or in the query string of a `GET`. A body that a Policy changed is read again, and where the operation is another one than before, the limits and trusted documents that it passed are asked for it once more.
+
+In pass-through mode, what stands beside the request in the query string goes to the Upstream only as far as a Policy wrote it there. A service may know a name of its own for an operation, such as `documentId`, and would run one that nobody checked. The rule goes by who wrote a parameter, never by its value, and is the same for a `GET` and a `POST`:
+
+| Parameter | Toward the Upstream |
+|---|---|
+| One that only the client sent | Never. An operator passes one on by writing it, as a `transform.request` does that sets `tenant` to `request.query["tenant"]` |
+| One that a Policy set or added | Always, with every value that a Policy wrote, also where the client sent the same one. A value of the client beside an added one stays behind |
+| One that a Policy removed | Never |
+| Those of a query string that a Policy wrote as a whole, without naming parameters | All of them: the Policy answers for what it wrote |
+| A part of the GraphQL request that a Policy changed there | The request is refused with 400 `RZ-RT-033`, since the checks have read it before. A Policy changes it in the body |
+
+### What a request becomes
+
+What Ruralz makes of a request is reserved from `maxBufferedBytes` before it is made, at the size that it takes in memory, else the request gets 503 `RZ-RT-004`. Reading a request takes this in both modes:
+
+| Part | Memory |
+|---|---|
+| Texts that the client sent with escapes, in the body or in the query string | The bytes of each without them. A query string is read where it stands, without a copy of the rest |
+| The document | Up to 160 bytes for each token, and up to 280 while it is read (target). One of 15,000 tokens takes up to 4 MB, however short its text, and also where the client names it by its hash alone |
+| The canonical text and the normalized request | Their bytes. The normalized request is at most twice as long as the body that a client sent, and at most six times as long as its query string (target) |
+| The query string toward a service, in pass-through mode | What Policies wrote there, as they left it and as it goes on, and for a `GET` the whole of it with the operation |
+
+The normalized request takes the place of the client's body before the Policies of `onRequestBody` run, and is held as a body is. The query string toward a service is held until the request ends, and the rest until the checks have ended. A Route with a `cache` Policy reads the query string of a `GET` before all this, to see whether it names a persisted query, and gives the memory for that back at once; without room for it the cache takes no part in the request.
+
+In federation mode a short request can become a long one: fragments that each spread the next one twice double with every level, and one long variable can stand in a thousand places. Depth, aliases and cost are therefore counted without expanding the operation, and what Ruralz writes for a request counts toward a bound before it is written:
+
+| Part | Counts toward the bound |
+|---|---|
+| Variables | The JSON text of each, with every value in each place that names it |
+| Operation | Its text with every fragment in each place that spreads it, and 128 bytes (target) for each field, spread and inline fragment in it |
+| `__schema` and `__type` | The answer, which Ruralz writes without a subgraph |
+| Subgraph requests | The body of each request of the plan, without the entities that it asks for, which are part of [the result](#results). Each event of a subscription takes it anew |
+
+The bound is 4 times `limits.maxRequestBodyBytes` (target), as for every body that is decoded ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)), and holds for the variables of a [fixed operation](#fixed-operations) in either mode. A request past it is refused with 413 `RZ-RT-003`, an operation on a session with an `error` of that code.
+
+The memory for this work is more than these texts, and is reserved apart from the bound, in steps of 32 KiB (target): the arrays that the texts stand in, both of them while a longer one takes the place of another, and the maps, lists and records of the work. Most of it is given back once the operation has its plan. Until the request ends it holds its variables, the answer to `__schema` and `__type`, and its plan, which the cache of plans can let go of sooner: some 500 bytes for each field of the result and 3 KiB for each subgraph request (target).
+
+The names that a client chooses count toward the bound as well. An alias or a variable whose name is longer than 64 bytes (target) goes to the subgraphs by a short one, and the client gets its own back.
+
+### Planning
+
+A plan belongs to the form of an operation: its text with each fragment in its places, what is selected twice written once, `@skip` and `@include` carried out, and a variable for every value. Requests that differ in values alone share a plan. One cache per Node holds the plans of all supergraphs, at most 32 MiB of them (target), and each Route on the same supergraph uses it. An operation without a plan is planned once, however many requests wait for it, and at most half as many operations as the Node has CPUs are planned at a time, at least one (target).
+
+The engine can leave a field out, take one for provided that is not, or ask for an entity by what is no key of it, and does not say so. Ruralz therefore shows each plan to be right before its first use. It goes through the result place by place, for each object type that can stand there: the result has the fields that the operation selects, a request gives each of them in time, and each request asks its subgraph for what that resolves, with a key and the `@requires` fields that requests before it have brought.
+
+Where the first plan is not right, the engine plans again with one subgraph for each field that several resolve with different object types, and at last with all subgraphs. An operation without a right plan is refused, a client's with `RZ-RT-033` and one of the Bundle with RZ-CFG-005. There is none for:
+
+- fields of another subgraph on the objects in a list of lists;
+- fields of another subgraph below a field of the type `Query` that can be null, is in a list or belongs to a subgraph without queries of its own;
+- most objects that are reached only by four or more keys, each in another subgraph;
+- a selection on a mutation's field for which that field would have to run in two subgraphs.
+
+What a plan takes to work out grows faster than the operation. A selection on an interface or a union is written once for each object type wherever a subgraph that can be asked does not resolve all of it, and nested ones multiply; the subgraphs that share a type lead from one to another in many ways. So one operation is bounded, as far as possible before the engine begins:
+
+| Bound | Value |
+|---|---|
+| Fields of the operation with those selections written for each object type, and its text | 10,000 and 2 MiB (target) |
+| Fields with those that the engine adds for keys, and fields of the result with each object type on its own | 100,000 each (target) |
+| Subgraph requests of the plan, for a subscription those of one event | 100 (target) |
+| Object types of interfaces that the engine compares, that it lists, and that it tries for a key | 100,000,000, 1,000,000 and 1,000,000 (target) |
+| Ways from one subgraph to another by a key: those noted, and the steps to search them | 600,000 and 10,000,000 (target) |
+| Steps of the engine over all attempts, about a nanosecond each | 1,000,000,000 (target) |
+| Looks at a field to unite the equal ones of a result, and to show a plan right | 2,000,000 each (target) |
+
+An operation past one of them is refused with `RZ-RT-033`, and the cache keeps refusals as it keeps plans. Planning at these bounds takes the engine about a second and 50 MB (hypothesis). No request's budget holds that memory: the number of operations planned at a time bounds it. A supergraph itself takes about 100 times the bytes of its SDL (hypothesis), once for all Routes that pin it.
+
+### Subgraph requests
+
+Each request of a plan runs on the leg of the subgraph's Upstream like any other Upstream call, with the Policies, retries, circuit breaker, TLS settings and credentials of the leg and one in-flight unit. It is a `POST` of one `application/json` object with `query` and, where the plan has any, `variables`; a variable without a value is left out, never null.
+
+No request is shared between two operations. The engine would send one for two operations whose requests to a subgraph have the same 64-bit hash, and does not compare them ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/resolve/subgraph_request_singleflight.go)). That hash has no secret, and clients choose the variables in the requests, so one client could look for a request that brings it what the credentials of another may see. Nodes turn the sharing off, for whole results as well. In the place of the header fields' hash the engine also gets 64 random bits (target) for each result, which no client can know or choose.
+
+Within one operation, requests that ask a subgraph for the same at the same place of the result are one, and so are equal entities in one request; both are compared whole. Requests that come out equal only by the values of their variables stay apart, so an operation sends as many requests as its plan has, whatever the values.
+
+A subgraph is never told that a value is null where it may only be missing. Where a request was to bring a field of a key or of `@requires`, came with errors and has null there, the object is not asked for, and the fields that depend on it are null: the service would work out a wrong value from the null.
+
+### Results
+
+A result is made in memory and goes out whole, so a slow client holds nothing but its own result. A Node makes a bounded number of results at a time. An operation waits for a place before its first subgraph request and gives it back once the last byte of the result is in memory, so the place stands for the work of the engine and the wait for subgraphs, never for a client that reads slowly or a subscription that waits for its next event.
+
+The limit on what the client may get bounds the result and all that it is made of: `limits.maxResponseBodyBytes` for a response, `limits.maxChunkBytes` for each event of a subscription and each result on a session. All of it is reserved from `maxBufferedBytes` before it is made, at the size that it takes in memory:
+
+| Part of a result | Bound | Reserved until |
+|---|---|---|
+| The result | The limit | It is sent, or the client is gone |
+| The answers of the subgraphs, with the event of a subscription | The limit, all of them together | The result is made |
+| What the answers become: the values that the engine reads, the entities that requests name, 128 bytes and as many for each step of its path for a value that an entity without an answer must have (target) | 4 times the limit (target) | The result is made |
+| The engine's own errors, for values that are missing or do not fit their field: some 1 KiB each (target), and up to 6 times the text of a value that one quotes | As many as the result has room for | The result is made |
+
+Past a bound the operation ends, with 502 `RZ-RT-015` for a response and an `error` with `RZ-RT-013` otherwise. Without memory it ends with `RZ-RT-004`, a 503 or an `error` too. Either way the subgraph requests underway are canceled, no other is sent, and the client gets no part of the result. Answers that the engine cannot join, such as a list where another subgraph has an object, end it with 502 `RZ-RT-015` too.
+
+The engine writes its errors as it goes through the joined data, a hundred times the bytes of a small value, and has no bound for them. So Ruralz goes through the data before the engine does, once the last answer is there: it counts the errors that the engine will write, reserves the memory for them, and ends the operation where they alone are more than the result may have.
+
+The values of usual answers take 5 to 9 times their text in memory (hypothesis), so a result of usual answers ends at about half of the limit, and one of many small values sooner. An entity counts once for each object of the result that it stands for. The engine goes through all of these, and a few small answers can make millions: a list of a thousand times one product whose related products are such a list too.
+
+### Errors in a result
+
+A subgraph that fails does not end the operation. The result goes out with status 200, null in `data` where the subgraph had a value to give, and an entry for it in `errors`. A null that a field or an item of a list cannot have makes the object or the list around it null, as in any GraphQL service ([source](https://spec.graphql.org/September2025/)).
+
+One rule decides what a client sees of an error that a subgraph sends, whether in the answer to a request, in an event, or as the end of a subscription:
+
+| Of the subgraph's error | For the client |
+|---|---|
+| `message` | As it is; a fixed text where there is none |
+| `path` | The place in the client's result by the client's own names, as far as the result has it. For an entity in a list it ends at the list, and without a `path` it is what the request was to bring |
+| `extensions.code` | As it is, when it is a string or a number |
+| `locations`, the other extensions and members, the name of the subgraph | Never: they can hold a stack trace or tell how the services are built |
+
+Ruralz words the other errors itself, in fixed texts without a word of a subgraph:
+
+| What happened | `extensions.code` |
+|---|---|
+| The subgraph did not answer: a failed connection, a timeout, an open circuit breaker, a denial by a Policy of the leg | That of the failure, such as `RZ-UP-003`, or `RZ-RT-015` for one without a code |
+| It answered with a status other than 2xx and without a GraphQL result | `RZ-UP-011` |
+| It answered with something else than a GraphQL result: no strict JSON, more than 256 nested levels (target), or no entry for each entity | `RZ-RT-015` |
+| A value does not fit its field, or a field that cannot be null has none | `RZ-RT-015` |
+
+An answer that is a GraphQL result counts as one whatever its status. A place in the result has one error: a null gets none of its own where the request that was to bring the value has one.
+
+### Fixed operations
+
+`Route.spec.graphql.operation` lets a REST client call GraphQL: the Route sends one query or mutation written in the Bundle, to its supergraph or to its `upstreams`, which are then all `graphql` Upstreams.
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: product-rest
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {template: "/v1/products/{productId}"}
+    methods: [GET]
+  upstreams:
+    - name: products              # protocol graphql
+  graphql:
+    operation:
+      document: 'query GetProduct($id: ID!) { product(id: $id) { id name } }'
+      variables:                  # map of variable name to CEL
+        id: request.pathParams.productId
+      target: product             # dot path into the result's data
+  timeout: 3s
+```
+
+A fixed operation runs and answers like one step of a composition ([Composition engine](03-data-plane.md#composition-engine)):
+
+| Part | Rule |
+|---|---|
+| `document` | One query or mutation, never a subscription, that declares every variable it uses. Validation parses it, applies the Route's [operation limits](#depth-complexity-and-persisted-queries) and, with a supergraph, plans it: a refusal is RZ-CFG-005, at the online stage for a supergraph `image`. The Bundle holds it, so the Route's `trustedDocuments` need not |
+| `variables` | Each entry names a variable that the document declares, and each variable of a non-null type without a default has one, else RZ-CFG-005. An entry is CEL over the Base variables, its result sent as the variable's JSON value. An entry that reads `request.body` makes the request body a gate. A runtime error is 502 `RZ-RT-015`, and so is a value that JSON does not have, such as an infinity. An expression can repeat a part of the body for each of its elements, so the values take at most 4 times `limits.maxRequestBodyBytes` together (target), else 413 `RZ-RT-003`, and are reserved from `maxBufferedBytes` as they are written, else 503 `RZ-RT-004` |
+| Request | A buffered `POST` of `application/json` to `/graphql`, which accepts a GraphQL result in either of its media types. The client's query string, body and trailers go no further, whatever a Policy made of them: they are there for the variables to read. Its header fields go on as the Policies left them, without those about its body, a range or a response that it has, such as `If-None-Match`. The Policies of the Upstream see this `POST`, its path and its body, and an Upstream-scoped `transform.request` with target `path` sets another path. As for any POST, `retryOn` retries only `connect` errors by default, so a query's Upstream sets it wider |
+| Result | 200 with the value at `target` in the result's `data`, or all of `data` without a `target`, under the header fields of a merged response ([Merge rules](03-data-plane.md#merge-rules)). With a `*` in `target` the value is one list of what the elements have there. Null or nothing there is 200 with null |
+| `errors` in the result, other than an empty list | With a value at `target`, 200 with `ruralz-partial: true`; with null or nothing there, 502 `RZ-RT-015` |
+| Upstream answers other than 2xx | 502 `RZ-UP-011` |
+| A 2xx answer that is no GraphQL result in strict JSON under one JSON media type | 502 `RZ-RT-015` |
+
 ### Route selection by operation
 
-`match.graphql` needs the operation before `onRequestHeaders`, but a POST carries it in the body (OQ-system-overview-5). For hosts and paths where a Route uses it, OQ-multi-protocol-3 proposes:
+`match.graphql` needs the operation before `onRequestHeaders`, but a POST carries it in the body. Where the header criteria leave a Route with `match.graphql` in play, the Router first does this:
 
-1. Reserve 64 KiB from `maxBufferedBytes` and read a body prefix within 1 s (target): 503 `RZ-RT-004` if unreservable, a new code on timeout (OQ-multi-protocol-16).
-2. Extract `operationName`, operation type and `extensions.persistedQuery` (GET: query string). An anonymous operation matches only Routes whose `match.graphql` omits `operationName`; a needed field beyond the prefix returns 413 (code: OQ-multi-protocol-16), never a less specific Route. Clients SHOULD send them before `variables`.
-3. Resolve a hash-only persisted query before matching; a miss returns `PersistedQueryNotFound`, so no Node cache chooses the Route.
-4. Upgrades never match `match.graphql` Routes.
+1. Reserve 64 KiB from `maxBufferedBytes` and read a body prefix within 1 s (target): 503 `RZ-RT-004` if unreservable, 408 `RZ-RT-031` on timeout.
+2. Read the type and the name of the operation that runs, as far as the `match.graphql` of the Routes in play compare them, from `operationName`, `query` and `extensions.persistedQuery` (GET: query string). The name is the one that the operation has in its document. An anonymous operation matches only Routes whose `match.graphql` omits `operationName`; a needed field beyond the prefix returns 413 `RZ-RT-032`, never a less specific Route. Clients SHOULD send these fields before `variables`.
+3. Resolve a hash-only persisted query before matching, among the documents that clients registered on the Node and those that any `trustedDocuments` of the Revision pins; a miss returns `PersistedQueryNotFound`, so no Node cache chooses the Route.
+4. Never match an upgrade against `match.graphql`: host and path route a session, and its operations stay on that Route.
+5. Never match a request against it that is neither a `GET` nor a `POST` with a JSON media type, since it carries no operation. A `POST` that names JSON in a way that [Reading a request](#reading-a-request) refuses gets that refusal and no less specific Route.
+
+What the prefix says of the operation is what the whole body says, whatever comes after it: where the rest could change the answer, the request gets the 413, and one that [Reading a request](#reading-a-request) or [Reading a document](#reading-a-document) refuses by its prefix gets that refusal. The rest is held to the same: a request that was matched by its operation is read whole before it goes on, also to an `http` Upstream, and a second spelling of a part behind the prefix is refused there. The memory that reading the prefix takes is reserved as in [What a request becomes](#what-a-request-becomes), and given back once the Router has its answer, but for that of an operation name of more than 256 bytes (target), which stays with the request.
+
+These answers come before a Route is fixed. No Policy runs on them, a `cors` Policy neither, so a page of another origin cannot read them; one that sends hashes alone uses a path whose Routes have no `match.graphql`. A gRPC, gRPC-Web or Connect call in JSON, or in a `GET`, is held to the same, since another reader may take it for a GraphQL request, and its client gets the refusal in its own protocol ([Status mapping](#status-mapping)), so calls and `match.graphql` belong on different paths. A request for which no such Route is in play is matched by its header section alone, and nothing of its body is read ahead.
 
 ### Subscriptions
 
-Clients subscribe over WebSocket (`graphql-transport-ws` or `graphql-ws`) or SSE, which runs the request Phases like a query; subgraphs get `graphql-transport-ws` (SSE: OQ-multi-protocol-12). The engine dials a subgraph subscription through the upgrade `http.Client` of the leg's subscription client, with the operation's subgraph headers. It shares one subgraph subscription among operations whose input and subgraph headers hash alike, and one socket among subscriptions to an endpoint with the same headers, so Nodes give each operation its own hash through the resolver's `SubgraphHeadersBuilder`, which the study measured as one subgraph subscription on one socket per operation. The subscription client's read limit bounds each subgraph event; an event past it never resolves, and the client gets one GraphQL error whose extension code the client's default error code sets. A WebSocket upgrade runs `onRequestHeaders` and `onResponse` as session admission; each `subscribe` is proposed to run `onRequestBody`, the checks below and per-subgraph `onUpstreamRequest`, without the State Store (OQ-multi-protocol-17). A denial sends an `error` for that operation id, keeping the socket; each event runs `onChunk`. `connection_init` credentials are OQ-multi-protocol-7. Bounds (settings: OQ-multi-protocol-5):
+Clients subscribe over WebSocket (`graphql-transport-ws` or `graphql-ws`) or SSE, which runs the request Phases like a query. Toward the Upstream, `graphql.subscriptions` decides, whatever the client uses and for a single service as for a subgraph:
 
-- At most 20 concurrent and 10 new operations per second per session (target), counted locally.
-- Each active operation takes one in-flight unit from the proposed long-lived share (OQ-multi-protocol-20); one over a bound or refused gets an `error`.
-- Each operation reserves 32 KiB (target) at admission, else an `error` (`RZ-RT-004`); each resolved event, with its per-event entity fetch bodies, is reserved toward the 1 MiB cap (target) while held, and one over it ends the operation with an `error` (`RZ-RT-013`). The subgraph subscription read limit is that cap (OQ-multi-protocol-12).
-- On Routes attaching `ratelimit` or `quota`, which admit only the session, WebSocket queries and mutations get an `error` unless OQ-multi-protocol-17 adds per-operation admission.
+| `graphql.subscriptions` | Each operation toward the Upstream |
+|---|---|
+| `websocket` (default) | A `graphql-transport-ws` socket of its own, always dialed over HTTP/1.1 |
+| `sse` | A `POST` of its own that accepts `text/event-stream`, in the distinct connections mode of GraphQL over SSE ([source](https://github.com/graphql/graphql-over-http/blob/main/rfcs/GraphQLOverSSE.md)): a `next` event carries a result and `complete` ends the operation. It uses the Upstream's `httpVersion`, so many operations share an HTTP/2 or HTTP/3 connection |
+
+Toward a subgraph Ruralz opens the subscription itself, with the same client as toward a single service, on the leg of the subgraph's Upstream: one for each operation, never shared. The engine's own client is not used. It gives one socket to all subscriptions whose endpoint, header fields and `connection_init` payload have the same 64-bit hash ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/datasource/graphql_datasource/subscriptionclient/transport/ws_transport.go)), and reads SSE events of 64 KiB at most ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/datasource/graphql_datasource/subscriptionclient/transport/sse_conn.go)).
+
+Each event of a subgraph is one GraphQL result in strict JSON of at most `limits.maxChunkBytes`. Its data is the beginning of [a result](#results), and the requests of the plan add what other subgraphs have. An event that is no such result ends the operation with an `error` (`RZ-RT-015`). `connection_init` credentials are OQ-multi-protocol-7.
+
+A WebSocket upgrade runs `onRequestHeaders` and `onResponse` as session admission. Each operation on the session, a query, a mutation or a subscription, is then admitted like a request of its own: the chain's `ratelimit` and `quota` Policies, `onRequestBody` with the checks below, and `onUpstreamRequest` per subgraph each run once. A denial sends an `error` for that operation id and keeps the socket, each event or result runs `onChunk`, a `quota` settles when the operation ends, and `onLog` runs once, when the session closes. Bounds of a session:
+
+- `validation.graphql` bounds its operations: at most `maxSessionOperations` at once, default 20, and `sessionOperationsPerSecond` new ones per second, default 10 (target), counted locally.
+- Each active operation takes one in-flight unit, a subscription from the long-lived share. An operation past a bound gets an `error`: `RZ-RT-033` for a bound of the session, `RZ-RT-005` for the Node.
+- Each operation reserves 32 KiB (target) at admission, else an `error` (`RZ-RT-004`). Each event is reserved while it is held, and one over `limits.maxChunkBytes` ends the operation with an `error` (`RZ-RT-013`), as does one over the bounds of [Results](#results) with what other subgraphs add to it. A query's or mutation's one result counts as an event. The read limit of a subscription toward an Upstream is that cap.
 
 ### Depth, complexity and persisted queries
 
-| Control | Rule | Proposed default |
-|---|---|---|
-| Depth | Deepest selection after fragment expansion | 12 levels (target) |
-| Aliases | Aliased fields per operation | 30 (target) |
-| Complexity | One point per field, multiplied by list-size arguments on its path; an unsized list counts as 10 (target); federation mode only | 5,000 points (target) |
-| Automatic persisted queries | Disposable Node-local cache bounded by bytes (P4); documents up to 64 KiB (target) register after authentication and checks | 32 MiB per Node (target) |
-| Trusted documents | Only documents in the Revision run (pending OQ-multi-protocol-5); hashes resolve from it | Off; recommended in production |
+A `validation.graphql` Policy, Planned (M3: gRPC and GraphQL), sets the limits of one Route, or from the Gateway those of every Route with a `graphql` Upstream or a supergraph. Without the Policy its defaults apply, as they do for a request that the `when` of every such Policy leaves out:
 
-Checks run per operation before any subgraph call; a rejection is a GraphQL error with an `RZ-RT` code in `extensions.code` (OQ-multi-protocol-16).
+| Control | Rule | Field and default |
+|---|---|---|
+| Document | The bounds of [Reading a document](#reading-a-document), before any other control | None: 15,000 tokens and 200 nested levels (target) |
+| Depth | Deepest selection after fragment expansion | `maxDepth`, 12 levels (target) |
+| Aliases | Aliased fields per operation | `maxAliases`, 30 (target) |
+| Fields | Fields per operation after fragment expansion; pass-through mode only, which has no schema to price a field by | `maxFields`, 1,000 (target) |
+| Complexity | One point per field, multiplied by list-size arguments on its path; an unsized list counts as `defaultListSize`, 10 (target); federation mode only ([Complexity](#complexity)) | `maxComplexity`, 5,000 points (target) |
+| Introspection | `false` refuses an operation that selects `__schema` or `__type`. The fields below these count toward depth, aliases and complexity like all others | `introspection`, `true` |
+| Automatic persisted queries | Disposable Node-local cache of 32 MiB per Node (target) (P4); documents up to 64 KiB (target) register after authentication and checks, and a longer one runs without. `false` answers a hash-only request with `PersistedQueryNotSupported` | `automaticPersistedQueries`, `true` |
+| Trusted documents | Only the documents of a pinned map run, by their hash or their exact text, and nothing registers | `trustedDocuments`, unset; recommended in production |
+| Session bounds | The [bounds of a session](#subscriptions) | `maxSessionOperations`, 20; `sessionOperationsPerSecond`, 10 (target) |
+
+`trustedDocuments` pins a JSON object from the lower-case hexadecimal SHA-256 of each document to the document ([Content pinned by digest](02-configuration-model.md#content-pinned-by-digest)), the map that the Relay compiler ([source](https://relay.dev/docs/guides/persisted-queries/)) and GraphQL Code Generator ([source](https://the-guild.dev/graphql/codegen/plugins/presets/preset-client)) write. Validation refuses with RZ-CFG-005 a map whose keys are not the hashes of their documents, and each document that no Route with the Policy can run or that the limits of one refuse. So one map can serve Routes to several APIs, and its Policy can stand on the Gateway. A Route with a [fixed operation](#fixed-operations) sends no document of a client, so it takes no part.
+
+Checks run per operation in `onRequestBody`, before any Upstream call, each Policy's in its place in the Filter Chain. The Policies of `onRequestHeaders` have run by then, so a refused operation costs a token of a Rate Limit like any other request. The defaults of a Route without the Policy are checked before the first `onRequestBody` Policy, and those of a request that no Policy applied to after the last one. A Policy of the Upstream changes the request of its attempt after all checks, and none runs again: that is the word of whoever wrote the Bundle. A `cache` hit answers before the checks, which the operation of the stored answer has passed ([Response caching](09-traffic-management-and-resilience.md#response-caching)).
+
+A refused operation gets a GraphQL error with `RZ-RT-033` in `extensions.code`: the body of a 400 before commit, or an `error` message on a session. A body that is not strict JSON is 400 `RZ-RT-028`. An error is one line in fixed words with its place in the document, and never quotes the request.
+
+Two answers are no refusals: `PersistedQueryNotFound` and `PersistedQueryNotSupported` ask the client to send the document with its hash. They go out as a result with status 200 and the codes of the protocol, `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` ([source](https://www.apollographql.com/docs/apollo-server/data/errors)), since clients compare these. A document that does not have the hash it comes with is refused with `RZ-RT-033`, and so is an unknown hash where a Route has trusted documents.
+
+A result that Ruralz writes has the media type `application/graphql-response+json` for a client whose `Accept` names it, and `application/json` for any other ([source](https://http-spec.graphql.org/draft/)).
+
+#### Complexity
+
+An operation costs one point for each time that one of its fields can be read, `__typename` and the fields of introspection included. A fragment costs what is in it wherever it is spread, and a field in a list counts once for each element. The size of a list is the first of these that there is:
+
+1. The largest number in the arguments that the `slicingArguments` of the field's `@listSize` name, or in `first`, `last` and `limit` where it has none. It is written in the operation, the value of a variable, or a default.
+2. The `assumedSize` of the `@listSize`.
+3. `defaultListSize`, which also counts for each list in a list.
+
+A number below 1, or null, is no size. Where the field returns an object and not a list, as for a connection, its size is that of the lists right in the object: those that `sizedFields` names, or all of them without it. Before a request is there, for a trusted document and a fixed operation at validation, a variable counts by its default.
 
 *Figure 2: a GraphQL federated query, then a subscription whose events need a second subgraph.*
 
@@ -301,35 +980,37 @@ sequenceDiagram
     autonumber
     participant C as Client
     participant GW as Ruralz Gateway and Filter Chain
-    participant EN as GraphQL engine
+    participant EN as GraphQL engine over Ruralz upstream legs
     participant P as products subgraph Upstream
     participant R as reviews subgraph Upstream
     Note over C,R: federated query
     C->>GW: POST /graphql with query GetProduct
-    GW->>GW: proposed pre-match read, OQ-multi-protocol-3, match.graphql fixes the Route
+    GW->>GW: bounded read of the body prefix, match.graphql fixes the Route
     GW->>GW: onRequestHeaders, then onRequestBody on the normalized operation
-    GW->>EN: validate against the supergraph, depth and complexity limits
+    GW->>GW: check against the supergraph, depth and complexity limits
+    GW->>EN: run the plan of the operation, from the cache or made now
     EN->>P: product fields, onUpstreamRequest on the products leg, one in-flight unit
     P-->>EN: product with its key, body reserved from maxBufferedBytes
     EN->>R: batched entity fetch for reviews, one in-flight unit
     R-->>EN: reviews, body reserved from maxBufferedBytes
-    EN-->>GW: merged result, fetch bodies together within maxResponseBodyBytes
+    EN-->>GW: whole result in memory, it and the fetch bodies each within maxResponseBodyBytes
     GW-->>C: 200 with data, then onLog
     Note over C,R: subscription over graphql-transport-ws, Route chosen by host and path
     C->>GW: WebSocket upgrade with subprotocol graphql-transport-ws
     GW->>GW: onRequestHeaders, onResponse sends 101, session admitted
     C->>GW: connection_init, then subscribe ReviewAdded as operation 1
-    GW->>GW: operation cap and rate, one in-flight unit, then proposed onRequestBody, depth and complexity
+    GW->>GW: operation cap and rate, one in-flight unit, ratelimit and quota, then onRequestBody, depth and complexity
     alt operation denied or over a bound
         GW-->>C: error message for operation 1, socket stays open
     else operation admitted
-        GW->>EN: plan the subscription
-        EN->>R: subscribe over WebSocket, onUpstreamRequest on the reviews leg
-        loop each event, a chunk under the 1 MiB cap
-            R-->>EN: event
+        GW->>GW: plan of the subscription, from the cache or made now
+        GW->>R: subscribe over WebSocket, onUpstreamRequest on the reviews leg
+        loop each event, a chunk under limits.maxChunkBytes
+            R-->>GW: event
+            GW->>EN: run the plan with the data of the event
             EN->>P: entity fetch for product fields
             P-->>EN: fields, body reserved from maxBufferedBytes
-            EN-->>GW: resolved event
+            EN-->>GW: resolved event, whole in memory
             GW->>GW: onChunk
             GW-->>C: next message for operation 1
         end
@@ -342,43 +1023,140 @@ sequenceDiagram
 
 | Aspect | Design |
 |---|---|
-| Milestone | Planned (M3) |
+| Milestone | Planned (M3: WebSocket and SSE) |
 | Use cases | Chat, collaboration, live feeds; many clients sharing one Upstream connection (multiplexer mode) |
-| Kind mapping | A Route matching the HTTP/1.1 upgrade; `Upstream.spec.protocol: websocket`; mode (direct or multiplexer) and session settings in a proposed `Upstream` `websocket` object (OQ-multi-protocol-6) |
-| Policy applicability | Header-Phase types run once at the upgrade, so `ratelimit` and `quota` admit sessions; `cache` and anything using `onRequestBody` are rejected; data messages run `onChunk` Plugins |
-| Limits | A message read by an `onChunk` subscriber is a chunk, 1 MiB (target), close 1009 beyond; session bounded by Route `timeout` |
+| Kind mapping | A Route matching the HTTP/1.1 upgrade; `Upstream.spec.protocol: websocket`; mode (direct or multiplexer) and session settings in `Upstream.spec.websocket` |
+| Policy applicability | Header-Phase types run once at the upgrade, so `ratelimit` and `quota` admit sessions; `cache` and anything using `onRequestBody` are rejected; data messages run `onChunk` Plugins. The `policies` of an Upstream in multiplexer mode run once for each [shared connection](#shared-connections) |
+| Limits | A message that an `onChunk` subscriber reads, and each one on a shared connection, is a chunk, at most `limits.maxChunkBytes`, close 1009 beyond; session bounded by Route `timeout`; one in-flight unit of the long-lived share per session |
 
-The library is coder/websocket ([source](https://github.com/coder/websocket)), with `ErrMessageTooBig` since v1.8.14 ([source](https://pkg.go.dev/github.com/coder/websocket?tab=versions)). Extended CONNECT over HTTP/2 or HTTP/3 is Not planned, so listeners never advertise `SETTINGS_ENABLE_CONNECT_PROTOCOL`.
+coder/websocket ([source](https://github.com/coder/websocket)) answers the client's opening handshake and puts the messages of both hops together. The handshake with an Upstream is its leg's, and the frames are the Node's: it checks those of a peer before the library reads them, and writes its own. The library would hold a compressor of over 1 MB for every message it sends (hypothesis), time its close frames on the machine's clock, report a violation of the protocol and a lost connection alike, and pass on a text that is not UTF-8 or a compressed message that was cut short.
+
+Extended CONNECT over HTTP/2 or HTTP/3 is Not planned: like any `CONNECT` it matches no Route, 404 `RZ-RT-001`. Listeners do not advertise `SETTINGS_ENABLE_CONNECT_PROTOCOL` over HTTP/2; over HTTP/3 quic-go always does ([source](https://github.com/quic-go/quic-go/blob/v0.67.0/http3/server.go)). `Upstream.spec.websocket` holds the settings of a session:
+
+| Field | Meaning | Default |
+|---|---|---|
+| `mode` | `direct`: one Upstream connection per client; `multiplex`: one that all clients of a Route and Endpoint share on a Node ([Multiplexing](#multiplexing)) | `direct` |
+| `claims` | The auth claims copied into the `open` envelope; `multiplex` only | None |
+| `writeTimeout` | How long one write to either peer may stay blocked ([Backpressure](#backpressure-and-per-message-policies)) | 30 s (target) |
+| `compression` | permessage-deflate without context takeover, for a client that offers it and offered to the Upstream ([Messages and frames](#messages-and-frames)); limits count decompressed bytes | `false` |
 
 ### Session lifecycle
 
-Dial attempts get HTTP retries and breakers, and `onResponse` sending 101 commits the session. Ping, pong and close frames are per hop; a close propagates with its code.
+A session opens in these steps. Until the last one everything the client gets is an ordinary response, which the response Phases run on:
+
+| Step | What the Node does |
+|---|---|
+| 1. The client's handshake | Checks it before any Phase. One that no client of the protocol sends is 400 `RZ-RT-017`: a method other than GET, content, a `Connection` without `upgrade`, or a `Sec-WebSocket-Key` that is missing, sent twice or not 16 bytes in base64. A `Sec-WebSocket-Version` other than 13, or none, is 426 `RZ-RT-030` with `Sec-WebSocket-Version: 13` ([source](https://www.rfc-editor.org/rfc/rfc6455#section-4.2)) |
+| 2. Admission | Runs `onRequestHeaders` and `onRoute`: to a `ratelimit` or `quota` the session is one request. Its in-flight unit then moves into the long-lived share, or the session is refused with 503 `RZ-RT-005` ([Bounded resources](03-data-plane.md#bounded-resources)) |
+| 3. The dial | Runs a leg, with the balancing, retries, breaker, bulkhead, TLS settings and credentials of any other; the Upstream's `timeout` covers dial and handshake. Each attempt sends a handshake with a key of its own beside the client's other fields, the subprotocols it offers and its `Origin` among them. A 101 that does not answer that key, or that takes a subprotocol or an extension nobody offered, fails the attempt with error kind `reset` |
+| 4. The answer | Runs `onUpstreamResponseHeaders` for each attempt and `onResponse` for the last. Any status but 101, from the Upstream or from a Policy, is the response to the client, and no session opens |
+| 5. The 101 | Sends the client the fields those Phases left, the subprotocol the Upstream chose and, when the hop agreed on one, the extension. It commits the session |
+
+An Upstream's connection that gets no session, since a Policy answered in its place, is closed with 1001.
+
+### Pages of other origins
+
+A browser may send a user's cookies and client certificate with a WebSocket handshake whatever page asks for it. No CORS preflight comes before the handshake, and the page reads the whole session whatever the 101 says. So the server has to judge the page by its `Origin`, which a browser sends with every handshake ([source](https://www.rfc-editor.org/rfc/rfc6455#section-10.2)). Who does depends on who answers the handshake:
+
+| Session | Who judges the page |
+|---|---|
+| In direct mode | The Upstream, which gets `Origin` with the client's handshake. The Node judges no `Origin`, and a `cors` Policy lets the handshake pass |
+| On a [shared connection](#shared-connections), or of [GraphQL operations](#subscriptions) | The Node, which answers the handshake itself: nobody behind it learns of the page |
+
+The Node gives a session to three kinds of handshake:
+
+- One without `Origin`, whose client is no page of a browser.
+- One whose `Origin` is the origin that it was sent to: the same scheme, host and port, where a default port equals none.
+- One of any other origin, `null` included, whose page a browser would let read the answer to the same `GET` over HTTP. The 101 as the response Phases leave it has to pass the CORS check of the Fetch standard ([source](https://fetch.spec.whatwg.org/#concept-cors-check)): `Access-Control-Allow-Origin` is that origin, or `*` for a handshake without credentials. With a `Cookie` or `Authorization` field, which counts also where a Policy took it off, or a client certificate of the connection, it needs the origin by name and `Access-Control-Allow-Credentials: true`.
+
+So a `cors` Policy admits a page with its origin in `allowOrigins`, `GET` in `allowMethods` and, where credentials come along, `allowCredentials: true`; a `headers` Policy that sets these fields does as well. Every other handshake, one with two `Origin` lines included, is 403 `RZ-RT-008`. It opens no session and no connection to the Upstream, takes no place on one, and gives its in-flight unit back.
+
+Behind a peer in `Gateway.spec.trustedProxies` the origin that the handshake was sent to is the one the proxy reports: `proto` and `host` of the `Forwarded` element that gave `source.ip`, else the first value of `X-Forwarded-Proto` and of `X-Forwarded-Host`, else what the Node got itself. A load balancer that ends TLS therefore belongs in that list and sends one of these fields. Without them the pages of its own site, which came over `https`, are of another origin to the Node, and only a `cors` Policy admits them. A page can set none of these fields in a handshake.
+
+The response Phases run once for a session. On a shared connection they run before the dial where the page is of another origin, on the 101 that it would get, and the 101 or the error that follows has the fields that they left. They run again in one case: the breaker or the bulkhead of an Upstream in `multiplex` mode refuses the dial, and the leg goes on to an Upstream of the Route in direct mode, whose 101 is its own.
+
+### Messages and frames
+
+What belongs to one hop stays on it. The Node answers a peer's ping itself, passes neither pings nor pongs on, and sends no ping of its own. A close frame ends the session on both hops ([Session end](#session-end)). Each hop agrees on its extensions for itself, and permessage-deflate is the only one the Node knows; it drops every other from both handshakes.
+
+A message without an `onChunk` subscriber goes on as it comes through a 32 KiB (target) buffer, whatever its size: a fragment never waits for the next one, nor does what a compressed one already decompresses to, and fragments of an uncompressed message that came together go on as one frame. The Node sends a message as frames of at most 32 KiB (target), so a control frame never waits for a whole message. It checks a text for UTF-8 byte by byte, so an invalid one ends the session before its last fragment came.
+
+With `compression`, each side compresses a message without the ones before it. The Node takes the first offer of a client that it can serve and keeps to its `server_max_window_bits`; toward the Upstream it offers any window for its own messages, and an Upstream that insists on keeping a context fails the dial ([source](https://www.rfc-editor.org/rfc/rfc7692#section-7.1)). A message that goes out as one frame of under 512 bytes (target) stays uncompressed. A hop that agreed on nothing carries the same messages uncompressed, so one side of a session may be compressed and the other not.
+
+A compressed message that a peer sends takes 48 KiB (target) from its first byte to its last to decompress it, whether a Policy reads it or not. They come from the stream share in whole increments of 32 KiB (target), and the message waits for them as a chunk waits for its bytes ([Streams and chunks](#streams-and-chunks)). A session without such a message holds none of it. For what it sends the Node has one compressor for each processor, of about 1.2 MB (hypothesis), which each piece of a message has for as long as it takes to compress it; these are not reserved.
+
+### Session end
+
+The first of these events ends a session in direct mode; [End of a multiplexed session](#end-of-a-multiplexed-session) has those of the other. Each peer gets a close frame, the access record a status and, for a failure, an `RZ` code:
+
+| What ends the session | To the client | To the Upstream | Recorded |
+|---|---|---|---|
+| A close frame of the client | Its code, echoed | Its code and reason | Its code, 1005 for a frame without one |
+| A close frame of the Upstream | Its code and reason | Its code, echoed | Its code, 1005 for a frame without one |
+| A client that breaks the protocol | 1002, or 1007 for data that is not what it says | 1001 | What the client got |
+| A client that vanishes | Nothing | 1001 | 1006 |
+| An Upstream that breaks the protocol | 1011 | 1002 or 1007, as a client | 1011, `RZ-UP-009` |
+| An Upstream that vanishes | 1011 | Nothing | 1011, `RZ-UP-009` |
+| A message over `limits.maxChunkBytes` that a Policy reads | 1009 | 1009 | 1009, `RZ-RT-013` |
+| A Policy that fails under `failureMode: closed` | 1011 | 1011 | 1011 with its code |
+| A Policy that ends the session | 1000, or 1011 when it gives a code | The same | The same, with that code |
+| A client that takes nothing for `writeTimeout` | 1013 | 1001 | 1013 |
+| An Upstream that takes nothing for `writeTimeout` | 1013 | 1001 | 1013, `RZ-UP-009` |
+| A retired snapshot or a Drain | 1001 | 1001 | 1001 |
+| The Route `timeout` | 1001 | 1001 | 1001 |
+| The end of the grace period or the Drain deadline | Nothing | Nothing | 1006, `RZ-RT-014` or `RZ-RT-016` |
+| An internal fault | 1011 | 1011 | No record; `RZ-RT-025` in the process log and the metrics |
+
+- A close frame carries 1000 to 1003, 1007 to 1014 or 3000 to 4999. One of a peer with another code, half a code or a reason that is not UTF-8 breaks the protocol, and a code of the Node's side that no frame may carry goes out as 1011 ([source](https://www.iana.org/assignments/websocket/websocket.xhtml)). Data that is not what it says is a text that is not UTF-8 or a compressed message that does not decompress.
+- Both peers get their close frames at once, behind the frame that is being written: the protocol asks for an answer as soon as is practical ([source](https://www.rfc-editor.org/rfc/rfc6455#section-5.5.1)). Nothing follows a close frame, so what the other side still had on its way is dropped.
+- They have 5 s (target) together to answer. The Node ends the connection of a client as soon as it answered, waits for an Upstream to end its own, since the server of a hop closes first ([source](https://www.rfc-editor.org/rfc/rfc6455#section-7.1.1)), and cuts what is left after the 5 s.
+- A retired snapshot and a Drain let the messages in hand pass first, for up to 5 s (target); no other begins. The Route `timeout` ends the session at once.
 
 ### Backpressure and per-message Policies
 
-In direct mode each direction's goroutine reads, runs `onChunk` and writes one message at a time, so a blocked write stops reads and TCP pushes back. A write blocked past the 30 s deadline (target) closes the client with 1013 and the Upstream with 1001, then both connections after a 5 s close-frame deadline (target). An idle direct session costs about 96 KiB (hypothesis) in buffers and stacks; compression is off by default.
+In direct mode each direction's goroutine reads, runs `onChunk` and writes one message at a time, so a blocked write stops reads and TCP pushes back. A write of one frame that stays blocked for `writeTimeout` closes the client with 1013 and the Upstream with 1001, whichever of them takes nothing. The write itself goes on: the slow peer has the 5 s (target) of the close-frame deadline to take it and the close frame behind it, then both connections are cut. An idle direct session costs about 96 KiB (hypothesis) in buffers and stacks, without compression.
 
-Under `failureMode: closed` a failing Plugin closes both sides with 1011; under `open` the message passes (pack 8.10).
+A Policy subscribed to `onChunk` reads each message whole and decompressed, text and binary alike, as a chunk of the session's reservation ([Streams and chunks](#streams-and-chunks)). A compressed message is held to `limits.maxChunkBytes` as it decompresses, so a small one that would become a huge one ends the session at the cap. Under `failureMode: closed` a failing Plugin closes both sides with 1011; under `open` the message passes (pack 8.10). A Plugin that turns a text message into bytes that are not UTF-8 closes both sides with 1011, `RZ-PLG-007`, since no frame may carry them.
 
 ### Multiplexing
 
-The multiplexer mode, Planned (M3), keeps one Upstream connection per Route and Endpoint per Node, wrapping client messages in envelopes with a session identifier. The proposed `websocket.mode: multiplex` selects it; `direct`, the default, keeps one Upstream connection per client (OQ-multi-protocol-6). The envelope below is fixed by this document, not configurable.
+The multiplexer mode, Planned (M3: WebSocket and SSE), keeps one Upstream connection per Route and Endpoint on a Node, which the sessions of all clients there share: each message crosses it in an envelope that names its session. `websocket.mode: multiplex` selects it; `direct`, the default, keeps one Upstream connection per client. The envelope below is fixed by this document, not configurable.
 
-- Dial: the shared connection offers the subprotocol `ruralz.mux.v1`; an Upstream that does not select it fails the dial as a leg failure. Balancing picks the Endpoint per session. The first session on a Route and Endpoint waits for the shared dial before its 101, so it gets direct mode's retries, breakers and 502; later sessions get 101 after their admission Phases. A shared connection closes 60 s (target) after its last session ends.
-- Phases: the shared dial runs `onUpstreamRequest` and `onUpstreamResponseHeaders` once, so Upstream-scoped Policies run only there. Each client runs the upgrade Phases and `onChunk`; its identity reaches the Upstream only in the `open` envelope.
-- Bounds: each client session takes one in-flight unit; queued outbound bytes are reserved while held, in 32 KiB increments up to 1 MiB per session (target). The shared reader never pauses, so overflow closes only that client with 1013 and `RZ-RT-013`, and a failed reservation or the write deadline closes it with 1013 (code: OQ-multi-protocol-16), each sending a `close` envelope.
-- Client to Upstream: envelopes queue on the shared writer one per session, so a slow Upstream pushes back on every client through TCP. A shared write blocked past the 30 s deadline (target) ends the shared connection as a failure (below).
+#### Shared connections
+
+| Aspect | Rule |
+|---|---|
+| Endpoint | Balancing picks it for each session, by the client's request. For `least-request` the sessions on a shared connection count, not the connection. An Endpoint that left the set gets no new session |
+| Dial | The first session on a Route and Endpoint opens the connection, and those that come meanwhile wait for the same dial, each within its own deadlines. It is one attempt: the breaker, the retry budget and the bulkhead admit it, and it has the timeouts, the TLS settings, the span and the metrics of any other. A failure is that of everybody who waited: each retries, or gets its 502, as after an attempt of its own. A dial whose own session gave up, since its client left or its deadline passed, goes to one of those that wait |
+| Handshake | A request of the Node's own, `GET /`, which offers the subprotocol `ruralz.mux.v1` and, with `compression`, permessage-deflate. It has nothing of a client: no header field, `Origin`, credential or address. An Endpoint that answers with anything but a 101 that selects the subprotocol fails the attempt with error kind `reset`, and no client sees that answer |
+| Phases | The Policies of the Upstream run once, on this handshake, without a Consumer or claims: `onUpstreamRequest` and `onUpstreamResponseHeaders`. They give it the fields and credentials that the Upstream asks for, or a path other than `/` through `transform.request` (OQ-multi-protocol-28). Those of the Gateway and the Route run for each client, at the upgrade and in `onChunk` |
+| Later sessions | A session that finds the connection open sends the Upstream nothing before its 101. No breaker, retry budget or bulkhead applies, and no attempt counts in the metrics |
+| A client's 101 | It holds what the Policies of the Gateway and the Route set, and no field of the Endpoint. A page of another origin gets one only where it could read it ([Pages of other origins](#pages-of-other-origins)). The subprotocols a client offers go unanswered unless one of these Policies sets `Sec-WebSocket-Protocol` to one of them (OQ-multi-protocol-27) |
+| Cost | A connection holds one `circuitBreaker.maxConnections` slot and 32 KiB (target) of the stream share while it is open, however many sessions it has, and no in-flight unit. Where the Upstream agreed on `compression` it holds 64 KiB (target), 48 KiB of them to decompress what comes, since its reader never waits. The dial reserves as much as the connection may need before it sends anything; without room for that the sessions that wait for it get 503 `RZ-RT-004` |
+| Revisions | Each snapshot has connections of its own, so the sessions of two Revisions never share one |
+
+#### Sessions on a shared connection
+
+A session opens in the steps of [Session lifecycle](#session-lifecycle), where a place on the shared connection stands for the dial. The Upstream learns of the client and its identity only in the `open` envelope.
+
+| Bound | Rule |
+|---|---|
+| Per session | One in-flight unit, and 32 KiB (target) of the stream share from before its 101 to its end, which grows with what the session holds. The default share alone admits about 4,000 sessions per Node (hypothesis); one without room is refused with 503 `RZ-RT-004` ([Streaming](03-data-plane.md#streaming)) |
+| Per message | The Node wraps a message whole, so each is a chunk of at most `limits.maxChunkBytes`, whether an `onChunk` subscriber reads it or not |
+| Client to Upstream | Each session has one envelope at a time wait for the shared writer, in the order they came, and reads the client's next message once that one went out. A slow Upstream so pushes back on every client through TCP, and a client that sends without end takes one turn like any other |
+| Upstream to client | The shared reader never pauses. What a client did not take yet waits in its session's queue, and the memory that it takes there is reserved while it does, in 32 KiB (target) increments: the bytes of each message, past 32 KiB in whole pages of 8 KiB, and a record of 48 bytes. The queue takes one message of any length, and more while all of them together, with 64 bytes (target) for each, fit in `limits.maxChunkBytes`. A client too far behind loses its session, and no other client waits for it |
+| Writes | One to a client that stays blocked for `writeTimeout` ends its session; one to the Upstream ends the shared connection |
 
 #### Envelope format
 
-Each envelope is one JSON object in one text frame on the shared connection; nothing crosses it unwrapped.
+Each envelope is one JSON object in one text message on the shared connection, which either side may send in fragments; nothing crosses it unwrapped.
 
 | Field | In | Content |
 |---|---|---|
 | `type` | All | `open`, `message` or `close` |
 | `session` | All | A ULID the Node assigns at the upgrade, unique across Nodes and never reused |
-| `route`, `consumer`, `claims`, `path` | `open` | The Route name; the Consumer name, or null; the auth claims the proposed `websocket` object selects (OQ-multi-protocol-6), none by default; the request path with its query |
-| `data` | `message` | The client or Upstream message: a text frame as a JSON string, a binary frame base64-encoded |
+| `route`, `consumer`, `claims`, `path` | `open` | The Route name; the Consumer name, or null; an object with the auth claims that `websocket.claims` names and the client has, none by default; the path and query of the request as the request Phases left them |
+| `data` | `message` | The client or Upstream message: one of text as a JSON string, a binary one base64-encoded |
 | `binary` | `message` | `true` when `data` is base64; omitted for text |
 | `code`, `reason` | `close` | A WebSocket close code and a reason, truncated to fit a close frame |
 
@@ -389,18 +1167,53 @@ Each envelope is one JSON object in one text frame on the shared connection; not
 {"type": "close", "session": "01K5ZQ8M2V3T9B7C4D6E8F0G1H", "code": 1000, "reason": ""}
 ```
 
-- Order: the Node sends `open` before a session's first `message` and `close` last. Only the Node opens sessions; an Upstream `message` or `close` for an unknown or closed session is dropped.
-- Size: every multiplexed message is a reserved chunk, subscriber or not, since the Node wraps it whole. The 1 MiB cap (target) applies to the decoded payload in each direction: a client message over it closes that client with 1009 and `RZ-RT-013`, and an Upstream one closes that session the same way. The shared connection's read limit, 1,400 KiB (target), fits a base64 payload at the cap with its fields.
-- Protocol errors: a frame that is binary, over the read limit or not a valid envelope, or an Upstream `open`, closes the shared connection with 1002. Every session on a failed or lost shared connection closes with 1011; none moves to a new connection.
+- Order: the Node sends `open` before a session's first `message` and `close` last. Only the Node opens sessions. An envelope and a `close` may cross on the way, so either side drops a `message` or `close` for a session that is unknown to it or over.
+- Members: the Node takes them in any order, each once, and no others: one that is misspelled would else go unnoticed. An Upstream may send `binary` as `false` and leave out `reason`. Base64 has the standard alphabet, padding and no line breaks ([source](https://www.rfc-editor.org/rfc/rfc4648#section-4)). An escape of half a surrogate pair, which an Upstream writes that cuts a text by its UTF-16 units, stands for U+FFFD, as such a half does in a browser's `send` ([source](https://websockets.spec.whatwg.org/#dom-websocket-send)).
+- Size: `limits.maxChunkBytes` applies to the decoded payload in each direction. An envelope is at most six times the cap plus 32 KiB long, rounded up to a multiple of 8 KiB, so 6,176 KiB by default (target) and never over 2 GiB: a JSON string takes up to six bytes for one of its text, as in `\u0001`, and a serializer that writes ASCII alone escapes every other character. Base64 takes a third more than its payload, so it fits unless a serializer escapes most of it. This is the read limit of the shared connection and the longest envelope the Node sends, so an Upstream sets its own read limit no lower: a lower one lets the message of one client end the connection under every session. What the Node holds of an envelope is reserved while it does, in 32 KiB (target) increments, so a short one costs what it needs: an array that doubles from 4 KiB until the text fits, and while the text moves to the next one, both of them.
+- Long envelopes: one over the read limit ends the session it names, and no other, as a payload over the cap does; for a session that is unknown or over it is dropped. The Node reads it to its end, however many frames it has, keeps nothing more of it, and finds `session` wherever it stands, behind `data` too.
+- Protocol errors: a message that is binary or not a valid envelope, or an Upstream `open`, ends the shared connection with 1002, whose reason says which rule was broken and nothing of what came. An envelope over the read limit is one only when it cannot be the `message` of a session, as far as that can be told without its strings: no JSON object, no `session` or two, or another `type`.
 
-| Close starts at | To the client | To the Upstream |
-|---|---|---|
-| Client close frame | The close is echoed | `close` with the client's code and reason; 1005 when the frame had no code, 1006 when the client connection dropped without one |
-| Upstream `close` envelope | A close frame with its code and reason; 1005 as a frame without a code; 1006, 1015 and codes invalid in a close frame as 1011 | Nothing further for that session |
-| Node limit, write deadline, `onChunk` failure, retired snapshot or Drain | 1009, 1013, 1011 or 1001, as in direct mode | `close` with the same code and the `RZ` code as `reason` |
-| Shared connection failure | 1011 | The shared connection closes, 1002 on a protocol error |
+#### End of a multiplexed session
 
-The `chat` example runs in direct mode, the default, until the Configuration model adds `websocket.mode`.
+The first of these events ends a session. The client gets a close frame as in [direct mode](#session-end), the Upstream a `close` envelope with a code and, where the Node ends the session with an `RZ` code, that code as the `reason`:
+
+| What ends the session | To the client | `close` envelope | Recorded |
+|---|---|---|---|
+| A close frame of the client | Its code, echoed | Its code and reason, 1005 for a frame without a code | Its code, 1005 for a frame without one |
+| A client that breaks the protocol | 1002, or 1007 for data that is not what it says | The same code | The same code |
+| A client that vanishes | Nothing | 1006 | 1006 |
+| A `close` envelope of the Upstream | Its code and reason; a frame without a code for 1005, and 1011 for a code no frame may carry, such as 1006 and 1015 | None | What the client got |
+| A message over `limits.maxChunkBytes`, or an envelope over the read limit | 1009 | 1009, `RZ-RT-013` | 1009, `RZ-RT-013` |
+| More messages than the client's queue takes | 1013 | 1013, `RZ-RT-013` | 1013, `RZ-RT-013` |
+| An Upstream message that the buffer budget has no room for | 1013 | 1013, `RZ-RT-035` | 1013, `RZ-RT-035` |
+| A client that takes nothing for `writeTimeout` | 1013 | 1013, `RZ-RT-035` | 1013, `RZ-RT-035` |
+| A Policy that fails under `failureMode: closed` | 1011 | 1011 with its code | 1011 with its code |
+| A Policy that ends the session | 1000, or 1011 when it gives a code | The same, with that code | The same, with that code |
+| A retired snapshot or a Drain | 1001 | 1001, `RZ-RT-014` or `RZ-RT-016` | 1001 |
+| The Route `timeout` | 1001 | 1001 | 1001 |
+| The end of the grace period or the Drain deadline | Nothing | 1006, `RZ-RT-014` or `RZ-RT-016` | 1006, `RZ-RT-014` or `RZ-RT-016` |
+| An internal fault | 1011 | 1011, `RZ-RT-025` | No record; `RZ-RT-025` in the process log and the metrics |
+| The end of the shared connection | 1011 | None | 1011, `RZ-UP-009`, or `RZ-RT-025` after an internal fault of the connection |
+
+- A `close` envelope of the Upstream, its message over the cap and the end of the shared connection come behind the messages that wait for the client, which it still gets. A retired snapshot and a Drain let those pass for up to 5 s (target), as the messages in hand of a direct session. Every other end drops them.
+- The `close` envelope waits for its turn as a message does and is the last of its session. A session that is over before its `open` went out leaves no trace at the Upstream.
+- An Upstream message needs room in the buffer budget twice: on the shared connection for the text of its envelope, until the queue has the message, and then on its session for the message, until the client has it. Where either finds none, that session ends, and what it held is free for the others by the time its end is recorded. Without `compression` the connection has 32 KiB (target) anyway, as the session has: a plain text of 28 KiB fits in them while the session holds nothing else, and one of 56 KiB needs 32 KiB more for either. With it the connection has 16 KiB (target) for the text.
+
+#### End of a shared connection
+
+| What ends the connection | To the Upstream |
+|---|---|
+| 60 s (target) without a session | 1000 |
+| The end of its snapshot, whose sessions are over by then | 1001, behind the envelopes that wait |
+| A close frame of the Upstream | Its code, echoed |
+| An Upstream that vanishes | Nothing |
+| An Upstream that takes nothing for `writeTimeout` | 1001 |
+| An Upstream that breaks the protocol of WebSocket or of the envelopes | 1002, or 1007 for data that is not what it says |
+| An internal fault | 1011 |
+
+The connections of a snapshot that is over have 1 s (target) to end and are cut then, so an Upstream that takes nothing leaves a Drain the time for its last steps. The first two events find no session on the connection. Each other one ends every session there: none of them moves to another connection, and the next session opens a new one.
+
+The `chat` example runs in direct mode, the default.
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -471,15 +1284,38 @@ sequenceDiagram
 
 | Aspect | Design |
 |---|---|
-| Milestone | Planned (M3) |
 | Use cases | Notifications, LLM token streams and GraphQL subscriptions |
 | Kind mapping | An ordinary HTTP Route; `Upstream.spec.protocol: http` answering `text/event-stream`, `ai` for LLM streams or `graphql` for subscriptions |
 | Policy applicability | All request-Phase types; `onChunk` per event; response-body gates buffer (below) |
-| Limits | An event read by an `onChunk` subscriber is a chunk, 1 MiB (target); the stream ends at the Route `timeout`; each write has a deadline |
+| Limits | An event read by an `onChunk` subscriber is a chunk, at most `limits.maxChunkBytes`; the stream ends at the Route `timeout`; each write to the client takes 30 s at most (target, [Bounded resources](03-data-plane.md#bounded-resources)); one in-flight unit of the long-lived share per response |
 
-`http.ResponseController` provides `Flush` and write deadlines, replacing an SSE library ([source](https://pkg.go.dev/net/http#ResponseController)). SSE is known only at runtime, so validation cannot reject a response-body gate such as `transform.response`; one buffers the stream, answers 502 at `maxResponseBodyBytes` or 504 at the Route `timeout`, and counts `ruralz_sse_buffered_total` ([Observability](10-observability.md)). Otherwise the Node flushes after every Upstream read, parsing events only for `onChunk` subscribers.
+`http.ResponseController` provides `Flush` and write deadlines, replacing an SSE library ([source](https://pkg.go.dev/net/http#ResponseController)). SSE is known only at runtime, so validation cannot reject a response-body gate such as `transform.response`; one buffers the stream, answers 502 `RZ-UP-010`, on an AI Route `RZ-AI-013`, at `maxResponseBodyBytes` or 504 `RZ-RT-034` at the Route `timeout`, and counts `ruralz_sse_buffered_total` ([Observability](10-observability.md)). Otherwise the Node flushes after every Upstream read, parsing events only for `onChunk` subscribers. The header section goes out when the response commits, before the first event, and without the Upstream's `Content-Length`, since a Policy or the end of the stream may change the length.
 
-`Last-Event-ID` is forwarded so the Upstream can resume; gateway-side replay is Not planned, needing a per-event shared-state write (OQ-multi-protocol-12). A Response Cache tees a stream up to its limit.
+A response is an event stream when its `Content-Type` names `text/event-stream`, on any of its field lines and beside any other media type. A client may read such a response as one, so no field of an Upstream, or of a proxy in front of it, takes the events past the Policies that read them.
+
+`Last-Event-ID` is forwarded so the Upstream can resume; gateway-side replay is Not planned, since it needs a shared-state write per event. A Response Cache tees a stream up to its limit, each event as the Policies of the leg left it, and stores only one that came whole.
+
+### Events as chunks
+
+A chunk is an event's own bytes, from its first field line to the blank line that ends it, comments between its lines included ([source](https://html.spec.whatwg.org/multipage/server-sent-events.html)). A byte order mark, comments and blank lines between two events reach no Policy and are forwarded as they arrive, so a comment that keeps a connection busy still does. What a Policy puts in an event's place gets the blank line it lacks. An event the stream ended in the middle of is a chunk too, which never gets one: its client drops an event without its blank line, and with it what replaced it.
+
+On a Route that reads the stream whole, for a gate or as a composition step, the `onChunk` Policies of the leg see each event as the Node reads it. Those of the client chain see the events of the body that `onResponse` left as the response goes out, and those of a stream the Response Cache serves the same way.
+
+The Node decodes no content coding, so it cannot tell the events of a coded stream apart. Every leg of a Route with an `onChunk` subscriber therefore asks for a stream in none ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)). A stream that comes coded all the same leaves each subscriber unable to decide before commit: 502 under `closed`, and passed unread under `open`.
+
+### Early end of an event stream
+
+A stream that ends before its Upstream ended it says so in its own words, and the response then ends as a whole one:
+
+| Ended by | What the client gets last |
+|---|---|
+| A failed Upstream or the Route `timeout`, both `RZ-UP-009`; a closed Policy, with its code; an event over the cap, `RZ-RT-013` | An `error` event whose `data` is the [problem document](03-data-plane.md#error-response-format) of the code |
+| A closing snapshot or the Drain, neither with a code | A `retry` field of 1 to 10 s (target) and no event, so the client connects again after it and resumes with `Last-Event-ID` |
+| A Policy that ends it on purpose, without a code | The event it ended the stream behind |
+
+An `error` event needs a place between two events. A stream that no Policy reads is forwarded as it arrives, so its Upstream can fail inside an event; the client then gets a closed connection on HTTP/1.1 or a reset on HTTP/2 and HTTP/3 instead, and never takes part of an event for all of it. A stream in a content coding has room for neither form and is cut in both cases, as every stream is that is still open when its snapshot's grace period ends (`RZ-RT-014`) or at the Drain deadline (`RZ-RT-016`).
+
+The stream of an AI Route ends in the words of its own API, whatever its framing is ([Error answers](06-ai-llm-gateway.md#error-answers)). A closing snapshot ends it with `RZ-RT-014` and without a `retry` field, since no client can resume a completion, and a Drain lets it go on until its deadline.
 
 ## Kafka, NATS JetStream and MQTT
 
@@ -498,9 +1334,9 @@ Broker Upstreams reject balancing and health fields ([Validation rules](#validat
 
 ### Publishing from HTTP
 
-A publish Route's body is always a gate within `maxRequestBodyBytes`, since a message is written whole (OQ-multi-protocol-13). `onUpstreamRequest` evaluates `messaging.key` (a CEL error returns 502); the body becomes the value and the W3C trace context a header.
+A publish Route's body is always a gate within `maxRequestBodyBytes`, since a message is written whole. `onUpstreamRequest` evaluates `messaging.key` (a CEL error returns 502); the body becomes the value and the W3C trace context a header.
 
-The Node answers 202 once the broker acknowledges, 502 with an `RZ-UP` code when retries are exhausted, and 503 on a full producer buffer, detected without blocking (code: OQ-multi-protocol-16; spike: OQ-multi-protocol-8). franz-go's default linger became 10 ms in v1.20.0, so Nodes set `ProducerLinger(0)` ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)). A Ruralz retry MAY duplicate or reorder records; consumers deduplicate by application key.
+The Node answers 202 once the broker acknowledges, 502 with an `RZ-UP` code when retries are exhausted, and 503 `RZ-UP-012` on a full producer buffer, detected without blocking (spike: OQ-multi-protocol-8). franz-go's default linger became 10 ms in v1.20.0, so Nodes set `ProducerLinger(0)` ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)). A Ruralz retry MAY duplicate or reorder records; consumers deduplicate by application key.
 
 ### Advanced Kafka options
 
@@ -513,7 +1349,7 @@ Advanced Kafka publisher settings, Planned (M4), live on the same `kafka` `Upstr
 | `messaging.compression` | `none` (default), `gzip`, `snappy`, `lz4` or `zstd`, the codecs franz-go supports ([source](https://github.com/twmb/franz-go)) | Producer batch compression | Rejected |
 | `messaging.partitioner` | `key-hash` (default) or `round-robin` | `key-hash` hashes `messaging.key`, so one key keeps one partition, and leaves keyless records to franz-go's default spreading; `round-robin` ignores the key | Rejected |
 
-A rejected field is a validation error (code: OQ-multi-protocol-13). MQTT retain, a per-broker value-size bound and a deduplication ID stay open in OQ-multi-protocol-8.
+A rejected field is RZ-CFG-005. MQTT retain, a per-broker value-size bound and a deduplication ID stay open in OQ-multi-protocol-8.
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -555,9 +1391,9 @@ spec:
 
 In the async-agent direction, Planned (M4), Nodes consume messages and call Upstreams (declaration: OQ-multi-protocol-10, OQ-configuration-model-11). Each message is a request on the Route whose `match.topic` matches, headers as headers and value as body, running the request Phases (a P7 exception: OQ-multi-protocol-18). Rules apply to the effective Filter Chain (pack 8.12):
 
-- Validation rejects any effective `auth`-slot, `quota`, `cors` or `cache` Policy, since `consumer` is null; authors exclude inherited ones with `excludePolicies`.
-- `authz.*`, `validation.json-schema` and `transform.request` read headers and value, and `ratelimit` admits per message. Response-Phase operations of Gateway- and Route-scoped Policies are skipped with a validation warning; a Policy or Plugin using only response Phases is rejected. Upstream-scoped Policies run in their leg.
-- A `match.topic` Route cannot serve both topic ingress and embedded PUBLISH (code: OQ-multi-protocol-13) until OQ-multi-protocol-10 separates them. With the embedded broker on, topic-ingress Routes exclude the Gateway `auth`-slot Policy, which therefore cannot set `overridable: false`.
+- An effective `auth`-slot, `quota`, `cors` or `cache` Policy is RZ-CFG-064, since `consumer` is null; authors exclude inherited ones with `excludePolicies`, which one with `overridable: false` forbids, so its Gateway takes no topic ingress.
+- `authz.*`, `validation.json-schema` and `transform.request` read headers and value, and `ratelimit` admits per message. Response-Phase operations of Gateway- and Route-scoped Policies are skipped with a validation warning; a Policy or Plugin using only response Phases is RZ-CFG-064. Upstream-scoped Policies run in their leg.
+- A `match.topic` Route cannot serve both topic ingress and embedded PUBLISH (RZ-CFG-005) until OQ-multi-protocol-10 separates them. With the embedded broker on, topic-ingress Routes exclude the Gateway `auth`-slot Policy, which therefore cannot set `overridable: false`.
 
 | Limit | Rule |
 |---|---|
@@ -638,46 +1474,56 @@ Ruralz Gateway mediates rather than proxying broker protocols, keeping every mes
 
 ## Filter Chain applicability per protocol
 
-"If subscribed" means an attached Policy or Plugin uses the Phase; `onChunk` runs in each direction. gRPC follows [Method types](#method-types-retries-and-balancing) and WebSocket is direct mode ([Multiplexing](#multiplexing)); streaming AI Routes follow SSE but always run `onRequestBody`.
+"If subscribed" means an attached Policy or Plugin uses the Phase; `onChunk` runs in each direction. gRPC follows [Method types](#method-types-retries-and-balancing); on an Upstream in multiplexer mode a WebSocket dial attempt is that of the [shared connection](#shared-connections), so a session on an open one runs neither of its Phases; streaming AI Routes follow SSE but always run `onRequestBody`. A Route that transcodes runs the Phases of its client's protocol: those of a unary call for calls that become requests, and for requests that become calls those of HTTP, or of SSE where a reply is a stream of events. A query or mutation on a WebSocket session follows the GraphQL subscription column.
 
 | Phase | HTTP | gRPC unary | gRPC stream | GraphQL query | GraphQL subscription | WebSocket | SSE | Topic publish | Topic ingress | MQTT embedded broker |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `onRequestHeaders` | Once | Once, on metadata | Once, on metadata | Once | Once, at upgrade or POST | Once, at upgrade | Once | Once | Per message, no `auth` slot | CONNECT: Gateway `auth` slot, proposed; PUBLISH: the rest |
-| `onRequestBody` | If subscribed | If subscribed, with descriptors | Skipped | Normalized operation | SSE: once; WebSocket: per `subscribe`, proposed | Skipped | If subscribed | Always | If subscribed | If subscribed, per PUBLISH |
+| `onRequestHeaders` | Once | Once, on metadata | Once, on metadata | Once | Once, at upgrade or POST; `ratelimit` and `quota` also per operation on a session | Once, at upgrade | Once | Once | Per message, no `auth` slot | CONNECT: Gateway `auth` slot, proposed; PUBLISH: the rest |
+| `onRequestBody` | If subscribed | If subscribed, with descriptors | Skipped | Normalized operation | SSE: once; WebSocket: per operation | Skipped | If subscribed | Always | If subscribed | If subscribed, per PUBLISH |
 | `onRoute` | Once | Once | Once | Once | Once | Once | Once | Once | Per message | Per PUBLISH |
-| `onUpstreamRequest` | Per attempt | Per attempt | Per attempt, before the first message | Per subgraph fetch | Per subgraph subscription | Per dial attempt | Per attempt | Per attempt | Per attempt | Per attempt |
-| `onUpstreamResponseHeaders` | Per attempt | Per attempt | Per attempt | Per subgraph fetch | At subscription start | Per dial attempt | Per attempt | On acknowledgment | Per attempt | Per attempt |
-| `onUpstreamResponseBody` | If subscribed | If subscribed, with descriptors | Skipped | Per subgraph fetch, if subscribed | Skipped | Skipped | If subscribed: buffers, 502 at the cap | Skipped | If subscribed | If subscribed |
+| `onUpstreamRequest` | Per attempt | Per attempt | Per attempt, before the first message | Per attempt or subgraph fetch | Per subgraph subscription | Per dial attempt | Per attempt | Per attempt | Per attempt | Per attempt |
+| `onUpstreamResponseHeaders` | Per attempt | Per attempt | Per attempt | Per attempt or subgraph fetch | At subscription start | Per dial attempt | Per attempt | On acknowledgment | Per attempt | Per attempt |
+| `onUpstreamResponseBody` | If subscribed | If subscribed, with descriptors | Skipped | Per attempt or subgraph fetch, if subscribed | Skipped | Skipped | If subscribed: buffers, 502 at the cap | Skipped | If subscribed | If subscribed |
 | `onResponse` | Once | Once | On response headers | Once | Once: SSE headers or 101 | Once, 101 | On response headers | Once, 202 | Skipped, no client | PUBACK reason code; none at QoS 0 |
 | `onLog` | Once | Once | At stream end | Once | At session end | At close | At stream end | Once | Per message | Per PUBLISH and at DISCONNECT |
-| `onChunk` | Skipped | Skipped | Per message, if subscribed; proposed | Skipped | Per event, if subscribed; proposed | Per data message, if subscribed | Per event, if subscribed | Skipped | Skipped | Skipped |
+| `onChunk` | Skipped | Skipped | Per message, if subscribed | Skipped | Per event, if subscribed | Per data message, if subscribed | Per event, if subscribed | Skipped | Skipped | Skipped |
 
 ### Validation rules
 
-Validation rejects an effective Filter Chain whose Policy or Plugin needs a skipped Phase, except the [Topic ingress](#topic-ingress) response-Phase rule (codes: OQ-multi-protocol-13). A GraphQL subscription, known only after parsing, skips `cache` and response-body Policies at runtime.
+A Policy or Plugin in the effective Filter Chain of a Route, or of its Upstream, that needs a Phase the protocol skips is RZ-CFG-064, except under the [Topic ingress](#topic-ingress) response-Phase rule. A field the protocol has no use for is RZ-CFG-005. Where the answer needs descriptors pinned as an `image`, the online stage gives it. A GraphQL subscription, known only after parsing, skips `cache` and response-body Policies at runtime. A Gateway Policy of a type that reads one protocol, such as `validation.graphql`, joins only the Routes that serve it (pack 8.12), so it breaks no rule below on another Route.
 
-| Rule | Protocols | Reason |
-|---|---|---|
-| No `cache` or `onRequestBody` Policy or Plugin | WebSocket | Messages are chunks; nothing is cacheable |
-| Body-Phase Policies and Plugins, and `cache`, need descriptors proving every matched method unary | `match.grpc` Routes | Otherwise every enveloped call is a stream (OQ-multi-protocol-1) |
-| No response-body gate | Routes to `websocket` Upstreams | A gate would buffer an unbounded stream |
-| No effective `auth`-slot, `quota`, `cors` or `cache` Policy; an `overridable: false` one invalidates the Route | Topic-ingress `match.topic` Routes | No per-message credential or Consumer (OQ-multi-protocol-18) |
-| No `excludePolicies` entry or Route Policy in slot `auth` | Embedded-PUBLISH Routes | The Gateway `auth` slot runs once at CONNECT, and PUBLISH skips it |
-| Not both topic ingress and embedded PUBLISH | `match.topic` Routes | The ingress rule removes the Gateway `auth` slot and the embedded-PUBLISH rule requires it |
-| `messaging.key` unset | `nats` and `mqtt` Upstreams | Only Kafka has a record key (OQ-multi-protocol-8) |
-| No `loadBalancing`, `healthCheck`, `discovery` or `circuitBreaker.maxConnections` | `kafka`, `nats` and `mqtt` Upstreams | Broker clients balance and connect themselves |
-| One protocol across `upstreams`; `composition` steps only to `http` | All Routes | Dispatch is per Route |
-| Proposed `grpc.descriptors` on the Upstream | Routes matching HTTP criteria to a `grpc` Upstream; `match.grpc` Routes to an `http` Upstream | Transcoding needs descriptors (OQ-multi-protocol-1) |
-| Proposed `graphql.supergraph` set, and each subgraph it names mapped once to a `graphql` Upstream | Routes with `graphql` | Federation plans only against a pinned supergraph (OQ-multi-protocol-4) |
+An RZ-CFG-064 sits at the `PolicyRef` that attaches the Policy, with three exceptions. For a Gateway Policy the Route inherits it sits at the Route's `excludePolicies`, where the Route would leave the Policy out. For a Policy of a `grpc` Upstream it sits at the Route's `upstreams` entry, since another Route may call the same Upstream with unary methods only. For a Policy of a `websocket` Upstream it is raised once, at the Upstream, whatever Routes reach it.
+
+| Rule | Protocols | Reason | Code |
+|---|---|---|---|
+| A Route Policy of a type that reads one protocol only on a Route that serves it: `validation.graphql` on one with a supergraph or `graphql` Upstreams, and `ai.token-budget`, `ai.semantic-cache` and `ai.guardrail` on one that calls an `ai` Upstream | All Routes | Nothing else carries the operation or the model request the type reads | RZ-CFG-064 |
+| No `cache` or `onRequestBody` Policy or Plugin | Routes to `websocket` Upstreams | Messages are chunks; nothing is cacheable | RZ-CFG-064 |
+| No response-body gate | Routes to `websocket` Upstreams | A gate would buffer an unbounded stream | RZ-CFG-064 |
+| No `onUpstreamResponseBody` Policy or Plugin, and no `transform.request` that needs the body | `policies` of `websocket` Upstreams | As on the Route. A signed `auth.upstream-sigv4` signs the upgrade, whose body is empty | RZ-CFG-064 |
+| No `onChunk` Policy or Plugin | `policies` of `websocket` Upstreams with `mode: multiplex` | They run once for a [shared connection](#shared-connections), and a message belongs to one client. On the Route or the Gateway the Policy sees every message | RZ-CFG-064 |
+| Body-Phase Policies and Plugins and `cache`, and on the Upstream a `transform.request` that needs the body and a signed `auth.upstream-sigv4`, need descriptors proving every matched method unary | `match.grpc` Routes to `grpc` Upstreams | Otherwise every enveloped call is a stream | RZ-CFG-064 |
+| No response-body gate | Routes to `kafka`, `nats` and `mqtt` Upstreams | A broker answers with an acknowledgment, which has no body | RZ-CFG-064 |
+| No effective `auth`-slot, `quota`, `cors` or `cache` Policy, an `overridable: false` one included | Topic-ingress `match.topic` Routes | No per-message credential or Consumer (OQ-multi-protocol-18) | RZ-CFG-064 |
+| No Policy or Plugin with response Phases alone | Topic-ingress `match.topic` Routes | No client gets a response | RZ-CFG-064 |
+| No `excludePolicies` entry or Route Policy in slot `auth` | Embedded-PUBLISH Routes | The Gateway `auth` slot runs once at CONNECT, and PUBLISH skips it | RZ-CFG-064 |
+| Not both topic ingress and embedded PUBLISH | `match.topic` Routes | The ingress rule removes the Gateway `auth` slot and the embedded-PUBLISH rule requires it | RZ-CFG-005 |
+| `messaging.key` unset | `nats` and `mqtt` Upstreams | Only Kafka has a record key (OQ-multi-protocol-8) | RZ-CFG-005 |
+| No `loadBalancing`, `healthCheck`, `discovery` or `circuitBreaker.maxConnections` | `kafka`, `nats` and `mqtt` Upstreams | Broker clients balance and connect themselves | RZ-CFG-005 |
+| One protocol across `upstreams`; `composition` steps only to `http` and `ai` Upstreams | All Routes | Dispatch is per Route, and an `ai` step decodes the body it sends ([Several models in one Route](06-ai-llm-gateway.md#several-models-in-one-route)) | RZ-CFG-005 |
+| `match.grpc` only with `grpc` or `http` `upstreams` | All Routes | A gRPC call is forwarded or transcoded, and nothing else answers one | RZ-CFG-005 |
+| No `match.graphql` | `match.grpc` Routes, and Routes to a `websocket` Upstream | Neither a gRPC call nor an upgrade carries an operation the match could read, so the Route would match nothing | RZ-CFG-005 |
+| `grpc.descriptors` on every Upstream of the Route, which a Node can read and whose [HTTP rules](#http-rules) hold, with a unary method that the Route [can reach](#what-a-route-reaches) by one of them and no two equal rules among those it reaches | Routes matching HTTP criteria to a `grpc` Upstream; `match.grpc` Routes to an `http` Upstream | Transcoding needs descriptors | RZ-CFG-061 |
+| A `graphql.supergraph` that parses, and each subgraph it names mapped once to a `graphql` Upstream | Routes with `graphql.supergraph` | Federation plans only against a pinned supergraph | RZ-CFG-062 |
+| One query or mutation within the operation limits | Routes with `graphql.operation` | A fixed document fails at validation, never per request | RZ-CFG-005 |
 
 ### Termination per protocol
 
-| Event | HTTP and SSE | gRPC | WebSocket | MQTT embedded broker |
-|---|---|---|---|---|
-| Closed `failureMode` in `onChunk` after commit | SSE `error` event, then end | `RST_STREAM` on HTTP/2 through `panic(http.ErrAbortHandler)`; a trailer status on gRPC-Web and Connect | Close 1011 | Not applicable: PUBLISHes run request Phases |
-| Chunk or packet over the cap | SSE `error` event, `RZ-RT-013` | `RESOURCE_EXHAUSTED` in trailers, `RZ-RT-013`, refining Data plane's `RST_STREAM` (OQ-multi-protocol-17) | Close 1009, `RZ-RT-013` | Over `MaximumPacketSize`: connection closed; unreservable: PUBACK 0x97 or close, `RZ-RT-004` |
-| Upstream failure mid-stream | Error event with an `RZ-UP` or `RZ-AI` code | `UNAVAILABLE` in trailers | Close 1011 | MQTT 5: PUBACK failure reason code; 3.1.1: connection closed |
-| Retired snapshot or Drain | SSE end with a `retry` hint; HTTP/2 GOAWAY | GOAWAY; pinned streams end with `UNAVAILABLE` | Close 1001 | MQTT 5: DISCONNECT 0x8B; 3.1.1: connection closed |
+| Event | HTTP and SSE | gRPC | WebSocket | GraphQL operation on a WebSocket | MQTT embedded broker |
+|---|---|---|---|---|---|
+| Closed `failureMode` in `onChunk` after commit | SSE `error` event, then end | `UNAVAILABLE` in trailers | Close 1011 | An `error` for the operation; the session stays | Not applicable: PUBLISHes run request Phases |
+| Chunk or packet over the cap | SSE `error` event, `RZ-RT-013` | `RESOURCE_EXHAUSTED` in trailers, `RZ-RT-013` | Close 1009, `RZ-RT-013` | An `error` with `RZ-RT-013`; the session stays | Over `MaximumPacketSize`: connection closed; unreservable: PUBACK 0x97 or close, `RZ-RT-004` |
+| Upstream failure mid-stream | Error event with an `RZ-UP` or `RZ-AI` code | `UNAVAILABLE` in trailers, `RZ-UP-009`; at the Route `timeout` `DEADLINE_EXCEEDED`, `RZ-UP-003` | Close 1011 | An `error` with an `RZ-UP` code; the session stays | MQTT 5: PUBACK failure reason code; 3.1.1: connection closed |
+| Retired snapshot or Drain | SSE end with a `retry` hint; GOAWAY on HTTP/2 and HTTP/3 | GOAWAY at a Drain; pinned streams end with `UNAVAILABLE`, `RZ-RT-014` or `RZ-RT-016` | Close 1001 | Close 1001 | MQTT 5: DISCONNECT 0x8B; 3.1.1: connection closed |
 
 Sessions keep their snapshot until it retires ([System overview](01-system-overview.md#compile-before-swap)); clients then reconnect.
 
@@ -685,22 +1531,38 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-multi-protocol-1 | Where do gRPC descriptors come from, deterministic per digest? | (a) A digest-pinned set named by a new `Upstream` field (proposed, [HTTP/JSON transcoding](#httpjson-transcoding-and-reflection)): `grpc.descriptors`, a FileDescriptorSet `file` with `digest` or a pinned OCI `image`, on `grpc` and, for reverse transcoding, `http` Upstreams; (b) Compile-time reflection; (c) Both, reflection only in `ruralz dev run` | multi-protocol | Yes, for gRPC, Planned (M3) |
-| OQ-multi-protocol-3 | How does `match.graphql` select a Route before `onRequestHeaders` (answers OQ-system-overview-5)? | (a) Bounded prefix read (proposed); (b) Query string or hash only; (c) An `onRoute` leg selector | multi-protocol | Yes, for Data plane, Planned (M3) |
-| OQ-multi-protocol-4 | How are subgraphs, the supergraph and REST-to-GraphQL operations declared with deterministic digests? | (a) A `federation` composition mode; (b) `Route.spec.graphql` fields; (c) An external supergraph pinned by digest (proposed, [Engine](#engine)): `Route.spec.graphql.supergraph`, a `file` with `digest` or a pinned OCI `image`, and `graphql.subgraphs`, mapping each subgraph name to a `graphql` Upstream, which needs a Ruralz reader of the supergraph's `@join__` directives ([Engine](#engine)); REST-to-GraphQL operations undecided; (d) Composition in Ruralz Control | multi-protocol | Yes, for federation, Planned (M3) |
-| OQ-multi-protocol-5 | How are the GraphQL limits and per-session bounds configured? | (a) A validation-class type (proposed); (b) Route fields; (c) A Plugin | multi-protocol | Yes, for GraphQL limits, Planned (M3) |
-| OQ-multi-protocol-6 | Where do the WebSocket mode, timeouts, compression and multiplexer settings live? The envelope is fixed in [Multiplexing](#multiplexing) | (a) An `Upstream` `websocket` object (proposed): `mode: direct \| multiplex` (default `direct`), `claims` (auth claims copied into the `open` envelope), `writeTimeout` and `compression`; (b) Node defaults, direct mode only; (c) A Policy type | multi-protocol | Yes, for the multiplexer, Planned (M3) |
 | OQ-multi-protocol-7 | How do browser WebSocket sessions and MQTT CONNECT present credentials to `auth.*`? | (a) Map the carrier into what `auth.*` reads; (b) Cookies and passwords only; (c) A Plugin | security-and-identity | Yes, for the embedded broker, Planned (M4) |
 | OQ-multi-protocol-8 | Which `messaging` options are needed: acknowledgment mode (covering core NATS and MQTT QoS), headers, compression, partitioner, retain, a per-broker value-size bound, a retry-stable deduplication ID (unresearched)? Spikes: non-blocking franz-go produce; `acks` below `all` without idempotence | (a) New `messaging` fields (proposed, [Advanced Kafka options](#advanced-kafka-options)): `acks: all \| leader \| none`, `headers` (CEL map), and Kafka-only `compression: none \| gzip \| snappy \| lz4 \| zstd` and `partitioner: key-hash \| round-robin`; retain, the value-size bound and the deduplication ID undecided; (b) A Policy type; (c) Fixed defaults | multi-protocol | Yes, for event publishing, Planned (M4) |
 | OQ-multi-protocol-9 | How do Nodes authenticate to brokers beyond mutual TLS? | (a) `SecretValue` fields under `messaging`; (b) An `Upstream` credentials object; (c) Mutual TLS only | security-and-identity | Yes, for event publishing, Planned (M4) |
 | OQ-multi-protocol-10 | How is event ingress declared (answers OQ-configuration-model-11): sources, groups, fetch bounds, poison action and resume (dead-letter or skip-and-count before M4; JetStream `MaxDeliver` or `Term`), the `RZ-PLG` poison split, MQTT listener and connection ceiling, shared subscriptions (unresearched), mixed Routes? Spike: held PUBACK blocking reads (fallback: PUBACK on receipt) | (a) A Gateway event-source list and `mqtt` listener protocol (proposed); (b) `messaging` consumer groups; (c) A new kind | multi-protocol | Yes, for topic ingress, Planned (M4) |
 | OQ-multi-protocol-11 | Should native Kafka wire proxying follow the M4 review? | (a) Not planned (current); (b) Produce-only, Planned (M5); (c) An external proxy | multi-protocol | No |
-| OQ-multi-protocol-12 | Which Upstream-side choices need fields: h2c or HTTP/3, gRPC health, subgraph subscription transport and read limit? Tech stack SSE row: forwarding only | (a) New `Upstream` fields; (b) Inferred defaults (current); (c) Plugins | multi-protocol | No |
-| OQ-multi-protocol-13 | Which RZ-CFG registrations cover these validation rules, the topic-ingress `overridable: false` and response-Phase cases, and a broker body-gate row? | (a) New codes and row; (b) Widen RZ-CFG-020 | configuration-model | No |
 | OQ-multi-protocol-14 | Should AMQP (consumer and producer), Azure Service Bus, Google Cloud Pub/Sub, Amazon SNS or Amazon SQS join `Upstream.spec.protocol`? | (a) Not planned in M0 to M5 (current); (b) New values by ADR; (c) Plugins | multi-protocol | No |
-| OQ-multi-protocol-15 | Should the 1 MiB (target) chunk cap be configurable? Fixed, it rejects larger gRPC stream messages | (a) Fixed (current); (b) A Gateway `limits` field; (c) A per-Upstream field | configuration-model | Yes, for gRPC streaming, Planned (M3) |
-| OQ-multi-protocol-16 | Which codes cover unparsable transcoded bodies, plain requests to `websocket` Upstreams, GraphQL prefix misses, timeouts and rejections, SSE buffered timeouts, multiplexer closes and full producer buffers (an `RZ-UP` bulkhead code)? | (a) New codes; (b) Reuse RZ-RT-003 and RZ-RT-009 | data-plane; `RZ-UP`: traffic-management-and-resilience | Yes, for gRPC and GraphQL, Planned (M3) |
-| OQ-multi-protocol-17 | Pack section 4 amendment: `onChunk` per gRPC message and GraphQL event; `onRequestBody`, `onUpstreamRequest` and admission per GraphQL WebSocket operation; gRPC trailer statuses | (a) Amend (proposed); (b) Plugins only; (c) No WebSocket subscriptions with body-Phase Policies | multi-protocol | Yes, for gRPC and GraphQL, Planned (M3) |
 | OQ-multi-protocol-18 | Should an ADR record the P7 exception for per-message routing and its pack 8.12 interaction, with a pack section 4 amendment for a Route-less `onRequestHeaders` at MQTT CONNECT? | (a) Yes (proposed); (b) A session Route at CONNECT, PUBLISH as `onChunk`, conforming to P7; (c) No per-message routing; (d) Exempt slot `auth` on `match.topic` Routes, which an `overridable: false` Gateway baseline blocks, and allow mixed Routes | vision-and-positioning | Yes, for event ingress, Planned (M4) |
 | OQ-multi-protocol-19 | Should the embedded broker offer persistent sessions, retained messages or SUBSCRIBE? | (a) No (current); (b) State Store-backed, under pack 8.7 limits; (c) A bridge from an external broker | multi-protocol | No |
-| OQ-multi-protocol-20 | Should long-lived in-flight units hold at most a share of the Node ceiling? | (a) 50% (target), refused with 503 `RZ-RT-005` before commit or a GraphQL `error` (proposed); (b) The shared ceiling (current); (c) A Gateway `limits` field | data-plane | Yes, for M3 streaming |
+| OQ-multi-protocol-20 | Which answer gets a transcoded request that no HTTP rule within the Route's reach matches, or only one for another HTTP method, or whose method streams? | (a) 404 `RZ-RT-001` for all three, with a detail that tells them apart (current); (b) A code of its own, and 405 with `Allow` where only the HTTP method differs | multi-protocol | No |
+| OQ-multi-protocol-21 | Should a transcoded request with a query parameter that its message does not declare, such as one that a tracker adds, be refused? | (a) Yes, since a typo is an error then, and a `transform.request` can remove what is known to come (current); (b) No, the parameter is left out; (c) A list in the Upstream names the parameters to leave out | multi-protocol | No |
+| OQ-multi-protocol-22 | Should an Upstream choose how its messages look in JSON: default values written, enum values as numbers, names of the `.proto` file? | (a) No, one form for all (current); (b) Fields beside `grpc.descriptors` | multi-protocol | No |
+| OQ-multi-protocol-23 | Which body has the response to a transcoded call that fails at the Upstream? | (a) Its `google.rpc.Status` in JSON (current); (b) The object of AIP-193, `error` with the HTTP status, the name of the gRPC status, message and details; (c) A problem document with message and details as extensions | multi-protocol | No |
+| OQ-multi-protocol-24 | Should a method without a `google.api.http` annotation have an HTTP form? | (a) No, since a Connect call in JSON on a `match.grpc` Route is a plain POST on `/<service>/<method>` (current); (b) That POST on a Route with HTTP criteria as well, chosen by a field of the Upstream | multi-protocol | No |
+| OQ-multi-protocol-25 | How does a Route choose between two services of one set with equal HTTP rules? | (a) By a narrower match, else RZ-CFG-061 (current); (b) By a list of services beside `grpc.descriptors` | multi-protocol | No |
+| OQ-multi-protocol-26 | Should a call that streams its replies have an HTTP form? | (a) No (current); (b) One JSON object per line; (c) Server-Sent Events | multi-protocol | No |
+| OQ-multi-protocol-27 | How does the client of a multiplexed session get an answer to the subprotocols it offers? A browser fails a session whose offer goes unanswered ([source](https://websockets.spec.whatwg.org/#websocket-opening-handshake)) | (a) From a Policy that sets one of them on the 101 (current); (b) A list in `websocket` names those the Node selects from; (c) The `open` envelope carries the offer and the Upstream selects one, so each 101 waits for its answer | multi-protocol | No |
+| OQ-multi-protocol-28 | Which path has the handshake of a shared connection? | (a) `/`, unless a `transform.request` of the Upstream sets another (current); (b) That of a field in `websocket`, `/` by default | multi-protocol | No |
+| OQ-multi-protocol-29 | Should native gRPC be served over HTTP/3, as gRPC-Web and Connect are? | (a) No, `UNIMPLEMENTED` (current); (b) Yes, since HTTP/3 has the streams and trailers it needs | multi-protocol | No |
+| OQ-multi-protocol-30 | Should calls in another codec than Protobuf and JSON, such as `application/grpc+thrift`, reach an Upstream? | (a) No, `UNIMPLEMENTED` (current); (b) Yes, as bytes under their own `Content-Type`, on a Route where nothing reads messages | multi-protocol | No |
+| OQ-multi-protocol-31 | Which codes do the calls get that the Node cannot take: another codec or compression, no message or a second one, a GET of a method with side effects, a protocol that is broken? | (a) `RZ-RT-001` where gRPC says `UNIMPLEMENTED`, and `RZ-RT-017` for a broken protocol, each with a detail (current); (b) A code of its own for each | data-plane | No |
+| OQ-multi-protocol-32 | Should the time that a stream waits for its client count for the bounds of an attempt? | (a) No: they stand still until the Upstream has something to answer (current); (b) Yes, so a client that sends nothing for the Upstream `timeout` gets `RZ-UP-003`; (c) A field of the Upstream | traffic-management-and-resilience | No |
+| OQ-multi-protocol-33 | Should methods that the descriptors mark `NO_SIDE_EFFECTS` or `IDEMPOTENT` be retried by default as GET and PUT are? | (a) No, a call is a POST to the default `retryOn` (current); (b) Yes, for unary calls | traffic-management-and-resilience | No |
+| OQ-multi-protocol-34 | Should a retry wait for the time that a server names in `grpc-retry-pushback-ms` or in a `google.rpc.RetryInfo` detail? | (a) No, only for that of `retry-after` metadata (current); (b) Yes, both under the rules of `Retry-After` | traffic-management-and-resilience | No |
+| OQ-multi-protocol-35 | Should a message that is none of its method reach the Upstream on a Route where a Policy reads messages? | (a) No, `RZ-RT-029` before any body Phase (current); (b) Yes, and a Policy that reads it cannot decide | multi-protocol | No |
+| OQ-multi-protocol-36 | Should `mirrors` copy the calls of a `match.grpc` Route, and the requests of one that transcodes? | (a) No, RZ-CFG-040 (current); (b) Unary calls, whose one message a copy holds as it does a request body; (c) Streams as well, with a bounded queue of messages for each copy | traffic-management-and-resilience | No |
+| OQ-multi-protocol-37 | Should the Node serve the text form of gRPC-Web, `application/grpc-web-text`? | (a) Yes, since the JavaScript client of the gRPC project uses it by default and streams in no other (current); (b) No, `UNIMPLEMENTED`, so its users set the client to the binary form and do without streams | multi-protocol | No |
+| OQ-multi-protocol-38 | Where does a `GET` without any GraphQL parameter belong that meets a path with `match.graphql`, as of a browser that opens a page there? | (a) Nowhere: it is refused with `RZ-RT-033`, like any request in a form of GraphQL that holds none (current); (b) To the next Route without `match.graphql`, since it carries no operation (proposed) | multi-protocol | No |
+| OQ-multi-protocol-39 | How does a parameter that only the client sent reach the Upstream beside a GraphQL request? | (a) Through a Policy that writes it (current); (b) Also by its name in a list of `Route.spec.graphql` | multi-protocol | No |
+| OQ-multi-protocol-40 | May a page of another origin read an answer that comes before a Route is fixed, such as `PersistedQueryNotFound`? | (a) No, since no Policy runs on it (current); (b) Yes, under the `cors` Policy of the first Route in play | multi-protocol | No |
+| OQ-multi-protocol-44 | Should a HEAD request be transcoded by the rule for GET? | (a) Yes, as a server answers HEAD wherever it answers GET; the call is made for it (current); (b) Only by a rule of the kind HEAD or `*`, else 404 `RZ-RT-001` | multi-protocol | No |
+| OQ-multi-protocol-45 | Should a transcoded message take a body in a content coding, in either direction? | (a) No: 400 for a request, and `RZ-UP-004` for the response of an API, which is asked for none (current); (b) gzip, as the messages of a call do | multi-protocol | No |
+| OQ-multi-protocol-46 | How does the client of a transcoded request get the trailing metadata of the call? | (a) As trailer fields, which most HTTP clients leave unread (current); (b) As header fields with a prefix, since the response starts only once the call is over; (c) Not at all | multi-protocol | No |
+| OQ-multi-protocol-47 | By whose rules is a request transcoded on a Route with several `grpc` Upstreams? | (a) By those of the first one in the list, for the methods that all of them have (current); (b) By those of the Upstream that is picked, so a request may be a call at one and 404 at another | multi-protocol | No |
+| OQ-multi-protocol-48 | Which pages may open a session whose handshake the Node answers itself? | (a) Those of the origin it was sent to, and those that a browser would let read the answer to the same `GET`, so the `cors` Policy of the Route decides (current); (b) Those in a list of origins beside `websocket.mode` and in `Route.spec.graphql`, apart from `cors`; (c) All, so that a page of any site acts for a user whose cookies reach the Route | multi-protocol | No |
+| OQ-multi-protocol-49 | Which origin was a handshake sent to that comes through a proxy? | (a) The one that a peer in `trustedProxies` reports in `Forwarded`, or in `X-Forwarded-Proto` and `X-Forwarded-Host` (current); (b) Always the scheme and `Host` that the Node got, so a site behind a load balancer that ends TLS needs a `cors` Policy for its own pages | security-and-identity | No |

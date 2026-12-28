@@ -15,6 +15,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -62,6 +63,72 @@ func TestLegAddsVia(t *testing.T) {
 		})
 	}
 }
+
+// TestLegWithholds checks the values of a header field that no Upstream may
+// get (Outbound.Withheld): every attempt of a leg and the copy its mirrors take
+// leave out the first values the field counts, and the field with its last one;
+// a value after them goes out, as does every other field. The Policies of the
+// Upstream see the outgoing request without them, and the client's own header
+// section keeps them.
+func TestLegWithholds(t *testing.T) {
+	var refused atomic.Bool
+	srv := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		if refused.CompareAndSwap(false, true) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	f := newFixture(t)
+	s := f.compile(nil, Config{Upstream: newUpstream("orders", srv.addr)})
+	x := exchange(http.MethodGet, "/")
+	client := http.Header{"Authorization": {"a", "b", "c"}, "X-Api-Key": {"k"}, "X-Other": {"1", "2"}}
+	for k, vs := range client {
+		x.Hdr[k] = slices.Clone(vs)
+	}
+	want := http.Header{"Authorization": {"c"}, "X-Other": {"1", "2"}}
+	check := func(where string, h http.Header) {
+		t.Helper()
+		for k := range client {
+			if got := h[k]; !slices.Equal(got, want[k]) {
+				t.Errorf("%s: %s = %q, want %q", where, k, got, want[k])
+			}
+		}
+	}
+	var phases, offers int
+	o := outbound(x, &hooks{onRequest: func(l *filter.Leg) *filter.Response {
+		phases++
+		check("onUpstreamRequest", l.Request.Header)
+		return nil
+	}})
+	o.Withheld = map[string]int{"Authorization": 2, "X-Api-Key": 1, "X-Gone": 1}
+	o.Mirror = mirrorFunc(func(r *http.Request) {
+		offers++
+		check("mirror", r.Header)
+	})
+	r, err := f.upstream(s, "orders").Leg(t.Context(), o, Target{})
+	if err != nil {
+		t.Fatalf("Leg: %v", err)
+	}
+	readAll(t, r)
+	srv.mu.Lock()
+	reqs := slices.Clone(srv.reqs)
+	srv.mu.Unlock()
+	if len(reqs) != 2 || phases != 2 || offers != 1 {
+		t.Fatalf("attempts %d, onUpstreamRequest %d, mirror offers %d; want the attempt, its retry and one offer", len(reqs), phases, offers)
+	}
+	for i, got := range reqs {
+		check("attempt "+strconv.Itoa(i+1), got.Header)
+	}
+	for k, vs := range client {
+		if got := x.Hdr[k]; !slices.Equal(got, vs) {
+			t.Errorf("client %s = %q, want it unchanged %q", k, got, vs)
+		}
+	}
+}
+
+// mirrorFunc is a snapshot.MirrorSink.
+type mirrorFunc func(r *http.Request)
+
+func (f mirrorFunc) MirrorAttempt(r *http.Request) { f(r) }
 
 // TestLegReplayAddsNoForwardingFields checks a Response Cache replay's leg:
 // the forwarding fields the saved request kept are removed and none are

@@ -79,6 +79,18 @@ func TestObjectValidate(t *testing.T) {
 	}
 }
 
+// TestObjectIs reads an object as the kind a record names it by, and a
+// pinned file, whose bytes may be those of any object, as every kind.
+func TestObjectIs(t *testing.T) {
+	for k := KindRevision; k < numKinds; k++ {
+		for want := KindRevision; want < numKinds; want++ {
+			if got, ok := (Object{Kind: k}).Is(want), k == want || k == KindPinned || want == KindPinned; got != ok {
+				t.Errorf("an object stored as %s is a %s: %t, want %t", k, want, got, ok)
+			}
+		}
+	}
+}
+
 // TestErrorCodes: a detailed error matches its sentinel and carries its
 // code; NotLeader names the leader to forward to.
 func TestErrorCodes(t *testing.T) {

@@ -1,0 +1,86 @@
+schema
+  @core(feature: "https://specs.apollo.dev/core/v0.2"),
+  @core(feature: "https://specs.apollo.dev/join/v0.1", for: EXECUTION)
+{
+  query: Query
+  mutation: Mutation
+}
+
+directive @core(as: String, feature: String!, for: core__Purpose) repeatable on SCHEMA
+directive @join__field(graph: join__Graph, provides: join__FieldSet, requires: join__FieldSet) on FIELD_DEFINITION
+directive @join__graph(name: String!, url: String!) on ENUM_VALUE
+directive @join__owner(graph: join__Graph!) on INTERFACE | OBJECT
+directive @join__type(graph: join__Graph!, key: join__FieldSet) repeatable on INTERFACE | OBJECT
+
+type Book
+  @join__owner(graph: BOOKS)
+  @join__type(graph: BOOKS, key: "isbn")
+  @join__type(graph: BOOKS, key: "place{hall shelf}")
+  @join__type(graph: LOANS, key: "isbn")
+{
+  author: Person @join__field(graph: BOOKS, provides: "name")
+  isbn: ID! @join__field(graph: BOOKS)
+  loans(open: Boolean): [Loan!]! @join__field(graph: LOANS)
+  place: Place! @join__field(graph: BOOKS)
+  postage: Int @join__field(graph: LOANS, requires: "weight")
+  title: String! @join__field(graph: BOOKS)
+  weight: Int @join__field(graph: BOOKS)
+}
+
+type Loan {
+  book: Book!
+  borrower: Person!
+  id: ID!
+  state: State
+}
+
+type Mutation {
+  addBook(book: NewBook!): Book @join__field(graph: BOOKS)
+  lend(isbn: ID!, to: ID!): Loan @join__field(graph: LOANS)
+}
+
+input NewBook {
+  isbn: ID!
+  title: String!
+}
+
+type Person
+  @join__owner(graph: PEOPLE)
+  @join__type(graph: PEOPLE, key: "id")
+  @join__type(graph: BOOKS, key: "id")
+  @join__type(graph: LOANS, key: "id")
+{
+  email: String @join__field(graph: PEOPLE)
+  id: ID! @join__field(graph: PEOPLE)
+  loans: [Loan!]! @join__field(graph: LOANS)
+  name: String @join__field(graph: PEOPLE)
+}
+
+type Place {
+  hall: String!
+  shelf: Int!
+}
+
+type Query {
+  book(isbn: ID!): Book @join__field(graph: BOOKS)
+  me: Person @join__field(graph: PEOPLE)
+  overdue: [Loan!]! @join__field(graph: LOANS)
+}
+
+enum State {
+  OPEN
+  RETURNED
+}
+
+enum core__Purpose {
+  EXECUTION
+  SECURITY
+}
+
+scalar join__FieldSet
+
+enum join__Graph {
+  BOOKS @join__graph(name: "books" url: "http://books.example/graphql")
+  LOANS @join__graph(name: "loans" url: "http://loans.example/graphql")
+  PEOPLE @join__graph(name: "people" url: "http://people.example/graphql")
+}

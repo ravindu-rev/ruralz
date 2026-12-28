@@ -12,7 +12,69 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
+
+// schemaCopies are the schema assets of a release that serves s, each with
+// its source: both views of every apiVersion it serves.
+func schemaCopies(s milestone.Serving) []string {
+	var out []string
+	for _, v := range convert.DefaultFor(s).Served() {
+		for _, view := range []string{"authoring", "rendered"} {
+			out = append(out, strings.ReplaceAll(v, "/", "-")+"-"+view+".schema.json api/schema/"+v+"/"+view+".schema.json")
+		}
+	}
+	return out
+}
+
+// TestSchemaSources: a release publishes the schema files of the apiVersions
+// it serves and of no other: those of ruralz/v1beta1 from the release that
+// serves milestone M3 on, whose tree has to hold them.
+func TestSchemaSources(t *testing.T) {
+	fx := newFixture(t, "0.1.0")
+	for _, c := range []struct {
+		serving milestone.Serving
+		want    []string
+	}{
+		{milestone.Serving{Release: 2}, []string{
+			"ruralz-v1alpha1-authoring.schema.json api/schema/ruralz/v1alpha1/authoring.schema.json",
+			"ruralz-v1alpha1-rendered.schema.json api/schema/ruralz/v1alpha1/rendered.schema.json",
+		}},
+		{milestone.Serving{Release: 3}, []string{
+			"ruralz-v1alpha1-authoring.schema.json api/schema/ruralz/v1alpha1/authoring.schema.json",
+			"ruralz-v1alpha1-rendered.schema.json api/schema/ruralz/v1alpha1/rendered.schema.json",
+			"ruralz-v1beta1-authoring.schema.json api/schema/ruralz/v1beta1/authoring.schema.json",
+			"ruralz-v1beta1-rendered.schema.json api/schema/ruralz/v1beta1/rendered.schema.json",
+		}},
+	} {
+		assets, err := schemaSources(fx.root, c.serving)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, a := range assets {
+			got = append(got, a.Name+" "+a.Source)
+		}
+		if !slices.Equal(got, c.want) || !slices.Equal(got, schemaCopies(c.serving)) {
+			t.Errorf("a release of M%d publishes %v, want %v", c.serving.Release, got, c.want)
+		}
+	}
+	dir := filepath.Join(fx.root, "api", "schema", "ruralz", "v1beta1")
+	for _, name := range []string{"authoring", "rendered"} {
+		if err := os.Remove(filepath.Join(dir, name+".schema.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const want = "no JSON Schema of ruralz/v1beta1 under api/schema/ruralz/v1beta1"
+	if _, err := schemaSources(fx.root, milestone.Serving{Release: 3}); err == nil || err.Error() != want {
+		t.Errorf("a served apiVersion without schema files: %v, want %q", err, want)
+	}
+	if _, err := schemaSources(fx.root, milestone.Serving{Release: 2}); err != nil {
+		t.Errorf("a planned apiVersion without schema files: %v", err)
+	}
+}
 
 // TestPackageArchives: one archive per artifact, named
 // <binary>_<version>_<os>_<arch> (.zip on Windows), holding the binary,
@@ -157,10 +219,7 @@ func TestPackageManifest(t *testing.T) {
 		}
 		return out
 	}
-	if got, want := copies(m.Schemas), []string{
-		"ruralz-v1alpha1-authoring.schema.json api/schema/ruralz/v1alpha1/authoring.schema.json",
-		"ruralz-v1alpha1-rendered.schema.json api/schema/ruralz/v1alpha1/rendered.schema.json",
-	}; !slices.Equal(got, want) {
+	if got, want := copies(m.Schemas), schemaCopies(milestone.Released()); !slices.Equal(got, want) {
 		t.Errorf("schemas = %v, want %v", got, want)
 	}
 	if got, want := copies(m.Files), []string{

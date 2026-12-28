@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -64,26 +66,49 @@ type Response struct {
 
 // Exchange is one request of a Plugin: its Phase calls share the
 // per-request state a Node keeps across them, such as the guest's
-// context_set values. It implements filter.Exchange and the host's
-// Chunker. It is not safe for concurrent use.
+// context_set values. It implements filter.Exchange. It is not safe for
+// concurrent use.
 type Exchange struct {
-	p        *Plugin
-	req      Request
-	header   http.Header
-	reqMsg   *message
-	respMsg  *message
-	cur      filter.Message
-	leg      *filter.Leg
-	ident    *filter.Identity
-	route    *expr.Route
-	state    any
-	shared   filter.SharedSlot
-	budget   statestore.RequestBudget
-	start    time.Time
-	chunk    []byte
+	p       *Plugin
+	req     Request
+	header  http.Header
+	reqMsg  *message
+	respMsg *message
+	cur     filter.Message
+	leg     *filter.Leg
+	ident   *filter.Identity
+	route   *expr.Route
+	state   any
+	shared  filter.SharedSlot
+	budget  statestore.RequestBudget
+	start   time.Time
+	ph      phase.Phase
+	chunk   chunk
+	done    bool
+}
+
+// chunk is the chunk of a request's onChunk calls and what they did to it.
+type chunk struct {
+	data     []byte
+	toClient bool
 	replaced []byte
-	stream   bool
-	done     bool
+	ended    bool
+}
+
+var _ filter.Chunk = (*chunk)(nil)
+
+func (c *chunk) Data() []byte {
+	if c.replaced != nil {
+		return c.replaced
+	}
+	return c.data
+}
+func (c *chunk) ToClient() bool { return c.toClient }
+func (*chunk) Value() any       { return nil }
+func (c *chunk) End(string)     { c.ended = true }
+func (c *chunk) Replace(b []byte) error {
+	c.replaced = append([]byte{}, b...)
+	return nil
 }
 
 // message is a request or response body and header a Filter reads and
@@ -106,9 +131,19 @@ func (m *message) Path() string                                { return m.path }
 func (m *message) SetPath(p string)                            { m.path = p }
 func (m *message) Status() int                                 { return m.status }
 func (m *message) Generated() bool                             { return m.sent }
-func (m *message) SetBody(_ context.Context, b []byte) error {
+func (m *message) SetBody(ctx context.Context, b []byte) error {
+	return m.SetReservedBody(ctx, b, 0)
+}
+
+func (m *message) SetReservedBody(_ context.Context, b []byte, _ int64) error {
 	m.body = append([]byte(nil), b...)
 	return nil
+}
+
+func (m *message) EditQuery(edits ...httpfield.QueryEdit) {
+	q := httpfield.ParseQuery(m.rawQuery)
+	q.Edit(edits...)
+	m.rawQuery = q.String()
 }
 
 var _ filter.Message = (*message)(nil)
@@ -144,7 +179,7 @@ func newExchange(p *Plugin, r Request) *Exchange {
 		route:   &expr.Route{Name: r.Route},
 		budget:  statestore.NewRequestBudget(time.Minute, 0),
 		start:   p.o.Clock.Now(),
-		chunk:   r.Chunk,
+		chunk:   chunk{data: r.Chunk, toClient: r.ChunkToClient},
 	}
 	if c := r.Consumer; c != nil {
 		x.ident = &filter.Identity{
@@ -152,7 +187,7 @@ func newExchange(p *Plugin, r Request) *Exchange {
 			Principal: c.Name,
 		}
 		if len(c.Claims) > 0 {
-			if v, _, err := p.cel.DecodeJSON(c.Claims, 0); err == nil {
+			if v, _, err := p.cel.DecodeJSON(c.Claims, 0, nil); err == nil {
 				x.ident.Claims = v
 			}
 		}
@@ -164,7 +199,7 @@ func newExchange(p *Plugin, r Request) *Exchange {
 // the request until the upstream leg, the leg's request and response in
 // its Phases, the client response from onResponse.
 func (x *Exchange) enter(ph phase.Phase) {
-	x.leg = nil
+	x.leg, x.ph = nil, ph
 	switch ph {
 	case phase.OnRequestHeaders, phase.OnRequestBody, phase.OnRoute:
 		x.cur = x.reqMsg
@@ -249,6 +284,9 @@ func (x *Exchange) AddRateLimitField(filter.RateLimitField) {}
 // SetCacheResult implements filter.Exchange.
 func (x *Exchange) SetCacheResult(string) {}
 
+// AddUsage implements filter.Exchange.
+func (x *Exchange) AddUsage(usage.Record) {}
+
 // Annotate implements filter.Exchange: a harness keeps no access record.
 func (x *Exchange) Annotate(string, slog.Value) {}
 
@@ -258,12 +296,18 @@ func (x *Exchange) PolicyState() *any { return &x.state }
 // SharedState implements filter.Exchange.
 func (x *Exchange) SharedState() *filter.SharedSlot { return &x.shared }
 
+// Protocol implements filter.Exchange: a harness request is not decoded.
+func (x *Exchange) Protocol() any { return nil }
+
+// Excluder implements filter.Exchange: a harness measures no request.
+func (x *Exchange) Excluder() emit.Excluder { return emit.NoopExcluder() }
+
 // Stripe implements filter.Exchange.
 func (x *Exchange) Stripe() emit.Stripe { return 0 }
 
 // RouteMetrics implements filter.Exchange: metrics no test reads.
 func (x *Exchange) RouteMetrics() *emit.RouteMetrics {
-	return &emit.RouteMetrics{}
+	return &emit.RouteMetrics{AI: emit.NoopRouteAI()}
 }
 
 // StateBudget implements filter.Exchange: one minute for the request.
@@ -271,7 +315,13 @@ func (x *Exchange) StateBudget() *statestore.RequestBudget { return &x.budget }
 
 // Received implements filter.Exchange.
 func (x *Exchange) Received() filter.Received {
-	return filter.Received{Authority: x.req.Host, RawQuery: x.req.RawQuery, ContentLength: int64(len(x.req.Body))}
+	return filter.Received{Authority: x.req.Host, RawQuery: x.req.RawQuery, ContentLength: int64(len(x.req.Body)), Authorized: x.req.Header.Get("Authorization") != ""}
+}
+
+// Internal implements filter.Exchange: no host call makes a request of its own,
+// and a harness has no Route to answer one.
+func (x *Exchange) Internal(context.Context, *filter.InternalRequest) (*filter.InternalResponse, error) {
+	return nil, filter.ErrNotAvailable
 }
 
 // Source implements filter.Exchange.
@@ -296,16 +346,12 @@ func (x *Exchange) Charge(c filter.Counter) (*filter.Charge, bool) {
 // Final implements filter.Exchange.
 func (x *Exchange) Final() filter.Final { return filter.Final{Status: x.respMsg.status} }
 
-// Chunk implements the host's Chunker: the onChunk call's chunk.
-func (x *Exchange) Chunk() ([]byte, bool) { return x.chunk, x.req.ChunkToClient }
-
-// ReplaceChunk implements the host's Chunker.
-func (x *Exchange) ReplaceChunk(b []byte) error {
-	x.replaced = append([]byte(nil), b...)
-	return nil
+// Chunk implements filter.Exchange: the Request's chunk, in onChunk.
+func (x *Exchange) Chunk() filter.Chunk {
+	if x.ph != phase.OnChunk {
+		return nil
+	}
+	return &x.chunk
 }
-
-// EndStream implements the host's Chunker.
-func (x *Exchange) EndStream() { x.stream = true }
 
 var _ filter.Exchange = (*Exchange)(nil)

@@ -1,0 +1,33 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "tool_call",
+        "id": "call_1",
+        "name": "find_port",
+        "arguments": {
+          "city": "Porto \"Leix\u00f5es\"",
+          "berth": 4111
+        }
+      },
+      {
+        "type": "tool_call",
+        "id": "call_2",
+        "name": "shell_words",
+        "arguments": "list the amber lights"
+      }
+    ]
+  }
+]

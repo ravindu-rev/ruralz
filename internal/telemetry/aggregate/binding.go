@@ -203,7 +203,7 @@ func (r *Registry) enforceCeiling(now time.Time) {
 		}
 		g.qpos = -1
 		r.retiringSeries -= g.ceil
-		og := r.overflowGroup(g.fam, g.key.phase, now)
+		og := r.overflowGroup(g.fam, g.fam.overflowKey(g.key), now)
 		for _, e := range g.entries {
 			e.hs.retarget(og)
 		}

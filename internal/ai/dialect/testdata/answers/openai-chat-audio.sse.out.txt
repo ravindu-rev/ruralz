@@ -1,0 +1,21 @@
+frame 0 , commits
+frame 1 , commits
+0.1 assistant text transcript at choices[0].delta.audio.transcript
+	text "The amber"
+	output "The amber", end false
+	tag behind "audio_9" at choices[0].delta.audio.id
+frame 2 , commits
+0.1 assistant media (inline-media) audio at choices[0].delta.audio.data
+	tag behind "audio_9" at choices[0].delta.audio.id
+frame 3 , commits
+0.1 assistant text transcript at choices[0].delta.audio.transcript
+	text " light"
+	output " light", end false
+	tag behind "audio_9" at choices[0].delta.audio.id
+frame 4 , commits
+	tag behind "audio_9" at choices[0].delta.audio.id
+frame 5 
+frame 6 
+content true, ended true, complete true, refused false
+stop end "stop"
+usage final: {Input:14 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:60 Reasoning:0 WebSearches:0 WebFetches:0}

@@ -428,3 +428,40 @@ func FuzzFlagsParse(f *testing.F) {
 		}
 	})
 }
+
+// TestEnumWithoutDefault: an enum flag may have no default. Its value is
+// then empty without the flag, the flag never takes an empty value, and help
+// shows its values alone.
+func TestEnumWithoutDefault(t *testing.T) {
+	var by string
+	flags := func() *Flags {
+		f := NewFlags("ruralz ai cost")
+		f.Enum(&by, "group-by", "", []string{"consumer", "tier"}, "Totals per value")
+		return f
+	}
+	for _, c := range []struct {
+		name string
+		args []string
+		want string
+		err  string
+	}{
+		{"absent", nil, "", ""},
+		{"one of its values", []string{"--group-by", "tier"}, "tier", ""},
+		{"another value", []string{"--group-by=node"}, "", `unsupported --group-by "node" (want consumer or tier)`},
+		{"an empty value", []string{"--group-by="}, "", `unsupported --group-by "" (want consumer or tier)`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := flags().Parse(c.args)
+			switch {
+			case c.err == "" && (err != nil || by != c.want):
+				t.Errorf("Parse(%q) = %v with the value %q, want %q", c.args, err, by, c.want)
+			case c.err != "" && (err == nil || err.Error() != c.err):
+				t.Errorf("Parse(%q) = %v, want %q", c.args, err, c.err)
+			}
+		})
+	}
+	s := flags().Specs()[0]
+	if got, want := flagDetail(s), "Totals per value (consumer or tier)"; got != want {
+		t.Errorf("flagDetail = %q, want %q", got, want)
+	}
+}

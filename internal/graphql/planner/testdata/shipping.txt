@@ -1,0 +1,18 @@
+# a field that requires another with an argument
+{ item { shipping } }
+1 a: query($a: String){item {price(in: $a) __typename id}} {a:EUR}
+2 b at item: query($representations: [_Any!]!){_entities(representations: $representations){... on Item {__typename shipping}}} {representations:[{__typename/Item! price/Item id/Item!}]}
+gives {item{shipping}}
+
+# the same with other arguments beside it
+{ item { price(in: "GBP") shipping(fast: true) } }
+1 a: query($v1: String, $a: String){item {price_1: price(in: $v1) price(in: $a) __typename id}} {v1:$v1,a:EUR}
+2 b at item: query($representations: [_Any!]!, $v2: Boolean){_entities(representations: $representations){... on Item {__typename shipping(fast: $v2)}}} {v2:$v2,representations:[{__typename/Item! price/Item id/Item!}]}
+gives {item{price_1 as price shipping}}
+
+# under the same name
+{ item { price shipping } }
+1 a: query($a: String){item {price __internal_price: price(in: $a) __typename id}} {a:EUR}
+2 b at item: query($representations: [_Any!]!){_entities(representations: $representations){... on Item {__typename shipping}}} {representations:[{__typename/Item! __internal_price as price/Item id/Item!}]}
+gives {item{price shipping}}
+

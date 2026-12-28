@@ -1,0 +1,7 @@
+frame 0 
+-1.0  other text explanation at stop_details.explanation
+	text "This request was declined because it could enable cyber harm."
+	tag behind "msg_05" at id
+content false, ended true, complete true, refused true
+stop policy "refusal"
+usage final: {Input:412 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

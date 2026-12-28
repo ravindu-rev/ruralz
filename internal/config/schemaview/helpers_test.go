@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -144,8 +145,16 @@ func resourceOf(root *tree.Node) *tree.Resource {
 	return r
 }
 
-// mustResource parses src (a file named name) into a resource.
+// mustResource parses src (a file named name) into a resource in
+// ruralz/v1alpha1, the apiVersion of testView, whichever one src names.
 func mustResource(t testing.TB, files *tree.FileTable, name, src string) *tree.Resource {
+	t.Helper()
+	return resourceAsWritten(t, files, name, versions.In(v1alpha1.APIVersion, src))
+}
+
+// resourceAsWritten parses src (a file named name) into a resource in the
+// apiVersion that src names.
+func resourceAsWritten(t testing.TB, files *tree.FileTable, name, src string) *tree.Resource {
 	t.Helper()
 	id := files.Add(tree.File{Path: name, Role: tree.RoleBase})
 	root, err := parseJSON([]byte(src), id)

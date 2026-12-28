@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -156,5 +157,56 @@ func TestCompositionMergedPartial(t *testing.T) {
 	res := k.get("/orders")
 	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"a":1`) || res.Header().Get("Ruralz-Partial") != "true" {
 		t.Errorf("response = %d %q %v, want the merged body marked partial", res.Code, res.Body.String(), res.Header())
+	}
+}
+
+// TestExpressionReadsBodyWithoutRoom: an expression of a composition step, or of a
+// fixed GraphQL operation, may read the body of the request, whether or not a Policy
+// has. One that is too large once it is decoded is answered 413 RZ-RT-003, and one whose
+// values the buffer budget has no room for 503 RZ-RT-004, as every other reader of a body
+// answers it. Neither sends a request, nor leaves anything reserved.
+func TestExpressionReadsBodyWithoutRoom(t *testing.T) {
+	n := newServed(t, nil, func(sent) reply { return jsonReply(`{"data":{}}`) })
+	n.apply(nil, edge("  limits:\n    maxRequestBodyBytes: 32768\n"), webUpstream(),
+		shopUpstream(""), fixedRoute(map[string]string{"id": "request.body.id"}, "", ""),
+		resource("Route", "path", "  match:\n    path:\n      exact: /path\n  composition:\n    mode: sequential\n    steps:\n      - name: one\n        upstream: web\n        pathExpression: '\"/items/\" + request.body.id'\n"),
+		resource("Route", "when", "  match:\n    path:\n      exact: /when\n  composition:\n    mode: conditional\n    steps:\n      - name: one\n        upstream: web\n        when: request.body.id == \"7\"\n        path: /items/7\n"))
+	// ask sends a body with so many empty objects, the values with the highest cost.
+	ask := func(path string, objects int) result {
+		return n.do(n.request(http.MethodPost, path, `{"id":"7","x":[{}`+strings.Repeat(",{}", objects)+`]}`, "Content-Type", "application/json"))
+	}
+	free := n.budget.Used()
+	const (
+		// few are read, their values in more than room; many have over four times
+		// the bytes that a body may have.
+		few, many = 1_500, 10_000
+		room      = 2 * body.Increment
+	)
+	for path, uri := range map[string]string{"/path": "/items/7", "/when": "/items/7", "/products/1": "/graphql"} {
+		sends := func(when string) {
+			t.Helper()
+			if res := ask(path, few); res.Code != http.StatusOK {
+				t.Fatalf("%s, %s: answered %d %s", path, when, res.Code, res.Body)
+			}
+			if got := n.one(); got.uri != uri {
+				t.Errorf("%s, %s: sent %s", path, when, got.uri)
+			}
+		}
+		sends("with room")
+		wantProblem(t, ask(path, many), http.StatusRequestEntityTooLarge, "RZ-RT-003")
+		var rest body.Account
+		rest.Bind(n.budget, body.Gate, 0)
+		if err := rest.Reserve(n.budget.Effective() - n.budget.StreamShare() - n.budget.GateUsed() - room); err != nil {
+			t.Fatal(err)
+		}
+		wantProblem(t, ask(path, few), http.StatusServiceUnavailable, "RZ-RT-004")
+		rest.ReleaseAll()
+		if got := n.ups.take(); len(got) != 0 {
+			t.Errorf("%s: sent %+v without a body to read", path, got)
+		}
+		sends("with room again")
+	}
+	if used := n.budget.Used(); used != free {
+		t.Errorf("%d bytes of the budget are taken after the requests, want %d", used, free)
 	}
 }

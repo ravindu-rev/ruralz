@@ -1,0 +1,22 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "text",
+        "content": "The code is amber\n\u00e9t\u00e9 \ud83d\ude80"
+      }
+    ]
+  }
+]

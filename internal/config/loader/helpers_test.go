@@ -14,26 +14,30 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/ravindu-rev/ruralz/api/schema"
-	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
-	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
-	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
-// shared builds the embedded schemas once per test binary: compiling the
-// views takes a while.
-var shared = sync.OnceValues(func() (*Loader, error) { return New(Options{}) })
+// shared builds the embedded schemas of both versions once per test binary:
+// compiling the views takes a while.
+var shared = sync.OnceValues(func() (*Loader, error) { return New(Options{Converters: versions.All()}) })
 
-// newLoader returns a Loader with o and the shared compiled schemas.
+// newLoader returns a Loader with o and the shared compiled schemas. Where o
+// has no converters it serves every apiVersion and deprecates none, whatever
+// this release does.
 func newLoader(t testing.TB, o Options) *Loader {
 	t.Helper()
 	base, err := shared()
 	if err != nil {
 		t.Fatalf("New: %v", err)
+	}
+	if o.Converters == nil {
+		o.Converters = versions.All()
 	}
 	if o.Schemas == nil {
 		o.Schemas, o.Views = base.schemas, base.views
@@ -269,56 +273,11 @@ func registered(t testing.TB, l diag.List) {
 	}
 }
 
-// sameConverter converts a test apiVersion whose field set equals the
-// hub's.
-type sameConverter string
+// alpha returns docs in ruralz/v1alpha1.
+func alpha(docs string) string { return versions.In(v1alpha1.APIVersion, docs) }
 
-func (c sameConverter) APIVersion() string { return string(c) }
-
-func (sameConverter) ToHub(_ string, doc *tree.Node, _ bool) (*tree.Node, diag.List) {
-	return doc, nil
-}
-
-func (sameConverter) FromHub(_ string, doc *tree.Node, _ bool) (*tree.Node, diag.List) {
-	return doc, nil
-}
-
-// twoVersions returns a Loader serving ruralz/v1alpha1 and ruralz/v1beta9,
-// the committed rendered schema relabeled.
-func twoVersions(t testing.TB) *Loader {
-	t.Helper()
-	const beta = "ruralz/v1beta9"
-	src := bytes.ReplaceAll(schema.RenderedV1alpha1(), []byte(`"ruralz/v1alpha1"`), []byte(`"`+beta+`"`))
-	alpha, err := schemaidx.Load("ruralz/v1alpha1", schema.RenderedV1alpha1())
-	if err != nil {
-		t.Fatal(err)
-	}
-	betaIdx, err := schemaidx.Load(beta, src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	idx, err := schemaidx.NewSet(alpha, betaIdx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	va, err := schemaview.Compile(schema.RenderedV1alpha1(), alpha)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vb, err := schemaview.Compile(src, betaIdx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	views, err := schemaview.NewSet(va, vb)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conv, err := convert.NewRegistry(convert.Lifecycle{}, convert.V1alpha1(), sameConverter(beta))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return newLoader(t, Options{Schemas: idx, Views: views, Converters: conv})
-}
+// beta returns docs in ruralz/v1beta1.
+func beta(docs string) string { return versions.In(v1beta1.APIVersion, docs) }
 
 // vars is a variable source for tests.
 func vars(kv ...string) subst.Map {

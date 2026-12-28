@@ -42,25 +42,46 @@ func TestCodesRegistered(t *testing.T) {
 	}
 }
 
-// TestEmbedded compiles the embedded rendered view once and serves it by
-// apiVersion.
+// TestEmbedded compiles the embedded rendered view of every apiVersion of its
+// index once and serves each by apiVersion, and those of an index of fewer
+// alone.
 func TestEmbedded(t *testing.T) {
 	s, err := embedded()
 	if err != nil {
 		t.Fatalf("Embedded() error = %v", err)
 	}
-	if got, want := s.Served(), []string{"ruralz/v1alpha1"}; !slices.Equal(got, want) {
+	if got, want := s.Served(), []string{"ruralz/v1alpha1", "ruralz/v1beta1"}; !slices.Equal(got, want) {
 		t.Errorf("Served() = %v, want %v", got, want)
 	}
-	v, ok := s.View("ruralz/v1alpha1")
+	idx, err := schemaidx.EmbeddedOf("ruralz/v1alpha1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alone, err := Embedded(idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := alone.Served(), []string{"ruralz/v1alpha1"}; !slices.Equal(got, want) {
+		t.Errorf("Served() of an index of one version = %v, want %v", got, want)
+	}
+	if _, ok := s.View("ruralz/v9"); ok {
+		t.Error(`View("ruralz/v9") found, want unserved`)
+	}
+	for _, apiVersion := range s.Served() {
+		checkView(t, s, apiVersion)
+	}
+}
+
+// checkView checks the view s has of apiVersion: its names and a compiled
+// definition of each of the ten kinds.
+func checkView(t *testing.T, s *Set, apiVersion string) {
+	t.Helper()
+	v, ok := s.View(apiVersion)
 	if !ok {
-		t.Fatal(`View("ruralz/v1alpha1") not found`)
+		t.Fatalf("View(%q) not found", apiVersion)
 	}
-	if v.APIVersion() != "ruralz/v1alpha1" || v.Index().APIVersion() != "ruralz/v1alpha1" {
-		t.Errorf("APIVersion() = %q, Index().APIVersion() = %q", v.APIVersion(), v.Index().APIVersion())
-	}
-	if _, ok := s.View("ruralz/v1beta1"); ok {
-		t.Error(`View("ruralz/v1beta1") found, want unserved`)
+	if v.APIVersion() != apiVersion || v.Index().APIVersion() != apiVersion {
+		t.Errorf("APIVersion() = %q, Index().APIVersion() = %q, want %q", v.APIVersion(), v.Index().APIVersion(), apiVersion)
 	}
 	kinds := []string{
 		string(v1alpha1.KindGateway), string(v1alpha1.KindUpstream), string(v1alpha1.KindPlugin),
@@ -72,16 +93,17 @@ func TestEmbedded(t *testing.T) {
 	slices.Sort(got)
 	slices.Sort(kinds)
 	if !slices.Equal(got, kinds) {
-		t.Errorf("Kinds() = %v, want the ten kinds %v", got, kinds)
+		t.Errorf("%s: Kinds() = %v, want the ten kinds %v", apiVersion, got, kinds)
 	}
 	for _, k := range kinds {
 		if v.kinds[k] == nil {
-			t.Errorf("kind %s has no compiled definition", k)
+			t.Errorf("%s: kind %s has no compiled definition", apiVersion, k)
 		}
 	}
 }
 
-// TestSetValidate selects the view by the resource's apiVersion.
+// TestSetValidate selects the view by the resource's apiVersion: a resource
+// that names the one of another view is refused by the constant of its own.
 func TestSetValidate(t *testing.T) {
 	s, err := embedded()
 	if err != nil {
@@ -94,6 +116,10 @@ func TestSetValidate(t *testing.T) {
 		t.Errorf("Set.Validate() = %s, %v, want one missing-spec finding", texts(got), ok)
 	}
 	res.APIVersion = "ruralz/v1beta1"
+	if got, ok := s.Validate(res, files); !ok || len(got) != 2 || !strings.Contains(texts(got), `apiVersion: must be "ruralz/v1beta1"`) {
+		t.Errorf("Set.Validate() = %s, %v, want the view of ruralz/v1beta1", texts(got), ok)
+	}
+	res.APIVersion = "ruralz/v9"
 	if got, ok := s.Validate(res, files); ok || got != nil {
 		t.Errorf("Set.Validate(unserved) = %v, %v, want nil, false", got, ok)
 	}
@@ -107,7 +133,7 @@ func TestEmbeddedErrors(t *testing.T) {
 	if _, err := Embedded(nil); err == nil {
 		t.Error("Embedded(nil) error = nil, want an error")
 	}
-	idx, err := schemaidx.Embedded()
+	idx, err := schemaidx.EmbeddedOf("ruralz/v1alpha1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +269,7 @@ func TestValidateNil(t *testing.T) {
 // TestValidateWithoutFiles reports line and column without a file table.
 func TestValidateWithoutFiles(t *testing.T) {
 	v := testView(t)
-	root, err := parseJSON([]byte(`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}}`), 0)
+	root, err := parseJSON([]byte(`{"apiVersion": "`+v1alpha1.APIVersion+`", "kind": "Route", "metadata": {"name": "r"}}`), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

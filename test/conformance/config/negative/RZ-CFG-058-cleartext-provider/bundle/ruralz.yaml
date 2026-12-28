@@ -1,0 +1,48 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: local
+spec:
+  dialect: ollama
+  baseUrl: http://ollama.internal:11434
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: chat
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: local
+      model: llama3.2
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: llm
+spec:
+  protocol: ai
+  ai:
+    models:
+      - name: chat
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: chat
+spec:
+  match:
+    path: {prefix: /chat}
+  upstreams:
+    - name: llm

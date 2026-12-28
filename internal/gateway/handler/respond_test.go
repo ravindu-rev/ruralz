@@ -282,7 +282,8 @@ func (c *chunks) Read(p []byte) (int, error) {
 func (*chunks) Close() error { return nil }
 
 // TestFlushPolicy checks when the copy flushes after every Upstream read:
-// a body without Content-Length or an event stream, never another.
+// a body without Content-Length or an event stream, never another. That of an
+// event stream flushes the header section before the first read, too.
 func TestFlushPolicy(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -291,7 +292,7 @@ func TestFlushPolicy(t *testing.T) {
 	}{
 		{"no length", http.Header{"Content-Type": {"text/plain"}}, 2},
 		{"length", http.Header{"Content-Length": {"8"}}, 0},
-		{"event stream with a length", http.Header{"Content-Type": {"Text/Event-Stream; charset=utf-8"}, "Content-Length": {"8"}}, 2},
+		{"event stream with a length", http.Header{"Content-Type": {"Text/Event-Stream; charset=utf-8"}, "Content-Length": {"8"}}, 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

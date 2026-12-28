@@ -77,7 +77,7 @@ func TestEnvironmentsKinds(t *testing.T) {
 	))
 	wantTexts(t, "kinds", e.Diagnostics(),
 		`control/envs.yaml:15:7 error RZ-CFG-007 Upstream/orders kind: kind "Upstream" does not belong in an environments file, which holds Environment resources`,
-		`control/envs.yaml:23:13 error RZ-CFG-007 Environment/qa apiVersion: apiVersion "ruralz/v2" is not served by this release (served apiVersions: ruralz/v1alpha1)`,
+		`control/envs.yaml:23:13 error RZ-CFG-007 Environment/qa apiVersion: apiVersion "ruralz/v2" is not served by this release (served apiVersions: ruralz/v1alpha1, ruralz/v1beta1)`,
 	)
 	if got := e.Names(); !slices.Equal(got, []string{"prod"}) {
 		t.Errorf("Names = %q", got)

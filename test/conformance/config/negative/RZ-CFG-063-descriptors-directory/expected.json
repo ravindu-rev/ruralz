@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-063",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "grpc",
+      "descriptors"
+    ],
+    "message": "file \"raw/orders\" is no regular file"
+  }
+]

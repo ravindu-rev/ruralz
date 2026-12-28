@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
 
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
@@ -58,11 +59,11 @@ func caseOversizedBody(t *testing.T, g *gateway) {
 	t.Run("declared", func(t *testing.T) {
 		eachProto(t, protos(), func(t *testing.T, p proto) {
 			// An HTTP/1.1 client waits for the body's go-ahead with
-			// Expect: 100-continue; an HTTP/2 client simply stops after
-			// HEADERS.
+			// Expect: 100-continue; an HTTP/2 or HTTP/3 client simply
+			// stops after HEADERS.
 			id := g.origin.newCase()
 			req := request{Method: http.MethodPost, Target: upH1.path(bOK), Header: withCase(id), Body: make([]byte, bodyLimit+1)}
-			if !p.isH2() {
+			if p.isH1() {
 				req.Header = withCase(id, [2]string{"Expect", "100-continue"})
 			}
 			r := g.headOnly(t, p, req)
@@ -70,7 +71,7 @@ func caseOversizedBody(t *testing.T, g *gateway) {
 			if len(r.Interim) != 0 {
 				t.Errorf("interim responses %v before the 413, want none: the body is never read", interimStatuses(r))
 			}
-			if !p.isH2() && !r.Close {
+			if p.isH1() && !r.Close {
 				t.Errorf("413 %v to a body never read without Connection: close", r)
 			}
 			if n := len(g.origin.requests(id)); n != 0 {
@@ -123,7 +124,7 @@ func caseOversizedBody(t *testing.T, g *gateway) {
 				Method: http.MethodPost, Target: u.path(bOK), Chunked: true,
 				Header: withCase(g.origin.newCase()), Body: bytes.Repeat([]byte("x"), 1<<20),
 			}
-			if p.isH2() {
+			if !p.isH1() {
 				wantProblem(t, g.do(t, p, req), http.StatusRequestEntityTooLarge, "RZ-RT-003")
 				return
 			}
@@ -200,16 +201,23 @@ const settleGuard = 5 * time.Second
 func (g *gateway) headOnly(t testing.TB, p proto, req request) *response {
 	t.Helper()
 	ctx := guard(t, exchangeGuard)
-	if !p.isH2() {
+	if p.isH1() {
 		c := g.dialH1(t, p)
 		defer c.close()
 		c.write(req.h1Head(g.addr(p)))
 		return c.read(ctx, req.method())
 	}
+	if p == h3 {
+		c := g.dialH3(t)
+		defer c.close()
+		s := c.mustOpen(ctx)
+		s.must(s.writeHead(req))
+		return s.collect(ctx)
+	}
 	c := g.dialH2(t, p)
 	defer c.close()
 	id := c.newStream()
-	if err := c.writeHeaders(id, req.h2Fields(p, g.addr(p)), false); err != nil {
+	if err := c.writeHeaders(id, req.fieldList(p, g.addr(p)), false); err != nil {
 		t.Fatal(err)
 	}
 	return c.collect(ctx, id)
@@ -218,7 +226,8 @@ func (g *gateway) headOnly(t testing.TB, p proto, req request) *response {
 // caseBrokenBody checks that a client body whose framing breaks while it
 // streams never reaches the Upstream whole: an HTTP/1.1 chunk size that is
 // not hexadecimal ends the request with the connection closed and no
-// response.
+// response, and so does an HTTP/3 stream that ends within a DATA frame, with
+// H3_FRAME_ERROR (RFC 9114 section 7.1).
 func caseBrokenBody(t *testing.T, g *gateway) {
 	eachPairing(t, h1Protos(), func(t *testing.T, p proto, u upstream) {
 		id := g.origin.newCase()
@@ -236,14 +245,38 @@ func caseBrokenBody(t *testing.T, g *gateway) {
 			}
 		}
 	})
+	eachPairing(t, []proto{h3}, func(t *testing.T, _ proto, u upstream) {
+		id := g.origin.newCase()
+		c := g.dialH3(t)
+		defer c.close()
+		ctx := guard(t, exchangeGuard)
+		s := c.mustOpen(ctx)
+		s.must(s.writeHead(request{Method: http.MethodPost, Target: u.path(bOK), Header: withCase(id)}))
+		s.must(s.writeFrame(h3FrameData, []byte("hello")))
+		_, err := s.str.Write(append([]byte{h3FrameData, 10}, "world"...))
+		s.must(err)
+		s.must(s.str.Close())
+		if r := s.collect(ctx); r.Status != 0 {
+			t.Errorf("response %v to a request whose body broke, want the connection closed without one", r)
+		}
+		if code, err := c.waitEnd(ctx); err != nil || code != http3.ErrCodeFrameError {
+			t.Errorf("the connection ended with %v (%v), want H3_FRAME_ERROR", code, err)
+		}
+		for _, s := range g.origin.requests(id) {
+			if !s.Truncated {
+				t.Errorf("the origin got the broken body as a complete request, %q", s.Body)
+			}
+		}
+	})
 }
 
 // casePathConfusion checks the one normalized path: the Router and the
 // Upstream see it; %00, raw or encoded backslashes, other control bytes
 // and invalid escapes are 400 RZ-RT-017 (raw control bytes, which no
-// request line or HTTP/2 field value may carry, are refused by net/http
-// itself); a transform.request path rewrite runs under the same hardening,
-// a result it refuses being the Policy's cannot decide.
+// request line and no HTTP/2 or HTTP/3 field value may carry, are refused by
+// net/http and quic-go themselves); a transform.request path rewrite runs
+// under the same hardening, a result it refuses being the Policy's cannot
+// decide.
 func casePathConfusion(t *testing.T, g *gateway) {
 	t.Run("normalized", func(t *testing.T) {
 		eachProto(t, protos(), func(t *testing.T, p proto) {
@@ -284,8 +317,8 @@ func casePathConfusion(t *testing.T, g *gateway) {
 				}
 			}
 		})
-		// net/http refuses a raw control byte and an invalid escape in the
-		// request target before any handler.
+		// net/http and quic-go refuse a raw control byte and an invalid
+		// escape in the request target before any handler.
 		for _, target := range []string{"/up/h1/a\x01b", "/up/h1/a%zzb", "/up/h1/a%4"} {
 			eachProto(t, h1Protos(), func(t *testing.T, p proto) {
 				wantPlain(t, g.do(t, p, request{Target: target}), http.StatusBadRequest)
@@ -294,6 +327,9 @@ func casePathConfusion(t *testing.T, g *gateway) {
 				if r := g.do(t, p, request{Target: target}); !r.WasReset || r.Reset != http2.ErrCodeProtocol {
 					t.Errorf("%q: response %v, want RST_STREAM PROTOCOL_ERROR", target, r)
 				}
+			})
+			t.Run(h3.String(), func(t *testing.T) {
+				wantMalformed(t, target, g.do(t, h3, request{Target: target}))
 			})
 		}
 	})

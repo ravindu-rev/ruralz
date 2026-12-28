@@ -122,7 +122,7 @@ func TestPartitionTTL(t *testing.T) {
 	put := func(v string, d time.Duration) {
 		t.Helper()
 		f.clk.Advance(2 * time.Second)
-		w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: statestore.CacheStore{
+		w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: &statestore.CacheStore{
 			Key: ck, Names: "n", Variant: statestore.DigestOf(v), TTL: d, Entry: []byte(v), Token: 1,
 			Generation: genToken(ck.URI), Create: !created,
 		}}
@@ -154,7 +154,7 @@ func TestPartitionTTL(t *testing.T) {
 	}
 	// A fresh partition with a zero TTL still expires (1 ms).
 	other := statestore.CacheKey{URI: statestore.DigestOf("other")}
-	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: statestore.CacheStore{
+	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: &statestore.CacheStore{
 		Key: other, Variant: other.URI, Entry: []byte("x"), Token: 1, Generation: genToken(other.URI), Create: true,
 	}}
 	f.write(w)
@@ -174,7 +174,7 @@ func TestLeaseEdges(t *testing.T) {
 	gen := genToken(ck.URI)
 	lease := func(mode statestore.LeaseMode, variant statestore.Digest, token uint64, ttl time.Duration) bool {
 		t.Helper()
-		w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: statestore.CacheLease{
+		w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{
 			Key: ck, Variant: variant, Mode: mode, Token: token, Entry: []byte("fresh"), TTL: ttl, Generation: gen,
 		}}
 		f.write(w)
@@ -243,7 +243,7 @@ func TestGenerationTokenEdges(t *testing.T) {
 		return c.Lookup
 	}
 	old, bump := statestore.Token{1}, statestore.Token{2}
-	put := write(&statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: statestore.CacheStore{
+	put := write(&statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: &statestore.CacheStore{
 		Key: ck, Names: "n", Variant: v, TTL: time.Hour, Entry: []byte("e"), Token: 1,
 		Generation: old, Create: true, Received: node.Now().Add(-1500 * time.Millisecond),
 	}})

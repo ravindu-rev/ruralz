@@ -5,15 +5,20 @@ package redis
 
 import (
 	"context"
+	"io"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/redis/rueidis"
 
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // advanceUntil advances the fake clock by step every millisecond of real
-// time until done closes.
+// time until done closes. A timeout passes that way whenever the scheduler
+// lets it, so a call that must be answered gets a step of 0: no time passes.
 func (f *fixture) advanceUntil(done <-chan struct{}, step time.Duration) {
 	f.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -159,6 +164,53 @@ func TestTimeoutRacingTheReply(t *testing.T) {
 		}
 		waitFor(t, "the reply", func() bool { return f.gate.Len() == 0 })
 		f.clk.Advance(6 * time.Second)
+	}
+}
+
+// endedClient answers like rueidis when the connection ends: with an error
+// for each command that got no reply, while the writer of the connection may
+// still read the slice of all of them.
+type endedClient struct {
+	rueidis.CommandClient
+	errs     []error
+	commands []rueidis.Completed
+}
+
+func (c *endedClient) DoMulti(_ context.Context, multi ...rueidis.Completed) []rueidis.RedisResult {
+	c.commands = multi
+	out := make([]rueidis.RedisResult, len(multi))
+	for i := range out {
+		out[i] = rueidis.NewErrorResult(c.errs[i])
+	}
+	return out
+}
+
+// TestFailedCommandsAreLeftAlone checks that a trip whose connection ended
+// is recycled without its commands: the writer of the connection may still
+// read them, and would dereference a nil pointer in one that was cleared, or
+// send the command of a later trip.
+func TestFailedCommandsAreLeftAlone(t *testing.T) {
+	f := newFixture(t, fixtureOptions{})
+	f.ready()
+	for name, errs := range map[string][]error{
+		"before any reply":      {io.EOF, io.EOF},
+		"after the first reply": {nil, io.EOF},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &endedClient{CommandClient: f.d.loadClient(), errs: errs}
+			tr := f.d.getTrip()
+			tr.setShards([]*shard{f.d.single})
+			tr.cmd(0, "TIME")
+			tr.cmd(0, "INFO")
+			if tr.send(t.Context(), c) {
+				t.Error("send reports that the server answered every command")
+			}
+			sent := slices.Clone(c.commands)
+			f.d.putTrip(tr)
+			if len(sent) != 2 || !slices.Equal(c.commands, sent) {
+				t.Errorf("the commands %v became %v once the trip was recycled", sent, c.commands)
+			}
+		})
 	}
 }
 

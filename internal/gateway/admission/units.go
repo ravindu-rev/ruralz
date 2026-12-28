@@ -10,12 +10,17 @@ import (
 
 // Units is the Node's in-flight unit ceiling: one unit per request, taken
 // in ServeHTTP before anything else, plus one per parallel composition step
-// and stream pump. A full ceiling rejects at once with 503 RZ-RT-005
-// (CodeFull); nothing waits. Units is safe for concurrent use; the request
-// path costs one atomic add and one load.
+// and per GraphQL operation on a session. A full ceiling rejects at once with
+// 503 RZ-RT-005 (CodeFull); nothing waits. The units of long-lived operations
+// count in the ceiling like any other and, besides, in a share of it, so open
+// streams and sessions never take the units ordinary requests need. Units is
+// safe for concurrent use; the request path costs one atomic add and one
+// load.
 type Units struct {
 	n       atomic.Int64
 	ceiling atomic.Int64
+	// longLived counts the units, among n, of long-lived operations.
+	longLived atomic.Int64
 
 	mu       sync.Mutex // serializes ceiling recomputation
 	limit    int64
@@ -62,10 +67,31 @@ func (u *Units) Release(k int64) {
 	}
 }
 
+// EnterLongLived moves one unit the caller holds into the share of long-lived
+// operations, percent of the effective ceiling (limits.maxLongLivedPercent),
+// until LeaveLongLived. It moves nothing and returns false when the share is
+// full: the operation is refused with CodeFull, and its unit released as any
+// other. As with TryAcquire, a refusal never waits and errs toward shedding.
+func (u *Units) EnterLongLived(percent int) bool {
+	if u.longLived.Add(1) <= u.ceiling.Load()*int64(percent)/100 {
+		return true
+	}
+	u.longLived.Add(-1)
+	return false
+}
+
+// LeaveLongLived takes the unit of an operation that ends out of the share,
+// before Release gives the unit itself back.
+func (u *Units) LeaveLongLived() { u.longLived.Add(-1) }
+
+// LongLived returns the units long-lived operations hold now, biased upward
+// as InUse is.
+func (u *Units) LongLived() int64 { return max(0, u.longLived.Load()) }
+
 // SetExternal lowers the ceiling by n units, the in-flight units the other
-// process reported during a handover; 0 restores the full ceiling when the
-// other process exits. Units already held are kept: the lowered ceiling
-// applies to new acquisitions.
+// process reported during a handover, and the share of long-lived operations
+// with it; 0 restores the full ceiling when the other process exits. Units
+// already held are kept: the lowered ceiling applies to new acquisitions.
 func (u *Units) SetExternal(n int64) {
 	u.mu.Lock()
 	defer u.mu.Unlock()

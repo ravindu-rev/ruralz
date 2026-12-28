@@ -4,6 +4,7 @@
 package body
 
 import (
+	"container/list"
 	"sync"
 	"sync/atomic"
 
@@ -19,7 +20,8 @@ const (
 	// share: gates, tees, decoded values and rewritten bodies.
 	Gate Kind = iota
 	// Stream draws from the stream share first, then from free general
-	// budget: a subscribed stream's 32 KiB before commit (M3 users).
+	// budget: a subscribed stream's 32 KiB before commit and the bytes its
+	// larger chunks take.
 	Stream
 )
 
@@ -33,7 +35,10 @@ const counterMask = 1<<32 - 1
 // down to increments), streams may hold everything free, and the reserved
 // total never exceeds the effective total. The gauge
 // ruralz_node_buffered_bytes follows every change. Budget is safe for
-// concurrent use and lock-free on the request path.
+// concurrent use and lock-free on the request path, but for an open stream
+// that waits for bytes (AwaitStream), for the text that a span keeps of a
+// sampled call to a model (ReserveCapture) and for a copy that a nearly spent
+// budget has no room for (Beside).
 type Budget struct {
 	// used packs the gate increments (high half) and stream increments
 	// (low half); one compare-and-swap changes it.
@@ -47,6 +52,17 @@ type Budget struct {
 	external int64
 
 	gauge emit.Gauge
+
+	// waiting counts waiters, the queue of streams waiting for bytes, first
+	// come first served, which waitMu guards.
+	waiting atomic.Int64
+	waitMu  sync.Mutex
+	waiters list.List
+
+	capture capture
+
+	// turn is held by the copy that runs without a reservation (Beside).
+	turn sync.Mutex
 
 	// inc1 and inc2 recycle the backing arrays of gates and tees whose
 	// capacity is exactly one or two increments (at most PoolMax), as
@@ -74,6 +90,7 @@ func (b *Budget) SetTotal(total int64) {
 	defer b.mu.Unlock()
 	b.total = max(0, total)
 	b.storeLimits()
+	b.wake()
 }
 
 // SetExternal lowers the effective total by n bytes, the buffered bytes the
@@ -85,12 +102,18 @@ func (b *Budget) SetExternal(n int64) {
 	defer b.mu.Unlock()
 	b.external = max(0, n)
 	b.storeLimits()
+	b.wake()
 }
 
 func (b *Budget) storeLimits() {
 	eff := min(max(0, b.total-b.external)/Increment, counterMask)
-	share := min(b.total/4/Increment, counterMask)
-	b.lim.Store(pack(eff, share))
+	b.lim.Store(pack(eff, StreamShareOf(b.total)/Increment))
+}
+
+// StreamShareOf returns the stream share, in bytes, of a budget of total
+// bytes: a quarter of it, rounded down to increments.
+func StreamShareOf(total int64) int64 {
+	return min(max(0, total)/4/Increment, counterMask) * Increment
 }
 
 // pack joins two counts clamped to [0, counterMask] into one word.
@@ -195,6 +218,7 @@ func (b *Budget) release(kind Kind, k int64, s emit.Stripe) {
 		b.used.Add(^(uint64(k)<<32 - 1))
 	}
 	b.record(-k, s)
+	b.wake()
 }
 
 // record adds k increments to the gauge on the caller's stripe, so the
@@ -233,9 +257,39 @@ func (b *Budget) recycle(a []byte) {
 	}
 }
 
+// Beside runs move, which copies an array of n bytes into a larger one, reserved
+// already, that takes its place. Until the copy is done both are in use, so the n
+// bytes are reserved of kind while move runs. Where the budget has no room for
+// them, move waits for its turn instead: one copy at a time on the whole Node goes
+// without. So a body that the budget has room for passes, whatever its size, and
+// what the Node holds is never more than one array above what is reserved. move
+// must not wait for anything itself.
+func (b *Budget) Beside(kind Kind, n int64, s emit.Stripe, move func()) {
+	k := increments(n)
+	if b.reserve(kind, k, s) {
+		defer b.release(kind, k, s)
+	} else {
+		b.turn.Lock()
+		defer b.turn.Unlock()
+	}
+	move()
+}
+
+// enlarge gives the bytes of *a, an array obtained from array of *held increments,
+// one with more increments, which the caller reserved.
+func (b *Budget) enlarge(a *[]byte, held *int64, more int64, s emit.Stripe) {
+	had := *held
+	*held += more
+	b.Beside(Gate, had*Increment, s, func() {
+		old := *a
+		*a = append(b.array(*held*Increment), old...)
+		b.recycle(old)
+	})
+}
+
 // ReserveStream reserves n bytes for a subscribed stream (rounded up to
-// increments) from the stream share, then from free general budget (M3
-// users); ErrBudget when neither covers it. The gauge records the change
+// increments) from the stream share, then from free general budget;
+// ErrBudget at once when neither covers it. The gauge records the change
 // on the stream's stripe s. The caller returns the same n with
 // ReleaseStream.
 func (b *Budget) ReserveStream(n int64, s emit.Stripe) error {
@@ -245,14 +299,16 @@ func (b *Budget) ReserveStream(n int64, s emit.Stripe) error {
 	return nil
 }
 
-// ReleaseStream returns a reservation of n bytes made by ReserveStream,
-// recorded on stripe s.
+// ReleaseStream returns n bytes of what ReserveStream or AwaitStream
+// reserved, recorded on stripe s.
 func (b *Budget) ReleaseStream(n int64, s emit.Stripe) { b.release(Stream, increments(n), s) }
 
 // Account charges one holder's bytes to a Budget in increments: the
-// per-request decoded values and rewritten bodies, a stream's chunks. The
-// zero value is unbound and refuses every reservation; Bind sets the
-// budget. An Account is used by one goroutine at a time.
+// per-request decoded values and rewritten bodies, a stream's chunks. Its holder
+// reserves what it is about to use, at the size that the allocator gives it, so
+// an Account is the budget of the readers and writers of JSON (jsonval.Budget,
+// expr.Budget). The zero value is unbound and refuses every reservation; Bind
+// sets the budget. An Account is used by one goroutine at a time.
 type Account struct {
 	b      *Budget
 	kind   Kind
@@ -290,16 +346,6 @@ func (a *Account) Reserve(n int64) error {
 	return nil
 }
 
-// ReserveDecoded charges a decoded value of built bytes whose body arrived
-// under rawLimit: ErrTooLarge past DecodedCap(rawLimit) (413 RZ-RT-003,
-// 502 RZ-UP-010 or RZ-RT-015 by side), else Reserve.
-func (a *Account) ReserveDecoded(built, rawLimit int64) error {
-	if built > DecodedCap(rawLimit) {
-		return ErrTooLarge
-	}
-	return a.Reserve(built)
-}
-
 // Release uncharges n bytes (at most what is charged) and returns the
 // increments no longer needed.
 func (a *Account) Release(n int64) {
@@ -313,6 +359,33 @@ func (a *Account) Release(n int64) {
 		a.held = keep
 	}
 }
+
+// Move charges n of the bytes charged to a to another account instead, which is
+// bound to the same budget in the same way. What a holds for them stays reserved
+// all the time; the two may need one increment more than a did, and ErrBudget says
+// that the budget has none, changing nothing.
+func (a *Account) Move(n int64, to *Account) error {
+	n = min(n, a.n)
+	if n <= 0 {
+		return nil
+	}
+	keep, need := increments(a.n-n), increments(to.n+n)-to.held
+	free := a.held - keep
+	if need > free {
+		if a.b == nil || !a.b.reserve(a.kind, need-free, a.stripe) {
+			return ErrBudget
+		}
+	} else if free > need {
+		a.b.release(a.kind, free-need, a.stripe)
+	}
+	a.n, a.held = a.n-n, keep
+	to.n, to.held = to.n+n, to.held+need
+	return nil
+}
+
+// Beside is Budget.Beside for an array of a's holder, which charged the larger one
+// that takes its place to a.
+func (a *Account) Beside(n int64, move func()) { a.b.Beside(a.kind, n, a.stripe, move) }
 
 // ReleaseAll uncharges everything, keeping the binding.
 func (a *Account) ReleaseAll() {

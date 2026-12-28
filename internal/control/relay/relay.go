@@ -10,9 +10,11 @@
 // Each object is fetched once per replica, from a registry of the
 // registries[] allowlist, into a disk cache keyed by digest, so the pulls
 // of a fleet end at Ruralz Control; what no recorded Revision names any
-// more is evicted. The relay checks every digest and no signature: a Node
-// verifies both, as it verifies a registry pull, so a replica that serves
-// other content only makes the pull fail.
+// more is evicted. The files those Revisions pin by digest come from no
+// registry but from the content store, through the same cache. The relay
+// checks every digest and no signature: a Node verifies both, as it verifies
+// a registry pull, so a replica that serves other content only makes the pull
+// fail.
 package relay
 
 import (
@@ -42,6 +44,9 @@ const Prefix = "/v2/"
 const (
 	// MaxFetches is how many registry requests a replica has in flight.
 	MaxFetches = 8
+	// MaxReads is how many pinned files a replica reads from the content
+	// store at once, each whole in memory.
+	MaxReads = 2
 	// ListingAge is how long a listing of an artifact's signatures answers
 	// before the registry is asked again.
 	ListingAge = time.Minute
@@ -69,6 +74,7 @@ var (
 type Store interface {
 	View(fn func(controlstore.View)) error
 	Changed() <-chan struct{}
+	Content(ctx context.Context, d controlstore.Digest) (controlstore.Object, error)
 }
 
 // Meter is what the relay needs of the replica's metric registry.
@@ -79,7 +85,8 @@ type Meter interface {
 
 // Options configure a Relay.
 type Options struct {
-	// Store holds the recorded Revisions and the enrolled Nodes. Required.
+	// Store holds the recorded Revisions with the files they pin, and the
+	// enrolled Nodes. Required.
 	Store Store
 	// Admit returns the enrolled Node a request's client certificate
 	// names, or why it is refused: the Control Stream's own check.
@@ -108,8 +115,9 @@ type Relay struct {
 	cache    *cache
 	retained *retained
 	met      metrics
-	// slots holds one entry per registry request in flight.
-	slots chan struct{}
+	// slots holds one entry per registry request in flight, and reads one
+	// per pinned file being read from the content store.
+	slots, reads chan struct{}
 
 	mu        sync.Mutex
 	artifacts map[string]*artifact
@@ -124,7 +132,7 @@ func New(o Options) (*Relay, error) {
 		return nil, errors.New("relay: New needs a store, an admission check, a registry client, a directory and a meter")
 	}
 	r := &Relay{
-		o: o, clk: o.Clock, log: o.Logger, retained: newRetained(), slots: make(chan struct{}, MaxFetches),
+		o: o, clk: o.Clock, log: o.Logger, retained: newRetained(), slots: make(chan struct{}, MaxFetches), reads: make(chan struct{}, MaxReads),
 		artifacts: map[string]*artifact{}, flights: map[string]*flight{},
 	}
 	if r.clk == nil {
@@ -174,33 +182,34 @@ func (r *Relay) Run(ctx context.Context) {
 }
 
 // generation returns a number that changes with the artifacts the recorded
-// Revisions name.
+// Revisions name and the files they pin.
 func (r *Relay) generation() (uint64, error) {
 	_, gen, err := r.names()
 	return gen, err
 }
 
-// names returns every artifact a recorded Revision names.
-func (r *Relay) names() ([]signing.Reference, uint64, error) {
-	var refs []signing.Reference
+// names returns every artifact a recorded Revision names, and every file one
+// pins.
+func (r *Relay) names() (offer, uint64, error) {
+	var all offer
 	var gen uint64
 	var rerr error
-	if err := r.o.Store.View(func(v controlstore.View) { refs, gen, rerr = r.retained.all(v) }); err != nil {
-		return nil, 0, fmt.Errorf("relay: read the Control Store: %w", err)
+	if err := r.o.Store.View(func(v controlstore.View) { all, gen, rerr = r.retained.all(v) }); err != nil {
+		return offer{}, 0, fmt.Errorf("relay: read the Control Store: %w", err)
 	}
-	return refs, gen, rerr
+	return all, gen, rerr
 }
 
 // evict removes from the cache what no recorded Revision leads to: every
-// object that is neither an artifact's nor one of its signatures'. An
-// object evicted while a request needs it is fetched again.
+// object that is neither an artifact's, nor one of its signatures', nor a
+// pinned file. An object evicted while a request needs it is fetched again.
 func (r *Relay) evict() error {
-	refs, _, err := r.names()
+	all, _, err := r.names()
 	if err != nil {
 		return err
 	}
-	keep, listings := map[revision.Digest]bool{}, map[string]bool{}
-	for _, ref := range refs {
+	keep, listings := all.files, map[string]bool{}
+	for _, ref := range all.artifacts {
 		a := r.artifact(ref)
 		listings[a.name] = true
 		a.objects(func(d revision.Digest) { keep[d] = true })

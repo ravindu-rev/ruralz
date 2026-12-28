@@ -1,0 +1,66 @@
+rate limited: mistral chat: 429
+  {"object":"error","message":"Rate limit exceeded","type":"rate_limited","param":null,"code":"1300","raw_status_code":429}
+spend capped: mistral chat: 402
+  {"object":"error","message":"Customer monthly spending limit reached. Increase your limit to restore access.","type":"billing_customer_monthly_spending_limit_reached","param":null,"code":"2300","raw_status_code":402}
+spend capped: mistral chat: 402
+  {"object":"error","message":"Out of credits. Top up your balance to restore access.","type":"billing_wallet_depleted","param":null,"code":"2308","raw_status_code":402}
+overloaded: mistral chat: 429
+  {"object":"error","message":"Not enough capacity available for this request, please retry later.","type":"backend_out_of_capacity","param":null,"code":"3505","raw_status_code":429}
+broken: mistral chat: 500
+  {"object":"error","message":"Service unavailable.","type":"internal_server_error","param":null,"code":"1000","raw_status_code":500}
+broken: mistral chat: 503
+  {"object":"error","message":"Internal server error","type":"unreachable_backend","param":null,"code":"1100","raw_status_code":503}
+unauthenticated: mistral chat: 401
+  {"detail":"Invalid API Key"}
+forbidden: mistral chat: 403
+  {"object":"error","message":"Organization is inactive.","type":"billing_organization_inactive","param":null,"code":"2305","raw_status_code":403}
+unknown model: mistral chat: 400
+  {"object":"error","message":"Invalid model.","type":"invalid_model","param":null,"code":"1500","raw_status_code":400}
+unknown endpoint: mistral chat: 404
+  {"detail":"Not Found"}
+context exceeded: mistral chat: 400
+  {"object":"error","message":"Prompt exceeds the maximum context length","type":"invalid_request_prompt_too_long","param":null,"code":"3059","raw_status_code":400}
+invalid: mistral chat: 422
+  {"detail":[{"type":"value_error","loc":["body"],"msg":"Extra inputs are not permitted"}]}
+invalid: mistral chat: 400
+  {"object":"error","message":"Invalid arguments","type":"invalid_request_invalid_args","param":null,"code":"3051","raw_status_code":400}
+rate limited: mistral chat stream:
+  data: {"id":"cmpl-000000000000000000000014","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],"usage":null}
+  
+  data: [DONE]
+spend capped: mistral chat stream:
+  data: {"id":"cmpl-000000000000000000000015","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],"usage":null}
+  
+  data: [DONE]
+overloaded: mistral chat stream:
+  data: {"id":"cmpl-000000000000000000000016","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],"usage":null}
+  
+  data: [DONE]
+broken: mistral chat stream:
+  data: {"id":"cmpl-000000000000000000000017","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],"usage":null}
+  
+  data: [DONE]
+unauthenticated: mistral chat stream:
+  data: {"id":"cmpl-000000000000000000000018","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],"usage":null}
+  
+  data: [DONE]
+forbidden: mistral chat stream:
+  data: {"id":"cmpl-000000000000000000000019","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],"usage":null}
+  
+  data: [DONE]
+unknown model: mistral chat stream:
+  data: {"id":"cmpl-000000000000000000000020","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],"usage":null}
+  
+  data: [DONE]
+unknown endpoint: mistral chat stream:
+  data: {"id":"cmpl-000000000000000000000021","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],"usage":null}
+  
+  data: [DONE]
+context exceeded: mistral chat stream:
+  data: {"id":"cmpl-000000000000000000000022","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],"usage":null}
+  
+  data: [DONE]
+invalid: mistral chat stream:
+  data: {"id":"cmpl-000000000000000000000023","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],"usage":null}
+  
+  data: [DONE]

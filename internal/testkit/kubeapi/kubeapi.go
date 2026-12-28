@@ -20,11 +20,22 @@
 // times the server sets. It checks none against its
 // CustomResourceDefinition.
 //
+// Define changes the CustomResourceDefinitions themselves as kubectl does,
+// and a client reads one and patches it. The server then serves the versions
+// they name and stores each object in the one marked for storage. In
+// any other version it serves an object as spec.conversion says: with another
+// apiVersion, or as the webhook of a Service answers, which it calls and
+// holds to the contract as an API server does, one object at a time
+// (Conversions). It keeps the rules of the API that whoever changes
+// spec.conversion depends on: which conversion is valid, who owns a field, and
+// what each of kubectl's ways to apply a file leaves of another's fields.
+//
 // It is plain JSON over net/http and links no Kubernetes module, which
 // stay in internal/kube.
 package kubeapi
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -34,6 +45,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -57,6 +69,12 @@ const (
 // maxBody bounds a request body, as the API server's own limit does.
 const maxBody = 3 << 20
 
+// Content types of a patch: a server-side apply and a JSON merge patch.
+const (
+	applyPatch = "application/apply-patch+yaml"
+	mergePatch = "application/merge-patch+json"
+)
+
 // errCut ends a request whose client went before its body was whole.
 var errCut = errors.New("kubeapi: the request body was cut off")
 
@@ -68,9 +86,12 @@ type Options struct {
 	Listener net.Listener
 	// Kinds are the custom objects the server serves.
 	Kinds []Kind
-	// Now is the server's clock, by which it dates custom objects; nil is
-	// time.Now.
+	// Now is the server's clock, by which it dates custom objects and
+	// verifies the certificate of a webhook; nil is time.Now.
 	Now func() time.Time
+	// Services connects to a port of a Service, for the webhooks that
+	// definitions name; nil reaches none.
+	Services func(ctx context.Context, namespace, name string, port int) (net.Conn, error)
 }
 
 // Rule grants verbs on a resource, on every object or on the named ones;
@@ -122,10 +143,16 @@ type Server struct {
 	caPEM []byte
 	done  chan struct{}
 	now   func() time.Time
-	// kinds are the custom kinds by group, version and plural.
-	kinds map[string]Kind
+	// static are the kinds of Options, by group, version and plural.
+	static   map[string]Kind
+	services func(ctx context.Context, namespace, name string, port int) (net.Conn, error)
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// kinds are the custom kinds by group, version and plural, replaced as a
+	// whole when a definition changes, and epochs count the changes of each.
+	kinds   map[string]Kind
+	epochs  map[string]int
+	calls   []Conversion
 	version uint64
 	changed chan struct{}
 	// objects are by resource and name, custom ones by Kind.in.
@@ -182,7 +209,8 @@ func New(o Options) (*Server, error) {
 		kinds[k.apiVersion()+"/"+k.Plural] = k
 	}
 	s := &Server{
-		ns: o.Namespace, ln: ln, caPEM: ca.CertPEM, done: make(chan struct{}), now: o.Now, kinds: kinds,
+		ns: o.Namespace, ln: ln, caPEM: ca.CertPEM, done: make(chan struct{}), now: o.Now, static: kinds, kinds: kinds,
+		services: o.Services, epochs: map[string]int{},
 		objects:  map[string]map[string]map[string]any{Pods: {}, Secrets: {}, ConfigMaps: {}},
 		accounts: map[string]string{}, rules: map[string][]Rule{}, changed: make(chan struct{}),
 	}
@@ -566,7 +594,10 @@ func (s *Server) served() map[string]map[string]string {
 		"rbac.authorization.k8s.io/v1": {
 			"rolebindings": "RoleBinding", "roles": "Role", "/clusterrolebindings": "ClusterRoleBinding", "/clusterroles": "ClusterRole",
 		},
+		definitionsVersion: {"/" + Definitions: definitionKind},
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, k := range s.kinds {
 		if out[k.apiVersion()] == nil {
 			out[k.apiVersion()] = map[string]string{}
@@ -580,6 +611,22 @@ func (s *Server) served() map[string]map[string]string {
 	return out
 }
 
+// newest orders groups and versions as the API server prefers them: a stable
+// version before a beta, and a beta before an alpha.
+func newest(a, b string) int {
+	stage := func(gv string) int {
+		switch {
+		case strings.Contains(gv, "alpha"):
+			return 2
+		case strings.Contains(gv, "beta"):
+			return 1
+		default:
+			return 0
+		}
+	}
+	return cmp.Or(cmp.Compare(stage(a), stage(b)), cmp.Compare(b, a))
+}
+
 // discovery returns the answer to a version or discovery request, and
 // whether path is one.
 func (s *Server) discovery(path string) (map[string]any, bool) {
@@ -589,12 +636,15 @@ func (s *Server) discovery(path string) (map[string]any, bool) {
 	case "/api":
 		return map[string]any{"kind": "APIVersions", "versions": []any{"v1"}}, true
 	case "/apis":
-		groups := []any{}
-		for gv := range s.served() {
+		versions := map[string][]any{}
+		for _, gv := range slices.SortedFunc(maps.Keys(s.served()), newest) {
 			if name, version, ok := strings.Cut(gv, "/"); ok {
-				v := map[string]any{"groupVersion": gv, "version": version}
-				groups = append(groups, map[string]any{"name": name, "versions": []any{v}, "preferredVersion": v})
+				versions[name] = append(versions[name], map[string]any{"groupVersion": gv, "version": version})
 			}
+		}
+		groups := []any{}
+		for name, v := range versions {
+			groups = append(groups, map[string]any{"name": name, "versions": v, "preferredVersion": v[0]})
 		}
 		return map[string]any{"kind": "APIGroupList", "apiVersion": "v1", "groups": groups}, true
 	}
@@ -622,6 +672,10 @@ func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, err
 	if isCustom {
 		req.Resource, req.Name, req.Namespace = c.resource(), c.name, c.namespace
 	}
+	name, isDefinition := strings.CutPrefix(r.URL.Path, "/apis/"+definitionsVersion+"/"+Definitions+"/")
+	if isDefinition {
+		req.Resource, req.Name = Definitions, name
+	}
 	s.mu.Lock()
 	known := slices.Contains([]string{Pods, Secrets, ConfigMaps}, req.Resource)
 	req.Account = s.accounts[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
@@ -633,16 +687,16 @@ func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, err
 	if body, ok := s.discovery(r.URL.Path); ok && r.Method == http.MethodGet {
 		return http.StatusOK, body, nil
 	}
-	if !isCustom && (!ok || !known || strings.Contains(req.Name, "/")) {
+	if !isCustom && !isDefinition && (!ok || !known || strings.Contains(req.Name, "/")) {
 		return 0, nil, fail(http.StatusNotFound, "the server could not find the requested resource")
 	}
 	var body map[string]any
 	switch {
 	case isCustom && r.Method == http.MethodGet && !c.status && c.name == "" && r.URL.Query().Get("watch") == "true":
 		req.Verb = "watch"
-	case isCustom && r.Method == http.MethodPatch && c.status:
+	case r.Method == http.MethodPatch && (isDefinition || isCustom && c.status):
 		req.Verb = "patch"
-	case isCustom && (r.Method != http.MethodGet || c.status):
+	case isDefinition && r.Method != http.MethodGet, isCustom && (r.Method != http.MethodGet || c.status):
 		return 0, nil, fail(http.StatusMethodNotAllowed, "the server does not allow this method on the requested resource")
 	case r.Method == http.MethodGet && req.Name == "":
 		req.Verb = "list"
@@ -656,11 +710,14 @@ func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, err
 		return 0, nil, fail(http.StatusMethodNotAllowed, "the server does not allow this method on the requested resource")
 	}
 	if req.Verb == "create" || req.Verb == "update" || req.Verb == "patch" {
-		want := "application/json"
+		want := []string{"application/json"}
 		if req.Verb == "patch" {
-			want = "application/apply-patch+yaml"
+			want = []string{applyPatch}
 		}
-		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, want) {
+		if isDefinition {
+			want = append(want, mergePatch)
+		}
+		if ct := r.Header.Get("Content-Type"); !slices.ContainsFunc(want, func(t string) bool { return strings.HasPrefix(ct, t) }) {
 			return 0, nil, fail(http.StatusUnsupportedMediaType, "content type %q", ct)
 		}
 		b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
@@ -687,10 +744,13 @@ func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, err
 	if before != nil {
 		before(*req)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if isCustom {
 		return s.answerCustom(r, *req, c, body)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if isDefinition && req.Verb == "patch" {
+		return s.patchDefinition(r, name, body)
 	}
 	switch req.Verb {
 	case "list":

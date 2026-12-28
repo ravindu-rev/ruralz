@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
@@ -35,10 +36,15 @@ var errNoProbeTarget = errors.New("upstream: probe target is not in the active E
 // snapshot whose Revision holds the Upstream references it; the last
 // reference closes it.
 type runtime struct {
-	m       *Manager
+	m *Manager
+	// name is the Upstream's, or Config.Runtime.
 	name    string
 	tracker *health.Tracker
 	res     *resilience.Runtime
+	// shared holds the gauges of an Upstream with several runtimes, and parts
+	// what this one adds to them; nil for the only runtime of an Upstream.
+	shared *shared
+	parts  []*part
 	// live counts the activated Sets not yet closed that hold the runtime:
 	// the live snapshots /debug/upstreams lists it for. Guarded by
 	// Manager.mu.
@@ -94,9 +100,9 @@ type balancerEntry struct {
 // health policy, attached to the Node's Prober. Active checks start at
 // activation (SetPolicy), when the Upstream they probe through is active.
 func newRuntime(m *Manager, st *settings) *runtime {
-	rt := &runtime{m: m, name: st.name, table: &table{}, tls: map[string]*tlsEntry{}}
+	rt := &runtime{m: m, name: st.runtime, table: &table{}, tls: map[string]*tlsEntry{}}
 	rt.tracker = health.NewTracker(health.Config{
-		Upstream:       st.name,
+		Upstream:       st.runtime,
 		Clock:          m.clk,
 		Passive:        st.passive,
 		MaxConnections: st.res.Bulkhead.MaxConnections,
@@ -209,24 +215,25 @@ func (rt *runtime) dropPoolLocked(st *epState, e *tlsEntry) {
 }
 
 // poolFor returns st's pool of e, building it on first use (once per
-// Endpoint and TLS setting).
+// Endpoint and TLS setting), held for an attempt that ends with pool.done.
 func (rt *runtime) poolFor(st *epState, e *tlsEntry) *pool {
-	if p := st.pools.Load().find(e); p != nil {
+	if p := st.pools.Load().find(e); p != nil && p.take() {
 		return p
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	l := st.pools.Load()
-	if p := l.find(e); p != nil {
+	if p := l.find(e); p != nil && p.take() {
 		return p
 	}
 	p := newPool(rt, st, e)
 	if st.removed.Load() || e.refs <= 0 || rt.closed {
 		// An attempt that selected the Endpoint just before it left keeps a
 		// pool of its own, closed when it ends.
-		p.retired.Store(true)
+		p.state.Store(poolRetired | 1)
 		return p
 	}
+	p.state.Store(1)
 	next := &poolList{pools: append(slices.Clip(l.list()), p)}
 	st.pools.Store(next)
 	return p
@@ -303,6 +310,12 @@ func (rt *runtime) activate(u *Upstream) {
 	src := rt.provider
 	rt.mu.Unlock()
 
+	if rt.shared != nil {
+		rt.shared.use(u.handles)
+		for _, p := range rt.parts {
+			p.join()
+		}
+	}
 	rt.target.Store(&probeTarget{up: u, scheme: u.scheme, tls: u.tls})
 	rt.metrics.Store(u.metrics)
 	// The handles switch before the policy, so the first probe of a newly
@@ -330,6 +343,23 @@ func (rt *runtime) activate(u *Upstream) {
 	}
 	for s := range rt.pool {
 		publish(m.PoolConnections[s], &rt.pool[s])
+	}
+}
+
+// silence ends what rt writes on the gauges of its Upstream, which the
+// runtimes that a newly activated snapshot has for that name write from now
+// on. Requests on older snapshots still end on rt.
+func (rt *runtime) silence() {
+	rt.metrics.Store(nil)
+	rt.tracker.SetMetrics(nil)
+	rt.mu.Lock()
+	src := rt.provider
+	rt.mu.Unlock()
+	if src != nil {
+		src.SetMetrics(nil)
+	}
+	for _, p := range rt.parts {
+		p.leave()
 	}
 }
 
@@ -423,9 +453,10 @@ func setGauge(g emit.Gauge, on bool) {
 	g.Set(0)
 }
 
-// probe is the runtime's health.ProbeFunc: GET path to the Endpoint on its
-// pool for the active TLS setting (the Upstream's TLS settings, the egress
-// guard), taking no bulkhead slot. The Prober judges the status.
+// probe is the runtime's health.ProbeFunc: GET path to the Endpoint, or a health
+// check of the service to that of a grpc Upstream, on its pool for the active TLS
+// setting (the Upstream's TLS settings, the egress guard), taking no bulkhead
+// slot. The Prober judges the status.
 func (rt *runtime) probe(ctx context.Context, p health.Probe) (int, error) {
 	t := rt.target.Load()
 	st, ok := rt.lookup(p.Endpoint)
@@ -434,13 +465,14 @@ func (rt *runtime) probe(ctx context.Context, p health.Probe) (int, error) {
 	}
 	pl := rt.poolFor(st, t.tls)
 	defer pl.done()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.scheme+"://"+st.net.Load().authority+p.Path, http.NoBody)
-	if err != nil {
-		return 0, fmt.Errorf("upstream: probe request: %w", err)
-	}
 	// GotConn runs on this goroutine, during RoundTrip; a transport retry on
 	// another connection moves the count.
 	var conn *trackedConn
+	defer func() {
+		if conn != nil {
+			conn.end()
+		}
+	}()
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
 		c := trackedOf(info.Conn)
 		if c == nil || !c.begin() {
@@ -451,11 +483,18 @@ func (rt *runtime) probe(ctx context.Context, p health.Probe) (int, error) {
 		}
 		conn = c
 	}}
-	req = req.WithContext(httptrace.WithClientTrace(ctx, trace))
-	resp, err := pl.tr.RoundTrip(req)
-	if conn != nil {
-		defer conn.end()
+	ctx = httptrace.WithClientTrace(ctx, trace)
+	if gp, ok := pl.tr.(*transport.Pool); ok {
+		if err := gp.Check(ctx, st.net.Load().authority, p.Service); err != nil {
+			return 0, fmt.Errorf("upstream: probe: %w", err)
+		}
+		return http.StatusOK, nil
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.scheme+"://"+st.net.Load().authority+p.Path, http.NoBody)
+	if err != nil {
+		return 0, fmt.Errorf("upstream: probe request: %w", err)
+	}
+	resp, err := pl.tr.RoundTrip(req)
 	if err != nil {
 		return 0, fmt.Errorf("upstream: probe: %w", err)
 	}

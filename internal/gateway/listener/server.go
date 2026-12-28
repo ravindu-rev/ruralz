@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/listener/h3"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -45,7 +46,7 @@ const (
 // Server's GOAWAYs at once, so the Drain shuts the shards down one at a
 // time across its jitter window and clients reconnect in K waves
 // (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md "Drain
-// timeline defaults").
+// timeline defaults"). A listener with http3 has as many HTTP/3 shards.
 const Shards = 8
 
 // newHTTPServer returns the Server of a listener of protocol p: HTTP/1.1
@@ -82,9 +83,9 @@ func newHTTPServer(p v1alpha1.ListenerProtocol, h http.Handler, errorLog slog.Ha
 	}
 }
 
-// shardGroup is the Shards servers an endpoint feeds at one time. A
-// changed client-certificate request mode replaces the whole group; a
-// group is never changed once serving.
+// shardGroup is the Shards servers an endpoint, or its HTTP/3 side, feeds
+// at one time. A changed client-certificate request mode replaces the whole
+// group; a group is never changed once serving.
 type shardGroup struct {
 	shards [Shards]*server
 }
@@ -104,19 +105,42 @@ func (g *shardGroup) offer(nc net.Conn, first uint64) bool {
 	return false
 }
 
-// server is one Server shard of an endpoint and the channel-fed listener
-// through which the endpoint's dispatching listener hands it connections.
-// A Server is never changed once serving; a new group replaces it.
+// server is one Server shard of an endpoint. A Server is never changed once
+// serving; a new group replaces it.
 type server struct {
 	ep    *endpoint
 	shard int // its position in the group, from 0 to Shards-1
-	http  *http.Server
-	ln    *shardListener
+	// http serves the connections of the TCP sockets, which the endpoint's
+	// dispatching listener hands it through ln, a channel-fed listener. Both
+	// are nil in an HTTP/3 shard.
+	http *http.Server
+	ln   *shardListener
+	// h3 serves the QUIC connections of quic, the endpoint's HTTP/3 side.
+	// Both are nil in a shard of the TCP sockets.
+	h3   *h3.Server
+	quic *quicEndpoint
 	// The fields below are guarded by Set.mu.
 	shutting bool
 	cancel   context.CancelFunc
 	// done is closed when the Server stopped after shutting down.
 	done chan struct{}
+}
+
+// stopper is how a shard's Server ends, over TCP and over QUIC.
+type stopper interface {
+	// Shutdown lets the connections finish: GOAWAY on HTTP/2 and HTTP/3. At
+	// the end of ctx it returns its error.
+	Shutdown(ctx context.Context) error
+	// Close closes every connection.
+	Close() error
+}
+
+// server returns the shard's Server.
+func (sv *server) server() stopper {
+	if sv.h3 != nil {
+		return sv.h3
+	}
+	return sv.http
 }
 
 // shardListener is the channel-fed listener of one Server shard: it hands

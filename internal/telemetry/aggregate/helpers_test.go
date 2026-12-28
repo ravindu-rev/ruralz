@@ -35,6 +35,7 @@ var (
 	_ emit.AuthDecisions    = (*authH)(nil)
 	_ emit.UpstreamAttempts = (*attemptsH)(nil)
 	_ emit.ListenerRequests = (*listenerReqH)(nil)
+	_ emit.MoneyCounter     = (*moneyH)(nil)
 )
 
 // epoch is the fake clock's start.

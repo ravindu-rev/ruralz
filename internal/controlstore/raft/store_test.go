@@ -90,8 +90,17 @@ func TestProposeRules(t *testing.T) {
 	}
 	c.propose(controlstore.Proposal{Ops: []controlstore.Op{controlstore.AcceptAnchorSet{AnchorSet: controlstore.AnchorSet{Version: 3, Epoch: 3, Signed: []byte("a")}}}})
 	rev := controlstore.Object{Kind: controlstore.KindRevision, Format: "ruralz.canonical.v1", Data: []byte("{}")}
-	c.propose(controlstore.Proposal{Content: []controlstore.Object{rev}, Ops: []controlstore.Op{
-		controlstore.RecordRevision{Revision: controlstore.RevisionRecord{Environment: "prod", Digest: rev.Digest()}},
+	pinned := controlstore.Object{Kind: controlstore.KindPinned, Format: "ruralz.pinned.v1", Data: []byte("schema")}
+	record := controlstore.RecordRevision{Revision: controlstore.RevisionRecord{Environment: "prod", Digest: rev.Digest(), Pinned: []controlstore.Digest{pinned.Digest()}}}
+	if _, err := r.store.Propose(ctx, controlstore.Proposal{Content: []controlstore.Object{rev}, Ops: []controlstore.Op{record}}); !errors.Is(err, controlstore.ErrInvalid) {
+		t.Errorf("a Revision without a file it pins = %v, want ErrInvalid", err)
+	}
+	c.propose(controlstore.Proposal{Content: []controlstore.Object{rev, pinned}, Ops: []controlstore.Op{record}})
+	// Whoever pins the bytes of another object keeps nobody from recording
+	// that object, in one entry with the pinned file or after it.
+	twin := controlstore.Object{Kind: controlstore.KindRevision, Format: "ruralz.canonical.v1", Data: pinned.Data}
+	c.propose(controlstore.Proposal{Content: []controlstore.Object{twin, pinned}, Ops: []controlstore.Op{
+		controlstore.RecordRevision{Revision: controlstore.RevisionRecord{Environment: "staging", Digest: twin.Digest(), Pinned: []controlstore.Digest{twin.Digest()}}},
 	}})
 	a := controlstore.Assignment{Cluster: "prod-eu", Environment: "prod", Digest: rev.Digest(), Fence: controlstore.Fence{Epoch: 3, Seq: 2}, Signed: []byte("s")}
 	res, err := r.store.Propose(ctx, controlstore.Proposal{Ops: []controlstore.Op{controlstore.Assign{Assignment: a}}})

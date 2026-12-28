@@ -190,6 +190,8 @@ type spanRecord struct {
 	attrs   emit.UpstreamAttrs
 	status  int
 	errType string
+	// rpc is what the span says of a call: its system, method and status.
+	rpc [3]string
 }
 
 // fakeTracer records upstream spans and injects a fixed traceparent.
@@ -241,11 +243,21 @@ func (t *fakeTracer) list() []spanRecord {
 type fakeSpan struct {
 	t     *fakeTracer
 	attrs emit.UpstreamAttrs
+	rpc   [3]string
 	ended atomic.Bool
 }
 
-func (*fakeSpan) SetAttr(string, slog.Value) {}
-func (*fakeSpan) SpanID() [8]byte            { return [8]byte{1} }
+func (*fakeSpan) Event(string, string) {}
+func (*fakeSpan) SpanID() [8]byte      { return [8]byte{1} }
+
+func (s *fakeSpan) SetAttr(key string, v slog.Value) {
+	if s.ended.Load() {
+		panic("an attribute of an ended span")
+	}
+	if i := slices.Index([]string{catalog.AttrRPCSystem, catalog.AttrRPCMethod, catalog.AttrRPCStatus}, key); i >= 0 {
+		s.rpc[i] = v.String()
+	}
+}
 
 func (s *fakeSpan) End(status int, _, errType string) {
 	if s.ended.Swap(true) {
@@ -253,7 +265,7 @@ func (s *fakeSpan) End(status int, _, errType string) {
 	}
 	s.t.mu.Lock()
 	defer s.t.mu.Unlock()
-	s.t.spans = append(s.t.spans, spanRecord{attrs: s.attrs, status: status, errType: errType})
+	s.t.spans = append(s.t.spans, spanRecord{attrs: s.attrs, status: status, errType: errType, rpc: s.rpc})
 }
 
 // hooks is a scripted snapshot.LegHooks recording every call.
@@ -271,6 +283,8 @@ type hooks struct {
 	onSign    func(leg *filter.Leg) *filter.Response
 	onHeaders func(leg *filter.Leg) (bool, *filter.Response)
 	onBody    func(leg *filter.Leg) *filter.Response
+	// keep makes the leg one with an onChunk Policy.
+	keep bool
 }
 
 func (h *hooks) record(format string, args ...any) {
@@ -301,6 +315,9 @@ func (h *hooks) BeginLeg(_ context.Context, upstream, step string) snapshot.LegR
 	h.record("begin %s %q", upstream, step)
 	return &legRun{h: h}
 }
+
+// Whole is for the callers of a leg, which are none of these tests.
+func (*hooks) Whole(context.Context, *snapshot.UpstreamResponse) {}
 
 // legRun is the LegRun of hooks.
 type legRun struct {
@@ -354,6 +371,19 @@ func (r *legRun) OnUpstreamResponseBody(ctx context.Context, leg *filter.Leg) *f
 	}
 	r.h.recordUnder(ctx, "body", leg.Attempt)
 	return resp
+}
+
+func (r *legRun) Keep(leg *filter.Leg, attempt emit.Span) bool {
+	if r.h.keep {
+		s, _ := attempt.(*fakeSpan)
+		r.h.record("keep %d %d under %d", leg.Attempt, leg.Response.StatusCode, s.attrs.Attempt)
+	}
+	return r.h.keep
+}
+
+func (r *legRun) Join(leg *filter.Leg, attempt emit.Span) {
+	s, _ := attempt.(*fakeSpan)
+	r.h.record("join %d under %d", leg.Attempt, s.attrs.Attempt)
 }
 
 func (r *legRun) End(context.Context) {

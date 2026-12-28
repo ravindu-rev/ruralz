@@ -162,7 +162,7 @@ func TestAlertedSeriesStartAtZero(t *testing.T) {
 		t.Fatalf("%d of the %d alerted series are the leader's; the rules read both kinds", leaders, len(all))
 	}
 
-	h := newHarness(t)
+	h := newGroup(t)
 	_, h.settings = auditSink(t)
 	first := h.firstServe("")
 	for _, c := range clusters {

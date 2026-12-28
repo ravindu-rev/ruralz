@@ -6,6 +6,7 @@ package exchange
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -69,12 +70,66 @@ func TestSetResponseActivation(t *testing.T) {
 	}
 }
 
+// TestUnreadReply: where no CEL field reads response.body, a response that is whole for
+// another reason, such as a signature or a guardrail, is not decoded for an expression that
+// reads something else, on the client leg and on that of an Upstream, and nothing beside it
+// is charged. A Policy that asks for its values gets them
+// (docs/architecture/02-configuration-model.md "Body buffering and limits").
+func TestUnreadReply(t *testing.T) {
+	ctx := context.Background()
+	const text = `{"n":1}`
+	for _, read := range []bool{false, true} {
+		rt := testRoute("r", snapshot.BodyNeeds{ResponseGate: true, ResponseJSON: read})
+		check := func(t *testing.T, f *fixture, x filter.Exchange) {
+			t.Helper()
+			if b, err := x.Message().Body(ctx); err != nil || string(b) != text {
+				t.Fatalf("Body() = %q, %v", b, err)
+			}
+			held := f.bud.Used()
+			v := x.Vars().Response
+			if got := v.Body != nil; got != read || v.Status != http.StatusOK {
+				t.Errorf("response has a body: %t, want %t, with the status %d", got, read, v.Status)
+			}
+			if n := f.dec.n.Load(); !read && (n != 0 || f.bud.Used() != held) {
+				t.Errorf("a body that nothing reads was decoded %d times, with %d bytes charged beside it", n, f.bud.Used()-held)
+			}
+			if v, err := x.Message().Decoded(ctx); err != nil || !reflect.DeepEqual(numbersAsText(nativeOf(t, v)), map[string]any{"n": "1"}) {
+				t.Errorf("Decoded() = %v, %v, want the values for a Policy that asks for them", nativeOf(t, v), err)
+			}
+		}
+		t.Run(fmt.Sprintf("the client response read %t", read), func(t *testing.T) {
+			f := newFixture(t)
+			x := f.routed(serverRequest(http.MethodGet, "/", "", nil), rt)
+			defer f.pool.Put(x)
+			u, _ := upstreamReply(http.StatusOK, text)
+			x.SetResponse(u)
+			if err := x.GateResponse(ctx); err != nil {
+				t.Fatal(err)
+			}
+			responder(x)
+			check(t, f, x.Exchange())
+		})
+		t.Run(fmt.Sprintf("that of a leg read %t", read), func(t *testing.T) {
+			f := newFixture(t)
+			x := f.routed(serverRequest(http.MethodGet, "/", "", nil), rt)
+			defer f.pool.Put(x)
+			l := x.Leg("orders", "")
+			defer l.Release()
+			resp, _ := upstreamResponse(http.StatusOK, text)
+			defer func() { _ = resp.Body.Close() }()
+			l.SetLeg(&filter.Leg{Upstream: "orders", Attempt: 1, Response: resp})
+			l.Enter(legPolicy(), phase.OnUpstreamResponseBody, nil)
+			check(t, f, l.Exchange())
+		})
+	}
+}
+
 // TestResponseGate checks the response gate (BodyNeeds.ResponseGate): the
 // Upstream body is read whole within limits.maxResponseBodyBytes, readable
 // and decoded in onResponse only, and Reply sends the buffered body; a
 // longer body is filter.ErrTooLarge (502 RZ-UP-010).
 func TestResponseGate(t *testing.T) {
-	rt := testRoute("r", snapshot.BodyNeeds{ResponseGate: true})
+	rt := testRoute("r", snapshot.BodyNeeds{ResponseGate: true, ResponseJSON: true})
 	t.Run("gated", func(t *testing.T) {
 		f := newFixture(t)
 		x := f.routed(serverRequest(http.MethodGet, "/", "", nil), rt)
@@ -144,7 +199,7 @@ func TestResponseSetBody(t *testing.T) {
 	x := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("r", snapshot.BodyNeeds{ResponseGate: true}))
 	defer f.pool.Put(x)
 	u, _ := upstreamReply(http.StatusOK, `{"a":1}`)
-	u.Header.Set("Content-Encoding", "gzip")
+	u.Header.Set("Content-Encoding", "identity")
 	u.Header.Set("Repr-Digest", "sha-256=:x:")
 	x.SetResponse(u)
 	ctx := context.Background()

@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // Value is the expr.Value of the CEL implementation: a read-only decoded
@@ -35,11 +37,26 @@ type Value struct {
 	isNative bool
 }
 
-// Compile-time checks that *Value implements expr.Value and expr.NestedJSON.
+// Document is the Value of a decoded JSON document, such as a body, which gives
+// its tree for reading in place (expr.Tree). A Value alone does not say so,
+// since a dyn result has no tree and an error value no document.
+type Document struct{ Value }
+
+// Compile-time checks that *Value implements expr.Value and expr.Text, and that
+// *Document is an expr.Tree beside.
 var (
-	_ expr.Value      = (*Value)(nil)
-	_ expr.NestedJSON = (*Value)(nil)
+	_ expr.Value = (*Value)(nil)
+	_ expr.Text  = (*Value)(nil)
+	_ expr.Text  = (*Document)(nil)
+	_ expr.Tree  = (*Document)(nil)
 )
+
+// NewDocument returns the Document of a decoded JSON tree, which it views as
+// FromNative does.
+func NewDocument(tree any) *Document { return &Document{treeValue(tree)} }
+
+// Tree returns the decoded tree itself. The caller must not modify it.
+func (d *Document) Tree() any { return d.native }
 
 // FromNative returns the Value of a decoded JSON tree: map[string]any,
 // []any, string, json.Number, bool or nil (a nil map or slice is null). The
@@ -48,7 +65,13 @@ var (
 // integer literal within int64 reads as CEL int, any other number as double.
 // Another Go type reads as an error wrapping ErrUnsupported.
 func FromNative(native any) *Value {
-	x := valueOf(nativeVal(native))
+	x := treeValue(native)
+	return &x
+}
+
+// treeValue returns the Value that views a decoded JSON tree.
+func treeValue(native any) Value {
+	x := *valueOf(nativeVal(native))
 	x.native, x.isNative = native, true
 	return x
 }
@@ -122,37 +145,34 @@ func (x *Value) IsNull() bool {
 // UTF-8 in a JSON string, duplicate keys and values without a JSON form
 // wrap ErrNotJSON; an error value returns its error.
 func (x *Value) AppendBody(dst []byte) ([]byte, error) {
-	if x != nil && x.isNative {
-		if s, ok := x.native.(string); ok {
-			return append(dst, s...), nil
-		}
-		return appendNative(dst, x.native, 0)
-	}
-	if err := x.Err(); err != nil {
-		return dst, err
-	}
-	switch v := x.Val().(type) {
-	case types.String:
-		return append(dst, v...), nil
-	case types.Bytes:
-		return append(dst, v...), nil
-	default:
-		return appendJSON(dst, v, 0)
-	}
+	w := writer{b: dst, grows: true, n: len(dst), most: math.MaxInt}
+	err := w.body(x)
+	return w.b, err
 }
 
-// AppendJSON appends the value as a JSON value nested in a document
-// (expr.NestedJSON): a string as a JSON string, bytes as their standard
-// base64 form in a JSON string, and anything else as AppendBody writes it,
-// with the same errors; an error value returns its error.
-func (x *Value) AppendJSON(dst []byte) ([]byte, error) {
-	if x != nil && x.isNative {
-		return appendNative(dst, x.native, 0)
+// PutBody writes what AppendBody appends into dst as far as that reaches and
+// returns how long it is in all (expr.Text), with the errors of AppendBody.
+func (x *Value) PutBody(dst []byte, most int, b expr.Budget) (int, error) {
+	w := writer{b: dst[:0:len(dst)], most: most, budget: b}
+	return w.put(w.body(x))
+}
+
+// PutJSON does the same for the value as a JSON value nested in a document: a
+// string as a JSON string, bytes as their standard base64 form in a JSON string,
+// and anything else as AppendBody writes it.
+func (x *Value) PutJSON(dst []byte, most int, b expr.Budget) (int, error) {
+	w := writer{b: dst[:0:len(dst)], most: most, budget: b}
+	return w.put(w.nested(x))
+}
+
+// put returns the length of the text that is written, or the error err of
+// writing it.
+func (w *writer) put(err error) (int, error) {
+	w.end()
+	if err != nil && !errors.Is(err, errTooLong) {
+		return 0, err
 	}
-	if err := x.Err(); err != nil {
-		return dst, err
-	}
-	return appendJSON(dst, x.Val(), 0)
+	return w.n, nil
 }
 
 // Native returns a new tree equal to the value, for code that edits
@@ -180,8 +200,8 @@ func (x *Value) Native() (any, error) {
 	}
 }
 
-// ToVal returns the CEL value of any expr.Value: a *Value directly, an
-// expr.Tree as a view of its tree in place, another implementation through
+// ToVal returns the CEL value of any expr.Value: a *Value or a *Document
+// directly, another expr.Tree as a view of its tree in place, and any other through
 // its Native tree, which copies it. A nil Value is a body that is not
 // available: an error wrapping ErrBody. An error is a new *types.Err on
 // every call.
@@ -190,6 +210,8 @@ func ToVal(v expr.Value) ref.Val {
 	case nil:
 		return errVal(errBodyUnavailable())
 	case *Value:
+		return x.Val()
+	case *Document:
 		return x.Val()
 	case expr.Tree:
 		return nativeVal(x.Tree())
@@ -231,21 +253,34 @@ func nativeVal(n any) ref.Val {
 	return errVal(fmt.Errorf("%w: %T in a JSON tree", ErrUnsupported, n))
 }
 
+// shortNumber is the longest number that numberVal gives to strconv, which
+// keeps a copy of a text that it refuses in its error.
+const shortNumber = 1 << 10
+
 // numberVal is a JSON number as CEL reads it: an integer literal within
 // int64 is int, every other number double (an out-of-range magnitude is
-// an infinity).
+// an infinity). It takes no copy of a long literal.
 func numberVal(n json.Number) ref.Val {
 	s := string(n)
 	if !validNumber(s) {
 		return errVal(fmt.Errorf("%w: malformed JSON number", ErrUnsupported))
 	}
+	if len(s) > shortNumber {
+		f, ok := jsonval.Double(s)
+		switch {
+		case ok:
+		case s[0] == '-':
+			f = math.Inf(-1)
+		default:
+			f = math.Inf(1)
+		}
+		return types.Double(f)
+	}
 	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return types.Int(i)
 	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil && !errors.Is(err, strconv.ErrRange) {
-		return errVal(fmt.Errorf("%w: malformed JSON number", ErrUnsupported))
-	}
+	// The one error that is left is ErrRange, beside an infinity.
+	f, _ := strconv.ParseFloat(s, 64)
 	return types.Double(f)
 }
 

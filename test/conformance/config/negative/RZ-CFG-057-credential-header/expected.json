@@ -1,0 +1,30 @@
+[
+  {
+    "code": "RZ-CFG-057",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 38,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "llm"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "drop-key"
+      }
+    ],
+    "message": "Policy \"drop-key\" (headers) names the credential header \"Authorization\" on an ai Upstream",
+    "hint": "an AIProvider's credentials alone authenticate to it",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 61,
+        "column": 16,
+        "message": "named in"
+      }
+    ]
+  }
+]

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
@@ -222,7 +223,7 @@ func TestPipelineErrorsBecomeConditions(t *testing.T) {
 				}
 			}
 			slices.SortFunc(sn.entries, func(a, b *entry) int { return compareIDs(a.id, b.id) })
-			files, err := assemble(t.Context(), sn.entries)
+			files, err := assemble(t.Context(), sn.entries, convert.Default())
 			if err != nil {
 				t.Fatal(err)
 			}

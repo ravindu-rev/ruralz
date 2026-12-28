@@ -5,11 +5,15 @@ package transform
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -267,6 +271,7 @@ func TestBodyUnchanged(t *testing.T) {
 func TestNullBody(t *testing.T) {
 	form := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
 	twice := http.Header{"Content-Type": {"application/json", "application/json"}}
+	list := http.Header{"Content-Type": {"application/json; x=1, text/plain"}}
 	jsonCT := jsonHeader()
 	deep := strings.Repeat("[", 65) + strings.Repeat("]", 65)
 	failing := []struct {
@@ -279,7 +284,9 @@ func TestNullBody(t *testing.T) {
 		{"duplicate names", jsonCT, `{"a": 1, "a": 2}`},
 		{"too deep", jsonCT, deep},
 		{"two Content-Type lines", twice, `{"a": 1}`},
+		{"a list of Content-Types", list, `{"a": 1}`},
 		{"invalid UTF-8", jsonCT, "{\"a\": \"\xff\"}"},
+		{"a content coding", http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"deflate"}}, `{"a": 1}`},
 	}
 	for _, tc := range failing {
 		for _, cfg := range []*v1alpha1.TransformRequestConfig{
@@ -314,6 +321,76 @@ func TestNullBody(t *testing.T) {
 	textBody := build(t, &v1alpha1.TransformRequestConfig{Body: `"<a/>"`, ContentType: ptr("text/xml"), Remove: []v1alpha1.TransformRequestRemove{reqRemove("body", "x")}}, phase.ScopeRoute)
 	x, _ = onRequest(t, jsonHeader(), `{"x": 1}`, "")
 	wantUndecided(t, "JSON operation on a built text body", textBody.Handle(context.Background(), phase.OnRequestBody, x), errTypeNullBody)
+}
+
+// TestCodedBody covers a body in a content coding, on both sides: a replace
+// without path, which would match against the coded bytes, cannot decide
+// (null_body) and leaves the message as it was, whichever media type it has,
+// while a coding of identity is none, an empty body has no content to read, and
+// a replace applies to the body that body wrote in its place.
+func TestCodedBody(t *testing.T) {
+	const in = "card 4111 1111 1111 1111"
+	masks := func(side Side, body string) any {
+		rs := []v1alpha1.Replace{pattern("", `\d{4} \d{4} \d{4} \d{4}`, "****"), literally("", "secret", "")}
+		if side == Request {
+			return &v1alpha1.TransformRequestConfig{Body: body, ContentType: ptr("text/plain"), Replace: rs, Set: []v1alpha1.TransformRequestSet{reqSet("header", "x-a", `"1"`)}}
+		}
+		return &v1alpha1.TransformResponseConfig{Body: body, ContentType: ptr("text/plain"), Replace: rs, Set: []v1alpha1.TransformResponseSet{respSet("header", "x-a", `"1"`)}}
+	}
+	for _, at := range []struct {
+		side  Side
+		scope phase.Scope
+		p     phase.Phase
+	}{
+		{Request, phase.ScopeRoute, phase.OnRequestBody},
+		{Request, phase.ScopeUpstream, phase.OnUpstreamRequest},
+		{Response, phase.ScopeUpstream, phase.OnUpstreamResponseBody},
+		{Response, phase.ScopeRoute, phase.OnResponse},
+	} {
+		for _, tc := range []struct {
+			name   string
+			coding []string
+			built  string
+			in     string
+			want   string // "" when the Policy cannot decide
+		}{
+			{name: "gzip", coding: []string{"gzip"}, in: in},
+			{name: "a coding after identity", coding: []string{"identity", "BR"}, in: in},
+			{name: "a coding the Node has never heard of", coding: []string{"x-acme"}, in: in},
+			{name: "identity", coding: []string{"identity"}, in: in, want: "card ****"},
+			{name: "none", in: in, want: "card ****"},
+			{name: "a body the Policy wrote", coding: []string{"gzip"}, built: `"secret 1234 1234 1234 1234"`, in: in, want: " ****"},
+			{name: "an empty body", coding: []string{"gzip"}, want: "-"},
+		} {
+			for _, media := range []string{"text/plain", "application/json"} {
+				name := at.p.String() + ", " + media + ", " + tc.name
+				f := build(t, masks(at.side, tc.built), at.scope)
+				h := http.Header{"Content-Type": {media}}
+				if tc.coding != nil {
+					h["Content-Encoding"] = tc.coding
+				}
+				var x *filtertest.Exchange
+				var m *message
+				if at.side == Request {
+					x, m = onRequest(t, h, tc.in, "")
+				} else {
+					x, m = onResponse(t, http.StatusOK, h, tc.in)
+				}
+				res := f.Handle(context.Background(), at.p, x)
+				if tc.want == "" {
+					wantUndecided(t, name, res, errTypeNullBody)
+					if string(m.Raw) != tc.in || m.setBodies != 0 || h.Get("X-A") != "" || !slices.Equal(h["Content-Encoding"], tc.coding) {
+						t.Errorf("%s: edited after a failure: body %q, header %v", name, m.Raw, h)
+					}
+					continue
+				}
+				wantNext(t, name, res)
+				if want := strings.TrimPrefix(tc.want, "-"); string(m.Raw) != want || h.Get("X-A") != "1" {
+					t.Errorf("%s: body %q, header %v; want %q", name, m.Raw, h, want)
+				}
+			}
+		}
+	}
 }
 
 // TestEmptyBody covers an empty body: remove, replace with path, move and
@@ -380,6 +457,58 @@ func TestContentTypeOrder(t *testing.T) {
 		if got := m.Hdr["Content-Type"]; len(got) != 1 || got[0] != tc.want {
 			t.Errorf("%s: Content-Type %q, want %q (header %v)", tc.name, got, tc.want, m.Hdr)
 		}
+	}
+}
+
+// repeating is an expression's result that holds one part of a request in many
+// places: its text is longer than any limit. It notes the highest limit that it is
+// given, and whether somebody wrote it without one.
+type repeating struct {
+	expr.Value
+	limit     int
+	unlimited bool
+}
+
+func (v *repeating) AppendBody(dst []byte) ([]byte, error) {
+	v.unlimited = true
+	return append(dst, '['), nil
+}
+
+func (v *repeating) PutBody(_ []byte, most int, _ expr.Budget) (int, error) {
+	v.limit = max(v.limit, most)
+	return most + 1, nil
+}
+
+func (v *repeating) PutJSON(dst []byte, most int, b expr.Budget) (int, error) {
+	return v.PutBody(dst, most, b)
+}
+
+// TestResultWrittenWithinOutputCap checks that the result of an expression is
+// written as far as the output cap and no further, as the body and as an entry of
+// it, and not first whole and then refused.
+func TestResultWrittenWithinOutputCap(t *testing.T) {
+	const limit = 30
+	for _, tc := range []struct {
+		name string
+		do   func(r *run) error
+	}{
+		{"body", (*run).buildBody},
+		{"set entry", func(r *run) error { return r.setBody(&op{kind: opSetBody, at: "config.set[0]"}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := &repeating{}
+			r := &run{f: &Filter{typ: "transform.request", emptyDoc: []byte("{}")}, s: &scratch{vals: []expr.Value{v}}, limit: limit, bodyVal: v, curBuf: -1, docBuf: -1}
+			r.x, _ = onRequest(t, jsonHeader(), "", "")
+			r.s.reset(r.x, limit)
+			err := tc.do(r)
+			var oe *opError
+			if !errors.As(err, &oe) || oe.kind != errTypeOutputCap {
+				t.Errorf("error = %v, want one of the output cap", err)
+			}
+			if v.limit != limit || v.unlimited {
+				t.Errorf("the result was written with the limit %d (without one: %t), want %d", v.limit, v.unlimited, limit)
+			}
+		})
 	}
 }
 

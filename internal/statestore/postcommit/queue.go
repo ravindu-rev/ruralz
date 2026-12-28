@@ -21,13 +21,16 @@ import (
 // OQ-scalability-and-distributed-state-4 (a)).
 const (
 	// NumClasses is the number of classes, statestore.ClassSettle to
-	// statestore.ClassPlugin.
-	NumClasses = 4
-	// DefaultWriters is the number of writer goroutines per Node.
+	// statestore.ClassSemantic.
+	NumClasses = 5
+	// DefaultWriters is the number of writer goroutines per Node, besides
+	// the one of the semantic class.
 	DefaultWriters = 8
 	// DefaultBatch is the most writes in one batch, and the largest
 	// Limits.Batch.
 	DefaultBatch = 64
+	// DefaultSemanticBatch is the most Semantic Cache stores in one batch.
+	DefaultSemanticBatch = 8
 	// DefaultFlush bounds the flush at Drain.
 	DefaultFlush = 5 * time.Second
 	// Turns is the length of the turn schedule.
@@ -47,29 +50,32 @@ type ClassLimit struct {
 type Limits struct {
 	// Classes holds the caps indexed by class - 1.
 	Classes [NumClasses]ClassLimit
-	// Writers is the number of writer goroutines.
+	// Writers is the number of writer goroutines, besides the one of the
+	// semantic class.
 	Writers int
-	// Batch is the most writes per batch, at most DefaultBatch.
-	Batch int
+	// Batch is the most writes per batch, at most DefaultBatch, and
+	// SemanticBatch that of the semantic class.
+	Batch, SemanticBatch int
 	// Flush bounds Close's flush.
 	Flush time.Duration
 }
 
-// DefaultLimits returns the targets: 64,000 items and 85 MiB in all.
+// DefaultLimits returns the targets: 65,600 items and 101 MiB in all.
 func DefaultLimits() Limits {
 	return Limits{
 		Classes: [NumClasses]ClassLimit{
 			{Items: 32_000, Bytes: 16 << 20}, // settle
-			{Items: 6_400, Bytes: 1 << 20},   // invalidate, the reserved 10%
+			{Items: 6_400, Bytes: 1 << 20},   // invalidate
 			{Items: 16_000, Bytes: 64 << 20}, // store
 			{Items: 9_600, Bytes: 4 << 20},   // plugin
+			{Items: 1_600, Bytes: 16 << 20},  // semantic
 		},
-		Writers: DefaultWriters, Batch: DefaultBatch, Flush: DefaultFlush,
+		Writers: DefaultWriters, Batch: DefaultBatch, SemanticBatch: DefaultSemanticBatch, Flush: DefaultFlush,
 	}
 }
 
-// withDefaults fills zero fields from DefaultLimits and clamps Batch to
-// DefaultBatch, which a batch's bit set relies on.
+// withDefaults fills zero fields from DefaultLimits and clamps both batches
+// to DefaultBatch, which a batch's bit set relies on.
 func (l Limits) withDefaults() Limits {
 	def := DefaultLimits()
 	for i := range l.Classes {
@@ -86,6 +92,9 @@ func (l Limits) withDefaults() Limits {
 	if l.Batch <= 0 || l.Batch > DefaultBatch {
 		l.Batch = def.Batch
 	}
+	if l.SemanticBatch <= 0 || l.SemanticBatch > DefaultBatch {
+		l.SemanticBatch = def.SemanticBatch
+	}
 	if l.Flush <= 0 {
 		l.Flush = def.Flush
 	}
@@ -95,17 +104,40 @@ func (l Limits) withDefaults() Limits {
 // ItemOverhead returns the fixed retained memory of one queued write: the
 // statestore.Write the queue holds and its slot in the class ring, read
 // as Go type sizes with reflect.
-func ItemOverhead() int64 {
-	n := reflect.TypeOf((*statestore.Write)(nil)).Elem().Size() + reflect.TypeOf((*item)(nil)).Elem().Size()
-	return int64(n) //nolint:gosec // G115: two Go type sizes, far below 2^63
+func ItemOverhead() int64 { return sizeOf[statestore.Write]() + sizeOf[item]() }
+
+// sizeOf returns the Go type size of T.
+func sizeOf[T any]() int64 {
+	return int64(reflect.TypeFor[T]().Size()) //nolint:gosec // G115: a Go type size, far below 2^63
 }
 
 // Size returns the retained memory w counts against its class's byte cap
-// ("Post-commit write queue"): ItemOverhead plus the bytes its key and
-// payload hold, a refund's Quota name, a store's Vary names and entry, and
-// a lease's entry. Byte slices count by capacity, the memory they keep.
+// ("Post-commit write queue"): ItemOverhead plus what the write holds, a
+// refund's Quota name, a settlement with its charges and their counters'
+// names, a cache store with its Vary names and entry, a lease with its
+// entry, a Plugin's key, and a Semantic Cache store with its names, vector
+// and completion. Slices count by capacity, the memory they keep.
 func Size(w *statestore.Write) int64 {
-	return ItemOverhead() + int64(len(w.Refund.Name)+len(w.Cache.Names)+cap(w.Cache.Entry)+cap(w.Lease.Entry))
+	n := ItemOverhead() + int64(len(w.Refund.Name)+len(w.Plugin.Key))
+	if c := w.Cache; c != nil {
+		n += sizeOf[statestore.CacheStore]() + int64(len(c.Names)+cap(c.Entry))
+	}
+	if l := w.Lease; l != nil {
+		n += sizeOf[statestore.CacheLease]() + int64(cap(l.Entry))
+	}
+	if s := w.Settle; s != nil {
+		n += sizeOf[statestore.Settlement]() + int64(cap(s.Charges))*sizeOf[statestore.BudgetCharge]()
+		for i := range s.Charges {
+			c := &s.Charges[i]
+			n += int64(len(c.Quota) + len(c.Policy) + len(c.Unit))
+		}
+	}
+	if s := w.Semantic; s != nil {
+		x := &s.Key.Index
+		n += sizeOf[statestore.SemanticStore]() + int64(cap(s.Vector))*sizeOf[float32]() +
+			int64(len(x.AIModel)+len(x.Provider)+len(x.Model)+cap(s.Entry.Completion)+len(s.Entry.Currency))
+	}
+	return n
 }
 
 // Target is the State Store a Binding's writes go to.
@@ -214,10 +246,11 @@ type Queue struct {
 	closing  atomic.Bool
 	finished chan struct{}
 
-	wake chan struct{} // work queued
-	idle chan struct{} // pending reached 0 while flushing
-	stop context.CancelFunc
-	wg   sync.WaitGroup
+	wake         chan struct{} // work queued for the shared writers
+	wakeSemantic chan struct{} // work queued in the semantic class
+	idle         chan struct{} // pending reached 0 while flushing
+	stop         context.CancelFunc
+	wg           sync.WaitGroup
 }
 
 // New returns a queue and starts its writers, which Close stops. ctx
@@ -243,7 +276,7 @@ func newQueue(deps statestore.Deps, lim Limits) *Queue {
 	}
 	q := &Queue{
 		clk: clk, metrics: deps.Metrics, log: logger, lim: lim,
-		finished: make(chan struct{}), wake: make(chan struct{}, 1), idle: make(chan struct{}, 1),
+		finished: make(chan struct{}), wake: make(chan struct{}, 1), wakeSemantic: make(chan struct{}, 1), idle: make(chan struct{}, 1),
 	}
 	for i := range q.classes {
 		q.classes[i].buf = make([]item, lim.Classes[i].Items)
@@ -257,8 +290,9 @@ func (q *Queue) start(ctx context.Context) {
 	wctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	q.stop = stop
 	for range q.lim.Writers {
-		q.wg.Go(func() { q.run(wctx) })
+		q.wg.Go(func() { q.run(wctx, q.lim.Batch, q.wake, q.next) })
 	}
+	q.wg.Go(func() { q.run(wctx, q.lim.SemanticBatch, q.wakeSemantic, q.nextSemantic) })
 }
 
 // Bind returns the Enqueuer of writes for t.
@@ -299,10 +333,14 @@ func (q *Queue) dropped(label int) {
 	}
 }
 
-// signal wakes one idle writer.
-func (q *Queue) signal() {
+// signal wakes one idle writer of class cl.
+func (q *Queue) signal(cl statestore.WriteClass) {
+	wake := q.wake
+	if cl == statestore.ClassSemantic {
+		wake = q.wakeSemantic
+	}
 	select {
-	case q.wake <- struct{}{}:
+	case wake <- struct{}{}:
 	default:
 	}
 }
@@ -326,7 +364,7 @@ func (q *Queue) enqueue(b *Binding, cl statestore.WriteClass, w *statestore.Writ
 	if label < 0 {
 		return false
 	}
-	if cl < statestore.ClassSettle || cl > statestore.ClassPlugin || q.closed.Load() || !b.t.Hold() {
+	if cl < statestore.ClassSettle || cl > statestore.ClassSemantic || q.closed.Load() || !b.t.Hold() {
 		q.dropped(label)
 		return false
 	}
@@ -337,7 +375,7 @@ func (q *Queue) enqueue(b *Binding, cl statestore.WriteClass, w *statestore.Writ
 		q.dropped(label)
 		return false
 	}
-	q.signal()
+	q.signal(cl)
 	return true
 }
 
@@ -361,7 +399,7 @@ func (q *Queue) Close(ctx context.Context) error {
 		q.stop()
 	}
 	q.wg.Wait()
-	if n := q.discard(); n > 0 {
+	if n := q.discard(ctx); n > 0 {
 		q.log.WarnContext(ctx, "post-commit queue closed with writes left; dropped", slog.Int("writes", n))
 	}
 	return err
@@ -390,7 +428,7 @@ func (q *Queue) flush(ctx context.Context) error {
 
 // discard drops every queued write after the writers stopped and returns
 // how many it dropped. Targets are released outside the class locks.
-func (q *Queue) discard() int {
+func (q *Queue) discard(ctx context.Context) int {
 	var buf [DefaultBatch]item
 	total := 0
 	for i := range q.classes {
@@ -400,7 +438,9 @@ func (q *Queue) discard() int {
 				break
 			}
 			for j := range n {
+				buf[j].w.Err = statestore.ErrNotAttempted
 				q.dropped(buf[j].w.Kind.WriteLabel())
+				q.observe(ctx, buf[j].w)
 				buf[j].b.t.Release()
 			}
 			clear(buf[:n])

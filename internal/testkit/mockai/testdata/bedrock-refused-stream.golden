@@ -1,0 +1,3 @@
+:event-type=messageStart :content-type=application/json :message-type=event {"role":"assistant"}
+:event-type=messageStop :content-type=application/json :message-type=event {"stopReason":"content_filtered"}
+:event-type=metadata :content-type=application/json :message-type=event {"usage":{"inputTokens":2,"outputTokens":0,"totalTokens":2,"cacheReadInputTokens":0,"cacheWriteInputTokens":0,"cacheDetails":[]},"metrics":{"latencyMs":42}}

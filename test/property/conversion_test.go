@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -24,19 +25,26 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
-	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // spokeAPIVersion is the test-only spoke apiVersion of FuzzConversion,
 // which no binary serves.
 const spokeAPIVersion = "ruralz/v0property"
 
+// conversionVersions returns the apiVersions FuzzConversion converts between:
+// ruralz/v1alpha1 and ruralz/v1beta1 through the converters every binary
+// links, and the spoke through its own.
+func conversionVersions() []string {
+	return []string{v1alpha1.APIVersion, v1beta1.APIVersion, spokeAPIVersion}
+}
+
 // FuzzConversion is the Conversion row of the Required properties: every
 // field round-trips through the hub type, and converting apiVersions
-// keeps the Revision, also through a test-only spoke apiVersion that
-// renames and moves fields both ways, so the property runs while one
-// apiVersion is served (docs/architecture/02-configuration-model.md
+// keeps the Revision, between ruralz/v1alpha1 and ruralz/v1beta1 and through
+// a test-only spoke apiVersion that renames and moves fields both ways, as
+// neither of them does (docs/architecture/02-configuration-model.md
 // "Hub-and-spoke conversion"). The spoke, ruralz/v0property, renames a
 // Route's spec.upstreams to spec.backends and an Upstream's spec.endpoints
 // to spec.targets, moves a Route's spec.timeout down into spec.timing and
@@ -44,48 +52,80 @@ const spokeAPIVersion = "ruralz/v0property"
 // ruralz/v1alpha1 schema with the same edits (spokeSchema).
 //
 // Before the seeds run, every field of the hub schema, with a generated
-// value, converts to the spoke and back unchanged. Then, for a golden
-// corpus Bundle, every render builds the same Revision after the files
-// are converted (render.Convert, as ruralz bundle render --api-version
-// converts them) to ruralz/v1alpha1, to the spoke, from the spoke back to
-// ruralz/v1alpha1, and with a random set of resources, one per file, in
-// the spoke beside the others in ruralz/v1alpha1: a Bundle may mix
-// apiVersions.
+// value, converts to each apiVersion and back unchanged, and so does every
+// field of the ruralz/v1beta1 schema to the hub. Then, for a golden corpus
+// Bundle, in ruralz/v1alpha1 or in ruralz/v1beta1, every render builds the
+// same Revision after the files are converted (render.Convert, as ruralz
+// bundle render --api-version converts them) to each apiVersion, from there
+// to ruralz/v1alpha1, and with every resource, one document per file, in a
+// random one of them: a Bundle may mix apiVersions.
 func FuzzConversion(f *testing.F) {
-	sp := spokeTools(f)
-	checkEveryField(f, sp.pipe.Converters(), tools(f).pipe.HubIndex())
+	all := versionTools(f)
+	conv := all.pipe.Converters()
+	for _, v := range conversionVersions() {
+		checkEveryField(f, conv, all.pipe.HubIndex(), v)
+	}
+	beta, ok := all.pipe.Schemas().Index(v1beta1.APIVersion)
+	if !ok {
+		f.Fatalf("no %s schema", v1beta1.APIVersion)
+	}
+	checkEveryField(f, conv, beta, convert.HubAPIVersion)
 	addBundleSeeds(f, 1)
+	addBetaSeeds(f)
 	f.Fuzz(func(t *testing.T, archive, envs []byte, seed uint64) {
-		tc, sp := tools(t), spokeTools(t)
-		m := newMemBundle(corpus.ParseArchive(archive).Files, envs)
-		renders := tc.renders(t, m)
-		want := tc.digests(t, m, renders)
+		tc, all := tools(t), versionTools(t)
+		m := newMemBundle(archive, envs)
+		renders := all.renders(t, m)
+		want := all.digests(t, m, renders)
 		if !slices.ContainsFunc(want, func(d string) bool { return d != "" }) {
 			t.Skip("no render of the Bundle builds: the negative corpus covers invalid input")
 		}
-		src, ok := tc.parseSource(t, m)
+		src, ok := all.parseSource(t, m)
 		if !ok {
 			t.Skip("stages A to C refuse the Bundle")
 		}
 		check := func(name string, p *toolchain, files map[string][]byte) {
 			t.Helper()
-			if got := p.digests(t, m.withFiles(files), renders); !slices.Equal(got, want) {
+			if got := p.digests(t, m.withDocuments(t, src, files), renders); !slices.Equal(got, want) {
 				t.Fatalf("%s: the renders %q build %q, want %q\n%s", name, renders, got, want, dumpFiles(files))
 			}
 		}
-		check("converted to "+v1alpha1.APIVersion, tc, convertFiles(t, src, v1alpha1.APIVersion, tc.pipe.Converters()))
-		spoke := convertFiles(t, src, spokeAPIVersion, sp.pipe.Converters())
-		if usesHubNames(t, spoke) {
-			t.Fatalf("the spoke files keep a renamed or moved hub field:\n%s", dumpFiles(spoke))
+		conv := all.pipe.Converters()
+		for _, v := range conversionVersions() {
+			files := convertFiles(t, src, v, conv)
+			if why := notIn(t, files, v); why != "" {
+				t.Fatalf("converted to %s: %s\n%s", v, why, dumpFiles(files))
+			}
+			check("converted to "+v, all, files)
+			back, ok := all.parseSource(t, m.withDocuments(t, src, files))
+			if !ok {
+				t.Fatalf("the files in %s do not parse:\n%s", v, dumpFiles(files))
+			}
+			hub := convertFiles(t, back, v1alpha1.APIVersion, conv)
+			check("converted to "+v+" and to "+v1alpha1.APIVersion, all, hub)
+			if slices.Equal(tc.renders(t, m), renders) {
+				// Every binary reads these files, and the Environments.
+				check("converted to "+v+" and to "+v1alpha1.APIVersion+", in the pipeline of every binary", tc, hub)
+			}
 		}
-		check("converted to "+spokeAPIVersion, sp, spoke)
-		back, ok := sp.parseSource(t, m.withFiles(spoke))
-		if !ok {
-			t.Fatalf("the spoke files do not parse:\n%s", dumpFiles(spoke))
-		}
-		check("converted to "+spokeAPIVersion+" and back", tc, convertFiles(t, back, v1alpha1.APIVersion, sp.pipe.Converters()))
-		check("mixed apiVersions", sp, mixed(t, sp, newRand(seed), src))
+		check("mixed apiVersions", all, mixed(t, conv, newRand(seed), src))
 	})
+}
+
+// addBetaSeeds adds the Bundles of the golden corpus, and their
+// Environments, in ruralz/v1beta1.
+func addBetaSeeds(f *testing.F) {
+	f.Helper()
+	beta := func(data []byte) []byte {
+		return bytes.ReplaceAll(data, []byte(v1alpha1.APIVersion), []byte(v1beta1.APIVersion))
+	}
+	for i, s := range seeds(f) {
+		files := slices.Clone(s.files)
+		for j, file := range files {
+			files[j].Data = beta(file.Data)
+		}
+		f.Add(archiveOf(s.name+" in "+v1beta1.APIVersion, files), beta(s.envs), uint64(i)*7919)
+	}
 }
 
 // convertFiles converts every file of src to target with conv, as ruralz
@@ -108,18 +148,18 @@ func convertFiles(t *testing.T, src []sourceFile, target string, conv *convert.R
 }
 
 // mixed writes src one document per file, the Gateway in ruralz.yaml, and
-// converts the files of a random set of resources, their overlay
-// documents included, to the spoke.
-func mixed(t *testing.T, sp *toolchain, r *rand.Rand, src []sourceFile) map[string][]byte {
+// converts the files of each resource, its overlay documents included, to a
+// random apiVersion.
+func mixed(t *testing.T, conv *convert.Registry, r *rand.Rand, src []sourceFile) map[string][]byte {
 	t.Helper()
-	inSpoke := map[tree.ID]bool{}
-	var keep, move []sourceFile
+	versionOf := map[tree.ID]string{}
+	in := map[string][]sourceFile{}
 	n := 0
 	for _, sf := range src {
 		for _, d := range sf.docs {
 			id := idOf(d)
-			if _, seen := inSpoke[id]; !seen {
-				inSpoke[id] = r.IntN(2) == 0
+			if _, seen := versionOf[id]; !seen {
+				versionOf[id] = pick(r, conversionVersions())
 			}
 			name := fmt.Sprintf("m/%04d.yaml", n)
 			switch {
@@ -129,31 +169,21 @@ func mixed(t *testing.T, sp *toolchain, r *rand.Rand, src []sourceFile) map[stri
 				name = "ruralz.yaml"
 			}
 			n++
-			one := sourceFile{path: name, overlay: sf.overlay, docs: []*tree.Node{d}}
-			if inSpoke[id] {
-				move = append(move, one)
-			} else {
-				keep = append(keep, one)
-			}
+			in[versionOf[id]] = append(in[versionOf[id]], sourceFile{path: name, overlay: sf.overlay, docs: []*tree.Node{d}})
 		}
 	}
 	files := map[string][]byte{}
-	for _, sf := range keep {
-		files[sf.path] = yamlOf(t, sf.docs)
-	}
-	if len(move) > 0 {
-		for name, data := range convertFiles(t, move, spokeAPIVersion, sp.pipe.Converters()) {
-			files[name] = data
-		}
+	for v, sources := range in {
+		maps.Copy(files, convertFiles(t, sources, v, conv))
 	}
 	return files
 }
 
-// usesHubNames reports a spoke file that still holds a field the spoke
-// renames or moves, a Route's spec.upstreams, spec.timeout or
-// spec.match.path or an Upstream's spec.endpoints, or a document that is
-// not in the spoke: the conversion did not run.
-func usesHubNames(t *testing.T, files map[string][]byte) bool {
+// notIn says what shows that files are not converted to version, "" when
+// they are: a document in another apiVersion, or one in the spoke that still
+// holds a field the spoke renames or moves, a Route's spec.upstreams,
+// spec.timeout or spec.match.path or an Upstream's spec.endpoints.
+func notIn(t *testing.T, files map[string][]byte, version string) string {
 	t.Helper()
 	for name, data := range files {
 		format, ok := profile.FormatOf(name)
@@ -165,8 +195,11 @@ func usesHubNames(t *testing.T, files map[string][]byte) bool {
 			t.Fatalf("%s does not parse: %v\n%s", name, err, texts(ds))
 		}
 		for _, d := range docs {
-			if stringAt(d.Root, "apiVersion") != spokeAPIVersion {
-				return true
+			if v := stringAt(d.Root, "apiVersion"); v != version {
+				return name + " holds a document in " + v
+			}
+			if version != spokeAPIVersion {
+				continue
 			}
 			spec, _ := d.Root.Get("spec")
 			has := func(n *tree.Node, keys ...string) bool {
@@ -181,20 +214,21 @@ func usesHubNames(t *testing.T, files map[string][]byte) bool {
 			switch stringAt(d.Root, "kind") {
 			case string(v1alpha1.KindRoute):
 				if has(spec, "upstreams") || has(spec, "timeout") || has(spec, "match", "path") {
-					return true
+					return name + " keeps a field of a Route that the spoke renames or moves"
 				}
 			case string(v1alpha1.KindUpstream):
 				if has(spec, "endpoints") {
-					return true
+					return name + " keeps the endpoints of an Upstream, which the spoke renames"
 				}
 			}
 		}
 	}
-	return false
+	return ""
 }
 
-// sharedSpoke builds the spoke's pipeline once per test binary.
-var sharedSpoke = sync.OnceValues(func() (*toolchain, error) {
+// sharedVersions builds the pipeline that serves conversionVersions once per
+// test binary.
+var sharedVersions = sync.OnceValues(func() (*toolchain, error) {
 	tc, err := sharedTools()
 	if err != nil {
 		return nil, err
@@ -207,17 +241,19 @@ var sharedSpoke = sync.OnceValues(func() (*toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	hubIdx, ok := embedded.Index(v1alpha1.APIVersion)
-	if !ok {
-		return nil, errors.New("no embedded ruralz/v1alpha1 schema")
-	}
-	hubViews, err := schemaview.Embedded(embedded)
+	compiled, err := schemaview.Embedded(embedded)
 	if err != nil {
 		return nil, err
 	}
-	hubView, ok := hubViews.View(v1alpha1.APIVersion)
-	if !ok {
-		return nil, errors.New("no ruralz/v1alpha1 view")
+	var indexes []*schemaidx.Index
+	var views []*schemaview.View
+	for _, v := range []string{v1alpha1.APIVersion, v1beta1.APIVersion} {
+		idx, indexed := embedded.Index(v)
+		view, viewed := compiled.View(v)
+		if !indexed || !viewed {
+			return nil, fmt.Errorf("no embedded %s schema", v)
+		}
+		indexes, views = append(indexes, idx), append(views, view)
 	}
 	idx, err := schemaidx.Load(spokeAPIVersion, rendered)
 	if err != nil {
@@ -227,20 +263,20 @@ var sharedSpoke = sync.OnceValues(func() (*toolchain, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compile the spoke schema: %w", err)
 	}
-	schemas, err := schemaidx.NewSet(hubIdx, idx)
+	schemas, err := schemaidx.NewSet(append(indexes, idx)...)
 	if err != nil {
 		return nil, err
 	}
-	views, err := schemaview.NewSet(hubView, view)
+	set, err := schemaview.NewSet(append(views, view)...)
 	if err != nil {
 		return nil, err
 	}
-	conv, err := convert.NewRegistry(convert.Lifecycle{}, convert.V1alpha1(), spokeConverter{})
+	conv, err := convert.NewRegistry(convert.Lifecycle{}, convert.V1alpha1(), convert.V1beta1(), spokeConverter{})
 	if err != nil {
 		return nil, err
 	}
 	p, err := pipeline.New(pipeline.Options{
-		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: tc.cel, Workers: 2, Schemas: schemas, Views: views, Converters: conv,
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: tc.cel, Workers: 2, Schemas: schemas, Views: set, Converters: conv,
 	})
 	if err != nil {
 		return nil, err
@@ -248,15 +284,15 @@ var sharedSpoke = sync.OnceValues(func() (*toolchain, error) {
 	return &toolchain{cel: tc.cel, pipe: p}, nil
 })
 
-// spokeTools returns the pipeline that serves ruralz/v1alpha1 and the
-// spoke, failing tb when it does not build.
-func spokeTools(tb testing.TB) *toolchain {
+// versionTools returns the pipeline that serves conversionVersions, failing
+// tb when it does not build.
+func versionTools(tb testing.TB) *toolchain {
 	tb.Helper()
-	sp, err := sharedSpoke()
+	tc, err := sharedVersions()
 	if err != nil {
-		tb.Fatalf("build the spoke pipeline: %v", err)
+		tb.Fatalf("build the pipeline of every apiVersion: %v", err)
 	}
-	return sp
+	return tc
 }
 
 // spokeSchema returns the spoke's rendered schema: the rendered
@@ -424,15 +460,16 @@ func renameMember(n *tree.Node, from, to string) {
 	}
 }
 
-// checkEveryField converts, for every field of the hub schema, a resource
-// holding a generated value there to the spoke and back, and fails tb when
-// one comes back changed or the schema lists suspiciously few fields.
-func checkEveryField(tb testing.TB, conv *convert.Registry, hub *schemaidx.Index) {
+// checkEveryField converts, for every field of the schema idx of an
+// apiVersion, a resource holding a generated value there to version and back,
+// and fails tb when one comes back changed or the schema lists suspiciously
+// few fields.
+func checkEveryField(tb testing.TB, conv *convert.Registry, idx *schemaidx.Index, version string) {
 	tb.Helper()
 	count := 0
 	var failure string
-	for f := range hub.FieldsSeq() {
-		if failure = roundTripField(tb, conv, f, &count); failure != "" {
+	for f := range idx.FieldsSeq() {
+		if failure = roundTripField(tb, conv, idx.APIVersion(), version, f, &count); failure != "" {
 			break
 		}
 	}
@@ -440,42 +477,45 @@ func checkEveryField(tb testing.TB, conv *convert.Registry, hub *schemaidx.Index
 		tb.Fatal(failure)
 	}
 	if count < 500 {
-		tb.Fatalf("the hub schema lists %d fields; ruralz/v1alpha1 has many more", count)
+		tb.Fatalf("the schema lists %d fields; %s has many more", count, idx.APIVersion())
 	}
 }
 
-// roundTripField converts the resource fieldDoc builds for f to the spoke
-// and back, counting it in count, and describes how the round trip
-// failed; "" when it kept the resource.
-func roundTripField(tb testing.TB, conv *convert.Registry, f schemaidx.Field, count *int) string {
-	doc, ok := fieldDoc(f)
+// roundTripField converts the resource fieldDoc builds for f, a field of
+// apiVersion from, to version and back, counting it in count, and describes
+// how the round trip failed; "" when it kept the resource.
+func roundTripField(tb testing.TB, conv *convert.Registry, from, version string, f schemaidx.Field, count *int) string {
+	doc, ok := fieldDoc(from, f)
 	if !ok {
 		return ""
 	}
 	*count++
-	down, ds := conv.Convert(convert.HubAPIVersion, spokeAPIVersion, f.Kind, doc.Clone(), false)
+	there, ds := conv.Convert(from, version, f.Kind, doc.Clone(), false)
 	if ds.HasErrors() {
-		return fmt.Sprintf("%s %s: to the spoke: %s", f.Kind, f.Path, texts(ds))
+		return fmt.Sprintf("%s %s: from %s to %s: %s", f.Kind, f.Path, from, version, texts(ds))
 	}
-	up, ds := conv.Convert(spokeAPIVersion, convert.HubAPIVersion, f.Kind, down, false)
+	if got := stringAt(there, "apiVersion"); got != version {
+		return fmt.Sprintf("%s %s: converted from %s to %s, the resource is in %s", f.Kind, f.Path, from, version, got)
+	}
+	back, ds := conv.Convert(version, from, f.Kind, there, false)
 	if ds.HasErrors() {
-		return fmt.Sprintf("%s %s: from the spoke: %s", f.Kind, f.Path, texts(ds))
+		return fmt.Sprintf("%s %s: from %s back to %s: %s", f.Kind, f.Path, version, from, texts(ds))
 	}
-	if got, want := canonicalText(tb, up), canonicalText(tb, doc); got != want {
-		return fmt.Sprintf("%s %s: the round trip through the spoke changed the resource:\n got %s\nwant %s", f.Kind, f.Path, got, want)
+	if got, want := canonicalText(tb, back), canonicalText(tb, doc); got != want {
+		return fmt.Sprintf("%s %s: the round trip through %s changed the resource:\n got %s\nwant %s", f.Kind, f.Path, version, got, want)
 	}
 	return ""
 }
 
-// fieldDoc returns a resource envelope of f.Kind whose position f.Path
-// holds a generated value, every dispatch condition on the way holding;
-// false for the resource root.
-func fieldDoc(f schemaidx.Field) (*tree.Node, bool) {
+// fieldDoc returns a resource envelope of f.Kind in version whose position
+// f.Path holds a generated value, every dispatch condition on the way
+// holding; false for the resource root.
+func fieldDoc(version string, f schemaidx.Field) (*tree.Node, bool) {
 	if f.Path == "" {
 		return nil, false
 	}
 	root := &tree.Node{Kind: tree.KindMap}
-	root.Set("apiVersion", tree.Pos{}, str(convert.HubAPIVersion))
+	root.Set("apiVersion", tree.Pos{}, str(version))
 	root.Set("kind", tree.Pos{}, str(f.Kind))
 	root.Set("metadata", tree.Pos{}, &tree.Node{Kind: tree.KindMap, Members: []tree.Member{{Key: "name", Value: str("x")}}})
 	for _, d := range f.Where {

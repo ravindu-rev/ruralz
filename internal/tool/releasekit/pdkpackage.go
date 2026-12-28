@@ -28,14 +28,15 @@ type pdkPackageOptions struct {
 	// version and commit are the product version and full commit the PDKs
 	// are packaged at; a release X.Y.Z takes only what the commit holds.
 	version, commit string
-	// crate is the .crate file `cargo package` wrote; empty packages the Go
-	// PDK alone, which only a development build may.
-	crate string
+	// crate is the .crate file `cargo package` wrote of the Rust PDK, and
+	// npm the .tgz file `npm pack` wrote of the TypeScript PDK; an empty one
+	// packages the others alone, which only a development build may.
+	crate, npm string
 	// out receives the packages; absent or empty.
 	out string
 }
 
-// pdkPackages describes the packages of both PDKs.
+// pdkPackages describes the packages of the PDKs.
 type pdkPackages struct {
 	// Module is the Go PDK's module path and ModuleVersion its version,
 	// vX.Y.Z.
@@ -46,6 +47,9 @@ type pdkPackages struct {
 	// Crate is the crate's file name and CrateSHA256 its digest, the
 	// checksum of crates.io's index; both are empty without a crate.
 	Crate, CrateSHA256 string
+	// NPM is the file name of the TypeScript PDK's package and NPMIntegrity
+	// its digest, the integrity npm lists; both are empty without one.
+	NPM, NPMIntegrity string
 }
 
 // hash1 is Go's "h1:" checksum of named files, which go.sum lists: the
@@ -361,9 +365,10 @@ func crateVCSProblems(data []byte, o pdkPackageOptions) []string {
 	return out
 }
 
-// runPDKPackage packages both PDKs into o.out without publishing them, the
-// Go PDK as a module proxy's file tree below go/ and the Rust PDK as the
-// crate cargo packaged, and audits both packages against the repository
+// runPDKPackage packages the PDKs into o.out without publishing them, the
+// Go PDK as a module proxy's file tree below go/, the Rust PDK as the crate
+// cargo packaged and the TypeScript PDK as the package npm packed, and audits
+// every package against the repository
 // (docs/engineering/04-release-versioning-and-compatibility.md, "Packaging
 // and audit"). A release's packages hold only what its commit does.
 func runPDKPackage(ctx context.Context, o pdkPackageOptions, git gitRunner) (pdkPackages, error) {
@@ -383,7 +388,7 @@ func runPDKPackage(ctx context.Context, o pdkPackageOptions, git gitRunner) (pdk
 		return p, err
 	}
 	if versionKind(o.version) == kindRelease {
-		files, err := uncommitted(ctx, git, o.root, o.commit, goPDKDir, rustPDKDir)
+		files, err := uncommitted(ctx, git, o.root, o.commit, goPDKDir, rustPDKDir, typeScriptPDKDir, engineWorkspace, engineLock)
 		if err != nil {
 			return p, err
 		}
@@ -399,6 +404,11 @@ func runPDKPackage(ctx context.Context, o pdkPackageOptions, git gitRunner) (pdk
 	if err != nil {
 		return p, err
 	}
+	npm, npmName, npmFindings, err := packageNPM(ctx, o, git, repo)
+	if err != nil {
+		return p, err
+	}
+	findings = append(findings, npmFindings...)
 	if err := ensureEmptyDir(o.out); err != nil {
 		return p, err
 	}
@@ -412,11 +422,19 @@ func runPDKPackage(ctx context.Context, o pdkPackageOptions, git gitRunner) (pdk
 	if len(findings) > 0 {
 		return p, &findingsError{findings}
 	}
-	if crate == nil {
-		return p, nil
+	if crate != nil {
+		p.Crate, p.CrateSHA256 = crateName, sha256Hex(crate)
+		if err := os.WriteFile(filepath.Join(o.out, p.Crate), crate, 0o600); err != nil {
+			return p, err
+		}
 	}
-	p.Crate, p.CrateSHA256 = crateName, sha256Hex(crate)
-	return p, os.WriteFile(filepath.Join(o.out, p.Crate), crate, 0o600)
+	if npm != nil {
+		p.NPM, p.NPMIntegrity = npmName, integrity(npm)
+		if err := os.WriteFile(filepath.Join(o.out, p.NPM), npm, 0o600); err != nil {
+			return p, err
+		}
+	}
+	return p, nil
 }
 
 // packageCrate reads the crate cargo packaged and audits it: its bytes, its

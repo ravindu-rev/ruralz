@@ -5,9 +5,11 @@ package jsonval
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
-	"hash/maphash"
 	"io"
+	"math/bits"
+	"slices"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -101,8 +103,16 @@ type ScanOptions struct {
 	MaxDepth int
 	// AllowDuplicateNames turns off the duplicate member name check. The
 	// strict default rejects a duplicate with ErrDuplicateName, naming both
-	// offsets.
+	// offsets. It finds one among the first 16 names of an object at that
+	// name, and any other at the end of the object.
 	AllowDuplicateNames bool
+	// Budget is what the memory of the duplicate name check is taken from: it
+	// is reserved before the check uses it, that which the Scanner has from an
+	// earlier text included. Next returns the error of a Budget that refuses, as
+	// it is, and returns it again from then on. The Scanner gives everything back
+	// at the next Reset, so a caller that sets a Budget calls that when it is
+	// done. Nil reserves nothing.
+	Budget Budget
 }
 
 // depth returns the effective nesting limit.
@@ -132,10 +142,14 @@ const (
 // UTF-8 validity, surrogate pairing, the nesting limit and, by default,
 // duplicate member names. Create one with NewScanner, or call Reset on a
 // zero Scanner, before Next. A Scanner is reusable through Reset; after
-// warm-up it allocates nothing per token. Reset drops the input and every
-// scratch structure over about 64 KiB (unescape buffers, duplicate-name
-// records and indexes), so a Scanner kept for reuse, for example in a
-// sync.Pool after Reset(nil, ScanOptions{}), never pins a large body.
+// warm-up it allocates nothing per token. Reset drops the input and the
+// member names over about 64 KiB, so a Scanner kept for reuse, for example in
+// a sync.Pool after Reset(nil, ScanOptions{}), never pins a large body.
+//
+// The duplicate check holds NameBytes for each member of the objects that are
+// open, and up to 64 KiB beside that, which it takes from ScanOptions.Budget. A
+// member takes about as much of the text at least, so the check of a large text
+// holds no more than the text does.
 type Scanner struct {
 	data     []byte
 	pos      int
@@ -145,8 +159,8 @@ type Scanner struct {
 	checkDup bool
 	err      error
 	// stack holds one bit per open container: set for an object. The depth
-	// limit bounds it to MaxDepthLimit bits (about 1.2 KiB), so Reset keeps
-	// it.
+	// limit bounds it to MaxDepthLimit bits, for which it grows to 2 KiB, so
+	// Reset keeps it.
 	stack []uint64
 	names nameSet
 }
@@ -158,8 +172,9 @@ func NewScanner(data []byte, o ScanOptions) *Scanner {
 	return s
 }
 
-// Reset starts scanning data with options o. It keeps internal buffers up
-// to the scratch bounds and drops larger ones.
+// Reset starts scanning data with options o, and gives the Budget of the last
+// text back what the Scanner took of it. It keeps internal buffers up to the
+// scratch bounds and drops larger ones.
 func (s *Scanner) Reset(data []byte, o ScanOptions) {
 	s.data = data
 	s.pos = 0
@@ -169,7 +184,7 @@ func (s *Scanner) Reset(data []byte, o ScanOptions) {
 	s.checkDup = !o.AllowDuplicateNames
 	s.err = nil
 	s.stack = s.stack[:0]
-	s.names.reset()
+	s.names.reset(len(data), o.Budget)
 }
 
 // Depth returns the number of open objects and arrays.
@@ -352,15 +367,63 @@ func (s *Scanner) name(i int) (Token, error) {
 		return Token{}, err
 	}
 	t := Token{Kind: KindName, Escaped: esc, Offset: i, End: end}
-	if s.checkDup {
-		if first := s.names.add(s.data, t); first >= 0 {
-			s.err = &Error{Kind: ErrDuplicateName, Msg: msgDuplicate, Offset: i, Other: first}
-			return Token{}, s.err
-		}
-	}
 	s.pos = end
 	s.state = stColon
+	if s.checkDup {
+		if s.names.full() {
+			if s.err = s.growNames(); s.err != nil {
+				return Token{}, s.err
+			}
+		}
+		if first := s.names.add(s.data, t); first >= 0 {
+			return s.duplicate(first, i)
+		}
+	}
 	return t, nil
+}
+
+// duplicate records that the member name at the offset second repeats the one
+// at first.
+func (s *Scanner) duplicate(first, second int) (Token, error) {
+	s.err = &Error{Kind: ErrDuplicateName, Msg: msgDuplicate, Offset: second, Other: first}
+	return Token{}, s.err
+}
+
+// growNames makes room for the name at hand: for twice as many as there are, up to
+// what the Scanner keeps for the next text, and from there on for all that come.
+// So the names of a large text move once, and take no more than they need.
+func (s *Scanner) growNames() error {
+	n := len(s.names.keys)
+	if n < maxScratchNames {
+		return s.names.grow(max(4*linearNames, 2*n))
+	}
+	return s.names.grow(s.openNames())
+}
+
+// openNames returns how many member names are in open objects at one time at
+// most, from the name at hand to the end of the text or to the failure that ends
+// the scan.
+func (s *Scanner) openNames() int {
+	rest := Scanner{data: s.data, pos: s.pos, depth: s.depth, maxDepth: s.maxDepth, state: s.state, stack: slices.Clone(s.stack)}
+	from := slices.Clone(s.names.from)
+	n := len(s.names.keys) + 1
+	most := n
+	for {
+		t, err := rest.Next()
+		if err != nil {
+			return most
+		}
+		switch t.Kind {
+		case KindObjectStart:
+			from = append(from, n)
+		case KindName:
+			n++
+			most = max(most, n)
+		case KindObjectEnd:
+			n, from = from[len(from)-1], from[:len(from)-1]
+		default:
+		}
+	}
 }
 
 // open starts an object or array at i.
@@ -392,10 +455,12 @@ func (s *Scanner) open(i int, obj bool) (Token, error) {
 
 // close ends the innermost container at i.
 func (s *Scanner) close(i int, obj bool) (Token, error) {
-	s.depth--
 	if obj && s.checkDup {
-		s.names.close()
+		if first, second, ok := s.names.close(s.data); ok {
+			return s.duplicate(first, second)
+		}
 	}
+	s.depth--
 	s.pos = i + 1
 	s.afterValue()
 	if obj {
@@ -423,13 +488,7 @@ func (s *Scanner) scanString(i int) (end int, escaped bool, err error) {
 	n := len(data)
 	j := i + 1
 	for {
-		for j < n {
-			c := data[j]
-			if c < 0x20 || c == '"' || c == '\\' || c >= utf8.RuneSelf {
-				break
-			}
-			j++
-		}
+		j = skipPlain(data, j)
 		if j >= n {
 			_, err = s.fail(ErrSyntax, msgEOF, n)
 			return 0, false, err
@@ -439,31 +498,65 @@ func (s *Scanner) scanString(i int) (end int, escaped bool, err error) {
 			return j + 1, escaped, nil
 		case c == '\\':
 			escaped = true
-			var bad int
-			j, bad = scanEscape(data, j)
-			if bad >= 0 {
-				switch {
-				case j < 0:
-					_, err = s.fail(ErrSurrogate, msgSurrogate, bad)
-				case bad >= n:
-					_, err = s.fail(ErrSyntax, msgEOF, n)
-				default:
-					_, err = s.fail(ErrSyntax, msgEscape, bad)
+			// Escapes come in runs, and so do longer characters.
+			for j < n && data[j] == '\\' {
+				var bad int
+				j, bad = scanEscape(data, j)
+				if bad >= 0 {
+					switch {
+					case j < 0:
+						_, err = s.fail(ErrSurrogate, msgSurrogate, bad)
+					case bad >= n:
+						_, err = s.fail(ErrSyntax, msgEOF, n)
+					default:
+						_, err = s.fail(ErrSyntax, msgEscape, bad)
+					}
+					return 0, false, err
 				}
-				return 0, false, err
 			}
 		case c < 0x20:
 			_, err = s.fail(ErrSyntax, msgControl, j)
 			return 0, false, err
 		default:
-			r, size := utf8.DecodeRune(data[j:])
-			if r == utf8.RuneError && size == 1 {
-				_, err = s.fail(ErrInvalidUTF8, msgUTF8, j)
-				return 0, false, err
+			for j < n && data[j] >= utf8.RuneSelf {
+				r, size := utf8.DecodeRune(data[j:])
+				if r == utf8.RuneError && size == 1 {
+					_, err = s.fail(ErrInvalidUTF8, msgUTF8, j)
+					return 0, false, err
+				}
+				j += size
+				// Between the words of such a text are few plain characters, which take
+				// less one by one.
+				for end := min(j+4, n); j < end && isPlain(data[j]); {
+					j++
+				}
 			}
-			j += size
 		}
 	}
+}
+
+// isPlain reports whether c is an ASCII character that stands for itself in a
+// string: no quote, backslash or control character, and no part of a longer
+// character.
+func isPlain(c byte) bool { return c >= 0x20 && c < utf8.RuneSelf && c != '"' && c != '\\' }
+
+// skipPlain returns the offset of the first byte at or after j for which isPlain is
+// false. It looks at eight bytes at a time.
+func skipPlain(data []byte, j int) int {
+	const ones, high = 0x0101010101010101, 0x8080808080808080
+	for ; len(data)-j >= 8; j += 8 {
+		w := binary.LittleEndian.Uint64(data[j:])
+		// The high bit of a byte is set where that byte stops the search. A byte
+		// past one that does may have it set too, so the first one counts.
+		control, quote, slash := w-ones*0x20, (w^ones*'"')-ones, (w^ones*'\\')-ones
+		if stop := (w | control | quote | slash) & high; stop != 0 {
+			return j + bits.TrailingZeros64(stop)>>3
+		}
+	}
+	for j < len(data) && isPlain(data[j]) {
+		j++
+	}
+	return j
 }
 
 // scanEscape checks the escape sequence at data[j] == '\\'. It returns the
@@ -642,205 +735,12 @@ func appendUnescaped(dst, raw []byte) []byte {
 	return dst
 }
 
-// nameSet detects duplicate member names in the open objects. Names of one
-// object are compared linearly up to linearNames, then through a per-level
-// hash index keyed by a randomly seeded maphash, so crafted names cannot
-// force quadratic work.
-type nameSet struct {
-	seed   maphash.Seed
-	seeded bool
-	data   []byte
-	recs   []nameRec
-	objs   []int // per open object: index of its first record
-	index  []levelIndex
-	a, b   []byte
-}
-
-// nameRec is one member name of an open object.
-type nameRec struct {
-	hash    uint64
-	tok     Token
-	nextDup int // previous record of this object with the same hash, or -1
-}
-
-// levelIndex is the hash index of the open object at one nesting level.
-type levelIndex struct {
-	m map[uint64]int
-	// room is the entries m has room for: its size hint or the most entries
-	// it has held, since a cleared map keeps its room.
-	room int
-}
-
-// indexHint is the size hint of a new level index.
-const indexHint = 2 * linearNames
-
-// linearNames is the member count up to which names are compared linearly.
-const linearNames = 16
-
-// Scratch bounds: a reused Scanner, Decoder or Encoder keeps at most about
-// maxScratch bytes in each scratch structure and drops larger ones, so
-// reuse never pins memory sized by a large body.
-const (
-	// maxScratch is the largest byte buffer kept for reuse.
-	maxScratch = 64 << 10
-	// maxScratchNames bounds the name records kept, and the index entries
-	// kept over all nesting levels: a nameRec takes 40 bytes on 64-bit
-	// platforms, an index entry about as much.
-	maxScratchNames = maxScratch / 40
-	// maxScratchLevels bounds the per-level slices kept (8 to 16 bytes a
-	// level).
-	maxScratchLevels = maxScratch / 16
-)
-
-// reset closes every open object and drops the input and the scratch over
-// the bounds: name records, nesting-level slices, index maps beyond a total
-// room of maxScratchNames entries, and unescape buffers.
-func (ns *nameSet) reset() {
-	for len(ns.objs) > 0 {
-		ns.close()
-	}
-	ns.data = nil
-	ns.recs = ns.recs[:0]
-	if cap(ns.recs) > maxScratchNames {
-		ns.recs = nil
-	}
-	if cap(ns.objs) > maxScratchLevels {
-		ns.objs = nil
-	}
-	if cap(ns.index) > maxScratchLevels {
-		ns.index = nil
-	}
-	kept := 0
-	for i := range ns.index {
-		if kept+ns.index[i].room > maxScratchNames {
-			ns.index[i] = levelIndex{}
-			continue
-		}
-		kept += ns.index[i].room
-	}
-	if cap(ns.a) > maxScratch {
-		ns.a = nil
-	}
-	if cap(ns.b) > maxScratch {
-		ns.b = nil
-	}
-}
-
-func (ns *nameSet) open() { ns.objs = append(ns.objs, len(ns.recs)) }
-
-// close ends the innermost object. Its index map is cleared for the next
-// object at the level, or dropped when it grew past maxScratchNames entries,
-// since a cleared map keeps its room.
-func (ns *nameSet) close() {
-	level := len(ns.objs) - 1
-	base := ns.objs[level]
-	if n := len(ns.recs) - base; n >= linearNames {
-		li := &ns.index[level]
-		if n > maxScratchNames {
-			*li = levelIndex{}
-		} else {
-			clear(li.m)
-			li.room = max(li.room, n)
-		}
-	}
-	ns.recs = ns.recs[:base]
-	ns.objs = ns.objs[:level]
-}
-
-// add records name token t of the innermost object and returns the offset
-// of an earlier member with the same name, or -1. Names are hashed only once
-// an object reaches linearNames members.
-func (ns *nameSet) add(data []byte, t Token) int {
-	ns.data = data
-	level := len(ns.objs) - 1
-	base := ns.objs[level]
-	count := len(ns.recs) - base
-	if count < linearNames {
-		for k := base; k < len(ns.recs); k++ {
-			if ns.equal(ns.recs[k].tok, t) {
-				return ns.recs[k].tok.Offset
-			}
-		}
-		ns.recs = append(ns.recs, nameRec{tok: t, nextDup: -1})
-		if count+1 == linearNames {
-			m := ns.levelIndex(level)
-			for k := base; k < len(ns.recs); k++ {
-				r := &ns.recs[k]
-				r.hash = ns.hash(r.tok)
-				if prev, ok := m[r.hash]; ok {
-					r.nextDup = prev
-				}
-				m[r.hash] = k
-			}
-		}
-		return -1
-	}
-	h := ns.hash(t)
-	rec := nameRec{hash: h, tok: t, nextDup: -1}
-	m := ns.index[level].m
-	if k, ok := m[h]; ok {
-		rec.nextDup = k
-		for ; k >= 0; k = ns.recs[k].nextDup {
-			if ns.equal(ns.recs[k].tok, t) {
-				return ns.recs[k].tok.Offset
-			}
-		}
-	}
-	m[h] = len(ns.recs)
-	ns.recs = append(ns.recs, rec)
-	return -1
-}
-
-// levelIndex returns the cleared index map of an object nesting level.
-func (ns *nameSet) levelIndex(level int) map[uint64]int {
-	for len(ns.index) <= level {
-		ns.index = append(ns.index, levelIndex{})
-	}
-	li := &ns.index[level]
-	if li.m == nil {
-		li.m = make(map[uint64]int, indexHint)
-		li.room = indexHint
-	}
-	return li.m
-}
-
-// hash hashes the decoded name with the set's random seed.
-func (ns *nameSet) hash(t Token) uint64 {
-	if !ns.seeded {
-		ns.seed = maphash.MakeSeed()
-		ns.seeded = true
-	}
-	raw := ns.data[t.Offset+1 : t.End-1]
-	if !t.Escaped {
-		return maphash.Bytes(ns.seed, raw)
-	}
-	ns.a = appendUnescaped(ns.a[:0], raw)
-	return maphash.Bytes(ns.seed, ns.a)
-}
-
-// equal compares two decoded names.
-func (ns *nameSet) equal(x, y Token) bool {
-	rx := ns.data[x.Offset+1 : x.End-1]
-	ry := ns.data[y.Offset+1 : y.End-1]
-	if !x.Escaped && !y.Escaped {
-		return bytes.Equal(rx, ry)
-	}
-	if x.Escaped {
-		ns.a = appendUnescaped(ns.a[:0], rx)
-		rx = ns.a
-	}
-	if y.Escaped {
-		ns.b = appendUnescaped(ns.b[:0], ry)
-		ry = ns.b
-	}
-	return bytes.Equal(rx, ry)
-}
-
 // Validate reports whether data is one JSON text under o: nil, or the
 // *Error of the first failure.
 func Validate(data []byte, o ScanOptions) error {
 	var s Scanner
 	s.Reset(data, o)
+	defer s.Reset(nil, ScanOptions{})
 	for {
 		if _, err := s.Next(); err != nil {
 			if errors.Is(err, io.EOF) {

@@ -8,11 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math/rand/v2"
 
-	"github.com/ravindu-rev/ruralz/internal/buildinfo"
-	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/enrollment"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handover"
@@ -55,11 +52,8 @@ type controlMode struct {
 func (n *node) buildControl(ctx context.Context) *refusal {
 	ctx = context.WithoutCancel(ctx) // for the identity's changes, past the start.
 	clk, rt := n.clk, n.rt
-	c := &controlMode{rollouts: rollout.New(rt.Meter().Stripes())}
+	c := &controlMode{rollouts: rollout.New(rt.Meter().Stripes()), levels: n.schemaLevels()}
 	var err error
-	if c.levels, err = schemaLevels(); err != nil {
-		return fail("schema levels: %w", err)
-	}
 	c.count, err = nodecount.New(nodecount.Config{Dir: n.dir, Lock: n.lock.Held, Clock: clk, Logger: rt.Logger(componentNodeCount)})
 	if err != nil {
 		return fail("node count: %w", err)
@@ -281,20 +275,12 @@ func (n *node) handedCount() *handover.NodeCount {
 // adoptCount takes the Node count of the lock holder this process succeeds.
 func (n *node) adoptCount(c handover.NodeCount) { n.control.count.Adopt(c.Count, c.Stale) }
 
-// schemaLevels returns the highest schema level this build serves per
+// schemaLevels returns the highest schema level this Node serves per
 // apiVersion, which Hello and EnrollRequest report.
-func schemaLevels() (map[string]uint32, error) {
-	set, err := schemaidx.Embedded()
-	if err != nil {
-		return nil, err
-	}
+func (n *node) schemaLevels() map[string]uint32 {
 	out := map[string]uint32{}
-	for _, v := range buildinfo.Get().APIVersions {
-		x, ok := set.Index(v)
-		if !ok {
-			return nil, fmt.Errorf("no embedded schema for apiVersion %q", v)
-		}
-		out[v] = uint32(x.Level()) //nolint:gosec // G115: a schema level counts the releases that changed a schema.
+	for v, l := range n.pipe.Levels() {
+		out[v] = uint32(l) //nolint:gosec // G115: a schema level counts the releases that changed a schema.
 	}
-	return out, nil
+	return out
 }

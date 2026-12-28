@@ -15,6 +15,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // zeroForms are zero literals in every spelling RFC 8259 allows: a sign
@@ -121,8 +123,9 @@ func TestZeroRendered(t *testing.T) {
 	}
 }
 
-// parsed parses src with the production front end of format and returns
-// the text of its validation with v.
+// parsed parses src, in ruralz/v1alpha1 whichever apiVersion it names, with
+// the production front end of format and returns the text of its validation
+// with v.
 func parsed(t *testing.T, v *View, src string, format profile.Format) string {
 	t.Helper()
 	files := &tree.FileTable{}
@@ -131,7 +134,7 @@ func parsed(t *testing.T, v *View, src string, format profile.Format) string {
 		name = "r.yaml"
 	}
 	id := files.Add(tree.File{Path: name, Role: tree.RoleBase})
-	docs, ds, err := profile.Parse(t.Context(), []byte(src), id, name, format, profile.Options{})
+	docs, ds, err := profile.Parse(t.Context(), []byte(versions.In(v1alpha1.APIVersion, src)), id, name, format, profile.Options{})
 	if err != nil || len(ds) != 0 || len(docs) != 1 {
 		t.Fatalf("profile.Parse() = %d documents, %s, %v", len(docs), texts(ds), err)
 	}
@@ -330,7 +333,7 @@ func TestZeroKeyedKeys(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			files := &tree.FileTable{}
 			files.Add(tree.File{Path: "f.json", Role: tree.RoleBase})
-			root, err := parseJSON([]byte(tc.src), 0)
+			root, err := parseJSON([]byte(versions.In(v1alpha1.APIVersion, tc.src)), 0)
 			if err != nil {
 				t.Fatal(err)
 			}

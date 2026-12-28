@@ -1,0 +1,71 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: order-body
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      properties:
+        sku: {type: string}
+        note: {type: string}
+      allOf:
+        - {required: [sku], additionalProperties: false}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    hosts: [api.shop.example]
+    path: {template: "/orders/{orderId}"}
+    methods: [PUT]
+  policies:
+    - name: order-body
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: shop-tools
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - name: put_order
+        route: orders
+        description: Replaces an order.
+        inputSchemaFrom: openapi
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: mcp
+spec:
+  match:
+    path: {exact: /mcp}
+  policies:
+    - name: shop-tools

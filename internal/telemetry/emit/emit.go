@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -61,11 +62,25 @@ type Exemplar struct {
 // Label value indexes. Each enumerated label of catalog.Families is an
 // index into the handle arrays below; Num* is the array length.
 
-// Protocols: http1, http2.
+// Protocols of a connection: http1, http2, http3.
 const (
 	ProtoHTTP1 = iota
 	ProtoHTTP2
+	ProtoHTTP3
 	NumProtocols
+)
+
+// Protocols of a session, in catalog.SessionProtocols() order: sse,
+// websocket, grpc, graphql. A request counts under one of them or under its
+// connection's protocol, so their indexes follow those.
+const (
+	ProtoSSE = iota + NumProtocols
+	ProtoWebSocket
+	ProtoGRPC
+	ProtoGraphQL
+	NumRequestProtocols
+	// NumSessionProtocols is how many protocols sessions have.
+	NumSessionProtocols = NumRequestProtocols - NumProtocols
 )
 
 // Origins: upstream, node, dependency.
@@ -217,11 +232,13 @@ const (
 	NumUpDegraded
 )
 
-// Upstream CEL fields: hashKey, retryOn, failureWhen.
+// CEL fields that a request to an Upstream evaluates: hashKey, retryOn and
+// failureWhen of the Upstream, and when of the candidates of its AIModels.
 const (
 	CELHashKey = iota
 	CELRetryOn
 	CELFailureWhen
+	CELWhen
 	NumCELFields
 )
 
@@ -234,8 +251,9 @@ const (
 
 // State Store op labels, in catalog.Ops() order: gcra, quota, cache_get,
 // script_multi, pipeline, cache_set, cache_invalidate, refund, plugin_get,
-// plugin_incr. They index StateMetrics; statestore.OpKind.Label and
-// RoundTrip.Label map onto them.
+// plugin_incr, budget, settle, semantic_get, semantic_set. They index
+// StateMetrics;
+// statestore.OpKind.Label and RoundTrip.Label map onto them.
 const (
 	StateOpGCRA = iota
 	StateOpQuota
@@ -247,6 +265,10 @@ const (
 	StateOpRefund
 	StateOpPluginGet
 	StateOpPluginIncr
+	StateOpBudget
+	StateOpSettle
+	StateOpSemanticGet
+	StateOpSemanticSet
 	NumStateOps
 )
 
@@ -270,12 +292,14 @@ const (
 )
 
 // Post-commit write kinds, in catalog.WriteKinds() order: refund,
-// cache_set, cache_invalidate, plugin_incr.
+// cache_set, cache_invalidate, plugin_incr, settle, semantic_set.
 const (
 	WriteRefund = iota
 	WriteCacheSet
 	WriteCacheInvalidate
 	WritePluginIncr
+	WriteSettle
+	WriteSemanticSet
 	NumWriteKinds
 )
 
@@ -296,7 +320,8 @@ const (
 	NumGuestLogResults
 )
 
-// ListenerRequests counts ruralz_http_listener_requests_total.
+// ListenerRequests counts ruralz_http_listener_requests_total; protocol is
+// a connection's or a session's.
 type ListenerRequests interface {
 	Inc(s Stripe, protocol int, status int, origin int)
 }
@@ -311,7 +336,14 @@ type ListenerMetrics struct {
 	OpenConns       [NumProtocols]Gauge
 	Conns           [NumProtocols][NumConnResults]Counter
 	TLSHandshake    Histogram
+	// Sessions records ruralz_http_session_duration_seconds; Session
+	// returns the handle of a protocol.
+	Sessions [NumSessionProtocols]Histogram
 }
+
+// Session returns the histogram of the sessions of protocol, one of the
+// session protocols.
+func (m *ListenerMetrics) Session(protocol int) Histogram { return m.Sessions[protocol-NumProtocols] }
 
 // RouteMetrics are one Route's handles (folded Routes share _overflow).
 type RouteMetrics struct {
@@ -322,6 +354,12 @@ type RouteMetrics struct {
 	// Revalidation* result; the Response Cache's background revalidation
 	// workers record into the handles of the Route that queued the job.
 	Revalidations [NumRevalidationResults]Counter
+	// SSEBuffered counts ruralz_sse_buffered_total: the event streams a
+	// response body gate reads whole before the client gets any of them, each
+	// as the gate begins, whatever becomes of it.
+	SSEBuffered Counter
+	// AI is what the Policies of the Route record about AI requests.
+	AI RouteAIMetrics
 }
 
 // MirrorMetrics are one Route mirror's handles: ruralz_upstream_mirrors_total
@@ -378,6 +416,8 @@ type PolicyMetrics struct {
 	Quota             [NumQuotaResults]Counter
 	StoreSkipped      [NumSkipReasons]Counter
 	Plugin            PluginMetrics
+	// AI is what a Policy of the AI gateway records.
+	AI PolicyAIMetrics
 }
 
 // UpstreamAttempts counts ruralz_upstream_attempts_total.
@@ -461,10 +501,18 @@ type Shape struct {
 	// label sets; every other Route's RouteMetrics.Cache and Revalidations
 	// hold no-op handles.
 	CachedRoutes []string
+	// GatedRoutes are the names (a subset of Routes) of the Routes a Policy
+	// of which reads or replaces a response body, whatever scope attaches
+	// it. Only these can buffer an event stream, so only they get a
+	// ruralz_sse_buffered_total label set; every other Route's
+	// RouteMetrics.SSEBuffered is a no-op handle.
+	GatedRoutes []string
 	// Mirrors are the Route mirrors, each named by its Route (one of
 	// Routes) and the Upstream it copies requests to: each gets the label
 	// sets of ruralz_upstream_mirrors_total.
 	Mirrors []MirrorShape
+	// AI are the AI Routes and what they call; empty without any.
+	AI AIShape
 }
 
 // MirrorShape names one Route mirror for admission.
@@ -482,6 +530,10 @@ type PolicyShape struct {
 	Phases  phase.Set
 	Codes   []string
 	Gateway bool // attached at Gateway scope: its hot label sets are striped
+	// Calls are the provider calls the Policy makes itself, in config order:
+	// the embedding of an ai.semantic-cache or the moderations of an
+	// ai.guardrail.
+	Calls []AICallShape
 }
 
 // Plan is the admission result of one Revision: handles for every
@@ -493,6 +545,8 @@ type Plan interface {
 	Policy(name string) *PolicyMetrics
 	// Mirror returns the handles of the mirror of route to upstream.
 	Mirror(route, upstream string) *MirrorMetrics
+	// AIModel returns the handles of the AIModel aimodel as route serves it.
+	AIModel(route, aimodel string) *AIModelMetrics
 }
 
 // Binding tracks which label sets a snapshot references.
@@ -547,6 +601,9 @@ const (
 // nothing. End must be called exactly once.
 type Span interface {
 	SetAttr(key string, v slog.Value)
+	// Event adds an event to the span, such as catalog.EventStreamEnded,
+	// with the RZ code it happened with, "" for none.
+	Event(name, code string)
 	SpanID() [8]byte
 	End(status int, code, errorType string)
 }
@@ -580,6 +637,12 @@ type Tracer interface {
 	// lines to be combined and Decision.TraceState is a single string.
 	// Invalid client input allocates nothing.
 	Decide(h http.Header, ratio float64, d *Decision)
+	// DecideChild fills d with the decision of a request the Node itself makes
+	// for the one parent decided (docs/architecture/03-data-plane.md "Internal
+	// requests"): the same trace and tracestate, sampled as parent is without
+	// another turn at a cap, and a new server span, a child of parent's. It
+	// allocates nothing.
+	DecideChild(parent, d *Decision)
 	StartServer(ctx context.Context, d *Decision, method string, a ServerAttrs) (context.Context, Span)
 	StartRouteMatch(ctx context.Context) (context.Context, Span)
 	StartFilter(ctx context.Context, spanName string, a FilterAttrs) (context.Context, Span)
@@ -602,9 +665,21 @@ type Excluder interface {
 	Leave(now time.Time)
 }
 
+// NoopExcluder returns an Excluder that marks nothing, for what no request
+// waits for.
+func NoopExcluder() Excluder { return noopExcluder{} }
+
+type noopExcluder struct{}
+
+func (noopExcluder) Enter(time.Time) {}
+func (noopExcluder) Leave(time.Time) {}
+
 // AccessRecord is one access log record, filled on the request goroutine
 // in onLog. Strings must be immutable values (net/http request strings are),
-// never views of pooled buffers; the writer truncates and encodes.
+// never views of pooled buffers; the writer truncates and encodes. Messages
+// is true for a stream or session whose messages were counted, MessagesIn
+// those the client sent and MessagesOut those it got; the record of any
+// other request holds no counts.
 type AccessRecord struct {
 	Start                                time.Time
 	TraceID                              [16]byte
@@ -617,6 +692,8 @@ type AccessRecord struct {
 	Code                                 string
 	Duration                             time.Duration
 	RequestBytes, ResponseBytes          int64
+	Messages                             bool
+	MessagesIn, MessagesOut              int64
 	GatewayDuration                      time.Duration
 	GatewayDurationSkipped               bool
 	UpstreamDuration, StateStoreDuration time.Duration
@@ -628,6 +705,9 @@ type AccessRecord struct {
 	ShortCircuitPhase                    phase.Phase
 	FailureModes                         []FailureModeEntry
 	Cache                                string
+	// AI are the usage records of the request, one per model call: the
+	// member ai.
+	AI []usage.Record
 }
 
 // FailureModeEntry is one undecided Policy (at most 8 per record).

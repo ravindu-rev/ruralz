@@ -1,0 +1,33 @@
+frame 0 
+0.0 assistant reasoning thinking at choices[0].message.content[0].thinking[0].text
+	text "Which lamp?"
+0.1 assistant reference (by-reference) tool_reference at choices[0].message.content[0].thinking[1]
+0.2 assistant text text at choices[0].message.content[1].text
+	text "The amber\tlamp"
+0.3 assistant reference (by-reference) reference at choices[0].message.content[2]
+0.0 assistant tool call function at choices[0].message.tool_calls[0].function.arguments, id "D681PevKt", name "find_port"
+	text "find_port"
+	name "city"
+	text "amber"
+	name "deep"
+	number "4111"
+0.1 assistant other text logprobs at choices[0].logprobs, repeats
+	text "The"
+0.2 assistant other text logprobs at choices[0].prompt_logprobs, repeats
+	text "Hi"
+-1.0  other text tool at choices[0].message.content[0].thinking[1].tool
+	text "web_search"
+-1.1  other text title at choices[0].message.content[0].thinking[1].title
+	text "All lamps"
+-1.2  other text url at choices[0].message.content[0].thinking[1].url
+	text "https://example.com/lamps"
+-1.3  other text reference_ids at choices[0].message.content[2].reference_ids
+	number "1"
+	number "2"
+	output "Which lamp?", end true
+	output "The amber\tlamp", end true
+	output "find_port", end true
+	output "{\"city\": \"amber\", \"deep\": [true, null, 4111]}", end true
+content true, ended true, complete true, refused false
+stop tool "tool_calls"
+usage final: {Input:8 CacheRead:8 CacheWrite:0 ExtendedCacheWrite:0 Output:34 Reasoning:0 WebSearches:0 WebFetches:0}

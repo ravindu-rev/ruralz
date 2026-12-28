@@ -19,11 +19,11 @@
 // set, Revision metadata, unsealed audit entries, sealed segment records,
 // the Raft membership mirror, pending members, revoked peers, replica
 // status reports and the Control Store version. Content objects (Revision
-// content, source trees, diffs, plans, sealed audit segments) live in the
-// content store by digest: each reaches a replica quorum before the entry
-// that references it, else RZ-CP-013; a reference count per object
-// releases it once no record references it, and only a Raft entry drops a
-// reference, so a backup at one index never misses content.
+// content, source trees, pinned files, diffs, plans, sealed audit segments)
+// live in the content store by digest: each reaches a replica quorum before
+// the entry that references it, else RZ-CP-013; a reference count per
+// object releases it once no record references it, and only a Raft entry
+// drops a reference, so a backup at one index never misses content.
 //
 // # Fencing
 //

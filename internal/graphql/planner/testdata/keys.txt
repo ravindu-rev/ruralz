@@ -1,0 +1,14 @@
+# a way of three keys
+{ t { last } }
+1 a: {t {__typename a}}
+2 b at t: query($representations: [_Any!]!){_entities(representations: $representations){... on T {__typename b}}} {representations:[{__typename/T! a/T!}]}
+3 c at t: query($representations: [_Any!]!){_entities(representations: $representations){... on T {__typename c}}} {representations:[{__typename/T! b/T!}]}
+4 d at t: query($representations: [_Any!]!){_entities(representations: $representations){... on T {__typename last}}} {representations:[{__typename/T! c/T!}]}
+gives {t{last}}
+
+# a key of several fields
+{ place { books } }
+1 a: {place {__typename hall {floor {n} id} shelf}}
+2 b at place: query($representations: [_Any!]!){_entities(representations: $representations){... on Place {__typename books}}} {representations:[{__typename/Place! hall/Place{floor{n!} id!} shelf/Place!}]}
+gives {place{books}}
+

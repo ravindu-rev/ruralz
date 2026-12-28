@@ -4,6 +4,8 @@
 package validate
 
 import (
+	"context"
+
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
@@ -23,19 +25,22 @@ type unit struct {
 	f   *finder
 	// out numbers the resource's findings.
 	out sink
-	// secrets are the resource's secretRef uses in document order.
+	// secrets are the resource's secretRef uses in document order, and schemas
+	// the input schemas of its tools (Result).
 	secrets []hub.SecretUse
+	schemas []ToolSchema
 }
 
 // validate runs every per-resource rule of r: the schema walk (references
-// and secret uses), then the rules of its kind.
-func (u *unit) validate() {
+// and secret uses), then the rules of its kind. The end of ctx leaves out what is
+// left of a long one, since Run reports nothing then.
+func (u *unit) validate(ctx context.Context) {
 	u.walk()
 	switch u.r.Kind {
 	case v1alpha1.KindGateway:
 		u.gateway()
 	case v1alpha1.KindRoute:
-		u.route()
+		u.route(ctx)
 	case v1alpha1.KindUpstream:
 		u.upstream()
 	case v1alpha1.KindPolicy:
@@ -44,6 +49,10 @@ func (u *unit) validate() {
 		u.plugin()
 	case v1alpha1.KindConsumer:
 		u.consumer()
+	case v1alpha1.KindAIProvider:
+		u.aiProvider()
+	case v1alpha1.KindAIModel:
+		u.aiModel()
 	default:
 	}
 }

@@ -14,7 +14,8 @@ import (
 
 // TestResolveRefinesBySite checks each refinement a site applies to its
 // place: the response of Policy.spec.when by first Phase, the bodies by
-// gate, upstream by scope, and the composition fields.
+// gate, upstream by scope, ai by the Route's one ai Upstream and by the
+// Phase that decodes its request, and the composition fields.
 func TestResolveRefinesBySite(t *testing.T) {
 	base := expr.VarsBase
 	cases := []struct {
@@ -48,7 +49,22 @@ func TestResolveRefinesBySite(t *testing.T) {
 		{"transform.response at Upstream", expr.Site{Place: expr.PlaceTransformResponseValue, Scope: phase.ScopeUpstream}, base | expr.VarResponse | expr.VarUpstream, false, true},
 		{"retryOn", expr.Site{Place: expr.PlaceRetryOn}, expr.VarRequest | expr.VarResponse | expr.VarError | expr.VarAttempt | expr.VarUpstream, false, false},
 		{"access log", expr.Site{Place: expr.PlaceAccessLogWhen}, base | expr.VarResponse | expr.VarUpstream | expr.VarDuration, false, false},
-		{"semantic cache key", expr.Site{Place: expr.PlaceSemanticCacheKey}, base | expr.VarAI, false, false},
+		// ai is the decoded request of a Route's one ai Upstream: a when has
+		// it from onRequestBody on, and a config field that runs there or
+		// later always.
+		{"when with ai before the body", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestHeaders, AI: true}, base, false, false},
+		{"when with ai at onRequestBody", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestBody, GatesBody: true, AI: true}, base | expr.VarAI, true, false},
+		{"when with ai at onUpstreamRequest", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnUpstreamRequest, Scope: phase.ScopeUpstream, AI: true}, base | expr.VarAI, false, false},
+		{"when with ai at a response Phase", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse, AI: true}, base | expr.VarResponse | expr.VarAI, false, false},
+		{"when without ai at onRequestBody", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestBody, GatesBody: true}, base, true, false},
+		{"semantic cache key", expr.Site{Place: expr.PlaceSemanticCacheKey, AI: true}, base | expr.VarAI, false, false},
+		{"semantic cache key without ai", expr.Site{Place: expr.PlaceSemanticCacheKey}, base, false, false},
+		{"token budget key", expr.Site{Place: expr.PlaceTokenBudgetKey, AI: true}, base | expr.VarAI, false, false},
+		{"token budget key without ai", expr.Site{Place: expr.PlaceTokenBudgetKey}, base, false, false},
+		{"candidate when", expr.Site{Place: expr.PlaceCandidateWhen}, base | expr.VarAI | expr.VarRegion, false, false},
+		// A fixed GraphQL operation reads the complete body for its
+		// variables.
+		{"operation variables", expr.Site{Place: expr.PlaceOperationVariables}, base, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -478,7 +478,7 @@ func (z *normalizer) report(node *tree.Node, elem *diag.PathElem, msg string, re
 // reports whether the budget had room for the diagnostic.
 func (z *normalizer) reportAt(node *tree.Node, pos tree.Pos, elem *diag.PathElem, msg string, related ...diag.Related) bool {
 	z.errs++
-	if !z.w.take() {
+	if !z.w.take(diag.SeverityError) {
 		return false
 	}
 	if node != nil {

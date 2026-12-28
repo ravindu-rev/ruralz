@@ -5,6 +5,7 @@ package jsonschema
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -35,6 +37,9 @@ const (
 const (
 	// DetailContentType: the media type is not JSON.
 	DetailContentType = "Content-Type is not JSON"
+	// DetailCoding: the body has a content coding, which the Node does not
+	// decode, so what the Upstream reads is not what the schema would check.
+	DetailCoding = "Request body has a content coding"
 	// DetailEmpty: the body is empty.
 	DetailEmpty = "Request body is empty"
 	// DetailInvalid: the body is not one strict JSON value.
@@ -64,10 +69,9 @@ var (
 	// errWorkTooLarge: validating the body may take more than WorkPerByte
 	// work units per byte of the raw limit (413 RZ-RT-003).
 	errWorkTooLarge = fmt.Errorf("validation.json-schema: validating the body may take more than its work limit: %w", filter.ErrTooLarge)
-	// errReservationTooLarge: the decoded values, what their maps, arrays
-	// and strings hold beyond the decoder's charge, and the decision pass's
-	// working set exceed ReservationFactor times the raw limit together (413
-	// RZ-RT-003).
+	// errReservationTooLarge: the decoded values and the decision pass's
+	// working set hold more than ReservationFactor times the raw limit
+	// together (413 RZ-RT-003).
 	errReservationTooLarge = fmt.Errorf("validation.json-schema: the decoded body and the working set of validating it exceed the reservation limit: %w", filter.ErrTooLarge)
 	// errNoMessage: the Exchange has no message in onRequestBody.
 	errNoMessage = errors.New("validation.json-schema: no request message")
@@ -148,29 +152,64 @@ func (Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, e
 		}
 		return prev, nil
 	}
-	build := func() (any, error) { return compileShared(ctx, p) }
+	var held *Schema
 	if prev != nil && prev.schema.sum == p.sum {
-		// Same document under new limits: the previous Schema, also for
-		// the other Policies of this snapshot with the same document.
-		build = func() (any, error) { return prev.schema, nil }
+		// Same document under new limits.
+		held = prev.schema
+	}
+	schema, err := share(ctx, env.Shared, p, held)
+	if err != nil {
+		return nil, err
+	}
+	return newFilter(schema, status, limits), nil
+}
+
+// Load returns the Schema of the document raw for a Factory whose Policy holds
+// schemas of its own, as an ai.mcp Policy does: the one held returns for the
+// document's Sum, those of the previous snapshot's Filter, else the one that a
+// Policy of this snapshot has put into shared, else a new one. The snapshot
+// holds one per document either way. A document that does not compile is a
+// *CompileError with RZ-CFG-005; held and shared may be nil.
+func Load(ctx context.Context, shared filter.Shared, raw json.RawMessage, held func(sum [32]byte) *Schema) (*Schema, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p, issues := prepare(raw)
+	if len(issues) > 0 {
+		return nil, errcode.Wrap(CodeConfig, &CompileError{Issues: issues})
+	}
+	var s *Schema
+	if held != nil {
+		s = held(p.sum)
+	}
+	return share(ctx, shared, p, s)
+}
+
+// share returns the Schema of p that the snapshot's shared table holds, putting
+// held there when it is not nil and holds none yet, for the other Policies of
+// the snapshot with the same document, else a new one. An error of a compile
+// carries RZ-CFG-005; any other, such as a canceled snapshot compile, is not a
+// finding about the schema.
+func share(ctx context.Context, shared filter.Shared, p *prepared, held *Schema) (*Schema, error) {
+	build := func() (any, error) { return compileShared(ctx, p) }
+	if held != nil {
+		build = func() (any, error) { return held, nil }
 	}
 	var v any
 	var err error
-	if env.Shared != nil {
-		v, err = env.Shared.Get(sharedKey{p.sum}, build)
+	if shared != nil {
+		v, err = shared.Get(sharedKey{p.sum}, build)
 	} else {
 		v, err = build()
 	}
 	if err != nil {
-		// compileShared's own errors carry RZ-CFG-005; any other, such as a
-		// canceled snapshot compile, is not a finding about the schema.
 		return nil, err
 	}
 	schema, _ := v.(*Schema)
 	if schema == nil || schema.sum != p.sum {
 		return nil, fmt.Errorf("validation.json-schema: shared schema has type %T", v)
 	}
-	return newFilter(schema, status, limits), nil
+	return schema, nil
 }
 
 // compileShared compiles a prepared document, wrapping failures with
@@ -198,17 +237,18 @@ const defaultMaxRequestBodyBytes = 10 << 20
 // location pass runs only when it fits the same bound.
 const WorkingSetFactor = 2 * filter.DecodedLimitFactor
 
-// ReservationFactor bounds what Handle reserves for one body: the decoded
-// values at the decoder's charge, what their maps, arrays and strings hold
-// beyond it (internal/jsonval charges neither an object's hash table nor
-// an array's spare capacity), and the working set of the pass that runs,
-// together at most ReservationFactor times limits.maxRequestBodyBytes (or
-// MinScaledLimit, the larger), so that with the raw body the request side
-// holds at most ReservationFactor+1 times the raw limit (130 MiB at the 10
-// MiB default), and 1.5 MiB more below MinScaledLimit. A body whose
-// reservation would exceed it is oversized before anything is reserved; a
-// failing body whose location pass would exceed it is refused with
-// DetailMismatch alone.
+// ReservationFactor bounds what Handle reserves for one body while it is
+// validated: the decoded values, at the size that they take
+// (internal/jsonval "Memory"; roundedItems says what is left out), and the
+// working set of the pass that runs, together at most ReservationFactor
+// times limits.maxRequestBodyBytes (or MinScaledLimit, the larger), so that
+// with the raw body the request side holds at most ReservationFactor+1
+// times the raw limit (130 MiB at the 10 MiB default), and 1.5 MiB more
+// below MinScaledLimit. A body whose reservation would exceed it is
+// oversized before the pass is reserved; a failing body whose location pass
+// would exceed it is refused with DetailMismatch alone. Until its values
+// are decoded, a body is held to the decoded limit alone, with which they
+// take at most 17 times the raw limit.
 const ReservationFactor = 12
 
 // bodyLimits are the limits a Filter applies to one request body, all
@@ -216,9 +256,9 @@ const ReservationFactor = 12
 type bodyLimits struct {
 	// decoded bounds the decoded values at the decoder's charge (bytes),
 	// workingSet what either pass may hold besides them (bytes), reserve
-	// what Handle reserves for the body (bytes), work the work of
-	// validation (work units). A Filter built outside Factory.Build leaves
-	// them zero: no bound.
+	// what both hold together (bytes), work the work of validation (work
+	// units). A Filter built outside Factory.Build leaves them zero: no
+	// bound.
 	decoded, workingSet, reserve, work int64
 }
 
@@ -316,17 +356,19 @@ func (f *Filter) Schema() *Schema { return f.schema }
 // working-set limit or take more than its work limit, whose reservation
 // would exceed its reservation limit, or that nests as deep as the schema's
 // nesting limit where the states do not bound it, is CannotDecide with
-// filter.ErrTooLarge, and one whose reservation the budget refuses with
-// filter.ErrBudget, both of which the executor answers under either
-// failureMode. A body the message cannot supply, a request whose context
-// ends before validation, or an internal validator error, is CannotDecide
-// with the class default.
+// filter.ErrTooLarge, and one whose decoded values or whose validation the
+// budget has no room for with filter.ErrBudget, both of which the executor
+// answers under either failureMode. A body the message cannot supply, a
+// request whose context ends before validation, or an internal validator
+// error, is CannotDecide with the class default.
 //
-// Validation runs in two passes (package documentation "Working set"):
-// the decision pass, whose working set is reserved with the decoded
-// values, then, for a body that fails, the location pass that names the
-// failing keyword, when its working set fits the same limits, its work the
-// work limit with the first pass's, and the budget its reservation; a
+// Everything that Handle builds is reserved before it is built: the decoded
+// values while they are decoded, which stay reserved until validation ends,
+// their last use, and the working set of each pass before it runs.
+// Validation runs in two passes (package documentation "Working set"): the
+// decision pass, then, for a body that fails, the location pass that names
+// the failing keyword, when its working set fits the same limits, its work
+// the work limit with the first pass's, and the budget its reservation; a
 // failing body that does not get one is refused with DetailMismatch alone.
 func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != phase.OnRequestBody {
@@ -336,8 +378,12 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if msg == nil {
 		return filter.Undecided("", errNoMessage)
 	}
-	if !jsonContentType(msg.Header()["Content-Type"]) {
+	h := msg.Header()
+	if !jsonContentType(h["Content-Type"]) {
 		return f.reject(DetailContentType)
+	}
+	if httpfield.NamesCoding(h["Content-Encoding"]) {
+		return f.reject(DetailCoding)
 	}
 	body, err := msg.Body(ctx)
 	if err != nil {
@@ -346,13 +392,16 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if len(body) == 0 {
 		return f.reject(DetailEmpty)
 	}
-	v, cost, err := f.decode(body)
-	if err != nil {
-		if errors.Is(err, jsonval.ErrTooLarge) {
-			return filter.Undecided("", errDecodedTooLarge)
-		}
+	v, held, err := f.decode(body, x)
+	switch {
+	case errors.Is(err, jsonval.ErrTooLarge):
+		return filter.Undecided("", errDecodedTooLarge)
+	case errors.Is(err, filter.ErrBudget):
+		return filter.Undecided("", err)
+	case err != nil:
 		return f.reject(DetailInvalid)
 	}
+	defer x.Release(held)
 	scan := bodyScan{ws: &f.schema.work, numbers: f.schema.numbers, workLimit: f.limits.work}
 	if f.limits.work <= 0 {
 		scan.workLimit = maxWorkLimit
@@ -364,15 +413,11 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if err := f.limits.refusal(&scan); err != nil {
 		return filter.Undecided("", err)
 	}
-	// The decoded values, with what their objects' hash tables, their
-	// arrays' spare capacity and their strings' size classes hold beyond
-	// the decoder's charge, and the decision pass's working set (package
-	// documentation) are reserved together, within the reservation limit,
-	// and released when validation ends, the decoded tree's last use. The
-	// work is bounded, never reserved.
-	decoded := addCap(cost, scan.extra)
-	n := addCap(decoded, scan.decideMemory())
-	if f.limits.reserve > 0 && n > f.limits.reserve {
+	// The decision pass's working set (package documentation) is reserved
+	// beside the decoded values, within the reservation limit. The work is
+	// bounded, never reserved.
+	decoded, working := held-scan.rounded, scan.decideMemory()
+	if f.limits.reserve > 0 && addCap(decoded, working) > f.limits.reserve {
 		return filter.Undecided("", errReservationTooLarge)
 	}
 	// The library takes no context: a request that has ended is not
@@ -380,13 +425,10 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if err := ctx.Err(); err != nil {
 		return filter.Undecided("", err)
 	}
-	if err := x.Reserve(n); err != nil {
-		if !errors.Is(err, filter.ErrBudget) {
-			err = fmt.Errorf("%w: %w", filter.ErrBudget, err)
-		}
+	if err := reserve(x, working); err != nil {
 		return filter.Undecided("", err)
 	}
-	defer x.Release(n)
+	defer x.Release(working)
 	if f.schema.valid(v) {
 		return filter.Next()
 	}
@@ -395,9 +437,9 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 
 // locate runs the location pass for v, a body the decision pass refused,
 // and returns the refusal: with the failing keyword when the pass fits its
-// limits (scan holds the body's bounds, decoded what its decoded values
-// reserve), DetailMismatch alone otherwise; an internal validator error is
-// cannot decide.
+// limits (scan holds the body's bounds, decoded what the reservation limit
+// counts of its decoded values), DetailMismatch alone otherwise; an internal
+// validator error is cannot decide.
 func (f *Filter) locate(ctx context.Context, x filter.Exchange, v any, scan *bodyScan, decoded int64) filter.Result {
 	switch {
 	case f.limits.workingSet > 0 && scan.locateMemory() > f.limits.workingSet,
@@ -420,15 +462,23 @@ func (f *Filter) locate(ctx context.Context, x filter.Exchange, v any, scan *bod
 	return f.reject(mismatchDetail(loc))
 }
 
-// decode decodes body strictly with a pooled decoder.
-func (f *Filter) decode(body []byte) (any, int64, error) {
+// decode decodes body strictly with a pooled decoder, into memory that it
+// reserves from b before it takes it: held bytes stay reserved for v, and
+// after an error none. An error that is not about the body matches
+// filter.ErrBudget.
+func (f *Filter) decode(body []byte, b Budget) (v any, held int64, err error) {
 	d, _ := f.decoders.Get().(*jsonval.Decoder)
 	if d == nil {
 		d = jsonval.NewDecoder(jsonval.Options{MapObjects: true, MaxCost: f.limits.decoded})
 	}
-	v, cost, err := d.Decode(body)
+	v, _, held, err = d.DecodeWithin(body, b)
 	f.decoders.Put(d)
-	return v, cost, err
+	if err != nil {
+		if _, ok := errors.AsType[*jsonval.Error](err); !ok {
+			err = refused(err)
+		}
+	}
+	return v, held, err
 }
 
 // reject returns 400 RZ-RT-009 with detail.
@@ -436,12 +486,12 @@ func (f *Filter) reject(detail string) filter.Result {
 	return filter.Reply(&filter.Response{Status: f.status, Code: CodeRejected, Detail: detail})
 }
 
-// jsonContentType checks the Content-Type field lines for JSON: one
-// line naming application/json or a */*+json type, whose parameters are
-// all charset=utf-8 (name and value case-insensitive, the value optionally
-// quoted); empty parameters are allowed as RFC 9110 allows them.
+// jsonContentType checks the Content-Type field lines for JSON
+// (jsonval.IsJSONContent), with parameters that are all charset=utf-8 (name and
+// value case-insensitive, the value optionally quoted); empty parameters are
+// allowed as RFC 9110 allows them.
 func jsonContentType(lines []string) bool {
-	if len(lines) != 1 || !jsonval.IsJSONMediaType(lines[0]) {
+	if !jsonval.IsJSONContent(lines) {
 		return false
 	}
 	_, params, found := strings.Cut(lines[0], ";")

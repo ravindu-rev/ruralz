@@ -10,6 +10,7 @@ import (
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
 
@@ -224,9 +225,11 @@ func (c *call) stick(code int32, why string) int32 {
 	return code
 }
 
-// mem reads n bytes at p of guest memory m, copied: the host never
-// retains guest pointers. A range outside the memory traps the guest.
-func mem(m api.Memory, p, n uint32) []byte {
+// view returns the n bytes at p of guest memory m in place. The guest does not
+// run during a Host Function, so nothing changes them until that returns. The
+// host never retains guest pointers: a Host Function copies what it keeps, once
+// it knows that this is not too much. A range outside the memory traps the guest.
+func view(m api.Memory, p, n uint32) []byte {
 	if n == 0 {
 		return nil
 	}
@@ -234,19 +237,26 @@ func mem(m api.Memory, p, n uint32) []byte {
 	if !ok {
 		panic(errOutOfBounds)
 	}
-	return append([]byte(nil), b...)
+	return b
 }
 
-// memString reads a string argument.
-func memString(m api.Memory, p, n uint32) string {
-	if n == 0 {
-		return ""
+// text returns a copy of the n bytes at p of guest memory m, a text for which most
+// bytes are the limit. Of one that is longer it has one byte more than that, which
+// is what a check of its length needs.
+func text(m api.Memory, p, n uint32, most int) string {
+	b := view(m, p, n)
+	return string(b[:min(len(b), most+1)])
+}
+
+// kept returns a copy of b, a view of guest memory, that outlives the call, and how
+// many bytes of the buffer budget it holds: they are reserved before the copy is
+// made. The error is the budget's, which has no room for it.
+func (c *call) kept(b []byte) ([]byte, int64, error) {
+	held := jsonval.AllocSize(int64(len(b)), false)
+	if err := c.x.Reserve(held); err != nil {
+		return nil, 0, err
 	}
-	b, ok := m.Read(p, n)
-	if !ok {
-		panic(errOutOfBounds)
-	}
-	return string(b)
+	return append([]byte{}, b...), held, nil
 }
 
 // checkRange traps the guest when [o, o+n) is outside memory m.
@@ -259,13 +269,10 @@ func checkRange(m api.Memory, o, n uint32) {
 // output writes v to the guest buffer (o, cap) and returns len(v): above
 // cap nothing is written, so the guest retries with a larger buffer. The
 // whole buffer must lie in memory, written or not.
-func output(m api.Memory, o, capacity uint32, v []byte) int32 {
+func output[T string | []byte](m api.Memory, o, capacity uint32, v T) int32 {
 	checkRange(m, o, capacity)
-	if len(v) > int(capacity) {
-		return lenResult(len(v))
-	}
-	if len(v) > 0 && !m.Write(o, v) {
-		panic(errOutOfBounds)
+	if len(v) <= int(capacity) {
+		copy(view(m, o, uint32(len(v))), v) //nolint:gosec // G115: v is no longer than the buffer.
 	}
 	return lenResult(len(v))
 }

@@ -4,6 +4,7 @@
 package cache
 
 import (
+	"context"
 	"crypto/sha256"
 	"net/http"
 	"slices"
@@ -51,7 +52,7 @@ func TestMissStoresThenHits(t *testing.T) {
 		t.Errorf("store names %q, variant %x; want none", c.Names, c.Variant)
 	case c.TTL != time.Minute || !c.Received.Equal(t0):
 		t.Errorf("store TTL %v, received %v", c.TTL, c.Received)
-	case c.Key.URI != URIDigest("https", "shop.example", "shop.example", testPath, "page=2") || c.Key.Partition != PartitionDigest(testRoute, ""):
+	case c.Key.URI != URIDigest("https", "shop.example", "shop.example", testPath, "page=2") || c.Key.Partition != PartitionDigest(testRoute, "", false):
 		t.Error("store key is not U and P of the request")
 	}
 	if prefix := len(c.Entry) - len(body); miss.x.TeeLimit != int64(MaxEntry-prefix) {
@@ -241,6 +242,48 @@ func TestRange(t *testing.T) {
 				t.Errorf("results %v, want a hit", got)
 			}
 		})
+	}
+}
+
+// TestRangeOfABodyAPolicyReads checks that no Range applies where a Policy of the
+// Route reads the body of the response (filter.Received.Whole): the stored body
+// has not passed that Policy, and a part of it never would. A hit serves the
+// whole 200, for an unsatisfiable range too, a follower of a flight likewise, and
+// a miss leads a flight and stores the whole response its Upstream gives.
+func TestRangeOfABodyAPolicyReads(t *testing.T) {
+	const body = "0123456789"
+	ctx := context.Background()
+	for _, value := range []string{"bytes=0-3", "bytes=0-", "bytes=-2", "bytes=10-"} {
+		h := newHarness(t)
+		h.prime(nil, fresh60(t0), body)
+		x := h.get(http.Header{"Range": {value}})
+		x.ReceivedV.Whole = true
+		o := h.do(x, leg{})
+		if o.forwarded || !o.cached || o.status != http.StatusOK || string(o.body) != body || o.header.Get("Content-Range") != "" {
+			t.Errorf("%s: %d %q %v (forwarded %v), want the whole stored 200", value, o.status, o.body, o.header, o.forwarded)
+		}
+	}
+
+	h := newHarness(t)
+	lead := h.get(http.Header{"Range": {"bytes=0-3"}})
+	lead.ReceivedV.Whole = true
+	if r := h.f.Handle(ctx, phase.OnRequestHeaders, lead); r.Outcome != filter.Continue {
+		t.Fatalf("miss %+v", r)
+	}
+	if n := h.fac.flights.Len(); n != 1 {
+		t.Errorf("%d flights, want the one the miss leads", n)
+	}
+	fx := h.get(http.Header{"Range": {"bytes=4-5"}})
+	fx.ReceivedV.Whole = true
+	out := h.follow(fx)
+	var lo outcome
+	h.respond(ctx, lead, leg{status: http.StatusOK, header: header("max-age=60", t0), body: body}, &lo)
+	h.f.Finish(ctx, lead)
+	if o := h.finish(fx, h.result(out)); !o.cached || o.status != http.StatusOK || string(o.body) != body {
+		t.Errorf("follower %d %q cached %v, want the whole 200", o.status, o.body, o.cached)
+	}
+	if n := len(h.queue.recorded()); n != 1 {
+		t.Errorf("%d stores, want the leader's", n)
 	}
 }
 

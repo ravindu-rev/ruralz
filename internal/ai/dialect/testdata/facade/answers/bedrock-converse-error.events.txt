@@ -1,0 +1,8 @@
+stream true
+frame 0 InternalFailure
+	failure pre_content, status 0, code "InternalFailure"
+end
+content false, ended true, complete true, refused false
+stop error "InternalFailure"
+usage none: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}
+

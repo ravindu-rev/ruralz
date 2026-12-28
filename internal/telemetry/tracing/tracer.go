@@ -28,10 +28,12 @@ const ScopeName = "github.com/ravindu-rev/ruralz"
 // so the 8 MiB span queue. A span cuts every string value to at most
 // MaxAttributeValueLen bytes, at a UTF-8 rune boundary, before the SDK
 // sees it, because the SDK's AttributeValueLengthLimit counts characters,
-// not bytes.
+// not bytes. A list of strings holds at most MaxAttributeListLen of them, cut
+// likewise.
 const (
 	MaxSpanAttributes     = 32
 	MaxAttributeValueLen  = 256
+	MaxAttributeListLen   = 32
 	MaxSpanEvents         = 8
 	MaxSpanLinks          = 0
 	MaxAttributesPerEvent = 32
@@ -254,6 +256,16 @@ func (t *Tracer) Decide(h http.Header, ratio float64, d *emit.Decision) {
 	}
 }
 
+// DecideChild fills d with the decision of a request the Node makes for the
+// one parent decided: it is in parent's trace, whose cap has admitted it
+// already, and its server span is a child of parent's.
+func (t *Tracer) DecideChild(parent, d *emit.Decision) {
+	*d = emit.Decision{
+		TraceID: parent.TraceID, ParentSpanID: parent.ServerSpanID, Sampled: parent.Sampled, TraceState: parent.TraceState,
+	}
+	t.src.spanID(&d.ServerSpanID)
+}
+
 // extract fills d with the client's trace context and returns its flags,
 // when h holds one valid traceparent, and else with nothing.
 func extract(h http.Header, d *emit.Decision) (flags byte, ok bool) {
@@ -287,7 +299,7 @@ func (t *Tracer) StartServer(ctx context.Context, d *emit.Decision, method strin
 	pctx := trace.ContextWithSpan(ctx, &serverParent{d: d})
 	name, original := normalizeMethod(method)
 	sctx, sdk := t.provider.Load().tracer.Start(pctx, name, t.serverOpts...) //nolint:spancheck // returned as emit.Span; the caller ends it
-	s := newSpan(kindServer, sdk, d.ServerSpanID)
+	s := newSpan(kindServer, sdk, d.ServerSpanID, t.proc)
 	s.method = name
 	s.serverStart(original, &a)
 	return sctx, s //nolint:spancheck // the caller ends the returned span
@@ -305,29 +317,15 @@ func (t *Tracer) StartRouteMatch(ctx context.Context) (context.Context, emit.Spa
 
 // StartFilter starts ruralz.filter.<name> (INTERNAL) under the span in
 // ctx, which is the leg span for upstream-scoped Policies; spanName is
-// precomputed per snapshot (catalog.FilterSpanName). onLog creates no
+// precomputed per snapshot (catalog.FilterSpanName). The span is one call of
+// the Policy or, in onChunk, all its calls on one stream; onLog creates no
 // span.
 func (t *Tracer) StartFilter(ctx context.Context, spanName string, a emit.FilterAttrs) (context.Context, emit.Span) {
-	if a.Phase.String() == onLogPhase {
-		return ctx, noopSpan{}
-	}
-	return t.startPolicy(ctx, spanName, &a)
-}
-
-// StartChunk starts the span of one Policy's onChunk subscription on a
-// stream. It is the M3 extension point: no stream is served yet, so it has
-// no caller.
-func (t *Tracer) StartChunk(ctx context.Context, spanName string, a emit.FilterAttrs) (context.Context, emit.Span) {
-	return t.startPolicy(ctx, spanName, &a)
-}
-
-// startPolicy starts an INTERNAL Policy span under the span in ctx.
-func (t *Tracer) startPolicy(ctx context.Context, spanName string, a *emit.FilterAttrs) (context.Context, emit.Span) {
-	if !trace.SpanFromContext(ctx).IsRecording() {
+	if a.Phase.String() == onLogPhase || !trace.SpanFromContext(ctx).IsRecording() {
 		return ctx, noopSpan{}
 	}
 	sctx, s := t.start(ctx, spanName, kindFilter, t.internalOpts)
-	s.filterStart(a)
+	s.filterStart(&a)
 	return sctx, s
 }
 
@@ -360,8 +358,8 @@ func (*Tracer) ContextWithSpan(ctx context.Context, s emit.Span) context.Context
 
 // start starts a child span of the recording span in ctx.
 func (t *Tracer) start(ctx context.Context, name string, k spanKind, opts []trace.SpanStartOption) (context.Context, *span) {
-	sctx, sdk := t.provider.Load().tracer.Start(ctx, name, opts...) //nolint:spancheck // returned as emit.Span; the caller ends it
-	return sctx, newSpan(k, sdk, sdk.SpanContext().SpanID())        //nolint:spancheck // the caller ends the returned span
+	sctx, sdk := t.provider.Load().tracer.Start(ctx, name, opts...)  //nolint:spancheck // returned as emit.Span; the caller ends it
+	return sctx, newSpan(k, sdk, sdk.SpanContext().SpanID(), t.proc) //nolint:spancheck // the caller ends the returned span
 }
 
 // Inject replaces the client's traceparent and tracestate on an outgoing

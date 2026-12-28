@@ -1,0 +1,48 @@
+# A model of one class, whose allowedRegions also hold the embeddings and the
+# entries of its Semantic Cache in the listed Regions.
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: support-chat-eu
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: bedrock-eu
+      model: example.claude-model-id
+  allowedRegions: [eu, eu-central-1]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: support-chat-eu
+spec:
+  protocol: ai
+  ai:
+    models:
+      - name: support-chat-eu
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: answers
+spec:
+  type: ai.semantic-cache
+  config:
+    embedding:
+      provider: embeddings-eu
+      model: nomic-embed-text
+      dimensions: 768
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: support-chat-eu
+spec:
+  match:
+    path: {exact: /support-eu/v1/chat/completions}
+    methods: [POST]
+  policies:
+    - name: answers
+  upstreams:
+    - name: support-chat-eu

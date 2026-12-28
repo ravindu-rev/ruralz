@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
@@ -278,6 +279,9 @@ func (b *fakeBuilder) Stands(env fleet.Environment, last fleet.Build, source fle
 	inputs, err := env.Inputs().Digest()
 	return last.ID != "" && last.Source.Change() == source.Change() && last.Source.Name == source.Name && last.Inputs == inputs, err
 }
+
+// Converters implements Builder.
+func (*fakeBuilder) Converters() (*convert.Registry, error) { return convert.Default(), nil }
 
 // Build implements Builder.
 func (b *fakeBuilder) Build(ctx context.Context, c Change) error {

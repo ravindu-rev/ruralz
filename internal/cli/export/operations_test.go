@@ -9,8 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // opKey is the comparable part of an Operation.
@@ -29,8 +32,9 @@ func keysOf(ops []Operation) []opKey {
 }
 
 // TestOperationsQualify: a Route whose match sets no grpc, graphql or
-// topic, whose path is exact or template and whose Upstreams all speak
-// http exports its path; every other Route is a Skip naming why.
+// topic, whose path is exact or template, which no ai.mcp Policy answers and
+// whose Upstreams all speak http exports its path; every other Route is a Skip
+// naming why.
 func TestOperationsQualify(t *testing.T) {
 	get := "    methods: [GET]\n"
 	tests := []struct {
@@ -101,13 +105,27 @@ func TestOperationsQualify(t *testing.T) {
 		},
 		{
 			name: "a composition step to an Upstream of another protocol",
-			docs: []string{upstreamYAML("orders", "http"), upstreamYAML("feed", "websocket"), routeYAML("summary", "    path: {exact: /summary}\n", `  composition:
+			docs: []string{upstreamYAML("orders", "http"), aiUpstreamYAML("writer"), routeYAML("summary", "    path: {exact: /summary}\n", `  composition:
     mode: sequential
     steps:
       - {name: order, upstream: orders, path: /orders}
-      - {name: feed, upstream: feed, path: /feed}
+      - {name: text, upstream: writer, path: /v1/chat/completions, method: POST}
 `)},
-			skip: `summary: Upstream "feed" speaks websocket, not http`,
+			skip: `summary: Upstream "writer" speaks ai, not http`,
+		},
+		{
+			name: "an MCP Server has no operation, its tool's Route has",
+			docs: []string{
+				upstreamYAML("orders", "http"), routeYAML("orders", "    hosts: [api.shop.example]\n    path: {exact: /v1/orders}\n"+get, toUpstream("orders")),
+				policyYAML("tools", "ai.mcp", `  config:
+    serverName: shop
+    tools:
+      - {name: list_orders, route: orders, description: List the orders., inputSchemaFrom: openapi}
+`),
+				routeYAML("mcp", "    hosts: [api.shop.example]\n    path: {exact: /mcp}\n", "  policies:\n    - name: tools\n"),
+			},
+			want: []opKey{{"orders", "GET", "/v1/orders", "", "orders", false}},
+			skip: `mcp: ai.mcp Policy "tools" answers MCP messages, which have no OpenAPI operation`,
 		},
 	}
 	for _, tc := range tests {
@@ -347,6 +365,55 @@ func TestOperationsShopBundle(t *testing.T) {
 	wantSkips := []string{"cart-grpc: match.grpc has no OpenAPI operation", `support-chat: Upstream "llm" speaks ai, not http`}
 	if !slices.Equal(got, wantSkips) {
 		t.Errorf("skips = %q, want %q", got, wantSkips)
+	}
+}
+
+// TestOperationsOfTools: the input schema that inputSchemaFrom gives the tools
+// of an ai.mcp Policy asks for what the operation of the tool's Route takes: its
+// path parameters and the members of its body schema.
+func TestOperationsOfTools(t *testing.T) {
+	v := validatedDir(t, examplesDir+"/mcp-server-bundle")
+	ops, _ := Operations(v)
+	r, ok := v.Bundle.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: "shop-tools"})
+	if !ok {
+		t.Fatal("the example Bundle has no Policy shop-tools")
+	}
+	tools, ok := r.Tree.At(diag.Path{diag.Field("spec"), diag.Field("config"), diag.Field("tools")})
+	if !ok || len(tools.Items) != 2 {
+		t.Fatalf("the Policy shop-tools has the tools %+v, want two", tools)
+	}
+	schemas := map[string]*tree.Node{}
+	for _, tool := range tools.Items {
+		name, _ := tool.Get("route")
+		schemas[name.Text], _ = tool.Get("inputSchema")
+	}
+	for _, op := range ops {
+		schema, ok := schemas[op.Route]
+		if !ok {
+			continue // A Route that is no tool, such as that of the metadata.
+		}
+		delete(schemas, op.Route)
+		want := op.Body
+		if want == nil {
+			want = &tree.Node{Kind: tree.KindMap}
+			var properties, required tree.Node
+			properties.Kind, required.Kind = tree.KindMap, tree.KindList
+			for _, p := range op.Params {
+				property := &tree.Node{Kind: tree.KindMap}
+				property.Set("type", tree.Pos{}, &tree.Node{Kind: tree.KindString, Text: "string"})
+				properties.Set(p, tree.Pos{}, property)
+				required.Items = append(required.Items, &tree.Node{Kind: tree.KindString, Text: p})
+			}
+			want.Set("properties", tree.Pos{}, &properties)
+			want.Set("required", tree.Pos{}, &required)
+			want.Set("type", tree.Pos{}, &tree.Node{Kind: tree.KindString, Text: "object"})
+		}
+		if got, want := encodeJSON(t, schema), encodeJSON(t, want); got != want {
+			t.Errorf("the tool of %s takes %s, its operation %s", op.Route, got, want)
+		}
+	}
+	for route := range schemas {
+		t.Errorf("the Route %s of a tool has no operation", route)
 	}
 }
 

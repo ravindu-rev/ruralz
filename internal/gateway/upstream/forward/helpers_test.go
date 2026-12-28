@@ -5,6 +5,7 @@ package forward
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -27,6 +28,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -60,16 +62,21 @@ func refusal(name string, g resilience.Gate) *upstream.LegError {
 }
 
 // fakeLeg is a scripted leg: it returns resp or err, and counts its calls
-// in its own counter and in the shared call log, when set.
+// in its own counter and in the shared call log, when set. When target is set,
+// it fails a call for another one.
 type fakeLeg struct {
-	name  string
-	resp  *snapshot.UpstreamResponse
-	err   error
-	calls atomic.Int64
-	log   *callLog
+	name   string
+	resp   *snapshot.UpstreamResponse
+	err    error
+	calls  atomic.Int64
+	log    *callLog
+	target *upstream.Target
 }
 
-func (l *fakeLeg) Leg(context.Context, *snapshot.Outbound, upstream.Target) (*snapshot.UpstreamResponse, error) {
+func (l *fakeLeg) Leg(_ context.Context, _ *snapshot.Outbound, t upstream.Target) (*snapshot.UpstreamResponse, error) {
+	if l.target != nil && t != *l.target {
+		return nil, fmt.Errorf("leg to %+v, want %+v", t, *l.target)
+	}
 	l.calls.Add(1)
 	if l.log != nil {
 		l.log.add(l.name)
@@ -173,6 +180,8 @@ func (h *hooks) list() []string {
 	return slices.Clone(h.begun)
 }
 
+func (*hooks) Whole(context.Context, *snapshot.UpstreamResponse) {}
+
 // legRun runs no Filter.
 type legRun struct{}
 
@@ -185,6 +194,8 @@ func (legRun) OnUpstreamResponseHeaders(context.Context, *filter.Leg) (bool, *fi
 }
 
 func (legRun) OnUpstreamResponseBody(context.Context, *filter.Leg) *filter.Response { return nil }
+func (legRun) Keep(*filter.Leg, emit.Span) bool                                     { return false }
+func (legRun) Join(*filter.Leg, emit.Span)                                          {}
 func (legRun) End(context.Context)                                                  {}
 
 // server is a loopback Upstream that counts requests.

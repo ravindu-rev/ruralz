@@ -100,6 +100,32 @@ func (l *Loader) envelope(doc profile.Document, files *tree.FileTable) (res *tre
 	return res, known, ds
 }
 
+// hubForm turns r, an Environment or a Cluster that passed the schema of its
+// apiVersion, into the hub form, whose fields every reader of one knows, and
+// returns the findings of that step: an RZ-CFG-025 warning for what r writes
+// that is deprecated, and the converter's own, each at the field its path
+// names. The resources of a Bundle take the same step at stage G.
+func (l *Loader) hubForm(r *tree.Resource, files *tree.FileTable) diag.List {
+	idx, _ := l.served(r.APIVersion)
+	ds := l.conv.Deprecations(idx, r, files)
+	root, found := l.conv.ToHub(r.APIVersion, string(r.ID.Kind), r.Root, false)
+	for _, d := range found {
+		if d.Resource == nil {
+			d.Resource = resourceID(r.ID)
+		}
+		if d.Location == (diag.Location{}) {
+			at := memberPos(r, "apiVersion")
+			if n, ok := r.Root.At(d.Path); ok && len(d.Path) > 0 && n.Pos.Known() {
+				at = n.Pos
+			}
+			d.Location = files.Location(at)
+		}
+		ds = append(ds, d)
+	}
+	r.Root = root
+	return ds
+}
+
 // controlKind reports RZ-CFG-017 for an Environment or Cluster in a Bundle:
 // they say where a Revision goes, not what it holds.
 func controlKind(res *tree.Resource, files *tree.FileTable) (diag.Diagnostic, bool) {

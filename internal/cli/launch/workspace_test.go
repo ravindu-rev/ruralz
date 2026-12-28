@@ -58,7 +58,7 @@ func TestNewWorkspace(t *testing.T) {
 			t.Errorf("the secret root %s contains %s", ws.SecretRoot(), p)
 		}
 	}
-	if ws.Config() != filepath.Join(ws.Root(), ConfigFile) {
+	if ws.Config() != filepath.Join(ws.Root(), "config", "bundle.yaml") {
 		t.Errorf("Config = %s", ws.Config())
 	}
 	if err := ws.Remove(); err != nil {

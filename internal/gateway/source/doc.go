@@ -27,9 +27,12 @@
 //
 // The walk reads every entry under a directory source but those whose
 // name starts with a dot, which the loader never reads, except
-// .ruralzignore files, which it does. A change that renders the active
-// Revision is the loader's to ignore: the Watcher loads, the loader
-// compares digests.
+// .ruralzignore files, which it does. The pinned files that the last load
+// looked for count too (docs/architecture/02-configuration-model.md
+// "Content pinned by digest"), wherever they are, those beside a one-file
+// Bundle and those the load did not find included, so a file that appears
+// or changes loads the source. A change that renders the active Revision is
+// the loader's to ignore: the Watcher loads, the loader compares digests.
 //
 // # Loads
 //

@@ -10,11 +10,12 @@
 # the Conventional Commits prefix that the release reads
 # (docs/engineering/04-release-versioning-and-compatibility.md, "Release
 # pipeline"): build(deps) for Go modules, for the npm packages Ruralz
-# Console ships and for the digest-pinned image of
-# deploy/container/Dockerfile, whose literal FROM line the docker updates
-# move, which change what ships, so their merge releases a patch;
-# build(deps-dev) for Ruralz Console's toolchain and ci(deps) for actions,
-# which ship in no artifact, so their merge releases nothing.
+# Console ships, for the crates of the TypeScript PDK's engine and for the
+# digest-pinned image of deploy/container/Dockerfile, whose literal FROM line
+# the docker updates move, which change what ships, so their merge releases a
+# patch; build(deps-dev) for the toolchains of Ruralz Console and of the
+# TypeScript PDK and ci(deps) for actions, which ship in no artifact, so their
+# merge releases nothing.
 # Dependabot words the rest of a title itself and cannot sign off, so the
 # DCO check (commitcheck dco) skips the commits it authors (doc 02, "DCO
 # sign-off").
@@ -68,6 +69,35 @@ updates:
         update-types:
           - minor
           - patch
+
+  # The tools of the TypeScript PDK, ungrouped: ruralz plugin init pins the
+  # same esbuild and TypeScript, so a pull request that moves one of them needs
+  # a change by hand, and one that moves Prettier does not.
+  - package-ecosystem: npm
+    directory: /sdk/typescript
+    target-branch: main
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+
+  # The engine of the TypeScript PDK. A new version of a crate that brings C
+  # sources waits for the review of their licenses, which depgate asks for.
+  - package-ecosystem: cargo
+    directory: /sdk
+    target-branch: main
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
 
   - package-ecosystem: github-actions
     directory: /

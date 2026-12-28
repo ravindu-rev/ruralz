@@ -5,18 +5,22 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// pdkRepo is a Git repository holding both PDKs.
+// pdkRepo is a Git repository holding the PDKs.
 type pdkRepo struct{ *repo }
 
-// newPDKRepo returns a repository whose first commit holds both PDKs at
+// newPDKRepo returns a repository whose first commit holds the PDKs at
 // version 1.0.0.
 func newPDKRepo(t *testing.T) pdkRepo {
 	t.Helper()
@@ -27,9 +31,18 @@ func newPDKRepo(t *testing.T) pdkRepo {
 	r.write("sdk/rust/Cargo.lock", "version = 4\n\n[[package]]\nname = \"ruralz-pdk\"\nversion = \"1.0.0\"\n")
 	r.write("sdk/rust/rust-toolchain.toml", "[toolchain]\nchannel = \"1.100.1\"\n")
 	r.write("sdk/rust/src/lib.rs", "#![no_std]\n")
+	r.typeScriptPDK("1.0.0", false)
+	r.write("sdk/typescript/pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+	r.write("sdk/typescript/tsconfig.json", "{}\n")
+	r.write("sdk/typescript/src/index.ts", "export {};\n")
+	r.write("sdk/typescript/engine/src/lib.rs", "#![no_std]\n")
+	r.write("sdk/Cargo.toml", "[workspace]\nmembers = [\"typescript/engine\"]\n")
+	r.write("sdk/Cargo.lock", "version = 4\n")
+	r.write("sdk/typescript/test/pdk.test.mjs", "\n")
 	for _, name := range pdkLegalFiles() {
 		r.write("sdk/go/"+name, name+"\n")
 		r.write("sdk/rust/"+name, name+"\n")
+		r.write("sdk/typescript/"+name, name+"\n")
 	}
 	r.commitAll("feat(sdk): add the PDKs")
 	return r
@@ -51,6 +64,12 @@ func (r pdkRepo) goPDK(version, module string) {
 func (r pdkRepo) rustPDK(version string) {
 	r.t.Helper()
 	r.write(rustPDKManifest, "[package]\nname = \"ruralz-pdk\"\nversion = \""+version+"\"\n")
+}
+
+// typeScriptPDK writes the package's manifest.
+func (r pdkRepo) typeScriptPDK(version string, private bool) {
+	r.t.Helper()
+	r.write(typeScriptPDKManifest, fmt.Sprintf("{\n  \"name\": \"@ruralz/pdk\",\n  \"version\": %q,\n  \"private\": %t\n}\n", version, private))
 }
 
 // commitAll commits the working tree and returns the commit.
@@ -85,6 +104,20 @@ func (r pdkRepo) want(name, ref, goTag string, rustDue bool, texts ...string) {
 	}
 }
 
+// wantTypeScript checks the decision for HEAD about the TypeScript PDK:
+// whether it is due, and its line of the explanation.
+func (r pdkRepo) wantTypeScript(name string, due bool, line string) {
+	r.t.Helper()
+	got, err := r.plan("HEAD")
+	if err != nil {
+		r.t.Errorf("%s: %v", name, err)
+		return
+	}
+	if lines := strings.Split(got.String(), "\n"); got.TypeScript.Due != due || len(lines) != 3 || lines[2] != line {
+		r.t.Errorf("%s: due %t, want %t and %q\n%s", name, got.TypeScript.Due, due, line, got)
+	}
+}
+
 // refused checks that the decision for ref is the findings want, each by a
 // part of its text.
 func (r pdkRepo) refused(name, ref string, want ...string) {
@@ -103,8 +136,8 @@ func (r pdkRepo) refused(name, ref string, want ...string) {
 }
 
 // TestPDKVersions: each PDK's version has one source, the constant Version
-// of sdk/go/pdk/version.go and the package version of
-// sdk/rust/Cargo.toml.
+// of sdk/go/pdk/version.go, the package version of sdk/rust/Cargo.toml and
+// that of sdk/typescript/package.json.
 func TestPDKVersions(t *testing.T) {
 	for name, c := range map[string]struct {
 		read       func([]byte) (string, error)
@@ -120,6 +153,11 @@ func TestPDKVersions(t *testing.T) {
 		"Rust of another crate":  {rustPDKVersion, "[package]\nname = \"other\"\nversion = \"1.2.3\"\n", ""},
 		"Rust without a version": {rustPDKVersion, "[package]\nname = \"ruralz-pdk\"\n[dependencies.version]\nversion = \"1\"\n", ""},
 		"Rust workspace version": {rustPDKVersion, "[package]\nname = \"ruralz-pdk\"\nversion.workspace = true\n", ""},
+
+		"TypeScript":                    {typeScriptPDKVersion, `{"name": "@ruralz/pdk", "version": "1.2.3", "devDependencies": {"version": "2"}}`, "1.2.3"},
+		"TypeScript of another package": {typeScriptPDKVersion, `{"name": "pdk", "version": "1.2.3"}`, ""},
+		"TypeScript without a version":  {typeScriptPDKVersion, `{"name": "@ruralz/pdk"}`, ""},
+		"no TypeScript":                 {typeScriptPDKVersion, "version = 1", ""},
 	} {
 		got, err := c.read([]byte(c.text))
 		if got != c.want || (err == nil) != (c.want != "") {
@@ -274,15 +312,92 @@ func TestRustPDKDecision(t *testing.T) {
 	r.want("a raised version", "HEAD", "", true, "Rust PDK 1.1.0: the previous release v0.2.0 published 1.0.0")
 }
 
-// TestPDKFindingsOfBoth: one run reports what both PDKs refuse.
-func TestPDKFindingsOfBoth(t *testing.T) {
+// TestTypeScriptPDKDecision: the previous release published the package
+// version of its commit, so whatever goes into the package, the Rust PDK of
+// its engine included, needs a higher version to change; tests, and the pins
+// of its tools but the compiler, are free to.
+func TestTypeScriptPDKDecision(t *testing.T) {
+	const manifest = "sdk/typescript/package.json"
+	r := pdkRepo{newRepo(t)}
+	r.commit("feat: add the gateway")
+	r.git("tag", "v0.1.0")
+	r.wantTypeScript("a commit without the PDK", false, "TypeScript PDK: "+short(r.git("rev-parse", "HEAD"))+" holds none")
+	r = newPDKRepo(t)
+	r.wantTypeScript("the first release", true, "TypeScript PDK 1.0.0: no earlier release published it")
+	r.git("tag", "v0.2.0")
+	r.write("sdk/typescript/pnpm-lock.yaml", "lockfileVersion: '10.0'\n")
+	r.write("sdk/typescript/test/pdk.test.mjs", "// more\n")
+	r.commitAll("test(sdk): cover the calls")
+	r.wantTypeScript("a changed lock file and test", false, "TypeScript PDK 1.0.0: the previous release v0.2.0 published it")
+
+	base := r.git("rev-parse", "HEAD")
+	for _, name := range []string{
+		"tsconfig.json", "src/abi/index.ts", "engine/src/heap.rs", "engine/rust-toolchain.toml", "engine/wasi-sdk-version",
+		"LICENSE", "NOTICE", "THIRD_PARTY_LICENSES", "../Cargo.toml", "../Cargo.lock", "../rust/src/kv.rs",
+	} {
+		name = path.Join("sdk/typescript", name)
+		changed := name
+		r.write(name, "changed\n")
+		if strings.HasPrefix(name, "sdk/rust/") {
+			// A changed Rust PDK has a new version of its own.
+			r.rustPDK("1.0.1")
+			changed = "sdk/rust/Cargo.toml, " + name
+		}
+		at := r.commitAll("feat(sdk): change the PDK")
+		r.refused(name, "HEAD", "the previous release v0.2.0 published another @ruralz/pdk 1.0.0 than "+short(at)+" holds ("+changed+"): raise version in sdk/typescript/package.json")
+		r.typeScriptPDK("1.0.1", false)
+		r.commitAll("fix(sdk): raise the version")
+		r.wantTypeScript(name+" with a new version", true, "TypeScript PDK 1.0.1: the previous release v0.2.0 published 1.0.0")
+		r.git("reset", "--quiet", "--hard", base)
+	}
+	// Of the tools, only the compiler makes a part of the package.
+	pin := func(tool, version string) string {
+		r.t.Helper()
+		r.write(manifest, fmt.Sprintf("{\n  \"name\": \"@ruralz/pdk\",\n  \"version\": \"1.0.0\",\n  \"private\": false,\n  \"devDependencies\": {\n    %q: %q\n  }\n}\n", tool, version))
+		return r.commitAll("build(deps-dev): bump " + tool)
+	}
+	pin("prettier", "3.11.0")
+	r.wantTypeScript("another tool", false, "TypeScript PDK 1.0.0: the previous release v0.2.0 published it")
+	at := pin("typescript", "6.1.0")
+	r.refused("another compiler", "HEAD", "the previous release v0.2.0 published another @ruralz/pdk 1.0.0 than "+short(at)+" holds ("+manifest+"): raise version in "+manifest)
+	r.git("reset", "--quiet", "--hard", base)
+	r.typeScriptPDK("0.9.0", false)
+	r.commitAll("fix(sdk): lower the version")
+	r.refused("a version below the published one", "HEAD", manifest+": version 0.9.0 is below the 1.0.0 of the previous release v0.2.0: a PDK's version only rises")
+	r.typeScriptPDK("1.1.0-beta.1", false)
+	r.commitAll("fix(sdk): try a pre-release")
+	r.refused("no X.Y.Z", "HEAD", manifest+`: version "1.1.0-beta.1" is not X.Y.Z`)
+}
+
+// TestPrivatePDKDecision: no release publishes a private package, whatever
+// changes in it, and the first release whose manifest is public publishes
+// it.
+func TestPrivatePDKDecision(t *testing.T) {
+	const private = "TypeScript PDK 1.0.0: sdk/typescript/package.json is private, so no release publishes it"
+	r := newPDKRepo(t)
+	r.typeScriptPDK("1.0.0", true)
+	r.commitAll("chore(sdk): keep the package")
+	r.wantTypeScript("a private package", false, private)
+	r.git("tag", "v0.2.0")
+	r.write("sdk/typescript/src/index.ts", "export const a = 1;\n")
+	r.commitAll("feat(sdk): add a call")
+	r.wantTypeScript("a changed private package", false, private)
+	r.typeScriptPDK("1.0.0", false)
+	r.commitAll("feat(sdk): publish the package")
+	r.wantTypeScript("a public package after a private one", true, "TypeScript PDK 1.0.0: the previous release v0.2.0 published none")
+}
+
+// TestPDKFindingsOfAll: one run reports what each PDK refuses.
+func TestPDKFindingsOfAll(t *testing.T) {
 	r := newPDKRepo(t)
 	r.git("tag", "v0.1.0")
 	r.git("tag", "sdk/go/v1.0.0")
 	r.write("sdk/go/pdk/kv.go", "package pdk\n")
 	r.write("sdk/rust/src/kv.rs", "\n")
+	r.write("sdk/typescript/src/kv.ts", "\n")
 	r.commitAll("feat(sdk): add the key-value calls")
-	r.refused("both changed", "HEAD", "raise Version in sdk/go/pdk/version.go", "raise version in sdk/rust/Cargo.toml")
+	r.refused("all changed", "HEAD", "raise Version in sdk/go/pdk/version.go", "raise version in sdk/rust/Cargo.toml",
+		"(sdk/rust/src/kv.rs, sdk/typescript/src/kv.ts): raise version in sdk/typescript/package.json")
 }
 
 // TestRustPDKFilesArePackaged holds the files whose change needs a new
@@ -295,6 +410,50 @@ func TestRustPDKFilesArePackaged(t *testing.T) {
 	}
 	if got, want := rustPDK().Files, []string{"sdk/rust/Cargo.toml", "sdk/rust/src", "sdk/rust/LICENSE", "sdk/rust/NOTICE", "sdk/rust/THIRD_PARTY_LICENSES"}; !slices.Equal(got, want) {
 		t.Errorf("the crate's files are %q, want %q", got, want)
+	}
+}
+
+// TestTypeScriptPDKFilesArePackaged holds the files whose change needs a new
+// package version to what the package is made of: tsc's settings and sources,
+// the legal files, and the engine with its workspace and each crate it links
+// from this repository.
+func TestTypeScriptPDKFilesArePackaged(t *testing.T) {
+	want := []string{typeScriptPDKManifest, "sdk/typescript/tsconfig.json", "sdk/typescript/src", "sdk/typescript/engine"}
+	for _, name := range pdkLegalFiles() {
+		want = append(want, "sdk/typescript/"+name)
+	}
+	want = append(want, "sdk/Cargo.toml", "sdk/Cargo.lock")
+	if text := `members = ["typescript/engine"]`; !strings.Contains(readRepo(t, "sdk/Cargo.toml"), "\n"+text+"\n") {
+		t.Errorf("sdk/Cargo.toml does not hold %s", text)
+	}
+	engine := readRepo(t, "sdk/typescript/engine/Cargo.toml")
+	paths := regexp.MustCompile(`\bpath = "([^"]+)"`).FindAllStringSubmatch(engine, -1)
+	if len(paths) == 0 {
+		t.Error("the engine links no crate of this repository")
+	}
+	for _, m := range paths {
+		dir := path.Join("sdk/typescript/engine", m[1])
+		want = append(want, dir+"/Cargo.toml", dir+"/src")
+	}
+	if got := typeScriptPDK().Files; !slices.Equal(got, want) {
+		t.Errorf("the package's files are %q, want %q", got, want)
+	}
+	var manifest struct{ Files []string }
+	if err := json.Unmarshal([]byte(readRepo(t, typeScriptPDKManifest)), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := manifest.Files, append([]string{"dist"}, pdkLegalFiles()...); !slices.Equal(got, want) {
+		t.Errorf("sdk/typescript/package.json packs %q, want %q", got, want)
+	}
+	var tsc struct {
+		CompilerOptions struct{ RootDir, OutDir string }
+		Include         []string
+	}
+	if err := json.Unmarshal([]byte(readRepo(t, "sdk/typescript/tsconfig.json")), &tsc); err != nil {
+		t.Fatal(err)
+	}
+	if o := tsc.CompilerOptions; o.RootDir != "src" || o.OutDir != "dist" || !slices.Equal(tsc.Include, []string{"src"}) {
+		t.Errorf("tsc compiles %q of %s into %s, want src into dist", tsc.Include, o.RootDir, o.OutDir)
 	}
 }
 
@@ -322,6 +481,12 @@ func TestPDKNextErrors(t *testing.T) {
 	if _, err := r.plan("HEAD"); err == nil || !strings.Contains(err.Error(), `names the crate "other", not ruralz-pdk`) {
 		t.Errorf("another crate: err %v", err)
 	}
+	r.rustPDK("1.0.0")
+	r.write(typeScriptPDKManifest, "{")
+	r.commitAll("fix(sdk): break the manifest")
+	if _, err := r.plan("HEAD"); err == nil || !strings.Contains(err.Error(), "sdk/typescript/package.json: package.json: ") {
+		t.Errorf("no JSON: err %v", err)
+	}
 
 	r = newPDKRepo(t)
 	r.commit("docs: a second commit")
@@ -332,7 +497,7 @@ func TestPDKNextErrors(t *testing.T) {
 	}
 }
 
-// TestPDKNextCommand: the subcommand prints both decisions and go-tag, or
+// TestPDKNextCommand: the subcommand prints the decisions and go-tag, or
 // appends go-tag to -outputs; it is empty without a due Go PDK, and
 // findings exit 1.
 func TestPDKNextCommand(t *testing.T) {
@@ -342,7 +507,8 @@ func TestPDKNextCommand(t *testing.T) {
 		code := run(t.Context(), append([]string{"pdk-next", "-C", r.dir}, args...), &stdout, &stderr, testEnv(nil, nil))
 		return code, stdout.String(), stderr.String()
 	}
-	explained := "releasekit: Go PDK 1.0.0: sdk/go/v1.0.0 is due\nreleasekit: Rust PDK 1.0.0: no earlier release published it\n"
+	explained := "releasekit: Go PDK 1.0.0: sdk/go/v1.0.0 is due\nreleasekit: Rust PDK 1.0.0: no earlier release published it\n" +
+		"releasekit: TypeScript PDK 1.0.0: no earlier release published it\n"
 	if code, stdout, stderr := pdkNext(); code != 0 || stdout != explained+"go-tag=sdk/go/v1.0.0\n" {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -366,8 +532,8 @@ func TestPDKNextCommand(t *testing.T) {
 }
 
 // TestPDKNotes: the release notes name the PDK versions of the release
-// commit, which `ruralz plugin init` of its CLI pins, and none for a
-// commit without PDKs.
+// commit, which `ruralz plugin init` of its CLI pins, none for a commit
+// without PDKs, and no private PDK, whose language that CLI does not serve.
 func TestPDKNotes(t *testing.T) {
 	r := pdkRepo{newRepo(t)}
 	r.commit("feat: add the gateway")
@@ -384,8 +550,15 @@ func TestPDKNotes(t *testing.T) {
 	}
 	r.goPDK("1.2.0", goPDKModule)
 	r.rustPDK("1.1.0")
+	r.typeScriptPDK("1.0.0", true)
 	r.commitAll("feat(sdk): add the PDKs")
 	want := "\nPlugin PDKs, which `ruralz plugin init` of this release pins: Go `github.com/ravindu-rev/ruralz/sdk/go` v1.2.0 and Rust `ruralz-pdk` 1.1.0.\n"
+	if got := notes("HEAD"); !strings.Contains(got, want) {
+		t.Errorf("notes lack %q:\n%s", want, got)
+	}
+	r.typeScriptPDK("1.0.0", false)
+	r.commitAll("feat(sdk): publish the TypeScript PDK")
+	want = " v1.2.0, Rust `ruralz-pdk` 1.1.0 and TypeScript `@ruralz/pdk` 1.0.0.\n"
 	if got := notes("HEAD"); !strings.Contains(got, want) {
 		t.Errorf("notes lack %q:\n%s", want, got)
 	}
@@ -394,7 +567,7 @@ func TestPDKNotes(t *testing.T) {
 // TestRepositoryPDKs: the PDKs of this repository declare versions the
 // pipeline can publish, the Go PDK under the module path of its major.
 func TestRepositoryPDKs(t *testing.T) {
-	for _, p := range []pdk{goPDK(), rustPDK()} {
+	for _, p := range []pdk{goPDK(), rustPDK(), typeScriptPDK()} {
 		declared, err := p.declared([]byte(readRepo(t, p.VersionFile)))
 		if err != nil {
 			t.Fatal(err)

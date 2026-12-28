@@ -1,0 +1,2 @@
+extra.yaml:8:12 error RZ-CFG-005 AIProvider/zero spec.tokenEstimate.ratio: tokenEstimate ratio "0" is not above zero
+extra.yaml:10:43 error RZ-CFG-005 AIProvider/zero spec.tokenEstimate.models[model=claude-sonnet-4-5].ratio: tokenEstimate ratio "0" is not above zero

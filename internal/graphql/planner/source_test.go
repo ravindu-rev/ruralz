@@ -1,0 +1,233 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package planner
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/graphql/supergraph"
+)
+
+// TestTransport looks at what a Leg is sent, and that its answer is taken as it
+// is: nothing between the two follows, stores or unpacks for it.
+func TestTransport(t *testing.T) {
+	const data = `{"data":{"me":{"name":"n"}}}`
+	graph := mustGraph(t, mustRead(t, compose(accounts, "a", "b")))
+	for _, tc := range []struct {
+		name   string
+		answer func(answer *http.Response)
+	}{
+		{"an answer", func(*http.Response) {}},
+		{"one that says it is compressed", func(answer *http.Response) { answer.Header.Set("Content-Encoding", "gzip") }},
+		{"a redirect", func(answer *http.Response) {
+			answer.StatusCode, answer.Status = http.StatusTemporaryRedirect, "307 Temporary Redirect"
+			answer.Header.Set("Location", "http://elsewhere.invalid/")
+		}},
+		{"cookies", func(answer *http.Response) { answer.Header.Set("Set-Cookie", "session=1; Path=/") }},
+		{"no headers", func(answer *http.Response) { answer.Header = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := &recorder{to: answers(func(r *http.Request) (*http.Response, error) {
+				answer := respond(r, []byte(data))
+				tc.answer(answer)
+				return answer, nil
+			})}
+			c, r := mustCall(t, New(graph, func(*supergraph.Subgraph) Leg { return Leg{Transport: sent} }, nil), `{ me { name } }`, ""), newResolver(t)
+			for i := range 2 {
+				var got client
+				if err := serve(by(t, "ann"), r, c, room(), got.takes); err != nil || !slices.Equal(got.texts, []string{data}) {
+					t.Errorf("the result is %q, %v, want %s", got.texts, err, data)
+				}
+				if len(sent.sent) != i+1 {
+					t.Fatalf("there are %d requests after %d operations", len(sent.sent), i+1)
+				}
+			}
+			for i, r := range sent.sent {
+				if r.Method != http.MethodPost || r.URL.String() != "http://0"+hostEnd+"/" || r.Context().Value(caller{}) != "ann" {
+					t.Errorf("the request is %s %s in the context of %v", r.Method, r.URL, r.Context().Value(caller{}))
+				}
+				want := http.Header{"Accept": {"application/json"}, "Content-Type": {"application/json"}}
+				if fmt.Sprint(r.Header) != fmt.Sprint(want) {
+					t.Errorf("the request %d has the headers %v, want %v", i, r.Header, want)
+				}
+				if body := sent.bodies[i]; body != `{"query":"{me {name}}"}` || r.ContentLength != int64(len(body)) {
+					t.Errorf("the request has the body %s and says it has %d bytes", body, r.ContentLength)
+				}
+				// The transport may write into the headers of a request.
+				r.Header.Set("Authorization", "of the first")
+			}
+		})
+	}
+}
+
+// ending is the body of an answer that ends with an error.
+type ending struct {
+	io.Reader
+	err, closed error
+}
+
+func (e *ending) Read(p []byte) (int, error) {
+	n, err := e.Reader.Read(p)
+	if errors.Is(err, io.EOF) && e.err != nil {
+		err = e.err
+	}
+	return n, err
+}
+
+func (e *ending) Close() error { return e.closed }
+
+// TestFailures says what a client gets, and what the log, for each way in which
+// a subgraph can have no GraphQL result. The client learns neither the name of
+// the subgraph nor anything that it or its transport has said.
+func TestFailures(t *testing.T) {
+	reset := errors.New("connection reset by shop.internal")
+	status := func(code int, body string) answers {
+		return func(r *http.Request) (*http.Response, error) {
+			answer := respond(r, []byte(body))
+			answer.StatusCode, answer.Status = code, http.StatusText(code)
+			return answer, nil
+		}
+	}
+	with := func(body io.ReadCloser) answers {
+		return func(r *http.Request) (*http.Response, error) {
+			answer := respond(r, nil)
+			answer.Body = body
+			return answer, nil
+		}
+	}
+	const user = `{"data":{"me":{"name":"n"}}}`
+	graph := mustGraph(t, mustRead(t, compose(accounts, "a", "b")))
+	for _, tc := range []struct {
+		name          string
+		answer        answers
+		message, code string
+		// cause is what the log says after the name of the subgraph, whole.
+		cause string
+	}{
+		{"an error of the transport", func(*http.Request) (*http.Response, error) { return nil, reset }, messageNoAnswer, "RZ-RT-015", reset.Error()},
+		{"one with a code of its own", func(*http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("the leg: %w", errcode.Wrap("RZ-UP-005", errors.New("the breaker of shop is open")))
+		}, messageNoAnswer, "RZ-UP-005", "the leg: RZ-UP-005: the breaker of shop is open"},
+		{"no transport", nil, messageNoAnswer, "RZ-RT-015", "the subgraph has no transport"},
+		{"neither an answer nor an error", func(*http.Request) (*http.Response, error) { return nil, nil }, messageNoAnswer, "RZ-RT-015", "the transport has neither an answer nor an error"},
+		{"an answer that breaks off", with(&ending{Reader: strings.NewReader(user), err: reset}), messageNoAnswer, "RZ-RT-015", reset.Error()},
+		{"one that does not end well", with(&ending{Reader: strings.NewReader(user), closed: reset}), messageNoAnswer, "RZ-RT-015", reset.Error()},
+		{"no body", with(nil), messageNoResult, "RZ-RT-015", "the answer is no GraphQL result: jsonval: unexpected end of input at offset 0"},
+		{"no body with an error status", func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Request: r}, nil
+		}, messageStatus, "RZ-UP-011", "the answer has the status 503"},
+		{"an error status", status(http.StatusBadGateway, "<html>shop.internal is down</html>"), messageStatus, "RZ-UP-011", "the answer has the status 502"},
+		{"a redirect", status(http.StatusFound, ""), messageStatus, "RZ-UP-011", "the answer has the status 302"},
+		{"an error status with other JSON", status(http.StatusNotFound, `{"error":"no such path"}`), messageStatus, "RZ-UP-011", "the answer has the status 404"},
+		{"no JSON", status(http.StatusOK, "shop"), messageNoResult, "RZ-RT-015", "the answer is no GraphQL result: jsonval: invalid character at start of value at offset 0"},
+		{"half a character", status(http.StatusOK, `{"data":{"me":{"name":"\ud83d"}}}`), messageNoResult, "RZ-RT-015", "the answer is no GraphQL result: jsonval: unpaired surrogate escape at offset 23"},
+		{"no object", status(http.StatusOK, `[`+user+`]`), messageNoResult, "RZ-RT-015", "the answer is no GraphQL result: it is no JSON object with data or errors"},
+		{"two objects", status(http.StatusOK, user+user), messageNoResult, "RZ-RT-015", "the answer is no GraphQL result: jsonval: invalid character after top-level value at offset 28"},
+		{"no data", status(http.StatusOK, `{"data":null}`), messageNoResult, "RZ-RT-015", "the answer is no GraphQL result: it is no JSON object with data or errors"},
+		{"no data and an empty list of errors", status(http.StatusOK, `{"errors":[],"data":null}`), messageNoResult, "RZ-RT-015", "the answer is no GraphQL result: it is no JSON object with data or errors"},
+		{"neither data nor errors", status(http.StatusOK, `{"extensions":{"data":{}}}`), messageNoResult, "RZ-RT-015", "the answer is no GraphQL result: it is no JSON object with data or errors"},
+		{"data that is no object", status(http.StatusOK, `{"data":"shop"}`), messageNoResult, "RZ-RT-015", "the answer is no GraphQL result: its data is no JSON object"},
+		{"errors that are no list", status(http.StatusOK, `{"data":{"me":null},"errors":"shop"}`), messageNoResult, "RZ-RT-015", "the answer is no GraphQL result: its errors are no list"},
+		{"one that nests too deep", status(http.StatusOK, `{"data":{"me":{"name":`+strings.Repeat("[", maxNesting-2)+strings.Repeat("]", maxNesting-2)+`}}}`), messageNoResult, "RZ-RT-015", "the answer is no GraphQL result: jsonval: nesting too deep at offset 275"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leg := Leg{}
+			if tc.answer != nil {
+				leg.Transport = tc.answer
+			}
+			c := mustCall(t, New(graph, func(*supergraph.Subgraph) Leg { return leg }, nil), `{ me { name } }`, "")
+			got, err := c.Resolve(t.Context(), newResolver(t), room())
+			if err != nil {
+				t.Fatal(explained(err))
+			}
+			if want := `{"errors":[{"message":"` + tc.message + `","path":["me"],"extensions":{"code":"` + tc.code + `"}}],"data":{"me":null}}`; string(got.Text) != want || got.Errors != 1 {
+				t.Errorf("the result has %d errors: %s\nwant %s", got.Errors, got.Text, want)
+			}
+			if want := `[subgraph "a": ` + tc.cause + `]`; fmt.Sprint(got.Causes) != want {
+				t.Errorf("the log gets %v\nwant %s", got.Causes, want)
+			}
+		})
+	}
+}
+
+// TestDeepAnswers takes an answer that nests as deep as one may, which the
+// engine reads as well.
+func TestDeepAnswers(t *testing.T) {
+	const more = maxNesting - 3
+	deep := strings.Repeat("[", more) + `"n"` + strings.Repeat("]", more)
+	s := mustRead(t, compose(`scalar Any @join__type(graph: A) type Query @join__type(graph: A) @join__type(graph: B) { me: User @join__field(graph: A) } type User @join__type(graph: A) { any: Any }`, "a", "b"))
+	p := mustPlanner(t, s, answers(func(r *http.Request) (*http.Response, error) {
+		return respond(r, []byte(`{"data":{"me":{"any":`+deep+`}}}`)), nil
+	}), nil)
+	got, err := resolved(t, newResolver(t), mustCall(t, p, `{ me { any } }`, ""))
+	if want := `{"data":{"me":{"any":` + deep + `}}}`; err != nil || string(got) != want {
+		t.Errorf("the result is %s, %v, want %s", got, err, want)
+	}
+}
+
+// TestAnyStatus takes a GraphQL result whatever the status that it comes with:
+// services answer with their errors under more than one.
+func TestAnyStatus(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusAccepted, http.StatusMultipleChoices, http.StatusBadRequest, http.StatusInternalServerError} {
+		for body, want := range map[string]string{
+			`{"data":{"me":{"name":"n"}}}`:                                      `{"data":{"me":{"name":"n"}}}`,
+			`{"errors":[{"message":"no","path":["me"]}]}`:                       `{"errors":[{"message":"no","path":["me"]}],"data":{"me":null}}`,
+			`{"errors":[{"message":"no","path":["me"]}],"data":{"me":null}}`:    `{"errors":[{"message":"no","path":["me"]}],"data":{"me":null}}`,
+			`{"errors":[{"message":"no"}],"data":{"me":{"name":"n"}},"a":[{}]}`: `{"errors":[{"message":"no","path":["me"]}],"data":{"me":{"name":"n"}}}`,
+		} {
+			p := mustPlanner(t, mustRead(t, compose(accounts, "a", "b")), answers(func(r *http.Request) (*http.Response, error) {
+				answer := respond(r, []byte(body))
+				answer.StatusCode = status
+				return answer, nil
+			}), nil)
+			got, err := resolved(t, newResolver(t), mustCall(t, p, `{ me { name } }`, ""))
+			if err != nil || string(got) != want {
+				t.Errorf("with the status %d and %s the result is %s, %v\nwant %s", status, body, got, err, want)
+			}
+		}
+	}
+}
+
+// TestLateReader has a transport that reads a request once it has answered it,
+// as one does that is still sending. It reads its own bytes, though the memory
+// that the engine had for them has served another operation by then.
+func TestLateReader(t *testing.T) {
+	const users = 100
+	ids := func(of string) string {
+		var b strings.Builder
+		for i := range users {
+			fmt.Fprintf(&b, `,{"__typename":"User","id":"%s-%d"}`, of, i)
+		}
+		return b.String()[1:]
+	}
+	of := ""
+	var late []io.Reader
+	p := mustPlanner(t, mustRead(t, compose(accounts, "a", "b")), answers(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "0"+hostEnd {
+			return respond(r, []byte(`{"data":{"users":[`+ids(of)+`]}}`)), nil
+		}
+		late = append(late, r.Body)
+		return respond(r, []byte(`{"data":{"_entities":[`+strings.Repeat("null,", users-1)+`null]}}`)), nil
+	}), nil)
+	c, r := mustCall(t, p, `{ users { mail } }`, ""), newResolver(t)
+	all := []string{"first", "other", "third"}
+	for _, of = range all {
+		if _, err := resolved(t, r, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, body := range late {
+		got, err := io.ReadAll(body)
+		if err != nil || !strings.Contains(string(got), `"representations":[`+ids(all[i])+`]`) {
+			t.Errorf("the request %d has %.300s, %v, want the users of the %s operation", i, got, err, all[i])
+		}
+	}
+}

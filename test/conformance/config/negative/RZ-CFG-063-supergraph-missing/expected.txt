@@ -1,0 +1,1 @@
+ruralz.yaml:30:7 error RZ-CFG-063 Route/shop-graph spec.graphql.supergraph: file "graphql/shop.graphql" is not in the Bundle

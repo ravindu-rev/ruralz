@@ -1,0 +1,54 @@
+{
+  "model": "vendor/model-1",
+  "messages": [
+    {"role": "system", "content": [{"type": "text", "text": "Answer in one sentence."}, {"type": "thinking", "thinking": [{"type": "text", "text": "Think first."}], "closed": true}]},
+    {"role": "user", "content": [
+      {"type": "text", "text": "What is in these?"},
+      {"type": "image_url", "image_url": "data:image/png;base64,iVBORw0KGgo="},
+      {"type": "image_url", "image_url": {"url": "https://example.com/cat.png", "detail": "auto"}},
+      {"type": "document_url", "document_url": "https://example.com/report.pdf", "document_name": "report q3"},
+      {"type": "document_url", "document_url": "data:application/pdf;base64,JVBERi0="},
+      {"type": "reference", "reference_ids": [1, "a b"]},
+      {"type": "file", "file_id": "own-0f0f-1"},
+      {"type": "input_audio", "input_audio": "UklGRiQAAABXQVZF"},
+      {"type": "input_audio", "input_audio": "https://example.com/a.wav"},
+      {"type": "resource", "resource": {"uri": "file://a b", "content": "what it holds"}},
+      {"type": "resource_link", "uri": "https://example.com/r"}
+    ]},
+    {"role": "assistant", "prefix": false, "content": [
+      {"type": "thinking", "thinking": [{"type": "text", "text": "They want the weather."}, {"type": "reference", "reference_ids": [2]}, {"type": "tool_reference", "tool": "web_search", "title": "A page"}], "signature": "c2lnbmF0dXJl", "closed": true},
+      {"type": "text", "text": "Let me look."}
+    ], "tool_calls": [
+      {"id": "call_1", "type": "function", "index": 0, "function": {"name": "look_up", "arguments": {"city": "Oslo", "days": 3}}},
+      {"id": "call_2", "function": {"name": "other", "arguments": "{\"city\": \"Rome\"}"}}
+    ]},
+    {"role": "tool", "tool_call_id": "call_1", "name": "look_up", "content": "7 degrees"}
+  ],
+  "frequency_penalty": 0,
+  "guardrails": [{"block_on_error": true, "moderation_llm_v2": {"custom_category_thresholds": {"pii": 0.2}, "action": "block"}}],
+  "max_tokens": 1000,
+  "metadata": {"ticket": "case 4711"},
+  "min_tokens": 1,
+  "n": 1,
+  "parallel_tool_calls": true,
+  "prediction": {"type": "content", "content": "The files hold a cat."},
+  "presence_penalty": 0,
+  "prompt_cache_key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+  "prompt_mode": "reasoning",
+  "random_seed": 7,
+  "reasoning_effort": "low",
+  "response_format": {"type": "json_schema", "json_schema": {"name": "summary", "description": "What the files hold", "schema": {"type": "object"}, "strict": true}},
+  "safe_prompt": false,
+  "service_tier": "auto",
+  "stop": "END OF",
+  "stream": false,
+  "temperature": 0.2,
+  "tool_choice": "any",
+  "tools": [
+    {"function": {"name": "look_up", "description": "Weather of a city", "parameters": {"type": "object"}}},
+    {"type": "image_generation", "tool_configuration": {"exclude": ["a b"]}},
+    {"type": "document_library", "library_ids": ["own-lib_1"]},
+    {"type": "connector", "connector_id": "own-conn_1", "authorization": {"type": "oauth2-token", "value": "token"}}
+  ],
+  "top_p": 1
+}

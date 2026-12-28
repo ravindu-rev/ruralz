@@ -1,0 +1,74 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: openai-eu
+spec:
+  dialect: openai
+  baseUrl: https://eu.api.openai.com
+  region: eu
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: openai-us
+spec:
+  dialect: openai
+  region: us
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI_US}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: chat
+spec:
+  strategy: fallback
+  allowedRegions: [eu]
+  candidates:
+    - name: primary
+      provider: openai-eu
+      model: gpt-4.1-mini
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: llm
+spec:
+  protocol: ai
+  ai:
+    models:
+      - name: chat
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: chat
+spec:
+  match:
+    path: {prefix: /chat}
+  policies:
+    - name: moderation
+  upstreams:
+    - name: llm
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: moderation
+spec:
+  type: ai.guardrail
+  config:
+    detectors:
+      - {name: harm, moderation: {provider: openai-us, model: omni-moderation-latest}}

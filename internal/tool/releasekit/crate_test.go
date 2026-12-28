@@ -64,7 +64,7 @@ func (f *fakeCratesIO) serve(w http.ResponseWriter, req *http.Request) {
 		}
 		return false
 	}
-	if req.URL.Host != "actions.example.com" && req.Header.Get("User-Agent") != cratesIOUserAgent {
+	if req.URL.Host != "actions.example.com" && req.Header.Get("User-Agent") != registryUserAgent {
 		f.t.Errorf("%s %s names the client %q", req.Method, req.URL, req.Header.Get("User-Agent"))
 	}
 	switch what := req.Method + " " + req.URL.Host + req.URL.Path; what {
@@ -245,7 +245,7 @@ func TestPublishCrate(t *testing.T) {
 	if want := []string{"cargo package", "identity", "exchange", "cargo publish", "revoke"}; !slices.Equal(fx.fake.calls, want) {
 		t.Errorf("calls %q, want %q", fx.fake.calls, want)
 	}
-	if want := []time.Duration{indexPollWait, indexPollWait}; !slices.Equal(fx.waits, want) {
+	if want := []time.Duration{listPollWait, listPollWait}; !slices.Equal(fx.waits, want) {
 		t.Errorf("waits %v, want %v", fx.waits, want)
 	}
 	want := "releasekit: ruralz-pdk 1.1.0 is due: crates.io does not hold it\nUploaded with ***\nreleasekit: published ruralz-pdk 1.1.0, sha256 " + sha256Hex(fx.data) + "\n"
@@ -392,7 +392,7 @@ func TestPublishCrateFailures(t *testing.T) {
 		}, all, "", "crates.io lists ruralz-pdk 1.1.0 with the checksum 00, not the audited crate's ", 0},
 		"crates.io never lists it": {func(fx *crateFixture) {
 			fx.publish = func([]string) ([]byte, error) { return nil, nil }
-		}, all, "crates.io did not list ruralz-pdk 1.1.0 in 10m0s; run the job again", "", indexPolls - 1},
+		}, all, "crates.io did not list ruralz-pdk 1.1.0 in 10m0s; run the job again", "", listPolls - 1},
 		"the index is down for a while": {func(fx *crateFixture) {
 			ok := fx.publish
 			fx.publish = func(env []string) ([]byte, error) {

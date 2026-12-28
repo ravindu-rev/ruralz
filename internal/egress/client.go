@@ -79,6 +79,12 @@ type ClientOptions struct {
 	// for JWKS, 64 KiB for token responses); 0 or negative uses
 	// DefaultMaxBodyBytes. Reading past the cap fails with ErrBodyTooLarge.
 	MaxBodyBytes int64
+	// MaxConns bounds the connections to one host, which then all stay open
+	// for the next request, for a client that calls as often as requests come;
+	// one request more waits for a connection within its context. 0 or
+	// negative, for a client that fetches now and then, sets no bound and keeps
+	// 2 idle connections.
+	MaxConns int
 }
 
 // Client returns an HTTP client for IdP fetches (jwksUrl, tokenUrl) whose
@@ -119,6 +125,9 @@ func (g *Guard) Client(o ClientOptions) *http.Client {
 		MaxIdleConnsPerHost:    2,
 		IdleConnTimeout:        90 * time.Second,
 		MaxResponseHeaderBytes: MaxResponseHeaderBytes,
+	}
+	if n := o.MaxConns; n > 0 {
+		tr.MaxConnsPerHost, tr.MaxIdleConnsPerHost, tr.MaxIdleConns = n, n, max(n, tr.MaxIdleConns)
 	}
 	if g.EnvProxy() && g.proxy != nil {
 		tr.Proxy = g.proxy

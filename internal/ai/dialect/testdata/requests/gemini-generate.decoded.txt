@@ -1,0 +1,124 @@
+Gemini generate, model "assistant", stream false, usage chunk false
+cap 4000, choices 1, cache key "" false, extended cache false, 0 markers
+approximate true
+tool function "look_up" at tools[0].functionDeclarations[0]
+tool function "other" at tools[0].functionDeclarations[1]
+tool server "googleSearch" at tools[0].googleSearch
+tool server "codeExecution" at tools[1].codeExecution
+tool server "urlContext" at tools[2].url_context
+tool server "googleSearchRetrieval" at tools[3].googleSearchRetrieval
+tool server "computerUse" at tools[4].computerUse
+tool server "fileSearch" at tools[5].fileSearch
+tool server "mcpServers" at tools[6].mcpServers
+tool server "googleMaps" at tools[7].googleMaps
+tool server "retrieval" at tools[8].retrieval
+tool server "enterpriseWebSearch" at tools[9].enterpriseWebSearch
+stored ID foreign "https://generativelanguage.googleapis.com/v1beta/files/abc-123" at contents[0].parts[2].fileData.fileUri
+stored ID foreign "gs://bucket/map.png" at contents[2].parts[0].functionResponse.parts[1].fileData.fileUri
+stored ID foreign "fileSearchStores/store-1" at tools[5].fileSearch.fileSearchStoreNames[0]
+stored ID foreign "projects/p/locations/l/collections/c/dataStores/d" at tools[8].retrieval.vertexAiSearch.datastore
+stored ID foreign "cachedContents/abc-123" at cachedContent
+-1.0 system text text at systemInstruction.parts[0].text
+	text "Answer in one sentence."
+-1.1 system text text at systemInstruction.parts[1].text
+	text "Use the metric system."
+0.0 user text text at contents[0].parts[0].text
+	text "What is in \"these\" files?"
+0.1 user media (inline-media) inlineData at contents[0].parts[1].inlineData.data
+0.2 user reference (by-reference) fileData at contents[0].parts[2].fileData.fileUri
+0.3 user reference (by-reference) fileData at contents[0].parts[3].file_data.file_uri
+0.4 user text text at contents[0].parts[4].text
+	text "And with a note"
+0.5 user other text displayName at contents[0].parts[1].inlineData.displayName
+	text "cat one.png"
+0.6 user other text displayName at contents[0].parts[2].fileData.displayName
+	text "clip one.mp4"
+0.7 user other text source at contents[0].parts[4].partMetadata.source
+	name "source"
+	text "the archive"
+1.0 assistant reasoning text at contents[1].parts[0].text
+	text "They want the weather."
+1.1 assistant tool call functionCall at contents[1].parts[1].functionCall.args, id "call_1", name "look_up"
+	text "call_1"
+	text "look_up"
+	name "city"
+	text "Oslo"
+	name "days"
+	number "3"
+1.2 assistant tool call functionCall at contents[1].parts[2].functionCall.partialArgs, name "other"
+	text "other"
+	text "$.city"
+	text "Rome is"
+	text "$.days"
+	number "3"
+1.3 assistant reference (by-reference) executableCode at contents[1].parts[3].executableCode
+1.4 assistant reference (by-reference) codeExecutionResult at contents[1].parts[4].codeExecutionResult
+1.5 assistant reference (by-reference) toolCall at contents[1].parts[5].toolCall
+1.6 assistant reference (by-reference) toolResponse at contents[1].parts[6].toolResponse
+2.0 tool tool result functionResponse at contents[2].parts[0].functionResponse.response, id "call_1", name "look_up"
+	name "temperature"
+	number "7"
+	name "sky"
+	text "clear all day"
+2.1 tool media (inline-media) inlineData at contents[2].parts[0].functionResponse.parts[0].inlineData.data, id "call_1", name "look_up"
+2.2 tool reference (by-reference) fileData at contents[2].parts[0].functionResponse.parts[1].fileData.fileUri, id "call_1", name "look_up"
+2.3 tool tool result functionResponse, id "call_1", name "look_up"
+	text "call_1"
+	text "look_up"
+-1.2  tool definition tool at tools[0].functionDeclarations[0]
+	text "look_up"
+	text "Weather of a city"
+	name "type"
+	text "OBJECT"
+	name "properties"
+	name "city"
+	name "type"
+	text "STRING"
+	name "description"
+	text "A city"
+	name "required"
+	text "city"
+-1.3  tool definition tool at tools[0].functionDeclarations[1]
+	text "other"
+	name "type"
+	text "object"
+	name "type"
+	text "string"
+-1.4  schema responseSchema at generationConfig.responseSchema
+	name "type"
+	text "OBJECT"
+	name "properties"
+	name "files"
+	name "type"
+	text "INTEGER"
+	name "description"
+	text "How many"
+-1.5  schema responseJsonSchema at generationConfig.responseJsonSchema
+	name "type"
+	text "object"
+	name "title"
+	text "The files"
+-1.6  schema _responseJsonSchema at generationConfig._responseJsonSchema
+	name "type"
+	text "object"
+	name "title"
+	text "Of old"
+-1.7  schema responseFormat at generationConfig.responseFormat
+	name "type"
+	text "object"
+	name "title"
+	text "The newest"
+-1.8  reference (by-reference) cachedContent at cachedContent
+-1.9  reference (by-reference) continuationToken at continuationToken
+-1.10  other text allowedFunctionNames at toolConfig.functionCallingConfig.allowedFunctionNames[0]
+	text "look_up"
+-1.11  other text stopSequences at generationConfig.stopSequences
+	name "stopSequences"
+	text "END OF"
+	text "fin"
+-1.12  other text speaker at generationConfig.speechConfig.multiSpeakerVoiceConfig.speakerVoiceConfigs[0].speaker
+	text "Dr. Ada"
+-1.13  other text labels at labels
+	name "labels"
+	name "team"
+	text "north or south"

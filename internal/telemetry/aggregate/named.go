@@ -40,10 +40,6 @@ type Named struct {
 // those of a code label.
 const dropLabelValues = "label_values"
 
-// namedSep separates the values in the key of a label set; no label value
-// holds it.
-const namedSep = "\x00"
-
 // namedSet is one label set of a named family: a counter's count, a
 // gauge's value or a histogram's buckets and sum.
 type namedSet struct {
@@ -136,7 +132,7 @@ func (n *Named) Read(read GaugeReader) error {
 // set returns the label set of values, creating it, or nil when the family
 // records none for them; r.mu is held.
 func (n *Named) set(values []string) *namedSet {
-	key := strings.Join(values, namedSep)
+	key := strings.Join(values, labelSep)
 	if s := n.f.named[key]; s != nil {
 		return s
 	}
@@ -145,7 +141,7 @@ func (n *Named) set(values []string) *namedSet {
 		n.drop(values, dropLabelValues)
 		return nil
 	}
-	key = strings.Join(values, namedSep)
+	key = strings.Join(values, labelSep)
 	if s := n.f.named[key]; s != nil {
 		return s
 	}
@@ -182,7 +178,7 @@ func (r *Registry) namedValues(f *family, values []string) ([]string, bool) {
 	}
 	for i, l := range f.cat.Labels {
 		switch {
-		case out[i] == "", strings.Contains(out[i], namedSep), l.Values != nil && !slices.Contains(l.Values, out[i]):
+		case out[i] == "", strings.Contains(out[i], labelSep), l.Values != nil && !slices.Contains(l.Values, out[i]):
 			return out, false
 		case l.Code && !r.validCode(out[i]):
 			out[i] = Unmatched
@@ -238,7 +234,7 @@ func (r *Registry) readSets(f *family, read GaugeReader) []namedSet {
 		if !ok {
 			return
 		}
-		key := strings.Join(values, namedSep)
+		key := strings.Join(values, labelSep)
 		if s := sets[key]; s != nil {
 			s.value = v
 			return

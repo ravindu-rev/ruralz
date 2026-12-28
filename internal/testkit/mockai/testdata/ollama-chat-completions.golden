@@ -1,0 +1,2 @@
+200 application/json
+{"id":"chatcmpl-000000000000000000000002","object":"chat.completion","created":1767225600,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"Hello <b>&","reasoning":"Hmm.","tool_calls":[{"index":0,"id":"call_000000000000000000000001","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":5000,"completion_tokens":50,"total_tokens":5050,"prompt_tokens_details":{"cached_tokens":4000}},"system_fingerprint":"fp_mock"}

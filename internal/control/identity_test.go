@@ -60,7 +60,7 @@ func TestFirstServeStartsAgain(t *testing.T) {
 			if err := d.Init(testServerID, n.advertise()); err != nil {
 				t.Fatal(err)
 			}
-			creds, err := loadCredentials(d, &config.Config{})
+			creds, err := loadCredentials(d, &config.Config{}, "")
 			if err != nil {
 				t.Fatal(err)
 			}

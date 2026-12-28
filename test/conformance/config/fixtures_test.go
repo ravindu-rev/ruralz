@@ -5,6 +5,7 @@ package config
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,7 +73,7 @@ func TestJSONSubset(t *testing.T) {
 			}
 			digests := map[string]string{}
 			for _, b := range []string{yaml.Name, js.Name} {
-				o := s.agreeAll(t, run{bundle: filepath.Join(s.corpusPath(e.Name), b)})
+				o := s.agreePinned(t, run{bundle: filepath.Join(s.corpusPath(e.Name), b)})
 				if len(o.text) > 0 || o.digest == "" {
 					t.Fatalf("%s/ renders\n%s", b, o.text)
 				}
@@ -319,7 +320,7 @@ func TestCELCost(t *testing.T) {
 		if e == nil {
 			t.Fatalf("no %s entry", name)
 		}
-		if o := s.agreeAll(t, run{bundle: filepath.Join(s.corpusPath(e.Name), corpus.BundleDir)}); len(o.text) > 0 || o.digest == "" {
+		if o := s.agreePinned(t, run{bundle: filepath.Join(s.corpusPath(e.Name), corpus.BundleDir)}); len(o.text) > 0 || o.digest == "" {
 			t.Errorf("%s reports\n%s", e.Name, o.text)
 		}
 	}
@@ -347,6 +348,48 @@ func TestCELCost(t *testing.T) {
 		if entryNamed(s, corpus.NegativeDir+"/"+name) == nil {
 			t.Errorf("variable rule %q has no fixture %s", rule, name)
 		}
+	}
+}
+
+// pinnedEntry is the golden entry whose Bundle pins files by digest.
+const pinnedEntry = "pinned-files"
+
+// TestPinnedFiles checks what the pinned-files entry holds
+// (docs/architecture/02-configuration-model.md "Content pinned by digest"):
+// in every render each field that pins content pins a file of the Bundle,
+// which the run read and verified, and the Environment prod pins another
+// file through its overlay.
+func TestPinnedFiles(t *testing.T) {
+	s := mustSuite(t)
+	e := newest(s.golden(), pinnedEntry)
+	if e == nil {
+		t.Fatalf("the corpus holds no %s entry", pinnedEntry)
+	}
+	dir, envFile := entryDir(s, e)
+	bundle := filepath.Join(dir, corpus.BundleDir)
+	files := readTree(t, bundle)
+	pinned := map[string]string{}
+	for _, r := range s.renders(t, envFile) {
+		res := result(t, s.cli, renderRun(bundle, envFile, r))
+		if res.Validated == nil {
+			t.Fatalf("render %s:\n%s", r, texts(res.Diagnostics))
+		}
+		for _, f := range hub.PinnedFields() {
+			if !slices.ContainsFunc(res.Validated.Bundle.Pins(), func(p hub.Pin) bool { return p.Field == f && p.Content.File != "" }) {
+				t.Errorf("render %s pins no file as %s", r, f)
+			}
+		}
+		for _, f := range res.Validated.PinnedPaths() {
+			pinned[r] += f.Path + " "
+			if data, ok := files[f.Path]; !ok || !bytes.Equal(f.Data, data) {
+				t.Errorf("render %s read %d bytes at %s, the Bundle holds %d", r, len(f.Data), f.Path, len(data))
+			}
+		}
+	}
+	if want := (map[string]string{
+		noEnv: "raw/orders.binpb raw/shop.graphql raw/trusted.json ", "prod": "raw/orders.binpb raw/shop.graphql raw/trusted-prod.json ",
+	}); !maps.Equal(pinned, want) {
+		t.Errorf("the renders pin %q, want %q", pinned, want)
 	}
 }
 

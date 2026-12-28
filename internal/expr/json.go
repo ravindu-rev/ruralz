@@ -22,8 +22,10 @@ import (
 // body is not available or not JSON. Headers have lowercased names, a
 // repeated field joined by ", " and no Host, as request.headers; query
 // parameters are percent-decoded with a repeated parameter joined by ",".
-// The maps are new on every call; the body and claims trees are converted
-// from their Values. An error is a Value that cannot be converted.
+// The maps are new on every call, except those of the body and the claims: a
+// Value that has its tree (Tree) is read in place, so that a large body is not
+// there twice, and the caller never modifies what BaseJSON returns. An error is
+// a Value that cannot be converted.
 func BaseJSON(v *Vars, withBody bool) (map[string]any, error) {
 	out := map[string]any{"request": nil, "source": nil, "route": nil, "consumer": nil, "auth": nil}
 	if v == nil {
@@ -55,7 +57,7 @@ func BaseJSON(v *Vars, withBody bool) (map[string]any, error) {
 	if a := v.Auth; a != nil {
 		claims := any(map[string]any{})
 		if a.Claims != nil {
-			n, err := a.Claims.Native()
+			n, err := treeOf(a.Claims)
 			if err != nil {
 				return nil, fmt.Errorf("expr: auth.claims: %w", err)
 			}
@@ -89,7 +91,7 @@ func requestJSON(r *Request, withBody bool) (map[string]any, error) {
 	if withBody {
 		var body any
 		if r.Body != nil {
-			n, err := r.Body.Native()
+			n, err := treeOf(r.Body)
 			if err != nil {
 				return nil, fmt.Errorf("expr: request.body: %w", err)
 			}
@@ -98,6 +100,15 @@ func requestJSON(r *Request, withBody bool) (map[string]any, error) {
 		req["body"] = body
 	}
 	return req, nil
+}
+
+// treeOf returns v as a JSON tree for reading: the tree that it is made of, or
+// else a new one.
+func treeOf(v Value) (any, error) {
+	if t, ok := v.(Tree); ok {
+		return t.Tree(), nil
+	}
+	return v.Native()
 }
 
 // requestHeaders is request.headers: lowercased names in ascending byte

@@ -1,0 +1,304 @@
+== openai
+POST /v1/chat/completions
+Anthropic-Beta: context-1m-2025-08-07
+Content-Type: application/json
+(3 markers dropped)
+{
+  "model": "gpt-5.6",
+  "messages": [
+    {
+      "role": "system",
+      "content": [
+        {
+          "type": "text",
+          "text": "Read invoices."
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "file",
+          "file": {
+            "filename": "invoice 7.pdf",
+            "file_data": "data:application/pdf;base64,JVBERi0="
+          }
+        },
+        {
+          "type": "text",
+          "text": "What is the total?"
+        }
+      ]
+    }
+  ],
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "invoice",
+      "description": "The sum of an invoice",
+      "strict": true,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "number"
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "total",
+          "currency"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "prompt_cache_key": "invoices",
+  "max_completion_tokens": 500
+}
+
+
+== anthropic
+POST /v1/messages
+Accept: application/json
+Anthropic-Beta: context-1m-2025-08-07
+Anthropic-Version: 2023-06-01
+Content-Type: application/json
+{
+  "model": "claude-opus-5-6",
+  "max_tokens": 500,
+  "system": [
+    {
+      "type": "text",
+      "text": "Read invoices.",
+      "cache_control": {
+        "type": "ephemeral",
+        "ttl": "1h"
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "document",
+          "source": {
+            "type": "base64",
+            "media_type": "application/pdf",
+            "data": "JVBERi0="
+          },
+          "title": "invoice 7.pdf",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        },
+        {
+          "type": "text",
+          "text": "What is the total?"
+        }
+      ]
+    }
+  ],
+  "output_config": {
+    "format": {
+      "type": "json_schema",
+      "schema": {
+        "description": "The sum of an invoice",
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "number"
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "total",
+          "currency"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "cache_control": {
+    "type": "ephemeral"
+  }
+}
+
+== gemini
+POST /v1beta/models/gemini-3.5-flash:generateContent
+Accept: application/json
+Content-Type: application/json
+(3 markers dropped)
+{
+  "systemInstruction": {
+    "parts": [
+      {
+        "text": "Read invoices."
+      }
+    ]
+  },
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "inlineData": {
+            "mimeType": "application/pdf",
+            "data": "JVBERi0="
+          }
+        },
+        {
+          "text": "What is the total?"
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "maxOutputTokens": 500,
+    "responseMimeType": "application/json",
+    "responseJsonSchema": {
+      "description": "The sum of an invoice",
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "total",
+        "currency"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
+
+== bedrock
+POST /model/eu.anthropic.claude-opus-5-6-v1%3A0/converse
+Accept: application/json
+Content-Type: application/json
+{
+  "system": [
+    {
+      "text": "Read invoices."
+    },
+    {
+      "cachePoint": {
+        "type": "default",
+        "ttl": "1h"
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "document": {
+            "format": "pdf",
+            "name": "document-1",
+            "source": {
+              "bytes": "JVBERi0="
+            }
+          }
+        },
+        {
+          "cachePoint": {
+            "type": "default"
+          }
+        },
+        {
+          "text": "What is the total?"
+        },
+        {
+          "cachePoint": {
+            "type": "default"
+          }
+        }
+      ]
+    }
+  ],
+  "inferenceConfig": {
+    "maxTokens": 500
+  },
+  "outputConfig": {
+    "textFormat": {
+      "type": "json_schema",
+      "structure": {
+        "jsonSchema": {
+          "schema": "{\"type\": \"object\", \"properties\": {\"total\": {\"type\": \"number\"}, \"currency\": {\"type\": \"string\"}}, \"required\": [\"total\", \"currency\"], \"additionalProperties\": false}",
+          "name": "invoice",
+          "description": "The sum of an invoice"
+        }
+      }
+    }
+  }
+}
+
+== mistral
+POST /v1/chat/completions
+Accept: application/json
+Content-Type: application/json
+(3 markers dropped)
+{
+  "model": "mistral-large-latest",
+  "max_tokens": 500,
+  "messages": [
+    {
+      "role": "system",
+      "content": "Read invoices."
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "document_url",
+          "document_url": "data:application/pdf;base64,JVBERi0=",
+          "document_name": "invoice 7.pdf"
+        },
+        {
+          "type": "text",
+          "text": "What is the total?"
+        }
+      ]
+    }
+  ],
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "invoice",
+      "description": "The sum of an invoice",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "number"
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "total",
+          "currency"
+        ],
+        "additionalProperties": false
+      },
+      "strict": true
+    }
+  },
+  "prompt_cache_key": "invoices"
+}
+
+== ollama
+RZ-AI-002: messages[1].content[0] has no counterpart in dialect ollama
+

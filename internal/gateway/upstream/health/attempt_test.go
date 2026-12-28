@@ -125,6 +125,57 @@ func TestStallTimeout(t *testing.T) {
 	cur.Cancel()
 }
 
+// TestAttemptPause covers the wait of a streamed call for its client: an attempt
+// does not stall while it is paused, however long, a stall ends with the pause,
+// and the stall timeout starts anew when it resumes.
+func TestAttemptPause(t *testing.T) {
+	tr, clk, _, _ := newTracker(t, 2, nil)
+	var a Attempt
+	if a.Pause(); a.Stalled() {
+		t.Fatal("an idle Attempt paused")
+	}
+	tr.View(clk.Now()).Begin(&a, 0, clk.Now())
+	clk.Advance(DefaultStallTimeout)
+	if !a.Stalled() {
+		t.Fatal("not stalled after its stall timeout")
+	}
+	a.Pause()
+	if a.Stalled() || tr.View(clk.Now()).Suspect(0) || tr.stalled.Load() != 0 {
+		t.Fatal("the pause left the stall")
+	}
+	clk.Advance(time.Hour)
+	if a.Stalled() {
+		t.Fatal("stalled while it was paused")
+	}
+	a.Resume(clk.Now())
+	clk.Advance(DefaultStallTimeout - time.Millisecond)
+	if a.Stalled() {
+		t.Fatal("stalled before its stall timeout passed anew")
+	}
+	clk.Advance(time.Millisecond)
+	if !a.Stalled() || !tr.View(clk.Now()).Suspect(0) {
+		t.Fatal("not stalled a stall timeout after it resumed")
+	}
+	a.End(clk.Now(), Outcome{})
+	if tr.stalled.Load() != 0 {
+		t.Fatal("the end left the stall")
+	}
+
+	// The outcome of an attempt that ended in its pause counts, and one that is
+	// over does not start again.
+	tr.View(clk.Now()).Begin(&a, 1, clk.Now())
+	a.Pause()
+	a.End(clk.Now(), Outcome{Failed: true})
+	if n := tr.Status(clk.Now())[1].ConsecutiveErrors; n != 1 {
+		t.Errorf("failures = %d, want 1", n)
+	}
+	a.Resume(clk.Now())
+	clk.Advance(DefaultStallTimeout)
+	if a.Stalled() {
+		t.Error("an attempt that is over stalled")
+	}
+}
+
 // TestStalledShareRule covers the stalled share: once stalled attempts hold
 // 50% of maxConnections, every Endpoint holding one is avoided, suspect or
 // not.
@@ -232,6 +283,24 @@ func TestLateStallCallback(t *testing.T) {
 	fresh.onStall() // never begun
 	if fresh.Stalled() {
 		t.Fatal("idle attempt stalled")
+	}
+}
+
+// TestEndAtTheStallTimeout checks that a timeout as long as the stall timeout ejects the
+// Endpoint also where the attempt's timer runs before the one of its stall: what counts
+// is that the attempt got no headers for as long.
+func TestEndAtTheStallTimeout(t *testing.T) {
+	for timeout, want := range map[time.Duration]bool{DefaultStallTimeout - time.Nanosecond: false, DefaultStallTimeout: true} {
+		tr, clk, _, _ := newTracker(t, 2, nil)
+		var a Attempt
+		ejected := false
+		// Of two timers due at once, the clock fires the one armed first.
+		clk.AfterFunc(timeout, func() { ejected = a.End(clk.Now(), Outcome{Failed: true, Cause: CauseTimeout}) })
+		tr.View(clk.Now()).Begin(&a, 0, clk.Now())
+		clk.Advance(DefaultStallTimeout)
+		if healthy, _ := tr.Healthy(clk.Now()); ejected != want || (healthy == 1) != want || tr.stalled.Load() != 0 {
+			t.Errorf("a timeout of %v: ejected %v, %d Endpoints healthy, %d attempts stalled, want an ejection: %v", timeout, ejected, healthy, tr.stalled.Load(), want)
+		}
 	}
 }
 

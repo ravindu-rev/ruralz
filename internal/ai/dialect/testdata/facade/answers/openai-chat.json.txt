@@ -1,0 +1,74 @@
+stream false
+frame 0
+	{
+	  "id": "chatcmpl-Bb1",
+	  "object": "chat.completion",
+	  "created": 1790000003,
+	  "model": "gpt-6-2026-09-01",
+	  "choices": [
+	    {
+	      "index": 0,
+	      "message": {
+	        "role": "assistant",
+	        "content": "The amber\tlight is \"on\"",
+	        "refusal": null,
+	        "annotations": [{"type": "url_citation", "url_citation": {"title": "Field notes", "url": "https://example.com/notes", "start_index": 4, "end_index": 9}}],
+	        "audio": {"id": "audio_10", "data": "AAECAwQF", "expires_at": 1790003600, "transcript": "it is on"},
+	        "tool_calls": [
+	          {"id": "call_3", "type": "function", "function": {"name": "find_port", "arguments": "{\"city\": \"Porto\", \"berth\": 4111}"}},
+	          {"id": "call_4", "type": "custom", "custom": {"name": "shell_words", "input": "list lights"}}
+	        ],
+	        "function_call": {"name": "old_way", "arguments": "{\"a\": [1, \"amber\"]}"}
+	      },
+	      "logprobs": {"content": [{"token": "The", "logprob": -0.01, "bytes": [84, 104, 101], "top_logprobs": []}], "refusal": null},
+	      "finish_reason": "tool_calls"
+	    }
+	  ],
+	  "moderation": {"input": {"type": "moderation", "model": "omni-moderation-2", "flagged": false, "categories": {"violence": false}, "category_scores": {"violence": 0.01}, "category_applied_input_types": {"violence": ["text"]}}, "output": {"type": "error", "error": {"code": "timeout", "message": "The check took too long", "type": "server_error"}}},
+	  "usage": {
+	    "prompt_tokens": 200,
+	    "completion_tokens": 50,
+	    "total_tokens": 250,
+	    "prompt_tokens_details": {"cached_tokens": 128, "cache_write_tokens": 0, "audio_tokens": 0},
+	    "completion_tokens_details": {"reasoning_tokens": 20}
+	  },
+	  "service_tier": "default",
+	  "system_fingerprint": "fp_4f1c",
+	  "metadata": {"ticket": "amber lane"}
+	}
+		output "The amber\tlight is \"on\"", end true
+		output "it is on", end true
+		output "find_port", end true
+		output "{\"city\": \"Porto\", \"berth\": 4111}", end true
+		output "shell_words", end true
+		output "list lights", end true
+		output "old_way", end true
+		output "{\"a\": [1, \"amber\"]}", end true
+end
+content true, ended true, complete true, refused false
+stop tool "tool_calls"
+usage final: {Input:72 CacheRead:128 CacheWrite:0 ExtendedCacheWrite:0 Output:50 Reasoning:20 WebSearches:0 WebFetches:0}
+
+stream true
+frame 0
+	data: {"id":"chatcmpl-Bb1","object":"chat.completion.chunk","created":1790000003,"model":"gpt-6-2026-09-01","service_tier":"default","system_fingerprint":"fp_4f1c","choices":[{"index":0,"delta":{"role":"assistant","content":"The amber\tlight is \"on\"","refusal":null,"annotations":[{"type":"url_citation","url_citation":{"title":"Field notes","url":"https://example.com/notes","start_index":4,"end_index":9}}],"audio":{"id":"audio_10","data":"AAECAwQF","expires_at":1790003600,"transcript":"it is on"},"tool_calls":[{"index":0,"id":"call_3","type":"function","function":{"name":"find_port","arguments":"{\"city\": \"Porto\", \"berth\": 4111}"}},{"index":1,"id":"call_4","type":"custom","custom":{"name":"shell_words","input":"list lights"}}],"function_call":{"name":"old_way","arguments":"{\"a\": [1, \"amber\"]}"}},"logprobs":{"content":[{"token":"The","logprob":-0.01,"bytes":[84,104,101],"top_logprobs":[]}],"refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "The amber\tlight is \"on\"", end true
+		output "it is on", end true
+		output "find_port", end true
+		output "{\"city\": \"Porto\", \"berth\": 4111}", end true
+		output "shell_words", end true
+		output "list lights", end true
+		output "old_way", end true
+		output "{\"a\": [1, \"amber\"]}", end true
+	data: {"id":"chatcmpl-Bb1","object":"chat.completion.chunk","created":1790000003,"model":"gpt-6-2026-09-01","service_tier":"default","system_fingerprint":"fp_4f1c","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}
+		commits
+	data: {"id":"chatcmpl-Bb1","object":"chat.completion.chunk","created":1790000003,"model":"gpt-6-2026-09-01","service_tier":"default","system_fingerprint":"fp_4f1c","choices":[],"usage":{"prompt_tokens":200,"completion_tokens":50,"total_tokens":250,"prompt_tokens_details":{"cached_tokens":128,"cache_write_tokens":0,"audio_tokens":0},"completion_tokens_details":{"reasoning_tokens":20}}}
+		commits
+	data: [DONE]
+		commits
+end
+content true, ended true, complete true, refused false
+stop tool "tool_calls"
+usage final: {Input:72 CacheRead:128 CacheWrite:0 ExtendedCacheWrite:0 Output:50 Reasoning:20 WebSearches:0 WebFetches:0}
+

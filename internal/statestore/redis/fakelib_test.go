@@ -5,8 +5,11 @@ package redis
 
 import (
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/statestore"
 )
 
 // fakeLibrary mirrors ruralz_v1.lua line by line on the fake server's
@@ -58,6 +61,8 @@ func (s *fakeServer) library(keys, argv []string) string {
 		return s.libConsume(keys, argv, sec, usec, nowMs)
 	case opRefund:
 		return s.libRefund(keys, argv)
+	case opSettle:
+		return s.libSettle(keys, argv)
 	case opGeneration:
 		return s.libGeneration(keys, argv)
 	case opStore:
@@ -68,6 +73,8 @@ func (s *fakeServer) library(keys, argv []string) string {
 		return s.libEndStale(keys, argv)
 	case opInvalidate:
 		return s.libInvalidate(keys, argv)
+	case opVectorSet, opSearchHash:
+		return s.libSemantic(op, keys, argv, nowMs)
 	default:
 		return bad("operation")
 	}
@@ -75,9 +82,21 @@ func (s *fakeServer) library(keys, argv []string) string {
 
 // Library constants.
 const (
-	libToken         = 32
-	libGenerationTTL = 93_600_000
+	libToken          = 32
+	libGenerationTTL  = 93_600_000
+	libReservationTTL = 86_400_000
 )
+
+// libCount is the library's count: the number of a Token Budget counter,
+// amount or charge, or of a Semantic Cache time, size or cap, written as
+// INCRBY takes it, at most MAX_COUNT.
+func libCount(v string) (float64, bool) {
+	if v == "" || strings.Trim(v, "0123456789") != "" || v[0] == '0' && v != "0" {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	return n, err == nil && n <= statestore.MaxBudgetCount
+}
 
 // tokenOK is the library's tokenok: 32 lowercase hex characters.
 func tokenOK(t string, present bool) bool {
@@ -129,6 +148,7 @@ func (s *fakeServer) libConsume(keys, argv []string, sec, usec, nowMs int64) str
 		return bad("calls")
 	}
 	a, k := 3, 1
+	budgets := libBudgets{taken: map[string]bool{}, pending: map[string]float64{}}
 	for c := 1; float64(c) <= calls; c++ {
 		kind, _ := luaArg(argv, a)
 		switch kind {
@@ -268,11 +288,182 @@ func (s *fakeServer) libConsume(keys, argv []string, sec, usec, nowMs int64) str
 			v, _ := s.get(key)
 			out = append(out, array(integer(1), bulk(v)))
 			k++
+		case kindBudget:
+			entry, allowed, err := s.libBudget(keys, argv, &a, &k, c, float64(nowMs), &budgets)
+			if err != "" {
+				return err
+			}
+			out = append(out, entry)
+			if !allowed {
+				return array(out...)
+			}
 		default:
 			return bad("kind")
 		}
 	}
+	for _, r := range budgets.records {
+		ttl, _ := strconv.ParseInt(luaInt(min(r.dies-float64(nowMs), libReservationTTL)), 10, 64)
+		s.set(r.key, r.value, ttl)
+	}
+	for _, add := range budgets.adds {
+		by, _ := strconv.ParseInt(luaInt(add.amount), 10, 64)
+		if _, err := s.incrBy(add.key, by); err != "" {
+			return err
+		}
+		if add.fresh {
+			at, _ := strconv.ParseInt(luaInt(add.dies), 10, 64)
+			s.pexpireAt(add.key, at)
+		}
+	}
 	return array(out...)
+}
+
+// libBudgets are the library's records, taken, adds and pending tables:
+// what the budgets of one script reserve once every call allowed.
+type libBudgets struct {
+	records []libRecord
+	taken   map[string]bool
+	adds    []libAdd
+	pending map[string]float64
+}
+
+// libRecord is one reservation's record.
+type libRecord struct {
+	key, value string
+	dies       float64
+}
+
+// libAdd is what one limit adds to its counter.
+type libAdd struct {
+	key          string
+	amount, dies float64
+	fresh        bool
+}
+
+// libBudget is kind b of the library's c operation for call c, whose
+// arguments start at *a and keys at *k: the reply entry, whether every
+// counter covers its amount, or an error reply.
+func (s *fakeServer) libBudget(keys, argv []string, a, k *int, c int, ms float64, held *libBudgets) (entry string, allowed bool, reply string) {
+	n, ok := tonumber(luaArg(argv, *a+1))
+	if !ok || n < 1 || n != math.Floor(n) {
+		return "", false, bad("budget")
+	}
+	*a += 2
+	key, ok := luaKey(keys, *k)
+	if !ok {
+		return "", false, errorReply(badArgs)
+	}
+	if held.taken[key] || s.exists(key) {
+		return "", false, bad("reservation")
+	}
+	held.taken[key] = true
+	rec := libRecord{key: key}
+	*k++
+	flag, counts := int64(1), []string(nil)
+	for i := 1; float64(i) <= n; i++ {
+		limit, ok1 := tonumber(luaArg(argv, *a))
+		amount, ok2 := tonumber(luaArg(argv, *a+1))
+		sa, ok3 := tonumber(luaArg(argv, *a+2))
+		ea, ok4 := tonumber(luaArg(argv, *a+3))
+		sb, ok5 := tonumber(luaArg(argv, *a+4))
+		eb, ok6 := tonumber(luaArg(argv, *a+5))
+		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || limit < 0 || limit > statestore.MaxBudgetCount ||
+			amount < 0 || amount != math.Floor(amount) || ea <= sa || eb <= sb {
+			return "", false, bad("budget")
+		}
+		*a += 6
+		side, ws, we := "a", sa, ea
+		at := *k
+		switch {
+		case sa <= ms && ms < ea:
+		case sb <= ms && ms < eb:
+			side, ws, we = "b", sb, eb
+			at++
+		default:
+			return "", false, errorReply(skewPrefix + strconv.Itoa(c) + " " + strconv.Itoa(i))
+		}
+		key, ok := luaKey(keys, at)
+		if !ok {
+			return "", false, errorReply(badArgs)
+		}
+		*k += 2
+		used := 0.0
+		v, stored := s.get(key)
+		if stored {
+			if used, ok = libCount(v); !ok {
+				return "", false, bad("counter")
+			}
+		}
+		dies := we + (we - ws)
+		before, known := held.pending[key]
+		held.adds = append(held.adds, libAdd{key: key, amount: amount, dies: dies, fresh: !stored && !known})
+		used += before
+		held.pending[key] = before + amount
+		if amount > 0 && used+amount > limit {
+			flag = 0
+		}
+		counts = append(counts, integer(int64(used)), integer(int64(ws)))
+		rec.value += side + luaInt(amount)
+		rec.dies = max(rec.dies, dies)
+	}
+	held.records = append(held.records, rec)
+	return array(append([]string{integer(flag)}, counts...)...), flag == 1, ""
+}
+
+// libSettle is the library's t operation.
+func (s *fakeServer) libSettle(keys, argv []string) string {
+	recKey, ok := luaKey(keys, 1)
+	if !ok {
+		return errorReply(badArgs)
+	}
+	rec, held := s.get(recKey)
+	if !held {
+		return integer(0)
+	}
+	type move struct {
+		key string
+		by  int64
+	}
+	var moves []move
+	pairs := regexp.MustCompile(`([ab])([0-9]+)`).FindAllStringSubmatch(rec, -1)
+	for i, p := range pairs {
+		amount, okAmount := libCount(p[2])
+		text, _ := luaArg(argv, i+2)
+		charge, okCharge := libCount(text)
+		if !okAmount || !okCharge {
+			return bad("settlement")
+		}
+		at := 2 * (i + 1)
+		if p[1] == "b" {
+			at++
+		}
+		key, ok := luaKey(keys, at)
+		if !ok {
+			return errorReply(badArgs)
+		}
+		v, stored := s.get(key)
+		if !stored {
+			continue
+		}
+		used, ok := libCount(v)
+		if !ok {
+			return bad("counter")
+		}
+		if to := min(max(used+(charge-amount), 0), statestore.MaxBudgetCount); to != used {
+			by, _ := strconv.ParseInt(luaInt(to-used), 10, 64)
+			moves = append(moves, move{key, by})
+		}
+	}
+	if len(pairs) == 0 || len(pairs) != len(argv)-1 {
+		return bad("settlement")
+	}
+	s.del(recKey)
+	for _, m := range moves {
+		if _, err := s.incrBy(m.key, m.by); err != "" {
+			return err
+		}
+	}
+	return integer(1)
 }
 
 // incrBy is INCRBY: an integer value or none, keeping the TTL.
@@ -345,6 +536,8 @@ func (s *fakeServer) extend(key string, ttl float64) float64 {
 func (s *fakeServer) del(k string) {
 	delete(s.strs, k)
 	delete(s.hashes, k)
+	delete(s.zsets, k)
+	delete(s.vsets, k)
 }
 
 // pexpire sets k's TTL to ms milliseconds.

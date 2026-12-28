@@ -1,0 +1,160 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package planner
+
+import (
+	"context"
+	"crypto/sha256"
+	"runtime"
+	"sync"
+
+	"github.com/ravindu-rev/ruralz/internal/graphql/lru"
+)
+
+// CacheBytes is how much memory the plans of a Node may take (target).
+const CacheBytes = 32 << 20
+
+// Workers returns how many operations a Node plans at a time: as many as half
+// of its CPUs, and at least one (target). Planning takes a CPU for up to a
+// second, and what is planned already has to go on meanwhile.
+func Workers() int { return max(1, runtime.GOMAXPROCS(0)/2) }
+
+// Cache holds the plans of all supergraphs of a Node, and makes each once
+// however many requests ask for it at a time. It is safe for concurrent use.
+type Cache struct {
+	plans *lru.Cache[key, *outcome]
+	// slots has a place for each operation that is planned at a time.
+	slots chan struct{}
+
+	// mu guards what follows and the closed of every Planner of the Cache.
+	mu      sync.Mutex
+	flights map[key]*flight
+	// planners is how many Planners each Graph has that are not closed. The
+	// plans of the others go, and none of theirs is kept.
+	planners map[*engine]int
+}
+
+// key is an operation on a supergraph.
+type key struct {
+	graph     *engine
+	operation [sha256.Size]byte
+}
+
+// outcome is what planning an operation came to, a plan or a refusal. The
+// refusals are kept as well, for they take as long to find.
+type outcome struct {
+	plan    *Plan
+	refused *refused
+}
+
+// flight is an operation that some request is planning. out is set before
+// done is closed, unless that request ended first.
+type flight struct {
+	done chan struct{}
+	out  *outcome
+}
+
+// NewCache returns an empty Cache of at most maxBytes, that plans as many
+// operations at a time as there are workers.
+func NewCache(maxBytes int64, workers int) *Cache {
+	return &Cache{
+		plans: lru.New[key, *outcome](maxBytes), slots: make(chan struct{}, max(1, workers)),
+		flights: map[key]*flight{}, planners: map[*engine]int{},
+	}
+}
+
+// get returns the outcome for k, which plan works out where there is none.
+// The error is that of ctx, for which it may have to wait on another request
+// that plans the same operation and on a slot.
+func (c *Cache) get(ctx context.Context, k key, plan func() (*outcome, error)) (*outcome, error) {
+	for {
+		if out, ok := c.plans.Get(k); ok {
+			return out, nil
+		}
+		c.mu.Lock()
+		f, others := c.flights[k]
+		if !others {
+			// The one that planned k may have just ended.
+			if out, ok := c.plans.Get(k); ok {
+				c.mu.Unlock()
+				return out, nil
+			}
+			f = &flight{done: make(chan struct{})}
+			c.flights[k] = f
+			c.mu.Unlock()
+			return c.lead(ctx, k, f, plan)
+		}
+		c.mu.Unlock()
+		select {
+		case <-f.done:
+			if f.out != nil {
+				return f.out, nil
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// lead works out the outcome for k, for all that wait on f.
+func (c *Cache) lead(ctx context.Context, k key, f *flight, plan func() (*outcome, error)) (*outcome, error) {
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if f.out != nil && c.planners[k.graph] > 0 {
+			size := int64(planBytes)
+			if f.out.plan != nil {
+				size += f.out.plan.size
+			}
+			c.plans.Add(k, f.out, size)
+		}
+		delete(c.flights, k)
+		close(f.done)
+	}()
+	if err := c.slot(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { <-c.slots }()
+	out, err := plan()
+	f.out = out
+	return out, err
+}
+
+// slot takes a place in slots.
+func (c *Cache) slot(ctx context.Context) error {
+	select {
+	case c.slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// open counts a new Planner of the graph e.
+func (c *Cache) open(e *engine) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.planners[e]++
+}
+
+// close takes p out of the count, and forgets the plans of its graph once
+// there is no other.
+func (c *Cache) close(p *Planner) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p.closed {
+		return
+	}
+	p.closed = true
+	if c.planners[p.engine]--; c.planners[p.engine] == 0 {
+		delete(c.planners, p.engine)
+		c.plans.DeleteFunc(func(k key) bool { return k.graph == p.engine })
+	}
+}
+
+// Len returns how many outcomes c holds, and Bytes what they take.
+func (c *Cache) Len() int { return c.plans.Len() }
+
+// Bytes returns how much of its bound c uses.
+func (c *Cache) Bytes() int64 { return c.plans.Bytes() }

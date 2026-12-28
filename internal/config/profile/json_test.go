@@ -12,10 +12,10 @@ import (
 )
 
 // TestParseJSONTree checks the JSON front end's tree, styles and
-// positions.
+// positions. An apiVersion is a string like any other to the parser.
 func TestParseJSONTree(t *testing.T) {
 	src := "{\n" +
-		"  \"apiVersion\": \"ruralz/v1alpha1\",\n" +
+		"  \"apiVersion\": \"test/v1\",\n" +
 		"  \"spec\": {\"port\": 8080, \"ratio\": 0.5, \"neg\": -0, \"big\": 1E+3,\n" +
 		"    \"ok\": true, \"no\": false, \"none\": null, \"list\": [1, \"é\", {}], \"empty\": []}\n" +
 		"}\n"
@@ -23,7 +23,7 @@ func TestParseJSONTree(t *testing.T) {
 	if len(diags) != 0 || len(docs) != 1 {
 		t.Fatalf("diagnostics %q, %d documents", codes(diags), len(docs))
 	}
-	want := `{apiVersion@2:3:s:"ruralz/v1alpha1"@2:17,spec@3:3:{port@3:12:i:8080@3:20,ratio@3:26:f:0.5@3:35,` +
+	want := `{apiVersion@2:3:s:"test/v1"@2:17,spec@3:3:{port@3:12:i:8080@3:20,ratio@3:26:f:0.5@3:35,` +
 		`neg@3:40:i:0@3:47,big@3:51:f:1E+3@3:58,ok@4:5:b:true@4:11,no@4:17:b:false@4:23,none@4:30:n@4:38,` +
 		`list@4:44:[i:1@4:53,s:"é"@4:56,{}],empty@4:66:[]}}`
 	if got := show(docs[0].Root, true); got != want {
@@ -81,6 +81,31 @@ func TestJSONErrors(t *testing.T) {
 	docs, diags := parseJSON(t, "{\"a\":"+strings.Repeat("[", 63)+strings.Repeat("]", 63)+"}")
 	if len(diags) != 0 || len(docs) != 1 {
 		t.Errorf("depth 64: %q", codes(diags))
+	}
+}
+
+// TestExactNumbers keeps the text of integers that 64 bits do not hold, and
+// of -0, only where the caller asks for it.
+func TestExactNumbers(t *testing.T) {
+	const src = `{"a": 9223372036854775807, "b": 9223372036854775808, "c": -9223372036854775809, "d": -0, "e": 1e400}`
+	docs, diags, err := Parse(t.Context(), []byte(src), 0, "f.json", FormatJSON, Options{ExactNumbers: true})
+	if err != nil || len(diags) != 0 || len(docs) != 1 {
+		t.Fatalf("Parse = %d documents, %q, %v", len(docs), codes(diags), err)
+	}
+	for _, tt := range []struct {
+		field string
+		kind  tree.Kind
+		text  string
+	}{
+		{"a", tree.KindInt, "9223372036854775807"},
+		{"b", tree.KindFloat, "9223372036854775808"},
+		{"c", tree.KindFloat, "-9223372036854775809"},
+		{"d", tree.KindFloat, "-0"},
+		{"e", tree.KindFloat, "1e400"},
+	} {
+		if n, ok := docs[0].Root.Get(tt.field); !ok || n.Kind != tt.kind || n.Text != tt.text {
+			t.Errorf("%s = %+v, want %v %s", tt.field, n, tt.kind, tt.text)
+		}
 	}
 }
 

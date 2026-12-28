@@ -21,7 +21,7 @@ func everyOp() []Op {
 		Assign{Assignment: assignment("c", "e", d, 1, 2, "s")},
 		Promote{Promotion: Promotion{Cluster: "c", PromotedDigest: d, Fence: Fence{Epoch: 1, Seq: 1}, Signed: []byte("p")}},
 		AcceptAnchorSet{AnchorSet: AnchorSet{Version: 2, Epoch: 2, Signed: []byte("a")}},
-		RecordRevision{Revision: RevisionRecord{Environment: "e", Digest: d, Source: digest("s"), Meta: []byte("m")}},
+		RecordRevision{Revision: RevisionRecord{Environment: "e", Digest: d, Source: digest("s"), Pinned: []Digest{digest("p")}, Meta: []byte("m")}},
 		DeleteRevision{Environment: "e", Digest: d},
 		DropAssignments{Cluster: "c", Below: 2},
 		AppendAudit{Entries: [][]byte{[]byte("a1")}},

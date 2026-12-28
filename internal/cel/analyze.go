@@ -17,6 +17,9 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
+// estimateField is the field of ai that costs an estimate of the request.
+const estimateField = "estimatedInputTokens"
+
 // analysis is what one walk of a checked expression finds: the static
 // facts of expr.Refs, the site findings, and the inputs of the cost
 // estimators.
@@ -49,8 +52,9 @@ type walker struct {
 	// shadow counts the comprehension variables in scope by name, so a
 	// local named like a Ruralz variable is not that variable.
 	shadow map[string]int
-	// steps and stepBodies collect the constant steps keys.
-	steps, stepBodies map[string]bool
+	// steps and stepBodies collect the constant steps keys, and headers the
+	// constant names read from request.headers.
+	steps, stepBodies, headers map[string]bool
 	// stepsAt is the first reference to the steps variable; 0 when none.
 	stepsAt int64
 }
@@ -64,10 +68,12 @@ func analyze(a *ast.AST, se siteEnv) *analysis {
 		shadow:     map[string]int{},
 		steps:      map[string]bool{},
 		stepBodies: map[string]bool{},
+		headers:    map[string]bool{},
 	}
 	w.walk(a.Expr(), false)
 	w.an.refs.Steps = sortedKeys(w.steps)
 	w.an.refs.StepBodies = sortedKeys(w.stepBodies)
+	w.an.refs.RequestHeaders = sortedKeys(w.headers)
 	if se.composition && w.stepsAt != 0 && se.mode != v1alpha1.CompositionModeSequential {
 		// Only sequential compositions run steps before others; in
 		// aggregate and conditional ones no earlier result exists.
@@ -134,8 +140,12 @@ func (w *walker) ident(e ast.Expr) {
 		return
 	}
 	w.an.refs.Vars |= bit
-	if bit == expr.VarSteps && w.stepsAt == 0 {
+	switch {
+	case bit == expr.VarSteps && w.stepsAt == 0:
 		w.stepsAt = e.ID()
+	case bit == expr.VarAI:
+		// selection keeps ai.model and the like away from here.
+		w.an.refs.InputTokens = true
 	}
 }
 
@@ -149,6 +159,12 @@ func (w *walker) selection(e ast.Expr) {
 	case isStepsType(opType):
 		w.stepKey(e.ID(), field)
 		w.walk(op, true)
+		return
+	case w.isRequestHeaders(op):
+		w.headers[field] = true
+	case op.Kind() == ast.IdentKind && isObject(opType, celtypes.TypeAI) && w.shadow[op.AsIdent()] == 0:
+		w.an.refs.Vars |= expr.VarAI
+		w.an.refs.InputTokens = w.an.refs.InputTokens || field == estimateField
 		return
 	case field == "body" && isObject(opType, celtypes.TypeRequest):
 		w.an.refs.RequestBody = true
@@ -184,8 +200,13 @@ func (w *walker) call(e ast.Expr) {
 		w.walk(args[0], true)
 		w.walk(args[1], false)
 		return
+	case fn == operators.Index && len(args) == 2 && w.isRequestHeaders(args[0]):
+		w.header(args[1])
 	case (fn == operators.In || fn == operators.OldIn) && len(args) == 2:
 		w.an.containers[args[1].ID()] = true
+		if w.isRequestHeaders(args[1]) {
+			w.header(args[0])
+		}
 		if isStepsType(w.a.GetType(args[1].ID())) {
 			if key, ok := stringLiteral(args[0]); ok {
 				w.stepKey(e.ID(), key)
@@ -240,6 +261,24 @@ func (w *walker) comprehension(e ast.Expr) {
 	}
 	w.walk(comp.Result(), false)
 	w.shadow[comp.AccuVar()]--
+}
+
+// isRequestHeaders reports whether e is request.headers itself, whose keys
+// are the names of the request's header fields.
+func (w *walker) isRequestHeaders(e ast.Expr) bool {
+	if e.Kind() != ast.SelectKind {
+		return false
+	}
+	sel := e.AsSelect()
+	return !sel.IsTestOnly() && sel.FieldName() == "headers" && isObject(w.a.GetType(sel.Operand().ID()), celtypes.TypeRequest)
+}
+
+// header records the name e of a header field read from request.headers
+// when it is a constant.
+func (w *walker) header(e ast.Expr) {
+	if name, ok := stringLiteral(e); ok {
+		w.headers[name] = true
+	}
 }
 
 // stepKey records a constant steps key read at id, which in a sequential

@@ -7,13 +7,17 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// Artifacts returns the references of the OCI artifacts that
-// ruralz.canonical.v1 content names, sorted, each once: the image of every
-// Plugin and the bundle of every authz.opa and authz.cedar Policy. It is
-// nil for content that does not decode, whose Revision never boots.
+// Artifacts returns what ruralz.canonical.v1 content needs of the Node's
+// artifact cache, sorted, each once: the references of the OCI artifacts it
+// names, which are the image of every Plugin, the bundle of every authz.opa
+// and authz.cedar Policy and every image it pins, and the digest of every
+// file it pins (docs/architecture/02-configuration-model.md "Content pinned
+// by digest"). It is nil for content that does not decode, whose Revision
+// never boots.
 func Artifacts(content []byte) []string {
 	var doc struct {
 		Resources []struct {
@@ -58,15 +62,23 @@ func Artifacts(content []byte) []string {
 			}
 		}
 	}
+	pins, err := pinned.InContent(content)
+	if err != nil {
+		return nil
+	}
+	for _, f := range pins.Files {
+		add(f.Digest.String())
+	}
+	out = append(out, pins.Images...)
 	slices.Sort(out)
 	return slices.Compact(out)
 }
 
-// Artifacts returns the references of the OCI artifacts the Revisions
-// candidate.json and lkg.json name need, which a restart boots: the Node's
-// artifact cache keeps them beside the active Revision's, since in Control
-// mode Last-Known-Good can be older than the active Revision. A pointer
-// that is absent or cannot be read adds none.
+// Artifacts returns what the Revisions candidate.json and lkg.json name,
+// which a restart boots, need of the Node's artifact cache: it keeps that
+// beside the active Revision's, since in Control mode Last-Known-Good can be
+// older than the active Revision. A pointer that is absent or cannot be read
+// adds none.
 func (s *Store) Artifacts() []string {
 	var out []string
 	last := ""

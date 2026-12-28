@@ -1,0 +1,39 @@
+{
+  "name": "@ruralz/pdk",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Plugin development kit of Ruralz Plugin ABI v1 (ruralz.plugin.v1) for TypeScript",
+  "keywords": [
+    "ruralz",
+    "wasm",
+    "plugin",
+    "gateway"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ravindu-rev/ruralz.git",
+    "directory": "sdk/typescript"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./engine.wasm": "./dist/engine.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_LICENSES"
+  ],
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3"
+  }
+}

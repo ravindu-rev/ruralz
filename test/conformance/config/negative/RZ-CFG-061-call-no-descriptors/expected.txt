@@ -1,0 +1,1 @@
+ruralz.yaml:29:7 error RZ-CFG-061 Route/orders spec.upstreams[name=orders]: Upstream "orders" pins no grpc.descriptors, whose google.api.http rules say which HTTP request a call is (pin a FileDescriptorSet of the services as grpc.descriptors) (declared in ruralz.yaml:10:1)

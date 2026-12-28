@@ -1,0 +1,251 @@
+gen_ai.system_instructions [
+  {
+    "type": "text",
+    "content": "Answer in one sentence."
+  }
+]
+gen_ai.input.messages [
+  {
+    "role": "system",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Be brief."
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Summarize these."
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      },
+      {
+        "type": "openai.input_image"
+      },
+      {
+        "type": "openai.input_image"
+      },
+      {
+        "type": "blob",
+        "modality": "document"
+      },
+      {
+        "type": "openai.input_file"
+      },
+      {
+        "type": "openai.input_file"
+      },
+      {
+        "type": "blob",
+        "modality": "audio"
+      },
+      {
+        "type": "blob",
+        "modality": "audio"
+      },
+      {
+        "type": "openai.input_audio"
+      },
+      {
+        "type": "openai.input_video_reference"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "text",
+        "content": "See the report."
+      },
+      {
+        "type": "openai.file_id"
+      },
+      {
+        "type": "openai.container_id"
+      },
+      {
+        "type": "openai.file_id"
+      },
+      {
+        "type": "text",
+        "content": "No more than that."
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "tool_call",
+        "id": "call_1",
+        "name": "look_up",
+        "arguments": {
+          "city": "Oslo"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "parts": [
+      {
+        "type": "tool_call_response",
+        "id": "call_1",
+        "response": "7 degrees"
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "parts": [
+      {
+        "type": "tool_call_response",
+        "id": "call_9",
+        "response": "8 degrees"
+      },
+      {
+        "type": "openai.input_file"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "tool_call",
+        "id": "call_2",
+        "name": "shell",
+        "arguments": "ls -l"
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "parts": [
+      {
+        "type": "tool_call_response",
+        "id": "call_2",
+        "response": "total 0"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "openai.reasoning"
+      },
+      {
+        "type": "reasoning",
+        "content": "Looked at the files."
+      },
+      {
+        "type": "reasoning",
+        "content": "They are short."
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.item_reference"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.item_reference"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.web_search_call"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.file_search_call"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.code_interpreter_call"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.computer_call_output"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.mcp_approval_request"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.mcp_approval_response"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.mcp_list_tools"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.additional_tools"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.configuration_update"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.compaction"
+      }
+    ]
+  }
+]

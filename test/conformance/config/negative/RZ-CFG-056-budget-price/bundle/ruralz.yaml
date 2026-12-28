@@ -1,0 +1,82 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: openai-prod
+spec:
+  dialect: openai
+  pricing:
+    currency: USD
+    version: "2026-09"
+    models:
+      - model: gpt-4.1-mini
+        inputPerMillionTokens: "0.40"
+        outputPerMillionTokens: "1.60"
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: mistral-prod
+spec:
+  dialect: mistral
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_MISTRAL}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: chat
+spec:
+  strategy: fallback
+  limits:
+    maxOutputTokens: 1024
+  candidates:
+    - name: primary
+      provider: openai-prod
+      model: gpt-4.1-mini
+    - name: backup
+      provider: mistral-prod
+      model: mistral-small-latest
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: llm
+spec:
+  protocol: ai
+  ai:
+    models:
+      - name: chat
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: chat
+spec:
+  match:
+    path: {prefix: /chat}
+  policies:
+    - name: spend
+  upstreams:
+    - name: llm
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: spend
+spec:
+  type: ai.token-budget
+  config:
+    limits:
+      - {amount: "100", currency: USD, window: 24h}

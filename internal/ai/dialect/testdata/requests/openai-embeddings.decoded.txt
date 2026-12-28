@@ -1,0 +1,9 @@
+Chat Completions embed, model "vectors", stream false, usage chunk false
+cap none, choices 1, cache key "" false, extended cache false, 0 markers
+approximate false
+-1.0  text input at input[0]
+	text "The quick brown fox"
+-1.1  text input at input[1]
+	text "jumped 😀 over"
+-1.2  other text user at user
+	text "user 42"

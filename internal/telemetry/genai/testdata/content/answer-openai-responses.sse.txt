@@ -1,0 +1,37 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "Looking for the lamp"
+      },
+      {
+        "type": "server_tool_call",
+        "name": "web_search_call",
+        "server_tool_call": {
+          "type": "web_search_call",
+          "arguments": {
+            "type": "search",
+            "query": "amber lamp"
+          }
+        }
+      },
+      {
+        "type": "text",
+        "content": "The amber lamp is on"
+      }
+    ]
+  }
+]

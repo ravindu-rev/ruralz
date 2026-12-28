@@ -51,6 +51,81 @@ ruralz_http_listener_requests_total{listener="internal",origin="dependency",prot
 ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http2",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="http3",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="http3",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="http3",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="sse",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="sse",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="sse",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="sse",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="sse",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="sse",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="websocket",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="websocket",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="websocket",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="websocket",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="websocket",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="websocket",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="websocket",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="websocket",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="websocket",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="websocket",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="websocket",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="websocket",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="websocket",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="websocket",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="websocket",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="grpc",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="grpc",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="grpc",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="grpc",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="grpc",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="grpc",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="grpc",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="grpc",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="grpc",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="grpc",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="grpc",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="grpc",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="grpc",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="grpc",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="grpc",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="graphql",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="graphql",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="graphql",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="graphql",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="graphql",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="graphql",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="graphql",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="graphql",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="graphql",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="graphql",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="graphql",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="graphql",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="upstream",protocol="graphql",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="node",protocol="graphql",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="internal",origin="dependency",protocol="graphql",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http1",status_class="1xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http1",status_class="1xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http1",status_class="1xx"} 0 start=0s
@@ -81,6 +156,81 @@ ruralz_http_listener_requests_total{listener="public",origin="dependency",protoc
 ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http2",status_class="5xx"} 0 start=0s
 ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http2",status_class="5xx"} 1 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http3",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http3",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http3",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http3",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="http3",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="http3",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="http3",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="sse",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="sse",status_class="2xx"} 1 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="sse",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="sse",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="sse",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="sse",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="sse",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="sse",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="sse",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="websocket",status_class="1xx"} 1 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="websocket",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="websocket",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="websocket",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="websocket",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="websocket",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="websocket",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="websocket",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="websocket",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="websocket",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="websocket",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="websocket",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="websocket",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="websocket",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="websocket",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="grpc",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="grpc",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="grpc",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="grpc",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="grpc",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="grpc",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="grpc",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="grpc",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="grpc",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="grpc",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="grpc",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="grpc",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="grpc",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="grpc",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="grpc",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="graphql",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="graphql",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="graphql",status_class="1xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="graphql",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="graphql",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="graphql",status_class="2xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="graphql",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="graphql",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="graphql",status_class="3xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="graphql",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="graphql",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="graphql",status_class="4xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="upstream",protocol="graphql",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="node",protocol="graphql",status_class="5xx"} 0 start=0s
+ruralz_http_listener_requests_total{listener="public",origin="dependency",protocol="graphql",status_class="5xx"} 0 start=0s
 # ruralz_http_node_responses_total counter {responses} monotonic=true cumulative=true
 ruralz_http_node_responses_total{code="RZ-RT-001"} 1 start=0s
 # ruralz_http_request_duration_seconds histogram s bounds=[0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 60] cumulative=true
@@ -88,6 +238,15 @@ ruralz_http_request_duration_seconds{route="_overflow"} count=0 sum=0 buckets=[0
 ruralz_http_request_duration_seconds{route="_unmatched"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_http_request_duration_seconds{route="orders"} count=2 sum=0.0035 buckets=[1 1 0 0 0 0 0 0 0 0 0 0 0 0] start=0s exemplar=0.0025@1.5s trace=4bf92f3577b34da6a3ce929d0e0e4736 span=00f067aa0ba902b7
 ruralz_http_request_duration_seconds{route="users"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_http_session_duration_seconds histogram s bounds=[0.01 0.05 0.1 0.25 0.5 1 2 5 10 30 60 120 3600] cumulative=true
+ruralz_http_session_duration_seconds{listener="internal",protocol="sse"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_http_session_duration_seconds{listener="internal",protocol="websocket"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_http_session_duration_seconds{listener="internal",protocol="grpc"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_http_session_duration_seconds{listener="internal",protocol="graphql"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_http_session_duration_seconds{listener="public",protocol="sse"} count=1 sum=45 buckets=[0 0 0 0 0 0 0 0 0 0 1 0 0 0] start=0s
+ruralz_http_session_duration_seconds{listener="public",protocol="websocket"} count=1 sum=600 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 1 0] start=0s
+ruralz_http_session_duration_seconds{listener="public",protocol="grpc"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_http_session_duration_seconds{listener="public",protocol="graphql"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 # ruralz_http_gateway_duration_seconds histogram s bounds=[1e-05 2.5e-05 5e-05 0.0001 0.00015 0.00025 0.0005 0.001 0.0025 0.005 0.01 0.025 0.1] cumulative=true
 ruralz_http_gateway_duration_seconds{listener="internal"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_http_gateway_duration_seconds{listener="public"} count=1 sum=0.00012 buckets=[0 0 0 0 1 0 0 0 0 0 0 0 0 0] start=0s
@@ -105,8 +264,10 @@ ruralz_http_active_requests{listener="public"} 1 start=0s
 # ruralz_listener_open_connections gauge {connections}
 ruralz_listener_open_connections{listener="internal",protocol="http1"} 0 start=0s
 ruralz_listener_open_connections{listener="internal",protocol="http2"} 0 start=0s
+ruralz_listener_open_connections{listener="internal",protocol="http3"} 0 start=0s
 ruralz_listener_open_connections{listener="public",protocol="http1"} 2 start=0s
 ruralz_listener_open_connections{listener="public",protocol="http2"} 0 start=0s
+ruralz_listener_open_connections{listener="public",protocol="http3"} 0 start=0s
 # ruralz_listener_connections_total counter {connections} monotonic=true cumulative=true
 ruralz_listener_connections_total{listener="internal",protocol="http1",result="accepted"} 0 start=0s
 ruralz_listener_connections_total{listener="internal",protocol="http1",result="tls_failure"} 0 start=0s
@@ -114,12 +275,18 @@ ruralz_listener_connections_total{listener="internal",protocol="http1",result="r
 ruralz_listener_connections_total{listener="internal",protocol="http2",result="accepted"} 0 start=0s
 ruralz_listener_connections_total{listener="internal",protocol="http2",result="tls_failure"} 0 start=0s
 ruralz_listener_connections_total{listener="internal",protocol="http2",result="refused"} 0 start=0s
+ruralz_listener_connections_total{listener="internal",protocol="http3",result="accepted"} 0 start=0s
+ruralz_listener_connections_total{listener="internal",protocol="http3",result="tls_failure"} 0 start=0s
+ruralz_listener_connections_total{listener="internal",protocol="http3",result="refused"} 0 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http1",result="accepted"} 3 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http1",result="tls_failure"} 0 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http1",result="refused"} 0 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http2",result="accepted"} 0 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http2",result="tls_failure"} 0 start=0s
 ruralz_listener_connections_total{listener="public",protocol="http2",result="refused"} 0 start=0s
+ruralz_listener_connections_total{listener="public",protocol="http3",result="accepted"} 0 start=0s
+ruralz_listener_connections_total{listener="public",protocol="http3",result="tls_failure"} 0 start=0s
+ruralz_listener_connections_total{listener="public",protocol="http3",result="refused"} 0 start=0s
 # ruralz_listener_tls_handshake_duration_seconds histogram s bounds=[0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 60] cumulative=true
 ruralz_listener_tls_handshake_duration_seconds{listener="internal"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_listener_tls_handshake_duration_seconds{listener="public"} count=1 sum=0.003 buckets=[0 1 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
@@ -133,8 +300,12 @@ ruralz_filter_duration_seconds{phase="onUpstreamResponseBody",policy="_overflow"
 ruralz_filter_duration_seconds{phase="onResponse",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onLog",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onChunk",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_filter_duration_seconds{phase="onRequestBody",policy="budget-support"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_filter_duration_seconds{phase="onLog",policy="budget-support"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_filter_duration_seconds{phase="onChunk",policy="budget-support"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="cors-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onResponse",policy="cors-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_filter_duration_seconds{phase="onRequestBody",policy="guardrail-support"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onResponse",policy="headers-default"} count=1 sum=9e-06 buckets=[1 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="jwt-default"} count=1 sum=4e-05 buckets=[0 0 1 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="quota-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
@@ -162,11 +333,21 @@ ruralz_filter_short_circuits_total{phase="onUpstreamRequest",policy="_overflow",
 ruralz_filter_short_circuits_total{phase="onUpstreamRequest",policy="_overflow",status_class="3xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onUpstreamRequest",policy="_overflow",status_class="4xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onUpstreamRequest",policy="_overflow",status_class="5xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="budget-support",status_class="1xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="budget-support",status_class="2xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="budget-support",status_class="3xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="budget-support",status_class="4xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="budget-support",status_class="5xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="cors-default",status_class="1xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="cors-default",status_class="2xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="cors-default",status_class="3xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="cors-default",status_class="4xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="cors-default",status_class="5xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="guardrail-support",status_class="1xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="guardrail-support",status_class="2xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="guardrail-support",status_class="3xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="guardrail-support",status_class="4xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="guardrail-support",status_class="5xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="jwt-default",status_class="1xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="jwt-default",status_class="2xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="jwt-default",status_class="3xx"} 0 start=0s
@@ -204,10 +385,16 @@ ruralz_filter_failures_total{mode="open",phase="onResponse",policy="_overflow"} 
 ruralz_filter_failures_total{mode="closed",phase="onResponse",policy="_overflow"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onChunk",policy="_overflow"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onChunk",policy="_overflow"} 0 start=0s
+ruralz_filter_failures_total{mode="open",phase="onRequestBody",policy="budget-support"} 0 start=0s
+ruralz_filter_failures_total{mode="closed",phase="onRequestBody",policy="budget-support"} 0 start=0s
+ruralz_filter_failures_total{mode="open",phase="onChunk",policy="budget-support"} 0 start=0s
+ruralz_filter_failures_total{mode="closed",phase="onChunk",policy="budget-support"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="cors-default"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onRequestHeaders",policy="cors-default"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onResponse",policy="cors-default"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onResponse",policy="cors-default"} 0 start=0s
+ruralz_filter_failures_total{mode="open",phase="onRequestBody",policy="guardrail-support"} 0 start=0s
+ruralz_filter_failures_total{mode="closed",phase="onRequestBody",policy="guardrail-support"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onResponse",policy="headers-default"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onResponse",policy="headers-default"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="jwt-default"} 0 start=0s
@@ -390,12 +577,15 @@ ruralz_upstream_degraded_info{reason="balancer_budget",upstream="users-svc"} 0 s
 ruralz_upstream_cel_errors_total{field="hashKey",upstream="_overflow"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="retryOn",upstream="_overflow"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="failureWhen",upstream="_overflow"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="when",upstream="_overflow"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="hashKey",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="retryOn",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="failureWhen",upstream="orders-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="when",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="hashKey",upstream="users-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="retryOn",upstream="users-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="failureWhen",upstream="users-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="when",upstream="users-svc"} 0 start=0s
 # ruralz_upstream_pool_connections gauge {connections}
 ruralz_upstream_pool_connections{state="idle",upstream="_overflow"} 0 start=0s
 ruralz_upstream_pool_connections{state="active",upstream="_overflow"} 0 start=0s
@@ -434,6 +624,18 @@ ruralz_state_call_duration_seconds{op="plugin_get",zone="unknown"} count=0 sum=0
 ruralz_state_call_duration_seconds{op="plugin_incr",zone="same"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_state_call_duration_seconds{op="plugin_incr",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_state_call_duration_seconds{op="plugin_incr",zone="unknown"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="budget",zone="same"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="budget",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="budget",zone="unknown"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="settle",zone="same"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="settle",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="settle",zone="unknown"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_get",zone="same"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_get",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_get",zone="unknown"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_set",zone="same"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_set",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_set",zone="unknown"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 # ruralz_state_calls_total counter {calls} monotonic=true cumulative=true
 ruralz_state_calls_total{op="gcra",result="ok"} 1 start=0s
 ruralz_state_calls_total{op="gcra",result="error"} 0 start=0s
@@ -475,6 +677,22 @@ ruralz_state_calls_total{op="plugin_incr",result="ok"} 0 start=0s
 ruralz_state_calls_total{op="plugin_incr",result="error"} 0 start=0s
 ruralz_state_calls_total{op="plugin_incr",result="timeout"} 0 start=0s
 ruralz_state_calls_total{op="plugin_incr",result="skipped"} 0 start=0s
+ruralz_state_calls_total{op="budget",result="ok"} 0 start=0s
+ruralz_state_calls_total{op="budget",result="error"} 0 start=0s
+ruralz_state_calls_total{op="budget",result="timeout"} 0 start=0s
+ruralz_state_calls_total{op="budget",result="skipped"} 0 start=0s
+ruralz_state_calls_total{op="settle",result="ok"} 0 start=0s
+ruralz_state_calls_total{op="settle",result="error"} 0 start=0s
+ruralz_state_calls_total{op="settle",result="timeout"} 0 start=0s
+ruralz_state_calls_total{op="settle",result="skipped"} 0 start=0s
+ruralz_state_calls_total{op="semantic_get",result="ok"} 0 start=0s
+ruralz_state_calls_total{op="semantic_get",result="error"} 0 start=0s
+ruralz_state_calls_total{op="semantic_get",result="timeout"} 0 start=0s
+ruralz_state_calls_total{op="semantic_get",result="skipped"} 0 start=0s
+ruralz_state_calls_total{op="semantic_set",result="ok"} 0 start=0s
+ruralz_state_calls_total{op="semantic_set",result="error"} 0 start=0s
+ruralz_state_calls_total{op="semantic_set",result="timeout"} 0 start=0s
+ruralz_state_calls_total{op="semantic_set",result="skipped"} 0 start=0s
 # ruralz_state_ops_total counter {operations} monotonic=true cumulative=true
 ruralz_state_ops_total{kind="gcra"} 0 start=0s
 ruralz_state_ops_total{kind="quota"} 0 start=0s
@@ -486,11 +704,17 @@ ruralz_state_ops_total{kind="cache_invalidate"} 0 start=0s
 ruralz_state_ops_total{kind="refund"} 0 start=0s
 ruralz_state_ops_total{kind="plugin_get"} 0 start=0s
 ruralz_state_ops_total{kind="plugin_incr"} 0 start=0s
+ruralz_state_ops_total{kind="budget"} 0 start=0s
+ruralz_state_ops_total{kind="settle"} 0 start=0s
+ruralz_state_ops_total{kind="semantic_get"} 0 start=0s
+ruralz_state_ops_total{kind="semantic_set"} 0 start=0s
 # ruralz_state_writes_dropped_total counter {writes} monotonic=true cumulative=true
 ruralz_state_writes_dropped_total{kind="refund"} 0 start=0s
 ruralz_state_writes_dropped_total{kind="cache_set"} 0 start=0s
 ruralz_state_writes_dropped_total{kind="cache_invalidate"} 0 start=0s
 ruralz_state_writes_dropped_total{kind="plugin_incr"} 0 start=0s
+ruralz_state_writes_dropped_total{kind="settle"} 0 start=0s
+ruralz_state_writes_dropped_total{kind="semantic_set"} 0 start=0s
 # ruralz_state_write_queue_items gauge {items}
 ruralz_state_write_queue_items{} 0 start=0s
 # ruralz_state_inflight_calls gauge {calls}
@@ -540,6 +764,9 @@ ruralz_plugin_guest_logs_total{policy="_overflow",result="dropped"} 0 start=0s
 ruralz_plugin_guest_logs_total{policy="tenant-default",result="written"} 1 start=0s
 ruralz_plugin_guest_logs_total{policy="tenant-default",result="truncated"} 0 start=0s
 ruralz_plugin_guest_logs_total{policy="tenant-default",result="dropped"} 0 start=0s
+# ruralz_sse_buffered_total counter {responses} monotonic=true cumulative=true
+ruralz_sse_buffered_total{route="_overflow"} 0 start=0s
+ruralz_sse_buffered_total{route="orders"} 1 start=0s
 # ruralz_config_revision_info gauge 1
 ruralz_config_revision_info{revision="rev-0123456789ab",role="active"} 1 start=1s
 # ruralz_config_activations_total counter {activations} monotonic=true cumulative=true
@@ -580,6 +807,7 @@ ruralz_node_degraded_info{reason="state_store_memory_fallback"} 0 start=0s
 ruralz_node_degraded_info{reason="state_store_unauthenticated"} 0 start=0s
 ruralz_node_degraded_info{reason="state_store_breaker_open"} 0 start=0s
 ruralz_node_degraded_info{reason="state_store_eviction_policy"} 0 start=0s
+ruralz_node_degraded_info{reason="semantic_cache_unsupported"} 0 start=0s
 ruralz_node_degraded_info{reason="upstream_panic"} 0 start=0s
 ruralz_node_degraded_info{reason="discovery_stale"} 0 start=0s
 ruralz_node_degraded_info{reason="balancer_budget"} 0 start=0s
@@ -673,8 +901,191 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_pool_instances"} 0 
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_memory_reserved_bytes"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_events_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_logs_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_sse_buffered_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_tokens_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_cost_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_unpriced_requests_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_request_duration_seconds"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_time_to_first_token_seconds"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_time_per_output_chunk_seconds"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_fallbacks_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_failed_attempts_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_abandoned_attempts_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_budget_decisions_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_settlements_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_usage_missing_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_estimate_error_ratio"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_semantic_cache_requests_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_semantic_cache_store_skipped_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_guardrail_decisions_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_cache_markers_dropped_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 2085 start=0s
+ruralz_telemetry_series{state="live"} 3032 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s
+# ruralz_ai_tokens_total counter {tokens} monotonic=true cumulative=true
+ruralz_ai_tokens_total{aimodel="_overflow",model="_overflow",provider="_overflow",route="_overflow",type="input"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="_overflow",model="_overflow",provider="_overflow",route="_overflow",type="cache_read"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="_overflow",model="_overflow",provider="_overflow",route="_overflow",type="cache_write"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="_overflow",model="_overflow",provider="_overflow",route="_overflow",type="output"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="_overflow",model="_overflow",provider="_overflow",route="_overflow",type="reasoning"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="",model="omni-moderation-latest",provider="openai-prod",route="users",type="input"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="",model="omni-moderation-latest",provider="openai-prod",route="users",type="cache_read"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="",model="omni-moderation-latest",provider="openai-prod",route="users",type="cache_write"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="",model="omni-moderation-latest",provider="openai-prod",route="users",type="output"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="",model="omni-moderation-latest",provider="openai-prod",route="users",type="reasoning"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",type="input"} 812 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",type="cache_read"} 4096 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",type="cache_write"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",type="output"} 230 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",type="reasoning"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod",route="users",type="input"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod",route="users",type="cache_read"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod",route="users",type="cache_write"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod",route="users",type="output"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod",route="users",type="reasoning"} 0 start=0s
+# ruralz_ai_cost_total counter {currency_units} monotonic=true cumulative=true
+ruralz_ai_cost_total{aimodel="_overflow",currency="USD",model="_overflow",provider="_overflow",route="_overflow",tier="_overflow"} 0 start=0s
+ruralz_ai_cost_total{aimodel="support-chat",currency="USD",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",tier=""} 0 start=0s
+ruralz_ai_cost_total{aimodel="support-chat",currency="USD",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",tier="gold"} 0.0071148 start=0s
+ruralz_ai_cost_total{aimodel="support-chat",currency="USD",model="gpt-4.1-mini",provider="openai-prod",route="users",tier=""} 0 start=0s
+ruralz_ai_cost_total{aimodel="support-chat",currency="USD",model="gpt-4.1-mini",provider="openai-prod",route="users",tier="gold"} 0 start=0s
+# ruralz_ai_unpriced_requests_total counter {requests} monotonic=true cumulative=true
+ruralz_ai_unpriced_requests_total{aimodel="",model="omni-moderation-latest",provider="openai-prod"} 1 start=0s
+ruralz_ai_unpriced_requests_total{aimodel="_overflow",model="_overflow",provider="_overflow"} 0 start=0s
+ruralz_ai_unpriced_requests_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} 0 start=0s
+ruralz_ai_unpriced_requests_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} 0 start=0s
+# ruralz_ai_request_duration_seconds histogram s bounds=[0.01 0.05 0.1 0.25 0.5 1 2 5 10 30 60 120 3600] cumulative=true
+ruralz_ai_request_duration_seconds{aimodel="",model="omni-moderation-latest",provider="openai-prod"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_request_duration_seconds{aimodel="_overflow",model="_overflow",provider="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_request_duration_seconds{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} count=1 sum=2.4 buckets=[0 0 0 0 0 0 0 1 0 0 0 0 0 0] start=0s
+ruralz_ai_request_duration_seconds{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} count=1 sum=1.2 buckets=[0 0 0 0 0 0 1 0 0 0 0 0 0 0] start=0s
+# ruralz_ai_time_to_first_token_seconds histogram s bounds=[0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 60] cumulative=true
+ruralz_ai_time_to_first_token_seconds{aimodel="_overflow",model="_overflow",provider="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_time_to_first_token_seconds{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} count=1 sum=0.31 buckets=[0 0 0 0 0 0 0 1 0 0 0 0 0 0] start=0s
+ruralz_ai_time_to_first_token_seconds{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_ai_time_per_output_chunk_seconds histogram s bounds=[0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 60] cumulative=true
+ruralz_ai_time_per_output_chunk_seconds{aimodel="_overflow",model="_overflow",provider="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_time_per_output_chunk_seconds{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} count=1 sum=0.018 buckets=[0 0 0 1 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_time_per_output_chunk_seconds{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_ai_fallbacks_total counter {fallbacks} monotonic=true cumulative=true
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="connect",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="rate_limit",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="spend_cap",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="server_error",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="pre_content",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="credential",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="context_window",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="content_policy",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="unknown_model",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="connect",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="rate_limit",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="spend_cap",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="server_error",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="pre_content",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="credential",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="context_window",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="content_policy",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="unknown_model",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="connect",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="rate_limit",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="spend_cap",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="server_error",from="openai-prod",to="anthropic-prod"} 1 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="pre_content",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="credential",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="context_window",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="content_policy",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="unknown_model",from="openai-prod",to="anthropic-prod"} 0 start=0s
+# ruralz_ai_failed_attempts_total counter {attempts} monotonic=true cumulative=true
+ruralz_ai_failed_attempts_total{model="_overflow",provider="_overflow"} 0 start=0s
+ruralz_ai_failed_attempts_total{model="claude-sonnet-4-5",provider="anthropic-prod"} 0 start=0s
+ruralz_ai_failed_attempts_total{model="gpt-4.1-mini",provider="openai-prod"} 1 start=0s
+ruralz_ai_failed_attempts_total{model="omni-moderation-latest",provider="openai-prod"} 0 start=0s
+# ruralz_ai_abandoned_attempts_total counter {attempts} monotonic=true cumulative=true
+ruralz_ai_abandoned_attempts_total{model="_overflow",provider="_overflow"} 0 start=0s
+ruralz_ai_abandoned_attempts_total{model="claude-sonnet-4-5",provider="anthropic-prod"} 0 start=0s
+ruralz_ai_abandoned_attempts_total{model="gpt-4.1-mini",provider="openai-prod"} 0 start=0s
+ruralz_ai_abandoned_attempts_total{model="omni-moderation-latest",provider="openai-prod"} 0 start=0s
+# ruralz_ai_budget_decisions_total counter {decisions} monotonic=true cumulative=true
+ruralz_ai_budget_decisions_total{policy="_overflow",result="reserved"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="_overflow",result="denied"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="_overflow",result="no_quota"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="_overflow",result="fail_closed"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="_overflow",result="fail_open"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="budget-support",result="reserved"} 1 start=0s
+ruralz_ai_budget_decisions_total{policy="budget-support",result="denied"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="budget-support",result="no_quota"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="budget-support",result="fail_closed"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="budget-support",result="fail_open"} 0 start=0s
+# ruralz_ai_settlements_total counter {settlements} monotonic=true cumulative=true
+ruralz_ai_settlements_total{model="_overflow",provider="_overflow"} 0 start=0s
+ruralz_ai_settlements_total{model="claude-sonnet-4-5",provider="anthropic-prod"} 1 start=0s
+ruralz_ai_settlements_total{model="gpt-4.1-mini",provider="openai-prod"} 0 start=0s
+ruralz_ai_settlements_total{model="omni-moderation-latest",provider="openai-prod"} 1 start=0s
+# ruralz_ai_usage_missing_total counter {requests} monotonic=true cumulative=true
+ruralz_ai_usage_missing_total{model="_overflow",provider="_overflow",reason="disconnect"} 0 start=0s
+ruralz_ai_usage_missing_total{model="_overflow",provider="_overflow",reason="interrupted"} 0 start=0s
+ruralz_ai_usage_missing_total{model="_overflow",provider="_overflow",reason="none_reported"} 0 start=0s
+ruralz_ai_usage_missing_total{model="_overflow",provider="_overflow",reason="abandoned"} 0 start=0s
+ruralz_ai_usage_missing_total{model="_overflow",provider="_overflow",reason="oversized"} 0 start=0s
+ruralz_ai_usage_missing_total{model="claude-sonnet-4-5",provider="anthropic-prod",reason="disconnect"} 0 start=0s
+ruralz_ai_usage_missing_total{model="claude-sonnet-4-5",provider="anthropic-prod",reason="interrupted"} 0 start=0s
+ruralz_ai_usage_missing_total{model="claude-sonnet-4-5",provider="anthropic-prod",reason="none_reported"} 0 start=0s
+ruralz_ai_usage_missing_total{model="claude-sonnet-4-5",provider="anthropic-prod",reason="abandoned"} 0 start=0s
+ruralz_ai_usage_missing_total{model="claude-sonnet-4-5",provider="anthropic-prod",reason="oversized"} 0 start=0s
+ruralz_ai_usage_missing_total{model="gpt-4.1-mini",provider="openai-prod",reason="disconnect"} 0 start=0s
+ruralz_ai_usage_missing_total{model="gpt-4.1-mini",provider="openai-prod",reason="interrupted"} 0 start=0s
+ruralz_ai_usage_missing_total{model="gpt-4.1-mini",provider="openai-prod",reason="none_reported"} 0 start=0s
+ruralz_ai_usage_missing_total{model="gpt-4.1-mini",provider="openai-prod",reason="abandoned"} 0 start=0s
+ruralz_ai_usage_missing_total{model="gpt-4.1-mini",provider="openai-prod",reason="oversized"} 0 start=0s
+ruralz_ai_usage_missing_total{model="omni-moderation-latest",provider="openai-prod",reason="disconnect"} 0 start=0s
+ruralz_ai_usage_missing_total{model="omni-moderation-latest",provider="openai-prod",reason="interrupted"} 0 start=0s
+ruralz_ai_usage_missing_total{model="omni-moderation-latest",provider="openai-prod",reason="none_reported"} 0 start=0s
+ruralz_ai_usage_missing_total{model="omni-moderation-latest",provider="openai-prod",reason="abandoned"} 0 start=0s
+ruralz_ai_usage_missing_total{model="omni-moderation-latest",provider="openai-prod",reason="oversized"} 0 start=0s
+# ruralz_ai_estimate_error_ratio histogram 1 bounds=[0.5 0.75 0.9 0.95 0.98 0.99 1 1.01 1.02 1.05 1.1 1.25 1.5] cumulative=true
+ruralz_ai_estimate_error_ratio{model="_overflow",provider="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_estimate_error_ratio{model="claude-sonnet-4-5",provider="anthropic-prod"} count=1 sum=1.100245 buckets=[0 0 0 0 0 0 0 0 0 0 0 1 0 0] start=0s
+ruralz_ai_estimate_error_ratio{model="gpt-4.1-mini",provider="openai-prod"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_ai_semantic_cache_requests_total counter {requests} monotonic=true cumulative=true
+ruralz_ai_semantic_cache_requests_total{result="hit",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_requests_total{result="miss",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_requests_total{result="bypass",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_requests_total{result="hit",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_requests_total{result="miss",route="users"} 1 start=0s
+ruralz_ai_semantic_cache_requests_total{result="bypass",route="users"} 0 start=0s
+# ruralz_ai_semantic_cache_store_skipped_total counter {stores} monotonic=true cumulative=true
+ruralz_ai_semantic_cache_store_skipped_total{reason="error",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="truncated",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="blocked",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="size_limit",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="buffer_budget",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="cap",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="memory",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="queue_full",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="error",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="truncated",route="users"} 1 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="blocked",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="size_limit",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="buffer_budget",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="cap",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="memory",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="queue_full",route="users"} 0 start=0s
+# ruralz_ai_guardrail_decisions_total counter {decisions} monotonic=true cumulative=true
+ruralz_ai_guardrail_decisions_total{action="block",phase="onRequestBody",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="redact",phase="onRequestBody",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="flag",phase="onRequestBody",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="block",phase="onResponse",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="redact",phase="onResponse",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="flag",phase="onResponse",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="block",phase="onChunk",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="redact",phase="onChunk",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="flag",phase="onChunk",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="block",phase="onRequestBody",policy="guardrail-support"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="redact",phase="onRequestBody",policy="guardrail-support"} 1 start=0s
+ruralz_ai_guardrail_decisions_total{action="flag",phase="onRequestBody",policy="guardrail-support"} 0 start=0s
+# ruralz_ai_cache_markers_dropped_total counter {markers} monotonic=true cumulative=true
+ruralz_ai_cache_markers_dropped_total{aimodel="_overflow",model="_overflow",provider="_overflow"} 0 start=0s
+ruralz_ai_cache_markers_dropped_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} 1 start=0s
+ruralz_ai_cache_markers_dropped_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} 0 start=0s

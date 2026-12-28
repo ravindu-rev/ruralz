@@ -4,6 +4,7 @@
 package relay
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,18 +46,23 @@ const nodeID = "01JZ0000000000000000000000"
 func startTime() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
 
 // store is a Control Store machine that takes the store's own ops too, as
-// the leader's retention commits them.
+// the leader's retention commits them, with a content store.
 type store struct {
 	t     *testing.T
 	m     *controlstore.Machine
 	mu    sync.Mutex
 	index uint64
+	// objects is the content store.
+	objects map[controlstore.Digest]string
+	// reading, when set, runs at every read of the content store, whose
+	// error it returns.
+	reading func(ctx context.Context) error
 }
 
 func newStore(t *testing.T) *store {
 	t.Helper()
 	v := controlstore.Version{Minor: 2}
-	s := &store{t: t, m: controlstore.NewMachine(v)}
+	s := &store{t: t, m: controlstore.NewMachine(v), objects: map[controlstore.Digest]string{}}
 	s.apply(controlstore.InitVersion{Version: v})
 	return s
 }
@@ -81,6 +88,47 @@ func (s *store) View(fn func(controlstore.View)) error { s.m.View(fn); return ni
 
 // Changed is closed once the next entry applies.
 func (s *store) Changed() <-chan struct{} { return s.m.Changed() }
+
+// Content returns an object of the content store.
+func (s *store) Content(ctx context.Context, d controlstore.Digest) (controlstore.Object, error) {
+	s.mu.Lock()
+	data, ok := s.objects[d]
+	reading := s.reading
+	s.mu.Unlock()
+	if reading != nil {
+		if err := reading(ctx); err != nil {
+			return controlstore.Object{}, err
+		}
+	}
+	if !ok {
+		return controlstore.Object{}, fmt.Errorf("%w: no peer holds %s", controlstore.ErrNotFound, d)
+	}
+	return controlstore.Object{Kind: controlstore.KindPinned, Data: []byte(data)}, nil
+}
+
+// onRead makes fn run at every read of the content store.
+func (s *store) onRead(fn func(ctx context.Context) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reading = fn
+}
+
+// pin puts files into the content store and records the one Revision of
+// environment, which pins them.
+func (s *store) pin(environment string, files ...string) controlstore.Digest {
+	s.t.Helper()
+	d := controlstore.Sum([]byte(environment + "/one"))
+	rec := controlstore.RevisionRecord{Environment: environment, Digest: d, Meta: []byte("{}"), RecordedAt: startTime()}
+	s.mu.Lock()
+	for _, f := range files {
+		s.objects[controlstore.Sum([]byte(f))] = f
+		rec.Pinned = append(rec.Pinned, controlstore.Sum([]byte(f)))
+	}
+	s.mu.Unlock()
+	slices.SortFunc(rec.Pinned, func(a, b controlstore.Digest) int { return slices.Compare(a[:], b[:]) })
+	s.apply(controlstore.RecordRevision{Revision: rec})
+	return d
+}
 
 // record records a Revision of environment, named by label, whose artifacts
 // are refs.
@@ -396,6 +444,21 @@ func (h *harness) path(kind string, d revision.Digest) string {
 // through: the client every registry pull uses.
 func (h *harness) node(r *Relay, ref string) *signing.Repository {
 	h.t.Helper()
+	parsed, err := signing.ParseReference(ref)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	name, err := relayref.Repository(parsed.Registry, parsed.Repository)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return h.client(r, name)
+}
+
+// client serves r over TLS and returns its repository name as a Node opens
+// it.
+func (h *harness) client(r *Relay, name string) *signing.Repository {
+	h.t.Helper()
 	ca, err := pki.NewCA(pki.CAOptions{})
 	if err != nil {
 		h.t.Fatal(err)
@@ -417,14 +480,6 @@ func (h *harness) node(r *Relay, ref string) *signing.Repository {
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
 	h.t.Cleanup(srv.Close)
-	parsed, err := signing.ParseReference(ref)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	name, err := relayref.Repository(parsed.Registry, parsed.Repository)
-	if err != nil {
-		h.t.Fatal(err)
-	}
 	repo, err := signing.NewRepository(signing.Reference{Registry: strings.TrimPrefix(srv.URL, "https://"), Repository: name},
 		signing.RegistryOptions{RootCAs: ca.Pool()})
 	if err != nil {

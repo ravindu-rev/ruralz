@@ -16,8 +16,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
-// RZ codes of the ending protocol: 503 before commit, a reset stream or
-// closed connection after it.
+// RZ codes of the ending protocol: 503 before commit, and after it a reset
+// stream or closed connection, unless the stream says its end in words of its
+// own.
 const (
 	CodeGraceEnded   = "RZ-RT-014"
 	CodeDrainReached = "RZ-RT-016"
@@ -159,9 +160,10 @@ func (h *Holder) endPinned(ctx context.Context, s *snapshot.Snapshot, reason sna
 // the connection deadlines and marks the request ended, then it cancels
 // the request's root context. Before commit the read deadline moves to the
 // past and the write deadline WriteSlack ahead, so the handler can write
-// 503 RZ-RT-014 (RZ-RT-016); after commit both move to the past, which
-// resets the HTTP/2 stream or closes the HTTP/1.1 connection. A request
-// already ended is left alone.
+// 503 RZ-RT-014 (RZ-RT-016), and so they do for a committed stream that ends
+// in the words of its protocol, such as gRPC's trailers. For any other both
+// move to the past after commit, which resets the HTTP/2 stream or closes the
+// HTTP/1.1 connection. A request already ended is left alone.
 //
 // Marking comes before canceling, as in the Data plane ending protocol: a
 // handler woken by the cancellation always sees Ended when it commits under
@@ -211,7 +213,7 @@ func (h *Holder) mark(r *snapshot.PinnedRequest, reason snapshot.EndReason) (can
 	if rc := r.RC; rc != nil {
 		// Errors mean the writer supports no deadlines (http.ErrNotSupported);
 		// the canceled context still ends the request.
-		if r.Committed {
+		if r.Committed && !r.Words {
 			_ = rc.SetReadDeadline(pastDeadline())
 			_ = rc.SetWriteDeadline(pastDeadline())
 		} else {

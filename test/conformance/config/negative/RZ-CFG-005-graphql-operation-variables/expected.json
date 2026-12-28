@@ -1,0 +1,41 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 34,
+    "column": 9,
+    "resource": {
+      "kind": "Route",
+      "name": "product"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "operation",
+      "variables"
+    ],
+    "message": "the operation needs the variable \"upc\", which has no entry",
+    "hint": "its type is non-null, and it has no default"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 34,
+    "column": 13,
+    "resource": {
+      "kind": "Route",
+      "name": "product"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "operation",
+      "variables",
+      "id"
+    ],
+    "message": "the operation declares no variable \"id\"",
+    "hint": "it declares \"upc\""
+  }
+]

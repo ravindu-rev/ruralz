@@ -202,7 +202,8 @@ type Decision struct {
 	// Quarantine are the Nodes to quarantine.
 	Quarantine []fleet.Quarantine
 	// Discard reports that the record is deleted: a pending revert whose
-	// target is no rollback target anymore.
+	// target is no rollback target anymore, or a pending Rollout of a
+	// Revision that a member cannot read.
 	Discard bool
 	// Code and Waiting say what the Rollout waits for when nothing changed.
 	Code, Waiting string
@@ -317,6 +318,10 @@ func (m *machine) pending() {
 		}
 	}
 	if why := Skew(m.in.Levels, m.in.Nodes, members); why != "" {
+		// It delivered nothing, and no other Revision reaches the Cluster as
+		// long as it stands. Its promotion waits for the Nodes in its place,
+		// where a newer change can go past it.
+		m.d.Discard = true
 		m.wait(CodeSkew, "%s", why)
 		return
 	}

@@ -1,0 +1,1 @@
+ruralz.yaml:43:17 error RZ-CFG-059 AIModel/chat spec.candidates[name=backup].provider: AIProvider "mistral-prod" names no region, and allowedRegions lists eu (set region on the AIProvider to where it processes data, or use one that does so in an allowed Region) (declared in ruralz.yaml:27:3)

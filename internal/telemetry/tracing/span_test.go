@@ -8,8 +8,13 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -30,7 +35,7 @@ func TestNoopSpans(t *testing.T) {
 func TestProtocolVersion(t *testing.T) {
 	for in, want := range map[string]string{
 		"http1": "1.1", "HTTP/1.1": "1.1", "1.1": "1.1", "HTTP/1.0": "1.0", "1.0": "1.0",
-		"http2": "2", "HTTP/2.0": "2", "HTTP/2": "2", "2": "2", "": "", "h3": "h3",
+		"http2": "2", "HTTP/2.0": "2", "HTTP/2": "2", "2": "2", "http3": "3", "HTTP/3.0": "3", "HTTP/3": "3", "3": "3", "": "", "h3": "h3",
 	} {
 		if got := protocolVersion(in); got != want {
 			t.Errorf("protocolVersion(%q) = %q, want %q", in, got, want)
@@ -157,6 +162,42 @@ func TestTracerShutdownDoneContext(t *testing.T) {
 	late.End()
 	if got := c.spans.Load(); got != 1 {
 		t.Fatalf("span reached the processor after Shutdown: spans_total %d", got)
+	}
+}
+
+// TestSpanStringList: a []string becomes an array of strings, of which each is
+// cut as a single value is, and the array to MaxAttributeListLen of them.
+func TestSpanStringList(t *testing.T) {
+	long := make([]string, MaxAttributeListLen+1)
+	for i := range long {
+		long[i] = strconv.Itoa(i)
+	}
+	for _, tt := range []struct {
+		name      string
+		set, want []string
+	}{
+		{"none", []string{}, []string{}},
+		{"values", []string{"a", "b"}, []string{"a", "b"}},
+		{"a long value", []string{"a", strings.Repeat("é", MaxAttributeValueLen)}, []string{"a", strings.Repeat("é", MaxAttributeValueLen/2)}},
+		{"no UTF-8", []string{"a\xffb"}, []string{"a\uFFFDb"}},
+		{"too many values", long, long[:MaxAttributeListLen]},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tr, mem := newMemTracer(t, Options{})
+			var d emit.Decision
+			tr.Decide(nil, 1, &d)
+			_, s := tr.StartServer(t.Context(), &d, http.MethodGet, emit.ServerAttrs{})
+			before := slices.Clone(tt.set)
+			s.SetAttr("list", slog.AnyValue(tt.set))
+			s.End(http.StatusOK, "", "")
+			got := attrs(flushed(t.Context(), t, tr, mem)[0])["list"]
+			if got.Type() != attribute.STRINGSLICE || !slices.Equal(got.AsStringSlice(), tt.want) {
+				t.Errorf("attribute %v of type %v, want %q", got.AsInterface(), got.Type(), tt.want)
+			}
+			if !slices.Equal(tt.set, before) {
+				t.Errorf("the caller's list became %q", tt.set)
+			}
+		})
 	}
 }
 

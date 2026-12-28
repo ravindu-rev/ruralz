@@ -1,0 +1,7 @@
+200 application/json
+[{"candidates":[{"content":{"parts":[{"text":"Hm","thought":true}],"role":"model"},"index":0}],"modelVersion":"m","responseId":"mock-000000000000000000000001"},<CR>
+{"candidates":[{"content":{"parts":[{"text":"m.","thought":true}],"role":"model"},"index":0}],"modelVersion":"m","responseId":"mock-000000000000000000000001"},<CR>
+{"candidates":[{"content":{"parts":[{"text":"Hel","thoughtSignature":"bW9jay1zaWduYXR1cmU="}],"role":"model"},"index":0}],"modelVersion":"m","responseId":"mock-000000000000000000000001"},<CR>
+{"candidates":[{"content":{"parts":[{"text":"lo <b>&"}],"role":"model"},"index":0}],"modelVersion":"m","responseId":"mock-000000000000000000000001"},<CR>
+{"candidates":[{"content":{"parts":[{"functionCall":{"id":"call_000000000000000000000002","name":"get_weather","args":{"city":"Paris"}}}],"role":"model"},"index":0}],"modelVersion":"m","responseId":"mock-000000000000000000000001"},<CR>
+{"candidates":[{"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":4900,"cachedContentTokenCount":4000,"candidatesTokenCount":30,"toolUsePromptTokenCount":100,"thoughtsTokenCount":20,"totalTokenCount":5050},"modelVersion":"m","responseId":"mock-000000000000000000000001"}]

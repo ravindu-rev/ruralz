@@ -1,0 +1,1 @@
+{"metrics":{"latencyMs":300},"output":{"message":{"content":[],"role":"assistant"}},"stopReason":"content_filtered","usage":{"inputTokens":33,"outputTokens":0,"totalTokens":33}}

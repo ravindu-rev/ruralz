@@ -69,38 +69,51 @@ func byteOffset(src string, line, col int) (int, bool) {
 
 // celIssues converts cel-go's parse and check errors, in cel-go's order,
 // to RZ-CFG-014 Issues. An undeclared reference to a Ruralz variable gets
-// a hint naming the variables the site has.
+// a hint naming the variables the site has, and any other the available
+// symbol cel-go suggests, if one is near.
 func celIssues(se siteEnv, src string, iss *celgo.Issues) []expr.Issue {
 	errs := iss.Errors()
 	out := make([]expr.Issue, 0, len(errs))
 	for _, e := range errs {
 		msg, _, _ := strings.Cut(e.Message, "\n")
-		msg = withoutEnableHint(msg)
-		hint := ""
+		msg, hint := cutSuggestion(msg)
+		var declared expr.Var
 		if name, ok := undeclaredVar(msg); ok && se.vars&name == 0 {
-			hint = string(se.place.ID) + " has " + strings.Join(se.vars.Names(), ", ")
+			declared = se.vars
+			hint = expr.DeclaredHint(se.place.ID, declared)
 		}
 		line, col := -1, -1
 		if e.Location != nil {
 			line, col = e.Location.Line(), e.Location.Column()
 		}
-		out = append(out, issueAt(codeInvalid, se, src, line, col, msg, hint))
+		is := issueAt(codeInvalid, se, src, line, col, msg, hint)
+		is.Declared = declared
+		out = append(out, is)
 	}
 	return out
 }
 
-// withoutEnableHint drops the suggestion cel-go ends a message with when
-// it names the option that would enable a library, as in "undeclared
-// reference to 'optional.of' (enable with `cel.OptionalTypes()`)": the
-// language of every place is fixed (docs/architecture/02-configuration-model.md
-// "Limits"), so no such option applies. A suggestion of an available
-// symbol, as in "(did you mean 'request'?)", stays.
-func withoutEnableHint(msg string) string {
+// cutSuggestion splits the suggestion off a message cel-go ends with one.
+// One of an available symbol, as in "undeclared reference to 'requst' (did
+// you mean 'request'?)", is the hint: it depends on what the site declares,
+// which the message does not. One that names the option that would enable a
+// library, as in "(enable with `cel.OptionalTypes()`)", is dropped: the
+// language of every place is fixed
+// (docs/architecture/02-configuration-model.md "Limits"), so no such option
+// applies.
+func cutSuggestion(msg string) (rest, hint string) {
 	i := strings.LastIndex(msg, " (")
-	if i < 0 || !strings.HasSuffix(msg, ")") || !strings.Contains(msg[i:], "enable with `") {
-		return msg
+	if i < 0 || !strings.HasSuffix(msg, ")") {
+		return msg, ""
 	}
-	return msg[:i]
+	switch s := msg[i+len(" (") : len(msg)-len(")")]; {
+	case strings.Contains(s, "enable with `"):
+		return msg[:i], ""
+	case strings.HasPrefix(s, "did you mean "):
+		return msg[:i], s
+	default:
+		return msg, ""
+	}
 }
 
 // undeclaredVar returns the Ruralz variable an "undeclared reference"

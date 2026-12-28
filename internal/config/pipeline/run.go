@@ -12,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
@@ -48,8 +49,9 @@ type Request struct {
 	// Control, which renders at the levels of its Control Store version
 	// (docs/engineering/04-release-versioning-and-compatibility.md "Ruralz
 	// Control upgrades"). A field above its level is RZ-CFG-024, set to its
-	// default or not. An apiVersion it leaves out renders at the binary's
-	// own level.
+	// default or not, and a document in an apiVersion that Levels leaves
+	// out is RZ-CFG-007: a release of that Control Store version may not
+	// know it. Nil bounds nothing.
 	Levels map[string]int
 }
 
@@ -61,14 +63,21 @@ type Result struct {
 	Environment string
 	// Overlay names the overlay applied; "" when none was.
 	Overlay string
-	// Diagnostics are every finding of the run in diag.List.Sort order: at
-	// most Limits.MaxDiagnostics, then one RZ-CFG-001 "too many
-	// diagnostics" when there were more, which stops the run.
+	// Diagnostics are every finding of the run in diag.List.Sort order, cut
+	// to Limits.MaxDiagnostics (diag.List.Cut).
 	Diagnostics diag.List
 	// Stopped reports a run that ended before its last stage: at a limit
-	// (RZ-CFG-001), the diagnostics cap, the substitution output limit or
-	// an Environment that cannot be used.
+	// (RZ-CFG-001), at more errors than the diagnostics cap, at the
+	// substitution output limit or at an Environment that cannot be used.
 	Stopped bool
+	// Unanswered reports errors that are all of pinned content whose place,
+	// such as Ruralz Control's relay or a registry, did not answer: the run
+	// may pass when it is asked again.
+	Unanswered bool
+	// Looked are the pinned files that the run of a source Bundle looked
+	// for, in path order: a caller that loads again on a change watches them
+	// beside the Bundle's own files.
+	Looked []loader.Looked
 	// Validated is the pipeline's output when stages A to M found no error,
 	// warnings aside: the hub Bundle, every Route's effective Filter
 	// Chain, the Revision, every secretRef use and every CEL expression
@@ -91,9 +100,10 @@ func (r *Result) HasErrors() bool { return r.Diagnostics.HasErrors() }
 // stage when the request asks for it. Each stage runs on what passed the
 // stages before it: stage G on the resources stage F accepted and stages H
 // to K on the Bundle of the resources stage G built, leaving out a finding
-// that only restates a failure of stage F or G; a limit, the diagnostics
-// cap, the substitution output limit or an Environment that cannot be used
-// ends the run there. Stages L and M run only when no stage found an
+// that only restates a failure of an earlier stage; a limit, more errors
+// than the diagnostics cap, the substitution output limit or an Environment
+// that cannot be used ends the run there. Stages L and M run only when no
+// stage found an
 // error, so every error of the Bundle comes back in one run.
 //
 // The error is loader.ErrOptions for an Environment without an
@@ -103,7 +113,7 @@ func (r *Result) HasErrors() bool { return r.Diagnostics.HasErrors() }
 // reaches the caller on its goroutine, once every goroutine of the run has
 // stopped.
 func (p *Pipeline) Run(ctx context.Context, req Request) (*Result, error) {
-	lres, err := p.loader.Load(ctx, loader.Request{
+	lres, err := p.loader.At(req.Levels).Load(ctx, loader.Request{
 		Source: req.Source, Environments: req.Environments, Environment: req.Environment, Selected: req.Selected, Variables: req.Variables,
 	})
 	if err != nil {
@@ -123,14 +133,20 @@ type input struct {
 	online    bool
 	levels    map[string]int
 	// loadFailed holds the resources an error of stages A to E names,
-	// which stage F does not validate.
+	// which stage F does not validate, and dropped the documents stage C
+	// refused, which resources leaves out.
 	loadFailed map[tree.ID]bool
+	dropped    []*tree.Resource
 	// canonical, for canonical re-entry, is the content the resources were
 	// decoded from: the recomputed bytes must equal it (RZ-CFG-027), at
 	// positions counted in canonicalText.
 	canonical     []byte
 	canonicalText []byte
 	isCanonical   bool
+	// pinned is where the pinned files are, and used the bytes of the source
+	// limit that the files read before them, or the content, take up.
+	pinned pinned.Source
+	used   int64
 }
 
 // afterLoad turns the loader's result into a run's: the findings of
@@ -140,7 +156,8 @@ func (p *Pipeline) afterLoad(ctx context.Context, lres *loader.Result, shared di
 	res := &Result{Files: lres.Files, Environment: lres.Environment, Overlay: lres.Overlay}
 	ds := lres.Diagnostics
 	if shared != nil {
-		ds = subtract(ds, shared)
+		// Its caller reports them once for every Environment.
+		ds = ds.Without(shared)
 	}
 	if lres.Stopped {
 		// The loader's list already holds its cap and RZ-CFG-001.
@@ -150,8 +167,12 @@ func (p *Pipeline) afterLoad(ctx context.Context, lres *loader.Result, shared di
 	keep := newKeeper(p.limits.MaxDiagnostics)
 	keep.add(stageLoad, 0, ds)
 	in.resources, in.files, in.text = lres.Resources, lres.Files, lres.Text
-	in.loadFailed = loadFailures(lres.Diagnostics)
-	return res, p.finish(ctx, res, keep, in)
+	in.loadFailed, in.dropped = loadFailures(lres.Diagnostics), lres.Dropped
+	files := lres.Pinned()
+	in.pinned, in.used = files, lres.SourceBytes()
+	err := p.finish(ctx, res, keep, in)
+	res.Looked = files.Looked()
+	return res, err
 }
 
 // loadFailures returns the resources that failed stages A to E: those an
@@ -218,6 +239,9 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 		}
 		accepted = append(accepted, r)
 	}
+	for _, r := range in.dropped {
+		failed.add(r)
+	}
 	if keep.full() {
 		res.stop(keep)
 		return nil
@@ -233,8 +257,9 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 	// the resources stage F accepted.
 	built := make([]*hub.Resource, len(accepted))
 	found = make([]diag.List, len(accepted))
+	stage := p.defaults.At(in.levels)
 	if err := p.parallel(ctx, len(accepted), func(_ *worker, i int) {
-		built[i], found[i] = p.defaults.Resource(accepted[i], in.files)
+		built[i], found[i] = stage.Resource(accepted[i], in.files)
 	}); err != nil {
 		return err
 	}
@@ -253,13 +278,26 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 	}
 	b := hub.NewBundle(ok)
 
-	// Stage H: references, cross-resource rules, secret destinations and
-	// the injected Policy checks.
+	// Stage H: the content of pinned files, references, cross-resource
+	// rules, secret destinations and the injected Policy checks.
+	pins, err := p.pinnedFiles(ctx, b, in)
+	if err != nil {
+		return err
+	}
+	keep.add(stageH, 0, pins.ds)
+	keep.unanswered += pins.unanswered
+	if pins.limited || keep.full() {
+		res.stop(keep)
+		return nil
+	}
+	if len(pins.values) > 0 {
+		b = b.WithPinned(pins.values)
+	}
 	vres, hds, err := p.validator.Run(ctx, b, in.files, p.workers)
 	if err != nil {
 		return err
 	}
-	keep.add(stageH, 0, failed.filter(hds, b, p.hub))
+	keep.add(stageH, 1, failed.filter(hds, b, p.hub))
 	if keep.full() {
 		res.stop(keep)
 		return nil
@@ -303,15 +341,26 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 		return nil
 	}
 
-	// Stage K: effective-chain rules.
+	// Stage K: effective-chain rules, and the GraphQL documents the Bundle
+	// holds or pins, which the limits of a chain bound.
 	keep.add(stageK, 0, chainRules(b, chains, in.files))
+	gds, err := p.graphQLRules(ctx, b, chains, in.files, text)
+	if err != nil {
+		return err
+	}
+	keep.add(stageK, 1, gds)
 	if keep.full() {
 		res.stop(keep)
 		return nil
 	}
 	if keep.hasErrors() {
-		res.Diagnostics = keep.result()
+		res.end(keep)
 		return nil
+	}
+
+	// The canonical form holds the schema that inputSchemaFrom stands for.
+	if b, err = p.withToolSchemas(b, vres.ToolSchemas, in.files); err != nil {
+		return err
 	}
 
 	// Stages L and M: the ruralz.canonical.v1 content and its digest.
@@ -319,40 +368,52 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 	if err != nil {
 		return fmt.Errorf("pipeline: stage L: %w", err)
 	}
-	if limit := p.limits.MaxSourceBytes; int64(len(rev.Content)) > limit {
-		// A Node accepts no larger Snapshot, and no larger content again
-		// from its Last-Known-Good.
+	if size, limit := int64(len(rev.Content))+pins.size(), p.limits.MaxSourceBytes; size > limit {
+		// A Node accepts no larger Snapshot, no larger content again from its
+		// Last-Known-Good, and no more pinned files beside either.
+		what := "the canonical encoding of the Bundle has "
+		if len(pins.files) > 0 {
+			what = "the canonical encoding of the Bundle and the files it pins have "
+		}
 		keep.add(stageL, 0, diag.List{{
 			Code: CodeLimit, Severity: diag.SeverityError,
-			Message: "the canonical encoding of the Bundle has " + strconv.Itoa(len(rev.Content)) + " bytes, which passes the limit of " + strconv.FormatInt(limit, 10) + " bytes",
+			Message: what + strconv.FormatInt(size, 10) + " bytes, which passes the limit of " + strconv.FormatInt(limit, 10) + " bytes",
 		}})
-		res.Diagnostics = keep.result()
+		res.end(keep)
 		return nil
 	}
 	if in.isCanonical {
 		if d, differs := recomputed(rev.Content, in.canonical, in.canonicalText, rs, in.files); differs {
 			keep.add(stageL, 0, diag.List{d})
-			res.Diagnostics = keep.result()
+			res.end(keep)
 			return nil
 		}
 	}
-	res.Validated = &hub.Validated{Bundle: b, Chains: chains, Revision: rev, Level: level, Secrets: vres.Secrets, CEL: uses, Engines: engines}
+	res.Validated = &hub.Validated{Bundle: b, Chains: chains, Revision: rev, Level: level, Secrets: vres.Secrets, CEL: uses, Engines: engines, PinnedFiles: pins.files}
 	res.Rendered = rendered
 	if in.online {
-		ds, err := p.Online(ctx, res.Validated)
+		ds, unanswered, err := p.online(ctx, res.Validated, in.files, text)
 		if err != nil {
 			return err
 		}
 		keep.add(stageOnline, 0, ds)
+		keep.unanswered += unanswered
 	}
-	res.Diagnostics = keep.result()
+	res.end(keep)
 	return nil
 }
 
-// stop ends a run at the diagnostics cap: the kept findings and their one
-// RZ-CFG-001, and no later stage.
+// end takes over the findings of a run.
+func (r *Result) end(keep *keeper) {
+	r.Diagnostics, r.Unanswered = keep.result(), keep.allUnanswered()
+}
+
+// stop ends a run before its last stage: at more errors than the diagnostics
+// cap, with the kept findings and their one RZ-CFG-001, or at a pinned file
+// past the source limit.
 func (r *Result) stop(keep *keeper) {
-	r.Diagnostics, r.Stopped = keep.result(), true
+	r.end(keep)
+	r.Stopped = true
 }
 
 // cloneResources returns deep copies of rs.
@@ -362,29 +423,6 @@ func cloneResources(rs []*tree.Resource) []*tree.Resource {
 		c := *r
 		c.Root = r.Root.Clone()
 		out[i] = &c
-	}
-	return out
-}
-
-// subtract returns the diagnostics of all that shared does not hold,
-// counting duplicates: a Render's list repeats the findings of stages A to
-// C, which a multi-Environment run reports once.
-func subtract(all, shared diag.List) diag.List {
-	if len(shared) == 0 {
-		return all
-	}
-	count := make(map[string]int, len(shared))
-	for _, d := range shared {
-		count[string(d.AppendText(nil))]++
-	}
-	out := make(diag.List, 0, len(all))
-	for _, d := range all {
-		k := string(d.AppendText(nil))
-		if count[k] > 0 {
-			count[k]--
-			continue
-		}
-		out = append(out, d)
 	}
 	return out
 }

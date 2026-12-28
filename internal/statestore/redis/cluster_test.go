@@ -11,6 +11,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/breaker"
 	"github.com/ravindu-rev/ruralz/internal/statestore/keys"
+	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // digestOn returns a digest whose tag hashes into the slots of node i.
@@ -182,4 +184,151 @@ func TestClusterUnmappedBreaker(t *testing.T) {
 	if f.consume(c); c.Err != nil {
 		t.Fatalf("call once the cluster answers: Err %v", c.Err)
 	}
+}
+
+// semanticOn returns the fixture with a principal whose entries primary i
+// of the cluster holds.
+func (f *semanticFixture) semanticOn(i int) *semanticFixture {
+	k := f.key
+	k.Principal = f.digestOn(i, "principal")
+	return &semanticFixture{fixture: f.fixture, key: k}
+}
+
+// split gives the slots of the cluster to its primaries in even parts.
+func (c *fakeCluster) split(primaries ...*fakeServer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ranges = nil
+	for i, s := range primaries {
+		n := len(primaries)
+		c.ranges = append(c.ranges, fakeRange{first: i * keys.Slots / n, last: (i+1)*keys.Slots/n - 1, srv: s})
+	}
+}
+
+// TestClusterSemantic: every principal's Semantic Cache is on the primary
+// that owns its hash tag, whose lanes its lookups take, and every primary
+// serves its own.
+func TestClusterSemantic(t *testing.T) {
+	onEngines(t, func(t *testing.T, id fakeIdentity) {
+		f := newSemantic(t, 8, fixtureOptions{fake: fakeOptions{identity: id}, cluster: 3})
+		v := statestoretest.Embedding("v", 8)
+		for i := range f.nodes {
+			f.semanticOn(i).keep(v, "of "+strconv.Itoa(i))
+		}
+		for i, n := range f.nodes {
+			s := f.semanticOn(i)
+			if l := s.look(v, 0.99); string(l.Entry.Completion) != "of "+strconv.Itoa(i) {
+				t.Errorf("the principal of primary %d finds %q", i, l.Entry.Completion)
+			}
+			for j, other := range f.nodes {
+				if held := len(other.keysLike(s.partitionKey())) > 0; held != (i == j) {
+					t.Errorf("primary %d holds the partition of primary %d: %v", j, i, held)
+				}
+			}
+			if n.count("CROSSSLOT") != 0 {
+				t.Errorf("primary %d met keys of several slots", i)
+			}
+		}
+		if st := f.d.Status(); st.SemanticSearch != statestore.Yes {
+			t.Errorf("Status: vector search %v", st.SemanticSearch)
+		}
+	})
+}
+
+// TestClusterSemanticPerShard: a primary without vector search, or one whose
+// searches fail, takes the Semantic Cache of its own principals only.
+// Status then reports none, since a snapshot needs it on every shard.
+func TestClusterSemanticPerShard(t *testing.T) {
+	onEngines(t, func(t *testing.T, id fakeIdentity) {
+		f := newSemantic(t, 8, fixtureOptions{fake: fakeOptions{identity: id}, cluster: 3})
+		v := statestoretest.Embedding("v", 8)
+		for i := range f.nodes {
+			f.semanticOn(i).keep(v, "x")
+		}
+		f.nodes[1].setIdentity(redisIdentity("7.4.0"))
+		f.moving("RZ-STS-005 of the primary without vector search", func() bool {
+			c := f.semanticOn(1).lookup(v, 0)
+			c.Timeout = time.Minute
+			f.read(c)
+			return c.Err == statestore.ErrUnsupported
+		})
+		if st := f.d.Status(); st.SemanticSearch != statestore.No {
+			t.Errorf("Status: vector search %v with a primary that has none", st.SemanticSearch)
+		}
+		f.nodes[2].inject(&fault{cmd: searchOf(id), err: "ERR injected"})
+		s := f.semanticOn(2)
+		brk := f.d.semantic.Load().shardOfSlot(keys.DigestSlot(s.key.Principal)).brk
+		for i := 0; brk.State() != breaker.Open; i++ {
+			if i > 40 {
+				t.Fatal("the breaker did not open")
+			}
+			c := s.lookup(v, 0)
+			c.Timeout = time.Minute
+			f.read(c)
+		}
+		skipped := s.lookup(v, 0)
+		if f.read(skipped); skipped.Err != statestore.ErrBreakerOpen {
+			t.Errorf("lookup on the failing primary: %v, want RZ-STS-003", skipped.Err)
+		}
+		if l := f.semanticOn(0).look(v, 0.99); !l.Found {
+			t.Error("the healthy primary lost its hits")
+		}
+	})
+}
+
+// TestClusterSemanticFollowsSlots: once slots move to another primary, one
+// that joined later among them, its lanes and its index are there and the
+// lookups of those principals go to it. Vector Sets answer MOVED, which
+// reads the slot map at once and is no failure of the shard; a search of
+// valkey-search names no key and misses until the next reading of the map.
+func TestClusterSemanticFollowsSlots(t *testing.T) {
+	onEngines(t, func(t *testing.T, id fakeIdentity) {
+		f := newSemantic(t, 8, fixtureOptions{fake: fakeOptions{identity: id}, cluster: 2})
+		v := statestoretest.Embedding("v", 8)
+		s := f.semanticOn(0)
+		s.keep(v, "before")
+		f.allLanes()
+		if !id.vsim {
+			f.advanceWhile("the registry", func() bool {
+				_, ok := f.cl.owner(int(keys.SlotString(keys.SemanticIndexes))).registered(f.key.Index)
+				return ok
+			}, time.Second)
+		}
+		sem := f.d.semantic.Load()
+		from := sem.shardOfSlot(keys.DigestSlot(s.key.Principal))
+		joined := newFakeServer(t, f.clk, fakeOptions{identity: id, cluster: f.cl})
+		f.cl.split(joined, f.nodes[1])
+
+		c := s.lookup(v, 0)
+		f.read(c)
+		if id.vsim && c.Err != statestore.ErrFailed || !id.vsim && c.Err != nil {
+			t.Errorf("the first lookup after the move: %v", c.Err)
+		}
+		if n := f.m.call(emit.StateOpSemanticGet, statestore.ResultError); id.vsim && n != 1 {
+			t.Errorf("%d failed lookups, want the one that met MOVED", n)
+		}
+		// No command of the driver has been redirected to the new primary: a
+		// search is not, and a store would be the first.
+		within := sem.lim.ShardsRefresh
+		if id.vsim {
+			within = minRefreshGap
+		}
+		f.steps("a lane on the new primary", func() bool { return sem.shardAt(joined.addr).vec.open() > 0 },
+			MaintenanceTick, within+2*MaintenanceTick)
+		s.keep(v, "after")
+		if l := s.look(v, 0.99); string(l.Entry.Completion) != "after" {
+			t.Errorf("the lookup after the move finds %q", l.Entry.Completion)
+		}
+		if len(joined.keysLike(s.partitionKey())) == 0 || joined.count(searchOf(id)) < 2 {
+			t.Error("the new primary holds no entry or answered no lookup")
+		}
+		if from.brk.State() != breaker.Closed {
+			t.Error("slots that moved opened the breaker of the primary they left")
+		}
+		if !id.vsim {
+			if _, ok := joined.index(indexName(f.key.Index)); !ok {
+				t.Error("the new primary has no index")
+			}
+		}
+	})
 }

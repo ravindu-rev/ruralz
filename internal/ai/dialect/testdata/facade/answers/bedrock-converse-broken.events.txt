@@ -1,0 +1,15 @@
+stream true
+frame 0 messageStart
+frame 1 contentBlockDelta
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "The amber", end false
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"content":"The amber"},"finish_reason":null}],"usage":null}
+		commits
+frame 2 modelStreamErrorException
+	failure pre_content, status 500, code "modelStreamErrorException"
+end
+content true, ended true, complete true, refused false
+stop error "modelStreamErrorException"
+usage none: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}
+

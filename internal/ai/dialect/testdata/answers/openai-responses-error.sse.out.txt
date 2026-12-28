@@ -1,0 +1,11 @@
+frame 0 response.created
+	tag behind "resp_4" at response.id
+frame 1 error
+failure rate_limit, status 0, code "rate_limit_exceeded"
+-1.0  other text code at code
+	text "rate_limit_exceeded"
+-1.1  other text message at message
+	text "Rate limit reached for gpt-6 on tokens per min"
+content false, ended true, complete true, refused false
+stop error "rate_limit_exceeded"
+usage none: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

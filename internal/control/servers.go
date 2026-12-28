@@ -89,39 +89,42 @@ func (r *replica) serveHTTP(retired bool) error {
 		}
 	}
 	apiLn, streamLn, adminLn := r.lns[0], r.lns[1], r.lns[2]
-	serve := func(srv *http.Server, ln net.Listener, tlsOn bool) {
-		r.wg.Go(func() {
-			var err error
-			if tlsOn {
-				err = srv.ServeTLS(ln, "", "")
-			} else {
-				err = srv.Serve(ln)
-			}
-			if err != nil && !errors.Is(err, http.ErrServerClosed) {
-				select {
-				case r.failed <- err:
-				default:
-				}
-			}
-		})
-	}
 	if retired {
 		// Shutdown closes a listener only once Serve took it.
 		_, _ = apiLn.Close(), streamLn.Close()
 		r.endService(r.ctx)
 	} else {
-		serve(r.api, apiLn, true)
-		serve(r.stream, streamLn, true)
+		r.serveOn(r.api, apiLn, true)
+		r.serveOn(r.stream, streamLn, true)
 	}
 	if r.adminTLS != nil {
 		// Serving completes the server's configuration, so it gets its own.
 		r.admin.TLSConfig = r.adminTLS.Clone()
-		serve(r.admin, adminLn, true)
+		r.serveOn(r.admin, adminLn, true)
 	} else {
-		serve(r.admin, adminLn, false)
+		r.serveOn(r.admin, adminLn, false)
 	}
 	r.bound.Store(!retired)
 	return nil
+}
+
+// serveOn serves srv on ln, over TLS with tlsOn, until its Shutdown. The
+// replica fails with a server that ends before.
+func (r *replica) serveOn(srv *http.Server, ln net.Listener, tlsOn bool) {
+	r.wg.Go(func() {
+		var err error
+		if tlsOn {
+			err = srv.ServeTLS(ln, "", "")
+		} else {
+			err = srv.Serve(ln)
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			select {
+			case r.failed <- err:
+			default:
+			}
+		}
+	})
 }
 
 // withConsole serves Ruralz Console's files under /console, which anyone

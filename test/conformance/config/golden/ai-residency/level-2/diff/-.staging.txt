@@ -1,0 +1,9 @@
+ruralz bundle diff: rev-142236ef7501 -> rev-95a5dae0c218 (environment: staging)
+
+~ Gateway/edge                                  ruralz.yaml                  [metadata]
+    ~ spec.telemetry.otlp.endpoint: https://otel-collector.observability:4317 -> http://otel-collector.observability:4317
+~ AIModel/support-chat                          chat.yaml                    [ai, security]
+    ~ spec.candidates[name=eu-primary].when: "consumer != null && \"eu\" in consumer.tags" -> "(consumer != null && \"eu\" in consumer.tags) || request.headers[\"x-residency\"] == \"eu\""
+    + spec.captureContent: true
+
+2 resources changed: 0 added, 0 removed, 2 modified; 0 Route chains changed; impact: ai, metadata, security

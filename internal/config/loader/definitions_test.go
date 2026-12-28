@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 // cluster returns a Cluster document of an Environment.
@@ -68,8 +69,9 @@ func TestReadDefinitions(t *testing.T) {
 func TestDefinitionsOverlay(t *testing.T) {
 	d := readDefs(t, newLoader(t, Options{}), mapFS(map[string]string{
 		"control/environments.yaml": docs(environment("staging", " {}"), environment("prod", "\n  overlay: production"), environment("qa", "\n  overlay: \"\"")),
-		"control/eu.json":           `{"apiVersion": "ruralz/v1alpha1", "kind": "Environment", "metadata": {"name": "eu"}, "spec": {"overlay": "eu"}}`,
-		"control/clusters.yaml":     cluster("eu-1", "eu"),
+		"control/eu.json": `{"apiVersion": "ruralz/v1alpha1",
+			"kind": "Environment", "metadata": {"name": "eu"}, "spec": {"overlay": "eu"}}`,
+		"control/clusters.yaml": cluster("eu-1", "eu"),
 	}))
 	wantClean(t, "definitions", d.Diagnostics())
 	got := map[string]string{}
@@ -82,7 +84,7 @@ func TestDefinitionsOverlay(t *testing.T) {
 	}
 	want := map[string]string{
 		"Environment/staging": "nowhere", "Environment/prod": "control/environments.yaml:12:12", "Environment/qa": "control/environments.yaml:19:12",
-		"Environment/eu": "control/eu.json:1:106", "Cluster/eu-1": "nowhere",
+		"Environment/eu": "control/eu.json:2:75", "Cluster/eu-1": "nowhere",
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("the overlays are named at %v, want %v", got, want)
@@ -101,8 +103,8 @@ func TestDefinitionsChecks(t *testing.T) {
 		{"another kind", []string{environment("prod", " {}"), upstream("orders")}, []string{
 			`control/a.yaml:8:7 error RZ-CFG-007 Upstream/orders kind: kind "Upstream" does not belong in control/, which holds Environment and Cluster resources`,
 		}},
-		{"an apiVersion not served", []string{strings.Replace(cluster("eu", "prod"), "v1alpha1", "v9", 1), environment("prod", " {}")}, []string{
-			`control/a.yaml:1:13 error RZ-CFG-007 Cluster/eu apiVersion: apiVersion "ruralz/v9" is not served by this release (served apiVersions: ruralz/v1alpha1)`,
+		{"an apiVersion not served", []string{versions.In("ruralz/v9", cluster("eu", "prod")), environment("prod", " {}")}, []string{
+			`control/a.yaml:1:13 error RZ-CFG-007 Cluster/eu apiVersion: apiVersion "ruralz/v9" is not served by this release (served apiVersions: ruralz/v1alpha1, ruralz/v1beta1)`,
 		}},
 		{"a Cluster of the wrong shape", []string{environment("prod", " {}"), cluster("eu", "prod") + "  rollout: fast\n"}, []string{
 			`control/a.yaml:13:12 error RZ-CFG-005 Cluster/eu spec.rollout: must be an object, not a string`,
@@ -168,12 +170,13 @@ func TestDefinitionsEntries(t *testing.T) {
 // text, files and resources, each RZ-CFG-001.
 func TestDefinitionsLimits(t *testing.T) {
 	two := mapFS(map[string]string{"control/a.yaml": environment("a", " {}"), "control/b.yaml": environment("b", " {}")})
+	first := int64(len(environment("a", " {}")))
 	for _, tt := range []struct {
 		name   string
 		limits Limits
 		want   string
 	}{
-		{"bytes", Limits{MaxSourceBytes: 100}, "control/b.yaml:1:26 error RZ-CFG-001: the source text passes the limit of 100 bytes"},
+		{"bytes", Limits{MaxSourceBytes: first + 25}, "control/b.yaml:1:26 error RZ-CFG-001: the source text passes the limit of " + strconv.FormatInt(first+25, 10) + " bytes"},
 		{"files", Limits{MaxFiles: 1}, "RZ-CFG-001"},
 		{"resources", Limits{MaxResources: 1}, "control/b.yaml:1:1 error RZ-CFG-001: control/ holds more than 1 resources"},
 	} {

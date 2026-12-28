@@ -120,6 +120,7 @@ func TestVariables(t *testing.T) {
 		{expr.VarSteps, "steps", "map(string, ruralz.Step)"},
 		{expr.VarDuration, "duration", "google.protobuf.Duration"},
 		{expr.VarAI, "ai", TypeAI},
+		{expr.VarRegion, "region", "string"},
 		{expr.VarSelf, "self", "dyn"},
 	}
 	got := Variables(allVars | expr.VarSelf)

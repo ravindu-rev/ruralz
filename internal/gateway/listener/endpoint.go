@@ -61,6 +61,9 @@ type endpoint struct {
 	tls     atomic.Pointer[tlsState]             // https only
 	tlsCfg  *tls.Config                          // https only; reads tls per handshake
 	group   atomic.Pointer[shardGroup]
+	// quic is the HTTP/3 side of a listener that sets http3, else nil; guarded
+	// by Set.mu.
+	quic *quicEndpoint
 
 	stopOnce sync.Once
 	// stopped is closed once the sockets closed.
@@ -114,7 +117,7 @@ func (ep *endpoint) handshakeState() *tlsconf.ListenerState {
 // endLinger ends the endpoint's linger, if any, early.
 func (ep *endpoint) endLinger() { ep.unlingerOnce.Do(func() { close(ep.unlinger) }) }
 
-// discard releases an endpoint that never started.
+// discard releases an endpoint that never started; the caller holds Set.mu.
 func (ep *endpoint) discard() {
 	ep.closeSockets()
 	if st := ep.tls.Load(); st != nil {
@@ -122,9 +125,13 @@ func (ep *endpoint) discard() {
 	}
 }
 
-// closeSockets closes the sockets of an endpoint that never started and
-// forgets them.
+// closeSockets closes the sockets of an endpoint that never started, those
+// of its HTTP/3 side included, and forgets them; the caller holds Set.mu.
 func (ep *endpoint) closeSockets() {
+	if ep.quic != nil {
+		ep.s.closeQUICLocked(ep.quic)
+		ep.quic = nil
+	}
 	for _, sk := range ep.socks {
 		if sk.sock != nil {
 			_ = sk.sock.Close()

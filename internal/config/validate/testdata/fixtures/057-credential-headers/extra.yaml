@@ -1,0 +1,51 @@
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: edits-headers}
+spec:
+  type: headers
+  config:
+    request:
+      set: [{name: Authorization, value: "Bearer literal"}, {name: x-team, value: search}]
+      add: [{name: x-team, value: search}, {name: X-Api-Key, value: literal}]
+      remove: [x-goog-api-key, x-amz-security-token]
+    response:
+      set: [{name: x-amz-date, value: ""}]
+      add: [{name: authorization, value: ""}]
+      remove: [x-api-key, x-amzn-requestid]
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: edits-request}
+spec:
+  type: transform.request
+  config:
+    set:
+      - {target: header, name: x-api-key, valueExpression: '"literal"'}
+      - {target: query, name: authorization, valueExpression: '"literal"'}
+      - {target: body, name: x-api-key, valueExpression: '"literal"'}
+    remove:
+      - {target: query, name: x-api-key}
+      - {target: header, name: X-Amz-Date}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: names-no-credential}
+spec:
+  type: headers
+  config:
+    request: {set: [{name: x-team, value: search}], remove: [x-amz, x-api-keys, proxy-authorization]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: llm}
+spec:
+  protocol: ai
+  policies: [{name: edits-headers}, {name: names-no-credential}, {name: edits-request}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: service}
+spec:
+  protocol: http
+  endpoints: [{address: "service.shop.svc:8080"}]
+  policies: [{name: edits-headers}, {name: edits-request}]

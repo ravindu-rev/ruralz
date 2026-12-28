@@ -1,0 +1,20 @@
+data: {"candidates": [{"content": {"role": "model","parts": [{"text": "**Asking for the lamps**\n\n","thought": true}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-4-carbon","createTime": "2026-01-01T00:00:00.104512Z","responseId": "kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"functionCall": {"id": "fc-2","name": "find_port","willContinue": true},"thoughtSignature": "CtQBAVSoXO7k"}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-4-carbon","createTime": "2026-01-01T00:00:00.104512Z","responseId": "kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"functionCall": {"partialArgs": [{"jsonPath": "$.city","stringValue": "amber ","willContinue": true}],"willContinue": true}}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-4-carbon","createTime": "2026-01-01T00:00:00.104512Z","responseId": "kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"functionCall": {"partialArgs": [{"jsonPath": "$.city","stringValue": "port, \u00e9","willContinue": true}],"willContinue": true}}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-4-carbon","createTime": "2026-01-01T00:00:00.104512Z","responseId": "kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"functionCall": {"partialArgs": [{"jsonPath": "$.city","stringValue": ""},{"jsonPath": "$.lamps[0].color","stringValue": "am","willContinue": true}],"willContinue": true}}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-4-carbon","createTime": "2026-01-01T00:00:00.104512Z","responseId": "kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"functionCall": {"partialArgs": [{"jsonPath": "$.lamps[0].color","stringValue": "ber"},{"jsonPath": "$.lamps[0].count","numberValue": 4111}],"willContinue": true}}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-4-carbon","createTime": "2026-01-01T00:00:00.104512Z","responseId": "kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"functionCall": {"partialArgs": [{"jsonPath": "$.lamps[0].lit","boolValue": true},{"jsonPath": "$.lamps[0]['the note']","nullValue": null}],"willContinue": true}}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-4-carbon","createTime": "2026-01-01T00:00:00.104512Z","responseId": "kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"functionCall": {}}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-4-carbon","createTime": "2026-01-01T00:00:00.104512Z","responseId": "kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"functionCall": {"name": "find_port","partialArgs": [{"jsonPath": "$.city","stringValue": "lamp"}]}},{"functionCall": {"name": "lamp_on","args": {"lamp": "amber"}}}]}}],"usageMetadata": {"trafficType": "ON_DEMAND"},"modelVersion": "gemini-4-carbon","createTime": "2026-01-01T00:00:00.104512Z","responseId": "kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates": [{"content": {"role": "model","parts": [{"text": ""}]},"finishReason": "STOP"}],"usageMetadata": {"promptTokenCount": 40,"candidatesTokenCount": 33,"totalTokenCount": 91,"trafficType": "ON_DEMAND","promptTokensDetails": [{"modality": "TEXT","tokenCount": 40}],"candidatesTokensDetails": [{"modality": "TEXT","tokenCount": 33}],"thoughtsTokenCount": 18},"modelVersion": "gemini-4-carbon","createTime": "2026-01-01T00:00:00.104512Z","responseId": "kQpXacbzMteX1PIP2qWZ-AU"}
+

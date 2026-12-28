@@ -122,16 +122,65 @@ func OverrideFiles(ctx context.Context, file string) []string {
 	return out
 }
 
-// use returns the copy that replaces the secretRef provider:name and marks
-// its entry used; ok is false without an entry.
-func (o *overrides) use(provider, name string) (string, bool) {
+// Overrides is a --secret-overrides file for a command that reads the values
+// itself, as ruralz ai calibrate does, instead of handing copies of the files
+// to a ruralzd. It is not for concurrent use.
+type Overrides struct{ read *overrides }
+
+// ReadOverrides reads and checks the --secret-overrides file as a render
+// does, exit 2 when it cannot be used.
+func ReadOverrides(ctx context.Context, file string) (*Overrides, error) {
+	o, err := readOverrides(ctx, file, os.TempDir())
+	if err != nil {
+		return nil, err
+	}
+	return &Overrides{read: o}, nil
+}
+
+// File returns the local file whose content stands in for the secretRef
+// provider:name, and marks its entry used; ok is false without an entry.
+func (o *Overrides) File(provider, name string) (path string, ok bool) {
+	e := o.read.entry(provider, name)
+	if e == nil {
+		return "", false
+	}
+	return e.src, true
+}
+
+// Missing says that the file reference provider:name has no entry, which
+// with overrides every one needs: the message of RZ-CFG-026.
+func (o *Overrides) Missing(provider, name string) string { return o.read.missing(provider, name) }
+
+// Unused returns a warning per entry that no secretRef asked for (File).
+func (o *Overrides) Unused() []string { return o.read.unused() }
+
+// entry returns the entry of the secretRef provider:name, which it marks
+// used; nil without one.
+func (o *overrides) entry(provider, name string) *override {
 	for _, e := range o.entries {
 		if e.provider == provider && e.name == name {
 			e.used = true
-			return e.dst, true
+			return e
 		}
 	}
-	return "", false
+	return nil
+}
+
+// use returns the copy that replaces the secretRef provider:name and marks
+// its entry used; ok is false without an entry.
+func (o *overrides) use(provider, name string) (string, bool) {
+	e := o.entry(provider, name)
+	if e == nil {
+		return "", false
+	}
+	return e.dst, true
+}
+
+// missing is the finding on the file reference provider:name without an
+// entry.
+func (o *overrides) missing(provider, name string) string {
+	return fmt.Sprintf("secretRef %s:%s has no entry in --secret-overrides %s; with overrides every file reference needs one",
+		provider, name, o.file)
 }
 
 // unused returns a warning per entry no secretRef of the render named.

@@ -1,0 +1,6 @@
+extra.yaml:6:24 error RZ-CFG-005 AIProvider/anthropic-signed spec.credentials.sigv4: credentials.sigv4 signs for Amazon Bedrock, and this provider has dialect anthropic (use apiKey or oauth2)
+extra.yaml:14:25 error RZ-CFG-005 AIProvider/bedrock-token spec.credentials.oauth2: credentials.oauth2 sends an OAuth2 access token, which dialect bedrock does not take (use sigv4, or apiKey for a Bedrock API key)
+extra.yaml:21:24 error RZ-CFG-005 AIProvider/gemini-signed spec.credentials.sigv4: credentials.sigv4 signs for Amazon Bedrock, and this provider has dialect gemini (use apiKey or oauth2)
+extra.yaml:28:24 error RZ-CFG-005 AIProvider/mistral-signed spec.credentials.sigv4: credentials.sigv4 signs for Amazon Bedrock, and this provider has dialect mistral (use apiKey or oauth2)
+extra.yaml:36:24 error RZ-CFG-005 AIProvider/ollama-signed spec.credentials.sigv4: credentials.sigv4 signs for Amazon Bedrock, and this provider has dialect ollama (use apiKey or oauth2)
+extra.yaml:43:24 error RZ-CFG-005 AIProvider/openai-signed spec.credentials.sigv4: credentials.sigv4 signs for Amazon Bedrock, and this provider has dialect openai (use apiKey or oauth2)

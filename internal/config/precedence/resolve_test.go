@@ -458,8 +458,10 @@ func TestSlotsPerScopeOverridable(t *testing.T) {
 }
 
 // TestCacheGuardrail covers RZ-CFG-038 beyond the fixtures: a
-// Gateway-scoped authz.cel reading the body, an onRequestBody
-// transform.request (not covered by the rule) and a plugin auth Policy.
+// Gateway-scoped authz.cel reading the body, a plugin auth Policy, and what
+// the rule does not cover: an onRequestBody transform.request, and a
+// validation.graphql, whose answers alone the Response Cache stores. The
+// Route serves graphql, which every one of them can run on.
 func TestCacheGuardrail(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -472,6 +474,9 @@ func TestCacheGuardrail(t *testing.T) {
 	}{
 		{"gateway authz reads the body", []string{"authz-body"}, []string{"cache"}, nil, 1, "authz-body"},
 		{"transform.request is not covered", nil, []string{"cache", "xform"}, nil, 0, ""},
+		{"validation.graphql is not covered", nil, []string{"cache", "limits"}, nil, 0, ""},
+		{"gateway validation.graphql is not covered", []string{"limits"}, []string{"cache"}, nil, 0, ""},
+		{"validation.graphql beside authz reading the body", []string{"limits", "authz-body"}, []string{"cache"}, nil, 1, "authz-body"},
 		{"plugin auth in onRequestBody", nil, []string{"cache", "plugin-auth"}, nil, 1, "plugin-auth"},
 		{"plugin custom in onRequestBody", nil, []string{"cache", "plugin-custom"}, nil, 0, ""},
 		{"no cache", []string{"authz-body"}, []string{"validate"}, nil, 0, ""},
@@ -494,8 +499,10 @@ func TestCacheGuardrail(t *testing.T) {
 			b.policy("validate", v1alpha1.PolicyTypeValidationJSONSchema, nil)
 			b.policy("plugin-auth", v1alpha1.PolicyTypePlugin, nil, pluginOf("body", v1alpha1.FilterClassAuth))
 			b.policy("plugin-custom", v1alpha1.PolicyTypePlugin, nil, pluginOf("body", v1alpha1.FilterClassCustom))
+			b.policy("limits", v1alpha1.PolicyTypeValidationGraphQL, nil)
 			b.gateway(tc.gateway...)
-			b.route("r", tc.route, tc.excludes, nil)
+			b.speaking(v1alpha1.UpstreamProtocolGraphQL, "api")
+			b.route("r", tc.route, tc.excludes, []string{"api"})
 			b.route("inherit", nil, nil, nil)
 			_, ds := resolve(t, b.bundle())
 			if len(ds) != tc.want {
@@ -689,7 +696,7 @@ func TestCheckPolicies(t *testing.T) {
 // TestWorkersDeterministic checks that the result never depends on the
 // worker count or scheduling.
 func TestWorkersDeterministic(t *testing.T) {
-	b, files := fixture(t, shopEntry, "019-exclude")
+	b, files := fixture(t, shopExample, "019-exclude")
 	r := mustNew(t, nil, Options{Body: bodyOracle{}})
 	c1, d1, err1 := r.Run(t.Context(), b, files, 1)
 	for _, w := range []int{2, 3, 16} {
@@ -734,10 +741,10 @@ func TestConcurrentResolve(t *testing.T) {
 func TestResolverAcrossLoads(t *testing.T) {
 	r := mustNew(t, nil, Options{Body: bodyOracle{}})
 	for i, load := range [][2]string{
-		{shopEntry, "019-exclude"},
+		{shopExample, "019-exclude"},
 		{common, "018-route-auth"},
 		{common, "020-plugin-route"},
-		{shopEntry, "019-exclude"},
+		{shopExample, "019-exclude"},
 	} {
 		b, files := fixture(t, load[0], load[1])
 		_, ds, err := r.Run(t.Context(), b, files, 2)
@@ -804,10 +811,10 @@ func TestCacheGuardrailGatewayCache(t *testing.T) {
 	}
 }
 
-// TestRemovedOrder pins hub.Chain.Removed's order (replaced before
-// excluded, each in Gateway list order) where Gateway order alone would
-// differ: excluded Policies listed before replaced ones, and several of
-// each.
+// TestRemovedOrder pins hub.Chain.Removed's order (replaced before excluded
+// before not served, each in Gateway list order) where Gateway order alone
+// would differ: Policies that never join listed before excluded ones, those
+// before replaced ones, and several of each.
 func TestRemovedOrder(t *testing.T) {
 	b := newBuilder()
 	b.policy("rl-g", v1alpha1.PolicyTypeRateLimit, nil)
@@ -816,7 +823,9 @@ func TestRemovedOrder(t *testing.T) {
 	b.policy("jwt-g", v1alpha1.PolicyTypeAuthJWT, nil)
 	b.policy("cors-r", v1alpha1.PolicyTypeCORS, nil)
 	b.policy("key-r", v1alpha1.PolicyTypeAuthAPIKey, nil)
-	b.gateway("rl-g", "cors-g", "quota-g", "jwt-g")
+	b.policy("gql-g", v1alpha1.PolicyTypeValidationGraphQL, nil)
+	b.policy("guard-g", v1alpha1.PolicyTypeAIGuardrail, nil)
+	b.gateway("gql-g", "rl-g", "guard-g", "cors-g", "quota-g", "jwt-g")
 	b.route("r", []string{"key-r", "cors-r"}, []string{"quota-g", "rl-g"}, nil)
 	chains, ds := resolve(t, b.bundle())
 	if len(ds) != 0 {
@@ -827,6 +836,8 @@ func TestRemovedOrder(t *testing.T) {
 		{Policy: "jwt-g", Slot: "auth", By: "key-r", Reason: hub.Replaced},
 		{Policy: "rl-g", Slot: "rl-g", Reason: hub.Excluded},
 		{Policy: "quota-g", Slot: "quota-g", Reason: hub.Excluded},
+		{Policy: "gql-g", Slot: "graphql", Protocol: v1alpha1.UpstreamProtocolGraphQL, Reason: hub.NotServed},
+		{Policy: "guard-g", Slot: "guard-g", Protocol: v1alpha1.UpstreamProtocolAI, Reason: hub.NotServed},
 	}
 	if got := chains["r"].Removed; !slices.Equal(got, want) {
 		t.Errorf("Removed = %+v\nwant %+v", got, want)

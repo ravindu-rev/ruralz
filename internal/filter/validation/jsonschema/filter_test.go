@@ -6,6 +6,7 @@ package jsonschema
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -241,8 +242,7 @@ func TestHandleSmallLimits(t *testing.T) {
 }
 
 // TestHandleBudget covers the budget: what Handle reserves from
-// limits.maxBufferedBytes (the decoded values at the decoder's charge, what
-// their maps, arrays and strings hold beyond it, and the decision pass's
+// limits.maxBufferedBytes (the decoded values, and the decision pass's
 // working set; TestHandleLocationPass pins the sum) is refused with
 // filter.ErrBudget (503 RZ-RT-004 through the executor), and released when
 // validation ends, pass or fail.
@@ -346,19 +346,19 @@ func TestHandleNumberPaths(t *testing.T) {
 
 // TestHandleCanceled covers a request that has ended, for which validation,
 // which the library cannot stop, never starts: a canceled context is cannot
-// decide with its error, before anything is reserved.
+// decide with its error, before anything is reserved for a pass.
 func TestHandleCanceled(t *testing.T) {
 	f := buildFilter(t, matrixSchema, testLimit)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	x, _ := exchange("application/json", []byte(`{"id":1}`))
-	px := &peakExchange{Exchange: x}
-	r := f.Handle(ctx, phase.OnRequestBody, px)
+	const body = `{"id":1}`
+	x, _ := exchange("application/json", []byte(body))
+	r := f.Handle(ctx, phase.OnRequestBody, x)
 	if r.Outcome != filter.CannotDecide || !errors.Is(r.Err, context.Canceled) {
 		t.Errorf("Handle with a canceled context = %+v, want CannotDecide with context.Canceled", r)
 	}
-	if px.peak != 0 {
-		t.Errorf("reserved %d", px.peak)
+	if peak, _ := decoding(t, f, body); x.Budget.Peak != peak || x.Budget.Reserved != 0 {
+		t.Errorf("reserved %d, left %d; want the %d of the decode, released", x.Budget.Peak, x.Budget.Reserved, peak)
 	}
 }
 
@@ -390,6 +390,27 @@ type failingMessage struct {
 }
 
 func (m *failingMessage) Body(context.Context) ([]byte, error) { return nil, m.err }
+
+// TestHandleCodedBody checks that a body in a content coding is refused,
+// although its bytes would pass the schema: the Upstream decodes other content
+// from them than the one that was checked.
+func TestHandleCodedBody(t *testing.T) {
+	f := buildFilter(t, matrixSchema, testLimit)
+	for coding, want := range map[string]string{"deflate": DetailCoding, "identity, x-acme": DetailCoding, "identity": "", "": ""} {
+		x, m := exchange("application/json", []byte(`{"id":1}`))
+		m.Hdr["Content-Encoding"] = []string{coding}
+		r := f.Handle(t.Context(), phase.OnRequestBody, x)
+		if want == "" {
+			if r.Outcome != filter.Continue {
+				t.Errorf("%q: %+v, want Continue", coding, r)
+			}
+			continue
+		}
+		if got := detailOf(t, r); got != want {
+			t.Errorf("%q: detail %q, want %q", coding, got, want)
+		}
+	}
+}
 
 // TestHandleOtherPhases checks that only onRequestBody acts.
 func TestHandleOtherPhases(t *testing.T) {
@@ -450,6 +471,8 @@ func TestJSONContentType(t *testing.T) {
 		{[]string{`application/json; charset="utf-8`}, false},
 		{[]string{"application/json; charset=utf8"}, false},
 		{[]string{"application/json", "application/json"}, false},
+		{[]string{"application/json, application/json"}, false},
+		{[]string{"application/json; charset=utf-8, text/plain"}, false},
 		{nil, false},
 	} {
 		if got := jsonContentType(tc.lines); got != tc.want {
@@ -624,6 +647,71 @@ func TestBuild(t *testing.T) {
 	_, err = Factory{}.Build(ctx, e)
 	if code, coded := errcode.CodeOf(err); !errors.Is(err, canceled) || coded {
 		t.Errorf("a Shared failure = %v (code %q), want it unchanged", err, code)
+	}
+}
+
+// TestLoad covers the Schema of a Factory whose Policy holds several, as an
+// ai.mcp Policy does: one per document of the snapshot, whichever Policy of it
+// builds first, the previous one where the document is unchanged, and
+// RZ-CFG-005 for a document that does not compile.
+func TestLoad(t *testing.T) {
+	ctx := t.Context()
+	first := buildFilter(t, matrixSchema, testLimit)
+	held := func(want *Schema) func([32]byte) *Schema {
+		return func(sum [32]byte) *Schema {
+			if want != nil && want.Sum() == sum {
+				return want
+			}
+			return nil
+		}
+	}
+
+	if s, err := Load(ctx, nil, json.RawMessage(matrixSchema), nil); err != nil || s == nil || s == first.schema || s.Sum() != first.schema.Sum() {
+		t.Errorf("Load without a snapshot = %v, %v, want a new Schema of the document", s, err)
+	}
+	if s, err := Load(ctx, nil, json.RawMessage(" "+matrixSchema), held(first.schema)); err != nil || s != first.schema {
+		t.Errorf("Load of an unchanged document = %v, %v, want the Schema held", s, err)
+	}
+	if s, err := Load(ctx, nil, json.RawMessage(`{"type":"null"}`), held(first.schema)); err != nil || s == first.schema {
+		t.Errorf("Load of a changed document = %v, %v, want a new Schema", s, err)
+	}
+
+	// One Schema per document of a snapshot, in either build order.
+	shared := &fakeShared{}
+	loaded, err := Load(ctx, shared, json.RawMessage(matrixSchema), held(first.schema))
+	if err != nil || loaded != first.schema {
+		t.Fatalf("Load = %v, %v, want the Schema held", loaded, err)
+	}
+	e := filter.BuildEnv{Config: configOf(matrixSchema), Limits: filter.Limits{MaxRequestBodyBytes: testLimit}, Shared: shared}
+	if f, err := (Factory{}).Build(ctx, e); err != nil || f.(*Filter).schema != loaded || shared.builds != 1 {
+		t.Errorf("a Policy of the same document = %v, builds %d, want the Schema loaded", err, shared.builds)
+	}
+	shared = &fakeShared{}
+	e.Shared = shared
+	built, err := Factory{}.Build(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Load(ctx, shared, json.RawMessage(matrixSchema), held(first.schema)); err != nil || s != built.(*Filter).schema || shared.builds != 1 {
+		t.Errorf("Load after a Policy of the document = %v, builds %d, want the snapshot's Schema", err, shared.builds)
+	}
+
+	for name, doc := range map[string]string{"invalid JSON": `{`, "invalid schema": `{"pattern":"(?=x)"}`, "invalid keyword": `{"type":7}`} {
+		_, err := Load(ctx, &fakeShared{}, json.RawMessage(doc), nil)
+		var ce *CompileError
+		if code, _ := errcode.CodeOf(err); code != CodeConfig || !errors.As(err, &ce) || len(ce.Issues) == 0 {
+			t.Errorf("%s: Load = %v (code %q), want a CompileError with %s", name, err, code, CodeConfig)
+		}
+	}
+	canceled := errors.New("snapshot compile canceled")
+	_, err = Load(ctx, failingShared{err: canceled}, json.RawMessage(matrixSchema), nil)
+	if _, coded := errcode.CodeOf(err); !errors.Is(err, canceled) || coded {
+		t.Errorf("a Shared failure = %v, want it unchanged", err)
+	}
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := Load(ended, nil, json.RawMessage(matrixSchema), nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("Load of an ended compile = %v, want context.Canceled", err)
 	}
 }
 

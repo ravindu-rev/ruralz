@@ -1,0 +1,29 @@
+stream true
+frame 0
+	data: {"id":"7xH5aO2bKoGqz7IPv9fx-AQ","object":"chat.completion.chunk","created":1767225600,"model":"gemini-4-carbon","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "**Looking for the lamp**\n\n", end false
+frame 1
+	data: {"id":"7xH5aO2bKoGqz7IPv9fx-AQ","object":"chat.completion.chunk","created":1767225600,"model":"gemini-4-carbon","choices":[{"index":0,"delta":{"content":"The amber"},"finish_reason":null}],"usage":null}
+		commits
+		output "The amber", end false
+frame 2
+	data: {"id":"7xH5aO2bKoGqz7IPv9fx-AQ","object":"chat.completion.chunk","created":1767225600,"model":"gemini-4-carbon","choices":[{"index":0,"delta":{"content":" lamp"},"finish_reason":null}],"usage":null}
+		commits
+		output " lamp", end false
+frame 3
+	data: {"id":"7xH5aO2bKoGqz7IPv9fx-AQ","object":"chat.completion.chunk","created":1767225600,"model":"gemini-4-carbon","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"fc-1","type":"function","function":{"name":"find_port","arguments":"{\"city\":\"amber\",\"n\":4111}"},"extra_content":{"google":{"thought_signature":"CtQBAVSoXO7k"}}},{"index":1,"id":"call_ruralz_6NBnsF8EormjIyiU_1","type":"function","function":{"name":"lamp_on","arguments":"{\"lamp\":\"amber\"}"}}]},"finish_reason":null}],"usage":null}
+		commits
+		output "find_port", end true
+		output "{\"city\": \"amber\",\"n\": 4111}", end true
+		output "lamp_on", end true
+		output "{\"lamp\": \"amber\"}", end true
+frame 4
+end
+	data: {"id":"7xH5aO2bKoGqz7IPv9fx-AQ","object":"chat.completion.chunk","created":1767225600,"model":"gemini-4-carbon","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}
+	data: {"id":"7xH5aO2bKoGqz7IPv9fx-AQ","object":"chat.completion.chunk","created":1767225600,"model":"gemini-4-carbon","choices":[],"usage":{"prompt_tokens":45,"completion_tokens":39,"total_tokens":84,"prompt_tokens_details":{"cached_tokens":16,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":18}}}
+	data: [DONE]
+content true, ended false, complete true, refused false
+stop tool "STOP"
+usage final: {Input:29 CacheRead:16 CacheWrite:0 ExtendedCacheWrite:0 Output:39 Reasoning:18 WebSearches:0 WebFetches:0}
+

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 // TestSuppliedPositions checks that each result node keeps the position
@@ -75,7 +76,7 @@ func TestSuppliedPositions(t *testing.T) {
 			if len(ds) != 0 || len(out) != 1 {
 				t.Fatalf("%d resources, diagnostics %q", len(out), texts(ds))
 			}
-			src := map[string]string{basePath: tc.base, overPath: tc.over}[tc.from]
+			src := versions.In(v1, map[string]string{basePath: tc.base, overPath: tc.over}[tc.from])
 			parent := out[0].Root
 			segs := strings.Split(tc.path, ".")
 			for _, seg := range segs[:len(segs)-1] {

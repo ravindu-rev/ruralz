@@ -4,6 +4,7 @@
 package envflags
 
 import (
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,9 +17,13 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
 	"github.com/ravindu-rev/ruralz/internal/cli/restclient/resttest"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // testPipeline is the offline pipeline every test reads Environments with.
@@ -155,8 +160,9 @@ func TestLoadFromControl(t *testing.T) {
 	if src.Path != "api/v1/environments/prod.json" || src.FS == nil {
 		t.Errorf("Source = %+v", src)
 	}
+	// Not a warning either: nobody wrote the file.
 	envs, err := p.ReadEnvironments(t.Context(), src)
-	if err != nil || envs.Diagnostics().HasErrors() || !slices.Equal(envs.FileOrder(), []string{"prod"}) {
+	if err != nil || len(envs.Diagnostics()) > 0 || !slices.Equal(envs.FileOrder(), []string{"prod"}) {
 		t.Fatalf("ReadEnvironments = %v, %v, %v", envs.FileOrder(), envs.Diagnostics(), err)
 	}
 	if !e.Source("staging").IsZero() {
@@ -179,6 +185,78 @@ func TestLoadFromControl(t *testing.T) {
 	// The overlay "live" is not there: the Environment's own spec rules.
 	if ds := res.Diagnostics; !ds.HasErrors() || !strings.Contains(ds[0].Message, "live") {
 		t.Errorf("Run = %v, want the missing overlay live", ds)
+	}
+}
+
+// directoryConverter is an apiVersion that calls the overlay of an Environment
+// its directory, and that has no promotion.
+type directoryConverter struct{}
+
+func (directoryConverter) APIVersion() string { return "ruralz/v9" }
+
+func (directoryConverter) ToHub(_ string, doc *tree.Node, _ bool) (*tree.Node, diag.List) {
+	return doc, nil
+}
+
+func (directoryConverter) FromHub(_ string, doc *tree.Node, _ bool) (*tree.Node, diag.List) {
+	spec, _ := doc.Get("spec")
+	for i := range spec.Members {
+		switch m := &spec.Members[i]; m.Key {
+		case "overlay":
+			m.Key = "directory"
+		case "promotion":
+			return doc, diag.List{{Code: "RZ-CFG-007", Severity: diag.SeverityError, Path: diag.Path{diag.Field("spec"), diag.Field("promotion")}, Message: "this version has no promotion"}}
+		}
+	}
+	return doc, nil
+}
+
+// TestFetchVersion writes an Environment of Ruralz Control, which answers in
+// the form of the hub, in the newest apiVersion the build serves and in the
+// fields of that version; one that does not convert exits 2.
+func TestFetchVersion(t *testing.T) {
+	newer, err := convert.NewRegistry(convert.Lifecycle{APIVersions: map[string]convert.Notice{convert.HubAPIVersion: {Removal: "9.9.0"}}}, convert.V1alpha1(), directoryConverter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const answer = `{"name":"prod","spec":{"overlay":"live","variables":{"HOST":"orders.example"}}}`
+	for _, tt := range []struct {
+		name, answer  string
+		conv          *convert.Registry
+		version, spec string
+		refused       string
+	}{
+		{"a build of milestone M2", answer, convert.DefaultFor(milestone.Serving{Release: 2}), "ruralz/v1alpha1", "overlay", ""},
+		{"a build of milestone M3", answer, convert.DefaultFor(milestone.Serving{Release: 3}), "ruralz/v1beta1", "overlay", ""},
+		{"a version with other fields", answer, newer, "ruralz/v9", "directory", ""},
+		{
+			"a version without a field", environment, newer, "", "",
+			"GET /api/v1/environments/prod: the Environment does not convert to ruralz/v9: this version has no promotion (RZ-CFG-007)",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := resttest.New(t, map[string]http.HandlerFunc{"GET /api/v1/environments/{name}": resttest.JSON(http.StatusOK, tt.answer)})
+			client, err := parsed(t, append(c.Args(), "--env=prod")...).Client(restclient.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			src, err := fetch(t.Context(), client, tt.conv, "prod")
+			if tt.refused != "" {
+				if err == nil || err.Error() != tt.refused || command.Code(t.Context(), err) != command.ExitNoResult || !src.IsZero() {
+					t.Errorf("fetch = %+v, %v, want exit 2 with %q", src, err, tt.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, err := fs.ReadFile(src.FS, src.Path)
+			want := "{\n  \"apiVersion\": \"" + tt.version + "\",\n  \"kind\": \"Environment\",\n  \"metadata\": {\n    \"name\": \"prod\"\n  },\n" +
+				"  \"spec\": {\n    \"" + tt.spec + "\": \"live\",\n    \"variables\": {\n      \"HOST\": \"orders.example\"\n    }\n  }\n}\n"
+			if err != nil || string(text) != want {
+				t.Errorf("the file is\n%s%v, want\n%s", text, err, want)
+			}
+		})
 	}
 }
 

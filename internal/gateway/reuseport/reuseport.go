@@ -16,7 +16,7 @@ import (
 var ErrAddress = errors.New("reuseport: address is not an IP literal or empty host and a port")
 
 // SharedPorts reports whether this platform's sockets set SO_REUSEPORT, so
-// a second socket of the same user binds a port a listening socket holds.
+// a second socket of the same user binds a port another socket holds.
 func SharedPorts() bool { return sharedPorts }
 
 // Steering reports whether Bind and Steer work on this platform (Linux).

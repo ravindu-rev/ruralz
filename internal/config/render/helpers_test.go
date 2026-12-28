@@ -27,6 +27,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -37,22 +38,23 @@ import (
 // "Golden tests").
 var goldenCorpus = sync.OnceValues(corpus.Default)
 
-// shopEntry is the corpus entry of the example Bundle of
+// shopExample is the example Bundle of
 // docs/architecture/02-configuration-model.md ("Complete annotated example
-// Bundle"), examples/shop-bundle: its Bundle with the overlays, and the
-// Environments of its control/environments.yaml.
-const shopEntry = "golden/shop-bundle"
+// Bundle"), examples/shop-bundle. The tests read its newest corpus entry:
+// the Bundle with the overlays, and the Environments of its
+// control/environments.yaml.
+const shopExample = "shop-bundle"
 
-// shopCorpusEntry returns the corpus entry of the example Bundle.
+// shopCorpusEntry returns the newest corpus entry of the example Bundle.
 func shopCorpusEntry(t testing.TB) *corpus.Entry {
 	t.Helper()
 	c, err := goldenCorpus()
 	if err != nil {
 		t.Fatalf("load the golden corpus: %v", err)
 	}
-	e, ok := c.Entry(shopEntry)
+	e, ok := c.Newest(shopExample)
 	if !ok {
-		t.Fatalf("the golden corpus has no entry %s", shopEntry)
+		t.Fatalf("the golden corpus has no entry of %s", shopExample)
 	}
 	return e
 }
@@ -65,17 +67,17 @@ func shopDir(t testing.TB) string {
 	if err != nil {
 		t.Fatalf("load the golden corpus: %v", err)
 	}
-	return c.Path(shopEntry + "/" + corpus.BundleDir)
+	return c.Path(shopCorpusEntry(t).Name + "/" + corpus.BundleDir)
 }
 
 // shopLevel returns the outputs of the example Bundle at the hub schema's
 // level, the level this release renders.
 func shopLevel(t testing.TB) *corpus.Level {
 	t.Helper()
-	n := mustStages(t).hub.Level()
-	l, ok := shopCorpusEntry(t).Level(n)
+	n, e := mustStages(t).hub.Level(), shopCorpusEntry(t)
+	l, ok := e.Level(n)
 	if !ok {
-		t.Fatalf("%s has no %s", shopEntry, corpus.LevelDir(n))
+		t.Fatalf("%s has no %s", e.Name, corpus.LevelDir(n))
 	}
 	return l
 }
@@ -95,7 +97,7 @@ func sameAsCorpus(t *testing.T, name string, got []byte) {
 	t.Helper()
 	want, ok := shopLevel(t).File(name)
 	if !ok {
-		t.Fatalf("%s has no output %s", shopEntry, name)
+		t.Fatalf("%s has no output %s", shopCorpusEntry(t).Name, name)
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("%s differs from the golden corpus\n--- got\n%s--- want\n%s", name, got, want)
@@ -117,7 +119,7 @@ var schemas = sync.OnceValues(func() (*stages, error) {
 	if !ok {
 		return nil, errors.New("no ruralz/v1alpha1 index")
 	}
-	g, err := defaults.New(defaults.Options{Schemas: idx, Registry: registry.New()})
+	g, err := defaults.New(defaults.Options{Schemas: idx, Registry: registry.New(), Converters: versions.All()})
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +127,7 @@ var schemas = sync.OnceValues(func() (*stages, error) {
 	if err != nil {
 		return nil, err
 	}
-	ld, err := loader.New(loader.Options{Schemas: idx, Views: views})
+	ld, err := loader.New(loader.Options{Schemas: idx, Views: views, Converters: versions.All()})
 	if err != nil {
 		return nil, err
 	}
@@ -225,9 +227,10 @@ func readBundle(ctx context.Context, t testing.TB, dir, overlayName string) (bas
 // file order.
 func shopEnvironments(t testing.TB) []*tree.Node {
 	t.Helper()
-	data := shopCorpusEntry(t).Environments
+	e := shopCorpusEntry(t)
+	data := e.Environments
 	if data == nil {
-		t.Fatalf("%s has no %s", shopEntry, corpus.EnvironmentsFile)
+		t.Fatalf("%s has no %s", e.Name, corpus.EnvironmentsFile)
 	}
 	docs, ds, err := profile.Parse(t.Context(), data, 0, corpus.EnvironmentsFile, profile.FormatYAML, profile.Options{})
 	if err != nil || len(ds) > 0 {
@@ -269,7 +272,7 @@ func environment(t testing.TB, name string) subst.Map {
 		}
 		return vars
 	}
-	t.Fatalf("no Environment %q in %s/%s", name, shopEntry, corpus.EnvironmentsFile)
+	t.Fatalf("no Environment %q in %s/%s", name, shopCorpusEntry(t).Name, corpus.EnvironmentsFile)
 	return nil
 }
 

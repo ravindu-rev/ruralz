@@ -1,0 +1,71 @@
+{
+  "model" : "vendor/model-1",
+  "messages": [
+    {"role": "developer", "content": "Answer in one sentence.", "name": "policy"},
+    {"role": "system", "content": [{"type": "text", "text": "Use the metric system."}]},
+    {
+      "role": "user",
+      "name": "ada",
+      "content": [
+        {"type": "text", "text": "What is in \u0022these\u0022 files?\n"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=", "detail": "high"}},
+        {"type": "image_url", "image_url": {"url": "https://example.com/cat.png", "detail": "auto"}},
+        {"type": "input_audio", "input_audio": {"data": "UklGRiQAAABXQVZF", "format": "wav"}},
+        {"type": "file", "file": {"file_data": "data:application/pdf;base64,JVBERi0=", "filename": "report q3.pdf"}},
+        {"type": "file", "file": {"file_id": "own-file-6F2ksmvXxt4VdoqmHRw6kL"}}
+      ]
+    },
+    {
+      "role": "assistant",
+      "name": "helper",
+      "content": [{"type": "text", "text": "Let me look."}, {"type": "refusal", "refusal": "I cannot open one of them."}],
+      "refusal": "Not that one.",
+      "audio": {"id": "own-audio_abc123"},
+      "tool_calls": [
+        {"id": "call_1", "type": "function", "function": {"name": "look_up", "arguments": "{\"city\": \"Oslo\", \"days\": 3}"}},
+        {"id": "call_2", "type": "custom", "custom": {"name": "shell", "input": "ls -l"}}
+      ]
+    },
+    {"role": "tool", "tool_call_id": "call_1", "content": "{\"temperature\": 7}"},
+    {"role": "tool", "tool_call_id": "call_2", "content": [{"type": "text", "text": "total 0"}]},
+    {"role": "assistant", "content": null, "function_call": {"name": "old_style", "arguments": "{}"}},
+    {"role": "function", "name": "old_style", "content": "done"}
+  ],
+  "audio": {"format": "mp3", "voice": {"id": "own-voice_1234"}},
+  "frequency_penalty": 0.5,
+  "function_call": {"name": "old_style"},
+  "functions": [{"name": "old_style", "description": "Of another time", "parameters": {"type": "object", "properties": {}}}],
+  "logit_bias": {"50256": -100},
+  "logprobs": true,
+  "max_completion_tokens": 1000,
+  "metadata": {"ticket": "case 4711"},
+  "modalities": ["text", "audio"],
+  "moderation": {"model": "omni-moderation-latest", "policy": {"input": {"mode": "score"}, "output": {"mode": "block"}}},
+  "n": 1,
+  "parallel_tool_calls": false,
+  "prediction": {"type": "content", "content": [{"type": "text", "text": "The files hold a cat."}]},
+  "presence_penalty": -0.5,
+  "prompt_cache_key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+  "prompt_cache_options": {"mode": "implicit", "ttl": "30m"},
+  "prompt_cache_retention": "24h",
+  "reasoning_effort": "low",
+  "response_format": {"type": "json_schema", "json_schema": {"name": "summary", "description": "What the files hold", "strict": true, "schema": {"type": "object", "properties": {"files": {"type": "integer"}}, "required": ["files"], "additionalProperties": false}}},
+  "safety_identifier": "user 42",
+  "seed": 7,
+  "service_tier": "auto",
+  "stop": ["END OF", "\u00a7"],
+  "store": false,
+  "stream": true,
+  "stream_options": {"include_obfuscation": false, "include_usage": true},
+  "temperature": 0.2,
+  "tool_choice": {"type": "allowed_tools", "allowed_tools": {"mode": "auto", "tools": [{"type": "function", "function": {"name": "look_up"}}]}},
+  "tools": [
+    {"type": "function", "function": {"name": "look_up", "description": "Weather of a city", "parameters": {"type": "object", "properties": {"city": {"type": "string", "enum": ["Oslo", "Rome"]}}}, "strict": true}},
+    {"type": "custom", "custom": {"name": "shell", "description": "Runs a command", "format": {"type": "grammar", "grammar": {"syntax": "lark", "definition": "start: WORD"}}}}
+  ],
+  "top_logprobs": 2,
+  "top_p": 1,
+  "user": "user 42",
+  "verbosity": "medium",
+  "web_search_options": {"search_context_size": "low", "user_location": {"type": "approximate", "approximate": {"city": "Oslo", "country": "NO", "region": "Oslo", "timezone": "Europe/Oslo"}}}
+}

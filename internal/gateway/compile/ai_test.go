@@ -1,0 +1,126 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package compile
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+)
+
+// aiProviderDoc returns the AIProvider name of dialect, whose key is the
+// secret RURALZ_SECRET_ and its name, with the spec lines pricing.
+func aiProviderDoc(name, dialect, pricing string) string {
+	return doc("AIProvider", name, "  dialect: "+dialect+"\n  baseUrl: https://"+name+".example.com\n"+
+		"  credentials:\n    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_"+strings.ToUpper(name)+"}}\n"+pricing)
+}
+
+// tierDoc returns the Consumer name with an API key of its own, whose hash
+// repeats digit, and the spec lines extra.
+func tierDoc(name, digit, extra string) string {
+	return doc("Consumer", name, "  credentials:\n    apiKeys:\n      - name: k1\n        hash: \"sha256:"+strings.Repeat(digit, 64)+"\"\n"+extra)
+}
+
+// aiUpstreamDoc returns the ai Upstream name that serves models.
+func aiUpstreamDoc(name string, models ...string) string {
+	out := "  protocol: ai\n  ai:\n    surface: openai\n    models:\n"
+	for _, m := range models {
+		out += "      - name: " + m + "\n"
+	}
+	return doc("Upstream", name, out)
+}
+
+// TestAIShape covers what metric admission gets from the AI Routes of a
+// Revision: the AIModels that a Route reaches through an Upstream or a
+// composition step, each once with its candidates in config order and the
+// currency of a price; for each Route its AIModels, the Policies that call a
+// provider and its Semantic Cache; the calls of a Policy in the order of its
+// config; and the Tiers, of which each Consumer holds its index. A Route
+// without any of that is no AI Route, and a Policy or an AIModel that no
+// Route reaches has no label set.
+func TestAIShape(t *testing.T) {
+	const usd = "  pricing:\n    currency: USD\n    version: v1\n    models:\n"
+	price := func(model, output string) string {
+		return "      - {model: " + model + ", inputPerMillionTokens: \"1\"" + output + "}\n"
+	}
+	h := newHarnessOf(t, previewToolchain)
+	h.env.set("RURALZ_SECRET_OPENAI", "k1")
+	h.env.set("RURALZ_SECRET_ANTHROPIC", "k2")
+	res := h.validate(
+		gateway(attach("moderate")),
+		aiProviderDoc("openai", "openai", usd+price("gpt-4.1-mini", ", outputPerMillionTokens: \"4\"")+price("text-embedding-3-small", "")),
+		aiProviderDoc("anthropic", "anthropic", ""),
+		doc("AIModel", "support-chat", "  strategy: fallback\n  candidates:\n"+
+			"    - {name: primary, provider: openai, model: gpt-4.1-mini}\n"+
+			"    - {name: backup, provider: anthropic, model: claude-sonnet-4-5}\n"+
+			"    - {name: cheap, provider: openai, model: gpt-4.1-nano}\n"),
+		doc("AIModel", "summary", "  strategy: fallback\n  candidates:\n    - {name: only, provider: openai, model: gpt-4.1-mini}\n"),
+		doc("AIModel", "unreached", "  strategy: fallback\n  candidates:\n    - {name: only, provider: openai, model: gpt-4.1-mini}\n"),
+		aiUpstreamDoc("llm", "support-chat", "summary"),
+		aiUpstreamDoc("idle", "unreached"),
+		upstreamDoc("orders", "127.0.0.1:9001", ""),
+		routeDoc("chat", "/chat", "llm", attach("answers", "words")),
+		routeDoc("again", "/again", "llm", ""),
+		routeDoc("web", "/web", "orders", ""),
+		doc("Route", "digest", "  match:\n    path:\n      prefix: /digest\n    methods: [POST]\n  excludePolicies: [{name: moderate}]\n  composition:\n    mode: sequential\n    steps:\n"+
+			"      - {name: order, upstream: orders, path: /orders}\n"+
+			"      - {name: text, upstream: llm, path: /v1/chat/completions}\n"),
+		policyDoc("answers", "ai.semantic-cache", `{"embedding":{"provider":"openai","model":"text-embedding-3-small","dimensions":256}}`, ""),
+		policyDoc("moderate", "ai.guardrail", `{"detectors":[{"name":"b","moderation":{"provider":"openai","model":"omni-moderation-latest"}},`+
+			`{"name":"a","pattern":"x"},{"name":"c","moderation":{"provider":"openai","model":"text-moderation-007"}}]}`, ""),
+		policyDoc("words", "ai.guardrail", `{"detectors":[{"name":"a","pattern":"x"}]}`, ""),
+		tierDoc("acme", "a", "  tier: gold\n"),
+		tierDoc("globex", "b", "  tier: free\n"),
+		tierDoc("hooli", "c", "  tier: gold\n"),
+		tierDoc("initech", "d", "  tags: [eu]\n"),
+	)
+	h.mustCompile(res, nil)
+	s := h.meter.lastShape(t)
+	mini := emit.AICallShape{Provider: "openai", Model: "gpt-4.1-mini", Currency: "USD"}
+	if want := []emit.AIModelShape{
+		{Name: "summary", Candidates: []emit.AICallShape{mini}},
+		{Name: "support-chat", Candidates: []emit.AICallShape{
+			mini, {Provider: "anthropic", Model: "claude-sonnet-4-5"}, {Provider: "openai", Model: "gpt-4.1-nano"},
+		}},
+	}; !reflect.DeepEqual(s.AI.Models, want) {
+		t.Errorf("AIModels %+v, want %+v", s.AI.Models, want)
+	}
+	both := []string{"summary", "support-chat"}
+	if want := []emit.AIRouteShape{
+		{Route: "again", Models: both, Policies: []string{"moderate"}},
+		{Route: "chat", Models: both, Policies: []string{"moderate", "answers"}, SemanticCache: true},
+		{Route: "digest", Models: both},
+	}; !reflect.DeepEqual(s.AI.Routes, want) {
+		t.Errorf("AI Routes %+v, want %+v", s.AI.Routes, want)
+	}
+	if want := []string{"", "free", "gold"}; !slices.Equal(s.AI.Tiers, want) {
+		t.Errorf("Tiers %q, want %q", s.AI.Tiers, want)
+	}
+	calls := map[string][]emit.AICallShape{}
+	for _, p := range s.Policies {
+		calls[p.Name] = p.Calls
+	}
+	if want := map[string][]emit.AICallShape{
+		"answers":  {{Provider: "openai", Model: "text-embedding-3-small", Currency: "USD"}},
+		"moderate": {{Provider: "openai", Model: "omni-moderation-latest"}, {Provider: "openai", Model: "text-moderation-007"}},
+		"words":    nil,
+	}; !reflect.DeepEqual(calls, want) {
+		t.Errorf("the Policies call %+v, want %+v", calls, want)
+	}
+}
+
+// TestAIShapeEmpty covers a Revision without an AI Route, which has nothing
+// of the AI gateway in its shape, its Tiers included.
+func TestAIShapeEmpty(t *testing.T) {
+	h := newHarness(t)
+	h.mustCompile(h.validate(
+		gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""), routeDoc("a", "/a", "orders", ""), tierDoc("acme", "a", "  tier: gold\n"),
+	), nil)
+	if s := h.meter.lastShape(t); !reflect.DeepEqual(s.AI, emit.AIShape{}) {
+		t.Errorf("AI shape %+v, want an empty one", s.AI)
+	}
+}

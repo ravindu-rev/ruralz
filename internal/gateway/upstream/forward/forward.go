@@ -96,11 +96,17 @@ func newForwarder(legs []upstreamLeg, weights []uint32, src rand.Source) *Forwar
 // Upstream's or a leg Filter's, or a leg error carrying its RZ code
 // (*upstream.LegError).
 func (f *Forwarder) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+	return f.ForwardTo(ctx, o, upstream.Target{})
+}
+
+// ForwardTo is Forward of a request the Node words itself, whose leg sends the
+// method and the path of t in place of the client's.
+func (f *Forwarder) ForwardTo(ctx context.Context, o *snapshot.Outbound, t upstream.Target) (*snapshot.UpstreamResponse, error) {
 	// New refuses a Route without entries, so the first pick never fails.
 	i, _ := f.split.Pick(f.src)
 	var tried balance.Tried
 	for {
-		resp, err := f.legs[i].Leg(ctx, o, upstream.Target{})
+		resp, err := f.legs[i].Leg(ctx, o, t)
 		if err == nil || !refused(err) {
 			return resp, err
 		}

@@ -1,0 +1,30 @@
+[
+  {
+    "code": "RZ-CFG-057",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 38,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "llm"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "provider-token"
+      }
+    ],
+    "message": "Policy \"provider-token\" (auth.upstream-oauth2) authenticates to an ai Upstream",
+    "hint": "an AIProvider's credentials alone authenticate to it",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 52,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  }
+]

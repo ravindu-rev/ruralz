@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -217,21 +218,90 @@ func TestBodyPhase(t *testing.T) {
 		t.Errorf("onRequestBody result %+v, want an allow over amount 250", res)
 	}
 	for _, gate := range []error{filter.ErrTooLarge, filter.ErrBudget} {
-		res := f.Handle(t.Context(), phase.OnRequestBody, exchange(vars(t), &failingBody{err: gate}))
+		res := f.Handle(t.Context(), phase.OnRequestBody, exchange(vars(t), &filtertest.Message{DecodedErr: gate}))
 		if res.Outcome != filter.CannotDecide || !errors.Is(res.Err, gate) {
 			t.Errorf("gate %v: result %+v", gate, res)
 		}
 	}
+	if len(rec.denies) != 0 {
+		t.Errorf("denials %v, want none for a body the gate refused", rec.denies)
+	}
 }
 
-// failingBody is a request message whose decoded body fails with err.
-type failingBody struct {
-	filtertest.Message
-	err error
+// bundleEnv is env for a Policy whose module came as a policy artifact, with
+// readsBody as the config declares it, subscribed to the Phases the registry
+// gives it for that.
+func bundleEnv(tb testing.TB, module string, readsBody bool, rec *decisions) filter.BuildEnv {
+	tb.Helper()
+	cfg := &v1alpha1.AuthzOPAConfig{Bundle: "registry.example/p@sha256:" + strings.Repeat("a", 64), Query: "data.ruralz.allow", ReadsBody: &readsBody}
+	ce, fs, err := check.New().Artifact(context.Background(), cfg, []hub.PolicyLayer{{MediaType: hub.MediaTypeRego, Title: "p.rego", Data: []byte(module)}})
+	if err != nil || len(fs) > 0 {
+		tb.Fatalf("Artifact: %+v, %v", fs, err)
+	}
+	phases := headersOnly
+	if readsBody {
+		phases = bodyOnly
+	}
+	e := env(tb, "package ruralz\nallow := true", nil, phases, rec)
+	e.Config, e.Engine = cfg, ce
+	return e
 }
 
-// Decoded returns the injected error.
-func (m *failingBody) Decoded(context.Context) (expr.Value, error) { return nil, m.err }
+// TestReadsRequestJSON checks what the Filter says of itself to the snapshot
+// compiler: it reads the JSON of the request body when its inline module may,
+// or when the config declares it of a bundle, whatever the bundle then does.
+func TestReadsRequestJSON(t *testing.T) {
+	const reads, head = "package ruralz\nallow if input.request.body.ok", "package ruralz\nallow if input.request.method == \"GET\""
+	for name, tt := range map[string]struct {
+		env  filter.BuildEnv
+		want bool
+	}{
+		"inline module that reads it":        {env(t, reads, nil, bodyOnly, nil), true},
+		"inline module that does not":        {env(t, head, nil, headersOnly, nil), false},
+		"bundle that declares it":            {bundleEnv(t, reads, true, nil), true},
+		"bundle that declares it needlessly": {bundleEnv(t, head, true, nil), true},
+		"bundle that does not":               {bundleEnv(t, head, false, nil), false},
+	} {
+		if got := build(t, Factory{}, tt.env).ReadsRequestJSON(); got != tt.want {
+			t.Errorf("%s: ReadsRequestJSON() = %t, want %t", name, got, tt.want)
+		}
+	}
+}
+
+// TestBodyThatIsNotItsJSON checks a body that claims to be JSON and is not
+// strict JSON, which only an earlier Policy can have written: it cannot
+// decide, whatever the rule makes of a null body, inline and as a bundle. A
+// null body, an empty one or one of another media type, is the rule's to
+// judge.
+func TestBodyThatIsNotItsJSON(t *testing.T) {
+	// Each of the modules admits a request whose body it reads as null.
+	for name, module := range map[string]string{
+		"a deny rule":         "package ruralz\ndefault allow := false\nallow if not deny\ndeny if input.request.body.role == \"admin\"",
+		"a rule without body": "package ruralz\nallow if input.request.body == null",
+	} {
+		for kind, e := range map[string]func(rec *decisions) filter.BuildEnv{
+			"inline": func(rec *decisions) filter.BuildEnv { return env(t, module, nil, bodyOnly, rec) },
+			"bundle": func(rec *decisions) filter.BuildEnv { return bundleEnv(t, module, true, rec) },
+		} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				rec := &decisions{}
+				f := build(t, Factory{}, e(rec))
+				v := vars(t)
+				v.Request.Body = nil
+				if res := f.Handle(t.Context(), phase.OnRequestBody, exchange(v, nil)); res.Outcome != filter.Continue || rec.allows != 1 {
+					t.Fatalf("null body: %+v, want an allow", res)
+				}
+				res := f.Handle(t.Context(), phase.OnRequestBody, exchange(v, &filtertest.Message{DecodedErr: filter.ErrInvalidJSON}))
+				if res.Outcome != filter.CannotDecide || res.Code != "RZ-AUTH-015" || !errors.Is(res.Err, filter.ErrInvalidJSON) {
+					t.Errorf("result %+v, want cannot decide, RZ-AUTH-015", res)
+				}
+				if rec.allows != 1 || !slices.Equal(rec.denies, []string{"RZ-AUTH-015"}) {
+					t.Errorf("%d allows, denials %v, want the refusal counted", rec.allows, rec.denies)
+				}
+			})
+		}
+	}
+}
 
 // TestEvaluationErrorCannotDecide checks strict built-in errors: a
 // built-in's error cannot decide, 403 RZ-AUTH-015, its text free of the

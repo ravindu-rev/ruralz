@@ -48,7 +48,9 @@
 //	5 to 15 s   K = 8 waves: shard i of every client listener shuts down
 //	            at one uniformly random time within the i-th eighth of the
 //	            10 s jitter window, so its connections get GOAWAY, its idle
-//	            HTTP/1.1 ones close and its busy ones get Connection: close
+//	            HTTP/1.1 ones close and its busy ones get Connection: close;
+//	            over the same window the long-lived streams and sessions are
+//	            asked to end, each at one uniformly random time
 //	25 s        Drain deadline: every shard left shuts down, the remaining
 //	            work ends with RZ-RT-016 through the ending protocol
 //	            (retire.Holder.EndAll), the retirer closes and the
@@ -71,10 +73,19 @@
 // In Control mode the source is the Control Stream session, whose stop
 // sends a last Heartbeat with draining and closes the stream, before the
 // lock that lets another process open the node.id's one stream is
-// released. The going-away signals to long-lived connections, WebSocket
-// close 1001 and the SSE end, for which the Drain tracks hijacked
-// connections itself because Server.Shutdown ignores them, are Planned
-// (M3).
+// released.
+//
+// # Long-lived connections
+//
+// A stream or session outlives any window a Drain can wait for, and
+// Server.Shutdown neither ends one nor knows of a hijacked connection. So
+// the Node holds them in a registry of its own (stream.Registry), which the
+// Drain tells right after stop-accepting ([Config].GoAway): each one that
+// does not end by itself gets its protocol's goodbye at a random time of the
+// jitter window, an event stream a retry hint, a WebSocket close 1001, and
+// its client reconnects to another Node. Those that end by themselves, a
+// model's completion and a gRPC call, keep flowing. Whatever is still open at
+// the deadline ends with the rest of the work, by RZ-RT-016.
 //
 // # Parts
 //

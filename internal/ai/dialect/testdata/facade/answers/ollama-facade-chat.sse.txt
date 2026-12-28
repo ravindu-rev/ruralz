@@ -1,0 +1,27 @@
+stream true
+frame 0
+	data: {"id":"chatcmpl-42","object":"chat.completion.chunk","created":1790000030,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "", end false
+		output "Which lamp?", end false
+frame 1
+	data: {"id":"chatcmpl-42","object":"chat.completion.chunk","created":1790000030,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"The amber lamp"},"finish_reason":null}],"usage":null}
+		commits
+		output "The amber lamp", end false
+frame 2
+	data: {"id":"chatcmpl-42","object":"chat.completion.chunk","created":1790000030,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_b1","type":"function","function":{"name":"find_port","arguments":"{\"city\":\"amber\"}"}}]},"finish_reason":null}],"usage":null}
+		commits
+		output "", end false
+		output "find_port", end true
+		output "{\"city\":\"amber\"}", end false
+frame 3
+	data: {"id":"chatcmpl-42","object":"chat.completion.chunk","created":1790000030,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}
+frame 4
+frame 5
+	data: {"id":"chatcmpl-42","object":"chat.completion.chunk","created":1790000030,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[],"usage":{"prompt_tokens":26,"completion_tokens":30,"total_tokens":56,"prompt_tokens_details":{"cached_tokens":10,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}
+	data: [DONE]
+end
+content true, ended true, complete true, refused false
+stop tool "tool_calls"
+usage final: {Input:16 CacheRead:10 CacheWrite:0 ExtendedCacheWrite:0 Output:30 Reasoning:0 WebSearches:0 WebFetches:0}
+

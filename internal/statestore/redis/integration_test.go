@@ -70,29 +70,89 @@ func owner(t *testing.T, dep *redisserver.Deployment, key string) *redisserver.S
 	return nil
 }
 
+// liveEngine is the vector search that dep offers when it offers any.
+func liveEngine(dep *redisserver.Deployment) engine {
+	switch dep.Kind() {
+	case redisserver.Valkey9Search, redisserver.Valkey9SearchCluster, redisserver.Valkey9SearchSentinel:
+		return engineSearch
+	default:
+		return engineVectorSets
+	}
+}
+
+// liveDo runs a command that has to work on the server of its key.
+func liveDo(t *testing.T, dep *redisserver.Deployment, name, key string, args ...string) redisserver.Value {
+	t.Helper()
+	v, err := owner(t, dep, key).Do(t.Context(), append([]string{name, key}, args...)...)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return v
+}
+
+// liveRecord reads the Semantic Cache entry of v in k's partition.
+func liveRecord(t *testing.T, dep *redisserver.Deployment, k statestore.SemanticKey, v []float32) statestoretest.SemanticRecord {
+	t.Helper()
+	unit, name := statestoretest.UnitVector(v)
+	key, field := place(liveEngine(dep), &k, name)
+	if liveEngine(dep) == engineSearch {
+		at := liveDo(t, dep, "HGET", string(key), keys.FieldStored)
+		if r, ok := recordAt(k, name, unit, at.Str, liveDo(t, dep, "HGET", string(key), keys.FieldPayload).Str); ok {
+			return r
+		}
+	} else if at, sealed, ok := readAttributes(liveDo(t, dep, "VGETATTR", string(key), string(field)).Str); ok {
+		return statestoretest.SemanticRecord{Key: k, Name: name, Vector: unit, At: at, Sealed: sealed}
+	}
+	t.Fatal("no Semantic Cache entry to read")
+	return statestoretest.SemanticRecord{}
+}
+
+// livePut writes r as whoever can write to the State Store could.
+func livePut(t *testing.T, dep *redisserver.Deployment, r statestoretest.SemanticRecord) {
+	t.Helper()
+	key, field := place(liveEngine(dep), &r.Key, r.Name)
+	if liveEngine(dep) == engineSearch {
+		liveDo(t, dep, "HSET", string(key), keys.FieldVector, blobOf(r.Vector),
+			keys.FieldPartition, string(keys.AppendSemanticTag(nil, r.Key.Principal, r.Key.Partition)),
+			keys.FieldStored, strconv.FormatInt(r.At, 10), keys.FieldSize, "1", keys.FieldPayload, string(r.Sealed))
+		return
+	}
+	liveDo(t, dep, "VADD", string(key), "FP32", blobOf(r.Vector), string(field), "NOQUANT", "EF", "100", "SETATTR", attributesOf(r), "M", "16")
+}
+
 // liveHarness adapts a deployment to the conformance suite: real time,
 // keys read and tampered with through the redisserver admin client.
-func liveHarness(dep *redisserver.Deployment, opts Options) statestoretest.Harness {
+func liveHarness(t *testing.T, dep *redisserver.Deployment, opts Options) statestoretest.Harness {
+	t.Helper()
+	search, err := dep.VectorSearch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	var mu sync.Mutex
 	nodes := map[statestore.Driver]*skewClock{}
+	open := func(t *testing.T, o statestoretest.OpenOptions) statestore.Driver {
+		node := &skewClock{base: clock.Real()}
+		d := openLive(t, dep.Topology(), dep.URL(), statestore.Deps{Clock: node, MACKey: o.MACKey, Limits: o.Limits}, opts)
+		mu.Lock()
+		nodes[d] = node
+		mu.Unlock()
+		return d
+	}
 	return statestoretest.Harness{
 		Parallel: true,
-		Open: func(t *testing.T, o statestoretest.OpenOptions) statestore.Driver {
-			node := &skewClock{base: clock.Real()}
-			d := openLive(t, dep.Topology(), dep.URL(), statestore.Deps{Clock: node, MACKey: o.MACKey}, opts)
-			mu.Lock()
-			nodes[d] = node
-			mu.Unlock()
-			return d
-		},
+		Open:     open,
+		// Another Node of the Cell on the same deployment.
 		OpenPeer: func(t *testing.T, _ statestore.Driver, o statestoretest.OpenOptions) statestore.Driver {
-			// Another Node of the Cell on the same deployment.
-			node := &skewClock{base: clock.Real()}
-			d := openLive(t, dep.Topology(), dep.URL(), statestore.Deps{Clock: node, MACKey: o.MACKey}, opts)
-			mu.Lock()
-			nodes[d] = node
-			mu.Unlock()
-			return d
+			return open(t, o)
+		},
+		VectorSearch: search,
+		ReadSemantic: func(t *testing.T, _ statestore.Driver, k statestore.SemanticKey, v []float32) statestoretest.SemanticRecord {
+			t.Helper()
+			return liveRecord(t, dep, k, v)
+		},
+		WriteSemantic: func(t *testing.T, _ statestore.Driver, r statestoretest.SemanticRecord) {
+			t.Helper()
+			livePut(t, dep, r)
 		},
 		Advance: func(t *testing.T, _ statestore.Driver, by time.Duration) {
 			if err := clock.Real().Sleep(t.Context(), by); err != nil {
@@ -146,12 +206,18 @@ func liveHarness(dep *redisserver.Deployment, opts Options) statestoretest.Harne
 
 // TestIntegrationConformance runs the driver conformance suite on every
 // kind RURALZ_TEST_STATESTORE selects: Redis, Valkey, Dragonfly and
-// clusters run ruralz_v1.lua itself.
+// clusters run ruralz_v1.lua itself. The kinds with valkey-search run what
+// concerns the Semantic Cache, as those without it run the rest.
 func TestIntegrationConformance(t *testing.T) {
 	for _, k := range redisserver.Kinds(t) {
 		t.Run(string(k), func(t *testing.T) {
 			dep := redisserver.Start(t, k, redisserver.Options{})
-			statestoretest.RunConformance(t, liveHarness(dep, Options{}))
+			h := liveHarness(t, dep, Options{})
+			if liveEngine(dep) == engineSearch {
+				statestoretest.RunSemanticConformance(t, h)
+				return
+			}
+			statestoretest.RunConformance(t, h)
 		})
 	}
 }

@@ -1,0 +1,1 @@
+ruralz.yaml:38:7 error RZ-CFG-057 Upstream/llm spec.policies[name=drop-key]: Policy "drop-key" (headers) names the credential header "Authorization" on an ai Upstream (an AIProvider's credentials alone authenticate to it) (named in ruralz.yaml:61:16)

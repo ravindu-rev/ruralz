@@ -22,7 +22,8 @@
 //     check after the digest (nodePath).
 //   - ruralz-control: its Revision builder over a Control Store, with the
 //     definitions of the case, for a commit of a Git source, a push, and the
-//     objects of a namespace (controlPath). Each reports what the build
+//     objects of a namespace, applied in the version that is stored and in
+//     the one served beside it (controlPath). Each reports what the build
 //     records or the push answers.
 //
 // They report the same diagnostics for the stages all of them run. The
@@ -37,6 +38,19 @@
 // nodeOutcome). One built ruralz-control serves every case (deployment): it
 // reads their Environments from a Git repository, and answers a client that
 // sends their Bundles as an edit and as a push (builtControlPath).
+//
+// # apiVersions
+//
+// An entry of the corpus keeps the apiVersion it was added in, with its
+// outputs. What a release says of that apiVersion once it deprecates it is none
+// of them: the suite holds each run to the release's own tables for it
+// (suite.pins), and what is left to the corpus.
+//
+// TestGoldenConversion migrates the golden Bundles and the examples to
+// ruralz/v1beta1 and to ruralz/v1alpha1, on a pipeline that serves both, and
+// holds what the trees give to the same files. TestGoldenObjects has the
+// conversion webhook of ruralz-control do the same with their resources as
+// Kubernetes objects.
 //
 // # Regeneration
 //
@@ -65,6 +79,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diff"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 )
 
@@ -105,6 +120,10 @@ type suite struct {
 	// commands is the pipeline the ruralz bundle commands compile for
 	// themselves, compiled once for all of the suite's.
 	commands *pipeline.Pipeline
+	// preview is the pipeline of the ruralz bundle commands in a build that
+	// serves the milestone in progress, and with it every apiVersion that has
+	// a converter.
+	preview *pipeline.Pipeline
 	// node is the Node's: the same checks and compiler, and the worker
 	// default of a Node's activation.
 	node *pipeline.Pipeline
@@ -112,6 +131,7 @@ type suite struct {
 	// (standIns): the converter registry that deprecates an apiVersion and
 	// a field, and the second served apiVersion.
 	standIn, standInNode *pipeline.Pipeline
+	stands               *standIns
 	// control is what the paths of ruralz-control share.
 	control *control
 	// diff compares rendered states as ruralz bundle diff does.
@@ -136,19 +156,24 @@ func newSuite() (*suite, error) {
 		return nil, err
 	}
 	s := &suite{root: root, corpus: c, cel: compiler}
-	if s.cli, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: compiler, Workers: runtime.GOMAXPROCS(0)}); err != nil {
+	if s.cli, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: compiler, Workers: runtime.GOMAXPROCS(0)}); err != nil {
 		return nil, err
 	}
 	if s.commands, err = bundle.NewPipeline(bundle.Options{Clock: clocktest.New(cliEpoch())}); err != nil {
 		return nil, err
 	}
-	if s.node, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: compiler}); err != nil {
+	serving := milestone.Preview()
+	if s.preview, err = bundle.NewPipeline(bundle.Options{Clock: clocktest.New(cliEpoch()), Serving: &serving}); err != nil {
+		return nil, err
+	}
+	if s.node, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: compiler}); err != nil {
 		return nil, err
 	}
 	si, err := newStandIns()
 	if err != nil {
 		return nil, fmt.Errorf("stand-ins: %w", err)
 	}
+	s.stands = si
 	if s.standIn, err = pipeline.New(si.options(compiler, runtime.GOMAXPROCS(0))); err != nil {
 		return nil, err
 	}
@@ -189,15 +214,16 @@ func (s *suite) corpusPath(rel string) string { return s.path(corpus.Dir + "/" +
 func (s *suite) levels() []int { return []int{s.cli.HubIndex().Level()} }
 
 // readEnvironments returns the Environments of an environments file in file
-// order, failing t on any finding: the corpus and examples/control hold
-// only files that pass.
+// order, failing t on any finding but the warning of a deprecated apiVersion,
+// which each run that reads the file is held to (pins): the corpus and
+// examples/control hold only files that pass.
 func (s *suite) readEnvironments(t testing.TB, p *pipeline.Pipeline, file string) []string {
 	t.Helper()
 	envs, err := p.ReadEnvironments(context.Background(), environmentsSource(file))
 	if err != nil {
 		t.Fatalf("read %s: %v", file, err)
 	}
-	if ds := envs.Diagnostics(); len(ds) > 0 {
+	if ds := slices.DeleteFunc(envs.Diagnostics(), isVersionWarning); len(ds) > 0 {
 		t.Fatalf("%s:\n%s", file, texts(ds))
 	}
 	for _, name := range envs.FileOrder() {
@@ -221,26 +247,6 @@ func (s *suite) renders(t testing.TB, envFile string) []string {
 	return out
 }
 
-// entryBase splits an entry name into its base and its number k: an
-// example's later entry is <example>-<k>, k counting from 1, and the first
-// one is <example> with k 0 (docs/engineering/03-testing-and-quality-
-// strategy.md "Golden tests").
-func entryBase(name string) (base string, k int) {
-	i := strings.LastIndexByte(name, '-')
-	if i <= 0 {
-		return name, 0
-	}
-	digits := name[i+1:]
-	if digits == "" || digits[0] == '0' || len(digits) > 6 || strings.Trim(digits, "0123456789") != "" {
-		return name, 0
-	}
-	k, err := strconv.Atoi(digits)
-	if err != nil {
-		return name, 0
-	}
-	return name[:i], k
-}
-
 // diffSuffix ends the base name of a diff entry, <example>-diff, whose to/
 // holds that example's Bundle.
 const diffSuffix = "-diff"
@@ -250,7 +256,7 @@ const diffSuffix = "-diff"
 // the entry, less the diff suffix for a diff entry, so the configuration
 // model's diff example reads "./shop-bundle".
 func toLocation(entry string) string {
-	base, _ := entryBase(entry)
+	base, _ := corpus.EntryBase(entry)
 	return "./" + strings.TrimSuffix(base, diffSuffix)
 }
 
@@ -274,7 +280,7 @@ func newest(es []*corpus.Entry, base string) *corpus.Entry {
 	var best *corpus.Entry
 	bestK := -1
 	for _, e := range es {
-		if b, k := entryBase(goldenName(e)); b == base && k > bestK {
+		if b, k := corpus.EntryBase(goldenName(e)); b == base && k > bestK {
 			best, bestK = e, k
 		}
 	}
@@ -288,7 +294,7 @@ func nextName(es []*corpus.Entry, base string) string {
 	if e == nil {
 		return base
 	}
-	_, k := entryBase(goldenName(e))
+	_, k := corpus.EntryBase(goldenName(e))
 	return base + "-" + strconv.Itoa(k+1)
 }
 

@@ -4,6 +4,7 @@
 package jsonval
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -110,6 +111,103 @@ func (e *Encoder) Append(dst []byte, v any) ([]byte, error) {
 	dst, err := e.value(dst, v, 0)
 	e.release()
 	return dst, err
+}
+
+// Encode returns what Append writes for v, in a slice that is as long as that.
+// The memory of the slice is taken from b before it is, held is how much, and an
+// error of b is returned as it is. Text over the output limit is refused before
+// anything is reserved. The sort scratch, which only the orders that sort need,
+// is not counted.
+func (e *Encoder) Encode(v any, b Budget) (data []byte, held int64, err error) {
+	e.limit = math.MaxInt
+	if e.Options.MaxBytes > 0 {
+		e.limit = e.Options.MaxBytes
+	}
+	n, err := e.size(v, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	held = AllocSize(int64(n), false)
+	if err := b.Reserve(held); err != nil {
+		return nil, 0, err
+	}
+	if data, err = e.Append(make([]byte, 0, n), v); err != nil {
+		b.Release(held)
+		return nil, 0, err
+	}
+	return data, held, nil
+}
+
+// size returns how many bytes value appends for v, or ErrOutputTooLarge when they
+// are more than the output limit.
+func (e *Encoder) size(v any, depth int) (n int, err error) {
+	switch x := v.(type) {
+	case string:
+		n = EscapedLen(x) + len(`""`)
+	case []any:
+		if x == nil {
+			n = len("null")
+			break
+		}
+		if n = len("[]") + max(len(x)-1, 0); depth >= maxEncodeDepth {
+			return 0, ErrDepth
+		}
+		for _, element := range x {
+			more, err := e.size(element, depth+1)
+			if n += more; err != nil || n > e.limit {
+				return n, cmp.Or(err, ErrOutputTooLarge)
+			}
+		}
+	case *Object:
+		if x == nil {
+			n = len("null")
+			break
+		}
+		if n = len("{}") + max(len(x.members)-1, 0); depth >= maxEncodeDepth {
+			return 0, ErrDepth
+		}
+		for i := range x.members {
+			more, err := e.memberSize(x.members[i].Name, x.members[i].Value, depth)
+			if n += more; err != nil || n > e.limit {
+				return n, cmp.Or(err, ErrOutputTooLarge)
+			}
+		}
+	case map[string]any:
+		if x == nil {
+			n = len("null")
+			break
+		}
+		if n = len("{}") + max(len(x)-1, 0); depth >= maxEncodeDepth {
+			return 0, ErrDepth
+		}
+		for name, value := range x {
+			more, err := e.memberSize(name, value, depth)
+			if n += more; err != nil || n > e.limit {
+				return n, cmp.Or(err, ErrOutputTooLarge)
+			}
+		}
+	default:
+		if number, ok := v.(json.Number); ok && e.Options.Numbers == NumbersVerbatim {
+			n = len(number)
+			break
+		}
+		var text [32]byte
+		out, err := e.appendValue(text[:0], v, depth)
+		if err != nil {
+			return 0, err
+		}
+		n = len(out)
+	}
+	if n > e.limit {
+		return n, ErrOutputTooLarge
+	}
+	return n, nil
+}
+
+// memberSize returns how many bytes member appends for one, without its comma.
+func (e *Encoder) memberSize(name string, v any, depth int) (int, error) {
+	n, err := e.size(v, depth+1)
+	return EscapedLen(name) + len(`"":`) + n, err
 }
 
 // Encoder scratch bounds: position and key entries kept for reuse,
@@ -368,7 +466,16 @@ func AppendString(dst []byte, s string) ([]byte, error) {
 // appends the same bytes AppendString(dst, string(s)) does, without
 // converting s, so a caller decoding into reused scratch allocates nothing.
 func AppendStringBytes(dst, s []byte) ([]byte, error) {
-	dst = append(dst, '"')
+	dst, err := AppendEscaped(append(dst, '"'), s)
+	if err != nil {
+		return dst, err
+	}
+	return append(dst, '"'), nil
+}
+
+// AppendEscaped appends s as AppendStringBytes writes it between the quotes, so
+// a caller writes one string in pieces of whole characters.
+func AppendEscaped(dst, s []byte) ([]byte, error) {
 	start := 0
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -389,8 +496,38 @@ func AppendStringBytes(dst, s []byte) ([]byte, error) {
 		i++
 		start = i
 	}
-	dst = append(dst, s[start:]...)
-	return append(dst, '"'), nil
+	return append(dst, s[start:]...), nil
+}
+
+// EscapedLen returns the number of bytes that AppendString writes between the
+// quotes for s, a string that is valid UTF-8. It looks at eight bytes at a time
+// where none of them needs an escape.
+func EscapedLen[T ~string | ~[]byte](s T) int {
+	const ones, high = 0x0101010101010101, 0x8080808080808080
+	n := len(s)
+	for i := 0; i < len(s); {
+		end := len(s)
+		if end-i >= 8 {
+			t := s[i : i+8]
+			w := uint64(t[0]) | uint64(t[1])<<8 | uint64(t[2])<<16 | uint64(t[3])<<24 |
+				uint64(t[4])<<32 | uint64(t[5])<<40 | uint64(t[6])<<48 | uint64(t[7])<<56
+			control, quote, slash := w-ones*0x20, (w^ones*'"')-ones, (w^ones*'\\')-ones
+			if (control|quote|slash)&^w&high == 0 {
+				i += 8
+				continue
+			}
+			end = i + 8
+		}
+		for ; i < end; i++ {
+			switch c := s[i]; {
+			case c == '"', c == '\\', c == '\b', c == '\t', c == '\n', c == '\f', c == '\r':
+				n++
+			case c < 0x20:
+				n += len(`\u0000`) - 1
+			}
+		}
+	}
+	return n
 }
 
 // appendEscape appends the escape of an ASCII byte AppendString escapes:

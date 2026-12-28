@@ -15,10 +15,11 @@ import (
 )
 
 // TestParseTree checks typing, styles and positions: keys and values carry
-// 1-based lines and code-point columns.
+// 1-based lines and code-point columns. An apiVersion is a string like any
+// other to the parser.
 func TestParseTree(t *testing.T) {
 	src := "# head\n" +
-		"apiVersion: ruralz/v1alpha1\n" +
+		"apiVersion: test/v1\n" +
 		"kind: Route\n" +
 		"metadata:\n" +
 		"  name: \"shop\"\n" +
@@ -43,7 +44,7 @@ func TestParseTree(t *testing.T) {
 	if len(diags) != 0 || len(docs) != 1 {
 		t.Fatalf("diagnostics %q, %d documents", codes(diags), len(docs))
 	}
-	want := `{apiVersion@2:1:s:"ruralz/v1alpha1"@2:13,kind@3:1:s:"Route"@3:7,` +
+	want := `{apiVersion@2:1:s:"test/v1"@2:13,kind@3:1:s:"Route"@3:7,` +
 		`metadata@4:1:{name@5:3:s:"shop"@5:9},` +
 		`spec@6:1:{port@7:3:i:777@7:9,ratio@8:3:f:0.5@8:10,on@9:3:s:"yes"@9:7,é@10:3:s:"ü"@10:6,` +
 		`tagged@11:3:s:"0777"@11:11,empty@12:3:n@12:9,` +

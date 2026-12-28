@@ -1,0 +1,1 @@
+extra.yaml:5:3 error RZ-CFG-005 AIProvider/api-key-alone spec.baseUrl: a bedrock provider without credentials.sigv4 needs a baseUrl, since nothing names its AWS Region (such as https://bedrock-runtime.eu-central-1.amazonaws.com)

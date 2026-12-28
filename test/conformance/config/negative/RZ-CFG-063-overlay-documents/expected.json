@@ -1,0 +1,20 @@
+[
+  {
+    "code": "RZ-CFG-063",
+    "severity": "error",
+    "file": "overlays/prod/documents.yaml",
+    "line": 9,
+    "column": 7,
+    "resource": {
+      "kind": "Policy",
+      "name": "graph-limits"
+    },
+    "path": [
+      "spec",
+      "config",
+      "trustedDocuments"
+    ],
+    "message": "file \"graphql/trusted.json\" is not in the Bundle",
+    "environment": "prod"
+  }
+]

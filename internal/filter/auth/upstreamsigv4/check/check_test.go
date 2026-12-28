@@ -142,3 +142,125 @@ func TestRuleErrorsUnwrap(t *testing.T) {
 		t.Error("a valid config has a problem")
 	}
 }
+
+// TestCheckAIProvider: the credentials.sigv4 of an AIProvider follows the
+// credential source rules of a Policy's config
+// (docs/architecture/02-configuration-model.md "AIProvider"), reported on
+// the AIProvider at spec.credentials.sigv4 with its own field names, source
+// for credentials among them; ProviderProblem refuses the first of them
+// with the same text.
+func TestCheckAIProvider(t *testing.T) {
+	const at = "credentials.sigv4."
+	valid := func(source v1alpha1.SigV4Credentials, mods ...func(*v1alpha1.AISigV4)) *v1alpha1.AISigV4 {
+		c := &v1alpha1.AISigV4{Region: "eu-central-1", Source: source}
+		switch source {
+		case v1alpha1.SigV4CredentialsStatic:
+			c.AccessKeyID, c.SecretAccessKey = exampleKeyID, &v1alpha1.SecretValue{SecretRef: keyRef()}
+		case v1alpha1.SigV4CredentialsWebIdentity:
+			c.RoleARN = "arn:aws:iam::111122223333:role/bedrock"
+		default:
+		}
+		for _, m := range mods {
+			m(c)
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		name string
+		c    *v1alpha1.AISigV4
+		// want are "<field>: <message>" in order, @ standing for at.
+		want []string
+	}{
+		{"static", valid(v1alpha1.SigV4CredentialsStatic), nil},
+		{"static with a session token", valid(v1alpha1.SigV4CredentialsStatic, func(c *v1alpha1.AISigV4) {
+			c.SessionToken = &v1alpha1.SecretValue{SecretRef: tokenRef()}
+		}), nil},
+		{"web-identity", valid(v1alpha1.SigV4CredentialsWebIdentity), nil},
+		{"web-identity with a token file", valid(v1alpha1.SigV4CredentialsWebIdentity, func(c *v1alpha1.AISigV4) { c.WebIdentityTokenFile = "/var/run/token" }), nil},
+		{"instance-metadata", valid(v1alpha1.SigV4CredentialsInstanceMetadata), nil},
+		{"region", valid(v1alpha1.SigV4CredentialsInstanceMetadata, func(c *v1alpha1.AISigV4) { c.Region = "EU-Central-1" }), []string{
+			"region: @region " + ErrRegion.Error(),
+		}},
+		{"unknown source", valid("profile"), []string{
+			"source: @source is not a credential source this release serves",
+		}},
+		{"static without its keys", valid(v1alpha1.SigV4CredentialsStatic, func(c *v1alpha1.AISigV4) { c.AccessKeyID, c.SecretAccessKey = "", nil }), []string{
+			"accessKeyId: @accessKeyId is required by source static",
+			"secretAccessKey: @secretAccessKey is required by source static",
+		}},
+		{"static with a role and a token file", valid(v1alpha1.SigV4CredentialsStatic, func(c *v1alpha1.AISigV4) {
+			c.RoleARN, c.WebIdentityTokenFile = "arn:aws:iam::1:role/r", "/t"
+		}), []string{
+			"roleArn: @roleArn is not taken by source static",
+			"webIdentityTokenFile: @webIdentityTokenFile is not taken by source static",
+		}},
+		{"web-identity with keys and no role", valid(v1alpha1.SigV4CredentialsWebIdentity, func(c *v1alpha1.AISigV4) {
+			c.RoleARN, c.AccessKeyID = "", exampleKeyID
+			c.SecretAccessKey, c.SessionToken = &v1alpha1.SecretValue{SecretRef: keyRef()}, &v1alpha1.SecretValue{SecretRef: tokenRef()}
+		}), []string{
+			"accessKeyId: @accessKeyId is not taken by source web-identity",
+			"secretAccessKey: @secretAccessKey is not taken by source web-identity",
+			"sessionToken: @sessionToken is not taken by source web-identity",
+			"roleArn: @roleArn is required by source web-identity",
+		}},
+		{"instance-metadata with a role", valid(v1alpha1.SigV4CredentialsInstanceMetadata, func(c *v1alpha1.AISigV4) { c.RoleARN = "arn:aws:iam::1:role/r" }), []string{
+			"roleArn: @roleArn is not taken by source instance-metadata",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindAIProvider, Name: "bedrock"}, Object: &v1alpha1.AIProvider{Spec: v1alpha1.AIProviderSpec{
+				Dialect: v1alpha1.AIDialectBedrock, Credentials: &v1alpha1.AICredentials{SigV4: tc.c},
+			}}}
+			var got []string
+			Check(r, func(p diag.Path) diag.Location { return diag.Location{File: p.String()} }, func(d diag.Diagnostic) {
+				if d.Code != CodeConfig || d.Severity != diag.SeverityError || d.Resource == nil || *d.Resource != (diag.ResourceID{Kind: "AIProvider", Name: "bedrock"}) {
+					t.Errorf("diagnostic %+v, want an RZ-CFG-005 error of the AIProvider", d)
+				}
+				field, ok := strings.CutPrefix(d.Path.String(), "spec."+at)
+				if d.File != d.Path.String() || !ok {
+					t.Errorf("diagnostic at %s located %q, want it under spec.%s", d.Path, d.File, at)
+				}
+				got = append(got, field+": "+strings.ReplaceAll(d.Message, at, "@"))
+			})
+			if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Errorf("Check =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+			err := ProviderProblem(tc.c)
+			if len(tc.want) == 0 {
+				if err != nil {
+					t.Errorf("ProviderProblem = %v, want none", err)
+				}
+				return
+			}
+			_, text, _ := strings.Cut(tc.want[0], ": ")
+			if want := CodeConfig + ": " + strings.ReplaceAll(text, "@", at); err == nil || err.Error() != want {
+				t.Errorf("ProviderProblem = %v, want %s", err, want)
+			}
+		})
+	}
+	for name, creds := range map[string]*v1alpha1.AICredentials{"no credentials": nil, "an API key": {APIKey: &v1alpha1.SecretValue{SecretRef: keyRef()}}} {
+		r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindAIProvider, Name: "p"}, Object: &v1alpha1.AIProvider{Spec: v1alpha1.AIProviderSpec{Credentials: creds}}}
+		Check(r, nil, func(d diag.Diagnostic) { t.Errorf("%s: diagnostic %+v", name, d) })
+	}
+}
+
+// TestProviderConfig: an AIProvider signs for the service bedrock and its
+// Region, over the body, with the fields its source takes.
+func TestProviderConfig(t *testing.T) {
+	key, token := &v1alpha1.SecretValue{SecretRef: keyRef()}, &v1alpha1.SecretValue{SecretRef: tokenRef()}
+	got := ProviderConfig(&v1alpha1.AISigV4{
+		Region: "eu-central-1", Source: v1alpha1.SigV4CredentialsStatic, RoleARN: "role", WebIdentityTokenFile: "file",
+		AccessKeyID: exampleKeyID, SecretAccessKey: key, SessionToken: token,
+	})
+	if got.Payload == nil || *got.Payload != v1alpha1.SigV4PayloadSigned {
+		t.Errorf("payload = %v, want signed", got.Payload)
+	}
+	got.Payload = nil
+	want := v1alpha1.AuthUpstreamSigV4Config{
+		Region: "eu-central-1", Service: "bedrock", Credentials: v1alpha1.SigV4CredentialsStatic, RoleARN: "role",
+		WebIdentityTokenFile: "file", AccessKeyID: exampleKeyID, SecretAccessKey: key, SessionToken: token,
+	}
+	if *got != want {
+		t.Errorf("ProviderConfig = %+v, want %+v", *got, want)
+	}
+}

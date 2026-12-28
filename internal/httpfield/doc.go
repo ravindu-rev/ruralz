@@ -3,7 +3,8 @@
 
 // Package httpfield holds the RFC 9110 field rules shared by the headers and
 // transform Policies, the request handler, the Upstream layer, the Response
-// Cache and the Plugin host, so that no two of them can drift.
+// Cache, the Plugin host and every reader of a Content-Type, so that no two of
+// them can drift.
 //
 // # Names and values
 //
@@ -45,6 +46,29 @@
 // [StripNamed] applies the options read from a header section to the
 // message's trailer section before it is forwarded.
 //
+// # Content
+//
+// [DropContent] removes the fields that describe the bytes of a message's content,
+// for one that gets another content.
+//
+// # Media types
+//
+// [MediaType] reads a value that is one well-formed media type (RFC 9110
+// section 8.3.1). Content-Type takes exactly one, but a peer can send several
+// lines, and any proxy on the way may join them into one line (section 5.3),
+// so [NamesMediaType] answers the same for both forms: one well-formed media
+// type decides by its type, and anything else, several lines, a list or a
+// malformed value, names a type when any part between two commas does, commas
+// inside quotes included, since another reader may take any of the parts.
+// [NamesOtherCharset] finds the media type of a body that some reader takes for
+// text in another charset than UTF-8, and [NamesCoding] the content that is not
+// the bytes a message carries.
+//
+// # Authorities
+//
+// [SameAuthority] compares the host and port that two fields name, such as those of
+// Host and Origin.
+//
 // # Query editor
 //
 // [Query] edits a raw query string without reordering or re-encoding the
@@ -52,7 +76,9 @@
 // space, "&" separates pairs and ";" is data, and the pairs it writes are
 // percent-encoded per RFC 3986 ([AppendQueryEscape]: every byte outside
 // the unreserved set, a space as %20). url.Values is not used because its
-// Encode reorders.
+// Encode reorders. A [QueryEdit] is a change of a query string by itself, for a
+// writer that says what it writes and leaves the writing to another. A [QueryText]
+// reads what a name or a value stands for without a copy of it.
 //
 // The package imports nothing outside the standard library.
 package httpfield

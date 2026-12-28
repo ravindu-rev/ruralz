@@ -14,53 +14,56 @@ import (
 // Tests for the response body rules other Policies share with the
 // transforms (rewrite.go), as auth.jwt-sign uses them.
 
-// TestBodyRewritable: no body is rewritten on a response that cannot have
-// content (HEAD, 1xx, 204, 304), on a 206 or on one with Content-Range,
-// under any casing of its key; any other response may be.
-func TestBodyRewritable(t *testing.T) {
+// TestResponseContent: a response cannot have content to a HEAD request or with
+// status 1xx, 204 or 304; one with status 206 holds part of a body, and no other,
+// whatever its Content-Range says.
+func TestResponseContent(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		status int
-		method string
-		header http.Header
-		want   bool
+		name             string
+		status           int
+		method           string
+		header           http.Header
+		content, partial bool
 	}{
-		{"200", http.StatusOK, http.MethodGet, nil, true},
-		{"500", http.StatusInternalServerError, http.MethodPost, nil, true},
-		{"204", http.StatusNoContent, http.MethodGet, nil, false},
-		{"304", http.StatusNotModified, http.MethodGet, nil, false},
-		{"100", http.StatusContinue, http.MethodGet, nil, false},
-		{"206", http.StatusPartialContent, http.MethodGet, nil, false},
-		{"Content-Range", http.StatusOK, http.MethodGet, http.Header{"Content-Range": {"bytes 0-1/2"}}, false},
-		{"content-range in lower case", http.StatusOK, http.MethodGet, http.Header{"content-range": {"bytes 0-1/2"}}, false},
-		{"HEAD", http.StatusOK, http.MethodHead, nil, false},
+		{"200", http.StatusOK, http.MethodGet, nil, true, false},
+		{"500", http.StatusInternalServerError, http.MethodPost, nil, true, false},
+		{"204", http.StatusNoContent, http.MethodGet, nil, false, false},
+		{"304", http.StatusNotModified, http.MethodGet, nil, false, false},
+		{"100", http.StatusContinue, http.MethodGet, nil, false, false},
+		{"206", http.StatusPartialContent, http.MethodGet, nil, true, true},
+		{"Content-Range", http.StatusOK, http.MethodGet, http.Header{"Content-Range": {"items 0-1/2"}}, true, false},
+		{"HEAD", http.StatusOK, http.MethodHead, nil, false, false},
 	} {
 		m := &filtertest.Message{Hdr: c.header, Code: c.status}
 		x := &filtertest.Exchange{MethodV: c.method, Msg: m}
-		if got := BodyRewritable(x, m); got != c.want {
-			t.Errorf("%s: BodyRewritable = %v, want %v", c.name, got, c.want)
+		if content, partial := HasContent(x, m), Partial(m); content != c.content || partial != c.partial {
+			t.Errorf("%s: HasContent = %v, Partial = %v; want %v and %v", c.name, content, partial, c.content, c.partial)
 		}
 	}
 }
 
-// TestJSONContent: exactly one Content-Type field line naming JSON.
+// TestJSONContent: a Content-Type that is one media type naming JSON, and no
+// content coding.
 func TestJSONContent(t *testing.T) {
 	for _, c := range []struct {
-		lines []string
-		want  bool
+		lines  []string
+		coding string
+		want   bool
 	}{
-		{[]string{"application/json"}, true},
-		{[]string{"application/problem+json; charset=utf-8"}, true},
-		{[]string{"text/plain"}, false},
-		{[]string{"application/json", "application/json"}, false},
-		{nil, false},
+		{[]string{"application/json"}, "", true},
+		{[]string{"application/problem+json; charset=utf-8"}, "identity", true},
+		{[]string{"application/json"}, "gzip", false},
+		{[]string{"text/plain"}, "", false},
+		{[]string{"application/json", "application/json"}, "", false},
+		{[]string{"application/json; x=1, text/plain"}, "", false},
+		{nil, "", false},
 	} {
-		h := http.Header{}
+		h := http.Header{"Content-Encoding": {c.coding}}
 		if c.lines != nil {
 			h["Content-Type"] = c.lines
 		}
 		if got := JSONContent(h); got != c.want {
-			t.Errorf("JSONContent(%q) = %v, want %v", c.lines, got, c.want)
+			t.Errorf("JSONContent(%q in %q) = %v, want %v", c.lines, c.coding, got, c.want)
 		}
 	}
 }

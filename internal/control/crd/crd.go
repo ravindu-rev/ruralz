@@ -70,6 +70,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
@@ -79,6 +80,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Timing and bounds of a CRD source, every one a target
@@ -143,6 +145,9 @@ type Builder interface {
 	// Stands reports whether last, the newest build of env that no push
 	// made, is what building source for it now would record again.
 	Stands(env fleet.Environment, last fleet.Build, source fleet.Source) (bool, error)
+	// Converters returns the converters of the apiVersions that a build reads
+	// now.
+	Converters() (*convert.Registry, error)
 	// Build builds, signs and records the Revision of each Environment of c,
 	// from which its promotion starts as for a commit, or records a failed
 	// build with the diagnostics of a Bundle that does not validate. It
@@ -195,8 +200,8 @@ type Options struct {
 	// Rand draws jitter; nil selects the math/rand/v2 global source. It is
 	// called from several goroutines at once.
 	Rand rand.Source
-	// Views check the objects of control kinds; nil is what this release
-	// serves, compiled for the first of them.
+	// Views check the objects of control kinds in the version they are read
+	// in; nil is the embedded schema of it, compiled for the first of them.
 	Views *schemaview.Set
 }
 
@@ -225,9 +230,8 @@ func New(o Options) *Watcher {
 		if o.Views != nil {
 			return o.Views, nil
 		}
-		// Compiling the schemas takes a while and only control kinds need
-		// them.
-		idx, err := schemaidx.Embedded()
+		// Compiling a schema takes a while and only control kinds need it.
+		idx, err := schemaidx.EmbeddedOf(v1alpha1.APIVersion)
 		if err != nil {
 			return nil, err
 		}

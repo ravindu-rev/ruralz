@@ -15,6 +15,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // FuzzValidate feeds arbitrary JSON resources to Validate: it never
@@ -40,7 +42,7 @@ func FuzzValidate(f *testing.F) {
 		if err != nil {
 			f.Fatal(err)
 		}
-		f.Add(data)
+		f.Add([]byte(versions.In(v1alpha1.APIVersion, string(data))))
 	}
 	f.Add([]byte(`{"kind": "Consumer", "spec": {"credentials": {"apiKeys": [{"name": "a", "secretRef": {"SENTINEL-key": ["SENTINEL-value"]}}]}}}`))
 	f.Add([]byte(`[]`))
@@ -50,11 +52,11 @@ func FuzzValidate(f *testing.F) {
 		"0e99999999999999999999", "-0.0E-9223372036854775809", "0e9223372036854775807",
 	} {
 		for _, src := range numberDocs(lit) {
-			f.Add([]byte(src))
+			f.Add([]byte(versions.In(v1alpha1.APIVersion, src)))
 		}
 	}
 	for _, tc := range keyedZeros() {
-		f.Add([]byte(tc.src))
+		f.Add([]byte(versions.In(v1alpha1.APIVersion, tc.src)))
 	}
 	v := testView(f)
 	small := smallGrid(f, v)

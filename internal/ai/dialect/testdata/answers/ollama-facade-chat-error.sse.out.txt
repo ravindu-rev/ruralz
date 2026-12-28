@@ -1,0 +1,13 @@
+frame 0 , commits
+0.0 assistant text text at choices[0].delta.content
+	text "The"
+	output "The", end false
+frame 1 
+failure pre_content, status 0, code "api_error"
+-1.0  other text message at error.message
+	text "an error was encountered while running the model: unexpected EOF"
+-1.1  other text type at error.type
+	text "api_error"
+content true, ended true, complete true, refused false
+stop error "api_error"
+usage none: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

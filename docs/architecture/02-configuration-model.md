@@ -48,7 +48,7 @@ Size and depth limits are configurable; exceeding one is RZ-CFG-001 and stops th
 
 The node budget counts the base files and the selected overlay's together, so the trees of one load stay bounded however many files hold them, and one file may use all of it: a rendered one-file Bundle at the resource limit averages up to 200 nodes per resource. The node past the budget is reported where it lies, counting the files in path order, the same for every worker count. The source text is every file a Bundle load reads, every `.ruralzignore` and the files of every overlay included, and an `--environments` file has a source and a node budget of its own. The resource limit bounds the base union, one overlay's documents, an `--environments` file and the rendered Bundle, and a depth limit above 10,000 counts as 10,000 in YAML as in JSON, so the parser's recursion stays bounded.
 
-A load also reads at most 20,000 configuration files and 1,000 `.ruralzignore` patterns across its files, each at most 4,096 bytes; substitution writes at most the source limit of text in one render, and a run reports at most 10,000 diagnostics, then one RZ-CFG-001 "too many diagnostics".
+A load also reads at most 20,000 configuration files and 1,000 `.ruralzignore` patterns across its files, each at most 4,096 bytes; substitution writes at most the source limit of text in one render, and a run reports at most 10,000 diagnostics, errors before warnings, then one RZ-CFG-001 "too many diagnostics". More errors than that stop the run. Warnings never do, nor do they fail a Bundle, however many there are: those past the cap are left out, and the RZ-CFG-001 that says so is a warning.
 
 The loader parses with Ruralz code in `internal/config/profile`, written for the YAML 1.2.2 productions ([source](https://yaml.org/spec/1.2.2/)) and checked against the YAML Test Suite and, in tests only, against `go.yaml.in/yaml/v3` ([ADR-0003](../adr/0003-configuration-format.md)). Where libyaml-based parsers read YAML otherwise, it follows YAML 1.2: tabs never indent, the lines of a quoted scalar or flow collection are indented past their block collection, a comment needs white space before it, and reserved directives are ignored. Schema validation, stage F of [Figure 3](#validation-and-diff-semantics), uses `github.com/santhosh-tekuri/jsonschema/v6`, whose `Vocabulary` API carries the `x-ruralz-*` keywords (foundation pack section 7).
 
@@ -84,7 +84,7 @@ References are by name within the rendered Bundle: a string for one target (`spe
 |---|---|---|
 | `Gateway`, `Route`, `Upstream`, `Policy`, `Consumer` | Bundle, delivered to Nodes | |
 | `Plugin` | Bundle, delivered to Nodes | |
-| `AIProvider`, `AIModel` | Bundle, delivered to Nodes | Planned (M3) |
+| `AIProvider`, `AIModel` | Bundle, delivered to Nodes | |
 | `Environment` | Control plane only, outside the Bundle; the CLI also reads it from `--environments` files and never sends it to Nodes | |
 | `Cluster` | Control plane only, outside the Bundle | |
 
@@ -101,24 +101,24 @@ The JSON Schema is the single source of truth. Seven custom annotation keywords,
 | `x-ruralz-cel` | CEL fields | Variables and result type for type-checking |
 | `x-ruralz-list` | Arrays | `map` (merged and diffed by a key, sorted), `orderedMap` (merged and diffed by a key, authored order kept), `set` (sorted, replaced whole), `atomic` (ordered, replaced whole) |
 | `x-ruralz-impact` | Any field | Diff impact: `routing`, `security`, `traffic`, `plugin`, `ai`, `metadata` |
-| `x-ruralz-since` | Any field | Schema level that added the field, for version skew |
+| `x-ruralz-since` | Any field | Schema level of the apiVersion that added the field, for version skew |
 | `x-ruralz-validations` | Objects, including Plugin `configSchema` | CEL rules over `self` |
 
 `orderedMap` is for keyed lists whose order carries meaning: `spec.policies` on every kind (list position orders Policies within a Filter class and scope), `AIModel.spec.candidates` (Provider Fallback order) and `Route.spec.composition.steps` (sequential order). Every other keyed list is an unordered `map`.
 
-The schema is published in two views generated from one source. The authoring view, used by editors and for raw source files, gives the `${VAR}` alternative (a string matching `^\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}$`) to every value that permits substitution and that the expression would otherwise fail: a non-string scalar, or a string constrained by an enum or a pattern. A Policy whose `spec.type` is a `${VAR}` expression matches no `config` dispatch branch in the authoring view, so its `config` is checked only in the rendered view after substitution. The rendered view is strict and validates after substitution. Both carry the same keywords.
+The schema of each apiVersion is published in two views generated from one source. The authoring view, used by editors and for raw source files, gives the `${VAR}` alternative (a string matching `^\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}$`) to every value that permits substitution and that the expression would otherwise fail: a non-string scalar, or a string constrained by an enum or a pattern. A Policy whose `spec.type` is a `${VAR}` expression matches no `config` dispatch branch in the authoring view, so its `config` is checked only in the rendered view after substitution. The rendered view is strict and validates after substitution. Both carry the same keywords.
 
-Keyword values have these shapes: `x-ruralz-ref` is the target kind as a string; `x-ruralz-secret` is `true`; `x-ruralz-cel` is `{"variables": [...], "result": "bool" | "string" | "int" | "dyn"}`, on a string field that also carries `minLength: 1`; `x-ruralz-list` is `{"type": ..., "key": ...}`, with `key` only for `map` and `orderedMap`; `x-ruralz-impact` is an array of classes, as in diff output; `x-ruralz-since` is an integer, omitted for level 0; `x-ruralz-validations` is an array of `{"rule": ..., "message": ...}`. The Go types in `pkg/config/v1alpha1` are the one source of both views, and the generated schema is the normative artifact ([Repository layout and conventions](../engineering/02-repository-layout-and-conventions.md#schema-generation-from-go-types)).
+Keyword values have these shapes: `x-ruralz-ref` is the target kind as a string; `x-ruralz-secret` is `true`; `x-ruralz-cel` is `{"variables": [...], "result": "bool" | "string" | "int" | "dyn"}`, on a string field that also carries `minLength: 1`; `x-ruralz-list` is `{"type": ..., "key": ...}`, with `key` only for `map` and `orderedMap`; `x-ruralz-impact` is an array of classes, as in diff output; `x-ruralz-since` is an integer, omitted for level 0; `x-ruralz-validations` is an array of `{"rule": ..., "message": ...}`. The Go types of an apiVersion's package, `pkg/config/v1alpha1` and, Planned (M3), `pkg/config/v1beta1`, are the one source of its two views, and the generated schema is the normative artifact ([Repository layout and conventions](../engineering/02-repository-layout-and-conventions.md#schema-generation-from-go-types)).
 
 Unknown fields outside labels and annotations are rejected with a nearest-match hint (RZ-CFG-006). Durations use Go syntax, byte sizes accept integers or Kubernetes quantities, and prices are decimal strings. The canonical form normalizes them (`90s` becomes `1m30s`, `10Mi` becomes `10485760`), so equivalent spellings never diff and floats never drift.
 
 ### Kubernetes mapping
 
-Mirrored CRDs cover all ten kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). A CRD group needs a dot, so CRDs use `ruralz.io/v1alpha1` and translate to the Bundle `ruralz/v1alpha1` by changing only the group; Bundles keep `ruralz/v1alpha1` (foundation pack section 2 Config unit row, section 7 ADR-0016 row and section 12). CRDs publish the rendered view; unconstrained string fields may still carry `${VAR}` for Ruralz Control to substitute. The CRDs are generated ([Kubernetes definitions](../engineering/02-repository-layout-and-conventions.md#kubernetes-definitions)), beside `deploy/crds/control-only-checks.md`, the list of the checks that admission cannot run and why.
+Mirrored CRDs cover all ten kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). A CRD group needs a dot, so CRDs use `ruralz.io/v1alpha1` and, Planned (M3), `ruralz.io/v1beta1`, which translate to the Bundle's `ruralz/v1alpha1` and `ruralz/v1beta1` by changing only the group; Bundles keep the group `ruralz` (foundation pack section 2 Config unit row, section 7 ADR-0016 row and section 12). CRDs publish the rendered view; unconstrained string fields may still carry `${VAR}` for Ruralz Control to substitute. The CRDs are generated ([Kubernetes definitions](../engineering/02-repository-layout-and-conventions.md#kubernetes-definitions)), beside `deploy/crds/control-only-checks.md`, the list of the checks that admission cannot run and why.
 
 | Aspect | Bundle form | CRD form |
 |---|---|---|
-| `apiVersion` | `ruralz/v1alpha1` | `ruralz.io/v1alpha1`, category `ruralz` |
+| `apiVersion` | `ruralz/v1alpha1`; `ruralz/v1beta1`, Planned (M3) | The same versions of the group `ruralz.io`, category `ruralz`. The API server stores every object in `ruralz.io/v1alpha1`, whichever version it is applied in |
 | `metadata.namespace` | Rejected | One namespace becomes one Bundle |
 | Other `metadata` | `name`, `labels`, `annotations` | The same three; what the API server, controllers and clients keep beside them, such as `managedFields`, `finalizers` and `ownerReferences`, is no part of the resource |
 | Overlays | One directory per Environment | None: the Environments of one namespace differ by their `variables` ([CRD sources](04-control-plane-and-gitops.md#crd-sources)) |
@@ -131,6 +131,8 @@ Mirrored CRDs cover all ten kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-cr
 | `Environment`, `Cluster` | Outside the Bundle | Cluster-scoped CRDs read only by Ruralz Control |
 
 Ruralz Control is the only Kubernetes controller in this path: it watches the CRDs, converts and assembles each bound namespace's objects into a Bundle and runs it through the same Revision pipeline as Git; `ruralzd` never reads CRDs (OQ-configuration-model-2). Each Environment, whose Clusters share one Revision, has one primary source, a Git path or one bound namespace ([Deployment topologies](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)). Mirrored CRDs expose every feature, so Gateway API ([source](https://gateway-api.sigs.k8s.io/implementations/)) is a later adapter.
+
+Planned (M3): an object is applied and read in either version, and one namespace MAY mix them; the API server converts through the [conversion webhook](04-control-plane-and-gitops.md#conversion-webhook) of Ruralz Control. The Revision is the same whichever version the objects were applied in, because Ruralz Control reads them as they are stored and the digest covers no `apiVersion`. The stored version is not one an author chose, so a build does not warn of it: once it is deprecated and the [Control Store version](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) serves its successor, Ruralz Control builds the objects in the successor, without RZ-CFG-025. The API server warns the client that names a deprecated version ([source](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definition-versioning/#version-deprecation)).
 
 A string spelled `yes`, `no`, `on` or `off` needs quotes in a file that `kubectl` applies: `kubectl` reads YAML 1.1, where the plain words are booleans ([source](https://yaml.org/type/bool.html)), and a Bundle reads them as strings.
 
@@ -223,7 +225,8 @@ spec:
       protocol: https              # required: http | https
       port: 8443                   # required
       http3: true                  # https only; adds UDP on the same port
-      proxyProtocol: false         # true requires PROXY protocol v2 on this listener; default false
+      http3AdvertisedPort: 443     # with http3: true only; the UDP port clients reach, sent in Alt-Svc; default port; Planned (M3: HTTP/3)
+      proxyProtocol: false         # true requires PROXY protocol v2 on this listener, not beside http3: true; default false
       hostnames: ["api.shop.example"]   # set
       tls:
         minVersion: "1.3"          # "1.2" | "1.3"; default "1.3"
@@ -247,6 +250,8 @@ spec:
     maxResponseBodyBytes: 10Mi     # default 10Mi; cap on one buffered response, and on a Route's step bodies together
     maxCompositionSteps: 16        # default 16; cap on composition.steps per Route
     maxBufferedBytes: 512Mi        # default 512Mi; Node-wide budget for all buffered bodies, decoded values included
+    maxChunkBytes: 1Mi             # default 1Mi, at least 32Ki; cap on one chunk of a stream, an event or a message
+    maxLongLivedPercent: 50        # default 50, 1 to 100; share of in-flight units that long-lived operations may hold
     maxPluginMemoryBytes: 1Gi      # Node-wide cap on aggregate Plugin memory; schema default 2Gi; WASM plugin system owns the value
   stateStore:
     driver: redis                  # memory | redis; default memory
@@ -258,7 +263,7 @@ spec:
     zones:                         # redis only; map keyed by host: a server host's failure zone, compared with RURALZ_ZONE
       - {host: valkey-0.state.internal, zone: eu-west-1a}
       - {host: 10.0.2.15, zone: eu-west-1b}
-    cache:                         # optional second redis connection, used only by the Response Cache
+    cache:                         # optional second redis connection, for the Response Cache and the Semantic Cache
       topology: standalone         # standalone | cluster | sentinel; default standalone
       url: {secretRef: {provider: env, name: RURALZ_SECRET_CACHE_URL}}   # required; same URL form as url
       tls:                         # the cache connection's own; same shape as stateStore.tls
@@ -269,25 +274,27 @@ spec:
 
 Each listener has its own `port`: two listeners on one `port`, or a listener on the admin port (`admin.port`, else its default 9901), are RZ-CFG-005 at stage H. A Node that still meets either at activation refuses the Revision with RZ-CFG-039 ([Data plane](03-data-plane.md#listeners-and-protocols)). An `https` listener needs `tls` with at least one certificate, and `tls` on an `http` listener, which ignores it, is RZ-CFG-005 too.
 
-`trustedProxies` and `listeners[].proxyProtocol` feed Security's [Client address](08-security-and-identity.md#ip-filtering-and-geoip) rule, which owns their semantics; a malformed CIDR is RZ-CFG-005. Every topology that puts Nodes behind a load balancer SHOULD set one or both, or `source.ip` is the balancer's address.
+`trustedProxies` and `listeners[].proxyProtocol` feed Security's [Client address](08-security-and-identity.md#ip-filtering-and-geoip) rule, which owns their semantics; a malformed CIDR is RZ-CFG-005, and so is `proxyProtocol: true` beside `http3: true`, since a QUIC connection carries no PROXY protocol header. Every topology that puts Nodes behind a load balancer SHOULD set one or both, or `source.ip` is the balancer's address.
 
 `stateStore.topology` selects `standalone`, `cluster` or `sentinel`. `url` uses the rueidis URL form ([source](https://github.com/redis/rueidis/blob/main/README.md)), `rediss://` outside loopback: `standalone` takes one endpoint, `rediss://[user:password@]host:port[/db]`; `cluster` takes a seed list, `rediss://host:port?addr=host:port&addr=host:port`; `sentinel` takes a sentinel seed list and the master set, `rediss://[user:password@]host:port[/db]?addr=host:port&master_set=name`, whose credentials authenticate to the primary and to the sentinels, a sentinel without a password taking them for its default user, and whose database is the primary's. A `standalone` URL names an endpoint that follows the primary through failover, such as a managed service's primary endpoint; the Node sets `ForceSingleClient`, so rueidis never guesses, and on a closed connection reconnects under Scalability's [reconnect pacing](11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes) and reloads its scripts. A `cluster` client reads the slot map from any seed with `CLUSTER SHARDS` on servers of version 8 and later, else `CLUSTER SLOTS`, follows `MOVED` and `ASK`, and refreshes the map after a redirect, a closed connection and every 10 s (target) through `ShardsRefreshInterval` ([source](https://github.com/redis/rueidis/blob/main/rueidis.go)), so promoted replicas and new shards need no Revision. A `sentinel` client asks the sentinels for the master set's primary, checks it with `ROLE`, and asks again on a `+switch-master` event, a closed sentinel connection and every 10 s (target) through `TopologyRefreshInterval` ([source](https://github.com/redis/rueidis/blob/main/sentinel.go)), so failovers need no Revision. A resolved URL that does not fit `topology`, such as `master_set` outside `sentinel`, a `sentinel` URL without it, `addr` under `standalone` or a database under `cluster`, is RZ-CFG-026 on the Node; one the transport rules refuse is RZ-CFG-042.
 
 `stateStore.url` is a `SecretValue` because Redis URLs often carry credentials; each Node resolves it, so each Region uses its own State Store under one Revision. `driver: redis` without `url` is RZ-CFG-005. Without `stateStore`, `ruralzd` reads `RURALZ_STATE_STORE_URL`, else uses `memory` and logs a warning at startup, because `memory` multiplies every Rate Limit and Quota by the Node count. Sketch comments give the schema defaults (target); [Body buffering and limits](#body-buffering-and-limits) enforces the limits.
 
-`stateStore.cache` is a second `redis` connection under the rules above, used only by the Response Cache, so cache entries never evict limit keys; its deployment runs `noeviction` or `volatile-ttl` ([Response caching](09-traffic-management-and-resilience.md#response-caching)). Without it the Response Cache shares the main one under Scalability's [shared-connection rules](11-scalability-and-distributed-state.md#distributed-caches), and each activation that combines `cache` with a limit Policy type logs a warning.
+`stateStore.cache` is a second `redis` connection under the rules above, used by the Response Cache and the Semantic Cache, and by nothing else, so cache entries never evict limit keys; its deployment runs `noeviction` or `volatile-ttl` ([Response caching](09-traffic-management-and-resilience.md#response-caching)), and `noeviction` once it holds a Semantic Cache ([Semantic Cache](06-ai-llm-gateway.md#semantic-cache)). Without it both caches share the main one under Scalability's [shared-connection rules](11-scalability-and-distributed-state.md#distributed-caches), and each activation that combines `cache` with a limit Policy type logs a warning.
 
 `stateStore.tls` and `stateStore.cache.tls` hold the client TLS settings of the main and of the cache connection, each its own, so a cleartext loopback cache can sit beside a TLS main connection: `caCertificate` verifies each server, cluster node and sentinel of the connection for the host the Node dials, instead of the system roots, and `clientCertificate` with `clientKey` is the certificate the Node presents to each. A block has no `sni`, since the servers of one deployment differ. Without its block a connection verifies `rediss://` servers against the system roots. A Node refuses a block beside a cleartext URL of its connection (RZ-CFG-042); `clientCertificate` without `clientKey`, or the reverse, is RZ-CFG-005. A rotated value reaches new connections only.
 
 `stateStore.zones` and `stateStore.cache.zones` map the server hosts of the main and of the cache connection to failure zones, each its own. An entry's `host` is a hostname or an IP literal, written as the URL names it or the topology announces it: a `standalone` endpoint, a cluster shard's primary in the slot map, or the primary the sentinels name; its `zone` is a name of 1 to 63 characters from `[a-z0-9-]`, the form of the Node's `RURALZ_ZONE` (foundation pack section 2). The State client labels each call's duration `same` when the server's zone equals the Node's, `cross` when they differ and `unknown` when either is missing ([State client](11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes)). An entry for a host the connection never dials has no effect, and a server whose host has no entry is `unknown`: neither is a finding, since URLs are secrets and cluster and sentinel hosts appear at run time. Hosts compare case-insensitively and IP literals in canonical form, so two entries naming one host, a `host` that is neither a hostname nor an IP literal, a `zone` outside its form, and `stateStore.zones` beside `driver: memory` are RZ-CFG-005.
 
-`telemetry.otlp.tls` holds the collector's TLS client settings; without it an `https` collector is verified against system roots, and an `http` one is a reported cleartext hop ([Observability](10-observability.md#telemetry-pipeline)). Beside an `http` endpoint, which ignores it, `telemetry.otlp.tls` is RZ-CFG-005. Authentication is OQ-observability-2.
+`telemetry.otlp.tls` holds the collector's TLS client settings; without it an `https` collector is verified against system roots, and an `http` one is a reported cleartext hop ([Observability](10-observability.md#telemetry-pipeline)). Beside an `http` endpoint, which ignores it, `telemetry.otlp.tls` is RZ-CFG-005. Authentication is OQ-observability-2. `telemetry.accessLog.when` selects the requests that get an access log record; one that calls an `AIProvider` gets its record whatever `when` selects ([Access logs](10-observability.md#access-logs)).
 
-[WASM plugin system](05-wasm-plugin-system.md) owns the value and the cap behavior of `limits.maxPluginMemoryBytes` (foundation pack section 8.11). `http3: true` is `Planned (M3)` and off in FIPS builds.
+[WASM plugin system](05-wasm-plugin-system.md) owns the value and the cap behavior of `limits.maxPluginMemoryBytes` (foundation pack section 8.11). `http3: true` is `Planned (M3: HTTP/3)`, and a Node in FIPS 140-3 mode refuses it with RZ-CFG-040. `http3AdvertisedPort`, from 1 to 65535, is for a balancer that maps another UDP port to the listener's: the `Alt-Svc` field advertises it ([Listeners and protocols](03-data-plane.md#listeners-and-protocols)), and on a listener without `http3: true`, which would ignore it, it is RZ-CFG-005.
+
+`limits.maxChunkBytes` caps one chunk of a stream: an SSE event, a WebSocket or gRPC message, a GraphQL event or an LLM chunk ([Streaming](03-data-plane.md#streaming)). A set value below 32 KiB (target), or above the stream share, 25% of `maxBufferedBytes` (target), is RZ-CFG-005; the default is lowered to that share where `maxBufferedBytes` is small, so an existing Bundle stays valid. `limits.maxLongLivedPercent` keeps WebSocket sessions, gRPC streams, SSE responses and GraphQL subscriptions from taking every in-flight unit of a Node ([Bounded resources](03-data-plane.md#bounded-resources)); a Cluster that serves only such traffic raises it to 100.
 
 ### Route
 
-Match criteria, Route-scoped Policies, and one or more Upstreams, directly or through composition, or a redirect; mirrors copy a Route's requests to other Upstreams.
+Match criteria, Route-scoped Policies, and one or more Upstreams, directly, through composition or, Planned (M3: gRPC and GraphQL), through a GraphQL supergraph, or a redirect; mirrors copy a Route's requests to other Upstreams.
 
 ```yaml
 kind: Route
@@ -333,6 +340,16 @@ spec:
     prefix: /v2/                   # at most one of path | prefix; prefix only on a prefix Route
     query: keep                    # keep | drop; default keep
     # locationExpression: CEL building the whole Location instead of scheme, host, path, prefix and query
+  graphql:                         # Planned (M3: gRPC and GraphQL); at least one of supergraph | operation
+    supergraph:                    # federation, instead of upstreams; exactly one of file | image
+      file: graphql/shop.supergraph.graphql   # with digest; Content pinned by digest
+      digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"
+    subgraphs:                     # required with supergraph; map keyed by name, the supergraph's own subgraph name
+      - {name: products, upstream: products}   # upstream required; an Upstream with protocol graphql
+    operation:                     # one fixed operation, so a REST client calls GraphQL; with supergraph or upstreams
+      document: 'query GetProduct($id: ID!) { product(id: $id) { id name } }'   # required; one query or mutation
+      variables: {id: request.pathParams.productId}   # map of variable name to CEL
+      target: product              # dot path into the result's data; default all of data
   timeout: 5s                      # whole-request deadline
 ```
 
@@ -340,20 +357,52 @@ Each step has exactly one of `path` or `pathExpression`; template captures reach
 
 A Route has exactly one of `upstreams`, `composition` and `redirect`, `redirect` sets at most one of `path` and `prefix`, and `locationExpression` excludes `scheme`, `host`, `path`, `prefix` and `query`: rules the schema states (RZ-CFG-005 at stage F). Stage H refuses with RZ-CFG-005 `mirrors` on a Route without `upstreams`, a `redirect.status` other than 301, 302, 307 or 308, a `redirect.host` that is not a DNS name or IP address, IPv6 in brackets, with an optional port from 1 to 65535, a `redirect.path` or `redirect.prefix` that holds `?` or `#` or that a literal step `path` refuses, and a `redirect.prefix` on a Route whose `match.path` is not a `prefix`; a mirror `upstream` that names no Upstream is RZ-CFG-009. [Mirroring](09-traffic-management-and-resilience.md#mirroring) and [Redirects](09-traffic-management-and-resilience.md#redirects) own what a mirror copies and how a redirect builds its `Location`.
 
-Two Routes with identical match criteria on a common listener are RZ-CFG-023, a Route without `listeners` being on every listener; other Route precedence belongs to [Data plane](03-data-plane.md#router). A `match.hosts` entry may start with one `*.` label, as in `*.shop.example`; any other `*` is RZ-CFG-005, and Data plane owns wildcard matching. `grpc` and `graphql` matching are `Planned (M3)`, `topic` `Planned (M4)`.
+`graphql`, Planned (M3: gRPC and GraphQL), makes `supergraph` a fourth choice beside `upstreams`, `composition` and `redirect`, and a Route whose `policies` attach an `ai.mcp` Policy, which answers every request itself, has none of the four ([MCP Server](06-ai-llm-gateway.md#mcp-server)). The schema then states that a Route has at most one of them, and stage H that a Route without `ai.mcp` has one and a Route with it none, both RZ-CFG-005.
+
+`graphql.supergraph` federates the subgraphs that `graphql.subgraphs` maps to `graphql` Upstreams ([Supergraph](07-multi-protocol.md#supergraph)): a supergraph that is missing, does not parse or needs what Ruralz does not support, a subgraph without an entry, an entry for a subgraph the supergraph does not name, and an entry whose Upstream speaks another protocol are RZ-CFG-062. `graphql.operation` sends one fixed query or mutation to the supergraph, or to the Route's `upstreams`, which are then `graphql` Upstreams ([Fixed operations](07-multi-protocol.md#fixed-operations)). These are RZ-CFG-005: a `document` that does not parse, holds no or more than one operation, or a subscription, uses a variable that it does not declare, or breaks the Route's [operation limits](07-multi-protocol.md#depth-complexity-and-persisted-queries); a `variables` name the operation does not declare, or a non-null variable without a default that has no entry; a `target` that is no dot path of [Transform Policies](03-data-plane.md#transform-policies); and an `operation` beside `composition`, `redirect` or an Upstream of another protocol. With a supergraph the document is also planned against it, at the online stage when the supergraph is an `image`.
+
+Two Routes with identical match criteria on a common listener are RZ-CFG-023, a Route without `listeners` being on every listener; other Route precedence belongs to [Data plane](03-data-plane.md#router). A `match.hosts` entry may start with one `*.` label, as in `*.shop.example`; any other `*` is RZ-CFG-005, and Data plane owns wildcard matching. `grpc` and `graphql` matching are `Planned (M3: gRPC and GraphQL)`, `topic` `Planned (M4)`. `match.graphql` reads a bounded prefix of the body before the Route is fixed ([Route selection by operation](07-multi-protocol.md#route-selection-by-operation)); every other criterion reads headers only.
 
 #### Body buffering and limits
 
-Every body streams unless something must read it whole. Buffering, whose AI triggers are `Planned (M3)`, takes two forms that fail differently:
+Every body streams unless something must read it whole. Buffering, whose gRPC and GraphQL triggers are `Planned (M3: gRPC and GraphQL)`, takes two forms that fail differently:
 
 | Form | Triggered by | Over a limit or out of budget |
 |---|---|---|
-| Gate: nothing is forwarded until the body is complete, so the response is still uncommitted | Steps: every `aggregate` step, since merging needs whole bodies, and any step with `target`, `select`, `rename` or `group` or read later through `steps`; the request body of a composition Route on which two or more steps may send it, since a streamed body is sent once ([Composition engine](03-data-plane.md#composition-engine)). CEL reading `request.body` or `response.body`. Policies: `authz.*` in `onRequestBody`, `validation.json-schema`, `transform.request` and `transform.response` whose `config` needs the body (`body`, `arrayOps[]`, `replace[]`, a `set[]` or `remove[]` entry with target `body`, or CEL reading a body; [Transform Policies](03-data-plane.md#transform-policies)), `ai.token-budget` and `ai.guardrail` outside `onChunk`, the request side of `ai.semantic-cache`, `auth.jwt-sign`, which signs into the Upstream response body ([JWT signing](08-security-and-identity.md#jwt-signing)), and `auth.upstream-sigv4` unless its `config.payload` is `unsigned`, since each attempt signs the SHA-256 of its body ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). An `ai` Upstream, which parses the request. A Plugin with `onRequestBody` or `onUpstreamResponseBody` in `phases` | Always before commit: 413 for the request body; a failed step, decided by `optional`; 502 for another response body; 503 with an `RZ-RT-<NNN>` code when the Node budget is spent |
-| Tee: a copy is kept while the body streams on to the client | The store side of `cache` (Response Cache) and `ai.semantic-cache`, including a streamed SSE completion | Stops copying, skips the store, keeps streaming and increments `ruralz_cache_store_skipped_total` for `cache` or `ruralz_ai_semantic_cache_store_skipped_total` for `ai.semantic-cache` ([Observability](10-observability.md); a `buffer_budget` reason for the latter is proposed there) |
+| Gate: nothing is forwarded until the body is complete, so the response is still uncommitted | Steps: every `aggregate` step, since merging needs whole bodies, and any step with `target`, `select`, `rename` or `group` or read later through `steps`; the request body of a composition Route on which two or more steps may send it, since a streamed body is sent once ([Composition engine](03-data-plane.md#composition-engine)). CEL reading `request.body` or `response.body`. Policies: `authz.*` in `onRequestBody`, `validation.json-schema`, `validation.graphql`, `transform.request` and `transform.response` whose `config` needs the body (`body`, `arrayOps[]`, `replace[]`, a `set[]` or `remove[]` entry with target `body`, or CEL reading a body; [Transform Policies](03-data-plane.md#transform-policies)), `ai.token-budget` and `ai.guardrail` outside `onChunk`, the request side of `ai.semantic-cache`, `auth.jwt-sign`, which signs into the Upstream response body ([JWT signing](08-security-and-identity.md#jwt-signing)), and `auth.upstream-sigv4` unless its `config.payload` is `unsigned`, since each attempt signs the SHA-256 of its body ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). An `ai` Upstream, which parses the request and, behind `surface: openai`, translates a response that does not stream as one document. A Route that takes GraphQL operations from its clients, to a `graphql` Upstream or a `graphql.supergraph`, which parses each, and a request whose operation the Router read to find its Route, whatever the Upstream ([Route selection by operation](07-multi-protocol.md#route-selection-by-operation)); a `graphql.operation` only where one of its `variables` reads `request.body`. A gRPC call the Node treats as unary, whose messages are one body each ([Method types](07-multi-protocol.md#method-types-retries-and-balancing)), and a request or a call it transcodes ([HTTP/JSON transcoding](07-multi-protocol.md#httpjson-transcoding-and-reflection)). `ai.mcp`, which parses each JSON-RPC message and returns each tool's response as one result. A Plugin with `onRequestBody` or `onUpstreamResponseBody` in `phases` | Always before commit: 413 for the request body; a failed step, decided by `optional`; 502 for another response body; 503 with an `RZ-RT-<NNN>` code when the Node budget is spent |
+| Tee: a copy is kept while the body streams on to the client | The store side of `cache` (Response Cache) and `ai.semantic-cache`, including a streamed SSE completion | Stops copying, skips the store, keeps streaming and increments `ruralz_cache_store_skipped_total` for `cache` or `ruralz_ai_semantic_cache_store_skipped_total` for `ai.semantic-cache` ([Observability](10-observability.md)) |
 
-Limits count bytes after content decoding. A body decoded into Go values for CEL (`request.body`, `response.body`, `steps[].body`) or for a merge is charged at the size of the values the decoder builds, about 3 times the raw size for typical JSON and up to about 21 times for degenerate arrays (hypothesis), and fails as oversized above 4 times the raw limit it arrived under (target), so dense bodies fail well below the raw limit. The merged aggregate output is one more copy, capped as the client response by `maxResponseBodyBytes`.
+Limits count the bytes a message carries: the Node decodes no content coding, and a body in one is neither JSON nor text to it. Where something reads a response body whole, or an `onChunk` Policy the events of one, every leg of the Route therefore asks for a response that the Node can read, with `Accept-Encoding: identity` in place of the client's and without the client's `Accept-Charset`, `Range`, `If-Range` and `A-IM`. Passed on, any of them would let the client choose a form of the response in which a Policy finds nothing to take out. The client gets the whole response uncompressed instead, as a server may ignore a `Range` ([source](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2)) and a response in no content coding suits every `Accept-Encoding` that does not exclude it ([source](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3)).
 
-A step without `maxBodyBytes` gets an equal share of what `maxResponseBodyBytes` leaves after explicit values, so a Route's step bodies together fit in one `maxResponseBodyBytes`; explicit values that break this are RZ-CFG-032. Per request, raw buffering is at most `maxRequestBodyBytes` plus twice `maxResponseBodyBytes` (step bodies, then the response): 30 MiB with the proposed defaults, 150 MiB counting decoded values (target). Across requests, all of it is reserved from `maxBufferedBytes`, one budget per Node: a gate that cannot reserve gets the 503 above, whose code [Data plane](03-data-plane.md) owns, and a tee skips the store.
+The Node decodes a body only where something reads its values: one that is whole for another reason, such as a signature, a guardrail or the decoder of its protocol, takes no memory for them.
+
+A body decoded into Go values, for CEL (`request.body`, `response.body`, `steps[].body`), JSON Schema, a policy engine or a merge, also has a limit of decoded values: it fails as oversized above 4 times the raw limit it arrived under (target). This limit counts a fixed cost for each value, the same with every Go version and on every platform, so dense bodies fail well below the raw limit. `maxBufferedBytes` counts the memory that the values take instead, at the peak of the decode: the tables and arrays that the decoder outgrows are part of it, and so are, for the strict JSON check, 8 bytes for each member name in the objects that are open at one time, to find one that repeats. For each byte of a body, as the tests of `internal/jsonval` measure with Go 1.27 on a 64-bit platform:
+
+| Body | Cost | Memory | Memory of the longest body that passes |
+|---|---|---|---|
+| Long strings | 1.0 | 1.1 | 1.1 times the raw limit (target) |
+| Typical API documents | 2.7 to 3.7 | 4.6 to 6.4 | 4.6 to 6.4 times the raw limit (target) |
+| One object of many short names | 6.1 | 14 | 9 times the raw limit (target) |
+| List of objects of ten numbers | 9.1 | 14 | 6 times the raw limit (target) |
+| List of objects of one number | 14 | 48 | 14 times the raw limit (target) |
+| List of one-digit numbers | 17 | 24 | 6 times the raw limit (target) |
+| List of empty objects, the highest cost | 21 | 27 | 5 times the raw limit (target) |
+| Objects of one member nested in each other, the most memory | 16 | 67 | 17 times the raw limit (target) |
+
+The merged aggregate output is one more copy, capped as the client response by `maxResponseBodyBytes`. A federated GraphQL operation follows the same rule on both sides: what its request becomes ([What a request becomes](07-multi-protocol.md#what-a-request-becomes)), and what the engine makes of the subgraphs' answers ([Results](07-multi-protocol.md#results)).
+
+A step without `maxBodyBytes` gets an equal share of what `maxResponseBodyBytes` leaves after explicit values, so a Route's step bodies together fit in one `maxResponseBodyBytes`; explicit values that break this are RZ-CFG-032. Per request, raw buffering is at most `maxRequestBodyBytes` plus twice `maxResponseBodyBytes` (step bodies, then the response): 30 MiB with the proposed defaults (target), and 170 to 220 MiB with the decoded values of typical JSON.
+
+Across requests, `maxBufferedBytes` is one budget per Node for whatever the Node builds from bodies, and memory is reserved before it is taken: a raw body as it arrives, its values while they are decoded, the arrays in which a Policy rewrites a body, what OPA and Cedar convert one into, a Plugin's body, a mirror's copy, and each copy that a request holds of a stored response. However many clients send whatever bodies at once, the live heap is thus at most what the Node holds without bodies plus this budget. A gate that cannot reserve gets the 503 above, whose code [Data plane](03-data-plane.md) owns, also in the middle of a decode, and a tee skips the store. An idle Node with the proposed defaults has room for any single body that passes its limits: with its text it takes at most 18 times the raw limit, and 35 times while OPA or Cedar read it (target), which is 350 MiB of the 384 MiB that gates may take ([Streaming](03-data-plane.md#streaming)).
+
+The budget leaves out:
+
+- garbage that the collector has yet to free, for which [Capacity planning](../operations/03-capacity-planning.md#formulas) sizes `GOMEMLIMIT`;
+- idle arrays of at most 64 KiB (target) each that wait in a pool for the next body;
+- one array per Node: a buffer that grows while the budget has no room for both its arrays keeps the smaller one until its bytes are copied, one buffer at a time;
+- what a CEL expression or a Rego policy computes while it runs, which its [cost limit](#limits) or its [deadline](08-security-and-identity.md#opa-and-cedar-schemas) bounds.
+
+Behind `surface: native`, an `ai` Upstream by itself reads a response whole only for an `AIModel` with `contentPolicyFallback: true`, and only one that does not stream ([Streaming](06-ai-llm-gateway.md#streaming)).
 
 ### Upstream
 
@@ -363,6 +412,7 @@ A target service: Endpoints or discovery, protocol, load balancing, health check
 kind: Upstream
 spec:
   protocol: http                   # required: http | grpc | graphql | websocket | kafka | nats | mqtt | ai
+  httpVersion: auto                # Planned (M3: HTTP/3); protocol http or graphql only: auto | h2c | http3; default auto
   endpoints:                       # required unless discovery or protocol ai; map keyed by address
     - address: "orders.shop.svc:8080"
       weight: 1                    # default 1; weight 0 is never picked while another Endpoint weighs more, and if every weight is 0 all weigh 1
@@ -374,6 +424,7 @@ spec:
   loadBalancing: {algorithm: ring-hash, hashKey: 'request.headers["x-user"]'}   # round-robin | least-request | ring-hash | random; default least-request
   healthCheck:
     active: {path: /healthz, interval: 10s, timeout: 2s, healthyThreshold: 2, unhealthyThreshold: 3}   # defaults /, 10s, 2s, 2, 3
+    # active.service: Planned (M3: gRPC and GraphQL); protocol grpc only; the service a grpc.health.v1 check names; default "", the whole server
     passive: {consecutiveErrors: 5, ejectionTime: 30s}   # defaults 5, 30s
     stallTimeout: 1s               # an attempt without response headers this long is stalled and its Endpoint suspect; default 1s
     pingTimeout: 5s                # an HTTP/2 connection whose ping goes unanswered this long is closed; default 5s
@@ -395,12 +446,24 @@ spec:
     handshakeTimeout: 2s           # bound of a TLS handshake; default 2s
   connectTimeout: 1s               # bound of a dial to an Endpoint, its addresses included; default 1s
   timeout: 3s
+  grpc:                            # Planned (M3: gRPC and GraphQL); protocol grpc, or http for reverse transcoding
+    descriptors: {file: protos/cart.binpb, digest: "sha256:e41febccc08cac6a976dee2d092b67e82e4498dd9d208d6ea4c981cc0b08a39d"}   # or image
+  websocket:                       # Planned (M3: WebSocket and SSE); protocol websocket only
+    mode: multiplex                # direct | multiplex; default direct
+    claims: [sub]                  # set of auth claims copied into the open envelope; multiplex only; default empty
+    writeTimeout: 30s              # bound of one blocked message write; default 30s
+    compression: false             # permessage-deflate on both hops; default false
+  graphql: {subscriptions: websocket}   # Planned (M3: gRPC and GraphQL); protocol graphql only: websocket | sse, how the service serves subscriptions; default websocket
   messaging: {topic: orders.created, key: "consumer.name"}   # kafka | nats | mqtt only; key is CEL
   ai: {surface: openai, models: [{name: support-chat}]}     # protocol ai only; surface openai | native; models is a map keyed by name
   policies: [{name: headers-internal}]   # orderedMap keyed by name; upstream-leg Policies
 ```
 
-`ai.models` replaces `endpoints` for `ai`, and `ring-hash` requires `hashKey`, a rule the schema states (RZ-CFG-005 at stage F). Kubernetes discovery watches the EndpointSlices of `service`, avoiding DNS TTL lag; `namespace` defaults to the Node's own, and `port` is the name of a port of the Service or the number its Pods listen on ([Kubernetes discovery](09-traffic-management-and-resilience.md#kubernetes-discovery)). `grpc`, `graphql`, `websocket` and `ai` are `Planned (M3)`; `kafka`, `nats`, `mqtt` and `messaging` `Planned (M4)`.
+`ai.models` replaces `endpoints` for `ai`, and `ring-hash` requires `hashKey`, a rule the schema states (RZ-CFG-005 at stage F). Kubernetes discovery watches the EndpointSlices of `service`, avoiding DNS TTL lag; `namespace` defaults to the Node's own, and `port` is the name of a port of the Service or the number its Pods listen on ([Kubernetes discovery](09-traffic-management-and-resilience.md#kubernetes-discovery)). `grpc` and `graphql` are `Planned (M3: gRPC and GraphQL)` and `websocket` is `Planned (M3: WebSocket and SSE)`; `kafka`, `nats`, `mqtt` and `messaging` are `Planned (M4)`.
+
+`grpc.descriptors`, a protobuf FileDescriptorSet, tells the Node which methods are unary and what the messages of calls hold, and carries the `google.api.http` annotations of transcoding ([HTTP/JSON transcoding](07-multi-protocol.md#httpjson-transcoding-and-reflection)). A set that a Node cannot read within the limits of [Descriptor sets](07-multi-protocol.md#descriptor-sets) is RZ-CFG-061, and so is a Route that transcodes to an Upstream without usable descriptors. The `websocket` object holds the settings of a session ([WebSocket](07-multi-protocol.md#websocket)). `grpc` under a `protocol` other than `grpc` or `http`, `websocket` under one other than `websocket`, `claims` without `mode: multiplex` and a zero `writeTimeout` are RZ-CFG-005.
+
+Three more fields each belong to some protocols. `httpVersion`, Planned (M3: HTTP/3), picks the HTTP version of the connections to an `http` or `graphql` Upstream ([Upstream HTTP versions](07-multi-protocol.md#upstream-http-versions)): `auto`, the default, is HTTP/1.1 in cleartext and what ALPN picks over TLS, `h2c` is HTTP/2 in cleartext with prior knowledge, and `http3` is HTTP/3 without a fallback to TCP. `healthCheck.active.service` names the service that the `grpc.health.v1` check of a `grpc` Upstream asks about, and `graphql.subscriptions` the transport on which a `graphql` Upstream serves subscriptions ([Subscriptions](07-multi-protocol.md#subscriptions)), both Planned (M3: gRPC and GraphQL). These are RZ-CFG-005: one of the three, set to another value than its default, under another `protocol`; `h2c` beside `tls`; `http3` without it; and a `healthCheck.active.path` other than `/` on a `grpc` Upstream, whose check has no path.
 
 Sketch comments give the schema defaults, the static defaults of [Deadlines](09-traffic-management-and-resilience.md#deadlines) (target); computed defaults, such as the Route `timeout` its protocol sets, stay out of the canonical form. `connectTimeout`, `tls.handshakeTimeout`, `healthCheck.stallTimeout` and `healthCheck.pingTimeout` bound the dial, the TLS handshake, stall detection and the HTTP/2 ping, whose expiries [Traffic management and resilience](09-traffic-management-and-resilience.md#health-checking-and-outlier-detection) defines. The breaker's guards are fixed values, not fields: at least 20 legs in a rolling 10 s window with at least 50% of them failed, and 3 probe successes to close (target; [Circuit breakers](09-traffic-management-and-resilience.md#circuit-breakers)).
 
@@ -426,7 +489,9 @@ spec:
 
 No Policy calls the State Store per chunk. `ai.token-budget` reserves in `onRequestBody`, guards the stream locally in `onChunk` and settles at `onLog`, as foundation pack section 8.9 fixes ([ADR-0014](../adr/0014-ai-api-surface.md)). An `AIModel` reachable from a Route with an `ai.token-budget` Policy and no `limits.maxOutputTokens` is RZ-CFG-034, which stage K checks from M1: a Route reaches the AIModels that the `ai.models` of each `ai` Upstream in its `upstreams` or composition steps name, and each such AIModel is reported once, at its `limits` or, without them, at the resource, with every Route whose effective chain holds an `ai.token-budget` Policy and reaches it as a related location. `quota` checks in `onRequestHeaders` and settles at `onLog`. `quota` defaults to `open` and `ai.token-budget` to `closed`, as registered.
 
-`slot` is the precedence key. `override`-class types default to the registry slot (all client authentication types share `auth`); additive types default to their own name, so they stack unless an author sets `slot` explicitly. In the registry, a Filter class is a position within a Phase, scopes G, R and U are Gateway, Route and Upstream, and slot `name` means the Policy's own name. `failureMode` is overridable only for non-security types: `auth.*` (including the upstream types), `authz.*` and `plugin` Policies with `filterClass` auth or authz are `closed` only, and `open` there is RZ-CFG-029. `headers` and `transform.*` run only in Phases their `config` uses. Registry defaults are materialized into the canonical form like schema defaults ([Canonical form and Revision](#canonical-form-and-revision)). How one Route accepts either JWT or an API key in the single `auth` slot is OQ-configuration-model-13.
+`slot` is the precedence key. `override`-class types default to the registry slot (all client authentication types share `auth`); additive types default to their own name, so they stack unless an author sets `slot` explicitly. In the registry, a Filter class is a position within a Phase, scopes G, R and U are Gateway, Route and Upstream, and slot `name` means the Policy's own name.
+
+`failureMode` is overridable only for non-security types: `auth.*` (including the upstream types), `authz.*` and `plugin` Policies with `filterClass` auth or authz are `closed` only, as is `ai.mcp`, which alone answers its Route, and `open` there is RZ-CFG-029. `headers` and `transform.*` run only in Phases their `config` uses. Registry defaults are materialized into the canonical form like schema defaults ([Canonical form and Revision](#canonical-form-and-revision)). How one Route accepts either JWT or an API key in the single `auth` slot is OQ-configuration-model-13.
 
 The registry below matches foundation pack section 10; its `type` strings are exact, and `rateLimit`, `rate-limit`, `apiKey`, `jwt`, `tokenBudget`, `ipfilter` and `geoip` are never valid spellings.
 
@@ -441,6 +506,7 @@ The registry below matches foundation pack section 10; its `type` strings are ex
 | `ratelimit` | admission | onRequestHeaders | G, R | `name` | open; either | |
 | `quota` | admission | onRequestHeaders, onLog | G, R | `name` | open; either | |
 | `validation.json-schema` | validation | onRequestBody | R | `validation` | closed; either | |
+| `validation.graphql` | validation | onRequestBody | G, R | `graphql` | closed; either | Planned (M3: gRPC and GraphQL) |
 | `cors` | cors | onRequestHeaders, onResponse | G, R | `cors` | closed; either | |
 | `cache` (Response Cache) | cache | onRequestHeaders, onResponse | R | `cache` | open; either | |
 | `headers` | transform | onRequestHeaders, onResponse; at U: onUpstreamRequest, onUpstreamResponseHeaders | G, R, U | `name` | closed; either | |
@@ -448,12 +514,15 @@ The registry below matches foundation pack section 10; its `type` strings are ex
 | `transform.response` | transform | onResponse; at U: onUpstreamResponseBody | G, R, U | `name` | closed; either | |
 | `auth.upstream-oauth2` | upstream-auth | onUpstreamRequest | U | `upstream-auth` | closed; closed only | |
 | `auth.upstream-sigv4` | upstream-auth | onUpstreamRequest | U | `upstream-auth` | closed; closed only | |
-| `ai.token-budget` | admission | onRequestBody, onChunk, onLog | G, R | `name` | closed; either | Planned (M3) |
-| `ai.semantic-cache` (Semantic Cache) | cache | onRequestBody, onResponse | R | `semantic-cache` | open; either | Planned (M3) |
-| `ai.guardrail` | validation | onRequestBody, onChunk, onResponse | G, R | `name` | closed; either | Planned (M3) |
+| `ai.token-budget` | admission | onRequestBody, onChunk, onLog | G, R | `name` | closed; either | |
+| `ai.semantic-cache` (Semantic Cache) | cache | onRequestBody, onResponse | R | `semantic-cache` | open; either | |
+| `ai.guardrail` | validation | onRequestBody, onChunk, onResponse | G, R | `name` | closed; either | |
+| `ai.mcp` | transform | onRequestHeaders, onRequestBody | R | `mcp` | closed; closed only | |
 | `plugin` | `filterClass` | The Plugin's `phases` | Scopes matching those Phases | `name` | closed; closed only for auth and authz classes | |
 
 The Semantic Cache has one switch: a Route caches only when it attaches an `ai.semantic-cache` Policy, which uses the selected AIModel's `cache.semantic` parameters; a model without them is never cached. The Prompt Cache is provider-side and configured on `AIModel`.
+
+`validation.graphql`, Planned (M3: gRPC and GraphQL), sets the operation limits, persisted-query rules and session bounds of Routes that serve GraphQL, whose defaults apply without it and to a request that the `when` of every such Policy leaves out ([Operation limits](07-multi-protocol.md#depth-complexity-and-persisted-queries)). It never counts for RZ-CFG-038, since the Response Cache stores only the answer to an operation that passed it. `ai.mcp` turns its Route into an MCP Server whose tools are other Routes ([MCP Server](06-ai-llm-gateway.md#mcp-server)).
 
 `authz.ip` allows or denies by CIDR on the client address (proxy handling: [Security and identity](08-security-and-identity.md)); `authz.geoip` by ISO 3166 country from a local MaxMind-format database, the file of the Node process setting `RURALZ_GEOIP_DATABASE_FILE` (foundation pack section 2), read with `github.com/oschwald/maxminddb-golang` (foundation pack section 7); a database is Node state, never a Revision's ([IP filtering and GeoIP](08-security-and-identity.md#ip-filtering-and-geoip)).
 
@@ -469,14 +538,14 @@ Each type's full `config` schema is authored by its feature document and registe
 | `quota` | `consumerQuota` (a Consumer quota with `unit: requests`), `key` (CEL; default `consumer.name`) |
 | `cache`, `ai.semantic-cache` | `key` (CEL; partitions entries, for example per Consumer) |
 | `headers` | `request` and `response`, each with `set[]` (`map` keyed by `name`), `add[]` (`atomic`) and `remove[]` (`set` of names); `set[]` and `add[]` entries have `name` and exactly one of `value` or `valueExpression` (CEL) |
-| `validation.json-schema` | `schema` (required): an inline JSON Schema draft 2020-12 document, an object or a boolean |
-| `ai.token-budget` | `consumerQuota` (a Consumer quota with `unit: tokens`) |
+| `validation.json-schema` | `schema` (required): an inline JSON Schema draft 2020-12 document, an object or a boolean. No body that is empty, in a content coding or not JSON matches one |
+| `ai.token-budget` | `consumerQuota` (a Consumer quota with `unit: tokens` or `currency`), unless it sets `limits[]` ([Registered from feature documents](#registered-from-feature-documents)) |
 | `auth.upstream-oauth2` | `tokenUrl`, `clientId`, `clientSecret` (`SecretValue`), `scopes` |
 | `plugin` | Whatever the Plugin's `configSchema` defines |
 
 A `headers` side applies `remove[]`, then `set[]` (one field line per name), then `add[]` (one more line); [Data plane](03-data-plane.md#headers-policy) owns its runtime. These are RZ-CFG-005: a name that is not an RFC 9110 token of at most 256 bytes (target), or that the Node manages (`host`, `content-length`, `expect`, the hop-by-hop fields, `traceparent`, `tracestate`); two entries of one list whose names are equal ignoring case; a `value` with a control byte other than a tab, a leading or trailing space or tab, or more than 8 KiB (target); an entry with neither a `value` nor a non-empty `valueExpression`; and more than 32 entries (target) across all lists of the Policy. Validation compiles a `validation.json-schema` `schema` as draft 2020-12 with `$ref` inside the document, `format` as an annotation and RE2 patterns, within 256 KiB and 1,024 applicator branches (target), else RZ-CFG-005.
 
-A `consumerQuota` that no Consumer in the Bundle defines with the matching `unit` is RZ-CFG-009. At runtime, when `consumer` is null, lacks the named quota or holds it with the other `unit`, the Policy rejects the request with 403 and an `RZ-RL` or `RZ-AI` code owned by the feature document. That is a decision, so it never uses `RZ-STS`. A Route that must also serve such callers guards the Policy with `when: 'consumer != null && "daily-tokens" in consumer.quotas'`.
+A Policy counts only certain units: `quota` counts `requests`, `ai.token-budget` counts `tokens` and `currency`. A `consumerQuota` that no Consumer in the Bundle defines with such a `unit` is RZ-CFG-009. At runtime, when `consumer` is null, lacks the named quota or holds it with a unit the Policy does not count, the Policy rejects the request with 403 and an `RZ-RL` or `RZ-AI` code owned by the feature document. That is a decision, so it never uses `RZ-STS`. A Route that must also serve such callers guards the Policy with `when: 'consumer != null && "daily-tokens" in consumer.quotas'`.
 
 #### Registered from feature documents
 
@@ -501,9 +570,19 @@ These fields are registered as their feature documents authored them, so each co
 | `ratelimit` | `limits[].when` (CEL bool; absent, the entry always applies), `config.cost` (CEL int; default `1`), `config.responseHeaders` (`ietf`, the default, or `none`) | More than 8 `limits[]` entries (target), two with equal `requests` and `window`, a `window` below 1 ms or not whole milliseconds, or `window` / `requests` below 1 µs, is RZ-CFG-005 | [Rate limiting](09-traffic-management-and-resilience.md#rate-limiting) |
 | `quota` | `config.cost` (CEL int; default `1`) | Schema only | [Quotas](09-traffic-management-and-resilience.md#quotas) |
 | `Consumer`, for `quota` and `ai.token-budget` | `quotas[].calendar` (`month`: the UTC calendar month), in place of `window` | Both or neither of `window` and `calendar`, or a `window` below 1 s or not whole seconds, is RZ-CFG-005 | [Quotas](09-traffic-management-and-resilience.md#quotas) |
+| `Consumer`, for `ai.token-budget` | `quotas[].unit: currency`, with `quotas[].currency` (ISO 4217) and `quotas[].amount` (a decimal string) in place of `limit` | `limit` beside `unit: currency`, `currency` or `amount` beside another unit, a field the unit needs missing, and an `amount` that is not a decimal above zero, with at most six decimals and at most 9,007,199,254.740991, the most millionths a JSON number counts exactly, are RZ-CFG-005 | [Shared and currency budgets](06-ai-llm-gateway.md#shared-and-currency-budgets) |
+| `ai.token-budget` | `config.limits[]` (`atomic`), in place of `consumerQuota`: each entry has exactly one of `tokens` (an integer) and `amount` (a decimal string, with its `currency`, ISO 4217), and exactly one of `window` and `calendar` (`month`). `config.key` (CEL string, with `limits` only) names the counter a request draws on; absent, all requests share one | These are RZ-CFG-005: both or neither of `consumerQuota` and `limits`, `key` without `limits`, an entry that breaks the rules on the left, `tokens` below 1, an `amount` that breaks the rule of a Consumer's `quotas[].amount`, a `window` below 1 s or not whole seconds, more than 8 entries (target), and two entries of one unit, or one currency, and one window. A currency that a reachable candidate has no price in is RZ-CFG-056 | [Shared and currency budgets](06-ai-llm-gateway.md#shared-and-currency-budgets) |
+| `validation.graphql` | `config.maxDepth` (integer; default 12 (target)), `config.maxAliases` (integer; default 30 (target)), `config.maxFields` (integer; default 1,000 (target)), `config.maxComplexity` (integer; default 5,000 (target)), `config.defaultListSize` (integer; default 10 (target)), `config.introspection` and `config.automaticPersistedQueries` (booleans; default `true`), `config.trustedDocuments` (`file` with `digest`, or `image`), `config.maxSessionOperations` (integer; default 20 (target)) and `config.sessionOperationsPerSecond` (integer; default 10 (target)) | An integer below 1, `maxAliases` below 0, and a `trustedDocuments` map that is no JSON object from the lower-case hexadecimal SHA-256 of a document to that document, or that holds a document which no Route with the Policy can run or the limits of one refuse, are RZ-CFG-005 | [Operation limits](07-multi-protocol.md#depth-complexity-and-persisted-queries) |
+| `Route` | `graphql.supergraph`, `graphql.subgraphs[]` and `graphql.operation` ([Route](#route)) | RZ-CFG-062 for the supergraph and its subgraphs, RZ-CFG-005 for the operation | [Engine](07-multi-protocol.md#engine), [Fixed operations](07-multi-protocol.md#fixed-operations) |
+| `Upstream` | `httpVersion`, `healthCheck.active.service`, `grpc.descriptors`, `graphql.subscriptions` and `websocket` ([Upstream](#upstream)) | RZ-CFG-061 for descriptors that cannot be read and a transcoding Route without usable ones, RZ-CFG-005 for the rest | [Upstream HTTP versions](07-multi-protocol.md#upstream-http-versions), [HTTP/JSON transcoding](07-multi-protocol.md#httpjson-transcoding-and-reflection), [Subscriptions](07-multi-protocol.md#subscriptions), [WebSocket](07-multi-protocol.md#websocket), [Health checking](09-traffic-management-and-resilience.md#health-checking-and-outlier-detection) |
+| `AIProvider` | `credentials.sigv4`, `credentials.oauth2`, `tokenEstimate`, `allowedBetas`, the cache-write and `longPrompt` prices of `pricing.models[]`, and `pricing.serverTools[]` ([AIProvider](#aiprovider)) | RZ-CFG-005; a `baseUrl` that is not `https` is RZ-CFG-058, and such a `credentials.oauth2.tokenUrl` RZ-CFG-037 | [Credentials and trust boundaries](06-ai-llm-gateway.md#credentials-and-trust-boundaries), [Authoritative usage and estimates](06-ai-llm-gateway.md#authoritative-usage-and-estimates), [Native passthrough](06-ai-llm-gateway.md#native-passthrough), [Cost tracking and attribution](06-ai-llm-gateway.md#cost-tracking-and-attribution) |
+| `AIModel` | `allowedRegions`, `limits.maxAttempts`, `captureContent` and `contentPolicyFallback` ([AIModel](#aimodel)) | A provider outside `allowedRegions` is RZ-CFG-059; a name outside 1 to 63 characters of `[a-z0-9-]` and a `maxAttempts` below 1 are RZ-CFG-005 | [Data residency routing](06-ai-llm-gateway.md#data-residency-routing), [Model routing](06-ai-llm-gateway.md#model-routing), [Provider Fallback](06-ai-llm-gateway.md#provider-fallback), [Content capture](10-observability.md#content-capture) |
+| `ai.semantic-cache` | `config.embedding` (required), with `provider` (required; an `AIProvider`), `model` (required), `dimensions` (required; the vector length, an integer) and `timeout`, default `2s` (target); `config.chargeHits` (boolean; default `false`) | A missing provider is RZ-CFG-009; one whose dialect has no embedding operation (`anthropic`, `bedrock`), `dimensions` below 1 or above 4,096 and a zero `timeout` are RZ-CFG-005 | [Semantic Cache](06-ai-llm-gateway.md#semantic-cache) |
+| `ai.guardrail` | `config.detectors[]` (required, at least one; `map` keyed by `name`), each exactly one of `pattern` (RE2), `denyList` (`set` of phrases) and `moderation` (`provider`, an `AIProvider`, and `model`, both required, with `timeout`, default `2s` (target)); `config.action` (`block`, the default, `redact` or `flag`); `config.streaming` (`incremental`, the default, or `buffer`): no `moderation` detector reads a streamed answer under `incremental`, so an operator who wants moderated streams sets `buffer`; `config.allow` (`set` of `inline-media`, `by-reference` and `server-tools`; default empty) | A missing provider is RZ-CFG-009; one whose dialect has no moderation operation (any but `openai` and `mistral`), a `pattern` over 1 KiB (target) or not valid RE2, a phrase that is empty or over 1 KiB (target), a zero `timeout`, more than 1,000 detectors (target), 32,768 RE2 instructions (target) of all patterns or 1 MiB (target) of all phrases, and `action: redact` beside a `moderation` detector, which returns no position to redact, are RZ-CFG-005 | [Guardrail hooks](06-ai-llm-gateway.md#guardrail-hooks), [Pattern and deny-list detectors](06-ai-llm-gateway.md#pattern-and-deny-list-detectors) |
+| `ai.mcp` | `config.serverName` (required), `config.instructions`, `config.tools[]` (required, at least one; `orderedMap` keyed by `name`), each with `route` (required), `method`, `description` (required), exactly one of `inputSchema` and `inputSchemaFrom`, and `outputSchema`; `config.allowOrigins` (`set` of serialized origins, or `*`; default empty) | A missing `route` is RZ-CFG-009; one that a request cannot match on headers alone is RZ-CFG-060; a schema that does not compile or whose root is not `type: object`, a body schema `inputSchemaFrom` cannot merge with the template captures, an `x-mcp-header` annotation MCP forbids, an origin no serialized origin can equal, a `method` that is no HTTP token or that the target Route's `match.methods`, when set, does not list, and a tool without `method` whose Route lists none or several are RZ-CFG-005 | [MCP Server](06-ai-llm-gateway.md#mcp-server) |
 | `transform.request`, `transform.response` | `config.body` (CEL; a top-level string written as its bytes, bytes as they are, another value as JSON), `config.contentType` (an RFC 9110 media type; default `application/json`), and `atomic` lists `config.set[]` (`target`: `header`, `query` or `path` (request only), or `body`; `name`, which target `path` takes none of; `valueExpression`, CEL), `config.remove[]` (`target`, `name`), `config.arrayOps[]` (`op`: `move`, `append` or `delete`; `from`; `to`) and `config.replace[]` (`path`, optional, else the raw body; `pattern`, `replacement`, `literal`) | These are RZ-CFG-005: a `pattern` over 1 KiB (target) or not valid RE2; a `contentType` that is not a media type; a body path with an empty segment, an unescaped `*` inside a longer segment or another backslash escape than `\.`, `\*` and `\\`, or a `to` holding `*`; a `move` or `append` without `from` and `to`, or a `delete` without `from` or with `to`; a header `name` that breaks the `headers` name rules above, a query `name` that is not an RFC 9110 token of at most 256 bytes (target), and `content-encoding` or a body digest field in a Policy that rewrites the body; a `set[]` entry with target `path` beside a `name` or another such entry, or a `remove[]` entry with target `path`; and more than 32 entries across the four lists (target) | [Transform Policies](03-data-plane.md#transform-policies) |
 
-Each field ships with its type, whose Planned cell in the registry names the milestone, and the `Consumer` fields with `auth.basic`, `auth.mtls` and `quota`. Until they register with their features, these fields leave their types' `config` open to unknown members: `auth.api-key` `config.query`; `ai.semantic-cache` `config.embedding`.
+Each field ships with its type, whose Planned cell in the registry names the milestone, and the `Consumer` fields with `auth.basic`, `auth.mtls`, `quota` and `ai.token-budget`; the `Route` row and `healthCheck.active.service`, `grpc.descriptors` and `graphql.subscriptions` of the `Upstream` row are Planned (M3: gRPC and GraphQL), its `websocket` Planned (M3: WebSocket and SSE) and its `httpVersion` Planned (M3: HTTP/3). `auth.api-key` `config.query`, not registered yet, leaves that type's `config` open to unknown members.
 
 ### Plugin
 
@@ -556,13 +635,18 @@ spec:
         uriSan: spiffe://acme.example/batch
   quotas:                          # map keyed by name
     - name: daily-tokens
-      unit: tokens                 # requests | tokens
+      unit: tokens                 # requests | tokens | currency
       limit: 2000000
       window: 24h                  # at least 1s, whole seconds; or calendar: month, the UTC calendar month
+    - name: monthly-spend
+      unit: currency               # currency and amount take the place of limit
+      currency: USD                # ISO 4217
+      amount: "250.00"             # decimal string above zero, at most six decimals
+      calendar: month
   tags: [partner, eu]              # set
 ```
 
-`basic` and `certificates` are registered from Security and identity, and `quotas[].calendar` from Traffic management and resilience ([Registered from feature documents](#registered-from-feature-documents)). API keys are stored as SHA-256 digests of high-entropy keys. A retrievable key uses `secretRef`; the Node hashes it at load and keeps only the hash in memory (foundation pack section 3, Consumer row). Because Consumers live in the Bundle, every key change is a new Revision; a runtime Consumer source is OQ-configuration-model-17.
+`basic` and `certificates` are registered from Security and identity, `quotas[].calendar` from Traffic management and resilience and the `currency` unit from AI/LLM gateway ([Registered from feature documents](#registered-from-feature-documents)). API keys are stored as SHA-256 digests of high-entropy keys. A retrievable key uses `secretRef`; the Node hashes it at load and keeps only the hash in memory (foundation pack section 3, Consumer row). Because Consumers live in the Bundle, every key change is a new Revision; a runtime Consumer source is OQ-configuration-model-17.
 
 ### AIProvider
 
@@ -572,10 +656,15 @@ One LLM provider account ([ADR-0014](../adr/0014-ai-api-surface.md)).
 kind: AIProvider
 spec:
   dialect: anthropic               # required: openai | anthropic | gemini | bedrock | mistral | ollama
-  baseUrl: https://api.anthropic.com   # default per dialect; required for ollama
-  credentials:                     # required except for ollama
+  baseUrl: https://api.anthropic.com   # https; default per dialect; required for ollama
+  credentials:                     # required except for ollama; exactly one of apiKey | sigv4 | oauth2
     apiKey: {secretRef: {provider: kubernetes, name: llm-keys, key: anthropic}}
-  region: us                       # used for data residency routing
+  region: us                       # where the provider processes data; compared with AIModel allowedRegions
+  allowedBetas: [interleaved-thinking-2025-05-14]   # set; values clients may send in the provider's beta header; default none
+  tokenEstimate:                   # scales the Node's local token estimates to this provider's tokenizer
+    ratio: "1.0"                   # decimal string; default "1.0"
+    models:                        # map keyed by model; a model's own ratio wins
+      - {model: claude-sonnet-4-5, ratio: "1.15"}
   pricing:                         # used for cost attribution
     currency: USD                  # required when pricing is set; ISO 4217
     version: "2026-09-01"          # required when pricing is set
@@ -584,9 +673,43 @@ spec:
         inputPerMillionTokens: "3.00"     # decimal strings: no float drift in diffs
         outputPerMillionTokens: "15.00"
         cachedInputPerMillionTokens: "0.30"
+        cacheWriteInputPerMillionTokens: "3.75"           # cache writes at the provider's default lifetime
+        extendedCacheWriteInputPerMillionTokens: "6.00"   # cache writes at its longer lifetime
+        longPrompt:                # the prices of a whole attempt once its input passes aboveTokens
+          aboveTokens: 200000
+          inputPerMillionTokens: "6.00"   # required, as is the output price; the cache prices are optional here too
+          outputPerMillionTokens: "22.50"
+          cachedInputPerMillionTokens: "0.60"
+    serverTools:                   # map keyed by tool
+      - {tool: web_search, perThousandCalls: "10.00"}     # web_search | web_fetch
 ```
 
-Prices are illustrative. Provider-reported usage is authoritative; pricing only converts it to currency.
+Prices and ratios are illustrative. Provider-reported usage is authoritative; pricing only converts it to currency ([Cost tracking and attribution](06-ai-llm-gateway.md#cost-tracking-and-attribution)). `baseUrl` defaults to the public API of its dialect: `https://api.openai.com`, `https://api.anthropic.com`, `https://generativelanguage.googleapis.com` and `https://api.mistral.ai`, and for `bedrock` the runtime endpoint of `credentials.sigv4.region`, such as `https://bedrock-runtime.eu-central-1.amazonaws.com`, under the domain of that Region's AWS partition. `ollama`, which has no public API, and `bedrock` without `sigv4`, which names no AWS Region, need a `baseUrl`, else RZ-CFG-005. A `baseUrl` that is not an `https` URL is RZ-CFG-058. A price that is not a decimal of zero or more, an `aboveTokens` below 1 and a `serverTools[]` `tool` whose calls the dialect's usage never reports are RZ-CFG-005: `openai` reports `web_search`, and `anthropic` both tools.
+
+`allowedBetas`, for the dialects `anthropic` and `openai` behind `ai.surface: native`, lists the values a client may send in `anthropic-beta` or `OpenAI-Beta`; the Node removes any other ([Native passthrough](06-ai-llm-gateway.md#native-passthrough)). Another dialect, and an entry that is empty or holds a comma, a space or a control byte, are RZ-CFG-005.
+
+`credentials` holds exactly one of `apiKey`, `sigv4` and `oauth2`, and may be left out only for `ollama`. `sigv4`, for `dialect: bedrock` only, signs each attempt with AWS Signature Version 4 for the service `bedrock`, its body included ([Credentials and trust boundaries](06-ai-llm-gateway.md#credentials-and-trust-boundaries)):
+
+```yaml
+credentials:
+  sigv4:
+    region: eu-central-1           # required; the AWS Region signed for
+    source: web-identity           # required: static | web-identity | instance-metadata
+    roleArn: arn:aws:iam::111122223333:role/ruralz-bedrock   # web-identity, required; the role assumed at AWS STS
+    # webIdentityTokenFile: web-identity; default /var/run/secrets/eks.amazonaws.com/serviceaccount/token
+    # accessKeyId, secretAccessKey (SecretValue): static, required; sessionToken (SecretValue): static
+```
+
+`source` and its fields follow the `config.credentials` rules of `auth.upstream-sigv4`: each source takes only its own fields and has the ones it requires. `oauth2`, for every dialect but `bedrock`, sends an access token as `Authorization: Bearer`, under the `config` fields, rules and codes of `auth.upstream-oauth2` ([Upstream authentication](08-security-and-identity.md#upstream-authentication)):
+
+```yaml
+credentials:
+  oauth2:
+    grantType: metadata-server     # client-credentials (default) | jwt-bearer | metadata-server | token-exchange
+    scopes: [https://www.googleapis.com/auth/cloud-platform]
+```
+
+`tokenEstimate` corrects the Node's estimate, never a charge ([Authoritative usage and estimates](06-ai-llm-gateway.md#authoritative-usage-and-estimates)); `ruralz ai calibrate` measures its ratios and prints them as `AIProvider` documents that hold nothing else, each in the `apiVersion` of its resource, so its output also serves as a file of an overlay. A break of these rules, or a ratio that is not a decimal above zero, is RZ-CFG-005.
 
 ### AIModel
 
@@ -602,13 +725,18 @@ spec:
       model: claude-sonnet-4-5     # required; provider model identifier
       weight: 1                    # weighted strategy only
       when: "ai.estimatedInputTokens < 100000"   # CEL; skip candidate when false
-  limits: {maxInputTokens: 32000, maxOutputTokens: 2048}
+  contentPolicyFallback: false     # true tries the next candidate when a provider refuses on content policy; default false
+  captureContent: false            # true records prompts and completions on spans, as guardrails left them; default false
+  limits: {maxInputTokens: 32000, maxOutputTokens: 2048, maxAttempts: 2}   # maxOutputTokens also lowers a client's larger cap; maxAttempts: provider attempts per request, at least 1
+  allowedRegions: [us, us-east-1]  # set; the Regions that may process this model's data; default: no check
   cache:
-    prompt: {mode: passthrough}    # passthrough | disabled; Prompt Cache
+    prompt: {mode: passthrough}    # passthrough | disabled; Prompt Cache; default passthrough
     semantic: {similarityThreshold: 0.92, ttl: 1h}   # Semantic Cache parameters; enabled per Route by ai.semantic-cache
 ```
 
-Under `fallback`, Provider Fallback follows list order; trigger classes belong to [AI/LLM gateway](06-ai-llm-gateway.md).
+Under `fallback`, Provider Fallback follows list order; trigger classes belong to [AI/LLM gateway](06-ai-llm-gateway.md). Under `weighted`, a candidate without `weight` counts as 1, and one of weight 0 is no first pick while another that can be asked weighs more. `strategy: cost` compares prices in one currency, so priced candidates in two currencies are RZ-CFG-056, as is a candidate without a price in the currency of a Token Budget on a Route that reaches the model. `limits.maxAttempts` caps a request's attempts over all candidates; without it, a Route with an `ai.token-budget` Policy allows 2 (target), and any other Route what `retries` and the candidates give ([Model routing](06-ai-llm-gateway.md#model-routing)).
+
+`allowedRegions` states where the model's data may be processed, in names the operator chooses, each 1 to 63 characters from `[a-z0-9-]` and compared byte for byte ([Data residency routing](06-ai-llm-gateway.md#data-residency-routing)). The `AIProvider` `region` of every candidate, and of every embedding and moderation provider that a Route's Policies call for the model, is in the set; one that is not, or that has no `region`, is RZ-CFG-059, as is every one under an empty set. A Node whose `RURALZ_REGION` is not in the set, or is unset, answers 403 RZ-AI-015 before it reserves or forwards anything.
 
 ### Environment
 
@@ -713,11 +841,11 @@ Base files form a union and never patch each other: `ruralz.yaml` first, then th
 
 `$patch` is the only non-`camelCase` key and is valid only in overlays: in a base document it is RZ-CFG-006, whether or not an overlay applies. One identity MUST NOT appear in two files of one overlay (RZ-CFG-008), so results never depend on file order. An overlay document MUST use the same `apiVersion` as the base resource it patches (RZ-CFG-030), so merge runs on one version's field names and `x-ruralz-list` types.
 
-A selected directory that does not exist is an empty overlay, or RZ-CFG-009 at `spec.overlay` when the Environment names it, with the nearest overlay as the hint; a one-file Bundle has no overlays. Every overlay is read with the Bundle, so the limits cover it, but only a render that selects it parses it and reports its findings. An overlay MAY patch the `Gateway` but neither adds another nor removes it (RZ-CFG-016). When stages A to C lose a base document, an overlay document that may patch it is not added as a new resource: one of its identity, or any new one when its identity is unknown. The loss is then the only finding.
+A selected directory that does not exist is an empty overlay, or RZ-CFG-009 at `spec.overlay` when the Environment names it, with the nearest overlay as the hint; a one-file Bundle has no overlays. Every overlay is read with the Bundle, so the limits cover it, but only a render that selects it parses it and reports its findings; Planned (M3: gRPC and GraphQL), a push to Ruralz Control also parses the others for [the files they pin](#content-pinned-by-digest). An overlay MAY patch the `Gateway` but neither adds another nor removes it (RZ-CFG-016). When stages A to C lose a base document, an overlay document that may patch it is not added as a new resource: one of its identity, or any new one when its identity is unknown. The loss is then the only finding.
 
 ### Rendered Bundle
 
-`ruralz bundle render --env prod` emits one YAML stream that is itself a valid one-file Bundle. It holds each resource as merge and substitution leave it: the overlay applied, every `${VAR}` replaced and a value that was exactly one expression re-typed by the rendered schema view, with no default materialized and no value normalized. The stream therefore validates against the rendered view as it stands, and never freezes a default that a later schema level changes. Comments and file names are dropped.
+`ruralz bundle render --env prod` emits one YAML stream that is itself a valid one-file Bundle. It holds each resource as merge and substitution leave it, in the apiVersion it is written in: the overlay applied, every `${VAR}` replaced and a value that was exactly one expression re-typed by the rendered schema view, with no default materialized and no value normalized. The stream therefore validates against the rendered view as it stands, and never freezes a default that a later schema level changes. Comments and file names are dropped.
 
 File-mode `ruralzd` applies no overlay, and no setting selects one. It loads a source Bundle directory, running stages A to M with `${VAR}` taken from its process environment and `overlays/` never applied; a rendered one-file Bundle, which the same stages read as it stands; or a Revision from an OCI registry.
 
@@ -727,15 +855,46 @@ Render is idempotent: in both forms it writes every literal `${` of a string val
 
 A `secretRef` renders as the reference itself, never as a value, because only Nodes resolve secrets. Before it writes anything, render checks every `x-ruralz-secret` position: a value that is not a well-formed reference, such as a literal, an undeclared member or a `provider` outside its enum, fails the whole render with RZ-CFG-012 at the field, naming neither the value nor any member below it.
 
+### Content pinned by digest
+
+Three fields, all Planned (M3: gRPC and GraphQL), name content that is no resource: `Route.spec.graphql.supergraph`, a supergraph SDL; `Upstream.spec.grpc.descriptors`, a binary protobuf FileDescriptorSet; and `config.trustedDocuments` of `validation.graphql`, a JSON map of GraphQL documents. Each holds exactly one of two sources, else RZ-CFG-005 at stage F:
+
+| Source | Contents | Read |
+|---|---|---|
+| `file` with `digest` | A path relative to the Bundle root, with `/` separators and no empty, `.` or `..` segment, and the `sha256:<64 hex>` of the file's bytes | At stage H, from the place the next table names |
+| `image` | An OCI reference with a required `@sha256:` digest | At the online stage and on the Node, through the registry rules of Plugin artifacts |
+
+The pin sits in the resource, so the Revision digest covers the content and changed content needs a new pin. A pinned file counts toward the source text limit, as every file a load reads, so the canonical bytes and the pinned files of a Revision share that limit too. The loader never reads it as configuration, so one that ends in `.json`, `.yaml` or `.yml` needs a `.ruralzignore` entry, or discovery reads it as resources too.
+
+A Revision's canonical bytes hold the pins and never the content, which travels beside them, addressed by its digest. Each load finds a `file` in one place:
+
+| Loaded from | A `file` is read from |
+|---|---|
+| A source Bundle directory, a pushed Bundle or a Git commit | Its path under the Bundle root |
+| A one-file Bundle, such as a [rendered](#rendered-bundle) one | The same path under the directory of that file. `ruralz bundle render` writes no pinned file, so an operator ships them beside its output |
+| An OCI Revision | The layer of the artifact whose digest is the pin: one layer per distinct pin follows the canonical bytes ([Signed Revisions and Plugin artifacts](08-security-and-identity.md#signed-revisions-and-plugin-artifacts)) |
+| A Control-mode Revision | The content Ruralz Control recorded with the Revision, which a Node fetches by digest through its relay ([Building and recording a Revision](04-control-plane-and-gitops.md#building-and-recording-a-revision)) |
+| Last-Known-Good, or a handover from an older process | The Node's artifact cache, `${RURALZ_DATA_DIR}/cache/oci/sha256/`; in Control mode, what the cache lacks comes through the relay again |
+
+In a Bundle directory a symbolic link is no regular file, as for every file the loader reads there. Beside a one-file Bundle it is followed, so a file mounted as a link loads. A Bundle without files of its own, from standard input or Kubernetes custom resources, pins an `image` instead.
+
+A push to Ruralz Control sends the files that the base and every overlay pin, because other Environments build from the same files. It sends a file only when its bytes hash to a pin that names it, so no pin reveals a file whose content its author does not have ([Bundle verbs in detail](../reference/01-cli-and-api-surface.md#bundle-verbs-in-detail)).
+
+The Node writes each pinned content it loads to its artifact cache, hashes it again on every read, and keeps there what its active Revision, its candidate and Last-Known-Good pin. So a restart during a registry or Ruralz Control outage needs no fetch.
+
+An `image` is an OCI image manifest with exactly one layer, whose bytes are the content; its artifact type and media types are free. The Node fetches it by digest, verifies its signature under the Plugin trust policy and caches it, as it does an OCI policy artifact ([OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas)).
+
+Content that does not hash to its pin is RZ-CFG-027. A `file` that is no path of the form above is RZ-CFG-005. One that is missing, unreadable or no regular file, and an `image` that cannot be fetched, has another layout or fails signature verification, are RZ-CFG-063 at the pin's field. On a Node that failure is transient only while a registry or the relay does not answer. Content that is there and breaks the rules of its field keeps the code of that rule, such as RZ-CFG-061 for descriptors that cannot be read and RZ-CFG-062 for a supergraph that does not parse.
+
 ### Canonical form and Revision
 
 A Revision is the content-addressed digest of a Bundle rendered for one Environment, not of its source; foundation pack sections 2 (Revision row) and 8.1 fix that definition, and [System overview](01-system-overview.md) defers to this section for its detail.
 
-The digest covers a specified, versioned serialization, `ruralz.canonical.v1`, never an internal Go type. After merge and substitution, each resource is decoded with the schema of its own apiVersion, every schema default and every registry default (`slot`, `failureMode`, `filterClass`) is materialized, and the resource is converted to its hub representation. Values are then normalized, `set` lists and unordered `map` lists are sorted, `orderedMap` and `atomic` lists keep authored order, resources are sorted by kind (`Gateway`, `Upstream`, `Plugin`, `Policy`, `Consumer`, `AIProvider`, `AIModel`, `Route`) and name, comments and file names are dropped, and the result is serialized as RFC 8785 canonical JSON behind the format identifier. Because effective values are inside the digest, one Revision behaves the same on every Node that accepts it, even when its resources mix apiVersions.
+The digest covers a specified, versioned serialization, `ruralz.canonical.v1`, never an internal Go type. After merge and substitution, each resource is decoded with the schema of its own apiVersion, every schema default and every registry default (`slot`, `failureMode`, `filterClass`) is materialized, and the resource is converted to its hub representation. The input schema that `tools[].inputSchemaFrom` of an `ai.mcp` Policy stands for takes the place of that field ([MCP Server](06-ai-llm-gateway.md#mcp-server)). Values are then normalized, `set` lists and unordered `map` lists are sorted, `orderedMap` and `atomic` lists keep authored order, resources are sorted by kind (`Gateway`, `Upstream`, `Plugin`, `Policy`, `Consumer`, `AIProvider`, `AIModel`, `Route`) and name, comments, file names and the `apiVersion` of each resource are dropped, and the result is serialized as RFC 8785 canonical JSON behind the format identifier. Because effective values are inside the digest, one Revision behaves the same on every Node that accepts it, even when its resources mix apiVersions.
 
 Three rules keep digests stable across tool releases:
 
-- A field added within an apiVersion (`x-ruralz-since` above 0) is written only when it differs from its default, and that default MUST reproduce the behavior from before the field existed, so older Nodes load Revisions that do not use it.
+- A field added within an apiVersion (`x-ruralz-since` above 0) is written only when it differs from its default, and that default MUST reproduce the behavior from before the field existed, so older Nodes load Revisions that do not use it. The level is the one the field has in the hub's field set, whichever apiVersion a resource is written in, so one content has one digest.
 - Defaults never change in `v1beta1` or `v1`. A `v1alpha1` default change ships as a new schema level with one milestone of notice; rebuilding an affected Bundle yields a new Revision whose diff shows the changed effective value, never a silent change under an old digest.
 - A golden corpus of Bundles, including the example Bundle below and its JSON twin, and their expected digests runs in CI; every release MUST reproduce it byte for byte, except entries that record such a change. Each entry holds a frozen copy of its inputs, and entries are append-only: a changed example Bundle becomes a new entry, never an edit of an old one, and the newest entry of each example equals its files under `examples/`. Expected outputs are kept per schema level, so a change ships as a new level's outputs beside the old level's unchanged bytes ([Golden tests](../engineering/03-testing-and-quality-strategy.md#golden-tests)). Changing the serialization requires a new format identifier.
 
@@ -753,7 +912,7 @@ Kubernetes policy CRDs often attach in reverse, with a Policy naming its targets
 
 Each Route's effective Filter Chain is computed at validation time (foundation pack section 8.12):
 
-1. Take the Gateway's `policies` minus the Route's `excludePolicies`.
+1. Take the Gateway's `policies` minus the Route's `excludePolicies`. A Gateway Policy of a type that reads one protocol joins only the Routes that serve it, `validation.graphql` those with a `graphql` Upstream or a supergraph, `ai.token-budget` and `ai.guardrail` those with an `ai` Upstream, one that a composition step calls included, so it never gates the body of another Route.
 2. Add the Route's `policies`. A Route Policy in the same slot as a remaining Gateway Policy replaces it (Route over Gateway); other slots stack. All client authentication types share slot `auth`. Additive types default to their own name as slot, so a Route `ratelimit` adds to the Gateway limit instead of dropping it. A slot holds one Policy per scope (RZ-CFG-018).
 3. A Gateway Policy with `overridable: false` cannot be excluded or replaced (RZ-CFG-019); platform teams use it for authentication baselines, abuse limits and security headers.
 4. Upstream-scoped Policies form one set per Upstream and run only in that leg's Phases (`onUpstreamRequest`, `onUpstreamResponseHeaders`, `onUpstreamResponseBody`, upstream-side `onChunk`). They never see client Phases or another leg and take no part in slot comparison. A type at a disallowed scope is RZ-CFG-020.
@@ -809,10 +968,11 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | Field | Result | Evaluated | Variables | On runtime error | Planned |
 |---|---|---|---|---|---|
 | `Route.spec.match.when` | bool | Route matching | `request` (no body), `source`, `now` | 500; no fallthrough to another Route | |
-| `Policy.spec.when` | bool | Once, before the Policy's first Phase | Base; `response` if that Phase is a response Phase | `closed`: Policy runs; `open`: skipped | |
+| `Policy.spec.when` | bool | Once, before the Policy's first Phase | Base; `response` if that Phase is a response Phase; `ai` on a Route whose Upstream is an `ai` one, if that Phase is `onRequestBody` or later | `closed`: Policy runs; `open`: skipped | |
 | `Route.spec.composition.steps[].pathExpression` | string | Before the step | Base, `steps` | Step fails; `optional` decides | |
 | `Route.spec.composition.steps[].when` | bool | Before the step | Base, `steps` | Step fails; `optional` decides | |
 | `Route.spec.redirect.locationExpression` | string | After onRequestHeaders, on a redirect Route | Base | 500 RZ-RT-027, as for an invalid `Location` | |
+| `Route.spec.graphql.operation.variables` values | dyn | After onRequestBody, before the operation is sent | Base with `request.body` | 502 RZ-RT-015 | Planned (M3: gRPC and GraphQL) |
 | `authz.cel` `config.rule` | bool | onRequestHeaders or onRequestBody | Base | Deny | |
 | `auth.jwt-sign` `config.claims` | dyn; a map | onResponse | `response` with `body`, `consumer`, `auth` | Policy `failureMode` (closed only) | |
 | `ratelimit`, `quota` `config.key` | string | onRequestHeaders | Base | Policy `failureMode` | |
@@ -822,13 +982,14 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | `cache` `config.key` | string | onRequestHeaders | Base | Cache bypassed | |
 | `transform.request` `config.body`, `config.set[].valueExpression` | dyn; string, or dyn with target `body` | onRequestBody; onUpstreamRequest at Upstream scope | Base with `request.body`; `upstream` at Upstream scope | Policy `failureMode` | |
 | `transform.response` `config.body`, `config.set[].valueExpression` | dyn; string, or dyn with target `body` | onResponse; onUpstreamResponseBody at Upstream scope | Base, `response` with `body`; `upstream` at Upstream scope | Policy `failureMode` | |
-| `ai.semantic-cache` `config.key` | string | onRequestBody | Base, `ai` | Cache bypassed | Planned (M3) |
+| `ai.semantic-cache` `config.key` | string | onRequestBody | Base, `ai` | Cache bypassed | |
+| `ai.token-budget` `config.key` | string | onRequestBody | Base; `ai` on a Route whose Upstream is an `ai` one | Policy `failureMode` | |
 | `Upstream.spec.loadBalancing.hashKey` | string | Endpoint selection | Base | Random Endpoint | |
 | `Upstream.spec.retries.retryOn` | bool | After each attempt | `request` (no body), `response`, `error`, `attempt`, `upstream` | No retry | |
 | `Upstream.spec.circuitBreaker.failureWhen` | bool | After each attempt | `request` (no body), `response`, `error`, `upstream` | Counted as failure | |
 | `Gateway.spec.telemetry.accessLog.when` | bool | onLog | Base, `response`, `upstream`, `duration` | Entry written | |
 | `Upstream.spec.messaging.key` | string | onUpstreamRequest | Base | 502 | Planned (M4) |
-| `AIModel.spec.candidates[].when` | bool | Model routing, after onRequestBody | Base, `ai` | Candidate skipped | Planned (M3) |
+| `AIModel.spec.candidates[].when` | bool | Model routing, after onRequestBody | Base, `ai`, `region` | Candidate skipped | |
 | `x-ruralz-validations[].rule` | bool | Validation time only | `self` | Validation error | |
 
 ### Variables
@@ -844,10 +1005,17 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | `error` | `kind` (`connect`, `timeout`, `reset`, `tls`); null when a response arrived |
 | `upstream`, `attempt` | `name`, `endpoint`; attempt number from 1 |
 | `steps` | Per completed step: `status`, `headers`, `body` |
-| `ai` | `model`, `estimatedInputTokens`, `maxOutputTokens`, `stream` |
+| `ai` | `model` (the `AIModel` the client named), `estimatedInputTokens`, `maxOutputTokens`, `stream` |
+| `region` | The Node's Region, its `RURALZ_REGION`; empty when unset |
 | `duration`, `now`, `self` | Request duration, request start time, object under validation |
 
-Each occurrence of a field refines its place's variables by attachment. `Policy.spec.when` has `response` only when the Policy's first Phase at that attachment is a response Phase, and the transform fields have `upstream` only at Upstream scope. `request.body` is read only in the composition fields, the `transform.request` fields, the `authz.cel` rule and the `when` of a Policy that gates the request body at its attachment; `response.body` only in the `transform.response` fields, the `auth.jwt-sign` `config.claims` and the `when` of a `transform.response` or `auth.jwt-sign` Policy. `steps` is read only in a `sequential` composition, and a constant key, as in `steps.order`, names an earlier step. Any other reference is RZ-CFG-014.
+Each occurrence of a field refines its place's variables by attachment. `Policy.spec.when` has `response` only when the Policy's first Phase at that attachment is a response Phase, and the transform fields have `upstream` only at Upstream scope. `request.body` is read only in the composition fields, the `graphql.operation` variables, Planned (M3: gRPC and GraphQL), the `transform.request` fields, the `authz.cel` rule and the `when` of a Policy that gates the request body at its attachment; `response.body` only in the `transform.response` fields, the `auth.jwt-sign` `config.claims` and the `when` of a `transform.response` or `auth.jwt-sign` Policy. `steps` is read only in a `sequential` composition, and a constant key, as in `steps.order`, names an earlier step. Any other reference is RZ-CFG-014.
+
+`request.method` in `retryOn` and `failureWhen` is the method that the leg sends, which a composition step or, Planned (M3: gRPC and GraphQL), a `graphql.operation` may have of its own. The rest of `request` in these fields, and all of it in `hashKey`, is the client's. A Policy on the leg reads the request of the attempt, as [Transform Policies](03-data-plane.md#transform-policies) states.
+
+A Policy reads `ai` only where the one entry of its Route's `upstreams` is an `ai` Upstream, whose body the Node has decoded by then. No Policy reads it on a composition, whose steps each decode a request of their own, nor in a `when` that is evaluated before `onRequestBody`; either is RZ-CFG-014.
+
+Where any of these fields reads `request.body`, or a Policy of the Route or of an Upstream it names reads the JSON of the request body without CEL, a request whose body has a JSON media type, `application/json` or a `+json` type, and is not strict JSON (valid UTF-8, no member name twice in one object, at most 64 levels deep) gets 400 RZ-RT-028 before a Policy reads it, so CEL, a policy engine and the Upstream never see two different values under one name ([Transform Policies](03-data-plane.md#transform-policies)). The Policies that read it without CEL are an `authz.opa` or `authz.cedar` Policy that decides in `onRequestBody` and a `transform.request` with an operation that edits the JSON body.
 
 Stage J therefore compiles a Policy's fields once per attachment. A Policy that no Route's effective chain runs, because nothing attaches it or because it subscribes to no Phase where it is attached, is compiled at every scope its type allows, each with the first Phase it would run in there, and a finding is reported only when every one of those sites raises it, so an expression that some attachment accepts is never refused.
 
@@ -892,7 +1060,7 @@ password:
 | `kubernetes` | Secret in the Node's namespace | Data key, required | API watch |
 | `vault` | API path after `/v1/`, such as `secret/data/app` or `database/creds/app`, under a `RURALZ_VAULT_ALLOWED_PREFIXES` prefix | String field, required; of `data.data` for KV version 2 | Lease renewal and re-read; a secret without a lease every 5 minutes |
 
-Cloud secret managers are OQ-configuration-model-5. Only Nodes resolve secrets, at load and on rotation, and keep resolved values in memory across Hot Reloads ([Secrets](08-security-and-identity.md#secrets)). A literal in a `SecretValue` field is RZ-CFG-012, and so is a `kubernetes` or `vault` reference without `key`; a credential-shaped literal elsewhere warns (RZ-CFG-013). An unresolvable reference, including an `env` or `file` name outside those limits, is RZ-CFG-026: the Node rejects the Revision (a NACK in Control mode) and keeps serving its active Revision.
+Cloud secret managers are OQ-configuration-model-5. Only Nodes resolve secrets, at load and on rotation, and keep resolved values in memory across Hot Reloads; of the CLI's commands only `ruralz ai calibrate` resolves any, those of the providers it measures ([Secrets](08-security-and-identity.md#secrets)). A literal in a `SecretValue` field is RZ-CFG-012, and so is a `kubernetes` or `vault` reference without `key`; a credential-shaped literal elsewhere warns (RZ-CFG-013). An unresolvable reference, including an `env` or `file` name outside those limits, is RZ-CFG-026: the Node rejects the Revision (a NACK in Control mode) and keeps serving its active Revision.
 
 A failed rotation keeps the last value and increments `ruralz_config_secret_rotation_failures_total`. Rotating a value needs no Rollout; changing the reference is a normal diff with impact `security`.
 
@@ -933,10 +1101,10 @@ flowchart TD
     D --> E["E. Substitute VAR and VAR:-default: 001, 005, 010 to 013"]
     E --> F["F. Rendered JSON Schema 2020-12 per kind and apiVersion: 005, 006, 012"]
     F --> G["G. Materialize defaults and convert to hub form: 005, 025"]
-    G --> H["H. References, cross-resource rules, secret destinations, Plugin configSchemas and pools: 005, 009, 012, 021, 023, 031, 032, 035 to 037, 041, 052"]
-    H --> I["I. Compute effective Filter Chains, slots, guardrails: 018 to 020, 029, 038"]
-    I --> J["J. Compile CEL, Rego and Cedar, check cost and engine limits, decide configSchema rules: 014, 015, 021, 043, 046, 053"]
-    J --> K["K. Check effective-chain rules: 034"]
+    G --> H["H. References, cross-resource rules, pinned files, secret destinations, Plugin configSchemas and pools: 005, 009, 012, 021, 023, 027, 031, 032, 035 to 037, 041, 052, 055 to 063"]
+    H --> I["I. Compute effective Filter Chains, slots, guardrails, protocol fit: 005, 018 to 020, 029, 038, 064"]
+    I --> J["J. Compile CEL, Rego and Cedar, check cost and engine limits, decide configSchema rules: 014, 015, 021, 043, 046, 053, 057"]
+    J --> K["K. Check effective-chain rules: 005, 034, 056"]
     K --> L["L. Canonicalize as ruralz.canonical.v1"]
     L --> M["M. Revision sha256 digest, displayed as rev-12hex"]
     A -- error --> X["Diagnostics RZ-CFG-NNN with source map"]
@@ -950,22 +1118,24 @@ flowchart TD
     I -- error --> X
     J -- error --> X
     K -- error --> X
-    M --> Q["Online: fetch Plugin and policy artifacts by digest, verify signatures, check ABI, Phases, Capabilities and engine limits, compile, instantiate and configure Plugins: 028, 033, 046 to 054"]
-    Q -- "error RZ-CFG-028, RZ-CFG-033, or RZ-CFG-046 to RZ-CFG-054" --> X
+    M --> Q["Online: fetch Plugin and policy artifacts and pinned images by digest, verify signatures, check ABI, Phases, Capabilities and engine limits, compile, instantiate and configure Plugins: 005, 027, 028, 033, 046 to 054, 061 to 064"]
+    Q -- "an RZ-CFG error" --> X
     Q --> N["Ruralz Control records and signs the Revision, checks Node schema level: 024, 027"]
-    Q --> O["File-mode ruralzd loads, refuses unserved features, resolves secretRef and binds listeners; an OCI Revision is first verified by digest and signature: 024, 026 to 028, 033, 039, 040, 042, 044 to 054"]
-    N --> P["Node verifies digest and signature, re-validates, refuses unserved features, repeats the online check, resolves secretRef, binds listeners, ACK or NACK: 024, 026 to 028, 033, 039, 040, 042, 044 to 054"]
+    Q --> O["File-mode ruralzd loads, refuses unserved features, resolves secretRef and binds listeners; an OCI Revision is first verified by digest and signature: 005, 024, 026 to 028, 033, 039, 040, 042, 044 to 054, 061 to 064"]
+    N --> P["Node verifies digest and signature, re-validates, refuses unserved features, repeats the online check, resolves secretRef, binds listeners, ACK or NACK: 005, 024, 026 to 028, 033, 039, 040, 042, 044 to 054, 061 to 064"]
 ```
 
-Stages up to the digest run offline and report every error in one run. Each stage runs on what passed the stages before it: stage G on the resources stage F accepted, and stages H to K on the Bundle of the resources stage G built. A finding that only restates an earlier failure, such as RZ-CFG-009 for a reference to a resource that failed stage F or G, is left out. A stage that stops the load, at a limit (RZ-CFG-001), the diagnostics cap, the substitution output limit or an Environment that cannot be used, ends the run there. Stages L and M run only on a Bundle without errors, so an invalid Bundle has no Revision.
+Stages up to the digest run offline and report every error in one run. Each stage runs on what passed the stages before it: stage G on the resources stage F accepted, and stages H to K on the Bundle of the resources stage G built. A finding that only restates an earlier failure, such as RZ-CFG-009 for a reference to a resource that an earlier stage refused, for its apiVersion or in stage F or G, or that rests on a limit such a failure hides, is left out. A stage that stops the load, at a limit (RZ-CFG-001), more errors than the diagnostics cap, the substitution output limit or an Environment that cannot be used, ends the run there. Stages L and M run only on a Bundle without errors, so an invalid Bundle has no Revision.
 
-The online stage never changes the digest: it fetches each Plugin artifact by digest, verified under the Plugin trust policy, and checks it as a Node activates it: its structure, that its ABI and exported Phases equal `spec.abi` and `spec.phases`, that its requested Capabilities are a subset of `spec.capabilities`, that it compiles at its `limits.memoryBytes`, and, for each `plugin` Policy some effective chain runs, that it instantiates and `rz_configure` accepts the Policy's `config`, a key field holding the handle of a throwaway key of its declared algorithm; a `config` that holds an `x-ruralz-secret` value configures only on the Node, which resolves it. It also checks the Revision's accounted compiled code over the distinct digests of the Plugins those Policies run, the Plugins a Node compiles, against the limit per Node. It also fetches the OCI policy artifact of each `authz.opa` and `authz.cedar` Policy by digest, verifies it under the Plugin trust policy and compiles it, a Policy over its engine's caps or engines over the Revision's ceiling being RZ-CFG-046 ([Authorization](08-security-and-identity.md#authorization)), a Rego module or Cedar policy that fails to compile RZ-CFG-053, and an artifact that is unavailable, mismatches its digest or fails signature verification RZ-CFG-054 ([OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas)). `ruralz bundle build` and `ruralz bundle push --oci` run it unless `--offline` is set, `ruralz bundle validate` only with `--online`, Ruralz Control at ingest and Nodes at activation, where a failure is a NACK. A Plugin failure takes the code of its kind: RZ-CFG-028 for an unavailable artifact, a digest mismatch or disagreement with `Plugin.spec`, then RZ-CFG-047 to RZ-CFG-052 for compile, structure, compiled-code, Capability, `config` and memory-reservation failures, each NACK flagging a transient one beside its code ([WASM plugin system](05-wasm-plugin-system.md#failure-semantics-and-the-rz-plg-registry)). A run without registry access fails each Plugin with RZ-CFG-028 at its `spec.image`. Signatures follow [ADR-0017](../adr/0017-artifact-signing.md) and foundation pack section 8.14; every Revision or Plugin signature failure is RZ-CFG-033 and every policy artifact signature failure RZ-CFG-054, and signing never changes the digest.
+The online stage never changes the digest: it fetches each Plugin artifact by digest, verified under the Plugin trust policy, and checks it as a Node activates it: its structure, that its ABI and exported Phases equal `spec.abi` and `spec.phases`, that its requested Capabilities are a subset of `spec.capabilities`, that it compiles at its `limits.memoryBytes`, and, for each `plugin` Policy some effective chain runs, that it instantiates and `rz_configure` accepts the Policy's `config`, a key field holding the handle of a throwaway key of its declared algorithm; a `config` that holds an `x-ruralz-secret` value configures only on the Node, which resolves it. It also checks the Revision's accounted compiled code over the distinct digests of the Plugins those Policies run, the Plugins a Node compiles, against the limit per Node. It also fetches the OCI policy artifact of each `authz.opa` and `authz.cedar` Policy by digest, verifies it under the Plugin trust policy and compiles it, a Policy over its engine's caps or engines over the Revision's ceiling being RZ-CFG-046 ([Authorization](08-security-and-identity.md#authorization)), a Rego module or Cedar policy that fails to compile RZ-CFG-053, and an artifact that is unavailable, mismatches its digest or fails signature verification RZ-CFG-054 ([OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas)). Planned (M3: gRPC and GraphQL), it fetches each pinned `image` of a supergraph, a descriptor set or a trusted-document map, verifies it under the Plugin trust policy and runs on its content the checks stages H, I and K run on a `file`, under their codes ([Content pinned by digest](#content-pinned-by-digest)).
+
+`ruralz bundle build` and `ruralz bundle push --oci` run the online stage unless `--offline` is set, `ruralz bundle validate` only with `--online`, Ruralz Control at ingest and Nodes at activation, where a failure is a NACK. A Plugin failure takes the code of its kind: RZ-CFG-028 for an unavailable artifact, a digest mismatch or disagreement with `Plugin.spec`, then RZ-CFG-047 to RZ-CFG-052 for compile, structure, compiled-code, Capability, `config` and memory-reservation failures, each NACK flagging a transient one beside its code ([WASM plugin system](05-wasm-plugin-system.md#failure-semantics-and-the-rz-plg-registry)). A run without registry access fails each Plugin with RZ-CFG-028 at its `spec.image` and each pinned `image` with RZ-CFG-063. Signatures follow [ADR-0017](../adr/0017-artifact-signing.md) and foundation pack section 8.14; every Revision or Plugin signature failure is RZ-CFG-033, every policy artifact signature failure RZ-CFG-054 and every pinned image's RZ-CFG-063, and signing never changes the digest.
 
 Validating 10,000 resources takes under 2 seconds on a four-core laptop, and the 20,000-resource default limit under 4 seconds (target). On a Node the pipeline gates every Hot Reload; a failed render keeps the active Revision serving (foundation pack section 8.2). A Node that loads canonical JSON, such as Last-Known-Good, a handover candidate or a Control-mode Revision, skips stages A to E, re-runs F to M and rejects content whose recomputed canonical bytes differ (RZ-CFG-027), with peak validation memory under four times the canonical size (target).
 
 ### Error codes
 
-Figure 3 names the stages that raise each code. Only stage I raises RZ-CFG-018, -019, -020, -029 and -038, and RZ-CFG-022 comes only from stage C's `--environments` file.
+Figure 3 names the stages that raise each code. Only stage I raises RZ-CFG-018, -019, -020, -029 and -038, it alone raises RZ-CFG-064 offline, and RZ-CFG-022 comes only from stage C's `--environments` file.
 
 | Code | Meaning |
 |---|---|
@@ -1005,10 +1175,10 @@ Figure 3 names the stages that raise each code. Only stage I raises RZ-CFG-018, 
 | RZ-CFG-034 | `AIModel` reachable from a Route with an `ai.token-budget` Policy sets no `limits.maxOutputTokens` |
 | RZ-CFG-035 | A `credentials.basic` `username`, or a `credentials.certificates` `subject` or `uriSan`, declared by two Consumers |
 | RZ-CFG-036 | `credentials.basic[].iterations` outside 600,000 to 1,000,000 |
-| RZ-CFG-037 | `auth.jwt` `jwksUrl` or `auth.upstream-oauth2` `tokenUrl` is not an `https` URL |
-| RZ-CFG-038 | Effective Filter Chain combines a `cache` Policy with an `onRequestBody` authorization, validation or Plugin auth or authz Policy, as a cache hit skips `onRequestBody` |
-| RZ-CFG-039 | A listener or admin port could not be bound during activation; the active Revision keeps serving |
-| RZ-CFG-040 | A resource uses a feature this Node release does not serve: a kind, field or enum value whose milestone marker (`+ruralz:planned`, [Schema generation from Go types](../engineering/02-repository-layout-and-conventions.md#schema-generation-from-go-types)) the release has not reached, present with a value other than its default, or a Policy type the Policy type registry does not serve. Not yet served: the kinds `AIProvider` and `AIModel`; the `ai.*` Policy types; an Upstream `protocol` other than `http` and `messaging`; a listener's `http3`; a Route's `match.grpc`, `match.graphql` and `match.topic` |
+| RZ-CFG-037 | `auth.jwt` `jwksUrl`, `auth.upstream-oauth2` `tokenUrl` or the `tokenUrl` of an `AIProvider`'s `credentials.oauth2` is not an `https` URL |
+| RZ-CFG-038 | Effective Filter Chain combines a `cache` Policy with an `onRequestBody` authorization, validation or Plugin auth or authz Policy other than `validation.graphql`, as a cache hit skips `onRequestBody` |
+| RZ-CFG-039 | A listener's port, for `http3: true` its UDP port too, or the admin port could not be bound during activation; the active Revision keeps serving |
+| RZ-CFG-040 | A resource uses a feature this Node release does not serve: a kind, field or enum value whose milestone marker (`+ruralz:planned`, [Schema generation from Go types](../engineering/02-repository-layout-and-conventions.md#schema-generation-from-go-types)) the release has not reached, present with a value other than its default, or a Policy type the Policy type registry does not serve; or, on a Node in FIPS 140-3 mode, a listener's `http3: true` or an Upstream's `httpVersion: http3` ([HTTP/3](08-security-and-identity.md#http3)). Not yet served: the kinds `AIProvider` and `AIModel`; the `ai.*` and `validation.graphql` Policy types; a Consumer quota with `unit: currency`; an Upstream `protocol` other than `http`, and its `httpVersion`, `grpc`, `graphql`, `websocket`, `messaging` and `healthCheck.active.service`; a Gateway's `limits.maxChunkBytes` and `limits.maxLongLivedPercent` and a listener's `http3` and `http3AdvertisedPort`; a Route's `graphql`, `match.grpc`, `match.graphql` and `match.topic` |
 | RZ-CFG-041 | A `secretRef` is used for two destinations (secret-to-destination binding) |
 | RZ-CFG-042 | A resolved State Store URL a Node refuses: a scheme other than `redis`, `rediss`, `valkey` or `valkeys`; a parameter `rueidis` does not read; a refused parameter (`skip_verify`, `client_cache` other than `0`, `protocol` other than `3`, `max_retries` other than `0`); conflicting parameters (one given twice, a database in both the path and `db`); a cleartext scheme beside its connection's TLS block (`stateStore.tls`, `stateStore.cache.tls`); or neither a user name nor a password for a host other than a loopback literal (TB-4) |
 | RZ-CFG-043 | Warning: a `ratelimit` limit keyed by a constant needs more State Store calls per second than one shard sustains, so every Node can open its breaker for that shard: a Policy without `localOnly` whose `config.key` is absent or reads no variable, with a `limits[]` entry above 25,000 requests per second (hypothesis), raised at stage J ([Distributed rate limits](11-scalability-and-distributed-state.md#distributed-rate-limits)) |
@@ -1023,8 +1193,18 @@ Figure 3 names the stages that raise each code. Only stage I raises RZ-CFG-018, 
 | RZ-CFG-052 | Plugin pools that can never fit the Node Plugin memory cap: their warm minimums together, or one `limits.memoryBytes` above its pool's share |
 | RZ-CFG-053 | An `authz.opa` Rego module or `authz.cedar` policy, inline or fetched, fails to compile ([OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas)); raised for inline policies at stage J, and for OCI policy artifacts by the online stage and at Node activation |
 | RZ-CFG-054 | An `authz.opa` or `authz.cedar` policy artifact is unavailable, mismatches its digest or fails signature verification ([OPA and Cedar schemas](08-security-and-identity.md#opa-and-cedar-schemas)); raised by the online stage and at Node activation |
+| RZ-CFG-055 | An `AIModel` with candidates of more than one `dialect` behind an Upstream with `ai.surface: native` ([Native passthrough](06-ai-llm-gateway.md#native-passthrough)) |
+| RZ-CFG-056 | An `AIModel` with `strategy: cost` whose priced candidates use more than one currency ([Model routing](06-ai-llm-gateway.md#model-routing)), raised at stage H; or one with a candidate that has no price in the currency of a Token Budget on a Route that reaches the model ([Shared and currency budgets](06-ai-llm-gateway.md#shared-and-currency-budgets)), raised at stage K |
+| RZ-CFG-057 | A Policy on an `ai` Upstream reads or sets a credential header, or is an `auth.upstream-*` Policy, since `AIProvider` `credentials` alone authenticate to a provider ([Credentials and trust boundaries](06-ai-llm-gateway.md#credentials-and-trust-boundaries)) |
+| RZ-CFG-058 | An `AIProvider` `baseUrl` is not an `https` URL |
+| RZ-CFG-059 | A candidate, embedding or moderation `AIProvider` has no `region`, or one outside the `AIModel`'s `allowedRegions` ([Data residency routing](06-ai-llm-gateway.md#data-residency-routing)) |
+| RZ-CFG-060 | An `ai.mcp` tool names a Route that a request cannot match on headers alone, or that cannot serve a tool ([MCP Server](06-ai-llm-gateway.md#mcp-server)) |
+| RZ-CFG-061 | The `grpc.descriptors` of an Upstream are no FileDescriptorSet that a Node [can read](07-multi-protocol.md#descriptor-sets), whatever Routes call it; or a Route transcodes between HTTP and gRPC without usable ones: one of its Upstreams sets none, or they hold a `google.api.http` annotation that breaks its [specification](07-multi-protocol.md#http-rules) or two equal ones within the Route's reach, or hold no unary method that the Route [can reach](07-multi-protocol.md#what-a-route-reaches) by one; raised at stage H, or, for descriptors pinned as an `image`, by the online stage and at Node activation |
+| RZ-CFG-062 | A Route's `graphql.supergraph` is missing beside `graphql.subgraphs`, does not parse or needs what Ruralz does not support, or one of its subgraphs is unmapped, unknown or mapped to an Upstream that is not `graphql` ([Supergraph](07-multi-protocol.md#supergraph)) |
+| RZ-CFG-063 | Content pinned by digest is unavailable or cannot be verified: a `file` that is missing, unreadable or no regular file, or an `image` that cannot be fetched, has another layout than one layer or fails signature verification; transient on a Node only while a registry or the relay does not answer ([Content pinned by digest](#content-pinned-by-digest)) |
+| RZ-CFG-064 | A Route's effective Filter Chain, or that of its Upstream, holds a Policy that the Route's protocol cannot run, such as one that gates the request body on a WebSocket Route ([Validation rules](07-multi-protocol.md#validation-rules)); raised at stage I, or, where the answer depends on descriptors pinned as an `image`, by the online stage and at Node activation |
 
-This document owns the RZ-CFG registry (foundation pack section 8.6).
+RZ-CFG-061 to RZ-CFG-064 are Planned (M3: gRPC and GraphQL). This document owns the RZ-CFG registry (foundation pack section 8.6).
 
 ### Semantic validation
 
@@ -1044,18 +1224,38 @@ Every Policy type the schema admits whose `config` rules this document registers
 | `Route` | At most `limits.maxCompositionSteps` steps, reported at the first step past it | RZ-CFG-031 |
 | `Route` | Explicit step `maxBodyBytes` values that total at most `limits.maxResponseBodyBytes` in list order, reported at the step that passes it, and leave each step without one a share of at least one byte | RZ-CFG-032 |
 | `Route` | No earlier Route, in canonical order, with equal criteria on a common listener: host, method and header sets compare in any order, hosts in lower case without a trailing dot and paths as the Router matches them. A Route without `listeners` is on every listener, and criteria that break a rule above take no part | RZ-CFG-023 |
+| `Gateway` | A set `limits.maxChunkBytes` of at least 32 KiB (target) and at most the stream share; `limits.maxLongLivedPercent` from 1 to 100. Planned (M3: HTTP/3): `http3: true` only on an `https` listener, since HTTP/3 has no cleartext form, and not beside `proxyProtocol: true`, and `http3AdvertisedPort` from 1 to 65535 and only beside `http3: true` | RZ-CFG-005 |
+| `Route` | Exactly one of `upstreams` with at least one entry, `composition` and `redirect`. Or none of them with an `ai.mcp` Policy in `policies`, which answers every request itself; a Route that attaches a Policy that does not resolve, and so may be that one, gets the RZ-CFG-009 alone. Planned (M3: gRPC and GraphQL): `graphql.supergraph` as one more of these choices, and the `graphql.operation` rules of [Route](#route), among them that it goes to `graphql.supergraph` or to `graphql` `upstreams`. Stage K checks its `document` and `variables`, under the limits of the Route's effective chain | RZ-CFG-005 |
+| `Route` | The protocol rules of [Validation rules](07-multi-protocol.md#validation-rules) that carry RZ-CFG-005: one protocol across `upstreams`, steps only to the protocols a step can call and, Planned (M3: gRPC and GraphQL), `match.grpc` and `match.graphql` only where they can match | RZ-CFG-005 |
+| `Route` | An `ai` Upstream only as the one entry of its `upstreams`, since the [surface decoder](06-ai-llm-gateway.md#surface-decoder) reads the body before `onRoute` picks an entry; in the effective chain of a `composition` that calls an `ai` Upstream, no `ai.*` Policy but `ai.token-budget`, and that one only on an `aggregate` ([Several models in one Route](06-ai-llm-gateway.md#several-models-in-one-route)), a rule stage I checks | RZ-CFG-005 |
+| `Route` | Planned (M3: gRPC and GraphQL): a supergraph that parses and needs only what Ruralz supports, with one `graphql.subgraphs` entry to a `graphql` Upstream for each subgraph it names and no other entry | RZ-CFG-062 |
+| `Route` | Planned (M3: gRPC and GraphQL): a Route from HTTP criteria to `grpc` Upstreams, or from `match.grpc` to `http` ones, each of which has descriptors with a unary method that the Route can reach by one of its HTTP rules | RZ-CFG-061 |
 | `Upstream` | `endpoints` unless `discovery` is set or `protocol` is `ai`; each `address` as `host:port`, the host an IP address or a DNS name and the port 1 to 65535; `dns` discovery with a DNS name as `service` and a `port` from 1 to 65535 or an SRV service name; `kubernetes` discovery with the name of a Service as `service`, that of a namespace as `namespace` if set (each 1 to 63 lower-case letters, digits and hyphens, a letter or digit at both ends), and a `port` from 1 to 65535 or such a name with a letter in it; `tls.clientCertificate` and `tls.clientKey` together. The Upstream layer parses addresses, names and ports with the same code | RZ-CFG-005 |
+| `Upstream` | Planned (M3: gRPC and GraphQL): `grpc` only with `protocol` `grpc` or `http`, and a `graphql.subscriptions` other than its default only with `graphql`; `healthCheck.active.service` only with `grpc`, where `healthCheck.active.path` stays `/`. Planned (M3: WebSocket and SSE): `websocket` only with `websocket`, its `claims` only with `mode: multiplex` and its `writeTimeout` above zero. Planned (M3: HTTP/3): an `httpVersion` other than `auto` only with `http` or `graphql`, `h2c` without `tls` and `http3` with it | RZ-CFG-005 |
+| `Route`, `Upstream`, `Policy` | Planned (M3: gRPC and GraphQL): each pinned `file` is a path below the Bundle root, else RZ-CFG-005, of a regular file the load can read, else RZ-CFG-063, whose bytes hash to its `digest`, else RZ-CFG-027 ([Content pinned by digest](#content-pinned-by-digest)) | RZ-CFG-005, RZ-CFG-063, RZ-CFG-027 |
+| `Upstream` | Planned (M3: gRPC and GraphQL): `grpc.descriptors` that hold a set a Node [can read](07-multi-protocol.md#descriptor-sets) | RZ-CFG-061 |
+| `Upstream` | With `protocol: ai`: no `auth.upstream-*` Policy in `policies`, and no `headers` or `transform.request` entry there that names a credential header: `authorization`, `x-api-key`, `x-goog-api-key` or one that starts with `x-amz-`. Stage J refuses a CEL field of these Policies that indexes `request.headers` with such a constant name | RZ-CFG-057 |
+| `Upstream` | With `ai.surface: native`: one `dialect` across the candidates of each `ai.models` entry | RZ-CFG-055 |
+| `AIProvider` | An `https` `baseUrl` | RZ-CFG-058 |
+| `AIProvider` | The `baseUrl`, `credentials`, `tokenEstimate`, `allowedBetas` and `pricing` rules of [AIProvider](#aiprovider) | RZ-CFG-005, RZ-CFG-037 |
+| `AIModel` | One currency across the priced candidates of `strategy: cost`. Stage K adds, for each Route whose effective chain holds a Token Budget in a currency, a price in that currency for every candidate the Route reaches | RZ-CFG-056 |
+| `AIModel` | With `allowedRegions`, a `region` in the set for each candidate's `AIProvider`, and for the embedding and moderation providers of the `ai.semantic-cache` and `ai.guardrail` Policies on every Route that reaches the model | RZ-CFG-059 |
 | `Plugin` | An `image` pinned by digest: `@sha256:` and 64 lower-case hexadecimal characters | RZ-CFG-021 |
 | `Policy` | A `filterClass` that restates the registry class, except on `plugin` | RZ-CFG-005 |
-| `Policy` | A `quota` or `ai.token-budget` `consumerQuota` that a Consumer defines with unit `requests` or `tokens` | RZ-CFG-009 |
+| `Policy` | A `consumerQuota` that a Consumer defines with a unit its Policy counts: `requests` for `quota`; `tokens` or `currency` for `ai.token-budget` | RZ-CFG-009 |
+| `Policy` | Each `ai.mcp` tool names a Route that qualifies as a tool target (RZ-CFG-060), with a method that Route allows and, under `inputSchemaFrom`, a body schema that merges with its template captures (both RZ-CFG-005); the schemas that field stands for fit the size limit of the canonical form (RZ-CFG-001) ([MCP Server](06-ai-llm-gateway.md#mcp-server)) | RZ-CFG-060, RZ-CFG-005, RZ-CFG-001 |
+| `Policy` | The `AIProvider` that an `ai.semantic-cache` Policy asks for embeddings, and each that an `ai.guardrail` detector asks for a moderation, of a dialect with that operation ([Registered from feature documents](#registered-from-feature-documents)) | RZ-CFG-005 |
 | `Consumer` | The credential rules of [Basic and mTLS schemas](08-security-and-identity.md#basic-and-mtls-schemas) and [Consumers and tiers](08-security-and-identity.md#consumers-and-tiers) | RZ-CFG-035, RZ-CFG-036, RZ-CFG-005 |
+| `Consumer` | Each `quotas[].window` of at least 1 s in whole seconds and each `quotas[].amount` a budget that can be counted ([Registered from feature documents](#registered-from-feature-documents)) | RZ-CFG-005 |
 | Every secret field | One destination per secret ([Secret-to-destination binding](#secret-to-destination-binding)) | RZ-CFG-041 |
 
 A hint compares at most 64 names within three bytes of the reference's length, the same length first, and a reference longer than 64 bytes, which no `metadata.name` matches, gets none. A message quotes at most 64 code points of an authored value, and at most 512 bytes of another component's error text, so a hostile value never makes a diagnostic large.
 
 ### Secret-to-destination binding
 
-Stage H gives each `secretRef` use a static destination: `auth.upstream-oauth2` `config.clientSecret` and `config.subjectToken` the origin of their `tokenUrl`, written `scheme://host:port` in lower case with the default port, `stateStore.url` and `stateStore.cache.url` the State Store (`state-store`), `auth.upstream-sigv4` `config.sessionToken` the Upstreams whose `spec.policies` attach its Policy, together one destination written `upstream:` and their names in order, comma-separated, or `local` when no Upstream attaches it, and, Planned (M3), `AIProvider` `credentials.apiKey` its `baseUrl` origin, binding as `local` until then. Every other secret, such as a TLS key, CA bundle, CRL, Consumer API key, `auth.jwt-sign` signing key, `auth.upstream-oauth2` `config.serviceAccountKey`, which signs assertions on the Node, or `auth.upstream-sigv4` `config.secretAccessKey`, which signs requests there, is `local` and never leaves the Node, the `stateStore.tls` and `stateStore.cache.tls` values as the `Upstream.spec.tls` and `telemetry.otlp.tls` ones, so one CA bundle file can serve Upstreams and both State Store connections. One secret used with two destinations is RZ-CFG-041, so no Bundle can send a Consumer API key to a `tokenUrl`. Two uses name one secret when the Node reads them from one source: an `env` reference by its variable, whose `key` is unused; a `file` reference by its cleaned path and `key`, where a reference without `key` reads the whole file and so holds each of its keys; `kubernetes` and `vault` references by `name` and `key`. Each use is reported against the earliest use, in canonical order, of the same secret with another destination. The Node sends a value only to its destination, following no token redirect; adding a reference or moving a destination is a `security` change in diffs.
+Stage H gives each `secretRef` use a static destination: `auth.upstream-oauth2` `config.clientSecret` and `config.subjectToken` the origin of their `tokenUrl`, written `scheme://host:port` in lower case with the default port, `stateStore.url` and `stateStore.cache.url` the State Store (`state-store`), `auth.upstream-sigv4` `config.sessionToken` the Upstreams whose `spec.policies` attach its Policy, together one destination written `upstream:` and their names in order, comma-separated, or `local` when no Upstream attaches it, and `AIProvider` `credentials.apiKey` and `credentials.sigv4.sessionToken` the origin of its `baseUrl`, authored or its dialect's, and `credentials.oauth2.clientSecret` and `credentials.oauth2.subjectToken` the origin of their `tokenUrl`. Every other secret, such as a TLS key, CA bundle, CRL, Consumer API key, `auth.jwt-sign` signing key, the `serviceAccountKey` of `auth.upstream-oauth2` and of `AIProvider` `credentials.oauth2`, which signs assertions on the Node, or the `secretAccessKey` of `auth.upstream-sigv4` and of `AIProvider` `credentials.sigv4`, which signs requests there, is `local` and never leaves the Node, the `stateStore.tls` and `stateStore.cache.tls` values as the `Upstream.spec.tls` and `telemetry.otlp.tls` ones, so one CA bundle file can serve Upstreams and both State Store connections.
+
+One secret used with two destinations is RZ-CFG-041, so no Bundle can send a Consumer API key to a `tokenUrl`. Two uses name one secret when the Node reads them from one source: an `env` reference by its variable, whose `key` is unused; a `file` reference by its cleaned path and `key`, where a reference without `key` reads the whole file and so holds each of its keys; `kubernetes` and `vault` references by `name` and `key`. Each use is reported against the earliest use, in canonical order, of the same secret with another destination. The Node sends a value only to its destination, following no token redirect; adding a reference or moving a destination is a `security` change in diffs.
 
 ### Diagnostics and source map
 
@@ -1075,7 +1275,9 @@ routes/cart-grpc.yaml:11:7 error RZ-CFG-019 Route/cart-grpc spec.excludePolicies
 
 Paths are key-aware and stable under reordering: the human form writes `map` and `orderedMap` entries as `[name=stock]`, `set` elements as `[item=request.body.read]` and `atomic` entries by index; JSON uses arrays of strings, integers and single-entry objects such as `{"name": "stock"}`, so names never need escaping.
 
-A CEL finding of stage J (RZ-CFG-014, RZ-CFG-015) is one diagnostic per distinct issue of an expression, however many attachments compile it. When the issue has a position in the expression and the field is a plain scalar, or a quoted scalar on one line, the diagnostic sits at the file position of that character, escapes counted; otherwise it sits at the field, and its message ends with `at L:C`, the line and column within the expression. Each attaching `PolicyRef` whose site yields the issue is a related location, `attached at`, in canonical order.
+A CEL finding of stage J (RZ-CFG-014, RZ-CFG-015) is one diagnostic per distinct issue of an expression, however many attachments compile it. When the issue has a position in the expression and the field is a plain scalar, or a quoted scalar on one line, the diagnostic sits at the file position of that character, escapes counted; otherwise it sits at the field, and its message ends with `at L:C`, the line and column within the expression. Each attaching `PolicyRef` whose site yields the issue is a related location, `attached at`, in canonical order. Two sites raise one issue when code, position and message agree; its hint then lists the variables that all of them declare. A Policy that no Route runs is compiled at every scope its type allows, and only an issue that each of them raises is a finding.
+
+A stage K finding about a place in the `document` of a `graphql.operation`, Planned (M3: gRPC and GraphQL), sits in the file by the same rule. One about a trusted document sits at the Policy's `trustedDocuments`, and its message gives the place of the document in the map and the place in the document's text. Both name the field that sets a limit the document passes as a related location, `limit set in`. Where only some of the Routes with the Policy refuse a trusted document, each `PolicyRef` that attaches the Policy to these is one too, `attached at`.
 
 ### Diff semantics
 
@@ -1085,7 +1287,7 @@ A CEL finding of stage J (RZ-CFG-014, RZ-CFG-015) is one diagnostic per distinct
 2. Comparison uses the canonical form, so formatting, file moves, member order, `apiVersion` and the `ruralz.io/conversion-data` annotation never appear, numbers compare by their RFC 8785 form, and a field with `x-ruralz-since` above 0 counts only where the canonical form writes it. Equal digests are equal states.
 3. `map` lists compare by key and `set` lists by element, so reordering them is never a change. `orderedMap` lists (`spec.policies`, `candidates`, `composition.steps`) compare by key and report a `move` for every shared entry whose position changes, so an insertion moves the entries after it. `atomic` lists, and lists in schemaless content such as a Plugin `configSchema`, report one `replace`.
 4. `SecretValue` fields show only the reference. A value the diff would show at a secret position that is not a well-formed reference, by the rule of the [Rendered Bundle](#rendered-bundle) (a literal, an undeclared member, a `provider` outside its enum), fails the diff with RZ-CFG-012, naming its path and never the value; stage F refuses such a value first.
-5. Each change carries the `x-ruralz-impact` classes on its path and, for an added, removed or replaced value, those inside the value. Gateway `listeners`, Route `match`, `upstreams` and `composition`, and Upstream `endpoints` and `discovery` are `routing`, so adding a listener whose `tls` holds keys is `routing` and `security`. A change to an attachment, or to a Policy's own `spec`, carries the Policy's type class, as below. An added or removed resource carries the classes of every field it holds, its attachments and materialized defaults included, and an added or removed Policy its type class too, so adding a `ratelimit` Policy is `security` through `spec.overridable` and `traffic` through its type. Every change to a Plugin's `spec` (`phases`, `limits`, `configSchema`, `capabilities`, `image`), and adding or removing a Plugin, carries `plugin`; changes to `capabilities` or `image`, and an added Plugin, are also always flagged, because a Capability grant widens what sandboxed code may do.
+5. Each change carries the `x-ruralz-impact` classes on its path and, for an added, removed or replaced value, those inside the value. Gateway `listeners`, Route `match`, `upstreams`, `composition` and, Planned (M3: gRPC and GraphQL), `graphql`, and Upstream `endpoints` and `discovery` are `routing`, so adding a listener whose `tls` holds keys is `routing` and `security`. A change to an attachment, or to a Policy's own `spec`, carries the Policy's type class, as below. An added or removed resource carries the classes of every field it holds, its attachments and materialized defaults included, and an added or removed Policy its type class too, so adding a `ratelimit` Policy is `security` through `spec.overridable` and `traffic` through its type. Every change to a Plugin's `spec` (`phases`, `limits`, `configSchema`, `capabilities`, `image`), and adding or removing a Plugin, carries `plugin`; changes to `capabilities` or `image`, and an added Plugin, are also always flagged, because a Capability grant widens what sandboxed code may do.
 6. An effective layer lists resolved Filter Chain changes per Route and Phase, because one Gateway Policy edit can alter hundreds of Routes. Per Phase and leg, a Policy only TO runs is added and one only FROM runs is removed; of the Policies both run, the fewest whose moving restores TO's order are moved. Each change names its Filter class and the Policy before it in TO's chain, or FROM's for a removal, and a Route only one side holds has its whole chain added or removed.
 
 A Policy's type class is the impact class of its type's Filter class in the [Policy type registry](../_meta/foundation-pack.md#10-policy-type-registry), by the table below, plus `plugin` for a `plugin` Policy and `ai` for an `ai.*` Policy; a `plugin` Policy takes the row of its own `filterClass`, so `geo-block-default` is `plugin` and `security`. An attachment is any field that names a Policy (`x-ruralz-ref: Policy`): an entry of `spec.policies` on a Gateway, Route or Upstream or of a Route's `spec.excludePolicies`, or a whole such list. Its change carries the attached Policy's type class, read from TO for an addition, from FROM for a removal and from both for a move; a name the side does not hold, which stage H refuses, carries no class. A change to a Policy's `spec`, such as `jwt-default`'s issuers or a `ratelimit` Policy's `limits`, carries its type class the same way: TO's for an addition, FROM's for a removal and both for any other change, while a change to its `metadata` does not. A Plugin's own class is `plugin`, which every change to its `spec` carries, but not one to its `metadata`.
@@ -1096,16 +1298,16 @@ A Policy's type class is the impact class of its type's Filter class in the [Pol
 | `auth` | `auth.jwt`, `auth.api-key`, `auth.basic`, `auth.mtls` | `security` |
 | `authz` | `authz.cel`, `authz.opa`, `authz.cedar`, `authz.ip`, `authz.geoip` | `security` |
 | `admission` | `ratelimit`, `quota`, `ai.token-budget` | `traffic` |
-| `validation` | `validation.json-schema`, `ai.guardrail` | `security` |
+| `validation` | `validation.json-schema`, `validation.graphql`, `ai.guardrail` | `security` |
 | `cache` | `cache`, `ai.semantic-cache` | `traffic` |
 | `upstream-auth` | `auth.upstream-oauth2`, `auth.upstream-sigv4` | `security` |
-| `transform` | `headers`, `transform.request`, `transform.response` | `traffic` |
+| `transform` | `headers`, `transform.request`, `transform.response`, `ai.mcp` | `traffic` |
 | `custom` | `plugin` without another class | `plugin` |
 
 Exit status is 0 for no changes, 1 for changes and 2 for errors; [CLI and API surface](../reference/01-cli-and-api-surface.md) MUST match. Human-readable form:
 
 ```text
-ruralz bundle diff: rev-91afbfc3f53a -> rev-0d2d8e396759 (environment: prod)
+ruralz bundle diff: rev-0b5d6cec2b81 -> rev-56c6f54b6241 (environment: prod)
 
 ~ Route/orders-summary                          routes/orders-summary.yaml   [traffic]
     ~ spec.timeout: 5s -> 4s
@@ -1133,10 +1335,10 @@ JSON form (`--output json`), versioned by `format` independently of the apiVersi
 ```json
 {
   "format": "ruralz.diff.v1",
-  "from": {"revision": "rev-91afbfc3f53a",
-           "digest": "sha256:91afbfc3f53a7b879729deb398cbace90a1046f88b302f019be30d9455bc1582"},
-  "to": {"revision": "rev-0d2d8e396759", "bundle": "./shop-bundle",
-         "digest": "sha256:0d2d8e396759301270db025b8ca69a475a9431c927a2eb7203d72658aa7e6eb7"},
+  "from": {"revision": "rev-0b5d6cec2b81",
+           "digest": "sha256:0b5d6cec2b81abaa0285b49ace91baaac8eb22c519a59e2b5d0c602154f9b39f"},
+  "to": {"revision": "rev-56c6f54b6241", "bundle": "./shop-bundle",
+         "digest": "sha256:56c6f54b624117fc8f91848abf58f4a541c80b09b2ebd287fc3ad8382615b7ba"},
   "environment": "prod",
   "resources": [
     {"kind": "Route", "name": "orders-summary", "change": "modified", "source": "routes/orders-summary.yaml",
@@ -1201,11 +1403,23 @@ Deprecation windows and beta timing belong to [Release, versioning and compatibi
 
 ### Hub-and-spoke conversion
 
-Every served version converts to and from one internal hub type per kind, with round trips property-tested for every field; newer-only fields survive down-conversion in the annotation `ruralz.io/conversion-data`. A Bundle MAY mix versions; each resource is merged and defaulted under its own apiVersion before hub conversion. Because the digest covers effective values, converting a Bundle from `ruralz/v1alpha1` to `ruralz/v1beta1` MUST yield the same Revision and an empty `ruralz bundle diff`; the converter writes a field explicitly whenever the source version's default differs from the target's. Deprecated versions and fields raise RZ-CFG-025. `ruralz bundle render --api-version ruralz/v1beta1 --output-dir DIR --environments FILE` writes converted resources and drops comments, as [CLI and API surface](../reference/01-cli-and-api-surface.md) specifies.
+Every served version converts to and from one internal hub type per kind, with round trips property-tested for every field; newer-only fields survive down-conversion in the annotation `ruralz.io/conversion-data`. The hub has the field set of `ruralz/v1alpha1`. `ruralz/v1beta1`, Planned (M3), has the same kinds, fields, types, defaults and checks, so a resource converts between the two by its `apiVersion` alone. The [conversion webhook](04-control-plane-and-gitops.md#conversion-webhook), Planned (M3), puts Kubernetes objects through the same converters.
+
+A Bundle MAY mix versions; each resource is validated, merged and defaulted under its own apiVersion before hub conversion. Because the digest covers effective values and no `apiVersion`, converting a Bundle from `ruralz/v1alpha1` to `ruralz/v1beta1`, or back, MUST yield the same Revision and an empty `ruralz bundle diff`; the converter writes a field explicitly whenever the source version's default differs from the target's. What is made from a Revision, such as its diffs, its effective Filter Chains and a Node's `/config/dump`, therefore names no version and reads the same whichever one the source is in. A finding about a source names the file, line and field as the source has them.
+
+A release serves a version from the milestone that delivers it on ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)). A resource in a version the release does not serve is RZ-CFG-007, whose hint names the served ones. A deprecated version or field raises RZ-CFG-025, one warning per resource for its version, which names the release that removes it and what to use instead. A version is deprecated only beside its successor: at schema levels that leave the successor out, as before a Ruralz Control upgrade is finalized, its resources get no warning.
+
+What Ruralz writes itself is in the newest version served, at the schema levels in force, so that nobody is warned about text they did not write: the Bundle of `ruralz bundle import openapi`, the Environment that a command reads from Ruralz Control and the Bundle that Ruralz Control assembles from Kubernetes objects.
+
+`ruralz bundle render --api-version ruralz/v1beta1 --output-dir DIR --environments FILE` writes converted resources and drops comments, as [CLI and API surface](../reference/01-cli-and-api-surface.md) specifies.
 
 ### Version skew
 
-Each field added within an apiVersion carries `x-ruralz-since`, an integer schema level, and Nodes advertise their highest schema level per apiVersion on the Control Stream. The fields of `0.1.0` are level 0. A field's level is the level of the first release that ships it: every release that adds fields raises the level by one, so the fields added before a release share the level after the last released one, and a Node never accepts a field first shipped in a later release than its own. Existing defaults never change within `v1alpha1` through such a level. Ruralz Control refuses to start a Rollout whose Revision uses a field newer than the oldest Node in the target Cluster serves (RZ-CFG-024); a Node that receives one anyway NACKs. A file-mode Node rejects an unserved field at load with RZ-CFG-024. Ruralz Control renders at the schema levels of its Control Store version, so a build of a Bundle that sets a field above them, even to its default, fails with RZ-CFG-024 until that version advances ([Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades)). On Kubernetes, CRDs serve all versions with one storage version and Ruralz Control serves the conversion webhook.
+Each field added within an apiVersion carries `x-ruralz-since`, an integer schema level, and Nodes advertise their highest schema level for each apiVersion they serve on the Control Stream. The fields of an apiVersion's first release, such as those of `0.1.0` in `ruralz/v1alpha1`, are level 0. A field's level is the level of the first release that ships it: every release that adds fields raises the level by one, so the fields added before a release share the level after the last released one, and a Node never accepts a field first shipped in a later release than its own. Existing defaults never change within `v1alpha1` through such a level.
+
+The level a Revision needs is that of its content in the hub's field set, so it does not depend on the apiVersion of the source: a field of level 2 in `ruralz/v1alpha1` needs Nodes of level 2 also from a Bundle in `ruralz/v1beta1`, where it is level 0. Ruralz Control refuses to start a Rollout whose Revision uses a field newer than the oldest Node in the target Cluster serves (RZ-CFG-024); a Node that receives one anyway NACKs. A file-mode Node rejects an unserved field at load with RZ-CFG-024.
+
+Ruralz Control renders at the schema levels of its Control Store version. A build of a Bundle that sets a field above them, even to its default, fails with RZ-CFG-024 until that version advances, and one that holds a resource in an apiVersion first served by a later release fails with RZ-CFG-007 until then ([Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades)). On Kubernetes, Planned (M3), the CRDs serve every version beside the one that objects are stored in, and gain a new one only once the upgrade is finalized ([Conversion webhook](04-control-plane-and-gitops.md#conversion-webhook)).
 
 ## Complete annotated example Bundle
 
@@ -1625,6 +1839,10 @@ spec:
   type: ai.semantic-cache
   config:
     key: "consumer.name"                # one partition per Consumer: no cross-tenant hits
+    embedding:                          # required: the call that turns a prompt into a vector
+      provider: openai-prod
+      model: text-embedding-3-small
+      dimensions: 1536                  # the vector length the index is built with
 ---
 apiVersion: ruralz/v1alpha1
 kind: Policy
@@ -1659,7 +1877,7 @@ spec:
     scopes: [orders.read]
 ```
 
-`semantic-cache-support` stays unattached: a Cell whose State Store holds `ai.token-budget` keys MUST NOT attach `ai.semantic-cache` ([Scalability and distributed state](11-scalability-and-distributed-state.md#distributed-caches)), and this Gateway's single `stateStore` serves `token-budget-partner`. Combining the two on `support-chat` needs a separate deployment for the Semantic Cache (OQ-ai-llm-gateway-18), which `stateStore.cache` is not, since it serves only the Response Cache; until then, attach the Policy only in a Bundle without `ai.token-budget`.
+`semantic-cache-support` stays unattached: one State Store deployment MUST NOT hold both `ai.token-budget` keys and a Semantic Cache ([Scalability and distributed state](11-scalability-and-distributed-state.md#distributed-caches)), and this Gateway's single `stateStore` serves `token-budget-partner`. A Bundle that combines the two on `support-chat` sets `stateStore.cache`, which then holds the Semantic Cache.
 
 `overlays/prod/scale.yaml`, applied only when rendering for Environment `prod`:
 
@@ -1749,7 +1967,7 @@ Working with it:
 CONTROL="--control https://control.shop.example:8090 --token-file /run/secrets/ruralz-ci-token"
 ruralz bundle validate --env prod --environments control/environments.yaml ./shop-bundle
 ruralz bundle render --env prod --environments control/environments.yaml --effective --route orders-summary ./shop-bundle
-ruralz bundle diff $CONTROL rev-91afbfc3f53a ./shop-bundle --env prod --environments control/environments.yaml --output json
+ruralz bundle diff $CONTROL rev-0b5d6cec2b81 ./shop-bundle --env prod --environments control/environments.yaml --output json
 ruralz bundle build --env prod --environments control/environments.yaml ./shop-bundle
 ruralz bundle push $CONTROL --env staging ./shop-bundle
 ```

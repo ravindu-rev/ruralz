@@ -136,24 +136,24 @@ func TestDiagnosticsBoundedTexts(t *testing.T) {
 			name: "a clipped member name",
 			base: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","config":{}}}`,
 			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"` + long + `":{"$patch":1}}}}`,
-			want: []string{`o.yaml:1:395 error RZ-CFG-005 Policy/p spec.config["` + clipped + `"].$patch: $patch is not valid in an object (content without a schema merges as data, objects member by member and lists replaced whole; remove $patch)`},
+			want: []string{`o.yaml:1:394 error RZ-CFG-005 Policy/p spec.config["` + clipped + `"].$patch: $patch is not valid in an object (content without a schema merges as data, objects member by member and lists replaced whole; remove $patch)`},
 		},
 		{
 			name: "a clipped keyed entry key",
 			base: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{}}`,
 			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"headers":[{"name":"` + long + `","x":{"$patch":1}}]}}}`,
-			want: []string{`o.yaml:1:416 error RZ-CFG-005 Route/r spec.match.headers[name=` + clipped + `].x.$patch: $patch is not valid in an object (content without a schema merges as data, objects member by member and lists replaced whole; remove $patch)`},
+			want: []string{`o.yaml:1:415 error RZ-CFG-005 Route/r spec.match.headers[name=` + clipped + `].x.$patch: $patch is not valid in an object (content without a schema merges as data, objects member by member and lists replaced whole; remove $patch)`},
 		},
 		{
 			name: "a name holding a newline declared twice",
 			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"a\nb"},"spec":{}}` + "\n---\n" +
 				`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"a\nb"},"spec":{}}`,
-			want: []string{`o.yaml:3:67 error RZ-CFG-008 Route/"a\nb" metadata.name: Route/"a\nb" is declared twice in the overlay; results never depend on file order (first declared in o.yaml:1:67)`},
+			want: []string{`o.yaml:3:66 error RZ-CFG-008 Route/"a\nb" metadata.name: Route/"a\nb" is declared twice in the overlay; results never depend on file order (first declared in o.yaml:1:66)`},
 		},
 		{
 			name: "a kind the apiVersion does not serve is reported at the kind",
 			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Rout","metadata":{"name":"r"}}`,
-			want: []string{`o.yaml:1:40 error RZ-CFG-007 Rout/r kind: kind "Rout" is not served by apiVersion "ruralz/v1alpha1"`},
+			want: []string{`o.yaml:1:39 error RZ-CFG-007 Rout/r kind: kind "Rout" is not served by apiVersion "` + v1 + `"`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

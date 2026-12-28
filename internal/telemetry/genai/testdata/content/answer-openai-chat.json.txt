@@ -1,0 +1,55 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "text",
+        "content": "The amber\tlight is \"on\""
+      },
+      {
+        "type": "blob",
+        "modality": "audio"
+      },
+      {
+        "type": "text",
+        "content": "it is on"
+      },
+      {
+        "type": "tool_call",
+        "id": "call_3",
+        "name": "find_port",
+        "arguments": {
+          "city": "Porto",
+          "berth": 4111
+        }
+      },
+      {
+        "type": "tool_call",
+        "id": "call_4",
+        "name": "shell_words",
+        "arguments": "list lights"
+      },
+      {
+        "type": "tool_call",
+        "name": "old_way",
+        "arguments": {
+          "a": [
+            1,
+            "amber"
+          ]
+        }
+      }
+    ]
+  }
+]

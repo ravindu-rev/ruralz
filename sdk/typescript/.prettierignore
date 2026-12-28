@@ -1,0 +1,4 @@
+# Written by tools: pnpm, tsc, cargo and internal/tool/pdkgen.
+pnpm-lock.yaml
+dist/
+src/abi/index.ts

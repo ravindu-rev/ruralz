@@ -1,0 +1,1 @@
+ruralz.yaml:22:13 error RZ-CFG-005 Upstream/orders spec.grpc.descriptors.file: file "../descriptors/orders.binpb" is not a path below the Bundle root: it holds a .. segment (write it relative to the Bundle root, with / separators and no empty, . or .. segment)

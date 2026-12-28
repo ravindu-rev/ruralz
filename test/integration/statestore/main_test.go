@@ -15,7 +15,23 @@
 // Store Policy type, the required State Store scenarios and the State
 // client behaviors a Node shows
 // (docs/architecture/11-scalability-and-distributed-state.md "State client
-// and RZ-STS error codes").
+// and RZ-STS error codes"). It calls the Token Budget operations of the
+// drivers in process: the redis driver of each kind and the memory driver
+// answer one history alike, and streams that run side by side stay within
+// the overshoot bound (docs/architecture/06-ai-llm-gateway.md "Overshoot
+// bound"). The ai.token-budget Filter runs in process too, on the redis
+// driver of each kind: what it reserves, settles, denies and gives back is
+// read from the servers, also when one is slow, full, a replica or gone. So
+// does the storage of the Semantic Cache, through the Manager of a Node
+// (docs/architecture/11-scalability-and-distributed-state.md "Semantic Cache
+// layout").
+//
+// Token Budgets are followed end to end as well, through Nodes that serve AI
+// Routes with the AI provider mock behind them: what every end of a request
+// charges, which requests share a counter, what a request costs in calls of
+// the State Store on every kind, how one that is full is told to the client,
+// two Nodes that spend one budget, and the scenario of SM-10. A release build
+// serves no AI Route before their track exits, so these cases skip it.
 package statestore
 
 import (
@@ -59,11 +75,11 @@ func runTests(m *testing.M) int {
 }
 
 // ruralzd returns the ruralzd under test: the controllable-clock build of
-// this commit, with the release flags, or the build RURALZ_TEST_BIN_DIR
-// names. The suite asserts timeouts, TTLs and refresh intervals in
-// controlled time, so it skips against a build without the controllable
-// clock (docs/engineering/03-testing-and-quality-strategy.md "Hermetic
-// rule scope").
+// this commit, with the release flags, which serves the whole milestone in
+// progress, or the build RURALZ_TEST_BIN_DIR names. The suite asserts
+// timeouts, TTLs and refresh intervals in controlled time, so it skips
+// against a build without the controllable clock
+// (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule scope").
 func ruralzd(t *testing.T) binaries.Set {
 	t.Helper()
 	buildOnce.Do(func() {
@@ -74,7 +90,7 @@ func ruralzd(t *testing.T) binaries.Set {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 		defer cancel()
-		built, buildErr = binaries.Build(ctx, root, binDir, binaries.BuildOptions{TestClock: true, Commands: []string{binaries.Ruralzd}})
+		built, buildErr = binaries.Build(ctx, root, binDir, binaries.BuildOptions{TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd}})
 	})
 	if buildErr != nil {
 		t.Fatalf("statestore: build ruralzd: %v", buildErr)

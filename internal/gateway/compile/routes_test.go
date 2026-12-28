@@ -40,6 +40,30 @@ func entryNames(es []hub.Entry) []string {
 	return out
 }
 
+// TestRouteCaptures covers the captures that a Route has for a request which comes to
+// it without a match, as one that the Response Cache saved: those of its path
+// template, and none on a Route without one.
+func TestRouteCaptures(t *testing.T) {
+	h := newHarness(t)
+	s := h.mustCompile(h.validate(
+		gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""), routeDoc("plain", "/plain", "orders", ""),
+		doc("Route", "items", "  match:\n    path:\n      template: \"/items/{id}\"\n  upstreams:\n    - name: orders\n"),
+	), nil).Snapshot
+	if rt := routeOf(t, s, "plain"); rt.Captures != nil {
+		t.Error("a Route without a template has captures")
+	}
+	of := routeOf(t, s, "items").Captures
+	if of == nil {
+		t.Fatal("a Route with a template has no captures")
+	}
+	if got, ok := of("/items/a%2Fb"); !ok || !slices.Equal(got, []expr.Param{{Name: "id", Value: "a/b", Raw: "a%2Fb"}}) {
+		t.Errorf("the captures of /items/a%%2Fb are %v, %t", got, ok)
+	}
+	if got, ok := of("/plain"); ok {
+		t.Errorf("/plain has the captures %v", got)
+	}
+}
+
 // TestChains covers each Route's compiled chain: its client Policies once
 // each in request order (class, scope, position), Index their position,
 // the auth Policies counted; per-Phase arrays in the effective chain's
@@ -200,9 +224,12 @@ func TestRouteSettings(t *testing.T) {
 		{m, []string{"internal"}, 15 * time.Second, 0},
 		{z, []string{"internal", "public"}, 5 * time.Second, 80 * time.Millisecond},
 	} {
-		if !slices.Equal(tc.rt.Listeners, tc.listeners) || tc.rt.Timeout != tc.timeout || tc.rt.StateStoreMax != tc.storeMax {
-			t.Errorf("Route %s: listeners %v, timeout %v, StateStoreMax %v; want %v, %v, %v",
-				tc.rt.Name, tc.rt.Listeners, tc.rt.Timeout, tc.rt.StateStoreMax, tc.listeners, tc.timeout, tc.storeMax)
+		if !slices.Equal(tc.rt.Listeners, tc.listeners) || tc.rt.Timeout != tc.timeout || tc.rt.StreamTimeout != tc.timeout || tc.rt.StateStoreMax != tc.storeMax {
+			t.Errorf("Route %s: listeners %v, timeout %v, of a stream %v, StateStoreMax %v; want %v, %v for both, %v",
+				tc.rt.Name, tc.rt.Listeners, tc.rt.Timeout, tc.rt.StreamTimeout, tc.rt.StateStoreMax, tc.listeners, tc.timeout, tc.storeMax)
+		}
+		if tc.rt.Decoder != nil || tc.rt.Upgrade != nil || tc.rt.Calls != nil {
+			t.Errorf("Route %s of an http Upstream has a Decoder or a Server", tc.rt.Name)
 		}
 	}
 	if _, ok := c.Forward.(*composition.Composition); !ok {
@@ -218,12 +245,6 @@ func TestRouteSettings(t *testing.T) {
 // Upstream leg, the default for a Plugin that sets none; a Plugin no Route
 // runs does not count, and a Revision without Plugins has 0.
 func TestPluginTimeout(t *testing.T) {
-	plugin := func(name, phase, limits string) string {
-		return doc("Plugin", name, "  image: ghcr.io/acme/"+name+":1.0.0@sha256:"+strings.Repeat("a", 64)+"\n  abi: ruralz.plugin.v1\n  phases: ["+phase+"]\n"+limits)
-	}
-	runs := func(policy, plugin string) string {
-		return policyDoc(policy, "plugin", "{}", "  plugin: "+plugin+"\n")
-	}
 	for _, tc := range []struct {
 		name         string
 		route, up    string // Policies attached at the Route and at its Upstream
@@ -247,8 +268,8 @@ func TestPluginTimeout(t *testing.T) {
 			}
 			s := h.mustCompile(h.validate(
 				gateway(""), upstreamDoc("orders", "127.0.0.1:9001", at(tc.up)), routeDoc("a", "/a", "orders", at(tc.route)),
-				plugin("slow-plugin", "onRequestHeaders", tc.slow), runs("slow", "slow-plugin"),
-				plugin("faster-plugin", "onUpstreamRequest", tc.faster), runs("faster", "faster-plugin"),
+				pluginDoc("slow-plugin", "onRequestHeaders", tc.slow), pluginPolicyDoc("slow", "slow-plugin"),
+				pluginDoc("faster-plugin", "onUpstreamRequest", tc.faster), pluginPolicyDoc("faster", "faster-plugin"),
 			), nil).Snapshot
 			if s.PluginTimeout != tc.want {
 				t.Errorf("PluginTimeout = %v, want %v", s.PluginTimeout, tc.want)
@@ -269,16 +290,24 @@ func names2(rs []*snapshot.Route) []string {
 // TestBodyNeeds covers each Route's body decisions: the request body is
 // gated for a client Policy that gates it (an onRequestBody Policy, a
 // transform.request whose config needs the body), for an Upstream-scope
-// transform.request that needs it, and for a composition that does; the
-// client response is gated for a client-scope transform.response whose
-// config or when reads the body, never for an Upstream-scope one; it is
-// teed for a cache Policy.
+// transform.request that needs it, and for a composition that does; it has to
+// be strict JSON where a CEL field of such a Policy reads it, or where its
+// Filter says that it does, whatever its type, on the client leg or on an
+// Upstream leg; the client response is gated for a client-scope
+// transform.response whose config or when reads the body, never for an
+// Upstream-scope one; it is teed for a cache Policy. The legs ask for a response
+// the Node can read for a transform.response of either scope that reads a body.
 func TestBodyNeeds(t *testing.T) {
 	const (
 		bodyRule   = `{"rule":"request.body.amount < 100"}`
+		headerRule = `{"rule":"request.method == \"GET\""}`
+		schema     = `{"schema":{"type":"object"}}`
 		bodyTR     = `{"body":"request.body"}`
+		removeTR   = `{"remove":[{"target":"body","name":"secret"}]}`
+		valueTR    = `{"set":[{"target":"header","name":"x-t","valueExpression":"request.body.id"}]}`
 		headerTR   = `{"set":[{"target":"header","name":"x-t","valueExpression":"\"1\""}]}`
 		bodyResp   = `{"remove":[{"target":"body","name":"secret"}]}`
+		valueResp  = `{"set":[{"target":"header","name":"x-r","valueExpression":"response.body.id"}]}`
 		headerResp = `{"set":[{"target":"header","name":"x-r","valueExpression":"\"1\""}]}`
 	)
 	for _, tc := range []struct {
@@ -286,25 +315,42 @@ func TestBodyNeeds(t *testing.T) {
 		typ, config      string
 		when             string
 		upstream         bool
+		readsJSON        bool // what the Policy's Filter says of itself
 		want             snapshot.BodyNeeds
 		compositionGates bool
 	}{
-		{name: "response when reads the body", typ: "transform.response", config: headerResp, when: "response.body.ok == true", want: snapshot.BodyNeeds{ResponseGate: true}},
+		{name: "response when reads the body", typ: "transform.response", config: headerResp, when: "response.body.ok == true", want: snapshot.BodyNeeds{ResponseGate: true, Readable: true, ResponseJSON: true}},
 		{name: "response when reads the status", typ: "transform.response", config: headerResp, when: "response.status == 200"},
 		{name: "headers", typ: "headers", config: headersConfig},
-		{name: "body rule", typ: "authz.cel", config: bodyRule, want: snapshot.BodyNeeds{RequestGate: true}},
-		{name: "client body transform", typ: "transform.request", config: bodyTR, want: snapshot.BodyNeeds{RequestGate: true}},
+		{name: "body rule", typ: "authz.cel", config: bodyRule, want: snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}},
+		{name: "header rule", typ: "authz.cel", config: headerRule},
+		{name: "schema", typ: "validation.json-schema", config: schema, want: snapshot.BodyNeeds{RequestGate: true}},
+		{name: "schema with a when on the body", typ: "validation.json-schema", config: schema, when: `request.body.kind == "x"`, want: snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}},
+		{name: "schema with a when on the header", typ: "validation.json-schema", config: schema, when: `request.method == "POST"`, want: snapshot.BodyNeeds{RequestGate: true}},
+		{name: "schema whose Filter reads the body", typ: "validation.json-schema", config: schema, readsJSON: true, want: snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}},
+		{name: "client body transform", typ: "transform.request", config: bodyTR, want: snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}},
+		{name: "client body operation", typ: "transform.request", config: removeTR, want: snapshot.BodyNeeds{RequestGate: true}},
+		{name: "client Filter that reads the body", typ: "transform.request", config: removeTR, readsJSON: true, want: snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}},
+		{name: "client header from the body", typ: "transform.request", config: valueTR, want: snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}},
 		{name: "client header transform", typ: "transform.request", config: headerTR},
-		{name: "upstream body transform", typ: "transform.request", config: bodyTR, upstream: true, want: snapshot.BodyNeeds{RequestGate: true}},
+		{name: "upstream body transform", typ: "transform.request", config: bodyTR, upstream: true, want: snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}},
+		{name: "upstream header from the body", typ: "transform.request", config: valueTR, upstream: true, want: snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}},
 		{name: "upstream header transform", typ: "transform.request", config: headerTR, upstream: true},
-		{name: "client body response", typ: "transform.response", config: bodyResp, want: snapshot.BodyNeeds{ResponseGate: true}},
+		{name: "upstream body operation", typ: "transform.request", config: removeTR, upstream: true, want: snapshot.BodyNeeds{RequestGate: true}},
+		{name: "upstream Filter that reads the body", typ: "transform.request", config: removeTR, upstream: true, readsJSON: true, want: snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}},
+		{name: "client body response", typ: "transform.response", config: bodyResp, want: snapshot.BodyNeeds{ResponseGate: true, Readable: true}},
+		{name: "client header from the response", typ: "transform.response", config: valueResp, want: snapshot.BodyNeeds{ResponseGate: true, Readable: true, ResponseJSON: true}},
 		{name: "client header response", typ: "transform.response", config: headerResp},
-		{name: "upstream body response", typ: "transform.response", config: bodyResp, upstream: true},
+		{name: "upstream body response", typ: "transform.response", config: bodyResp, upstream: true, want: snapshot.BodyNeeds{Readable: true}},
+		{name: "upstream when reads the body", typ: "transform.response", config: headerResp, when: "response.body.ok == true", upstream: true, want: snapshot.BodyNeeds{Readable: true, ResponseJSON: true}},
+		{name: "upstream header from the response", typ: "transform.response", config: valueResp, upstream: true, want: snapshot.BodyNeeds{Readable: true, ResponseJSON: true}},
+		{name: "upstream header response", typ: "transform.response", config: headerResp, upstream: true},
 		{name: "cache", typ: "cache", config: cacheConfig, want: snapshot.BodyNeeds{ResponseTee: true}},
 		{name: "composition", typ: "headers", config: headersConfig, compositionGates: true, want: snapshot.BodyNeeds{RequestGate: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
+			h.behave(v1alpha1.PolicyType(tc.typ), "p", behavior{readsJSON: tc.readsJSON})
 			upPolicies, routePolicies := "", attach("p")
 			if tc.upstream {
 				upPolicies, routePolicies = attach("p"), ""
@@ -324,6 +370,91 @@ func TestBodyNeeds(t *testing.T) {
 			), nil).Snapshot
 			if got := s.Routes[0].Body; got != tc.want {
 				t.Errorf("Body = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// compositionDoc returns the Route name matching path prefix prefix, a
+// composition of mode over the Upstreams orders and audit whose first step
+// has the spec lines first.
+func compositionDoc(name, prefix, mode, first string) string {
+	return doc("Route", name, "  match:\n    path:\n      prefix: "+prefix+"\n    methods: [POST]\n  composition:\n    mode: "+mode+"\n    steps:\n"+
+		"      - name: s1\n        upstream: orders\n        method: GET\n"+first+
+		"      - name: s2\n        upstream: audit\n        method: GET\n        path: /two\n")
+}
+
+// TestStrictJSON covers the CEL fields of a Route itself: a composition step
+// whose when or pathExpression reads request.body makes the Route hold a JSON
+// body to strict JSON, one that reads the request's head does not; no field of
+// another Route counts.
+func TestStrictJSON(t *testing.T) {
+	h := newHarness(t)
+	s := h.mustCompile(h.validate(
+		gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""), upstreamDoc("audit", "127.0.0.1:9002", ""),
+		compositionDoc("when", "/when", "conditional", "        path: /one\n        when: request.body.kind == \"a\"\n"),
+		compositionDoc("path", "/path", "sequential", "        pathExpression: \"'/' + request.body.id\"\n"),
+		compositionDoc("head", "/head", "conditional", "        path: /one\n        when: request.path == \"/head/a\"\n"),
+		routeDoc("plain", "/plain", "orders", ""),
+	), nil).Snapshot
+	for name, want := range map[string]snapshot.BodyNeeds{
+		"when": {RequestGate: true, StrictJSON: true}, "path": {RequestGate: true, StrictJSON: true}, "head": {}, "plain": {},
+	} {
+		if got := routeOf(t, s, name).Body; got != want {
+			t.Errorf("%s: Body = %+v, want %+v", name, got, want)
+		}
+	}
+	res := h.validate(gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""), routeDoc("r", "/", "orders", attach("p")),
+		policyDoc("p", "authz.cel", `{"rule":"request.body.amount < 100"}`, ""))
+	r, _ := res.Validated.Bundle.Get(hub.ID{Kind: v1alpha1.KindRoute, Name: "r"})
+	ch := res.Validated.Chains["r"]
+	b := &build{byKey: map[attachKey]*attachment{}}
+	for _, e := range distinct(&ch.Client) {
+		b.byKey[attachKey{policy: e.Policy, scope: e.Scope, phases: e.Phases}] = &attachment{readsRequest: true}
+	}
+	if !b.readsRequest(r, ch) {
+		t.Error("a Policy that reads the body is not among the readers of its Route")
+	}
+}
+
+// TestChunkSubscribers covers BodyNeeds.Chunks and Readable: a Plugin in onChunk
+// sets both on the Routes that run it, on their client leg or on the leg of an
+// Upstream they forward to, a composition step's included; one in
+// onUpstreamResponseBody, which gets the body whole, sets Readable alone, and one
+// in another Phase neither.
+func TestChunkSubscribers(t *testing.T) {
+	events := snapshot.BodyNeeds{Chunks: true, Readable: true}
+	for _, tc := range []struct {
+		name               string
+		phase              string
+		gw, route, up      string
+		needs              snapshot.BodyNeeds // of a Route the Plugin runs on
+		direct, other, all bool
+	}{
+		{name: "gateway", phase: "onChunk", gw: attach("p"), needs: events, direct: true, other: true, all: true},
+		{name: "route", phase: "onChunk", route: attach("p"), needs: events, direct: true},
+		{name: "upstream", phase: "onChunk", up: attach("p"), needs: events, direct: true, all: true},
+		{name: "whole bodies of an Upstream", phase: "onUpstreamResponseBody", up: attach("p"), needs: snapshot.BodyNeeds{Readable: true}, direct: true, all: true},
+		{name: "the client response, whose body no Plugin reads", phase: "onResponse", route: attach("p"), needs: events},
+		{name: "another Phase", phase: "onRequestHeaders", route: attach("p"), needs: events},
+		{name: "nothing", phase: "onChunk", needs: events},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			s := h.mustCompile(h.validate(
+				gateway(tc.gw), upstreamDoc("orders", "127.0.0.1:9001", tc.up), upstreamDoc("audit", "127.0.0.1:9002", ""),
+				routeDoc("direct", "/direct", "orders", tc.route), routeDoc("other", "/other", "audit", ""),
+				compositionDoc("all", "/all", "conditional", "        path: /one\n        when: request.path == \"/all/a\"\n"),
+				pluginDoc("guard", tc.phase, ""), pluginPolicyDoc("p", "guard"),
+			), nil).Snapshot
+			for name, runs := range map[string]bool{"direct": tc.direct, "other": tc.other, "all": tc.all} {
+				var want snapshot.BodyNeeds
+				if runs {
+					want = tc.needs
+				}
+				if got := routeOf(t, s, name).Body; got != want {
+					t.Errorf("%s: Body = %+v, want %+v", name, got, want)
+				}
 			}
 		})
 	}

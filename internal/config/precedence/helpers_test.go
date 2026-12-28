@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -36,6 +37,26 @@ type bodyOracle struct{}
 
 func (bodyOracle) ReferencesRequestBody(src string) (bool, error) {
 	return strings.Contains(src, "request.body"), nil
+}
+
+// References implements registry.CELRefs alike: a field reads each body it
+// mentions.
+func (bodyOracle) References(_ expr.Site, src string) (expr.Refs, error) {
+	return expr.Refs{RequestBody: strings.Contains(src, "request.body"), ResponseBody: strings.Contains(src, "response.body")}, nil
+}
+
+// methodOracle stands in for the reader of descriptor sets: the file
+// unary.binpb proves every method unary, any other file does not, and the
+// content of an image is not at hand.
+type methodOracle struct{}
+
+func (methodOracle) Unary(_ *hub.Bundle, d *v1alpha1.PinnedContent, _, _ string) (unary, known bool) {
+	return d.File == "unary.binpb", d.File != ""
+}
+
+// oracles returns the Options of a run with every test oracle.
+func oracles() Options {
+	return Options{Body: bodyOracle{}, Refs: bodyOracle{}, Methods: methodOracle{}}
 }
 
 // newObject returns a new typed object of a kind.
@@ -94,9 +115,10 @@ func dirLayer(t testing.TB, dir string) layer {
 // (docs/engineering/03-testing-and-quality-strategy.md "Golden tests").
 var goldenCorpus = sync.OnceValues(corpus.Default)
 
-// shopEntry is the corpus entry of the configuration model's example
-// Bundle ("Complete annotated example Bundle"), examples/shop-bundle.
-const shopEntry = "golden/shop-bundle"
+// shopExample is the configuration model's example Bundle ("Complete
+// annotated example Bundle"), examples/shop-bundle, whose newest corpus
+// entry the tests read.
+const shopExample = "shop-bundle"
 
 // shopIgnored lists the files of the entry's bundle/ that its .ruralzignore
 // keeps out of every render.
@@ -104,16 +126,16 @@ func shopIgnored() []string {
 	return []string{"routes/orders-history.draft.yaml", "samples/orders-summary.json"}
 }
 
-// shopCorpusEntry returns the corpus entry of the example Bundle.
+// shopCorpusEntry returns the newest corpus entry of the example Bundle.
 func shopCorpusEntry(t testing.TB) *corpus.Entry {
 	t.Helper()
 	c, err := goldenCorpus()
 	if err != nil {
 		t.Fatalf("load the golden corpus: %v", err)
 	}
-	e, ok := c.Entry(shopEntry)
+	e, ok := c.Newest(shopExample)
 	if !ok {
-		t.Fatalf("the golden corpus has no entry %s", shopEntry)
+		t.Fatalf("the golden corpus has no entry of %s", shopExample)
 	}
 	return e
 }
@@ -128,14 +150,15 @@ func shopCorpusEntry(t testing.TB) *corpus.Entry {
 // without --env.
 func shopLayer(t testing.TB) layer {
 	t.Helper()
-	b, ok := shopCorpusEntry(t).Bundle(corpus.BundleDir)
+	e := shopCorpusEntry(t)
+	b, ok := e.Bundle(corpus.BundleDir)
 	if !ok {
-		t.Fatalf("%s has no %s/", shopEntry, corpus.BundleDir)
+		t.Fatalf("%s has no %s/", e.Name, corpus.BundleDir)
 	}
 	ignored := shopIgnored()
 	for _, name := range ignored {
 		if _, ok := b.File(name); !ok {
-			t.Fatalf("%s has no file %s to leave out", shopEntry, name)
+			t.Fatalf("%s has no file %s to leave out", e.Name, name)
 		}
 	}
 	l := layer{}
@@ -159,9 +182,10 @@ func shopLevel(t testing.TB) *corpus.Level {
 	if !ok {
 		t.Fatalf("no %s schema", v1alpha1.APIVersion)
 	}
-	l, ok := shopCorpusEntry(t).Level(idx.Level())
+	e := shopCorpusEntry(t)
+	l, ok := e.Level(idx.Level())
 	if !ok {
-		t.Fatalf("%s has no %s", shopEntry, corpus.LevelDir(idx.Level()))
+		t.Fatalf("%s has no %s", e.Name, corpus.LevelDir(idx.Level()))
 	}
 	return l
 }

@@ -1,0 +1,31 @@
+{
+  "model": "assistant",
+  "stream": true,
+  "messages": [
+    {"role": "system", "content": "You help at the \u201cHarbor Caf\u00e9\u201d."},
+    {"role": "developer", "content": [{"type": "text", "text": "Answer in one sentence."}]},
+    {"role": "user", "content": [
+      {"type": "text", "text": "Is this still on the menu,\nand what does it cost?"},
+      {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=", "detail": "low"}}
+    ]},
+    {"role": "assistant", "content": "Let me look.", "refusal": null, "annotations": [], "tool_calls": [
+      {"id": "call_abc", "type": "function", "function": {"name": "find_dish", "arguments": "{\"query\": \"apple pie\", \"limit\": 3}"}},
+      {"id": "call_def", "type": "function", "function": {"name": "get_price", "arguments": "{\"dish\":\"apple pie\"}"}}
+    ]},
+    {"role": "tool", "tool_call_id": "call_def", "content": "4.50 \u20ac"},
+    {"role": "tool", "tool_call_id": "call_abc", "content": [{"type": "text", "text": "Apple pie, "}, {"type": "text", "text": "every day."}]},
+    {"role": "user", "content": "And with cream?"}
+  ],
+  "tools": [
+    {"type": "function", "function": {"name": "find_dish", "description": "Looks a dish up.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "get_price", "parameters": {"type": "object", "properties": {"dish": {"type": "string"}}}}}
+  ],
+  "tool_choice": "auto",
+  "max_completion_tokens": 300,
+  "temperature": 0.2,
+  "top_p": 0.95,
+  "stop": ["\n\n#", "END"],
+  "reasoning_effort": "low",
+  "metadata": {"table": "7"},
+  "user": "guest-12"
+}

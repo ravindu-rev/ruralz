@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"go/ast"
@@ -38,6 +39,17 @@ const (
 	rustPDKManifest = rustPDKDir + "/Cargo.toml"
 )
 
+// The TypeScript PDK, a package that npm publishes.
+const (
+	typeScriptPDKDir      = "sdk/typescript"
+	typeScriptPDKPackage  = "@ruralz/pdk"
+	typeScriptPDKManifest = typeScriptPDKDir + "/package.json"
+	// engineWorkspace and engineLock are the root manifest and the lock file
+	// of the Cargo workspace of its engine, which lie above the package.
+	engineWorkspace = "sdk/Cargo.toml"
+	engineLock      = "sdk/Cargo.lock"
+)
+
 // pdkLegalFiles are the legal files every published PDK package carries
 // (ADR-0002).
 func pdkLegalFiles() []string {
@@ -48,10 +60,19 @@ func pdkLegalFiles() []string {
 type pdk struct {
 	// Name names the PDK in messages.
 	Name string
+	// Package is its name in the registry that publishes it; empty for the
+	// Go PDK, which a tag publishes.
+	Package string
 	// VersionFile is the one file that declares its version, which declared
 	// reads.
 	VersionFile string
 	declared    func(data []byte) (string, error)
+	// private reports whether the version file keeps the package from every
+	// registry; nil where nothing does.
+	private func(data []byte) bool
+	// packed is what the version file gives the package; nil for the whole
+	// file.
+	packed func(data []byte) ([]byte, error)
 	// Files are the repository paths its published package holds: a change
 	// under one of them needs a new version.
 	Files []string
@@ -72,12 +93,40 @@ func rustPDK() pdk {
 	for _, name := range pdkLegalFiles() {
 		files = append(files, path.Join(rustPDKDir, name))
 	}
-	return pdk{Name: "Rust PDK", VersionFile: rustPDKManifest, declared: rustPDKVersion, Files: files}
+	return pdk{Name: "Rust PDK", Package: rustPDKCrate, VersionFile: rustPDKManifest, declared: rustPDKVersion, Files: files}
+}
+
+// typeScriptPDK is the TypeScript PDK. Its package holds what tsc makes of
+// the sources, whose settings and version package.json and tsconfig.json
+// pin, and the engine: every file of the engine's directory, its toolchain
+// pins included, its Cargo workspace and the Rust PDK it links change its
+// bytes. The lock file of the PDK's tools is left out: package.json pins the
+// one that makes the package.
+func typeScriptPDK() pdk {
+	files := []string{typeScriptPDKManifest}
+	for _, name := range append([]string{"tsconfig.json", "src", "engine"}, pdkLegalFiles()...) {
+		files = append(files, path.Join(typeScriptPDKDir, name))
+	}
+	return pdk{
+		Name: "TypeScript PDK", Package: typeScriptPDKPackage, VersionFile: typeScriptPDKManifest,
+		declared: typeScriptPDKVersion, private: typeScriptPDKPrivate, packed: packedManifest,
+		Files: append(files, engineWorkspace, engineLock, rustPDKManifest, rustPDKDir+"/src"),
+	}
 }
 
 // goPDKVersion reads the constant Version of the Go PDK's version file.
 func goPDKVersion(src []byte) (string, error) {
-	f, err := parser.ParseFile(token.NewFileSet(), goPDKVersionFile, src, parser.SkipObjectResolution)
+	lit, err := constant(goPDKVersionFile, "Version", token.STRING, src)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Unquote(lit)
+}
+
+// constant returns the literal, of the kind given, of the constant name that
+// src, the content of the Go file at path, declares.
+func constant(path, name string, kind token.Token, src []byte) (string, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), path, src, parser.SkipObjectResolution)
 	if err != nil {
 		return "", err
 	}
@@ -88,15 +137,15 @@ func goPDKVersion(src []byte) (string, error) {
 		}
 		for _, s := range g.Specs {
 			v, ok := s.(*ast.ValueSpec)
-			if !ok || len(v.Names) != 1 || v.Names[0].Name != "Version" || len(v.Values) != 1 {
+			if !ok || len(v.Names) != 1 || v.Names[0].Name != name || len(v.Values) != 1 {
 				continue
 			}
-			if lit, ok := v.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-				return strconv.Unquote(lit.Value)
+			if lit, ok := v.Values[0].(*ast.BasicLit); ok && lit.Kind == kind {
+				return lit.Value, nil
 			}
 		}
 	}
-	return "", fmt.Errorf("%s declares no string constant Version", goPDKVersionFile)
+	return "", fmt.Errorf("%s declares no %s constant %s", path, strings.ToLower(kind.String()), name)
 }
 
 // rustPDKVersion reads the version of the Rust PDK's manifest.
@@ -113,6 +162,22 @@ func rustPDKVersion(manifest []byte) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s declares no package version", rustPDKManifest)
+}
+
+// typeScriptPDKVersion reads the version of the TypeScript PDK's manifest.
+func typeScriptPDKVersion(manifest []byte) (string, error) {
+	m, err := readNPMManifest(manifest)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", typeScriptPDKManifest, err)
+	}
+	return m.Version, nil
+}
+
+// typeScriptPDKPrivate reports whether the manifest is private, which npm
+// refuses to publish: so it is while no release serves the language.
+func typeScriptPDKPrivate(manifest []byte) bool {
+	m, err := readNPMManifest(manifest)
+	return err == nil && m.Private
 }
 
 // tomlTable is one table of a TOML document and its keys' values as
@@ -180,10 +245,17 @@ func fileAt(ctx context.Context, git gitRunner, dir, commit, file string) (data 
 	return data, err == nil, err
 }
 
+// pdkVersion is what the version file of a PDK declares at a commit.
+type pdkVersion struct {
+	releaseVersion
+	// Private reports that no release of the commit publishes the version.
+	Private bool
+}
+
 // versionAt returns the version the PDK declares at a commit: nil when the
 // commit holds no such PDK, and a problem when the version is no X.Y.Z, the
 // only one the pipeline publishes.
-func (p pdk) versionAt(ctx context.Context, git gitRunner, dir, commit string) (v *releaseVersion, problem string, err error) {
+func (p pdk) versionAt(ctx context.Context, git gitRunner, dir, commit string) (v *pdkVersion, problem string, err error) {
 	data, ok, err := fileAt(ctx, git, dir, commit, p.VersionFile)
 	if err != nil || !ok {
 		return nil, "", err
@@ -196,7 +268,7 @@ func (p pdk) versionAt(ctx context.Context, git gitRunner, dir, commit string) (
 	if !ok {
 		return nil, fmt.Sprintf("%s: version %q is not X.Y.Z, the only versions a PDK is published at", p.VersionFile, declared), nil
 	}
-	return &parsed, "", nil
+	return &pdkVersion{parsed, p.private != nil && p.private(data)}, "", nil
 }
 
 // changed lists the files of the PDK's package that differ between two
@@ -206,7 +278,23 @@ func (p pdk) changed(ctx context.Context, git gitRunner, dir, from, to string) (
 	if err != nil {
 		return nil, err
 	}
-	return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 }), nil
+	files := strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 })
+	if i := slices.Index(files, p.VersionFile); i >= 0 && p.packed != nil {
+		var packed [2][]byte
+		for j, commit := range []string{from, to} {
+			data, _, err := fileAt(ctx, git, dir, commit, p.VersionFile)
+			if err != nil {
+				return nil, err
+			}
+			if packed[j], err = p.packed(data); err != nil {
+				return nil, fmt.Errorf("%s at %s: %w", p.VersionFile, short(commit), err)
+			}
+		}
+		if bytes.Equal(packed[0], packed[1]) {
+			files = slices.Delete(files, i, i+1)
+		}
+	}
+	return files, nil
 }
 
 // someFiles lists the first files of a finding, and how many more there
@@ -259,7 +347,7 @@ func planGoPDK(ctx context.Context, git gitRunner, dir, commit string) (d pdkDec
 	if err != nil {
 		return d, nil, err
 	}
-	if want := goPDKModuleAt(*v); module != want {
+	if want := goPDKModuleAt(v.releaseVersion); module != want {
 		return d, []string{fmt.Sprintf("%s/go.mod: module %s, but version %s of %s needs module %s", goPDKDir, module, v, goPDKVersionFile, want)}, nil
 	}
 	tags, err := readReleaseTags(ctx, git, dir, goPDKTagPrefix, commit)
@@ -281,7 +369,7 @@ func planGoPDK(ctx context.Context, git gitRunner, dir, commit string) (d pdkDec
 		return d, nil, nil
 	}
 	if last, ok := highestTag(slices.Concat(tags.before, tags.at)); ok {
-		switch c := compareVersions(*v, last.Version); {
+		switch c := compareVersions(v.releaseVersion, last.Version); {
 		case c < 0:
 			return d, []string{fmt.Sprintf("%s: version %s is below the published %s: a PDK's version only rises", goPDKVersionFile, v, last.Name)}, nil
 		case c == 0:
@@ -289,13 +377,13 @@ func planGoPDK(ctx context.Context, git gitRunner, dir, commit string) (d pdkDec
 		}
 	}
 	for _, t := range tags.after {
-		if t.Version == *v {
+		if t.Version == v.releaseVersion {
 			return published(t, fmt.Sprintf("%s, of a later commit, publishes it already", t.Name),
 				"the release of this commit would pin a Go PDK that no tag publishes; release a later commit instead")
 		}
 	}
 	for _, t := range tags.unrelated() {
-		if compareVersions(t.Version, *v) >= 0 {
+		if compareVersions(t.Version, v.releaseVersion) >= 0 {
 			return d, []string{fmt.Sprintf("%s is due for %s, but %s names %s, which neither contains it nor follows it", tag, short(commit), t.Name, short(t.Commit))}, nil
 		}
 	}
@@ -303,13 +391,13 @@ func planGoPDK(ctx context.Context, git gitRunner, dir, commit string) (d pdkDec
 	return d, nil, nil
 }
 
-// planRustPDK decides, from the repository alone, whether the release of a
-// commit publishes a Rust PDK that changed. The release before it published
-// the version its commit declares, so a changed package needs a higher one;
-// crates.io itself says whether a version is published, which
-// publish-crate asks before the release tags anything.
-func planRustPDK(ctx context.Context, git gitRunner, dir, commit string) (d pdkDecision, findings []string, err error) {
-	p := rustPDK()
+// planRegistryPDK decides, from the repository alone, whether the release of
+// a commit publishes a new version of a PDK that a registry publishes, the
+// Rust PDK or the TypeScript PDK. The release before it published the version
+// its commit declares, unless that was private, so a changed package needs a
+// higher one; the registry itself says whether a version is published, which
+// publish-crate and publish-npm ask before the release tags anything.
+func planRegistryPDK(ctx context.Context, git gitRunner, dir, commit string, p pdk) (d pdkDecision, findings []string, err error) {
 	v, problem, err := p.versionAt(ctx, git, dir, commit)
 	switch {
 	case err != nil:
@@ -320,11 +408,15 @@ func planRustPDK(ctx context.Context, git gitRunner, dir, commit string) (d pdkD
 		d.Reason = short(commit) + " holds none"
 		return d, nil, nil
 	}
+	d.Version = v.String()
+	if v.Private {
+		d.Reason = p.VersionFile + " is private, so no release publishes it"
+		return d, nil, nil
+	}
 	tags, err := readReleaseTags(ctx, git, dir, "", commit)
 	if err != nil {
 		return d, nil, err
 	}
-	d.Version = v.String()
 	prev, ok := tags.previous()
 	if !ok {
 		d.Due, d.Reason = true, "no earlier release published it"
@@ -334,13 +426,13 @@ func planRustPDK(ctx context.Context, git gitRunner, dir, commit string) (d pdkD
 	if err != nil {
 		return d, nil, err
 	}
-	if before == nil {
+	if before == nil || before.Private {
 		d.Due, d.Reason = true, fmt.Sprintf("the previous release %s published none", prev.Name)
 		return d, nil, nil
 	}
-	switch c := compareVersions(*v, *before); {
+	switch c := compareVersions(v.releaseVersion, before.releaseVersion); {
 	case c < 0:
-		return d, []string{fmt.Sprintf("%s: version %s is below the %s of the previous release %s: a PDK's version only rises", rustPDKManifest, v, before, prev.Name)}, nil
+		return d, []string{fmt.Sprintf("%s: version %s is below the %s of the previous release %s: a PDK's version only rises", p.VersionFile, v, before, prev.Name)}, nil
 	case c > 0:
 		d.Due, d.Reason = true, fmt.Sprintf("the previous release %s published %s", prev.Name, before)
 		return d, nil, nil
@@ -350,7 +442,7 @@ func planRustPDK(ctx context.Context, git gitRunner, dir, commit string) (d pdkD
 		return d, nil, err
 	}
 	if len(files) > 0 {
-		return d, []string{fmt.Sprintf("the previous release %s published another %s %s than %s holds (%s): raise version in %s", prev.Name, rustPDKCrate, v, short(commit), someFiles(files), rustPDKManifest)}, nil
+		return d, []string{fmt.Sprintf("the previous release %s published another %s %s than %s holds (%s): raise version in %s", prev.Name, p.Package, v, short(commit), someFiles(files), p.VersionFile)}, nil
 	}
 	d.Reason = fmt.Sprintf("the previous release %s published it", prev.Name)
 	return d, nil, nil
@@ -368,7 +460,7 @@ type pdkNextOptions struct {
 
 // pdkNextResult is what the release of a commit publishes of the PDKs.
 type pdkNextResult struct {
-	Go, Rust pdkDecision
+	Go, Rust, TypeScript pdkDecision
 }
 
 // goTag is the Go PDK tag the release pushes; empty when none is due.
@@ -386,7 +478,7 @@ func (r pdkNextResult) writeOutputs(w io.Writer) error {
 	return err
 }
 
-// String explains both decisions, one per line.
+// String explains the decisions, one per line.
 func (r pdkNextResult) String() string {
 	line := func(p pdk, d pdkDecision) string {
 		if d.Version == "" {
@@ -394,7 +486,7 @@ func (r pdkNextResult) String() string {
 		}
 		return fmt.Sprintf("%s %s: %s", p.Name, d.Version, d.Reason)
 	}
-	return line(goPDK(), r.Go) + "\n" + line(rustPDK(), r.Rust)
+	return line(goPDK(), r.Go) + "\n" + line(rustPDK(), r.Rust) + "\n" + line(typeScriptPDK(), r.TypeScript)
 }
 
 // runPDKNext decides which PDKs the release of the commit o.to publishes,
@@ -408,26 +500,36 @@ func runPDKNext(ctx context.Context, o pdkNextOptions, git gitRunner) (pdkNextRe
 	if err != nil {
 		return pdkNextResult{}, err
 	}
-	goPlan, findings, err := planGoPDK(ctx, git, o.root, commit)
+	var r pdkNextResult
+	var findings []string
+	r.Go, findings, err = planGoPDK(ctx, git, o.root, commit)
 	if err != nil {
 		return pdkNextResult{}, err
 	}
-	rustPlan, more, err := planRustPDK(ctx, git, o.root, commit)
-	if err != nil {
-		return pdkNextResult{}, err
+	for _, x := range []struct {
+		p pdk
+		d *pdkDecision
+	}{{rustPDK(), &r.Rust}, {typeScriptPDK(), &r.TypeScript}} {
+		d, more, err := planRegistryPDK(ctx, git, o.root, commit, x.p)
+		if err != nil {
+			return pdkNextResult{}, err
+		}
+		*x.d = d
+		findings = append(findings, more...)
 	}
-	if findings = append(findings, more...); len(findings) > 0 {
+	if len(findings) > 0 {
 		return pdkNextResult{}, &findingsError{findings}
 	}
-	r := pdkNextResult{Go: goPlan, Rust: rustPlan}
 	if o.outputs != "" {
 		return r, appendOutputs(o.outputs, r.writeOutputs)
 	}
 	return r, nil
 }
 
-// pdkNotes names the PDKs a commit holds, each with its version, for the
-// release notes: `ruralz plugin init` of the commit's CLI pins them.
+// pdkNotes names the PDKs that the release of a commit publishes or has
+// published, each with its version, for the release notes: `ruralz plugin
+// init` of the commit's CLI pins them. It names no private one, whose
+// language that CLI does not serve.
 func pdkNotes(ctx context.Context, git gitRunner, dir, commit string) ([]string, error) {
 	var out []string
 	for _, p := range []struct {
@@ -436,6 +538,7 @@ func pdkNotes(ctx context.Context, git gitRunner, dir, commit string) ([]string,
 	}{
 		{goPDK(), "Go `" + goPDKModule + "` v%s"},
 		{rustPDK(), "Rust `" + rustPDKCrate + "` %s"},
+		{typeScriptPDK(), "TypeScript `" + typeScriptPDKPackage + "` %s"},
 	} {
 		data, ok, err := fileAt(ctx, git, dir, commit, p.VersionFile)
 		if err != nil {
@@ -447,6 +550,9 @@ func pdkNotes(ctx context.Context, git gitRunner, dir, commit string) ([]string,
 		v, err := p.declared(data)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", short(commit), err)
+		}
+		if p.private != nil && p.private(data) {
+			continue
 		}
 		out = append(out, fmt.Sprintf(p.format, v))
 	}

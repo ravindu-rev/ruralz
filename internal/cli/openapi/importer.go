@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/render"
@@ -56,7 +57,8 @@ type Resource struct {
 	Doc *tree.Node
 }
 
-// Import maps doc to a Bundle. Each server an operation uses, the first
+// Import maps doc to a Bundle in the newest apiVersion of o.Converters, so
+// that no run warns of what the import wrote. Each server an operation uses, the first
 // of its operation's, its path item's or the document's servers list,
 // whichever is set first, that has an absolute http or https URL once its
 // variables take their defaults, is one Upstream: its host and port as the
@@ -67,8 +69,10 @@ type Resource struct {
 // with text. An operation without such a server takes o.Server, when set;
 // one without either, one whose path the Router cannot match, or one whose
 // criteria an earlier Route already has is left out with a warning, and so
-// are the webhooks. Import never fails; o.Server must pass CheckServer.
-func Import(doc *Document, o ImportOptions) *Bundle {
+// are the webhooks. No document makes Import fail: an error is a resource
+// that the converter of the newest apiVersion refuses, a fault of the
+// release. o.Server must pass CheckServer.
+func Import(doc *Document, o ImportOptions) (*Bundle, error) {
 	im := &importer{
 		doc: doc, upstreams: map[string]string{}, criteria: map[routematch.Key]string{},
 		names: map[v1alpha1.Kind]map[string]bool{}, warned: map[diag.Location]bool{},
@@ -94,7 +98,29 @@ func Import(doc *Document, o ImportOptions) *Bundle {
 	slices.SortStableFunc(im.b.Resources, func(a, b Resource) int {
 		return cmp.Or(cmp.Compare(kindOrder(a.Kind), kindOrder(b.Kind)), strings.Compare(a.Name, b.Name))
 	})
-	return &im.b
+	conv := o.Converters
+	if conv == nil {
+		conv = convert.Default()
+	}
+	if err := im.b.convert(conv); err != nil {
+		return nil, err
+	}
+	return &im.b, nil
+}
+
+// convert rewrites the resources, which are built in the hub form, in the
+// newest apiVersion that conv serves.
+func (b *Bundle) convert(conv *convert.Registry) error {
+	newest := conv.Newest()
+	for i := range b.Resources {
+		r := &b.Resources[i]
+		doc, ds := conv.FromHub(newest, string(r.Kind), r.Doc, false)
+		if d, failed := ds.FirstError(); failed {
+			return fmt.Errorf("openapi: %s/%s does not convert to %s: %s (%s)", r.Kind, r.Name, newest, d.Message, d.Code)
+		}
+		r.Doc = doc
+	}
+	return nil
 }
 
 // kindOrder orders the kinds of an imported Bundle canonically.
@@ -114,6 +140,9 @@ type ImportOptions struct {
 	// Server is --server URL: the server of every operation whose servers
 	// list holds no absolute http or https URL; "" for none.
 	Server string
+	// Converters are those of the apiVersions the build serves; nil is
+	// convert.Default().
+	Converters *convert.Registry
 }
 
 // CheckServer returns why raw cannot be --server URL: an absolute http
@@ -511,11 +540,11 @@ func (b *Bundle) Stream() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// resourceDoc returns the document of a resource: apiVersion, kind,
-// metadata.name and spec.
+// resourceDoc returns the document of a resource in the hub form:
+// apiVersion, kind, metadata.name and spec.
 func resourceDoc(kind v1alpha1.Kind, name string, spec *tree.Node) *tree.Node {
 	return mapNode(
-		"apiVersion", strNode(v1alpha1.APIVersion),
+		"apiVersion", strNode(convert.HubAPIVersion),
 		"kind", strNode(string(kind)),
 		"metadata", mapNode("name", strNode(name)),
 		"spec", spec,

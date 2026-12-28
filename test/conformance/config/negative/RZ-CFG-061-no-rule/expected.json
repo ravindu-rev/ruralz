@@ -1,0 +1,27 @@
+[
+  {
+    "code": "RZ-CFG-061",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 33,
+    "column": 5,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "upstreams"
+    ],
+    "message": "the descriptors have no google.api.http rule",
+    "hint": "annotate a unary method with option (google.api.http)",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 21,
+        "column": 7,
+        "message": "descriptors pinned in"
+      }
+    ]
+  }
+]

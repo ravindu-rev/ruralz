@@ -15,10 +15,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // Message is an in-memory filter.Message. Set Unavailable to model a
@@ -28,15 +31,20 @@ type Message struct {
 	// Raw is the body; Unavailable makes Body return ErrNotAvailable.
 	Raw         []byte
 	Unavailable bool
-	// DecodedValue is returned by Decoded.
+	// DecodedValue and DecodedErr are returned by Decoded.
 	DecodedValue expr.Value
+	DecodedErr   error
 	Query        string
 	// PathV is the forwarded path of a request message (Path, SetPath).
 	PathV string
 	Code  int
 	Gen   bool
-	// Budget, when non-nil, is charged by SetBody.
+	// Budget, when non-nil, is charged with the body that SetBody and
+	// SetReservedBody set, until the next one takes its place. It is the
+	// Exchange's own in a test that counts what a Filter leaves reserved.
 	Budget *Budget
+	// taken is what the body takes of Budget.
+	taken int64
 }
 
 var _ filter.Message = (*Message)(nil)
@@ -58,14 +66,23 @@ func (m *Message) Body(context.Context) ([]byte, error) {
 }
 
 // SetBody implements filter.Message.
-func (m *Message) SetBody(_ context.Context, b []byte) error {
+func (m *Message) SetBody(ctx context.Context, b []byte) error { return m.SetReservedBody(ctx, b, 0) }
+
+// SetReservedBody implements filter.Message: held bytes of Budget are the body's
+// from then on, and what b takes beyond them is charged.
+func (m *Message) SetReservedBody(_ context.Context, b []byte, held int64) error {
 	if m.Budget != nil {
-		if err := m.Budget.Reserve(int64(len(b))); err != nil {
-			return err
+		if more := int64(cap(b)) - held; more > 0 {
+			if err := m.Budget.Reserve(more); err != nil {
+				return err
+			}
+			held += more
 		}
+		m.Budget.Release(m.taken)
+		m.taken = held
 	}
 	m.Raw = b
-	m.DecodedValue = nil
+	m.DecodedValue, m.DecodedErr = nil, nil
 	h := m.Header()
 	h.Set("Content-Length", strconv.Itoa(len(b)))
 	h.Del("Content-Encoding")
@@ -77,13 +94,20 @@ func (m *Message) SetBody(_ context.Context, b []byte) error {
 }
 
 // Decoded implements filter.Message.
-func (m *Message) Decoded(context.Context) (expr.Value, error) { return m.DecodedValue, nil }
+func (m *Message) Decoded(context.Context) (expr.Value, error) { return m.DecodedValue, m.DecodedErr }
 
 // RawQuery implements filter.Message.
 func (m *Message) RawQuery() string { return m.Query }
 
 // SetRawQuery implements filter.Message.
 func (m *Message) SetRawQuery(q string) { m.Query = q }
+
+// EditQuery implements filter.Message.
+func (m *Message) EditQuery(edits ...httpfield.QueryEdit) {
+	q := httpfield.ParseQuery(m.Query)
+	q.Edit(edits...)
+	m.Query = q.String()
+}
 
 // Path implements filter.Message: PathV.
 func (m *Message) Path() string { return m.PathV }
@@ -99,20 +123,36 @@ func (m *Message) Generated() bool { return m.Gen }
 
 // Budget models limits.maxBufferedBytes.
 type Budget struct {
-	mu        sync.Mutex
-	Limit     int64
-	Reserved  int64
-	Exhausted bool
+	mu    sync.Mutex
+	Limit int64
+	// Reserved is what is reserved now, and Peak the most that was.
+	Reserved, Peak int64
+	Exhausted      bool
+	// Full, when not nil, says for each Reserve of n bytes that the budget has no
+	// room, as other requests may fill it at any time.
+	Full func(n int64) bool
+	// Calls counts the calls of Reserve; those beyond the first After ones are all
+	// refused, 0 for none.
+	Calls, After int
+	// Heap, when set, compares what is reserved with the heap in use each time
+	// that more is reserved.
+	Heap *allocs.Heap
 }
 
 // Reserve charges n bytes; ErrBudget past Limit (Limit 0 is unlimited).
 func (b *Budget) Reserve(n int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.Exhausted || (b.Limit > 0 && b.Reserved+n > b.Limit) {
+	if b.Heap != nil {
+		b.Heap.Compare(b.Reserved)
+	}
+	b.Calls++
+	if b.Exhausted || (b.Limit > 0 && b.Reserved+n > b.Limit) || (b.After > 0 && b.Calls > b.After) ||
+		(b.Full != nil && b.Full(n)) {
 		return filter.ErrBudget
 	}
 	b.Reserved += n
+	b.Peak = max(b.Peak, b.Reserved)
 	return nil
 }
 
@@ -138,23 +178,71 @@ func (t *Tee) Result() ([]byte, bool) { return t.Body, t.Complete }
 // Stopped implements filter.Tee.
 func (t *Tee) Stopped() <-chan struct{} { return t.Stop }
 
+// Chunk is an in-memory filter.Chunk of an onChunk call. What a Filter does
+// to it is readable after Handle returns.
+type Chunk struct {
+	// Bytes is the chunk, which Replace replaces; Client is its direction,
+	// true for an Upstream's chunk, and Decoded what Value returns until
+	// then.
+	Bytes   []byte
+	Client  bool
+	Decoded any
+	// Refuse, when not nil, is what Replace fails with.
+	Refuse error
+	// Replaced is set by a Replace, and Ended by an End, whose first code
+	// is Code.
+	Replaced, Ended bool
+	Code            string
+}
+
+var _ filter.Chunk = (*Chunk)(nil)
+
+// Data implements filter.Chunk.
+func (c *Chunk) Data() []byte { return c.Bytes }
+
+// ToClient implements filter.Chunk.
+func (c *Chunk) ToClient() bool { return c.Client }
+
+// Value implements filter.Chunk.
+func (c *Chunk) Value() any { return c.Decoded }
+
+// Replace implements filter.Chunk.
+func (c *Chunk) Replace(b []byte) error {
+	if c.Refuse != nil {
+		return c.Refuse
+	}
+	c.Bytes, c.Decoded, c.Replaced = append([]byte{}, b...), nil, true
+	return nil
+}
+
+// End implements filter.Chunk.
+func (c *Chunk) End(code string) {
+	c.Ended = true
+	if c.Code == "" {
+		c.Code = code
+	}
+}
+
 // Exchange is an in-memory filter.Exchange. Zero values are usable;
 // recorded effects (identity, rate-limit fields, cache result, annotations,
 // replaced response) are readable after Handle returns.
 type Exchange struct {
-	ID            string
-	Start         time.Time
-	ListenerV     string
-	RouteV        *expr.Route
-	MethodV       string
-	SchemeV       string
-	HostV         string
-	PathV         string
-	ReceivedV     filter.Received
-	Hdr           http.Header
-	SourceV       filter.Source
-	TLSV          *filter.ConnTLS
-	Msg           filter.Message
+	ID        string
+	Start     time.Time
+	ListenerV string
+	RouteV    *expr.Route
+	MethodV   string
+	SchemeV   string
+	HostV     string
+	PathV     string
+	ReceivedV filter.Received
+	Hdr       http.Header
+	SourceV   filter.Source
+	TLSV      *filter.ConnTLS
+	Msg       filter.Message
+	// ProtocolV is what Protocol returns, and ChunkV what Chunk does.
+	ProtocolV     any
+	ChunkV        *Chunk
 	LegV          *filter.Leg
 	VarsV         *expr.Vars
 	Ident         *filter.Identity
@@ -168,20 +256,29 @@ type Exchange struct {
 	LegHeaderV http.Header
 	FinalV     filter.Final
 	// State is the PolicyState slot; StripeV and RouteMetricsV are returned
-	// as is (RouteMetrics falls back to an empty value).
+	// as is (RouteMetrics falls back to one whose AI handles record nothing
+	// and whose others are nil).
 	State any
 	// Shared is the SharedState slot; Exchanges standing for several
 	// legs of one request share one, made on first use.
 	Shared        *filter.SharedSlot
 	StripeV       emit.Stripe
 	RouteMetricsV *emit.RouteMetrics
+	// Timer is what Excluder returns: once a test Resets it, its Result tells how
+	// much of a time counts as the gateway's.
+	Timer emit.GatewayTimer
 	// PolicyName names the calling Policy in the Charges it makes.
 	PolicyName string
+	// InternalFn answers the internal requests of the Filter under test; nil
+	// makes Internal unavailable, as in an internal request itself.
+	InternalFn func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
 
 	// Effects recorded by the Filter under test.
+	Internals   []filter.InternalRequest
 	Replaced    *filter.Response
 	RateLimits  []filter.RateLimitField
 	CacheResult string
+	Usage       []usage.Record
 	Annotations map[string]slog.Value
 	// Charged is the request's charged-counter record (Charge), made on
 	// first use; Exchanges standing for several Policies of one request
@@ -241,8 +338,19 @@ func (x *Exchange) TLS() *filter.ConnTLS { return x.TLSV }
 // Message implements filter.Exchange.
 func (x *Exchange) Message() filter.Message { return x.Msg }
 
+// Protocol implements filter.Exchange.
+func (x *Exchange) Protocol() any { return x.ProtocolV }
+
 // Leg implements filter.Exchange.
 func (x *Exchange) Leg() *filter.Leg { return x.LegV }
+
+// Chunk implements filter.Exchange.
+func (x *Exchange) Chunk() filter.Chunk {
+	if x.ChunkV == nil {
+		return nil
+	}
+	return x.ChunkV
+}
 
 // Vars implements filter.Exchange.
 func (x *Exchange) Vars() *expr.Vars {
@@ -297,6 +405,9 @@ func (x *Exchange) AddRateLimitField(f filter.RateLimitField) {
 // SetCacheResult implements filter.Exchange.
 func (x *Exchange) SetCacheResult(result string) { x.CacheResult = result }
 
+// AddUsage implements filter.Exchange.
+func (x *Exchange) AddUsage(r usage.Record) { x.Usage = append(x.Usage, r) }
+
 // Charge implements filter.Exchange: the record of c in Charged, made for
 // PolicyName when the calling Policy is the first to charge c.
 func (x *Exchange) Charge(c filter.Counter) (*filter.Charge, bool) {
@@ -335,20 +446,34 @@ func (x *Exchange) SharedState() *filter.SharedSlot {
 	return x.Shared
 }
 
+// Excluder implements filter.Exchange.
+func (x *Exchange) Excluder() emit.Excluder { return &x.Timer }
+
 // Stripe implements filter.Exchange.
 func (x *Exchange) Stripe() emit.Stripe { return x.StripeV }
 
 // RouteMetrics implements filter.Exchange.
 func (x *Exchange) RouteMetrics() *emit.RouteMetrics {
 	if x.RouteMetricsV == nil {
-		x.RouteMetricsV = &emit.RouteMetrics{}
+		x.RouteMetricsV = &emit.RouteMetrics{AI: emit.NoopRouteAI()}
 	}
 	return x.RouteMetricsV
 }
 
+// Internal implements filter.Exchange: it records q in Internals and answers
+// it with InternalFn.
+func (x *Exchange) Internal(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error) {
+	if x.InternalFn == nil {
+		return nil, filter.ErrNotAvailable
+	}
+	x.Internals = append(x.Internals, *q)
+	return x.InternalFn(ctx, q)
+}
+
 // Store is a scriptable statestore.Store that counts round trips. With a
-// nil ConsumeFn every call is answered: Done, no error, Allowed. It is
-// safe for concurrent use.
+// nil ConsumeFn every call is answered: Done, no error, Allowed, and a
+// Token Budget Reserved, so that it settles. It is safe for concurrent
+// use.
 type Store struct {
 	mu sync.Mutex
 	// ConsumeFn answers one Consume round trip and returns how many calls
@@ -378,6 +503,8 @@ func (s *Store) Consume(_ context.Context, _ *statestore.RequestBudget, calls []
 		c.Done = true
 		c.GCRA.Allowed, c.Quota.Allowed = true, true
 		c.GCRA.Denied = -1
+		c.Budget.Allowed, c.Budget.Reserved, c.Budget.Denied = true, true, -1
+		c.Budget.Offered = time.UnixMilli(1).UTC()
 	}
 	return len(calls)
 }

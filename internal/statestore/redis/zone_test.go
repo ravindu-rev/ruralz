@@ -38,12 +38,12 @@ func (f *fixture) onlyZone(op, zone int) {
 }
 
 // splitKey returns a cache key whose generation key the cluster stores on
-// node gen and whose partition it stores on node part.
-func (f *fixture) splitKey(gen, part int) statestore.CacheKey {
+// node 0 and whose partition it stores on node part.
+func (f *fixture) splitKey(part int) statestore.CacheKey {
 	f.t.Helper()
 	for i := range 100_000 {
 		k := statestore.CacheKey{URI: statestore.DigestOf("u" + strconv.Itoa(i)), Partition: statestore.DigestOf("p")}
-		if f.cl.owner(int(keys.DigestSlot(k.URI))) == f.nodes[gen] && f.cl.owner(int(keys.PartitionSlot(k))) == f.nodes[part] {
+		if f.cl.owner(int(keys.DigestSlot(k.URI))) == f.nodes[0] && f.cl.owner(int(keys.PartitionSlot(k))) == f.nodes[part] {
 			return k
 		}
 	}
@@ -179,12 +179,12 @@ func TestZoneCluster(t *testing.T) {
 			f.m.zoned(emit.StateOpGCRA, emit.StateZoneSame), f.m.zoned(emit.StateOpGCRA, emit.StateZoneCross))
 	}
 	v := statestore.DigestOf("v")
-	local := lookupCall(f.splitKey(0, 0), v)
+	local := lookupCall(f.splitKey(0), v)
 	if f.read(local); local.Err != nil {
 		t.Fatalf("lookup on the near primary: Err %v", local.Err)
 	}
 	f.onlyZone(emit.StateOpPipeline, emit.StateZoneSame)
-	split := lookupCall(f.splitKey(0, 1), v)
+	split := lookupCall(f.splitKey(1), v)
 	if f.read(split); split.Err != nil {
 		t.Fatalf("lookup over both primaries: Err %v", split.Err)
 	}
@@ -225,7 +225,7 @@ func TestZoneClusterFold(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, fixtureOptions{cluster: 2, hosts: []string{"127.0.0.1", "127.0.0.2"}, zone: "lab-a", zones: tc.zones})
 			f.ready()
-			l := lookupCall(f.splitKey(0, 1), statestore.DigestOf("v"))
+			l := lookupCall(f.splitKey(1), statestore.DigestOf("v"))
 			if f.read(l); l.Err != nil {
 				t.Fatalf("lookup over both primaries: Err %v", l.Err)
 			}
@@ -267,7 +267,7 @@ func TestZoneSentinelFollowsSwitchMaster(t *testing.T) {
 	f.onlyZone(emit.StateOpGCRA, emit.StateZoneSame)
 	waitFor(t, "the event subscription", func() bool { return f.sent.subscribers() > 0 })
 	f.clk.Advance(time.Second) // a fresh dial budget for the new primary
-	f.sent.switchMaster("main", f.nodes[1].addr)
+	f.sent.switchMaster(f.nodes[1].addr)
 	waitFor(t, "the switch to the new primary", func() bool { return f.primaryAt(f.nodes[1].addr) })
 	c := gcraCall(statestore.DigestOf("k"), oneLimit())
 	if f.consume(c); c.Err != nil {

@@ -71,7 +71,7 @@ func TestDeprecationsSchemaPaths(t *testing.T) {
 	idx := hubIndex(t)
 	var docs []*tree.Resource
 	for f := range idx.FieldsSeq() {
-		doc, ok := fieldDoc(f)
+		doc, ok := fieldDoc(HubAPIVersion, f)
 		if !ok {
 			continue
 		}
@@ -270,7 +270,7 @@ func TestDeprecationsCounted(t *testing.T) {
 		t.Errorf("count called %d times for %d units, want %d calls and at least %d units", calls, units, wantCalls, 2*positions+100*2)
 	}
 	units = 0
-	if ds := Default().DeprecationsCounted(idx, res, nil, func(k int) { units += k }); len(ds) != 0 || units != 0 {
+	if ds := undeprecated(t).DeprecationsCounted(idx, res, nil, func(k int) { units += k }); len(ds) != 0 || units != 0 {
 		t.Errorf("empty table: %d warnings and %d units, want none", len(ds), units)
 	}
 }

@@ -163,7 +163,7 @@ func (u *Upstream) mirror(ctx context.Context, c *snapshot.MirrorCopy) error {
 	vars := mirrorVars(r, ep.identity, u.name)
 	// Once the headers arrived the attempt and leg deadlines stop applying,
 	// and the body is read under ctx alone.
-	if resp, err = answered(actx, dl, resp, err); err != nil {
+	if resp, err = answered(actx, dl, nil, r, resp, err); err != nil {
 		kind, hcause := classify(actx, err)
 		if resilience.Canceled(actx) {
 			if tracked {

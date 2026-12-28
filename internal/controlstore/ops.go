@@ -104,8 +104,8 @@ type AcceptAnchorSet struct {
 	AnchorSet AnchorSet `json:"anchorSet"`
 }
 
-// RecordRevision records a built Revision whose content, source tree and
-// diff reached a content-store quorum first.
+// RecordRevision records a built Revision whose content, source tree, pinned
+// files and diff reached a content-store quorum first.
 type RecordRevision struct {
 	Revision RevisionRecord `json:"revision"`
 }
@@ -263,13 +263,15 @@ func ClientOp(op Op) bool {
 }
 
 // RevisionRecord is a recorded Revision: its digest, which is also its
-// content object's, the source tree and diff objects (zero when none) and
-// the builder's metadata, opaque to the store.
+// content object's, the source tree and diff objects (zero when none), the
+// files it pins, each an object of its digest, sorted, and the builder's
+// metadata, opaque to the store.
 type RevisionRecord struct {
 	Environment string    `json:"environment"`
 	Digest      Digest    `json:"digest"`
 	Source      Digest    `json:"source"`
 	Diff        Digest    `json:"diff"`
+	Pinned      []Digest  `json:"pinned,omitempty"`
 	Meta        []byte    `json:"meta,omitempty"`
 	RecordedAt  time.Time `json:"recordedAt"`
 	Index       uint64    `json:"index,omitempty"`
@@ -283,7 +285,7 @@ func (r RevisionRecord) objects() []Digest {
 			out = append(out, d)
 		}
 	}
-	return out
+	return append(out, r.Pinned...)
 }
 
 // RevisionsKept is how many Revisions per Environment the store keeps

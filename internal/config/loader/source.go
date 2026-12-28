@@ -12,6 +12,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 )
 
 // Source names what a load reads.
@@ -24,6 +26,11 @@ type Source struct {
 	// environments file, that file. Within FS it is a slash path, "." for
 	// the root of FS.
 	Path string
+	// Pinned is where the files that the Bundle pins by digest are; nil is
+	// their place beside the Bundle's own files (PinnedFiles). A Bundle
+	// without files of its own, such as one from standard input, has
+	// pinned.None here.
+	Pinned pinned.Source
 }
 
 // IsZero reports whether s names nothing.

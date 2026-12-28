@@ -1,0 +1,1 @@
+ruralz.yaml:28:7 error RZ-CFG-005 Policy/graph-limits spec.config.trustedDocuments: a member of the map is not named by the SHA-256 of its document at 2:3 (write a JSON object from the lower-case hexadecimal SHA-256 of each document to the document)

@@ -119,9 +119,9 @@ func registryDialer(registry string, guard *egress.Guard) func(ctx context.Conte
 	}
 }
 
-// artifactStore builds the store of the Plugin artifacts and of the
-// policy artifacts of authz.opa and authz.cedar Policies
-// (internal/gateway/artifact). In file mode it pulls with
+// artifactStore builds the store of the Plugin artifacts, of the policy
+// artifacts of authz.opa and authz.cedar Policies and of the content that
+// Revisions pin (internal/gateway/artifact). In file mode it pulls with
 // RURALZ_REGISTRY_AUTH_FILE's credentials, every connection through the
 // egress guard and RURALZ_FETCH_ALLOW, since a Bundle names these
 // registries, and verifies under the trust policy file's plugins policy,
@@ -168,6 +168,6 @@ func (n *node) pluginVerifier(ctx context.Context, policy signing.Policy) (*sign
 	return signing.NewSigstoreVerifier(policy)
 }
 
-// keptArtifacts returns the artifacts the cache keeps beside the active
-// Revision's: those of the Revisions a restart boots.
+// keptArtifacts returns the artifacts and the pinned content the cache keeps
+// beside the active Revision's: those of the Revisions a restart boots.
 func (n *node) keptArtifacts() []string { return n.store.Artifacts() }

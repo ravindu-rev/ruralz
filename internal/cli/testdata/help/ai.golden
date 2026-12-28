@@ -1,0 +1,10 @@
+Usage: ruralz ai <verb> [ARGS] [FLAGS]
+
+Calibrate token estimates, add up AI cost and list AIModels.
+
+Verbs:
+  calibrate  Measure tokenEstimate ratios with each provider's own token counts
+  cost       Cost attribution from provider-reported usage
+  models     List AIModel candidates
+
+Run 'ruralz ai <verb> --help' for details.

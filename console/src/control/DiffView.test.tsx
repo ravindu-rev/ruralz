@@ -9,8 +9,8 @@ import { DiffView } from "./DiffView";
 /** The example under "Diff semantics" of the configuration model, with a leg of its own. */
 const document = {
   format: "ruralz.diff.v1",
-  from: { revision: "rev-91afbfc3f53a", digest: `sha256:91afbfc3f53a${"0".repeat(52)}` },
-  to: { revision: "rev-0d2d8e396759", digest: `sha256:0d2d8e396759${"0".repeat(52)}` },
+  from: { revision: "rev-0b5d6cec2b81", digest: `sha256:0b5d6cec2b81${"0".repeat(52)}` },
+  to: { revision: "rev-56c6f54b6241", digest: `sha256:56c6f54b6241${"0".repeat(52)}` },
   environment: "prod",
   resources: [
     {

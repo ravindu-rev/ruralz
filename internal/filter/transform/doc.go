@@ -51,7 +51,7 @@
 // (dotpath): each object keeps its member order and each number its text,
 // a new member goes to the end of its object, and the document is written
 // compactly without HTML escaping. A set entry with target body writes its
-// valueExpression's result as a nested JSON value (expr.NestedJSON). move
+// valueExpression's result as a nested JSON value (expr.Text.PutJSON). move
 // takes the value at from, or the array of a * path's matches, out of the
 // body and writes it at to, replacing what to held; append adds the value
 // or each match at from to the end of the array at to, creating it when
@@ -61,27 +61,41 @@
 // JSON or not, when path is absent, with an RE2 pattern whose replacement
 // expands $1 and $name, or with literal text. The body is rewritten only
 // when an operation changed it; then the message gets the new bytes
-// (filter.Message.SetBody recomputes Content-Length and drops
+// (filter.Message.SetReservedBody recomputes Content-Length and drops
 // Content-Encoding and the body digests).
 //
-// A body is JSON when the message has exactly one Content-Type field line
-// naming JSON and the bytes are strict JSON as CEL decodes a body: valid
-// UTF-8, no duplicate member names, at most 64 levels deep; after body, by
-// contentType and the bytes it wrote. A JSON operation on a body that is
-// not JSON but not empty cannot decide (null_body), while header, query
-// and path operations, replace without path and a body that ignores the
-// body still apply. On an empty body remove, replace with path, move and
-// delete do nothing, set and append start from an empty object, and a body
-// they write takes Content-Type application/json.
+// A body is JSON when the message's Content-Type is one well-formed media
+// type that names JSON, it has no content coding, which the Node would have to
+// decode (jsonval.IsJSONBody), and the bytes are strict JSON as CEL decodes a
+// body: valid UTF-8, no duplicate member names, at most 64 levels deep; after
+// body, by contentType and the bytes it wrote. A JSON operation on a body that
+// is not JSON but not empty cannot decide (null_body), and neither can a replace
+// without path on a body in a content coding, whose pattern would read other
+// bytes than the content; header, query and path operations, replace without
+// path on any other body and a body that ignores the body still apply. On an
+// empty body remove, replace with path, move and delete do nothing, set and
+// append start from an empty object, and a body they write takes Content-Type
+// application/json.
 //
-// # Absent bodies and validators
+// A transform.request with a JSON operation on the message's own body, not on
+// one that body wrote, says that it reads the request's JSON
+// (filter.JSONReader), as do its CEL fields that read request.body. Its Route
+// then refuses a client's body that claims to be JSON and is not strict JSON
+// before any Policy runs (400 RZ-RT-028), so under failureMode open such a
+// body never passes the operation by, with a member it was to remove. The
+// null_body of a transform.request is thus a body of another media type, a text
+// in a content coding, or a body an earlier Policy wrote.
+//
+// # Absent bodies, partial bodies and validators
 //
 // On a response that cannot have content, to a HEAD request or with
-// status 1xx, 204 or 304, and on a 206 or a response with Content-Range,
-// whose body is never rewritten, body, the set entries with target body
-// and every body operation are skipped; header operations still apply. A
-// response whose body a transform rewrote turns each strong ETag weak,
-// prefixing W/, and loses Accept-Ranges.
+// status 1xx, 204 or 304, body, the set entries with target body and every
+// body operation are skipped; header operations still apply. A 206 holds part
+// of a body, which is never rewritten, so a Policy with body or a body operation
+// cannot decide on one (null_body): what it takes out of a body may still be in
+// the part. The Upstreams of its Route are asked for no part
+// (snapshot.Outbound.Readable). A response whose body a transform rewrote turns
+// each strong ETag weak, prefixing W/, and loses Accept-Ranges.
 //
 // # Headers, query and path
 //
@@ -97,7 +111,9 @@
 // every occurrence with one parameter at the first one's place, else
 // appends it, written percent-encoded per RFC 3986 (httpfield.Query); a
 // computed value over httpfield.MaxQueryValueBytes is invalid_value. The
-// query is committed only when it changed.
+// message gets every query entry as an edit (filter.Message.EditQuery), one
+// that changes nothing too: what the Policy writes is the Policy's, also where
+// the client sent the same.
 //
 // A set entry with target path rewrites the forwarded path
 // (filter.Message.SetPath) with its string result, which must start with
@@ -129,16 +145,38 @@
 //
 // A CEL runtime error (cel_error, or result_type for a result of the wrong
 // type or without a JSON form), an invalid result (invalid_value), a path
-// error (path_error), a JSON operation on a body that is not JSON
-// (null_body) or a body over its output cap (output_cap) cannot decide:
+// error (path_error), a JSON operation on a body that is not JSON, a body
+// operation on part of a body, a replace without path on a body in a content
+// coding (null_body) or a body over its output cap (output_cap) cannot decide:
 // under closed, 503 RZ-RT-011 in a request Phase and 502 RZ-RT-012 in a
 // response Phase; under open the Policy is skipped and the message passes
 // unchanged. The output cap is limits.maxRequestBodyBytes for
 // transform.request and limits.maxResponseBodyBytes for
 // transform.response, or a composition step's maxBodyBytes on its leg; it
-// bounds every operation's output. A spent buffer budget, when the body is
-// read, decoded for CEL or replaced, stays 503 RZ-RT-004 (filter.ErrBudget),
-// and a body over its limit filter.ErrTooLarge.
+// bounds every operation's output, as well as the text of a value that a set
+// entry writes. A spent buffer budget, when the body is read, decoded for CEL,
+// edited or replaced, stays 503 RZ-RT-004 (filter.ErrBudget), and a body over
+// its limit filter.ErrTooLarge.
+//
+// # Memory
+//
+// Whatever a call builds from a body is reserved from limits.maxBufferedBytes
+// before it is built (filter.Exchange.Reserve), at the size that it takes, and
+// given back as soon as the next step has taken its place
+// (docs/architecture/02-configuration-model.md "Body buffering and limits").
+// Beside the body that the message holds, that is the current document and the
+// one that an operation writes, what a move or append captures, and the text of
+// a value that a set entry writes; a document that gets longer than the one it
+// comes from is there twice while it is moved to a larger array. The regexp
+// package builds the result of a replace pattern in an array of its own, which
+// takes up to 2.25 times as much as the result (growing): how long that gets is
+// bounded by the pattern and the length of the text, and where such a bound is
+// over 256 KiB and over twice the text, the matches are counted first. In the end
+// the rewritten body passes to the message together with its reservation.
+//
+// Not reserved are the buffers of up to 64 KiB each that wait for the next call,
+// what a CEL expression computes, which its cost limit bounds, and the state of a
+// regexp matcher.
 //
 // # Cost
 //
@@ -147,6 +185,6 @@
 // read-only, between requests. A call of literal operations (remove,
 // literal replace and arrayOps entries) allocates only the rewritten body
 // the message keeps; a pattern replace allocates as the regexp package
-// does once a string matches, a query edit its new query string, and CEL
-// entries their results. A Filter is immutable and safe for concurrent use.
+// does once a string matches, a query edit the parameter it writes and the new
+// query string, and CEL entries their results. A Filter is immutable and safe for concurrent use.
 package transform

@@ -1,0 +1,34 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+# The Bundle lacks the file of the pin.
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: products
+spec:
+  protocol: graphql
+  endpoints:
+    - address: "products.shop.svc:4001"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: shop-graph
+spec:
+  match:
+    path: {exact: /graphql}
+  graphql:
+    supergraph:
+      file: graphql/shop.graphql
+      digest: "sha256:de7cfee2c764eb79326fa7453cf20183351b241d7f1d3a9b0a8e729260af0f4f"
+    subgraphs:
+      - name: products
+        upstream: products

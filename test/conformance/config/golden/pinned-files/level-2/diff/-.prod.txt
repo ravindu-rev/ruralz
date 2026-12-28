@@ -1,0 +1,7 @@
+ruralz bundle diff: rev-0266a2e123d6 -> rev-412d21f76358 (environment: prod)
+
+~ Policy/graph-limits                           ruralz.yaml                  [security]
+    ~ spec.config.trustedDocuments.digest: sha256:4fa5810bdb677a888838d6f093e60f235c3cad3071163e5fced4f01f7b8f349d -> sha256:a54505150a2d3841e2d03491b90a0ab093a9c48c0a2c8deea7a1c35d89940535
+    ~ spec.config.trustedDocuments.file: raw/trusted.json -> raw/trusted-prod.json
+
+1 resource changed: 0 added, 0 removed, 1 modified; 0 Route chains changed; impact: security

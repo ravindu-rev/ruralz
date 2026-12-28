@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
+	"github.com/ravindu-rev/ruralz/internal/control/conversion"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
@@ -57,6 +58,9 @@ const (
 	componentAPI     = "api"
 	componentCRD     = "crd"
 	componentKube    = "kube"
+	// componentConversion logs the conversion webhook and what names it in
+	// the definitions of the Kubernetes cluster.
+	componentConversion = "conversion"
 	// componentWatchdog logs parts that stopped answering the service
 	// manager's watchdog.
 	componentWatchdog = "watchdog"
@@ -79,6 +83,8 @@ type replica struct {
 	advertise string
 	host      string
 	joinPeer  string
+	// version is the release the Control Store knows this replica by.
+	version string
 
 	// start is the configuration the replica started with; cfg is the
 	// one it applies now.
@@ -100,18 +106,23 @@ type replica struct {
 	services []service
 	// revocations are the revocation feeds, nodes enrolls and revokes the
 	// Nodes and live is what they report, both the Control Stream's,
-	// sources is what turns Git and the other sources into Revisions, and
-	// rollouts is the engine that runs Rollouts while this replica leads.
+	// sources is what turns Git and the other sources into Revisions,
+	// definitions has the definitions of the Kubernetes cluster name the
+	// conversion webhook, nil in a build that converts nothing, and rollouts
+	// is the engine that runs Rollouts, both while this replica leads.
 	revocations *revocation.Service
 	nodes       rest.Nodes
 	live        fleet.Live
 	sources     sources
+	definitions *conversion.Keeper
 	rollouts    *rollout.Engine
 	// first marks the first serve of an empty data directory.
 	first bool
 
 	api, stream, admin *http.Server
 	lns                []net.Listener
+	// webhook is 8093, nil on a replica that serves no conversion webhook.
+	webhook *webhook
 	// adminTLS is 9902's TLS configuration, nil for cleartext.
 	adminTLS *tls.Config
 
@@ -219,13 +230,15 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	if r.auth, err = adminauth.New(s.admin, adminauth.Options{Logger: r.rt.Logger(componentAdmin)}); err != nil {
 		return nil, refuse("admin credentials: %w", err)
 	}
-	if r.creds, err = loadCredentials(r.dir, cfg); err != nil {
+	r.webhook = r.newWebhook()
+	if r.creds, err = loadCredentials(r.dir, cfg, r.webhook.host()); err != nil {
 		return nil, refuse("%w", err)
 	}
 	peerLn, err := r.bind(ctx)
 	if err != nil {
 		return nil, err
 	}
+	r.serveWebhook()
 	if err := r.openStore(peerLn, first); err != nil {
 		return nil, err
 	}
@@ -370,11 +383,15 @@ func (r *replica) identity() (bool, error) {
 	return true, nil
 }
 
-// bind binds the four ports and returns the 8092 listener, which the
-// Control Store serves.
+// bind binds the ports and returns the 8092 listener, which the Control
+// Store serves.
 func (r *replica) bind(ctx context.Context) (net.Listener, error) {
+	ports := []int{PortAPI, PortStream, PortPeer, PortAdmin}
+	if r.webhook != nil {
+		ports = append(ports, PortWebhook)
+	}
 	var peer net.Listener
-	for _, port := range []int{PortAPI, PortStream, PortPeer, PortAdmin} {
+	for _, port := range ports {
 		ln, err := r.o.listen(ctx, port, r.s.loopback)
 		if err != nil {
 			if peer != nil {
@@ -382,11 +399,14 @@ func (r *replica) bind(ctx context.Context) (net.Listener, error) {
 			}
 			return nil, refuse("bind port %d: %w", port, err)
 		}
-		if port == PortPeer {
+		switch port {
+		case PortPeer:
 			peer = ln
-			continue
+		case PortWebhook:
+			r.webhook.ln = ln
+		default:
+			r.lns = append(r.lns, ln)
 		}
-		r.lns = append(r.lns, ln)
 	}
 	return peer, nil
 }
@@ -425,6 +445,7 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 	if r.o.Raft != nil {
 		r.o.Raft(&rc)
 	}
+	r.version = rc.BinaryVersion
 	if !r.o.Embedded {
 		if err := raft.InstallMetricSink(raft.NewMetricSink(r.met.commit)); err != nil {
 			return err
@@ -580,7 +601,8 @@ func (r *replica) stopContext(parent context.Context, sigs <-chan os.Signal) (co
 // abort stops everything started, in reverse order, within stopBound
 // even when ctx has ended; it is idempotent. The loops end with the
 // replica's context and the servers with Shutdown before the wait for
-// their goroutines.
+// their goroutines, the conversion webhook last, as the Kubernetes API server
+// may still call it.
 func (r *replica) abort(ctx context.Context) {
 	if r.cancel != nil {
 		r.cancel()
@@ -595,6 +617,7 @@ func (r *replica) abort(ctx context.Context) {
 	for _, ln := range r.lns {
 		_ = ln.Close()
 	}
+	r.webhook.shutdown(sctx)
 	r.wg.Wait()
 	if r.rest != nil {
 		r.rest.Close()

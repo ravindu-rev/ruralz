@@ -1,0 +1,26 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+
+# The JavaScript engine of the TypeScript PDK, a module that @ruralz/pdk
+# ships prebuilt (docs/architecture/05-wasm-plugin-system.md "SDK matrix").
+# It is not a crate of its own on any registry.
+
+[package]
+name = "ruralz-engine"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "engine"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+# The bindings of rquickjs 0.15, with the QuickJS-ng sources they compile:
+# the engine calls the C API itself, so it needs no other crate.
+rquickjs-sys = { version = "=0.15.0", features = ["disable-assertions"] }
+ruralz-pdk = { path = "../../rust" }

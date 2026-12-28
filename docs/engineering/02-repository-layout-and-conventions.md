@@ -37,7 +37,7 @@ mindmap
       filter
       pluginhost
     pkg
-      config v1alpha1
+      config v1alpha1, v1beta1
     api
       proto
       schema
@@ -61,17 +61,24 @@ github.com/ravindu-rev/ruralz
 │   ├── ruralz-control-kube/     main package of the Helm chart's helper
 │   └── ruralz/                  main package of the CLI
 ├── internal/
-│   ├── gateway/                 ruralzd supervisor; snapshot, handler, exchange, executor, router,
-│   │                            listener, upstream, admin, reload, lkg, drain, handover (Package layers)
+│   ├── gateway/                 ruralzd supervisor; snapshot, handler, exchange, executor, stream, router,
+│   │                            listener, upstream, grpc, admin, reload, lkg, drain, handover (Package layers)
 │   ├── control/                 ruralz-control's replica: configuration, REST API, Control Stream server, Git and
 │   │                            CRD sources, Revision builds, Rollouts, revocation, keys, backup (Package layers)
 │   ├── chart/                   the Helm chart's helper: init containers volume and join, both Jobs
 │   ├── controlstore/            the Control Store's contract; raft (default), postgres (Planned (M4))
 │   ├── controlstream/           the Control Stream's transport, both ends
 │   ├── signed/                  signed objects: canonical payloads, envelopes, the offline root's chain
-│   ├── cli/                     root, command, completion, adminclient, openapi, export, audit; one package per noun
+│   ├── cli/                     root, command, completion, adminclient, openapi, export, audit, wasmlink; one
+│   │                            package per noun
 │   ├── config/                  diag, tree, hub, revision, stages loader to canonical, pipeline
 │   ├── expr/, cel/              CEL contracts (stdlib only) and the cel-go implementation
+│   ├── grpc/                    descriptor sets, HTTP rules, the JSON form of messages, transcoding and the reach
+│   │                            of a Route, shared by configuration, Nodes and the CLI
+│   ├── ai/                      what the AI gateway shares with the CLI and Ruralz Control: usage and its record in
+│   │                            the access log, token estimates, prices, providers, the rules of MCP on tool
+│   │                            schemas; the wire formats of the providers, dialect
+│   ├── graphql/                 GraphQL without listeners: documents, limits, persisted queries, supergraphs, the planner
 │   ├── filter/                  Filter SPI; built-in Filters, one package per Policy type; builtin
 │   ├── pluginhost/              wazero host, Host Functions, Capability gate, harness
 │   ├── kube/                    Kubernetes API client: EndpointSlices, CRD objects, Secrets, token issuers
@@ -83,23 +90,26 @@ github.com/ravindu-rev/ruralz
 │   ├── clock/, phase/, problem/ leaf contracts: clock, Phases and Filter classes, RFC 9457 writer
 │   ├── errcode/                 RZ-<AREA>-<NNN> registry
 │   ├── buildinfo/               version, commit and flavor set by -ldflags -X
+│   ├── milestone/               which milestones and tracks of the roadmap this build serves
 │   ├── console/                 Ruralz Console's handler and embedded build; dist/ holds a committed placeholder
 │   ├── gen/proto/               generated protobuf Go code (committed)
 │   ├── testkit/                 test support: binaries, processes, PKI, Kubernetes API, fault proxy, mocks,
 │   │                            load, allocations
 │   └── tool/                    CI programs (Package layers); never linked into a binary
 ├── pkg/
-│   └── config/v1alpha1/         public Go types of the ten kinds; schema source
+│   ├── config/v1alpha1/         public Go types of the ten kinds; schema source of ruralz/v1alpha1
+│   └── config/v1beta1/          the same kinds; schema source of ruralz/v1beta1, Planned (M3)
 ├── api/
 │   ├── proto/ruralz/control/v1/ package ruralz.control.v1
 │   ├── proto/ruralz/plugin/v1/  package ruralz.plugin.v1
-│   ├── schema/                  embed package; ruralz/v1alpha1/ holds the generated JSON Schema
+│   ├── schema/                  embed package; ruralz/<version>/ holds the generated JSON Schema of an apiVersion
 │   └── openapi/                 REST API description for /api/v1/
-├── sdk/                         Plugin PDKs: go/, rust/, typescript/, dotnet/
+├── sdk/                         Plugin PDKs: go/, rust/, typescript/, dotnet/; the Cargo workspace of
+│                                typescript/engine/
 ├── console/                     Ruralz Console TypeScript source
 ├── deploy/                      container/, systemd/, grafana/; helm/ chart, crds/ (generated)
 ├── test/                        conformance/, integration/, property/, t5/, study/, fixtures/
-├── examples/                    example Bundles, validated in CI; plugins/, example Plugins
+├── examples/                    example Bundles, validated in CI; tests/, their test cases; plugins/, example Plugins
 ├── docs/                        documentation (see Docs as code)
 ├── scripts/                     install-tools.sh (pinned CI tools), update-test-suites.sh (vendored suites)
 ├── .github/                     workflows/, dependabot.yml, CODEOWNERS, pull request template
@@ -117,12 +127,12 @@ github.com/ravindu-rev/ruralz
 | `cmd/ruralz-control-kube` | `main` for the Helm chart's helper, `internal/chart` | [Deployment topologies](../operations/01-deployment-topologies.md#install-and-replacement-of-replicas) | M2 |
 | `cmd/ruralz` | `main` for the CLI | [CLI and API surface](../reference/01-cli-and-api-surface.md) | M1 |
 | `internal/` | Every non-public Go package; the default home for new code | Feature documents (content); this document (boundaries) | M0 |
-| `pkg/` | Public Go API, only `pkg/config/v1alpha1` at first; product SemVer from `1.0.0` | [Release](04-release-versioning-and-compatibility.md) | M0 |
+| `pkg/` | Public Go API: the configuration types of each apiVersion, `pkg/config/v1alpha1` and `pkg/config/v1beta1`; product SemVer from `1.0.0` | [Release](04-release-versioning-and-compatibility.md) | M0; `v1beta1` Planned (M3) |
 | `api/` | Protos, generated JSON Schema, OpenAPI; the importable `api/schema` package has the same promise as `pkg/` | This document (layout); contract owners (content) | M0 schema; M2 protos and OpenAPI |
-| `sdk/` | Plugin PDKs, each with the `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES` its published package carries ([Publishing the PDKs](04-release-versioning-and-compatibility.md#publishing-the-pdks)); the Go PDK is its own module, tagged `sdk/go/vX.Y.Z` on its own SemVer | [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) | M2 Go and Rust; TypeScript Planned (M3); C# Planned (M4) |
+| `sdk/` | Plugin PDKs, each with the `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES` its published package carries ([Publishing the PDKs](04-release-versioning-and-compatibility.md#publishing-the-pdks)); the Go PDK is its own module, tagged `sdk/go/vX.Y.Z` on its own SemVer; the TypeScript PDK is an npm package with its engine's crate in `engine/` ([TypeScript PDK toolchain](#typescript-pdk-toolchain)) | [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) | M2 Go and Rust; TypeScript Planned (M3); C# Planned (M4) |
 | `console/` | Ruralz Console source, a React and TypeScript SPA | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md) (content); this document (toolchain) | M2 |
 | `deploy/` | Dockerfile, systemd units and helper, alert rules and Grafana dashboards; Helm chart, whose `files/grafana/` is a generated copy of `grafana/`, CRDs ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Deployment topologies](../operations/01-deployment-topologies.md) | M1; M2 chart and CRDs |
-| `test/`, `examples/` | Suites needing built binaries or a State Store, fixtures; example Bundles | [Testing and quality strategy](03-testing-and-quality-strategy.md) | M1 |
+| `test/`, `examples/` | Suites needing built binaries or a State Store, fixtures; example Bundles and, in `examples/tests/`, cases for them that `ruralz test run` takes | [Testing and quality strategy](03-testing-and-quality-strategy.md) | M1 |
 | `test/study/` | Studies that measure a library's fit for the design as tests: `grpc` and `graphql`, the gRPC and GraphQL study (R-1), whose results [Multi-protocol](../architecture/07-multi-protocol.md) and [ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md) state; size probes under each study's `testdata/` | [Testing and quality strategy](03-testing-and-quality-strategy.md) | M2 |
 | `examples/plugins/` | Example Plugins `header-rewrite`, `hmac-auth` and `consumer-counter`, each a directory with a README holding its Plugin and Policy YAML, a Go (TinyGo) module in `go/` and a Rust crate in `rust/`, the crates one Cargo workspace; `test/integration/plugins` builds each and runs it against `ruralzd` | [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) | M2 |
 
@@ -156,7 +166,24 @@ Every hand-written TypeScript file starts with the license header of [Code conve
 
 Ruralz Console takes the REST API's types from the committed OpenAPI document, never by hand: `internal/tool/consolegen` writes `console/src/api/schema.gen.ts` with a type for every schema, each operation's parameters, body and answer, the roles each role includes and the bounds of what a request sends. Its operation table holds the method, path, role, scope and step-up flag that the server enforces, so Ruralz Console disables what a user's roles do not allow by the server's own rules. `make generate` runs it and a unit test fails on a stale file, while the tests of `internal/control/rest` hold every route, schema, enumeration and request bound of the document to the server's, and fail on one they do not know. A change of the API therefore fails Ruralz Console's type check until its screens follow.
 
-`make console` runs the toolchain in order: the frozen pnpm install, the license gate above, `tsc --noEmit`, ESLint, the Prettier check, Vitest, the Vite build into `internal/console/dist/`, then the Go tests of `internal/console`, which fail on a build its handler cannot serve. It runs on Node.js 26, the LTS line since 2026-10-28 ([source](https://github.com/nodejs/Release/blob/main/schedule.json)); `make tools` installs Node.js and pnpm into `bin/`, pinned and checksum-verified like the other CI tools ([CI tooling](01-tech-stack-and-libraries.md#ci-tooling)). The PR pipeline runs it in a job of its own, `console`, which `pr` needs ([CI stages](#ci-stages)), so the `ci`, `unit` and `integration` jobs need no Node.js.
+`make console` runs the toolchain in order: the frozen pnpm install, the license gate above, `tsc --noEmit`, ESLint, the Prettier check, Vitest, the Vite build into `internal/console/dist/`, then the Go tests of `internal/console`, which fail on a build its handler cannot serve. It runs on Node.js 26, the LTS line since 2026-10-28 ([source](https://github.com/nodejs/Release/blob/main/schedule.json)); `make tools` installs Node.js and pnpm into `bin/`, pinned and checksum-verified like the other CI tools ([CI tooling](01-tech-stack-and-libraries.md#ci-tooling)). The PR pipeline runs it in a job of its own, `console`, which `pr` needs ([CI stages](#ci-stages)).
+
+### TypeScript PDK toolchain
+
+The npm package of the [TypeScript PDK](../architecture/05-wasm-plugin-system.md#typescript-pdk), Planned (M3), holds two builds: the library, the TypeScript in `sdk/typescript/src/`, and the engine, a Rust crate in `sdk/typescript/engine/` around the C sources of QuickJS-ng. `make pdk-typescript` writes both to `sdk/typescript/dist/`, which Git ignores; the package, the CLI's integration tests and the Plugin ABI suite take them from there. Each tool has a row with its license in the [library catalog](01-tech-stack-and-libraries.md#library-catalog) or in [CI tooling](01-tech-stack-and-libraries.md#ci-tooling). None but Node.js reaches the author of a Plugin, whose project brings an esbuild and a TypeScript of its own.
+
+| Role | Tool | Rule |
+|---|---|---|
+| Package manager | pnpm | `sdk/typescript/package.json` pins every tool as a development dependency, the committed `pnpm-lock.yaml` fixes the tree, and `pnpm-workspace.yaml` holds an install to the rules of [Ruralz Console's](#ruralz-console-toolchain) |
+| Compiler | `tsc` | Writes the library's JavaScript and declarations, in `strict` mode. The library is a typed layer over the functions of the engine, so it has no linter besides |
+| Formatter | Prettier | Check mode over the PDK, the TypeScript guests of the Plugin ABI suite and the script with which the CLI bundles a Plugin |
+| Test runner | Node.js | `node --test` runs `sdk/typescript/test/`, whose scripts esbuild bundles and the built engine runs, against a stand-in for the host |
+| Engine build | cargo | The engine's directory holds `rust-toolchain.toml`, which pins Rust 1.100.1, and `.cargo/config.toml`, with the target `wasm32-unknown-unknown`, the stack size and the C flags. Both bind only in the directory cargo runs in, so every recipe changes to it |
+| C compiler | clang of the WASI SDK | The version that `sdk/typescript/engine/wasi-sdk-version` names, a file of the engine because another compiler makes another engine. `make tools` installs it without the SDK's C library, since `rquickjs-sys` brings the one the engine links |
+
+The root of the engine's Cargo workspace is `sdk/Cargo.toml`, above the engine and the Rust PDK it links; the Rust PDK stays a workspace of its own. cargo tells the crates of a build apart by their paths, which end up in the names of their code: by a path below the workspace's root, or by the whole path of a crate outside it. With the root above both crates, one commit and the pinned tools give the engine the same bytes in every directory.
+
+`make pdk-typescript` runs the toolchain in order: the frozen pnpm install, the Prettier check, clippy and the release build of the engine, `tsc`, the copy of the engine into `dist/`, whose size it prints, and the tests. The PR pipeline's `integration` job runs it before the suites that read `dist/` ([CI stages](#ci-stages)), and the release before it packs the package ([Packaging and audit](04-release-versioning-and-compatibility.md#packaging-and-audit)). `make lint` checks the format of the engine alone: its clippy compiles the C sources too, so it runs here.
 
 ### Package layers
 
@@ -166,41 +193,51 @@ Packages form layers L0 to L8. The rule is "acyclic, never upward": a package im
 L8    cmd/ruralzd -> gateway    cmd/ruralz -> cli    cmd/ruralz-control -> control
       cmd/ruralz-control-kube -> chart
 L7    gateway (Run)    cli (root)    control (Run)    chart (Run)
-L6    gateway/{reload,lkg,source,session,enrollment}    cli/{bundle,launch,dev,control,plugin,testrun}
-      control/{gitops,crd,stream,rest}
+L6    gateway/{reload,lkg,source,session,enrollment}    cli/{ai,bundle,launch,dev,control,plugin,testrun}
+      control/{gitops,crd,conversion,stream,rest}
 L5    config/pipeline    gateway/{handler,handover,compile}    filter/builtin    filter/builtin/checks
       cli/{node,rollout,envflags}    control/{builder,rollout}
-L4    config/{loader,validate,diff,render,delta}    gateway/{composition,drain,replay}    gateway/upstream/forward
-      cli/{adminclient,ociclient,openapi,trust}    control/{definition,revocation}
+L4    config/{loader,validate,diff,render,delta}    gateway/{ai,composition,drain,graphql,replay}    gateway/upstream/forward
+      cli/{adminclient,ociclient,openapi,trust}    cli/plugin/typescript    control/{definition,revocation}
 L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,convert,precedence,canonical}
       statestore/{memory,redis,manager,postcommit}
       gateway/{executor,exchange,retire,router,redirect,listener,reuseport,tap,readiness,admin}
-      gateway/{upstream,nodecount,artifact}    gateway/upstream/mirror    pluginhost{,/harness}    cli/restclient
+      gateway/{upstream,websocket,nodecount,artifact,grpc}    gateway/upstream/mirror    gateway/ai/{credential,routing}
+      pluginhost{,/harness}    cli/restclient
       filter/auth/{jwt,jwt/jwks,jwtsign,apikey,basic,mtls,upstreamoauth2,upstreamsigv4}
       filter/authz/{ip,cel,geoip,opa,cedar}    filter/cors
-      filter/validation/jsonschema    filter/header    filter/transform{,/dotpath,/request,/response}
+      filter/validation/{graphql,jsonschema}    filter/header    filter/transform{,/dotpath,/request,/response}
       filter/{ratelimit,quota,cache}    filter/cache/{revalidate,coalesce}
+      filter/ai/{tokenbudget,guardrail,semanticcache,mcp{,/check}}
       control/{config,keys,backup,pki,join,access,fleet,registry,relay,signer,satoken}
-L2    config/{schemaidx,registry,profile}    identity    filter/auth    filter/auth/upstreamcred
+L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    filter/auth/upstreamcred
       filter/auth/{jwt,upstreamsigv4}/check    filter/authz/{geoip,opa,cedar}/check
+      filter/ai/{tokenbudget,semanticcache,guardrail}/check    filter/ai/guardrail/detect    ai/modelcall
+      filter/validation/graphql/check
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
-      telemetry/{aggregate,tracing,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
-      gateway/{setting,admission,body}    gateway/upstream/{balance,discovery,health,resilience}
+      telemetry/{aggregate,tracing,genai,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
+      gateway/{setting,admission,body}    gateway/listener/h3    gateway/grpc/transport
+      gateway/upstream/{balance,discovery,h3,health,resilience}
       clientaddr    egress    tlsconf    adminauth    redact    signing    enrolltoken    enrollcred    sdnotify
-      controlstream    controlstore/raft    cli/{command,completion,export,audit}
+      controlstream    controlstore/raft    cli/{command,completion,export,audit,wasmlink}
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/{snapshot,rollout}
-      signed    controlstore
-L0    errcode    buildinfo    clock    phase    problem    adminapi    config/{diag,revision}    telemetry/catalog
-      ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref
-      serviceaccount    pkg/config/v1alpha1    api/{schema,openapi}    console
+      gateway/stream{,/sse}    gateway/grpc/{field,protocol}    signed    controlstore    graphql/planner
+L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
+      telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema,/dialect,/dialect/eventstream}
+      ai/dialect/isolation    grpc/{wire,descriptor,httprule,message,transcode,reach}    gateway/websocket/handshake
+      graphql{,/syntax,/lru,/supergraph}
+      ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition
+      serviceaccount    sockbuf    pkg/config/{v1alpha1,v1beta1}    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
 test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    cel/celtest    gateway/handler/handlertest
+      grpc/descriptor/descriptortest
+      ai/modelcall/modelcalltest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest
       pluginhost/pluginhosttest    telemetry/aggregate/aggregatetest    cli/launch/launchtest    cli/restclient/resttest
-      testkit/{binaries,proc,pki,faultproxy,canary,promtext,corpus,allocs}
-      testkit/{mockup,mockidp,mockcontrol,otlpsink,loadgen,topology,kubeapi}
-      testkit/{gitserver,ociregistry,pluginartifact,pluginbuild}
+      testkit/{binaries,proc,pki,faultproxy,canary,promtext,promrules,corpus,allocs,versions}
+      testkit/{mockup,mockidp,mockcontrol,mockai,mockgrpc,awssig,otlpsink,loadgen,topology,kubeapi,wspeer}
+      testkit/{gitserver,ociregistry,pluginartifact,pluginbuild,mcpclient,authenticator}
       test/conformance/{config,protocol,plugin}    test/{property,t5}    test/study/{grpc,graphql}
       test/integration/{cel,telemetry,security,statestore,plugins,control,chart,topologies}
 tool  tool/{repocheck,commitcheck,depgate,bufcheck,schemagen,telemetrygen,consolegen,pdkgen,releasekit}
@@ -208,7 +245,7 @@ tool  tool/{repocheck,commitcheck,depgate,bufcheck,schemagen,telemetrygen,consol
 
 Wiring injects what an import would climb for: the admin server's `/metrics`, `/config/dump` and `/debug/upstreams` handlers, the State Store drivers' openers, and the pipeline's offline Policy checks (`checks.Table()`) and CEL compiler.
 
-`checks.Table()` links into all three binaries, so an offline check never imports a module that `cmd/ruralz` does not link ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)). A Policy type's check lives in its Filter package unless that package links such a module, as `auth.jwt`'s links jwx, `authz.geoip`'s links `maxminddb-golang` and `auth.upstream-sigv4`'s links aws-sdk-go-v2; then it lives in a `check` package beside it, `filter/auth/jwt/check`, `filter/authz/geoip/check` and `filter/auth/upstreamsigv4/check`, which the Filter's Build imports for the same rules. The offline checks of `authz.opa` and `authz.cedar`, which compile their policies with the engines, live in `check` packages too, apart from the Filters that evaluate them. A type the schema admits whose Filter is not served yet keeps its check at its own path until the Filter ships. depgate fails a `cmd/ruralz` build that links jwx, aws-sdk-go-v2 or smithy-go, and a `ruralz` or `ruralz-control` build that links `maxminddb-golang`.
+`checks.Table()` links into all three binaries, so an offline check never imports a module that `cmd/ruralz` does not link ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)). A Policy type's check lives in its Filter package unless that package links such a module, as `auth.jwt`'s links jwx, `authz.geoip`'s links `maxminddb-golang` and `auth.upstream-sigv4`'s links aws-sdk-go-v2; then it lives in a `check` package beside it, `filter/auth/jwt/check`, `filter/authz/geoip/check` and `filter/auth/upstreamsigv4/check`, which the Filter's Build imports for the same rules. The offline checks of `authz.opa` and `authz.cedar`, which compile their policies with the engines, live in `check` packages too, apart from the Filters that evaluate them, and so do those of the `ai.*` types, in `filter/ai/<type>/check`. So does that of `validation.graphql`, Planned (M3: gRPC and GraphQL). A type the schema admits whose Filter is not served yet keeps its check at its own path until the Filter ships. depgate fails a `cmd/ruralz` build that links jwx, aws-sdk-go-v2 or smithy-go, and a `ruralz` or `ruralz-control` build that links `maxminddb-golang`.
 
 ### Import boundaries
 
@@ -219,8 +256,8 @@ Wiring injects what an import would climb for: the admin server's `/metrics`, `/
 | `internal/chart` never imports `internal/control` itself, `internal/control/config`, a Control Store implementation below `internal/controlstore`, `internal/gateway/...` or `internal/cli/...` | The Helm chart's helper shares with Ruralz Control the packages of a replica's data directory and of joining, never the replica, its Control Store or the signer SDKs | depguard `charthelper`; depgate's denylist over `go list -deps ./cmd/ruralz-control-kube` |
 | `internal/config/...`, `internal/expr` and `internal/cel` never import `internal/gateway`, `internal/filter`, `internal/statestore` or `internal/cli` | Every binary runs one configuration pipeline; Policy checks are injected | depguard `config` |
 | `internal/filter/...`, `internal/identity` and `internal/statestore/...` never import `internal/gateway` or `internal/cli` | The gateway implements their contracts | depguard `filter` |
-| Only `ruralzd` imports `internal/secret/resolver` | Only Nodes resolve secret values | depguard `secretresolver` |
-| Leaf contracts (`phase`, `expr`, `clock`, `problem`, `adminapi`, `telemetry/{catalog,emit}`, `config/{diag,revision}`) import only the standard library, `pkg/config/v1alpha1`, `phase`, `errcode` and `telemetry/catalog` | Every layer builds on them | depguard `contracts` (strict) |
+| Only `ruralzd` and `internal/cli/ai` import `internal/secret/resolver` | Only Nodes resolve secret values, and `ruralz ai calibrate` those of the providers it measures ([Secrets](../architecture/08-security-and-identity.md#secrets) rule 1) | depguard `secretresolver` |
+| Leaf contracts (`phase`, `expr`, `clock`, `problem`, `adminapi`, `milestone`, `telemetry/{catalog,emit}`, `config/{diag,revision}`) import only the standard library, `pkg/config/v1alpha1`, `phase`, `errcode`, `telemetry/catalog` and, for the usage records that `telemetry/emit` takes, `ai`, `ai/price` and `ai/usage` | Every layer builds on them | depguard `contracts` (strict) |
 | Production code never imports test support (`internal/testkit`, `*test` packages) or `internal/tool` | Nothing test-only ships | depguard `testsupport` and `tools`; depgate |
 | Every third-party import is on the admitted list, which mirrors the catalog rows | Admission ([tech stack](01-tech-stack-and-libraries.md#admission)) | depguard `admitted` (strict) |
 | `pkg/...` imports only the standard library and other `pkg/...` packages | No third-party or internal type leaks into public API (S7) | depguard; exported-API check in repocheck |
@@ -235,7 +272,7 @@ Wiring injects what an import would climb for: the admin server's `/metrics`, `/
 
 The root `go.mod` declares `go 1.27.0` and `toolchain go1.27.5`, as fixed by [ADR-0001](../adr/0001-implementation-language-go.md) and the [version floor](01-tech-stack-and-libraries.md#version-floor) rules. The `go` line keeps the code on Go 1.27 APIs: vet's `stdversion` check, which golangci-lint runs, reports any standard library API newer than it.
 
-Binaries embed build metadata with `-ldflags -X` on three variables of `internal/buildinfo`: `version` (the tag without its `v`, default `0.0.0-dev`), `commit` (the full Git commit) and `flavor` (`default`; `fips` Planned (M5)). There is no build date, so a rebuilt tag reproduces identical binaries. Nested modules exist only under `sdk/`, and as the Go example Plugins in `examples/plugins/` and the Plugin guests in `testdata/` directories, which build against `sdk/go` through a `replace` directive. Each Cargo workspace, the Rust PDK in `sdk/rust`, the Rust example Plugins in `examples/plugins` and the Rust guests in `testdata/`, pins Rust 1.100.1 with its `wasm32-unknown-unknown` and `wasm32v1-none` targets in a `rust-toolchain.toml`, which rustup installs, and commits its `Cargo.lock`. The repository commits no `go.work` file, so CI builds each module the way its users consume it.
+Binaries embed build metadata with `-ldflags -X` on three variables of `internal/buildinfo`: `version` (the tag without its `v`, default `0.0.0-dev`), `commit` (the full Git commit) and `flavor` (`default`; `fips` Planned (M5)). There is no build date, so a rebuilt tag reproduces identical binaries. Nested modules exist only under `sdk/`, and as the Go example Plugins in `examples/plugins/` and the Plugin guests in `testdata/` directories, which build against `sdk/go` through a `replace` directive. Each Cargo workspace, the Rust PDK in `sdk/rust`, the Rust example Plugins in `examples/plugins` and the Rust guests in `testdata/`, pins Rust 1.100.1 with its `wasm32-unknown-unknown` and `wasm32v1-none` targets in a `rust-toolchain.toml`, which rustup installs, and commits its `Cargo.lock`; the workspace of the TypeScript PDK's engine, in `sdk/`, pins the first of the two targets alone ([TypeScript PDK toolchain](#typescript-pdk-toolchain)). The repository commits no `go.work` file, so CI builds each module the way its users consume it.
 
 Build tools stay out of `go.mod`. Go 1.24 added `tool` directives that put executables into the module graph ([source](https://go.dev/doc/go1.24)), and golangci-lint is GPL-3.0 ([source](https://github.com/golangci/golangci-lint/blob/v2.15.0/LICENSE)), so the linter, buf and other CI tools run as pinned, checksum-verified binaries installed by `make tools`, never as `tool` directives ([license rules](01-tech-stack-and-libraries.md#license-rules)).
 
@@ -248,7 +285,7 @@ Build tools stay out of `go.mod`. Go 1.24 added `tool` directives that put execu
 | License header | Every hand-written Go, Rust, proto and TypeScript file starts with `Copyright <creation year> <copyright holder>` (Revington for Revington's work) and `SPDX-License-Identifier: Apache-2.0` ([ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md)); a proto file carries the two lines as the trailing comment of its `syntax` statement, which `protoc-gen-go` and `protoc-gen-connect-go` do not copy, so its generated Go files start with their `Code generated` line ([buf rules](#buf-rules)) |
 | Generated files | First line `// Code generated by <tool>. DO NOT EDIT.`; no license header; excluded from lint; regenerated by `make generate`; the unit tests fail on a stale JSON Schema, served-feature table, alert rule, dashboard or `console/src/api/schema.gen.ts`, and on a Helm chart whose copy of `deploy/grafana/` differs from it, and `make lint` on stale protobuf code |
 | Line endings | `.gitattributes` pins LF on every OS |
-| Build constraints | Platform, Go version and `goexperiment` constraints, plus the test-only tag `integration` (the integration tests) on `_test.go` files, and the test-only build tag `ruralz_testclock`, which `internal/testkit/binaries` sets for the controllable-clock builds of `ruralzd` and `ruralz-control`, on the pair of `internal/clock` files that pick the process clock ([Hermetic rule scope](03-testing-and-quality-strategy.md#hermetic-rule-scope)). No feature tags (P1) |
+| Build constraints | Platform, Go version and `goexperiment` constraints, plus the test-only tag `integration` (the integration tests) on `_test.go` files, and two test-only build tags that `internal/testkit/binaries` sets, each on one pair of files: `ruralz_testclock`, for the controllable-clock builds of `ruralzd` and `ruralz-control`, on the `internal/clock` files that pick the process clock ([Hermetic rule scope](03-testing-and-quality-strategy.md#hermetic-rule-scope)), and `ruralz_preview`, for the builds that serve the whole milestone in progress, on the `internal/milestone` files that hold that constant ([Preview builds](03-testing-and-quality-strategy.md#preview-builds)). Release tooling refuses a binary built with either. No feature tags (P1) |
 | Context | First parameter of any function that blocks or calls the network or the State Store; never stored in a struct |
 | Ended requests | A client that has read an answer checks the request's context: one that has ended fails the call with its cause, whatever came. A server that sees its client leave may still answer with an empty 200 or end a body as if it were whole, and `net/http` returns that when it races the end of the request. Only a reader that refuses an empty or cut answer anyway, such as a JSON decoder, needs no check. Tests use a transport that answers only once the request has ended |
 | Goroutines | Each has an owner that cancels and waits for it; every channel, queue and pool is bounded (System overview) |
@@ -328,11 +365,14 @@ formatters:
 | `github.com/sigstore`, `oras.land/oras-go` and `github.com/opencontainers` outside `internal/signing` | `internal/signing` | S7 wrapping ([ADR-0017](../adr/0017-artifact-signing.md)) |
 | `cel.dev/cel-go`, `cel.dev/expr` outside `internal/cel` | `internal/expr` contracts | Everything else codes against the contracts |
 | `github.com/lestrrat-go/jwx` outside `internal/filter/auth/jwt`; its `jwt`, `jwe` and root packages anywhere | `jwk`, `jws` and `jwa` there | The others link `golang.org/x/crypto` (G3) |
-| `go.opentelemetry.io`, `github.com/prometheus` outside `internal/telemetry` and `internal/testkit/otlpsink`; `google.golang.org/grpc` outside those and `test/study/grpc` | `internal/telemetry` handles | [ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md) confinement; the gRPC study's Upstream and clients |
+| `go.opentelemetry.io`, `github.com/prometheus` outside `internal/telemetry` and `internal/testkit/otlpsink` | `internal/telemetry` handles | [ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md) confinement |
+| `google.golang.org/grpc` outside `internal/telemetry`, `internal/gateway/grpc`, `internal/testkit`, `test/conformance/protocol`, `test/study/grpc` and the tests of `internal/cli/testrun` | `internal/telemetry` handles; the `grpc` pool of `internal/gateway/upstream` | S7 wrapping of the OTLP transport ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)) and of the client of `grpc` Upstreams, whose one importer in a binary is `internal/gateway/grpc/transport`; the servers and clients of tests |
 | `github.com/aws` outside `internal/filter/auth/upstreamsigv4` and `internal/control/signer/awskms`; `cloud.google.com/go/kms` and `google.golang.org/api` outside `internal/control/signer/gcpkms`; `github.com/Azure/azure-sdk-for-go` outside `internal/control/signer/azurekeyvault` | Those packages | Each SDK links into one binary through one package: the SigV4 signer into `ruralzd`, the external signers into `ruralz-control` |
-| `github.com/wundergraph` and `github.com/coder/websocket` outside `test/study/graphql`; `github.com/99designs/gqlgen`, `github.com/movio/bramble` and `github.com/graphql-go/graphql` anywhere | The GraphQL study | Until Ruralz's `internal/` GraphQL interface exists ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)) |
+| `github.com/wundergraph` outside `internal/graphql`, `internal/gateway/graphql` and `test/study/graphql`; `github.com/99designs/gqlgen`, `github.com/movio/bramble` and `github.com/graphql-go/graphql` anywhere | `internal/graphql/planner`, whose API has no type of the engine | S7 wrapping; the engine reads only what Ruralz wrote and shares nothing between clients ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)) |
+| `github.com/coder/websocket` outside `internal/gateway/websocket`, `internal/gateway/graphql`, `internal/cli/testrun`, `internal/testkit`, `test/conformance/protocol` and `test/study/graphql` | `internal/gateway/websocket` | S7 wrapping: every session of a Node runs on one loop, with one table of close codes and one write bound; `internal/gateway/graphql`, Planned (M3: gRPC and GraphQL), opens the subscriptions toward subgraphs; `ruralz test run` opens the sessions of its `websocket` cases itself, and the others are the peers of tests |
 | `github.com/go-git` outside `internal/control/gitops` and `internal/testkit/gitserver`; `github.com/ProtonMail/go-crypto` outside `internal/control/gitsig`; `golang.org/x/crypto` outside `internal/testkit/gitserver` and the tests of `internal/control/gitsig` | Those packages | S7 wrapping of Ruralz Control's Git source, its commit signature checks and the tests' Git server; no Ruralz package of a binary imports `golang.org/x/crypto` itself (G3) |
-| `connectrpc.com/connect` outside `internal/controlstream`, the generated `internal/gen/proto` and `test/study/grpc` | The Control Stream client and server of `internal/controlstream` | S7 wrapping of the Control Stream's RPC library ([ADR-0007](../adr/0007-control-stream-protocol.md)); `cmd/ruralz` links no connect ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)); gRPC ingress, Planned (M3), confines it to its own packages too |
+| `connectrpc.com/connect` outside `internal/controlstream`, the generated `internal/gen/proto`, `internal/gateway/grpc`, `internal/testkit`, `test/conformance/protocol` and `test/study/grpc` | The Control Stream client and server of `internal/controlstream`; the calls of `internal/gateway/grpc` | S7 wrapping of the Control Stream's RPC library ([ADR-0007](../adr/0007-control-stream-protocol.md)), and of the one that writes the answers of gRPC ingress, Planned (M3: gRPC and GraphQL); `cmd/ruralz` links no connect ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)) |
+| `github.com/tiktoken-go` outside `internal/ai/estimate` | `internal/ai/estimate` | S7 wrapping; token counts serve only estimates and the streaming guard, never a charge ([ADR-0014](../adr/0014-ai-api-surface.md)) |
 | `golang.org/x/sys` outside `internal/gateway/reuseport`, `internal/gateway/handover`, `internal/testkit/proc`; `golang.org/x/net` outside `test/conformance/protocol` | Standard library | Socket steering, peer credentials, test namespaces; the HTTP/2 `Framer` in tests |
 | `k8s.io/` outside `internal/kube` and `test/integration/chart` | `internal/kube` | S7 wrapping; the Helm chart's suite decodes what it renders into the Kubernetes API types |
 | `github.com/testcontainers` outside tests and the launchers `internal/statestore/statestoretest/redisserver` and `internal/testkit/ociregistry` | Those launchers | Test tooling, never linked |
@@ -341,9 +381,9 @@ formatters:
 
 ### Ruralz-specific checks
 
-`internal/tool/repocheck`, a standard-library Go program whose `TestRepositoryIsClean` runs it on the repository in the unit tests, checks what no linter covers: `cmd/` holds wiring only; metric and span names match foundation pack section 2; every `RZ-<AREA>-<NNN>` literal is registered; `pkg/` and `api/schema` expose no third-party types; proto and TypeScript license headers; no `import "C"`; the Ruralz Console placeholder is unchanged; every Go module and crate directly under `sdk/` holds the repository's `LICENSE`, a `NOTICE` that starts with the repository's and depgate's `THIRD_PARTY_LICENSES`. It also runs the no-license-check scan of [ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md) over every file in `cmd/`, `internal/`, `pkg/`, `sdk/` and `console/`: any denylisted identifier, string or hostname absent from the allowlist file blocks merge (P1). Terms match ignoring case and the separators `-`, `_` and spaces, so `licenseKey`, `license_key` and `LICENSE-KEY` all match; the allowlist is `internal/tool/repocheck/nolicensecheck.allow`, one `<path or directory/> <term> # <reason>` line per entry. It also checks `internal/telemetry/catalog` and every `ruralz_*` name under `docs/architecture/` against the [Observability](../architecture/10-observability.md#metrics-catalog) metrics and degraded-state tables; the Ruralz Console check compares the placeholder page's SHA-256, and accepts a local build in the working tree while git's index holds the placeholder.
+`internal/tool/repocheck`, a standard-library Go program whose `TestRepositoryIsClean` runs it on the repository in the unit tests, checks what no linter covers: `cmd/` holds wiring only; metric and span names match foundation pack section 2; every `RZ-<AREA>-<NNN>` literal is registered; `pkg/` and `api/schema` expose no third-party types; proto and TypeScript license headers; no `import "C"`; the Ruralz Console placeholder is unchanged; every Go module, crate and npm package directly under `sdk/` holds the repository's `LICENSE`, a `NOTICE` that starts with the repository's and depgate's `THIRD_PARTY_LICENSES`. It also runs the no-license-check scan of [ADR-0002](../adr/0002-apache-2-license-no-feature-gating.md) over every file in `cmd/`, `internal/`, `pkg/`, `sdk/` and `console/`: any denylisted identifier, string or hostname absent from the allowlist file blocks merge (P1). Terms match ignoring case and the separators `-`, `_` and spaces, so `licenseKey`, `license_key` and `LICENSE-KEY` all match; the allowlist is `internal/tool/repocheck/nolicensecheck.allow`, one `<path or directory/> <term> # <reason>` line per entry. It also checks `internal/telemetry/catalog` and every `ruralz_*` name under `docs/architecture/` against the [Observability](../architecture/10-observability.md#metrics-catalog) metrics and degraded-state tables; the Ruralz Console check compares the placeholder page's SHA-256, and accepts a local build in the working tree while git's index holds the placeholder.
 
-Other standard-library programs: `internal/tool/commitcheck` checks the DCO sign-off of every non-merge commit of a range (`make dco`); `internal/tool/bufcheck` runs the Breaking and Generate checks of the [buf rules](#buf-rules) (`make lint`, and `make generate` with `-write`); `internal/tool/consolegen` generates Ruralz Console's REST types ([Ruralz Console toolchain](#ruralz-console-toolchain)); `internal/tool/depgate` runs G2, G3, the `ruralzd` Raft denylist, the `ruralz` jwx denylist, the denylist of the Helm chart's helper and the advisory floors ([CI tooling](01-tech-stack-and-libraries.md#ci-tooling)), from M1 also denies test support and `internal/tool` in every binary and writes each artifact's `THIRD_PARTY_LICENSES` and `NOTICE` (`-notices`), gates what the Go PDK links (`-gomod`), and runs the non-Go license gate over the recorded `cargo metadata` output of a Rust PDK (`-cargo`) and `pnpm licenses list` output of Ruralz Console (`-pnpm`), comparing the legal files a PDK commits with what it would write (`-check`); `telemetrygen` generates alert rules and Grafana dashboards, whose unit tests fail on stale committed output; and `releasekit` decides, builds, audits and publishes the release and the Plugin PDKs ([Release pipeline](04-release-versioning-and-compatibility.md#release-pipeline)).
+Other standard-library programs: `internal/tool/commitcheck` checks the DCO sign-off of every non-merge commit of a range (`make dco`); `internal/tool/bufcheck` runs the Breaking and Generate checks of the [buf rules](#buf-rules) (`make lint`, and `make generate` with `-write`); `internal/tool/consolegen` generates Ruralz Console's REST types ([Ruralz Console toolchain](#ruralz-console-toolchain)); `internal/tool/depgate` runs G2, G3, the `ruralzd` Raft denylist, the `ruralz` jwx denylist, the denylist of the Helm chart's helper and the advisory floors ([CI tooling](01-tech-stack-and-libraries.md#ci-tooling)), from M1 also denies test support and `internal/tool` in every binary and writes each artifact's `THIRD_PARTY_LICENSES` and `NOTICE` (`-notices`), gates what the Go PDK links (`-gomod`), and runs the non-Go license gate over the recorded `cargo metadata` output of a Rust PDK, or of the engine that an npm PDK ships (`-cargo`, with `-npm` for the package), and `pnpm licenses list` output of Ruralz Console (`-pnpm`), comparing the legal files a PDK commits with what it would write (`-check`); `telemetrygen` generates alert rules and Grafana dashboards, whose unit tests fail on stale committed output; and `releasekit` decides, builds, audits and publishes the release and the Plugin PDKs ([Release pipeline](04-release-versioning-and-compatibility.md#release-pipeline)).
 
 ## API and protobuf definitions
 
@@ -354,7 +394,7 @@ All language-neutral contracts live under `api/`. Protobuf files are the source 
 | `api/proto/ruralz/control/v1/` | `ruralz.control.v1` | `control_stream.proto`: service `ControlStream` with unary `Enroll` and bidirectional `Stream`, and their messages ([ADR-0007](../adr/0007-control-stream-protocol.md)) | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#control-stream) | M2 |
 | `api/proto/ruralz/plugin/v1/` | `ruralz.plugin.v1` | `abi.proto`: the Plugin ABI v1 constants as enums, the Host Function error results, the `level`, `alg` and `chunk_read` direction values and the `request_info` and `consumer_info` field identifiers; `artifact.proto`: the artifact config message `ArtifactConfig`. Every PDK generates its constants from them ([ADR-0005](../adr/0005-plugin-abi-v1.md)) | [WASM plugin system](../architecture/05-wasm-plugin-system.md#contract) | M2 |
 | `api/openapi/` | None | REST API under `/api/v1/` on 8090: the hand-authored OpenAPI 3.1 document `ruralz-control-v1.yaml`, which a drift test holds to the routes Ruralz Control serves and their roles | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md) | M2 |
-| `api/schema/ruralz/v1alpha1/` | None | Generated JSON Schema ([Schema generation from Go types](#schema-generation-from-go-types)) | [Configuration model](../architecture/02-configuration-model.md) | M0 |
+| `api/schema/ruralz/v1alpha1/`, `api/schema/ruralz/v1beta1/` | None | Generated JSON Schema of each apiVersion ([Schema generation from Go types](#schema-generation-from-go-types)) | [Configuration model](../architecture/02-configuration-model.md) | M0; `v1beta1` Planned (M3) |
 
 The WASM import module `ruralz.plugin.v1` is the ABI contract; the proto package of the same name describes its constants and the artifact config message and never crosses the ABI, which passes raw buffers and canonical JSON ([WASM plugin system](../architecture/05-wasm-plugin-system.md#contract)).
 
@@ -415,7 +455,7 @@ plugins:
 
 A Breaking baseline is the committed bytes of its `buf.yaml` and `.proto` files, read with `git cat-file`, so no checkout or line-ending conversion changes them, and refs naming one commit are one baseline. A baseline whose tree holds no `buf.yaml` holds no protos: every proto is new against it and nothing can break, so it passes. That is how the change that adds the first protos passes against `main` and `v0.1.0`, which predate them; once `main` and the release tags hold protos, every change is checked against each of them. A `main` ref that does not resolve, as in a clone without `origin/main`, is an error, never a pass.
 
-`make generate` runs `bufcheck generate -write`, which makes `internal/gen/proto/` equal to `buf generate`'s output, deleting the files of a removed proto, then fails like the other generated trees until the result is staged. Hand-written tests and `testdata/` directories beside the generated files are not generated output. Every PDK's constants come from `internal/tool/pdkgen`, a Ruralz protoc plugin written on `google.golang.org/protobuf/compiler/protogen` that `buf generate` runs as a local plugin beside the Go generators, writing the enums of `abi.proto` as committed constants under `sdk/`, `sdk/go/abi/abi.go` for the Go PDK and `sdk/rust/src/abi/mod.rs` for the Rust PDK, each starting with its `Code generated` line, so guests carry no protobuf runtime; `make generate` and `bufcheck generate` treat `sdk/go/abi/` and `sdk/rust/src/abi/` as generated output beside `internal/gen/proto/`.
+`make generate` runs `bufcheck generate -write`, which makes `internal/gen/proto/` equal to `buf generate`'s output, deleting the files of a removed proto, then fails like the other generated trees until the result is staged. Hand-written tests and `testdata/` directories beside the generated files are not generated output. Every PDK's constants come from `internal/tool/pdkgen`, a Ruralz protoc plugin written on `google.golang.org/protobuf/compiler/protogen` that `buf generate` runs as a local plugin beside the Go generators, writing the enums of `abi.proto` as committed constants under `sdk/`, `sdk/go/abi/abi.go` for the Go PDK, `sdk/rust/src/abi/mod.rs` for the Rust PDK and `sdk/typescript/src/abi/index.ts` for the TypeScript PDK, each starting with its `Code generated` line, so guests carry no protobuf runtime; `make generate` and `bufcheck generate` treat `sdk/go/abi/`, `sdk/rust/src/abi/` and `sdk/typescript/src/abi/` as generated output beside `internal/gen/proto/`.
 
 The PR pipeline's `ci` job runs the four checks through `make lint`, so CI regenerates the protobuf code with the pinned plugins and rejects a stale or hand-edited copy; `make generate` regenerates it with the other generated trees and the legal files each PDK commits.
 
@@ -423,46 +463,53 @@ Proto style: files are `lower_snake_case.proto`, messages and services `PascalCa
 
 ## Schema generation from Go types
 
-The Configuration model publishes one JSON Schema (draft 2020-12) in two views, authoring and rendered, "generated from one source" ([ADR-0003](../adr/0003-configuration-format.md), [schema keywords](../architecture/02-configuration-model.md#schema-keywords-that-drive-tooling)). This document fixes that source and the output:
+The Configuration model publishes one JSON Schema (draft 2020-12) per apiVersion in two views, authoring and rendered, "generated from one source" ([ADR-0003](../adr/0003-configuration-format.md), [schema keywords](../architecture/02-configuration-model.md#schema-keywords-that-drive-tooling)). This document fixes that source and the output:
 
 | Item | Value |
 |---|---|
-| Source package | `github.com/ravindu-rev/ruralz/pkg/config/v1alpha1` (directory `pkg/config/v1alpha1`): Go types for the envelope, the ten kinds and each Policy type's `config` |
-| Generator | `internal/tool/schemagen`, invoked by a `//go:generate` directive in `pkg/config/v1alpha1/doc.go` |
-| Output path | `api/schema/ruralz/v1alpha1/authoring.schema.json` and `api/schema/ruralz/v1alpha1/rendered.schema.json`, each holding one definition per kind; the served-feature table `internal/config/registry/planned_gen.go`, from the `+ruralz:planned` markers |
-| Embedding | Package `api/schema` embeds both files with `go:embed`, so every source-loading path validates against identical bytes |
-| Derived output | `deploy/crds/ruralz-crds.yaml` and `deploy/crds/control-only-checks.md`, from the rendered view ([Kubernetes definitions](#kubernetes-definitions)) |
-| Published | Committed under `api/schema/` and embedded in every binary; the two files also ship with every release ([Release artifacts](04-release-versioning-and-compatibility.md)); their `$id` uses a Revington-owned domain, an identifier that no binary fetches ([apiVersion lifecycle](04-release-versioning-and-compatibility.md#apiversion-lifecycle-and-deprecation-windows)) |
+| Source packages | One per apiVersion: `github.com/ravindu-rev/ruralz/pkg/config/v1alpha1` (directory `pkg/config/v1alpha1`) and, Planned (M3), `github.com/ravindu-rev/ruralz/pkg/config/v1beta1`. Each holds the Go types for the envelope, the ten kinds and each Policy type's `config` |
+| Generator | `internal/tool/schemagen`, invoked by a `//go:generate` directive in the `doc.go` of each package |
+| Output path | `authoring.schema.json` and `rendered.schema.json` in `api/schema/ruralz/<version>/`, each holding one definition per kind. The run of `pkg/config/v1alpha1`, whose field set the hub has, also writes the served-feature table `internal/config/registry/planned_gen.go`, from the `+ruralz:planned` markers |
+| Embedding | Package `api/schema` embeds the files of every apiVersion with `go:embed`, so every source-loading path validates against identical bytes; `internal/config/convert` says which apiVersions a build serves ([Release milestone and tracks](#release-milestone-and-tracks)) |
+| Derived output | `deploy/crds/ruralz-crds.yaml` and `deploy/crds/control-only-checks.md`, which the run of `pkg/config/v1alpha1` writes from the rendered view of every apiVersion the release serves ([Kubernetes definitions](#kubernetes-definitions)) |
+| Published | Committed under `api/schema/` and embedded in every binary; the two files of each apiVersion a release serves also ship with it ([Release artifacts](04-release-versioning-and-compatibility.md)); their `$id` uses a Revington-owned domain, an identifier that no binary fetches ([apiVersion lifecycle](04-release-versioning-and-compatibility.md#apiversion-lifecycle-and-deprecation-windows)) |
 
-A later apiVersion adds a sibling source package (`pkg/config/v1beta1`) and output directory. Hub types and conversions stay in `internal/config/hub` and `internal/config/convert`, because the hub is never public ([Configuration model](../architecture/02-configuration-model.md#hub-and-spoke-conversion)).
+An apiVersion is a source package and an output directory of its own, and no package uses a type of another. The hub, whose Go types are those of `pkg/config/v1alpha1`, and the conversions stay in `internal/config/hub` and `internal/config/convert`, because the hub is never public ([Configuration model](../architecture/02-configuration-model.md#hub-and-spoke-conversion)).
 
-*Figure 2: one set of Go types generates both schema views and everything derived from them.*
+The packages of `ruralz/v1alpha1` and `ruralz/v1beta1` declare the same kinds, fields, types, defaults and checks, so a resource converts between the two as it stands. A change to one package is therefore made in the other too, all but the schema level: the fields of an apiVersion's first release are level 0, so `pkg/config/v1beta1` holds no `+ruralz:since` until a release has shipped `ruralz/v1beta1`. `TestVersionsAgree` compares the two packages, descriptions and markers included, and names the file, the field and the edit that make them agree. `go generate ./pkg/config/...` then regenerates both versions, and one commit holds both packages with their output.
+
+*Figure 2: the Go types of each apiVersion generate its two schema views, those of `ruralz/v1alpha1` the served-feature table too, and the served views the Kubernetes definitions.*
 
 ```mermaid
 flowchart LR
-  types["pkg/config/v1alpha1 Go types and markers"]
+  alpha["pkg/config/v1alpha1 Go types and markers"]
+  beta["pkg/config/v1beta1 Go types and markers"]
   gen["internal/tool/schemagen"]
-  auth["authoring.schema.json"]
-  rend["rendered.schema.json"]
+  auth["authoring.schema.json of each version"]
+  rend["rendered.schema.json of each version"]
   emb["api/schema embed package"]
+  table["Served-feature table"]
   bins["ruralzd, ruralz-control, ruralz"]
   eds["Editors and YAML language servers"]
   crd["deploy/crds"]
-  drift["Unit tests: regenerate and diff"]
-  types --> gen
+  drift["Unit tests: compare the packages, regenerate and diff"]
+  alpha --> gen
+  beta --> gen
   gen --> auth
   gen --> rend
+  gen -- "v1alpha1" --> table
   auth --> emb
   rend --> emb
   emb --> bins
+  table --> bins
   auth --> eds
-  rend --> crd
+  rend -- "served versions" --> crd
   gen -.-> drift
 ```
 
 ### Normative artifact
 
-The generated JSON Schema, not the Go types, is the contract every tool reads, keeping the Configuration model rule that "the JSON Schema is the single source of truth". Every source-loading path validates the parsed, substituted document against the embedded schema before decoding it into Go types ([Configuration model](../architecture/02-configuration-model.md#validation-and-diff-semantics)). Go types carry only `json` tags.
+The generated JSON Schema, not the Go types, is the contract every tool reads, keeping the Configuration model rule that "the JSON Schema is the single source of truth". Every source-loading path validates the parsed, substituted document against the embedded schema of its own apiVersion before decoding it into Go types ([Configuration model](../architecture/02-configuration-model.md#validation-and-diff-semantics)). Go types carry only `json` tags.
 
 ### Markers
 
@@ -473,7 +520,7 @@ Doc comments become `description`. Marker lines start with `+ruralz:`, are strip
 | `+ruralz:required` | `required` in the parent object | On `PolicyRef.Name` |
 | `+ruralz:ref=<Kind>` | `x-ruralz-ref` | `+ruralz:ref=Policy` |
 | `+ruralz:secret` | `x-ruralz-secret` | On a `SecretValue` field |
-| `+ruralz:cel=<variables>:<result type>` | `x-ruralz-cel` and `minLength: 1`, so a CEL field never holds an empty expression | On a `when` field |
+| `+ruralz:cel=<variables>:<result type>` | `x-ruralz-cel` and `minLength: 1`, so a CEL field never holds an empty expression; on a map of expressions both stand in its `additionalProperties` | On a `when` field |
 | `+ruralz:list=<map, orderedMap, set or atomic>[,key=<field>]` | `x-ruralz-list` | `+ruralz:list=orderedMap,key=name` |
 | `+ruralz:impact=<class>` | `x-ruralz-impact` | `+ruralz:impact=security` |
 | `+ruralz:since=<level>` | `x-ruralz-since` | `+ruralz:since=2` |
@@ -485,9 +532,28 @@ Doc comments become `description`. Marker lines start with `+ruralz:`, are strip
 | `+ruralz:minProperties=<n>` | `minProperties` on a type or a map-typed field | On `RouteMatch` |
 | `+ruralz:exactlyOneOf=`, `atMostOneOf=`, `atLeastOneOf=<fields>` | `oneOf`, `not` or `anyOf` over `required` of each field, on a type | `+ruralz:exactlyOneOf=exact,prefix,template,regex` |
 | `+ruralz:requiredIf=<field>,<member>=<value>` | `if` (member `const` value, `required`) and `then` (`required` field), on a type; the value must belong to the member's enum, or be `true` or `false` for a bool member, whose `const` is then the boolean | `+ruralz:requiredIf=url,driver=redis` on `StateStore`; `+ruralz:requiredIf=group,collection=true` on `CompositionStep` |
-| `+ruralz:planned=<milestone>` | No schema keyword: an entry of the served-feature table, on a kind's spec type, a field or an enum `const` | `+ruralz:planned=M3` on a listener's `HTTP3` |
+| `+ruralz:planned=<milestone>`, or `<milestone>:<track>` for an item of one track | No schema keyword: an entry of the served-feature table, on a kind's spec type, a field or an enum `const` ([Release milestone and tracks](#release-milestone-and-tracks)) | `+ruralz:planned=M3:http3` on a listener's `HTTP3` |
 
-Markers on a type declaration apply to its definition; markers on a field apply to its property. A `+ruralz:planned` milestone later than the one the release serves, the constant `ReleaseMilestone` of `internal/config/registry` (`M2` in this release), marks a kind, field or enum value the release does not serve. M3 exits per track ([Roadmap](../roadmap/01-roadmap-and-milestones.md)), and how a track's items become served when the track exits before M3 does is OQ-repository-layout-and-conventions-8. schemagen writes one row of the served-feature table per kind, and per field or enum value at each schema path where a resource of a kind can hold it (`spec.listeners[].http3`, with the Policy type for a field of a Policy `config`). The Node's serve check walks every resource of a Revision with the hub schema and refuses each occurrence present with a value other than its schema default with RZ-CFG-040 ([Error codes](../architecture/02-configuration-model.md#error-codes)), so a default that stage G materializes never refuses a Revision; an unserved kind is one finding at the resource's `kind`, and nothing inside an unserved field is reported again. Policy types take their milestones from the Policy type registry instead. schemagen rejects an unknown marker, a list field without `+ruralz:list`, a `SecretValue` or `SecretRef` field without `+ruralz:secret`, an optional bool or number that is not a pointer, an optional field without `omitempty`, a `+ruralz:secret` field without a `+ruralz:impact` that includes `security`, a `+ruralz:default` value that fails its field's own `pattern`, `minLength`, `maxLength`, `minimum` or `maximum`, a `+ruralz:minLength` on a `+ruralz:cel` field, a `+ruralz:default` on a `+ruralz:required` field, a second `+ruralz:impact` marker on one field, or impact classes not listed once each in ascending byte order, and a `+ruralz:planned` value that is not a milestone after the release's own, up to `M5`, on a struct type other than a kind's spec type, or on a `Kind` or `PolicyType` constant; a constant takes no other marker.
+Markers on a type declaration apply to its definition; markers on a field apply to its property. A `+ruralz:planned` milestone later than the one the release serves marks a kind, field or enum value the release does not serve. schemagen writes one row of the served-feature table per kind, and per field or enum value at each schema path where a resource of a kind can hold it (`spec.listeners[].http3`, with the Policy type for a field of a Policy `config`). The rows are those of the hub's field set, which cover every apiVersion: the Node's serve check walks every resource of a Revision in the hub form, whichever apiVersion it is written in, with the hub's schema, and refuses each occurrence present with a value other than its schema default with RZ-CFG-040 ([Error codes](../architecture/02-configuration-model.md#error-codes)), so a default that stage G materializes never refuses a Revision; an unserved kind is one finding at the resource's `kind`, and nothing inside an unserved field is reported again. Policy types take their milestones from the Policy type registry instead. schemagen rejects an unknown marker, a list field without `+ruralz:list`, a `SecretValue` or `SecretRef` field without `+ruralz:secret`, an optional bool or number that is not a pointer, an optional field without `omitempty`, a `+ruralz:secret` field without a `+ruralz:impact` that includes `security`, a `+ruralz:default` value that fails its field's own `pattern`, `minLength`, `maxLength`, `minimum` or `maximum`, a `+ruralz:minLength` on a `+ruralz:cel` field, a `+ruralz:default` on a `+ruralz:required` field, a second `+ruralz:impact` marker on one field, or impact classes not listed once each in ascending byte order, and a `+ruralz:planned` value that is not a milestone after the release's own, up to `M5`, on a struct type other than a kind's spec type, or on a `Kind` or `PolicyType` constant; a constant takes no other marker.
+
+### Release milestone and tracks
+
+`internal/milestone` decides what a release serves. Its constant `Release` (2 in this release) is the newest milestone the release serves, all of it. M3 exits per track ([M3 exit criteria](../roadmap/01-roadmap-and-milestones.md#m3-exit-criteria)), so a release can serve some M3 items while others stay Planned. A list beside `Release`, `ai` alone in this release, therefore holds the slugs of the exited tracks:
+
+| Track | Slug | Marker | Document tag |
+|---|---|---|---|
+| AI gateway | `ai` | `+ruralz:planned=M3:ai` | `Planned (M3: AI gateway)` |
+| gRPC and GraphQL | `grpc-graphql` | `+ruralz:planned=M3:grpc-graphql` | `Planned (M3: gRPC and GraphQL)` |
+| WebSocket and SSE | `websocket-sse` | `+ruralz:planned=M3:websocket-sse` | `Planned (M3: WebSocket and SSE)` |
+| HTTP/3 | `http3` | `+ruralz:planned=M3:http3` | `Planned (M3: HTTP/3)` |
+
+- An item is served once `Release` reaches its milestone, or its track is in the list. The served-feature table, the Policy type registry, the CLI command table, the languages of `ruralz plugin init` and `ruralz plugin build` and the case members and protocols of `ruralz test run` all decide by this one rule, and the message that refuses an item names its milestone and track in the form of the document tag.
+- The table of apiVersions in `internal/config/convert` follows the same rule. An apiVersion the build does not serve is refused like an unknown one, with RZ-CFG-007, and everything that lists apiVersions holds the served ones alone: the hint of that error, `ruralz version`, the schema levels a Node advertises, the targets of `ruralz bundle render --api-version`, the versions of the [Kubernetes definitions](#kubernetes-definitions), whether `ruralz-control` serves the [conversion webhook](../architecture/04-control-plane-and-gitops.md#conversion-webhook), and the schema files and notes of a release ([Release artifacts](04-release-versioning-and-compatibility.md#release-artifacts)). What Ruralz writes itself is in the newest of them, which `Newest` of the table's registry names ([Hub-and-spoke conversion](../architecture/02-configuration-model.md#hub-and-spoke-conversion)). The Helm chart reads no Go constant: its named template `ruralz.conversionWebhook` says whether the chart has the objects of the webhook, and a test of its suite fails while that and the release differ.
+- An item several tracks need carries the tag of the one that exits first, in the order of the table and of [Steps](../roadmap/02-steps.md).
+- An M3 item outside the four tracks, such as the TypeScript PDK or `ruralz/v1beta1`, names no track, and is served when M3 exits.
+- The change that adds a track to the list also removes its markers, from every source package, and its tags. When M3 exits, `Release` becomes 3 and the list is empty again.
+- schemagen rejects a slug the table lacks, a track of another milestone, and a track already in the list.
+- The suites test a track on built binaries before it exits, with the test-only builds that serve the whole milestone in progress ([Preview builds](03-testing-and-quality-strategy.md#preview-builds)).
 
 ### Presence and defaults
 
@@ -495,8 +561,8 @@ A Go zero value cannot tell an absent field from an explicit `false` or `0`, so:
 
 - `required` comes only from `+ruralz:required`, never from a missing `omitempty`.
 - Every optional bool and number, and every optional field whose default is not the Go zero value, is a pointer, so an authored `overridable: false` decodes as set.
-- Stage G (`internal/config/defaults`) applies the embedded schema's `default` values only to nil pointers and absent fields; the loader (`internal/config/loader`, stages A to E) writes no default, so an absent field stays absent until then.
-- The `ruralz.canonical.v1` encoder is schema-driven, never relying on `encoding/json` `omitempty`: it writes materialized defaults and omits a field with `x-ruralz-since` above 0 only when it equals its default ([canonical form](../architecture/02-configuration-model.md#canonical-form-and-revision)).
+- Stage G (`internal/config/defaults`) applies the `default` values of the embedded schema of a resource's own apiVersion only to nil pointers and absent fields; the loader (`internal/config/loader`, stages A to E) writes no default, so an absent field stays absent until then.
+- The `ruralz.canonical.v1` encoder is schema-driven, never relying on `encoding/json` `omitempty`: it writes materialized defaults and omits a field whose `x-ruralz-since` in the hub's schema is above 0 only when it equals its default ([canonical form](../architecture/02-configuration-model.md#canonical-form-and-revision)).
 - A golden test proves that an explicit `overridable: false` survives canonicalization and changes the Revision.
 
 A named string type with a `const` block becomes an `enum`; `Duration` and byte-size types get the syntax the Configuration model defines. The authoring view adds the `${VAR}` alternative to every substitutable non-string scalar and to every substitutable string constrained by an enum or a pattern. RZ-CFG-011 forbids substitution in keys, `apiVersion`, `kind`, `metadata.name` and `ref`, `secret` or `cel` fields; schemagen hard-codes the envelope fields and reads the markers for the rest.
@@ -537,7 +603,7 @@ type PolicySpec struct {
 
 ### Kubernetes definitions
 
-From the rendered view schemagen writes `deploy/crds/ruralz-crds.yaml`, one `CustomResourceDefinition` per kind, and `deploy/crds/control-only-checks.md`, the list of every check those definitions do not hold with its reason ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). Kubernetes takes only a structural schema ([source](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#specifying-a-structural-schema)), so each construct of the view has one form there. A construct or keyword without a row here fails generation, so no check is lost in silence.
+From the rendered view of every apiVersion the release serves schemagen writes `deploy/crds/ruralz-crds.yaml`, one `CustomResourceDefinition` per kind with an entry per version, and `deploy/crds/control-only-checks.md`, the list of every check those definitions do not hold with its reason ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). Kubernetes takes only a structural schema ([source](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#specifying-a-structural-schema)), so each construct of the view has one form there. A construct or keyword without a row here fails generation, so no check is lost in silence.
 
 | Rendered view | `CustomResourceDefinition` |
 |---|---|
@@ -552,15 +618,15 @@ From the rendered view schemagen writes `deploy/crds/ruralz-crds.yaml`, one `Cus
 | `x-ruralz-ref`, `x-ruralz-cel`, `x-ruralz-since`, and a `config` schema chosen by `Policy.spec.type` | A row of `control-only-checks.md` |
 | `x-ruralz-impact`, `x-ruralz-secret` | Dropped: they drive diffs and rendering, and a secret field's own schema already takes only a `secretRef` |
 
-The API server refuses a definition with a rule it estimates above 10,000,000 cost units over all the values the rule runs on, or with rules above 100,000,000 together ([source](https://github.com/kubernetes/apiextensions-apiserver/blob/v0.37.4/pkg/apis/apiextensions/validation/validation.go)). schemagen bounds each rule from above by the terms of that estimate, with a list or map without a maximum holding whatever a 3 MiB request can. A rule over a limit becomes a row of `control-only-checks.md`, and so does one the API server cannot run or schemagen cannot bound: one that reads a variable other than `self` or content stored without a schema, compares whole lists or objects, builds a map, or calls a function other than `has`, `size`, `startsWith`, `endsWith`, `contains`, `matches` and the list macros.
+The API server refuses a definition with a rule it estimates above 10,000,000 cost units over all the values the rule runs on, or with rules above 100,000,000 together in one version ([source](https://github.com/kubernetes/apiextensions-apiserver/blob/v0.37.4/pkg/apis/apiextensions/validation/validation.go)). schemagen bounds each rule from above by the terms of that estimate, with a list or map without a maximum holding whatever a 3 MiB request can. A rule over a limit becomes a row of `control-only-checks.md`, and so does one the API server cannot run or schemagen cannot bound: one that reads a variable other than `self` or content stored without a schema, compares whole lists or objects, builds a map, or calls a function other than `has`, `size`, `startsWith`, `endsWith`, `contains`, `matches` and the list macros.
 
-The envelope of each definition follows ADR-0016: names, scope, category, the `status` subresource with its conditions, `conversion.strategy: None` and printer columns, which show a kind's main field, then `Accepted`, `Programmed` and the age. Strings that a YAML 1.1 reader such as `kubectl` would take for booleans (`yes`, `on`) are quoted. Each definition stays below the 262,144 bytes that a client-side `kubectl apply` can keep in its annotation ([source](https://github.com/kubernetes/apimachinery/blob/v0.38.0/pkg/api/validation/objectmeta.go)).
+The envelope of each definition follows ADR-0016: names, scope, category, the `status` subresource with its conditions, and printer columns, which show a kind's main field, then `Accepted`, `Programmed` and the age. With one version it says `conversion.strategy: None`; with several, Planned (M3), objects are stored in `ruralz.io/v1alpha1`, a deprecated version names in its `deprecationWarning` what RZ-CFG-025 does, the release that removes it and its successor, and the definition leaves `conversion` out, so that an apply keeps the webhook the leader of Ruralz Control names there. Strings that a YAML 1.1 reader such as `kubectl` would take for booleans (`yes`, `on`) are quoted. Each definition stays below the 262,144 bytes that a client-side `kubectl apply` can keep in its annotation ([source](https://github.com/kubernetes/apimachinery/blob/v0.38.0/pkg/api/validation/objectmeta.go)). The tests of schemagen hold the committed definitions and those of the whole milestone in progress, which they generate, to every rule of this section.
 
 ### Generator rules
 
 - `schemagen` uses only the standard library (`reflect` for structure, `go/parser` and `go/doc` for comments and markers) and, for the CRDs, the YAML encoder of `internal/config/profile`. Adopting a third-party generator needs a catalog row first (foundation pack section 7).
-- Output is deterministic: keys sorted, two-space indentation, LF line endings, a trailing newline, no timestamps. Regenerating on any OS yields identical bytes, and `TestCommittedSchemaIsCurrent`, `TestCommittedCRDsAreCurrent` and `TestCommittedPlannedIsCurrent` fail on any diff from the committed files.
-- A Go test in `internal/config/schemaview` meta-validates both files against draft 2020-12 with `santhosh-tekuri/jsonschema/v6`. The example Bundle tests of the configuration conformance suite, in `test/conformance/config` ([Golden tests](03-testing-and-quality-strategy.md#golden-tests)), validate `examples/` through the configuration pipeline facade with `checks.Table()` and the CEL compiler, so every stage runs: every document of a Bundle or of `examples/control/` against the authoring view, and every Bundle rendered without `--env` and for each Environment of `examples/control/` with no diagnostic, warnings included. `examples/shop-bundle/` and `examples/control/` hold the Configuration model's [example Bundle](../architecture/02-configuration-model.md#complete-annotated-example-bundle), `examples/shop-rest-bundle/` its [REST example Bundle](../architecture/02-configuration-model.md#rest-example-bundle), each byte for byte, and the test fails when a file differs from its document or a configuration file is in none; it also checks that a Node serves the REST example Bundle.
+- Output is deterministic: keys sorted, two-space indentation, LF line endings, a trailing newline, no timestamps. Regenerating on any OS yields identical bytes, and `TestCommittedSchemaIsCurrent`, for the files of every apiVersion, `TestCommittedCRDsAreCurrent` and `TestCommittedPlannedIsCurrent` fail on any diff from the committed files.
+- A Go test in `internal/config/schemaview` meta-validates both files of every apiVersion against draft 2020-12 with `santhosh-tekuri/jsonschema/v6`. The example Bundle tests of the configuration conformance suite, in `test/conformance/config` ([Golden tests](03-testing-and-quality-strategy.md#golden-tests)), validate `examples/` through the configuration pipeline facade with `checks.Table()` and the CEL compiler, so every stage runs: every document of a Bundle or of `examples/control/` against the authoring view, and every Bundle rendered without `--env` and for each Environment of `examples/control/` with no diagnostic, warnings included. `examples/shop-bundle/` and `examples/control/` hold the Configuration model's [example Bundle](../architecture/02-configuration-model.md#complete-annotated-example-bundle), `examples/shop-rest-bundle/` its [REST example Bundle](../architecture/02-configuration-model.md#rest-example-bundle), and the other Bundles are those of [agent traffic](../architecture/06-ai-llm-gateway.md#mcp-and-a2a-example-bundles), of [model traffic](../architecture/06-ai-llm-gateway.md#model-comparison-example-bundle) and of [transcoding](../architecture/07-multi-protocol.md#example-bundle), each byte for byte, and the test fails when a file differs from its document or a configuration file is in none; it also checks that a Node serves the REST example Bundle, that one which serves the milestone in progress serves the others, and that the descriptor sets of the transcoding Bundle are those of the `.proto` files beside them.
 - A Plugin `configSchema` is authored by the Plugin publisher and never generated.
 
 ## Commits and pull requests
@@ -583,7 +649,7 @@ Commit titles follow Conventional Commits: `<type>(<scope>): <subject>`, imperat
 | `refactor` | No behavior change | Same as `feat` |
 | `test` | Tests only | `feat` scopes, `conformance` |
 | `docs` | Documentation only | Document slug, for example `docs(data-plane)` |
-| `build`, `ci` | Build system, CI workflows | `deps`, `deps-dev` for Ruralz Console's toolchain, which does not ship, `tools`, `workflows` |
+| `build`, `ci` | Build system, CI workflows | `deps`, `deps-dev` for the toolchains of Ruralz Console and the TypeScript PDK, which do not ship, `tools`, `workflows` |
 | `chore`, `revert` | Maintenance, reverts | Any |
 
 A breaking change adds `!` after the scope and a `BREAKING CHANGE:` footer. A `Release-As: X.Y.Z` footer raises the next release to `X.Y.Z` when its commits make a lower version, as for `1.0.0` ([Release pipeline](04-release-versioning-and-compatibility.md#release-pipeline)). Footers also carry `Refs: OQ-<docslug>-<n>` or `Refs: ADR-NNNN` when a change implements a decision.
@@ -628,22 +694,22 @@ An admin sets the repository's GitHub settings below in GitHub itself; no code i
 | Releases | Immutable releases: a published release's assets and tag never change |
 | No API | The public visibility and repository link of the packages `ghcr.io/ravindu-rev/ruralzd`, `ghcr.io/ravindu-rev/ruralz-control` and `ghcr.io/ravindu-rev/charts/ruralz`, set by hand after the first push of each ([Release runbook](04-release-versioning-and-compatibility.md#release-runbook)) |
 
-The [Release runbook](04-release-versioning-and-compatibility.md#release-runbook) also holds the settings of the `ruralz-pdk` crate on crates.io.
+The [Release runbook](04-release-versioning-and-compatibility.md#release-runbook) also holds the settings of the `ruralz-pdk` crate on crates.io and of the `@ruralz/pdk` package on npm.
 
 ## CI stages
 
-`.github/workflows/pr.yml`, the PR pipeline, runs on every pull request to `main`, with no path filters, in three stages; each is a job that starts once the one before it passed. A fourth job, `console`, starts beside `unit` once `ci` passed, runs the [Ruralz Console toolchain](#ruralz-console-toolchain) and is the only job that needs Node.js. Each job runs `make` targets a contributor runs locally. [Testing and quality strategy](03-testing-and-quality-strategy.md#pr-pipeline) owns what the tests cover.
+`.github/workflows/pr.yml`, the PR pipeline, runs on every pull request to `main`, with no path filters, in three stages; each is a job that starts once the one before it passed. A fourth job, `console`, starts beside `unit` once `ci` passed and runs the [Ruralz Console toolchain](#ruralz-console-toolchain). Only it and `integration`, which builds the TypeScript PDK, need Node.js. Each job runs `make` targets a contributor runs locally. [Testing and quality strategy](03-testing-and-quality-strategy.md#pr-pipeline) owns what the tests cover.
 
 | Job | What runs | Make targets |
 |---|---|---|
-| `ci` | golangci-lint with `.golangci.yml` and its formatters, on the module, on the Go PDK for the host and `wasip1`, and on the Go example Plugins for `wasip1`; `cargo fmt --check` and `cargo clippy` on the Rust workspaces for the host and each `wasm32` target; actionlint with the pinned shellcheck on the workflows; the [buf rules](#buf-rules) checks, the generated protobuf code included; `helm lint --strict` on the Helm chart with each values file of its tests; the [DCO sign-off](#dco-sign-off) of the pull request's own non-merge commits, Dependabot's aside; `go mod verify` and govulncheck on the module and the Go PDK; depgate over the binaries, over the modules the Go PDK links and over the crates the Rust PDK ships for any `wasm32` target, each PDK also against the legal files it commits; and `releasekit pdk-next`, which fails on a changed PDK without a new version ([Publishing the PDKs](04-release-versioning-and-compatibility.md#publishing-the-pdks)) | `make lint`, `make dco`, `make supply-chain` |
-| `unit` | `go test -race -shuffle=on ./...` with cgo and the `netgo,osusergo` tags, then `CGO_ENABLED=0 go test -shuffle=on ./...`, the shipped configuration: the unit tests, the property tests, every fuzz target's seed corpus, and the repository's own tests (repocheck, depgate, the generated files against their sources, the error codes against the documents); then the Go PDK's tests the same two ways, and the Rust PDK's `cargo test` | `make test` |
-| `integration` | `go test -race -shuffle=on -tags integration ./...` on `ubuntu-24.04`, with a local `redis-server` and the runner's Docker for the testcontainers cases, under `RURALZ_TEST_STATESTORE=process,container`, so the State Store suites run every kind of both flavors, and under `RURALZ_TEST_PDK_TOOLCHAINS=required`, so the Plugin ABI suite builds its guests with TinyGo and Rust or fails: the conformance suites, the State Store, CLI and Node integration tests, the [Ruralz Control suite](03-testing-and-quality-strategy.md#ruralz-control-suite) and the Helm chart's suite, which renders the chart with the pinned Helm and runs its pods as processes in unprivileged user namespaces, and the release tooling's tests with the pinned Helm and Scorecard | `make integration` |
+| `ci` | golangci-lint with `.golangci.yml` and its formatters, on the module, on the Go PDK for the host and `wasip1`, and on the Go example Plugins for `wasip1`; `cargo fmt --check` and `cargo clippy` on the Rust workspaces for the host and each `wasm32` target, and `cargo fmt --check` on the TypeScript PDK's engine; actionlint with the pinned shellcheck on the workflows; the [buf rules](#buf-rules) checks, the generated protobuf code included; `helm lint --strict` on the Helm chart with each values file of its tests; the [DCO sign-off](#dco-sign-off) of the pull request's own non-merge commits, Dependabot's aside; `go mod verify` and govulncheck on the module and the Go PDK; depgate over the binaries, over the modules the Go PDK links, over the crates the Rust PDK ships for any `wasm32` target and over what the engine of the TypeScript PDK holds, each PDK also against the legal files it commits; and `releasekit pdk-next`, which fails on a changed PDK without a new version ([Publishing the PDKs](04-release-versioning-and-compatibility.md#publishing-the-pdks)) | `make lint`, `make dco`, `make supply-chain` |
+| `unit` | `go test -race -shuffle=on ./...` with cgo and the `netgo,osusergo` tags, then `CGO_ENABLED=0 go test -shuffle=on -cover ./...`, the shipped configuration, with the statement coverage of each package: the unit tests, the property tests, every fuzz target's seed corpus, and the repository's own tests (repocheck, depgate, the generated files against their sources, the error codes against the documents); then the Go PDK's tests the same two ways, and the Rust PDK's `cargo test` | `make test` |
+| `integration` | The [TypeScript PDK toolchain](#typescript-pdk-toolchain), with the Node.js, pnpm and WASI SDK it installs; then `go test -race -shuffle=on -tags integration ./...` on `ubuntu-24.04`, with a local `redis-server` and the runner's Docker for the testcontainers cases, under `RURALZ_TEST_STATESTORE=process,container`, so the State Store suites run every kind of both flavors and the protocol suite its [Autobahn cases](03-testing-and-quality-strategy.md#autobahn-cases), and under `RURALZ_TEST_PDK_TOOLCHAINS=required`, so the Plugin ABI suite builds its guests with TinyGo, Rust and the TypeScript PDK or fails: the conformance suites, the State Store, CLI and Node integration tests, the [Ruralz Control suite](03-testing-and-quality-strategy.md#ruralz-control-suite) and the Helm chart's suite, which renders the chart with the pinned Helm and runs its pods as processes in unprivileged user namespaces, and the release tooling's tests with the pinned Helm, npm and Scorecard | `make integration` |
 | `console` | The [Ruralz Console toolchain](#ruralz-console-toolchain) on Node.js 26 (the frozen pnpm install, the non-Go license gate over the npm packages Ruralz Console ships, `tsc --noEmit`, ESLint, the Prettier check, Vitest, the Vite build and the Go tests of `internal/console` over it) | `make console` |
 
 A last job, `pr`, needs every other job and passes only when each of them passed. It is the one required status check ([Repository settings](#repository-settings)), so neither a failed job nor one skipped after a failure lets a pull request merge.
 
-`.github/workflows/release.yml` runs on every push to `main`: when the commits since the previous release call for a release, it runs `pr.yml` again on the pushed commit through `workflow_call`, then releases that commit ([Release pipeline](04-release-versioning-and-compatibility.md#release-pipeline)). Before opening a pull request, run `make lint dco supply-chain test integration`, and for a change to `console/`, `internal/console` or the OpenAPI document also `make console`; `make integration` needs a local `redis-server`, Docker for the State Store container kinds, and Linux with unprivileged user namespaces or root for the Helm chart's process tests; `make lint`, `make test`, `make supply-chain`, `make integration`, `make generate` and the release targets need rustup, which installs the pinned Rust toolchain; and `make console` needs nodejs.org and the npm registry, from which it installs its Node.js, pnpm and packages.
+`.github/workflows/release.yml` runs on every push to `main`: when the commits since the previous release call for a release, it runs `pr.yml` again on the pushed commit through `workflow_call`, then releases that commit ([Release pipeline](04-release-versioning-and-compatibility.md#release-pipeline)). Before opening a pull request, run `make lint dco supply-chain test integration`, and for a change to `console/`, `internal/console` or the OpenAPI document also `make console`; `make integration` needs a local `redis-server`, Docker for the container kinds of the State Store, the OCI registry and the Autobahn test suite, and Linux with unprivileged user namespaces or root for the Helm chart's process tests; `make lint`, `make test`, `make supply-chain`, `make integration`, `make generate` and the release targets need rustup, which installs the pinned Rust toolchain; `make console` and `make pdk-typescript`, which `make integration` runs, need nodejs.org and the npm registry, from which they install their Node.js, pnpm and packages; and `make pdk-typescript` also needs github.com for the WASI SDK and crates.io for the crates of the engine.
 
 ## Docs as code
 
@@ -660,6 +726,4 @@ Documentation lives in `docs/` and changes in the same pull requests as code: `R
 
 ## Open questions
 
-| ID | Question | Options | Owner | Blocking? |
-|---|---|---|---|---|
-| OQ-repository-layout-and-conventions-8 | How does a Planned (M3) item become served when its M3 track exits before M3 does? | (a) Track-qualified markers and tags, `+ruralz:planned=M3:grpc-graphql` and `Planned (M3: gRPC and GraphQL)`, with a list of exited tracks beside `ReleaseMilestone`, which the served-feature table, the Policy type registry and the CLI command tables read (proposed); (b) unchanged `Planned (M3)` tags and markers, and a track table in `internal/config/registry` mapping each M3 kind, field, enum value, Policy type and command to its track | repository-layout-and-conventions | Yes, for M3 per-track exits, Planned (M3) |
+None.

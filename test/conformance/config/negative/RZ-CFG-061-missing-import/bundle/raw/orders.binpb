@@ -1,0 +1,10 @@
+
+Œ
+shop/orders/v1/orders.protoshop.orders.v1shop/money/v1/money.proto"!
+GetOrderRequest
+id (	Rid"C
+Order
+id (	Rid*
+total (2.shop.money.v1.MoneyRtotal2R
+OrderServiceB
+GetOrder.shop.orders.v1.GetOrderRequest.shop.orders.v1.Orderbproto3

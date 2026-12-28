@@ -1,0 +1,3 @@
+extra.yaml:9:64 error RZ-CFG-009 Policy/embeds spec.config.embedding.provider: AIProvider "openia" not found (did you mean "openai"?)
+extra.yaml:14:90 error RZ-CFG-009 Policy/moderates spec.config.detectors[name=moderated].moderation.provider: AIProvider "orders" not found ("orders" is an Upstream, not an AIProvider) (declared in upstreams.yaml:1:1)
+extra.yaml:24:34 error RZ-CFG-009 Policy/tools spec.config.tools[name=get-order].route: Route "get-ordr" not found (did you mean "get-order"?)

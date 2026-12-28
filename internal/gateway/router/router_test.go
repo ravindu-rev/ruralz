@@ -6,6 +6,7 @@ package router
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -503,6 +504,41 @@ func TestCapturesAreDecoded(t *testing.T) {
 	f.expect(t, req{path: "/files/%7e/%c3%a9"}, "files", p("dir", "~"), pr("name", "é", "%C3%A9"))
 }
 
+// TestCaptures checks what Captures gives a request that comes to its Route without
+// a match: the captures that a match would, false for a path which the template does
+// not match, and nothing at all for a Route without a template.
+func TestCaptures(t *testing.T) {
+	of, err := Captures(&v1alpha1.RouteMatch{Path: templatePath("/files/{dir}/{name}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		path string
+		want []expr.Param
+	}{
+		{"/files/a%2Fb/%C3%A9t%C3%A9", []expr.Param{pr("dir", "a/b", "a%2Fb"), pr("name", "été", "%C3%A9t%C3%A9")}},
+		{"/files/x/y", []expr.Param{p("dir", "x"), p("name", "y")}},
+		{"/files/x", nil},
+		{"/files/x/y/", nil},
+		{"/other/x/y", nil},
+		{"", nil},
+	} {
+		if got, ok := of(tt.path); ok != (tt.want != nil) || !slices.Equal(got, tt.want) {
+			t.Errorf("Captures(%q) = %v, %t, want %v", tt.path, got, ok, tt.want)
+		}
+	}
+	for name, m := range map[string]*v1alpha1.RouteMatch{
+		"no criteria": nil, "no path": {Methods: []string{http.MethodGet}}, "a prefix": {Path: prefixPath("/files")}, "an exact path": {Path: exactPath("/files")},
+	} {
+		if of, err := Captures(m); of != nil || err != nil {
+			t.Errorf("%s: Captures = %t, %v, want none", name, of != nil, err)
+		}
+	}
+	if _, err := Captures(&v1alpha1.RouteMatch{Path: templatePath("/files/{dir")}); err == nil {
+		t.Error("a template that does not parse has captures")
+	}
+}
+
 // TestRouteWithSeveralHosts checks a Route reached through several host
 // entries, equal spellings counted once: through each entry it ranks by
 // that entry's tier.
@@ -545,7 +581,7 @@ func TestCompileRejects(t *testing.T) {
 		{"header with two forms", nil, route(v1alpha1.RouteMatch{Headers: []v1alpha1.HeaderMatch{{Name: "x", Exact: "a", Regex: "b"}}}), "RZ-CFG-005"},
 		{"header name with a space", nil, route(v1alpha1.RouteMatch{Headers: []v1alpha1.HeaderMatch{{Name: "x y", Exact: "a"}}}), "RZ-CFG-005"},
 		{"grpc without a service", nil, route(v1alpha1.RouteMatch{GRPC: &v1alpha1.GRPCMatch{Method: "Get"}}), "RZ-CFG-005"},
-		{"graphql", nil, route(v1alpha1.RouteMatch{GraphQL: &v1alpha1.GraphQLMatch{OperationType: "query"}}), "RZ-CFG-040"},
+		{"graphql with an unknown type", nil, route(v1alpha1.RouteMatch{GraphQL: &v1alpha1.GraphQLMatch{OperationType: "Query"}}), "RZ-CFG-005"},
 		{"topic", nil, route(v1alpha1.RouteMatch{Topic: "orders"}), "RZ-CFG-040"},
 		{"listener hostname", []string{"api example"}, nil, "RZ-CFG-005"},
 		{"identical criteria", nil, []Route{

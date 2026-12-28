@@ -58,6 +58,21 @@ groups:
         annotations:
           dashboard: Telemetry health
           summary: Node {{ $labels.instance }} folded new {{ $labels.instrument }} label sets into _overflow
+      - alert: RuralzAIProviderCredential
+        expr: increase(ruralz_ai_fallbacks_total{error_class="credential"}[15m]) > 0 or (ruralz_ai_fallbacks_total{error_class="credential"} > 0 unless ruralz_ai_fallbacks_total{error_class="credential"} offset 15m)
+        labels:
+          severity: ticket
+        annotations:
+          dashboard: AI gateway
+          summary: 'Node {{ $labels.instance }} has no working credential for AIProvider {{ $labels.from }}: AIModel {{ $labels.aimodel }} falls back to {{ $labels.to }}'
+      - alert: RuralzAISemanticCacheMemory
+        expr: rate(ruralz_ai_semantic_cache_store_skipped_total{reason="memory"}[5m]) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          dashboard: AI gateway
+          summary: Node {{ $labels.instance }} keeps answers of Route {{ $labels.route }} out of the Semantic Cache for want of State Store memory
   - name: ruralz-slo-burn-rate
     rules:
       - alert: RuralzErrorBudgetBurnPage
@@ -156,3 +171,19 @@ groups:
         annotations:
           dashboard: SLO burn rates
           summary: SLO-GW-7 (Spans and log records exported) burns its 30-day error budget 6 times too fast over 6h and 30m
+      - alert: RuralzErrorBudgetBurnPage
+        expr: '(sum(rate(ruralz_ai_usage_missing_total{reason=~"none_reported|interrupted|oversized"}[1h])) / (sum(rate(ruralz_ai_settlements_total[1h])) + sum(rate(ruralz_ai_usage_missing_total{reason=~"none_reported|interrupted|oversized"}[1h])))) > 0.14 and (sum(rate(ruralz_ai_usage_missing_total{reason=~"none_reported|interrupted|oversized"}[5m])) / (sum(rate(ruralz_ai_settlements_total[5m])) + sum(rate(ruralz_ai_usage_missing_total{reason=~"none_reported|interrupted|oversized"}[5m])))) > 0.14'
+        labels:
+          severity: page
+          slo: SLO-AI-1
+        annotations:
+          dashboard: SLO burn rates
+          summary: SLO-AI-1 (Model calls with reported usage) burns its 30-day error budget 14 times too fast over 1h and 5m
+      - alert: RuralzErrorBudgetBurnTicket
+        expr: '(sum(rate(ruralz_ai_usage_missing_total{reason=~"none_reported|interrupted|oversized"}[6h])) / (sum(rate(ruralz_ai_settlements_total[6h])) + sum(rate(ruralz_ai_usage_missing_total{reason=~"none_reported|interrupted|oversized"}[6h])))) > 0.06 and (sum(rate(ruralz_ai_usage_missing_total{reason=~"none_reported|interrupted|oversized"}[30m])) / (sum(rate(ruralz_ai_settlements_total[30m])) + sum(rate(ruralz_ai_usage_missing_total{reason=~"none_reported|interrupted|oversized"}[30m])))) > 0.06'
+        labels:
+          severity: ticket
+          slo: SLO-AI-1
+        annotations:
+          dashboard: SLO burn rates
+          summary: SLO-AI-1 (Model calls with reported usage) burns its 30-day error budget 6 times too fast over 6h and 30m

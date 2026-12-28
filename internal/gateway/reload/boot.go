@@ -192,7 +192,7 @@ func (e *RejectedError) Error() string {
 func (l *Loader) fromCanonical(ctx context.Context, e lkg.Entry, origin Origin) (*candidate, bool) {
 	start := l.clk.Now()
 	c := &candidate{origin: origin, digest: e.Digest, verified: true, deadline: start.Add(l.deadline)}
-	req := pipeline.CanonicalRequest{Content: e.Content, Name: e.Path}
+	req := pipeline.CanonicalRequest{Content: e.Content, Name: e.Path, Pinned: l.cfg.Pinned}
 	if revision.Sum(e.Content) != e.Digest {
 		// The pipeline locates the mismatch.
 		req.Digest = e.Digest
@@ -209,8 +209,9 @@ func (l *Loader) fromCanonical(ctx context.Context, e lkg.Entry, origin Origin) 
 
 // validate takes c's canonical content through stages F to M of the
 // configuration pipeline (RZ-CFG-024 for content a newer release wrote,
-// RZ-CFG-001 past the size limit), under what remains of the compile
-// deadline. A failure is rejected here.
+// RZ-CFG-001 past the size limit, RZ-CFG-063 for a pinned file its place
+// does not have), under what remains of the compile deadline. A failure is
+// rejected here, a transient one when all it lacks is a relay that answers.
 func (l *Loader) validate(ctx context.Context, c *candidate, req pipeline.CanonicalRequest) bool {
 	start := l.clk.Now()
 	cctx, cancel := context.WithCancelCause(ctx)
@@ -228,6 +229,7 @@ func (l *Loader) validate(ctx context.Context, c *candidate, req pipeline.Canoni
 		return false
 	case res.HasErrors() || res.Validated == nil:
 		r := findingsRejection(c.digest, res.Diagnostics)
+		r.passing = res.Unanswered
 		if !res.HasErrors() {
 			r = faultRejection(c.digest, errors.New("reload: the pipeline returned no Revision and no error"), nil)
 		}

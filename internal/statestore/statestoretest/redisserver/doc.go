@@ -20,11 +20,14 @@
 //   - container: the images of images.go, each pinned by digest, through
 //     testcontainers-go, on the linux/amd64 container leg: Redis 8 and
 //     Valkey 9.0.1 or newer (version checked at start) through
-//     modules/redis and modules/valkey, Dragonfly as a generic container,
+//     modules/redis and modules/valkey, Dragonfly and Valkey with the
+//     valkey-search module (Valkey9Search) as generic containers,
 //     three-primary Redis and Valkey clusters of generic containers,
 //     formed over container IPs, and a Redis or Valkey primary, replica
 //     and sentinel (Redis8Sentinel, Valkey9Sentinel), which names
-//     container IPs; only a Linux host reaches either. Their URLs carry
+//     container IPs; only a Linux host reaches either. The Valkey cluster
+//     and sentinel come with valkey-search too (Valkey9SearchCluster,
+//     Valkey9SearchSentinel). Their URLs carry
 //     the credentials of an ACL user every container of the deployment
 //     adds beside the default user, since the driver refuses a
 //     non-loopback URL without credentials (RZ-CFG-042).

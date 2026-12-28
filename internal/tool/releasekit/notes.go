@@ -7,11 +7,16 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"go/token"
 	"os"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // repoURL is the source repository the notes link to.
@@ -40,6 +45,45 @@ const (
 
 // notesTitle is the first line of the notes.
 func notesTitle(version string) string { return "# Ruralz " + version }
+
+// roadmapFile is the document that says what each milestone and each track
+// delivers.
+const roadmapFile = "docs/roadmap/01-roadmap-and-milestones.md"
+
+// servingNote returns the paragraph of the notes that says what of the
+// roadmap a release of the commit, serving s, serves: the milestones up to
+// its own and, of the one in progress, the tracks that have exited. The lists
+// of the notes hold every change of the range, so they also name what the
+// release still refuses
+// (docs/engineering/02-repository-layout-and-conventions.md "Release
+// milestone and tracks").
+func servingNote(s milestone.Serving, commit string) string {
+	note := fmt.Sprintf("This release serves the milestones of the [roadmap](%s/blob/%s/%s) up to M%d", repoURL, commit, roadmapFile, s.Release)
+	if s.Release >= milestone.Last {
+		return note + "."
+	}
+	next := milestone.Item{Milestone: s.Release + 1}.Label()
+	var items []milestone.Item
+	for _, t := range s.Exited {
+		items = append(items, milestone.Item{Milestone: s.Release + 1, Track: t})
+	}
+	slices.SortFunc(items, milestone.Compare)
+	var names []string
+	for _, i := range items {
+		names = append(names, strings.TrimPrefix(i.Label(), next+": "))
+	}
+	rest := next
+	switch len(names) {
+	case 0:
+	case 1:
+		note += fmt.Sprintf(" and, of %s, the track %s", next, names[0])
+		rest = "the rest of " + next
+	default:
+		note += fmt.Sprintf(" and, of %s, these tracks: %s", next, strings.Join(names, "; "))
+		rest = "the rest of " + next
+	}
+	return note + ". What the lists below name of " + rest + " is in the code and not served yet: a Bundle or a command that needs it is refused."
+}
 
 // notesOptions are the flags of `releasekit notes`.
 type notesOptions struct {
@@ -162,6 +206,9 @@ type noteItem struct {
 // notesInput is everything the notes render.
 type notesInput struct {
 	Version, Commit, From string
+	// Serving is the paragraph on the milestones and tracks that the release
+	// serves (servingNote).
+	Serving string
 	Features, Fixes, Performance, Dependencies,
 	Deprecations, Upgrades []noteItem
 	Schema   []string
@@ -175,6 +222,9 @@ type notesInput struct {
 	// PDKs are the Plugin PDKs the release's CLI pins, such as "Rust
 	// `ruralz-pdk` 1.0.0".
 	PDKs []string
+	// GenAI is the line on the conventions of its AI spans, "" for a release
+	// that serves no AI Route (genAINote).
+	GenAI string
 }
 
 // classifyCommits sorts the commits of the range into the notes sections:
@@ -269,9 +319,10 @@ func writeItems(b *strings.Builder, items []noteItem) {
 // renderNotes renders the release notes in Markdown. The sections follow
 // the Release notes row of
 // docs/engineering/04-release-versioning-and-compatibility.md, "Release
-// artifacts": the artifacts, features, fixes, performance changes,
-// dependency updates, deprecations, upgrade notes, schema, ABI and Control
-// Stream changes, the OpenSSF Scorecard, and verification steps.
+// artifacts": what the release serves, the artifacts, features, fixes,
+// performance changes, dependency updates, deprecations, upgrade notes,
+// schema, ABI and Control Stream changes, the OpenSSF Scorecard, and
+// verification steps.
 func renderNotes(in notesInput) string {
 	var b strings.Builder
 	b.WriteString(notesTitle(in.Version) + "\n\n")
@@ -282,6 +333,7 @@ func renderNotes(in notesInput) string {
 	}
 	fmt.Fprintf(&b, "%s %s of Ruralz, built from commit [`%s`](%s/commit/%s); changes since %s.\n",
 		kind, in.Version, short(in.Commit), repoURL, in.Commit, from)
+	b.WriteString("\n" + in.Serving + "\n")
 
 	b.WriteString("\n## Artifacts\n\n")
 	b.WriteString("| Archive | Platform | Support |\n|---|---|---|\n")
@@ -334,6 +386,9 @@ func renderNotes(in notesInput) string {
 	}
 	if len(in.PDKs) > 0 {
 		fmt.Fprintf(&b, "\nPlugin PDKs, which `ruralz plugin init` of this release pins: %s.\n", joinAnd(in.PDKs))
+	}
+	if in.GenAI != "" {
+		b.WriteString("\n" + in.GenAI + "\n")
 	}
 
 	for _, s := range []struct {
@@ -449,33 +504,71 @@ func writeVerification(b *strings.Builder, in notesInput) {
 		"`xattr -d com.apple.quarantine ruralz` (or `ruralzd` or `ruralz-control`). A download with `curl` never carries the flag.\n")
 }
 
+// milestoneFile declares, as its constant Release, the newest milestone whose
+// items a release serves.
+const milestoneFile = "internal/milestone/milestone.go"
+
+// servingAt returns what a release of the commit ref serves: the milestones up
+// to the constant Release of its tree. A commit without the file is one from
+// before anything of its tree could be planned, and serves all of it.
+func servingAt(ctx context.Context, git gitRunner, dir, ref string) (milestone.Serving, error) {
+	files, err := git(ctx, dir, "ls-tree", "--name-only", "--end-of-options", ref, milestoneFile)
+	if err != nil {
+		return milestone.Serving{}, err
+	}
+	if strings.TrimSpace(string(files)) == "" {
+		return milestone.Serving{Release: milestone.Last}, nil
+	}
+	src, err := git(ctx, dir, "show", "--end-of-options", ref+":"+milestoneFile)
+	if err != nil {
+		return milestone.Serving{}, err
+	}
+	lit, err := constant(milestoneFile, "Release", token.INT, src)
+	if err != nil {
+		return milestone.Serving{}, fmt.Errorf("%s at %s: %w", milestoneFile, ref, err)
+	}
+	n, err := strconv.Atoi(lit)
+	if err != nil {
+		return milestone.Serving{}, fmt.Errorf("%s at %s: Release is %s: %w", milestoneFile, ref, lit, err)
+	}
+	return milestone.Serving{Release: n}, nil
+}
+
+// servedVersions returns the directories of api/schema/ruralz/ at the commit
+// ref whose apiVersions a release of ref serves, sorted: a tree holds the
+// schema of an apiVersion before the milestone that delivers it exits.
+func servedVersions(ctx context.Context, git gitRunner, dir, ref string) ([]string, error) {
+	out, err := git(ctx, dir, "ls-tree", "--name-only", "--end-of-options", ref, "api/schema/ruralz/")
+	if err != nil {
+		return nil, err
+	}
+	serving, err := servingAt(ctx, git, dir, ref)
+	if err != nil {
+		return nil, err
+	}
+	var vs []string
+	for _, l := range strings.Fields(string(out)) {
+		if v := path.Base(l); serving.Serves(convert.Planned("ruralz/" + v)) {
+			vs = append(vs, v)
+		}
+	}
+	slices.Sort(vs)
+	return vs, nil
+}
+
 // schemaNotes summarizes the schema, Plugin ABI and Control Stream changes
 // of the range from..to (from "" for the first release).
 func schemaNotes(ctx context.Context, git gitRunner, dir, from, to string) ([]string, error) {
-	versions := func(ref string) ([]string, error) {
-		out, err := git(ctx, dir, "ls-tree", "--name-only", "--end-of-options", ref, "api/schema/ruralz/")
-		if err != nil {
-			return nil, err
-		}
-		var vs []string
-		for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			if l != "" {
-				vs = append(vs, path.Base(l))
-			}
-		}
-		slices.Sort(vs)
-		return vs, nil
-	}
 	show := func(ref, p string) ([]byte, error) {
 		return git(ctx, dir, "show", "--end-of-options", ref+":"+p)
 	}
-	toVersions, err := versions(to)
+	toVersions, err := servedVersions(ctx, git, dir, to)
 	if err != nil {
 		return nil, err
 	}
 	var fromVersions []string
 	if from != "" {
-		if fromVersions, err = versions(from); err != nil {
+		if fromVersions, err = servedVersions(ctx, git, dir, from); err != nil {
 			return nil, err
 		}
 	}
@@ -603,8 +696,9 @@ func runNotes(ctx context.Context, o notesOptions, git gitRunner) error {
 		return err
 	}
 	in := notesInput{
-		Version: o.version, Commit: toCommit,
+		Version: o.version, Commit: toCommit, Serving: servingNote(milestone.Released(), toCommit),
 		Archives: artifacts(), Files: fileAssets(), Images: images(o.version), Chart: chartPlan(o.version),
+		GenAI: releasedGenAINote(),
 	}
 	if o.manifest != "" {
 		m, err := readManifest(o.manifest)

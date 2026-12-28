@@ -217,6 +217,9 @@ type Watcher struct {
 	stopOnce sync.Once
 
 	loadMu sync.Mutex // one load at a time
+	// looked holds the paths of the pinned files that the last load looked
+	// for, guarded by loadMu.
+	looked []string
 
 	mu        sync.Mutex
 	seen      stamp // the last poll's stamp
@@ -387,6 +390,7 @@ func (w *Watcher) load(ctx context.Context, before stamp, trig Trigger) {
 			return
 		}
 		ld := w.loadOnce(ctx, trig)
+		before = w.loadedStamp(before, ld)
 		after := w.stamp()
 		if after.equal(before) {
 			w.mu.Lock()
@@ -432,6 +436,7 @@ func (w *Watcher) Load(ctx context.Context) Load {
 			return Load{Err: unavailable(before.err), Trigger: TriggerBoot, Start: w.clk.Now()}
 		}
 		ld := w.loadOnce(ctx, TriggerBoot)
+		before = w.loadedStamp(before, ld)
 		after := w.stamp()
 		if after.equal(before) {
 			w.mu.Lock()

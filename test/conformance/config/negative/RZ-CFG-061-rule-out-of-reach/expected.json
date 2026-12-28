@@ -1,0 +1,27 @@
+[
+  {
+    "code": "RZ-CFG-061",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 33,
+    "column": 5,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "upstreams"
+    ],
+    "message": "no google.api.http rule of the descriptors takes a request that the Route matches",
+    "hint": "match the requests of a rule, such as GET /v1/orders/{order_id} of method \"shop.orders.v1.OrderService.GetOrder\"",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 21,
+        "column": 7,
+        "message": "descriptors pinned in"
+      }
+    ]
+  }
+]

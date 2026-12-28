@@ -485,7 +485,7 @@ func wantUndecided(t *testing.T, r filter.Result, target error) {
 // credential returns the credential the Filter's entry serves now.
 func (b built) credential(t *testing.T) upstreamcred.Credential {
 	t.Helper()
-	c, _, err := b.lease.Get(t.Context())
+	c, _, err := b.lease.Get(t.Context(), emit.NoopExcluder())
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}

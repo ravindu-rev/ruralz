@@ -121,10 +121,10 @@ func crcDigest(crc uint16, d *statestore.Digest) uint16 {
 	return crc
 }
 
-// DigestSlot is the slot of every key tagged {<hex d>}: the GCRA and
-// Quota keys of one config.key digest, and the generation key of a URI
-// digest. Consumptive calls with equal digests therefore share one slot
-// and merge into one script.
+// DigestSlot is the slot of every key tagged {<hex d>}: the GCRA, Quota
+// and Token Budget keys of one config.key digest, the generation key of a
+// URI digest, and the Semantic Cache keys of a principal. Consumptive calls
+// with equal digests therefore share one slot and merge into one script.
 func DigestSlot(d statestore.Digest) uint16 { return crcDigest(0, &d) % Slots }
 
 // PartitionSlot is the slot of a Response Cache partition hash and its
@@ -135,10 +135,10 @@ func PartitionSlot(k statestore.CacheKey) uint16 {
 	return crcDigest(crc, &k.Partition) % Slots
 }
 
-// SlotOf returns the slot of a consumptive call's keys (GCRA and Quota:
-// the config.key digest's tag; a Plugin increment: its rzplg: key), or -1
-// for a call without one slot (a Response Cache lookup reads the
-// generation and the partition, two tags).
+// SlotOf returns the slot of a consumptive call's keys (GCRA, Quota and
+// Budget: the config.key digest's tag; a Plugin increment: its rzplg:
+// key), or -1 for a call without one slot (a Response Cache lookup reads
+// the generation and the partition, two tags).
 func SlotOf(c *statestore.Call) int {
 	switch c.Kind {
 	case statestore.OpGCRA:
@@ -147,27 +147,44 @@ func SlotOf(c *statestore.Call) int {
 		return int(DigestSlot(c.Quota.Digest))
 	case statestore.OpPluginIncr:
 		return int(SlotString(c.Plugin.Key))
+	case statestore.OpBudget:
+		return int(DigestSlot(c.Budget.Digest))
 	default:
 		return -1
 	}
 }
 
 // WriteSlot returns the slot of a post-commit write's keys, or -1 for an
-// unknown kind: a refund's counter, a store's or lease's partition, an
-// invalidation's generation key, a Plugin increment's rzplg: key.
+// unknown kind or a write without what it settles, stores or leases: a refund's
+// counter, a settlement's record and counters, a store's or lease's
+// partition, an invalidation's generation key, a Plugin increment's
+// rzplg: key, the principal's keys of a Semantic Cache store.
 func WriteSlot(w *statestore.Write) int {
 	switch w.Kind {
 	case statestore.OpRefund:
 		return int(DigestSlot(w.Refund.Digest))
 	case statestore.OpCacheSet:
-		if w.Lease.Mode != 0 {
+		if w.Lease != nil {
 			return int(PartitionSlot(w.Lease.Key))
 		}
-		return int(PartitionSlot(w.Cache.Key))
+		if w.Cache != nil {
+			return int(PartitionSlot(w.Cache.Key))
+		}
+		return -1
 	case statestore.OpCacheInvalidate:
 		return int(DigestSlot(w.Invalidate))
 	case statestore.OpPluginIncr:
 		return int(SlotString(w.Plugin.Key))
+	case statestore.OpSettle:
+		if w.Settle == nil {
+			return -1
+		}
+		return int(DigestSlot(w.Settle.Digest))
+	case statestore.OpSemanticSet:
+		if w.Semantic == nil {
+			return -1
+		}
+		return int(DigestSlot(w.Semantic.Key.Principal))
 	default:
 		return -1
 	}

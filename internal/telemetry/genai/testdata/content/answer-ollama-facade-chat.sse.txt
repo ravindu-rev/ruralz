@@ -1,0 +1,34 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "Which lamp?"
+      },
+      {
+        "type": "text",
+        "content": "The amber lamp"
+      },
+      {
+        "type": "tool_call",
+        "id": "call_b1",
+        "name": "find_port",
+        "arguments": {
+          "city": "amber"
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,5 @@
+frame 0 
+	tag behind "resp_6" at id
+content false, ended true, complete true, refused true
+stop policy "content_filter"
+usage final: {Input:12 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

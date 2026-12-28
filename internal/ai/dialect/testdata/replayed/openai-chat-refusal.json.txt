@@ -1,0 +1,8 @@
+data: {"id":"chatcmpl-Bb2","object":"chat.completion.chunk","created":1790000004,"model":"gpt-6-2026-09-01","choices":[{"index":0,"delta":{"role":"assistant","content":null,"refusal":"I cannot help with that."},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-Bb2","object":"chat.completion.chunk","created":1790000004,"model":"gpt-6-2026-09-01","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+
+data: {"id":"chatcmpl-Bb2","object":"chat.completion.chunk","created":1790000004,"model":"gpt-6-2026-09-01","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":7,"total_tokens":16}}
+
+data: [DONE]
+

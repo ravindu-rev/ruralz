@@ -53,12 +53,15 @@ func decodeTapLine(line []byte) (ev adminapi.TapEvent, dropped int64, ok bool) {
 // upstream=<upstream> code=<code> <durationMs>ms", leaving out members that
 // are empty, then one indented line per header value, "> <name>: <value>"
 // for a request header and "< <name>: <value>" for a response header, in
-// name order. With color the status takes the color of its class. Text the
-// Node chose keeps to printable characters, so a line cannot break the form
-// or drive a terminal. The result ends without a newline.
+// name order. The line of a request that called a model provider goes on with
+// all that is shown of its bodies: "requestBytes=<n> responseBytes=<n>
+// inputTokens=<n> outputTokens=<n>". With color the status takes the color of
+// its class. Text the Node chose keeps to printable characters, so a line
+// cannot break the form or drive a terminal. The result ends without a
+// newline.
 func formatEvent(ev adminapi.TapEvent, color bool) []byte {
 	var b strings.Builder
-	words := make([]string, 0, 8)
+	words := make([]string, 0, 12)
 	add := func(s string) {
 		if s != "" {
 			words = append(words, s)
@@ -74,6 +77,19 @@ func formatEvent(ev adminapi.TapEvent, color bool) []byte {
 	add(member("upstream", ev.Upstream))
 	add(member("code", ev.Code))
 	add(strconv.FormatFloat(ev.DurationMs, 'f', -1, 64) + "ms")
+	if ev.InputTokens != nil && ev.OutputTokens != nil {
+		for _, n := range []struct {
+			name  string
+			value int64
+		}{
+			{"requestBytes", ev.RequestBytes},
+			{"responseBytes", ev.ResponseBytes},
+			{"inputTokens", *ev.InputTokens},
+			{"outputTokens", *ev.OutputTokens},
+		} {
+			add(member(n.name, strconv.FormatInt(n.value, 10)))
+		}
+	}
 	b.WriteString(strings.Join(words, " "))
 	writeHeaders(&b, '>', ev.RequestHeaders)
 	writeHeaders(&b, '<', ev.ResponseHeaders)

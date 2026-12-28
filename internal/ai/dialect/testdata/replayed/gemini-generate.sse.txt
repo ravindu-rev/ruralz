@@ -1,0 +1,12 @@
+data: {"candidates":[{"content":{"parts":[{"text":"**Looking for the lamp**\n\n","thought":true}],"role":"model"},"index":0}],"modelVersion":"gemini-4-carbon","responseId":"7xH5aO2bKoGqz7IPv9fx-AQ"}
+
+data: {"candidates":[{"content":{"parts":[{"text":"The amber lamp"}],"role":"model"},"index":0}],"modelVersion":"gemini-4-carbon","responseId":"7xH5aO2bKoGqz7IPv9fx-AQ"}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"id":"fc-1","name":"find_port","args":{"city":"amber","n":4111}},"thoughtSignature":"CtQBAVSoXO7k"}],"role":"model"},"index":0}],"modelVersion":"gemini-4-carbon","responseId":"7xH5aO2bKoGqz7IPv9fx-AQ"}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"lamp_on","args":{"lamp":"amber"}}}],"role":"model"},"index":0}],"modelVersion":"gemini-4-carbon","responseId":"7xH5aO2bKoGqz7IPv9fx-AQ"}
+
+data: {"candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"EqQBCgIYAhIM"}],"role":"model"},"index":0}],"modelVersion":"gemini-4-carbon","responseId":"7xH5aO2bKoGqz7IPv9fx-AQ"}
+
+data: {"candidates":[{"content":{"parts":[{"text":""}],"role":"model"},"index":0,"safetyRatings":[{"category":"HARM_CATEGORY_HARASSMENT","probability":"NEGLIGIBLE"}],"citationMetadata":{"citationSources":[{"startIndex":0,"endIndex":9,"uri":"https://example.com/lamps","license":"mit"}]},"finishReason":"STOP"}],"modelVersion":"gemini-4-carbon","responseId":"7xH5aO2bKoGqz7IPv9fx-AQ","usageMetadata":{"promptTokenCount":40,"cachedContentTokenCount":16,"candidatesTokenCount":21,"totalTokenCount":84,"toolUsePromptTokenCount":5,"thoughtsTokenCount":18,"promptTokensDetails":[{"modality":"TEXT","tokenCount":40}],"cacheTokensDetails":[{"modality":"TEXT","tokenCount":16}],"serviceTier":"standard"}}
+

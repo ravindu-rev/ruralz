@@ -548,7 +548,7 @@ func TestTrustWithoutARoot(t *testing.T) {
 // carries the pluginTrustPolicy the leader's process configuration holds
 // now, whichever replica answers.
 func TestNextAnchorSetCarriesTheLeadersPolicy(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	root := newOfflineRoot(t)
 	policy := func(mode string) string { return root.config() + "pluginTrustPolicy:\n  mode: " + mode + "\n" }
 	n1 := h.firstServe(policy("enforce"))

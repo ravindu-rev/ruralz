@@ -12,13 +12,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 )
 
-// schemaPlace maps each x-ruralz-cel field of the schema, as "Definition.property",
+// schemaPlace maps each x-ruralz-cel field of the schema, as
+// "Definition.property", or "Definition.property{}" for the values of a map,
 // to its place. The headers places name the shared set[] definition of each
 // side, which covers its add[] entries too.
 func schemaPlace() map[string]expr.PlaceID {
 	return map[string]expr.PlaceID{
 		"RouteMatch.when":                      expr.PlaceRouteMatchWhen,
 		"RouteRedirect.locationExpression":     expr.PlaceRedirectLocation,
+		"GraphQLOperation.variables{}":         expr.PlaceOperationVariables,
 		"PolicySpec.when":                      expr.PlacePolicyWhen,
 		"CompositionStep.pathExpression":       expr.PlaceStepPathExpression,
 		"CompositionStep.when":                 expr.PlaceStepWhen,
@@ -41,6 +43,7 @@ func schemaPlace() map[string]expr.PlaceID {
 		"CircuitBreaker.failureWhen":           expr.PlaceFailureWhen,
 		"AccessLog.when":                       expr.PlaceAccessLogWhen,
 		"AISemanticCacheConfig.key":            expr.PlaceSemanticCacheKey,
+		"AITokenBudgetConfig.key":              expr.PlaceTokenBudgetKey,
 		"AIModelCandidate.when":                expr.PlaceCandidateWhen,
 		"Messaging.key":                        expr.PlaceMessagingKey,
 	}
@@ -53,13 +56,15 @@ type celAnnotation struct {
 }
 
 // annotations returns every x-ruralz-cel keyword of a schema view by
-// "Definition.property".
+// "Definition.property", and those of a map's values by
+// "Definition.property{}".
 func annotations(t *testing.T, view []byte) map[string]celAnnotation {
 	t.Helper()
 	var doc struct {
 		Defs map[string]struct {
 			Properties map[string]struct {
-				CEL *celAnnotation `json:"x-ruralz-cel"`
+				CEL    *celAnnotation  `json:"x-ruralz-cel"`
+				Values json.RawMessage `json:"additionalProperties"`
 			} `json:"properties"`
 		} `json:"$defs"`
 	}
@@ -71,6 +76,19 @@ func annotations(t *testing.T, view []byte) map[string]celAnnotation {
 		for prop, p := range d.Properties {
 			if p.CEL != nil {
 				out[def+"."+prop] = *p.CEL
+			}
+			var values struct {
+				CEL *celAnnotation `json:"x-ruralz-cel"`
+			}
+			// additionalProperties is a schema, or false on a closed object.
+			if len(p.Values) == 0 || p.Values[0] != '{' {
+				continue
+			}
+			if err := json.Unmarshal(p.Values, &values); err != nil {
+				t.Fatalf("decode the values of %s.%s: %v", def, prop, err)
+			}
+			if values.CEL != nil {
+				out[def+"."+prop+"{}"] = *values.CEL
 			}
 		}
 	}

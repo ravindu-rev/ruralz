@@ -281,6 +281,48 @@ func TestCodeGateControlFamilies(t *testing.T) {
 	}
 }
 
+// TestCodeGateAIFamilies checks the families of the AI gateway against the AI
+// metrics table: one listed under the Gateway's table, one whose row lacks a
+// label or names another, one with other bounds and one missing are findings.
+func TestCodeGateAIFamilies(t *testing.T) {
+	obs := obsCatalog{metrics: map[string]obsMetric{}}
+	for _, m := range []struct {
+		name string
+		row  obsMetric
+	}{
+		{catalog.AISettlementsTotal, obsMetric{line: 3, heading: aiMetricsHeading, typ: "Counter", unit: "settlements", labels: "`provider`, `model`"}},
+		{catalog.AIBudgetDecisionsTotal, obsMetric{line: 4, heading: gatewayMetricsHeading, typ: "Counter", unit: "decisions", labels: "`policy`, `result`"}},
+		{catalog.AITokensTotal, obsMetric{line: 5, heading: aiMetricsHeading, typ: "Counter", unit: "tokens", labels: "`route`, model labels, `type`"}},
+		{catalog.AIEstimateErrorRatio, obsMetric{line: 6, heading: aiMetricsHeading, typ: "Histogram, request", unit: "ratio", labels: "`provider`, `model`, `aimodel`"}},
+	} {
+		m.row.names = []string{m.name}
+		obs.metrics[m.name] = m.row
+	}
+	covered := []string{catalog.AITokensTotal, catalog.AICostTotal, catalog.AIBudgetDecisionsTotal, catalog.AISettlementsTotal, catalog.AIEstimateErrorRatio}
+	var cv catalogView
+	for _, f := range linkedCatalog().families {
+		if slices.Contains(covered, f.Name) {
+			cv.families = append(cv.families, f)
+		}
+	}
+	var got []string
+	for _, f := range codeGate(obs, cv, 3) {
+		got = append(got, fmt.Sprintf("%d: %s", f.line, f.msg))
+	}
+	want := []string{
+		"5: ruralz_ai_tokens_total has label aimodel in the catalog, missing here",
+		"5: ruralz_ai_tokens_total has label provider in the catalog, missing here",
+		"5: ruralz_ai_tokens_total has label model in the catalog, missing here",
+		"0: catalog family ruralz_ai_cost_total is missing from the metrics catalog tables",
+		`4: catalog family ruralz_ai_budget_decisions_total is listed under "Ruralz Gateway metrics", not in the "AI metrics" table`,
+		`6: ruralz_ai_estimate_error_ratio uses the ratio bounds in the catalog, "histogram, request" here`,
+		"6: label aimodel of ruralz_ai_estimate_error_ratio is not in the catalog",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("codeGate = %q, want %q", got, want)
+	}
+}
+
 func TestDocUnitAndWords(t *testing.T) {
 	for _, tc := range []struct {
 		f    catalog.Family
@@ -411,23 +453,27 @@ func TestObservabilityDocStructure(t *testing.T) {
 }
 
 // TestCodeGateMilestoneInProgress: a registered degraded reason may carry
-// the tag of the milestone in progress, which stays until that milestone
-// exits, but not the tag of a later milestone.
+// the tag of the milestone in progress, with or without a track, which
+// stays until that milestone or track exits, but not the tag of a later
+// milestone or one that names no track.
 func TestCodeGateMilestoneInProgress(t *testing.T) {
 	obs := obsCatalog{reasons: map[string]obsReason{
-		"current_reason": {line: 3, row: "| `current_reason` | Planned (M2) |"},
-		"later_reason":   {line: 4, row: "| `later_reason` | Planned (M3) |"},
-		"mixed_reason":   {line: 5, row: "| `mixed_reason` | Planned (M2); relay Planned (M4) |"},
+		"current_reason": {line: 3, row: "| `current_reason` | Planned (M3) |"},
+		"later_reason":   {line: 4, row: "| `later_reason` | Planned (M4) |"},
+		"mixed_reason":   {line: 5, row: "| `mixed_reason` | Planned (M3); relay Planned (M4) |"},
 		"shipped_reason": {line: 6, row: "| `shipped_reason` | |"},
+		"track_reason":   {line: 7, row: "| `track_reason` | Planned (M3: AI gateway) |"},
+		"unknown_reason": {line: 8, row: "| `unknown_reason` | Planned (M3: AI) |"},
 	}}
-	cv := catalogView{reasons: []string{"current_reason", "later_reason", "mixed_reason", "shipped_reason"}}
+	cv := catalogView{reasons: []string{"current_reason", "later_reason", "mixed_reason", "shipped_reason", "track_reason", "unknown_reason"}}
 	var got []string
-	for _, f := range codeGate(obs, cv, 2) {
+	for _, f := range codeGate(obs, cv, 3) {
 		got = append(got, fmt.Sprintf("%d: %s", f.line, f.msg))
 	}
 	want := []string{
-		"4: degraded reason later_reason is registered in the catalog but tagged Planned (M3) here, while M2 is in progress",
-		"5: degraded reason mixed_reason is registered in the catalog but tagged Planned (M4) here, while M2 is in progress",
+		"4: degraded reason later_reason is registered in the catalog but tagged Planned (M4) here, while M3 is in progress",
+		"5: degraded reason mixed_reason is registered in the catalog but tagged Planned (M4) here, while M3 is in progress",
+		`8: degraded reason unknown_reason: the tag "Planned (M3: AI)": "AI" names no track of M3`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("codeGate = %q, want %q", got, want)

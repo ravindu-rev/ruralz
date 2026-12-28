@@ -1,0 +1,26 @@
+frame 0 , commits
+0.0 assistant text text at choices[0].delta.content
+	text ""
+0.0 assistant reasoning reasoning at choices[0].delta.reasoning
+	text "Which lamp?"
+	output "", end false
+	output "Which lamp?", end false
+frame 1 , commits
+0.0 assistant text text at choices[0].delta.content
+	text "The amber lamp"
+	output "The amber lamp", end false
+frame 2 , commits
+0.0 assistant text text at choices[0].delta.content
+	text ""
+0.0 assistant tool call function at choices[0].delta.tool_calls[0].function.arguments, id "call_b1", name "find_port"
+	text "find_port"
+	partial JSON "{\"city\":\"amber\"}"
+	output "", end false
+	output "find_port", end true
+	output "{\"city\":\"amber\"}", end false
+frame 3 
+frame 4 
+frame 5 
+content true, ended true, complete true, refused false
+stop tool "tool_calls"
+usage final: {Input:16 CacheRead:10 CacheWrite:0 ExtendedCacheWrite:0 Output:30 Reasoning:0 WebSearches:0 WebFetches:0}

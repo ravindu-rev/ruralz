@@ -1,0 +1,61 @@
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: default-base}
+spec:
+  dialect: anthropic
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_LLM}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: authored-base}
+spec:
+  dialect: anthropic
+  baseUrl: https://API.anthropic.com:443/
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_LLM}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: google-key}
+spec:
+  dialect: gemini
+  credentials:
+    oauth2:
+      grantType: jwt-bearer
+      tokenUrl: https://login.example/token
+      serviceAccountKey: {secretRef: {provider: file, name: /etc/ruralz/google/key.json}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: google-key-elsewhere}
+spec:
+  dialect: gemini
+  credentials:
+    oauth2:
+      grantType: jwt-bearer
+      tokenUrl: https://other.example/token
+      serviceAccountKey: {secretRef: {provider: file, name: /etc/ruralz/google/key.json}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: one-region}
+spec:
+  dialect: bedrock
+  credentials:
+    sigv4:
+      region: eu-central-1
+      source: static
+      accessKeyId: AKIDEXAMPLE
+      secretAccessKey: {secretRef: {provider: env, name: RURALZ_SECRET_AWS}}
+      sessionToken: {secretRef: {provider: env, name: RURALZ_SECRET_SESSION}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: other-region}
+spec:
+  dialect: bedrock
+  credentials:
+    sigv4:
+      region: us-east-1
+      source: static
+      accessKeyId: AKIDEXAMPLE
+      secretAccessKey: {secretRef: {provider: env, name: RURALZ_SECRET_AWS}}

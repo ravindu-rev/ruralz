@@ -1,0 +1,1 @@
+{"time":"2026-09-26T12:00:03Z","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","listener":"public","protocol":"http2","route":"support-chat","method":"POST","host":"api.example","path":"/v1/chat/completions","status":200,"durationMs":1840.5,"requestBytes":96,"responseBytes":512,"inputTokens":812,"outputTokens":0,"upstream":"llm","endpoint":"api.openai.com:443"}

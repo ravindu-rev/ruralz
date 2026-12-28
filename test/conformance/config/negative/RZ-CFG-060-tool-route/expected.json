@@ -1,0 +1,32 @@
+[
+  {
+    "code": "RZ-CFG-060",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 42,
+    "column": 16,
+    "resource": {
+      "kind": "Policy",
+      "name": "shop-tools"
+    },
+    "path": [
+      "spec",
+      "config",
+      "tools",
+      {
+        "name": "get_order"
+      },
+      "route"
+    ],
+    "message": "Route \"orders\" cannot serve a tool: match.path is neither exact nor a template, and a call has one path",
+    "hint": "match the Route with path.exact or path.template",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 27,
+        "column": 11,
+        "message": "declared in"
+      }
+    ]
+  }
+]

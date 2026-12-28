@@ -75,6 +75,18 @@ func (s *signer) appendToken(dst []byte, k *key, payload []byte) ([]byte, error)
 	return enc().AppendEncode(dst, sig), nil
 }
 
+// tokenLen returns how many bytes appendToken appends for a payload of n bytes.
+func (s *signer) tokenLen(k *key, n int) int {
+	sig := ed25519.SignatureSize
+	switch priv := k.signer.(type) {
+	case *rsa.PrivateKey:
+		sig = priv.Size()
+	case *ecdsa.PrivateKey:
+		sig = 2 * ecdsaSize
+	}
+	return len(s.head) + enc().EncodedLen(n) + len(".") + enc().EncodedLen(sig)
+}
+
 // sign returns the JWS signature of input under s.alg with k.
 func (s *signer) sign(k *key, input []byte) ([]byte, error) {
 	if k == nil || k.family != familyOf(s.alg) {
