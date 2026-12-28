@@ -21,6 +21,8 @@ import (
 type Stream struct {
 	again func(data []byte) ([]*dialect.Event, error)
 	seed  maphash.Seed
+	// signed says that the API is one that signs its reasoning.
+	signed bool
 	// event is the one at hand, ends are the runs that end with it (closing), and
 	// versions what the Policies have made of it so far, itself first.
 	event    *dialect.Event
@@ -46,7 +48,7 @@ type ending struct {
 // Clear, and so does again for those that it returns.
 func (c *Call) NewStream(again func(data []byte) ([]*dialect.Event, error)) *Stream {
 	c.passing = true
-	return &Stream{again: again, seed: maphash.MakeSeed()}
+	return &Stream{again: again, seed: maphash.MakeSeed(), signed: c.format.API.SignsReasoning()}
 }
 
 // Next says that e is the event at hand, which goes to the client as data.
@@ -349,7 +351,7 @@ func (c *Chunk) sum(data []byte) {
 // has changed it in the events before. What one makes of it there stays, whichever
 // Policy gives the event its text.
 func (c *Chunk) Texts() *Texts {
-	return &Texts{source: c.texts, change: c.apply, budget: c.budget}
+	return &Texts{source: c.texts, change: c.apply, budget: c.budget, signed: c.stream != nil && c.stream.signed}
 }
 
 // known returns the run that the Policies know a piece by which e.Run or e.Place says
@@ -477,7 +479,7 @@ func (c *Chunk) apply(_ context.Context, x filter.Exchange, changes []change) er
 			return 0, err
 		}
 		next := &Chunk{stream: c.stream, paths: c.paths, was: c.was}
-		out, late, err := next.build(c, changes, changeBound(len(chunk.Data())), m)
+		out, late, err := next.build(c, changes, changeBound(len(chunk.Data())+c.more(changes)), m)
 		if err == nil {
 			err = chunk.Replace(out)
 		}
@@ -500,6 +502,24 @@ func (c *Chunk) split(changes []change) (own, late []change, texts int) {
 	}
 	n, _ := slices.BinarySearchFunc(changes, texts, func(c change, at int) int { return c.at - at })
 	return changes[:n], changes[n:], texts
+}
+
+// more returns how much longer the changes make the texts of the event, which are what the
+// client gets as JSON strings: by what a Policy has held back of them until now.
+func (c *Chunk) more(changes []change) int {
+	n, first := 0, 0
+	own, late, _ := c.split(changes)
+	for _, e := range c.events {
+		for ; len(own) > 0 && own[0].at < first+len(e.Texts); own = own[1:] {
+			t := e.Texts[own[0].at-first]
+			n += max(jsonval.EscapedLen(own[0].with)+len(`""`)-(t.End-t.Start), 0)
+		}
+		first += len(e.Texts)
+	}
+	for _, l := range late {
+		n += jsonval.EscapedLen(l.with)
+	}
+	return n
 }
 
 // What a Chunk takes at the most, in bytes, for each text with other content, for

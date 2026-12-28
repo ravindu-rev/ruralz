@@ -34,11 +34,18 @@ type stream struct {
 	touched, spare []*run
 	// v is what the detectors have found so far.
 	v verdict
+	// most is how much of a signed text may wait, as a JSON string.
+	most int
 }
 
 // maxSpare is how many runs that have ended a stream keeps for others. Most have
 // one text open at a time.
 const maxSpare = 4
+
+// signedShare is which part of limits.maxChunkBytes the text may have that waits of a
+// signed one: it goes on in one chunk with the event behind it, such as that with its
+// signature, which is often the longer of the two.
+const signedShare = 4
 
 // run is one text of an answer that arrives in pieces.
 type run struct {
@@ -70,7 +77,27 @@ type progress struct {
 	// match. Under flag, which holds nothing back, it is an escape sequence whose
 	// end has not arrived.
 	rest []byte
+	// fate is how the text goes on. Where it does as a whole all of it is in rest, of
+	// which passed bytes are those that the detectors have let go, and size is its length
+	// as a JSON string.
+	fate         fate
+	passed, size int
 }
+
+// fate is how a run goes on.
+type fate uint8
+
+const (
+	// fateOpen is that of most: as it arrives, with a marker in the place of a match.
+	fateOpen fate = iota
+	// fateWhole is that of a signed text under redact, which nobody may change but to
+	// empty it (modelcall.Text.Signed), as long as nothing is found in it: all of it
+	// waits, and goes on at its end.
+	fateWhole
+	// fateEmptied is that of such a text once something is found in it: nothing of it
+	// goes on.
+	fateEmptied
+)
 
 // chunk decides about an event of a stream, in onChunk. What the detectors find in
 // a stream that streaming: buffer holds, onResponse decides about.
@@ -81,13 +108,14 @@ func (flt *Filter) chunk(ctx context.Context, x filter.Exchange) filter.Result {
 	if flt.local == 0 {
 		return filter.Next()
 	}
-	call := modelcall.Of(x).One()
+	calls := modelcall.Of(x)
+	call := calls.One()
 	if call == nil {
 		return flt.undecided(ctx, errNoCall)
 	}
 	st, _ := (*x.PolicyState()).(*stream)
 	if st == nil {
-		st = &stream{flt: flt, runs: map[dialect.Run]*run{}}
+		st = &stream{flt: flt, runs: map[dialect.Run]*run{}, most: int(calls.Limits().Chunk / signedShare)}
 		st.whole = finder{flt: flt, memory: &st.memory, phase: phase.OnChunk}
 		*x.PolicyState() = st
 	}
@@ -250,7 +278,12 @@ func (st *stream) piece(ctx context.Context, x filter.Exchange, t *modelcall.Tex
 		return nil
 	}
 	args, marked := r.now.args, r.now.marked
-	err := st.look(ctx, x, r, t)
+	var err error
+	if r.now.fate == fateOpen {
+		err = st.look(ctx, x, r, t)
+	} else {
+		err = st.hold(ctx, x, r, t)
+	}
 	if err == nil || st.flt.blocks(&st.v) {
 		return err
 	}
@@ -277,12 +310,17 @@ func (st *stream) run(t *modelcall.Text) *run {
 			r = new(run)
 		}
 		r.key = t.Run
+		if t.Signed() && st.flt.action == v1alpha1.GuardrailActionRedact {
+			r.now.fate = fateWhole
+		}
 		st.runs[t.Run] = r
 	}
 	if !r.touched {
 		r.touched = true
-		// What the event before got out of the store is gone.
-		r.now.rest = append(r.store[:0], r.now.rest...)
+		if n := len(r.now.rest); n == 0 || &r.now.rest[0] != &r.store[:1][0] {
+			// What the event before got out of the store is gone.
+			r.now.rest = append(r.store[:0], r.now.rest...)
+		}
 		r.was = r.now
 		st.touched = append(st.touched, r)
 	}
@@ -330,6 +368,45 @@ func (st *stream) look(ctx context.Context, x filter.Exchange, r *run, t *modelc
 	return nil
 }
 
+// hold is look for a signed text of which nothing has gone on. With its last piece all of
+// it goes on as it is, or once something is found in it none does. One that gets longer
+// than what may wait goes on from there as any other text does.
+func (st *stream) hold(ctx context.Context, x filter.Exchange, r *run, t *modelcall.Text) error {
+	text, now := t.Bytes(), r.now
+	now.size += jsonval.EscapedLen(text)
+	if len(now.rest) > 0 || !t.Last {
+		var err error
+		if text, err = st.keep(x, r, text); err != nil {
+			return err
+		}
+	}
+	if err := st.detectors(x, r, len(text)-now.passed); err != nil {
+		return err
+	}
+	n, err := r.written.Read(ctx, text[now.passed:], t.Last)
+	if st.note(r.written, &r.noted[0]); err != nil {
+		return err
+	}
+	n += now.passed
+	switch {
+	case now.fate == fateEmptied, r.marks(), r.owes():
+		st.v.marked = true
+		t.Set(nil)
+		r.now = progress{fate: fateEmptied, rest: text[n:]}
+	case t.Last:
+		t.Set(text)
+		r.now = progress{}
+	case now.size > st.most:
+		t.Set(text[:n:n])
+		r.now = progress{rest: text[n:]}
+	default:
+		t.Set(nil)
+		now.rest, now.passed = text, n
+		r.now = now
+	}
+	return nil
+}
+
 // keep puts text behind what waits of the run, and returns all of it, in the store.
 func (st *stream) keep(x filter.Exchange, r *run, text []byte) ([]byte, error) {
 	if err := st.grow(x, r, len(text)); err != nil {
@@ -346,7 +423,11 @@ func (st *stream) grow(x filter.Exchange, r *run, n int) error {
 	if n <= cap(r.now.rest) {
 		return nil
 	}
-	size := room(cap(r.store), n)
+	spare := spareRoom
+	if r.now.fate == fateWhole {
+		spare = max(spare, st.most)
+	}
+	size := room(cap(r.store), n, spare)
 	if err := st.take(x, allocated(size)); err != nil {
 		return err
 	}
@@ -533,9 +614,17 @@ func (st *stream) goOn(r *run, t *modelcall.Text, text []byte, n int, with []byt
 	r.now.rest = text[n:]
 }
 
-// let lets t go on as it is, behind what waits of its run. The detectors of the run
-// start anew behind it. An error says that it cannot, for want of room.
+// let lets t go on as it is, behind what waits of its run, but for one that is emptied.
+// The detectors of the run start anew behind it. An error says that it cannot, for want of
+// room.
 func (st *stream) let(x filter.Exchange, r *run, t *modelcall.Text) error {
+	if r.now.fate == fateEmptied {
+		st.v.marked = true
+		t.Set(nil)
+		r.now.rest = nil
+		st.restart(x, r)
+		return nil
+	}
 	text := t.Bytes()
 	if t.JSON {
 		_, _ = r.now.args.Redact(r.now.rest, nil, false, 0, nil)
@@ -551,7 +640,7 @@ func (st *stream) let(x filter.Exchange, r *run, t *modelcall.Text) error {
 	if r.owes() {
 		st.v.left = true
 	}
-	r.now.marked, r.now.rest = false, nil
+	r.now = progress{args: r.now.args}
 	st.restart(x, r)
 	return nil
 }
@@ -565,12 +654,19 @@ func (r *run) owes() bool {
 // have ended.
 func (st *stream) commit(x filter.Exchange) {
 	for _, r := range st.touched {
-		if r.touched, r.was = false, (progress{}); !r.last {
+		held := r.was.fate == fateWhole && r.now.fate != fateWhole
+		if r.touched, r.was = false, (progress{}); r.last {
+			r.now = progress{}
+		}
+		if held {
+			st.shrink(x, r)
+		}
+		if !r.last {
 			continue
 		}
 		delete(st.runs, r.key)
 		st.restart(x, r)
-		r.last, r.now = false, progress{}
+		r.last = false
 		if len(st.spare) < maxSpare {
 			st.spare = append(st.spare, r)
 			continue
@@ -581,6 +677,25 @@ func (st *stream) commit(x filter.Exchange) {
 	}
 	clear(st.touched)
 	st.touched = st.touched[:0]
+}
+
+// shrink gives back the store of a run in which a long signed text has waited, for one of
+// the size that what waits now needs, if there is room for that. What the event at hand has
+// got out of the old one stays there until the next event.
+func (st *stream) shrink(x filter.Exchange, r *run) {
+	if cap(r.store) <= spareRoom {
+		return
+	}
+	size := 0
+	if n := len(r.now.rest); n > 0 {
+		size = room(0, n, spareRoom)
+	}
+	if st.take(x, allocated(size)) != nil {
+		return
+	}
+	st.event += allocated(cap(r.store))
+	r.store = append(make([]byte, 0, size), r.now.rest...)
+	r.store, r.now.rest = r.store[:0], r.store
 }
 
 // restart has the detectors of the run start anew with its next piece.
@@ -597,7 +712,7 @@ func (st *stream) restart(x filter.Exchange, r *run) {
 // holding reports whether the Policy has text that the client has not got.
 func (st *stream) holding() bool {
 	for _, r := range st.runs {
-		if st.holds() && len(r.now.rest) > 0 {
+		if st.holds() && len(r.now.rest) > 0 && r.now.fate != fateEmptied {
 			return true
 		}
 	}
@@ -605,7 +720,8 @@ func (st *stream) holding() bool {
 }
 
 // pass lets c go on as it is, each of its runs behind what waits of it, whatever
-// read has made of them. Behind that the detectors start anew.
+// read has made of them. Behind that the detectors start anew. Where the piece of an
+// emptied run is in the event, which cannot be changed, that goes on as well.
 func (st *stream) pass(ctx context.Context, x filter.Exchange, c *modelcall.Chunk) error {
 	for _, r := range st.touched {
 		r.now, r.last = r.was, false
@@ -617,7 +733,13 @@ func (st *stream) pass(ctx context.Context, x filter.Exchange, c *modelcall.Chun
 		if !t.Piece {
 			continue
 		}
-		if r := st.run(t); r != nil {
+		r := st.run(t)
+		switch {
+		case r == nil:
+		case r.now.fate == fateEmptied:
+			r.now.rest = nil
+			st.restart(x, r)
+		default:
 			if err := st.let(x, r, t); err != nil {
 				return err
 			}

@@ -566,6 +566,35 @@ func TestChunkIsTooLarge(t *testing.T) {
 	}
 }
 
+// TestChunkGivesOutHeldText: what a Policy has held back of a run goes to the client in
+// one chunk with the event that ends the run, however short that is and however much
+// longer a JSON string makes the text.
+func TestChunkGivesOutHeldText(t *testing.T) {
+	held := bytes.Repeat([]byte("a \"word\"\n"), 30<<10)
+	for _, s := range streams() {
+		x := modelcalltest.New(t, s.request)
+		out := x.Stream(t.Context(), t, s.contentType, s.body(t), onChunk(func(text *modelcall.Text) {
+			switch {
+			case !text.Piece:
+			case text.Last:
+				text.Set(held)
+			default:
+				text.Set(nil)
+			}
+		}))
+		if out.Undecided != nil {
+			t.Errorf("%s: the text does not go on: %v", s.name, out.Undecided.Err)
+			continue
+		}
+		if got := read(t, x, s.contentType, strings.Join(out.Sent, "")).runs; !slices.Equal(got, slices.Repeat([]string{string(held)}, len(s.runs))) {
+			t.Errorf("%s: the client reads %d runs, want what was held in each of %d", s.name, len(got), len(s.runs))
+		}
+		if x.Budget.Reserved != kept(t, x) {
+			t.Errorf("%s: %d bytes stay reserved, want the %d of the request", s.name, x.Budget.Reserved, kept(t, x))
+		}
+	}
+}
+
 // TestChunkEnds gives the code of a Policy that ends the stream.
 func TestChunkEnds(t *testing.T) {
 	s := chatStream()

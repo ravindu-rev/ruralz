@@ -133,7 +133,7 @@ func (s *finder) text(ctx context.Context, x filter.Exchange, t *modelcall.Text,
 	case t.InParts():
 		err = s.parts(ctx, x, t, text, v)
 	default:
-		with, err = s.plain(ctx, x, text, v)
+		with, err = s.plain(ctx, x, t, text, v)
 	}
 	if err != nil {
 		return s.flt.lapse(ctx, s.phase, v, err)
@@ -145,11 +145,17 @@ func (s *finder) text(ctx context.Context, x filter.Exchange, t *modelcall.Text,
 	return nil
 }
 
-// plain looks through text, and returns it with a marker in the place of each match,
-// and nil without one.
-func (s *finder) plain(ctx context.Context, x filter.Exchange, text []byte, v *verdict) (with []byte, err error) {
+// plain looks through text, which is t, and returns it with a marker in the place of each
+// match, or empty where its provider has signed it, and nil without a match.
+func (s *finder) plain(ctx context.Context, x filter.Exchange, t *modelcall.Text, text []byte, v *verdict) (with []byte, err error) {
 	if err := s.look(ctx, x, &s.whole, text, 0, v); err != nil {
 		return nil, err
+	}
+	if t.Signed() {
+		if none(s.whole.Ranges()) {
+			return nil, nil
+		}
+		return []byte{}, nil
 	}
 	if with, _, err = s.masked(x, text, s.whole.Ranges(), false); err != nil {
 		v.left = true
@@ -159,7 +165,8 @@ func (s *finder) plain(ctx context.Context, x filter.Exchange, text []byte, v *v
 
 // parts looks through text, which is t and stands in several parts of a message, and puts
 // the markers into these. That of a match which goes over several parts is in the one
-// where it starts, and what the match leaves of each part stays there.
+// where it starts, and what the match leaves of each part stays there. Of parts that the
+// provider has signed each is emptied that has something of a match.
 //
 // The text beside a part may hide what the part alone shows: \b, ^ and $ find other edges
 // there, and one match takes the start of another. So the detectors look at all of the
@@ -178,6 +185,15 @@ func (s *finder) parts(ctx context.Context, x filter.Exchange, t *modelcall.Text
 		s.whole.Add(p.From, s.single.Ranges())
 	}
 	if none(s.whole.Ranges()) {
+		return nil
+	}
+	if t.Signed() {
+		v.marked = true
+		for p := range t.Parts() {
+			if ranges, _ := s.whole.Within(p.From, p.To); !none(ranges) {
+				t.SetPart(p, nil)
+			}
+		}
 		return nil
 	}
 	size := 0
@@ -284,7 +300,7 @@ type view struct{ buffer []byte }
 // next read.
 func (w *view) read(m *memory, x filter.Exchange, args *dialect.Arguments, text []byte, as dialect.Reading, last bool) (reads []byte, n int, two bool, err error) {
 	if len(text) > cap(w.buffer) && bytes.IndexByte(text, '\\') >= 0 {
-		size := room(cap(w.buffer), len(text))
+		size := room(cap(w.buffer), len(text), spareRoom)
 		if err := m.take(x, allocated(size)-allocated(cap(w.buffer))); err != nil {
 			return nil, 0, false, err
 		}
@@ -296,10 +312,14 @@ func (w *view) read(m *memory, x filter.Exchange, args *dialect.Arguments, text 
 	return reads, n, two, nil
 }
 
-// room returns the size of a buffer for n bytes that grows from the size had: with
-// room to spare up to 64 KiB, so that it grows a few times at most.
-func room(had, n int) int {
-	const least, spare = 256, 64 << 10
+// spareRoom is up to where a buffer has room to spare.
+const spareRoom = 64 << 10
+
+// room returns the size of a buffer for n bytes that grows from the size had: with room
+// to spare as long as that makes it no larger than spare, so that it grows a few times at
+// most.
+func room(had, n, spare int) int {
+	const least = 256
 	return max(n, min(2*max(had, n), spare), least)
 }
 

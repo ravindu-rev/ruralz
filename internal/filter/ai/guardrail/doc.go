@@ -21,6 +21,10 @@
 // found refuses the request with 400 RZ-AI-010, or gives way to a marker in the body
 // before a Policy behind this one, the router or a cache sees it.
 //
+// A thinking that Anthropic has signed is the exception to the marker, in a request as in
+// an answer. That provider refuses it with another text and takes it without one, so it is
+// emptied (docs/architecture/06-ai-llm-gateway.md "Guardrail hooks").
+//
 // # Answers
 //
 // An answer that the Node has whole is read in onResponse, by all detectors: one
@@ -32,8 +36,10 @@
 // Any other stream is read in onChunk, event by event, by the pattern and denyList
 // detectors. Under redact and block the end of a run of text waits while it may
 // still become part of a match, and goes out with the next piece of the run, or in
-// front of the event that ends it. A block takes the event out at which the match
-// is certain, and ends the stream with RZ-AI-010.
+// front of the event that ends it. A signed thinking waits as a whole under redact, up to
+// a quarter of limits.maxChunkBytes: nobody can take back the part that has gone out. A
+// block takes the event out at which the match is certain, and ends the stream with
+// RZ-AI-010.
 //
 // # Tool calls
 //
@@ -60,7 +66,8 @@
 // # What it tells
 //
 // A decision says what has become of what was found: block where the message or the
-// stream ends, redact where a marker has taken its place, and flag where it goes on.
+// stream ends, redact where a marker has taken its place or the text is emptied, and flag
+// where it goes on.
 // Each action counts once for a request, an answer or a stream. All of them go to the
 // usage record, the metric, the span and the debug log in one place (Filter.decide),
 // and name the Policy, the detectors and the classes of input, but never hold a byte

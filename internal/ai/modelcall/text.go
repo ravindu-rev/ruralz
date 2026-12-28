@@ -33,8 +33,9 @@ type Texts struct {
 	// buffer is storage for what a text with escape sequences reads as.
 	buffer []byte
 	// asked says that they are those of a request, of which a text may stand in several
-	// parts of a message (Text.Parts).
-	asked bool
+	// parts of a message (Text.Parts), and signed that the API is one that signs its
+	// reasoning (Text.Signed).
+	asked, signed bool
 }
 
 // change gives the text with the number at other content. With alone that is a string of
@@ -274,6 +275,12 @@ func (t *Text) Set(with []byte) {
 		s.add(change{at: t.at, with: with})
 	}
 }
+
+// Signed reports whether the text is reasoning that its provider has signed. It refuses
+// one that comes back to it with another text, and takes an empty one, so whoever finds
+// something there empties the text and each piece of it
+// (docs/architecture/06-ai-llm-gateway.md "Guardrail hooks").
+func (t *Text) Signed() bool { return t.texts.signed && t.Kind == dialect.KindReasoning }
 
 // Part is the piece of a text that one part of a message has.
 type Part struct {

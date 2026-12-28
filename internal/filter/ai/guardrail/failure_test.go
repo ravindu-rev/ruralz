@@ -321,6 +321,25 @@ func TestStreamOpenRedacts(t *testing.T) {
 			"",
 			[]v1alpha1.GuardrailAction{redact},
 		},
+		{
+			// Its provider refuses it then with the marker in it, and would without what has
+			// gone on.
+			"a thinking cannot wait", named("Messages"), thinking(thoughts("a bird ", word), nil, nil),
+			first(func(*modelcalltest.Exchange, int64) bool { return true }),
+			[]string{"a bird " + marked},
+			"",
+			[]v1alpha1.GuardrailAction{redact},
+		},
+		{
+			"a piece of a thinking that is emptied cannot be taken out", named("Messages"), thinking(thoughts(word, " and more"), nil, nil),
+			first(func(x *modelcalltest.Exchange, _ int64) bool {
+				runs := at(x).touched
+				return len(runs) == 1 && runs[0].was.fate == fateEmptied
+			}),
+			[]string{" and more"},
+			"",
+			[]v1alpha1.GuardrailAction{redact, flag},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cfg := detectors(redact)
@@ -388,18 +407,41 @@ func either(text string, matches ...string) []string {
 	return out
 }
 
+// emptied returns what a client may read of a signed text in the pieces with a match: under
+// failureMode open every piece goes on that the Policy cannot look through or cannot take
+// out, and nothing does where all goes well, which is the last.
+func emptied(pieces ...string) []string {
+	var out []string
+	for some := range 1 << len(pieces) {
+		text := ""
+		for i, p := range pieces {
+			if some>>i&1 == 1 {
+				text += p
+			}
+		}
+		out = append(out, either(text, secret)...)
+	}
+	return append(out, "")
+}
+
 // TestStreamEveryReservation has the budget refuse each reservation of a stream in
 // turn, that one alone or all from there on. Whatever it is for, closed lets no match
 // out, open loses no text, what is found is blocked or decided for what became of it,
 // and everything that was reserved is given back.
 func TestStreamEveryReservation(t *testing.T) {
-	responses := named("Responses")
+	responses, messages := named("Responses"), named("Messages")
+	long := strings.Repeat("so ", 1000)
 	for _, c := range []struct {
 		name   string
 		s      surface
 		events []string
 		// runs and whole are what each text may read as.
 		runs, whole [][]string
+		// signed is what the first of them may read as under redact, where its provider has
+		// signed it.
+		signed []string
+		// limit is limits.maxChunkBytes, where it is not the default.
+		limit int64
 	}{
 		{
 			"several texts at once", chatSurface(),
@@ -409,7 +451,7 @@ func TestStreamEveryReservation(t *testing.T) {
 				deltas("null", says(" and so on"), says(" d nightj"), passes(false, `4111-1111-1111-1111"}`)),
 			}, done(3)...),
 			[][]string{either("a nightjar b and so on", "nightjar"), either("b nightjar 4111 1111 1111 1111, c d nightj", "nightjar", card), either(`{"q":"\u006eightjar \u00e9 4111-1111-1111-1111"}`, `\u006eightjar`, "4111-1111-1111-1111")},
-			nil,
+			nil, nil, 0,
 		},
 		{
 			"arguments that are no JSON", chatSurface(),
@@ -418,7 +460,7 @@ func TestStreamEveryReservation(t *testing.T) {
 				deltas("null", passes(false, `jar 4111 1111 1111 111`)), deltas("null", passes(false, `1, x`)),
 			}, done(1)...),
 			[][]string{either(`{"a":1,} nightjar \u006eightjar 4111 1111 1111 1111, x`, secret, `\u006eightjar`, card)},
-			nil,
+			nil, nil, 0,
 		},
 		{
 			"texts that come whole", geminiSurface(),
@@ -428,19 +470,38 @@ func TestStreamEveryReservation(t *testing.T) {
 			},
 			[][]string{either("a nightjar b", "nightjar")},
 			[][]string{{"f"}, {"q"}, either("a nightjar", "nightjar"), {"g"}, {"q"}, {secret, mark}},
+			nil, 0,
 		},
 		{
 			"texts that come again", responses, responses.stream([]string{"a night", "jar b"}, []string{`{"q":"night`, `jar"}`}),
 			[][]string{either("a nightjar b", "nightjar"), either(`{"q":"nightjar"}`, "nightjar")},
-			nil,
+			nil, nil, 0,
+		},
+		{
+			"a signed thinking", messages, thinking(thoughts("a night", "jar b", " and so on"), []string{"a night", "jar"}, nil),
+			[][]string{either("a nightjar b and so on", "nightjar"), either("a nightjar", "nightjar")},
+			nil, emptied("a night", "jar b", " and so on"), 0,
+		},
+		{
+			// Of which 2 KiB may wait.
+			"a long one with a match behind what waits", messages, thinking(thoughts(append(cuts(long, 500), "a night", "jar b")...), nil, nil),
+			[][]string{either(long+"a nightjar b", "nightjar")},
+			nil, nil, 8 << 10,
 		},
 	} {
 		for _, action := range []v1alpha1.GuardrailAction{block, redact, flag} {
 			for _, mode := range []v1alpha1.FailureMode{closed, open} {
 				for _, always := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%s/%s/%s/from there on %v", c.name, action, mode, always), func(t *testing.T) {
-						n := 1
-						for everyReservation(t, c.s, c.events, c.runs, c.whole, action, mode, n, always) && !t.Failed() {
+						n, runs := 1, c.runs
+						if action == redact && c.signed != nil {
+							runs = slices.Concat([][]string{c.signed}, runs[1:])
+						}
+						r := c.s.streaming()
+						if r.Options.Limits = modelcalltest.Limits(); c.limit > 0 {
+							r.Options.Limits.Chunk = c.limit
+						}
+						for everyReservation(t, r, c.s, c.events, runs, c.whole, action, mode, n, always) && !t.Failed() {
 							n++
 						}
 						if !t.Failed() && n < 3 {
@@ -453,12 +514,12 @@ func TestStreamEveryReservation(t *testing.T) {
 	}
 }
 
-// everyReservation is TestStreamEveryReservation with the n-th one refused. It
-// reports whether there was one.
-func everyReservation(t *testing.T, s surface, events []string, runs, whole [][]string, action v1alpha1.GuardrailAction, mode v1alpha1.FailureMode, n int, always bool) bool {
+// everyReservation is TestStreamEveryReservation with the n-th one refused, for the
+// request r. It reports whether there was one.
+func everyReservation(t *testing.T, r modelcalltest.Request, s surface, events []string, runs, whole [][]string, action v1alpha1.GuardrailAction, mode v1alpha1.FailureMode, n int, always bool) bool {
 	t.Helper()
 	p := newPolicy(t, "guard", mode, detectors(action))
-	x := modelcalltest.New(t, s.streaming())
+	x := modelcalltest.New(t, r)
 	before := x.Budget.Reserved
 	last := scarce(x, func(i int, _ int64) bool { return i == n || always && i > n })
 	f := flow(t.Context(), t, x, s, events, p)

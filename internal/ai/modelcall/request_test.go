@@ -4,6 +4,7 @@
 package modelcall_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -404,6 +405,85 @@ func TestTextFields(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the texts are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestTextSigned: of all texts only the thinking of Anthropic Messages is one that its
+// provider has signed and takes back empty: in a request, in an answer that is a document
+// or a stream that the Node holds, and in every piece of a stream, the empty last one
+// included.
+func TestTextSigned(t *testing.T) {
+	wantSigned := func(t *testing.T, what string, texts *modelcall.Texts, api dialect.API) (n int) {
+		t.Helper()
+		for text := range texts.All() {
+			want := api == dialect.APIMessages && text.Kind == dialect.KindReasoning
+			if n++; text.Signed() != want {
+				t.Errorf("%s: the %s %q is signed: %v, want %v", what, text.Kind, text.Bytes(), text.Signed(), want)
+			}
+		}
+		return n
+	}
+	for _, c := range []struct {
+		name          string
+		dialect       v1alpha1.AIDialect
+		body, answers string
+	}{
+		{
+			"Messages", v1alpha1.AIDialectAnthropic,
+			`{"model":"chat","max_tokens":5,"messages":[{"role":"user","content":"a"},{"role":"assistant","content":[{"type":"thinking","thinking":"a","signature":"c2ln"},{"type":"text","text":"a"}]}]}`,
+			`{"id":"m1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"a","signature":"c2ln"},{"type":"text","text":"a"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}`,
+		},
+		{
+			"Converse", v1alpha1.AIDialectBedrock,
+			`{"messages":[{"role":"assistant","content":[{"reasoningContent":{"reasoningText":{"text":"a","signature":"c2ln"}}},{"text":"a"}]}]}`,
+			`{"output":{"message":{"role":"assistant","content":[{"reasoningContent":{"reasoningText":{"text":"a","signature":"c2ln"}}},{"text":"a"}]}},"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3}}`,
+		},
+		{
+			"generateContent", v1alpha1.AIDialectGemini,
+			`{"contents":[{"role":"model","parts":[{"text":"a","thought":true,"thoughtSignature":"c2ln"},{"text":"a"}]}]}`,
+			`{"candidates":[{"content":{"role":"model","parts":[{"text":"a","thought":true,"thoughtSignature":"c2ln"},{"text":"a"}]},"finishReason":"STOP","index":0}],"modelVersion":"m"}`,
+		},
+		{
+			"Mistral", v1alpha1.AIDialectMistral,
+			`{"model":"chat","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"a"}],"signature":"c2ln"},{"type":"text","text":"a"}]}]}`,
+			`{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"a"}],"signature":"c2ln"},{"type":"text","text":"a"}]},"finish_reason":"stop"}]}`,
+		},
+	} {
+		x := modelcalltest.New(t, modelcalltest.Request{Dialect: c.dialect, Body: c.body})
+		r, err := x.Call.Request(t.Context(), x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := wantSigned(t, c.name+", a request", r.Texts(), x.Format().API); n < 2 {
+			t.Errorf("%s: the request has %d texts, want two", c.name, n)
+		}
+		x.Answer("application/json", c.answers)
+		a, err := x.Call.Answer(t.Context(), x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := wantSigned(t, c.name+", an answer", a.Texts(), x.Format().API); n < 2 {
+			t.Errorf("%s: the answer has %d texts, want two", c.name, n)
+		}
+	}
+	for _, s := range streams() {
+		x := modelcalltest.New(t, s.request)
+		x.Answer(s.contentType, s.body(t))
+		a, err := x.Call.Answer(t.Context(), x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantSigned(t, s.name+", held", a.Texts(), x.Format().API)
+
+		x = modelcalltest.New(t, s.request)
+		x.Stream(t.Context(), t, s.contentType, s.body(t), handler(func(_ context.Context, y filter.Exchange) filter.Result {
+			c, err := modelcall.ChunkOf(y)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantSigned(t, s.name+", in pieces", c.Texts(), x.Format().API)
+			return filter.Next()
+		}))
 	}
 }
 

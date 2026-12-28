@@ -82,8 +82,8 @@ type verdict struct {
 	// the event at hand, or could not replace what it has found there, although that
 	// goes on (Filter.lapse).
 	failed error
-	// marked says that a marker has taken the place of a match there, and left that a
-	// match goes on as it is.
+	// marked says that a marker has taken the place of a match there, or that nothing of
+	// its text goes on, and left that a match goes on as it is.
 	marked, left bool
 
 	// decided are the actions that are recorded, and told is how many detectors the
@@ -150,8 +150,8 @@ func (flt *Filter) lapse(ctx context.Context, p phase.Phase, v *verdict, err err
 
 // conclude records what has become of what v holds, in the Phase p, once that is
 // certain. on says that the message, or the event at hand, goes on. Under redact a
-// match that no marker has taken the place of is then only flagged, and where
-// nothing goes on it is as good as blocked.
+// match that is still there is then only flagged, and where nothing goes on it is as
+// good as blocked.
 func (flt *Filter) conclude(ctx context.Context, x filter.Exchange, call *modelcall.Call, p phase.Phase, v *verdict, on bool) {
 	switch {
 	case v.n == v.told && len(v.classes) == 0 && !v.marked && !v.left:

@@ -53,6 +53,12 @@ func (a API) String() string {
 	}
 }
 
+// SignsReasoning reports whether the provider signs the text of its reasoning and refuses
+// that with another text when it comes back, but takes it with none. Anthropic documents
+// both (https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks).
+// Of the other APIs that have such a signature none says what becomes of an empty text.
+func (a API) SignsReasoning() bool { return a == APIMessages }
+
 // Operation is what a request asks a provider for.
 type Operation uint8
 

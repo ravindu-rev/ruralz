@@ -119,7 +119,11 @@ func loads(tb testing.TB) []load {
 		return `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":` +
 			quote(content) + `},"finish_reason":"stop"}]}`
 	}
-	s, gemini := chatSurface(), geminiSurface()
+	s, gemini, messages := chatSurface(), geminiSurface(), named("Messages")
+	// think is a stream with the text as a signed thinking in n pieces.
+	think := func(text string, n int) []string {
+		return thinking(thoughts(pieces(text, n)...), []string{"a " + secret}, nil)
+	}
 	// events returns events with a piece for each of so many choices, and their end.
 	events := func(choices int, piece func(first bool) string) []string {
 		out := each(4, func(i int) string {
@@ -184,6 +188,20 @@ func loads(tb testing.TB) []load {
 		} {
 			add("a stream of "+name, load{s: s, events: payloads})
 		}
+		for name, payloads := range map[string][]string{
+			"a thinking":                         think(long, 20),
+			"a thinking of matches":              think(matches, 20),
+			"a thinking with a match at its end": think(long+secret, 20),
+			"a thinking with escapes":            think(strings.ReplaceAll(long, ". ", "\".\n"), 20),
+			"a thinking too long to wait":        think(long+long+secret, 40),
+			"a thinking in one event":            think(long, 1),
+		} {
+			add("a stream of "+name, load{s: messages, events: payloads})
+		}
+		add("a held stream of a thinking", load{s: messages, stream: true, answer: messages.frame(tb, think(matches, 40))})
+		add("thinking in blocks", load{s: messages, ask: `{"model":"chat","max_tokens":5,"messages":[{"role":"assistant","content":[` + strings.Join(each(40, func(i int) string {
+			return `{"type":"thinking","thinking":` + quote(matches[:100*(i+1)]) + `,"signature":"c2ln"}`
+		}), ",") + `]}]}`})
 		add("a stream of texts that come whole", load{s: gemini, events: []string{
 			parts(false, each(50, func(i int) string {
 				return `{"functionCall":{"name":"f","args":{"q":` + quote(matches[:100*(i+1)]) + `}}}`

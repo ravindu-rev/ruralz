@@ -276,13 +276,24 @@ func TestLetGo(t *testing.T) {
 
 // TestChunkMemory: what the Policies of onChunk have made of an event, the pieces that
 // they give out behind their runs included, is reserved until the next event comes, and
-// goes back then.
+// goes back then: many short ones, and one long text that was held back.
 func TestChunkMemory(t *testing.T) {
 	if modelcall.RaceEnabled {
 		t.Skip("small allocations take more under the race detector")
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	const runs, pieces = 100, 1000
+	for _, c := range []struct {
+		runs, pieces int
+		late         string
+	}{{100, 1000, "[X]"}, {1, 1, strings.Repeat("[X] \"b\" ", 40<<10)}} {
+		t.Run(fmt.Sprintf("%d runs", c.runs), func(t *testing.T) { checkChunkMemory(t, c.runs, c.pieces, c.late) })
+	}
+}
+
+// checkChunkMemory is TestChunkMemory for an event with the pieces of the runs, each of
+// which ends with the text last.
+func checkChunkMemory(t *testing.T, runs, pieces int, last string) {
+	t.Helper()
 	call := func(i int) string {
 		return fmt.Sprintf(`{"index":%d,"function":{"arguments":"secre"}}`, i%runs)
 	}
@@ -297,7 +308,7 @@ func TestChunkMemory(t *testing.T) {
 
 	x := modelcalltest.New(t, chatStream().request)
 	// The Policies' own content is there before anything is counted.
-	masked, late := []byte("secret[X]"), []byte("[X]")
+	masked, late := []byte("secret[X]"), []byte(last)
 	first := onChunk(func(text *modelcall.Text) {
 		switch {
 		case text.Name:
@@ -333,8 +344,9 @@ func TestChunkMemory(t *testing.T) {
 	if out.Undecided != nil || measured != 3 {
 		t.Fatalf("the stream has %d events and ended with %+v", measured, out.Undecided)
 	}
-	if n, m := strings.Count(out.Sent[0], "secret[X]"), strings.Count(out.Sent[1], "[X]"); n != pieces || m != runs {
-		t.Errorf("%d pieces and %d last ones have changed, want %d and %d", n, m, pieces, runs)
+	wantLast := runs * strings.Count(last, "[X]")
+	if n, m := strings.Count(out.Sent[0], "secret[X]"), strings.Count(out.Sent[1], "[X]"); n != pieces || m != wantLast {
+		t.Errorf("%d pieces have changed, and the last ones have %d markers, want %d and %d", n, m, pieces, wantLast)
 	}
 	if x.Budget.Reserved != before {
 		t.Errorf("%d bytes stay reserved behind the stream, want %d", x.Budget.Reserved, before)

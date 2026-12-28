@@ -31,7 +31,7 @@ func TestAnswer(t *testing.T) {
 				for _, c := range []struct {
 					action v1alpha1.GuardrailAction
 					want   string
-				}{{block, ""}, {redact, texts("a " + mark + " b")}, {flag, before}} {
+				}{{block, ""}, {redact, texts(left(s.answer, n, "a "+mark+" b"))}, {flag, before}} {
 					p := newPolicy(t, "guard", closed, detectors(c.action))
 					x := modelcalltest.New(t, s.request(fill(s.ask, "fine")))
 					x.Answer("application/json", before)

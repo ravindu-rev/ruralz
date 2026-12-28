@@ -37,7 +37,7 @@ func TestRequest(t *testing.T) {
 				for _, c := range []struct {
 					action v1alpha1.GuardrailAction
 					want   string
-				}{{block, before}, {redact, texts("a " + mark + " b")}, {flag, before}} {
+				}{{block, before}, {redact, texts(left(s.ask, n, "a "+mark+" b"))}, {flag, before}} {
 					p := newPolicy(t, "guard", closed, detectors(c.action))
 					x := modelcalltest.New(t, s.request(before))
 					resp := ask(t.Context(), x, p)

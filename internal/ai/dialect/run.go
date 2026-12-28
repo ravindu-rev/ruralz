@@ -224,8 +224,9 @@ func (a *answer) listed(i int) (Run, bool) {
 //
 // A run of Chat Completions ends with its choice, for the texts and the calls of
 // a choice may go on side by side. Those of the other APIs end with their block,
-// or with the message, and a string of partialArgs with the piece that says its
-// place and promises no other. An event that reports a failure ends none, and
+// or with the message, the thinking of Anthropic Messages with its signature, behind
+// which the API gives no more of it, and a string of partialArgs with the piece that
+// says its place and promises no other. An event that reports a failure ends none, and
 // neither does a stream that breaks off: what was held back goes nowhere then.
 func (e *Event) Ends() iter.Seq[Run] {
 	return func(yield func(Run) bool) {
@@ -403,6 +404,9 @@ func (a *answer) ending() func(Run) bool {
 		}
 		if len(a.e.over) > 0 {
 			return func(run Run) bool { return slices.Contains(a.e.over, run.Block) }
+		}
+		if a.signed > 0 {
+			return func(run Run) bool { return run.Block == a.signed-1 && run.Kind == KindReasoning }
 		}
 	}
 	return nil

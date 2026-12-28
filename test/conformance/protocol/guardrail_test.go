@@ -999,6 +999,106 @@ func TestGuardrailHeldStreams(t *testing.T) {
 	})
 }
 
+// thoughts returns the thinking in r, an answer in the API of Anthropic, with what signs it,
+// and how many events of a stream have a text of it. None may stand behind the signature.
+func thoughts(t testing.TB, r *response) (text, signature string, events int) {
+	t.Helper()
+	all := func(doc map[string]any, places ...string) (out string) {
+		for _, path := range places {
+			out += strings.Join(guardedPlace{"", path}.in(doc), "")
+		}
+		return out
+	}
+	for _, doc := range guardedDocuments(t, r) {
+		if more := all(doc, "content.*.thinking", "delta.thinking"); more != "" {
+			if signature != "" {
+				t.Errorf("response %v has the thinking %q behind its signature", r, more)
+			}
+			text += more
+			events++
+		}
+		signature += all(doc, "content.*.signature", "delta.signature")
+	}
+	return text, signature, events
+}
+
+// TestGuardrailThinking checks what redact does to a thinking that Anthropic has signed,
+// which that refuses with another text and takes without one. Where a detector finds
+// something in it, the client gets it without a text and with its signature: in a whole
+// answer, in a stream and in one that the Node holds, and so does the provider in a request
+// that brings it back. One without a match goes on as it came, in a stream with all of its
+// text in front of the signature.
+func TestGuardrailThinking(t *testing.T) {
+	t.Parallel()
+	n := startGuarded(t, newTopology(t), guardedOptions{})
+	t.Logf("rule: %s", guardrailDoc)
+	apis := guardedAPIs()
+	a := apis[slices.IndexFunc(apis, func(a guardedAPI) bool { return a.name == "messages" })]
+	says := func(name string) string { return "They call it " + name + "." }
+	eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+		calls, decided := n.calls(t, string(a.dialect)), n.decided(t)
+		ask := func(chain, name string, stream bool) *response {
+			t.Helper()
+			half := len(says(name)) - len(name)/2
+			n.answer(t, &a, mockai.Answer{Thinking: []string{says(name)[:half], says(name)[half:]}, Text: []string{"It ", "sings."}})
+			r := n.do(t, p, a.request(chain, "What do they call it?", stream))
+			if got := a.read(t, r); got.text != "It sings." || got.code != "" || got.ended != stream {
+				t.Errorf("%s: the client reads %+v, want the text of the answer", chain, got)
+			}
+			return r
+		}
+		for _, c := range []struct {
+			chain, name string
+			stream      bool
+			// want is the thinking that the client reads, and events how many have a text.
+			want    string
+			events  int
+			decided []string
+		}{
+			{"redact", guardedName, false, "", 0, []string{"redact onResponse redact"}},
+			{"redact", guardedName, true, "", 0, []string{"redact onChunk redact"}},
+			{"hold-redact", guardedName, true, "", 0, []string{"hold-redact onResponse redact"}},
+			{"redact", "a bird", false, says("a bird"), 1, nil},
+			{"redact", "a bird", true, says("a bird"), 1, nil},
+			{"hold-redact", "a bird", true, says("a bird"), 2, nil},
+			{"flag", guardedName, true, says(guardedName), 2, []string{"flag onChunk flag"}},
+		} {
+			_, signature, _ := thoughts(t, ask("none", c.name, c.stream))
+			decided(t)
+			text, signed, events := thoughts(t, ask(c.chain, c.name, c.stream))
+			if text != c.want || events != c.events || signed != signature || signature == "" {
+				t.Errorf("%s, streamed %t: the client reads the thinking %q in %d events with the signature %q, want %q in %d and %q",
+					c.chain, c.stream, text, events, signed, c.want, c.events, signature)
+			}
+			decided(t, c.decided...)
+		}
+
+		calls()
+		turn := `{"model":"MODEL","max_tokens":100000,"stream":false,"messages":[{"role":"user","content":"What do they call it?"},` +
+			`{"role":"assistant","content":[{"type":"thinking","thinking":"` + says(guardedName) + `","signature":"c2ln"},{"type":"text","text":"It sings."}]},` +
+			`{"role":"user","content":"Go on."}]}`
+		r := n.do(t, p, a.post("block", a.whole, turn))
+		wantGuarded(t, r, http.StatusBadRequest, "RZ-AI-010", "messages[1].content[0].thinking holds text that a guardrail refuses")
+		decided(t, "block onRequestBody block")
+		if got := a.read(t, n.do(t, p, a.post("redact", a.whole, turn))); got.text != "Hello from the mock" {
+			t.Errorf("a thinking that comes back: the client reads %+v, want the answer of the provider", got)
+		}
+		decided(t, "redact onRequestBody redact")
+		sent := calls()
+		if len(sent) != 1 {
+			t.Fatalf("the two requests make %d calls, want one", len(sent))
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(sent[0].Body, &doc); err != nil {
+			t.Fatal(err)
+		}
+		text, signed := guardedPlace{"", "messages.*.content.*.thinking"}.in(doc), guardedPlace{"", "messages.*.content.*.signature"}.in(doc)
+		if !slices.Equal(text, []string{""}) || !slices.Equal(signed, []string{"c2ln"}) {
+			t.Errorf("the provider gets the thinking %q with the signature %q, want none with the one of the client", text, signed)
+		}
+	})
+}
+
 // TestGuardrailHeldFallback checks how long Provider Fallback applies to a stream
 // that breaks off in the middle: until its last event where a guardrail holds it, so
 // the client gets the answer of the next candidate alone, and until its first content

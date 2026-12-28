@@ -181,7 +181,7 @@ func TestStreamSideBySide(t *testing.T) {
 				},
 				messages.stream(nil, nil)[1:],
 			),
-			[]string{"a " + mark, "jar " + mark},
+			[]string{"", "jar " + mark},
 		},
 		{
 			"blocks of Converse", converse, slices.Concat(
