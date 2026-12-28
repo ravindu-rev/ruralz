@@ -6,7 +6,7 @@ This document fixes how Ruralz Gateway and Ruralz Control report what they do: m
 
 ## Scope and non-goals
 
-In scope: every metric, span and log record `ruralzd` and `ruralz-control` emit, with budgets, Grafana dashboards, alerts, SLOs and debugging tools. "Pack 8.7" names a [foundation pack](../_meta/foundation-pack.md) section. Of the [Configuration model](02-configuration-model.md), telemetry reads only four `Gateway.spec.telemetry` fields (`otlp.endpoint`, `otlp.tls`, `traceSampling`, `accessLog.when`) and, Planned (M3: AI gateway), `AIModel.captureContent`; other settings are [Open questions](#open-questions).
+In scope: every metric, span and log record `ruralzd` and `ruralz-control` emit, with budgets, Grafana dashboards, alerts, SLOs and debugging tools. "Pack 8.7" names a [foundation pack](../_meta/foundation-pack.md) section. Of the [Configuration model](02-configuration-model.md), telemetry reads only four `Gateway.spec.telemetry` fields (`otlp.endpoint`, `otlp.tls`, `traceSampling`, `accessLog.when`) and `AIModel.captureContent`; other settings are [Open questions](#open-questions).
 
 Non-goals: storing or querying telemetry (the operator's Collector and stores); time series in Ruralz Console; and the admin endpoint list, owned by [Data plane](03-data-plane.md#admin-endpoints).
 
@@ -19,7 +19,7 @@ P10 requires OpenTelemetry signals and a metric for every degraded state; P3 for
 | O1 | OpenTelemetry first: traces and metrics through the OpenTelemetry Go SDK, logs through `log/slog` and the `otelslog` bridge ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)) | One layer feeds OTLP and `/metrics` |
 | O2 | Telemetry never blocks, slows or fails a request | Bounded span and log queues drop with a counter (TB-12); only the audit export, across its own boundary TB-14, lags instead |
 | O3 | Every degraded state is a metric | `ruralz_node_degraded_info` with a fixed `reason` |
-| O4 | No secrets, credentials or payloads in any signal, except captured AI content | No resolved secret, credential header, query string (`url.full`, `url.query`) or body reaches a signal or `/tap` (threat T9, [Security and identity](08-security-and-identity.md)); prompts and completions reach spans only where an `AIModel` opts in ([Content capture](#content-capture), Planned (M3: AI gateway)) |
+| O4 | No secrets, credentials or payloads in any signal, except captured AI content | No resolved secret, credential header, query string (`url.full`, `url.query`) or body reaches a signal or `/tap` (threat T9, [Security and identity](08-security-and-identity.md)); prompts and completions reach spans only where an `AIModel` opts in ([Content capture](#content-capture)) |
 | O5 | Bounded cardinality | Label values are Revision-bounded names or enumerations admitted at compile time, except Plugin guest event names ([Cardinality budget](#cardinality-budget)) |
 | O6 | One correlation key | (`trace_id`, server `span_id`) links logs, spans and exemplars; `requestId` carries the trace ID ([Data plane](03-data-plane.md#error-response-format)); the span ID is OQ-observability-13 |
 | O7 | Pay only for what is attached or sampled | Unsampled requests create no spans; `/tap` without a subscriber costs one atomic load |
@@ -112,7 +112,7 @@ spec:
 ### Naming and label rules
 
 - Names follow `ruralz_<component>_<name>_<unit>` (pack 2): base units, a counted noun for gauges, `total` for counters, `ratio` for fractions, `info` for 1-or-0 gauges. Instruments register UCUM units; `/metrics` MUST NOT append suffixes.
-- `route`, `upstream`, `policy`, `plugin` and `listener` are resource or listener names (`route="_unmatched"` without a match); `phase` is a Phase; `code` a registered `RZ` code; `status_class` `1xx` to `5xx`, so a request whose client went away before any response, which has no status, counts in no `status_class` series; `protocol` `http1`, `http2`, `sse` (Planned (M3: AI gateway)), `grpc` and `graphql` (Planned (M3: gRPC and GraphQL)), `websocket` (Planned (M3: WebSocket and SSE)), `http3` (Planned (M3: HTTP/3)), or `kafka`, `nats` or `mqtt` (Planned (M4)). A request whose response is an event stream with content counts under `sse`, whatever HTTP version carries it and also when a gate buffered it. A gRPC, gRPC-Web or Connect call counts under `grpc`, with the `status_class` of the HTTP status that its gRPC status stands for ([Status mapping](07-multi-protocol.md#status-mapping)), or `2xx` once a stream has its response headers. Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), what the client sent decides, a request with the HTTP status of its response or a call. A request on a Route that takes GraphQL operations from its clients counts under `graphql`, a refused one too; one that is refused before a Route is found, and one of a Route with a [fixed operation](07-multi-protocol.md#fixed-operations), whose clients speak plain HTTP, count under their HTTP version. Other labels are enumerations in their row or a named registry.
+- `route`, `upstream`, `policy`, `plugin` and `listener` are resource or listener names (`route="_unmatched"` without a match); `phase` is a Phase; `code` a registered `RZ` code; `status_class` `1xx` to `5xx`, so a request whose client went away before any response, which has no status, counts in no `status_class` series; `protocol` `http1`, `http2`, `sse`, `grpc` and `graphql` (Planned (M3: gRPC and GraphQL)), `websocket` (Planned (M3: WebSocket and SSE)), `http3` (Planned (M3: HTTP/3)), or `kafka`, `nats` or `mqtt` (Planned (M4)). A request whose response is an event stream with content counts under `sse`, whatever HTTP version carries it and also when a gate buffered it. A gRPC, gRPC-Web or Connect call counts under `grpc`, with the `status_class` of the HTTP status that its gRPC status stands for ([Status mapping](07-multi-protocol.md#status-mapping)), or `2xx` once a stream has its response headers. Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), what the client sent decides, a request with the HTTP status of its response or a call. A request on a Route that takes GraphQL operations from its clients counts under `graphql`, a refused one too; one that is refused before a Route is found, and one of a Route with a [fixed operation](07-multi-protocol.md#fixed-operations), whose clients speak plain HTTP, count under their HTTP version. Other labels are enumerations in their row or a named registry.
 - Never a label: Consumer, credential, client address, method, path, query, host, trace ID, `node.id` or any user-supplied string other than Plugin guest event names (O5). Tier is allowed (Bundle-bounded).
 - The stream of an AI Route counts as an event stream in every framing of a model API, newline-delimited JSON and the AWS event stream included.
 - Histograms use five sets of 13 boundaries (16 series per label set); every SLO threshold is a boundary:
@@ -127,7 +127,7 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 
 ### Ruralz Gateway metrics
 
-`ruralz_http_session_duration_seconds` and `ruralz_sse_buffered_total` are Planned (M3: AI gateway), and `ruralz_ingress_paused_partitions` and `ruralz_ingress_hold_expiries_total` Planned (M4). A CI check fails when a `ruralz_*` name or a `ruralz_node_degraded_info` reason under `docs/architecture/` is missing from this catalog.
+`ruralz_ingress_paused_partitions` and `ruralz_ingress_hold_expiries_total` are Planned (M4). A CI check fails when a `ruralz_*` name or a `ruralz_node_degraded_info` reason under `docs/architecture/` is missing from this catalog.
 
 | Metric | Type | Unit | Labels | Meaning or values |
 |---|---|---|---|---|
@@ -214,7 +214,7 @@ The gauges of an `ai` Upstream add up its candidates, each of which has an Endpo
 
 ### Gateway-added time
 
-`ruralz_http_gateway_duration_seconds` is wall-clock time minus the union of excluded sections: client reads and writes, upstream I/O, State Store round trips and declared remote calls (pack 8.7 rule 6). Upstream I/O is time blocked on the Upstream (pooled-connection wait, dial, TLS, awaiting headers, blocked body reads and writes); Filters and copy work during a leg stay gateway-added. The Upstream layer marks each attempt's round trip and each read of a leg's response body, the drain of a retried response included; its bulkhead wait and retry backoff stay gateway-added. The driver of the State Store marks each round trip that a Policy waits for, up to the reply or the timeout; the `memory` driver makes none, so its time stays gateway-added, and `state_store_duration` is 0. A declared remote call is marked while the request waits for it: the fetch of an upstream credential that the Node does not hold ([Upstream authentication](08-security-and-identity.md#upstream-authentication)) and, Planned (M3: AI gateway), the call of an `ai.semantic-cache` or `ai.guardrail` Policy to its `AIProvider`. Unary exchanges end at the last byte, `text/event-stream` responses at header commit; sessions and gRPC calls whose messages stream are not measured. The access log reuses it, within the Metrics CPU budget, and SLO-GW-2 and SLO-GW-3 read it ([SLO definitions](#slo-definitions)).
+`ruralz_http_gateway_duration_seconds` is wall-clock time minus the union of excluded sections: client reads and writes, upstream I/O, State Store round trips and declared remote calls (pack 8.7 rule 6). Upstream I/O is time blocked on the Upstream (pooled-connection wait, dial, TLS, awaiting headers, blocked body reads and writes); Filters and copy work during a leg stay gateway-added. The Upstream layer marks each attempt's round trip and each read of a leg's response body, the drain of a retried response included; its bulkhead wait and retry backoff stay gateway-added. The driver of the State Store marks each round trip that a Policy waits for, up to the reply or the timeout; the `memory` driver makes none, so its time stays gateway-added, and `state_store_duration` is 0. A declared remote call is marked while the request waits for it: the fetch of an upstream credential that the Node does not hold ([Upstream authentication](08-security-and-identity.md#upstream-authentication)) and the call of an `ai.semantic-cache` or `ai.guardrail` Policy to its `AIProvider`. Unary exchanges end at the last byte, `text/event-stream` responses at header commit; sessions and gRPC calls whose messages stream are not measured. The access log reuses it, within the Metrics CPU budget, and SLO-GW-2 and SLO-GW-3 read it ([SLO definitions](#slo-definitions)).
 
 The union takes constant space, however many sections or chunks a request has. One 64-bit word per request packs an excluded depth (16 bits) and the start of the current excluded run (48 bits of monotonic nanoseconds since request start, about 78 hours), updated by compare-and-swap:
 
@@ -241,8 +241,8 @@ One goroutine's sections never overlap, and parallel `aggregate` legs overlap on
 | `state_store_memory_multi_node` | `memory` in a multi-Node Cluster (pack 8.8) |
 | `state_store_unauthenticated` | A loopback `stateStore.url` carries no credentials; a non-loopback one is rejected with RZ-CFG-042 ([Security and identity](08-security-and-identity.md#transport-security)) |
 | `state_store_breaker_open` | The State client breaker is open |
-| `state_store_eviction_policy` | The State Store a `ratelimit` or `quota` Policy uses is not `noeviction`, or a `stateStore.cache` connection a `cache` Policy uses runs neither `noeviction` nor `volatile-ttl`. Planned (M3: AI gateway): a connection that holds a Semantic Cache does not run `noeviction` |
-| `semantic_cache_unsupported` | The State Store that holds a Semantic Cache has no vector commands, or a version below the floors of [Semantic Cache](06-ai-llm-gateway.md#semantic-cache); Planned (M3: AI gateway) |
+| `state_store_eviction_policy` | The State Store a `ratelimit` or `quota` Policy uses is not `noeviction`, or a `stateStore.cache` connection a `cache` Policy uses runs neither `noeviction` nor `volatile-ttl`. A connection that holds a Semantic Cache does not run `noeviction` |
+| `semantic_cache_unsupported` | The State Store that holds a Semantic Cache has no vector commands, or a version below the floors of [Semantic Cache](06-ai-llm-gateway.md#semantic-cache) |
 | `upstream_panic`, `discovery_stale` | An Upstream is in panic mode; keeps its last Endpoint set |
 | `balancer_budget` | An Upstream fell back to weighted `random` at the 256 MiB balancer budget (target) |
 | `probes_skipped` | More than 10% of active health probes skipped for 1 minute (target) |
@@ -293,12 +293,12 @@ A sampled request has a server span `<method> <route>` (`_OTHER` for methods out
 - `headers` and `transform` run, and create spans, only in the Phases their config uses ([Configuration model](02-configuration-model.md#worked-example)).
 - The server span of a gRPC, gRPC-Web or Connect call, Planned (M3: gRPC and GraphQL), and the spans of its attempts also carry `rpc.system.name` `grpc`, the full `rpc.method` and `rpc.response.status_code`, the name of the gRPC status. That status may come behind the response headers of a 200, so the span's status goes by it: Error on the server span for `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE` and `DATA_LOSS`, and on the span of an attempt for every status but `OK`, with the name as `error.type` ([source](https://github.com/open-telemetry/semantic-conventions/blob/v1.43.0/docs/rpc/grpc.md)). Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), each span is that of what was sent: a request that becomes a call has these attributes on the spans of its attempts alone, and a call that becomes a request on its server span alone.
 - `onChunk` creates one span per subscribed Policy per stream, both directions of a gRPC call included, from the first chunk the Policy sees to the end of the stream, with the number of its chunks, `ruralz.chunk.count`, and the time its calls took, `ruralz.chunk.duration`; a `failureMode: closed` ending adds the span event `ruralz.stream.ended` with `ruralz.code`.
-- The span of an `ai.guardrail` Policy that has decided, Planned (M3: AI gateway), has its last action in `ruralz.guardrail.action`, the names of the detectors that have found something in `ruralz.guardrail.detectors`, and the classes of input that none has read in `ruralz.guardrail.uninspected`, each a list with commas. It never holds the text that was found.
+- The span of an `ai.guardrail` Policy that has decided has its last action in `ruralz.guardrail.action`, the names of the detectors that have found something in `ruralz.guardrail.detectors`, and the classes of input that none has read in `ruralz.guardrail.uninspected`, each a list with commas. It never holds the text that was found.
 - `onLog` creates no span.
 - A mirror leg creates no span: its copy carries the trace context fields the primary attempt sent, so the mirror Upstream's spans join the trace under that attempt's `ruralz.upstream.<name>` span.
 - A string attribute holds at most 256 bytes of UTF-8 (target): a longer value is cut, and bytes that are not UTF-8 read U+FFFD, so no client's header keeps the spans of its batch from the collector. An attribute that is a list holds at most 32 such strings (target), the first ones. Captured AI content has a limit of its own ([Content capture](#content-capture)).
 - State Store calls are attributes of the calling Filter's span; a shared round trip is recorded on the first Filter's span and named by the others in `ruralz.state.batch`.
-- The span of an `ai.semantic-cache` Policy in `onRequestBody`, Planned (M3: AI gateway), says in `ruralz.semantic_cache.result` whether the request is a hit, a miss or a bypass, and in `ruralz.semantic_cache.reason` why it [bypasses the cache](06-ai-llm-gateway.md#requests-that-bypass-the-semantic-cache) or why the entry found does not serve it. It says nothing of the question.
+- The span of an `ai.semantic-cache` Policy in `onRequestBody` says in `ruralz.semantic_cache.result` whether the request is a hit, a miss or a bypass, and in `ruralz.semantic_cache.reason` why it [bypasses the cache](06-ai-llm-gateway.md#requests-that-bypass-the-semantic-cache) or why the entry found does not serve it. It says nothing of the question.
 
 *Figure 2: the 15 Ruralz spans of one sampled request to the Configuration model's `orders-summary` Route, which aggregates two Upstreams.*
 
@@ -337,7 +337,7 @@ flowchart TD
     up2 --> hdr2
 ```
 
-SSE (Planned (M3: AI gateway)), gRPC (Planned (M3: gRPC and GraphQL)) and WebSocket (Planned (M3: WebSocket and SSE)) sessions produce one server span per call or session, never per message. Ruralz Control emits server spans for REST API requests and Control Stream RPCs and an INTERNAL `rollout batch` span per batch, none of them under a `ruralz.*` name.
+SSE, gRPC (Planned (M3: gRPC and GraphQL)) and WebSocket (Planned (M3: WebSocket and SSE)) sessions produce one server span per call or session, never per message. Ruralz Control emits server spans for REST API requests and Control Stream RPCs and an INTERNAL `rollout batch` span per batch, none of them under a `ruralz.*` name.
 
 The batches of a Rollout share one trace, whose ID is the Rollout's ID, a ULID, whichever leaders recorded them, and none is sampled away. A `rollout batch` span runs from the batch's dispatch until the next batch dispatches, the Rollout completes or its revert is decided; the leader that commits that change records it, from committed times. It carries `ruralz.cluster`, `ruralz.environment`, `ruralz.rollout`, `ruralz.revision`, `ruralz.rollout.batch` (0 for the first), `ruralz.rollout.nodes` and `ruralz.outcome`: `passed`, `rolled-back` after `ruralz rollout rollback`, or `failed`. A failed batch's span has the status Error and, where a NACK failed it, the NACK's code as `ruralz.code`.
 
@@ -369,7 +369,7 @@ A URL in a process record, such as a JWKS, token or Endpoint URL, carries no use
 
 ### Access logs
 
-A Node writes one access log record per request in `onLog`, or per session at close; `Gateway.spec.telemetry.accessLog.when` (CEL over the base variables, `response`, `upstream` and `duration`) selects them, and a runtime error writes the entry and counts in `ruralz_telemetry_access_log_cel_errors_total`, which the request handler records. Without it every request is logged, possibly tens of MB per second per Node (hypothesis), so busy Nodes SHOULD set an errors-only `when`. A request with an attempt at an `AIProvider`, whether for its answer, a cache embedding or a moderation and even when it failed, is logged whatever `when` selects, Planned (M3: AI gateway), since `ruralz ai cost` reads its usage from the record ([Cost tracking and attribution](06-ai-llm-gateway.md#cost-tracking-and-attribution)). Destination, format and sampling are OQ-observability-3.
+A Node writes one access log record per request in `onLog`, or per session at close; `Gateway.spec.telemetry.accessLog.when` (CEL over the base variables, `response`, `upstream` and `duration`) selects them, and a runtime error writes the entry and counts in `ruralz_telemetry_access_log_cel_errors_total`, which the request handler records. Without it every request is logged, possibly tens of MB per second per Node (hypothesis), so busy Nodes SHOULD set an errors-only `when`. A request with an attempt at an `AIProvider`, whether for its answer, a cache embedding or a moderation and even when it failed, is logged whatever `when` selects, since `ruralz ai cost` reads its usage from the record ([Cost tracking and attribution](06-ai-llm-gateway.md#cost-tracking-and-attribution)). Destination, format and sampling are OQ-observability-3.
 
 Pre-routing responses run no Filter Chain. `RZ-RT-001`, `RZ-RT-002`, `RZ-RT-006` and `RZ-RT-017` still get a record, selected by the pinned snapshot's `when`, and a `/tap` event; 503 `RZ-RT-005`, decided before any snapshot is pinned, gets neither, so overload adds no log work. Every pre-routing response counts in `ruralz_http_listener_requests_total`, `ruralz_http_node_responses_total` and, under `route="_unmatched"`, `ruralz_http_requests_total`.
 
@@ -390,15 +390,15 @@ The request goroutine evaluates `when` and copies every field, truncated, into a
 | `consumer`, `tier`, `auth_method` | When authenticated |
 | `upstream`, `endpoint`, `attempts` | Last upstream leg; for a composition, the last step in list order that ran. A WebSocket session that found its [shared connection](07-multi-protocol.md#shared-connections) open records one attempt, which no attempt metric or span has |
 | `short_circuit`, `failure_modes` | Policy and Phase that responded (among composition steps, the first in request order); undecided Policies with `failureMode` applied, upstream-leg Policies included, at most 8 (target), a longer list flagged in `truncated` |
-| `cache` | Response Cache or Semantic Cache result the cache Policy recorded: for `cache`, the `result` of `ruralz_cache_requests_total`, empty for a method other than GET and HEAD; for `ai.semantic-cache`, Planned (M3: AI gateway), that of `ruralz_ai_semantic_cache_requests_total`; empty when none ran |
+| `cache` | Response Cache or Semantic Cache result the cache Policy recorded: for `cache`, the `result` of `ruralz_cache_requests_total`, empty for a method other than GET and HEAD; for `ai.semantic-cache` that of `ruralz_ai_semantic_cache_requests_total`; empty when none ran |
 | `messages_in`, `messages_out` | Messages of a session or stream that came from the client and that came for it, those a Policy took out included; absent for an event stream no `onChunk` Policy reads, whose events the Node never tells apart |
-| `ai` | A list with one object per model call ([Usage in the access log](#usage-in-the-access-log)), each at most 1 KiB (target); Planned (M3: AI gateway) |
+| `ai` | A list with one object per model call ([Usage in the access log](#usage-in-the-access-log)), each at most 1 KiB (target) |
 
 Bodies, header values, query strings, secrets and prompt or completion text never appear (O4), whatever `captureContent` says.
 
 ## AI observability
 
-AI telemetry, Planned (M3: AI gateway), follows the OpenTelemetry `gen_ai` semantic conventions and [AI/LLM gateway](06-ai-llm-gateway.md#ai-observability) under [ADR-0014](../adr/0014-ai-api-surface.md). Each `AIModel` candidate attempt against an `AIProvider` is a `ruralz.upstream.<name>` span, so Provider Fallback shows as sibling attempts; the server span carries the virtual model.
+AI telemetry follows the OpenTelemetry `gen_ai` semantic conventions and [AI/LLM gateway](06-ai-llm-gateway.md#ai-observability) under [ADR-0014](../adr/0014-ai-api-surface.md). Each `AIModel` candidate attempt against an `AIProvider` is a `ruralz.upstream.<name>` span, so Provider Fallback shows as sibling attempts; the server span carries the virtual model.
 
 ### `gen_ai` attributes and stability
 
@@ -427,7 +427,7 @@ The conventions left the main repository in semantic-conventions v1.42.0 ([sourc
 
 ### Content capture
 
-No signal holds prompts or completions by default. An `AIModel` with `captureContent: true` ([AIModel](02-configuration-model.md#aimodel)), Planned (M3: AI gateway), records them on the span of the attempt that answered the request, or of the last attempt when none did ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)):
+No signal holds prompts or completions by default. An `AIModel` with `captureContent: true` ([AIModel](02-configuration-model.md#aimodel)) records them on the span of the attempt that answered the request, or of the last attempt when none did ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)):
 
 | Attribute | Content |
 |---|---|
@@ -450,7 +450,7 @@ The telemetry backend then holds personal data that clients put into prompts, in
 
 ### AI metrics
 
-`aimodel` and `provider` are the names of the `AIModel` and the `AIProvider`, and `model` is the identifier that the provider knows the model by. Only token, cost and Semantic Cache counters carry `route`. No AI metric carries a Consumer label; per-Consumer usage lives in the access log, whose usage records `ruralz ai cost` (Planned (M3: AI gateway)) adds up.
+`aimodel` and `provider` are the names of the `AIModel` and the `AIProvider`, and `model` is the identifier that the provider knows the model by. Only token, cost and Semantic Cache counters carry `route`. No AI metric carries a Consumer label; per-Consumer usage lives in the access log, whose usage records `ruralz ai cost` adds up.
 
 | Metric | Type | Unit | Labels | Mirrors, meaning or values |
 |---|---|---|---|---|
@@ -467,7 +467,7 @@ The telemetry backend then holds personal data that clients put into prompts, in
 | `ruralz_ai_usage_missing_total` | Counter | requests | `provider`, `model`, `reason` | disconnect, interrupted, none_reported, abandoned, oversized |
 | `ruralz_ai_estimate_error_ratio` | Histogram, ratio | ratio | `provider`, `model` | Estimate divided by actual input |
 | `ruralz_ai_semantic_cache_requests_total` | Counter | requests | `route`, `result` | hit, miss, bypass |
-| `ruralz_ai_semantic_cache_store_skipped_total` | Counter | stores | `route`, `reason` | error, truncated, blocked, size_limit, buffer_budget, cap, memory, queue_full; memory covers the memory and store-rate rules, and `RuralzAISemanticCacheMemory`, Planned (M3: AI gateway), tickets on it |
+| `ruralz_ai_semantic_cache_store_skipped_total` | Counter | stores | `route`, `reason` | error, truncated, blocked, size_limit, buffer_budget, cap, memory, queue_full; memory covers the memory and store-rate rules, and `RuralzAISemanticCacheMemory` tickets on it |
 | `ruralz_ai_guardrail_decisions_total` | Counter | decisions | `policy`, `phase`, `action` | block, redact, flag |
 | `ruralz_ai_cache_markers_dropped_total` | Counter | markers | `aimodel`, `provider`, `model` | Prompt Cache markers lost |
 
@@ -482,7 +482,7 @@ The telemetry backend then holds personal data that clients put into prompts, in
 
 ### Usage in the access log
 
-The access log field `ai`, Planned (M3: AI gateway), is a list of usage records, one object per model call. A Route with an `ai` Upstream has one, and a `composition` one for each `ai` step that ran, with the name of the step. Each cache embedding and each moderation call adds one that names its `AIProvider` and no virtual model. The Consumer, Tier, Route and Revision of a usage record are those of the access log record around it.
+The access log field `ai` is a list of usage records, one object per model call. A Route with an `ai` Upstream has one, and a `composition` one for each `ai` step that ran, with the name of the step. Each cache embedding and each moderation call adds one that names its `AIProvider` and no virtual model. The Consumer, Tier, Route and Revision of a usage record are those of the access log record around it.
 
 A request that the decoder refuses, with `RZ-AI-001`, `RZ-AI-002`, `RZ-AI-003` or `RZ-AI-015`, has called no model and has no usage record. One that is refused behind the decoder has a record without attempts: by a Token Budget (`RZ-AI-006`), by a guardrail (`RZ-AI-010`), or because no candidate may be asked (`RZ-AI-004`). A background revalidation of the [Response Cache](09-traffic-management-and-resilience.md#response-caching) has no access log record, so what its model calls use and cost is in the [AI metrics](#ai-metrics) alone, with an empty `tier`.
 
@@ -550,7 +550,7 @@ Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the He
 | SLO burn rates | Budget remaining and burn rate per SLO |
 | Plugins | Call latency and overhead, pool wait, instances, failures, memory, degraded reasons, guest events and log lines |
 | Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; revocation entries, revoked keys still served |
-| AI gateway | Tokens and Prompt Cache share, cost by `AIModel`, Route and Tier, attempts without a price; duration, time to first token and per output chunk; Provider Fallbacks, failures, lost usage, estimate error; Token Budget, Semantic Cache and guardrail decisions, calls of Policies, degraded reasons; Planned (M3: AI gateway) |
+| AI gateway | Tokens and Prompt Cache share, cost by `AIModel`, Route and Tier, attempts without a price; duration, time to first token and per output chunk; Provider Fallbacks, failures, lost usage, estimate error; Token Budget, Semantic Cache and guardrail decisions, calls of Policies, degraded reasons |
 
 ### SLO definitions
 

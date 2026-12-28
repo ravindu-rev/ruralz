@@ -337,12 +337,12 @@ func TestTableSpecRows(t *testing.T) {
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2: {phase.ClassUpstreamAuth, 0, phase.Of(phase.OnUpstreamRequest), scU, "upstream-auth", closed, true, true},
 		v1alpha1.PolicyTypeAuthUpstreamSigV4:  {phase.ClassUpstreamAuth, 0, phase.Of(phase.OnUpstreamRequest), scU, "upstream-auth", closed, true, true},
 		// ai.token-budget defaults to closed.
-		v1alpha1.PolicyTypeAITokenBudget:   {phase.ClassAdmission, phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnLog), 0, scG, SlotName, closed, false, false},
-		v1alpha1.PolicyTypeAISemanticCache: {phase.ClassCache, phase.Of(phase.OnRequestBody, phase.OnResponse), 0, scR, "semantic-cache", open, false, false},
-		v1alpha1.PolicyTypeAIGuardrail:     {phase.ClassValidation, phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnResponse), 0, scG, SlotName, closed, false, false},
+		v1alpha1.PolicyTypeAITokenBudget:   {phase.ClassAdmission, phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnLog), 0, scG, SlotName, closed, false, true},
+		v1alpha1.PolicyTypeAISemanticCache: {phase.ClassCache, phase.Of(phase.OnRequestBody, phase.OnResponse), 0, scR, "semantic-cache", open, false, true},
+		v1alpha1.PolicyTypeAIGuardrail:     {phase.ClassValidation, phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnResponse), 0, scG, SlotName, closed, false, true},
 		// ai.mcp alone answers its Route: Route scope, its own slot,
 		// closed only.
-		v1alpha1.PolicyTypeAIMCP:  {phase.ClassTransform, phase.Of(phase.OnRequestHeaders, phase.OnRequestBody), 0, scR, "mcp", closed, true, false},
+		v1alpha1.PolicyTypeAIMCP:  {phase.ClassTransform, phase.Of(phase.OnRequestHeaders, phase.OnRequestBody), 0, scR, "mcp", closed, true, true},
 		v1alpha1.PolicyTypePlugin: {phase.ClassCustom, 0, 0, scGRU, SlotName, closed, false, true},
 	}
 	reg := New()
@@ -384,14 +384,11 @@ func TestEntryProtocol(t *testing.T) {
 	}
 }
 
-// TestServedSet: RZ-CFG-040 applies to exactly ai.* and validation.graphql;
-// every type of M1 and M2, the milestones the release holds, is served.
+// TestServedSet: RZ-CFG-040 applies to exactly validation.graphql; every type
+// of M1 and M2, the milestones the release holds, and of the AI gateway, the
+// track of M3 that has exited, is served.
 func TestServedSet(t *testing.T) {
-	unserved := []v1alpha1.PolicyType{
-		v1alpha1.PolicyTypeAITokenBudget,
-		v1alpha1.PolicyTypeAISemanticCache, v1alpha1.PolicyTypeAIGuardrail,
-		v1alpha1.PolicyTypeAIMCP, v1alpha1.PolicyTypeValidationGraphQL,
-	}
+	unserved := []v1alpha1.PolicyType{v1alpha1.PolicyTypeValidationGraphQL}
 	served := []v1alpha1.PolicyType{
 		v1alpha1.PolicyTypeAuthJWT, v1alpha1.PolicyTypeAuthAPIKey, v1alpha1.PolicyTypeAuthBasic,
 		v1alpha1.PolicyTypeAuthMTLS, v1alpha1.PolicyTypeAuthJWTSign, v1alpha1.PolicyTypeAuthzCEL, v1alpha1.PolicyTypeAuthzIP,
@@ -400,6 +397,8 @@ func TestServedSet(t *testing.T) {
 		v1alpha1.PolicyTypeCORS, v1alpha1.PolicyTypeCache, v1alpha1.PolicyTypeHeaders,
 		v1alpha1.PolicyTypeTransformRequest, v1alpha1.PolicyTypeTransformResponse,
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2, v1alpha1.PolicyTypeAuthUpstreamSigV4, v1alpha1.PolicyTypePlugin,
+		v1alpha1.PolicyTypeAITokenBudget, v1alpha1.PolicyTypeAISemanticCache,
+		v1alpha1.PolicyTypeAIGuardrail, v1alpha1.PolicyTypeAIMCP,
 	}
 	reg := New()
 	if len(served)+len(unserved) != len(reg.Types()) {
@@ -413,9 +412,6 @@ func TestServedSet(t *testing.T) {
 	for _, typ := range unserved {
 		if reg.Served(typ) {
 			t.Errorf("%s served, want RZ-CFG-040", typ)
-		}
-		if strings.HasPrefix(string(typ), "ai.") != (typ != v1alpha1.PolicyTypeValidationGraphQL) {
-			t.Errorf("%s: ai.* bookkeeping", typ)
 		}
 	}
 	if reg.Served("rateLimit") {

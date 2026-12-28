@@ -30,20 +30,20 @@ const httpsListener = "    - name: https\n      protocol: https\n      port: 844
 // source, and the compile ends there: no secret resolves, no State Store
 // opens, no metric label set is admitted and no Filter builds.
 func TestServeCheck(t *testing.T) {
-	h := newHarness(t)
+	h := newHarnessOf(t, olderToolchain)
 	res := h.validate(
-		gateway(httpsListener),
+		gateway(""),
 		upstreamDoc("up", "127.0.0.1:9000", ""),
-		doc("Upstream", "legacy", "  protocol: grpc\n  endpoints:\n    - address: \"127.0.0.1:9100\"\n"),
+		doc("Upstream", "events", "  protocol: kafka\n  endpoints:\n    - address: \"127.0.0.1:9092\"\n  messaging:\n    topic: orders\n"),
 		routeDoc("r", "/", "up", attach("hdr")),
 		policyDoc("hdr", "headers", headersConfig, ""),
 		policyDoc("guard", "ai.guardrail", `{detectors: [{name: key, pattern: "sk-[a-z]+"}]}`, ""),
 	)
 	got := h.rejects(res)
 	want := []string{
-		`ruralz.yaml:13:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`,
-		`ruralz.yaml:34:13 error RZ-CFG-040 Upstream/legacy spec.protocol: protocol "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`,
-		`ruralz.yaml:64:9 error RZ-CFG-040 Policy/guard spec.type: Policy type "ai.guardrail" is not served by this release (Planned (M3: AI gateway))`,
+		`ruralz.yaml:25:13 error RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4))`,
+		`ruralz.yaml:29:5 error RZ-CFG-040 Upstream/events spec.messaging: field "messaging" is not served by this release (Planned (M4))`,
+		`ruralz.yaml:57:9 error RZ-CFG-040 Policy/guard spec.type: Policy type "ai.guardrail" is not served by this release (Planned (M3: AI gateway))`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("findings\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

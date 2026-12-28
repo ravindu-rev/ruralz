@@ -155,30 +155,45 @@ kind: Plugin
 metadata: {name: p}
 spec: {image: "registry.example/p@sha256:0000000000000000000000000000000000000000000000000000000000000000"}
 `, nil},
-		{"ai provider kind", `apiVersion: ruralz/v1alpha1
+		{"a served AIProvider kind", `apiVersion: ruralz/v1alpha1
 kind: AIProvider
 metadata: {name: p}
 spec: {}
-`, []string{`gw.yaml:2:7 error RZ-CFG-040 AIProvider/p kind: kind "AIProvider" is not served by this release (Planned (M3: AI gateway))`}},
-		{"ai model kind", `apiVersion: ruralz/v1alpha1
+`, nil},
+		{"a served AIModel kind", `apiVersion: ruralz/v1alpha1
 kind: AIModel
 metadata: {name: m}
 spec: {}
-`, []string{`gw.yaml:2:7 error RZ-CFG-040 AIModel/m kind: kind "AIModel" is not served by this release (Planned (M3: AI gateway))`}},
-		// Policy types are CheckServed's.
-		{"unserved policy type", `apiVersion: ruralz/v1alpha1
-kind: Policy
-metadata: {name: guard}
-spec:
-  type: ai.guardrail
-  config: {}
 `, nil},
+		{"a served ai Upstream", `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: up}
+spec: {protocol: ai}
+`, nil},
+		{"websocket upstream", `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: up}
+spec:
+  protocol: websocket
+  endpoints: [{address: up.internal:80}]
+`, []string{`gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "websocket" is not served by this release (Planned (M3: WebSocket and SSE))`}},
 	}
 	for _, c := range cases {
 		got := checkDoc(t, reg, "gw.yaml", c.src)
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: findings\n%s\nwant\n%s", c.name, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
 		}
+	}
+	// Policy types are CheckServed's, also those that a build of M2 does not serve.
+	const guard = `apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: guard}
+spec:
+  type: ai.guardrail
+  config: {}
+`
+	if got := checkDoc(t, NewFor(milestone.Serving{Release: 2}), "gw.yaml", guard); len(got) > 0 {
+		t.Errorf("a Policy of a type that the build does not serve: findings\n%s\nwant none", strings.Join(got, "\n"))
 	}
 }
 
@@ -269,41 +284,56 @@ func TestFeatures(t *testing.T) {
 // does not serve and no others, the preview build only those of a later
 // milestone.
 func TestCheckFeaturesByTrack(t *testing.T) {
+	const gateway = `apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata: {name: edge}
+spec:
+  listeners:
+    - {name: https, protocol: https, port: 8443, http3: true}
+`
+	const upstream = `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: up}
+spec:
+  protocol: websocket
+  endpoints: [{address: up.internal:80}]
+`
 	const route = `apiVersion: ruralz/v1alpha1
 kind: Route
 metadata: {name: r}
 spec:
-  match: {grpc: {service: shop.Cart}, topic: orders}
+  match: {topic: orders}
   upstreams: [{name: up}]
 `
-	const model = `apiVersion: ruralz/v1alpha1
-kind: AIModel
-metadata: {name: m}
-spec: {}
-`
 	const (
-		noGRPC  = `gw.yaml:5:17 error RZ-CFG-040 Route/r spec.match.grpc: field "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`
-		noTopic = `gw.yaml:5:46 error RZ-CFG-040 Route/r spec.match.topic: field "topic" is not served by this release (Planned (M4))`
-		noModel = `gw.yaml:2:7 error RZ-CFG-040 AIModel/m kind: kind "AIModel" is not served by this release (Planned (M3: AI gateway))`
+		noHTTP3 = `gw.yaml:6:57 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`
+		noWS    = `gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "websocket" is not served by this release (Planned (M3: WebSocket and SSE))`
+		noTopic = `gw.yaml:5:18 error RZ-CFG-040 Route/r spec.match.topic: field "topic" is not served by this release (Planned (M4))`
 	)
+	after := func(tracks ...milestone.Track) milestone.Serving {
+		return milestone.Serving{Release: 2, Exited: append([]milestone.Track{milestone.AI, milestone.GRPCGraphQL}, tracks...)}
+	}
 	tests := []struct {
-		name         string
-		serving      milestone.Serving
-		route, model []string
+		name              string
+		serving           milestone.Serving
+		gateway, upstream []string
 	}{
-		{"no track exited", milestone.Serving{Release: 2}, []string{noGRPC, noTopic}, []string{noModel}},
-		{"the AI gateway exited", milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.AI}}, []string{noGRPC, noTopic}, nil},
-		{"gRPC and GraphQL exited", milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.GRPCGraphQL}}, []string{noTopic}, []string{noModel}},
-		{"M3 exited", milestone.Serving{Release: 3}, []string{noTopic}, nil},
-		{"the preview build", milestone.Preview(), []string{noTopic}, nil},
+		{"neither track exited", after(), []string{noHTTP3}, []string{noWS}},
+		{"WebSocket and SSE exited", after(milestone.WebSocketSSE), []string{noHTTP3}, nil},
+		{"HTTP/3 exited", after(milestone.HTTP3), nil, []string{noWS}},
+		{"M3 exited", milestone.Serving{Release: 3}, nil, nil},
+		{"the preview build", milestone.Preview(), nil, nil},
 	}
 	for _, tc := range tests {
 		reg := NewFor(tc.serving)
-		if got := checkDoc(t, reg, "gw.yaml", route); !slices.Equal(got, tc.route) {
-			t.Errorf("%s: Route findings\n%s\nwant\n%s", tc.name, strings.Join(got, "\n"), strings.Join(tc.route, "\n"))
+		if got := checkDoc(t, reg, "gw.yaml", gateway); !slices.Equal(got, tc.gateway) {
+			t.Errorf("%s: Gateway findings %v, want %v", tc.name, got, tc.gateway)
 		}
-		if got := checkDoc(t, reg, "gw.yaml", model); !slices.Equal(got, tc.model) {
-			t.Errorf("%s: AIModel findings %v, want %v", tc.name, got, tc.model)
+		if got := checkDoc(t, reg, "gw.yaml", upstream); !slices.Equal(got, tc.upstream) {
+			t.Errorf("%s: Upstream findings %v, want %v", tc.name, got, tc.upstream)
+		}
+		if got := checkDoc(t, reg, "gw.yaml", route); !slices.Equal(got, []string{noTopic}) {
+			t.Errorf("%s: Route findings %v, want %s", tc.name, got, noTopic)
 		}
 	}
 }

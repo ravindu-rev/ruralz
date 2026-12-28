@@ -1,0 +1,37 @@
+Usage: ruralz ai calibrate [DIR] [FLAGS]
+
+Measure tokenEstimate ratios with each provider's own token counts.
+
+Has the AIProvider of every candidate count the tokens of a text for the
+candidate's model, divides by the count of the Node's own estimator, and prints
+the tokenEstimate to paste into the AIProvider: per model, that ratio rounded up
+to two decimals. No file changes. Until a Bundle holds the ratios, a Node
+estimates every model as one of OpenAI's, so a Token Budget can overshoot.
+
+The text is a sample of prose, code and several languages, or that of --prompts,
+which then goes to every provider measured. A count endpoint generates nothing;
+an ollama server has none, so it generates one token.
+
+Each provider is called at its baseUrl with its credentials. Their secretRefs
+resolve as on a Node, from RURALZ_SECRET_* variables, files below
+RURALZ_SECRET_ROOT and the Vault of the RURALZ_VAULT_* settings, unless
+--secret-overrides names a local file for them, as a kubernetes one needs.
+ruralz cannot sign for credentials.sigv4: measure such a provider with --env and
+an overlay that gives it an Amazon Bedrock API key and a baseUrl.
+
+A model that cannot be measured prints its cause on standard error. The others
+are still measured, and the command exits 2, as it does for an invalid Bundle.
+
+Arguments:
+  DIR  Bundle directory or one-file Bundle (default .)
+
+Flags:
+  --ca-file PATH           Extra trust anchors for --control
+  --control URL            The REST API base that --env is read from without --environments
+  --env NAME               Render with this Environment's overlay and variables, read from --environments, else from --control
+  --environments FILE      Local Environment resources
+  --help                   Print this help
+  --output yaml|json       Output format (yaml or json, default yaml)
+  --prompts FILE           Your own text to measure with, sent to every provider: UTF-8 of at most 1 MiB
+  --secret-overrides FILE  Local files replacing secretRefs: provider:name keys, file path values
+  --token-file PATH        The API token of --control

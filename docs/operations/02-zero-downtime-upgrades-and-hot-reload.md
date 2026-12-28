@@ -247,7 +247,7 @@ Before, Kubernetes    preStop sleep hook: 5 s                                   
                       response; Planned (M3: HTTP/3), its HTTP/3 shard sends one
                       GOAWAY on each of its QUIC connections and closes each once it
                       runs no request, 5 s after its last response at the soonest;
-                      Planned (M3: AI gateway), the going-away signals to long-lived
+                      The going-away signals to long-lived
                       connections, spread uniformly                                     (target)
 25 s                  Drain deadline, 20 s after stop-accepting: remaining work ends
                       with RZ-RT-016 through the Data plane ending protocol             (target)
@@ -296,7 +296,7 @@ gantt
 
 ### Long-lived WebSocket and SSE connections
 
-Long-lived connections never migrate, so they end early with a jittered reconnect signal ([Termination per protocol](../architecture/07-multi-protocol.md#termination-per-protocol)). SSE and AI streams are Planned (M3: AI gateway), gRPC and GraphQL subscriptions Planned (M3: gRPC and GraphQL), WebSocket Planned (M3: WebSocket and SSE) and the MQTT broker Planned (M4); close 1012 is OQ-zero-downtime-upgrades-and-hot-reload-8.
+Long-lived connections never migrate, so they end early with a jittered reconnect signal ([Termination per protocol](../architecture/07-multi-protocol.md#termination-per-protocol)). gRPC and GraphQL subscriptions are Planned (M3: gRPC and GraphQL), WebSocket Planned (M3: WebSocket and SSE) and the MQTT broker Planned (M4); close 1012 is OQ-zero-downtime-upgrades-and-hot-reload-8.
 
 | Traffic | At stop-accepting | Within the 10 s jitter window (target) | At the drain deadline |
 |---|---|---|---|
@@ -400,7 +400,7 @@ Rate Limit      L × a key's admitted rate extra; up to requests for a key
 Token Budget    overspend up to L × reserved tokens per second per key           (hypothesis)
 ```
 
-`noeviction` MUST stay set where limit, Quota or Token Budget keys live, persistence SHOULD stay on for windows over one day, and TLS MUST stay on. `ai.semantic-cache`, Planned (M3: AI gateway), needs vector commands; without them it bypasses under its default `open`, else fails with `RZ-STS-005` (pack 7). Every Node of a Cluster MUST resolve the same State Store ([Cells](../architecture/11-scalability-and-distributed-state.md#cells-and-blast-radius)), so a new `stateStore` value follows the new-Cell row. A rotated `stateStore.url` value of a `file`, `kubernetes` or `vault` secret takes effect at once: the Node opens a new client to the URL it names and moves its calls there ([State client](../architecture/11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes)). A value naming another deployment starts on that deployment's empty counters, one extra limit per open window per key (target), and while the Cell's Nodes resolve different deployments each key's limit applies once per deployment, so rotate every Node of the Cell together, as the [State Store rebuild](04-high-availability-and-disaster-recovery.md#state-store-rebuild) runbook does; an `env` value changes only with a Drain and restart.
+`noeviction` MUST stay set where limit, Quota or Token Budget keys live, persistence SHOULD stay on for windows over one day, and TLS MUST stay on. `ai.semantic-cache` needs vector commands; without them it bypasses under its default `open`, else fails with `RZ-STS-005` (pack 7). Every Node of a Cluster MUST resolve the same State Store ([Cells](../architecture/11-scalability-and-distributed-state.md#cells-and-blast-radius)), so a new `stateStore` value follows the new-Cell row. A rotated `stateStore.url` value of a `file`, `kubernetes` or `vault` secret takes effect at once: the Node opens a new client to the URL it names and moves its calls there ([State client](../architecture/11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes)). A value naming another deployment starts on that deployment's empty counters, one extra limit per open window per key (target), and while the Cell's Nodes resolve different deployments each key's limit applies once per deployment, so rotate every Node of the Cell together, as the [State Store rebuild](04-high-availability-and-disaster-recovery.md#state-store-rebuild) runbook does; an `env` value changes only with a Drain and restart.
 
 ## apiVersion migrations
 

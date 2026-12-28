@@ -195,14 +195,12 @@ type Limits struct {
 	// MaxBufferedBytes is the Node-wide budget for all buffered bodies, decoded values included.
 	// +ruralz:default=512Mi
 	MaxBufferedBytes *ByteSize `json:"maxBufferedBytes,omitempty"`
-	// MaxChunkBytes caps one chunk of a stream: a Server-Sent Event, a WebSocket or gRPC message, a GraphQL event or an LLM chunk. A value set is at least 32Ki and at most 25% of maxBufferedBytes; the default is lowered to that share. Planned (M3: AI gateway).
+	// MaxChunkBytes caps one chunk of a stream: a Server-Sent Event, a WebSocket or gRPC message, a GraphQL event or an LLM chunk. A value set is at least 32Ki and at most 25% of maxBufferedBytes; the default is lowered to that share.
 	// +ruralz:since=2
-	// +ruralz:planned=M3:ai
 	// +ruralz:default=1Mi
 	MaxChunkBytes *ByteSize `json:"maxChunkBytes,omitempty"`
-	// MaxLongLivedPercent is the share of the Node's in-flight units that WebSocket sessions, gRPC streams, Server-Sent Events responses and GraphQL subscriptions may hold together. Planned (M3: AI gateway).
+	// MaxLongLivedPercent is the share of the Node's in-flight units that WebSocket sessions, gRPC streams, Server-Sent Events responses and GraphQL subscriptions may hold together.
 	// +ruralz:since=2
-	// +ruralz:planned=M3:ai
 	// +ruralz:default=50
 	// +ruralz:minimum=1
 	// +ruralz:maximum=100

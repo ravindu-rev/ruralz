@@ -12,11 +12,6 @@ import "github.com/ravindu-rev/ruralz/internal/milestone"
 // kind, Policy type, path and value order.
 func plannedFeatures() []Feature {
 	return []Feature{
-		{Kind: "AIModel", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
-		{Kind: "AIProvider", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
-		{Kind: "Consumer", Path: "spec.quotas[].unit", Value: "currency", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
-		{Kind: "Gateway", Path: "spec.limits.maxChunkBytes", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
-		{Kind: "Gateway", Path: "spec.limits.maxLongLivedPercent", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
 		{Kind: "Gateway", Path: "spec.listeners[].http3", Planned: milestone.Item{Milestone: 3, Track: "http3"}},
 		{Kind: "Gateway", Path: "spec.listeners[].http3AdvertisedPort", Planned: milestone.Item{Milestone: 3, Track: "http3"}},
 		{Kind: "Route", Path: "spec.graphql", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
@@ -28,7 +23,6 @@ func plannedFeatures() []Feature {
 		{Kind: "Upstream", Path: "spec.healthCheck.active.service", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
 		{Kind: "Upstream", Path: "spec.httpVersion", Planned: milestone.Item{Milestone: 3, Track: "http3"}},
 		{Kind: "Upstream", Path: "spec.messaging", Planned: milestone.Item{Milestone: 4}},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "ai", Planned: milestone.Item{Milestone: 3, Track: "ai"}},
 		{Kind: "Upstream", Path: "spec.protocol", Value: "graphql", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
 		{Kind: "Upstream", Path: "spec.protocol", Value: "grpc", Planned: milestone.Item{Milestone: 3, Track: "grpc-graphql"}},
 		{Kind: "Upstream", Path: "spec.protocol", Value: "kafka", Planned: milestone.Item{Milestone: 4}},

@@ -917,15 +917,9 @@ func TestExampleBundlesServed(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantServe := []string{
-		`ai/models.yaml:2:7 error RZ-CFG-040 AIModel/support-chat kind: kind "AIModel" is not served by this release (Planned (M3: AI gateway))`,
-		`ai/providers.yaml:2:7 error RZ-CFG-040 AIProvider/anthropic-prod kind: kind "AIProvider" is not served by this release (Planned (M3: AI gateway))`,
-		`ai/providers.yaml:21:7 error RZ-CFG-040 AIProvider/openai-prod kind: kind "AIProvider" is not served by this release (Planned (M3: AI gateway))`,
-		`policies/common.yaml:65:9 error RZ-CFG-040 Policy/token-budget-partner spec.type: Policy type "ai.token-budget" is not served by this release (Planned (M3: AI gateway))`,
-		`policies/common.yaml:75:9 error RZ-CFG-040 Policy/semantic-cache-support spec.type: Policy type "ai.semantic-cache" is not served by this release (Planned (M3: AI gateway))`,
 		`routes/cart-grpc.yaml:9:7 error RZ-CFG-040 Route/cart-grpc spec.match.grpc: field "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`,
 		`ruralz.yaml:15:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`,
 		`upstreams/services.yaml:42:13 error RZ-CFG-040 Upstream/cart spec.protocol: protocol "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`,
-		`upstreams/services.yaml:55:13 error RZ-CFG-040 Upstream/llm spec.protocol: protocol "ai" is not served by this release (Planned (M3: AI gateway))`,
 	}
 	if got := strings.Split(strings.TrimSuffix(texts(ds), "\n"), "\n"); !slices.Equal(got, wantServe) {
 		t.Errorf("the serve check of the shop-bundle =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantServe, "\n"))
@@ -942,9 +936,8 @@ func TestExampleBundlesServed(t *testing.T) {
 
 // TestProtocolBundlesServed checks that a Node which serves the milestone in
 // progress serves the Bundles of agent traffic, of model traffic and of transcoding
-// in every render, with secretRefs that need no Kubernetes. The Routes to an MCP
-// server and to an A2A agent are Routes like any other, so the release serves those
-// two as well.
+// in every render, with secretRefs that need no Kubernetes. The release serves those
+// of agent and model traffic as well.
 func TestProtocolBundlesServed(t *testing.T) {
 	s := mustSuite(t)
 	preview, err := pipeline.New(pipeline.Options{
@@ -960,8 +953,8 @@ func TestProtocolBundlesServed(t *testing.T) {
 	}{
 		{mcpGatewayBundle, []*pipeline.Pipeline{s.node, preview}},
 		{a2aBundle, []*pipeline.Pipeline{s.node, preview}},
-		{mcpServerBundle, []*pipeline.Pipeline{preview}},
-		{modelComparisonBundle, []*pipeline.Pipeline{preview}},
+		{mcpServerBundle, []*pipeline.Pipeline{s.node, preview}},
+		{modelComparisonBundle, []*pipeline.Pipeline{s.node, preview}},
 		{transcodingBundle, []*pipeline.Pipeline{preview}},
 	} {
 		renders := exampleRenders(t, s, tc.bundle)

@@ -333,28 +333,21 @@ func TestCommittedPlannedIsCurrent(t *testing.T) {
 
 // TestReleasePlanned pins the served-feature table of the release to the
 // RZ-CFG-040 row of docs/architecture/02-configuration-model.md "Error
-// codes": the kinds AIProvider and AIModel; a Consumer quota in currency;
-// the streaming limits, http3 and http3AdvertisedPort of a Gateway; the
-// graphql of a Route and its match.grpc, match.graphql and match.topic; and
-// an Upstream protocol other than http with httpVersion, grpc, graphql,
-// websocket, messaging and the gRPC health check service. Policy types take
-// theirs from the Policy type registry, so none is a row.
+// codes": http3 and http3AdvertisedPort of a Gateway; the graphql of a Route
+// and its match.grpc, match.graphql and match.topic; and an Upstream protocol
+// other than http and ai with httpVersion, grpc, graphql, websocket, messaging
+// and the gRPC health check service. Policy types take theirs from the Policy
+// type registry, so none is a row.
 func TestReleasePlanned(t *testing.T) {
 	rows, err := plannedTable(realInput(t), milestone.Released())
 	if err != nil {
 		t.Fatal(err)
 	}
 	m4 := milestone.Item{Milestone: 4}
-	ai := milestone.Item{Milestone: 3, Track: milestone.AI}
 	grpcGraphQL := milestone.Item{Milestone: 3, Track: milestone.GRPCGraphQL}
 	websocketSSE := milestone.Item{Milestone: 3, Track: milestone.WebSocketSSE}
 	http3 := milestone.Item{Milestone: 3, Track: milestone.HTTP3}
 	want := []feature{
-		{kind: "AIModel", planned: ai},
-		{kind: "AIProvider", planned: ai},
-		{kind: "Consumer", path: "spec.quotas[].unit", value: "currency", planned: ai},
-		{kind: "Gateway", path: "spec.limits.maxChunkBytes", planned: ai},
-		{kind: "Gateway", path: "spec.limits.maxLongLivedPercent", planned: ai},
 		{kind: "Gateway", path: "spec.listeners[].http3", planned: http3},
 		{kind: "Gateway", path: "spec.listeners[].http3AdvertisedPort", planned: http3},
 		{kind: "Route", path: "spec.graphql", planned: grpcGraphQL},
@@ -366,7 +359,6 @@ func TestReleasePlanned(t *testing.T) {
 		{kind: "Upstream", path: "spec.healthCheck.active.service", planned: grpcGraphQL},
 		{kind: "Upstream", path: "spec.httpVersion", planned: http3},
 		{kind: "Upstream", path: "spec.messaging", planned: m4},
-		{kind: "Upstream", path: "spec.protocol", value: "ai", planned: ai},
 		{kind: "Upstream", path: "spec.protocol", value: "graphql", planned: grpcGraphQL},
 		{kind: "Upstream", path: "spec.protocol", value: "grpc", planned: grpcGraphQL},
 		{kind: "Upstream", path: "spec.protocol", value: "kafka", planned: m4},
@@ -379,7 +371,7 @@ func TestReleasePlanned(t *testing.T) {
 		t.Errorf("served-feature table =\n%+v\nwant\n%+v", rows, want)
 	}
 	for _, r := range rows {
-		if r.value == "http" || r.path == "spec.discovery.type" {
+		if r.value == "http" || r.value == "ai" || r.path == "spec.discovery.type" {
 			t.Errorf("row %+v marks a served value", r)
 		}
 	}

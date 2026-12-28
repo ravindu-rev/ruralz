@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document designs differentiator (2), the AI/LLM gateway inside Ruralz Gateway: `AIProvider` and `AIModel`, an OpenAI-compatible façade beside native passthrough ([ADR-0014](../adr/0014-ai-api-surface.md)), model routing with Provider Fallback, token accounting, Token Budgets in tokens or currency, cost attribution, Prompt Cache and Semantic Cache, guardrail hooks, the MCP and A2A stance, `gen_ai` telemetry and data residency routing. Provider-reported usage is authoritative, tokenizer counts are estimates only, and native passthrough edits bytes in place. AI traffic is Planned (M3: AI gateway).
+This document designs differentiator (2), the AI/LLM gateway inside Ruralz Gateway: `AIProvider` and `AIModel`, an OpenAI-compatible façade beside native passthrough ([ADR-0014](../adr/0014-ai-api-surface.md)), model routing with Provider Fallback, token accounting, Token Budgets in tokens or currency, cost attribution, Prompt Cache and Semantic Cache, guardrail hooks, the MCP and A2A stance, `gen_ai` telemetry and data residency routing. Provider-reported usage is authoritative, tokenizer counts are estimates only, and native passthrough edits bytes in place.
 
 ## Scope and non-goals
 
@@ -23,19 +23,19 @@ Per P8 ([Principles](../vision/01-vision-and-positioning.md#principles)), AI tra
 
 | Capability | Mechanism | Milestone |
 |---|---|---|
-| Façade (Chat Completions, embeddings, models) and native passthrough, streaming | `ai.surface` | Planned (M3: AI gateway) |
+| Façade (Chat Completions, embeddings, models) and native passthrough, streaming | `ai.surface` | M3: AI gateway |
 | Façade Responses API; native Bedrock InvokeModel | `ai.surface` | Planned (M4) |
-| Several models in one response | `composition` steps that call `ai` Upstreams ([Several models in one Route](#several-models-in-one-route)) | Planned (M3: AI gateway) |
-| Model routing and Provider Fallback | `strategy`, `candidates` | Planned (M3: AI gateway) |
-| Token accounting; Token Budgets in tokens or currency, per Consumer or shared; Rate Limits and Quotas | `tokenEstimate`, `ruralz ai calibrate`, `ai.token-budget`, `ratelimit`, `quota` | Planned (M3: AI gateway) |
-| Cost tracking and attribution | `pricing`, `ruralz ai cost` | Planned (M3: AI gateway) |
-| Prompt Cache passthrough and Semantic Cache | `cache.prompt`, `ai.semantic-cache` | Planned (M3: AI gateway) |
-| Guardrail hooks | `ai.guardrail` with pattern, deny-list and provider moderation detectors; `plugin` Policies | Planned (M3: AI gateway) |
+| Several models in one response | `composition` steps that call `ai` Upstreams ([Several models in one Route](#several-models-in-one-route)) | M3: AI gateway |
+| Model routing and Provider Fallback | `strategy`, `candidates` | M3: AI gateway |
+| Token accounting; Token Budgets in tokens or currency, per Consumer or shared; Rate Limits and Quotas | `tokenEstimate`, `ruralz ai calibrate`, `ai.token-budget`, `ratelimit`, `quota` | M3: AI gateway |
+| Cost tracking and attribution | `pricing`, `ruralz ai cost` | M3: AI gateway |
+| Prompt Cache passthrough and Semantic Cache | `cache.prompt`, `ai.semantic-cache` | M3: AI gateway |
+| Guardrail hooks | `ai.guardrail` with pattern, deny-list and provider moderation detectors; `plugin` Policies | M3: AI gateway |
 | Guardrail detectors that call other services | Remote calls from a Plugin | Not planned: waits for OQ-wasm-plugin-system-5 option (b) |
-| MCP gateway and MCP Server | Routes, Policies; `ai.mcp` | Planned (M3: AI gateway) |
+| MCP gateway and MCP Server | Routes, Policies; `ai.mcp` | M3: AI gateway |
 | A2A-aware gateway | Routes, Policies | Planned (M5) |
-| `gen_ai` telemetry, AI metrics, opt-in content capture | OpenTelemetry ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)); `captureContent` | Planned (M3: AI gateway) |
-| Data residency routing; callers kept apart on a shared provider account | `region`, `allowedRegions`, candidate `when`; a `prompt_cache_key` per caller and tagged stored IDs ([Shared provider accounts](#shared-provider-accounts)) | Planned (M3: AI gateway) |
+| `gen_ai` telemetry, AI metrics, opt-in content capture | OpenTelemetry ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)); `captureContent` | M3: AI gateway |
+| Data residency routing; callers kept apart on a shared provider account | `region`, `allowedRegions`, candidate `when`; a `prompt_cache_key` per caller and tagged stored IDs ([Shared provider accounts](#shared-provider-accounts)) | M3: AI gateway |
 
 ## Unified API
 
@@ -312,7 +312,7 @@ flowchart LR
 
 ## AIProvider, AIModel and dialect translation matrix
 
-An `AIProvider` is one provider account (`dialect`, `baseUrl`, `credentials`, `allowedBetas`, `region`, `tokenEstimate`, `pricing`). An `AIModel` maps a virtual model to ordered `candidates` (`provider`, `model`, `weight`, `when`) under a `strategy`, with `limits`, `allowedRegions`, `contentPolicyFallback`, `captureContent` and `cache` ([AIModel](02-configuration-model.md#aimodel)). Both kinds and `ruralz ai models` are Planned (M3: AI gateway). Wire facts per dialect:
+An `AIProvider` is one provider account (`dialect`, `baseUrl`, `credentials`, `allowedBetas`, `region`, `tokenEstimate`, `pricing`). An `AIModel` maps a virtual model to ordered `candidates` (`provider`, `model`, `weight`, `when`) under a `strategy`, with `limits`, `allowedRegions`, `contentPolicyFallback`, `captureContent` and `cache` ([AIModel](02-configuration-model.md#aimodel)). Wire facts per dialect:
 
 | `dialect` | Streaming | Usage fields | Prompt-cache support | Façade translation | Source |
 |---|---|---|---|---|---|
@@ -459,7 +459,7 @@ A client cap above `limits.maxOutputTokens` is lowered, never refused, and the c
 - counts input that a client of the native `openai` embeddings sends as token IDs by their number, which no ratio scales either;
 - sets E to `limits.maxInputTokens` when a part is by reference ([Uninspected input](#uninspected-input) lists them), since the Node cannot see its size; a model that leaves that limit unset refuses such a request with `RZ-AI-002` on a Route with `ai.token-budget`, and on any other its parts by reference count nothing.
 
-**Calibration.** `ruralz ai calibrate`, Planned (M3: AI gateway), measures the ratios off the request path. For each candidate model it divides the count the provider's own endpoint gives for sample text, sent as one user message, by the `o200k_base` count, and prints the `tokenEstimate` to author, each ratio rounded up to two decimals ([AI verbs in detail](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)). Prose, code and other languages give different ratios, so `--prompts FILE` measures on the operator's own text instead of the sample the CLI carries; the CLI then sends that text to every provider it measures. Until a Bundle carries measured ratios, budgets over other dialects than `openai` can overshoot: Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)).
+**Calibration.** `ruralz ai calibrate` measures the ratios off the request path. For each candidate model it divides the count the provider's own endpoint gives for sample text, sent as one user message, by the `o200k_base` count, and prints the `tokenEstimate` to author, each ratio rounded up to two decimals ([AI verbs in detail](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)). Prose, code and other languages give different ratios, so `--prompts FILE` measures on the operator's own text instead of the sample the CLI carries; the CLI then sends that text to every provider it measures. Until a Bundle carries measured ratios, budgets over other dialects than `openai` can overshoot: Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)).
 
 | `dialect` | Count endpoint | Count | Source |
 |---|---|---|---|
@@ -672,7 +672,7 @@ cost = ( inputTokens                   x inputPerMillionTokens
 
 **Versioning.** `pricing.version` is required with `pricing`; a price change is a new Revision whose `ruralz bundle diff` carries impact `ai`. A usage record carries the `AIProvider`, `pricing.version`, currency, provider model and tokens of each attempt, and the access log record around it the Revision, so re-pricing is offline. No Revington service supplies prices.
 
-**Attribution.** Usage records carry `AIModel`, provider, provider model and currency, and the access log record that holds them Consumer, Tier, Route and Revision ([Usage in the access log](10-observability.md#usage-in-the-access-log)); metrics omit Consumer. `ruralz ai cost`, Planned (M3: AI gateway), adds up the usage records in JSON access logs or in an OpenTelemetry log export, and a Node logs every request with AI usage, whatever `accessLog.when` selects ([Access logs](10-observability.md#access-logs)). Embedding and moderation calls are usage records of their own `AIProvider`, priced like any other and never charged to a Token Budget. Unpriced requests still record usage and increment `ruralz_ai_unpriced_requests_total`.
+**Attribution.** Usage records carry `AIModel`, provider, provider model and currency, and the access log record that holds them Consumer, Tier, Route and Revision ([Usage in the access log](10-observability.md#usage-in-the-access-log)); metrics omit Consumer. `ruralz ai cost` adds up the usage records in JSON access logs or in an OpenTelemetry log export, and a Node logs every request with AI usage, whatever `accessLog.when` selects ([Access logs](10-observability.md#access-logs)). Embedding and moderation calls are usage records of their own `AIProvider`, priced like any other and never charged to a Token Budget. Unpriced requests still record usage and increment `ruralz_ai_unpriced_requests_total`.
 
 ## Prompt caching and semantic caching
 
@@ -943,10 +943,10 @@ MCP and A2A are agent traffic over HTTP (JSON-RPC, SSE), so P7 and P8 apply: Rou
 
 | Capability | Ruralz plan | Milestone |
 |---|---|---|
-| MCP gateway | Streamable HTTP and SSE servers behind Routes and `http` Upstreams; auth Policies; `authz.cel` allow lists; for servers that keep sessions, affinity through `ring-hash` on `consumer.name` ([Sessions and affinity](#mcp-server)) | Planned (M3: AI gateway) |
-| MCP Server: tools generated from existing Routes | An `ai.mcp` Policy on its own Route ([MCP Server](#mcp-server)) | Planned (M3: AI gateway) |
+| MCP gateway | Streamable HTTP and SSE servers behind Routes and `http` Upstreams; auth Policies; `authz.cel` allow lists; for servers that keep sessions, affinity through `ring-hash` on `consumer.name` ([Sessions and affinity](#mcp-server)) | M3: AI gateway |
+| MCP Server: tools generated from existing Routes | An `ai.mcp` Policy on its own Route ([MCP Server](#mcp-server)) | M3: AI gateway |
 | stdio MCP servers | A network gateway does not spawn local processes | Not planned |
-| A2A traffic as plain HTTP and SSE | Ordinary Routes | Planned (M3: AI gateway) |
+| A2A traffic as plain HTTP and SSE | Ordinary Routes | M3: AI gateway |
 | A2A-aware gateway | Agent cards, per-skill authorization, usage attribution | Planned (M5) |
 
 `examples/mcp-gateway-bundle/policies/mcp-tool-allowlist.yaml`, the tools that a Consumer may call:
@@ -974,7 +974,7 @@ The Node changes no message: bodies, `Mcp-*` and `A2A-*` header fields and the e
 
 ### MCP Server
 
-An `ai.mcp` Policy, Planned (M3: AI gateway), turns one Route into an MCP Server whose tools are existing Routes. It points each tool at a Route rather than at a separately declared schema and workflow, so every call runs that Route's Policies.
+An `ai.mcp` Policy turns one Route into an MCP Server whose tools are existing Routes. It points each tool at a Route rather than at a separately declared schema and workflow, so every call runs that Route's Policies.
 
 | Registry column | Value |
 |---|---|

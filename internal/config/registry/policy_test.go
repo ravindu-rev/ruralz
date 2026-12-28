@@ -9,6 +9,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -312,30 +313,33 @@ func TestEffectiveFailureMode(t *testing.T) {
 // TestCheckServed: a Policy of an unserved type is RZ-CFG-040 at spec.type
 // naming its milestone; served and unknown types yield nothing.
 func TestCheckServed(t *testing.T) {
-	reg := New()
-	for _, e := range reg.Entries() {
-		p := policy("pol", e.Type)
-		d, bad := reg.CheckServed(p)
-		if bad == e.Served {
-			t.Errorf("%s: CheckServed = %v, served %v", e.Type, bad, e.Served)
-			continue
-		}
-		if bad {
-			wantDiag(t, d, CodeUnserved, "pol", "spec.type")
-			if w := `Policy type "` + string(e.Type) + `" is not served by this release (` + e.Planned.Tag() + `)`; d.Message != w {
-				t.Errorf("message = %q, want %q", d.Message, w)
+	// older is a build of M2, which serves no track of M3.
+	older := NewFor(milestone.Serving{Release: 2})
+	for _, reg := range []*Registry{New(), older} {
+		for _, e := range reg.Entries() {
+			p := policy("pol", e.Type)
+			d, bad := reg.CheckServed(p)
+			if bad == e.Served {
+				t.Errorf("%s: CheckServed = %v, served %v", e.Type, bad, e.Served)
+				continue
+			}
+			if bad {
+				wantDiag(t, d, CodeUnserved, "pol", "spec.type")
+				if w := `Policy type "` + string(e.Type) + `" is not served by this release (` + e.Planned.Tag() + `)`; d.Message != w {
+					t.Errorf("message = %q, want %q", d.Message, w)
+				}
 			}
 		}
-	}
-	if _, bad := reg.CheckServed(policy("pol", "rateLimit")); bad {
-		t.Error("CheckServed reported an unknown type; the schema owns it")
+		if _, bad := reg.CheckServed(policy("pol", "rateLimit")); bad {
+			t.Error("CheckServed reported an unknown type; the schema owns it")
+		}
 	}
 	for typ, tag := range map[v1alpha1.PolicyType]string{
 		v1alpha1.PolicyTypeAIGuardrail:       "Planned (M3: AI gateway)",
 		v1alpha1.PolicyTypeAIMCP:             "Planned (M3: AI gateway)",
 		v1alpha1.PolicyTypeValidationGraphQL: "Planned (M3: gRPC and GraphQL)",
 	} {
-		d, bad := reg.CheckServed(policy("guard", typ))
+		d, bad := older.CheckServed(policy("guard", typ))
 		if !bad {
 			t.Errorf("%s: CheckServed reports nothing, want RZ-CFG-040", typ)
 			continue

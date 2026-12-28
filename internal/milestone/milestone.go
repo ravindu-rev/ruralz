@@ -38,7 +38,7 @@ const Last = 5
 // exited returns the tracks of the milestone in progress that have exited.
 // The change that adds one removes its markers and document tags; when the
 // milestone exits, Release names it and the list is empty again.
-func exited() []Track { return nil }
+func exited() []Track { return []Track{AI} }
 
 // Track is the slug of a track of a milestone that exits per track; ""
 // names none.

@@ -28,8 +28,7 @@ const (
 	// UpstreamProtocolMQTT is Planned (M4).
 	// +ruralz:planned=M4
 	UpstreamProtocolMQTT UpstreamProtocol = "mqtt"
-	// UpstreamProtocolAI is Planned (M3: AI gateway).
-	// +ruralz:planned=M3:ai
+	// UpstreamProtocolAI serves the models of AIModel resources.
 	UpstreamProtocolAI UpstreamProtocol = "ai"
 )
 
@@ -103,7 +102,7 @@ type UpstreamSpec struct {
 	// Messaging applies to kafka, nats and mqtt only. Planned (M4).
 	// +ruralz:planned=M4
 	Messaging *Messaging `json:"messaging,omitempty"`
-	// AI applies to protocol ai only; its models replace endpoints. Planned (M3: AI gateway).
+	// AI applies to protocol ai only; its models replace endpoints.
 	// +ruralz:impact=ai
 	AI *UpstreamAI `json:"ai,omitempty"`
 	// Policies attaches upstream-leg Policies in authored order.
@@ -361,7 +360,7 @@ const (
 	AISurfaceNative AISurface = "native"
 )
 
-// UpstreamAI configures an ai Upstream. Planned (M3: AI gateway).
+// UpstreamAI configures an ai Upstream.
 type UpstreamAI struct {
 	// Surface is openai or native.
 	Surface *AISurface `json:"surface,omitempty"`

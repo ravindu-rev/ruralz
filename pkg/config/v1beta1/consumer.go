@@ -115,8 +115,7 @@ const (
 	QuotaUnitRequests QuotaUnit = "requests"
 	// QuotaUnitTokens counts LLM input plus output tokens.
 	QuotaUnitTokens QuotaUnit = "tokens"
-	// QuotaUnitCurrency counts the cost of LLM usage in one currency. Planned (M3: AI gateway).
-	// +ruralz:planned=M3:ai
+	// QuotaUnitCurrency counts the cost of LLM usage in one currency.
 	QuotaUnitCurrency QuotaUnit = "currency"
 )
 

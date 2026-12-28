@@ -80,7 +80,7 @@ spec:
                       anyOf:
                         - type: integer
                         - type: string
-                      description: "MaxChunkBytes caps one chunk of a stream: a Server-Sent Event, a WebSocket or gRPC message, a GraphQL event or an LLM chunk. A value set is at least 32Ki and at most 25% of maxBufferedBytes; the default is lowered to that share. Planned (M3: AI gateway). Default: 1048576."
+                      description: "MaxChunkBytes caps one chunk of a stream: a Server-Sent Event, a WebSocket or gRPC message, a GraphQL event or an LLM chunk. A value set is at least 32Ki and at most 25% of maxBufferedBytes; the default is lowered to that share. Default: 1048576."
                       minimum: 0
                       pattern: "^[0-9]+(\\.[0-9]+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)$|^[0-9]+$"
                       x-kubernetes-int-or-string: true
@@ -89,7 +89,7 @@ spec:
                       minimum: 1
                       type: integer
                     maxLongLivedPercent:
-                      description: "MaxLongLivedPercent is the share of the Node's in-flight units that WebSocket sessions, gRPC streams, Server-Sent Events responses and GraphQL subscriptions may hold together. Planned (M3: AI gateway). Default: 50."
+                      description: "MaxLongLivedPercent is the share of the Node's in-flight units that WebSocket sessions, gRPC streams, Server-Sent Events responses and GraphQL subscriptions may hold together. Default: 50."
                       maximum: 100
                       minimum: 1
                       type: integer
@@ -886,7 +886,7 @@ spec:
               description: "UpstreamSpec is the spec of an Upstream. Endpoints are required unless discovery is set or protocol is ai."
               properties:
                 ai:
-                  description: "AI applies to protocol ai only; its models replace endpoints. Planned (M3: AI gateway)."
+                  description: "AI applies to protocol ai only; its models replace endpoints."
                   properties:
                     models:
                       description: "Models are the AIModels this Upstream serves."
@@ -2107,7 +2107,7 @@ spec:
                   type: string
               type: object
             spec:
-              description: "AIProviderSpec is the spec of an AIProvider. Planned (M3: AI gateway)."
+              description: "AIProviderSpec is the spec of an AIProvider."
               properties:
                 allowedBetas:
                   description: "AllowedBetas are the values a client may send in the provider's beta header, anthropic-beta or OpenAI-Beta, behind ai.surface native; the Node removes any other. Dialects anthropic and openai only."
@@ -2681,7 +2681,7 @@ spec:
                   type: string
               type: object
             spec:
-              description: "AIModelSpec is the spec of an AIModel. Planned (M3: AI gateway)."
+              description: "AIModelSpec is the spec of an AIModel."
               properties:
                 allowedRegions:
                   description: "AllowedRegions are the Regions that may process the model's data, each 1 to 63 characters from [a-z0-9-]: the region of every candidate, embedding and moderation provider (RZ-CFG-059), and the Node's RURALZ_REGION (RZ-AI-015); without it no Region is checked."

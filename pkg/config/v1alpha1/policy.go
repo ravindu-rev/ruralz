@@ -52,13 +52,13 @@ const (
 	PolicyTypeAuthUpstreamOAuth2 PolicyType = "auth.upstream-oauth2"
 	// PolicyTypeAuthUpstreamSigV4 signs upstream requests with AWS SigV4.
 	PolicyTypeAuthUpstreamSigV4 PolicyType = "auth.upstream-sigv4"
-	// PolicyTypeAITokenBudget enforces a Token Budget. Planned (M3: AI gateway).
+	// PolicyTypeAITokenBudget enforces a Token Budget.
 	PolicyTypeAITokenBudget PolicyType = "ai.token-budget"
-	// PolicyTypeAISemanticCache is the Semantic Cache. Planned (M3: AI gateway).
+	// PolicyTypeAISemanticCache is the Semantic Cache.
 	PolicyTypeAISemanticCache PolicyType = "ai.semantic-cache"
-	// PolicyTypeAIGuardrail runs guardrail hooks. Planned (M3: AI gateway).
+	// PolicyTypeAIGuardrail runs guardrail hooks.
 	PolicyTypeAIGuardrail PolicyType = "ai.guardrail"
-	// PolicyTypeAIMCP serves existing Routes as the tools of an MCP Server. Planned (M3: AI gateway).
+	// PolicyTypeAIMCP serves existing Routes as the tools of an MCP Server.
 	PolicyTypeAIMCP PolicyType = "ai.mcp"
 	// PolicyTypePlugin runs a WASM Plugin.
 	PolicyTypePlugin PolicyType = "plugin"

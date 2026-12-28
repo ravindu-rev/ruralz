@@ -78,6 +78,16 @@ var previewToolchain = sync.OnceValues(func() (*toolchain, error) {
 	return newToolchain(c, m3())
 })
 
+// olderToolchain is sharedToolchain for a build of M2, which serves no track
+// of M3.
+var olderToolchain = sync.OnceValues(func() (*toolchain, error) {
+	c, err := cel.New()
+	if err != nil {
+		return nil, err
+	}
+	return newToolchain(c, milestone.Serving{Release: 2})
+})
+
 // newToolchain returns the pipeline and CEL compiler of a build that serves
 // what s says. It runs no offline checks of the Policy types: the fake
 // Factories decide what a Build refuses.

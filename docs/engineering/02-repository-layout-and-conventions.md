@@ -538,7 +538,7 @@ Markers on a type declaration apply to its definition; markers on a field apply 
 
 ### Release milestone and tracks
 
-`internal/milestone` decides what a release serves. Its constant `Release` (2 in this release) is the newest milestone the release serves, all of it. M3 exits per track ([M3 exit criteria](../roadmap/01-roadmap-and-milestones.md#m3-exit-criteria)), so a release can serve some M3 items while others stay Planned. A list beside `Release`, empty in this release, therefore holds the slugs of the exited tracks:
+`internal/milestone` decides what a release serves. Its constant `Release` (2 in this release) is the newest milestone the release serves, all of it. M3 exits per track ([M3 exit criteria](../roadmap/01-roadmap-and-milestones.md#m3-exit-criteria)), so a release can serve some M3 items while others stay Planned. A list beside `Release`, `ai` alone in this release, therefore holds the slugs of the exited tracks:
 
 | Track | Slug | Marker | Document tag |
 |---|---|---|---|

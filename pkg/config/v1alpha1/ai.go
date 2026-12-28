@@ -22,8 +22,7 @@ const (
 	AIDialectOllama AIDialect = "ollama"
 )
 
-// AIProviderSpec is the spec of an AIProvider. Planned (M3: AI gateway).
-// +ruralz:planned=M3:ai
+// AIProviderSpec is the spec of an AIProvider.
 // +ruralz:requiredIf=baseUrl,dialect=ollama
 // +ruralz:requiredIf=credentials,dialect=openai
 // +ruralz:requiredIf=credentials,dialect=anthropic
@@ -247,8 +246,7 @@ const (
 	AIModelStrategyFallback AIModelStrategy = "fallback"
 )
 
-// AIModelSpec is the spec of an AIModel. Planned (M3: AI gateway).
-// +ruralz:planned=M3:ai
+// AIModelSpec is the spec of an AIModel.
 type AIModelSpec struct {
 	// Strategy selects among candidates.
 	// +ruralz:required

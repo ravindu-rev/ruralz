@@ -103,6 +103,9 @@ func TestRegistryIsValid(t *testing.T) {
 // command table that carry no Planned tag of their own.
 func runnablePaths() [][]string {
 	return [][]string{
+		{"ai", "calibrate"},
+		{"ai", "cost"},
+		{"ai", "models"},
 		{"bundle", "audit"},
 		{"bundle", "build"},
 		{"bundle", "diff"},
@@ -170,7 +173,8 @@ func TestRegistryRunsTheReleasedCommands(t *testing.T) {
 
 // TestPreviewRunsTheBuiltCommands pins what a build that serves the
 // milestone in progress runs beside the released commands: every command of
-// it that is built. The table stays valid with them.
+// it that is built, none while the release runs them all. The table stays
+// valid with them.
 func TestPreviewRunsTheBuiltCommands(t *testing.T) {
 	specs := registry(testOptions(), milestone.Preview())
 	if err := command.Check(specs); err != nil {
@@ -182,8 +186,8 @@ func TestPreviewRunsTheBuiltCommands(t *testing.T) {
 			built = append(built, s.Name())
 		}
 	}
-	if want := []string{"ai calibrate", "ai cost", "ai models"}; !slices.Equal(built, want) {
-		t.Errorf("the preview build runs %q beside the released commands, want %q", built, want)
+	if len(built) > 0 {
+		t.Errorf("the preview build runs %q beside the released commands, want none", built)
 	}
 }
 
@@ -461,7 +465,7 @@ func TestGoldenHelp(t *testing.T) {
 		forms [][]string
 	}
 	cases := []form{{"root", [][]string{{"--help"}, {"-h"}, {"help"}}}}
-	for _, noun := range []string{"bundle", "control", "dev", "node", "plugin", "rollout", "trust"} {
+	for _, noun := range []string{"ai", "bundle", "control", "dev", "node", "plugin", "rollout", "trust"} {
 		cases = append(cases, form{noun, [][]string{{noun, "--help"}, {"help", noun}}})
 	}
 	for _, p := range runnablePaths() {
@@ -517,13 +521,6 @@ func TestPlannedCommands(t *testing.T) {
 		}
 		if strings.Contains(root, "  "+s.Name()+" ") {
 			t.Errorf("the root help lists the Planned %s", s.Name())
-		}
-	}
-	for noun, tag := range map[string]string{"ai": "Planned (M3: AI gateway)"} {
-		r := execute(t, o, "linux", noun)
-		want := "ruralz " + noun + " is " + tag + " and not in this build\n"
-		if r.code != ExitNoResult || r.stderr != want {
-			t.Errorf("ruralz %s = exit %d, stderr %q; want 2 and %q", noun, r.code, r.stderr, want)
 		}
 	}
 }
@@ -701,7 +698,7 @@ func TestVersionUsage(t *testing.T) {
 }
 
 // TestCompletionCoversRegistry: the script of each shell holds every noun,
-// verb and flag of the runnable commands, and no verb of a Planned noun.
+// verb and flag of the runnable commands.
 func TestCompletionCoversRegistry(t *testing.T) {
 	o := testOptions()
 	specs := Registry(o)
@@ -722,37 +719,6 @@ func TestCompletionCoversRegistry(t *testing.T) {
 			for _, f := range command.FlagSpecsOf(s) {
 				if !strings.Contains(r.stdout, f.Name) {
 					t.Errorf("%s script lacks --%s of %s", sh, f.Name, s.Name())
-				}
-			}
-		}
-		for _, planned := range []string{"cost", "models", "calibrate"} {
-			if strings.Contains(r.stdout, planned) {
-				t.Errorf("%s script completes the Planned ruralz ai %s", sh, planned)
-			}
-		}
-	}
-}
-
-// TestCompletionOfThePreview: a build that serves the milestone in progress
-// completes the commands of it that are built, with their flags.
-func TestCompletionOfThePreview(t *testing.T) {
-	specs := registry(testOptions(), milestone.Preview())
-	for _, sh := range completion.ShellNames() {
-		r := executeOf(t, specs, "linux", "completion", sh)
-		if r.code != ExitOK || r.stderr != "" {
-			t.Fatalf("completion %s = exit %d, stderr %q", sh, r.code, r.stderr)
-		}
-		for _, s := range specs {
-			if s.New == nil || s.Path[0] != "ai" {
-				continue
-			}
-			words := slices.Clone(s.Path)
-			for _, f := range command.FlagSpecsOf(s) {
-				words = append(words, f.Name)
-			}
-			for _, w := range words {
-				if !strings.Contains(r.stdout, w) {
-					t.Errorf("the %s script lacks %q of ruralz %s", sh, w, s.Name())
 				}
 			}
 		}

@@ -35,8 +35,8 @@ Accepted costs: `net/http` and `quic-go` allocate more than fasthttp (hypothesis
 | Ruralz Gateway | Stateless data plane; each process is a Node (`node.id`, a ULID) | `ruralzd`, `ghcr.io/ravindu-rev/ruralzd` | 8080 HTTP, 8443 TLS (plus UDP 8443 for HTTP/3, Planned (M3: HTTP/3)), 9901 admin | Yes | HTTP/3 Planned (M3: HTTP/3) |
 | Ruralz Control | Optional control plane: Revisions, Rollouts, RBAC, audit log, Drift detection | `ruralz-control`, `ghcr.io/ravindu-rev/ruralz-control` | 8090 REST API and Ruralz Console, 8091 Control Stream (mTLS, Nodes dial), 8092 Raft peer transport (mTLS), 8093 CRD conversion webhook, Planned (M3), 9902 admin | No | |
 | Ruralz Console | React and TypeScript SPA in `ruralz-control` | Served at `/console` | 8090 | No | |
-| `ruralz` CLI | `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control` and `test` commands | `ruralz` | None | No | `ai` Planned (M3: AI gateway), per command in pack 9 |
-| State Store | Rate Limits, Quotas, Response Cache; Token Budgets, Semantic Cache Planned (M3: AI gateway) | `memory` (single Node) or `redis` (Redis, Valkey, Dragonfly over RESP3) | Operator-defined | Stateful Policies only | |
+| `ruralz` CLI | `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control` and `test` commands | `ruralz` | None | No | |
+| State Store | Rate Limits, Quotas, Response Cache, Token Budgets, Semantic Cache | `memory` (single Node) or `redis` (Redis, Valkey, Dragonfly over RESP3) | Operator-defined | Stateful Policies only | |
 | Control Store | Raft metadata (Rollout plans, Environments, Clusters, Enrollment, RBAC) plus digest-addressed Revision content and audit segments | Embedded `hashicorp/raft` with `raft-boltdb/v2` on bbolt; `postgres` optional, Planned (M4) ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) | 8092 between replicas | No | |
 
 Revision content and hash-chained audit segments reach a replica quorum before the Raft entry referencing their digest; Raft entries stay under 1 MiB (target), and `ruralz control backup` covers all of it. The dedicated peer port 8092 keeps Nodes off peer traffic (pack 8.4). [Control plane and GitOps](04-control-plane-and-gitops.md) owns the mechanism.
@@ -136,7 +136,7 @@ flowchart TB
 
 | Part | Responsibility | Hot-path rule |
 |---|---|---|
-| Listeners | HTTP/1.1, HTTP/2; SSE Planned (M3: AI gateway); gRPC via `connectrpc.com/connect` Planned (M3: gRPC and GraphQL); WebSocket Planned (M3: WebSocket and SSE); HTTP/3 (`quic-go`, off in FIPS builds) Planned (M3: HTTP/3) | Reads only the snapshot pointer |
+| Listeners | HTTP/1.1, HTTP/2, SSE; gRPC via `connectrpc.com/connect` Planned (M3: gRPC and GraphQL); WebSocket Planned (M3: WebSocket and SSE); HTTP/3 (`quic-go`, off in FIPS builds) Planned (M3: HTTP/3) | Reads only the snapshot pointer |
 | Router | Matches a request to a Route | Prebuilt per Revision; span `ruralz.route.match` |
 | Filter Chain executor | Runs the Route's pre-resolved Filters and Plugins | Built at compile time; span `ruralz.filter.<name>` |
 | Plugin host | wazero, `ruralz.plugin.v1`, Capabilities, instance pools | Never compiles or instantiates; an exhausted pool rejects with `RZ-PLG-<NNN>` after a brief wait |
@@ -149,9 +149,9 @@ flowchart TB
 | Differentiator | Owning architecture document | Milestone |
 |---|---|---|
 | (1) WASM plugin system | [WASM plugin system](05-wasm-plugin-system.md) | proxy-wasm adapter Planned (M4) |
-| (2) AI/LLM gateway | [AI/LLM gateway](06-ai-llm-gateway.md) | Planned (M3: AI gateway) |
+| (2) AI/LLM gateway | [AI/LLM gateway](06-ai-llm-gateway.md) | M3: AI gateway |
 | (3) built-in control plane + GitOps | [Control plane and GitOps](04-control-plane-and-gitops.md) | |
-| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE Planned (M3: AI gateway); gRPC, GraphQL Planned (M3: gRPC and GraphQL); WebSocket Planned (M3: WebSocket and SSE); HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) |
+| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE M3; gRPC, GraphQL Planned (M3: gRPC and GraphQL); WebSocket Planned (M3: WebSocket and SSE); HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) |
 
 ## Request lifecycle
 
@@ -249,7 +249,7 @@ A Route carries a global Rate Limit (pack 8.8): a local token bucket at a per-No
 
 ### Streaming and AI traffic
 
-An AI Route resolves a virtual `AIModel` to `AIProvider` candidates in `onRoute`. A Token Budget (pack 8.9, [ADR-0014](../adr/0014-ai-api-surface.md)) writes the output cap C (the smaller of the client's `max_tokens` and `limits.maxOutputTokens`) into the upstream request and, in `onRequestBody`, atomically reserves estimated input plus C only if the remaining budget covers it. In `onChunk` it counts output tokens locally and ends the stream once the count passes C by more than 10% (target); local counts are never billed. `onLog` settles asynchronously from provider-reported usage, or charges the reservation for an attempt that lost its usage. AI traffic is Planned (M3: AI gateway).
+An AI Route resolves a virtual `AIModel` to `AIProvider` candidates in `onRoute`. A Token Budget (pack 8.9, [ADR-0014](../adr/0014-ai-api-surface.md)) writes the output cap C (the smaller of the client's `max_tokens` and `limits.maxOutputTokens`) into the upstream request and, in `onRequestBody`, atomically reserves estimated input plus C only if the remaining budget covers it. In `onChunk` it counts output tokens locally and ends the stream once the count passes C by more than 10% (target); local counts are never billed. `onLog` settles asynchronously from provider-reported usage, or charges the reservation for an attempt that lost its usage.
 
 ## Configuration lifecycle
 
@@ -483,7 +483,7 @@ flowchart LR
 | TB-9 | Operators to admin ports 9901 and 9902 | 9901 and 9902 bind all interfaces for kubelet probes, 9901 binding loopback only under `RURALZ_BIND_LOOPBACK`; only `/healthz` and `/readyz` MAY be unauthenticated, and the rest MUST require a token or mTLS on every interface, loopback included ([Admin ports](08-security-and-identity.md#admin-ports)); `/tap` redacts credentials; `/config/dump` omits resolved secrets | Deny by default |
 | TB-10 | Node to IdP and JWKS | TLS with server verification; pinned issuer | Cached keys until expiry, then fail closed |
 | TB-11 | Ruralz Control to Control Store | mTLS between Raft replicas on 8092, Node certificates rejected; a replica without a peer certificate redeems a one-time `admin` join token in `Join` over server-authenticated TLS with the peer CA the token pins; TLS for `postgres` | Quorum loss stops writes only |
-| TB-12 | Nodes and Ruralz Control to OpenTelemetry collector; Ruralz Control to the metrics store of external Rollout gates | TLS; no secrets in telemetry, and prompts and completions only where an `AIModel` opts in, Planned (M3: AI gateway) ([Content capture](10-observability.md#content-capture)); the metrics store's bearer token from process configuration | Drop on failure; a gate without a value pauses its Rollout |
+| TB-12 | Nodes and Ruralz Control to OpenTelemetry collector; Ruralz Control to the metrics store of external Rollout gates | TLS; no secrets in telemetry, and prompts and completions only where an `AIModel` opts in ([Content capture](10-observability.md#content-capture)); the metrics store's bearer token from process configuration | Drop on failure; a gate without a value pauses its Rollout |
 | TB-13 | Regional Ruralz Control to Ruralz Control | Mutual TLS; role: OQ-system-overview-16 | Region keeps serving |
 | TB-14 | Ruralz Control leader to the audit sink (audit export) | Committed, hash-chained audit entries through the leader's dedicated OTLP log exporter, apart from TB-12's telemetry; durable and at least once, retried from the Control Store ([Observability](10-observability.md#control-plane-observability)) | Lags on failure, never drops |
 

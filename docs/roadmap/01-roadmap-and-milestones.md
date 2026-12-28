@@ -17,7 +17,6 @@ Codes by owner:
 | SM-n success metrics; P1 to P10 principles | [Vision](../vision/01-vision-and-positioning.md#success-metrics) |
 | TB-n trust boundaries | [System overview](../architecture/01-system-overview.md#trust-boundaries) |
 | Topology T1 to T10 | [Deployment topologies](../operations/01-deployment-topologies.md#topology-catalog) |
-| Threat T13, T20 | [Security and identity](../architecture/08-security-and-identity.md#threat-model-and-trust-boundaries) |
 | Objective O8 | [Observability](../architecture/10-observability.md#observability-principles) |
 
 ## M3 AI gateway, gRPC, GraphQL, WebSocket and SSE
@@ -28,19 +27,16 @@ Pack name: **M3** AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3. M3 delivers differe
 
 | Area | Planned (M3) items |
 |---|---|
-| AI/LLM gateway | `AIProvider`, `AIModel`, `protocol: ai`; OpenAI-compatible façade (Chat Completions, embeddings, models) and native passthrough, streaming ([ADR-0014](../adr/0014-ai-api-surface.md)): surface decoder, native edits, usage, credentials; model routing, Provider Fallback, on content policy too where a model opts in, and load balancing; `AIModel.spec.candidates[].when`; callers kept apart on a shared provider account; several models in one Route |
-| AI Policies and tools | Token accounting, Token Budgets (`ai.token-budget`) in tokens and in currency, for a Consumer or a shared key, Rate Limits and Quotas, token-based limits in LLM input plus output tokens; `ai.semantic-cache`; Prompt Cache; `ai.guardrail` guardrail hooks; cost tracking and attribution with `ruralz ai cost` and `ruralz ai models`; MCP gateway and MCP Server (`ai.mcp`) with tools generated from existing Routes; A2A proxy as plain HTTP and SSE; `gen_ai` telemetry, with prompts and completions where a model opts in; data residency routing (`AIModel` `allowedRegions`, `RURALZ_REGION`); tokenizer estimates, with the `tokenEstimate` ratios `ruralz ai calibrate` measures |
-| Protocols | gRPC ingress and gRPC proxying: `match.grpc` or `path` match to a `grpc` Upstream, gRPC-Web and Connect; HTTP/JSON transcoding; GraphQL query and mutation, GraphQL subscription, `match.graphql`, `validation.graphql`, other requests to a `graphql` Upstream, REST to one fixed operation, federation; `Upgrade: websocket`, direct and multiplexer; Server-Sent Events; REST and plain HTTP over HTTP/3 (HTTP/3 downstream, client UDP 8443), losing QUIC connections on upgrade (OQ-system-overview-18); h2c and HTTP/3 toward `http` and `graphql` Upstreams; content pinned by digest; the Route fixed by header match for every protocol; GraphQL module, limits and transport in `ruralzd`, `ruralz-control` and `ruralz`; TypeScript PDK in `sdk/` |
-| Operations | QUIC handshakes in `ruralz_listener_tls_handshake_duration_seconds`; Kubernetes Node Service with UDP 8443; `ruralz/v1beta1`, and `ruralz-crds.yaml` changes serving `ruralz.io/v1beta1` with its conversion webhook on port 8093 of `ruralz-control`; `ruralz_http_session_duration_seconds`, `ruralz_sse_buffered_total`; degraded reason `semantic_cache_unsupported`; traceparent injection into gRPC legs; threats T13 (cross-tenant cache leakage) and T20 (prompt injection) |
-| Quality | AI stream parsers fuzzing, one target per dialect; AI dialect protocol conformance suite; Token Budget property test, SM-10's scenario among its seeds; AI provider mock; h2spec and h3spec in the protocol suite; `ruralz test run` cases for gRPC, SSE, WebSocket and TLS |
+| Protocols | gRPC ingress and gRPC proxying: `match.grpc` or `path` match to a `grpc` Upstream, gRPC-Web and Connect; HTTP/JSON transcoding; GraphQL query and mutation, GraphQL subscription, `match.graphql`, `validation.graphql`, other requests to a `graphql` Upstream, REST to one fixed operation, federation; `Upgrade: websocket`, direct and multiplexer; REST and plain HTTP over HTTP/3 (HTTP/3 downstream, client UDP 8443), losing QUIC connections on upgrade (OQ-system-overview-18); h2c and HTTP/3 toward `http` and `graphql` Upstreams; content pinned by digest; the Route fixed by header match for every protocol; GraphQL module, limits and transport in `ruralzd`, `ruralz-control` and `ruralz`; TypeScript PDK in `sdk/` |
+| Operations | QUIC handshakes in `ruralz_listener_tls_handshake_duration_seconds`; Kubernetes Node Service with UDP 8443; `ruralz/v1beta1`, and `ruralz-crds.yaml` changes serving `ruralz.io/v1beta1` with its conversion webhook on port 8093 of `ruralz-control`; traceparent injection into gRPC legs |
+| Quality | h2spec and h3spec in the protocol suite; `ruralz test run` cases for gRPC and WebSocket |
 
 ### M3 exit criteria
 
-M3 exits per track: AI gateway; gRPC and GraphQL; WebSocket and SSE; HTTP/3. A track exits once its own criteria and the shared criteria hold for its features. M3 exits with its last track, which also carries the M3 items outside the four tracks, such as the TypeScript PDK and `ruralz/v1beta1`. The items tagged with a track are served from the track's exit on ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)).
+M3 exits per track, and three are left: gRPC and GraphQL; WebSocket and SSE; HTTP/3. A track exits once its own criteria and the shared criteria hold for its features. M3 exits with its last track, which also carries the M3 items outside the four tracks, such as the TypeScript PDK and `ruralz/v1beta1`. The items tagged with a track are served from the track's exit on ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)).
 
 | Track | Criteria |
 |---|---|
-| AI gateway | Token Budget overshoot is 1% of B or less (hypothesis) in SM-10's scenario of the Token Budget property test; Prompt Cache markers survive native passthrough in 100% of test cases (target), per SM-11 |
 | gRPC and GraphQL | Protocol conformance passes 100% of cases (target) for gRPC and GraphQL |
 | WebSocket and SSE | Protocol conformance passes 100% of cases (target) for WebSocket and SSE |
 | HTTP/3 | Protocol conformance passes 100% of cases (target) for HTTP/3 |
