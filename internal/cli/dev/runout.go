@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -24,7 +25,8 @@ const (
 // (docs/reference/01-cli-and-api-surface.md "Output formats and exit
 // codes"): the event and the test render ruralzd serves after it, the one
 // it activated for ready and active, the one it still serves for
-// rejected.
+// rejected. Only a rejected event has the code and the message, those of the
+// first error of the load that ruralzd rejected, once ruralzd told it.
 type runEvent struct {
 	Event          string          `json:"event"`
 	Revision       string          `json:"revision"`
@@ -34,6 +36,8 @@ type runEvent struct {
 	AdminTokenFile string          `json:"adminTokenFile"`
 	Listeners      []eventListener `json:"listeners"`
 	Ports          []eventPort     `json:"ports"`
+	Code           string          `json:"code,omitempty"`
+	Message        string          `json:"message,omitempty"`
 }
 
 // eventListener is one listener of a runEvent.
@@ -71,7 +75,7 @@ func (r *runner) event(name string, rend *launch.Render) runEvent {
 // ruralz dev tap command line to paste.
 func (r *runner) printReady(rend *launch.Render) error {
 	if r.json {
-		return r.writeEvent(eventReady, rend)
+		return r.writeEvent(r.event(eventReady, rend))
 	}
 	lines := []string{
 		"revision: " + rend.Revision.Short() + " " + rend.Revision.String(),
@@ -91,7 +95,7 @@ func (r *runner) printReady(rend *launch.Render) error {
 // port mapping when it changed; or the active event.
 func (r *runner) printActive(rend, prev *launch.Render) error {
 	if r.json {
-		return r.writeEvent(eventActive, rend)
+		return r.writeEvent(r.event(eventActive, rend))
 	}
 	lines := []string{"active " + rend.Revision.Short()}
 	if !rend.SameMapping(prev) {
@@ -100,19 +104,28 @@ func (r *runner) printActive(rend, prev *launch.Render) error {
 	return r.writeLines(lines)
 }
 
-// printRejected reports a swap /readyz never named within the ready
-// timeout: "rejected, still serving rev-<12 hex>", or the rejected event
-// with the test render ruralzd still serves.
-func (r *runner) printRejected() error {
+// printRejected reports a swap that ruralzd does not serve: "rejected, still
+// serving rev-<12 hex>: <code> <message>", or the rejected event with the test
+// render ruralzd still serves. The code and the message are those of rej, the
+// rejected load; without them, for nil, ruralzd has told no cause.
+func (r *runner) printRejected(rej *adminapi.Rejection) error {
 	if r.json {
-		return r.writeEvent(eventRejected, r.active)
+		ev := r.event(eventRejected, r.active)
+		if rej != nil {
+			ev.Code, ev.Message = rej.Code, rej.Message
+		}
+		return r.writeEvent(ev)
 	}
-	return r.writeLines([]string{"rejected, still serving " + r.active.Revision.Short()})
+	line := "rejected, still serving " + r.active.Revision.Short()
+	if rej != nil {
+		line += ": " + command.Printable(strings.TrimSpace(rej.Code+" "+rej.Message))
+	}
+	return r.writeLines([]string{line})
 }
 
 // writeEvent writes one NDJSON object.
-func (r *runner) writeEvent(name string, rend *launch.Render) error {
-	if err := r.out.Object(r.event(name, rend)); err != nil {
+func (r *runner) writeEvent(ev runEvent) error {
+	if err := r.out.Object(ev); err != nil {
 		return command.NoResultf("write standard output: %w", err)
 	}
 	return nil

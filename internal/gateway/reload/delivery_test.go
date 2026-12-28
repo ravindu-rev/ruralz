@@ -360,8 +360,9 @@ func TestRejectedDelivery(t *testing.T) {
 			if r.active() != rev("A").Digest || r.l.Snapshots().Pending != nil {
 				t.Errorf("active %s with a pending Revision, want A kept and no retry", r.active().Short())
 			}
-			if lr := r.l.Snapshots().LastRejected; lr == nil || lr.Code != tc.want.Code || lr.Digest == nil || *lr.Digest != rev("B").Digest.String() {
-				t.Errorf("lastRejected %+v, want the delivery's digest", lr)
+			if lr := r.l.Snapshots().LastRejected; lr == nil || lr.Code != tc.want.Code || lr.Digest == nil || *lr.Digest != rev("B").Digest.String() ||
+				lr.Message == "" || lr.RetryAt != nil {
+				t.Errorf("lastRejected %+v, want the delivery's digest and no retry, which is Ruralz Control's", lr)
 			}
 			if cand, _, _ := r.store.Pointers(); cand != rev("A").Digest {
 				t.Errorf("candidate.json names %s, want A", cand.Short())

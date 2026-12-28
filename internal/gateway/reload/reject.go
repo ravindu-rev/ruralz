@@ -28,6 +28,9 @@ type rejection struct {
 	diags  diag.List
 	err    error
 	stack  []byte
+	// reloadAt is when the source is loaded again after a load past the
+	// compile deadline, zero after any other.
+	reloadAt time.Time
 	// passing marks findings the Revision does not reproduce for a reason
 	// their codes alone do not tell, such as a Plugin or policy artifact
 	// whose registry did not answer (compile.ErrTransient) or a pinned file
@@ -41,6 +44,12 @@ func (r rejection) code() string {
 		return c
 	}
 	return codeFault
+}
+
+// message returns the message of the first error, whose code is code.
+func (r rejection) message() string {
+	d, _ := r.diags.FirstError()
+	return d.Message
 }
 
 // transient reports a rejection whose every error is transient in the
@@ -148,12 +157,6 @@ func (l *Loader) reject(ctx context.Context, c *candidate, r rejection) {
 	if c != nil {
 		c.counted = true
 	}
-	rej := &adminapi.Rejection{Code: code, At: stamp(now)}
-	if !r.digest.IsZero() {
-		d := r.digest.String()
-		rej.Digest = &d
-	}
-	l.lastRejected = rej
 	noActive := l.active.Digest.IsZero()
 	c.answerLocked(outcomeOf(r))
 	delivered := c != nil && c.delivery != nil
@@ -164,6 +167,7 @@ func (l *Loader) reject(ctx context.Context, c *candidate, r rejection) {
 		c.due = now.Add(retryIn)
 		l.next = c
 	}
+	l.lastRejected = l.rejectedLocked(r, now)
 	l.mu.Unlock()
 
 	attrs := []any{catalog.KeyCode, code, "diagnostics", len(r.diags)}
@@ -210,6 +214,27 @@ func (l *Loader) reject(ctx context.Context, c *candidate, r rejection) {
 		l.cfg.Readiness.SetListeners(listeners...)
 		l.syncStatus(ctx)
 	}
+}
+
+// rejectedLocked returns lastRejected for r, rejected at now. The Node tries
+// the load again when its Revision waits as the next one, for its retry or
+// since the source rendered it once more meanwhile, and when it loads the
+// source again after the compile deadline.
+func (l *Loader) rejectedLocked(r rejection, now time.Time) *adminapi.Rejection {
+	rej := &adminapi.Rejection{Code: r.code(), Message: r.message(), At: stamp(now)}
+	if !r.digest.IsZero() {
+		d := r.digest.String()
+		rej.Digest = &d
+	}
+	retryAt := r.reloadAt
+	if n := l.next; n != nil && n.digest == r.digest {
+		retryAt = now.Add(max(0, n.due.Sub(now)))
+	}
+	if !retryAt.IsZero() {
+		at := stamp(retryAt)
+		rej.RetryAt = &at
+	}
+	return rej
 }
 
 // bootIssues returns the readiness issues of a retried boot load, the
@@ -324,11 +349,13 @@ func (l *Loader) loadFailed(ctx context.Context, ld source.Load) {
 	var pe *source.PanicError
 	switch {
 	case errors.Is(ld.Err, source.ErrDeadline):
+		r := deadlineRejection(revision.Digest{}, l.deadline)
 		l.mu.Lock()
 		l.reloadAttempt++
 		l.reloadDue = l.clk.Now().Add(l.backoffLocked(l.reloadAttempt))
+		r.reloadAt = l.reloadDue
 		l.mu.Unlock()
-		l.reject(ctx, nil, deadlineRejection(revision.Digest{}, l.deadline))
+		l.reject(ctx, nil, r)
 		l.wake()
 	case errors.As(ld.Err, &pe):
 		l.reject(ctx, nil, faultRejection(revision.Digest{}, pe, pe.Stack))

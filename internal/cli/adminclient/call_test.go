@@ -380,6 +380,43 @@ func TestReadyz(t *testing.T) {
 	}
 }
 
+// TestSnapshots covers /debug/snapshots: the call sends the operator token, the
+// last rejected load is read with its members, unknown members are ignored, and
+// a problem document and a body that does not decode are errors.
+func TestSnapshots(t *testing.T) {
+	answers := map[string]func(w http.ResponseWriter, r *http.Request){
+		"/node/debug/snapshots": func(w http.ResponseWriter, r *http.Request) {
+			if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
+				t.Errorf("Authorization = %q", got)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"snapshots":[],"pending":null,"lastKnownGood":null,"later":true,`+
+				`"lastRejected":{"digest":null,"code":"RZ-CFG-044","message":"too late","at":"t1","retryAt":"t2","later":true}}`)
+		},
+		"/closed/debug/snapshots":  func(w http.ResponseWriter, r *http.Request) { writeProblem(w, r, "RZ-AUTH-002") },
+		"/garbled/debug/snapshots": func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"snapshots":`) },
+	}
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) { answers[r.URL.Path](w, r) })
+	call := func(node string) (adminapi.Snapshots, error) {
+		c, _ := newTestClient(t, Config{URL: srv.URL + node, TokenFile: tokenFile(t, testToken), Timeout: DefaultTimeout})
+		return c.Snapshots(t.Context())
+	}
+	s, err := call("/node")
+	if err != nil || s.LastRejected == nil {
+		t.Fatalf("Snapshots = %+v, %v", s, err)
+	}
+	if r := s.LastRejected; r.Digest != nil || r.Code != "RZ-CFG-044" || r.Message != "too late" || r.At != "t1" || r.RetryAt == nil || *r.RetryAt != "t2" {
+		t.Errorf("lastRejected = %+v", r)
+	}
+	if _, err := call("/closed"); !isProblemCode(err, "RZ-AUTH-002") {
+		t.Errorf("problem: %v", err)
+	}
+	if _, err := call("/garbled"); err == nil || command.Code(t.Context(), err) != command.ExitNoResult ||
+		!strings.Contains(err.Error(), "the /debug/snapshots body does not decode") {
+		t.Errorf("garbled: %v", err)
+	}
+}
+
 // isProblemCode reports whether err is a ProblemError with code.
 func isProblemCode(err error, code string) bool {
 	pe, ok := errors.AsType[*ProblemError](err)
@@ -388,7 +425,8 @@ func isProblemCode(err error, code string) bool {
 
 // TestBounds covers the body bounds: /config/dump refused by its
 // Content-Length before anything is read, the bound itself accepted and
-// one byte more refused, for /config/dump, /readyz and problem documents.
+// one byte more refused, for /config/dump, /debug/snapshots, /readyz and
+// problem documents.
 func TestBounds(t *testing.T) {
 	t.Run("config dump Content-Length", func(t *testing.T) {
 		srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -419,6 +457,20 @@ func TestBounds(t *testing.T) {
 				t.Errorf("a dump of exactly the bound: %d bytes, %v", len(got), err)
 			case n > limit && (err == nil || !strings.HasSuffix(err.Error(), "the /config/dump body exceeds 4 KiB")):
 				t.Errorf("a dump over the bound: %v", err)
+			}
+		}
+	})
+	t.Run("snapshots", func(t *testing.T) {
+		for _, n := range []int{MaxSnapshotsBytes, MaxSnapshotsBytes + 1} {
+			body := `{"snapshots":[]}` + strings.Repeat(" ", n-len(`{"snapshots":[]}`))
+			srv := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })
+			c, _ := newTestClient(t, Config{URL: srv.URL, Timeout: DefaultTimeout})
+			_, err := c.Snapshots(t.Context())
+			switch {
+			case n == MaxSnapshotsBytes && err != nil:
+				t.Errorf("a /debug/snapshots body of exactly 1 MiB: %v", err)
+			case n > MaxSnapshotsBytes && (err == nil || !strings.HasSuffix(err.Error(), "the /debug/snapshots body exceeds 1 MiB")):
+				t.Errorf("a /debug/snapshots body over 1 MiB: %v", err)
 			}
 		}
 	})

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
@@ -80,6 +81,133 @@ func TestParseFailureIsRejectedWithoutDigest(t *testing.T) {
 	}
 	if r.active() != rev("A").Digest {
 		t.Fatal("the active Revision changed")
+	}
+}
+
+// TestLastRejected checks what /debug/snapshots says of the last rejected
+// load: its digest, null without one, the code and the message of its first
+// error, its time, and when the Node tries it again, null when it does not.
+func TestLastRejected(t *testing.T) {
+	digest, next := rev("B").Digest.String(), "2026-09-26T12:00:01Z"
+	const at = "2026-09-26T12:00:00Z"
+	warning := diag.Diagnostic{Code: "RZ-CFG-043", Severity: diag.SeverityWarning, Message: "a hot limit"}
+	for _, tc := range []struct {
+		name string
+		load source.Load
+		// refused are the findings of each compile of B.
+		refused diag.List
+		want    adminapi.Rejection
+	}{
+		{
+			name: "refused for good, a warning beside its errors", load: load(result("B")),
+			refused: diag.List{warning, finding("RZ-CFG-040", 3, "kind AIModel is not served"), finding("RZ-CFG-026", 9, "missing")},
+			want:    adminapi.Rejection{Digest: &digest, Code: "RZ-CFG-040", Message: "kind AIModel is not served", At: at},
+		},
+		{
+			name: "refused before it had a digest", load: load(failedResult(diag.List{finding("RZ-CFG-001", 7, "parse error")})),
+			want: adminapi.Rejection{Code: "RZ-CFG-001", Message: "parse error", At: at},
+		},
+		{
+			name: "tried again", load: load(result("B")), refused: diag.List{finding("RZ-CFG-026", 4, "the file is missing")},
+			want: adminapi.Rejection{Digest: &digest, Code: "RZ-CFG-026", Message: "the file is missing", At: at, RetryAt: &next},
+		},
+		{
+			name: "loaded again after the compile deadline", load: source.Load{Err: source.ErrDeadline, Trigger: source.TriggerSettled},
+			want: adminapi.Rejection{
+				Code: "RZ-CFG-044", At: at, RetryAt: &next,
+				Message: "the Revision was not ready to publish within the compile deadline of 1m0s; the active Revision keeps serving",
+			},
+		},
+		{
+			name: "a fault of the load", load: source.Load{Err: errors.New("unexpected")},
+			want: adminapi.Rejection{
+				Code: "RZ-CFG-045", At: at,
+				Message: "an internal fault while validating, compiling or activating the Revision; the active Revision keeps serving",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.comp.script(rev("B").Digest, findings(tc.refused...))
+			r.start()
+			r.booted()
+			r.l.Offer(tc.load)
+			waitFor(t, "the rejection", func() bool { return r.metrics.rejections(tc.want.Code) == 1 })
+			if got := r.l.Snapshots().LastRejected; !reflect.DeepEqual(got, &tc.want) {
+				t.Errorf("lastRejected %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestLastRejectedOfARetry: each failed try is a rejection of its own, with its
+// time and that of the next try, drawn from the backoff.
+func TestLastRejectedOfARetry(t *testing.T) {
+	r := newRig(t)
+	r.l.rnd = fixedRand{v: ^uint64(0)} // the longest waits
+	r.comp.script(rev("B").Digest, findings(finding("RZ-CFG-039", 1, "port 8080 is in use")))
+	r.start()
+	r.booted()
+	r.l.Offer(load(result("B")))
+	for _, try := range []struct {
+		at, retryAt string
+		wait        time.Duration
+	}{
+		{at: "2026-09-26T12:00:00Z", retryAt: "2026-09-26T12:00:02Z", wait: 2 * time.Second},
+		{at: "2026-09-26T12:00:02Z", retryAt: "2026-09-26T12:00:06Z", wait: 4 * time.Second},
+	} {
+		var lr *adminapi.Rejection
+		waitFor(t, "the rejection at "+try.at, func() bool {
+			lr = r.l.Snapshots().LastRejected
+			return lr != nil && lr.At == try.at
+		})
+		if lr.RetryAt == nil || *lr.RetryAt != try.retryAt || lr.Message != "port 8080 is in use" {
+			t.Errorf("lastRejected %+v, want a retry at %s", lr, try.retryAt)
+		}
+		r.armed(try.wait)
+		r.clk.Advance(try.wait)
+	}
+}
+
+// TestLastRejectedWhileANewerLoadWaits: a Revision that is refused for good
+// while the source has rendered it once more is tried again at once, and one
+// that another Revision replaced meanwhile is not, though its failure would
+// pass.
+func TestLastRejectedWhileANewerLoadWaits(t *testing.T) {
+	now := "2026-09-26T12:00:00Z"
+	for _, tc := range []struct {
+		name    string
+		newer   string
+		refused diag.Diagnostic
+		retryAt *string
+	}{
+		{name: "the same Revision", newer: "B", refused: finding("RZ-CFG-040", 3, "not served"), retryAt: &now},
+		{name: "another Revision", newer: "C", refused: finding("RZ-CFG-026", 3, "missing")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			compiling, waits := make(chan struct{}, 2), make(chan struct{})
+			// The first compile ends once the newer load waits; the one of that
+			// load, if any, runs until the test ends.
+			r.comp.script(rev("B").Digest, func(context.Context, compile.Input) (Compiled, diag.List, error) {
+				compiling <- struct{}{}
+				<-waits
+				return nil, diag.List{tc.refused}, nil
+			}, func(ctx context.Context, _ compile.Input) (Compiled, diag.List, error) {
+				<-ctx.Done()
+				return nil, nil, ctx.Err()
+			})
+			r.start()
+			r.booted()
+			r.l.Offer(load(result("B")))
+			<-compiling
+			r.l.Offer(load(result(tc.newer)))
+			close(waits)
+			waitFor(t, "the rejection", func() bool { return r.metrics.rejections(tc.refused.Code) == 1 })
+			if lr := r.l.Snapshots().LastRejected; lr.Code != tc.refused.Code || !reflect.DeepEqual(lr.RetryAt, tc.retryAt) {
+				t.Errorf("lastRejected %+v, want retryAt %v", lr, tc.retryAt)
+			}
+		})
 	}
 }
 

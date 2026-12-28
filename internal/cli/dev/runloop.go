@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -35,7 +36,9 @@ type runner struct {
 	// sup supervises the child: its readiness and stop under signals.
 	sup *launch.Supervisor
 
-	active *launch.Render
+	// active is the test render ruralzd serves, as the command last saw, and
+	// swapped the newest one it swapped in.
+	active, swapped *launch.Render
 	// last is the sources as the last render (render) read them.
 	last snapshot
 }
@@ -84,7 +87,7 @@ func (r *runner) runChild(ctx context.Context) error {
 	if err := r.sup.AwaitReady(ctx, r.readyTimeout); err != nil {
 		return err
 	}
-	r.active = rend
+	r.active, r.swapped = rend, rend
 	if err := r.printReady(rend); err != nil {
 		return err
 	}
@@ -145,6 +148,21 @@ type activation struct {
 	rend     *launch.Render
 	deadline time.Time
 	timer    clock.Timer
+	// seen is the time of the newest rejected load that tells nothing new:
+	// the last one before the swap, or one that was printed; "" for none.
+	// marked says that seen is known, as it is once ruralzd has answered.
+	seen   string
+	marked bool
+	// refused is set once a rejection was printed.
+	refused bool
+}
+
+// mark takes rej, nil for none, as a rejection that tells nothing new.
+func (a *activation) mark(rej *adminapi.Rejection) {
+	a.seen, a.marked = "", true
+	if rej != nil {
+		a.seen = rej.At
+	}
 }
 
 // serve watches the sources and swaps each new valid test render in,
@@ -177,7 +195,7 @@ func (r *runner) serve(ctx context.Context) error {
 				continue
 			}
 			settle, r.last = nil, snap
-			next, err := r.rerender(ctx, act)
+			next, err := r.rerender(ctx)
 			if err != nil {
 				return err
 			}
@@ -210,10 +228,12 @@ func (r *runner) serve(ctx context.Context) error {
 
 // rerender renders the changed sources and swaps a new test render in,
 // returning its activation; a failed render prints its diagnostics and
-// keeps the active Revision, and a render whose test digest equals the
-// newest swapped one only copies its secret files again, so ruralzd's
-// file watch rotates them.
-func (r *runner) rerender(ctx context.Context, pending *activation) (*activation, error) {
+// keeps the active Revision. While ruralzd serves the newest swapped test
+// render, one with the same digest only copies its secret files again, so
+// ruralzd's file watch rotates them. Otherwise even the same one is swapped
+// again: ruralzd then tries it at once, as with a secret file that was
+// missing or refused before.
+func (r *runner) rerender(ctx context.Context) (*activation, error) {
 	rend, err := r.render(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -223,30 +243,37 @@ func (r *runner) rerender(ctx context.Context, pending *activation) (*activation
 		return nil, nil
 	}
 	r.printWarnings(rend)
-	newest := r.active
-	if pending != nil {
-		newest = pending.rend
-	}
-	if rend.TestDigest == newest.TestDigest {
+	if r.swapped == r.active && rend.TestDigest == r.active.TestDigest {
 		if err := r.renderer.RefreshSecrets(rend); err != nil {
 			r.printFailure(err)
 		}
 		return nil, nil
 	}
+	act := &activation{rend: rend}
+	// Read before the swap, so that no rejection of the swap is taken for an
+	// older one.
+	if rej, err := r.sup.Admin.LastRejected(ctx); err == nil {
+		act.mark(rej)
+	}
+	if ctx.Err() != nil {
+		return nil, r.sup.Stop(ctx)
+	}
 	if err := r.renderer.Swap(rend); err != nil {
 		r.printFailure(err)
 		return nil, nil
 	}
-	return &activation{
-		rend: rend, deadline: r.clock.Now().Add(r.readyTimeout),
-		timer: r.clock.NewTimer(launch.ReadyInterval),
-	}, nil
+	r.swapped = rend
+	act.deadline, act.timer = r.clock.Now().Add(r.readyTimeout), r.clock.NewTimer(launch.ReadyInterval)
+	return act, nil
 }
 
-// checkActivation polls /readyz once for act: when its revision names the
-// new test render the swap is active; when the ready timeout passes first
-// the swap was rejected and the child still serves the active Revision,
-// the cause being in its log. It reports whether act is decided.
+// checkActivation asks ruralzd once what became of act: when /readyz names
+// the new test render, the swap is active. A load that ruralzd rejected and
+// does not try again is printed at once, and one that it tries again only when
+// the ready timeout passes first, as the swap without any answer is. It reports
+// whether the watch of act ends: once it is active or the timeout passes. A
+// printed rejection does not end it, since a load that failed before it had a
+// digest may be that of an older swap.
 func (r *runner) checkActivation(ctx context.Context, act *activation) (bool, error) {
 	ans, err := r.sup.Admin.Readyz(ctx)
 	if ctx.Err() != nil {
@@ -257,8 +284,38 @@ func (r *runner) checkActivation(ctx context.Context, act *activation) (bool, er
 		r.active = act.rend
 		return true, r.printActive(act.rend, prev)
 	}
-	if r.clock.Now().Before(act.deadline) {
-		return false, nil
+	rej := r.rejection(ctx, act)
+	if ctx.Err() != nil {
+		return false, r.sup.Stop(ctx)
 	}
-	return true, r.printRejected()
+	expired := !r.clock.Now().Before(act.deadline)
+	switch {
+	case rej != nil && (expired || rej.RetryAt == nil):
+		act.mark(rej)
+		act.refused = true
+		return expired, r.printRejected(rej)
+	case expired && !act.refused:
+		return true, r.printRejected(nil)
+	default:
+		return expired, nil
+	}
+}
+
+// rejection returns the last load that ruralzd rejected when it tells
+// something new about act, else nil: a load of its test render, or one that
+// failed before it had a digest.
+func (r *runner) rejection(ctx context.Context, act *activation) *adminapi.Rejection {
+	rej, err := r.sup.Admin.LastRejected(ctx)
+	switch {
+	case err != nil:
+		return nil
+	case !act.marked:
+		// It may be older than the swap.
+		act.mark(rej)
+		return nil
+	case rej == nil || rej.At == act.seen || rej.Digest != nil && *rej.Digest != act.rend.TestDigest.String():
+		return nil
+	default:
+		return rej
+	}
 }

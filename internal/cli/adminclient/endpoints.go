@@ -37,6 +37,31 @@ func (c *Client) ConfigDump(ctx context.Context) ([]byte, error) {
 	return fl.body(ctx, resp, PathConfigDump, c.limits.dump)
 }
 
+// Snapshots returns the Node's /debug/snapshots answer, whose body is at
+// most MaxSnapshotsBytes: its live snapshots, the pending and
+// Last-Known-Good digests and the last rejected load. Unknown members are
+// ignored.
+func (c *Client) Snapshots(ctx context.Context) (adminapi.Snapshots, error) {
+	resp, fl, err := c.roundTrip(ctx, c.endpoint(PathSnapshots, ""), false)
+	if err != nil {
+		return adminapi.Snapshots{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	defer fl.finish()
+	if err := fl.check(ctx, resp, ok200); err != nil {
+		return adminapi.Snapshots{}, err
+	}
+	b, err := fl.body(ctx, resp, PathSnapshots, c.limits.snapshots)
+	if err != nil {
+		return adminapi.Snapshots{}, err
+	}
+	var s adminapi.Snapshots
+	if err := json.Unmarshal(b, &s); err != nil {
+		return adminapi.Snapshots{}, command.NoResultf("%s: the /debug/snapshots body does not decode: %w", fl.op, err)
+	}
+	return s, nil
+}
+
 // Readiness is one /readyz answer: Ready for 200, else a 503 whose
 // reasons say why.
 type Readiness struct {

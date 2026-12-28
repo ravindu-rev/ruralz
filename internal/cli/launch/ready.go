@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/adminclient"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 )
@@ -37,6 +38,13 @@ func (a *Admin) URL() string { return a.client.URL() }
 // Readyz returns one /readyz answer of the child.
 func (a *Admin) Readyz(ctx context.Context) (adminclient.Readiness, error) {
 	return a.client.Readyz(ctx)
+}
+
+// LastRejected returns the last load that the child rejected, as
+// /debug/snapshots tells it; nil without one.
+func (a *Admin) LastRejected(ctx context.Context) (*adminapi.Rejection, error) {
+	s, err := a.client.Snapshots(ctx)
+	return s.LastRejected, err
 }
 
 // Close closes what the client's calls left open.

@@ -48,17 +48,18 @@
 // error, the number of diagnostics and up to ten of them, the rest at
 // debug, counts once in ruralz_config_activations_total with that code,
 // parse and schema failures included, and becomes lastRejected of
-// /debug/snapshots. A file-mode load whose every failure is transient in
-// the validation gate (RZ-CFG-026, RZ-CFG-039, RZ-CFG-042, RZ-CFG-044, and
-// what the compile marks so, compile.ErrTransient, as an artifact or a
-// pinned image whose registry did not answer) is retried with full-jitter
-// backoff from 1 s to
-// 60 s (target) until it activates or the source changes; a retry that
-// fails again logs at info and counts nothing more. While no Revision is
-// active, /readyz names the unresolved secretRef values and unbound
-// listeners of the boot load being retried; once one is active, a newer
-// one that fails never changes readiness. A load that renders the active
-// Revision activates nothing, counts nothing and logs at debug.
+// /debug/snapshots, with the message of that error and the time of the next
+// try, null when the Node waits for a change. A file-mode load whose every
+// failure is transient in the validation gate (RZ-CFG-026, RZ-CFG-039,
+// RZ-CFG-042, RZ-CFG-044, and what the compile marks so,
+// compile.ErrTransient, as an artifact or a pinned image whose registry did
+// not answer) is retried with full-jitter backoff from 1 s to 60 s (target)
+// until it activates or the source changes; a retry that fails again logs at
+// info and counts nothing more. While no Revision is active, /readyz names
+// the unresolved secretRef values and unbound listeners of the boot load
+// being retried; once one is active, a newer one that fails never changes
+// readiness. A load that renders the active Revision activates nothing,
+// counts nothing and logs at debug.
 //
 // # Pending Revisions
 //

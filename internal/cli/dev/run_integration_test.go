@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
@@ -457,8 +458,26 @@ func TestRunPinnedFiles(t *testing.T) {
 	}
 }
 
+// laterUpstream is an Upstream of a protocol that no build serves before
+// milestone M4: the CLI renders it, and ruralzd refuses it for good.
+const laterUpstream = `---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "127.0.0.1:9092"
+`
+
+// laterMessage is what ruralzd says of laterUpstream.
+const laterMessage = `protocol "kafka" is not served by this release (Planned (M4))`
+
 // TestRunJSONEvents covers --output json: a ready event, then an active
-// event after a reload, each one NDJSON object with every member.
+// event after a reload, each one NDJSON object with every member, and a
+// rejected event after a change that ruralzd refuses, with its cause beside the
+// test render ruralzd still serves.
 func TestRunJSONEvents(t *testing.T) {
 	up := upstream(t)
 	dir := t.TempDir()
@@ -474,7 +493,14 @@ func TestRunJSONEvents(t *testing.T) {
 		`"listeners":\[\{"name":"http","url":"http://127\.0\.0\.1:\d+"\}\],` +
 		`"ports":\[\{"name":"http","port":8080,"testPort":\d+\},\{"name":"admin","port":9901,"testPort":\d+\}\]\}$`)
 	if len(got) != 2 || !member.MatchString(got[0]) || !member.MatchString(got[1]) {
-		t.Errorf("events:\n%s", d.inv.stdout)
+		t.Fatalf("events:\n%s", d.inv.stdout)
+	}
+	writeFile(t, dir, "bundle.yaml", devBundle(up, "three")+laterUpstream)
+	d.drive("the rejected event", func() bool { return strings.Contains(d.inv.stdout.String(), `"event":"rejected"`) })
+	want := strings.TrimSuffix(strings.Replace(got[1], `"event":"active"`, `"event":"rejected"`, 1), "}") +
+		`,"code":"RZ-CFG-040","message":` + strconv.Quote(laterMessage) + "}"
+	if got := lines(d.inv.stdout.String()); len(got) != 3 || got[2] != want {
+		t.Errorf("events:\n%s\nwant the last one to be\n%s", d.inv.stdout, want)
 	}
 	d.signal(syscall.SIGTERM)
 	d.driveNode("the Drain", d.exited)
@@ -483,22 +509,63 @@ func TestRunJSONEvents(t *testing.T) {
 	}
 }
 
-// TestRunRejectedReload: a render ruralzd cannot activate, here one whose
-// env secret is unset, keeps the active Revision: once the ready timeout
-// passes the command prints that it still serves it.
+// TestRunRefusedReload: a change that ruralzd refuses for good, here one with a
+// feature of a later milestone, is printed with its cause at once, though the
+// ready timeout is far away, and the active Revision keeps serving. The change
+// back is active again.
+func TestRunRefusedReload(t *testing.T) {
+	up := upstream(t)
+	dir := t.TempDir()
+	src := writeFile(t, dir, "bundle.yaml", devBundle(up, "one"))
+	d := startDevRun(t, nil, src, "--ephemeral-ports", "--ready-timeout", "10h")
+	r := d.readyBlock()
+	change := func(content, want string) {
+		t.Helper()
+		before := d.inv.stdout.String()
+		added := func() string { return strings.TrimPrefix(d.inv.stdout.String(), before) }
+		writeFile(t, dir, "bundle.yaml", content)
+		d.drive("what became of the change", func() bool { return strings.HasSuffix(added(), "\n") })
+		if got := added(); got != want {
+			t.Errorf("after the change: %q, want %q", got, want)
+		}
+	}
+	change(devBundle(up, "two")+laterUpstream, "rejected, still serving "+r.revision+": RZ-CFG-040 "+laterMessage+"\n")
+	client := &http.Client{Timeout: 10 * time.Second}
+	if code, mark, _ := get(t, client, r.listeners["http"]+"/"); code != http.StatusOK || mark != "one" {
+		t.Errorf("after the refused change: GET = %d, x-dev %q", code, mark)
+	}
+	change(devBundle(up, "one"), "active "+r.revision+"\n")
+	client.CloseIdleConnections()
+	d.signal(os.Interrupt)
+	d.signal(os.Interrupt)
+	d.driveNode("the Drain", d.exited)
+	if code := d.inv.wait(t); code != command.ExitInterrupted {
+		t.Errorf("dev run = exit %d, want 130", code)
+	}
+}
+
+// TestRunRejectedReload: a render ruralzd cannot activate and tries again, here
+// one whose env secret is unset, keeps the active Revision: only once the ready
+// timeout passes the command prints that it still serves it, and why.
 func TestRunRejectedReload(t *testing.T) {
 	up := upstream(t)
 	dir := t.TempDir()
 	src := writeFile(t, dir, "bundle.yaml", devBundle(up, "one"))
-	d := startDevRun(t, nil, src, "--ephemeral-ports", "--ready-timeout", "5s")
+	d := startDevRun(t, nil, src, "--ephemeral-ports", "--ready-timeout", "2m")
 	r := d.readyBlock()
 	broken := strings.Replace(devBundle(up, "one"), "      port: 8080\n",
 		"      port: 8080\n  stateStore:\n    driver: redis\n    url: {secretRef: {provider: env, name: RURALZ_SECRET_UNSET_IN_TEST}}\n", 1)
 	writeFile(t, dir, "bundle.yaml", broken)
 	before := d.inv.stdout.String()
 	d.drive("ruralzd to refuse the render", func() bool { return strings.Contains(d.inv.stderr.String(), "RZ-CFG-026") })
-	d.expire("the rejection", func() bool { return strings.Contains(d.inv.stdout.String(), "rejected, still serving ") })
-	if added := strings.TrimPrefix(d.inv.stdout.String(), before); added != "rejected, still serving "+r.revision+"\n" {
+	polls := d.clk.Now().Add(3 * launch.ReadyInterval)
+	d.drive("a few polls", func() bool { return d.clk.Now().After(polls) })
+	if added := strings.TrimPrefix(d.inv.stdout.String(), before); added != "" {
+		t.Errorf("before the ready timeout: %q, want nothing, since ruralzd tries again", added)
+	}
+	d.expire("the rejection", func() bool { return strings.HasSuffix(strings.TrimPrefix(d.inv.stdout.String(), before), "\n") })
+	want := "rejected, still serving " + r.revision + ": RZ-CFG-026 "
+	if added := strings.TrimPrefix(d.inv.stdout.String(), before); !strings.HasPrefix(added, want) || !strings.Contains(added, "RURALZ_SECRET_UNSET_IN_TEST") || strings.Count(added, "\n") != 1 {
 		t.Errorf("after the broken edit: %q", added)
 	}
 	d.signal(os.Interrupt)
