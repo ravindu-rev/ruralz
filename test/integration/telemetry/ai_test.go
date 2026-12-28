@@ -594,7 +594,7 @@ func TestAIUsage(t *testing.T) {
 		for _, a := range r.attempts {
 			want.add("ruralz_ai_request_duration_seconds_count", 1, "aimodel", r.model, "provider", a.provider, "model", a.model)
 			if a.failed {
-				want.add("ruralz_ai_failed_attempts_total", 1, "provider", a.provider, "model", a.model)
+				want.add("ruralz_ai_failed_attempts_total", 1, "provider", a.provider, "model", a.model, "error_class", "server_error")
 				want.add("ruralz_ai_fallbacks_total", 1, "aimodel", r.model, "from", a.provider, "to", last.provider, "error_class", "server_error")
 				continue
 			}
@@ -804,7 +804,7 @@ func TestAIQueries(t *testing.T) {
 	n := newAINode(t)
 	n.start(nil,
 		n.provider("acme", v1alpha1.AIDialectOpenAI, "large"), n.provider("claude", v1alpha1.AIDialectAnthropic, "small"), n.provider("side", v1alpha1.AIDialectOpenAI),
-		aiModelDoc("chat", "", "acme/large", "claude/small"), aiUpstreamDoc("facade", v1alpha1.AISurfaceOpenAI, "chat"),
+		aiModelDoc("chat", "", "acme/large", "claude/small"), aiModelDoc("alone", "", "acme/large"), aiUpstreamDoc("facade", v1alpha1.AISurfaceOpenAI, "chat", "alone"),
 		resourceDoc("Policy", "budget", "{type: ai.token-budget, config: {limits: [{tokens: 1000000, window: 1h}]}}"),
 		resourceDoc("Policy", "tight", "{type: ai.token-budget, config: {limits: [{tokens: 10, window: 1h}]}}"),
 		resourceDoc("Policy", "keys", `{type: ai.guardrail, config: {action: redact, detectors: [{name: keys, pattern: "sk-live-[0-9]{4}"}]}}`),
@@ -823,7 +823,9 @@ func TestAIQueries(t *testing.T) {
 	ask("facade", asking("chat", "Is sk-live-4242 a key?", ""), mockai.Answer{Text: []string{"It was."}, Usage: &ai.Usage{Input: 40, CacheRead: 1024, Output: 12, Reasoning: 4}})
 	ask("facade", asking("chat", "Say hello.", streamed), mockai.Answer{Text: []string{"Hello", " there."}})
 	ask("facade", hello, mockai.Answer{Failure: mockai.Broken})
-	ask("facade", hello, mockai.Answer{Failure: mockai.Unauthenticated})
+	// The provider refuses the credential of the only candidate, so none follows.
+	n.answer(openai, mockai.Answer{Failure: mockai.Unauthenticated})
+	n.ask(http.StatusBadGateway, "facade", completions, asking("alone", "Say hello.", ""))
 	ask("facade", `{"model":"chat","messages":[{"role":"user","content":[{"type":"text","text":"Say hello.","cache_control":{"type":"ephemeral"}}]}]}`)
 	for range 3 {
 		ask("facade", hello, mockai.Answer{UsageAt: mockai.UsageNever})

@@ -387,7 +387,7 @@ Fallback trigger matrix ("if exhausted" means no eligible candidate remains or `
 | Provider spend cap | Anthropic `enforced_spend_limit_reached`, no `retry-after` ([source](https://platform.claude.com/docs/en/api/rate-limits)) | No; candidate cools | Yes | If exhausted |
 | Provider server error | 5xx | Yes, per `retryOn` | Yes | If exhausted |
 | Timeout or stream error before content | `perTryTimeout`, Anthropic `error`, Bedrock `modelStreamErrorException` | No | Yes | If exhausted |
-| Provider credential failure | 401 or 403; a credential the Node cannot obtain (`RZ-AUTH-020`) | No | Yes, alerting with `RZ-AUTH` | If exhausted |
+| Provider credential failure | 401 or 403; a credential the Node cannot obtain (`RZ-AUTH-020`); each one [alerts](10-observability.md#alert-rules) | No | Yes | If exhausted |
 | Context window exceeded | Input too long | No | Yes | If exhausted; as `RZ-AI-011` when it was the last failure of each candidate tried |
 | Unknown model | 404 that names the model | No | Yes | If exhausted |
 | Invalid request | Other 4xx | No | No | Yes, `RZ-AI-011` |
@@ -540,7 +540,7 @@ sequenceDiagram
 |---|---|---|---|
 | Final usage reported | Any attempt | That usage | `ruralz_ai_settlements_total` |
 | Attempt reached the provider and ended without its final usage | `perTryTimeout`, reset, stream error, interruption, client disconnect before or after commit, `RZ-AI-013` | R, or the partial usage read when that is larger | `ruralz_ai_usage_missing_total` by reason; `ruralz_ai_abandoned_attempts_total` when Provider Fallback cancelled it |
-| Attempt answered with an error status, or never sent | 4xx or 5xx; connect or TLS failure | Nothing | `ruralz_ai_failed_attempts_total` |
+| Attempt answered with an error status, or never sent | 4xx or 5xx; connect or TLS failure | Nothing | `ruralz_ai_failed_attempts_total` by error class |
 | No attempt after the reservation | Guardrail block, `RZ-AI-004`, Semantic Cache hit | Nothing; a hit under `chargeHits: true` costs the stored completion's usage or cost ([Semantic Cache](#semantic-cache)) | None |
 
 An attempt is over, and settled, before the first `onLog` Policy runs, whatever has ended it: its last event, a Policy, the client, the Route `timeout` or a Drain. It counts as `abandoned` only where the Node itself has given it up for another one, as at `perTryTimeout`; one that its provider broke off is `interrupted`. A model list costs nothing, so a whole one counts as reported, without usage.

@@ -336,6 +336,30 @@ func TestAttemptEndsOnce(t *testing.T) {
 	}
 }
 
+// TestErrorClassOfARecord: the record of an attempt that failed has the class of its
+// failure, which the metrics count it by. One whose client left before it was sent has no
+// failure, and one that failed behind the request has reached the provider, so it settles
+// otherwise.
+func TestErrorClassOfARecord(t *testing.T) {
+	m := two(t, nil)
+	x := modelcalltest.New(t, modelcalltest.Request{Body: chat, Models: []*modelcall.Model{m}})
+	for _, tt := range []struct {
+		name       string
+		settlement usage.Settlement
+		failure    *modelcall.Failure
+		want       string
+	}{
+		{"a refused credential", usage.SettlementFailed, &modelcall.Failure{Class: dialect.FailureCredential}, "credential"},
+		{"an invalid request", usage.SettlementFailed, &modelcall.Failure{Class: dialect.FailureInvalid}, "invalid_request"},
+		{"a client that left first", usage.SettlementFailed, nil, ""},
+		{"a stream that broke off", usage.SettlementInterrupted, &modelcall.Failure{Class: dialect.FailurePreContent}, ""},
+	} {
+		if got := modelcalltest.Attempted(x.Call, m.Candidates[0], modelcall.End{Settlement: tt.settlement, Failure: tt.failure}).Record(); got.ErrorClass != tt.want {
+			t.Errorf("%s: Record().ErrorClass = %q, want %q", tt.name, got.ErrorClass, tt.want)
+		}
+	}
+}
+
 // TestFailureOf keeps what a routing asks of a failure: its class, and how long the
 // provider wants to be left alone.
 func TestFailureOf(t *testing.T) {

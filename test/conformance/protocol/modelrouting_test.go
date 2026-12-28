@@ -363,14 +363,17 @@ type matrixRow struct {
 	// of the problem document.
 	status int
 	code   string
-	// class is the error class of the Provider Fallback, if there was one.
-	class string
+	// class is the error class of the Provider Fallback, if there was one, and last
+	// that of the failed attempts at the candidate that none followed, if any failed.
+	class, last string
 }
 
 // runMatrix sends the request of each row to a Node with opt, and checks what the
 // client gets, which candidates it took and how many calls each provider got. A
 // Provider Fallback counts once in ruralz_ai_fallbacks_total, with the class of the
-// failure before it. It returns the Node.
+// failure before it, and each attempt that the usage record calls failed once in
+// ruralz_ai_failed_attempts_total, with the class of its own failure. It returns the
+// Node.
 func runMatrix(t *testing.T, opt routedOptions, rows []matrixRow) *routedNode {
 	t.Helper()
 	models := make([]routedModel, len(rows))
@@ -380,13 +383,23 @@ func runMatrix(t *testing.T, opt routedOptions, rows []matrixRow) *routedNode {
 		}}
 	}
 	n := startRouted(t, opt, models...)
+	// failed are the failed attempts at each candidate of a row.
+	failed := make([][2]float64, len(rows))
 	for i, c := range rows {
 		t.Run(c.name, func(t *testing.T) {
 			r := n.complete(t, c.name, c.body)
+			for _, a := range r.attempts {
+				if a.Settlement == usage.SettlementFailed {
+					failed[i][slices.Index(ordinals(), a.Candidate)]++
+				}
+			}
 			if c.status == 0 && c.code == "" {
 				c.code = "second."
 			}
 			r.want(t, cmp.Or(c.status, http.StatusOK), c.code, c.tried...)
+			if how := r.attempts[len(r.attempts)-1].Settlement; (how == usage.SettlementFailed) != (c.last != "") {
+				t.Errorf("the last attempt settled as %q, and its class is %q", how, c.last)
+			}
 			for k, name := range []string{first, second} {
 				want := 0
 				for _, tried := range c.tried[c.unsent:] {
@@ -403,6 +416,14 @@ func runMatrix(t *testing.T, opt routedOptions, rows []matrixRow) *routedNode {
 	t.Run("counted", func(t *testing.T) {
 		got := n.metrics(guard(t, exchangeGuard), t)
 		for i, c := range rows {
+			classes := []string{cmp.Or(c.class, c.last), c.last}
+			for k, want := range failed[i] {
+				at := []string{"provider", models[i].candidates[k].provider, "model", models[i].at(k)}
+				all, one := promtext.L(at...), promtext.L(append(at, "error_class", classes[k])...)
+				if a, b := got.Sum("ruralz_ai_failed_attempts_total", one), got.Sum("ruralz_ai_failed_attempts_total", all); a != want || b != want {
+					t.Errorf("%s: ruralz_ai_failed_attempts_total is %v of %v, want %v with %v", c.name, a, b, want, one)
+				}
+			}
 			all := promtext.L("aimodel", c.name)
 			if c.class == "" {
 				if sum := got.Sum("ruralz_ai_fallbacks_total", all); sum != 0 {
@@ -445,18 +466,22 @@ func TestModelRoutingFallback(t *testing.T) {
 		{name: "unauthenticated", one: failing(mockai.Unauthenticated), tried: []string{first, second}, class: "credential"},
 		{name: "forbidden", one: failing(mockai.Forbidden), tried: []string{first, second}, class: "credential"},
 		{name: "no-credential", from: keyless, tried: []string{first, second}, unsent: 1, class: "credential"},
+		{
+			name: "no-credential-works", one: failing(mockai.Unauthenticated), two: failing(mockai.Forbidden),
+			tried: []string{first, second}, status: http.StatusBadGateway, code: "RZ-AI-005", class: "credential", last: "credential",
+		},
 		{name: "context-window", one: failing(mockai.ContextExceeded), tried: []string{first, second}, class: "context_window"},
 		{
 			name: "too-long-everywhere", to: west, one: failing(mockai.ContextExceeded), two: failing(mockai.ContextExceeded),
-			tried: []string{first, second}, status: http.StatusBadRequest, code: "RZ-AI-011", class: "context_window",
+			tried: []string{first, second}, status: http.StatusBadRequest, code: "RZ-AI-011", class: "context_window", last: "context_window",
 		},
 		{
 			name: "too-long-then-rate-limit", one: failing(mockai.ContextExceeded), two: failing(mockai.RateLimited),
-			tried: []string{first, second}, status: http.StatusBadGateway, code: "RZ-AI-005", class: "context_window",
+			tried: []string{first, second}, status: http.StatusBadGateway, code: "RZ-AI-005", class: "context_window", last: "rate_limit",
 		},
 		{name: "unknown-model", one: failing(mockai.UnknownModel), tried: []string{first, second}, class: "unknown_model"},
-		{name: "invalid", one: failing(mockai.Invalid), tried: []string{first}, status: http.StatusBadRequest, code: "RZ-AI-011"},
-		{name: "content-policy", one: failing(mockai.PolicyRefused), tried: []string{first}, status: http.StatusBadRequest, code: "RZ-AI-012"},
+		{name: "invalid", one: failing(mockai.Invalid), tried: []string{first}, status: http.StatusBadRequest, code: "RZ-AI-011", last: "invalid_request"},
+		{name: "content-policy", one: failing(mockai.PolicyRefused), tried: []string{first}, status: http.StatusBadRequest, code: "RZ-AI-012", last: "content_policy"},
 		{name: "content-policy-answer", from: west, one: declined, tried: []string{first}, code: `"finish_reason":"content_filter"`},
 		{
 			name: "content-policy-fallback", one: failing(mockai.PolicyRefused), spec: onPolicy,
@@ -472,11 +497,11 @@ func TestModelRoutingFallback(t *testing.T) {
 		},
 		{
 			name: "refusal-then-rate-limit", one: failing(mockai.PolicyRefused), two: failing(mockai.RateLimited), spec: onPolicy,
-			tried: []string{first, second}, status: http.StatusBadRequest, code: "RZ-AI-012", class: "content_policy",
+			tried: []string{first, second}, status: http.StatusBadRequest, code: "RZ-AI-012", class: "content_policy", last: "rate_limit",
 		},
 		{
 			name: "refusal-then-invalid", one: failing(mockai.PolicyRefused), two: failing(mockai.Invalid), spec: onPolicy,
-			tried: []string{first, second}, status: http.StatusBadRequest, code: "RZ-AI-011", class: "content_policy",
+			tried: []string{first, second}, status: http.StatusBadRequest, code: "RZ-AI-011", class: "content_policy", last: "invalid_request",
 		},
 		{
 			name: "cut-after-content", one: broken(mockai.AfterPiece(1), mockai.Cut, ""),
@@ -484,15 +509,15 @@ func TestModelRoutingFallback(t *testing.T) {
 		},
 		{
 			name: "server-errors-everywhere", one: failing(mockai.Broken), two: failing(mockai.Broken),
-			tried: []string{first, first, second, second}, status: http.StatusBadGateway, code: "RZ-AI-005", class: "server_error",
+			tried: []string{first, first, second, second}, status: http.StatusBadGateway, code: "RZ-AI-005", class: "server_error", last: "server_error",
 		},
 		{
 			name: "rate-limits-everywhere", one: failing(mockai.RateLimited), two: failing(mockai.RateLimited),
-			tried: []string{first, second}, status: http.StatusServiceUnavailable, code: "RZ-AI-005", class: "rate_limit",
+			tried: []string{first, second}, status: http.StatusServiceUnavailable, code: "RZ-AI-005", class: "rate_limit", last: "rate_limit",
 		},
 		{
 			name: "attempts-used-up", one: failing(mockai.Broken), spec: "\n  limits: {maxAttempts: 2}",
-			tried: []string{first, first}, status: http.StatusBadGateway, code: "RZ-AI-005",
+			tried: []string{first, first}, status: http.StatusBadGateway, code: "RZ-AI-005", last: "server_error",
 		},
 	})
 }

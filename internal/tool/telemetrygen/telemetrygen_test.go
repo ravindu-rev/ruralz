@@ -802,8 +802,8 @@ func TestPromtoolFixtureCoverage(t *testing.T) {
 			want = append(want, `ruralz_telemetry_folded_label_sets{instance="n1",instrument="`+f.Name+`"}'`+"\n        values: '0x40'")
 		}
 	}
-	for _, c := range catalog.AIErrorClasses() {
-		want = append(want, `ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="`+c+`"}'`+"\n        values: '0x40'")
+	for _, c := range catalog.AIAttemptErrorClasses() {
+		want = append(want, `ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="`+c+`"}'`+"\n        values: '0x40'")
 	}
 	for _, r := range catalog.AISemanticCacheSkipReasons() {
 		want = append(want, `ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="`+r+`"}'`+"\n        values: '0x40'")

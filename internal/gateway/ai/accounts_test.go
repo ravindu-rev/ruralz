@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
@@ -245,7 +246,8 @@ func TestAccountWithoutTexts(t *testing.T) {
 }
 
 // TestAccountFailures: a call without an answer is RZ-AI-014, whose text says what is
-// wrong in the words of the Node alone, and its attempt is settled by how far it came.
+// wrong in the words of the Node alone, and its attempt is settled by how far it came,
+// with the error class of one that failed.
 func TestAccountFailures(t *testing.T) {
 	const echo = "the provider repeats " + secretText + " and " + providerKey
 	for _, tc := range []struct {
@@ -255,17 +257,19 @@ func TestAccountFailures(t *testing.T) {
 		answer, moderation, embeddings mockai.Answer
 		change                         func(*testing.T, *rig)
 		how                            usage.Settlement
+		class                          string
 		says                           string
 	}{
-		{name: "an error status", answer: mockai.Answer{Failure: mockai.Broken}, how: usage.SettlementFailed, says: "it answered with the status 500"},
-		{name: "a rate limit", answer: mockai.Answer{Failure: mockai.RateLimited}, how: usage.SettlementFailed, says: "it answered with the status 429"},
+		{name: "an error status", answer: mockai.Answer{Failure: mockai.Broken}, how: usage.SettlementFailed, class: "server_error", says: "it answered with the status 500"},
+		{name: "a refused credential", answer: mockai.Answer{Failure: mockai.Unauthenticated}, how: usage.SettlementFailed, class: "credential", says: "it answered with the status 401"},
+		{name: "a rate limit", answer: mockai.Answer{Failure: mockai.RateLimited}, how: usage.SettlementFailed, class: "rate_limit", says: "it answered with the status 429"},
 		{
 			name: "an error that repeats the text", answer: mockai.Answer{Raw: &mockai.Raw{Status: 400, Writes: [][]byte{[]byte(echo)}}},
-			how: usage.SettlementFailed, says: "it answered with the status 400",
+			how: usage.SettlementFailed, class: "invalid_request", says: "it answered with the status 400",
 		},
 		{
 			name: "a redirect", answer: mockai.Answer{Raw: &mockai.Raw{Status: 307}, Header: http.Header{"Location": {"https://127.0.0.1:1/" + providerKey}}},
-			how: usage.SettlementFailed, says: "it answered with a redirect, which is never followed",
+			how: usage.SettlementFailed, class: "server_error", says: "it answered with a redirect, which is never followed",
 		},
 		{name: "no document", answer: raw(echo), how: usage.SettlementNoneReported, says: "its answer is not what its API documents"},
 		{
@@ -283,7 +287,7 @@ func TestAccountFailures(t *testing.T) {
 		},
 		{
 			name: "nobody there", change: func(_ *testing.T, g *rig) { _ = g.mocks["acme"].Close() },
-			how: usage.SettlementFailed, says: "no connection to it could be made",
+			how: usage.SettlementFailed, class: "connect", says: "no connection to it could be made",
 		},
 		{
 			name: "a certificate of another authority",
@@ -291,14 +295,14 @@ func TestAccountFailures(t *testing.T) {
 				other := newRig(t)
 				g.ca = other.ca
 			},
-			how: usage.SettlementFailed, says: "its certificate cannot be verified",
+			how: usage.SettlementFailed, class: "connect", says: "its certificate cannot be verified",
 		},
-		{name: "an address that the guard refuses", allow: "192.0.2.1", how: usage.SettlementFailed, says: "its address is one that RURALZ_FETCH_ALLOW does not list"},
+		{name: "an address that the guard refuses", allow: "192.0.2.1", how: usage.SettlementFailed, class: "connect", says: "its address is one that RURALZ_FETCH_ALLOW does not list"},
 		{
 			name: "no credential", change: func(_ *testing.T, g *rig) {
 				g.providers["acme"].Spec.Credentials.APIKey = secretOf("BLANK")
 			},
-			how: usage.SettlementFailed, says: "RZ-AUTH-020",
+			how: usage.SettlementFailed, class: "credential", says: "RZ-AUTH-020",
 		},
 	} {
 		for _, c := range accountCalls() {
@@ -338,8 +342,8 @@ func TestAccountFailures(t *testing.T) {
 					// The usage is there all the same.
 					want = usage.SettlementReported
 				}
-				if attempt == nil || attempt.Settlement != want || attempt.Provider != "acme" {
-					t.Errorf("the attempt is %+v, want one that is %s", attempt, want)
+				if attempt == nil || attempt.Settlement != want || attempt.ErrorClass != tc.class || attempt.Provider != "acme" {
+					t.Errorf("the attempt is %+v, want one that is %s for the class %q", attempt, want, tc.class)
 				}
 			})
 		}
@@ -361,10 +365,11 @@ func TestAccountTextTooLong(t *testing.T) {
 					failure mockai.Failure
 					memory  int64
 					want    bool
+					class   string
 				}{
-					{"too long", mockai.ContextExceeded, 0, true},
-					{"invalid", mockai.Invalid, 0, false},
-					{"no memory to read why", mockai.ContextExceeded, 256 << 10, false},
+					{"too long", mockai.ContextExceeded, 0, true, "context_window"},
+					{"invalid", mockai.Invalid, 0, false, "invalid_request"},
+					{"no memory to read why", mockai.ContextExceeded, 256 << 10, false, "invalid_request"},
 				} {
 					g := newRig(t)
 					if err := g.provider("acme", d).SetAnswer(c.op, mockai.Answer{Failure: tc.failure}); err != nil {
@@ -376,8 +381,8 @@ func TestAccountTextTooLong(t *testing.T) {
 					if code, _ := errcode.CodeOf(err); code != "RZ-AI-014" || errors.Is(err, modelcall.ErrTooLong) != tc.want {
 						t.Errorf("%s: the error is %v, want one that says so: %t", tc.name, err, tc.want)
 					}
-					if attempt == nil || attempt.Settlement != usage.SettlementFailed {
-						t.Errorf("%s: the attempt is %+v", tc.name, attempt)
+					if attempt == nil || attempt.Settlement != usage.SettlementFailed || attempt.ErrorClass != tc.class {
+						t.Errorf("%s: the attempt is %+v, want one that failed for the class %s", tc.name, attempt, tc.class)
 					}
 				}
 			})
@@ -433,7 +438,7 @@ func TestAccountCallEnds(t *testing.T) {
 				})
 				attempt, err := c.do(ctx, g.accounts("127.0.0.1", "acme"), g.exchange())
 				wait()
-				if attempt == nil || attempt.Settlement != tc.how {
+				if attempt == nil || attempt.Settlement != tc.how || attempt.ErrorClass != "" {
 					t.Errorf("the attempt is %+v, want one that is %s", attempt, tc.how)
 				}
 				if code, coded := errcode.CodeOf(err); tc.want != nil && (coded || !errors.Is(err, tc.want)) {
@@ -535,6 +540,109 @@ func TestAccountTime(t *testing.T) {
 				t.Errorf("the gateway has added %s (%t), want 7ms", d, ok)
 			}
 		})
+	}
+}
+
+// mute starts a provider that takes a connection and never says a word on it, and returns
+// its base URL. It calls then once it has the connection.
+func mute(t *testing.T, then func()) string {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	over := make(chan struct{})
+	t.Cleanup(func() {
+		_ = l.Close()
+		<-over
+	})
+	go func() {
+		defer close(over)
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		then()
+		<-t.Context().Done()
+	}()
+	return "https://" + l.Addr().String()
+}
+
+// TestErrorClassWithoutAnAnswer: an attempt that ends before its provider has got it has
+// one error class too, whether it is one of the request or the call of a Policy: that of
+// a timeout, that of a credential that does not come in time, and connect where the client
+// has left (docs/architecture/06-ai-llm-gateway.md "Settlement").
+func TestErrorClassWithoutAnAnswer(t *testing.T) {
+	const limit = 2 * time.Second
+	for _, tc := range []struct {
+		name string
+		// token says that the attempt waits for its token, and not for the handshake of its
+		// provider, and leaves that its client ends the wait, and not its time.
+		token, leaves bool
+		class         string
+	}{
+		{"a timeout in the handshake", false, false, "pre_content"},
+		{"a client that leaves in the handshake", false, true, "connect"},
+		{"a timeout before the token", true, false, "credential"},
+		{"a client that leaves before the token", true, true, "connect"},
+	} {
+		// start starts the provider that the attempt goes to, whose wait then ends.
+		start := func(g *rig, then func()) {
+			g.provider("acme", v1alpha1.AIDialectOpenAI, func(s *v1alpha1.AIProviderSpec) {
+				if !tc.token {
+					s.BaseURL = mute(g.t, then)
+				}
+			})
+		}
+		t.Run(tc.name+", an attempt of the request", func(t *testing.T) {
+			g, started := newRig(t), make(chan *session, 1)
+			then := func() {
+				if s := <-started; tc.leaves {
+					s.leave()
+				} else {
+					g.clk.Advance(limit)
+				}
+			}
+			start(g, then)
+			m := g.model("chat", capped(), "acme")
+			r := g.route(setup{models: []*modelcall.Model{m}, spec: v1alpha1.UpstreamSpec{
+				Retries: &v1alpha1.Retries{Attempts: ptr(int32(0)), PerTryTimeout: dur(limit)},
+			}})
+			if tc.token {
+				r.up.Targets[m.Candidates[0]].Credential = tokenless(then)
+			}
+			s := g.send(r, request{body: chat(""), started: func(s *session) { started <- s }})
+			if got, want := s.attempts(), []string{"acme failed"}; !slices.Equal(got, want) {
+				t.Errorf("the attempts are %v, want %v", got, want)
+			}
+			if got, want := g.failures(m, 0), []string{tc.class + " 1"}; !slices.Equal(got, want) {
+				t.Errorf("the failed attempts are counted as %v, want %v", got, want)
+			}
+		})
+		for _, c := range accountCalls() {
+			t.Run(tc.name+", "+c.name, func(t *testing.T) {
+				g := newRig(t)
+				ctx, end := context.WithCancelCause(t.Context())
+				defer end(nil)
+				then := func() {
+					if tc.leaves {
+						end(context.Canceled)
+					} else {
+						g.clk.Advance(limit)
+					}
+				}
+				start(g, then)
+				a := g.accounts("127.0.0.1", "acme")
+				if tc.token {
+					a.of["acme"].Credential = tokenless(then)
+				}
+				attempt, err := c.do(ctx, a, g.exchange())
+				if err == nil || attempt == nil || attempt.Settlement != usage.SettlementFailed || attempt.ErrorClass != tc.class {
+					t.Errorf("the attempt is %+v (%v), want one that failed for the class %s", attempt, err, tc.class)
+				}
+			})
+		}
 	}
 }
 

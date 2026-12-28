@@ -48,7 +48,8 @@ func declined() mockai.Answer { return mockai.Answer{Stop: mockai.StopRefused} }
 // TestProviderFallback: each row of the fallback trigger matrix of
 // docs/architecture/06-ai-llm-gateway.md "Provider Fallback", with a retryOn that
 // holds for every failure: whether the same candidate is tried again, whether the
-// next one is asked, and what the client learns where there is none.
+// next one is asked, what the client learns where there is none, and as which class
+// the metrics count the attempts that failed, those of the last candidate too.
 func TestProviderFallback(t *testing.T) {
 	const wide = 200 << 10
 	for _, tc := range []struct {
@@ -63,15 +64,17 @@ func TestProviderFallback(t *testing.T) {
 		answer *mockai.Answer
 		// retried and falls say what follows a failure, and settled is how each attempt
 		// at the first candidate is settled, the last one of a call without another
-		// candidate as alone, if that is something else.
+		// candidate as alone, if that is something else. class is the error class of one
+		// that has failed.
 		retried, falls bool
 		settled, alone usage.Settlement
+		class          string
 		status         int
 		code, detail   string
 	}{
 		{
 			name: "a provider that nobody can reach", retried: true, falls: true,
-			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+			settled: usage.SettlementFailed, class: "connect", status: 502, code: "RZ-AI-005",
 		},
 		{
 			name: "a reset before the header", answer: &mockai.Answer{Fault: &mockai.Fault{Kind: mockai.Cut}}, retried: true, falls: true,
@@ -79,57 +82,57 @@ func TestProviderFallback(t *testing.T) {
 		},
 		{
 			name: "a server error", answer: &mockai.Answer{Failure: mockai.Broken}, retried: true, falls: true,
-			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+			settled: usage.SettlementFailed, class: "server_error", status: 502, code: "RZ-AI-005",
 		},
 		{
 			name: "a provider without capacity", dialect: v1alpha1.AIDialectAnthropic, answer: &mockai.Answer{Failure: mockai.Overloaded}, retried: true, falls: true,
-			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+			settled: usage.SettlementFailed, class: "server_error", status: 502, code: "RZ-AI-005",
 		},
 		{
 			name: "a rate limit", answer: &mockai.Answer{Failure: mockai.RateLimited}, falls: true,
-			settled: usage.SettlementFailed, status: 503, code: "RZ-AI-005",
+			settled: usage.SettlementFailed, class: "rate_limit", status: 503, code: "RZ-AI-005",
 		},
 		{
 			name: "a rate limit of bedrock", dialect: v1alpha1.AIDialectBedrock, answer: &mockai.Answer{Failure: mockai.RateLimited}, falls: true,
-			settled: usage.SettlementFailed, status: 503, code: "RZ-AI-005",
+			settled: usage.SettlementFailed, class: "rate_limit", status: 503, code: "RZ-AI-005",
 		},
 		{
 			name: "a spend cap", dialect: v1alpha1.AIDialectAnthropic, answer: &mockai.Answer{Failure: mockai.SpendCapped}, falls: true,
-			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+			settled: usage.SettlementFailed, class: "spend_cap", status: 502, code: "RZ-AI-005",
 		},
 		{
 			name: "a credential that the provider does not know", answer: &mockai.Answer{Failure: mockai.Unauthenticated}, falls: true,
-			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+			settled: usage.SettlementFailed, class: "credential", status: 502, code: "RZ-AI-005",
 		},
 		{
 			name: "a credential that may not call the model", dialect: v1alpha1.AIDialectGemini, answer: &mockai.Answer{Failure: mockai.Forbidden}, falls: true,
-			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+			settled: usage.SettlementFailed, class: "credential", status: 502, code: "RZ-AI-005",
 		},
 		{
 			name: "an input that the model cannot hold", answer: &mockai.Answer{Failure: mockai.ContextExceeded}, falls: true,
-			settled: usage.SettlementFailed, status: 400, code: "RZ-AI-011",
+			settled: usage.SettlementFailed, class: "context_window", status: 400, code: "RZ-AI-011",
 			detail: "the prompt is too long: the provider refuses the request with status 400 (context_length_exceeded)",
 		},
 		{
 			name: "an input that the model of anthropic cannot hold", dialect: v1alpha1.AIDialectAnthropic, answer: &mockai.Answer{Failure: mockai.ContextExceeded}, falls: true,
-			settled: usage.SettlementFailed, status: 400, code: "RZ-AI-011",
+			settled: usage.SettlementFailed, class: "context_window", status: 400, code: "RZ-AI-011",
 			detail: "the prompt is too long: the provider refuses the request with status 400 (invalid_request_error)",
 		},
 		{
 			name: "a model that the provider does not have", answer: &mockai.Answer{Failure: mockai.UnknownModel}, falls: true,
-			settled: usage.SettlementFailed, status: 502, code: "RZ-AI-005",
+			settled: usage.SettlementFailed, class: "unknown_model", status: 502, code: "RZ-AI-005",
 		},
 		{
 			name: "an invalid request", answer: &mockai.Answer{Failure: mockai.Invalid},
-			settled: usage.SettlementFailed, status: 400, code: "RZ-AI-011", detail: "the provider refuses the request with status 400 (invalid_request_error)",
+			settled: usage.SettlementFailed, class: "invalid_request", status: 400, code: "RZ-AI-011", detail: "the provider refuses the request with status 400 (invalid_request_error)",
 		},
 		{
 			name: "a refusal for the content policy", answer: &mockai.Answer{Failure: mockai.PolicyRefused},
-			settled: usage.SettlementFailed, status: 400, code: "RZ-AI-012", detail: "the content policy of the provider refuses the request with status 400 (invalid_prompt)",
+			settled: usage.SettlementFailed, class: "content_policy", status: 400, code: "RZ-AI-012", detail: "the content policy of the provider refuses the request with status 400 (invalid_prompt)",
 		},
 		{
 			name: "a refusal under contentPolicyFallback", spec: v1alpha1.AIModelSpec{ContentPolicyFallback: ptr(true)}, answer: &mockai.Answer{Failure: mockai.PolicyRefused}, falls: true,
-			settled: usage.SettlementFailed, status: 400, code: "RZ-AI-012", detail: "the content policy of the provider refuses the request with status 400 (invalid_prompt)",
+			settled: usage.SettlementFailed, class: "content_policy", status: 400, code: "RZ-AI-012", detail: "the content policy of the provider refuses the request with status 400 (invalid_prompt)",
 		},
 		{
 			name: "an error in the place of the first content", dialect: v1alpha1.AIDialectAnthropic, more: `"stream":true`,
@@ -209,7 +212,8 @@ func TestProviderFallback(t *testing.T) {
 				if tc.native {
 					native = d
 				}
-				r := g.route(setup{native: native, models: []*modelcall.Model{g.model("chat", spec, names...)}, retryOn: anyFailure})
+				m := g.model("chat", spec, names...)
+				r := g.route(setup{native: native, models: []*modelcall.Model{m}, retryOn: anyFailure})
 				s := g.send(r, request{body: chat(tc.more)})
 
 				want := []string{"acme " + string(tc.settled)}
@@ -237,6 +241,17 @@ func TestProviderFallback(t *testing.T) {
 				}
 				if got := s.attempts(); !slices.Equal(got, want) {
 					t.Errorf("the attempts are %v, want %v", got, want)
+				}
+				var failures []string
+				if tc.class != "" {
+					tries := 1
+					if tc.retried {
+						tries = 2
+					}
+					failures = []string{fmt.Sprintf("%s %d", tc.class, tries)}
+				}
+				if got := g.failures(m, 0); !slices.Equal(got, failures) {
+					t.Errorf("the failed attempts are counted as %v, want %v", got, failures)
 				}
 			})
 		}
@@ -752,15 +767,13 @@ func TestDeadlines(t *testing.T) {
 	})
 }
 
-// tokenless is the Credential of an account whose token does not come within d.
-type tokenless struct {
-	clk *clocktest.Fake
-	d   time.Duration
-}
+// tokenless is the Credential of an account whose token never comes. It is called once
+// an attempt waits for that.
+type tokenless func()
 
 // Attach implements Credential.
-func (c tokenless) Attach(ctx context.Context, _ emit.Excluder, _ *http.Request) error {
-	c.clk.Advance(c.d)
+func (f tokenless) Attach(ctx context.Context, _ emit.Excluder, _ *http.Request) error {
+	f()
 	<-ctx.Done()
 	return context.Cause(ctx)
 }
@@ -847,7 +860,7 @@ func TestHangingCandidate(t *testing.T) {
 			to := r.up.Targets[m.Candidates[0]]
 			held := to.Credential
 			if tc.token {
-				to.Credential = tokenless{g.clk, tc.after}
+				to.Credential = tokenless(func() { g.clk.Advance(tc.after) })
 			} else {
 				gate := mockai.NewGate()
 				t.Cleanup(gate.Open)

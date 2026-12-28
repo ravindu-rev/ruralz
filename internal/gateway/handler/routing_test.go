@@ -56,7 +56,7 @@ func TestFallbackIsRecorded(t *testing.T) {
 	}
 	side := rec.AI[0].Attempts[1]
 	want := usage.Record{AIModel: "support", Attempts: []usage.Attempt{
-		{Candidate: "acme", Provider: "acme", Model: "acme-model", Settlement: usage.SettlementFailed},
+		{Candidate: "acme", Provider: "acme", Model: "acme-model", Settlement: usage.SettlementFailed, ErrorClass: "rate_limit"},
 		{Candidate: "side", Provider: "side", Model: "side-model", Settlement: usage.SettlementReported, Usage: side.Usage, Currency: "USD", PricingVersion: "7", Cost: side.Cost},
 	}}
 	if !reflect.DeepEqual(rec.AI[0], want) || side.Usage == (ai.Usage{}) || side.Cost.IsZero() {

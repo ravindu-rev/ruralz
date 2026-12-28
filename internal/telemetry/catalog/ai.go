@@ -44,6 +44,12 @@ func AIErrorClasses() []string {
 	}
 }
 
+// AIAttemptErrorClasses returns the error_class values of
+// ruralz_ai_failed_attempts_total in label order: those of AIErrorClasses, and
+// then that of a request that the provider refuses for what it is, after which
+// no other candidate is tried.
+func AIAttemptErrorClasses() []string { return append(AIErrorClasses(), "invalid_request") }
+
 // AIBudgetResults returns the result values of
 // ruralz_ai_budget_decisions_total in label order: a Token Budget reserved
 // for the request, refused it, had no quota for its Consumer, or could not
@@ -109,7 +115,7 @@ func aiFamilies() []Family {
 		{AITimeToFirstTokenSeconds, Histogram, BoundsRequest, "s", []Label{aimodel, provider, model}, ClassAIModel, false},
 		{AITimePerOutputChunkSeconds, Histogram, BoundsRequest, "s", []Label{aimodel, provider, model}, ClassAIModel, false},
 		{AIFallbacksTotal, Counter, BoundsNone, "{fallbacks}", []Label{aimodel, {Name: "from"}, {Name: "to"}, {Name: "error_class", Values: AIErrorClasses()}}, ClassAIModel, false},
-		{AIFailedAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{provider, model}, ClassAIProvider, false},
+		{AIFailedAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{provider, model, {Name: "error_class", Values: AIAttemptErrorClasses()}}, ClassAIProvider, false},
 		{AIAbandonedAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{provider, model}, ClassAIProvider, false},
 		{AIBudgetDecisionsTotal, Counter, BoundsNone, "{decisions}", []Label{pol, {Name: "result", Values: AIBudgetResults()}}, ClassPolicy, false},
 		{AISettlementsTotal, Counter, BoundsNone, "{settlements}", []Label{provider, model}, ClassAIProvider, false},

@@ -50,13 +50,12 @@ const (
 )
 
 // String returns the class as the error_class label of
-// ruralz_ai_fallbacks_total names it
-// (docs/architecture/10-observability.md "AI metrics"), and invalid for the
-// one class that never falls back.
+// ruralz_ai_failed_attempts_total names it
+// (docs/architecture/10-observability.md "AI metrics").
 func (c FailureClass) String() string {
 	switch c {
 	case FailureInvalid:
-		return "invalid"
+		return "invalid_request"
 	case FailureConnect:
 		return "connect"
 	case FailureRateLimit:

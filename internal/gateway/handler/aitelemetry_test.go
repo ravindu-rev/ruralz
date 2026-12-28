@@ -556,8 +556,8 @@ func TestEndsOfModelCalls(t *testing.T) {
 			status: http.StatusBadGateway, code: "RZ-AI-005",
 			usage: `[{"aimodel":"chat","attempts":[` + attempted("acme", "failed", "", "0") + "," + attempted("spare", "failed", "", "") + `]}]`,
 			moved: `
-				failed_attempts_total acme/acme-model 1
-				failed_attempts_total spare/spare-model 1
+				failed_attempts_total acme/acme-model/server_error 1
+				failed_attempts_total spare/spare-model/rate_limit 1
 				fallbacks_total chat/acme/spare/server_error 1
 				request_duration_seconds chat/acme/acme-model 1x 0
 				request_duration_seconds chat/spare/spare-model 1x 0`,
@@ -572,7 +572,7 @@ func TestEndsOfModelCalls(t *testing.T) {
 			status: http.StatusBadRequest, code: "RZ-AI-011",
 			usage: `[{"aimodel":"chat","attempts":[` + attempted("acme", "failed", "", "0") + `]}]`,
 			moved: `
-				failed_attempts_total acme/acme-model 1
+				failed_attempts_total acme/acme-model/invalid_request 1
 				request_duration_seconds chat/acme/acme-model 1x 0`,
 			spans: []string{"server: candidates=[chat/acme] request.model=chat", acme + asks},
 		},
@@ -603,7 +603,7 @@ func TestEndsOfModelCalls(t *testing.T) {
 				attempted("acme", "reported", `"input":2,"output":1`, "0.000012") + `]}]`,
 			moved: `
 				cost_total chat/chat/acme/acme-model//USD 1.2e-05
-				failed_attempts_total acme/acme-model 1
+				failed_attempts_total acme/acme-model/server_error 1
 				request_duration_seconds chat/acme/acme-model 2x 0
 				settlements_total acme/acme-model 1
 				tokens_total chat/chat/acme/acme-model/input 2
@@ -770,7 +770,7 @@ func TestTelemetryOfSteps(t *testing.T) {
 	usageOfBoth := `[{"step":"first","aimodel":"quick","attempts":[` + attempted("acme", "failed", "", "0") + "," + attempted("spare", "reported", `"input":2,"output":1`, "") + `]},` +
 		`{"step":"second","aimodel":"deep","attempts":[` + attempted("spare", "reported", `"input":2,"output":1`, "") + `]}]`
 	const movedByBoth = `
-		failed_attempts_total acme/acme-model 1
+		failed_attempts_total acme/acme-model/rate_limit 1
 		fallbacks_total quick/acme/spare/rate_limit 1
 		request_duration_seconds deep/spare/spare-model 1x 0
 		request_duration_seconds quick/acme/acme-model 1x 0
@@ -820,7 +820,7 @@ func TestTelemetryOfSteps(t *testing.T) {
 			status: http.StatusBadGateway, code: "RZ-AI-005",
 			usage: `[{"step":"first","aimodel":"quick","attempts":[` + attempted("acme", "failed", "", "0") + "," + attempted("spare", "interrupted", "", "") + `]}]`,
 			moved: `
-				failed_attempts_total acme/acme-model 1
+				failed_attempts_total acme/acme-model/rate_limit 1
 				fallbacks_total quick/acme/spare/rate_limit 1
 				request_duration_seconds quick/acme/acme-model 1x 0
 				request_duration_seconds quick/spare/spare-model 1x 0
@@ -1135,7 +1135,7 @@ func TestTelemetryOfModeration(t *testing.T) {
 			name: "a call that fails", side: mockai.Answer{Failure: mockai.Broken}, status: http.StatusServiceUnavailable, code: "RZ-AI-014",
 			usage: `[{"aimodel":"chat"},{"attempts":[{"provider":"side","model":"omni","settlement":"failed"}]}]`,
 			moved: `
-				failed_attempts_total side/omni 1
+				failed_attempts_total side/omni/server_error 1
 				request_duration_seconds /side/omni 1x 0`,
 			spans: []string{"server: request.model=chat"},
 		},
@@ -1266,7 +1266,7 @@ func TestTelemetryOfRevalidation(t *testing.T) {
 		{
 			name: "a composition whose model has no answer", route: "digest", answer: mockai.Answer{Failure: mockai.Broken}, fails: true,
 			moved: `
-				failed_attempts_total acme/acme-model 1
+				failed_attempts_total acme/acme-model/server_error 1
 				request_duration_seconds chat/acme/acme-model 1x 0`,
 		},
 		{

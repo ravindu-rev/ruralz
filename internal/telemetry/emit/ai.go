@@ -5,11 +5,13 @@ package emit
 
 import (
 	"math/bits"
+	"slices"
 
 	"github.com/ravindu-rev/ruralz/internal/ai"
 	"github.com/ravindu-rev/ruralz/internal/ai/price"
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
 // The metrics of the AI gateway (docs/architecture/10-observability.md "AI
@@ -41,10 +43,11 @@ const (
 	NumAITokenTypes
 )
 
-// Error classes of a Provider Fallback, in catalog.AIErrorClasses() order:
+// Error classes of a failed attempt, in catalog.AIAttemptErrorClasses() order:
 // connect, rate_limit, spend_cap, server_error, pre_content, credential,
-// context_window, content_policy, unknown_model. dialect.FailureClass.Label
-// maps onto them.
+// context_window, content_policy, unknown_model, invalid_request. The first
+// NumAIErrorClasses are those of a Provider Fallback, in
+// catalog.AIErrorClasses() order, onto which dialect.FailureClass.Label maps.
 const (
 	AIErrorConnect = iota
 	AIErrorRateLimit
@@ -55,7 +58,9 @@ const (
 	AIErrorContextWindow
 	AIErrorContentPolicy
 	AIErrorUnknownModel
-	NumAIErrorClasses
+	AIErrorInvalidRequest
+	NumAIAttemptErrorClasses
+	NumAIErrorClasses = AIErrorInvalidRequest
 )
 
 // Token Budget results, in catalog.AIBudgetResults() order: reserved,
@@ -124,12 +129,12 @@ type MoneyCounter interface {
 // calls it.
 type AIProviderMetrics struct {
 	// Settled counts ruralz_ai_settlements_total: attempts whose final usage
-	// the provider reported. Failed and Abandoned count
-	// ruralz_ai_failed_attempts_total and ruralz_ai_abandoned_attempts_total,
-	// and UsageMissing ruralz_ai_usage_missing_total by the AIUsage* reason.
+	// the provider reported. Failed counts ruralz_ai_failed_attempts_total by the
+	// AIError* class, Abandoned ruralz_ai_abandoned_attempts_total, and
+	// UsageMissing ruralz_ai_usage_missing_total by the AIUsage* reason.
 	// AICallMetrics.Settle records into all of them.
 	Settled      Counter
-	Failed       Counter
+	Failed       [NumAIAttemptErrorClasses]Counter
 	Abandoned    Counter
 	UsageMissing [NumAIUsageMissingReasons]Counter
 	// EstimateError records ruralz_ai_estimate_error_ratio, for
@@ -203,7 +208,9 @@ func (m *AICallMetrics) Settle(s Stripe, tier int, a *usage.Attempt) {
 	case usage.SettlementReported:
 		m.Settled.Add(s, 1)
 	case usage.SettlementFailed:
-		m.Failed.Add(s, 1)
+		// One that was given up before it was sent has no class of its own.
+		class := slices.Index(catalog.AIAttemptErrorClasses(), a.ErrorClass)
+		m.Failed[max(class, AIErrorConnect)].Add(s, 1)
 	case usage.SettlementDisconnect:
 		m.UsageMissing[AIUsageDisconnect].Add(s, 1)
 	case usage.SettlementInterrupted:
@@ -430,7 +437,10 @@ func (noopAIHistogram) RecordExemplar(Stripe, uint64, Exemplar) {}
 // NoopAIProvider returns handles of a model of an AIProvider that record
 // nothing.
 func NoopAIProvider() *AIProviderMetrics {
-	m := &AIProviderMetrics{Settled: noopAICounter{}, Failed: noopAICounter{}, Abandoned: noopAICounter{}, EstimateError: noopAIHistogram{}}
+	m := &AIProviderMetrics{Settled: noopAICounter{}, Abandoned: noopAICounter{}, EstimateError: noopAIHistogram{}}
+	for i := range m.Failed {
+		m.Failed[i] = noopAICounter{}
+	}
 	for i := range m.UsageMissing {
 		m.UsageMissing[i] = noopAICounter{}
 	}

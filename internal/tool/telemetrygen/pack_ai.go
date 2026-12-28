@@ -81,14 +81,14 @@ func aiDashboard() dashboardDef {
 			ts("Provider Fallbacks", unitShort,
 				q(`sum by (aimodel, from, to, error_class) (increase(`+catalog.AIFallbacksTotal+sel(`aimodel=~"$aimodel",from=~"$provider"`)+`)) > 0`,
 					"{{aimodel}} {{from}} to {{to}} {{error_class}}")).
-				withDescription("From the AIProvider that failed to the one that followed. The first one for a credential tickets (RuralzAIProviderCredential)."),
+				withDescription("From the AIProvider that failed to the one that followed."),
 			ts("Share of attempts that failed", unitPercent,
 				q(`sum by (provider, model) (rate(`+catalog.AIFailedAttemptsTotal+sel(provider)+`)) / sum by (provider, model) (rate(`+
 					catalog.AIRequestDurationSeconds+`_count`+sel(provider)+`))`, "{{provider}} {{model}}")),
 			ts("Failed and abandoned attempts", unitOps,
-				q(`sum by (provider, model) (rate(`+catalog.AIFailedAttemptsTotal+sel(provider)+`))`, "failed {{provider}} {{model}}"),
+				q(`sum by (provider, model, error_class) (rate(`+catalog.AIFailedAttemptsTotal+sel(provider)+`)) > 0`, "failed {{provider}} {{model}} {{error_class}}"),
 				q(`sum by (provider, model) (rate(`+catalog.AIAbandonedAttemptsTotal+sel(provider)+`))`, "abandoned {{provider}} {{model}}")).
-				withDescription("failed: an error status, or the provider was never reached. abandoned: Provider Fallback went on, and the provider may bill what it had done."),
+				withDescription("failed: an error status, or the provider was never reached. The first one for a credential tickets (RuralzAIProviderCredential). abandoned: Provider Fallback went on, and the provider may bill what it had done."),
 			ts("Settled and missing usage", unitOps,
 				q(`sum by (provider) (rate(`+catalog.AISettlementsTotal+sel(provider)+`))`, "settled {{provider}}"),
 				q(`sum by (provider, reason) (rate(`+catalog.AIUsageMissingTotal+sel(provider)+`)) > 0`, "{{reason}} {{provider}}")).

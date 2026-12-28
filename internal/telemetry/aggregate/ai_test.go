@@ -133,7 +133,7 @@ func TestAIFamiliesPrecreated(t *testing.T) {
 		catalog.AITimePerOutputChunkSeconds:      {4, 1},
 		catalog.AICacheMarkersDroppedTotal:       {4, 1},
 		catalog.AIFallbacksTotal:                 {3 * 9, 9}, // two AIProviders both ways, and OpenAI to itself
-		catalog.AIFailedAttemptsTotal:            {6, 1},
+		catalog.AIFailedAttemptsTotal:            {6 * 10, 10},
 		catalog.AIAbandonedAttemptsTotal:         {6, 1},
 		catalog.AISettlementsTotal:               {6, 1},
 		catalog.AIUsageMissingTotal:              {6 * 5, 5},
@@ -167,6 +167,9 @@ func TestAIFamiliesPrecreated(t *testing.T) {
 		`ruralz_ai_cost_total{aimodel="_overflow",currency="EUR",model="_overflow",provider="_overflow",route="_overflow",tier="_overflow"}`,
 		`ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="credential",from="anthropic-prod",to="openai-prod"}`,
 		`ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="credential",from="openai-prod",to="openai-prod"}`,
+		// The only candidate of an AIModel, and what a Policy calls.
+		`ruralz_ai_failed_attempts_total{error_class="credential",model="nomic-embed-text",provider="ollama-local"}`,
+		`ruralz_ai_failed_attempts_total{error_class="credential",model="omni-moderation-latest",provider="openai-prod"}`,
 		`ruralz_ai_guardrail_decisions_total{action="flag",phase="onChunk",policy="moderate"}`,
 	} {
 		mustGet(t, pts, k)
@@ -208,7 +211,10 @@ func TestAIRecords(t *testing.T) {
 	// An attempt that failed and reported nothing leaves the token families
 	// alone; the cases of the types use one, so that nothing else counts but
 	// ruralz_ai_failed_attempts_total.
-	failed := map[string]float64{`ruralz_ai_failed_attempts_total{` + mini + `}`: 1}
+	failedFor := func(class, call string) map[string]float64 {
+		return map[string]float64{fmt.Sprintf(`ruralz_ai_failed_attempts_total{error_class=%q,%s}`, class, call): 1}
+	}
+	failed := failedFor("connect", mini)
 	with := func(base map[string]float64, k string, v float64) map[string]float64 {
 		out := maps.Clone(base)
 		out[k] = v
@@ -260,6 +266,9 @@ func TestAIRecords(t *testing.T) {
 		add("usage missing: "+reason, settle(noTier, usage.Attempt{Settlement: s, Currency: "USD"}), want)
 	}
 	add("a failed attempt", settle(noTier, usage.Attempt{Settlement: usage.SettlementFailed, Currency: "USD"}), failed)
+	for _, name := range catalog.AIAttemptErrorClasses() {
+		add("an attempt that failed for "+name, settle(noTier, usage.Attempt{Settlement: usage.SettlementFailed, ErrorClass: name, Currency: "USD"}), failedFor(name, mini))
+	}
 
 	add("the duration of an attempt", func(pl *Plan) { chat(pl).Candidates[primary].Duration.Record(0, 1_500_000_000) },
 		map[string]float64{`ruralz_ai_request_duration_seconds{aimodel="support-chat",` + mini + `}`: 1})
@@ -328,8 +337,8 @@ func TestAIRecords(t *testing.T) {
 		`ruralz_ai_request_duration_seconds{aimodel="",` + moderate + `}`: 1,
 	})
 	add("a moderation call that failed", func(pl *Plan) {
-		ofPolicy(pl, "chat", "moderate").Settle(0, noTier, &usage.Attempt{Settlement: usage.SettlementFailed})
-	}, map[string]float64{`ruralz_ai_failed_attempts_total{` + moderate + `}`: 1})
+		ofPolicy(pl, "chat", "moderate").Settle(0, noTier, &usage.Attempt{Settlement: usage.SettlementFailed, ErrorClass: "credential"})
+	}, failedFor("credential", moderate))
 	add("what the call of a Policy never has", func(pl *Plan) {
 		c := ofPolicy(pl, "chat", "answers")
 		c.FirstToken.Record(0, 1)
@@ -522,7 +531,7 @@ func TestAIFolding(t *testing.T) {
 			name:   "one token label set too few",
 			limits: Limits{CounterFamily: 29},
 			// embed's come last, in the order of the Routes.
-			folded: map[string]int{catalog.AITokensTotal: 5, catalog.AIUsageMissingTotal: 5},
+			folded: map[string]int{catalog.AITokensTotal: 5, catalog.AIUsageMissingTotal: 5, catalog.AIFailedAttemptsTotal: 40},
 			want: map[string]float64{
 				`ruralz_ai_tokens_total{aimodel="support-chat",` + claude + `,route="chat",type="output"}`:            10,
 				`ruralz_ai_tokens_total{aimodel="support-chat",` + mini + `,route="chat",type="output"}`:              10,
@@ -547,7 +556,7 @@ func TestAIFolding(t *testing.T) {
 			folded: map[string]int{
 				catalog.AITokensTotal: 25, catalog.AICostTotal: 4, catalog.AIUnpricedRequestsTotal: 1, catalog.AIRequestDurationSeconds: 5,
 				catalog.AITimeToFirstTokenSeconds: 3, catalog.AITimePerOutputChunkSeconds: 3, catalog.AIEstimateErrorRatio: 3,
-				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 25, catalog.AIFailedAttemptsTotal: 1,
+				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 25, catalog.AIFailedAttemptsTotal: 60,
 				catalog.AIAbandonedAttemptsTotal: 1, catalog.AISettlementsTotal: 1, catalog.AIGuardrailDecisionsTotal: 9,
 				catalog.AISemanticCacheStoreSkippedTotal: 8,
 			},
@@ -571,7 +580,7 @@ func TestAIFolding(t *testing.T) {
 			folded: map[string]int{
 				catalog.AITokensTotal: 30, catalog.AICostTotal: 8, catalog.AIUnpricedRequestsTotal: 5, catalog.AIRequestDurationSeconds: 6,
 				catalog.AITimeToFirstTokenSeconds: 4, catalog.AITimePerOutputChunkSeconds: 4, catalog.AIEstimateErrorRatio: 4,
-				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 30, catalog.AIFailedAttemptsTotal: 6,
+				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 30, catalog.AIFailedAttemptsTotal: 60,
 				catalog.AIAbandonedAttemptsTotal: 6, catalog.AISettlementsTotal: 6, catalog.AIGuardrailDecisionsTotal: 12,
 				catalog.AIBudgetDecisionsTotal: 5, catalog.AISemanticCacheRequestsTotal: 3, catalog.AISemanticCacheStoreSkippedTotal: 8,
 				catalog.AICacheMarkersDroppedTotal: 4,

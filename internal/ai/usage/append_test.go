@@ -53,13 +53,14 @@ func one(t testing.TB, r Record) string {
 	return strings.TrimSuffix(strings.TrimPrefix(text, "["), "]")
 }
 
-// TestAppendMembers: every member has its name and its place in the object.
+// TestAppendMembers: every member has its name and its place in the object. The error
+// class of a failed attempt is none of them.
 func TestAppendMembers(t *testing.T) {
 	records := []Record{
 		{
 			Step: "summary", AIModel: "support-chat", Cache: CacheMiss,
 			Attempts: []Attempt{
-				{Candidate: "primary", Provider: "anthropic-prod", Model: "claude-sonnet-4-5", Settlement: SettlementFailed},
+				{Candidate: "primary", Provider: "anthropic-prod", Model: "claude-sonnet-4-5", Settlement: SettlementFailed, ErrorClass: "credential"},
 				{
 					Candidate: "backup", Provider: "openai-prod", Model: "gpt-4.1-mini", Settlement: SettlementReported,
 					Usage:    ai.Usage{Input: 1, CacheRead: 2, CacheWrite: 3, ExtendedCacheWrite: 4, Output: 6, Reasoning: 5, WebSearches: 7, WebFetches: 8},

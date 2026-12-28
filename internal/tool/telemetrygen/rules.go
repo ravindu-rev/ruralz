@@ -240,7 +240,7 @@ func gatewayRules() []alertRule {
 	page := []catalog.Reason{catalog.ReasonStateStoreBreakerOpen, catalog.ReasonUpstreamPanic, catalog.ReasonSnapshotEndingOverdue}
 	notTicket := slices.Concat(page, []catalog.Reason{catalog.ReasonCleartextHop})
 	hops := strings.Join([]string{catalog.HopStateStore.String(), catalog.HopTelemetry.String(), catalog.HopAdmin.String()}, "|")
-	refused := catalog.AIFallbacksTotal + `{error_class="credential"}`
+	refused := catalog.AIFailedAttemptsTotal + `{error_class="credential"}`
 	gw3 := sloGW3()
 	return []alertRule{
 		{
@@ -283,11 +283,11 @@ func gatewayRules() []alertRule {
 			summary: "Node {{ $labels.instance }} folded new {{ $labels.instrument }} label sets into _overflow",
 		},
 		{
-			// A series per Node, AIModel and pair of AIProviders, so nothing is
-			// added up or taken over a leader as firstEvent does.
+			// A series per Node, AIProvider and model, so nothing is added up or
+			// taken over a leader as firstEvent does.
 			name: "RuralzAIProviderCredential", severity: severityTicket, dashboard: dashAI,
 			expr:    fmt.Sprintf("increase(%[1]s[15m]) > 0 or (%[1]s > 0 unless %[1]s offset 15m)", refused),
-			summary: "Node {{ $labels.instance }} has no working credential for AIProvider {{ $labels.from }}: AIModel {{ $labels.aimodel }} falls back to {{ $labels.to }}",
+			summary: "Node {{ $labels.instance }} has no working credential for AIProvider {{ $labels.provider }}: attempts at its model {{ $labels.model }} fail",
 		},
 		{
 			// Skips that go on: a burst over the store rate, or one read above

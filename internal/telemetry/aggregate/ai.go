@@ -645,7 +645,9 @@ func wireAIProvider(m *emit.AIProviderMetrics, name string, hs handleSet) {
 	case catalog.AISettlementsTotal:
 		m.Settled = hs.counter(0)
 	case catalog.AIFailedAttemptsTotal:
-		m.Failed = hs.counter(0)
+		for i := range m.Failed {
+			m.Failed[i] = hs.counter(i)
+		}
 	case catalog.AIAbandonedAttemptsTotal:
 		m.Abandoned = hs.counter(0)
 	case catalog.AIUsageMissingTotal:

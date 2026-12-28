@@ -220,19 +220,19 @@ func (a *Accounts) ask(ctx context.Context, q *question, timeout time.Duration) 
 		return nil, undecided(q.provider, err)
 	}
 	defer q.x.Release(held)
-	within, end := context.WithCancelCause(ctx)
-	defer end(nil)
+	within, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	timer := a.clock.AfterFunc(timeout, func() {
-		end(&unanswered{text: fmt.Sprintf("no whole answer came within %s", timeout), kind: "deadline"})
+		cancel(&unanswered{text: fmt.Sprintf("no whole answer came within %s", timeout), kind: "deadline", err: resilience.ErrAttemptTimeout})
 	})
 	defer timer.Stop()
-	u, how, err := a.exchange(within, to, made, q)
+	end, err := a.exchange(within, to, made, q)
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:
 		// The request is over, and the call with it.
-		if err = context.Cause(ctx); how == usage.SettlementInterrupted && resilience.Canceled(ctx) {
-			how = usage.SettlementDisconnect
+		if err = context.Cause(ctx); end.Settlement == usage.SettlementInterrupted && resilience.Canceled(ctx) {
+			end.Settlement = usage.SettlementDisconnect
 		}
 	default:
 		if cause := context.Cause(within); cause != nil {
@@ -240,10 +240,13 @@ func (a *Accounts) ask(ctx context.Context, q *question, timeout time.Duration) 
 		}
 		err = undecided(q.provider, err)
 	}
-	attempt := &usage.Attempt{Provider: to.Provider.Name, Model: q.model, Settlement: how, Usage: u}
+	attempt := &usage.Attempt{Provider: to.Provider.Name, Model: q.model, Settlement: end.Settlement, Usage: end.Usage}
+	if f := end.Failure; f != nil {
+		attempt.ErrorClass = f.Class.String()
+	}
 	if p, ok := to.Provider.Prices.Model(q.model); ok {
 		attempt.Currency, attempt.PricingVersion = to.Provider.Prices.Currency(), to.Provider.Prices.Version()
-		attempt.Cost, attempt.Approximate = p.Cost(u, false)
+		attempt.Cost, attempt.Approximate = p.Cost(end.Usage, false)
 	}
 	return attempt, err
 }
@@ -275,36 +278,42 @@ func (q *question) write(to *Account) (made *dialect.Call, held int64, err error
 	return made, held, nil
 }
 
-// exchange sends the call made and reads its answer. The time that this takes is not
-// the gateway's, but that of a declared remote call
+// exchange sends the call made, reads its answer and returns how the attempt has ended.
+// The time that this takes is not the gateway's, but that of a declared remote call
 // (docs/architecture/10-observability.md "Gateway-added time").
-func (a *Accounts) exchange(ctx context.Context, to *Account, made *dialect.Call, q *question) (ai.Usage, usage.Settlement, error) {
-	answer, how, err := a.fetch(ctx, to, made, q.x)
+func (a *Accounts) exchange(ctx context.Context, to *Account, made *dialect.Call, q *question) (modelcall.End, error) {
+	answer, end, err := a.fetch(ctx, to, made, q.x)
 	if err != nil {
-		return ai.Usage{}, how, err
+		return end, err
 	}
 	defer answer.Release()
 	// An answer that comes once the call is over is none: one that a server ends when
 	// its client leaves may look whole.
 	if err := context.Cause(ctx); err != nil {
-		return ai.Usage{}, usage.SettlementInterrupted, err
+		return modelcall.End{Settlement: usage.SettlementInterrupted}, err
 	}
 	u, how, err := q.read(made.Format, answer.Bytes())
 	if errors.Is(err, jsonval.ErrTooLarge) {
 		how = usage.SettlementOversized
 	}
-	return u, how, err
+	return modelcall.End{Settlement: how, Usage: u}, err
+}
+
+// failed returns the end of an attempt that its provider has not got, or has answered
+// with an error status, for a reason of the class.
+func failed(class dialect.FailureClass) modelcall.End {
+	return modelcall.End{Settlement: usage.SettlementFailed, Failure: &modelcall.Failure{Class: class}}
 }
 
 // fetch sends the call and returns the whole answer to it, or how the attempt has ended
 // without one.
-func (a *Accounts) fetch(ctx context.Context, to *Account, made *dialect.Call, x filter.Exchange) (*body.Buffer, usage.Settlement, error) {
+func (a *Accounts) fetch(ctx context.Context, to *Account, made *dialect.Call, x filter.Exchange) (*body.Buffer, modelcall.End, error) {
 	wait := x.Excluder()
 	wait.Enter(a.clock.Now())
 	defer func() { wait.Leave(a.clock.Now()) }()
 	u, err := provider.CallURL(to.Provider.Spec.Dialect, to.Base, made.Path, made.Query)
 	if err != nil {
-		return nil, usage.SettlementFailed, err
+		return nil, failed(dialect.FailureConnect), err
 	}
 	// The transport may read the request after its answer, and the bytes are reserved
 	// for as long as the call only.
@@ -323,47 +332,58 @@ func (a *Accounts) fetch(ctx context.Context, to *Account, made *dialect.Call, x
 	}).WithContext(ctx)
 	// Nothing changes, logs or copies the request behind its credential.
 	if err := to.Credential.Attach(ctx, wait, r); err != nil {
-		return nil, usage.SettlementFailed, err
+		if resilience.Canceled(ctx) {
+			// The client has left, and the credential is not at fault.
+			return nil, failed(dialect.FailureConnect), err
+		}
+		return nil, failed(dialect.FailureCredential), err
 	}
 	resp, err := to.Client.Do(r)
 	switch {
-	case errors.Is(err, egress.ErrRedirect), err != nil && !reached.Load():
-		return nil, usage.SettlementFailed, err
+	case errors.Is(err, egress.ErrRedirect):
+		return nil, failed(dialect.FailureServer), err
+	case err != nil && !reached.Load():
+		if resilience.Expired(ctx) {
+			return nil, failed(dialect.FailurePreContent), err
+		}
+		return nil, failed(dialect.FailureConnect), err
 	case errors.Is(err, egress.ErrBodyTooLarge):
-		return nil, usage.SettlementOversized, err
+		return nil, modelcall.End{Settlement: usage.SettlementOversized}, err
 	case err != nil:
-		return nil, usage.SettlementInterrupted, err
+		return nil, modelcall.End{Settlement: usage.SettlementInterrupted}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
-		return nil, usage.SettlementFailed, rejected(resp, made.Format, x)
+		class, err := rejected(resp, made.Format, x)
+		return nil, failed(class), err
 	}
 	answer, err := body.ReadGate(ctx, resp.Body, resp.ContentLength, a.limits.ResponseBody, a.budget, x.Stripe())
 	switch {
 	case errors.Is(err, body.ErrTooLarge), errors.Is(err, egress.ErrBodyTooLarge):
-		return nil, usage.SettlementOversized, egress.ErrBodyTooLarge
+		return nil, modelcall.End{Settlement: usage.SettlementOversized}, egress.ErrBodyTooLarge
 	case err != nil:
-		return nil, usage.SettlementInterrupted, err
+		return nil, modelcall.End{Settlement: usage.SettlementInterrupted}, err
 	}
-	return answer, "", nil
+	return answer, modelcall.End{}, nil
 }
 
-// rejected returns the error of an answer with an error status. What the provider
-// says is read for one thing alone, whether a text is too long for the model, and
-// where there is no room to read it, that stays unknown.
-func rejected(resp *http.Response, f dialect.Format, x filter.Exchange) error {
+// rejected returns the class and the error of an answer with an error status. What the
+// provider says is read for its class alone, and where there is no room to read it, the
+// status tells that.
+func rejected(resp *http.Response, f dialect.Format, x filter.Exchange) (dialect.FailureClass, error) {
 	e := &unanswered{text: fmt.Sprintf("it answered with the status %d", resp.StatusCode)}
 	if x.Reserve(drainBytes+classifyRoom) != nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drainBytes))
-		return e
+		return f.Classify(resp.StatusCode, resp.Header, nil).Class, e
 	}
 	defer x.Release(drainBytes + classifyRoom)
 	text := make([]byte, drainBytes)
 	n, _ := io.ReadFull(resp.Body, text)
-	if f.Classify(resp.StatusCode, resp.Header, text[:n]).Class == dialect.FailureContextWindow {
+	class := f.Classify(resp.StatusCode, resp.Header, text[:n]).Class
+	if class == dialect.FailureContextWindow {
 		e.err = modelcall.ErrTooLong
 	}
-	return e
+	return class, e
 }
 
 // errNoAccount reports a call of an AIProvider that the snapshot was not told of.

@@ -517,9 +517,9 @@ func TestFailureThatDoesNotFit(t *testing.T) {
 }
 
 // TestFailureClassNames: the classes have the values of the error_class
-// label of ruralz_ai_fallbacks_total.
+// label of ruralz_ai_failed_attempts_total.
 func TestFailureClassNames(t *testing.T) {
-	want := "invalid connect rate_limit spend_cap server_error pre_content credential context_window content_policy unknown_model unknown"
+	want := "invalid_request connect rate_limit spend_cap server_error pre_content credential context_window content_policy unknown_model unknown"
 	var got []string
 	for c := FailureInvalid; c <= FailureUnknownModel+1; c++ {
 		got = append(got, c.String())

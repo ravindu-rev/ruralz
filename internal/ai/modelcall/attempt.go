@@ -130,11 +130,15 @@ func (a *Attempt) outcome() ai.Outcome {
 	return a.Settlement.Outcome()
 }
 
-// Record returns the attempt as its usage record has it.
+// Record returns the attempt as its usage record has it, and with its error class for
+// the metrics. One that was given up before it was sent, as when its client left, has none.
 func (a *Attempt) Record() usage.Attempt {
 	out := usage.Attempt{
 		Candidate: a.Candidate.Name, Provider: a.Candidate.Provider.Name, Model: a.Candidate.Model,
 		Settlement: a.Settlement, Usage: a.Usage, Currency: a.Currency, Cost: a.Cost, Approximate: a.Approximate,
+	}
+	if class := a.class(); class != 0 && a.Settlement == usage.SettlementFailed {
+		out.ErrorClass = class.String()
 	}
 	if a.Currency != "" {
 		out.PricingVersion = a.Candidate.Provider.Prices.Version()

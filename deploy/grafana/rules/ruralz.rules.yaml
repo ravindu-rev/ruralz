@@ -59,12 +59,12 @@ groups:
           dashboard: Telemetry health
           summary: Node {{ $labels.instance }} folded new {{ $labels.instrument }} label sets into _overflow
       - alert: RuralzAIProviderCredential
-        expr: increase(ruralz_ai_fallbacks_total{error_class="credential"}[15m]) > 0 or (ruralz_ai_fallbacks_total{error_class="credential"} > 0 unless ruralz_ai_fallbacks_total{error_class="credential"} offset 15m)
+        expr: increase(ruralz_ai_failed_attempts_total{error_class="credential"}[15m]) > 0 or (ruralz_ai_failed_attempts_total{error_class="credential"} > 0 unless ruralz_ai_failed_attempts_total{error_class="credential"} offset 15m)
         labels:
           severity: ticket
         annotations:
           dashboard: AI gateway
-          summary: 'Node {{ $labels.instance }} has no working credential for AIProvider {{ $labels.from }}: AIModel {{ $labels.aimodel }} falls back to {{ $labels.to }}'
+          summary: 'Node {{ $labels.instance }} has no working credential for AIProvider {{ $labels.provider }}: attempts at its model {{ $labels.model }} fail'
       - alert: RuralzAISemanticCacheMemory
         expr: rate(ruralz_ai_semantic_cache_store_skipped_total{reason="memory"}[5m]) > 0
         for: 10m

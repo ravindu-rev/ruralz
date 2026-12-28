@@ -176,7 +176,7 @@ func goldenRegistry(t testing.TB) *Registry {
 	answers.AI.Call(p2.Policy("guardrail-support").AI.Calls[0]).Settle(0, 0, &usage.Attempt{Settlement: usage.SettlementReported})
 	p2.Policy("guardrail-support").AI.Decided(0, usage.Guardrail{Phase: phase.OnRequestBody, Action: usage.GuardrailRedact})
 	p2.Policy("budget-support").AI.Budget[emit.AIBudgetReserved].Add(0, 1)
-	support.Candidates[0].Settle(0, 1, &usage.Attempt{Settlement: usage.SettlementFailed})
+	support.Candidates[0].Settle(0, 1, &usage.Attempt{Settlement: usage.SettlementFailed, ErrorClass: "server_error"})
 	support.Candidates[0].Duration.Record(0, 1_200_000_000)
 	support.Fallback(0, 0, 1, emit.AIErrorServer)
 	support.Candidates[1].Settle(0, 1, &usage.Attempt{

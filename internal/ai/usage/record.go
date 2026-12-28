@@ -91,6 +91,10 @@ type Attempt struct {
 	Provider, Model string
 	// Settlement is how the attempt ended.
 	Settlement Settlement
+	// ErrorClass is why an attempt that ended as SettlementFailed has failed, under
+	// the name ruralz_ai_failed_attempts_total counts it by. It is for that metric
+	// alone: the object does not hold it.
+	ErrorClass string
 	// Usage is what the provider reported, the partial usage of an attempt
 	// that lost its final one included.
 	Usage ai.Usage
