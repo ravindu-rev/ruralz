@@ -33,33 +33,40 @@ func TestConnectionBuffers(t *testing.T) {
 		}
 		return v
 	}
+	// connect returns both ends of a connection to a listener of lc.
+	connect := func(t *testing.T, lc net.ListenConfig) (dialed, accepted net.Conn) {
+		ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ln.Close() }()
+		if dialed, err = new(net.Dialer).DialContext(t.Context(), "tcp", ln.Addr().String()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = dialed.Close() })
+		if accepted, err = ln.Accept(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = accepted.Close() })
+		return dialed, accepted
+	}
 	for _, tt := range []struct {
 		port    int
 		bounded bool
 	}{{PortAPI, true}, {PortStream, true}, {PortAdmin, true}, {PortPeer, false}} {
 		t.Run(strconv.Itoa(tt.port), func(t *testing.T) {
-			lc := listenConfig(tt.port)
-			ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = ln.Close() }()
-			dialed, err := new(net.Dialer).DialContext(t.Context(), "tcp", ln.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = dialed.Close() }()
-			accepted, err := ln.Accept()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = accepted.Close() }()
-			unsent, unread := 0, option(dialed, syscall.SOL_SOCKET, syscall.SO_RCVBUF)
+			like, accepted := connect(t, listenConfig(tt.port))
+			unsent := 128 << 10
 			if tt.bounded {
 				// The same bound on another connection tells what the kernel makes of it.
-				sockbuf.LimitUnread(dialed, 256<<10)
-				unsent, unread = 128<<10, option(dialed, syscall.SOL_SOCKET, syscall.SO_RCVBUF)
+				sockbuf.LimitUnread(like, 256<<10)
+			} else {
+				// A plain listener's connection tells the kernel's own bounds, which
+				// differ between TCP and multipath TCP.
+				_, like = connect(t, net.ListenConfig{})
+				unsent = option(like, syscall.IPPROTO_TCP, notSentLowat)
 			}
+			unread := option(like, syscall.SOL_SOCKET, syscall.SO_RCVBUF)
 			if v := option(accepted, syscall.IPPROTO_TCP, notSentLowat); v != unsent {
 				t.Errorf("the kernel holds %d bytes unsent, want %d", v, unsent)
 			}
