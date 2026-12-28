@@ -118,17 +118,14 @@ const (
 // work, until it is freed or Drop has given back what is over with the plan.
 // Its error is a *graphql.Error, or that of the Memory of b.
 func (s *Supergraph) Prepare(o *graphql.Operation, variables []byte, l graphql.Limits, b *graphql.Budget) (*Prepared, error) {
-	c := newChecker(s.schema, o, b)
 	if err := l.Check(o); err != nil {
 		return nil, err
 	}
-	if err := c.document(); err != nil {
+	v, err := s.Validate(o, variables, b)
+	if err != nil {
 		return nil, err
 	}
-	if err := c.coerce(variables); err != nil {
-		return nil, err
-	}
-	return s.prepare(c, l)
+	return v.within(l)
 }
 
 // PrepareAny returns o as Prepare does before there is a request: with every
@@ -137,30 +134,95 @@ func (s *Supergraph) Prepare(o *graphql.Operation, variables []byte, l graphql.L
 // Bundle that it takes is one that Prepare takes with variables of the right
 // types that ask for no more. Its error is that of Prepare.
 func (s *Supergraph) PrepareAny(o *graphql.Operation, l graphql.Limits, b *graphql.Budget) (*Prepared, error) {
-	c := newChecker(s.schema, o, b)
 	if err := l.Check(o); err != nil {
 		return nil, err
 	}
-	if err := c.document(); err != nil {
-		return nil, err
-	}
-	return s.prepare(c, l)
-}
-
-// prepare returns the operation that c found valid, with its values unless
-// there are none yet.
-func (s *Supergraph) prepare(c *checker, l graphql.Limits) (*Prepared, error) {
-	points, selections, err := c.complexity(l.DefaultListSize)
+	v, err := s.validate(o, b)
 	if err != nil {
 		return nil, err
 	}
-	if err := l.CheckComplexity(c.o, points); err != nil {
+	return v.within(l)
+}
+
+// Valid is an operation of a request that is valid on the supergraph with the
+// values of its variables. Check holds it to the limits of one Policy after the
+// other, which price it each in its own way, and Prepare writes it for the
+// planner once. The budget that it was read with has the memory for it, until that
+// is freed. It belongs to one goroutine.
+type Valid struct {
+	s *Supergraph
+	c *checker
+	// points and selections are what complexity counted last, both 0 before.
+	points     int
+	selections int64
+}
+
+// Validate checks o against the supergraph as Prepare does, without any limit:
+// by the rules of the GraphQL specification, and the JSON object variables that
+// the request gives, nil for none, by the types of the variables. It keeps
+// nothing of variables. Its error is that of Prepare.
+func (s *Supergraph) Validate(o *graphql.Operation, variables []byte, b *graphql.Budget) (*Valid, error) {
+	v, err := s.validate(o, b)
+	if err != nil {
 		return nil, err
+	}
+	if err := v.c.coerce(variables); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// validate is Validate before there are variables.
+func (s *Supergraph) validate(o *graphql.Operation, b *graphql.Budget) (*Valid, error) {
+	c := newChecker(s.schema, o, b)
+	if err := c.document(); err != nil {
+		return nil, err
+	}
+	return &Valid{s: s, c: c}, nil
+}
+
+// Check refuses the operation when it costs more points than l allows, where a
+// list without a size has as many elements as l says. The other limits need no
+// supergraph (graphql.Limits.Check). Its error is a *graphql.Error, or that of the
+// Memory of the budget.
+func (v *Valid) Check(l graphql.Limits) error {
+	if err := v.count(l.DefaultListSize); err != nil {
+		return err
+	}
+	return l.CheckComplexity(v.c.o, v.points)
+}
+
+// count counts the points and the selections, with unsized elements in a list
+// without a size.
+func (v *Valid) count(unsized int) (err error) {
+	v.points, v.selections, err = v.c.complexity(unsized)
+	return err
+}
+
+// within returns the operation as the planner takes it, if l allows it.
+func (v *Valid) within(l graphql.Limits) (*Prepared, error) {
+	if err := v.Check(l); err != nil {
+		return nil, err
+	}
+	return v.Prepare()
+}
+
+// Prepare returns the operation as the planner takes it, with its values unless
+// there are none yet, and with the points that Check counted last. It holds the
+// operation to no limit of its own, and may be called once. Its error is that of
+// Supergraph.Prepare.
+func (v *Valid) Prepare() (*Prepared, error) {
+	s, c := v.s, v.c
+	if v.selections == 0 {
+		// Every operation selects something, so nothing has counted it.
+		if err := v.count(1); err != nil {
+			return nil, err
+		}
 	}
 	// The work from here on is on the operation with its fragments in their
 	// places, which may be far larger than its document and, by fragments
 	// that hold hardly a field, than its points.
-	if err := c.budget.Count(selections * selectionBytes); err != nil {
+	if err := c.budget.Count(v.selections * selectionBytes); err != nil {
 		return nil, err
 	}
 	if err := c.merge(); err != nil {
@@ -185,7 +247,7 @@ func (s *Supergraph) prepare(c *checker, l graphql.Limits) (*Prepared, error) {
 		return nil, err
 	}
 	p := &Prepared{
-		Type: def.Type, Text: text, Renames: b.renamed, Points: points,
+		Type: def.Type, Text: text, Renames: b.renamed, Points: v.points,
 		measure: measure{s: s, c: c, texts: b.texts.at, head: text[:before], root: root, on: on},
 	}
 	for _, n := range b.introspected {

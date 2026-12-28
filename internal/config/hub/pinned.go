@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
+	"weak"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
@@ -162,7 +164,9 @@ func PinnedName(c *v1alpha1.PinnedContent) string {
 //
 // The pipeline calls it once per content and field: for a file at stage H,
 // before the rules of the stage, wherever the file comes from, and for an
-// image at the online stage and at a Node's activation.
+// image at the online stage and at a Node's activation. It does not call it
+// for content whose value another Bundle of the process still holds
+// (PinnedValues).
 type PinnedHook func(ctx context.Context, data []byte) (value any, findings []PinnedFinding, err error)
 
 // PinnedHooks maps a field to its hook. The content of a field without one
@@ -230,13 +234,26 @@ type PinnedKey struct {
 	Name string
 }
 
+// pinnedValue is what a hook made of some content. The Bundles that share the
+// value share this one, so that it is gone when the last of them is.
+type pinnedValue struct{ value any }
+
 // WithPinned returns a Bundle of b's resources in which values, what the
 // hooks made of pinned content, join those b has already. b is not changed.
 func (b *Bundle) WithPinned(values map[PinnedKey]any) *Bundle {
+	boxes := make(map[PinnedKey]*pinnedValue, len(values))
+	for key, value := range values {
+		boxes[key] = &pinnedValue{value}
+	}
+	return b.withPinned(boxes)
+}
+
+// withPinned is WithPinned for values that other Bundles may have too.
+func (b *Bundle) withPinned(values map[PinnedKey]*pinnedValue) *Bundle {
 	out := *b
 	out.pinned = maps.Clone(b.pinned)
 	if out.pinned == nil {
-		out.pinned = make(map[PinnedKey]any, len(values))
+		out.pinned = make(map[PinnedKey]*pinnedValue, len(values))
 	}
 	maps.Copy(out.pinned, values)
 	return &out
@@ -250,6 +267,53 @@ func (b *Bundle) PinnedValue(f PinnedField, c *v1alpha1.PinnedContent) (value an
 	if c == nil {
 		return nil, false
 	}
-	value, ok = b.pinned[PinnedKey{Field: f, Name: PinnedName(c)}]
-	return value, ok
+	v, ok := b.pinned[PinnedKey{Field: f, Name: PinnedName(c)}]
+	if !ok {
+		return nil, false
+	}
+	return v.value, true
+}
+
+// PinnedValues finds what the hooks of a process made of pinned content for as
+// long as some Bundle holds it. To read a large supergraph takes seconds and
+// much memory, so a new Revision that pins the content of the active one gets
+// the value that is there. It holds nothing itself: with the last Bundle that
+// has a value the value goes too. The zero PinnedValues is ready for use, by
+// several goroutines at once.
+type PinnedValues struct {
+	mu     sync.Mutex
+	values map[PinnedKey]weak.Pointer[pinnedValue]
+}
+
+// Get returns the value under key that some Bundle of Hold has.
+func (p *PinnedValues) Get(key PinnedKey) (value any, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if v := p.values[key].Value(); v != nil {
+		return v.value, true
+	}
+	return nil, false
+}
+
+// Hold returns b.WithPinned(values), and from then on Get finds the values
+// while that Bundle is in use, or another one made from it. Where Get finds a
+// value for a key already, which a run beside this one made, the Bundle has
+// that one.
+func (p *PinnedValues) Hold(b *Bundle, values map[PinnedKey]any) *Bundle {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	maps.DeleteFunc(p.values, func(_ PinnedKey, v weak.Pointer[pinnedValue]) bool { return v.Value() == nil })
+	boxes := make(map[PinnedKey]*pinnedValue, len(values))
+	for key, value := range values {
+		box := p.values[key].Value()
+		if box == nil {
+			box = &pinnedValue{value}
+			if p.values == nil {
+				p.values = map[PinnedKey]weak.Pointer[pinnedValue]{}
+			}
+			p.values[key] = weak.Make(box)
+		}
+		boxes[key] = box
+	}
+	return b.withPinned(boxes)
 }

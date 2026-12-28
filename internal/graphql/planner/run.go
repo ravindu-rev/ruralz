@@ -290,6 +290,10 @@ func (p *legPanic) Error() string {
 	return fmt.Sprintf("planner: a request to a subgraph panicked: %v\n\n%s", p.value, p.stack)
 }
 
+// Fault returns the value of the panic and the stack that it had, for a caller that
+// raises it again as one of its own.
+func (p *legPanic) Fault() (value any, stack []byte) { return p.value, p.stack }
+
 // Unwrap returns the value of the panic when it is an error.
 func (p *legPanic) Unwrap() error {
 	err, _ := p.value.(error)

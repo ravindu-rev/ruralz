@@ -182,8 +182,8 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 // collect finds what some Route reaches: the attachment of each Policy an
 // effective chain runs, client and upstream legs alike, the indexes of its
 // Semantic Cache, and the Upstreams the Routes name in upstreams, a
-// composition step or a mirror. It indexes the CEL expressions of the
-// Revision by their resource.
+// composition step, a subgraph of their supergraph or a mirror. It indexes the
+// CEL expressions of the Revision by their resource.
 func (b *build) collect() {
 	b.byKey = map[attachKey]*attachment{}
 	b.uses = map[diag.ResourceID][]hub.CELUse{}
@@ -197,6 +197,11 @@ func (b *build) collect() {
 		}
 		if comp := rt.Spec.Composition; comp != nil {
 			for _, s := range comp.Steps {
+				ups[s.Upstream] = true
+			}
+		}
+		if g := rt.Spec.GraphQL; g != nil {
+			for _, s := range g.Subgraphs {
 				ups[s.Upstream] = true
 			}
 		}

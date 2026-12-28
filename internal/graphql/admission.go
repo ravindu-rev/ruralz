@@ -84,6 +84,17 @@ type Checker interface {
 	Check(rs Rules) error
 }
 
+// Schema is what an operation is checked by on a Route that has the schema of it,
+// in federation mode. An Admission asks it with the limits of each Policy, after
+// the checks that need no schema, and so it says nothing of a schema to who sends
+// a document that is not trusted.
+type Schema interface {
+	// Check refuses the operation o when it is not valid by the schema, or when it
+	// costs more than l allows. Its error is an *Error, or that of the memory that
+	// the operation takes of its request.
+	Check(o *Operation, l Limits) error
+}
+
 // Admission is one operation that a client sends, in a request of its own or
 // on a session, on its way through the checks of its Route: Admit reads it,
 // Check holds it to the rules of each Policy that applies, Settle ends the
@@ -111,6 +122,8 @@ type Admission struct {
 	// saved is set for the operation of a request that the Node wrote itself, so
 	// that its document is not the one that a client has sent.
 	saved bool
+	// schema is that of the Route, nil for one that has none.
+	schema Schema
 	// rules are those the operation has passed.
 	rules []Rules
 }
@@ -164,6 +177,10 @@ func Readmit(r *Request) (*Admission, error) {
 	return &Admission{request: r, get: r.get, operation: o, text: o.text, document: r.Query, saved: true}, nil
 }
 
+// By has the checks go by the schema s too, in the place of what a Route without
+// one counts. It comes before the first of them.
+func (a *Admission) By(s Schema) { a.schema = s }
+
 // Operation returns the operation, or nil once its checks are over.
 func (a *Admission) Operation() *Operation { return a.operation }
 
@@ -189,7 +206,13 @@ func (a *Admission) Check(rs Rules) error {
 	if err := rs.Limits.Check(a.operation); err != nil {
 		return err
 	}
-	if err := rs.Limits.CheckFields(a.operation); err != nil {
+	var err error
+	if a.schema != nil {
+		err = a.schema.Check(a.operation, rs.Limits)
+	} else {
+		err = rs.Limits.CheckFields(a.operation)
+	}
+	if err != nil {
 		return err
 	}
 	a.rules = append(a.rules, rs)
@@ -218,11 +241,26 @@ func (a *Admission) among(t *Trusted) bool {
 // authenticated and passed every check, so no other request registers one. Only the
 // canonical text of the operation stays then, and stays reserved, for Reread.
 func (a *Admission) Settle(ctx context.Context, store Store) error {
-	if len(a.rules) == 0 {
-		if err := a.Check(DefaultRules()); err != nil {
-			return err
-		}
+	if err := a.CheckDefaults(); err != nil {
+		return err
 	}
+	a.Register(ctx, store)
+	return nil
+}
+
+// CheckDefaults is the first half of Settle: it holds an operation that no Policy
+// applied to to the DefaultRules.
+func (a *Admission) CheckDefaults() error {
+	if len(a.rules) > 0 {
+		return nil
+	}
+	return a.Check(DefaultRules())
+}
+
+// Register is the second half of Settle, for a caller that has more to ask of the
+// operation than the rules do: it registers the document, if it is one that does,
+// and lets go of it and of what was read from it, with the memory of that.
+func (a *Admission) Register(ctx context.Context, store Store) {
 	if store != nil && a.registers() {
 		// A document that does not register runs all the same, and its client
 		// sends it again.
@@ -230,7 +268,6 @@ func (a *Admission) Settle(ctx context.Context, store Store) error {
 	}
 	a.operation, a.document = nil, ""
 	a.request.Free(a.text)
-	return nil
 }
 
 // registers reports whether the document registers under its hash.
@@ -246,8 +283,9 @@ func (a *Admission) registers() bool {
 // Reread returns the operation of body, the normalized request as the Policies
 // of the Route have left it, once the checks are over. When they have changed
 // more than its variables and extensions, it is another operation than the one
-// that was checked, and is held to the same rules. Its error is an *Error, or that
-// of m, where what it takes is reserved until Operation.Free.
+// that was checked, and is held to the same rules. With other variables alone it
+// may still cost more, where there is a schema to say so. Its error is an *Error, or
+// that of m, where what it takes is reserved until Operation.Free.
 func (a *Admission) Reread(body []byte, m Memory) (_ *Operation, err error) {
 	r, err := DecodeBody(body, m)
 	if err != nil {
@@ -264,9 +302,14 @@ func (a *Admission) Reread(body []byte, m Memory) (_ *Operation, err error) {
 		return nil, err
 	}
 	if o.text == a.text {
+		for i := 0; a.schema != nil && i < len(a.rules); i++ {
+			if err := a.schema.Check(o, a.rules[i].Limits); err != nil {
+				return nil, err
+			}
+		}
 		return o, nil
 	}
-	other := &Admission{operation: o, document: r.Query}
+	other := &Admission{operation: o, document: r.Query, schema: a.schema}
 	for _, rs := range a.rules {
 		if err := other.Check(rs); err != nil {
 			return nil, err

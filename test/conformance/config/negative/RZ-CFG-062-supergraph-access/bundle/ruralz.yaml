@@ -1,0 +1,45 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: products
+spec:
+  protocol: graphql
+  endpoints:
+    - address: "products.shop.svc:4001"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: reviews
+spec:
+  protocol: graphql
+  endpoints:
+    - address: "reviews.shop.svc:4002"
+---
+# The supergraph has rules about who may read what, which a Route sets with Policies.
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: shop-graph
+spec:
+  match:
+    path: {exact: /graphql}
+  graphql:
+    supergraph:
+      file: raw/shop.graphql
+      digest: "sha256:580463ae5481bc46c777a45e828151f6322f4fa3acfaecb55230b2d04a2944cc"
+    subgraphs:
+      - name: products
+        upstream: products
+      - name: reviews
+        upstream: reviews

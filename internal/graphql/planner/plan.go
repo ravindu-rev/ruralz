@@ -16,6 +16,7 @@ import (
 	"github.com/wundergraph/graphql-go-tools/v2/pkg/engine/resolve"
 	"github.com/wundergraph/graphql-go-tools/v2/pkg/operationreport"
 
+	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/supergraph"
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 )
@@ -66,6 +67,27 @@ type refused struct {
 
 func (r *refused) Error() string { return r.message }
 func (r *refused) Unwrap() error { return r.cause }
+
+// of returns r as the refusal of the operation o. Two documents that share a
+// plan differ in where the operation is.
+func (r *refused) of(o *graphql.Operation) error {
+	return &graphql.Error{
+		Code: graphql.CodeRefused, Message: r.message, Cause: r.cause,
+		Position: syntax.PositionOf(o.Document.Source, o.Definition.Offset),
+	}
+}
+
+// size returns the bytes of the texts of r, none for no refusal.
+func (r *refused) size() int64 {
+	if r == nil {
+		return 0
+	}
+	n := len(r.message)
+	if r.cause != nil {
+		n += len(r.cause.Error())
+	}
+	return int64(n)
+}
 
 // The messages for operations that are valid and have no plan.
 const (

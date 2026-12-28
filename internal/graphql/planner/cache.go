@@ -121,8 +121,12 @@ func (c *Cache) lead(ctx context.Context, k key, f *flight, plan func() (*outcom
 	return out, err
 }
 
-// slot takes a place in slots.
+// slot takes a place in slots. A request that is over gets none, even where one is
+// free: a select with both takes either.
 func (c *Cache) slot(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	select {
 	case c.slots <- struct{}{}:
 		return nil

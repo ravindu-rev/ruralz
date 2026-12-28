@@ -16,11 +16,30 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// TestPinnedGraphQL covers the hook of trusted documents. Its value is the
-// *graphql.Trusted whose documents stage K checks, which takes a value of
-// another type for content that is not at hand. Content with findings has no
-// value, and each finding has the code of its field and says its place in the
-// content.
+// shopGraph is a supergraph with one subgraph.
+const shopGraph = `schema
+  @link(url: "https://specs.apollo.dev/link/v1.0")
+  @link(url: "https://specs.apollo.dev/join/v0.3", for: EXECUTION)
+{
+  query: Query
+}
+
+enum join__Graph {
+  SHOP @join__graph(name: "shop", url: "http://shop.example/graphql")
+}
+
+type Query @join__type(graph: SHOP) {
+  shop: String
+}
+`
+
+// TestPinnedGraphQL covers the hooks of the two fields that pin GraphQL. The
+// value of a supergraph is the graphql.Federation that stage H holds
+// graphql.subgraphs against and stage K plans documents with, and that of
+// trusted documents the *graphql.Trusted whose documents stage K checks; each
+// stage takes a value of another type for content that is not at hand. Content
+// with findings has no value, and each finding has the code of its field and
+// says its place in the content.
 func TestPinnedGraphQL(t *testing.T) {
 	const hint = "write a JSON object from the lower-case hexadecimal SHA-256 of each document to the document"
 	for _, tt := range []struct {
@@ -29,6 +48,15 @@ func TestPinnedGraphQL(t *testing.T) {
 		data  string
 		want  []hub.PinnedFinding
 	}{
+		{name: "a supergraph", field: hub.PinnedSupergraph, data: shopGraph},
+		{
+			name: "the schema of a service", field: hub.PinnedSupergraph, data: "type Query { shop: String }",
+			want: []hub.PinnedFinding{{
+				Code:    "RZ-CFG-062",
+				Message: "the document is no supergraph: it has no schema definition that links the join specification at 1:1",
+				Hint:    "compose the subgraphs outside Ruralz and pin the supergraph SDL that the composition writes",
+			}},
+		},
 		{
 			name: "trusted documents", field: hub.PinnedTrustedDocuments,
 			data: `{"96b7aa2709236287ebc62615f62cc1c8bc6f7a5c76efe325d2c935a604f35f2a":"{ shop }"}`,
@@ -54,6 +82,10 @@ func TestPinnedGraphQL(t *testing.T) {
 			case nil:
 				if tt.want == nil {
 					t.Error("content without a finding has no value")
+				}
+			case graphql.Federation:
+				if tt.want != nil || tt.field != hub.PinnedSupergraph {
+					t.Errorf("the value is a supergraph, %T", v)
 				}
 			case *graphql.Trusted:
 				if tt.want != nil || tt.field != hub.PinnedTrustedDocuments || v.Len() != 1 {

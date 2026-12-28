@@ -1,0 +1,20 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 38,
+    "column": 68,
+    "resource": {
+      "kind": "Route",
+      "name": "shop-graph"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "operation",
+      "document"
+    ],
+    "message": "the operation selects a field that its type does not have"
+  }
+]

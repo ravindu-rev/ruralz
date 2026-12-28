@@ -1,0 +1,4 @@
+{
+  "c3274ffbb25d8fae092a6e6d48601a547cbad364f170591810d11e4ff6ea4aca": "query Name($id: ID!) { product(id: $id) { name } }",
+  "c00b25a4b9dc7041b0be40e7c3ff11f0b36e49abea104a2b82e5eb958ea7fba5": "query Price($id: ID!) { product(id: $id) { price } }"
+}

@@ -747,7 +747,7 @@ Ruralz reads every document itself, a client's, a Bundle's and a supergraph, by 
 
 Of a request's document one operation runs, the one `operationName` names or the only one. Its canonical text is the operation and the fragments it uses, in the order of their first use, without comments, commas, descriptions and unused definitions, each string in its quoted form, and with no space but one between two words and one between a word and a spread. The normalized request is `query` with the canonical text, `operationName` when the operation has a name, `variables` with the values that the client sent, and `extensions` without `persistedQuery`.
 
-`onRequestBody` Policies read the normalized request as a body of `application/json`, for a `GET` too, and it alone goes to an Upstream. In pass-through mode it goes in the client's form, as the body of a `POST` or in the query string of a `GET`. A body that a Policy changed is read again, and where the operation is another one than before, the limits and trusted documents that it passed are asked for it once more.
+`onRequestBody` Policies read the normalized request as a body of `application/json`, for a `GET` too, and what they leave of it is the operation that runs. In pass-through mode it alone goes to the Upstream, in the client's form: as the body of a `POST` or in the query string of a `GET`. In federation mode the [subgraph requests](#subgraph-requests) are made from it. A body that a Policy changed is read again, and where the operation is another one than before, the limits and trusted documents that it passed are asked for it once more.
 
 In pass-through mode, what stands beside the request in the query string goes to the Upstream only as far as a Policy wrote it there. A service may know a name of its own for an operation, such as `documentId`, and would run one that nobody checked. The rule goes by who wrote a parameter, never by its value, and is the same for a `GET` and a `POST`:
 
@@ -758,6 +758,8 @@ In pass-through mode, what stands beside the request in the query string goes to
 | One that a Policy removed | Never |
 | Those of a query string that a Policy wrote as a whole, without naming parameters | All of them: the Policy answers for what it wrote |
 | A part of the GraphQL request that a Policy changed there | The request is refused with 400 `RZ-RT-033`, since the checks have read it before. A Policy changes it in the body |
+
+In federation mode nothing of the query string goes to a subgraph, whoever wrote it, and the Policies of a subgraph's Upstream do not see it either: such a Policy sets a parameter for its service itself. The last row of the table holds there too.
 
 ### What a request becomes
 
@@ -789,7 +791,7 @@ The names that a client chooses count toward the bound as well. An alias or a va
 
 ### Planning
 
-A plan belongs to the form of an operation: its text with each fragment in its places, what is selected twice written once, `@skip` and `@include` carried out, and a variable for every value. Requests that differ in values alone share a plan. One cache per Node holds the plans of all supergraphs, at most 32 MiB of them (target), and each Route on the same supergraph uses it. An operation without a plan is planned once, however many requests wait for it, and at most half as many operations as the Node has CPUs are planned at a time, at least one (target).
+A plan belongs to the form of an operation: its text with each fragment in its places, what is selected twice written once, `@skip` and `@include` carried out, and a variable for every value. Requests that differ in values alone share a plan. One cache per Node holds the plans of all supergraphs, at most 32 MiB of them (target), and each Route on the same supergraph uses it. An operation without a plan is planned once, however many requests wait for it, and at most half as many operations as the Node has CPUs are planned at a time, at least one (target). A client's operation is planned after the last request Phase, so one that a Policy denies is never planned.
 
 The engine can leave a field out, take one for provided that is not, or ask for an entity by what is no key of it, and does not say so. Ruralz therefore shows each plan to be right before its first use. It goes through the result place by place, for each object type that can stand there: the result has the fields that the operation selects, a request gives each of them in time, and each request asks its subgraph for what that resolves, with a key and the `@requires` fields that requests before it have brought.
 
@@ -812,11 +814,21 @@ What a plan takes to work out grows faster than the operation. A selection on an
 | Steps of the engine over all attempts, about a nanosecond each | 1,000,000,000 (target) |
 | Looks at a field to unite the equal ones of a result, and to show a plan right | 2,000,000 each (target) |
 
-An operation past one of them is refused with `RZ-RT-033`, and the cache keeps refusals as it keeps plans. Planning at these bounds takes the engine about a second and 50 MB (hypothesis). No request's budget holds that memory: the number of operations planned at a time bounds it. A supergraph itself takes about 100 times the bytes of its SDL (hypothesis), once for all Routes that pin it.
+An operation past one of them is refused with `RZ-RT-033`, and the cache keeps refusals as it keeps plans. The operations that a Bundle holds, a fixed one and trusted documents, are planned when it is validated, and each supergraph keeps what came of them, 4 MiB at most (target): while a process uses the supergraph, a new Revision plans only the documents that are new. Planning at these bounds takes the engine about a second and 50 MB (hypothesis). No request's budget holds that memory: the number of operations planned at a time bounds it. A supergraph itself takes about 100 times the bytes of its SDL (hypothesis), once for all Routes that pin it.
 
 ### Subgraph requests
 
-Each request of a plan runs on the leg of the subgraph's Upstream like any other Upstream call, with the Policies, retries, circuit breaker, TLS settings and credentials of the leg and one in-flight unit. It is a `POST` of one `application/json` object with `query` and, where the plan has any, `variables`; a variable without a value is left out, never null.
+Each request of a plan runs on the leg of the subgraph's Upstream like any other Upstream call, with the Policies, retries, circuit breaker, TLS settings and credentials of the leg. Ruralz words it, and takes of the client's request only the header fields:
+
+| Part | What a subgraph gets, and what becomes of it |
+|---|---|
+| Method and path | A `POST` to the path of the subgraph's `url` ([Supergraph](#supergraph)), without a query string. An Upstream-scoped `transform.request` sets another path, or a parameter |
+| Body | One `application/json` object with `query` and, where the plan has any, `variables`, without a content coding. A variable without a value is left out, never null. The client's body and trailers stay behind |
+| Header fields | Those of the client's request as the Policies of the Route left them, `Authorization` included, the same ones for every subgraph. Those about its body, a range or a response that it has stay behind, as for a [fixed operation](#fixed-operations), and `Accept` names both media types of a GraphQL result. A Policy of an Upstream removes what its service must not get |
+| Retries | As for any `POST`, `retryOn` retries only `connect` errors by default. The Upstream of a subgraph that serves no mutation can set it wider |
+| In-flight unit | One of its own, beside that of the client's request, from its sending until its answer is read or the operation ends. At a full ceiling the request fails with `RZ-RT-005`, and not the operation |
+| Answer | Its result and its fields for caching count ([Results](#results)). No other header field, no trailer and no 103 of it reaches the client, and none of them waits in memory for the other answers. One that a Policy of the leg makes counts as the subgraph's own, or as [no answer](#errors-in-a-result) when it carries an error code |
+| Telemetry | Spans and metrics of an Upstream call, with the subgraph's name as `ruralz.composition.step`. The access record names the Upstream, Endpoint and attempts of the last request of the plan that ran ([Access logs](10-observability.md#access-logs)) |
 
 No request is shared between two operations. The engine would send one for two operations whose requests to a subgraph have the same 64-bit hash, and does not compare them ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/resolve/subgraph_request_singleflight.go)). That hash has no secret, and clients choose the variables in the requests, so one client could look for a request that brings it what the credentials of another may see. Nodes turn the sharing off, for whole results as well. In the place of the header fields' hash the engine also gets 64 random bits (target) for each result, which no client can know or choose.
 
@@ -826,7 +838,9 @@ A subgraph is never told that a value is null where it may only be missing. Wher
 
 ### Results
 
-A result is made in memory and goes out whole, so a slow client holds nothing but its own result. A Node makes a bounded number of results at a time. An operation waits for a place before its first subgraph request and gives it back once the last byte of the result is in memory, so the place stands for the work of the engine and the wait for subgraphs, never for a client that reads slowly or a subscription that waits for its next event.
+A result is made in memory and goes out whole, so a slow client holds nothing but its own result. A Node makes as many results at a time as it has in-flight units, 20,000 (target). An operation takes a place before its first subgraph request and gives it back once the last byte of the result is in memory, so the place stands for the work of the engine and the wait for subgraphs, never for a client that reads slowly or a subscription that waits for its next event. Each operation holds an in-flight unit all the while, so none waits for a place, and a slow subgraph holds back only the operations that ask it.
+
+An operation ends at the Route `timeout`, with 504 `RZ-UP-003` once a subgraph was asked and 504 `RZ-RT-007` before. Nothing of the result goes out then, also where some subgraphs have answered; a shorter `timeout` on an Upstream makes a slow subgraph an [error in the result](#errors-in-a-result).
 
 The limit on what the client may get bounds the result and all that it is made of: `limits.maxResponseBodyBytes` for a response, `limits.maxChunkBytes` for each event of a subscription and each result on a session. All of it is reserved from `maxBufferedBytes` before it is made, at the size that it takes in memory:
 
@@ -842,6 +856,18 @@ Past a bound the operation ends, with 502 `RZ-RT-015` for a response and an `err
 The engine writes its errors as it goes through the joined data, a hundred times the bytes of a small value, and has no bound for them. So Ruralz goes through the data before the engine does, once the last answer is there: it counts the errors that the engine will write, reserves the memory for them, and ends the operation where they alone are more than the result may have.
 
 The values of usual answers take 5 to 9 times their text in memory (hypothesis), so a result of usual answers ends at about half of the limit, and one of many small values sooner. An entity counts once for each object of the result that it stands for. The engine goes through all of these, and a few small answers can make millions: a list of a thousand times one product whose related products are such a list too.
+
+The response has status 200 and these header fields, to which the response Phases add theirs. It is a merged response, whose fields for caching follow the [Merge rules](03-data-plane.md#merge-rules):
+
+| Header field | Value |
+|---|---|
+| `Content-Type` | The media type of a [result that Ruralz writes](#depth-complexity-and-persisted-queries), by the client's `Accept` |
+| `Cache-Control` | The most restrictive of all answers that the result is made of: the shortest remaining freshness, and `no-store`, `no-cache` or `private` of any one. It is `no-store` for a result with `errors`, since what is missing may be there for the next request, and for an operation that asks no subgraph |
+| `Cache-Control` for a request with `Authorization`, as it came or as the Policies left it | `private` beside the freshness, unless every answer has `public`, `s-maxage` or `must-revalidate` ([source](https://www.rfc-editor.org/rfc/rfc9111.html#section-3.5)). So the field of one subgraph never lets the Response Cache give another subgraph's answer to other callers |
+| `Vary` | The names in the `Vary` of all answers, and `Accept` |
+| Any other field of an answer, such as `Set-Cookie` | None |
+
+Where the Response Cache refreshes a stale result by itself, the whole operation runs again, as it was checked, on the supergraph and within the limits in force ([Response caching](09-traffic-management-and-resilience.md#response-caching)).
 
 ### Errors in a result
 
@@ -860,12 +886,12 @@ Ruralz words the other errors itself, in fixed texts without a word of a subgrap
 
 | What happened | `extensions.code` |
 |---|---|
-| The subgraph did not answer: a failed connection, a timeout, an open circuit breaker, a denial by a Policy of the leg | That of the failure, such as `RZ-UP-003`, or `RZ-RT-015` for one without a code |
+| The subgraph did not answer: a failed connection, the end of its Upstream's `timeout`, an open circuit breaker, a denial by a Policy of the leg, a full in-flight ceiling | That of the failure, such as `RZ-UP-003`, or `RZ-RT-015` for one without a code |
 | It answered with a status other than 2xx and without a GraphQL result | `RZ-UP-011` |
 | It answered with something else than a GraphQL result: no strict JSON, more than 256 nested levels (target), or no entry for each entity | `RZ-RT-015` |
 | A value does not fit its field, or a field that cannot be null has none | `RZ-RT-015` |
 
-An answer that is a GraphQL result counts as one whatever its status. A place in the result has one error: a null gets none of its own where the request that was to bring the value has one.
+An answer that is a GraphQL result counts as one whatever its status. A place in the result has one error: a null gets none of its own where the request that was to bring the value has one. What is behind an error, such as why a connection failed, stands in the Node's log at level `debug` ([Process logs](10-observability.md#process-logs)).
 
 ### Fixed operations
 
@@ -897,12 +923,13 @@ A fixed operation runs and answers like one step of a composition ([Composition 
 | Part | Rule |
 |---|---|
 | `document` | One query or mutation, never a subscription, that declares every variable it uses. Validation parses it, applies the Route's [operation limits](#depth-complexity-and-persisted-queries) and, with a supergraph, plans it: a refusal is RZ-CFG-005, at the online stage for a supergraph `image`. The Bundle holds it, so the Route's `trustedDocuments` need not |
-| `variables` | Each entry names a variable that the document declares, and each variable of a non-null type without a default has one, else RZ-CFG-005. An entry is CEL over the Base variables, its result sent as the variable's JSON value. An entry that reads `request.body` makes the request body a gate. A runtime error is 502 `RZ-RT-015`, and so is a value that JSON does not have, such as an infinity. An expression can repeat a part of the body for each of its elements, so the values take at most 4 times `limits.maxRequestBodyBytes` together (target), else 413 `RZ-RT-003`, and are reserved from `maxBufferedBytes` as they are written, else 503 `RZ-RT-004` |
-| Request | A buffered `POST` of `application/json` to `/graphql`, which accepts a GraphQL result in either of its media types. The client's query string, body and trailers go no further, whatever a Policy made of them: they are there for the variables to read. Its header fields go on as the Policies left them, without those about its body, a range or a response that it has, such as `If-None-Match`. The Policies of the Upstream see this `POST`, its path and its body, and an Upstream-scoped `transform.request` with target `path` sets another path. As for any POST, `retryOn` retries only `connect` errors by default, so a query's Upstream sets it wider |
+| `variables` | Each entry names a variable that the document declares, and each variable of a non-null type without a default has one, else RZ-CFG-005. An entry is CEL over the Base variables, its result sent as the variable's JSON value. An entry that reads `request.body` makes the request body a gate. A runtime error is 502 `RZ-RT-015`, and so is a value that JSON does not have, such as an infinity. An expression can repeat a part of the body for each of its elements, so the values take at most 4 times `limits.maxRequestBodyBytes` together (target), else 413 `RZ-RT-003`, and are reserved from `maxBufferedBytes` as they are written, else 503 `RZ-RT-004`. With a supergraph a value has to fit the type of its variable, and the operation may cost no more with the values of the request than the Route allows, else 400 `RZ-RT-033` |
+| Request to an Upstream | A buffered `POST` of `application/json` to `/graphql`, which accepts a GraphQL result in either of its media types. The client's query string, body and trailers go no further, whatever a Policy made of them: they are there for the variables to read. Its header fields go on as the Policies left them, without those about its body, a range or a response that it has, such as `If-None-Match`. The Policies of the Upstream see this `POST`, its path and its body, and an Upstream-scoped `transform.request` with target `path` sets another path. As for any POST, `retryOn` retries only `connect` errors by default, so a query's Upstream sets it wider |
+| Run on a supergraph | The [subgraph requests](#subgraph-requests) of its plan, the fields of a mutation one after the other. What the client sent beside header fields is for the variables here too. A subgraph that fails is an entry in the `errors` of the [result](#results), and a run without a result has its code, such as 504 `RZ-UP-003` |
 | Result | 200 with the value at `target` in the result's `data`, or all of `data` without a `target`, under the header fields of a merged response ([Merge rules](03-data-plane.md#merge-rules)). With a `*` in `target` the value is one list of what the elements have there. Null or nothing there is 200 with null |
 | `errors` in the result, other than an empty list | With a value at `target`, 200 with `ruralz-partial: true`; with null or nothing there, 502 `RZ-RT-015` |
-| Upstream answers other than 2xx | 502 `RZ-UP-011` |
-| A 2xx answer that is no GraphQL result in strict JSON under one JSON media type | 502 `RZ-RT-015` |
+| An Upstream's answer other than 2xx | 502 `RZ-UP-011` |
+| An Upstream's 2xx answer that is no GraphQL result in strict JSON under one JSON media type | 502 `RZ-RT-015` |
 
 ### Route selection by operation
 
@@ -949,7 +976,7 @@ A `validation.graphql` Policy, Planned (M3: gRPC and GraphQL), sets the limits o
 | Fields | Fields per operation after fragment expansion; pass-through mode only, which has no schema to price a field by | `maxFields`, 1,000 (target) |
 | Complexity | One point per field, multiplied by list-size arguments on its path; an unsized list counts as `defaultListSize`, 10 (target); federation mode only ([Complexity](#complexity)) | `maxComplexity`, 5,000 points (target) |
 | Introspection | `false` refuses an operation that selects `__schema` or `__type`. The fields below these count toward depth, aliases and complexity like all others | `introspection`, `true` |
-| Automatic persisted queries | Disposable Node-local cache of 32 MiB per Node (target) (P4); documents up to 64 KiB (target) register after authentication and checks, and a longer one runs without. `false` answers a hash-only request with `PersistedQueryNotSupported` | `automaticPersistedQueries`, `true` |
+| Automatic persisted queries | Disposable Node-local cache of 32 MiB per Node (target) (P4); documents up to 64 KiB (target) register after authentication and checks, in federation mode once their operation has a plan, and a longer one runs without. `false` answers a hash-only request with `PersistedQueryNotSupported` | `automaticPersistedQueries`, `true` |
 | Trusted documents | Only the documents of a pinned map run, by their hash or their exact text, and nothing registers | `trustedDocuments`, unset; recommended in production |
 | Session bounds | The [bounds of a session](#subscriptions) | `maxSessionOperations`, 20; `sessionOperationsPerSecond`, 10 (target) |
 
@@ -1017,6 +1044,167 @@ sequenceDiagram
     end
     C->>GW: complete or close
     GW->>GW: onLog when the session closes
+```
+
+### GraphQL example Bundle
+
+`examples/graphql-bundle/` federates the `products` and `reviews` services of a shop, for its web pages and for REST clients. It serves as it is once the addresses, the certificate and the documents are the operator's.
+
+- **Pages.** The build of the pages writes each document that they send into the map of trusted documents, so nothing else runs. A page sends the hash of its document in a `GET`, which the Response Cache can answer, or in a `POST`.
+- **REST clients.** `product-rest` runs one fixed operation on the same supergraph, so one `GET` brings a product with its newest reviews.
+- **Failures.** The composed schema lets the `reviews` of a product be null. While that service is down or slow, a page gets the product with an error for its reviews, and a REST client gets it with `ruralz-partial: true`.
+- **Retries.** The supergraph has no mutation, so `retryOn` lets a Node send every request to a subgraph again, although each is a `POST`.
+
+`examples/graphql-bundle/ruralz.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["api.shop.example"]
+      tls:
+        certificates:
+          - name: api-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  admin:
+    port: 9901
+```
+
+`examples/graphql-bundle/graph.yaml`, with the digest of what composition makes of the two services' schemas, `examples/graphql-bundle/graphql/shop.supergraph.graphql`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: shop-graph
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {exact: /graphql}
+  policies:
+    - name: shop-pages
+    - name: shop-cache                  # a GET with the hash of a document can be answered from it
+    - name: page-documents
+  graphql:                              # instead of upstreams
+    supergraph:
+      file: graphql/shop.supergraph.graphql
+      digest: "sha256:50a505380a3db675bf6f639b74c94c2b74896e4dc20547f798818a041e6409ce"
+    subgraphs:
+      - name: products
+        upstream: products
+      - name: reviews
+        upstream: reviews
+  timeout: 5s
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: shop-pages}
+spec:
+  type: cors
+  config:
+    allowOrigins: ["https://www.shop.example"]
+    allowMethods: [GET, POST]
+    allowHeaders: [content-type]
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: page-documents}
+spec:
+  type: validation.graphql
+  config:
+    trustedDocuments:                   # nothing else runs, whatever a client sends
+      file: graphql/documents.json
+      digest: "sha256:bfaf660d1d8038db07ab18aa0c4f9bd518bbc94e408fdb80f96823e69f7cc864"
+```
+
+`examples/graphql-bundle/rest.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: product-rest
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {template: "/v1/products/{productId}"}
+    methods: [GET]
+  policies:
+    - name: shop-cache
+  graphql:
+    supergraph:
+      file: graphql/shop.supergraph.graphql
+      digest: "sha256:50a505380a3db675bf6f639b74c94c2b74896e4dc20547f798818a041e6409ce"
+    subgraphs:
+      - name: products
+        upstream: products
+      - name: reviews
+        upstream: reviews
+    operation:                          # the client sends no GraphQL
+      document: >-
+        query GetProduct($id: ID!) { product(id: $id) { id name price reviews(first: 3) { stars text } } }
+      variables:
+        id: request.pathParams.productId
+      target: product                   # the answer is the product alone
+  timeout: 3s
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: shop-cache}
+spec:
+  type: cache
+  config: {}                            # an answer is kept as long as the services of its parts allow
+```
+
+`examples/graphql-bundle/upstreams.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: products
+spec:
+  protocol: graphql
+  endpoints:
+    - address: "products.shop.svc:4001"
+  timeout: 2s
+  retries:                              # the graph has no mutation, so every request may be sent again
+    retryOn: 'error != null ? error.kind in ["connect", "reset"] : response.status == 503'
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: reviews
+spec:
+  protocol: graphql
+  endpoints:
+    - address: "reviews.shop.svc:4002"
+  timeout: 1s                           # a product without its reviews is worth more than a late one
+  retries:
+    retryOn: 'error != null ? error.kind in ["connect", "reset"] : response.status == 503'
+```
+
+`examples/graphql-bundle/graphql/documents.json`, each document under its SHA-256:
+
+```json
+{
+  "ef83997d8b9d2e2f773673de8f8ea0ba87771e8de1ff260a5d595489c2b8d3c6": "query Catalog($first: Int) { products(first: $first) { id name price } }",
+  "462ea7c24a1ba264dc4ce0f34326c457c0ea229dd1a6d13a621166cdc6ecaa58": "query ProductPage($id: ID!) { product(id: $id) { id name price reviews(first: 5) { stars text } } }"
+}
+```
+
+`examples/graphql-bundle/.ruralzignore`, since that map is JSON in the Bundle and yet no resource:
+
+```text
+# What a Bundle pins by its digest is no configuration.
+/graphql/*.json
 ```
 
 ## WebSocket
@@ -1560,6 +1748,9 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-38 | Where does a `GET` without any GraphQL parameter belong that meets a path with `match.graphql`, as of a browser that opens a page there? | (a) Nowhere: it is refused with `RZ-RT-033`, like any request in a form of GraphQL that holds none (current); (b) To the next Route without `match.graphql`, since it carries no operation (proposed) | multi-protocol | No |
 | OQ-multi-protocol-39 | How does a parameter that only the client sent reach the Upstream beside a GraphQL request? | (a) Through a Policy that writes it (current); (b) Also by its name in a list of `Route.spec.graphql` | multi-protocol | No |
 | OQ-multi-protocol-40 | May a page of another origin read an answer that comes before a Route is fixed, such as `PersistedQueryNotFound`? | (a) No, since no Policy runs on it (current); (b) Yes, under the `cors` Policy of the first Route in play | multi-protocol | No |
+| OQ-multi-protocol-41 | Which answer gets a client with values that a fixed operation cannot have on its supergraph, by their type or by what the operation costs with them? | (a) 400 `RZ-RT-033` as a problem document, since the client alone can repair its request (current); (b) 502 `RZ-RT-015`, as for a variable without a value | multi-protocol | No |
+| OQ-multi-protocol-42 | What becomes of a federated operation when the in-flight ceiling is full for one of its subgraph requests? | (a) That request fails, which is an error in the result (current); (b) The operation ends with 503 `RZ-RT-005` | multi-protocol | No |
+| OQ-multi-protocol-43 | May a Route with a fixed operation be a tool of an `ai.mcp` Policy and an operation of `ruralz bundle export openapi`, as the REST Route that it is for its clients? | (a) No: RZ-CFG-060 for a tool, and the export leaves the Route out with a warning (current); (b) Yes, both (proposed) | multi-protocol | No |
 | OQ-multi-protocol-44 | Should a HEAD request be transcoded by the rule for GET? | (a) Yes, as a server answers HEAD wherever it answers GET; the call is made for it (current); (b) Only by a rule of the kind HEAD or `*`, else 404 `RZ-RT-001` | multi-protocol | No |
 | OQ-multi-protocol-45 | Should a transcoded message take a body in a content coding, in either direction? | (a) No: 400 for a request, and `RZ-UP-004` for the response of an API, which is asked for none (current); (b) gzip, as the messages of a call do | multi-protocol | No |
 | OQ-multi-protocol-46 | How does the client of a transcoded request get the trailing metadata of the call? | (a) As trailer fields, which most HTTP clients leave unread (current); (b) As header fields with a prefix, since the response starts only once the call is over; (c) Not at all | multi-protocol | No |

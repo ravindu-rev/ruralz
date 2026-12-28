@@ -4,6 +4,8 @@
 package compile
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -11,19 +13,26 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/graphql/planner"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// graphQLServing returns the serving of a Route to graphql Upstreams: its fixed
-// operation, or a PassThrough, which reads the operations of its clients as the
-// Route's Decoder and sends them on as its Forwarder, with the documents that the
-// clients of the Node have registered. A Route with a supergraph serves nothing.
+// graphQLServing returns the serving of a graphql Route: its fixed operation, or
+// what reads the operations of its clients as the Route's Decoder and runs them as
+// its Forwarder, with the documents that the clients of the Node have registered.
+// That is a Federated on the supergraph of the Route, or a PassThrough, which sends
+// an operation on to one of its Upstreams.
 func (b *build) graphQLServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
+	o := rt.Spec.GraphQL
+	if o != nil && o.Supergraph != nil {
+		return b.federatedServing(rt, res)
+	}
 	if len(rt.Spec.Upstreams) == 0 {
 		return serving{}, nil
 	}
@@ -31,8 +40,8 @@ func (b *build) graphQLServing(rt *v1alpha1.Route, res *hub.Resource) (serving, 
 	if r != nil {
 		return serving{}, r
 	}
-	if o := rt.Spec.GraphQL; o != nil && o.Operation != nil {
-		return b.fixedServing(rt, res, o.Operation, f)
+	if o != nil && o.Operation != nil {
+		return b.fixedServing(rt, res, graphql.FixedConfig{Forward: f})
 	}
 	p, err := graphql.NewPassThrough(graphql.Config{Forward: f, Policies: b.operationPolicies(rt), Store: b.c.documents})
 	if err != nil {
@@ -41,10 +50,69 @@ func (b *build) graphQLServing(rt *v1alpha1.Route, res *hub.Resource) (serving, 
 	return serving{forward: p, decoder: p}, nil
 }
 
-// fixedServing returns the serving of a Route with the fixed operation o, whose
-// requests f sends to one of the Route's Upstreams. A variable whose expression
-// reads request.body gates the client's body.
-func (b *build) fixedServing(rt *v1alpha1.Route, res *hub.Resource, o *v1alpha1.GraphQLOperation, f graphql.Sender) (serving, *refusal) {
+// federatedServing returns the serving of a Route with a supergraph.
+func (b *build) federatedServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
+	on, err := b.supergraphOf(rt)
+	if err != nil {
+		return serving{}, &refusal{res: res, path: specPath("graphql", "supergraph"), err: err}
+	}
+	policies := b.operationPolicies(rt)
+	if rt.Spec.GraphQL.Operation != nil {
+		return b.fixedServing(rt, res, graphql.FixedConfig{On: on, Policies: policies})
+	}
+	f, err := graphql.NewFederated(graphql.FederatedConfig{On: on, Policies: policies, Store: b.c.documents})
+	if err != nil {
+		return serving{}, &refusal{res: res, path: specPath("graphql", "supergraph"), err: err}
+	}
+	return serving{forward: f, decoder: f}, nil
+}
+
+// The faults of a Node that has a supergraph to serve and lacks what it takes.
+var (
+	errNoGraphQL = errors.New("compile: a graphql.supergraph needs Deps.GraphQL")
+	errNoGraph   = errors.New("compile: no hook of the Pipeline has read the graphql.supergraph")
+)
+
+// supergraphOf returns the supergraph of a Route over the legs to the Upstreams of
+// its subgraphs, which the snapshot closes. Routes that pin the same text share what
+// the hook of the Pipeline made of it (internal/filter/builtin/checks.Pinned), and
+// the plans on it.
+func (b *build) supergraphOf(rt *v1alpha1.Route) (*graphql.Supergraph, error) {
+	if b.c.d.GraphQL == nil {
+		return nil, errNoGraphQL
+	}
+	v, _ := b.b.PinnedValue(hub.PinnedSupergraph, rt.Spec.GraphQL.Supergraph)
+	graph, ok := v.(*planner.Graph)
+	if !ok {
+		return nil, errNoGraph
+	}
+	upstreams := make(map[string]string, len(rt.Spec.GraphQL.Subgraphs))
+	for _, s := range rt.Spec.GraphQL.Subgraphs {
+		upstreams[s.Name] = s.Upstream
+	}
+	on, err := graphql.NewSupergraph(graphql.SupergraphConfig{
+		Route: rt.Metadata.Name, Engine: b.c.d.GraphQL, Graph: graph, Limits: b.limits,
+		Upstream: func(subgraph string) (string, composition.Leg, bool) {
+			name := upstreams[subgraph]
+			u, ok := b.set.Upstream(name)
+			if !ok {
+				return "", nil, false
+			}
+			return name, u, true
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("compile: %w", err)
+	}
+	b.opened.graphs = append(b.opened.graphs, on)
+	return on, nil
+}
+
+// fixedServing returns the serving of a Route with a fixed operation, which runs
+// where c says: on an Upstream of the Route or on its supergraph. A variable whose
+// expression reads request.body gates the client's body.
+func (b *build) fixedServing(rt *v1alpha1.Route, res *hub.Resource, c graphql.FixedConfig) (serving, *refusal) {
+	o := rt.Spec.GraphQL.Operation
 	at := func(field ...string) diag.Path {
 		return specPath(append([]string{"graphql", "operation"}, field...)...)
 	}
@@ -52,30 +120,26 @@ func (b *build) fixedServing(rt *v1alpha1.Route, res *hub.Resource, o *v1alpha1.
 	if err != nil {
 		return serving{}, &refusal{res: res, path: at("document"), err: err}
 	}
-	var target jsonval.DotPath
 	if o.Target != "" {
-		if target, err = jsonval.ParseDotPath(o.Target); err != nil {
+		if c.Target, err = jsonval.ParseDotPath(o.Target); err != nil {
 			return serving{}, &refusal{res: res, path: at("target"), err: err}
 		}
 	}
 	gate := false
-	variables := make([]graphql.Variable, 0, len(o.Variables))
 	for _, name := range slices.Sorted(maps.Keys(o.Variables)) {
 		prg, iss := b.builder.Compile(pipeline.RouteSite(rt, expr.PlaceOperationVariables, ""), o.Variables[name])
 		if prg == nil {
 			return serving{}, &refusal{res: res, path: at("variables", name), err: celError(iss)}
 		}
 		gate = gate || prg.Refs().RequestBody
-		variables = append(variables, graphql.Variable{Name: name, Value: prg})
+		c.Variables = append(c.Variables, graphql.Variable{Name: name, Value: prg})
 	}
-	c, err := graphql.NewFixed(graphql.FixedConfig{
-		Route: rt.Metadata.Name, Operation: op, Variables: variables, Target: target,
-		Forward: f, Engine: b.c.d.Composition, Limits: b.limits,
-	})
+	c.Route, c.Operation, c.Engine, c.Limits = rt.Metadata.Name, op, b.c.d.Composition, b.limits
+	f, err := graphql.NewFixed(c)
 	if err != nil {
 		return serving{}, &refusal{res: res, path: at("variables"), err: err}
 	}
-	return serving{forward: c, gate: gate}, nil
+	return serving{forward: f, gate: gate}, nil
 }
 
 // operationPolicies returns the validation.graphql Policies of the effective

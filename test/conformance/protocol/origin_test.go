@@ -29,6 +29,7 @@ import (
 
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockgraph"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
 )
@@ -149,7 +150,8 @@ const (
 	originHeader = "X-Conformance-Origin"
 )
 
-// Origin behaviors, chosen by the last path segment.
+// Origin behaviors, chosen by the last path segment. That of a service of the library
+// has the name of the service (origin.subgraph).
 const (
 	// bOK answers 200 with "ok" after reading the whole request.
 	bOK = "ok"
@@ -283,6 +285,9 @@ type origin struct {
 	held map[string]int
 	peak map[string]int
 
+	// library are the services behind the supergraphs of the federation cases.
+	library mockgraph.Library
+
 	ids atomic.Int64
 }
 
@@ -298,7 +303,7 @@ func startOrigin(t testing.TB, top *topology.Topology) *origin {
 	o := &origin{
 		t: t, seen: map[string][]seen{}, changed: make(chan struct{}),
 		release: map[string]chan struct{}{}, feeds: map[string]chan piece{}, expects: map[string]*expectation{},
-		given: map[string]given{}, held: map[string]int{}, peak: map[string]int{},
+		given: map[string]given{}, held: map[string]int{}, peak: map[string]int{}, library: mockgraph.NewLibrary(),
 	}
 	for _, u := range upstreams() {
 		var tlsConfig *tls.Config
@@ -857,6 +862,10 @@ func (o *origin) handler(u upstream) http.Handler {
 		}
 		if behavior == bGraphQL {
 			graphQLService(w, r, body)
+			return
+		}
+		if o.library[behavior] != nil {
+			o.subgraph(w, r, id, behavior, body)
 			return
 		}
 		// The handshake of a connection that sessions share has the path of none.

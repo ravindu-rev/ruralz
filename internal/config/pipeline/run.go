@@ -291,7 +291,7 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 		return nil
 	}
 	if len(pins.values) > 0 {
-		b = b.WithPinned(pins.values)
+		b = p.pinnedValues.Hold(b, pins.values)
 	}
 	vres, hds, err := p.validator.Run(ctx, b, in.files, p.workers)
 	if err != nil {

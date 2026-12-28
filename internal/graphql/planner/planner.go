@@ -69,13 +69,62 @@ type Call struct {
 // runs. What it writes for the request, the requests to the subgraphs
 // included, comes from b, and so does the memory of the plan. The memory that
 // planning takes meanwhile does not: that is bounded by the workers of the Cache.
-// Its error is a *graphql.Error, what the Memory of b returned, or that of ctx.
+// Its error is a *graphql.Error, what the Memory of b returned, or that of ctx. A
+// caller that has the limits of several Policies to hold o to takes the steps one by
+// one, with Validate.
 func (p *Planner) Plan(ctx context.Context, o *graphql.Operation, variables []byte, l graphql.Limits, b *graphql.Budget) (*Call, error) {
-	prepared, err := p.engine.of.Prepare(o, variables, l, b)
+	if err := l.Check(o); err != nil {
+		return nil, err
+	}
+	of, err := p.Validate(o, variables, b)
 	if err != nil {
 		return nil, err
 	}
-	made, err := p.engine.planned(ctx, o, prepared, p.cache)
+	if err := of.Check(l); err != nil {
+		return nil, err
+	}
+	return of.Plan(ctx)
+}
+
+// Operation is an operation of one request that is valid on the supergraph, on
+// its way to a Call: where several Policies have limits of their own, each holds
+// it to these with Check, and Plan follows once all have. It belongs to one
+// goroutine.
+type Operation struct {
+	planner *Planner
+	of      *graphql.Operation
+	valid   *supergraph.Valid
+	budget  *graphql.Budget
+}
+
+// Validate is the part of Plan that knows no limits: it checks the operation o
+// of a request, and the JSON object variables, nil for none, by the schema that
+// clients see. It keeps nothing of variables. The Operation takes what it writes
+// from b, and has it until the caller frees b. The error is that of Plan.
+func (p *Planner) Validate(o *graphql.Operation, variables []byte, b *graphql.Budget) (*Operation, error) {
+	valid, err := p.engine.of.Validate(o, variables, b)
+	if err != nil {
+		return nil, err
+	}
+	return &Operation{planner: p, of: o, valid: valid, budget: b}, nil
+}
+
+// Check refuses the operation when it costs more points than l allows. The other
+// limits need no supergraph (graphql.Limits.Check). Its error is a
+// *graphql.Error, or what the Memory of the budget returned.
+func (o *Operation) Check(l graphql.Limits) error { return o.valid.Check(l) }
+
+// Plan returns how the operation runs, whose Points are those that Check counted
+// last. It is the last call, whatever comes of it. Its error is that of Planner.Plan.
+func (o *Operation) Plan(ctx context.Context) (*Call, error) {
+	p, b, of, valid := o.planner, o.budget, o.of, o.valid
+	// The checks are over, and what they know of the operation goes once it has its plan.
+	o.of, o.valid = nil, nil
+	prepared, err := valid.Prepare()
+	if err != nil {
+		return nil, err
+	}
+	made, err := p.engine.planned(ctx, of, prepared, p.cache)
 	prepared.Drop()
 	if err != nil {
 		return nil, err

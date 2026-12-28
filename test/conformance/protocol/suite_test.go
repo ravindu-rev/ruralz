@@ -120,7 +120,15 @@
 // service of the origin reads a request with the standard library alone, so its
 // result says what somebody else understands.
 //
-// Phase mapping: the HTTP, SSE, WebSocket, gRPC and GraphQL query columns of
+// GraphQL federation: the same section for Routes with a supergraph, of either version
+// of federation, whose subgraphs are the services of internal/testkit/mockgraph: what
+// each of them gets, on every client protocol and to every transport, the result that
+// comes of their answers, and what is left of it when one fails in any way; clients at
+// once, one that leaves, and Hot Reloads to another supergraph meanwhile; and what the
+// spans, metrics and access records tell of the requests to subgraphs.
+//
+// Phase mapping: the HTTP, SSE, WebSocket, gRPC and GraphQL query columns, the last one
+// for an attempt and for a request to a subgraph, of
 // docs/architecture/07-multi-protocol.md "Filter Chain applicability per
 // protocol", on Routes that transcode as well, read from the ruralz.filter spans an
 // OTLP sink receives and the access record onLog writes.

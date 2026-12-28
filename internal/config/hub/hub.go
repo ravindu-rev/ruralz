@@ -102,7 +102,7 @@ type Bundle struct {
 	resources []*Resource
 	byID      map[ID]*Resource
 	// pinned holds the values of pinned content at hand (WithPinned).
-	pinned map[PinnedKey]any
+	pinned map[PinnedKey]*pinnedValue
 }
 
 // NewBundle sorts rs and indexes them; a duplicate identity keeps the first.

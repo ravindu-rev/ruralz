@@ -123,8 +123,10 @@ type Options struct {
 
 // Pipeline is the configuration pipeline facade: stages A to M of
 // docs/architecture/02-configuration-model.md (Figure 3) over the stage
-// packages, and the online stage. It is immutable and safe for
-// concurrent use.
+// packages, and the online stage. It is safe for concurrent use, and no run
+// changes what another one finds: all that a run leaves behind is what the
+// hooks made of the content that its Bundle pins, while that Bundle is in use
+// (hub.PinnedValues).
 type Pipeline struct {
 	// maxRequest is the default of the Gateway's limits.maxRequestBodyBytes.
 	maxRequest int64
@@ -138,9 +140,12 @@ type Pipeline struct {
 	artifacts  hub.PolicyArtifacts
 	pluginArts hub.PluginArtifacts
 	plugins    hub.PluginChecker
-	// pinnedHooks and pinnedImages are Options.Pinned and PinnedImages.
+	// pinnedHooks and pinnedImages are Options.Pinned and PinnedImages, and
+	// pinnedValues finds what the hooks made of content that a Bundle of an
+	// earlier run still pins.
 	pinnedHooks  hub.PinnedHooks
 	pinnedImages hub.PinnedImages
+	pinnedValues hub.PinnedValues
 	body         phaseOracle
 	loader       *loader.Loader
 	defaults     *defaults.Stage

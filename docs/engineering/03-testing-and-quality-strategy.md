@@ -426,6 +426,8 @@ Its HTTP and WebSocket cases:
 
 The `grpc` Upstreams of the gRPC and transcoding cases are servers of `internal/testkit/mockgrpc`: grpc-go servers whose methods are functions over the bytes of messages, with health and reflection, and an HTTP/2 server that writes what no gRPC server would.
 
+The subgraphs of the GraphQL cases are services of `internal/testkit/mockgraph`, which answer the queries, mutations and entity requests of a Node from Go values. They share the grammar with the library under test, and nothing of its planner or its engine.
+
 The MCP client of the agent traffic cases is `internal/testkit/mcpclient`, which speaks Streamable HTTP over `net/http` in the versions `2026-07-28`, `2025-11-25` and `2025-06-18`. It reads the protocol with no code of the gateway, so each case compares two readings of it. It sends the header fields and `_meta` members its version asks of a client ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)) and fails on an answer that the specification forbids. A case about a message no client may send writes the bytes itself.
 
 Its AI dialect fixtures verify Prompt Cache marker preservation in 100% of cases (target) (SM-11).

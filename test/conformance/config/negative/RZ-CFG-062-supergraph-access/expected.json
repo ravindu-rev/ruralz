@@ -1,0 +1,20 @@
+[
+  {
+    "code": "RZ-CFG-062",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 39,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "shop-graph"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "supergraph"
+    ],
+    "message": "the supergraph restricts access with @authenticated, which Ruralz does not enforce at 4:3",
+    "hint": "guard the Route with auth and authz Policies, and compose the supergraph without the directive"
+  }
+]

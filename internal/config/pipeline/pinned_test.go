@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -822,4 +823,76 @@ func TestPinnedRunEach(t *testing.T) {
 	if ds := res.Runs[1].Diagnostics; len(ds) != 1 || ds[0].Code != hub.CodePinnedContent || ds[0].Environment != "prod" || !strings.Contains(ds[0].Message, `"prod.pb"`) {
 		t.Errorf("prod: %q, want RZ-CFG-063 for the prod.pb of the overlay", texts(ds))
 	}
+}
+
+// TestPinnedContentIsReadOnceWhileInUse: a run whose Bundle pins the content of
+// a Bundle in use gets what the hook made of it then, for a file and for an
+// image, and calls the hook for new content alone. Once no Bundle has it, and
+// for content with findings, the hook is called again.
+func TestPinnedContentIsReadOnceWhileInUse(t *testing.T) {
+	const sdl, next = "type Query { shop: String }", "type Query { shop: Int }"
+	var log hookLog
+	hooks := hub.PinnedHooks{hub.PinnedSupergraph: func(ctx context.Context, data []byte) (any, []hub.PinnedFinding, error) {
+		if _, fs, err := log.hooks()[hub.PinnedSupergraph](ctx, data); fs != nil || err != nil {
+			return nil, fs, err
+		}
+		return &data, nil, nil
+	}}
+	images := &fakeImages{data: map[string]string{imageOf("graph"): sdl}}
+	p := newPipeline(t, Options{Pinned: hooks, PinnedImages: images})
+	load := func(pin, content, extra string) *hub.Validated {
+		t.Helper()
+		files := map[string]string{"ruralz.yaml": gatewayDoc, "u.yaml": subgraphUpstream, "r.yaml": graphqlRoute("shop", pin) + extra, "shop.graphql": content}
+		return run(t, p, bundle(files), Request{Online: true}).Validated
+	}
+	value := func(v *hub.Validated) any {
+		t.Helper()
+		pin := v.Bundle.Pins()[0]
+		got, ok := v.Bundle.PinnedValue(pin.Field, pin.Content)
+		if !ok {
+			t.Fatal("a Bundle has no value for its supergraph")
+		}
+		return got
+	}
+	saw := func(when string, want int) {
+		t.Helper()
+		if got := log.calls(); len(got) != want {
+			t.Errorf("%s: the hook saw %q, want %d contents", when, got, want)
+		}
+	}
+	file, image := filePin("shop.graphql", sdl), imagePin(imageOf("graph"))
+	first := load(file, sdl, "")
+	saw("the first run", 1)
+	if load(filePin("shop.graphql", "bad SDL"), "bad SDL", "") != nil {
+		t.Error("a supergraph with findings made a Revision")
+	}
+	saw("a run with findings", 2)
+	load(filePin("shop.graphql", "bad SDL"), "bad SDL", "")
+	saw("another run with them", 3)
+	second := load(file, sdl, "  timeout: 7s\n")
+	saw("another field", 3)
+	if first.Revision.Digest == second.Revision.Digest || value(first) != value(second) {
+		t.Errorf("Revisions %s and %s have the values %p and %p, want one value", first.Revision.Digest, second.Revision.Digest, value(first), value(second))
+	}
+	third := load(filePin("shop.graphql", next), next, "")
+	saw("other content", 4)
+	if value(third) == value(second) {
+		t.Error("other content has the old value")
+	}
+	runtime.KeepAlive(first)
+	runtime.KeepAlive(second)
+
+	online := load(image, "", "")
+	saw("an image", 5)
+	again := load(image, "", "  timeout: 7s\n")
+	saw("the image again", 5)
+	if value(online) != value(again) || len(images.fetches) != 2 {
+		t.Errorf("the image was fetched %d times, and the values are one: %t", len(images.fetches), value(online) == value(again))
+	}
+	runtime.KeepAlive(online)
+	runtime.KeepAlive(again)
+
+	runtime.GC()
+	load(file, sdl, "")
+	saw("once no Bundle has it", 6)
 }

@@ -633,9 +633,11 @@ func TestRecheck(t *testing.T) {
 			p, _ := n.passThrough(tt.policies...)
 			x := n.begin(tt.r)
 			before := n.budget.Used()
-			err := p.Recheck(t.Context(), x.Exchange())
+			v, err := p.Recheck(t.Context(), x.Exchange())
 			var e *gql.Error
 			switch {
+			case v != nil:
+				t.Errorf("Recheck = %v, want nothing for a leg to know", v)
 			case tt.code == "" && err != nil:
 				t.Errorf("Recheck = %v, want the request to go", err)
 			case tt.code != "" && (!errors.As(err, &e) || e.Code != tt.code || !strings.Contains(e.Message, tt.text)):
@@ -648,7 +650,7 @@ func TestRecheck(t *testing.T) {
 	}
 	n := newNode(t, 128<<10)
 	p, _ := n.passThrough()
-	if err := p.Recheck(t.Context(), n.begin(kept(many)).Exchange()); !errors.Is(err, filter.ErrBudget) {
+	if _, err := p.Recheck(t.Context(), n.begin(kept(many)).Exchange()); !errors.Is(err, filter.ErrBudget) {
 		t.Errorf("Recheck = %v without room for the operation, want %v", err, filter.ErrBudget)
 	}
 }

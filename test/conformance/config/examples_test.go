@@ -71,12 +71,16 @@ const (
 	// transcodingBundle has a Route for each direction of HTTP/JSON transcoding
 	// (multi-protocol "HTTP/JSON transcoding and reflection").
 	transcodingBundle = "transcoding-bundle"
+	// graphQLBundle is the Bundle of a federated graph (multi-protocol
+	// "GraphQL example Bundle").
+	graphQLBundle = "graphql-bundle"
 )
 
 const (
 	// aiGatewayDoc shows the Bundles of agent and of model traffic.
 	aiGatewayDoc = "docs/architecture/06-ai-llm-gateway.md"
-	// multiProtocolDoc shows the transcoding Bundle and the cases that call it.
+	// multiProtocolDoc shows the transcoding Bundle with the cases that call it, and
+	// that of a federated graph.
 	multiProtocolDoc = "docs/architecture/07-multi-protocol.md"
 )
 
@@ -95,6 +99,7 @@ func exampleSources() []exampleSource {
 		{aiGatewayDoc, "## MCP and A2A stance", mcpGatewayBundle},
 		{aiGatewayDoc, "## Model comparison example Bundle", modelComparisonBundle},
 		{multiProtocolDoc, "### HTTP/JSON transcoding and reflection", transcodingBundle},
+		{multiProtocolDoc, "### GraphQL example Bundle", graphQLBundle},
 	}
 }
 
@@ -935,9 +940,9 @@ func TestExampleBundlesServed(t *testing.T) {
 }
 
 // TestProtocolBundlesServed checks that a Node which serves the milestone in
-// progress serves the Bundles of agent traffic, of model traffic and of transcoding
-// in every render, with secretRefs that need no Kubernetes. The release serves those
-// of agent and model traffic as well.
+// progress serves the Bundles of agent traffic, of model traffic, of transcoding and
+// of a federated graph in every render, with secretRefs that need no Kubernetes. The
+// release serves those of agent and model traffic as well.
 func TestProtocolBundlesServed(t *testing.T) {
 	s := mustSuite(t)
 	preview, err := pipeline.New(pipeline.Options{
@@ -956,6 +961,7 @@ func TestProtocolBundlesServed(t *testing.T) {
 		{mcpServerBundle, []*pipeline.Pipeline{s.node, preview}},
 		{modelComparisonBundle, []*pipeline.Pipeline{s.node, preview}},
 		{transcodingBundle, []*pipeline.Pipeline{preview}},
+		{graphQLBundle, []*pipeline.Pipeline{preview}},
 	} {
 		renders := exampleRenders(t, s, tc.bundle)
 		for _, r := range sortedKeys(renders) {

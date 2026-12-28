@@ -139,7 +139,8 @@ func TestNewBundleDuplicateKeepsFirst(t *testing.T) {
 // Bundle lacks joins none.
 func TestBundleWith(t *testing.T) {
 	old, tools := res(v1alpha1.KindPolicy, "tools"), res(v1alpha1.KindPolicy, "tools")
-	key := PinnedKey{Field: PinnedSupergraph, Name: "sha256:00"}
+	pin := &v1alpha1.PinnedContent{File: "shop.graphql", Digest: "sha256:00"}
+	key := PinnedKey{Field: PinnedSupergraph, Name: PinnedName(pin)}
 	b := NewBundle([]*Resource{res(v1alpha1.KindRoute, "mcp"), old, res(v1alpha1.KindPolicy, "auth")}).WithPinned(map[PinnedKey]any{key: "value"})
 	with := b.With(tools, res(v1alpha1.KindPolicy, "missing"))
 	var got []string
@@ -155,7 +156,7 @@ func TestBundleWith(t *testing.T) {
 	if p, _ := with.Policy("tools"); p != tools.Object {
 		t.Error("With does not give the typed view of the given resource")
 	}
-	if v, ok := with.pinned[key]; !ok || v != "value" {
+	if v, ok := with.PinnedValue(PinnedSupergraph, pin); !ok || v != "value" {
 		t.Error("With lost a value of pinned content")
 	}
 	if r, _ := b.Get(old.ID); r != old || b.Resources()[1] != old {

@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 37,
+    "column": 7,
+    "resource": {
+      "kind": "Policy",
+      "name": "graph-limits"
+    },
+    "path": [
+      "spec",
+      "config",
+      "trustedDocuments"
+    ],
+    "message": "a trusted document does not run: the operation selects a field that its type does not have (at 1:44 of its text) at 3:3"
+  }
+]

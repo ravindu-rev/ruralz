@@ -1,0 +1,57 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: products
+spec:
+  protocol: graphql
+  endpoints:
+    - address: "products.shop.svc:4001"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: reviews
+spec:
+  protocol: graphql
+  endpoints:
+    - address: "reviews.shop.svc:4002"
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: graph-limits
+spec:
+  type: validation.graphql
+  config:
+    trustedDocuments:
+      file: raw/trusted.json
+      digest: "sha256:9c788198ac5f2017a723e538e3802c9466d0b35972958411a36adfe2462a50d1"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: shop-graph
+spec:
+  match:
+    path: {exact: /graphql}
+  policies:
+    - name: graph-limits
+  graphql:
+    supergraph:
+      file: raw/shop.graphql
+      digest: "sha256:de7cfee2c764eb79326fa7453cf20183351b241d7f1d3a9b0a8e729260af0f4f"
+    subgraphs:
+      - name: products
+        upstream: products
+      - name: reviews
+        upstream: reviews

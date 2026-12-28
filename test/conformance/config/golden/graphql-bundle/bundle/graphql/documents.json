@@ -1,0 +1,4 @@
+{
+  "ef83997d8b9d2e2f773673de8f8ea0ba87771e8de1ff260a5d595489c2b8d3c6": "query Catalog($first: Int) { products(first: $first) { id name price } }",
+  "462ea7c24a1ba264dc4ce0f34326c457c0ea229dd1a6d13a621166cdc6ecaa58": "query ProductPage($id: ID!) { product(id: $id) { id name price reviews(first: 5) { stars text } } }"
+}

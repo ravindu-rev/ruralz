@@ -51,7 +51,8 @@
 // what some Route reaches: a Policy that some Route's effective Filter
 // Chain runs, built once per attachment, its (Policy, scope, Phase set),
 // never per Route; an Upstream that some Route names in upstreams, a
-// composition step or a mirror. The Filters come from the injected Filter tables
+// composition step, graphql.subgraphs or a mirror. The Filters come from the
+// injected Filter tables
 // (filter.Registry), each with the attachment's filter.BuildEnv: its
 // CEL sites (pipeline.Pipeline.PolicySite, the sites stage J checked),
 // the resolved secrets, the State Store handles, its metric handles and
@@ -128,12 +129,19 @@
 // match.graphql looks for the document of a hash there and in the trusted
 // documents of every attached validation.graphql Policy (Snapshot.Documents).
 //
+// One with graphql.supergraph runs them itself: a graphql.Federated is its Decoder
+// and its Forwarder, over a graphql.Supergraph that has the leg of the Upstream of
+// each subgraph. What it runs on is the value that the hook of the Pipeline made of
+// the pinned text, one for all Routes that pin the same, and the plans are the Node's
+// (Deps.GraphQL), so a Hot Reload that leaves the text alone keeps both.
+//
 // One with graphql.operation is a REST Route to its clients: a composition of one
-// leg (graphql.NewFixed) sends the operation of the Bundle over the same forwarder,
-// with a program per variable. It has no Decoder, so its body needs are those of an
-// http Route, and a variable that reads request.body gates the body. Its
-// validation.graphql Policies have held the operation to their limits when the
-// Bundle was validated, so they gate nothing.
+// leg (graphql.NewFixed) sends the operation of the Bundle over the forwarder of its
+// upstreams, or runs it on its supergraph, with a program per variable. It has no
+// Decoder, so its body needs are those of an http Route, and a variable that reads
+// request.body gates the body. Its validation.graphql Policies have held the operation
+// to their limits when the Bundle was validated, so they gate nothing. On a supergraph
+// they also bound what it costs with the values of a request.
 //
 // # Invalidating Routes
 //
@@ -168,7 +176,8 @@
 // snapshot swap, switches the Node's Upstream runtimes and secret
 // resolver to it; Discard releases one that is never published. A
 // rejected compile, a canceled one and one that panics close every
-// Filter, Upstream set, Credential, routing.Set and State Store handle they
+// Filter, Upstream set, Credential, routing.Set, supergraph and State Store
+// handle they
 // opened, keeping every Filter the active snapshot shares.
 //
 // A finding's error carries a registered RZ-CFG code; an error without

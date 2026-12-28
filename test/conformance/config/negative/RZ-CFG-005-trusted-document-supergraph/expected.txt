@@ -1,0 +1,1 @@
+ruralz.yaml:37:7 error RZ-CFG-005 Policy/graph-limits spec.config.trustedDocuments: a trusted document does not run: the operation selects a field that its type does not have (at 1:44 of its text) at 3:3

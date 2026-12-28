@@ -90,11 +90,12 @@ type Cacheable interface {
 	// reserved in m first and given back before it returns. A request that m has no
 	// room for is none for the cache, and Decode is the one to refuse it.
 	Cacheable(r *http.Request, m jsonval.Budget) bool
-	// Recheck holds the request of x, which the Response Cache kept as its Upstream
-	// got it and which the Node is about to send there again by itself
-	// (filter.Replayer), to what the Route asks of a request now. Its error says
-	// why the request does not go.
-	Recheck(ctx context.Context, x filter.Exchange) error
+	// Recheck holds the request of x, which the Response Cache kept as the Forwarder
+	// of the Route left it and which the Node is about to send again by itself
+	// (filter.Replayer), to what the Route asks of a request now. It returns the
+	// decoded request that this Forwarder reads from filter.Exchange.Protocol, nil
+	// for one that needs none. Its error says why the request does not go.
+	Recheck(ctx context.Context, x filter.Exchange) (v any, err error)
 }
 
 // Problems is what a Decoder implements whose clients look for an error where

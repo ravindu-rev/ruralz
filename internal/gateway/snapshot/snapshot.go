@@ -566,6 +566,24 @@ type Forwarder interface {
 	Forward(ctx context.Context, o *Outbound) (*UpstreamResponse, error)
 }
 
+// Composer is a Forwarder that may answer with what the Node itself has made of
+// the responses of its legs: a composition, and a supergraph
+// (docs/architecture/07-multi-protocol.md "Results").
+type Composer interface {
+	Forwarder
+	// Composes reports that it does. No leg of the request then relays a 103 to
+	// the client or asks for the room of an event stream, since its response is
+	// not the one that the client gets, and the Node repeats the whole request to
+	// refresh a stored response.
+	Composes() bool
+}
+
+// Composes reports whether f is a Composer that says so.
+func Composes(f Forwarder) bool {
+	c, ok := f.(Composer)
+	return ok && c.Composes()
+}
+
 // LegRunner runs one leg to a named Upstream of the snapshot, outside any
 // Route's forwarding plan; the Upstream layer implements it per snapshot.
 type LegRunner interface {
@@ -975,9 +993,9 @@ type UpstreamResponse struct {
 	Endpoint  string
 	Attempts  int
 	ErrorKind string
-	// Composed is set by a composition for whatever it answers with, the response of
-	// its last step too: what the Response Cache keeps of it comes from a run of the
-	// whole composition and from none of its Upstreams alone.
+	// Composed is set by a Composer for whatever it answers with, the response of the
+	// last step of a composition too: what the Response Cache keeps of it comes from a
+	// run of the whole and from none of its Upstreams alone.
 	Composed bool
 	// Live says that the header section is the Node's own: that of a session whose
 	// handshake the Node answers itself, so that nobody behind it has judged which page

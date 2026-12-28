@@ -77,7 +77,7 @@ func TestOperationLimits(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newServed(t, nil, answered)
 			gateway, route := "", ""
-			docs := []string{shopUpstream("")}
+			docs := []string{graphUpstream("shop", "")}
 			if tt.gateway != "" {
 				gateway = attached("of-gateway")
 				docs = append(docs, operationRules("of-gateway", tt.gateway, ""))
@@ -124,7 +124,7 @@ func TestOperationLimits(t *testing.T) {
 func TestOperationPolicyOfTheGateway(t *testing.T) {
 	n := newServed(t, nil, func(sent) reply { return jsonReply(`{"data":{"product":{"name":"Tea"}}}`) })
 	n.apply(nil, edge(attached("strict")), operationRules("strict", `{maxDepth: 2, introspection: false, automaticPersistedQueries: false}`, ""),
-		shopUpstream(""), webUpstream(), graphRoute("graphql", ""), fixedRoute(byID(), "", ""),
+		graphUpstream("shop", ""), webUpstream(), graphRoute("graphql", ""), fixedRoute(byID(), "", ""),
 		resource("Route", "web", "  match:\n    path:\n      exact: /web\n  upstreams:\n    - name: web\n"))
 	deep := `{"query": "{ a { b { c } } }"}`
 	n.wantRefused(n.ask("/graphql", deep), http.StatusBadRequest, "RZ-RT-033")
@@ -169,7 +169,7 @@ func TestOperationPolicyWhen(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newServed(t, nil, answered)
-			n.apply(nil, edge(""), shopUpstream(""), operationRules("rules", tt.config, applies), graphRoute("graphql", attached("rules")))
+			n.apply(nil, edge(""), graphUpstream("shop", ""), operationRules("rules", tt.config, applies), graphRoute("graphql", attached("rules")))
 			res := n.ask("/graphql", tt.body, tt.with, "1")
 			if tt.code == "" {
 				if got := n.ups.take(); res.Code != tt.status || len(got) != 1 {
@@ -192,7 +192,7 @@ func TestOperationPolicyWhen(t *testing.T) {
 func TestOperationRefusalOrder(t *testing.T) {
 	const deep = `{"query":"{a{b}}","variables":{}}`
 	docs := []string{
-		edge(attached("origins")), shopUpstream(""),
+		edge(attached("origins")), graphUpstream("shop", ""),
 		policy("origins", v1alpha1.PolicyTypeCORS, `{allowOrigins: ["https://shop.example"], allowMethods: [POST]}`, ""),
 		policy("keys", v1alpha1.PolicyTypeAuthAPIKey, `{header: x-api-key}`, ""),
 		policy("partners", v1alpha1.PolicyTypeAuthzCEL, `{rule: "'x-partner' in request.headers"}`, ""),
@@ -245,7 +245,7 @@ func TestOperationRefusalOrder(t *testing.T) {
 // its client: a token of the Rate Limit, as any other request.
 func TestRefusedOperationsCount(t *testing.T) {
 	n := newServed(t, nil, answered)
-	n.apply(nil, edge(""), shopUpstream(""), graphRoute("graphql", attached("rate")),
+	n.apply(nil, edge(""), graphUpstream("shop", ""), graphRoute("graphql", attached("rate")),
 		policy("rate", v1alpha1.PolicyTypeRateLimit, `{limits: [{requests: 2, window: 1h, burst: 2}], localOnly: true}`, ""))
 	n.wantRefused(n.ask("/graphql", operation(nested(13), "")), http.StatusBadRequest, "RZ-RT-033")
 	if res := n.ask("/graphql", operation("{a}", "")); res.Code != http.StatusOK {
@@ -280,7 +280,7 @@ func TestTrustedDocuments(t *testing.T) {
 	serve := func(documents ...string) {
 		t.Helper()
 		files, config := pinnedDocuments(t, documents...)
-		n.apply(files, edge(""), shopUpstream(""), operationRules("pinned", config, ""),
+		n.apply(files, edge(""), graphUpstream("shop", ""), operationRules("pinned", config, ""),
 			policy("rename", v1alpha1.PolicyTypeTransformRequest, `{set: [{target: body, name: query, valueExpression: "\"{secrets}\""}]}`, "  when: \"'x-rename' in request.headers\"\n"),
 			graphRoute("graphql", attached("pinned", "rename")), graphRoute("open", ""))
 	}
@@ -340,7 +340,7 @@ func TestPersistedQueries(t *testing.T) {
 	hashOnly, whole := `{`+persisted(document)+`}`, operation(document, `,`+persisted(document))
 	n := newServed(t, nil, answered)
 	serve := func() {
-		n.apply(nil, edge(""), shopUpstream(""),
+		n.apply(nil, edge(""), graphUpstream("shop", ""),
 			policy("partners", v1alpha1.PolicyTypeAuthzCEL, `{rule: "'x-partner' in request.headers"}`, ""),
 			policy("late", v1alpha1.PolicyTypeValidationJSONSchema, `{schema: {required: [operationName]}}`, ""),
 			operationRules("off", `{automaticPersistedQueries: false}`, ""), operationRules("flat", `{maxDepth: 1}`, ""),
@@ -409,7 +409,7 @@ func TestPersistedQueries(t *testing.T) {
 // document of 64 KiB registers, and one of a byte more runs without.
 func TestLongPersistedQuery(t *testing.T) {
 	n := newServed(t, nil, answered)
-	n.apply(nil, edge(""), shopUpstream(""), graphRoute("graphql", ""))
+	n.apply(nil, edge(""), graphUpstream("shop", ""), graphRoute("graphql", ""))
 	for _, over := range []int{0, 1} {
 		document := "{ a }#"
 		document += strings.Repeat("x", gql.MaxRegisteredBytes+over-len(document))

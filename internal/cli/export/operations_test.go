@@ -417,6 +417,22 @@ func TestOperationsOfTools(t *testing.T) {
 	}
 }
 
+// TestOperationsOfAGraph: a Route with a supergraph sends to the Upstreams of its
+// subgraphs, which speak graphql, so it has no operation, whatever its match says.
+func TestOperationsOfAGraph(t *testing.T) {
+	ops, skips := Operations(validatedDir(t, examplesDir+"/graphql-bundle"))
+	if len(ops) > 0 {
+		t.Errorf("Operations() = %+v, want none", keysOf(ops))
+	}
+	want := []Skip{
+		{Route: "product-rest", Reason: `Upstream "products" speaks graphql, not http`},
+		{Route: "shop-graph", Reason: `Upstream "products" speaks graphql, not http`},
+	}
+	if !slices.Equal(skips, want) {
+		t.Errorf("skips = %+v, want %+v", skips, want)
+	}
+}
+
 // TestOperationsNoBundle: a call without a validated Bundle has no
 // operation and no Skip.
 func TestOperationsNoBundle(t *testing.T) {

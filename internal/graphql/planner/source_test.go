@@ -4,12 +4,14 @@
 package planner
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -65,6 +67,51 @@ func TestTransport(t *testing.T) {
 				r.Header.Set("Authorization", "of the first")
 			}
 		})
+	}
+}
+
+// TestRequestOf tells the requests of a plan apart, whichever is sent first, and has
+// their bodies without a read, also of one that is sent again.
+func TestRequestOf(t *testing.T) {
+	const document = `{ topProducts { name reviews { body } } product(upc: "1") { price reviews { body } } }`
+	s := mustRead(t, fixture(t, "v2-two"))
+	w := newWorld(t, s)
+	var mu sync.Mutex
+	places := map[int]string{}
+	p := mustPlanner(t, s, answers(func(r *http.Request) (*http.Response, error) {
+		number, body := RequestOf(r)
+		read, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if was, ok := places[number]; ok && was != string(body) || !bytes.Equal(read, body) {
+			t.Errorf("the request %d is %s, read as %s, and was %s", number, body, read, was)
+		}
+		places[number] = string(body)
+		again, err := r.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		of := r.Clone(r.Context())
+		of.Body = again
+		if n, b := RequestOf(of); n != number || !bytes.Equal(b, body) {
+			t.Errorf("the request %d is %d with %s once it is sent again", number, n, b)
+		}
+		return w.RoundTrip(of)
+	}), nil)
+	c, r := mustCall(t, p, document, ""), newResolver(t)
+	for range 2 {
+		if _, err := resolved(t, r, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(places) != c.Requests || places[0] == "" || places[c.Requests-1] == "" {
+		t.Errorf("the %d requests have the places %v", c.Requests, places)
+	}
+	if n, body := RequestOf(&http.Request{Body: http.NoBody}); n != -1 || body != nil {
+		t.Errorf("a request of nobody's is number %d with %q", n, body)
 	}
 }
 

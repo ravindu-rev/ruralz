@@ -1,0 +1,371 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package graphql
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	gql "github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// Ruled is the Filter of a validation.graphql Policy, whose rules say how a
+// request is answered that has no operation to check.
+type Ruled interface {
+	filter.Filter
+	// Rules are what the Policy asks of an operation.
+	Rules() gql.Rules
+}
+
+// policy is one validation.graphql Policy of the Route.
+type policy struct {
+	rules gql.Rules
+	when  expr.Program
+	open  bool
+}
+
+// applies reports whether the Policy runs on the request with the variables vars,
+// as the executor will decide it for an operation: a when that fails is one that
+// holds, unless the Policy is open.
+func (p *policy) applies(vars *expr.Vars) bool {
+	if p.when == nil {
+		return true
+	}
+	holds, err := p.when.EvalBool(vars)
+	if err != nil {
+		return !p.open
+	}
+	return holds
+}
+
+// policiesOf returns the Policies of, all of the type validation.graphql. One without
+// a Filter, whose Build failed, is passed over. The error is a Policy whose Filter is
+// none of validation.graphql's, a fault of the caller.
+func policiesOf(of []*snapshot.Policy) ([]policy, error) {
+	policies := make([]policy, 0, len(of))
+	for _, p := range of {
+		if p.Filter == nil {
+			continue
+		}
+		f, ok := p.Filter.(Ruled)
+		if !ok {
+			return nil, fmt.Errorf("graphql: the Filter of Policy %q is a %T, which has no rules for operations", p.Name, p.Filter)
+		}
+		policies = append(policies, policy{rules: f.Rules(), when: p.When, open: p.FailureMode == v1alpha1.FailureModeOpen})
+	}
+	return policies, nil
+}
+
+// applying returns the rules of the policies that apply to the request with the
+// variables vars.
+func applying(policies []policy, vars *expr.Vars) []gql.Rules {
+	var rules []gql.Rules
+	for i := range policies {
+		if policies[i].applies(vars) {
+			rules = append(rules, policies[i].rules)
+		}
+	}
+	return rules
+}
+
+// reader is the Decoder of a Route on which clients send operations: it reads and
+// checks each. It is immutable and safe for concurrent use.
+type reader struct {
+	policies  []policy
+	documents gql.Documents
+	// store has the documents that clients of the Node have registered, nil for
+	// a Node that registers none.
+	store gql.Store
+	// on is the supergraph of the Route, whose schema the operations are checked
+	// by; nil where they go to an Upstream that has one.
+	on *Supergraph
+}
+
+// newReader returns the reader of a Route with these validation.graphql Policies.
+func newReader(of []*snapshot.Policy, store gql.Store, on *Supergraph) (reader, error) {
+	policies, err := policiesOf(of)
+	if err != nil {
+		return reader{}, err
+	}
+	var known gql.AnyOf
+	if store != nil {
+		known = append(known, store)
+	}
+	for i := range policies {
+		if t := policies[i].rules.Trusted; t != nil {
+			known = append(known, t)
+		}
+	}
+	return reader{policies: policies, documents: known, store: store, on: on}, nil
+}
+
+// request is what the Node holds of one request with an operation. Filters get it
+// from filter.Exchange.Protocol as the gql.Checker that it is, and no other word of
+// the operation: the variables stood in the body that the client sent, whose memory
+// another request may have by then.
+type request struct {
+	admission *gql.Admission
+	// graph is what the operation is on the supergraph of the Route, nil on a
+	// Route without one.
+	graph *checked
+	// get is set for a GET, whose normalized request the Policies read as a body
+	// all the same.
+	get bool
+	// saved is set for a request that the Response Cache has kept, which has gone
+	// through all that a client's goes through, and has no body.
+	saved bool
+	// query is the query string that the request was read with.
+	query string
+	// sent is the digest of the normalized request that Decode made the body.
+	sent [sha256.Size]byte
+	// contentType is the Content-Type of a GET, and written what stands there for
+	// the Policies.
+	contentType, written []string
+}
+
+var _ gql.Checker = (*request)(nil)
+
+// Check implements gql.Checker.
+func (r *request) Check(rules gql.Rules) error { return r.admission.Check(rules) }
+
+// Decode implements snapshot.Decoder: it reads the operation of the request and
+// puts the normalized request in the place of its body, for a GET too, which is
+// what the onRequestBody Policies read. A request without one operation that runs
+// here is refused in the words of GraphQL. That is a subscription as well, whose
+// results a response cannot hold.
+//
+// The rules of the Policies are for those to check, in their place among the
+// others. Only a Route without any has the defaults checked here, and a request
+// whose document nobody knows is answered here, since there is nothing to check.
+func (p *reader) Decode(ctx context.Context, x filter.Exchange) (any, *filter.Response) {
+	r, err := p.read(ctx, x)
+	if err != nil {
+		if p.on != nil {
+			p.on.refused(ctx, err)
+		}
+		return nil, Refusal(x.Message().Header()["Accept"], err)
+	}
+	return r, nil
+}
+
+// read is Decode with the error that refuses the request.
+func (p *reader) read(ctx context.Context, x filter.Exchange) (_ *request, err error) {
+	m := x.Message()
+	h := m.Header()
+	b, err := m.Body(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r := &request{get: x.Method() == http.MethodGet, query: m.RawQuery()}
+	client, err := gql.Read(x.Method(), h, r.query, b, x)
+	if err != nil {
+		return nil, err
+	}
+	if r.admission, err = gql.Admit(ctx, client, p.documents); err != nil {
+		return nil, p.unknown(x, err)
+	}
+	defer func() {
+		if err != nil {
+			r.free()
+		}
+	}()
+	if err := p.begin(r, x); err != nil {
+		return nil, err
+	}
+	if len(p.policies) == 0 {
+		if err := r.Check(gql.DefaultRules()); err != nil {
+			return nil, err
+		}
+	}
+	o := r.admission.Operation()
+	normalized, held, err := o.Body(x)
+	if err != nil {
+		return nil, err
+	}
+	if !r.get {
+		// The variables and the extensions of a POST are parts of the body that goes.
+		o.Detach()
+	}
+	r.sent = sha256.Sum256(normalized)
+	if r.get {
+		r.contentType, r.written = h["Content-Type"], []string{gql.MediaTypeJSON}
+		h["Content-Type"] = r.written
+	}
+	if err := m.SetReservedBody(ctx, normalized, held); err != nil {
+		x.Release(held)
+		return nil, err
+	}
+	return r, nil
+}
+
+// begin readies the operation of r, a request of x, for the checks. It is a query or
+// a mutation, and on a Route with a supergraph it is read by the schema of that now,
+// while the body with its variables is there.
+func (p *reader) begin(r *request, x filter.Exchange) error {
+	o := r.admission.Operation()
+	if err := o.CheckSingle(); err != nil {
+		return err
+	}
+	if p.on == nil {
+		return nil
+	}
+	r.graph = p.on.checker(x)
+	r.admission.By(r.graph)
+	return r.graph.read(o)
+}
+
+// readmit returns the request of x, which the Response Cache has kept as the
+// Forwarder of the Route left it and which the Node is about to send again by itself,
+// once it has passed the rules of today; it had passed those of its day. It has no
+// client for the when of a Policy to decide on, so every Policy checks it. The memory
+// that it takes of x is the caller's to give back (request.free).
+func (p *reader) readmit(x filter.Exchange) (_ *request, err error) {
+	m := x.Message()
+	kept, err := gql.Read(x.Method(), m.Header(), m.RawQuery(), nil, x)
+	if err != nil {
+		return nil, err
+	}
+	r := &request{saved: true}
+	if r.admission, err = gql.Readmit(kept); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			r.free()
+		}
+	}()
+	if err := p.begin(r, x); err != nil {
+		return nil, err
+	}
+	if len(p.policies) == 0 {
+		if err := r.Check(gql.DefaultRules()); err != nil {
+			return nil, err
+		}
+	}
+	for i := range p.policies {
+		if err := r.Check(p.policies[i].rules); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+// Cacheable implements snapshot.Cacheable: the Response Cache is for a GET that
+// names its document by the hash of a persisted query, with the document beside it
+// or not. No other request comes back in the same words by the design of its
+// client.
+func (*reader) Cacheable(r *http.Request, m jsonval.Budget) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	client, err := gql.DecodeQuery(r.URL.RawQuery, m)
+	if err != nil {
+		return false
+	}
+	defer client.Free()
+	return client.Hash != ""
+}
+
+// unknown returns the answer to a request that err keeps from its document: for
+// one that nobody knows, what the Policies say that apply to the request, and err
+// for any other.
+func (p *reader) unknown(x filter.Exchange, err error) error {
+	var e *gql.Error
+	if !errors.As(err, &e) || e.Code != gql.CodeQueryNotFound {
+		return err
+	}
+	return gql.Unknown(applying(p.policies, x.Vars())...)
+}
+
+// free gives back what the request takes of the buffer budget beside its body.
+func (r *request) free() {
+	r.admission.Free()
+	if r.graph != nil {
+		r.graph.free()
+	}
+}
+
+// errNotDecoded is a request that comes to a Forwarder and not from Decode.
+var errNotDecoded = errors.New("graphql: the request was not decoded")
+
+// decoded returns what Decode made of the request of o.
+func decoded(o *snapshot.Outbound) (*request, error) {
+	r, ok := o.X.Protocol().(*request)
+	if !ok {
+		return nil, errNotDecoded
+	}
+	return r, nil
+}
+
+// beside returns the query string that goes on beside the request: the parameters
+// that Policies wrote. Its memory stays reserved until the request is over. Its error is
+// a Policy that changed a part of the request there, where nobody reads it any more, or
+// a spent buffer budget.
+func (r *request) beside(o *snapshot.Outbound) (string, error) {
+	written := ""
+	if o.Written != nil {
+		if err := o.X.Reserve(jsonval.StringSize(int64(o.Written.Len()))); err != nil {
+			return "", err
+		}
+		written = o.Written.String()
+	}
+	added, _, err := gql.AddedQuery(o.X.Message().RawQuery(), r.query, written, o.X)
+	return added, err
+}
+
+// changed reports whether b, the body that the Policies have left, is another one
+// than the normalized request that they were given.
+func (r *request) changed(b []byte) bool { return sha256.Sum256(b) != r.sent }
+
+// reread returns the operation of the normalized request b as the Policies have
+// left it, held to all that the client's was held to, with memory from x until
+// gql.Operation.Free.
+func (r *request) reread(b []byte, x filter.Exchange) (*gql.Operation, error) {
+	o, err := r.admission.Reread(b, x)
+	if err != nil {
+		return nil, err
+	}
+	if err := o.CheckSingle(); err != nil {
+		o.Free()
+		return nil, err
+	}
+	return o, nil
+}
+
+// toQuery makes a GET of the request, whose query string has the parts of the
+// operation o and then beside. The header fields that spoke of the body go, and
+// the Content-Type of the client comes back unless a Policy wrote one: a service
+// may take a GET with none for a request that another site made a browser send.
+func (r *request) toQuery(ctx context.Context, x filter.Exchange, o *gql.Operation, beside string) error {
+	// The query string stays reserved until the request is over.
+	q, _, err := o.QueryString(beside, x)
+	if err != nil {
+		return err
+	}
+	// Where o was read from the body, that goes.
+	o.Detach()
+	m := x.Message()
+	m.SetRawQuery(q)
+	if err := m.SetBody(ctx, nil); err != nil {
+		return err
+	}
+	h := m.Header()
+	delete(h, "Content-Length")
+	if now := h["Content-Type"]; len(now) == 1 && &now[0] == &r.written[0] {
+		if r.contentType == nil {
+			delete(h, "Content-Type")
+		} else {
+			h["Content-Type"] = r.contentType
+		}
+	}
+	return nil
+}

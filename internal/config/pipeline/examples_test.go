@@ -26,7 +26,7 @@ const examplesDir = "../../../examples"
 func TestExampleBundlesRunEveryStage(t *testing.T) {
 	envs := loader.Source{Path: filepath.Join(examplesDir, "control", "environments.yaml")}
 	for _, name := range []string{
-		"shop-bundle", "shop-rest-bundle", "mcp-gateway-bundle", "mcp-server-bundle", "a2a-bundle", "model-comparison-bundle", "transcoding-bundle",
+		"shop-bundle", "shop-rest-bundle", "mcp-gateway-bundle", "mcp-server-bundle", "a2a-bundle", "model-comparison-bundle", "transcoding-bundle", "graphql-bundle",
 	} {
 		dir := filepath.Join(examplesDir, name)
 		if _, err := os.Stat(dir); err != nil {

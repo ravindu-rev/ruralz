@@ -25,7 +25,9 @@
 // package beside it, such as internal/filter/ai/tokenbudget/check
 // (docs/engineering/02-repository-layout-and-conventions.md "Package
 // layers"). Engines() is the table of the policy engines' offline sides
-// beside it (pipeline.Options.Engines).
+// beside it (pipeline.Options.Engines), and Pinned() that of the hooks for
+// content pinned by digest (pipeline.Options.Pinned), which brings the
+// planner of GraphQL operations, with the modules it links, into each binary.
 package checks
 
 import (

@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-062",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 39,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "shop-graph"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "supergraph"
+    ],
+    "message": "the supergraph does not parse: expected a name, found the end of the document at 63:1"
+  }
+]

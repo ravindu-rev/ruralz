@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
+	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reload"
 	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
@@ -41,8 +42,18 @@ func (n *node) compileDeps(
 		PinnedImages: n.artifacts.Pinned(), Descriptors: checks.Descriptors, Budget: n.budget, Secrets: n.res, LookupEnv: n.p.lookupEnv,
 		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: n.rt.Meter(), Status: n.rt, Clock: n.clk,
 		Logger: n.rt.Logger(componentCompile), Replayer: replayer, Region: n.s.Region, FIPS: fips140.Enabled(),
-		Models: models,
+		Models: models, GraphQL: n.graphs,
 	}
+}
+
+// graphEngine returns what the supergraphs of every Revision share. What it runs ends
+// with the Node, and not with ctx, the context of its start.
+func (n *node) graphEngine(ctx context.Context) *graphql.Engine {
+	own, end := context.WithCancel(context.WithoutCancel(ctx))
+	n.onClose(end)
+	return graphql.NewEngine(own, graphql.EngineConfig{
+		Clock: n.clk, Budget: n.budget, Units: n.units, Logger: n.rt.Logger(componentGraphQL),
+	})
 }
 
 // modelDeps are what the calls to LLM providers take of the Node: the token

@@ -174,7 +174,8 @@ func qualify(v *hub.Validated, name string, rt *v1alpha1.Route) (path, reason st
 }
 
 // reached returns the Upstreams rt sends to, in spec order, each once: its
-// upstreams entries, or its composition steps' upstream.
+// upstreams entries, its composition steps' upstream, or those of the subgraphs
+// of its supergraph.
 func reached(rt *v1alpha1.Route) []string {
 	var out []string
 	add := func(name string) {
@@ -187,6 +188,11 @@ func reached(rt *v1alpha1.Route) []string {
 	}
 	if c := rt.Spec.Composition; c != nil {
 		for _, s := range c.Steps {
+			add(s.Upstream)
+		}
+	}
+	if g := rt.Spec.GraphQL; g != nil {
+		for _, s := range g.Subgraphs {
 			add(s.Upstream)
 		}
 	}

@@ -126,7 +126,7 @@ func (d *asked) Cacheable(r *http.Request, m jsonval.Budget) bool {
 }
 
 // Recheck implements snapshot.Cacheable.
-func (*asked) Recheck(context.Context, filter.Exchange) error { return nil }
+func (*asked) Recheck(context.Context, filter.Exchange) (any, error) { return nil, nil }
 
 func TestReceivedUncached(t *testing.T) {
 	// The Decoder of a Route with a cache Policy says which requests the

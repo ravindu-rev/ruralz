@@ -146,13 +146,18 @@ func TestRevalidatedInTheBackground(t *testing.T) {
 		},
 		{
 			name: "a fixed operation", target: "/products/7", answer: func(i int) string { return `{"data":` + number(i) + `}` },
-			docs: []string{shopUpstream(""), fixedRoute(byID(), "", attached("keep"))},
+			docs: []string{graphUpstream("shop", ""), fixedRoute(byID(), "", attached("keep"))},
 			want: []string{`POST /graphql  ` + productRequest(`{"id":"7"}`)}, first: `{"n":1}`, then: `{"n":2}`,
+		},
+		{
+			name: "a fixed operation on a supergraph", target: "/rest", answer: func(i int) string { return `{"data":{"version":"` + strconv.Itoa(i) + `"}}` },
+			docs: []string{graphUpstream("books", ""), graphUpstream("loans", ""), graphUpstream("people", ""), fixedLibrary(t, "{ version }", nil, "", attached("keep"))},
+			want: []string{`POST /graphql  {"query":"{version}"}`}, first: `{"version":"1"}`, then: `{"version":"2"}`,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newServed(t, nil, numbered(tt.answer))
-			s := n.apply(nil, append([]string{edge(""), keep}, tt.docs...)...)
+			s := n.apply(map[string]string{graphFile: supergraph(t, version2)}, append([]string{edge(""), keep}, tt.docs...)...)
 			jobs := revalidationsOf(s.Routes[0])
 			said := func() []string {
 				var out []string
@@ -211,7 +216,7 @@ func TestCachedOperations(t *testing.T) {
 	both := inQuery(append(one, "query", document, "extensions", hash)...)
 	alone := inQuery(append(one, "extensions", hash)...)
 	n := newServed(t, nil, numbered(numberedID))
-	n.apply(nil, edge(""), shopUpstream(""), policy("keep", v1alpha1.PolicyTypeCache, `{}`, ""), graphRoute("graphql", attached("keep")))
+	n.apply(nil, edge(""), graphUpstream("shop", ""), policy("keep", v1alpha1.PolicyTypeCache, `{}`, ""), graphRoute("graphql", attached("keep")))
 
 	const status, miss, hit, bypass = "Cache-Status", "miss", "hit", "bypass"
 	for _, tt := range []struct {
@@ -301,7 +306,7 @@ func TestCachedOperationRechecked(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newServed(t, nil, numbered(numberedID))
 			serve := func(config, extra string) *snapshot.Snapshot {
-				docs := []string{edge(""), shopUpstream(""), policy("keep", v1alpha1.PolicyTypeCache, `{}`, "")}
+				docs := []string{edge(""), graphUpstream("shop", ""), policy("keep", v1alpha1.PolicyTypeCache, `{}`, "")}
 				if config == "" {
 					return n.apply(files, append(docs, graphRoute("graphql", attached("keep")))...)
 				}

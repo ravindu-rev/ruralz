@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -25,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/replay"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -123,6 +125,7 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 		LookupEnv: func(string) (string, bool) { return "", false }, StateStores: stores,
 		Upstreams:   upstream.NewManager(upstream.Options{Clock: n.clk, Rand: lowDraws{}, Send: n.ups}),
 		Composition: composition.New(composition.Deps{Clock: n.clk, Budget: n.budget, Units: n.units, Decoder: tools.cel}),
+		GraphQL:     graphql.NewEngine(t.Context(), graphql.EngineConfig{Clock: n.clk, Budget: n.budget, Units: n.units, Logger: slog.New(n.logs)}),
 		Meter:       meter, Clock: n.clk, Rand: lowDraws{}, Replayer: replayer,
 	})
 	if err != nil {
@@ -131,10 +134,16 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	return n
 }
 
-// run runs the Components of the Node's Filters until the test ends.
+// run runs the Components of the Node's Filters, and the retirer of its snapshots,
+// until the test ends.
 func (n *served) run(cs []filter.Component) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var all sync.WaitGroup
+	all.Go(func() {
+		if err := n.holder.Run(ctx); err != nil {
+			n.t.Errorf("the retirer: %v", err)
+		}
+	})
 	for _, c := range cs {
 		all.Go(func() {
 			if err := c.Run(ctx); err != nil {
@@ -161,6 +170,10 @@ func (n *served) apply(files map[string]string, docs ...string) *snapshot.Snapsh
 	res, err := n.tools.pipe.Run(n.t.Context(), pipeline.Request{Source: loader.Source{FS: fs, Path: "."}})
 	if err != nil || res.Validated == nil {
 		n.t.Fatalf("the Bundle does not validate: %v%s", err, findings(res))
+	}
+	// Requests may still run on earlier Revisions.
+	if err := n.holder.WaitActivate(n.t.Context()); err != nil {
+		n.t.Fatalf("WaitActivate: %v", err)
 	}
 	c, ds, err := n.compiler.Compile(n.t.Context(), compile.Input{Validated: res.Validated, Files: res.Files, Previous: n.active})
 	if err != nil || len(ds) > 0 {
@@ -199,6 +212,8 @@ type sent struct {
 	// length is the length that the request announces, and body what it holds.
 	length int64
 	body   string
+	// gone is closed once the Node has given the attempt up.
+	gone <-chan struct{}
 }
 
 // reply is the answer of an Upstream.
@@ -249,7 +264,7 @@ func (u *upstreams) opens(s sent) reply {
 
 // RoundTrip implements http.RoundTripper.
 func (u *upstreams) RoundTrip(r *http.Request) (*http.Response, error) {
-	s := sent{host: r.URL.Host, method: r.Method, uri: r.URL.RequestURI(), header: r.Header.Clone(), length: r.ContentLength}
+	s := sent{host: r.URL.Host, method: r.Method, uri: r.URL.RequestURI(), header: r.Header.Clone(), length: r.ContentLength, gone: r.Context().Done()}
 	if r.Body != nil {
 		b, err := io.ReadAll(r.Body)
 		_ = r.Body.Close()

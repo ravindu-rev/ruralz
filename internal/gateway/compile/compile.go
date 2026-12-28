@@ -27,11 +27,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/routing"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
-	"github.com/ravindu-rev/ruralz/internal/graphql"
+	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore/manager"
@@ -108,6 +109,9 @@ type Deps struct {
 	// Models are what the calls of AI Routes to LLM providers take of the Node.
 	// A Revision with an ai Upstream that a Route reaches requires its Budget.
 	Models ModelDeps
+	// GraphQL is what the supergraphs of the Node share. A Revision with a
+	// graphql.supergraph requires it.
+	GraphQL *graphql.Engine
 	// Meter admits each Revision's metric label sets. Required.
 	Meter emit.Meter
 	// Status receives the degraded reasons Filters raise
@@ -165,7 +169,7 @@ type Compiler struct {
 	// registered, for the Routes of every snapshot
 	// (docs/architecture/07-multi-protocol.md "Depth, complexity and persisted
 	// queries").
-	documents *graphql.Cache
+	documents *gql.Cache
 	// routing is what the Node learns of the candidates of its AIModels from
 	// its own traffic, which a Revision that leaves a candidate alone keeps.
 	routing *routing.State
@@ -215,7 +219,7 @@ func New(d Deps) (*Compiler, error) {
 	c.webSockets = websocket.NewEngine(c.clk)
 	c.grpc = grpc.NewLibrary(c.log, d.Budget)
 	c.estimator = sync.OnceValues(func() (*estimate.Estimator, error) { return estimate.New(c.clk) })
-	c.documents = graphql.NewCache(graphql.CacheBytes)
+	c.documents = gql.NewCache(gql.CacheBytes)
 	c.routing = routing.New(routing.Options{Clock: c.clk, Rand: d.Rand})
 	return c, nil
 }
@@ -289,9 +293,9 @@ func (c *Compiled) Activate() {
 
 // Discard releases a compiled snapshot that is never published: it closes
 // the Filters the compile built that the active snapshot does not share,
-// the Upstream set and what the calls to its AIProviders hold, and releases
-// the State Store handles. After Activate it does nothing, as the retirer
-// then owns the snapshot's resources; later calls do nothing either.
+// the supergraphs, the Upstream set and what the calls to its AIProviders hold,
+// and releases the State Store handles. After Activate it does nothing, as the
+// retirer then owns the snapshot's resources; later calls do nothing either.
 func (c *Compiled) Discard() {
 	if !c.state.CompareAndSwap(0, 2) {
 		return
@@ -300,26 +304,31 @@ func (c *Compiled) Discard() {
 }
 
 // resources are what one compile opened: the Filters it built that the
-// previous snapshot does not hold, the Upstream set, what the calls to LLM
-// providers hold, which is the credentials, the connections and what the
-// snapshot names of the Node's model routing, and the State Store handles.
-// release closes them, Filters first, as the retirer does.
+// previous snapshot does not hold, the supergraphs of its Routes, the Upstream
+// set, what the calls to LLM providers hold, which is the credentials, the
+// connections and what the snapshot names of the Node's model routing, and the
+// State Store handles. release closes them, Filters first, as the retirer does.
 type resources struct {
 	filters []io.Closer
+	graphs  []io.Closer
 	set     *upstream.Set
 	models  []io.Closer
 	handles manager.Handles
 	log     *slog.Logger
 }
 
-// release closes every Filter, the set, what the calls to LLM providers hold and
-// the handles. A Filter whose Close panics is logged, and the rest are still
-// closed.
+// release closes every Filter, the supergraphs, the set, what the calls to LLM
+// providers hold and the handles. A Filter whose Close panics is logged, and the
+// rest are still closed.
 func (r *resources) release() {
 	for i := len(r.filters) - 1; i >= 0; i-- {
 		closeContained(r.log, r.filters[i])
 	}
 	r.filters = nil
+	for _, c := range r.graphs {
+		_ = c.Close()
+	}
+	r.graphs = nil
 	if r.set != nil {
 		_ = r.set.Close()
 		r.set = nil

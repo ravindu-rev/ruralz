@@ -470,7 +470,7 @@ func TestResolveReservesFirst(t *testing.T) {
 				m := &allocs.Ledger{}
 				m.Heap = allocs.Watch()
 				run(m, func(made *Result) {
-					m.Heap.Compare(m.Reserved)
+					m.Heap.Measure(m.Reserved)
 					t.Logf("%d bytes of answers: %d reserved at most, and %d for the %d of the result", len(tt.a)+len(tt.b), m.Peak, m.Reserved, len(made.Text))
 					if want := jsonval.AllocSize(int64(len(made.Text)), false); m.Reserved < want || m.Reserved > want*4/3+512 {
 						t.Errorf("%d bytes are reserved while the client has the result, whose size is %d", m.Reserved, want)

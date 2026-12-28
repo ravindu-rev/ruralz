@@ -168,7 +168,7 @@ func TestCompositionMergedPartial(t *testing.T) {
 func TestExpressionReadsBodyWithoutRoom(t *testing.T) {
 	n := newServed(t, nil, func(sent) reply { return jsonReply(`{"data":{}}`) })
 	n.apply(nil, edge("  limits:\n    maxRequestBodyBytes: 32768\n"), webUpstream(),
-		shopUpstream(""), fixedRoute(map[string]string{"id": "request.body.id"}, "", ""),
+		graphUpstream("shop", ""), fixedRoute(map[string]string{"id": "request.body.id"}, "", ""),
 		resource("Route", "path", "  match:\n    path:\n      exact: /path\n  composition:\n    mode: sequential\n    steps:\n      - name: one\n        upstream: web\n        pathExpression: '\"/items/\" + request.body.id'\n"),
 		resource("Route", "when", "  match:\n    path:\n      exact: /when\n  composition:\n    mode: conditional\n    steps:\n      - name: one\n        upstream: web\n        when: request.body.id == \"7\"\n        path: /items/7\n"))
 	// ask sends a body with so many empty objects, the values with the highest cost.

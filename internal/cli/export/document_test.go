@@ -318,6 +318,25 @@ func TestDOTRoute(t *testing.T) {
 	}
 }
 
+// TestDOTOfAGraph: the graph of a Route with a supergraph holds the Upstreams of
+// its subgraphs.
+func TestDOTOfAGraph(t *testing.T) {
+	out, err := DOT(validatedDir(t, examplesDir+"/graphql-bundle"), "shop-graph")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"Upstream/products" [shape=cylinder, label="Upstream\nproducts"];`,
+		`"Upstream/reviews" [shape=cylinder, label="Upstream\nreviews"];`,
+		`"Route/shop-graph" -> "Upstream/products";`,
+		`"Route/shop-graph" -> "Upstream/reviews";`,
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("DOT lacks %s:\n%s", want, out)
+		}
+	}
+}
+
 // TestDOTUnknownRoute: a Route the Bundle lacks is ErrUnknownRoute, with
 // the nearest Route name as a hint when one is near.
 func TestDOTUnknownRoute(t *testing.T) {

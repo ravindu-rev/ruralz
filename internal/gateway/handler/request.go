@@ -918,11 +918,11 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 		httpfield.StripNamed(st.r.Trailer, st.connOpts)
 		o.Trailer = st.r.Trailer
 	}
-	if _, composed := rt.Forward.(*composition.Composition); !composed {
+	if !snapshot.Composes(rt.Forward) {
 		// Only the one leg of a Route with upstreams relays 103s, asks
 		// whether its event stream is admitted, and tells that it reads that
-		// whole: all are about the response the client gets, a composition
-		// step's is not that.
+		// whole: all are about the response the client gets, that of a
+		// composition step or a subgraph is not.
 		if st.hints {
 			o.Hints = st
 		}

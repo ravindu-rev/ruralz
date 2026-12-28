@@ -1,0 +1,20 @@
+[
+  {
+    "code": "RZ-CFG-062",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 42,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "shop-graph"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "subgraphs"
+    ],
+    "message": "the subgraph \"reviews\" of the supergraph has no entry in graphql.subgraphs",
+    "hint": "map it to the graphql Upstream that serves it"
+  }
+]

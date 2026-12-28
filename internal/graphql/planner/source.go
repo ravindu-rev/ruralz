@@ -35,9 +35,9 @@ func urlOf(i int) string { return "http://" + strconv.Itoa(i) + hostEnd + "/" }
 type Leg struct {
 	// Transport sends the queries and the mutations: a POST for each request
 	// of the plan, with a body of application/json. Their URL only tells the
-	// subgraphs apart. The transport sends them to the Upstream, at the path
-	// of the Subgraph. An error of it that has a registered code gives that to
-	// the client.
+	// subgraphs apart, and RequestOf what is asked. The transport sends them to
+	// the Upstream, at the path of the Subgraph. An error of it that has a
+	// registered code gives that to the client.
 	//
 	// It returns the answer decoded, and as a stream: the bytes are taken from
 	// the memory of the result as they are read, so the transport neither
@@ -191,7 +191,7 @@ func (s *source) ask(ctx context.Context, of *running, objects []byte) (sent, an
 			return asked.none(), answer{}
 		}
 	}
-	status, text, err := of.send(ctx, s.graph, body)
+	status, text, err := of.send(ctx, s, body)
 	if err != nil {
 		code, ok := errcode.CodeOf(err)
 		if !ok {
@@ -255,17 +255,48 @@ func (s *source) body(of *running, objects []byte) ([]byte, *entities, error) {
 	return write(body, s.foot, of.variables), asked, nil
 }
 
-// send sends a request with the body to the subgraph at the place graph, and
-// returns the status and the body of the answer.
-func (r *running) send(ctx context.Context, graph int, body []byte) (int, []byte, error) {
-	by := r.planner.legs[graph].Transport
+// posted is the body of a request to a subgraph, which a transport reads or
+// takes whole by RequestOf.
+type posted struct {
+	bytes.Reader
+	number int
+	text   []byte
+}
+
+// newPosted returns the body text of the request with the number.
+func newPosted(number int, text []byte) *posted {
+	p := &posted{number: number, text: text}
+	p.Reset(text)
+	return p
+}
+
+// Close implements io.Closer.
+func (*posted) Close() error { return nil }
+
+// RequestOf returns, of a request that a Leg.Transport was given, its place among
+// the requests of the plan, from 0, and its body, which nobody may change. A
+// request stands after those that it needs, and has the same place whenever the
+// plan runs, whichever is sent first. For any other request the place is -1.
+func RequestOf(r *http.Request) (number int, body []byte) {
+	if p, ok := r.Body.(*posted); ok {
+		return p.number, p.text
+	}
+	return -1, nil
+}
+
+// send sends the request s with the body to its subgraph, and returns the status
+// and the body of the answer.
+func (r *running) send(ctx context.Context, s *source, body []byte) (int, []byte, error) {
+	by := r.planner.legs[s.graph].Transport
 	if by == nil {
 		return 0, nil, errNoTransport
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, urlOf(graph), bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, urlOf(s.graph), newPosted(s.number, body))
 	if err != nil {
 		return 0, nil, err
 	}
+	request.ContentLength = int64(len(body))
+	request.GetBody = func() (io.ReadCloser, error) { return newPosted(s.number, body), nil }
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Content-Type", "application/json")
 	answer, err := by.RoundTrip(request)

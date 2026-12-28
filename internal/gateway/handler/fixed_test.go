@@ -63,7 +63,7 @@ func TestFixedOperation(t *testing.T) {
 		})
 		return r
 	})
-	n.apply(nil, edge(""), shopUpstream(""), fixedRoute(byID(), "product", ""))
+	n.apply(nil, edge(""), graphUpstream("shop", ""), fixedRoute(byID(), "product", ""))
 	for _, tt := range []struct {
 		method, body, answer string
 	}{
@@ -156,7 +156,7 @@ func TestFixedOperationVariables(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newServed(t, nil, func(sent) reply { return jsonReply(`{"data":{"product":1}}`) })
-			n.apply(nil, edge(""), shopUpstream(""), fixedRoute(map[string]string{"id": "request.pathParams.id", "x": tt.expression}, "product", ""))
+			n.apply(nil, edge(""), graphUpstream("shop", ""), fixedRoute(map[string]string{"id": "request.pathParams.id", "x": tt.expression}, "product", ""))
 			res := n.do(n.request(http.MethodPost, "/products/7?q=a%22b", tt.body, "Content-Type", "application/json", "X-Region", "eu"))
 			if tt.want == "" {
 				wantProblem(t, res, http.StatusBadGateway, "RZ-RT-015")
@@ -183,7 +183,7 @@ func TestFixedOperationBody(t *testing.T) {
 	reading := map[string]string{"id": "request.body.id"}
 
 	n := newServed(t, nil, ok)
-	s := n.apply(nil, edge(""), shopUpstream(""), fixedRoute(byID(), "", ""))
+	s := n.apply(nil, edge(""), graphUpstream("shop", ""), fixedRoute(byID(), "", ""))
 	if needs := s.Routes[0].Body; needs.RequestGate || needs.StrictJSON {
 		t.Errorf("a Route whose variables leave the body alone needs %+v of it", needs)
 	}
@@ -192,7 +192,7 @@ func TestFixedOperationBody(t *testing.T) {
 	}
 	n.one()
 
-	s = n.apply(nil, edge("  limits:\n    maxRequestBodyBytes: 64\n"), shopUpstream(""), fixedRoute(reading, "", ""))
+	s = n.apply(nil, edge("  limits:\n    maxRequestBodyBytes: 64\n"), graphUpstream("shop", ""), fixedRoute(reading, "", ""))
 	if needs := s.Routes[0].Body; !needs.RequestGate || !needs.StrictJSON {
 		t.Errorf("a Route with a variable that reads the body needs %+v of it", needs)
 	}
@@ -211,7 +211,7 @@ func TestFixedOperationBody(t *testing.T) {
 		}
 	}
 
-	n.apply(nil, edge(""), shopUpstream(""),
+	n.apply(nil, edge(""), graphUpstream("shop", ""),
 		policy("rewrite", v1alpha1.PolicyTypeTransformRequest, `{"set":[{"target":"body","name":"id","valueExpression":"\"of the Policy\""}]}`, ""),
 		fixedRoute(reading, "", attached("rewrite")))
 	if res := n.do(n.request(http.MethodPost, "/products/7", `{"id":"of the client"}`, "Content-Type", "application/json")); res.Code != http.StatusOK {
@@ -229,7 +229,7 @@ func TestFixedOperationBody(t *testing.T) {
 func TestFixedOperationLongVariables(t *testing.T) {
 	n := newServed(t, nil, func(sent) reply { return jsonReply(`{"data":{}}`) })
 	const limit = 32 << 10
-	n.apply(nil, edge("  limits:\n    maxRequestBodyBytes: 32768\n"), shopUpstream(""),
+	n.apply(nil, edge("  limits:\n    maxRequestBodyBytes: 32768\n"), graphUpstream("shop", ""),
 		fixedRoute(map[string]string{"id": "1", "x": "request.body.at.map(i, request.body.note)"}, "", ""))
 	ask := func(times, size int) (result, string) {
 		note := strings.Repeat("n", size)
@@ -253,7 +253,7 @@ func TestFixedOperationLongVariables(t *testing.T) {
 		rest  = 4*limit - times*(size+len(`"",`)) - len(`[]`) + 1
 	)
 	for over, status := range map[int]int{-1: http.StatusOK, 0: http.StatusOK, 1: http.StatusRequestEntityTooLarge} {
-		n.apply(nil, edge("  limits:\n    maxRequestBodyBytes: 32768\n"), shopUpstream(""),
+		n.apply(nil, edge("  limits:\n    maxRequestBodyBytes: 32768\n"), graphUpstream("shop", ""),
 			fixedRoute(map[string]string{"id": strings.Repeat("1", rest+over), "x": "request.body.at.map(i, request.body.note)"}, "", ""))
 		res, _ := ask(times, size)
 		if res.Code != status {
@@ -318,7 +318,7 @@ func TestFixedOperationResults(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newServed(t, nil, func(sent) reply { return tt.answer })
-			n.apply(nil, edge("  limits:\n    maxResponseBodyBytes: 1024\n"), shopUpstream(""), fixedRoute(byID(), tt.target, ""))
+			n.apply(nil, edge("  limits:\n    maxResponseBodyBytes: 1024\n"), graphUpstream("shop", ""), fixedRoute(byID(), tt.target, ""))
 			free := n.budget.Used()
 			res := n.get("/products/7")
 			if tt.code != "" {
@@ -359,7 +359,7 @@ func TestFixedOperationRetries(t *testing.T) {
 				}
 				return jsonReply(`{"data":{}}`)
 			})
-			n.apply(nil, edge(""), shopUpstream(tt.upstream), fixedRoute(byID(), "", ""))
+			n.apply(nil, edge(""), graphUpstream("shop", tt.upstream), fixedRoute(byID(), "", ""))
 			res := n.get("/products/7")
 			got := n.ups.take()
 			if res.Code != tt.status || len(got) != tt.sent {
@@ -382,7 +382,7 @@ func TestFixedOperationUpstreamPolicies(t *testing.T) {
 	route := fixedRoute(map[string]string{"id": "request.body.id"}, "product", "")
 	move := policy("move", v1alpha1.PolicyTypeTransformRequest,
 		`{"set":[{"target":"path","valueExpression":"\"/api\" + request.path"},{"target":"body","name":"extensions","valueExpression":"{\"method\": request.method, \"operation\": request.body.operationName, \"tenant\": request.query.size()}"},{"target":"query","name":"tenant","valueExpression":"\"acme\""}]}`, "")
-	n.apply(nil, edge(""), shopUpstream(attached("move")), move, route)
+	n.apply(nil, edge(""), graphUpstream("shop", attached("move")), move, route)
 	ask := func() result {
 		return n.do(n.request(http.MethodPost, "/products/7?q=1", `{"id":5}`, "Content-Type", "application/json"))
 	}
@@ -395,7 +395,7 @@ func TestFixedOperationUpstreamPolicies(t *testing.T) {
 		t.Errorf("sent %s %s, want /api/graphql?tenant=acme %s", got.uri, got.body, want)
 	}
 
-	n.apply(nil, edge(""), shopUpstream(attached("move", "region")), move, route,
+	n.apply(nil, edge(""), graphUpstream("shop", attached("move", "region")), move, route,
 		policy("region", v1alpha1.PolicyTypeTransformRequest, `{"set":[{"target":"header","name":"X-Region","valueExpression":"request.headers[\"x-region\"]"}]}`, ""))
 	wantProblem(t, ask(), http.StatusServiceUnavailable, "RZ-RT-011")
 	if got := n.ups.take(); len(got) != 0 {
@@ -407,7 +407,7 @@ func TestFixedOperationUpstreamPolicies(t *testing.T) {
 // 503 RZ-RT-004.
 func TestFixedOperationWithoutBudget(t *testing.T) {
 	n := newServed(t, nil, func(sent) reply { return jsonReply(`{"data":{}}`) })
-	n.apply(nil, edge(""), shopUpstream(""), fixedRoute(byID(), "", ""))
+	n.apply(nil, edge(""), graphUpstream("shop", ""), fixedRoute(byID(), "", ""))
 	var taken body.Account
 	taken.Bind(n.budget, body.Gate, 0)
 	for taken.Reserve(body.Increment) == nil { //nolint:revive // the loop spends what gates may take
@@ -426,7 +426,7 @@ func TestFixedOperationWithoutBudget(t *testing.T) {
 // operation, which has no session to give: 400 RZ-RT-023.
 func TestFixedOperationUpgrade(t *testing.T) {
 	n := newServed(t, nil, answered)
-	n.apply(nil, edge(""), shopUpstream(""), fixedRoute(byID(), "", ""))
+	n.apply(nil, edge(""), graphUpstream("shop", ""), fixedRoute(byID(), "", ""))
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/products/7", http.NoBody)
 	r.Header = http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {"dGhlIHNhbXBsZSBub25jZQ=="}}
 	wantProblem(t, n.do(r), http.StatusBadRequest, "RZ-RT-023")
@@ -439,7 +439,7 @@ func TestFixedOperationUpgrade(t *testing.T) {
 // client speaks HTTP, whatever its Route does with the request.
 func TestFixedOperationLabel(t *testing.T) {
 	n := newServed(t, nil, func(sent) reply { return jsonReply(`{"data":{}}`) })
-	n.apply(nil, edge(""), shopUpstream(""), fixedRoute(byID(), "", ""))
+	n.apply(nil, edge(""), graphUpstream("shop", ""), fixedRoute(byID(), "", ""))
 	if res := n.get("/products/7"); res.Code != http.StatusOK {
 		t.Fatalf("answered %d %s", res.Code, res.Body)
 	}

@@ -287,7 +287,7 @@ A sampled request has a server span `<method> <route>` (`_OTHER` for methods out
 | Server span | SERVER | Once per request | HTTP conventions minus `url.full` and `url.query`; Route, listener, Revision, Consumer, Tier, `RZ` code; for a model call, the [virtual model and the candidates tried](#gen_ai-attributes-and-stability) |
 | `ruralz.route.match` | INTERNAL | Before `onRequestHeaders` | Matched Route or `_unmatched` |
 | `ruralz.filter.<name>` | INTERNAL | Once per Policy Phase call | Type, Phase, outcome, `failureMode` applied, State Store `op` and duration |
-| `ruralz.upstream.<name>` | CLIENT | Once per leg attempt | Attempt, Endpoint, status or error, composition step; at an `AIProvider`, the [`gen_ai` attributes](#gen_ai-attributes-and-stability) |
+| `ruralz.upstream.<name>` | CLIENT | Once per leg attempt | Attempt, Endpoint, status or error, composition step or, Planned (M3: gRPC and GraphQL), [subgraph](07-multi-protocol.md#subgraph-requests); at an `AIProvider`, the [`gen_ai` attributes](#gen_ai-attributes-and-stability) |
 
 - Children follow pack 8.12 order; upstream-scoped Policies are children of their leg's span.
 - `headers` and `transform` run, and create spans, only in the Phases their config uses ([Configuration model](02-configuration-model.md#worked-example)).
@@ -388,7 +388,7 @@ The request goroutine evaluates `when` and copies every field, truncated, into a
 | `client_address` | `source.ip` after trusted-proxy handling, the address without a port, empty when unknown; masking is OQ-observability-7 |
 | `user_agent`, `tls_version` | `User-Agent` cut at 256 bytes (target), flagged in `truncated`; TLS version `1.2` or `1.3`, as CEL `source.tlsVersion`, empty on cleartext |
 | `consumer`, `tier`, `auth_method` | When authenticated |
-| `upstream`, `endpoint`, `attempts` | Last upstream leg; for a composition, the last step in list order that ran. A WebSocket session that found its [shared connection](07-multi-protocol.md#shared-connections) open records one attempt, which no attempt metric or span has |
+| `upstream`, `endpoint`, `attempts` | Last upstream leg; for a composition, the last step in list order that ran, and for a GraphQL operation on a supergraph, Planned (M3: gRPC and GraphQL), the last request of its plan that ran. A WebSocket session that found its [shared connection](07-multi-protocol.md#shared-connections) open records one attempt, which no attempt metric or span has |
 | `short_circuit`, `failure_modes` | Policy and Phase that responded (among composition steps, the first in request order); undecided Policies with `failureMode` applied, upstream-leg Policies included, at most 8 (target), a longer list flagged in `truncated` |
 | `cache` | Response Cache or Semantic Cache result the cache Policy recorded: for `cache`, the `result` of `ruralz_cache_requests_total`, empty for a method other than GET and HEAD; for `ai.semantic-cache` that of `ruralz_ai_semantic_cache_requests_total`; empty when none ran |
 | `messages_in`, `messages_out` | Messages of a session or stream that came from the client and that came for it, those a Policy took out included; absent for an event stream no `onChunk` Policy reads, whose events the Node never tells apart |

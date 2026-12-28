@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package admission bounds what a Node admits before any routing work: the
-// in-flight units every request (and every parallel composition step and
-// GraphQL operation on a session) holds, the share of them that streams and
-// sessions may hold, the pre-routing responses written at once, and the
-// client connections open across all client listeners
+// in-flight units every request (and every parallel composition step, request
+// to a GraphQL subgraph and GraphQL operation on a session) holds, the share of
+// them that streams and sessions may hold, the pre-routing responses written at
+// once, and the client connections open across all client listeners
 // (docs/architecture/03-data-plane.md "Bounded resources"). During an
 // in-place handover each ceiling is lowered by the usage the other process
 // reports ("In-place handover" in
@@ -54,7 +54,8 @@ const (
 const CodeFull = "RZ-RT-005"
 
 // ErrFull reports a full in-flight ceiling; errcode.CodeOf returns CodeFull.
-// Callers that take units for parallel composition steps return it.
+// Callers that take units for parallel composition steps, or for requests to
+// GraphQL subgraphs, return it.
 var ErrFull = errcode.Wrap(CodeFull, errors.New("admission: in-flight ceiling is full"))
 
 // effective returns limit lowered by external, never below zero.

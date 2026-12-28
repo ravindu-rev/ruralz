@@ -367,13 +367,56 @@ var errForbidden = errors.New("forbidden by now")
 func (*strict) Cacheable(*http.Request, jsonval.Budget) bool { return true }
 
 // Recheck implements snapshot.Cacheable.
-func (d *strict) Recheck(_ context.Context, x filter.Exchange) error {
+func (d *strict) Recheck(_ context.Context, x filter.Exchange) (any, error) {
 	q := x.Message().RawQuery()
 	d.asked = append(d.asked, x.Method()+" "+x.Route().Name+" "+q)
 	if q != "query=a" {
-		return errForbidden
+		return nil, errForbidden
 	}
-	return nil
+	return "decoded " + q, nil
+}
+
+// composer is a Forwarder that composes its answer, and keeps what the Decoder of
+// its Route has made of the requests.
+type composer struct{ got []any }
+
+// Composes implements snapshot.Composer.
+func (*composer) Composes() bool { return true }
+
+// Forward implements snapshot.Forwarder.
+func (c *composer) Forward(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+	c.got = append(c.got, o.X.Protocol())
+	return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Composed: true}, nil
+}
+
+// TestReplayRechecksComposed checks a saved request on a Route that composes its
+// answer and whose protocol decodes requests, as a supergraph's does: the Decoder
+// holds the request to its rules, and what it makes of the request reaches the
+// Forwarder, which no leg stands for.
+func TestReplayRechecksComposed(t *testing.T) {
+	f := newFixture(t, 4)
+	d, c := &strict{}, &composer{}
+	route := plainRoute(0)
+	route.Decoder, route.Forward = d, c
+	snap := f.publish(handlertest.Spec{Routes: []handlertest.Route{route}})
+	resp, err := f.p.Replay(t.Context(), "orders", "", saved(t, "http://api.example/graphql?query=a", http.Header{}))
+	closeResponse(resp)
+	if err != nil || len(c.got) != 1 || c.got[0] != "decoded query=a" {
+		t.Fatalf("Replay = %v, and the Forwarder got %v, want what the Decoder returned", err, c.got)
+	}
+	resp, err = f.p.Replay(t.Context(), "orders", "", saved(t, "http://api.example/graphql?query=b", http.Header{}))
+	closeResponse(resp)
+	if !errors.Is(err, errForbidden) || len(c.got) != 1 {
+		t.Errorf("Replay = %v with %d runs, want the refusal and no second one", err, len(c.got))
+	}
+	resp, err = f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/graphql?query=a", http.Header{}))
+	closeResponse(resp)
+	if !errors.Is(err, filter.ErrNotAvailable) || len(c.got) != 1 {
+		t.Errorf("Replay of one Upstream = %v with %d runs, want ErrNotAvailable: the Route has no leg to it", err, len(c.got))
+	}
+	if f.units.InUse() != 0 || pins(snap) != 0 {
+		t.Errorf("units %d, pins %d in the end, want none", f.units.InUse(), pins(snap))
+	}
 }
 
 // TestReplayRechecks checks that a saved request goes to the Upstream only while the

@@ -4,6 +4,7 @@
 package hub
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -170,4 +171,49 @@ func TestPinnedValue(t *testing.T) {
 	if at := (diag.Path{diag.Field("spec"), diag.Field("grpc"), diag.Field("descriptors")}); two.Pins()[0].Path.String() != at.String() {
 		t.Errorf("the pins of the copy are at %s", two.Pins()[0].Path)
 	}
+}
+
+// TestPinnedValuesLiveWithTheirBundles: a value is found as long as some Bundle
+// has it, whatever became of the Bundle it was made for, and no longer.
+func TestPinnedValuesLiveWithTheirBundles(t *testing.T) {
+	c, other := filePin("a.pb", "a"), filePin("b.pb", "b")
+	key, second := PinnedKey{Field: PinnedDescriptors, Name: PinnedName(c)}, PinnedKey{Field: PinnedSupergraph, Name: PinnedName(other)}
+	type parsed struct{ text string }
+	var values PinnedValues
+	if v, ok := values.Get(key); v != nil || ok {
+		t.Fatalf("Get before any Bundle = %v, %v", v, ok)
+	}
+	made := &parsed{"first"}
+	first := values.Hold(NewBundle(nil), map[PinnedKey]any{key: made})
+	if v, ok := values.Get(key); v != any(made) || !ok {
+		t.Errorf("Get = %v, %v, want the value of the Bundle", v, ok)
+	}
+	if v, ok := values.Get(PinnedKey{Field: PinnedSupergraph, Name: key.Name}); ok {
+		t.Errorf("Get of another field = %v", v)
+	}
+	// A run that read the content beside the first one ends after it.
+	next := values.Hold(NewBundle([]*Resource{upstreamPinning("orders", c)}), map[PinnedKey]any{key: &parsed{"late"}, second: "graph"})
+	if v, ok := next.PinnedValue(PinnedDescriptors, c); v != any(made) || !ok {
+		t.Errorf("the value of a second Bundle = %v, %v, want that of the first", v, ok)
+	}
+	if v, ok := next.PinnedValue(PinnedSupergraph, other); v != "graph" || !ok {
+		t.Errorf("the second value = %v, %v", v, ok)
+	}
+	// A Bundle made from another one has what that one has.
+	next = next.With(upstreamPinning("orders", other))
+	runtime.KeepAlive(first)
+	runtime.GC()
+	if v, ok := values.Get(key); v != any(made) || !ok {
+		t.Errorf("Get without the first Bundle = %v, %v, want the value that the second has", v, ok)
+	}
+	runtime.KeepAlive(next)
+	runtime.GC()
+	if v, ok := values.Get(key); ok {
+		t.Errorf("Get without a Bundle = %v", v)
+	}
+	last := values.Hold(NewBundle(nil), map[PinnedKey]any{key: made})
+	if len(values.values) != 1 {
+		t.Errorf("%d contents are remembered, want the one that a Bundle has", len(values.values))
+	}
+	runtime.KeepAlive(last)
 }

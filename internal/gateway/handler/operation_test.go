@@ -53,7 +53,7 @@ func webUpstream() string {
 func newSelecting(t *testing.T, files, extra map[string]string, docs ...string) *served {
 	t.Helper()
 	n := newServed(t, nil, answered)
-	n.apply(files, append(docs, edge(""), shopUpstream(""), webUpstream(),
+	n.apply(files, append(docs, edge(""), graphUpstream("shop", ""), webUpstream(),
 		selecting("checkout", "{operationType: mutation, operationName: Checkout}", "shop", extra["checkout"]),
 		selecting("mutations", "{operationType: mutation}", "shop", extra["mutations"]),
 		selecting("queries", "{operationType: query}", "shop", extra["queries"]),
@@ -192,7 +192,7 @@ func TestRouteByPersistedOperation(t *testing.T) {
 	routed(n.ask("/graphql", hashOnly(other)), "queries", other)
 
 	// A Hot Reload keeps what clients registered, and with it the Route.
-	n.apply(files, append(docs, edge(""), shopUpstream(""), webUpstream(),
+	n.apply(files, append(docs, edge(""), graphUpstream("shop", ""), webUpstream(),
 		selecting("payments", "{operationType: mutation, operationName: Checkout}", "shop", ""), selecting("rest", "", "web", ""))...)
 	routed(n.ask("/graphql", hashOnly(registered)), "payments", registered)
 }

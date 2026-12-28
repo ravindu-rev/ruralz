@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/graphql/planner"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
@@ -55,8 +56,13 @@ type FixedConfig struct {
 	Operation *gql.Fixed
 	Variables []Variable
 	Target    jsonval.DotPath
-	// Forward sends the request to one of the Route's Upstreams.
-	Forward Sender
+	// Forward sends the request to one of the Route's Upstreams. On, for a Route
+	// with a supergraph, runs the operation there in its place, and Policies are the
+	// validation.graphql Policies of the Route's chain, whose maxComplexity bounds
+	// what each request may cost.
+	Forward  Sender
+	On       *Supergraph
+	Policies []*snapshot.Policy
 	// Engine runs the request as the one step of a composition.
 	Engine *composition.Engine
 	// Limits are the snapshot's effective limits.
@@ -65,7 +71,8 @@ type FixedConfig struct {
 
 // NewFixed returns the Forwarder of a Route that answers each request with the
 // result of one operation, which its Bundle holds. Its error is a variable that
-// the operation does not declare, which validation refuses first.
+// the operation does not declare, which validation refuses first, or a Policy whose
+// Filter is none of validation.graphql's, a fault of the caller.
 func NewFixed(c FixedConfig) (*composition.Composition, error) {
 	f, err := newFixed(&c)
 	if err != nil {
@@ -78,12 +85,21 @@ func NewFixed(c FixedConfig) (*composition.Composition, error) {
 
 // newFixed returns the one leg of the Forwarder that c describes.
 func newFixed(c *FixedConfig) (*fixed, error) {
-	var whole jsonval.Buffer
-	c.Operation.WriteRequest(&whole, nil)
-	f := &fixed{
-		operation: c.Operation, variables: slices.Clone(c.Variables), target: c.Target, forward: c.Forward,
-		bare: len(whole.Bytes()), most: gql.BudgetBytes(c.Limits.MaxRequestBodyBytes),
+	policies, err := policiesOf(c.Policies)
+	if err != nil {
+		return nil, err
 	}
+	f := &fixed{
+		operation: c.Operation, variables: slices.Clone(c.Variables), target: c.Target,
+		forward: c.Forward, on: c.On, policies: policies, whole: c.Operation.WriteRequest,
+		most: gql.BudgetBytes(c.Limits.MaxRequestBodyBytes),
+	}
+	if c.On != nil {
+		f.whole = onlyVariables
+	}
+	var bare jsonval.Buffer
+	f.whole(&bare, func(t *jsonval.Buffer) { t.AppendText("{}") })
+	f.bare = len(bare.Bytes())
 	for _, v := range f.variables {
 		if !f.operation.Declares(v.Name) {
 			return nil, fmt.Errorf("graphql: the operation of Route %q declares no variable %q", c.Route, v.Name)
@@ -101,21 +117,36 @@ type fixed struct {
 	operation *gql.Fixed
 	variables []Variable
 	target    jsonval.DotPath
-	forward   Sender
-	// bare is how long a request is without the values of its variables, and most
-	// how long these may be together.
+	// forward sends the request to an Upstream, or on runs the operation, within
+	// the limits of policies. One of the two is nil.
+	forward  Sender
+	on       *Supergraph
+	policies []policy
+	// whole writes what the values of the variables are for: a request, or their
+	// JSON object alone.
+	whole func(t *jsonval.Buffer, variables func(t *jsonval.Buffer))
+	// bare is how long that is without the values, and most how long these may be
+	// together.
 	bare int
 	most int64
 }
 
+// onlyVariables is a fixed.whole for an operation that nobody reads any more.
+func onlyVariables(t *jsonval.Buffer, variables func(t *jsonval.Buffer)) { variables(t) }
+
 var _ composition.Leg = (*fixed)(nil)
 
 // Leg implements composition.Leg: it sends the operation, with the variables that
-// the client's request o gives it, to one of the Route's Upstreams. Nothing else of
-// the client's request goes there but the header fields that do not speak of its
-// body, or of a response that the client has.
+// the client's request o gives it, to one of the Route's Upstreams, or runs it on
+// the Route's supergraph. Nothing else of the client's request goes to an Upstream
+// but the header fields that do not speak of its body, or of a response that the
+// client has.
 func (f *fixed) Leg(ctx context.Context, o *snapshot.Outbound, t upstream.Target) (*snapshot.UpstreamResponse, error) {
-	b, err := f.request(ctx, o.X)
+	if f.on != nil {
+		return f.resolve(ctx, o)
+	}
+	// The request stays reserved until that of the client is over.
+	b, _, err := f.write(ctx, o.X)
 	if err != nil {
 		return nil, err
 	}
@@ -125,32 +156,80 @@ func (f *fixed) Leg(ctx context.Context, o *snapshot.Outbound, t upstream.Target
 	return f.forward.ForwardTo(ctx, &own, t)
 }
 
-// request returns the body of the request that the client's request x becomes,
-// whose memory stays reserved until that is over.
-func (f *fixed) request(ctx context.Context, x filter.Exchange) ([]byte, error) {
-	values, err := f.values(ctx, x)
+// resolve runs the operation on the supergraph of the Route, with the variables that
+// the client's request o gives it. That a value does not fit the type of its
+// variable, or makes the operation cost more than it may, is a fault of the client's,
+// 400 RZ-RT-033.
+func (f *fixed) resolve(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+	b := gql.NewBudget(f.most, o.X)
+	// Nothing of the request is in use once the result is there.
+	defer b.Free()
+	call, err := f.plan(ctx, o.X, b)
+	switch {
+	case err == nil:
+		return f.on.resolve(ctx, o, call)
+	case ctx.Err() != nil:
+		return nil, expired(false)
+	default:
+		f.on.refused(ctx, err)
+		return nil, coded(err)
+	}
+}
+
+// plan returns how the operation runs for the client's request x, which may become
+// what b allows.
+//
+// Validation has held the operation to the limits of the Route, counting each
+// variable by its default. What it costs with the values of this request is for the
+// Policies that apply to the request, and for the defaults where none does.
+func (f *fixed) plan(ctx context.Context, x filter.Exchange, b *gql.Budget) (*planner.Call, error) {
+	variables, held, err := f.write(ctx, x)
 	if err != nil {
 		return nil, err
+	}
+	of, err := f.on.planner.Validate(f.operation.Operation(), variables, b)
+	x.Release(held)
+	if err != nil {
+		return nil, err
+	}
+	rules := applying(f.policies, x.Vars())
+	if len(rules) == 0 {
+		rules = append(rules, gql.DefaultRules())
+	}
+	for i := range rules {
+		if err := of.Check(rules[i].Limits); err != nil {
+			return nil, err
+		}
+	}
+	return of.Plan(ctx)
+}
+
+// write returns what the values of the variables for the client's request x are for
+// (whole), and how much of the memory of x stays reserved for it, nothing with an
+// error.
+func (f *fixed) write(ctx context.Context, x filter.Exchange) (b []byte, held int64, err error) {
+	values, err := f.values(ctx, x)
+	if err != nil {
+		return nil, 0, err
 	}
 	var t jsonval.Buffer
 	t.Reset(x, 0)
 	defer t.Drop()
 	t.Grow(f.bare)
 	last := ""
-	f.operation.WriteRequest(&t, func(t *jsonval.Buffer) { last, err = f.writeVariables(t, x, values) })
+	f.whole(&t, func(t *jsonval.Buffer) { last, err = f.writeVariables(t, x, values) })
 	if err == nil {
-		var b []byte
-		if b, _, err = t.Take(); err == nil {
-			return b, nil
+		if b, held, err = t.Take(); err == nil {
+			return b, held, nil
 		}
 	}
 	switch {
 	case errors.Is(err, filter.ErrBudget):
-		return nil, errcode.Wrap(body.CodeBudget, err)
+		return nil, 0, errcode.Wrap(body.CodeBudget, err)
 	case errors.Is(err, jsonval.ErrOutputTooLarge):
-		return nil, errcode.Errorf(gql.CodeTooLarge, "variable %s: the variables take more than %d bytes: %w", last, f.most, err)
+		return nil, 0, errcode.Errorf(gql.CodeTooLarge, "variable %s: the variables take more than %d bytes: %w", last, f.most, err)
 	default:
-		return nil, errcode.Errorf(gql.CodeResult, "variable %s: %w", last, err)
+		return nil, 0, errcode.Errorf(gql.CodeResult, "variable %s: %w", last, err)
 	}
 }
 

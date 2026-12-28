@@ -5,17 +5,29 @@ package planner
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/graphql/lru"
 	"github.com/ravindu-rev/ruralz/internal/graphql/supergraph"
-	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 )
+
+// verdictBytes is how much memory a Graph takes to remember which operations
+// of a Bundle have a plan (target): enough for 20,000 of them.
+const verdictBytes = 4 << 20
 
 // Graph is a supergraph that operations can be planned on. It depends on the
 // text alone, so one serves the checks of a Bundle and all Routes that pin the
-// text.
-type Graph struct{ engine *engine }
+// text, and those of every Revision that does.
+type Graph struct {
+	engine *engine
+	// verdicts are what Check found of operations, by the keys of their plans:
+	// why one has no plan, and nil for one that has. A Revision that pins the
+	// text of the one before it holds mostly the same documents, and they are
+	// not planned again for it.
+	verdicts *lru.Cache[[sha256.Size]byte, *refused]
+}
 
 var _ graphql.Federation = (*Graph)(nil)
 
@@ -36,7 +48,7 @@ func configured(s *supergraph.Supergraph) (*Graph, []graphql.Finding) {
 	if len(findings) > 0 {
 		return nil, findings
 	}
-	return &Graph{engine: e}, nil
+	return &Graph{engine: e, verdicts: lru.New[[sha256.Size]byte, *refused](verdictBytes)}, nil
 }
 
 // Supergraph returns what the text says.
@@ -59,23 +71,38 @@ func (g *Graph) Check(ctx context.Context, o *graphql.Operation, l graphql.Limit
 	if err != nil {
 		return err
 	}
-	_, err = g.engine.planned(ctx, o, prepared, nil)
-	return err
+	k := prepared.PlanKey()
+	no, known := g.verdicts.Get(k)
+	if !known {
+		out, err := g.engine.outcome(ctx, prepared)
+		if err != nil {
+			return err
+		}
+		no = out.refused
+		g.verdicts.Add(k, no, no.size())
+	}
+	if no != nil {
+		return no.of(o)
+	}
+	return nil
+}
+
+// outcome plans prepared. Its error is that of ctx.
+func (e *engine) outcome(ctx context.Context, prepared *supergraph.Prepared) (*outcome, error) {
+	made, err := e.plan(ctx, prepared, &meter{over: ctx.Done()})
+	if no := (*refused)(nil); errors.As(err, &no) {
+		return &outcome{refused: no}, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return &outcome{plan: made}, nil
 }
 
 // planned returns the plan for prepared, which is what the operation o of a
-// request or of a Bundle comes to: that of the cache if there is one. Its error
+// request comes to: that of the cache if there is one. Its error
 // is a *graphql.Error for an operation without a plan, or that of ctx.
 func (e *engine) planned(ctx context.Context, o *graphql.Operation, prepared *supergraph.Prepared, cache *Cache) (*Plan, error) {
-	work := func() (*outcome, error) {
-		made, err := e.plan(ctx, prepared, &meter{over: ctx.Done()})
-		if no := (*refused)(nil); errors.As(err, &no) {
-			return &outcome{refused: no}, nil
-		} else if err != nil {
-			return nil, err
-		}
-		return &outcome{plan: made}, nil
-	}
+	work := func() (*outcome, error) { return e.outcome(ctx, prepared) }
 	var out *outcome
 	var err error
 	if cache == nil {
@@ -86,12 +113,8 @@ func (e *engine) planned(ctx context.Context, o *graphql.Operation, prepared *su
 	if err != nil {
 		return nil, err
 	}
-	if no := out.refused; no != nil {
-		// Two documents that share a plan differ in where the operation is.
-		return nil, &graphql.Error{
-			Code: graphql.CodeRefused, Message: no.message, Cause: no.cause,
-			Position: syntax.PositionOf(o.Document.Source, o.Definition.Offset),
-		}
+	if out.refused != nil {
+		return nil, out.refused.of(o)
 	}
 	return out.plan, nil
 }

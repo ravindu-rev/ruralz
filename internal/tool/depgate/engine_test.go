@@ -295,8 +295,9 @@ func TestOwnCrates(t *testing.T) {
 }
 
 // TestReviews: everything the reviews name passes G2 with a source and a
-// license text that classify knows or that is Unicode's, and every directory
-// of licenses/ is in use.
+// license text that classify knows or that is Unicode's, the texts of a Go
+// module are of its reviewed license, and every directory of licenses/ is in
+// use.
 func TestReviews(t *testing.T) {
 	pol := realPolicy(t, ecosystemCargo)
 	used := map[string]bool{}
@@ -319,6 +320,13 @@ func TestReviews(t *testing.T) {
 	for version, libraries := range rustLibraries() {
 		for _, b := range libraries {
 			check("Rust "+version, b)
+		}
+	}
+	for module, dir := range moduleTexts() {
+		used[dir] = true
+		texts, err := reviewedTexts(dir)
+		if err != nil || !slices.ContainsFunc(texts, func(x legalText) bool { return classify(x.Text) == licenseOverrides()[module] }) {
+			t.Errorf("licenses/%s holds no text of the license of %s, %q: %v", dir, module, licenseOverrides()[module], err)
 		}
 	}
 	entries, err := licenseTexts.ReadDir("licenses")

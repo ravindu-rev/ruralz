@@ -90,12 +90,18 @@ func exampleBundle(t testing.TB, name string, replace ...string) []byte {
 // startExample starts one Node on an example Bundle.
 func startExample(t testing.TB, top *topology.Topology, bundle []byte) *gateway {
 	t.Helper()
+	return startPinned(t, top, bundle, nil)
+}
+
+// startPinned starts one Node on an example Bundle with the files that it pins.
+func startPinned(t testing.TB, top *topology.Topology, bundle []byte, pins pinned) *gateway {
+	t.Helper()
 	cert, key, err := top.ServerCertificate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{
-		Bundle: bundle, Secrets: map[string][]byte{refExampleCert: cert, refExampleKey: key},
+		Bundle: bundle, Pinned: pins, Secrets: map[string][]byte{refExampleCert: cert, refExampleKey: key},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -166,7 +166,7 @@ func analyze(t target, pkgs []goPackage, read dirReader) (analysis, error) {
 	modules := map[string]*moduleNotice{}
 	checked := map[string]bool{} // module path, or module path + "/" + governing directory
 	for _, p := range pkgs {
-		if msg := checkTestSupport(p, importedBy[p.ImportPath]); msg != "" {
+		if msg := checkTestSupport(p, importedBy); msg != "" {
 			add(p.ImportPath, msg)
 		}
 		if p.Standard || p.Module == nil || p.Module.Main {
@@ -228,6 +228,13 @@ func analyze(t target, pkgs []goPackage, read dirReader) (analysis, error) {
 			key = mod.Path + "/" + dir
 		}
 		m.Texts = mergeTexts(m.Texts, "", rootTexts)
+		if of := moduleTexts()[mod.Path]; of != "" && !seen {
+			reviewed, err := reviewedTexts(of)
+			if err != nil {
+				return analysis{}, err
+			}
+			m.Texts = mergeTexts(m.Texts, "", reviewed)
+		}
 		if dir != "." {
 			m.Texts = mergeTexts(m.Texts, dir, texts)
 		}
@@ -401,13 +408,12 @@ func under(p, root string) bool {
 // checkTestSupport denies test support in a binary: this module's test
 // support, CI tool and suite packages, the standard library's test
 // packages unless only testingLinkers import them, and the test-only
-// third-party modules. importers are the linked packages that import p.
-// It returns a finding or "".
-func checkTestSupport(p goPackage, importers []goPackage) string {
+// third-party modules. importedBy maps each linked package to those that
+// import it. It returns a finding or "".
+func checkTestSupport(p goPackage, importedBy map[string][]goPackage) string {
 	switch {
 	case p.Standard:
-		if slices.ContainsFunc(testOnlyStandard(), func(s string) bool { return under(p.ImportPath, s) }) &&
-			!onlyTestingLinkers(importers) {
+		if isStandardTest(p) && !onlyTestingLinkers(p.ImportPath, importedBy) {
 			return "standard library test support is never linked into a binary"
 		}
 	case p.Module == nil:
@@ -423,16 +429,25 @@ func checkTestSupport(p goPackage, importers []goPackage) string {
 	return ""
 }
 
-// onlyTestingLinkers reports whether a standard library test package is
-// imported, and only by packages of the testingLinkers modules, whose
-// non-test packages import it, so a binary that links one of them links
-// it (docs/engineering/01-tech-stack-and-libraries.md "Dependency
-// graph").
-func onlyTestingLinkers(importers []goPackage) bool {
-	if len(importers) == 0 {
-		return false
-	}
-	return !slices.ContainsFunc(importers, func(i goPackage) bool {
+// isStandardTest reports whether p is a test support package of the standard
+// library.
+func isStandardTest(p goPackage) bool {
+	return p.Standard && slices.ContainsFunc(testOnlyStandard(), func(s string) bool { return under(p.ImportPath, s) })
+}
+
+// onlyTestingLinkers reports whether the standard library test package path
+// is imported, and only by packages of the testingLinkers modules, whose
+// non-test packages import it, so a binary that links one of them links it, or
+// by standard library test packages linked that way themselves, as
+// net/http/httptest imports testing (docs/engineering/
+// 01-tech-stack-and-libraries.md "Dependency graph"). Import graphs have no
+// cycles.
+func onlyTestingLinkers(path string, importedBy map[string][]goPackage) bool {
+	importers := importedBy[path]
+	return len(importers) > 0 && !slices.ContainsFunc(importers, func(i goPackage) bool {
+		if isStandardTest(i) {
+			return !onlyTestingLinkers(i.ImportPath, importedBy)
+		}
 		return i.Module == nil || !slices.ContainsFunc(testingLinkers(), func(m string) bool { return under(i.Module.Path, m) })
 	})
 }

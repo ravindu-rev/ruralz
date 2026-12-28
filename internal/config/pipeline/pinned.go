@@ -95,12 +95,19 @@ type hookRun struct {
 	err  error
 }
 
-// hook runs the hook of h's field on data.
+// hook runs the hook of h's field on data, unless a Bundle of this process
+// still holds what it made of the same content before.
 func (p *Pipeline) hook(ctx context.Context, h *hookRun, data []byte) {
-	if fn := p.pinnedHooks[h.key.Field]; fn != nil {
-		h.read = true
-		h.value, h.findings, h.err = fn(ctx, data)
+	fn := p.pinnedHooks[h.key.Field]
+	if fn == nil {
+		return
 	}
+	h.read = true
+	if value, ok := p.pinnedValues.Get(h.key); ok {
+		h.value = value
+		return
+	}
+	h.value, h.findings, h.err = fn(ctx, data)
 }
 
 // take adds what h came to: its findings at every pin, or its value.
@@ -355,7 +362,7 @@ func (p *Pipeline) fetchPinned(ctx context.Context, v *hub.Validated, images hub
 		}
 	}
 	if len(run.values) > 0 {
-		v.Bundle = v.Bundle.WithPinned(run.values)
+		v.Bundle = p.pinnedValues.Hold(v.Bundle, run.values)
 		found, err := p.recheck(ctx, v.Bundle, files, text)
 		if err != nil {
 			return nil, false, err

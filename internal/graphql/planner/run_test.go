@@ -732,6 +732,17 @@ func TestPanics(t *testing.T) {
 			if err, _ := value.(error); !errors.Is(err, bug) || !strings.Contains(err.Error(), "run_test.go") || len(got.texts) > 0 {
 				t.Errorf("%s with a panic of %s has the result %q and panics with %v, want none and that panic", document, broken, got.texts, value)
 			}
+			// A caller can raise it again as its own, with the stack that it had.
+			f, ok := value.(interface {
+				Fault() (value any, stack []byte)
+			})
+			if !ok {
+				t.Fatalf("%s with a panic of %s panics with a %T, which has no Fault", document, broken, value)
+			}
+			of, stack := f.Fault()
+			if err, _ := of.(error); !errors.Is(err, bug) || !bytes.Contains(stack, []byte("run_test.go")) {
+				t.Errorf("%s with a panic of %s has the fault %v at %s", document, broken, of, stack)
+			}
 		}
 		broken = ""
 		var got client

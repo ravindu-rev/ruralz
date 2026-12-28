@@ -486,6 +486,41 @@ func TestCheckLicenseOverride(t *testing.T) {
 	}
 }
 
+// TestModuleWithoutTexts covers a Go module that ships no license text: its
+// reviewed license admits it, and the text its repository has enters the
+// notices once, however many packages of the module are linked. One without a
+// text of its own in licenses/ says that its license was reviewed.
+func TestModuleWithoutTexts(t *testing.T) {
+	logger := mod("github.com/jensneuse/abstractlogger", "v0.0.4")
+	arena := mod("github.com/wundergraph/go-arena", "v1.3.0")
+	pkgs := []goPackage{pkg(logger.Path, logger), pkg(logger.Path+"/zap", logger), pkg(arena.Path, arena)}
+	got, err := analyze(target{"ruralz", "linux", "amd64"}, pkgs, fakeFS(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.findings) != 0 || len(got.modules) != 2 {
+		t.Fatalf("analyze = %d modules with the findings %q, want 2 without one", len(got.modules), got.findings)
+	}
+	for i, want := range []struct {
+		license string
+		texts   int
+		says    string
+	}{
+		{"MIT", 1, "License: MIT (reviewed)\nSource: https://proxy.golang.org/github.com/jensneuse/abstractlogger/@v/v0.0.4.zip\n" + textRule + "\nLICENSE:\n\nMIT License\n\nCopyright (c) 2023 Jens Neuse\n"},
+		{"Apache-2.0", 0, "License: Apache-2.0 (reviewed)\nSource: https://proxy.golang.org/github.com/wundergraph/go-arena/@v/v1.3.0.zip\n" + textRule + "\nThe module ships no license text; its license was reviewed as stated above.\n"},
+	} {
+		m := got.modules[i]
+		if m.Override != want.license || len(m.Texts) != want.texts {
+			t.Errorf("%s has the license %q and %d texts, want %s and %d", m.Path, m.Override, len(m.Texts), want.license, want.texts)
+		}
+		var b strings.Builder
+		writeSection(&b, m)
+		if !strings.Contains(b.String(), want.says) {
+			t.Errorf("the notices of %s lack %q:\n%s", m.Path, want.says, b.String())
+		}
+	}
+}
+
 // TestCheckLicenseSeveralLicenses: texts naming several licenses pass
 // through an election that names one of them, or when every one is
 // allowed; one disallowed license without an election is a finding, since
@@ -576,14 +611,24 @@ func TestAnalyzeTestSupport(t *testing.T) {
 
 // TestTestingLinkedThroughItsLinkers checks the one exception to the
 // standard library test support denial: testing linked because only
-// packages of a testingLinkers module, hashicorp/raft, import it passes,
-// and the same package imported by any other package is denied, go-abnf,
-// which imported it before v0.5.5, included.
+// packages of a testingLinkers module, hashicorp/raft or graphql-go-tools
+// with testify, import it passes, and the same package imported by any other
+// package is denied, go-abnf, which imported it before v0.5.5, included.
 func TestTestingLinkedThroughItsLinkers(t *testing.T) {
 	read := fakeFS(map[string][]legalText{
-		"github.com/hashicorp/raft":   lic(mplText),
-		"github.com/pandatix/go-abnf": lic(mitText),
+		"github.com/hashicorp/raft":                  lic(mplText),
+		"github.com/pandatix/go-abnf":                lic(mitText),
+		"github.com/wundergraph/graphql-go-tools/v2": lic(mitText),
+		"github.com/stretchr/testify":                lic(mitText),
+		"example.com/other":                          lic(mitText),
 	})
+	planner := pkg("github.com/wundergraph/graphql-go-tools/v2/pkg/engine/datasource/graphql_datasource", mod("github.com/wundergraph/graphql-go-tools/v2", "v2.38.0"))
+	planner.Imports = []string{"testing", "github.com/stretchr/testify/assert"}
+	testify := pkg("github.com/stretchr/testify/assert", mod("github.com/stretchr/testify", "v1.12.1"))
+	testify.Imports = []string{"testing", "net/http/httptest"}
+	httptest := goPackage{ImportPath: "net/http/httptest", Standard: true, Imports: []string{"testing"}}
+	other := pkg("example.com/other", mod("example.com/other", "v1.0.0"))
+	other.Imports = []string{"net/http/httptest"}
 	raft := pkg("github.com/hashicorp/raft", mod("github.com/hashicorp/raft", "v1.8.0"))
 	raft.Imports = []string{"testing"}
 	abnf := pkg("github.com/pandatix/go-abnf", mod("github.com/pandatix/go-abnf", "v0.5.3"))
@@ -595,6 +640,8 @@ func TestTestingLinkedThroughItsLinkers(t *testing.T) {
 		denied bool
 	}{
 		{"only hashicorp/raft imports testing", []goPackage{raft, std}, false},
+		{"only graphql-go-tools and testify import testing and httptest", []goPackage{planner, testify, std, httptest}, false},
+		{"another module imports httptest, which imports testing", []goPackage{raft, other, std, httptest}, true},
 		{"another module imports testing too", []goPackage{raft, abnf, std}, true},
 		{"only another module imports testing", []goPackage{abnf, std}, true},
 	}
@@ -603,7 +650,7 @@ func TestTestingLinkedThroughItsLinkers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		denied := slices.ContainsFunc(got.findings, func(f string) bool { return strings.Contains(f, "testing: standard library test support") })
+		denied := slices.ContainsFunc(got.findings, func(f string) bool { return strings.Contains(f, ": standard library test support") })
 		if denied != c.denied {
 			t.Errorf("%s: findings %q, want the testing denial %v", c.name, got.findings, c.denied)
 		}

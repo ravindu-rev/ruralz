@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/filter"
 )
 
 // maxDeltaSeconds is the largest delta-seconds value kept: a larger one
@@ -28,10 +30,18 @@ type directives struct {
 	maxAge, sMaxAge, swr, staleIfError delta
 }
 
-// PartHeader returns of h, the header of a step's response, the fields by which
-// cacheFields goes. A step can wait for others long after its in-flight unit, which its
-// header section counts to, has gone back: so who has a step wait keeps nothing else of
-// that.
+// Part is a response that a merged one is made of: that of a step, or of a
+// subgraph that a GraphQL operation asks.
+type Part struct {
+	// Header has at least the fields that PartHeader keeps.
+	Header http.Header
+	// Sent and Received are when its request went out and when it came.
+	Sent, Received time.Time
+}
+
+// PartHeader returns of h, the header of a response, the fields by which CacheFields
+// goes. A part can wait for others long after its in-flight unit, which its header section
+// counts to, has gone back: so who has a part wait keeps nothing else of that.
 func PartHeader(h http.Header) http.Header {
 	kept := make(http.Header, 4)
 	for _, name := range [...]string{"Age", "Cache-Control", "Date", "Expires", "Vary"} {
@@ -46,61 +56,72 @@ func PartHeader(h http.Header) http.Header {
 	return kept
 }
 
-// cacheFields returns the Cache-Control and Vary fields of a merged
-// response from the steps it merges (docs/architecture/03-data-plane.md
-// "Merge rules"), now being the time the merged response is made:
-//
-//   - Cache-Control is no-store when a step has no-store or no explicit
-//     freshness (max-age, s-maxage or Expires; RFC 9111 section 4.2.1), or
-//     when no step merges. Otherwise private when a step has private or a
-//     Set-Cookie field, or when the request carries Authorization and a
-//     step has none of public, s-maxage and must-revalidate, which let a
-//     shared cache keep the answer to such a request (RFC 9111 section 3.5)
-//     and speak for their own step alone; public only when every step has
-//     it and the response is not private, and no-cache, must-revalidate and
-//     proxy-revalidate when a step has them; max-age is the least freshness
-//     a step has left (its max-age, else Expires minus Date, less its
-//     current age of RFC 9111 section 4.2.3, at least 0), and, when a step
-//     sets s-maxage, s-maxage the least shared freshness left (s-maxage,
-//     then max-age, then Expires); stale-while-revalidate and
-//     stale-if-error only when every step sets them, at their least value.
-//   - Vary is the union of the steps' field names, compared ignoring case
-//     and kept in their first spelling and order; * when a step has it.
+// cacheFields returns the Cache-Control and Vary fields of a merged response
+// from the steps it merges.
 func (r *run) cacheFields(merged []int, now time.Time) (cacheControl, vary string) {
-	return mergeCacheControl(r, merged, now), mergeVary(r, merged)
+	parts := make([]Part, len(merged))
+	for k, i := range merged {
+		res := &r.res[i]
+		parts[k] = Part{Header: res.header, Sent: res.sent, Received: res.received}
+	}
+	return CacheFields(r.o.X, parts, now)
 }
 
-// mergeCacheControl returns the merged Cache-Control value.
-func mergeCacheControl(r *run, merged []int, now time.Time) string {
-	if len(merged) == 0 {
+// CacheFields returns the Cache-Control and Vary fields of the response to the
+// client's request x that is made of parts (docs/architecture/03-data-plane.md
+// "Merge rules"), now being the time it is made:
+//
+//   - Cache-Control is no-store when a part has no-store or no explicit
+//     freshness (max-age, s-maxage or Expires; RFC 9111 section 4.2.1), or
+//     when there is none. Otherwise private when a part has private or a
+//     Set-Cookie field, or when the request carries Authorization and a
+//     part has none of public, s-maxage and must-revalidate, which let a
+//     shared cache keep the answer to such a request (RFC 9111 section 3.5)
+//     and speak for their own part alone; public only when every part has
+//     it and the response is not private, and no-cache, must-revalidate and
+//     proxy-revalidate when a part has them; max-age is the least freshness
+//     a part has left (its max-age, else Expires minus Date, less its
+//     current age of RFC 9111 section 4.2.3, at least 0), and, when a part
+//     sets s-maxage, s-maxage the least shared freshness left (s-maxage,
+//     then max-age, then Expires); stale-while-revalidate and
+//     stale-if-error only when every part sets them, at their least value.
+//   - Vary is the union of the parts' field names, compared ignoring case
+//     and kept in their first spelling and order; * when a part has it.
+func CacheFields(x filter.Exchange, parts []Part, now time.Time) (cacheControl, vary string) {
+	return mergeCacheControl(parts, now, authorized(x)), mergeVary(parts)
+}
+
+// mergeCacheControl returns the merged Cache-Control value, authorized being set
+// for the answer to a request with Authorization.
+func mergeCacheControl(parts []Part, now time.Time, authorized bool) string {
+	if len(parts) == 0 {
 		return "no-store"
 	}
-	authorized := r.authorized()
 	var (
 		private, noCache, mustRevalidate, proxyRevalidate bool
 		public, anyShared                                 = true, false
 		maxAge, sMaxAge                                   = int64(-1), int64(-1)
 		swr, staleIfError                                 = delta{set: true, v: -1}, delta{set: true, v: -1}
 	)
-	for _, i := range merged {
-		res := &r.res[i]
-		d := parseCacheControl(res.header.Values("Cache-Control"))
-		expires, hasExpires := res.header["Expires"]
+	for i := range parts {
+		p := &parts[i]
+		d := parseCacheControl(p.Header.Values("Cache-Control"))
+		expires, hasExpires := p.Header["Expires"]
 		if d.noStore || (!d.maxAge.set && !d.sMaxAge.set && !hasExpires) {
 			return "no-store"
 		}
-		private = private || d.private || len(res.header.Values("Set-Cookie")) > 0 ||
+		private = private || d.private || len(p.Header.Values("Set-Cookie")) > 0 ||
 			authorized && !d.public && !d.sMaxAge.set && !d.mustRevalidate
 		public = public && d.public
 		noCache = noCache || d.noCache
 		mustRevalidate = mustRevalidate || d.mustRevalidate
 		proxyRevalidate = proxyRevalidate || d.proxyRevalidate
-		date := res.received
-		if t, err := http.ParseTime(res.header.Get("Date")); err == nil {
+		date := p.Received
+		if t, err := http.ParseTime(p.Header.Get("Date")); err == nil {
 			date = t
 		}
-		age := currentAge(res, date, now)
-		// A step's lifetime from Expires: Expires minus Date, an invalid
+		age := p.currentAge(date, now)
+		// A part's lifetime from Expires: Expires minus Date, an invalid
 		// Expires being already expired (RFC 9111 section 5.3).
 		var fromExpires time.Duration
 		if hasExpires && len(expires) > 0 {
@@ -122,56 +143,56 @@ func mergeCacheControl(r *run, merged []int, now time.Time) string {
 		swr = leastAll(swr, d.swr)
 		staleIfError = leastAll(staleIfError, d.staleIfError)
 	}
-	var parts []string
+	var out []string
 	switch {
 	case private:
-		parts = append(parts, "private")
+		out = append(out, "private")
 	case public:
-		parts = append(parts, "public")
+		out = append(out, "public")
 	}
 	if noCache {
-		parts = append(parts, "no-cache")
+		out = append(out, "no-cache")
 	}
 	if mustRevalidate {
-		parts = append(parts, "must-revalidate")
+		out = append(out, "must-revalidate")
 	}
 	if proxyRevalidate {
-		parts = append(parts, "proxy-revalidate")
+		out = append(out, "proxy-revalidate")
 	}
-	parts = append(parts, "max-age="+strconv.FormatInt(maxAge, 10))
+	out = append(out, "max-age="+strconv.FormatInt(maxAge, 10))
 	if anyShared {
-		parts = append(parts, "s-maxage="+strconv.FormatInt(sMaxAge, 10))
+		out = append(out, "s-maxage="+strconv.FormatInt(sMaxAge, 10))
 	}
 	if swr.set {
-		parts = append(parts, "stale-while-revalidate="+strconv.FormatInt(swr.v, 10))
+		out = append(out, "stale-while-revalidate="+strconv.FormatInt(swr.v, 10))
 	}
 	if staleIfError.set {
-		parts = append(parts, "stale-if-error="+strconv.FormatInt(staleIfError.v, 10))
+		out = append(out, "stale-if-error="+strconv.FormatInt(staleIfError.v, 10))
 	}
-	return strings.Join(parts, ", ")
+	return strings.Join(out, ", ")
 }
 
-// authorized reports whether the client's request carries Authorization or
+// authorized reports whether the client's request x carries Authorization or
 // did when it came, as the Response Cache reads it
 // (docs/architecture/09-traffic-management-and-resilience.md "Response
 // caching").
-func (r *run) authorized() bool {
-	return r.o.X.Received().Authorized || len(r.o.X.Header()["Authorization"]) > 0
+func authorized(x filter.Exchange) bool {
+	return x.Received().Authorized || len(x.Header()["Authorization"]) > 0
 }
 
-// currentAge is a step response's current age (RFC 9111 section 4.2.3):
-// the larger of its apparent age and its Age value plus the response
-// delay, plus the time it has resided since it arrived.
-func currentAge(res *result, date, now time.Time) time.Duration {
-	apparent := max(res.received.Sub(date), 0)
-	delay := max(res.received.Sub(res.sent), 0)
+// currentAge is the part's current age (RFC 9111 section 4.2.3): the larger of
+// its apparent age and its Age value plus the response delay, plus the time it
+// has resided since it arrived.
+func (p *Part) currentAge(date, now time.Time) time.Duration {
+	apparent := max(p.Received.Sub(date), 0)
+	delay := max(p.Received.Sub(p.Sent), 0)
 	var ageValue time.Duration
-	if lines := res.header.Values("Age"); len(lines) > 0 {
+	if lines := p.Header.Values("Age"); len(lines) > 0 {
 		if v, ok := parseDelta(strings.TrimSpace(lines[0])); ok {
 			ageValue = time.Duration(v) * time.Second
 		}
 	}
-	return max(apparent, ageValue+delay) + max(now.Sub(res.received), 0)
+	return max(apparent, ageValue+delay) + max(now.Sub(p.Received), 0)
 }
 
 // left returns the whole seconds of freshness a lifetime leaves past age,
@@ -188,9 +209,9 @@ func least(acc, v int64) int64 {
 	return acc
 }
 
-// leastAll folds one step's directive into acc: acc stays set only while
-// every step sets the directive, at the least value (v is -1 before any
-// step).
+// leastAll folds one part's directive into acc: acc stays set only while
+// every part sets the directive, at the least value (v is -1 before any
+// part).
 func leastAll(acc, d delta) delta {
 	if !acc.set || !d.set {
 		return delta{}
@@ -312,13 +333,13 @@ func unquote(s string) string {
 	return b.String()
 }
 
-// mergeVary returns the merged Vary value: the union of the steps' field
+// mergeVary returns the merged Vary value: the union of the parts' field
 // names compared ignoring case, in their first spelling and order, or *
-// when a step has it; "" when none has one.
-func mergeVary(r *run, merged []int) string {
+// when a part has it; "" when none has one.
+func mergeVary(parts []Part) string {
 	var names []string
-	for _, i := range merged {
-		for _, line := range r.res[i].header.Values("Vary") {
+	for i := range parts {
+		for _, line := range parts[i].Header.Values("Vary") {
 			for name := range strings.SplitSeq(line, ",") {
 				name = strings.TrimSpace(name)
 				switch {

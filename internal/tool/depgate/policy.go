@@ -71,6 +71,10 @@ func mplExceptions() []string {
 		"github.com/hashicorp/raft-boltdb/v2",
 		"github.com/hashicorp/go-immutable-radix",
 		"github.com/hashicorp/golang-lru",
+		// The subscription client that the planner of graphql-go-tools'
+		// graphql_datasource links reads event streams with it. No binary
+		// calls that client (ADR-0012).
+		"github.com/r3labs/sse/v2",
 	}
 }
 
@@ -103,7 +107,19 @@ func licenseOverrides() map[string]string {
 		// LICENSE is Apache-2.0 and covers the code; LICENSE.docs, the
 		// CC-BY-SA-4.0 of the documentation, covers nothing a binary links.
 		"github.com/opencontainers/go-digest": "Apache-2.0",
+		// Two modules of graphql-go-tools' planner ship no license text. The
+		// repository of the first holds the MIT text, which moduleTexts has,
+		// for the same code; each file of the second names its license.
+		"github.com/jensneuse/abstractlogger": "MIT",
+		"github.com/wundergraph/go-arena":     "Apache-2.0",
 	}
+}
+
+// moduleTexts map the Go modules that ship without the license text that each
+// copy has to carry to the directory of licenses/ that holds it, as the
+// module's repository publishes it. licenseOverrides names the license.
+func moduleTexts() map[string]string {
+	return map[string]string{"github.com/jensneuse/abstractlogger": "abstractlogger"}
 }
 
 // ownCrates are the crates of this repository that another of its Cargo
@@ -307,10 +323,12 @@ func testOnlyStandard() []string {
 // import the standard library's testing package, which a binary may link
 // through them alone: hashicorp/raft's exported test harness, testing.go,
 // does in the raft package itself, which the Control Store links into
-// ruralz-control and ruralz
+// ruralz-control and ruralz, and a helper for tests of graphql-go-tools'
+// graphql_datasource does with testify's, in the package that plans GraphQL
+// operations in every binary
 // (docs/engineering/01-tech-stack-and-libraries.md "Dependency graph").
 func testingLinkers() []string {
-	return []string{"github.com/hashicorp/raft"}
+	return []string{"github.com/hashicorp/raft", "github.com/wundergraph/graphql-go-tools/v2", "github.com/stretchr/testify"}
 }
 
 // testOnlyModules are third-party modules admitted for tests only (the

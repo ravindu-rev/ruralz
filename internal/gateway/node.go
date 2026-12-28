@@ -34,6 +34,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
+	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handover"
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
@@ -75,6 +76,7 @@ const (
 	componentFilter      = "filter"
 	componentStateStore  = "statestore"
 	componentComposition = "composition"
+	componentGraphQL     = "graphql"
 	componentRetire      = "retire"
 	componentCompile     = "compile"
 	componentHandler     = "handler"
@@ -146,6 +148,7 @@ type node struct {
 	units     *admission.Units
 	conns     *admission.ConnLimiter
 	budget    *body.Budget
+	graphs    *graphql.Engine // what the supergraphs of every Revision share
 	streams   *stream.Registry
 	retirer   *retire.Holder
 	mirrors   *mirror.Runner
@@ -498,6 +501,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return refuse("%s: %w", setting.EnvStateStoreMACKeyFile, err)
 	}
+	n.graphs = n.graphEngine(ctx)
 	compiler, err := compile.New(n.compileDeps(celc, engine, replayer, models))
 	if err != nil {
 		return fail("snapshot compiler: %w", err)
