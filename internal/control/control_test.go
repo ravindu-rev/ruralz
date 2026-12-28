@@ -715,6 +715,30 @@ func TestReload(t *testing.T) {
 	})
 }
 
+// TestAbortOfALeader: what a start began ends although the replica leads by
+// then, as when its last step fails, which no transfer of the leadership comes
+// before.
+func TestAbortOfALeader(t *testing.T) {
+	n := newHarness(t).newNode("")
+	n.env[EnvAdvertise] = n.advertise()
+	r, err := start(t.Context(), n.options(), n.out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.r = r
+	waitFor(t, "the certificates, which a leader issues", n.issued)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		r.abort(t.Context())
+	}()
+	select {
+	case <-ended:
+	case <-time.After(waitBound):
+		t.Fatal("a replica that leads does not end")
+	}
+}
+
 // TestStopTransfersLeadership: SIGTERM to the leader of three voters
 // fails its /readyz, hands leadership to another voter and exits 0.
 func TestStopTransfersLeadership(t *testing.T) {
