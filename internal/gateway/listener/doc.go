@@ -72,6 +72,11 @@
 // per-connection cache of auth.mtls and whether the handshake requested a
 // client certificate.
 //
+// Of what a client sent over TCP and the Node has not read, the kernel holds about
+// 256 KiB, and of what the Node wrote to it 128 KiB unsent. A connection has both
+// bounds from the socket that accepted it (internal/sockbuf), the admin port's
+// too, so they hold while it waits for a slot as well.
+//
 // TLS comes from internal/tlsconf: each handshake reads the listener's
 // current state, which picks the certificate by SNI and sets the minimum
 // version and the client-certificate request mode of auth.mtls, so secret
