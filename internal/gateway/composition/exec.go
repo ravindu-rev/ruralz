@@ -103,7 +103,7 @@ func (r *run) target(ctx context.Context, st *step) (path, query string, kind fa
 	}
 	s, err := r.evalPath(ctx, st)
 	if err != nil {
-		return "", "", failIO, errcode.Wrap(CodeStepFailed, err)
+		return "", "", failIO, errcode.Wrap(ExpressionCode(ctx, r.o.X, err), err)
 	}
 	path, query, hasQuery := strings.Cut(s, "?")
 	if err := routematch.CheckForwardPath(path); err != nil {

@@ -931,6 +931,9 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 	if len(rt.Mirrors) > 0 && st.h.mirror != nil {
 		o.Mirror = st
 	}
+	// The Forwarder reads the request as the last request Phase has it, whichever
+	// Policy ran last.
+	x.Enter(nil, phase.OnRoute, nil)
 	u, err := rt.Forward.Forward(ctx, o)
 	st.legOf(u, err)
 	if x.RequestBody().Exceeded() {

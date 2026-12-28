@@ -269,7 +269,7 @@ func (r *run) sequential(ctx context.Context) (*snapshot.UpstreamResponse, error
 			if st.optional {
 				continue
 			}
-			r.fail(ctx, i, errcode.Wrap(CodeStepFailed, err), nil, failIO)
+			r.fail(ctx, i, errcode.Wrap(ExpressionCode(ctx, r.o.X, err), err), nil, failIO)
 			return r.failure(i)
 		}
 		if !ok {
@@ -341,7 +341,7 @@ func (r *run) conditional(ctx context.Context) (*snapshot.UpstreamResponse, erro
 			if st.optional {
 				continue
 			}
-			r.fail(ctx, i, errcode.Wrap(CodeStepFailed, err), nil, failIO)
+			r.fail(ctx, i, errcode.Wrap(ExpressionCode(ctx, r.o.X, err), err), nil, failIO)
 			return r.failure(i)
 		}
 		if !ok {

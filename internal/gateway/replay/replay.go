@@ -233,6 +233,7 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 				return nil, generated(refused)
 			}
 		}
+		x.Enter(nil, phase.OnRoute, nil)
 		u, err = rt.Forward.Forward(ctx, o)
 	} else {
 		u, err = c.snap.Legs.RunLeg(ctx, upstreamName, o)

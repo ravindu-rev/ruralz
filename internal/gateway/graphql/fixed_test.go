@@ -209,7 +209,7 @@ func TestFixedUnreadableBody(t *testing.T) {
 				t.Fatal(err)
 			}
 			x := n.begin(post(tt.body))
-			x.Enter(nil, phase.OnRequestBody, nil)
+			x.Enter(nil, phase.OnRoute, nil)
 			_, err = f.Leg(t.Context(), x.Outbound(), upstream.Target{})
 			if got, _ := errcode.CodeOf(err); got != tt.code {
 				t.Errorf("the request fails with %q (%v), want %s", got, err, tt.code)

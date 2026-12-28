@@ -51,8 +51,9 @@
 // A step fails on a leg without a response (its RZ-UP code, or RZ-RT-007
 // for a step started past the Route deadline), a CEL runtime error, a
 // refused path, a declared Content-Length or a body over its maxBodyBytes,
-// a body the merge rules cannot take (RZ-RT-015), a spent buffer budget
-// (RZ-RT-004), a recovered fault (RZ-RT-015), or a non-2xx result of a
+// a body the merge rules cannot take (RZ-RT-015), a request body that one of
+// its expressions reads and that is too large once decoded (RZ-RT-003), a spent
+// buffer budget (RZ-RT-004), a recovered fault (RZ-RT-015), or a non-2xx result of a
 // merged or non-final step: an Upstream's fails it with RZ-UP-011, a leg
 // Filter's generated response with that response's status and code. A
 // body that fails while it is read whole is an Upstream error: RZ-UP-003

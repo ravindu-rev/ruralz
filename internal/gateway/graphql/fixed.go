@@ -162,7 +162,7 @@ func (f *fixed) values(ctx context.Context, x filter.Exchange) ([]expr.Text, err
 		name := f.variables[i].Name
 		v, err := f.variables[i].Value.EvalValue(x.Vars())
 		if err != nil {
-			return nil, unknownValue(ctx, x, name, err)
+			return nil, errcode.Errorf(composition.ExpressionCode(ctx, x, err), "variable %s: %w", name, err)
 		}
 		text, ok := v.(expr.Text)
 		if !ok {
@@ -171,23 +171,6 @@ func (f *fixed) values(ctx context.Context, x filter.Exchange) ([]expr.Text, err
 		values[i] = text
 	}
 	return values, nil
-}
-
-// unknownValue returns the error of a request that has no value for the variable
-// name because of err. A body that is too large to be read as JSON, or for which
-// the Node has no memory left, is no fault of the expression.
-func unknownValue(ctx context.Context, x filter.Exchange, name string, err error) error {
-	code := gql.CodeResult
-	if e := (*expr.EvalError)(nil); errors.As(err, &e) && e.Kind == expr.KindBody {
-		switch _, why := x.Message().Decoded(ctx); {
-		case errors.Is(why, filter.ErrBudget):
-			code = body.CodeBudget
-		case errors.Is(why, filter.ErrTooLarge):
-			code = gql.CodeTooLarge
-		default:
-		}
-	}
-	return errcode.Errorf(code, "variable %s: %w", name, err)
 }
 
 // writeVariables writes the JSON object of the variables with these values to t.

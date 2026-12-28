@@ -4,8 +4,13 @@
 package composition
 
 import (
+	"context"
 	"errors"
 	"strconv"
+
+	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 )
 
 // Codes the engine answers (docs/architecture/03-data-plane.md "RZ-RT
@@ -30,6 +35,26 @@ const (
 	// maxBodyBytes after commit; it has no status.
 	CodeAfterCommit = "RZ-UP-009"
 )
+
+// ExpressionCode returns the code of a step, or of a Route's fixed GraphQL
+// operation, that has no request to send because an expression over the client's
+// request x ended with err: CodeStepFailed, unless the expression reads a request
+// body that the Node cannot give it, which is no fault of the expression. One whose
+// values pass their limit is 413 body.CodeRequestTooLarge, and one that the buffer
+// budget has no room for 503 body.CodeBudget
+// (docs/architecture/02-configuration-model.md "Body buffering and limits").
+func ExpressionCode(ctx context.Context, x filter.Exchange, err error) string {
+	if e := (*expr.EvalError)(nil); !errors.As(err, &e) || e.Kind != expr.KindBody {
+		return CodeStepFailed
+	}
+	if m := x.Message(); m != nil {
+		_, why := m.Decoded(ctx)
+		if code := body.Code(why, body.SideRequest); code != "" {
+			return code
+		}
+	}
+	return CodeStepFailed
+}
 
 // Error is the failure of a composition request: the coded error that
 // decided it, with the last step in list order whose leg ran, which the
