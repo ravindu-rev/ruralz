@@ -111,6 +111,18 @@ func (e *entry) answered(stream bool, d time.Duration, now time.Time) {
 	e.times(stream).add(d, now)
 }
 
+// hung takes an attempt that its deadline has ended at the time now, after d without a
+// first token. It counts only where d is longer than the average, for all it says is
+// that the token would have taken longer still.
+func (e *entry) hung(stream bool, d time.Duration, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	times := e.times(stream)
+	if mean, known := times.value(); known && d > mean {
+		times.add(d, now)
+	}
+}
+
 // firstToken returns the average time to first token, and false for a candidate
 // that has not answered a request of the kind yet.
 func (e *entry) firstToken(stream bool) (time.Duration, bool) {

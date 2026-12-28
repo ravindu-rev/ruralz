@@ -181,13 +181,16 @@ func (r *routing) Failed(a *modelcall.Attempt) modelcall.Verdict {
 	if r.report != nil {
 		r.report.Failed(a)
 	}
-	f := a.Failure
+	f, e := a.Failure, r.router.entries[a.Candidate.Index]
 	if cools(f.Class) {
 		wait := r.router.openDuration
 		if f.Stated {
 			wait = f.Cooldown
 		}
-		r.router.entries[a.Candidate.Index].cool(a.Ended.Add(wait))
+		e.cool(a.Ended.Add(wait))
+	}
+	if f.TimedOut && a.FirstContent.IsZero() {
+		e.hung(r.call.Streamed(), a.Ended.Sub(a.Started), a.Ended)
 	}
 	v := verdict(f.Class, r.call.Model().ContentPolicyFallback())
 	if r.over = r.over || v == modelcall.Fail; r.over {

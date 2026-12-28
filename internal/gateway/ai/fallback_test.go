@@ -752,6 +752,140 @@ func TestDeadlines(t *testing.T) {
 	})
 }
 
+// tokenless is the Credential of an account whose token does not come within d.
+type tokenless struct {
+	clk *clocktest.Fake
+	d   time.Duration
+}
+
+// Attach implements Credential.
+func (c tokenless) Attach(ctx context.Context, _ emit.Excluder, _ *http.Request) error {
+	c.clk.Advance(c.d)
+	<-ctx.Done()
+	return context.Cause(ctx)
+}
+
+// TestHangingCandidate: under the strategy latency an attempt that its deadline has ended
+// before the first content counts with the time it took, so the next request goes to
+// another candidate first, long before a breaker opens. One that anything else has ended
+// counts for nothing (docs/architecture/06-ai-llm-gateway.md "Model routing").
+func TestHangingCandidate(t *testing.T) {
+	const route, leg, try, late = time.Minute, 20 * time.Second, 5 * time.Second, 3 * time.Second
+	perTry := v1alpha1.UpstreamSpec{Retries: &v1alpha1.Retries{PerTryTimeout: dur(try)}}
+	once := &v1alpha1.Retries{Attempts: ptr(int32(0))}
+	for _, tc := range []struct {
+		name   string
+		native bool
+		more   string
+		spec   v1alpha1.UpstreamSpec
+		// at is where the provider stalls, for good, and begun says that the Node has the
+		// start of the answer by then. The request goes on after a while, with then where
+		// that is no deadline, and fault breaks the answer off once it does.
+		at    mockai.Position
+		begun bool
+		after time.Duration
+		then  func(*session, *mockai.Gate)
+		fault mockai.FaultKind
+		// token says that the wait for the token takes the time instead.
+		token bool
+		// next is the candidate that the next request goes to.
+		next string
+	}{
+		{name: "perTryTimeout before the header", at: mockai.BeforeHeaders(), spec: perTry, after: try, next: "second"},
+		{name: "perTryTimeout before the body", at: mockai.BeforeBody(), spec: perTry, after: try, next: "second"},
+		{name: "perTryTimeout before the body of a native document", native: true, at: mockai.BeforeBody(), spec: perTry, after: try, next: "second"},
+		{name: "perTryTimeout before the first content of a stream", more: `"stream":true`, at: mockai.BeforeContent(), spec: perTry, after: try, next: "second"},
+		{name: "timeout of the Upstream", at: mockai.BeforeHeaders(), spec: v1alpha1.UpstreamSpec{Timeout: dur(leg), Retries: once}, after: leg, next: "second"},
+		{name: "timeout of the Route", at: mockai.BeforeHeaders(), spec: v1alpha1.UpstreamSpec{Retries: once}, after: route, next: "second"},
+		{name: "a token that does not come", token: true, spec: perTry, after: try, next: "second"},
+		{name: "perTryTimeout behind the start of a document", at: mockai.BeforeUsage(), begun: true, spec: perTry, after: try, next: "acme"},
+		{name: "perTryTimeout behind the start of a native document", native: true, at: mockai.BeforeUsage(), begun: true, spec: perTry, after: try, next: "acme"},
+		{
+			name: "a provider that breaks off", at: mockai.BeforeHeaders(), spec: perTry, after: late, fault: mockai.Cut, next: "acme",
+			then: func(_ *session, g *mockai.Gate) { g.Open() },
+		},
+		{
+			name: "the client leaves", at: mockai.BeforeHeaders(), spec: perTry, after: late, next: "acme",
+			then: func(s *session, _ *mockai.Gate) { s.leave() },
+		},
+		{
+			name: "a Drain", at: mockai.BeforeHeaders(), spec: perTry, after: late, next: "acme",
+			then: func(s *session, _ *mockai.Gate) { s.end(nil) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", v1alpha1.AIDialectOpenAI)
+			g.provider("second", v1alpha1.AIDialectOpenAI)
+			spec := capped()
+			// With contentPolicyFallback a native document is read whole before it is
+			// committed, just as any document behind the façade.
+			spec.Strategy, spec.ContentPolicyFallback = v1alpha1.AIModelStrategyLatency, &tc.native
+			m := g.model("chat", spec, "acme", "second")
+			o := setup{models: []*modelcall.Model{m}, spec: tc.spec}
+			if tc.native {
+				o.native = v1alpha1.AIDialectOpenAI
+			}
+			r := g.route(o)
+			// The Node knows acme as the faster one.
+			known := func(x *filtertest.Exchange) {
+				calls, _ := x.ProtocolV.(*modelcall.Calls)
+				now := g.clk.Now()
+				for i, d := range []time.Duration{100 * time.Millisecond, 300 * time.Millisecond} {
+					of := r.up.Routers[m].Route(modelcall.Query{Call: calls.One(), Vars: x.VarsV})
+					of.Served(&modelcall.Attempt{Candidate: m.Candidates[i], Started: now, FirstContent: now.Add(d)})
+				}
+			}
+			started, wait := make(chan *session, 1), func() {}
+			reads, start := 0, make(chan struct{})
+			tap(r, func() {
+				// Who reads on has something.
+				if reads++; reads == 2 {
+					close(start)
+				}
+			})
+			to := r.up.Targets[m.Candidates[0]]
+			held := to.Credential
+			if tc.token {
+				to.Credential = tokenless{g.clk, tc.after}
+			} else {
+				gate := mockai.NewGate()
+				t.Cleanup(gate.Open)
+				w := mockai.Answer{Text: []string{"Hi"}, Holds: []mockai.Hold{{At: tc.at, Gate: gate}}}
+				if tc.fault != "" {
+					w.Fault = &mockai.Fault{At: tc.at, Kind: tc.fault}
+				}
+				g.enqueue("acme", w)
+				wait = g.beside(func(ctx context.Context) error {
+					if err := gate.Wait(ctx, 1); err != nil {
+						return err
+					}
+					if tc.begun {
+						select {
+						case <-start:
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}
+					if g.clk.Advance(tc.after); tc.then != nil {
+						tc.then(<-started, gate)
+					}
+					return nil
+				})
+			}
+			first := g.send(r, request{body: chat(tc.more), timeout: route, forward: known, started: func(s *session) { started <- s }})
+			wait()
+			to.Credential = held
+			if got := first.attempts(); len(got) == 0 || !strings.HasPrefix(got[0], "acme ") {
+				t.Fatalf("the attempts are %v, want the first one at acme, the faster candidate", got)
+			}
+			if got, want := g.send(r, request{body: chat(tc.more)}).attempts(), []string{tc.next + " reported"}; !slices.Equal(got, want) {
+				t.Errorf("the attempts of the next request are %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // TestAnswerBehindTheEnd: an answer whose head the Node has just read as the attempt or
 // the request ends is none
 // (docs/architecture/09-traffic-management-and-resilience.md "Deadlines"), and its attempt

@@ -162,8 +162,9 @@ type answer struct {
 	status int
 	header http.Header
 	body   string
-	// cut breaks the connection off behind the body.
-	cut bool
+	// cut breaks the connection off behind the body, and stalls keeps it open there
+	// until the deadline of the attempt ends that.
+	cut, stalls bool
 	// leaves is a client that goes away while it waits for this answer.
 	leaves bool
 	// meanwhile runs while the attempt waits.
@@ -453,8 +454,8 @@ func (n *node) attempt(t testing.TB, routing modelcall.Routing, format dialect.F
 			failure = modelcall.FailureOf(e.Failure, n.clk.Now())
 		}
 	}
-	if w.cut && failure == nil {
-		failure = &modelcall.Failure{Class: dialect.FailurePreContent}
+	if (w.cut || w.stalls) && failure == nil {
+		failure = &modelcall.Failure{Class: dialect.FailurePreContent, TimedOut: w.stalls}
 	}
 	used, reported := reader.Usage()
 	e := modelcall.End{Settlement: usage.SettlementReported, Usage: used, Stop: reader.Stop, Reason: reader.Reason}

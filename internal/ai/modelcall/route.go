@@ -78,7 +78,8 @@ type Routing interface {
 	Next() *Candidate
 	// Failed takes the attempt that has just ended with a Failure, once for each
 	// such attempt, retries included. It cools the candidate where the failure is
-	// one that does, and says what may follow.
+	// one that does, and says what may follow. The time of one that has TimedOut
+	// before its FirstContent may count for the time to first token of the candidate.
 	Failed(a *Attempt) Verdict
 	// Served takes the attempt whose answer is about to be committed. Its time to
 	// first token is the time from Started to FirstContent.

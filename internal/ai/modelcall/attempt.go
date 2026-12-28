@@ -69,6 +69,9 @@ type Failure struct {
 	// says nothing cools the candidate for as long as the routing decides.
 	Cooldown time.Duration
 	Stated   bool
+	// TimedOut says that the deadline of the attempt has ended it, whatever the class:
+	// that of perTryTimeout, or an earlier one of the Upstream or of the Route.
+	TimedOut bool
 	// Err is the cause, for a log: errcode.CodeOf finds the code that the client
 	// gets where no other candidate answers.
 	Err error
