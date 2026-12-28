@@ -24,6 +24,8 @@ import (
 const (
 	codeNoModel   = "RZ-AI-001"
 	codeInput     = "RZ-AI-003"
+	codeNone      = "RZ-AI-004"
+	codeExhausted = "RZ-AI-005"
 	codeOutput    = "RZ-AI-008"
 	codeBroken    = "RZ-AI-009"
 	codeInvalid   = "RZ-AI-011"

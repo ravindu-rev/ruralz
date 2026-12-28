@@ -93,12 +93,16 @@ func (e *entry) cool(end time.Time) {
 	}
 }
 
-// cooling reports whether the candidate is to be left alone at the time now.
-func (e *entry) cooling(now time.Time) bool {
+// rest returns how long the candidate is still to be left alone at the time now, which
+// is nothing or less for one that is not.
+func (e *entry) rest(now time.Time) time.Duration {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return now.Before(e.until)
+	return e.until.Sub(now)
 }
+
+// cooling reports whether the candidate is to be left alone at the time now.
+func (e *entry) cooling(now time.Time) bool { return e.rest(now) > 0 }
 
 // answered takes the time to first token of an answer that came at the time now.
 func (e *entry) answered(stream bool, d time.Duration, now time.Time) {

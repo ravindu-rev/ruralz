@@ -397,6 +397,119 @@ func TestNoCandidate(t *testing.T) {
 	})
 }
 
+// TestRetryAfter: a client whose request has no answer because every candidate that could
+// have taken it is at a limit learns when the first of them is back, in whole seconds and
+// at least 1, on every surface and as the client of a step. It learns nothing where
+// something else stands in the way (docs/architecture/06-ai-llm-gateway.md "Provider
+// Fallback").
+func TestRetryAfter(t *testing.T) {
+	limited := func(field, after string) mockai.Answer {
+		return mockai.Answer{Failure: mockai.RateLimited, Header: http.Header{field: {after}}}
+	}
+	// ask returns what the client of r gets, as "<status> <code> <Retry-After>".
+	ask := func(g *rig, r *Route, q request, step bool) string {
+		if step {
+			s, _ := g.step(r, 1<<20, q)
+			return fmt.Sprintf("%d %s %s", s.status, s.problem, s.header["Retry-After"])
+		}
+		s := g.send(r, q)
+		if s.refused == nil {
+			return fmt.Sprintf("%d %s", s.status(), s.code())
+		}
+		return fmt.Sprintf("%d %s %s", s.status(), s.code(), s.refused.Header["Retry-After"])
+	}
+	// two returns the Route of a model with a candidate for each answer, which that always
+	// gives.
+	two := func(t *testing.T, native v1alpha1.AIDialect, acme, second mockai.Answer) (*rig, *Route) {
+		t.Helper()
+		g := newRig(t)
+		for name, answer := range map[string]mockai.Answer{"acme": acme, "second": second} {
+			if err := g.provider(name, v1alpha1.AIDialectOpenAI).SetAnswer(mockai.Generate, answer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return g, g.route(setup{native: native, models: []*modelcall.Model{g.model("chat", capped(), "acme", "second")}, spec: noRetry()})
+	}
+	for _, tc := range []struct {
+		name   string
+		native v1alpha1.AIDialect
+		more   string
+		step   bool
+	}{
+		{name: "the façade"},
+		{name: "the façade, streamed", more: `"stream":true`},
+		{name: "the native API", native: v1alpha1.AIDialectOpenAI},
+		{name: "the native API, streamed", native: v1alpha1.AIDialectOpenAI, more: `"stream":true`},
+		{name: "a step", step: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, r := two(t, tc.native, limited("Retry-After", "60"), limited("Retry-After", "20"))
+			for _, then := range []struct {
+				after time.Duration
+				want  string
+			}{
+				{0, "503 RZ-AI-005 [20]"},
+				{5500 * time.Millisecond, "503 RZ-AI-004 [15]"},
+				{14499 * time.Millisecond, "503 RZ-AI-004 [1]"},
+			} {
+				g.clk.Advance(then.after)
+				if got := ask(g, r, request{body: chat(tc.more)}, tc.step); got != then.want {
+					t.Errorf("%s later the client gets %s, want %s", then.after, got, then.want)
+				}
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name         string
+		acme, second mockai.Answer
+		want         string
+	}{
+		{"a part of a second", limited("Retry-After-Ms", "1200"), limited("Retry-After", "20"), "503 RZ-AI-005 [2]"},
+		{"no time at all", limited("Retry-After", "0"), limited("Retry-After", "20"), "503 RZ-AI-005 [1]"},
+		{"a rate limit and a spend cap", limited("Retry-After", "60"), mockai.Answer{Failure: mockai.SpendCapped}, "502 RZ-AI-005 [30]"},
+		{"a rate limit and a server that is down", limited("Retry-After", "60"), mockai.Answer{Failure: mockai.Broken}, "502 RZ-AI-005 []"},
+		{"a refused credential and a rate limit", mockai.Answer{Failure: mockai.Unauthenticated}, limited("Retry-After", "60"), "502 RZ-AI-005 []"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, r := two(t, "", tc.acme, tc.second)
+			if got := ask(g, r, request{body: chat("")}, false); got != tc.want {
+				t.Errorf("the client gets %s, want %s", got, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		more string
+		// full says that the Node has no memory left to look at the dialects.
+		full bool
+		want string
+	}{
+		{"a request for both dialects", "", false, "503 RZ-AI-004 [5]"},
+		{"a request for the dialect of the second alone", `"seed":7`, false, "503 RZ-AI-004 [60]"},
+		{"a request for the dialect of the second alone, on a full Node", `"seed":7`, true, "503 RZ-AI-004 [5]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", v1alpha1.AIDialectAnthropic)
+			g.provider("second", v1alpha1.AIDialectOpenAI)
+			g.enqueue("acme", limited("Retry-After", "5"))
+			g.enqueue("second", limited("Retry-After", "60"))
+			r := g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme", "second")}, spec: noRetry()})
+			if got, want := ask(g, r, request{body: chat("")}, false), "503 RZ-AI-005 [5]"; got != want {
+				t.Fatalf("the first client gets %s, want %s", got, want)
+			}
+			q := request{body: chat(tc.more), forward: func(*filtertest.Exchange) {
+				if tc.full {
+					g.budget.SetTotal(0)
+				}
+			}}
+			if got := ask(g, r, q, false); got != tc.want {
+				t.Errorf("the client gets %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // failing is the Credential of an account that the Node cannot authenticate to.
 type failing struct{ err error }
 

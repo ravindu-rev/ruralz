@@ -118,6 +118,34 @@ func TestCoolingCandidateOnNode(t *testing.T) {
 	asks("side")
 }
 
+// TestLimitedCandidatesOnNode covers a request for which each candidate is at a limit: its
+// client learns when the first of them is back, and so does the next one, which no
+// candidate gets.
+func TestLimitedCandidatesOnNode(t *testing.T) {
+	n := newModelNode(t, "")
+	for name, after := range map[string]string{"acme": "60", "side": "20"} {
+		limit := mockai.Answer{Failure: mockai.RateLimited, Header: http.Header{"Retry-After": {after}}}
+		if err := n.provider(name, v1alpha1.AIDialectOpenAI, "").SetAnswer(mockai.Generate, limit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n.serve(aiModel("support", "", "acme", "side"), aiUpstream(v1alpha1.AISurfaceOpenAI, "", "support"), aiRoute(""))
+	for _, then := range []struct {
+		after      time.Duration
+		code, back string
+	}{
+		{0, "RZ-AI-005", "20"},
+		{5 * time.Second, "RZ-AI-004", "15"},
+	} {
+		n.clk.Advance(then.after)
+		res := n.do(n.chatRequest(asking("support", "")))
+		wantProblem(t, res, http.StatusServiceUnavailable, then.code)
+		if got := res.Header().Get("Retry-After"); got != then.back {
+			t.Errorf("%s later Retry-After = %q, want %q", then.after, got, then.back)
+		}
+	}
+}
+
 // TestConditionOfACandidate covers a candidate whose when fails for a request, as one that
 // reads a field which is not there: the request goes past it, and the ai Upstream counts
 // the error. One whose when is false is no error.

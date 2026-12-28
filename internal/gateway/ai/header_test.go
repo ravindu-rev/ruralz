@@ -191,8 +191,13 @@ func TestHeaderOfAFailedAttempt(t *testing.T) {
 						if s.refused == nil || s.code() == "" {
 							t.Fatalf("answered %d %s, want an error of the Node", s.status(), s.got.String())
 						}
-						if len(s.refused.Header) != 0 || strings.Contains(s.got.String(), "of-the-operator") {
-							t.Errorf("the error brings the fields %v with %s, want none", s.refused.Header, s.got.String())
+						var want http.Header
+						if failure == mockai.RateLimited {
+							// The Node says itself when to come back.
+							want = http.Header{"Retry-After": {"1"}}
+						}
+						if !maps.EqualFunc(s.refused.Header, want, slices.Equal[[]string]) || strings.Contains(s.got.String(), "of-the-operator") {
+							t.Errorf("the error brings the fields %v with %s, want %v", s.refused.Header, s.got.String(), want)
 						}
 					})
 				}

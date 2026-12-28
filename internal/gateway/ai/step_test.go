@@ -101,7 +101,7 @@ func (g *rig) step(r *Route, most int64, q request) (s *stepped, fault any) {
 		s.err = err
 		s.problem, _ = errcode.CodeOf(err)
 	case u.Generated != nil:
-		s.status, s.problem, s.detail, left.generated = u.Generated.Status, u.Generated.Code, u.Generated.Detail, true
+		s.status, s.header, s.problem, s.detail, left.generated = u.Generated.Status, u.Generated.Header, u.Generated.Code, u.Generated.Detail, true
 	default:
 		s.status, s.header = u.Status, u.Header
 		read := q.read

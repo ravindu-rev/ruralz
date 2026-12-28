@@ -76,10 +76,10 @@ type Call struct {
 	eligible int
 	report   Report
 
-	// What the Forwarder has written. unfit is the number of candidates whose
-	// dialect cannot express the request, and misfit says why the first one cannot.
+	// What the Forwarder has written. unfit are the candidates whose dialect cannot
+	// express the request, and misfit says why the first one cannot.
 	attempts []*Attempt
-	unfit    int
+	unfit    []*Candidate
 	misfit   error
 
 	// What Policies have written.

@@ -611,7 +611,9 @@ func TestModelRoutingBudget(t *testing.T) {
 
 // TestModelRoutingCooldown checks how long a candidate that reached a limit is left
 // alone: as long as its provider asks for, in each form, and for openDuration of the
-// Upstream where it asks for no time. A cooldown runs on the Node clock.
+// Upstream where it asks for no time. A client whose request has no candidate left for
+// that reason alone learns when the first of them is back. A cooldown runs on the Node
+// clock.
 func TestModelRoutingCooldown(t *testing.T) {
 	t.Parallel()
 	t.Logf("rule: %s", providerFallbackDoc)
@@ -639,8 +641,38 @@ func TestModelRoutingCooldown(t *testing.T) {
 	for i, c := range cases {
 		models[i] = routedModel{name: c.name, candidates: []routedCandidate{{provider: c.provider}, {provider: south}}}
 	}
-	alone := routedModel{name: "alone", candidates: []routedCandidate{{provider: north, answer: failing(mockai.RateLimited)}}}
-	n := startRouted(t, routedOptions{upstream: "\n  circuitBreaker: {openDuration: 10m}"}, append(models, alone)...)
+	limited := failing(mockai.RateLimited)
+	// asked is a request that no candidate answers.
+	type asked struct {
+		// after is how long it comes behind the one before.
+		after  time.Duration
+		status int
+		code   string
+		// back is the Retry-After that its client gets.
+		back  []string
+		tried []string
+	}
+	unanswered := []struct {
+		routedModel
+		asks []asked
+	}{
+		{routedModel{name: "no-candidate-left", candidates: []routedCandidate{{provider: north, answer: limited}}}, []asked{
+			{0, http.StatusServiceUnavailable, "RZ-AI-005", []string{"600"}, []string{first}},
+			{0, http.StatusServiceUnavailable, "RZ-AI-004", []string{"600"}, nil},
+			{200500 * time.Millisecond, http.StatusServiceUnavailable, "RZ-AI-004", []string{"400"}, nil},
+		}},
+		{routedModel{name: "the-first-one-back", candidates: []routedCandidate{
+			{provider: north, answer: limited}, {provider: south, answer: failing(mockai.RateLimited, "Retry-After-Ms", "239001")},
+		}}, []asked{{0, http.StatusServiceUnavailable, "RZ-AI-005", []string{"240"}, []string{first, second}}}},
+		{routedModel{name: "another-failure-beside-a-limit", candidates: []routedCandidate{
+			{provider: north, answer: limited}, {provider: south, answer: failing(mockai.Broken)},
+		}}, []asked{{0, http.StatusBadGateway, "RZ-AI-005", nil, []string{first, second}}}},
+	}
+	served := slices.Clone(models)
+	for _, c := range unanswered {
+		served = append(served, c.routedModel)
+	}
+	n := startRouted(t, routedOptions{upstream: "\n  circuitBreaker: {openDuration: 10m}"}, served...)
 	pass := func(t *testing.T, d time.Duration) {
 		t.Helper()
 		if err := n.top.Advance(guard(t, exchangeGuard), d); err != nil {
@@ -659,10 +691,18 @@ func TestModelRoutingCooldown(t *testing.T) {
 			n.complete(t, c.name, "").want(t, http.StatusOK, "first.", first)
 		})
 	}
-	t.Run("no-candidate-left", func(t *testing.T) {
-		n.complete(t, alone.name, "").want(t, http.StatusServiceUnavailable, "RZ-AI-005", first)
-		n.complete(t, alone.name, "").want(t, http.StatusServiceUnavailable, "RZ-AI-004")
-	})
+	for _, c := range unanswered {
+		t.Run(c.name, func(t *testing.T) {
+			for _, a := range c.asks {
+				pass(t, a.after)
+				r := n.complete(t, c.name, "")
+				r.want(t, a.status, a.code, a.tried...)
+				if got := r.Header.Values("Retry-After"); !slices.Equal(got, a.back) {
+					t.Errorf("Retry-After = %q, want %q", got, a.back)
+				}
+			}
+		})
+	}
 }
 
 // TestModelRoutingBreaker checks that each candidate has a breaker of its own, that

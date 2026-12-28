@@ -136,6 +136,8 @@ type modelError struct {
 	code    string
 	// field is what the error is about, if the Node names it.
 	field string
+	// back is the Retry-After that the client gets.
+	back []string
 }
 
 // modelErrors returns those of c.
@@ -151,27 +153,27 @@ func modelErrors(c modelRequest) []modelError {
 	short := func(r *request) { r.Body = r.Body[:len(r.Body)-1] }
 	failing := func(f mockai.Failure) *mockai.Answer { return &mockai.Answer{Failure: f, Header: accountOnly()} }
 	// The provider asks for no pause, or the cooldown of its candidate would keep the
-	// requests of the next cases from it.
+	// requests of the next cases from it. The client is to wait for a second at least.
 	limited := failing(mockai.RateLimited)
 	limited.Header.Set("Retry-After", "0")
 	page := &mockai.Answer{Raw: &mockai.Raw{Writes: [][]byte{[]byte("<html>Sign in</html>")}}, Header: http.Header{"Content-Type": {"text/html"}}}
 	out := []modelError{
-		{"a model that nobody serves", ask("nobody", as), nil, http.StatusNotFound, "RZ-AI-001", "model"},
-		{"a body cut short", ask(model, short), nil, http.StatusBadRequest, "RZ-AI-002", ""},
-		{"a prompt over the limit", ask(model+"-short", as), nil, http.StatusBadRequest, "RZ-AI-003", ""},
-		{"a provider at its rate limit", ask(model, as), limited, http.StatusServiceUnavailable, "RZ-AI-005", ""},
-		{"a provider that fails", ask(model, as), failing(mockai.Broken), http.StatusBadGateway, "RZ-AI-005", ""},
-		{"a page in place of an answer", ask(model, as), page, http.StatusBadGateway, "RZ-AI-005", ""},
-		{"a request that the provider refuses", ask(model, as), failing(mockai.Invalid), http.StatusBadRequest, "RZ-AI-011", ""},
+		{"a model that nobody serves", ask("nobody", as), nil, http.StatusNotFound, "RZ-AI-001", "model", nil},
+		{"a body cut short", ask(model, short), nil, http.StatusBadRequest, "RZ-AI-002", "", nil},
+		{"a prompt over the limit", ask(model+"-short", as), nil, http.StatusBadRequest, "RZ-AI-003", "", nil},
+		{"a provider at its rate limit", ask(model, as), limited, http.StatusServiceUnavailable, "RZ-AI-005", "", []string{"1"}},
+		{"a provider that fails", ask(model, as), failing(mockai.Broken), http.StatusBadGateway, "RZ-AI-005", "", nil},
+		{"a page in place of an answer", ask(model, as), page, http.StatusBadGateway, "RZ-AI-005", "", nil},
+		{"a request that the provider refuses", ask(model, as), failing(mockai.Invalid), http.StatusBadRequest, "RZ-AI-011", "", nil},
 	}
 	if c.dialect == v1alpha1.AIDialectOpenAI {
 		// The other providers refuse a prompt in an answer, which passes.
-		out = append(out, modelError{"a prompt that the provider refuses", ask(model, as), failing(mockai.PolicyRefused), http.StatusBadRequest, "RZ-AI-012", ""})
+		out = append(out, modelError{"a prompt that the provider refuses", ask(model, as), failing(mockai.PolicyRefused), http.StatusBadRequest, "RZ-AI-012", "", nil})
 	}
 	if c.facade {
 		// On the other surface the answer passes without the Node holding it.
 		long := &mockai.Answer{Text: []string{strings.Repeat("x", answerLimit)}}
-		out = append(out, modelError{"an answer over the limit", ask(model, as), long, http.StatusBadGateway, "RZ-AI-013", ""})
+		out = append(out, modelError{"an answer over the limit", ask(model, as), long, http.StatusBadGateway, "RZ-AI-013", "", nil})
 	}
 	return out
 }
@@ -208,6 +210,9 @@ func caseModelErrors(t *testing.T, n *dialectNode) {
 						if got := r.Header.Values(name); len(got) > 0 {
 							t.Errorf("the client gets %s: %q, which is for the Node alone", name, got)
 						}
+					}
+					if got := r.Header.Values("Retry-After"); !slices.Equal(got, e.back) {
+						t.Errorf("Retry-After = %q, want %q", got, e.back)
 					}
 					if got := n.count(c.dialect) - before; got != calls {
 						t.Errorf("the provider has got %d calls, want %d", got, calls)

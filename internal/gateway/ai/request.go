@@ -5,6 +5,7 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -104,21 +105,8 @@ func (r *run) replaced(ctx context.Context, q *http.Request) error {
 // of the new body stay reserved.
 func (r *run) write(request *dialect.Request, ids []string) error {
 	r.unsend()
-	a := dialect.Attempt{
-		Provider: r.to.Provider.Spec, Model: r.to.Model, OutputCap: request.CapOutput(r.limit()), StoredIDs: ids,
-		DisablePromptCache: promptCacheOff(r.call.Model().Spec),
-	}
-	switch r.to.Provider.Spec.Dialect {
-	case v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral:
-		a.PromptCacheKey = r.key
-	default:
-	}
 	return modelcall.Reserving(&r.memory, func(m dialect.Memory) (kept int64, err error) {
-		if err = m(request.CallCost()); err != nil {
-			return 0, err
-		}
-		a.MaxBody, a.Memory = filter.DecodedLimitFactor*r.env.Limits.RequestBody, m
-		made, err := request.Call(r.shown, a)
+		made, err := r.callFor(r.to, request, ids, m)
 		if err != nil {
 			return 0, err
 		}
@@ -128,6 +116,39 @@ func (r *run) write(request *dialect.Request, ids []string) error {
 		r.made, r.madeOf, r.payload, r.paid = made, request, newPayload(made.Body), kept
 		return kept, nil
 	})
+}
+
+// callFor makes the call of the candidate c out of request, with memory from m.
+func (r *run) callFor(c *modelcall.Candidate, request *dialect.Request, ids []string, m dialect.Memory) (*dialect.Call, error) {
+	if err := m(request.CallCost()); err != nil {
+		return nil, err
+	}
+	a := dialect.Attempt{
+		Provider: c.Provider.Spec, Model: c.Model, OutputCap: request.CapOutput(r.limit()), StoredIDs: ids,
+		DisablePromptCache: promptCacheOff(r.call.Model().Spec), MaxBody: filter.DecodedLimitFactor * r.env.Limits.RequestBody, Memory: m,
+	}
+	switch c.Provider.Spec.Dialect {
+	case v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral:
+		a.PromptCacheKey = r.key
+	default:
+	}
+	return request.Call(r.shown, a)
+}
+
+// fits reports whether the dialect of the candidate c can express the request of the
+// client. The client's own dialect always can. For another one the Node makes the call to
+// find out, and keeps nothing of it. Without memory for that, the answer is yes.
+func (r *run) fits(c *modelcall.Candidate) bool {
+	if !r.request.Facade || c.Provider.Spec.Dialect == r.request.Dialect {
+		return true
+	}
+	r.drop()
+	err := modelcall.Reserving(&r.memory, func(m dialect.Memory) (int64, error) {
+		_, err := r.callFor(c, r.request, r.ids, m)
+		return 0, err
+	})
+	var refusal *dialect.Refusal
+	return !errors.As(err, &refusal)
 }
 
 // limit returns C, and nil where nothing caps the output.

@@ -262,7 +262,7 @@ func All() []Code {
 		{ID: "RZ-AI-002", Area: AreaAI, StatusNote: "400; for `ai.mcp`, the status MCP gives the refusal", Meaning: "Invalid, ambiguous or untranslatable body; disallowed operation, parameter, field, part, stored ID or server tool; a message or header `ai.mcp` refuses"},
 		{ID: "RZ-AI-003", Area: AreaAI, Status: 400, Meaning: "Estimated input exceeds `limits.maxInputTokens`"},
 		{ID: "RZ-AI-004", Area: AreaAI, Status: 503, Meaning: "No candidate to attempt: none is eligible, or each that could take the request is cooling or behind an open breaker"},
-		{ID: "RZ-AI-005", Area: AreaAI, StatusNote: "503 when every failure was a rate limit, else 502", Meaning: "Provider Fallback exhausted, or `limits.maxAttempts` reached"},
+		{ID: "RZ-AI-005", Area: AreaAI, StatusNote: "503 when every failure was a rate limit, else 502; `retry-after` when limits alone are why", Meaning: "Provider Fallback exhausted, or `limits.maxAttempts` reached"},
 		{ID: "RZ-AI-006", Area: AreaAI, StatusNote: "429 with `retry-after`", Meaning: "Token Budget cannot cover the reservation"},
 		{ID: "RZ-AI-007", Area: AreaAI, Status: 403, Meaning: "Consumer missing or lacks the named quota in tokens or currency"},
 		{ID: "RZ-AI-008", Area: AreaAI, StatusNote: "502 before commit; error event after", Meaning: "Streaming guard: the local output count passed C by more than its tolerance"},

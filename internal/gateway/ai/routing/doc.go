@@ -26,7 +26,8 @@
 // Each class of failure is a row of the fallback trigger matrix, with the verdict
 // that it has there. A rate limit and a spend cap cool the candidate for as long as
 // the provider asks for, and where it says nothing for circuitBreaker.openDuration
-// of the Upstream.
+// of the Upstream. A request that got no answer for such limits alone learns from
+// modelcall.Routing.Cooldown when the first of its candidates is back.
 //
 // # State
 //

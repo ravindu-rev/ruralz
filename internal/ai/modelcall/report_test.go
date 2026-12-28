@@ -108,8 +108,14 @@ func TestUnfit(t *testing.T) {
 			m := two(t, nil)
 			x := modelcalltest.New(t, modelcalltest.Request{Body: chat, Models: []*modelcall.Model{m}})
 			for _, to := range m.Candidates {
+				if x.Call.Misfit(to) {
+					t.Errorf("Misfit(%s) = true before anybody has said so", to.Name)
+				}
 				if got := x.Call.Unfit(to, c.err); got != c.want {
 					t.Errorf("Unfit(%s, %v) = %v, want %v", to.Name, c.err, got, c.want)
+				}
+				if got := x.Call.Misfit(to); got != c.want {
+					t.Errorf("Misfit(%s) = %v behind %v, want %v", to.Name, got, c.err, c.want)
 				}
 			}
 			if got := x.Call.Exhausted().Status == http.StatusBadRequest; got != c.want {

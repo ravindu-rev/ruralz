@@ -260,6 +260,10 @@ type outcome struct {
 	client string
 	// body is the answer.
 	body string
+	// back is how long the client is told to stay away, "" where nobody knows, and
+	// weighed are the candidates without an attempt whose dialect decides that.
+	back    string
+	weighed []string
 	// told is what the Report heard.
 	told []string
 
@@ -354,8 +358,22 @@ func (n *node) forward(t testing.TB, x *modelcalltest.Exchange) *outcome {
 		Call: call, Vars: x.Vars(), Report: out,
 		Open: func(c *modelcall.Candidate) bool { return n.open[c.Name] },
 	})
+	write := func(c *modelcall.Candidate) (*dialect.Call, error) {
+		return request.Decoded.Call(x.Hdr, dialect.Attempt{Provider: c.Provider.Spec, Model: c.Model, OutputCap: output})
+	}
+	exhausted := func() *outcome {
+		d, known := routing.Cooldown(func(c *modelcall.Candidate) bool {
+			out.weighed = append(out.weighed, c.Name)
+			_, err := write(c)
+			return err == nil
+		})
+		if known {
+			out.back = d.String()
+		}
+		return out.exhausted(t)
+	}
 	for c := routing.Next(); c != nil; c = routing.Next() {
-		sent, err := request.Decoded.Call(x.Hdr, dialect.Attempt{Provider: c.Provider.Spec, Model: c.Model, OutputCap: output})
+		sent, err := write(c)
 		switch {
 		case call.Unfit(c, err):
 			continue
@@ -369,14 +387,14 @@ func (n *node) forward(t testing.TB, x *modelcalltest.Exchange) *outcome {
 			}
 			verdict := routing.Failed(a)
 			if verdict == modelcall.Fail {
-				return out.exhausted(t)
+				return exhausted()
 			}
 			if verdict != modelcall.Retry || !call.Another() || tries == n.retries {
 				break
 			}
 		}
 	}
-	return out.exhausted(t)
+	return exhausted()
 }
 
 // attempt makes the attempt a, and reports whether that ends the request: the client
