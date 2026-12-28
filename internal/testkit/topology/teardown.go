@@ -109,6 +109,7 @@ func (t *Topology) tearDown() {
 	if err := os.RemoveAll(t.root); err != nil {
 		t.t.Errorf("topology: %v", err)
 	}
+	t.letGoOfRender()
 }
 
 // dumpCaptures writes what the dependencies recorded into the capture

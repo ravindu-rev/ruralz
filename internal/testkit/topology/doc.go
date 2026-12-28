@@ -161,5 +161,6 @@
 // each running Node's /debug/snapshots, stops every Node together through
 // one Drain and then every replica, scans for canaries, writes the evidence
 // of a failed test, then closes the proxies, balancers, mocks and State
-// Stores, ends the networks and removes its directory.
+// Stores, ends the networks, removes its directory and lets go of what
+// rendered its Bundles, so that a suite's finished tests hold little memory.
 package topology

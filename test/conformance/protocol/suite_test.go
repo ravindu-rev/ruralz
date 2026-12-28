@@ -189,9 +189,13 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
-// node is the ruralzd under test, set once by TestMain before any test
-// runs and only read afterwards.
-var node binaries.Set
+// node is the ruralzd under test, and digests the configuration pipeline
+// that computes the digest of each Bundle a Node gets. TestMain sets both
+// before any test runs, and they are only read afterwards.
+var (
+	node    binaries.Set
+	digests *pipeline.Pipeline
+)
 
 // TestMain builds ruralzd once for the whole suite: the preview build of
 // this commit on the controllable clock, or the build RURALZ_TEST_BIN_DIR
@@ -201,7 +205,7 @@ func TestMain(m *testing.M) {
 }
 
 // runSuite builds the Node binary into a temporary directory that lives as
-// long as the tests and returns their exit code.
+// long as the tests, and the pipeline, and returns their exit code.
 func runSuite(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "rz-protocol-bin-")
 	if err != nil {
@@ -227,6 +231,10 @@ func runSuite(m *testing.M) int {
 		_, _ = fmt.Fprintf(os.Stderr, "protocol: %v\n", err)
 		return 1
 	}
+	if digests, err = newPipeline(); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "protocol: %v\n", err)
+		return 1
+	}
 	return m.Run()
 }
 
@@ -243,7 +251,7 @@ func needsTestClock(t testing.TB) {
 // Bundles pin the files of pins, if any.
 func newTopology(t testing.TB, pins ...pinned) *topology.Topology {
 	t.Helper()
-	return topology.New(t, topology.Config{Binary: node.Ruralzd, TestClock: node.TestClock, Digest: revisionDigest(t, pins...)})
+	return topology.New(t, topology.Config{Binary: node.Ruralzd, TestClock: node.TestClock, Digest: revisionDigest(pins...)})
 }
 
 // pinned are files that a Bundle pins by digest, by the paths of their pins.
@@ -261,23 +269,24 @@ func served() milestone.Serving {
 	return milestone.Released()
 }
 
-// revisionDigest returns the topology's digest function: the Revision
-// digest the configuration pipeline computes for a one-file Bundle beside the
-// files of pins, as a file-mode Node loads it without ${VAR} values.
-func revisionDigest(t testing.TB, pins ...pinned) func([]byte) (string, error) {
-	t.Helper()
+// newPipeline returns the configuration pipeline of a file-mode Node of the
+// build under test.
+func newPipeline() (*pipeline.Pipeline, error) {
 	celc, err := cel.New()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	serving := served()
-	p, err := pipeline.New(pipeline.Options{
+	return pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(),
 		GRPCMethods: checks.GRPCMethods(), CEL: celc, Serving: &serving, Now: pipelineEpoch,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+}
+
+// revisionDigest returns the topology's digest function: the Revision
+// digest the configuration pipeline computes for a one-file Bundle beside the
+// files of pins, as a file-mode Node loads it without ${VAR} values.
+func revisionDigest(pins ...pinned) func([]byte) (string, error) {
 	return func(rendered []byte) (string, error) {
 		files := fstest.MapFS{"ruralz.yaml": &fstest.MapFile{Data: rendered}}
 		for _, pin := range pins {
@@ -285,7 +294,7 @@ func revisionDigest(t testing.TB, pins ...pinned) func([]byte) (string, error) {
 				files[path] = &fstest.MapFile{Data: data}
 			}
 		}
-		res, err := p.Run(context.Background(), pipeline.Request{
+		res, err := digests.Run(context.Background(), pipeline.Request{
 			Source:    loader.Source{FS: files, Path: "ruralz.yaml"},
 			Variables: subst.Map{},
 		})
