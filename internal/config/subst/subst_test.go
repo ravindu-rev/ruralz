@@ -446,6 +446,9 @@ func TestCredentialWarnings(t *testing.T) {
 		{name: "API secret key", text: "sk-ant-" + strings.Repeat("x", 20), want: 1, detector: "API secret key"},
 		{name: "Bearer credentials", text: "Bearer abcdefghijklmnopqrstu==", want: 1, detector: "Authorization header credentials"},
 		{name: "short Bearer is fine", text: "Bearer abc", want: 0},
+		{name: "a challenge that names its metadata is fine", text: `Bearer resource_metadata="https://api.example/.well-known/oauth-protected-resource"`, want: 0},
+		{name: "a challenge that describes its error is fine", text: "Bearer error_description=expired", want: 0},
+		{name: "credentials after a challenge", text: `Bearer resource_metadata="x", Basic abcdefghijklmnopqrstu==`, want: 1, detector: "Authorization header credentials"},
 		{name: "a variable's value is not authored text", text: "${V}", vars: Map{"V": "AKIAABCDEFGHIJKLMNOP"}, want: 0},
 	}
 	for _, tc := range cases {

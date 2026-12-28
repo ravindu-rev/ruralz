@@ -244,7 +244,12 @@ func specDetectors() []struct {
 		{"GitHub fine-grained token", regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`)},
 		{"Slack token", regexp.MustCompile(`xox[abposr]-[A-Za-z0-9-]{10,}`)},
 		{"API secret key", regexp.MustCompile(`sk-(ant-)?[A-Za-z0-9_-]{20,}`)},
-		{"Authorization header credentials", regexp.MustCompile(`(Bearer|Basic) [A-Za-z0-9._~+/-]{16,}=*`)},
+		// A run that one = and a value follow names a parameter: the byte
+		// after the run ends the text, is neither = nor of the run, or is a =
+		// that no quote and no byte of a token (RFC 9110, section 5.6.2)
+		// follows.
+		{"Authorization header credentials", regexp.MustCompile(
+			`(Bearer|Basic) [A-Za-z0-9._~+/-]{16,}($|[^A-Za-z0-9._~+/=-]|=($|[^A-Za-z0-9!#$%&'*+.^_\x60|~"-]))`)},
 	}
 }
 
@@ -283,6 +288,9 @@ func detectorRows() []string {
 		"sk-" + a(20), "sk-" + a(19), "sk-ant-" + a(20), "sk-ant-" + a(13), "sk-sk-" + a(17), "sk-ant" + a(15),
 		"Bearer " + a(16), "Bearer " + a(15), "Basic " + a(16) + "==", "Basic " + a(15) + "=", "bearer " + a(16), "Bearer  " + a(16),
 		"BearerBasic " + a(16), "Basic Bearer " + a(16), "Bearer " + a(15) + "\xff",
+		"Bearer Bearer " + a(16), "Bearer " + a(16) + "=", "Bearer " + a(16) + "=\"v\"", "Bearer " + a(16) + "=v", "Bearer " + a(16) + "=`",
+		"Bearer " + a(16) + "= v", "Bearer " + a(16) + "=/", "Bearer " + a(16) + "=\xff", "Bearer " + a(16) + " =v", "Bearer " + a(16) + "\xff=v",
+		"Basic " + a(16) + "=\"v\", Basic " + a(16), "Bearer " + a(16) + "=v Basic " + a(16), "Basic " + a(16) + "=Bearer " + a(16) + "=v",
 	}
 }
 
@@ -321,7 +329,7 @@ func TestDetectorsMatchSpec(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 6)) //nolint:gosec // G404: deterministic test data
 	pieces := []string{
 		"-----BEGIN ", "PRIVATE KEY", "-----", "://", ":", "@", "/", " ", "eyJ", ".", "AKIA", "ASIA", "gh", "p_", "_",
-		"github_pat_", "xox", "b-", "-", "sk-", "ant-", "Bearer ", "Basic ", "=", "a", "A", "0", "aaaaaaaa", "AAAAAAAA", "\xff", "é", "\t",
+		"github_pat_", "xox", "b-", "-", "sk-", "ant-", "Bearer ", "Basic ", "=", "\"", "a", "A", "0", "aaaaaaaa", "AAAAAAAA", "\xff", "é", "\t",
 	}
 	for range raceScaled(20_000, 4_000) {
 		var b strings.Builder
