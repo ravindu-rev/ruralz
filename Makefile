@@ -84,13 +84,15 @@ SERVER_DEV_PLATFORMS := darwin/arm64 darwin/amd64
 VERSION ?= $(patsubst v%,%,$(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null || echo v0.0.0-dev))
 COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 FLAVOR ?= default
-# The release flags of make build and the release targets. -s -w drop the
-# symbol table and DWARF; stack traces and pprof keep working through
-# pclntab, and rebuilds stay reproducible.
-LDFLAGS := -s -w \
-	-X $(MODULE)/internal/buildinfo.version=$(VERSION) \
-	-X $(MODULE)/internal/buildinfo.commit=$(COMMIT) \
+# The release flags of make build and the release targets, as ldflags gives
+# them for a version and a commit. -s -w drop the symbol table and DWARF;
+# stack traces and pprof keep working through pclntab, and rebuilds stay
+# reproducible.
+ldflags = -s -w \
+	-X $(MODULE)/internal/buildinfo.version=$(1) \
+	-X $(MODULE)/internal/buildinfo.commit=$(2) \
 	-X $(MODULE)/internal/buildinfo.flavor=$(FLAVOR)
+LDFLAGS := $(call ldflags,$(VERSION),$(COMMIT))
 
 # make dco checks the non-merge commits of DCO_RANGE, by default the
 # branch's commits that origin/main lacks. The PR pipeline passes the
@@ -123,9 +125,10 @@ CHART := deploy/helm
 CHART_GRAFANA := $(CHART)/files/grafana
 CHART_VALUES := $(wildcard test/integration/chart/testdata/values/*.yaml)
 
-# make test. UNIT_TIMEOUT bounds each package. The slowest, the release
-# tooling's, builds five release binaries: 20 minutes on four busy cores with
-# an empty build cache, and in CI the cache never holds those builds.
+# make test, test-race and test-nocgo. UNIT_TIMEOUT bounds each package. The
+# slowest, the release tooling's, builds five release binaries: 20 minutes on
+# four busy cores with an empty build cache, and in CI the cache never holds
+# those builds.
 UNIT_TIMEOUT ?= 30m
 
 # make integration. RURALZ_TEST_STATESTORE (process, container or
@@ -138,6 +141,9 @@ UNIT_TIMEOUT ?= 30m
 # package that uses it, and a package that starts a container while Docker
 # removes that one fails, so here it waits INTEGRATION_TIMEOUT for the next.
 INTEGRATION_TIMEOUT ?= 30m
+
+# Where make released puts the programs of the previous release.
+RELEASED_DIR := $(DIST)/released
 
 # The release. NOTICES_DIR receives depgate's per-artifact NOTICE and
 # THIRD_PARTY_LICENSES, which the archives and the images ship; IMAGE_DIR
@@ -180,8 +186,8 @@ export NOTES_FROM NOTES_TO
 # -v.
 TEST_FLAGS ?=
 
-.PHONY: help tools lint fmt dco generate build test supply-chain integration \
-	pdk-typescript console release-dry-run release release-binaries release-image \
+.PHONY: help tools lint fmt dco generate build test test-race test-nocgo \
+	supply-chain integration released pdk-typescript console release-dry-run release release-binaries release-image \
 	release-chart release-scorecard release-package release-pdk clean
 
 help: ## List targets
@@ -321,12 +327,17 @@ build: ## Cross-build every binary for linux/amd64 and linux/arm64 and the CLI f
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags '$(LDFLAGS)' -o $$out ./cmd/ruralz; \
 	done
 
-# The second run measures the coverage: under the race detector the counters
-# are atomic, and hot code takes up to eight times as long.
-test: ## Unit tests: the race tests with cgo, then the shipped CGO_ENABLED=0 configuration with its coverage, of the module and of the Go PDK; then the Rust PDK's tests
+# The unit tests in two halves, which the PR pipeline runs side by side.
+test: test-race test-nocgo ## Unit tests: make test-race, then make test-nocgo
+
+test-race: ## The race tests with cgo, of the module and of the Go PDK
 	CGO_ENABLED=1 go test -race -shuffle=on -tags netgo,osusergo -timeout $(UNIT_TIMEOUT) ./...
-	CGO_ENABLED=0 go test -shuffle=on -cover -timeout $(UNIT_TIMEOUT) ./...
 	cd sdk/go && CGO_ENABLED=1 go test -race -shuffle=on ./...
+
+# This half measures the coverage: under the race detector the counters are
+# atomic, and hot code takes up to eight times as long.
+test-nocgo: ## The tests in the shipped CGO_ENABLED=0 configuration, of the module with its coverage and of the Go PDK; then the Rust PDK's tests
+	CGO_ENABLED=0 go test -shuffle=on -cover -timeout $(UNIT_TIMEOUT) ./...
 	cd sdk/go && CGO_ENABLED=0 go test -shuffle=on ./...
 	cd $(RUST_PDK) && cargo test --locked --all-features
 
@@ -353,8 +364,32 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 # Go PDK and of the TypeScript PDK, which pdk-typescript builds, the packages
 # npm makes and publishes, the chart's render tests, the test that releasekit
 # reads what Scorecard writes and the protocol suite's external cases.
-integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) pdk-typescript ## make pdk-typescript, then the integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
+integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) pdk-typescript released ## make pdk-typescript and make released, then the integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the topology suite with its upgrade from the previous release, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
+	if [[ -d "$(RELEASED_DIR)" ]]; then export RURALZ_TEST_RELEASED_DIR="$(RELEASED_DIR)"; fi; \
 	PATH="$(BIN):$$PATH" CGO_ENABLED=1 RYUK_RECONNECTION_TIMEOUT=$(INTEGRATION_TIMEOUT) go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
+
+# The programs that the topology suite upgrades to the ones under test
+# (docs/engineering/03-testing-and-quality-strategy.md, "Topology suite"),
+# built from the files of the highest vX.Y.Z tag that HEAD contains besides
+# its own, with the version of that tag and the controllable clock. A
+# contributor's clone can lack the tags, and the upgrade is skipped then; in
+# CI that fails.
+released: ## The programs of the previous release, from its tag, with the controllable clock, for the upgrade in the topology suite
+	rm -rf $(RELEASED_DIR)
+	tag=$$(git tag --list 'v*' --merged HEAD --no-contains HEAD --sort=-version:refname | awk '/^v[0-9]+[.][0-9]+[.][0-9]+$$/ && !n++'); \
+	if [[ -z "$$tag" ]]; then \
+		if [[ -n "$${CI:-}" ]]; then echo "released: this clone has no release tag before its commit" >&2; exit 1; fi; \
+		echo "released: skip: this clone has no release tag before its commit (git fetch --unshallow --tags)"; exit 0; \
+	fi; \
+	version=$${tag#v}; commit=$$(git rev-parse --verify "$$tag^{commit}"); \
+	src=$(RELEASED_DIR)/src; mkdir -p "$$src"; \
+	git archive --format=tar "$$commit" | tar -x -C "$$src" -f -; \
+	for bin in ruralzd ruralz-control ruralz; do \
+		tags=ruralz_testclock; [[ $$bin == ruralz ]] && tags=; \
+		echo "released: build $$bin $$version"; \
+		CGO_ENABLED=0 go build -C "$$src" -trimpath -tags "$$tags" -ldflags "$(call ldflags,$$version,$$commit)" -o "$(RELEASED_DIR)/$$bin" ./cmd/$$bin; \
+	done
+	rm -rf $(RELEASED_DIR)/src
 
 # The TypeScript PDK (docs/engineering/02-repository-layout-and-conventions.md,
 # "TypeScript PDK toolchain"): tsc's JavaScript and declarations and the

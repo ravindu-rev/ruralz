@@ -58,6 +58,12 @@ const Module = "github.com/ravindu-rev/ruralz"
 // building.
 const EnvBinDir = "RURALZ_TEST_BIN_DIR"
 
+// EnvReleasedDir names the directory with the ruralzd, ruralz-control and
+// ruralz of the previous release, the servers on the controllable clock,
+// which make released builds from its tag: what a test upgrades to the
+// binaries of this commit.
+const EnvReleasedDir = "RURALZ_TEST_RELEASED_DIR"
+
 // The build metadata Build sets.
 const (
 	DefaultVersion = "0.0.0-test"
