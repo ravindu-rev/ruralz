@@ -17,7 +17,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/render"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
-	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 )
 
 // Annotations FuzzRenderIdempotent writes on the Gateway, and the variable
@@ -42,27 +41,28 @@ const (
 // Bundle file-mode ruralzd reads, builds the source's Revision and renders
 // to the same bytes; the --output json form, its resources written one
 // per file, builds the same Revision and renders to the same YAML and JSON
-// bytes.
+// bytes. The content that the Bundle pins is beside either.
 func FuzzRenderIdempotent(f *testing.F) {
 	for i, s := range seeds(f) {
-		a := corpus.Archive{Comment: []byte(s.name + "\n"), Files: s.files}
 		pair := [][2]string{
 			{"costs ${PRICE} and $${X}", "a${b}c $${d}"},
 			{"multi\nline\ttab \"quoted\" \\ back: - [x]", "{a: b}\n- c"},
 			{"", "${" + renderVariable + "}"},
 			{"é ✓ \u2028 \u0085 \ufeff", "yes"},
 		}[i%4]
-		f.Add(a.Format(), s.envs, pair[0], pair[1])
+		f.Add(archiveOf(s.name, s.files), s.envs, pair[0], pair[1])
 	}
 	f.Fuzz(func(t *testing.T, archive, envs []byte, literal, value string) {
 		if !utf8.ValidString(literal) || !utf8.ValidString(value) {
 			t.Skip("the restricted profile reads UTF-8 only")
 		}
 		tc := tools(t)
-		m, ok := annotated(t, tc, newMemBundle(corpus.ParseArchive(archive).Files, envs), literal, value)
+		m, ok := annotated(t, tc, newMemBundle(archive, envs), literal, value)
 		if !ok {
 			t.Skip("the Bundle has no Gateway to annotate")
 		}
+		docs, _ := tc.parseSource(t, m)
+		beside := func(files map[string][]byte) memBundle { return m.withDocuments(t, docs, files) }
 		built := 0
 		for _, env := range tc.renders(t, m) {
 			src := tc.run(t, m, env, subst.Map{renderVariable: value}, true)
@@ -75,7 +75,7 @@ func FuzzRenderIdempotent(f *testing.F) {
 			}
 			built++
 			want := src.Validated.Revision.Digest
-			again := runRendered(t, tc, fstest.MapFS{renderedFileName: {Data: first, Mode: 0o600}}, loader.Source{Path: renderedFileName})
+			again := runRendered(t, tc, beside(map[string][]byte{renderedFileName: first}), bundleDir+"/"+renderedFileName)
 			if again.Validated == nil || again.HasErrors() {
 				t.Fatalf("render %q: the rendered Bundle does not load:\n%s\n%s", env, texts(again.Diagnostics), first)
 			}
@@ -85,7 +85,7 @@ func FuzzRenderIdempotent(f *testing.F) {
 			if second, _ := writeRendered(t, tc, again, render.FormatYAML); !bytes.Equal(second, first) {
 				t.Fatalf("render %q: rendering the rendered Bundle changed its bytes:\n%s\nthen\n%s", env, first, second)
 			}
-			checkJSONForm(t, tc, env, src, first)
+			checkJSONForm(t, tc, env, src, first, beside)
 		}
 		if built == 0 {
 			t.Skip("no render of the Bundle builds: the negative corpus covers invalid input")
@@ -172,12 +172,11 @@ func writeRendered(t *testing.T, tc *toolchain, res *pipeline.Result, f render.F
 	return buf.Bytes(), true
 }
 
-// runRendered runs a rendered Bundle in fsys as file-mode ruralzd loads
-// one: no overlay and no variable, with Request.Render.
-func runRendered(t *testing.T, tc *toolchain, fsys fstest.MapFS, src loader.Source) *pipeline.Result {
+// runRendered runs the rendered Bundle at path of m as file-mode ruralzd
+// loads one: no overlay and no variable, with Request.Render.
+func runRendered(t *testing.T, tc *toolchain, m memBundle, path string) *pipeline.Result {
 	t.Helper()
-	src.FS = fsys
-	res, err := tc.pipe.Run(t.Context(), pipeline.Request{Source: src, Variables: subst.Map{}, Render: true})
+	res, err := tc.pipe.Run(t.Context(), pipeline.Request{Source: loader.Source{FS: m.fs, Path: path}, Variables: subst.Map{}, Render: true})
 	if err != nil {
 		t.Fatalf("pipeline.Run(rendered): %v", err)
 	}
@@ -187,8 +186,9 @@ func runRendered(t *testing.T, tc *toolchain, fsys fstest.MapFS, src loader.Sour
 // checkJSONForm checks the --output json form of src's rendered Bundle:
 // its resources, written one per file (the Gateway as JSON text in
 // ruralz.yaml, yamlSafe), build src's Revision and render to the YAML
-// bytes yaml and to the same JSON bytes.
-func checkJSONForm(t *testing.T, tc *toolchain, env string, src *pipeline.Result, yaml []byte) {
+// bytes yaml and to the same JSON bytes. beside returns the Bundle of the
+// files it is given with what the source pins.
+func checkJSONForm(t *testing.T, tc *toolchain, env string, src *pipeline.Result, yaml []byte, beside func(map[string][]byte) memBundle) {
 	t.Helper()
 	js, ok := writeRendered(t, tc, src, render.FormatJSON)
 	if !ok {
@@ -198,7 +198,7 @@ func checkJSONForm(t *testing.T, tc *toolchain, env string, src *pipeline.Result
 	if err := json.Unmarshal(js, &items); err != nil {
 		t.Fatalf("render %q: the JSON form is no array: %v\n%s", env, err, js)
 	}
-	fsys := fstest.MapFS{}
+	files := map[string][]byte{}
 	for i, it := range items {
 		var head struct {
 			Kind string `json:"kind"`
@@ -206,13 +206,13 @@ func checkJSONForm(t *testing.T, tc *toolchain, env string, src *pipeline.Result
 		if err := json.Unmarshal(it, &head); err != nil {
 			t.Fatal(err)
 		}
-		name, data := fmt.Sprintf("b/r/%04d.json", i), bytes.Clone(it)
+		name, data := fmt.Sprintf("r/%04d.json", i), bytes.Clone(it)
 		if head.Kind == "Gateway" {
-			name, data = "b/"+loader.RootFile, yamlSafe(data)
+			name, data = loader.RootFile, yamlSafe(data)
 		}
-		fsys[name] = &fstest.MapFile{Data: append(data, '\n'), Mode: 0o600}
+		files[name] = append(data, '\n')
 	}
-	res := runRendered(t, tc, fsys, loader.Source{Path: "b"})
+	res := runRendered(t, tc, beside(files), bundleDir)
 	if res.Validated == nil || res.HasErrors() {
 		t.Fatalf("render %q: the JSON form's resources do not load:\n%s\n%s", env, texts(res.Diagnostics), js)
 	}

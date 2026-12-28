@@ -25,7 +25,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
-	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -75,7 +74,7 @@ func FuzzConversion(f *testing.F) {
 	addBetaSeeds(f)
 	f.Fuzz(func(t *testing.T, archive, envs []byte, seed uint64) {
 		tc, all := tools(t), versionTools(t)
-		m := newMemBundle(corpus.ParseArchive(archive).Files, envs)
+		m := newMemBundle(archive, envs)
 		renders := all.renders(t, m)
 		want := all.digests(t, m, renders)
 		if !slices.ContainsFunc(want, func(d string) bool { return d != "" }) {
@@ -87,7 +86,7 @@ func FuzzConversion(f *testing.F) {
 		}
 		check := func(name string, p *toolchain, files map[string][]byte) {
 			t.Helper()
-			if got := p.digests(t, m.withFiles(files), renders); !slices.Equal(got, want) {
+			if got := p.digests(t, m.withDocuments(t, src, files), renders); !slices.Equal(got, want) {
 				t.Fatalf("%s: the renders %q build %q, want %q\n%s", name, renders, got, want, dumpFiles(files))
 			}
 		}
@@ -98,7 +97,7 @@ func FuzzConversion(f *testing.F) {
 				t.Fatalf("converted to %s: %s\n%s", v, why, dumpFiles(files))
 			}
 			check("converted to "+v, all, files)
-			back, ok := all.parseSource(t, m.withFiles(files))
+			back, ok := all.parseSource(t, m.withDocuments(t, src, files))
 			if !ok {
 				t.Fatalf("the files in %s do not parse:\n%s", v, dumpFiles(files))
 			}
@@ -121,11 +120,11 @@ func addBetaSeeds(f *testing.F) {
 		return bytes.ReplaceAll(data, []byte(v1alpha1.APIVersion), []byte(v1beta1.APIVersion))
 	}
 	for i, s := range seeds(f) {
-		a := corpus.Archive{Comment: []byte(s.name + " in " + v1beta1.APIVersion + "\n")}
-		for _, file := range s.files {
-			a.Files = append(a.Files, corpus.File{Name: file.Name, Data: beta(file.Data)})
+		files := slices.Clone(s.files)
+		for j, file := range files {
+			files[j].Data = beta(file.Data)
 		}
-		f.Add(a.Format(), beta(s.envs), uint64(i)*7919)
+		f.Add(archiveOf(s.name+" in "+v1beta1.APIVersion, files), beta(s.envs), uint64(i)*7919)
 	}
 }
 
