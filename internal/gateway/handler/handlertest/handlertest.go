@@ -77,6 +77,9 @@ type Route struct {
 	// nil for none.
 	Decoder        snapshot.Decoder
 	Upgrade, Calls snapshot.Server
+	// Internal describes the internal requests its Policies make; nil for a
+	// Route that makes none.
+	Internal *snapshot.Internal
 	// Metrics are the Route's handles; nil records nothing.
 	Metrics *emit.RouteMetrics
 }
@@ -185,7 +188,7 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 			Index: int32(i), Name: r.Name, View: &expr.Route{Name: r.Name}, Listeners: r.Listeners,
 			Protocol: r.Protocol, Timeout: r.Timeout, StreamTimeout: r.StreamTimeout,
 			Forward: r.Forward, Decoder: r.Decoder, Upgrade: r.Upgrade, Calls: r.Calls, Redirect: r.Redirect, Mirrors: r.Mirrors,
-			Body: r.Body, Metrics: r.Metrics,
+			Internal: r.Internal, Body: r.Body, Metrics: r.Metrics,
 		}
 		if rt.Protocol == "" {
 			rt.Protocol = v1alpha1.UpstreamProtocolHTTP
@@ -392,6 +395,13 @@ func (t *Tracer) Decide(h http.Header, ratio float64, d *emit.Decision) {
 	d.Sampled = ratio >= 1
 }
 
+// DecideChild implements emit.Tracer: parent's trace and sampling, under the
+// next server span ID.
+func (t *Tracer) DecideChild(parent, d *emit.Decision) {
+	*d = emit.Decision{TraceID: parent.TraceID, ParentSpanID: parent.ServerSpanID, Sampled: parent.Sampled, TraceState: parent.TraceState}
+	binary.BigEndian.PutUint64(d.ServerSpanID[:], t.next.Add(1))
+}
+
 // parseTraceparent reads a version 00 traceparent.
 func parseTraceparent(v string) (tid [16]byte, sampled, ok bool) {
 	parts := strings.Split(v, "-")
@@ -406,7 +416,7 @@ func parseTraceparent(v string) (tid [16]byte, sampled, ok bool) {
 
 // StartServer implements emit.Tracer.
 func (t *Tracer) StartServer(ctx context.Context, d *emit.Decision, method string, a emit.ServerAttrs) (context.Context, emit.Span) {
-	return ctx, t.add(&Span{Kind: "server", Name: method, Server: a, Sampled: d.Sampled})
+	return ctx, t.add(&Span{Kind: "server", Name: method, Server: a, Sampled: d.Sampled, ID: d.ServerSpanID, Parent: d.ParentSpanID})
 }
 
 // StartRouteMatch implements emit.Tracer.
@@ -463,6 +473,8 @@ type Span struct {
 	Kind, Name string
 	Server     emit.ServerAttrs
 	Sampled    bool
+	// ID and Parent are the span IDs of a server span's decision.
+	ID, Parent [8]byte
 
 	mu     sync.Mutex
 	Attrs  map[string]string

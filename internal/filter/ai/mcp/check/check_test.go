@@ -32,7 +32,7 @@ func check(t *testing.T, cfg any) []string {
 	r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindPolicy, Name: "orders-mcp"}, Config: cfg}
 	var out []string
 	Check(r, func(p diag.Path) diag.Location { return diag.Location{File: p.String()} }, func(d diag.Diagnostic) {
-		if d.Code != CodeConfig || d.Severity != diag.SeverityError || d.Location.File != d.Path.String() || d.Resource == nil || d.Resource.Name != "orders-mcp" {
+		if d.Code != CodeConfig || d.Severity != diag.SeverityError || d.File != d.Path.String() || d.Resource == nil || d.Resource.Name != "orders-mcp" {
 			t.Errorf("Check reported %+v, want an %s error at its own path", d, CodeConfig)
 		}
 		out = append(out, strings.TrimPrefix(d.Path.String(), "spec.config.")+": "+d.Message)
@@ -102,7 +102,7 @@ func TestCheckSchemas(t *testing.T) {
 			if !slices.EqualFunc(got, tt.want, strings.HasPrefix) {
 				t.Errorf("Check =\n %s\nwant\n %s", strings.Join(got, "\n "), strings.Join(tt.want, "\n "))
 			}
-			err := Problem(cfg)
+			err := Problem(cfg, nil)
 			if len(tt.want) == 0 {
 				if err != nil {
 					t.Errorf("Problem = %v, want nil as Check accepts the config", err)
@@ -131,7 +131,7 @@ func TestCheckOrigins(t *testing.T) {
 	if got := check(t, cfg); !slices.Equal(got, want) {
 		t.Errorf("Check =\n %s\nwant\n %s", strings.Join(got, "\n "), strings.Join(want, "\n "))
 	}
-	if err := Problem(cfg); err == nil || !strings.Contains(err.Error(), "config."+want[0]) {
+	if err := Problem(cfg, nil); err == nil || !strings.Contains(err.Error(), "config."+want[0]) {
 		t.Errorf("Problem = %v, want the first finding", err)
 	}
 }

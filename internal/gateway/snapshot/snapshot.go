@@ -295,9 +295,26 @@ type Route struct {
 	// nil without (docs/architecture/09-traffic-management-and-resilience.md
 	// "Mirroring").
 	Mirrors []*Mirror
+	// Internal describes the internal requests the Filters of the Route make,
+	// the tool calls of an ai.mcp Policy; nil on a Route that makes none.
+	Internal *Internal
 	// Body says which bodies are gated or teed.
 	Body    BodyNeeds
 	Metrics *emit.RouteMetrics
+}
+
+// Internal describes the internal requests of a Route's Filters
+// (docs/architecture/03-data-plane.md "Internal requests").
+type Internal struct {
+	// Targets holds the header fields that authenticate the client to each
+	// Route such a request may be for, by the Route's name: Authorization and
+	// the config.header of its auth.api-key Policies, in canonical form. An
+	// internal request copies no other field of the client's request.
+	Targets map[string][]string
+	// Keep lists every field of Targets once. The handler keeps their values
+	// as the client sent them, since an auth Policy of the calling Route takes
+	// the credential it reads out of the request.
+	Keep []string
 }
 
 // Redirector answers the requests of a redirect Route; internal/gateway/redirect
@@ -536,6 +553,14 @@ type Outbound struct {
 	// Accept-Encoding: identity in place of the client's
 	// (BodyNeeds.Chunks).
 	Uncoded bool
+	// Withheld holds, by the name of a header field in canonical form, how
+	// many of its values, counted from the first, no Upstream may get: the
+	// credentials an internal request carries for the Policies of its Route
+	// alone (docs/architecture/06-ai-llm-gateway.md "MCP Server"). Every leg
+	// leaves them out of its outgoing request, before a Policy of its Upstream
+	// runs; a value after them is one a Policy of the Route added. nil
+	// withholds nothing.
+	Withheld map[string]int
 	// Hints relays the 103 Early Hints responses of a plain upstreams leg
 	// to the client before the final response; nil relays none, and a
 	// composition step never relays.

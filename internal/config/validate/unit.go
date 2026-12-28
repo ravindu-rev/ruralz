@@ -23,8 +23,10 @@ type unit struct {
 	f   *finder
 	// out numbers the resource's findings.
 	out sink
-	// secrets are the resource's secretRef uses in document order.
+	// secrets are the resource's secretRef uses in document order, and schemas
+	// the input schemas of its tools (Result).
 	secrets []hub.SecretUse
+	schemas []ToolSchema
 }
 
 // validate runs every per-resource rule of r: the schema walk (references

@@ -74,6 +74,8 @@ func (m *Manager) putOut(oh *outHeader) {
 //     behind a trusted proxy) written by oh's clientaddr.Writer, or, for a
 //     Response Cache replay (Outbound.Replay), none at all; a client
 //     without a User-Agent gets none from net/http either;
+//   - none of the credentials an internal request carries for its Route's own
+//     Policies (Outbound.Withheld);
 //   - the Outbound's Via entry after the Via entries the client sent
 //     (docs/architecture/07-multi-protocol.md "HTTP intermediary
 //     behavior");
@@ -91,6 +93,13 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 	h := oh.h
 	for k, vs := range x.Header() {
 		h[k] = vs[:len(vs):len(vs)]
+	}
+	for k, n := range ls.o.Withheld {
+		if vs := h[k]; len(vs) > n {
+			h[k] = vs[n:]
+		} else {
+			delete(h, k)
+		}
 	}
 	httpfield.StripHopByHop(h, httpfield.TowardUpstream)
 	if ls.o.Replay {

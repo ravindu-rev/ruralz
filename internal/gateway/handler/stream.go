@@ -118,7 +118,7 @@ func (st *state) openStream(ctx context.Context, u *snapshot.UpstreamResponse) *
 	if !st.enterShare() {
 		return st.nodeResponse(codeFull)
 	}
-	if st.route.Body.ResponseGate {
+	if st.gates() {
 		g := st.run.Gate(ctx, u)
 		st.chunks, st.passed = g.Stream, g.Passed
 		return g.Refused
@@ -312,7 +312,7 @@ func (st *state) endEarly(err error, frame func(stream.End) []byte) {
 		return
 	}
 	if errors.Is(err, errAway) {
-		e.Code, e.Retry = awayCode(stream.Reason(st.away.Load())), st.h.streams.Retry()
+		e.Code, e.Retry = awayCode(stream.Reason(st.away.Load())), st.h.streams.Retry() //nolint:gosec // G115: away holds a Reason.
 	}
 	st.problemDoc(e.Code, "", st.h.statusOf(e.Code))
 	e.Problem = st.scratch

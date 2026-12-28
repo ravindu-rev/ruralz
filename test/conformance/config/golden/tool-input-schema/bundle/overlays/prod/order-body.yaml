@@ -1,0 +1,16 @@
+# The schema of put_order follows the body schema of its Route, whose counts
+# take the captures in.
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: order-body
+spec:
+  config:
+    schema:
+      type: object
+      properties:
+        sku: {type: string, maxLength: 20}
+        note: {type: string}
+      required: [sku]
+      minProperties: 1
+      maxProperties: 2

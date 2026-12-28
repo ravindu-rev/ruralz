@@ -12,6 +12,7 @@ package hub
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -118,6 +119,24 @@ func NewBundle(rs []*Resource) *Bundle {
 		}
 	}
 	return b
+}
+
+// With returns a Bundle that holds rs in the place of b's resources of the same
+// identities; every other resource and the values of pinned content stay. b is
+// not changed.
+func (b *Bundle) With(rs ...*Resource) *Bundle {
+	given := make(map[ID]*Resource, len(rs))
+	for _, r := range rs {
+		given[r.ID] = r
+	}
+	out := *b
+	out.resources, out.byID = slices.Clone(b.resources), maps.Clone(b.byID)
+	for i, old := range out.resources {
+		if r, ok := given[old.ID]; ok {
+			out.resources[i], out.byID[r.ID] = r, r
+		}
+	}
+	return &out
 }
 
 // Resources returns every resource in canonical order.
@@ -341,28 +360,36 @@ const DestinationStateStore = "state-store"
 // spec.credentials there.
 type PolicyCheck func(r *Resource, loc func(diag.Path) diag.Location, add func(diag.Diagnostic))
 
-// ConfigSchemas compiles the JSON Schema of Plugin configSchemas: stage H
-// refuses a configSchema no Node compiles and checks each plugin Policy's
-// config against its Plugin's, with RZ-CFG-021. Each binary passes
+// ConfigSchemas compiles the JSON Schema documents that stage H reads beside
+// the Policy that holds them: a Plugin configSchema, of which it refuses one no
+// Node compiles and to which it holds the config of each plugin Policy
+// (RZ-CFG-021), and a body schema that inputSchemaFrom of an ai.mcp tool merges
+// with the captures of a path (RZ-CFG-005). Each binary passes
 // internal/filter/builtin/checks.ConfigSchemas(), which compiles under the
 // rules of validation.json-schema's schemas, so internal/config never
 // imports internal/filter. Implementations are safe for concurrent use.
 type ConfigSchemas interface {
-	// Compile compiles doc, a configSchema whose marked fields
-	// configschema.Waive set to true. It returns nil and the issues, at
-	// JSON Pointers into doc, when doc does not compile.
+	// Compile compiles doc, a body schema, or a configSchema whose marked
+	// fields configschema.Waive set to true. It returns nil and the issues,
+	// at JSON Pointers into doc, when doc does not compile.
 	Compile(doc map[string]any) (ConfigSchema, []SchemaIssue)
 }
 
-// ConfigSchema is a compiled configSchema, safe for concurrent use.
+// ConfigSchema is a compiled JSON Schema document, safe for concurrent use.
 type ConfigSchema interface {
 	// Validate validates v, a decoded config with json.Number numbers. On
 	// failure it returns the JSON Pointer, into the compiled document, of
 	// the keyword of the first failing leaf, "" for the root.
 	Validate(v any) (keywordLocation string, ok bool)
+	// Obstacle returns the JSON Pointer of a keyword that keeps the document,
+	// whose root describes objects, from taking the members names as further
+	// required properties: one that would judge them as members of what the
+	// document describes, or a reference that would ask for them elsewhere too.
+	// found is false when there is none.
+	Obstacle(names []string) (keywordLocation string, found bool)
 }
 
-// SchemaIssue is one reason a configSchema does not compile.
+// SchemaIssue is one reason a document does not compile.
 type SchemaIssue struct {
 	// Pointer is the RFC 6901 JSON Pointer of the offending location in
 	// the document; "" is the document itself.

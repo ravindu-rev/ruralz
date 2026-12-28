@@ -26,12 +26,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -51,7 +54,15 @@ const (
 	// shopRestBundle is the part of it a Node serves without Kubernetes or
 	// a Plugin (configuration model "REST example Bundle").
 	shopRestBundle = "shop-rest-bundle"
+	// mcpGatewayBundle, mcpServerBundle and a2aBundle are the Bundles of agent
+	// traffic (AI gateway "MCP and A2A example Bundles").
+	mcpGatewayBundle = "mcp-gateway-bundle"
+	mcpServerBundle  = "mcp-server-bundle"
+	a2aBundle        = "a2a-bundle"
 )
+
+// aiGatewayDoc shows the Bundles of agent traffic.
+const aiGatewayDoc = "docs/architecture/06-ai-llm-gateway.md"
 
 // exampleSource is one document section that shows files of examples/: a
 // name its captions give relative to a Bundle root is a file of dir.
@@ -64,6 +75,8 @@ func exampleSources() []exampleSource {
 	return []exampleSource{
 		{configModelDoc, "## Complete annotated example Bundle", shopBundle},
 		{configModelDoc, "## REST example Bundle", shopRestBundle},
+		// Its captions name each file from the repository root.
+		{aiGatewayDoc, "## MCP and A2A stance", mcpGatewayBundle},
 	}
 }
 
@@ -890,6 +903,46 @@ func TestExampleBundlesServed(t *testing.T) {
 	}
 	if got := secretProblems(shop); !slices.Equal(got, wantSecrets) {
 		t.Errorf("secretProblems(shop-bundle) =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantSecrets, "\n"))
+	}
+}
+
+// TestAgentBundlesServed checks that a Node which serves the milestone in
+// progress serves the Bundles of agent traffic in every render, with secretRefs
+// that need no Kubernetes. The Routes to an MCP server and to an A2A agent are
+// Routes like any other, so the release serves those two as well.
+func TestAgentBundlesServed(t *testing.T) {
+	s := mustSuite(t)
+	preview, err := pipeline.New(pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: s.cel,
+		Registry: registry.NewFor(milestone.Preview()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		bundle string
+		nodes  []*pipeline.Pipeline
+	}{
+		{mcpGatewayBundle, []*pipeline.Pipeline{s.node, preview}},
+		{a2aBundle, []*pipeline.Pipeline{s.node, preview}},
+		{mcpServerBundle, []*pipeline.Pipeline{preview}},
+	} {
+		renders := exampleRenders(t, s, tc.bundle)
+		for _, r := range sortedKeys(renders) {
+			res := renders[r]
+			for _, node := range tc.nodes {
+				ds, err := compile.Serve(node, res.Validated, res.Files)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(ds) > 0 {
+					t.Errorf("%s, render %s: a Node refuses\n%s", tc.bundle, r, texts(ds))
+				}
+			}
+			if ps := secretProblems(res); len(ps) > 0 {
+				t.Errorf("%s, render %s: secretRefs outside the limits of an example\n%s", tc.bundle, r, strings.Join(ps, "\n"))
+			}
+		}
 	}
 }
 

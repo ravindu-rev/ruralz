@@ -26,7 +26,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
-	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
@@ -142,6 +141,17 @@ type state struct {
 	guard   writeGuard
 	admitFn func(status int, h http.Header) bool
 
+	// caller is the request an internal request is made for, nil for a
+	// client's own, and only the name of the one Route that may answer it.
+	// internalFn is internal, made once, and kept holds the credentials of a
+	// request whose Route makes internal ones, as they arrived. lent holds
+	// those an internal request was given, the very values its header section
+	// had before a Policy ran.
+	caller     *state
+	only       string
+	internalFn func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
+	kept, lent http.Header
+
 	buf     []byte
 	scratch []byte
 	ev      tap.Event
@@ -150,7 +160,7 @@ type state struct {
 // newState returns a state for h; its hooks and its Call are made once.
 func newState(h *Handler) *state {
 	st := &state{h: h}
-	st.cancelFn, st.admitFn = st.cancelRoot, st.admit
+	st.cancelFn, st.admitFn, st.internalFn = st.cancelRoot, st.admit, st.internal
 	st.guard.clk, st.guard.cut = h.clk, st.cutWrites
 	st.call.st = st
 	return st
@@ -179,6 +189,9 @@ func (st *state) reset() {
 	st.upstream, st.endpoint, st.attempts, st.gwEnd, st.stream, st.upTrailer = "", "", 0, time.Time{}, nil, nil
 	st.proto, st.callIO, st.hijacked, st.endStatus, st.endSet = 0, nil, nil, 0, false
 	st.streaming = streaming{}
+	st.caller, st.only = nil, ""
+	clear(st.kept)
+	clear(st.lent)
 	clear(st.trailerKeys)
 	st.trailerKeys = st.trailerKeys[:0]
 	st.scratch = st.scratch[:0]
@@ -209,7 +222,10 @@ func (st *state) begin(w http.ResponseWriter, r *http.Request, conn Conn, start 
 	st.w, st.r, st.conn, st.start, st.cancel = w, r, conn, start, cancel
 	st.proto = protoIndex(r)
 	st.wallStart = h.wall.Now()
-	if conn != nil {
+	switch {
+	case st.caller != nil:
+		st.listenerName, st.stripe = st.caller.listenerName, st.caller.stripe
+	case conn != nil:
 		st.listenerName = conn.Listener()
 		// The sequence stands in for an HTTP/2 stream ID, which
 		// RequestStripe halves.
@@ -219,7 +235,7 @@ func (st *state) begin(w http.ResponseWriter, r *http.Request, conn Conn, start 
 	st.rec.RC, st.rec.Cancel = &st.rc, st.cancelFn
 	st.up.up.Reset(start)
 	st.reached.Store(false)
-	st.hints = r.ProtoAtLeast(1, 1)
+	st.hints = st.caller == nil && r.ProtoAtLeast(1, 1)
 	st.wmu.Lock()
 	st.gen++
 	st.committed, st.done = false, false
@@ -348,7 +364,11 @@ func (h *Handler) listenerMetrics(conn Conn, l *snapshot.Listener) *emit.Listene
 // the matched Route.
 func (st *state) handle(ctx context.Context) {
 	h, r, snap := st.h, st.r, st.snap
-	st.view = h.viewOf(snap)
+	if c := st.caller; c != nil {
+		st.view = c.view
+	} else {
+		st.view = h.viewOf(snap)
+	}
 	st.lis = listenerOf(snap, st.listenerName)
 	st.lm = h.listenerMetrics(st.conn, st.lis)
 	st.lm.Active.Add(st.stripe, 1)
@@ -358,7 +378,7 @@ func (st *state) handle(ctx context.Context) {
 		st.scheme = "https"
 	}
 
-	h.tracer.Decide(r.Header, snap.Gateway.TraceSampling, &st.decision)
+	st.decide()
 	sctx, span := h.tracer.StartServer(ctx, &st.decision, r.Method, emit.ServerAttrs{
 		Listener: st.listenerName, Scheme: st.scheme, Host: r.Host, Path: routematch.RequestPath(r.URL),
 		UserAgent: r.Header.Get("User-Agent"), Protocol: protoLabel(st.proto), Port: listenerPort(st.lis),
@@ -373,10 +393,15 @@ func (st *state) handle(ctx context.Context) {
 	st.src = st.source()
 	x := h.pool.Get()
 	st.x = x
-	x.Begin(r, &exchange.Start{
+	begin := exchange.Start{
 		TraceID: st.decision.TraceID, Time: st.start, Listener: st.listenerName, Scheme: st.scheme,
 		Path: st.path, Source: st.src, TLS: st.connTLS(), Stripe: st.stripe, Limits: snap.Gateway.Limits,
-	})
+		Made: st.caller != nil,
+	}
+	if !begin.Made {
+		begin.Internal = st.internalFn
+	}
+	x.Begin(r, &begin)
 	st.up.gw = x.Timer()
 	if code := st.harden(); code != "" {
 		st.preRouting(sctx, code)
@@ -396,6 +421,9 @@ func (st *state) handle(ctx context.Context) {
 	}
 	_, mspan := h.tracer.StartRouteMatch(sctx)
 	res := router.Match(x.MatchRequest(), x.ParamBuf())
+	if st.elsewhere(&res) {
+		res = snapshot.MatchResult{Route: -1}
+	}
 	routeName := unmatchedRoute
 	if res.Err == nil && res.Route >= 0 && int(res.Route) < len(snap.Routes) {
 		routeName = snap.Routes[res.Route].Name
@@ -444,8 +472,12 @@ func normalizePath(r *http.Request) (path, code string) {
 }
 
 // source returns the client address after trusted-proxy and PROXY v2
-// handling (internal/clientaddr) with the snapshot's trusted proxies.
+// handling (internal/clientaddr) with the snapshot's trusted proxies; an
+// internal request has that of the request it is made for.
 func (st *state) source() filter.Source {
+	if c := st.caller; c != nil {
+		return c.src
+	}
 	var peer netip.AddrPort
 	if st.conn != nil {
 		peer = st.conn.Peer()
@@ -477,7 +509,7 @@ func (st *state) connTLS() *filter.ConnTLS {
 func (st *state) extendDeadlines(t time.Time) bool {
 	st.rec.Mu.Lock()
 	defer st.rec.Mu.Unlock()
-	if st.rec.Ended != snapshot.EndNone {
+	if st.endReason() != snapshot.EndNone {
 		return false
 	}
 	wt := st.wallStart.Add(t.Sub(st.start))
@@ -507,22 +539,40 @@ func (st *state) ended(ctx context.Context) {
 
 // endCode returns the code of the end reason the ending protocol set.
 func (st *state) endCode() string {
-	st.rec.Mu.Lock()
-	defer st.rec.Mu.Unlock()
-	if c := retire.Code(st.rec.Ended); c != "" {
+	if c := st.endedCode(); c != "" {
 		return c
 	}
 	return codeDrain
+}
+
+// endReason returns why the ending protocol ended the request, EndNone while
+// it has not; the caller holds rec.Mu. An internal request is not pinned
+// itself: it ends with the request it is made for, whose pin holds the
+// snapshot for both.
+func (st *state) endReason() snapshot.EndReason {
+	c := st.caller
+	if c == nil {
+		return st.rec.Ended
+	}
+	c.rec.Mu.Lock()
+	defer c.rec.Mu.Unlock()
+	return c.rec.Ended
 }
 
 // preRouting answers a request before or at routing: RZ-RT-001, RZ-RT-002,
 // RZ-RT-006 or RZ-RT-017. No Filter Chain runs; the response gets a 5 s
 // write deadline through the pre-routing limiter, which aborts the request
 // without writing past its bound, and the request still gets an access
-// record, selected by the snapshot's accessLog.when, and a /tap event.
+// record, selected by the snapshot's accessLog.when, and a /tap event. The
+// answer to an internal request goes to no client, so nothing bounds its
+// write.
 func (st *state) preRouting(ctx context.Context, code string) {
 	st.x.SetGenerated(st.nodeResponse(code))
-	st.h.pre.Do(&st.rc, func() { st.commitBare(code) })
+	if st.caller != nil {
+		st.commitBare(code)
+	} else {
+		st.h.pre.Do(&st.rc, func() { st.commitBare(code) })
+	}
 	st.finish(ctx)
 }
 
@@ -542,10 +592,19 @@ func (st *state) proxy(ctx context.Context, rt *snapshot.Route) {
 	h, x := st.h, st.x
 	st.route = rt
 	st.deadline = st.start.Add(rt.Timeout)
+	if c := st.caller; c != nil && c.deadline.Before(st.deadline) {
+		st.deadline = c.deadline
+	}
 	st.armDeadline(rt.Timeout)
 	if !st.extendDeadlines(st.deadline.Add(RouteGrace)) {
 		st.respondEnded(ctx)
 		return
+	}
+	if rt.Internal != nil {
+		st.keep(rt.Internal.Keep)
+	}
+	if st.caller != nil {
+		st.lend()
 	}
 	st.run = h.exec.Begin(x, &rt.Chain, storeOf(st.snap))
 	// A request the Route serves in no way is rejected after the match and
@@ -751,17 +810,28 @@ func (st *state) outbound() *snapshot.Outbound {
 	o := st.x.Outbound()
 	o.Trace, o.Deadline, o.Hooks, o.Via = &st.decision, st.deadline, st.run, viaEntry(st.r)
 	o.Excluder, o.Reached = &st.up, &st.reached
+	if st.caller != nil {
+		// The Node itself reads the response, and the credentials the request
+		// carries are for the Policies that ran.
+		o.Uncoded, o.Withheld = true, st.withheld()
+	}
 	return o
 }
 
 // forward runs the Route's Forwarder after the request Phases and makes
 // its outcome the client response onResponse runs on; it returns the kind
-// of that response. A Route that forwards nothing has a Policy that answers
-// every request, so one that gets here is a fault.
+// of that response. A Route that forwards nothing is an MCP Server, whose
+// ai.mcp Policy answers every request it runs on, so one that gets here is one
+// that the Policy's when keeps from the server: 403. On any other Route it is a
+// fault.
 func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.ResponseKind {
 	x := st.x
 	if rt.Forward == nil {
-		x.SetGenerated(st.nodeResponse(codeFault))
+		res := st.nodeResponse(codeFault)
+		if rt.Internal != nil {
+			res.Status, res.Code = http.StatusForbidden, codeUnserved
+		}
+		x.SetGenerated(res)
 		return executor.ResponseGenerated
 	}
 	o := st.outbound()
@@ -857,7 +927,7 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 	}
 	x.SetResponse(u)
 	st.stream, st.upTrailer = u.Body, u.Trailer
-	if !st.route.Body.ResponseGate {
+	if !st.gates() {
 		return executor.ResponseUpstream
 	}
 	err := x.GateResponse(ctx)
@@ -874,6 +944,11 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 	x.SetGenerated(st.nodeResponse(code))
 	return kindOf(code)
 }
+
+// gates reports whether the response of the request's leg is read whole before
+// the response Phases run: where a Policy of the Route reads it so, and for an
+// internal request, whose caller gets it whole.
+func (st *state) gates() bool { return st.caller != nil || st.route.Body.ResponseGate }
 
 // redirectTo returns a redirect Route's answer, the response onResponse
 // runs on: the redirect status with the Location r builds from the
@@ -971,7 +1046,7 @@ func (st *state) clientGone() bool {
 	}
 	st.rec.Mu.Lock()
 	defer st.rec.Mu.Unlock()
-	return st.rec.Ended == snapshot.EndNone
+	return st.endReason() == snapshot.EndNone
 }
 
 // kindOf returns the kind of a Node-generated response with code: an

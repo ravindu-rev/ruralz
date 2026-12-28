@@ -209,6 +209,8 @@ type nopTracer struct{}
 
 func (nopTracer) Decide(http.Header, float64, *emit.Decision) {}
 
+func (nopTracer) DecideChild(_, _ *emit.Decision) {}
+
 func (nopTracer) StartServer(ctx context.Context, _ *emit.Decision, _ string, _ emit.ServerAttrs) (context.Context, emit.Span) {
 	return ctx, nopSpan{}
 }

@@ -4,7 +4,6 @@
 package validate
 
 import (
-	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/mcpschema"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -21,11 +21,13 @@ import (
 // (docs/architecture/06-ai-llm-gateway.md "MCP Server"): one that a request
 // matches on its headers alone and that can serve a tool (RZ-CFG-060), a
 // method the Route allows, and a body schema that inputSchemaFrom can merge
-// with the captures of its path (both RZ-CFG-005). The tool schemas the
-// Policy writes itself are the injected check's.
+// with the captures of its path (both RZ-CFG-005). It records the schema that
+// inputSchemaFrom stands for (Result.ToolSchemas). The tool schemas the Policy
+// writes itself are the injected check's.
 func (u *unit) mcpTools(cfg *v1alpha1.AIMCPConfig) {
 	c := toolCheck{u: u, bodies: map[string]*bodySchema{}}
 	c.listeners = u.servedOn(u.ix.mcpRoutes[u.r.Name])
+	stop := u.ix.schemaStop
 	for i := range cfg.Tools {
 		u.w.charge(1)
 		t := &cfg.Tools[i]
@@ -40,8 +42,19 @@ func (u *unit) mcpTools(cfg *v1alpha1.AIMCPConfig) {
 		at := specPath(diag.Field("config"), diag.Field("tools"), diag.Keyed("name", t.Name))
 		c.route(at.Append(diag.Field("route")), r, &rt.Spec)
 		c.method(at.Append(diag.Field("method")), t, r, &rt.Spec)
-		if t.InputSchemaFrom == v1alpha1.MCPSchemaSourceOpenAPI {
-			c.body(at.Append(diag.Field("inputSchemaFrom")), r, &rt.Spec)
+		if t.InputSchemaFrom != v1alpha1.MCPSchemaSourceOpenAPI {
+			continue
+		}
+		from := at.Append(diag.Field("inputSchemaFrom"))
+		if past, here := stop.reached(u.idx, i); here {
+			u.report(CodeLimit, from, "the input schemas that inputSchemaFrom stands for, up to this tool, have "+strconv.FormatInt(stop.bytes, 10)+
+				" bytes, which passes the limit of "+strconv.FormatInt(u.v.maxContent, 10)+" bytes of the canonical form", "", nil)
+			continue
+		} else if past {
+			continue
+		}
+		if s := c.schema(from, r, &rt.Spec); s != nil {
+			u.schemas = append(u.schemas, ToolSchema{Policy: u.r.Name, Tool: t.Name, Schema: s})
 		}
 	}
 }
@@ -58,6 +71,44 @@ type toolCheck struct {
 
 // servedListener is a listener on which an MCP Route serves its tools.
 type servedListener struct{ listener, route string }
+
+// hostGate holds the hostnames of a listener; nil admits every host.
+type hostGate = routematch.HostTable[struct{}]
+
+// hostGates returns the hostnames of each of the listeners that bounds its
+// Routes by some. One that is no host pattern has a finding of its own.
+func hostGates(listeners []v1alpha1.Listener, w *work) map[string]*hostGate {
+	out := map[string]*hostGate{}
+	for i := range listeners {
+		l := &listeners[i]
+		if _, dup := out[l.Name]; dup || len(l.Hostnames) == 0 {
+			continue
+		}
+		g := new(hostGate)
+		for _, h := range l.Hostnames {
+			w.charge(1)
+			if p, err := routematch.ParseHostPattern(h); err == nil {
+				g.Entry(p)
+			}
+		}
+		out[l.Name] = g
+	}
+	return out
+}
+
+// admits reports whether the listener takes requests for host.
+func (ix *bundleIndex) admits(listener, host string) bool {
+	g := ix.hostGates[listener]
+	if g == nil {
+		return true
+	}
+	in := false
+	g.Lookup(routematch.NormalizeHost(host), func(routematch.HostPattern, *struct{}) bool {
+		in = true
+		return false
+	})
+	return in
+}
 
 // servedOn returns the listeners the Routes routes are on, in the order of
 // the Gateway: a Route without listeners is on every one.
@@ -99,9 +150,14 @@ func (c *toolCheck) route(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec)
 			[]diag.Related{{Location: u.in(r, specPath(field...)), Message: "declared in"}})
 	}
 	if len(sp.Listeners) > 0 {
+		on := make(map[string]bool, len(sp.Listeners))
+		for _, l := range sp.Listeners {
+			u.w.charge(1)
+			on[l] = true
+		}
 		for _, l := range c.listeners {
 			u.w.charge(1)
-			if !slices.Contains(sp.Listeners, l.listener) {
+			if !on[l.listener] {
 				refuse("it is not on listener "+quote(l.listener)+", where Route "+quote(l.route)+" serves the tool",
 					"list every listener of the MCP Route, or none", diag.Field("listeners"))
 				break
@@ -110,8 +166,17 @@ func (c *toolCheck) route(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec)
 	}
 	m := &sp.Match
 	match := diag.Field("match")
-	if !slices.ContainsFunc(m.Hosts, func(h string) bool { return !strings.HasPrefix(h, "*.") }) {
+	if i := slices.IndexFunc(m.Hosts, func(h string) bool { return !strings.HasPrefix(h, "*.") }); i < 0 {
 		refuse(`match.hosts has no entry without "*.", and a call names one host`, "add a host name to match.hosts", match, diag.Field("hosts"))
+	} else {
+		for _, l := range c.listeners {
+			u.w.charge(1)
+			if !u.ix.admits(l.listener, m.Hosts[i]) {
+				refuse("a call names the host "+quote(m.Hosts[i])+", which is not among the hostnames of listener "+quote(l.listener)+", where Route "+quote(l.route)+" serves the tool",
+					`the host of a call is the first entry of match.hosts without "*.", in byte order`, match, diag.Field("hosts"))
+				break
+			}
+		}
 	}
 	if m.Path == nil || (m.Path.Exact == "" && m.Path.Template == "") {
 		refuse("match.path is neither exact nor a template, and a call has one path", "match the Route with path.exact or path.template", match, diag.Field("path"))
@@ -180,77 +245,146 @@ func (c *toolCheck) method(at diag.Path, t *v1alpha1.MCPTool, r *hub.Resource, s
 // validation.json-schema Policy.
 type bodySchema struct {
 	policy *hub.Resource
-	// doc is the decoded schema.
-	doc any
+	// node is the schema, and doc its decoded value.
+	node *tree.Node
+	doc  any
 	// faults are the x-mcp-header annotations in it that MCP forbids.
 	faults []mcpschema.Fault
+	// compiled is the schema as a Node compiles it, nil without a compiler;
+	// broken is set for one that no Node compiles, a finding of its own Policy.
+	compiled hub.ConfigSchema
+	broken   bool
 }
 
-// bodyOf returns the body schema of the Route whose policies are refs, that
-// of the one validation.json-schema Policy it attaches; nil without one or
-// for one that does not decode, the finding of an earlier stage.
-func (c *toolCheck) bodyOf(refs []v1alpha1.PolicyRef) *bodySchema {
+// bodyPolicy returns the validation.json-schema Policy among refs, the Policies
+// of a Route, with its config: at most one, as each takes the slot of its type.
+// It returns nil without one, and for one that does not decode, the finding of
+// an earlier stage.
+func (ix *bundleIndex) bodyPolicy(refs []v1alpha1.PolicyRef, w *work) (*hub.Resource, *v1alpha1.ValidationJSONSchemaConfig) {
 	for _, ref := range refs {
-		c.u.w.charge(1)
-		if b, read := c.bodies[ref.Name]; read {
-			if b == nil {
-				continue
-			}
-			return b
-		}
-		r, _ := c.u.ix.lookup(v1alpha1.KindPolicy, ref.Name)
-		var b *bodySchema
-		if r != nil {
+		w.charge(1)
+		if r, ok := ix.lookup(v1alpha1.KindPolicy, ref.Name); ok {
 			if cfg, ok := r.Config.(*v1alpha1.ValidationJSONSchemaConfig); ok && cfg != nil {
-				var doc any
-				c.u.w.charge(len(cfg.Schema) / 64)
-				if json.Unmarshal(cfg.Schema, &doc) == nil {
-					_, faults := mcpschema.Params(doc)
-					b = &bodySchema{policy: r, doc: doc, faults: faults}
-				}
+				return r, cfg
 			}
-		}
-		c.bodies[ref.Name] = b
-		if b != nil {
-			return b
 		}
 	}
-	return nil
+	return nil, nil
 }
 
-// body checks that inputSchemaFrom can build the schema of a tool from its
-// Route: one required property per template capture beside the properties
-// of the body schema, whose root is of type object and has no property
-// named like a capture, and whose x-mcp-header annotations a client takes.
-func (c *toolCheck) body(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec) {
+// bodyOf returns the body schema of the Route whose policies are refs, nil for
+// a Route without one.
+func (c *toolCheck) bodyOf(refs []v1alpha1.PolicyRef) *bodySchema {
+	r, cfg := c.u.ix.bodyPolicy(refs, c.u.w)
+	if r == nil {
+		return nil
+	}
+	b, read := c.bodies[r.Name]
+	if !read {
+		if n, ok := r.Tree.At(schemaPath()); ok {
+			c.u.w.charge(len(cfg.Schema) / 64)
+			b = c.read(r, n)
+		}
+		c.bodies[r.Name] = b
+	}
+	return b
+}
+
+// read returns the body schema n of the Policy r.
+func (c *toolCheck) read(r *hub.Resource, n *tree.Node) *bodySchema {
+	b := &bodySchema{policy: r, node: n, doc: n.JSONValue()}
+	_, b.faults = mcpschema.Params(b.doc)
+	doc, ok := b.doc.(map[string]any)
+	if !ok || c.u.v.schemas == nil {
+		return b
+	}
+	s, issues := c.u.v.schemas.Compile(doc)
+	b.compiled, b.broken = s, len(issues) > 0
+	return b
+}
+
+// schemaPath is the path of the schema of a validation.json-schema Policy.
+func schemaPath() diag.Path { return specPath(diag.Field("config"), diag.Field("schema")) }
+
+// schema returns the schema that inputSchemaFrom, at the path at, builds for a
+// tool from its Route r: one required property per capture of the path beside
+// the properties of the Route's body schema. It returns nil for a body schema
+// that it cannot merge with them, which it reports: one whose root is not of type
+// object, that would judge a capture as a member of the body, that no Node
+// compiles with the captures, or whose x-mcp-header annotations no client takes.
+func (c *toolCheck) schema(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec) *tree.Node {
+	captures := captureNames(sp.Match.Path, c.u.w)
 	b := c.bodyOf(sp.Policies)
 	if b == nil {
-		return
+		s, _ := inputSchema(nil, captures)
+		return s
 	}
-	u := c.u
-	schema := specPath(diag.Field("config"), diag.Field("schema"))
+	u, refused := c.u, false
 	what := "the body schema of Route " + quote(r.Name) + " (Policy " + quote(b.policy.Name) + ") "
-	const hint = "write the tool's inputSchema, or change the body schema"
-	refuse := func(why string, in diag.Path) {
-		u.report(CodeSchema, at, what+why, hint, []diag.Related{{Location: u.in(b.policy, schema.Append(in...)), Message: "declared in"}})
+	refuse := func(why, pointer string) {
+		refused = true
+		u.report(CodeSchema, at, what+why, "write the tool's inputSchema, or change the body schema",
+			[]diag.Related{{Location: u.in(b.policy, schemaPath().Append(diag.PointerPath(b.doc, pointer)...)), Message: "declared in"}})
 	}
 	if !mcpschema.IsObject(b.doc) {
-		refuse("has a root that is not type: object, which the input schema of a tool needs", nil)
-		return
+		refuse("has a root that is not type: object, which the input schema of a tool needs", "")
+		return nil
 	}
-	if p := sp.Match.Path; p != nil && p.Template != "" {
-		if t, err := routematch.ParseTemplate(p.Template); err == nil {
-			doc, _ := b.doc.(map[string]any)
-			properties, _ := doc["properties"].(map[string]any)
-			for _, s := range t.Segments {
-				u.w.charge(1)
-				if _, clash := properties[s.Param]; clash && s.Param != "" {
-					refuse("has a property "+quote(s.Param)+" named like a capture of match.path", diag.Path{diag.Field("properties"), diag.Field(s.Param)})
-				}
+	if properties, ok := b.node.Get("properties"); ok {
+		captured := make(map[string]bool, len(captures))
+		for _, name := range captures {
+			captured[name] = true
+		}
+		for i := range properties.Members {
+			u.w.charge(1)
+			if name := properties.Members[i].Key; captured[name] {
+				refuse("has a property "+quote(name)+" named like a capture of match.path", "/properties/"+name)
 			}
 		}
 	}
 	for _, f := range b.faults {
-		refuse("has an "+mcpschema.Annotation+" annotation MCP forbids at "+clip(f.Pointer)+": "+f.Reason, diag.PointerPath(b.doc, f.Pointer))
+		refuse("has an "+mcpschema.Annotation+" annotation MCP forbids at "+clip(f.Pointer)+": "+f.Reason, f.Pointer)
 	}
+	if refused || b.broken {
+		return nil
+	}
+	if b.compiled != nil && len(captures) > 0 {
+		if pointer, found := b.compiled.Obstacle(captures); found {
+			refuse("cannot take the captures of match.path as further properties, because of its keyword "+clip(pointer), pointer)
+			return nil
+		}
+	}
+	s, count := inputSchema(b.node, captures)
+	if count != "" {
+		refuse("has a "+count+" too large to count the captures of match.path", "/"+count)
+		return nil
+	}
+	if doc, ok := s.JSONValue().(map[string]any); ok && u.v.schemas != nil && len(captures) > 0 {
+		// The captures may take a schema past a limit.
+		if _, issues := u.v.schemas.Compile(doc); len(issues) > 0 {
+			refuse("does not compile with the captures of match.path: "+issues[0].Message, "")
+			return nil
+		}
+	}
+	return s
+}
+
+// captureNames returns the names of the captures of the path a Route matches, in
+// its order.
+func captureNames(p *v1alpha1.PathMatch, w *work) []string {
+	if p == nil || p.Template == "" {
+		return nil
+	}
+	t, err := routematch.ParseTemplate(p.Template)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, s := range t.Segments {
+		w.charge(1)
+		if s.Param != "" {
+			out = append(out, s.Param)
+		}
+	}
+	return out
 }

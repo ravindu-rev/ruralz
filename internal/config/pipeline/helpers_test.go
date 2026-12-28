@@ -82,10 +82,12 @@ func (acceptSchemas) Compile(map[string]any) (hub.ConfigSchema, []hub.SchemaIssu
 	return acceptSchema{}, nil
 }
 
-// acceptSchema accepts every value.
+// acceptSchema accepts every value and takes every member.
 type acceptSchema struct{}
 
 func (acceptSchema) Validate(any) (string, bool) { return "", true }
+
+func (acceptSchema) Obstacle([]string) (string, bool) { return "", false }
 
 // gatewayDoc is ruralz.yaml of the test Bundles: one http listener.
 const gatewayDoc = `apiVersion: ruralz/v1alpha1

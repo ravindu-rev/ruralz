@@ -215,7 +215,8 @@ apiVersion: ruralz/v1alpha1
 kind: Route
 metadata: {name: order-%05[1]d}
 spec:
-  match: {hosts: ["orders-%05[1]d.example"], methods: [GET], path: {exact: /order}}
+  match: {hosts: ["orders-%05[1]d.shop.example"], methods: [PUT], path: {template: "/orders/{orderId}"}}
+  policies: [{name: order-body}]
   upstreams: [{name: orders}]
 `, i)
 		}
@@ -225,10 +226,15 @@ spec:
 		}
 		b.WriteString(`---
 apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: order-body}
+spec: {type: validation.json-schema, config: {schema: {type: object, properties: {note: {type: string}}}}}
+---
+apiVersion: ruralz/v1alpha1
 kind: Route
 metadata: {name: mcp}
 spec:
-  match: {hosts: ["mcp.example"], methods: [POST], path: {exact: /mcp}}
+  match: {hosts: ["mcp.shop.example"], methods: [POST], path: {exact: /mcp}}
   policies: [{name: tools}]
 `)
 		files["scale.yaml"] = b.String()

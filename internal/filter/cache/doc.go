@@ -16,7 +16,8 @@
 // admission. [URIDigest] gives U from the request as it arrived, its
 // query's escapes normalized; [PartitionDigest] gives P from the Route
 // name and the partition value: config.key's result, else the principal
-// of an authenticated request, else "". [Names] is a stored response's
+// of an authenticated request, else "". Requests the Node makes for a
+// Filter have partitions of their own. [Names] is a stored response's
 // Vary names, the partition's n, and [Variant] the variant digest V of a
 // request under them; V is computed from the names the Node last learned
 // for the URI, kept in an LRU of [MaxLearnedURIs] URIs (65,536, target).

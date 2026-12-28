@@ -226,8 +226,12 @@ type Exchange struct {
 	RouteMetricsV *emit.RouteMetrics
 	// PolicyName names the calling Policy in the Charges it makes.
 	PolicyName string
+	// InternalFn answers the internal requests of the Filter under test; nil
+	// makes Internal unavailable, as in an internal request itself.
+	InternalFn func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
 
 	// Effects recorded by the Filter under test.
+	Internals   []filter.InternalRequest
 	Replaced    *filter.Response
 	RateLimits  []filter.RateLimitField
 	CacheResult string
@@ -404,6 +408,16 @@ func (x *Exchange) RouteMetrics() *emit.RouteMetrics {
 		x.RouteMetricsV = &emit.RouteMetrics{}
 	}
 	return x.RouteMetricsV
+}
+
+// Internal implements filter.Exchange: it records q in Internals and answers
+// it with InternalFn.
+func (x *Exchange) Internal(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error) {
+	if x.InternalFn == nil {
+		return nil, filter.ErrNotAvailable
+	}
+	x.Internals = append(x.Internals, *q)
+	return x.InternalFn(ctx, q)
 }
 
 // Store is a scriptable statestore.Store that counts round trips. With a

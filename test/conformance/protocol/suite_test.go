@@ -41,6 +41,11 @@
 // last one. Streams run on every pairing as above, the ends the Node gives
 // them on every client protocol.
 //
+// Agent traffic: docs/architecture/06-ai-llm-gateway.md "MCP and A2A stance"
+// and "MCP Server", on the example Bundles those sections show and on one of the
+// suite's own, with internal/testkit/mcpclient as the MCP client and with
+// servers and agents of the suite behind the Node.
+//
 // Phase mapping: the HTTP and SSE columns of
 // docs/architecture/07-multi-protocol.md "Filter Chain applicability per
 // protocol", read from the ruralz.filter spans an OTLP sink receives and the

@@ -65,8 +65,28 @@ func TestReceived(t *testing.T) {
 	chunked.ContentLength, chunked.Body = -1, io.NopCloser(strings.NewReader("x"))
 	y := f.begin(chunked)
 	defer f.pool.Put(y)
-	if got := y.Exchange().Received().ContentLength; got != -1 {
-		t.Fatalf("Received().ContentLength of a chunked body = %d, want -1", got)
+	if got := y.Exchange().Received(); got.ContentLength != -1 || got.Internal {
+		t.Fatalf("Received() of a chunked body = %+v, want the length -1 and no internal request", got)
+	}
+}
+
+func TestReceivedInternal(t *testing.T) {
+	// Received tells an internal request from a client's, on its legs too, and
+	// the next request of the pooled state is a client's again.
+	f := newFixture(t)
+	x := f.pool.Get()
+	s := start("/orders")
+	s.Made = true
+	x.Begin(serverRequest(http.MethodGet, "/orders", "", nil), s)
+	x.SetRoute(testRoute("orders", snapshot.BodyNeeds{}), nil)
+	l := x.Leg("orders", "")
+	if !x.Exchange().Received().Internal || !l.Exchange().Received().Internal {
+		t.Errorf("Received().Internal = %t, on a leg %t, want both", x.Exchange().Received().Internal, l.Exchange().Received().Internal)
+	}
+	l.Release()
+	f.pool.Put(x)
+	if x.made {
+		t.Error("the pooled state is still that of an internal request")
 	}
 }
 

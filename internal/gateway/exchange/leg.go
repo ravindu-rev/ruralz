@@ -919,3 +919,8 @@ func (v *legView) RouteMetrics() *emit.RouteMetrics {
 	}
 	return &v.l.pool.noop
 }
+
+// Internal implements filter.Exchange: filter.ErrNotAvailable on a leg.
+func (*legView) Internal(context.Context, *filter.InternalRequest) (*filter.InternalResponse, error) {
+	return nil, filter.ErrNotAvailable
+}

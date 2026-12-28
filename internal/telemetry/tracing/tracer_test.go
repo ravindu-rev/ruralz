@@ -145,6 +145,63 @@ func TestDecideCaps(t *testing.T) {
 	}
 }
 
+// TestDecideChild covers the decision of a request the Node makes for another
+// one (docs/architecture/03-data-plane.md "Internal requests"): it stays in
+// that one's trace with its tracestate and its sampling, takes no turn at a
+// cap, however many there are, and its server span is a child of that one's,
+// whether the trace began at the Node or came from a client.
+func TestDecideChild(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		client  http.Header
+		ratio   float64
+		sampled bool
+	}{
+		{"root", nil, 1, true},
+		{"client's trace", header(HeaderTraceparent, tpSampled, HeaderTracestate, "congo=t61rcWkgMzE"), 0, true},
+		{"unsampled root", nil, 0, false},
+		{"unsampled client's trace", header(HeaderTraceparent, tpUnsampled), 1, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var c testCounters
+			tr, mem := newMemTracer(t, Options{Clock: clocktest.New(time.Unix(1_700_000_000, 0)), Counters: c.wire(), RootPerSecond: 1, ParentPerSecond: 1})
+			var parent, d emit.Decision
+			tr.Decide(tt.client, tt.ratio, &parent)
+			if parent.Sampled != tt.sampled {
+				t.Fatalf("parent sampled = %t, want %t", parent.Sampled, tt.sampled)
+			}
+			ctx, server := tr.StartServer(t.Context(), &parent, http.MethodPost, emit.ServerAttrs{})
+			ids := map[[8]byte]bool{{}: true, parent.ServerSpanID: true}
+			for range 3 {
+				tr.DecideChild(&parent, &d)
+				want := emit.Decision{TraceID: parent.TraceID, ParentSpanID: parent.ServerSpanID, ServerSpanID: d.ServerSpanID, Sampled: tt.sampled, TraceState: parent.TraceState}
+				if d != want || ids[d.ServerSpanID] {
+					t.Fatalf("DecideChild = %+v, want %+v with a new server span ID", d, want)
+				}
+				ids[d.ServerSpanID] = true
+			}
+			if root, client := c.root.Load(), c.parent.Load(); root != 0 || client != 0 {
+				t.Errorf("unsampled by a cap = %d roots, %d parents; want none", root, client)
+			}
+			_, child := tr.StartServer(ctx, &d, http.MethodGet, emit.ServerAttrs{})
+			child.End(http.StatusOK, "", "")
+			server.End(http.StatusOK, "", "")
+			spans := flushed(t.Context(), t, tr, mem)
+			if !tt.sampled {
+				if len(spans) != 0 {
+					t.Fatalf("%d spans of an unsampled trace, want none", len(spans))
+				}
+				return
+			}
+			got, _ := byName(spans, http.MethodGet)
+			if len(spans) != 2 || got.SpanContext.SpanID() != d.ServerSpanID || got.SpanContext.TraceID() != parent.TraceID ||
+				got.Parent.SpanID() != parent.ServerSpanID || got.Parent.IsRemote() {
+				t.Errorf("span %v under %v of %d, want %x under the local span %x", got.SpanContext, got.Parent, len(spans), d.ServerSpanID, parent.ServerSpanID)
+			}
+		})
+	}
+}
+
 // TestInject covers injection into an upstream leg: the parent ID and
 // flags of the new traceparent, the tracestate, and the client values it
 // replaces or removes.

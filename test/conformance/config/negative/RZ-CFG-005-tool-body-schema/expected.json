@@ -1,0 +1,32 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 61,
+    "column": 26,
+    "resource": {
+      "kind": "Policy",
+      "name": "shop-tools"
+    },
+    "path": [
+      "spec",
+      "config",
+      "tools",
+      {
+        "name": "put_order"
+      },
+      "inputSchemaFrom"
+    ],
+    "message": "the body schema of Route \"orders\" (Policy \"order-body\") cannot take the captures of match.path as further properties, because of its keyword /allOf/0/additionalProperties",
+    "hint": "write the tool's inputSchema, or change the body schema",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 33,
+        "column": 51,
+        "message": "declared in"
+      }
+    ]
+  }
+]

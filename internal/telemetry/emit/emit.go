@@ -614,6 +614,12 @@ type Tracer interface {
 	// lines to be combined and Decision.TraceState is a single string.
 	// Invalid client input allocates nothing.
 	Decide(h http.Header, ratio float64, d *Decision)
+	// DecideChild fills d with the decision of a request the Node itself makes
+	// for the one parent decided (docs/architecture/03-data-plane.md "Internal
+	// requests"): the same trace and tracestate, sampled as parent is without
+	// another turn at a cap, and a new server span, a child of parent's. It
+	// allocates nothing.
+	DecideChild(parent, d *Decision)
 	StartServer(ctx context.Context, d *Decision, method string, a ServerAttrs) (context.Context, Span)
 	StartRouteMatch(ctx context.Context) (context.Context, Span)
 	StartFilter(ctx context.Context, spanName string, a FilterAttrs) (context.Context, Span)

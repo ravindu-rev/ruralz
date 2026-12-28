@@ -14,9 +14,10 @@
 //
 // The table maps each served type of foundation pack section 10 to the
 // package its name maps to (docs/engineering/02-repository-layout-and-
-// conventions.md "Where Go code goes"). A type the Policy type registry
-// does not serve (internal/config/registry) has no Factory: a Node refuses
-// it before compiling (RZ-CFG-040).
+// conventions.md "Where Go code goes"). A type of a later milestone has no
+// Factory. One of the milestone in progress has its own before the Policy type
+// registry (internal/config/registry) serves the type: until then a Node of a
+// release refuses it before compiling (RZ-CFG-040), and a preview build runs it.
 //
 // The offline checks every binary links are the separate table of
 // internal/filter/builtin/checks: this package links the Filters'
@@ -36,6 +37,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/ai/mcp"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/apikey"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/basic"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/jwt"
@@ -234,6 +236,7 @@ func New(o Options) (*filter.Registry, error) {
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2:   upstreamoauth2.Factory{Registry: creds, Guard: o.Guard, TLS: o.TLS},
 		v1alpha1.PolicyTypeAuthUpstreamSigV4:    upstreamsigv4.Factory{Credentials: aws},
 		v1alpha1.PolicyTypePlugin:               pluginFactory{Factory: pluginhost.Factory{Engine: plugins, CEL: o.CEL}, environment: o.Environment},
+		v1alpha1.PolicyTypeAIMCP:                mcp.Factory{},
 	}
 	if o.OnCollect != nil {
 		o.OnCollect(plugins.PublishMetrics)

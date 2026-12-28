@@ -199,6 +199,8 @@ const (
 	bCut = "cut"
 	// bAltSvc answers with the Alt-Svc field originAltSvc.
 	bAltSvc = "alt-svc"
+	// bJSON answers with a JSON object that names the transport as origin.
+	bJSON = "json"
 )
 
 // originAltSvc is the Alt-Svc field of a bAltSvc response, which names the
@@ -855,6 +857,9 @@ func (o *origin) respond(w http.ResponseWriter, r *http.Request, u upstream, beh
 		case <-r.Context().Done():
 		}
 		panic(http.ErrAbortHandler)
+	case bJSON:
+		h.Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"origin":"`+u.String()+`"}`)
 	default:
 		h.Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, "ok")

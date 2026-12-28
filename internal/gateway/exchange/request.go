@@ -46,6 +46,12 @@ type Start struct {
 	Stripe emit.Stripe
 	// Limits are the pinned snapshot's effective limits.
 	Limits snapshot.Limits
+	// Internal runs the internal requests of the request's Filters
+	// (filter.Exchange.Internal); nil for a request that may make none, as an
+	// internal one.
+	Internal func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
+	// Made marks an internal request itself (filter.Received.Internal).
+	Made bool
 }
 
 // Request is one client request's pooled state: the snapshot.RequestState
@@ -82,6 +88,8 @@ type Request struct {
 	stripe   emit.Stripe
 	limits   snapshot.Limits
 	hreq     *http.Request
+	internal func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
+	made     bool
 
 	route  *snapshot.Route
 	budget statestore.RequestBudget
@@ -177,6 +185,7 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	hex.Encode(x.idHex[:], s.TraceID[:])
 	x.start, x.listener, x.path = s.Time, s.Listener, s.Path
 	x.src, x.tls, x.stripe, x.limits = s.Source, s.TLS, s.Stripe, s.Limits
+	x.internal, x.made = s.Internal, s.Made
 	x.hdr = r.Header
 	if x.hdr == nil {
 		x.hdr = http.Header{}
@@ -342,14 +351,14 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 }
 
 // received returns the client request as it arrived (filter.Received):
-// the Host it named, its raw query before any Policy rewrote it, and its
-// declared body length.
+// the Host it named, its raw query before any Policy rewrote it, its
+// declared body length and whether the Node made it for a Filter.
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
 		return filter.Received{}
 	}
-	out := filter.Received{Authority: r.Host, ContentLength: r.ContentLength}
+	out := filter.Received{Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made}
 	if r.URL != nil {
 		out.RawQuery = r.URL.RawQuery
 	}
@@ -572,6 +581,7 @@ func (x *Request) reset() {
 	x.traceID, x.idHex = [16]byte{}, [32]byte{}
 	x.start, x.listener, x.path = time.Time{}, "", ""
 	x.hdr, x.src, x.tls, x.stripe, x.limits, x.hreq = nil, filter.Source{}, nil, 0, snapshot.Limits{}, nil
+	x.internal, x.made = nil, false
 	x.route, x.budget = nil, statestore.RequestBudget{}
 	x.vars, x.req, x.srcView, x.auth = expr.Vars{}, expr.Request{}, expr.Source{}, expr.Auth{}
 	x.respV, x.up = expr.Response{}, expr.Upstream{}

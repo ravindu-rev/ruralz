@@ -57,6 +57,11 @@
 // /config/dump as a diff source): stages F to M again, and content whose
 // recomputed canonical bytes differ is RZ-CFG-027.
 //
+// Between stages K and L the input schemas that stage H built for ai.mcp tools
+// with inputSchemaFrom take the place of that field, so the canonical form holds
+// what a Node serves; the rendered Bundle keeps the field
+// (docs/architecture/06-ai-llm-gateway.md "MCP Server").
+//
 // # Pinned content
 //
 // The pipeline is the one reader of content pinned by digest (configuration

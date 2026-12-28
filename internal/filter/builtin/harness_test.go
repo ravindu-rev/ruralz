@@ -218,6 +218,41 @@ func pluginObject(tb testing.TB) *v1alpha1.Plugin {
 	}
 }
 
+// toolRoute is the Route that the tools of an ai.mcp Policy under test call.
+const toolRoute = "tool"
+
+// toolRouteDoc is toolRoute as a Bundle holds it: one capture in its path and
+// two methods, so that a tool names its own.
+func toolRouteDoc() string {
+	return `---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: ` + toolRoute + `
+spec:
+  match:
+    hosts: [tools.example]
+    path:
+      template: /orders/{id}
+    methods: [GET, POST]
+  upstreams:
+    - name: up
+`
+}
+
+// toolRouteObject is the typed toolRoute, for a Build without validation.
+func toolRouteObject() *v1alpha1.Route {
+	return &v1alpha1.Route{
+		Metadata: v1alpha1.ObjectMeta{Name: toolRoute},
+		Spec: v1alpha1.RouteSpec{
+			Match: v1alpha1.RouteMatch{
+				Hosts: []string{"tools.example"}, Path: &v1alpha1.PathMatch{Template: "/orders/{id}"}, Methods: []string{"GET", "POST"},
+			},
+			Upstreams: []v1alpha1.RouteUpstream{{Name: "up"}},
+		},
+	}
+}
+
 // harnessPlugins is the harness's Plugin artifact source: the guest for
 // every image.
 type harnessPlugins struct{}
@@ -268,11 +303,16 @@ func (h *harness) attachScope(typ v1alpha1.PolicyType) phase.Scope {
 // bundle returns a Bundle with one Gateway, Upstream, Consumer and Route
 // and the Policy under test of type typ whose config is the JSON text
 // config, attached at scope (Route or Upstream). The Consumer defines the
-// requests quota "daily" for quota Policies.
+// requests quota "daily" for quota Policies. The Route of an ai.mcp Policy has
+// no Upstream, since the Policy answers it, and its tools call toolRoute.
 func bundle(typ v1alpha1.PolicyType, config string, scope phase.Scope) fstest.MapFS {
 	routePolicies, upstreamPolicies := "  policies:\n    - name: "+policyName+"\n", ""
 	if scope == phase.ScopeUpstream {
 		routePolicies, upstreamPolicies = "", "  policies:\n    - name: "+policyName+"\n"
+	}
+	routeUpstreams, tools := "  upstreams:\n    - name: up\n", ""
+	if typ == v1alpha1.PolicyTypeAIMCP {
+		routeUpstreams, tools = "", toolRouteDoc()
 	}
 	root := `apiVersion: ruralz/v1alpha1
 kind: Gateway
@@ -316,9 +356,7 @@ spec:
   match:
     path:
       prefix: /
-  upstreams:
-    - name: up
-` + routePolicies
+` + routeUpstreams + routePolicies + tools
 	pol := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"` + policyName + `"},` +
 		`"spec":{"type":"` + string(typ) + `","config":` + config + `}}`
 	if typ == v1alpha1.PolicyTypePlugin {
@@ -442,10 +480,16 @@ func (h *harness) buildDecoded(t *testing.T, typ v1alpha1.PolicyType, config str
 	}
 	h.reg.Materialize(pol)
 	r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindPolicy, Name: policyName}, Object: pol, Config: cfg}
-	if typ == v1alpha1.PolicyTypePlugin {
+	switch typ {
+	case v1alpha1.PolicyTypePlugin:
 		b = hub.NewBundle([]*hub.Resource{
 			{ID: hub.ID{Kind: v1alpha1.KindPlugin, Name: pluginName}, Object: pluginObject(t)}, r,
 		})
+	case v1alpha1.PolicyTypeAIMCP:
+		b = hub.NewBundle([]*hub.Resource{
+			{ID: hub.ID{Kind: v1alpha1.KindRoute, Name: toolRoute}, Object: toolRouteObject()}, r,
+		})
+	default:
 	}
 	phases, err := h.reg.Phases(registry.Attachment{Policy: pol, Config: cfg, Scope: scope}, engineOracle{h.cel, checks.Engines()})
 	if err != nil {

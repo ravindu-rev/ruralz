@@ -15,10 +15,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
-// redirectRouteDoc returns the Route name matching path prefix prefix
-// with the redirect spec lines redirect.
-func redirectRouteDoc(name, prefix, redirect string) string {
-	return doc("Route", name, "  match:\n    path:\n      prefix: "+prefix+"\n  redirect:\n"+redirect)
+// redirectRouteDoc returns the Route moved matching path prefix /v1 with
+// the redirect spec lines redirect.
+func redirectRouteDoc(redirect string) string {
+	return doc("Route", "moved", "  match:\n    path:\n      prefix: /v1\n  redirect:\n"+redirect)
 }
 
 // routeOf returns the compiled Route name of s.
@@ -39,7 +39,7 @@ func TestRedirectRoute(t *testing.T) {
 	h := newHarness(t)
 	res := h.validate(
 		gateway(""),
-		redirectRouteDoc("moved", "/v1", "    status: 308\n    scheme: https\n    prefix: /v2\n    query: drop\n"),
+		redirectRouteDoc("    status: 308\n    scheme: https\n    prefix: /v2\n    query: drop\n"),
 	)
 	c := h.mustCompile(res, nil)
 	rt := routeOf(t, c.Snapshot, "moved")
@@ -56,7 +56,7 @@ func TestRedirectRoute(t *testing.T) {
 // request's own URL, query kept.
 func TestRedirectRouteDefaults(t *testing.T) {
 	h := newHarness(t)
-	res := h.validate(gateway(""), redirectRouteDoc("moved", "/v1", "    host: www.shop.example\n"))
+	res := h.validate(gateway(""), redirectRouteDoc("    host: www.shop.example\n"))
 	rt := routeOf(t, h.mustCompile(res, nil).Snapshot, "moved")
 	loc, err := rt.Redirect.Location(&snapshot.RedirectRequest{Scheme: "https", Host: "shop.example", Path: "/v1/orders", RawQuery: "a=1"})
 	if rt.Redirect.Status() != 302 || err != nil || loc != "https://www.shop.example/v1/orders?a=1" {
@@ -69,7 +69,7 @@ func TestRedirectRouteDefaults(t *testing.T) {
 // redirect builds the Location from the request's Base variables.
 func TestRedirectLocationExpression(t *testing.T) {
 	h := newHarness(t)
-	res := h.validate(gateway(""), redirectRouteDoc("moved", "/v1", "    status: 301\n    locationExpression: '\"https://shop.example/v2\" + request.path'\n"))
+	res := h.validate(gateway(""), redirectRouteDoc("    status: 301\n    locationExpression: '\"https://shop.example/v2\" + request.path'\n"))
 	rt := routeOf(t, h.mustCompile(res, nil).Snapshot, "moved")
 	req := &expr.Request{Method: http.MethodGet, Scheme: "https", Host: "shop.example", Path: "/v1/orders"}
 	loc, err := rt.Redirect.Location(&snapshot.RedirectRequest{Vars: &expr.Vars{Request: req, Route: &expr.Route{Name: "moved"}}})

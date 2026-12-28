@@ -153,7 +153,7 @@ func TestGatedRoutes(t *testing.T) {
 
 	h.mustCompile(h.validate(
 		gateway(attach("body")), upstreamDoc("orders", "127.0.0.1:9001", ""),
-		routeDoc("a", "/a", "orders", ""), redirectRouteDoc("moved", "/v1", "    prefix: /v2\n"),
+		routeDoc("a", "/a", "orders", ""), redirectRouteDoc("    prefix: /v2\n"),
 		policyDoc("body", "transform.response", body, ""),
 	), nil)
 	if s, want := h.meter.lastShape(t), []string{"a"}; !slices.Equal(s.GatedRoutes, want) {
@@ -229,7 +229,7 @@ func TestBuildEnv(t *testing.T) {
 		if env.StateStoreTimeout != timeouts[name] || sp.timeout != timeouts[name] {
 			t.Errorf("%s: stateStoreTimeout %v, chain %v; want %v", name, env.StateStoreTimeout, sp.timeout, timeouts[name])
 		}
-		if want := (filter.Limits{MaxRequestBodyBytes: 1 << 20, MaxResponseBodyBytes: 2 << 20, MaxBufferedBytes: 64 << 20}); env.Limits != want {
+		if want := (filter.Limits{MaxRequestBodyBytes: 1 << 20, MaxResponseBodyBytes: 2 << 20, MaxBufferedBytes: 64 << 20, MaxRequestHeaderBytes: 64 << 10}); env.Limits != want {
 			t.Errorf("%s: Limits %+v, want %+v", name, env.Limits, want)
 		}
 		if env.Metrics == nil || env.Metrics != s.Metrics.Policy(name) || sp.metrics != env.Metrics {

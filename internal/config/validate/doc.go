@@ -59,7 +59,8 @@
 //     an AIProvider whose dialect embeds for ai.semantic-cache and
 //     moderates for ai.guardrail; an ai.mcp tool's method, one its Route
 //     allows, and the body schema its inputSchemaFrom names, a type: object
-//     without a property named like a capture of the path and without an
+//     that takes the captures of the path as further properties, without a
+//     keyword that would judge them as members of the body, and without an
 //     x-mcp-header annotation MCP forbids (internal/ai/mcpschema).
 //   - RZ-CFG-055: an AIModel with candidates of more than one dialect
 //     behind an ai Upstream with ai.surface native.
@@ -75,7 +76,10 @@
 //     data in none of them.
 //   - RZ-CFG-060: an ai.mcp tool whose Route a request cannot match on its
 //     host, path and method alone, that is not on every listener of the MCP
-//     Route, or that neither http Upstreams nor a composition answer.
+//     Route, whose host the hostnames of one leave out, or that neither http
+//     Upstreams nor a composition answer.
+//   - RZ-CFG-001: the ai.mcp tool whose inputSchemaFrom takes the schemas that
+//     field stands for past the size of the canonical form.
 //   - RZ-CFG-062, as far as the Bundle's fields show it: graphql.subgraphs
 //     beside a graphql.supergraph, at least one of them, each to a graphql
 //     Upstream.
@@ -133,6 +137,15 @@
 // auth.upstream-sigv4 sessionToken; hub.DestinationStateStore for
 // stateStore.url and stateStore.cache.url; hub.DestinationLocal for
 // everything else.
+//
+// # Tool schemas
+//
+// Run builds the input schema that inputSchemaFrom of an ai.mcp tool stands
+// for (Result.ToolSchemas): the captures of its Route's path as required
+// properties of type string, beside the properties of the Route's body schema,
+// that of its validation.json-schema Policy, whose other keywords stay. The
+// pipeline writes it in the place of inputSchemaFrom before stage L, so the
+// digest covers it and a Node reads one form.
 //
 // # Output
 //

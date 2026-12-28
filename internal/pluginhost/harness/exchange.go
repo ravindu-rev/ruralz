@@ -300,6 +300,12 @@ func (x *Exchange) Received() filter.Received {
 	return filter.Received{Authority: x.req.Host, RawQuery: x.req.RawQuery, ContentLength: int64(len(x.req.Body))}
 }
 
+// Internal implements filter.Exchange: no host call makes a request of its own,
+// and a harness has no Route to answer one.
+func (x *Exchange) Internal(context.Context, *filter.InternalRequest) (*filter.InternalResponse, error) {
+	return nil, filter.ErrNotAvailable
+}
+
 // Source implements filter.Exchange.
 func (x *Exchange) Source() filter.Source {
 	return filter.Source{IP: x.req.Source.Addr().Unmap(), Port: x.req.Source.Port(), Peer: x.req.Source}

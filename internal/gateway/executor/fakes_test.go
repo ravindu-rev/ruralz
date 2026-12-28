@@ -449,6 +449,8 @@ type spanKey struct{}
 
 func (*fakeTracer) Decide(http.Header, float64, *emit.Decision) {}
 
+func (*fakeTracer) DecideChild(_, _ *emit.Decision) {}
+
 func (*fakeTracer) StartServer(ctx context.Context, _ *emit.Decision, _ string, _ emit.ServerAttrs) (context.Context, emit.Span) {
 	return ctx, &fakeSpan{}
 }

@@ -1,0 +1,12 @@
+exit 0
+--- stdout ---
+agents/returns.yaml:6:13 warning cleartext-hop Upstream/returns-agent spec.protocol: Upstream "returns-agent" connects to its Endpoints without TLS
+agents/returns.yaml:9:1 warning route-without-auth Route/returns-agent-card: Route "returns-agent-card" runs no authentication Policy
+--- stderr ---
+exit 0
+--- stdout ---
+agents/returns.yaml:6:13 warning cleartext-hop Upstream/returns-agent spec.protocol: Upstream "returns-agent" connects to its Endpoints without TLS [environment=staging]
+agents/returns.yaml:9:1 warning route-without-auth Route/returns-agent-card: Route "returns-agent-card" runs no authentication Policy [environment=staging]
+agents/returns.yaml:6:13 warning cleartext-hop Upstream/returns-agent spec.protocol: Upstream "returns-agent" connects to its Endpoints without TLS [environment=prod]
+agents/returns.yaml:9:1 warning route-without-auth Route/returns-agent-card: Route "returns-agent-card" runs no authentication Policy [environment=prod]
+--- stderr ---

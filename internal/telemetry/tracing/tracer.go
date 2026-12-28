@@ -254,6 +254,16 @@ func (t *Tracer) Decide(h http.Header, ratio float64, d *emit.Decision) {
 	}
 }
 
+// DecideChild fills d with the decision of a request the Node makes for the
+// one parent decided: it is in parent's trace, whose cap has admitted it
+// already, and its server span is a child of parent's.
+func (t *Tracer) DecideChild(parent, d *emit.Decision) {
+	*d = emit.Decision{
+		TraceID: parent.TraceID, ParentSpanID: parent.ServerSpanID, Sampled: parent.Sampled, TraceState: parent.TraceState,
+	}
+	t.src.spanID(&d.ServerSpanID)
+}
+
 // extract fills d with the client's trace context and returns its flags,
 // when h holds one valid traceparent, and else with nothing.
 func extract(h http.Header, d *emit.Decision) (flags byte, ok bool) {

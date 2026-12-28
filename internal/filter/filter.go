@@ -88,6 +88,10 @@ type Received struct {
 	// body of unknown length (a Transfer-Encoding, or an HTTP/2 or HTTP/3
 	// stream without content-length that carries data).
 	ContentLength int64
+	// Internal marks a request the Node makes for a Filter of a client's
+	// request (Exchange.Internal). The credentials it carries are for the
+	// Policies of its Route alone, so its Upstream answers without them.
+	Internal bool
 }
 
 // Result is a Filter's answer for one Phase.
@@ -156,6 +160,9 @@ var (
 	ErrSecondBinding = errors.New("filter: second authentication")
 	// ErrNotAvailable: the message or body is not available in this Phase.
 	ErrNotAvailable = errors.New("filter: not available in this Phase")
+	// ErrNoResponse: an internal request (Exchange.Internal) ended without a
+	// whole response, as one does whose client left.
+	ErrNoResponse = errors.New("filter: the internal request got no response")
 )
 
 // DecodedLimitFactor bounds a decoded JSON body: the values built from a
@@ -506,6 +513,40 @@ type Tee interface {
 	Stopped() <-chan struct{}
 }
 
+// InternalRequest is a request the Node makes, on behalf of a Filter, for the
+// client whose request that Filter handles: a tool call of an ai.mcp Policy
+// (docs/architecture/03-data-plane.md "Internal requests"). It holds what the
+// Filter decides. What the request takes over from the client's, its
+// credentials, its trace and its source, is the data plane's to add, so one
+// place says what crosses.
+type InternalRequest struct {
+	// Route is the name of the Route the request is for, one of those its
+	// Filter names (Dispatcher).
+	Route string
+	// Method is the request method and Host the host without a port.
+	Method, Host string
+	// Path is the escaped path, normalized (routematch.NormalizePath), and
+	// RawQuery the raw query, without the "?".
+	Path, RawQuery string
+	// ContentType is the media type of Body, "" for a request without content.
+	ContentType string
+	// Body is the content. It must not change before Internal returns.
+	Body []byte
+}
+
+// InternalResponse is the whole response to an InternalRequest.
+type InternalResponse struct {
+	// Status is the final status.
+	Status int
+	// Code is the RZ code of a response the Node generated, "" for any other.
+	Code string
+	// Header is the header section, the caller's own.
+	Header http.Header
+	// Body is the content, read only. Its bytes stay reserved from
+	// limits.maxBufferedBytes until the client's request ends.
+	Body []byte
+}
+
 // Exchange is one request as a Filter sees it, valid only during the call
 // it is passed to (Handle, Prepare, Complete, Undo, Finish). The data plane
 // implements it over pooled per-request state. Upstream-leg Phases get a
@@ -516,8 +557,8 @@ type Tee interface {
 // SetIdentity returns ErrNotAvailable, TeeResponse returns nil,
 // LegResponse and Final return the zero value (a leg ends before the
 // request does), Received describes the client request, Charge keeps no
-// record, and ReplaceResponse, AddRateLimitField and SetCacheResult do
-// nothing.
+// record, ReplaceResponse, AddRateLimitField and SetCacheResult do nothing,
+// and Internal returns ErrNotAvailable.
 type Exchange interface {
 	// RequestID returns the 32-hex trace ID.
 	RequestID() string
@@ -637,6 +678,20 @@ type Exchange interface {
 	// RouteMetrics returns the matched Route's handles (the Response Cache
 	// records ruralz_cache_requests_total there); never nil.
 	RouteMetrics() *emit.RouteMetrics
+	// Internal runs q as a request of its own for the client of this one and
+	// returns its response, whatever its status: through the Router and the
+	// whole Filter Chain of the Route it is for, with an in-flight unit, an
+	// access record and a span of its own, and no later than this request's
+	// deadline (docs/architecture/03-data-plane.md "Internal requests"). A
+	// request the Router gives to another Route is not run; it is answered 404
+	// RZ-RT-001, as one that matches none. A response over
+	// limits.maxResponseBodyBytes is answered 502 RZ-UP-010, or fails with
+	// ErrTooLarge when a Policy of the Route made it that large; ErrBudget
+	// tells that the buffer budget has no room to hold it, and ErrNoResponse
+	// that there is none, the client having left. It is ErrNotAvailable outside
+	// a request Phase, in an internal request itself, which never starts
+	// another, and for a Route the calling Filter does not name (Dispatcher).
+	Internal(ctx context.Context, q *InternalRequest) (*InternalResponse, error)
 }
 
 // SharedSlot is one Policy's request-wide state (Exchange.SharedState).
@@ -771,6 +826,18 @@ type JSONReader interface {
 	ReadsRequestJSON() bool
 }
 
+// Dispatcher is implemented by a Filter that makes internal requests
+// (Exchange.Internal): ai.mcp, for the calls of its tools. The snapshot
+// compiler reads from it which Routes those requests are for, and so which
+// credentials of the client's request they need: the Node keeps these as they
+// arrived, before the auth Policies of the Filter's own Route strip one.
+type Dispatcher interface {
+	Filter
+	// Targets returns the names of the Routes the Filter's internal requests
+	// are for.
+	Targets() []string
+}
+
 // Closer is implemented by Filters holding pools, goroutines or secret
 // watches; it is called when no live snapshot shares the Filter.
 type Closer interface{ Close() error }
@@ -806,6 +873,8 @@ type Limits struct {
 	MaxRequestBodyBytes  int64
 	MaxResponseBodyBytes int64
 	MaxBufferedBytes     int64
+	// MaxRequestHeaderBytes counts the request target with the header fields.
+	MaxRequestHeaderBytes int64
 }
 
 // Shared memoizes per-snapshot artifacts (such as the Consumer credential
@@ -827,6 +896,9 @@ type BuildEnv struct {
 	// Bundle is the validated Revision; Consumers the compiled Consumers.
 	Bundle    *hub.Bundle
 	Consumers map[string]*expr.Consumer
+	// Revision is the display form of the Revision's digest, rev-<12 hex>; ""
+	// for a build that belongs to none.
+	Revision string
 	// CEL compiles this Policy's expressions; Site refines a place for
 	// this attachment.
 	CEL  expr.Builder

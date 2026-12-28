@@ -88,27 +88,27 @@
 // later Filters read from filter.Exchange.Protocol, and one that asks for a
 // stream is a long-lived operation from there on ("Streams"); onRequestBody
 // and onRoute run; then the Route's Forwarder (plain upstreams or
-// composition; none, on a Route whose ai.mcp Policy answers every request, is
-// a fault) runs with the executor's leg hooks, the request's sampling
-// decision, the Route deadline, the client hop's Via entry, the client's
-// request trailers (without the fields the client's Connection field named,
-// which are hop-by-hop in the trailer section too: httpfield.StripNamed) and,
-// on a Route with upstreams for an HTTP/1.1 or later client, the 103 Early
-// Hints relay, and, on a Route with mirrors when the Node runs a mirror
-// Runner, the request as the snapshot.MirrorSink its first sent attempt is
-// offered to, which hands it to the Runner with the request's snapshot, Base
-// variables, Route deadline and stripe (upstream/mirror); a composition keeps
-// Ruralz-Partial on the response it builds when an optional step was left
-// out. A streamed body cut at its limit while a leg sent it is 413 RZ-RT-003;
-// one whose read fails while a leg sends it (its framing broke, it ended
-// short of its declared length, its read deadline passed) is no Upstream
-// failure, and the request aborts. A leg failure becomes the problem document
-// of its RZ code; one with an RZ-UP code is an Upstream failure, on which the
-// Response Cache may still serve stale-if-error. A Route that gates its
-// response reads the Upstream body whole before onResponse: over
-// limits.maxResponseBodyBytes 502 RZ-UP-010, a spent budget 503 RZ-RT-004, a
-// body a deadline ended 504 RZ-UP-003, another failed read 502 RZ-UP-004.
-// onResponse runs on the response (executor.Run.Response).
+// composition; an MCP Server has none, since its ai.mcp Policy answers, and a
+// request that the Policy's when skipped is 403 RZ-AI-002) runs with the
+// executor's leg hooks, the request's sampling decision, the Route deadline,
+// the client hop's Via entry, the client's request trailers (without the
+// fields the client's Connection field named, which are hop-by-hop in the
+// trailer section too: httpfield.StripNamed) and, on a Route with upstreams
+// for an HTTP/1.1 or later client, the 103 Early Hints relay, and, on a Route
+// with mirrors when the Node runs a mirror Runner, the request as the
+// snapshot.MirrorSink its first sent attempt is offered to, which hands it to
+// the Runner with the request's snapshot, Base variables, Route deadline and
+// stripe (upstream/mirror); a composition keeps Ruralz-Partial on the response
+// it builds when an optional step was left out. A streamed body cut at its
+// limit while a leg sent it is 413 RZ-RT-003; one whose read fails while a leg
+// sends it (its framing broke, it ended short of its declared length, its read
+// deadline passed) is no Upstream failure, and the request aborts. A leg
+// failure becomes the problem document of its RZ code; one with an RZ-UP code
+// is an Upstream failure, on which the Response Cache may still serve
+// stale-if-error. A Route that gates its response reads the Upstream body whole
+// before onResponse: over limits.maxResponseBodyBytes 502 RZ-UP-010, a spent
+// budget 503 RZ-RT-004, a body a deadline ended 504 RZ-UP-003, another failed
+// read 502 RZ-UP-004. onResponse runs on the response (executor.Run.Response).
 //
 // # Served requests
 //
@@ -133,6 +133,40 @@
 // where the Server gave one, and the metrics by the committed status. A
 // Server that returns without an answer is a fault, 500 RZ-RT-025, unless
 // the client went away, when the request aborts.
+//
+// # Internal requests
+//
+// A Filter of a request Phase may have the Node make a request for its client
+// (filter.Exchange.Internal), a tool call of an ai.mcp Policy
+// (docs/architecture/03-data-plane.md "Internal requests"). It runs on the
+// client request's goroutine, connection, listener and snapshot as a request
+// of its own: its in-flight unit first, then hardening, the Router and the
+// matched Route, to onLog, with its own state, access record, /tap event,
+// metrics and server span, a child of the client request's. The rest is what
+// sets it apart:
+//
+//   - It is for one Route, which the compiler listed (snapshot.Internal).
+//     What the Router gives to another Route is 404 RZ-RT-001, as if none
+//     matched, and that Route's chain does not run.
+//   - Its header section is the Node's own. Of the client's fields it holds
+//     the credentials the Route's Policies read, as the client sent them, and
+//     the client address where a trusted proxy named it; the client's TLS
+//     state goes with it. No identity does: the Route authenticates the client
+//     itself.
+//   - Those credentials are for the Route's Policies alone. What of them no
+//     Policy wrote itself is withheld from every leg (snapshot.Outbound
+//     .Withheld), so an Upstream gets neither the client's token nor its key,
+//     whatever the Route's Policies are, and the Response Cache keeps the
+//     entries of such requests apart (filter.Received.Internal).
+//   - Its deadline is the earlier of the two Routes'. It ends with the
+//     client's request, when the client leaves and when the ending protocol
+//     ends that request, whose pin holds the snapshot for both.
+//   - Its response is gated and asked for without a content coding, and goes
+//     to the Filter with its bytes reserved until the client's request ends.
+//     No response time or 103 is spent on the client, and its time is not
+//     gateway-added time of the client's request.
+//   - It starts no other internal request.
+//   - A fault in it is answered 500 RZ-RT-025 to the Filter alone.
 //
 // # The response
 //

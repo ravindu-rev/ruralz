@@ -57,6 +57,10 @@ const (
 	// anything else did.
 	codeUpstreamTimeout = "RZ-UP-003"
 	codeUpstreamReset   = "RZ-UP-004"
+	// codeUnserved is 403: a request of an MCP Server that its ai.mcp Policy
+	// did not run on, because of the Policy's when
+	// (docs/architecture/06-ai-llm-gateway.md "MCP Server").
+	codeUnserved = "RZ-AI-002"
 	// codeAfterCommit records an Upstream body that failed after commit;
 	// the stream ends with an error and has no status.
 	codeAfterCommit = "RZ-UP-009"

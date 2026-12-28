@@ -163,6 +163,11 @@ type bundleIndex struct {
 	// mcpRoutes maps an ai.mcp Policy to the Routes that attach it, the MCP
 	// Servers of its tools, in canonical order.
 	mcpRoutes map[string][]*hub.Resource
+	// hostGates holds the hostnames of the listeners that have some, for a
+	// Bundle with an MCP Route.
+	hostGates map[string]*hostGate
+	// schemaStop is the ai.mcp tool from which on no input schema is built.
+	schemaStop *schemaStop
 	// ai is what the residency check of an AIModel reads (indexAI).
 	ai aiIndex
 }
@@ -244,6 +249,7 @@ func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundle
 		}
 	}
 	ix.ai = v.indexAI(ix, w)
+	ix.schemaStop = v.limitSchemas(ix, w)
 	for k, ns := range names {
 		ix.names[k] = newNameSet(ns)
 	}
@@ -269,6 +275,9 @@ func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundle
 		}
 	}
 	ix.listenerNames = newNameSet(ix.listeners)
+	if len(ix.mcpRoutes) > 0 {
+		ix.hostGates = hostGates(ix.gw.Spec.Listeners, w)
+	}
 	f := l.newFinder(ix.gateway, w)
 	spec := ix.gw.Spec
 	if a := spec.Admin; a != nil && a.Port != nil {

@@ -27,6 +27,9 @@ import (
 // RZ-CFG-036 come from internal/identity and RZ-CFG-037 from the injected
 // Policy checks, under the same codes.
 const (
+	// CodeLimit is RZ-CFG-001: input schemas of ai.mcp tools that pass the
+	// size the canonical form may have.
+	CodeLimit = "RZ-CFG-001"
 	// CodeSchema is RZ-CFG-005: a value the schema admits that a semantic
 	// rule refuses, as a Node would refuse or ignore it at activation.
 	CodeSchema = "RZ-CFG-005"
@@ -57,7 +60,7 @@ const (
 	CodeCurrency = "RZ-CFG-056"
 	// CodeCredentialHeader is RZ-CFG-057: a Policy of an ai Upstream that
 	// authenticates to it or names a credential header.
-	CodeCredentialHeader = "RZ-CFG-057"
+	CodeCredentialHeader = "RZ-CFG-057" //nolint:gosec // G101: a code, not a credential.
 	// CodeProviderURL is RZ-CFG-058: an AIProvider baseUrl that is not an
 	// https URL.
 	CodeProviderURL = "RZ-CFG-058"
@@ -76,6 +79,10 @@ const (
 // is zero: the loader's Limits.MaxDiagnostics default (10,000 per run), as
 // in stages G and I.
 const DefaultMaxDiagnostics = 10_000
+
+// DefaultMaxContentBytes is the size of the canonical form when
+// Options.MaxContentBytes is zero: the loader's Limits.MaxSourceBytes default.
+const DefaultMaxContentBytes int64 = 64 << 20
 
 // ErrOptions marks every error New returns.
 var ErrOptions = errors.New("validate: invalid options")
@@ -105,10 +112,11 @@ type Options struct {
 	// goroutines at once, so a check must be safe for concurrent use. New
 	// copies the map.
 	Checks hub.Checks
-	// ConfigSchemas compiles Plugin configSchemas: each binary passes
+	// ConfigSchemas compiles Plugin configSchemas, and the body schemas that
+	// inputSchemaFrom of an ai.mcp tool merges: each binary passes
 	// internal/filter/builtin/checks.ConfigSchemas(). Nil leaves the JSON
 	// Schema of every configSchema unchecked, its markers and rules still
-	// read.
+	// read, and whether a body schema takes the captures of a path.
 	ConfigSchemas hub.ConfigSchemas
 	// MaxDiagnostics is the cap of the run: the pipeline passes its
 	// Limits.MaxDiagnostics, or what earlier stages left of it. Run
@@ -117,6 +125,11 @@ type Options struct {
 	// RZ-CFG-001. Zero means DefaultMaxDiagnostics; a negative value is an
 	// error.
 	MaxDiagnostics int
+	// MaxContentBytes is the most bytes the canonical form may hold, which
+	// bounds the input schemas that inputSchemaFrom of ai.mcp tools adds to it:
+	// the pipeline passes its Limits.MaxSourceBytes. Zero means
+	// DefaultMaxContentBytes; a negative value is an error.
+	MaxContentBytes int64
 	// Now is the clock of the yield timer: the pipeline passes
 	// clock.Real().Now, tests a fake. Workers call it concurrently. Nil
 	// never yields.
@@ -145,6 +158,7 @@ type Validator struct {
 	checks         hub.Checks
 	schemas        hub.ConfigSchemas
 	maxDiagnostics int
+	maxContent     int64
 	now            func() time.Time
 	yieldAfter     time.Duration
 	defaults       schemaDefaults
@@ -160,8 +174,9 @@ func New(o Options) (*Validator, error) {
 	if o.Schemas == nil || o.Registry == nil {
 		return nil, fmt.Errorf("%w: Schemas and Registry are required", ErrOptions)
 	}
-	if o.MaxDiagnostics < 0 || o.YieldAfter < 0 {
-		return nil, fmt.Errorf("%w: MaxDiagnostics %d and YieldAfter %v must not be negative", ErrOptions, o.MaxDiagnostics, o.YieldAfter)
+	if o.MaxDiagnostics < 0 || o.MaxContentBytes < 0 || o.YieldAfter < 0 {
+		return nil, fmt.Errorf("%w: MaxDiagnostics %d, MaxContentBytes %d and YieldAfter %v must not be negative",
+			ErrOptions, o.MaxDiagnostics, o.MaxContentBytes, o.YieldAfter)
 	}
 	idx, ok := o.Schemas.Index(convert.HubAPIVersion)
 	if !ok {
@@ -179,6 +194,7 @@ func New(o Options) (*Validator, error) {
 	return &Validator{
 		hub: idx, reg: o.Registry, checks: maps.Clone(o.Checks), schemas: o.ConfigSchemas,
 		maxDiagnostics: cmp.Or(o.MaxDiagnostics, DefaultMaxDiagnostics),
+		maxContent:     cmp.Or(o.MaxContentBytes, DefaultMaxContentBytes),
 		now:            o.Now, yieldAfter: cmp.Or(o.YieldAfter, DefaultYieldAfter),
 		defaults: d,
 	}, nil
@@ -195,6 +211,10 @@ type Result struct {
 	// and compiled: the configs whose x-ruralz-validations stage J
 	// decides.
 	AcceptedConfigs map[string]bool
+	// ToolSchemas holds the input schema of each ai.mcp tool with
+	// inputSchemaFrom, in canonical order of the Policies and each one's in
+	// document order, but for a tool with a finding.
+	ToolSchemas []ToolSchema
 }
 
 // Run is stage H on b, the Bundle stage G built: the per-resource rules
@@ -225,7 +245,7 @@ func (v *Validator) Run(ctx context.Context, b *hub.Bundle, files *tree.FileTabl
 	ix := v.index(b, files, main)
 	rs := ix.resources
 	keep := newKeeper(v.maxDiagnostics + 1)
-	secrets := make([][]hub.SecretUse, len(rs))
+	outs := make([]output, len(rs))
 	var st runState
 	var next atomic.Int64
 	var wg sync.WaitGroup
@@ -240,7 +260,7 @@ func (v *Validator) Run(ctx context.Context, b *hub.Bundle, files *tree.FileTabl
 				if i >= len(rs) {
 					return
 				}
-				if !v.runOne(ix, i, files, w, keep, secrets, &st) {
+				if !v.runOne(ix, i, files, w, keep, outs, &st) {
 					return
 				}
 				w.check()
@@ -255,8 +275,9 @@ func (v *Validator) Run(ctx context.Context, b *hub.Bundle, files *tree.FileTabl
 		return Result{}, nil, err
 	}
 	var all []hub.SecretUse
-	for _, s := range secrets {
-		all = append(all, s...)
+	var schemas []ToolSchema
+	for _, o := range outs {
+		all, schemas = append(all, o.secrets...), append(schemas, o.schemas...)
 	}
 	l := locator{files: files}
 	accepted := map[string]bool{}
@@ -276,7 +297,13 @@ func (v *Validator) Run(ctx context.Context, b *hub.Bundle, files *tree.FileTabl
 		pass(&sink{k: keep, unit: passUnit})
 		passUnit++
 	}
-	return Result{Secrets: all, AcceptedConfigs: accepted}, keep.list(), nil
+	return Result{Secrets: all, AcceptedConfigs: accepted, ToolSchemas: schemas}, keep.list(), nil
+}
+
+// output is what the validation of one resource gives the later stages.
+type output struct {
+	secrets []hub.SecretUse
+	schemas []ToolSchema
 }
 
 // runState is what the workers of one Run share about a stop: the stop
@@ -287,11 +314,11 @@ type runState struct {
 	panicked *unitPanic
 }
 
-// runOne validates resource i of ix on worker w and records its secret
-// uses; it returns false, after recording the stop in st, when the
-// resource panicked. A runtime.Goexit never returns here: the deferred
-// function records the stop, and the worker's goroutine then ends.
-func (v *Validator) runOne(ix *bundleIndex, i int, files *tree.FileTable, w *work, keep *keeper, secrets [][]hub.SecretUse, st *runState) (ok bool) {
+// runOne validates resource i of ix on worker w and records in outs what it
+// gives the later stages; it returns false, after recording the stop in st,
+// when the resource panicked. A runtime.Goexit never returns here: the
+// deferred function records the stop, and the worker's goroutine then ends.
+func (v *Validator) runOne(ix *bundleIndex, i int, files *tree.FileTable, w *work, keep *keeper, outs []output, st *runState) (ok bool) {
 	done := false
 	defer func() {
 		if done {
@@ -309,7 +336,7 @@ func (v *Validator) runOne(ix *bundleIndex, i int, files *tree.FileTable, w *wor
 		out := sink{k: keep, unit: uint64(i)} //nolint:gosec // G115: i is a resource index, never negative.
 		u := &unit{v: v, ix: ix, l: l, w: w, r: r, idx: i, f: l.newFinder(r, w), out: out}
 		u.validate()
-		secrets[i] = u.secrets
+		outs[i] = output{secrets: u.secrets, schemas: u.schemas}
 	}
 	done = true
 	return true

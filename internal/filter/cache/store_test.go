@@ -4,6 +4,7 @@
 package cache
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -310,6 +311,61 @@ func TestPartitions(t *testing.T) {
 	if o := p.do(route, leg{status: http.StatusOK, header: header("max-age=60", t0), body: "r"}); !o.forwarded {
 		t.Error("another Route shared the partition")
 	}
+}
+
+// TestInternalPartition checks that a request the Node makes for a Filter
+// shares no entry with a client's request for the same URI, principal and
+// credential, in either direction, waits for no flight of one, and is reached by
+// the same invalidation: its Upstream answered it without the credential both
+// carry, even when the Upstream does not say so in Vary.
+func TestInternalPartition(t *testing.T) {
+	bearer := http.Header{"Authorization": {"Bearer t"}}
+	request := func(h *harness, internal bool) *filtertest.Exchange {
+		x := h.get(bearer.Clone())
+		x.ReceivedV.Internal = internal
+		x.Ident = &filter.Identity{Method: filter.MethodJWT, Principal: "acme"}
+		return x
+	}
+	answer := func(body string) leg {
+		return leg{status: http.StatusOK, header: header("public, max-age=60", t0), body: body}
+	}
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first internal %v", first), func(t *testing.T) {
+			h := newHarness(t)
+			if o := h.do(request(h, first), answer("first")); !o.forwarded {
+				t.Fatalf("first request: %+v", o.result)
+			}
+			if o := h.do(request(h, !first), answer("second")); !o.forwarded || string(o.body) != "second" {
+				t.Errorf("the other kind of request got %q, forwarded %v", o.body, o.forwarded)
+			}
+			if o := h.do(request(h, first), leg{}); string(o.body) != "first" {
+				t.Errorf("a request of the first kind again got %q, want its own entry", o.body)
+			}
+			if o := h.do(request(h, !first), leg{}); string(o.body) != "second" {
+				t.Errorf("a request of the other kind again got %q, want its own entry", o.body)
+			}
+
+			post := h.request(http.MethodPost, "page=2", nil)
+			post.FinalV = filter.Final{LegStatus: http.StatusNoContent}
+			h.f.Invalidate(t.Context(), post)
+			for _, internal := range []bool{false, true} {
+				if o := h.do(request(h, internal), answer("new")); !o.forwarded {
+					t.Errorf("internal %v got %q after the invalidation", internal, o.body)
+				}
+			}
+		})
+	}
+
+	h := newHarness(t)
+	lead := request(h, false)
+	if r := h.f.Handle(t.Context(), phase.OnRequestHeaders, lead); r.Outcome != filter.Continue {
+		t.Fatalf("leader %+v", r)
+	}
+	h.fac.onWait = func() { t.Error("an internal request waits for the flight of a client's request") }
+	if o := h.do(request(h, true), answer("own")); !o.forwarded || string(o.body) != "own" {
+		t.Errorf("beside a flight got %q, forwarded %v", o.body, o.forwarded)
+	}
+	h.f.Finish(t.Context(), lead)
 }
 
 // TestVaryNames checks that a store learns the response's Vary names for

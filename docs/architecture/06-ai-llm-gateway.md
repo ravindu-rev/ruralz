@@ -92,7 +92,7 @@ A request that asks for a stream counts toward the Node's share of [long-lived o
 
 The decoder runs before `onRoute` picks an entry of `upstreams`, so an `ai` Upstream is the only entry of that list, else RZ-CFG-005; candidates and weights belong to the `AIModel`. On a `composition` each step decodes a request of its own ([Several models in one Route](#several-models-in-one-route)).
 
-**Strict JSON.** Every `request.body` decode that CEL, a Policy or the decoder reads MUST reject invalid UTF-8, nesting past 64 levels and repeated member names at any depth, compared byte for byte after unescaping, never case-insensitively, so no reader sees a different `model`, cap, `stream` or MCP `method`. In the decoder and in `ai.mcp`, a member equal to a recognized field (`model`, a cap field, `stream`, `stream_options`, `n`, `candidateCount`; `method`, `params`, `name`) under Unicode case folding but not exactly is `RZ-AI-002`, with fixtures per native API. The Gemini API is defined in protobuf ([source](https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta)), whose JSON parsers accept a field under its camelCase and its snake_case name ([source](https://protobuf.dev/programming-guides/json/)): behind `gemini` the Node reads and edits the two names as one field, and a body that sends both is `RZ-AI-002`. Outside `ai` Upstreams, a JSON body that a CEL field or a Policy reads and that is not strict gets 400 `RZ-RT-028` before any Policy reads it ([Transform Policies](03-data-plane.md#transform-policies)).
+**Strict JSON.** Every `request.body` decode that CEL, a Policy or the decoder reads MUST reject invalid UTF-8, nesting past 64 levels and repeated member names at any depth, compared byte for byte after unescaping, never case-insensitively, so no reader sees a different `model`, cap, `stream` or MCP `method`. In the decoder and in `ai.mcp`, a member equal to a recognized field under Unicode case folding but not exactly is `RZ-AI-002`, with fixtures per native API. The decoder recognizes `model`, a cap field, `stream`, `stream_options`, `n` and `candidateCount`; `ai.mcp` recognizes `jsonrpc`, `id`, `method`, `params`, `result` and `error`, and in `params` `name`, `arguments`, `cursor`, `protocolVersion` and `_meta`. The Gemini API is defined in protobuf ([source](https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta)), whose JSON parsers accept a field under its camelCase and its snake_case name ([source](https://protobuf.dev/programming-guides/json/)): behind `gemini` the Node reads and edits the two names as one field, and a body that sends both is `RZ-AI-002`. Outside `ai` Upstreams, a JSON body that a CEL field or a Policy reads and that is not strict gets 400 `RZ-RT-028` before any Policy reads it ([Transform Policies](03-data-plane.md#transform-policies)).
 
 ### Several models in one Route
 
@@ -645,6 +645,8 @@ MCP and A2A are agent traffic over HTTP (JSON-RPC, SSE), so P7 and P8 apply: Rou
 | A2A traffic as plain HTTP and SSE | Ordinary Routes | Planned (M3: AI gateway) |
 | A2A-aware gateway | Agent cards, per-skill authorization, usage attribution | Planned (M5) |
 
+`examples/mcp-gateway-bundle/policies/mcp-tool-allowlist.yaml`, the tools that a Consumer may call:
+
 ```yaml
 apiVersion: ruralz/v1alpha1
 kind: Policy
@@ -660,7 +662,11 @@ spec:
       && request.body.params.name in ["search_orders", "get_order"]))
 ```
 
-Unknown methods, batches, `GET` streams, `DELETE` and client responses are denied, so resources, prompts, subscriptions, sampling and elicitation need rules. [Strict JSON](#surface-decoder) refuses a repeated `params.name` with 400 `RZ-RT-028` before the rule runs, and the two member lists refuse a `Name` beside `name`, which a server that ignores case would read, so CEL and the server see the same tool. The rule reads the body, never the `Mcp-Method` and `Mcp-Name` headers that MCP 2026-07-28 adds ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)): a server of an earlier version compares neither with the body. A2A-aware features wait for M5 because the wire format still moves, with agents speaking A2A 0.3 or 1.0.
+Unknown methods, batches and client responses are denied, so resources, prompts, subscriptions, sampling and elicitation need rules. So is a request without a JSON body, which holds no member to judge (`RZ-AUTH-015`): a server that keeps sessions needs a second Route for their `GET` streams and `DELETE`, which carry no message and so no tool.
+
+[Strict JSON](#surface-decoder) refuses a repeated `params.name` with 400 `RZ-RT-028` before the rule runs, and the two member lists refuse a `Name` beside `name`, which a server that ignores case would read, so CEL and the server see the same tool. The rule reads the body, never the `Mcp-Method` and `Mcp-Name` headers that MCP 2026-07-28 adds ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)): a server of an earlier version compares neither with the body.
+
+The Node changes no message: bodies, `Mcp-*` and `A2A-*` header fields and the events of a stream cross as they came, until the Route `timeout` ends a stream that outlives it. A2A-aware features wait for M5 because the wire format still moves, with agents speaking A2A 0.3 or 1.0.
 
 ### MCP Server
 
@@ -685,12 +691,19 @@ An `ai.mcp` Policy, Planned (M3: AI gateway), turns one Route into an MCP Server
 | `tools[].method` | string | HTTP method, one that the target Route's `match.methods` lists, or any where it lists none; default: its only entry |
 | `tools[].description` | string, required | Description the model reads |
 | `tools[].inputSchema` | JSON Schema (draft 2020-12) object | Inline schema whose root is `type: object` |
-| `tools[].inputSchemaFrom` | `openapi` | The operation schema `ruralz bundle export openapi` emits for that Route and method: one required property per template capture, beside the properties of the body schema of an attached `validation.json-schema` Policy, materialized into the canonical form at render so the Revision digest covers it |
+| `tools[].inputSchemaFrom` | `openapi` | Takes the input schema from the operation that `ruralz bundle export openapi` describes for that Route and method: one required property of type string per template capture, beside the properties of the body schema of an attached `validation.json-schema` Policy. The canonical form holds that schema in the place of this field, so the Revision digest covers it |
 | `tools[].outputSchema` | JSON Schema object | Optional, its root `type: object`; listed in `tools/list`. A 2xx body is then also returned as `structuredContent` and MUST conform |
 
-Each tool has exactly one of `inputSchema` and `inputSchemaFrom` (RZ-CFG-005). A target Route qualifies only when a request can match it on headers alone: its `listeners` include every listener of the MCP Route, `match.hosts` has an entry without `*.`, `match.path` is `exact` or `template`, and it sets no `headers`, `when`, `grpc`, `graphql` or `topic`. It uses `http` Upstreams or `composition` and carries no `ai.mcp` Policy, so dispatch never nests. Any other target is RZ-CFG-060.
+Each tool has exactly one of `inputSchema` and `inputSchemaFrom` (RZ-CFG-005). A target Route qualifies only when a request can match it on headers alone: its `listeners` include every listener of the MCP Route, `match.hosts` has an entry without `*.`, `match.path` is `exact` or `template`, and it sets no `headers`, `when`, `grpc`, `graphql` or `topic`. The first such entry of `match.hosts`, in the byte order of a `set`, is the host of every call, so each of those listeners that sets `hostnames` admits it. The Route uses `http` Upstreams or `composition` and carries no `ai.mcp` Policy, so dispatch never nests. Any other target is RZ-CFG-060.
 
-These are RZ-CFG-005 as well: a body schema that `inputSchemaFrom` cannot merge, because its root is no `type: object` schema or it has a property named like a capture; and an `x-mcp-header` annotation that breaks the rules of MCP ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)), since clients drop such a tool.
+**Input schema of the Route.** `inputSchemaFrom` adds the captures to the body schema: as properties, first in `required` in path order, and counted by the root's `minProperties` and `maxProperties`. Every other keyword stays, so a call's arguments conform exactly when the body they leave does. A body schema that cannot give this is RZ-CFG-005 at the field, and the tool needs an `inputSchema` of its own:
+
+- its root is no `type: object` schema;
+- it has a property named like a capture;
+- another keyword would judge a capture as a member of the body: `const`, `enum` or `propertyNames`, a `required` or a dependency that names it, a `patternProperties` name that matches it, or, in a schema that `$ref`, `allOf` and their like apply to the same object, `additionalProperties`, `unevaluatedProperties` or a count;
+- a value inside the object refers to the root, and would need the captures too.
+
+A few bytes of a tool may stand for a large schema, so these schemas count toward the size limit of the canonical form before one is built: the tool that passes it is RZ-CFG-001. In an input schema of either kind, an `x-mcp-header` annotation that breaks the rules of MCP ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)) is RZ-CFG-005 as well, since clients drop such a tool.
 
 **Protocol versions.** `ai.mcp` serves MCP 2026-07-28, which has neither a handshake nor sessions ([source](https://modelcontextprotocol.io/specification/2026-07-28/changelog)), and clients of 2025-11-25 and 2025-06-18, which start with `initialize`. It answers `initialize` with the requested version when that is one of those two, else with 2025-11-25. It does not serve 2025-03-26, which needs JSON-RPC batches ([source](https://modelcontextprotocol.io/specification/2025-06-18/changelog)). It never issues an `Mcp-Session-Id`, and ignores one it receives, as it does `Last-Event-ID`.
 
@@ -698,35 +711,52 @@ These are RZ-CFG-005 as well: a body schema that `inputSchemaFrom` cannot merge,
 
 | Refused | Answer |
 |---|---|
-| `GET`, `DELETE` and any method other than `POST`: there is no server stream and no session to end | 405 |
-| An `Origin` outside `allowOrigins` | 403 |
-| Malformed JSON; a batch, a client response or any other body that is no single request or notification | 400, with JSON-RPC error -32700 for malformed JSON, else -32600 |
-| No `MCP-Protocol-Version` header, except on `initialize` | 400, -32020 |
-| A version that is not served | 400, -32022 with `data.supported` and `data.requested` |
-| On 2026-07-28, a header that is missing or differs from the body: `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` on `tools/call`, and the `Mcp-Param-*` headers of the tool's `x-mcp-header` annotations, compared after decoding `=?base64?...?=` | 400, -32020 |
+| `GET`, `DELETE` and any method other than `POST`: there is no server stream and no session to end | 405 with `Allow: POST` |
+| An `Origin` outside `allowOrigins`, on any line of the header, `null` included, compared byte for byte | 403 |
+| Malformed JSON; a `Content-Type` that is not JSON; a batch, a client response or any other body that is no single request or notification | 400, with JSON-RPC error -32700 for malformed JSON, else -32600 |
+| No `MCP-Protocol-Version` header, except on `initialize`, or more than one | 400, -32020 |
+| A version that is not served, on `initialize` too | 400, -32022 with `data.supported` and `data.requested` |
+| On 2026-07-28, a header that is missing or differs from the body: `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` on `tools/call`, and the `Mcp-Param-*` headers of the tool's `x-mcp-header` annotations, compared after decoding `=?base64?...?=`, integers by value. A notification may lack them but not differ, as MCP defines them for requests | 400, -32020 |
 | On 2026-07-28, a `_meta` without `io.modelcontextprotocol/protocolVersion` or `io.modelcontextprotocol/clientCapabilities` ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic)) | 400, -32602 |
+
+A request or notification is one object with `jsonrpc: "2.0"` and a string `method`; its `params`, if any, are an object, and its `id` is a string or an integer. Without an `id` only a `notifications/` method is one, so no call runs whose answer nobody takes. On a Route with a Policy that reads the body, such as the allow list above, malformed JSON is refused before that Policy, with 400 `RZ-RT-028`, and never reaches the server.
+
+A request that the `when` of the `ai.mcp` Policy skips has nothing to answer it. The Node refuses it with 403 `RZ-AI-002`, whatever its method.
 
 **Messages.** Every accepted `POST` gets one JSON body with status 200, never an SSE stream, unless this table says otherwise:
 
 | Message | Answer |
 |---|---|
 | `server/discover` (2026-07-28) | `supportedVersions`, `capabilities.tools` and `instructions` ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)) |
-| `initialize` (2025 versions) | The version, `capabilities.tools.listChanged: false`, `serverInfo` and `instructions` |
+| `initialize` (2025 versions) | The version, `capabilities.tools.listChanged: false`, `serverInfo` and `instructions`; -32602 without a string `protocolVersion` |
 | `ping` (2025 versions) | Empty result |
-| `tools/list` | Every tool of the active Revision's compiled table in one page, without `nextCursor`: `name`, `description`, the input schema and any `outputSchema` |
+| `tools/list` | Every tool of the active Revision's compiled table in one page, without `nextCursor`: `name`, `description`, the input schema and any `outputSchema`. A `cursor`, which the server never gave, is -32602 |
 | `tools/call` | Dispatch, below |
-| Notifications | 202 with no body |
-| Any other method | JSON-RPC error -32601, with 404 on 2026-07-28 |
+| Notifications | 202 with no body. None has an effect. A client cancels a call by closing its request, also on the 2025 versions: an answer without a stream cannot be fetched later, and the `id` in `notifications/cancelled` may be that of another client's call too |
+| Any other method, and one of the other versions | JSON-RPC error -32601, with 404 on 2026-07-28 |
 
-`serverInfo` is `serverName` with the Revision's `rev-<12 hex>` as version. On 2026-07-28 every result carries `resultType: "complete"` and `serverInfo` in its `_meta`; `server/discover` and `tools/list` also carry the cache hints `ttlMs`, 60,000 (target), and `cacheScope: "private"` ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching)). Every refusal of `ai.mcp` is `RZ-AI-002`: in `error.data.code` of a JSON-RPC error, and as a problem document for 403 and 405.
+`serverInfo` is `serverName` with the Revision's `rev-<12 hex>` as version. On 2026-07-28 every result carries `resultType: "complete"` and `serverInfo` in its `_meta`; `server/discover` and `tools/list` also carry the cache hints `ttlMs`, 60,000 (target), and `cacheScope: "private"` ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching)). Every answer with a body carries `Cache-Control: no-store`. Every refusal of `ai.mcp` is `RZ-AI-002`: in `error.data.code` of a JSON-RPC error, one with status 200 included, and as a problem document for 403 and 405. Except for `data.requested`, no error of the server repeats text of the request, which a model might read as an instruction.
 
-**Dispatch.** An unknown tool is JSON-RPC error -32602. Arguments that fail the tool's schema give a result with `isError: true`, which lets the model correct them ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)). Otherwise `ai.mcp` builds an internal request: the tool's method, the first `match.hosts` entry without `*.` as host, and the Route's path with template captures filled from same-named arguments, percent-encoded. For `GET`, `HEAD` and `DELETE` the remaining arguments become query parameters in OpenAPI's default `form` style, an array as one parameter per element ([source](https://spec.openapis.org/oas/v3.1.1.html#style-values)); a nested object has no such form and gives `isError`. For any other method they become a JSON body.
+**Dispatch.** An unknown tool, a `name` that is no string and `arguments` that are no object are JSON-RPC error -32602. Arguments that fail the tool's schema give a result with `isError: true` that names the keyword, which lets the model correct them ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)). Otherwise `ai.mcp` builds an internal request: the tool's method, the first `match.hosts` entry without `*.` as host, and the Route's path with template captures filled from same-named arguments, percent-encoded. For `GET`, `HEAD` and `DELETE` the remaining arguments become query parameters in OpenAPI's default `form` style, an array as one parameter per element ([source](https://spec.openapis.org/oas/v3.1.1.html#style-values)); a nested object has no such form and gives `isError`. For any other method they become a JSON body.
+
+Arguments are all that a client chooses of that request, and each stays in its place:
+
+- A capture takes a string, a number or a boolean as one segment, a `/` in it included. An empty value, a dot segment, a backslash and a control character are no segment and give `isError`.
+- Query parameters are sorted by name, their names and values percent-encoded; `null` is left out. The body holds the text of the client's own arguments, without the captures.
+- An argument that the schema does not list travels like any other, unless `additionalProperties` refuses it.
+- A path and query that pass `limits.maxRequestHeaderBytes` give the Node's 431 `RZ-RT-002` as `isError`.
 
 The internal request copies only `Authorization`, the target Route's `auth.api-key` `header`, `traceparent`, the client address and the connection's verified client certificate. The target Route's auth Policies thus authenticate the same caller, and a tool never grants what that Route would refuse them. It crosses no listener or network, takes an in-flight unit of its own, and ends at the earlier of both Routes' `timeout` ([Upstream layer](03-data-plane.md#upstream-layer)).
 
+The two copied credentials are for the target Route's own Filter Chain, so that its auth and authz Policies judge the caller by them, and never for an Upstream: MCP forbids a server to pass the token it received from its client through to an upstream API ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations)), where it would stand for more than its audience allows ([source](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices)). The Node takes both fields, as the client sent them, out of every leg of the internal request, each retry, composition step and mirror included, before a Policy of the Upstream runs.
+
+That holds whatever the target Route's Policies are: for `auth.jwt`, which forwards the token of a client's own request, for a Route without an auth Policy and for one whose auth Policy its `when` skipped. What a Policy of the target Route writes itself (`headers`, `transform.request`) is no credential of the caller and goes out, under the name `Authorization` too, as does what an `auth.upstream-*` Policy writes. An Upstream that has to know the caller therefore gets them from a Policy, such as `headers` with a claim of `auth`, as the operator decides ([example](#mcp-and-a2a-example-bundles)). The two credentials reach no log, span, `/tap` event or error, and the [Response Cache](09-traffic-management-and-resilience.md#response-caching) keys a request by digests alone.
+
 The Router matches the internal request on headers like any request, so its Route is fixed before `onRequestHeaders` (pack section 4) and the MCP Route never re-routes. A request that would match another Route than the tool's is not run, and the call gives `isError`. The target Route's whole Filter Chain runs: Gateway and Route Policies (auth, authz, Rate Limits, Quotas), Upstream Policies and its own access-log record and child span. A `ratelimit` on both Routes counts one call twice, by design.
 
-The target's response is a gate within `maxResponseBodyBytes`. A 2xx response becomes a result whose `content` is one text part holding the body, plus `structuredContent` when the tool has an `outputSchema`. Any other status, including the target Route's 401, 403 or 429 and its `RZ-*` code, becomes a result with `isError: true` carrying status and body, so the model sees the refusal. A body that is too large, is not UTF-8 or does not conform to the `outputSchema` is `isError` with 502. A client disconnect cancels the internal request.
+The target's response is a gate within `maxResponseBodyBytes`. A 2xx response becomes a result whose `content` is one text part holding the body, plus `structuredContent` when the tool has an `outputSchema`. Any other status, including the target Route's 401, 403 or 429 and its `RZ-*` code, becomes a result with `isError: true` whose text is the status line, an empty line and the body, so the model sees the refusal. A response that cannot be a result is `isError` with 502 and a problem document in the place of the body: `RZ-UP-010` for one that is too large, `RZ-AI-002` for one that has a content coding, is not UTF-8 or does not conform to the `outputSchema`. A client disconnect cancels the internal request.
+
+Everything a call holds is reserved from the buffer budget: the arguments and the response, both decoded forms, and the answer. When the budget is spent, the MCP request ends with 503 `RZ-RT-004`; an internal request that ends without a response for another reason ends it with 503 `RZ-AI-014`.
 
 *Figure 4: `tools/call` dispatch from the MCP Server Route onto a target Route.*
 
@@ -747,7 +777,454 @@ sequenceDiagram
     M-->>C: result with content, structuredContent or isError
 ```
 
-**Sessions and affinity.** The MCP Server is stateless, so any Node answers any message and no affinity applies. During a Rollout, consecutive messages may reach Nodes on different Revisions, so `tools/list` may come from either, and a `tools/call` naming a tool the serving Revision lacks gets -32602. Behind the MCP gateway, sessions belong to the proxied server, and only servers of versions before 2026-07-28 have them. For those, `ring-hash` on `consumer.name` keeps a Consumer's sessions on one Endpoint while Endpoints are stable. A session moved by an Endpoint change gets that server's 404, on which the MCP client starts a new session, so no State Store session map is needed.
+**Sessions and affinity.** The MCP Server is stateless, so any Node answers any message and no affinity applies. During a Rollout, consecutive messages may reach Nodes on different Revisions, so `tools/list` may come from either, and a `tools/call` naming a tool the serving Revision lacks gets -32602.
+
+Behind the MCP gateway, sessions belong to the proxied server, and only servers of versions before 2026-07-28 have them. For those, `ring-hash` on `consumer.name` keeps a Consumer's sessions on one Endpoint while Endpoints are stable. `Mcp-Session-Id` itself is no `hashKey`: the server chooses the ID after the Node chose the Endpoint, so the ring would place the messages that carry it elsewhere. A session moved by an Endpoint change gets that server's 404, on which the MCP client starts a new session, so no State Store session map is needed.
+
+### MCP and A2A example Bundles
+
+A Bundle of each kind is in `examples/`. Each serves as it is once its addresses, certificate, issuer and key hash are the operator's.
+
+**`mcp-gateway-bundle`** puts two MCP servers behind one listener, each on a host name of its own, with the tool allow list of [MCP and A2A stance](#mcp-and-a2a-stance) before the first. An API key names the agent, and `auth.api-key` takes it out before the request goes on.
+
+`examples/mcp-gateway-bundle/ruralz.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: agents
+spec:
+  listeners:
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["*.mcp.shop.example"] # one host name per MCP server
+      tls:
+        certificates:
+          - name: mcp-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  admin:
+    port: 9901
+  policies:
+    - name: agent-key                   # every request to a server names its agent
+```
+
+`examples/mcp-gateway-bundle/agents.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Consumer
+metadata:
+  name: support-agent
+spec:
+  credentials:
+    apiKeys:
+      - name: primary                   # SHA-256 of the issued key; the key itself is never stored
+        hash: "sha256:60f58c931dc4812777dc8c65272e136023183e3bb4debdeb1accb9537c774a5d"
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: agent-key}
+spec:
+  type: auth.api-key
+  config: {header: x-api-key}           # the Node takes the key out, so no server sees it
+```
+
+`examples/mcp-gateway-bundle/servers/orders.yaml`:
+
+```yaml
+# A server that keeps no sessions: any Endpoint answers any message.
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders-mcp
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders-mcp.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders-mcp
+spec:
+  match:
+    hosts: ["orders.mcp.shop.example"]
+    path: {exact: /mcp}
+  policies:
+    - name: mcp-tool-allowlist
+  upstreams:
+    - name: orders-mcp
+  timeout: 60s                          # the longest call, its event stream included
+```
+
+The second server keeps sessions, so it has a Route for their `GET` and `DELETE` beside the one for messages, and `ring-hash` on `consumer.name`.
+
+`examples/mcp-gateway-bundle/servers/catalog.yaml`:
+
+```yaml
+# A server of an earlier version, which keeps sessions: the Endpoint that opened
+# one has to get every message of it.
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: catalog-mcp
+spec:
+  protocol: http
+  endpoints:
+    - address: "catalog-mcp-0.shop.svc:8080"
+    - address: "catalog-mcp-1.shop.svc:8080"
+  loadBalancing:
+    algorithm: ring-hash
+    hashKey: consumer.name              # the sessions of an agent are on one Endpoint
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: catalog-mcp
+spec:
+  match:
+    hosts: ["catalog.mcp.shop.example"]
+    path: {exact: /mcp}
+    methods: [POST]
+  policies:
+    - name: catalog-tool-allowlist
+  upstreams:
+    - name: catalog-mcp
+  timeout: 60s
+---
+# GET opens the event stream of a session and DELETE ends the session. Neither
+# carries a message, so there is no tool to allow.
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: catalog-mcp-session
+spec:
+  match:
+    hosts: ["catalog.mcp.shop.example"]
+    path: {exact: /mcp}
+    methods: [GET, DELETE]
+  upstreams:
+    - name: catalog-mcp
+  timeout: 1h                           # ends the stream; the client opens the next one
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: catalog-tool-allowlist}
+spec:
+  type: authz.cel
+  config:
+    rule: >-
+      request.body.all(k, k in ["jsonrpc", "id", "method", "params"])
+      && (request.body.method in ["initialize", "notifications/initialized", "notifications/cancelled", "ping", "tools/list"]
+      || (request.body.method == "tools/call"
+      && request.body.params.all(k, k in ["name", "arguments", "_meta"])
+      && request.body.params.name == "search_catalog"))
+```
+
+**`mcp-server-bundle`** makes tools of two Routes that also serve clients of their own. One token opens all three Routes, and each tool's Route judges its scopes. The service behind them learns the caller from `x-caller`, since the token stays on the Node.
+
+`examples/mcp-server-bundle/ruralz.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["api.shop.example"]
+      tls:
+        certificates:
+          - name: api-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  admin:
+    port: 9901
+  policies:
+    - name: caller-token                # the MCP Route and the Routes of its tools ask for the same token
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: caller-token}
+spec:
+  type: auth.jwt
+  config:
+    issuers:
+      - issuer: https://auth.shop.example
+        jwksUrl: https://auth.shop.example/.well-known/jwks.json
+        audiences: ["https://api.shop.example/mcp"]
+```
+
+`examples/mcp-server-bundle/orders.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: order-by-id
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {template: "/v1/orders/{orderId}"}
+    methods: [GET]
+  policies:
+    - name: caller-name
+    - name: orders-read
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: new-order
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {exact: /v1/orders}
+    methods: [POST]
+  policies:
+    - name: caller-name
+    - name: orders-write
+    - name: order-body
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: caller-name}
+spec:
+  type: headers
+  config:
+    request:                            # the orders service knows the caller by this; the token of a tool call stays on the Node
+      set: [{name: x-caller, valueExpression: auth.claims.sub}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: orders-read}
+spec:
+  type: authz.cel
+  config:
+    rule: 'auth.claims.scope.split(" ").exists(s, s == "orders:read")'
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: orders-write}
+spec:
+  type: authz.cel
+  config:
+    rule: 'auth.claims.scope.split(" ").exists(s, s == "orders:write")'
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: order-body}
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      required: [sku, quantity]
+      additionalProperties: false
+      properties:
+        sku: {type: string, description: Article number}
+        quantity: {type: integer, minimum: 1, maximum: 100}
+```
+
+`examples/mcp-server-bundle/mcp.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: shop-mcp
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {exact: /mcp}
+  policies:
+    - name: sign-in
+    - name: shop-tools                  # answers every request, so the Route has no upstreams
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: shop-tools}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    instructions: Read an order before you answer a question about it.
+    tools:
+      - name: get_order
+        route: order-by-id
+        description: Return an order by its ID.
+        inputSchemaFrom: openapi        # one string, orderId
+        outputSchema:
+          type: object
+          required: [id, status]
+          properties:
+            id: {type: string}
+            status: {type: string}
+      - name: create_order
+        route: new-order
+        description: Place an order for one article.
+        inputSchemaFrom: openapi        # the schema of order-body
+```
+
+An MCP client without a token has to find out where to get one ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery)): from the `resource_metadata` of the 401, which names a document that lists the authorization servers, or from the well-known address of that document. An ordinary Route serves the document, without the token Policy, and a `headers` Policy adds the parameter to the Node's challenge:
+
+`examples/mcp-server-bundle/sign-in.yaml`:
+
+```yaml
+# How a client without a token finds the server that issues one: the 401 names a
+# document (RFC 9728), which any web server can hold.
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: sign-in}
+spec:
+  type: headers
+  when: response.status == 401
+  config:
+    response:                           # the scopes are those of all tools, as the 403 of a tool is a result
+      set:
+        - name: www-authenticate
+          valueExpression: >-
+            response.headers["www-authenticate"]
+            + ', resource_metadata="https://api.shop.example/.well-known/oauth-protected-resource/mcp"'
+            + ', scope="orders:read orders:write"'
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: shop-mcp-metadata
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {exact: /.well-known/oauth-protected-resource/mcp}
+    methods: [GET]
+  excludePolicies:
+    - name: caller-token
+  upstreams:
+    - name: static-files
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: static-files
+spec:
+  protocol: http
+  endpoints:
+    - address: "static.shop.svc:8080"
+```
+
+**`a2a-bundle`** puts an A2A agent behind two Routes: its card, which tells anybody where the agent is and how to authenticate ([source](https://a2a-protocol.org/v1.0.0/topics/agent-discovery/)), and its operations, which take a token of the agent's audience with a scope.
+
+`examples/a2a-bundle/ruralz.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: agents
+spec:
+  listeners:
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["*.agents.shop.example"] # one host name per agent, as its card has one fixed path
+      tls:
+        certificates:
+          - name: agents-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  admin:
+    port: 9901
+```
+
+`examples/a2a-bundle/agents/returns.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: returns-agent
+spec:
+  protocol: http
+  endpoints:
+    - address: "returns-agent.shop.svc:8080"
+---
+# The card says where the agent is and how to authenticate, so anybody may read it.
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: returns-agent-card
+spec:
+  match:
+    hosts: ["returns.agents.shop.example"]
+    path: {exact: /.well-known/agent-card.json}
+    methods: [GET]
+  upstreams:
+    - name: returns-agent
+---
+# JSON-RPC on /a2a, and the HTTP+JSON binding below it, such as /a2a/message:send.
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: returns-agent
+spec:
+  match:
+    hosts: ["returns.agents.shop.example"]
+    path: {prefix: /a2a}
+  policies:
+    - name: agent-token
+    - name: agent-scope
+    - name: agent-rate
+  upstreams:
+    - name: returns-agent
+  timeout: 15m                          # ends the event stream of a task; the client subscribes again
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: agent-token}
+spec:
+  type: auth.jwt
+  config:
+    issuers:
+      - issuer: https://auth.shop.example
+        jwksUrl: https://auth.shop.example/.well-known/jwks.json
+        audiences: ["https://returns.agents.shop.example/a2a"]
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: agent-scope}
+spec:
+  type: authz.cel
+  config:
+    rule: 'auth.claims.scope.split(" ").exists(s, s == "returns:write")'
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: agent-rate}
+spec:
+  type: ratelimit
+  config:
+    key: auth.claims.sub
+    limits: [{requests: 60, window: 1m}]
+    localOnly: true                     # counted by each Node, so there is no State Store
+```
 
 ## AI observability
 

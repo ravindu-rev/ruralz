@@ -4,6 +4,7 @@
 package exchange
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
@@ -150,3 +151,12 @@ func (v *view) Stripe() emit.Stripe { return v.stripe }
 
 // RouteMetrics implements filter.Exchange; never nil.
 func (v *view) RouteMetrics() *emit.RouteMetrics { return (*Request)(v).routeMetrics() }
+
+// Internal implements filter.Exchange: Start.Internal runs q while a request
+// Phase runs.
+func (v *view) Internal(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error) {
+	if v.internal == nil || !v.ph.CanShortCircuit() {
+		return nil, filter.ErrNotAvailable
+	}
+	return v.internal(ctx, q)
+}

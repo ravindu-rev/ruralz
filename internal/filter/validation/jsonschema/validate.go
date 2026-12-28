@@ -10,6 +10,8 @@ import (
 
 	sjs "github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
+
+	"github.com/ravindu-rev/ruralz/internal/filter"
 )
 
 // errValidator is the cause of cannot decide when the library fails
@@ -57,7 +59,8 @@ func (s *Schema) Validate(v any) (keywordLocation string, ok bool) {
 // is not ok at the root, as is a failing v whose location pass does not fit
 // the same bounds; an internal validator error is returned as such. It
 // reserves nothing: its caller accounts for the memory, at most
-// WorkingSetFactor times rawLimit, or MinScaledLimit, besides v.
+// WorkingSetFactor times rawLimit, or MinScaledLimit, besides v, or asks
+// ValidateReserved.
 func (s *Schema) ValidateWithin(v any, rawLimit int64) (keywordLocation string, ok bool, err error) {
 	limits := limitsOf(rawLimit)
 	scan := bodyScan{ws: &s.work, numbers: s.numbers, workLimit: limits.work}
@@ -76,6 +79,68 @@ func (s *Schema) ValidateWithin(v any, rawLimit int64) (keywordLocation string, 
 	}
 	loc, _, err := s.validate(v, nil)
 	return loc, false, err
+}
+
+// Budget is what ValidateReserved takes memory from: the buffer budget of a
+// request (filter.Exchange).
+type Budget interface {
+	Reserve(n int64) error
+	Release(n int64)
+}
+
+// ValidateReserved is ValidateWithin that reserves from b what it and v hold, as
+// Handle does for a body, for a caller on the request path: cost, the decoder's
+// charge for v, what v holds beyond it, and, until it returns, the working set
+// of the pass that runs. For a v that is ok, held is v's part, which stays
+// reserved and which the caller releases once it drops v; otherwise nothing
+// does. A v past Handle's reservation limit is an error matching
+// filter.ErrTooLarge, and one that b has no room for an error matching
+// filter.ErrBudget.
+func (s *Schema) ValidateReserved(v any, cost, rawLimit int64, b Budget) (held int64, keywordLocation string, ok bool, err error) {
+	limits := limitsOf(rawLimit)
+	scan := bodyScan{ws: &s.work, numbers: s.numbers, workLimit: limits.work}
+	scan.scan(v)
+	if scan.bad {
+		return 0, "", false, nil
+	}
+	if err := limits.refusal(&scan); err != nil {
+		return 0, "", false, err
+	}
+	decoded := addCap(cost, scan.extra)
+	working := scan.decideMemory()
+	if addCap(decoded, working) > limits.reserve {
+		return 0, "", false, errReservationTooLarge
+	}
+	if err := reserve(b, decoded+working); err != nil {
+		return 0, "", false, err
+	}
+	if s.valid(v) {
+		b.Release(working)
+		return decoded, "", true, nil
+	}
+	reserved := decoded + working
+	defer func() { b.Release(reserved) }()
+	locating := scan.locateMemory()
+	if locating > limits.workingSet || addCap(decoded, locating) > limits.reserve || scan.locateOver() {
+		return 0, "", false, nil
+	}
+	if extra := locating - working; extra > 0 {
+		if reserve(b, extra) != nil {
+			return 0, "", false, nil
+		}
+		reserved += extra
+	}
+	loc, _, err := s.validate(v, nil)
+	return 0, loc, false, err
+}
+
+// reserve reserves n from b; its error matches filter.ErrBudget.
+func reserve(b Budget, n int64) error {
+	err := b.Reserve(n)
+	if err != nil && !errors.Is(err, filter.ErrBudget) {
+		err = fmt.Errorf("%w: %w", filter.ErrBudget, err)
+	}
+	return err
 }
 
 // valid is the decision pass: it reports whether v is valid, without the

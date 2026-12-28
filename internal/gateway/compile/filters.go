@@ -213,7 +213,7 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 	hs := b.opened.handles
 	env := filter.BuildEnv{
 		Policy: a.pol, Config: a.res.Config, Scope: scope, Phases: phases,
-		Bundle: b.b, Consumers: b.consumers,
+		Bundle: b.b, Consumers: b.consumers, Revision: b.revision(),
 		CEL: b.builder, Site: site,
 		Secrets:    b.secrets,
 		StateStore: hs.Main.Store(), Enqueuer: hs.Main.Enqueuer(),
@@ -221,7 +221,7 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 		StateStoreTimeout: a.timeout,
 		Limits: filter.Limits{
 			MaxRequestBodyBytes: b.limits.MaxRequestBodyBytes, MaxResponseBodyBytes: b.limits.MaxResponseBodyBytes,
-			MaxBufferedBytes: b.limits.MaxBufferedBytes,
+			MaxBufferedBytes: b.limits.MaxBufferedBytes, MaxRequestHeaderBytes: b.limits.MaxRequestHeaderBytes,
 		},
 		Metrics: a.metrics, Status: b.c.d.Status, Clock: b.c.clk, Logger: b.c.log,
 		Shared: b.shared, Replayer: b.c.d.Replayer,

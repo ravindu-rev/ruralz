@@ -207,7 +207,7 @@ func New(o Options) (*Pipeline, error) {
 	p.hub = p.defaults.HubIndex()
 	if p.validator, err = validate.New(validate.Options{
 		Schemas: p.schemas, Registry: p.reg, Checks: o.Checks, ConfigSchemas: o.ConfigSchemas,
-		MaxDiagnostics: maxDiags, Now: o.Now, YieldAfter: p.yieldAfter,
+		MaxDiagnostics: maxDiags, MaxContentBytes: p.limits.MaxSourceBytes, Now: o.Now, YieldAfter: p.yieldAfter,
 	}); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}

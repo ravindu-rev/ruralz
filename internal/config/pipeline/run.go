@@ -344,6 +344,11 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 		return nil
 	}
 
+	// The canonical form holds the schema that inputSchemaFrom stands for.
+	if b, err = p.withToolSchemas(b, vres.ToolSchemas, in.files); err != nil {
+		return err
+	}
+
 	// Stages L and M: the ruralz.canonical.v1 content and its digest.
 	rev, level, err := p.encoder.EncodeLevel(ctx, b, canonical.Options{Level: levelOf(in.levels, p.hub), Workers: p.workers, Now: p.now, YieldAfter: p.yieldAfter})
 	if err != nil {

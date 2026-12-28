@@ -149,6 +149,7 @@ func TestNewOptions(t *testing.T) {
 		{"no schemas", Options{Registry: s.reg}},
 		{"no registry", Options{Schemas: s.idx}},
 		{"negative cap", Options{Schemas: s.idx, Registry: s.reg, MaxDiagnostics: -1}},
+		{"negative content limit", Options{Schemas: s.idx, Registry: s.reg, MaxContentBytes: -1}},
 		{"negative yield", Options{Schemas: s.idx, Registry: s.reg, YieldAfter: -time.Second}},
 		{"nil check", Options{Schemas: s.idx, Registry: s.reg, Checks: hub.Checks{v1alpha1.PolicyTypeCORS: nil}}},
 		{"no hub schema", Options{Schemas: empty, Registry: s.reg}},
@@ -162,8 +163,8 @@ func TestNewOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.maxDiagnostics != DefaultMaxDiagnostics || v.yieldAfter != DefaultYieldAfter {
-		t.Errorf("defaults %d, %v", v.maxDiagnostics, v.yieldAfter)
+	if v.maxDiagnostics != DefaultMaxDiagnostics || v.maxContent != DefaultMaxContentBytes || v.yieldAfter != DefaultYieldAfter {
+		t.Errorf("defaults %d, %d, %v", v.maxDiagnostics, v.maxContent, v.yieldAfter)
 	}
 	if v.defaults != (schemaDefaults{adminPort: 9901, maxSteps: 16, maxResponse: 10 << 20, maxBuffered: 512 << 20, maxChunk: 1 << 20}) {
 		t.Errorf("schema defaults %+v, want admin.port 9901, maxCompositionSteps 16, maxResponseBodyBytes 10Mi, maxBufferedBytes 512Mi, maxChunkBytes 1Mi", v.defaults)

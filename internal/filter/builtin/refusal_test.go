@@ -119,7 +119,15 @@ func validCases() []configCase {
 		{typ: v1alpha1.PolicyTypeAuthJWTSign, name: "RSA", config: `{"paths":["t"],"algorithm":"PS256","signingKey":` + signRSARef + `}`},
 		{typ: v1alpha1.PolicyTypePlugin, name: "an empty config", config: `{}`},
 		{typ: v1alpha1.PolicyTypePlugin, name: "a config its configSchema and rule admit", config: `{"mode":"allow","limit":10}`},
+		{typ: v1alpha1.PolicyTypeAIMCP, name: "a tool with schemas of its own", config: mcpTool(`"inputSchema":{"type":"object","properties":{"id":{"type":"string"},"region":{"type":"string","x-mcp-header":"Region"}}},"outputSchema":{"type":"object"}`)},
+		{typ: v1alpha1.PolicyTypeAIMCP, name: "every other field, and the schema of the Route", config: `{"serverName":"shop","instructions":"Ask for one order.","allowOrigins":["https://shop.example","null"],"tools":[{"name":"get_order","route":"` + toolRoute + `","method":"GET","description":"Return one order","inputSchemaFrom":"openapi"},{"name":"change_order","route":"` + toolRoute + `","method":"POST","description":"Change one order","inputSchemaFrom":"openapi"}]}`},
 	}
+}
+
+// mcpTool is the config of an ai.mcp Policy whose one tool calls toolRoute with
+// GET and has the further members rest.
+func mcpTool(rest string) string {
+	return `{"serverName":"shop","tools":[{"name":"get_order","route":"` + toolRoute + `","method":"GET","description":"Return one order",` + rest + `}]}`
 }
 
 // refusedCases are configs a Factory refuses under an offline code, at
@@ -241,6 +249,12 @@ func refusedCases() []configCase {
 		{v1alpha1.PolicyTypePlugin, "a value outside the configSchema's enum", `{"mode":"other"}`, codePlugin},
 		{v1alpha1.PolicyTypePlugin, "a member the configSchema does not have", `{"other":1}`, codePlugin},
 		{v1alpha1.PolicyTypePlugin, "a value the configSchema rule refuses", `{"limit":11}`, codePlugin},
+		{v1alpha1.PolicyTypeAIMCP, "an origin no browser sends", `{"serverName":"shop","allowOrigins":["https://shop.example/"],"tools":[{"name":"get_order","route":"` + toolRoute + `","method":"GET","description":"Return one order","inputSchema":{"type":"object"}}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAIMCP, "an input schema that does not compile", mcpTool(`"inputSchema":{"type":"object","pattern":"(?<=a)b"}`), codeCFG5},
+		{v1alpha1.PolicyTypeAIMCP, "an input schema for another type", mcpTool(`"inputSchema":{"type":"array"}`), codeCFG5},
+		{v1alpha1.PolicyTypeAIMCP, "an output schema for another type", mcpTool(`"inputSchema":{"type":"object"},"outputSchema":{"type":"string"}`), codeCFG5},
+		{v1alpha1.PolicyTypeAIMCP, "a header annotation MCP forbids", mcpTool(`"inputSchema":{"type":"object","properties":{"a":{"type":"number","x-mcp-header":"A"}}}`), codeCFG5},
+		{v1alpha1.PolicyTypeAIMCP, "no method for a Route with two", `{"serverName":"shop","tools":[{"name":"get_order","route":"` + toolRoute + `","description":"Return one order","inputSchema":{"type":"object"}}]}`, codeCFG5},
 	}
 }
 

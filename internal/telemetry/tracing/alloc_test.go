@@ -64,6 +64,10 @@ func TestUnsampledAllocatesNothing(t *testing.T) {
 			if a := testing.AllocsPerRun(200, func() { tr.Inject(ctx, &d, out) }); a > 2 {
 				t.Errorf("Inject allocs = %v, want <= 2", a)
 			}
+			var child emit.Decision
+			if a := testing.AllocsPerRun(200, func() { tr.DecideChild(&d, &child) }); a != 0 {
+				t.Errorf("DecideChild allocs = %v, want 0", a)
+			}
 		})
 	}
 }

@@ -104,6 +104,15 @@
 // the bump goes to the cache Route's State Store connection with that
 // timeout.
 //
+// # Internal requests
+//
+// A Route whose chain holds a Filter that makes internal requests
+// (filter.Dispatcher), as the Filter of an ai.mcp Policy does, gets the Routes
+// these are for, by name, those alone that a Forwarder answers over HTTP, each
+// with the header fields a client's credentials for it are in: Authorization
+// and the config.header of every auth.api-key Policy of its effective chain
+// (docs/architecture/03-data-plane.md "Internal requests").
+//
 // # Results
 //
 // A compile that succeeds returns a Compiled: the snapshot, its secret

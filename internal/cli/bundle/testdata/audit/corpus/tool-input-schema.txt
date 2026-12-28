@@ -1,0 +1,16 @@
+exit 0
+--- stdout ---
+ruralz.yaml:11:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP
+ruralz.yaml:19:13 warning cleartext-hop Upstream/orders spec.protocol: Upstream "orders" connects to its Endpoints without TLS
+ruralz.yaml:37:1 warning route-without-auth Route/orders: Route "orders" runs no authentication Policy
+ruralz.yaml:51:1 warning route-without-auth Route/carts: Route "carts" runs no authentication Policy
+ruralz.yaml:92:1 warning route-without-auth Route/mcp: Route "mcp" runs no authentication Policy
+--- stderr ---
+exit 0
+--- stdout ---
+ruralz.yaml:11:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP [environment=prod]
+ruralz.yaml:19:13 warning cleartext-hop Upstream/orders spec.protocol: Upstream "orders" connects to its Endpoints without TLS [environment=prod]
+ruralz.yaml:37:1 warning route-without-auth Route/orders: Route "orders" runs no authentication Policy [environment=prod]
+ruralz.yaml:51:1 warning route-without-auth Route/carts: Route "carts" runs no authentication Policy [environment=prod]
+ruralz.yaml:92:1 warning route-without-auth Route/mcp: Route "mcp" runs no authentication Policy [environment=prod]
+--- stderr ---

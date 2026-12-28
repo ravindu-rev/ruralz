@@ -51,7 +51,7 @@ func TestMissStoresThenHits(t *testing.T) {
 		t.Errorf("store names %q, variant %x; want none", c.Names, c.Variant)
 	case c.TTL != time.Minute || !c.Received.Equal(t0):
 		t.Errorf("store TTL %v, received %v", c.TTL, c.Received)
-	case c.Key.URI != URIDigest("https", "shop.example", "shop.example", testPath, "page=2") || c.Key.Partition != PartitionDigest(testRoute, ""):
+	case c.Key.URI != URIDigest("https", "shop.example", "shop.example", testPath, "page=2") || c.Key.Partition != PartitionDigest(testRoute, "", false):
 		t.Error("store key is not U and P of the request")
 	}
 	if prefix := len(c.Entry) - len(body); miss.x.TeeLimit != int64(MaxEntry-prefix) {

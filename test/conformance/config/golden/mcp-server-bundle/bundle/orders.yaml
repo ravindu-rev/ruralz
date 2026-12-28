@@ -1,0 +1,78 @@
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: order-by-id
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {template: "/v1/orders/{orderId}"}
+    methods: [GET]
+  policies:
+    - name: caller-name
+    - name: orders-read
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: new-order
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {exact: /v1/orders}
+    methods: [POST]
+  policies:
+    - name: caller-name
+    - name: orders-write
+    - name: order-body
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: caller-name}
+spec:
+  type: headers
+  config:
+    request:                            # the orders service knows the caller by this; the token of a tool call stays on the Node
+      set: [{name: x-caller, valueExpression: auth.claims.sub}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: orders-read}
+spec:
+  type: authz.cel
+  config:
+    rule: 'auth.claims.scope.split(" ").exists(s, s == "orders:read")'
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: orders-write}
+spec:
+  type: authz.cel
+  config:
+    rule: 'auth.claims.scope.split(" ").exists(s, s == "orders:write")'
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: order-body}
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      required: [sku, quantity]
+      additionalProperties: false
+      properties:
+        sku: {type: string, description: Article number}
+        quantity: {type: integer, minimum: 1, maximum: 100}

@@ -42,6 +42,10 @@
 // filter.ErrSecondBinding), response and upstream from SetResponse, and
 // duration from SetFinal.
 //
+// Internal hands a request that a Filter makes for its client to
+// Start.Internal, while a request Phase of the client view runs; a leg and a
+// request without one, such as an internal request, have none to hand it to.
+//
 // # Upstream legs
 //
 // Leg returns a fresh handle to a pooled leg state for one upstream leg:

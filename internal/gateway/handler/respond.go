@@ -100,7 +100,7 @@ func (st *state) writeHead(reply *snapshot.Reply, doc bool) (end string) {
 	defer st.rec.Mu.Unlock()
 	st.rec.Committed, st.committed = true, true
 	hdr := st.w.Header()
-	if code := retire.Code(st.rec.Ended); code != "" {
+	if code := retire.Code(st.endReason()); code != "" {
 		clear(hdr)
 		st.problemHead(hdr, code, st.h.statusOf(code))
 		return code
@@ -203,7 +203,7 @@ func (st *state) headBare(code string, status int) bool {
 	st.rec.Mu.Lock()
 	defer st.rec.Mu.Unlock()
 	st.rec.Committed, st.committed = true, true
-	if c := retire.Code(st.rec.Ended); c != "" {
+	if c := retire.Code(st.endReason()); c != "" {
 		code, status = c, st.h.statusOf(c)
 	}
 	hdr := st.w.Header()
@@ -350,7 +350,7 @@ func (st *state) afterBody() {
 func (st *state) endedCode() string {
 	st.rec.Mu.Lock()
 	defer st.rec.Mu.Unlock()
-	return retire.Code(st.rec.Ended)
+	return retire.Code(st.endReason())
 }
 
 // declareTrailers announces the trailer fields the Upstream declared,

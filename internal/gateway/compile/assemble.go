@@ -79,6 +79,7 @@ func (b *build) compile(ctx context.Context) (diag.List, error) {
 		return ds, nil
 	}
 	b.invalidators()
+	b.internalRequests()
 	b.listeners = b.compileListeners()
 	b.warnings = b.warningsOf()
 	b.upstreamConns = b.connectionsOf()
