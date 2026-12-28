@@ -201,6 +201,11 @@ func liveHarness(t *testing.T, dep *redisserver.Deployment, opts Options) states
 				t.Fatal(err)
 			}
 		},
+		Retime: func(t *testing.T, _ statestore.Driver, k statestore.CacheKey, v statestore.Digest, at int64) {
+			t.Helper()
+			part := string(keys.AppendCachePartition(nil, k))
+			liveDo(t, dep, "HSET", part, string(keys.AppendField(nil, keys.FieldTime, v)), strconv.FormatInt(at, 10))
+		},
 	}
 }
 

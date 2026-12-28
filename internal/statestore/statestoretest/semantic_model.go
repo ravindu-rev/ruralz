@@ -92,9 +92,9 @@ func NewSemanticModel(lim statestore.Limits) *SemanticModel {
 }
 
 // near reports whether two times in Unix milliseconds are at most
-// statestore.SemanticClockSkew apart.
+// statestore.ClockSkew apart.
 func near(a, b int64) bool {
-	return max(a-b, b-a) <= statestore.SemanticClockSkew.Milliseconds()
+	return max(a-b, b-a) <= statestore.ClockSkew.Milliseconds()
 }
 
 // Lookup answers l at now for a Node with the entry MAC mac, nil for none,
@@ -135,7 +135,7 @@ func (m *SemanticModel) Lookup(mac *keys.MAC, now, node time.Time, l *statestore
 		// vector that its tag covers, and its time has to be the one the tag
 		// covers.
 		ok = near(ms, node.UnixMilli()) && near(secret.Ended, best.at) &&
-			max(secret.Ended, best.at) <= ms+statestore.SemanticClockSkew.Milliseconds()
+			max(secret.Ended, best.at) <= ms+statestore.ClockSkew.Milliseconds()
 		bestCos = Cosine(l.Vector, secret.Vector)
 	}
 	if ok && l.Hit(statestore.SemanticSimilarity(bestCos), age) {

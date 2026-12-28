@@ -116,23 +116,15 @@ func (m *MAC) Seal(dst, key, field, entry []byte) []byte {
 }
 
 // Open checks a stored value read from key and field and returns its
-// entry, a sub-slice of stored (see OpenPayload). An empty value is
-// refused.
+// entry, a sub-slice of stored. With a key, only a value marked tagged
+// whose tag matches is accepted; without one (a nil m), only a value
+// marked untagged. Anything else, an empty value too, gives ok false,
+// which the caller treats as a miss, never as an error.
 func (m *MAC) Open(key, field, stored []byte) (entry []byte, ok bool) {
 	if len(stored) == 0 {
 		return nil, false
 	}
-	return m.OpenPayload(key, field, stored[0], stored[1:])
-}
-
-// OpenPayload checks a stored value read from key and field given as its
-// mark and its payload, everything after the mark, and returns its entry,
-// a prefix of payload: a driver copies the payload alone into its
-// caller's buffer, so the entry starts where the buffer does. With a key,
-// only a value marked tagged whose tag matches is accepted; without one
-// (a nil m), only a value marked untagged. Anything else gives ok false,
-// which the caller treats as a miss, never as an error.
-func (m *MAC) OpenPayload(key, field []byte, mark byte, payload []byte) (entry []byte, ok bool) {
+	mark, payload := stored[0], stored[1:]
 	if m == nil {
 		if mark != MarkUntagged {
 			return nil, false
@@ -152,12 +144,11 @@ func (m *MAC) OpenPayload(key, field []byte, mark byte, payload []byte) (entry [
 }
 
 // Refusal returns the warning a driver logs, rate-limited, for a stored
-// value with this mark that Open refused: a key-less Node reading a value
-// marked tagged shares its State Store with keyed Nodes, whose entries it
-// never serves; any other refusal is a failed MAC check. Neither names
-// the entry.
-func (m *MAC) Refusal(mark byte) string {
-	if m == nil && mark == MarkTagged {
+// value that Open refused: a key-less Node reading a value marked tagged
+// shares its State Store with keyed Nodes, whose entries it never serves;
+// any other refusal is a failed MAC check. Neither names the entry.
+func (m *MAC) Refusal(stored []byte) string {
+	if m == nil && len(stored) > 0 && stored[0] == MarkTagged {
 		return "state store cache entry carries a MAC tag but this Node has no MAC key; served as a miss"
 	}
 	return "state store cache entry failed its MAC check; served as a miss"

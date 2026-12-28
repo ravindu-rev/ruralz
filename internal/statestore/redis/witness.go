@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"math"
-	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/keys"
@@ -98,28 +97,11 @@ func sketchCosine(sketch, unit []byte) float64 {
 	return sum * valueAt(sketch, 0)
 }
 
-// timely reports whether the time sealed in an entry bears out stored, the
-// time beside it by which its age counts. They are the same instant, sealed
-// by the clock of the Node that stored the entry and stored by the server's.
-// Neither may lie ahead of server, the server's time now. All are Unix
-// milliseconds.
-func timely(sealed, stored, server int64) bool {
-	skew := statestore.SemanticClockSkew.Milliseconds()
-	return max(sealed-stored, stored-sealed) <= skew && max(sealed, stored)-server <= skew
-}
-
-// clockWarning is what a Node with a MAC key logs, rate-limited, when it
-// refuses a hit or a store because its clock and the server's disagree.
-const clockWarning = "state store clock is more than 60 s off this Node's; it serves and stores no Semantic Cache entry"
-
 // agrees reports whether the server's clock, at server Unix milliseconds,
-// reads what the Node's does, give or take statestore.SemanticClockSkew: the
-// server's word on the time is the one thing the tags of entries cannot bear
-// out. Without a MAC key nothing depends on it, as every age counts on the
-// server's clock alone.
+// agrees with the Node's (statestore.ClocksAgree). Without a MAC key nothing
+// depends on it, as every age counts on the server's clock alone.
 func (d *Driver) agrees(server int64) bool {
-	off := time.Duration(server-d.clk.Now().UnixMilli()) * time.Millisecond
-	return !d.mac.Enabled() || off.Abs() <= statestore.SemanticClockSkew
+	return !d.mac.Enabled() || statestore.ClocksAgree(d.clk.Now(), server)
 }
 
 // witnessLen returns the length of the witness of an entry for a vector of
@@ -169,7 +151,7 @@ func (d *Driver) witness(e engine, unit []byte, at int64) []byte {
 // is not the entry's.
 func attest(e engine, witness, unit []byte, server int64, n *nearest) bool {
 	sealed := int64(binary.BigEndian.Uint64(witness)) //nolint:gosec // G115: written from an int64
-	if !timely(sealed, n.at, server) {
+	if !statestore.Timely(sealed, n.at, server) {
 		return false
 	}
 	if e != engineSearch {

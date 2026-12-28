@@ -31,13 +31,6 @@ const (
 	// compute in 32-bit floats, whose error on the largest vectors stays
 	// below a fifth of one step.
 	semanticPrecision = 1e5
-	// SemanticClockSkew is how far apart the clocks of a Node and of the
-	// State Store may be where the entry MAC is in use, 60 s (target), as for
-	// the times of a token. A Node whose clock is further off neither serves
-	// an entry nor stores one, and an entry whose sealed time is further from
-	// the time beside it is a miss
-	// (docs/architecture/08-security-and-identity.md "Secrets" rule 9).
-	SemanticClockSkew = time.Minute
 )
 
 // SemanticIndex names the vectors the Semantic Cache may compare with each

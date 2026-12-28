@@ -83,7 +83,7 @@ func TestNodeCosineDecides(t *testing.T) {
 				}
 			})
 		}
-		if text := f.logs.text(); f.logs.count(f.d.mac.Refusal(keys.MarkTagged)) != 0 {
+		if text := f.logs.text(); f.logs.count(f.d.mac.Refusal([]byte{keys.MarkTagged})) != 0 {
 			t.Errorf("a claim that is off was logged as an entry that failed its check:\n%s", text)
 		}
 	})
@@ -150,7 +150,7 @@ func TestSketchCosine(t *testing.T) {
 func TestRefusedEntryWarns(t *testing.T) {
 	onEngines(t, func(t *testing.T, id fakeIdentity) {
 		v := statestoretest.Embedding("stored", 64)
-		failed := (*keys.MAC)(nil).Refusal(keys.MarkUntagged)
+		failed := (*keys.MAC)(nil).Refusal(nil)
 		// forge makes the server tell a time by later than its own.
 		forge := func(f *semanticFixture, by time.Duration) {
 			f.srv.clearFaults()
@@ -168,13 +168,13 @@ func TestRefusedEntryWarns(t *testing.T) {
 				r.Sealed = append([]byte{keys.MarkUntagged}, r.Sealed[1:len(r.Sealed)-keys.TagSize]...)
 			}},
 			{"another time", failed, macKey(), func(_ *semanticFixture, r *statestoretest.SemanticRecord) {
-				r.At += statestore.SemanticClockSkew.Milliseconds() + 1
+				r.At += statestore.ClockSkew.Milliseconds() + 1
 			}},
-			{"a server whose clock was set back", clockWarning, macKey(), func(f *semanticFixture, _ *statestoretest.SemanticRecord) {
-				forge(f, -statestore.SemanticClockSkew-time.Millisecond)
+			{"a server whose clock was set back", keys.ClockWarning, macKey(), func(f *semanticFixture, _ *statestoretest.SemanticRecord) {
+				forge(f, -statestore.ClockSkew-time.Millisecond)
 			}},
-			{"a server whose clock is ahead", clockWarning, macKey(), func(f *semanticFixture, _ *statestoretest.SemanticRecord) {
-				forge(f, statestore.SemanticClockSkew+time.Millisecond)
+			{"a server whose clock is ahead", keys.ClockWarning, macKey(), func(f *semanticFixture, _ *statestoretest.SemanticRecord) {
+				forge(f, statestore.ClockSkew+time.Millisecond)
 			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -195,7 +195,7 @@ func TestRefusedEntryWarns(t *testing.T) {
 					t.Fatalf("%q logged %d times for three lookups, want once:\n%s", tc.warning, n, f.logs.text())
 				}
 				f.clk.Advance(10 * time.Second)
-				if tc.warning == clockWarning {
+				if tc.warning == keys.ClockWarning {
 					// The forged clock runs on with the Node's.
 					tc.change(f, &r)
 				}
@@ -214,7 +214,7 @@ func TestRefusedEntryWarns(t *testing.T) {
 			if l := f.look(v, 0.5); !empty(l) {
 				t.Fatalf("%+v; want a miss that shows nothing", *l)
 			}
-			if warning := (*keys.MAC)(nil).Refusal(keys.MarkTagged); f.logs.count(warning) != 1 {
+			if warning := (*keys.MAC)(nil).Refusal([]byte{keys.MarkTagged}); f.logs.count(warning) != 1 {
 				t.Fatalf("%q not logged:\n%s", warning, f.logs.text())
 			}
 		})
@@ -239,7 +239,7 @@ func TestAnotherVectorWarns(t *testing.T) {
 		if id.ft {
 			want = 1
 		}
-		if n := f.logs.count(f.d.mac.Refusal(keys.MarkTagged)); n != want {
+		if n := f.logs.count(f.d.mac.Refusal([]byte{keys.MarkTagged})); n != want {
 			t.Errorf("%d warnings, want %d:\n%s", n, want, f.logs.text())
 		}
 	})
@@ -250,7 +250,7 @@ func TestAnotherVectorWarns(t *testing.T) {
 // refuse the entry. One that is 60 s off stores and hits, and so does a Node
 // without a key, however far off it is.
 func TestStoreOnSkewedClock(t *testing.T) {
-	const skew = statestore.SemanticClockSkew
+	const skew = statestore.ClockSkew
 	onEngines(t, func(t *testing.T, id fakeIdentity) {
 		v := statestoretest.Embedding("stored", 64)
 		for _, tc := range []struct {
@@ -285,8 +285,8 @@ func TestStoreOnSkewedClock(t *testing.T) {
 				if w.Err != statestore.ErrFailed || w.Applied || f.srv.count("EVALSHA") != 0 {
 					t.Fatalf("store: Err %v, Applied %v, %d scripts; want RZ-STS-002 without a call", w.Err, w.Applied, f.srv.count("EVALSHA"))
 				}
-				if f.logs.count(clockWarning) != 1 {
-					t.Fatalf("%q not logged:\n%s", clockWarning, f.logs.text())
+				if f.logs.count(keys.ClockWarning) != 1 {
+					t.Fatalf("%q not logged:\n%s", keys.ClockWarning, f.logs.text())
 				}
 			})
 		}

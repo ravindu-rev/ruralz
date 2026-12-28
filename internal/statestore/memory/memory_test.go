@@ -679,8 +679,8 @@ func TestMACAtDriver(t *testing.T) {
 	if !c.Lookup.Found || !bytes.Equal(c.Lookup.Entry, entry) {
 		t.Fatalf("tagged entry: %+v", c.Lookup)
 	}
-	if got := f.d.bytes.Load(); got != int64(1+len(entry)+keys.TagSize) {
-		t.Fatalf("stored %d bytes, want the mark, the entry and the tag", got)
+	if got := f.d.bytes.Load(); got != int64(1+9+len(entry)+keys.TagSize) {
+		t.Fatalf("stored %d bytes, want the mark, the head, the entry and the tag", got)
 	}
 	// The same state read under another key (a rotation) misses.
 	other, err := keys.NewMAC(bytes.Repeat([]byte{2}, 32))
@@ -701,6 +701,72 @@ func TestMACAtDriver(t *testing.T) {
 	f.lookup(ck, v)
 	if n := len(f.logs.records()); n != 2 {
 		t.Fatalf("%d MAC warnings after 11 s, want 2", n)
+	}
+}
+
+// TestEntryTimeAtDriver: with a MAC key the time beside an entry has to be the
+// one its tag covers, and a Node whose clock is off the server's serves,
+// stores and refreshes nothing. The log tells either once in 10 s, and nothing
+// of an entry without a sealed time, a miss too.
+func TestEntryTimeAtDriver(t *testing.T) {
+	key := bytes.Repeat([]byte{1}, 32)
+	ck := statestore.CacheKey{URI: statestore.DigestOf("u"), Partition: statestore.DigestOf("p")}
+	v := statestore.DigestOf("v")
+	failed := (*keys.MAC)(nil).Refusal(nil)
+	misses := func(t *testing.T, f *fixture, warning string, want int) {
+		t.Helper()
+		for range 3 {
+			if c := f.lookup(ck, v); c.Err != nil || c.Lookup.Found || len(c.Lookup.Entry) != 0 || c.Lookup.Resident != 0 {
+				t.Fatalf("lookup %+v, %v; want a miss that shows nothing", c.Lookup, c.Err)
+			}
+		}
+		recs := f.logs.records()
+		if len(recs) != want || want > 0 && recs[len(recs)-1].Message != warning {
+			t.Fatalf("%d warnings, want %d of %q", len(recs), want, warning)
+		}
+	}
+	t.Run("another time", func(t *testing.T) {
+		f := newFixture(t, Options{}, key)
+		f.store(ck, "n", v, []byte("response"), 1)
+		retime(f.d, ck, v, f.clk.Now().Add(statestore.ClockSkew+time.Millisecond).UnixMilli())
+		misses(t, f, failed, 1)
+		f.clk.Advance(10 * time.Second)
+		misses(t, f, failed, 2)
+	})
+	t.Run("no sealed time", func(t *testing.T) {
+		f := newFixture(t, Options{}, key)
+		f.store(ck, "n", v, []byte("response"), 1)
+		tamper(f.d, ck, v, func([]byte) []byte {
+			return f.d.mac.Seal(nil, keys.AppendCachePartition(nil, ck), keys.AppendField(nil, keys.FieldEntry, v), []byte("response"))
+		})
+		misses(t, f, "", 0)
+	})
+	for name, off := range map[string]time.Duration{"a server ahead": statestore.ClockSkew + time.Millisecond, "a server behind": -statestore.ClockSkew - time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, Options{ServerClock: clocktest.New(start().Add(off))}, key)
+			tok := genToken(ck.URI)
+			store := f.store(ck, "n", v, []byte("response"), 1)
+			take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{Key: ck, Mode: statestore.LeaseTake, Token: 2}}
+			refresh := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{
+				Key: ck, Variant: v, Mode: statestore.LeaseRefresh, Token: 2, Generation: tok, Entry: []byte("fresh"), TTL: time.Hour,
+			}}
+			f.write(take, refresh)
+			for what, w := range map[string]*statestore.Write{"store": store, "refresh": refresh} {
+				if w.Err != statestore.ErrFailed || w.Applied {
+					t.Errorf("%s: Err %v Applied %v, want RZ-STS-002", what, w.Err, w.Applied)
+				}
+			}
+			if take.Err != nil || !take.Applied {
+				t.Errorf("take: Err %v Applied %v, want the lease", take.Err, take.Applied)
+			}
+			if l := f.lookup(ck, v).Lookup; l.HasToken || l.Partition {
+				t.Errorf("a write went out: %+v", l)
+			}
+			recs := f.logs.records()
+			if len(recs) != 1 || recs[0].Message != keys.ClockWarning {
+				t.Errorf("%d warnings, want one of %q", len(recs), keys.ClockWarning)
+			}
+		})
 	}
 }
 

@@ -316,9 +316,8 @@ func (d *Driver) parseLookups(ctx context.Context, tr *trip, calls []*statestore
 // parseLookup reads the replies of the lookup starting at command i: the
 // GET unless SkipToken, the HMGET and the TIME. A missing generation key,
 // partition or variant is a miss; a generation key whose value is not a
-// token is unparsable (RZ-STS-002); an entry failing its MAC check, or
-// marked for the other key setting, is a miss, logged at most once per
-// interval.
+// token is unparsable (RZ-STS-002); an entry that the MAC refuses
+// (keys.MAC.OpenEntry) is a miss, logged at most once per interval.
 func (d *Driver) parseLookup(ctx context.Context, tr *trip, i int, l *statestore.CacheLookup) *statestore.Error {
 	if !l.SkipToken {
 		gm, gnull, err := tr.result(i)
@@ -355,6 +354,10 @@ func (d *Driver) parseLookup(ctx context.Context, tr *trip, i int, l *statestore
 	if terr != nil {
 		return tr.failure(ctx, i+1, terr)
 	}
+	if d.mac.Enabled() {
+		// The store that follows a miss needs it (inTime).
+		tr.shardOf(i + 1).clock.Store(&serverClock{ms: nowMs, at: d.clk.Now()})
+	}
 	l.Partition, l.Names, l.Found, l.Entry, l.Resident = !fields[0].IsNil(), names, false, l.Entry[:0], 0
 	if fields[2].IsNil() {
 		return nil
@@ -366,40 +369,29 @@ func (d *Driver) parseLookup(ctx context.Context, tr *trip, i int, l *statestore
 			return statestore.ErrFailed
 		}
 	}
-	stored, err := fields[2].ToString()
+	stored, err := fields[2].AsBytes()
 	if err != nil {
 		tr.fail(i)
 		return statestore.ErrFailed
 	}
-	resident := time.Duration(max(nowMs-at, 0)) * time.Millisecond
-	// The payload, all after the tagged-entry mark, goes into the Call's
-	// storage, so the entry starts where the storage does.
-	var mark byte
-	l.Entry = l.Entry[:0]
-	if len(stored) > 0 {
-		mark = stored[0]
-		l.Entry = append(l.Entry, stored[1:]...)
-	}
-	buf := l.Entry
-	l.Entry = buf[:0]
-	var entry []byte
-	valid := false
-	if len(stored) > 0 {
-		var kb [keys.CachePartitionLen]byte
-		var fb [keys.FieldLen]byte
-		entry, valid = d.mac.OpenPayload(keys.AppendCachePartition(kb[:0], l.Key), keys.AppendField(fb[:0], keys.FieldEntry, l.Variant), mark, buf)
-	}
-	if !valid {
-		if d.macLog.allow(d.clk.Now()) {
-			d.log.WarnContext(ctx, d.mac.Refusal(mark)) //nolint:sloglint // Refusal returns one of two constant warnings, which tests match verbatim.
+	// AsBytes shares the reply's memory, so the entry is copied out of it into
+	// the Call's storage.
+	entry, warning, ok := d.mac.OpenEntry(l.Key, l.Variant, stored, at, nowMs, d.clk.Now())
+	if !ok {
+		if warning != "" {
+			d.warnRefused(ctx, warning)
 		}
 		return nil
 	}
-	l.Found, l.Entry, l.Resident = true, entry, resident
+	l.Found, l.Entry, l.Resident = true, append(l.Entry, entry...), time.Duration(max(nowMs-at, 0))*time.Millisecond
 	return nil
 }
 
-// errBadTime reports a TIME reply that is not two integers.
+// maxTime bounds the times a server gives, in Unix milliseconds, to the year
+// 2248, so that the time between two of them is a time.Duration.
+const maxTime = 1 << 43
+
+// errBadTime reports a TIME reply that is not two integers, or past maxTime.
 var errBadTime = errors.New("redis: malformed TIME reply")
 
 // serverMs reads reply i, a TIME, as Unix milliseconds; a malformed reply
@@ -420,7 +412,7 @@ func timeMs(m rueidis.RedisMessage) (int64, error) {
 	}
 	sec, err1 := parts[0].AsInt64()
 	usec, err2 := parts[1].AsInt64()
-	if err1 != nil || err2 != nil || sec < 0 || usec < 0 {
+	if err1 != nil || err2 != nil || sec < 0 || sec >= maxTime/1000 || usec < 0 || usec >= 1e6 {
 		return 0, errBadTime
 	}
 	return sec*1000 + usec/1000, nil

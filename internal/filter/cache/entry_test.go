@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/statestore"
+	"github.com/ravindu-rev/ruralz/internal/statestore/keys"
 )
 
 // update rewrites the golden files.
@@ -98,6 +99,25 @@ func TestEntryRoundTrip(t *testing.T) {
 	}
 	if !out.credentialed() || !out.authorized() {
 		t.Error("flags lost")
+	}
+}
+
+// TestSealedHeadIsNoFormat: what a driver with a MAC key puts before an entry
+// (keys.MAC.SealEntry) opens with no format of an entry. A Node that knows of
+// no head takes it for the start of the entry and misses, as for any format it
+// does not know.
+func TestSealedHeadIsNoFormat(t *testing.T) {
+	mac, err := keys.NewMAC(bytes.Repeat([]byte{1}, keys.MinMACKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var k statestore.CacheKey
+	var v statestore.Digest
+	stored := mac.SealEntry(k, v, 1_790_000_000_000, encodeEntry(goldenEntry()))
+	payload, ok := mac.Open(keys.AppendCachePartition(nil, k), keys.AppendField(nil, keys.FieldEntry, v), stored)
+	var e entry
+	if err := decodeEntry(&e, payload); !ok || !errors.Is(err, errFormat) {
+		t.Errorf("right tag %v, decoded with %v; want an unknown format", ok, err)
 	}
 }
 

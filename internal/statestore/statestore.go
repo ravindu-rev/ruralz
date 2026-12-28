@@ -473,8 +473,9 @@ type CacheLookup struct {
 	// Vary.
 	Partition bool
 	Names     string
-	// Found reports the variant's entry. Entry is opaque and MAC-verified;
-	// valid until the Call is reused.
+	// Found reports the variant's entry. Entry is opaque and MAC-verified,
+	// with a key its time t:<V> too (Deps.MACKey); valid until the Call is
+	// reused.
 	Found bool
 	Entry []byte
 	// Resident is how long the variant has been stored, on the State
@@ -572,7 +573,8 @@ type CacheStore struct {
 	Entry  []byte
 	// Received is when the response arrived, on the Node clock: the
 	// partition step records t:<V> as its script's TIME minus the time the
-	// write waited since then, which the driver passes.
+	// write waited since then, which the driver passes. With a MAC key the
+	// entry's tag covers Received itself.
 	Received time.Time
 	// Token is the fill lease holder's value.
 	Token uint64
@@ -966,7 +968,10 @@ type Deps struct {
 	// MACKey is the optional entry MAC key read from
 	// RURALZ_STATE_STORE_MAC_KEY_FILE (at least 32 bytes); nil stores and
 	// accepts only entries marked untagged. A wrong or missing tag, and
-	// an entry marked for the other key setting, is a miss.
+	// an entry marked for the other key setting, is a miss. With a key the
+	// tag also covers an entry's time: one beside another time (Timely) is a
+	// miss, and a Node whose clock is off the State Store's (ClocksAgree)
+	// serves and stores no entry.
 	MACKey []byte
 	// Logger is from internal/telemetry; shards appear as ss-<8 hex>, never
 	// as the URL.

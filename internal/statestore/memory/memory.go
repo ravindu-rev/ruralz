@@ -486,9 +486,9 @@ func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 			w.Applied, ok = d.settle(w.Settle, now)
 		case statestore.OpCacheSet:
 			if w.Lease != nil {
-				w.Applied, ok = d.lease(w.Lease, now)
+				w.Applied, ok = d.lease(ctx, w.Lease, now)
 			} else if w.Cache != nil {
-				w.Applied, ok = d.store(w.Cache, now)
+				w.Applied, ok = d.store(ctx, w.Cache, now)
 			}
 		case statestore.OpCacheInvalidate:
 			w.Applied, ok = d.invalidate(w.Invalidate, w.Bump, now)
@@ -500,7 +500,8 @@ func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 			w.Applied = ok
 		case statestore.OpSemanticSet:
 			if st := w.Semantic; st.Valid() {
-				ok = d.semantic.store(st, now.ms, d.delayMs(st.Received))
+				delay, _ := d.receipt(st.Received)
+				ok = d.semantic.store(st, now.ms, delay)
 				w.Applied = st.Outcome == statestore.SemanticStored
 			}
 		default:

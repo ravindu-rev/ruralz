@@ -19,7 +19,9 @@ const MaxEntry = 128 << 10
 
 // formatV1 is the entry format this release reads and writes
 // (docs/architecture/11-scalability-and-distributed-state.md "Response
-// Cache layout", e:<V> row).
+// Cache layout", e:<V> row). No format is 2: with a MAC key that byte opens
+// the head a driver puts before the entry (keys.MAC.SealEntry), which a Node
+// that knows of no head reads as an entry of an unknown format.
 const formatV1 = 1
 
 // Entry flags.

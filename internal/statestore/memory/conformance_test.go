@@ -142,6 +142,12 @@ func memoryHarness(mode harnessMode) statestoretest.Harness {
 				t.Fatal("no stored variant to tamper with")
 			}
 		},
+		Retime: func(t *testing.T, d statestore.Driver, k statestore.CacheKey, v statestore.Digest, at int64) {
+			t.Helper()
+			if !retime(d.(*Driver), k, v, at) {
+				t.Fatal("no stored variant to give another time")
+			}
+		},
 	}
 }
 
@@ -216,6 +222,23 @@ func inspect(d *Driver, k statestoretest.Key) (statestoretest.Stored, bool) {
 	default:
 		return statestoretest.Stored{}, false
 	}
+}
+
+// retime sets the time beside one variant's entry.
+func retime(d *Driver, k statestore.CacheKey, v statestore.Digest, at int64) bool {
+	s := d.shardOf(int(keys.PartitionSlot(k)))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.part[k]
+	if p == nil {
+		return false
+	}
+	i := p.find(v)
+	if i < 0 {
+		return false
+	}
+	p.variants[i].t = at
+	return true
 }
 
 // tamper rewrites one variant's stored bytes, keeping byte accounting.

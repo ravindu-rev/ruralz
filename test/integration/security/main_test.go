@@ -18,10 +18,11 @@
 // a non-loopback peer refused without TLS inside a network namespace
 // included (admin_test.go, netns_test.go); secret-to-destination binding
 // (binding_test.go); the State Store entry MAC with keyed and key-less
-// Nodes on one State Store (mac_test.go); Secrets rules 5 and 6
-// (secrets_test.go); listener and Upstream certificate rotation by watch
-// (rotation_test.go); the auth.basic throttle (basic_test.go); authz.geoip
-// over RURALZ_GEOIP_DATABASE_FILE and its reloads (geoip_test.go);
+// Nodes on one State Store, and the entry time that it covers
+// (mac_test.go); Secrets rules 5 and 6 (secrets_test.go); listener and
+// Upstream certificate rotation by watch (rotation_test.go); the
+// auth.basic throttle (basic_test.go); authz.geoip over
+// RURALZ_GEOIP_DATABASE_FILE and its reloads (geoip_test.go);
 // auth.jwt-sign with its signing key resolved, rotated and refused by
 // watch (jwtsign_test.go); and the secret leak and redaction test over
 // every surface the harness scans (leak_test.go). Every value a case

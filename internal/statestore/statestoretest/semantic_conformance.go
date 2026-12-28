@@ -214,9 +214,6 @@ func needSemanticRecord(h Harness) string {
 	return needVectors(h)
 }
 
-// semanticMACKey is the entry MAC key of the cases that have one.
-func semanticMACKey() []byte { return bytes.Repeat([]byte{0x5a}, 32) }
-
 // semanticCase is a case that holds with an entry MAC as without one, and so
 // runs both ways, unless plain.
 type semanticCase struct {
@@ -234,7 +231,7 @@ func semanticCases() []conformanceCase {
 		c.name = "semantic/" + name
 		cs = append(cs, c.conformanceCase)
 		if !c.plain {
-			c.name, c.opts.MACKey = "semantic-keyed/"+name, semanticMACKey()
+			c.name, c.opts.MACKey = "semantic-keyed/"+name, macKey()
 			cs = append(cs, c.conformanceCase)
 		}
 	}
@@ -919,7 +916,7 @@ func semanticStoreCases() []semanticCase {
 // no key cannot make a Node with one serve an entry for a vector that is not
 // near its own, or at another time or in another place than it was stored for.
 func semanticMACCases() []conformanceCase {
-	keyed := OpenOptions{MACKey: semanticMACKey()}
+	keyed := OpenOptions{MACKey: macKey()}
 	// put rewrites a record and writes it.
 	put := func(s *suite, r SemanticRecord, edit func(r *SemanticRecord)) {
 		edit(&r)
@@ -1036,15 +1033,12 @@ func semanticMACCases() []conformanceCase {
 		}},
 		{name: "semantic-mac/another-time", opts: keyed, skip: needSemanticRecord, run: func(s *suite) {
 			// The time beside an entry holds only as far as the time its tag
-			// covers bears it out: at most SemanticClockSkew from it.
+			// covers bears it out: at most ClockSkew from it.
 			k := s.oneIndex(3)
 			v := axis(3, 0)
 			s.keep("store", statestore.SemanticStored, entryOf(k, v, "x"))
 			whole := s.h.ReadSemantic(s.t, s.d, k, v)
-			within, beyond := statestore.SemanticClockSkew, statestore.SemanticClockSkew+time.Millisecond
-			if !s.h.Exact {
-				within, beyond = within/2, 2*within
-			}
+			within, beyond := s.allowance()
 			for _, sign := range []time.Duration{1, -1} {
 				put(s, whole, func(r *SemanticRecord) { r.At += (sign * within).Milliseconds() })
 				l := s.hit("within the allowance", k, v, "x")
@@ -1086,7 +1080,7 @@ func semanticMACCases() []conformanceCase {
 			if found(stored) {
 				s.t.Fatal("an entry past its TTL is served at its own time")
 			}
-			s.advance(statestore.SemanticClockSkew - ttl - time.Millisecond)
+			s.advance(statestore.ClockSkew - ttl - time.Millisecond)
 			if !found(s.now()) {
 				s.t.Fatal("an entry whose time is off by the allowance is refused")
 			}
@@ -1095,7 +1089,7 @@ func semanticMACCases() []conformanceCase {
 				s.t.Fatal("an entry whose time is off by more than the allowance is served")
 			}
 			s.advance(ttl - time.Millisecond)
-			if !found(stored.Add(statestore.SemanticClockSkew)) {
+			if !found(stored.Add(statestore.ClockSkew)) {
 				s.t.Fatal("an entry as old as it may be, given the allowance, is refused")
 			}
 			s.advance(time.Millisecond)
@@ -1148,16 +1142,13 @@ func semanticMACCases() []conformanceCase {
 			}
 			return needVectorPeer(h)
 		}, run: func(s *suite) {
-			// A Node whose clock is at most SemanticClockSkew off the store's
+			// A Node whose clock is at most ClockSkew off the store's
 			// shares its entries with the others. One whose clock is further
 			// off serves none and stores none.
 			k := s.oneIndex(8)
 			p := s.peer(s.opts)
 			p.useSemantic(k.Index)
-			within, beyond := statestore.SemanticClockSkew, statestore.SemanticClockSkew+time.Millisecond
-			if !s.h.Exact {
-				within, beyond = within/2, 2*within
-			}
+			within, beyond := s.allowance()
 			for i, sign := range []time.Duration{1, -1} {
 				v, w := axis(8, 2*i), axis(8, 2*i+1)
 				s.h.SkewNode(s.t, s.d, sign*within)

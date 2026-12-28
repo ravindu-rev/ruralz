@@ -119,39 +119,16 @@ func TestMACMixedKeySettings(t *testing.T) {
 	if _, ok := m.Open(key, field, relabeled); ok {
 		t.Error("keyed Open(tagged entry marked untagged) accepted")
 	}
-	if got := none.Refusal(tagged[0]); !strings.Contains(got, "no MAC key") {
-		t.Errorf("key-less Refusal(MarkTagged) = %q, want the missing key named", got)
+	if got := none.Refusal(tagged); !strings.Contains(got, "no MAC key") {
+		t.Errorf("key-less Refusal(tagged) = %q, want the missing key named", got)
 	}
 	for _, c := range []struct {
-		name string
-		m    *MAC
-		mark byte
-	}{{"keyed, untagged", m, untagged[0]}, {"keyed, tagged", m, MarkTagged}, {"key-less, unknown mark", none, 2}} {
-		if got := c.m.Refusal(c.mark); !strings.Contains(got, "failed its MAC check") {
+		name   string
+		m      *MAC
+		stored []byte
+	}{{"keyed, untagged", m, untagged}, {"keyed, tagged", m, tagged}, {"key-less, unknown mark", none, []byte{2}}, {"key-less, empty", none, nil}} {
+		if got := c.m.Refusal(c.stored); !strings.Contains(got, "failed its MAC check") {
 			t.Errorf("%s: Refusal = %q, want a failed MAC check", c.name, got)
-		}
-	}
-}
-
-func TestMACOpenPayload(t *testing.T) {
-	// A driver copies only the payload after the mark into its caller's
-	// buffer: the entry OpenPayload returns starts where the payload does.
-	m, err := NewMAC(macKey(9))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var none *MAC
-	key, field := macFixture()
-	entry := []byte("cached response")
-	for _, c := range []struct {
-		name string
-		m    *MAC
-	}{{"keyed", m}, {"key-less", none}} {
-		stored := c.m.Seal(nil, key, field, entry)
-		payload := bytes.Clone(stored[1:])
-		got, ok := c.m.OpenPayload(key, field, stored[0], payload)
-		if !ok || !bytes.Equal(got, entry) || &got[0] != &payload[0] {
-			t.Errorf("%s: OpenPayload = %q, %v; want the entry at the payload's start", c.name, got, ok)
 		}
 	}
 }

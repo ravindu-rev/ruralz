@@ -38,9 +38,6 @@ const (
 	scoreSlack = 1e-5
 	// maxSearchMs is the longest TIMEOUT that valkey-search takes.
 	maxSearchMs = 60_000
-	// maxTime bounds the times a server gives, in Unix milliseconds, to the
-	// year 2248, so that the time between two of them is a time.Duration.
-	maxTime = 1 << 43
 	// entryFormat opens the stored form of an entry. An entry of another
 	// format is a miss.
 	entryFormat = 1
@@ -144,9 +141,8 @@ func (d *Driver) encodeStore(tr *trip, k int, s *statestore.SemanticStore) {
 	unit := unitVector(s.Vector)
 	id := keys.EntryIDOf(unit)
 	key, field := place(e, &s.Key, id)
-	now := d.clk.Now()
-	delay := statestore.ReceiptDelay(s.Received, now).Milliseconds()
-	entry := entryForm(d.witness(e, unit, now.UnixMilli()-delay), &s.Entry)
+	delay, ended := d.receipt(s.Received)
+	entry := entryForm(d.witness(e, unit, ended), &s.Entry)
 	payload := d.mac.Seal(make([]byte, 0, d.mac.SealedLen(len(entry))), key, field, entry)
 	op := opSearchHash
 	if e != engineSearch {
@@ -175,22 +171,28 @@ func (d *Driver) encodeStore(tr *trip, k int, s *statestore.SemanticStore) {
 	}
 }
 
-// storable reports whether sh holds the index of s. A store waits for
-// nothing: the lookup before it already waited for the index. Where the
-// clocks of the Node and of the server disagree every Node would refuse the
-// entry, which would only take the place of a good one.
+// storable reports whether sh holds the index of s, and whether its clock
+// allows a store (inTime). A store waits for nothing: the lookup before it
+// already waited for the index.
 func (d *Driver) storable(ctx context.Context, sh *shard, s *statestore.SemanticStore) bool {
 	ix := s.Key.Index.ID()
 	_, used := d.needed()[ix]
 	_, state := sh.vec.view(ix)
-	if !used || !state.ready {
-		return false
+	return used && state.ready && d.inTime(ctx, sh)
+}
+
+// inTime reports whether the clock of sh's server, by its last reading, agrees
+// with the Node's, which with a MAC key a store needs: every Node would refuse
+// the entry, which would only take the place of a good one. A clock that was
+// never read is taken for right: a Node looks up before it stores, so this is
+// a shard that has taken the slot over since.
+func (d *Driver) inTime(ctx context.Context, sh *shard) bool {
+	c := sh.clock.Load()
+	if c == nil || d.agrees(c.now(d.clk)) {
+		return true
 	}
-	if c := sh.vec.clock.Load(); c != nil && !d.agrees(c.now(d.clk)) {
-		d.warnRefused(ctx, clockWarning)
-		return false
-	}
-	return true
+	d.warnRefused(ctx, keys.ClockWarning)
+	return false
 }
 
 // warnRefused logs, rate-limited, why an entry was not served or stored.
@@ -206,7 +208,7 @@ func (d *Driver) warnRefused(ctx context.Context, warning string) {
 // With a MAC key valkey-search returns the vector of the hit, too.
 func (d *Driver) encodeLookup(tr *trip, e engine, l *statestore.SemanticLookup, unit []byte, left time.Duration) {
 	since := int64(0)
-	if c := tr.tickets[0].sh.vec.clock.Load(); c != nil {
+	if c := tr.tickets[0].sh.clock.Load(); c != nil {
 		since = max(c.now(d.clk)-l.MaxAge.Milliseconds(), 0)
 	}
 	ix := l.Key.Index.ID()
@@ -277,13 +279,10 @@ func (d *Driver) parseNearest(ctx context.Context, tr *trip, e engine, l *states
 		return tr.failure(ctx, 0, err)
 	}
 	now, err := serverMs(tr, 1)
-	if err == nil && (now < 0 || now > maxTime) {
-		err = errBadTime
-	}
 	if err != nil {
 		return tr.failure(ctx, 1, err)
 	}
-	tr.shardOf(0).vec.clock.Store(&serverClock{ms: now, at: d.clk.Now()})
+	tr.shardOf(0).clock.Store(&serverClock{ms: now, at: d.clk.Now()})
 	read := readVectorSet
 	if e == engineSearch {
 		read = readSearch
@@ -298,13 +297,12 @@ func (d *Driver) parseNearest(ctx context.Context, tr *trip, e engine, l *states
 		return nil
 	}
 	if !d.agrees(now) {
-		d.warnRefused(ctx, clockWarning)
+		d.warnRefused(ctx, keys.ClockWarning)
 		return nil
 	}
-	mark, genuine := d.open(e, l, unit, now, &n)
-	if !genuine {
+	if !d.open(e, l, unit, now, &n) {
 		l.Reset()
-		d.warnRefused(ctx, d.mac.Refusal(mark))
+		d.warnRefused(ctx, d.mac.Refusal(n.payload))
 		return nil
 	}
 	if !l.Hit(statestore.SemanticSimilarity(n.cos), age) {
@@ -314,21 +312,17 @@ func (d *Driver) parseNearest(ctx context.Context, tr *trip, e engine, l *states
 }
 
 // open reads the stored form of n into l.Entry and, with a MAC key, puts the
-// Node's cosine into n.cos. It is false, with the mark that form has, for an
-// entry that this Node did not write as it stands: another tag, or one that
-// does not cover the entry's time or its vector.
-func (d *Driver) open(e engine, l *statestore.SemanticLookup, unit []byte, server int64, n *nearest) (mark byte, genuine bool) {
-	if len(n.payload) == 0 {
-		return keys.MarkUntagged, false
-	}
-	mark = n.payload[0]
+// Node's cosine into n.cos. It is false for an entry that this Node did not
+// write as it stands: another tag, or one that does not cover the entry's
+// time or its vector.
+func (d *Driver) open(e engine, l *statestore.SemanticLookup, unit []byte, server int64, n *nearest) bool {
 	key, field := place(e, &l.Key, n.id)
-	entry, ok := d.mac.OpenPayload(key, field, mark, n.payload[1:])
+	entry, ok := d.mac.Open(key, field, n.payload)
 	if !ok {
-		return mark, false
+		return false
 	}
 	witness, ok := readEntry(entry, d.witnessLen(e, l.Key.Index.Dimensions), &l.Entry)
-	return mark, ok && (!d.mac.Enabled() || attest(e, witness, unit, server, n))
+	return ok && (!d.mac.Enabled() || attest(e, witness, unit, server, n))
 }
 
 // entryTime reads the time beside an entry; false for text no store writes.

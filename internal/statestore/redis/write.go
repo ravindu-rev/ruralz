@@ -182,7 +182,7 @@ func (d *Driver) writeRound(ctx context.Context, batch []*statestore.Write, step
 		case sh.brk.State() == breaker.Open:
 			d.skipWrite(w, statestore.ErrBreakerOpen)
 			continue
-		case semantic && !d.storable(ctx, sh, w.Semantic):
+		case semantic && !d.storable(ctx, sh, w.Semantic), d.sealsTime(w) && !d.inTime(ctx, own.partitionShard(w)):
 			d.skipWrite(w, statestore.ErrFailed)
 			continue
 		}
@@ -278,6 +278,13 @@ func (o slotOwners) stepShard(w *statestore.Write, st uint8) (sh *shard, script,
 	return o.of(keys.DigestSlot(uri)), true, true
 }
 
+// partitionShard returns the shard of the partition that a Response Cache
+// write w changes: the time beside its entry is of that server's clock.
+func (o slotOwners) partitionShard(w *statestore.Write) *shard {
+	sh, _, _ := o.writeShard(w)
+	return sh
+}
+
 // writeShard returns the shard of w's keys and whether a script writes
 // it; ok is false for a write of an unknown kind or lease mode, a cache write
 // with neither a store nor a lease, a refund of negative units, a settlement no
@@ -365,11 +372,20 @@ func (d *Driver) encodeGeneration(tr *trip, k int, w *statestore.Write) {
 	tr.arg(string(keys.AppendToken(tb[:0], tok)))
 }
 
-// delayArg returns the receipt delay of a response that arrived at
-// received, in whole milliseconds as text: the store time t:<V> is the
-// script's TIME less it.
-func (d *Driver) delayArg(received time.Time) string {
-	return strconv.FormatInt(int64(statestore.ReceiptDelay(received, d.clk.Now())/time.Millisecond), 10)
+// receipt returns how long ago a write's response arrived, whose time on the
+// Node's clock is received, in whole milliseconds, and that same time in Unix
+// milliseconds. The time beside the entry is the script's TIME less delay;
+// with a MAC key the entry's tag covers at.
+func (d *Driver) receipt(received time.Time) (delay, at int64) {
+	now := d.clk.Now()
+	delay = statestore.ReceiptDelay(received, now).Milliseconds()
+	return delay, now.UnixMilli() - delay
+}
+
+// sealsTime reports a write whose entry's tag covers a time: with a MAC key a
+// store, a refresh or a replacement of a Response Cache entry.
+func (d *Driver) sealsTime(w *statestore.Write) bool {
+	return d.mac.Enabled() && w.Kind == statestore.OpCacheSet && (w.Lease == nil || w.Lease.Mode == statestore.LeaseRefresh)
 }
 
 // encodeWrite writes the only command, or the partition step, of a write
@@ -421,6 +437,7 @@ func (d *Driver) encodeWrite(tr *trip, k int, w *statestore.Write) {
 		l := w.Lease
 		if l == nil {
 			s := w.Cache
+			delay, at := d.receipt(s.Received)
 			tr.cmd(k, "EVALSHA", d.sha, "2")
 			tr.key(string(keys.AppendCachePartition(kb[:0], s.Key)))
 			tr.key(string(keys.AppendCacheLease(lb[:0], s.Key)))
@@ -429,8 +446,8 @@ func (d *Driver) encodeWrite(tr *trip, k int, w *statestore.Write) {
 			tr.arg(s.Names)
 			tr.arg(string(keys.AppendHex(hb[:0], s.Variant)))
 			tr.arg(strconv.FormatInt(entryTTL(s.TTL), 10))
-			tr.arg(d.delayArg(s.Received))
-			tr.arg(d.seal(s.Key, s.Variant, s.Entry))
+			tr.arg(strconv.FormatInt(delay, 10))
+			tr.arg(string(d.mac.SealEntry(s.Key, s.Variant, at, s.Entry)))
 			return
 		}
 		lease := string(keys.AppendCacheLease(lb[:0], l.Key))
@@ -451,28 +468,19 @@ func (d *Driver) encodeWrite(tr *trip, k int, w *statestore.Write) {
 			if l.TTL > 0 {
 				ttl = entryTTL(l.TTL)
 			}
+			delay, at := d.receipt(l.Received)
 			tr.arg(opRefresh)
 			tr.arg(strconv.FormatUint(l.Token, 10))
 			tr.arg(string(keys.AppendHex(hb[:0], l.Variant)))
-			tr.arg(d.seal(l.Key, l.Variant, l.Entry))
+			tr.arg(string(d.mac.SealEntry(l.Key, l.Variant, at, l.Entry)))
 			tr.arg(strconv.FormatInt(ttl, 10))
-			tr.arg(d.delayArg(l.Received))
+			tr.arg(strconv.FormatInt(delay, 10))
 			return
 		}
 		tr.arg(opEndStale)
 		tr.arg(strconv.FormatUint(l.Token, 10))
 		tr.arg(string(keys.AppendHex(hb[:0], l.Variant)))
 	}
-}
-
-// seal returns the stored form of entry under k's partition and variant
-// field e:<V>: the tagged-entry mark, the entry, then its MAC tag when a
-// key is set (keys.MAC.Seal).
-func (d *Driver) seal(k statestore.CacheKey, v statestore.Digest, entry []byte) string {
-	var kb [keys.CachePartitionLen]byte
-	var fb [keys.FieldLen]byte
-	dst := make([]byte, 0, d.mac.SealedLen(len(entry)))
-	return string(d.mac.Seal(dst, keys.AppendCachePartition(kb[:0], k), keys.AppendField(fb[:0], keys.FieldEntry, v), entry))
 }
 
 // parseWrite reads reply i of w's command at step st: 1 or OK applied, 0

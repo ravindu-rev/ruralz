@@ -173,9 +173,17 @@
 //
 // With an entry MAC key the server only proposes a hit (witness.go): the Node
 // computes the similarity itself, from the hash's own vector on valkey-search
-// and from a sealed copy at 8 bits a value on Vector Sets, and holds the
-// entry's time against a sealed one. The Node's clock and the server's have
-// to agree within statestore.SemanticClockSkew.
+// and from a sealed copy at 8 bits a value on Vector Sets.
+//
+// # Entry MAC
+//
+// With a MAC key the tag of a cache entry covers when its response arrived or
+// its completion ended, and a lookup holds the time beside the entry against
+// it (statestore.Timely), so that nobody without the key makes an old answer
+// look fresh. The Node's clock and the server's have to agree within
+// statestore.ClockSkew: a lookup reads the server's, and until the next one a
+// store goes by that reading (inTime). A Node whose clock is further off
+// serves and stores no entry of either cache.
 //
 // # Scripts
 //
