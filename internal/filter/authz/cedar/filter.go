@@ -28,7 +28,8 @@
 //     attribute, an integer within int64 a Long, another number a decimal
 //     when it has at most four fraction digits within decimal's range and
 //     else a String of its JSON text, an array a Set, an object a Record,
-//     and source.ip an ipaddr.
+//     and source.ip an ipaddr. A Filter converts only the members that the
+//     policies name (check.Part), which they cannot tell from all of them.
 //
 // The principal and resource entities are added per request over the
 // Policy's entities, merging with a declared entity of the same uid: its
@@ -42,8 +43,18 @@
 // else in onRequestHeaders. Allow admits; deny is 403 RZ-AUTH-012. An
 // error of any policy cannot decide, 403 RZ-AUTH-015 under closed, so an
 // erroring forbid never admits a request.
-// cedar-go takes no context: the Policy's caps bound an evaluation. Each
-// decision counts in ruralz_auth_decisions_total.
+// cedar-go takes no context: the Policy's caps and what a request may take
+// ("Time") bound an evaluation. Each decision counts in
+// ruralz_auth_decisions_total.
+//
+// # Time
+//
+// cedar-go finds the elements of a set by a hash that a client can predict, so it can
+// send values that Cedar compares each with all others: minutes for a body of 1 MB. A
+// Filter counts these comparisons before it makes a set, and before the policies look for
+// values in the sets of the request (contains, containsAll and containsAny). A request
+// that takes more than 524,288 (target), some 5 ms, or 8 for each value that the policies
+// read of it where that is more, cannot decide, 403 RZ-AUTH-015. Few other sets take any.
 //
 // # Body
 //
@@ -60,10 +71,10 @@
 //
 // # Memory
 //
-// Cedar reads values of its own, so the decoded body is there a second time while the
-// policies run: some 70 bytes for an element of a set and some 370 for a record of one
-// attribute. A Filter reserves what that takes at most, by the shape of the body,
-// before it converts (docs/architecture/02-configuration-model.md "Body buffering and
+// Cedar reads values of its own, so what the policies read of the decoded body is there a
+// second time while they run: some 110 bytes for an element of a set and some 370 for a
+// record of one attribute. A Filter reserves what that takes at most, by the shape of the
+// body, before it converts (docs/architecture/02-configuration-model.md "Body buffering and
 // limits"), and gives it back after the decision; a refused reservation is
 // filter.ErrBudget as above. An evaluation takes no more memory for a larger body, but
 // for one thing: the error of a text that is no address or no decimal quotes it. So
@@ -79,6 +90,7 @@ import (
 
 	"github.com/cedar-policy/cedar-go"
 	"github.com/cedar-policy/cedar-go/types"
+	"github.com/cedar-policy/cedar-go/x/exp/eval"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -224,14 +236,15 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if err != nil {
 		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
 	}
-	if body := bodyOf(in); body != nil {
-		held := valueSize(body) + quoteSize(body, f.prog.Parsed)
+	read, _ := f.prog.Context.Of(in).(map[string]any)
+	if body := bodyOf(read); body != nil {
+		held := sizeOf(body).bytes() + quoteSize(body, f.prog.Parsed)
 		if err := x.Reserve(held); err != nil {
 			return filter.Undecided("", err)
 		}
 		defer x.Release(held)
 	}
-	allow, err := f.evaluate(x.Vars(), in)
+	allow, err := f.evaluate(x.Vars(), in, read)
 	switch {
 	case err != nil:
 		return f.Undecided(x, "", err)
@@ -243,11 +256,18 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 }
 
 // evaluate reports whether the policies allow the request whose base variables are
-// vars, as JSON in, by Cedar's rule: one permits it and none forbids it. It keeps
-// nothing of what it makes of them. The first error of a policy ends it, as an
-// *evalError.
-func (f *Filter) evaluate(vars *expr.Vars, in map[string]any) (allow bool, err error) {
-	req, ents := request(vars, in, f.prog.Entities)
+// vars, as JSON in, of which they read the part read, by Cedar's rule: one permits it
+// and none forbids it. It keeps nothing of what it makes of them. The first error of a
+// policy ends it, as an *evalError, and so does a request whose sets take too long.
+func (f *Filter) evaluate(vars *expr.Vars, in, read map[string]any) (allow bool, err error) {
+	w := newWork(sizeOf(read).count, len(f.prog.Asked))
+	req, ents, err := request(vars, in, read, f.prog.Entities, w)
+	if err == nil {
+		err = w.look(f.prog.Asked, eval.Env{Entities: ents, Principal: req.Principal, Action: req.Action, Resource: req.Resource, Context: req.Context})
+	}
+	if err != nil {
+		return false, &evalError{kind: errTypeInput, err: err}
+	}
 	forbidden := false
 	for _, run := range f.prog.Runs {
 		decision, d := cedar.Authorize(run, ents, req)
@@ -266,8 +286,13 @@ func (f *Filter) evaluate(vars *expr.Vars, in map[string]any) (allow bool, err e
 
 // request builds the Cedar request of a request whose base variables are
 // vars, as JSON in, over the declared entities (package documentation,
-// "Request").
-func request(vars *expr.Vars, in map[string]any, declared types.EntityMap) (cedar.Request, entityLayer) {
+// "Request"), with the part read of them as its context, within the work w:
+// errCompared where that is too little.
+func request(vars *expr.Vars, in, read map[string]any, declared types.EntityMap, w *work) (cedar.Request, entityLayer, error) {
+	rec, err := contextRecord(read, w)
+	if err != nil {
+		return cedar.Request{}, entityLayer{}, err
+	}
 	principal := types.Entity{UID: types.NewEntityUID(TypeAnonymous, ""), Attributes: types.NewRecord(nil)}
 	switch {
 	case vars != nil && vars.Consumer != nil:
@@ -312,9 +337,9 @@ func request(vars *expr.Vars, in map[string]any, declared types.EntityMap) (ceda
 		Principal: principal.UID,
 		Action:    types.NewEntityUID(TypeAction, types.String(method)),
 		Resource:  resource.UID,
-		Context:   contextRecord(in),
+		Context:   rec,
 	}
-	return req, entityLayer{base: declared, principal: principal, resource: resource}
+	return req, entityLayer{base: declared, principal: principal, resource: resource}, nil
 }
 
 // merge returns e merged with the declared entity of its uid: the

@@ -42,6 +42,12 @@ func decoded(tb testing.TB, text string) any {
 	return v
 }
 
+// bodySize returns what the conversion of a decoded request body takes at most.
+func bodySize(v any) int64 {
+	n, _ := inputSize(map[string]any{"request": map[string]any{"body": v}}, 1)
+	return n
+}
+
 // flat returns the text of an object of n members, each with the value.
 func flat(n int, value string) string {
 	members := make([]string, n)
@@ -106,8 +112,8 @@ func TestInputSize(t *testing.T) {
 		if held > s.values+heapNoise || float64(s.values) > most*float64(held)+heapNoise {
 			t.Errorf("%s: %d bytes, OPA's value holds %d", name, s.values, held)
 		}
-		if got := inputSize(tree); got != s.values+s.beside+s.number {
-			t.Errorf("%s: inputSize = %d, want %d, %d and %d", name, got, s.values, s.beside, s.number)
+		if got := bodySize(tree); got != s.values+s.beside {
+			t.Errorf("%s: inputSize = %d, want %d and %d", name, got, s.values, s.beside)
 		}
 		m, ok := tree.(map[string]any)
 		if !ok || len(m) > 896 {
@@ -123,73 +129,10 @@ func TestInputSize(t *testing.T) {
 	}
 }
 
-// reading returns what math/big and strconv hold at most, and what they take in all,
-// while OPA reads the number text to check it: the integer of the digits before the
-// exponent, 19 of them at a time, in an array with four words to spare; the digits of the
-// exponent, one by one; and the errors of an exponent that no integer has room for.
-func reading(text string) (most, all int64) {
-	alloc := func(n int) int64 {
-		size := jsonval.AllocSize(int64(n), false)
-		all += size
-		return size
-	}
-	mantissa, exponent, _ := strings.Cut(text, "e")
-	alloc(len(exponent)) // The error of the first look at the exponent.
-	integer, room := int64(0), 0
-	for digits := 19; digits < len(mantissa); digits += 19 {
-		if words := int(float64(digits)*math.Log2(10)/64) + 1; words > room {
-			room = words + 4
-			before := integer
-			integer = alloc(8 * room)
-			most = max(most, before+integer)
-		}
-	}
-	var digits []byte
-	held := int64(0)
-	for i := range len(exponent) {
-		before := cap(digits)
-		if digits = append(digits, exponent[i]); cap(digits) != before {
-			grown := alloc(cap(digits))
-			most = max(most, integer+held+grown)
-			held = grown
-		}
-	}
-	return max(most, integer+held+alloc(len(exponent))+alloc(len(exponent))), all
-}
-
-// TestNumberSize checks what counts for a number whose digits OPA reads to know whether
-// it is too large: never less than what is there at the same time, and no more than half
-// as much above it. That reading says the same as the libraries take in all shows that
-// it does what they do.
-func TestNumberSize(t *testing.T) {
-	measureHeap(t)
-	for _, n := range []int{30000, 60000, 200000} {
-		sevens, zeros := strings.Repeat("7", n), strings.Repeat("0", n)
-		for name, text := range map[string]string{
-			"ones and zeros": "1." + zeros + "e1", "a long mantissa": "7." + sevens + "e1", "a long exponent": "1e" + sevens,
-			"both": sevens + "e" + sevens, "half and half": sevens[:n/2] + "e" + sevens[:n/2],
-		} {
-			most, all := reading(text)
-			if got := numberSize(text); got < most || float64(got) > 1.5*float64(most) {
-				t.Errorf("%s of %d: %d bytes count, want at least %d", name, n, got, most)
-			}
-			took := allocs.Least(3, func() { _, _ = ast.NumberChecked(text) })
-			if float64(took) > 1.05*float64(all) || float64(took) < 0.95*float64(all) {
-				t.Errorf("%s of %d: OPA took %d bytes in all, reading says %d", name, n, took, all)
-			}
-		}
-	}
-	for _, text := range []string{"7", "1234.5", "1e5", "-1.5e+300", strings.Repeat("7", shortNumber)} {
-		if got := numberSize(text); got != 0 {
-			t.Errorf("%s: %d bytes count beside the value, want none", text, got)
-		}
-	}
-}
-
 // TestUnknownTypeIsNotCounted checks that inputSize knows every type of a decoded value
 // and does not pass over another one, of which it cannot say what it takes.
 func TestUnknownTypeIsNotCounted(t *testing.T) {
-	inputSize(decoded(t, `[null,true,"a",1,[],{},{"a":[1.5,{"b":null}]}]`))
+	bodySize(decoded(t, `[null,true,"a",1,[],{},{"a":[1.5,{"b":null}]}]`))
 	for _, v := range []any{1, 1.5, []byte("a"), []string{"a"}, map[string]string{"a": "b"}, &jsonval.Object{}} {
 		for _, v := range []any{v, []any{v}, map[string]any{"a": v}} {
 			func() {
@@ -198,7 +141,7 @@ func TestUnknownTypeIsNotCounted(t *testing.T) {
 						t.Errorf("inputSize takes a %T for a decoded value", v)
 					}
 				}()
-				inputSize(v)
+				bodySize(v)
 			}()
 		}
 	}
@@ -214,7 +157,7 @@ func TestInputOfBodies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return float64(inputSize(tree)) / float64(len(text)), float64(n) / float64(len(text))
+		return float64(bodySize(tree)) / float64(len(text)), float64(n) / float64(len(text))
 	}
 	indented, err := os.ReadFile("../../../jsonval/testdata/orders.json")
 	if err != nil {

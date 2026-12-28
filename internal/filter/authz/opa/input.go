@@ -6,7 +6,6 @@ package opa
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 
@@ -27,8 +26,9 @@ import (
 //
 // While OPA makes an object, it holds a list of the pairs of its terms beside it, and
 // the table of the map that is being replaced. The objects are made one after the
-// other, so all this is there for one of them at a time. Beside that it copies the text
-// of a number to check and to hash it, of one number at a time (numberSize).
+// other, so all this is there for one of them at a time. The copy of a number that it
+// makes to hash one that is out of the range of a double does not count: there is one at
+// a time, of at most maxDigits.
 const (
 	// textBytes is the header of a string, which stands in an interface.
 	textBytes = 16
@@ -38,31 +38,35 @@ const (
 	termBytes, entryBytes = 24, 24
 	// pointerBytes is a pointer or a hash, and slotBytes a hash with a pointer.
 	pointerBytes, slotBytes = 8, 16
-	// shortNumber is the longest text of a number that takes nothing that counts
-	// beside its value.
-	shortNumber = 64
 )
 
-// bodyOf returns the decoded request body of the base variables in as JSON
-// (expr.BaseJSON), and nil where they have none.
-func bodyOf(in map[string]any) any {
+// inputSize returns what ast.InterfaceToValue takes at most to convert the request body
+// of the base variables in as JSON (expr.BaseJSON), 0 where they have none, or the error
+// of values that take OPA too long (work), of which secret is the secret number.
+func inputSize(in map[string]any, secret uint64) (int64, error) {
+	s := size{work: work{secret: secret}}
 	request, _ := in["request"].(map[string]any)
-	return request["body"]
-}
-
-// inputSize returns what ast.InterfaceToValue takes at most to convert v, which is a
-// decoded JSON value.
-func inputSize(v any) int64 {
-	var s size
-	s.add(v)
-	return s.values + s.beside + s.number
+	s.add(request["body"])
+	body := s.values + s.beside
+	for name, v := range request {
+		if name != "body" {
+			s.add(v)
+		}
+	}
+	for name, v := range in {
+		if name != "request" {
+			s.add(v)
+		}
+	}
+	return body, s.err()
 }
 
 // size adds up what values take that ast.InterfaceToValue converts.
 type size struct {
-	// values is what the OPA values hold, beside the most that is there for a
-	// moment beside them for an object, and number the same for a number.
-	values, beside, number int64
+	// values is what the OPA values hold, and beside the most that is there for a
+	// moment beside them.
+	values, beside int64
+	work
 }
 
 // add counts v and all that is in it. It panics for a type that no decoded JSON value
@@ -73,9 +77,9 @@ func (s *size) add(v any) {
 	case string:
 		s.text(x)
 	case json.Number:
+		s.number(string(x))
 		if ast.InternedIntNumberTermFromString(string(x)) == nil {
 			s.values += textBytes
-			s.number = max(s.number, numberSize(string(x)))
 		}
 	case []any:
 		n := int64(len(x))
@@ -98,30 +102,9 @@ func (s *size) add(v any) {
 	}
 }
 
-// numberSize returns what OPA takes at most, for a moment, beside the value of a
-// number with the text. Its hash is that of a double, and the error for a number out of
-// the range of one holds a copy of the text. Of a number with an exponent OPA may read
-// all digits first (big.Float): those before the exponent as an integer in an array that
-// grows by a few words at a time, each time into a new one, and those of the exponent
-// into another that grows, then a string, then the copy of an error.
-func numberSize(text string) int64 {
-	if len(text) <= shortNumber {
-		return 0
-	}
-	copied := jsonval.AllocSize(int64(len(text)), false)
-	i := strings.IndexAny(text, "eE")
-	if i < 0 {
-		return copied
-	}
-	// A digit takes log2(10) bits, less than 5/12 of a byte.
-	integer := jsonval.AllocSize(int64(i)*5/12+64, false)
-	n := int64(len(text) - i)
-	exponent := jsonval.AllocSize(n*5/4+192, false) + 2*jsonval.AllocSize(n, false)
-	return max(copied, 2*integer, integer+exponent)
-}
-
 // text counts a string or a name.
 func (s *size) text(text string) {
+	s.work.text(text)
 	if text != "" {
 		s.values += textBytes
 	}
