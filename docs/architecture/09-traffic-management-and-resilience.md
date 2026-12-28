@@ -641,7 +641,7 @@ An attempt that ends because the client's streamed body passed `limits.maxReques
 | RZ-UP-008 | 503 | Endpoint set empty |
 | RZ-UP-009 | Not applicable | Upstream failed after commit; the stream ended with an error |
 | RZ-UP-010 | 502 | Buffered plain `upstreams` response over its cap (area per [Data plane](03-data-plane.md#rz-rt-registry)) |
-| RZ-UP-011 | 502 | A merged or non-final composition step, or a Route's fixed GraphQL operation ([Fixed operations](07-multi-protocol.md#fixed-operations)), Planned (M3: gRPC and GraphQL), got a non-2xx response |
+| RZ-UP-011 | 502 | A merged or non-final composition step or, Planned (M3: gRPC and GraphQL), a Route's fixed GraphQL operation ([Fixed operations](07-multi-protocol.md#fixed-operations)) or a request to a subgraph ([Errors in a result](07-multi-protocol.md#errors-in-a-result)) got a non-2xx response |
 | RZ-UP-012 | 503 | The producer buffer of a broker Upstream is full ([Kafka, NATS JetStream and MQTT](07-multi-protocol.md#kafka-nats-jetstream-and-mqtt)); Planned (M4) |
 | RZ-RL-001 | 429 | Denied by a local token bucket |
 | RZ-RL-002 | 429 | Denied by GCRA or the over-limit cache |

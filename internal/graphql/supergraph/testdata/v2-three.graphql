@@ -1,0 +1,180 @@
+"A library: its books, who borrows them, and the members."
+schema
+  @link(url: "https://specs.apollo.dev/link/v1.0")
+  @link(url: "https://specs.apollo.dev/join/v0.5", for: EXECUTION)
+  @link(url: "https://specs.apollo.dev/inaccessible/v0.2", for: SECURITY)
+  @link(url: "https://specs.apollo.dev/tag/v0.3")
+  @link(url: "https://specs.apollo.dev/cost/v0.1", import: [{name: "@listSize", as: "@size"}])
+{
+  query: Query
+  mutation: Mutation
+  subscription: Subscription
+}
+
+directive @cost__cost(weight: Int!) on ARGUMENT_DEFINITION | ENUM | FIELD_DEFINITION | INPUT_FIELD_DEFINITION | OBJECT | SCALAR
+directive @inaccessible on FIELD_DEFINITION | OBJECT | INTERFACE | UNION | ARGUMENT_DEFINITION | SCALAR | ENUM | ENUM_VALUE | INPUT_OBJECT | INPUT_FIELD_DEFINITION
+directive @join__directive(graphs: [join__Graph!], name: String!, args: join__DirectiveArguments) repeatable on SCHEMA | OBJECT | INTERFACE | FIELD_DEFINITION
+directive @join__enumValue(graph: join__Graph!) repeatable on ENUM_VALUE
+directive @join__field(graph: join__Graph, requires: join__FieldSet, provides: join__FieldSet, type: String, external: Boolean, override: String, usedOverridden: Boolean, overrideLabel: String, contextArguments: [join__ContextArgument!]) repeatable on FIELD_DEFINITION | INPUT_FIELD_DEFINITION
+directive @join__graph(name: String!, url: String!) on ENUM_VALUE
+directive @join__implements(graph: join__Graph!, interface: String!) repeatable on OBJECT | INTERFACE
+directive @join__type(graph: join__Graph!, key: join__FieldSet, extension: Boolean! = false, resolvable: Boolean! = true, isInterfaceObject: Boolean! = false) repeatable on OBJECT | INTERFACE | UNION | ENUM | INPUT_OBJECT | SCALAR
+directive @join__unionMember(graph: join__Graph!, member: String!) repeatable on UNION
+directive @link(url: String, as: String, for: link__Purpose, import: [link__Import]) repeatable on SCHEMA
+directive @size(assumedSize: Int, slicingArguments: [String!], sizedFields: [String!], requireOneSlicingArgument: Boolean = true) on FIELD_DEFINITION
+directive @tag(name: String!) repeatable on FIELD_DEFINITION | INTERFACE | OBJECT | UNION | ARGUMENT_DEFINITION | SCALAR | ENUM | ENUM_VALUE | INPUT_OBJECT | INPUT_FIELD_DEFINITION | SCHEMA
+
+"Asks a subgraph to answer from its cache."
+directive @cached(maxAge: Int = 60) on FIELD
+
+input join__ContextArgument {
+  name: String!
+  type: String!
+  context: String!
+  selection: join__FieldValue!
+}
+
+scalar join__DirectiveArguments
+scalar join__FieldSet
+scalar join__FieldValue
+scalar link__Import
+
+enum join__Graph {
+  BOOKS @join__graph(name: "books", url: "http://books.example")
+  LOANS @join__graph(name: "loans", url: "https://loans.example:8443/v1/graph?team=a")
+  PEOPLE @join__graph(name: "people", url: "http://people.example/graphql")
+}
+
+enum link__Purpose {
+  "`SECURITY` features provide metadata necessary to securely resolve fields."
+  SECURITY
+  "`EXECUTION` features provide metadata necessary for operation execution."
+  EXECUTION
+}
+
+type Query
+  @join__type(graph: BOOKS)
+  @join__type(graph: LOANS)
+  @join__type(graph: PEOPLE)
+{
+  book(isbn: ID!): Book @join__field(graph: BOOKS)
+  "The newest books first."
+  books(take: Int = 10, by: Order): [Book!]! @join__field(graph: BOOKS) @size(slicingArguments: ["take"])
+  search(text: String!): [Hit!]! @join__field(graph: BOOKS)
+  overdue: [Loan!]! @join__field(graph: LOANS)
+  me: Person @join__field(graph: PEOPLE)
+  version: String!
+  audit: String @join__field(graph: PEOPLE) @inaccessible
+}
+
+type Mutation
+  @join__type(graph: BOOKS)
+  @join__type(graph: LOANS)
+{
+  addBook(book: NewBook!): Book @join__field(graph: BOOKS)
+  lend(isbn: ID!, to: ID!): Loan @join__field(graph: LOANS)
+}
+
+type Subscription
+  @join__type(graph: LOANS)
+{
+  lent: Loan!
+}
+
+"Something on a shelf."
+interface Item
+  @join__type(graph: BOOKS)
+{
+  isbn: ID!
+  title: String!
+}
+
+type Book implements Item
+  @join__implements(graph: BOOKS, interface: "Item")
+  @join__type(graph: BOOKS, key: "isbn")
+  @join__type(graph: BOOKS, key: "place { hall shelf }")
+  @join__type(graph: LOANS, key: "isbn")
+{
+  isbn: ID!
+  title: String! @join__field(graph: BOOKS)
+  place: Place! @join__field(graph: BOOKS)
+  weight: Int @join__field(graph: BOOKS) @join__field(graph: LOANS, external: true)
+  size: Size @join__field(graph: BOOKS) @join__field(graph: LOANS, external: true)
+  author: Person @join__field(graph: BOOKS, provides: "name")
+  postage(express: Boolean = false): Int @join__field(graph: LOANS, requires: "weight size { height }")
+  loans(open: Boolean): [Loan!]! @join__field(graph: LOANS)
+  rating: Float @join__field(graph: LOANS, override: "books") @tag(name: "beta")
+  wear: Wear @join__field(graph: LOANS)
+}
+
+type Place
+  @join__type(graph: BOOKS)
+{
+  hall: String!
+  shelf: Int!
+}
+
+type Size
+  @join__type(graph: BOOKS)
+  @join__type(graph: LOANS)
+{
+  height: Int
+  width: Int @join__field(graph: BOOKS)
+}
+
+type Loan
+  @join__type(graph: LOANS, key: "id")
+{
+  id: ID!
+  book: Book!
+  borrower: Person!
+  due: Date
+}
+
+type Person
+  @join__type(graph: BOOKS, key: "id", resolvable: false)
+  @join__type(graph: LOANS, key: "id")
+  @join__type(graph: PEOPLE, key: "id")
+{
+  id: ID!
+  name: String @join__field(graph: BOOKS, external: true) @join__field(graph: PEOPLE)
+  email: String @join__field(graph: PEOPLE)
+  phone: String @join__field(graph: PEOPLE) @inaccessible
+  loans: [Loan!]! @join__field(graph: LOANS)
+}
+
+union Hit
+  @join__type(graph: BOOKS)
+  @join__unionMember(graph: BOOKS, member: "Book")
+  @join__unionMember(graph: BOOKS, member: "Person")
+ = Book | Person
+
+enum Order
+  @join__type(graph: BOOKS)
+{
+  NEWEST @join__enumValue(graph: BOOKS)
+  TITLE @join__enumValue(graph: BOOKS)
+  STAFF @inaccessible @join__enumValue(graph: BOOKS)
+}
+
+"How worn a book is."
+enum Wear
+  @join__type(graph: BOOKS)
+  @join__type(graph: LOANS)
+{
+  NEW @join__enumValue(graph: BOOKS) @join__enumValue(graph: LOANS)
+  USED @join__enumValue(graph: LOANS)
+  LOST @inaccessible @join__enumValue(graph: LOANS)
+}
+
+input NewBook
+  @join__type(graph: BOOKS)
+{
+  isbn: ID!
+  title: String!
+  tags: [String!] = []
+}
+
+scalar Date
+  @join__type(graph: LOANS)
+  @specifiedBy(url: "https://dates.example/iso")

@@ -202,9 +202,11 @@ func (u *unit) protocolMatch(sp *v1alpha1.RouteSpec, t *routeTarget) {
 }
 
 // graphQL checks a Route's graphql object: the pin of its supergraph; its
-// subgraphs, which belong to a supergraph, map at least one of its
-// subgraphs and name graphql Upstreams (RZ-CFG-062); and its operation,
-// which goes to the supergraph or to graphql upstreams (RZ-CFG-005).
+// subgraphs, which belong to a supergraph, map each of its subgraphs and
+// name graphql Upstreams (RZ-CFG-062); and its operation, which goes to the
+// supergraph or to graphql upstreams and whose target is a dot path
+// (RZ-CFG-005). Stage K reads the document of the operation, which the
+// limits of the Route's Policies bound.
 func (u *unit) graphQL(sp *v1alpha1.RouteSpec, t *routeTarget) {
 	g := sp.GraphQL
 	if g == nil {
@@ -215,9 +217,7 @@ func (u *unit) graphQL(sp *v1alpha1.RouteSpec, t *routeTarget) {
 	switch {
 	case g.Supergraph != nil:
 		u.pinned(base.Append(diag.Field("supergraph")), g.Supergraph)
-		if len(g.Subgraphs) == 0 {
-			u.report(CodeSupergraph, subgraphs, "graphql.supergraph has no subgraphs entry that maps a subgraph to its Upstream", "", nil)
-		}
+		u.subgraphs(subgraphs, g)
 	case len(g.Subgraphs) > 0:
 		u.report(CodeSupergraph, subgraphs, "graphql.subgraphs maps the subgraphs of graphql.supergraph, which this Route does not set", "", nil)
 	default:
@@ -228,10 +228,14 @@ func (u *unit) graphQL(sp *v1alpha1.RouteSpec, t *routeTarget) {
 				"subgraph "+quote(s.Name)+" is mapped to Upstream "+quote(s.Upstream)+" of protocol "+string(p)+", and only a graphql Upstream serves a subgraph", "", declared)
 		}
 	}
-	if g.Operation == nil || g.Supergraph != nil {
+	if g.Operation == nil {
 		return
 	}
 	at := base.Append(diag.Field("operation"))
+	u.dotPath(at.Append(diag.Field("target")), g.Operation.Target)
+	if g.Supergraph != nil {
+		return
+	}
 	const goes = "graphql.operation goes to graphql Upstreams or a supergraph"
 	if len(sp.Upstreams) == 0 {
 		if !t.missing {

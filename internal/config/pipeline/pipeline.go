@@ -126,6 +126,8 @@ type Options struct {
 // packages, and the online stage. It is immutable and safe for
 // concurrent use.
 type Pipeline struct {
+	// maxRequest is the default of the Gateway's limits.maxRequestBodyBytes.
+	maxRequest int64
 	schemas    *schemaidx.Set
 	views      *schemaview.Set
 	hub        *schemaidx.Index
@@ -217,6 +219,9 @@ func New(o Options) (*Pipeline, error) {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
 	p.hub = p.defaults.HubIndex()
+	if p.maxRequest, err = validate.GatewayDefault(p.hub, "limits", "maxRequestBodyBytes"); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
+	}
 	if p.validator, err = validate.New(validate.Options{
 		Schemas: p.schemas, Registry: p.reg, Checks: o.Checks, ConfigSchemas: o.ConfigSchemas,
 		MaxDiagnostics: maxDiags, MaxContentBytes: p.limits.MaxSourceBytes, Now: o.Now, YieldAfter: p.yieldAfter,

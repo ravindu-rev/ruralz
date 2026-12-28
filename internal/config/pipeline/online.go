@@ -22,34 +22,34 @@ const CodeArtifact = "RZ-CFG-028"
 // Online is the online stage, which follows the digest and never changes
 // it (docs/architecture/02-configuration-model.md "Validation and diff
 // semantics"). It fetches every image that the Bundle pins, verified under
-// the Plugin trust policy, and runs on its content the checks stages H and I
-// run on a pinned file (FetchPinned). It fetches the artifact of every Plugin
-// by the digest of
-// its image, verified under the Plugin trust policy, and checks it as a
-// Node activates it (onlinePlugins); and it fetches the policy artifact of
-// each authz.opa and authz.cedar Policy some effective chain runs by
-// digest, verified under the same trust policy, and compiles it, checking
-// the Revision-wide engine ceiling (onlineEngines; RZ-CFG-046, RZ-CFG-053,
-// RZ-CFG-054). ruralz bundle build runs it unless --offline is set and
-// ruralz bundle validate only with --online (Request.Online); a Node
-// fetches, verifies and compiles at activation instead. The error is
-// ctx's or a fault of the binary.
+// the Plugin trust policy, and runs on its content the checks stages H, I and
+// K run on a pinned file (FetchPinned). It fetches the artifact of every
+// Plugin by the digest of its image, verified under the Plugin trust policy,
+// and checks it as a Node activates it (onlinePlugins); and it fetches the
+// policy artifact of each authz.opa and authz.cedar Policy some effective
+// chain runs by digest, verified under the same trust policy, and compiles
+// it, checking the Revision-wide engine ceiling (onlineEngines; RZ-CFG-046,
+// RZ-CFG-053, RZ-CFG-054). ruralz bundle build runs it unless --offline is
+// set and ruralz bundle validate only with --online (Request.Online); a Node
+// fetches, verifies and compiles at activation instead. The error is ctx's or
+// a fault of the binary.
 func (p *Pipeline) Online(ctx context.Context, v *hub.Validated) (diag.List, error) {
-	ds, _, err := p.online(ctx, v, nil)
+	ds, _, err := p.online(ctx, v, nil, nil)
 	return ds, err
 }
 
-// online is Online with the file table of the run, which locates the findings
-// about pinned images, and with how many findings are of images whose
-// registry did not answer when no other finding is about one.
-func (p *Pipeline) online(ctx context.Context, v *hub.Validated, files *tree.FileTable) (ds diag.List, unanswered int, err error) {
+// online is Online with the file table of the run and the bytes of its files,
+// which locate the findings about pinned images, and with how many findings
+// are of images whose registry did not answer when no other finding is about
+// one.
+func (p *Pipeline) online(ctx context.Context, v *hub.Validated, files *tree.FileTable, text func(tree.FileID) ([]byte, bool)) (ds diag.List, unanswered int, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
 	if v == nil || v.Bundle == nil {
 		return nil, 0, nil
 	}
-	ids, passing, err := p.FetchPinned(ctx, v, p.pinnedImages, files)
+	ids, passing, err := p.fetchPinned(ctx, v, p.pinnedImages, files, text)
 	if err != nil {
 		return nil, 0, err
 	}

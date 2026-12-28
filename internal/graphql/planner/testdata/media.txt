@@ -1,0 +1,23 @@
+# a field of the type that stands for an interface
+{ new { title stars } }
+1 a: {new {__typename ... on Film {title __typename id} ... on Song {title __typename id}}}
+2 b at new: query($representations: [_Any!]!){_entities(representations: $representations){... on Media {stars}}} {representations:[{__typename=Media/Film! __typename=Media/Media! id/Film! id/Media! __typename=Media/Song! id/Song!}]}
+gives {new{title/Film stars/Film stars/Media title/Song stars/Song}}
+
+# objects of that type
+{ best { id stars } }
+1 b: {best {__typename id stars}}
+gives {best[{id! stars}!]}
+
+# what the interface has
+{ best { stars title } }
+1 b: {best {__typename stars id}}
+2 a at best.@: query($representations: [_Any!]!){_entities(representations: $representations){... on Media {__typename ... on Film {__internal_typename: __typename title __typename} ... on Song {__internal_typename: __typename title __typename}}}} {representations:[{__typename/Media! id/Media! __typename/Film! id/Film! __typename/Song! id/Song!}]}
+gives {best[{stars/Film stars/Media title/Film stars/Song title/Song}!]}
+
+# what one object type has
+{ best { __typename stars ... on Film { minutes } } }
+1 b: {best {__typename stars id}}
+2 a at best.@: query($representations: [_Any!]!){_entities(representations: $representations){... on Media {__typename ... on Film {__internal_typename: __typename __typename minutes} ... on Song {__internal_typename: __typename __typename}}}} {representations:[{__typename/Media! id/Media! __typename/Film! id/Film! __typename/Song! id/Song!}]}
+gives {best[{__typename/Film! stars/Film stars/Media minutes/Film __typename/Song! stars/Song}!]}
+

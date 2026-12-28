@@ -244,7 +244,7 @@ func (c *control) fromNamespace(t testing.TB, apiVersion string) func(context.Co
 			}
 			objects = append(objects, text)
 		}
-		if err := api.Apply("kubectl", conformanceNamespace, objects...); err != nil {
+		if err := api.Apply("kubectl", conformanceNamespace, objects...); err != nil { //nolint:contextcheck // the API server calls the webhook on a context of its own.
 			return nil, err
 		}
 		account := t.TempDir()
@@ -345,6 +345,8 @@ func outOfNamespace() map[string]unreachable {
 		"RZ-CFG-005-missing-name":           noName,
 		"RZ-CFG-005-overlay-patch":          noOverlay,
 		"RZ-CFG-005-root-not-mapping":       noText,
+		"RZ-CFG-005-trusted-document-depth": noPinned,
+		"RZ-CFG-005-trusted-document-hash":  noPinned,
 		"RZ-CFG-006-overlay-dispatch":       noOverlay,
 		"RZ-CFG-007-unknown-kind":           noKind,
 		"RZ-CFG-007-unserved-api-version":   noKind,

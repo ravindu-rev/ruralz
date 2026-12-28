@@ -1,0 +1,2 @@
+ruralz.yaml:34:9 error RZ-CFG-005 Route/product spec.graphql.operation.variables: the operation needs the variable "upc", which has no entry (its type is non-null, and it has no default)
+ruralz.yaml:34:13 error RZ-CFG-005 Route/product spec.graphql.operation.variables.id: the operation declares no variable "id" (it declares "upc")

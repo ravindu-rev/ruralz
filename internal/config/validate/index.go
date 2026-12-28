@@ -127,6 +127,8 @@ func (s setting) related(what string) []diag.Related {
 // bundleIndex is what the checks of one run read about the whole Bundle.
 // It is built before the workers start and only read afterwards.
 type bundleIndex struct {
+	// bundle is the Bundle, for the values of the content it pins.
+	bundle *hub.Bundle
 	// resources are the Bundle's resources in canonical order.
 	resources []*hub.Resource
 	// byKind maps each Bundle kind to its resources by name.
@@ -175,6 +177,7 @@ type bundleIndex struct {
 // index builds the bundle index of b; files locates authored settings.
 func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundleIndex {
 	ix := &bundleIndex{
+		bundle:      b,
 		resources:   b.Resources(),
 		byKind:      map[v1alpha1.Kind]map[string]*hub.Resource{},
 		names:       map[v1alpha1.Kind]*nameSet{},

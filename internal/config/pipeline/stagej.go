@@ -599,7 +599,7 @@ func (j *celStage) check(w *worker, site expr.Site, src string) []expr.Issue {
 // diagnostic returns the finding of issue is of field f. An issue with a
 // position in the expression sits at the file position of its character
 // when the field is a plain scalar or a quoted scalar on one line
-// (scalarPos); otherwise at the field, and its message then ends with
+// (placeIn); otherwise at the field, and its message then ends with
 // "at L:C", the line and column within the expression. An issue without a
 // position, such as the cost ceiling, sits at the field.
 func (j *celStage) diagnostic(f field, is expr.Issue, related []diag.Related) diag.Diagnostic {
@@ -610,18 +610,33 @@ func (j *celStage) diagnostic(f field, is expr.Issue, related []diag.Related) di
 	if is.Offset < 0 {
 		return d
 	}
-	if j.text != nil {
-		if text, ok := j.text(f.node.Pos.File); ok {
-			if pos, ok := scalarPos(f.node, is.Offset, text); ok {
-				d.Location = j.location(f.r, pos)
-				return d
-			}
-		}
+	if loc, ok := placeIn(j.files, j.text, f.r, f.node, is.Offset); ok {
+		d.Location = loc
+		return d
 	}
 	if is.Line > 0 {
 		d.Message += " at " + strconv.Itoa(is.Line) + ":" + strconv.Itoa(is.Column)
 	}
 	return d
+}
+
+// placeIn returns the location of the character at byte offset off of the
+// string that the node n of r holds; false where the file does not show it at
+// one place (scalarPos), so a finding about it sits at the field and says the
+// place at the end of its message.
+func placeIn(files *tree.FileTable, text func(tree.FileID) ([]byte, bool), r *hub.Resource, n *tree.Node, off int) (diag.Location, bool) {
+	if text == nil || n == nil {
+		return diag.Location{}, false
+	}
+	src, ok := text(n.Pos.File)
+	if !ok {
+		return diag.Location{}, false
+	}
+	pos, ok := scalarPos(n, off, src)
+	if !ok {
+		return diag.Location{}, false
+	}
+	return locate(files, r, pos), true
 }
 
 // location converts pos, a position in r's tree, to a location: through

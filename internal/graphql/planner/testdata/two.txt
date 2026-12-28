@@ -1,0 +1,61 @@
+# a field of one subgraph
+{ topProducts(first: 2) { name price } }
+1 products: query($v1: Int){topProducts(first: $v1){name price}} {v1:$v1}
+gives {topProducts[{name price}]}
+
+# one with its default
+{ topProducts { name } }
+1 products: {topProducts {name}}
+gives {topProducts[{name}]}
+
+# a field that another subgraph resolves
+{ product(upc: "1") { name reviews(first: 3) { body } } }
+1 products: query($v1: String!){product(upc: $v1){name __typename upc}} {v1:$v1}
+2 reviews at product: query($representations: [_Any!]!, $v2: Int){_entities(representations: $representations){... on Product {__typename reviews(first: $v2){body}}}} {v2:$v2,representations:[{__typename/Product! upc/Product!}]}
+gives {product{name reviews[{body!}]}}
+
+# a way there and back
+{ latestReviews { body product { name reviews { author } } } }
+1 reviews: {latestReviews {body product {reviews {author} __typename upc}}}
+2 products at latestReviews.@.product: query($representations: [_Any!]!){_entities(representations: $representations){... on Product {__typename name}}} {representations:[{__typename/Product! upc/Product!}]}
+gives {latestReviews![{body! product{name reviews[{author}]}}!]}
+
+# a key that the operation asks for as well
+{ latestReviews { product { upc name } } }
+1 reviews: {latestReviews {product {upc __typename}}}
+2 products at latestReviews.@.product: query($representations: [_Any!]!){_entities(representations: $representations){... on Product {__typename name}}} {representations:[{__typename/Product! upc/Product!}]}
+gives {latestReviews![{product{upc! name}}!]}
+
+# a key in the place of another field
+{ latestReviews { product { upc: name code: upc price } } }
+1 reviews: {latestReviews {product {code: upc __typename upc}}}
+2 products at latestReviews.@.product: query($representations: [_Any!]!){_entities(representations: $representations){... on Product {__typename upc_1: name price}}} {representations:[{__typename/Product! upc/Product!}]}
+gives {latestReviews![{product{upc_1 as upc code! price}}!]}
+
+# two subgraphs at a time
+{ topProducts { name } latestReviews { body } }
+1 products: {topProducts {name}}
+1 reviews: {latestReviews {body}}
+gives {topProducts[{name}] latestReviews![{body!}!]}
+
+# one field twice
+{ a: product(upc: "1") { price } b: product(upc: "2") { price reviews { body } } }
+1 products: query($v1: String!, $v2: String!){a: product(upc: $v1){price} b: product(upc: $v2){price __typename upc}} {v1:$v1,v2:$v2}
+2 reviews at b: query($representations: [_Any!]!){_entities(representations: $representations){... on Product {__typename reviews {body}}}} {representations:[{__typename/Product! upc/Product!}]}
+gives {a{price} b{price reviews[{body!}]}}
+
+# fields that a variable leaves out
+query ($on: Boolean!) { product(upc: "1") { name reviews @include(if: $on) { body } } }
+1 products: query($v1: String!){product(upc: $v1){name}} {v1:$v1}
+gives {product{name}}
+
+# nothing that is left
+query ($on: Boolean!) { product(upc: "1") @include(if: $on) { name } }
+gives {}
+
+# a subscription
+subscription { reviewAdded(upc: "1") { body product { upc price } } }
+opens reviews: subscription($v1: String!){reviewAdded(upc: $v1){body product {upc __typename}}} {v1:$v1}
+1 products at reviewAdded.product: query($representations: [_Any!]!){_entities(representations: $representations){... on Product {__typename price}}} {representations:[{__typename/Product! upc/Product!}]}
+gives {reviewAdded{body! product{upc! price}}}
+

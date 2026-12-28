@@ -1,0 +1,106 @@
+# three subgraphs in turn
+{ book(isbn: "1") { title loans(open: true) { borrower { name email } } } }
+1 books: query($v1: ID!){book(isbn: $v1){title __typename isbn}} {v1:$v1}
+2 loans at book: query($representations: [_Any!]!, $v2: Boolean){_entities(representations: $representations){... on Book {__typename loans(open: $v2){borrower {__typename id}}}}} {v2:$v2,representations:[{__typename/Book! isbn/Book!}]}
+3 people at book.loans.@.borrower: query($representations: [_Any!]!){_entities(representations: $representations){... on Person {__typename name email}}} {representations:[{__typename/Person! id/Person!}]}
+gives {book{title! loans![{borrower!{name email}}!]}}
+
+# what a field requires
+{ overdue { book { postage } } }
+1 loans: {overdue {book {__typename isbn}}}
+2 books at overdue.@.book: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename size {height} weight}}} {representations:[{__typename/Book! isbn/Book!}]}
+3 loans at overdue.@.book: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename postage}}} {representations:[{__typename/Book! size/Book{height} weight/Book isbn/Book!}]}
+gives {overdue![{book!{postage}}!]}
+
+# what is provided
+{ book(isbn: "1") { author { id name } } }
+1 books: query($v1: ID!){book(isbn: $v1){author {id name}}} {v1:$v1}
+gives {book{author{id! name}}}
+
+# more than what is provided
+{ book(isbn: "1") { author { name email } } }
+1 books: query($v1: ID!){book(isbn: $v1){author {name __typename id}}} {v1:$v1}
+2 people at book.author: query($representations: [_Any!]!){_entities(representations: $representations){... on Person {__typename email}}} {representations:[{__typename/Person! id/Person!}]}
+gives {book{author{name email}}}
+
+# a mutation in each subgraph
+mutation { a: addBook(book: {isbn: "1", title: "A"}) { title } lend(isbn: "1", to: "2") { id borrower { name } } b: addBook(book: {isbn: "2", title: "B"}) { title loans { id } } }
+1 books: mutation($v1: NewBook!){a: addBook(book: $v1){title}} {v1:$v1}
+2 loans: mutation($v2: ID!, $v3: ID!){lend(isbn: $v2, to: $v3){id borrower {__typename id}}} {v2:$v2,v3:$v3}
+3 people at lend.borrower: query($representations: [_Any!]!){_entities(representations: $representations){... on Person {__typename name}}} {representations:[{__typename/Person! id/Person!}]}
+4 books: mutation($v4: NewBook!){b: addBook(book: $v4){title __typename isbn}} {v4:$v4}
+5 loans at b: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename loans {id}}}} {representations:[{__typename/Book! isbn/Book!}]}
+gives {a{title!} lend{id! borrower!{name}} b{title! loans![{id!}!]}}
+
+# what fields of an object type require
+{ book(isbn: "1") { title postage loans { borrower { name email } } } }
+1 books: query($v1: ID!){book(isbn: $v1){title size {height} weight __typename isbn}} {v1:$v1}
+2 loans at book: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename postage loans {borrower {__typename id}}}}} {representations:[{__typename/Book! size/Book{height} weight/Book isbn/Book!}]}
+3 people at book.loans.@.borrower: query($representations: [_Any!]!){_entities(representations: $representations){... on Person {__typename name email}}} {representations:[{__typename/Person! id/Person!}]}
+gives {book{title! postage loans![{borrower!{name email}}!]}}
+
+# a field that every subgraph resolves
+{ overdue { book { title author { name } } borrower { email } } version }
+1 loans: {overdue {book {__typename isbn} borrower {__typename id}} version}
+2 books at overdue.@.book: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename title author {name}}}} {representations:[{__typename/Book! isbn/Book!}]}
+2 people at overdue.@.borrower: query($representations: [_Any!]!){_entities(representations: $representations){... on Person {__typename email}}} {representations:[{__typename/Person! id/Person!}]}
+gives {overdue![{book!{title! author{name}} borrower!{email}}!] version!}
+
+# a union
+{ search(text: "a") { __typename ... on Book { title loans { id } } ... on Person { name email loans { id } } } }
+1 books: query($v1: String!){search(text: $v1){__typename ... on Book {title __typename isbn} ... on Person {__typename id}}} {v1:$v1}
+2 loans at search.@: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename loans {id}} ... on Person {__typename loans {id}}}} {representations:[{__typename/Book! isbn/Book! __typename/Person! id/Person!}]}
+2 people at search.@: query($representations: [_Any!]!){_entities(representations: $representations){... on Person {__typename name email}}} {representations:[{__typename/Person! id/Person!}]}
+gives {search![{__typename! title/Book! loans/Book![{id!}!] name/Person email/Person loans/Person![{id!}!]}!]}
+
+# an interface in it
+{ search(text: "a") { ... on Item { isbn title } } }
+1 books: query($v1: String!){search(text: $v1){__typename ... on Book {isbn title}}} {v1:$v1}
+gives {search![{isbn/Book! title/Book!}!]}
+
+# a field that has another subgraph since
+{ book(isbn: "1") { rating wear } }
+1 books: query($v1: ID!){book(isbn: $v1){__typename isbn}} {v1:$v1}
+2 loans at book: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename rating wear}}} {representations:[{__typename/Book! isbn/Book!}]}
+gives {book{rating wear}}
+
+# mutations of two subgraphs in turn
+mutation { a1: addBook(book: {isbn: "1", title: "A"}) { title } l: lend(isbn: "1", to: "2") { id borrower { name } } a2: addBook(book: {isbn: "2", title: "B", tags: ["x"]}) { title loans { id } } }
+1 books: mutation($v1: NewBook!){a1: addBook(book: $v1){title}} {v1:$v1}
+2 loans: mutation($v2: ID!, $v3: ID!){l: lend(isbn: $v2, to: $v3){id borrower {__typename id}}} {v2:$v2,v3:$v3}
+3 people at l.borrower: query($representations: [_Any!]!){_entities(representations: $representations){... on Person {__typename name}}} {representations:[{__typename/Person! id/Person!}]}
+4 books: mutation($v4: NewBook!){a2: addBook(book: $v4){title __typename isbn}} {v4:$v4}
+5 loans at a2: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename loans {id}}}} {representations:[{__typename/Book! isbn/Book!}]}
+gives {a1{title!} l{id! borrower!{name}} a2{title! loans![{id!}!]}}
+
+# a subscription
+subscription { lent { id book { title } borrower { name } } }
+opens loans: subscription{lent {id book {__typename isbn} borrower {__typename id}}}
+1 books at lent.book: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename title}}} {representations:[{__typename/Book! isbn/Book!}]}
+1 people at lent.borrower: query($representations: [_Any!]!){_entities(representations: $representations){... on Person {__typename name}}} {representations:[{__typename/Person! id/Person!}]}
+gives {lent!{id! book!{title!} borrower!{name}}}
+
+# a directive for a subgraph
+{ me { name @cached(maxAge: 5) } }
+1 people: query($v1: Int){me {name @cached(maxAge: $v1)}} {v1:$v1}
+gives {me{name}}
+
+# the schema beside a field
+{ __schema { queryType { name } } version t: __type(name: "Book") { name } }
+1 books: {version}
+gives {__schema=the value of __schema! version! t=the value of t!}
+with __schema: {"queryType":{"name":"Query"}}
+with t: {"name":"Book"}
+
+# the schema alone
+{ __type(name: "Book") { name } }
+gives {__type=the value of __type!}
+with __type: {"name":"Book"}
+
+# the names of types
+{ __typename me { __typename loans { __typename book { __typename title } } } }
+1 people: {me {__typename id}}
+2 loans at me: query($representations: [_Any!]!){_entities(representations: $representations){... on Person {__typename loans {__typename book {__typename isbn}}}}} {representations:[{__typename/Person! id/Person!}]}
+3 books at me.loans.@.book: query($representations: [_Any!]!){_entities(representations: $representations){... on Book {__typename title}}} {representations:[{__typename/Book! isbn/Book!}]}
+gives {__typename=Query! me{__typename! loans![{__typename! book!{__typename! title!}}!]}}
+

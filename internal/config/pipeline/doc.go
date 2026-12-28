@@ -35,11 +35,13 @@
 // restates such a failure is left out: the stage F finding of a value a
 // substitution error left in place, an RZ-CFG-009 for a reference to a
 // resource that failed, an RZ-CFG-009 for a quota a failed Consumer
-// declares, and an RZ-CFG-031 or RZ-CFG-032 judged against the default of
-// a limit a failed Gateway authors. A limit, the diagnostics cap, the
-// substitution output limit or an Environment that cannot be used ends a
-// run; L and M run only when no stage found an error, so every error of a
-// Bundle comes back in one run and an invalid Bundle has no Revision.
+// declares, an RZ-CFG-031 or RZ-CFG-032 judged against the default of a
+// limit a failed Gateway authors, and an RZ-CFG-005 of a GraphQL document
+// judged by limits that a failed Policy, Upstream or Gateway may replace. A
+// limit, the diagnostics cap, the substitution output limit or an
+// Environment that cannot be used ends a run; L and M run only when no stage
+// found an error, so every error of a Bundle comes back in one run and an
+// invalid Bundle has no Revision.
 //
 // The ${VAR} values are the Environment's spec.variables with
 // Request.Environment, never the process environment, and
@@ -137,6 +139,27 @@
 // quotas its consumerQuota names, reported once per candidate and currency,
 // at the candidate; stage H raises the code for the prices of strategy
 // cost.
+//
+// RZ-CFG-005: the GraphQL documents that a Bundle holds or pins, each of
+// which has to run (docs/architecture/07-multi-protocol.md "Fixed
+// operations" and "Depth, complexity and persisted queries"). A document
+// runs on a Route when the limits of the validation.graphql Policies in its
+// effective chain, or the defaults of a Route without one, let it pass and,
+// once the content of its supergraph is at hand, a plan answers it.
+//
+//   - The document of a graphql.operation is one query or mutation that runs
+//     on its Route; its variables have an entry for each that the document
+//     needs, and none for another name. A finding about a place in the
+//     document sits by the rule of stage J.
+//   - Each trusted document of a Policy whose map is at hand runs on one of
+//     the Routes that have the Policy and take the documents of clients, and
+//     passes the limits of them all. A Policy without such a Route is held to
+//     its own limits, as far as they need no schema. A run reports
+//     graphql.MaxFindings documents of a Policy at most.
+//
+// The field that sets a limit is a related location "limit set in", and where
+// only some Routes refuse a trusted document, the PolicyRefs that attach the
+// Policy to them are "attached at".
 //
 // # Online stage
 //

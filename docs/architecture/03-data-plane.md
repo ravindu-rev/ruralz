@@ -143,6 +143,7 @@ Every queue, buffer, pool, connection and stream has a ceiling, so overload yiel
 | One streamed chunk | `limits.maxChunkBytes`, default 1 MiB (target), reserved from the stream share while held. Planned (M3: AI gateway) |
 | Captured AI content | A sixteenth of `limits.maxBufferedBytes` (target), reserved before a prompt or an answer is copied for a span, which holds no text where there is no room ([Content capture](10-observability.md#content-capture)). Planned (M3: AI gateway) |
 | Shared WebSocket connection | The envelope that it reads, at most six times `limits.maxChunkBytes` plus 32 KiB (target). Of each session on it, one message waits for the Upstream and, for the client, one or as many as fit in `limits.maxChunkBytes`; one more ends that session ([Sessions on a shared connection](07-multi-protocol.md#sessions-on-a-shared-connection)). All of it is reserved from the stream share while held. Planned (M3: WebSocket and SSE) |
+| GraphQL plans and registered documents | 32 MiB for each of the two caches (target), the entry used longest ago leaving first. An operation is planned outside any budget, in about 50 MB at the bounds of one operation (hypothesis), at most half as many at a time as the Node has CPUs, at least one (target) ([Planning](07-multi-protocol.md#planning)). Planned (M3: gRPC and GraphQL) |
 | Plugin memory | Plugin `limits.memoryBytes`, Gateway `limits.maxPluginMemoryBytes` |
 | Upstream connections and queue | `circuitBreaker.maxConnections`, `maxPendingRequests` |
 | Post-commit writes, `/tap` buffers | Fixed capacity, dropped with a counter |
@@ -687,9 +688,9 @@ gRPC requests get the matching `grpc-status` and upgraded WebSockets a close cod
 | RZ-RT-010 | 404 | A composition ran no step: no `conditional` or `sequential` step's `when` is true |
 | RZ-RT-011 | 503 | A Policy could not decide under `closed` without a code of its own: `cors`, `validation.*`, `headers`, `transform.*`, or a recovered fault in an admission or cache Policy |
 | RZ-RT-012 | 502 | A response-Phase Policy failed under `closed` |
-| RZ-RT-013 | 502 before commit; stream ended after | A streamed chunk exceeded its cap, or the messages that wait for the client of a multiplexed WebSocket session did |
+| RZ-RT-013 | 502 before commit; stream ended after | A streamed chunk, or what a GraphQL event is made of, exceeded its cap, or the messages that wait for the client of a multiplexed WebSocket session did |
 | RZ-RT-014 | 503 before commit; stream ended after | The pinned snapshot's grace period ended |
-| RZ-RT-015 | 502 | A composition step, or a Route's fixed GraphQL operation, failed on a CEL runtime error, a computed path request hardening refuses, a body over `maxBodyBytes`, a body the merge rules cannot take or a recovered fault |
+| RZ-RT-015 | 502 | A composition step, or a Route's fixed GraphQL operation, failed on a CEL runtime error, a computed path request hardening refuses, a body over `maxBodyBytes`, a body the merge rules cannot take or a recovered fault; or the subgraph answers to a federated GraphQL operation do not fit together or exceed their bound |
 | RZ-RT-016 | 503 before commit; stream ended after | The Drain deadline was reached |
 | RZ-RT-017 | 400 | Request target, framing or WebSocket handshake rejected by request hardening |
 | RZ-RT-018 | 504 | An `only-if-cached` request missed the Response Cache |
@@ -707,7 +708,7 @@ gRPC requests get the matching `grpc-status` and upgraded WebSockets a close cod
 | RZ-RT-030 | 426 | A plain request, or a WebSocket handshake of a version other than 13, on a Route whose Upstream protocol is `websocket` |
 | RZ-RT-031 | 408 | The body prefix that `match.graphql` reads did not arrive in time |
 | RZ-RT-032 | 413 | A field `match.graphql` needs lies beyond the body prefix it reads |
-| RZ-RT-033 | 400 before commit; GraphQL `error` on a session | A GraphQL operation was refused: its syntax, an operation limit, an untrusted document or a session bound |
+| RZ-RT-033 | 400 before commit; GraphQL `error` on a session | A GraphQL operation was refused: its syntax, the supergraph's schema, an operation limit, no plan across the subgraphs, an untrusted document or a session bound |
 | RZ-RT-034 | 504 | A buffered `text/event-stream` response did not end within the Route `timeout` |
 | RZ-RT-035 | None; session closed | The WebSocket multiplexer closed a session: a failed reservation or the write deadline |
 

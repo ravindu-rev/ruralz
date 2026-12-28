@@ -1,0 +1,52 @@
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: products}
+spec:
+  protocol: graphql
+  endpoints: [{address: "products.shop.svc:8080"}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: empty-segment}
+spec:
+  match: {path: {exact: /empty-segment}}
+  upstreams: [{name: products}]
+  graphql:
+    operation: {document: "{ products { id } }", target: products..id}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: bare-star}
+spec:
+  match: {path: {exact: /bare-star}}
+  graphql:
+    supergraph: {file: graphql/shop.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+    operation: {document: "{ products { id } }", target: products*}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: bad-escape-to-http}
+spec:
+  match: {path: {exact: /bad-escape-to-http}}
+  upstreams: [{name: orders}]
+  graphql:
+    operation: {document: "{ products { id } }", target: 'products\q'}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: star}
+spec:
+  match: {path: {exact: /star}}
+  upstreams: [{name: products}]
+  graphql:
+    operation: {document: "{ products { id } }", target: products.*.id}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: without-target}
+spec:
+  match: {path: {exact: /without-target}}
+  upstreams: [{name: products}]
+  graphql:
+    operation: {document: "{ products { id } }", target: ""}

@@ -339,8 +339,14 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 		return nil
 	}
 
-	// Stage K: effective-chain rules.
+	// Stage K: effective-chain rules, and the GraphQL documents the Bundle
+	// holds or pins, which the limits of a chain bound.
 	keep.add(stageK, 0, chainRules(b, chains, in.files))
+	gds, err := p.graphQLRules(ctx, b, chains, in.files, text)
+	if err != nil {
+		return err
+	}
+	keep.add(stageK, 1, gds)
 	if keep.full() {
 		res.stop(keep)
 		return nil
@@ -384,7 +390,7 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 	res.Validated = &hub.Validated{Bundle: b, Chains: chains, Revision: rev, Level: level, Secrets: vres.Secrets, CEL: uses, Engines: engines, PinnedFiles: pins.files}
 	res.Rendered = rendered
 	if in.online {
-		ds, unanswered, err := p.online(ctx, res.Validated, in.files)
+		ds, unanswered, err := p.online(ctx, res.Validated, in.files, text)
 		if err != nil {
 			return err
 		}

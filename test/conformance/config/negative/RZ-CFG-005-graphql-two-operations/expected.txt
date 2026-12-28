@@ -1,0 +1,1 @@
+ruralz.yaml:32:53 error RZ-CFG-005 Route/top-products spec.graphql.operation.document: the document has more than one operation

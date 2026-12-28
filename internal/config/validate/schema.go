@@ -11,6 +11,18 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
+// GatewayDefault returns the default of the integer or byte size field at path
+// below spec of the Gateway in the hub schema idx, its only source, for a
+// Bundle whose Gateway leaves the object that holds the field out: stage G
+// fills defaults in only within objects that are present.
+func GatewayDefault(idx *schemaidx.Index, path ...string) (int64, error) {
+	spec, ok := idx.Spec(string(v1alpha1.KindGateway))
+	if !ok {
+		return 0, fmt.Errorf("the hub schema has no %s", v1alpha1.KindGateway)
+	}
+	return defaultInt(spec, path...)
+}
+
 // gatewayDefaults reads, from the hub schema, the defaults of the Gateway
 // fields stage H compares against: admin.port and, of limits,
 // maxCompositionSteps, maxResponseBodyBytes, maxBufferedBytes and
@@ -18,10 +30,6 @@ import (
 // no code change here.
 func gatewayDefaults(idx *schemaidx.Index) (schemaDefaults, error) {
 	var d schemaDefaults
-	spec, ok := idx.Spec(string(v1alpha1.KindGateway))
-	if !ok {
-		return d, fmt.Errorf("the hub schema has no %s", v1alpha1.KindGateway)
-	}
 	for _, f := range []struct {
 		to   *int64
 		path []string
@@ -32,7 +40,7 @@ func gatewayDefaults(idx *schemaidx.Index) (schemaDefaults, error) {
 		{&d.maxBuffered, []string{"limits", "maxBufferedBytes"}},
 		{&d.maxChunk, []string{"limits", "maxChunkBytes"}},
 	} {
-		v, err := defaultInt(spec, f.path...)
+		v, err := GatewayDefault(idx, f.path...)
 		if err != nil {
 			return schemaDefaults{}, err
 		}

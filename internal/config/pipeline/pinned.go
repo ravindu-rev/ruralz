@@ -274,8 +274,8 @@ func (p *Pipeline) readPinned(ctx context.Context, src pinned.Source, fs []*read
 // each once, and hands it to the hook of its field: what the online stage and
 // a Node's activation do with a pinned image
 // (docs/architecture/02-configuration-model.md "Content pinned by digest").
-// v.Bundle then holds the values, and the checks stages H and I run on a file
-// run on them.
+// v.Bundle then holds the values, and the checks stages H, I and K run on a
+// file run on them.
 //
 // An image that cannot be fetched, of another layout or without a valid
 // signature is RZ-CFG-063 at the pin's field, one whose bytes do not hash to
@@ -285,6 +285,12 @@ func (p *Pipeline) readPinned(ctx context.Context, src pinned.Source, fs []*read
 // nil locates them by each resource's own source. The error is ctx's or a
 // fault of the release.
 func (p *Pipeline) FetchPinned(ctx context.Context, v *hub.Validated, images hub.PinnedImages, files *tree.FileTable) (ds diag.List, unanswered bool, err error) {
+	return p.fetchPinned(ctx, v, images, files, nil)
+}
+
+// fetchPinned is FetchPinned with the bytes of the files of the run, which
+// place a finding within a field.
+func (p *Pipeline) fetchPinned(ctx context.Context, v *hub.Validated, images hub.PinnedImages, files *tree.FileTable, text func(tree.FileID) ([]byte, bool)) (ds diag.List, unanswered bool, err error) {
 	type fetched struct {
 		// ref is the reference of the first pin, and hooked has the pins by
 		// field.
@@ -350,7 +356,7 @@ func (p *Pipeline) FetchPinned(ctx context.Context, v *hub.Validated, images hub
 	}
 	if len(run.values) > 0 {
 		v.Bundle = v.Bundle.WithPinned(run.values)
-		found, err := p.recheck(ctx, v.Bundle, files)
+		found, err := p.recheck(ctx, v.Bundle, files, text)
 		if err != nil {
 			return nil, false, err
 		}
@@ -359,17 +365,22 @@ func (p *Pipeline) FetchPinned(ctx context.Context, v *hub.Validated, images hub
 	return run.ds, run.unanswered > 0 && run.unanswered == len(run.ds), nil
 }
 
-// recheck runs stages H and I on b, which passed them without the content
-// that is at hand now, and returns the errors they find with it. The warnings
-// are those of the first run, which reported them.
-func (p *Pipeline) recheck(ctx context.Context, b *hub.Bundle, files *tree.FileTable) (diag.List, error) {
+// recheck runs stages H and I and, for the GraphQL documents, K on b, which
+// passed them without the content that is at hand now, and returns the errors
+// they find with it. The warnings are those of the first run, which reported
+// them.
+func (p *Pipeline) recheck(ctx context.Context, b *hub.Bundle, files *tree.FileTable, text func(tree.FileID) ([]byte, bool)) (diag.List, error) {
 	_, hds, err := p.validator.Run(ctx, b, files, p.workers)
 	if err != nil {
 		return nil, err
 	}
-	_, ids, err := p.resolver.Run(ctx, b, files, p.workers)
+	chains, ids, err := p.resolver.Run(ctx, b, files, p.workers)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Concat(hds, ids), func(d diag.Diagnostic) bool { return d.Severity == diag.SeverityWarning }), nil
+	gds, err := p.graphQLRules(ctx, b, chains, files, text)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Concat(hds, ids, gds), func(d diag.Diagnostic) bool { return d.Severity == diag.SeverityWarning }), nil
 }

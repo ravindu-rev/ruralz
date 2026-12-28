@@ -1,0 +1,185 @@
+# subgraph books at /graphql, line 83
+root Book: author isbn place title weight
+root Mutation: addBook
+root Person: id | external name
+root Query: book
+child Place: hall shelf
+key Book { isbn }
+key Book { place { hall shelf } }
+key Person { id }
+provides Book.author { name }
+entities Book Person
+type Book {
+  author: Person
+  isbn: ID!
+  place: Place!
+  title: String!
+  weight: Int
+}
+type Mutation {
+  addBook(book: NewBook!): Book
+}
+input NewBook {
+  isbn: ID!
+  title: String!
+}
+type Person {
+  id: ID!
+  name: String
+}
+type Place {
+  hall: String!
+  shelf: Int!
+}
+type Query {
+  book(isbn: ID!): Book
+}
+
+# subgraph loans at /graphql, line 84
+root Book: isbn loans postage | external weight
+root Mutation: lend
+root Person: id loans
+root Query: overdue
+child Loan: book borrower id state
+key Book { isbn }
+key Person { id }
+requires Book.postage { weight }
+entities Book Person
+type Book {
+  isbn: ID!
+  loans(open: Boolean): [Loan!]!
+  postage: Int
+  weight: Int
+}
+type Loan {
+  book: Book!
+  borrower: Person!
+  id: ID!
+  state: State
+}
+type Mutation {
+  lend(isbn: ID!, to: ID!): Loan
+}
+type Person {
+  id: ID!
+  loans: [Loan!]!
+}
+type Query {
+  overdue: [Loan!]!
+}
+enum State {
+  OPEN
+  RETURNED
+}
+
+# subgraph people at /graphql, line 85
+root Person: email id name
+root Query: me
+key Person { id }
+entities Person
+type Person {
+  email: String
+  id: ID!
+  name: String
+}
+type Query {
+  me: Person
+}
+
+# definition
+schema {
+  query: Query
+  mutation: Mutation
+}
+type Book {
+  author: Person
+  isbn: ID!
+  loans(open: Boolean): [Loan!]!
+  place: Place!
+  postage: Int
+  title: String!
+  weight: Int
+}
+type Loan {
+  book: Book!
+  borrower: Person!
+  id: ID!
+  state: State
+}
+type Mutation {
+  addBook(book: NewBook!): Book
+  lend(isbn: ID!, to: ID!): Loan
+}
+input NewBook {
+  isbn: ID!
+  title: String!
+}
+type Person {
+  email: String
+  id: ID!
+  loans: [Loan!]!
+  name: String
+}
+type Place {
+  hall: String!
+  shelf: Int!
+}
+type Query {
+  book(isbn: ID!): Book
+  me: Person
+  overdue: [Loan!]!
+}
+enum State {
+  OPEN
+  RETURNED
+}
+directive @inaccessible on OBJECT | ENUM_VALUE
+
+# clients
+schema {
+  query: Query
+  mutation: Mutation
+}
+type Book {
+  author: Person
+  isbn: ID!
+  loans(open: Boolean): [Loan!]!
+  place: Place!
+  postage: Int
+  title: String!
+  weight: Int
+}
+type Loan {
+  book: Book!
+  borrower: Person!
+  id: ID!
+  state: State
+}
+type Mutation {
+  addBook(book: NewBook!): Book
+  lend(isbn: ID!, to: ID!): Loan
+}
+input NewBook {
+  isbn: ID!
+  title: String!
+}
+type Person {
+  email: String
+  id: ID!
+  loans: [Loan!]!
+  name: String
+}
+type Place {
+  hall: String!
+  shelf: Int!
+}
+type Query {
+  book(isbn: ID!): Book
+  me: Person
+  overdue: [Loan!]!
+}
+enum State {
+  OPEN
+  RETURNED
+}
+

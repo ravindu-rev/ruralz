@@ -29,7 +29,8 @@
 //     across upstreams, an ai Upstream as the only entry, and steps to http
 //     and ai Upstreams; match.grpc with grpc or http upstreams only,
 //     match.graphql on no Route of gRPC calls or WebSocket sessions, and
-//     graphql.operation to a supergraph or graphql upstreams;
+//     graphql.operation to a supergraph or graphql upstreams, its target a
+//     dot path;
 //     trustedProxies entries that are CIDRs or addresses; an OTLP
 //     endpoint the Node can dial, with tls only beside an https one;
 //     clientCertificate and clientKey together; stateStore.zones and
@@ -80,9 +81,10 @@
 //     Upstreams nor a composition answer.
 //   - RZ-CFG-001: the ai.mcp tool whose inputSchemaFrom takes the schemas that
 //     field stands for past the size of the canonical form.
-//   - RZ-CFG-062, as far as the Bundle's fields show it: graphql.subgraphs
-//     beside a graphql.supergraph, at least one of them, each to a graphql
-//     Upstream.
+//   - RZ-CFG-062: graphql.subgraphs beside a graphql.supergraph, each to a
+//     graphql Upstream; one for each subgraph of the supergraph and no other
+//     once its content is at hand (hub.Bundle.PinnedValue), and at least one
+//     before. The hook that reads the content finds what is wrong with it.
 //   - RZ-CFG-021: a Plugin image pinned by its full @sha256 digest, and
 //     configSchema markers the host honors: x-ruralz-secret true,
 //     x-ruralz-key declarations that name a JWA algorithm the host offers
@@ -120,9 +122,9 @@
 // zone map zone outside 1 to 63 characters of [a-z0-9-]. Stage J decides
 // the x-ruralz-validations rules of a configSchema (RZ-CFG-021) and the CEL
 // fields of an ai Upstream's Policies that read a credential header
-// (RZ-CFG-057); RZ-CFG-034, and RZ-CFG-056 for a candidate without a price
-// in the currency of a Token Budget that reaches it, belong to stage K, and
-// RZ-CFG-040 to the Node's serve check.
+// (RZ-CFG-057); RZ-CFG-034, RZ-CFG-056 for a candidate without a price in
+// the currency of a Token Budget that reaches it, and the GraphQL documents
+// of a Bundle belong to stage K, and RZ-CFG-040 to the Node's serve check.
 //
 // # Secrets
 //

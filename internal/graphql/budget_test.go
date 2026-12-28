@@ -1,0 +1,251 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package graphql
+
+import (
+	"errors"
+	"math"
+	"net/http"
+	"slices"
+	"testing"
+)
+
+// TestBudget takes bytes up to a budget and past it.
+func TestBudget(t *testing.T) {
+	t.Parallel()
+	b := NewBudget(100, nil)
+	for _, n := range []int64{0, 60, 40} {
+		if err := b.Take(n); err != nil {
+			t.Fatalf("Take(%d) with %d used = %v", n, b.Used(), err)
+		}
+	}
+	for _, n := range []int64{1, math.MaxInt64} {
+		wantRefusal(t, b.Take(n), CodeTooLarge, "more memory")
+	}
+	if b.Used() != 100 {
+		t.Errorf("Used() = %d, want 100", b.Used())
+	}
+}
+
+// TestBudgetBytes checks the memory of a request against the limit of its
+// body, which has no upper bound.
+func TestBudgetBytes(t *testing.T) {
+	t.Parallel()
+	const most = math.MaxInt64
+	for _, tt := range [][2]int64{{0, 0}, {1, 4}, {10 << 20, 40 << 20}, {most / 4, most / 4 * 4}, {most/4 + 1, most}, {most, most}} {
+		if got := BudgetBytes(tt[0]); got != tt[1] {
+			t.Errorf("BudgetBytes(%d) = %d, want %d", tt[0], got, tt[1])
+		}
+	}
+}
+
+// TestBudgetCodes checks with which code the operation ends that is past each
+// of the budgets, by one byte.
+func TestBudgetCodes(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name    string
+		b       *Budget
+		code    string
+		status  int
+		message string
+	}{
+		{"what a request becomes", NewBudget(10, nil), CodeTooLarge, http.StatusRequestEntityTooLarge, "the request takes more memory"},
+		{"the result of a response", NewResultBudget(10, nil), CodeResult, http.StatusBadGateway, "larger than a response may be"},
+		{"the result of an event", NewEventBudget(10, nil), CodeChunk, http.StatusBadGateway, "larger than one message to a client may be"},
+	} {
+		if err := tt.b.Take(10); err != nil {
+			t.Errorf("%s: Take of all there is = %v", tt.name, err)
+		}
+		err := tt.b.Take(1)
+		wantRefusal(t, err, tt.code, tt.message)
+		var e *Error
+		if errors.As(err, &e) && e.Status() != tt.status {
+			t.Errorf("%s: the status is %d, want %d", tt.name, e.Status(), tt.status)
+		}
+	}
+}
+
+// bank is a Memory that keeps what it was asked for.
+type bank struct {
+	asked []int64
+	held  int64
+	none  error
+}
+
+func (m *bank) Reserve(n int64) error {
+	if m.none != nil {
+		return m.none
+	}
+	m.asked = append(m.asked, n)
+	m.held += n
+	return nil
+}
+
+func (m *bank) Release(n int64) { m.held -= n }
+
+// TestBudgetFree checks that a budget gives back all that it holds and no
+// more, and serves the next result after that as it did the first.
+func TestBudgetFree(t *testing.T) {
+	t.Parallel()
+	m := &bank{}
+	b := NewEventBudget(3*budgetStep, m)
+	b.Free()
+	for i := range 3 {
+		for _, n := range []int64{1, budgetStep, 2*budgetStep - 1} {
+			if err := b.Take(n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if m.held != 3*budgetStep || b.Used() != 3*budgetStep {
+			t.Errorf("result %d takes %d bytes, and the memory holds %d", i, b.Used(), m.held)
+		}
+		wantRefusal(t, b.Take(1), CodeChunk, "larger than one message")
+		b.Free()
+		if b.Free(); m.held != 0 || b.Used() != 0 {
+			t.Errorf("after result %d the memory holds %d bytes, and %d are taken", i, m.held, b.Used())
+		}
+	}
+	// What the memory has refused is not given back.
+	if err := b.Take(1); err != nil {
+		t.Fatal(err)
+	}
+	m.none = errors.New("no memory")
+	if err := b.Take(budgetStep); !errors.Is(err, m.none) {
+		t.Errorf("Take = %v, want %v", err, m.none)
+	}
+	if b.Free(); m.held != 0 {
+		t.Errorf("the memory holds %d bytes", m.held)
+	}
+	without := NewBudget(1, nil)
+	if err := without.Take(1); err != nil {
+		t.Fatal(err)
+	}
+	if without.Free(); without.Used() != 0 {
+		t.Errorf("a budget without a memory has %d bytes taken after Free", without.Used())
+	}
+}
+
+// TestBudgetReserves checks that a budget asks for memory before it is used,
+// in steps, and never for more than the budget has.
+func TestBudgetReserves(t *testing.T) {
+	t.Parallel()
+	m := &bank{}
+	b := NewBudget(3*budgetStep+10, m)
+	for _, tt := range []struct {
+		take int64
+		want []int64
+	}{
+		{0, nil},
+		{1, []int64{budgetStep}},
+		{budgetStep - 1, []int64{budgetStep}},
+		{1, []int64{budgetStep, budgetStep}},
+		{budgetStep + 1, []int64{budgetStep, budgetStep, budgetStep}},
+		{budgetStep - 2, []int64{budgetStep, budgetStep, budgetStep}},
+		{1, []int64{budgetStep, budgetStep, budgetStep, 10}},
+		{9, []int64{budgetStep, budgetStep, budgetStep, 10}},
+	} {
+		if err := b.Take(tt.take); err != nil {
+			t.Fatalf("Take(%d) = %v", tt.take, err)
+		}
+		if !slices.Equal(m.asked, tt.want) {
+			t.Fatalf("after Take(%d) with %d used it asked for %v, want %v", tt.take, b.Used(), m.asked, tt.want)
+		}
+	}
+	wantRefusal(t, b.Take(1), CodeTooLarge, "more memory")
+	if len(m.asked) != 4 {
+		t.Errorf("a refused Take asked for memory: %v", m.asked)
+	}
+}
+
+// TestBudgetsOfOneResult checks the bounds of what a result is made of, and
+// that it is reserved together with the result: a small one takes one step for
+// all, and each of them gives back what it has alone.
+func TestBudgetsOfOneResult(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		b    func(int64, Memory) *Budget
+		code string
+	}{
+		{"a response", NewResultBudget, CodeResult},
+		{"an event", NewEventBudget, CodeChunk},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := &bank{}
+			b := tt.b(100, m)
+			answers, values := b.Answers(30), b.Values()
+			for _, of := range []struct {
+				b    *Budget
+				most int64
+			}{{b, 100}, {answers, 70}, {values, 400}} {
+				if err := of.b.Take(of.most); err != nil {
+					t.Fatalf("Take(%d) = %v", of.most, err)
+				}
+				message := messageAnswersTooLarge
+				if of.b == b {
+					message = b.past.Message
+				}
+				wantRefusal(t, of.b.Take(1), tt.code, message)
+			}
+			if m.held != 570 {
+				t.Errorf("the memory holds %d bytes, want 570", m.held)
+			}
+			if answers.Free(); m.held != 500 {
+				t.Errorf("without the answers the memory holds %d bytes, want 500", m.held)
+			}
+			if values.Free(); m.held != 100 || b.Used() != 100 {
+				t.Errorf("with the result alone the memory holds %d bytes for %d, want 100", m.held, b.Used())
+			}
+			if b.Free(); m.held != 0 {
+				t.Errorf("the memory holds %d bytes at the end", m.held)
+			}
+		})
+	}
+	m := &bank{}
+	b := NewResultBudget(1<<20, m)
+	for _, b := range []*Budget{b.Answers(0), b.Values(), b} {
+		if err := b.Take(budgetStep / 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []int64{budgetStep}; !slices.Equal(m.asked, want) {
+		t.Errorf("a small result asked for %v, want %v", m.asked, want)
+	}
+	if err := NewEventBudget(100, m).Answers(100).Take(0); err != nil {
+		t.Errorf("an event of all there is = %v", err)
+	}
+	wantRefusal(t, NewEventBudget(100, m).Answers(101).Take(0), CodeChunk, messageAnswersTooLarge)
+	if err := NewResultBudget(math.MaxInt64, nil).Values().Take(math.MaxInt64); err != nil {
+		t.Errorf("without a bound, Take = %v", err)
+	}
+}
+
+// TestBudgetReservesAtOnce checks that a piece over a step is one
+// reservation.
+func TestBudgetReservesAtOnce(t *testing.T) {
+	t.Parallel()
+	m := &bank{}
+	if err := NewBudget(1<<30, m).Take(5*budgetStep + 7); err != nil {
+		t.Fatal(err)
+	}
+	if want := []int64{5*budgetStep + 7}; !slices.Equal(m.asked, want) {
+		t.Errorf("it asked for %v, want %v", m.asked, want)
+	}
+}
+
+// TestBudgetWithoutMemory checks that the error of a Node without memory
+// comes back as it is, and that nothing is used then.
+func TestBudgetWithoutMemory(t *testing.T) {
+	t.Parallel()
+	none := errors.New("no memory")
+	b := NewBudget(100, &bank{none: none})
+	if err := b.Take(1); !errors.Is(err, none) {
+		t.Errorf("Take = %v, want the error of the memory", err)
+	}
+	if b.Used() != 0 {
+		t.Errorf("Used() = %d, want 0", b.Used())
+	}
+}

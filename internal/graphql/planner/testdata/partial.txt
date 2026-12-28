@@ -1,0 +1,11 @@
+# what is provided
+{ p { id name } }
+1 a: {p {id name}}
+gives {p{id! name}}
+
+# what is provided where the other subgraph is asked
+{ p { rank name } }
+1 b: {p {rank __typename id}}
+2 c at p: query($representations: [_Any!]!){_entities(representations: $representations){... on P {__typename name}}} {representations:[{__typename/P! id/P!}]}
+gives {p{rank name}}
+

@@ -49,6 +49,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/ratelimit"
 	"github.com/ravindu-rev/ruralz/internal/filter/transform/request"
 	"github.com/ravindu-rev/ruralz/internal/filter/transform/response"
+	graphqlcheck "github.com/ravindu-rev/ruralz/internal/filter/validation/graphql/check"
 	"github.com/ravindu-rev/ruralz/internal/filter/validation/jsonschema"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -73,6 +74,8 @@ import (
 //     window, whole-millisecond windows, burst and perNodeCeiling ranges
 //     (RZ-CFG-005);
 //   - validation.json-schema: a schema the Node compiles (RZ-CFG-005);
+//   - validation.graphql: limits of at least 1, and maxAliases of at least 0
+//     (RZ-CFG-005);
 //   - cors: origins, tokens and the credentials wildcards (RZ-CFG-005);
 //   - headers, transform.request and transform.response: names, values,
 //     paths, patterns and the entry limit (RZ-CFG-005);
@@ -113,6 +116,7 @@ func Table() hub.Checks {
 		v1alpha1.PolicyTypeAuthzGeoIP:           geoipcheck.Check,
 		v1alpha1.PolicyTypeRateLimit:            ratelimit.Check,
 		v1alpha1.PolicyTypeValidationJSONSchema: jsonschema.Check,
+		v1alpha1.PolicyTypeValidationGraphQL:    graphqlcheck.Check,
 		v1alpha1.PolicyTypeCORS:                 cors.Check,
 		v1alpha1.PolicyTypeHeaders:              header.Check,
 		v1alpha1.PolicyTypeTransformRequest:     request.Check,

@@ -37,7 +37,7 @@ func offlineStages() map[string]string {
 		"RZ-CFG-002": "B",
 		"RZ-CFG-003": "B",
 		"RZ-CFG-004": "B",
-		"RZ-CFG-005": "BCDEFGHI",
+		"RZ-CFG-005": "BCDEFGHIK",
 		"RZ-CFG-006": "CDF",
 		"RZ-CFG-007": "C",
 		"RZ-CFG-008": "CD",

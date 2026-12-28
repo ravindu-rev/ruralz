@@ -28,6 +28,23 @@ func gatewaySchema(admin, limits string) string {
 }`
 }
 
+// TestGatewayDefault reads the default of limits.maxRequestBodyBytes, which
+// stage K asks for, from the embedded hub schema, and has an error for a field
+// that the Gateway has not.
+func TestGatewayDefault(t *testing.T) {
+	set := pipeline(t).idx
+	idx, ok := set.Index("ruralz/v1alpha1")
+	if !ok {
+		t.Fatal("no hub schema")
+	}
+	if n, err := GatewayDefault(idx, "limits", "maxRequestBodyBytes"); err != nil || n != 10<<20 {
+		t.Errorf("GatewayDefault(limits, maxRequestBodyBytes) = %d, %v, want 10 MiB", n, err)
+	}
+	if n, err := GatewayDefault(idx, "limits", "maxRequest"); err == nil {
+		t.Errorf("GatewayDefault(limits, maxRequest) = %d, want an error", n)
+	}
+}
+
 // TestGatewayDefaultsFromSchema: New reads admin.port,
 // limits.maxCompositionSteps, limits.maxResponseBodyBytes,
 // limits.maxBufferedBytes and limits.maxChunkBytes defaults from the hub

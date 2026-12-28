@@ -35,10 +35,11 @@ import (
 // (docs/architecture/02-configuration-model.md "Content pinned by digest").
 
 // The contents of the pinned files of the test Bundles. A descriptor set is
-// binary, so a push sends it in base64.
+// binary, so a push sends it in base64, and a trusted document is named by
+// its SHA-256.
 const (
 	cartPB      = "\x0a\xff\xfe cart"
-	trustedJSON = `{"ab":"{ shop }"}`
+	trustedJSON = `{"96b7aa2709236287ebc62615f62cc1c8bc6f7a5c76efe325d2c935a604f35f2a":"{ shop }"}`
 )
 
 // pinOf returns the pin of the file at path that holds content.
@@ -67,9 +68,9 @@ func trustedDoc(name, pin string) string {
 }
 
 // repin returns the document of an overlay that sets the pin of the grpc
-// Upstream name.
-func repin(name, pin string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec: {grpc: {descriptors: " + pin + "}}\n"
+// Upstream cart.
+func repin(pin string) string {
+	return "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: cart}\nspec: {grpc: {descriptors: " + pin + "}}\n"
 }
 
 // pinningBundle is simpleBundle with an Upstream and a Policy that pin a file
@@ -165,9 +166,9 @@ func contents(files []sourcetree.File) map[string]string {
 func TestPushControlPinnedFiles(t *testing.T) {
 	const prodPB, stagingPB = "\x0a prod", "\x0a staging"
 	files := pinningBundle()
-	files["overlays/prod/cart.yaml"] = repin("cart", pinOf("pb/prod.pb", prodPB))
-	files["overlays/staging/cart.yaml"] = repin("cart", pinOf("pb/staging.pb", stagingPB))
-	files["overlays/qa/cart.yaml"] = repin("cart", pinOf("pb/qa.pb", "never written"))
+	files["overlays/prod/cart.yaml"] = repin(pinOf("pb/prod.pb", prodPB))
+	files["overlays/staging/cart.yaml"] = repin(pinOf("pb/staging.pb", stagingPB))
+	files["overlays/qa/cart.yaml"] = repin(pinOf("pb/qa.pb", "never written"))
 	files["pb/prod.pb"], files["pb/staging.pb"] = prodPB, stagingPB
 	files["pb/unpinned.pb"] = "left out"
 	envs := writeFile(t, "environments.yaml", docs(environmentDoc("prod", "\n  overlay: prod"), environmentDoc("staging", "\n  overlay: staging")))
@@ -252,9 +253,9 @@ func TestPushControlSendsOnlyPinnedContent(t *testing.T) {
 		{
 			name: "an overlay of another Environment that pins unrelated files",
 			files: map[string]string{
-				"overlays/staging/cart.yaml": repin("cart", pinOf(".env", "a guess")),
+				"overlays/staging/cart.yaml": repin(pinOf(".env", "a guess")),
 				"overlays/staging/docs.yaml": repinDocs("trusted", pinOf(".git/config", "a guess")),
-				"overlays/qa/cart.yaml":      repin("cart", `{file: tls/key.pem, digest: "sha256:`+strings.Repeat("0", 64)+`"}`),
+				"overlays/qa/cart.yaml":      repin(`{file: tls/key.pem, digest: "sha256:` + strings.Repeat("0", 64) + `"}`),
 			},
 			want: []string{"graphql/docs.json", "pb/cart.pb"},
 			warned: "overlays/qa/cart.yaml:4:28 warning RZ-CFG-027" + at + "\"tls/key.pem\" does not hash to its pin, so it is not sent" + hint +
@@ -263,14 +264,14 @@ func TestPushControlSendsOnlyPinnedContent(t *testing.T) {
 		},
 		{
 			name:   "a Git LFS pointer",
-			files:  map[string]string{"overlays/staging/cart.yaml": repin("cart", pinOf("pb/large.pb", "\x0a large")), "pb/large.pb": lfs},
+			files:  map[string]string{"overlays/staging/cart.yaml": repin(pinOf("pb/large.pb", "\x0a large")), "pb/large.pb": lfs},
 			want:   []string{"graphql/docs.json", "pb/cart.pb"},
 			warned: "overlays/staging/cart.yaml:4:28 warning RZ-CFG-027" + at + "\"pb/large.pb\" is a Git LFS pointer, not the content of its pin, so it is not sent (fetch the content with git lfs pull, or commit the file without LFS)\n",
 		},
 		{
 			name: "one path pinned right and wrong",
 			files: map[string]string{
-				"overlays/qa/cart.yaml": repin("cart", pinOf("pb/shared.pb", sharedPB)), "overlays/staging/cart.yaml": repin("cart", pinOf("pb/shared.pb", "a guess")), "pb/shared.pb": sharedPB,
+				"overlays/qa/cart.yaml": repin(pinOf("pb/shared.pb", sharedPB)), "overlays/staging/cart.yaml": repin(pinOf("pb/shared.pb", "a guess")), "pb/shared.pb": sharedPB,
 			},
 			want:   []string{"graphql/docs.json", "pb/cart.pb", "pb/shared.pb"},
 			warned: "overlays/staging/cart.yaml:4:28 warning RZ-CFG-027" + at + "\"pb/shared.pb\" does not hash to its pin" + hint,
@@ -278,7 +279,7 @@ func TestPushControlSendsOnlyPinnedContent(t *testing.T) {
 		{
 			name: "a base pin that the overlay replaces",
 			files: map[string]string{
-				"pins.yaml": grpcDoc("cart", pinOf(".env", "a guess")), "graphql/docs.json": "", "overlays/prod/cart.yaml": repin("cart", pinOf("pb/prod.pb", prodPB)), "pb/prod.pb": prodPB,
+				"pins.yaml": grpcDoc("cart", pinOf(".env", "a guess")), "graphql/docs.json": "", "overlays/prod/cart.yaml": repin(pinOf("pb/prod.pb", prodPB)), "pb/prod.pb": prodPB,
 			},
 			want:   []string{"pb/prod.pb"},
 			warned: "pins.yaml:9:18 warning RZ-CFG-027" + at + "\".env\" does not hash to its pin, so it is not sent" + hint,
@@ -290,9 +291,9 @@ func TestPushControlSendsOnlyPinnedContent(t *testing.T) {
 			files: func() map[string]string {
 				files := withPin(`{file: "pb/${TIER}.pb", digest: "${CART_DIGEST}"}`)
 				files["more.yaml"] = grpcDoc("stock", `{file: pb/cart.pb, digest: "${STOCK_DIGEST}"}`)
-				files["overlays/staging/cart.yaml"] = repin("cart", `{file: "${SECRET:-.env}", digest: "`+digest("a guess")+`"}`)
-				files["overlays/qa/cart.yaml"] = repin("cart", `{file: .env, digest: "${ANY}"}`)
-				files["overlays/uat/cart.yaml"] = repin("cart", pinOf("pb/prod.pb", "a guess"))
+				files["overlays/staging/cart.yaml"] = repin(`{file: "${SECRET:-.env}", digest: "` + digest("a guess") + `"}`)
+				files["overlays/qa/cart.yaml"] = repin(`{file: .env, digest: "${ANY}"}`)
+				files["overlays/uat/cart.yaml"] = repin(pinOf("pb/prod.pb", "a guess"))
 				files["pb/prod.pb"] = prodPB
 				return files
 			}(),
@@ -303,7 +304,7 @@ func TestPushControlSendsOnlyPinnedContent(t *testing.T) {
 		},
 		{
 			name:   "a pin of a file of the Bundle itself",
-			files:  map[string]string{"overlays/staging/cart.yaml": repin("cart", pinOf("pins.yaml", "a guess"))},
+			files:  map[string]string{"overlays/staging/cart.yaml": repin(pinOf("pins.yaml", "a guess"))},
 			want:   []string{"graphql/docs.json", "pb/cart.pb"},
 			warned: "overlays/staging/cart.yaml:4:28 warning RZ-CFG-027" + at + "\"pins.yaml\" does not hash to its pin" + hint,
 		},
@@ -350,7 +351,7 @@ func TestPushControlSendsOnlyPinnedContent(t *testing.T) {
 // the Bundle invalid.
 func TestPushControlWarningsInJSON(t *testing.T) {
 	files := pinningBundle()
-	files["overlays/staging/cart.yaml"] = repin("cart", pinOf(".env", "a guess"))
+	files["overlays/staging/cart.yaml"] = repin(pinOf(".env", "a guess"))
 	files[".env"] = "TOKEN=<a & b>"
 	dir, envs := writeBundle(t, files), envFile(t)
 	for _, tc := range []struct {
@@ -625,15 +626,15 @@ func (f *ociFixture) layersOf(t *testing.T, manifest string) []string {
 func TestPushPinnedLayers(t *testing.T) {
 	f := newOCIFixture(t, ociregistry.Options{})
 	files := pinningBundle()
-	files["more.yaml"] = docs(grpcDoc("same", pinOf("pb/cart.pb", cartPB)), grpcDoc("copy", pinOf("a/copy.pb", cartPB)), trustedDoc("empty", pinOf("graphql/empty.json", "")))
-	files["a/copy.pb"], files["graphql/empty.json"] = cartPB, ""
+	files["more.yaml"] = docs(grpcDoc("same", pinOf("pb/cart.pb", cartPB)), grpcDoc("copy", pinOf("a/copy.pb", cartPB)), grpcDoc("empty", pinOf("pb/empty.pb", "")))
+	files["a/copy.pb"], files["pb/empty.pb"] = cartPB, ""
 	dir := writeBundle(t, files)
 	rev := build(t, dir, f.envs, "prod")
 	manifest := f.push(t, dir, "prod", "prod")
 	want := []string{
 		"application/vnd.ruralz.pinned.v1 " + revision.Sum([]byte(cartPB)).String() + " a/copy.pb",
 		"application/vnd.ruralz.pinned.v1 " + revision.Sum([]byte(trustedJSON)).String() + " graphql/docs.json",
-		"application/vnd.ruralz.pinned.v1 " + revision.Sum(nil).String() + " graphql/empty.json",
+		"application/vnd.ruralz.pinned.v1 " + revision.Sum(nil).String() + " pb/empty.pb",
 	}
 	slices.Sort(want)
 	want = append([]string{"application/vnd.ruralz.canonical.v1+json " + rev.Digest.String()}, want...)
@@ -645,7 +646,7 @@ func TestPushPinnedLayers(t *testing.T) {
 	for _, file := range p.Files {
 		held[file.Path] = string(file.Data)
 	}
-	if p.Revision != rev.Digest || !maps.Equal(held, map[string]string{"a/copy.pb": cartPB, "graphql/docs.json": trustedJSON, "graphql/empty.json": ""}) {
+	if p.Revision != rev.Digest || !maps.Equal(held, map[string]string{"a/copy.pb": cartPB, "graphql/docs.json": trustedJSON, "pb/empty.pb": ""}) {
 		t.Errorf("a Node pulls Revision %s with the files %q", p.Revision, held)
 	}
 
@@ -689,7 +690,7 @@ func TestPublishOnlyPinnedContent(t *testing.T) {
 	const secret, stagingPB = "TOKEN=canary\n", "\x0a staging"
 	files := pinningBundle()
 	files[".env"], files["pb/staging.pb"] = secret, stagingPB
-	files["overlays/staging/cart.yaml"] = repin("cart", pinOf("pb/staging.pb", stagingPB))
+	files["overlays/staging/cart.yaml"] = repin(pinOf("pb/staging.pb", stagingPB))
 	files["overlays/staging/docs.yaml"] = repinDocs("trusted", pinOf(".env", "a guess"))
 	dir := writeBundle(t, files)
 	for _, output := range []string{"text", "json"} {
@@ -783,7 +784,7 @@ func TestPinnedImagesOnline(t *testing.T) {
 func TestConvertPinnedFiles(t *testing.T) {
 	envs := envFile(t)
 	files := pinningBundle()
-	files["overlays/prod/cart.yaml"] = repin("cart", pinOf("pb/prod.pb", "prod"))
+	files["overlays/prod/cart.yaml"] = repin(pinOf("pb/prod.pb", "prod"))
 	files["pb/prod.pb"] = "prod"
 	dir := writeBundle(t, files)
 	oneFile := writeFile(t, "all.yaml", docs(gatewayDoc, grpcDoc("cart", pinOf("pb/cart.pb", cartPB))))

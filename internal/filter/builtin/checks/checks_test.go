@@ -36,6 +36,7 @@ func checked() []v1alpha1.PolicyType {
 		v1alpha1.PolicyTypeAuthzGeoIP,
 		v1alpha1.PolicyTypeRateLimit,
 		v1alpha1.PolicyTypeValidationJSONSchema,
+		v1alpha1.PolicyTypeValidationGraphQL,
 		v1alpha1.PolicyTypeCORS,
 		v1alpha1.PolicyTypeHeaders,
 		v1alpha1.PolicyTypeTransformRequest,
@@ -108,7 +109,7 @@ func policy(typ v1alpha1.PolicyType, cfg any) *hub.Resource {
 func TestTableWiresEachType(t *testing.T) {
 	str := func(s string) *string { return &s }
 	yes := true
-	zero := v1alpha1.Duration(0)
+	zero, none := v1alpha1.Duration(0), int32(0)
 	bad := map[v1alpha1.PolicyType]struct {
 		cfg  any
 		code string
@@ -129,6 +130,7 @@ func TestTableWiresEachType(t *testing.T) {
 			{Requests: 10, Window: v1alpha1.Duration(1500 * time.Microsecond)},
 		}}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeValidationJSONSchema: {&v1alpha1.ValidationJSONSchemaConfig{Schema: v1alpha1.JSONSchemaDocument(`{"type":"nope"}`)}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeValidationGraphQL:    {&v1alpha1.ValidationGraphQLConfig{MaxDepth: &none}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeCORS:                 {&v1alpha1.CORSConfig{AllowOrigins: []string{"*"}, AllowCredentials: &yes}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeHeaders: {&v1alpha1.HeadersConfig{Request: &v1alpha1.HeaderRequestOps{
 			Remove: []string{"bad name"},

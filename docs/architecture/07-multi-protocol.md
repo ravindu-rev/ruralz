@@ -438,25 +438,35 @@ A Route that reaches no unary method with a rule is RZ-CFG-061, as is one to an 
 | Use cases | One API over several services (federation); pass-through with limits; subscriptions; REST clients calling GraphQL |
 | Kind mapping | `Route.spec.match` on `path`, plus `match.graphql` for non-upgrade requests; `Upstream.spec.protocol: graphql` per subgraph or service; federation through `Route.spec.graphql.supergraph` and `graphql.subgraphs`; one fixed operation through `graphql.operation` |
 | Policy applicability | Header-Phase types as for HTTP; `onRequestBody` types see each normalized operation; `validation.graphql` sets the operation limits; `cache` only for GET with a persisted-query hash, and on a fixed operation as for HTTP |
-| Limits | Rules below; `maxRequestBodyBytes`; subgraph bodies within `maxResponseBodyBytes`; each event a reserved chunk, subscriber or not; subscriptions end at the Route `timeout` |
+| Limits | Rules below; `maxRequestBodyBytes`; a federated result and the subgraph answers it is made of, each within `maxResponseBodyBytes`; each event a reserved chunk, subscriber or not; subscriptions end at the Route `timeout` |
 
 ### Engine
 
 The engine is graphql-go-tools v2 ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)): federation versions 1 and 2, batched entity calls, and subscriptions over graphql-ws, graphql-transport-ws and SSE ([source](https://github.com/wundergraph/graphql-go-tools)).
 
-Pass-through mode forwards each operation to one `graphql` Upstream, enforcing syntax, depth, alias and field-count limits. Federation mode plans against a supergraph SDL composed outside Ruralz and pinned by digest, since the engine has no composition package ([source](https://github.com/wundergraph/graphql-go-tools/tree/master/v2)).
+Pass-through mode forwards each operation to one `graphql` Upstream, enforcing syntax, depth, alias and field-count limits, and needs no engine. Federation mode plans against a supergraph SDL composed outside Ruralz and pinned by digest, since the engine has no composition package ([source](https://github.com/wundergraph/graphql-go-tools/tree/master/v2)). There the engine works only on text that Ruralz wrote, and calls no subgraph itself:
+
+| Step of a federated operation | Done by |
+|---|---|
+| Read the supergraph, check the operation against it, count its cost, write it anew, answer `__schema` and `__type` | Ruralz ([Supergraph](#supergraph), [What a request becomes](#what-a-request-becomes)) |
+| Plan the operation across subgraphs | The engine, within bounds; Ruralz shows each plan to be right before its first use ([Planning](#planning)) |
+| Send the subgraph requests, read the answers, open the subgraph subscriptions | Ruralz, each on the leg of the subgraph's Upstream ([Subgraph requests](#subgraph-requests), [Subscriptions](#subscriptions)) |
+| Start each request once those before it are answered, batch the entities, join the answers, write the data of the result | The engine |
+| Hold the result, bound it and what it is made of, write its errors | Ruralz ([Results](#results), [Errors in a result](#errors-in-a-result)) |
 
 The gRPC and GraphQL study (R-1) measured the engine as the tests of `test/study/graphql`, on v2.38.0 with a products and a reviews subgraph:
 
 - Planning needs no client: the zero-value `graphql_datasource` planner factory plans federated queries and subscriptions against version 1 and version 2 subgraphs, and a factory over a transport refusing every request is never called. An uncached plan of a two-subgraph query took 421 µs and 1,700 allocations on one AMD Ryzen 9 9950X3D under Docker, so Nodes cache plans by operation.
 - The engine reads no supergraph SDL: it plans from each subgraph's upstream schema, `_service` SDL, root and child nodes, keys, `@requires` and `@provides`. A version 1 subgraph's upstream schema must define the entity types its SDL extends, as composition gives it; its `_service` SDL alone fails to plan an entity fetch. A Ruralz reader therefore derives that configuration from the supergraph's `@join__` directives.
-- Each subgraph's fetches go through the `http.Client` of its planner factory, so a factory per subgraph gives each upstream leg its client; the reviews of both products came in one batched `_entities` fetch.
-- `ResolveGraphQLResponse` never shares a request with another client's; `ArenaResolveGraphQLResponse` shares identical concurrent requests unless `DisableInboundRequestDeduplication` is set ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/resolve/resolve.go)). Nodes resolve with `ResolveGraphQLResponse`; the loader still deduplicates identical subgraph requests within one operation.
+- The engine's own data source sends each subgraph's fetches through the `http.Client` of its planner factory, and the reviews of both products came in one batched `_entities` fetch. Nodes put a data source of Ruralz in its place, so planning has no client there either.
+- `ResolveGraphQLResponse` never shares a result with another client; `ArenaResolveGraphQLResponse` does so for identical concurrent requests unless `DisableInboundRequestDeduplication` is set ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/resolve/resolve.go)). Both share identical subgraph requests among all clients unless `DisableSubgraphRequestDeduplication` is set ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/resolve/loader.go)). Nodes resolve with the first and set both options ([Subgraph requests](#subgraph-requests)).
 - Linking the engine grows stripped `ruralzd` by 12.6 MiB; planning alone grows the CLI by 12.0 MiB, since `graphql_datasource` imports the resolver, the subscription client over coder/websocket, the gRPC data source over connect-go and protocompile, and, from a non-test file, `stretchr/testify`; that growth is accepted, so planning errors surface in `ruralz bundle validate` ([Tech stack](../engineering/01-tech-stack-and-libraries.md#dependency-graph)), and validation without planning would have cost 8.4 MiB.
 
-`Route.spec.graphql` declares federation. `graphql.supergraph` is a Bundle-relative `file` with its `digest` or a pinned OCI `image`, as for `grpc.descriptors`, so the Revision digest covers the SDL; it stands instead of `upstreams`, as `composition` does. `graphql.subgraphs` is a map keyed by the supergraph's subgraph name whose `upstream` names a `graphql` Upstream. A supergraph that is missing or does not parse, or an unmapped, unknown or non-`graphql` subgraph, is RZ-CFG-062, offline for a `file` and at the online stage for an `image`.
+### Supergraph
 
-A subgraph is called on its Upstream's Endpoints, with the Upstream's TLS settings, at the path of its `url` in the supergraph, or at `/graphql` when the supergraph gives none; the scheme and host of that `url` are not used.
+`Route.spec.graphql` declares federation. `graphql.supergraph` is a Bundle-relative `file` with its `digest` or a pinned OCI `image`, as for `grpc.descriptors`, so the Revision digest covers the SDL; it stands instead of `upstreams`, as `composition` does. `graphql.subgraphs` is a map keyed by the supergraph's subgraph name whose `upstream` names a `graphql` Upstream. A supergraph that is missing, does not parse or needs what Ruralz does not support, or an unmapped, unknown or non-`graphql` subgraph, is RZ-CFG-062, offline for a `file` and at the online stage for an `image`.
+
+A subgraph is called on its Upstream's Endpoints, with the Upstream's TLS settings, at the path of its `url` in the supergraph, or at `/graphql` when the supergraph gives none; the scheme, host and query of that `url` are not used. A `url` whose path a Node would not forward, such as one with a `..` segment ([Router](03-data-plane.md#router)), is RZ-CFG-062.
 
 ```yaml
 apiVersion: ruralz/v1alpha1
@@ -478,6 +488,145 @@ spec:
         upstream: reviews
   timeout: 5s
 ```
+
+Ruralz reads the supergraphs of federation version 1, whose `@join__` directives follow the `join` specification v0.1, and those of version 2, v0.2 to v0.5. From these directives it works out what the engine has to know of each subgraph: its schema, the types and fields it resolves, its keys and its field sets. Whatever a supergraph says is obeyed or is a finding with its line and column, never a plan without it, and a supergraph gets at most 50 findings (target):
+
+| In the supergraph | What Ruralz does |
+|---|---|
+| Keys, nested and compound ones and `resolvable: false` included, `@shareable`, `@external`, `@requires`, `@provides`, `@override`, entity interfaces and interface objects | Plans with them |
+| Arguments in a field set | Sends those that `@requires` gives a field. RZ-CFG-062 in a key and in `@provides`, for an argument that the field does not have, for a required one without a value, and for a field that one `@requires` names with arguments and another one without |
+| `@override` with a label | The label `percent(0)` moves no request and `percent(100)` each one. Any other label is RZ-CFG-062, since Ruralz does not divide requests by it |
+| `@authenticated`, `@requiresScopes`, `@policy` | RZ-CFG-062: a Node does not enforce them, and must not serve the fields without them. Policies guard the Route |
+| Arguments that a field takes from a context, connectors to services that are not GraphQL | RZ-CFG-062 |
+| Any other specification that the supergraph links | RZ-CFG-062 when the link has a purpose, `for: SECURITY` or `for: EXECUTION`. Otherwise it only describes the graph, as `@tag` does, and is passed over |
+| A type without a `@join__` directive | Version 1: a type of every subgraph that can return it. Version 2: RZ-CFG-062, but for a scalar |
+| Directives that contradict the types of the supergraph, a field that no subgraph resolves, a type that extends another, is defined twice or has no field, value or member, a type that implements an interface and not one which that implements | RZ-CFG-062 |
+
+Clients see the supergraph without what is `@inaccessible`: their operations are checked against that schema, and introspection shows it. It has to be whole without the hidden parts, so these are RZ-CFG-062 too: a required argument or input field that is hidden or of a hidden type, a default value that names something hidden, and a hidden field that implements a visible one. A directive with a visible argument of a hidden type is none of the clients' schema. A hidden type or enum value that a subgraph returns is null for the client, with an error that does not name it.
+
+Where several subgraphs resolve a field whose type is an interface or a union, each may have other object types for it. The one that is asked answers, and a fragment on a type that it does not have selects nothing.
+
+The fields of a mutation run one after the other, each in a request of its own and with all that other subgraphs add to it before the next one begins. A field runs although one before it failed, and none is ever run in two subgraphs.
+
+### Reading a request
+
+Ruralz takes a GraphQL request in two forms of GraphQL over HTTP ([source](https://graphql.github.io/graphql-over-http/draft/)):
+
+| Form | Request |
+|---|---|
+| `GET` | The parameters `query`, `operationName`, `variables` and `extensions` of the query string, the last two as JSON texts. An empty parameter is an absent one. The operation is never a mutation, and the request has no body |
+| `POST` | One strict JSON object with the members of these names, under a JSON media type; null is an absent one. A list, which is a batch of requests, is refused |
+
+A request stands in one place and reads one way. One that another reader could take for a different request is refused, since the operation that runs there would not be the one that was checked:
+
+- The parameters of a query string are split at `&` alone and decoded once. A query string that holds an unescaped `;`, where some servers begin the next parameter, is refused for a `GET` and a `POST` alike, whatever its parameters are called: a client that means the character sends `%3B`. So is an escape that does not decode to UTF-8.
+- A `POST` whose query string names a part of the request is refused, and so is a `GET` that names one twice, even with one value.
+- In both forms a parameter is refused when the first word of its name, the first run of letters, digits, `_` and `-`, is a part's name in any letter case while the whole name is not exactly that: `Query`, `query[]`, `variables.id`, `+query` and `query%00x` are parts to some servers. A member of the body is refused when it differs from a part's name in letter case alone. Other names, such as `tenant`, `query_id` or `x[query]`, say nothing about the request.
+
+These refusals are 400 `RZ-RT-033`, and a body that is not strict JSON is 400 `RZ-RT-028`.
+
+### Reading a document
+
+Ruralz reads every document itself, a client's, a Bundle's and a supergraph, by the grammar of the GraphQL specification's September 2025 edition ([source](https://spec.graphql.org/September2025/)), and hands the engine only text that Ruralz wrote. The engine's own reader is lenient where a service is strict: it ends a text at a zero byte, reads an unknown byte as a name and takes an empty argument list, so the two could see two operations in one text. Beyond the grammar, a document is refused that:
+
+- holds more than 15,000 tokens (target), or nests selection sets, list and object values and list types more than 200 levels deep together (target);
+- holds a control character other than a tab, a line feed and a carriage return, in a comment or a string too;
+- repeats the name of an argument, an input field, a variable of one operation, an operation or a fragment, or has an anonymous operation beside another one;
+- has a type system definition among its operations, or an operation that spreads a fragment which is missing or spreads itself.
+
+Of a request's document one operation runs, the one `operationName` names or the only one. Its canonical text is the operation and the fragments it uses, in the order of their first use, without comments, commas, descriptions, unused definitions and every space the grammar can do without, each string in its quoted form. `onRequestBody` Policies read the normalized request, and it alone goes to an Upstream: `query` with the canonical text, `operationName` when the operation has a name, `variables` as sent, and `extensions` without `persistedQuery`.
+
+### What a request becomes
+
+In pass-through mode the normalized request is at most twice as long as the body that a client sent, and at most six times as long as its query string (target). In federation mode a short request can become a long one: fragments that each spread the next one twice double with every level, and one long variable can stand in a thousand places. Depth, aliases and cost are therefore counted without expanding the operation, and what Ruralz writes for a request is taken from the budget of that request before it is written:
+
+| Part | Taken from the budget |
+|---|---|
+| Variables | The JSON text of each, with every value in each place that names it |
+| Operation | Its text with every fragment in each place that spreads it, and 128 bytes (target) for each field, spread and inline fragment in it |
+| `__schema` and `__type` | The answer, which Ruralz writes without a subgraph |
+| Subgraph requests | The body of each request of the plan, without the entities that it asks for, which are part of [the result](#results). Each event of a subscription takes it anew |
+
+The budget is 4 times `limits.maxRequestBodyBytes` (target), as for every body that is decoded ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)). It is reserved from `maxBufferedBytes` in steps of 32 KiB (target) as it is used, else the request gets 503 `RZ-RT-004`. A request past its budget is refused with 413 `RZ-RT-003`, an operation on a session with an `error` of that code.
+
+The names that a client chooses count as well. An alias or a variable whose name is longer than 64 bytes (target) goes to the subgraphs by a short one, and the client gets its own back.
+
+### Planning
+
+A plan belongs to the form of an operation: its text with each fragment in its places, what is selected twice written once, `@skip` and `@include` carried out, and a variable for every value. Requests that differ in values alone share a plan. One cache per Node holds the plans of all supergraphs, at most 32 MiB of them (target), and each Route on the same supergraph uses it. An operation without a plan is planned once, however many requests wait for it, and at most half as many operations as the Node has CPUs are planned at a time, at least one (target).
+
+The engine can leave a field out, take one for provided that is not, or ask for an entity by what is no key of it, and does not say so. Ruralz therefore shows each plan to be right before its first use. It goes through the result place by place, for each object type that can stand there: the result has the fields that the operation selects, a request gives each of them in time, and each request asks its subgraph for what that resolves, with a key and the `@requires` fields that requests before it have brought.
+
+Where the first plan is not right, the engine plans again with one subgraph for each field that several resolve with different object types, and at last with all subgraphs. An operation without a right plan is refused, a client's with `RZ-RT-033` and one of the Bundle with RZ-CFG-005. There is none for:
+
+- fields of another subgraph on the objects in a list of lists;
+- fields of another subgraph below a field of the type `Query` that can be null, is in a list or belongs to a subgraph without queries of its own;
+- most objects that are reached only by four or more keys, each in another subgraph;
+- a selection on a mutation's field for which that field would have to run in two subgraphs.
+
+What a plan takes to work out grows faster than the operation. A selection on an interface or a union is written once for each object type wherever a subgraph that can be asked does not resolve all of it, and nested ones multiply; the subgraphs that share a type lead from one to another in many ways. So one operation is bounded, as far as possible before the engine begins:
+
+| Bound | Value |
+|---|---|
+| Fields of the operation with those selections written for each object type, and its text | 10,000 and 2 MiB (target) |
+| Fields with those that the engine adds for keys, and fields of the result with each object type on its own | 100,000 each (target) |
+| Subgraph requests of the plan, for a subscription those of one event | 100 (target) |
+| Object types of interfaces that the engine compares, that it lists, and that it tries for a key | 100,000,000, 1,000,000 and 1,000,000 (target) |
+| Ways from one subgraph to another by a key: those noted, and the steps to search them | 600,000 and 10,000,000 (target) |
+| Steps of the engine over all attempts, about a nanosecond each | 1,000,000,000 (target) |
+| Looks at a field to unite the equal ones of a result, and to show a plan right | 2,000,000 each (target) |
+
+An operation past one of them is refused with `RZ-RT-033`, and the cache keeps refusals as it keeps plans. Planning at these bounds takes the engine about a second and 50 MB (hypothesis). No request's budget holds that memory: the number of operations planned at a time bounds it. A supergraph itself takes about 100 times the bytes of its SDL (hypothesis), once for all Routes that pin it.
+
+### Subgraph requests
+
+Each request of a plan runs on the leg of the subgraph's Upstream like any other Upstream call, with the Policies, retries, circuit breaker, TLS settings and credentials of the leg and one in-flight unit. It is a `POST` of one `application/json` object with `query` and, where the plan has any, `variables`; a variable without a value is left out, never null.
+
+No request is shared between two operations. The engine would send one for two operations whose requests to a subgraph have the same 64-bit hash, and does not compare them ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/resolve/subgraph_request_singleflight.go)). That hash has no secret, and clients choose the variables in the requests, so one client could look for a request that brings it what the credentials of another may see. Nodes turn the sharing off, for whole results as well. In the place of the header fields' hash the engine also gets 64 random bits (target) for each result, which no client can know or choose.
+
+Within one operation, requests that ask a subgraph for the same at the same place of the result are one, and so are equal entities in one request; both are compared whole. Requests that come out equal only by the values of their variables stay apart, so an operation sends as many requests as its plan has, whatever the values.
+
+A subgraph is never told that a value is null where it may only be missing. Where a request was to bring a field of a key or of `@requires`, came with errors and has null there, the object is not asked for, and the fields that depend on it are null: the service would work out a wrong value from the null.
+
+### Results
+
+A result is made in memory and goes out whole, so a slow client holds nothing but its own result. A Node makes a bounded number of results at a time. An operation waits for a place before its first subgraph request and gives it back once the last byte of the result is in memory, so the place stands for the work of the engine and the wait for subgraphs, never for a client that reads slowly or a subscription that waits for its next event.
+
+The limit on what the client may get bounds the result and all that it is made of: `limits.maxResponseBodyBytes` for a response, `limits.maxChunkBytes` for each event of a subscription and each result on a session. All of it is reserved from `maxBufferedBytes` before it is used:
+
+| Part of a result | Bound | Reserved until |
+|---|---|---|
+| The result | The limit | It is sent, or the client is gone |
+| The answers of the subgraphs, with the event of a subscription | The limit, all of them together | The result is made |
+| What the answers become: the values that the engine reads, the entities that requests name, the errors for entities without an answer | 4 times the limit (target) | The result is made |
+
+Past a bound the operation ends, with 502 `RZ-RT-015` for a response and an `error` with `RZ-RT-013` otherwise. Without memory it ends with `RZ-RT-004`, a 503 or an `error` too. Either way the subgraph requests underway are canceled, no other is sent, and the client gets no part of the result. Answers that the engine cannot join, such as a list where another subgraph has an object, end it with 502 `RZ-RT-015` too.
+
+The values of usual answers take 5 to 9 times their text in memory (hypothesis), so a result of usual answers ends at about half of the limit, and one of many small values sooner. An entity counts once for each object of the result that it stands for. The engine goes through all of these, and a few small answers can make millions: a list of a thousand times one product whose related products are such a list too.
+
+### Errors in a result
+
+A subgraph that fails does not end the operation. The result goes out with status 200, null in `data` where the subgraph had a value to give, and an entry for it in `errors`. A null that a field cannot have makes the object around it null, as in any GraphQL service ([source](https://spec.graphql.org/September2025/)).
+
+One rule decides what a client sees of an error that a subgraph sends, whether in the answer to a request, in an event, or as the end of a subscription:
+
+| Of the subgraph's error | For the client |
+|---|---|
+| `message` | As it is; a fixed text where there is none |
+| `path` | The place in the client's result by the client's own names, as far as the result has it. For an entity in a list it ends at the list, and without a `path` it is what the request was to bring |
+| `extensions.code` | As it is, when it is a string or a number |
+| `locations`, the other extensions and members, the name of the subgraph | Never: they can hold a stack trace or tell how the services are built |
+
+Ruralz words the other errors itself, in fixed texts without a word of a subgraph:
+
+| What happened | `extensions.code` |
+|---|---|
+| The subgraph did not answer: a failed connection, a timeout, an open circuit breaker, a denial by a Policy of the leg | That of the failure, such as `RZ-UP-003`, or `RZ-RT-015` for one without a code |
+| It answered with a status other than 2xx and without a GraphQL result | `RZ-UP-011` |
+| It answered with something else than a GraphQL result: no strict JSON, more than 256 nested levels (target), or no entry for each entity | `RZ-RT-015` |
+| A value does not fit its field, or a field that cannot be null has none | `RZ-RT-015` |
+
+An answer that is a GraphQL result counts as one whatever its status. A place in the result has one error: a null gets none of its own where the request that was to bring the value has one.
 
 ### Fixed operations
 
@@ -508,21 +657,25 @@ A fixed operation runs and answers like one step of a composition ([Composition 
 
 | Part | Rule |
 |---|---|
-| `document` | One query or mutation, never a subscription. Validation parses it, applies the Route's [operation limits](#depth-complexity-and-persisted-queries) and, with a supergraph, plans it: a refusal is RZ-CFG-005, at the online stage for a supergraph `image` |
-| `variables` | Each entry is CEL over the Base variables, its result sent as the variable's JSON value. An entry that reads `request.body` makes the request body a gate. A runtime error is 502 `RZ-RT-015` |
+| `document` | One query or mutation, never a subscription, that declares every variable it uses. Validation parses it, applies the Route's [operation limits](#depth-complexity-and-persisted-queries) and, with a supergraph, plans it: a refusal is RZ-CFG-005, at the online stage for a supergraph `image`. The Bundle holds it, so the Route's `trustedDocuments` need not |
+| `variables` | Each entry names a variable that the document declares, and each variable of a non-null type without a default has one, else RZ-CFG-005. An entry is CEL over the Base variables, its result sent as the variable's JSON value. An entry that reads `request.body` makes the request body a gate. A runtime error is 502 `RZ-RT-015`, and so is a value that JSON does not have, such as an infinity |
 | Request | A buffered `POST` of `application/json` to `/graphql`; the client's query string and body go no further. An Upstream-scoped `transform.request` with target `path` sets another path. As for any POST, `retryOn` retries only `connect` errors by default, so a query's Upstream sets it wider |
-| Result | 200 with the value at `target` in the result's `data`, or all of `data` without a `target`, under the header fields of a merged response ([Merge rules](03-data-plane.md#merge-rules)) |
-| `errors` in the result | With a value at `target`, 200 with `ruralz-partial: true`; with null or nothing there, 502 `RZ-RT-015` |
+| Result | 200 with the value at `target` in the result's `data`, or all of `data` without a `target`, under the header fields of a merged response ([Merge rules](03-data-plane.md#merge-rules)). With a `*` in `target` the value is one list of what the elements have there. Null or nothing there is 200 with null |
+| `errors` in the result, other than an empty list | With a value at `target`, 200 with `ruralz-partial: true`; with null or nothing there, 502 `RZ-RT-015` |
 | Upstream answers other than 2xx | 502 `RZ-UP-011` |
+| A 2xx answer that is no GraphQL result in strict JSON | 502 `RZ-RT-015` |
 
 ### Route selection by operation
 
 `match.graphql` needs the operation before `onRequestHeaders`, but a POST carries it in the body. Where the header criteria leave a Route with `match.graphql` in play, the Router first does this:
 
 1. Reserve 64 KiB from `maxBufferedBytes` and read a body prefix within 1 s (target): 503 `RZ-RT-004` if unreservable, 408 `RZ-RT-031` on timeout.
-2. Extract `operationName`, operation type and `extensions.persistedQuery` (GET: query string). An anonymous operation matches only Routes whose `match.graphql` omits `operationName`; a needed field beyond the prefix returns 413 `RZ-RT-032`, never a less specific Route. Clients SHOULD send them before `variables`.
+2. Read the type and the name of the operation that runs, as far as the `match.graphql` of the Routes in play compare them, from `operationName`, `query` and `extensions.persistedQuery` (GET: query string). The name is the one that the operation has in its document. An anonymous operation matches only Routes whose `match.graphql` omits `operationName`; a needed field beyond the prefix returns 413 `RZ-RT-032`, never a less specific Route. Clients SHOULD send these fields before `variables`.
 3. Resolve a hash-only persisted query before matching; a miss returns `PersistedQueryNotFound`, so no Node cache chooses the Route.
 4. Never match an upgrade against `match.graphql`: host and path route a session, and its operations stay on that Route.
+5. Never match a request against it that is neither a `GET` nor a `POST` with a JSON media type, since it carries no operation.
+
+What the prefix says of the operation is what the whole body says, whatever comes after it: where the rest could change the answer, the request gets the 413, and one that [Reading a request](#reading-a-request) or [Reading a document](#reading-a-document) refuses by its prefix gets that refusal.
 
 ### Subscriptions
 
@@ -533,13 +686,15 @@ Clients subscribe over WebSocket (`graphql-transport-ws` or `graphql-ws`) or SSE
 | `websocket` (default) | A `graphql-transport-ws` socket of its own, always dialed over HTTP/1.1 |
 | `sse` | A `POST` of its own that accepts `text/event-stream`, in the distinct connections mode of GraphQL over SSE ([source](https://github.com/graphql/graphql-over-http/blob/main/rfcs/GraphQLOverSSE.md)): a `next` event carries a result and `complete` ends the operation. It uses the Upstream's `httpVersion`, so many operations share an HTTP/2 or HTTP/3 connection |
 
-The engine dials a subgraph subscription through the `http.Client` of the leg's subscription client, with the operation's subgraph headers. It shares one subgraph subscription among operations whose input and subgraph headers hash alike, and one socket among subscriptions to an endpoint with the same headers, so Nodes give each operation its own hash through the resolver's `SubgraphHeadersBuilder`, which the study measured as one subgraph subscription on one socket per operation. The subscription client's read limit bounds each subgraph event; an event past it never resolves, and the client gets one GraphQL error whose extension code the client's default error code sets. `connection_init` credentials are OQ-multi-protocol-7.
+Toward a subgraph Ruralz opens the subscription itself, with the same client as toward a single service, on the leg of the subgraph's Upstream: one for each operation, never shared. The engine's own client is not used. It gives one socket to all subscriptions whose endpoint, header fields and `connection_init` payload have the same 64-bit hash ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/datasource/graphql_datasource/subscriptionclient/transport/ws_transport.go)), and reads SSE events of 64 KiB at most ([source](https://github.com/wundergraph/graphql-go-tools/blob/v2.38.0/v2/pkg/engine/datasource/graphql_datasource/subscriptionclient/transport/sse_conn.go)).
+
+Each event of a subgraph is one GraphQL result in strict JSON of at most `limits.maxChunkBytes`. Its data is the beginning of [a result](#results), and the requests of the plan add what other subgraphs have. An event that is no such result ends the operation with an `error` (`RZ-RT-015`). `connection_init` credentials are OQ-multi-protocol-7.
 
 A WebSocket upgrade runs `onRequestHeaders` and `onResponse` as session admission. Each operation on the session, a query, a mutation or a subscription, is then admitted like a request of its own: the chain's `ratelimit` and `quota` Policies, `onRequestBody` with the checks below, and `onUpstreamRequest` per subgraph each run once. A denial sends an `error` for that operation id and keeps the socket, each event or result runs `onChunk`, a `quota` settles when the operation ends, and `onLog` runs once, when the session closes. Bounds of a session:
 
 - `validation.graphql` bounds its operations: at most `maxSessionOperations` at once, default 20, and `sessionOperationsPerSecond` new ones per second, default 10 (target), counted locally.
 - Each active operation takes one in-flight unit, a subscription from the long-lived share. An operation past a bound gets an `error`: `RZ-RT-033` for a bound of the session, `RZ-RT-005` for the Node.
-- Each operation reserves 32 KiB (target) at admission, else an `error` (`RZ-RT-004`); each resolved event, with its per-event entity fetch bodies, is reserved toward `limits.maxChunkBytes` while held, and one over it ends the operation with an `error` (`RZ-RT-013`). A query's or mutation's one result counts as an event. The read limit of a subscription toward an Upstream is that cap.
+- Each operation reserves 32 KiB (target) at admission, else an `error` (`RZ-RT-004`). Each event is reserved while it is held, and one over `limits.maxChunkBytes` ends the operation with an `error` (`RZ-RT-013`), as does one over the bounds of [Results](#results) with what other subgraphs add to it. A query's or mutation's one result counts as an event. The read limit of a subscription toward an Upstream is that cap.
 
 ### Depth, complexity and persisted queries
 
@@ -547,18 +702,33 @@ A `validation.graphql` Policy, Planned (M3: gRPC and GraphQL), sets the limits o
 
 | Control | Rule | Field and default |
 |---|---|---|
+| Document | The bounds of [Reading a document](#reading-a-document), before any other control | None: 15,000 tokens and 200 nested levels (target) |
 | Depth | Deepest selection after fragment expansion | `maxDepth`, 12 levels (target) |
 | Aliases | Aliased fields per operation | `maxAliases`, 30 (target) |
 | Fields | Fields per operation after fragment expansion; pass-through mode only, which has no schema to price a field by | `maxFields`, 1,000 (target) |
-| Complexity | One point per field, multiplied by list-size arguments on its path; an unsized list counts as `defaultListSize`, 10 (target); federation mode only | `maxComplexity`, 5,000 points (target) |
-| Introspection | `false` refuses an operation that selects `__schema` or `__type` | `introspection`, `true` |
-| Automatic persisted queries | Disposable Node-local cache of 32 MiB per Node (target) (P4); documents up to 64 KiB (target) register after authentication and checks. `false` answers a hash-only request with `PersistedQueryNotSupported` | `automaticPersistedQueries`, `true` |
-| Trusted documents | Only the documents of a pinned map run, by their hash or their text, and nothing registers | `trustedDocuments`, unset; recommended in production |
+| Complexity | One point per field, multiplied by list-size arguments on its path; an unsized list counts as `defaultListSize`, 10 (target); federation mode only ([Complexity](#complexity)) | `maxComplexity`, 5,000 points (target) |
+| Introspection | `false` refuses an operation that selects `__schema` or `__type`. The fields below these count toward depth, aliases and complexity like all others | `introspection`, `true` |
+| Automatic persisted queries | Disposable Node-local cache of 32 MiB per Node (target) (P4); documents up to 64 KiB (target) register after authentication and checks, and a longer one runs without. `false` answers a hash-only request with `PersistedQueryNotSupported` | `automaticPersistedQueries`, `true` |
+| Trusted documents | Only the documents of a pinned map run, by their hash or their exact text, and nothing registers | `trustedDocuments`, unset; recommended in production |
 | Session bounds | The [bounds of a session](#subscriptions) | `maxSessionOperations`, 20; `sessionOperationsPerSecond`, 10 (target) |
 
-`trustedDocuments` pins a JSON object from the lower-case hexadecimal SHA-256 of each document to the document ([Content pinned by digest](02-configuration-model.md#content-pinned-by-digest)), the map that the Relay compiler ([source](https://relay.dev/docs/guides/persisted-queries/)) and GraphQL Code Generator ([source](https://the-guild.dev/graphql/codegen/plugins/presets/preset-client)) write. Validation refuses a map whose keys are no such hashes, or that holds a document the Route's limits refuse, with RZ-CFG-005.
+`trustedDocuments` pins a JSON object from the lower-case hexadecimal SHA-256 of each document to the document ([Content pinned by digest](02-configuration-model.md#content-pinned-by-digest)), the map that the Relay compiler ([source](https://relay.dev/docs/guides/persisted-queries/)) and GraphQL Code Generator ([source](https://the-guild.dev/graphql/codegen/plugins/presets/preset-client)) write. Validation refuses with RZ-CFG-005 a map whose keys are not the hashes of their documents, and each document that no Route with the Policy can run or that the limits of one refuse. So one map can serve Routes to several APIs, and its Policy can stand on the Gateway. A Route with a [fixed operation](#fixed-operations) sends no document of a client, so it takes no part.
 
-Checks run per operation in `onRequestBody`, before any subgraph call. A refused operation gets a GraphQL error with `RZ-RT-033` in `extensions.code`: the body of a 400 before commit, or an `error` message on a session. A body that is not strict JSON is 400 `RZ-RT-028`.
+Checks run per operation in `onRequestBody`, before any subgraph call. A refused operation gets a GraphQL error with `RZ-RT-033` in `extensions.code`: the body of a 400 before commit, or an `error` message on a session. A body that is not strict JSON is 400 `RZ-RT-028`. An error is one line in fixed words with its place in the document, and never quotes the request.
+
+Two answers are no refusals: `PersistedQueryNotFound` and `PersistedQueryNotSupported` ask the client to send the document with its hash. They go out as a result with status 200 and the codes of the protocol, `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` ([source](https://www.apollographql.com/docs/apollo-server/data/errors)), since clients compare these. A document that does not have the hash it comes with is refused with `RZ-RT-033`, and so is an unknown hash where a Route has trusted documents.
+
+A result that Ruralz writes has the media type `application/graphql-response+json` for a client whose `Accept` names it, and `application/json` for any other ([source](https://http-spec.graphql.org/draft/)).
+
+#### Complexity
+
+An operation costs one point for each time that one of its fields can be read, `__typename` and the fields of introspection included. A fragment costs what is in it wherever it is spread, and a field in a list counts once for each element. The size of a list is the first of these that there is:
+
+1. The largest number in the arguments that the `slicingArguments` of the field's `@listSize` name, or in `first`, `last` and `limit` where it has none. It is written in the operation, the value of a variable, or a default.
+2. The `assumedSize` of the `@listSize`.
+3. `defaultListSize`, which also counts for each list in a list.
+
+A number below 1, or null, is no size. Where the field returns an object and not a list, as for a connection, its size is that of the lists right in the object: those that `sizedFields` names, or all of them without it. Before a request is there, for a trusted document and a fixed operation at validation, a variable counts by its default.
 
 *Figure 2: a GraphQL federated query, then a subscription whose events need a second subgraph.*
 
@@ -567,19 +737,20 @@ sequenceDiagram
     autonumber
     participant C as Client
     participant GW as Ruralz Gateway and Filter Chain
-    participant EN as GraphQL engine
+    participant EN as GraphQL engine over Ruralz upstream legs
     participant P as products subgraph Upstream
     participant R as reviews subgraph Upstream
     Note over C,R: federated query
     C->>GW: POST /graphql with query GetProduct
     GW->>GW: bounded read of the body prefix, match.graphql fixes the Route
     GW->>GW: onRequestHeaders, then onRequestBody on the normalized operation
-    GW->>EN: validate against the supergraph, depth and complexity limits
+    GW->>GW: check against the supergraph, depth and complexity limits
+    GW->>EN: run the plan of the operation, from the cache or made now
     EN->>P: product fields, onUpstreamRequest on the products leg, one in-flight unit
     P-->>EN: product with its key, body reserved from maxBufferedBytes
     EN->>R: batched entity fetch for reviews, one in-flight unit
     R-->>EN: reviews, body reserved from maxBufferedBytes
-    EN-->>GW: merged result, fetch bodies together within maxResponseBodyBytes
+    EN-->>GW: whole result in memory, it and the fetch bodies each within maxResponseBodyBytes
     GW-->>C: 200 with data, then onLog
     Note over C,R: subscription over graphql-transport-ws, Route chosen by host and path
     C->>GW: WebSocket upgrade with subprotocol graphql-transport-ws
@@ -589,13 +760,14 @@ sequenceDiagram
     alt operation denied or over a bound
         GW-->>C: error message for operation 1, socket stays open
     else operation admitted
-        GW->>EN: plan the subscription
-        EN->>R: subscribe over WebSocket, onUpstreamRequest on the reviews leg
+        GW->>GW: plan of the subscription, from the cache or made now
+        GW->>R: subscribe over WebSocket, onUpstreamRequest on the reviews leg
         loop each event, a chunk under limits.maxChunkBytes
-            R-->>EN: event
+            R-->>GW: event
+            GW->>EN: run the plan with the data of the event
             EN->>P: entity fetch for product fields
             P-->>EN: fields, body reserved from maxBufferedBytes
-            EN-->>GW: resolved event
+            EN-->>GW: resolved event, whole in memory
             GW->>GW: onChunk
             GW-->>C: next message for operation 1
         end

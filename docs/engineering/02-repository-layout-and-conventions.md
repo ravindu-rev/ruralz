@@ -78,6 +78,7 @@ github.com/ravindu-rev/ruralz
 │   ├── ai/                      what the AI gateway shares with the CLI and Ruralz Control: usage and its record in
 │   │                            the access log, token estimates, prices, providers, the rules of MCP on tool
 │   │                            schemas; the wire formats of the providers, dialect
+│   ├── graphql/                 GraphQL without listeners: documents, limits, persisted queries, supergraphs, the planner
 │   ├── filter/                  Filter SPI; built-in Filters, one package per Policy type; builtin
 │   ├── pluginhost/              wazero host, Host Functions, Capability gate, harness
 │   ├── kube/                    Kubernetes API client: EndpointSlices, CRD objects, Secrets, token issuers
@@ -211,6 +212,7 @@ L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,co
 L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    filter/auth/upstreamcred
       filter/auth/{jwt,upstreamsigv4}/check    filter/authz/{geoip,opa,cedar}/check
       filter/ai/{tokenbudget,semanticcache,guardrail}/check    filter/ai/guardrail/detect    ai/modelcall
+      filter/validation/graphql/check
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
       telemetry/{aggregate,tracing,genai,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
       gateway/{setting,admission,body}    gateway/listener/h3    gateway/upstream/{balance,discovery,h3,health,resilience}
@@ -218,10 +220,11 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
       controlstream    controlstore/raft    cli/{command,completion,export,audit,wasmlink}
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/{snapshot,rollout}
-      gateway/stream{,/sse}    signed    controlstore
+      gateway/stream{,/sse}    signed    controlstore    graphql/planner
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
       telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema,/dialect,/dialect/eventstream}
       ai/dialect/isolation    grpc/{wire,descriptor,httprule,message,transcode,reach}    gateway/websocket/handshake
+      graphql{,/syntax,/lru,/supergraph}
       ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition
       serviceaccount    pkg/config/{v1alpha1,v1beta1}    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
@@ -240,7 +243,7 @@ tool  tool/{repocheck,commitcheck,depgate,bufcheck,schemagen,telemetrygen,consol
 
 Wiring injects what an import would climb for: the admin server's `/metrics`, `/config/dump` and `/debug/upstreams` handlers, the State Store drivers' openers, and the pipeline's offline Policy checks (`checks.Table()`) and CEL compiler.
 
-`checks.Table()` links into all three binaries, so an offline check never imports a module that `cmd/ruralz` does not link ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)). A Policy type's check lives in its Filter package unless that package links such a module, as `auth.jwt`'s links jwx, `authz.geoip`'s links `maxminddb-golang` and `auth.upstream-sigv4`'s links aws-sdk-go-v2; then it lives in a `check` package beside it, `filter/auth/jwt/check`, `filter/authz/geoip/check` and `filter/auth/upstreamsigv4/check`, which the Filter's Build imports for the same rules. The offline checks of `authz.opa` and `authz.cedar`, which compile their policies with the engines, live in `check` packages too, apart from the Filters that evaluate them, and so do those of the `ai.*` types, in `filter/ai/<type>/check`. A type the schema admits whose Filter is not served yet keeps its check at its own path until the Filter ships. depgate fails a `cmd/ruralz` build that links jwx, aws-sdk-go-v2 or smithy-go, and a `ruralz` or `ruralz-control` build that links `maxminddb-golang`.
+`checks.Table()` links into all three binaries, so an offline check never imports a module that `cmd/ruralz` does not link ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)). A Policy type's check lives in its Filter package unless that package links such a module, as `auth.jwt`'s links jwx, `authz.geoip`'s links `maxminddb-golang` and `auth.upstream-sigv4`'s links aws-sdk-go-v2; then it lives in a `check` package beside it, `filter/auth/jwt/check`, `filter/authz/geoip/check` and `filter/auth/upstreamsigv4/check`, which the Filter's Build imports for the same rules. The offline checks of `authz.opa` and `authz.cedar`, which compile their policies with the engines, live in `check` packages too, apart from the Filters that evaluate them, and so do those of the `ai.*` types, in `filter/ai/<type>/check`. So does that of `validation.graphql`, Planned (M3: gRPC and GraphQL). A type the schema admits whose Filter is not served yet keeps its check at its own path until the Filter ships. depgate fails a `cmd/ruralz` build that links jwx, aws-sdk-go-v2 or smithy-go, and a `ruralz` or `ruralz-control` build that links `maxminddb-golang`.
 
 ### Import boundaries
 
@@ -362,8 +365,8 @@ formatters:
 | `github.com/lestrrat-go/jwx` outside `internal/filter/auth/jwt`; its `jwt`, `jwe` and root packages anywhere | `jwk`, `jws` and `jwa` there | The others link `golang.org/x/crypto` (G3) |
 | `go.opentelemetry.io`, `github.com/prometheus` outside `internal/telemetry` and `internal/testkit/otlpsink`; `google.golang.org/grpc` outside those, `test/study/grpc` and the tests of `internal/cli/testrun` | `internal/telemetry` handles | [ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md) confinement; the gRPC study's Upstream and clients; the server that the `grpc` cases of `ruralz test run` are tested against |
 | `github.com/aws` outside `internal/filter/auth/upstreamsigv4` and `internal/control/signer/awskms`; `cloud.google.com/go/kms` and `google.golang.org/api` outside `internal/control/signer/gcpkms`; `github.com/Azure/azure-sdk-for-go` outside `internal/control/signer/azurekeyvault` | Those packages | Each SDK links into one binary through one package: the SigV4 signer into `ruralzd`, the external signers into `ruralz-control` |
-| `github.com/wundergraph` outside `test/study/graphql`; `github.com/99designs/gqlgen`, `github.com/movio/bramble` and `github.com/graphql-go/graphql` anywhere | The GraphQL study | Until Ruralz's `internal/` GraphQL interface exists ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)) |
-| `github.com/coder/websocket` outside `internal/gateway/websocket`, `internal/cli/testrun`, `internal/testkit`, `test/conformance/protocol` and `test/study/graphql` | `internal/gateway/websocket` | S7 wrapping: every session of a Node runs on one loop, with one table of close codes and one write bound; `ruralz test run` opens the sessions of its `websocket` cases itself, and the others are the peers of tests |
+| `github.com/wundergraph` outside `internal/graphql`, `internal/gateway/graphql` and `test/study/graphql`; `github.com/99designs/gqlgen`, `github.com/movio/bramble` and `github.com/graphql-go/graphql` anywhere | `internal/graphql/planner`, whose API has no type of the engine | S7 wrapping; the engine reads only what Ruralz wrote and shares nothing between clients ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)) |
+| `github.com/coder/websocket` outside `internal/gateway/websocket`, `internal/gateway/graphql`, `internal/cli/testrun`, `internal/testkit`, `test/conformance/protocol` and `test/study/graphql` | `internal/gateway/websocket` | S7 wrapping: every session of a Node runs on one loop, with one table of close codes and one write bound; `internal/gateway/graphql`, Planned (M3: gRPC and GraphQL), opens the subscriptions toward subgraphs; `ruralz test run` opens the sessions of its `websocket` cases itself, and the others are the peers of tests |
 | `github.com/go-git` outside `internal/control/gitops` and `internal/testkit/gitserver`; `github.com/ProtonMail/go-crypto` outside `internal/control/gitsig`; `golang.org/x/crypto` outside `internal/testkit/gitserver` and the tests of `internal/control/gitsig` | Those packages | S7 wrapping of Ruralz Control's Git source, its commit signature checks and the tests' Git server; no Ruralz package of a binary imports `golang.org/x/crypto` itself (G3) |
 | `connectrpc.com/connect` outside `internal/controlstream`, the generated `internal/gen/proto` and `test/study/grpc` | The Control Stream client and server of `internal/controlstream` | S7 wrapping of the Control Stream's RPC library ([ADR-0007](../adr/0007-control-stream-protocol.md)); `cmd/ruralz` links no connect ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)); gRPC ingress, Planned (M3: gRPC and GraphQL), confines it to its own packages too |
 | `github.com/tiktoken-go` outside `internal/ai/estimate` | `internal/ai/estimate` | S7 wrapping; token counts serve only estimates and the streaming guard, never a charge ([ADR-0014](../adr/0014-ai-api-surface.md)) |
