@@ -93,6 +93,8 @@
 // leftmost value counts, since a proxy adds its own on the right. ws and wss, which some
 // proxies write for a WebSocket handshake, stand for http and https, and any other
 // scheme says nothing. A request of an untrusted peer was sent where the Node got it.
+// A request that the Node makes on behalf of a client, a tool call of an MCP Server,
+// carries the client's scheme in X-Forwarded-Proto, where Rewrite keeps it.
 //
 // # Forwarding headers toward Upstreams
 //

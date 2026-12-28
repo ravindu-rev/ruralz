@@ -56,6 +56,20 @@ func TestTarget(t *testing.T) {
 	if scheme, _ := Target(netip.MustParseAddr("1.1.1.1"), hdr("X-Forwarded-Proto", "http"), "https", "shop.example"); scheme != "http" {
 		t.Errorf("a proxy that speaks TLS to the Node alone gives %s, want http", scheme)
 	}
+	// Without a scheme and a host of its own a caller gets what the proxies say alone.
+	for _, tt := range []struct {
+		h    http.Header
+		want string
+	}{
+		{hdr("X-Forwarded-For", "1.1.1.1"), " "},
+		{hdr("X-Forwarded-Proto", "gopher"), " "},
+		{hdr("Forwarded", "for=1.1.1.1;proto=https"), "https "},
+		{hdr("X-Forwarded-Proto", "http", "X-Forwarded-Host", "shop.example"), "http shop.example"},
+	} {
+		if scheme, host := Target(netip.MustParseAddr("1.1.1.1"), tt.h, "", ""); scheme+" "+host != tt.want {
+			t.Errorf("the proxies say %q in %v, want %q", scheme+" "+host, tt.h, tt.want)
+		}
+	}
 }
 
 // TestTargetFollowsResolve checks that the element Target reads is the one that gave

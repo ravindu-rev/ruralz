@@ -155,13 +155,16 @@ type state struct {
 	// caller is the request an internal request is made for, nil for a
 	// client's own, and only the name of the one Route that may answer it.
 	// internalFn is internal, made once, and kept holds the credentials of a
-	// request whose Route makes internal ones, as they arrived. lent holds
-	// those an internal request was given, the very values its header section
-	// had before a Policy ran.
-	caller     *state
-	only       string
-	internalFn func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
-	kept, lent http.Header
+	// request whose Route makes internal ones, as they arrived, and outerScheme
+	// the scheme, http or https, with which its client sent it as a trusted
+	// proxy says, "" where none does. lent holds the credentials an internal
+	// request was given, the very values its header section had before a Policy
+	// ran.
+	caller      *state
+	only        string
+	internalFn  func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
+	kept, lent  http.Header
+	outerScheme string
 
 	buf     []byte
 	scratch []byte
@@ -201,7 +204,7 @@ func (st *state) reset() {
 	st.upstream, st.endpoint, st.attempts, st.stream, st.sent, st.upTrailer = "", "", 0, nil, nil, nil
 	st.proto, st.callIO, st.hijacked, st.endStatus, st.endSet, st.unary = 0, nil, nil, 0, false, false
 	st.streaming = streaming{}
-	st.caller, st.only = nil, ""
+	st.caller, st.only, st.outerScheme = nil, "", ""
 	clear(st.kept)
 	clear(st.lent)
 	clear(st.trailerKeys)

@@ -189,9 +189,10 @@
 //     matched, and that Route's chain does not run.
 //   - Its header section is the Node's own. Of the client's fields it holds
 //     the credentials the Route's Policies read, as the client sent them, and
-//     the client address where a trusted proxy named it; the client's TLS
-//     state goes with it. No identity does: the Route authenticates the client
-//     itself.
+//     the client address and the client's scheme where a trusted proxy named
+//     them, so that every leg forwards what it would for a request of the
+//     client's own; the client's TLS state goes with it. No identity does: the
+//     Route authenticates the client itself.
 //   - Those credentials are for the Route's Policies alone. What of them no
 //     Policy wrote itself is withheld from every leg (snapshot.Outbound
 //     .Withheld), so an Upstream gets neither the client's token nor its key,

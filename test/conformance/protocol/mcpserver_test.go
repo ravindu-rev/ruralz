@@ -6,6 +6,7 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -255,7 +256,8 @@ func TestMCPServer(t *testing.T) {
 	t.Run("the allow list before the server", func(t *testing.T) { caseListedTools(t, g) })
 	t.Run("a client that leaves", func(t *testing.T) { caseToolClientLeaves(t, g) })
 	t.Run("a target that takes too long", func(t *testing.T) { caseToolTimeout(t, g) })
-	// The last one: it changes the Bundle.
+	// The last two change the Bundle.
+	t.Run("a client behind a proxy", func(t *testing.T) { caseToolBehindProxy(t, g) })
 	t.Run("a Revision with other tools", func(t *testing.T) { caseToolRevision(t, g) })
 }
 
@@ -589,6 +591,73 @@ func wantRefusedCall(t testing.TB, r *mcpclient.CallResult, status int, code str
 		t.Errorf("the result is %q (error: %t), want a %d problem document with %s, and a Retry-After for a 429 alone", r.Text(), r.IsError, status, code)
 	}
 	return after
+}
+
+// caseToolBehindProxy has the client behind a proxy that the Gateway trusts, which
+// ended its TLS session or began one of its own toward the Node. Of a call the origin
+// learns what it learns of a request of the client's own to the same Route, on every
+// leg: who the client is, and with which scheme it came.
+func caseToolBehindProxy(t *testing.T, g *gateway) {
+	g.reload(t, bytes.Replace(toolsBundle(g.origin, g.creds), []byte("\n  admin:\n"), []byte("\n  trustedProxies: [\"127.0.0.0/8\"]\n  admin:\n"), 1))
+	const client = "203.0.113.9"
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		ctx := guard(t, exchangeGuard)
+		for _, tc := range []struct {
+			name string
+			// sent is what the proxy sends beside the message of the client.
+			sent [][2]string
+			// scheme is that of the client.
+			scheme string
+		}{
+			{"it ended TLS", [][2]string{{"X-Forwarded-For", client}, {"X-Forwarded-Proto", "https"}}, "https"},
+			{"it began TLS", [][2]string{{"X-Forwarded-For", client}, {"X-Forwarded-Proto", "http"}}, "http"},
+			{"it does not say", [][2]string{{"X-Forwarded-For", client}}, p.scheme()},
+			{"it says it in Forwarded", [][2]string{{"Forwarded", "for=" + client + ";proto=https"}}, "https"},
+		} {
+			header := g.caller()
+			for _, f := range tc.sent {
+				header.Set(f[0], f[1])
+			}
+			c := g.tools(ctx, t, p, mcpclient.Stateless, header)
+			want := http.Header{"X-Forwarded-For": {client + ", 127.0.0.1"}, "X-Forwarded-Host": {toolHost}, "X-Forwarded-Proto": {tc.scheme}}
+			for tool, legs := range map[string]int{"find": 1, "again": 2, "both": 2, "mirrored": 2} {
+				id := g.origin.newCase()
+				if r := g.call(ctx, t, c, tool, map[string]any{"case": id}); r.IsError {
+					t.Errorf("%s: %s = %s, want a result", tc.name, tool, r.Text())
+					continue
+				}
+				got, err := g.origin.waitRequests(ctx, id, legs)
+				if err != nil || len(got) != legs {
+					t.Errorf("%s: %s: %d requests, %v, want %d", tc.name, tool, len(got), err, legs)
+				}
+				for _, s := range got {
+					if f := forwardingFields(s.Header); !maps.EqualFunc(f, want, slices.Equal) {
+						t.Errorf("%s: %s: %v got the forwarding fields %q, want %q", tc.name, tool, s.Upstream, f, want)
+					}
+				}
+			}
+			if tc.sent[0][0] == "Forwarded" {
+				// The proxy's own field goes on with a request of the client's own.
+				continue
+			}
+			id := g.origin.newCase()
+			wantOK(t, g.do(t, p, request{Target: "/tools/" + id + "/find/ok", Host: toolHost, Header: tc.sent}))
+			if f := forwardingFields(g.origin.only(t, id).Header); !maps.EqualFunc(f, want, slices.Equal) {
+				t.Errorf("%s: a request of the client's own had the forwarding fields %q, want %q", tc.name, f, want)
+			}
+		}
+	})
+}
+
+// forwardingFields returns the fields of h that say where a request came from.
+func forwardingFields(h http.Header) http.Header {
+	out := http.Header{}
+	for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+		if v, ok := h[name]; ok {
+			out[name] = v
+		}
+	}
+	return out
 }
 
 // caseToolArguments has arguments name another path, Route, host or method than
