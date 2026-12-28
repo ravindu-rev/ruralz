@@ -124,10 +124,12 @@
 // lkg.json names.
 //
 // Before a file of lkg/ names a Revision, the artifact cache holds
-// everything it pins (Pinned.Keep; docs/architecture/02-configuration-model.md
-// "Content pinned by digest"), so a restart finds it without a registry or
-// Ruralz Control; a cache that cannot take it is a failed write. The
-// content of the pinned files stays in memory until then.
+// everything that a restart needs beside it (Cache.Keep): the Plugin and
+// policy artifacts its snapshot runs and the content it pins
+// (docs/architecture/02-configuration-model.md "Content pinned by digest"). So
+// a restart finds it without a registry or Ruralz Control. A cache that cannot
+// take it is a failed write: the Revision serves, and the Node starts with the
+// older one. The content of the pinned files stays in memory until then.
 //
 // # Handover and Drain
 //

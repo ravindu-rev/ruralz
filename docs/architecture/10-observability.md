@@ -230,7 +230,7 @@ One goroutine's sections never overlap, and parallel `aggregate` legs overlap on
 |---|---|
 | `detached` | The Control Stream is lost |
 | `lkg_boot` | Booted Last-Known-Good; no source answered |
-| `lkg_write_failed` | Last-Known-Good writes keep failing |
+| `lkg_write_failed` | Last-Known-Good writes keep failing, or the artifact cache cannot take what a restart needs of the active Revision ([Data plane](03-data-plane.md#activation)) |
 | `revision_signature_off`, `plugin_signature_off` | Revision or Plugin verification is `off` ([ADR-0017](../adr/0017-artifact-signing.md)) |
 | `oci_sequence_mark_invalid` | The file-mode OCI sequence high-water mark, `${RURALZ_DATA_DIR}/lkg/sequence.json` ([Data plane](03-data-plane.md#last-known-good-files)), does not parse, carries an unknown `format` or names another Environment than the trust policy, so OCI pulls are refused |
 | `plugin_pool_degraded` | A pool is degraded after `RZ-PLG-008` |

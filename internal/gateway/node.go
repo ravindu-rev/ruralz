@@ -592,7 +592,8 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		boot = reload.BootSuccessor
 	}
 	loader, err = reload.New(reload.Config{ //nolint:contextcheck // the loader reads its pointers here and only logs with its context.
-		Boot: boot, Source: n.watcher, Pipeline: n.pipe, Pinned: n.artifacts.Pinned(), Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
+		Boot: boot, Source: n.watcher, Pipeline: n.pipe, Pinned: n.artifacts.Pinned(), Cache: n.artifacts,
+		Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
 		Readiness: n.tracker, LKG: n.store, Lock: n.lock.Held,
 		Parts: []reload.Part{
 			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt), budgetPart{budget: n.budget},

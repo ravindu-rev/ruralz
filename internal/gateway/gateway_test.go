@@ -458,6 +458,7 @@ func (c compiled) Snapshot() *snapshot.Snapshot { return c.snap }
 func (compiled) Secrets() secret.Store          { return nil }
 func (compiled) Warnings() []compile.Warning    { return nil }
 func (compiled) UpstreamConnections() int       { return 0 }
+func (compiled) Artifacts() compile.Artifacts   { return compile.Artifacts{} }
 func (compiled) Activate()                      {}
 func (compiled) Discard()                       {}
 

@@ -86,7 +86,7 @@ A Node never activates part of a Revision:
 | Where | What happens | What the operator sees |
 |---|---|---|
 | One Node, before the swap | Rejected; the active Revision keeps serving | The `Nack` code in `ruralz rollout status` |
-| One Node, after the swap | The candidate write fails, as on a full disk | Drift of kind Last-Known-Good |
+| One Node, after the swap | The write of the candidate, or of an artifact it needs, fails, as on a full disk | Drift of kind Last-Known-Good |
 | Some Nodes, Control mode | Deterministic NACKs fail the gate; transient ones retry, then quarantine; over max(1, 5% of a batch) lagging fails it (target) | `rolled-back` with `autoRollback: true`, else `paused` |
 | Some Nodes, file mode | Rejecting Nodes keep the old Revision | `ruralz_config_revision_info{role="active"}` differs |
 

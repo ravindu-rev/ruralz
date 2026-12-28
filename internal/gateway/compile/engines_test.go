@@ -194,6 +194,51 @@ func TestPolicyEngines(t *testing.T) {
 	}
 }
 
+// TestArtifactsOfSnapshot: the snapshot names the Plugin images and the policy
+// artifacts that some Route runs, on its client leg or on an Upstream leg, each
+// once, which a restart needs, and none that no Route runs, although the
+// activation retains those too.
+func TestArtifactsOfSnapshot(t *testing.T) {
+	e := engineFake{}
+	p := enginePipeline(t, e)
+	gate, idle := pinnedRef("gate", "a"), pinnedRef("idle", "b")
+	arts := &artifactsFake{layers: map[string]string{gate: "gate"}}
+	h := newHarness(t, func(d *Deps) {
+		d.Pipeline, d.Engines, d.PolicyArtifacts = p, hub.Engines{v1alpha1.PolicyTypeAuthzOPA: e}, arts
+	})
+	image := func(plugin string) string {
+		return "ghcr.io/acme/" + plugin + ":1.0.0@sha256:" + strings.Repeat("a", 64)
+	}
+	opa := func(name, bundle string) string {
+		return policyDoc(name, "authz.opa", `{"query":"data.a.allow","bundle":"`+bundle+`"}`, "")
+	}
+	res := runPinning(t, p, nil,
+		gateway(attach("gate", "gate-2")), upstreamDoc("orders", "127.0.0.1:9000", attach("leg")),
+		routeDoc("orders", "/orders", "orders", attach("words", "words-2")),
+		opa("gate", gate), opa("gate-2", gate), opa("idle-gate", idle),
+		pluginDoc("client-plugin", "onRequestHeaders", ""), pluginPolicyDoc("words", "client-plugin"), pluginPolicyDoc("words-2", "client-plugin"),
+		pluginDoc("a-leg-plugin", "onUpstreamRequest", ""), pluginPolicyDoc("leg", "a-leg-plugin"),
+		pluginDoc("idle-plugin", "onRequestHeaders", ""), pluginPolicyDoc("idle", "idle-plugin"),
+		pluginDoc("spare-plugin", "onRequestHeaders", ""),
+	)
+	c := h.mustCompile(res, nil)
+	if want := []string{image("a-leg-plugin"), image("client-plugin")}; !slices.Equal(c.Artifacts.Plugins, want) {
+		t.Errorf("Plugins %v, want %v", c.Artifacts.Plugins, want)
+	}
+	if want := []string{gate}; !slices.Equal(c.Artifacts.Policies, want) {
+		t.Errorf("Policies %v, want %v", c.Artifacts.Policies, want)
+	}
+	c.Activate()
+	want := []string{gate, image("a-leg-plugin"), image("client-plugin"), image("idle-plugin"), image("spare-plugin")}
+	if len(arts.retained) != 1 || !slices.Equal(arts.retained[0], want) {
+		t.Errorf("retained %v, want %v", arts.retained, want)
+	}
+	none := h.validate(gateway(""), upstreamDoc("orders", "127.0.0.1:9000", ""), routeDoc("orders", "/orders", "orders", ""))
+	if got := h.mustCompile(none, nil).Artifacts; len(got.Plugins)+len(got.Policies) != 0 {
+		t.Errorf("artifacts %+v of a Revision that runs none", got)
+	}
+}
+
 // TestPolicyEngineFailures covers the refusals: a registry that does not
 // answer is RZ-CFG-054 with ErrArtifactsUnavailable, so the activation
 // retries; a deterministic failure, or one beside the unanswered fetch,

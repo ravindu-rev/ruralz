@@ -36,6 +36,9 @@ type Compiled interface {
 	// the Upstreams some Route reaches, which the file descriptor warning
 	// adds to the connection ceilings.
 	UpstreamConnections() int
+	// Artifacts are the Plugin and policy artifacts the snapshot runs, which
+	// a restart needs in the artifact cache.
+	Artifacts() compile.Artifacts
 	// Activate switches the Node's secret resolver and Upstream runtimes
 	// to the snapshot, right after the swap.
 	Activate()
@@ -63,5 +66,6 @@ func (c compiledOf) Snapshot() *snapshot.Snapshot { return c.c.Snapshot }
 func (c compiledOf) Secrets() secret.Store        { return c.c.Secrets }
 func (c compiledOf) Warnings() []compile.Warning  { return c.c.Warnings }
 func (c compiledOf) UpstreamConnections() int     { return c.c.UpstreamConnections }
+func (c compiledOf) Artifacts() compile.Artifacts { return c.c.Artifacts }
 func (c compiledOf) Activate()                    { c.c.Activate() }
 func (c compiledOf) Discard()                     { c.c.Discard() }

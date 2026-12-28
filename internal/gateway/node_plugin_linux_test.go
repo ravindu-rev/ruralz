@@ -10,12 +10,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -273,6 +275,104 @@ func TestRunRefusedRegistry(t *testing.T) {
 			env[setting.EnvFetchAllow] = "127.0.0.0/8"
 			n = startNode(t, env, roots)
 			n.still("the Revision activated", func() bool { return strings.Contains(n.logs.String(), `"msg":"revision activated"`) })
+		})
+	}
+}
+
+// TestRunHoldsLastKnownGoodBack covers a Revision whose artifact the cache on
+// disk cannot take (docs/architecture/03-data-plane.md "Activation"): the Node
+// serves it, but Last-Known-Good stays the Revision before it, which a restart
+// boots. Once the cache takes the artifact, the Revision becomes
+// Last-Known-Good, and a restart boots it while the registry is down.
+func TestRunHoldsLastKnownGoodBack(t *testing.T) {
+	up := upstreamServer(t)
+	signer := signingtest.NewKey(t)
+	for _, tt := range []struct {
+		name string
+		// push pushes an artifact with which a Route refuses every request, and
+		// returns its registry and what writes the Bundle that names it.
+		push func(t *testing.T) (*ociregistry.Server, func(t *testing.T, f fixture))
+	}{
+		{"of a Plugin", func(t *testing.T) (*ociregistry.Server, func(*testing.T, fixture)) {
+			s, image := pushPlugin(t, denyGuest(), signer)
+			return s, func(t *testing.T, f fixture) { writePluginBundle(t, f, image) }
+		}},
+		{"of a policy artifact", func(t *testing.T) (*ociregistry.Server, func(*testing.T, fixture)) {
+			s := ociregistry.Start(t, ociregistry.Options{})
+			ref := pushPolicy(t, s, signer, hub.MediaTypeRego, "package ruralz\n\nallow := false\n")
+			return s, func(t *testing.T, f fixture) { writePolicyBundle(t, f, ref) }
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, write := tt.push(t)
+			var down atomic.Bool
+			s.Intercept(func(w http.ResponseWriter, _ *http.Request) bool {
+				if down.Load() {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+				return down.Load()
+			})
+			f := newFixture(t, up.Listener.Addr().String())
+			env := pluginEnv(t, f, signer)
+			unparsable := func() { writeFile(t, f.bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: [unclosed\n") }
+			// serving starts a Node and waits until its Route answers want.
+			serving := func(want int) *testNode {
+				t.Helper()
+				n := startNode(t, env, func(p *process) { p.roots = s.RootCAs() })
+				n.still("a Revision active", func() bool {
+					code, _, _ := get(t.Context(), "http://127.0.0.1:"+strconv.Itoa(f.adminPort)+admin.PathReadyz, false)
+					return code == http.StatusOK
+				})
+				if code, _, body := get(t.Context(), "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/c", false); code != want {
+					t.Fatalf("GET /c = %d %q, want %d\n%s", code, body, want, n.logs.String())
+				}
+				return n
+			}
+
+			n := serving(http.StatusOK)
+			n.eventually("Last-Known-Good written", func() bool { return f.lastKnownGood(t.Context()) != "" })
+			before := f.lastKnownGood(t.Context())
+			n.stop()
+
+			// A regular file is in the place of the cache's directory.
+			cache := filepath.Join(f.data, "cache")
+			if err := os.RemoveAll(cache); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, cache, "")
+			write(t, f)
+			n = serving(http.StatusForbidden)
+			failed := func() bool { return len(records(n.logs.String(), "Last-Known-Good write failed")) >= 3 }
+			n.eventually("the writes failed", failed)
+			if got := f.lastKnownGood(t.Context()); got != before {
+				t.Errorf("Last-Known-Good = %s while the cache lacks the artifact, want %s, the one before", got, before)
+			}
+			for _, r := range records(n.logs.String(), "Last-Known-Good write failed") {
+				if r["reason"] != "lkg_write_failed" || !strings.Contains(fmt.Sprint(r["error"]), "artifact cache") {
+					t.Errorf("failed write logged as %v, want the artifact cache under lkg_write_failed", r)
+				}
+			}
+			n.stop()
+
+			unparsable()
+			serving(http.StatusOK).stop()
+
+			write(t, f)
+			n = serving(http.StatusForbidden)
+			n.eventually("a write failed", func() bool { return len(records(n.logs.String(), "Last-Known-Good write failed")) > 0 })
+			if err := os.Remove(cache); err != nil {
+				t.Fatal(err)
+			}
+			n.eventually("the Revision as Last-Known-Good", func() bool { return f.lastKnownGood(t.Context()) != before })
+			n.stop()
+
+			unparsable()
+			down.Store(true)
+			asked := len(s.Requests())
+			serving(http.StatusForbidden).stop()
+			if got := len(s.Requests()) - asked; got != 0 {
+				t.Errorf("the restart asked the registry %d times, want none", got)
+			}
 		})
 	}
 }

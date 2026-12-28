@@ -6,7 +6,6 @@ package artifact
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 
@@ -37,10 +36,9 @@ func (s *Store) Pinned() Pinned { return Pinned{s: s} }
 // Pinned finds the content that Revisions pin by digest
 // (docs/architecture/02-configuration-model.md "Content pinned by digest")
 // for a Node. As hub.PinnedImages it fetches the pinned images of an
-// activation, as pinned.Source it finds the pinned files of a Revision that
-// came without them, one of Ruralz Control, Last-Known-Good or the candidate
-// of a handover, and Keep makes the cache hold both, so that a restart needs
-// no fetch.
+// activation, and as pinned.Source it finds the pinned files of a Revision
+// that came without them, one of Ruralz Control, Last-Known-Good or the
+// candidate of a handover. Store.Keep makes the cache hold both.
 type Pinned struct{ s *Store }
 
 var (
@@ -141,30 +139,4 @@ func (s *Store) keep(d revision.Digest, data []byte) error {
 		return err
 	}
 	return s.put(d, data)
-}
-
-// Keep makes the cache hold everything that a Revision pins, so that a
-// restart finds it without a fetch (docs/architecture/03-data-plane.md
-// "Activation"): the files of pins with their content, each unless it is
-// there, and the images, each pulled again when the cache lost a part of it
-// or never took it. It returns the first error.
-func (p Pinned) Keep(ctx context.Context, pins pinned.Pins) error {
-	for _, f := range pins.Files {
-		if _, ok := p.s.blob(f.Digest, int64(len(f.Data))); ok {
-			continue
-		}
-		if revision.Sum(f.Data) != f.Digest {
-			return fmt.Errorf("artifact: keep the pinned file %q: its bytes do not hash to %s", f.Path, f.Digest)
-		}
-		if err := p.s.keep(f.Digest, f.Data); err != nil {
-			return fmt.Errorf("artifact: keep the pinned file %q: %w", f.Path, err)
-		}
-	}
-	for _, image := range pins.Images {
-		_, unwritten, err := p.s.load(ctx, image, revision.Digest{}, pinnedKind(signing.MaxArtifactBytes))
-		if err := errors.Join(err, unwritten); err != nil {
-			return fmt.Errorf("artifact: keep the pinned image %s: %w", image, err)
-		}
-	}
-	return nil
 }

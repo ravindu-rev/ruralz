@@ -246,6 +246,15 @@ type Warning struct {
 	Message string
 }
 
+// Artifacts are the OCI artifacts that a snapshot runs, each reference once.
+type Artifacts struct {
+	// Plugins are the images of the Plugins whose Policies some Route runs.
+	Plugins []string
+	// Policies are the policy artifacts of the authz.opa and authz.cedar
+	// Policies that some Route runs.
+	Policies []string
+}
+
 // Compiled is one compiled Revision before it is published: the
 // activation publishes Snapshot (retire.Holder.Publish), then calls
 // Activate, or calls Discard when it never publishes it.
@@ -266,11 +275,15 @@ type Compiled struct {
 	// of docs/architecture/03-data-plane.md "Bounded resources" adds to
 	// the connection ceilings.
 	UpstreamConnections int
+	// Artifacts are what a Node compiles the Revision from beside its
+	// canonical form and what it pins.
+	Artifacts Artifacts
 
-	resolver  secret.Resolver
-	artifacts []string
-	retainer  Retainer
-	opened    resources
+	resolver secret.Resolver
+	// retained are the references that retainer keeps at the swap.
+	retained []string
+	retainer Retainer
+	opened   resources
 	// state is 0 until Activate (1) or Discard (2).
 	state atomic.Uint32
 }
@@ -287,7 +300,7 @@ func (c *Compiled) Activate() {
 	c.resolver.Activate(c.Secrets)
 	c.Upstreams.Activate()
 	if c.retainer != nil {
-		c.retainer.Retain(context.Background(), c.artifacts)
+		c.retainer.Retain(context.Background(), c.retained)
 	}
 }
 

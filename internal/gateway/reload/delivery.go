@@ -278,7 +278,8 @@ func detailOf(ds diag.List) string {
 // or as Last-Known-Good although Ruralz Control promoted it, or lkg.json
 // holds an older signature of the promotion of its Revision, or a file
 // that names the active Revision is damaged, or the artifact cache may lack
-// what that Revision pins. A damaged active form is never written.
+// what a restart needs for that Revision. A damaged active form is never
+// written.
 func (l *Loader) deliveryOwedLocked() bool {
 	return l.activeOwedLocked() || l.promotionOwedLocked()
 }
@@ -289,7 +290,7 @@ func (l *Loader) activeOwedLocked() bool {
 	if d.IsZero() || l.corrupt {
 		return false
 	}
-	if l.damaged || l.lkgCandidate != d || !l.record.Equal(l.candidateRecord) || !l.pins.Empty() {
+	if l.damaged || l.lkgCandidate != d || !l.record.Equal(l.candidateRecord) || !l.needs.empty() {
 		return true
 	}
 	return l.promotedLocked() && (l.lkgPointer != d || !l.record.WithPromotion(l.promotion).Equal(l.lkgRecord))
@@ -309,8 +310,8 @@ func (l *Loader) promotionOwedLocked() bool {
 // the active Revision with its signed objects as the candidate, and as
 // Last-Known-Good too once Ruralz Control promoted it, or only the newer
 // promotion of the Revision lkg.json names. The active form is hashed
-// first: one damaged in memory never reaches the disk. What it pins is in
-// the artifact cache before a file of lkg/ names it (keepPinned).
+// first: one damaged in memory never reaches the disk. What a restart needs
+// beside it is in the artifact cache before a file of lkg/ names it (keep).
 func (l *Loader) writeDelivered(ctx context.Context, lock *nodedir.Lock) {
 	l.mu.Lock()
 	rev, rec, promotion, stopped := l.active, l.record, l.promotion, l.stopped
@@ -329,7 +330,7 @@ func (l *Loader) writeDelivered(ctx context.Context, lock *nodedir.Lock) {
 		l.mismatched(ctx, rev.Digest, "the active Revision in memory")
 		return
 	case active:
-		if err = l.keepPinned(ctx); err != nil {
+		if err = l.keep(ctx); err != nil {
 			break
 		}
 		held := rec

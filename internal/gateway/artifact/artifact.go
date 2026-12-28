@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -564,6 +565,43 @@ func (s *Store) replace(path string, data []byte) error {
 // path returns the cache path of the blob of digest d.
 func (s *Store) path(d revision.Digest) string {
 	return filepath.Join(s.dir, strings.TrimPrefix(d.String(), "sha256:"))
+}
+
+// Keep makes the cache hold everything that a restart needs of a Revision
+// beside its canonical form (docs/architecture/03-data-plane.md "Activation"):
+// the files of pins with their content, each unless it is there, and the images
+// of pins, the Plugin artifacts and the policy artifacts of these references,
+// each pulled again when the cache lost a part of it or never took it. It
+// returns the first error.
+func (s *Store) Keep(ctx context.Context, pins pinned.Pins, plugins, policies []string) error {
+	for _, f := range pins.Files {
+		if _, ok := s.blob(f.Digest, int64(len(f.Data))); ok {
+			continue
+		}
+		if revision.Sum(f.Data) != f.Digest {
+			return fmt.Errorf("artifact: keep the pinned file %q: its bytes do not hash to %s", f.Path, f.Digest)
+		}
+		if err := s.keep(f.Digest, f.Data); err != nil {
+			return fmt.Errorf("artifact: keep the pinned file %q: %w", f.Path, err)
+		}
+	}
+	for _, of := range []struct {
+		what string
+		kind kind
+		refs []string
+	}{
+		{"pinned image", pinnedKind(signing.MaxArtifactBytes), pins.Images},
+		{"Plugin artifact", pluginKind(), plugins},
+		{"policy artifact", policyKind(), policies},
+	} {
+		for _, ref := range of.refs {
+			_, unwritten, err := s.load(ctx, ref, revision.Digest{}, of.kind)
+			if err := errors.Join(err, unwritten); err != nil {
+				return fmt.Errorf("artifact: keep the %s %s: %w", of.what, ref, err)
+			}
+		}
+	}
+	return nil
 }
 
 // Retain drops every cache entry no reference of refs or Config.Kept

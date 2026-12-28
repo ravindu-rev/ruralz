@@ -307,7 +307,13 @@ func TestFetchRefusedByTheEgressGuard(t *testing.T) {
 			return err
 		}},
 		{"a pinned image to keep", hub.CodePinnedContent, func(ctx context.Context, s *Store) error {
-			return s.Pinned().Keep(ctx, pinned.Pins{Images: []string{image}})
+			return s.Keep(ctx, pinned.Pins{Images: []string{image}}, nil, nil)
+		}},
+		{"a Plugin to keep", hub.CodePluginArtifact, func(ctx context.Context, s *Store) error {
+			return s.Keep(ctx, pinned.Pins{}, []string{plugin}, nil)
+		}},
+		{"a policy artifact to keep", hub.CodeEngineArtifact, func(ctx context.Context, s *Store) error {
+			return s.Keep(ctx, pinned.Pins{}, nil, []string{policy})
 		}},
 	}
 	for _, tt := range []struct {
