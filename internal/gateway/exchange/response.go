@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
@@ -228,10 +229,54 @@ func (x *Request) GatesStream(h http.Header) bool {
 // as filter.ErrStreamTimeout when a deadline ended it: only the Route's bounds
 // a response body.
 func streamTimeout(ctx context.Context, err error) error {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+	if timedOut(ctx, err) {
 		return fmt.Errorf("%w: %w", filter.ErrStreamTimeout, err)
 	}
 	return err
+}
+
+// timedOut reports whether a deadline ended the read that failed with err.
+func timedOut(ctx context.Context, err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded)
+}
+
+// Codes of a response body that a gate could not read to its end, beside those
+// of body.Code.
+const (
+	codeStreamTimeout = "RZ-RT-034"
+	codeTimeout       = "RZ-UP-003"
+	codeReset         = "RZ-UP-004"
+	codeAfterCommit   = "RZ-UP-009"
+)
+
+// UnreadCode returns the code of err, which kept a gate from reading the
+// response body of side to its end under ctx
+// (docs/architecture/09-traffic-management-and-resilience.md "Error codes this
+// document owns"): 502 RZ-UP-010, or RZ-RT-015 on a composition step, for a body
+// over its limit, 503 RZ-RT-004 for a spent budget, 504 RZ-RT-034 for an event
+// stream that a deadline ended and 504 RZ-UP-003 for any other body, the code a
+// Policy ended the stream with, and 502 RZ-UP-004 for any other failed read. It
+// is "" where neither did but the request ended: its client left, or the Node
+// ended it.
+func UnreadCode(ctx context.Context, err error, side body.Side) string {
+	if errors.Is(err, filter.ErrStreamTimeout) {
+		return codeStreamTimeout
+	}
+	// RZ-UP-009 tells of a response that was committed, which this one is not.
+	if code, _ := errcode.CodeOf(err); code != "" && code != codeAfterCommit {
+		return code
+	}
+	if code := body.Code(err, side); code != "" {
+		return code
+	}
+	switch {
+	case timedOut(ctx, err):
+		return codeTimeout
+	case ctx.Err() != nil:
+		return ""
+	default:
+		return codeReset
+	}
 }
 
 // responseBody returns what Policies read of the whole client response body in

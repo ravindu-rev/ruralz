@@ -97,6 +97,8 @@ type fakeState struct {
 	released       bool
 
 	upstream, step string
+	// unread is the code of a response body that could not be read.
+	unread string
 	// chunk is the chunk of the current onChunk call, and streams the budget
 	// OpenStream reserves from.
 	chunk   filter.Chunk
@@ -170,6 +172,8 @@ func (s *fakeState) RecordShortCircuit(p *snapshot.Policy, ph phase.Phase, statu
 func (s *fakeState) RecordFailure(p *snapshot.Policy, ph phase.Phase, mode v1alpha1.FailureMode) {
 	s.fails = append(s.fails, failRec{p.Name, ph, mode})
 }
+
+func (s *fakeState) Unread() string { return s.unread }
 
 func (s *fakeState) Budget() *statestore.RequestBudget {
 	if s.noBudget {

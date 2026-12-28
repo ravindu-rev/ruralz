@@ -94,6 +94,14 @@ func (c *cursor) admit(ctx context.Context, p *snapshot.Policy, ph phase.Phase) 
 	}
 	if p.When != nil {
 		c.rs.Enter(p, ph, nil)
+		if ph == phase.OnUpstreamResponseBody && p.When.Refs().ResponseBody {
+			// Vars shows only a body that was read; ctx bounds the reading of it.
+			if _, _ = c.x.Message().Body(ctx); c.rs.Unread() != "" {
+				// The leg ends here (legRun.unread), with nothing for p to
+				// decide on, so p neither ran nor failed.
+				return false, ""
+			}
+		}
 		ok, err := c.e.evalWhen(ctx, p, ph, c.x.Vars())
 		if err != nil {
 			skip, whenErr = c.whenFailed(ctx, p, ph, err)
@@ -186,7 +194,9 @@ func (c *cursor) settle(ctx context.Context, p *snapshot.Policy, ph phase.Phase,
 }
 
 // fail applies failureMode to a cannot decide in a Phase before commit or in
-// onLog (subscriber.fail does so in onChunk): the SPI sentinels first
+// onLog (subscriber.fail does so in onChunk): what kept a leg from reading its
+// response body first, which is no failure of p and leaves nothing to pass on
+// under either failureMode (snapshot.RequestState.Unread); then the SPI sentinels
 // (ErrBudget is 503 RZ-RT-004, ErrTooLarge 413 RZ-RT-003, 502 RZ-UP-010 or
 // 502 RZ-RT-015, and ErrStreamTimeout 504 RZ-RT-034, under either
 // failureMode); onLog failures
@@ -204,8 +214,11 @@ func (c *cursor) fail(ctx context.Context, p *snapshot.Policy, ph phase.Phase, r
 		sentinel bool
 		act      = next
 		header   http.Header
+		unread   = c.rs.Unread()
 	)
 	switch {
+	case unread != "":
+		sentinel, status, code = true, statusOf(unread, http.StatusBadGateway), unread
 	case r.Err == nil:
 	case errors.Is(r.Err, filter.ErrBudget):
 		sentinel, status, code = true, c.e.budgetStatus, CodeBudget

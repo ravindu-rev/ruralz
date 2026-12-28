@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -439,6 +440,56 @@ func TestSentinelsIgnoreFailureMode(t *testing.T) {
 				}
 				if pr.failures(tt.ph, emit.ModeClosed) != 1 {
 					t.Fatal("a sentinel does not count as a closed failure")
+				}
+			})
+		}
+	}
+}
+
+func TestUnreadBodyEndsTheLeg(t *testing.T) {
+	// snapshot.RequestState.Unread: once a Policy of a leg could not read the
+	// response body to its end, the leg has no response any more, so its code
+	// takes the place of that response, whatever the Policy's Result and
+	// failureMode say, and the Policies behind it do not run. A cannot decide
+	// counts as a closed failure, a Continue as none.
+	const ph = phase.OnUpstreamResponseBody
+	for _, tt := range []struct {
+		name   string
+		res    filter.Result
+		failed int64
+	}{
+		{"cannot decide", filter.Undecided("", errors.New("transform: body: cut off")), 1},
+		{"cannot decide with a code", filter.Undecided("RZ-PLG-001", errors.New("guest trapped")), 1},
+		{"cannot decide for a sentinel", filter.Undecided("", filter.ErrBudget), 1},
+		{"continue", filter.Next(), 0},
+	} {
+		for _, mode := range []v1alpha1.FailureMode{v1alpha1.FailureModeOpen, v1alpha1.FailureModeClosed} {
+			t.Run(tt.name+"/"+string(mode), func(t *testing.T) {
+				h := newHarness(t)
+				later := h.filter("later", nil)
+				p := policy(spec{
+					name: "p", class: phase.ClassTransform, scope: phase.ScopeUpstream, mode: mode, phases: []phase.Phase{ph},
+					f: &fakeFilter{name: "p", ev: h.ev, script: map[phase.Phase]result{ph: func(_ context.Context, x filter.Exchange) filter.Result {
+						x.(*exchange).s.unread = "RZ-UP-003"
+						return tt.res
+					}}},
+				})
+				m, pr := newProbe()
+				p.Metrics = m
+				// The response Phases of a chain run in reverse.
+				q := policy(spec{name: "later", class: phase.ClassTransform, scope: phase.ScopeUpstream, phases: []phase.Phase{ph}, f: later})
+				ch := chain(nil, map[string][]*snapshot.Policy{"up": {q, p}})
+				if out := h.runPhase(ph, ch, ""); got(out.resp) != (want{504, "RZ-UP-003"}).String() {
+					t.Fatalf("response = %s, want 504 RZ-UP-003", got(out.resp))
+				}
+				if n := pr.failures(ph, emit.ModeClosed); n != tt.failed {
+					t.Errorf("%d closed failures, want %d", n, tt.failed)
+				}
+				if n := pr.failures(ph, emit.ModeOpen); n != 0 {
+					t.Errorf("%d open failures, want none", n)
+				}
+				if evs := h.ev.list(); !slices.Equal(evs, []string{"p.onUpstreamResponseBody"}) {
+					t.Errorf("events = %v, want p alone", evs)
 				}
 			})
 		}

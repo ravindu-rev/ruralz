@@ -196,6 +196,9 @@ const (
 	// each piece the test sends the case (origin.send), until one ends the
 	// response or the request ends.
 	bEvents = "events"
+	// bDocument answers as bEvents does with the content of a JSON document of
+	// no declared length.
+	bDocument = "document"
 	// bFlakyEvents answers 503 to the first attempt of a case and an event
 	// stream of two events to the next.
 	bFlakyEvents = "flaky-events"
@@ -515,15 +518,15 @@ func (o *origin) end(id string) {
 	o.signalLocked()
 }
 
-// piece is one step of an event stream of the origin: text, which goes out at
-// once, and whether the response is over behind it, as a complete one (end) or
-// cut off (cut).
+// piece is one step of an event stream or a document of the origin: text, which
+// goes out at once, and whether the response is over behind it, as a complete one
+// (end) or cut off (cut).
 type piece struct {
 	text     string
 	end, cut bool
 }
 
-// feed returns the channel the event stream of case id takes its pieces from.
+// feed returns the channel the response of case id takes its pieces from.
 func (o *origin) feed(id string) chan piece {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -535,14 +538,14 @@ func (o *origin) feed(id string) chan piece {
 	return ch
 }
 
-// send gives the event stream of case id its next piece, once the one before
-// went out.
+// send gives the response of case id its next piece, once the one before went
+// out.
 func (o *origin) send(ctx context.Context, id string, p piece) error {
 	select {
 	case o.feed(id) <- p:
 		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("no event stream of %s takes a piece: %w", id, ctx.Err())
+		return fmt.Errorf("no response of %s takes a piece: %w", id, ctx.Err())
 	}
 }
 
@@ -782,8 +785,12 @@ func (o *origin) handler(u upstream) http.Handler {
 		}
 		s.Body, s.Trailer = body, r.Trailer.Clone()
 		attempt := o.record(id, s)
-		if behavior == bEvents {
-			o.events(w, r, id)
+		switch behavior {
+		case bEvents:
+			o.pieces(w, r, id, eventStreamType)
+			return
+		case bDocument:
+			o.pieces(w, r, id, "application/json")
 			return
 		}
 		if behavior == bGraphQL {
@@ -802,10 +809,10 @@ func (o *origin) handler(u upstream) http.Handler {
 // eventStreamType is the media type of an event stream.
 const eventStreamType = "text/event-stream"
 
-// events answers with the event stream of case id, which holds the request
-// until a piece ends it or the request ends.
-func (o *origin) events(w http.ResponseWriter, r *http.Request, id string) {
-	w.Header().Set("Content-Type", eventStreamType)
+// pieces answers with the content of media that the test sends case id, which
+// holds the request until a piece ends it or the request ends.
+func (o *origin) pieces(w http.ResponseWriter, r *http.Request, id, media string) {
+	w.Header().Set("Content-Type", media)
 	rc := http.NewResponseController(w)
 	_ = rc.Flush()
 	for feed := o.feed(id); ; {

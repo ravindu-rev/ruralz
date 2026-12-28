@@ -634,6 +634,8 @@ Pack 8.6 assigns `UP` and `RL` here ([body format](03-data-plane.md#error-respon
 2. A retry ran and the last attempt ended in a connect, tls or reset error: 502 `RZ-UP-007`, naming that kind.
 3. Otherwise the last error kind: `RZ-UP-001` connect, `RZ-UP-002` tls, `RZ-UP-004` reset.
 
+A response body that the Node reads whole before commit, for a gate, for a Policy of the leg or for its `spec.when`, belongs to the response: one whose reading a deadline ends is 504 `RZ-UP-003`, and one that breaks off is 502 `RZ-UP-004`. No retry follows, since the response headers decided the leg, and nothing of the body goes on to the client, whichever Policy read it and whatever its `failureMode` says ([Failure semantics](03-data-plane.md#failure-semantics)).
+
 An attempt that ends because the client's streamed body passed `limits.maxRequestBodyBytes` is no Upstream failure: the leg ends without retry, neither the breaker nor passive ejection counts it, and the client gets 413 `RZ-RT-003` ([Streaming](03-data-plane.md#streaming)). An Upstream's non-2xx result fails a merged or non-final composition step with `RZ-UP-011`, while a final step that merges nothing passes its result through whatever its status ([Failures and partial responses](03-data-plane.md#failures-and-partial-responses)).
 
 | Code | Status | Meaning |
@@ -641,7 +643,7 @@ An attempt that ends because the client's streamed body passed `limits.maxReques
 | RZ-UP-001 | 502 | Connect failed or dial timed out, no retry |
 | RZ-UP-002 | 502 | TLS handshake or verification failed or timed out, no retry |
 | RZ-UP-003 | 504 | Deadline expired, or the final attempt timed out |
-| RZ-UP-004 | 502 | Reset or protocol error before a response, no retry |
+| RZ-UP-004 | 502 | Reset or protocol error before a response, or in a response body read whole before commit, no retry |
 | RZ-UP-005 | 503 | Circuit breaker open, or half-open with its probe in flight |
 | RZ-UP-006 | 503 | In-flight ceiling and pending queue full |
 | RZ-UP-007 | 502 | Retries ran and the last attempt got no response |

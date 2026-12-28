@@ -882,6 +882,14 @@ type RequestState interface {
 	OpenStream(chain stream.Chain, codec stream.Codec) (*stream.Stream, error)
 	// Budget is the per-request State Store deadline and stripe.
 	Budget() *statestore.RequestBudget
+	// Unread returns the code of the failure that kept a leg's Policies from
+	// reading the response body of the current attempt to its end, "" while
+	// none did. Part of the body is gone then, so the leg has no response any
+	// more, whoever read it and whatever that made of the failure. It is ""
+	// too where the request ended meanwhile, whose client gets no Upstream
+	// response in any case, and on the client state, since the handler gates
+	// the client's response before the Phases that act on it.
+	Unread() string
 	// Leg returns a leg state: the client request read-only, and its own
 	// Leg, Message, Vars copy (upstream fields replaced), PolicyState slots
 	// and when decisions for leg Policies.

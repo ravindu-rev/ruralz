@@ -681,25 +681,38 @@ func (*finisher) Handle(context.Context, phase.Phase, filter.Exchange) filter.Re
 func (f *finisher) Finish(_ context.Context, x filter.Exchange) { f.f(x) }
 
 // TestClientGoneBeforeResponse checks a client that left while its leg
-// ran: nothing is written, the request aborts, and the access record has
-// status 0.
+// ran, whether the leg failed or a Policy of it could not read the
+// response any more and answered in its place: nothing is written, the
+// request aborts, and the access record has status 0 and no code.
 func TestClientGoneBeforeResponse(t *testing.T) {
-	k := newKit(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	fwd := handlertest.ForwardFunc(func(c context.Context, _ *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
-		cancel()
-		<-c.Done()
-		return nil, errcode.Wrap("RZ-UP-003", c.Err())
-	})
-	k.publish(handlertest.Spec{Routes: []handlertest.Route{route("r", fwd)}})
-	res := k.do(httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
-	if !res.aborted || res.Body.Len() != 0 {
-		t.Errorf("aborted %t, body %q, want an abort writing nothing", res.aborted, res.Body.String())
-	}
-	if rec := k.record(); rec.Status != 0 {
-		t.Errorf("record status = %d, want 0", rec.Status)
-	}
-	if s := k.plan.RouteHandles("r").Requests.Statuses(); len(s) != 0 {
-		t.Errorf("route statuses = %v, want none without a status", s)
+	for name, end := range map[string]func(error) (*snapshot.UpstreamResponse, error){
+		"the leg failed": func(err error) (*snapshot.UpstreamResponse, error) {
+			return nil, errcode.Wrap("RZ-UP-003", err)
+		},
+		"a Policy of the leg answered": func(error) (*snapshot.UpstreamResponse, error) {
+			g := &filter.Response{Status: http.StatusBadGateway, Code: "RZ-RT-012"}
+			return &snapshot.UpstreamResponse{Status: g.Status, Generated: g}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newKit(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			fwd := handlertest.ForwardFunc(func(c context.Context, _ *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+				cancel()
+				<-c.Done()
+				return end(c.Err())
+			})
+			k.publish(handlertest.Spec{Routes: []handlertest.Route{route("r", fwd)}})
+			res := k.do(httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
+			if !res.aborted || res.Body.Len() != 0 {
+				t.Errorf("aborted %t, body %q, want an abort writing nothing", res.aborted, res.Body.String())
+			}
+			if rec := k.record(); rec.Status != 0 || rec.Code != "" {
+				t.Errorf("record status = %d, code %q, want 0 and none", rec.Status, rec.Code)
+			}
+			if s := k.plan.RouteHandles("r").Requests.Statuses(); len(s) != 0 {
+				t.Errorf("route statuses = %v, want none without a status", s)
+			}
+		})
 	}
 }

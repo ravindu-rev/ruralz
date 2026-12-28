@@ -87,10 +87,11 @@ type leg struct {
 	reqBytes  []byte
 	reqDec    decoded
 	reqText   shown
-	// This attempt's gated response body (or the gate's error) and its
-	// decoded view.
+	// This attempt's gated response body (or the gate's error, and the code
+	// of that) and its decoded view.
 	rb       *legBody
 	rbErr    error
+	unread   string
 	respDec  decoded
 	respText shown
 
@@ -287,6 +288,14 @@ func (h *legHandle) RecordFailure(p *snapshot.Policy, ph phase.Phase, mode v1alp
 	}
 }
 
+// Unread implements snapshot.RequestState.
+func (h *legHandle) Unread() string {
+	if l := h.leg(); l != nil {
+		return l.unread
+	}
+	return ""
+}
+
 // Budget implements snapshot.RequestState: the leg's copy of the request's
 // State Store budget; a released handle's is its own empty one.
 func (h *legHandle) Budget() *statestore.RequestBudget {
@@ -423,7 +432,7 @@ func (l *leg) newAttempt() {
 	l.rewritten = l.reqBytes != nil
 	l.reqDec.drop(&l.acct)
 	l.reqText.drop(&l.acct)
-	l.rb, l.rbErr = nil, nil
+	l.rb, l.rbErr, l.unread = nil, nil, ""
 	l.respDec.drop(&l.acct)
 	l.respText.drop(&l.acct)
 	l.respV = expr.Response{}
@@ -443,7 +452,7 @@ func (l *leg) reset() {
 	l.attempt, l.attemptN, l.budget = nil, noAttempt, statestore.RequestBudget{}
 	l.sent, l.forms = nil, forms{}
 	l.rewritten, l.reqBytes, l.reqDec, l.reqText = false, nil, decoded{}, shown{}
-	l.rb, l.rbErr, l.respDec, l.respText, l.chunk = nil, nil, decoded{}, shown{}, nil
+	l.rb, l.rbErr, l.unread, l.respDec, l.respText, l.chunk = nil, nil, "", decoded{}, shown{}, nil
 	l.acct.ReleaseAll()
 	l.bodies = 0
 }
@@ -452,14 +461,13 @@ func (l *leg) reset() {
 // request.body is the leg's current body in onUpstreamRequest, where something reads
 // it, and response.body the gated response in onUpstreamResponseBody.
 //
-// In onUpstreamResponseBody the response body is gated and decoded for
-// CEL only when it is gated already, because a Filter read it, as a
-// Policy that needs the body does before it evaluates an expression, or
-// when the current Policy's spec.when reads response.body before any
-// Filter did. A Policy without a body need, such as a transform.response
-// that edits only headers, so runs while the body streams on
-// (docs/architecture/02-configuration-model.md "Body buffering and
-// limits").
+// In onUpstreamResponseBody the response body is decoded for CEL only when
+// it is gated already, because a Filter read it, as a Policy that needs the
+// body does before it evaluates an expression, or the executor did for a
+// spec.when that reads response.body. A Policy without a body need, such as
+// a transform.response that edits only headers, so runs while the body
+// streams on (docs/architecture/02-configuration-model.md "Body buffering
+// and limits").
 func (l *leg) activation() *expr.Vars {
 	switch l.ph {
 	case phase.OnUpstreamRequest:
@@ -470,21 +478,13 @@ func (l *leg) activation() *expr.Vars {
 			l.req.Body = d.cel()
 		}
 	case phase.OnUpstreamResponseBody:
-		if l.rb != nil || l.rbErr != nil || l.whenReadsResponseBody() {
-			// The gate is read here with no request context when spec.when
-			// needs the body before any Filter read it; the Upstream
-			// response body is bound to the leg's own context.
+		if l.rb != nil || l.rbErr != nil {
+			// The body is there, or it failed, so nothing is read here.
 			l.respV.Body = l.responseDecoded(context.Background()).cel()
 		}
 	default:
 	}
 	return &l.vars
-}
-
-// whenReadsResponseBody reports whether the current Policy's spec.when
-// selects response.body.
-func (l *leg) whenReadsResponseBody() bool {
-	return l.cur != nil && l.cur.When != nil && l.cur.When.Refs().ResponseBody
 }
 
 // requestBody returns this attempt's request body: its own one, the one the request
@@ -595,7 +595,9 @@ func installBody(r *http.Request, b []byte, message bool) {
 // The gated body owns its buffer and reservation until it is closed (the
 // response may stream to the client after the leg ended); its Close closes
 // the original body. The event stream of a plain leg, which is the client's
-// response, is told apart as in Request.GateResponse.
+// response, is told apart as in Request.GateResponse. A failure leaves the
+// leg without a response (snapshot.RequestState.Unread), since part of the
+// body may be read and gone.
 func (l *leg) gateResponse(ctx context.Context) (*legBody, error) {
 	switch {
 	case l.rb != nil:
@@ -614,7 +616,11 @@ func (l *leg) gateResponse(ctx context.Context) (*legBody, error) {
 		if events {
 			err = streamTimeout(ctx, err)
 		}
-		l.rbErr = err
+		side := body.SideResponse
+		if l.step != "" {
+			side = body.SideStep
+		}
+		l.rbErr, l.unread = err, UnreadCode(ctx, err, side)
 		return nil, err
 	}
 	resp.Body = lb

@@ -968,6 +968,10 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 	x := st.x
 	st.stream, st.leg = u.Body, u.Leg
 	if u.Generated != nil {
+		if st.clientGone() {
+			st.abort = true
+			return executor.ResponseGenerated
+		}
 		x.SetResponse(u)
 		return kindOf(u.Generated.Code)
 	}
@@ -1067,30 +1071,21 @@ func (st *state) legOf(u *snapshot.UpstreamResponse, err error) {
 	}
 }
 
-// gateCode maps a failed response gate: over limits.maxResponseBodyBytes
-// 502 RZ-UP-010, a spent budget 503 RZ-RT-004, an event stream the Route
-// deadline ended 504 RZ-RT-034, any other body a deadline ended 504
-// RZ-UP-003, a stream a Policy ended the code it gave, and any other failed
-// read 502 RZ-UP-004; "" when the client went away and nothing is left to
-// answer.
+// gateCode returns the code of a failed response gate (exchange.UnreadCode); ""
+// when the client went away and nothing is left to answer.
 func (st *state) gateCode(ctx context.Context, err error) string {
-	if errors.Is(err, filter.ErrStreamTimeout) {
-		return codeStreamTimeout
+	code := exchange.UnreadCode(ctx, err, body.SideResponse)
+	switch code {
+	case "", codeUpstreamTimeout, codeUpstreamReset:
+		if st.clientGone() {
+			return ""
+		}
 	}
-	// RZ-UP-009 tells of a response that was committed, which this one is not.
-	if code, _ := errcode.CodeOf(err); code != "" && code != codeAfterCommit {
-		return code
+	if code == "" {
+		// The Node ended the request, whose answer says so.
+		return codeUpstreamReset
 	}
-	if code := body.Code(err, body.SideResponse); code != "" {
-		return code
-	}
-	if st.clientGone() {
-		return ""
-	}
-	if errors.Is(context.Cause(ctx), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
-		return codeUpstreamTimeout
-	}
-	return codeUpstreamReset
+	return code
 }
 
 // clientGone reports whether the client went away: its request context

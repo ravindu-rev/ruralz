@@ -113,11 +113,16 @@
 //
 // A Policy without a body need runs while the body streams on: the client
 // bodies are gated only as the Route's BodyNeeds say, and in
-// onUpstreamResponseBody a leg's response is gated for CEL only once a
-// Filter read it, or for a Policy whose spec.when reads response.body, so a
+// onUpstreamResponseBody a leg's response is gated once somebody read it, a
+// Filter or the executor for a spec.when that reads response.body, so a
 // transform.response that edits only headers leaves it streaming
 // (docs/architecture/02-configuration-model.md "Body buffering and
 // limits").
+//
+// A response body whose gate fails before its end is no response: UnreadCode
+// is the code that takes its place, which the handler asks for after
+// GateResponse and a leg reports as Unread, whoever read the body
+// (docs/architecture/03-data-plane.md "Failure semantics").
 //
 // # Streams
 //

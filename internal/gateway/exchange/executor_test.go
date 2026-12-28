@@ -5,8 +5,11 @@ package exchange
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream/sse"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -77,9 +81,11 @@ func compiled(name string, class phase.Class, scope phase.Scope, f filter.Filter
 	}
 }
 
-// chainOf compiles client Policies in request order and one leg chain, as
-// internal/gateway/compile does: per-Phase lists, response Phases reversed.
-func chainOf(client []*snapshot.Policy, upstream string, legPs []*snapshot.Policy) *snapshot.Chain {
+// chainOf compiles client Policies in request order and the leg chain of the
+// Upstream orders, as internal/gateway/compile does: per-Phase lists, response
+// Phases reversed.
+func chainOf(client, legPs []*snapshot.Policy) *snapshot.Chain {
+	const upstream = "orders"
 	lists := func(ps []*snapshot.Policy) [phase.Count][]*snapshot.Policy {
 		var out [phase.Count][]*snapshot.Policy
 		for ph := range phase.Count {
@@ -166,7 +172,7 @@ func newRequestFixture(t *testing.T) *requestFixture {
 		authzP,
 		compiled("quota", phase.ClassAdmission, phase.ScopeRoute, quota, phase.OnRequestHeaders, phase.OnLog),
 		compiled("validation", phase.ClassValidation, phase.ScopeRoute, rf.validation, phase.OnRequestBody),
-	}, "orders", []*snapshot.Policy{
+	}, []*snapshot.Policy{
 		compiled("headers-up", phase.ClassTransform, phase.ScopeUpstream, headers, phase.OnUpstreamRequest),
 	})
 	return rf
@@ -279,5 +285,148 @@ func TestExecutorShortCircuitFeedsRecords(t *testing.T) {
 	x.RecordFailure(rf.ch.Policies[0], phase.OnResponse, v1alpha1.FailureModeClosed)
 	if fm := x.FailureModes(); len(fm) != 1 || fm[0].Policy != "cors" || fm[0].Mode != "closed" {
 		t.Errorf("FailureModes() = %+v", fm)
+	}
+}
+
+// TestWhenReadsTheResponseBodyOfALeg checks an Upstream-scoped Policy whose
+// spec.when reads response.body before any Filter did: the decision is the
+// body's, and the client still gets that body from its first byte on.
+func TestWhenReadsTheResponseBodyOfALeg(t *testing.T) {
+	when := celtest.Program(t, expr.Site{
+		Place: expr.PlacePolicyWhen, Scope: phase.ScopeUpstream, PolicyType: v1alpha1.PolicyTypeTransformResponse,
+		FirstPhase: phase.OnUpstreamResponseBody, GatesBody: true,
+	}, `response.body.n == 2`)
+	for body, runs := range map[string]bool{`{"n":1}`: false, `{"n":2}`: true} {
+		t.Run(body, func(t *testing.T) {
+			f, calls := newFixture(t), &callLog{}
+			p := compiled("p", phase.ClassTransform, phase.ScopeUpstream, &scripted{name: "p", log: calls}, phase.OnUpstreamResponseBody)
+			p.When = when
+			x := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("orders", snapshot.BodyNeeds{}))
+			defer f.pool.Put(x)
+			run := executor.New(executor.Deps{}).Begin(x, chainOf(nil, []*snapshot.Policy{p}), nil)
+			defer run.Release()
+			l := run.BeginLeg(t.Context(), "orders", "")
+			defer l.End(t.Context())
+			resp, _ := upstreamResponse(http.StatusOK, body)
+			if got := l.OnUpstreamResponseBody(t.Context(), &filter.Leg{Upstream: "orders", Attempt: 1, Response: resp}); got != nil {
+				t.Fatalf("the leg ended with %+v", got)
+			}
+			if ran := len(calls.list()) > 0; ran != runs {
+				t.Errorf("the Policy ran: %t, want %t", ran, runs)
+			}
+			b, err := io.ReadAll(resp.Body)
+			if err != nil || string(b) != body {
+				t.Errorf("the client gets %q, %v, want %q", b, err, body)
+			}
+			if err := resp.Body.Close(); err != nil {
+				t.Errorf("closing the body: %v", err)
+			}
+		})
+	}
+}
+
+// TestLegBodyThatCannotBeRead checks a leg whose response body cannot be read
+// to its end once a Policy of the leg reads it whole, in its Filter or in its
+// spec.when. Part of the body is gone then, so nothing is left to pass on: the
+// leg ends with the code of the failure, whatever the Policy made of it and
+// whatever its failureMode says, and no later Policy of the leg gets the
+// response. A Policy that cannot decide for it counts as failed closed, any
+// other as nothing.
+func TestLegBodyThatCannotBeRead(t *testing.T) {
+	timedOut, cancel := context.WithCancelCause(t.Context())
+	cancel(context.DeadlineExceeded)
+	whole := strings.Repeat("x", int(testLimits().MaxResponseBodyBytes)+1)
+	reads := func(give filter.Result) *scripted {
+		return &scripted{name: "p", log: &callLog{}, script: map[phase.Phase]step{
+			phase.OnUpstreamResponseBody: func(ctx context.Context, x filter.Exchange) filter.Result {
+				if _, err := x.Message().Body(ctx); err != nil && give.Outcome == filter.CannotDecide {
+					return filter.Undecided(give.Code, fmt.Errorf("p: body: %w", err))
+				}
+				return filter.Next()
+			},
+		}}
+	}
+	idle := &scripted{name: "p", log: &callLog{}}
+	when := celtest.Program(t, expr.Site{
+		Place: expr.PlacePolicyWhen, Scope: phase.ScopeUpstream, PolicyType: v1alpha1.PolicyTypeTransformResponse,
+		FirstPhase: phase.OnUpstreamResponseBody, GatesBody: true,
+	}, `response.body.a == 1`)
+	readers := map[string]struct {
+		f         *scripted
+		when      expr.Program
+		undecided bool
+	}{
+		"a Filter that cannot decide":  {f: reads(filter.Undecided("", nil)), undecided: true},
+		"one with a code of its own":   {f: reads(filter.Undecided("RZ-PLG-001", nil)), undecided: true},
+		"a Filter that goes on anyway": {f: reads(filter.Next())},
+		"spec.when":                    {f: idle, when: when},
+	}
+	for name, tc := range map[string]struct {
+		header http.Header
+		body   string
+		// err ends the body; nil is its end.
+		err    error
+		ctx    context.Context
+		budget int64
+		step   string
+		status int
+		code   string
+	}{
+		"over the limit":                 {body: whole, status: 502, code: "RZ-UP-010"},
+		"over the limit of a step":       {body: whole, step: "s", status: 502, code: "RZ-RT-015"},
+		"without buffer budget":          {body: whole[:1<<10], budget: 1, status: 503, code: "RZ-RT-004"},
+		"past the deadline":              {body: `{"a":`, err: context.DeadlineExceeded, status: 504, code: "RZ-UP-003"},
+		"cut by the deadline":            {body: `{"a":`, err: context.Canceled, ctx: timedOut, status: 504, code: "RZ-UP-003"},
+		"a step past the deadline":       {body: `{"a":`, err: context.DeadlineExceeded, step: "s", status: 504, code: "RZ-UP-003"},
+		"broken off":                     {body: `{"a":`, err: io.ErrUnexpectedEOF, status: 502, code: "RZ-UP-004"},
+		"an event stream past the bound": {header: http.Header{"Content-Type": {sse.MediaType}}, body: "data: 1\n\n", err: context.DeadlineExceeded, status: 504, code: "RZ-RT-034"},
+	} {
+		for reader, r := range readers {
+			for _, mode := range []v1alpha1.FailureMode{v1alpha1.FailureModeOpen, v1alpha1.FailureModeClosed} {
+				t.Run(name+"/"+reader+"/"+string(mode), func(t *testing.T) {
+					budget := int64(1 << 20)
+					if tc.budget != 0 {
+						budget = tc.budget
+					}
+					f, later := newFixtureBudget(t, budget), &callLog{}
+					p := compiled("p", phase.ClassTransform, phase.ScopeUpstream, r.f, phase.OnUpstreamResponseBody)
+					p.FailureMode, p.When = mode, r.when
+					// The chain of a leg runs its response Phases in reverse.
+					q := compiled("q", phase.ClassTransform, phase.ScopeUpstream, &scripted{name: "q", log: later}, phase.OnUpstreamResponseBody)
+					rt := testRoute("orders", snapshot.BodyNeeds{})
+					x := f.routed(serverRequest(http.MethodGet, "/", "", nil), rt)
+					defer f.pool.Put(x)
+					run := executor.New(executor.Deps{}).Begin(x, chainOf(nil, []*snapshot.Policy{q, p}), nil)
+					defer run.Release()
+					ctx := tc.ctx
+					if ctx == nil {
+						ctx = t.Context()
+					}
+					h, end := tc.header, tc.err
+					if h == nil {
+						h = jsonHeader()
+					}
+					if end == nil {
+						end = io.EOF
+					}
+					l := run.BeginLeg(ctx, "orders", tc.step)
+					got := l.OnUpstreamResponseBody(ctx, &filter.Leg{Upstream: "orders", Step: tc.step, Attempt: 1, Response: &http.Response{
+						StatusCode: http.StatusOK, Header: h, ContentLength: -1, Body: &failingBody{b: strings.NewReader(tc.body), err: end},
+					}})
+					if got == nil || got.Status != tc.status || got.Code != tc.code {
+						t.Errorf("the leg ended with %+v, want %d %s", got, tc.status, tc.code)
+					}
+					if calls := later.list(); len(calls) != 0 {
+						t.Errorf("a later Policy got the response: %v", calls)
+					}
+					// The request takes over what its leg recorded once that ended.
+					l.End(ctx)
+					failed := x.FailureModes()
+					if r.undecided != (len(failed) == 1) || r.undecided && (failed[0].Policy != "p" || failed[0].Mode != "closed") {
+						t.Errorf("FailureModes() = %+v, want one closed failure of p: %t", failed, r.undecided)
+					}
+				})
+			}
+		}
 	}
 }

@@ -5,6 +5,7 @@ package executor
 
 import (
 	"context"
+	"net/http"
 	"slices"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -156,20 +157,34 @@ func (l *legRun) OnUpstreamResponseHeaders(ctx context.Context, leg *filter.Leg)
 }
 
 // OnUpstreamResponseBody runs onUpstreamResponseBody once per leg; a
-// closed failure returns the leg's replacement response.
+// closed failure returns the leg's replacement response, and so does a
+// response body that could not be read to its end.
 func (l *legRun) OnUpstreamResponseBody(ctx context.Context, leg *filter.Leg) *filter.Response {
 	const ph = phase.OnUpstreamResponseBody
 	l.rs.SetLeg(leg)
 	for _, p := range l.chain.Phases[ph] {
-		run, whenErr := l.admit(ctx, p, ph)
-		if !run {
-			continue
+		if run, whenErr := l.admit(ctx, p, ph); run {
+			if v, resp := l.invoke(ctx, p, ph, false, whenErr); v == replace {
+				return resp
+			}
 		}
-		if v, resp := l.invoke(ctx, p, ph, false, whenErr); v == replace {
+		if resp := l.unread(); resp != nil {
 			return resp
 		}
 	}
 	return nil
+}
+
+// unread returns what takes the place of a response whose body a Policy of the
+// leg, or its spec.when, could not read to its end, nil for any other: what is
+// left of the body starts somewhere in the middle, so it goes to nobody,
+// whatever the Policy made of the failure.
+func (l *legRun) unread() *filter.Response {
+	code := l.rs.Unread()
+	if code == "" {
+		return nil
+	}
+	return &filter.Response{Status: statusOf(code, http.StatusBadGateway), Code: code}
 }
 
 // Keep readies the leg for the onChunk calls of its response's stream, when

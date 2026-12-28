@@ -217,7 +217,7 @@ func All() []Code {
 		{ID: "RZ-UP-001", Area: AreaUP, Status: 502, Meaning: "Connect failed or dial timed out, no retry"},
 		{ID: "RZ-UP-002", Area: AreaUP, Status: 502, Meaning: "TLS handshake or verification failed or timed out, no retry"},
 		{ID: "RZ-UP-003", Area: AreaUP, Status: 504, Meaning: "Deadline expired, or the final attempt timed out"},
-		{ID: "RZ-UP-004", Area: AreaUP, Status: 502, Meaning: "Reset or protocol error before a response, no retry"},
+		{ID: "RZ-UP-004", Area: AreaUP, Status: 502, Meaning: "Reset or protocol error before a response, or in a response body read whole before commit, no retry"},
 		{ID: "RZ-UP-005", Area: AreaUP, Status: 503, Meaning: "Circuit breaker open, or half-open with its probe in flight"},
 		{ID: "RZ-UP-006", Area: AreaUP, Status: 503, Meaning: "In-flight ceiling and pending queue full"},
 		{ID: "RZ-UP-007", Area: AreaUP, Status: 502, Meaning: "Retries ran and the last attempt got no response"},

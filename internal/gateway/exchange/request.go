@@ -508,6 +508,10 @@ func (x *Request) When(p *snapshot.Policy) (decided, skip bool) { return x.whens
 // SetWhen implements snapshot.RequestState: p's decision for the request.
 func (x *Request) SetWhen(p *snapshot.Policy, skip bool) { x.whens.set(p.Index, skip) }
 
+// Unread implements snapshot.RequestState: a response whose gate failed gets
+// no response Phase (GateResponse).
+func (*Request) Unread() string { return "" }
+
 // Budget implements snapshot.RequestState: the request's State Store
 // budget, the Route's largest stateStoreTimeout on the request stripe.
 func (x *Request) Budget() *statestore.RequestBudget { return &x.budget }
