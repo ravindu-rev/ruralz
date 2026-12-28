@@ -52,6 +52,10 @@
 // and for the answers that come as one document where the client has asked for a
 // stream.
 //
+// What the client gets of an answer, as the Policies have left it, comes back to the
+// run (snapshot.UpstreamResponse.Sent), which passes it on to the copy that the
+// Semantic Cache keeps (modelcall.Calls.Sent) and to the text on the span.
+//
 // # Telemetry
 //
 // A run tells what becomes of its call (watch). The span of an attempt gets its

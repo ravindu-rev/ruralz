@@ -371,10 +371,10 @@ func (h *harness) attachScope(typ v1alpha1.PolicyType) phase.Scope {
 // and the Policy under test of type typ whose config is the JSON text
 // config, attached at scope (Route or Upstream). The Consumer defines the
 // requests quota "daily" for quota Policies, and "tokens" and "spend" for those
-// of ai.token-budget, whose Route calls aiUpstream, as that of ai.guardrail
-// does. The Route of a validation.graphql Policy calls graphQLUpstream. The
-// Route of an ai.mcp Policy has no Upstream, since the Policy answers it, and
-// its tools call toolRoute.
+// of ai.token-budget, whose Route calls aiUpstream, as those of ai.guardrail and
+// ai.semantic-cache do. The Route of a validation.graphql Policy calls
+// graphQLUpstream. The Route of an ai.mcp Policy has no Upstream, since the
+// Policy answers it, and its tools call toolRoute.
 func bundle(typ v1alpha1.PolicyType, config string, scope phase.Scope) fstest.MapFS {
 	routePolicies, upstreamPolicies := "  policies:\n    - name: "+policyName+"\n", ""
 	if scope == phase.ScopeUpstream {
@@ -384,7 +384,7 @@ func bundle(typ v1alpha1.PolicyType, config string, scope phase.Scope) fstest.Ma
 	switch typ {
 	case v1alpha1.PolicyTypeAIMCP:
 		routeUpstreams, more = "", toolRouteDoc()
-	case v1alpha1.PolicyTypeAITokenBudget, v1alpha1.PolicyTypeAIGuardrail:
+	case v1alpha1.PolicyTypeAITokenBudget, v1alpha1.PolicyTypeAIGuardrail, v1alpha1.PolicyTypeAISemanticCache:
 		routeUpstreams, more = "  upstreams:\n    - name: "+aiUpstream+"\n", aiDocs()
 	case v1alpha1.PolicyTypeValidationGraphQL:
 		routeUpstreams, more = "  upstreams:\n    - name: "+graphQLUpstream+"\n", graphQLDoc()

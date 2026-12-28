@@ -57,7 +57,8 @@ type Embedding struct {
 	Dimensions int64
 	// Timeout ends the call, the wait for a connection included.
 	Timeout time.Duration
-	// Texts are at most 2,048 texts, none of them empty.
+	// Texts are at most 2,048 texts, none of them empty. Each is embedded whole or
+	// not at all (ErrTooLong).
 	Texts []string
 	// Settled, when not nil, gets the attempt once it has ended, as the usage record
 	// has it, so that the Policy counts it (emit.AICallMetrics.Settle). A call that
@@ -65,6 +66,11 @@ type Embedding struct {
 	// the Accounts.
 	Settled func(a *usage.Attempt)
 }
+
+// ErrTooLong is what the error of a call matches where the provider says that a text
+// is longer than its model reads. No other try helps, and it is no fault of the
+// account.
+var ErrTooLong = errors.New("modelcall: a text is longer than the model reads")
 
 // errNoAccounts reports a request whose Calls have no Accounts.
 var errNoAccounts = errcode.Wrap("RZ-AI-014", errors.New("modelcall: the Route calls no provider account beside its attempts"))

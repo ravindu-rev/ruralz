@@ -113,6 +113,15 @@ func (c Cost) String() string {
 	return whole + "." + fraction
 }
 
+// Cost returns n millionths as the exact amount they are: what a stored
+// completion cost, as a State Store holds it. An n below one is no money.
+func (n Micros) Cost() Cost {
+	if n <= 0 {
+		return Cost{}
+	}
+	return Cost{units: big.NewInt(int64(n)), decimals: decimals}
+}
+
 // Micros returns c in millionths, rounded up, as a Token Budget in currency
 // counts it (docs/architecture/06-ai-llm-gateway.md "Shared and currency
 // budgets"), or MaxAmount, the most a budget counts, when c is more.

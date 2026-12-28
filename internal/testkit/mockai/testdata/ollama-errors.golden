@@ -34,6 +34,10 @@ unknown endpoint: ollama chat completions: 404
   {"error":{"message":"404 page not found","type":"not_found_error","param":null,"code":null}}
 unknown endpoint: ollama: 404
   {"error":"404 page not found"}
+context exceeded: ollama chat completions: 400
+  {"error":{"message":"the input length exceeds the context length","type":"invalid_request_error","param":null,"code":null}}
+context exceeded: ollama: 400
+  {"error":"the input length exceeds the context length"}
 invalid: ollama chat completions: 400
   {"error":{"message":"invalid request","type":"invalid_request_error","param":null,"code":null}}
 invalid: ollama: 400
@@ -96,6 +100,12 @@ unknown endpoint: ollama chat completions stream:
   data: [DONE]
 unknown endpoint: ollama stream:
   {"error":"404 page not found"}
+context exceeded: ollama chat completions stream:
+  data: {"error":{"message":"the input length exceeds the context length","type":"invalid_request_error","param":null,"code":null}}
+  
+  data: [DONE]
+context exceeded: ollama stream:
+  {"error":"the input length exceeds the context length"}
 invalid: ollama chat completions stream:
   data: {"error":{"message":"invalid request","type":"invalid_request_error","param":null,"code":null}}
   

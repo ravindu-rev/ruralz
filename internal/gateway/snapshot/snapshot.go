@@ -457,7 +457,8 @@ type BodyNeeds struct {
 	// before onResponse, for a Policy that reads those of one in onChunk and
 	// any other response whole, as ai.guardrail does.
 	DocumentGate bool
-	// ResponseTee copies the response for the Response Cache store.
+	// ResponseTee copies the response for the store of the Response Cache, or for
+	// that of the Semantic Cache where the Policies of the Route rewrite responses.
 	ResponseTee bool
 	// Chunks is set when a Policy of the Route or of an Upstream it forwards
 	// to subscribes to onChunk: it reads the events of an event stream.

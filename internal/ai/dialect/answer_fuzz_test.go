@@ -64,6 +64,9 @@ func fuzzAnswer(f *testing.F, d v1alpha1.AIDialect) {
 		if fx.framing() == FramingNone {
 			checkScanner(t, fx.format(), body, int(cut))
 		}
+		if fx.operation == OpGenerate {
+			checkAssembled(t, fx.format(), fx.framing(), body, int(cut))
+		}
 	})
 }
 

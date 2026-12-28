@@ -345,6 +345,30 @@ func TestViewAdmitsSemanticStores(t *testing.T) {
 	}
 }
 
+// TestViewChecksSemanticLookups checks that a Filter learns through its
+// snapshot's Store what the driver that serves the connection says of a lookup
+// before it is made, also after a rotation.
+func TestViewChecksSemanticLookups(t *testing.T) {
+	secrets := newWatchedSecrets(map[secret.Ref]string{urlRef: mainURL})
+	o := &opener{setup: func(d *driver) {
+		if d.cfg.URL == mainURL {
+			d.hopeless = statestore.ErrBreakerOpen
+		}
+	}}
+	f := newFixture(t, o.openers())
+	hs := f.acquire(t, fileSpec(mainURL, secrets))
+	c := &statestore.Call{Kind: statestore.OpSemanticGet, Semantic: &statestore.SemanticLookup{}}
+	if err := statestore.CheckSemantic(t.Context(), hs.Cache.Store(), nil, c); err != statestore.ErrBreakerOpen {
+		t.Errorf("CheckSemantic = %v, want what the driver says", err)
+	}
+	if err := secrets.rotate(urlRef, cacheURL); err != nil {
+		t.Fatalf("rotate = %v", err)
+	}
+	if err := statestore.CheckSemantic(t.Context(), hs.Cache.Store(), nil, c); err != nil {
+		t.Errorf("CheckSemantic = %v, want the word of the new driver", err)
+	}
+}
+
 // TestConcurrentSemanticSnapshots checks, under the race detector, that a
 // driver ends with the indexes of the snapshots that are left, in whatever
 // order the others came and went.

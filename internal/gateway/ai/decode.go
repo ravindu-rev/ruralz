@@ -314,7 +314,9 @@ func path(x filter.Exchange) string {
 // Decode implements snapshot.Decoder: the value is the modelcall.Calls of the
 // request, with a refusal too, so that this has the shape of its API.
 func (r *Route) Decode(ctx context.Context, x filter.Exchange) (v any, refused *filter.Response) {
-	calls := modelcall.New(modelcall.Options{Limits: r.env.Limits, Budgeted: r.o.Budgeted, Accounts: r.env.Accounts})
+	calls := modelcall.New(modelcall.Options{
+		Limits: r.env.Limits, Budgeted: r.o.Budgeted, Accounts: r.env.Accounts, Rewritten: r.o.Rewritten, Guards: r.o.Guards,
+	})
 	call := calls.Add("", r.up.Upstream)
 	body, err := x.Message().Body(ctx)
 	if err == nil {

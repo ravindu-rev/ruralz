@@ -73,6 +73,9 @@ func dumpContent(b *strings.Builder, c *Content) {
 		if p.Repeat {
 			b.WriteString(", repeats")
 		}
+		if p.Source {
+			b.WriteString(", a source")
+		}
 		if p.Echo {
 			b.WriteString(", echo")
 		}

@@ -28,12 +28,17 @@ func wordAt(x *jsonval.Index, p jsonval.Pos, buf *[maxWord]byte) []byte {
 		return nil
 	}
 	raw := x.Raw(p)
-	raw = raw[1 : len(raw)-1]
-	if !t.Escaped && len(raw) <= maxWord {
+	return readWord(raw[1:len(raw)-1], t.Escaped, buf)
+}
+
+// readWord is wordAt for raw, the text between the quotes of a string, with escape
+// sequences if escaped is set.
+func readWord(raw []byte, escaped bool, buf *[maxWord]byte) []byte {
+	if !escaped && len(raw) <= maxWord {
 		return raw
 	}
 	// An escape sequence takes six bytes for one at the most.
-	if !t.Escaped || len(raw) > 6*maxWord || jsonval.UnescapedLen(raw) > maxWord {
+	if !escaped || len(raw) > 6*maxWord || jsonval.UnescapedLen(raw) > maxWord {
 		return append(buf[:0], '*')
 	}
 	return jsonval.AppendUnescaped(buf[:0], raw)

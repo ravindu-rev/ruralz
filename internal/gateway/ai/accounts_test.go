@@ -356,6 +356,45 @@ func TestAccountFailures(t *testing.T) {
 	}
 }
 
+// TestAccountTextTooLong: a provider that refuses a text as longer than its model reads
+// is told from one that fails, in every dialect that has such a call, unless there is no
+// memory to read what it says.
+func TestAccountTextTooLong(t *testing.T) {
+	for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral, v1alpha1.AIDialectGemini, v1alpha1.AIDialectOllama} {
+		for _, c := range accountCalls() {
+			if c.op == mockai.Moderate && !provider.Moderates(d) {
+				continue
+			}
+			t.Run(string(d)+", "+c.name, func(t *testing.T) {
+				for _, tc := range []struct {
+					name    string
+					failure mockai.Failure
+					memory  int64
+					want    bool
+				}{
+					{"too long", mockai.ContextExceeded, 0, true},
+					{"invalid", mockai.Invalid, 0, false},
+					{"no memory to read why", mockai.ContextExceeded, 256 << 10, false},
+				} {
+					g := newRig(t)
+					if err := g.provider("acme", d).SetAnswer(c.op, mockai.Answer{Failure: tc.failure}); err != nil {
+						t.Fatal(err)
+					}
+					x := g.exchange()
+					x.Budget.Limit = tc.memory
+					attempt, err := c.do(t.Context(), g.accounts("127.0.0.1", "acme"), x)
+					if code, _ := errcode.CodeOf(err); code != "RZ-AI-014" || errors.Is(err, modelcall.ErrTooLong) != tc.want {
+						t.Errorf("%s: the error is %v, want one that says so: %t", tc.name, err, tc.want)
+					}
+					if attempt == nil || attempt.Settlement != usage.SettlementFailed {
+						t.Errorf("%s: the attempt is %+v", tc.name, attempt)
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestAccountCallEnds: a call ends with its timeout or with its request, whichever
 // comes first, and an answer that comes later is none.
 func TestAccountCallEnds(t *testing.T) {

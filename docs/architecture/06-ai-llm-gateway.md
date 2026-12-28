@@ -693,14 +693,28 @@ OpenAI's own explicit marker, `prompt_cache_breakpoint` ([source](https://develo
 
 ### Semantic Cache
 
-A Route caches only with an `ai.semantic-cache` Policy (Filter class cache, Route scope, default `failureMode: open`), using the selected `AIModel`'s `cache.semantic`. Requests with tool results or prompts over the embedding limit bypass it, and so do those with media, parts by reference or server tools ([Uninspected input](#uninspected-input)), which the embedding does not see.
+A Route caches only with an `ai.semantic-cache` Policy (Filter class cache, Route scope, default `failureMode: open`), using the selected `AIModel`'s `cache.semantic`. An `AIModel` without both of its parameters, or with a `ttl` of 0, is never cached. Each request for an answer of a model that reaches the Policy counts once, as a hit, a miss or a bypass ([AI metrics](10-observability.md#ai-metrics)); one for the list of models or for embeddings has no part in the cache.
 
-1. **Embed** the prompt as `config.embedding` declares: an `AIProvider`, a `model`, its `dimensions` and a `timeout`, default 2 s (target). The Node asks the provider for vectors of `dimensions` values, at most 4,096 (target), and builds the index with that length, so another length is a failed call. It is a declared remote call (pack 8.7), and under `closed` a failure is `RZ-AI-014`. A provider whose dialect has no embedding operation in [Native APIs, caps and events](#native-apis-caps-and-events), `anthropic` or `bedrock`, is RZ-CFG-005.
-2. **Look up** with one threaded command, never a script: `VSIM` with `COUNT 1`, `WITHATTRIBS`, a bounded `EF` and a timestamp `FILTER` on Redis Vector Sets ([source](https://redis.io/docs/latest/commands/vsim/)), or a nearest-neighbor `FT.SEARCH` returning the completion field on valkey-search ([source](https://github.com/valkey-io/valkey-search)). Per-Node caps on concurrent embedding calls and on lookups, 7 at a time per State Store shard (target), bypass the cache when reached.
-3. **Hit:** at or above `similarityThreshold`, the Filter replays the completion, as SSE if requested; output guardrails check it whole in `onResponse` before commit. With the entry MAC key ([Security and identity](08-security-and-identity.md#secrets) rule 9) the State Store only proposes an entry, and the Node computes the similarity that decides. A hit is free, so a Token Budget releases all of R; `config.chargeHits: true` charges the stored completion's usage instead, or its cost where the budget is in currency, for operators who resell it. An entry without a cost in that currency, as after a change of `pricing.currency`, is then a miss.
-4. **Miss:** the tee copies what the client receives and stores it through the bounded queue, skipping errors, truncated streams and blocks.
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: semantic-cache-chat}
+spec:
+  type: ai.semantic-cache
+  config:
+    embedding: {provider: openai-prod, model: text-embedding-3-small, dimensions: 1536}
+    key: '"x-locale" in request.headers ? request.headers["x-locale"] : ""'   # splits the entries of a principal further
+    chargeHits: true               # default false: a hit costs a Token Budget nothing
+```
 
-**Partitions.** On a Route with an auth-class Policy, every partition includes the principal, as [Security and identity](08-security-and-identity.md) requires against T10 and T13: `consumer.name`, else `auth.method` with `iss` and `sub` or the certificate subject; `config.key` only adds dimensions. Sharing across principals needs the opt-out field of OQ-security-and-identity-25; without an auth-class Policy nothing is cached. Partitions also split by Route, surface, `AIModel`, the embedding provider, model and `dimensions`, and a digest of tools, response format, guardrail Policies, sampling parameters and C; values off a fixed grid (target) bypass the cache.
+**Question.** The cache compares what the user says last by its meaning, and everything else in the request to the letter. The question is the text of the messages behind the model's last one, or before the words of the model that the answer is to go on from. The system prompt, the turns before, documents and search results split the cache instead ([Partitions](#partitions-of-the-semantic-cache)). The same words ask for something else behind other turns, and a long text that two requests share would make any two questions about it look alike.
+
+1. **Embed** the question as `config.embedding` declares: an `AIProvider`, a `model`, its `dimensions` and a `timeout`, default 2 s (target). The Node asks the provider for vectors of `dimensions` values, at most 4,096 (target), and builds the index with that length, so another length is a failed call. It is a declared remote call (pack 8.7), and under `closed` a failure is `RZ-AI-014`. A provider whose dialect has no embedding operation in [Native APIs, caps and events](#native-apis-caps-and-events), `anthropic` or `bedrock`, is RZ-CFG-005. The Node asks its State client first whether a lookup can follow, so it embeds no question in vain, as behind an open breaker.
+2. **Look up** with one threaded command, never a script: `VSIM` with `COUNT 1`, `WITHATTRIBS`, a bounded `EF` and a timestamp `FILTER` on Redis Vector Sets ([source](https://redis.io/docs/latest/commands/vsim/)), or a nearest-neighbor `FT.SEARCH` returning the completion field on valkey-search ([source](https://github.com/valkey-io/valkey-search)). Per-Node caps bypass the cache when reached: 7 lookups at a time per State Store shard (target), and 128 embedding calls at a time (target), which at 150 ms each serve about 850 requests per second (hypothesis).
+3. **Hit:** at or above `similarityThreshold`, the Filter replays the completion, as SSE if requested; output guardrails check it whole in `onResponse` before commit. With the entry MAC key ([Security and identity](08-security-and-identity.md#secrets) rule 9) the State Store only proposes an entry, and the Node computes the similarity that decides. A hit is free, so a Token Budget releases all of R; `config.chargeHits: true` charges the stored completion's usage instead, or its cost where the budget is in currency, for operators who resell it, also when a guardrail then blocks the replay. An entry without usage, or without a cost in that currency, as after a change of `pricing.currency`, is then a miss.
+4. **Miss:** the tee copies what the client receives, and stores it through the bounded queue once the client has it whole, with the usage and cost that the provider reported. An answer that no other request should get is [not stored](#answers-that-the-semantic-cache-does-not-keep).
+
+**Replay.** An entry is the answer as one document of the client's API, so it serves a client that wants a stream and one that wants a document, whichever of the two the answer was. It has the `args` of a Gemini call whole, also where Vertex AI has streamed them as [`partialArgs`](#arguments-of-tool-calls), and so does every replay of it. A hit is a 200 with the media type of that API and no header field of the provider. Every Policy of `onResponse` and `onChunk` runs on it as on the answer of a model, so the entry is what those Policies left of the answer, redactions included. Where a `transform.response`, an `auth.jwt-sign` or a Plugin in `onChunk` would change it a second time, the entry is the answer as the model gave it.
 
 **Deployment.** Entries live on the Gateway's `stateStore.cache` deployment when it is set, else on the main State Store, through dedicated connections either way. The deployment runs `noeviction`, since evicting one of a partition's keys would falsify its caps. Once full it refuses writes, so one deployment MUST NOT hold both a Semantic Cache and the keys of an `ai.token-budget`, which would fail every reservation: a Cell that uses both sets `stateStore.cache` ([Distributed caches](11-scalability-and-distributed-state.md#distributed-caches)).
 
@@ -709,6 +723,64 @@ A Route caches only with an `ai.semantic-cache` Policy (Filter class cache, Rout
 **Bounds.** Stores are skipped and counted for a larger completion, at a cap, and under the memory and store-rate rules 2 and 3 of the [Response Cache](09-traffic-management-and-resilience.md#response-caching), which the Semantic Cache follows on either deployment. No store therefore runs above 70% of `maxmemory` (target), and skips for that reason that last 10 minutes (target) raise a ticket ([Alert rules](10-observability.md#alert-rules)). Memory stays within store rate times TTL times entry size (hypothesis).
 
 On valkey-search, each Node issues `FT.CREATE` per `AIModel`, embedding `AIProvider`, embedding model and dimension while it compiles a Revision, before the swap, and a lookup waits for its index within its timeout. Without vector search (Dragonfly), the Policy acts as a State Store failure, and the Node reports `semantic_cache_unsupported` ([Degraded states](10-observability.md#degraded-states)). The cache needs Redis 8.4.6 or newer ([source](https://redis.io/docs/latest/operate/oss_and_stack/stack-with-enterprise/release-notes/redisce/redisos-8.4-release-notes/)), or valkey-search 1.2 on Valkey 9.0.1 or newer ([source](https://github.com/valkey-io/valkey-search/releases)).
+
+#### Requests that bypass the Semantic Cache
+
+A request that bypasses the cache goes to a model as if there were none. The span of the Policy names the reason, as does a `debug` line of the process log ([Span model](10-observability.md#span-model)):
+
+| Reason | Request |
+|---|---|
+| `principal` | It has no principal, as on a Route without an auth-class Policy |
+| `model` | Its `AIModel` is never cached |
+| `uninspected` | It has media, parts by reference or server tools ([Uninspected input](#uninspected-input)), which the embedding does not see |
+| `tool_result` | It has the result of a tool, which is as good as the moment in which the tool gave it |
+| `no_text` | The user says nothing in it |
+| `length` | Its question is over the embedding limit, 32 KiB (target), or too long for the embedding model. No provider is asked to cut a question, since the vector of its beginning would stand for all of it |
+| `parameter` | One of its parameters has a value off the grid of the [partitions](#partitions-of-the-semantic-cache) |
+| `key` | `config.key` has a runtime error for it |
+| `request` | An earlier Policy has made its body into something that is no request, which the Node refuses once it calls a model |
+| `embeddings`, `lookups` | The Node has as many embedding calls, or lookups on the shard, under way as step 2 allows |
+| `buffer_budget` | `limits.maxBufferedBytes` has no room for the cache beside it. It has all that it needs itself, so it goes on under `closed`, too |
+| `failure` | The embedding provider or the State Store has failed. `failureMode` decides what becomes of it, and under `closed` the client gets the error |
+| `canceled` | It has ended before the cache could answer |
+
+A miss has a reason only where the cache found an entry near enough that cannot serve the request: `cost` for one that `chargeHits` cannot charge, and `replay` for one that has no stream in the client's API within `limits.maxChunkBytes`.
+
+#### Partitions of the Semantic Cache
+
+On a Route with an auth-class Policy, every partition includes the principal, as [Security and identity](08-security-and-identity.md) requires against T10 and T13: `consumer.name`, else `auth.method` with `iss` and `sub` or the certificate subject; `config.key` only adds dimensions. Sharing across principals needs the opt-out field of OQ-security-and-identity-25; without an auth-class Policy nothing is cached. Partitions also split by Route, surface, `AIModel`, the embedding provider, model and `dimensions`, C, and the `spec` of each guardrail Policy, an `ai.guardrail` or a validation-class `plugin`. A digest of all that the request holds beside its question splits them further: system prompt, earlier turns, documents, tools, response format, sampling parameters, and the version and beta header fields of its API.
+
+The digest leaves out what has no part in an answer: the markers of the Prompt Cache, the white space between values, the escapes in a string, and these fields of the body:
+
+| API | Fields that do not split the cache |
+|---|---|
+| Chat Completions, that of `mistral` included | `stream`, `stream_options`, `metadata`, `prompt_cache_key`, `prompt_cache_retention`, `prompt_cache_options` |
+| Responses | `stream`, `stream_options`; its answer repeats the others |
+| Anthropic Messages | `stream` |
+| Gemini | `labels` |
+| Bedrock Converse | `requestMetadata` |
+| Ollama | `stream`, `keep_alive` |
+
+- **Named users.** A user whom the client names, in `user`, `safety_identifier` or the `metadata.user_id` of Anthropic Messages, splits the cache, so two of them never share an answer.
+- **Grid.** A number in a parameter is whole or has at most two decimals, and has no exponent (target), since any value at all would give each request a partition of its own. A request with one off this grid bypasses the cache; numbers in messages, tools and schemas are free.
+- **Revisions.** An entry lives until its `ttl`, also after a Revision that changes the `candidates` of its `AIModel` or a Policy that changes requests behind the cache, such as `transform.request`. Another constant in `config.key`, such as `'"2"'`, starts an empty cache. What such a Policy adds to a request from elsewhere than its body, such as a header field, belongs in `config.key`.
+
+#### Answers that the Semantic Cache does not keep
+
+`ruralz_ai_semantic_cache_store_skipped_total` counts each miss whose answer is not stored, by its reason:
+
+| `reason` | Answer |
+|---|---|
+| `error` | It has a status other than 2xx, ended with an error or for a reason that the release does not know, or has a part that the release cannot give both in one document and in a stream, such as an image of Bedrock Converse |
+| `truncated` | It broke off, whether the provider, the client, a Plugin in `onChunk` or a limit of the Node ended it, or the model has only paused its turn |
+| `blocked` | The provider refused it by its content policy, an `ai.guardrail` blocked it, or a Policy answered in place of the model, as a Plugin may with `response_send`. Where the entry would be the answer as the model gave it, one that an `ai.guardrail` redacted is blocked, too; what a Plugin takes out stands in such an entry, and the Plugin takes it out of each hit again |
+| `size_limit` | It is over 32 KiB (target), or a stream of it would have an event over `limits.maxChunkBytes` |
+| `buffer_budget` | `limits.maxBufferedBytes` has no room for the copy |
+| `cap` | Its partition or its principal is at a cap |
+| `memory` | The memory or store-rate rules stop it |
+| `queue_full` | The post-commit queue is full |
+
+An answer that ends at C is whole for every request with that C, so it is stored.
 
 ## Guardrail hooks
 
@@ -1880,3 +1952,9 @@ ruralz test run --bundle ./model-comparison-bundle ./tests/model-comparison.yaml
 | OQ-ai-llm-gateway-25 | Where does an operator find out which detector has fired on a request without a sampled span? | (a) Nowhere but in the `debug` line of the process log (current); (b) in a list `detectors` of each entry of `guardrails` in the usage record (proposed) | observability | No |
 | OQ-ai-llm-gateway-26 | What becomes of a request whose `partialArgs` have a `jsonPath` that says no single place? | (a) Its entry goes on with the string that is open (current); (b) the request is 400 `RZ-AI-002`, as one that a guardrail may read otherwise than the provider does; (c) as (b), but only on a Route with an `ai.guardrail` | ai-llm-gateway | No |
 | OQ-ai-llm-gateway-27 | How does `redact` treat a `thinking` block, whose signature Anthropic checks when the block comes back? | (a) As any text, so the provider refuses the block (current); (b) a `thinking` text in which something is found is emptied, which the API takes ([source](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks)), so a stream holds each such block back to its end (proposed); (c) `redact` ends such a message as `block` does | ai-llm-gateway | No |
+| OQ-ai-llm-gateway-28 | Which part of a request does the Semantic Cache compare by its meaning? | (a) The text of the user's last turn, and all the rest to the letter (current); (b) the whole conversation, which finds more, and takes any two questions about one long text for alike; (c) what a field of `config` names | ruralz-core | No |
+| OQ-ai-llm-gateway-29 | Does a Semantic Cache entry end with a Revision that changes the `candidates` of its `AIModel`, so that another model would answer? | (a) No, it lives until its `ttl`, and another constant in `config.key` starts an empty cache (current); (b) a digest of the `candidates` splits the partitions | ruralz-core | No |
+| OQ-ai-llm-gateway-30 | How does a client learn that its answer comes from the Semantic Cache? | (a) Not at all, only the access log says so (current); (b) by a `Cache-Status` member, as from the Response Cache (proposed) | ai-llm-gateway | No |
+| OQ-ai-llm-gateway-31 | What becomes of an `AIModel` that sets only one parameter of `cache.semantic`, or a `ttl` of 0? | (a) It is never cached, without a diagnostic (current); (b) RZ-CFG-005 (proposed) | configuration-model | No |
+| OQ-ai-llm-gateway-32 | Who tells an operator that one State Store deployment holds both a Semantic Cache and the keys of an `ai.token-budget`? | (a) Nobody (current); (b) each activation of a Revision that attaches both without `stateStore.cache` logs one warning, as for `cache` (proposed) | scalability-and-distributed-state | No |
+| OQ-ai-llm-gateway-33 | May a client ask for a new answer where the Semantic Cache has one, or that its answer is not stored? | (a) No, whatever its `Cache-Control` says (current); (b) as with the [Response Cache](09-traffic-management-and-resilience.md#response-caching), `no-cache` or `max-age=0` asks the model and stores what it answers, and `no-store` bypasses the cache (proposed) | ai-llm-gateway | No |

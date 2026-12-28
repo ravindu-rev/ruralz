@@ -1,0 +1,10 @@
+data: {"candidates":[{"content":{"parts":[{"text":"**Asking for the lamps**\n\n","thought":true}],"role":"model"}}],"modelVersion":"gemini-4-carbon","createTime":"2026-01-01T00:00:00.104512Z","responseId":"kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"id":"fc-2","name":"find_port","args":{"city":"amber port, \u00e9","lamps":[{"color":"amber","count":4111,"lit":true,"the note":null}]}},"thoughtSignature":"CtQBAVSoXO7k"}],"role":"model"}}],"modelVersion":"gemini-4-carbon","createTime":"2026-01-01T00:00:00.104512Z","responseId":"kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"find_port","args":{"city":"lamp"}}}],"role":"model"}}],"modelVersion":"gemini-4-carbon","createTime":"2026-01-01T00:00:00.104512Z","responseId":"kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"lamp_on","args":{"lamp":"amber"}}}],"role":"model"}}],"modelVersion":"gemini-4-carbon","createTime":"2026-01-01T00:00:00.104512Z","responseId":"kQpXacbzMteX1PIP2qWZ-AU"}
+
+data: {"candidates":[{"content":{"parts":[{"text":""}],"role":"model"},"finishReason":"STOP"}],"modelVersion":"gemini-4-carbon","createTime":"2026-01-01T00:00:00.104512Z","responseId":"kQpXacbzMteX1PIP2qWZ-AU","usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":33,"totalTokenCount":91,"trafficType":"ON_DEMAND","promptTokensDetails":[{"modality":"TEXT","tokenCount":40}],"candidatesTokensDetails":[{"modality":"TEXT","tokenCount":33}],"thoughtsTokenCount":18}}
+

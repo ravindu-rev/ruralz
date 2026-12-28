@@ -4,7 +4,6 @@ The work left in the current milestone, M3 AI gateway + gRPC/GraphQL/WS/SSE + HT
 
 | Step | Paths | Design |
 |---|---|---|
-| The `ai.semantic-cache` Filter on the storage in `internal/statestore`, with `embedding`, also in the example Bundle, and `chargeHits` | `pkg/config/v1alpha1/`, `internal/filter/ai/semanticcache/`, `examples/` | [AI/LLM gateway](../architecture/06-ai-llm-gateway.md), [Scalability](../architecture/11-scalability-and-distributed-state.md), [Security and identity](../architecture/08-security-and-identity.md) |
 | Exit checks of the AI gateway track: SM-11 and its Planned (M3: AI gateway) Feature Catalog rows | `test/`, `docs/` | [Roadmap and milestones](01-roadmap-and-milestones.md) |
 | GraphQL federation: `graphql.supergraph` and `graphql.subgraphs`, planning in all three binaries, complexity limits | `pkg/config/v1alpha1/`, `internal/config/`, `internal/gateway/`, `test/conformance/protocol/` | [Multi-protocol](../architecture/07-multi-protocol.md), [ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md), [Tech stack](../engineering/01-tech-stack-and-libraries.md) |
 | GraphQL subscriptions over WebSocket and Server-Sent Events, toward the Upstream too (`graphql.subscriptions`), each operation of a session admitted like a request | `pkg/config/v1alpha1/`, `internal/config/`, `internal/gateway/`, `internal/filter/validation/graphql/`, `test/conformance/protocol/` | [Multi-protocol](../architecture/07-multi-protocol.md), [ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md) |

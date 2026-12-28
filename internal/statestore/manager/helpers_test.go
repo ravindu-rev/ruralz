@@ -65,8 +65,10 @@ type driver struct {
 	status statestore.Status
 	writes []string
 	uses   [][]statestore.SemanticUse
-	// refuse is the size of a Semantic Cache store the memory rules skip.
-	refuse int
+	// refuse is the size of a Semantic Cache store the memory rules skip, and
+	// hopeless what CheckSemantic returns.
+	refuse   int
+	hopeless *statestore.Error
 
 	blockWrite   chan struct{}
 	writeEntered chan struct{}
@@ -89,6 +91,7 @@ var (
 	_ statestore.Driver           = (*driver)(nil)
 	_ statestore.SemanticHolder   = (*driver)(nil)
 	_ statestore.SemanticAdmitter = (*driver)(nil)
+	_ statestore.SemanticChecker  = (*driver)(nil)
 )
 
 func (d *driver) SetSemantic(uses []statestore.SemanticUse) {
@@ -108,6 +111,10 @@ func (d *driver) handed() [][]statestore.SemanticUse {
 }
 
 func (d *driver) AdmitSemanticBytes(_ *statestore.SemanticKey, n int) bool { return n != d.refuse }
+
+func (d *driver) CheckSemantic(context.Context, *statestore.RequestBudget, *statestore.Call) *statestore.Error {
+	return d.hopeless
+}
 
 func (d *driver) Consume(context.Context, *statestore.RequestBudget, []*statestore.Call) int {
 	d.calls.Add(1)

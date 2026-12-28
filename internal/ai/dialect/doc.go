@@ -106,11 +106,18 @@
 //
 // # Semantic Cache
 //
-// [EmbeddingsCall] asks a provider for the vectors of texts, and Format.Vectors
-// reads them. An answer that is kept as the document that a client of the façade
-// has got is replayed through a Translator with FramingNone and the
-// Request.Format of the new request, as a document or as a stream, whichever
-// that asks for. It has its tags already, so the Translator gets no Tag.
+// Request.Question says what of a request is compared by its meaning, the text of
+// the last turn of the user, and makes a digest of the rest, which has to be equal.
+// It has a [Bypass] for a request that the text does not tell whole. [EmbeddingsCall]
+// asks a provider for the vectors of texts, and Format.Vectors reads them.
+//
+// An [Assembly] makes one document of the answer that a client has got,
+// whether that was a document or a stream, and Format.Replay gives it to a later
+// request in the form that this asks for: as the document, or as a stream of the
+// API, cut into events of a few KiB. The arguments of a call that a stream gives in
+// the pieces of partialArgs are whole in either. Both know the format of the client
+// only, which on the façade is that of OpenAI. The stored IDs in the answer have
+// their tags already.
 //
 // # Memory
 //
@@ -161,6 +168,13 @@
 //     MaxCost. A Translator keeps less than 2 MiB from one frame to the next.
 //     ReadWith and Kept are those of a Reader, as FeedWith and CloseWith of a
 //     Scanner are.
+//   - Request.Question has a Memory reserve all of what it takes: the text, 24 bytes
+//     for each part of the turn, tool and marker, and 6 KiB.
+//   - An Assembly has no more than AssemblyOptions.MaxCost in use at any time, the
+//     document that it returns included, and Format.Replay no more than
+//     ReplayOptions.MaxCost beside the document, the stream included. Both have a
+//     Memory reserve that as they go. 32 times the longest document will do for all
+//     but one of hundreds of parts with next to nothing in them.
 //   - Format.Classify takes at most 1 MiB beside the body of the error, and
 //     Format.Vectors at most twice the body and 48 KiB. ModerationCall takes its
 //     body alone.

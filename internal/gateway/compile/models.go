@@ -6,6 +6,7 @@ package compile
 import (
 	"cmp"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect/isolation"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/ai/provider"
+	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/egress"
@@ -33,6 +35,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/netaddr"
+	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/genai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -67,6 +70,9 @@ type modelSet struct {
 	accounts  map[string]*account
 	models    map[string]*modelcall.Model
 	upstreams map[string]*ai.Upstream
+	// guards are the digests of the guardrails of the Routes with a Semantic Cache, by
+	// the name of the Route.
+	guards map[string][sha256.Size]byte
 	// calls is how many AIProviders the Policies call themselves.
 	calls int
 }
@@ -106,7 +112,87 @@ func (b *build) compileModels() error {
 	if b.ai == nil {
 		return nil
 	}
+	if err := b.guardrails(); err != nil {
+		return err
+	}
 	return b.policyAccounts()
+}
+
+// guardrails computes the digest of what inspects the calls of each Route that has a
+// Semantic Cache, which shares no answer with a request that others inspect
+// (docs/architecture/06-ai-llm-gateway.md "Semantic Cache").
+func (b *build) guardrails() error {
+	for _, rt := range b.b.Routes() {
+		ch := b.v.Chains[rt.Metadata.Name]
+		if ch == nil || !holds(ch, v1alpha1.PolicyTypeAISemanticCache) {
+			continue
+		}
+		digest, err := b.guardsOf(ch)
+		if err != nil {
+			return fmt.Errorf("compile: the guardrails of Route %q: %w", rt.Metadata.Name, err)
+		}
+		b.ai.guards[rt.Metadata.Name] = digest
+	}
+	return nil
+}
+
+// guardsOf returns the digest of the specs of the Policies on the client leg of ch that
+// are guardrails, in the order in which they run: each ai.guardrail, and each plugin of
+// class validation with the spec of its Plugin, which pins the module.
+func (b *build) guardsOf(ch *hub.Chain) (digest [sha256.Size]byte, err error) {
+	h := sha256.New()
+	add := func(kind v1alpha1.Kind, name string) error {
+		r, _ := b.b.Get(hub.ID{Kind: kind, Name: name})
+		if r == nil {
+			return fmt.Errorf("the Bundle has no %s %q", kind, name)
+		}
+		n, ok := r.Tree.At(specPath())
+		if !ok {
+			return fmt.Errorf("%s %q has no spec", kind, name)
+		}
+		// No canonical form holds a line break, so one ends it.
+		spec, err := canonical.AppendNode(nil, n)
+		if err != nil {
+			return err
+		}
+		_, _ = h.Write(append(spec, '\n'))
+		return nil
+	}
+	for _, e := range distinct(&ch.Client) {
+		if !guards(e) {
+			continue
+		}
+		if err := add(v1alpha1.KindPolicy, e.Policy); err != nil {
+			return digest, err
+		}
+		if p, ok := b.b.Policy(e.Policy); ok && e.Type == v1alpha1.PolicyTypePlugin {
+			if err := add(v1alpha1.KindPlugin, p.Spec.Plugin); err != nil {
+				return digest, err
+			}
+		}
+	}
+	h.Sum(digest[:0])
+	return digest, nil
+}
+
+// guards reports whether the Policy of e is a guardrail
+// (docs/architecture/06-ai-llm-gateway.md "Guardrails").
+func guards(e hub.Entry) bool {
+	return e.Type == v1alpha1.PolicyTypeAIGuardrail || e.Type == v1alpha1.PolicyTypePlugin && e.Class == phase.ClassValidation
+}
+
+// cachesLeg reports whether the Semantic Cache of ch keeps what the provider has sent,
+// and not what the client gets of it: a Policy that is no guardrail may change the body
+// of an answer, a transform.response, an auth.jwt-sign or the onChunk Phase of a
+// Plugin, and it runs again on what the cache answers with.
+func (b *build) cachesLeg(ch *hub.Chain) bool {
+	return holds(ch, v1alpha1.PolicyTypeAISemanticCache) && slices.ContainsFunc(distinct(&ch.Client), func(e hub.Entry) bool {
+		if guards(e) {
+			return false
+		}
+		a := b.attachmentOf(e)
+		return a != nil && a.readsResponse || e.Type == v1alpha1.PolicyTypePlugin && e.Phases.Has(phase.OnChunk)
+	})
 }
 
 // policyAccounts compiles the AIProviders that the Policies of an AI Route call
@@ -181,6 +267,7 @@ func (b *build) openModels() error {
 		spans:    map[*modelcall.Model]*genai.Model{},
 		routing:  b.c.routing.NewSet(),
 		accounts: map[string]*account{}, models: map[string]*modelcall.Model{}, upstreams: map[string]*ai.Upstream{},
+		guards: map[string][sha256.Size]byte{},
 	}
 	b.opened.models = append(b.opened.models, b.ai.routing)
 	if b.ai.env.Random == nil {
@@ -454,6 +541,8 @@ func (b *build) modelOptions(rt *v1alpha1.Route) ai.Options {
 		HoldStreams:   needs.ResponseGate,
 		HoldDocuments: needs.DocumentGate || b.gatesResponse(ch),
 		Chunks:        needs.Chunks,
+		Rewritten:     b.cachesLeg(ch),
+		Guards:        b.ai.guards[rt.Metadata.Name],
 	}
 }
 

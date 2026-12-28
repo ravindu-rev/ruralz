@@ -4,8 +4,7 @@
 package compile
 
 import (
-	"time"
-
+	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -16,10 +15,9 @@ import (
 // (docs/architecture/06-ai-llm-gateway.md "Semantic Cache"): for each
 // ai.semantic-cache Policy, one for every AIModel that the Route's ai
 // Upstream serves, by the provider, the model and the dimensions of the
-// Policy's embedding, with the AIModel's ttl. An AIModel that sets not both
-// parameters of cache.semantic is never cached and has none. The State
-// Store's driver learns of them as its handle is acquired, so before the
-// snapshot serves.
+// Policy's embedding, with the AIModel's ttl. An AIModel that is never cached
+// (modelcall.Semantic) has none. The State Store's driver learns of them as its
+// handle is acquired, so before the snapshot serves.
 func (b *build) semanticUses(rt *v1alpha1.Route, ch *hub.Chain) []statestore.SemanticUse {
 	var out []statestore.SemanticUse
 	for _, e := range distinct(&ch.Client) {
@@ -42,18 +40,18 @@ func (b *build) semanticUses(rt *v1alpha1.Route, ch *hub.Chain) []statestore.Sem
 			for _, m := range up.Spec.AI.Models {
 				r, _ := b.b.Get(hub.ID{Kind: v1alpha1.KindAIModel, Name: m.Name})
 				model, ok := hub.Object[v1alpha1.AIModel](r)
-				if !ok || model == nil || model.Spec.Cache == nil {
+				if !ok || model == nil {
 					continue
 				}
-				sem := model.Spec.Cache.Semantic
-				if sem == nil || sem.SimilarityThreshold == nil || sem.TTL == nil {
+				_, ttl, cached := modelcall.Semantic(&model.Spec)
+				if !cached {
 					continue
 				}
 				out = append(out, statestore.SemanticUse{
 					Index: statestore.SemanticIndex{
 						AIModel: m.Name, Provider: cfg.Embedding.Provider, Model: cfg.Embedding.Model, Dimensions: int(cfg.Embedding.Dimensions),
 					},
-					TTL: time.Duration(*sem.TTL),
+					TTL: ttl,
 				})
 			}
 		}

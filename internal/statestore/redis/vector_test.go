@@ -897,6 +897,107 @@ func TestCloseEndsLookups(t *testing.T) {
 	})
 }
 
+// TestCheckSemantic: whoever is about to pay for an embedding learns of a lookup
+// that is bound to fail what the lookup itself would say, at once, and it counts
+// as one, while a lookup that may be answered counts only once it is made.
+func TestCheckSemantic(t *testing.T) {
+	v := statestoretest.Embedding("v", 8)
+	// agree checks that the check and the lookup it stands for end with want.
+	agree := func(t *testing.T, f *semanticFixture, rb func() *statestore.RequestBudget, want *statestore.Error) {
+		t.Helper()
+		c := f.lookup(nil, 0)
+		counted := func() uint64 {
+			n := uint64(0)
+			for _, r := range []statestore.Result{statestore.ResultOK, statestore.ResultError, statestore.ResultTimeout, statestore.ResultSkipped} {
+				n += f.m.call(emit.StateOpSemanticGet, r)
+			}
+			return n
+		}
+		before := counted()
+		if err := f.d.CheckSemantic(t.Context(), rb(), c); err != want {
+			t.Errorf("CheckSemantic = %v, want %v", err, want)
+		}
+		if n := counted() - before; (n == 1) != (want != nil) {
+			t.Errorf("the check counted %d calls", n)
+		}
+		if c = f.lookup(v, 0); want == nil {
+			f.look(v, 0)
+			return
+		}
+		if f.d.Read(t.Context(), rb(), []*statestore.Call{c}); c.Err != want || c.Elapsed != 0 {
+			t.Errorf("the lookup ends with %v after %v, want %v at once", c.Err, c.Elapsed, want)
+		}
+	}
+	onEngines(t, func(t *testing.T, id fakeIdentity) {
+		f := newSemantic(t, 8, fixtureOptions{fake: fakeOptions{identity: id}})
+		f.look(v, 0)
+		f.allLanes()
+		t.Run("a server that answers", func(t *testing.T) { agree(t, f, budget, nil) })
+		t.Run("no time left", func(t *testing.T) {
+			agree(t, f, func() *statestore.RequestBudget {
+				rb := statestore.NewRequestBudget(time.Second, 0)
+				rb.Spend(time.Second)
+				return &rb
+			}, statestore.ErrNotAttempted)
+		})
+		t.Run("an index that no snapshot uses", func(t *testing.T) {
+			other := &semanticFixture{fixture: f.fixture, key: f.key}
+			other.key.Index = semanticIndex("other", 8)
+			agree(t, other, budget, statestore.ErrFailed)
+		})
+		t.Run("an open breaker", func(t *testing.T) {
+			f.srv.inject(&fault{cmd: searchOf(id), err: "ERR injected"})
+			for i := 0; f.d.semantic.Load().single.brk.State() != breaker.Open; i++ {
+				if i > 40 {
+					t.Fatal("the breaker did not open")
+				}
+				f.read(f.lookup(v, 0))
+			}
+			agree(t, f, budget, statestore.ErrBreakerOpen)
+		})
+		t.Run("a closed driver", func(t *testing.T) {
+			if err := f.d.Close(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			agree(t, f, budget, statestore.ErrFailed)
+		})
+	})
+	t.Run("a server without vector search", func(t *testing.T) {
+		f := newSemantic(t, 8, fixtureOptions{fake: fakeOptions{identity: dragonflyIdentity()}})
+		waitFor(t, "the server to say so", func() bool { return f.vectorsOf().kind() == engineNone })
+		agree(t, f, budget, statestore.ErrUnsupported)
+	})
+	t.Run("a server that has not said what it offers", func(t *testing.T) {
+		f := newFixture(t, fixtureOptions{fake: fakeOptions{identity: vectorSets()}})
+		f.ready()
+		f.awaitIdle()
+		held := f.srv.inject(&fault{cmd: "INFO", hold: make(chan struct{})})
+		s := &semanticFixture{fixture: f, key: statestore.SemanticKey{Index: semanticIndex("a", 8)}}
+		f.d.SetSemantic(useOf(s.key.Index))
+		if err := f.d.CheckSemantic(t.Context(), budget(), s.lookup(nil, 0)); err != nil {
+			t.Errorf("CheckSemantic = %v, want nil: the lookup waits for the answer", err)
+		}
+		close(held.hold)
+	})
+	t.Run("an index that the server refuses", func(t *testing.T) {
+		f := newFixture(t, fixtureOptions{fake: fakeOptions{identity: valkeySearch()}})
+		f.ready()
+		f.srv.inject(&fault{cmd: "FT.CREATE", err: "ERR the maximum number of indexes is reached", times: 1})
+		s := &semanticFixture{fixture: f, key: statestore.SemanticKey{Index: semanticIndex("a", 8)}}
+		f.d.SetSemantic(useOf(s.key.Index))
+		waitFor(t, "the refusal", func() bool {
+			_, state := f.vectorsOf().view(s.key.Index.ID())
+			return state.refused
+		})
+		agree(t, s, budget, statestore.ErrFailed)
+	})
+	t.Run("no Semantic Cache in use", func(t *testing.T) {
+		f := newFixture(t, fixtureOptions{fake: fakeOptions{identity: vectorSets()}})
+		f.ready()
+		agree(t, &semanticFixture{fixture: f, key: statestore.SemanticKey{Index: semanticIndex("a", 8)}}, budget, statestore.ErrFailed)
+	})
+}
+
 // TestSemanticZones: lookups and stores of the Semantic Cache are labeled
 // with the zone of their server like every other call, also after the zone
 // map changed.

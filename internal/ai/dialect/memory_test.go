@@ -53,6 +53,7 @@ func TestSizes(t *testing.T) {
 		{reflect.TypeFor[capField](), capFieldSize},
 		{reflect.TypeFor[beta](), betaSize},
 		{reflect.TypeFor[edit](), editSize},
+		{reflect.TypeFor[stretch](), stretchSize},
 		{reflect.TypeFor[Replacement](), replacementSize},
 		{reflect.TypeFor[textRange](), rangeSize},
 		{reflect.TypeFor[[]byte](), sliceSize},
@@ -67,6 +68,7 @@ func TestSizes(t *testing.T) {
 		{reflect.TypeFor[openCall](), openCallSize},
 		{reflect.TypeFor[openRun](), openRunSize},
 		{reflect.TypeFor[callDelta](), callDeltaSize},
+		{reflect.TypeFor[node](), nodeSize},
 	} {
 		if got := int(c.of.Size()); got > c.size || strconv.IntSize == 64 && got != c.size {
 			t.Errorf("%s takes %d bytes, and the budget counts %d", c.of, got, c.size)

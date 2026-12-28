@@ -49,6 +49,9 @@ type embeddings struct {
 	// dimensions is the length of a vector, or 0 for that of the model.
 	dimensions int64
 	base64     bool
+	// whole asks a provider that would embed no more than the start of a text which
+	// is too long for its model to refuse it instead, as the others do.
+	whole bool
 }
 
 // embedText is one text to embed: a string, or a JSON string of a body.
@@ -161,7 +164,8 @@ func (f *form) embeddings() embeddings {
 // call makes c the call that asks for the embeddings at to, an operation of the
 // dialect
 // (https://docs.mistral.ai/openapi.yaml,
-// https://docs.ollama.com/api/openai-compatibility,
+// https://docs.ollama.com/api/openai-compatibility, and for whole texts
+// https://docs.ollama.com/api/embed,
 // https://ai.google.dev/api/embeddings#v1beta.models.embedContent, and for
 // several texts https://ai.google.dev/api/embeddings#v1beta.models.batchEmbedContents).
 func (e *embeddings) call(to Endpoint, a Attempt, c *Call) (err error) {
@@ -178,6 +182,21 @@ func (e *embeddings) call(to Endpoint, a Attempt, c *Call) (err error) {
 		})
 	}
 	switch to.Dialect {
+	case v1alpha1.AIDialectOllama:
+		if e.whole {
+			// Its surface in the format of OpenAI cuts a text without a word.
+			to.API = APIOllama
+			write = func(w *writer) {
+				w.object(func() {
+					w.field("model").string(a.Model)
+					e.together(w.field("input"))
+					w.field("truncate").bool(false)
+					if e.dimensions != 0 {
+						w.field("dimensions").int(e.dimensions)
+					}
+				})
+			}
+		}
 	case v1alpha1.AIDialectGemini:
 		// The answer for one text says what that has used, and the one for a batch
 		// says nothing of it.
@@ -199,7 +218,7 @@ func (e *embeddings) call(to Endpoint, a Attempt, c *Call) (err error) {
 		}
 	default:
 	}
-	c.Path, c.Format.base64 = to.Path(a.Model), e.base64
+	c.Path, c.Format.API, c.Format.base64 = to.Path(a.Model), to.API, e.base64
 	if c.Body, err = written(nil, a.MaxBody, write); err != nil {
 		return err
 	}
@@ -233,9 +252,19 @@ func (e *embeddings) contents(w *writer, model string, batch bool) {
 						w.object(func() { t.write(w.field("text")) })
 					})
 				})
-				if e.dimensions != 0 {
-					w.field("outputDimensionality").int(e.dimensions)
+				dimensions := func() {
+					if e.dimensions != 0 {
+						w.field("outputDimensionality").int(e.dimensions)
+					}
 				}
+				if !e.whole {
+					dimensions()
+					return
+				}
+				w.field("embedContentConfig").object(func() {
+					w.field("autoTruncate").bool(false)
+					dimensions()
+				})
 			})
 			if w.err != nil {
 				return
@@ -251,7 +280,10 @@ func (e *embeddings) contents(w *writer, model string, batch bool) {
 
 // EmbeddingsCall returns the call that asks the provider of a for the vectors
 // of texts, each of so many dimensions, or as many as the model has where that
-// is 0. Format.Vectors reads the answer. The error is a Refusal for a dialect
+// is 0. Format.Vectors reads the answer. A text that is longer than the model reads
+// has none: the provider answers with a failure, of the class FailureContextWindow
+// where it says why, since the vector of the start of a text would be that of any
+// other text which starts so. The error is a Refusal for a dialect
 // without embeddings, for more than 2,048 texts and for a number of dimensions
 // that is none, and a SizeError as that of Request.Call is. Beside the body,
 // which takes its own length at once, a call takes a few KiB.
@@ -270,7 +302,7 @@ func EmbeddingsCall(a Attempt, texts []string, dimensions int64) (*Call, error) 
 		Method: to.Method(), Header: translatedHeader(to, http.Header{}, nil),
 		Format: Format{Dialect: to.Dialect, API: to.API, Operation: to.Operation, model: a.Model},
 	}
-	e := embeddings{texts: texts, dimensions: dimensions}
+	e := embeddings{texts: texts, dimensions: dimensions, whole: true}
 	if err := e.call(to, a, c); err != nil {
 		return nil, err
 	}

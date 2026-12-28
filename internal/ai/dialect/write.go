@@ -5,6 +5,7 @@ package dialect
 
 import (
 	"errors"
+	"iter"
 	"strconv"
 	"unicode/utf8"
 
@@ -214,26 +215,39 @@ func (w *writer) condense(v []byte) {
 // condensed puts the JSON text v without the space between its tokens where the
 // writer is, escaped if that is in a string.
 func (w *writer) condensed(v []byte, escaped bool) {
-	quoted, from := false, 0
-	for at := 0; at <= len(v) && w.err == nil; at++ {
-		if at < len(v) {
-			switch c := v[at]; {
-			case quoted && c == '\\':
-				at++
-				continue
-			case c == '"':
-				quoted = !quoted
-				continue
-			case quoted || !isSpace(c):
-				continue
-			}
+	for run := range runs(v) {
+		if w.err != nil {
+			return
 		}
-		if run := v[from:at]; escaped {
+		if escaped {
 			w.escaped(run)
 		} else {
 			put(w, run)
 		}
-		from = at + 1
+	}
+}
+
+// runs yields the JSON text v without the space between its tokens, which is all of
+// it at once where there is none.
+func runs(v []byte) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		quoted, from := false, 0
+		for at := 0; at < len(v); at++ {
+			switch c := v[at]; {
+			case quoted && c == '\\':
+				at++
+			case c == '"':
+				quoted = !quoted
+			case !quoted && isSpace(c):
+				if at > from && !yield(v[from:at]) {
+					return
+				}
+				from = at + 1
+			}
+		}
+		if from < len(v) {
+			yield(v[from:])
+		}
 	}
 }
 

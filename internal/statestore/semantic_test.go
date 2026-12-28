@@ -4,6 +4,7 @@
 package statestore
 
 import (
+	"context"
 	"encoding/hex"
 	"math"
 	"testing"
@@ -305,6 +306,33 @@ func TestAdmitSemantic(t *testing.T) {
 		a := &admitter{admit: admit}
 		if got := AdmitSemantic(a, st); got != admit || a.key != &st.Key || a.n != st.Size() {
 			t.Errorf("AdmitSemantic() = %v for %d bytes, want %v for %d", got, a.n, admit, st.Size())
+		}
+	}
+}
+
+// checker is a Store that knows what becomes of a lookup.
+type checker struct {
+	Store
+	c   *Call
+	err *Error
+}
+
+func (k *checker) CheckSemantic(_ context.Context, _ *RequestBudget, c *Call) *Error {
+	k.c = c
+	return k.err
+}
+
+// TestCheckSemantic checks that a Store is asked about the lookup itself, and
+// that one that knows nothing of it beforehand stands in no lookup's way.
+func TestCheckSemantic(t *testing.T) {
+	c := &Call{Kind: OpSemanticGet, Semantic: &SemanticLookup{Key: SemanticKey{Index: testIndex(2)}}}
+	if err := CheckSemantic(t.Context(), plainStore{}, nil, c); err != nil {
+		t.Errorf("CheckSemantic() = %v of a Store that cannot tell", err)
+	}
+	for _, want := range []*Error{nil, ErrUnsupported} {
+		k := &checker{err: want}
+		if err := CheckSemantic(t.Context(), k, nil, c); err != want || k.c != c {
+			t.Errorf("CheckSemantic() = %v for %p, want %v for %p", err, k.c, want, c)
 		}
 	}
 }

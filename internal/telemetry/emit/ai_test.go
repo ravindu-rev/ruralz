@@ -34,7 +34,7 @@ func TestAILabelIndexes(t *testing.T) {
 		{catalog.AIBudgetDecisionsTotal, "result", "reserved denied no_quota fail_closed fail_open", []int{AIBudgetReserved, AIBudgetDenied, AIBudgetNoQuota, AIBudgetFailClosed, AIBudgetFailOpen}, NumAIBudgetResults},
 		{catalog.AIUsageMissingTotal, "reason", "disconnect interrupted none_reported abandoned oversized", []int{AIUsageDisconnect, AIUsageInterrupted, AIUsageNoneReported, AIUsageAbandoned, AIUsageOversized}, NumAIUsageMissingReasons},
 		{catalog.AISemanticCacheRequestsTotal, "result", "hit miss bypass", []int{AICacheHit, AICacheMiss, AICacheBypass}, NumAICacheResults},
-		{catalog.AISemanticCacheStoreSkippedTotal, "reason", "error truncated blocked size_limit cap memory queue_full", []int{AISkipError, AISkipTruncated, AISkipBlocked, AISkipSizeLimit, AISkipCap, AISkipMemory, AISkipQueueFull}, NumAISkipReasons},
+		{catalog.AISemanticCacheStoreSkippedTotal, "reason", "error truncated blocked size_limit buffer_budget cap memory queue_full", []int{AISkipError, AISkipTruncated, AISkipBlocked, AISkipSizeLimit, AISkipBufferBudget, AISkipCap, AISkipMemory, AISkipQueueFull}, NumAISkipReasons},
 		{catalog.AIGuardrailDecisionsTotal, "action", "block redact flag", []int{AIGuardrailBlock, AIGuardrailRedact, AIGuardrailFlag}, NumAIGuardrailActions},
 	} {
 		t.Run(tt.family+"/"+tt.label, func(t *testing.T) {

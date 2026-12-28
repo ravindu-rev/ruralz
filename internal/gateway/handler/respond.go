@@ -331,7 +331,7 @@ func (st *state) readyBuffer() {
 }
 
 // copyBody copies an Upstream body to the client as it arrives, through
-// the CopyBufferBytes buffer, feeding every Response Cache tee the bytes it
+// the CopyBufferBytes buffer, feeding the tee of every cache the bytes it
 // writes and completing them at the body's end; it flushes after every
 // Upstream read when flush is set (no Content-Length). It reports whether the
 // whole body was written. A failed Upstream read after commit ends the

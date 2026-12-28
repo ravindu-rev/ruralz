@@ -129,16 +129,17 @@ func TestAppendModels(t *testing.T) {
 }
 
 // TestEmbeddingsCall: the Node asks for the vectors of its own texts in the
-// format of every dialect.
+// format of every dialect, and no provider may embed the start of a text for all of
+// it.
 func TestEmbeddingsCall(t *testing.T) {
 	for _, to := range targets() {
 		a := Attempt{Provider: &v1alpha1.AIProviderSpec{Dialect: to.dialect}, Model: "embed-7"}
 		c, err := EmbeddingsCall(a, []string{"Hi", `say "x"`}, 256)
 		want := map[v1alpha1.AIDialect]string{
 			v1alpha1.AIDialectOpenAI:  `/v1/embeddings {"model":"embed-7","input":["Hi","say \"x\""],"dimensions":256}`,
-			v1alpha1.AIDialectGemini:  `/v1beta/models/embed-7:batchEmbedContents {"requests":[{"model":"models/embed-7","content":{"parts":[{"text":"Hi"}]},"outputDimensionality":256},{"model":"models/embed-7","content":{"parts":[{"text":"say \"x\""}]},"outputDimensionality":256}]}`,
+			v1alpha1.AIDialectGemini:  `/v1beta/models/embed-7:batchEmbedContents {"requests":[{"model":"models/embed-7","content":{"parts":[{"text":"Hi"}]},"embedContentConfig":{"autoTruncate":false,"outputDimensionality":256}},{"model":"models/embed-7","content":{"parts":[{"text":"say \"x\""}]},"embedContentConfig":{"autoTruncate":false,"outputDimensionality":256}}]}`,
 			v1alpha1.AIDialectMistral: `/v1/embeddings {"model":"embed-7","input":["Hi","say \"x\""],"encoding_format":"float","output_dimension":256}`,
-			v1alpha1.AIDialectOllama:  `/v1/embeddings {"model":"embed-7","input":["Hi","say \"x\""],"dimensions":256}`,
+			v1alpha1.AIDialectOllama:  `/api/embed {"model":"embed-7","input":["Hi","say \"x\""],"truncate":false,"dimensions":256}`,
 		}[to.dialect]
 		var refusal *Refusal
 		if want == "" {
@@ -157,7 +158,7 @@ func TestEmbeddingsCall(t *testing.T) {
 		}
 		if to.dialect == v1alpha1.AIDialectGemini {
 			// Only the answer for one text says what it has used.
-			want := `/v1beta/models/embed-7:embedContent {"model":"models/embed-7","content":{"parts":[{"text":"Hi"}]}}`
+			want := `/v1beta/models/embed-7:embedContent {"model":"models/embed-7","content":{"parts":[{"text":"Hi"}]},"embedContentConfig":{"autoTruncate":false}}`
 			if got := c.Path + " " + string(c.Body); got != want {
 				t.Errorf("%s: for one text %s\nwant %s", to.dialect, got, want)
 			}

@@ -298,6 +298,7 @@ A sampled request has a server span `<method> <route>` (`_OTHER` for methods out
 - A mirror leg creates no span: its copy carries the trace context fields the primary attempt sent, so the mirror Upstream's spans join the trace under that attempt's `ruralz.upstream.<name>` span.
 - A string attribute holds at most 256 bytes of UTF-8 (target): a longer value is cut, and bytes that are not UTF-8 read U+FFFD, so no client's header keeps the spans of its batch from the collector. An attribute that is a list holds at most 32 such strings (target), the first ones. Captured AI content has a limit of its own ([Content capture](#content-capture)).
 - State Store calls are attributes of the calling Filter's span; a shared round trip is recorded on the first Filter's span and named by the others in `ruralz.state.batch`.
+- The span of an `ai.semantic-cache` Policy in `onRequestBody`, Planned (M3: AI gateway), says in `ruralz.semantic_cache.result` whether the request is a hit, a miss or a bypass, and in `ruralz.semantic_cache.reason` why it [bypasses the cache](06-ai-llm-gateway.md#requests-that-bypass-the-semantic-cache) or why the entry found does not serve it. It says nothing of the question.
 
 *Figure 2: the 15 Ruralz spans of one sampled request to the Configuration model's `orders-summary` Route, which aggregates two Upstreams.*
 
@@ -389,7 +390,7 @@ The request goroutine evaluates `when` and copies every field, truncated, into a
 | `consumer`, `tier`, `auth_method` | When authenticated |
 | `upstream`, `endpoint`, `attempts` | Last upstream leg; for a composition, the last step in list order that ran. A WebSocket session that found its [shared connection](07-multi-protocol.md#shared-connections) open records one attempt, which no attempt metric or span has |
 | `short_circuit`, `failure_modes` | Policy and Phase that responded (among composition steps, the first in request order); undecided Policies with `failureMode` applied, upstream-leg Policies included, at most 8 (target), a longer list flagged in `truncated` |
-| `cache` | Response Cache or Semantic Cache result the cache Policy recorded: for `cache`, the `result` of `ruralz_cache_requests_total`; empty when none ran, and for a method other than GET and HEAD |
+| `cache` | Response Cache or Semantic Cache result the cache Policy recorded: for `cache`, the `result` of `ruralz_cache_requests_total`, empty for a method other than GET and HEAD; for `ai.semantic-cache`, Planned (M3: AI gateway), that of `ruralz_ai_semantic_cache_requests_total`; empty when none ran |
 | `messages_in`, `messages_out` | Messages of a session or stream that came from the client and that came for it, those a Policy took out included; absent for an event stream no `onChunk` Policy reads, whose events the Node never tells apart |
 | `ai` | A list with one object per model call ([Usage in the access log](#usage-in-the-access-log)), each at most 1 KiB (target); Planned (M3: AI gateway) |
 
@@ -466,7 +467,7 @@ The telemetry backend then holds personal data that clients put into prompts, in
 | `ruralz_ai_usage_missing_total` | Counter | requests | `provider`, `model`, `reason` | disconnect, interrupted, none_reported, abandoned, oversized |
 | `ruralz_ai_estimate_error_ratio` | Histogram, ratio | ratio | `provider`, `model` | Estimate divided by actual input |
 | `ruralz_ai_semantic_cache_requests_total` | Counter | requests | `route`, `result` | hit, miss, bypass |
-| `ruralz_ai_semantic_cache_store_skipped_total` | Counter | stores | `route`, `reason` | error, truncated, blocked, size_limit, cap, memory, queue_full; memory covers the memory and store-rate rules, and `RuralzAISemanticCacheMemory`, Planned (M3: AI gateway), tickets on it |
+| `ruralz_ai_semantic_cache_store_skipped_total` | Counter | stores | `route`, `reason` | error, truncated, blocked, size_limit, buffer_budget, cap, memory, queue_full; memory covers the memory and store-rate rules, and `RuralzAISemanticCacheMemory`, Planned (M3: AI gateway), tickets on it |
 | `ruralz_ai_guardrail_decisions_total` | Counter | decisions | `policy`, `phase`, `action` | block, redact, flag |
 | `ruralz_ai_cache_markers_dropped_total` | Counter | markers | `aimodel`, `provider`, `model` | Prompt Cache markers lost |
 
@@ -477,6 +478,7 @@ The telemetry backend then holds personal data that clients put into prompts, in
 - **Settlement.** Each attempt counts once, by the [settlement](06-ai-llm-gateway.md#settlement) of its usage record: in `ruralz_ai_settlements_total`, in `ruralz_ai_usage_missing_total`, or in `ruralz_ai_failed_attempts_total` when it got an error status or never reached the provider. One that Provider Fallback abandoned counts in `ruralz_ai_abandoned_attempts_total` too. What an attempt used, cost and took is counted with its settlement, as the next attempt begins or the call is over, so the tokens of a stream show at its end. `ruralz_ai_estimate_error_ratio` divides the input tokens that the Node estimated by those that the provider reported, the ones of its Prompt Cache included.
 - **Guardrails.** `action` says what has become of what an `ai.guardrail` Policy has found, not what its config asks for: `block` where the message has ended, `redact` where a marker has taken the place of a match, and `flag` where it has gone on ([Guardrail failures and decisions](06-ai-llm-gateway.md#guardrail-failures-and-decisions)). A Policy counts each action once for a request, an answer or a stream. At `debug` the process log has a line `guardrail decided` for each, with the Policy, the Phase, the action, the detectors and the classes of uninspected input.
 - **Calls of Policies.** A cache embedding and a moderation call carry the `route` of their request and an empty `aimodel`. They record tokens, cost or a missing price, duration and settlement. A moderation endpoint reports no tokens, so a call it answered counts as settled.
+- **Semantic Cache.** Each request for an answer of a model that reaches an `ai.semantic-cache` Policy counts once in `ruralz_ai_semantic_cache_requests_total`, whatever becomes of it then. Each miss ends as a store that the post-commit queue takes, or as one count of `ruralz_ai_semantic_cache_store_skipped_total` with the [reason](06-ai-llm-gateway.md#answers-that-the-semantic-cache-does-not-keep); a store from the queue that meets a cap in the State Store counts as `cap`. At `debug` the process log has a line `semantic cache decided` for each request, with the Policy, the result and its reason, and a line `semantic cache store skipped` for each answer that is not stored.
 
 ### Usage in the access log
 
@@ -761,17 +763,17 @@ The table counts the worst case of one Revision (hypothesis):
 - 50 `AIModel`s of two candidates with a price, no model twice, and four Tiers;
 - 300 Policy and Phase pairs: 50 `plugin` Policies in one Phase, and 25 Policies each of `auth.jwt`, `ratelimit`, `quota`, `ai.token-budget` and `ai.guardrail` in every Phase of their type.
 
-It is about 73,300 series per Node (hypothesis):
+It is about 73,400 series per Node (hypothesis):
 
 | Families | Series |
 |---|---|
 | Route duration histogram; Route status counter | 16,000; 5,000 (hypothesis) |
 | Filter, upstream attempt, Plugin and AI histograms | 4,800; 4,800; 2,400; 6,400 (hypothesis) |
 | AI token and cost counters at their limits; other AI counters | 12,000; 2,250 (hypothesis) |
-| Cache counters; Plugin guest events; guest logs | 5,000; 800; 150 (hypothesis) |
+| Cache counters; Plugin guest events; guest logs | 5,100; 800; 150 (hypothesis) |
 | Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 8,100; 2,775; 2,800 (hypothesis) |
 
-With the Route histogram at its limit it is about 89,300 (hypothesis): about 8.9 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
+With the Route histogram at its limit it is about 89,400 (hypothesis): about 8.9 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
 
 ## Open questions
 

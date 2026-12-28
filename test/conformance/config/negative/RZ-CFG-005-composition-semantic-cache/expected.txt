@@ -1,0 +1,1 @@
+ruralz.yaml:55:7 error RZ-CFG-005 Route/digest spec.policies[name=semantic-cache]: Policy "semantic-cache" (ai.semantic-cache) reads the one decoded request of its Route, and a composition sends one per ai step

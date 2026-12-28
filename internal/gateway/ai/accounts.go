@@ -331,8 +331,7 @@ func (a *Accounts) fetch(ctx context.Context, to *Account, made *dialect.Call, x
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drainBytes))
-		return nil, usage.SettlementFailed, &unanswered{text: fmt.Sprintf("it answered with the status %d", resp.StatusCode)}
+		return nil, usage.SettlementFailed, rejected(resp, made.Format, x)
 	}
 	answer, err := body.ReadGate(ctx, resp.Body, resp.ContentLength, a.limits.ResponseBody, a.budget, x.Stripe())
 	switch {
@@ -342,6 +341,24 @@ func (a *Accounts) fetch(ctx context.Context, to *Account, made *dialect.Call, x
 		return nil, usage.SettlementInterrupted, err
 	}
 	return answer, "", nil
+}
+
+// rejected returns the error of an answer with an error status. What the provider
+// says is read for one thing alone, whether a text is too long for the model, and
+// where there is no room to read it, that stays unknown.
+func rejected(resp *http.Response, f dialect.Format, x filter.Exchange) error {
+	e := &unanswered{text: fmt.Sprintf("it answered with the status %d", resp.StatusCode)}
+	if x.Reserve(drainBytes+classifyRoom) != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drainBytes))
+		return e
+	}
+	defer x.Release(drainBytes + classifyRoom)
+	text := make([]byte, drainBytes)
+	n, _ := io.ReadFull(resp.Body, text)
+	if f.Classify(resp.StatusCode, resp.Header, text[:n]).Class == dialect.FailureContextWindow {
+		e.err = modelcall.ErrTooLong
+	}
+	return e
 }
 
 // errNoAccount reports a call of an AIProvider that the snapshot was not told of.

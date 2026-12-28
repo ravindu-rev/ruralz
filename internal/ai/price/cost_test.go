@@ -130,6 +130,33 @@ func TestCostMicros(t *testing.T) {
 	}
 }
 
+// TestMicrosCost: millionths that something keeps are the exact amount
+// again, which adds to other costs and counts as the same millionths.
+func TestMicrosCost(t *testing.T) {
+	for _, tt := range []struct {
+		in   Micros
+		want string
+	}{
+		{-1, "0"},
+		{0, "0"},
+		{1, "0.000001"},
+		{37_500, "0.0375"},
+		{12_000_000, "12"},
+		{MaxAmount, "9007199254.740991"},
+	} {
+		c := tt.in.Cost()
+		if got := c.String(); got != tt.want {
+			t.Errorf("%d millionths are %s, want %s", tt.in, got, tt.want)
+		}
+		if got := c.Micros(); got != max(tt.in, 0) {
+			t.Errorf("%d millionths are a cost of %d millionths", tt.in, got)
+		}
+		if got, want := c.Add(cost(t, "0.0000001")).Cmp(c), 1; got != want {
+			t.Errorf("%d millionths and a tenth of one compare as %d with them, want %d", tt.in, got, want)
+		}
+	}
+}
+
 // TestCostFixed: a counter adds a cost up as whole millionths and a rest of
 // 10^-18, exactly for every cost that prices of at most 12 decimals give,
 // and never as more than a budget can hold.

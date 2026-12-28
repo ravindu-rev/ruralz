@@ -39,18 +39,18 @@ type meteredNode struct {
 	registry *aggregate.Registry
 }
 
-// newMeteredNode returns a Node in region, which checks in the end that no span waits for
-// a text.
-func newMeteredNode(t *testing.T, region string) *meteredNode {
+// newMeteredNode returns a Node in region, with what edit makes of its parts, which checks
+// in the end that no span waits for a text.
+func newMeteredNode(t *testing.T, region string, edit ...func(*compile.Deps)) *meteredNode {
 	t.Helper()
 	m := &meteredNode{}
-	m.modelNode = newModelNode(t, region, func(d *compile.Deps) {
+	m.modelNode = newModelNode(t, region, append(edit, func(d *compile.Deps) {
 		r, err := aggregate.New(aggregate.Options{Clock: d.Clock, Stripes: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
 		m.registry, d.Meter = r, r
-	})
+	})...)
 	m.gateway = "telemetry: {traceSampling: 1}"
 	t.Cleanup(func() {
 		for _, s := range m.tracer.Spans("") {

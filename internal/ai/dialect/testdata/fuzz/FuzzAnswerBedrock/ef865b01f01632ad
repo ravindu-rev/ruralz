@@ -1,0 +1,4 @@
+go test fuzz v1
+byte('\x14')
+uint16(116)
+[]byte("{\"output\":{\"message\":{\"role\":\"0\",\"content\":[{\"citationsContent\":{\"content\":[{\"0000\":\"0\"},{\"0000\":\"0\"}]}}]}},\"stopReason\":\"0\"}")

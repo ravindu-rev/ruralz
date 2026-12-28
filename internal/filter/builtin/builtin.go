@@ -39,6 +39,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/ai/guardrail"
 	"github.com/ravindu-rev/ruralz/internal/filter/ai/mcp"
+	"github.com/ravindu-rev/ruralz/internal/filter/ai/semanticcache"
 	"github.com/ravindu-rev/ruralz/internal/filter/ai/tokenbudget"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/apikey"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/basic"
@@ -79,7 +80,7 @@ type CounterFunc func(name string, values ...string) (emit.Counter, error)
 type Options struct {
 	// Clock is the clock of every Component and Factory: JWKS refreshes,
 	// token lifetimes, throttle and rate-limit buckets, cache holds and
-	// leases, GeoIP database polls; nil uses clock.Real().
+	// leases, embedding calls, GeoIP database polls; nil uses clock.Real().
 	Clock clock.Clock
 	// Logger receives the Components' logs (JWKS and token fetch failures
 	// and recoveries, failed revalidation jobs, cache bypasses, GeoIP
@@ -243,6 +244,7 @@ func New(o Options) (*filter.Registry, error) {
 		v1alpha1.PolicyTypeAIMCP:                mcp.Factory{},
 		v1alpha1.PolicyTypeAITokenBudget:        tokenbudget.Factory{},
 		v1alpha1.PolicyTypeAIGuardrail:          guardrail.Factory{},
+		v1alpha1.PolicyTypeAISemanticCache:      semanticcache.NewFactory(semanticcache.Options{Clock: o.Clock, Logger: o.Logger}),
 	}
 	if o.OnCollect != nil {
 		o.OnCollect(plugins.PublishMetrics)

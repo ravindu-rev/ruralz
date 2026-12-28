@@ -920,7 +920,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_semantic_cache_store_sk
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_guardrail_decisions_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_cache_markers_dropped_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 3030 start=0s
+ruralz_telemetry_series{state="live"} 3032 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s
@@ -1060,6 +1060,7 @@ ruralz_ai_semantic_cache_store_skipped_total{reason="error",route="_overflow"} 0
 ruralz_ai_semantic_cache_store_skipped_total{reason="truncated",route="_overflow"} 0 start=0s
 ruralz_ai_semantic_cache_store_skipped_total{reason="blocked",route="_overflow"} 0 start=0s
 ruralz_ai_semantic_cache_store_skipped_total{reason="size_limit",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="buffer_budget",route="_overflow"} 0 start=0s
 ruralz_ai_semantic_cache_store_skipped_total{reason="cap",route="_overflow"} 0 start=0s
 ruralz_ai_semantic_cache_store_skipped_total{reason="memory",route="_overflow"} 0 start=0s
 ruralz_ai_semantic_cache_store_skipped_total{reason="queue_full",route="_overflow"} 0 start=0s
@@ -1067,6 +1068,7 @@ ruralz_ai_semantic_cache_store_skipped_total{reason="error",route="users"} 0 sta
 ruralz_ai_semantic_cache_store_skipped_total{reason="truncated",route="users"} 1 start=0s
 ruralz_ai_semantic_cache_store_skipped_total{reason="blocked",route="users"} 0 start=0s
 ruralz_ai_semantic_cache_store_skipped_total{reason="size_limit",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="buffer_budget",route="users"} 0 start=0s
 ruralz_ai_semantic_cache_store_skipped_total{reason="cap",route="users"} 0 start=0s
 ruralz_ai_semantic_cache_store_skipped_total{reason="memory",route="users"} 0 start=0s
 ruralz_ai_semantic_cache_store_skipped_total{reason="queue_full",route="users"} 0 start=0s

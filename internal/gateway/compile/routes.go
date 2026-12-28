@@ -242,10 +242,12 @@ func (b *build) boundListeners(rt *v1alpha1.Route) []string {
 // transform.response whose config or when reads the body, for an
 // auth.jwt-sign Policy, which signs into it, and for an ai.guardrail that
 // checks a stream whole; one that checks it event by event gates only a
-// response that is none. It is teed for a cache Policy's store. An event
-// stream is read event by event when a Policy of the client leg or of an
-// Upstream leg subscribes to onChunk. The Upstreams are asked for a response
-// the Node can read when a Policy on either leg reads its events or its body.
+// response that is none. It is teed for a cache Policy's store, and for that
+// of an ai.semantic-cache which keeps what the provider has sent
+// (cachesLeg). An event stream is read event by event when a Policy of the
+// client leg or of an Upstream leg subscribes to onChunk. The Upstreams are
+// asked for a response the Node can read when a Policy on either leg reads its
+// events or its body.
 func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 	n := snapshot.BodyNeeds{RequestGate: gate}
 	if ch == nil {
@@ -261,6 +263,7 @@ func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 		n.DocumentGate = n.DocumentGate || a.readsDocuments
 		n.ResponseTee = n.ResponseTee || e.Type == v1alpha1.PolicyTypeCache
 	}
+	n.ResponseTee = n.ResponseTee || b.cachesLeg(ch)
 	n.Chunks = len(ch.Client[phase.OnChunk]) > 0
 	for i := range ch.Legs {
 		for _, e := range distinct(&ch.Legs[i].Phases) {

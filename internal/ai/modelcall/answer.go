@@ -82,10 +82,7 @@ func readerNotes(n int) int64 { return min(16*int64(n), readerRoom) }
 // (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic").
 func (c *Call) Answer(ctx context.Context, x filter.Exchange) (*Answer, error) {
 	m := x.Message()
-	switch {
-	case c.request == nil || c.passing || c.endpoint.Operation != dialect.OpGenerate:
-		return nil, nil
-	case m.Generated() || m.Status() < http.StatusOK || m.Status() >= http.StatusMultipleChoices:
+	if c.passing || !c.fromModel(m) {
 		return nil, nil
 	}
 	body, err := m.Body(ctx)
@@ -108,6 +105,13 @@ func (c *Call) Answer(ctx context.Context, x filter.Exchange) (*Answer, error) {
 	}
 	c.answer = a
 	return a, nil
+}
+
+// fromModel reports whether m is an answer that a model has written, now or for an
+// entry of the Semantic Cache.
+func (c *Call) fromModel(m filter.Message) bool {
+	return c.decoded && c.endpoint.Operation == dialect.OpGenerate &&
+		!m.Generated() && m.Status() >= http.StatusOK && m.Status() < http.StatusMultipleChoices
 }
 
 // read reads the texts, which may take limit, with memory from the budget.

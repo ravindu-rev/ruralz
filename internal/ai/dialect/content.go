@@ -140,6 +140,9 @@ type Part struct {
 	// events of Responses that end an item do. A count of the output leaves
 	// it out; a guardrail has to read it like any other.
 	Repeat bool
+	// Source marks text that a message holds for the model to read and that its
+	// author has not said: a document or a search result, with its title.
+	Source bool
 	// Echo marks what an answer gives back of its own request, as Responses
 	// does with the instructions and the tools. The client wrote it and no
 	// model, so a rule about output does not apply to it.

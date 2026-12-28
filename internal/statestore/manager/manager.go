@@ -407,6 +407,7 @@ type view struct {
 var (
 	_ statestore.Store            = (*view)(nil)
 	_ statestore.SemanticAdmitter = (*view)(nil)
+	_ statestore.SemanticChecker  = (*view)(nil)
 )
 
 // Consume adopts the snapshot's zone map, then runs the serving driver's
@@ -452,6 +453,16 @@ func (v *view) AdmitStoreBytes(key statestore.CacheKey, n int) bool {
 func (v *view) AdmitSemanticBytes(key *statestore.SemanticKey, n int) bool {
 	a, ok := v.e.gen.Load().driver.(statestore.SemanticAdmitter)
 	return !ok || a.AdmitSemanticBytes(key, n)
+}
+
+// CheckSemantic runs the serving driver's CheckSemantic, held as for the
+// lookup that it stands for.
+func (v *view) CheckSemantic(ctx context.Context, rb *statestore.RequestBudget, c *statestore.Call) *statestore.Error {
+	g, held := v.e.hold()
+	if held {
+		defer g.Release() //nolint:contextcheck // A last reference starts the driver's close on a goroutine the Manager owns, which no call's context bounds.
+	}
+	return statestore.CheckSemantic(ctx, g.driver, rb, c)
 }
 
 // Supports runs the serving driver's Supports.

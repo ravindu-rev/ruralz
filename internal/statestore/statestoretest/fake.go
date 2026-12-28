@@ -273,6 +273,17 @@ func (f *Fake) semanticGet(ctx context.Context, rb *statestore.RequestBudget, c 
 	}
 }
 
+var _ statestore.SemanticChecker = (*Fake)(nil)
+
+// CheckSemantic implements statestore.SemanticChecker: the failures of a
+// lookup that Read does not attempt.
+func (f *Fake) CheckSemantic(ctx context.Context, rb *statestore.RequestBudget, c *statestore.Call) *statestore.Error {
+	if f.Semantic == nil {
+		return statestore.ErrUnsupported
+	}
+	return f.attempt(ctx, rb, c.Timeout)
+}
+
 // Write implements statestore.Store: every write applies, but one with a
 // zero timeout or an ended context, which is not attempted (RZ-STS-004),
 // every write once closed (RZ-STS-002), and a Semantic Cache store, which

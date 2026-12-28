@@ -91,6 +91,8 @@ type Call struct {
 	// to the Policies event by event.
 	answer  *Answer
 	passing bool
+	// copied is the Copy that gets what the client gets.
+	copied *Copy
 }
 
 // Decoded is what the surface decoder makes of a request

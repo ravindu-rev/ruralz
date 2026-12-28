@@ -152,16 +152,20 @@ func (d *decoder) converseBlock(typ string, v jsonval.Pos, own bool) {
 		if d.object(v) {
 			d.fields(v, converseDocumentFields)
 			d.setting(d.get(v, "format"))
-			d.text(KindOther, "name", d.get(v, "name"))
-			d.text(KindText, "context", d.get(v, "context"))
-			d.converseSource(typ, d.get(v, "source"))
+			d.sources(func() {
+				d.text(KindOther, "name", d.get(v, "name"))
+				d.text(KindText, "context", d.get(v, "context"))
+				d.converseSource(typ, d.get(v, "source"))
+			})
 		}
 	case "searchResult":
 		if d.object(v) {
 			d.fields(v, converseResultFields)
-			d.text(KindText, "source", d.get(v, "source"))
-			d.text(KindText, "title", d.get(v, "title"))
-			d.converseBlocks(d.get(v, "content"), false)
+			d.sources(func() {
+				d.text(KindText, "source", d.get(v, "source"))
+				d.text(KindText, "title", d.get(v, "title"))
+				d.converseBlocks(d.get(v, "content"), false)
+			})
 		}
 	case "toolUse":
 		if d.object(v) {
@@ -215,8 +219,18 @@ func (d *decoder) converseGuarded(v jsonval.Pos) {
 	case "text":
 		if d.object(e) {
 			d.fields(e, "text qualifiers")
-			d.text(KindText, typ, d.get(e, "text"))
-			d.setting(d.get(e, "qualifiers"))
+			// A qualifier says where the text is what the answer has to go by.
+			qualifiers, grounds := d.get(e, "qualifiers"), false
+			for _, q := range d.elements(qualifiers) {
+				grounds = grounds || d.x.Is(q, "grounding_source")
+			}
+			add := func() { d.text(KindText, typ, d.get(e, "text")) }
+			if grounds {
+				d.sources(add)
+			} else {
+				add()
+			}
+			d.setting(qualifiers)
 		}
 	case "image":
 		d.converseBlock(name, e, false)

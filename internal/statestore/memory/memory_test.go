@@ -633,6 +633,11 @@ func TestSemanticUnsupported(t *testing.T) {
 		t.Errorf("the Response Cache lookup beside it: Err %v Done %v", lookup.Err, lookup.Done)
 	}
 
+	// Whoever is about to pay for an embedding learns it before.
+	if err := statestore.CheckSemantic(t.Context(), f.d, budget(3), get); err != statestore.ErrUnsupported {
+		t.Errorf("CheckSemantic = %v, want RZ-STS-005", err)
+	}
+
 	// Alone it is no round trip at all, whatever the deadline.
 	spent := budget(3)
 	spent.Spend(time.Hour)
@@ -660,7 +665,7 @@ func TestSemanticUnsupported(t *testing.T) {
 		got  uint64
 		want uint64
 	}{
-		{"semantic_get skipped", f.m.calls[emit.StateOpSemanticGet][emit.StateResultSkipped].n[3].Load(), 3},
+		{"semantic_get skipped", f.m.calls[emit.StateOpSemanticGet][emit.StateResultSkipped].n[3].Load(), 4},
 		{"semantic_set skipped", calls(emit.StateOpSemanticSet, emit.StateResultSkipped), 2},
 		{"pipeline ok of the lookup beside", calls(emit.StateOpPipeline, emit.StateResultOK), 1},
 		{"cache_invalidate ok of the write beside", calls(emit.StateOpCacheInvalidate, emit.StateResultOK), 1},

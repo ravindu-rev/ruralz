@@ -91,13 +91,14 @@ const (
 
 // Reasons for a completion the Semantic Cache did not store, in
 // catalog.AISemanticCacheSkipReasons() order: error, truncated, blocked,
-// size_limit, cap, memory (every rule that keeps memory for other data, the
-// store rate included), queue_full.
+// size_limit, buffer_budget (that of the Node), cap, memory (every rule that
+// keeps memory for other data, the store rate included), queue_full.
 const (
 	AISkipError = iota
 	AISkipTruncated
 	AISkipBlocked
 	AISkipSizeLimit
+	AISkipBufferBudget
 	AISkipCap
 	AISkipMemory
 	AISkipQueueFull

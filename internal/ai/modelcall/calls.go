@@ -5,6 +5,7 @@ package modelcall
 
 import (
 	"context"
+	"crypto/sha256"
 	"net/http"
 	"slices"
 
@@ -36,6 +37,15 @@ type Options struct {
 	Composition bool
 	// Accounts makes the calls beside the attempts. nil makes none.
 	Accounts Accounts
+	// Rewritten reports a Policy that may change the body of an answer in onResponse
+	// or in onChunk and is none of Guards. It runs again on an answer of the Semantic
+	// Cache, so what that keeps is the answer without it (Call.Copy).
+	Rewritten bool
+	// Guards is the digest of the Policies that inspect what the model reads and
+	// writes: those of the type ai.guardrail and the plugin Policies of class
+	// validation. The Semantic Cache keeps the answers apart that different ones have
+	// let through.
+	Guards [sha256.Size]byte
 }
 
 // Calls are the model calls of one request: what filter.Exchange.Protocol
@@ -105,8 +115,17 @@ func (c *Calls) Step(name string) *Call {
 	return c.calls[i]
 }
 
+// Limits returns the limits of the Gateway that hold for the calls.
+func (c *Calls) Limits() Limits { return c.options.Limits }
+
 // Budgeted reports an ai.token-budget Policy on the Route.
 func (c *Calls) Budgeted() bool { return c.options.Budgeted }
+
+// Rewritten and Guards return those of the Options.
+func (c *Calls) Rewritten() bool { return c.options.Rewritten }
+
+// Guards returns the digest of the Policies that inspect the calls.
+func (c *Calls) Guards() [sha256.Size]byte { return c.options.Guards }
 
 // Streamed reports a request that asks for a stream, which counts toward the
 // share of long-lived operations.
@@ -226,7 +245,8 @@ func (c *Calls) Moderate(ctx context.Context, x filter.Exchange, m Moderation) (
 
 // Embed asks the provider account that e names for the vectors of the texts, one
 // for each in their order, and leaves a usage record of the call. Its errors are
-// those of Moderate.
+// those of Moderate, and match ErrTooLong where the provider refuses a text as too
+// long.
 func (c *Calls) Embed(ctx context.Context, x filter.Exchange, e Embedding) (vectors [][]float32, err error) {
 	if c.options.Accounts == nil {
 		return nil, errNoAccounts

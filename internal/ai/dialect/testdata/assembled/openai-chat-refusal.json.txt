@@ -1,0 +1,1 @@
+{"id":"chatcmpl-Bb2","object":"chat.completion","created":1790000004,"model":"gpt-6-2026-09-01","choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"I cannot help with that."},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":7,"total_tokens":16}}

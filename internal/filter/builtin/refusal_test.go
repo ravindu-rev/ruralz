@@ -130,6 +130,8 @@ func validCases() []configCase {
 		{typ: v1alpha1.PolicyTypeAIGuardrail, name: "a pattern", config: `{"detectors":[{"name":"card","pattern":"\\b\\d{13,16}\\b"}]}`},
 		{typ: v1alpha1.PolicyTypeAIGuardrail, name: "phrases to redact", config: `{"detectors":[{"name":"names","denyList":["project nightjar","é"]}],"action":"redact","streaming":"incremental"}`},
 		{typ: v1alpha1.PolicyTypeAIGuardrail, name: "a moderation, and every other field", config: `{"detectors":[{"name":"names","denyList":["x"]},{"name":"harm","moderation":{"provider":"` + aiModerator + `","model":"omni-moderation-latest","timeout":"1s"}}],"action":"flag","streaming":"buffer","allow":["by-reference","inline-media"]}`},
+		{typ: v1alpha1.PolicyTypeAISemanticCache, name: "an embedding", config: `{"embedding":{"provider":"local","model":"embed","dimensions":768}}`},
+		{typ: v1alpha1.PolicyTypeAISemanticCache, name: "every field", config: `{"key":"\"x-locale\" in request.headers ? request.headers[\"x-locale\"] : \"\"","embedding":{"provider":"local","model":"embed","dimensions":4096,"timeout":"500ms"},"chargeHits":true}`},
 	}
 }
 
@@ -300,6 +302,16 @@ func refusedCases() []configCase {
 		{v1alpha1.PolicyTypeAIGuardrail, "patterns over the limit together", `{"detectors":[{"name":"a","pattern":"(?:` + strings.Repeat("a", 33) + `){1000}"}]}`, codeCFG5},
 		{v1alpha1.PolicyTypeAIGuardrail, "a moderation without time", `{"detectors":[{"name":"a","moderation":{"provider":"` + aiModerator + `","model":"m","timeout":"0s"}}]}`, codeCFG5},
 		{v1alpha1.PolicyTypeAIGuardrail, "a moderation beside action redact", `{"detectors":[{"name":"a","moderation":{"provider":"` + aiModerator + `","model":"m"}}],"action":"redact"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAISemanticCache, "no embedding", `{}`, codeCFG5},
+		{v1alpha1.PolicyTypeAISemanticCache, "an embedding of no provider", `{"embedding":{"model":"embed","dimensions":768}}`, codeCFG5},
+		{v1alpha1.PolicyTypeAISemanticCache, "an embedding by no model", `{"embedding":{"provider":"local","dimensions":768}}`, codeCFG5},
+		{v1alpha1.PolicyTypeAISemanticCache, "vectors of no length", `{"embedding":{"provider":"local","model":"embed"}}`, codeCFG5},
+		{v1alpha1.PolicyTypeAISemanticCache, "vectors without a value", `{"embedding":{"provider":"local","model":"embed","dimensions":0}}`, codeCFG5},
+		{v1alpha1.PolicyTypeAISemanticCache, "vectors of 4097 values", `{"embedding":{"provider":"local","model":"embed","dimensions":4097}}`, codeCFG5},
+		{v1alpha1.PolicyTypeAISemanticCache, "an embedding without time", `{"embedding":{"provider":"local","model":"embed","dimensions":768,"timeout":"0s"}}`, codeCFG5},
+		{v1alpha1.PolicyTypeAISemanticCache, "key does not compile", `{"key":"consumer.name +","embedding":{"provider":"local","model":"embed","dimensions":768}}`, codeCEL},
+		{v1alpha1.PolicyTypeAISemanticCache, "key not a string", `{"key":"1","embedding":{"provider":"local","model":"embed","dimensions":768}}`, codeCEL},
+		{v1alpha1.PolicyTypeAISemanticCache, "key reads the response", `{"key":"string(response.status)","embedding":{"provider":"local","model":"embed","dimensions":768}}`, codeCEL},
 	}
 }
 

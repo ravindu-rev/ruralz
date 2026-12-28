@@ -153,13 +153,17 @@ func (d *decoder) messagesBlock(p jsonval.Pos) {
 		d.text(KindReasoning, typ, d.get(p, "thinking"))
 		d.opaque(d.get(p, "signature"))
 	case "image", "document":
-		d.text(KindText, "title", d.get(p, "title"))
-		d.text(KindText, "context", d.get(p, "context"))
-		d.messagesSource(typ, d.get(p, "source"))
+		d.sources(func() {
+			d.text(KindText, "title", d.get(p, "title"))
+			d.text(KindText, "context", d.get(p, "context"))
+			d.messagesSource(typ, d.get(p, "source"))
+		})
 	case "search_result":
-		d.text(KindText, "source", d.get(p, "source"))
-		d.text(KindText, "title", d.get(p, "title"))
-		d.content(d.get(p, "content"), d.messagesBlock)
+		d.sources(func() {
+			d.text(KindText, "source", d.get(p, "source"))
+			d.text(KindText, "title", d.get(p, "title"))
+			d.content(d.get(p, "content"), d.messagesBlock)
+		})
 	case "tool_use":
 		d.call(typ, d.get(p, "id"), d.get(p, "name"), d.get(p, "input"))
 		d.shape(d.get(p, "caller"), "tool_id", "type")

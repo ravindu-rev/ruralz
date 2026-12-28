@@ -376,6 +376,7 @@ func TestPolicyAccounts(t *testing.T) {
 // model calls and of the responses it holds.
 func TestModelOptions(t *testing.T) {
 	h := aiHarness(t)
+	h.env.set(signingKeyEnv, "unread")
 	const (
 		budget   = `{"limits":[{"tokens":1000,"window":"1h"}]}`
 		header   = `{"set":[{"target":"header","name":"x-t","valueExpression":"\"1\""}]}`
@@ -396,6 +397,13 @@ func TestModelOptions(t *testing.T) {
 		policyDoc("mini", "ai.token-budget", budget, model),
 		policyDoc("tells", "transform.request", header, estimate),
 		policyDoc("names", "transform.request", header, model),
+		policyDoc("marks", "transform.response", header, ""),
+		policyDoc("sign", "auth.jwt-sign", signConfig("ES256"), ""),
+		pluginDoc("chunk-module", "onChunk", ""),
+		pluginPolicyDoc("words", "chunk-module"),
+		pluginPolicyDoc("filter", "chunk-module") + "  filterClass: validation\n",
+		pluginDoc("header-module", "onResponse", ""),
+		pluginPolicyDoc("counter", "header-module"),
 	}
 	budgeted := snapshot.BodyNeeds{Chunks: true, Readable: true}
 	for _, tt := range []struct {
@@ -427,6 +435,23 @@ func TestModelOptions(t *testing.T) {
 			want: ai.Options{HoldStreams: true, HoldDocuments: true, Chunks: true}, body: snapshot.BodyNeeds{ResponseGate: true, DocumentGate: true, Chunks: true, Readable: true},
 		},
 		{name: "a Semantic Cache", attached: []string{"answers"}},
+		{
+			name: "a Semantic Cache behind guardrails", attached: []string{"answers", "whole", "filter"},
+			want: ai.Options{HoldStreams: true, HoldDocuments: true, Chunks: true}, body: snapshot.BodyNeeds{ResponseGate: true, DocumentGate: true, Chunks: true, Readable: true},
+		},
+		{name: "a Semantic Cache and Policies that change header fields", attached: []string{"answers", "marks", "counter"}},
+		{
+			name: "a Semantic Cache and a transform of the body", attached: []string{"answers", "rewrite"},
+			want: ai.Options{HoldStreams: true, HoldDocuments: true, Rewritten: true}, body: snapshot.BodyNeeds{ResponseGate: true, ResponseTee: true, Readable: true},
+		},
+		{
+			name: "a Semantic Cache and a Policy that signs", attached: []string{"answers", "sign"},
+			want: ai.Options{HoldStreams: true, HoldDocuments: true, Rewritten: true}, body: snapshot.BodyNeeds{ResponseGate: true, ResponseTee: true, Readable: true},
+		},
+		{
+			name: "a Semantic Cache and a Plugin that reads events", attached: []string{"answers", "words"},
+			want: ai.Options{Chunks: true, Rewritten: true}, body: snapshot.BodyNeeds{Chunks: true, ResponseTee: true, Readable: true},
+		},
 		{name: "a transform of the body", attached: []string{"rewrite"}, want: ai.Options{HoldStreams: true, HoldDocuments: true}, body: snapshot.BodyNeeds{ResponseGate: true, Readable: true}},
 		{name: "an auth-class Policy", attached: []string{"keys"}, want: ai.Options{Isolated: true}},
 		{name: "a when that reads the estimate", attached: []string{"long"}, want: ai.Options{Budgeted: true, Estimated: true, Chunks: true}, body: budgeted},
@@ -440,7 +465,8 @@ func TestModelOptions(t *testing.T) {
 			h.t = t
 			up := aiUpstreamDoc("llm", "chat")
 			docs := chatDocs(slices.DeleteFunc(slices.Clone(policies), func(d string) bool {
-				return !slices.ContainsFunc(slices.Concat(tt.attached, tt.upstream), func(name string) bool { return strings.Contains(d, "  name: "+name+"\n") })
+				return strings.Contains(d, "kind: Policy\n") &&
+					!slices.ContainsFunc(slices.Concat(tt.attached, tt.upstream), func(name string) bool { return strings.Contains(d, "  name: "+name+"\n") })
 			})...)
 			if len(tt.upstream) > 0 {
 				docs[slices.Index(docs, up)] = up + attach(tt.upstream...)
@@ -454,7 +480,11 @@ func TestModelOptions(t *testing.T) {
 			if !ok {
 				t.Fatal("no Route a")
 			}
-			if got := b.modelOptions(rt); got != tt.want {
+			got := b.modelOptions(rt)
+			if cached := slices.Contains(tt.attached, "answers"); (got.Guards != ai.Options{}.Guards) != cached {
+				t.Errorf("the calls of the Route have the guardrails %x, want a digest for a Semantic Cache alone", got.Guards)
+			}
+			if got.Guards = tt.want.Guards; got != tt.want {
 				t.Errorf("the calls of the Route have %+v, want %+v", got, tt.want)
 			}
 			tt.body.RequestGate = true
@@ -465,6 +495,56 @@ func TestModelOptions(t *testing.T) {
 				t.Errorf("the Routes %q count buffered event streams, want that of a gate", got)
 			}
 		})
+	}
+}
+
+// TestGuardrailDigest: what tells the Semantic Caches of two Routes apart by their
+// guardrails is the spec of each ai.guardrail and of each Plugin of class validation with
+// that of its Plugin, in the order in which they run, and nothing else of the Route.
+func TestGuardrailDigest(t *testing.T) {
+	const (
+		words   = `{"detectors":[{"name":"a","pattern":"x"}]}`
+		answers = `{"embedding":{"provider":"openai","model":"text-embedding-3-small","dimensions":256}}`
+		checks  = "  filterClass: validation\n"
+	)
+	module := func(digit string) string {
+		return strings.Replace(pluginDoc("module", "onChunk", ""), strings.Repeat("a", 64), strings.Repeat(digit, 64), 1)
+	}
+	digest := func(docs []string, attached ...string) [32]byte {
+		t.Helper()
+		h := aiHarness(t)
+		docs = append(docs, policyDoc("answers", "ai.semantic-cache", answers, ""), routeDoc("a", "/a", "llm", attach(append(attached, "answers")...)))
+		return builtOf(h, h.validate(chatDocs(docs...)...)).ai.guards["a"]
+	}
+	guarded := digest([]string{policyDoc("g", "ai.guardrail", words, "")}, "g")
+	plugged := digest([]string{module("a"), pluginPolicyDoc("p", "module") + checks}, "p")
+	two := []string{
+		policyDoc("g", "ai.guardrail", words, "  slot: one\n"), policyDoc("h", "ai.guardrail", strings.Replace(words, `"x"`, `"y"`, 1), "  slot: two\n"),
+	}
+	both := digest(two, "g", "h")
+	for _, tt := range []struct {
+		name string
+		got  [32]byte
+		// as is what the digest is held against, and same whether it is that.
+		as   [32]byte
+		same bool
+	}{
+		{"the same guardrail by another name", digest([]string{policyDoc("other", "ai.guardrail", words, "  slot: g\n")}, "other"), guarded, true},
+		{"beside Policies that inspect nothing", digest([]string{
+			policyDoc("g", "ai.guardrail", words, ""), policyDoc("keys", "auth.api-key", `{}`, ""), module("a"), pluginPolicyDoc("p", "module"),
+		}, "g", "keys", "p"), guarded, true},
+		{"none", digest(nil), guarded, false},
+		{"another pattern", digest([]string{policyDoc("g", "ai.guardrail", strings.Replace(words, `"x"`, `"y"`, 1), "")}, "g"), guarded, false},
+		{"another condition", digest([]string{policyDoc("g", "ai.guardrail", words, "  when: \"ai.model == 'chat'\"\n")}, "g"), guarded, false},
+		{"another failureMode", digest([]string{policyDoc("g", "ai.guardrail", words, "  failureMode: open\n")}, "g"), guarded, false},
+		{"a second one", both, guarded, false},
+		{"two in the other order", digest(two, "h", "g"), both, false},
+		{"the same Plugin", digest([]string{module("a"), pluginPolicyDoc("p", "module") + checks}, "p"), plugged, true},
+		{"another module of the Plugin", digest([]string{module("b"), pluginPolicyDoc("p", "module") + checks}, "p"), plugged, false},
+	} {
+		if (tt.got == tt.as) != tt.same || tt.got == [32]byte{} {
+			t.Errorf("%s: the digests %x and %x, want the same: %t", tt.name, tt.got, tt.as, tt.same)
+		}
 	}
 }
 

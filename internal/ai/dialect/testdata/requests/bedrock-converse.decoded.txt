@@ -17,20 +17,20 @@ stored ID foreign "s3://bucket/clip.mp4" at messages[0].content[8].video.source.
 	text "What is in \"these\" files?"
 0.1 user media (inline-media) image at messages[0].content[1].image.source.bytes
 0.2 user reference (by-reference) image at messages[0].content[2].image.source.s3Location
-0.3 user other text name at messages[0].content[3].document.name
+0.3 user other text name at messages[0].content[3].document.name, a source
 	text "report q3"
-0.4 user text context at messages[0].content[3].document.context
+0.4 user text context at messages[0].content[3].document.context, a source
 	text "From the archive"
 0.5 user media (inline-media) document at messages[0].content[3].document.source.bytes
-0.6 user other text name at messages[0].content[4].document.name
+0.6 user other text name at messages[0].content[4].document.name, a source
 	text "note"
-0.7 user text document at messages[0].content[4].document.source.text
+0.7 user text document at messages[0].content[4].document.source.text, a source
 	text "It rains in Bergen."
-0.8 user other text name at messages[0].content[5].document.name
+0.8 user other text name at messages[0].content[5].document.name, a source
 	text "parts"
-0.9 user text text at messages[0].content[5].document.source.content[0].text
+0.9 user text text at messages[0].content[5].document.source.content[0].text, a source
 	text "It snows in Oslo."
-0.10 user other text name at messages[0].content[6].document.name
+0.10 user other text name at messages[0].content[6].document.name, a source
 	text "far"
 0.11 user reference (by-reference) document at messages[0].content[6].document.source.s3Location
 0.12 user media (inline-media) video at messages[0].content[7].video.source.bytes
@@ -39,11 +39,11 @@ stored ID foreign "s3://bucket/clip.mp4" at messages[0].content[8].video.source.
 0.15 user text guardContent at messages[0].content[11].guardContent.text.text
 	text "Only this is looked at."
 0.16 user media (inline-media) image at messages[0].content[12].guardContent.image.source.bytes
-0.17 user text source at messages[0].content[13].searchResult.source
+0.17 user text source at messages[0].content[13].searchResult.source, a source
 	text "https://example.com/a b"
-0.18 user text title at messages[0].content[13].searchResult.title
+0.18 user text title at messages[0].content[13].searchResult.title, a source
 	text "A page"
-0.19 user text text at messages[0].content[13].searchResult.content[0].text
+0.19 user text text at messages[0].content[13].searchResult.content[0].text, a source
 	text "What it says"
 1.0 assistant reasoning reasoningContent at messages[1].content[0].reasoningContent.reasoningText.text
 	text "They want the weather."
@@ -80,15 +80,15 @@ stored ID foreign "s3://bucket/clip.mp4" at messages[0].content[8].video.source.
 	name "sky"
 	text "clear all day"
 2.2 user media (inline-media) image at messages[2].content[0].toolResult.content[2].image.source.bytes, id "tooluse_1"
-2.3 user other text name at messages[2].content[0].toolResult.content[3].document.name, id "tooluse_1"
+2.3 user other text name at messages[2].content[0].toolResult.content[3].document.name, id "tooluse_1", a source
 	text "map"
 2.4 user media (inline-media) document at messages[2].content[0].toolResult.content[3].document.source.bytes, id "tooluse_1"
 2.5 user media (inline-media) video at messages[2].content[0].toolResult.content[4].video.source.bytes, id "tooluse_1"
-2.6 user tool result source at messages[2].content[0].toolResult.content[5].searchResult.source, id "tooluse_1"
+2.6 user tool result source at messages[2].content[0].toolResult.content[5].searchResult.source, id "tooluse_1", a source
 	text "s"
-2.7 user tool result title at messages[2].content[0].toolResult.content[5].searchResult.title, id "tooluse_1"
+2.7 user tool result title at messages[2].content[0].toolResult.content[5].searchResult.title, id "tooluse_1", a source
 	text "Another page"
-2.8 user tool result text at messages[2].content[0].toolResult.content[5].searchResult.content[0].text, id "tooluse_1"
+2.8 user tool result text at messages[2].content[0].toolResult.content[5].searchResult.content[0].text, id "tooluse_1", a source
 	text "What that says"
 	text "tooluse_1"
 2.9 user tool result json at messages[2].content[1].toolResult.content[0].json, id "tooluse_2"

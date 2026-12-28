@@ -29,8 +29,8 @@ const (
 	// response that is not an Upstream failure, such as 413 RZ-RT-003 or
 	// 504 RZ-RT-007. transform.response, auth.jwt-sign, cache and
 	// ai.semantic-cache do not run on it, unless a request Phase's
-	// short-circuit is a response the Response Cache serves
-	// (filter.Response.Cached), on which every onResponse Policy runs.
+	// short-circuit is a response the Response Cache or the Semantic Cache
+	// serves (filter.Response.Cached), on which every onResponse Policy runs.
 	ResponseGenerated
 	// ResponseUpstreamError is Node-generated after the Upstream leg failed
 	// (an RZ-UP code, the breaker included), or where no provider of a model
@@ -57,8 +57,8 @@ type Run struct {
 	legs  map[string]*snapshot.LegChain
 	store statestore.Store
 	// generated is set once a request Phase produced the response; served
-	// instead when that response is one the Response Cache serves
-	// (filter.Response.Cached), which is no generated response.
+	// instead when that response is one the Response Cache or the Semantic
+	// Cache serves (filter.Response.Cached), which is no generated response.
 	generated, served bool
 	logged            bool
 
@@ -177,7 +177,7 @@ func (r *Run) Request(ctx context.Context, ph phase.Phase) *filter.Response {
 }
 
 // shortCircuit marks the response generated, or served when the Response
-// Cache serves it (Cached), and returns it.
+// Cache or the Semantic Cache serves it (Cached), and returns it.
 func (r *Run) shortCircuit(resp *filter.Response) *filter.Response {
 	if resp != nil && resp.Cached {
 		r.served = true
@@ -228,9 +228,9 @@ func (r *Run) authRule() *filter.Response {
 // response kind describes. First, for an Upstream response or failure, a
 // Policy implementing filter.Substituter (the Response Cache) may serve a
 // stored response in its place, passed to Exchange.ReplaceResponse. A
-// response the Response Cache serves, a request Phase's Cached
-// short-circuit or such a substitute, runs every Policy, as an Upstream
-// response does. A closed failure replaces an Upstream or served response
+// response a cache serves, a request Phase's Cached short-circuit or such a
+// substitute, runs every Policy, as an Upstream response does. A closed
+// failure replaces an Upstream or served response
 // with 502 (RZ-RT-012 or the Filter's code), passed to
 // Exchange.ReplaceResponse, and the remaining Policies run on that
 // generated response, as they do on one that a Policy has decided to put in

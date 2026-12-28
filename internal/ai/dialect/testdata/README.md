@@ -51,6 +51,15 @@ Every fixture is written by hand from the documentation of its provider. None is
 | `ollama-chat*`, `ollama-embed` | <https://docs.ollama.com/api/chat>, <https://docs.ollama.com/api/embed>, <https://github.com/ollama/ollama/blob/main/api/types.go> |
 | `ollama-facade-chat*` | <https://docs.ollama.com/api/openai-compatibility>, <https://github.com/ollama/ollama/blob/main/openai/openai.go> |
 
+## assembled and replayed
+
+What the Semantic Cache keeps of an answer and gives for it. The tests write both with `go test ./internal/ai/dialect -update` from the generated answers of `answers`:
+
+| File | Content |
+|---|---|
+| `assembled/<name>.<ext>.txt` | The one document that an `Assembly` makes of the answer, or why it makes none |
+| `replayed/<name>.<ext>.txt` | The stream that `Format.Replay` makes of that document, or why it has none; an AWS event stream is written as lines of text, as above. An answer that makes no document has no such file |
+
 ## facade
 
 What `Request.Call` and the `Translator` make of the requests and the answers of the façade in each dialect. The tests write all but the requests `<name>.json` with `go test ./internal/ai/dialect -update`:

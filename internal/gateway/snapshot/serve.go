@@ -25,8 +25,9 @@ type Reply struct {
 	// Generated is set for a Filter- or Node-generated response.
 	Generated bool
 	// Cached is set for a response the Response Cache served from a stored
-	// response (filter.Response.Cached): neither generated nor passed
-	// through from an Upstream.
+	// response, or the Semantic Cache from a stored completion
+	// (filter.Response.Cached): neither generated nor passed through from an
+	// Upstream.
 	Cached bool
 	// Code and Detail are a generated error response's RZ code and problem
 	// detail: without a Body, the handler writes the problem document.

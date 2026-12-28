@@ -4,6 +4,7 @@
 package statestore
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"math"
@@ -83,7 +84,7 @@ type SemanticKey struct {
 	// hash tag of all its keys, so one script holds its caps.
 	Principal Digest
 	// Partition is the SHA-256 of everything else that splits the cache
-	// (docs/architecture/06-ai-llm-gateway.md "Semantic Cache", Partitions).
+	// (docs/architecture/06-ai-llm-gateway.md "Partitions of the Semantic Cache").
 	Partition Digest
 }
 
@@ -328,6 +329,30 @@ type SemanticAdmitter interface {
 func AdmitSemantic(s Store, st *SemanticStore) bool {
 	a, ok := s.(SemanticAdmitter)
 	return !ok || a.AdmitSemanticBytes(&st.Key, st.Size())
+}
+
+// SemanticChecker is a Store that knows of some lookups, before it sends
+// anything, that they would fail (the drivers and the Manager's view of one).
+type SemanticChecker interface {
+	// CheckSemantic returns the failure that Read would give c, a lookup whose
+	// vector is still to come, without a round trip: RZ-STS-005 without vector
+	// search, RZ-STS-003 behind an open breaker, RZ-STS-004 once the request
+	// has no time left for the State Store, and RZ-STS-002 for an index that
+	// is not in use or that the server refuses. It counts such a lookup as
+	// Read does, since the caller makes none. nil says that Read may answer c.
+	CheckSemantic(ctx context.Context, rb *RequestBudget, c *Call) *Error
+}
+
+// CheckSemantic returns why the lookup c, whose vector is still to come, would
+// fail at once, and nil where s does not know of a reason. A Filter asks before
+// it has an AIProvider embed the prompt, which takes time and money for nothing
+// where no lookup can follow
+// (docs/architecture/06-ai-llm-gateway.md "Semantic Cache", Embed).
+func CheckSemantic(ctx context.Context, s Store, rb *RequestBudget, c *Call) *Error {
+	if k, ok := s.(SemanticChecker); ok {
+		return k.CheckSemantic(ctx, rb, c)
+	}
+	return nil
 }
 
 // SemanticUse is an index the live snapshots look entries up in.

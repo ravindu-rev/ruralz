@@ -41,7 +41,9 @@
 // ai.semantic-cache reads the same Call.Request, asks Calls.Embed for the vector
 // of the prompt, and records what it has found with Call.Cached. A completion that
 // it answers with goes out as filter.Response.Cached, so the output guardrails read
-// it in onResponse as they do any other.
+// it in onResponse as they do any other. Of an answer that the model has just written
+// it begins a Copy in onResponse, with Call.Copy. The Forwarder gives that what the
+// client gets, by Calls.Sent, and Copy.Document is what the Policy stores in the end.
 //
 // Model routing implements Router: it takes the Query of a call, orders its
 // Candidates and says after each failed attempt what may follow (Routing). The

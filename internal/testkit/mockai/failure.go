@@ -170,7 +170,8 @@ func forms(d v1alpha1.AIDialect) []form {
 			{Invalid, http.StatusBadRequest, "invalid_request_invalid_args", "3051", "Invalid arguments"},
 		}
 	case v1alpha1.AIDialectOllama:
-		// https://docs.ollama.com/api/errors
+		// https://docs.ollama.com/api/errors, and for a text to embed with truncate:
+		// false https://github.com/ollama/ollama/blob/main/server/routes.go
 		return []form{
 			{RateLimited, http.StatusTooManyRequests, "", "", "too many requests"},
 			{SpendCapped, http.StatusPaymentRequired, "", "", "required usage credits are depleted"},
@@ -181,6 +182,7 @@ func forms(d v1alpha1.AIDialect) []form {
 			{Forbidden, http.StatusForbidden, "", "", "insufficient permissions"},
 			{UnknownModel, http.StatusNotFound, "", "", "model not found"},
 			{UnknownEndpoint, http.StatusNotFound, "", "", "404 page not found"},
+			{ContextExceeded, http.StatusBadRequest, "", "", "the input length exceeds the context length"},
 			{Invalid, http.StatusBadRequest, "", "", "invalid request"},
 			{TooLarge, http.StatusRequestEntityTooLarge, "", "", "request body too large"},
 		}

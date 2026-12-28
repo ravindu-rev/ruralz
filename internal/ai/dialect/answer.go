@@ -1028,16 +1028,19 @@ func (c *Content) filled(p *Part) bool {
 }
 
 // blank reports whether the JSON value raw is a string, an array or an
-// object without anything in it, or no value at all.
+// object without anything in it, or no value at all. A text that begins as one of
+// them and does not end is not blank.
 func blank(raw []byte) bool {
 	if len(raw) == 0 {
 		return true
 	}
+	last := len(raw) - 1
 	switch raw[0] {
 	case '"':
-		return len(raw) == len(`""`)
+		return len(raw) == len(`""`) && raw[last] == '"'
 	case '{', '[':
-		return len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0
+		// Both brackets stand two places in front of the ones that close them.
+		return raw[last] == raw[0]+2 && len(bytes.TrimSpace(raw[1:last])) == 0
 	default:
 		return false
 	}

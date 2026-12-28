@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest"
 )
@@ -131,6 +132,52 @@ func TestFakeSpentBudgetAndClose(t *testing.T) {
 	f.Write(ctx, []*statestore.Write{w})
 	if c.Err != statestore.ErrFailed || l.Err != statestore.ErrFailed || w.Err != statestore.ErrFailed || w.Applied {
 		t.Fatalf("after Close: Consume %v, Read %v, Write %v; want RZ-STS-002", c.Err, l.Err, w.Err)
+	}
+}
+
+// TestFakeSemantic checks what a Filter meets behind the Fake: a Semantic
+// Cache that finds what it stored, and each failure of a lookup, which
+// CheckSemantic tells beforehand.
+func TestFakeSemantic(t *testing.T) {
+	ctx := t.Context()
+	key := statestore.SemanticKey{Index: statestore.SemanticIndex{AIModel: "chat", Provider: "openai", Model: "embed", Dimensions: 4}}
+	v := statestoretest.Embedding("question", 4)
+	ask := func(f *statestoretest.Fake, rb *statestore.RequestBudget) (*statestore.Call, *statestore.Error) {
+		c := &statestore.Call{
+			Kind: statestore.OpSemanticGet, Timeout: time.Second, Batch: -1,
+			Semantic: &statestore.SemanticLookup{Key: key, Vector: v, MinSimilarity: 0.9, MaxAge: time.Hour},
+		}
+		told := f.CheckSemantic(ctx, rb, c)
+		f.Read(ctx, rb, []*statestore.Call{c})
+		return c, told
+	}
+	store := &statestore.SemanticStore{Key: key, Vector: v, Entry: statestore.SemanticEntry{Completion: []byte("{}")}, TTL: time.Hour}
+	clk := clocktest.New(start())
+	f := &statestoretest.Fake{Clock: clk, Semantic: statestoretest.NewSemanticModel(statestore.Limits{})}
+	if c, told := ask(f, budget()); told != nil || !c.Done || c.Semantic.Found {
+		t.Errorf("an empty cache: %v beforehand, then %+v", told, c)
+	}
+	store.Received = clk.Now()
+	w := &statestore.Write{Kind: statestore.OpSemanticSet, Timeout: time.Second, Semantic: store}
+	if f.Write(ctx, []*statestore.Write{w}); !w.Applied || w.Err != nil {
+		t.Errorf("the store: %+v", w)
+	}
+	if c, _ := ask(f, budget()); !c.Done || !c.Semantic.Found || string(c.Semantic.Entry.Completion) != "{}" {
+		t.Errorf("the entry: %+v", c.Semantic)
+	}
+	spent := statestore.NewRequestBudget(time.Second, 0)
+	spent.Spend(time.Second)
+	if c, told := ask(f, &spent); told != statestore.ErrNotAttempted || c.Err != told || c.Semantic.Found {
+		t.Errorf("without time left: %v beforehand, then %v", told, c.Err)
+	}
+	if c, told := ask(&statestoretest.Fake{}, budget()); told != statestore.ErrUnsupported || c.Err != told {
+		t.Errorf("without vector search: %v beforehand, then %v", told, c.Err)
+	}
+	if err := f.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c, told := ask(f, budget()); told != statestore.ErrFailed || c.Err != told {
+		t.Errorf("after Close: %v beforehand, then %v", told, c.Err)
 	}
 }
 

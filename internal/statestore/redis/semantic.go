@@ -16,6 +16,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/ai"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
+	"github.com/ravindu-rev/ruralz/internal/statestore/breaker"
 	"github.com/ravindu-rev/ruralz/internal/statestore/keys"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -447,6 +448,50 @@ func (d *Driver) writeSemantic(ctx context.Context, stores []*statestore.Write) 
 		} else {
 			d.skipWrite(w, statestore.ErrFailed)
 		}
+	}
+}
+
+var _ statestore.SemanticChecker = (*Driver)(nil)
+
+// CheckSemantic returns the failure that the lookup c would have at once, and
+// counts it (statestore.SemanticChecker).
+func (d *Driver) CheckSemantic(ctx context.Context, rb *statestore.RequestBudget, c *statestore.Call) *statestore.Error {
+	var err *statestore.Error
+	v := d.semantic.Load()
+	switch _, timely := d.callTimeout(ctx, rb, c.Timeout); {
+	case v != nil && c.Semantic != nil:
+		err = v.check(&c.Semantic.Key, timely)
+	case !timely:
+		err = statestore.ErrNotAttempted
+	default:
+		err = statestore.ErrFailed
+	}
+	if err != nil {
+		d.count(stripeOf(rb), emit.StateOpSemanticGet, err.Result())
+	}
+	return err
+}
+
+// check returns the failure that look and reach end a lookup of k with before
+// they wait for anything, whatever vector it has. timely says that the request
+// has time left for it.
+func (d *Driver) check(k *statestore.SemanticKey, timely bool) *statestore.Error {
+	sh, ix := d.shardOfSlot(keys.DigestSlot(k.Principal)), k.Index.ID()
+	e, state := sh.vec.view(ix)
+	_, used := d.needed()[ix]
+	switch {
+	case e == engineNone:
+		return statestore.ErrUnsupported
+	case !timely:
+		return statestore.ErrNotAttempted
+	case d.closed.Load():
+		return statestore.ErrFailed
+	case sh.brk.State() == breaker.Open:
+		return statestore.ErrBreakerOpen
+	case !used, state.refused:
+		return statestore.ErrFailed
+	default:
+		return nil
 	}
 }
 

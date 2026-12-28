@@ -5,6 +5,7 @@ package ai
 
 import (
 	"context"
+	"crypto/sha256"
 	"io"
 	"net/http"
 	"net/url"
@@ -111,4 +112,8 @@ type Options struct {
 	// Chunks reports an onChunk Policy, for whom the events of a stream say which
 	// texts end with them.
 	Chunks bool
+	// Rewritten and Guards are for an ai.semantic-cache Policy, and those of
+	// modelcall.Options.
+	Rewritten bool
+	Guards    [sha256.Size]byte
 }

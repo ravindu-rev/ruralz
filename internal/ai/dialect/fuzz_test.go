@@ -87,6 +87,7 @@ func FuzzRequest(f *testing.F) {
 			return
 		}
 		checkContent(t, &r.Content)
+		checkQuestion(t, fx, r)
 		if fx.facade {
 			return
 		}

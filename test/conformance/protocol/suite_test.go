@@ -146,6 +146,13 @@
 // the Go runtime enforces socket deadlines, and quic-go those of a QUIC
 // connection, on the real clock in every build.
 //
+// Semantic Cache: docs/architecture/06-ai-llm-gateway.md "Semantic Cache", what a
+// client reads of an answer that the cache gives, in every API, on every client
+// protocol, as a document and as a stream, and what the telemetry says of it. Its
+// State Store has vector search and is a container, so the cases run with the
+// container flavor of RURALZ_TEST_STATESTORE. Which answers it gives is a matter of
+// test/integration/statestore.
+//
 // External suites: h2spec and h3spec, the clients that make tools installs,
 // with a list of the cases left out and the reason of each.
 //

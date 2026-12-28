@@ -436,6 +436,15 @@ func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls [
 	d.count(stripe, emit.StateOpPipeline, res)
 }
 
+var _ statestore.SemanticChecker = (*Driver)(nil)
+
+// CheckSemantic returns RZ-STS-005 and counts the lookup as skipped, as Read
+// does (statestore.SemanticChecker).
+func (d *Driver) CheckSemantic(_ context.Context, rb *statestore.RequestBudget, _ *statestore.Call) *statestore.Error {
+	d.count(stripeOf(rb), emit.StateOpSemanticGet, statestore.ResultSkipped)
+	return statestore.ErrUnsupported
+}
+
 // lookupReads returns the key reads of one lookup in
 // ruralz_state_ops_total{kind="cache_get"}: the partition's HMGET, and the
 // generation key's GET unless the hot-entry layer holds its token.

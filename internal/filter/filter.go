@@ -71,9 +71,11 @@ type Response struct {
 	// Cached marks a response the Response Cache serves from a stored
 	// response, which it saved as the leg delivered it: a hit, a stale,
 	// revalidated, stale-if-error or coalesced reuse, a 206 range answer
-	// or a client-validation 304. It is no generated response: onResponse
-	// runs every Policy on it, transform.response included, as on an
-	// Upstream response, and Message.Generated reports false
+	// or a client-validation 304; and one the Semantic Cache makes of a stored
+	// completion, which it saved as the model wrote it on a Route whose Policies
+	// rewrite responses, and else as the client got it. It is no generated
+	// response: onResponse runs every Policy on it, transform.response included,
+	// as on an Upstream response, and Message.Generated reports false
 	// (docs/architecture/03-data-plane.md "Short-circuit"). Code is "".
 	Cached bool
 }
@@ -562,9 +564,10 @@ type Charge struct {
 	Result  int
 }
 
-// Tee is the store side of the Response Cache: a copy kept while the
-// response streams, which stops (skipping the store) past its limit or
-// the buffer budget.
+// Tee is the store side of the Response Cache, and of the Semantic Cache on a
+// Route whose Policies rewrite responses: a copy kept while the response
+// streams, which stops (skipping the store) past its limit or the buffer
+// budget.
 type Tee interface {
 	// Result returns the copied body and whether it is complete; valid in
 	// Finish, after the response finished streaming.
@@ -685,7 +688,7 @@ type Exchange interface {
 	// LegResponse returns the status and header of the response the
 	// request's leg delivered (Final.LegStatus), as they were before any
 	// client onResponse Policy changed them, which the exchange keeps for
-	// the Response Cache store: the header only on a Route that tees its
+	// the store of either cache: the header only on a Route that tees its
 	// response (it is read only), nil elsewhere. Status 0 and a nil header
 	// when no leg response was set, the response being a request Phase's
 	// generated or Cached short-circuit or a Node-generated failure of the
@@ -721,8 +724,9 @@ type Exchange interface {
 	// SetCacheResult records the request's cache result for the access
 	// log's cache field: for the Response Cache, the result label of
 	// ruralz_cache_requests_total (catalog.CacheResults: hit, miss, bypass,
-	// stale, stale_error or coalesced), a constant; a later call replaces
-	// an earlier one.
+	// stale, stale_error or coalesced), and for the Semantic Cache that of
+	// ruralz_ai_semantic_cache_requests_total (hit, miss or bypass), a
+	// constant; a later call replaces an earlier one.
 	SetCacheResult(result string)
 	// AddUsage records one model call of the request for the member ai of its
 	// access record (docs/architecture/10-observability.md "Usage in the
@@ -999,10 +1003,10 @@ type BuildEnv struct {
 	Site func(place expr.PlaceID) expr.Site
 	// Secrets is the resolved secret table of the Revision.
 	Secrets secret.Store
-	// StateStore is the main store; CacheStore the Response Cache
-	// connection (the main store when none is configured). Enqueuer is
-	// StateStore's post-commit queue binding, CacheEnqueuer CacheStore's,
-	// which the Response Cache's stores and invalidations go to.
+	// StateStore is the main store; CacheStore the connection of the Response
+	// Cache and the Semantic Cache (the main store when none is configured).
+	// Enqueuer is StateStore's post-commit queue binding, CacheEnqueuer
+	// CacheStore's, which the stores of both and the invalidations go to.
 	StateStore    statestore.Store
 	CacheStore    statestore.Store
 	Enqueuer      statestore.Enqueuer

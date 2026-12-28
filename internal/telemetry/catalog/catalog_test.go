@@ -521,6 +521,7 @@ func TestSpansAndKeys(t *testing.T) {
 	}
 	attrs := []string{
 		AttrRoute, AttrListener, AttrRevision, AttrConsumer, AttrTier, AttrCode, AttrPolicyType, AttrPhase,
+		AttrSemanticCacheResult, AttrSemanticCacheReason,
 		AttrOutcome, AttrFailureMode, AttrStateOp, AttrStateDuration, AttrStateBatch, AttrAttempt, AttrCompStep,
 		AttrCluster, AttrEnvironment, AttrRollout, AttrRolloutBatch, AttrRolloutNodes, AttrNode, AttrOperation,
 		AttrChunkCount, AttrChunkDuration, EventStreamEnded, AttrAICandidate, AttrAIProvider, AttrAICandidates,
@@ -536,6 +537,7 @@ func TestSpansAndKeys(t *testing.T) {
 	// (sloglint forbidden-keys).
 	keys := []string{
 		KeyComponent, KeyNodeID, KeyRevision, KeyTraceID, KeySpanID, KeyCode, KeyError, KeyFile, KeyLine,
+		KeyResult,
 		KeyColumn, KeyResourceKind, KeyResourceName, KeyPath, KeyProvider, KeyReference, KeyShard, KeyPolicy,
 		KeyUpstream, KeyListener, KeyReason, KeyPhase, KeyPanicType, KeyStack, KeyErrorType, KeyMetric, KeyCluster,
 		KeyAction, KeyDetectors, KeyUninspected,

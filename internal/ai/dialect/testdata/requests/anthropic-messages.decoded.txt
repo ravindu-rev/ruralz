@@ -28,25 +28,25 @@ stored ID foreign "profile_1" at user_profile_id
 1.1 user media (inline-media) image at messages[1].content[1].source.data
 1.2 user reference (by-reference) image at messages[1].content[2].source
 1.3 user reference (by-reference) image at messages[1].content[3].source
-1.4 user text title at messages[1].content[4].title
+1.4 user text title at messages[1].content[4].title, a source
 	text "Report"
-1.5 user text context at messages[1].content[4].context
+1.5 user text context at messages[1].content[4].context, a source
 	text "From the archive"
-1.6 user text document at messages[1].content[4].source.data
+1.6 user text document at messages[1].content[4].source.data, a source
 	text "It rains in Bergen."
-1.7 user text text at messages[1].content[5].source.content[0].text
+1.7 user text text at messages[1].content[5].source.content[0].text, a source
 	text "It snows in Oslo."
 1.8 user media (inline-media) image at messages[1].content[5].source.content[1].source.data
-1.9 user text text at messages[1].content[6].source.content
+1.9 user text text at messages[1].content[6].source.content, a source
 	text "The sun shines."
 1.10 user media (inline-media) document at messages[1].content[7].source.data
 1.11 user reference (by-reference) document at messages[1].content[8].source
 1.12 user reference (by-reference) document at messages[1].content[9].source
-1.13 user text source at messages[1].content[10].source
+1.13 user text source at messages[1].content[10].source, a source
 	text "https://example.com/a b"
-1.14 user text title at messages[1].content[10].title
+1.14 user text title at messages[1].content[10].title, a source
 	text "A page"
-1.15 user text text at messages[1].content[10].content[0].text
+1.15 user text text at messages[1].content[10].content[0].text, a source
 	text "What it says"
 1.16 user reference (by-reference) container_upload at messages[1].content[11]
 2.0 assistant reasoning thinking at messages[2].content[0].thinking

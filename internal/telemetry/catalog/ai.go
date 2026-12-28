@@ -67,12 +67,26 @@ func AISemanticCacheResults() []string { return []string{"hit", "miss", "bypass"
 
 // AISemanticCacheSkipReasons returns the reason values of
 // ruralz_ai_semantic_cache_store_skipped_total in label order: why a
-// completion was not stored. memory covers every rule that keeps memory for
+// completion was not stored. buffer_budget is that of the Node,
+// limits.maxBufferedBytes, and memory covers every rule that keeps memory for
 // the other data of the State Store, the store rate included
-// (docs/architecture/06-ai-llm-gateway.md "Semantic Cache").
+// (docs/architecture/06-ai-llm-gateway.md "Answers that the Semantic Cache does not
+// keep").
 func AISemanticCacheSkipReasons() []string {
-	return []string{"error", "truncated", "blocked", "size_limit", "cap", "memory", "queue_full"}
+	return []string{"error", "truncated", "blocked", "size_limit", "buffer_budget", "cap", "memory", "queue_full"}
 }
+
+// The span of an ai.semantic-cache Policy that has looked at a request: what the
+// cache has answered, one of AISemanticCacheResults, and why it was bypassed, or why
+// the answer that it has did not serve.
+const (
+	AttrSemanticCacheResult = "ruralz.semantic_cache.result"
+	AttrSemanticCacheReason = "ruralz.semantic_cache.reason"
+)
+
+// KeyResult is the key of a result in the process log, such as that of a lookup in the
+// Semantic Cache.
+const KeyResult = "result"
 
 // AIGuardrailActions returns the action values of
 // ruralz_ai_guardrail_decisions_total in label order.

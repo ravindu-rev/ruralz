@@ -217,17 +217,20 @@ func TestVectorsOfOtherTexts(t *testing.T) {
 		dialects     []v1alpha1.AIDialect
 		ok           bool
 	}{
-		{"both, the last first", `{"data":[{"embedding":[1],"index":1},{"embedding":[2],"index":0}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, true},
-		{"one for two texts", `{"data":[{"embedding":[1],"index":0}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
-		{"three for two texts", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":1},{"embedding":[3],"index":2}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
-		{"two of one text", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":0}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
-		{"one of a text that is none", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":2}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
-		{"one that does not say of which", `{"data":[{"embedding":[1],"index":0},{"embedding":[2]}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
-		{"one of no position", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":null}]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
-		{"none", `{"data":[]}`, []v1alpha1.AIDialect{openai, mistral, ollama}, false},
+		{"both, the last first", `{"data":[{"embedding":[1],"index":1},{"embedding":[2],"index":0}]}`, []v1alpha1.AIDialect{openai, mistral}, true},
+		{"one for two texts", `{"data":[{"embedding":[1],"index":0}]}`, []v1alpha1.AIDialect{openai, mistral}, false},
+		{"three for two texts", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":1},{"embedding":[3],"index":2}]}`, []v1alpha1.AIDialect{openai, mistral}, false},
+		{"two of one text", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":0}]}`, []v1alpha1.AIDialect{openai, mistral}, false},
+		{"one of a text that is none", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":2}]}`, []v1alpha1.AIDialect{openai, mistral}, false},
+		{"one that does not say of which", `{"data":[{"embedding":[1],"index":0},{"embedding":[2]}]}`, []v1alpha1.AIDialect{openai, mistral}, false},
+		{"one of no position", `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":null}]}`, []v1alpha1.AIDialect{openai, mistral}, false},
+		{"none", `{"data":[]}`, []v1alpha1.AIDialect{openai, mistral}, false},
 		{"two of Gemini", `{"embeddings":[{"values":[1]},{"values":[2]}]}`, []v1alpha1.AIDialect{gemini}, true},
 		{"one of Gemini for two texts", `{"embeddings":[{"values":[1]}]}`, []v1alpha1.AIDialect{gemini}, false},
 		{"three of Gemini for two texts", `{"embeddings":[{"values":[1]},{"values":[2]},{"values":[3]}]}`, []v1alpha1.AIDialect{gemini}, false},
+		{"two of Ollama", `{"embeddings":[[1],[2]]}`, []v1alpha1.AIDialect{ollama}, true},
+		{"one of Ollama for two texts", `{"embeddings":[[1]]}`, []v1alpha1.AIDialect{ollama}, false},
+		{"three of Ollama for two texts", `{"embeddings":[[1],[2],[3]]}`, []v1alpha1.AIDialect{ollama}, false},
 	} {
 		for _, d := range c.dialects {
 			call, err := EmbeddingsCall(Attempt{Provider: &v1alpha1.AIProviderSpec{Dialect: d}, Model: "m"}, []string{"a", "b"}, 0)
@@ -261,8 +264,12 @@ func TestVectorsOfACall(t *testing.T) {
 			t.Fatal(err)
 		}
 		answer := `{"data":[{"embedding":[1],"index":0},{"embedding":[2],"index":1}]}`
-		if to.dialect == v1alpha1.AIDialectGemini {
+		switch to.dialect {
+		case v1alpha1.AIDialectGemini:
 			answer = `{"embeddings":[{"values":[1]},{"values":[2]}]}`
+		case v1alpha1.AIDialectOllama:
+			answer = `{"embeddings":[[1],[2]]}`
+		default:
 		}
 		if got, err := c.Format.Vectors([]byte(answer)); err != nil || !reflect.DeepEqual(got, [][]float32{{1}, {2}}) {
 			t.Errorf("%s: the vectors are %v, %v", to.dialect, got, err)

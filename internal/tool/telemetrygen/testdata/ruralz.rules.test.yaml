@@ -244,6 +244,8 @@ tests:
         values: '0x40'
       - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="size_limit"}'
         values: '0x40'
+      - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="buffer_budget"}'
+        values: '0x40'
       - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="cap"}'
         values: '0x40'
       - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="memory"}'

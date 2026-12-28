@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -386,21 +387,22 @@ func (t *Translator) reason() string {
 
 // usage writes what the answer has used, unless the provider does not say it.
 func (t *Translator) usage(w *writer) {
-	u, state := t.in.Usage()
-	if state == UsageNone {
-		return
+	if u, state := t.in.Usage(); state != UsageNone {
+		w.field("usage").object(func() { chatUsage(w, u) })
 	}
-	w.field("usage").object(func() {
-		w.field("prompt_tokens").int(u.AllInput())
-		w.field("completion_tokens").int(u.Output)
-		w.field("total_tokens").int(u.Tokens())
-		w.field("prompt_tokens_details").object(func() {
-			w.field("cached_tokens").int(u.CacheRead)
-			w.field("cache_write_tokens").int(u.CacheWrite + u.ExtendedCacheWrite)
-		})
-		w.field("completion_tokens_details").object(func() {
-			w.field("reasoning_tokens").int(u.Reasoning)
-		})
+}
+
+// chatUsage writes the members of the usage of Chat Completions that says u.
+func chatUsage(w *writer, u ai.Usage) {
+	w.field("prompt_tokens").int(u.AllInput())
+	w.field("completion_tokens").int(u.Output)
+	w.field("total_tokens").int(u.Tokens())
+	w.field("prompt_tokens_details").object(func() {
+		w.field("cached_tokens").int(u.CacheRead)
+		w.field("cache_write_tokens").int(u.CacheWrite + u.ExtendedCacheWrite)
+	})
+	w.field("completion_tokens_details").object(func() {
+		w.field("reasoning_tokens").int(u.Reasoning)
 	})
 }
 
@@ -482,21 +484,24 @@ func (p *passage) add(write func(w *writer)) {
 	p.events = append(p.events, e)
 }
 
-// chunk adds a chunk whose choice with the number index has the delta that
-// delta writes, and what more writes behind that.
-func (p *passage) chunk(index int64, delta, more func(w *writer)) {
+// chunk adds a chunk whose choice, the only one, has the delta that delta
+// writes, and what more writes behind that.
+func (p *passage) chunk(delta, more func(w *writer)) {
+	p.choice(func(w *writer) {
+		w.field("index").int(0)
+		w.field("delta").object(func() { delta(w) })
+		more(w)
+	})
+}
+
+// choice adds a chunk whose choice has the members that fill writes.
+func (p *passage) choice(fill func(w *writer)) {
 	p.t.started = true
 	p.add(func(w *writer) {
 		put(w, "data: ")
 		w.object(func() {
 			p.t.head(w, "chat.completion.chunk")
-			w.field("choices").array(func() {
-				w.object(func() {
-					w.field("index").int(index)
-					w.field("delta").object(func() { delta(w) })
-					more(w)
-				})
-			})
+			w.field("choices").array(func() { w.object(func() { fill(w) }) })
 			if !p.t.in.format.HideUsage {
 				w.field("usage").null()
 			}
@@ -530,7 +535,7 @@ func (p *passage) begin() {
 	if p.t.started {
 		return
 	}
-	p.chunk(0, func(w *writer) {
+	p.chunk(func(w *writer) {
 		w.field("role").string("assistant")
 		w.field("content").string("")
 		w.field("refusal").null()
@@ -548,7 +553,7 @@ func (p *passage) frame() {
 		p.begin()
 	}
 	if says {
-		p.chunk(0, func(w *writer) {
+		p.chunk(func(w *writer) {
 			if p.text || likely {
 				p.said(w.field("content"), KindText)
 			}
@@ -589,9 +594,9 @@ func (p *passage) finish() {
 	}
 	p.begin()
 	if p.settle(); len(p.calls) > 0 {
-		p.chunk(0, func(w *writer) { p.called(w, true) }, goesOn)
+		p.chunk(func(w *writer) { p.called(w, true) }, goesOn)
 	}
-	p.chunk(0, nothing, func(w *writer) { w.field("finish_reason").string(p.t.reason()) })
+	p.chunk(nothing, func(w *writer) { w.field("finish_reason").string(p.t.reason()) })
 	p.t.finished = true
 }
 
@@ -1031,56 +1036,11 @@ func (p *passage) at(v jsonval.Pos) []byte {
 // message in one chunk, and why it ended in another.
 func (p *passage) replay() {
 	x := &p.t.in.index
-	for i, c := range x.Elements(x.Get(0, "choices")) {
-		index := int64(i)
-		if n, ok := x.Int(x.Get(c, "index")); ok {
-			index = n
-		}
-		p.chunk(index, func(w *writer) { p.delta(w, x.Get(c, "message")) }, func(w *writer) {
-			if v := x.Get(c, "logprobs"); v != jsonval.NoPos {
-				w.field("logprobs").condense(p.at(v))
-			}
-			goesOn(w)
-		})
-		p.chunk(index, nothing, func(w *writer) {
-			p.member(w, "finish_reason", x.Get(c, "finish_reason"), jsonval.KindString, `"stop"`)
-		})
+	for c := range chatChunks(x, p.e.framed.payload, 0) {
+		p.choice(c.write)
 	}
 	if v := x.Get(0, "usage"); x.Kind(v) == jsonval.KindObjectStart && !p.t.in.format.HideUsage {
 		p.summary(func(w *writer) { w.field("usage").condense(p.at(v)) })
 	}
 	p.done()
-}
-
-// delta writes the members of the message at m as those of a delta.
-func (p *passage) delta(w *writer, m jsonval.Pos) {
-	x := &p.t.in.index
-	for k, v := range x.Members(m) {
-		if w.member(p.at(k)); x.Is(k, "tool_calls") && x.Kind(v) == jsonval.KindArrayStart {
-			w.array(func() { p.numbered(w, v) })
-		} else {
-			w.condense(p.at(v))
-		}
-	}
-}
-
-// numbered writes the tool calls in the list at v as a chunk has them, where each
-// one says its number.
-func (p *passage) numbered(w *writer, v jsonval.Pos) {
-	x := &p.t.in.index
-	for i, c := range x.Elements(v) {
-		if w.object(func() { p.numberedCall(w, i, c) }); w.err != nil {
-			return
-		}
-	}
-}
-
-func (p *passage) numberedCall(w *writer, i int, c jsonval.Pos) {
-	x := &p.t.in.index
-	w.field("index").int(int64(i))
-	for k, v := range x.Members(c) {
-		if !x.Is(k, "index") {
-			w.member(p.at(k)).condense(p.at(v))
-		}
-	}
 }

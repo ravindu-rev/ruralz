@@ -141,7 +141,7 @@ func TestAIFamiliesPrecreated(t *testing.T) {
 		catalog.AIBudgetDecisionsTotal:           {5, 5},
 		catalog.AIGuardrailDecisionsTotal:        {4 * 3, 3 * 3}, // moderate in three Phases, idle in one
 		catalog.AISemanticCacheRequestsTotal:     {3, 3},
-		catalog.AISemanticCacheStoreSkippedTotal: {7, 7},
+		catalog.AISemanticCacheStoreSkippedTotal: {8, 8},
 	}
 	if names := aiFamilyNames(r); len(names) != len(want) {
 		t.Errorf("%d AI families, the test expects %d: %v", len(names), len(want), names)
@@ -549,7 +549,7 @@ func TestAIFolding(t *testing.T) {
 				catalog.AITimeToFirstTokenSeconds: 3, catalog.AITimePerOutputChunkSeconds: 3, catalog.AIEstimateErrorRatio: 3,
 				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 25, catalog.AIFailedAttemptsTotal: 1,
 				catalog.AIAbandonedAttemptsTotal: 1, catalog.AISettlementsTotal: 1, catalog.AIGuardrailDecisionsTotal: 9,
-				catalog.AISemanticCacheStoreSkippedTotal: 7,
+				catalog.AISemanticCacheStoreSkippedTotal: 8,
 			},
 			want: map[string]float64{
 				// The calls of the Policies come first: one has the token label
@@ -573,7 +573,7 @@ func TestAIFolding(t *testing.T) {
 				catalog.AITimeToFirstTokenSeconds: 4, catalog.AITimePerOutputChunkSeconds: 4, catalog.AIEstimateErrorRatio: 4,
 				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 30, catalog.AIFailedAttemptsTotal: 6,
 				catalog.AIAbandonedAttemptsTotal: 6, catalog.AISettlementsTotal: 6, catalog.AIGuardrailDecisionsTotal: 12,
-				catalog.AIBudgetDecisionsTotal: 5, catalog.AISemanticCacheRequestsTotal: 3, catalog.AISemanticCacheStoreSkippedTotal: 7,
+				catalog.AIBudgetDecisionsTotal: 5, catalog.AISemanticCacheRequestsTotal: 3, catalog.AISemanticCacheStoreSkippedTotal: 8,
 				catalog.AICacheMarkersDroppedTotal: 4,
 			},
 			want: map[string]float64{

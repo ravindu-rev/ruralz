@@ -152,7 +152,7 @@ func (st *state) openStream(ctx context.Context, u *snapshot.UpstreamResponse) *
 
 // replayStream has the onChunk Policies of the client chain see the events of
 // a response whose bytes the Node holds already, because a gate read them, a
-// Filter set them or the Response Cache stored them: they run behind
+// Filter set them or a cache stored them: they run behind
 // onResponse, so they see the response it left, as it goes out. A generated
 // response has no messages for them. It returns the answer in reply's place,
 // as openStream does.
@@ -200,15 +200,15 @@ func (st *state) open(src stream.Source, chain stream.Chain) *filter.Response {
 	return nil
 }
 
-// tee passes b, bytes of the response as its leg left it, to the Response
-// Cache.
+// tee passes b, bytes of the response as its leg left it, to the caches that copy
+// it.
 func (st *state) tee(b []byte) {
 	for _, t := range st.x.Tees() {
 		_, _ = t.Write(b)
 	}
 }
 
-// completeTees ends the Response Cache's copies of a response that came
+// completeTees ends the copies that the caches make of a response that came
 // whole.
 func (st *state) completeTees() {
 	for _, t := range st.x.Tees() {

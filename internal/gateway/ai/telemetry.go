@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
+	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -147,10 +148,11 @@ func (r *run) pace() func(now time.Time) {
 	}
 }
 
-// overhear has the text of the call take what the client gets of u, the response with
-// its answer.
+// overhear has the copy that a Policy makes of the answer, and the text of the call,
+// take what the client gets of u, the response with it. No Policy copies the answer of
+// a step (modelcall.Calls.One).
 func (r *run) overhear(u *snapshot.UpstreamResponse) {
-	if r.text == nil {
+	if r.text == nil && r.step != "" {
 		return
 	}
 	framing := dialect.FramingNone
@@ -160,7 +162,11 @@ func (r *run) overhear(u *snapshot.UpstreamResponse) {
 	case *document:
 		framing = a.form
 	}
-	u.Sent = func(b []byte, last bool) { r.text.Sent(framing, b, last) }
+	calls, x := modelcall.Of(r.out.X), r.out.X
+	u.Sent = func(b []byte, last bool) {
+		calls.Sent(x, b, last)
+		r.text.Sent(framing, b, last)
+	}
 }
 
 // overheard is the body of the answer of a step, which the Node holds whole: the

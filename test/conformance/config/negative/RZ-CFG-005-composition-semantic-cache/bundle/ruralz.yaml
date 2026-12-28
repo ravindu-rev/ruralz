@@ -1,0 +1,74 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: llm
+spec:
+  protocol: ai
+  ai:
+    surface: openai
+    models:
+      - name: support-chat
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: support-chat
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: local
+      model: small
+  limits:
+    maxOutputTokens: 512
+  cache:
+    semantic:
+      similarityThreshold: 0.95
+      ttl: 1h
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: local
+spec:
+  dialect: ollama
+  baseUrl: https://models.shop.example
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: digest
+spec:
+  match:
+    path: {exact: /digest}
+  policies:
+    - name: semantic-cache
+  composition:
+    mode: aggregate
+    steps:
+      - name: summary
+        upstream: llm
+        method: POST
+        path: /v1/chat/completions
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: semantic-cache
+spec:
+  type: ai.semantic-cache
+  config:
+    embedding:
+      provider: local
+      model: vectors
+      dimensions: 768

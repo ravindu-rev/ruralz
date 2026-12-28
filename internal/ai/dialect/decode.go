@@ -170,12 +170,13 @@ type decoder struct {
 	c     *Content
 	known []uint64
 
-	// message, block and role are those of the parts being read, repeat
-	// their Repeat. Parts outside every message count in outside.
+	// message, block and role are those of the parts being read, repeat and
+	// source their Repeat and their Source. Parts outside every message count in
+	// outside.
 	message, block int
 	outside        int
 	role           Role
-	repeat         bool
+	repeat, source bool
 
 	// caller names the functionCall of Gemini that was read last in a request, and
 	// calling says that the next one goes on with it.
@@ -534,7 +535,7 @@ func (d *decoder) at() *int {
 func (d *decoder) add(k Kind, typ string, v jsonval.Pos) *Part {
 	block := d.at()
 	p := Part{
-		Kind: k, Role: d.role, Repeat: d.repeat, Message: d.message, Block: *block, Type: typ,
+		Kind: k, Role: d.role, Repeat: d.repeat, Source: d.source && k.Class() == "", Message: d.message, Block: *block, Type: typ,
 	}
 	if v != jsonval.NoPos {
 		p.Value = d.span(v)
@@ -753,6 +754,14 @@ func (d *decoder) apart(add func()) {
 	d.message, d.role = -1, RoleNone
 	add()
 	d.message, d.role = message, role
+}
+
+// sources runs add for the parts of a document or a search result.
+func (d *decoder) sources(add func()) {
+	source := d.source
+	d.source = true
+	add()
+	d.source = source
 }
 
 // schema adds the form the answer has to have.
