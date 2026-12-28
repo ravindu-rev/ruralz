@@ -1,0 +1,4 @@
+PHASE             LEG     POLICY        FROM     REASON
+onRequestHeaders  client  caller-token  Gateway  slot auth, inherited
+onRequestHeaders  client  shop-tools    Route    slot mcp
+onRequestBody     client  shop-tools    Route    slot mcp

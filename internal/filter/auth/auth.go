@@ -50,7 +50,8 @@ const (
 // Challenges of the auth types (RFC 9110 section 11.6.1). auth.mtls
 // answers without one (documented deviation).
 const (
-	// ChallengeJWT is auth.jwt's challenge.
+	// ChallengeJWT is auth.jwt's challenge without config.challenge
+	// (JWTChallenge).
 	ChallengeJWT = `Bearer realm="ruralz"`
 	// ChallengeBasic is auth.basic's challenge.
 	ChallengeBasic = `Basic realm="ruralz", charset="UTF-8"`
@@ -80,6 +81,21 @@ type Challenger interface {
 // quoted-string.
 func APIKeyChallenge(header string) string {
 	return `APIKey header=` + quote(header)
+}
+
+// JWTChallenge returns auth.jwt's challenge with the parameters that its
+// config.challenge asks for, each an RFC 9110 quoted-string:
+// resource_metadata (RFC 9728 section 5.1), left out for "", and scope (RFC
+// 6750 section 3), the scopes with a space between them, left out for none.
+func JWTChallenge(resourceMetadata string, scopes []string) string {
+	c := ChallengeJWT
+	if resourceMetadata != "" {
+		c += `, resource_metadata=` + quote(resourceMetadata)
+	}
+	if len(scopes) > 0 {
+		c += `, scope=` + quote(strings.Join(scopes, " "))
+	}
+	return c
 }
 
 // APIKeyHeader returns the header name of an auth.api-key config.header:

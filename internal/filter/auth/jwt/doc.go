@@ -33,7 +33,10 @@
 // token without a kid, no key of its family), and an issuer without usable
 // keys, nudge the JWKS manager to refetch, at most once per issuer per
 // jwks.RefreshInterval. Rejections carry the challenge Bearer
-// realm="ruralz" and never echo the token or a claim.
+// realm="ruralz", with the parameters resource_metadata and scope where
+// config.challenge sets them, and never echo the token or a claim. The
+// Filter Chain executor gives the same challenge to a 401 of the Policy's
+// failureMode and to that of Security rule 1.
 //
 // # Identity
 //
@@ -49,9 +52,10 @@
 //
 // # Configuration
 //
-// Build rejects a config with no issuers, or an issuer that is empty,
-// named twice or without audiences, with RZ-CFG-005, and a jwksUrl that is
-// not https with RZ-CFG-037: the first finding of package check, whose
+// Build rejects a config with no issuers, an issuer that is empty, named
+// twice or without audiences, or a challenge that names no metadata document
+// or scope a client can use, with RZ-CFG-005, and a jwksUrl that is not
+// https with RZ-CFG-037: the first finding of package check, whose
 // Check, the offline hub.PolicyCheck every binary runs, reports every such
 // finding from the same rule set. The check lives in its own package so
 // that the binaries that link it never link jwx. Build

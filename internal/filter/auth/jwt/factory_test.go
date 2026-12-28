@@ -164,14 +164,18 @@ func TestCloseReleasesIssuers(t *testing.T) {
 
 // TestBuildRejectsConfig checks the Factory's own config rules: a jwksUrl
 // that is not an https URL with a host is RZ-CFG-037; a missing, empty or
-// repeated issuer, an issuer without audiences and a config of another
-// type are RZ-CFG-005.
+// repeated issuer, an issuer without audiences, a challenge that no client can
+// use and a config of another type are RZ-CFG-005.
 func TestBuildRejectsConfig(t *testing.T) {
 	n := newNode(t)
 	iss := func(issuer, url string, auds ...string) v1alpha1.JWTIssuer {
 		return v1alpha1.JWTIssuer{Issuer: issuer, JWKSURL: url, Audiences: auds}
 	}
 	const ok = "https://idp.example/jwks"
+	challenged := func(c v1alpha1.JWTChallenge) *v1alpha1.AuthJWTConfig {
+		return &v1alpha1.AuthJWTConfig{Issuers: []v1alpha1.JWTIssuer{iss(issA, ok, audA)}, Challenge: &c}
+	}
+	plain := "http://api.example/metadata"
 	tests := []struct {
 		name   string
 		config any
@@ -189,6 +193,9 @@ func TestBuildRejectsConfig(t *testing.T) {
 		{"no host", &v1alpha1.AuthJWTConfig{Issuers: []v1alpha1.JWTIssuer{iss(issA, "https:///jwks", audA)}}, CodeHTTPS},
 		{"opaque", &v1alpha1.AuthJWTConfig{Issuers: []v1alpha1.JWTIssuer{iss(issA, "https:idp.example", audA)}}, CodeHTTPS},
 		{"not a URL", &v1alpha1.AuthJWTConfig{Issuers: []v1alpha1.JWTIssuer{iss(issA, "https://[::1", audA)}}, CodeHTTPS},
+		{"challenge with nothing", challenged(v1alpha1.JWTChallenge{}), codeSchema},
+		{"http resourceMetadata", challenged(v1alpha1.JWTChallenge{ResourceMetadata: &plain}), codeSchema},
+		{"scope with a space", challenged(v1alpha1.JWTChallenge{Scopes: []string{"a b"}}), codeSchema},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -218,6 +225,8 @@ func TestBuildRefusesFirstFinding(t *testing.T) {
 		{Issuers: []v1alpha1.JWTIssuer{{Issuer: issA, JWKSURL: ok, Audiences: []string{audA}}, {Issuer: issA, JWKSURL: ok, Audiences: []string{audA}}}},
 		{Issuers: []v1alpha1.JWTIssuer{{Issuer: issA, JWKSURL: ok}}},
 		{Issuers: []v1alpha1.JWTIssuer{{Issuer: issA, JWKSURL: "ftp://x", Audiences: []string{audA}}}},
+		{Issuers: []v1alpha1.JWTIssuer{{Issuer: issA, JWKSURL: ok, Audiences: []string{audA}}}, Challenge: &v1alpha1.JWTChallenge{Scopes: []string{`a"b`, ""}}},
+		{Issuers: []v1alpha1.JWTIssuer{{Issuer: issA, JWKSURL: ok, Audiences: []string{audA}}}, Challenge: &v1alpha1.JWTChallenge{Scopes: []string{"a"}}},
 		{Issuers: []v1alpha1.JWTIssuer{{Issuer: issA, JWKSURL: ok, Audiences: []string{audA}}}},
 	} {
 		err := validate(cfg)

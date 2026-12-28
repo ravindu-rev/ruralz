@@ -1,0 +1,2 @@
+PHASE  LEG   POLICY        FROM     REASON
+none   none  caller-token  Gateway  excluded by Route

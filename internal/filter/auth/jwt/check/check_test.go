@@ -5,6 +5,7 @@ package check
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,6 +155,104 @@ func TestFindingsJWKSURL(t *testing.T) {
 				t.Errorf("Findings(%q) = %+v, want one %s %q", tt.url, fs, CodeHTTPS, tt.msg)
 			}
 		})
+	}
+}
+
+// challenged is a valid config with the challenge c.
+func challenged(c v1alpha1.JWTChallenge) *v1alpha1.AuthJWTConfig {
+	return &v1alpha1.AuthJWTConfig{
+		Issuers:   []v1alpha1.JWTIssuer{{Issuer: issA, JWKSURL: okURL, Audiences: []string{audA}}},
+		Challenge: &c,
+	}
+}
+
+// TestFindingsResourceMetadata covers the resourceMetadata rule on every form
+// that it refuses and the ones that it accepts. No message holds the URL, whose
+// user information may be a secret.
+func TestFindingsResourceMetadata(t *testing.T) {
+	const (
+		notURL   = "config.challenge.resourceMetadata is not an absolute https URL"
+		userInfo = "config.challenge.resourceMetadata holds user information"
+		noHost   = "config.challenge.resourceMetadata has no host"
+		fragment = "config.challenge.resourceMetadata has a fragment"
+	)
+	tests := []struct {
+		name, url, msg string
+	}{
+		{"well-known path", "https://api.example/.well-known/oauth-protected-resource/mcp", ""},
+		{"upper-case scheme", "HTTPS://api.example/metadata", ""},
+		{"port, escape and query", "https://api.example:8443/a%20b?tenant=1&v=2", ""},
+		{"IPv6 host", "https://[2001:db8::1]/metadata", ""},
+		{"empty", "", notURL},
+		{"http", "http://api.example/metadata", notURL},
+		{"path alone", "/.well-known/oauth-protected-resource", notURL},
+		{"no scheme", "api.example/metadata", notURL},
+		{"opaque", "https:api.example", notURL},
+		{"not a URL", "https://[::1", notURL},
+		{"space", "https://api.example/a b", notURL},
+		{"double quote", `https://api.example/a"b`, notURL},
+		{"backslash", `https://api.example/a\b`, notURL},
+		{"line break", "https://api.example/a\r\nx: y", notURL},
+		{"letter outside ASCII", "https://api.example/\u00e4", notURL},
+		{"bytes that are no UTF-8", "https://api.example/\xff", notURL},
+		{"user and password", "https://user:hidden@api.example/metadata", userInfo},
+		{"empty user", "https://@api.example/metadata", userInfo},
+		{"no host", "https:///metadata", noHost},
+		{"port only", "https://:443/metadata", noHost},
+		{"fragment", "https://api.example/metadata#keys", fragment},
+		{"empty fragment", "https://api.example/metadata#", fragment},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := Findings(challenged(v1alpha1.JWTChallenge{ResourceMetadata: &tt.url}))
+			switch {
+			case tt.msg == "" && len(fs) != 0:
+				t.Errorf("Findings(%q) = %+v, want none", tt.url, fs)
+			case tt.msg != "" && (len(fs) != 1 || fs[0].Code != CodeSchema || fs[0].Path.String() != "challenge.resourceMetadata" || fs[0].Message != tt.msg):
+				t.Errorf("Findings(%q) = %+v, want one %s at challenge.resourceMetadata: %s", tt.url, fs, CodeSchema, tt.msg)
+			}
+		})
+	}
+}
+
+// TestFindingsScopes: a scope is one or more visible ASCII characters without
+// the double quote and the backslash (RFC 6749 section 3.3), so that the
+// scopes read back out of the one parameter that holds them all.
+func TestFindingsScopes(t *testing.T) {
+	good := []string{"orders:read", "https://api.example/auth/orders.readonly", "!", "#[]~", "a'b", "profile"}
+	if fs := Findings(challenged(v1alpha1.JWTChallenge{Scopes: good})); len(fs) != 0 {
+		t.Errorf("Findings(%q) = %+v, want none", good, fs)
+	}
+	for _, s := range []string{"", "a b", " a", `a"b`, `a\b`, "a\tb", "a\r\nb", "a\x7fb", "\u00e4", "a\xffb"} {
+		t.Run(s, func(t *testing.T) {
+			fs := Findings(challenged(v1alpha1.JWTChallenge{Scopes: []string{"orders:read", s}}))
+			if len(fs) != 1 || fs[0].Code != CodeSchema || fs[0].Path.String() != (diag.Path{diag.Field("challenge"), diag.Field("scopes"), diag.Item(s)}).String() {
+				t.Errorf("Findings with the scope %q = %+v, want one %s at that scope", s, fs, CodeSchema)
+			}
+		})
+	}
+}
+
+// TestCheckChallenge: Check reports every rule a challenge breaks beside those
+// of the issuers, each at its field, and one that sets no parameter at the
+// challenge itself.
+func TestCheckChallenge(t *testing.T) {
+	u := "http://api.example/metadata"
+	got := checkText(&v1alpha1.AuthJWTConfig{Challenge: &v1alpha1.JWTChallenge{ResourceMetadata: &u, Scopes: []string{"", "a b"}}})
+	want := []string{
+		`policies/jwt.yaml:1:1 error RZ-CFG-005 Policy/jwt-default spec.config.issuers: config.issuers is empty`,
+		`policies/jwt.yaml:1:1 error RZ-CFG-005 Policy/jwt-default spec.config.challenge.resourceMetadata: config.challenge.resourceMetadata is not an absolute https URL`,
+		`policies/jwt.yaml:1:1 error RZ-CFG-005 Policy/jwt-default spec.config.challenge.scopes[item=""]: config.challenge.scopes has an empty scope`,
+		`policies/jwt.yaml:1:1 error RZ-CFG-005 Policy/jwt-default spec.config.challenge.scopes[item="a b"]: scope "a b" has a character that no OAuth 2.0 scope has`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Check = %q, want %q", got, want)
+	}
+	for _, c := range []v1alpha1.JWTChallenge{{}, {Scopes: []string{}}} {
+		got := checkText(challenged(c))
+		if want := `policies/jwt.yaml:1:1 error RZ-CFG-005 Policy/jwt-default spec.config.challenge: config.challenge sets neither resourceMetadata nor a scope`; len(got) != 1 || got[0] != want {
+			t.Errorf("Check of the challenge %+v = %q, want %q", c, got, want)
+		}
 	}
 }
 

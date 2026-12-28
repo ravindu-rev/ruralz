@@ -60,8 +60,8 @@ import (
 // whose config rules the configuration model registers beyond the schema,
 // served or not, in foundation pack section 10 row order:
 //
-//   - auth.jwt: issuers and their audiences (RZ-CFG-005), an https jwksUrl
-//     (RZ-CFG-037);
+//   - auth.jwt: issuers and their audiences, and a challenge that clients can
+//     use (RZ-CFG-005), an https jwksUrl (RZ-CFG-037);
 //   - auth.api-key: a config.header that can carry keys (RZ-CFG-005);
 //   - auth.jwt-sign: dot paths and target, target only beside claims
 //     (RZ-CFG-005);

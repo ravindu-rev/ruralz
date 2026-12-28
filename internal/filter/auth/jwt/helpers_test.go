@@ -179,6 +179,7 @@ type options struct {
 	consumers []*v1alpha1.Consumer
 	keys      *jwks.Keys // default: every fixture signer
 	issB      bool
+	challenge *v1alpha1.JWTChallenge
 }
 
 // newFixture builds a Filter whose issA serves the fixture's signers.
@@ -192,7 +193,7 @@ func newFixture(t testing.TB, o options) *fixture {
 	fx.src = source(ks)
 	cfg := &v1alpha1.AuthJWTConfig{Issuers: []v1alpha1.JWTIssuer{
 		{Issuer: issA, JWKSURL: "https://idp.example/jwks", Audiences: []string{audA, "admin-api"}},
-	}}
+	}, Challenge: o.challenge}
 	sources := []keySource{fx.src}
 	if o.issB {
 		fx.srcB = &fakeSource{}

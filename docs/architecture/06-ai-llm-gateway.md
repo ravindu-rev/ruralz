@@ -1316,6 +1316,9 @@ spec:
       - issuer: https://auth.shop.example
         jwksUrl: https://auth.shop.example/.well-known/jwks.json
         audiences: ["https://api.shop.example/mcp"]
+    challenge:                          # what a 401 tells a client that has to get a token first
+      resourceMetadata: https://api.shop.example/.well-known/oauth-protected-resource/mcp
+      scopes: ["orders:read", "orders:write"] # those of all tools, as the 403 of a tool is a result
 ```
 
 `examples/mcp-server-bundle/orders.yaml`:
@@ -1413,7 +1416,6 @@ spec:
     hosts: ["api.shop.example"]
     path: {exact: /mcp}
   policies:
-    - name: sign-in
     - name: shop-tools                  # answers every request, so the Route has no upstreams
 ---
 apiVersion: ruralz/v1alpha1
@@ -1441,28 +1443,13 @@ spec:
         inputSchemaFrom: openapi        # the schema of order-body
 ```
 
-An MCP client without a token has to find out where to get one ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery)): from the `resource_metadata` of the 401, which names a document that lists the authorization servers, or from the well-known address of that document. An ordinary Route serves the document, without the token Policy, and a `headers` Policy adds the parameter to the Node's challenge:
+An MCP client without a token has to find out where to get one ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery)): from the `resource_metadata` of the 401, which names a document that lists the authorization servers, or from the well-known address of that document. The `challenge` of `caller-token` puts it into every 401, with the scopes to ask for ([JWT and OIDC](08-security-and-identity.md#jwt-and-oidc)), and an ordinary Route serves the document, without the token Policy:
 
 `examples/mcp-server-bundle/sign-in.yaml`:
 
 ```yaml
-# How a client without a token finds the server that issues one: the 401 names a
-# document (RFC 9728), which any web server can hold.
-apiVersion: ruralz/v1alpha1
-kind: Policy
-metadata: {name: sign-in}
-spec:
-  type: headers
-  when: response.status == 401
-  config:
-    response:                           # the scopes are those of all tools, as the 403 of a tool is a result
-      set:
-        - name: www-authenticate
-          valueExpression: >-
-            response.headers["www-authenticate"]
-            + ', resource_metadata="https://api.shop.example/.well-known/oauth-protected-resource/mcp"'
-            + ', scope="orders:read orders:write"'
----
+# The document that the challenge of caller-token names (RFC 9728). It lists the
+# servers that issue a token, and any web server can hold it.
 apiVersion: ruralz/v1alpha1
 kind: Route
 metadata:

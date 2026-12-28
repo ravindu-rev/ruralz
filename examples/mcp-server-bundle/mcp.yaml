@@ -7,7 +7,6 @@ spec:
     hosts: ["api.shop.example"]
     path: {exact: /mcp}
   policies:
-    - name: sign-in
     - name: shop-tools                  # answers every request, so the Route has no upstreams
 ---
 apiVersion: ruralz/v1alpha1
