@@ -390,17 +390,15 @@ func (t *Topology) freePort(ctx context.Context) (int, error) {
 	return 0, fmt.Errorf("topology: no free loopback port in %d attempts", attempts)
 }
 
-// reservePort binds sockets that never listen to 127.0.0.1 on a port the
-// kernel picks and, where the host has IPv6, to ::1 on the same port, holds
-// the UDP port of that number (holdUDP), and returns the port and the
-// sockets holding it. The kernel gives a bound port to no connection's
-// ephemeral port and no bind of port 0, while a Node, whose sockets set
-// SO_REUSEADDR, binds it and listens all the same. An error matching
-// syscall.EADDRINUSE means ::1 or a UDP socket already uses the port. Where
-// only listening sockets bind (reuseport.Bind is Linux only), it probes the
-// port with sockets it closes at once and holds nothing.
+// reservePort holds a port on 127.0.0.1 (proc.Hold) and, where the host has
+// IPv6, on ::1, holds the UDP port of that number (holdUDP), and returns the
+// port and the sockets holding it. Nobody else gets the port, while a Node,
+// whose sockets set SO_REUSEADDR, binds it and listens all the same. An
+// error matching syscall.EADDRINUSE means ::1 or a UDP socket already uses
+// the port. Where only listening sockets bind (proc.Hold is Linux only), it
+// probes the port with sockets it closes at once and holds nothing.
 func reservePort(ctx context.Context) (int, []io.Closer, error) {
-	v4, err := reuseport.Bind(ctx, "127.0.0.1:0")
+	port, v4, err := proc.Hold(ctx)
 	if errors.Is(err, errors.ErrUnsupported) {
 		port, err := probePort(ctx)
 		return port, nil, err
@@ -409,7 +407,6 @@ func reservePort(ctx context.Context) (int, []io.Closer, error) {
 		return 0, nil, err
 	}
 	held := []io.Closer{v4}
-	port := v4.Addr().(*net.TCPAddr).Port
 	v6, err := reuseport.Bind(ctx, net.JoinHostPort("::1", strconv.Itoa(port)))
 	switch {
 	case err == nil:

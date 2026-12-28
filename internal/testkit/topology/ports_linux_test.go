@@ -8,8 +8,10 @@ package topology
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"syscall"
@@ -72,6 +74,34 @@ func TestFreePortHeldUntilTeardown(t *testing.T) {
 	}
 	if holders == 0 {
 		t.Fatal("the topology held no socket for the port it handed out")
+	}
+}
+
+// The ports a topology hands out lie outside the range that the kernel gives
+// to connections: Docker publishes containers on ports of that range, held
+// ones included.
+func TestFreePortOutsideTheGivenRange(t *testing.T) {
+	const path = "/proc/sys/net/ipv4/ip_local_port_range"
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first, last int
+	if _, err := fmt.Sscan(string(b), &first, &last); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	if first < 11000 && last > 64535 {
+		t.Skipf("the kernel gives out the ports %d to %d, which leaves too few others", first, last)
+	}
+	topo := standinTopology(t)
+	for range 20 {
+		port, err := topo.freePort(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if port >= first && port <= last {
+			t.Errorf("freePort = %d, inside the range %d to %d that the kernel gives out", port, first, last)
+		}
 	}
 }
 

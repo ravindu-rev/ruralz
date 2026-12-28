@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
 // The HTTP/3 side of a listener: what it serves, its share of the connection
@@ -427,13 +429,8 @@ func freeForTCPOnly(t *testing.T) string {
 	t.Helper()
 	var lc net.ListenConfig
 	for range freePortAttempts {
-		ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		addr := ln.Addr().String()
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(proc.FreePort(t)))
 		pc, err := lc.ListenPacket(t.Context(), "udp", addr)
-		_ = ln.Close()
 		if err == nil {
 			t.Cleanup(func() { _ = pc.Close() })
 			return addr

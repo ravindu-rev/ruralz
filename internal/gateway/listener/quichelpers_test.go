@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/quic-go/quic-go/quicvarint"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
 // h3Listener returns an https listener on port that sets http3.
@@ -250,16 +252,8 @@ func udpFree(t *testing.T, addr string) bool {
 // that turns http3 on after its TCP socket has the port.
 func freePort(t *testing.T) string {
 	t.Helper()
-	var lc net.ListenConfig
 	for range freePortAttempts {
-		ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		addr := ln.Addr().String()
-		free := udpFree(t, addr)
-		_ = ln.Close()
-		if free {
+		if addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(proc.FreePort(t))); udpFree(t, addr) {
 			return addr
 		}
 	}
