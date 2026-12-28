@@ -1,0 +1,38 @@
+# One model for two classes of Consumers: residency terms read Consumer tags
+# alone, and what else a condition reads only narrows them.
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: support-chat
+spec:
+  strategy: fallback
+  candidates:
+    - name: eu-primary
+      provider: bedrock-eu
+      model: example.claude-model-id
+      when: 'consumer != null && "eu" in consumer.tags'
+    - name: us-primary
+      provider: openai-prod
+      model: gpt-4.1-mini
+      when: 'consumer != null && !("eu" in consumer.tags) && ai.estimatedInputTokens < 100000'
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: support-chat
+spec:
+  protocol: ai
+  ai:
+    models:
+      - name: support-chat
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: support-chat
+spec:
+  match:
+    path: {exact: /support/v1/chat/completions}
+    methods: [POST]
+  upstreams:
+    - name: support-chat

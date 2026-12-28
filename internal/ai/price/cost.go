@@ -135,3 +135,66 @@ func (c Cost) Micros() Micros {
 	}
 	return Micros(n.Int64())
 }
+
+// RestUnits is how many units of the rest that Fixed returns make one
+// millionth.
+const RestUnits = 1_000_000_000_000
+
+// fixedDecimals is how many decimals of a currency's unit Fixed keeps:
+// those of Micros and those of RestUnits.
+const fixedDecimals = decimals + 12
+
+// Fixed returns c as whole millionths of its currency's unit and a rest
+// below RestUnits, in units of 10^-18: two integers, by which a counter adds
+// costs up without rounding any (docs/architecture/10-observability.md "AI
+// metrics"). A cost of more than 18 decimals, which only a price of more
+// than 12 decimals gives, rounds to the nearest, and one of MaxAmount or
+// more is MaxAmount. Fixed allocates nothing for a cost whose digits fit 64
+// bits.
+func (c Cost) Fixed() (whole Micros, rest int64) {
+	switch {
+	case c.IsZero():
+		return 0, 0
+	case c.decimals > fixedDecimals:
+		unit := scaled(big.NewInt(1), c.decimals-fixedDecimals)
+		n := new(big.Int).Add(c.units, new(big.Int).Rsh(unit, 1))
+		return fixed(n.Quo(n, unit), fixedDecimals)
+	default:
+		return fixed(c.units, c.decimals)
+	}
+}
+
+// fixed is Fixed for n units of 10^-by, by at most fixedDecimals.
+func fixed(n *big.Int, by int) (whole Micros, rest int64) {
+	if !n.IsInt64() {
+		// Whole millionths of 64 bits, if there are no more than MaxAmount.
+		n = scaled(n, fixedDecimals-by)
+		micros, left := n.QuoRem(n, big.NewInt(RestUnits), new(big.Int))
+		if !micros.IsInt64() || Micros(micros.Int64()) >= MaxAmount {
+			return MaxAmount, 0
+		}
+		return Micros(micros.Int64()), left.Int64()
+	}
+	v := n.Int64()
+	if by <= decimals {
+		unit := pow10(decimals - by)
+		if v > int64(MaxAmount)/unit {
+			return MaxAmount, 0
+		}
+		return Micros(v * unit), 0
+	}
+	unit := pow10(by - decimals)
+	if v/unit >= int64(MaxAmount) {
+		return MaxAmount, 0
+	}
+	return Micros(v / unit), v % unit * pow10(fixedDecimals-by)
+}
+
+// pow10 returns 10^n for an n of at most 18.
+func pow10(n int) int64 {
+	p := int64(1)
+	for range n {
+		p *= 10
+	}
+	return p
+}

@@ -103,7 +103,8 @@ func limitsOf(gl *v1alpha1.Limits) snapshot.Limits {
 // previous snapshot's programs.
 func (b *build) prepare() {
 	b.limits = limitsOf(b.gw.Spec.Limits)
-	b.consumers = identity.CompileBundle(b.b).Map()
+	consumers := identity.CompileBundle(b.b)
+	b.consumers, b.tiers = consumers.Map(), consumers.Tiers()
 	for _, name := range slices.Sorted(maps.Keys(b.consumers)) {
 		b.c.d.CEL.PrepareConsumer(b.consumers[name])
 	}

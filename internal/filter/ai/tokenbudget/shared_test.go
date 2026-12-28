@@ -93,7 +93,7 @@ func TestSharedQuota(t *testing.T) {
 			if tt.fail {
 				fx.store.refuse(statestore.ErrFailed)
 			}
-			x := asks(t, consumer("acme", named("daily", tt.quota), named("weekly", tokens(100_000, 7*24*time.Hour))))
+			x := asks(t, consumer(named("daily", tt.quota), named("weekly", tokens(100_000, 7*24*time.Hour))))
 			var fs [2]*Filter
 			var xs [2]filter.Exchange
 			for i, name := range []string{"first", "second"} {
@@ -159,7 +159,7 @@ func (fx *fixture) batch(tb testing.TB, fs []*Filter, xs []filter.Exchange) []st
 // and one that follows a call which was never sent has nothing to count.
 func TestSharedQuotaLater(t *testing.T) {
 	fx := newFixture(t)
-	c := consumer("acme", named("daily", tokens(100_000, 24*time.Hour)))
+	c := consumer(named("daily", tokens(100_000, 24*time.Hour)))
 	first, second := fx.build(t, "first", closed, quota("daily")), fx.build(t, "second", closed, quota("daily"))
 	x := asks(t, c)
 	x1, x2 := of(x, "first"), of(x, "second")
@@ -196,7 +196,7 @@ func TestSharedQuotaLater(t *testing.T) {
 // so two with the same key and limits count apart.
 func TestLimitsOfTwoPolicies(t *testing.T) {
 	fx := newFixture(t)
-	x := asks(t, consumer("acme"))
+	x := asks(t, consumer())
 	cfg := keyed("consumer.name", tokens(askTokens, time.Hour))
 	fs := []*Filter{fx.build(t, "first", closed, cfg), fx.build(t, "second", closed, cfg)}
 	for i, got := range fx.batch(t, fs, []filter.Exchange{of(x, "first"), of(x, "second")}) {
@@ -216,7 +216,7 @@ func TestLimitsOfTwoPolicies(t *testing.T) {
 func TestGivesBack(t *testing.T) {
 	fx := newFixture(t)
 	f := fx.build(t, "budget", closed, quota("daily"))
-	c := consumer("acme", named("daily", tokens(1<<40, 24*time.Hour)))
+	c := consumer(named("daily", tokens(1<<40, 24*time.Hour)))
 	goroutines := runtime.NumGoroutine()
 	var (
 		calls   []weak.Pointer[modelcall.Calls]

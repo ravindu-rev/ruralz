@@ -93,6 +93,9 @@ func (Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, e
 		name = p.Metadata.Name
 		flt.open = p.Spec.FailureMode != nil && *p.Spec.FailureMode == v1alpha1.FailureModeOpen
 	}
+	if env.Metrics != nil {
+		flt.decisions = env.Metrics.AI.Budget
+	}
 	var err error
 	if flt.limits, err = budgetsOf(name, cfg.Limits); err != nil {
 		return nil, err

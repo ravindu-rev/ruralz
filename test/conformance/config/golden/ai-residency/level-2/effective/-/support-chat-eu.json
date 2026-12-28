@@ -1,0 +1,32 @@
+[
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "caller-key",
+    "type": "auth.api-key",
+    "filterClass": "auth",
+    "slot": "auth",
+    "from": "Gateway",
+    "reason": "slot auth, inherited"
+  },
+  {
+    "phase": "onRequestBody",
+    "leg": "client",
+    "policy": "answers",
+    "type": "ai.semantic-cache",
+    "filterClass": "cache",
+    "slot": "semantic-cache",
+    "from": "Route",
+    "reason": "slot semantic-cache"
+  },
+  {
+    "phase": "onResponse",
+    "leg": "client",
+    "policy": "answers",
+    "type": "ai.semantic-cache",
+    "filterClass": "cache",
+    "slot": "semantic-cache",
+    "from": "Route",
+    "reason": "slot semantic-cache"
+  }
+]

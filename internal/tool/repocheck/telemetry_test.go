@@ -281,6 +281,48 @@ func TestCodeGateControlFamilies(t *testing.T) {
 	}
 }
 
+// TestCodeGateAIFamilies checks the families of the AI gateway against the AI
+// metrics table: one listed under the Gateway's table, one whose row lacks a
+// label or names another, one with other bounds and one missing are findings.
+func TestCodeGateAIFamilies(t *testing.T) {
+	obs := obsCatalog{metrics: map[string]obsMetric{}}
+	for _, m := range []struct {
+		name string
+		row  obsMetric
+	}{
+		{catalog.AISettlementsTotal, obsMetric{line: 3, heading: aiMetricsHeading, typ: "Counter", unit: "settlements", labels: "`provider`, `model`"}},
+		{catalog.AIBudgetDecisionsTotal, obsMetric{line: 4, heading: gatewayMetricsHeading, typ: "Counter", unit: "decisions", labels: "`policy`, `result`"}},
+		{catalog.AITokensTotal, obsMetric{line: 5, heading: aiMetricsHeading, typ: "Counter", unit: "tokens", labels: "`route`, model labels, `type`"}},
+		{catalog.AIEstimateErrorRatio, obsMetric{line: 6, heading: aiMetricsHeading, typ: "Histogram, request", unit: "ratio", labels: "`provider`, `model`, `aimodel`"}},
+	} {
+		m.row.names = []string{m.name}
+		obs.metrics[m.name] = m.row
+	}
+	covered := []string{catalog.AITokensTotal, catalog.AICostTotal, catalog.AIBudgetDecisionsTotal, catalog.AISettlementsTotal, catalog.AIEstimateErrorRatio}
+	var cv catalogView
+	for _, f := range linkedCatalog().families {
+		if slices.Contains(covered, f.Name) {
+			cv.families = append(cv.families, f)
+		}
+	}
+	var got []string
+	for _, f := range codeGate(obs, cv, 3) {
+		got = append(got, fmt.Sprintf("%d: %s", f.line, f.msg))
+	}
+	want := []string{
+		"5: ruralz_ai_tokens_total has label aimodel in the catalog, missing here",
+		"5: ruralz_ai_tokens_total has label provider in the catalog, missing here",
+		"5: ruralz_ai_tokens_total has label model in the catalog, missing here",
+		"0: catalog family ruralz_ai_cost_total is missing from the metrics catalog tables",
+		`4: catalog family ruralz_ai_budget_decisions_total is listed under "Ruralz Gateway metrics", not in the "AI metrics" table`,
+		`6: ruralz_ai_estimate_error_ratio uses the ratio bounds in the catalog, "histogram, request" here`,
+		"6: label aimodel of ruralz_ai_estimate_error_ratio is not in the catalog",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("codeGate = %q, want %q", got, want)
+	}
+}
+
 func TestDocUnitAndWords(t *testing.T) {
 	for _, tc := range []struct {
 		f    catalog.Family

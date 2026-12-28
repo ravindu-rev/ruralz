@@ -15,7 +15,7 @@ import (
 const rateWindow = "[$__rate_interval]"
 
 // dashboards returns the dashboards of OBS "Grafana dashboard pack", in the
-// table's order. The AI gateway's is M3.
+// table's order.
 func dashboards() []dashboardDef {
 	return []dashboardDef{
 		overviewDashboard(),
@@ -28,6 +28,7 @@ func dashboards() []dashboardDef {
 		sloDashboard(),
 		pluginsDashboard(),
 		controlDashboard(),
+		aiDashboard(),
 	}
 }
 

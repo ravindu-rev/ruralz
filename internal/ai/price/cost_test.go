@@ -130,12 +130,53 @@ func TestCostMicros(t *testing.T) {
 	}
 }
 
+// TestCostFixed: a counter adds a cost up as whole millionths and a rest of
+// 10^-18, exactly for every cost that prices of at most 12 decimals give,
+// and never as more than a budget can hold.
+func TestCostFixed(t *testing.T) {
+	for _, tt := range []struct {
+		name, in string
+		whole    Micros
+		rest     int64
+	}{
+		{"nothing", "0", 0, 0},
+		{"whole units", "3", 3_000_000, 0},
+		{"six decimals", "0.0375", 37_500, 0},
+		{"seven decimals", "0.0071148", 7_114, 800_000_000_000},
+		{"the smallest", "0.000000000000000001", 0, 1},
+		{"eighteen decimals", "1.234567890123456789", 1_234_567, 890_123_456_789},
+		{"more digits than 64 bits", "4096.123456789012345678", 4_096_123_456, 789_012_345_678},
+		{"nineteen decimals, down", "0.0000010000000000004", 1, 0},
+		{"nineteen decimals, up", "0.0000010000000000005", 1, 1},
+		{"up to a whole millionth", "0.0000009999999999999999", 1, 0},
+		{"far too many decimals", "0.0000000000000000000000000000012", 0, 0},
+		{"just below the most", "9007199254.740990999999999999", MaxAmount - 1, 999_999_999_999},
+		{"the most", "9007199254.740991", MaxAmount, 0},
+		{"the most of whole units", "9007199254", 9_007_199_254_000_000, 0},
+		{"above the most", "9007199254.740991000001", MaxAmount, 0},
+		{"above the most, whole units", "9007199255", MaxAmount, 0},
+		{"above 64 bits", "99999999999999999999999999999999", MaxAmount, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			whole, rest := cost(t, tt.in).Fixed()
+			if whole != tt.whole || rest != tt.rest {
+				t.Errorf("%s is %d millionths and %d, want %d and %d", tt.in, whole, rest, tt.whole, tt.rest)
+			}
+		})
+	}
+	c := cost(t, "0.0071148")
+	if n := testing.AllocsPerRun(100, func() { _, _ = c.Fixed() }); n != 0 {
+		t.Errorf("Fixed of %s allocates %v times", c, n)
+	}
+}
+
 // FuzzCost: sums, comparisons, products, texts and rounding agree with
 // exact rational arithmetic for any two decimal numbers.
 func FuzzCost(f *testing.F) {
 	f.Add("0.1", "0.2", int64(3))
 	f.Add("3.00", "0.0000001", int64(1_000_000))
 	f.Add("9007199254.740991", "0", int64(0))
+	f.Add("0.0000000000000000005", "4096.123456789012345678", int64(7))
 	f.Fuzz(func(t *testing.T, a, b string, n int64) {
 		c, err := ParseCost(a)
 		d, err2 := ParseCost(b)
@@ -174,6 +215,20 @@ func FuzzCost(f *testing.F) {
 			}
 		case got.Cmp(micros) < 0 || new(big.Rat).Sub(got, micros).Cmp(big.NewRat(1, 1)) >= 0:
 			t.Errorf("%s is %s millionths, not the next whole one", a, got)
+		}
+		whole, rest := c.Fixed()
+		if rest < 0 || rest >= RestUnits || whole > MaxAmount {
+			t.Fatalf("%s is %d millionths and a rest of %d", a, whole, rest)
+		}
+		sum := new(big.Rat).Add(new(big.Rat).SetInt64(int64(whole)), big.NewRat(rest, RestUnits))
+		off := new(big.Rat).Sub(sum, micros)
+		switch most := new(big.Rat).SetInt64(int64(MaxAmount)); {
+		case micros.Cmp(most) >= 0:
+			if sum.Cmp(most) != 0 {
+				t.Errorf("%s is %s millionths in two integers, want the most", a, sum)
+			}
+		case off.Sign() != 0 && c.decimals <= fixedDecimals, off.Abs(off).Cmp(big.NewRat(1, 2*RestUnits)) > 0:
+			t.Errorf("%s is %s millionths in two integers", a, sum)
 		}
 	})
 }

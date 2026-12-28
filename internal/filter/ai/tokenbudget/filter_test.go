@@ -50,19 +50,19 @@ func TestReserves(t *testing.T) {
 		want []statestore.BudgetLimit
 	}{
 		{
-			"a Consumer quota in tokens per window", quota("daily"), consumer("acme", named("daily", tokens(100_000, 24*time.Hour))), "acme",
+			"a Consumer quota in tokens per window", quota("daily"), consumer(named("daily", tokens(100_000, 24*time.Hour))), "acme",
 			[]statestore.BudgetLimit{{BudgetCounter: ofQuota(24 * time.Hour), Limit: 100_000, Amount: askTokens}},
 		},
 		{
-			"a Consumer quota in tokens per month", quota("daily"), consumer("acme", named("daily", monthly(tokens(100_000, 0)))), "acme",
+			"a Consumer quota in tokens per month", quota("daily"), consumer(named("daily", monthly(tokens(100_000, 0)))), "acme",
 			[]statestore.BudgetLimit{{BudgetCounter: ofQuota(month), Limit: 100_000, Amount: askTokens}},
 		},
 		{
-			"a Consumer quota in a currency per window", quota("daily"), consumer("acme", named("daily", amount("12.50", time.Hour))), "acme",
+			"a Consumer quota in a currency per window", quota("daily"), consumer(named("daily", amount("12.50", time.Hour))), "acme",
 			[]statestore.BudgetLimit{{BudgetCounter: ofQuota(time.Hour), Limit: 12_500_000, Amount: askMicros}},
 		},
 		{
-			"a Consumer quota in a currency per month", quota("daily"), consumer("acme", named("daily", monthly(amount("12.50", 0)))), "acme",
+			"a Consumer quota in a currency per month", quota("daily"), consumer(named("daily", monthly(amount("12.50", 0)))), "acme",
 			[]statestore.BudgetLimit{{BudgetCounter: ofQuota(month), Limit: 12_500_000, Amount: askMicros}},
 		},
 		{
@@ -73,7 +73,7 @@ func TestReserves(t *testing.T) {
 			"limits in both units, over windows and months, per key", keyed(
 				`consumer.labels["team"] + "/" + ai.model`,
 				tokens(100_000, time.Hour), amount("1", time.Hour), monthly(tokens(900_000, 0)), monthly(amount("9", 0))),
-			consumer("acme"), "red/chat",
+			consumer(), "red/chat",
 			[]statestore.BudgetLimit{
 				{BudgetCounter: ofPolicy("tokens", time.Hour), Limit: 100_000, Amount: askTokens},
 				{BudgetCounter: ofPolicy("USD", time.Hour), Limit: 1_000_000, Amount: askMicros},
@@ -161,8 +161,8 @@ func TestDenies(t *testing.T) {
 		{"one token short", limits(tokens(askTokens-1, time.Hour)), nil, "429 RZ-AI-006 after " + toHour},
 		{"a millionth short", limits(amount("0.010499", time.Hour)), nil, "429 RZ-AI-006 after " + toHour},
 		{"a month", limits(monthly(tokens(1, 0))), nil, "429 RZ-AI-006 after " + toMonth},
-		{"a Consumer quota", quota("daily"), consumer("acme", named("daily", tokens(1, time.Hour))), "429 RZ-AI-006 after " + toHour},
-		{"a Consumer quota of nothing", quota("daily"), consumer("acme", named("daily", tokens(0, time.Hour))), "429 RZ-AI-006 after " + toHour},
+		{"a Consumer quota", quota("daily"), consumer(named("daily", tokens(1, time.Hour))), "429 RZ-AI-006 after " + toHour},
+		{"a Consumer quota of nothing", quota("daily"), consumer(named("daily", tokens(0, time.Hour))), "429 RZ-AI-006 after " + toHour},
 		{"the second of two limits", limits(tokens(askTokens, 24*time.Hour), amount("0.01", time.Hour)), nil, "429 RZ-AI-006 after " + toHour},
 		{"both limits, the later window first", limits(monthly(tokens(1, 0)), tokens(1, time.Hour)), nil, "429 RZ-AI-006 after " + toMonth},
 		{"both limits, the later window last", limits(tokens(1, time.Hour), monthly(amount("0.01", 0))), nil, "429 RZ-AI-006 after " + toMonth},
@@ -233,7 +233,7 @@ func TestRetryAfter(t *testing.T) {
 // says, without a call.
 func TestNoQuota(t *testing.T) {
 	requests := v1alpha1.Quota{Name: "daily", Unit: v1alpha1.QuotaUnitRequests, Limit: ptr[int64](100), Window: ptr(v1alpha1.Duration(time.Hour))}
-	bare := consumer("acme")
+	bare := consumer()
 	bare.QuotaByName = nil
 	for _, tt := range []struct {
 		name string
@@ -241,8 +241,8 @@ func TestNoQuota(t *testing.T) {
 	}{
 		{"no Consumer", nil},
 		{"a Consumer without quotas", bare},
-		{"a Consumer with other quotas", consumer("acme", named("weekly", tokens(100, time.Hour)))},
-		{"a quota in requests", consumer("acme", requests)},
+		{"a Consumer with other quotas", consumer(named("weekly", tokens(100, time.Hour)))},
+		{"a quota in requests", consumer(requests)},
 	} {
 		for _, mode := range []v1alpha1.FailureMode{closed, open} {
 			t.Run(tt.name+", "+string(mode), func(t *testing.T) {
@@ -283,7 +283,7 @@ func TestUndecided(t *testing.T) {
 	bad := func(edit func(*v1alpha1.Quota)) *expr.Consumer {
 		q := named("daily", hour)
 		edit(&q)
-		return consumer("acme", q)
+		return consumer(q)
 	}
 	tests := []struct {
 		name, kind string
@@ -292,8 +292,8 @@ func TestUndecided(t *testing.T) {
 		edit       func(*modelcalltest.Exchange)
 	}{
 		{"a key of a Consumer that is null", errTypeCEL, keyed("consumer.name", hour), nil, nil},
-		{"a key of a label that is not there", errTypeCEL, keyed(`consumer.labels["region"]`, hour), consumer("acme"), nil},
-		{"a key that is a number after all", errTypeResultType, keyed(`auth.claims["org"]`, hour), consumer("acme"), func(x *modelcalltest.Exchange) {
+		{"a key of a label that is not there", errTypeCEL, keyed(`consumer.labels["region"]`, hour), consumer(), nil},
+		{"a key that is a number after all", errTypeResultType, keyed(`auth.claims["org"]`, hour), consumer(), func(x *modelcalltest.Exchange) {
 			x.VarsV.Auth = &expr.Auth{Method: "jwt", Claims: celtest.JSON(t, `{"org": 7}`)}
 		}},
 		{"a candidate without a price in the currency", errTypeInvalidValue, limits(hour, eur), nil, nil},
@@ -497,7 +497,7 @@ func TestZero(t *testing.T) {
 		f := fx.build(t, "budget", closed, quota("daily"))
 		calls := modelcall.New(modelcall.Options{Limits: modelcalltest.Limits(), Budgeted: true})
 		calls.Add("", &modelcall.Upstream{Name: "llm"})
-		x := &filtertest.Exchange{ProtocolV: calls, VarsV: &expr.Vars{Consumer: consumer("acme", named("daily", tokens(0, time.Hour)))}}
+		x := &filtertest.Exchange{ProtocolV: calls, VarsV: &expr.Vars{Consumer: consumer(named("daily", tokens(0, time.Hour)))}}
 		r, _ := fx.admit(t, f, x)
 		admitted(t, r)
 	})

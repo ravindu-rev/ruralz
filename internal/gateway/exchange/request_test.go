@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -198,6 +199,8 @@ func TestRouteMetricsNeverNil(t *testing.T) {
 	m.Cache[emit.CacheHit].Add(testStripe, 1)
 	m.Requests.Inc(testStripe, http.StatusOK)
 	m.Duration.Record(testStripe, 1)
+	m.AI.Lookup(testStripe, usage.CacheMiss)
+	m.AI.StoreSkipped[emit.AISkipMemory].Add(testStripe, 1)
 	rt := testRoute("r", snapshot.BodyNeeds{})
 	rt.Metrics = &emit.RouteMetrics{}
 	x.SetRoute(rt, nil)

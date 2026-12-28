@@ -265,7 +265,7 @@ func (d *decoder) geminiContent(p jsonval.Pos) {
 
 // geminiRole reads the role of a Content. The system instruction takes any.
 func (d *decoder) geminiRole(v jsonval.Pos) {
-	role := RoleNone
+	var role Role
 	switch string(d.word(v)) {
 	case "user":
 		role = RoleUser
@@ -336,14 +336,19 @@ func (d *decoder) geminiBlob(p jsonval.Pos) {
 	if !d.object(p) {
 		return
 	}
+	first, mediaType := len(d.c.Parts), jsonval.NoPos
 	for name, v := range d.protoFields(p, geminiBlobFields) {
 		switch name {
 		case "data":
 			d.uninspected(KindMedia, "inlineData", v)
 		case "mimeType":
 			d.setting(v)
+			mediaType = v
 		default:
 		}
+	}
+	for i := range d.c.Parts[first:] {
+		d.c.Parts[first+i].modality = modalityOf(d.word(mediaType))
 	}
 }
 

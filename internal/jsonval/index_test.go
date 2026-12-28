@@ -8,10 +8,11 @@ import (
 	"errors"
 	"hash/maphash"
 	"math"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 const indexSample = ` {"model" : "a~u0062c", "n":1e0, "messages":[ {"role":"user","content":[{"type":"text","text":"hi"},7,null]}, {}], "b": true} `
@@ -188,11 +189,7 @@ func TestIndexFindsTheFirstDuplicate(t *testing.T) {
 // allocated returns the bytes that f allocates, whether they are still in use
 // or not.
 func allocated(f func()) int64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	f()
-	runtime.ReadMemStats(&after)
-	return int64(after.TotalAlloc - before.TotalAlloc) //nolint:gosec // a test allocates less than MaxInt64 bytes
+	return int64(allocs.Bytes(f)) //nolint:gosec // a test allocates less than MaxInt64 bytes
 }
 
 // TestIndexTakesWhatItSays checks that Cost says all the memory that an Index
@@ -401,6 +398,35 @@ func TestIndexDropsLargeStorage(t *testing.T) {
 	}
 }
 
+// TestIndexClear checks that nothing of a text or of its large storage stays
+// with an Index that is cleared or has refused the text, and that it is empty
+// and ready for another one.
+func TestIndexClear(t *testing.T) {
+	large := "[" + strings.Repeat("1,", maxScratch) + "1]"
+	x := newIndex(t, large)
+	x.Clear()
+	empty := func(after string) {
+		t.Helper()
+		if x.data != nil || x.scan.data != nil {
+			t.Errorf("after %s the Index refers to its text", after)
+		}
+		if cap(x.nodes) > maxScratch/IndexEntryBytes || x.Cost() != 0 {
+			t.Errorf("after %s the Index has %d entries and a cost of %d", after, cap(x.nodes), x.Cost())
+		}
+		if k := x.Kind(0); k != new(Index).Kind(0) {
+			t.Errorf("after %s the Index has a value of kind %v", after, k)
+		}
+	}
+	empty("Clear")
+	if err := x.Reset([]byte(large[:len(large)-1]), IndexOptions{}); err == nil {
+		t.Fatal("Reset takes a text that breaks off")
+	}
+	empty("a text that breaks off")
+	if err := x.Reset([]byte(`{"a":1}`), IndexOptions{}); err != nil || x.Get(0, "a") == NoPos {
+		t.Errorf("Reset after Clear = %v, and the text has its member: %t", err, x.Get(0, "a") != NoPos)
+	}
+}
+
 // TestInteger checks that an integer is read whatever its spelling, that a
 // fraction is none and that one out of range saturates.
 func TestInteger(t *testing.T) {
@@ -447,6 +473,27 @@ func TestInteger(t *testing.T) {
 		if v, ok := Integer(c.lit); v != c.want || ok != c.ok {
 			t.Errorf("Integer(%.40q) = %d, %v, want %d, %v", c.lit, v, ok, c.want, c.ok)
 		}
+	}
+}
+
+// TestIndexKept: an Index says what storage it has for its next text, which
+// that of a small text keeps when the Index is cleared.
+func TestIndexKept(t *testing.T) {
+	x := newIndex(t, "["+strings.Repeat("1,", maxScratch)+"1]")
+	if got, entries := x.Kept(), int64(x.Entries()); got < entries*IndexEntryBytes {
+		t.Errorf("Kept = %d with %d entries", got, entries)
+	}
+	x.Clear()
+	if got := x.Kept(); got > 200<<10 {
+		t.Errorf("after Clear Kept = %d", got)
+	}
+	if err := x.Reset([]byte(`{"a":[1,2]}`), IndexOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	small := x.Kept()
+	x.Clear()
+	if got := x.Kept(); got != small || got == 0 {
+		t.Errorf("Clear leaves storage of %d bytes after a small text, want the %d that it has", got, small)
 	}
 }
 

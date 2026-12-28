@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -272,6 +273,9 @@ func (x *Exchange) AddRateLimitField(filter.RateLimitField) {}
 // SetCacheResult implements filter.Exchange.
 func (x *Exchange) SetCacheResult(string) {}
 
+// AddUsage implements filter.Exchange.
+func (x *Exchange) AddUsage(usage.Record) {}
+
 // Annotate implements filter.Exchange: a harness keeps no access record.
 func (x *Exchange) Annotate(string, slog.Value) {}
 
@@ -289,7 +293,7 @@ func (x *Exchange) Stripe() emit.Stripe { return 0 }
 
 // RouteMetrics implements filter.Exchange: metrics no test reads.
 func (x *Exchange) RouteMetrics() *emit.RouteMetrics {
-	return &emit.RouteMetrics{}
+	return &emit.RouteMetrics{AI: emit.NoopRouteAI()}
 }
 
 // StateBudget implements filter.Exchange: one minute for the request.

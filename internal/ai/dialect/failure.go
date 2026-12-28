@@ -75,6 +75,16 @@ func (c FailureClass) String() string {
 	}
 }
 
+// Label returns the index of the class among the error_class values of
+// ruralz_ai_fallbacks_total, which emit.AIModelMetrics.Fallback counts it by,
+// and -1 for FailureInvalid, after which no Provider Fallback comes.
+func (c FailureClass) Label() int {
+	if c < FailureConnect || c > FailureContentPolicy {
+		return -1
+	}
+	return int(c - FailureConnect)
+}
+
 // Failure is an error of a provider: an answer with an error status, or an
 // event of a stream that reports one.
 type Failure struct {
@@ -167,7 +177,7 @@ func statusClass(status int) FailureClass {
 }
 
 // statusClientClosed is what Google and Ollama answer when a request was
-// cancelled underway. The Node reads no answer to one it cancelled itself.
+// canceled underway. The Node reads no answer to one it canceled itself.
 const statusClientClosed = 499
 
 // The words with which providers name an error, by class. A list holds
@@ -196,7 +206,7 @@ const (
 		"ServiceQuotaExceededException ModelNotReadyException"
 	serverWords = "server_error api_error timeout_error overloaded_error service_unavailable_error " +
 		"server_is_overloaded internal_server_error unreachable_backend vector_store_timeout " +
-		"INTERNAL UNAVAILABLE DEADLINE_EXCEEDED UNKNOWN ABORTED CANCELLED " +
+		"INTERNAL UNAVAILABLE DEADLINE_EXCEEDED UNKNOWN ABORTED CANCELLED " + //nolint:misspell // the word of the APIs of Google.
 		"InternalFailure InternalServerException internalServerException ModelErrorException " +
 		"ModelTimeoutException modelStreamErrorException ServiceUnavailable " +
 		"ServiceUnavailableException serviceUnavailableException"

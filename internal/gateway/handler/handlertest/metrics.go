@@ -179,7 +179,7 @@ type RouteHandles struct {
 // NewRoute returns readable Route handles.
 func NewRoute() *RouteHandles {
 	r := &RouteHandles{Requests: &StatusCounter{}, Duration: &Histogram{}, Buffered: &Counter{}}
-	r.M = &emit.RouteMetrics{Requests: r.Requests, Duration: r.Duration, SSEBuffered: r.Buffered}
+	r.M = &emit.RouteMetrics{Requests: r.Requests, Duration: r.Duration, SSEBuffered: r.Buffered, AI: emit.NoopRouteAI()}
 	for i := range r.Cache {
 		r.Cache[i] = &Counter{}
 		r.M.Cache[i] = r.Cache[i]
@@ -269,6 +269,9 @@ func (*Plan) Upstream(string) *emit.UpstreamMetrics { return nil }
 
 // Policy implements emit.Plan; no handle is readable.
 func (*Plan) Policy(string) *emit.PolicyMetrics { return nil }
+
+// AIModel implements emit.Plan; no handle is readable.
+func (*Plan) AIModel(string, string) *emit.AIModelMetrics { return nil }
 
 // ListenerHandles returns the readable handles of listener name.
 func (p *Plan) ListenerHandles(name string) *Listener {

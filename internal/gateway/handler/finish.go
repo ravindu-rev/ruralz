@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/genai"
 )
 
 // upstreamClock is the Excluder the Upstream layer marks its I/O on: it
@@ -145,15 +146,16 @@ func (st *state) count(status int, end time.Time, dur time.Duration) {
 // accessRecord writes the access record when the snapshot's
 // Gateway.spec.telemetry.accessLog.when selects it, over the onLog
 // variables (Base, response, upstream, duration); a runtime error writes it
-// and counts ruralz_telemetry_access_log_cel_errors_total. The writer
-// copies every field at Submit, so the record never references the
-// request's memory.
+// and counts ruralz_telemetry_access_log_cel_errors_total. The record of a
+// request that called an AIProvider is written without asking when, since the
+// usage of the call is read from it. The writer copies every field at Submit,
+// so the record never references the request's memory.
 func (st *state) accessRecord(status int, dur time.Duration, end time.Time, gw time.Duration, gwOK bool) {
 	h, x := st.h, st.x
 	if h.alog == nil {
 		return
 	}
-	if when := st.snap.Gateway.AccessLogWhen; when != nil {
+	if when := st.snap.Gateway.AccessLogWhen; when != nil && !x.CalledProvider() {
 		x.Enter(nil, phase.OnLog, nil)
 		ok, err := when.EvalBool(x.Exchange().Vars())
 		switch {
@@ -209,7 +211,8 @@ func (st *state) publishTap(status int, dur time.Duration) {
 }
 
 // endSpan ends the server span with the Revision, the Consumer and Tier
-// when authenticated, the status and the RZ code.
+// when authenticated, the virtual model and the candidates that were tried
+// when the request called one, the status and the RZ code.
 func (st *state) endSpan(status int) {
 	s := st.span
 	if s == nil || st.spanEnded {
@@ -224,6 +227,9 @@ func (st *state) endSpan(status int) {
 		if t := id.Consumer.Tier; t != "" {
 			s.SetAttr(catalog.AttrTier, slog.StringValue(t))
 		}
+	}
+	if st.decision.Sampled {
+		genai.Request(s, st.x.ModelCalls())
 	}
 	s.End(status, st.code, "")
 }

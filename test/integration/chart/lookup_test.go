@@ -15,6 +15,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 )
 
@@ -178,6 +179,46 @@ func TestVaultToken(t *testing.T) {
 		c.SetData(kubeapi.Secrets, release+"-nodes-env", data)
 		spec := get[*appsv1.StatefulSet](t, c.render(t, ""), release+"-nodes").Spec.Template.Spec
 		equal(t, "automountServiceAccountToken with RURALZ_VAULT_AUTH="+method, *spec.AutomountServiceAccountToken, want)
+	}
+}
+
+// TestNodeRegion holds the Region of the Nodes to nodes.region, which ruralzd
+// takes as it is, else to the Secret of their environment, which the pod reads
+// as a whole: the chart sets no RURALZ_REGION of its own then, not even one of
+// the topology label, whose names are the cloud's and not the operator's.
+func TestNodeRegion(t *testing.T) {
+	c := newCluster(t)
+	c.SetData(kubeapi.Secrets, release+"-nodes-env", map[string]string{"RURALZ_REGION": "eu-secret"})
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []corev1.EnvVar
+	}{
+		{"no value", nil, nil},
+		{"an empty value", []string{"--set", "nodes.region="}, nil},
+		{"a value", []string{"--set", "nodes.region=eu-central-1"}, []corev1.EnvVar{{Name: setting.EnvRegion, Value: "eu-central-1"}}},
+		{"a value that YAML reads as a number", []string{"--set-string", "nodes.region=1e3"}, []corev1.EnvVar{{Name: setting.EnvRegion, Value: "1e3"}}},
+		{"a value of 63 characters", []string{"--set", "nodes.region=" + strings.Repeat("r", 63)}, []corev1.EnvVar{{Name: setting.EnvRegion, Value: strings.Repeat("r", 63)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ruralzd := container(t, get[*appsv1.StatefulSet](t, c.render(t, "", tc.args...), release+"-nodes").Spec.Template.Spec, "ruralzd")
+			var got []corev1.EnvVar
+			for _, e := range ruralzd.Env {
+				if e.Name == setting.EnvRegion {
+					got = append(got, e)
+				}
+			}
+			equal(t, setting.EnvRegion, got, tc.want)
+			equal(t, "the Secret of the environment", ruralzd.EnvFrom[0].SecretRef.Name, release+"-nodes-env")
+			if len(got) == 0 {
+				return
+			}
+			env := map[string]string{setting.EnvConfig: "/bundle", setting.EnvRegion: got[0].Value}
+			s, err := setting.Load(t.Context(), nil, func(name string) (string, bool) { v, ok := env[name]; return v, ok })
+			if err != nil || s.Region != got[0].Value {
+				t.Errorf("ruralzd takes the Region %q, %v, want %q", s.Region, err, got[0].Value)
+			}
+		})
 	}
 }
 

@@ -7,38 +7,23 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"math"
 	"net/http"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // allocated returns the bytes that f allocates, whether they are still in use
 // at its end or not. So it is at least the most that f has in use at any time.
 func allocated(f func()) int64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	f()
-	runtime.ReadMemStats(&after)
-	return int64(after.TotalAlloc - before.TotalAlloc) //nolint:gosec // a test allocates less than MaxInt64 bytes
-}
-
-// held returns the bytes that are in use through what f returns.
-func held(f func() any) int64 {
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	v := f()
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	runtime.KeepAlive(v)
-	return int64(after.HeapAlloc) - int64(before.HeapAlloc) //nolint:gosec // a test allocates less than MaxInt64 bytes
+	return int64(allocs.Bytes(f)) //nolint:gosec // a test allocates less than MaxInt64 bytes
 }
 
 // fewKiB is what a decode or a read takes whatever it reads.
@@ -76,7 +61,7 @@ func TestSizes(t *testing.T) {
 		{reflect.TypeFor[openRun](), openRunSize},
 		{reflect.TypeFor[callDelta](), callDeltaSize},
 	} {
-		if got := int(c.of.Size()); got > c.size || strconv.IntSize == 64 && got != c.size { //nolint:gosec // a size of a few bytes
+		if got := int(c.of.Size()); got > c.size || strconv.IntSize == 64 && got != c.size {
 			t.Errorf("%s takes %d bytes, and the budget counts %d", c.of, got, c.size)
 		}
 	}
@@ -132,7 +117,7 @@ func TestDecodeTakesWhatItSays(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if kept := held(func() any {
+			if kept := allocs.Held(func() any {
 				r, err := decode(c.e, c.facade, Input{Body: c.body}, Options{})
 				if err != nil {
 					t.Fatal(err)
@@ -507,7 +492,7 @@ func TestReaderKeepsLittle(t *testing.T) {
 		// The largest frame of which a Reader keeps the storage.
 		values := `"added":[` + strings.Repeat("1,", keptBytes/jsonval.IndexEntryBytes-100) + "1]"
 		large := strings.TrimSuffix(c.begin(0), "}") + "," + values + "}"
-		if got := held(func() any {
+		if got := allocs.Held(func() any {
 			r := NewReader(c.format, framing, AnswerOptions{})
 			for i := 0; read(r, c.begin(i)); i++ {
 				if i > 2*maxEntries {
@@ -519,13 +504,59 @@ func TestReaderKeepsLittle(t *testing.T) {
 		}); got > most {
 			t.Errorf("%s: with open parts a Reader keeps %d bytes", c.name, got)
 		}
-		if got := held(func() any {
+		if got := allocs.Held(func() any {
 			r := NewReader(c.format, framing, AnswerOptions{})
-			for i := 1; i <= maxEntries && read(r, c.end(i)); i++ {
+			for i := 1; i <= maxEntries; i++ {
+				if !read(r, c.end(i)) {
+					break
+				}
 			}
 			return r
 		}); got > most {
 			t.Errorf("%s: with parts that ended ahead a Reader keeps %d bytes", c.name, got)
+		}
+		// A frame that takes much more than a Reader may keep.
+		huge := strings.TrimSuffix(c.begin(0), "}") + `,"added":[` + strings.Repeat("1,", 1<<19) + "1]}"
+		if got := allocs.Held(func() any {
+			r := NewReader(c.format, framing, AnswerOptions{})
+			read(r, huge)
+			return r
+		}); got > most {
+			t.Errorf("%s: after a frame of 1 MiB a Reader keeps %d bytes", c.name, got)
+		}
+	}
+}
+
+// TestReaderKept: what a Reader says that it keeps between two frames is all that
+// it does, from the first frame of a stream to the one with the most open parts,
+// and not many times that.
+func TestReaderKept(t *testing.T) {
+	for _, c := range openings() {
+		framing := c.format.Framing("")
+		for _, parts := range []int{1, 10, 200, 2 * maxEntries} {
+			for name, payload := range map[string]func(i int) string{"open": c.begin, "ended ahead": func(i int) string { return c.end(i + 1) }} {
+				// Others in the process take memory too, such as the first checksum for
+				// its table, so the least of a few measurements counts.
+				got, said := int64(math.MaxInt64), int64(0)
+				for tries := 0; got > said && tries < 5; tries++ {
+					got = min(got, allocs.Held(func() any {
+						r := NewReader(c.format, framing, AnswerOptions{})
+						for i := range parts {
+							if _, err := r.Read(frameOf(t, framing, payload(i))); err != nil {
+								if !errors.Is(err, jsonval.ErrTooLarge) {
+									t.Fatal(err)
+								}
+								break
+							}
+						}
+						said = r.Kept()
+						return r
+					}))
+				}
+				if got > said || said > 4*max(got, 0)+64<<10 {
+					t.Errorf("%s: with %d parts %s a Reader keeps %d bytes and says %d", c.name, parts, name, got, said)
+				}
+			}
 		}
 	}
 }
@@ -564,7 +595,7 @@ func TestScannerTakesLittle(t *testing.T) {
 	}
 	for _, c := range all {
 		var s *Scanner
-		kept := held(func() any {
+		kept := allocs.Held(func() any {
 			s = NewScanner(c.format, AnswerOptions{Tag: tagOf})
 			for at := 0; at < len(c.body); at += 1000 {
 				piece := c.body[at:min(at+1000, len(c.body))]
@@ -869,7 +900,7 @@ func TestTranslatorMaxBody(t *testing.T) {
 func TestTranslatorKeepsLittle(t *testing.T) {
 	f := answerOf(v1alpha1.AIDialectMistral, true)
 	long := `"added":[` + strings.Repeat("1,", keptBytes/jsonval.IndexEntryBytes-100) + "1]"
-	if got := held(func() any {
+	if got := allocs.Held(func() any {
 		tr := NewTranslator(f, FramingSSE, options())
 		for i := range maxEntries {
 			calls := `"tool_calls":[{"index":` + strconv.Itoa(i) + `,"id":"c","function":{"name":"f","arguments":"{"}}]`
@@ -883,5 +914,14 @@ func TestTranslatorKeepsLittle(t *testing.T) {
 		return tr
 	}); got > 2<<20 {
 		t.Errorf("a Translator keeps %d bytes", got)
+	}
+	if got := allocs.Held(func() any {
+		tr := NewTranslator(f, FramingSSE, options())
+		if _, err := tr.Read(frameOf(t, FramingSSE, `{"added":[`+strings.Repeat("1,", 1<<20)+`1],"choices":[{"delta":{"content":"a"}}]}`)); err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}); got > 2<<20 {
+		t.Errorf("after a frame of 2 MiB a Translator keeps %d bytes", got)
 	}
 }

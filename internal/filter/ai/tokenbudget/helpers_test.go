@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/memory"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -212,7 +213,7 @@ func (c *counter) Add(_ emit.Stripe, n uint64) {
 // docs/architecture/10-observability.md "AI metrics".
 func decided(f *Filter) map[string]uint64 {
 	out := map[string]uint64{}
-	for i, label := range [...]string{"reserved", "denied", "no_quota", "fail_closed", "fail_open"} {
+	for i, label := range catalog.AIBudgetResults() {
 		if n := f.decisions[i].(*counter).n; n > 0 {
 			out[label] = n
 		}
@@ -239,15 +240,16 @@ func (fx *fixture) env(name string, mode v1alpha1.FailureMode, cfg any) filter.B
 // for its decisions.
 func (fx *fixture) build(tb testing.TB, name string, mode v1alpha1.FailureMode, cfg *v1alpha1.AITokenBudgetConfig) *Filter {
 	tb.Helper()
-	built, err := Factory{}.Build(tb.Context(), fx.env(name, mode, cfg))
+	env := fx.env(name, mode, cfg)
+	env.Metrics = &emit.PolicyMetrics{}
+	for i := range env.Metrics.AI.Budget {
+		env.Metrics.AI.Budget[i] = &counter{}
+	}
+	built, err := Factory{}.Build(tb.Context(), env)
 	if err != nil {
 		tb.Fatalf("Build: %v", err)
 	}
-	f := built.(*Filter)
-	for i := range f.decisions {
-		f.decisions[i] = &counter{}
-	}
-	return f
+	return built.(*Filter)
 }
 
 // Failure modes, short.
@@ -288,9 +290,9 @@ func named(name string, l v1alpha1.TokenBudgetLimit) v1alpha1.Quota {
 	return q
 }
 
-// consumer returns the Consumer with the quotas, of the team red.
-func consumer(name string, quotas ...v1alpha1.Quota) *expr.Consumer {
-	c := expr.Consumer{Name: name, Tags: []string{}, Labels: map[string]string{"team": "red"}, Quotas: []string{}, QuotaByName: map[string]v1alpha1.Quota{}}
+// consumer returns the Consumer acme with the quotas, of the team red.
+func consumer(quotas ...v1alpha1.Quota) *expr.Consumer {
+	c := expr.Consumer{Name: "acme", Tags: []string{}, Labels: map[string]string{"team": "red"}, Quotas: []string{}, QuotaByName: map[string]v1alpha1.Quota{}}
 	for _, q := range quotas {
 		c.Quotas = append(c.Quotas, q.Name)
 		c.QuotaByName[q.Name] = q

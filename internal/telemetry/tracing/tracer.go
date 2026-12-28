@@ -28,10 +28,12 @@ const ScopeName = "github.com/ravindu-rev/ruralz"
 // so the 8 MiB span queue. A span cuts every string value to at most
 // MaxAttributeValueLen bytes, at a UTF-8 rune boundary, before the SDK
 // sees it, because the SDK's AttributeValueLengthLimit counts characters,
-// not bytes.
+// not bytes. A list of strings holds at most MaxAttributeListLen of them, cut
+// likewise.
 const (
 	MaxSpanAttributes     = 32
 	MaxAttributeValueLen  = 256
+	MaxAttributeListLen   = 32
 	MaxSpanEvents         = 8
 	MaxSpanLinks          = 0
 	MaxAttributesPerEvent = 32
@@ -297,7 +299,7 @@ func (t *Tracer) StartServer(ctx context.Context, d *emit.Decision, method strin
 	pctx := trace.ContextWithSpan(ctx, &serverParent{d: d})
 	name, original := normalizeMethod(method)
 	sctx, sdk := t.provider.Load().tracer.Start(pctx, name, t.serverOpts...) //nolint:spancheck // returned as emit.Span; the caller ends it
-	s := newSpan(kindServer, sdk, d.ServerSpanID)
+	s := newSpan(kindServer, sdk, d.ServerSpanID, t.proc)
 	s.method = name
 	s.serverStart(original, &a)
 	return sctx, s //nolint:spancheck // the caller ends the returned span
@@ -356,8 +358,8 @@ func (*Tracer) ContextWithSpan(ctx context.Context, s emit.Span) context.Context
 
 // start starts a child span of the recording span in ctx.
 func (t *Tracer) start(ctx context.Context, name string, k spanKind, opts []trace.SpanStartOption) (context.Context, *span) {
-	sctx, sdk := t.provider.Load().tracer.Start(ctx, name, opts...) //nolint:spancheck // returned as emit.Span; the caller ends it
-	return sctx, newSpan(k, sdk, sdk.SpanContext().SpanID())        //nolint:spancheck // the caller ends the returned span
+	sctx, sdk := t.provider.Load().tracer.Start(ctx, name, opts...)  //nolint:spancheck // returned as emit.Span; the caller ends it
+	return sctx, newSpan(k, sdk, sdk.SpanContext().SpanID(), t.proc) //nolint:spancheck // the caller ends the returned span
 }
 
 // Inject replaces the client's traceparent and tracestate on an outgoing

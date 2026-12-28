@@ -6,13 +6,15 @@
 # their pinned versions: the integration tests' YAML Test Suite and
 # JSON-Schema-Test-Suite (ADR-0003 "Confirmation" upstream suites), the
 # SM-8 OpenAPI corpus (docs/vision/01-vision-and-positioning.md "Success
-# metrics") that ruralz bundle import openapi runs, and the AWS signing
-# test suite that the auth.upstream-sigv4 unit tests sign
+# metrics") that ruralz bundle import openapi runs, the AWS signing test
+# suite that the auth.upstream-sigv4 unit tests sign, and the attributes and
+# message schemas of OpenTelemetry's gen_ai conventions, to which the unit
+# tests hold the spans of the AI gateway
 # (docs/engineering/03-testing-and-quality-strategy.md "Conformance
 # suites"):
 #
 #   scripts/update-test-suites.sh [yaml] [json-schema] [openapi] [aws-signing]
-#                                                      (default: all four)
+#                                 [gen-ai]             (default: all five)
 #   scripts/update-test-suites.sh --digest URL COMMIT  (prints a new pin)
 #
 # Layout (FIXTURES_ROOT overrides test/fixtures):
@@ -58,12 +60,27 @@
 #
 # v4/, LICENSE, NOTICE and SOURCE are replaced.
 #
-# Integrity: the YAML and JSON Schema suites and the AWS signing test suite
-# are pinned by commit and by the SHA-256 of `git archive --format=tar
-# <commit>` with no line-ending conversion (core.autocrlf=false,
-# core.eol=lf), which is deterministic for a commit on every OS (GitHub's
-# compressed archive downloads are not guaranteed byte-stable, and a
-# checkout's core.autocrlf would rewrite the text files of the tarball).
+# The gen_ai conventions (semantic-conventions-genai, Apache-2.0) land beside
+# the package that writes them on spans, in
+# internal/telemetry/genai/testdata/semconv-genai:
+#
+#   attributes.txt             the attributes of model/gen-ai/registry.yaml,
+#                              one on a line: its name, its type and, for an
+#                              enum, its values
+#   gen-ai-*.json              the JSON Schemas of the messages and the system
+#                              instructions that a span can hold
+#   LICENSE, SOURCE            the license of the same commit
+#
+# Each of these files is replaced. GENAI_COMMIT is also GenAICommit of
+# internal/telemetry/catalog/genai.go, which a test compares with SOURCE.
+#
+# Integrity: the YAML and JSON Schema suites, the AWS signing test suite and
+# the gen_ai conventions are pinned by commit and by the SHA-256 of
+# `git archive --format=tar <commit>` with no line-ending conversion
+# (core.autocrlf=false, core.eol=lf), which is deterministic for a commit on
+# every OS (GitHub's compressed archive downloads are not guaranteed
+# byte-stable, and a checkout's core.autocrlf would rewrite the text files of
+# the tarball).
 # The script fetches the pinned commit with git, rebuilds that tarball,
 # checks its digest, then extracts it. To move a pin, print the new
 # digest with --digest, then update the *_COMMIT and *_SHA256 lines below and
@@ -103,6 +120,14 @@ AWS_PATH=tests/aws-signing-test-suite/v4
 AWS_FILES=(context.json request.txt header-canonical-request.txt header-signed-request.txt)
 AWS_SKIP_SUFFIX=-unnormalized
 AWS_SKIP_CASES=(post-sts-header-after)
+
+GENAI_NAME="OpenTelemetry semantic conventions for generative AI"
+GENAI_URL=https://github.com/open-telemetry/semantic-conventions-genai
+GENAI_REF=v0.1.0
+GENAI_COMMIT=d0e74ba6c48bcc4ded473b1828a8212f06b23753
+GENAI_SHA256=f99ca4774066347cb34d0182795782d8d8a88da4cb669df7a98f9a23ac1ffb6e
+GENAI_PATH=model/gen-ai
+GENAI_SCHEMAS=(gen-ai-input-messages.json gen-ai-output-messages.json gen-ai-system-instructions.json)
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 fixtures=${FIXTURES_ROOT:-$root/test/fixtures}
@@ -231,6 +256,43 @@ EOF
   echo "vendored $AWS_NAME $AWS_REF into ${dest#"$root"/}"
 }
 
+vendor_gen_ai() {
+  local dest="$root/internal/telemetry/genai/testdata/semconv-genai"
+  local repo="$work/genai" tar="$work/genai.tar" stage="$work/genai-data" file
+  fetch "$GENAI_URL" "$repo" "$GENAI_COMMIT"
+  archive "$repo" "$GENAI_COMMIT" "$tar"
+  check "$tar" "$GENAI_SHA256" "$GENAI_NAME $GENAI_REF"
+  mkdir -p "$stage" "$dest"
+  tar -xf "$tar" -C "$stage" "$GENAI_PATH" LICENSE
+  for file in "${GENAI_SCHEMAS[@]}"; do
+    cp "$stage/$GENAI_PATH/$file" "$dest/$file"
+  done
+  # The registry is a YAML document of one regular shape: the indentation
+  # tells an attribute's own type from the members of an enum.
+  awk '
+    function flush() { if (name != "") print name, type values }
+    /^  - key: / { flush(); name = $3; type = ""; values = ""; next }
+    /^    type: / { type = $2; next }
+    /^    type:$/ { type = "enum"; next }
+    /^          value: / { value = $2; gsub(/"/, "", value); values = values " " value }
+    END { flush() }
+  ' "$stage/$GENAI_PATH/registry.yaml" >"$dest/attributes.txt"
+  cp "$stage/LICENSE" "$dest/LICENSE"
+  cat >"$dest/SOURCE" <<EOF
+name: $GENAI_NAME
+url: $GENAI_URL
+ref: $GENAI_REF
+commit: $GENAI_COMMIT
+path: $GENAI_PATH
+sha256: $GENAI_SHA256
+sha256-of: git -c core.autocrlf=false -c core.eol=lf archive --format=tar $GENAI_COMMIT
+license: Apache-2.0 (LICENSE of the same commit)
+kept: ${GENAI_SCHEMAS[*]}, and of registry.yaml the names, types and enum values, in attributes.txt
+updated-by: scripts/update-test-suites.sh
+EOF
+  echo "vendored $GENAI_NAME $GENAI_REF into ${dest#"$root"/}"
+}
+
 OPENAPI_RAW=https://raw.githubusercontent.com
 
 # source_field <SOURCE> <key> prints the value of the SOURCE file's first
@@ -346,15 +408,16 @@ if [[ "${1:-}" == --digest ]]; then
 fi
 
 suites=("$@")
-((${#suites[@]})) || suites=(yaml json-schema openapi aws-signing)
+((${#suites[@]})) || suites=(yaml json-schema openapi aws-signing gen-ai)
 for suite in "${suites[@]}"; do
   case "$suite" in
     yaml) vendor_yaml ;;
     json-schema) vendor_json_schema ;;
     openapi) vendor_openapi ;;
     aws-signing) vendor_aws_signing ;;
+    gen-ai) vendor_gen_ai ;;
     *)
-      echo "update-test-suites: unknown suite $suite (want yaml, json-schema, openapi or aws-signing)" >&2
+      echo "update-test-suites: unknown suite $suite (want yaml, json-schema, openapi, aws-signing or gen-ai)" >&2
       exit 2
       ;;
   esac

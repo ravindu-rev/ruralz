@@ -75,6 +75,9 @@ type Processor struct {
 	spans, dropFull, dropExport emit.Counter
 	onExport                    func(int, error)
 
+	// texts are those of the spans that are ending.
+	texts texts
+
 	batchSize int
 	interval  time.Duration
 	timeout   time.Duration
@@ -158,15 +161,20 @@ func (p *Processor) Exporter() sdktrace.SpanExporter {
 // OnStart does nothing.
 func (*Processor) OnStart(context.Context, sdktrace.ReadWriteSpan) {}
 
-// OnEnd counts s and enqueues it without blocking; a full queue, or a
-// Processor shut down, drops s with a queue_full count. The counters are
-// striped by the span ID, so concurrent requests rarely share a stripe.
+// OnEnd counts s and enqueues it, with its text if it has any, without
+// blocking; a full queue, or a Processor shut down, drops s with a queue_full
+// count. The counters are striped by the span ID, so concurrent requests rarely
+// share a stripe.
 func (p *Processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	sid := s.SpanContext().SpanID()
 	st := stripeOf(sid[7])
 	p.spans.Add(st, 1)
+	if c := p.texts.take(sid); c != nil {
+		s = &contentSpan{ReadOnlySpan: s, content: c}
+	}
 	if !p.enter() {
 		p.dropFull.Add(st, 1)
+		releaseText(s)
 		return
 	}
 	defer p.inflight.Add(-1)
@@ -180,6 +188,7 @@ func (p *Processor) OnEnd(s sdktrace.ReadOnlySpan) {
 		}
 	default:
 		p.dropFull.Add(st, 1)
+		releaseText(s)
 	}
 }
 
@@ -356,7 +365,8 @@ func (p *Processor) discardQueued() uint64 {
 	var n uint64
 	for {
 		select {
-		case <-p.queue:
+		case s := <-p.queue:
+			releaseText(s)
 			n++
 		default:
 			return n
@@ -364,24 +374,25 @@ func (p *Processor) discardQueued() uint64 {
 	}
 }
 
-// export sends batch through the current exporter, counts a failed or
-// exporter-less batch as export_error drops, and returns batch emptied
-// for reuse.
+// export sends batch through the current exporter, counts an exporter-less
+// batch and the messages that failed as export_error drops, gives back the
+// memory of the texts in it, and returns batch emptied for reuse. One bound
+// holds for all messages of a batch.
 func (p *Processor) export(ctx context.Context, batch []sdktrace.ReadOnlySpan) []sdktrace.ReadOnlySpan {
 	ref := p.exporter.Load()
 	if ref == nil {
 		p.dropExport.Add(0, uint64(len(batch)))
+		for _, s := range batch {
+			releaseText(s)
+		}
 	} else {
 		// The bound runs on the processor's clock, a Node timer the
 		// controllable clock drives.
 		ectx, cancel := context.WithCancel(ctx)
 		bound := p.clock.AfterFunc(p.timeout, cancel)
-		err := ref.e.ExportSpans(ectx, batch)
+		err := p.send(ectx, ref.e, batch)
 		bound.Stop()
 		cancel()
-		if err != nil {
-			p.dropExport.Add(0, uint64(len(batch)))
-		}
 		if p.onExport != nil {
 			p.onExport(len(batch), err)
 		}

@@ -8,12 +8,18 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 
+	"github.com/ravindu-rev/ruralz/internal/ai"
+	"github.com/ravindu-rev/ruralz/internal/ai/price"
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/accesslog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
@@ -138,6 +144,65 @@ func TestExportOverTLS(t *testing.T) {
 	}
 	if value(t, scrapeAfter(t, r), catalog.SecurityCleartextHops, "hop", "telemetry") != 0 {
 		t.Error("TLS export reported as a cleartext hop")
+	}
+}
+
+// TestAccessUsageExport: the usage records of an access record are its
+// attribute ai, an array with one map per model call, whose members have the
+// names and the types of the ones in the line on standard output, in the order
+// of their names; the record of a request without a call has no such attribute.
+func TestAccessUsageExport(t *testing.T) {
+	cost, err := price.ParseCost("0.0071148")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := startSink(t, otlpsink.Config{})
+	r, _ := newRuntime(t, nil)
+	applyEndpoint(t, r, cleartext(sink), nil)
+	for _, calls := range [][]usage.Record{nil, {
+		{Attempts: []usage.Attempt{{Provider: "openai-prod", Model: "omni-moderation-latest", Settlement: usage.SettlementReported}}},
+		{
+			Step: "answer", AIModel: "support-chat", Cache: usage.CacheMiss,
+			Attempts: []usage.Attempt{{
+				Candidate: "backup", Provider: "anthropic-prod", Model: "claude-sonnet-4-5", Settlement: usage.SettlementReported,
+				Usage: ai.Usage{
+					Input: 812, CacheRead: 4096, CacheWrite: 7, ExtendedCacheWrite: 5, Output: 230, Reasoning: 64, WebSearches: 2, WebFetches: 1,
+				},
+				Currency: "USD", PricingVersion: "2026-09-01", Cost: cost, Approximate: true,
+			}},
+			Guardrails: []usage.Guardrail{{Policy: "redact-pii", Phase: phase.OnRequestBody, Action: usage.GuardrailRedact}},
+		},
+	}} {
+		rec := r.AccessLog().Acquire()
+		rec.Start, rec.Route, rec.AI = r.clk.Now(), "chat", calls
+		r.AccessLog().Submit(rec)
+	}
+	if err := r.pipe.lp.ForceFlush(waitCtx(t)); err != nil {
+		t.Fatalf("log flush: %v", err)
+	}
+	logs := sink.FindLogs(func(l otlpsink.LogRecord) bool { return l.EventName() == accesslog.EventName })
+	if len(logs) != 2 {
+		t.Fatalf("%d access records, want 2", len(logs))
+	}
+	if v, ok := logs[0].Attr("ai"); ok {
+		t.Errorf("a request without a call has ai = %s", otlpsink.ValueString(v))
+	}
+	v, _ := logs[1].Attr("ai")
+	if got, want := otlpsink.ValueString(v), "[{attempts=[{model=omni-moderation-latest,provider=openai-prod,settlement=reported}]},"+
+		"{aimodel=support-chat,attempts=[{approximate=true,cache_read=4096,cache_write=7,candidate=backup,cost=0.0071148,currency=USD,"+
+		"extended_cache_write=5,input=812,model=claude-sonnet-4-5,output=230,pricing_version=2026-09-01,provider=anthropic-prod,"+
+		"reasoning=64,settlement=reported,web_fetch=1,web_search=2}],"+
+		"cache=miss,guardrails=[{action=redact,phase=onRequestBody,policy=redact-pii}],step=answer}]"; got != want {
+		t.Fatalf("ai = %s\nwant %s", got, want)
+	}
+	attempts, _ := otlpsink.Attr(v.GetArrayValue().GetValues()[1].GetKvlistValue().GetValues(), "attempts")
+	attempt := attempts.GetArrayValue().GetValues()[0].GetKvlistValue().GetValues()
+	for name, want := range map[string]any{
+		"model": &commonpb.AnyValue_StringValue{}, "input": &commonpb.AnyValue_IntValue{}, "cost": &commonpb.AnyValue_StringValue{}, "approximate": &commonpb.AnyValue_BoolValue{},
+	} {
+		if v, _ := otlpsink.Attr(attempt, name); reflect.TypeOf(v.GetValue()) != reflect.TypeOf(want) {
+			t.Errorf("%s is a %T, want a %T", name, v.GetValue(), want)
+		}
 	}
 }
 

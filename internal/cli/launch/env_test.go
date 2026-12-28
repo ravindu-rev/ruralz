@@ -26,6 +26,7 @@ func TestEnviron(t *testing.T) {
 		"RURALZ_ADMIN_TLS_DIR=/etc/tls",
 		"RURALZ_ADMIN_METRICS_TOKEN_FILE=/etc/metrics",
 		"RURALZ_LOG_LEVEL=debug",
+		"RURALZ_REGION=eu-central-1",
 		"RURALZ_SECRET_DB=x",
 		"RURALZ_STATE_STORE_URL=redis://h",
 		"RURALZ_STATE_STORE_MAC_KEY_FILE=/etc/mac",
@@ -41,6 +42,7 @@ func TestEnviron(t *testing.T) {
 	passed := []string{
 		"PATH=/bin",
 		"RURALZ_LOG_LEVEL=debug",
+		"RURALZ_REGION=eu-central-1",
 		"RURALZ_SECRET_DB=x",
 		"RURALZ_STATE_STORE_URL=redis://h",
 		"RURALZ_STATE_STORE_MAC_KEY_FILE=/etc/mac",

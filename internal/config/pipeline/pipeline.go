@@ -249,6 +249,10 @@ func (p *Pipeline) Schemas() *schemaidx.Set { return p.schemas }
 // diff engine reads (diff.New).
 func (p *Pipeline) HubIndex() *schemaidx.Index { return p.hub }
 
+// CEL returns the CEL compiler the stages share, which ruralz bundle audit
+// asks for the residency terms of a candidate (expr.Compiler.Residency).
+func (p *Pipeline) CEL() expr.Compiler { return p.cel }
+
 // Registry returns the Policy type registry the stages share.
 func (p *Pipeline) Registry() *registry.Registry { return p.reg }
 

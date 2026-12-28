@@ -19,6 +19,7 @@ import (
 // Policies, the quotas by name (the first entry wins on a duplicate name).
 // Slices and maps are copies, so the view does not alias the Bundle; they are
 // never nil, except QuotaByName, which is nil when there are no quotas.
+// CompileConsumers sets TierIndex, which takes every Consumer to know.
 func CompileConsumer(c *v1alpha1.Consumer) *expr.Consumer {
 	tags := slices.Clone(c.Spec.Tags)
 	if tags == nil {
@@ -70,19 +71,26 @@ func cloned[T any](p *T) *T {
 // ai.token-budget Policies. It is immutable and safe for concurrent reads.
 type Consumers struct {
 	byName map[string]*expr.Consumer
+	tiers  []string
 }
 
 // CompileConsumers compiles cs; a duplicate name keeps the first (the
 // Bundle rejects duplicates with RZ-CFG-008 before this runs).
 func CompileConsumers(cs []*v1alpha1.Consumer) *Consumers {
-	s := &Consumers{byName: make(map[string]*expr.Consumer, len(cs))}
+	s := &Consumers{byName: make(map[string]*expr.Consumer, len(cs)), tiers: []string{""}}
 	for _, c := range cs {
 		if c == nil {
 			continue
 		}
 		if _, dup := s.byName[c.Metadata.Name]; !dup {
 			s.byName[c.Metadata.Name] = CompileConsumer(c)
+			s.tiers = append(s.tiers, c.Spec.Tier)
 		}
+	}
+	slices.Sort(s.tiers)
+	s.tiers = slices.Compact(s.tiers)
+	for _, c := range s.byName {
+		c.TierIndex, _ = slices.BinarySearch(s.tiers, c.Tier)
 	}
 	return s
 }
@@ -104,6 +112,11 @@ func (s *Consumers) Get(name string) (*expr.Consumer, bool) {
 	c, ok := s.byName[name]
 	return c, ok
 }
+
+// Tiers returns the Tiers of the Consumers, sorted, each once, after "",
+// which is that of a Consumer or a request without one. The TierIndex of a
+// view is an index of it. The list is shared: read it only.
+func (s *Consumers) Tiers() []string { return s.tiers }
 
 // Len returns the number of Consumers.
 func (s *Consumers) Len() int { return len(s.byName) }

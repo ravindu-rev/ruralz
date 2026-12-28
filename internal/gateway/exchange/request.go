@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -166,6 +167,8 @@ type Request struct {
 	tees        []*body.Tee
 	// cache is the cache result a Filter recorded (SetCacheResult).
 	cache string
+	// calls are the model calls recorded (AddUsage), under rec.mu.
+	calls []usage.Record
 	final filter.Final
 	// charges are the Quota counters the request charged (Charge).
 	charges charges
@@ -177,8 +180,8 @@ var _ snapshot.RequestState = (*Request)(nil)
 
 // Begin starts x for r, whose Body and ContentLength PrepareBody reads
 // later. It builds the pre-route activation (request without body, source,
-// now), binds the buffer account and resets the gateway-added timer. Until
-// PrepareBody, the request body is empty.
+// the Node's region, now), binds the buffer account and resets the
+// gateway-added timer. Until PrepareBody, the request body is empty.
 func (x *Request) Begin(r *http.Request, s *Start) {
 	x.hreq = r
 	x.traceID = s.TraceID
@@ -201,7 +204,7 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 		x.req.SetRawQuery(r.URL.RawQuery)
 	}
 	x.srcView = expr.Source{IP: s.Source.IP, Port: int(s.Source.Port), TLSVersion: tlsVersion(s.TLS)}
-	x.vars = expr.Vars{Request: &x.req, Source: &x.srcView, Now: s.Time.UTC()}
+	x.vars = expr.Vars{Request: &x.req, Source: &x.srcView, Region: x.pool.region, Now: s.Time.UTC()}
 	x.match = snapshot.MatchRequest{Host: r.Host, Path: s.Path, Method: r.Method, Header: x.hdr, Vars: &x.vars}
 	x.timer.Reset(s.Time)
 
@@ -573,6 +576,8 @@ func (x *Request) reset() {
 	clear(x.shared)
 	x.legMu.Unlock()
 	x.rec.reset()
+	clear(x.calls)
+	x.calls = x.calls[:0]
 	x.charges.reset()
 	x.bodyDec.v = decoded{}
 	x.bodyDec.ready.Store(false)

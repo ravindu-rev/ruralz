@@ -35,11 +35,12 @@
 // signed feed, the built-in Filter tables and their Components, the
 // State Store manager with the memory and redis openers and the Node's
 // RURALZ_ZONE, the Upstream manager, the composition engine, the in-flight
-// unit and connection ceilings, the buffer budget, the registry of the
-// long-lived streams and sessions, which a retiring snapshot and the Drain
-// ask to end (internal/gateway/stream), the retirer, the request
-// handler with the Response Cache replayer, the client listeners, the
-// readiness tracker, the admin server and its sockets, the /tap hub,
+// unit and connection ceilings, the buffer budget, the pool of the requests'
+// state and the snapshot compiler, both with the Node's RURALZ_REGION, the
+// registry of the long-lived streams and sessions, which a retiring snapshot
+// and the Drain ask to end (internal/gateway/stream), the retirer, the
+// request handler with the Response Cache replayer, the client listeners,
+// the readiness tracker, the admin server and its sockets, the /tap hub,
 // Last-Known-Good, the source watcher, the activation loader, sd_notify
 // with its watchdog, and the Drain. A Control-mode Node
 // (docs/architecture/04-control-plane-and-gitops.md "Control Stream") has

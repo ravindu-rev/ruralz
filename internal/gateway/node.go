@@ -5,7 +5,6 @@ package gateway
 
 import (
 	"context"
-	"crypto/fips140"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -479,7 +478,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	engine := composition.New(composition.Deps{
 		Clock: clk, Budget: n.budget, Units: n.units, Decoder: celc, Logger: rt.Logger(componentComposition),
 	})
-	exchanges := exchange.NewPool(exchange.Deps{Budget: n.budget, Decoder: celc})
+	exchanges := exchange.NewPool(n.exchangeDeps(celc))
 	exec := executor.New(executor.Deps{Clock: n.p.wall, Tracer: rt.Tracer(), Logger: rt.Logger(componentFilter)})
 	n.streams = stream.NewRegistry(clk, n.p.rand)
 	n.retirer = retire.New(retire.Config{
@@ -495,12 +494,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("replay: %w", err)
 	}
-	compiler, err := compile.New(compile.Deps{
-		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: n.artifacts,
-		PinnedImages: n.artifacts.Pinned(), Secrets: n.res, LookupEnv: n.p.lookupEnv,
-		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: meter, Status: rt, Clock: clk,
-		Logger: rt.Logger(componentCompile), Replayer: replayer, FIPS: fips140.Enabled(),
-	})
+	compiler, err := compile.New(n.compileDeps(celc, engine, replayer))
 	if err != nil {
 		return fail("snapshot compiler: %w", err)
 	}

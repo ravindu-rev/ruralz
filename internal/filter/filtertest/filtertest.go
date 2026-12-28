@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -217,7 +218,8 @@ type Exchange struct {
 	LegHeaderV http.Header
 	FinalV     filter.Final
 	// State is the PolicyState slot; StripeV and RouteMetricsV are returned
-	// as is (RouteMetrics falls back to an empty value).
+	// as is (RouteMetrics falls back to one whose AI handles record nothing
+	// and whose others are nil).
 	State any
 	// Shared is the SharedState slot; Exchanges standing for several
 	// legs of one request share one, made on first use.
@@ -235,6 +237,7 @@ type Exchange struct {
 	Replaced    *filter.Response
 	RateLimits  []filter.RateLimitField
 	CacheResult string
+	Usage       []usage.Record
 	Annotations map[string]slog.Value
 	// Charged is the request's charged-counter record (Charge), made on
 	// first use; Exchanges standing for several Policies of one request
@@ -361,6 +364,9 @@ func (x *Exchange) AddRateLimitField(f filter.RateLimitField) {
 // SetCacheResult implements filter.Exchange.
 func (x *Exchange) SetCacheResult(result string) { x.CacheResult = result }
 
+// AddUsage implements filter.Exchange.
+func (x *Exchange) AddUsage(r usage.Record) { x.Usage = append(x.Usage, r) }
+
 // Charge implements filter.Exchange: the record of c in Charged, made for
 // PolicyName when the calling Policy is the first to charge c.
 func (x *Exchange) Charge(c filter.Counter) (*filter.Charge, bool) {
@@ -405,7 +411,7 @@ func (x *Exchange) Stripe() emit.Stripe { return x.StripeV }
 // RouteMetrics implements filter.Exchange.
 func (x *Exchange) RouteMetrics() *emit.RouteMetrics {
 	if x.RouteMetricsV == nil {
-		x.RouteMetricsV = &emit.RouteMetrics{}
+		x.RouteMetricsV = &emit.RouteMetrics{AI: emit.NoopRouteAI()}
 	}
 	return x.RouteMetricsV
 }

@@ -109,6 +109,13 @@ type Deps struct {
 	// must be safe for concurrent use; nil means the math/rand/v2 runtime
 	// generator.
 	Rand rand.Source
+	// Region is the Node's Region, its RURALZ_REGION; empty when unset. The
+	// decoder of an AI Route holds the allowedRegions of the model a request
+	// names against it before anything is reserved, cached or forwarded: a
+	// Node without a Region, or with one outside the list, answers 403
+	// RZ-AI-015 (docs/architecture/06-ai-llm-gateway.md "Data residency
+	// routing").
+	Region string
 	// FIPS is set on a Node in FIPS 140-3 mode, which refuses HTTP/3 on a
 	// listener and on an Upstream (docs/adr/0009-http-stack-net-http-quic-go.md).
 	FIPS bool

@@ -52,7 +52,7 @@ func audited(t *testing.T, docs ...string) []Finding {
 		}
 		t.Fatalf("the test Bundle is invalid:\n%s", b.String())
 	}
-	return Check(res.Validated, res.Files, p.HubIndex())
+	return Check(res.Validated, res.Files, p.HubIndex(), p.CEL())
 }
 
 // lines returns the text line of each finding of fs.

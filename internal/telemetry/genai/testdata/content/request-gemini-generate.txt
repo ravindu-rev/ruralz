@@ -1,0 +1,100 @@
+gen_ai.system_instructions [
+  {
+    "type": "text",
+    "content": "Answer in one sentence."
+  },
+  {
+    "type": "text",
+    "content": "Use the metric system."
+  }
+]
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "What is in \u0022these\u0022 files?"
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      },
+      {
+        "type": "gcp.gen_ai.fileData"
+      },
+      {
+        "type": "gcp.gen_ai.fileData"
+      },
+      {
+        "type": "text",
+        "content": "And with a note"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "They want the weather."
+      },
+      {
+        "type": "tool_call",
+        "id": "call_1",
+        "name": "look_up",
+        "arguments": {
+          "city": "Oslo",
+          "days": 3
+        }
+      },
+      {
+        "type": "tool_call",
+        "name": "other",
+        "arguments": [
+          {
+            "jsonPath": "$.city",
+            "stringValue": "Rome is",
+            "willContinue": true
+          },
+          {
+            "jsonPath": "$.days",
+            "numberValue": 3
+          }
+        ]
+      },
+      {
+        "type": "gcp.gen_ai.executableCode"
+      },
+      {
+        "type": "gcp.gen_ai.codeExecutionResult"
+      },
+      {
+        "type": "gcp.gen_ai.toolCall"
+      },
+      {
+        "type": "gcp.gen_ai.toolResponse"
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "parts": [
+      {
+        "type": "tool_call_response",
+        "id": "call_1",
+        "response": {
+          "temperature": 7,
+          "sky": "clear all day"
+        }
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      },
+      {
+        "type": "gcp.gen_ai.fileData"
+      }
+    ]
+  }
+]

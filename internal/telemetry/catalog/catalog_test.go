@@ -158,7 +158,7 @@ func labelSpec(l Label) string {
 }
 
 func TestFamiliesMatchSpec(t *testing.T) {
-	want := m1Families()
+	want := append(m1Families(), aiFamilySpecs()...)
 	got := Families()
 	if len(got) != len(want) {
 		t.Fatalf("%d families, want the %d spec families", len(got), len(want))
@@ -258,7 +258,8 @@ func TestNaming(t *testing.T) {
 				t.Errorf("%s is a counted noun without _total", n)
 			}
 		}
-		if f.Class < ClassListener || f.Class > ClassPlugin {
+		// ClassNamed is for the families of Ruralz Control.
+		if f.Class < ClassListener || f.Class > ClassAIProvider || f.Class == ClassNamed {
 			t.Errorf("%s has class %d", n, f.Class)
 		}
 	}
@@ -268,8 +269,12 @@ func TestLabels(t *testing.T) {
 	// Resource labels carry names, enumerations are fixed, codes are
 	// registered RZ codes; names are snake_case.
 	name := regexp.MustCompile(`^[a-z][a-z_]*$`)
-	// name is the event name a Plugin's guest gives.
-	resource := []string{"route", "upstream", "policy", "plugin", "listener", "revision", "instrument", "name"}
+	// name is the event name a Plugin's guest gives. tier and currency are
+	// those of Consumers and AIProviders, and from and to are AIProviders.
+	resource := []string{
+		"route", "upstream", "policy", "plugin", "listener", "revision", "instrument", "name",
+		"aimodel", "provider", "model", "tier", "currency", "from", "to",
+	}
 	for _, f := range Families() {
 		seen := map[string]bool{}
 		for _, l := range f.Labels {
@@ -300,7 +305,10 @@ func TestLabels(t *testing.T) {
 			}
 		}
 		// Resource classes carry their resource label first.
-		want := map[Class]string{ClassRoute: "route", ClassUpstream: "upstream", ClassPolicy: "policy", ClassPlugin: "plugin"}[f.Class]
+		want := map[Class]string{
+			ClassRoute: "route", ClassUpstream: "upstream", ClassPolicy: "policy", ClassPlugin: "plugin",
+			ClassAIModel: "aimodel", ClassAIProvider: "provider",
+		}[f.Class]
 		if want != "" && (len(f.Labels) == 0 || f.Labels[0].Name != want) {
 			t.Errorf("%s: class %d family does not start with %s", f.Name, f.Class, want)
 		}
@@ -352,7 +360,8 @@ func TestReasons(t *testing.T) {
 	// The M1 degraded reasons plus crl_stale and
 	// cache_revalidation_saturated, then the authz.geoip database's
 	// geoip_database_stale, the Plugin host's reasons, the artifact
-	// signing reasons, the revocation list's and those of Control mode.
+	// signing reasons, the revocation list's, those of Control mode and that
+	// of the Semantic Cache.
 	want := []string{
 		"lkg_boot", "lkg_write_failed", "state_store_memory_fallback", "state_store_unauthenticated",
 		"state_store_breaker_open", "state_store_eviction_policy", "upstream_panic", "discovery_stale",
@@ -362,6 +371,7 @@ func TestReasons(t *testing.T) {
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off", "plugin_signature_off",
 		"oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
 		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
+		"semantic_cache_unsupported",
 	}
 	if !slices.Equal(ReasonNames(), want) {
 		t.Fatalf("ReasonNames = %v", ReasonNames())
@@ -384,7 +394,8 @@ func TestReasons(t *testing.T) {
 		ReasonCacheRevalidationSaturated.String() != "cache_revalidation_saturated" ||
 		ReasonGeoIPDatabaseStale.String() != "geoip_database_stale" || ReasonDetached.String() != "detached" ||
 		ReasonStateStoreMemoryMultiNode.String() != "state_store_memory_multi_node" ||
-		ReasonNodeCountUnknown.String() != "node_count_unknown" {
+		ReasonNodeCountUnknown.String() != "node_count_unknown" ||
+		ReasonSemanticCacheUnsupported.String() != "semantic_cache_unsupported" {
 		t.Error("named reasons do not match their constants")
 	}
 }
@@ -513,7 +524,7 @@ func TestSpansAndKeys(t *testing.T) {
 		AttrRoute, AttrListener, AttrRevision, AttrConsumer, AttrTier, AttrCode, AttrPolicyType, AttrPhase,
 		AttrOutcome, AttrFailureMode, AttrStateOp, AttrStateDuration, AttrStateBatch, AttrAttempt, AttrCompStep,
 		AttrCluster, AttrEnvironment, AttrRollout, AttrRolloutBatch, AttrRolloutNodes, AttrNode, AttrOperation,
-		AttrChunkCount, AttrChunkDuration, EventStreamEnded,
+		AttrChunkCount, AttrChunkDuration, EventStreamEnded, AttrAICandidate, AttrAIProvider, AttrAICandidates,
 	}
 	attr := regexp.MustCompile(`^ruralz\.[a-z_]+(\.[a-z_]+)*$`)
 	for _, a := range attrs {

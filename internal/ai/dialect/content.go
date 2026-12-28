@@ -143,6 +143,8 @@ type Part struct {
 	// does with the instructions and the tools. The client wrote it and no
 	// model, so a rule about output does not apply to it.
 	Echo bool
+	// modality is that of media whose Type does not tell it.
+	modality modality
 	// Message is the position of its message in a request, or of its choice
 	// in an answer, and -1 for a part outside them: the system prompt where
 	// the API keeps it apart, a tool definition, a schema.

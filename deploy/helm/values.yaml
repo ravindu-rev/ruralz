@@ -49,6 +49,11 @@ nodes:
   # path of a Bundle, such as /etc/ruralzd/files/bundle.yaml. Empty is this
   # release's Ruralz Control.
   config: ""
+  # RURALZ_REGION, the Region the Nodes run in, by the name the operator gives
+  # it: 1 to 63 characters from [a-z0-9-]. A Node serves an AIModel with
+  # allowedRegions only when they name its Region. Empty leaves the variable
+  # to the Secret <release>-nodes-env.
+  region: ""
   # Adds UDP 8443 to the Service and the pods, for the HTTP/3 of an https
   # listener with http3: true. The Service then needs a load balancer that
   # serves TCP and UDP at one address.

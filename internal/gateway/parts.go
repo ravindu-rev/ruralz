@@ -5,11 +5,37 @@ package gateway
 
 import (
 	"context"
+	"crypto/fips140"
 
+	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
+	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reload"
 	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 )
+
+// exchangeDeps are what every request of the Node shares: its buffer
+// budget, the decoder of JSON bodies and its Region, which CEL reads as
+// region.
+func (n *node) exchangeDeps(dec exchange.Decoder) exchange.Deps {
+	return exchange.Deps{Budget: n.budget, Decoder: dec, Region: n.s.Region}
+}
+
+// compileDeps are what the snapshot compiler builds every Revision with:
+// the Node's parts and its Region, which it holds the allowedRegions of
+// each AIModel against.
+func (n *node) compileDeps(celc expr.Compiler, engine *composition.Engine, replayer filter.Replayer) compile.Deps {
+	return compile.Deps{
+		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: n.artifacts,
+		PinnedImages: n.artifacts.Pinned(), Secrets: n.res, LookupEnv: n.p.lookupEnv,
+		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: n.rt.Meter(), Status: n.rt, Clock: n.clk,
+		Logger: n.rt.Logger(componentCompile), Replayer: replayer, Region: n.s.Region, FIPS: fips140.Enabled(),
+	}
+}
 
 // budgetPart is the Node buffer budget as an activation switches it: right
 // after the swap the budget takes the Revision's limits.maxBufferedBytes

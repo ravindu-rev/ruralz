@@ -5,8 +5,10 @@ package exchange
 
 import (
 	"net/http"
+	"slices"
 	"sync"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -154,12 +156,37 @@ func (x *Request) FailureModes() []emit.FailureModeEntry {
 	return x.rec.failures()
 }
 
+// addUsage records a model call of the request (filter.Exchange.AddUsage).
+func (x *Request) addUsage(r usage.Record) {
+	x.rec.mu.Lock()
+	x.calls = append(x.calls, r)
+	x.rec.mu.Unlock()
+}
+
+// ModelCalls returns the usage records of the model calls of the request, in
+// the order they were recorded. They are x's memory, valid until Put; read
+// them once every leg is released, since a leg adds to them.
+func (x *Request) ModelCalls() []usage.Record {
+	x.rec.mu.Lock()
+	defer x.rec.mu.Unlock()
+	return x.calls
+}
+
+// CalledProvider reports whether a model call of the request made an attempt
+// at an AIProvider, so that its access record is written whatever
+// accessLog.when selects.
+func (x *Request) CalledProvider() bool {
+	x.rec.mu.Lock()
+	defer x.rec.mu.Unlock()
+	return slices.ContainsFunc(x.calls, func(r usage.Record) bool { return len(r.Attempts) > 0 })
+}
+
 // FillAccess sets the access record fields x owns: start time, trace ID,
 // listener, route (or _unmatched), method, host, normalized path, user
 // agent, consumer, tier and authentication method, the cache result a
-// Filter recorded, short_circuit and failure_modes. The handler sets the
-// rest. r.FailureModes is x's memory:
-// submit r before Put (the writer copies it at Submit).
+// Filter recorded, short_circuit, failure_modes and the usage records of its
+// model calls. The handler sets the rest. r.FailureModes and r.AI are x's
+// memory: submit r before Put (the writer copies them at Submit).
 func (x *Request) FillAccess(r *emit.AccessRecord) {
 	r.Start = x.start
 	r.TraceID = x.traceID
@@ -185,6 +212,7 @@ func (x *Request) FillAccess(r *emit.AccessRecord) {
 		r.ShortCircuitPolicy, r.ShortCircuitPhase = p.Name, x.rec.scPhase
 	}
 	r.FailureModes = x.rec.failures()
+	r.AI = x.calls
 }
 
 // rejectedAfter reports whether a Policy later than p in request order

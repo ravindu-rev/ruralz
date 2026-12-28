@@ -14,17 +14,22 @@
 // submitted record, which returns to the pool, keeps no caller slice. A
 // record's string values take at most 4 KiB once JSON-escaped, host and
 // user_agent at most 256 bytes and path 1,024; cut fields are named in
-// truncated. The stdout queue is bounded twice: 8,192 records, and a 4 MiB
-// byte budget from which each record reserves its actual size (the bytes
-// copied into its arena plus a fixed overhead for its other members) until it
-// is written; either limit drops the record from stdout with reason
+// truncated. The member ai is written as internal/ai/usage encodes the usage
+// records of the request, one of at most 1 KiB per model call, which do not
+// count toward the 4 KiB.
+//
+// The stdout queue is bounded twice: 8,192 records, and a 4 MiB byte budget
+// from which each record reserves its actual size (the bytes copied into its
+// arena, its usage records and a fixed overhead for its other members) until
+// it is written; either limit drops the record from stdout with reason
 // queue_full. A typical record reserves under 512 bytes, so the record bound
 // is reached first. The budget counts record bytes, not the pooled entry and
 // arena class holding them, so the queue's heap can reach about 2.3 times the
 // budget (about 9.4 MiB at the defaults, with every record just over 512
-// bytes). Submit never blocks and allocates nothing at steady state; a record
-// with failure modes costs the caller its FailureModes slice unless the caller
-// reuses one of its own.
+// bytes). Submit never blocks and allocates nothing at steady state, but for
+// the decimal text of a cost in a usage record; a record with failure modes
+// costs the caller its FailureModes slice unless the caller reuses one of its
+// own.
 //
 // The stdout worker of internal/telemetry/logsink drains the queue through
 // the logsink.Stream methods (Wake, Next, Flushed, Pending), so one
@@ -91,10 +96,10 @@ func (p Pending) Trace() (traceID [16]byte, spanID [8]byte, sampled bool) {
 // newline, exactly as stdout writes it.
 func (p Pending) AppendLine(dst []byte) []byte { return p.e.appendLine(dst, *p.w.node.Load()) }
 
-// Size returns the bytes the record holds: the bytes copied into its arena
-// plus the fixed overhead of its other members, the actual size it
-// reserves from the stdout budget.
-func (p Pending) Size() int64 { return int64(entryOverhead + len(p.e.arena)) }
+// Size returns the bytes the record holds: the bytes copied into its arena and
+// those of its usage records plus the fixed overhead of its other members, the
+// actual size it reserves from the stdout budget.
+func (p Pending) Size() int64 { return p.e.bytes() }
 
 // Release gives the record back; the entry returns to its pool once stdout
 // is done with it too.
@@ -183,8 +188,8 @@ func (w *Writer) SetNodeID(id string) {
 }
 
 // Acquire returns a pooled, reset record (emit.AccessLog). Its
-// FailureModes is nil: append to it or assign a slice; Submit copies the
-// entries and never retains the slice.
+// FailureModes and AI are nil: append to them or assign a slice; Submit copies
+// the entries and never retains a slice.
 func (w *Writer) Acquire() *emit.AccessRecord {
 	r, ok := w.records.Get().(*emit.AccessRecord)
 	if !ok {
@@ -198,36 +203,32 @@ func (w *Writer) Acquire() *emit.AccessRecord {
 // returns to the pool at once (emit.AccessLog). A closed Writer, a full
 // queue or an exhausted byte budget drops the record from stdout with
 // reason queue_full, which never keeps it from the Bridge. The record
-// reserves its actual size: entryOverhead plus the bytes its strings need,
-// trued down to the bytes copied once fill applied the escaped-size
-// budget.
+// reserves its actual size (entry.bytes), which is known once it is copied.
 func (w *Writer) Submit(r *emit.AccessRecord) {
 	w.produced.Add(1)
 	box := w.bridge.Load()
-	n := need(r)
-	size := int64(entryOverhead + n)
-	stdout := !w.closed.Load() && len(w.q) < cap(w.q) && w.reserve(size)
-	if !stdout {
+	stdout := !w.closed.Load() && len(w.q) < cap(w.q)
+	if !stdout && box == nil {
 		w.queueFull.Add(1)
-		if box == nil {
-			w.putRecord(r)
-			return
-		}
+		w.putRecord(r)
+		return
 	}
-	e := w.getEntry(classFor(n))
+	e := w.getEntry(classFor(need(r)))
 	e.fill(r)
 	w.putRecord(r)
+	stdout = stdout && w.reserve(e.bytes())
 	var refs int32
 	if stdout {
-		if d := len(e.arena) - n; d < 0 {
-			w.bytes.Add(int64(d))
-			size += int64(d)
-		}
-		e.size = size
 		refs++
+	} else {
+		w.queueFull.Add(1)
 	}
 	if box != nil {
 		refs++
+	}
+	if refs == 0 {
+		w.putEntry(e)
+		return
 	}
 	e.refs.Store(refs)
 	if box != nil {
@@ -255,7 +256,7 @@ func (w *Writer) Submit(r *emit.AccessRecord) {
 }
 
 // putRecord resets r and returns it to the pool. The record keeps no
-// slice: FailureModes may be the caller's.
+// slice: FailureModes and AI may be the caller's.
 func (w *Writer) putRecord(r *emit.AccessRecord) {
 	*r = emit.AccessRecord{}
 	w.records.Put(r)
@@ -280,16 +281,21 @@ func (w *Writer) getEntry(class int) *entry {
 // release ends stdout's hold on e: its reservation returns to the budget
 // and its reference is dropped.
 func (w *Writer) release(e *entry) {
-	w.bytes.Add(-e.size)
+	w.bytes.Add(-e.bytes())
 	w.deref(e)
 }
 
 // deref drops one reference to e; the last one returns e to its pool.
 func (w *Writer) deref(e *entry) {
 	if e.refs.Add(-1) == 0 {
-		e.reset()
-		w.entries[e.class].Put(e)
+		w.putEntry(e)
 	}
+}
+
+// putEntry resets e, which nothing holds, and returns it to its pool.
+func (w *Writer) putEntry(e *entry) {
+	e.reset()
+	w.entries[e.class].Put(e)
 }
 
 // Stats returns the access stream counters.

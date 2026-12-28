@@ -9,8 +9,9 @@
 # (integration tag) runs "promtool check rules" and "promtool test rules" on a
 # copy of this file next to a freshly generated ruralz.rules.yaml;
 # TestPromtoolFixtureCoverage checks that the pre-created series below cover
-# every catalog reason, hop, write kind and foldable family. The rules of
-# Ruralz Control have ruralz-control.rules.test.yaml.
+# every catalog reason, hop, write kind and foldable family, and every
+# enumeration label set of an AI Route. The rules of Ruralz Control have
+# ruralz-control.rules.test.yaml.
 #
 # Histogram bounds use the le form Prometheus 3 stores for both scrape
 # formats (0.001, 0.00015, 2.0), whatever the text exposition printed.
@@ -86,6 +87,8 @@ tests:
       - series: 'ruralz_node_degraded_info{instance="n1",reason="state_store_memory_multi_node"}'
         values: '0x40'
       - series: 'ruralz_node_degraded_info{instance="n1",reason="node_count_unknown"}'
+        values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="semantic_cache_unsupported"}'
         values: '0x40'
       - series: 'ruralz_security_cleartext_hops{instance="n1",hop="client"}'
         values: '0x40'
@@ -179,6 +182,82 @@ tests:
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_sse_buffered_total"}'
         values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_tokens_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_cost_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_unpriced_requests_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_request_duration_seconds"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_time_to_first_token_seconds"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_time_per_output_chunk_seconds"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_fallbacks_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_failed_attempts_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_abandoned_attempts_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_budget_decisions_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_settlements_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_usage_missing_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_estimate_error_ratio"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_semantic_cache_requests_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_semantic_cache_store_skipped_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_guardrail_decisions_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_cache_markers_dropped_total"}'
+        values: '0x40'
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="connect"}'
+        values: '0x40'
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="rate_limit"}'
+        values: '0x40'
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="spend_cap"}'
+        values: '0x40'
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="server_error"}'
+        values: '0x40'
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="pre_content"}'
+        values: '0x40'
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="credential"}'
+        values: '0x40'
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="context_window"}'
+        values: '0x40'
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="content_policy"}'
+        values: '0x40'
+      - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="error"}'
+        values: '0x40'
+      - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="truncated"}'
+        values: '0x40'
+      - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="blocked"}'
+        values: '0x40'
+      - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="size_limit"}'
+        values: '0x40'
+      - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="cap"}'
+        values: '0x40'
+      - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="memory"}'
+        values: '0x40'
+      - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="queue_full"}'
+        values: '0x40'
+      - series: 'ruralz_ai_settlements_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5"}'
+        values: '0x40'
+      - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="disconnect"}'
+        values: '0x40'
+      - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="interrupted"}'
+        values: '0x40'
+      - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="none_reported"}'
+        values: '0x40'
+      - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="abandoned"}'
+        values: '0x40'
+      - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="oversized"}'
+        values: '0x40'
     alert_rule_test:
       - eval_time: 1m
         alertname: RuralzNodeDegradedPage
@@ -199,6 +278,12 @@ tests:
         alertname: RuralzSeriesFolded
         exp_alerts: []
       - eval_time: 1m
+        alertname: RuralzAIProviderCredential
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: RuralzAISemanticCacheMemory
+        exp_alerts: []
+      - eval_time: 1m
         alertname: RuralzErrorBudgetBurnPage
         exp_alerts: []
       - eval_time: 1m
@@ -223,6 +308,12 @@ tests:
         alertname: RuralzSeriesFolded
         exp_alerts: []
       - eval_time: 20m
+        alertname: RuralzAIProviderCredential
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: RuralzAISemanticCacheMemory
+        exp_alerts: []
+      - eval_time: 20m
         alertname: RuralzErrorBudgetBurnPage
         exp_alerts: []
       - eval_time: 20m
@@ -245,6 +336,12 @@ tests:
         exp_alerts: []
       - eval_time: 40m
         alertname: RuralzSeriesFolded
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: RuralzAIProviderCredential
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: RuralzAISemanticCacheMemory
         exp_alerts: []
       - eval_time: 40m
         alertname: RuralzErrorBudgetBurnPage
@@ -336,6 +433,31 @@ tests:
             exp_annotations:
               dashboard: Ruralz Gateway overview
               summary: 'Node n1 is degraded: geoip_database_stale'
+      - eval_time: 10m
+        alertname: RuralzNodeDegradedPage
+        exp_alerts: []
+
+  # A deployment without the vector commands of the Semantic Cache tickets
+  # after 5 minutes and never pages.
+  - name: Semantic Cache without vector commands
+    interval: 1m
+    input_series:
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="semantic_cache_unsupported"}'
+        values: '0 0 1x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RuralzNodeDegraded
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RuralzNodeDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              reason: semantic_cache_unsupported
+            exp_annotations:
+              dashboard: Ruralz Gateway overview
+              summary: 'Node n1 is degraded: semantic_cache_unsupported'
       - eval_time: 10m
         alertname: RuralzNodeDegradedPage
         exp_alerts: []
@@ -504,6 +626,91 @@ tests:
       - eval_time: 40m
         alertname: RuralzSeriesFolded
         exp_alerts: []
+
+  # A Provider Fallback for a credential tickets at once, also one counted
+  # before the first scrape (the series starts at 1); it stops 15 minutes
+  # after the last one. Fallbacks for other reasons never do.
+  - name: provider credential
+    interval: 1m
+    input_series:
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="credential"}'
+        values: '1x29 2x30'
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="rate_limit"}'
+        values: '1+1x60'
+      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="openai-prod",to="anthropic-prod",error_class="credential"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RuralzAIProviderCredential
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              aimodel: support-chat
+              from: anthropic-prod
+              to: openai-prod
+              error_class: credential
+            exp_annotations:
+              dashboard: AI gateway
+              summary: 'Node n1 has no working credential for AIProvider anthropic-prod: AIModel support-chat falls back to openai-prod'
+      - eval_time: 25m
+        alertname: RuralzAIProviderCredential
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: RuralzAIProviderCredential
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              aimodel: support-chat
+              from: anthropic-prod
+              to: openai-prod
+              error_class: credential
+            exp_annotations:
+              dashboard: AI gateway
+              summary: 'Node n1 has no working credential for AIProvider anthropic-prod: AIModel support-chat falls back to openai-prod'
+      - eval_time: 55m
+        alertname: RuralzAIProviderCredential
+        exp_alerts: []
+
+  # Stores of the Semantic Cache skipped for memory ticket after 10 minutes,
+  # also when the first was counted before the first scrape (the series starts
+  # at 1). A burst of 5 minutes does not, and neither do other reasons.
+  - name: Semantic Cache stores skipped for memory
+    interval: 1m
+    input_series:
+      - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="memory"}'
+        values: '1+1x30'
+      - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="size_limit"}'
+        values: '1+1x30'
+      - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n2",route="support-chat",reason="memory"}'
+        values: '0x5 1+1x4 5x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RuralzAISemanticCacheMemory
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RuralzAISemanticCacheMemory
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              route: support-chat
+              reason: memory
+            exp_annotations:
+              dashboard: AI gateway
+              summary: Node n1 keeps answers of Route support-chat out of the Semantic Cache for want of State Store memory
+      - eval_time: 25m
+        alertname: RuralzAISemanticCacheMemory
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              route: support-chat
+              reason: memory
+            exp_annotations:
+              dashboard: AI gateway
+              summary: Node n1 keeps answers of Route support-chat out of the Semantic Cache for want of State Store memory
 
   # SLO-GW-1: 5% Node-generated 5xx pages (above 14 x 0.05%) and tickets
   # (above 6 x 0.05%); upstream 5xx never count.
@@ -715,3 +922,56 @@ tests:
             exp_annotations:
               dashboard: SLO burn rates
               summary: SLO-GW-7 (Spans and log records exported) burns its 30-day error budget 14 times too fast over 1h and 5m
+
+  # SLO-AI-1: a quarter of the model calls without their final usage pages
+  # (above 14 x 1%) and tickets (above 6 x 1%).
+  - name: SLO-AI-1 burn rate
+    interval: 1m
+    input_series:
+      - series: 'ruralz_ai_settlements_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5"}'
+        values: '0+75x120'
+      - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="none_reported"}'
+        values: '0+15x120'
+      - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="interrupted"}'
+        values: '0+5x120'
+      - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="oversized"}'
+        values: '0+5x120'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnPage
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: SLO-AI-1
+            exp_annotations:
+              dashboard: SLO burn rates
+              summary: SLO-AI-1 (Model calls with reported usage) burns its 30-day error budget 14 times too fast over 1h and 5m
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnTicket
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              slo: SLO-AI-1
+            exp_annotations:
+              dashboard: SLO burn rates
+              summary: SLO-AI-1 (Model calls with reported usage) burns its 30-day error budget 6 times too fast over 6h and 30m
+  # Clients that went away and attempts that Provider Fallback abandoned are no
+  # lost usage.
+  - name: SLO-AI-1 disconnect and abandoned excluded
+    interval: 1m
+    input_series:
+      - series: 'ruralz_ai_settlements_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5"}'
+        values: '0+50x120'
+      - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="disconnect"}'
+        values: '0+25x120'
+      - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="abandoned"}'
+        values: '0+25x120'
+      - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="none_reported"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnPage
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: RuralzErrorBudgetBurnTicket
+        exp_alerts: []

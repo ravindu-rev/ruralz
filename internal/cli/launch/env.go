@@ -49,7 +49,8 @@ func FetchAllow(lookupEnv func(string) (string, bool)) string {
 // set to trustPolicy when it is not empty, RURALZ_FETCH_ALLOW set to
 // 127.0.0.0/8,::1 when environ leaves it unset or empty, and
 // RURALZ_ADMIN_TLS_DIR and RURALZ_ADMIN_METRICS_TOKEN_FILE removed.
-// Everything else passes through, RURALZ_LOG_LEVEL, RURALZ_SECRET_*,
+// Everything else passes through, RURALZ_LOG_LEVEL, RURALZ_REGION, without
+// which the child serves no AIModel with allowedRegions, RURALZ_SECRET_*,
 // RURALZ_STATE_STORE_URL and RURALZ_STATE_STORE_MAC_KEY_FILE included, and
 // without secretRoot the CLI's own RURALZ_SECRET_ROOT applies. An entry the
 // launcher sets replaces every entry of that name.

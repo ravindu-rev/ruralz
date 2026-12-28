@@ -56,7 +56,9 @@
 //
 // References reports what a source reads at a site without planning a
 // program, for decisions taken before Filters are built, such as whether
-// a transform's CEL field reads the body it acts on.
+// a transform's CEL field reads the body it acts on. Residency tells the
+// residency terms of an AIModel candidate's when, and what they read
+// besides Consumer tags, Tier and route, for ruralz bundle audit.
 //
 // # Cost
 //

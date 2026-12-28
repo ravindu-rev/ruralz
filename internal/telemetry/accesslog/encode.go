@@ -231,6 +231,9 @@ func (e *entry) appendLine(dst, nodeMember []byte) []byte {
 		dst = append(dst, ']')
 	}
 	dst = e.appendField(dst, fieldCache)
+	if len(e.usage) > 0 {
+		dst = append(appendKey(dst, "ai"), e.usage...)
+	}
 	return append(dst, '}')
 }
 

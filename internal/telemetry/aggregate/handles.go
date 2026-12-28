@@ -188,6 +188,8 @@ func newHandleSet(g *group) handleSet {
 		hs = handleSet{&codeH{}}
 	case layoutEvents:
 		hs = handleSet{&eventsH{}}
+	case layoutMoney:
+		hs = handleSet{&moneyH{}}
 	case layoutValues:
 		hs = make(handleSet, g.n)
 		for i := range hs {
@@ -288,7 +290,7 @@ func noopListenerMetrics() *emit.ListenerMetrics {
 
 // noopRouteMetrics returns Route handles that record nothing.
 func noopRouteMetrics() *emit.RouteMetrics {
-	m := &emit.RouteMetrics{Requests: noopStatus{}, Duration: noopHist{}, SSEBuffered: noopCounter{}}
+	m := &emit.RouteMetrics{Requests: noopStatus{}, Duration: noopHist{}, SSEBuffered: noopCounter{}, AI: emit.NoopRouteAI()}
 	for i := range m.Cache {
 		m.Cache[i] = noopCounter{}
 	}
@@ -335,6 +337,7 @@ func noopPolicyMetrics() *emit.PolicyMetrics {
 		m.StoreSkipped[i] = noopCounter{}
 	}
 	m.Plugin = noopPluginMetrics()
+	m.AI = emit.NoopPolicyAI()
 	return m
 }
 

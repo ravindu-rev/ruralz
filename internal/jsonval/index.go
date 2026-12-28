@@ -95,10 +95,7 @@ func NewIndex(data []byte, o IndexOptions) (*Index, error) {
 // *Error, and leaves the Index empty. Storage over about 64 KiB is not kept
 // from one text to the next.
 func (x *Index) Reset(data []byte, o IndexOptions) error {
-	x.data, x.nodes, x.cost = nil, x.nodes[:0], 0
-	if cap(x.nodes) > maxScratch/IndexEntryBytes {
-		x.nodes = nil
-	}
+	x.Clear()
 	if len(data) > math.MaxInt32 {
 		return tooLarge(0)
 	}
@@ -111,10 +108,20 @@ func (x *Index) Reset(data []byte, o IndexOptions) error {
 	}
 	x.visits = 0
 	if err != nil {
-		x.data, x.nodes, x.cost = nil, x.nodes[:0], 0
+		x.Clear()
 		return err
 	}
 	return nil
+}
+
+// Clear empties the Index, which otherwise refers to its text until the next
+// Reset. It is for a caller that keeps the Index longer than the text and gives
+// the memory of the text back to a budget: before that, not after it.
+func (x *Index) Clear() {
+	x.data, x.nodes, x.cost = nil, x.nodes[:0], 0
+	if cap(x.nodes) > maxScratch/IndexEntryBytes {
+		x.nodes = nil
+	}
 }
 
 // tooLarge returns the error of a text that goes over its budget at offset.
@@ -279,6 +286,12 @@ func (x *Index) Cost() int64 { return x.cost }
 // text whoever wrote that: a test compares it for a text and for one of
 // twice the size.
 func (x *Index) Visits() int64 { return x.visits }
+
+// Kept returns the memory of the storage that the Index has for its next text,
+// in bytes. After Clear that is less than 200 KiB.
+func (x *Index) Kept() int64 {
+	return IndexEntryBytes*int64(cap(x.nodes)) + NameBytes*int64(cap(x.keys)) + 4*int64(cap(x.open))
+}
 
 // node returns the node of p, or nil for a value that is not there.
 func (x *Index) node(p Pos) *indexNode {

@@ -164,6 +164,47 @@ func TestConsumersQuotaMap(t *testing.T) {
 	}
 }
 
+// TestConsumerTiers covers what a cost is counted by: the Tiers of the
+// Consumers, sorted and each once after the empty one, which is there
+// without a Consumer too, and the index of its own Tier in each view, that
+// of the first Consumer of a name alone.
+func TestConsumerTiers(t *testing.T) {
+	consumer := func(name, tier string) *v1alpha1.Consumer {
+		return &v1alpha1.Consumer{Metadata: v1alpha1.ObjectMeta{Name: name}, Spec: v1alpha1.ConsumerSpec{Tier: tier}}
+	}
+	for _, tt := range []struct {
+		name  string
+		in    []*v1alpha1.Consumer
+		tiers []string
+		index map[string]int
+	}{
+		{name: "no Consumer", tiers: []string{""}, index: map[string]int{}},
+		{name: "a Consumer without a Tier", in: []*v1alpha1.Consumer{consumer("anon", "")}, tiers: []string{""}, index: map[string]int{"anon": 0}},
+		{
+			name:  "Tiers of several Consumers",
+			in:    []*v1alpha1.Consumer{consumer("a", "gold"), consumer("b", "free"), nil, consumer("c", ""), consumer("d", "gold"), consumer("a", "silver")},
+			tiers: []string{"", "free", "gold"}, index: map[string]int{"a": 2, "b": 1, "c": 0, "d": 2},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := CompileConsumers(tt.in)
+			if got := s.Tiers(); !reflect.DeepEqual(got, tt.tiers) {
+				t.Errorf("Tiers() = %q, want %q", got, tt.tiers)
+			}
+			index := map[string]int{}
+			for name, c := range s.Map() {
+				index[name] = c.TierIndex
+				if s.Tiers()[c.TierIndex] != c.Tier {
+					t.Errorf("Consumer %s has the Tier %q and the index of %q", name, c.Tier, s.Tiers()[c.TierIndex])
+				}
+			}
+			if !reflect.DeepEqual(index, tt.index) {
+				t.Errorf("the indexes are %v, want %v", index, tt.index)
+			}
+		})
+	}
+}
+
 func TestCompileBundle(t *testing.T) {
 	if CompileBundle(nil).Len() != 0 {
 		t.Fatal("nil Bundle compiled Consumers")

@@ -23,8 +23,9 @@ import (
 // expression does not select.
 
 // celFields maps each view's Go fields to the CEL field that reads it.
-// Prepared is the CEL implementation's cache and QuotaByName is for the
-// quota Policies (CEL reads Quotas); neither is a variable field.
+// Prepared is the CEL implementation's cache, QuotaByName is for the quota
+// Policies (CEL reads Quotas) and TierIndex for the metrics (CEL reads
+// Tier); none is a variable field.
 func celFields() map[reflect.Type]map[string]string {
 	return map[reflect.Type]map[string]string{
 		reflect.TypeFor[expr.Vars](): {
@@ -38,7 +39,7 @@ func celFields() map[reflect.Type]map[string]string {
 		},
 		reflect.TypeFor[expr.Source]():       {"IP": "ip", "Port": "port", "TLSVersion": "tlsVersion", "ClientCertSubject": "clientCertSubject"},
 		reflect.TypeFor[expr.Route]():        {"Name": "name", "Labels": "labels", "Prepared": ""},
-		reflect.TypeFor[expr.Consumer]():     {"Name": "name", "Tier": "tier", "Tags": "tags", "Labels": "labels", "Quotas": "quotas", "QuotaByName": "", "Prepared": ""},
+		reflect.TypeFor[expr.Consumer]():     {"Name": "name", "Tier": "tier", "TierIndex": "", "Tags": "tags", "Labels": "labels", "Quotas": "quotas", "QuotaByName": "", "Prepared": ""},
 		reflect.TypeFor[expr.Auth]():         {"Method": "method", "Claims": "claims"},
 		reflect.TypeFor[expr.Response]():     {"Status": "status", "Header": "headers", "Body": "body"},
 		reflect.TypeFor[expr.AttemptError](): {"Kind": "kind"},

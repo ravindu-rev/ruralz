@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -26,6 +27,10 @@ const (
 	// MaxFailureModes caps failure_modes.
 	MaxFailureModes = 8
 )
+
+// keptUsageBytes is the largest buffer of usage records that goes back to
+// the pool with its entry: the records of a request with a few model calls.
+const keptUsageBytes = 4 << 10
 
 // field indexes the string fields of a record, in encoding order; the
 // order is also the order of the names in truncated and the order in
@@ -119,7 +124,8 @@ func classSize(c int) int { return 256 << c }
 
 // entryOverhead is the fixed part of a record's actual size: its start
 // time, trace and span IDs, status, durations, byte and message counts and
-// attempts. Submit adds the bytes copied into the arena.
+// attempts. The bytes copied into the arena and the usage records come on top
+// (entry.bytes).
 const entryOverhead = 128
 
 // entry is a queued record: fixed fields by value and every string copied,
@@ -151,16 +157,26 @@ type entry struct {
 	spans         [numFields]span
 	fms           [MaxFailureModes]failureMode
 	nfm           int
-	budget        int   // escaped bytes left of MaxRecordBytes
-	size          int64 // bytes reserved from the queue budget
+	budget        int // escaped bytes left of MaxRecordBytes
 	arena         []byte
+	// usage is the member ai as JSON text, empty for a request without a
+	// model call. It does not count toward MaxRecordBytes.
+	usage []byte
 }
 
-// reset clears e for reuse, keeping its arena.
+// reset clears e for reuse, keeping its arena and a buffer of usage records
+// of at most keptUsageBytes.
 func (e *entry) reset() {
-	arena, class := e.arena[:0], e.class
-	*e = entry{arena: arena, class: class}
+	arena, records, class := e.arena[:0], e.usage[:0], e.class
+	if cap(records) > keptUsageBytes {
+		records = nil
+	}
+	*e = entry{arena: arena, usage: records, class: class}
 }
+
+// bytes returns the actual size of a filled entry, which it reserves from the
+// queue budget.
+func (e *entry) bytes() int64 { return int64(entryOverhead + len(e.arena) + len(e.usage)) }
 
 // str returns a copied value.
 func (e *entry) str(s span) []byte { return e.arena[s.off : s.off+s.n] }
@@ -202,7 +218,7 @@ func stripQuery(p string) string {
 }
 
 // fill copies r into e: fixed fields by value, strings truncated into the
-// arena in field order. e must be reset.
+// arena in field order, and the usage records encoded. e must be reset.
 func (e *entry) fill(r *emit.AccessRecord) {
 	e.budget = MaxRecordBytes
 	e.start = r.Start
@@ -257,6 +273,9 @@ func (e *entry) fill(r *emit.AccessRecord) {
 		e.present |= 1 << fieldFailureModes
 	}
 	e.put(fieldCache, r.Cache, MaxRecordBytes)
+	if len(r.AI) > 0 {
+		e.usage = usage.Append(e.usage, r.AI)
+	}
 }
 
 // put copies a string field; an empty source leaves the field absent.

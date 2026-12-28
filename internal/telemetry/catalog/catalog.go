@@ -71,6 +71,11 @@ const (
 	// one of its resources, a Cluster or an Environment: their label sets
 	// come and go with it and never fold.
 	ClassNamed
+	// ClassAIModel families fold per AIModel: per model it calls at a
+	// provider, and its fallbacks together.
+	ClassAIModel
+	// ClassAIProvider families fold per model of an AIProvider.
+	ClassAIProvider
 )
 
 // Label is one label of a family.
@@ -279,9 +284,21 @@ func CacheRevalidationDropReasons() []string {
 	return []string{"queue_full", "queue_wait", "partitions_full"}
 }
 
+// phaseLabel returns the label of a family that tells the Phases of a
+// Policy apart, in the order of the Phases.
+func phaseLabel() Label {
+	return Label{Name: "phase", Values: []string{
+		"onRequestHeaders", "onRequestBody", "onRoute", "onUpstreamRequest",
+		"onUpstreamResponseHeaders", "onUpstreamResponseBody", "onResponse", "onLog", "onChunk",
+	}}
+}
+
 // Families returns the metric families (docs/architecture/10-observability.md
-// "Ruralz Gateway metrics").
-func Families() []Family {
+// "Ruralz Gateway metrics", then "AI metrics").
+func Families() []Family { return slices.Concat(gatewayFamilies(), aiFamilies()) }
+
+// gatewayFamilies returns the families of every Route, whatever it serves.
+func gatewayFamilies() []Family {
 	route := Label{Name: "route"}
 	up := Label{Name: "upstream"}
 	pol := Label{Name: "policy"}
@@ -290,10 +307,7 @@ func Families() []Family {
 	session := Label{Name: proto.Name, Values: SessionProtocols()}
 	reqProto := Label{Name: proto.Name, Values: slices.Concat(proto.Values, session.Values)}
 	sc := Label{Name: "status_class", Values: statusClasses()}
-	ph := Label{Name: "phase", Values: []string{
-		"onRequestHeaders", "onRequestBody", "onRoute", "onUpstreamRequest",
-		"onUpstreamResponseHeaders", "onUpstreamResponseBody", "onResponse", "onLog", "onChunk",
-	}}
+	ph := phaseLabel()
 	code := Label{Name: "code", Code: true}
 	return []Family{
 		{HTTPRequestsTotal, Counter, BoundsNone, "{requests}", []Label{route, sc}, ClassRoute, true},
@@ -652,6 +666,9 @@ const (
 	ReasonDetached
 	ReasonStateStoreMemoryMultiNode
 	ReasonNodeCountUnknown
+	// Semantic Cache reason (docs/architecture/06-ai-llm-gateway.md "Semantic
+	// Cache").
+	ReasonSemanticCacheUnsupported
 	NumReasons
 )
 
@@ -674,6 +691,7 @@ func ReasonNames() []string {
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off",
 		"plugin_signature_off", "oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
 		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
+		"semantic_cache_unsupported",
 	}
 }
 

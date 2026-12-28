@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/expr"
@@ -655,6 +656,15 @@ type Exchange interface {
 	// stale, stale_error or coalesced), a constant; a later call replaces
 	// an earlier one.
 	SetCacheResult(result string)
+	// AddUsage records one model call of the request for the member ai of its
+	// access record (docs/architecture/10-observability.md "Usage in the
+	// access log"): what forwards to an ai Upstream records its call, a
+	// composition that of each ai step, and a Filter its cache embedding or
+	// moderation call. Each is recorded once, with its attempts settled, at
+	// the latest in Finish. A request with an attempt at an AIProvider is
+	// logged whatever accessLog.when selects. Legs may call it at the same
+	// time, and a leg view records on its request.
+	AddUsage(r usage.Record)
 	// Annotate adds an attribute to the current Filter span.
 	Annotate(key string, v slog.Value)
 	// Final returns the request outcome; valid in onLog and Finish.

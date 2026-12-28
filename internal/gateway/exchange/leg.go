@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
@@ -872,6 +873,13 @@ func (*legView) Charge(filter.Counter) (*filter.Charge, bool) { return nil, true
 
 // SetCacheResult implements filter.Exchange: nothing on a leg.
 func (*legView) SetCacheResult(string) {}
+
+// AddUsage implements filter.Exchange: a model call of the leg's request.
+func (v *legView) AddUsage(r usage.Record) {
+	if x := v.parent(); x != nil {
+		x.addUsage(r)
+	}
+}
 
 // Annotate implements filter.Exchange.
 func (v *legView) Annotate(key string, val slog.Value) {

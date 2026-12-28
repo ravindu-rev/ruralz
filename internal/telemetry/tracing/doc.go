@@ -36,4 +36,10 @@
 // request goroutine: a full queue drops and counts queue_full; one worker
 // exports batches of up to 512 spans or every second and counts failed
 // batches as export_error.
+//
+// The span of an attempt at an AIProvider takes the text of the call
+// (emit.ContentSpan, "Content capture"). It travels beside the SDK's span,
+// whose limit for strings would cut it, and becomes a structured attribute
+// while it is exported. A batch goes out in as many messages as its texts need,
+// and the memory of a text is given back once its span is exported or dropped.
 package tracing

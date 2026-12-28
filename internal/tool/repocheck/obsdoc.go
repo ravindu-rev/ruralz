@@ -24,6 +24,7 @@ const (
 // the catalog.
 const (
 	gatewayMetricsHeading = "Ruralz Gateway metrics"
+	aiMetricsHeading      = "AI metrics"
 	controlMetricsHeading = "Control plane observability"
 	degradedHeading       = "Degraded states"
 )
@@ -349,13 +350,12 @@ func checkObservabilityDoc(r *repo, cv catalogView) ([]finding, error) {
 	return out, nil
 }
 
-// codeGate checks that every catalog family appears in the OBS "Ruralz
-// Gateway metrics" table with the same type, histogram set, unit and label
-// names, and every catalog reason in the "Degraded states" table, tagged at
-// most for current, the milestone in progress: a reason registered while
-// its milestone is in progress keeps its tag until that milestone or its
-// track exits, and a tag of a later milestone contradicts the registered
-// code.
+// codeGate checks that every catalog family appears in the OBS metrics table
+// of its component with the same type, histogram set, unit and label names,
+// and every catalog reason in the "Degraded states" table, tagged at most for
+// current, the milestone in progress: a reason registered while its milestone
+// is in progress keeps its tag until that milestone or its track exits, and a
+// tag of a later milestone contradicts the registered code.
 func codeGate(obs obsCatalog, cv catalogView, current int) []finding {
 	var out []finding
 	at := func(line int, format string, args ...any) {
@@ -373,7 +373,8 @@ func codeGate(obs obsCatalog, cv catalogView, current int) []finding {
 	}
 	families := map[string]catalog.Family{}
 	// Ruralz Gateway's families, the shared ones among them, sit in its
-	// table; Ruralz Control's own in the Control plane observability one.
+	// table, but those of the AI gateway in the AI metrics one, and Ruralz
+	// Control's own in the Control plane observability one.
 	type listed struct {
 		f       catalog.Family
 		heading string
@@ -381,7 +382,11 @@ func codeGate(obs obsCatalog, cv catalogView, current int) []finding {
 	var all []listed
 	for _, f := range cv.families {
 		families[f.Name] = f
-		all = append(all, listed{f, gatewayMetricsHeading})
+		heading := gatewayMetricsHeading
+		if strings.HasPrefix(f.Name, "ruralz_ai_") {
+			heading = aiMetricsHeading
+		}
+		all = append(all, listed{f, heading})
 	}
 	for _, f := range cv.controlFamilies {
 		families[f.Name] = f

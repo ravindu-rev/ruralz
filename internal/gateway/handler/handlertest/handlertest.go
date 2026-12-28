@@ -468,6 +468,13 @@ func (t *Tracer) Spans(kind string) []*Span {
 	return out
 }
 
+// Forget lets go of the spans started so far.
+func (t *Tracer) Forget() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.spans = nil
+}
+
 // Span is one recorded span.
 type Span struct {
 	Kind, Name string
@@ -538,7 +545,7 @@ func (*AccessLog) Acquire() *emit.AccessRecord { return &emit.AccessRecord{} }
 // Submit implements emit.AccessLog.
 func (l *AccessLog) Submit(r *emit.AccessRecord) {
 	c := *r
-	c.FailureModes = slices.Clone(r.FailureModes)
+	c.FailureModes, c.AI = slices.Clone(r.FailureModes), slices.Clone(r.AI)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.recs = append(l.recs, c)
@@ -549,4 +556,11 @@ func (l *AccessLog) Records() []emit.AccessRecord {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.recs)
+}
+
+// Forget lets go of the records submitted so far.
+func (l *AccessLog) Forget() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recs = nil
 }

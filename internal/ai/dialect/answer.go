@@ -457,6 +457,8 @@ func NewReader(f Format, framing Framing, o AnswerOptions) *Reader {
 // is not what the API documents, or jsonval.ErrTooLarge; the answer cannot
 // go on after either.
 func (r *Reader) Read(frame []byte) (*Event, error) {
+	// A stream may pause after a long frame, and nobody reserves memory for that.
+	defer r.index.Clear()
 	return r.next(frame, &budget{max: r.maxCost})
 }
 

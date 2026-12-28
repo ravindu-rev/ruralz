@@ -26,6 +26,10 @@ type Deps struct {
 	Budget *body.Budget
 	// Decoder decodes JSON bodies; nil treats every body as not JSON.
 	Decoder Decoder
+	// Region is the Node's Region, its RURALZ_REGION, which every request and
+	// leg reads as the CEL variable region; empty when unset
+	// (docs/architecture/06-ai-llm-gateway.md "Data residency routing").
+	Region string
 }
 
 // Pool hands out Requests and their leg states. It is safe for concurrent
@@ -33,6 +37,7 @@ type Deps struct {
 type Pool struct {
 	budget *body.Budget
 	dec    Decoder
+	region string
 	// noop is the RouteMetrics of a Request without a Route's handles: no-op
 	// handles, shared because they record nothing.
 	noop emit.RouteMetrics
@@ -46,8 +51,8 @@ type Pool struct {
 
 // NewPool returns a Pool over d.
 func NewPool(d Deps) *Pool {
-	p := &Pool{budget: d.Budget, dec: d.Decoder}
-	p.noop = emit.RouteMetrics{Requests: noopStatus{}, Duration: noopHistogram{}, SSEBuffered: noopCounter{}}
+	p := &Pool{budget: d.Budget, dec: d.Decoder, region: d.Region}
+	p.noop = emit.RouteMetrics{Requests: noopStatus{}, Duration: noopHistogram{}, SSEBuffered: noopCounter{}, AI: emit.NoopRouteAI()}
 	for i := range p.noop.Cache {
 		p.noop.Cache[i] = noopCounter{}
 	}

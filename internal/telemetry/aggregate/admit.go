@@ -19,21 +19,30 @@ import (
 var ErrShape = errors.New("aggregate: invalid shape")
 
 // unit is one admission decision: the label sets of one family for one
-// listener or resource (all its Phases for per-Phase families), admitted
-// or folded together.
+// listener or resource, admitted or folded together.
 type unit struct {
 	fam  *family
 	kind role
-	res  string
-	// sub is the mirror Upstream of a Route mirror family's unit.
-	sub      string
-	phases   []int8
+	// res names what the label sets belong to, as in groupKey; without the
+	// Tier and the currency of a cost.
+	res string
+	// keys are the groups that hold the label sets: one for each Phase of a
+	// per-Phase family, for each Tier of a cost and for each pair of
+	// AIProviders of the Provider Fallbacks of an AIModel, and one of any
+	// other family. A unit without keys counts label sets that folded.
+	keys []groupKey
+	// call is the provider call that the label sets of a family perCall
+	// belong to.
+	call     aiCallRef
 	codes    []string
 	fan      int
 	series   int
 	admitted bool
 	striped  bool
 }
+
+// oneKey is the key of a unit of one group.
+func oneKey(res string) []groupKey { return []groupKey{{res: res, phase: -1}} }
 
 // normShape is a Shape with sorted, validated names.
 type normShape struct {
@@ -49,6 +58,7 @@ type normShape struct {
 	// mirrors are the Route mirrors (Shape.Mirrors), sorted by Route, then
 	// Upstream.
 	mirrors []emit.MirrorShape
+	ai      aiShape
 }
 
 // normalize sorts every list by name bytes, sorts and deduplicates each
@@ -101,7 +111,8 @@ func normalize(s emit.Shape) (normShape, error) {
 		return n, err
 	}
 	slices.SortFunc(n.policies, func(a, b emit.PolicyShape) int { return cmp.Compare(a.Name, b.Name) })
-	return n, nil
+	n.ai, err = normalizeAI(s.AI, n.routes, n.policies)
+	return n, err
 }
 
 // markedRoutes returns the set of names, each one of routes (sorted); kind
@@ -118,10 +129,13 @@ func markedRoutes(kind string, names, routes []string) (map[string]bool, error) 
 }
 
 // records reports whether the Route named name records family f: the
-// Response Cache families only with a cache Policy, the count of buffered
-// event streams only with a response body gate, and every other one always.
+// Response Cache families only with a cache Policy, those of the Semantic
+// Cache only with an ai.semantic-cache one, the count of buffered event
+// streams only with a response body gate, and every other one always.
 func (n *normShape) records(f *family, name string) bool {
 	switch f.cat.Name {
+	case catalog.AISemanticCacheRequestsTotal, catalog.AISemanticCacheStoreSkippedTotal:
+		return n.ai.cached[name]
 	case catalog.CacheRequestsTotal, catalog.CacheRevalidationsTotal:
 		return n.cached[name]
 	case catalog.SSEBufferedTotal:
@@ -185,9 +199,10 @@ type budget struct {
 }
 
 // decide computes the admission of a normalized shape: listener families
-// first (never folded), then Plugins, Policies, Routes and Upstreams in
-// (kind bytes, name bytes) order, each resource's families in catalog
-// order.
+// first (never folded), then AIModels, AIProviders, Plugins, Policies,
+// Routes and Upstreams in (kind bytes, name bytes) order, each resource's
+// families in catalog order; what a Route shares with a mirror or a provider
+// call comes after what every Route has of its own.
 // It depends only on the shape and the limits.
 func (r *Registry) decide(n normShape) []unit {
 	b := &budget{
@@ -203,7 +218,7 @@ func (r *Registry) decide(n normShape) []unit {
 			if f.role != roleListener {
 				continue
 			}
-			u := unit{fam: f, kind: roleListener, res: l, phases: []int8{-1}, fan: f.n, admitted: true}
+			u := unit{fam: f, kind: roleListener, res: l, keys: oneKey(l), fan: f.n, admitted: true}
 			u.series = u.fan * f.seriesPerSet()
 			b.revision += u.series
 			b.famSets[f.idx] += u.fan
@@ -211,14 +226,15 @@ func (r *Registry) decide(n normShape) []unit {
 			units = append(units, u)
 		}
 	}
+	units = r.decideAI(b, units, &n.ai)
 	units = r.decideResources(b, units, rolePlugin, n.plugins, nil, 0)
 	for _, p := range n.policies {
 		for _, f := range r.fams {
 			if f.role != rolePolicy || !policyApplies(f, p.Type) {
 				continue
 			}
-			u := unit{fam: f, kind: rolePolicy, res: p.Name, phases: policyPhases(f, p)}
-			if len(u.phases) == 0 {
+			u := unit{fam: f, kind: rolePolicy, res: p.Name, keys: policyKeys(f, p)}
+			if len(u.keys) == 0 {
 				continue
 			}
 			switch f.layout {
@@ -229,8 +245,8 @@ func (r *Registry) decide(n normShape) []unit {
 				u.fan = r.pluginCodeCapacity()
 			case layoutEvents:
 				u.fan = guestEventNames
-			case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
-				u.fan = f.n * len(u.phases)
+			case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed, layoutMoney:
+				u.fan = f.n * len(u.keys)
 			}
 			b.admit(&u)
 			if u.admitted && p.Gateway {
@@ -241,6 +257,7 @@ func (r *Registry) decide(n normShape) []unit {
 	}
 	units = r.decideResources(b, units, roleRoute, n.routes, n.records, b.lim.StripedRoutes)
 	units = r.decideMirrors(b, units, n.mirrors)
+	units = r.decideCalls(b, units, &n.ai)
 	return r.decideResources(b, units, roleUpstream, n.upstreams, nil, b.lim.StripedUpstreams)
 }
 
@@ -251,10 +268,11 @@ func (r *Registry) decide(n normShape) []unit {
 func (r *Registry) decideMirrors(b *budget, units []unit, mirrors []emit.MirrorShape) []unit {
 	for _, m := range mirrors {
 		for _, f := range r.fams {
-			if f.role != roleRoute || f.subLabel == "" {
+			if !f.perMirror() {
 				continue
 			}
-			u := unit{fam: f, kind: roleRoute, res: m.Route, sub: m.Upstream, phases: []int8{-1}, fan: f.n}
+			res := joinLabels(m.Route, m.Upstream)
+			u := unit{fam: f, kind: roleRoute, res: res, keys: oneKey(res), fan: f.n}
 			b.admit(&u)
 			units = append(units, u)
 		}
@@ -269,10 +287,10 @@ func (r *Registry) decideMirrors(b *budget, units []unit, mirrors []emit.MirrorS
 func (r *Registry) decideResources(b *budget, units []unit, kind role, names []string, records func(*family, string) bool, stripedCap int) []unit {
 	for _, name := range names {
 		for _, f := range r.fams {
-			if f.role != kind || f.subLabel != "" || (records != nil && !records(f, name)) {
+			if f.role != kind || len(f.labels) > 1 || (records != nil && !records(f, name)) {
 				continue
 			}
-			u := unit{fam: f, kind: kind, res: name, phases: []int8{-1}, fan: f.n}
+			u := unit{fam: f, kind: kind, res: name, keys: oneKey(name), fan: f.n}
 			if f.layout == layoutAttempts {
 				u.fan = numClasses + len(f.enums[1].Values) - 1
 			}
@@ -342,16 +360,17 @@ func (b *budget) stripePolicy(f *family, fan int) bool {
 	return true
 }
 
-// policyPhases returns the Phases of p that family f has label sets for;
-// {-1} for families without a phase label.
-func policyPhases(f *family, p emit.PolicyShape) []int8 {
+// policyKeys returns the keys of the groups that family f has for Policy p:
+// one for each of its Phases that the family has label sets for, or one of a
+// family without a phase label.
+func policyKeys(f *family, p emit.PolicyShape) []groupKey {
 	if f.phase == nil {
-		return []int8{-1}
+		return oneKey(p.Name)
 	}
-	var out []int8
+	var out []groupKey
 	for i := range f.phase {
 		if p.Phases&(1<<uint(i)) != 0 && phaseApplies(f, i) {
-			out = append(out, int8(i))
+			out = append(out, groupKey{res: p.Name, phase: int8(i)})
 		}
 	}
 	return out
@@ -368,7 +387,10 @@ type Plan struct {
 	policies  map[string]*emit.PolicyMetrics
 	// plugins are the metrics of the Policies that run each Plugin.
 	plugins map[string][]*emit.PolicyMetrics
-	mirrors map[emit.MirrorShape]*emit.MirrorMetrics
+	// mirrors are the metrics of the Route mirrors, by the names of the
+	// Route and the Upstream, joined.
+	mirrors map[string]*emit.MirrorMetrics
+	ai      *aiPlan
 	entries []*planEntry
 	folded  []int
 	binding *Binding
@@ -399,7 +421,8 @@ func (r *Registry) Admit(s emit.Shape) (emit.Plan, error) {
 		upstreams: make(map[string]*emit.UpstreamMetrics, len(n.upstreams)),
 		policies:  make(map[string]*emit.PolicyMetrics, len(n.policies)),
 		plugins:   make(map[string][]*emit.PolicyMetrics, len(n.plugins)),
-		mirrors:   make(map[emit.MirrorShape]*emit.MirrorMetrics, len(n.mirrors)),
+		mirrors:   make(map[string]*emit.MirrorMetrics, len(n.mirrors)),
+		ai:        newAIPlan(&n.ai),
 		folded:    make([]int, len(r.fams)),
 	}
 	r.mu.Lock()
@@ -421,37 +444,40 @@ func (r *Registry) Admit(s emit.Shape) (emit.Plan, error) {
 		}
 	}
 	for _, m := range n.mirrors {
-		p.mirrors[m] = noopMirrorMetrics()
+		p.mirrors[joinLabels(m.Route, m.Upstream)] = noopMirrorMetrics()
 	}
 	p.routes[Unmatched] = r.unmatchedRoute(now)
+	admitted := make([]bool, len(r.fams))
 	for i := range units {
-		if f := units[i].fam; f.foldable() {
-			r.overflowGroups(f, now)
+		if f := units[i].fam; f.foldable() && !admitted[f.idx] {
+			admitted[f.idx] = true
+			r.overflowGroups(f, n.ai.currencies, now)
 		}
 	}
+	p.ai.fold(r, now)
 	for i := range units {
 		u := &units[i]
-		for _, ph := range u.phases {
+		for k, key := range u.keys {
 			var hs handleSet
 			if u.admitted {
-				hs = r.planGroup(p, u, ph, now)
+				hs = r.planGroup(p, u, key, now)
 			} else {
-				hs = r.overflowGroup(u.fam, ph, now).shared
+				hs = r.overflowGroup(u.fam, u.fam.overflowKey(key), now).shared
 			}
-			p.wire(u, ph, hs)
+			p.wire(u, k, hs)
 		}
 		if !u.admitted {
 			p.folded[u.fam.idx] += u.fan
 		}
 	}
+	p.ai.finish(p)
 	return p, nil
 }
 
 // planGroup returns handles for an admitted unit's group, reusing a live
 // or retiring group of the same key (kept by name) or creating a pending
 // one.
-func (r *Registry) planGroup(p *Plan, u *unit, ph int8, now time.Time) handleSet {
-	key := groupKey{res: u.res, sub: u.sub, phase: ph}
+func (r *Registry) planGroup(p *Plan, u *unit, key groupKey, now time.Time) handleSet {
 	g := u.fam.groups[key]
 	if g == nil {
 		g = r.newGroup(u.fam, groupSpec{key: key, striped: u.striped, codes: u.codes, start: now})
@@ -461,29 +487,25 @@ func (r *Registry) planGroup(p *Plan, u *unit, ph int8, now time.Time) handleSet
 	return hs
 }
 
-// overflowGroup returns the _overflow group of family f (and Phase ph),
-// exported at 0 from the family's first admission. It is never folded or
-// released.
-func (r *Registry) overflowGroup(f *family, ph int8, now time.Time) *group {
-	if g := f.overflow[ph]; g != nil {
+// overflowGroup returns the _overflow group key of family f, one that
+// overflowKey returns, exported at 0 from the family's first admission. It
+// is never folded or released.
+func (r *Registry) overflowGroup(f *family, key groupKey, now time.Time) *group {
+	if g := f.overflow[key]; g != nil {
 		return g
 	}
-	key := groupKey{res: Overflow, phase: ph}
-	if f.subLabel != "" {
-		// Every resource label of a folded label set is _overflow.
-		key.sub = Overflow
-	}
 	g := r.fixedGroup(f, key, f.overflowStriped, now)
-	f.overflow[ph] = g
+	f.overflow[key] = g
 	return g
 }
 
 // overflowGroups creates the _overflow label sets of family f at its first
 // admission: every non-code enumeration, for each Phase a Policy of a
-// per-Phase family can record (the label sets a folded Policy can reach).
-func (r *Registry) overflowGroups(f *family, now time.Time) {
-	for _, ph := range f.overflowPhases() {
-		r.overflowGroup(f, ph, now)
+// per-Phase family can record (the label sets a folded Policy can reach),
+// and for each of currencies those of an amount of money.
+func (r *Registry) overflowGroups(f *family, currencies []string, now time.Time) {
+	for _, key := range f.overflowKeys(currencies) {
+		r.overflowGroup(f, key, now)
 	}
 }
 
@@ -507,22 +529,28 @@ func (r *Registry) unmatchedRoute(now time.Time) *emit.RouteMetrics {
 	return m
 }
 
-// wire stores the handles of one group into the plan's metric structs.
-func (p *Plan) wire(u *unit, ph int8, hs handleSet) {
+// wire stores the handles of the group u.keys[k] into the plan's metric
+// structs.
+func (p *Plan) wire(u *unit, k int, hs handleSet) {
 	f := u.fam
 	switch u.kind {
 	case roleListener:
 		wireListener(p.listeners[u.res], f.cat.Name, hs)
 	case roleRoute:
-		if f.subLabel != "" {
-			wireMirror(p.mirrors[emit.MirrorShape{Route: u.res, Upstream: u.sub}], f.cat.Name, hs)
-			return
+		switch {
+		case f.perMirror():
+			wireMirror(p.mirrors[u.res], f.cat.Name, hs)
+		case f.perCall():
+			p.ai.wireCall(u, k, hs)
+		default:
+			wireRoute(p.routes[u.res], f.cat.Name, hs)
 		}
-		wireRoute(p.routes[u.res], f.cat.Name, hs)
+	case roleAIModel, roleAIProvider:
+		p.ai.wire(u, k, hs)
 	case roleUpstream:
 		wireUpstream(p.upstreams[u.res], f.cat.Name, hs)
 	case rolePolicy:
-		wirePolicy(p.policies[u.res], f.cat.Name, ph, hs)
+		wirePolicy(p.policies[u.res], f.cat.Name, u.keys[k].phase, hs)
 	case rolePlugin:
 		for _, m := range p.plugins[u.res] {
 			wirePlugin(m, f.cat.Name, hs)
@@ -559,11 +587,16 @@ func (p *Plan) Upstream(name string) *emit.UpstreamMetrics {
 // Mirror implements emit.Plan: the handles of the mirror of route to
 // upstream; a mirror the Shape did not name records nothing.
 func (p *Plan) Mirror(route, upstream string) *emit.MirrorMetrics {
-	if m := p.mirrors[emit.MirrorShape{Route: route, Upstream: upstream}]; m != nil {
+	if m := p.mirrors[joinLabels(route, upstream)]; m != nil {
 		return m
 	}
 	return noopMirrorMetrics()
 }
+
+// AIModel implements emit.Plan: the handles of the AIModel aimodel as route
+// serves it. An AIModel the Shape does not name for the Route has no
+// candidates.
+func (p *Plan) AIModel(route, aimodel string) *emit.AIModelMetrics { return p.ai.model(route, aimodel) }
 
 // Policy implements emit.Plan; an unknown name records nothing.
 func (p *Plan) Policy(name string) *emit.PolicyMetrics {

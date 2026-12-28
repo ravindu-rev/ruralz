@@ -1,0 +1,13 @@
+apiVersion: ruralz/v1alpha1
+kind: Environment
+metadata:
+  name: staging
+spec:
+  variables:
+    OTLP_ENDPOINT: "http://otel-collector.observability:4317"
+---
+apiVersion: ruralz/v1alpha1
+kind: Environment
+metadata:
+  name: prod
+spec: {}

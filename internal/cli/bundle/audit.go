@@ -18,10 +18,11 @@ import (
 // auditHelp is the paragraph of ruralz bundle audit --help.
 const auditHelp = `Validates the Bundle as ruralz bundle validate does, then checks the rendered
 Bundle for security and best-practice findings: Routes without authentication,
-cleartext hops, broad Plugin Capabilities and Plugin pool sizing. Prints one
-finding per line, a diagnostic's rule being its code, or with --output json one
-JSON array. With --environments and no --env it runs once per Environment of
-the file, in file order. Exits 1 when a finding is an error, 0 otherwise.`
+cleartext hops, broad Plugin Capabilities, Plugin pool sizing, recorded prompts
+and the data residency of AIModels. Prints one finding per line, a diagnostic's
+rule being its code, or with --output json one JSON array. With --environments
+and no --env it runs once per Environment of the file, in file order. Exits 1
+when a finding is an error, 0 otherwise.`
 
 // AuditSpec returns the ruralz bundle audit command.
 func AuditSpec(o Options) command.Spec {
@@ -132,7 +133,7 @@ func auditRun(inv *invocation, res *pipeline.Result, env string, valid bool) []a
 	if !valid || res.Validated == nil || res.HasErrors() {
 		return out
 	}
-	found := audit.Check(res.Validated, res.Files, inv.p.HubIndex())
+	found := audit.Check(res.Validated, res.Files, inv.p.HubIndex(), inv.p.CEL())
 	if len(found) == 0 {
 		return out
 	}

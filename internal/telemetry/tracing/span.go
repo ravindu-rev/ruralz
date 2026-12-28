@@ -36,9 +36,10 @@ const onLogPhase = "onLog"
 // Attribute buffer sizes per span kind: the most attributes each kind
 // sets. Every attribute is collected in the buffer and handed to the
 // SDK in one call at End, so the SDK allocates the span's attribute
-// slice once; a full buffer is flushed early.
+// slice once; a full buffer is flushed early, as that of an attempt at an
+// AIProvider is, whose gen_ai attributes no other upstream span has.
 const (
-	serverAttrs   = 17
+	serverAttrs   = 19
 	matchAttrs    = 4
 	filterAttrs   = 10
 	upstreamAttrs = 7
@@ -68,6 +69,12 @@ type span struct {
 	method string // server: http.request.method, the first word of the name
 	route  string // server: ruralz.route, the second word of the name
 	attrs  []attribute.KeyValue
+
+	// content is the text the span ends with, or nil, proc what takes it then,
+	// and ended is set once that has happened.
+	content *content
+	proc    *Processor
+	ended   bool
 }
 
 // Spans with their attribute buffer in the same allocation.
@@ -98,9 +105,9 @@ type (
 	}
 )
 
-// newSpan returns a span of kind k over sdk with an empty buffer: one
-// allocation.
-func newSpan(k spanKind, sdk trace.Span, id [8]byte) *span {
+// newSpan returns a span of kind k over sdk, which ends into p, with an empty
+// buffer: one allocation.
+func newSpan(k spanKind, sdk trace.Span, id [8]byte, p *Processor) *span {
 	var s *span
 	switch k {
 	case kindServer:
@@ -128,14 +135,15 @@ func newSpan(k spanKind, sdk trace.Span, id [8]byte) *span {
 		b.attrs = b.buf[:0]
 		s = &b.span
 	}
-	s.sdk, s.kind, s.id = sdk, k, id
+	s.sdk, s.kind, s.id, s.proc = sdk, k, id, p
 	return s
 }
 
 var _ emit.Span = (*span)(nil)
 
 // SetAttr sets one attribute; slog kinds map to OTLP types (durations as
-// seconds, such as ruralz.state.duration). On the server span,
+// seconds, such as ruralz.state.duration), and a []string to an array of
+// strings. On the server span,
 // ruralz.route also names the span "<method> <route>" at End.
 func (s *span) SetAttr(key string, v slog.Value) {
 	kv, ok := attrOf(key, v)
@@ -194,7 +202,7 @@ func (s *span) End(status int, code, errorType string) {
 	if failed {
 		s.sdk.SetStatus(codes.Error, "")
 	}
-	s.sdk.End()
+	s.finish()
 }
 
 // put buffers kv, replacing an earlier value of the same key. A string
@@ -358,8 +366,21 @@ func attrOf(key string, v slog.Value) (attribute.KeyValue, bool) {
 	case slog.KindGroup:
 		return attribute.KeyValue{}, false
 	default: // slog.KindAny, slog.KindLogValuer after Resolve
+		if list, ok := v.Any().([]string); ok {
+			return attribute.StringSlice(key, fitList(list)), true
+		}
 		return attribute.String(key, v.String()), true
 	}
+}
+
+// fitList returns the first MaxAttributeListLen strings of list, each made
+// what an attribute may hold.
+func fitList(list []string) []string {
+	out := make([]string, 0, min(len(list), MaxAttributeListLen))
+	for _, v := range list[:cap(out)] {
+		out = append(out, fitValue(v))
+	}
+	return out
 }
 
 // fitValue returns v as at most MaxAttributeValueLen bytes of UTF-8, with

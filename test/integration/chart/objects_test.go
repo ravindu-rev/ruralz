@@ -470,6 +470,7 @@ func TestNodeStatefulSet(t *testing.T) {
 				equal(t, "RURALZ_ZONE", e.ValueFrom.FieldRef.FieldPath, "metadata.labels['topology.kubernetes.io/zone']")
 			}
 		}
+		equal(t, "RURALZ_REGION", env(c)["RURALZ_REGION"], map[string]string{"large": "eu-west-1"}[name])
 
 		// The scheme of RURALZ_CONFIG selects the mode.
 		config := map[string]string{

@@ -298,7 +298,7 @@ func (r *Registry) collect(c *collection, now time.Time) {
 			r.collectComputed(f, fd, snaps, now, &sc)
 		case layoutNamed:
 			r.collectNamed(c, f, fd, snaps[f.idx], now, &sc)
-		case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutEvents:
+		case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutEvents, layoutMoney:
 			fs := snaps[f.idx]
 			for i, g := range fs.groups {
 				r.collectGroup(c, fd, g, fs.retiring[i], funcs, now, &sc)
@@ -373,9 +373,13 @@ func (r *Registry) collectGroup(c *collection, fd *famData, g *group, retiring b
 		return
 	}
 	for i := range g.n {
-		fd.sums = append(fd.sums, metricdata.DataPoint[float64]{
-			Attributes: g.attrs[i], StartTime: g.start, Time: now, Value: g.col[i].add(g.slots[i].sum()),
-		})
+		var v float64
+		if g.money != nil {
+			v = g.money.read(&g.slots[i])
+		} else {
+			v = g.col[i].add(g.slots[i].sum())
+		}
+		fd.sums = append(fd.sums, metricdata.DataPoint[float64]{Attributes: g.attrs[i], StartTime: g.start, Time: now, Value: v})
 	}
 	sc.add(retiring, g.n)
 	if g.code == nil {

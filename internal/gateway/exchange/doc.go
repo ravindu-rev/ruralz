@@ -37,10 +37,10 @@
 // PolicyState slots and spec.when decisions are indexed by Policy.Index
 // and grow to the largest index seen, keeping their memory across reuse.
 // Vars is the CEL activation of the current Phase: the pre-route variables
-// (request, source, now) from Begin, route from SetRoute, consumer and
-// auth from SetIdentity (Security and identity rule 2: a second binding is
-// filter.ErrSecondBinding), response and upstream from SetResponse, and
-// duration from SetFinal.
+// (request, source, now) and the Node's region from Begin, route from
+// SetRoute, consumer and auth from SetIdentity (Security and identity rule 2:
+// a second binding is filter.ErrSecondBinding), response and upstream from
+// SetResponse, and duration from SetFinal.
 //
 // Internal hands a request that a Filter makes for its client to
 // Start.Internal, while a request Phase of the client view runs; a leg and a
@@ -131,14 +131,16 @@
 // the first Policy that responded, and failure_modes lists the undecided
 // Policies with the failureMode applied, at most 8 (target), keeping one
 // more so the writer flags the list as truncated. cache is the result the
-// Response Cache recorded (filter.Exchange.SetCacheResult). The exchange,
-// not the cache Filter, counts ruralz_cache_store_skipped_total when it
-// refuses a tee over its limit (size_limit); a tee it started counts its
-// own later stop. Leg states record their
-// own and merge them at Release. They also decide Final.RejectedAfter for
-// quota refunds (docs/architecture/09-traffic-management-and-resilience.md
-// "Quotas": refunds after a later Filter rejection; cache hits are charged):
-// a Policy later in request order ended the request in a request Phase with
+// Response Cache recorded (filter.Exchange.SetCacheResult), and ai the usage
+// records of the model calls (filter.Exchange.AddUsage), in the order they
+// were recorded. The exchange, not the cache Filter, counts
+// ruralz_cache_store_skipped_total when it refuses a tee over its limit
+// (size_limit); a tee it started counts its own later stop. Leg states record
+// their own short-circuits and failures and merge them at Release. Those also
+// decide Final.RejectedAfter for quota refunds
+// (docs/architecture/09-traffic-management-and-resilience.md "Quotas":
+// refunds after a later Filter rejection; cache hits are charged): a Policy
+// later in request order ended the request in a request Phase with
 // a short-circuit of status 400 or more, or failed there under closed. A
 // leg of plain upstreams counts like the client, since its response is the
 // request's; a composition step's leg does not, since its step's outcome is

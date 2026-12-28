@@ -66,6 +66,23 @@
 //     warm reservations, one instance of limits.memoryBytes per pool,
 //     above half of the Node cap are plugin-warm-reservation (warning), at
 //     the Gateway.
+//   - ai-content-capture (warning): an AIModel with captureContent true,
+//     whose spans hold prompts and completions
+//     (docs/architecture/10-observability.md "Content capture"), at that
+//     field; the message says whether the Gateway sets
+//     telemetry.otlp.endpoint and whether it uses TLS.
+//   - Data residency, by docs/architecture/06-ai-llm-gateway.md "Data
+//     residency routing". An AIModel splits on residency when the when of a
+//     candidate holds a residency term, one that reads consumer.tags,
+//     consumer.tier or route, and its candidates may be in more than one
+//     Region: their AIProviders name different ones, or one of several names
+//     none. A residency term of such a model that also reads anything else,
+//     other than as a term of its own that narrows it with &&, is
+//     ai-residency-mixed-term (warning), at the when; expr.Compiler.Residency
+//     says which terms these are. A Route that runs an ai.semantic-cache
+//     Policy and serves such a model is ai-residency-semantic-cache
+//     (warning), at the Policy's entry, unless every AIModel it serves sets
+//     allowedRegions.
 //
 // Key-like values in plaintext Plugin config are the run's own RZ-CFG-013
 // warnings, which the audit prints with the rest of its findings.
@@ -117,6 +134,14 @@ const (
 	// RulePluginWarmReservation is warm Plugin reservations above half of
 	// the Node cap.
 	RulePluginWarmReservation = "plugin-warm-reservation"
+	// RuleAIContentCapture is an AIModel with captureContent true.
+	RuleAIContentCapture = "ai-content-capture"
+	// RuleAIResidencyMixedTerm is a candidate whose residency term reads
+	// what may only narrow it.
+	RuleAIResidencyMixedTerm = "ai-residency-mixed-term"
+	// RuleAIResidencySemanticCache is a Semantic Cache on a Route whose
+	// candidates split on residency.
+	RuleAIResidencySemanticCache = "ai-residency-semantic-cache"
 )
 
 // RuleInfo describes one rule of Check: its name and the severity of
@@ -142,6 +167,9 @@ func Rules() []RuleInfo {
 		{RulePluginPoolSmall, diag.SeverityError},
 		{RulePluginParkedBoundLow, diag.SeverityWarning},
 		{RulePluginWarmReservation, diag.SeverityWarning},
+		{RuleAIContentCapture, diag.SeverityWarning},
+		{RuleAIResidencyMixedTerm, diag.SeverityWarning},
+		{RuleAIResidencySemanticCache, diag.SeverityWarning},
 	}
 }
 

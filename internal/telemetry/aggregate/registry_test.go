@@ -493,6 +493,8 @@ func TestTypeAndPhaseConstants(t *testing.T) {
 		typeQuota:          v1alpha1.PolicyTypeQuota,
 		typeCache:          v1alpha1.PolicyTypeCache,
 		typePlugin:         v1alpha1.PolicyTypePlugin,
+		typeTokenBudget:    v1alpha1.PolicyTypeAITokenBudget,
+		typeGuardrail:      v1alpha1.PolicyTypeAIGuardrail,
 	} {
 		if got != string(want) {
 			t.Errorf("type %q, want %q", got, want)
@@ -503,7 +505,8 @@ func TestTypeAndPhaseConstants(t *testing.T) {
 		!strings.HasPrefix(string(v1alpha1.PolicyTypeAuthBasic), typeAuthPrefix) {
 		t.Error("type prefixes do not match v1alpha1")
 	}
-	if phaseOnUpstreamRequest != int(phase.OnUpstreamRequest) || phaseOnLog != int(phase.OnLog) {
+	if phaseOnRequestBody != int(phase.OnRequestBody) || phaseOnUpstreamRequest != int(phase.OnUpstreamRequest) ||
+		phaseOnResponse != int(phase.OnResponse) || phaseOnLog != int(phase.OnLog) || phaseOnChunk != int(phase.OnChunk) {
 		t.Error("Phase indexes do not match internal/phase")
 	}
 	for p := phase.OnRequestHeaders; p < phase.Count; p++ {
@@ -528,7 +531,10 @@ func TestFamilyClassification(t *testing.T) {
 	for _, f := range r.fams {
 		if f.role == rolePolicy {
 			applies := false
-			for _, typ := range []string{"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers", "plugin"} {
+			for _, typ := range []string{
+				"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers", "plugin",
+				"ai.token-budget", "ai.guardrail",
+			} {
 				applies = applies || policyApplies(f, typ)
 			}
 			if !applies {
@@ -559,5 +565,28 @@ func TestFamilyClassification(t *testing.T) {
 		Labels: []catalog.Label{{Name: "policy"}},
 	}); !errors.Is(err, errCatalog) {
 		t.Errorf("events layout without name: err = %v", err)
+	}
+	free := func(names ...string) []catalog.Label {
+		out := make([]catalog.Label, len(names))
+		for i, name := range names {
+			out[i].Name = name
+		}
+		return out
+	}
+	for name, f := range map[string]catalog.Family{
+		"an AIModel family without the AIProvider": {Name: "x", Kind: catalog.Counter, Class: catalog.ClassAIModel, Labels: free("aimodel", "model")},
+		"an AIProvider family without the model":   {Name: "x", Kind: catalog.Counter, Class: catalog.ClassAIProvider, Labels: free("provider")},
+		"an AIModel family with one label too many": {
+			Name: "x", Kind: catalog.Counter, Class: catalog.ClassAIModel, Labels: free("aimodel", "provider", "model", "region"),
+		},
+		"a cost without a currency": {Name: catalog.AICostTotal, Kind: catalog.Counter, Class: catalog.ClassRoute, Labels: free("route", "aimodel", "provider", "model")},
+		"a cost as a gauge": {
+			Name: catalog.AICostTotal, Kind: catalog.Gauge, Class: catalog.ClassRoute, Labels: free("route", "aimodel", "provider", "model", "tier", "currency"),
+		},
+		"a cost of the Node": {Name: catalog.AICostTotal, Kind: catalog.Counter, Class: catalog.ClassListener},
+	} {
+		if _, err := newFamily(0, f); !errors.Is(err, errCatalog) {
+			t.Errorf("%s: err = %v, want one of the catalog", name, err)
+		}
 	}
 }

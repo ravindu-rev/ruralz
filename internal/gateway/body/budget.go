@@ -36,7 +36,8 @@ const counterMask = 1<<32 - 1
 // total never exceeds the effective total. The gauge
 // ruralz_node_buffered_bytes follows every change. Budget is safe for
 // concurrent use and lock-free on the request path, but for an open stream
-// that waits for bytes (AwaitStream).
+// that waits for bytes (AwaitStream) and for the text that a span keeps of a
+// sampled call to a model (ReserveCapture).
 type Budget struct {
 	// used packs the gate increments (high half) and stream increments
 	// (low half); one compare-and-swap changes it.
@@ -56,6 +57,8 @@ type Budget struct {
 	waiting atomic.Int64
 	waitMu  sync.Mutex
 	waiters list.List
+
+	capture capture
 
 	// inc1 and inc2 recycle the backing arrays of gates and tees whose
 	// capacity is exactly one or two increments (at most PoolMax), as

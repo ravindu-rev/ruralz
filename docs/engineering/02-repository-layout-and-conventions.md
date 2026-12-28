@@ -212,7 +212,7 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
       filter/auth/{jwt,upstreamsigv4}/check    filter/authz/{geoip,opa,cedar}/check
       filter/ai/{tokenbudget,semanticcache,guardrail}/check    filter/ai/guardrail/detect    ai/modelcall
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
-      telemetry/{aggregate,tracing,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
+      telemetry/{aggregate,tracing,genai,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
       gateway/{setting,admission,body}    gateway/listener/h3    gateway/upstream/{balance,discovery,h3,health,resilience}
       clientaddr    egress    tlsconf    adminauth    redact    signing    enrolltoken    enrollcred    sdnotify
       controlstream    controlstore/raft    cli/{command,completion,export,audit,wasmlink}
@@ -252,7 +252,7 @@ Wiring injects what an import would climb for: the admin server's `/metrics`, `/
 | `internal/config/...`, `internal/expr` and `internal/cel` never import `internal/gateway`, `internal/filter`, `internal/statestore` or `internal/cli` | Every binary runs one configuration pipeline; Policy checks are injected | depguard `config` |
 | `internal/filter/...`, `internal/identity` and `internal/statestore/...` never import `internal/gateway` or `internal/cli` | The gateway implements their contracts | depguard `filter` |
 | Only `ruralzd` and `internal/cli/ai` import `internal/secret/resolver` | Only Nodes resolve secret values, and `ruralz ai calibrate` those of the providers it measures ([Secrets](../architecture/08-security-and-identity.md#secrets) rule 1) | depguard `secretresolver` |
-| Leaf contracts (`phase`, `expr`, `clock`, `problem`, `adminapi`, `milestone`, `telemetry/{catalog,emit}`, `config/{diag,revision}`) import only the standard library, `pkg/config/v1alpha1`, `phase`, `errcode` and `telemetry/catalog` | Every layer builds on them | depguard `contracts` (strict) |
+| Leaf contracts (`phase`, `expr`, `clock`, `problem`, `adminapi`, `milestone`, `telemetry/{catalog,emit}`, `config/{diag,revision}`) import only the standard library, `pkg/config/v1alpha1`, `phase`, `errcode`, `telemetry/catalog` and, for the usage records that `telemetry/emit` takes, `ai`, `ai/price` and `ai/usage` | Every layer builds on them | depguard `contracts` (strict) |
 | Production code never imports test support (`internal/testkit`, `*test` packages) or `internal/tool` | Nothing test-only ships | depguard `testsupport` and `tools`; depgate |
 | Every third-party import is on the admitted list, which mirrors the catalog rows | Admission ([tech stack](01-tech-stack-and-libraries.md#admission)) | depguard `admitted` (strict) |
 | `pkg/...` imports only the standard library and other `pkg/...` packages | No third-party or internal type leaks into public API (S7) | depguard; exported-API check in repocheck |

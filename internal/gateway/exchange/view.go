@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -121,6 +122,9 @@ func (v *view) Charge(c filter.Counter) (*filter.Charge, bool) { return (*Reques
 // SetCacheResult implements filter.Exchange: the access record's cache
 // field (FillAccess).
 func (v *view) SetCacheResult(result string) { v.cache = result }
+
+// AddUsage implements filter.Exchange.
+func (v *view) AddUsage(r usage.Record) { (*Request)(v).addUsage(r) }
 
 // Annotate implements filter.Exchange: an attribute of the current
 // Filter's span; nothing when the request is not sampled.

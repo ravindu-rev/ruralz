@@ -42,7 +42,8 @@ func golden(t *testing.T, name string, got []byte) {
 }
 
 // TestAccessGolden pins the access log encoder's golden bytes for a full
-// record, a minimal one, a truncated one and an unmatched one.
+// record, a minimal one, a truncated one, an unmatched one and one of a
+// request that called models.
 func TestAccessGolden(t *testing.T) {
 	var buf bytes.Buffer
 	full := &emit.AccessRecord{}
@@ -72,6 +73,11 @@ func TestAccessGolden(t *testing.T) {
 		UserAgent: "ua \"quoted\"\n\xff",
 	}
 	buf.WriteString(encode(unmatched) + "\n")
+
+	model := &emit.AccessRecord{}
+	fullRecord(model)
+	model.AI = calls(t)
+	buf.WriteString(encode(model) + "\n")
 	golden(t, "access.golden", buf.Bytes())
 }
 

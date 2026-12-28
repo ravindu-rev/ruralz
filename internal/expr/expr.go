@@ -529,6 +529,9 @@ type Compiler interface {
 	// which makes the Policy a gate; an error when src does not check
 	// there.
 	References(site Site, src string) (Refs, error)
+	// Residency returns what src, the when of an AIModel candidate, has to
+	// do with data residency; an error when src does not check there.
+	Residency(src string) (Residency, error)
 	// NewBuilder starts a snapshot's program set under the snapshot's
 	// input caps, which decide whether each program needs cost tracking;
 	// prev may be nil, and the zero InputCaps counts every input as
@@ -763,6 +766,10 @@ type Consumer struct {
 	Name string
 	// Tier is spec.tier, "" when unset.
 	Tier string
+	// TierIndex is the index of Tier among the Tiers of the snapshot, which
+	// start with "" (identity.Consumers.Tiers): what a cost is counted by.
+	// CEL reads Tier, not this field.
+	TierIndex int
 	// Tags is spec.tags, sorted.
 	Tags []string
 	// Labels are metadata.labels.

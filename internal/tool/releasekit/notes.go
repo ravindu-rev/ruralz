@@ -180,6 +180,9 @@ type notesInput struct {
 	// PDKs are the Plugin PDKs the release's CLI pins, such as "Rust
 	// `ruralz-pdk` 1.0.0".
 	PDKs []string
+	// GenAI is the line on the conventions of its AI spans, "" for a release
+	// that serves no AI Route (genAINote).
+	GenAI string
 }
 
 // classifyCommits sorts the commits of the range into the notes sections:
@@ -339,6 +342,9 @@ func renderNotes(in notesInput) string {
 	}
 	if len(in.PDKs) > 0 {
 		fmt.Fprintf(&b, "\nPlugin PDKs, which `ruralz plugin init` of this release pins: %s.\n", joinAnd(in.PDKs))
+	}
+	if in.GenAI != "" {
+		b.WriteString("\n" + in.GenAI + "\n")
 	}
 
 	for _, s := range []struct {
@@ -648,6 +654,7 @@ func runNotes(ctx context.Context, o notesOptions, git gitRunner) error {
 	in := notesInput{
 		Version: o.version, Commit: toCommit,
 		Archives: artifacts(), Files: fileAssets(), Images: images(o.version), Chart: chartPlan(o.version),
+		GenAI: releasedGenAINote(),
 	}
 	if o.manifest != "" {
 		m, err := readManifest(o.manifest)

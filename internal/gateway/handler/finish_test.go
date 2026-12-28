@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -59,6 +61,95 @@ func TestAccessLogWhen(t *testing.T) {
 			}
 			if n := k.node.CELErrors.Value(); n != tt.errors {
 				t.Errorf("access log CEL errors = %d, want %d", n, tt.errors)
+			}
+		})
+	}
+}
+
+// TestAccessLogOfModelCalls checks that a request with an attempt at an
+// AIProvider is logged with its usage records whatever accessLog.when selects,
+// without evaluating it, and whether or not it is sampled, and that one whose
+// calls made no attempt is left to accessLog.when.
+func TestAccessLogOfModelCalls(t *testing.T) {
+	answered := usage.Record{AIModel: "support-chat", Attempts: []usage.Attempt{{Provider: "openai-prod", Model: "gpt-4.1-mini", Settlement: usage.SettlementReported}}}
+	failed := usage.Record{Attempts: []usage.Attempt{{Provider: "openai-prod", Model: "omni-moderation-latest", Settlement: usage.SettlementFailed}}}
+	blocked := usage.Record{AIModel: "support-chat", Guardrails: []usage.Guardrail{{Policy: "words", Phase: phase.OnRequestBody, Action: usage.GuardrailBlock}}}
+	for _, tt := range []struct {
+		name     string
+		when     string
+		sampling float64
+		calls    []usage.Record
+		logged   bool
+	}{
+		{"a call, not selected", `false`, 0, []usage.Record{answered}, true},
+		{"a call of a sampled request, not selected", `false`, 1, []usage.Record{answered}, true},
+		{"an attempt that failed", `false`, 0, []usage.Record{failed}, true},
+		{"a call without an attempt before one with it", `false`, 0, []usage.Record{blocked, answered}, true},
+		{"a when that fails", `request.headers["x-missing"] == "a"`, 0, []usage.Record{answered}, true},
+		{"no attempt, not selected", `false`, 0, []usage.Record{blocked}, false},
+		{"no attempt, selected", `true`, 0, []usage.Record{blocked}, true},
+		{"no call, not selected", `false`, 1, nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			k := newKit(t)
+			fwd := handlertest.ForwardFunc(func(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+				for _, c := range tt.calls {
+					o.X.AddUsage(c)
+				}
+				return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: newTracked("ok"), Upstream: "llm"}, nil
+			})
+			when := celtest.Program(t, expr.Site{Place: expr.PlaceAccessLogWhen}, tt.when)
+			k.publish(handlertest.Spec{AccessLogWhen: when, TraceSampling: tt.sampling, Routes: []handlertest.Route{route("r", fwd)}})
+			k.get("/")
+			recs := k.alog.Records()
+			if !tt.logged {
+				if len(recs) != 0 {
+					t.Errorf("records = %+v, want none", recs)
+				}
+				return
+			}
+			if len(recs) != 1 || !reflect.DeepEqual(recs[0].AI, tt.calls) || recs[0].Sampled != (tt.sampling == 1) {
+				t.Errorf("records = %+v, want one with %+v, sampled as the request", recs, tt.calls)
+			}
+			if n := k.node.CELErrors.Value(); n != 0 {
+				t.Errorf("access log CEL errors = %d, want 0", n)
+			}
+		})
+	}
+}
+
+// TestServerSpanOfModelCalls checks that the server span of a sampled request
+// names the virtual model it called and the candidates that were tried.
+func TestServerSpanOfModelCalls(t *testing.T) {
+	call := usage.Record{AIModel: "support-chat", Attempts: []usage.Attempt{
+		{Candidate: "primary", Settlement: usage.SettlementFailed}, {Candidate: "backup", Settlement: usage.SettlementReported},
+	}}
+	for _, tt := range []struct {
+		name              string
+		sampling          float64
+		calls             []usage.Record
+		model, candidates string
+	}{
+		{"a fallback", 1, []usage.Record{call}, "support-chat", "[support-chat/primary support-chat/backup]"},
+		{"no model call", 1, nil, "", ""},
+		{"a request that is not sampled", 0, []usage.Record{call}, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			k := newKit(t)
+			fwd := handlertest.ForwardFunc(func(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+				for _, c := range tt.calls {
+					o.X.AddUsage(c)
+				}
+				return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: newTracked("ok"), Upstream: "llm"}, nil
+			})
+			k.publish(handlertest.Spec{TraceSampling: tt.sampling, Routes: []handlertest.Route{route("r", fwd)}})
+			k.get("/")
+			spans := k.tracer.Spans("server")
+			if len(spans) != 1 {
+				t.Fatalf("%d server spans, want one", len(spans))
+			}
+			if m, c := spans[0].Attr(catalog.AttrGenAIRequestModel), spans[0].Attr(catalog.AttrAICandidates); m != tt.model || c != tt.candidates {
+				t.Errorf("virtual model %q, candidates %q, want %q and %q", m, c, tt.model, tt.candidates)
 			}
 		})
 	}

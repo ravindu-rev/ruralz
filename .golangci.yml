@@ -378,6 +378,9 @@ linters:
           allow:
             - $gostd
             - github.com/ravindu-rev/ruralz/pkg/config/v1alpha1
+            - github.com/ravindu-rev/ruralz/internal/ai$
+            - github.com/ravindu-rev/ruralz/internal/ai/price
+            - github.com/ravindu-rev/ruralz/internal/ai/usage
             - github.com/ravindu-rev/ruralz/internal/phase
             - github.com/ravindu-rev/ruralz/internal/errcode
             - github.com/ravindu-rev/ruralz/internal/telemetry/catalog

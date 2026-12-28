@@ -498,7 +498,7 @@ func TestRouteMirrors(t *testing.T) {
 	var order []string
 	for _, u := range units {
 		if u.fam.cat.Name == catalog.UpstreamMirrorsTotal {
-			order = append(order, u.res+"/"+u.sub)
+			order = append(order, strings.ReplaceAll(u.res, labelSep, "/"))
 		}
 	}
 	if want := []string{"a/x", "a/y", "b/x"}; !slices.Equal(order, want) {
@@ -628,7 +628,7 @@ func TestFixedGroupsStriped(t *testing.T) {
 			catalog.FilterDurationSeconds, catalog.FilterShortCircuitsTotal, catalog.RateLimitDecisionsTotal,
 		} {
 			f := r.byName[name]
-			out[name+"/"+Overflow] = f.overflow[f.overflowPhases()[0]]
+			out[name+"/"+Overflow] = f.overflow[f.overflowKeys(nil)[0]]
 		}
 		return out
 	}
@@ -654,7 +654,7 @@ func TestFixedGroupsStriped(t *testing.T) {
 				}
 			}
 			// Attempt error series stay unsharded even in _overflow.
-			if a := r.byName[catalog.UpstreamAttemptsTotal].overflow[-1]; a.slots[numClasses].c.stride != 0 {
+			if a := r.byName[catalog.UpstreamAttemptsTotal].overflow[oneKey(Overflow)[0]]; a.slots[numClasses].c.stride != 0 {
 				t.Error("_overflow attempt error series striped")
 			}
 		})
@@ -683,7 +683,10 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 		}
 		return out
 	}
-	types := []string{"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers", "cors", "plugin"}
+	types := []string{
+		"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers", "cors", "plugin",
+		typeTokenBudget, typeGuardrail, "ai.semantic-cache",
+	}
 	codes := []string{"RZ-AUTH-001", "RZ-AUTH-002", "RZ-AUTH-003", "RZ-AUTH-010"}
 	s := emit.Shape{
 		Listeners: names("l", rng.IntN(3)),
@@ -720,12 +723,57 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 				p.Codes = append(p.Codes, c)
 			}
 		}
+		if p.Type == typeGuardrail || p.Type == "ai.semantic-cache" {
+			p.Calls = randomCalls(rng, rng.IntN(3))
+		}
 		s.Policies = append(s.Policies, p)
 	}
+	s.AI = randomAI(rng, s, names("m", rng.IntN(n+1)))
 	return s
 }
 
-// permute returns s with every list shuffled.
+// randomCalls returns n random provider calls, few enough that some repeat.
+func randomCalls(rng *rand.Rand, n int) []emit.AICallShape {
+	out := make([]emit.AICallShape, n)
+	for i := range out {
+		p, m := rng.IntN(3), rng.IntN(4)
+		out[i] = emit.AICallShape{Provider: fmt.Sprintf("p%d", p), Model: fmt.Sprintf("x%d", m)}
+		if m > 0 {
+			out[i].Currency = []string{"EUR", "USD", "USD"}[p]
+		}
+	}
+	return out
+}
+
+// randomAI returns random AI Routes of s over the AIModels models.
+func randomAI(rng *rand.Rand, s emit.Shape, models []string) emit.AIShape {
+	a := emit.AIShape{Tiers: []string{"", "gold", "silver"}[:rng.IntN(4)]}
+	for _, name := range models {
+		a.Models = append(a.Models, emit.AIModelShape{Name: name, Candidates: randomCalls(rng, 1+rng.IntN(4))})
+	}
+	for _, name := range s.Routes {
+		if rng.IntN(2) == 0 {
+			continue
+		}
+		r := emit.AIRouteShape{Route: name, SemanticCache: rng.IntN(2) == 0}
+		for _, m := range models {
+			if rng.IntN(3) == 0 {
+				r.Models = append(r.Models, m)
+			}
+		}
+		for _, p := range s.Policies {
+			if len(p.Calls) > 0 && rng.IntN(3) == 0 {
+				r.Policies = append(r.Policies, p.Name)
+			}
+		}
+		a.Routes = append(a.Routes, r)
+	}
+	return a
+}
+
+// permute returns s with every list shuffled whose order has no meaning, and
+// with it the candidates of the AIModels and the calls of the Policies, whose
+// order admission does not see. The order of the Tiers stays.
 func permute(rng *rand.Rand, s emit.Shape) emit.Shape {
 	shuffle := func(in []string) []string {
 		out := slices.Clone(in)
@@ -737,11 +785,26 @@ func permute(rng *rand.Rand, s emit.Shape) emit.Shape {
 		CachedRoutes: shuffle(s.CachedRoutes), GatedRoutes: shuffle(s.GatedRoutes), Mirrors: slices.Clone(s.Mirrors),
 	}
 	rng.Shuffle(len(o.Mirrors), func(i, j int) { o.Mirrors[i], o.Mirrors[j] = o.Mirrors[j], o.Mirrors[i] })
+	calls := func(in []emit.AICallShape) []emit.AICallShape {
+		out := slices.Clone(in)
+		rng.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+		return out
+	}
 	for _, p := range s.Policies {
-		p.Codes = shuffle(p.Codes)
+		p.Codes, p.Calls = shuffle(p.Codes), calls(p.Calls)
 		o.Policies = append(o.Policies, p)
 	}
 	rng.Shuffle(len(o.Policies), func(i, j int) { o.Policies[i], o.Policies[j] = o.Policies[j], o.Policies[i] })
+	o.AI.Tiers = s.AI.Tiers
+	for _, m := range s.AI.Models {
+		o.AI.Models = append(o.AI.Models, emit.AIModelShape{Name: m.Name, Candidates: calls(m.Candidates)})
+	}
+	for _, r := range s.AI.Routes {
+		r.Models, r.Policies = shuffle(r.Models), shuffle(r.Policies)
+		o.AI.Routes = append(o.AI.Routes, r)
+	}
+	rng.Shuffle(len(o.AI.Models), func(i, j int) { o.AI.Models[i], o.AI.Models[j] = o.AI.Models[j], o.AI.Models[i] })
+	rng.Shuffle(len(o.AI.Routes), func(i, j int) { o.AI.Routes[i], o.AI.Routes[j] = o.AI.Routes[j], o.AI.Routes[i] })
 	return o
 }
 
@@ -759,7 +822,7 @@ func decideShape(t testing.TB, r *Registry, s emit.Shape) []unit {
 func decisionString(units []unit) string {
 	var b strings.Builder
 	for _, u := range units {
-		fmt.Fprintf(&b, "%s|%s|%s|%v|%v|%v|%d\n", u.fam.cat.Name, u.res, u.sub, u.phases, u.admitted, u.striped, u.fan)
+		fmt.Fprintf(&b, "%s|%q|%v|%v|%v|%d\n", u.fam.cat.Name, u.res, u.keys, u.admitted, u.striped, u.fan)
 	}
 	return b.String()
 }
@@ -769,7 +832,7 @@ func decisionString(units []unit) string {
 func planSignature(p *Plan) string {
 	var b strings.Builder
 	for _, e := range p.entries {
-		fmt.Fprintf(&b, "%s|%s|%s|%d\n", e.g.fam.cat.Name, e.g.key.res, e.g.key.sub, e.g.key.phase)
+		fmt.Fprintf(&b, "%s|%q|%d\n", e.g.fam.cat.Name, e.g.key.res, e.g.key.phase)
 	}
 	for i, n := range p.folded {
 		if n > 0 {

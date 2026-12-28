@@ -9,8 +9,11 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,9 +27,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
+	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry"
 )
 
 // testToken is the admin operator token of the test Nodes.
@@ -126,6 +131,7 @@ func TestRunRefusesStart(t *testing.T) {
 		{"no configuration source", nil, base(setting.EnvConfig, ""), []string{setting.EnvConfig}},
 		{"invalid log level", nil, base(setting.EnvLogLevel, "loud"), []string{setting.EnvLogLevel}},
 		{"invalid bind loopback", nil, base(setting.EnvBindLoopback, "yes"), []string{setting.EnvBindLoopback}},
+		{"invalid region", nil, base(setting.EnvRegion, "EU"), []string{setting.EnvRegion, `region must be 1 to 63 characters from [a-z0-9-], got "EU"`}},
 		{"data directory is a file", nil, base(setting.EnvDataDir, notDir), []string{setting.EnvDataDir}},
 		{"admin token file missing", nil, base(setting.EnvAdminTokenFile, filepath.Join(dir, "absent")), []string{"admin credentials"}},
 		{"admin token too short", nil, base(setting.EnvAdminTokenFile, writeToken(t, dir, "short")), []string{"admin credentials"}},
@@ -233,6 +239,30 @@ func TestRunClockErrors(t *testing.T) {
 				t.Error("run read the environment before the process clock")
 			}
 		})
+	}
+}
+
+// TestNodeRegion: a Node hands its RURALZ_REGION to every request, whose
+// CEL variable region it is, and to the snapshot compiler, which holds the
+// allowedRegions of each AIModel against it.
+func TestNodeRegion(t *testing.T) {
+	rt, err := telemetry.New(telemetry.Options{
+		Service: telemetry.ServiceGateway, NodeID: "01JNODE", Version: "0.0.0", Stdout: io.Discard, Clock: clocktest.New(epoch()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Shutdown(context.WithoutCancel(t.Context())) }()
+	for _, region := range []string{"eu-central-1", ""} {
+		n := &node{rt: rt, s: setting.Settings{Region: region, Zone: "eu-central-1a"}}
+		if got := n.compileDeps(nil, nil, nil).Region; got != region {
+			t.Errorf("the snapshot compiler of a Node in %q gets the Region %q", region, got)
+		}
+		x := exchange.NewPool(n.exchangeDeps(nil)).Get()
+		x.Begin(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil), &exchange.Start{Path: "/"})
+		if got := x.Exchange().Vars().Region; got != region {
+			t.Errorf("a request of a Node in %q reads the region %q", region, got)
+		}
 	}
 }
 

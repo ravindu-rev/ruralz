@@ -106,6 +106,7 @@ type build struct {
 	limits       snapshot.Limits
 	secrets      secret.Store
 	consumers    map[string]*expr.Consumer
+	tiers        []string
 	views        map[string]*expr.Route
 	builder      expr.Builder
 	plan         emit.Plan
@@ -278,16 +279,17 @@ func (b *build) readsRequestBody(id diag.ResourceID, siteOf func(*hub.CELUse) (e
 // reaches, each Policy with the scopes and Phases it runs in; a Route
 // whose chain holds a cache Policy gets the Response Cache label sets, one
 // that gates a response body for a Policy the count of buffered event
-// streams, and each mirror of a Route with upstreams the mirror label sets.
+// streams, each mirror of a Route with upstreams the mirror label sets, and
+// each AI Route those of what it calls a provider for (aiShape).
 func (b *build) shape() emit.Shape {
-	s := emit.Shape{Upstreams: slices.Clone(b.upstreams)}
+	s := emit.Shape{Upstreams: slices.Clone(b.upstreams), AI: b.aiShape()}
 	for _, l := range b.gw.Spec.Listeners {
 		s.Listeners = append(s.Listeners, l.Name)
 	}
 	for _, rt := range b.b.Routes() {
 		s.Routes = append(s.Routes, rt.Metadata.Name)
 		ch := b.v.Chains[rt.Metadata.Name]
-		if ch != nil && holdsCache(ch) {
+		if ch != nil && holds(ch, v1alpha1.PolicyTypeCache) {
 			s.CachedRoutes = append(s.CachedRoutes, rt.Metadata.Name)
 		}
 		// A redirect Route has no response of an Upstream to gate.
@@ -304,7 +306,7 @@ func (b *build) shape() emit.Shape {
 	for _, a := range b.atts {
 		ps := byName[a.key.policy]
 		if ps == nil {
-			ps = &emit.PolicyShape{Name: a.key.policy, Type: string(a.pol.Spec.Type), Plugin: a.pol.Spec.Plugin}
+			ps = &emit.PolicyShape{Name: a.key.policy, Type: string(a.pol.Spec.Type), Plugin: a.pol.Spec.Plugin, Calls: b.providerCalls(a.res)}
 			byName[a.key.policy] = ps
 		}
 		ps.Scopes |= phase.Scopes(a.key.scope)
@@ -339,11 +341,12 @@ func (b *build) attachmentOf(e hub.Entry) *attachment {
 	return b.byKey[attachKey{policy: e.Policy, scope: e.Scope, phases: e.Phases}]
 }
 
-// holdsCache reports whether chain ch holds a cache Policy.
-func holdsCache(ch *hub.Chain) bool {
+// holds reports whether the client leg of chain ch holds a Policy of type
+// typ.
+func holds(ch *hub.Chain, typ v1alpha1.PolicyType) bool {
 	for ph := range phase.Count {
 		for _, e := range ch.Client[ph] {
-			if e.Type == v1alpha1.PolicyTypeCache {
+			if e.Type == typ {
 				return true
 			}
 		}

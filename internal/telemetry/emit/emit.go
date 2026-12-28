@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -348,6 +349,8 @@ type RouteMetrics struct {
 	// SSEBuffered counts ruralz_sse_buffered_total: the event streams a
 	// response body gate read whole before the client got any of them.
 	SSEBuffered Counter
+	// AI is what the Policies of the Route record about AI requests.
+	AI RouteAIMetrics
 }
 
 // MirrorMetrics are one Route mirror's handles: ruralz_upstream_mirrors_total
@@ -404,6 +407,8 @@ type PolicyMetrics struct {
 	Quota             [NumQuotaResults]Counter
 	StoreSkipped      [NumSkipReasons]Counter
 	Plugin            PluginMetrics
+	// AI is what a Policy of the AI gateway records.
+	AI PolicyAIMetrics
 }
 
 // UpstreamAttempts counts ruralz_upstream_attempts_total.
@@ -497,6 +502,8 @@ type Shape struct {
 	// Routes) and the Upstream it copies requests to: each gets the label
 	// sets of ruralz_upstream_mirrors_total.
 	Mirrors []MirrorShape
+	// AI are the AI Routes and what they call; empty without any.
+	AI AIShape
 }
 
 // MirrorShape names one Route mirror for admission.
@@ -514,6 +521,10 @@ type PolicyShape struct {
 	Phases  phase.Set
 	Codes   []string
 	Gateway bool // attached at Gateway scope: its hot label sets are striped
+	// Calls are the provider calls the Policy makes itself, in config order:
+	// the embedding of an ai.semantic-cache or the moderations of an
+	// ai.guardrail.
+	Calls []AICallShape
 }
 
 // Plan is the admission result of one Revision: handles for every
@@ -525,6 +536,8 @@ type Plan interface {
 	Policy(name string) *PolicyMetrics
 	// Mirror returns the handles of the mirror of route to upstream.
 	Mirror(route, upstream string) *MirrorMetrics
+	// AIModel returns the handles of the AIModel aimodel as route serves it.
+	AIModel(route, aimodel string) *AIModelMetrics
 }
 
 // Binding tracks which label sets a snapshot references.
@@ -674,6 +687,9 @@ type AccessRecord struct {
 	ShortCircuitPhase                    phase.Phase
 	FailureModes                         []FailureModeEntry
 	Cache                                string
+	// AI are the usage records of the request, one per model call: the
+	// member ai.
+	AI []usage.Record
 }
 
 // FailureModeEntry is one undecided Policy (at most 8 per record).

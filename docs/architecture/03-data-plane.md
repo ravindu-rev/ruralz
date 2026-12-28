@@ -140,6 +140,7 @@ Every queue, buffer, pool, connection and stream has a ceiling, so overload yiel
 | Bodies and buffered bytes | `limits.maxRequestBodyBytes`, `limits.maxResponseBodyBytes`, step `maxBodyBytes`; `limits.maxBufferedBytes` reserved as bytes arrive |
 | Mirror legs | Each Route mirror's `maxInFlight`, default 1,000 (target), counted across Hot Reloads; a request's body copy, one whatever its mirrors, is reserved from `limits.maxBufferedBytes` as its bytes arrive and released when the last mirror ends; a copy past either is dropped with a counter, never delaying or failing the primary request ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
 | One streamed chunk | `limits.maxChunkBytes`, default 1 MiB (target), reserved from the stream share while held. Planned (M3: AI gateway) |
+| Captured AI content | A sixteenth of `limits.maxBufferedBytes` (target), reserved before a prompt or an answer is copied for a span, which holds no text where there is no room ([Content capture](10-observability.md#content-capture)). Planned (M3: AI gateway) |
 | Plugin memory | Plugin `limits.memoryBytes`, Gateway `limits.maxPluginMemoryBytes` |
 | Upstream connections and queue | `circuitBreaker.maxConnections`, `maxPendingRequests` |
 | Post-commit writes, `/tap` buffers | Fixed capacity, dropped with a counter |

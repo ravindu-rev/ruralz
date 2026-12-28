@@ -255,15 +255,17 @@
 // last byte, or to header commit for an event stream; a session a Server
 // serves is not measured), the body sizes and ruralz_http_active_requests; a
 // request without a status (the client left first) counts in no status
-// family. Gateway.spec.telemetry.accessLog.when
-// selects the access record over the onLog variables; a runtime error
-// writes it and counts ruralz_telemetry_access_log_cel_errors_total. The
-// record holds the handler's fields beside the exchange's
+// family.
+//
+// Gateway.spec.telemetry.accessLog.when selects the access record over the
+// onLog variables; a runtime error writes it and counts
+// ruralz_telemetry_access_log_cel_errors_total, and the record of a request
+// that called an AIProvider (filter.Exchange.AddUsage) is written whatever
+// when selects. The record holds the handler's fields beside the exchange's
 // (exchange.Request.FillAccess): span, Revision, protocol, status, code,
 // durations (upstream_duration from the Upstream layer's sections), body
 // sizes, message counts, client address, TLS version and the last leg. /tap
-// gets the
-// exchange, redacted with the Revision's credential headers, while a
+// gets the exchange, redacted with the Revision's credential headers, while a
 // subscriber listens.
 //
 // # Faults

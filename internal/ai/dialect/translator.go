@@ -142,7 +142,15 @@ func (t *Translator) whole() bool { return t.in.framing == FramingNone }
 // The error is that of Reader.Read, or a SizeError for an answer over
 // TranslatorOptions.MaxBody. The answer cannot go on after it.
 func (t *Translator) Read(frame []byte) ([]*Event, error) {
+	defer t.release()
 	return t.next(frame, &budget{max: t.o.MaxCost})
+}
+
+// release lets go of the frame that was read, and of what that took for the one
+// at hand alone.
+func (t *Translator) release() {
+	t.in.index.Clear()
+	t.out.index.Clear()
 }
 
 // next is Read with what it takes on the budget b, but for embeddings and for
@@ -175,7 +183,10 @@ func (t *Translator) Again(data []byte, maxFrame int) ([]*Event, error) {
 // Close ends the answer after the last frame, and returns the events that are
 // left for the client. A stream whose provider has not said how it ends has
 // broken off: its Outcome is not Complete, and nothing is left for it.
-func (t *Translator) Close() ([]*Event, error) { return t.end(&budget{max: t.o.MaxCost}) }
+func (t *Translator) Close() ([]*Event, error) {
+	defer t.release()
+	return t.end(&budget{max: t.o.MaxCost})
+}
 
 // end is Close with what it takes on the budget b.
 func (t *Translator) end(b *budget) ([]*Event, error) {
@@ -423,7 +434,7 @@ func (p *passage) add(write func(w *writer)) {
 	if p.t.whole() {
 		frame, p.err = p.t.written(write)
 	} else {
-		frame, p.err = p.budget.written(write)
+		frame, p.err = p.written(write)
 	}
 	if p.err == nil {
 		// The list of events doubles its room when that is full.

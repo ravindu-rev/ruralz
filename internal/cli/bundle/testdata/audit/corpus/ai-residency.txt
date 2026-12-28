@@ -1,0 +1,11 @@
+exit 0
+--- stdout ---
+--- stderr ---
+exit 0
+--- stdout ---
+overlays/staging/debug.yaml:7:19 warning ai-content-capture AIModel/support-chat spec.captureContent: AIModel "support-chat" records prompts and completions on spans, which reach the telemetry backend in cleartext http (telemetry.otlp.endpoint in ruralz.yaml:20:17) [environment=staging]
+overlays/staging/debug.yaml:10:13 warning ai-residency-mixed-term AIModel/support-chat spec.candidates[name=eu-primary].when: a residency term of candidate "eu-primary" also reads request.headers, which may only narrow it with && [environment=staging]
+ruralz.yaml:20:17 warning cleartext-hop Gateway/edge spec.telemetry.otlp.endpoint: the OTLP endpoint is cleartext http [environment=staging]
+overlays/prod/cache.yaml:9:7 warning ai-residency-semantic-cache Route/support-chat spec.policies[name=answers]: Route "support-chat" runs ai.semantic-cache Policy "answers" and serves AIModel "support-chat", whose candidates split on residency, without allowedRegions (with allowedRegions on every AIModel of the Route, embedding, lookup and store stay in listed Regions) (split by candidate "eu-primary" in chat.yaml:13:13) [environment=prod]
+overlays/prod/cache.yaml:16:19 warning ai-content-capture AIModel/support-chat-eu spec.captureContent: AIModel "support-chat-eu" records prompts and completions on spans, which reach the telemetry backend over TLS (telemetry.otlp.endpoint in ruralz.yaml:20:17) [environment=prod]
+--- stderr ---

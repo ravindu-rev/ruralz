@@ -59,6 +59,14 @@ func wireRoute(m *emit.RouteMetrics, name string, hs handleSet) {
 		}
 	case catalog.SSEBufferedTotal:
 		m.SSEBuffered = hs.counter(0)
+	case catalog.AISemanticCacheRequestsTotal:
+		for i := range m.AI.SemanticCache {
+			m.AI.SemanticCache[i] = hs.counter(i)
+		}
+	case catalog.AISemanticCacheStoreSkippedTotal:
+		for i := range m.AI.StoreSkipped {
+			m.AI.StoreSkipped[i] = hs.counter(i)
+		}
 	}
 }
 
@@ -158,6 +166,14 @@ func wirePolicy(m *emit.PolicyMetrics, name string, ph int8, hs handleSet) {
 	case catalog.PluginGuestLogsTotal:
 		for i := range m.Plugin.GuestLogs {
 			m.Plugin.GuestLogs[i] = hs.counter(i)
+		}
+	case catalog.AIBudgetDecisionsTotal:
+		for i := range m.AI.Budget {
+			m.AI.Budget[i] = hs.counter(i)
+		}
+	case catalog.AIGuardrailDecisionsTotal:
+		for i := range m.AI.Guardrail[ph] {
+			m.AI.Guardrail[ph][i] = hs.counter(i)
 		}
 	}
 }

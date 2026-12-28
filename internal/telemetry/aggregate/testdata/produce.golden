@@ -236,8 +236,12 @@ ruralz_filter_duration_seconds{phase="onUpstreamResponseBody",policy="_overflow"
 ruralz_filter_duration_seconds{phase="onResponse",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onLog",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onChunk",policy="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_filter_duration_seconds{phase="onRequestBody",policy="budget-support"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_filter_duration_seconds{phase="onLog",policy="budget-support"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_filter_duration_seconds{phase="onChunk",policy="budget-support"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="cors-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onResponse",policy="cors-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_filter_duration_seconds{phase="onRequestBody",policy="guardrail-support"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onResponse",policy="headers-default"} count=1 sum=9e-06 buckets=[1 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="jwt-default"} count=1 sum=4e-05 buckets=[0 0 1 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="quota-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
@@ -265,11 +269,21 @@ ruralz_filter_short_circuits_total{phase="onUpstreamRequest",policy="_overflow",
 ruralz_filter_short_circuits_total{phase="onUpstreamRequest",policy="_overflow",status_class="3xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onUpstreamRequest",policy="_overflow",status_class="4xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onUpstreamRequest",policy="_overflow",status_class="5xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="budget-support",status_class="1xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="budget-support",status_class="2xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="budget-support",status_class="3xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="budget-support",status_class="4xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="budget-support",status_class="5xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="cors-default",status_class="1xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="cors-default",status_class="2xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="cors-default",status_class="3xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="cors-default",status_class="4xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="cors-default",status_class="5xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="guardrail-support",status_class="1xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="guardrail-support",status_class="2xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="guardrail-support",status_class="3xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="guardrail-support",status_class="4xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="guardrail-support",status_class="5xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="jwt-default",status_class="1xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="jwt-default",status_class="2xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="jwt-default",status_class="3xx"} 0 start=0s
@@ -307,10 +321,16 @@ ruralz_filter_failures_total{mode="open",phase="onResponse",policy="_overflow"} 
 ruralz_filter_failures_total{mode="closed",phase="onResponse",policy="_overflow"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onChunk",policy="_overflow"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onChunk",policy="_overflow"} 0 start=0s
+ruralz_filter_failures_total{mode="open",phase="onRequestBody",policy="budget-support"} 0 start=0s
+ruralz_filter_failures_total{mode="closed",phase="onRequestBody",policy="budget-support"} 0 start=0s
+ruralz_filter_failures_total{mode="open",phase="onChunk",policy="budget-support"} 0 start=0s
+ruralz_filter_failures_total{mode="closed",phase="onChunk",policy="budget-support"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="cors-default"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onRequestHeaders",policy="cors-default"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onResponse",policy="cors-default"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onResponse",policy="cors-default"} 0 start=0s
+ruralz_filter_failures_total{mode="open",phase="onRequestBody",policy="guardrail-support"} 0 start=0s
+ruralz_filter_failures_total{mode="closed",phase="onRequestBody",policy="guardrail-support"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onResponse",policy="headers-default"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onResponse",policy="headers-default"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="jwt-default"} 0 start=0s
@@ -729,6 +749,7 @@ ruralz_node_degraded_info{reason="revocation_file_stale"} 0 start=0s
 ruralz_node_degraded_info{reason="detached"} 0 start=0s
 ruralz_node_degraded_info{reason="state_store_memory_multi_node"} 0 start=0s
 ruralz_node_degraded_info{reason="node_count_unknown"} 0 start=0s
+ruralz_node_degraded_info{reason="semantic_cache_unsupported"} 0 start=0s
 # ruralz_node_buffered_bytes gauge By
 ruralz_node_buffered_bytes{} 0 start=0s
 # ruralz_node_revocation_mark_age_seconds gauge s
@@ -797,8 +818,185 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_memory_reserved_byt
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_events_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_logs_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_sse_buffered_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_tokens_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_cost_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_unpriced_requests_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_request_duration_seconds"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_time_to_first_token_seconds"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_time_per_output_chunk_seconds"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_fallbacks_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_failed_attempts_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_abandoned_attempts_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_budget_decisions_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_settlements_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_usage_missing_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_estimate_error_ratio"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_semantic_cache_requests_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_semantic_cache_store_skipped_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_guardrail_decisions_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_cache_markers_dropped_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 2357 start=0s
+ruralz_telemetry_series{state="live"} 2793 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s
+# ruralz_ai_tokens_total counter {tokens} monotonic=true cumulative=true
+ruralz_ai_tokens_total{aimodel="_overflow",model="_overflow",provider="_overflow",route="_overflow",type="input"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="_overflow",model="_overflow",provider="_overflow",route="_overflow",type="cache_read"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="_overflow",model="_overflow",provider="_overflow",route="_overflow",type="cache_write"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="_overflow",model="_overflow",provider="_overflow",route="_overflow",type="output"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="_overflow",model="_overflow",provider="_overflow",route="_overflow",type="reasoning"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="",model="omni-moderation-latest",provider="openai-prod",route="users",type="input"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="",model="omni-moderation-latest",provider="openai-prod",route="users",type="cache_read"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="",model="omni-moderation-latest",provider="openai-prod",route="users",type="cache_write"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="",model="omni-moderation-latest",provider="openai-prod",route="users",type="output"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="",model="omni-moderation-latest",provider="openai-prod",route="users",type="reasoning"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",type="input"} 812 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",type="cache_read"} 4096 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",type="cache_write"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",type="output"} 230 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",type="reasoning"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod",route="users",type="input"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod",route="users",type="cache_read"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod",route="users",type="cache_write"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod",route="users",type="output"} 0 start=0s
+ruralz_ai_tokens_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod",route="users",type="reasoning"} 0 start=0s
+# ruralz_ai_cost_total counter {currency_units} monotonic=true cumulative=true
+ruralz_ai_cost_total{aimodel="_overflow",currency="USD",model="_overflow",provider="_overflow",route="_overflow",tier="_overflow"} 0 start=0s
+ruralz_ai_cost_total{aimodel="support-chat",currency="USD",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",tier=""} 0 start=0s
+ruralz_ai_cost_total{aimodel="support-chat",currency="USD",model="claude-sonnet-4-5",provider="anthropic-prod",route="users",tier="gold"} 0.0071148 start=0s
+ruralz_ai_cost_total{aimodel="support-chat",currency="USD",model="gpt-4.1-mini",provider="openai-prod",route="users",tier=""} 0 start=0s
+ruralz_ai_cost_total{aimodel="support-chat",currency="USD",model="gpt-4.1-mini",provider="openai-prod",route="users",tier="gold"} 0 start=0s
+# ruralz_ai_unpriced_requests_total counter {requests} monotonic=true cumulative=true
+ruralz_ai_unpriced_requests_total{aimodel="",model="omni-moderation-latest",provider="openai-prod"} 1 start=0s
+ruralz_ai_unpriced_requests_total{aimodel="_overflow",model="_overflow",provider="_overflow"} 0 start=0s
+ruralz_ai_unpriced_requests_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} 0 start=0s
+ruralz_ai_unpriced_requests_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} 0 start=0s
+# ruralz_ai_request_duration_seconds histogram s bounds=[0.01 0.05 0.1 0.25 0.5 1 2 5 10 30 60 120 3600] cumulative=true
+ruralz_ai_request_duration_seconds{aimodel="",model="omni-moderation-latest",provider="openai-prod"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_request_duration_seconds{aimodel="_overflow",model="_overflow",provider="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_request_duration_seconds{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} count=1 sum=2.4 buckets=[0 0 0 0 0 0 0 1 0 0 0 0 0 0] start=0s
+ruralz_ai_request_duration_seconds{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} count=1 sum=1.2 buckets=[0 0 0 0 0 0 1 0 0 0 0 0 0 0] start=0s
+# ruralz_ai_time_to_first_token_seconds histogram s bounds=[0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 60] cumulative=true
+ruralz_ai_time_to_first_token_seconds{aimodel="_overflow",model="_overflow",provider="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_time_to_first_token_seconds{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} count=1 sum=0.31 buckets=[0 0 0 0 0 0 0 1 0 0 0 0 0 0] start=0s
+ruralz_ai_time_to_first_token_seconds{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_ai_time_per_output_chunk_seconds histogram s bounds=[0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 60] cumulative=true
+ruralz_ai_time_per_output_chunk_seconds{aimodel="_overflow",model="_overflow",provider="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_time_per_output_chunk_seconds{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} count=1 sum=0.018 buckets=[0 0 0 1 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_time_per_output_chunk_seconds{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_ai_fallbacks_total counter {fallbacks} monotonic=true cumulative=true
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="connect",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="rate_limit",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="spend_cap",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="server_error",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="pre_content",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="credential",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="context_window",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="content_policy",from="_overflow",to="_overflow"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="connect",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="rate_limit",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="spend_cap",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="server_error",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="pre_content",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="credential",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="context_window",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="content_policy",from="anthropic-prod",to="openai-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="connect",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="rate_limit",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="spend_cap",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="server_error",from="openai-prod",to="anthropic-prod"} 1 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="pre_content",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="credential",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="context_window",from="openai-prod",to="anthropic-prod"} 0 start=0s
+ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="content_policy",from="openai-prod",to="anthropic-prod"} 0 start=0s
+# ruralz_ai_failed_attempts_total counter {attempts} monotonic=true cumulative=true
+ruralz_ai_failed_attempts_total{model="_overflow",provider="_overflow"} 0 start=0s
+ruralz_ai_failed_attempts_total{model="claude-sonnet-4-5",provider="anthropic-prod"} 0 start=0s
+ruralz_ai_failed_attempts_total{model="gpt-4.1-mini",provider="openai-prod"} 1 start=0s
+ruralz_ai_failed_attempts_total{model="omni-moderation-latest",provider="openai-prod"} 0 start=0s
+# ruralz_ai_abandoned_attempts_total counter {attempts} monotonic=true cumulative=true
+ruralz_ai_abandoned_attempts_total{model="_overflow",provider="_overflow"} 0 start=0s
+ruralz_ai_abandoned_attempts_total{model="claude-sonnet-4-5",provider="anthropic-prod"} 0 start=0s
+ruralz_ai_abandoned_attempts_total{model="gpt-4.1-mini",provider="openai-prod"} 0 start=0s
+ruralz_ai_abandoned_attempts_total{model="omni-moderation-latest",provider="openai-prod"} 0 start=0s
+# ruralz_ai_budget_decisions_total counter {decisions} monotonic=true cumulative=true
+ruralz_ai_budget_decisions_total{policy="_overflow",result="reserved"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="_overflow",result="denied"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="_overflow",result="no_quota"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="_overflow",result="fail_closed"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="_overflow",result="fail_open"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="budget-support",result="reserved"} 1 start=0s
+ruralz_ai_budget_decisions_total{policy="budget-support",result="denied"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="budget-support",result="no_quota"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="budget-support",result="fail_closed"} 0 start=0s
+ruralz_ai_budget_decisions_total{policy="budget-support",result="fail_open"} 0 start=0s
+# ruralz_ai_settlements_total counter {settlements} monotonic=true cumulative=true
+ruralz_ai_settlements_total{model="_overflow",provider="_overflow"} 0 start=0s
+ruralz_ai_settlements_total{model="claude-sonnet-4-5",provider="anthropic-prod"} 1 start=0s
+ruralz_ai_settlements_total{model="gpt-4.1-mini",provider="openai-prod"} 0 start=0s
+ruralz_ai_settlements_total{model="omni-moderation-latest",provider="openai-prod"} 1 start=0s
+# ruralz_ai_usage_missing_total counter {requests} monotonic=true cumulative=true
+ruralz_ai_usage_missing_total{model="_overflow",provider="_overflow",reason="disconnect"} 0 start=0s
+ruralz_ai_usage_missing_total{model="_overflow",provider="_overflow",reason="interrupted"} 0 start=0s
+ruralz_ai_usage_missing_total{model="_overflow",provider="_overflow",reason="none_reported"} 0 start=0s
+ruralz_ai_usage_missing_total{model="_overflow",provider="_overflow",reason="abandoned"} 0 start=0s
+ruralz_ai_usage_missing_total{model="_overflow",provider="_overflow",reason="oversized"} 0 start=0s
+ruralz_ai_usage_missing_total{model="claude-sonnet-4-5",provider="anthropic-prod",reason="disconnect"} 0 start=0s
+ruralz_ai_usage_missing_total{model="claude-sonnet-4-5",provider="anthropic-prod",reason="interrupted"} 0 start=0s
+ruralz_ai_usage_missing_total{model="claude-sonnet-4-5",provider="anthropic-prod",reason="none_reported"} 0 start=0s
+ruralz_ai_usage_missing_total{model="claude-sonnet-4-5",provider="anthropic-prod",reason="abandoned"} 0 start=0s
+ruralz_ai_usage_missing_total{model="claude-sonnet-4-5",provider="anthropic-prod",reason="oversized"} 0 start=0s
+ruralz_ai_usage_missing_total{model="gpt-4.1-mini",provider="openai-prod",reason="disconnect"} 0 start=0s
+ruralz_ai_usage_missing_total{model="gpt-4.1-mini",provider="openai-prod",reason="interrupted"} 0 start=0s
+ruralz_ai_usage_missing_total{model="gpt-4.1-mini",provider="openai-prod",reason="none_reported"} 0 start=0s
+ruralz_ai_usage_missing_total{model="gpt-4.1-mini",provider="openai-prod",reason="abandoned"} 0 start=0s
+ruralz_ai_usage_missing_total{model="gpt-4.1-mini",provider="openai-prod",reason="oversized"} 0 start=0s
+ruralz_ai_usage_missing_total{model="omni-moderation-latest",provider="openai-prod",reason="disconnect"} 0 start=0s
+ruralz_ai_usage_missing_total{model="omni-moderation-latest",provider="openai-prod",reason="interrupted"} 0 start=0s
+ruralz_ai_usage_missing_total{model="omni-moderation-latest",provider="openai-prod",reason="none_reported"} 0 start=0s
+ruralz_ai_usage_missing_total{model="omni-moderation-latest",provider="openai-prod",reason="abandoned"} 0 start=0s
+ruralz_ai_usage_missing_total{model="omni-moderation-latest",provider="openai-prod",reason="oversized"} 0 start=0s
+# ruralz_ai_estimate_error_ratio histogram 1 bounds=[0.5 0.75 0.9 0.95 0.98 0.99 1 1.01 1.02 1.05 1.1 1.25 1.5] cumulative=true
+ruralz_ai_estimate_error_ratio{model="_overflow",provider="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_estimate_error_ratio{model="claude-sonnet-4-5",provider="anthropic-prod"} count=1 sum=1.100245 buckets=[0 0 0 0 0 0 0 0 0 0 0 1 0 0] start=0s
+ruralz_ai_estimate_error_ratio{model="gpt-4.1-mini",provider="openai-prod"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_ai_semantic_cache_requests_total counter {requests} monotonic=true cumulative=true
+ruralz_ai_semantic_cache_requests_total{result="hit",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_requests_total{result="miss",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_requests_total{result="bypass",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_requests_total{result="hit",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_requests_total{result="miss",route="users"} 1 start=0s
+ruralz_ai_semantic_cache_requests_total{result="bypass",route="users"} 0 start=0s
+# ruralz_ai_semantic_cache_store_skipped_total counter {stores} monotonic=true cumulative=true
+ruralz_ai_semantic_cache_store_skipped_total{reason="error",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="truncated",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="blocked",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="size_limit",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="cap",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="memory",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="queue_full",route="_overflow"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="error",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="truncated",route="users"} 1 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="blocked",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="size_limit",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="cap",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="memory",route="users"} 0 start=0s
+ruralz_ai_semantic_cache_store_skipped_total{reason="queue_full",route="users"} 0 start=0s
+# ruralz_ai_guardrail_decisions_total counter {decisions} monotonic=true cumulative=true
+ruralz_ai_guardrail_decisions_total{action="block",phase="onRequestBody",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="redact",phase="onRequestBody",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="flag",phase="onRequestBody",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="block",phase="onResponse",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="redact",phase="onResponse",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="flag",phase="onResponse",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="block",phase="onChunk",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="redact",phase="onChunk",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="flag",phase="onChunk",policy="_overflow"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="block",phase="onRequestBody",policy="guardrail-support"} 0 start=0s
+ruralz_ai_guardrail_decisions_total{action="redact",phase="onRequestBody",policy="guardrail-support"} 1 start=0s
+ruralz_ai_guardrail_decisions_total{action="flag",phase="onRequestBody",policy="guardrail-support"} 0 start=0s
+# ruralz_ai_cache_markers_dropped_total counter {markers} monotonic=true cumulative=true
+ruralz_ai_cache_markers_dropped_total{aimodel="_overflow",model="_overflow",provider="_overflow"} 0 start=0s
+ruralz_ai_cache_markers_dropped_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} 1 start=0s
+ruralz_ai_cache_markers_dropped_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} 0 start=0s

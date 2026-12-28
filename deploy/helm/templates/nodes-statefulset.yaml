@@ -72,6 +72,13 @@ spec:
                 fieldRef:
                   fieldPath: metadata.labels['topology.kubernetes.io/zone']
             {{- end }}
+            {{- with .Values.nodes.region }}
+            # Never the label of the Kubernetes node: an AIModel's
+            # allowedRegions hold the operator's own names. It wins over a
+            # RURALZ_REGION of the Secret above.
+            - name: RURALZ_REGION
+              value: {{ . | quote }}
+            {{- end }}
             - name: GOMEMLIMIT
               value: {{ include "ruralz.memoryLimit" .Values.nodes.resources.limits.memory }}
             {{- if eq $mode "control" }}
