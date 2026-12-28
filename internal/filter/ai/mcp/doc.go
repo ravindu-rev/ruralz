@@ -52,8 +52,9 @@
 //
 // The input schema judges the arguments first. A call that fails it, or whose
 // arguments have no place in the request, and every response of the Route that is
-// no success, is a result with isError, which the model reads and corrects. A
-// JSON-RPC error is for what the client got wrong.
+// no success, is a result with isError, which the model reads and corrects. The
+// text of a 429 or a 503 names the time of its Retry-After. A JSON-RPC error is
+// for what the client got wrong.
 //
 // # Memory
 //

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
@@ -116,13 +117,38 @@ func (a *answer) content(isError bool, structured []byte, text ...[]byte) filter
 func (a *answer) failure(text string) filter.Result { return a.content(true, nil, []byte(text)) }
 
 // status returns the result of a tool call whose request was answered with
-// status, which is no success, and body.
-func (a *answer) status(status int, body []byte) filter.Result {
+// status, which is no success, and body. after is what retryAfter found in the
+// header of the answer, "" for nothing.
+func (a *answer) status(status int, after string, body []byte) filter.Result {
 	line := "HTTP " + strconv.Itoa(status)
 	if text := http.StatusText(status); text != "" {
 		line += " " + text
 	}
+	if after != "" {
+		line += "\n" + headerRetryAfter + ": " + after
+	}
 	return a.content(true, nil, []byte(line+"\n\n"), body)
+}
+
+// headerRetryAfter names the field that says when to ask again.
+const headerRetryAfter = "Retry-After"
+
+// retryAfter returns the time that a 429 or a 503 with the header h names in
+// Retry-After (RFC 9110 section 10.2.3), a number of seconds or a date, written
+// anew, so that nothing else of the field gets into a result. It is "" for any
+// other status and for a field that holds neither.
+func retryAfter(status int, h http.Header) string {
+	if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
+		return ""
+	}
+	v := strings.Trim(h.Get(headerRetryAfter), " \t")
+	if seconds, err := strconv.ParseUint(v, 10, 64); err == nil {
+		return strconv.FormatUint(seconds, 10)
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return at.UTC().Format(http.TimeFormat)
+	}
+	return ""
 }
 
 // unusable returns the result of a tool call whose response the server cannot
@@ -130,7 +156,7 @@ func (a *answer) status(status int, body []byte) filter.Result {
 // place of the body.
 func (a *answer) unusable(code, detail string) filter.Result {
 	const status = http.StatusBadGateway
-	return a.status(status, problem.Append(nil, problem.Problem{
+	return a.status(status, "", problem.Append(nil, problem.Problem{
 		Title: problem.Title(code, status), Status: status, Code: code, RequestID: a.x.RequestID(), Detail: detail,
 	}))
 }

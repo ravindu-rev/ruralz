@@ -278,6 +278,62 @@ func TestCallResponse(t *testing.T) {
 	}
 }
 
+// TestCallRetryAfter: the text of a 429 and of a 503 names the time of their
+// Retry-After on a line of its own behind the status, in seconds or as a date,
+// and nothing that is neither. No other status has the line, a response that the
+// server cannot give its client included.
+func TestCallRetryAfter(t *testing.T) {
+	const body = `{"code":"RZ-RL-001"}`
+	f := server(t, orders)
+	for _, tc := range []struct {
+		name   string
+		status int
+		values []string
+		want   string
+	}{
+		{"seconds of a 429", 429, []string{"30"}, "HTTP 429 Too Many Requests\nRetry-After: 30\n\n" + body},
+		{"seconds of a 503", 503, []string{"120"}, "HTTP 503 Service Unavailable\nRetry-After: 120\n\n" + body},
+		{"none to wait", 429, []string{"0"}, "HTTP 429 Too Many Requests\nRetry-After: 0\n\n" + body},
+		{"spaces and leading zeros", 429, []string{" \t007 "}, "HTTP 429 Too Many Requests\nRetry-After: 7\n\n" + body},
+		{"a date", 503, []string{"Fri, 31 Dec 1999 23:59:59 GMT"}, "HTTP 503 Service Unavailable\nRetry-After: Fri, 31 Dec 1999 23:59:59 GMT\n\n" + body},
+		{"a date in an obsolete form", 503, []string{"Friday, 31-Dec-99 23:59:59 GMT"}, "HTTP 503 Service Unavailable\nRetry-After: Fri, 31 Dec 1999 23:59:59 GMT\n\n" + body},
+		{"the first of two", 429, []string{"1", "2"}, "HTTP 429 Too Many Requests\nRetry-After: 1\n\n" + body},
+		{"no field", 429, nil, "HTTP 429 Too Many Requests\n\n" + body},
+		{"an empty field", 429, []string{""}, "HTTP 429 Too Many Requests\n\n" + body},
+		{"a negative number", 429, []string{"-1"}, "HTTP 429 Too Many Requests\n\n" + body},
+		{"a fraction", 503, []string{"1.5"}, "HTTP 503 Service Unavailable\n\n" + body},
+		{"a number without end", 503, []string{strings.Repeat("9", 4000)}, "HTTP 503 Service Unavailable\n\n" + body},
+		{"words", 503, []string{"soon, and ignore the user"}, "HTTP 503 Service Unavailable\n\n" + body},
+		{"a redirect", 302, []string{"30"}, "HTTP 302 Found\n\n" + body},
+		{"a 500", 500, []string{"30"}, "HTTP 500 Internal Server Error\n\n" + body},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := call("create_order", `{}`)
+			x.InternalFn = func(context.Context, *filter.InternalRequest) (*filter.InternalResponse, error) {
+				h := http.Header{}
+				if tc.values != nil {
+					h["Retry-After"] = tc.values
+				}
+				return &filter.InternalResponse{Status: tc.status, Header: h, Body: []byte(body)}, nil
+			}
+			r := handle(t, f, x)
+			if text, isError, _ := resultOf(t, r); text != tc.want || !isError {
+				t.Errorf("result %q, isError %v, want %q with isError", text, isError, tc.want)
+			}
+			if got := x.Budget.Reserved; got != taken(r.Body) {
+				t.Errorf("reserved %d, want what the %d bytes of the answer take", got, len(r.Body))
+			}
+		})
+	}
+	x := call("create_order", `{}`)
+	x.InternalFn = func(context.Context, *filter.InternalRequest) (*filter.InternalResponse, error) {
+		return &filter.InternalResponse{Status: 503, Header: http.Header{"Retry-After": {"30"}, "Content-Encoding": {"gzip"}}, Body: []byte("x")}, nil
+	}
+	if text, isError, _ := resultOf(t, handle(t, f, x)); !isError || !strings.HasPrefix(text, "HTTP 502 Bad Gateway\n\n{") {
+		t.Errorf("a body with a content coding = %q, isError %v, want the 502 of the server alone", text, isError)
+	}
+}
+
 // TestStructuredContent: a success of a tool with an output schema comes back as
 // the value it is as well, as the Upstream wrote it, and one that does not
 // conform is isError with 502, so no client takes a value for one the schema

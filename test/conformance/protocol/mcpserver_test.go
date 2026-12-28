@@ -560,16 +560,21 @@ func (g *gateway) call(ctx context.Context, t testing.TB, c *mcpclient.Client, t
 }
 
 // wantRefusedCall fails t unless r is the error result of a call that the Node
-// refused with status and code: the status line and the problem document of the
-// request to the Route of the tool.
-func wantRefusedCall(t testing.TB, r *mcpclient.CallResult, status int, code string) {
+// refused with status and code: the status line, for a 429 the line of its
+// Retry-After, and the problem document of the request to the Route of the tool.
+// It returns the value of the Retry-After.
+func wantRefusedCall(t testing.TB, r *mcpclient.CallResult, status int, code string) string {
 	t.Helper()
-	line, body, _ := strings.Cut(r.Text(), "\n\n")
+	head, body, _ := strings.Cut(r.Text(), "\n\n")
+	line, field, _ := strings.Cut(head, "\n")
+	after, named := strings.CutPrefix(field, "Retry-After: ")
 	var doc problem
 	if err := json.Unmarshal([]byte(body), &doc); err != nil || !r.IsError || line != fmt.Sprintf("HTTP %d %s", status, http.StatusText(status)) ||
+		named != (status == http.StatusTooManyRequests) || !named && field != "" ||
 		doc.Status != status || doc.Code != code || len(doc.RequestID) != 32 {
-		t.Errorf("the result is %q (error: %t), want a %d problem document with %s", r.Text(), r.IsError, status, code)
+		t.Errorf("the result is %q (error: %t), want a %d problem document with %s, and a Retry-After for a 429 alone", r.Text(), r.IsError, status, code)
 	}
+	return after
 }
 
 // caseToolArguments has arguments name another path, Route, host or method than
@@ -691,12 +696,27 @@ func caseToolRefusals(t *testing.T, g *gateway) {
 	if r := g.call(ctx, t, c, "big", map[string]any{"case": g.origin.newCase(), "size": toolBodyLimit}); r.IsError || len(r.Text()) != toolBodyLimit {
 		t.Errorf("an answer of the limit has %d bytes (error: %t), want %d", len(r.Text()), r.IsError, toolBodyLimit)
 	}
-	// The rate limit counts a call as it counts a request of the caller's own.
+	// The rate limit counts a call as it counts a request of the caller's own, and
+	// the model reads how long to wait, as the caller does.
 	if r := g.call(ctx, t, c, "once", map[string]any{"case": g.origin.newCase()}); r.IsError {
 		t.Errorf("the first call in the hour = %q, want a result", r.Text())
 	}
-	wantRefusedCall(t, g.call(ctx, t, c, "once", map[string]any{"case": g.origin.newCase()}), http.StatusTooManyRequests, "RZ-RL-001")
-	wantProblem(t, g.do(t, h2TLS, request{Target: "/tools/direct/once/ok", Host: toolHost}), http.StatusTooManyRequests, "RZ-RL-001")
+	after := wantRefusedCall(t, g.call(ctx, t, c, "once", map[string]any{"case": g.origin.newCase()}), http.StatusTooManyRequests, "RZ-RL-001")
+	own := g.do(t, h2TLS, request{Target: "/tools/direct/once/ok", Host: toolHost})
+	wantProblem(t, own, http.StatusTooManyRequests, "RZ-RL-001")
+	called, err := strconv.Atoi(after)
+	direct, directErr := strconv.Atoi(own.Header.Get("Retry-After"))
+	if err != nil || directErr != nil || direct < 1 || called < direct || called > int(time.Hour/time.Second) {
+		t.Errorf("Retry-After of the call = %q and of the request behind it %q, want the seconds to the end of the hour", after, own.Header.Get("Retry-After"))
+	}
+	// An Upstream says it too, for a 503 and in either form.
+	for _, after := range []string{"120", "Fri, 31 Dec 1999 23:59:59 GMT"} {
+		id := g.origin.newCase()
+		g.origin.answers(id, given{status: http.StatusServiceUnavailable, header: http.Header{"Retry-After": {after}, "Content-Type": {"text/plain"}}, body: "closed"})
+		if r := g.call(ctx, t, c, "find", map[string]any{"case": id}); !r.IsError || r.Text() != "HTTP 503 Service Unavailable\nRetry-After: "+after+"\n\nclosed" {
+			t.Errorf("a 503 with Retry-After %q = %q (error: %t), want its time in the text", after, r.Text(), r.IsError)
+		}
+	}
 }
 
 // caseListedTools puts an allow list of the tool find before the server, as

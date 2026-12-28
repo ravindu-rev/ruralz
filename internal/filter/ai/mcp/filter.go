@@ -338,7 +338,7 @@ func (f *Filter) answerOf(ctx context.Context, a *answer, t *tool, r *filter.Int
 	case !utf8.Valid(r.Body):
 		return a.unusable(CodeRefused, "the response of the tool's Route is not UTF-8")
 	case r.Status < http.StatusOK || r.Status >= http.StatusMultipleChoices:
-		return a.status(r.Status, r.Body)
+		return a.status(r.Status, retryAfter(r.Status, r.Header), r.Body)
 	case t.output == nil:
 		return a.content(false, nil, r.Body)
 	}
