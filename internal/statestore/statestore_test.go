@@ -178,7 +178,7 @@ func TestErrors(t *testing.T) {
 
 func TestOpLabels(t *testing.T) {
 	// catalog.Ops()[op.Label()] == op.String() for every OpKind.
-	opsList := []OpKind{OpGCRA, OpQuota, OpCacheGet, OpCacheSet, OpCacheInvalidate, OpRefund}
+	opsList := []OpKind{OpGCRA, OpQuota, OpCacheGet, OpCacheSet, OpCacheInvalidate, OpRefund, OpPluginGet, OpPluginIncr, OpBudget, OpSettle}
 	ops := catalog.Ops()
 	for _, op := range opsList {
 		l := op.Label()
@@ -193,15 +193,19 @@ func TestOpLabels(t *testing.T) {
 	if ops[TripScriptMulti.Label(OpGCRA)] != "script_multi" || ops[TripPipeline.Label(OpCacheGet)] != "pipeline" {
 		t.Errorf("trip labels %q, %q", ops[TripScriptMulti.Label(OpGCRA)], ops[TripPipeline.Label(OpCacheGet)])
 	}
-	// catalog.WriteKinds()[op.WriteLabel()] for the three write kinds.
+	// catalog.WriteKinds()[op.WriteLabel()] for every write kind.
 	kinds := catalog.WriteKinds()
-	for _, op := range []OpKind{OpRefund, OpCacheSet, OpCacheInvalidate} {
+	writes := []OpKind{OpRefund, OpCacheSet, OpCacheInvalidate, OpPluginIncr, OpSettle}
+	if len(writes) != len(kinds) {
+		t.Errorf("%d write ops for the kinds %v", len(writes), kinds)
+	}
+	for _, op := range writes {
 		w := op.WriteLabel()
 		if w < 0 || w >= len(kinds) || kinds[w] != op.String() {
 			t.Errorf("%s.WriteLabel() = %d (%q)", op, w, at(kinds, w))
 		}
 	}
-	for _, op := range []OpKind{OpGCRA, OpQuota, OpCacheGet} {
+	for _, op := range []OpKind{OpGCRA, OpQuota, OpCacheGet, OpPluginGet, OpBudget} {
 		if op.WriteLabel() != -1 {
 			t.Errorf("%s is not a post-commit write but WriteLabel = %d", op, op.WriteLabel())
 		}

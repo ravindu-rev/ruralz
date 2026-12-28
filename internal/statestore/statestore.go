@@ -154,9 +154,9 @@ func DigestOf(s string) Digest { return sha256.Sum256([]byte(s)) }
 // OpKind is one operation; String returns the ruralz_state_* op label.
 type OpKind uint8
 
-// Operations: those of the built-in Policy types, then the Plugin
-// operations (a guest's state_get and state_incr on its rzplg: keys). M3
-// adds budget, settle, semantic_get and semantic_set.
+// Operations: those of ratelimit, quota and cache, then the Plugin
+// operations (a guest's state_get and state_incr on its rzplg: keys), then
+// those of ai.token-budget: the reservation and its settlement.
 const (
 	OpGCRA OpKind = iota + 1
 	OpQuota
@@ -166,6 +166,8 @@ const (
 	OpRefund
 	OpPluginGet
 	OpPluginIncr
+	OpBudget
+	OpSettle
 )
 
 // String returns the op label.
@@ -187,6 +189,10 @@ func (o OpKind) String() string {
 		return "plugin_get"
 	case OpPluginIncr:
 		return "plugin_incr"
+	case OpBudget:
+		return "budget"
+	case OpSettle:
+		return "settle"
 	default:
 		return ""
 	}
@@ -214,6 +220,10 @@ func (o OpKind) Label() int {
 		return emit.StateOpPluginGet
 	case OpPluginIncr:
 		return emit.StateOpPluginIncr
+	case OpBudget:
+		return emit.StateOpBudget
+	case OpSettle:
+		return emit.StateOpSettle
 	default:
 		return -1
 	}
@@ -232,6 +242,8 @@ func (o OpKind) WriteLabel() int {
 		return emit.WriteCacheInvalidate
 	case OpPluginIncr:
 		return emit.WritePluginIncr
+	case OpSettle:
+		return emit.WriteSettle
 	default:
 		return -1
 	}
@@ -470,6 +482,8 @@ type Call struct {
 	// Plugin is the operation of OpPluginGet (a Read call) and
 	// OpPluginIncr (a Consume call).
 	Plugin PluginState
+	// Budget is the reservation of OpBudget (a Consume call).
+	Budget Budget
 
 	// Done is true when the store decided (false after an earlier deny).
 	Done bool
@@ -578,11 +592,12 @@ type CacheLease struct {
 
 // Write is one post-commit write.
 type Write struct {
-	Kind OpKind // OpRefund, OpCacheSet, OpCacheInvalidate, OpPluginIncr
+	Kind OpKind // OpRefund, OpSettle, OpCacheSet, OpCacheInvalidate, OpPluginIncr
 	// Timeout is the effective stateStoreTimeout of the Policy that
 	// enqueued the write (the per-request RequestBudget does not apply).
 	// The enqueuing Filter sets it from BuildEnv.StateStoreTimeout: quota
-	// refunds, cache stores and invalidations, revalidation lease writes.
+	// refunds, Token Budget settlements, cache stores and invalidations,
+	// revalidation lease writes.
 	// Zero means the write is not attempted, and drivers answer it with
 	// ErrNotAttempted, RZ-STS-004. The post-commit queue passes it
 	// unchanged.
@@ -594,6 +609,9 @@ type Write struct {
 	// Plugin is the onLog state_incr of a Plugin (OpPluginIncr); its
 	// result is discarded.
 	Plugin PluginState
+	// Settle is the settlement of OpSettle. Applied is false when no
+	// reservation waited for it: one settled already, never made or expired.
+	Settle *Settlement
 	// Bump is the fresh token OpCacheInvalidate sets the URI's generation
 	// key to (SET with the 26 h TTL), so no entry written under an earlier
 	// token hits again.
@@ -619,7 +637,7 @@ type WriteClass uint8
 
 // Queue classes in writer turn order.
 const (
-	ClassSettle WriteClass = iota + 1 // Quota refunds (Token Budget settlement M3)
+	ClassSettle WriteClass = iota + 1 // Quota refunds and Token Budget settlements
 	ClassInvalidate
 	ClassStore
 	ClassPlugin // Plugin onLog writes: a sub-queue that never displaces settlement
@@ -804,8 +822,8 @@ func (b *RequestBudget) CallTimeout(ctx context.Context, now time.Time, policy t
 }
 
 // RouteMax returns the largest effective stateStoreTimeout of the Route's
-// State Store Policies: ratelimit, quota, cache, and plugin with a Plugin
-// that holds state.read or state.write.
+// State Store Policies: ratelimit, quota, ai.token-budget, cache, and
+// plugin with a Plugin that holds state.read or state.write.
 func RouteMax(timeouts []time.Duration) time.Duration {
 	var m time.Duration
 	for _, t := range timeouts {

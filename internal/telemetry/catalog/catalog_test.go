@@ -32,11 +32,11 @@ const (
 	sc    = "status_class=1xx|2xx|3xx|4xx|5xx"
 	proto = "protocol=http1|http2"
 	ph    = "phase=onRequestHeaders|onRequestBody|onRoute|onUpstreamRequest|onUpstreamResponseHeaders|onUpstreamResponseBody|onResponse|onLog|onChunk"
-	ops   = "gcra|quota|cache_get|script_multi|pipeline|cache_set|cache_invalidate|refund|plugin_get|plugin_incr"
+	ops   = "gcra|quota|cache_get|script_multi|pipeline|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle"
 	// singleOps is the `kind` of ruralz_state_ops_total, "any
 	// single-operation op" in Observability: ops without the round-trip
 	// labels.
-	singleOps = "gcra|quota|cache_get|cache_set|cache_invalidate|refund|plugin_get|plugin_incr"
+	singleOps = "gcra|quota|cache_get|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle"
 )
 
 // contractDeviations lists the families whose committed labels differ
@@ -99,7 +99,7 @@ func m1Families() []family {
 		{StateCallDurationSeconds, Histogram, BoundsFast, "s", []string{"op=" + ops, "zone=same|cross|unknown"}, L, true},
 		{StateCallsTotal, Counter, BoundsNone, "{calls}", []string{"op=" + ops, "result=ok|error|timeout|skipped"}, L, true},
 		{StateOpsTotal, Counter, BoundsNone, "{operations}", []string{"kind=" + singleOps}, L, true},
-		{StateWritesDroppedTotal, Counter, BoundsNone, "{writes}", []string{"kind=refund|cache_set|cache_invalidate|plugin_incr"}, L, false},
+		{StateWritesDroppedTotal, Counter, BoundsNone, "{writes}", []string{"kind=refund|cache_set|cache_invalidate|plugin_incr|settle"}, L, false},
 		{StateWriteQueueItems, Gauge, BoundsNone, "{items}", nil, L, false},
 		{StateInflightCalls, Gauge, BoundsNone, "{calls}", nil, L, false},
 		{PluginCallDurationSeconds, Histogram, BoundsFast, "s", []string{"policy", ph}, P, false},
@@ -433,7 +433,7 @@ func TestHops(t *testing.T) {
 func TestOpsAndWriteKinds(t *testing.T) {
 	// The op enumeration: the M1 single ops first, then the round-trip
 	// labels, then the post-commit write kinds, then the Plugin host's
-	// plugin_get and plugin_incr.
+	// plugin_get and plugin_incr, then the Token Budgets' budget and settle.
 	if got := strings.Join(Ops(), "|"); got != ops {
 		t.Fatalf("Ops = %s", got)
 	}

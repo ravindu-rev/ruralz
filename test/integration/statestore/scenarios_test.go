@@ -155,7 +155,7 @@ func TestFullPostCommitQueue(t *testing.T) {
 // Bounds of the full-queue scenario: the counting proxy holds the
 // writers' replies for queueHold, below the State client's 10 s keepalive,
 // and the test sends unsafe requests queueBatch at a time; the class holds
-// 6,400 items or 1 MiB, about 2,180 bumps, and the eight writers 512 more.
+// 6,400 items or 1 MiB, about 1,560 bumps, and the eight writers 512 more.
 const (
 	queueHold       = 9 * time.Second
 	queueBatch      = 500

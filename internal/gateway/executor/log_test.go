@@ -202,6 +202,7 @@ func TestOpNames(t *testing.T) {
 	}{
 		{statestore.Call{Kind: statestore.OpGCRA}, "gcra"},
 		{statestore.Call{Kind: statestore.OpQuota}, "quota"},
+		{statestore.Call{Kind: statestore.OpBudget}, "budget"},
 		{statestore.Call{Kind: statestore.OpQuota, Trip: statestore.TripScriptMulti}, "script_multi"},
 		{statestore.Call{Kind: statestore.OpCacheGet, Trip: statestore.TripPipeline}, "pipeline"},
 		{statestore.Call{}, ""},

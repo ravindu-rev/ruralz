@@ -5,9 +5,11 @@ package statestoretest_test
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -104,6 +106,9 @@ func (r *refDriver) Consume(ctx context.Context, rb *statestore.RequestBudget, c
 	group := calls[:n]
 	t := group[0].Timeout
 	for _, c := range group {
+		if c.Kind == statestore.OpBudget {
+			c.Budget.Reset()
+		}
 		c.Done, c.Err, c.Trip, c.Batch = false, nil, statestore.TripSingle, -1
 		if n > 1 {
 			c.Trip, c.Batch = statestore.TripScriptMulti, 0
@@ -112,6 +117,9 @@ func (r *refDriver) Consume(ctx context.Context, rb *statestore.RequestBudget, c
 	}
 	fail := func(e *statestore.Error) int {
 		for _, c := range group {
+			if c.Kind == statestore.OpBudget {
+				c.Budget.Reset()
+			}
 			c.Done, c.Err = false, e
 		}
 		return n
@@ -123,9 +131,16 @@ func (r *refDriver) Consume(ctx context.Context, rb *statestore.RequestBudget, c
 		return fail(statestore.ErrNotAttempted)
 	}
 	now := r.clk.Now()
+	script := r.model.Budgets(now, now)
+	denied := false
 	for _, c := range group {
 		var allowed bool
 		switch c.Kind {
+		case statestore.OpBudget:
+			if ok, _ := script.Decide(&c.Budget); !ok {
+				return fail(statestore.ErrFailed)
+			}
+			allowed = c.Budget.Allowed
 		case statestore.OpPluginIncr:
 			if !r.pluginIncr(&c.Plugin) {
 				return fail(statestore.ErrFailed)
@@ -163,10 +178,66 @@ func (r *refDriver) Consume(ctx context.Context, rb *statestore.RequestBudget, c
 		}
 		c.Done = true
 		if !allowed {
+			denied = true
 			break
 		}
 	}
+	if !denied {
+		script.Reserve()
+		for _, c := range group {
+			if c.Kind == statestore.OpBudget {
+				r.reserve(&c.Budget)
+			}
+		}
+	}
 	return n
+}
+
+// reserve writes the keys of one reserved budget: its amounts on the
+// counters of its windows, and a record of one line per counter, the
+// amount and the counter's key.
+func (r *refDriver) reserve(b *statestore.Budget) {
+	var record strings.Builder
+	var last int64
+	for _, l := range b.Limits {
+		k := string(keys.AppendBudgetCounter(nil, l.BudgetCounter, l.WindowStart, b.Digest))
+		exp := l.WindowEnd.Add(l.WindowEnd.Sub(l.WindowStart)).UnixMilli()
+		r.add(k, l.Amount, exp)
+		fmt.Fprintf(&record, "%d %s\n", l.Amount, k)
+		last = max(last, exp)
+	}
+	exp := min(last, r.nowMs()+statestore.ReservationTTL.Milliseconds())
+	r.str[string(keys.AppendReservation(nil, b.ID, b.Digest))] = refValue{record.String(), exp}
+}
+
+// add adds n to counter k, within 0 and the most a budget counter holds;
+// a counter it creates expires at exp.
+func (r *refDriver) add(k string, n, exp int64) {
+	v, held := r.get(k)
+	if held {
+		exp = r.str[k].exp
+	}
+	count, _ := strconv.ParseInt(v, 10, 64)
+	r.str[k] = refValue{strconv.FormatInt(min(max(count+n, 0), statestore.MaxBudgetCount), 10), exp}
+}
+
+// settle settles a reservation by its record.
+func (r *refDriver) settle(st *statestore.Settlement) (applied, ok bool) {
+	applied, ok = r.model.Settle(r.clk.Now(), st)
+	if !applied {
+		return applied, ok
+	}
+	k := string(keys.AppendReservation(nil, st.ID, st.Digest))
+	record, _ := r.get(k)
+	delete(r.str, k)
+	for i, line := range strings.Split(strings.TrimSuffix(record, "\n"), "\n") {
+		amount, counter, _ := strings.Cut(line, " ")
+		if _, live := r.get(counter); live {
+			held, _ := strconv.ParseInt(amount, 10, 64)
+			r.add(counter, st.Charges[i].Amount-held, 0)
+		}
+	}
+	return true, true
 }
 
 func (r *refDriver) Read(ctx context.Context, rb *statestore.RequestBudget, calls []*statestore.Call) {
@@ -239,6 +310,13 @@ func (r *refDriver) Write(ctx context.Context, batch []*statestore.Write) {
 				r.model.Refund(w.Refund)
 				w.Applied = true
 			}
+		case w.Kind == statestore.OpSettle:
+			applied, ok := r.settle(w.Settle)
+			if !ok {
+				w.Err = statestore.ErrFailed
+				continue
+			}
+			w.Applied = applied
 		case w.Kind == statestore.OpPluginIncr:
 			if !r.pluginIncr(&w.Plugin) {
 				w.Err = statestore.ErrFailed
@@ -376,6 +454,10 @@ func (r *refDriver) inspect(k statestoretest.Key) (statestoretest.Stored, bool) 
 		key = string(keys.AppendRateLimit(nil, k.Policy, k.Limit, k.Digest))
 	case statestoretest.KeyQuota:
 		key = string(keys.AppendQuotaCounter(nil, k.Name, k.Window, k.Month, k.WindowStart, k.Digest))
+	case statestoretest.KeyBudget:
+		key = string(keys.AppendBudgetCounter(nil, k.Counter, k.WindowStart, k.Digest))
+	case statestoretest.KeyReservation:
+		key = string(keys.AppendReservation(nil, k.ID, k.Digest))
 	case statestoretest.KeyCacheGeneration:
 		key = string(keys.AppendCacheGeneration(nil, k.Cache.URI))
 	case statestoretest.KeyCacheLease:

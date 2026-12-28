@@ -33,7 +33,7 @@ Collect one row per Route class: Routes sharing protocol, Filter Chain (`ruralz 
 | Chunks or messages per stream per second | r_chunk | `ruralz_ai_time_per_output_chunk_seconds` or message rate |
 | State Store calls: blocking, post-commit, per open | s_r; w_r; s_open | [State Store sizing](#state-store-sizing); `ruralz_state_calls_total` by `op` checks them |
 | Calls of the hottest key; hash slot | λ_key; λ_slot | min(offered, 2 × `requests`) per second of the busiest `config.key` ([hot keys](../architecture/11-scalability-and-distributed-state.md#distributed-rate-limits)) |
-| Keys; cache entries and mean size | K_rl, K_q; E_c, b_c | Cardinality of `config.key`, Consumers and Quotas |
+| Keys; cache entries and mean size | K_rl, K_q; E_c, b_c | Cardinality of `config.key`, Consumers and Quotas; K_q counts the requests under way that hold a Token Budget too |
 | Upstream attempts per second; duration; pooled connections | λ_u; W_u; C_up | Σ λ_r × legs; `ruralz_upstream_attempt_duration_seconds`; `ruralz_upstream_pool_connections` |
 | Routes; snapshot size | R; s_snap | `ruralz bundle build`; K-18 |
 | L4 connection cap per Node; client reconnect window | C_cap; W_rc | Balancer setting; client jitter, a (hypothesis) for the client owner |
@@ -421,7 +421,7 @@ The State Store is a Cell's only shared request-path dependency, so shards are s
 |---|---|---|---|
 | `ratelimit` | 1 GCRA per locally admitted request | None | One per key and `limits[]` entry |
 | `quota` | 1 reservation script | At most 1 refund | One per Consumer Quota and window |
-| `ai.token-budget` | 1 reservation | 1 settlement | One per `consumerQuota` and window |
+| `ai.token-budget` | 1 reservation | 1 settlement | One per Consumer Quota, or per key and `limits[]` entry, and window; one per request under way |
 | `cache` (Response Cache) | 1 lookup, pipelined when independent | 1 store per cacheable miss | One per entry |
 | `ai.semantic-cache` | 1 vector search, plus the declared embedding call | 1 store | One per vector |
 | `plugin` with State Store Host Functions | 1 per Policy | 1 `onLog` write | Plugin-defined |
@@ -431,7 +431,7 @@ Consumptive calls whose keys share a hash tag run as one script (pack 8.7), so s
 | Example | O at peak | O with h | Shards and replicas | maxclients | maxmemory per shard |
 |---|---|---|---|---|---|
 | 1, REST aggregation | 20,000 per second (target) | 26,000 (target) | 2 primaries, 2 replicas (target) | Above 10 × 12 = 120 (target) | 1 GiB; keys need 9 MiB (target) [H] |
-| 2, AI streams | 50 per second (target) | 65 (target) | 1 primary, 1 replica, persistence (target) | Above 10 × 6 = 60 (target) | 1 GiB; keys need 0.4 MiB (target) [H] |
+| 2, AI streams | 50 per second (target) | 65 (target) | 1 primary, 1 replica, persistence (target) | Above 10 × 6 = 60 (target) | 1 GiB; keys need 0.5 MiB (target) [H] |
 | 3, WebSockets | 56; 6,667 in a storm at W_rc = 30 s (target) [H] | 73; 8,667 (target) [H] | 1 primary, 1 replica (target) | Above 10 × 72 = 720 (target) | 1 GiB (target) |
 
 Sizing rules:

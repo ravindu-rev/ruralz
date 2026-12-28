@@ -1,10 +1,12 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package price counts what LLM usage costs. Money is an integer number of
-// millionths of its currency's unit, so sums never drift through floating
-// point (docs/architecture/06-ai-llm-gateway.md "Shared and currency
-// budgets").
+// Package price counts what LLM usage costs at the pricing of an
+// AIProvider, and what a Token Budget in currency reserves for it and is
+// charged. A cost is an exact decimal, and a budget counts whole millionths
+// of its currency's unit, so no money ever passes through floating point
+// (docs/architecture/06-ai-llm-gateway.md "Cost tracking and attribution",
+// "Shared and currency budgets").
 package price
 
 import (

@@ -189,14 +189,17 @@ const (
 // Enumerations used as label values.
 func statusClasses() []string { return []string{"1xx", "2xx", "3xx", "4xx", "5xx"} }
 
-// Ops returns the State Store op values (M1 subset first).
+// Ops returns the State Store op values: those of the core gateway, of the
+// Plugin host, then of Token Budgets.
 func Ops() []string {
-	return []string{"gcra", "quota", "cache_get", "script_multi", "pipeline", "cache_set", "cache_invalidate", "refund", "plugin_get", "plugin_incr"}
+	return []string{"gcra", "quota", "cache_get", "script_multi", "pipeline", "cache_set", "cache_invalidate", "refund", "plugin_get", "plugin_incr", "budget", "settle"}
 }
 
-// WriteKinds returns the dropped-write kinds: the M1 kinds, then the
-// Plugin onLog increments.
-func WriteKinds() []string { return []string{"refund", "cache_set", "cache_invalidate", "plugin_incr"} }
+// WriteKinds returns the dropped-write kinds: those of the core gateway,
+// the Plugin onLog increments, then the Token Budget settlements.
+func WriteKinds() []string {
+	return []string{"refund", "cache_set", "cache_invalidate", "plugin_incr", "settle"}
+}
 
 // Zones returns the zone values of ruralz_state_call_duration_seconds in
 // label order, a closed enumeration that operator settings decide, never

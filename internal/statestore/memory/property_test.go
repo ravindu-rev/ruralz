@@ -5,6 +5,7 @@ package memory
 
 import (
 	"context"
+	"encoding/binary"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -291,11 +292,24 @@ func TestConcurrentMixedOps(t *testing.T) {
 	for g := range uint64(8) {
 		wg.Go(func() {
 			r := newRand(g, 7)
+			var reserved []*statestore.Budget
 			for range 500 {
 				dg := statestore.DigestOf(strconv.Itoa(r.IntN(40)))
 				ck := statestore.CacheKey{URI: dg, Partition: statestore.DigestOf(strconv.Itoa(r.IntN(3)))}
 				v := statestore.DigestOf(strconv.Itoa(r.IntN(10)))
-				switch r.IntN(8) {
+				switch r.IntN(10) {
+				case 8:
+					b := budgetCall(0, time.Duration(1+r.IntN(5))*time.Second, r.Int64N(60), dg)
+					binary.BigEndian.PutUint64(b.Budget.ID[:], g+1)
+					binary.BigEndian.PutUint64(b.Budget.ID[8:], r.Uint64())
+					d.Consume(context.Background(), nil, []*statestore.Call{quotaCall(time.Minute, 20, dg), b})
+					if b.Budget.Reserved {
+						reserved = append(reserved, &b.Budget)
+					}
+				case 9:
+					if len(reserved) > 0 {
+						d.Write(context.Background(), []*statestore.Write{settleWrite(reserved[r.IntN(len(reserved))], r.Int64N(90))})
+					}
 				case 0:
 					d.Consume(context.Background(), nil, []*statestore.Call{
 						gcraCall("p", dg, statestore.GCRALimit{Requests: 5, Window: time.Second, Burst: 5}),

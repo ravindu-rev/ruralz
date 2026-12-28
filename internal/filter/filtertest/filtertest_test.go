@@ -293,14 +293,18 @@ func TestStoreAnswersEveryCall(t *testing.T) {
 		{Kind: statestore.OpGCRA, GCRA: statestore.GCRA{Denied: 5}},
 		{Kind: statestore.OpQuota},
 		{Kind: statestore.OpGCRA},
+		{Kind: statestore.OpBudget, Budget: statestore.Budget{ID: statestore.ReservationID{1}, Denied: 5}},
 	}
-	if n := s.Consume(t.Context(), nil, calls); n != 3 {
-		t.Fatalf("Consume took %d calls, want 3", n)
+	if n := s.Consume(t.Context(), nil, calls); n != 4 {
+		t.Fatalf("Consume took %d calls, want 4", n)
 	}
 	for i, c := range calls {
 		if !c.Done || c.Err != nil || !c.GCRA.Allowed || !c.Quota.Allowed || c.GCRA.Denied != -1 {
 			t.Errorf("call %d = %+v, want answered and allowed", i, c)
 		}
+	}
+	if b := &calls[3].Budget; !b.Allowed || !b.Reserved || b.Denied != -1 || b.Release() == nil {
+		t.Errorf("Budget = %+v, want reserved and ready to settle", *b)
 	}
 	if s.Trips != 1 {
 		t.Fatalf("Trips = %d after one Consume, want 1", s.Trips)

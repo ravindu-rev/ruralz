@@ -86,6 +86,11 @@ func TestCloseStopsDriver(t *testing.T) {
 	if w.Err != statestore.ErrFailed {
 		t.Fatalf("write after Close: %v", w.Err)
 	}
+	b := budgetCall(1, time.Hour, 5, statestore.DigestOf("k"))
+	d.Consume(context.Background(), budget(0), []*statestore.Call{b})
+	if b.Err != statestore.ErrFailed || b.Budget.Release() != nil {
+		t.Fatalf("budget after Close: Err %v %+v, want RZ-STS-002 and nothing to settle", b.Err, b.Budget)
+	}
 	// A Close whose context ends first reports it.
 	d2 := &Driver{stop: func() {}, done: make(chan struct{})} // a sweeper that never exits
 	ctx, cancel := context.WithCancel(context.Background())
@@ -105,8 +110,9 @@ func TestSweeperReclaims(t *testing.T) {
 	ck := statestore.CacheKey{URI: d, Partition: d}
 	f.store(ck, "n", d, []byte("entry"), 1)
 	f.write(&statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: time.Second, Invalidate: d})
-	if n := f.keys(); n != 5 {
-		t.Fatalf("%d keys, want 5", n)
+	f.consume(budgetCall(1, time.Second, 5, d))
+	if n := f.keys(); n != 7 {
+		t.Fatalf("%d keys, want 7", n)
 	}
 	// Everything but the generation (26 h) and partition (1 h) expires
 	// within 3 s; the sweeper runs every 5 s.
@@ -415,6 +421,10 @@ func TestMetrics(t *testing.T) {
 		&statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: time.Second, Invalidate: d},
 	)
 	f.write(&statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: time.Second, Invalidate: d})
+	reserved := budgetCall(1, time.Hour, 5, d)
+	f.d.Consume(ctx, budget(3), []*statestore.Call{reserved})
+	f.d.Consume(ctx, budget(3), []*statestore.Call{budgetCall(1, time.Hour, 5, d), quotaCall(time.Hour, 5, d)})
+	f.write(settleWrite(&reserved.Budget, 3))
 
 	calls := func(op, r int) uint64 { return f.m.calls[op][r].total() }
 	stripe3 := func(op, r int) uint64 { return f.m.calls[op][r].n[3].Load() }
@@ -430,8 +440,13 @@ func TestMetrics(t *testing.T) {
 		{"gcra error", calls(emit.StateOpGCRA, emit.StateResultError), 1},
 		{"write batch as pipeline", calls(emit.StateOpPipeline, emit.StateResultOK), 2},
 		{"single write by kind", calls(emit.StateOpCacheInvalidate, emit.StateResultOK), 1},
+		{"budget ok on stripe 3", stripe3(emit.StateOpBudget, emit.StateResultOK), 1},
+		{"script_multi error of a used reservation ID", calls(emit.StateOpScriptMulti, emit.StateResultError), 1},
+		{"settle ok", calls(emit.StateOpSettle, emit.StateResultOK), 1},
 		{"gcra ops", f.m.ops[emit.StateOpGCRA].total(), 3},
-		{"quota ops", f.m.ops[emit.StateOpQuota].total(), 1},
+		{"quota ops", f.m.ops[emit.StateOpQuota].total(), 2},
+		{"budget ops", f.m.ops[emit.StateOpBudget].total(), 2},
+		{"settle ops", f.m.ops[emit.StateOpSettle].total(), 1},
 		{"cache_get ops (2 per lookup)", f.m.ops[emit.StateOpCacheGet].total(), 4},
 		{"refund ops", f.m.ops[emit.StateOpRefund].total(), 1},
 		{"cache_invalidate ops", f.m.ops[emit.StateOpCacheInvalidate].total(), 2},
@@ -701,7 +716,7 @@ func TestLookupReusesEntryBuffer(t *testing.T) {
 
 func TestExpiredOnAccess(t *testing.T) {
 	// Expired keys read as absent before the sweeper runs: TATs,
-	// counters, generations, partitions and leases.
+	// counters, reservations, generations, partitions and leases.
 	f := newFixture(t, Options{SweepInterval: time.Hour}, nil)
 	d := statestore.DigestOf("k")
 	ck := statestore.CacheKey{URI: d, Partition: d}
@@ -709,7 +724,18 @@ func TestExpiredOnAccess(t *testing.T) {
 	f.consume(gcraCall("p", d, l))
 	f.store(ck, "n", d, []byte("e"), 1)
 	f.write(&statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: time.Second, Invalidate: d})
+	reserved := budgetCall(1, time.Hour, 60, d)
+	f.consume(reserved)
 	f.clk.Advance(27 * time.Hour)
+	late := settleWrite(&reserved.Budget, 5)
+	if f.write(late); late.Err != nil || late.Applied {
+		t.Fatalf("settlement of an expired reservation: Err %v Applied %v", late.Err, late.Applied)
+	}
+	if again := budgetCall(1, time.Hour, 60, d); true {
+		if f.consume(again); !again.Budget.Reserved || again.Budget.Limits[0].Used != 60 {
+			t.Fatalf("the ID of an expired reservation: Err %v %+v", again.Err, again.Budget)
+		}
+	}
 	c := gcraCall("p", d, l)
 	f.consume(c)
 	if !c.GCRA.Allowed || c.GCRA.Out[0].ResetAfter != time.Second {

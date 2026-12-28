@@ -256,10 +256,21 @@ func TestItemOverhead(t *testing.T) {
 
 // TestSize checks the retained memory a write counts against its class:
 // ItemOverhead plus its key and payload bytes, a refund's Quota name, a
-// store's Vary names and entry and a lease's entry, byte slices by their
+// settlement with its charges and their counters' names, a store's Vary
+// names and entry, a lease's entry and a Plugin's key, slices by their
 // capacity.
 func TestSize(t *testing.T) {
 	o := ItemOverhead()
+	size := func(typ reflect.Type) int64 {
+		return int64(typ.Size()) //nolint:gosec // G115: a Go type size, far below 2^63
+	}
+	settlement, charge := size(reflect.TypeOf(statestore.Settlement{})), size(reflect.TypeOf(statestore.BudgetCharge{}))
+	settle := &statestore.Write{Kind: statestore.OpSettle, Settle: &statestore.Settlement{Charges: append(
+		make([]statestore.BudgetCharge, 0, 3),
+		statestore.BudgetCharge{BudgetCounter: statestore.BudgetCounter{Quota: "daily"}},
+		statestore.BudgetCharge{BudgetCounter: statestore.BudgetCounter{Policy: "team", Unit: "USD"}},
+	)}}
+	plugin := &statestore.Write{Kind: statestore.OpPluginIncr, Plugin: statestore.PluginState{Key: "rzplg:prod:1:pk"}}
 	lease := &statestore.Write{Kind: statestore.OpCacheSet, Lease: statestore.CacheLease{Mode: statestore.LeaseRefresh, Entry: make([]byte, 7)}}
 	spare := store("accept", 0)
 	spare.Cache.Entry = make([]byte, 10, 4096)
@@ -269,6 +280,8 @@ func TestSize(t *testing.T) {
 		want int64
 	}{
 		{"refund", refund("checkout"), o + 8},
+		{"settlement", settle, o + settlement + 3*charge + 5 + 4 + 3},
+		{"plugin increment", plugin, o + 15},
 		{"store", store("accept", 100), o + 106},
 		{"store entry by capacity", spare, o + 6 + 4096},
 		{"lease", lease, o + 7},

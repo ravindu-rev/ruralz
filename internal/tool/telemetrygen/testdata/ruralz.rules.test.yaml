@@ -105,6 +105,8 @@ tests:
         values: '0x40'
       - series: 'ruralz_state_writes_dropped_total{instance="n1",kind="plugin_incr"}'
         values: '0x40'
+      - series: 'ruralz_state_writes_dropped_total{instance="n1",kind="settle"}'
+        values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_http_requests_total"}'
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_http_request_duration_seconds"}'

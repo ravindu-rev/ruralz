@@ -382,14 +382,20 @@ func (e *env) degraded(reason string) bool {
 // of real time.
 func (e *env) waitFor(what string, cond func() bool) {
 	e.t.Helper()
+	waitFor(e.t, what, cond)
+}
+
+// waitFor is env.waitFor for a test without an env.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
 	deadline := time.Now().Add(waitTimeout)
 	for !cond() {
 		if time.Now().After(deadline) {
-			e.t.Fatalf("timed out waiting for %s", what)
+			t.Fatalf("timed out waiting for %s", what)
 		}
 		select {
-		case <-e.t.Context().Done():
-			e.t.Fatalf("waiting for %s: %v", what, e.t.Context().Err())
+		case <-t.Context().Done():
+			t.Fatalf("waiting for %s: %v", what, t.Context().Err())
 		case <-time.After(pollEvery):
 		}
 	}

@@ -3,12 +3,12 @@
 
 // Package keys is the State Store key layout
 // (docs/architecture/11-scalability-and-distributed-state.md
-// "Distributed state catalog"): the rz:rl:, rz:qt: and rz:rc: prefixes
-// with rzplg: reserved for Plugin state, the escaping of free-form names,
-// the hash tags that keep one partition in one Redis Cluster slot, the
-// CRC16 slot function, the Response Cache generation, partition and lease
-// keys with their hash fields and the generation token's text, and the
-// entry MAC.
+// "Distributed state catalog"): the rz:rl:, rz:qt:, rz:tb:, rz:tr: and
+// rz:rc: prefixes with rzplg: reserved for Plugin state, the escaping of
+// free-form names, the hash tags that keep one partition in one Redis
+// Cluster slot, the CRC16 slot function, the Response Cache generation,
+// partition and lease keys with their hash fields and the generation
+// token's text, and the entry MAC.
 //
 // Every builder appends to dst and allocates nothing when dst has the
 // capacity; the layout is a compatibility surface (the release document's
@@ -28,8 +28,14 @@ import (
 const (
 	// PrefixRateLimit holds Rate Limit TATs.
 	PrefixRateLimit = "rz:rl:"
-	// PrefixQuota holds Quota counters (and Token Budget counters from M3).
+	// PrefixQuota holds the counters of Consumer quotas: Quota's, and those
+	// of a Token Budget by config.consumerQuota.
 	PrefixQuota = "rz:qt:"
+	// PrefixBudget holds the counters of a Token Budget's config.limits.
+	PrefixBudget = "rz:tb:"
+	// PrefixReservation holds the records of Token Budget reservations that
+	// wait for their settlement.
+	PrefixReservation = "rz:tr:"
 	// PrefixCache holds Response Cache generations, partitions and leases.
 	PrefixCache = "rz:rc:"
 	// PrefixPlugin holds Plugin state, apart from every built-in key (pack
@@ -40,7 +46,7 @@ const (
 // Prefixes returns every key prefix in catalog order, the reserved one
 // last.
 func Prefixes() []string {
-	return []string{PrefixRateLimit, PrefixQuota, PrefixCache, PrefixPlugin}
+	return []string{PrefixRateLimit, PrefixQuota, PrefixBudget, PrefixReservation, PrefixCache, PrefixPlugin}
 }
 
 // Reserved reports whether key lies in the Plugin namespace (rzplg:),
@@ -91,6 +97,8 @@ const (
 const (
 	// HexLen is the length of a lowercase hex SHA-256 digest.
 	HexLen = 2 * len(statestore.Digest{})
+	// ReservationLen is the length of a reservation record's key.
+	ReservationLen = len(PrefixReservation) + 2*len(statestore.ReservationID{}) + 1 + 1 + HexLen + 1
 	// CacheGenerationLen is the length of a generation key.
 	CacheGenerationLen = len(PrefixCache) + 1 + HexLen + 1 + len(SuffixGeneration)
 	// CachePartitionLen is the length of a partition hash key.
@@ -294,6 +302,43 @@ func AppendQuotaCounter(dst []byte, name string, window time.Duration, month boo
 		return AppendQuotaMonth(dst, name, start, d)
 	}
 	return AppendQuota(dst, name, window, start, d)
+}
+
+// AppendBudgetCounter appends the key of one Token Budget counter
+// (docs/architecture/06-ai-llm-gateway.md "Shared and currency budgets",
+// Counters): the Consumer quota's own counter (AppendQuotaCounter) for
+// config.consumerQuota, else that of an entry of config.limits,
+// rz:tb:<policy>:<unit>:<window>:<window start in Unix
+// milliseconds>:{<hex of the config.key digest>}, whose <window> is month
+// for a calendar month.
+func AppendBudgetCounter(dst []byte, c statestore.BudgetCounter, start time.Time, d statestore.Digest) []byte {
+	if c.Quota != "" {
+		return AppendQuotaCounter(dst, c.Quota, c.Window, c.Month, start, d)
+	}
+	dst = append(dst, PrefixBudget...)
+	dst = AppendEscaped(dst, c.Policy)
+	dst = append(dst, ':')
+	dst = AppendEscaped(dst, c.Unit)
+	dst = append(dst, ':')
+	if c.Month {
+		dst = append(dst, "month"...)
+	} else {
+		dst = AppendDuration(dst, c.Window)
+	}
+	dst = append(dst, ':')
+	dst = strconv.AppendInt(dst, start.UnixMilli(), 10)
+	dst = append(dst, ':')
+	return appendTag(dst, d)
+}
+
+// AppendReservation appends the key of a reservation's record,
+// rz:tr:<hex id>:{<hex of the counters' digest>}, in the slot of the
+// counters it charged.
+func AppendReservation(dst []byte, id statestore.ReservationID, d statestore.Digest) []byte {
+	dst = append(dst, PrefixReservation...)
+	dst = hex.AppendEncode(dst, id[:])
+	dst = append(dst, ':')
+	return appendTag(dst, d)
 }
 
 // AppendCacheGeneration appends the generation key of a URI digest U:

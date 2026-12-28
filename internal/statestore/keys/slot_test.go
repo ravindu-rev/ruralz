@@ -107,16 +107,23 @@ func TestSlot(t *testing.T) {
 
 func TestDigestSlots(t *testing.T) {
 	// Consumptive keys of one config.key value share one slot, so a
-	// ratelimit and a quota keyed alike merge; a partition hash and its
-	// lease share one slot.
+	// ratelimit, a quota and the Token Budgets keyed alike merge, and a
+	// reservation's record lies beside the counters it charged; a partition
+	// hash and its lease share one slot.
 	d := statestore.DigestOf("user-42")
 	want := DigestSlot(d)
 	rl := AppendRateLimit(nil, "ratelimit-gold", statestore.GCRALimit{Requests: 100, Window: time.Second}, d)
 	rl2 := AppendRateLimit(nil, "ratelimit-gold", statestore.GCRALimit{Requests: 5000, Window: time.Minute}, d)
 	qt := AppendQuota(nil, "monthly-requests", 720*time.Hour, time.UnixMilli(1757376000000), d)
 	qm := AppendQuotaMonth(nil, "monthly-requests", time.UnixMilli(1788220800000), d)
+	bt := AppendBudgetCounter(nil, statestore.BudgetCounter{Policy: "token-budget-team", Unit: "USD", Month: true}, time.UnixMilli(1788220800000), d)
+	bq := AppendBudgetCounter(nil, statestore.BudgetCounter{Quota: "daily-tokens", Window: 24 * time.Hour}, time.UnixMilli(1790380800000), d)
+	tr := AppendReservation(nil, statestore.ReservationID{1}, d)
 	gen := AppendCacheGeneration(nil, d)
-	for name, key := range map[string][]byte{"ratelimit": rl, "ratelimit 1m": rl2, "quota": qt, "quota month": qm, "generation": gen} {
+	for name, key := range map[string][]byte{
+		"ratelimit": rl, "ratelimit 1m": rl2, "quota": qt, "quota month": qm,
+		"budget": bt, "budget by consumer quota": bq, "reservation": tr, "generation": gen,
+	} {
 		if got := Slot(key); got != want {
 			t.Errorf("%s key %q in slot %d, want DigestSlot %d", name, key, got, want)
 		}
@@ -137,6 +144,7 @@ func TestDigestSlots(t *testing.T) {
 	}{
 		{statestore.Call{Kind: statestore.OpGCRA, GCRA: statestore.GCRA{Digest: d}}, int(want)},
 		{statestore.Call{Kind: statestore.OpQuota, Quota: statestore.Quota{Digest: d}}, int(want)},
+		{statestore.Call{Kind: statestore.OpBudget, Budget: statestore.Budget{Digest: d}}, int(want)},
 		{statestore.Call{Kind: statestore.OpCacheGet, Lookup: statestore.CacheLookup{Key: ck}}, -1},
 		{statestore.Call{}, -1},
 	}
@@ -153,6 +161,8 @@ func TestDigestSlots(t *testing.T) {
 		{statestore.Write{Kind: statestore.OpCacheSet, Cache: statestore.CacheStore{Key: ck}}, int(ps)},
 		{statestore.Write{Kind: statestore.OpCacheSet, Lease: statestore.CacheLease{Key: ck, Mode: statestore.LeaseTake}}, int(ps)},
 		{statestore.Write{Kind: statestore.OpCacheInvalidate, Invalidate: ck.URI}, int(DigestSlot(ck.URI))},
+		{statestore.Write{Kind: statestore.OpSettle, Settle: &statestore.Settlement{Digest: d}}, int(want)},
+		{statestore.Write{Kind: statestore.OpSettle}, -1},
 		{statestore.Write{Kind: statestore.OpGCRA}, -1},
 	}
 	for i, c := range writes {

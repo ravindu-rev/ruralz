@@ -352,8 +352,9 @@ func (x *Exchange) RouteMetrics() *emit.RouteMetrics {
 }
 
 // Store is a scriptable statestore.Store that counts round trips. With a
-// nil ConsumeFn every call is answered: Done, no error, Allowed. It is
-// safe for concurrent use.
+// nil ConsumeFn every call is answered: Done, no error, Allowed, and a
+// Token Budget Reserved, so that it settles. It is safe for concurrent
+// use.
 type Store struct {
 	mu sync.Mutex
 	// ConsumeFn answers one Consume round trip and returns how many calls
@@ -383,6 +384,8 @@ func (s *Store) Consume(_ context.Context, _ *statestore.RequestBudget, calls []
 		c.Done = true
 		c.GCRA.Allowed, c.Quota.Allowed = true, true
 		c.GCRA.Denied = -1
+		c.Budget.Allowed, c.Budget.Reserved, c.Budget.Denied = true, true, -1
+		c.Budget.Offered = time.UnixMilli(1).UTC()
 	}
 	return len(calls)
 }

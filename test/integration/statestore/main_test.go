@@ -15,7 +15,11 @@
 // Store Policy type, the required State Store scenarios and the State
 // client behaviors a Node shows
 // (docs/architecture/11-scalability-and-distributed-state.md "State client
-// and RZ-STS error codes").
+// and RZ-STS error codes"). It calls the Token Budget operations of the
+// drivers in process: the redis driver of each kind and the memory driver
+// answer one history alike, and streams that run side by side stay within
+// the overshoot bound (docs/architecture/06-ai-llm-gateway.md "Overshoot
+// bound").
 package statestore
 
 import (

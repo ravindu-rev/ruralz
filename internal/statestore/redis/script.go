@@ -30,9 +30,11 @@ const (
 	opRefresh    = "f"
 	opEndStale   = "x"
 	opInvalidate = "i"
+	opSettle     = "t"
 	kindGCRA     = "g"
 	kindQuota    = "q"
 	kindPlugin   = "p"
+	kindBudget   = "b"
 )
 
 // Modes of the generation step (opGeneration, ARGV[2]).
@@ -47,8 +49,9 @@ const (
 	genCheck = "v"
 )
 
-// skewPrefix starts the error reply of a Quota call whose window neither
-// Node candidate matches, followed by the call's 1-based index.
+// skewPrefix starts the error reply of a Quota or Token Budget call whose
+// window neither Node candidate matches, followed by the call's 1-based
+// index and, for a budget, a space and its limit's.
 const skewPrefix = "RZSKEW "
 
 // scriptSHA returns the hex SHA-1 of the library, its EVALSHA name.

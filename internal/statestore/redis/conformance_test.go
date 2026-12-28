@@ -118,6 +118,10 @@ func inspectKey(k statestoretest.Key) (key, field string) {
 		return string(keys.AppendRateLimit(nil, k.Policy, k.Limit, k.Digest)), ""
 	case statestoretest.KeyQuota:
 		return string(keys.AppendQuotaCounter(nil, k.Name, k.Window, k.Month, k.WindowStart, k.Digest)), ""
+	case statestoretest.KeyBudget:
+		return string(keys.AppendBudgetCounter(nil, k.Counter, k.WindowStart, k.Digest)), ""
+	case statestoretest.KeyReservation:
+		return string(keys.AppendReservation(nil, k.ID, k.Digest)), ""
 	case statestoretest.KeyCacheGeneration:
 		return string(keys.AppendCacheGeneration(nil, k.Cache.URI)), ""
 	case statestoretest.KeyCachePartition:

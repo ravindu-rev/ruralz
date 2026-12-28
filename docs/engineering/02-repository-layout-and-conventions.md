@@ -72,8 +72,8 @@ github.com/ravindu-rev/ruralz
 │   ├── cli/                     root, command, completion, adminclient, openapi, export, audit; one package per noun
 │   ├── config/                  diag, tree, hub, revision, stages loader to canonical, pipeline
 │   ├── expr/, cel/              CEL contracts (stdlib only) and the cel-go implementation
-│   ├── ai/                      what the AI gateway shares with the CLI and Ruralz Control: usage, prices, providers,
-│   │                            the rules of MCP on tool schemas
+│   ├── ai/                      what the AI gateway shares with the CLI and Ruralz Control: usage, token estimates,
+│   │                            prices, providers, the rules of MCP on tool schemas
 │   ├── filter/                  Filter SPI; built-in Filters, one package per Policy type; builtin
 │   ├── pluginhost/              wazero host, Host Functions, Capability gate, harness
 │   ├── kube/                    Kubernetes API client: EndpointSlices, CRD objects, Secrets, token issuers
@@ -197,7 +197,7 @@ L2    config/{schemaidx,registry,profile}    identity    filter/auth    filter/a
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/{snapshot,rollout}
       signed    controlstore
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
-      telemetry/catalog    ai{,/price,/provider,/mcpschema}
+      telemetry/catalog    ai{,/estimate,/price,/provider,/mcpschema}
       ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition
       serviceaccount    pkg/config/v1alpha1    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
@@ -339,6 +339,7 @@ formatters:
 | `github.com/wundergraph` and `github.com/coder/websocket` outside `test/study/graphql`; `github.com/99designs/gqlgen`, `github.com/movio/bramble` and `github.com/graphql-go/graphql` anywhere | The GraphQL study | Until Ruralz's `internal/` GraphQL interface exists ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)) |
 | `github.com/go-git` outside `internal/control/gitops` and `internal/testkit/gitserver`; `github.com/ProtonMail/go-crypto` outside `internal/control/gitsig`; `golang.org/x/crypto` outside `internal/testkit/gitserver` and the tests of `internal/control/gitsig` | Those packages | S7 wrapping of Ruralz Control's Git source, its commit signature checks and the tests' Git server; no Ruralz package of a binary imports `golang.org/x/crypto` itself (G3) |
 | `connectrpc.com/connect` outside `internal/controlstream`, the generated `internal/gen/proto` and `test/study/grpc` | The Control Stream client and server of `internal/controlstream` | S7 wrapping of the Control Stream's RPC library ([ADR-0007](../adr/0007-control-stream-protocol.md)); `cmd/ruralz` links no connect ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)); gRPC ingress, Planned (M3: gRPC and GraphQL), confines it to its own packages too |
+| `github.com/tiktoken-go` outside `internal/ai/estimate` | `internal/ai/estimate` | S7 wrapping; token counts serve only estimates and the streaming guard, never a charge ([ADR-0014](../adr/0014-ai-api-surface.md)) |
 | `golang.org/x/sys` outside `internal/gateway/reuseport`, `internal/gateway/handover`, `internal/testkit/proc`; `golang.org/x/net` outside `test/conformance/protocol` | Standard library | Socket steering, peer credentials, test namespaces; the HTTP/2 `Framer` in tests |
 | `k8s.io/` outside `internal/kube` and `test/integration/chart` | `internal/kube` | S7 wrapping; the Helm chart's suite decodes what it renders into the Kubernetes API types |
 | `github.com/testcontainers` outside tests and the launchers `internal/statestore/statestoretest/redisserver` and `internal/testkit/ociregistry` | Those launchers | Test tooling, never linked |

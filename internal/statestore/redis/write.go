@@ -34,12 +34,12 @@ func ceilMs(d time.Duration) int64 {
 // ever written without a TTL.
 func entryTTL(d time.Duration) int64 { return min(max(ceilMs(d), 1), maxPartitionTTLMs) }
 
-// Write steps. A refund, an invalidation or a lease take is one command
-// (stepOne); a store, refresh or end-stale is two, the generation step on
-// the URI's generation key and, only when it applied, the partition step
-// on the partition's shard (statestore.CacheStore): the two keys hash to
-// different Redis Cluster slots, so one script cannot hold both. stepDone
-// marks a write with nothing left to send.
+// Write steps. A refund, a settlement, an invalidation or a lease take is
+// one command (stepOne); a store, refresh or end-stale is two, the
+// generation step on the URI's generation key and, only when it applied,
+// the partition step on the partition's shard (statestore.CacheStore): the
+// two keys hash to different Redis Cluster slots, so one script cannot hold
+// both. stepDone marks a write with nothing left to send.
 const (
 	stepDone uint8 = iota
 	stepOne
@@ -53,17 +53,17 @@ func twoStep(w *statestore.Write) bool {
 	return w.Kind == statestore.OpCacheSet && w.Lease.Mode != statestore.LeaseTake
 }
 
-// Write sends one post-commit batch: refunds, cache stores, lease takes,
-// refreshes and ends, and invalidations, as one pipelined round trip, then
-// a second one for the partition steps of the two-step writes whose
-// generation step applied. A write whose timeout is 0 or whose context
-// ended is not attempted (RZ-STS-004), one to a shard whose breaker is
-// open is skipped (RZ-STS-003) without a call; the per-request deadline
-// does not apply. Both round trips together wait at most the smallest of
-// the attempted writes' timeouts; a partition step with no time left is
-// not attempted. Each round trip is labeled with its write's op, or
-// pipeline when it carried several commands; a write counts once in
-// ruralz_state_ops_total.
+// Write sends one post-commit batch: refunds, Token Budget settlements,
+// cache stores, lease takes, refreshes and ends, invalidations and Plugin
+// increments, as one pipelined round trip, then a second one for the
+// partition steps of the two-step writes whose generation step applied. A
+// write whose timeout is 0 or whose context ended is not attempted
+// (RZ-STS-004), one to a shard whose breaker is open is skipped
+// (RZ-STS-003) without a call; the per-request deadline does not apply.
+// Both round trips together wait at most the smallest of the attempted
+// writes' timeouts; a partition step with no time left is not attempted.
+// Each round trip is labeled with its write's op, or pipeline when it
+// carried several commands; a write counts once in ruralz_state_ops_total.
 func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 	var sbuf [64]uint8
 	steps := sbuf[:0]
@@ -240,8 +240,8 @@ func (d *Driver) stepShard(w *statestore.Write, st uint8) (sh *shard, script, ok
 }
 
 // writeShard returns the shard of w's keys and whether a script writes
-// it; ok is false for a write of an unknown kind or lease mode, or a
-// refund of negative units.
+// it; ok is false for a write of an unknown kind or lease mode, a refund
+// of negative units, or a settlement no reservation can have.
 func (d *Driver) writeShard(w *statestore.Write) (sh *shard, script, ok bool) {
 	slot := keys.WriteSlot(w)
 	if slot < 0 {
@@ -251,6 +251,9 @@ func (d *Driver) writeShard(w *statestore.Write) (sh *shard, script, ok bool) {
 		return nil, false, false
 	}
 	if w.Kind == statestore.OpPluginIncr && w.Plugin.TTL < time.Millisecond {
+		return nil, false, false
+	}
+	if w.Kind == statestore.OpSettle && !w.Settle.Valid() {
 		return nil, false, false
 	}
 	script = true
@@ -340,6 +343,20 @@ func (d *Driver) encodeWrite(tr *trip, k int, w *statestore.Write) {
 		tr.key(string(keys.AppendQuotaCounter(qb[:0], r.Name, r.Window, r.Month, r.WindowStart, r.Digest)))
 		tr.arg(opRefund)
 		tr.arg(strconv.FormatInt(units, 10))
+	case statestore.OpSettle:
+		// The reservation's record names, of each counter's two candidate
+		// windows, the one it charged.
+		s := w.Settle
+		var rb [keys.ReservationLen]byte
+		tr.cmd(k, "EVALSHA", d.sha, strconv.Itoa(1+2*len(s.Charges)))
+		tr.key(string(keys.AppendReservation(rb[:0], s.ID, s.Digest)))
+		for i := range s.Charges {
+			tr.counterKeys(s.Charges[i].BudgetCounter, s.Offered.UnixMilli(), s.Digest)
+		}
+		tr.arg(opSettle)
+		for i := range s.Charges {
+			tr.arg(strconv.FormatInt(s.Charges[i].Amount, 10))
+		}
 	case statestore.OpCacheInvalidate:
 		var tb [keys.TokenLen]byte
 		tr.cmd(k, "EVALSHA", d.sha, "1")

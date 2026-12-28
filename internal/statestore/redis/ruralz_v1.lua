@@ -16,7 +16,15 @@
 --      from the Node's two candidates, each an epoch-aligned window or a
 --      UTC calendar month given as its start and end; p adds a Plugin
 --      increment to a guest key's integer, the key taking the given TTL
---      when it has no expiry, and returns the new value as text
+--      when it has no expiry, and returns the new value as text; b
+--      reserves the amounts of one Token Budget on its counters, windows
+--      picked as q's are, if every counter covers its amount, and leaves a
+--      record of the reservation. The script's budgets reserve together,
+--      after its last call allowed, or not at all
+--   t  settles a Token Budget reservation once: moves each counter its
+--      record names by the difference between the charge and the amount
+--      reserved, within 0 and MAX_COUNT, and deletes the record; a counter
+--      that expired stays gone
 --   r  returns a reservation's units, never below 0 and never creating a
 --      key
 --   n  the generation step of a Response Cache store, refresh or
@@ -52,6 +60,12 @@ local MAX_PARTITION_TTL = 90000000
 local TOKEN = 32
 local GENERATION_TTL = '93600000'
 
+-- A Token Budget counter holds at most 2^53 - 1, up to which numbers are
+-- exact; the record of a reservation lives as long as its counters, at most
+-- 24 h.
+local MAX_COUNT = 9007199254740991
+local RESERVATION_TTL = 86400000
+
 local function int(n)
   return string.format('%.0f', n)
 end
@@ -63,6 +77,19 @@ end
 -- tokenok reports a generation token: 32 lowercase hex characters.
 local function tokenok(t)
   return t ~= nil and string.len(t) == TOKEN and not string.find(t, '[^0-9a-f]')
+end
+
+-- count returns the number of a Token Budget counter, amount or charge: a
+-- whole number of at most MAX_COUNT, written as INCRBY takes it; nil for
+-- any other text.
+local function count(v)
+  if v == '0' or string.find(v, '^[1-9]%d*$') then
+    local n = tonumber(v)
+    if n <= MAX_COUNT then
+      return n
+    end
+  end
+  return nil
 end
 
 -- drop returns the variant order without variant v.
@@ -100,6 +127,10 @@ if op == 'c' then
   end
   local a = 3
   local k = 1
+  -- What the budgets reserve once every call allowed, nil without one:
+  -- their records, the record keys taken, their additions, and the sum of
+  -- those additions per counter.
+  local records, taken, adds, pending
   for c = 1, calls do
     local kind = ARGV[a]
     if kind == 'g' then
@@ -221,8 +252,94 @@ if op == 'c' then
         redis.call('PEXPIREAT', key, int(we + (we - ws)))
       end
       out[#out + 1] = {1, used, ws}
+    elseif kind == 'b' then
+      -- A counter covers its amount when its count plus the amount stays
+      -- within the limit, and always covers 0. A new counter expires a
+      -- window after its window closes.
+      local n = tonumber(ARGV[a + 1])
+      if not n or n < 1 or n ~= math.floor(n) then
+        return bad('budget')
+      end
+      a = a + 2
+      if not records then
+        records, taken, adds, pending = {}, {}, {}, {}
+      end
+      local record = {key = KEYS[k], value = '', dies = 0}
+      if taken[record.key] or redis.call('EXISTS', record.key) == 1 then
+        return bad('reservation')
+      end
+      taken[record.key] = true
+      records[#records + 1] = record
+      k = k + 1
+      local r = {1}
+      for i = 1, n do
+        local limit = tonumber(ARGV[a])
+        local amount = tonumber(ARGV[a + 1])
+        local sa = tonumber(ARGV[a + 2])
+        local ea = tonumber(ARGV[a + 3])
+        local sb = tonumber(ARGV[a + 4])
+        local eb = tonumber(ARGV[a + 5])
+        if not limit or not amount or not sa or not ea or not sb or not eb or limit < 0 or limit > MAX_COUNT or
+            amount < 0 or amount ~= math.floor(amount) or ea <= sa or eb <= sb then
+          return bad('budget')
+        end
+        a = a + 6
+        local side, key, ws, we
+        if sa <= now_ms and now_ms < ea then
+          side, key, ws, we = 'a', KEYS[k], sa, ea
+        elseif sb <= now_ms and now_ms < eb then
+          side, key, ws, we = 'b', KEYS[k + 1], sb, eb
+        else
+          return redis.error_reply('RZSKEW ' .. c .. ' ' .. i)
+        end
+        k = k + 2
+        local used = 0
+        local v = redis.call('GET', key)
+        if v then
+          used = count(v)
+          if not used then
+            return bad('counter')
+          end
+        end
+        local dies = we + (we - ws)
+        adds[#adds + 1] = {key = key, amount = amount, dies = dies, fresh = not v and not pending[key]}
+        local before = pending[key] or 0
+        used = used + before
+        pending[key] = before + amount
+        if amount > 0 and used + amount > limit then
+          r[1] = 0
+        end
+        r[#r + 1] = used
+        r[#r + 1] = ws
+        record.value = record.value .. side .. int(amount)
+        if dies > record.dies then
+          record.dies = dies
+        end
+      end
+      out[#out + 1] = r
+      if r[1] == 0 then
+        return out
+      end
     else
       return bad('kind')
+    end
+  end
+  if not records then
+    return out
+  end
+  -- A record is the first write of a budget, so a server out of memory
+  -- refuses it before any counter moved.
+  for i = 1, #records do
+    local ttl = records[i].dies - now_ms
+    if ttl > RESERVATION_TTL then
+      ttl = RESERVATION_TTL
+    end
+    redis.call('SET', records[i].key, records[i].value, 'PX', int(ttl))
+  end
+  for i = 1, #adds do
+    redis.call('INCRBY', adds[i].key, int(adds[i].amount))
+    if adds[i].fresh then
+      redis.call('PEXPIREAT', adds[i].key, int(adds[i].dies))
     end
   end
   return out
@@ -248,6 +365,55 @@ if op == 'r' then
     units = n
   end
   redis.call('DECRBY', KEYS[1], int(units))
+  return 1
+end
+
+if op == 't' then
+  local record = redis.call('GET', KEYS[1])
+  if not record then
+    return 0
+  end
+  local n = 0
+  local moved = {}
+  local moves = {}
+  for side, amount in string.gmatch(record, '([ab])(%d+)') do
+    n = n + 1
+    local held = count(amount)
+    local charge = count(ARGV[n + 1] or '')
+    if not held or not charge then
+      return bad('settlement')
+    end
+    local key = KEYS[2 * n]
+    if side == 'b' then
+      key = KEYS[2 * n + 1]
+    end
+    local v = redis.call('GET', key)
+    if v then
+      local used = count(v)
+      if not used then
+        return bad('counter')
+      end
+      local to = used + (charge - held)
+      if to < 0 then
+        to = 0
+      elseif to > MAX_COUNT then
+        to = MAX_COUNT
+      end
+      if to ~= used then
+        moved[#moved + 1] = key
+        moves[#moves + 1] = int(to - used)
+      end
+    end
+  end
+  if n == 0 or n ~= #ARGV - 1 then
+    return bad('settlement')
+  end
+  -- The deletion comes first: a server out of memory runs it, and a script
+  -- that wrote may go on.
+  redis.call('DEL', KEYS[1])
+  for i = 1, #moved do
+    redis.call('INCRBY', moved[i], moves[i])
+  end
   return 1
 end
 

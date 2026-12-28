@@ -95,17 +95,28 @@ func (l Limits) withDefaults() Limits {
 // ItemOverhead returns the fixed retained memory of one queued write: the
 // statestore.Write the queue holds and its slot in the class ring, read
 // as Go type sizes with reflect.
-func ItemOverhead() int64 {
-	n := reflect.TypeOf((*statestore.Write)(nil)).Elem().Size() + reflect.TypeOf((*item)(nil)).Elem().Size()
-	return int64(n) //nolint:gosec // G115: two Go type sizes, far below 2^63
+func ItemOverhead() int64 { return sizeOf[statestore.Write]() + sizeOf[item]() }
+
+// sizeOf returns the Go type size of T.
+func sizeOf[T any]() int64 {
+	return int64(reflect.TypeFor[T]().Size()) //nolint:gosec // G115: a Go type size, far below 2^63
 }
 
 // Size returns the retained memory w counts against its class's byte cap
 // ("Post-commit write queue"): ItemOverhead plus the bytes its key and
-// payload hold, a refund's Quota name, a store's Vary names and entry, and
-// a lease's entry. Byte slices count by capacity, the memory they keep.
+// payload hold, a refund's Quota name, a settlement with its charges and
+// their counters' names, a store's Vary names and entry, a lease's entry,
+// and a Plugin's key. Slices count by capacity, the memory they keep.
 func Size(w *statestore.Write) int64 {
-	return ItemOverhead() + int64(len(w.Refund.Name)+len(w.Cache.Names)+cap(w.Cache.Entry)+cap(w.Lease.Entry))
+	n := ItemOverhead() + int64(len(w.Refund.Name)+len(w.Cache.Names)+cap(w.Cache.Entry)+cap(w.Lease.Entry)+len(w.Plugin.Key))
+	if s := w.Settle; s != nil {
+		n += sizeOf[statestore.Settlement]() + int64(cap(s.Charges))*sizeOf[statestore.BudgetCharge]()
+		for i := range s.Charges {
+			c := &s.Charges[i]
+			n += int64(len(c.Quota) + len(c.Policy) + len(c.Unit))
+		}
+	}
+	return n
 }
 
 // Target is the State Store a Binding's writes go to.

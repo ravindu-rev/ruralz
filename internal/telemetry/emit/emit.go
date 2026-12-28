@@ -234,8 +234,8 @@ const (
 
 // State Store op labels, in catalog.Ops() order: gcra, quota, cache_get,
 // script_multi, pipeline, cache_set, cache_invalidate, refund, plugin_get,
-// plugin_incr. They index StateMetrics; statestore.OpKind.Label and
-// RoundTrip.Label map onto them.
+// plugin_incr, budget, settle. They index StateMetrics;
+// statestore.OpKind.Label and RoundTrip.Label map onto them.
 const (
 	StateOpGCRA = iota
 	StateOpQuota
@@ -247,6 +247,8 @@ const (
 	StateOpRefund
 	StateOpPluginGet
 	StateOpPluginIncr
+	StateOpBudget
+	StateOpSettle
 	NumStateOps
 )
 
@@ -270,12 +272,13 @@ const (
 )
 
 // Post-commit write kinds, in catalog.WriteKinds() order: refund,
-// cache_set, cache_invalidate, plugin_incr.
+// cache_set, cache_invalidate, plugin_incr, settle.
 const (
 	WriteRefund = iota
 	WriteCacheSet
 	WriteCacheInvalidate
 	WritePluginIncr
+	WriteSettle
 	NumWriteKinds
 )
 

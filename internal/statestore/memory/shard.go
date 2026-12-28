@@ -46,11 +46,15 @@ type rlKey struct {
 	digest   statestore.Digest
 }
 
-// qtKey locates one Quota counter:
-// rz:qt:<name>:<window>:<window start>:{<digest>}, <window> being month
-// for a calendar month (window 0).
+// qtKey locates one Quota or Token Budget counter:
+// rz:qt:<name>:<window>:<window start>:{<digest>} for a Consumer quota,
+// rz:tb:<policy>:<unit>:<window>:<window start>:{<digest>} for an entry of
+// a Token Budget's config.limits, <window> being month for a calendar
+// month (window 0).
 type qtKey struct {
 	name   string
+	policy string
+	unit   string
 	window time.Duration
 	month  bool
 	start  int64 // Unix ms
@@ -63,7 +67,7 @@ type tatEntry struct {
 	exp int64
 }
 
-// countEntry is a stored integer: a Quota count.
+// countEntry is a stored integer: a Quota or Token Budget count.
 type countEntry struct {
 	n   int64
 	exp int64
@@ -126,6 +130,7 @@ type shard struct {
 	mu    sync.Mutex
 	rl    map[rlKey]tatEntry
 	qt    map[qtKey]countEntry
+	tr    map[trKey]reservation
 	gen   map[statestore.Digest]genEntry
 	part  map[statestore.CacheKey]*partition
 	lease map[statestore.CacheKey]leaseEntry
@@ -143,6 +148,7 @@ type shard struct {
 func (s *shard) init() {
 	s.rl = map[rlKey]tatEntry{}
 	s.qt = map[qtKey]countEntry{}
+	s.tr = map[trKey]reservation{}
 	s.gen = map[statestore.Digest]genEntry{}
 	s.part = map[statestore.CacheKey]*partition{}
 	s.lease = map[statestore.CacheKey]leaseEntry{}
@@ -156,7 +162,7 @@ func (s *shard) track(exp int64) { s.next = min(s.next, exp) }
 
 // keys returns the number of keys held, expired ones included.
 func (s *shard) keys() int {
-	return len(s.rl) + len(s.qt) + len(s.gen) + len(s.part) + len(s.lease) + len(s.plugin)
+	return len(s.rl) + len(s.qt) + len(s.tr) + len(s.gen) + len(s.part) + len(s.lease) + len(s.plugin)
 }
 
 // reclaim deletes every expired key, recomputes s.next from the keys
@@ -176,6 +182,13 @@ func (s *shard) reclaim(nowMs int64) int64 {
 			delete(s.qt, k)
 		} else {
 			next = min(next, e.exp)
+		}
+	}
+	for k, r := range s.tr {
+		if expired(r.exp, nowMs) {
+			delete(s.tr, k)
+		} else {
+			next = min(next, r.exp)
 		}
 	}
 	for k, e := range s.gen {

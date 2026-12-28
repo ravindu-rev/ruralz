@@ -3,17 +3,19 @@
 
 // Package postcommit is the bounded post-commit write queue of a Node
 // (docs/architecture/11-scalability-and-distributed-state.md "Post-commit
-// write queue"; foundation pack section 8.7 rule 4): Quota refunds, Response
-// Cache stores, lease writes and invalidations that Filters hand off after
-// commit, written by a fixed pool of writers so they never delay a response.
+// write queue"; foundation pack section 8.7 rule 4): Quota refunds, Token
+// Budget settlements, Response Cache stores, lease writes and
+// invalidations, and Plugin increments that Filters hand off after commit,
+// written by a fixed pool of writers so they never delay a response.
 //
 // # Classes
 //
 // The queue holds four classes, each capped in items and in bytes of
 // retained memory, so a full class drops only its own writes. A write's
 // bytes (Size) are a fixed overhead, the Go type sizes of the write and
-// its queue slot (ItemOverhead), plus its key and payload bytes; the
-// invalidation class's byte cap therefore binds before its item cap:
+// its queue slot (ItemOverhead), plus its key and payload bytes; the byte
+// caps of settle, invalidate and plugin therefore bind before their item
+// caps:
 //
 //	class        items    bytes   turn            on a failed write
 //	settle       32,000   16 MiB  first           kept failed (over-charge)

@@ -3,7 +3,8 @@
 
 // Package ai holds what every part of the AI gateway shares about one call
 // of a provider: the usage the provider reported for it
-// (docs/architecture/06-ai-llm-gateway.md "Cost tracking and attribution").
+// (docs/architecture/06-ai-llm-gateway.md "Cost tracking and attribution")
+// and what a Token Budget is charged for it ("Settlement").
 package ai
 
 // Usage is what a provider reported that one call used, whatever names its

@@ -125,6 +125,9 @@ func (d *Driver) gcra(s *shard, g *statestore.GCRA, now instant) bool {
 	return true
 }
 
+// inWindow reports whether window w holds ms.
+func inWindow(w statestore.QuotaWindow, ms int64) bool { return w.Start <= ms && ms < w.End }
+
 // quotaKey returns the counter key of q's window starting at start: a
 // calendar month carries no window length.
 func quotaKey(name string, window time.Duration, month bool, start int64, d statestore.Digest) qtKey {
@@ -149,9 +152,9 @@ func (d *Driver) reserve(s *shard, q *statestore.Quota, now instant, nodeMs int6
 	a, b := statestore.QuotaCandidates(nodeMs, q.Window, q.Month)
 	var win statestore.QuotaWindow
 	switch {
-	case a.Start <= now.ms && now.ms < a.End:
+	case inWindow(a, now.ms):
 		win = a
-	case b.Start <= now.ms && now.ms < b.End:
+	case inWindow(b, now.ms):
 		win = b
 	default:
 		return false, true

@@ -118,11 +118,20 @@
 // Consume merges the longest prefix of calls sharing a hash slot into one
 // EVALSHA of the ruralz_v1.lua library (script_multi when longer than one).
 // Read pipelines a GET of the generation key and an HMGET of the partition
-// per lookup. Write pipelines one EVALSHA per refund, store, refresh,
-// end-stale and invalidation, and SET NX PX 5000 per revalidation lease
-// take. GCRA and Quota outcomes come from the TATs, counts and window the
+// per lookup. Write pipelines one EVALSHA per refund, Token Budget
+// settlement, store, refresh, end-stale, invalidation and Plugin
+// increment, and SET NX PX 5000 per revalidation lease take. GCRA, Quota
+// and Token Budget outcomes come from the TATs, counts and windows the
 // script returns and the server's TIME, with the arithmetic of the memory
 // driver, so both drivers decide identically.
+//
+// The Token Budgets of one script reserve together or not at all, and
+// each leaves a record, rz:tr:<id>:{<digest>}, of what it added to which
+// of the Node's two candidate windows. Its settlement names the record and
+// moves the counters by the difference, once: the script deletes the
+// record. A call whose reply was lost may have reserved, so its Budget
+// keeps the candidates it offered (statestore.Budget.Offered) and a
+// release is exact either way.
 //
 // # Scripts
 //

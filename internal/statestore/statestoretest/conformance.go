@@ -83,6 +83,11 @@ const (
 	KeyCachePartition
 	// KeyCacheLease is a partition lease: Value is the decimal token.
 	KeyCacheLease
+	// KeyBudget is a Token Budget counter: Value is the decimal count.
+	KeyBudget
+	// KeyReservation is the record of a Token Budget reservation: Value is
+	// the driver's own.
+	KeyReservation
 )
 
 // Key names one stored key in driver-neutral terms.
@@ -99,6 +104,10 @@ type Key struct {
 	Digest      statestore.Digest
 	// Cache names the cache keys (Cache.URI alone for a generation).
 	Cache statestore.CacheKey
+	// Counter, WindowStart and Digest name a KeyBudget; ID and Digest name a
+	// KeyReservation.
+	Counter statestore.BudgetCounter
+	ID      statestore.ReservationID
 }
 
 // Stored is one key's value and remaining time to live (PTTL).
@@ -171,6 +180,9 @@ type suite struct {
 	// unit is the case time unit: 1 with a fake clock, 10 against real
 	// time, so scheduling noise stays far below every interval.
 	unit time.Duration
+	// skew is how far ahead of the store's time the Node clock is that
+	// checkScript gives the model.
+	skew time.Duration
 }
 
 func newSuite(t *testing.T, h Harness, o OpenOptions) *suite {
@@ -520,6 +532,13 @@ func needInspect(h Harness) string {
 	return ""
 }
 
+func needDigestSlot(h Harness) string {
+	if h.DigestSlot == nil {
+		return "harness has no DigestSlot"
+	}
+	return ""
+}
+
 func needSkew(h Harness) string {
 	if h.SkewNode == nil {
 		return "harness cannot skew the Node clock"
@@ -532,6 +551,7 @@ func conformanceCases() []conformanceCase {
 	cs = append(cs, gcraCases()...)
 	cs = append(cs, quotaCases()...)
 	cs = append(cs, consumeCases()...)
+	cs = append(cs, budgetCases()...)
 	cs = append(cs, cacheCases()...)
 	cs = append(cs, pluginCases()...)
 	return cs
@@ -1086,12 +1106,7 @@ func quotaWindowCases() []conformanceCase {
 			}
 			s.ttlNear("quota key", st.TTL, q.WindowStart.Add(48*time.Hour).Sub(q.ServerNow), q.ServerNow)
 		}},
-		{name: "quota/skew", skip: func(h Harness) string {
-			if h.SkewNode == nil {
-				return "harness cannot skew the Node clock"
-			}
-			return ""
-		}, run: func(s *suite) {
+		{name: "quota/skew", skip: needSkew, run: func(s *suite) {
 			// Node clock 0.6 of a window ahead near the end of the server
 			// window: RZ-STS-002; 0.4 ahead: the server's window. The 0.6
 			// call must reach the store before its window ends.
@@ -1175,12 +1190,7 @@ func consumeCases() []conformanceCase {
 				s.t.Fatalf("quota used %d after the skipped call, want 1", got.Used)
 			}
 		}},
-		{name: "consume/other-slot", skip: func(h Harness) string {
-			if h.DigestSlot == nil {
-				return "harness has no DigestSlot"
-			}
-			return ""
-		}, run: func(s *suite) {
+		{name: "consume/other-slot", skip: needDigestSlot, run: func(s *suite) {
 			// [GCRA k1, Quota k2] in different slots: two single trips.
 			d1 := s.digest("k1")
 			var d2 statestore.Digest

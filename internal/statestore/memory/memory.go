@@ -3,20 +3,21 @@
 
 // Package memory is the memory State Store driver
 // (docs/architecture/11-scalability-and-distributed-state.md): TATs, Quota
-// counters, Response Cache generations, partitions and leases held in the
-// Node with the semantics of the ruralz_v1.lua library, the same float64
-// arithmetic and 2026 epoch, and the injected clock as the server's TIME,
-// so a differential test against the redis driver gets identical decisions
-// and TATs for identical inputs.
+// and Token Budget counters, reservations, Response Cache generations,
+// partitions and leases held in the Node with the semantics of the
+// ruralz_v1.lua library, the same float64 arithmetic and 2026 epoch, and
+// the injected clock as the server's TIME, so a differential test against
+// the redis driver gets identical decisions, counts and TATs for identical
+// inputs.
 //
 // State lives in 256 mutex-guarded shards selected by the Redis Cluster
 // hash slot of each key's tag, so every limit of one call and every call
 // of one merged script (script_multi) runs under one lock, atomically.
 // Maps are keyed by comparable structs, so no key string is built. Bounds:
-// 1,048,576 counter, lease and cache keys and 64 MiB of cache entry bytes;
-// a full shard refuses new keys with RZ-STS-002, like a noeviction server
-// refusing writes. One sweeper goroutine, stopped by Close, reclaims
-// expired keys within 10 s of expiry.
+// 1,048,576 counter, reservation, lease and cache keys and 64 MiB of cache
+// entry bytes; a full shard refuses new keys with RZ-STS-002, like a
+// noeviction server refusing writes. One sweeper goroutine, stopped by
+// Close, reclaims expired keys within 10 s of expiry.
 //
 // memory never reports breaker, in-flight or timeout failures and its time
 // stays gateway-added (RoundTrips is false): calls count in
@@ -45,7 +46,7 @@ import (
 const (
 	// DefaultShards is the number of mutex-guarded shards.
 	DefaultShards = 256
-	// DefaultMaxEntries bounds counter, lease and cache keys.
+	// DefaultMaxEntries bounds counter, reservation, lease and cache keys.
 	DefaultMaxEntries = 1 << 20
 	// DefaultMaxCacheBytes bounds cache entry bytes; it is also the
 	// memory reading's maxmemory (policy noeviction).
@@ -69,10 +70,10 @@ type Options struct {
 	MaxCacheBytes int64
 	// SweepInterval is the sweeper period (DefaultSweepInterval).
 	SweepInterval time.Duration
-	// ServerClock plays the server's TIME: GCRA and Quota decisions, key
-	// expiry and generation values read it. Nil means Deps.Clock, the
-	// production setting; a differential test sets it apart from the Node
-	// clock that picks Quota window candidates.
+	// ServerClock plays the server's TIME: GCRA, Quota and Token Budget
+	// decisions, key expiry and generation values read it. Nil means
+	// Deps.Clock, the production setting; a differential test sets it apart
+	// from the Node clock that picks the candidate windows.
 	ServerClock clock.Clock
 }
 
@@ -273,6 +274,9 @@ func (d *Driver) Consume(ctx context.Context, rb *statestore.RequestBudget, call
 	for _, c := range group {
 		c.Done, c.Err, c.Elapsed, c.Batch, c.Trip = false, nil, 0, batch, trip
 		timeout = min(timeout, c.Timeout)
+		if c.Kind == statestore.OpBudget {
+			c.Budget.Reset()
+		}
 	}
 	stripe := stripeOf(rb)
 	if slot < 0 {
@@ -294,56 +298,67 @@ func (d *Driver) Consume(ctx context.Context, rb *statestore.RequestBudget, call
 		nodeMs = d.node.Now().UnixMilli()
 	}
 	sh := d.shardOf(slot)
-	failed, skewed := false, -1
 	sh.mu.Lock()
-	for i, c := range group {
-		var ok, allowed bool
-		switch c.Kind {
-		case statestore.OpGCRA:
-			ok = d.gcra(sh, &c.GCRA, now)
-			allowed = c.GCRA.Allowed
-		case statestore.OpPluginIncr:
-			ok = d.pluginIncr(sh, &c.Plugin, now)
-			allowed = true
-		default: // statestore.OpQuota: SlotOf is -1 for every other kind
-			var skew bool
-			ok, skew = d.reserve(sh, &c.Quota, now, nodeMs)
-			if skew {
-				skewed = i
-			}
-			allowed = c.Quota.Allowed
-		}
-		if !ok {
-			failed = true
-			break
-		}
-		c.Done = true
-		if !allowed {
-			break
-		}
-	}
+	ok, skewed := d.script(sh, group, now, nodeMs)
 	sh.mu.Unlock()
 	res := statestore.ResultOK
-	if failed {
+	if !ok {
 		res = statestore.ResultError
 		for _, c := range group {
 			c.Done, c.Err = false, statestore.ErrFailed
+			if c.Kind == statestore.OpBudget {
+				c.Budget.Reset()
+			}
 		}
 	}
 	d.count(stripe, trip.Label(first.Kind), res)
 	for _, c := range group {
 		d.countOps(stripe, c.Kind.Label(), 1)
 	}
-	if skewed >= 0 && d.skewLog.allow(d.node.Now()) {
-		q := &group[skewed].Quota
-		window := q.Window.String()
-		if q.Month {
-			window = "month"
-		}
+	if skewed != nil && d.skewLog.allow(d.node.Now()) {
 		d.logger.WarnContext(ctx, "state store clock skew beyond half a quota window; call failed",
-			catalog.KeyCode, statestore.ErrFailed.Code(), "quota", q.Name, "window", window)
+			append([]any{catalog.KeyCode, statestore.ErrFailed.Code()}, skewed.LogAttrs()...)...)
 	}
 	return n
+}
+
+// script runs one consumptive group in order, stopping after the first
+// deny, and marks each call it ran Done; its budgets reserve once every
+// call allowed. The caller holds sh.mu. ok false is an error reply, which
+// fails the group; skewed is then the counter whose candidate windows both
+// miss the server clock, or nil for any other error.
+func (d *Driver) script(sh *shard, group []*statestore.Call, now instant, nodeMs int64) (ok bool, skewed *statestore.BudgetCounter) {
+	var h holding
+	for _, c := range group {
+		allowed := true
+		switch c.Kind {
+		case statestore.OpGCRA:
+			ok = d.gcra(sh, &c.GCRA, now)
+			allowed = c.GCRA.Allowed
+		case statestore.OpPluginIncr:
+			ok = d.pluginIncr(sh, &c.Plugin, now)
+		case statestore.OpBudget:
+			var limit int
+			if ok, limit = d.budget(sh, &h, &c.Budget, now, nodeMs); limit >= 0 {
+				skewed = &c.Budget.Limits[limit].BudgetCounter
+			}
+			allowed = c.Budget.Allowed
+		default: // statestore.OpQuota: SlotOf is -1 for every other kind
+			var skew bool
+			if ok, skew = d.reserve(sh, &c.Quota, now, nodeMs); skew {
+				skewed = &statestore.BudgetCounter{Quota: c.Quota.Name, Window: c.Quota.Window, Month: c.Quota.Month}
+			}
+			allowed = c.Quota.Allowed
+		}
+		if !ok {
+			return false, skewed
+		}
+		c.Done = true
+		if !allowed {
+			return true, nil
+		}
+	}
+	return len(h.budgets) == 0 || d.commit(sh, &h, now, nodeMs), nil
 }
 
 // Read runs Response Cache lookups and Plugin key reads as one pipelined
@@ -401,11 +416,12 @@ func lookupReads(l *statestore.CacheLookup) uint64 {
 	return 2
 }
 
-// Write applies one post-commit batch: refunds, cache stores, leases
-// (take, refresh, end-stale), invalidations and Plugin onLog increments. A write whose timeout is
-// 0 or whose context ended is not attempted (RZ-STS-004); the per-request
-// deadline does not apply. The attempted writes are one round trip,
-// labeled pipeline when there are several.
+// Write applies one post-commit batch: refunds, Token Budget settlements,
+// cache stores, leases (take, refresh, end-stale), invalidations and
+// Plugin onLog increments. A write whose timeout is 0 or whose context
+// ended is not attempted (RZ-STS-004); the per-request deadline does not
+// apply. The attempted writes are one round trip, labeled pipeline when
+// there are several.
 func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 	now := instantOf(d.server.Now())
 	attempted, label := 0, -1
@@ -423,6 +439,8 @@ func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 		switch w.Kind {
 		case statestore.OpRefund:
 			w.Applied, ok = d.refund(&w.Refund, now)
+		case statestore.OpSettle:
+			w.Applied, ok = d.settle(w.Settle, now)
 		case statestore.OpCacheSet:
 			if w.Lease.Mode != 0 {
 				w.Applied, ok = d.lease(&w.Lease, now)
