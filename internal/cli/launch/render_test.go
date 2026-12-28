@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // sharedPipeline is the pipeline of every render test: every binary's
@@ -260,6 +261,20 @@ func TestRenderEphemeralPorts(t *testing.T) {
 	}
 	if third.SameMapping(first) {
 		t.Error("SameMapping reports an added listener as the same mapping")
+	}
+}
+
+// TestRenderBundle: the render's Bundle is what the source renders to,
+// whatever the test render rewrites.
+func TestRenderBundle(t *testing.T) {
+	ws := newTestWorkspace(t)
+	src := writeTestFile(t, t.TempDir(), "bundle.yaml", testBundle)
+	rend := mustRender(t, NewRenderer(testPipeline(t), ws, Request{Source: src, EphemeralPorts: true, MemoryStateStore: true}))
+	if g := rend.Bundle.Gateway(); g.Spec.Listeners[0].Port != 8080 || g.Spec.Listeners[1].Port != 8443 || *g.Spec.StateStore.Driver != v1alpha1.StateStoreDriverRedis {
+		t.Errorf("the Bundle's Gateway is that of the test render: listeners %+v, State Store %+v", g.Spec.Listeners, g.Spec.StateStore)
+	}
+	if _, ok := rend.Bundle.Upstream("hello"); !ok {
+		t.Error("the Bundle lacks the Upstream hello")
 	}
 }
 

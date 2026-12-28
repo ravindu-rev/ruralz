@@ -121,6 +121,8 @@ type Render struct {
 	// TestDigest is the digest of the test render, the Revision ruralzd
 	// reports; equal to Revision when nothing was rewritten.
 	TestDigest revision.Digest
+	// Bundle is the unmodified rendered Bundle, that of Revision.
+	Bundle *hub.Bundle
 	// Listeners are the Gateway's listeners in Bundle order.
 	Listeners []Listener
 	// Admin is the admin port.
@@ -253,6 +255,7 @@ func (r *Renderer) Render(ctx context.Context) (*Render, error) {
 		out.secrets = ov.copies()
 		out.Warnings = ov.unused()
 	}
+	out.Bundle = res.Validated.Bundle
 	return out, nil
 }
 

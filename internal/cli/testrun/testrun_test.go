@@ -19,10 +19,17 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/restclient/resttest"
+	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // epoch is the fixed time of every invocation.
 func epoch() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) }
+
+// still returns a clock that stays at epoch: what runs on it has all the time
+// it takes, however slow the machine is.
+func still() clock.Clock { return clocktest.New(epoch()) }
 
 // result of one invocation.
 type invocation struct {
@@ -30,12 +37,23 @@ type invocation struct {
 	stdout, stderr string
 }
 
-// execute runs ruralz test run args... on goos to its end.
+// execute runs ruralz test run args... on goos to its end, as a build that
+// serves the milestone in progress runs it.
 func execute(t *testing.T, goos string, args ...string) invocation {
 	t.Helper()
+	return executeWith(t, Options{Serves: milestone.Preview().Serves}, goos, args...)
+}
+
+// executeWith is execute with the options o, on a clock that stands still
+// unless they have another.
+func executeWith(t *testing.T, o Options, goos string, args ...string) invocation {
+	t.Helper()
+	if o.Clock == nil {
+		o.Clock = still()
+	}
 	var stdout, stderr bytes.Buffer
 	sio := command.NewIO(&stdout, &stderr, nil, epoch, goos)
-	code := command.Execute(t.Context(), sio, "ruralz", Specs(Options{}), append([]string{"test", "run"}, args...))
+	code := command.Execute(t.Context(), sio, "ruralz", Specs(o), append([]string{"test", "run"}, args...))
 	return invocation{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
@@ -356,6 +374,31 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+// TestHelp checks that the help says where cases with tls go in a build that
+// sends them, and nothing of them in any other.
+func TestHelp(t *testing.T) {
+	const bundleFlag = "Launch a local ruralzd on this Bundle and send the cases to its first http listener"
+	for _, tc := range []struct {
+		name   string
+		serves func(milestone.Item) bool
+		tls    bool
+	}{
+		{"a build that serves tls", milestone.Preview().Serves, true},
+		{"a build that does not", func(milestone.Item) bool { return false }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := executeWith(t, Options{Serves: tc.serves}, "linux", "--help")
+			flag, paragraph := bundleFlag+"\n", "listener. Prints one line per case"
+			if tc.tls {
+				flag, paragraph = bundleFlag+", those with tls to its first https one\n", "listener, and those with tls on its first https one. Prints one line per"
+			}
+			if r.code != command.ExitOK || !strings.Contains(r.stdout, flag) || !strings.Contains(r.stdout, paragraph) || strings.Contains(r.stdout, "tls") != tc.tls {
+				t.Errorf("exit %d, help\n%s\nwant %q and %q", r.code, r.stdout, flag, paragraph)
+			}
+		})
+	}
+}
+
 // TestBundleEnvironmentOfControl: --bundle renders for the --env of Ruralz
 // Control where no --environments file is given: the values of that
 // Environment decide whether the Bundle is valid, before anything is
@@ -415,7 +458,7 @@ func TestSubset(t *testing.T) {
 		{"null", nil, nil, true},
 		{"type", "1", n("1"), false},
 	} {
-		if got := len(subset("json", tc.want, tc.got)) == 0; got != tc.ok {
+		if got := len(secrets(nil).subset("json", tc.want, tc.got)) == 0; got != tc.ok {
 			t.Errorf("%s: subset = %v, want %v", tc.name, got, tc.ok)
 		}
 	}

@@ -167,10 +167,10 @@ linters:
             - pkg: github.com/wundergraph
               desc: graphql-go-tools and its astjson are wrapped by internal/graphql, which every binary links, and by the engine of internal/gateway/graphql (ADR-0012)
         websocket:
-          files: ["$all", "!**/internal/gateway/websocket/**", "!**/internal/gateway/graphql/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/study/graphql/**"]
+          files: ["$all", "!**/internal/gateway/websocket/**", "!**/internal/gateway/graphql/**", "!**/internal/cli/testrun/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/study/graphql/**"]
           deny:
             - pkg: github.com/coder/websocket
-              desc: WebSocket framing is confined to the sessions of internal/gateway/websocket and the subscriptions of internal/gateway/graphql
+              desc: WebSocket framing is confined to the sessions of internal/gateway/websocket, the subscriptions of internal/gateway/graphql and the cases of internal/cli/testrun
         quic:
           files: ["$all", "!**/internal/gateway/listener/**", "!**/internal/gateway/upstream/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/integration/**"]
           deny:
@@ -300,10 +300,10 @@ linters:
             - pkg: github.com/prometheus
               desc: /metrics exposition is internal/telemetry's
         grpc:
-          files: ["$all", "!**/internal/telemetry/**", "!**/internal/testkit/otlpsink/**", "!**/test/study/grpc/**"]
+          files: ["$all", "!**/internal/telemetry/**", "!**/internal/testkit/otlpsink/**", "!**/internal/cli/testrun/*_test.go", "!**/test/study/grpc/**"]
           deny:
             - pkg: google.golang.org/grpc
-              desc: gRPC links only for OTLP export in internal/telemetry, and in the gRPC study, until M3
+              desc: gRPC links only for OTLP export in internal/telemetry, and in the gRPC study and the tests of internal/cli/testrun, until M3
         xsys:
           files: ["$all", "!**/internal/gateway/reuseport/**", "!**/internal/gateway/handover/**", "!**/internal/testkit/proc/**"]
           deny:
@@ -342,10 +342,10 @@ linters:
             - pkg: github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest
               desc: test support is imported by tests only
         secretresolver:
-          files: ["**/internal/cli/**", "**/internal/config/**", "**/internal/control/**", "**/internal/filter/**"]
+          files: ["**/internal/cli/**", "!**/internal/cli/ai/**", "**/internal/config/**", "**/internal/control/**", "**/internal/filter/**"]
           deny:
             - pkg: github.com/ravindu-rev/ruralz/internal/secret/resolver
-              desc: only ruralzd resolves secrets; others read secret.Store
+              desc: only ruralzd, and ruralz ai calibrate for the providers it measures, resolve secrets; others read secret.Store
         config:
           files: ["**/internal/config/**", "**/internal/expr/**", "**/internal/cel/**"]
           deny:

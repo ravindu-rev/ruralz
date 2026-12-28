@@ -103,6 +103,7 @@ func registry(o Options, s milestone.Serving) []command.Spec {
 	specs = append(specs, node.Specs(node.Options{Clock: o.Clock, Rand: o.Rand, Version: o.Version})...)
 	tr := o.Test
 	tr.Clock, tr.Rand, tr.Version = o.Clock, o.Rand, o.Version
+	tr.Serves = s.Serves
 	specs = append(specs, testrun.Specs(tr)...)
 	po := o.Plugin
 	po.Clock, po.Serves = o.Clock, s.Serves

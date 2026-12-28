@@ -144,7 +144,7 @@ func runBundle(t *testing.T, files map[string]string, args ...string) (int, stri
 	}
 	clk := clocktest.New(epoch())
 	node, child := launchtest.CommandSocket(t)
-	o := Options{Clock: clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd)}
+	o := Options{Clock: clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd), Serves: servesPreview}
 	o.Launch.ExtraFiles = []*os.File{child}
 	o.Notify = func(chan<- os.Signal, ...os.Signal) {}
 	o.StopNotify = func(chan<- os.Signal) {}

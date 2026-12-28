@@ -12,36 +12,56 @@
 // *.yaml and *.yml files in lexical path order, taking those whose
 // top-level format is ruralz.test.v1, and a named file must be one. Each
 // file holds format, name and a non-empty cases list; a case holds name,
-// request (method, path, headers, an optional body or json) and expect
-// (any of status, headers, json and bodyContains), unknown fields refused.
-// A header value is a string or {file: PATH}, PATH a path inside the
-// case file's directory, read when the case runs, through an os.Root so
-// no symbolic link leaves the directory, with one final newline removed. Every
-// problem of the case files prints as <file>:<line>:<column>: <message>
-// and exits 2 before any case runs.
+// request and expect, and the members of "Protocol cases" there: protocol,
+// repeat, tls and steps. What request, steps and expect hold depends on the
+// protocol, and unknown fields are refused. A header value is a string or
+// {file: PATH}, as a certificate, a key or a descriptor set is: PATH is a path
+// inside the case file's directory, read when the case runs, through an
+// os.Root so no symbolic link leaves the directory, a header's with one final
+// newline removed. A member or a protocol that the build does not serve is
+// refused with its tag. Every problem of the case files prints as
+// <file>:<line>:<column>: <message> and exits 2 before any case runs.
 //
 // # Running
 //
-// Cases run one at a time, in file and case order, each within
-// RequestTimeout. The request URL is the case path joined with the
+// Cases run one at a time, in file and case order, and a case with repeat as
+// often as it says, until a run does not meet its expectations. Each run, its
+// request and response or its whole gRPC call, event stream or WebSocket
+// session, ends within RequestTimeout, and holds at most maxHeld bytes of what
+// the target sends at a time. The request URL is the case path joined with the
 // target's path; a host header sets the Host field; a json body sets
-// Content-Type: application/json unless a header sets it. Redirects are
-// never followed, and https is verified against the system roots. A case
-// passes when the status equals expect.status, each expected header
-// equals the field's values joined by ", " (names compared without
-// regard to case), expect.json is a subset of the decoded body (an
-// object holds each expected member, an array has the expected length,
-// element by element, numbers compare by value) and the body contains
-// expect.bodyContains.
+// Content-Type: application/json unless a header sets it. Redirects are never
+// followed. https is verified against the system roots, and a case with tls
+// against its caCertificate; nothing turns the check off.
 //
-// With --target URL, an http or https URL, the cases go there, through
-// the proxy variables. With --bundle DIR the command renders DIR for
-// --env, an Environment of --environments or one read from Ruralz Control
-// (internal/cli/envflags), rewrites every listener port and admin.port to
-// free loopback ports, launches ruralzd on that test render as ruralz dev
-// run does, awaits its readiness within --ready-timeout and sends the cases
-// to its first http listener, then stops it; a Bundle without an http
-// listener exits 2, since cases over TLS are Planned (M3: AI gateway).
+// A case passes when the status equals expect.status, each expected header
+// equals the field's values joined by ", " (names compared without regard to
+// case) and what its protocol adds holds. A json expectation is a subset of
+// the decoded value: an object holds each expected member, an array has the
+// expected length, element by element, and numbers compare by value.
+//
+//   - http: expect.json matches the body, which contains expect.bodyContains.
+//   - sse: the stream starts with events, each compared as it comes.
+//   - grpc: one call over HTTP/2, with prior knowledge without TLS, sends
+//     every message, encoded by a descriptor set; the answer has grpcStatus,
+//     as many messages as expected, each a subset match, and trailers.
+//   - websocket: the steps send and await messages in order; then the target
+//     closes the session with closeCode, or the case does with 1000.
+//
+// What a case reads from files never shows: a failure that repeats a header
+// value names the file instead.
+//
+// With --target URL, an http or https URL, the cases go there, through the
+// proxy variables: http and sse cases without tls as any HTTP client sends
+// them, the others through a tunnel (CONNECT). With --bundle DIR the command
+// renders DIR for --env, an Environment of --environments or one read from
+// Ruralz Control (internal/cli/envflags), rewrites every listener port and
+// admin.port to free loopback ports, launches ruralzd on that test render as
+// ruralz dev run does, awaits its readiness within --ready-timeout and sends
+// the cases to its first http listener and those with tls to its first https
+// one, then stops it; a Bundle without a listener that its cases need exits 2.
+// A gRPC case without descriptors of its own then takes those that the
+// Bundle's Upstreams pin.
 //
 // # Output
 //
@@ -55,9 +75,9 @@ package testrun
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -68,14 +88,25 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
-// help is the paragraph of ruralz test run --help.
-const help = `Sends the request and expected-response cases of CASES, files and
+// help returns the paragraph of ruralz test run --help, for a build that
+// sends cases over TLS or not.
+func help(tls bool) string {
+	if tls {
+		return `Sends the request and expected-response cases of CASES, files and
+directories of ruralz.test.v1 case files, to --target URL, or to a local
+ruralzd launched on the Bundle --bundle DIR renders, on its first http
+listener, and those with tls on its first https one. Prints one line per
+case and a summary; exits 0 when every case passed and 1 when any failed.`
+	}
+	return `Sends the request and expected-response cases of CASES, files and
 directories of ruralz.test.v1 case files, to --target URL, or to a local
 ruralzd launched on the Bundle --bundle DIR renders, on its first http
 listener. Prints one line per case and a summary; exits 0 when every case
 passed and 1 when any failed.`
+}
 
 // Options are the dependencies of ruralz test run. The zero value is the
 // real machine.
@@ -89,6 +120,9 @@ type Options struct {
 	// Version is the CLI's build version, which ruralzd's holder.json
 	// must carry; empty is buildinfo.Get().Version.
 	Version string
+	// Serves reports the roadmap items that the build serves; nil is
+	// milestone.Current().Serves.
+	Serves func(milestone.Item) bool
 	// Launch holds the launcher's own dependencies; its Clock, Rand and
 	// Version are taken from these Options.
 	Launch launch.Options
@@ -96,6 +130,14 @@ type Options struct {
 	// SIGINT and SIGTERM signals forwarded to ruralzd; nil is os/signal's.
 	Notify     func(c chan<- os.Signal, sig ...os.Signal)
 	StopNotify func(c chan<- os.Signal)
+}
+
+// serves returns what the build serves.
+func (o Options) serves() func(milestone.Item) bool {
+	if o.Serves == nil {
+		return milestone.Current().Serves
+	}
+	return o.Serves
 }
 
 // launchOptions returns the launcher's options with this package's
@@ -137,7 +179,7 @@ func RunSpec(o Options) command.Spec {
 	return command.Spec{
 		Path:    []string{"test", "run"},
 		Summary: "Run request and expected-response cases",
-		Help:    help,
+		Help:    help(servesTLS(o.serves())),
 		Args: []command.Arg{{
 			Name: "CASES", Usage: "Case files and directories", Repeat: true, Complete: command.CompleteFile,
 		}},
@@ -162,7 +204,11 @@ type runCommand struct {
 // Flags binds the target, Bundle and launcher flags.
 func (c *runCommand) Flags(f *command.Flags) {
 	c.flags = f
-	f.String(&c.bundle, "bundle", "DIR", "", "Launch a local ruralzd on this Bundle and send the cases to its first http listener", command.CompleteFile)
+	usage := "Launch a local ruralzd on this Bundle and send the cases to its first http listener"
+	if servesTLS(c.opts.serves()) {
+		usage += ", those with tls to its first https one"
+	}
+	f.String(&c.bundle, "bundle", "DIR", "", usage, command.CompleteFile)
 	f.String(&c.target, "target", "URL", "", "Send the cases to this http or https URL", command.CompleteNone)
 	c.render.Bind(f, envflags.Options{Note: " (with --bundle)"})
 	f.String(&c.overrides, "secret-overrides", "FILE", "",
@@ -179,20 +225,43 @@ func (c *runCommand) Run(ctx context.Context, sio command.IO, args []string) err
 	if err := c.check(sio); err != nil {
 		return err
 	}
-	files, err := loadCases(ctx, sio, args)
+	files, err := loadCases(ctx, sio, args, c.opts.serves())
 	if err != nil {
 		return err
 	}
 	out := newPrinter(sio, c.output == "json")
 	if c.target != "" {
 		base, _ := url.Parse(c.target)
-		failed, err := newTarget(base, true).run(ctx, files, out.report)
+		if err := misfits(files, base).exit(sio); err != nil {
+			return err
+		}
+		t := newTarget(base, base, c.opts.launchOptions().Clock)
+		t.proxy = http.ProxyFromEnvironment
+		failed, err := t.run(ctx, files, out.report)
 		if err != nil {
 			return err
 		}
 		return out.finish(failed)
 	}
 	return c.runBundle(ctx, sio, files, out)
+}
+
+// misfits returns the problems of the cases that --target base cannot take:
+// tls without an https URL, and messages that nothing describes, since only a
+// Bundle names descriptor sets of its own.
+func misfits(files []*caseFile, base *url.URL) problems {
+	probs := describe(files, "messages need descriptors with --target")
+	if base.Scheme == "https" {
+		return probs
+	}
+	for _, f := range files {
+		for _, c := range f.cases {
+			if c.tls != nil {
+				probs.add(f.path, c.tls.pos, "tls needs an https --target")
+			}
+		}
+	}
+	return probs
 }
 
 // check refuses flag values the command cannot run with: none or both of
@@ -253,7 +322,8 @@ func newPrinter(sio command.IO, json bool) *printer {
 	return &printer{out: command.NewLineWriter(sio.Stdout), json: json}
 }
 
-// report prints one case's result.
+// report prints one case's result. A line of text passes through
+// command.Printable: a failure repeats what the target sent.
 func (p *printer) report(r result) error {
 	p.total++
 	if r.Passed {
@@ -264,13 +334,13 @@ func (p *printer) report(r result) error {
 		return p.out.Object(r)
 	}
 	if r.Passed {
-		return p.out.Line("PASS " + r.File + ": " + r.Case)
+		return p.out.Line(command.Printable("PASS " + r.File + ": " + r.Case))
 	}
 	line := "FAIL " + r.File + ": " + r.Case + ": " + r.Failures[0]
 	for _, f := range r.Failures[1:] {
 		line += "; " + f
 	}
-	return p.out.Line(line)
+	return p.out.Line(command.Printable(line))
 }
 
 // finish prints the summary line and returns the exit: 0 when every case
@@ -286,6 +356,3 @@ func (p *printer) finish(failed int) error {
 	}
 	return nil
 }
-
-// errNoHTTPListener is a Bundle without an http listener to send to.
-var errNoHTTPListener = errors.New("the Bundle has no http listener to send the cases to; cases over TLS are Planned (M3: AI gateway)")

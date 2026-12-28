@@ -489,15 +489,20 @@ cases:
 |---|---|
 | `format` | Required, `ruralz.test.v1`; unknown top-level fields rejected |
 | `name`, `cases[].name` | Required; reported in results |
-| `cases[].request` | `method`, `path`, `headers` (a string or `{file: PATH}`), optional `body` (string) or `json` |
-| `cases[].expect` | Any of `status`, `headers` (exact), `json` (subset match), `bodyContains` |
+| `cases[].request` | Required: `method`, `path`, `headers` (a string or `{file: PATH}`), optional `body` (string) or `json` |
+| `cases[].expect` | At least one of `status`, `headers` (exact), `json` (subset match), `bodyContains` |
 | `cases[].protocol` | Planned (M3: AI gateway): `http` (default), `sse`, `grpc` (Planned (M3: gRPC and GraphQL)) or `websocket` (Planned (M3: WebSocket and SSE)) ([Protocol cases](#protocol-cases)) |
 | `cases[].repeat` | Planned (M3: AI gateway): how many times the case runs, one after another, 1 (default) to 1,000 (target) |
 | `cases[].tls` | Planned (M3: AI gateway): sends the case over TLS, with the fields `sni`, `caCertificate`, `clientCertificate` and `clientKey` of an Upstream's `tls`, each certificate or key as `{file: PATH}` |
+| `cases[].steps` | Planned (M3: AI gateway): the messages of a `websocket` case, in order |
 
-`CASES` are one or more files and directories. A directory is read recursively for `*.yaml` and `*.yml` files in lexical path order, taking those whose top-level `format` is `ruralz.test.v1`; a file named on the command line must be one. Unknown fields are rejected at every level, `method` must be an HTTP token, `path` must start with `/` and may carry a query, a request holds at most one of `body` and `json`, `expect.status` is an integer from 100 to 599, and every problem of any case file prints as `<file>:<line>:<column>: <message>` and exits 2 before any case runs. A `{file: PATH}` header value is a path inside the case file's directory, `..` and symbolic links never leaving it, so a case file from an untrusted change cannot send other files of the runner to the target; it is read when the case runs, one final newline removed.
+`CASES` are one or more files and directories. A directory is read recursively for `*.yaml` and `*.yml` files in lexical path order, taking those whose top-level `format` is `ruralz.test.v1`; a file named on the command line must be one. Unknown fields are rejected at every level, `method` must be an HTTP token, `path` must start with `/` and may carry a query, a request holds at most one of `body` and `json`, `expect.status` is an integer from 100 to 599, and every problem of any case file prints as `<file>:<line>:<column>: <message>` and exits 2 before any case runs.
+
+A `{file: PATH}` value is a regular file of at most 64 MiB (target) inside the case file's directory, `..` and symbolic links never leaving it, so a case file from an untrusted change cannot send other files of the runner to the target. It is read when the case runs, one final newline removed from a header's, and a case whose file cannot be read or used fails. A header value read from a file never prints: a failure that would repeat it, or the credential of an `authorization` or `proxy-authorization` value without its scheme, shows `{file: PATH}` in its place, also where the target sent it escaped in JSON, within a number or in bytes.
 
 Cases run one at a time, in file and case order, each request and its response within 30 s (target). The request URL is the case path joined with the target's own path; a `host` header sets the `Host` field, and a `json` body sets `Content-Type: application/json` unless a header sets it. Redirects are never followed, and `https` is verified against the system roots. A case passes when the status equals `expect.status`, each expected header equals the field's values joined by `, `, names compared without regard to case, `expect.json` is a subset of the decoded body (an object holds each expected member, an array has the expected length and matches element by element, numbers compare by value), and the body contains `bodyContains`.
+
+Only `json` and `bodyContains` read the body, and one larger than 64 MiB (target) fails the case. Each expectation that is not met is a failure of its own, which says where the response differs, what came and what the case expects: `status 503, want 200`, `header content-type missing, want "application/json"` or `json.items[0].sku is "a-1", want "a-2"`.
 
 `--target URL`, an `http` or `https` URL without query or fragment, sends the cases there through the proxy variables and needs no admin access; the launch flags need `--bundle`. `--bundle DIR` launches a local `ruralzd` with every port rewritten ([Local ruralzd launched by the CLI](#local-ruralzd-launched-by-the-cli)) and sends the cases to its first `http` listener in `spec.listeners` order and those with `tls`, Planned (M3: AI gateway), to its first `https` one; a Bundle without a listener that its cases need exits 2. The port mapping prints on standard error at readiness, and the child is stopped once the cases ran. The command exits 0 when every case passed, 1 when any failed or the render failed, and 2 when it could not run them.
 
@@ -544,13 +549,35 @@ cases:
 | `http` | As in [Test case format](#test-case-format) | `json`, `bodyContains` |
 | `grpc` | `path` is `/<package>.<Service>/<Method>` and `headers` hold the metadata. `messages` lists the messages to send, in the JSON form of Protocol Buffers. `descriptors`, a `{file: PATH}`, names the descriptor set that encodes them; with `--bundle` it defaults to those that the Bundle's Upstreams pin | `grpcStatus`, a number from 0 to 16; `messages`, every message that comes back, each a subset match; `trailers`, exact |
 | `sse` | As `http` | `events`, the first events of the stream, each with any of `event`, `id` and `data`, exact, and `json`, a subset match of the data. The case closes the stream once it has read that many |
-| `websocket` | `path`, `headers` and `subprotocols`, offered in that order. `cases[].steps` then run in order: `send` sends one message, and `expect` awaits one, given as `text`, `json` (a subset match) or, for a binary message, `base64` | `closeCode`, the code the target closes with after the last step. Without it the case closes the session with 1000 |
+| `websocket` | `path`, `headers` and `subprotocols`, offered in that order. `cases[].steps` then run in order: `send` sends one message, and `expect` awaits one, given as `text`, `json` (a subset match) or, for a binary message, `base64` | `closeCode`, the code the target closes with after the last step, 1000 to 4999. Without it the case closes the session with 1000 |
 
-- `method`, `body` and `json` are for `http` and `sse` only. `expect.status` defaults to 200 for `grpc` and `sse` and to 101 for `websocket`, and `grpcStatus` to 0.
-- The 30 s bound (target) covers a whole call or session.
-- Each run of a case with `repeat` must meet `expect`. The first that does not ends the case, and its failure names the run.
-- `sni` defaults to the `host` header's name, else to the target's. The server certificate is verified against `caCertificate`, or against the system roots without it, and nothing turns the check off. With `--target`, `tls` needs an `https` URL.
+- `method`, `body` and `json` are for `http` and `sse` only. Without an `expect`, which only an `http` case needs, or without its member, `status` is 200 for `grpc` and `sse` and 101 for `websocket`, and `grpcStatus` is 0 when the expected status is 200.
+- An answer with another status than the expected one ends a `grpc`, `sse` or `websocket` case, which then compares only its status and `headers`.
+- The 30 s bound (target) covers each run of a case: a whole call, all events that it awaits or a whole session.
+- A case holds at most 64 MiB (target) of what the target sends at a time: one event, one message, or the messages that `expect.messages` compares, together. A larger one fails the case. The messages of a session that no step has awaited yet share the same bound, and the target waits with those after them.
+- Each run of a case with `repeat` must meet `expect`. The first that does not ends the case, and its failure names the run: `run 3 of 5: status 429, want 200`.
+- `sni` defaults to the `host` header's name, else to the target's. The server certificate is verified against `caCertificate`, or against the system roots without it, and nothing turns the check off. `clientCertificate` and `clientKey` come together. With `--target`, `tls` needs an `https` URL, else exit 2.
 - Unencrypted `grpc` cases use HTTP/2 with prior knowledge, as an `http` listener serves it.
+- Through an HTTP proxy, `grpc` and `websocket` cases and every case with `tls` take a `CONNECT` tunnel: the protocol they speak and the server they verify are the target's, never the proxy's.
+
+A `grpc` case makes one call: it sends every message, ends its side of the call and reads the answer, `application/grpc` over HTTP/2, to its end. Metadata whose name ends in `-bin` is base64 in `headers` and `trailers`, as gRPC sends it ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md)). `messages: []` expects a call that returns none, and without `messages` neither their number nor their content is checked. Of compressed messages, which a case asks for with a `grpc-accept-encoding` header, it reads `gzip` alone.
+
+The descriptor set gives the messages their types:
+
+- `descriptors` is a binary `FileDescriptorSet` that holds its imports, as `protoc --include_imports` writes it ([source](https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/compiler/command_line_interface.cc)).
+- With `--bundle` and without `descriptors`, the first set that has the method is taken, in the order of the names of the Upstreams that pin one ([Content pinned by digest](../architecture/02-configuration-model.md#content-pinned-by-digest)): a `file` from its path under DIR, an `image` from the artifact cache of the launched `ruralzd`, which has fetched and verified it, both checked against their digest.
+- A case that sends or expects a message needs a set. Without `descriptors`, one sent to a `--target`, or to a Bundle that pins no set, is a problem of its case file, exit 2.
+- Messages compare by value, whatever spelling of the JSON form the case file uses ([source](https://protobuf.dev/programming-guides/json/)): a 64-bit integer as a number or a string, an enum value by name or number, a field by its JSON name or its name in the `.proto` file. A field that a message leaves out has its default value, and `null` expects one that is not set.
+- A message that does not fit its type fails the case before the call, naming the field: `request messages[0] is no shop.cart.v1.GetCartRequest: unknown field "cartNo"`.
+
+An `sse` case reads the stream by the rules of the HTML Standard ([source](https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation)), and any other content type than `text/event-stream` fails it. `event` is `message` for an event that names no type, `id` is the event's own `id` field, empty without one, `data` holds the event's lines joined by a line feed, and `{}` matches any event. The first event that differs ends the case, since the ones after it are not those that the case expects next. A case with another `expect.status` than 200 and without `events` reads no stream.
+
+A `websocket` case opens its session over HTTP/1.1. The handshake sets `connection`, `upgrade` and every `sec-websocket-*` header itself, so the case file cannot. An `expect.status` other than 101 expects the target to refuse the handshake with it, and allows neither `steps` nor `closeCode`.
+
+- Each step holds one `send` or one `expect`, with one message. `text` and `json` are text messages and `base64`, standard base64 with padding, is a binary one, and a message of the other kind fails the step.
+- The first step that fails ends the case: `steps[1].json.type is "error", want "welcome"`, or `steps[1]: the target closed the session with 1008 "policy" before a message came`.
+- After the last step, messages mean nothing to the case. `closeCode` 1005 expects a close frame without a code, and 1006 a connection that ends without a close frame ([source](https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1)).
+- A target may close the session over the message of the last step without reading all of it. With a `closeCode`, its close code then decides.
 
 ### Worked example: pull request and promotion
 
