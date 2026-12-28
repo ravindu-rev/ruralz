@@ -416,6 +416,28 @@ func TestRecords(t *testing.T) {
 	}
 }
 
+// TestDecide: a second decision with the Policy, the Phase and the action of one that is
+// there gives that one its detectors, and any other stands behind it.
+func TestDecide(t *testing.T) {
+	x := modelcalltest.New(t, modelcalltest.Request{Body: chat})
+	first := usage.Guardrail{Policy: "g", Phase: phase.OnChunk, Action: usage.GuardrailRedact, Detectors: []string{"b"}}
+	with := func(change func(*usage.Guardrail)) usage.Guardrail {
+		g := first
+		change(&g)
+		return g
+	}
+	policy := with(func(g *usage.Guardrail) { g.Policy = "h" })
+	other := with(func(g *usage.Guardrail) { g.Phase = phase.OnResponse })
+	action := with(func(g *usage.Guardrail) { g.Action = usage.GuardrailFlag })
+	more := with(func(g *usage.Guardrail) { g.Detectors = []string{"a", "b"} })
+	for _, g := range []usage.Guardrail{first, policy, other, action, more} {
+		x.Call.Decide(g)
+	}
+	if got, want := x.Call.Guardrails(), []usage.Guardrail{more, policy, other, action}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Guardrails() = %+v, want %+v", got, want)
+	}
+}
+
 // TestRecordOfAFailedCallBesideTheAttempts: one that failed leaves its record too,
 // and one that nobody makes is an error of the Policy's own.
 func TestRecordOfAFailedCallBesideTheAttempts(t *testing.T) {

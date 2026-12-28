@@ -632,7 +632,7 @@ func TestEndsOfModelCalls(t *testing.T) {
 			policies: []string{"guard"},
 			docs:     []string{document("Policy", "guard", "{type: ai.guardrail, config: {detectors: [{name: words, denyList: [say hello]}]}}")},
 			status:   http.StatusBadRequest, code: "RZ-AI-010",
-			usage: `[{"aimodel":"chat","guardrails":[{"policy":"guard","phase":"onRequestBody","action":"block"}]}]`,
+			usage: `[{"aimodel":"chat","guardrails":[{"policy":"guard","phase":"onRequestBody","action":"block","detectors":["words"]}]}]`,
 			moved: `guardrail_decisions_total guard/onRequestBody/block 1`,
 			spans: []string{"server: request.model=chat"},
 		},
@@ -646,7 +646,7 @@ func TestEndsOfModelCalls(t *testing.T) {
 			},
 			status: http.StatusBadRequest, code: "RZ-AI-010",
 			usage: `[{"aimodel":"chat","attempts":[` + attempted("acme", "reported", `"input":2,"output":1`, "0.000012") +
-				`],"guardrails":[{"policy":"guard","phase":"onResponse","action":"block"}]}]`,
+				`],"guardrails":[{"policy":"guard","phase":"onResponse","action":"block","detectors":["words"]}]}]`,
 			moved: `
 				cost_total chat/chat/acme/acme-model//USD 1.2e-05
 				guardrail_decisions_total guard/onResponse/block 1
@@ -667,7 +667,7 @@ func TestEndsOfModelCalls(t *testing.T) {
 			},
 			status: http.StatusOK, code: "RZ-AI-010",
 			usage: `[{"aimodel":"chat","attempts":[` + attempted("acme", "interrupted", "", "0") +
-				`],"guardrails":[{"policy":"guard","phase":"onChunk","action":"block"}]}]`,
+				`],"guardrails":[{"policy":"guard","phase":"onChunk","action":"block","detectors":["words"]}]}]`,
 			moved: `
 				guardrail_decisions_total guard/onChunk/block 1
 				request_duration_seconds chat/acme/acme-model 1x 0
@@ -1123,7 +1123,7 @@ func TestTelemetryOfModeration(t *testing.T) {
 		},
 		{
 			name: "a prompt that the provider flags", flag: "Say hello", status: http.StatusBadRequest, code: "RZ-AI-010",
-			usage: `[{"aimodel":"chat","guardrails":[{"policy":"guard","phase":"onRequestBody","action":"block"}]},` + asked + "]",
+			usage: `[{"aimodel":"chat","guardrails":[{"policy":"guard","phase":"onRequestBody","action":"block","detectors":["omni"]}]},` + asked + "]",
 			moved: `
 				guardrail_decisions_total guard/onRequestBody/block 1
 				request_duration_seconds /side/omni 1x 0

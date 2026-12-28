@@ -4,6 +4,7 @@
 package modelcall
 
 import (
+	"slices"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/ai"
@@ -276,8 +277,19 @@ func (c *Call) Cached(r usage.CacheResult, h *Hit) { c.cache, c.hit = r, h }
 // where there is none.
 func (c *Call) Hit() *Hit { return c.hit }
 
-// Decide adds a decision of an ai.guardrail Policy to the record of the call.
-func (c *Call) Decide(g usage.Guardrail) { c.guardrails = append(c.guardrails, g) }
+// Decide adds a decision of an ai.guardrail Policy to the record of the call. A Policy
+// has one for each Phase and action, so a second one gives the first its Detectors: a
+// stream that goes on after a finding may have more of them later.
+func (c *Call) Decide(g usage.Guardrail) {
+	i := slices.IndexFunc(c.guardrails, func(d usage.Guardrail) bool {
+		return d.Policy == g.Policy && d.Phase == g.Phase && d.Action == g.Action
+	})
+	if i < 0 {
+		c.guardrails = append(c.guardrails, g)
+		return
+	}
+	c.guardrails[i].Detectors = g.Detectors
+}
 
 // Guardrails returns the decisions of Decide.
 func (c *Call) Guardrails() []usage.Guardrail { return c.guardrails }

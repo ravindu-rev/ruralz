@@ -207,31 +207,31 @@ func TestUninspected(t *testing.T) {
 				for _, action := range []v1alpha1.GuardrailAction{block, redact, flag} {
 					for _, allow := range [][]v1alpha1.GuardrailInput{nil, others} {
 						x, code, detail := run(action, allow...)
-						decisions, uninspected := x.Call.Guardrails(), x.Annotations[catalog.AttrGuardrailUninspected].String()
+						did, uninspected := decisions(x), x.Annotations[catalog.AttrGuardrailUninspected].String()
 						switch {
 						case in.class == "":
-							if code != "" || len(decisions) > 0 {
-								t.Errorf("%s, allow %q: %s %q with %v, want nothing", action, allow, code, detail, decisions)
+							if code != "" || len(did) > 0 {
+								t.Errorf("%s, allow %q: %s %q with %v, want nothing", action, allow, code, detail, did)
 							}
 						case action == flag:
-							if code != "" || !slices.Equal(decisions, decided(phase.OnRequestBody, flag)) || uninspected != string(in.class) {
-								t.Errorf("flag, allow %q: %s %q with %v and the class %q, want it recorded", allow, code, detail, decisions, uninspected)
+							if code != "" || !slices.Equal(did, decided(phase.OnRequestBody, flag)) || uninspected != string(in.class) {
+								t.Errorf("flag, allow %q: %s %q with %v and the class %q, want it recorded", allow, code, detail, did, uninspected)
 							}
 						default:
 							want := in.field + " is input of the class " + string(in.class) + ", which ai.guardrail does not read or allow"
 							if code != "RZ-AI-002" || detail != want {
 								t.Errorf("%s, allow %q: %s %q, want RZ-AI-002 %q", action, allow, code, detail, want)
 							}
-							if !slices.Equal(decisions, decided(phase.OnRequestBody, block)) || uninspected != string(in.class) {
-								t.Errorf("%s, allow %q: the decisions are %v with the class %q, want one block", action, allow, decisions, uninspected)
+							if !slices.Equal(did, decided(phase.OnRequestBody, block)) || uninspected != string(in.class) {
+								t.Errorf("%s, allow %q: the decisions are %v with the class %q, want one block", action, allow, did, uninspected)
 							}
 						}
 					}
 					if in.class == "" {
 						continue
 					}
-					if x, code, detail := run(action, in.class); code != "" || len(x.Call.Guardrails()) > 0 {
-						t.Errorf("%s with the class allowed: %s %q with %v, want nothing", action, code, detail, x.Call.Guardrails())
+					if x, code, detail := run(action, in.class); code != "" || len(decisions(x)) > 0 {
+						t.Errorf("%s with the class allowed: %s %q with %v, want nothing", action, code, detail, decisions(x))
 					}
 				}
 			})

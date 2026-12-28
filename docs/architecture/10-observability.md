@@ -496,8 +496,8 @@ An object holds the virtual model, the candidates tried with the usage and cost 
 | `aimodel` | The `AIModel`, the virtual model that was called |
 | `cache` | What the Semantic Cache answered: `hit`, `miss` or `bypass` |
 | `attempts` | The attempts at a provider, in order, each an object of the members below; none when the Semantic Cache answered or the request was refused before one |
-| `guardrails` | The decisions of the `ai.guardrail` Policies, each with its `policy`, `phase` and `action`: `block`, `redact` or `flag`, as `ruralz_ai_guardrail_decisions_total` counts them |
-| `truncated` | What was cut to fit: `step` or `aimodel` for a shortened name, `attempts` for attempts added up, `guardrails` for decisions left out |
+| `guardrails` | The decisions of the `ai.guardrail` Policies, each with its `policy`, `phase` and `action`: `block`, `redact` or `flag`, as `ruralz_ai_guardrail_decisions_total` counts them; and in `detectors` the names of the detectors that have found something, sorted, which a decision about [uninspected input](06-ai-llm-gateway.md#uninspected-input) alone lacks |
+| `truncated` | What was cut to fit: `step` or `aimodel` for a shortened name, `attempts` for attempts added up, `guardrails` for decisions left out, `detectors` for decisions that lack names of their detectors |
 
 | Member of an attempt | Content |
 |---|---|
@@ -525,12 +525,12 @@ This is the `ai` field of a request whose first candidate failed, with the price
         "currency": "USD", "pricing_version": "2026-09-01", "cost": "0.0071148"
       }
     ],
-    "guardrails": [{"policy": "redact-pii", "phase": "onRequestBody", "action": "redact"}]
+    "guardrails": [{"policy": "redact-pii", "phase": "onRequestBody", "action": "redact", "detectors": ["card-number"]}]
   }
 ]
 ```
 
-An object is at most 1 KiB (target), which does not count toward the record's 4 KiB, and its `step` and `aimodel` take at most 128 bytes each (target). Attempts that do not fit are added up into one last entry per currency, flagged in `truncated`, so the usage and cost of a request are always complete; only such entries in many currencies make an object longer. They hold no `candidate`, `provider`, `model`, `settlement` or `pricing_version`. An attempt too long for any object is added up first, then those that used nothing, those that lost their usage and last those with reported usage, the earliest of each first. Guardrail decisions get the room the attempts leave.
+An object is at most 1 KiB (target), which does not count toward the record's 4 KiB, and its `step` and `aimodel` take at most 128 bytes each (target). Attempts that do not fit are added up into one last entry per currency, flagged in `truncated`, so the usage and cost of a request are always complete; only such entries in many currencies make an object longer. They hold no `candidate`, `provider`, `model`, `settlement` or `pricing_version`. An attempt too long for any object is added up first, then those that used nothing, those that lost their usage and last those with reported usage, the earliest of each first. Guardrail decisions get the room the attempts leave, and the names of their detectors the room that is left then.
 
 In the OTLP export the attribute `ai` of the log record holds the same list, as an array of maps. `ruralz ai cost` reads both forms ([CLI and API surface](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)). A reader MUST ignore members it does not know.
 

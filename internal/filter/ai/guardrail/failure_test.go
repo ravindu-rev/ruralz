@@ -140,7 +140,7 @@ func TestStreamBlockWins(t *testing.T) {
 				if f.code != CodeBlocked || f.sent[len(f.sent)-1] != "" || strings.Contains(strings.Join(f.sent, ""), "jar") {
 					t.Errorf("the client gets %q and the code %q, want nothing of the event and %s", f.sent, f.code, CodeBlocked)
 				}
-				if got := x.Call.Guardrails(); !slices.Equal(got, decided(phase.OnChunk, block)) || p.counts["onChunk block"] != 1 {
+				if got := decisions(x); !slices.Equal(got, decided(phase.OnChunk, block)) || p.counts["onChunk block"] != 1 {
 					t.Errorf("the decisions are %v and the counts %v, want one block", got, p.counts)
 				}
 				if len(p.failed) != 0 {
@@ -193,7 +193,7 @@ func TestStreamBlocksBehindAFailure(t *testing.T) {
 		if *last < 2 || f.code != CodeBlocked || len(f.sent) != c.sent || f.sent[c.sent-1] != "" {
 			t.Errorf("%s: the client gets %q and the code %q, want no event with the match and %s", c.name, f.sent, f.code, CodeBlocked)
 		}
-		if got := x.Call.Guardrails(); !slices.Equal(got, decided(phase.OnChunk, block)) {
+		if got := decisions(x); !slices.Equal(got, decided(phase.OnChunk, block)) {
 			t.Errorf("%s: the decisions are %v, want a block", c.name, got)
 		}
 	}
@@ -386,7 +386,7 @@ func TestStreamEndsWhereTextWouldMiss(t *testing.T) {
 		if len(p.failed) != 1 || p.failed[0].Passed != (c.mode == open) {
 			t.Errorf("%s: the Policy says %+v, want one failure, which has ended the stream itself: %v", c.mode, p.failed, c.mode == open)
 		}
-		if got := x.Call.Guardrails(); len(got) != 0 {
+		if got := decisions(x); len(got) != 0 {
 			t.Errorf("%s: the decisions are %v, want none", c.mode, got)
 		}
 		if p.finish(t.Context(), x); x.Budget.Reserved != before {
@@ -526,7 +526,7 @@ func everyReservation(t *testing.T, r modelcalltest.Request, s surface, events [
 	refused := *last >= n
 	fail := func(format string, args ...any) {
 		t.Helper()
-		t.Errorf("without the reservation %d: the client reads %q and %q with the code %q and the decisions %v: %s", n, f.runs, f.whole, f.code, x.Call.Guardrails(), fmt.Sprintf(format, args...))
+		t.Errorf("without the reservation %d: the client reads %q and %q with the code %q and the decisions %v: %s", n, f.runs, f.whole, f.code, decisions(x), fmt.Sprintf(format, args...))
 	}
 
 	// What the client reads is the text, each match of it as it was or replaced, and
@@ -618,7 +618,7 @@ func TestWholeEveryReservation(t *testing.T) {
 						before := x.Budget.Reserved
 						last := scarce(x, func(i int, _ int64) bool { return i >= n })
 						resp := respondOrAsk(t.Context(), t, ph, x, p)
-						actions := x.Call.Guardrails()
+						actions := decisions(x)
 						if *last < n {
 							// Nothing is refused, and all of it is found.
 							if (action == block) != (resp != nil) || !slices.Equal(actions, decided(ph, action)) || n < 3 {
@@ -629,7 +629,7 @@ func TestWholeEveryReservation(t *testing.T) {
 						if resp == nil || resp.Code != codeBudgetFull && (resp.Code != CodeBlocked || action != block) {
 							t.Fatalf("without the reservations from %d on: the response is %+v, want %s", n, resp, codeBudgetFull)
 						}
-						want := []usage.Guardrail(nil)
+						want := []deed(nil)
 						switch {
 						case action == block && resp.Code == CodeBlocked, action == redact && len(actions) > 0:
 							want = decided(ph, block)
@@ -689,7 +689,7 @@ func TestWholeFoundIsRecorded(t *testing.T) {
 				if len(p.failed) != 1 || p.failed[0].Code != CodeUndecided {
 					t.Fatalf("the Policy says %+v, want RZ-AI-014 for the redaction", p.failed)
 				}
-				got := x.Call.Guardrails()
+				got := decisions(x)
 				if mode == closed {
 					if resp == nil || resp.Status != c.status || resp.Code != CodeUndecided {
 						t.Errorf("the response is %+v, want %d RZ-AI-014", resp, c.status)

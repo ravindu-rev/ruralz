@@ -69,9 +69,10 @@
 // stream ends, redact where a marker has taken its place or the text is emptied, and flag
 // where it goes on.
 // Each action counts once for a request, an answer or a stream. All of them go to the
-// usage record, the metric, the span and the debug log in one place (Filter.decide),
-// and name the Policy, the detectors and the classes of input, but never hold a byte
-// of the text. The calls of the moderation detectors have metrics of their own.
+// usage record, the metric, the span and the debug log in one place (Filter.decide).
+// All but the metric name the detectors that have found something, and the span and the
+// log the classes of input that none has read, but nothing holds a byte of the text. The
+// calls of the moderation detectors have metrics of their own.
 //
 // # Memory
 //

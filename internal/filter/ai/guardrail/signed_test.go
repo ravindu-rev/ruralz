@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall/modelcalltest"
-	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -134,11 +133,11 @@ func TestStreamThinking(t *testing.T) {
 							t.Errorf("the client gets\n%s\nwant no text behind the signature", sent)
 						}
 					}
-					var want []usage.Guardrail
+					var want []deed
 					if c.at >= 0 {
 						want = decided(phase.OnChunk, action)
 					}
-					if got := x.Call.Guardrails(); !slices.Equal(got, want) {
+					if got := decisions(x); !slices.Equal(got, want) {
 						t.Errorf("the decisions are %v, want %v", got, want)
 					}
 				})
@@ -199,7 +198,7 @@ func TestStreamThinkingBesideTheAnswer(t *testing.T) {
 			if got, sent := strings.Count(strings.Join(f.sent, ""), `"signature":"c2ln"`), strings.Count(strings.Join(c.frames, ""), `"signature":"c2ln"`); got != sent {
 				t.Errorf("the client gets %d signatures, want all %d", got, sent)
 			}
-			if got := x.Call.Guardrails(); !slices.Equal(got, decided(phase.OnChunk, redact)) || p.counts["onChunk redact"] != 1 {
+			if got := decisions(x); !slices.Equal(got, decided(phase.OnChunk, redact)) || p.counts["onChunk redact"] != 1 {
 				t.Errorf("the decisions are %v and the counts %v, want one", got, p.counts)
 			}
 			if got := x.Annotations[catalog.AttrGuardrailDetectors].String(); got != c.names {
@@ -306,8 +305,8 @@ func TestStreamThinkingOfTwoPolicies(t *testing.T) {
 	phrase := func(action v1alpha1.GuardrailAction, text string) *v1alpha1.AIGuardrailConfig {
 		return &v1alpha1.AIGuardrailConfig{Action: &action, Detectors: []v1alpha1.GuardrailDetector{{Name: "words", DenyList: []string{text}}}}
 	}
-	guard := func(policy string, action v1alpha1.GuardrailAction) usage.Guardrail {
-		return usage.Guardrail{Policy: policy, Phase: phase.OnChunk, Action: usage.GuardrailAction(action)}
+	guard := func(policy string, action v1alpha1.GuardrailAction) deed {
+		return deed{policy, phase.OnChunk, action}
 	}
 	s := named("Messages")
 	for _, c := range []struct {
@@ -315,13 +314,13 @@ func TestStreamThinkingOfTwoPolicies(t *testing.T) {
 		gateway, route *v1alpha1.AIGuardrailConfig
 		code           string
 		want           []string
-		decisions      []usage.Guardrail
+		decisions      []deed
 	}{
 		{"neither finds anything", phrase(redact, "a bird"), phrase(redact, "a cat"), "", []string{"a nightjar sings", "fine"}, nil},
-		{"the first empties it", phrase(redact, "sings"), phrase(redact, "jar"), "", []string{"", "fine"}, []usage.Guardrail{guard("route", redact)}},
-		{"the second empties it", phrase(redact, "sings"), phrase(redact, "bird"), "", []string{"", "fine"}, []usage.Guardrail{guard("gateway", redact)}},
-		{"the second ends the stream", phrase(block, "nightjar"), phrase(redact, "bird"), CodeBlocked, []string{""}, []usage.Guardrail{guard("gateway", block)}},
-		{"the first flags it", phrase(redact, "sings"), phrase(flag, "jar"), "", []string{"", "fine"}, []usage.Guardrail{guard("route", flag), guard("gateway", redact)}},
+		{"the first empties it", phrase(redact, "sings"), phrase(redact, "jar"), "", []string{"", "fine"}, []deed{guard("route", redact)}},
+		{"the second empties it", phrase(redact, "sings"), phrase(redact, "bird"), "", []string{"", "fine"}, []deed{guard("gateway", redact)}},
+		{"the second ends the stream", phrase(block, "nightjar"), phrase(redact, "bird"), CodeBlocked, []string{""}, []deed{guard("gateway", block)}},
+		{"the first flags it", phrase(redact, "sings"), phrase(flag, "jar"), "", []string{"", "fine"}, []deed{guard("route", flag), guard("gateway", redact)}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := modelcalltest.New(t, s.streaming())
@@ -330,7 +329,7 @@ func TestStreamThinkingOfTwoPolicies(t *testing.T) {
 			if f.code != c.code || !slices.Equal(f.runs, c.want) {
 				t.Errorf("the client reads %q and the code %q, want %q and %q", f.runs, f.code, c.want, c.code)
 			}
-			if got := x.Call.Guardrails(); !slices.Equal(got, c.decisions) {
+			if got := decisions(x); !slices.Equal(got, c.decisions) {
 				t.Errorf("the decisions are %v, want %v", got, c.decisions)
 			}
 		})
@@ -393,7 +392,7 @@ func TestAnswerThinking(t *testing.T) {
 		for _, action := range []v1alpha1.GuardrailAction{block, redact, flag} {
 			t.Run(c.name+"/"+string(action), func(t *testing.T) {
 				body := s.frame(t, thinking(thoughts(c.pieces...), []string{"fine"}, nil))
-				want, code, did := body, "", []usage.Guardrail(nil)
+				want, code, did := body, "", []deed(nil)
 				if c.found {
 					did = decided(phase.OnResponse, action)
 				}
@@ -413,7 +412,7 @@ func TestAnswerThinking(t *testing.T) {
 				if got != code || x.Body(t) != want {
 					t.Errorf("the client gets the code %q and\n%s\nwant %q and\n%s", got, x.Body(t), code, want)
 				}
-				if got := x.Call.Guardrails(); !slices.Equal(got, did) {
+				if got := decisions(x); !slices.Equal(got, did) {
 					t.Errorf("the decisions are %v, want %v", got, did)
 				}
 			})
@@ -448,7 +447,7 @@ func TestRequestThinking(t *testing.T) {
 		for _, action := range []v1alpha1.GuardrailAction{block, redact, flag} {
 			t.Run(c.name+"/"+string(action), func(t *testing.T) {
 				before := fill(ask1, c.in[:]...)
-				want, did := before, []usage.Guardrail(nil)
+				want, did := before, []deed(nil)
 				if c.at >= 0 {
 					did = decided(phase.OnRequestBody, action)
 				}
@@ -467,7 +466,7 @@ func TestRequestThinking(t *testing.T) {
 				if got := x.Body(t); got != want {
 					t.Errorf("the body is\n%s\nwant\n%s", got, want)
 				}
-				if got := x.Call.Guardrails(); !slices.Equal(got, did) {
+				if got := decisions(x); !slices.Equal(got, did) {
 					t.Errorf("the decisions are %v, want %v", got, did)
 				}
 			})

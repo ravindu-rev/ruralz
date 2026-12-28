@@ -93,7 +93,10 @@ func TestReadWhatANodeWrites(t *testing.T) {
 					Currency: "USD", PricingVersion: "2026-09-01", Cost: cost(t, "0.029435"), Approximate: true,
 				},
 			},
-			Guardrails: []usage.Guardrail{{Policy: "redact-pii", Phase: phase.OnRequestBody, Action: usage.GuardrailRedact}},
+			Guardrails: []usage.Guardrail{
+				{Policy: "redact-pii", Phase: phase.OnRequestBody, Action: usage.GuardrailRedact, Detectors: []string{"card-number", "email"}},
+				{Policy: "media", Phase: phase.OnRequestBody, Action: usage.GuardrailFlag},
+			},
 		},
 	}
 	// More attempts than fit, which the record adds up.

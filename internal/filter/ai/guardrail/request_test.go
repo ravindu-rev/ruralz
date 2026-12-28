@@ -12,7 +12,6 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall/modelcalltest"
-	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -20,9 +19,35 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
+// deed is a decision of the usage record, without the names of its detectors.
+type deed struct {
+	policy string
+	phase  phase.Phase
+	action v1alpha1.GuardrailAction
+}
+
 // decided returns the one decision of the Policy named guard.
-func decided(ph phase.Phase, action v1alpha1.GuardrailAction) []usage.Guardrail {
-	return []usage.Guardrail{{Policy: "guard", Phase: ph, Action: usage.GuardrailAction(action)}}
+func decided(ph phase.Phase, action v1alpha1.GuardrailAction) []deed {
+	return []deed{{"guard", ph, action}}
+}
+
+// decisions returns those of the usage record of x.
+func decisions(x *modelcalltest.Exchange) []deed {
+	var out []deed
+	for _, g := range x.Call.Guardrails() {
+		out = append(out, deed{g.Policy, g.Phase, v1alpha1.GuardrailAction(g.Action)})
+	}
+	return out
+}
+
+// detectorsOf returns the names of the detectors in the usage record of x: for each
+// decision its action, and behind it the names in their order there.
+func detectorsOf(x *modelcalltest.Exchange) []string {
+	var out []string
+	for _, g := range x.Call.Guardrails() {
+		out = append(out, strings.Join(append([]string{string(g.Action)}, g.Detectors...), " "))
+	}
+	return out
 }
 
 // TestRequest: every action on every text that the document names for each API. A
@@ -52,7 +77,7 @@ func TestRequest(t *testing.T) {
 					if got := x.Body(t); got != c.want {
 						t.Errorf("%s: the body is\n%s\nwant\n%s", c.action, got, c.want)
 					}
-					if got, want := x.Call.Guardrails(), decided(phase.OnRequestBody, c.action); !slices.Equal(got, want) {
+					if got, want := decisions(x), decided(phase.OnRequestBody, c.action); !slices.Equal(got, want) {
 						t.Errorf("%s: the decisions are %v, want %v", c.action, got, want)
 					}
 				}
@@ -112,11 +137,11 @@ func TestRequestOrder(t *testing.T) {
 			if resp.Code != c.code || resp.Detail != c.detail && c.detail != "" {
 				t.Errorf("the response is %+v, want %s %q", resp, c.code, c.detail)
 			}
-			var want []usage.Guardrail
+			var want []deed
 			if c.decision != "" {
 				want = decided(phase.OnRequestBody, c.decision)
 			}
-			if got := x.Call.Guardrails(); !slices.Equal(got, want) {
+			if got := decisions(x); !slices.Equal(got, want) {
 				t.Errorf("the decisions are %v, want %v", got, want)
 			}
 			names := func(key string) string {
@@ -194,7 +219,7 @@ func TestRequestRedaction(t *testing.T) {
 	if resp == nil || resp.Status != http.StatusBadRequest || resp.Code != "RZ-AI-002" || strings.Contains(strings.ToLower(resp.Detail), secret) {
 		t.Errorf("two members that get one name: the response is %+v, want 400 RZ-AI-002 without the text", resp)
 	}
-	if got := x.Call.Guardrails(); !slices.Equal(got, decided(phase.OnRequestBody, block)) {
+	if got := decisions(x); !slices.Equal(got, decided(phase.OnRequestBody, block)) {
 		t.Errorf("two members that get one name: the decisions are %v, want one block", got)
 	}
 }
@@ -299,7 +324,7 @@ func TestRequestTextInParts(t *testing.T) {
 					if got := x.Body(t); got != a.want {
 						t.Errorf("%s: the body is\n%s\nwant\n%s", a.action, got, a.want)
 					}
-					if got, want := x.Call.Guardrails(), decided(phase.OnRequestBody, a.action); !slices.Equal(got, want) {
+					if got, want := decisions(x), decided(phase.OnRequestBody, a.action); !slices.Equal(got, want) {
 						t.Errorf("%s: the decisions are %v, want one: %v", a.action, got, want)
 					}
 					if a.action != redact {
@@ -478,8 +503,8 @@ func TestRequestTextsApart(t *testing.T) {
 			cfg := detectors(block)
 			cfg.Allow = []v1alpha1.GuardrailInput{media}
 			x := modelcalltest.New(t, c.s.request(c.body))
-			if resp := ask(t.Context(), x, newPolicy(t, "guard", closed, cfg)); resp != nil || len(x.Call.Guardrails()) != 0 {
-				t.Errorf("the response is %+v with the decisions %v, want the request to go on", resp, x.Call.Guardrails())
+			if resp := ask(t.Context(), x, newPolicy(t, "guard", closed, cfg)); resp != nil || len(decisions(x)) != 0 {
+				t.Errorf("the response is %+v with the decisions %v, want the request to go on", resp, decisions(x))
 			}
 		})
 	}

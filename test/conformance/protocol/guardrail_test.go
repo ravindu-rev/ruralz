@@ -14,6 +14,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1309,54 +1310,69 @@ func (n *guardedNode) records(t testing.TB, trace string) []usage.Record {
 }
 
 // TestGuardrailRecords checks the usage records of a request with guardrails: that of
-// the model call has every decision, in their order, also where a guardrail answers
-// the request, and each moderation call has a record of its own, without a virtual
-// model.
+// the model call has every decision, in their order, with the detectors that have found
+// something, also where a guardrail answers the request, and each moderation call has a
+// record of its own, without a virtual model.
 func TestGuardrailRecords(t *testing.T) {
 	t.Parallel()
 	n := startGuarded(t, newTopology(t), guardedOptions{})
 	t.Logf("rule: %s", guardrailFailuresDoc)
 	a := guardedAPIs()[0]
-	if err := n.mocks[guardedJudge].Flag(guardedWord, "violence"); err != nil {
-		t.Fatal(err)
+	for account, category := range map[string]string{guardedJudge: "violence", guardedJury: "dangerous_and_criminal_content"} {
+		if err := n.mocks[account].Flag(guardedWord, category); err != nil {
+			t.Fatal(err)
+		}
 	}
-	decision := func(policy string, p phase.Phase, action usage.GuardrailAction) usage.Guardrail {
-		return usage.Guardrail{Policy: policy, Phase: p, Action: action}
+	decision := func(policy string, p phase.Phase, action usage.GuardrailAction, detectors ...string) usage.Guardrail {
+		return usage.Guardrail{Policy: policy, Phase: p, Action: action, Detectors: detectors}
 	}
 	const own = "openai"
 	for _, c := range []struct {
 		name, chain, prompt, says string
 		stream                    bool
-		want                      []usage.Guardrail
+		// input is a request with input that no detector reads, in the place of prompt.
+		input string
+		want  []usage.Guardrail
 		// attempts are the providers of the model call, and beside those of the calls
 		// beside it.
 		attempts, beside []string
 	}{
 		{
 			name: "a request that a guardrail answers", chain: "block", prompt: guardedName,
-			want: []usage.Guardrail{decision("block", phase.OnRequestBody, usage.GuardrailBlock)},
+			want: []usage.Guardrail{decision("block", phase.OnRequestBody, usage.GuardrailBlock, guardedDetector)},
 		},
 		{
 			name: "two Phases", chain: "redact", prompt: guardedName, says: guardedName, attempts: []string{own},
 			want: []usage.Guardrail{
-				decision("redact", phase.OnRequestBody, usage.GuardrailRedact), decision("redact", phase.OnResponse, usage.GuardrailRedact),
+				decision("redact", phase.OnRequestBody, usage.GuardrailRedact, guardedDetector),
+				decision("redact", phase.OnResponse, usage.GuardrailRedact, guardedDetector),
 			},
 		},
 		{
 			name: "two Policies and a stream", chain: "redact-block", prompt: guardedName, says: guardedName, stream: true, attempts: []string{own},
 			want: []usage.Guardrail{
-				decision("redact", phase.OnRequestBody, usage.GuardrailRedact), decision("block", phase.OnChunk, usage.GuardrailBlock),
+				decision("redact", phase.OnRequestBody, usage.GuardrailRedact, guardedDetector),
+				decision("block", phase.OnChunk, usage.GuardrailBlock, guardedDetector),
 			},
 		},
 		{
 			name: "a moderation call that refuses the request", chain: "judged", prompt: guardedWord,
-			want:   []usage.Guardrail{decision("judged", phase.OnRequestBody, usage.GuardrailBlock)},
+			want:   []usage.Guardrail{decision("judged", phase.OnRequestBody, usage.GuardrailBlock, guardedJudge)},
 			beside: []string{guardedJudge},
 		},
 		{
 			name: "a moderation call for each Phase", chain: "judged", prompt: "What is it?", says: guardedWord, attempts: []string{own},
-			want:   []usage.Guardrail{decision("judged", phase.OnResponse, usage.GuardrailBlock)},
+			want:   []usage.Guardrail{decision("judged", phase.OnResponse, usage.GuardrailBlock, guardedJudge)},
 			beside: []string{guardedJudge, guardedJudge},
+		},
+		{
+			name: "two detectors", chain: "voted", prompt: guardedWord, says: "A bird.", attempts: []string{own},
+			want:   []usage.Guardrail{decision("voted", phase.OnRequestBody, usage.GuardrailFlag, guardedJudge, guardedJury)},
+			beside: []string{guardedJudge, guardedJury, guardedJudge, guardedJury},
+		},
+		{
+			name: "input that no detector reads", chain: "flag", input: a.inputs[0].body, says: "A bird.", attempts: []string{own},
+			want: []usage.Guardrail{decision("flag", phase.OnRequestBody, usage.GuardrailFlag)},
 		},
 		{
 			name: "nothing found", chain: "voted", prompt: "What is it?", says: "A bird.", attempts: []string{own},
@@ -1369,6 +1385,9 @@ func TestGuardrailRecords(t *testing.T) {
 			}
 			trace := newTraceID(t)
 			req := a.request(c.chain, c.prompt, c.stream)
+			if c.input != "" {
+				req = a.post(c.chain, a.whole, c.input)
+			}
 			req.Header = append(req.Header, [2]string{"Traceparent", "00-" + trace + "-00f067aa0ba902b7-01"})
 			n.do(t, h1, req)
 			records := n.records(t, trace)
@@ -1386,7 +1405,7 @@ func TestGuardrailRecords(t *testing.T) {
 				}
 				beside = append(beside, r.Attempts[0].Provider)
 			}
-			if records[0].AIModel != own || !slices.Equal(records[0].Guardrails, c.want) {
+			if records[0].AIModel != own || !reflect.DeepEqual(records[0].Guardrails, c.want) {
 				t.Errorf("the record of the call is %+v, want the decisions %+v", records[0], c.want)
 			}
 			if !slices.Equal(attempts, c.attempts) || !slices.Equal(beside, c.beside) {

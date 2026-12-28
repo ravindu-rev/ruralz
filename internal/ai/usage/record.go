@@ -27,9 +27,9 @@
 // value of the access record's member ai, which goes into the line as it is.
 // It keeps each object to MaxRecordBytes: attempts that do not fit are added
 // up by currency, so the usage and the cost of a request stay complete, and
-// guardrail results that do not fit are left out. Truncated names what was
-// cut. The Consumer, Tier, Route and Revision of a record are those of its
-// access record, which has members of its own for them.
+// guardrail decisions and names of detectors that do not fit are left out.
+// Truncated names what was cut. The Consumer, Tier, Route and Revision of a
+// record are those of its access record, which has members of its own for them.
 //
 // # Reading
 //
@@ -76,8 +76,11 @@ const (
 	TruncatedAIModel = memberAIModel
 	// TruncatedAttempts says that the last attempts are sums of others.
 	TruncatedAttempts = memberAttempts
-	// TruncatedGuardrails says that guardrail results are missing.
+	// TruncatedGuardrails says that guardrail decisions are missing.
 	TruncatedGuardrails = memberGuardrails
+	// TruncatedDetectors says that a guardrail decision lacks names of its
+	// detectors.
+	TruncatedDetectors = memberDetectors
 )
 
 // Attempt is one attempt at a provider or, when Summed is above zero, what
@@ -203,6 +206,9 @@ type Guardrail struct {
 	Phase phase.Phase
 	// Action is what it did.
 	Action GuardrailAction
+	// Detectors are the names of the detectors that have found something, sorted,
+	// each once. A decision about input that no detector reads has none.
+	Detectors []string
 }
 
 // GuardrailAction is what an ai.guardrail Policy did with what it found,
@@ -251,10 +257,11 @@ const (
 	memberApproximate        = "approximate"
 )
 
-// Names of the members of a guardrail result, in the order Append writes
+// Names of the members of a guardrail decision, in the order Append writes
 // them.
 const (
-	memberPolicy = "policy"
-	memberPhase  = "phase"
-	memberAction = "action"
+	memberPolicy    = "policy"
+	memberPhase     = "phase"
+	memberAction    = "action"
+	memberDetectors = "detectors"
 )

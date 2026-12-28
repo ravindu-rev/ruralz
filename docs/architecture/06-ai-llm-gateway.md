@@ -946,7 +946,7 @@ These are no failures of the guardrail, and have their codes under either mode: 
 | `redact` | A marker has taken the place of a match, or a signed `thinking` has lost its text |
 | `flag` | It goes on: with `action: flag`, uninspected input included, and with a redaction that `failureMode: open` lets go without the marker |
 
-A Policy counts each action once for a request, an answer or a stream, in `ruralz_ai_guardrail_decisions_total` and in the usage record ([AI metrics](10-observability.md#ai-metrics)). Only the span and a `debug` line of the process log name the detectors and the classes of uninspected input. No record of a decision holds the text.
+A Policy counts each action once for a request, an answer or a stream, in `ruralz_ai_guardrail_decisions_total` ([AI metrics](10-observability.md#ai-metrics)) and in the [usage record](10-observability.md#usage-in-the-access-log). The usage record names the detectors that have found something, also those that do so later in a stream that goes on. The span and a `debug` line of the process log name them too, and the classes of uninspected input. No record of a decision holds the text.
 
 ### Uninspected input
 
@@ -1980,7 +1980,6 @@ ruralz test run --bundle ./model-comparison-bundle ./tests/model-comparison.yaml
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
 | OQ-ai-llm-gateway-23 | How does an operator let the Consumers of an authenticated Route share stored provider resources that the Node never returned, such as uploaded files? | (a) They are refused (current); (b) a set of shared IDs on `AIProvider` (proposed); (c) only on a Route without an auth-class Policy | security-and-identity | No |
-| OQ-ai-llm-gateway-25 | Where does an operator find out which detector has fired on a request without a sampled span? | (a) Nowhere but in the `debug` line of the process log (current); (b) in a list `detectors` of each entry of `guardrails` in the usage record (proposed) | observability | No |
 | OQ-ai-llm-gateway-26 | What becomes of a request whose `partialArgs` have a `jsonPath` that says no single place? | (a) Its entry goes on with the string that is open (current); (b) the request is 400 `RZ-AI-002`, as one that a guardrail may read otherwise than the provider does; (c) as (b), but only on a Route with an `ai.guardrail` | ai-llm-gateway | No |
 | OQ-ai-llm-gateway-28 | Which part of a request does the Semantic Cache compare by its meaning? | (a) The text of the user's last turn, and all the rest to the letter (current); (b) the whole conversation, which finds more, and takes any two questions about one long text for alike; (c) what a field of `config` names | ruralz-core | No |
 | OQ-ai-llm-gateway-29 | Does a Semantic Cache entry end with a Revision that changes the `candidates` of its `AIModel`, so that another model would answer? | (a) No, it lives until its `ttl`, and another constant in `config.key` starts an empty cache (current); (b) a digest of the `candidates` splits the partitions | ruralz-core | No |

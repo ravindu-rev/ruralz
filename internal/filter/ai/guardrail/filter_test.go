@@ -40,8 +40,8 @@ func exchanged(t *testing.T, ph phase.Phase, p *policy, pieces ...string) (*mode
 
 // TestDecision: a decision goes to the usage record, the metric, the span and the
 // debug log, once for the request, the stream or the answer however many matches that
-// has. It names the Policy, the Phase, the action and the detectors in the order of
-// the config.
+// has. It names the Policy, the Phase, the action and the detectors, each once: in the
+// usage record sorted, and in the span and the log in the order of the config.
 func TestDecision(t *testing.T) {
 	// The detectors find something in the other order.
 	text := card + ", a nightjar, a nightjar and " + card + "."
@@ -55,8 +55,13 @@ func TestDecision(t *testing.T) {
 				}
 				p := newPolicy(t, "guard", closed, detectors(action))
 				x, _ := exchanged(t, ph, p, text)
-				if got := x.Call.Guardrails(); !slices.Equal(got, decided(ph, action)) {
+				if got := decisions(x); !slices.Equal(got, decided(ph, action)) {
 					t.Errorf("the usage record has %v, want one %s", got, action)
+				}
+				sorted := strings.Split(names, ",")
+				slices.Sort(sorted)
+				if got, want := detectorsOf(x), []string{string(action) + " " + strings.Join(sorted, " ")}; !slices.Equal(got, want) {
+					t.Errorf("the usage record names %q, want %q", got, want)
 				}
 				if want := map[string]uint64{ph.String() + " " + string(action): 1}; !maps.Equal(p.counts, want) {
 					t.Errorf("the metric has %v, want %v", p.counts, want)
@@ -75,8 +80,8 @@ func TestDecision(t *testing.T) {
 		for _, ph := range phases() {
 			p := newPolicy(t, "guard", closed, detectors(redact))
 			x, resp := exchanged(t, ph, p, "a bird")
-			if resp != nil || len(x.Call.Guardrails()) != 0 || len(p.counts) != 0 || len(x.Annotations) != 0 || p.logs.Len() != 0 {
-				t.Errorf("%s: %v, %v, %v and %q without a finding", ph, x.Call.Guardrails(), p.counts, x.Annotations, p.logs)
+			if resp != nil || len(decisions(x)) != 0 || len(p.counts) != 0 || len(x.Annotations) != 0 || p.logs.Len() != 0 {
+				t.Errorf("%s: %v, %v, %v and %q without a finding", ph, decisions(x), p.counts, x.Annotations, p.logs)
 			}
 		}
 	})
@@ -91,6 +96,9 @@ func TestDecision(t *testing.T) {
 		if got := fmt.Sprint(x.Annotations); got != fmt.Sprintf("map[%s:flag %s:by-reference,inline-media]", catalog.AttrGuardrailAction, catalog.AttrGuardrailUninspected) {
 			t.Errorf("the span has %s", got)
 		}
+		if got := detectorsOf(x); !slices.Equal(got, []string{"flag"}) {
+			t.Errorf("the usage record names %q, want a flag without a detector", got)
+		}
 		if want := "level=DEBUG msg=\"guardrail decided\" policy=guard phase=onRequestBody action=flag detectors=\"\" uninspected=by-reference,inline-media\n"; p.logs.String() != want {
 			t.Errorf("the log has %q, want %q", p.logs, want)
 		}
@@ -98,13 +106,17 @@ func TestDecision(t *testing.T) {
 }
 
 // TestDecisionOfALaterDetector: a stream that goes on after its first finding adds the
-// names of the detectors that find something later, and still counts once.
+// names of the detectors that find something later, also to its decision in the usage
+// record, and still counts once.
 func TestDecisionOfALaterDetector(t *testing.T) {
 	for _, action := range []v1alpha1.GuardrailAction{redact, flag} {
 		p := newPolicy(t, "guard", closed, detectors(action))
 		x, _ := exchanged(t, phase.OnChunk, p, card+", ", "a nightjar, ", "a nightjar, ", card+", ")
-		if got := x.Call.Guardrails(); !slices.Equal(got, decided(phase.OnChunk, action)) || p.counts["onChunk "+string(action)] != 1 {
+		if got := decisions(x); !slices.Equal(got, decided(phase.OnChunk, action)) || p.counts["onChunk "+string(action)] != 1 {
 			t.Errorf("%s: the decisions are %v and the counts %v, want one", action, got, p.counts)
+		}
+		if got := detectorsOf(x); !slices.Equal(got, []string{string(action) + " card words"}) {
+			t.Errorf("%s: the usage record names %q, want both", action, got)
 		}
 		if got := x.Annotations[catalog.AttrGuardrailDetectors].String(); got != "words,card" {
 			t.Errorf("%s: the span names %q, want both", action, got)
@@ -115,6 +127,42 @@ func TestDecisionOfALaterDetector(t *testing.T) {
 		if want := line("card") + line("words,card"); p.logs.String() != want {
 			t.Errorf("%s: the log has %q, want %q", action, p.logs, want)
 		}
+	}
+}
+
+// TestDecisionsOfOneStream: a stream in which one match gives way to a marker and another
+// goes on as it is has a decision for each. Either names every detector that has found
+// something by the last time that the Policy has done it, whichever of the two has named
+// it first.
+func TestDecisionsOfOneStream(t *testing.T) {
+	s := chatSurface()
+	says := func(text string) string { return deltas("null", says(text+" ")) }
+	for _, c := range []struct {
+		name   string
+		events []string
+		want   []string
+	}{
+		{"a match goes on behind a marker", []string{says(card + ","), says("a nightjar")}, []string{"redact card", "flag card words"}},
+		{"and another marker follows", []string{says(card + ","), says("a nightjar"), says("a nightjar")}, []string{"redact card words", "flag card words"}},
+		{"and one that finds nothing new", []string{says(card + ","), says("a nightjar"), says(card + ",")}, []string{"redact card words", "flag card words"}},
+		{"and an ordinary text", []string{says(card + ","), says("a nightjar"), says("a bird")}, []string{"redact card", "flag card words"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newPolicy(t, "guard", open, detectors(redact))
+			x := modelcalltest.New(t, s.streaming())
+			// The budget has no room for the marker of the second match.
+			scarce(x, once(func(int, int64) bool { return at(x) != nil && at(x).v.n == 2 }))
+			f := flow(t.Context(), t, x, s, append(c.events, done(1)...), p)
+			if want := mark + ", a nightjar "; f.code != "" || len(f.runs) != 1 || !strings.HasPrefix(f.runs[0], want) {
+				t.Fatalf("the client reads %q and the code %q, want it to begin with %q", f.runs, f.code, want)
+			}
+			if got := detectorsOf(x); !slices.Equal(got, c.want) {
+				t.Errorf("the usage record names %q, want %q", got, c.want)
+			}
+			if want := map[string]uint64{"onChunk redact": 1, "onChunk flag": 1}; !maps.Equal(p.counts, want) {
+				t.Errorf("the metric has %v, want %v", p.counts, want)
+			}
+		})
 	}
 }
 
@@ -131,7 +179,7 @@ func TestDecisionsOfOneRequest(t *testing.T) {
 	if resp := respond(t.Context(), x, p); resp != nil {
 		t.Fatalf("the response is %+v, want the answer to go on", resp)
 	}
-	if got, want := x.Call.Guardrails(), slices.Concat(decided(phase.OnRequestBody, redact), decided(phase.OnResponse, redact)); !slices.Equal(got, want) {
+	if got, want := decisions(x), slices.Concat(decided(phase.OnRequestBody, redact), decided(phase.OnResponse, redact)); !slices.Equal(got, want) {
 		t.Errorf("the decisions are %v, want %v", got, want)
 	}
 }

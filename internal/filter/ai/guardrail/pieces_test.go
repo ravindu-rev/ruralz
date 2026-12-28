@@ -13,7 +13,6 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall/modelcalltest"
-	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -102,7 +101,7 @@ func TestPiecesEnd(t *testing.T) {
 					case f.code != "" || len(f.runs) == 0 || f.runs[0] != text.want:
 						t.Errorf("the client reads %q and the code %q, want %q", f.runs, f.code, text.want)
 					}
-					if got := len(x.Call.Guardrails()); got != map[bool]int{true: 1}[found] {
+					if got := len(decisions(x)); got != map[bool]int{true: 1}[found] {
 						t.Errorf("there are %d decisions, want one: %v", got, found)
 					}
 				})
@@ -387,11 +386,11 @@ func TestPiecesOfOnePlace(t *testing.T) {
 							t.Errorf("the reader has %q and the code %q, want %q", got, code, all)
 						}
 					}
-					var want []usage.Guardrail
+					var want []deed
 					if found {
 						want = decided(w.phase, action)
 					}
-					if got := x.Call.Guardrails(); !slices.Equal(got, want) {
+					if got := decisions(x); !slices.Equal(got, want) {
 						t.Errorf("the decisions are %v, want %v", got, want)
 					}
 				})
@@ -526,7 +525,7 @@ func TestPiecesOfARequest(t *testing.T) {
 		} else if got := stringsOf(t, x.Body(t)); resp != nil || !slices.Equal(got, c.want) {
 			t.Errorf("%s: the provider reads %q, with the response %+v, want %q", c.action, got, resp, c.want)
 		}
-		if got, want := x.Call.Guardrails(), decided(phase.OnRequestBody, c.action); !slices.Equal(got, want) {
+		if got, want := decisions(x), decided(phase.OnRequestBody, c.action); !slices.Equal(got, want) {
 			t.Errorf("%s: the decisions are %v, want %v", c.action, got, want)
 		}
 	}
@@ -587,7 +586,7 @@ func TestPiecesWithTwoValues(t *testing.T) {
 		if resp == nil || resp.Status != http.StatusBadRequest || resp.Code != "RZ-AI-002" {
 			t.Errorf("%s: the response is %+v, want 400 RZ-AI-002", name, resp)
 		}
-		if got, want := x.Call.Guardrails(), decided(phase.OnRequestBody, action); !slices.Equal(got, want) {
+		if got, want := decisions(x), decided(phase.OnRequestBody, action); !slices.Equal(got, want) {
 			t.Errorf("%s: the decisions are %v, want %v", name, got, want)
 		}
 	}

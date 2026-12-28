@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall/modelcalltest"
-	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -62,7 +61,7 @@ func TestStream(t *testing.T) {
 							t.Errorf("the client gets %q with the code %q, want what the provider sent", f.sent, f.code)
 						}
 					}
-					if got, want := x.Call.Guardrails(), decided(phase.OnChunk, action); !slices.Equal(got, want) {
+					if got, want := decisions(x), decided(phase.OnChunk, action); !slices.Equal(got, want) {
 						t.Errorf("the decisions are %v, want %v", got, want)
 					}
 				})
@@ -227,7 +226,7 @@ func TestStreamGivesOutWhatWaits(t *testing.T) {
 			x := modelcalltest.New(t, s.streaming())
 			f := flow(t.Context(), t, x, s, events, newPolicy(t, "guard", closed, detectors(action)))
 			want := s.read(t, x.Format(), s.frame(t, events), true)
-			if f.code != "" || !slices.Equal(f.runs, want.runs) || !slices.Equal(f.whole, want.whole) || len(x.Call.Guardrails()) != 0 {
+			if f.code != "" || !slices.Equal(f.runs, want.runs) || !slices.Equal(f.whole, want.whole) || len(decisions(x)) != 0 {
 				t.Errorf("%s, %s: the client reads %q and %q with the code %q, want %q and %q", s.name, action, f.runs, f.whole, f.code, want.runs, want.whole)
 			}
 		}
@@ -272,7 +271,7 @@ func TestStreamLongMatch(t *testing.T) {
 							t.Errorf("the client reads %d bytes with the code %q, want all %d", len(got), f.code, len(text))
 						}
 					}
-					if got := x.Call.Guardrails(); !slices.Equal(got, decided(phase.OnChunk, action)) {
+					if got := decisions(x); !slices.Equal(got, decided(phase.OnChunk, action)) {
 						t.Errorf("the decisions are %v, want one %s", got, action)
 					}
 
@@ -334,7 +333,7 @@ func TestStreamFlagsAndGoesOn(t *testing.T) {
 	if st := p.state.(*stream); st.runs != nil || x.Budget.Reserved != before || over != 0 {
 		t.Errorf("%d texts are open, %d bytes reserved and %d asked for behind the last finding, want none", len(st.runs), x.Budget.Reserved-before, over)
 	}
-	if got := x.Call.Guardrails(); !slices.Equal(got, decided(phase.OnChunk, flag)) || p.counts["onChunk flag"] != 1 {
+	if got := decisions(x); !slices.Equal(got, decided(phase.OnChunk, flag)) || p.counts["onChunk flag"] != 1 {
 		t.Errorf("the decisions are %v and the counts %v, want one", got, p.counts)
 	}
 	if got := x.Annotations[catalog.AttrGuardrailDetectors].String(); got != "words,card" {
@@ -349,51 +348,51 @@ func TestStreamOfTwoPolicies(t *testing.T) {
 	phrase := func(action v1alpha1.GuardrailAction, text string) *v1alpha1.AIGuardrailConfig {
 		return &v1alpha1.AIGuardrailConfig{Action: &action, Detectors: []v1alpha1.GuardrailDetector{{Name: "words", DenyList: []string{text}}}}
 	}
-	guard := func(policy string, action v1alpha1.GuardrailAction) usage.Guardrail {
-		return usage.Guardrail{Policy: policy, Phase: phase.OnChunk, Action: usage.GuardrailAction(action)}
+	guard := func(policy string, action v1alpha1.GuardrailAction) deed {
+		return deed{policy, phase.OnChunk, action}
 	}
 	for _, c := range []struct {
 		name           string
 		gateway, route *v1alpha1.AIGuardrailConfig
 		text           []string
 		code, want     string
-		decisions      []usage.Guardrail
+		decisions      []deed
 	}{
 		{
 			"what the first gives out at the end has a match for the second", phrase(redact, secret), phrase(redact, "nightjar sings"),
 			[]string{"a ", "nightjar"},
 			"", "a " + mark,
-			[]usage.Guardrail{guard("gateway", redact)},
+			[]deed{guard("gateway", redact)},
 		},
 		{
 			"what the first gives out at the end is a part of one", phrase(redact, "a nightjar"), phrase(redact, "jar sings"),
 			[]string{"a night", "jar"},
 			"", mark,
-			[]usage.Guardrail{guard("gateway", redact)},
+			[]deed{guard("gateway", redact)},
 		},
 		{
 			"what the first gives out at the end ends the stream", phrase(block, secret), phrase(redact, "nightjar sings"),
 			[]string{"a ", "nightjar"},
 			CodeBlocked, "a ",
-			[]usage.Guardrail{guard("gateway", block)},
+			[]deed{guard("gateway", block)},
 		},
 		{
 			"both redact", phrase(redact, "bird"), phrase(redact, secret),
 			[]string{"a night", "jar is a b", "ird, yes"},
 			"", "a " + mark + " is a " + mark + ", yes",
-			[]usage.Guardrail{guard("route", redact), guard("gateway", redact)},
+			[]deed{guard("route", redact), guard("gateway", redact)},
 		},
 		{
 			"the first ends the stream while the second holds text", phrase(redact, "the nightingale"), phrase(block, "nightjar"),
 			[]string{"so the nig", "htjar"},
 			CodeBlocked, "so ",
-			[]usage.Guardrail{guard("route", block)},
+			[]deed{guard("route", block)},
 		},
 		{
 			"both flag", phrase(flag, "bird"), phrase(flag, secret),
 			[]string{"a nightjar is a bird"},
 			"", "a nightjar is a bird",
-			[]usage.Guardrail{guard("route", flag), guard("gateway", flag)},
+			[]deed{guard("route", flag), guard("gateway", flag)},
 		},
 	} {
 		for _, s := range surfaces() {
@@ -404,7 +403,7 @@ func TestStreamOfTwoPolicies(t *testing.T) {
 					if f.code != c.code || !slices.Equal(f.runs, []string{c.want}) {
 						t.Errorf("the client reads %q and the code %q, want %q and %q", f.runs, f.code, c.want, c.code)
 					}
-					if got := x.Call.Guardrails(); !slices.Equal(got, c.decisions) {
+					if got := decisions(x); !slices.Equal(got, c.decisions) {
 						t.Errorf("the decisions are %v, want %v", got, c.decisions)
 					}
 				})
@@ -504,7 +503,7 @@ func TestStreamOverTheChunkLimit(t *testing.T) {
 		if f.code != "RZ-RT-013" || !slices.Equal(f.runs, []string{strings.Repeat("-"+mark, 50)}) {
 			t.Errorf("%s: the client reads %q and the code %q, want the first event and RZ-RT-013", mode, f.runs, f.code)
 		}
-		if got := x.Call.Guardrails(); !slices.Equal(got, append(decided(phase.OnChunk, redact), decided(phase.OnChunk, block)...)) {
+		if got := decisions(x); !slices.Equal(got, append(decided(phase.OnChunk, redact), decided(phase.OnChunk, block)...)) {
 			t.Errorf("%s: the decisions are %v, want one for the marker and one for the end", mode, got)
 		}
 	}

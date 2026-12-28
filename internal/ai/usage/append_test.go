@@ -67,7 +67,10 @@ func TestAppendMembers(t *testing.T) {
 					Currency: "USD", PricingVersion: "2026-09-01", Cost: cost(t, "0.0375"), Approximate: true,
 				},
 			},
-			Guardrails: []Guardrail{{Policy: "guardrail-support", Phase: phase.OnRequestBody, Action: GuardrailRedact}},
+			Guardrails: []Guardrail{
+				{Policy: "guardrail-support", Phase: phase.OnRequestBody, Action: GuardrailRedact, Detectors: []string{"card-number", "code-names"}},
+				{Policy: "guardrail-media", Phase: phase.OnRequestBody, Action: GuardrailFlag},
+			},
 		},
 		{Attempts: []Attempt{{
 			Provider: "openai-prod", Model: "text-embedding-3-small", Settlement: SettlementReported, Usage: ai.Usage{Input: 12},
@@ -80,7 +83,8 @@ func TestAppendMembers(t *testing.T) {
 		`{"candidate":"backup","provider":"openai-prod","model":"gpt-4.1-mini","settlement":"reported",` +
 		`"input":1,"cache_read":2,"cache_write":3,"extended_cache_write":4,"output":6,"reasoning":5,"web_search":7,"web_fetch":8,` +
 		`"currency":"USD","pricing_version":"2026-09-01","cost":"0.0375","approximate":true}],` +
-		`"guardrails":[{"policy":"guardrail-support","phase":"onRequestBody","action":"redact"}]},` +
+		`"guardrails":[{"policy":"guardrail-support","phase":"onRequestBody","action":"redact","detectors":["card-number","code-names"]},` +
+		`{"policy":"guardrail-media","phase":"onRequestBody","action":"flag"}]},` +
 		`{"attempts":[{"provider":"openai-prod","model":"text-embedding-3-small","settlement":"reported","input":12}]},` +
 		`{"aimodel":"support-chat","cache":"hit"},{}]`
 	if got := string(Append(nil, records)); got != want {
@@ -229,7 +233,7 @@ func TestAppendManyCurrencies(t *testing.T) {
 	}
 }
 
-// TestAppendGuardrails: guardrail results take the room the attempts leave,
+// TestAppendGuardrails: guardrail decisions take the room the attempts leave,
 // in their order, and the object says when some are missing.
 func TestAppendGuardrails(t *testing.T) {
 	var results []Guardrail
@@ -255,6 +259,96 @@ func TestAppendGuardrails(t *testing.T) {
 	text := one(t, full)
 	if r := decodeOne(t, text); len(text) > MaxRecordBytes || !slices.Equal(r.Truncated, []string{"attempts", "guardrails"}) {
 		t.Errorf("30 attempts and 30 results take %d bytes, truncated %q", len(text), r.Truncated)
+	}
+}
+
+// TestAppendDetectors: the names of detectors take the room that the attempts
+// and the decisions leave, the first ones first, and the object says when some
+// are missing. It stays within MaxRecordBytes however many there are and
+// however long one is.
+func TestAppendDetectors(t *testing.T) {
+	// decided are n decisions with 100 detectors each.
+	decided := func(n int) []Guardrail {
+		var out []Guardrail
+		for i := range n {
+			g := Guardrail{Policy: fmt.Sprintf("guardrail-%02d", i), Phase: phase.OnResponse, Action: GuardrailFlag}
+			for k := range 100 {
+				g.Detectors = append(g.Detectors, fmt.Sprintf("detector-%02d-%02d", i, k))
+			}
+			out = append(out, g)
+		}
+		return out
+	}
+	attempts := func(n int) []Attempt { return slices.Repeat([]Attempt{priced(t, "a", 1, "USD", "1")}, n) }
+	long := decided(1)
+	long[0].Detectors = []string{"a", strings.Repeat("b", 2000), "c", strings.Repeat("\x01", 200), "d"}
+	for _, tt := range []struct {
+		name       string
+		attempts   []Attempt
+		guardrails []Guardrail
+		// want is how many of the decisions are there, and names how many names each
+		// has. truncated says what is missing.
+		want      int
+		names     []int
+		truncated []string
+	}{
+		{"one decision", nil, decided(1), 1, []int{49}, []string{"detectors"}},
+		{"the first of two decisions takes the room", nil, decided(2), 2, []int{46}, []string{"detectors"}},
+		{"beside two attempts", attempts(2), decided(2), 2, []int{26}, []string{"detectors"}},
+		{"beside as many attempts as fit", attempts(5), decided(1), 1, []int{2}, []string{"detectors"}},
+		{"names too long for any object", nil, long, 1, []int{3}, []string{"detectors"}},
+		{"decisions that do not fit either", nil, decided(20), 14, []int{1}, []string{"guardrails", "detectors"}},
+		{"attempts that take the room", attempts(30), decided(1), 0, nil, []string{"attempts", "guardrails"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			text := one(t, Record{AIModel: "m", Attempts: tt.attempts, Guardrails: tt.guardrails})
+			if len(text) > MaxRecordBytes {
+				t.Errorf("the object has %d bytes, more than %d", len(text), MaxRecordBytes)
+			}
+			r := decodeOne(t, text)
+			if !slices.Equal(r.Truncated, tt.truncated) {
+				t.Errorf("truncated = %q, want %q", r.Truncated, tt.truncated)
+			}
+			if !slices.Contains(tt.truncated, "attempts") && !reflect.DeepEqual(r.Attempts, tt.attempts) {
+				t.Errorf("the object has the attempts %+v, want all of them", r.Attempts)
+			}
+			if len(r.Guardrails) != tt.want {
+				t.Fatalf("the object has %d decisions, want %d: %+v", len(r.Guardrails), tt.want, r.Guardrails)
+			}
+			for i, got := range r.Guardrails {
+				want := tt.guardrails[i]
+				want.Detectors = slices.DeleteFunc(slices.Clone(want.Detectors), func(name string) bool { return len(name) > 100 })
+				if n := append(tt.names, make([]int, tt.want)...)[i]; n > 0 {
+					want.Detectors = want.Detectors[:n]
+				} else {
+					want.Detectors = nil
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("decision %d has %d names, want %d: %+v, want %+v", i, len(got.Detectors), len(want.Detectors), got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestAppendDetectorsExactLimit: an object of MaxRecordBytes has every name, and
+// one byte more leaves the last one out and keeps the attempt.
+func TestAppendDetectorsExactLimit(t *testing.T) {
+	r := Record{
+		AIModel: "support-chat", Attempts: []Attempt{priced(t, "a", 1, "USD", "1")},
+		Guardrails: []Guardrail{{Policy: "g", Phase: phase.OnChunk, Action: GuardrailBlock, Detectors: []string{"first", "second"}}},
+	}
+	names := r.Guardrails[0].Detectors
+	names[1] += strings.Repeat("d", MaxRecordBytes-len(one(t, r)))
+	if text := one(t, r); len(text) != MaxRecordBytes || !reflect.DeepEqual(decodeOne(t, text), r) {
+		t.Errorf("an object of %d bytes is cut: %s", len(text), text)
+	}
+	names[1] += "d"
+	want := r
+	want.Guardrails = []Guardrail{{Policy: "g", Phase: phase.OnChunk, Action: GuardrailBlock, Detectors: []string{"first"}}}
+	want.Truncated = []string{"detectors"}
+	if got := decodeOne(t, one(t, r)); !reflect.DeepEqual(got, want) {
+		t.Errorf("one byte more gives %+v, want %+v", got, want)
 	}
 }
 

@@ -223,8 +223,8 @@ func TestModerationOfStreams(t *testing.T) {
 				if got := strings.Join(f.sent, ""); f.code != "" || got != body {
 					t.Errorf("the client gets %q and the code %q, want the stream as it is", got, f.code)
 				}
-				if len(acc.Moderated) != 0 || len(x.Call.Guardrails()) != 0 {
-					t.Errorf("the provider is asked about %q, with the decisions %v, want never", acc.Moderated, x.Call.Guardrails())
+				if len(acc.Moderated) != 0 || len(decisions(x)) != 0 {
+					t.Errorf("the provider is asked about %q, with the decisions %v, want never", acc.Moderated, decisions(x))
 				}
 			})
 		}
@@ -322,8 +322,11 @@ func TestModerationVerdict(t *testing.T) {
 			if !slices.Equal(acc.asked, c.asked) {
 				t.Errorf("%s, %s: the providers %q are asked, want %q", ph, c.action, acc.asked, c.asked)
 			}
-			if got := x.Call.Guardrails(); !slices.Equal(got, decided(ph, c.action)) || x.Annotations[catalog.AttrGuardrailDetectors].String() != c.detectors {
+			if got := decisions(x); !slices.Equal(got, decided(ph, c.action)) || x.Annotations[catalog.AttrGuardrailDetectors].String() != c.detectors {
 				t.Errorf("%s, %s: the decisions are %v by %v, want one by %s", ph, c.action, got, x.Annotations[catalog.AttrGuardrailDetectors], c.detectors)
+			}
+			if got, want := detectorsOf(x), []string{string(c.action) + " " + strings.ReplaceAll(c.detectors, ",", " ")}; !slices.Equal(got, want) {
+				t.Errorf("%s, %s: the usage record names %q, want %q", ph, c.action, got, want)
 			}
 		}
 	}
@@ -360,8 +363,8 @@ func TestModerationFails(t *testing.T) {
 					if goesOn := mode == open && c.lapses; goesOn != (resp == nil) || !goesOn && (resp.Status != status || resp.Code != c.code) {
 						t.Errorf("the response is %+v, want %d %s but under open", resp, status, c.code)
 					}
-					if len(p.failed) != 1 || !errors.Is(p.failed[0].Err, c.err) || len(x.Call.Guardrails()) != 0 {
-						t.Errorf("the failures are %+v and the decisions %v, want one failure alone", p.failed, x.Call.Guardrails())
+					if len(p.failed) != 1 || !errors.Is(p.failed[0].Err, c.err) || len(decisions(x)) != 0 {
+						t.Errorf("the failures are %+v and the decisions %v, want one failure alone", p.failed, decisions(x))
 					}
 				})
 			}
@@ -405,11 +408,11 @@ func TestModerationFailsBesideOthers(t *testing.T) {
 				if len(acc.asked) != c.asked || len(p.failed) != c.failed {
 					t.Errorf("the providers %q are asked and the failures are %+v, want %d and %d", acc.asked, p.failed, c.asked, c.failed)
 				}
-				var want []usage.Guardrail
+				var want []deed
 				if c.decision {
 					want = decided(ph, c.action)
 				}
-				if got := x.Call.Guardrails(); !slices.Equal(got, want) {
+				if got := decisions(x); !slices.Equal(got, want) {
 					t.Errorf("the decisions are %v, want %v", got, want)
 				}
 			})
@@ -429,8 +432,8 @@ func TestModerationOfAClientThatLeaves(t *testing.T) {
 			if len(p.failed) != 1 || p.failed[0].Code != "" || !errors.Is(p.failed[0].Err, context.Canceled) || !outOfTime(p.failed[0].Err) {
 				t.Errorf("%s, %s: the failures are %+v, want the end of the request without a code", ph, mode, p.failed)
 			}
-			if !slices.Equal(acc.asked, []string{"a"}) || len(x.Call.Guardrails()) != 0 {
-				t.Errorf("%s, %s: the providers %q are asked and the decisions are %v, want the first alone and none", ph, mode, acc.asked, x.Call.Guardrails())
+			if !slices.Equal(acc.asked, []string{"a"}) || len(decisions(x)) != 0 {
+				t.Errorf("%s, %s: the providers %q are asked and the decisions are %v, want the first alone and none", ph, mode, acc.asked, decisions(x))
 			}
 		}
 	}
