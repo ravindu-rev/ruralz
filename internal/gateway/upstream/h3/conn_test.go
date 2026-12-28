@@ -101,8 +101,14 @@ func TestDialRefusals(t *testing.T) {
 	}{
 		{
 			name: "no QUIC version in common",
-			set: func(_ *testing.T, w *world) {
+			set: func(t *testing.T, w *world) {
 				w.wg.Go(func() { otherVersions(w.tr.Conn) })
+				// Closing the transport reads the same socket, and a deadline
+				// wakes only one of its readers: this one ends before.
+				t.Cleanup(func() {
+					_ = w.tr.Conn.Close()
+					w.wg.Wait()
+				})
 			},
 			text: "no compatible QUIC version",
 		},
