@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
@@ -333,6 +334,10 @@ func TestRunWithSharesTheProcess(t *testing.T) {
 	f := newFixture(t, up.Listener.Addr().String())
 	clk := clocktest.New(epoch())
 	ctx := t.Context()
+	// wazero keeps its version in a variable that the first runtime of a
+	// process sets without a lock. A Node makes its first runtime alone, but
+	// these two start at once, so one Plugin host comes up before them.
+	_ = pluginhost.NewEngine(pluginhost.Options{Clock: clk})
 	type embedded struct {
 		host   string
 		logs   *syncBuffer
