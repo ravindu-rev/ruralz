@@ -74,7 +74,10 @@
 // Terminate sends the child SIGTERM, which starts a Drain; a second call
 // sends a second SIGTERM, which jumps the Drain to its deadline; the child
 // gets SIGKILL once it outlives the 30 s exit bound (target) counted from
-// the first SIGTERM.
+// the first SIGTERM. A Supervisor's ShutdownAtOnce sends both to a child that
+// no client uses any more. Two SIGTERMs sent together can arrive as one, so
+// it polls /readyz every 50 ms (target) and sends the second once the answer
+// shows the Drain, or after 5 s (target) without that answer.
 package launch
 
 import (
@@ -102,6 +105,12 @@ const (
 	// ExitBound is how long the child may run after the first SIGTERM
 	// before it gets SIGKILL.
 	ExitBound = 30 * time.Second
+	// DrainInterval is how often ShutdownAtOnce polls /readyz for the
+	// Drain that the first SIGTERM starts.
+	DrainInterval = 50 * time.Millisecond
+	// DrainBound is how long ShutdownAtOnce waits for that answer before it
+	// sends the second SIGTERM without it.
+	DrainBound = 5 * time.Second
 )
 
 // Names in the private directory.

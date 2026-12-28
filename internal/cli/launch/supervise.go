@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 )
@@ -33,7 +35,8 @@ var ErrExited = errors.New("ruralzd exited")
 // (docs/reference/01-cli-and-api-surface.md "Local ruralzd launched by
 // the CLI", rows Readiness and Stopping): it awaits the child's
 // readiness and stops it, SIGTERM first, a second SIGTERM on a second
-// signal, SIGKILL after the exit bound.
+// signal, or without one when no client uses the child, SIGKILL after the
+// exit bound.
 type Supervisor struct {
 	// Child and Admin are the launched child and its admin client; nil
 	// before the launch.
@@ -170,6 +173,48 @@ func (s *Supervisor) Shutdown() {
 		case sig := <-s.sigs:
 			s.Signal(sig)
 			s.Terminate()
+		}
+	}
+}
+
+// ShutdownAtOnce stops a child that no client uses any more: it sends
+// SIGTERM, then the second one that jumps the Drain to its deadline, since
+// nothing is left to drain, and awaits the exit; SIGKILL after the exit bound.
+// A signal that the CLI receives meanwhile changes nothing.
+func (s *Supervisor) ShutdownAtOnce(ctx context.Context) {
+	if s.Child == nil || s.Child.Exited() {
+		return
+	}
+	s.Terminate()
+	// What ended ctx, such as Ctrl-C, does not end the child's stop.
+	s.awaitDrain(context.WithoutCancel(ctx))
+	s.Terminate()
+	<-s.Child.Done()
+}
+
+// awaitDrain waits until /readyz shows that the child has taken its first
+// SIGTERM: while that one is pending, a second is lost, as the system keeps
+// one pending signal of a kind. It ends early when the child exits, and after
+// DrainBound, within which a call that hangs ends too.
+func (s *Supervisor) awaitDrain(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	bound := s.clock.AfterFunc(DrainBound, cancel)
+	defer bound.Stop()
+	draining := func(r adminapi.ReadyReason) bool { return r.Reason == adminapi.ReasonDraining }
+	for {
+		if ans, err := s.Admin.Readyz(ctx); err == nil && slices.ContainsFunc(ans.Reasons, draining) {
+			return
+		}
+		t := s.clock.NewTimer(DrainInterval)
+		select {
+		case <-t.C():
+		case <-s.Child.Done():
+			t.Stop()
+			return
+		case <-ctx.Done():
+			t.Stop()
+			return
 		}
 	}
 }

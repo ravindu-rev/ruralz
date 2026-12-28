@@ -59,11 +59,12 @@
 // admin.port to free loopback ports, launches ruralzd on that test render as
 // ruralz dev run does, awaits its readiness within --ready-timeout and sends
 // the cases to its first http listener and those with tls to its first https
-// one, then stops it; a Bundle without a listener that its cases need exits 2.
-// A gRPC case without descriptors of its own then takes those that the
-// Bundle's Upstreams pin. With --memory-state-store the test render holds the
-// driver memory in place of the Gateway's stateStore, so the cases need no
-// server of a State Store.
+// one, then stops it at once, cutting its Drain short, since nobody else uses
+// it; Ctrl-C lets it drain, as under ruralz dev run. A Bundle without a
+// listener that its cases need exits 2. A gRPC case without descriptors of its
+// own takes those that the Bundle's Upstreams pin. With --memory-state-store
+// the test render holds the driver memory in place of the Gateway's
+// stateStore, so the cases need no server of a State Store.
 //
 // # Output
 //

@@ -31,9 +31,9 @@ const workspacePrefix = "ruralz-test-"
 // runBundle renders --bundle into a test render with every port
 // rewritten, launches ruralzd on it, awaits its readiness, sends the cases
 // to its first http listener, and those with tls to its first https one, and
-// stops it (package documentation "Running"). A render that fails prints its
-// diagnostics and exits 1. The private directory is removed once the child
-// has exited.
+// stops it at once, as only the cases used it (package documentation
+// "Running"). A render that fails prints its diagnostics and exits 1. The
+// private directory is removed once the child has exited.
 func (c *runCommand) runBundle(ctx context.Context, sio command.IO, files []*caseFile, out *printer) error {
 	if err := checkSource(c.bundle); err != nil {
 		return err
@@ -77,10 +77,8 @@ func (c *runCommand) runBundle(ctx context.Context, sio command.IO, files []*cas
 		Variables: subst.Environ(sio.Environ), EphemeralPorts: true, Overrides: c.overrides, MemoryStateStore: c.memory,
 	})
 	err = c.launched(ctx, sio, launchParts{errw: errw, sup: sup, renderer: renderer, ws: ws, bin: bin, lo: lo}, files, out)
+	sup.ShutdownAtOnce(ctx)
 	sup.Close()
-	if sup.Child != nil && !sup.Child.Exited() {
-		sup.Shutdown()
-	}
 	if rmErr := ws.Remove(); rmErr != nil {
 		_ = errw.Line("warning: " + rmErr.Error())
 	}
@@ -98,7 +96,8 @@ type launchParts struct {
 }
 
 // launched renders, launches, awaits readiness, prints the port mapping
-// on standard error and runs the cases; the caller stops the child.
+// on standard error and runs the cases. A stop request, as Ctrl-C is, stops
+// the child through its Drain; otherwise the caller stops it.
 func (c *runCommand) launched(ctx context.Context, sio command.IO, lp launchParts, files []*caseFile, out *printer) error {
 	errw, sup := lp.errw, lp.sup
 	rend, err := lp.renderer.Render(ctx)
