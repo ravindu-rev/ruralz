@@ -1,0 +1,1 @@
+ruralz.yaml:21:12 error RZ-CFG-005 Gateway/edge spec.stateStore.nodes: stateStore.nodes applies to driver redis only, and this State Store uses the default driver memory (remove nodes or use driver redis)

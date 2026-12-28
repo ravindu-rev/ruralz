@@ -167,6 +167,60 @@ func TestStoreBudgetFollowsTheNodeCount(t *testing.T) {
 	}
 }
 
+// TestStoreBudgetOfDeclaredNodes checks rule 3 with stateStore.nodes: N_c is
+// that number while no count is published, a published 0 included, and a
+// published count wins over it. A number that a Hot Reload hands the driver
+// applies from the next reading, and without one N_c is 1,000 again.
+func TestStoreBudgetOfDeclaredNodes(t *testing.T) {
+	const maxMem = 10_000_000_000 // 2% per 10 s = 200,000,000 bytes
+	var published atomic.Int64
+	f := newFixture(t, fixtureOptions{
+		nodeCount: published.Load, declared: 4, fake: fakeOptions{info: memInfo(1_000_000_000, maxMem, noEviction)},
+	})
+	f.ready()
+	f.readingOf(1_000_000_000, 0)
+	if m := f.mem(); m.budget != 10*maxStoreRate {
+		t.Fatalf("budget %d with 4 declared Nodes, want the 4 MiB per second that the share of each exceeds", m.budget)
+	}
+	for i, tc := range []struct {
+		name                      string
+		published, declared, want int64
+	}{
+		{"another number from a Hot Reload", 0, 200, 1_000_000},
+		{"a published count beside it", 50, 200, 4_000_000},
+		{"a published 0", 0, 200, 1_000_000},
+		{"neither", 0, 0, 200_000},
+	} {
+		published.Store(tc.published)
+		f.d.SetNodes(tc.declared)
+		used := int64(1_000_000_001 + i)
+		f.srv.setInfo(memInfo(used, maxMem, noEviction))
+		f.readingOf(used, time.Second)
+		if m := f.mem(); m.budget != tc.want {
+			t.Fatalf("%s: budget %d, want %d", tc.name, m.budget, tc.want)
+		}
+	}
+}
+
+// TestSemanticStoresShareTheDeclaredNodes checks that the stores of the
+// Semantic Cache keep to the same share on the cache connection, whose
+// driver takes stateStore.nodes too.
+func TestSemanticStoresShareTheDeclaredNodes(t *testing.T) {
+	const maxMem = 1 << 30 // 2% per 10 s = 21,474,836 bytes
+	f := newFixture(t, fixtureOptions{
+		role: statestore.RoleCache, declared: 10, fake: fakeOptions{info: memInfo(1_000_000, maxMem, noEviction)},
+	})
+	f.ready()
+	f.readingOf(1_000_000, 0)
+	k := &statestore.SemanticKey{Principal: statestore.DigestOf("p"), Partition: statestore.DigestOf("x")}
+	if !f.d.AdmitSemanticBytes(k, 2_000_000) {
+		t.Fatal("a store within a tenth of the bytes of a reading was refused")
+	}
+	if f.d.AdmitSemanticBytes(k, 200_000) {
+		t.Fatal("a store beyond a tenth of the bytes of a reading was admitted")
+	}
+}
+
 // TestStoreRateCapped checks the 4 MiB per second cap of rule 3.
 func TestStoreRateCapped(t *testing.T) {
 	f := newFixture(t, fixtureOptions{fake: fakeOptions{info: memInfo(10_000_000, 1<<50, noEviction)}})

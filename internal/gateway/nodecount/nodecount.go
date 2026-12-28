@@ -8,9 +8,11 @@
 // without one, and a Ruralz Control outage, keep the last. The request
 // path reads it: derived per-Node Rate Limit ceilings, the fail-open
 // allowance and the first-seen budget (internal/filter/ratelimit), the
-// Response Cache memory rules and the memory driver's degraded states
+// memory rules of the caches and the memory driver's degraded states
 // (internal/statestore). A published 0, a Cluster of which no Node has
 // qualified yet, derives nothing, so those readers treat it like no count.
+// Without one the memory rules count with Gateway spec.stateStore.nodes
+// (statestore.NodeSetter); no other reader takes that number.
 //
 // # Persistence
 //

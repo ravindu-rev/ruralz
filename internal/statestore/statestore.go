@@ -82,7 +82,12 @@ type Config struct {
 	// nil without entries. It is not part of a driver's identity: a Hot
 	// Reload that changes only the zone map keeps the driver
 	// (ZoneSetter).
-	Zones          Zones
+	Zones Zones
+	// Nodes is Gateway spec.stateStore.nodes, how many Nodes share the State
+	// Store and that of cache; 0 without it, for the fallback URL and for
+	// the memory driver. Like the zone map it is not part of a driver's
+	// identity (NodeSetter).
+	Nodes          int64
 	DefaultTimeout time.Duration
 	Source         Source
 }
@@ -129,6 +134,20 @@ type ZoneSetter interface {
 	// SetZones replaces the zone map later calls are labeled by. It is
 	// safe for concurrent use with calls.
 	SetZones(z Zones)
+}
+
+// NodeSetter is a Driver whose shards every Node of a Cluster writes to (the
+// redis driver), so each Node takes only its part of the bytes the caches
+// may write: it divides them by the published Node count (Deps.NodeCount)
+// and, without one, by Config.Nodes. A Hot Reload that changes only
+// stateStore.nodes keeps the driver, and the Manager hands it the newer
+// number when it hands it the zone map (ZoneSetter). A memory store has one
+// writer (stateStore.nodes beside driver memory is RZ-CFG-005), so the memory
+// driver does not implement it.
+type NodeSetter interface {
+	// SetNodes replaces Config.Nodes, 0 for none. It is safe for
+	// concurrent use with calls.
+	SetNodes(n int64)
 }
 
 // TLS is the client TLS setting of one redis connection, Gateway
@@ -961,8 +980,9 @@ type Deps struct {
 	Zone string
 	// NodeCount returns the Node count Ruralz Control publishes for the
 	// Node's Cluster, 0 without one; nil is file mode, which has none. The
-	// Response Cache memory rules divide each shard's store bytes by it,
-	// and the Manager's memory driver reasons follow it.
+	// memory rules of the caches divide each shard's store bytes by it, or
+	// by Config.Nodes while it is 0, and the Manager's memory driver reasons
+	// follow it alone.
 	NodeCount func() int64
 }
 

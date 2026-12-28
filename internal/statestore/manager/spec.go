@@ -85,7 +85,8 @@ type Spec struct {
 // cache connection, each as references with secrets, which the driver
 // reads at Open; stateStore.zones reaches a redis main connection and
 // stateStore.cache.zones the cache connection, each keyed by
-// netaddr.CanonicalHost (zonesOf). Errors never contain a URL.
+// netaddr.CanonicalHost (zonesOf); stateStore.nodes, beside driver redis
+// alone, reaches both. Errors never contain a URL.
 func SpecOf(ss *v1alpha1.StateStore, secrets secret.Store) (Spec, error) {
 	main := statestore.Config{Role: statestore.RoleMain, DefaultTimeout: statestore.DefaultTimeout}
 	if ss == nil {
@@ -122,6 +123,9 @@ func SpecOf(ss *v1alpha1.StateStore, secrets secret.Store) (Spec, error) {
 		if main.Zones, err = zonesOf(ss.Zones); err != nil {
 			return Spec{}, fmt.Errorf("stateStore.zones: %w", err)
 		}
+		if ss.Nodes != nil {
+			main.Nodes = int64(*ss.Nodes)
+		}
 	default:
 		return Spec{}, fmt.Errorf("%w %q", ErrDriver, driver)
 	}
@@ -132,7 +136,7 @@ func SpecOf(ss *v1alpha1.StateStore, secrets secret.Store) (Spec, error) {
 	}
 	if c := ss.Cache; c != nil {
 		cache := statestore.Config{
-			Role: statestore.RoleCache, Driver: statestore.DriverRedis,
+			Role: statestore.RoleCache, Driver: statestore.DriverRedis, Nodes: main.Nodes,
 			DefaultTimeout: main.DefaultTimeout, Source: statestore.SourceGateway,
 		}
 		var err error

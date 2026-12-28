@@ -6,12 +6,15 @@
 package statestore
 
 import (
+	"bytes"
 	"net/http"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest/redisserver"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockup"
+	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
@@ -248,6 +251,66 @@ func TestCacheConnectionCarriesCacheTraffic(t *testing.T) {
 	e.reload(shared.render())
 	if n := e.logCount(msgShared); n != 1 {
 		t.Errorf("the Node warned %d times of the Response Cache sharing the limit store, want once", n)
+	}
+}
+
+// TestDeclaredNodesSizeTheStores checks stateStore.nodes on a Node in file
+// mode, which no Ruralz Control tells how many Nodes share its State Store.
+// Without the field it takes the part of one Node in 1,000, so a client never
+// gets an answer that is larger than that part from the cache. A Hot Reload
+// that says that two share it lets the same answer in, over the same State
+// client.
+func TestDeclaredNodesSizeTheStores(t *testing.T) {
+	// One Node in 1,000 may write 1.3 KB of these 64 MiB in 10 s, and one of
+	// two 670 KB.
+	e := newEnv(t, envOptions{
+		config: []string{"maxmemory 64mb", "maxmemory-policy noeviction"},
+		upstream: mockup.Behavior{
+			Body: bytes.Repeat([]byte("a"), 8<<10), ContentType: "text/plain", Header: http.Header{"Cache-Control": {"max-age=600"}},
+		},
+	})
+	of := func(stateStore string) []byte {
+		return bundle{
+			stateStore: stateStore, upstream: e.up.Addr(),
+			docs: []string{policy("cache", "cache", "config: {}"), route("cached", "/cached", "cache")},
+		}.render()
+	}
+	e.start(of(redisStore("standalone", urlRef)), mainURLs())
+	ask := func() (hit bool) {
+		t.Helper()
+		r := e.get("/cached/item")
+		expect(t, "a cached Route", r, http.StatusOK, "")
+		return r.header.Get("Age") != ""
+	}
+	skipped := func() float64 {
+		t.Helper()
+		v, err := e.metrics().Value("ruralz_cache_store_skipped_total", promtext.L("policy", "cache", "reason", "memory"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	// Two memory readings, 10 s apart, admit nothing of that size.
+	for range 25 {
+		if ask() {
+			t.Fatal("an answer larger than the part of one Node in 1,000 came from the cache")
+		}
+		e.advance(time.Second)
+	}
+	if got := skipped(); got < 25 {
+		t.Errorf("the memory rules skipped %v stores, want each of 25", got)
+	}
+	dialed := e.accepted()
+	e.reload(of(redisStore("standalone", urlRef, "nodes: 2")))
+	e.waitFor("a hit once two Nodes share the State Store", func() bool {
+		if ask() {
+			return true
+		}
+		e.advance(time.Second)
+		return false
+	})
+	if got := e.accepted() - dialed; got != 0 {
+		t.Errorf("another stateStore.nodes opened %d connections, want none", got)
 	}
 }
 

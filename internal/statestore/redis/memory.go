@@ -24,8 +24,8 @@ const (
 	// storeSharePct of maxmemory per slow reading interval, divided by N_c.
 	storeSharePct = 2
 	maxStoreRate  = 4 << 20
-	// countlessNodes is N_c without a published Node count, as in file
-	// mode.
+	// countlessNodes is N_c while neither Ruralz Control nor
+	// stateStore.nodes tells how many Nodes share the State Store.
 	countlessNodes = 1000
 )
 
@@ -92,7 +92,7 @@ func parseInfo(s string) reading {
 // observe applies one reading taken at now: the growth since the previous
 // reading blocks or clears stores, the next reading is due in the slow or
 // fast interval, and the store budget refills for that interval, shared
-// among nodes, the published Node count, or 1,000 Nodes when it is 0.
+// among nodes Nodes (nodeCount).
 func (m *memory) observe(now time.Time, r reading, slow, fast time.Duration, nodes int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -111,9 +111,6 @@ func (m *memory) observe(now time.Time, r reading, slow, fast time.Duration, nod
 	// Bytes per second: storeSharePct of maxmemory per slow interval,
 	// divided by N_c, at most 4 MiB.
 	slowSec := max(int64(slow/time.Second), 1)
-	if nodes <= 0 {
-		nodes = countlessNodes
-	}
 	rate := min(r.max*storeSharePct/100/slowSec/nodes, maxStoreRate)
 	m.read, m.next = true, now.Add(every)
 	m.used, m.max, m.policy = r.used, r.max, r.policy
@@ -176,6 +173,29 @@ func (m *memory) cacheEviction() statestore.Tristate {
 		return statestore.No
 	}
 }
+
+// nodeCount returns N_c of rule 3, how many Nodes share the State Store: the
+// count Ruralz Control published, else stateStore.nodes, else 1,000. A
+// published 0 is a Cluster of which no Node has qualified, so it says as
+// little as none.
+func (d *Driver) nodeCount() int64 {
+	if n := d.nodes(); n > 0 {
+		return n
+	}
+	if n := d.declared.Load(); n > 0 {
+		return n
+	}
+	return countlessNodes
+}
+
+// SetNodes replaces the number of Nodes that stateStore.nodes declares: each
+// shard's store budget follows it from the shard's next memory reading, while
+// the driver keeps its connections, breakers and scripts. The Manager calls it
+// when a newer snapshot's first call reaches a driver a Hot Reload kept
+// (statestore.NodeSetter).
+func (d *Driver) SetNodes(n int64) { d.declared.Store(n) }
+
+var _ statestore.NodeSetter = (*Driver)(nil)
 
 // AdmitStoreBytes applies the Response Cache memory rules to the shard of
 // key's partition: no store before its first reading, above 70% of

@@ -209,8 +209,9 @@
 // before a shard's first reading, above 70% of maxmemory, while the shard
 // grew over 10% of maxmemory between readings until growth falls under 2%,
 // and beyond min(2% of maxmemory per 10 s / N_c, 4 MiB per second) bytes
-// between readings, N_c being the published Node count at the reading
-// (statestore.Deps.NodeCount), or 1,000 without one. A shard whose
+// between readings, N_c being, at the reading, the published Node count
+// (statestore.Deps.NodeCount), without one stateStore.nodes
+// (statestore.NodeSetter), and without either 1,000. A shard whose
 // maxmemory is 0 admits no store. The readings also give Status its
 // eviction policy. AdmitSemanticBytes holds Semantic Cache stores to the same
 // rules on stateStore.cache as on the main connection, where both caches draw
