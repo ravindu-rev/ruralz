@@ -194,7 +194,10 @@ func TestTimeoutRunsOnTheInjectedClock(t *testing.T) {
 		return Response{Err: ctx.Err()} // context.Canceled, as net/http reports
 	})
 	g := start(t, tgt, Config{Rate: 1, Duration: time.Second, Timeout: 2 * time.Second, Clock: fk})
-	waitFor(t, "the request's timeout to be armed", func() bool { return fk.Pending() == 1 })
+	// The generator's own timer is armed for a moment, too.
+	if err := fk.BlockUntilDue(t.Context(), epoch().Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	fk.Advance(2*time.Second - 1)
 	if progressOf(g).done != 0 {
 		t.Fatal("the request ended before its timeout")
