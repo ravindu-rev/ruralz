@@ -151,7 +151,7 @@ func bubble(t *testing.T, f func(t *testing.T, w *world)) {
 			TLS:              &tls.Config{RootCAs: ca.Pool(), ServerName: testHost, MinVersion: tls.VersionTLS13},
 			HandshakeTimeout: handshakeTimeout,
 			PingAfter:        pingAfter, PingTimeout: pingTimeout,
-			MaxResponseHeaderBytes: 16 << 10,
+			MaxResponseHeaderBytes: 16 << 10, MaxAhead: 256 << 10,
 		}
 		w.pool = NewPool(Options{Clock: clock.Real(), Dial: w.dialForPool, Track: w.track, IdleTimeout: idleTimeout})
 		t.Cleanup(func() {

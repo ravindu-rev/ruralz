@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1025,63 +1026,91 @@ func (l *pipeListener) Close() error {
 
 func (l *pipeListener) Addr() net.Addr { return pipe{}.LocalAddr() }
 
+// pipeServer is a server that speaks one version at the far end of an in-memory
+// network, for tests on a simulated clock.
+type pipeServer struct {
+	v    version
+	ca   *pki.CA
+	near net.Conn
+	// silent loses what either end sends.
+	silent atomic.Bool
+	// stop closes the server and both ends of its one connection.
+	stop func()
+}
+
+// newPipeServer starts a server that speaks v and has the handler h. The test
+// has turned off quic-go's warning, which would tell that a pipe has no socket
+// buffer.
+func newPipeServer(t *testing.T, v version, h http.HandlerFunc) *pipeServer {
+	t.Helper()
+	p := &pipeServer{v: v, ca: newCA(t)}
+	leaf, err := p.ca.Server("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := leaf.ServerTLS(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	near, far := net.Pipe()
+	p.near = near
+	var wg sync.WaitGroup
+	var srv io.Closer
+	if v.value == v1alpha1.UpstreamHTTPVersionHTTP3 {
+		s := &http3.Server{Handler: h, TLSConfig: http3.ConfigureTLSConfig(cfg)}
+		wg.Go(func() { _ = s.Serve(pipe{far, &p.silent}) })
+		srv = s
+	} else {
+		ln := &pipeListener{c: make(chan net.Conn, 1), closed: make(chan struct{})}
+		ln.c <- pipe{far, &p.silent}
+		s := &http.Server{Handler: h, TLSConfig: cfg, ReadHeaderTimeout: time.Hour, Protocols: new(http.Protocols)}
+		s.Protocols.SetHTTP2(v.tls)
+		s.Protocols.SetUnencryptedHTTP2(!v.tls)
+		wg.Go(func() {
+			if v.tls {
+				_ = s.ServeTLS(ln, "", "")
+			} else {
+				_ = s.Serve(ln)
+			}
+		})
+		srv = s
+	}
+	p.stop = func() {
+		_, _, _ = srv.Close(), near.Close(), far.Close()
+		wg.Wait()
+	}
+	return p
+}
+
+// upstream returns the Upstream orders whose Endpoint is the server.
+func (p *pipeServer) upstream(t *testing.T, met *metrics, check *v1alpha1.HealthCheck) *Upstream {
+	t.Helper()
+	f := &fixture{t: t}
+	f.m = NewManager(Options{Clock: clock.Real(), Rand: lowSource{}, Dial: func(context.Context, string, string) (net.Conn, error) {
+		return pipe{p.near, &p.silent}, nil
+	}})
+	u := (&endpoint{server: &server{addr: "127.0.0.1:8443"}, v: p.v}).upstream()
+	u.Spec.HealthCheck = check
+	return f.upstream(f.compile(secretStore{caRef(): p.ca.CertPEM}, Config{Upstream: u, Metrics: met.m}), "orders")
+}
+
 // TestHTTPVersionPing: a connection whose server falls silent is pinged after
 // 1 s and closed once the ping went unanswered for healthCheck.pingTimeout. Its
 // attempt is a reset, and its Endpoint is ejected as one that cannot be
 // reached: past the ejection cap, which spares the only Endpoint.
 func TestHTTPVersionPing(t *testing.T) {
 	eachVersion(t, multiplexed, func(t *testing.T, v version) {
-		// quic-go would tell that a pipe has no socket buffer.
 		t.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
 		synctest.Test(t, func(t *testing.T) {
-			ca := newCA(t)
-			leaf, err := ca.Server("127.0.0.1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := leaf.ServerTLS(nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var silent atomic.Bool
-			near, far := net.Pipe()
-			block := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
-			var wg sync.WaitGroup
-			var srv io.Closer
-			if v.value == v1alpha1.UpstreamHTTPVersionHTTP3 {
-				s := &http3.Server{Handler: block, TLSConfig: http3.ConfigureTLSConfig(cfg)}
-				wg.Go(func() { _ = s.Serve(pipe{far, &silent}) })
-				srv = s
-			} else {
-				ln := &pipeListener{c: make(chan net.Conn, 1), closed: make(chan struct{})}
-				ln.c <- pipe{far, &silent}
-				s := &http.Server{Handler: block, TLSConfig: cfg, ReadHeaderTimeout: time.Hour, Protocols: new(http.Protocols)}
-				s.Protocols.SetHTTP2(v.tls)
-				s.Protocols.SetUnencryptedHTTP2(!v.tls)
-				wg.Go(func() {
-					if v.tls {
-						_ = s.ServeTLS(ln, "", "")
-					} else {
-						_ = s.Serve(ln)
-					}
-				})
-				srv = s
-			}
-
-			f := &fixture{t: t}
-			f.m = NewManager(Options{Clock: clock.Real(), Rand: lowSource{}, Dial: func(context.Context, string, string) (net.Conn, error) {
-				return pipe{near, &silent}, nil
-			}})
+			srv := newPipeServer(t, v, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 			met := newMetrics()
-			u := (&endpoint{server: &server{addr: "127.0.0.1:8443"}, v: v}).upstream()
-			u.Spec.HealthCheck = &v1alpha1.HealthCheck{
+			u := srv.upstream(t, met, &v1alpha1.HealthCheck{
 				PingTimeout: dur(3 * time.Second),
 				Passive:     &v1alpha1.PassiveHealthCheck{ConsecutiveErrors: ptr[int32](1)},
-			}
-			s := f.compile(secretStore{caRef(): ca.CertPEM}, Config{Upstream: u, Metrics: met.m})
+			})
 			o := outbound(exchange(http.MethodGet, "/"), nil)
 			o.Deadline = time.Now().Add(time.Minute)
-			ch := goLeg(t.Context(), f.upstream(s, "orders"), o)
+			ch := goLeg(t.Context(), u, o)
 
 			// A server that answers its pings keeps a request without a
 			// response as long as its deadlines last.
@@ -1091,7 +1120,7 @@ func TestHTTPVersionPing(t *testing.T) {
 				t.Fatalf("Leg returned while the server answered pings: %v", res.err)
 			default:
 			}
-			silent.Store(true)
+			srv.silent.Store(true)
 			since := time.Now()
 			res := <-ch
 			wantLegError(t, res.err, "RZ-UP-004", resilience.KindReset)
@@ -1106,8 +1135,62 @@ func TestHTTPVersionPing(t *testing.T) {
 			if active, idle := met.connections(); active != 0 || idle != 0 {
 				t.Errorf("%d connections active and %d idle, want none", active, idle)
 			}
-			_, _, _ = srv.Close(), near.Close(), far.Close()
-			wg.Wait()
+			srv.stop()
+		})
+	})
+}
+
+// TestHTTPVersionResponseAhead: an Endpoint gets 256 KiB of a response out
+// before somebody reads it, the rest as it is read, and responses that nobody
+// reads do not hold up another one on their connection.
+func TestHTTPVersionResponseAhead(t *testing.T) {
+	const size, piece = 5 << 20, 4 << 10
+	eachVersion(t, multiplexed, func(t *testing.T, v version) {
+		t.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
+		synctest.Test(t, func(t *testing.T) {
+			var sent [8]atomic.Int64
+			srv := newPipeServer(t, v, func(w http.ResponseWriter, r *http.Request) {
+				i, err := strconv.Atoi(r.URL.Path[1:])
+				if err != nil {
+					return
+				}
+				for range size / piece {
+					n, err := w.Write(make([]byte, piece))
+					if sent[i].Add(int64(n)); err != nil {
+						return
+					}
+				}
+			})
+			u := srv.upstream(t, newMetrics(), nil)
+			get := func(path string) *snapshot.UpstreamResponse {
+				o := outbound(exchange(http.MethodGet, path), nil)
+				o.Deadline = time.Now().Add(time.Hour)
+				r, err := u.Leg(t.Context(), o, Target{})
+				if err != nil {
+					t.Fatalf("Leg: %v", err)
+				}
+				return r
+			}
+			var waiting []*snapshot.UpstreamResponse
+			for i := range sent {
+				waiting = append(waiting, get("/"+strconv.Itoa(i)))
+			}
+			time.Sleep(time.Second)
+			for i := range sent {
+				// The server's net/http holds up to a piece, and quic-go a packet.
+				if n := sent[i].Load(); n < 256<<10-piece || n > 256<<10+2*piece {
+					t.Errorf("the Endpoint got %d bytes of the response %d out, want 256 KiB", n, i)
+				}
+			}
+			if b := readAll(t, get("/none")); b != "" {
+				t.Errorf("got %q", b)
+			}
+			for i, r := range waiting {
+				if b := readAll(t, r); len(b) != size {
+					t.Errorf("read %d bytes of the response %d, want %d", len(b), i, size)
+				}
+			}
+			srv.stop()
 		})
 	})
 }

@@ -69,7 +69,7 @@ func dialKernel(ctx context.Context, addr string, cfg *tls.Config) (*Conn, error
 	}
 	return Dial(ctx, sock, Config{
 		Clock: clock.Real(), TLS: cfg, HandshakeTimeout: idleTimeout,
-		PingAfter: pingAfter, PingTimeout: idleTimeout, MaxResponseHeaderBytes: 16 << 10,
+		PingAfter: pingAfter, PingTimeout: idleTimeout, MaxResponseHeaderBytes: 16 << 10, MaxAhead: 256 << 10,
 	})
 }
 

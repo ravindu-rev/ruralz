@@ -5,6 +5,7 @@ package upstream
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // frame returns an HTTP/2 frame of the given type.
@@ -87,6 +89,42 @@ func TestShortFrames(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestHTTP2Settings: an HTTP/2 server learns first that 256 KiB of a response may
+// come before somebody reads it, and that no frame may be longer than 64 KiB.
+func TestHTTP2Settings(t *testing.T) {
+	near, far := net.Pipe()
+	defer func() { _ = far.Close() }()
+	f := newFixture(t)
+	f.m = NewManager(Options{Clock: f.clk, Rand: lowSource{}, Dial: func(context.Context, string, string) (net.Conn, error) { return near, nil }})
+	u := newUpstream("orders", "127.0.0.1:8080")
+	u.Spec.HTTPVersion = ptr(v1alpha1.UpstreamHTTPVersionH2C)
+	u.Spec.Retries = &v1alpha1.Retries{Attempts: ptr[int32](0)}
+	leg := goLeg(t.Context(), f.upstream(f.compile(nil, Config{Upstream: u}), "orders"), outbound(exchange(http.MethodGet, "/"), nil))
+
+	const preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+	b := make([]byte, len(preface)+frameHeader)
+	if _, err := io.ReadFull(far, b); err != nil {
+		t.Fatal(err)
+	}
+	head := b[len(preface):]
+	b = make([]byte, int(head[0])<<16|int(head[1])<<8|int(head[2]))
+	if _, err := io.ReadFull(far, b); err != nil || head[3] != frameSettings {
+		t.Fatalf("the first frame has the type %d: %v", head[3], err)
+	}
+	got := map[uint16]uint32{}
+	for e := range slices.Chunk(b, settingBytes) {
+		got[binary.BigEndian.Uint16(e)] = binary.BigEndian.Uint32(e[settingName:])
+	}
+	const windowOfStream = 4
+	if got[windowOfStream] != 256<<10 || got[settingMaxFrame] != 64<<10 {
+		t.Errorf("the server got a window of %d bytes and frames of %d, want 256 and 64 KiB", got[windowOfStream], got[settingMaxFrame])
+	}
+	_ = far.Close()
+	if res := await(t, leg); res.err == nil {
+		t.Error("the leg has an answer from a server that is gone")
 	}
 }
 

@@ -216,6 +216,8 @@ b_r counts each body that the Node reads whole and what it builds from it, each 
 
 Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accepts h2c ([Listeners](../architecture/03-data-plane.md#listeners-and-protocols)), so 80 connections can hold all 20,000 units (target): an L4 connection cap alone does not bound memory, and M_flood charges I_max × m_u, 6,250 MiB (hypothesis), on every Node until OQ-capacity-planning-5 closes. `ruralz_http_active_requests` counts requests and sessions, not parallel steps or the GraphQL operations of a session, undercounting units by (1 + q_r) on composition Routes and by u_s on such sessions.
 
+A response over HTTP/2 or HTTP/3 whose client does not take it holds up to 256 KiB more than m_unit and m_u say, and an HTTP/2 connection to an Upstream up to 64 KiB more than m_up for the frames that it reads (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)). M_flood grows by 5,000 MiB where every unit is such a response, and by 1,250 MiB more where each has a connection of its own (hypothesis).
+
 A QUIC connection, Planned (M3: HTTP/3), is 16 connections of this model: it takes 16 slots of C_max, and its worst case before a handler runs is 16 × m_c (hypothesis). M_flood leaves out what quic-go takes for a connection beside that ([Bounded resources](../architecture/03-data-plane.md#bounded-resources), OQ-data-plane-20). For planned traffic M_node holds: the 16 × m_tls it charges per QUIC connection, 1.5 MiB, leaves room for it (hypothesis).
 
 ## Worked examples

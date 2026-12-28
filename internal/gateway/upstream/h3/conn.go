@@ -68,17 +68,27 @@ type Config struct {
 	// MaxResponseHeaderBytes caps the header section and the trailer section
 	// of a response.
 	MaxResponseHeaderBytes int
+	// MaxAhead is how much of each response the server may send before
+	// somebody reads it.
+	MaxAhead uint64
 }
 
 // quic returns quic-go's settings. The server opens no request streams, no
 // request goes out before the handshake is complete, and HTTP datagrams are
-// off.
+// off. The connection has room for what every response on it may have ahead, and
+// for the server's own streams, so responses that nobody reads never hold up
+// another one.
 func (c *Config) quic() *quic.Config {
+	all := (assumedStreams + 1) * c.MaxAhead
 	return &quic.Config{
-		HandshakeIdleTimeout: quicHandshakeTimeout,
-		KeepAlivePeriod:      c.PingAfter,
-		MaxIdleTimeout:       c.PingTimeout,
-		MaxIncomingStreams:   -1,
+		HandshakeIdleTimeout:           quicHandshakeTimeout,
+		KeepAlivePeriod:                c.PingAfter,
+		MaxIdleTimeout:                 c.PingTimeout,
+		MaxIncomingStreams:             -1,
+		InitialStreamReceiveWindow:     c.MaxAhead,
+		MaxStreamReceiveWindow:         c.MaxAhead,
+		InitialConnectionReceiveWindow: all,
+		MaxConnectionReceiveWindow:     all,
 	}
 }
 
