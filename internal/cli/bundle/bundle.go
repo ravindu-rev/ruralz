@@ -219,6 +219,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
 	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
@@ -314,6 +315,16 @@ func (o Options) timer() clock.Clock {
 		return clock.Real()
 	}
 	return o.Clock
+}
+
+// newest returns the newest apiVersion of the build, the one a command's help
+// gives as the example.
+func (o Options) newest() string {
+	s := milestone.Current()
+	if o.Serving != nil {
+		s = *o.Serving
+	}
+	return convert.DefaultFor(s).Newest()
 }
 
 // stdin returns the configured standard input, or the process's.

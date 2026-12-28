@@ -7,7 +7,7 @@
 //
 // For each resource, in order, after the converter registry's
 // RZ-CFG-025 warnings for a deprecated apiVersion or field of its
-// lifecycle table (CM Figure 3; the table is empty in M1), read from
+// lifecycle table (CM Figure 3), read from
 // the tree as authored (and never for content that re-enters as
 // ruralz.canonical.v1, tree.RoleCanonical: it names no apiVersion of
 // its own and holds the defaults an earlier run wrote, so the warnings
@@ -265,6 +265,19 @@ func unregisteredType(hubIdx *schemaidx.Index, reg *registry.Registry) (string, 
 
 // HubIndex returns the schema index of the hub representation.
 func (s *Stage) HubIndex() *schemaidx.Index { return s.hub }
+
+// At returns s for a run that renders at levels, the schema level per
+// apiVersion (pipeline.Request.Levels): it converts the apiVersions that
+// levels names, and warns of the deprecations in force there
+// (convert.Registry.At). Nil levels bound nothing: At returns s itself.
+func (s *Stage) At(levels map[string]int) *Stage {
+	if levels == nil {
+		return s
+	}
+	out := *s
+	out.conv = s.conv.At(levels)
+	return &out
+}
 
 // Resource runs stage G on res, a resource that passed stage F: defaults
 // under its own apiVersion's schema, conversion to the hub, normalization

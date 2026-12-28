@@ -19,19 +19,28 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
+// alpha returns docs in ruralz/v1alpha1.
+func alpha(docs string) string { return versions.In(v1alpha1.APIVersion, docs) }
+
 // beta returns docs in ruralz/v1beta1.
-func beta(docs string) string {
-	return strings.ReplaceAll(docs, "apiVersion: "+v1alpha1.APIVersion+"\n", "apiVersion: "+v1beta1.APIVersion+"\n")
-}
+func beta(docs string) string { return versions.In(v1beta1.APIVersion, docs) }
 
 // newPipelineOf returns a Pipeline of a build that serves s.
 func newPipelineOf(t testing.TB, s milestone.Serving) *Pipeline {
 	t.Helper()
 	return newPipeline(t, Options{Serving: &s})
+}
+
+// bothVersions returns a Pipeline that serves ruralz/v1alpha1 and
+// ruralz/v1beta1 and deprecates neither.
+func bothVersions(t testing.TB) *Pipeline {
+	t.Helper()
+	return newPipeline(t, Options{Converters: versions.All()})
 }
 
 // TestRunInEitherVersion renders one content written in ruralz/v1alpha1, in
@@ -40,7 +49,7 @@ func newPipelineOf(t testing.TB, s milestone.Serving) *Pipeline {
 // schema level its fields have in the hub form, and which a Node that does
 // not know ruralz/v1beta1 runs.
 func TestRunInEitherVersion(t *testing.T) {
-	p, released := newPipelineOf(t, milestone.Preview()), newPipelineOf(t, milestone.Released())
+	p, older := bothVersions(t), newPipelineOf(t, milestone.Serving{Release: 2})
 	files := map[string]string{
 		"ruralz.yaml":             docs(gatewayDoc, upstreamDoc("orders")),
 		"routes.yaml":             routeDoc("a", "orders", mirrored+"  timeout: ${TIMEOUT}\n"),
@@ -48,22 +57,21 @@ func TestRunInEitherVersion(t *testing.T) {
 	}
 	run := func(t *testing.T, p *Pipeline, newer func(path string) bool) *Result {
 		t.Helper()
+		in := func(path, src string) string {
+			if newer(path) {
+				return beta(src)
+			}
+			return alpha(src)
+		}
 		written := map[string]string{}
 		for path, src := range files {
-			if newer(path) {
-				src = beta(src)
-			}
-			written[path] = src
+			written[path] = in(path, src)
 		}
-		envs := environmentDoc("prod", "\n  variables:\n    TIMEOUT: 4s")
-		if newer("envs.yaml") {
-			envs = beta(envs)
-		}
-		control := fstest.MapFS{"envs.yaml": {Data: []byte(envs)}}
+		control := fstest.MapFS{"envs.yaml": {Data: []byte(in("envs.yaml", environmentDoc("prod", "\n  variables:\n    TIMEOUT: 4s")))}}
 		return run(t, p, bundle(written), Request{Environments: loader.Source{FS: control, Path: "envs.yaml"}, Environment: "prod"})
 	}
-	want := run(t, released, func(string) bool { return false })
-	wantClean(t, "ruralz/v1alpha1 in a release", want.Diagnostics)
+	want := run(t, older, func(string) bool { return false })
+	wantClean(t, "ruralz/v1alpha1 in a release without ruralz/v1beta1", want.Diagnostics)
 	if bytes.Contains(want.Validated.Revision.Content, []byte("apiVersion")) {
 		t.Error("the canonical content names an apiVersion")
 	}
@@ -88,18 +96,19 @@ func TestRunInEitherVersion(t *testing.T) {
 		if got.Validated.Level != 1 {
 			t.Errorf("%s: the Revision needs level %d, want 1, the level of mirrors in the hub form", tt.name, got.Validated.Level)
 		}
-		again, err := released.FromCanonical(t.Context(), CanonicalRequest{Content: got.Validated.Revision.Content, Digest: got.Validated.Revision.Digest})
+		again, err := older.FromCanonical(t.Context(), CanonicalRequest{Content: got.Validated.Revision.Content, Digest: got.Validated.Revision.Digest})
 		if err != nil || again.Validated == nil || again.Validated.Revision.Digest != want.Validated.Revision.Digest {
-			t.Errorf("%s: a release does not run the Revision: %+v, %v", tt.name, again, err)
+			t.Errorf("%s: a release without ruralz/v1beta1 does not run the Revision: %+v, %v", tt.name, again, err)
 		}
 	}
 }
 
 // TestServing takes the apiVersions, the levels and the schemas of a Pipeline
-// from what its build serves: a release leaves ruralz/v1beta1 out of all of
-// them and answers it with RZ-CFG-007, naming what it serves.
+// from what its build serves: a release before milestone M3 exits leaves
+// ruralz/v1beta1 out of all of them and answers it with RZ-CFG-007, naming what
+// it serves, and one after it finds nothing in a Bundle of the version.
 func TestServing(t *testing.T) {
-	newer := bundle(map[string]string{"ruralz.yaml": docs(gatewayDoc, beta(upstreamDoc("orders")), routeDoc("a", "orders", ""))})
+	mixed := docs(alpha(gatewayDoc), beta(upstreamDoc("orders")), alpha(routeDoc("a", "orders", "")))
 	alone := []string{v1alpha1.APIVersion}
 	both := []string{v1alpha1.APIVersion, v1beta1.APIVersion}
 	b, err := shared()
@@ -110,13 +119,14 @@ func TestServing(t *testing.T) {
 		name    string
 		serving *milestone.Serving
 		served  []string
+		src     string
 		want    []string
 	}{
-		{"a release", ptr(milestone.Released()), alone, []string{
+		{"a release of milestone M2", &milestone.Serving{Release: 2}, alone, mixed, []string{
 			`ruralz.yaml:11:13 error RZ-CFG-007 Upstream/orders apiVersion: apiVersion "ruralz/v1beta1" is not served by this release (served apiVersions: ruralz/v1alpha1)`,
 		}},
-		{"a build that serves the milestone in progress", ptr(milestone.Preview()), both, nil},
-		{"the build itself", nil, convert.Default().Served(), nil},
+		{"a release of milestone M3", &milestone.Serving{Release: 3}, both, beta(mixed), nil},
+		{"the build itself", nil, convert.Default().Served(), versions.In(convert.Default().Newest(), mixed), nil},
 	} {
 		o := testOptions(b)
 		o.Serving, o.Schemas, o.Views = tt.serving, nil, nil
@@ -127,14 +137,9 @@ func TestServing(t *testing.T) {
 		if got := slices.Sorted(maps.Keys(p.Levels())); !slices.Equal(got, tt.served) || !slices.Equal(p.Schemas().Served(), tt.served) {
 			t.Errorf("%s: levels of %q and schemas of %q, want %q", tt.name, got, p.Schemas().Served(), tt.served)
 		}
-		if tt.serving != nil {
-			wantTexts(t, tt.name, run(t, p, newer, Request{}).Diagnostics, tt.want...)
-		}
+		wantTexts(t, tt.name, run(t, p, bundle(map[string]string{"ruralz.yaml": tt.src}), Request{}).Diagnostics, tt.want...)
 	}
 }
-
-// ptr returns a pointer to v.
-func ptr[T any](v T) *T { return &v }
 
 // TestLevelsOfAnotherVersion renders at the levels of a Control Store
 // version: an apiVersion they leave out is RZ-CFG-007 alone, although a Route
@@ -142,14 +147,14 @@ func ptr[T any](v T) *T { return &v }
 // ruralz/v1alpha1, the form of every Revision, is RZ-CFG-024 below it where
 // it is written, although it is level 0 in ruralz/v1beta1.
 func TestLevelsOfAnotherVersion(t *testing.T) {
-	p := newPipelineOf(t, milestone.Preview())
+	p := bothVersions(t)
 	if own := p.Levels(); own[v1alpha1.APIVersion] < 1 || own[v1beta1.APIVersion] != 0 {
-		t.Fatalf("Levels = %v, want ruralz/v1alpha1 above ruralz/v1beta1, which no release has served", own)
+		t.Fatalf("Levels = %v, want ruralz/v1alpha1 above ruralz/v1beta1, which began with every field", own)
 	}
 	const why = `apiVersion "ruralz/v1beta1" is not served at the schema levels in force (served apiVersions: ruralz/v1alpha1)`
 	files := bundle(map[string]string{
-		"ruralz.yaml": docs(gatewayDoc, beta(upstreamDoc("orders"))),
-		"routes.yaml": docs(routeDoc("a", "orders", mirrored), beta(routeDoc("b", "orders", mirrored))),
+		"ruralz.yaml": docs(alpha(gatewayDoc), beta(upstreamDoc("orders"))),
+		"routes.yaml": docs(alpha(routeDoc("a", "orders", mirrored)), beta(routeDoc("b", "orders", mirrored))),
 	})
 	for _, tt := range []struct {
 		name   string
@@ -178,8 +183,8 @@ func TestLevelsOfAnotherVersion(t *testing.T) {
 // TestReadDefinitionsAtLevels reads the Environments and Clusters of a source
 // at the levels of a run, as the Bundle beside them.
 func TestReadDefinitionsAtLevels(t *testing.T) {
-	p := newPipelineOf(t, milestone.Preview())
-	src := loader.Source{FS: fstest.MapFS{"envs.yaml": {Data: []byte(docs(environmentDoc("staging", " {}"), beta(environmentDoc("prod", " {}"))))}}, Path: "."}
+	p := bothVersions(t)
+	src := loader.Source{FS: fstest.MapFS{"envs.yaml": {Data: []byte(docs(alpha(environmentDoc("staging", " {}")), beta(environmentDoc("prod", " {}"))))}}, Path: "."}
 	for _, tt := range []struct {
 		name   string
 		levels map[string]int
@@ -209,18 +214,12 @@ func TestReadDefinitionsAtLevels(t *testing.T) {
 // apiVersion. The Revision is the one of the same content without a
 // deprecated apiVersion.
 func TestDeprecatedVersion(t *testing.T) {
-	conv, err := convert.NewRegistry(
-		convert.Lifecycle{APIVersions: map[string]convert.Notice{v1alpha1.APIVersion: {Removal: "9.9.0", Replacement: v1beta1.APIVersion}}},
-		convert.V1alpha1(), convert.V1beta1())
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := newPipeline(t, Options{Converters: conv})
+	p := newPipeline(t, Options{Converters: versions.Deprecating()})
 	files := map[string]string{
-		"ruralz.yaml":              docs(beta(gatewayDoc), upstreamDoc("orders"), beta(upstreamDoc("stock"))),
-		"routes.yaml":              docs(routeDoc("a", "orders", ""), beta(routeDoc("b", "stock", ""))),
-		"overlays/prod/patch.yaml": "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n",
-		"overlays/prod/added.yaml": docs(routeDoc("c", "orders", ""), beta(routeDoc("d", "stock", ""))),
+		"ruralz.yaml":              docs(beta(gatewayDoc), alpha(upstreamDoc("orders")), beta(upstreamDoc("stock"))),
+		"routes.yaml":              docs(alpha(routeDoc("a", "orders", "")), beta(routeDoc("b", "stock", ""))),
+		"overlays/prod/patch.yaml": alpha("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n"),
+		"overlays/prod/added.yaml": docs(alpha(routeDoc("c", "orders", "")), beta(routeDoc("d", "stock", ""))),
 	}
 	req := Request{Environments: loader.Source{FS: fstest.MapFS{"envs.yaml": {Data: []byte(beta(environmentDoc("prod", " {}")))}}, Path: "envs.yaml"}, Environment: "prod"}
 	got := run(t, p, bundle(files), req)
@@ -230,6 +229,8 @@ func TestDeprecatedVersion(t *testing.T) {
 		"routes.yaml:1:13 warning RZ-CFG-025 Route/a"+warning,
 		"ruralz.yaml:11:13 warning RZ-CFG-025 Upstream/orders"+warning,
 	)
+	req.Levels = p.Levels()
+	wantTexts(t, "a Bundle of both versions at the levels of both", run(t, p, bundle(files), req).Diagnostics, texts(got.Diagnostics)...)
 	for path, src := range files {
 		files[path] = beta(src)
 	}
@@ -237,6 +238,20 @@ func TestDeprecatedVersion(t *testing.T) {
 	wantClean(t, "a Bundle in ruralz/v1beta1", want.Diagnostics)
 	if got.Validated == nil || want.Validated == nil || got.Validated.Revision.Digest != want.Validated.Revision.Digest {
 		t.Fatalf("Revisions %+v and %+v, want the same", got.Validated, want.Validated)
+	}
+
+	// At the levels of a release that does not serve the successor, which is
+	// what Ruralz Control renders at until every replica knows it, nothing is
+	// deprecated: a Bundle, its overlay and its Environment.
+	for path, src := range files {
+		files[path] = alpha(src)
+	}
+	req.Levels = map[string]int{v1alpha1.APIVersion: p.Levels()[v1alpha1.APIVersion]}
+	req.Environments.FS = fstest.MapFS{"envs.yaml": {Data: []byte(alpha(environmentDoc("prod", " {}")))}}
+	old := run(t, p, bundle(files), req)
+	wantClean(t, "a Bundle in ruralz/v1alpha1 at levels without ruralz/v1beta1", old.Diagnostics)
+	if old.Validated == nil || old.Validated.Revision.Digest != want.Validated.Revision.Digest {
+		t.Fatalf("Revision %+v at older levels, want %+v", old.Validated, want.Validated)
 	}
 	again, err := p.FromCanonical(t.Context(), CanonicalRequest{Content: got.Validated.Revision.Content, Digest: got.Validated.Revision.Digest})
 	if err != nil {
@@ -281,7 +296,7 @@ func olderPipeline(t *testing.T, level int64) *Pipeline {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newPipeline(t, Options{Serving: ptr(milestone.Released()), Schemas: set, Views: views})
+	return newPipeline(t, Options{Serving: &milestone.Serving{Release: 2}, Schemas: set, Views: views})
 }
 
 // dropNewer removes every property above level from the schema v, and keeps
@@ -315,8 +330,8 @@ func dropNewer(v any, level int64) {
 // were passed by: the Node refuses it with RZ-CFG-024, its NACK, whichever
 // apiVersion the field was written in, and runs what needs level 1.
 func TestOlderNodeRefusesNewerField(t *testing.T) {
-	p, node := newPipelineOf(t, milestone.Preview()), olderPipeline(t, 1)
-	for _, written := range []func(string) string{func(doc string) string { return doc }, beta} {
+	p, node := bothVersions(t), olderPipeline(t, 1)
+	for _, written := range []func(string) string{alpha, beta} {
 		for _, tt := range []struct {
 			limits string
 			level  int

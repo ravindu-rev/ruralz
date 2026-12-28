@@ -95,7 +95,7 @@ func (c *renderCommand) convert(ctx context.Context, inv *invocation, arg string
 		}
 		converted.Path = filepath.Join(c.outputDir, filepath.FromSlash(out[0].Path))
 	}
-	return c.checkConversion(ctx, inv, order, src, converted, arg)
+	return c.checkConversion(ctx, inv, order, envs.Diagnostics(), src, converted, arg)
 }
 
 // renderError maps an error of the render package to exit 2 without the
@@ -206,9 +206,11 @@ type treeResult struct {
 // Revisions differ or invalid when a tree fails to build, with "-" for the
 // Revision it lacks and its diagnostics on standard error, prefixed
 // "source: " or "converted: "; then the human diff of each Environment
-// whose Revisions differ. With --output json it prints one array of
-// conversionResult. It exits 1 unless every Revision is equal.
-func (c *renderCommand) checkConversion(ctx context.Context, inv *invocation, order []string, src, converted loader.Source, arg string) error {
+// whose Revisions differ. The findings of the environments file, shared, which
+// both trees of every Environment are built with, print once and without a
+// prefix. With --output json it prints one array of conversionResult. It exits
+// 1 unless every Revision is equal.
+func (c *renderCommand) checkConversion(ctx context.Context, inv *invocation, order []string, shared diag.List, src, converted loader.Source, arg string) error {
 	envs := c.bundle.Source("")
 	from := &conversionBuild{p: inv.p, src: src, envs: envs, runs: map[string]*pipeline.Result{}}
 	to := &conversionBuild{p: inv.p, src: converted, envs: envs, runs: map[string]*pipeline.Result{}}
@@ -223,10 +225,11 @@ func (c *renderCommand) checkConversion(ctx context.Context, inv *invocation, or
 	color := c.outputFile == "" && inv.colors(inv.sio.Stdout)
 	var lines, diffs []byte
 	results := make([]conversionResult, 0, len(cs))
+	inv.stderrDiagnostics(shared, "")
 	for _, cv := range cs {
 		env := cv.Environment
-		inv.stderrDiagnostics(named(cv.Source.Diagnostics, env), "source: ")
-		inv.stderrDiagnostics(named(cv.Converted.Diagnostics, env), "converted: ")
+		inv.stderrDiagnostics(named(cv.Source.Diagnostics.Without(shared), env), "source: ")
+		inv.stderrDiagnostics(named(cv.Converted.Diagnostics.Without(shared), env), "converted: ")
 		r := conversionResult{Environment: env, Equal: cv.Equal()}
 		if r.Source, err = outcomeJSON(cv.Source, env); err != nil {
 			return command.NoResult(err)

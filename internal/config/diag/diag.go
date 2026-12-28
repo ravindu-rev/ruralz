@@ -353,15 +353,42 @@ func (l List) Sort() {
 	})
 }
 
-// FirstErrorCode returns the code of the first error after Sort, or "";
-// errors are counted as HasErrors counts them.
-func (l List) FirstErrorCode() string {
-	for _, d := range l {
-		if d.isError() {
-			return d.Code
-		}
+// Without returns the diagnostics of l that shared does not hold, counting
+// duplicates: one that l holds twice and shared once stays once. Runs that
+// share an input repeat its findings, which their caller reports once.
+func (l List) Without(shared List) List {
+	if len(shared) == 0 {
+		return l
 	}
-	return ""
+	count := make(map[string]int, len(shared))
+	for _, d := range shared {
+		count[string(d.AppendText(nil))]++
+	}
+	out := make(List, 0, len(l))
+	for _, d := range l {
+		k := string(d.AppendText(nil))
+		if count[k] > 0 {
+			count[k]--
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// FirstError returns the first error of a list, which after Sort is the first
+// by position; errors are counted as HasErrors counts them.
+func (l List) FirstError() (Diagnostic, bool) {
+	if i := slices.IndexFunc(l, Diagnostic.isError); i >= 0 {
+		return l[i], true
+	}
+	return Diagnostic{}, false
+}
+
+// FirstErrorCode returns the code of FirstError, or "".
+func (l List) FirstErrorCode() string {
+	d, _ := l.FirstError()
+	return d.Code
 }
 
 // AppendText appends the one-line text form:

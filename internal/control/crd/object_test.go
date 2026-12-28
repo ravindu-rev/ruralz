@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/render"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/kube"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -157,6 +158,7 @@ func TestKindsAreTheGeneratedDefinitions(t *testing.T) {
 }
 
 func TestAssemble(t *testing.T) {
+	older, newer := convert.DefaultFor(milestone.Serving{Release: 2}), convert.DefaultFor(milestone.Serving{Release: 3})
 	gateway := func(name string) *entry {
 		return newEntry(v1alpha1.KindGateway, kube.Object{Name: name, Spec: []byte(`{"telemetry":{"otlp":{"endpoint":"${OTLP}"}}}`)})
 	}
@@ -170,46 +172,44 @@ func TestAssemble(t *testing.T) {
 		{"no Gateway", []*entry{route}, ""},
 		{"two Gateways", []*entry{gateway("a"), gateway("b"), route}, "---\n"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, err := assemble(t.Context(), tc.entries, convert.Default())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := fstest.TestFS(f, loader.RootFile, "routes/orders.json"); err != nil {
-				t.Error(err)
-			}
-			if string(f["routes/orders.json"]) != string(route.text) {
-				t.Errorf("the Route's file is %s", f["routes/orders.json"])
-			}
-			root := string(f[loader.RootFile])
-			if tc.name == "two Gateways" {
-				if strings.Count(root, "kind: Gateway") != 2 || strings.Count(root, tc.root) != 1 {
-					t.Errorf("root file\n%s\nwant two documents", root)
+		// Whatever version is stored, the files are in the newest one that a
+		// build reads.
+		for version, conv := range map[string]*convert.Registry{v1alpha1.APIVersion: older, v1beta1.APIVersion: newer} {
+			t.Run(tc.name+"/"+version, func(t *testing.T) {
+				f, err := assemble(t.Context(), tc.entries, conv)
+				if err != nil {
+					t.Fatal(err)
 				}
-			} else if root != tc.root {
-				t.Errorf("root file\n%s\nwant\n%s", root, tc.root)
-			}
-		})
+				if err := fstest.TestFS(f, loader.RootFile, "routes/orders.json"); err != nil {
+					t.Error(err)
+				}
+				if got, want := string(f["routes/orders.json"]), strings.Replace(string(route.text), v1alpha1.APIVersion, version, 1); got != want {
+					t.Errorf("the Route's file is %s, want %s", got, want)
+				}
+				root := string(f[loader.RootFile])
+				if tc.name == "two Gateways" {
+					if strings.Count(root, "apiVersion: "+version+"\nkind: Gateway") != 2 || strings.Count(root, tc.root) != 1 {
+						t.Errorf("root file\n%s\nwant two documents of %s", root, version)
+					}
+				} else if want := strings.Replace(tc.root, v1alpha1.APIVersion, version, 1); root != want {
+					t.Errorf("root file\n%s\nwant\n%s", root, want)
+				}
+			})
+		}
 	}
 
-	// An object that does not convert to the successor of its version stays as
-	// it is, for the pipeline to refuse.
-	conv, err := convert.NewRegistry(convert.Lifecycle{APIVersions: map[string]convert.Notice{
-		v1alpha1.APIVersion: {Removal: "9.9.0", Replacement: v1beta1.APIVersion},
-	}}, convert.V1alpha1(), convert.V1beta1())
-	if err != nil {
-		t.Fatal(err)
-	}
+	// An object that does not convert stays as it is, for the pipeline to
+	// refuse.
 	broken := newEntry(v1alpha1.KindRoute, kube.Object{Name: "broken", Spec: []byte(`{`)})
-	f, err := assemble(t.Context(), []*entry{route, broken}, conv)
-	if err != nil || string(f["routes/broken.json"]) != string(broken.text) || string(f["routes/orders.json"]) != strings.Replace(string(route.text), "v1alpha1", "v1beta1", 1) {
-		t.Errorf("in the successor of their version the files are %s and %s, %v", f["routes/broken.json"], f["routes/orders.json"], err)
+	f, err := assemble(t.Context(), []*entry{route, broken}, newer)
+	if err != nil || string(f["routes/broken.json"]) != string(broken.text) || string(f["routes/orders.json"]) != strings.Replace(string(route.text), v1alpha1.APIVersion, v1beta1.APIVersion, 1) {
+		t.Errorf("beside one that does not convert the files are %s and %s, %v", f["routes/broken.json"], f["routes/orders.json"], err)
 	}
 
 	// A Gateway the YAML form cannot hold stays as its JSON text, for the
 	// pipeline to refuse with a location in the root file.
 	deep := newEntry(v1alpha1.KindGateway, kube.Object{Name: "deep", Spec: []byte(strings.Repeat(`{"a":`, 70) + "1" + strings.Repeat("}", 70))})
-	f, err = assemble(t.Context(), []*entry{deep}, convert.Default())
+	f, err = assemble(t.Context(), []*entry{deep}, older)
 	if err != nil || string(f[loader.RootFile]) != string(deep.text)+"\n" {
 		t.Errorf("a Gateway nested too deep is %q, %v, want its JSON", f[loader.RootFile], err)
 	}

@@ -13,7 +13,6 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/render"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -57,7 +56,7 @@ func convertSource(t *testing.T, p *Pipeline, src loader.Source, target string) 
 // yield equal Revisions; a tree that does not build yields no digest and
 // its diagnostics.
 func TestConversionThroughFacade(t *testing.T) {
-	p := newPipeline(t, Options{})
+	p := bothVersions(t)
 	files := validBundle()
 	files["overlays/prod/r.yaml"] = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: a\nspec:\n  timeout: 4s\n"
 	files["upstreams.yaml"] = docs(upstreamDoc("orders")+"  timeout: ${TIMEOUT:-2s}\n", upstreamDoc("secure"))
@@ -100,16 +99,16 @@ func TestConversionThroughFacade(t *testing.T) {
 // files of the source, the Revision of the source for every Environment; the
 // way back ends at the tree it began with.
 func TestConversionBothWays(t *testing.T) {
-	p := newPipelineOf(t, milestone.Preview())
+	p := bothVersions(t)
 	files := pinningBundle()
-	files["ruralz.yaml"] = docs(gatewayDoc, beta(upstreamDoc("orders")+"  timeout: ${TIMEOUT:-2s}\n"), upstreamDoc("spare"))
+	files["ruralz.yaml"] = docs(alpha(gatewayDoc), beta(upstreamDoc("orders")+"  timeout: ${TIMEOUT:-2s}\n"), alpha(upstreamDoc("spare")))
 	files["routes.json"] = `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "a", "labels": {"template": "$${id}"}},
  "spec": {"match": {"path": {"prefix": "/a"}}, "upstreams": [{"name": "orders"}, {"name": "spare", "weight": 0}], "timeout": "${ROUTE_TIMEOUT:-5s}"}}` + "\n"
 	files["overlays/prod/a.yaml"] = beta("apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: a\nspec:\n  upstreams:\n    - name: spare\n      $patch: delete\n")
 	files["overlays/prod/cart.yaml"] = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: cart\nspec:\n  grpc:\n    descriptors: " + filePin("pb/cart.v2.pb", "another "+apiPB) + "\n"
 	files["pb/cart.v2.pb"] = "another " + apiPB
 	control := loader.Source{FS: fstest.MapFS{"envs.yaml": {Data: []byte(docs(
-		environmentDoc("staging", "\n  variables:\n    TIMEOUT: 3s"),
+		alpha(environmentDoc("staging", "\n  variables:\n    TIMEOUT: 3s")),
 		beta(environmentDoc("prod", " {}")),
 	))}}, Path: "envs.yaml"}
 	source := loader.Source{FS: bundle(files), Path: "."}

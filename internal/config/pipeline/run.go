@@ -156,7 +156,8 @@ func (p *Pipeline) afterLoad(ctx context.Context, lres *loader.Result, shared di
 	res := &Result{Files: lres.Files, Environment: lres.Environment, Overlay: lres.Overlay}
 	ds := lres.Diagnostics
 	if shared != nil {
-		ds = subtract(ds, shared)
+		// Its caller reports them once for every Environment.
+		ds = ds.Without(shared)
 	}
 	if lres.Stopped {
 		// The loader's list already holds its cap and RZ-CFG-001.
@@ -256,8 +257,9 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 	// the resources stage F accepted.
 	built := make([]*hub.Resource, len(accepted))
 	found = make([]diag.List, len(accepted))
+	stage := p.defaults.At(in.levels)
 	if err := p.parallel(ctx, len(accepted), func(_ *worker, i int) {
-		built[i], found[i] = p.defaults.Resource(accepted[i], in.files)
+		built[i], found[i] = stage.Resource(accepted[i], in.files)
 	}); err != nil {
 		return err
 	}
@@ -421,29 +423,6 @@ func cloneResources(rs []*tree.Resource) []*tree.Resource {
 		c := *r
 		c.Root = r.Root.Clone()
 		out[i] = &c
-	}
-	return out
-}
-
-// subtract returns the diagnostics of all that shared does not hold,
-// counting duplicates: a Render's list repeats the findings of stages A to
-// C, which a multi-Environment run reports once.
-func subtract(all, shared diag.List) diag.List {
-	if len(shared) == 0 {
-		return all
-	}
-	count := make(map[string]int, len(shared))
-	for _, d := range shared {
-		count[string(d.AppendText(nil))]++
-	}
-	out := make(diag.List, 0, len(all))
-	for _, d := range all {
-		k := string(d.AppendText(nil))
-		if count[k] > 0 {
-			count[k]--
-			continue
-		}
-		out = append(out, d)
 	}
 	return out
 }

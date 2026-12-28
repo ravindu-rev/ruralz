@@ -15,30 +15,33 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
-// timeoutPatch is an overlay document that patches Upstream orders.
-const timeoutPatch = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n"
+// timeoutPatch is an overlay document in ruralz/v1alpha1 that patches Upstream
+// orders.
+const timeoutPatch = "apiVersion: " + v1alpha1.APIVersion + "\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n"
 
 // TestMixedVersions loads a Bundle whose resources are in two versions: an
 // overlay document patches a resource of its own version, and is RZ-CFG-030
 // on one of the other, whichever is newer.
 func TestMixedVersions(t *testing.T) {
-	l := newLoader(t, Options{Converters: preview()})
+	l := newLoader(t, Options{Converters: versions.All()})
 	for _, tt := range []struct {
 		name          string
 		base, overlay func(string) string
 		want          []string
 	}{
-		{"the overlay is newer", same, beta, []string{
+		{"the overlay is newer", alpha, beta, []string{
 			`overlays/prod/scale.yaml:1:13 error RZ-CFG-030 Upstream/orders apiVersion: overlay apiVersion "ruralz/v1beta1" differs from the base resource's "ruralz/v1alpha1"`,
 		}},
-		{"the base is newer", beta, same, []string{
+		{"the base is newer", beta, alpha, []string{
 			`overlays/prod/scale.yaml:1:13 error RZ-CFG-030 Upstream/orders apiVersion: overlay apiVersion "ruralz/v1alpha1" differs from the base resource's "ruralz/v1beta1"`,
 		}},
 		{"both are ruralz/v1beta1", beta, beta, nil},
-		{"both are ruralz/v1alpha1", same, same, nil},
+		{"both are ruralz/v1alpha1", alpha, alpha, nil},
 	} {
 		r := loadEnv(t, l, mapFS(map[string]string{
 			RootFile: gateway, "routes.yaml": beta(route("a")), "upstreams.yaml": tt.base(upstream("orders")),
@@ -62,26 +65,23 @@ func TestMixedVersions(t *testing.T) {
 	}
 }
 
-// same returns doc as it is.
-func same(doc string) string { return doc }
-
 // TestAt reads a source at schema levels that leave ruralz/v1beta1 out, as
 // Ruralz Control does until every replica that could take the lead knows the
 // version: a document in it is RZ-CFG-007 wherever a source holds one, which
 // says why, and the Loader itself still reads it.
 func TestAt(t *testing.T) {
-	l := newLoader(t, Options{Converters: preview()})
+	l := newLoader(t, Options{Converters: versions.All()})
 	old := l.At(map[string]int{convert.HubAPIVersion: 0})
 	const why = `apiVersion "ruralz/v1beta1" is not served at the schema levels in force (served apiVersions: ruralz/v1alpha1)`
 	m := mapFS(map[string]string{
-		RootFile: gateway, "upstreams.yaml": docs(upstream("orders"), beta(upstream("newer"))),
+		RootFile: alpha(gateway), "upstreams.yaml": docs(alpha(upstream("orders")), beta(upstream("newer"))),
 		"overlays/prod/scale.yaml": docs(timeoutPatch, beta(upstream("newest"))),
 	})
-	wantTexts(t, "a Bundle", loadEnv(t, old, m, environment("prod", " {}"), "prod").Diagnostics,
+	wantTexts(t, "a Bundle", loadEnv(t, old, m, alpha(environment("prod", " {}")), "prod").Diagnostics,
 		"overlays/prod/scale.yaml:8:13 error RZ-CFG-007 Upstream/newest apiVersion: "+why,
 		"upstreams.yaml:10:13 error RZ-CFG-007 Upstream/newer apiVersion: "+why,
 	)
-	control := mapFS(map[string]string{"control/a.yaml": docs(environment("prod", " {}"), beta(cluster("eu", "prod")), beta(environment("qa", " {}")))})
+	control := mapFS(map[string]string{"control/a.yaml": docs(alpha(environment("prod", " {}")), beta(cluster("eu", "prod")), beta(environment("qa", " {}")))})
 	wantTexts(t, "definitions", readDefs(t, old, control).Diagnostics(),
 		"control/a.yaml:7:13 error RZ-CFG-007 Cluster/eu apiVersion: "+why,
 		"control/a.yaml:14:13 error RZ-CFG-007 Environment/qa apiVersion: "+why,
@@ -179,7 +179,7 @@ func TestDefinitionsOfAnotherVersion(t *testing.T) {
 	doc := func(name, directory string) string {
 		return "apiVersion: " + directoryVersion + "\nkind: Environment\nmetadata:\n  name: " + name + "\nspec:\n  directory: " + directory + "\n"
 	}
-	src := docs(environment("staging", " {}"), doc("prod", "production"))
+	src := docs(alpha(environment("staging", " {}")), doc("prod", "production"))
 	where := diag.Location{File: "control/envs.yaml", Line: 12, Column: 14}
 
 	e := readEnvs(t, l, src)
@@ -193,7 +193,7 @@ func TestDefinitionsOfAnotherVersion(t *testing.T) {
 		t.Errorf("definitions = %+v, want the overlay production at %v", got, where)
 	}
 
-	src = docs(doc("prod", "none"), environment("staging", " {}"))
+	src = docs(doc("prod", "none"), alpha(environment("staging", " {}")))
 	want := []string{
 		"control/envs.yaml:1:13 error RZ-CFG-005 Environment/prod: the Environment has no directory",
 		"control/envs.yaml:6:14 error RZ-CFG-005 Environment/prod spec.directory: none is no directory",
@@ -210,14 +210,8 @@ func TestDefinitionsOfAnotherVersion(t *testing.T) {
 // TestDeprecatedDefinitions warns once per Environment and Cluster in a
 // deprecated apiVersion, and reads each as any other.
 func TestDeprecatedDefinitions(t *testing.T) {
-	conv, err := convert.NewRegistry(
-		convert.Lifecycle{APIVersions: map[string]convert.Notice{convert.HubAPIVersion: {Removal: "9.9.0", Replacement: v1beta1.APIVersion}}},
-		convert.V1alpha1(), convert.V1beta1())
-	if err != nil {
-		t.Fatal(err)
-	}
-	l := newLoader(t, Options{Converters: conv})
-	src := docs(environment("staging", " {}"), beta(environment("prod", " {}")), cluster("eu", "prod"))
+	l := newLoader(t, Options{Converters: versions.Deprecating()})
+	src := docs(alpha(environment("staging", " {}")), beta(environment("prod", " {}")), alpha(cluster("eu", "prod")))
 	const warning = " apiVersion: apiVersion ruralz/v1alpha1 is deprecated and is removed in 9.9.0 (use ruralz/v1beta1)"
 	e := readEnvs(t, l, src)
 	wantTexts(t, "an environments file", e.Diagnostics(), "control/envs.yaml:1:13 warning RZ-CFG-025 Environment/staging"+warning)
@@ -229,4 +223,10 @@ func TestDeprecatedDefinitions(t *testing.T) {
 	if len(e.Names()) != 2 || len(d.All()) != 3 {
 		t.Errorf("%q and %+v are read, want every one", e.Names(), d.All())
 	}
+
+	// At levels that leave out the successor, nothing could be written in the
+	// place of the deprecated one.
+	old, src := l.At(map[string]int{convert.HubAPIVersion: 0}), alpha(docs(environment("staging", " {}"), cluster("eu", "staging")))
+	wantClean(t, "an environments file at levels without the successor", readEnvs(t, old, src).Diagnostics())
+	wantClean(t, "definitions at levels without the successor", readDefs(t, old, fstest.MapFS{"control/envs.yaml": {Data: []byte(src)}}).Diagnostics())
 }

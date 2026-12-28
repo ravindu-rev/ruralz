@@ -94,6 +94,15 @@ A release serves an item of the milestone in progress only once the item's track
 - A test in process passes what it needs served, `milestone.Preview()`, to the registry or the command table it builds or to the Node or the Ruralz Control replica it runs, whose option `Serving` takes it, and never reads its own build's tag. A test of the Helm chart that needs what a later chart holds renders a copy with that chart's named templates.
 - That the release refuses what it does not serve is tested on builds without the tag: every row of the served-feature table and every Planned Policy type (RZ-CFG-040), every Planned apiVersion (RZ-CFG-007) and every Planned command (exit code 2 in the CLI).
 
+### apiVersions in tests
+
+The release that ships an apiVersion deprecates the one before it, and every resource in that one then gets RZ-CFG-025 ([apiVersion lifecycle and deprecation windows](04-release-versioning-and-compatibility.md#apiversion-lifecycle-and-deprecation-windows)). Tests keep their meaning across that change by these rules:
+
+- A document in a test is written as a user would write it: a literal `apiVersion: ruralz/v1alpha1`, the newest apiVersion the release serves. The change that deprecates it rewrites these literals and nothing else in the tests.
+- A test about a given apiVersion, a schema level, the hub, a conversion or a deprecation names its apiVersions by their Go constants, and takes a registry that no release decides from `internal/testkit/versions`: `All` serves every apiVersion of the source and deprecates none, and `Deprecating` deprecates `ruralz/v1alpha1` beside `ruralz/v1beta1`. `In` puts documents into an apiVersion.
+- A test about what a build serves names the build, such as `milestone.Serving{Release: 2}` for a release of milestone M2, and never relies on the milestone the source is at.
+- The files of the golden corpus keep the apiVersion they were added in ([Golden tests](#golden-tests)).
+
 ### Required properties
 
 Each property is a `testing.F` target, with no property library, whose seeds the `unit` job runs. `test/property` holds one target per row, each landing with the work it covers and due by its milestone's exit, driving the real packages end to end: the loader through `internal/config/pipeline` to the Revision; the CLI commands in process wherever a property names an exit code; the `ratelimit` Filter on N simulated Nodes over one shared State Store; the `ai.token-budget` Filter in the Filter Chain executor over the `memory` State Store driver, with the estimates, prices and model calls of `internal/ai`, for simulated requests and providers; the Rollout engine of `internal/control/rollout` over a Control Store in memory, with Clusters of simulated Nodes; and `internal/gateway/source`, `reload` and `lkg` together. The per-package targets stay as unit-level properties.

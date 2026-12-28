@@ -172,16 +172,16 @@ func (e *entry) path() string {
 //
 // The objects are read in the version the API server stores, whichever one
 // their authors wrote them in, and the API server warns an author of a
-// deprecated one. Once conv serves the successor of the stored version they
-// are assembled in that, so that no build warns of what no author can change.
+// deprecated one. They are assembled in the newest one that conv serves, so
+// that no build warns of what no author can change.
 func assemble(ctx context.Context, entries []*entry, conv *convert.Registry) (Files, error) {
 	files := make(Files, len(entries)+1)
-	successor := conv.Successor(v1alpha1.APIVersion)
+	newest := conv.Newest()
 	var root bytes.Buffer
 	for _, e := range entries {
 		text, p := e.text, e.path()
-		if successor != "" {
-			out, _, err := render.ConvertObject(ctx, text, successor, conv)
+		if newest != v1alpha1.APIVersion {
+			out, _, err := render.ConvertObject(ctx, text, newest, conv)
 			if err != nil {
 				return nil, err
 			}

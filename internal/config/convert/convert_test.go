@@ -26,8 +26,10 @@ const (
 // ruralz/v1beta1 is Planned (M3) without a track, so no exit of a track
 // serves it, only the exit of the milestone and a preview build, and the
 // default registry is this build's. An unserved apiVersion is RZ-CFG-007
-// with a hint that names the served ones alone.
+// with a hint that names the served ones alone, and a build warns of a
+// version that the table deprecates only once it serves its successor.
 func TestDefaultFor(t *testing.T) {
+	notice, listed := Deprecated(v1)
 	tracks := []milestone.Track{milestone.AI, milestone.GRPCGraphQL, milestone.WebSocketSSE, milestone.HTTP3}
 	for _, tc := range []struct {
 		name string
@@ -56,6 +58,10 @@ func TestDefaultFor(t *testing.T) {
 			if want := "served apiVersions: " + strings.Join(tc.want, ", "); unserved && (d.Code != CodeUnserved || d.Hint != want || d.Message != `apiVersion "`+v+`" is not served by this release`) {
 				t.Errorf("%s: CheckServed(%s) = %+v, want RZ-CFG-007 with the hint %q", tc.name, v, d, want)
 			}
+		}
+		res := &tree.Resource{APIVersion: v1, ID: tree.ID{Kind: "Route", Name: "r"}, Root: mustParse(t, `{"apiVersion": "ruralz/v1alpha1"}`)}
+		if got, want := len(r.Deprecations(nil, res, nil)) == 1, listed && r.Serves(notice.Replacement); got != want {
+			t.Errorf("%s: %s is deprecated: %t, want %t", tc.name, v1, got, want)
 		}
 	}
 	r := Default()
@@ -151,8 +157,8 @@ func TestLifecycleNamesServed(t *testing.T) {
 // TestAt: a run at the schema levels of another version serves only the
 // apiVersions they name. One they leave out is RZ-CFG-007 that says so, in
 // every use of the registry, and one that nobody serves is not blamed on
-// the levels. The deprecations stay, and nil levels leave the registry as
-// it is.
+// the levels. Nil levels leave the registry as it is. A deprecation stays
+// (TestAtDeprecations holds which do not).
 func TestAt(t *testing.T) {
 	full, err := NewRegistry(Lifecycle{APIVersions: map[string]Notice{v1: {Removal: "9.9.9"}}}, V1alpha1(), V1beta1())
 	if err != nil {
@@ -198,25 +204,92 @@ func TestAt(t *testing.T) {
 	}
 }
 
-// TestSuccessor: a deprecated apiVersion has the successor that the table
-// names, once the registry serves it.
-func TestSuccessor(t *testing.T) {
-	r, err := NewRegistry(Lifecycle{APIVersions: map[string]Notice{
-		v1: {Removal: "9.9.9", Replacement: v1b}, v1b: {Removal: "9.9.9", Replacement: "ruralz/v1"}, "ruralz/v1": {Removal: "9.9.9"},
-	}}, V1alpha1(), V1beta1())
+// TestAtDeprecations: at levels that leave out the successor of a deprecated
+// apiVersion nothing could be written in its place, so it is not deprecated
+// there; every other deprecation stays, and so does the table of the registry
+// that At narrows.
+func TestAtDeprecations(t *testing.T) {
+	const gone = "ruralz/v1alpha0"
+	lc := Lifecycle{
+		APIVersions: map[string]Notice{
+			gone: {Removal: "8.8.8", Replacement: "ruralz/v0"}, v1: {Removal: "9.9.9", Replacement: v1b}, v1b: {Removal: "9.9.9"},
+		},
+		Fields: map[string]map[string]Notice{v1: {"spec.timeout": {Removal: "9.9.9"}}},
+	}
+	full, err := NewRegistry(lc, fixedConverter{identity{version: gone}}, V1alpha1(), V1beta1())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for version, want := range map[string]string{v1: v1b, v1b: "", "ruralz/v1": "", "ruralz/v9": "", "": ""} {
-		if got := r.Successor(version); got != want {
-			t.Errorf("Successor(%s) = %q, want %q", version, got, want)
+	idx := hubIndex(t)
+	for _, tt := range []struct {
+		name   string
+		levels map[string]int
+		want   map[string][]string
+	}{
+		{"no levels", nil, map[string][]string{gone: {"apiVersion"}, v1: {"apiVersion", "spec.timeout"}, v1b: {"apiVersion"}}},
+		{"levels of each", map[string]int{gone: 0, v1: 2, v1b: 0}, map[string][]string{gone: {"apiVersion"}, v1: {"apiVersion", "spec.timeout"}, v1b: {"apiVersion"}}},
+		// The release does not serve what replaces gone either, so its
+		// notice does not rest on the levels.
+		{"levels without the successor", map[string]int{gone: 0, v1: 2}, map[string][]string{gone: {"apiVersion"}, v1: {"spec.timeout"}}},
+	} {
+		r := full.At(tt.levels)
+		for version, want := range tt.want {
+			root := mustParse(t, `{"apiVersion": "`+version+`", "kind": "Route", "metadata": {"name": "r"}, "spec": {"timeout": "5s"}}`)
+			var got []string
+			for _, d := range r.Deprecations(idx, &tree.Resource{APIVersion: version, ID: tree.ID{Kind: "Route", Name: "r"}, Root: root}, nil) {
+				got = append(got, d.Path.String())
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s: %s warns at %q, want %q", tt.name, version, got, want)
+			}
 		}
 	}
-	if got := r.At(map[string]int{v1: 2}).Successor(v1); got != "" {
-		t.Errorf("Successor at levels that leave it out = %q, want none", got)
+}
+
+// TestNewest: a registry names the newest apiVersion it serves, by the order
+// of its converters and not by name, and none that is deprecated while it
+// serves one that is not.
+func TestNewest(t *testing.T) {
+	deprecating := func(versions ...string) Lifecycle {
+		lc := Lifecycle{APIVersions: map[string]Notice{}}
+		for _, v := range versions {
+			lc.APIVersions[v] = Notice{Removal: "9.9.9"}
+		}
+		return lc
 	}
-	if got := Default().Successor(v1b); got != "" {
-		t.Errorf("Successor of the newest apiVersion = %q, want none", got)
+	registry := func(lc Lifecycle, versions ...string) *Registry {
+		cs := make([]Converter, len(versions))
+		for i, v := range versions {
+			cs[i] = fixedConverter{identity{version: v}}
+		}
+		r, err := NewRegistry(lc, cs...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, tt := range []struct {
+		name string
+		r    *Registry
+		want string
+	}{
+		{"the zero registry", &Registry{}, ""},
+		{"one version", registry(Lifecycle{}, v1), v1},
+		{"one version, deprecated", registry(deprecating(v1), v1), v1},
+		{"the last converter", registry(Lifecycle{}, v1, v1b), v1b},
+		{"the last converter, first by name", registry(Lifecycle{}, v1, v1b, "ruralz/v1"), "ruralz/v1"},
+		{"a deprecated one before it", registry(deprecating(v1), v1, v1b), v1b},
+		{"a deprecated one after it", registry(deprecating(vTest), v1, vTest), v1},
+		{"nothing but deprecated ones", registry(deprecating(v1, v1b), v1, v1b), v1b},
+		{"at levels that leave the newest out", registry(deprecating(v1), v1, v1b).At(map[string]int{v1: 2}), v1},
+		{"at levels of each", registry(deprecating(v1), v1, v1b).At(map[string]int{v1b: 0, v1: 2}), v1b},
+		{"at no level at all", registry(Lifecycle{}, v1).At(map[string]int{}), ""},
+		{"a build of milestone M2", DefaultFor(milestone.Serving{Release: 2}), v1},
+		{"a build of milestone M3", DefaultFor(milestone.Serving{Release: 3}), v1b},
+	} {
+		if got := tt.r.Newest(); got != tt.want {
+			t.Errorf("%s: Newest() = %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }
 
@@ -603,7 +676,7 @@ func TestConverterErrors(t *testing.T) {
 }
 
 // TestDeprecations covers the RZ-CFG-025 warnings from the lifecycle table,
-// none for the empty table of the default registry.
+// none for an empty table.
 func TestDeprecations(t *testing.T) {
 	idx := hubIndex(t)
 	src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "a"},
@@ -615,7 +688,7 @@ func TestDeprecations(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := &tree.Resource{ID: tree.ID{Kind: "Route", Name: "a"}, APIVersion: v1, Root: root, Start: root.Pos}
-	if ds := Default().Deprecations(idx, res, files); len(ds) != 0 {
+	if ds := undeprecated(t).Deprecations(idx, res, files); len(ds) != 0 {
 		t.Errorf("empty lifecycle reported %v", ds)
 	}
 	lc := Lifecycle{

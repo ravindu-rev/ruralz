@@ -799,7 +799,7 @@ func TestConvertPinnedFiles(t *testing.T) {
 		{"a one-file Bundle", oneFile, []string{"all.yaml"}},
 	} {
 		out := filepath.Join(t.TempDir(), "converted")
-		r := run(t, "bundle", "render", tc.arg, "--api-version", "ruralz/v1alpha1", "--output-dir", out, "--environments", envs)
+		r := run(t, convertArgs(tc.arg, out, envs)...)
 		r.wantCode(t, tc.name, command.ExitOK)
 		if n := strings.Count(r.stdout, " equal\n"); n != 2 || r.stderr != "" {
 			t.Errorf("%s: the report %q with %q, want two equal Revisions", tc.name, r.stdout, r.stderr)

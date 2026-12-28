@@ -560,7 +560,7 @@ func TestSortOrder(t *testing.T) {
 	}
 }
 
-func TestHasErrorsAndFirstErrorCode(t *testing.T) {
+func TestHasErrorsAndFirstError(t *testing.T) {
 	// Only warnings (RZ-CFG-013, -025) let a Revision through; every other
 	// severity, the zero value included, is an error, exactly as
 	// Severity.String prints it.
@@ -587,6 +587,9 @@ func TestHasErrorsAndFirstErrorCode(t *testing.T) {
 			if got := tt.l.FirstErrorCode(); got != tt.first {
 				t.Errorf("FirstErrorCode = %q, want %q", got, tt.first)
 			}
+			if d, ok := tt.l.FirstError(); d.Code != tt.first || ok != tt.hasErrors {
+				t.Errorf("FirstError = %+v, %v, want %q, %v", d, ok, tt.first, tt.hasErrors)
+			}
 			// What blocks must be what prints as "error" (and the reverse).
 			for _, d := range tt.l {
 				if printed := d.Severity.String() == "error"; printed != (List{d}).HasErrors() {
@@ -594,6 +597,34 @@ func TestHasErrorsAndFirstErrorCode(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestWithout: a run's findings less those its caller reports once: one per
+// copy that shared holds, by the whole text of a finding, and the rest in
+// their order.
+func TestWithout(t *testing.T) {
+	at := func(line int, message string) Diagnostic {
+		return Diagnostic{Code: "RZ-CFG-005", Severity: SeverityError, Location: Location{File: "a.yaml", Line: line}, Message: message}
+	}
+	all := List{at(1, "x"), at(1, "x"), at(2, "x"), at(1, "y"), at(3, "z")}
+	for _, tt := range []struct {
+		name         string
+		shared, want List
+	}{
+		{"nothing is shared", nil, all},
+		{"one of two copies", List{at(1, "x")}, List{at(1, "x"), at(2, "x"), at(1, "y"), at(3, "z")}},
+		{"both copies and another", List{at(3, "z"), at(1, "x"), at(1, "x")}, List{at(2, "x"), at(1, "y")}},
+		{"one that the run does not hold", List{at(9, "x")}, all},
+		{"everything", all, List{}},
+	} {
+		got := all.Without(tt.shared)
+		if !slices.EqualFunc(got, tt.want, func(a, b Diagnostic) bool { return string(a.AppendText(nil)) == string(b.AppendText(nil)) }) {
+			t.Errorf("%s: Without = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if len(all) != 5 || all[0].Message != "x" || all[4].Line != 3 {
+		t.Errorf("Without changed its receiver: %v", all)
 	}
 }
 

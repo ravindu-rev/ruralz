@@ -642,6 +642,42 @@ func TestStageDeprecations(t *testing.T) {
 	}
 }
 
+// TestAt: a Stage at the schema levels of a run warns of the deprecations in
+// force there: of no apiVersion whose successor the levels leave out, and of
+// every other one, as the Stage itself does.
+func TestAt(t *testing.T) {
+	s := spokeStage(t, convert.Lifecycle{
+		APIVersions: map[string]convert.Notice{v1: {Removal: "0.9.0", Replacement: vSpoke}},
+		Fields:      map[string]map[string]convert.Notice{v1: {"spec.timeout": {Removal: "0.8.0"}}},
+	})
+	if s.At(nil) != s {
+		t.Error("At(nil) is another Stage, want the Stage itself")
+	}
+	f := newFixture()
+	const (
+		version = "r.json:1:16 warning RZ-CFG-025 Route/r apiVersion: apiVersion ruralz/v1alpha1 is deprecated and is removed in 0.9.0 (use " + vSpoke + ")"
+		field   = "r.json:1:112 warning RZ-CFG-025 Route/r spec.timeout: field spec.timeout is deprecated and is removed in 0.8.0"
+	)
+	for _, tc := range []struct {
+		name  string
+		stage *Stage
+		want  []string
+	}{
+		{"the Stage itself", s, []string{version, field}},
+		{"levels of both", s.At(map[string]int{v1: 0, vSpoke: 0}), []string{version, field}},
+		{"levels without the successor", s.At(map[string]int{v1: 0}), []string{field}},
+		{"the Stage itself, again", s, []string{version, field}},
+	} {
+		h, ds := tc.stage.Resource(f.resource(t, "r.json", route(`{"match": {}, "timeout": "5s"}`)), f.files)
+		if got := texts(ds); h == nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: accepted %t with\n%s\nwant it with\n%s", tc.name, h != nil, strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+		}
+	}
+	if h, ds := s.At(map[string]int{v1: 0}).Resource(f.resource(t, "s.json", strings.Replace(route(`{}`), v1, vSpoke, 1)), f.files); h != nil || ds.FirstErrorCode() != CodeUnserved {
+		t.Errorf("a resource in an apiVersion the levels leave out = %v, %q, want RZ-CFG-007", h, texts(ds))
+	}
+}
+
 // TestCanonicalNoDeprecations covers the RZ-CFG-025 warnings on content
 // that re-enters as ruralz.canonical.v1, so stage G never warns on
 // Last-Known-Good boots, handovers and diffs about an apiVersion the user

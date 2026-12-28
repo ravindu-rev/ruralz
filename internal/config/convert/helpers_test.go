@@ -40,6 +40,16 @@ func index(t testing.TB, apiVersion string) *schemaidx.Index {
 // progress, with the converter of ruralz/v1beta1.
 func preview() *Registry { return DefaultFor(milestone.Preview()) }
 
+// undeprecated returns a registry whose deprecation table is empty.
+func undeprecated(t testing.TB) *Registry {
+	t.Helper()
+	r, err := NewRegistry(Lifecycle{}, V1alpha1())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 // parse builds a positioned tree from JSON text as the profile's JSON
 // front end does: an integer literal (no '.', 'e' or 'E') is KindInt,
 // every other number KindFloat with its text.

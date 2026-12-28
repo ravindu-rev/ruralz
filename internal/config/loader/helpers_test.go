@@ -14,17 +14,18 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // shared builds the embedded schemas of both versions once per test binary:
 // compiling the views takes a while.
-var shared = sync.OnceValues(func() (*Loader, error) { return New(Options{Converters: preview()}) })
+var shared = sync.OnceValues(func() (*Loader, error) { return New(Options{Converters: versions.All()}) })
 
 // newLoader returns a Loader with o and the shared compiled schemas.
 func newLoader(t testing.TB, o Options) *Loader {
@@ -267,14 +268,11 @@ func registered(t testing.TB, l diag.List) {
 	}
 }
 
-// preview returns the converters of a build that serves ruralz/v1beta1
-// beside ruralz/v1alpha1.
-func preview() *convert.Registry { return convert.DefaultFor(milestone.Preview()) }
+// alpha returns docs in ruralz/v1alpha1.
+func alpha(docs string) string { return versions.In(v1alpha1.APIVersion, docs) }
 
-// beta returns doc, one document in ruralz/v1alpha1, in ruralz/v1beta1.
-func beta(doc string) string {
-	return strings.Replace(doc, "ruralz/v1alpha1", "ruralz/v1beta1", 1)
-}
+// beta returns docs in ruralz/v1beta1.
+func beta(docs string) string { return versions.In(v1beta1.APIVersion, docs) }
 
 // vars is a variable source for tests.
 func vars(kv ...string) subst.Map {

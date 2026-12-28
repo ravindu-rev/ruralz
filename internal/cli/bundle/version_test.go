@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -36,13 +37,19 @@ func pipelineOf(s milestone.Serving) func() (*pipeline.Pipeline, error) {
 	})
 }
 
-// The pipelines of the two builds of this source: a release before milestone
-// M3 exits, which serves ruralz/v1alpha1 alone, and one that serves the whole
-// milestone, ruralz/v1beta1 with it.
+// The pipelines of releases that serve other apiVersions than this one may:
+// one of milestone M2, which serves ruralz/v1alpha1 alone, one that serves
+// ruralz/v1beta1 beside it, and one that deprecates ruralz/v1alpha1 then.
 var (
-	releasePipeline = pipelineOf(milestone.Serving{Release: 2})
-	previewPipeline = pipelineOf(milestone.Preview())
+	olderPipeline       = pipelineOf(milestone.Serving{Release: 2})
+	bothPipeline        = pipelineWith(versions.All())
+	deprecatingPipeline = pipelineWith(versions.Deprecating())
 )
+
+// pipelineWith returns the pipeline of the apiVersions of conv, compiled once.
+func pipelineWith(conv *convert.Registry) func() (*pipeline.Pipeline, error) {
+	return sync.OnceValues(func() (*pipeline.Pipeline, error) { return newTestPipeline(pipeline.Options{Converters: conv}) })
+}
 
 // optionsWith returns testOptions running the pipeline that p returns.
 func optionsWith(p func() (*pipeline.Pipeline, error)) Options {
@@ -51,9 +58,19 @@ func optionsWith(p func() (*pipeline.Pipeline, error)) Options {
 	return o
 }
 
+// alpha returns the YAML or JSON documents in ruralz/v1alpha1.
+func alpha(docs string) string { return versions.In(v1alpha1.APIVersion, docs) }
+
 // beta returns the YAML or JSON documents in ruralz/v1beta1.
-func beta(docs string) string {
-	return strings.ReplaceAll(docs, v1alpha1.APIVersion, v1beta1.APIVersion)
+func beta(docs string) string { return versions.In(v1beta1.APIVersion, docs) }
+
+// filesIn returns the files of a Bundle with every document written by in.
+func filesIn(in func(string) string, files map[string]string) map[string]string {
+	out := make(map[string]string, len(files))
+	for path, content := range files {
+		out[path] = in(content)
+	}
+	return out
 }
 
 // migratedBundle is convertBundle with a Route whose prod overlay removes an
@@ -85,12 +102,12 @@ func pinnedBeside() map[string]string {
 // keeps its Revision, and ruralz bundle diff finds nothing between the trees
 // once the operator copied the pinned files beside the converted one.
 func TestConvertEitherWay(t *testing.T) {
-	o := optionsWith(previewPipeline)
+	o := optionsWith(bothPipeline)
 	files := migratedBundle()
 	dir, envs := writeBundle(t, files), envFile(t)
 	want := ""
 	for _, env := range []string{"staging", "prod"} {
-		rev := build(t, dir, envs, env).Digest.Short()
+		rev := buildWith(t, bothPipeline, dir, envs, env).Digest.Short()
 		want += env + ": " + rev + " -> " + rev + " equal\n"
 	}
 	source := dir
@@ -143,11 +160,11 @@ func TestConvertEitherWay(t *testing.T) {
 // overlay patches too, is a Bundle that renders to the same bytes, and has the
 // Revision of the stream in ruralz/v1alpha1.
 func TestRenderMixedVersions(t *testing.T) {
-	o, files := optionsWith(previewPipeline), renderBundle()
+	o, files := optionsWith(bothPipeline), filesIn(alpha, renderBundle())
 	for _, path := range []string{"b-upstreams.yaml", "overlays/prod/upstream.yaml"} {
 		files[path] = beta(files[path])
 	}
-	older := renderedYAML("4s", "9s")
+	older := alpha(renderedYAML("4s", "9s"))
 	want := strings.Replace(older, v1alpha1.APIVersion+"\nkind: Upstream\n", v1beta1.APIVersion+"\nkind: Upstream\n", 1)
 	execute(t, o, nil, "bundle", "render", "--env", "prod", "--environments", envFile(t), writeBundle(t, files)).
 		want(t, "render", command.ExitOK, want, "")
@@ -162,23 +179,19 @@ func TestRenderMixedVersions(t *testing.T) {
 // a release before milestone M3 exits answers each document with RZ-CFG-007,
 // whose hint names only what it serves, and nothing that follows from it.
 func TestValidateVersions(t *testing.T) {
-	files := convertBundle()
-	for path, content := range files {
-		files[path] = beta(content)
-	}
-	dir := writeBundle(t, files)
+	dir := writeBundle(t, filesIn(beta, convertBundle()))
 	envs := writeFile(t, "environments.yaml", beta(environmentDoc("prod", " {}")))
-	execute(t, optionsWith(previewPipeline), nil, "bundle", "validate", "--env", "prod", "--environments", envs, dir).
+	execute(t, optionsWith(bothPipeline), nil, "bundle", "validate", "--env", "prod", "--environments", envs, dir).
 		want(t, "validate in a build that serves ruralz/v1beta1", command.ExitOK, "", "")
 	const refused = ` apiVersion: apiVersion "ruralz/v1beta1" is not served by this release (served apiVersions: ruralz/v1alpha1)` + "\n"
 	const base = "routes/orders.json:1:16 error RZ-CFG-007 Route/orders" + refused +
 		"ruralz.yaml:1:13 error RZ-CFG-007 Gateway/edge" + refused +
 		"upstreams.yaml:1:13 error RZ-CFG-007 Upstream/orders" + refused
-	o := optionsWith(releasePipeline)
+	o := optionsWith(olderPipeline)
 	execute(t, o, nil, "bundle", "validate", "--env", "prod", "--environments", envs, dir).
 		want(t, "validate for an Environment written in ruralz/v1beta1", command.ExitNegative,
 			filepath.ToSlash(envs)+":1:13 error RZ-CFG-007 Environment/prod"+refused+base, "")
-	envs = writeFile(t, "environments.yaml", environmentDoc("prod", " {}"))
+	envs = writeFile(t, "environments.yaml", alpha(environmentDoc("prod", " {}")))
 	execute(t, o, nil, "bundle", "validate", "--env", "prod", "--environments", envs, dir).
 		want(t, "validate in a release", command.ExitNegative,
 			"overlays/prod/upstream.yaml:2:13 error RZ-CFG-007 Upstream/orders"+refused+base, "")
@@ -189,14 +202,8 @@ func TestValidateVersions(t *testing.T) {
 // and exits 0: RZ-CFG-025 names the release that removes the apiVersion and
 // the one to use.
 func TestValidateDeprecatedVersion(t *testing.T) {
-	conv, err := convert.NewRegistry(
-		convert.Lifecycle{APIVersions: map[string]convert.Notice{v1alpha1.APIVersion: {Removal: "9.9.0", Replacement: v1beta1.APIVersion}}},
-		convert.V1alpha1(), convert.V1beta1())
-	if err != nil {
-		t.Fatal(err)
-	}
-	o := optionsWith(sync.OnceValues(func() (*pipeline.Pipeline, error) { return newTestPipeline(pipeline.Options{Converters: conv}) }))
-	files := convertBundle()
+	o := optionsWith(deprecatingPipeline)
+	files := filesIn(alpha, convertBundle())
 	files["ruralz.yaml"] = beta(files["ruralz.yaml"])
 	dir := writeBundle(t, files)
 	envs := writeFile(t, "environments.yaml", beta(environmentDoc("prod", " {}")))
@@ -214,9 +221,87 @@ func TestValidateDeprecatedVersion(t *testing.T) {
 	if got[0].Severity != "warning" || got[0].Code != "RZ-CFG-025" || !strings.HasSuffix(got[0].Message, "is removed in 9.9.0") || got[0].Hint != "use ruralz/v1beta1" {
 		t.Errorf("the warning is %+v", got[0])
 	}
-	for path, content := range files {
-		files[path] = beta(content)
-	}
-	execute(t, o, nil, "bundle", "validate", "--env", "prod", "--environments", envs, writeBundle(t, files)).
+	execute(t, o, nil, "bundle", "validate", "--env", "prod", "--environments", envs, writeBundle(t, filesIn(beta, files))).
 		want(t, "validate after the migration", command.ExitOK, "", "")
+}
+
+// TestConvertFromADeprecatedVersion migrates a Bundle out of a deprecated
+// apiVersion: the warnings of the source print beside the equal Revisions of
+// each Environment, those of the environments file, which both trees are built
+// with, print once, the converted tree has none, and the exit is 0.
+func TestConvertFromADeprecatedVersion(t *testing.T) {
+	o := optionsWith(deprecatingPipeline)
+	dir := writeBundle(t, filesIn(alpha, convertBundle()))
+	envs := writeFile(t, "environments.yaml", docs(alpha(environmentDoc("staging", " {}")), beta(environmentDoc("prod", " {}"))))
+	out := filepath.Join(t.TempDir(), "converted")
+	const warning = " apiVersion: apiVersion ruralz/v1alpha1 is deprecated and is removed in 9.9.0 (use ruralz/v1beta1)"
+	stdout, stderr := "", filepath.ToSlash(envs)+":1:13 warning RZ-CFG-025 Environment/staging"+warning+"\n"
+	for _, env := range []string{"staging", "prod"} {
+		rev, in := buildWith(t, bothPipeline, dir, envs, env).Digest.Short(), warning+" [environment="+env+"]\n"
+		stdout += env + ": " + rev + " -> " + rev + " equal\n"
+		stderr += "source: routes/orders.json:1:16 warning RZ-CFG-025 Route/orders" + in +
+			"source: ruralz.yaml:1:13 warning RZ-CFG-025 Gateway/edge" + in +
+			"source: upstreams.yaml:1:13 warning RZ-CFG-025 Upstream/orders" + in
+	}
+	execute(t, o, nil, "bundle", "render", "--api-version", v1beta1.APIVersion, "--output-dir", out, "--environments", envs, dir).
+		want(t, "convert", command.ExitOK, stdout, stderr)
+	execute(t, o, nil, "bundle", "validate", "--env", "prod", "--environments", writeFile(t, "environments.yaml", beta(environmentDoc("prod", " {}"))), out).
+		want(t, "validate the converted tree", command.ExitOK, "", "")
+}
+
+// TestConvertEnvironmentFindings: an Environment that fails its checks fails
+// the build of both trees for every other one of its file; its finding prints
+// once, and --output json gives it for each tree in place of the Revision.
+func TestConvertEnvironmentFindings(t *testing.T) {
+	o := optionsWith(bothPipeline)
+	dir := writeBundle(t, convertBundle())
+	envs := writeFile(t, "environments.yaml", docs(environmentDoc("staging", " {}"), environmentDoc("prod", "\n  overlay: 7")))
+	r := execute(t, o, nil, "bundle", "render", "--api-version", v1beta1.APIVersion, "--output-dir", filepath.Join(t.TempDir(), "a"), "--environments", envs, dir)
+	const finding = " error RZ-CFG-005 Environment/prod spec.overlay: "
+	if r.code != command.ExitNegative || r.stdout != "staging: - -> - invalid\n" || strings.Count(r.stderr, finding) != 1 || !strings.HasPrefix(r.stderr, filepath.ToSlash(envs)+":") {
+		t.Errorf("convert = exit %d, stdout %q, stderr\n%s\nwant the finding once", r.code, r.stdout, r.stderr)
+	}
+	r = execute(t, o, nil, "bundle", "render", "--api-version", v1beta1.APIVersion, "--output-dir", filepath.Join(t.TempDir(), "b"), "--environments", envs, "--output", "json", dir)
+	var got []struct {
+		Source, Converted struct{ Diagnostics []struct{ Code string } }
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || len(got) != 1 {
+		t.Fatalf("stdout = %q (%v)", r.stdout, err)
+	}
+	for name, ds := range map[string][]struct{ Code string }{"source": got[0].Source.Diagnostics, "converted": got[0].Converted.Diagnostics} {
+		if len(ds) != 1 || ds[0].Code != "RZ-CFG-005" {
+			t.Errorf("%s: diagnostics %+v, want the Environment's finding", name, ds)
+		}
+	}
+}
+
+// TestWrittenInTheNewestVersion: what ruralz bundle import writes is in the
+// newest apiVersion of the build, which is never a deprecated one, so the same
+// build finds nothing in it; the help of ruralz bundle render --api-version
+// names that apiVersion.
+func TestWrittenInTheNewestVersion(t *testing.T) {
+	doc := writeFile(t, "openapi.yaml", importPetstore)
+	for _, tt := range []struct {
+		name, version string
+		build         func() (*pipeline.Pipeline, error)
+	}{
+		{"a release of milestone M2", v1alpha1.APIVersion, olderPipeline},
+		{"a release that serves both", v1beta1.APIVersion, bothPipeline},
+		{"a release that deprecates the older", v1beta1.APIVersion, deprecatingPipeline},
+	} {
+		o := optionsWith(tt.build)
+		r := execute(t, o, nil, "bundle", "import", "openapi", doc)
+		if n := strings.Count(r.stdout, "\nkind: "); r.code != command.ExitOK || r.stderr != "" || n < 3 || strings.Count(r.stdout, "apiVersion: "+tt.version+"\n") != n {
+			t.Errorf("%s: import = exit %d, stderr %q, want every resource in %s:\n%s", tt.name, r.code, r.stderr, tt.version, r.stdout)
+		}
+		execute(t, o, nil, "bundle", "validate", writeFile(t, "imported.yaml", r.stdout)).want(t, tt.name+": validate", command.ExitOK, "", "")
+	}
+	for version, serving := range map[string]*milestone.Serving{
+		v1alpha1.APIVersion: {Release: 2}, v1beta1.APIVersion: {Release: 3}, convert.Default().Newest(): nil,
+	} {
+		r := execute(t, Options{Serving: serving}, nil, "bundle", "render", "--help")
+		if want := "Convert the source files to VERSION, such as " + version + " (needs"; r.code != command.ExitOK || !strings.Contains(strings.Join(strings.Fields(r.stdout), " "), want) {
+			t.Errorf("render --help of %+v lacks %q:\n%s", serving, want, r.stdout)
+		}
+	}
 }

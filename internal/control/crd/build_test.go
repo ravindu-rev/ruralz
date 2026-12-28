@@ -10,14 +10,11 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
-	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
@@ -29,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 	"github.com/ravindu-rev/ruralz/internal/signed"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -209,9 +207,10 @@ func TestRevisionsBuild(t *testing.T) {
 
 // TestRevisionsOfADeprecatedVersion builds the objects of a namespace once a
 // release deprecates the version that the API server stores, through a
-// lifecycle table that no release has. The API server warns the authors: once
-// the Control Store's version serves the successor, no build warns of the
-// version an object is stored in, and the Revision stays the same.
+// lifecycle table that no release has. The API server warns the authors, and
+// no build warns of the version an object is stored in: neither while the
+// Control Store's version does not serve the successor, nor once it does,
+// when the files are in the successor. The Revision stays the same.
 func TestRevisionsOfADeprecatedVersion(t *testing.T) {
 	r := newBuildRig(t, func(o *builder.Options) {
 		o.Store = controlstoretest.NewAt(o.Clock, controlstore.Version{Major: 0, Minor: 3})
@@ -219,22 +218,17 @@ func TestRevisionsOfADeprecatedVersion(t *testing.T) {
 			{Version: controlstore.Version{Major: 0, Minor: 3}, Levels: map[string]int{v1alpha1.APIVersion: 2}},
 			{Version: controlstore.Version{Major: 0, Minor: 4}, Levels: map[string]int{v1alpha1.APIVersion: 2, v1beta1.APIVersion: 0}},
 		}
-		var err error
-		if o.Converters, err = convert.NewRegistry(convert.Lifecycle{APIVersions: map[string]convert.Notice{
-			v1alpha1.APIVersion: {Removal: "9.9.0", Replacement: v1beta1.APIVersion},
-		}}, convert.V1alpha1(), convert.V1beta1()); err != nil {
-			t.Fatal(err)
-		}
+		o.Converters = versions.Deprecating()
 	})
 	r.define(t, "dev", "orders.dev:80")
-	build := func(want ...string) (Files, fleet.Build) {
+	build := func(version string) (Files, fleet.Build) {
 		t.Helper()
 		conv, err := r.Converters()
 		if err != nil {
 			t.Fatal(err)
 		}
 		c := shop("dev")
-		c.Source.Ref += strings.Join(want, "")
+		c.Source.Ref += version
 		if c.Files, err = assemble(t.Context(), orders(), conv); err != nil {
 			t.Fatal(err)
 		}
@@ -242,30 +236,21 @@ func TestRevisionsOfADeprecatedVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, b := r.newest(t, "dev")
-		var found diag.List
-		if len(b.Diagnostics) > 0 {
-			if err := json.Unmarshal(b.Diagnostics, &found); err != nil {
-				t.Fatal(err)
+		if !b.Succeeded() || len(b.Diagnostics) > 0 {
+			t.Errorf("succeeded %t with %s, want a Revision without a finding", b.Succeeded(), b.Diagnostics)
+		}
+		for name, text := range c.Files {
+			if strings.Count(string(text), version) != 1 {
+				t.Errorf("%s = %s\nwant it in %s", name, text, version)
 			}
-		}
-		var got []string
-		for _, d := range found {
-			got = append(got, fmt.Sprintf("%s %s %s %s/%s: %s (%s)", d.File, d.Severity, d.Code, d.Resource.Kind, d.Resource.Name, d.Message, d.Hint))
-		}
-		if !b.Succeeded() || !slices.Equal(got, want) {
-			t.Errorf("succeeded %t with\n%s\nwant a Revision with\n%s", b.Succeeded(), strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 		return c.Files, b
 	}
-	var warnings []string
-	for _, e := range []string{"routes/orders.json warning RZ-CFG-025 Route/orders", "ruralz.yaml warning RZ-CFG-025 Gateway/edge", "upstreams/orders.json warning RZ-CFG-025 Upstream/orders"} {
-		warnings = append(warnings, e+": apiVersion ruralz/v1alpha1 is deprecated and is removed in 9.9.0 (use ruralz/v1beta1)")
-	}
-	before, first := build(warnings...)
+	before, first := build(v1alpha1.APIVersion)
 	if err := r.store.Advance(); err != nil {
 		t.Fatal(err)
 	}
-	after, second := build()
+	after, second := build(v1beta1.APIVersion)
 	for name, text := range before {
 		if want := strings.ReplaceAll(string(text), v1alpha1.APIVersion, v1beta1.APIVersion); string(after[name]) != want || want == string(text) {
 			t.Errorf("%s = %s\nwant %s", name, after[name], want)
