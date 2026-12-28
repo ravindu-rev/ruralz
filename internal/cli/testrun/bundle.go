@@ -74,7 +74,7 @@ func (c *runCommand) runBundle(ctx context.Context, sio command.IO, files []*cas
 	sup := launch.NewSupervisor(ws, bin, lo, sigs, func(err error) { _ = errw.Line("ruralz test run: " + err.Error()) })
 	renderer := launch.NewRenderer(p, ws, launch.Request{
 		Source: c.bundle, Environments: c.render.Source(c.render.Env), Environment: c.render.Env,
-		Variables: subst.Environ(sio.Environ), EphemeralPorts: true, Overrides: c.overrides,
+		Variables: subst.Environ(sio.Environ), EphemeralPorts: true, Overrides: c.overrides, MemoryStateStore: c.memory,
 	})
 	err = c.launched(ctx, sio, launchParts{errw: errw, sup: sup, renderer: renderer, ws: ws, bin: bin, lo: lo}, files, out)
 	sup.Close()

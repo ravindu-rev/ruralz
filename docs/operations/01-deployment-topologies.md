@@ -18,7 +18,7 @@ Ruralz Gateway is stateless (P4): a Node persists only identity, Last-Known-Good
 
 | Topology | When to use | Components | Failure domain | Configuration delivery | Scaling | Planned |
 |---|---|---|---|---|---|---|
-| T1 Development single binary | Authoring, Plugin work, CI | `ruralz dev run`, bound to loopback; `memory` State Store, which `--memory-state-store` forces on a Bundle that names another | The workstation | CLI render, Hot Reload | One Node | |
+| T1 Development single binary | Authoring, Plugin work, CI | `ruralz dev run`, or `ruralz test run --bundle` in CI, bound to loopback; `memory` State Store, which `--memory-state-store` forces on a Bundle that names another | The workstation | CLI render, Hot Reload | One Node | |
 | T2 File mode | One team; no canary or audit | Nodes, L4 load balancer, `redis` State Store, CI, OCI registry | All Nodes reading one source | Rendered directory, or signed Revision by digest | Nodes to Cell ceilings, then Cells; declared per-Node ceilings bound fail-open | |
 | T3 Cluster with Ruralz Control | Several authors, audit, canaries | Nodes, three `ruralz-control` replicas, State Store, Git | One Cluster per Rollout, stopped at canary | Rollout with ACK/NACK | Nodes by token; replicas by streams | |
 | T4 Kubernetes (Helm, HPA, CRDs) | Kubernetes operators | Helm chart, CRDs, StatefulSets | As T2 or T3, across zones | As T2 or T3; CRDs via Ruralz Control | HorizontalPodAutoscaler | |

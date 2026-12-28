@@ -219,6 +219,33 @@ func TestBundleRunPinnedFiles(t *testing.T) {
 	}
 }
 
+// TestBundleRunMemoryStateStore: with --memory-state-store the cases of a
+// Bundle that names a redis State Store run without its URL or server, against
+// a State Store that works: the shared counter of a Rate Limit that refuses
+// requests without one admits two of them and refuses the third.
+func TestBundleRunMemoryStateStore(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "bundle/ruralz.yaml", strings.Replace(bundleYAML, "      port: 8080\n",
+		"      port: 8080\n  stateStore:\n    driver: redis\n    url: {secretRef: {provider: env, name: RURALZ_SECRET_UNSET_IN_TEST}}\n", 1)+
+		"  policies: [{name: two}]\n---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: two}\nspec:\n  type: ratelimit\n"+
+		"  failureMode: closed\n  config: {limits: [{requests: 2, window: 1h}]}\n")
+	cases := write(t, dir, "limit.yaml", `format: ruralz.test.v1
+name: limit
+cases:
+  - name: uses up the Rate Limit
+    repeat: 2
+    request: {method: GET, path: /old/orders}
+    expect: {status: 308}
+  - name: is refused after that
+    request: {method: GET, path: /old/orders}
+    expect: {status: 429}
+`)
+	code, stdout, stderr := runCases(t, nil, filepath.Join(dir, "bundle"), "--memory-state-store", cases)
+	if code != command.ExitOK || !strings.Contains(stdout, "2/2 cases passed\n") {
+		t.Errorf("exit %d, want 0 with both cases passed\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
+	}
+}
+
 // TestBundleRunJSON tags each result with the Revision and the test
 // digest.
 func TestBundleRunJSON(t *testing.T) {
