@@ -249,7 +249,8 @@ func (m *Module) Custom(name string, payload []byte) {
 	m.customs = append(m.customs, custom{name: name, payload: payload})
 }
 
-// RawSection replaces the encoder's section id with payload, as given.
+// RawSection replaces the encoder's section id with payload, as given; it is
+// the one way to have a data count section.
 func (m *Module) RawSection(id byte, payload []byte) {
 	if m.raw == nil {
 		m.raw = map[byte][]byte{}
@@ -283,6 +284,7 @@ func (m *Module) Encode() []byte {
 	section(SectionExport, len(m.exports) > 0, m.exportSection)
 	section(SectionStart, m.start != nil, func() []byte { return U32(*m.start) })
 	section(SectionElement, len(m.elems) > 0, m.elementSection)
+	section(SectionDataCount, false, nil)
 	section(SectionCode, len(m.funcs) > 0, m.codeSection)
 	section(SectionData, len(m.data) > 0, m.dataSection)
 	for _, c := range m.customs {

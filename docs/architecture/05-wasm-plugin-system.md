@@ -36,7 +36,7 @@ Non-goals:
 | Basis | What Ruralz takes | Design consequence |
 |---|---|---|
 | wazero ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)) | A pure Go WebAssembly runtime | The host keeps `CGO_ENABLED=0` (WG-3) |
-| Extism PDK conventions ([source](https://extism.org/docs/concepts/pdk)) | Guest-side conventions for eight languages | Reuse guest conventions, not the stale go-sdk ([source](https://github.com/extism/go-sdk)); a TypeScript PDK is scheduled |
+| Extism PDK conventions ([source](https://extism.org/docs/concepts/pdk)) | Guest-side conventions for eight languages | Reuse guest conventions, not the stale go-sdk ([source](https://github.com/extism/go-sdk)); every PDK, the engine of the [TypeScript PDK](#typescript-pdk) included, is built by Ruralz |
 | The proxy-wasm ABI ([source](https://github.com/proxy-wasm/spec)) | An existing filter ABI with a module corpus | An adapter, never the primary contract ([proxy-wasm stance](#proxy-wasm-stance)) |
 
 Three design rules follow from Ruralz's own goals. A stable, versioned ABI avoids coupling Plugins to the Go toolchain, so Go plugins and Lua are not offered (WG-1). One sandboxed extension path, rather than several language runtimes, keeps the attack surface small (WG-4). An import the host does not implement fails activation loudly instead of trapping at request time (RZ-CFG-028).
@@ -315,7 +315,7 @@ Additional rules:
 - `ruralz bundle audit` also reports unused grants, key-like values in plaintext `config`, warm reservations above 50% of the Node cap (target), `state.*` pools with a guaranteed parked bound below 16 (target), and, as errors, `state.*` pools with N below 4 and enforcing Plugins (`response.send`, body or stream writes) set to `open`, which a fault breaker trip bypasses.
 - `ruralz bundle diff` flags `capabilities` and `image` changes, a `credentials.read` grant included, with impact `plugin` and `security` ([Configuration model](02-configuration-model.md#diff-semantics)).
 - `phases` fixes scope (RZ-CFG-020); Upstream-scoped Plugin Policies run only in their upstream leg (pack section 8.12).
-- Engine-based PDKs (TypeScript, C#) link every binding, so `ruralz plugin build` generates an import shim from declared Capabilities.
+- The engine-based PDKs, TypeScript, Planned (M3), and C#, Planned (M4), link every Host Function, so `ruralz plugin build` puts an [import shim](#import-shim) over those whose Capability the Plugin does not declare.
 
 ### Sandbox layers
 
@@ -357,7 +357,7 @@ Publishers sign at `ruralz plugin push` with Sigstore, keyless or with a key, as
 | Command | Role in packaging |
 |---|---|
 | `ruralz plugin init` | Scaffold a PDK project, `plugin.yaml` and tests, pinning this CLI's PDK version |
-| `ruralz plugin build` | Compile with TinyGo or cargo, check the module as activation does, derive Phases and Capabilities; shims with the engine-based PDKs, Planned (M3) |
+| `ruralz plugin build` | Compile with TinyGo or cargo, check the module as activation does, derive Phases and Capabilities; for TypeScript, Planned (M3), bundle the script and link it to the PDK's engine behind the [import shim](#import-shim) |
 | `ruralz plugin test` | Run `ruralz.plugintest.v1` cases on the same wazero host and limits as `ruralzd` |
 | `ruralz plugin push` | Publish to an OCI registry with its `ArtifactConfig`, sign, verify, print the digest |
 | `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures, flagging a module that disagrees with its `ArtifactConfig` |
@@ -455,13 +455,13 @@ A per-request canary pairs two `plugin` Policies in separate slots with `when` e
 
 ## SDK matrix
 
-Each PDK exports the four required functions, so a Plugin author exports only the Phases of `spec.phases`; wraps every Host Function in a typed call that returns its value and its error, a Go `(value, error)` and a Rust `Result`, the error carrying the ABI's `Err` constant; generates its constants from the `ruralz.plugin.v1` proto package; zeroes every buffer that held host data; and MUST pass the ABI conformance suite. PDKs are Apache-2.0 under `sdk/`, each published on a version of its own ([Publishing the PDKs](../engineering/04-release-versioning-and-compatibility.md#publishing-the-pdks)); the TypeScript and C# names are proposals.
+Each PDK exports the four required functions, so a Plugin author exports only the Phases of `spec.phases`; wraps every Host Function in a typed call that returns its value and its error, a Go `(value, error)`, a Rust `Result`, and in TypeScript, Planned (M3), a value or a thrown `HostError`, the error carrying the ABI's `Err` constant; generates its constants from the `ruralz.plugin.v1` proto package; zeroes every buffer that held host data; and MUST pass the ABI conformance suite. PDKs are Apache-2.0 under `sdk/`, each published on a version of its own ([Publishing the PDKs](../engineering/04-release-versioning-and-compatibility.md#publishing-the-pdks)); the C# name is a proposal.
 
 | Language | Toolchain target | PDK | Phases | Milestone | Notes |
 |---|---|---|---|---|---|
 | Rust | `wasm32-unknown-unknown` and `wasm32v1-none`, Rust 1.100.1 | `ruralz-pdk` crate | All, including `onChunk` | | Reference PDK: `no_std` with `alloc` and no dependencies, so no WASI; the `allocator` feature is a size-class allocator over the linear memory, `panic-handler` a panic handler that traps, and the `plugin!` macro emits the required exports, with an optional configure function; Phases are `#[unsafe(no_mangle)]` functions; 16 MiB suggested (hypothesis) |
 | Go / TinyGo | TinyGo, verified at 0.45.0, as a WASI reactor (`-target=wasip1 -buildmode=c-shared`); standard Go is not supported | `github.com/ravindu-rev/ruralz/sdk/go`, its own module | All, including `onChunk` | | Phases are `//go:wasmexport` functions; a package initializer, which `_initialize` runs, registers the configure handler with `pdk.SetConfigure`; the TinyGo runtime imports WASI's clock, random and `fd_write`, so its Plugins, the scaffold included, grant `clock.read`, `random.read` and `log.write`; 32 MiB suggested (hypothesis) |
-| TypeScript | JavaScript engine in WASM, per Extism's PDK convention ([source](https://extism.org/docs/concepts/pdk)) | `@ruralz/pdk` (proposed) | All, including `onChunk` | Planned (M3) | Import shim; 64 MiB suggested (hypothesis) |
+| TypeScript | QuickJS-ng for `wasm32-unknown-unknown`, prebuilt; esbuild, which needs Node.js 18 or newer ([source](https://registry.npmjs.org/esbuild/0.28.2)), bundles the script | `@ruralz/pdk`, an npm package | All, including `onChunk` | Planned (M3) | An exported function per Phase ([TypeScript PDK](#typescript-pdk)); [import shim](#import-shim), no WASI; 16 MiB suggested (hypothesis), of which an instance starts with 1 MiB or less (hypothesis) |
 | C# | .NET WebAssembly, per Extism's PDK convention ([source](https://extism.org/docs/concepts/pdk)) | `Ruralz.Pdk` (proposed) | Request and response Phases first | Planned (M4) | Import shim; largest footprint (hypothesis) |
 | AssemblyScript, C, Zig | Community PDKs from this specification | None from Ruralz | Any | Not planned | Specification and conformance suite |
 | Python | None selected | None | None | Not planned (OQ-wasm-plugin-system-11) | Revisit after M3 |
@@ -475,6 +475,42 @@ Example Plugins ship under `examples/plugins/`, each in Go (TinyGo) and Rust, wi
 | `consumer-counter` | `windowSeconds`, 1 to 86400, default 60 | Behind an authentication Policy, `onRequestHeaders` increments, by `state_incr`, the `rzplg:` key of the Consumer's name, which expires `windowSeconds` after the Consumer's first request, and keeps the count in the request's context; `onResponse` answers it in `x-consumer-count`. A request without a Consumer, or one the State Store cannot count, gets no header | `consumer.read`, `state.write`, `context.use`, `response.headers.write`, `log.write` |
 
 The Go builds also need `clock.read`, `random.read` and `log.write`, which the TinyGo runtime's WASI imports request, so each README's Plugin grants the Capabilities of both builds. Each Go example is a module of its own, whose `replace` directive points at `sdk/go`; the Rust examples are the crates of one Cargo workspace in `examples/plugins`, with the PDK's pinned toolchain and a committed `Cargo.lock`. The integration suite `test/integration/plugins` builds each, pushes it as a signed artifact and runs it on `ruralzd` ([Integration tests](../engineering/03-testing-and-quality-strategy.md#integration-tests)).
+
+### TypeScript PDK
+
+The TypeScript PDK, Planned (M3), runs a Plugin's script on QuickJS-ng ([source](https://github.com/quickjs-ng/quickjs)), a JavaScript engine in C. Ruralz builds the engine for `wasm32-unknown-unknown` with the Rust bindings of `rquickjs-sys` ([source](https://github.com/DelSkayn/rquickjs)), behind the exports of Plugin ABI v1 and on the Rust PDK's Host Function wrappers. It imports Host Functions alone, no WASI function, so no Plugin grants a Capability for the engine's sake. The npm package `@ruralz/pdk` carries that engine prebuilt and the typed functions a script imports, so an author needs Node.js and no C or Rust toolchain ([TypeScript PDK toolchain](../engineering/02-repository-layout-and-conventions.md#typescript-pdk-toolchain)).
+
+| Aspect | Rule |
+|---|---|
+| Script | `src/plugin.ts` with what it imports, bundled into one ES module that `_initialize` evaluates. The engine runs ECMAScript 2024 without `Intl` and `Atomics`, in the UTC time zone, and has no API of Node.js, a browser or a network. A script that throws, or awaits a promise nothing settles, as it loads fails the activation (RZ-CFG-051) |
+| Phases | The script exports one function per Phase, named as the Phase, such as `onRequestHeaders`. It returns `CONTINUE`, `RESPOND`, `END_STREAM` or `CANNOT_DECIDE`; anything else is an invalid result, `RZ-PLG-007` |
+| Config | An exported function `configure` receives the config, parsed, and refuses it by returning `false` or by throwing (RZ-CFG-051); without one every config is accepted. A `Key` of the PDK signs, verifies and computes HMACs with a handle the config holds |
+| Values | Text is UTF-8. A byte that is not reads as U+FFFD, and a second function returns a header or context value as the bytes received. Bodies and chunks are `Uint8Array`, 64-bit integers `bigint` |
+| Host errors | `ERR_ABSENT` reads as `undefined`, and the `ERR_INVALID` of a signature as `false`. Any other error of a Host Function throws a `HostError`, which holds the ABI's constant and the function's name. One the script does not catch, and a sticky one even when it does, makes the Phase return cannot-decide, and the instance lives on |
+| Exceptions | Any other uncaught exception, or a rejected promise nothing handles, traps, `RZ-PLG-001`, so the instance is discarded with the script's state. Each uncaught error leaves a line in the guest log, with its stack as positions in `build/plugin.js`, when the Plugin holds `log.write` |
+| Promises | A Phase function and `configure` may be `async`. No Host Function waits, so every promise settles before the call ends or never does; a Phase that returns one that never does is an invalid result, `RZ-PLG-007` |
+| Clock and randomness | `Date` reads the clock through `clock.read`, `Math.random` the random source through `random.read`; without the Capability a use of either throws the `HostError` of an undeclared call. Without `random.read` the engine seeds its hash tables alike in every instance |
+| State | A module variable lasts as long as its instance, which serves many requests one after another. Per-request state goes through `context.use` |
+| Limits | An endless loop, in a regular expression too, ends at the deadline, `RZ-PLG-002`; an allocation past `limits.memoryBytes` is the exception `out of memory`, `RZ-PLG-003` when uncaught; a recursion about 1,000 calls deep (hypothesis) throws a `RangeError` |
+| Host data | The engine's heap zeroes every block it frees. A value read from the host leaves no copy once the script holds no reference to it: at once, or for values that refer to each other at the engine's next collection |
+
+A script is interpreted, inside a guest whose loops the runtime interrupts, so computing costs more than in Go or Rust; what a script leaves to the host, such as cryptography, does not. The [Performance model](#performance-model) states both. A Plugin that computes much raises `limits.timeout` or uses the Go or Rust PDK.
+
+### Import shim
+
+An engine cannot know what a script will call, so the one of the TypeScript PDK, Planned (M3), imports every Host Function and exports every Phase. A Plugin made of it as it is would request every Capability. `ruralz plugin build` therefore links the script and the engine into a module of the Plugin's own, whose imports state what the Plugin does, as those of a Go or Rust Plugin do:
+
+| Part of the module | Rule |
+|---|---|
+| Calls | Each Host Function is a JavaScript module of its own for a script, `ruralz:` and its name in the ABI, which the functions of `@ruralz/pdk` import. esbuild drops those that nothing in the script reaches and names the rest ([source](https://esbuild.github.io/api/#metafile)). The engine itself calls `log`, `clock_now` and `random_bytes`, for the line about an uncaught error, `Date`, `Math.random` and its seeds |
+| Imports | An import stays when the script or the engine calls the function and the Plugin declares its Capability. A function of the module that returns `ERR_DENIED` takes the place of every other one |
+| Exports | The four required functions, `_initialize`, the memory, and the Phases among the names the script exports |
+| Script | A data segment of its own, in pages added at the end of the memory the engine starts with, so a longer script raises the module's memory minimum. The engine finds it by an address the module holds beside its length |
+
+- **An undeclared call** fails in the guest as the ABI says: the script gets a `HostError` of `ERR_DENIED`, which is sticky, and the Phase returns cannot-decide whether or not the script catches it. The host sees neither the call nor its error, so the code is `RZ-PLG-011` where a denied call that reached it has `RZ-PLG-006`; `failureMode` applies to both alike. `ruralz plugin build` warns of every such call, naming the Host Function and the Capability.
+- **The checks stay.** The build, the online stage and activation hold the module's imports to `spec.capabilities` and its Phase exports to `spec.phases`, as those of any other module (RZ-CFG-028). An import of a module other than the ABI's, or of a Host Function that the script calls and this release of the CLI does not know, is never replaced, so they refuse it.
+- **The linker** is Ruralz code in the CLI. It takes the engine as untrusted input, refuses what is not WebAssembly 2.0, and is a [fuzz target](../engineering/03-testing-and-quality-strategy.md#fuzzing).
+- **Reproducible.** One engine, script and set of Capabilities give the same bytes on every platform, and a bundle names no path of the machine it was made on, so a project built twice from one lockfile has one digest.
 
 ## Developer experience and test harness
 
@@ -503,7 +539,7 @@ The harness is `internal/pluginhost/harness`: it loads a Plugin binary on the Pl
 | Limit cases | Traps, deadline, memory, budget and parking match `ruralzd` | `ruralz plugin test` |
 | ABI conformance | Host Function, encoding and WASI tables; the Go/TinyGo, Rust and TypeScript scaffolds activate; a Plugin with only `request.headers.read` cannot read `authorization`; CONTINUE after an advisory error continues, after a sticky one gets `RZ-PLG-006`; a key handle signs, verifies and computes HMACs while no key byte reaches guest memory; secret fields reach only `rz_configure`, and guest logs redact them; no data crosses requests; trap, deadline and memory cases through each PDK's panic and allocation paths; a parked State Store call keeps its deadline | Ruralz CI, `test/conformance/plugin` ([Testing and quality strategy](../engineering/03-testing-and-quality-strategy.md#conformance-suites)) |
 | Hot Reload case | A request spanning a swap finishes on the old version; a `state.read` swap at 20,000 requests/s (target) yields no `RZ-PLG-005` | Ruralz CI |
-| Fuzzing | Malformed pointers, lengths, header writes, memory growth past the limit | Ruralz CI |
+| Fuzzing | Malformed pointers, lengths, header writes, memory growth past the limit; the engines and scripts that the linker of the [import shim](#import-shim) takes | Ruralz CI |
 | End to end | A Route with the Plugin behind a local `ruralzd` | `ruralz test run` |
 
 ### Observability
@@ -526,6 +562,10 @@ One wazero host-call microbenchmark measured 47.62 ns ([source](https://github.c
 | `state.read` reference pool ramp from 1 to 25 instances | 250 ms or less (target) |
 | Compiled code per MiB of Wasm, on amd64 and arm64 | 4 MiB or less (hypothesis), the interim accounting factor of the [wazero study](#wazero-study) |
 | Gateway-added p99 with long guest calls during garbage collection | 1 ms or less (target), checked by the [wazero study](#wazero-study) |
+| TypeScript, Planned (M3): header-only Phase with its logic | 10 µs or less typical (hypothesis) |
+| TypeScript, Planned (M3): 1,000 loop steps of a script, each with a `Map` access | 1 ms or less typical (hypothesis) |
+| TypeScript, Planned (M3): a 64 KiB JSON body, read and parsed | 3 ms or less typical (hypothesis) |
+| TypeScript, Planned (M3): instance creation, the script's evaluation and `rz_configure` included | 3 ms or less typical (hypothesis) |
 
 ### Sizing
 
@@ -542,6 +582,8 @@ By Little's law, busy instances per pool ≈ call rate × (guest time + State St
 | `onChunk` | 1,000 streams × 100 chunks/s × 20 µs | 2 cores (hypothesis) |
 
 The 2 GiB default cap (target) fits a reference Bundle of 20 pools × 4 busy instances × 16 MiB, 1.25 GiB (hypothesis), plus swap headroom; audit flags the 64 MiB `state.*` Plugin (guaranteed parked bound 12). [Capacity planning](../operations/03-capacity-planning.md) SHOULD budget `onChunk` per stream.
+
+The module of a TypeScript Plugin, Planned (M3), holds its script and so has a digest of its own: a Node compiles and accounts the engine once per Plugin, about 6.5 MiB of the compiled code limit each (hypothesis). The 512 MiB default (target) fits about 75 of them (hypothesis).
 
 ## Threat model
 

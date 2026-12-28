@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
@@ -31,14 +32,53 @@ const ProjectFile = "plugin.yaml"
 
 // The PDK languages a project is written in.
 const (
-	LanguageGo   = "go"
-	LanguageRust = "rust"
+	LanguageGo         = "go"
+	LanguageRust       = "rust"
+	LanguageTypeScript = "typescript"
 )
 
-// plannedLanguages returns the PDK languages that are not in this build,
-// each with the item that delivers it.
-func plannedLanguages() map[string]milestone.Item {
-	return map[string]milestone.Item{"typescript": {Milestone: 3}, "csharp": {Milestone: 4}}
+// language is a PDK language, with the item that delivers it: the zero Item
+// for one that every build serves.
+type language struct {
+	name    string
+	planned milestone.Item
+}
+
+// languages returns the PDK languages, in the order messages list them.
+func languages() []language {
+	return []language{
+		{name: LanguageRust},
+		{name: LanguageGo},
+		{name: LanguageTypeScript, planned: milestone.Item{Milestone: 3}},
+		{name: "csharp", planned: milestone.Item{Milestone: 4}},
+	}
+}
+
+// serves reports whether the commands take the PDK language name, or the
+// item that delivers it when a later release does.
+func (o Options) serves(name string) (ok bool, planned milestone.Item) {
+	for _, l := range languages() {
+		if l.name != name {
+			continue
+		}
+		if o.servesItem(l.planned) {
+			return true, milestone.Item{}
+		}
+		return false, l.planned
+	}
+	return false, milestone.Item{}
+}
+
+// served lists the PDK languages the commands take: "rust or go".
+func (o Options) served() string {
+	var names []string
+	for _, l := range languages() {
+		if o.servesItem(l.planned) {
+			names = append(names, l.name)
+		}
+	}
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " or " + names[last]
 }
 
 // Project is a Plugin project: its directory, name, language and the
@@ -79,7 +119,7 @@ func (p problems) report(sio command.IO) error {
 
 // loadProject reads dir's plugin.yaml. Every problem prints as
 // "<file>:<line>:<column>: <message>" and exits 2.
-func loadProject(ctx context.Context, sio command.IO, dir string) (*Project, error) {
+func (o Options) loadProject(ctx context.Context, sio command.IO, dir string) (*Project, error) {
 	path := filepath.Join(dir, ProjectFile)
 	data, err := os.ReadFile(path) //nolint:gosec // G304: the project file of the directory the user names.
 	if err != nil {
@@ -101,7 +141,7 @@ func loadProject(ctx context.Context, sio command.IO, dir string) (*Project, err
 		return nil, probs.report(sio)
 	}
 	p := &Project{Dir: dir}
-	d := projectDecoder{file: path, probs: &probs}
+	d := projectDecoder{opts: o, file: path, probs: &probs}
 	root := docs[0].Root
 	spec := map[string]any{}
 	for _, m := range root.Members {
@@ -155,6 +195,7 @@ func loadProject(ctx context.Context, sio command.IO, dir string) (*Project, err
 
 // projectDecoder decodes one project file, adding its problems.
 type projectDecoder struct {
+	opts  Options
 	file  string
 	probs *problems
 }
@@ -172,17 +213,21 @@ func (d projectDecoder) str(m tree.Member) string {
 	return m.Value.Text
 }
 
-// language returns m's PDK language: go or rust; a language of a later
-// milestone names it.
+// language returns m's PDK language, one the commands take; a language of a
+// later release names its milestone.
 func (d projectDecoder) language(m tree.Member) string {
 	v := d.str(m)
+	if v == "" {
+		return ""
+	}
+	ok, planned := d.opts.serves(v)
 	switch {
-	case v == LanguageGo || v == LanguageRust || v == "":
+	case ok:
 		return v
-	case !plannedLanguages()[v].IsZero():
-		d.fail(m.Value.Pos, "language %s is %s", v, plannedLanguages()[v].Tag())
+	case !planned.IsZero():
+		d.fail(m.Value.Pos, "language %s is %s", v, planned.Tag())
 	default:
-		d.fail(m.Value.Pos, "language must be %s or %s", LanguageGo, LanguageRust)
+		d.fail(m.Value.Pos, "language must be %s", d.opts.served())
 	}
 	return ""
 }

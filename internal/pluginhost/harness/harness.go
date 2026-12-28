@@ -94,9 +94,25 @@ const imageName = "harness.test/plugin"
 // its State Store keys.
 const environment = "harness"
 
-// Load activates a Plugin as a Node's activation would: an error carries
-// the activation's RZ code (errcode.CodeOf), RZ-CFG-028 and RZ-CFG-047 to
-// RZ-CFG-052 for the artifact, RZ-CFG-021 and RZ-CFG-026 for the config.
+// ActivationError is an activation that failed. It wraps the activation's
+// error, which carries its RZ code.
+type ActivationError struct {
+	Err error
+	// Logs are the log records of the activation, in order: what the guest
+	// wrote while it started and configured tells why it failed.
+	Logs []Log
+}
+
+// Error returns the message of the activation's error.
+func (e *ActivationError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the activation's error.
+func (e *ActivationError) Unwrap() error { return e.Err }
+
+// Load activates a Plugin as a Node's activation would. One that fails is an
+// ActivationError of the activation's RZ code (errcode.CodeOf): RZ-CFG-028
+// and RZ-CFG-047 to RZ-CFG-052 for the artifact, RZ-CFG-021 and RZ-CFG-026
+// for the config.
 func Load(ctx context.Context, o Options) (*Plugin, error) {
 	if len(o.Binary) == 0 {
 		return nil, errors.New("harness: no binary")
@@ -185,7 +201,7 @@ func Load(ctx context.Context, o Options) (*Plugin, error) {
 	})
 	if err != nil {
 		p.Close()
-		return nil, err
+		return nil, &ActivationError{Err: err, Logs: p.Logs()}
 	}
 	p.filter = f
 	return p, nil

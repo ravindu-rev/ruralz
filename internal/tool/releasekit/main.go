@@ -19,8 +19,9 @@
 //	releasekit latest        -version V [-api URL] [-repo OWNER/NAME]
 //	releasekit tag-image     -manifest FILE [-check] [-registry URL] [-api URL] [-repo OWNER/NAME]
 //	releasekit pdk-next      [-C DIR] [-to REF] [-outputs FILE]
-//	releasekit pdk-package   [-C DIR] -version V -commit C [-crate FILE] -out DIR
+//	releasekit pdk-package   [-C DIR] -version V -commit C [-crate FILE] [-npm FILE] -out DIR
 //	releasekit publish-crate [-C DIR] -crate FILE [-check]
+//	releasekit publish-npm   -package FILE [-check]
 //
 // next decides what a push of the commit -to to main releases, from the
 // Conventional Commits titles and footers of the non-merge commits since
@@ -133,22 +134,25 @@
 // pdk-next decides which Plugin PDKs the release of the commit -to
 // publishes, from the repository alone, so make supply-chain runs it on
 // every change. Each PDK has its own version: the constant Version of
-// sdk/go/pdk/version.go and the package version of sdk/rust/Cargo.toml. A
-// Go PDK version is due while no tag sdk/go/vX.Y.Z names it, a Rust one
-// once the previous release did not publish it. A PDK that differs from
-// what its version published, a version below a published one, one that is
-// no X.Y.Z and a Go module path of another major are findings. It writes
-// go-tag, the Go PDK tag to push or empty, like next writes its outputs.
+// sdk/go/pdk/version.go, the package version of sdk/rust/Cargo.toml and that
+// of sdk/typescript/package.json. A Go PDK version is due while no tag
+// sdk/go/vX.Y.Z names it, a Rust or TypeScript one once the previous release
+// did not publish it, a private one never. A PDK that differs from what its
+// version published, a version below a published one, one that is no X.Y.Z
+// and a Go module path of another major are findings. It writes go-tag, the
+// Go PDK tag to push or empty, like next writes its outputs.
 //
-// pdk-package packages both PDKs into an absent or empty -out without
+// pdk-package packages the PDKs into an absent or empty -out without
 // publishing them: the Go PDK, the files Git holds below sdk/go, as the
-// module proxy tree -out/go, which GOPROXY=file://... serves, and the
-// crate that cargo package wrote. It audits both: members and bytes equal
-// to the repository's, the versions, the LICENSE, NOTICE and
-// THIRD_PARTY_LICENSES of each, no nested, vendored or replaced Go module,
-// no crate dependency outside crates.io, and the commit cargo recorded; a
+// module proxy tree -out/go, which GOPROXY=file://... serves, the crate that
+// cargo package wrote of the Rust PDK and the package that npm pack wrote of
+// the TypeScript PDK. It audits each: members and bytes equal to the
+// repository's, the versions, the LICENSE, NOTICE and THIRD_PARTY_LICENSES
+// of each, no nested, vendored or replaced Go module, no crate dependency
+// outside crates.io, the commit cargo recorded, no dependency and no install
+// script of the npm package, and an engine that a script links into; a
 // release takes only what its commit holds. It prints the checksums that
-// go.sum and crates.io list.
+// go.sum, crates.io and npm list.
 //
 // publish-crate publishes the audited -crate on crates.io unless it holds
 // that version already with the same content: it proves that cargo
@@ -158,6 +162,13 @@
 // crates.io lists the version with the crate's checksum. A version that
 // crates.io holds with other content, one below a published version and a
 // crate crates.io does not know are findings. -check only checks that.
+//
+// publish-npm publishes the audited -package on npm as publish-crate does
+// the crate: nothing for a version npm holds with the same content or a
+// private manifest, else, once a dry run proves that npm sends the audited
+// bytes, npm publish, which exchanges the job's identity for a token of the
+// package itself (trusted publishing) and signs its provenance; then it
+// waits until npm lists the version with the package's integrity.
 //
 // The GitHub API root and repository come from GITHUB_API_URL and
 // GITHUB_REPOSITORY (-api and -repo override them), the token from GH_TOKEN
@@ -191,7 +202,7 @@ func main() {
 // replace it.
 type environ struct {
 	getenv func(string) string
-	// client reaches the GitHub API, the image registry and crates.io.
+	// client reaches the GitHub API, the image registry, crates.io and npm.
 	client *http.Client
 }
 
@@ -217,7 +228,7 @@ func (e environ) github(api, repo string) (*github, error) {
 	return newGitHub(api, repo, e.token(), e.client)
 }
 
-const usage = "usage: releasekit next|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate [flags]"
+const usage = "usage: releasekit next|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate|publish-npm [flags]"
 
 // run dispatches a subcommand and returns the exit status.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environ) int {
@@ -241,6 +252,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	var pno pdkNextOptions
 	var ppo pdkPackageOptions
 	var pco publishCrateOptions
+	var pnp publishNPMOptions
 	var dir, version, api, repo, helm, result string
 	// required flags, in the order a missing one is reported.
 	type flagRef struct {
@@ -322,11 +334,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		need(flagRef{"version", "product version without the leading v", &ppo.version},
 			flagRef{"commit", "full commit the PDKs are packaged at", &ppo.commit},
 			flagRef{"out", "directory to create for the packages; absent or empty", &ppo.out})
-		fs.StringVar(&ppo.crate, "crate", "", "crate file that cargo package wrote; empty packages the Go PDK alone, which only a development build may")
+		fs.StringVar(&ppo.crate, "crate", "", "crate file that cargo package wrote of the Rust PDK; empty packages none, which only a development build may")
+		fs.StringVar(&ppo.npm, "npm", "", "package file that npm pack wrote of the TypeScript PDK; empty packages none, which only a development build may")
 	case "publish-crate":
 		fs.StringVar(&root, "C", ".", "repository root: a clean checkout of the crate's commit")
 		need(flagRef{"crate", "audited crate file of pdk-package", &pco.crate})
 		fs.BoolVar(&pco.check, "check", false, "only check what crates.io holds; publish nothing")
+	case "publish-npm":
+		need(flagRef{"package", "audited package file of pdk-package", &pnp.file})
+		fs.BoolVar(&pnp.check, "check", false, "only check what npm holds; publish nothing")
 	default:
 		_, _ = fmt.Fprintf(stderr, "releasekit: unknown command %q\n%s\n", cmd, usage)
 		return 2
@@ -462,11 +478,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 			if p.Crate != "" {
 				_, _ = fmt.Fprintf(stdout, "releasekit: packaged %s, sha256 %s\n", p.Crate, p.CrateSHA256)
 			}
+			if p.NPM != "" {
+				_, _ = fmt.Fprintf(stdout, "releasekit: packaged %s, %s\n", p.NPM, p.NPMIntegrity)
+			}
 		}
 		asFindings()
 	case "publish-crate":
 		pco.root = root
 		findings, err = runPublishCrate(ctx, pco, crateDeps{getenv: env.getenv, client: env.client, cargo: runCargoCommand, wait: waitFor}, stdout)
+	case "publish-npm":
+		findings, err = runPublishNPM(ctx, pnp, npmDeps{getenv: env.getenv, client: env.client, npm: runNPMCommand, wait: waitFor}, stdout)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "releasekit %s: %v\n", cmd, err)

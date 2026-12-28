@@ -80,7 +80,7 @@ type Options struct {
 	// Version come from these Options.
 	Test testrun.Options
 	// Plugin holds those of the plugin commands; its Clock comes from these
-	// Options.
+	// Options, its Serves from what the build serves.
 	Plugin plugin.Options
 	// Control holds those of ruralz control serve and join; its Clock
 	// comes from these Options.
@@ -105,7 +105,7 @@ func registry(o Options, s milestone.Serving) []command.Spec {
 	tr.Clock, tr.Rand, tr.Version = o.Clock, o.Rand, o.Version
 	specs = append(specs, testrun.Specs(tr)...)
 	po := o.Plugin
-	po.Clock = o.Clock
+	po.Clock, po.Serves = o.Clock, s.Serves
 	specs = append(specs, plugin.Specs(po)...)
 	specs = append(specs, trust.Specs(trust.Options{Clock: o.Clock})...)
 	co := o.Control

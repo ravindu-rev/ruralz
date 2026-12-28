@@ -4,6 +4,7 @@
 package pluginhost
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -188,6 +189,56 @@ func TestDerivedCapabilities(t *testing.T) {
 	want := capSet(0).add(capLogWrite).add(capClockRead).add(capStateRead).add(capCryptoUse)
 	if a.requested != want {
 		t.Errorf("requested = %s, want %s", a.requested, want)
+	}
+}
+
+// TestHostFunctionCapability: a Host Function of the ABI names the
+// Capability its import requests; a function of the WASI shim, which is no
+// Host Function, and one of a later ABI level name none.
+func TestHostFunctionCapability(t *testing.T) {
+	for _, f := range abiFuncs() {
+		c, ok := HostFunctionCapability(f.name)
+		if !ok {
+			t.Errorf("HostFunctionCapability(%q) knows no such function", f.name)
+			continue
+		}
+		info, err := Inspect(continueGuest(f.name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(info.Capabilities) != 1 || info.Capabilities[0] != c {
+			t.Errorf("HostFunctionCapability(%q) = %q, and its import requests %q", f.name, c, info.Capabilities)
+		}
+	}
+	for _, name := range []string{"fd_write", "http_call", ""} {
+		if c, ok := HostFunctionCapability(name); ok || c != "" {
+			t.Errorf("HostFunctionCapability(%q) = %q, %v, want none", name, c, ok)
+		}
+	}
+}
+
+// TestExports: a module that exports what Exports lists for its Phases
+// passes the check of its exports, and one that lacks any of them fails it.
+func TestExports(t *testing.T) {
+	spec := headersSpec()
+	spec.Phases = append(spec.Phases, v1alpha1.PhaseOnLog)
+	names := Exports(spec.Phases)
+	want := []string{"rz_abi_version", "rz_alloc", "rz_free", "rz_configure", "rz_on_request_headers", "rz_on_log"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("Exports(%v) = %v, want %v", spec.Phases, names, want)
+	}
+	g := ht.NewGuest()
+	g.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+	g.Phase("rz_on_log", nil, ht.I32Const(0))
+	bin := g.Encode()
+	if err := CheckModule(bin, spec); err != nil {
+		t.Errorf("CheckModule: %v", err)
+	}
+	for _, name := range names {
+		without := strings.Replace(string(bin), name, "xx"+name[2:], 1)
+		if err := CheckModule([]byte(without), spec); err == nil {
+			t.Errorf("a module without %s passes", name)
+		}
 	}
 }
 

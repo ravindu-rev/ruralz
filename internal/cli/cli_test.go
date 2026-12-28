@@ -521,6 +521,30 @@ func TestPlannedCommands(t *testing.T) {
 	}
 }
 
+// TestPluginLanguages: the plugin commands take the PDK languages this build
+// serves, as the table takes its commands.
+func TestPluginLanguages(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, c := range []struct {
+		name string
+		s    milestone.Serving
+		code int
+		want string
+	}{
+		{"M2", milestone.Serving{Release: 2}, ExitNoResult, "--language typescript is Planned (M3) and not in this build\n"},
+		{"the preview build", milestone.Preview(), ExitOK, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			sio := command.NewIO(&out, &errOut, nil, epoch, "linux")
+			code := command.Execute(t.Context(), sio, Program, registry(testOptions(), c.s), []string{"plugin", "init", "hello", "--language", "typescript"})
+			if code != c.code || !strings.HasSuffix(errOut.String(), c.want) {
+				t.Errorf("exit %d, stderr %q; want %d and %q", code, errOut.String(), c.code, c.want)
+			}
+		})
+	}
+}
+
 // TestPlatformGates: dev run, control serve, control join and control
 // restore are not planned on Windows, node drain on macOS and Windows, each
 // exiting 2 with the reason; the others run there.

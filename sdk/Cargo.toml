@@ -1,0 +1,20 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+
+# The Cargo workspace of the TypeScript PDK's engine
+# (docs/engineering/02-repository-layout-and-conventions.md, "TypeScript PDK
+# toolchain"). Its root lies above the Rust PDK too, which the engine links:
+# cargo then names both by their paths below it, so the engine has the same
+# bytes wherever the checkout is. The Rust PDK stays a workspace of its own.
+
+[workspace]
+resolver = "3"
+members = ["typescript/engine"]
+exclude = ["rust"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

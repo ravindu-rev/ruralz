@@ -9,9 +9,9 @@
 # make integration needs a local redis-server, and Docker for the State
 # Store container kinds. make lint, test, supply-chain and integration, and
 # make generate and the release targets, also need rustup, which installs
-# the toolchain each Cargo workspace's rust-toolchain.toml pins; the Plugin
-# ABI suite skips a PDK whose toolchain is missing unless
-# RURALZ_TEST_PDK_TOOLCHAINS=required, as in CI.
+# the toolchain that the rust-toolchain.toml of each Cargo workspace, and of
+# the TypeScript PDK's engine, pins; the Plugin ABI suite skips a PDK whose
+# toolchain is missing unless RURALZ_TEST_PDK_TOOLCHAINS=required, as in CI.
 
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -32,8 +32,11 @@ PROMTOOL := $(BIN)/promtool
 COSIGN := $(BIN)/cosign
 SYFT := $(BIN)/syft
 TINYGO := $(BIN)/tinygo
+# Node.js, with the npm of its release beside it.
 NODE := $(BIN)/node
+NPM := $(BIN)/npm
 PNPM := $(BIN)/pnpm
+WASI_SDK := $(BIN)/wasi-sdk
 HELM := $(BIN)/helm
 SCORECARD := $(BIN)/scorecard
 
@@ -52,6 +55,15 @@ RUST_TARGETS := wasm32-unknown-unknown wasm32v1-none
 # What the Rust PDK ships, for depgate: the crates it links for any wasm32
 # target with every feature a Plugin can enable.
 RUST_PDK_METADATA = (cd $(RUST_PDK) && cargo metadata --locked --format-version 1 --all-features $(addprefix --filter-platform ,$(RUST_TARGETS)))
+
+# The TypeScript PDK, an npm package, and the crate of its engine, whose
+# directory holds the toolchain and the settings that cargo builds it with, so
+# recipes cd there too.
+TS_PDK := sdk/typescript
+TS_ENGINE := $(TS_PDK)/engine
+TS_ENGINE_TARGET := wasm32-unknown-unknown
+# What the TypeScript PDK ships, for depgate: the crates its engine links.
+TS_PDK_METADATA = (cd $(TS_ENGINE) && cargo metadata --locked --format-version 1 --filter-platform $(TS_ENGINE_TARGET))
 
 BINARIES := ruralzd ruralz-control ruralz-control-kube ruralz
 # Production platforms of every binary, and the extra CLI platforms (ADR-0001).
@@ -97,8 +109,8 @@ export BREAKING_MAIN
 # with buf generate's output; PROTO_GENERATED matches the generated files
 # in them, whose stale copies make generate reports with the other
 # generated trees, and leaves out the hand-written tests beside them.
-PROTO_OUT := internal/gen/proto sdk/go/abi sdk/rust/src/abi
-PROTO_GENERATED := 'internal/gen/proto/*.pb.go' 'internal/gen/proto/*.connect.go' 'sdk/go/abi/*.go' 'sdk/rust/src/abi/*.rs'
+PROTO_OUT := internal/gen/proto sdk/go/abi sdk/rust/src/abi sdk/typescript/src/abi
+PROTO_GENERATED := 'internal/gen/proto/*.pb.go' 'internal/gen/proto/*.connect.go' 'sdk/go/abi/*.go' 'sdk/rust/src/abi/*.rs' 'sdk/typescript/src/abi/*.ts'
 
 # The Helm chart (docs/operations/01-deployment-topologies.md, "T4"): its
 # copy of deploy/grafana, which Helm needs inside the chart and make
@@ -162,13 +174,13 @@ export NOTES_FROM NOTES_TO
 TEST_FLAGS ?=
 
 .PHONY: help tools lint fmt dco generate build test supply-chain integration \
-	console release-dry-run release release-binaries release-image release-chart \
-	release-scorecard release-package release-pdk clean
+	pdk-typescript console release-dry-run release release-binaries release-image \
+	release-chart release-scorecard release-package release-pdk clean
 
 help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
-tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(PROMTOOL) $(TINYGO) $(NODE) $(PNPM) $(HELM) ## Install the pinned, checksum-verified developer tools into bin/
+tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(PROMTOOL) $(TINYGO) $(NODE) $(PNPM) $(WASI_SDK)/bin/clang $(HELM) ## Install the pinned, checksum-verified developer tools into bin/
 
 $(GOLANGCI_LINT): scripts/install-tools.sh
 	bash scripts/install-tools.sh golangci-lint
@@ -214,13 +226,16 @@ $(NODE): scripts/install-tools.sh
 $(PNPM): scripts/install-tools.sh
 	bash scripts/install-tools.sh pnpm
 
+$(WASI_SDK)/bin/clang: scripts/install-tools.sh $(TS_ENGINE)/wasi-sdk-version
+	bash scripts/install-tools.sh wasi-sdk
+
 $(HELM): scripts/install-tools.sh
 	bash scripts/install-tools.sh helm
 
 $(SCORECARD): scripts/install-tools.sh
 	bash scripts/install-tools.sh scorecard
 
-lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(HELM) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module, on the Go PDK for the host and wasip1 and on the Go example Plugins for wasip1, cargo fmt and clippy on the Rust workspaces, actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate; and helm lint --strict on the chart with each test values file
+lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(HELM) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module, on the Go PDK for the host and wasip1 and on the Go example Plugins for wasip1, cargo fmt and clippy on the Rust workspaces (cargo fmt alone on the engine of the TypeScript PDK, whose clippy needs a C compiler), actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate; and helm lint --strict on the chart with each test values file
 	$(GOLANGCI_LINT) config verify
 	$(GOLANGCI_LINT) fmt --diff ./...
 	$(GOLANGCI_LINT) run ./...
@@ -228,7 +243,7 @@ lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PRO
 	cd sdk/go && $(GOLANGCI_LINT) run ./...
 	cd sdk/go && GOOS=wasip1 GOARCH=wasm $(GOLANGCI_LINT) run ./...
 	for d in $(GO_EXAMPLES); do (cd $$d && $(GOLANGCI_LINT) fmt --diff ./... && GOOS=wasip1 GOARCH=wasm $(GOLANGCI_LINT) run ./...); done
-	for ws in $(RUST_WORKSPACES); do (cd $$ws && cargo fmt --check); done
+	for ws in $(RUST_WORKSPACES) $(TS_ENGINE); do (cd $$ws && cargo fmt --check); done
 	cd $(RUST_PDK) && cargo clippy --locked --all-targets --all-features -- -D warnings
 	for ws in $(RUST_WORKSPACES); do for t in $(RUST_TARGETS); do \
 		(cd $$ws && cargo clippy --locked --release --all-features --target $$t -- -D warnings); \
@@ -244,7 +259,7 @@ fmt: $(GOLANGCI_LINT) $(BUF) ## Rewrite files with gofumpt and goimports, the Ru
 	$(GOLANGCI_LINT) fmt ./...
 	cd sdk/go && $(GOLANGCI_LINT) fmt ./...
 	for d in $(GO_EXAMPLES); do (cd $$d && $(GOLANGCI_LINT) fmt ./...); done
-	for ws in $(RUST_WORKSPACES); do (cd $$ws && cargo fmt); done
+	for ws in $(RUST_WORKSPACES) $(TS_ENGINE); do (cd $$ws && cargo fmt); done
 	$(BUF) format --write
 
 dco: ## DCO sign-off of every non-merge commit of DCO_RANGE (default origin/main..HEAD), Dependabot's commits aside
@@ -259,7 +274,7 @@ dco: ## DCO sign-off of every non-merge commit of DCO_RANGE (default origin/main
 # each Plugin PDK publishes, the repository's LICENSE and depgate's NOTICE
 # and THIRD_PARTY_LICENSES, whose stale copies the unit tests and make
 # supply-chain fail on.
-PDK_LEGAL := $(foreach pdk,$(GO_PDK) $(RUST_PDK),$(addprefix $(pdk)/,LICENSE NOTICE THIRD_PARTY_LICENSES))
+PDK_LEGAL := $(foreach pdk,$(GO_PDK) $(RUST_PDK) $(TS_PDK),$(addprefix $(pdk)/,LICENSE NOTICE THIRD_PARTY_LICENSES))
 GENERATED := api/schema/ruralz deploy/crds internal/config/registry/planned_gen.go deploy/grafana $(CHART_GRAFANA) console/src/api/schema.gen.ts $(PROTO_GENERATED) $(PDK_LEGAL)
 
 generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## Regenerate the JSON Schema, CRDs, served-feature table, alert rules and dashboards, the chart's copy of deploy/grafana, Ruralz Console's REST types, the protobuf code and the legal files of the Plugin PDKs, and fail where they differ from the index
@@ -270,8 +285,10 @@ generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## 
 	rm -rf $(DIST)/pdk-notices
 	go run ./internal/tool/depgate -gomod $(GO_PDK) -notices $(DIST)/pdk-notices/go
 	$(RUST_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -notices $(DIST)/pdk-notices/rust
+	$(TS_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -npm $(TS_PDK) -notices $(DIST)/pdk-notices/typescript
 	cp LICENSE $(DIST)/pdk-notices/go/NOTICE $(DIST)/pdk-notices/go/THIRD_PARTY_LICENSES $(GO_PDK)/
 	cp LICENSE $(DIST)/pdk-notices/rust/NOTICE $(DIST)/pdk-notices/rust/THIRD_PARTY_LICENSES $(RUST_PDK)/
+	cp LICENSE $(DIST)/pdk-notices/typescript/NOTICE $(DIST)/pdk-notices/typescript/THIRD_PARTY_LICENSES $(TS_PDK)/
 	git diff --exit-code -- $(GENERATED) || { echo "generated files are stale: commit the output of 'make generate'" >&2; exit 1; }
 	untracked=$$(git ls-files --others --exclude-standard -- $(GENERATED)); \
 	if [[ -n "$$untracked" ]]; then echo "untracked generated files: $$untracked" >&2; exit 1; fi
@@ -307,17 +324,41 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 	cd sdk/go && $(GOVULNCHECK) ./...
 	go run ./internal/tool/depgate -gomod $(GO_PDK) -check $(GO_PDK)
 	$(RUST_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -check $(RUST_PDK)
+	$(TS_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -npm $(TS_PDK) -check $(TS_PDK)
 	if [[ -z "$${CI:-}" && $$(git rev-parse --is-shallow-repository) == true ]]; then \
 		echo "supply-chain: skip releasekit pdk-next: a shallow clone lacks the release tags (git fetch --unshallow --tags)"; \
 	else \
 		go run ./internal/tool/releasekit pdk-next; \
 	fi
 
-# The promtool, tinygo, helm and scorecard of bin/ come first on PATH, for
-# the alert rule tests, the Go PDK's conformance guests, the chart's render
-# tests and the test that releasekit reads what Scorecard writes.
-integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) ## Integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests), the State Store, CLI and Node suites, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
+# The promtool, tinygo, node, npm, helm and scorecard of bin/ come first on
+# PATH, for the alert rule tests, the conformance guests of the Go PDK and of
+# the TypeScript PDK, which pdk-typescript builds, the packages npm makes and
+# publishes, the chart's render tests and the test that releasekit reads what
+# Scorecard writes.
+integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) pdk-typescript ## make pdk-typescript, then the integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests), the State Store, CLI and Node suites, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
 	PATH="$(BIN):$$PATH" CGO_ENABLED=1 go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
+
+# The TypeScript PDK (docs/engineering/02-repository-layout-and-conventions.md,
+# "TypeScript PDK toolchain"): tsc's JavaScript and declarations and the
+# engine, in $(TS_PDK)/dist, which its package, the CLI's tests and the
+# conformance suite read. The clang of bin/ compiles the C sources of the
+# engine. Prettier also checks the TypeScript guests of the Plugin ABI suite
+# and the script with which the CLI bundles a Plugin.
+RUN_TS_PNPM := PATH="$(BIN):$$PATH" $(PNPM) --dir $(TS_PDK)
+TS_FORMATTED := . ../../test/conformance/plugin/testdata/typescript ../../internal/cli/plugin/typescript/bundle.mjs
+TS_ENGINE_CARGO := CC_wasm32_unknown_unknown="$(WASI_SDK)/bin/clang" AR_wasm32_unknown_unknown="$(WASI_SDK)/bin/llvm-ar" cargo
+
+pdk-typescript: $(NODE) $(PNPM) $(WASI_SDK)/bin/clang ## The TypeScript PDK: the frozen pnpm install, the Prettier check, clippy and the build of its engine with the pinned Rust toolchain and WASI SDK, tsc into sdk/typescript/dist/ and its tests on Node.js
+	$(RUN_TS_PNPM) install --frozen-lockfile
+	$(RUN_TS_PNPM) exec prettier --config .prettierrc.json --check $(TS_FORMATTED)
+	cd $(TS_ENGINE) && $(TS_ENGINE_CARGO) clippy --locked --release --target-dir $(DIST)/engine -- -D warnings
+	cd $(TS_ENGINE) && $(TS_ENGINE_CARGO) build --locked --release --target-dir $(DIST)/engine
+	rm -rf $(TS_PDK)/dist
+	$(RUN_TS_PNPM) exec tsc
+	install -m 0644 $(DIST)/engine/$(TS_ENGINE_TARGET)/release/engine.wasm $(TS_PDK)/dist/engine.wasm
+	echo "pdk-typescript: the engine is $$(($$(wc -c <$(TS_PDK)/dist/engine.wasm))) bytes"
+	cd $(TS_PDK) && $(NODE) --test
 
 # Ruralz Console (docs/engineering/02-repository-layout-and-conventions.md,
 # "Ruralz Console toolchain"). The pinned Node.js of bin/ comes first on
@@ -377,11 +418,13 @@ console: $(NODE) $(PNPM) ## Ruralz Console: the frozen pnpm install, the license
 #            then signs SHA256SUMS with cosign and audits again.
 #   pdk      depgate over what each Plugin PDK ships, against the legal
 #            files it publishes; cargo package of the Rust PDK, which
-#            builds the crate from the package alone; releasekit
-#            pdk-package, which packages the Go PDK as the module proxy
-#            serves it and audits both packages in PDK_DIR. release takes
-#            only committed files and also asks crates.io whether it can
-#            publish the crate; neither publishes anything.
+#            builds the crate from the package alone; make pdk-typescript
+#            and npm pack of the TypeScript PDK; releasekit pdk-package,
+#            which packages the Go PDK as the module proxy serves it and
+#            audits the three packages in PDK_DIR. release takes only
+#            committed files and also asks crates.io and npm whether they
+#            can take the crate and the npm package; neither publishes
+#            anything.
 # Before package, $(DIST)/<os>_<arch>/ holds ruralzd and ruralz-control for
 # linux/amd64, linux/arm64, darwin/arm64 and darwin/amd64 (development
 # only), ruralz for those and windows/amd64 (ruralz.exe), and for linux
@@ -392,7 +435,7 @@ release-dry-run: ## The release without publishing or signing: binaries, notices
 	case "$(RELEASE_PART)" in "" | image | chart | scorecard | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, chart, scorecard, package or pdk" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory -j1 $(release_parts) RELEASE_MODE=dry-run
 
-release: ## The release build of release-build.yml: the dry run's steps with the images and the Helm chart pushed untagged by digest, cosign signing their digests and SHA256SUMS, a second audit and crates.io's answer on the crate; RELEASE_PART as for release-dry-run
+release: ## The release build of release-build.yml: the dry run's steps with the images and the Helm chart pushed untagged by digest, cosign signing their digests and SHA256SUMS, a second audit and the answers of crates.io and npm on the PDKs' packages; RELEASE_PART as for release-dry-run
 	case "$(RELEASE_PART)" in "" | image | chart | scorecard | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, chart, scorecard, package or pdk" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory -j1 $(release_parts) RELEASE_MODE=release
 
@@ -537,20 +580,26 @@ release-package:
 # Step 8 of the release; run through release-dry-run or release. A dry run
 # packages the PDKs as the checkout holds them, a release only what its
 # commit holds. The Go PDK's package is a module proxy: GOPROXY can name
-# file://$(PDK_DIR)/go.
+# file://$(PDK_DIR)/go. npm packs what make pdk-typescript just built, and
+# runs no script of the package.
 release-pdk:
-	rm -rf $(PDK_DIR) $(DIST)/crate
+	rm -rf $(PDK_DIR) $(DIST)/crate $(DIST)/npm
 	go run ./internal/tool/depgate -gomod $(GO_PDK) -check $(GO_PDK)
 	$(RUST_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -check $(RUST_PDK)
+	$(TS_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -npm $(TS_PDK) -check $(TS_PDK)
 	dirty=--allow-dirty; if [[ "$(RELEASE_MODE)" == release ]]; then dirty=; fi; \
 	cd $(RUST_PDK) && cargo package --locked $$dirty --all-features --target $(firstword $(RUST_TARGETS)) --target-dir $(DIST)/crate
-	crates=($(DIST)/crate/package/*.crate); \
-	go run ./internal/tool/releasekit pdk-package -version $(VERSION) -commit $(COMMIT) -crate "$${crates[0]}" -out $(PDK_DIR)
+	$(MAKE) --no-print-directory pdk-typescript
+	mkdir -p $(DIST)/npm
+	cd $(TS_PDK) && $(NPM) pack --ignore-scripts --no-update-notifier --pack-destination $(DIST)/npm
+	crates=($(DIST)/crate/package/*.crate); packages=($(DIST)/npm/*.tgz); \
+	go run ./internal/tool/releasekit pdk-package -version $(VERSION) -commit $(COMMIT) -crate "$${crates[0]}" -npm "$${packages[0]}" -out $(PDK_DIR)
 	if [[ "$(RELEASE_MODE)" == release ]]; then \
-		crates=($(PDK_DIR)/*.crate); \
+		crates=($(PDK_DIR)/*.crate); packages=($(PDK_DIR)/*.tgz); \
 		go run ./internal/tool/releasekit publish-crate -check -crate "$${crates[0]}"; \
+		go run ./internal/tool/releasekit publish-npm -check -package "$${packages[0]}"; \
 	fi
 
-clean: ## Remove build output, Ruralz Console's included, whose placeholder page it puts back
-	rm -rf $(DIST) internal/console/dist/assets
+clean: ## Remove build output, the TypeScript PDK's and Ruralz Console's included, whose placeholder page it puts back
+	rm -rf $(DIST) $(TS_PDK)/dist internal/console/dist/assets
 	git checkout --quiet -- internal/console/dist/index.html

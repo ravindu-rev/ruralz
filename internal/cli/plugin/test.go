@@ -5,6 +5,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -32,7 +33,7 @@ func (c *testCommand) Flags(f *command.Flags) { f.Output(&c.output, "text", "tex
 
 // Run loads the cases, builds the project and runs every case.
 func (c *testCommand) Run(ctx context.Context, sio command.IO, args []string) error {
-	p, err := loadProject(ctx, sio, projectDir(args))
+	p, err := c.opts.loadProject(ctx, sio, projectDir(args))
 	if err != nil {
 		return err
 	}
@@ -88,7 +89,9 @@ func report(sio command.IO, asJSON bool, f *caseFile, tc *pluginCase, failures [
 // does not continue, as a Filter Chain stops at it, then the request's
 // end; it returns the expectations the run missed. The guest's time starts
 // at the case's and moves with the command's clock, on which the limits,
-// the State Store timeout and latency run, real time as on a Node.
+// the State Store timeout and latency run, real time as on a Node. When the
+// Plugin did not activate, or the host failed its last call, the guest's log
+// lines follow what the case missed.
 func (c *testCommand) runCase(ctx context.Context, p *Project, module []byte, tc *pluginCase) []string {
 	now := c.opts.clock().Now()
 	if tc.time != nil {
@@ -102,7 +105,11 @@ func (c *testCommand) runCase(ctx context.Context, p *Project, module []byte, tc
 		Binary: module, Spec: specOf(p, ""), Config: tc.config, Secrets: tc.secrets, Clock: clk, State: st,
 	})
 	if err != nil {
-		return []string{"the Plugin does not activate: " + err.Error()}
+		failures := []string{"the Plugin does not activate: " + err.Error()}
+		if failed, ok := errors.AsType[*harness.ActivationError](err); ok {
+			failures = append(failures, guestLog(failed.Logs)...)
+		}
+		return failures
 	}
 	defer pl.Close()
 	for k, v := range tc.state.keys {
@@ -122,7 +129,25 @@ func (c *testCommand) runCase(ctx context.Context, p *Project, module []byte, tc
 		}
 	}
 	x.Finish(ctx)
-	return checkCase(tc.expect, last, pl.Logs()[before:])
+	logs := pl.Logs()[before:]
+	failures := checkCase(tc.expect, last, logs)
+	if len(failures) > 0 && last.Code != "" {
+		failures = append(failures, guestLog(logs)...)
+	}
+	return failures
+}
+
+// guestLog returns the guest's lines among logs, each as a failure of its
+// case: a Plugin whose activation or Phase call failed states the reason
+// there, such as the error a script did not catch and where.
+func guestLog(logs []harness.Log) []string {
+	var out []string
+	for _, l := range logs {
+		if l.Text != "" {
+			out = append(out, fmt.Sprintf("the guest logged %q", l.Text))
+		}
+	}
+	return out
 }
 
 // resultName names an outcome as a case expects it.

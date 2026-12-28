@@ -31,23 +31,8 @@ const (
 	cratesIOAudience = "crates.io"
 )
 
-// cratesIOUserAgent names the client, which crates.io asks of every one.
-const cratesIOUserAgent = "ruralz-releasekit"
-
-// maxCrateBytes bounds an answer of crates.io: its limit on a crate is
-// 10 MiB, and an index file holds one line per version.
-const maxCrateBytes = 32 << 20
-
-// The wait for a published version: the index lists it within seconds as a
-// rule, and minutes when crates.io is busy.
-const (
-	indexPolls    = 60
-	indexPollWait = 10 * time.Second
-	revokeTimeout = 30 * time.Second
-)
-
-// runbook points a refusal at the steps an owner does by hand.
-const runbook = `docs/engineering/04-release-versioning-and-compatibility.md, "Release runbook"`
+// revokeTimeout bounds the revocation of a crates.io token.
+const revokeTimeout = 30 * time.Second
 
 // cargoRunner runs cargo in a directory with extra environment variables
 // and returns its output; tests replace it.
@@ -62,18 +47,6 @@ func runCargoCommand(ctx context.Context, dir string, env []string, args ...stri
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "ACTIONS_ID_TOKEN_REQUEST_") })
 	cmd.Env = append(cmd.Env, env...)
 	return cmd.CombinedOutput()
-}
-
-// waitFor waits for d or until ctx ends.
-func waitFor(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
 }
 
 // publishCrateOptions are the flags of `releasekit publish-crate`.
@@ -103,45 +76,6 @@ type crateVersion struct {
 	Checksum string `json:"cksum"`
 }
 
-// get reads url; ok is false for an answer that says crates.io holds
-// nothing there.
-func (d crateDeps) get(ctx context.Context, url string) (data []byte, ok bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, false, err
-	}
-	req.Header.Set("User-Agent", cratesIOUserAgent)
-	req.Header.Set("Cache-Control", "no-cache")
-	data, status, err := d.do(req)
-	switch {
-	case err != nil:
-		return nil, false, err
-	case status == http.StatusOK:
-		return data, true, nil
-	case status == http.StatusNotFound, status == http.StatusGone, status == http.StatusUnavailableForLegalReasons:
-		return nil, false, nil
-	default:
-		return nil, false, fmt.Errorf("GET %s: %d %s", url, status, http.StatusText(status))
-	}
-}
-
-// do sends a request and reads its bounded answer.
-func (d crateDeps) do(req *http.Request) (data []byte, status int, err error) {
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err = io.ReadAll(io.LimitReader(resp.Body, maxCrateBytes+1))
-	switch {
-	case err != nil:
-		return nil, 0, fmt.Errorf("%s %s: %w", req.Method, req.URL.Redacted(), err)
-	case len(data) > maxCrateBytes:
-		return nil, 0, fmt.Errorf("%s %s: the answer exceeds %d bytes", req.Method, req.URL.Redacted(), maxCrateBytes)
-	}
-	return data, resp.StatusCode, nil
-}
-
 // indexPath is a crate's file in the sparse index, for a name of four or
 // more characters: its first two, the next two, the name.
 func indexPath(name string) string { return name[:2] + "/" + name[2:4] + "/" + name }
@@ -149,7 +83,7 @@ func indexPath(name string) string { return name[:2] + "/" + name[2:4] + "/" + n
 // published lists the Rust PDK's versions on crates.io, yanked ones
 // included, whose numbers stay taken.
 func (d crateDeps) published(ctx context.Context) ([]crateVersion, error) {
-	data, ok, err := d.get(ctx, cratesIOIndex+"/"+indexPath(rustPDKCrate))
+	data, ok, err := registryGet(ctx, d.client, cratesIOIndex+"/"+indexPath(rustPDKCrate))
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -167,25 +101,21 @@ func (d crateDeps) published(ctx context.Context) ([]crateVersion, error) {
 	return out, nil
 }
 
+// crateVersions lists the versions alone.
+func crateVersions(versions []crateVersion) []string {
+	out := make([]string, 0, len(versions))
+	for _, v := range versions {
+		out = append(out, v.Version)
+	}
+	return out
+}
+
 // listed returns the checksum crates.io lists for a version; ok is false
 // when it lists no such version.
 func listed(versions []crateVersion, version string) (checksum string, ok bool) {
 	for _, v := range versions {
 		if n, _, _ := strings.Cut(v.Version, "+"); n == version {
 			return v.Checksum, true
-		}
-	}
-	return "", false
-}
-
-// above returns a published version above v, if there is one. A pre-release
-// counts as below the version it precedes.
-func above(versions []crateVersion, v releaseVersion) (string, bool) {
-	for _, p := range versions {
-		core, _, _ := strings.Cut(p.Version, "+")
-		core, _, _ = strings.Cut(core, "-")
-		if n, ok := parseReleaseTag("v" + core); ok && compareVersions(n, v) > 0 {
-			return p.Version, true
 		}
 	}
 	return "", false
@@ -240,12 +170,12 @@ func checkCrate(ctx context.Context, data []byte, d crateDeps) (due bool, reason
 		return false, fmt.Sprintf("crates.io holds this %s %s already", rustPDKCrate, version), nil, nil
 	}
 	if !ok {
-		if higher, found := above(versions, v); found {
+		if higher, found := above(crateVersions(versions), v); found {
 			return false, "", []string{fmt.Sprintf("%s: version %s is below the published %s: a PDK's version only rises", rustPDKManifest, version, higher)}, nil
 		}
 		return true, fmt.Sprintf("%s %s is due: crates.io does not hold it", rustPDKCrate, version), nil, nil
 	}
-	theirs, ok, err := d.get(ctx, fmt.Sprintf("%s/%s/%s/download", cratesIODownloads, rustPDKCrate, version))
+	theirs, ok, err := registryGet(ctx, d.client, fmt.Sprintf("%s/%s/%s/download", cratesIODownloads, rustPDKCrate, version))
 	switch {
 	case err != nil:
 		return false, "", nil, err
@@ -284,7 +214,7 @@ func (d crateDeps) identityToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
-	data, status, err := d.do(req)
+	data, status, err := registryDo(d.client, req)
 	if err != nil {
 		return "", err
 	}
@@ -305,12 +235,12 @@ func (d crateDeps) tokens(ctx context.Context, method, bearer string, body []byt
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", cratesIOUserAgent)
+	req.Header.Set("User-Agent", registryUserAgent)
 	req.Header.Set("Content-Type", "application/json")
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	data, status, err := d.do(req)
+	data, status, err := registryDo(d.client, req)
 	if err != nil {
 		return nil, err
 	}
@@ -403,29 +333,15 @@ func publishCrate(ctx context.Context, o publishCrateOptions, data []byte, versi
 	_, _ = fmt.Fprintf(stdout, "%s\n", bytes.TrimSpace(bytes.ReplaceAll(out, []byte(token), []byte("***"))))
 
 	want := sha256Hex(data)
-	var last error
-	for i := range indexPolls {
-		if i > 0 {
-			if err := d.wait(ctx, indexPollWait); err != nil {
-				return nil, err
-			}
-		}
-		versions, err := d.published(ctx)
-		if checksum, ok := listed(versions, version); ok && err == nil {
-			if checksum != want {
-				return []string{fmt.Sprintf("crates.io lists %s %s with the checksum %s, not the audited crate's %s", rustPDKCrate, version, checksum, want)}, nil
-			}
-			_, err := fmt.Fprintf(stdout, "releasekit: published %s %s, sha256 %s\n", rustPDKCrate, version, want)
-			return nil, err
-		}
-		last = err
-		if publishErr != nil {
-			// An upload can succeed though cargo then fails; without it,
-			// waiting is no use.
-			return nil, fmt.Errorf("cargo publish: %w", publishErr)
-		}
-	}
-	return nil, errors.Join(fmt.Errorf("crates.io did not list %s %s in %s; run the job again", rustPDKCrate, version, indexPolls*indexPollWait), last)
+	return upload{
+		registry: "crates.io", name: rustPDKCrate, version: version, artifact: "crate", digest: "checksum",
+		want: want, shown: "sha256 " + want, command: "cargo publish", failure: publishErr,
+		listed: func(ctx context.Context) (string, bool, error) {
+			versions, err := d.published(ctx)
+			checksum, ok := listed(versions, version)
+			return checksum, ok, err
+		},
+	}.await(ctx, d.wait, stdout)
 }
 
 // runPublishCrate publishes the audited crate of the Rust PDK through

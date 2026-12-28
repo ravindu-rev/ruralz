@@ -6,7 +6,10 @@ package pluginbuild
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +47,31 @@ func TestCheck(t *testing.T) {
 				t.Errorf("Check(%v) skipped %v failed %v, want %v %v", tc.err, r.skipped, r.failed, tc.wantSkip, tc.wantFail)
 			}
 		})
+	}
+}
+
+// TestTypeScriptPDK: a program that is not on PATH and a PDK of which make
+// pdk-typescript has not built every part are a missing toolchain, which names
+// what is missing.
+func TestTypeScriptPDK(t *testing.T) {
+	dir := t.TempDir()
+	for _, built := range []string{"dist/engine.wasm", "dist/index.js", "node_modules/esbuild/package.json", "node_modules/typescript/package.json"} {
+		if err := TypeScriptPDK(dir); !errors.Is(err, ErrNoToolchain) || !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "make pdk-typescript has not built the TypeScript PDK") {
+			t.Errorf("without %s: %v", built, err)
+		}
+		file := filepath.Join(dir, filepath.FromSlash(built))
+		if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := TypeScriptPDK(dir); err != nil {
+		t.Errorf("a built PDK: %v", err)
+	}
+	if err := TypeScriptPDK(dir, "ruralz-absent-program"); !errors.Is(err, ErrNoToolchain) || !strings.HasSuffix(err.Error(), ": ruralz-absent-program is not on PATH") {
+		t.Errorf("without a program: %v", err)
 	}
 }
 
