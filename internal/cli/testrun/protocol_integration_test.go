@@ -155,7 +155,6 @@ func TestBundleRunProtocols(t *testing.T) {
 		},
 		{
 			name:      "websocket",
-			skip:      "ruralzd opens no WebSocket session yet",
 			needs:     []milestone.Item{{Milestone: 3, Track: milestone.WebSocketSSE}},
 			resources: routeTo("chat", "websocket", address(chat), "", "{path: {exact: /chat}}", ""),
 			cases:     []string{"{name: answers a chat message, " + hello + "}", "{name: answers it over TLS, " + tls + hello + "}"},

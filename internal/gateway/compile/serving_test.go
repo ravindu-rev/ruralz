@@ -5,13 +5,23 @@ package compile
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -87,10 +97,115 @@ func TestTimeoutsOf(t *testing.T) {
 // protocol the release has no case for.
 func TestServingOfNothing(t *testing.T) {
 	b := &build{}
-	for _, p := range []v1alpha1.UpstreamProtocol{v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolKafka} {
+	for _, p := range []v1alpha1.UpstreamProtocol{v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolKafka} {
 		if sv, r := b.servingOf(&v1alpha1.Route{}, nil, p); sv != (serving{}) || r != nil {
 			t.Errorf("servingOf an empty %s Route = %+v, %v, want nothing", p, sv, r)
 		}
+	}
+}
+
+// previewHarness is a harness that serves the milestone in progress.
+func previewHarness(t *testing.T) *harness {
+	t.Helper()
+	tc, err := sharedToolchain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := pipeline.New(pipeline.Options{
+		Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: tc.cel, Workers: 1,
+		Schemas: tc.pipe.Schemas(), Registry: registry.NewFor(milestone.Preview()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(d *Deps) { d.Pipeline = p })
+	h.tc = &toolchain{pipe: p, cel: tc.cel}
+	return h
+}
+
+// webSocketDoc returns the websocket Upstream name with the spec lines extra.
+func webSocketDoc(name, extra string) string {
+	return doc("Upstream", name, "  protocol: websocket\n  endpoints:\n    - address: \"127.0.0.1:9200\"\n"+extra)
+}
+
+// upgradeCall is the opening handshake of a client, on a Node whose share of
+// long-lived operations is full.
+type upgradeCall struct {
+	snapshot.Call
+	r *http.Request
+	// window is the bound of its writes to the client the Server asked for.
+	window time.Duration
+	failed error
+}
+
+// Request implements snapshot.Call.
+func (c *upgradeCall) Request(context.Context) *http.Request { return c.r }
+
+// Phase implements snapshot.Call.
+func (*upgradeCall) Phase(context.Context, phase.Phase) *filter.Response { return nil }
+
+// LongLived implements snapshot.Call.
+func (c *upgradeCall) LongLived(l snapshot.LongLived) error {
+	c.window = l.WriteTimeout
+	return errors.New("a full share")
+}
+
+// Fail implements snapshot.Call.
+func (c *upgradeCall) Fail(_ context.Context, err error) (snapshot.Reply, bool) {
+	c.failed = err
+	return snapshot.Reply{}, false
+}
+
+// TestServingWebSocket covers a Route to websocket Upstreams: a Server for its
+// upgrades and nothing for any other request, an hour for its sessions, and the
+// settings of each Upstream, with the schema's defaults, of which the longest
+// writeTimeout bounds the writes to a client that has no Upstream yet.
+func TestServingWebSocket(t *testing.T) {
+	h := previewHarness(t)
+	s := h.mustCompile(h.validate(
+		gateway(""),
+		webSocketDoc("brief", "  websocket: {mode: direct, writeTimeout: 10s, compression: true}\n"),
+		webSocketDoc("plain", ""),
+		routeDoc("chat", "/chat", "brief", ""),
+		routeDoc("news", "/news", "brief", "    - name: plain\n"),
+	), nil).Snapshot
+	for _, tt := range []struct {
+		route string
+		// longest is the longest writeTimeout of the Route's Upstreams.
+		longest time.Duration
+	}{{"chat", 10 * time.Second}, {"news", 30 * time.Second}} {
+		rt := routeOf(t, s, tt.route)
+		if rt.Protocol != v1alpha1.UpstreamProtocolWebSocket || rt.Upgrade == nil || rt.Forward != nil || rt.Calls != nil || rt.Decoder != nil || rt.StreamTimeout != time.Hour {
+			t.Fatalf("Route %s = %+v, want a Server of WebSocket sessions of an hour and nothing else", tt.route, rt)
+		}
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/"+tt.route, nil)
+		r.Header = http.Header{
+			"Connection": {"Upgrade"}, "Upgrade": {"websocket"},
+			"Sec-Websocket-Key": {"dGhlIHNhbXBsZSBub25jZQ=="}, "Sec-Websocket-Version": {"13"},
+		}
+		c := &upgradeCall{r: r}
+		rt.Upgrade.Serve(t.Context(), c)
+		if want := tt.longest + websocket.CloseTimeout + time.Second; c.failed == nil || c.window != want {
+			t.Errorf("Route %s: a write to the client may take %v, want %v", tt.route, c.window, want)
+		}
+	}
+}
+
+// TestServingWebSocketRefusals covers the refusals of a Route to websocket
+// Upstreams: one the forwarder refuses, at the Route, and a mode the release does
+// not serve, at the Upstream.
+func TestServingWebSocketRefusals(t *testing.T) {
+	h := previewHarness(t)
+	res := h.validate(gateway(""), webSocketDoc("chat", ""), routeDoc("a", "/a", "chat", ""))
+	// Edit the typed view the compiler reads, past validation.
+	a, _ := res.Validated.Bundle.Route("a")
+	a.Spec.Upstreams = append(a.Spec.Upstreams, a.Spec.Upstreams[0])
+	if got := h.rejects(res); len(got) != 1 || !strings.Contains(got[0], `error RZ-CFG-005 Route/a spec.upstreams: Route "a": upstreams names Upstream "chat" twice`) {
+		t.Errorf("findings %q, want RZ-CFG-005 at the Route", got)
+	}
+	got := h.rejects(h.validate(gateway(""), webSocketDoc("chat", "  websocket: {mode: multiplex}\n"), routeDoc("a", "/a", "chat", "")))
+	if len(got) != 1 || !strings.Contains(got[0], `error RZ-CFG-040 Upstream/chat spec: Upstream "chat": websocket.mode "multiplex" is not served by this release`) {
+		t.Errorf("findings %q, want RZ-CFG-040 at the Upstream", got)
 	}
 }
 

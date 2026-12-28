@@ -769,7 +769,8 @@ type UpstreamResponse struct {
 	// reads it, as an event stream is that has to go away: with any other,
 	// that waits for the Upstream's next bytes. A Read that ends in
 	// stream.ErrEnd ends a stream that a Filter ended on purpose: what came is
-	// all the client gets, and nothing stores it as a whole response.
+	// all the client gets, and nothing stores it as a whole response. That of
+	// a 101 is a Switched.
 	Body io.ReadCloser
 	// Source reads Body as the messages of a protocol of its own, whose
 	// events it writes for the client: a model provider's stream, or a
@@ -788,6 +789,26 @@ type UpstreamResponse struct {
 	Endpoint  string
 	Attempts  int
 	ErrorKind string
+}
+
+// Switched is the Body of the 101 of a leg to a websocket Upstream, the one
+// protocol a leg switches to: the connection behind a handshake the Upstream
+// layer checked, whose frames its owner reads and writes
+// (docs/architecture/07-multi-protocol.md "WebSocket"). One goroutine at a
+// time reads and one writes, with no deadline and none of the leg's context,
+// and neither is excluded from any measured time. The attempt lasts until
+// Close, which any goroutine may call and which leaves UpstreamResponse.Leg
+// to its owner, since a Policy of it may be at a message then.
+type Switched interface {
+	io.ReadWriteCloser
+	// Interrupter cuts the connection, without a TLS goodbye: what is being
+	// read or written fails now, and everything after it.
+	stream.Interrupter
+	// Window returns the bits of the LZ77 window, 8 to 15, in which a message
+	// to the Upstream may be compressed once the handshake agreed on
+	// permessage-deflate, without context takeover on either side, and 0 when
+	// it did not.
+	Window() int
 }
 
 // EndReason says why the data plane ended a pinned request.

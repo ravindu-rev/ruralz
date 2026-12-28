@@ -376,8 +376,8 @@ The request goroutine evaluates `when` and copies every field, truncated, into a
 | `node_id`, `revision` | `node.id`; the pinned Revision as `rev-<12 hex>` |
 | `listener`, `protocol`, `route` | Listener name and protocol; matched Route or `_unmatched` |
 | `method`, `host`, `path`, `truncated` | No query string; `host` and `path` cut at 256 and 1,024 bytes (target), flagged in `truncated` |
-| `status`, `code` | Final status, gRPC status or WebSocket close code; the `RZ` code |
-| `duration`, `request_bytes`, `response_bytes` | Total time or session lifetime; body bytes |
+| `status`, `code` | Final status, gRPC status or WebSocket close code, 1005 for a close frame without one and 1006 for a session that ended without a close frame ([Session end](07-multi-protocol.md#session-end)); the `RZ` code |
+| `duration`, `request_bytes`, `response_bytes` | Total time or session lifetime; body bytes, for a WebSocket session those of the frames on the client's connection |
 | `gateway_duration`, `upstream_duration`, `state_store_duration` | Gateway-added time; upstream I/O; State Store round trips |
 | `client_address` | `source.ip` after trusted-proxy handling, the address without a port, empty when unknown; masking is OQ-observability-7 |
 | `user_agent`, `tls_version` | `User-Agent` cut at 256 bytes (target), flagged in `truncated`; TLS version `1.2` or `1.3`, as CEL `source.tlsVersion`, empty on cleartext |

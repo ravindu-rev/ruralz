@@ -25,6 +25,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
+	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
 )
 
 // upstream is the transport of one test Upstream: the Node reaches it as an
@@ -201,6 +202,12 @@ const (
 	bAltSvc = "alt-svc"
 	// bJSON answers with a JSON object that names the transport as origin.
 	bJSON = "json"
+	// bSession begins a WebSocket session, whose server the test plays, where
+	// it expects one (origin.expectSessions).
+	bSession = "session"
+	// bFlakySession answers 503 to the first attempt of a case and then as
+	// bSession.
+	bFlakySession = "flaky-session"
 )
 
 // originAltSvc is the Alt-Svc field of a bAltSvc response, which names the
@@ -241,6 +248,7 @@ type origin struct {
 	changed chan struct{}
 	release map[string]chan struct{}
 	feeds   map[string]chan piece
+	expects map[string]*expectation
 	// held counts the requests of a case the origin has under way, and peak
 	// the most it had at once.
 	held map[string]int
@@ -260,7 +268,8 @@ func startOrigin(t testing.TB, top *topology.Topology) *origin {
 	t.Helper()
 	o := &origin{
 		t: t, seen: map[string][]seen{}, changed: make(chan struct{}),
-		release: map[string]chan struct{}{}, feeds: map[string]chan piece{}, held: map[string]int{}, peak: map[string]int{},
+		release: map[string]chan struct{}{}, feeds: map[string]chan piece{}, expects: map[string]*expectation{},
+		held: map[string]int{}, peak: map[string]int{},
 	}
 	for _, u := range upstreams() {
 		var tlsConfig *tls.Config
@@ -513,6 +522,44 @@ func (o *origin) send(ctx context.Context, id string, p piece) error {
 	}
 }
 
+// expectation is what the origin answers the upgrades of a case with: a 101
+// that has the fields of header, whose connection the server of the session
+// takes to servers.
+type expectation struct {
+	t       testing.TB
+	header  http.Header
+	servers chan *wspeer.Peer
+}
+
+// expectSessions has the origin begin a session for each upgrade of case id,
+// the fields of header in its 101, and returns the channel the servers of the
+// sessions come on, which ends with the test t.
+func (o *origin) expectSessions(t testing.TB, id string, header http.Header) <-chan *wspeer.Peer {
+	t.Helper()
+	e := &expectation{t: t, header: header, servers: make(chan *wspeer.Peer, 1)}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.expects[id] = e
+	return e.servers
+}
+
+// session begins the session that a test expects for case id, and reports
+// whether one does.
+func (o *origin) session(w http.ResponseWriter, r *http.Request, id string) bool {
+	o.mu.Lock()
+	e := o.expects[id]
+	o.mu.Unlock()
+	if e == nil {
+		return false
+	}
+	h := http.Header{originHeader: {w.Header().Get(originHeader)}}
+	for name, v := range e.header {
+		h[name] = v
+	}
+	e.servers <- wspeer.Upgrade(e.t, w, r, h)
+	return true
+}
+
 // maxHeld returns the most requests of case id under way at once.
 func (o *origin) maxHeld(id string) int {
 	o.mu.Lock()
@@ -704,6 +751,9 @@ func (o *origin) handler(u upstream) http.Handler {
 			o.events(w, r, id)
 			return
 		}
+		if (behavior == bSession || behavior == bFlakySession && attempt > 1) && o.session(w, r, id) {
+			return
+		}
 		o.respond(w, r, u, behavior, attempt)
 	})
 }
@@ -816,6 +866,8 @@ func (o *origin) respond(w http.ResponseWriter, r *http.Request, u upstream, beh
 		h.Set("Proxy-Connection", "keep-alive")
 		h.Set("X-Origin-Public", "public")
 		_, _ = io.WriteString(w, "ok")
+	case bFlakySession:
+		w.WriteHeader(http.StatusServiceUnavailable)
 	case bFlaky:
 		if attempt == 1 {
 			w.WriteHeader(http.StatusServiceUnavailable)

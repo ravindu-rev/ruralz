@@ -33,8 +33,8 @@ const (
 	proto = "protocol=http1|http2|http3"
 	// reqProto are the protocols a request counts under, sessionProto
 	// those of the ones measured as sessions.
-	reqProto     = proto + "|sse"
-	sessionProto = "protocol=sse"
+	reqProto     = proto + "|sse|websocket"
+	sessionProto = "protocol=sse|websocket"
 	ph           = "phase=onRequestHeaders|onRequestBody|onRoute|onUpstreamRequest|onUpstreamResponseHeaders|onUpstreamResponseBody|onResponse|onLog|onChunk"
 	ops          = "gcra|quota|cache_get|script_multi|pipeline|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle"
 	// singleOps is the `kind` of ruralz_state_ops_total, "any

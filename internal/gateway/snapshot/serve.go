@@ -97,6 +97,15 @@ type Server interface {
 	Serve(ctx context.Context, c Call)
 }
 
+// Fault is a panic that a Server recovered on a goroutine of its own. The
+// Server ends the exchange and panics with it on the request's goroutine,
+// before Serve returns, so it is recorded as any fault of the request, with
+// the stack it came from.
+type Fault struct {
+	Value any
+	Stack []byte
+}
+
 // LongLived is what a Server says about the session or stream it serves
 // (Call.LongLived).
 type LongLived struct {

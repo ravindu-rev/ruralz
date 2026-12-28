@@ -46,7 +46,19 @@
 // suite's own, with internal/testkit/mcpclient as the MCP client and with
 // servers and agents of the suite behind the Node.
 //
-// Phase mapping: the HTTP and SSE columns of
+// WebSocket sessions: docs/architecture/07-multi-protocol.md "WebSocket" in
+// direct mode, over HTTP/1.1 and HTTP/1.1 over TLS, to an Upstream in cleartext
+// and to one over TLS: the opening handshake, the messages, and one case for
+// every row of "Session end", which TestWebSocketEndsCovered holds to the
+// document. The test plays both peers, frame by frame (internal/testkit/wspeer).
+//
+// Autobahn: every case of the Autobahn test suite against each hop of a
+// session, with and without compression. The suite is a container, so its cases
+// run with the container flavor of RURALZ_TEST_STATESTORE; those that may come
+// to anything but a pass are named with the reason
+// (docs/engineering/03-testing-and-quality-strategy.md "Autobahn cases").
+//
+// Phase mapping: the HTTP, SSE and WebSocket columns of
 // docs/architecture/07-multi-protocol.md "Filter Chain applicability per
 // protocol", read from the ruralz.filter spans an OTLP sink receives and the
 // access record onLog writes.

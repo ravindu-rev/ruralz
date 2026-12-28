@@ -7,6 +7,7 @@ package protocol
 
 import (
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -38,11 +39,14 @@ func phasesGuest() []byte {
 // phasesBundle renders the Bundle of the Phase mapping: a Route whose
 // effective Filter Chain subscribes every Phase, onRoute and onChunk through
 // the Plugin of image, to an Upstream that answers 503 to a case's first
-// attempt and 200 to the retry, and OTLP trace export to sink. The Route
-// timeout and the connectTimeout run on the Node clock, which the test moves
-// while the request runs, so both are set well beyond it.
+// attempt and 200 to the retry, and OTLP trace export to sink. A Node that
+// serves WebSocket sessions gets a second Route, /sessions/, to a websocket
+// Upstream with the same Policies, but for the two that read a body, which
+// validation refuses there. The Route timeouts and the connectTimeouts run on
+// the Node clock, which the test moves while the request runs, so they are set
+// well beyond it.
 func phasesBundle(o *origin, sink *otlpsink.Sink, apiKey, image string) []byte {
-	return fmt.Appendf(nil, `apiVersion: ruralz/v1alpha1
+	b := fmt.Appendf(nil, `apiVersion: ruralz/v1alpha1
 kind: Gateway
 metadata:
   name: phases
@@ -180,6 +184,40 @@ spec:
   upstreams:
     - name: phases
 `, sink.URL(), apiKeyHash(apiKey), image, originConnectTimeout, o.addr(upH1))
+	if !node.Serves(webSockets()) {
+		return b
+	}
+	return fmt.Appendf(b, `---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: sessions
+spec:
+  protocol: websocket
+  connectTimeout: %s
+  endpoints:
+    - address: "%s"
+  retries:
+    attempts: 1
+  policies:
+    - name: ph-up-headers
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: sessions
+spec:
+  match:
+    path: {prefix: /sessions/}
+  timeout: 120s
+  policies:
+    - name: ph-auth
+    - name: ph-quota
+    - name: ph-route-headers
+    - name: ph-route
+  upstreams:
+    - name: sessions
+`, originConnectTimeout, o.addr(upH1))
 }
 
 // phaseCall is one ruralz.filter span as the Phase mapping reads it.
@@ -201,18 +239,49 @@ func (c phaseCall) String() string {
 // spanWait bounds the wait for a trace's spans, a hang guard only.
 const spanWait = 60 * time.Second
 
-// phaseColumn is a column of the Phase mapping: the origin's behavior that
-// makes a response of it, and what the column adds to the HTTP one.
+// phaseColumn is a column of the Phase mapping.
 type phaseColumn struct {
-	name, behavior string
+	name string
 	// needs is the item that serves the column, zero for HTTP.
 	needs milestone.Item
-	// events is how many events the response holds, each of which passes
-	// onChunk behind onResponse.
-	events int
+	// exchange sends the request of the column, sampled and with the API key
+	// given, which the origin answers with 503 at first, sees it through to its
+	// end and returns its case and its trace.
+	exchange func(t *testing.T, g *gateway, apiKey string) (id, trace string)
+	// noBody says that the column lacks the Phases that read a body.
+	noBody bool
+	// in and out are how many messages the exchange has in each direction, each
+	// of which passes onChunk behind onResponse.
+	in, out int
 }
 
-// TestPhaseMapping checks the HTTP and SSE columns of
+// phaseRequest returns the exchange of a request to the behavior given, whose
+// response is whole once it is read.
+func phaseRequest(behavior string) func(t *testing.T, g *gateway, apiKey string) (id, trace string) {
+	return func(t *testing.T, g *gateway, apiKey string) (id, trace string) {
+		t.Helper()
+		id, trace = g.origin.newCase(), newTraceID(t)
+		wantOK(t, g.do(t, h1, request{Target: "/phases/" + behavior, Header: withCase(id,
+			[2]string{"X-Api-Key", apiKey}, [2]string{"Traceparent", "00-" + trace + "-00f067aa0ba902b7-01"})}))
+		return id, trace
+	}
+}
+
+// phaseSession is the exchange of a WebSocket session with two messages in and
+// three out.
+func phaseSession(t *testing.T, g *gateway, apiKey string) (id, trace string) {
+	t.Helper()
+	s := g.open(t, h1, "/sessions/"+bFlakySession, http.Header{"X-Api-Key": {apiKey}}, nil)
+	s.works()
+	s.works()
+	s.passes(s.upstream, s.client, "one more", "one more")
+	s.client.Bye(1000, "")
+	s.client.WantGoodbye(1000, "")
+	s.upstream.WantGoodbye(1000, "")
+	return s.id, s.trace
+}
+
+// TestPhaseMapping checks the HTTP, WebSocket and SSE columns of
 // docs/architecture/07-multi-protocol.md "Filter Chain applicability per
 // protocol", each read from the Phase and order of the ruralz.filter spans of
 // one sampled request whose first attempt is retried: onRequestHeaders,
@@ -220,12 +289,14 @@ type phaseColumn struct {
 // onUpstreamRequest and onUpstreamResponseHeaders per attempt, under each
 // attempt's ruralz.upstream span, onUpstreamResponseBody once, for the
 // final response, and onResponse once, in the fixed Phase order with
-// Policies in Filter class order. The Plugin subscribes onChunk too, which
-// never runs on the HTTP response and runs for each event of the event stream,
-// one span covering its calls (docs/architecture/10-observability.md "Span
-// model"). onLog, which creates no span, runs once: the request's one access
-// record, which the Node writes in onLog, for an event stream at its end, with
-// the messages the client got.
+// Policies in Filter class order. A WebSocket session, whose attempts are its
+// dials, has neither Phase that reads a body. The Plugin subscribes onChunk too,
+// which never runs on the HTTP response and runs for each event of the event
+// stream and each message of the session, one span covering its calls
+// (docs/architecture/10-observability.md "Span model"). onLog, which creates no
+// span, runs once: the request's one access record, which the Node writes in
+// onLog, for an event stream and a session at its end, with the messages in each
+// direction.
 func TestPhaseMapping(t *testing.T) {
 	t.Parallel()
 	top := newTopology(t)
@@ -242,8 +313,9 @@ func TestPhaseMapping(t *testing.T) {
 	}
 	g := &gateway{top: top, node: nodes[0], origin: o, tls: top.ClientTLS()}
 	for _, c := range []phaseColumn{
-		{name: "HTTP", behavior: bFlaky},
-		{name: "SSE", behavior: bFlakyEvents, needs: eventStreams(), events: 2},
+		{name: "HTTP", exchange: phaseRequest(bFlaky)},
+		{name: "WebSocket", needs: webSockets(), exchange: phaseSession, noBody: true, in: 2, out: 3},
+		{name: "SSE", needs: eventStreams(), exchange: phaseRequest(bFlakyEvents), out: 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			node.NeedServed(t, c.needs)
@@ -256,17 +328,13 @@ func TestPhaseMapping(t *testing.T) {
 // casePhases checks column c of the Phase mapping.
 func casePhases(t *testing.T, g *gateway, sink *otlpsink.Sink, apiKey string, c phaseColumn) {
 	ctx := guard(t, spanWait)
-	trace := newTraceID(t)
-	id := g.origin.newCase()
-	var r *response
+	var id, trace string
 	if err := advancing(ctx, g.top, func() error {
-		r = g.do(t, h1, request{Target: "/phases/" + c.behavior, Header: withCase(id,
-			[2]string{"X-Api-Key", apiKey}, [2]string{"Traceparent", "00-" + trace + "-00f067aa0ba902b7-01"})})
+		id, trace = c.exchange(t, g, apiKey)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	wantOK(t, r)
 	if n := len(g.origin.requests(id)); n != 2 {
 		t.Fatalf("the origin saw %d attempts, want the 503 and its retry", n)
 	}
@@ -283,7 +351,11 @@ func casePhases(t *testing.T, g *gateway, sink *otlpsink.Sink, apiKey string, c 
 		{"ph-up-body", "onUpstreamResponseBody", 2},
 		{"ph-route-headers", "onResponse", 0},
 	}
-	if c.events > 0 {
+	if c.noBody {
+		want = slices.DeleteFunc(want, func(c phaseCall) bool { return strings.HasSuffix(c.phase, "Body") })
+	}
+	messages := c.in + c.out
+	if messages > 0 {
 		want = append(want, phaseCall{"ph-route", "onChunk", 0})
 	}
 	// The Node exports the trace's spans in batches on its own clock: beside
@@ -307,8 +379,8 @@ func casePhases(t *testing.T, g *gateway, sink *otlpsink.Sink, apiKey string, c 
 		if s.AttrString(catalog.AttrPhase) != "onChunk" {
 			continue
 		}
-		if n := s.AttrString(catalog.AttrChunkCount); n != strconv.Itoa(c.events) {
-			t.Errorf("the onChunk span covers %q calls, want one for each of the %d events", n, c.events)
+		if n := s.AttrString(catalog.AttrChunkCount); n != strconv.Itoa(messages) {
+			t.Errorf("the onChunk span covers %q calls, want one for each of the %d messages", n, messages)
 		}
 	}
 	re := regexp.MustCompile(`"msg":"access","trace_id":"` + trace + `".*`)
@@ -320,8 +392,15 @@ func casePhases(t *testing.T, g *gateway, sink *otlpsink.Sink, apiKey string, c 
 	if len(records) != 1 {
 		t.Fatalf("%d access records of trace %s, want one: onLog runs once", len(records), trace)
 	}
-	if messages := `"messages_out":` + strconv.Itoa(c.events); strings.Contains(records[0], messages) != (c.events > 0) {
-		t.Errorf("access record %s, want %s in that of an event stream alone", records[0], messages)
+	rec := g.record(t, trace)
+	if messages > 0 {
+		wantMessages(t, rec, c.in, c.out)
+		return
+	}
+	for _, field := range []string{"messages_in", "messages_out"} {
+		if n, ok := rec[field]; ok {
+			t.Errorf("access record %v has %s %v, want none on an HTTP response", rec, field, n)
+		}
 	}
 }
 

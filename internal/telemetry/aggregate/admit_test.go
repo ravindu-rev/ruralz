@@ -59,17 +59,20 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 	m := pl.Listener("public-a")
 	m.Requests.Inc(1, emit.ProtoHTTP2, 503, emit.OriginDependency)
 	m.Requests.Inc(0, emit.ProtoSSE, 200, emit.OriginUpstream)
+	m.Requests.Inc(0, emit.ProtoWebSocket, 101, emit.OriginUpstream)
 	m.Requests.Inc(1, emit.NumRequestProtocols, 200, emit.OriginNode) // invalid protocol: dropped
 	m.Requests.Inc(1, emit.ProtoHTTP1, 200, 9)                        // invalid origin: dropped
 	m.Session(emit.ProtoSSE).Record(0, uint64(90*time.Second))
+	m.Session(emit.ProtoWebSocket).Record(1, uint64(2*time.Hour))
 	m.Conns[emit.ProtoHTTP1][emit.ConnTLSFailure].Add(0, 2)
 	m.OpenConns[emit.ProtoHTTP2].Add(0, 3)
 	pts = collectNow(t, r, clk)
 	for k, v := range map[string]float64{
-		catalog.HTTPListenerRequestsTotal + `{listener="public-a",origin="dependency",protocol="http2",status_class="5xx"}`: 1,
-		catalog.HTTPListenerRequestsTotal + `{listener="public-a",origin="upstream",protocol="sse",status_class="2xx"}`:     1,
-		catalog.ListenerConnectionsTotal + `{listener="public-a",protocol="http1",result="tls_failure"}`:                    2,
-		catalog.ListenerOpenConnections + `{listener="public-a",protocol="http2"}`:                                          3,
+		catalog.HTTPListenerRequestsTotal + `{listener="public-a",origin="dependency",protocol="http2",status_class="5xx"}`:   1,
+		catalog.HTTPListenerRequestsTotal + `{listener="public-a",origin="upstream",protocol="sse",status_class="2xx"}`:       1,
+		catalog.HTTPListenerRequestsTotal + `{listener="public-a",origin="upstream",protocol="websocket",status_class="1xx"}`: 1,
+		catalog.ListenerConnectionsTotal + `{listener="public-a",protocol="http1",result="tls_failure"}`:                      2,
+		catalog.ListenerOpenConnections + `{listener="public-a",protocol="http2"}`:                                            3,
 	} {
 		if got := mustGet(t, pts, k).value; got != v {
 			t.Errorf("%s = %v, want %v", k, got, v)
@@ -79,11 +82,14 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 	for _, p := range familySeries(pts, catalog.HTTPListenerRequestsTotal) {
 		total += p.value
 	}
-	if total != 2 {
-		t.Errorf("listener requests total = %v, want 2 (invalid indexes dropped)", total)
+	if total != 3 {
+		t.Errorf("listener requests total = %v, want 3 (invalid indexes dropped)", total)
 	}
 	if p := mustGet(t, pts, catalog.HTTPSessionDurationSeconds+`{listener="public-a",protocol="sse"}`); p.count != 1 || p.sum != 90 {
 		t.Errorf("event stream duration = %d records of %v s, want one of 90 s", p.count, p.sum)
+	}
+	if p := mustGet(t, pts, catalog.HTTPSessionDurationSeconds+`{listener="public-a",protocol="websocket"}`); p.count != 1 || p.sum != 7200 {
+		t.Errorf("WebSocket session duration = %d records of %v s, want one of 7200 s", p.count, p.sum)
 	}
 }
 

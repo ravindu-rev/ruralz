@@ -147,8 +147,9 @@ jobs:
     env:
       # The State Store suites run every kind of both flavors, the process
       # kinds on the local redis-server and the container kinds on the
-      # runner's Docker, and fail rather than skip when either cannot run;
-      # the process harness runs on the local redis-server.
+      # runner's Docker, which the OCI registry and the Autobahn test suite
+      # need too, and fail rather than skip when either cannot run; the
+      # process harness runs on the local redis-server.
       RURALZ_TEST_STATESTORE: process,container
       # The Plugin ABI suite fails rather than skip a PDK whose toolchain
       # is missing: TinyGo, Node.js and the TypeScript PDK from make

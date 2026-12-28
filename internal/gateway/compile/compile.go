@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore/manager"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -94,8 +95,8 @@ type Deps struct {
 	// Status receives the degraded reasons Filters raise
 	// (filter.BuildEnv.Status); nil records none.
 	Status emit.NodeStatus
-	// Clock is the Node clock of the Filters and of the build workers'
-	// yields; nil means clock.Real().
+	// Clock is the Node clock of the Filters, of the WebSocket sessions and
+	// of the build workers' yields; nil means clock.Real().
 	Clock clock.Clock
 	// Logger is the Filters' logger, and records a Filter whose Close
 	// panics when a compile is discarded; nil discards.
@@ -125,6 +126,9 @@ type Compiler struct {
 	clk       clock.Clock
 	log       *slog.Logger
 	lookupEnv func(string) (string, bool)
+	// webSockets makes the sessions of every snapshot, which share its
+	// memory.
+	webSockets *websocket.Engine
 }
 
 // New returns a Compiler over d. It fails with an error wrapping ErrDeps
@@ -168,6 +172,7 @@ func New(d Deps) (*Compiler, error) {
 	if c.lookupEnv == nil {
 		c.lookupEnv = os.LookupEnv
 	}
+	c.webSockets = websocket.NewEngine(c.clk)
 	return c, nil
 }
 

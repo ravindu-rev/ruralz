@@ -11,6 +11,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -80,9 +81,41 @@ func (b *build) servingOf(rt *v1alpha1.Route, res *hub.Resource, p v1alpha1.Upst
 	switch p {
 	case v1alpha1.UpstreamProtocolHTTP:
 		return b.httpServing(rt, res)
+	case v1alpha1.UpstreamProtocolWebSocket:
+		return b.webSocketServing(rt, res)
 	default:
 		return serving{}, nil
 	}
+}
+
+// webSocketServing returns the serving of a Route to websocket Upstreams: a
+// Server of its upgrades, whose sessions each have the settings of the
+// Upstream its weighted pick chose. It forwards nothing beside them, since
+// the handler refuses a plain request.
+func (b *build) webSocketServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
+	if len(rt.Spec.Upstreams) == 0 {
+		return serving{}, nil
+	}
+	f, r := b.forwarderOf(rt, res)
+	if r != nil {
+		return serving{}, r
+	}
+	settings := make(map[string]websocket.Settings, len(rt.Spec.Upstreams))
+	for _, to := range rt.Spec.Upstreams {
+		if u, ok := b.b.Upstream(to.Name); ok {
+			settings[to.Name] = websocket.SettingsOf(u.Spec.WebSocket)
+		}
+	}
+	return serving{upgrade: b.c.webSockets.NewDirect(f, settings)}, nil
+}
+
+// forwarderOf returns the plain-upstreams forwarder of a Route.
+func (b *build) forwarderOf(rt *v1alpha1.Route, res *hub.Resource) (*forward.Forwarder, *refusal) {
+	f, err := forward.New(rt.Metadata.Name, rt.Spec.Upstreams, b.set, b.c.d.Rand)
+	if err != nil {
+		return nil, &refusal{res: res, path: specPath("upstreams"), err: err}
+	}
+	return f, nil
 }
 
 // httpServing returns the serving of an http Route: its composition, or
@@ -90,10 +123,9 @@ func (b *build) servingOf(rt *v1alpha1.Route, res *hub.Resource, p v1alpha1.Upst
 // admits only with an ai.mcp Policy that answers every request, forwards
 // nothing.
 func (b *build) httpServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
-	name := rt.Metadata.Name
 	if comp := rt.Spec.Composition; comp != nil {
 		c, err := b.c.d.Composition.Compile(composition.Input{
-			Route: name, Composition: comp, Methods: rt.Spec.Match.Methods,
+			Route: rt.Metadata.Name, Composition: comp, Methods: rt.Spec.Match.Methods,
 			Upstream: func(n string) (composition.Leg, bool) {
 				u, ok := b.set.Upstream(n)
 				if !ok {
@@ -111,9 +143,9 @@ func (b *build) httpServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *re
 	if len(rt.Spec.Upstreams) == 0 {
 		return serving{}, nil
 	}
-	f, err := forward.New(name, rt.Spec.Upstreams, b.set, b.c.d.Rand)
-	if err != nil {
-		return serving{}, &refusal{res: res, path: specPath("upstreams"), err: err}
+	f, r := b.forwarderOf(rt, res)
+	if r != nil {
+		return serving{}, r
 	}
 	return serving{forward: f}, nil
 }

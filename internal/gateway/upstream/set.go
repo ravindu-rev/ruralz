@@ -137,6 +137,7 @@ type Upstream struct {
 	rt      *runtime
 	name    string
 	scheme  string
+	ws      *webSocket
 	alg     balance.Algorithm
 	res     resilience.Config
 	passive health.PassivePolicy

@@ -108,6 +108,8 @@ func goldenRegistry(t testing.TB) *Registry {
 	pub.Requests.Inc(1, emit.ProtoHTTP2, 503, emit.OriginDependency)
 	pub.Requests.Inc(1, emit.ProtoSSE, 200, emit.OriginUpstream)
 	pub.Session(emit.ProtoSSE).Record(1, 45_000_000_000)
+	pub.Requests.Inc(0, emit.ProtoWebSocket, 101, emit.OriginUpstream)
+	pub.Session(emit.ProtoWebSocket).Record(0, 600_000_000_000)
 	pub.GatewayDuration.Record(0, 120_000)
 	pub.RequestBody.Record(0, 512)
 	pub.ResponseBody.Record(2, 70_000)

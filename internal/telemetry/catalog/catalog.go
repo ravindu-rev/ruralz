@@ -194,10 +194,11 @@ func statusClasses() []string { return []string{"1xx", "2xx", "3xx", "4xx", "5xx
 // SessionProtocols returns, in label order, the protocol values of the
 // requests that last as long as their client and Upstream talk, which
 // ruralz_http_session_duration_seconds measures: a response that is an
-// event stream. In the request families they follow the protocols of a
-// connection, since a request counts under one or the other
-// (docs/architecture/10-observability.md "Naming and label rules").
-func SessionProtocols() []string { return []string{"sse"} }
+// event stream, and a WebSocket session. In the request families they
+// follow the protocols of a connection, since a request counts under one
+// or the other (docs/architecture/10-observability.md "Naming and label
+// rules").
+func SessionProtocols() []string { return []string{"sse", "websocket"} }
 
 // Ops returns the State Store op values: those of the core gateway, of the
 // Plugin host, then of Token Budgets.

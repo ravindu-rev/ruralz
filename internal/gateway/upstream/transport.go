@@ -72,6 +72,10 @@ type tlsEntry struct {
 	version v1alpha1.UpstreamHTTPVersion
 	// cfg is nil for a cleartext Upstream.
 	cfg *tlsconf.ClientConfig
+	// http1 keeps the pools of a websocket Upstream to HTTP/1.1, the one
+	// version whose connections switch protocols
+	// (docs/architecture/07-multi-protocol.md "Upstream HTTP versions").
+	http1 bool
 	// conn bounds the dials, TLS handshakes and pings of its pools.
 	conn connBounds
 	// maxConns is circuitBreaker.maxConnections when the entry was made:
@@ -156,10 +160,10 @@ func newPool(rt *runtime, st *epState, e *tlsEntry) *pool {
 }
 
 // transport returns the http.Transport of a pool over TCP. With httpVersion
-// auto, cleartext pools speak HTTP/1.1 and TLS pools offer h2 and http/1.1 by
-// ALPN; h2c pools speak HTTP/2 alone, with prior knowledge, so an Endpoint
-// that does not speak it fails the attempt and nothing falls back to
-// HTTP/1.1.
+// auto, cleartext pools and those of a websocket Upstream speak HTTP/1.1, and
+// other TLS pools offer h2 and http/1.1 by ALPN; h2c pools speak HTTP/2 alone,
+// with prior knowledge, so an Endpoint that does not speak it fails the attempt
+// and nothing falls back to HTTP/1.1.
 func (p *pool) transport() *http.Transport {
 	e := p.entry
 	var protos http.Protocols
@@ -181,7 +185,7 @@ func (p *pool) transport() *http.Transport {
 		protos.SetUnencryptedHTTP2(true)
 	case e.cfg != nil:
 		protos.SetHTTP1(true)
-		protos.SetHTTP2(true)
+		protos.SetHTTP2(!e.http1)
 		tr.DialTLSContext = p.dialTLS
 	default:
 		protos.SetHTTP1(true)
@@ -268,6 +272,9 @@ func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, err
 	}
 	cfg := p.entry.cfg.ForHost(p.st.net.Load().host)
 	cfg.NextProtos = []string{alpnH2, alpnHTTP11}
+	if p.entry.http1 {
+		cfg.NextProtos = []string{alpnHTTP11}
+	}
 	tc := tls.Client(raw, cfg)
 	hctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)

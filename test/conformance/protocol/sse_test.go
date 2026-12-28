@@ -226,7 +226,7 @@ func (g *gateway) openEvents(ctx context.Context, t testing.TB, p proto, target 
 	req := request{Target: target, Header: withCase(s.id, header...)}
 	switch {
 	case p.isH1():
-		s.h1 = g.dialH1(t, p)
+		s.h1 = g.dialH1(t, p) //nolint:contextcheck // the connection is dialed on the test's context.
 		s.h1.write(req.h1Bytes(g.addr(p)))
 		resp, err := s.h1.readOne(ctx, req.method())
 		if err != nil {
@@ -238,13 +238,13 @@ func (g *gateway) openEvents(ctx context.Context, t testing.TB, p proto, target 
 		s.status, s.header, s.body = resp.StatusCode, resp.Header, resp.Body
 		return s
 	case p.isH2():
-		s.h2 = g.dialH2(t, p)
+		s.h2 = g.dialH2(t, p) //nolint:contextcheck // the connection is dialed on the test's context.
 		s.on = s.h2.newStream()
 		if err := s.h2.send(ctx, p, s.on, req); err != nil {
 			t.Fatalf("%v: %v", s, err)
 		}
 	default:
-		s.h3 = g.dialH3(t)
+		s.h3 = g.dialH3(t) //nolint:contextcheck // the connection is dialed on the test's context.
 		s.str = s.h3.mustOpen(ctx)
 		s.str.send(req)
 	}
@@ -598,19 +598,19 @@ func (g *gateway) ask(ctx context.Context, t testing.TB, p proto, req request) (
 	var read func() *response
 	switch {
 	case p.isH1():
-		c := g.dialH1(t, p)
+		c := g.dialH1(t, p) //nolint:contextcheck // the connection is dialed on the test's context.
 		t.Cleanup(c.close)
 		c.write(req.h1Bytes(g.addr(p)))
 		read = func() *response { return c.read(ctx, req.method()) }
 	case p.isH2():
-		c := g.dialH2(t, p)
+		c := g.dialH2(t, p) //nolint:contextcheck // the connection is dialed on the test's context.
 		id := c.newStream()
 		if err := c.send(ctx, p, id, req); err != nil {
 			t.Fatal(err)
 		}
 		read = func() *response { return c.collect(ctx, id) }
 	default:
-		s := g.dialH3(t).mustOpen(ctx)
+		s := g.dialH3(t).mustOpen(ctx) //nolint:contextcheck // the connection is dialed on the test's context.
 		s.send(req)
 		read = func() *response { return s.collect(ctx) }
 	}
@@ -659,9 +659,15 @@ func caseEventsBuffered(t *testing.T, g *gateway) {
 }
 
 // buffered returns how many streams the Route gated buffered so far
-// (ruralz_sse_buffered_total). The Node reuses a collection of its metrics for
-// collectionWindow, so its clock passes the window first.
+// (ruralz_sse_buffered_total).
 func buffered(ctx context.Context, t testing.TB, g *gateway) int {
+	t.Helper()
+	return int(g.metrics(ctx, t).Sum("ruralz_sse_buffered_total", promtext.L("route", "gated")))
+}
+
+// metrics returns what the Node measured so far. The Node reuses a collection of
+// its metrics for collectionWindow, so its clock passes the window first.
+func (g *gateway) metrics(ctx context.Context, t testing.TB) promtext.Set {
 	t.Helper()
 	const past = collectionWindow + time.Millisecond
 	if g.top.TestClock() {
@@ -679,7 +685,7 @@ func buffered(ctx context.Context, t testing.TB, g *gateway) int {
 	if err != nil {
 		t.Fatalf("parse %s: %v", admin.PathMetrics, err)
 	}
-	return int(set.Sum("ruralz_sse_buffered_total", promtext.L("route", "gated")))
+	return set
 }
 
 // TestEventStreamTimeout checks that the Route timeout bounds an event stream

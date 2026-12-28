@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -115,7 +116,10 @@ const (
 // attempt context; a full queue is RZ-UP-006), picks an Endpoint
 // (ring-hash by hashKey, avoiding the Endpoints this leg tried), runs
 // onUpstreamRequest and the transport-time signing hook
-// (snapshot.LegRun.Sign) and sends the request on the Endpoint's pool. After
+// (snapshot.LegRun.Sign) and sends the request on the Endpoint's pool: to a
+// websocket Upstream the opening handshake of a connection of its own, whose
+// valid 101 is a response like any other but for its Body
+// (snapshot.Switched). After
 // the attempt, failureWhen feeds passive ejection, then
 // onUpstreamResponseHeaders (with the response, or without one and the
 // attempt's error kind) and retryOn (or a Filter's retry) decide on a
@@ -431,6 +435,10 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *
 	end.out = m.getOut()
 	req := ls.newRequest(rctx, rec, end.out, ep, body, cl)
 	m.tracer.Inject(sctx, ls.o.Trace, req.Header)
+	ask := u.ws.open()
+	if ask != nil {
+		ask.Write(req.Header)
+	}
 	ls.fleg = filter.Leg{Upstream: u.name, Step: ls.t.Step, Attempt: a.Number, Endpoint: ep.identity, Request: req, MaxBodyBytes: ls.t.MaxBodyBytes}
 	if ls.hooks == nil && ls.o.Hooks != nil {
 		ls.hooks = ls.o.Hooks.BeginLeg(ctx, u.name, ls.t.Step)
@@ -448,6 +456,11 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *
 			if req.Context() != rctx {
 				req = req.WithContext(rctx)
 			}
+		}
+		if ask != nil {
+			// What a Policy made of the handshake's own fields would only
+			// fail the connection.
+			ask.Write(req.Header)
 		}
 		// The transport-time signing hook (foundation pack section 8.12
 		// rule 6) is the last step before the round trip: every signing
@@ -492,30 +505,36 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *
 		ex.Leave(m.clk.Now())
 	}
 	end.conn = ls.conn.Swap(nil)
-	if resp, err = answered(actx, end.dl, resp, err); err != nil {
+	if resp, err = answered(actx, end.dl, ask, req, resp, err); err != nil {
 		return ls.onError(ctx, actx, a, err, &end, tracked, ep.identity)
 	}
 	return ls.onResponse(ctx, sctx, a, resp, &end, tracked, ep.identity)
 }
 
-// answered settles the round trip of an attempt whose context is actx and
-// whose deadline is dl. A response stops the attempt and leg deadlines, so
-// a slow body is not cut (only the Route timeout bounds it). One that comes
-// once actx has ended is no response, and the attempt fails with the reason
-// actx ended: a server that sees its client leave ends the exchange its own
-// way, net/http with an empty 200, and the transport may still read that
-// while it closes the connection
-// (docs/architecture/09-traffic-management-and-resilience.md "Deadlines").
-func answered(actx context.Context, dl *resilience.Deadline, resp *http.Response, err error) (*http.Response, error) {
+// answered settles the round trip of an attempt whose context is actx, whose
+// deadline is dl and which sent req, with the handshake ask when it asked for
+// one. A response stops the attempt and leg deadlines, so a slow body is not
+// cut (only the Route timeout bounds it). One that comes once actx has ended
+// is no response, and the attempt fails with the reason actx ended: a server
+// that sees its client leave ends the exchange its own way, net/http with an
+// empty 200, and the transport may still read that while it closes the
+// connection (docs/architecture/09-traffic-management-and-resilience.md
+// "Deadlines"). Nor is a 101 that does not answer ask (switched).
+func answered(actx context.Context, dl *resilience.Deadline, ask *handshake.Request, req *http.Request, resp *http.Response, err error) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
 	dl.Stop()
-	if actx.Err() == nil {
-		return resp, nil
+	if actx.Err() != nil {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("upstream: the attempt ended before its response: %w", context.Cause(actx))
 	}
-	_ = resp.Body.Close()
-	return nil, fmt.Errorf("upstream: the attempt ended before its response: %w", context.Cause(actx))
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		if err := switched(ask, req, resp); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
 }
 
 // traced returns the request context of the attempt whose span context is
@@ -578,10 +597,10 @@ func (ls *legState) choose(set *balance.Set, tab *table) (balance.Choice, bool) 
 	return ch, err == nil
 }
 
-// openBody opens the request body for one attempt.
+// openBody opens the request body for one attempt; a handshake has none.
 func (ls *legState) openBody() (io.ReadCloser, int64, error) {
 	b := ls.o.Body
-	if b == nil {
+	if b == nil || ls.u.ws != nil {
 		return http.NoBody, 0, nil
 	}
 	rc, err := b.Open()
@@ -777,6 +796,9 @@ func (ls *legState) decide(in resilience.RetryInput) step {
 // the messages of the response (keep), and the body keeps the attempt open
 // until it is closed or read to the end.
 func (ls *legState) final(ctx context.Context, resp *http.Response, end attemptEnd) *snapshot.UpstreamResponse {
+	if b, ok := resp.Body.(*switchedBody); ok {
+		return ls.hold(ctx, resp, b, end)
+	}
 	u := ls.u
 	o := ls.leg.Outcome(true, resilience.KindNone)
 	ls.leg.End(resilience.BreakerResult(ls.failed, o, 0, 0))
@@ -820,7 +842,11 @@ func (ls *legState) final(ctx context.Context, resp *http.Response, end attemptE
 		// the attempt, if the Phase did not.
 		body = &joinedBody{ReadCloser: r.Body, attempt: fb}
 	}
-	kept := ls.keep(ctx, fb)
+	kept := ls.keep(&fb.end)
+	if kept != nil {
+		// Closing the body ends a leg that nobody else did.
+		fb.endLeg = func() { kept.End(ctx) }
+	}
 	ls.endHooks(ctx)
 	rec.resp = snapshot.UpstreamResponse{
 		Status:   r.StatusCode,
@@ -844,16 +870,15 @@ func (ls *legState) admitted(resp *http.Response) bool {
 
 // keep hands the leg on when a Policy of it subscribes to onChunk, and
 // returns nil when none does. Whoever reads the response's messages ends the
-// leg, or closing fb does, the body of its last attempt, whose span stays
-// open until then: the onChunk spans are its children.
-func (ls *legState) keep(ctx context.Context, fb *finalBody) *snapshot.LegStream {
-	if ls.hooks == nil || !ls.hooks.Keep(&ls.fleg, fb.end.span) {
+// leg, and with it the span of its last attempt, end: the onChunk spans are
+// its children.
+func (ls *legState) keep(end *attemptEnd) *snapshot.LegStream {
+	if ls.hooks == nil || !ls.hooks.Keep(&ls.fleg, end.span) {
 		return nil
 	}
-	span := fb.end.span
-	fb.end.span = nil
-	kept := snapshot.NewLegStream(ls.hooks, func() { endSpan(span, fb.end.status, fb.end.errType) })
-	fb.endLeg = func() { kept.End(ctx) }
+	span, status, errType := end.span, end.status, end.errType
+	end.span = nil
+	kept := snapshot.NewLegStream(ls.hooks, func() { endSpan(span, status, errType) })
 	ls.hooks = nil
 	return kept
 }
@@ -915,12 +940,24 @@ func (ls *legState) endHooks(ctx context.Context) {
 
 // unpark drains and closes the parked response: up to
 // resilience.RetryDrainBytes of its body, within the leg deadline, so an
-// HTTP/1.1 connection can be reused.
+// HTTP/1.1 connection can be reused. That of a 101 cannot, and is closed at
+// once.
 func (ls *legState) unpark() {
 	p := &ls.park
 	if p.resp == nil {
 		return
 	}
+	if _, ok := p.resp.Body.(*switchedBody); !ok {
+		ls.drain(p)
+	}
+	_ = p.resp.Body.Close()
+	p.end.finish()
+	p.end.recycle()
+	ls.park = parked{}
+}
+
+// drain reads the body of the parked response p, within the leg deadline.
+func (ls *legState) drain(p *parked) {
 	clk := ls.u.rt.m.clk
 	var t clock.Timer
 	if d := ls.leg.Deadline(); !d.IsZero() && p.end.dl != nil {
@@ -938,10 +975,6 @@ func (ls *legState) unpark() {
 	if t != nil {
 		t.Stop()
 	}
-	_ = p.resp.Body.Close()
-	p.end.finish()
-	p.end.recycle()
-	ls.park = parked{}
 }
 
 // legVars returns the leg activation of retryOn and failureWhen: the

@@ -22,8 +22,6 @@ import (
 	"github.com/quic-go/quic-go/quicvarint"
 
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
-	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
-	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
 // HTTP/3 limits of the client listeners
@@ -295,31 +293,6 @@ func caseH3RapidReset(t *testing.T, g *gateway) {
 		}
 	}
 	wantOK(t, c.roundTrip(ctx, request{Target: upH1.path(bOK), Header: withCase(g.origin.newCase())}))
-}
-
-// metrics returns the metrics of g's Node. The Node uses a collection again
-// for a second of its clock (docs/architecture/10-observability.md
-// "Observability principles"), which the call moves past it; in real time the
-// metrics may be that old.
-func (g *gateway) metrics(ctx context.Context, t testing.TB) promtext.Set {
-	t.Helper()
-	if g.top.TestClock() {
-		if err := g.top.Advance(ctx, time.Second+time.Millisecond); err != nil {
-			t.Fatal(err)
-		}
-	}
-	resp, err := g.node.AdminAs(ctx, "/metrics", topology.Metrics)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.Status != http.StatusOK {
-		t.Fatalf("GET /metrics = %d: %s", resp.Status, resp.Body)
-	}
-	set, err := promtext.ParseBytes(resp.Body)
-	if err != nil {
-		t.Fatalf("parse /metrics: %v", err)
-	}
-	return set
 }
 
 // liveHeap returns the live heap of g's Node after two garbage collections,

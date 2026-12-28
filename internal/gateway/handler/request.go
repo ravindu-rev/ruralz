@@ -290,7 +290,8 @@ func (st *state) release() {
 }
 
 // recoverFault recovers a fault in request handling outside the Filter
-// Chain (docs/architecture/03-data-plane.md "Goroutines"): it logs the
+// Chain (docs/architecture/03-data-plane.md "Goroutines"), that of another
+// goroutine of the request's Server included (snapshot.Fault): it logs the
 // panic with its stack and the trace ID, the requestId the client sees, at
 // error, and answers 500 RZ-RT-025 with a problem document when nothing
 // was written yet, else aborts with http.ErrAbortHandler, which resets the
@@ -305,15 +306,22 @@ func (st *state) recoverFault(ctx context.Context) {
 	if v == nil {
 		return
 	}
+	var stack []byte
+	if f, ok := v.(snapshot.Fault); ok {
+		v, stack = f.Value, f.Stack
+	}
 	if err, ok := v.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 		panic(v)
+	}
+	if stack == nil {
+		stack = debug.Stack()
 	}
 	h := st.h
 	h.log.LogAttrs(ctx, slog.LevelError, "request handling panic recovered",
 		slog.String(catalog.KeyListener, st.listenerName),
 		slog.String(catalog.KeyTraceID, hex.EncodeToString(st.decision.TraceID[:])),
 		slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", v)),
-		slog.String(catalog.KeyStack, string(debug.Stack())))
+		slog.String(catalog.KeyStack, string(stack)))
 	committed := !st.commitBare(codeFault)
 	status, code := h.statusOf(codeFault), codeFault
 	if committed {

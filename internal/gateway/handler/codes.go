@@ -77,10 +77,11 @@ const unmatchedRoute = "_unmatched"
 // Protocol label values (docs/architecture/10-observability.md "Naming and
 // label rules").
 const (
-	protoHTTP1 = "http1"
-	protoHTTP2 = "http2"
-	protoHTTP3 = "http3"
-	protoSSE   = "sse"
+	protoHTTP1     = "http1"
+	protoHTTP2     = "http2"
+	protoHTTP3     = "http3"
+	protoSSE       = "sse"
+	protoWebSocket = "websocket"
 )
 
 // beforeCommit follows the status in the registered note of a code whose
@@ -140,6 +141,8 @@ func protoLabel(i int) string {
 		return protoHTTP3
 	case emit.ProtoSSE:
 		return protoSSE
+	case emit.ProtoWebSocket:
+		return protoWebSocket
 	default:
 		return protoHTTP1
 	}

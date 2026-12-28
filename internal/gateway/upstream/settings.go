@@ -28,7 +28,8 @@ const (
 	// without hashKey.
 	codeSchema = "RZ-CFG-005"
 	// codeUnserved is a feature this Node release does not serve: a
-	// protocol other than http.
+	// protocol other than http and websocket, and WebSocket sessions that
+	// share a connection.
 	codeUnserved = "RZ-CFG-040"
 )
 
@@ -67,6 +68,9 @@ type settings struct {
 	res     resilience.Config
 	passive health.PassivePolicy
 	active  *health.ActivePolicy
+	// ws is how attempts open the connection of a websocket Upstream; nil for
+	// one of another protocol.
+	ws *webSocket
 	// tls is the client TLS setting; nil for a cleartext Upstream.
 	tls *tlsconf.ClientSpec
 	// conn holds the connection bounds of the Upstream's pools.
@@ -124,10 +128,15 @@ func parseSettings(c *Config) (settings, error) {
 	}
 	name := u.Metadata.Name
 	sp := &u.Spec
-	if sp.Protocol != v1alpha1.UpstreamProtocolHTTP {
+	switch sp.Protocol {
+	case v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket:
+	default:
 		return settings{}, errcode.Errorf(codeUnserved, "Upstream %q: protocol %q is not served by this release", name, sp.Protocol)
 	}
-	st := settings{name: name, scheme: "http", passive: health.PassivePolicy{}.WithDefaults()}
+	if ws := sp.WebSocket; ws != nil && ws.Mode != nil && *ws.Mode != v1alpha1.WebSocketModeDirect {
+		return settings{}, errcode.Errorf(codeUnserved, "Upstream %q: websocket.mode %q is not served by this release", name, *ws.Mode)
+	}
+	st := settings{name: name, scheme: "http", passive: health.PassivePolicy{}.WithDefaults(), ws: webSocketOf(sp)}
 	var err error
 	if st.version, err = httpVersion(name, sp); err != nil {
 		return settings{}, err

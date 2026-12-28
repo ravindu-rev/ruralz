@@ -148,6 +148,10 @@ type guardedConn struct {
 	guard *writeGuard
 }
 
+// NetConn returns the connection as net/http had it, for a Server that ends
+// it below its TLS session.
+func (c *guardedConn) NetConn() net.Conn { return c.Conn }
+
 // Write implements net.Conn.
 func (c *guardedConn) Write(p []byte) (int, error) {
 	c.guard.begin()

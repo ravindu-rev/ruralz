@@ -65,7 +65,7 @@ Toward the client the Node answers as the origin server, and toward the Upstream
 | Case | The Node's answer | Rule |
 |---|---|---|
 | `Expect: 100-continue` | A request Phase that rejects sends its final status without reading the body; otherwise `100 Continue` goes out when the Node first reads the body. The Upstream request carries no `Expect`. On HTTP/1.1, `net/http` answers any other expectation with a plain 417 before any handler, and ignores the `100-continue` of an HTTP/1.0 request ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/server.go)); on HTTP/2 and HTTP/3 another expectation is dropped | RFC 9110 section 10.1.1 |
-| `Upgrade` | On HTTP/1.1, `websocket` on a Route whose Upstream protocol is `http` is 400 `RZ-RT-023`; any other token, `h2c` included, is dropped and the request is served as HTTP/1.1 ([above](#one-listener-dispatch-after-the-match)). An HTTP/1.0 request's `Upgrade` is ignored. On HTTP/2 and HTTP/3, `Upgrade` is a connection-specific field that makes the request malformed, which `net/http` answers with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 7.8; RFC 9113 section 8.2.2; RFC 9114 section 4.2 |
+| `Upgrade` | On HTTP/1.1, `websocket` on a Route whose Upstream protocol is `http` is 400 `RZ-RT-023`, and on one to a `websocket` Upstream it opens a session, Planned (M3: WebSocket and SSE) ([Session lifecycle](#session-lifecycle)); any other token, `h2c` included, is dropped and the request is served as HTTP/1.1 ([above](#one-listener-dispatch-after-the-match)). An HTTP/1.0 request's `Upgrade` is ignored. On HTTP/2 and HTTP/3, `Upgrade` is a connection-specific field that makes the request malformed, which `net/http` answers with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 7.8; RFC 9113 section 8.2.2; RFC 9114 section 4.2 |
 | 1xx responses | An Upstream's 103 Early Hints on a Route with `upstreams` is relayed to an HTTP/1.1 or later client before the final response, as [Upstream layer](03-data-plane.md#upstream-layer) states; an HTTP/1.0 client gets no 1xx. `100 Continue` is handled per hop: a client sees only the Node's own (the `Expect` row), never an Upstream's. Other 1xx responses are not forwarded | RFC 9110 section 15.2 |
 | Trailer fields | An Upstream's trailers reach the client as [Upstream layer](03-data-plane.md#upstream-layer) states; a client's request trailers reach the Upstream after the body by the same rule, without hop-by-hop and framing fields, and those of an HTTP/2 or HTTP/3 request only when its `Trailer` field announced them. No Phase reads or edits them | RFC 9110 section 6.5; RFC 9112 section 7.1.2; RFC 9113 section 8.1; RFC 9114 section 4.1 |
 | `TE` | Hop-by-hop: a `trailers` member reaches the Upstream as exactly `TE: trailers`, and no other member does. An HTTP/2 or HTTP/3 request whose `TE` holds anything else is malformed, which `net/http` answers with a plain 400 before any handler ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)) | RFC 9110 section 10.1.4; RFC 9113 sections 8.1.1 and 8.2.2; RFC 9114 section 4.2 |
@@ -614,24 +614,71 @@ sequenceDiagram
 | Policy applicability | Header-Phase types run once at the upgrade, so `ratelimit` and `quota` admit sessions; `cache` and anything using `onRequestBody` are rejected; data messages run `onChunk` Plugins |
 | Limits | A message read by an `onChunk` subscriber is a chunk, at most `limits.maxChunkBytes`, close 1009 beyond; session bounded by Route `timeout`; one in-flight unit of the long-lived share per session |
 
-The library is coder/websocket ([source](https://github.com/coder/websocket)), with `ErrMessageTooBig` since v1.8.14 ([source](https://pkg.go.dev/github.com/coder/websocket?tab=versions)). Extended CONNECT over HTTP/2 or HTTP/3 is Not planned: like any `CONNECT` it matches no Route, 404 `RZ-RT-001`. Listeners do not advertise `SETTINGS_ENABLE_CONNECT_PROTOCOL` over HTTP/2; over HTTP/3 quic-go always does ([source](https://github.com/quic-go/quic-go/blob/v0.67.0/http3/server.go)). `Upstream.spec.websocket` holds the settings of a session:
+coder/websocket ([source](https://github.com/coder/websocket)) answers the client's opening handshake and puts the messages of both hops together. The handshake with an Upstream is its leg's, and the frames are the Node's: it checks those of a peer before the library reads them, and writes its own. The library would hold a compressor of over 1 MB for every message it sends (hypothesis), time its close frames on the machine's clock, report a violation of the protocol and a lost connection alike, and pass on a text that is not UTF-8 or a compressed message that was cut short.
+
+Extended CONNECT over HTTP/2 or HTTP/3 is Not planned: like any `CONNECT` it matches no Route, 404 `RZ-RT-001`. Listeners do not advertise `SETTINGS_ENABLE_CONNECT_PROTOCOL` over HTTP/2; over HTTP/3 quic-go always does ([source](https://github.com/quic-go/quic-go/blob/v0.67.0/http3/server.go)). `Upstream.spec.websocket` holds the settings of a session:
 
 | Field | Meaning | Default |
 |---|---|---|
 | `mode` | `direct`: one Upstream connection per client; `multiplex`: one that all clients of a Route and Endpoint share on a Node ([Multiplexing](#multiplexing)) | `direct` |
 | `claims` | The auth claims copied into the `open` envelope; `multiplex` only | None |
-| `writeTimeout` | How long one message write may stay blocked ([Backpressure](#backpressure-and-per-message-policies)) | 30 s (target) |
-| `compression` | permessage-deflate without context takeover, offered to the client and the Upstream; limits count decompressed bytes | `false` |
+| `writeTimeout` | How long one write to either peer may stay blocked ([Backpressure](#backpressure-and-per-message-policies)) | 30 s (target) |
+| `compression` | permessage-deflate without context takeover, for a client that offers it and offered to the Upstream ([Messages and frames](#messages-and-frames)); limits count decompressed bytes | `false` |
 
 ### Session lifecycle
 
-Dial attempts get HTTP retries and breakers, and `onResponse` sending 101 commits the session. Ping, pong and close frames are per hop; a close propagates with its code.
+A session opens in these steps. Until the last one everything the client gets is an ordinary response, which the response Phases run on:
+
+| Step | What the Node does |
+|---|---|
+| 1. The client's handshake | Checks it before any Phase. One that no client of the protocol sends is 400 `RZ-RT-017`: a method other than GET, content, a `Connection` without `upgrade`, or a `Sec-WebSocket-Key` that is missing, sent twice or not 16 bytes in base64. A `Sec-WebSocket-Version` other than 13, or none, is 426 `RZ-RT-030` with `Sec-WebSocket-Version: 13` ([source](https://www.rfc-editor.org/rfc/rfc6455#section-4.2)) |
+| 2. Admission | Runs `onRequestHeaders` and `onRoute`: to a `ratelimit` or `quota` the session is one request. Its in-flight unit then moves into the long-lived share, or the session is refused with 503 `RZ-RT-005` ([Bounded resources](03-data-plane.md#bounded-resources)) |
+| 3. The dial | Runs a leg, with the balancing, retries, breaker, bulkhead, TLS settings and credentials of any other; the Upstream's `timeout` covers dial and handshake. Each attempt sends a handshake with a key of its own beside the client's other fields, the subprotocols it offers and its `Origin` among them. A 101 that does not answer that key, or that takes a subprotocol or an extension nobody offered, fails the attempt with error kind `reset` |
+| 4. The answer | Runs `onUpstreamResponseHeaders` for each attempt and `onResponse` for the last. Any status but 101, from the Upstream or from a Policy, is the response to the client, and no session opens |
+| 5. The 101 | Sends the client the fields those Phases left, the subprotocol the Upstream chose and, when the hop agreed on one, the extension. It commits the session |
+
+The Node judges no `Origin`: a browser sends one with every handshake and no CORS preflight before it, so a `cors` Policy lets the handshake pass and the Upstream decides which pages may open a session. An Upstream's connection that gets no session, since a Policy answered in its place, is closed with 1001.
+
+### Messages and frames
+
+What belongs to one hop stays on it. The Node answers a peer's ping itself, passes neither pings nor pongs on, and sends no ping of its own. A close frame ends the session on both hops ([Session end](#session-end)). Each hop agrees on its extensions for itself, and permessage-deflate is the only one the Node knows; it drops every other from both handshakes.
+
+A message without an `onChunk` subscriber goes on as it comes through a 32 KiB (target) buffer, whatever its size: a fragment never waits for the next one, nor does what a compressed one already decompresses to, and fragments of an uncompressed message that came together go on as one frame. The Node sends a message as frames of at most 32 KiB (target), so a control frame never waits for a whole message. It checks a text for UTF-8 byte by byte, so an invalid one ends the session before its last fragment came.
+
+With `compression`, each side compresses a message without the ones before it. The Node takes the first offer of a client that it can serve and keeps to its `server_max_window_bits`; toward the Upstream it offers any window for its own messages, and an Upstream that insists on keeping a context fails the dial ([source](https://www.rfc-editor.org/rfc/rfc7692#section-7.1)). A message that goes out as one frame of under 512 bytes (target) stays uncompressed. A hop that agreed on nothing carries the same messages uncompressed, so one side of a session may be compressed and the other not.
+
+### Session end
+
+The first of these events ends a session. Each peer gets a close frame, the access record a status and, for a failure, an `RZ` code:
+
+| What ends the session | To the client | To the Upstream | Recorded |
+|---|---|---|---|
+| A close frame of the client | Its code, echoed | Its code and reason | Its code, 1005 for a frame without one |
+| A close frame of the Upstream | Its code and reason | Its code, echoed | Its code, 1005 for a frame without one |
+| A client that breaks the protocol | 1002, or 1007 for data that is not what it says | 1001 | What the client got |
+| A client that vanishes | Nothing | 1001 | 1006 |
+| An Upstream that breaks the protocol | 1011 | 1002 or 1007, as a client | 1011, `RZ-UP-009` |
+| An Upstream that vanishes | 1011 | Nothing | 1011, `RZ-UP-009` |
+| A message over `limits.maxChunkBytes` that a Policy reads | 1009 | 1009 | 1009, `RZ-RT-013` |
+| A Policy that fails under `failureMode: closed` | 1011 | 1011 | 1011 with its code |
+| A Policy that ends the session | 1000, or 1011 when it gives a code | The same | The same, with that code |
+| A client that takes nothing for `writeTimeout` | 1013 | 1001 | 1013 |
+| An Upstream that takes nothing for `writeTimeout` | 1013 | 1001 | 1013, `RZ-UP-009` |
+| A retired snapshot or a Drain | 1001 | 1001 | 1001 |
+| The Route `timeout` | 1001 | 1001 | 1001 |
+| The end of the grace period or the Drain deadline | Nothing | Nothing | 1006, `RZ-RT-014` or `RZ-RT-016` |
+| An internal fault | 1011 | 1011 | No record; `RZ-RT-025` in the process log and the metrics |
+
+- A close frame carries 1000 to 1003, 1007 to 1014 or 3000 to 4999. One of a peer with another code, half a code or a reason that is not UTF-8 breaks the protocol, and a code of the Node's side that no frame may carry goes out as 1011 ([source](https://www.iana.org/assignments/websocket/websocket.xhtml)). Data that is not what it says is a text that is not UTF-8 or a compressed message that does not decompress.
+- Both peers get their close frames at once, behind the frame that is being written: the protocol asks for an answer as soon as is practical ([source](https://www.rfc-editor.org/rfc/rfc6455#section-5.5.1)). Nothing follows a close frame, so what the other side still had on its way is dropped.
+- They have 5 s (target) together to answer. The Node ends the connection of a client as soon as it answered, waits for an Upstream to end its own, since the server of a hop closes first ([source](https://www.rfc-editor.org/rfc/rfc6455#section-7.1.1)), and cuts what is left after the 5 s.
+- A retired snapshot and a Drain let the messages in hand pass first, for up to 5 s (target); no other begins. The Route `timeout` ends the session at once.
 
 ### Backpressure and per-message Policies
 
-In direct mode each direction's goroutine reads, runs `onChunk` and writes one message at a time, so a blocked write stops reads and TCP pushes back. A write blocked past `writeTimeout` closes the client with 1013 and the Upstream with 1001, then both connections after a 5 s close-frame deadline (target). An idle direct session costs about 96 KiB (hypothesis) in buffers and stacks, without compression.
+In direct mode each direction's goroutine reads, runs `onChunk` and writes one message at a time, so a blocked write stops reads and TCP pushes back. A write of one frame that stays blocked for `writeTimeout` closes the client with 1013 and the Upstream with 1001, whichever of them takes nothing. The write itself goes on: the slow peer has the 5 s (target) of the close-frame deadline to take it and the close frame behind it, then both connections are cut. An idle direct session costs about 96 KiB (hypothesis) in buffers and stacks, without compression.
 
-Under `failureMode: closed` a failing Plugin closes both sides with 1011; under `open` the message passes (pack 8.10).
+A Policy subscribed to `onChunk` reads each message whole and decompressed, text and binary alike, as a chunk of the session's reservation ([Streams and chunks](#streams-and-chunks)). A compressed message is held to `limits.maxChunkBytes` as it decompresses, so a small one that would become a huge one ends the session at the cap. Under `failureMode: closed` a failing Plugin closes both sides with 1011; under `open` the message passes (pack 8.10). A Plugin that turns a text message into bytes that are not UTF-8 closes both sides with 1011, `RZ-PLG-007`, since no frame may carry them.
 
 ### Multiplexing
 
