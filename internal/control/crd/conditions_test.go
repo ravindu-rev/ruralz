@@ -183,6 +183,15 @@ func TestPipelineErrorsBecomeConditions(t *testing.T) {
 			false,
 		},
 		{
+			"pinned file that is missing",
+			map[v1alpha1.Kind]map[string]string{
+				v1alpha1.KindGateway:  {"shop": gateway},
+				v1alpha1.KindUpstream: {"cart": `{"protocol":"grpc","endpoints":[{"address":"10.0.0.1:80"}],"grpc":{"descriptors":{"file":"cart.pb","digest":"sha256:` + strings.Repeat("3", 64) + `"}}}`, "orders": sound},
+			},
+			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Upstream/cart": "Accepted RefNotFound", "Upstream/orders": "Accepted ResolvedRefs"},
+			false,
+		},
+		{
 			"no Gateway",
 			map[v1alpha1.Kind]map[string]string{v1alpha1.KindUpstream: {"orders": sound}, v1alpha1.KindRoute: {"a": fmt.Sprintf(route, "a", "nowhere")}},
 			map[string]string{"Upstream/orders": "Accepted ResolvedRefs", "Route/a": "Accepted RefNotFound"},

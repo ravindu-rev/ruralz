@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -102,10 +103,11 @@ const (
 )
 
 // IsReference reports a code for what something names and is not there: a
-// resource, or an artifact that is unavailable, not the one named or not
+// resource, content pinned by digest that is unavailable or cannot be
+// verified, or an artifact that is unavailable, not the one named or not
 // signed by a trusted key.
 func IsReference(code string) bool {
-	return slices.Contains([]string{codeReference, "RZ-CFG-028", "RZ-CFG-033", "RZ-CFG-054"}, code)
+	return slices.Contains([]string{codeReference, hub.CodePinnedContent, "RZ-CFG-028", "RZ-CFG-033", "RZ-CFG-054"}, code)
 }
 
 // Fault returns the condition an error of the checks keeps from holding,
