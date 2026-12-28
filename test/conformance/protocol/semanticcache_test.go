@@ -79,17 +79,23 @@ type replayNode struct {
 	writers map[v1alpha1.AIDialect]*mockai.Server
 }
 
-// startReplay starts a replayNode in front of a State Store with vector search.
-func startReplay(t *testing.T) *replayNode {
+// startReplay starts a replayNode whose State Store has the driver.
+func startReplay(t *testing.T, driver v1alpha1.StateStoreDriver) *replayNode {
 	t.Helper()
 	node.NeedServed(t, agentTraffic())
 	needsTestClock(t)
 	top := newTopology(t)
-	store := top.StartStateStore("main", topology.StateStoreOptions{Kind: redisserver.Redis8})
-	// A server without a maxmemory is given nothing to keep.
-	for _, srv := range store.Deployment().Nodes() {
-		if _, err := srv.Do(t.Context(), "CONFIG", "SET", "maxmemory", "16gb"); err != nil {
-			t.Fatal(err)
+	const storeURL = "/etc/ruralz/state-store-url"
+	stateStore, urls := "driver: memory", map[string]string(nil)
+	if driver == v1alpha1.StateStoreDriverRedis {
+		stateStore = "driver: redis, topology: standalone, url: {secretRef: {provider: file, name: " + storeURL + "}}"
+		urls = map[string]string{"file:" + storeURL: "main"}
+		store := top.StartStateStore("main", topology.StateStoreOptions{Kind: redisserver.Redis8})
+		// A server without a maxmemory is given nothing to keep.
+		for _, srv := range store.Deployment().Nodes() {
+			if _, err := srv.Do(t.Context(), "CONFIG", "SET", "maxmemory", "16gb"); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	sink, err := top.StartOTLPSink(otlpsink.Config{})
@@ -102,7 +108,6 @@ func startReplay(t *testing.T) *replayNode {
 	}
 	n := &replayNode{gateway: &gateway{top: top}, apiKey: top.Canary(), sink: sink, writers: map[v1alpha1.AIDialect]*mockai.Server{}}
 
-	const storeURL = "/etc/ruralz/state-store-url"
 	secrets := listenerSecrets(t, top)
 	var b strings.Builder
 	doc := func(kind, name, spec string) {
@@ -123,10 +128,7 @@ func startReplay(t *testing.T) *replayNode {
           - name: main
             certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/main.crt}}
             privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/main.key}}
-  stateStore:
-    driver: redis
-    topology: standalone
-    url: {secretRef: {provider: file, name: `+storeURL+`}}
+  stateStore: {`+stateStore+`}
   telemetry:
     otlp: {endpoint: "`+sink.URL()+`"}`)
 	// One account embeds the questions, and one of each dialect answers them.
@@ -183,7 +185,7 @@ func startReplay(t *testing.T) *replayNode {
     - name: answers`)
 	}
 	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{
-		Bundle: []byte(b.String()), Secrets: secrets, StateStoreURLs: map[string]string{"file:" + storeURL: "main"},
+		Bundle: []byte(b.String()), Secrets: secrets, StateStoreURLs: urls,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -218,8 +220,8 @@ func (n *replayNode) asks(t testing.TB, p proto, a replayedAPI, body, question s
 }
 
 // remembers asks the question, for a stream or not, until the cache answers it: a second
-// of the Node clock further each time, since on that clock the Node learns what its State
-// Store offers and how much memory is left there.
+// of the Node clock further each time, since on that clock the Node learns what a server
+// offers and how much memory is left there.
 func (n *replayNode) remembers(t testing.TB, a replayedAPI, question string, stream bool) {
 	t.Helper()
 	ctx, writer := guard(t, holdWait), n.writers[a.dialect]
@@ -272,10 +274,21 @@ func (a replayedAPI) wantReplay(t testing.TB, p proto, r *response, stream bool,
 // TestSemanticCache checks what a client reads of an answer that the Semantic Cache gives,
 // in every API and on every client protocol: a document and a stream, whichever of the two
 // the answer was when the provider wrote it. It checks also what the spans and the access
-// records say of a hit, a miss and a request that goes by the cache.
+// records say of a hit, a miss and a request that goes by the cache. All of it is the same
+// whether the Node keeps the answers itself or in a State Store.
 func TestSemanticCache(t *testing.T) {
 	t.Parallel()
-	n := startReplay(t)
+	for _, driver := range []v1alpha1.StateStoreDriver{v1alpha1.StateStoreDriverMemory, v1alpha1.StateStoreDriverRedis} {
+		t.Run(string(driver), func(t *testing.T) {
+			t.Parallel()
+			checkReplay(t, startReplay(t, driver))
+		})
+	}
+}
+
+// checkReplay runs the cases of TestSemanticCache on n.
+func checkReplay(t *testing.T, n *replayNode) {
+	t.Helper()
 	const question = "Where is my order?"
 	for _, a := range replayedAPIs() {
 		for _, streamed := range []bool{false, true} {

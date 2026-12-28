@@ -751,8 +751,8 @@ type Status struct {
 	// Cache layout"): Yes when every shard was found to, No when any shard
 	// was found not to, and Unknown otherwise; semantic_cache_unsupported is
 	// raised while a snapshot uses the Semantic Cache of a store reporting
-	// No. The memory driver reports No. A driver that SetSemantic gave no
-	// index has not looked and reports Unknown.
+	// No. The memory driver, which searches by itself, reports Yes. A driver
+	// that SetSemantic gave no index has not looked and reports Unknown.
 	SemanticSearch  Tristate
 	Cleartext       bool
 	Unauthenticated bool

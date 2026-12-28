@@ -248,24 +248,37 @@ func TestSemanticUnsupportedReason(t *testing.T) {
 	}
 }
 
-// TestSemanticCacheOnMemory checks a Semantic Cache on the memory driver,
-// which has no vector commands: the Node says so, a store is admitted by no
-// memory rule, and its write fails with RZ-STS-005.
+// TestSemanticCacheOnMemory checks a Semantic Cache on the memory driver: no
+// reason is raised, a store is admitted by no memory rule, and its entry
+// serves the next snapshot of the connection, too.
 func TestSemanticCacheOnMemory(t *testing.T) {
 	f := newFixture(t, Openers{Memory: memory.Open})
 	spec := memorySpec(statestore.SourceFallback)
 	spec.Semantic = []statestore.SemanticUse{use("a", time.Hour)}
 	hs := f.acquire(t, spec)
-	if !f.status.on(catalog.ReasonSemanticCacheUnsupported) {
-		t.Error("semantic_cache_unsupported is not raised")
+	if f.status.on(catalog.ReasonSemanticCacheUnsupported) {
+		t.Error("semantic_cache_unsupported is raised")
 	}
 	w := semanticStore("one")
+	w.Semantic.Key.Index, w.Semantic.Vector, w.Semantic.TTL = use("a", time.Hour).Index, []float32{1, 0, 0, 0, 0, 0, 0, 0}, time.Hour
 	if !statestore.AdmitSemantic(hs.Cache.Store(), w.Semantic) {
 		t.Error("the memory driver has no rule to refuse a store with")
 	}
 	hs.Cache.Store().Write(t.Context(), []*statestore.Write{w})
-	if w.Err != statestore.ErrUnsupported {
-		t.Errorf("store on the memory driver: %v, want RZ-STS-005", w.Err)
+	if w.Err != nil || !w.Applied {
+		t.Fatalf("store on the memory driver: Err %v, Applied %v", w.Err, w.Applied)
+	}
+	next := f.acquire(t, spec)
+	hs.Release()
+	c := &statestore.Call{Kind: statestore.OpSemanticGet, Timeout: time.Second, Semantic: &statestore.SemanticLookup{
+		Key: w.Semantic.Key, Vector: w.Semantic.Vector, MinSimilarity: 1, MaxAge: time.Hour,
+	}}
+	if err := statestore.CheckSemantic(t.Context(), next.Cache.Store(), nil, c); err != nil {
+		t.Fatalf("CheckSemantic after a Hot Reload: %v", err)
+	}
+	next.Cache.Store().Read(t.Context(), nil, []*statestore.Call{c})
+	if c.Err != nil || !c.Semantic.Found || string(c.Semantic.Entry.Completion) != string(w.Semantic.Entry.Completion) {
+		t.Errorf("lookup after a Hot Reload: Err %v, found %v, %q", c.Err, c.Semantic.Found, c.Semantic.Entry.Completion)
 	}
 }
 

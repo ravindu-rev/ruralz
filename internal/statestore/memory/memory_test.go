@@ -31,17 +31,17 @@ func TestOpen(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	// Memory reports noeviction, which suits limit keys and Response Cache
-	// entries alike, no vector search, and no degraded concern.
+	// entries alike, vector search, and no degraded concern.
 	if st := d.Status(); st != (statestore.Status{
-		EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes, SemanticSearch: statestore.No,
+		EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes, SemanticSearch: statestore.Yes,
 	}) {
 		t.Fatalf("Status = %+v", st)
 	}
 	if d.RoundTrips() {
 		t.Fatal("memory reports round trips; its time must stay gateway-added")
 	}
-	if !d.Supports(statestore.CapScripts) || d.Supports(statestore.CapVectorSets) || d.Supports(statestore.CapValkeySearch) {
-		t.Fatal("memory supports scripts only")
+	if !d.Supports(statestore.CapScripts|statestore.CapVectorSets) || d.Supports(statestore.CapValkeySearch) {
+		t.Fatal("memory supports scripts and the search of Vector Sets")
 	}
 	if err := d.Close(ctx); err != nil {
 		t.Fatal(err)
@@ -593,87 +593,6 @@ func TestWrongKinds(t *testing.T) {
 	f.d.Write(canceled, []*statestore.Write{w})
 	if w.Err != statestore.ErrNotAttempted {
 		t.Fatalf("write on an ended context: %v", w.Err)
-	}
-}
-
-func TestSemanticUnsupported(t *testing.T) {
-	// Without vector commands every Semantic Cache call is RZ-STS-005,
-	// counts as skipped under its own kind and leaves the calls and writes
-	// beside it alone.
-	f := newFixture(t, Options{}, nil)
-	if s := f.d.Status(); s.SemanticSearch != statestore.No {
-		t.Fatalf("Status().SemanticSearch = %v, want No", s.SemanticSearch)
-	}
-	if f.d.Supports(statestore.CapVectorSets) || f.d.Supports(statestore.CapValkeySearch) {
-		t.Fatal("memory reports vector commands")
-	}
-	key := statestore.SemanticKey{
-		Index:     statestore.SemanticIndex{AIModel: "chat", Provider: "p", Model: "m", Dimensions: 2},
-		Principal: statestore.DigestOf("a"), Partition: statestore.DigestOf("b"),
-	}
-	vector := []float32{1, 0}
-	stale := &statestore.SemanticLookup{
-		Key: key, Vector: vector, MinSimilarity: 0.9, MaxAge: time.Hour,
-		Found: true, Similarity: 1, Entry: statestore.SemanticEntry{Completion: []byte("earlier")}, Capped: true,
-	}
-	get := &statestore.Call{Kind: statestore.OpSemanticGet, Timeout: time.Second, Semantic: stale, Done: true}
-	without := &statestore.Call{Kind: statestore.OpSemanticGet, Timeout: time.Second}
-	d := statestore.DigestOf("k")
-	lookup := lookupCall(statestore.CacheKey{URI: d}, d)
-	f.d.Read(context.Background(), budget(3), []*statestore.Call{get, lookup, without})
-	for _, c := range []*statestore.Call{get, without} {
-		if c.Err != statestore.ErrUnsupported || c.Done || c.Trip != statestore.TripSingle || c.Batch != -1 {
-			t.Errorf("lookup: Err %v Done %v Trip %v Batch %d, want RZ-STS-005 as a call of its own", c.Err, c.Done, c.Trip, c.Batch)
-		}
-	}
-	if stale.Found || stale.Similarity != 0 || len(stale.Entry.Completion) != 0 || stale.Capped {
-		t.Errorf("the lookup keeps an earlier answer: %+v", *stale)
-	}
-	if lookup.Err != nil || !lookup.Done {
-		t.Errorf("the Response Cache lookup beside it: Err %v Done %v", lookup.Err, lookup.Done)
-	}
-
-	// Whoever is about to pay for an embedding learns it before.
-	if err := statestore.CheckSemantic(t.Context(), f.d, budget(3), get); err != statestore.ErrUnsupported {
-		t.Errorf("CheckSemantic = %v, want RZ-STS-005", err)
-	}
-
-	// Alone it is no round trip at all, whatever the deadline.
-	spent := budget(3)
-	spent.Spend(time.Hour)
-	alone := &statestore.Call{Kind: statestore.OpSemanticGet, Semantic: &statestore.SemanticLookup{Key: key, Vector: vector, MaxAge: time.Hour}}
-	f.d.Read(context.Background(), spent, []*statestore.Call{alone})
-	if alone.Err != statestore.ErrUnsupported {
-		t.Errorf("without time left: %v, want RZ-STS-005", alone.Err)
-	}
-
-	st := &statestore.SemanticStore{Key: key, Vector: vector, TTL: time.Hour, Outcome: statestore.SemanticStored}
-	set := &statestore.Write{Kind: statestore.OpSemanticSet, Timeout: time.Second, Semantic: st, Applied: true}
-	empty := &statestore.Write{Kind: statestore.OpSemanticSet, Timeout: time.Second}
-	inv := &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: time.Second, Invalidate: d}
-	f.write(set, inv, empty)
-	if set.Err != statestore.ErrUnsupported || set.Applied || st.Outcome != 0 || empty.Err != statestore.ErrUnsupported {
-		t.Errorf("stores: Err %v Applied %v Outcome %v, without a store %v", set.Err, set.Applied, st.Outcome, empty.Err)
-	}
-	if inv.Err != nil || !inv.Applied {
-		t.Errorf("the invalidation beside them: %+v", *inv)
-	}
-
-	calls := func(op, r int) uint64 { return f.m.calls[op][r].total() }
-	for _, c := range []struct {
-		name string
-		got  uint64
-		want uint64
-	}{
-		{"semantic_get skipped", f.m.calls[emit.StateOpSemanticGet][emit.StateResultSkipped].n[3].Load(), 4},
-		{"semantic_set skipped", calls(emit.StateOpSemanticSet, emit.StateResultSkipped), 2},
-		{"pipeline ok of the lookup beside", calls(emit.StateOpPipeline, emit.StateResultOK), 1},
-		{"cache_invalidate ok of the write beside", calls(emit.StateOpCacheInvalidate, emit.StateResultOK), 1},
-		{"semantic ops", f.m.ops[emit.StateOpSemanticGet].total() + f.m.ops[emit.StateOpSemanticSet].total(), 0},
-	} {
-		if c.got != c.want {
-			t.Errorf("%s = %d, want %d", c.name, c.got, c.want)
-		}
 	}
 }
 

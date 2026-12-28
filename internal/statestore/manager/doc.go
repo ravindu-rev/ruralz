@@ -42,7 +42,8 @@
 // shared by key: the role, the driver and, for redis, the topology, URL
 // and TLS block references. A Hot Reload that keeps the State Store
 // configuration therefore keeps its driver, with its connections, breakers
-// and loaded scripts, and the memory driver with its counters. A new
+// and loaded scripts, and the memory driver with its counters and cache
+// entries. A new
 // timeout, source, zone map or number of Nodes keeps the driver too: each
 // call carries its Policy's stateStoreTimeout, Config.DefaultTimeout stays
 // the value the driver opened with, and the last two move as the section
@@ -109,8 +110,8 @@
 // noeviction or a store a cache Policy uses, the dedicated cache connection
 // or the shared main one, reports neither noeviction nor volatile-ttl,
 // state_store_unauthenticated, and semantic_cache_unsupported while a store
-// that a Semantic Cache uses reports that it offers no vector search, as the
-// memory driver always does. Drivers report through Status and leave
+// that a Semantic Cache uses reports that it offers no vector search.
+// Drivers report through Status and leave
 // these to the Manager. It logs a warning when the memory fallback starts,
 // since memory multiplies every Rate Limit and Quota by the Node count,
 // when the memory driver starts serving a Cluster of several Nodes, and

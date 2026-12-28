@@ -402,6 +402,7 @@ The budget leaves out:
 
 - garbage that the collector has yet to free, for which [Capacity planning](../operations/03-capacity-planning.md#formulas) sizes `GOMEMLIMIT`;
 - idle arrays of at most 64 KiB (target) each that wait in a pool for the next body;
+- the answers that a [Semantic Cache](06-ai-llm-gateway.md#semantic-cache) on the `memory` State Store driver keeps in the Node, at most 64 MiB (target);
 - one array per Node: a buffer that grows while the budget has no room for both its arrays keeps the smaller one until its bytes are copied, one buffer at a time;
 - what a CEL expression or a Rego policy computes while it runs, which its [cost limit](#limits) or its [deadline](08-security-and-identity.md#opa-and-cedar-schemas) bounds.
 

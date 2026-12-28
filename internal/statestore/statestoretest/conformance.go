@@ -36,6 +36,9 @@ type Harness struct {
 	Exact bool
 	// Now returns the store time of driver d; required when Exact.
 	Now func(d statestore.Driver) time.Time
+	// NodeNow returns the time of the Node clock that driver d reads; nil is
+	// the store's time when Exact, and the real time otherwise.
+	NodeNow func(d statestore.Driver) time.Time
 	// Parallel runs the cases in parallel; set it when Open gives each
 	// case its own clock or a real-time store.
 	Parallel bool

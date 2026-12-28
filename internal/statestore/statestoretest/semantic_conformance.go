@@ -170,10 +170,14 @@ func (s *suite) keep(what string, want statestore.SemanticOutcome, st *statestor
 // nodeNow returns the time of the driver's Node clock, which no case that
 // uses it skews.
 func (s *suite) nodeNow() time.Time {
-	if s.h.Exact {
+	switch {
+	case s.h.NodeNow != nil:
+		return s.h.NodeNow(s.d)
+	case s.h.Exact:
 		return s.now()
+	default:
+		return clock.Real().Now()
 	}
-	return clock.Real().Now()
 }
 
 // needVectors skips the cases of a driver without vector search.
