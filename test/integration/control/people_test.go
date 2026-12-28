@@ -8,21 +8,15 @@ package control_test
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha1" //nolint:gosec // G505: RFC 6238 TOTP is HMAC-SHA-1.
 	"crypto/tls"
-	"encoding/base32"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/bundle"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
@@ -32,25 +26,23 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
+	"github.com/ravindu-rev/ruralz/internal/testkit/authenticator"
 )
 
 // password is the password of every account.
 const password = "correct horse battery staple"
 
-// totpStep is how long a TOTP code lasts, and tokenDays an API token.
-const (
-	totpStep  = 30 * time.Second
-	tokenDays = 90
-)
+// tokenDays is how long an API token lasts.
+const tokenDays = 90
 
 // person is an account of a deployment: someone with a password, a TOTP
 // enrollment and an API token.
 type person struct {
 	d    *deployment
 	name string
-	// secret is the TOTP secret, and used the step whose code was the last.
-	secret []byte
-	used   int64
+	// app is the authenticator, and used the step whose code was the last.
+	app  *authenticator.App
+	used int64
 	// tokenFile holds the person's API token.
 	tokenFile string
 }
@@ -160,32 +152,20 @@ func (d *deployment) redeem(t *testing.T, name, enrollToken string) *person {
 	if err := json.Unmarshal(out.body, &v); err != nil {
 		t.Fatal(err)
 	}
-	u, err := url.Parse(v.TOTPURI)
+	app, err := authenticator.New(v.TOTPURI)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(u.Query().Get("secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &person{d: d, name: name, secret: secret}
+	return &person{d: d, name: name, app: app}
 }
 
 // code returns a TOTP code the person has not used, once there is one.
 func (p *person) code() string {
-	step := p.d.clk.Now().Unix() / int64(totpStep/time.Second)
-	if step <= p.used {
-		p.d.clk.walk(time.Unix((p.used+1)*int64(totpStep/time.Second), 0).Sub(p.d.clk.Now()))
-		step = p.used + 1
+	p.used = p.app.Fresh(max(authenticator.StepOf(p.d.clk.Now()), p.used+1))
+	if wait := authenticator.StartOf(p.used).Sub(p.d.clk.Now()); wait > 0 {
+		p.d.clk.walk(wait)
 	}
-	p.used = step
-	var msg [8]byte
-	binary.BigEndian.PutUint64(msg[:], uint64(step)) //nolint:gosec // G115: positive.
-	mac := hmac.New(sha1.New, p.secret)
-	mac.Write(msg[:])
-	sum := mac.Sum(nil)
-	off := sum[len(sum)-1] & 0x0f
-	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[off:off+4])&0x7fffffff)%1_000_000)
+	return p.app.Code(p.used)
 }
 
 // session signs the person in at Ruralz Console and returns the headers of

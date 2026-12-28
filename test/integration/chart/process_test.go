@@ -10,13 +10,9 @@ import (
 	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha1" //nolint:gosec // G505: RFC 6238 TOTP, as Ruralz Control computes it.
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base32"
-	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -26,7 +22,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -45,6 +40,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/authenticator"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
@@ -227,7 +223,12 @@ func (o *operator) standingToken(credential string) string {
 		o.post("/api/v1/access/enroll", nil, map[string]string{"token": made.Invitation, "password": password}, http.StatusOK, &enrolled)
 		uris[u.name] = enrolled.URI
 	}
-	cookies := o.post("/api/v1/session", nil, map[string]string{"user": "root", "password": password, "totp": totp(o.t, uris["root"], 0)}, http.StatusCreated, nil)
+	app, err := authenticator.New(uris["root"])
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	step := authenticator.StepOf(time.Now())
+	cookies := o.post("/api/v1/session", nil, map[string]string{"user": "root", "password": password, "totp": app.Code(step)}, http.StatusCreated, nil)
 	headers := map[string]string{}
 	for _, c := range cookies {
 		switch c.Name {
@@ -238,31 +239,14 @@ func (o *operator) standingToken(credential string) string {
 		}
 	}
 	// A code serves once; the next step's is already accepted.
-	headers[rest.HeaderTOTP] = totp(o.t, uris["root"], 1)
+	step = app.Fresh(max(step, authenticator.StepOf(time.Now())) + 1)
+	eventually(o.t, "a fresh code has its time", func() bool { return step <= authenticator.StepOf(time.Now())+1 })
+	headers[rest.HeaderTOTP] = app.Code(step)
 	var issued struct {
 		Token string `json:"token"`
 	}
 	o.post("/api/v1/access/tokens", headers, map[string]any{"user": "root", "never": true, "operations": access.AutomationOperations()}, http.StatusCreated, &issued)
 	return issued.Token
-}
-
-// totp returns the code of an otpauth URI's secret, step 30-second steps
-// from now.
-func totp(t *testing.T, uri string, step int64) string {
-	t.Helper()
-	u, err := url.Parse(uri)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(u.Query().Get("secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mac := hmac.New(sha1.New, key)
-	mac.Write(binary.BigEndian.AppendUint64(nil, uint64(time.Now().Unix()/30+step))) //nolint:gosec // G115: positive.
-	sum := mac.Sum(nil)
-	at := sum[len(sum)-1] & 0x0f
-	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[at:])&0x7fffffff)%1_000_000)
 }
 
 // members waits until the deployment has a leader and controlReplicas
