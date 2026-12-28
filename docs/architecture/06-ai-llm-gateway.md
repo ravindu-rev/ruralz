@@ -96,7 +96,7 @@ The decoder runs before `onRoute` picks an entry of `upstreams`, so an `ai` Upst
 
 **One reading.** The decoder goes through a body once, in time linear in its size, and notes where the model, the cap, `stream`, the tools, the cache markers, the stored IDs and each text, medium and reference stand. It copies no text, so the estimator, the guardrails, the translator and the in-place editor all work on the client's own bytes. A refusal names its field in the `detail` of the problem document as a path, such as `messages[2].content[0].image_url`: names of the API and positions only, with `*` for a member name that is no plain word, and never a value.
 
-**Policies behind the decoder.** Every Policy reads the request in the API of the client, one of the Upstream again for each attempt. A body that a Policy replaces is decoded anew by the same rules and refused with the same codes. The model, its candidates and whether the answer is a stream are settled by then: another `model` in the new body, or another path, changes nothing, and another `stream` is `RZ-AI-002`.
+**Policies behind the decoder.** Every Policy reads the request in the API of the client, one of the Upstream again for each attempt. A body that a Policy replaces is decoded anew by the same rules and refused with the same codes. The model, its candidates and whether the answer is a stream are settled by then: another `model` in the new body, or another path, changes nothing, and another `stream` is `RZ-AI-002`. The query is settled too, except that a Policy of the Upstream may set and remove parameters of the call: all but `alt`, the format in which the Node reads the answer.
 
 ### Several models in one Route
 
@@ -325,17 +325,19 @@ An `AIProvider` is one provider account (`dialect`, `baseUrl`, `credentials`, `a
 
 ### Native APIs, caps and events
 
-Each row allows the listed operations and query parameters, with fixtures for cap, commit event and usage source. A choice count above 1 (`n`, `candidateCount`) is `RZ-AI-002` on every Route.
+Each row allows the listed operations and query parameters, each parameter once, with fixtures for cap, commit event and usage source. The query goes to the provider as it came. A choice count above 1 (`n`, `candidateCount`) is `RZ-AI-002` on every Route.
 
 | API | Operations forwarded | C written to | First content event | Usage source |
 |---|---|---|---|---|
-| Chat Completions (`openai`, `mistral`) | `POST /v1/chat/completions`, `/v1/embeddings`; `GET /v1/models` | `max_completion_tokens` (`openai`) or `max_tokens` (`mistral`), the other removed | First chunk with a `choices` delta | Final chunk |
+| Chat Completions (`openai`, `mistral`) | `POST /v1/chat/completions`, `/v1/embeddings`; `GET /v1/models`, of `openai` with the query `limit`, `order` and `after` ([source](https://developers.openai.com/api/reference/resources/models/methods/list)) | `max_completion_tokens` (`openai`) or `max_tokens` (`mistral`), the other removed | First chunk with a `choices` delta | Final chunk |
 | Responses (`openai`) | `POST /v1/responses` | `max_output_tokens` | First `response.*.delta` event | `response.usage` in `response.completed` ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_completed_event.py)) |
-| Anthropic Messages | `POST /v1/messages`; `GET /v1/models` | `max_tokens`, which also bounds thinking | First `content_block_delta`: text, tool input or thinking | `message_start` plus the last `message_delta.usage` |
-| Gemini | `models/{model}:generateContent`, `:streamGenerateContent`, `:embedContent`; `GET models`; query `alt` only, `json` or for a stream `sse` | `generationConfig.maxOutputTokens` | First chunk with `candidates[].content.parts` | Last `usageMetadata` |
+| Anthropic Messages | `POST /v1/messages`, with the query `beta` as `true` alone; `GET /v1/models`, with the query `limit`, `before_id` and `after_id` ([source](https://platform.claude.com/docs/en/api/models/list)) | `max_tokens`, which also bounds thinking | First `content_block_delta`: text, tool input or thinking | `message_start` plus the last `message_delta.usage` |
+| Gemini | `models/{model}:generateContent`, `:streamGenerateContent`, `:embedContent`; `GET models`, with the query `pageSize` and `pageToken` ([source](https://ai.google.dev/api/models#method:-models.list)); each with the query `alt`, `json` or for a stream `sse` | `generationConfig.maxOutputTokens` | First chunk with `candidates[].content.parts` | Last `usageMetadata` |
 | Bedrock Converse | `POST /model/{modelId}/converse`, `/converse-stream` | `inferenceConfig.maxTokens` | First `contentBlockDelta` | `metadata` event |
 | Bedrock InvokeModel, Planned (M4) | `POST /model/{modelId}/invoke`, `/invoke-with-response-stream`; Claude-family bodies only | As Anthropic Messages | As Anthropic Messages | As Anthropic Messages |
 | Ollama | `POST /api/chat`, `/api/embed`; `GET /api/tags` | `options.num_predict` | First object with `message` content | Final `done: true` object |
+
+`beta=true` marks a beta call of the Anthropic SDKs, such as that for Python before 2.3.0 ([source](https://github.com/anthropics/anthropic-sdk-python/blob/main/CHANGELOG.md)). It allows no beta by itself: which ones reach the provider stays a matter of `allowedBetas`.
 
 ## Model routing
 

@@ -58,7 +58,10 @@ type Request struct {
 	CacheMarkers int
 	Content
 
-	alt      string
+	// query is that of the client, which goes to the provider as it came, and alt the
+	// value of its alt.
+	query, alt string
+
 	cost     int64
 	top      list
 	model    Span
@@ -308,12 +311,9 @@ func (r *Request) Call(header http.Header, a Attempt) (*Call, error) {
 		return r.translate(header, a)
 	}
 	c := &Call{
-		Method: r.Method(), Path: r.Path(a.Model),
+		Method: r.Method(), Path: r.Path(a.Model), Query: r.query,
 		Header: ProviderHeader(header, a.Provider.AllowedBetas),
 		Format: r.Format(),
-	}
-	if r.alt != "" {
-		c.Query = "alt=" + r.alt
 	}
 	if r.Operation == OpModels {
 		c.Header.Del("Content-Type")

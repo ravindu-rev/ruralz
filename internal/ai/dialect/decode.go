@@ -77,18 +77,23 @@ func DecodeFacade(in Input, o Options) (*Request, error) {
 }
 
 func decode(e Endpoint, facade bool, in Input, o Options) (*Request, error) {
-	alt, err := e.checkQuery(in.Query)
+	// The façade has no query: the Node answers its model list itself, and whole.
+	var allowed []string
+	if !facade {
+		allowed = e.params()
+	}
+	alt, err := e.checkQuery(in.Query, allowed)
 	if err != nil {
 		return nil, err
 	}
 	if e.Operation == OpModels {
-		return &Request{Endpoint: e, Facade: facade, alt: alt}, nil
+		return &Request{Endpoint: e, Facade: facade, query: in.Query, alt: alt}, nil
 	}
 	d, err := newDecoder(e, facade, in, o)
 	if err != nil {
 		return nil, err
 	}
-	d.r.alt = alt
+	d.r.query, d.r.alt = in.Query, alt
 	return d.request()
 }
 

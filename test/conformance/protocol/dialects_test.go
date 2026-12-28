@@ -355,16 +355,22 @@ func nativeCalls() []nativeCall {
 		{name: "chat of openai, streamed with its usage", dialect: openai, op: generate, path: chat, stream: true, usage: true, body: `{` + said + `,` + askedUsage + `,"stream":true,"model":"%m"%c}`, sent: `,` + completionTokens},
 		{name: "embeddings of openai", dialect: openai, op: embed, path: "/v1/embeddings", body: texts},
 		{name: "models of openai", dialect: openai, op: list, path: "/v1/models"},
+		{name: "a page of the models of openai", dialect: openai, op: list, path: "/v1/models?order=asc&limit=5&after=gpt-of-acme"},
 		{name: "responses", dialect: openai, op: generate, path: responses, body: `{"input":"Say hello.", "model":"%m",%c}`, asks: `"max_output_tokens":` + clientCap, sent: `"max_output_tokens":` + nodeCap},
 		{name: "responses, streamed", dialect: openai, op: generate, path: responses, stream: true, body: `{"input":"Say hello.","stream":true, "model":"%m"%c}`, sent: `,"max_output_tokens":` + nodeCap},
 		{name: "messages", dialect: anthropic, op: generate, path: messages, body: `{%c, ` + said + `,"model":"%m","metadata":{"user_id":"7"}}`, asks: maxTokens, sent: nodeTokens},
 		{name: "messages, streamed", dialect: anthropic, op: generate, path: messages, stream: true, body: `{%c, ` + said + `,"stream":true,"model":"%m"}`, asks: maxTokens, sent: nodeTokens},
+		{name: "messages of a beta call", dialect: anthropic, op: generate, path: messages + "?beta=true", body: `{` + said + `,"model":"%m"%c}`, sent: `,` + nodeTokens},
+		{name: "messages of a beta call, streamed", dialect: anthropic, op: generate, path: messages + "?beta=true", stream: true, body: `{%c, ` + said + `,"stream":true,"model":"%m"}`, asks: maxTokens, sent: nodeTokens},
 		{name: "models of anthropic", dialect: anthropic, op: list, path: "/v1/models"},
+		{name: "a page of the models of anthropic", dialect: anthropic, op: list, path: "/v1/models?limit=5&after_id=claude-of-acme"},
+		{name: "the page before of the models of anthropic", dialect: anthropic, op: list, path: "/v1/models?before_id=claude-of-acme"},
 		{name: "generateContent", dialect: gemini, op: generate, path: "/v1beta/models/%m:generateContent", body: `{` + contents + `,%c}`, asks: wants, sent: gets},
 		{name: "streamGenerateContent as events", dialect: gemini, op: generate, path: "/v1beta/models/%m:streamGenerateContent?alt=sse", stream: true, body: `{` + contents + `,%c}`, asks: wants, sent: gets},
 		{name: "streamGenerateContent as an array", dialect: gemini, op: generate, path: "/v1/models/%m:streamGenerateContent", stream: true, body: `{` + contents + `%c}`, sent: `,` + gets},
 		{name: "embedContent", dialect: gemini, op: embed, path: "/v1beta/models/%m:embedContent", body: `{"content":{"parts":[{"text":"one two"}]}, "taskType":"RETRIEVAL_QUERY"}`},
 		{name: "models of gemini", dialect: gemini, op: list, path: "/v1beta/models"},
+		{name: "a page of the models of gemini", dialect: gemini, op: list, path: "/v1beta/models?pageToken=next&pageSize=5"},
 		{name: "converse", dialect: bedrock, op: generate, path: "/model/%m/converse", body: `{` + blocks + `, "inferenceConfig":{"maxTokens":%c}}`, asks: clientCap, sent: nodeCap},
 		{name: "converse-stream", dialect: bedrock, op: generate, path: "/model/%m/converse-stream", stream: true, body: `{` + blocks + `%c}`, sent: `,"inferenceConfig":{"maxTokens":` + nodeCap + `}`},
 		{
@@ -539,18 +545,38 @@ func caseNativeCalls(t *testing.T, n *dialectNode) {
 			})
 		})
 	}
-	// What a client puts into the query, or into the path beside the model, never gets as
-	// far as a provider.
-	for _, target := range []string{
-		"/v1beta/models/gemini:generateContent?key=" + n.secret, "/v1beta/models/gemini:generateContent?access_token=" + n.secret,
-		"/v1beta/models/gemini:generateContent?fields=candidates", "/v1beta/models/gemini:generateContent?alt=json&alt=json",
-		"/v1beta/models/gemini:countTokens", "/v1beta/files", "/v2/models/gemini:generateContent",
+	// What a client puts into the query beside the parameters of the operation, or into the
+	// path beside the model, never gets as far as a provider.
+	const content = "/v1beta/models/%m:generateContent"
+	for _, c := range []nativeCall{
+		{dialect: v1alpha1.AIDialectGemini, op: mockai.Generate, path: content + "?key=" + n.secret},
+		{dialect: v1alpha1.AIDialectGemini, op: mockai.Generate, path: content + "?access_token=" + n.secret},
+		{dialect: v1alpha1.AIDialectGemini, op: mockai.Generate, path: content + "?fields=candidates"},
+		{dialect: v1alpha1.AIDialectGemini, op: mockai.Generate, path: content + "?alt=json&alt=json"},
+		{dialect: v1alpha1.AIDialectGemini, op: mockai.Generate, path: content + "?pageSize=5"},
+		{dialect: v1alpha1.AIDialectGemini, op: mockai.Generate, path: "/v1beta/models/%m:countTokens"},
+		{dialect: v1alpha1.AIDialectGemini, op: mockai.Generate, path: "/v1beta/files"},
+		{dialect: v1alpha1.AIDialectGemini, op: mockai.Generate, path: "/v2/models/%m:generateContent"},
+		{dialect: v1alpha1.AIDialectGemini, op: mockai.ListModels, path: "/v1beta/models?pageSize=5&key=" + n.secret},
+		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.Generate, path: "/v1/messages?beta=false"},
+		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.Generate, path: "/v1/messages?beta=true&beta=true"},
+		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.Generate, path: "/v1/messages?beta=true&limit=5"},
+		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.ListModels, path: "/v1/models?beta=true"},
+		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.ListModels, path: "/v1/models?limit=5&limit=6"},
+		{dialect: v1alpha1.AIDialectOpenAI, op: mockai.ListModels, path: "/v1/models?after_id=gpt-of-acme"},
+		{dialect: v1alpha1.AIDialectMistral, op: mockai.ListModels, path: "/v1/models?limit=5"},
 	} {
-		t.Run("refused "+strings.ReplaceAll(target, n.secret, "secret"), func(t *testing.T) {
-			before := n.count(v1alpha1.AIDialectGemini)
-			c := nativeCall{dialect: v1alpha1.AIDialectGemini, op: mockai.Generate, path: target, body: `{"contents":[{"parts":[{"text":"Say hello."}]}]}`}
-			wantProblem(t, n.do(t, h2c, c.request("gemini")), http.StatusBadRequest, "RZ-AI-002")
-			if got := n.count(v1alpha1.AIDialectGemini) - before; got != 0 {
+		t.Run("refused "+string(c.dialect)+" "+strings.ReplaceAll(c.path, n.secret, "secret"), func(t *testing.T) {
+			before := n.count(c.dialect)
+			switch {
+			case c.op == mockai.ListModels:
+			case c.dialect == v1alpha1.AIDialectAnthropic:
+				c.body = `{"model":"%m","max_tokens":5,"messages":[{"role":"user","content":"Say hello."}]}`
+			default:
+				c.body = `{"contents":[{"parts":[{"text":"Say hello."}]}]}`
+			}
+			wantProblem(t, n.do(t, h2c, c.request(string(c.dialect))), http.StatusBadRequest, "RZ-AI-002")
+			if got := n.count(c.dialect) - before; got != 0 {
 				t.Errorf("the provider has got %d calls", got)
 			}
 		})

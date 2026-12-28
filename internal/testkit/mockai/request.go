@@ -194,6 +194,29 @@ func routeBedrock(method, path string) *request {
 	return q
 }
 
+// parameters returns the query parameters that the provider takes: the switch of the
+// beta calls of anthropic, the format of an answer of gemini, and those that page
+// through a list of models
+// (https://developers.openai.com/api/reference/resources/models/methods/list,
+// https://platform.claude.com/docs/en/api/models/list,
+// https://ai.google.dev/api/models#method:-models.list).
+func (q *request) parameters(d v1alpha1.AIDialect) []string {
+	switch {
+	case d == v1alpha1.AIDialectOpenAI && q.op == ListModels:
+		return []string{"limit", "order", "after"}
+	case d == v1alpha1.AIDialectAnthropic && q.op == ListModels:
+		return []string{"limit", "before_id", "after_id"}
+	case d == v1alpha1.AIDialectAnthropic && q.op == Generate:
+		return []string{"beta"}
+	case d == v1alpha1.AIDialectGemini && q.op == ListModels:
+		return []string{"alt", "pageSize", "pageToken"}
+	case d == v1alpha1.AIDialectGemini:
+		return []string{"alt"}
+	default:
+		return nil
+	}
+}
+
 // read fills in q from the call and holds it to what the documentation of
 // the provider requires of one, so that a request no provider would take
 // does not pass. known reports whether an ID names stored state of the
@@ -204,7 +227,7 @@ func (q *request) read(d v1alpha1.AIDialect, r *http.Request, body []byte, known
 		return refuse(Invalid, "the query %q does not parse", r.URL.RawQuery)
 	}
 	for _, name := range slices.Sorted(maps.Keys(query)) {
-		if d != v1alpha1.AIDialectGemini || name != "alt" || len(query[name]) != 1 {
+		if !slices.Contains(q.parameters(d), name) || len(query[name]) != 1 {
 			return refuse(Invalid, "unknown query parameter %q", name)
 		}
 	}

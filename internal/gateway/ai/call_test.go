@@ -81,6 +81,16 @@ func operations() []operation {
 			target: "/v1/messages", body: `{"model":"acme-model","max_tokens":40,"stream":true,` + messages + `}`,
 		},
 		{
+			name: "messages of a beta call", dialect: v1alpha1.AIDialectAnthropic,
+			q:      request{path: "/v1/messages", query: "beta=true", header: version.Clone(), body: `{"model":"chat","max_tokens":50,` + messages + `}`},
+			target: "/v1/messages?beta=true", body: `{"model":"acme-model","max_tokens":40,` + messages + `}`,
+		},
+		{
+			name: "messages of a beta call, streamed", dialect: v1alpha1.AIDialectAnthropic, stream: true,
+			q:      request{path: "/v1/messages", query: "beta=true", header: version.Clone(), body: `{"model":"chat","max_tokens":50,"stream":true,` + messages + `}`},
+			target: "/v1/messages?beta=true", body: `{"model":"acme-model","max_tokens":40,"stream":true,` + messages + `}`,
+		},
+		{
 			name: "generateContent", dialect: v1alpha1.AIDialectGemini,
 			q:      request{path: "/v1beta/models/chat:generateContent", body: `{` + contents + `}`},
 			target: "/v1beta/models/acme-model:generateContent", body: `{` + contents + `,"generationConfig":{"maxOutputTokens":40}}`,
@@ -404,13 +414,35 @@ func TestNothingOfTheClientReachesAProvider(t *testing.T) {
 			check(t, g.call("acme", 0))
 		})
 	}
-	// Whatever a client puts into the query never gets as far as a provider.
-	for _, query := range []string{"key=" + clientKey, "access_token=" + clientKey, "fields=candidates", "alt=json&key=" + clientKey} {
-		t.Run("the query "+query, func(t *testing.T) {
+	// What a client puts into the query beside the parameters of the operation never gets
+	// as far as a provider.
+	contents := request{path: "/v1beta/models/chat:generateContent", body: `{"contents":[{"parts":[{"text":"Say hello."}]}]}`}
+	version := http.Header{"Anthropic-Version": {"2023-06-01"}}
+	message := request{path: "/v1/messages", header: version, body: `{"model":"chat","max_tokens":5,"messages":[{"role":"user","content":"Say hello."}]}`}
+	list := request{method: http.MethodGet, path: "/v1/models", header: version}
+	for _, tc := range []struct {
+		dialect v1alpha1.AIDialect
+		q       request
+		query   string
+	}{
+		{v1alpha1.AIDialectGemini, contents, "key=" + clientKey},
+		{v1alpha1.AIDialectGemini, contents, "access_token=" + clientKey},
+		{v1alpha1.AIDialectGemini, contents, "fields=candidates"},
+		{v1alpha1.AIDialectGemini, contents, "alt=json&key=" + clientKey},
+		{v1alpha1.AIDialectAnthropic, message, "beta=false"},
+		{v1alpha1.AIDialectAnthropic, message, "beta=true&beta=true"},
+		{v1alpha1.AIDialectAnthropic, message, "beta=true&key=" + clientKey},
+		{v1alpha1.AIDialectAnthropic, list, "beta=true"},
+		{v1alpha1.AIDialectAnthropic, list, "limit=5&limit=6"},
+		{v1alpha1.AIDialectAnthropic, list, "limit=5&key=" + clientKey},
+	} {
+		t.Run("the query "+tc.query+" of "+tc.q.path, func(t *testing.T) {
 			g := newRig(t)
-			g.provider("acme", v1alpha1.AIDialectGemini)
-			r := g.route(setup{native: v1alpha1.AIDialectGemini, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
-			s := g.send(r, request{path: "/v1beta/models/chat:generateContent", query: query, body: `{"contents":[{"parts":[{"text":"Say hello."}]}]}`})
+			g.provider("acme", tc.dialect)
+			r := g.route(setup{native: tc.dialect, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
+			q := tc.q
+			q.query = tc.query
+			s := g.send(r, q)
 			if s.status() != 400 || s.code() != "RZ-AI-002" {
 				t.Errorf("answered %d %s, want 400 RZ-AI-002", s.status(), s.code())
 			}
@@ -486,19 +518,25 @@ func TestModelList(t *testing.T) {
 	for _, tc := range []struct {
 		dialect v1alpha1.AIDialect
 		path    string
+		// page is the query that asks for a page of the list, and goes to the provider.
+		page string
 	}{
-		{v1alpha1.AIDialectOpenAI, "/v1/models"},
-		{v1alpha1.AIDialectAnthropic, "/v1/models"},
-		{v1alpha1.AIDialectGemini, "/v1beta/models"},
-		{v1alpha1.AIDialectMistral, "/v1/models"},
-		{v1alpha1.AIDialectOllama, "/api/tags"},
+		{v1alpha1.AIDialectOpenAI, "/v1/models", ""},
+		{v1alpha1.AIDialectOpenAI, "/v1/models", "order=asc&limit=5&after=a%2Fb"},
+		{v1alpha1.AIDialectAnthropic, "/v1/models", ""},
+		{v1alpha1.AIDialectAnthropic, "/v1/models", "limit=5&after_id=a%2Fb"},
+		{v1alpha1.AIDialectAnthropic, "/v1/models", "before_id=a%2Fb"},
+		{v1alpha1.AIDialectGemini, "/v1beta/models", ""},
+		{v1alpha1.AIDialectGemini, "/v1beta/models", "pageToken=a%2Fb%3D&pageSize=5"},
+		{v1alpha1.AIDialectMistral, "/v1/models", ""},
+		{v1alpha1.AIDialectOllama, "/api/tags", ""},
 	} {
-		t.Run("native "+string(tc.dialect), func(t *testing.T) {
+		t.Run("native "+string(tc.dialect)+" "+tc.page, func(t *testing.T) {
 			g := newRig(t)
 			g.provider("first", tc.dialect)
 			g.provider("second", tc.dialect)
 			r := g.route(setup{native: tc.dialect, models: []*modelcall.Model{g.model("chat", capped(), "first", "second"), g.model("other", capped(), "second")}})
-			q := request{method: http.MethodGet, path: tc.path}
+			q := request{method: http.MethodGet, path: tc.path, query: tc.page}
 			if tc.dialect == v1alpha1.AIDialectAnthropic {
 				q.header = http.Header{"Anthropic-Version": {"2023-06-01"}}
 			}
@@ -510,8 +548,9 @@ func TestModelList(t *testing.T) {
 			if got := s.attempts(); !slices.Equal(got, []string{"first reported"}) || s.records[0].Attempts[0].Usage != (ai.Usage{}) {
 				t.Errorf("the record holds %v with %+v, want one attempt that costs nothing", got, s.records[0].Attempts)
 			}
-			if c := g.call("first", 1); c.Operation != mockai.ListModels || len(c.Body) != 0 || len(g.mocks["second"].Calls()) != 0 {
-				t.Errorf("the provider is asked to %v with %q", c.Operation, c.Body)
+			uri := strings.TrimSuffix(tc.path+"?"+tc.page, "?")
+			if c := g.call("first", 1); c.Operation != mockai.ListModels || c.URI != uri || len(c.Body) != 0 || len(g.mocks["second"].Calls()) != 0 {
+				t.Errorf("the provider is asked to %v at %s with %q, want %s", c.Operation, c.URI, c.Body, uri)
 			}
 		})
 	}

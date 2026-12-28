@@ -75,7 +75,7 @@ func (r *run) Send(ctx context.Context, q *http.Request) (*http.Request, error) 
 	if _, ok := h["User-Agent"]; !ok {
 		h["User-Agent"] = []string{""}
 	}
-	to, err := provider.CallURL(r.to.Provider.Spec.Dialect, r.target.Base, r.made.Path, join(r.made.Query, added(r.msg.query, q.URL.RawQuery)))
+	to, err := provider.CallURL(r.to.Provider.Spec.Dialect, r.target.Base, r.made.Path, carryQuery(r.made.Query, r.msg.query, q.URL.RawQuery))
 	if err != nil {
 		r.fatal = refusal(r.call, err)
 		return nil, err

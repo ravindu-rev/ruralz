@@ -427,6 +427,28 @@ func TestDecodeRefusesBeforeTheBody(t *testing.T) {
 		{"alt twice", v1alpha1.AIDialectGemini, "POST", geminiPath, "alt=json&alt=json", "", "query.alt"},
 		{"alt=proto", v1alpha1.AIDialectGemini, "POST", geminiPath, "alt=proto", "", "query.alt"},
 		{"alt=sse without a stream", v1alpha1.AIDialectGemini, "POST", geminiPath, "alt=sse", "", "query.alt"},
+		{"beta=false", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta=false", "", "query.beta"},
+		{"beta without a value", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta", "", "query.beta"},
+		{"beta twice", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta=true&beta=true", "", "query.beta"},
+		{"beta beside a key", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta=true&key=x", "", "query"},
+		{"beta of another name", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "Beta=true", "", "query"},
+		{"beta of the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta=true", "", "query"},
+		{"beta of Responses", v1alpha1.AIDialectOpenAI, "POST", responsesPath, "beta=true", "", "query"},
+		{"a page of messages", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "limit=5", "", "query"},
+		{"a page of chats", v1alpha1.AIDialectOpenAI, "POST", chatPath, "limit=5", "", "query"},
+		{"a page of contents", v1alpha1.AIDialectGemini, "POST", geminiPath, "pageSize=5", "", "query"},
+		{"a page of openai twice", v1alpha1.AIDialectOpenAI, "GET", "/v1/models", "after=a&limit=5&after=b", "", "query.after"},
+		{"a page of anthropic twice", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "limit=5&limit=6", "", "query.limit"},
+		{"a page of gemini twice", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "pageToken=a&pageToken=a", "", "query.pageToken"},
+		{"a page of openai at anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "after=a", "", "query"},
+		{"a page of anthropic at gemini", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "limit=5", "", "query"},
+		{"a page of mistral", v1alpha1.AIDialectMistral, "GET", "/v1/models", "limit=5", "", "query"},
+		{"a page of ollama", v1alpha1.AIDialectOllama, "GET", "/api/tags", "limit=5", "", "query"},
+		{"a filter of the models of anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "lifecycle[]=active", "", "query"},
+		{"a key at the model list", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "pageSize=5&key=x", "", "query"},
+		{"alt=sse at the model list", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "alt=sse&pageSize=5", "", "query.alt"},
+		{"a space in the query", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "limit=5 HTTP/1.1", "", "query"},
+		{"a byte outside ASCII in the query", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "after_id=\xe9", "", "query"},
 		{"coding", v1alpha1.AIDialectOpenAI, "POST", chatPath, "", "gzip", "header.content-encoding"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -451,6 +473,9 @@ func TestDecodeFacadeRefuses(t *testing.T) {
 	if err != nil || r.Operation != OpModels || !r.Facade {
 		t.Errorf("the model list is %+v, %v", r, err)
 	}
+	// The Node answers the list itself, and whole.
+	_, err = DecodeFacade(Input{Method: "GET", Path: "/v1/models", Query: "limit=5"}, Options{})
+	checkRefusal(t, err, "query")
 }
 
 // texts returns what the texts of r read as.

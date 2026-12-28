@@ -202,6 +202,11 @@ func TestRequestRules(t *testing.T) {
 		{"Responses of ollama", v1alpha1.AIDialectOllama, "/v1/responses", `{}`, nil, 404, "no endpoint"},
 		{"a query parameter", v1alpha1.AIDialectOpenAI, "/v1/chat/completions?fields=id", `{"model":"m",` + messages + `}`, nil, 400, `unknown query parameter "fields"`},
 		{"a field mask of gemini", v1alpha1.AIDialectGemini, "/v1beta/models/m:generateContent?alt=json&fields=x", `{"contents":[{"parts":[{"text":"hi"}]}]}`, nil, 400, `unknown query parameter "fields"`},
+		{"the beta switch of anthropic with openai", v1alpha1.AIDialectOpenAI, "/v1/chat/completions?beta=true", `{"model":"m",` + messages + `}`, nil, 400, `unknown query parameter "beta"`},
+		{"a page of what has none", v1alpha1.AIDialectAnthropic, "/v1/messages?limit=5", `{"model":"m","max_tokens":1,` + messages + `}`, nil, 400, `unknown query parameter "limit"`},
+		{"a page of another dialect", v1alpha1.AIDialectGemini, "/v1beta/models?limit=5", "", nil, 400, `unknown query parameter "limit"`},
+		{"a page twice", v1alpha1.AIDialectAnthropic, "/v1/models?limit=5&limit=6", "", nil, 400, `unknown query parameter "limit"`},
+		{"a page of mistral", v1alpha1.AIDialectMistral, "/v1/models?limit=5", "", nil, 422, `unknown query parameter "limit"`},
 		{"no media type", v1alpha1.AIDialectOpenAI, "/v1/chat/completions", `{"model":"m",` + messages + `}`, func(r *http.Request) { r.Header.Del("Content-Type") }, 400, "is not application/json"},
 		{"a body that is no JSON", v1alpha1.AIDialectOpenAI, "/v1/chat/completions", `{"model":`, nil, 400, "not a JSON object"},
 		{"a body that is no object", v1alpha1.AIDialectOpenAI, "/v1/chat/completions", `[]`, nil, 400, "not a JSON object"},
@@ -241,6 +246,28 @@ func TestRequestRules(t *testing.T) {
 			}
 			if !json.Valid(res.body) {
 				t.Errorf("the refusal is no JSON: %s", res.body)
+			}
+		})
+	}
+}
+
+// TestQueryParameters checks that each provider takes the query parameters that its
+// documentation lists.
+func TestQueryParameters(t *testing.T) {
+	for _, tc := range []struct {
+		dialect    v1alpha1.AIDialect
+		path, body string
+	}{
+		{v1alpha1.AIDialectAnthropic, "/v1/messages?beta=true", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`},
+		{v1alpha1.AIDialectAnthropic, "/v1/models?limit=5&after_id=a", ""},
+		{v1alpha1.AIDialectAnthropic, "/v1/models?before_id=a", ""},
+		{v1alpha1.AIDialectOpenAI, "/v1/models?limit=5&order=asc&after=a", ""},
+		{v1alpha1.AIDialectGemini, "/v1beta/models?alt=json&pageSize=5&pageToken=a", ""},
+	} {
+		t.Run(string(tc.dialect)+" "+tc.path, func(t *testing.T) {
+			s := start(t, tc.dialect, nil)
+			if res := send(t, s, tc.path, tc.body); res.status != http.StatusOK {
+				t.Errorf("status %d: %s", res.status, res.body)
 			}
 		})
 	}

@@ -209,27 +209,31 @@ func frames(name string) bool {
 	}
 }
 
-// added returns the query parameters that the Policies of the Upstream have added to
-// or changed in was, but for those by which a client hands over a credential:
-// Credential.Attach looks for none there.
-func added(was, is string) string {
+// carryQuery returns made, the query of the call, with the changes that the Policies of
+// the Upstream have made in the one that they got: was before and is after them. A
+// parameter by which a client hands over a credential is not theirs, for
+// Credential.Attach looks for none there, nor is an alt that is in the call already: the
+// Node reads the answer in that format.
+func carryQuery(made, was, is string) string {
 	if was == is {
-		return ""
+		return made
 	}
+	out, _ := url.ParseQuery(made)
 	before, _ := url.ParseQuery(was)
 	after, _ := url.ParseQuery(is)
-	for name, values := range after {
-		if name == "key" || name == "access_token" || slices.Equal(before[name], values) {
-			delete(after, name)
+	_, format := out["alt"]
+	theirs := func(name string) bool {
+		return name != "key" && name != "access_token" && (name != "alt" || !format) && !slices.Equal(before[name], after[name])
+	}
+	for name := range before {
+		if theirs(name) {
+			delete(out, name)
 		}
 	}
-	return after.Encode()
-}
-
-// join puts two raw queries together.
-func join(a, b string) string {
-	if a == "" || b == "" {
-		return a + b
+	for name, values := range after {
+		if theirs(name) {
+			out[name] = values
+		}
 	}
-	return a + "&" + b
+	return out.Encode()
 }

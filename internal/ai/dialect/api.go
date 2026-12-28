@@ -6,6 +6,7 @@ package dialect
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -300,29 +301,57 @@ func escapeSegment(s string) string {
 	return b.String()
 }
 
-// checkQuery refuses query parameters outside those the API's row allows,
-// which is alt of Gemini alone. Its value picks the format of the answer:
-// one the Node cannot read is refused too.
-func (e Endpoint) checkQuery(query string) (alt string, err error) {
-	if query == "" {
-		return "", nil
+// params returns the query parameters that the row of the API allows for the operation
+// on a native Route: the switch of the beta calls of Anthropic, the format of an
+// answer of Gemini, and those that page through the model list of a provider
+// (https://developers.openai.com/api/reference/resources/models/methods/list,
+// https://platform.claude.com/docs/en/api/models/list,
+// https://ai.google.dev/api/models#method:-models.list). Those of mistral and ollama
+// have no pages.
+func (e Endpoint) params() []string {
+	list := e.Operation == OpModels
+	switch {
+	case e.API == APIChat && list && e.Dialect == v1alpha1.AIDialectOpenAI:
+		return []string{"limit", "order", "after"}
+	case e.API == APIMessages && list:
+		return []string{"limit", "before_id", "after_id"}
+	case e.API == APIMessages:
+		return []string{"beta"}
+	case e.API == APIGemini && list:
+		return []string{"alt", "pageSize", "pageToken"}
+	case e.API == APIGemini:
+		return []string{"alt"}
+	default:
+		return nil
 	}
+}
+
+// checkQuery refuses a query with a parameter that is none of allowed or is there more
+// than once, a beta that is not true, and an alt that asks for a format which the Node
+// cannot read. It returns the value of alt.
+func (e Endpoint) checkQuery(query string, allowed []string) (alt string, err error) {
 	values, perr := url.ParseQuery(query)
-	if perr != nil {
+	// The query goes out as it came, so a space or a byte outside ASCII, which HTTP/2 lets
+	// through, would end up in the request line to the provider.
+	if perr != nil || strings.ContainsFunc(query, func(c rune) bool { return c <= ' ' || c > '~' }) {
 		return "", refuse("query", "is malformed")
 	}
 	for name := range values {
-		if e.API != APIGemini || name != "alt" {
+		if !slices.Contains(allowed, name) {
 			return "", refuse("query", "has a parameter this API does not forward")
 		}
 	}
-	alts := values["alt"]
-	switch {
-	case len(alts) == 0:
-		return "", nil
-	case len(alts) == 1 && (alts[0] == "json" || alts[0] == "sse" && e.Stream):
-		return alts[0], nil
-	default:
-		return "", refuse("query.alt", "asks for an answer format this operation does not have")
+	for _, name := range allowed {
+		given := values[name]
+		switch {
+		case len(given) == 0:
+		case len(given) > 1:
+			return "", refuse("query."+name, "is there more than once")
+		case name == "beta" && given[0] != "true":
+			return "", refuse("query.beta", "has another value than true")
+		case name == "alt" && given[0] != "json" && (given[0] != "sse" || !e.Stream):
+			return "", refuse("query.alt", "asks for an answer format this operation does not have")
+		}
 	}
+	return values.Get("alt"), nil
 }
