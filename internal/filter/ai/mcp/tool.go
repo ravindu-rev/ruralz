@@ -91,6 +91,23 @@ func newTool(t *v1alpha1.MCPTool, b *hub.Bundle, input, output *jsonschema.Schem
 	return out, nil
 }
 
+// annotations returns the hints about what a call of t does (MCP ToolAnnotations):
+// what HTTP promises of its method (RFC 9110 sections 9.2.1 and 9.2.2). A hint that
+// says nothing new is left out: a client then takes a tool that is not read-only for
+// one that may destroy, and whose second call has an effect of its own.
+func (t *tool) annotations() string {
+	switch t.method {
+	case http.MethodGet, http.MethodHead:
+		return `{"readOnlyHint":true}`
+	case http.MethodDelete:
+		return `{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true}`
+	case http.MethodPut:
+		return `{"readOnlyHint":false,"idempotentHint":true}`
+	default:
+		return `{"readOnlyHint":false}`
+	}
+}
+
 // errPath is a Route whose path no request can be built from.
 var errPath = errors.New("match.path is neither exact nor a template")
 

@@ -203,5 +203,6 @@ func (f *Filter) appendTool(dst []byte, t *v1alpha1.MCPTool) ([]byte, error) {
 	if compiled.output != nil {
 		members = append(members, [2]string{"outputSchema", string(compiled.output.Raw())})
 	}
+	members = append(members, [2]string{"annotations", compiled.annotations()})
 	return append(append(append(dst, '{'), object(members...)...), '}'), nil
 }

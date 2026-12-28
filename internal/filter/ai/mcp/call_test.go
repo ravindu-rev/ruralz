@@ -386,7 +386,7 @@ func TestStructuredContent(t *testing.T) {
 		t.Errorf("result %.200q, isError %v, want the refusal of a value too large to compare", text, isError)
 	}
 	// Both schemas are in the list.
-	if l := handle(t, f, earlier("tools/list", "")); !strings.Contains(string(l.Body), `"inputSchema":{"type":"object"},"outputSchema":{"properties":{"id":{"type":"integer"}},"required":["id"],"type":"object"}}`) {
+	if l := handle(t, f, earlier("tools/list", "")); !strings.Contains(string(l.Body), `"inputSchema":{"type":"object"},"outputSchema":{"properties":{"id":{"type":"integer"}},"required":["id"],"type":"object"},"annotations":{`) {
 		t.Errorf("tools/list = %s, want the output schema", l.Body)
 	}
 }

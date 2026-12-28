@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -168,13 +169,60 @@ func TestListStable(t *testing.T) {
 	again := `{"serverName":"orders","tools":[
 		{"inputSchema":{"properties":{"a":{"maximum":1.50},"z":{"description":"\u003cb\u003e","type":"string"}},"type":"object"},"method":"POST","route":"orders","name":"b","description":"d"},
 		{"name":"a","route":"orders","method":"POST","description":"d","inputSchema":{"type":"object"}}]}`
-	const want = `"tools":[{"name":"b","description":"d","inputSchema":{"properties":{"a":{"maximum":1.50},"z":{"description":"<b>","type":"string"}},"type":"object"}},` +
-		`{"name":"a","description":"d","inputSchema":{"type":"object"}}]`
+	const want = `"tools":[{"name":"b","description":"d","inputSchema":{"properties":{"a":{"maximum":1.50},"z":{"description":"<b>","type":"string"}},"type":"object"},"annotations":{"readOnlyHint":false}},` +
+		`{"name":"a","description":"d","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":false}}]`
 	if got := server(t, written); string(got.list) != want {
 		t.Errorf("tools/list = %s\nwant %s", got.list, want)
 	}
 	if got := server(t, again); string(got.list) != want {
 		t.Errorf("tools/list of the same tools = %s\nwant %s", got.list, want)
+	}
+}
+
+// TestAnnotations: each tool tells the client what HTTP promises of its method, in
+// tools/list of every version. A hint without a promise is not there, so that its
+// default in MCP counts: a tool that may write may also destroy.
+func TestAnnotations(t *testing.T) {
+	want := map[string]map[string]bool{
+		http.MethodGet:     {"readOnlyHint": true},
+		http.MethodHead:    {"readOnlyHint": true},
+		http.MethodPut:     {"readOnlyHint": false, "idempotentHint": true},
+		http.MethodDelete:  {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true},
+		http.MethodPost:    {"readOnlyHint": false},
+		http.MethodPatch:   {"readOnlyHint": false},
+		http.MethodOptions: {"readOnlyHint": false},
+		"PURGE":            {"readOnlyHint": false},
+		"get":              {"readOnlyHint": false},
+	}
+	cfg := configOf(t, orders)
+	// The tool of the one method of a Route has that method.
+	cfg.Tools = cfg.Tools[:1]
+	for method := range want {
+		cfg.Tools = append(cfg.Tools, v1alpha1.MCPTool{Name: method, Route: "orders", Method: method, Description: "d", InputSchema: map[string]any{"type": "object"}})
+	}
+	want["get_order"] = map[string]bool{"readOnlyHint": true}
+	env := envOf(t, orders)
+	env.Config = cfg
+	f := build(t, env)
+	for name, x := range map[string]*filtertest.Exchange{
+		versionStateless: stateless("tools/list", ""), "a version of 2025": earlier("tools/list", ""),
+	} {
+		var a struct {
+			Result struct {
+				Tools []struct {
+					Name        string
+					Annotations map[string]bool
+				}
+			}
+		}
+		if err := json.Unmarshal(handle(t, f, x).Body, &a); err != nil || len(a.Result.Tools) != len(want) {
+			t.Fatalf("%s: %d tools, %v, want %d", name, len(a.Result.Tools), err, len(want))
+		}
+		for _, tool := range a.Result.Tools {
+			if !maps.Equal(tool.Annotations, want[tool.Name]) {
+				t.Errorf("%s: the annotations of %s are %v, want %v", name, tool.Name, tool.Annotations, want[tool.Name])
+			}
+		}
 	}
 }
 

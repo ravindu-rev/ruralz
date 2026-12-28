@@ -56,6 +56,8 @@ func callees() []callee {
 	return []callee{
 		{name: "find", method: "GET", path: "find/ok", input: "q: {type: string}, tags: {type: array, items: {type: string}}, limit: {type: integer, x-mcp-header: Limit}", spec: toH1},
 		{name: "add", method: "POST", path: "add/ok", input: "sku: {type: string}, quantity: {type: integer, minimum: 1}", spec: toH1},
+		{name: "replace", method: "PUT", path: "replace/ok", input: "sku: {type: string}", spec: toH1},
+		{name: "remove", method: "DELETE", path: "remove/ok", input: "force: {type: boolean}", spec: toH1},
 		{name: "keyed", method: "GET", path: "keyed/ok", policies: []string{"tool-key"}, spec: toH1},
 		{name: "owned", method: "GET", path: "owned/ok", policies: []string{"jwt"}, spec: "  upstreams: [{name: h2}]\n"},
 		{name: "again", method: "GET", path: "again/" + bFlaky, spec: "  upstreams: [{name: again}]\n"},
@@ -310,7 +312,17 @@ func caseConversations(t *testing.T, g *gateway) {
 					want = append(want, cl.name)
 				}
 				if !slices.Equal(got, want) {
-					t.Errorf("tools/list = %q, want %q in this order", got, want)
+					t.Fatalf("tools/list = %q, want %q in this order", got, want)
+				}
+				// What HTTP promises of the method of each tool.
+				hints := map[string]string{
+					"GET": `{"readOnlyHint":true}`, "POST": `{"readOnlyHint":false}`, "PUT": `{"readOnlyHint":false,"idempotentHint":true}`,
+					"DELETE": `{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true}`,
+				}
+				for i, cl := range callees() {
+					if got := string(tools[i].Annotations); got != hints[cl.method] {
+						t.Errorf("the annotations of the %s tool %s are %s, want %s", cl.method, cl.name, got, hints[cl.method])
+					}
 				}
 				id := g.origin.newCase()
 				if r, err := c.Call(ctx, "find", map[string]any{"case": id, "limit": 3}); err != nil || r.IsError || r.Text() != "ok" {
@@ -466,6 +478,8 @@ func caseToolRequests(t *testing.T, g *gateway) {
 			{"find", map[string]any{"q": "a b&c=d/é", "tags": []any{"x", "y"}, "limit": json.Number("10")}, "GET /tools/CASE/find/ok?limit=10&q=a%20b%26c%3Dd%2F%C3%A9&tags=x&tags=y", ""},
 			{"add", map[string]any{"sku": "A-1", "quantity": 2}, "POST /tools/CASE/add/ok", `{"quantity":2,"sku":"A-1"}`},
 			{"add", nil, "POST /tools/CASE/add/ok", "{}"},
+			{"replace", map[string]any{"sku": "A-2"}, "PUT /tools/CASE/replace/ok", `{"sku":"A-2"}`},
+			{"remove", map[string]any{"force": true}, "DELETE /tools/CASE/remove/ok?force=true", ""},
 			{"events", nil, "GET /tools/CASE/events/flaky-events", ""},
 		} {
 			id := g.origin.newCase()

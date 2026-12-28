@@ -1087,10 +1087,19 @@ A request that the `when` of the `ai.mcp` Policy skips has nothing to answer it.
 | `server/discover` (2026-07-28) | `supportedVersions`, `capabilities.tools` and `instructions` ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)) |
 | `initialize` (2025 versions) | The version, `capabilities.tools.listChanged: false`, `serverInfo` and `instructions`; -32602 without a string `protocolVersion` |
 | `ping` (2025 versions) | Empty result |
-| `tools/list` | Every tool of the active Revision's compiled table in one page, without `nextCursor`: `name`, `description`, the input schema and any `outputSchema`. A `cursor`, which the server never gave, is -32602 |
+| `tools/list` | Every tool of the active Revision's compiled table in one page, without `nextCursor`: `name`, `description`, the input schema, any `outputSchema` and `annotations`. A `cursor`, which the server never gave, is -32602 |
 | `tools/call` | Dispatch, below |
 | Notifications | 202 with no body. None has an effect. A client cancels a call by closing its request, also on the 2025 versions: an answer without a stream cannot be fetched later, and the `id` in `notifications/cancelled` may be that of another client's call too |
 | Any other method, and one of the other versions | JSON-RPC error -32601, with 404 on 2026-07-28 |
+
+The `annotations` of a tool say what its method promises, by which a client decides, for example, whether to ask its user before a call ([source](https://modelcontextprotocol.io/specification/2026-07-28/schema#toolannotations)). They are hints, and nothing in the Node acts on them:
+
+| Method of the tool | `readOnlyHint` | `destructiveHint` | `idempotentHint` |
+|---|---|---|---|
+| `GET`, `HEAD` | `true` | Left out: it has no meaning for a tool that only reads | Left out, likewise |
+| `DELETE` | `false` | `true` | `true` |
+| `PUT` | `false` | Left out: MCP's default is `true` | `true` |
+| Any other | `false` | Left out, likewise | Left out: MCP's default is `false` |
 
 `serverInfo` is `serverName` with the Revision's `rev-<12 hex>` as version. On 2026-07-28 every result carries `resultType: "complete"` and `serverInfo` in its `_meta`; `server/discover` and `tools/list` also carry the cache hints `ttlMs`, 60,000 (target), and `cacheScope: "private"` ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching)). Every answer with a body carries `Cache-Control: no-store`. Every refusal of `ai.mcp` is `RZ-AI-002`: in `error.data.code` of a JSON-RPC error, one with status 200 included, and as a problem document for 403 and 405. Except for `data.requested`, no error of the server repeats text of the request, which a model might read as an instruction.
 
