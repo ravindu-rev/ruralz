@@ -24,16 +24,20 @@ import (
 // outputCSV is the --output format of ruralz ai cost for a spreadsheet.
 const outputCSV = "csv"
 
-// standardInput is what an error or a warning calls the log that has no
-// name.
-const standardInput = "standard input"
+// stdinName is the FILE that stands for standard input, and standardInput
+// what an error or a warning calls it.
+const (
+	stdinName     = "-"
+	standardInput = "standard input"
+)
 
 // costHelp is the text of ruralz ai cost --help.
 const costHelp = `Adds up the usage that AI providers reported for each request, and what it
 cost, from the access logs of Nodes. Each line of a FILE is one access log
 record as a Node writes it to standard output, or a batch of OTLP JSON as the
-Collector's file exporter writes it. Without a FILE, standard input is read.
-Both logs hold every request of a Node, so read only one of them.
+Collector's file exporter writes it. Both logs hold every request of a Node, so
+read only one of them. A log may be compressed with gzip, whatever its name is.
+Without a FILE, and for -, standard input is read.
 
 Prints one table per currency, whose amounts are exact and never converted, and
 last the usage of models that have no price. A row counts requests, and the
@@ -52,7 +56,7 @@ func CostSpec(o Options) command.Spec {
 		Summary: "Cost attribution from provider-reported usage",
 		Help:    costHelp,
 		Args: []command.Arg{{
-			Name: "FILE", Usage: "Access log, as JSON lines or OTLP JSON (default standard input)",
+			Name: "FILE", Usage: "Access log, as JSON lines or OTLP JSON, or - for standard input (default -)",
 			Optional: true, Repeat: true, Complete: command.CompleteFile,
 		}},
 		Planned: planned(),
@@ -109,9 +113,17 @@ func (c *costCommand) Run(ctx context.Context, sio command.IO, args []string) er
 // without any. A name that stands for no log stops the command before it
 // reads the first one.
 func (c *costCommand) read(ctx context.Context, log *accessLog, names []string, record func(*accessRecord)) error {
+	if len(names) == 0 {
+		names = []string{stdinName}
+	}
+	stdin := false
 	for _, name := range names {
-		if name == "-" {
-			return command.Usagef("FILE cannot be -: without a FILE, standard input is read")
+		if name == stdinName {
+			if stdin {
+				return command.Usagef("only one FILE can be -, since standard input is read to its end")
+			}
+			stdin = true
+			continue
 		}
 		info, err := os.Stat(name)
 		if err == nil && info.IsDir() {
@@ -121,13 +133,13 @@ func (c *costCommand) read(ctx context.Context, log *accessLog, names []string, 
 			return unreadable(name, err)
 		}
 	}
-	if len(names) == 0 {
-		if err := log.read(ctx, standardInput, c.opts.stdin(), record); err != nil {
-			return unreadable(standardInput, err)
-		}
-		return nil
-	}
 	for _, name := range names {
+		if name == stdinName {
+			if err := log.read(ctx, standardInput, c.opts.stdin(), record); err != nil {
+				return unreadable(standardInput, err)
+			}
+			continue
+		}
 		if err := readLog(ctx, log, name, record); err != nil {
 			return unreadable(name, err)
 		}

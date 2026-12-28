@@ -22,6 +22,8 @@ import (
 const (
 	// windowBytes is how much of the log is read at once.
 	windowBytes = 64 << 10
+	// headBytes is how much of the log tells what kind of file it is.
+	headBytes = 512
 	// maxMemberBytes is the longest text of a member of a record that is
 	// read. A Node writes at most a few KiB into any of them.
 	maxMemberBytes = usage.MaxListBytes
@@ -87,8 +89,10 @@ type accessLog struct {
 // (docs/reference/01-cli-and-api-surface.md "Plugin, AI and development
 // verbs"): an access record as a Node writes it to standard output, or a
 // batch of log records in OTLP JSON as the Collector's file exporter writes
-// it. Whatever else a line or a batch holds is skipped. The error is that of
-// src, the cause of ctx once it is done, or that src is no text.
+// it. Whatever else a line or a batch holds is skipped. A log that is
+// compressed with gzip is unpacked as it is read. The error is that of src,
+// the cause of ctx once it is done, or that src is no text or no whole gzip
+// data.
 func (l *accessLog) read(ctx context.Context, name string, src io.Reader, record func(*accessRecord)) error {
 	r := &logReader{
 		log: l, name: name, record: record, buf: make([]byte, windowBytes),
@@ -222,36 +226,68 @@ func (ts texts) of(name string) *text {
 // value returns the member name as a tree, and whether the record has it.
 func (ts texts) value(name string) (any, bool, error) { return ts.of(name).value() }
 
-// start reads the first bytes of the log, leaves out a byte order mark and
-// refuses a log that is no UTF-8 text, whose records the command would
-// otherwise skip as lines of another kind.
+// start reads the first bytes of the log, unpacks one that is compressed
+// with gzip, leaves out a byte order mark and refuses a log that is no UTF-8
+// text, whose records the command would otherwise skip as lines of another
+// kind.
 func (r *logReader) start() error {
-	const probe = 8
-	n, err := io.ReadAtLeast(r.src, r.buf, probe)
-	switch {
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		r.err = io.EOF
-	case err != nil:
+	head, err := r.head()
+	if err == nil && isGzip(head) {
+		head, err = r.unpack()
+	}
+	if err != nil {
 		return err
 	}
-	r.end = n
-	head := r.buf[:min(n, probe)]
+	from := func(i int) []byte { return head[min(i, len(head)):] }
 	zstd := []byte{0x28, 0xb5, 0x2f, 0xfd}
 	switch {
-	case bytes.HasPrefix(head, []byte{0x1f, 0x8b}):
-		return errors.New("it is compressed with gzip: decompress it first")
+	case isGzip(head):
+		return errors.New("it is compressed with gzip twice: decompress it first")
 	// The Collector's file exporter puts the length of a compressed batch,
 	// four bytes, before it.
-	case bytes.HasPrefix(head, zstd), len(head) == probe && bytes.HasSuffix(head, zstd):
+	case bytes.HasPrefix(head, zstd), bytes.HasPrefix(from(4), zstd):
 		return errors.New("it is compressed with zstd: decompress it first")
 	case bytes.HasPrefix(head, []byte{0xff, 0xfe}), bytes.HasPrefix(head, []byte{0xfe, 0xff}):
 		return errors.New("it is UTF-16 text: convert it to UTF-8 first")
-	case bytes.IndexByte(head, 0) >= 0:
+	// The first record of each file in an archive would be lost behind its
+	// header.
+	case bytes.HasPrefix(from(257), []byte("ustar")) && bytes.IndexByte(head, 0) >= 0:
+		return errors.New("it is a tar archive: unpack it first")
+	case bytes.IndexByte(head[:min(8, len(head))], 0) >= 0:
 		return errors.New("it is binary, not lines of JSON")
 	case bytes.HasPrefix(head, []byte("\ufeff")):
 		r.pos = len("\ufeff")
 	}
 	return nil
+}
+
+// head reads the first part of the log into the window and returns its
+// first bytes.
+func (r *logReader) head() ([]byte, error) {
+	n, err := io.ReadAtLeast(r.src, r.buf, headBytes)
+	switch {
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		r.err = io.EOF
+	case err != nil:
+		return nil, err
+	}
+	r.end = n
+	return r.buf[:min(n, headBytes)], nil
+}
+
+// unpack goes on with the text of the gzip data that the log holds, whose
+// first part is in the window, and returns the first bytes of that text.
+func (r *logReader) unpack() ([]byte, error) {
+	packed := io.Reader(bytes.NewReader(bytes.Clone(r.buf[:r.end])))
+	if r.err == nil {
+		packed = io.MultiReader(packed, r.src)
+	}
+	text, err := gunzip(packed)
+	if err != nil {
+		return nil, err
+	}
+	r.src, r.err = text, nil
+	return r.head()
 }
 
 // fill reads the next part of the log into the window, which is read to its
