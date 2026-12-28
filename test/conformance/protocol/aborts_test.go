@@ -26,21 +26,25 @@ const abortsDoc = "docs/architecture/09-traffic-management-and-resilience.md#fai
 // answer or still receives the content, and an Upstream that fails after
 // commit ends the client's response as an error, RZ-UP-009
 // (docs/architecture/09-traffic-management-and-resilience.md "Failure
-// matrix"). Neither side ever gets a cut message as a whole one.
+// matrix"). Neither side ever gets a cut message as a whole one, nor does the
+// Upstream one that goes on past its declared length.
 func TestAborts(t *testing.T) {
 	t.Parallel()
 	g := startGateway(t, bundleOptions{})
 	for _, c := range []struct {
-		rule string
-		run  func(t *testing.T, g *gateway, p proto, u upstream)
+		rule   string
+		protos []proto
+		run    func(t *testing.T, g *gateway, p proto, u upstream)
 	}{
-		{"a client that leaves ends the Upstream request", caseClientLeaves},
-		{"request content cut short", caseRequestCut},
-		{"response content cut short", caseResponseCut},
+		{"a client that leaves ends the Upstream request", protos(), caseClientLeaves},
+		{"request content cut short", protos(), caseRequestCut},
+		// What follows the declared content on HTTP/1.1 is the next request.
+		{"request content past its declared length", []proto{h2c, h2TLS, h3}, caseRequestOverrun},
+		{"response content cut short", protos(), caseResponseCut},
 	} {
 		t.Run(c.rule, func(t *testing.T) {
 			t.Logf("rule: %s, %s", abortsDoc, c.rule)
-			eachPairing(t, protos(), func(t *testing.T, p proto, u upstream) { c.run(t, g, p, u) })
+			eachPairing(t, c.protos, func(t *testing.T, p proto, u upstream) { c.run(t, g, p, u) })
 		})
 	}
 }
@@ -83,7 +87,7 @@ func (g *gateway) openH1(t testing.TB, p proto, req request) *openRequest {
 		leave: c.close,
 		first: func(ctx context.Context) []byte {
 			var err error
-			if resp, err = c.readOne(ctx, req.method()); err != nil {
+			if resp, err = c.readOne(ctx, req.method()); err != nil { //nolint:bodyclose // rest closes it.
 				t.Fatalf("no response: %v", err)
 			}
 			b := make([]byte, len(cutContent))
@@ -189,6 +193,36 @@ func caseRequestCut(t *testing.T, g *gateway, p proto, u upstream) {
 	}
 	if len(rs) != 1 || !rs[0].Truncated {
 		t.Errorf("the origin saw %d requests, the first with %d bytes of content (cut short: %t), want one cut short", len(rs), len(rs[0].Body), rs[0].Truncated)
+	}
+}
+
+// caseRequestOverrun checks that a request whose content goes on past its
+// declared length, in a frame of its own behind every declared byte, reaches
+// the Upstream as one that failed: until its stream ended, it may still prove
+// malformed.
+func caseRequestOverrun(t *testing.T, g *gateway, p proto, u upstream) {
+	id := g.origin.newCase()
+	x := g.openRequest(t, p, request{Method: http.MethodPost, Target: u.path(bOK), Header: withCase(id), Body: []byte("hello")})
+	x.send([]byte("hello"))
+	ctx := guard(t, exchangeGuard)
+	if err := g.origin.waitArrived(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	x.send([]byte("!"))
+	r := x.rest(ctx)
+	ok := r.WasReset && r.Reset == http2.ErrCodeProtocol
+	if !p.isH2() {
+		ok = r.WasReset && r.H3Reset == http3.ErrCodeMessageError
+	}
+	if !ok || r.Status != 0 {
+		t.Errorf("the client got %v, want the reset of a malformed request", r)
+	}
+	rs, err := g.origin.waitRequests(ctx, id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 1 || !rs[0].Truncated {
+		t.Errorf("the origin saw %d requests, the first with content %q (cut short: %t), want one cut short", len(rs), rs[0].Body, rs[0].Truncated)
 	}
 }
 

@@ -20,6 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/qlog"
 	"golang.org/x/net/http2"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
@@ -55,8 +58,9 @@ const (
 )
 
 // streamsBundle renders the Bundle of the event stream cases: the listeners
-// web and secure; the three origin transports as Upstreams h1, h1tls and h2
-// without retries; and the Routes
+// web and secure, the second with http3; the origin transports as Upstreams
+// h1, h1tls, h2, h2c and h3, those the Node under test reaches, without
+// retries; and the Routes
 //
 //   - /copied/<transport>/, whose events no Policy reads;
 //   - /marked/<transport>/ with the Policy mark, whose Plugin of image runs on
@@ -69,7 +73,7 @@ const (
 // percent is limits.maxLongLivedPercent, its default when 0.
 func streamsBundle(o *origin, image string, percent int) []byte {
 	var b strings.Builder
-	b.WriteString(`apiVersion: ruralz/v1alpha1
+	fmt.Fprintf(&b, `apiVersion: ruralz/v1alpha1
 kind: Gateway
 metadata:
   name: streams
@@ -82,7 +86,7 @@ spec:
       port: 8080
     - name: secure
       protocol: https
-      port: 8443
+      port: 8443%s
       tls:
         certificates:
           - name: main
@@ -91,7 +95,7 @@ spec:
   limits:
     maxResponseBodyBytes: 64Ki
     maxChunkBytes: 64Ki
-`)
+`, http3Lines())
 	if percent > 0 {
 		fmt.Fprintf(&b, "    maxLongLivedPercent: %d\n", percent)
 	}
@@ -130,9 +134,8 @@ spec:
 		fmt.Fprintf(&b, "  upstreams:\n    - name: %s\n", u)
 	}
 	for _, u := range upstreams() {
-		tls := ""
-		if u != upH1 {
-			tls = "\n  tls: {}"
+		if !u.served() {
+			continue
 		}
 		fmt.Fprintf(&b, `---
 apiVersion: ruralz/v1alpha1
@@ -146,7 +149,7 @@ spec:
     - address: "%s"
   retries:
     attempts: 0%s
-`, u, originConnectTimeout, o.addr(u), tls)
+`, u, originConnectTimeout, o.addr(u), u.spec())
 		route("copied-"+u.String(), "/copied/"+u.String()+"/", u, "", liveTimeout)
 		route("marked-"+u.String(), "/marked/"+u.String()+"/", u, "mark", liveTimeout)
 	}
@@ -191,22 +194,24 @@ type eventStream struct {
 	status     int
 	header     http.Header
 
-	// h1 or h2 is the connection, on is the HTTP/2 stream, and body the body
-	// of an HTTP/1.1 response.
+	// h1, h2 or h3 is the connection, on the HTTP/2 stream, str the HTTP/3
+	// one, and body the body of an HTTP/1.1 response.
 	h1   *h1Conn
 	h2   *h2Conn
+	h3   *h3Conn
 	on   uint32
+	str  *h3Stream
 	body io.Reader
 	// got holds what arrived and no check took yet, and end why nothing more
 	// does: io.EOF behind a whole response.
 	got []byte
 	end error
-	// goAways are the codes of the GOAWAY frames that arrived.
+	// goAways are the codes of the GOAWAY frames that arrived on HTTP/2.
 	goAways []http2.ErrCode
 }
 
-// errReset ends an HTTP/2 stream the server reset, and errGone one whose
-// connection ended first.
+// errReset ends an HTTP/2 or HTTP/3 stream the server reset, and errGone one
+// whose connection ended first.
 var (
 	errReset = errors.New("the server reset the stream")
 	errGone  = errors.New("the connection ended")
@@ -219,7 +224,8 @@ func (g *gateway) openEvents(ctx context.Context, t testing.TB, p proto, target 
 	t.Helper()
 	s := &eventStream{t: t, g: g, p: p, target: target, id: g.origin.newCase()}
 	req := request{Target: target, Header: withCase(s.id, header...)}
-	if !p.isH2() {
+	switch {
+	case p.isH1():
 		s.h1 = g.dialH1(t, p)
 		s.h1.write(req.h1Bytes(g.addr(p)))
 		resp, err := s.h1.readOne(ctx, req.method())
@@ -231,11 +237,16 @@ func (g *gateway) openEvents(ctx context.Context, t testing.TB, p proto, target 
 		t.Cleanup(func() { s.h1.close(); _ = resp.Body.Close() })
 		s.status, s.header, s.body = resp.StatusCode, resp.Header, resp.Body
 		return s
-	}
-	s.h2 = g.dialH2(t, p)
-	s.on = s.h2.newStream()
-	if err := s.h2.send(ctx, p, s.on, req); err != nil {
-		t.Fatalf("%v: %v", s, err)
+	case p.isH2():
+		s.h2 = g.dialH2(t, p)
+		s.on = s.h2.newStream()
+		if err := s.h2.send(ctx, p, s.on, req); err != nil {
+			t.Fatalf("%v: %v", s, err)
+		}
+	default:
+		s.h3 = g.dialH3(t)
+		s.str = s.h3.mustOpen(ctx)
+		s.str.send(req)
 	}
 	for s.status == 0 && s.end == nil {
 		s.read(ctx)
@@ -251,16 +262,47 @@ func (s *eventStream) String() string { return "GET " + s.target + " over " + s.
 
 // read takes what arrives next.
 func (s *eventStream) read(ctx context.Context) {
-	if s.h1 != nil {
-		if d, ok := ctx.Deadline(); ok {
-			_ = s.h1.c.SetReadDeadline(d)
-		}
-		buf := make([]byte, 32<<10)
-		var n int
-		n, s.end = s.body.Read(buf)
-		s.got = append(s.got, buf[:n]...)
-		return
+	switch {
+	case s.h1 != nil:
+		s.readH1(ctx)
+	case s.h2 != nil:
+		s.readH2(ctx)
+	default:
+		s.readH3(ctx)
 	}
+}
+
+func (s *eventStream) readH1(ctx context.Context) {
+	if d, ok := ctx.Deadline(); ok {
+		_ = s.h1.c.SetReadDeadline(d)
+	}
+	buf := make([]byte, 32<<10)
+	var n int
+	n, s.end = s.body.Read(buf)
+	s.got = append(s.got, buf[:n]...)
+}
+
+func (s *eventStream) readH3(ctx context.Context) {
+	typ, payload, err := s.str.next(ctx)
+	switch {
+	case typ == h3FrameData:
+		// Content cut inside its frame comes with what ended it.
+		s.got = append(s.got, payload...)
+	case typ == h3FrameHeaders && s.status == 0 && err == nil:
+		var fields [][2]string
+		if fields, err = decodeSection(payload); err == nil {
+			s.status, s.header = splitStatus(fields)
+		}
+	}
+	if se, ok := errors.AsType[*quic.StreamError](err); ok && se.Remote {
+		err = fmt.Errorf("%w: %v", errReset, http3.ErrCode(se.ErrorCode))
+	} else if s.h3.qc.Context().Err() != nil && err != nil && !errors.Is(err, io.EOF) {
+		err = errors.Join(errGone, err)
+	}
+	s.end = err
+}
+
+func (s *eventStream) readH2(ctx context.Context) {
 	ev, ok := s.h2.next(ctx)
 	switch {
 	case !ok && errors.Is(ev.Err, context.DeadlineExceeded):
@@ -329,8 +371,8 @@ func (s *eventStream) wantEnd(ctx context.Context, text string) {
 }
 
 // wantCut fails the test unless the client gets text and then an end that no
-// client takes for that of a whole response: RST_STREAM on HTTP/2, a chunked
-// body without its last chunk on HTTP/1.1.
+// client takes for that of a whole response: a chunked body without its last
+// chunk on HTTP/1.1, RST_STREAM on HTTP/2 and RESET_STREAM on HTTP/3.
 func (s *eventStream) wantCut(ctx context.Context, text string) {
 	s.t.Helper()
 	got, want := s.rest(ctx), errReset
@@ -500,7 +542,8 @@ func caseEventsEnded(t *testing.T, g *gateway) {
 // event with RZ-UP-009 follows the last whole event. Where the client got part
 // of an event no other event can follow, so the response is cut; a Policy that
 // reads the events holds that part back, so its client still gets the error
-// event.
+// event. The Upstream breaks off once that part arrived, since the reset of an
+// HTTP/3 stream takes with it what the client did not read yet.
 func caseEventsFailed(t *testing.T, g *gateway) {
 	eachPairing(t, protos(), func(t *testing.T, p proto, u upstream) {
 		ctx := guard(t, exchangeGuard)
@@ -515,10 +558,13 @@ func caseEventsFailed(t *testing.T, g *gateway) {
 			inside := g.openEvents(ctx, t, p, target)
 			inside.send(ctx, "data: one\n\n")
 			inside.want(ctx, mark+"data: one\n\n")
-			inside.feed(ctx, piece{text: "data: ha", cut: true})
+			inside.send(ctx, "data: ha")
 			if mark == "" {
-				inside.wantCut(ctx, "data: ha")
+				inside.want(ctx, "data: ha")
+				inside.feed(ctx, piece{cut: true})
+				inside.wantCut(ctx, "")
 			} else {
+				inside.feed(ctx, piece{cut: true})
 				inside.wantError(ctx, "RZ-UP-009")
 			}
 		}
@@ -550,18 +596,23 @@ func caseEventOverCap(t *testing.T, g *gateway) {
 func (g *gateway) ask(ctx context.Context, t testing.TB, p proto, req request) (answer func() *response) {
 	t.Helper()
 	var read func() *response
-	if p.isH2() {
+	switch {
+	case p.isH1():
+		c := g.dialH1(t, p)
+		t.Cleanup(c.close)
+		c.write(req.h1Bytes(g.addr(p)))
+		read = func() *response { return c.read(ctx, req.method()) }
+	case p.isH2():
 		c := g.dialH2(t, p)
 		id := c.newStream()
 		if err := c.send(ctx, p, id, req); err != nil {
 			t.Fatal(err)
 		}
 		read = func() *response { return c.collect(ctx, id) }
-	} else {
-		c := g.dialH1(t, p)
-		t.Cleanup(c.close)
-		c.write(req.h1Bytes(g.addr(p)))
-		read = func() *response { return c.read(ctx, req.method()) }
+	default:
+		s := g.dialH3(t).mustOpen(ctx)
+		s.send(req)
+		read = func() *response { return s.collect(ctx) }
 	}
 	return func() *response {
 		r := read()
@@ -576,7 +627,7 @@ func (g *gateway) ask(ctx context.Context, t testing.TB, p proto, req request) (
 // ruralz_sse_buffered_total.
 func caseEventsBuffered(t *testing.T, g *gateway) {
 	before := buffered(guard(t, exchangeGuard), t, g)
-	eachProto(t, protos(), func(t *testing.T, p proto) {
+	eachProto(t, servedProtos(), func(t *testing.T, p proto) {
 		ctx := guard(t, exchangeGuard)
 		id := g.origin.newCase()
 		answer := g.ask(ctx, t, p, request{Target: "/gated/" + bEvents, Header: withCase(id)})
@@ -602,7 +653,7 @@ func caseEventsBuffered(t *testing.T, g *gateway) {
 			t.Errorf("the Upstream request of a stream over the cap goes on: %v", err)
 		}
 	})
-	if got, want := buffered(guard(t, exchangeGuard), t, g)-before, 2*len(protos()); got != want {
+	if got, want := buffered(guard(t, exchangeGuard), t, g)-before, 2*len(servedProtos()); got != want {
 		t.Errorf("ruralz_sse_buffered_total rose by %d, want %d, one for each stream", got, want)
 	}
 }
@@ -643,7 +694,7 @@ func TestEventStreamTimeout(t *testing.T) {
 	t.Logf("rule: %s", sseDoc)
 	ctx := guard(t, holdWait)
 	var live []*eventStream
-	for _, p := range protos() {
+	for _, p := range servedProtos() {
 		for route, mark := range map[string]string{"copied": "", "marked": eventMark} {
 			s := g.openEvents(ctx, t, p, "/brief/"+route+"/"+bEvents)
 			s.send(ctx, "data: one\n\n")
@@ -660,7 +711,7 @@ func TestEventStreamTimeout(t *testing.T) {
 	}
 
 	gated := map[proto]func() *response{}
-	for _, p := range protos() {
+	for _, p := range servedProtos() {
 		id := g.origin.newCase()
 		gated[p] = g.ask(ctx, t, p, request{Target: "/gated/" + bEvents, Header: withCase(id)})
 		if err := g.origin.send(ctx, id, piece{text: "data: one\n\n"}); err != nil {
@@ -689,8 +740,10 @@ func TestEventStreamTimeout(t *testing.T) {
 // for it is cut off a write window after it began
 // (docs/architecture/03-data-plane.md "Bounded resources"), long before the
 // Route timeout, and its Upstream request ends. On HTTP/2 the client leaves its
-// stream window at 0, so the first event waits; on HTTP/1.1 it stops reading a
-// stream larger than the buffers in between. The window runs on the Node clock.
+// stream window at 0, so the first event waits; on HTTP/3, where the header
+// section counts against the window, it gives credit for that and for some of
+// the events; on HTTP/1.1 it stops reading a stream larger than the buffers in
+// between. The window runs on the Node clock.
 func TestEventStreamStall(t *testing.T) {
 	t.Parallel()
 	needsTestClock(t)
@@ -734,6 +787,36 @@ func TestEventStreamStall(t *testing.T) {
 				}
 			})
 		}
+	}
+	for _, route := range []string{"copied", "marked"} {
+		t.Run(h3.String()+"/"+route, func(t *testing.T) {
+			ctx := guard(t, deadlineWait)
+			const credit = 4 << 10
+			c, kase := g.dialH3(t, h3Options{Window: credit}), g.origin.newCase()
+			s := c.mustOpen(ctx)
+			s.send(request{Target: "/" + route + "/h1/" + bEvents, Header: withCase(kase)})
+			if typ, payload, err := s.next(ctx); err != nil || typ != h3FrameHeaders || len(payload) > credit/2 {
+				t.Fatalf("the stream begins with a frame of type %#x and %d bytes (%v), want its header section", typ, len(payload), err)
+			}
+			// Twice the credit, in events short enough for the Plugin of mark.
+			event := "data: " + strings.Repeat("x", 120) + "\n\n"
+			if err := g.origin.send(ctx, kase, piece{text: strings.Repeat(event, 2*credit/len(event))}); err != nil {
+				t.Fatal(err)
+			}
+			// The clock stands still until the write waits: the Policy that
+			// reads the events has a deadline on it too.
+			if _, err := c.log.waitFrame(ctx, blockedOn(s)); err != nil {
+				t.Fatalf("the Node never ran out of credit: %v", err)
+			}
+			stalled(ctx, t, kase)
+			f, err := c.log.waitFrame(ctx, resetOf(s))
+			if err != nil {
+				t.Fatalf("no RESET_STREAM for a stalled stream: %v", err)
+			}
+			if code := http3.ErrCode(f.Frame.(qlog.ResetStreamFrame).ErrorCode); code != http3.ErrCodeInternalError {
+				t.Errorf("the stalled stream was reset with %v, want H3_INTERNAL_ERROR", code)
+			}
+		})
 	}
 	for _, p := range h1Protos() {
 		t.Run(p.String(), func(t *testing.T) {
@@ -817,9 +900,10 @@ var goodbyeHint = regexp.MustCompile(`^retry: ([1-9][0-9]{3}|10000)\n\n$`)
 // defaults"): they go on through the accept window, and within the jitter
 // window each ends as a whole response with a retry hint, whether a Policy
 // reads it or not, its Upstream request with it; the server closes the
-// connection, an HTTP/2 one with one GOAWAY NO_ERROR. The Node exits 0. The
-// Drain runs on the Node clock, which the case moves to the end of the jitter
-// window at once and holds there, before the Drain deadline.
+// connection, an HTTP/2 one with one GOAWAY NO_ERROR and an HTTP/3 one with
+// one GOAWAY and H3_NO_ERROR. The Node exits 0. The Drain runs on the Node
+// clock, which the case moves to the end of the jitter window at once and
+// holds there, before the Drain deadline.
 func TestEventStreamDrain(t *testing.T) {
 	t.Parallel()
 	needsTestClock(t)
@@ -827,7 +911,7 @@ func TestEventStreamDrain(t *testing.T) {
 	t.Logf("rule: %s, %s", sseDoc, drainDoc)
 	ctx := guard(t, deadlineWait)
 	streams := map[*eventStream]string{}
-	for _, p := range protos() {
+	for _, p := range servedProtos() {
 		for route, mark := range map[string]string{"copied/h1": "", "marked/h2": eventMark} {
 			s := g.openEvents(ctx, t, p, "/"+route+"/"+bEvents)
 			s.wantEventHead()
@@ -842,11 +926,19 @@ func TestEventStreamDrain(t *testing.T) {
 		s.send(ctx, "data: draining\n\n")
 		s.want(ctx, mark+"data: draining\n\n")
 	}
+	// Every client reads its stream as it arrives: one that comes late to an
+	// HTTP/3 stream may find its connection closed.
+	rests := map[*eventStream]chan string{}
+	for s := range streams {
+		ch := make(chan string, 1)
+		rests[s] = ch
+		go func() { ch <- s.rest(ctx) }()
+	}
 	if err := g.top.Advance(ctx, shardsDown); err != nil {
 		t.Fatal(err)
 	}
-	for s := range streams {
-		if got := s.rest(ctx); !goodbyeHint.MatchString(got) || !errors.Is(s.end, io.EOF) {
+	for s, rest := range rests {
+		if got := <-rest; !goodbyeHint.MatchString(got) || !errors.Is(s.end, io.EOF) {
 			t.Errorf("%v: the stream ends with %q (%v), want a retry hint and the end of a whole response", s, got, s.end)
 		}
 		s.wantGone(ctx)
@@ -862,12 +954,22 @@ func TestEventStreamDrain(t *testing.T) {
 }
 
 // wantClosed fails the test unless the server closes the connection of the
-// ended stream, on HTTP/2 after one GOAWAY NO_ERROR.
+// ended stream, on HTTP/2 after one GOAWAY NO_ERROR and on HTTP/3, with
+// H3_NO_ERROR, after one GOAWAY.
 func (s *eventStream) wantClosed(ctx context.Context) {
 	s.t.Helper()
-	if s.h1 != nil {
+	switch {
+	case s.h1 != nil:
 		if !s.h1.waitClosed(exchangeGuard) {
 			s.t.Errorf("%v: the connection stays open", s)
+		}
+		return
+	case s.h3 != nil:
+		if code, err := s.h3.waitEnd(ctx); err != nil || code != http3.ErrCodeNoError {
+			s.t.Errorf("%v: the connection ended with %v, %v, want H3_NO_ERROR", s, code, err)
+		}
+		if ids, _ := s.h3.waitGoAway(ctx); len(ids) != 1 {
+			s.t.Errorf("%v: GOAWAY frames %v, want one", s, ids)
 		}
 		return
 	}

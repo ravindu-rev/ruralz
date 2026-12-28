@@ -83,6 +83,19 @@ func (u upstream) httpVersion() string {
 // isTLS reports an Upstream with tls.
 func (u upstream) isTLS() bool { return u == upH1TLS || u == upH2 || u == upH3 || u == upBlackhole }
 
+// spec returns the lines of an Upstream's spec that choose u, each behind a
+// line end, none for the default transport.
+func (u upstream) spec() string {
+	var lines string
+	if v := u.httpVersion(); v != "" {
+		lines += "\n  httpVersion: " + v
+	}
+	if u.isTLS() {
+		lines += "\n  tls: {}"
+	}
+	return lines
+}
+
 // served reports whether the Node under test reaches u: a release build
 // refuses an httpVersion before the HTTP/3 track exits.
 func (u upstream) served() bool { return u.httpVersion() == "" || servesHTTP3() }
@@ -390,17 +403,26 @@ func (o *origin) only(t testing.TB, id string) seen {
 // waitRequests waits until the origin saw n requests of case id, or ctx
 // ends.
 func (o *origin) waitRequests(ctx context.Context, id string, n int) ([]seen, error) {
+	var rs []seen
+	if err := o.wait(ctx, func() bool { rs = append([]seen(nil), o.seen[id]...); return len(rs) >= n }); err != nil {
+		return rs, fmt.Errorf("the origin saw %d requests of %s, want %d: %w", len(rs), id, n, err)
+	}
+	return rs, nil
+}
+
+// wait waits until ok, called with the recorder locked, holds, or ctx ends.
+func (o *origin) wait(ctx context.Context, ok func() bool) error {
 	for {
 		o.mu.Lock()
-		rs, ch := append([]seen(nil), o.seen[id]...), o.changed
+		done, ch := ok(), o.changed
 		o.mu.Unlock()
-		if len(rs) >= n {
-			return rs, nil
+		if done {
+			return nil
 		}
 		select {
 		case <-ch:
 		case <-ctx.Done():
-			return rs, fmt.Errorf("the origin saw %d requests of %s, want %d: %w", len(rs), id, n, ctx.Err())
+			return ctx.Err()
 		}
 	}
 }
@@ -499,19 +521,20 @@ func (o *origin) maxHeld(id string) int {
 // waitHeld waits until exactly n requests of case id are under way, or ctx
 // ends.
 func (o *origin) waitHeld(ctx context.Context, id string, n int) error {
-	for {
-		o.mu.Lock()
-		held, ch := o.held[id], o.changed
-		o.mu.Unlock()
-		if held == n {
-			return nil
-		}
-		select {
-		case <-ch:
-		case <-ctx.Done():
-			return fmt.Errorf("%d requests of %s under way, want %d: %w", held, id, n, ctx.Err())
-		}
+	var held int
+	if err := o.wait(ctx, func() bool { held = o.held[id]; return held == n }); err != nil {
+		return fmt.Errorf("%d requests of %s under way, want %d: %w", held, id, n, err)
 	}
+	return nil
+}
+
+// waitArrived waits until a request of case id reached the origin, which may
+// have answered it since, or ctx ends.
+func (o *origin) waitArrived(ctx context.Context, id string) error {
+	if err := o.wait(ctx, func() bool { return o.peak[id] > 0 }); err != nil {
+		return fmt.Errorf("no request of %s reached the origin: %w", id, err)
+	}
+	return nil
 }
 
 // signalLocked wakes the waiters of the recorder; the caller holds mu.

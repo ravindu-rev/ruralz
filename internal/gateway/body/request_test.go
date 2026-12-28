@@ -341,6 +341,86 @@ func TestStreamedBroken(t *testing.T) {
 	gated.Reset()
 }
 
+// sizedReader returns one piece of content for each Read, an empty piece as
+// (0, nil), then err; ended is set once a Read returned that.
+type sizedReader struct {
+	pieces []string
+	err    error
+	ended  bool
+}
+
+func (r *sizedReader) Read(p []byte) (int, error) {
+	if len(r.pieces) == 0 {
+		r.ended = true
+		return 0, r.err
+	}
+	n := copy(p, r.pieces[0])
+	if r.pieces[0] = r.pieces[0][n:]; r.pieces[0] == "" {
+		r.pieces = r.pieces[1:]
+	}
+	return n, nil
+}
+
+// TestStreamedDeclaredEnd: the last of a declared length comes only once the
+// client stream ended there. One that fails there, as net/http's does for
+// HTTP/2 content past its Content-Length, or that goes on, gives an error in
+// its place, so no Upstream gets a malformed request as a whole one.
+func TestStreamedDeclaredEnd(t *testing.T) {
+	excess := errors.New("sender tried to send more than declared Content-Length of 5 bytes")
+	for _, tt := range []struct {
+		name     string
+		pieces   []string
+		end      error
+		declared int64
+		limit    int64
+		want     string
+		err      error
+		broken   bool
+	}{
+		{"ends there", []string{"he", "llo"}, io.EOF, 5, 64, "hello", nil, false},
+		{"ends there at the limit", []string{"hello"}, io.EOF, 5, 5, "hello", nil, false},
+		{"ends there after empty reads", []string{"hello", "", ""}, io.EOF, 5, 64, "hello", nil, false},
+		{"fails there", []string{"he", "llo"}, excess, 5, 64, "he", excess, true},
+		{"fails there in one piece", []string{"hello"}, excess, 5, 64, "", excess, true},
+		{"fails there after empty reads", []string{"he", "llo", ""}, excess, 5, 64, "he", excess, true},
+		{"goes on", []string{"he", "llo", "!"}, io.EOF, 5, 64, "he", errLonger, true},
+		{"ends short", []string{"he"}, io.ErrUnexpectedEOF, 5, 64, "he", io.ErrUnexpectedEOF, true},
+		{"declares no length", []string{"he", "llo"}, excess, -1, 64, "hello", excess, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src := &sizedReader{pieces: tt.pieces, err: tt.end}
+			var q Request
+			q.SetStream(src, tt.declared, tt.limit)
+			defer q.Reset()
+			rc, err := q.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []byte
+			for b := make([]byte, 16); err == nil; {
+				var n int
+				n, err = rc.Read(b)
+				got = append(got, b[:n]...)
+				if int64(len(got)) == tt.declared && !src.ended {
+					t.Error("the last of the declared length came before the client stream ended")
+				}
+			}
+			if errors.Is(err, io.EOF) {
+				err = nil
+			}
+			if string(got) != tt.want || !errors.Is(err, tt.err) {
+				t.Errorf("read %q, %v, want %q, %v", got, err, tt.want, tt.err)
+			}
+			if q.Broken() != tt.broken || q.Exceeded() || q.BytesRead() != int64(len(got)) {
+				t.Errorf("Broken %v Exceeded %v BytesRead %d, want %v, false and %d", q.Broken(), q.Exceeded(), q.BytesRead(), tt.broken, len(got))
+			}
+			if n, err := rc.Read(make([]byte, 4)); n != 0 || err == nil {
+				t.Errorf("a Read past the end = %d, %v, want an error", n, err)
+			}
+		})
+	}
+}
+
 // TestStreamedEmpty: a stream of unknown length that turns out empty
 // stays replayable and later Opens return http.NoBody.
 func TestStreamedEmpty(t *testing.T) {

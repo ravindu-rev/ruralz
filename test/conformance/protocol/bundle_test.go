@@ -247,13 +247,6 @@ spec:
 		if !u.served() {
 			continue
 		}
-		transport := ""
-		if v := u.httpVersion(); v != "" {
-			transport += "\n  httpVersion: " + v
-		}
-		if u.isTLS() {
-			transport += "\n  tls: {}"
-		}
 		fmt.Fprintf(&b, `---
 apiVersion: ruralz/v1alpha1
 kind: Upstream
@@ -266,7 +259,7 @@ spec:
     - address: "%s"
   retries:
     attempts: 0%s
-`, u, originConnectTimeout, o.addr(u), transport)
+`, u, originConnectTimeout, o.addr(u), u.spec())
 		fmt.Fprintf(&b, `---
 apiVersion: ruralz/v1alpha1
 kind: Route
