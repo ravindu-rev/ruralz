@@ -91,6 +91,8 @@ type Request struct {
 	hreq     *http.Request
 	internal func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
 	made     bool
+	// authorized is set when hreq came with Authorization.
+	authorized bool
 
 	route  *snapshot.Route
 	budget statestore.RequestBudget
@@ -190,6 +192,7 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	x.src, x.tls, x.stripe, x.limits = s.Source, s.TLS, s.Stripe, s.Limits
 	x.internal, x.made = s.Internal, s.Made
 	x.hdr = r.Header
+	x.authorized = len(x.hdr["Authorization"]) > 0
 	if x.hdr == nil {
 		x.hdr = http.Header{}
 		r.Header = x.hdr
@@ -355,13 +358,14 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 
 // received returns the client request as it arrived (filter.Received):
 // the Host it named, its raw query before any Policy rewrote it, its
-// declared body length and whether the Node made it for a Filter.
+// declared body length, whether the Node made it for a Filter and whether it
+// carried Authorization.
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
 		return filter.Received{}
 	}
-	out := filter.Received{Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made}
+	out := filter.Received{Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made, Authorized: x.authorized}
 	if r.URL != nil {
 		out.RawQuery = r.URL.RawQuery
 	}

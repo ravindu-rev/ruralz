@@ -43,16 +43,18 @@ func cachePolicy(x *Request) (size, budget *counterFake) {
 func TestReceived(t *testing.T) {
 	// Received is the client request as it arrived: the Host it named,
 	// port included, its raw query even after a Policy rewrote the query,
-	// and its declared body length, -1 for a body of unknown length; a
-	// leg view sees the same.
+	// its declared body length, -1 for a body of unknown length, and
+	// whether it carried Authorization, even after a Policy removed the
+	// field; a leg view sees the same.
 	f := newFixture(t)
-	r := serverRequest(http.MethodPost, "/v1/items?b=2&a=%41", `{"x":1}`, nil)
+	r := serverRequest(http.MethodPost, "/v1/items?b=2&a=%41", `{"x":1}`, http.Header{"Authorization": {"Bearer t"}})
 	r.Host = "API.example.com:8443"
 	x := f.routed(r, testRoute("r", snapshot.BodyNeeds{}))
 	defer f.pool.Put(x)
 	x.Enter(testPolicy("tr", 0, phase.ClassTransform, phase.ScopeRoute, 0), phase.OnRequestBody, nil)
 	x.Exchange().Message().SetRawQuery("rewritten=1")
-	want := filter.Received{Authority: "API.example.com:8443", RawQuery: "b=2&a=%41", ContentLength: 7}
+	x.Exchange().Header().Del("Authorization")
+	want := filter.Received{Authority: "API.example.com:8443", RawQuery: "b=2&a=%41", ContentLength: 7, Authorized: true}
 	if got := x.Exchange().Received(); got != want {
 		t.Fatalf("Received() = %+v, want %+v", got, want)
 	}
@@ -65,8 +67,9 @@ func TestReceived(t *testing.T) {
 	chunked.ContentLength, chunked.Body = -1, io.NopCloser(strings.NewReader("x"))
 	y := f.begin(chunked)
 	defer f.pool.Put(y)
-	if got := y.Exchange().Received(); got.ContentLength != -1 || got.Internal {
-		t.Fatalf("Received() of a chunked body = %+v, want the length -1 and no internal request", got)
+	y.Exchange().Header().Set("Authorization", "Bearer of-the-node")
+	if got := y.Exchange().Received(); got.ContentLength != -1 || got.Internal || got.Authorized {
+		t.Fatalf("Received() of a chunked body = %+v, want the length -1, no internal request and no Authorization", got)
 	}
 }
 
