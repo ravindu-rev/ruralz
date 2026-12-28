@@ -19,7 +19,8 @@ import (
 const readBuffer = 4 << 10
 
 // bufferSize is the size of a buffer: the room for a header, a piece of a
-// message, and for what compression adds to one that does not get smaller.
+// message, and for what compression adds to one that does not get smaller. A
+// deflater has as much.
 const bufferSize = 40 << 10
 
 // buffer is the memory a piece of a message is framed in.
@@ -108,20 +109,22 @@ func (e *Engine) giveBack(b *bufio.Reader) {
 }
 
 // inflater returns an inflater of the compressed message with the payload r,
-// for the pool inflaters to take back.
+// for the pool inflaters to take back. Its caller has reserved it (inflating).
 func (e *Engine) inflater(r io.Reader) *inflater {
 	f, _ := e.inflaters.Get().(*inflater)
 	f.reset(r)
 	return f
 }
 
-// deflate appends b, a piece of a message, its last one or not, to out,
-// compressed in a window of 1<<window bytes, and returns it.
-func (e *Engine) deflate(out, b []byte, window int, last bool) []byte {
+// deflate compresses, in a window of 1<<window bytes, the piece of a message, its
+// last one or not, that follows the first headerSize bytes of b, a buffer, and
+// returns b with what it comes to in its place. So a hop has one buffer for a piece,
+// however long its peer takes to read it.
+func (e *Engine) deflate(b []byte, window int, last bool) []byte {
 	d := <-e.deflaters
 	defer func() { e.deflaters <- d }()
 	if d == nil {
 		d = newDeflater()
 	}
-	return d.piece(out, b, window, last)
+	return append(b[:headerSize], d.piece(b[headerSize:], window, last)...)
 }

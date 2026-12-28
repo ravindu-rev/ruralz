@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -363,7 +364,7 @@ type strict struct {
 var errForbidden = errors.New("forbidden by now")
 
 // Cacheable implements snapshot.Cacheable.
-func (*strict) Cacheable(*http.Request) bool { return true }
+func (*strict) Cacheable(*http.Request, jsonval.Budget) bool { return true }
 
 // Recheck implements snapshot.Cacheable.
 func (d *strict) Recheck(_ context.Context, x filter.Exchange) error {

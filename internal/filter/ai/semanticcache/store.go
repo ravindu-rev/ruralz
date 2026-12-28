@@ -80,7 +80,11 @@ func (flt *Filter) give(x filter.Exchange, st *state) (skip int, err error) {
 		f, _ := call.Format()
 		f.Stream, f.Array, f.HideUsage = true, false, false
 		_, err = f.Replay(doc, replayOptions(calls), func(n int64) error { return st.take(x, n) })
-		st.keep(x, 0)
+		st.keep(x, vectorSize(len(st.entry.store.Vector)))
+	}
+	if err == nil {
+		// Until the queue has the entry, whose memory it counts by itself.
+		err = st.take(x, jsonval.AllocSize(int64(len(doc)), false))
 	}
 	if err != nil {
 		return unmade(err), err

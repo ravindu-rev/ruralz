@@ -18,6 +18,7 @@ import (
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -561,7 +562,8 @@ func TestMemory(t *testing.T) {
 }
 
 // TestCacheable checks which requests the Response Cache is for: a GET that names its
-// document by a hash.
+// document by a hash. What the answer takes is reserved for that long, and a request
+// that there is no room for is none for the cache.
 func TestCacheable(t *testing.T) {
 	const document = "query{a}"
 	p, _ := newNode(t, 1<<20).passThrough()
@@ -581,8 +583,18 @@ func TestCacheable(t *testing.T) {
 		{"a HEAD with a hash", head, false},
 		{"a POST with a hash", post(`{"query":` + quoted(document) + `,"extensions":` + persisted(document) + `}`), false},
 	} {
-		if got := p.Cacheable(tt.r); got != tt.want {
+		l := &allocs.Ledger{Refusal: filter.ErrBudget}
+		if got := p.Cacheable(tt.r, l); got != tt.want {
 			t.Errorf("%s: Cacheable = %t, want %t", tt.name, got, tt.want)
+		}
+		if asked := tt.r.Method == http.MethodGet && tt.r.URL.RawQuery != ""; (l.Peak > 0) != asked || l.Reserved != 0 {
+			t.Errorf("%s: %d bytes are reserved at most and %d at the end", tt.name, l.Peak, l.Reserved)
+		}
+		for after := 1; after < l.Calls; after++ {
+			none := &allocs.Ledger{After: after, Refusal: filter.ErrBudget}
+			if p.Cacheable(tt.r, none) || none.Reserved != 0 {
+				t.Errorf("%s: Cacheable with room for %d reservations of %d, and %d bytes are left", tt.name, after, l.Calls, none.Reserved)
+			}
 		}
 	}
 }

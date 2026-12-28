@@ -5,12 +5,14 @@ package message
 
 import (
 	"bytes"
+	"errors"
 	"unicode/utf8"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // The places of a tree that are no node of a field.
@@ -52,7 +54,7 @@ type tree struct {
 	values []value
 	data   []byte
 	// index finds the children once there are many.
-	index map[edge]int32
+	index table[edge, int32]
 }
 
 // first returns the first child of a node.
@@ -71,8 +73,8 @@ func (t *tree) child(parent int32, f *descriptor.Field) int32 {
 	if t == nil || parent == none {
 		return none
 	}
-	if t.index != nil {
-		if i, ok := t.index[edge{parent, position32(f.Index())}]; ok {
+	if t.index.at != nil {
+		if i, ok := t.index.at[edge{parent, position32(f.Index())}]; ok {
 			return i
 		}
 		return none
@@ -91,8 +93,8 @@ func (t *tree) rival(m *descriptor.Message, parent int32, f *descriptor.Field) i
 	if f.Oneof() < 0 {
 		return none
 	}
-	if t.index != nil {
-		if i, ok := t.index[edge{parent, position32(m.Len() + f.Oneof())}]; ok {
+	if t.index.at != nil {
+		if i, ok := t.index.at[edge{parent, position32(m.Len() + f.Oneof())}]; ok {
 			return i
 		}
 		return none
@@ -122,13 +124,15 @@ func (t *tree) bytes(i int32) []byte {
 // oneof, are an error, but for a field of the path that the body has again
 // with the same value.
 //
-// Bind the path first, then add the query, and then append the message. After
+// Bind the path first, then add the query, and then write the message. After
 // an error of Bind or Add there is no message, and every method returns that
 // error again.
 type Builder struct {
 	conversion
 	shape *Shape
 	tree  tree
+	// values has the data of the tree.
+	values jsonval.Buffer
 	// added is how many parameters of the query were added, and err the error
 	// that ended the message.
 	added int
@@ -138,11 +142,34 @@ type Builder struct {
 // NewBuilder returns a Builder of the message of a request of shape s. The
 // message, with what the Builder holds of the path and the query and what
 // reading the body holds, has at most limit bytes, or the error is [TooLarge].
-func (c *Codec) NewBuilder(s *Shape, limit int) *Builder {
-	b := &Builder{conversion: newConversion(c, nil, limit), shape: s}
-	b.tree.nodes = append(make([]node, 0, 8), node{child: none, last: none, next: none, from: none, to: none})
-	return b
+// The memory of the Builder is reserved in b, whose error is one of the Builder
+// too, until its Drop.
+func (c *Codec) NewBuilder(b jsonval.Budget, s *Shape, limit int) *Builder {
+	n := &Builder{shape: s}
+	n.values.Reset(b, 0)
+	n.conversion = newConversion(c, &n.values, limit)
+	const nodes = 8
+	if !n.take(jsonval.ListSize[Builder](1) + jsonval.ListSize[node](nodes)) {
+		n.err = n.tooLarge(-1)
+		return n
+	}
+	n.tree.nodes = append(make([]node, 0, nodes), node{child: none, last: none, next: none, from: none, to: none})
+	return n
 }
+
+// Drop gives back what is reserved for the Builder, which is done.
+func (b *Builder) Drop() {
+	if b.out == nil {
+		return
+	}
+	reserved := b.reserved
+	b.conversion, b.tree, b.err = conversion{}, tree{}, errDropped
+	b.values.Release(reserved)
+	b.values.Drop()
+}
+
+// errDropped is the error of a Builder after its Drop.
+var errDropped = errors.New("message: the Builder was dropped")
 
 // Bind sets the field that path i of the shape leads to, to the value that the
 // path of the request has for it: text, decoded.
@@ -273,13 +300,16 @@ func (b *Builder) leaf(m *descriptor.Message, parent int32, f *descriptor.Field,
 	case !f.Repeated():
 		return b.fail(Mismatch, -1, "is set twice")
 	}
-	start := len(b.out)
+	start := b.size()
 	if err := b.text(f, text); err != nil {
 		return err
 	}
+	if b.out.Err() != nil {
+		return b.tooLarge(-1)
+	}
 	var ok bool
-	v := value{span: span{position(start), position(len(b.out))}, next: none}
-	if b.tree.values, ok = push(&b.conversion, b.tree.values, v); !ok {
+	v := value{span: span{position(start), position(b.size())}, next: none}
+	if b.tree.values, ok = push(&b.conversion, b.tree.values, v, alone); !ok {
 		return b.tooLarge(-1)
 	}
 	at := position32(len(b.tree.values) - 1)
@@ -300,7 +330,7 @@ func (b *Builder) set(m *descriptor.Message, parent int32, f *descriptor.Field, 
 		return none, b.fail(Mismatch, -1, "is the second field of oneof "+descriptor.Quote(m.Oneof(f.Oneof()))+", which holds one")
 	}
 	var ok bool
-	if t.nodes, ok = push(&b.conversion, t.nodes, node{field: f, child: none, last: none, next: none, from: none, to: none, path: path}); !ok {
+	if t.nodes, ok = push(&b.conversion, t.nodes, node{field: f, child: none, last: none, next: none, from: none, to: none, path: path}, alone); !ok {
 		return none, b.tooLarge(-1)
 	}
 	i := position32(len(t.nodes) - 1)
@@ -322,20 +352,19 @@ func (b *Builder) find(m *descriptor.Message, parent, i int32) error {
 	}
 	note := func(m *descriptor.Message, parent, i int32) {
 		f := t.nodes[i].field
-		t.index[edge{parent, position32(f.Index())}] = i
+		t.index.set(&b.conversion, edge{parent, position32(f.Index())}, i)
 		if f.Oneof() >= 0 {
-			t.index[edge{parent, position32(m.Len() + f.Oneof())}] = i
+			t.index.set(&b.conversion, edge{parent, position32(m.Len() + f.Oneof())}, i)
 		}
 	}
 	// An entry of the map takes some 40 bytes with what the map keeps free.
 	if !charge[[5]uint64](&b.conversion, 2) {
 		return b.tooLarge(-1)
 	}
-	if t.index != nil {
+	if t.index.at != nil {
 		note(m, parent, i)
-		return nil
+		return b.out.Err()
 	}
-	t.index = make(map[edge]int32, 2*linear)
 	var all func(m *descriptor.Message, parent int32)
 	all = func(m *descriptor.Message, parent int32) {
 		for i := t.nodes[parent].child; i != none; i = t.nodes[i].next {
@@ -344,7 +373,7 @@ func (b *Builder) find(m *descriptor.Message, parent, i int32) error {
 		}
 	}
 	all(b.shape.message, root)
-	return nil
+	return b.out.Err()
 }
 
 // text appends the value of f that a parameter has as s: a number or a
@@ -364,28 +393,31 @@ func (b *Builder) text(f *descriptor.Field, s []byte) error {
 	case protoreflect.BoolKind:
 		switch string(s) {
 		case "true", "false":
-			b.out = protowire.AppendVarint(b.out, protowire.EncodeBool(string(s) == "true"))
+			b.varint(protowire.EncodeBool(string(s) == "true"))
 			return nil
 		default:
 			return b.fail(Mismatch, -1, "is neither true nor false")
 		}
 	case protoreflect.EnumKind:
 		if n, ok := f.Enum().ValueNumber(s); ok {
-			b.out = appendNumber(b.out, k, signed(n))
+			b.number(k, signed(n))
 			return nil
 		}
 	case protoreflect.MessageKind, protoreflect.GroupKind:
 		return b.whole(f.Message(), s)
 	default:
 	}
-	v, problem := numberOf(s, k)
+	v, problem, err := b.numberOf(s, k)
+	if err != nil {
+		return err
+	}
 	if problem != "" {
 		if k == protoreflect.EnumKind {
 			problem = "is neither the name of a value of enum " + descriptor.Quote(f.Enum().Name()) + " nor a number"
 		}
 		return b.fail(Mismatch, -1, problem)
 	}
-	b.out = appendNumber(b.out, k, v)
+	b.number(k, v)
 	return nil
 }
 
@@ -396,14 +428,14 @@ func (b *Builder) whole(m *descriptor.Message, s []byte) error {
 		return b.own(m, s, -1)
 	}
 	f := m.ByNumber(1)
-	start := len(b.out)
+	start := b.size()
 	b.tag(f)
-	value := len(b.out)
+	value := b.size()
 	if err := b.text(f, s); err != nil {
 		return err
 	}
-	if zeroValue(f, b.out[value:]) {
-		b.out = b.out[:start]
+	if zeroValue(f, b.out.Bytes()[value:]) {
+		b.cut(start)
 	}
 	return nil
 }
@@ -425,37 +457,43 @@ func zeroValue(f *descriptor.Field, v []byte) bool {
 	}
 }
 
-// Append appends the message without a body to dst.
-func (b *Builder) Append(dst []byte) ([]byte, error) {
+// Write writes the message without a body to to. After an error to has a part of
+// it.
+func (b *Builder) Write(to *jsonval.Buffer) error { return b.WriteJSON(to, nil) }
+
+// WriteJSON writes the message whose body is the JSON text to to, as [Builder.Write]
+// does. An empty text is no body.
+func (b *Builder) WriteJSON(to *jsonval.Buffer, text []byte) error {
+	var r reader
+	defer r.free()
+	err := b.reader(&r, to, text)
+	switch {
+	case err != nil:
+	case len(text) == 0:
+		err = r.finish(b.shape.message, 0, root)
+	default:
+		err = r.body(b.shape.message, b.shape.body)
+	}
+	if err != nil {
+		return err
+	}
+	return to.Err()
+}
+
+// reader makes r, which is zero, the reader that finishes the message with the body text.
+func (b *Builder) reader(r *reader, to *jsonval.Buffer, text []byte) error {
 	if b.err != nil {
-		return dst, b.err
+		return b.err
 	}
-	r := b.reader(dst, nil)
-	if err := r.finish(b.shape.message, 0, root); err != nil {
-		return dst, err
+	r.reset(b.codec, to, text, b.limit, Refuse)
+	n := len(b.tree.nodes)
+	if !r.take(jsonval.ListSize[bool](n)) {
+		return r.tooLarge(-1)
 	}
-	return r.out, nil
-}
-
-// AppendJSON appends the message whose body is the JSON text to dst. An empty
-// text is no body.
-func (b *Builder) AppendJSON(dst, text []byte) ([]byte, error) {
-	if len(text) == 0 || b.err != nil {
-		return b.Append(dst)
-	}
-	r := b.reader(dst, text)
-	if err := r.body(b.shape.message, b.shape.body); err != nil {
-		return dst, err
-	}
-	return r.out, nil
-}
-
-// reader returns the reader that finishes the message.
-func (b *Builder) reader(dst, text []byte) *reader {
-	r := &reader{conversion: newConversion(b.codec, dst, b.limit), text: text, tree: &b.tree, done: make([]bool, len(b.tree.nodes))}
-	b.tree.data = b.out
-	r.beside = b.beside + cap(b.out) + len(r.done)
-	return r
+	b.tree.data = b.out.Bytes()
+	r.tree, r.done = &b.tree, make([]bool, n)
+	r.beside = b.beside + b.size() + n
+	return nil
 }
 
 // graft appends the records of node i of the tree, which the JSON text does not
@@ -470,7 +508,7 @@ func (r *reader) graft(i int32) error {
 			if err := r.finish(f.Message(), len(r.seen), i); err != nil {
 				return err
 			}
-			r.out = protowire.AppendTag(r.out, protowire.Number(f.Number()), protowire.EndGroupType)
+			r.key(protowire.Number(f.Number()), protowire.EndGroupType)
 		} else {
 			start := r.begin()
 			if err := r.finish(f.Message(), len(r.seen), i); err != nil {
@@ -486,8 +524,8 @@ func (r *reader) graft(i int32) error {
 		for v := n.from; v != none; v = r.tree.values[v].next {
 			size += int(r.tree.values[v].end - r.tree.values[v].start)
 		}
-		r.out = protowire.AppendTag(r.out, protowire.Number(f.Number()), protowire.BytesType)
-		r.out = protowire.AppendVarint(r.out, uint64(size))
+		r.key(protowire.Number(f.Number()), protowire.BytesType)
+		r.varint(uint64(size))
 	}
 	for v := n.from; v != none; v = r.tree.values[v].next {
 		s := r.tree.values[v].span
@@ -505,8 +543,8 @@ func (r *reader) value(f *descriptor.Field, v []byte) error {
 	case f.IsMessage():
 		r.tag(f)
 		if f.Kind() == protoreflect.GroupKind {
-			r.out = append(r.out, v...)
-			r.out = protowire.AppendTag(r.out, protowire.Number(f.Number()), protowire.EndGroupType)
+			r.out.Append(v)
+			r.key(protowire.Number(f.Number()), protowire.EndGroupType)
 			return r.check(-1)
 		}
 		return r.data(v, -1)
@@ -518,6 +556,6 @@ func (r *reader) value(f *descriptor.Field, v []byte) error {
 	if !r.room(len(v)) {
 		return r.tooLarge(-1)
 	}
-	r.out = append(r.out, v...)
-	return nil
+	r.out.Append(v)
+	return r.out.Err()
 }

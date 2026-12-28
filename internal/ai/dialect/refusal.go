@@ -4,10 +4,7 @@
 package dialect
 
 import (
-	"errors"
-
 	"github.com/ravindu-rev/ruralz/internal/errcode"
-	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // codeInvalid is the code of every request the decoder, the editor and the
@@ -64,7 +61,7 @@ func Refuse(field, reason string) error { return refuse(field, reason) }
 // its cost budget is no refusal: the error matches jsonval.ErrTooLarge, and
 // the caller answers it as any body that is too large.
 func refuseBody(err error) error {
-	if errors.Is(err, jsonval.ErrTooLarge) {
+	if spent(err) {
 		return err
 	}
 	return &Refusal{Reason: "is not strict JSON", Err: err}

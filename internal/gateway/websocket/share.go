@@ -11,7 +11,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 )
 
 // RetireTimeout is how long the shared connections of a Route have to end once its
@@ -138,8 +141,16 @@ func (d *dialing) Outbound(ctx context.Context) (*snapshot.Outbound, error) {
 		return nil, err
 	}
 	d.apart = a
+	// The reader of the connection waits for nothing, so what it takes to decompress
+	// an envelope is there for as long as the connection is.
+	if d.compresses() && !a.Held.Reserve(inflating) {
+		return nil, errcode.Wrap(stream.CodeBudget, filter.ErrBudget)
+	}
 	return a.Out, nil
 }
+
+// compresses reports whether the handshake offers compression.
+func (d *dialing) compresses() bool { return d.share.upstreams[d.upstream].Compression }
 
 // Open implements snapshot.SharedDial.
 func (d *dialing) Open(ctx context.Context, sw snapshot.Switched) (place io.ReadCloser, err error) {
@@ -159,6 +170,9 @@ func (d *dialing) Open(ctx context.Context, sw snapshot.Switched) (place io.Read
 		return nil, err
 	}
 	d.apart.Done()
+	if d.compresses() && !conn.in.deflate {
+		d.apart.Held.Release(inflating)
+	}
 	c := s.e.newShared(conn, d.apart.Held, s.maxMessage, d.upstream, d.ep, s.log)
 	c.forget = func() { s.forget(d.ep, d.link) }
 	p := c.sit()

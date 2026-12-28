@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/ai"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 const (
@@ -57,6 +58,19 @@ type SemanticIndex struct {
 // Valid reports whether a driver can hold vectors of x.
 func (x SemanticIndex) Valid() bool {
 	return x.Dimensions >= 1 && x.Dimensions <= MaxSemanticDimensions
+}
+
+// LookupSize returns the most memory that a lookup of x takes, beside the
+// vector that it asks for: that vector in the form which the engines take, two
+// times, the reply of the State Store, which has the entry in base64 on one
+// engine and the vector of the entry on the other, what the driver takes out of
+// the reply, and the completion. A Filter reserves so much before the lookup
+// and keeps of it what SemanticLookup.Entry has.
+func (x SemanticIndex) LookupSize() int64 {
+	// With an entry MAC the stored form has a copy of the vector at 8 bits a value.
+	form := int64(MaxSemanticCompletion + max(x.Dimensions, 0) + semanticOverhead)
+	return 4*jsonval.AllocSize(4*int64(max(x.Dimensions, 0)), false) +
+		jsonval.AllocSize((form+2)/3*4, false) + jsonval.AllocSize(form, false) + jsonval.AllocSize(MaxSemanticCompletion, false)
 }
 
 // SemanticIndexID is the 128-bit name of a SemanticIndex in State Store

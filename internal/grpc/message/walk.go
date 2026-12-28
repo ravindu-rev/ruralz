@@ -12,6 +12,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/wire"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // maxMessage is the most bytes of an encoded message, as every protobuf
@@ -64,18 +65,42 @@ type walk struct {
 	// unknown is set when a message held a record that its type does not
 	// declare.
 	unknown bool
+	// deepest is for how many levels of messages an edit has memory.
+	deepest int
 
-	// values are the values of the fields that go to the path of a request.
+	// values are the values of the fields that go to the path of a request, and
+	// kept is how many bytes are reserved for the texts that outlive the walk:
+	// theirs, and the content type of a google.api.HttpBody.
 	values []PathValue
+	kept   int64
+	// own says that out is a Buffer of the walk alone, which goes with it.
+	own bool
 }
 
-// newWalk returns a walk of data that appends at most limit bytes to dst.
-func newWalk(c *Codec, dst, data []byte, limit int) (*walk, error) {
-	w := &walk{conversion: newConversion(c, dst, limit), data: data}
+// newWalk returns a walk of data that appends at most limit bytes to to. The caller
+// frees it.
+func newWalk(c *Codec, to *jsonval.Buffer, data []byte, limit int) (*walk, error) {
+	n := newConversion(c, to, limit)
 	if len(data) > maxMessage {
-		return nil, w.fail(TooLarge, 0, "has more bytes than a message may have")
+		return nil, n.fail(TooLarge, 0, "has more bytes than a message may have")
 	}
-	return w, nil
+	if !n.take(jsonval.ListSize[walk](1)) {
+		return nil, n.tooLarge(0)
+	}
+	return &walk{conversion: n, data: data}, nil
+}
+
+// free gives back what is reserved for the walk, of which nothing is needed any
+// more. It may come again.
+func (w *walk) free() {
+	if w.out != nil {
+		out, reserved, own := w.out, w.reserved, w.own
+		*w = walk{}
+		out.Release(reserved)
+		if own {
+			out.Drop()
+		}
+	}
 }
 
 // mark is how far a walk has come: the lengths of its result and its stacks,
@@ -85,7 +110,7 @@ type mark struct{ out, spans, runs, held, tables, places, depth int }
 // mark returns how far w has come.
 func (w *walk) mark() mark {
 	return mark{
-		out: len(w.out), spans: len(w.spans), runs: len(w.runs), held: len(w.held),
+		out: w.size(), spans: len(w.spans), runs: len(w.runs), held: len(w.held),
 		tables: len(w.tables), places: len(w.places), depth: w.depth,
 	}
 }
@@ -93,7 +118,8 @@ func (w *walk) mark() mark {
 // undo takes back what w wrote and put on its stacks since m, so that the value
 // it was at gets another form.
 func (w *walk) undo(m mark) {
-	w.out, w.places, w.depth = w.out[:m.out], w.places[:m.places], m.depth
+	w.cut(m.out)
+	w.places, w.depth = w.places[:m.places], m.depth
 	w.spans, w.runs, w.held, w.tables = w.spans[:m.spans], w.runs[:m.runs], w.held[:m.held], w.tables[:m.tables]
 }
 
@@ -157,11 +183,8 @@ func (w *walk) gather(m *descriptor.Message, pieces []span) (frame, error) {
 // take no place, but notes the fields that unset one of p.
 func (w *walk) gatherOnly(m *descriptor.Message, pieces []span, p *plan) (frame, error) {
 	base := frame{held: len(w.held), runs: len(w.runs)}
-	if n := m.Len() + m.Oneofs(); n > len(w.slots) {
-		if !charge[uint32](&w.conversion, n-len(w.slots)) {
-			return base, w.tooLarge(0)
-		}
-		w.slots = make([]uint32, n)
+	if n := m.Len() + m.Oneofs(); n > len(w.slots) && !blank(&w.conversion, &w.slots, n) {
+		return base, w.tooLarge(0)
 	}
 	err := w.collect(m, pieces, p)
 	w.forget(m, base)
@@ -241,7 +264,7 @@ func (w *walk) note(m *descriptor.Message, f *descriptor.Field, at span) bool {
 			*h = held{field: f, first: h.first, last: h.first}
 			return true
 		}
-		if w.held, ok = push(&w.conversion, w.held, held{field: f}); !ok {
+		if w.held, ok = push(&w.conversion, w.held, held{field: f}, shared); !ok {
 			return false
 		}
 		*slot = position(len(w.held))
@@ -262,7 +285,7 @@ func (w *walk) note(m *descriptor.Message, f *descriptor.Field, at span) bool {
 			return true
 		}
 	}
-	if w.runs, ok = push(&w.conversion, w.runs, run{span: at}); !ok {
+	if w.runs, ok = push(&w.conversion, w.runs, run{span: at}, alone); !ok {
 		return false
 	}
 	n := position(len(w.runs))
@@ -340,7 +363,7 @@ func (w *walk) pieces(h held) (int, error) {
 		if err != nil || !ok {
 			return base, err
 		}
-		if w.spans, ok = push(&w.conversion, w.spans, payload(&rec)[0]); !ok {
+		if w.spans, ok = push(&w.conversion, w.spans, payload(&rec)[0], shared); !ok {
 			return base, w.tooLarge(rec.Start)
 		}
 	}

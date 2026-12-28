@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/protocol"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -63,8 +64,10 @@ func (v *served) message() (m *snapshot.Message, release func()) {
 	switch c := v.t.call; {
 	case c.Protocol != protocol.ConnectUnary:
 		e := v.incoming()
-		enveloped(m, &e)
-		return m, e.release
+		if enveloped(m, &e); e.zipped {
+			release = v.inflates(m, e.release)
+		}
+		return m, release
 	case c.Get:
 		m.Body, m.Length = bytes.NewReader(v.t.message), int64(len(v.t.message))
 	default:
@@ -72,9 +75,25 @@ func (v *served) message() (m *snapshot.Message, release func()) {
 	}
 	if v.t.gzip {
 		z := &inflated{body: source{r: m.Body}, lib: v.s.lib}
-		m.Body, m.Length, release = z, -1, z.release
+		m.Body, m.Length = z, -1
+		release = v.inflates(m, z.release)
 	}
 	return m, release
+}
+
+// inflates charges what the message m is decompressed with to the buffer budget, for as
+// long as it is read. A message that the budget has no room for cannot be read. It
+// returns what gives that back, after release.
+func (v *served) inflates(m *snapshot.Message, release func()) func() {
+	held := new(body.Account)
+	held.Bind(v.s.lib.budget, body.Gate, 0)
+	if err := held.Reserve(inflating); err != nil {
+		m.Body = failed{err}
+	}
+	return func() {
+		release()
+		held.ReleaseAll()
+	}
 }
 
 // incoming returns the messages that the client of an enveloped call sends.

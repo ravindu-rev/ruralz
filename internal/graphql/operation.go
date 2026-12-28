@@ -80,6 +80,15 @@ func (r *Request) Operation() (_ *Operation, err error) {
 // Request.Free does.
 func (o *Operation) Free() { o.request.Free() }
 
+// Detach has the Operation and its Request forget the variables and the extensions,
+// which are parts of the body that they were read from, before somebody lets go of
+// that. The normalized request, which Body and QueryString write, is without them from
+// then on.
+func (o *Operation) Detach() {
+	o.variables, o.extensions = nil, nil
+	o.request.Variables, o.request.Extensions = nil, nil
+}
+
 // selectOperation returns the operation of d called name, or the only one
 // for an empty name. Its error is an *Error.
 func selectOperation(d *syntax.Document, name string) (*syntax.Operation, error) {

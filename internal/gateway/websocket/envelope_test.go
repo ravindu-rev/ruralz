@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // sessionID is the identifier of the examples in
@@ -323,12 +325,12 @@ func TestEnvelopesWritten(t *testing.T) {
 			`"route":"r","consumer":null,"claims":{},"path":"/a%22?q=\"é%FFb%C3"}`,
 		},
 	} {
-		got, err := appendOpen(nil, sessionID, tt.say)
+		got, err := tt.say.envelope(sessionID, 1<<20, new(allocs.Ledger))
 		if want := `{"type":"open","session":"` + sessionID + `",` + tt.want; err != nil || string(got) != want {
 			t.Errorf("the open envelope of %s = %s, %v, want %s", tt.name, got, err, want)
 		}
 	}
-	if _, err := appendOpen(nil, sessionID, introduction{claims: []claim{{"sub", make(chan int)}}}); err == nil {
+	if _, err := (introduction{claims: []claim{{"sub", make(chan int)}}}).envelope(sessionID, 1<<20, new(allocs.Ledger)); err == nil {
 		t.Error("an open envelope with a claim that has no JSON is written")
 	}
 	for _, tt := range []struct {

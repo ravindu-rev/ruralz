@@ -155,7 +155,7 @@ func TestDeepArguments(t *testing.T) {
 		from := strings.Index(text, `\u0041`)
 		to := from + len(`\u0041MBER`)
 		want := before + `"tell # now"` + behind
-		if out, err := RedactJSON([]byte(text), []Replacement{{From: from, To: to, With: "#"}}, 0); string(out) != want || err != nil {
+		if out, err := RedactJSON([]byte(text), []Replacement{{From: from, To: to, With: "#"}}, 0, nil); string(out) != want || err != nil {
 			t.Errorf("%d levels: the whole text is %.40q… of %d bytes, %v", depth, out[max(from-10, 0):], len(out), err)
 		}
 		for _, cut := range []int{from - 1, from, from + 3, from + 6, from + 8} {
@@ -181,7 +181,7 @@ func TestBrokenArguments(t *testing.T) {
 		{"half a surrogate pair", `{"AMBER":"\ud83d","b":47}`, `AMBER":"\ud83d`, `{"#":"#","b":47}`},
 	} {
 		from := strings.Index(c.text, c.match)
-		out, err := RedactJSON([]byte(c.text), []Replacement{{From: from, To: from + len(c.match), With: "#"}}, 0)
+		out, err := RedactJSON([]byte(c.text), []Replacement{{From: from, To: from + len(c.match), With: "#"}}, 0, nil)
 		if string(out) != c.want || err != nil {
 			t.Errorf("%s: %s without %s is %s, %v, want %s", c.name, c.text, c.match, out, err, c.want)
 		}

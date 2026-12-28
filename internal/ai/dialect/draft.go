@@ -75,10 +75,11 @@ func (d Draft) Generates() bool { return d.endpoint.Operation == OpGenerate }
 // is that it does not know. The path, the query and the header fields are the step's own,
 // so nobody asks for them here.
 //
-// The error is a Refusal of a body that is not strict JSON or no object, or matches
-// jsonval.ErrTooLarge for one that needs more memory than maxCost (Options.MaxCost).
-func (d Draft) Decode(body []byte, maxCost int64) (*Request, error) {
-	reader, err := newDecoder(d.endpoint, d.facade, Input{Body: body}, Options{MaxCost: maxCost})
+// The error is a Refusal of a body that is not strict JSON or no object, or that of the
+// bound or of the Memory in o, whose Dialect does not count.
+func (d Draft) Decode(body []byte, o Options) (*Request, error) {
+	o.Dialect = nil
+	reader, err := newDecoder(d.endpoint, d.facade, Input{Body: body}, o)
 	if err != nil {
 		return nil, err
 	}

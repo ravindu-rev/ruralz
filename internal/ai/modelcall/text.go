@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"errors"
 	"iter"
 	"slices"
 
@@ -286,45 +285,58 @@ type Budget interface {
 	Release(n int64)
 }
 
-// Within runs work, which reads n bytes, with a bound of the memory that it may
-// take beside them. The bound is reserved from b before it starts, and when it is
-// done all of it is given back but what work says it keeps. The first bound is
-// eight times n and 64 KiB, which nearly every body needs less than. Work that
-// needs more, an error that matches jsonval.ErrTooLarge, runs again with most,
-// what the Node allows for it (docs/architecture/06-ai-llm-gateway.md "Memory of
-// AI traffic").
-func Within(b Budget, n, most int64, work func(bound int64) (kept int64, err error)) error {
-	return within(b, 8*n+64<<10, most, work)
+// Reserving runs work, which has m reserve from b what it is about to take, piece by
+// piece and copies that are gone at its end included. When it is done all of that goes
+// back but what work says it keeps, and after an error nothing stays reserved
+// (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic").
+func Reserving(b Budget, work func(m dialect.Memory) (kept int64, err error)) error {
+	p := purse{budget: b}
+	kept, err := work(p.take)
+	if err != nil {
+		kept = 0
+	}
+	if none := p.settle(kept); err == nil {
+		err = none
+	}
+	return err
 }
 
-// within is Within with another first bound.
-func within(b Budget, first, most int64, work func(bound int64) (kept int64, err error)) error {
-	for bound := min(first, most); ; bound = most {
-		if err := b.Reserve(bound); err != nil {
-			return err
-		}
-		kept, err := work(bound)
-		if err != nil {
-			kept = 0
-		}
-		b.Release(bound - kept)
-		if bound >= most || !errors.Is(err, jsonval.ErrTooLarge) {
-			return err
-		}
+// purse is what some work has reserved from a budget.
+type purse struct {
+	budget Budget
+	held   int64
+}
+
+// take reserves n bytes more, as a dialect.Memory.
+func (p *purse) take(n int64) error {
+	if err := p.budget.Reserve(n); err != nil {
+		return err
 	}
+	p.held += n
+	return nil
+}
+
+// settle has the purse hold n bytes, and no more.
+func (p *purse) settle(n int64) error {
+	if n > p.held {
+		return p.take(n - p.held)
+	}
+	p.budget.Release(p.held - n)
+	p.held = n
+	return nil
 }
 
 // changeBound is what it may take to change texts of a body of n bytes, the new
 // body included.
 func changeBound(n int) int64 { return 4*int64(n) + 64<<10 }
 
-// rewritten returns body with the changes of texts of content, all that stands in it,
-// as rewrite makes it of them within the bound of the memory for that. No event of a
-// stream has such a body. The new content of a text that the body has in pieces goes
-// into those, within the same bound. The memory is reserved from b while it runs, and
-// held is how much of it stays so, for the new body: none where that is body itself.
-func rewritten(b Budget, body []byte, content *dialect.Content, changes []change, rewrite func(rs []dialect.Rewrite, most int64) ([]byte, error)) (out []byte, held int64, err error) {
-	// n is how many texts of the body change, and most the length of the longest of
+// rewritten returns body with the changes of texts of content, all that stands in it.
+// No event of a stream has such a body. The new content of a text that the body has in
+// pieces goes into those, within the same bound. The memory is reserved from b while it
+// runs, and held is how much of it stays so, for the new body: none where that is body
+// itself.
+func rewritten(b Budget, body []byte, content *dialect.Content, changes []change) (out []byte, held int64, err error) {
+	// n is how many texts of the body change, and longest the length of the longest of
 	// those that it has in pieces.
 	n, longest := 0, 0
 	for _, c := range changes {
@@ -335,26 +347,30 @@ func rewritten(b Budget, body []byte, content *dialect.Content, changes []change
 			n++
 		}
 	}
-	most := changeBound(len(body))
-	room := most + listed(n) + bufferSize(longest)
-	if err = b.Reserve(room); err != nil {
+	err = Reserving(b, func(m dialect.Memory) (int64, error) {
+		if err := m(listed(n) + bufferSize(longest)); err != nil {
+			return 0, err
+		}
+		rs, most, err := placed(content, changes, n, longest, changeBound(len(body)), m)
+		if err != nil {
+			return 0, err
+		}
+		if out, err = content.RewriteWith(rs, most, m); err == nil && !same(out, body) {
+			held = jsonval.AllocSize(int64(cap(out)), false)
+		}
+		return held, err
+	})
+	if err != nil {
 		return nil, 0, err
 	}
-	rs, most, err := placed(content, changes, n, longest, most)
-	if err == nil {
-		out, err = rewrite(rs, most)
-	}
-	if err == nil && !same(out, body) {
-		held = min(jsonval.AllocSize(int64(cap(out)), false), room)
-	}
-	b.Release(room - held)
-	return out, held, err
+	return out, held, nil
 }
 
 // placed returns the changes as those of the n texts of content that they are for, in
 // the order of these. longest is the length of the longest one that the body has in
-// pieces. What the pieces get counts against most, and left is what stays of that.
-func placed(content *dialect.Content, changes []change, n, longest int, most int64) (rs []dialect.Rewrite, left int64, err error) {
+// pieces. What the pieces get counts against most, and left is what stays of that. m
+// reserves it, but for the list and a buffer for the longest text.
+func placed(content *dialect.Content, changes []change, n, longest int, most int64, m dialect.Memory) (rs []dialect.Rewrite, left int64, err error) {
 	rs = make([]dialect.Rewrite, 0, n)
 	buf := make([]byte, 0, longest)
 	for _, c := range changes {
@@ -370,8 +386,12 @@ func placed(content *dialect.Content, changes []change, n, longest int, most int
 			if !ok {
 				continue
 			}
-			if most -= jsonval.AllocSize(int64(part.size(size)), false); most <= 0 {
+			room := jsonval.AllocSize(int64(part.size(size)), false)
+			if most -= room; most <= 0 {
 				return nil, 0, errTooLarge()
+			}
+			if err := m(room); err != nil {
+				return nil, 0, err
 			}
 			rs = append(rs, dialect.Rewrite{Text: i, With: part.apply(before[start : start+size])})
 		}

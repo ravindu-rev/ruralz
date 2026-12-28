@@ -117,7 +117,7 @@ func emptyBody(b *httprule.Binding, m proto.Message) {
 // message whole. It returns false for a message that no rule carries.
 func (s *service) checkCall(t *testing.T, m *descriptor.Method, data []byte) (carried bool) {
 	t.Helper()
-	b, req, err := s.t.WriteRequest(m, data, noLimit)
+	b, req, err := writeRequest(t, s.t, m, data, noLimit)
 	if err != nil {
 		if code, _ := errcode.CodeOf(err); code != "RZ-RT-029" || b != nil || req != nil {
 			t.Fatalf("WriteRequest(%s, %x) = %v, %v, %v", m.Name(), data, b, req, err)
@@ -133,7 +133,7 @@ func (s *service) checkCall(t *testing.T, m *descriptor.Method, data []byte) (ca
 	if found, _ := s.table.Find(req.Method, req.Path); b.Method() != m || found == nil {
 		t.Fatalf("the table does not have the request %s of the rule %v", describe(req), b)
 	}
-	back, err := s.t.ReadRequest(nil, b, req, noLimit)
+	back, err := readRequest(t, s.t, nil, b, req, noLimit)
 	if err != nil {
 		if strings.Contains(err.Error(), "is required") {
 			// The message lacked the field before.
@@ -157,7 +157,7 @@ func (s *service) checkCall(t *testing.T, m *descriptor.Method, data []byte) (ca
 // the reply, or as the field of it that the rule names.
 func (s *service) checkReply(t *testing.T, b *httprule.Binding, data []byte) {
 	t.Helper()
-	res, err := s.t.WriteResponse(b, data, noLimit)
+	res, err := writeResponse(t, s.t, b, data, noLimit)
 	if err != nil {
 		if code, _ := errcode.CodeOf(err); code != "RZ-UP-004" || res != nil {
 			t.Fatalf("WriteResponse(%x) = %v, %v", data, res, err)
@@ -175,14 +175,14 @@ func (s *service) checkReply(t *testing.T, b *httprule.Binding, data []byte) {
 			t.Fatalf("WriteResponse(%x) = %q %s, which is no strict JSON: %v", data, res.ContentType, res.Body, err)
 		}
 	}
-	back, status, err := s.t.ReadResponse(nil, b, res, noLimit)
+	back, status, err := readResponse(t, s.t, nil, b, res, noLimit)
 	switch {
 	case err != nil && strings.Contains(err.Error(), "is required"):
 		return
 	case err != nil || status != nil:
 		t.Fatalf("the response %q %s of %x does not read back: %+v, %v", res.ContentType, res.Body, data, status, err)
 	}
-	again, err := s.t.WriteResponse(b, back, noLimit)
+	again, err := writeResponse(t, s.t, b, back, noLimit)
 	if err != nil || !slices.Equal(again.ContentType, res.ContentType) || !bytes.Equal(again.Body, res.Body) {
 		t.Fatalf("the response %q %s of %x is %v after a round trip, %v", res.ContentType, res.Body, data, again, err)
 	}
@@ -195,7 +195,7 @@ func (s *service) checkReply(t *testing.T, b *httprule.Binding, data []byte) {
 // from it, to what the package promises. clean says that it reads back whole.
 func (s *service) checkStatus(t *testing.T, b *httprule.Binding, status *transcode.Status, clean bool, limit int) {
 	t.Helper()
-	res, whole := s.t.WriteStatus(status, limit)
+	res, whole := writeStatus(t, s.t, status, limit)
 	if err := jsonval.Validate(res.Body, jsonval.ScanOptions{}); err != nil {
 		t.Fatalf("WriteStatus(%+v) = %s, which is no strict JSON: %v", status, res.Body, err)
 	}
@@ -216,15 +216,15 @@ func (s *service) checkStatus(t *testing.T, b *httprule.Binding, status *transco
 // from its own JSON form.
 func (s *service) checkFailure(t *testing.T, b *httprule.Binding, res *transcode.Response) *transcode.Status {
 	t.Helper()
-	_, got, err := s.t.ReadResponse(nil, b, res, noLimit)
+	_, got, err := readResponse(t, s.t, nil, b, res, noLimit)
 	if err != nil || got == nil || got.Code == transcode.OK || got.Code > transcode.Unauthenticated {
 		t.Fatalf("ReadResponse(%d %q %s) = %+v, %v", res.Status, res.ContentType, res.Body, got, err)
 	}
 	if n := trailerFields(got); n > maxTrailers || len(got.Details) > 64 {
 		t.Fatalf("the status of %s has %d details and takes %d bytes of trailer fields", res.Body, len(got.Details), n)
 	}
-	again, whole := s.t.WriteStatus(got, noLimit)
-	if _, back, err := s.t.ReadResponse(nil, b, again, noLimit); !whole || err != nil || back == nil || !equalStatus(*back, *got) {
+	again, whole := writeStatus(t, s.t, got, noLimit)
+	if _, back, err := readResponse(t, s.t, nil, b, again, noLimit); !whole || err != nil || back == nil || !equalStatus(*back, *got) {
 		t.Fatalf("the status %+v is %+v after a round trip by %s, %v", got, back, again.Body, err)
 	}
 	return got
@@ -283,7 +283,7 @@ func FuzzRequest(f *testing.F) {
 		s := randomService(f, seed)
 		r := newRandomCalls(s, seed)
 		for _, b := range s.t.Bindings() {
-			if _, req, err := s.t.WriteRequest(b.Method(), r.message(f, b.Method().Input()), noLimit); err == nil {
+			if _, req, err := writeRequest(f, s.t, b.Method(), r.message(f, b.Method().Input()), noLimit); err == nil {
 				target := req.Path
 				if req.Query != "" {
 					target += "?" + req.Query
@@ -317,7 +317,7 @@ func FuzzRequest(f *testing.F) {
 		if answer != httprule.Found {
 			return
 		}
-		data, err := s.t.ReadRequest(nil, b, req, noLimit)
+		data, err := readRequest(t, s.t, nil, b, req, noLimit)
 		if err != nil {
 			if code, _ := errcode.CodeOf(err); code != "RZ-RT-028" && code != "RZ-RT-029" || len(err.Error()) > 1024 {
 				t.Fatalf("ReadRequest(%s) = %v", describe(req), err)
@@ -354,11 +354,11 @@ func FuzzResponse(f *testing.F) {
 		s := randomService(f, seed)
 		r := newRandomCalls(s, seed)
 		for _, b := range s.t.Bindings() {
-			if res, err := s.t.WriteResponse(b, r.message(f, b.Method().Output()), noLimit); err == nil {
+			if res, err := writeResponse(f, s.t, b, r.message(f, b.Method().Output()), noLimit); err == nil {
 				f.Add(seed, res.Status, strings.Join(res.ContentType, ""), res.Body)
 			}
 			status, _ := r.status(f)
-			res, _ := s.t.WriteStatus(status, noLimit)
+			res, _ := writeStatus(f, s.t, status, noLimit)
 			f.Add(seed, res.Status, "application/json", res.Body)
 			f.Add(seed, res.Status, "application/json", slices.Concat([]byte(`{"error":{"status":"`+status.Code.String()+`",`), res.Body[1:], []byte("}")))
 		}
@@ -373,7 +373,7 @@ func FuzzResponse(f *testing.F) {
 				// It is the same for every rule.
 				return
 			}
-			data, got, err := s.t.ReadResponse(nil, b, res, noLimit)
+			data, got, err := readResponse(t, s.t, nil, b, res, noLimit)
 			if err != nil {
 				if code, _ := errcode.CodeOf(err); code != "RZ-UP-004" || len(err.Error()) > 1024 {
 					t.Fatalf("ReadResponse(%d %q %s) = %v", status, contentType, body, err)

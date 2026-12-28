@@ -125,6 +125,13 @@
 // protocol", on Routes that transcode as well, read from the ruralz.filter spans an
 // OTLP sink receives and the access record onLog writes.
 //
+// Crowds: docs/architecture/02-configuration-model.md "Body buffering and limits" for
+// bodies that take many times their length once something reads them, in GraphQL, gRPC and
+// transcoded calls and in requests to models: many of them at once, to a Node that has
+// room for few. Its live heap stays within limits.maxBufferedBytes and a stated amount for
+// each request, every request gets its answer or the refusal of its protocol, and the Node
+// serves on afterwards.
+//
 // HTTP/2 frames: Ruralz-written cases on the golang.org/x/net/http2
 // Framer for the HTTP/2 rows of docs/architecture/03-data-plane.md
 // "Bounded resources" and the settings the Node advertises, and the one

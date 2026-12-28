@@ -19,11 +19,13 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/ravindu-rev/ruralz/internal/ai"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/breaker"
 	"github.com/ravindu-rev/ruralz/internal/statestore/keys"
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // The tests of the Semantic Cache against the fake server, on both of its
@@ -740,4 +742,73 @@ func TestReadSearch(t *testing.T) {
 	if _, _, ok := ask(array(integer(1), bulk(name), fields("d", "near", "t", "1790000000000", "e", "payload"))); ok {
 		t.Error("a distance that is no number was read")
 	}
+}
+
+// TestLookupSize: what a Filter reserves for a lookup (SemanticIndex.LookupSize) is not
+// less than what the driver takes for one with the longest entry there may be: for the
+// command, for the reply of the server and for all that it reads out of that.
+func TestLookupSize(t *testing.T) {
+	// A command, its lists and the numbers of a reply, whatever the entry has.
+	const besides = 6 << 10
+	onEngines(t, func(t *testing.T, id fakeIdentity) {
+		for _, dims := range []int{8, 1536, statestore.MaxSemanticDimensions} {
+			for _, mac := range [][]byte{nil, macKey()} {
+				f := newSemantic(t, dims, fixtureOptions{fake: fakeOptions{identity: id}, mac: mac})
+				v := statestoretest.Embedding("v", dims)
+				f.keep(v, strings.Repeat("a", statestore.MaxSemanticCompletion))
+
+				d := f.d.semantic.Load()
+				sh := d.shardOfSlot(keys.DigestSlot(f.key.Principal))
+				tr := d.getTrip()
+				tr.index = f.key.Index.ID()
+				tr.setShards([]*shard{sh})
+				var unit []byte
+				took := allocs.Least(5, func() {
+					tr.words, tr.specs = nil, nil
+					unit = unitVector(v)
+					d.encodeLookup(tr, sh.vec.kind(), f.lookup(v, 1).Semantic, unit, callTO)
+				})
+				if !tr.send(t.Context(), d.loadClient()) {
+					t.Fatalf("%d dimensions: no reply: %v", dims, tr.res)
+				}
+				m, _, err := tr.result(0)
+				if err != nil {
+					t.Fatalf("%d dimensions: %v", dims, err)
+				}
+				took += replySize(m)
+				var c *statestore.Call
+				took += allocs.Least(5, func() {
+					c = f.lookup(v, 1)
+					c.Err = d.parseNearest(t.Context(), tr, sh.vec.kind(), c.Semantic, unit)
+				})
+				if l := c.Semantic; c.Err != nil || !l.Found || len(l.Entry.Completion) != statestore.MaxSemanticCompletion {
+					t.Fatalf("%d dimensions: the lookup finds nothing: %v", dims, c.Err)
+				}
+				if says := f.key.Index.LookupSize(); took > uint64(says)+besides || uint64(says) > 2*took { //nolint:gosec // G115: a size is not negative.
+					t.Errorf("%d dimensions, a MAC key %t: a lookup takes %d bytes, LookupSize says %d", dims, mac != nil, took, says)
+				}
+			}
+		}
+	})
+}
+
+// replySize returns how much memory the texts of a reply take. The library reads each
+// into an array of its own.
+func replySize(m rueidis.RedisMessage) uint64 {
+	if all, err := m.ToArray(); err == nil {
+		n := uint64(0)
+		for _, e := range all {
+			n += replySize(e)
+		}
+		return n
+	}
+	if all, err := m.ToMap(); err == nil {
+		n := uint64(0)
+		for name, v := range all {
+			n += uint64(jsonval.StringSize(int64(len(name)))) + replySize(v) //nolint:gosec // G115: a size is not negative.
+		}
+		return n
+	}
+	text, _ := m.ToString()
+	return uint64(jsonval.StringSize(int64(len(text)))) //nolint:gosec // G115: a size is not negative.
 }

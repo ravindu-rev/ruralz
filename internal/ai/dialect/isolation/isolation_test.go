@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -222,9 +223,13 @@ func TestResolve(t *testing.T) {
 		{"no key", none, "acme", `{"model":"m","input":"a","previous_response_id":"resp_1` + prod("resp_1") + `"}`, "", nil, "previous_response_id", reasonNoKey},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			provider, ids, err := c.keeper.Resolve(c.principal, candidates, decode(t, c.body))
+			r := decode(t, c.body)
+			provider, ids, err := c.keeper.Resolve(c.principal, candidates, r)
 			if provider != c.provider || !slices.Equal(ids, c.ids) {
 				t.Errorf("Resolve = %q, %q, want %q, %q", provider, ids, c.provider, c.ids)
+			}
+			if holder, refused := c.keeper.Holder(c.principal, candidates, r); holder != provider || !reflect.DeepEqual(refused, err) {
+				t.Errorf("Holder = %q, %v, and Resolve has %q, %v", holder, refused, provider, err)
 			}
 			if c.reason == "" {
 				if err != nil {
@@ -273,8 +278,12 @@ func TestResolveTakesLittle(t *testing.T) {
 		if len(ids) != c.ids || (err == nil) != (c.ids > 0) {
 			t.Errorf("%s: Resolve = %d IDs, %v, want %d", c.name, len(ids), err, c.ids)
 		}
-		if bound := uint64(16*n + len(providers)*4<<10 + 8<<10); took > bound {
-			t.Errorf("%s: Resolve takes %d bytes, over %d", c.name, took, bound)
+		bound := uint64(len(providers)*4<<10 + 8<<10)
+		if took > 16*n+bound {
+			t.Errorf("%s: Resolve takes %d bytes, over %d", c.name, took, 16*n+bound)
+		}
+		if took = allocs.Bytes(func() { _, err = k.Holder("acme", providers, r) }); took > bound || (err == nil) != (c.ids > 0) {
+			t.Errorf("%s: Holder takes %d bytes, over %d, and ends with %v", c.name, took, bound, err)
 		}
 	}
 }

@@ -4,6 +4,7 @@
 package message
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"hash/maphash"
@@ -54,7 +55,7 @@ func (r *reader) strict() error {
 		if owner >= 0 {
 			var ok bool
 			o := typed{object: open[owner].offset, value: position(t.Offset), end: position(t.End), escaped: t.Escaped} //nolint:gosec // G602: owner is a level that open has, set below.
-			if r.typed, ok = push(&r.conversion, r.typed, o); !ok {
+			if r.typed, ok = push(&r.conversion, r.typed, o, alone); !ok {
 				return r.tooLarge(t.Offset)
 			}
 			owner = -1
@@ -65,7 +66,10 @@ func (r *reader) strict() error {
 		case jsonval.KindObjectEnd, jsonval.KindArrayEnd:
 			r.names = r.names[:open[level+1].names]
 		case jsonval.KindName:
-			name := r.string(t)
+			name, err := r.string(t)
+			if err != nil {
+				return err
+			}
 			if err := r.once(&open[level], name, t.Offset); err != nil {
 				return err
 			}
@@ -94,14 +98,14 @@ func notStrict(err error) error {
 // once notes the name of a member of o, the innermost object, which stands at
 // offset. It is an error when o has a member of the name.
 func (r *reader) once(o *object, name []byte, offset int) error {
-	if size := len(r.names) - o.names; 4*(o.of+1) > 3*size && !r.widen(o, size) {
+	if size := len(r.names) - o.names; 4*(o.of+1) > 3*size && !r.double(o, size) {
 		return r.tooLarge(offset)
 	}
 	table := r.names[o.names:]
 	tag := wire.Uint32(maphash.Bytes(r.seed, name))
 	i := int(tag) & (len(table) - 1)
 	for ; table[i].at != 0; i = (i + 1) & (len(table) - 1) {
-		if table[i].tag == tag && string(r.nameAt(int(table[i].at)-1)) == string(name) {
+		if table[i].tag == tag && r.isNamed(int(table[i].at)-1, name) {
 			return &Error{Kind: NotJSON, Msg: "is not strict JSON: duplicate object member name", Offset: offset}
 		}
 	}
@@ -110,13 +114,13 @@ func (r *reader) once(o *object, name []byte, offset int) error {
 	return nil
 }
 
-// widen doubles the hash table of o, which has size places. It is the last one
+// double doubles the hash table of o, which has size places. It is the last one
 // of them all, for an object gets members only while those inside it are
-// closed. It reports whether that is within the limit.
-func (r *reader) widen(o *object, size int) bool {
+// closed. It reports whether that is within the limit and there is memory for it.
+func (r *reader) double(o *object, size int) bool {
 	next := max(8, 2*size)
 	var ok bool
-	if r.names, ok = extend(&r.conversion, r.names, next); !ok {
+	if r.names, ok = extend(&r.conversion, r.names, next, alone); !ok {
 		return false
 	}
 	table := r.names[o.names+size:]
@@ -135,19 +139,21 @@ func (r *reader) widen(o *object, size int) bool {
 	return true
 }
 
-// nameAt returns the name that stands at offset of the text, which was read
-// before.
-func (r *reader) nameAt(offset int) []byte {
-	t := jsonval.Token{Kind: jsonval.KindName, Offset: offset, End: offset + 1}
-	for ; r.text[t.End] != '"'; t.End++ {
-		if r.text[t.End] == '\\' {
-			t.Escaped = true
-			t.End++
+// isNamed reports whether the name that stands at offset of the text, which was
+// read before, is name.
+func (r *reader) isNamed(offset int, name []byte) bool {
+	end := offset + 1
+	for ; r.text[end] != '"'; end++ {
+		if r.text[end] == '\\' {
+			end++
 		}
 	}
-	t.End++
-	if !t.Escaped {
-		return r.text[t.Offset+1 : t.End-1]
+	u := jsonval.Unescaper{Raw: r.text[offset+1 : end]}
+	for piece := u.Next(); piece != nil; piece = u.Next() {
+		var ok bool
+		if name, ok = bytes.CutPrefix(name, piece); !ok {
+			return false
+		}
 	}
-	return r.scan.AppendText(nil, t)
+	return len(name) == 0
 }

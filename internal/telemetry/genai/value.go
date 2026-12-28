@@ -134,7 +134,9 @@ func (x *box) list(v value) value {
 		x.purse.free(v.text)
 		return value{}
 	case v.form == formValue:
-		v.text = x.escaped(v.text, len(v.text))
+		text := v.text
+		v.text = nil
+		v.text = x.escaped(text, len(text))
 	}
 	v.form, v.list = formJSON, true
 	return v

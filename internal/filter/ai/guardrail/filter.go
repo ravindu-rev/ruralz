@@ -252,6 +252,9 @@ func (m *memory) close(x filter.Exchange) {
 	m.event = 0
 }
 
+// allocated returns what a buffer with room for n bytes takes.
+func allocated(n int) int64 { return jsonval.AllocSize(int64(n), false) }
+
 // Values of the span's error.type.
 const (
 	errTypeDeadline = "deadline"

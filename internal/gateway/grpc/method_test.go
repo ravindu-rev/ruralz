@@ -13,11 +13,14 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // Tests for what the descriptors of a Route's Upstreams say of its methods, and
@@ -116,29 +119,74 @@ func wireItem(name string, count uint64, more string) []byte {
 	return b
 }
 
-// TestForm: the text of a message and the message of a text, each behind what the
-// caller has already, and what an edited text leaves of the message it was made of
+// textBy returns the text that f writes of msg, which has at most limit bytes.
+func textBy(f snapshot.Form, msg []byte, limit int64) (string, error) {
+	var to jsonval.Buffer
+	err := f.WriteText(&to, msg, limit)
+	return string(to.Bytes()), err
+}
+
+// messageBy returns the message that f writes for text, which has at most limit bytes.
+func messageBy(f snapshot.Form, was []byte, text string, limit int64) (string, error) {
+	var to jsonval.Buffer
+	err := f.WriteMessage(&to, was, []byte(text), limit)
+	return string(to.Bytes()), err
+}
+
+// TestForm: the text of a message and the message of a text, and what an edited text
+// leaves of the message it was made of
 // (docs/architecture/07-multi-protocol.md "JSON calls and edited messages").
 func TestForm(t *testing.T) {
 	m := methodsOf("shop.v1.Cart", "Get", []*descriptor.Set{carts(t, getSafe)})["/shop.v1.Cart/Get"]
 	for name, f := range map[string]snapshot.Form{"request": m.request, "reply": m.reply} {
-		text, err := f.AppendText([]byte("a:"), wireItem("tea", 7, "kept"), 100)
-		if err != nil || string(text) != `a:{"name":"tea","count":"7"}` {
-			t.Errorf("%s: AppendText() = %q, %v", name, text, err)
+		text, err := textBy(f, wireItem("tea", 7, "kept"), 100)
+		if err != nil || text != `{"name":"tea","count":"7"}` {
+			t.Errorf("%s: WriteText() = %q, %v", name, text, err)
 		}
-		msg, err := f.AppendMessage([]byte("b:"), nil, []byte(`{"count":"7","name":"tea"}`), 100)
-		if err != nil || string(msg) != "b:"+string(slices.Concat(wireItem("", 7, ""), wireItem("tea", 0, ""))) {
-			t.Errorf("%s: AppendMessage() = %q, %v", name, msg, err)
+		msg, err := messageBy(f, nil, `{"count":"7","name":"tea"}`, 100)
+		if err != nil || msg != string(slices.Concat(wireItem("", 7, ""), wireItem("tea", 0, ""))) {
+			t.Errorf("%s: WriteMessage() = %q, %v", name, msg, err)
 		}
-		msg, err = f.AppendMessage([]byte("c:"), wireItem("tea", 7, "kept"), []byte(`{"name":"mint"}`), 100)
-		if err != nil || string(msg) != "c:"+string(wireItem("mint", 0, "kept")) {
-			t.Errorf("%s: AppendMessage() of an edit = %q, %v", name, msg, err)
+		msg, err = messageBy(f, wireItem("tea", 7, "kept"), `{"name":"mint"}`, 100)
+		if err != nil || msg != string(wireItem("mint", 0, "kept")) {
+			t.Errorf("%s: WriteMessage() of an edit = %q, %v", name, msg, err)
 		}
 		// What was a message without content is an edit all the same.
-		if msg, err = f.AppendMessage(nil, []byte{}, []byte(`{"name":"mint"}`), 100); err != nil || string(msg) != string(wireItem("mint", 0, "")) {
-			t.Errorf("%s: AppendMessage() of an edit of nothing = %q, %v", name, msg, err)
+		if msg, err = messageBy(f, []byte{}, `{"name":"mint"}`, 100); err != nil || msg != string(wireItem("mint", 0, "")) {
+			t.Errorf("%s: WriteMessage() of an edit of nothing = %q, %v", name, msg, err)
 		}
 	}
+}
+
+// TestFormBudget: a conversion takes its memory from the budget of the Buffer that it
+// writes to, whose error comes back as it is, under no code of the call.
+func TestFormBudget(t *testing.T) {
+	m := methodsOf("shop.v1.Cart", "Get", []*descriptor.Set{carts(t, getSafe)})["/shop.v1.Cart/Get"]
+	name := strings.Repeat("tea ", 1<<10)
+	msg, text := wireItem(name, 0, ""), []byte(`{"name":"`+name+`"}`)
+	var works []allocs.Work
+	for side, f := range map[string]snapshot.Form{"request": m.request, "reply": m.reply} {
+		for form, write := range map[string]func(to *jsonval.Buffer) error{
+			"text":           func(to *jsonval.Buffer) error { return f.WriteText(to, msg, 1<<20) },
+			"message":        func(to *jsonval.Buffer) error { return f.WriteMessage(to, nil, text, 1<<20) },
+			"edited message": func(to *jsonval.Buffer) error { return f.WriteMessage(to, msg, text, 1<<20) },
+		} {
+			works = append(works, allocs.Work{Name: form + " of the " + side, Do: func(b *allocs.Ledger) (any, int64, error) {
+				var to jsonval.Buffer
+				to.Reset(b, 0)
+				defer to.Drop()
+				if err := write(&to); err != nil {
+					if code, coded := errcode.CodeOf(err); coded {
+						t.Errorf("the error of the budget has the code %s", code)
+					}
+					return nil, 0, err
+				}
+				return to.Take()
+			}})
+		}
+	}
+	allocs.CheckRefusals(t, works...)
+	allocs.CheckFirst(t, works...)
 }
 
 // TestFormFaults: a text or a message that has no other form is the client's fault
@@ -149,19 +197,13 @@ func TestFormFaults(t *testing.T) {
 	const secret = "hunter2"
 	toText := func(b []byte, limit int64) func(snapshot.Form) error {
 		return func(f snapshot.Form) error {
-			out, err := f.AppendText(nil, b, limit)
-			if err != nil && out != nil {
-				t.Errorf("%q came with %v", out, err)
-			}
+			_, err := textBy(f, b, limit)
 			return err
 		}
 	}
 	toMessage := func(was []byte, text string, limit int64) func(snapshot.Form) error {
 		return func(f snapshot.Form) error {
-			out, err := f.AppendMessage(nil, was, []byte(text), limit)
-			if err != nil && out != nil {
-				t.Errorf("%q came with %v", out, err)
-			}
+			_, err := messageBy(f, was, text, limit)
 			return err
 		}
 	}

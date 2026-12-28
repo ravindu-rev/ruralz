@@ -170,7 +170,7 @@ func TestDraftReadsARequest(t *testing.T) {
 				"as it is":        sent,
 				"without a model": model.ReplaceAll(sent, []byte(`"model":null`)),
 			} {
-				d, err := f.draft(t).Decode(body, 0)
+				d, err := f.draft(t).Decode(body, Options{})
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
@@ -196,7 +196,7 @@ func TestDraftTakesWhatATransformMends(t *testing.T) {
 	for _, c := range refusals() {
 		t.Run(c.name, func(t *testing.T) {
 			f := fixture{dialect: c.dialect, path: c.path}
-			r, err := f.draft(t).Decode([]byte(c.body), 0)
+			r, err := f.draft(t).Decode([]byte(c.body), Options{})
 			if slices.Contains(refusedToo, c.name) {
 				checkRefusal(t, err, "")
 				return
@@ -237,7 +237,7 @@ func TestDraftTakesWhatATransformMends(t *testing.T) {
 			if _, err := c.decode([]byte(c.body)); err == nil {
 				t.Fatal("the decoder takes the body")
 			}
-			r, err := c.draft(t).Decode([]byte(c.body), 0)
+			r, err := c.draft(t).Decode([]byte(c.body), Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -260,10 +260,10 @@ func TestDraftIsBounded(t *testing.T) {
 	if len(r.Parts) != 5000 {
 		t.Fatalf("the body has %d parts, want 5000", len(r.Parts))
 	}
-	if _, err := d.Decode(body, cost); err != nil {
+	if _, err := d.Decode(body, Options{MaxCost: cost}); err != nil {
 		t.Errorf("with a bound of what a decode takes: %v", err)
 	}
-	if _, err := d.Decode(body, cost/2); !errors.Is(err, jsonval.ErrTooLarge) {
+	if _, err := d.Decode(body, Options{MaxCost: cost / 2}); !errors.Is(err, jsonval.ErrTooLarge) {
 		t.Errorf("with half of that: %v, want %v", err, jsonval.ErrTooLarge)
 	}
 }
@@ -340,7 +340,7 @@ func TestRest(t *testing.T) {
 		{"probabilities, which repeat a text", openai, responsesPath, `{"input":[{"role":"assistant","content":[{"type":"output_text","text":"ab","logprobs":[{"token":"a b"}]}]}]}`, []string{`"ab"`}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r, err := fixture{dialect: c.dialect, path: c.path}.draft(t).Decode([]byte(c.body), 0)
+			r, err := fixture{dialect: c.dialect, path: c.path}.draft(t).Decode([]byte(c.body), Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -377,7 +377,7 @@ func TestForms(t *testing.T) {
 		{"with many values", tool(`{"name":"f","input_schema":[` + strings.Repeat(`1, `, pieceBytes) + `1]}`), `{"name":"f","input_schema":[` + strings.Repeat(`1,`, pieceBytes) + `1]}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r, err := fixture{dialect: v1alpha1.AIDialectAnthropic, path: messagesPath}.draft(t).Decode([]byte(c.body), 0)
+			r, err := fixture{dialect: v1alpha1.AIDialectAnthropic, path: messagesPath}.draft(t).Decode([]byte(c.body), Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -417,7 +417,7 @@ func TestFormsTakeLittle(t *testing.T) {
 		"many small tools":     `1},` + strings.Repeat(`{"name": "\u0061"},`, 1<<16) + `{"name":1`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			r, err := fixture{dialect: v1alpha1.AIDialectAnthropic, path: messagesPath}.draft(t).Decode([]byte(`{"tools":[{ "input_schema":`+value+`}]}`), 0)
+			r, err := fixture{dialect: v1alpha1.AIDialectAnthropic, path: messagesPath}.draft(t).Decode([]byte(`{"tools":[{ "input_schema":`+value+`}]}`), Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -461,7 +461,7 @@ func FuzzDraft(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, which uint8, body []byte) {
 		fx := all[int(which)%len(all)]
-		r, err := fx.draft(t).Decode(body, 0)
+		r, err := fx.draft(t).Decode(body, Options{})
 		// The path has the model of an API that knows no such member, or that takes no other
 		// one there.
 		var model any = "assistant"

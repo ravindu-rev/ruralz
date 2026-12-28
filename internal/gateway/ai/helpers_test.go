@@ -343,7 +343,8 @@ type hooks struct {
 	chunk func(filter.Chunk)
 
 	// begun and ended count the legs, and legs are the attempts that the request
-	// Phase saw.
+	// Phase saw. mu guards them, since the steps of a request run side by side.
+	mu           sync.Mutex
 	begun, ended int
 	legs         []filter.Leg
 	// log is what an onLog Policy does.
@@ -352,6 +353,8 @@ type hooks struct {
 
 // BeginLeg implements snapshot.LegHooks.
 func (h *hooks) BeginLeg(context.Context, string, string) snapshot.LegRun {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.begun++
 	return h
 }
@@ -363,7 +366,9 @@ func (*hooks) Whole(context.Context, *snapshot.UpstreamResponse) {}
 func (h *hooks) OnUpstreamRequest(ctx context.Context, leg *filter.Leg) *filter.Response {
 	seen := *leg
 	seen.Request = leg.Request.Clone(ctx)
+	h.mu.Lock()
 	h.legs = append(h.legs, seen)
+	h.mu.Unlock()
 	if h.request == nil {
 		return nil
 	}
@@ -398,7 +403,9 @@ func (*hooks) Join(*filter.Leg, emit.Span) {}
 
 // End implements snapshot.LegRun.
 func (h *hooks) End(context.Context) {
+	h.mu.Lock()
 	h.ended++
+	h.mu.Unlock()
 	if h.log != nil {
 		h.log()
 	}

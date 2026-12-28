@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/ai/guardrail/detect"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
 
@@ -26,7 +27,6 @@ import (
 // something in. An error says why the message cannot go on, beside what has been
 // found until then.
 func (flt *Filter) inspect(ctx context.Context, p phase.Phase, x filter.Exchange, texts *modelcall.Texts, v *verdict) (field string, err error) {
-	defer texts.Drop()
 	if flt.local > 0 {
 		if field, err = flt.search(ctx, p, x, texts, v); err != nil {
 			return field, err
@@ -42,7 +42,11 @@ func (flt *Filter) inspect(ctx context.Context, p phase.Phase, x filter.Exchange
 // under redact puts the markers in.
 func (flt *Filter) search(ctx context.Context, p phase.Phase, x filter.Exchange, texts *modelcall.Texts, v *verdict) (field string, err error) {
 	var m memory
-	defer m.close(x)
+	defer func() {
+		// The texts with their markers go before their memory does.
+		texts.Drop()
+		m.close(x)
+	}()
 	s := finder{flt: flt, memory: &m, phase: p}
 	for t := range texts.All() {
 		if s.done() {
@@ -174,12 +178,12 @@ func (s *finder) json(ctx context.Context, x filter.Exchange, text []byte, v *ve
 			break
 		}
 	}
-	with, err = p.replace(func(rs []dialect.Replacement, bound int64) ([]byte, error) {
+	with, err = p.replace(x, func(rs []dialect.Replacement, bound int64, m dialect.Memory) ([]byte, error) {
 		if s.phase == phase.OnChunk {
 			// They have the markers that the pieces of the same arguments have.
-			return args.Redact(text, rs, false, bound)
+			return args.Redact(text, rs, false, bound, m)
 		}
-		return dialect.RedactJSON(text, rs, bound)
+		return dialect.RedactJSON(text, rs, bound, m)
 	})
 	if err != nil {
 		v.left = true
@@ -195,12 +199,12 @@ type view struct{ buffer []byte }
 func (w *view) read(m *memory, x filter.Exchange, args *dialect.Arguments, text []byte, as dialect.Reading, last bool) (reads []byte, n int, two bool, err error) {
 	if len(text) > cap(w.buffer) && bytes.IndexByte(text, '\\') >= 0 {
 		size := room(cap(w.buffer), len(text))
-		if err := m.take(x, int64(size)); err != nil {
+		if err := m.take(x, allocated(size)-allocated(cap(w.buffer))); err != nil {
 			return nil, 0, false, err
 		}
-		old := cap(w.buffer)
+		// Nobody needs what the last text reads as, so the two are never both there.
+		w.buffer = nil
 		w.buffer = make([]byte, 0, size)
-		m.give(x, int64(old))
 	}
 	reads, n, two = args.Read(w.buffer, text, as, last)
 	return reads, n, two, nil
@@ -228,7 +232,7 @@ func (m *memory) masked(x filter.Exchange, text []byte, ranges iter.Seq[detect.R
 	if !some {
 		return nil, false, nil
 	}
-	if err := m.lend(x, int64(size)); err != nil {
+	if err := m.lend(x, allocated(size)); err != nil {
 		return nil, false, err
 	}
 	out, at := make([]byte, 0, size), 0
@@ -250,12 +254,16 @@ type places struct {
 	*memory
 	text []byte
 	list []dialect.Replacement
-	// bound is what is reserved, from the first match on, for the list and for
-	// putting the markers in: the bound of
-	// docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic". used is what
-	// the lists have taken of it.
-	bound, used int64
+	// used is what the lists have taken of the bound.
+	used int64
 }
+
+// bound returns how much memory the places of the text and the markers in it may take
+// (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic").
+func (p *places) bound() int64 { return 4*int64(len(p.text)) + 64<<10 }
+
+// listed returns what a list of n places takes.
+func listed(n int) int64 { return jsonval.ListSize[dialect.Replacement](n) }
 
 // add adds the ranges, which are in what the text reads as behind args.
 func (p *places) add(x filter.Exchange, args *dialect.Arguments, as dialect.Reading, ranges iter.Seq[detect.Range]) error {
@@ -266,18 +274,15 @@ func (p *places) add(x filter.Exchange, args *dialect.Arguments, as dialect.Read
 	if n == 0 {
 		return nil
 	}
-	if p.bound == 0 {
-		bound := 4*int64(len(p.text)) + 64<<10
-		if err := p.take(x, bound); err != nil {
-			return err
-		}
-		p.bound = bound
-	}
 	before := len(p.list)
-	if p.used += int64(before+n) * replacementSize; p.used > p.bound {
+	if p.used += int64(before+n) * replacementSize; p.used > p.bound() {
 		return errRedaction
 	}
+	if err := p.take(x, listed(before+n)); err != nil {
+		return err
+	}
 	p.list = append(make([]dialect.Replacement, 0, before+n), p.list...)
+	p.give(x, listed(before))
 	for r := range ranges {
 		p.list = append(p.list, dialect.Replacement{From: r.From, To: r.To, With: detect.Marker})
 	}
@@ -301,26 +306,36 @@ func (p *places) joined() []dialect.Replacement {
 
 // replace returns what do makes of the text with its places, within what is left of
 // the bound, and nil where that changes nothing, as in a match of nothing but the
-// syntax of JSON. What it returns stays reserved as what memory.lend has.
-func (p *places) replace(do func(rs []dialect.Replacement, bound int64) ([]byte, error)) ([]byte, error) {
+// syntax of JSON. do reserves what it takes as it goes, and of that what replace
+// returns stays reserved as what memory.lend has.
+func (p *places) replace(x filter.Exchange, do func(rs []dialect.Replacement, bound int64, m dialect.Memory) ([]byte, error)) ([]byte, error) {
 	if len(p.list) == 0 {
 		return nil, nil
 	}
-	with, err := do(p.joined(), p.bound-p.used)
-	if err != nil {
-		return nil, redaction(err)
+	took, kept := int64(0), int64(0)
+	with, err := do(p.joined(), p.bound()-p.used, func(n int64) error {
+		if err := p.take(x, n); err != nil {
+			return err
+		}
+		took += n
+		return nil
+	})
+	switch {
+	case err != nil:
+		with, err = nil, redaction(err)
+	case len(with) > 0 && len(p.text) > 0 && &with[0] == &p.text[0]:
+		with = nil
+	default:
+		kept = allocated(cap(with))
+		p.event += kept
 	}
-	if len(with) > 0 && len(p.text) > 0 && &with[0] == &p.text[0] {
-		return nil, nil
-	}
-	p.bound -= int64(len(with))
-	p.event += int64(len(with))
-	return with, nil
+	p.give(x, took-kept)
+	return with, err
 }
 
 // close gives back what the places took.
 func (p *places) close(x filter.Exchange) {
+	n := cap(p.list)
 	p.list = nil
-	p.give(x, p.bound)
-	p.bound = 0
+	p.give(x, listed(n))
 }

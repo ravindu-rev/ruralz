@@ -4,6 +4,7 @@
 package transcode_test
 
 import (
+	"bytes"
 	"net/http"
 	"slices"
 	"strings"
@@ -85,7 +86,7 @@ func TestResponses(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			b, _ := s.table.Find("GET", tt.path)
 			typ := b.Method().Output().Name()
-			res, err := s.t.WriteResponse(b, s.wire(t, typ, tt.reply), noLimit)
+			res, err := writeResponse(t, s.t, b, s.wire(t, typ, tt.reply), noLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -99,7 +100,7 @@ func TestResponses(t *testing.T) {
 			if back == "" && !strings.Contains(tt.name, "not set") && !strings.Contains(tt.name, "without") {
 				back = tt.reply
 			}
-			data, status, err := s.t.ReadResponse(nil, b, res, noLimit)
+			data, status, err := readResponse(t, s.t, nil, b, res, noLimit)
 			if err != nil || status != nil || !s.same(t, typ, data, back) {
 				t.Errorf("ReadResponse(%s) = %s, %v, %v, want %s", res.Body, s.text(t, typ, data), status, err, back)
 			}
@@ -116,17 +117,17 @@ func TestRepliesThatHaveNoResponse(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			b, _ := s.table.Find("GET", tt.path)
-			_, err := s.t.WriteResponse(b, s.wire(t, b.Method().Output().Name(), tt.reply), noLimit)
+			_, err := writeResponse(t, s.t, b, s.wire(t, b.Method().Output().Name(), tt.reply), noLimit)
 			checkError(t, err, tt.code, tt.want)
 		})
 	}
 	whole, _ := s.table.Find("GET", "/whole")
-	_, err := s.t.WriteResponse(whole, []byte{0x0a}, noLimit)
+	_, err := writeResponse(t, s.t, whole, []byte{0x0a}, noLimit)
 	checkError(t, err, "RZ-UP-004", "the message ends inside a record at byte 0")
-	_, err = s.t.WriteResponse(whole, []byte("\x0a\x05hello"), 8)
+	_, err = writeResponse(t, s.t, whole, []byte("\x0a\x05hello"), 8)
 	checkError(t, err, "RZ-UP-010", `field "name" is over the limit when it is converted at byte 2`)
 	raw, _ := s.table.Find("GET", "/raw")
-	_, err = s.t.WriteResponse(raw, []byte("\x12\x05hello"), 4)
+	_, err = writeResponse(t, s.t, raw, []byte("\x12\x05hello"), 4)
 	checkError(t, err, "RZ-UP-010", "the message is over the limit when it is converted at byte 0")
 }
 
@@ -154,19 +155,21 @@ func TestResponsesToMessages(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			b, _ := s.table.Find("GET", tt.path)
 			typ := b.Method().Output().Name()
-			data, status, err := s.t.ReadResponse([]byte("before "), b, &tt.res, noLimit)
-			if string(data[:min(len(data), 7)]) != "before " || status != nil {
-				t.Fatalf("ReadResponse() = %q, %v, %v", data, status, err)
+			data, status, err := readResponse(t, s.t, []byte("before "), b, &tt.res, noLimit)
+			if status != nil {
+				t.Fatalf("ReadResponse() = %v, want no status", status)
 			}
 			if tt.want != "" {
 				checkError(t, err, tt.code, tt.want)
-			} else if err != nil || !s.same(t, typ, data[7:], tt.reply) {
-				t.Errorf("ReadResponse() = %s, %v, want %s", s.text(t, typ, data[7:]), err, tt.reply)
+				return
+			}
+			if msg, behind := bytes.CutPrefix(data, []byte("before ")); err != nil || !behind || !s.same(t, typ, msg, tt.reply) {
+				t.Errorf("ReadResponse() = %q, %v, want %s", data, err, tt.reply)
 			}
 		})
 	}
 	b, _ := s.table.Find("GET", "/name")
-	_, _, err := s.t.ReadResponse(nil, b, &transcode.Response{Status: 200, ContentType: json, Body: []byte(`"hello"`)}, 4)
+	_, _, err := readResponse(t, s.t, nil, b, &transcode.Response{Status: 200, ContentType: json, Body: []byte(`"hello"`)}, 4)
 	checkError(t, err, "RZ-UP-010", `field "name" is over the limit when it is converted at byte 0`)
 }
 
@@ -191,7 +194,7 @@ func TestContentCodings(t *testing.T) {
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				b, _ := s.table.Find(http.MethodPost, tt.path)
-				_, err := s.t.ReadRequest(nil, b, &transcode.Request{
+				_, err := readRequest(t, s.t, nil, b, &transcode.Request{
 					Method: http.MethodPost, Path: tt.path, ContentType: tt.contentType, Body: []byte(tt.body), Coded: true,
 				}, noLimit)
 				if tt.want != "" {
@@ -212,7 +215,7 @@ func TestContentCodings(t *testing.T) {
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				b, _ := s.table.Find(http.MethodGet, tt.path)
-				_, _, err := s.t.ReadResponse(nil, b, &transcode.Response{Status: 200, ContentType: json, Body: []byte(tt.body), Coded: true}, noLimit)
+				_, _, err := readResponse(t, s.t, nil, b, &transcode.Response{Status: 200, ContentType: json, Body: []byte(tt.body), Coded: true}, noLimit)
 				if tt.want != "" {
 					checkError(t, err, "RZ-UP-004", tt.want)
 				} else if err != nil {
@@ -224,7 +227,7 @@ func TestContentCodings(t *testing.T) {
 	t.Run("a status", func(t *testing.T) {
 		s := newService(t, replies)
 		b, _ := s.table.Find(http.MethodGet, "/whole")
-		_, status, err := s.t.ReadResponse(nil, b, &transcode.Response{Status: 409, ContentType: json, Body: []byte(`{"code":6,"message":"m"}`), Coded: true}, noLimit)
+		_, status, err := readResponse(t, s.t, nil, b, &transcode.Response{Status: 409, ContentType: json, Body: []byte(`{"code":6,"message":"m"}`), Coded: true}, noLimit)
 		if err != nil || status == nil || status.Code != transcode.Aborted || status.Message == "m" {
 			t.Errorf("ReadResponse() = %+v, %v, want the status of the HTTP status alone", status, err)
 		}
@@ -237,7 +240,7 @@ func TestRequiredFieldsOfAReply(t *testing.T) {
 	s := serviceOf(t, twoSource())
 	b, _ := s.table.Find("GET", "/")
 	for _, body := range []string{"", "{}"} {
-		_, _, err := s.t.ReadResponse(nil, b, &transcode.Response{Status: 200, ContentType: []string{"application/json"}, Body: []byte(body)}, noLimit)
+		_, _, err := readResponse(t, s.t, nil, b, &transcode.Response{Status: 200, ContentType: []string{"application/json"}, Body: []byte(body)}, noLimit)
 		checkError(t, err, "RZ-UP-004", `field "id" is required, and is not set`)
 	}
 	_, _, err := s.call(t, "GET /", "")

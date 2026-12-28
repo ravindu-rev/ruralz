@@ -430,38 +430,36 @@ type claim struct {
 	value any
 }
 
-// appendOpen appends the open envelope of the session id.
-func appendOpen(b []byte, id string, o introduction) ([]byte, error) {
-	b = append(b, `{"type":"open","session":"`...)
-	b = append(b, id...)
-	b = append(b, `","route":`...)
-	b, err := jsonval.AppendString(b, o.route)
+// envelope returns the open envelope of the session id with o, in memory from b that is
+// no more than it takes. One of more than limit bytes is jsonval.ErrOutputTooLarge, and
+// an error of b comes back as it is.
+func (o introduction) envelope(id string, limit int, b jsonval.Budget) ([]byte, error) {
+	claims := jsonval.NewObject(len(o.claims))
+	for _, c := range o.claims {
+		claims.Set(c.name, c.value)
+	}
+	var consumer any
+	if o.consumer != "" {
+		consumer = o.consumer
+	}
+	members := []jsonval.Member{
+		{Name: "type", Value: "open"},
+		{Name: "session", Value: id},
+		{Name: "route", Value: o.route},
+		{Name: "consumer", Value: consumer},
+		{Name: "claims", Value: claims},
+		{Name: "path", Value: percentEncoded(o.path)},
+	}
+	open := jsonval.NewObject(len(members))
+	for _, m := range members {
+		open.Set(m.Name, m.Value)
+	}
+	e := jsonval.Encoder{Options: jsonval.EncodeOptions{Order: jsonval.OrderInsertion, MaxBytes: limit}}
+	text, _, err := e.Encode(open, b)
 	if err != nil {
-		return nil, fmt.Errorf("websocket: the Route of an envelope: %w", err)
+		return nil, fmt.Errorf("websocket: the open envelope of a session: %w", err)
 	}
-	b = append(b, `,"consumer":`...)
-	if o.consumer == "" {
-		b = append(b, "null"...)
-	} else if b, err = jsonval.AppendString(b, o.consumer); err != nil {
-		return nil, fmt.Errorf("websocket: the Consumer of an envelope: %w", err)
-	}
-	b = append(b, `,"claims":{`...)
-	for i, c := range o.claims {
-		if i > 0 {
-			b = append(b, ',')
-		}
-		if b, err = jsonval.AppendString(b, c.name); err == nil {
-			b, err = jsonval.Append(append(b, ':'), c.value)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("websocket: a claim of an envelope: %w", err)
-		}
-	}
-	b = append(b, `},"path":`...)
-	if b, err = jsonval.AppendString(b, percentEncoded(o.path)); err != nil {
-		return nil, fmt.Errorf("websocket: the path of an envelope: %w", err)
-	}
-	return append(b, '}'), nil
+	return text, nil
 }
 
 // percentEncoded returns path with the bytes percent-encoded that are not

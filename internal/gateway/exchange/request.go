@@ -287,7 +287,7 @@ func (x *Request) SetRoute(rt *snapshot.Route, params []expr.Param) {
 		x.vars.Route, x.out.Readable = rt.View, rt.Body.Readable
 		maxWait = rt.StateStoreMax
 		if d, ok := rt.Decoder.(snapshot.Cacheable); ok && rt.Body.ResponseTee {
-			x.uncached = !d.Cacheable(x.hreq)
+			x.uncached = !d.Cacheable(x.hreq, &x.acct)
 		}
 	}
 	x.setBudget(maxWait)
@@ -495,7 +495,16 @@ func (x *Request) SetChunk(c filter.Chunk) { x.chunk = c }
 // OpenStream implements snapshot.RequestState. It is safe for concurrent use,
 // as the legs of a composition open the streams of their responses at once.
 func (x *Request) OpenStream(chain stream.Chain, codec stream.Codec) (*stream.Stream, error) {
-	cfg := stream.Config{Stripe: x.stripe, MaxChunk: x.limits.MaxChunkBytes, Chain: chain, Codec: codec}
+	return x.open(stream.Config{Chain: chain, Codec: codec})
+}
+
+// OpenScratch returns a stream that nobody subscribes to, for the memory that
+// passing its messages on takes (stream.Config.Scratch).
+func (x *Request) OpenScratch() (*stream.Stream, error) { return x.open(stream.Config{Scratch: true}) }
+
+// open opens the stream of cfg within the bounds of the request.
+func (x *Request) open(cfg stream.Config) (*stream.Stream, error) {
+	cfg.Stripe, cfg.MaxChunk = x.stripe, x.limits.MaxChunkBytes
 	if b := x.pool.budget; b != nil {
 		cfg.Budget = b
 	}

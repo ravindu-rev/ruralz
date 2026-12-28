@@ -10,6 +10,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/message"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // method is what the descriptors of a Route's Upstreams say of one of its
@@ -87,28 +88,21 @@ type form struct {
 
 var _ snapshot.Form = (*form)(nil)
 
-// AppendText implements snapshot.Form.
-func (f *form) AppendText(dst, msg []byte, limit int64) ([]byte, error) {
-	out, err := f.codec.AppendJSON(dst, f.typ, msg, bytesOf(limit))
-	if err != nil {
-		return nil, explained(err, f.coded)
-	}
-	return out, nil
+// WriteText implements snapshot.Form.
+func (f *form) WriteText(to *jsonval.Buffer, msg []byte, limit int64) error {
+	return explained(f.codec.WriteJSON(to, f.typ, msg, bytesOf(limit)), f.coded)
 }
 
-// AppendMessage implements snapshot.Form. A member that the type does not declare
+// WriteMessage implements snapshot.Form. A member that the type does not declare
 // is refused, since a message could only drop it.
-func (f *form) AppendMessage(dst, was, text []byte, limit int64) ([]byte, error) {
+func (f *form) WriteMessage(to *jsonval.Buffer, was, text []byte, limit int64) error {
 	var err error
 	if was == nil {
-		dst, err = f.codec.AppendWire(dst, f.typ, text, bytesOf(limit), message.Refuse)
+		err = f.codec.WriteWire(to, f.typ, text, bytesOf(limit), message.Refuse)
 	} else {
-		dst, err = f.codec.AppendEdited(dst, f.typ, was, text, bytesOf(limit))
+		err = f.codec.WriteEdited(to, f.typ, was, text, bytesOf(limit))
 	}
-	if err != nil {
-		return nil, explained(err, f.coded)
-	}
-	return dst, nil
+	return explained(err, f.coded)
 }
 
 // bytesOf returns limit as the libraries take it.

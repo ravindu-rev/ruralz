@@ -286,7 +286,8 @@ func plus(a, b int64) int64 {
 
 // times returns n*size for numbers from 0 on, or the largest number there is.
 func times(n, size int64) int64 {
-	if n > math.MaxInt64/size {
+	// Only a product of a large number takes a division to see whether it is too large.
+	if n > math.MaxInt32 && n > math.MaxInt64/size {
 		return math.MaxInt64
 	}
 	return max(n, 0) * size

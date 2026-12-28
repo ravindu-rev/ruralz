@@ -4,6 +4,7 @@
 package message
 
 import (
+	"bytes"
 	"errors"
 	"math"
 	"strconv"
@@ -135,6 +136,10 @@ func (w *walk) two(m *descriptor.Message, pieces []span) (one, two wire.Record, 
 // google.protobuf.Duration or a google.protobuf.FieldMask, which is a string,
 // into w.text.
 func (w *walk) plain(m *descriptor.Message, pieces []span) error {
+	var ok bool
+	if w.text, ok = w.widen(w.text[:0], timeBytes); !ok {
+		return w.out.Err()
+	}
 	switch m.WellKnown() {
 	case descriptor.Timestamp:
 		return w.timestamp(m, pieces)
@@ -144,6 +149,9 @@ func (w *walk) plain(m *descriptor.Message, pieces []span) error {
 		return w.fieldMask(m, pieces)
 	}
 }
+
+// timeBytes is how many bytes the text of a time or a duration has at the most.
+const timeBytes = 32
 
 // timestamp puts a google.protobuf.Timestamp into w.text.
 func (w *walk) timestamp(m *descriptor.Message, pieces []span) error {
@@ -222,6 +230,9 @@ func (w *walk) fieldMask(m *descriptor.Message, pieces []span) error {
 				break
 			}
 			if n > 0 {
+				if w.text, ok = w.widen(w.text, 1); !ok {
+					return w.out.Err()
+				}
 				w.text = append(w.text, ',')
 			}
 			// The form has a byte for each two of a path at the least.
@@ -229,6 +240,9 @@ func (w *walk) fieldMask(m *descriptor.Message, pieces []span) error {
 				return w.tooLarge(rec.At)
 			}
 			size := cap(w.text)
+			if w.text, ok = w.widen(w.text, len(rec.Data)-bytes.Count(rec.Data, []byte("_"))); !ok {
+				return w.out.Err()
+			}
 			if w.text, ok = appendCamel(w.text, rec.Data); !ok {
 				return w.fail(NoJSON, rec.At, "is a google.protobuf.FieldMask with a path that is empty or does not read back from its lowerCamelCase form")
 			}
@@ -291,11 +305,11 @@ func (w *walk) any(m *descriptor.Message, pieces []span) error {
 	if err := w.open('{'); err != nil {
 		return err
 	}
-	w.out = append(w.out, `"`+typeMember+`":`...)
+	w.out.AppendText(`"` + typeMember + `":`)
 	if err := w.quote(name, url.At); err != nil {
 		return err
 	}
-	if t := w.codec.typeOf(string(url.Data)); t != nil {
+	if t := w.codec.typeOf(url.Data); t != nil {
 		before := w.mark()
 		err := w.typed(t, &value)
 		if err == nil {
@@ -313,7 +327,7 @@ func (w *walk) any(m *descriptor.Message, pieces []span) error {
 		w.undo(before)
 	}
 	if len(value.Data) > 0 {
-		w.out = append(w.out, `,"`+valueMember+`":`...)
+		w.out.AppendText(`,"` + valueMember + `":`)
 		if err := w.base64(value.Data, value.At); err != nil {
 			return err
 		}
@@ -325,7 +339,10 @@ func (w *walk) any(m *descriptor.Message, pieces []span) error {
 // UTF-8, in w.text.
 func (w *walk) valid(text []byte, offset int) ([]byte, error) {
 	size := cap(w.text)
-	w.text = w.text[:0]
+	var ok bool
+	if w.text, ok = w.widen(w.text[:0], validLen(text)); !ok {
+		return nil, w.out.Err()
+	}
 	for broken := false; len(text) > 0; {
 		c, n := utf8.DecodeRune(text)
 		if c == utf8.RuneError && n == 1 {
@@ -345,6 +362,23 @@ func (w *walk) valid(text []byte, offset int) ([]byte, error) {
 	return w.text, nil
 }
 
+// validLen returns how many bytes text has once U+FFFD stands in the place of every
+// run of bytes that are no UTF-8.
+func validLen(text []byte) int {
+	size := 0
+	for broken := false; len(text) > 0; {
+		c, n := utf8.DecodeRune(text)
+		switch wrong := c == utf8.RuneError && n == 1; {
+		case !wrong:
+			size, broken = size+n, false
+		case !broken:
+			size, broken = size+utf8.RuneLen(utf8.RuneError), true
+		}
+		text = text[n:]
+	}
+	return size
+}
+
 // typed writes the message of type t that value, the value of a
 // google.protobuf.Any, holds.
 func (w *walk) typed(t *descriptor.Message, value *wire.Record) error {
@@ -352,7 +386,7 @@ func (w *walk) typed(t *descriptor.Message, value *wire.Record) error {
 	if !ownForm(t) {
 		return w.members(t, content[:], nil, true)
 	}
-	w.out = append(w.out, `,"`+valueMember+`":`...)
+	w.out.AppendText(`,"` + valueMember + `":`)
 	before := w.mark()
 	return w.explain(before, w.message(t, content[:], nil))
 }

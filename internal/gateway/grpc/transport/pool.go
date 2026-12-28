@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/encoding/gzip"
 	"google.golang.org/grpc/experimental"
+	"google.golang.org/grpc/mem"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 )
@@ -27,7 +28,8 @@ const (
 	maxTries = 3
 	// streamWindow is how many bytes of its messages a server may send ahead of
 	// what was read of a stream, the least grpc-go takes. A message that is
-	// larger is let in whole once the messages before it were read.
+	// larger is let in whole once the messages before it were read and it has its
+	// memory (conn.let).
 	streamWindow = 64 << 10
 	// connWindow is the same for all streams of a connection together. grpc-go
 	// opens it as the bytes arrive, so no slow stream holds up another.
@@ -72,6 +74,10 @@ type Options struct {
 // one.
 type Pool struct {
 	o Options
+	// buffers is the memory of the messages, and inflaters holds the gzip readers that
+	// nobody uses.
+	buffers   mem.BufferPool
+	inflaters sync.Pool
 
 	mu sync.Mutex
 	// members are the connections that take calls, oldest first.
@@ -87,6 +93,9 @@ type Pool struct {
 type member struct {
 	c  *conn
 	cc *grpc.ClientConn
+	// opening is held by the call that opens a stream: one at a time, for the number
+	// of the stream (conn.join).
+	opening chan struct{}
 	// quit ends the connection.
 	quit context.CancelFunc
 	// placed counts the calls on the connection, and used is set once it had
@@ -130,7 +139,7 @@ type grant struct {
 }
 
 // NewPool returns a Pool without a connection.
-func NewPool(o Options) *Pool { return &Pool{o: o} }
+func NewPool(o Options) *Pool { return &Pool{o: o, buffers: buffers()} }
 
 // CloseIdleConnections closes the connections without a call and gives up the
 // ones being opened that nobody waits for.
@@ -308,10 +317,11 @@ func (p *Pool) run(ctx context.Context, d *dialing) {
 	m.close()
 }
 
-// close ends the connection and what grpc-go keeps for it.
+// close ends the connection, on which no call is left, and what grpc-go keeps for it.
 func (m *member) close() {
 	_ = m.cc.Close()
 	_ = m.c.Close()
+	m.c.waits.Wait()
 }
 
 // connect opens a connection and waits until it takes calls.
@@ -328,7 +338,7 @@ func (p *Pool) connect(ctx context.Context) (*member, error) {
 		_ = c.Close()
 		return nil, &PrefaceError{err: err}
 	}
-	m := &member{c: c, cc: cc}
+	m := &member{c: c, cc: cc, opening: make(chan struct{}, 1)}
 	t := p.o.Clock.AfterFunc(p.o.PrefaceTimeout, func() { cancel(errSilent) })
 	defer t.Stop()
 	cc.Connect()
@@ -353,6 +363,7 @@ func (p *Pool) connect(ctx context.Context) (*member, error) {
 // compression a server may use for its messages is named, because grpc-go
 // otherwise offers every one that anything in the program registered.
 func (p *Pool) dialOptions(c *conn) []grpc.DialOption {
+	z := new(zips)
 	return []grpc.DialOption{
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
 			if c.taken.Swap(true) {
@@ -370,10 +381,12 @@ func (p *Pool) dialOptions(c *conn) []grpc.DialOption {
 		grpc.WithMaxHeaderListSize(p.o.MaxHeaderBytes),
 		grpc.WithStaticStreamWindowSize(streamWindow),
 		grpc.WithStaticConnWindowSize(connWindow),
+		experimental.WithBufferPool(p.buffers),
+		grpc.WithDecompressor(z), //nolint:staticcheck // The compressors of package encoding belong to the whole program, and cannot tell of which connection a message is.
 		grpc.WithStatsHandler(events{}),
 		grpc.WithPerRPCCredentials(once{}),
 		grpc.WithDefaultCallOptions(
-			grpc.ForceCodecV2(codec{}),
+			grpc.ForceCodecV2(codec{z}),
 			grpc.MaxCallSendMsgSize(math.MaxInt32),
 			experimental.AcceptCompressors(gzip.Name),
 		),

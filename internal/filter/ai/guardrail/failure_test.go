@@ -217,6 +217,11 @@ func TestStreamOpenRedacts(t *testing.T) {
 	later := first(func(x *modelcalltest.Exchange, _ int64) bool { return len(at(x).touched) == 2 })
 	found := first(func(x *modelcalltest.Exchange, _ int64) bool { return at(x).v.n > 0 })
 	waiting := first(func(x *modelcalltest.Exchange, _ int64) bool { return at(x).v.n > 0 && waits(at(x)) })
+	// The end of the second text waits, so the detectors are through with the event.
+	changing := first(func(x *modelcalltest.Exchange, _ int64) bool {
+		runs := at(x).touched
+		return len(runs) == 2 && len(runs[1].now.rest) > 0
+	})
 	for _, c := range []struct {
 		name   string
 		s      surface
@@ -283,7 +288,7 @@ func TestStreamOpenRedacts(t *testing.T) {
 		{
 			// What has gone out is not matched with what comes behind it.
 			"the event cannot be changed", chatSurface(), append([]string{deltas("null", says(word), says("a night")), deltas("null", says(word), says("jar"))}, done(2)...),
-			first(func(_ *modelcalltest.Exchange, n int64) bool { return n > 64<<10 }),
+			changing,
 			[]string{word + marked, "a nightjar"},
 			"",
 			[]v1alpha1.GuardrailAction{flag, redact},

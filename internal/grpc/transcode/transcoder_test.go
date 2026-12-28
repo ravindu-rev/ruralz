@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/grpc/httprule"
 	"github.com/ravindu-rev/ruralz/internal/grpc/message"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // forms is a service with a method of every sort that has no HTTP form, or
@@ -109,7 +110,7 @@ func TestCallsWithoutAForm(t *testing.T) {
 	} {
 		m := s.set.Method("t.S", tt.method)
 		check("CheckSend of "+tt.method, s.t.CheckSend(m), tt.want)
-		b, req, err := s.t.WriteRequest(m, []byte("\x0a\x01a"), noLimit)
+		b, req, err := writeRequest(t, s.t, m, []byte("\x0a\x01a"), noLimit)
 		check("WriteRequest of "+tt.method, err, tt.want)
 		if (b == nil) != (tt.want != nil) || (req == nil) != (tt.want != nil) {
 			t.Errorf("WriteRequest of %s = %v, %v, %v", tt.method, b, req, err)
@@ -128,18 +129,15 @@ func TestCallsWithoutAForm(t *testing.T) {
 		{"a method that streams both ways", s.binding(t, "Both"), "/both", transcode.ErrStreams},
 		{"a rule of another set", other.binding(t, "Do"), "/do/a", transcode.ErrNoRule},
 	} {
-		data, err := s.t.ReadRequest([]byte("before"), tt.b, &transcode.Request{Method: "GET", Path: tt.path}, noLimit)
+		_, err := readRequest(t, s.t, nil, tt.b, &transcode.Request{Method: "GET", Path: tt.path}, noLimit)
 		check("ReadRequest of "+tt.name, err, tt.want)
-		if tt.want != nil && string(data) != "before" {
-			t.Errorf("ReadRequest of %s = %q beside an error", tt.name, data)
-		}
-		res, err := s.t.WriteResponse(tt.b, nil, noLimit)
+		res, err := writeResponse(t, s.t, tt.b, nil, noLimit)
 		check("WriteResponse of "+tt.name, err, tt.want)
 		if (res == nil) != (tt.want != nil) {
 			t.Errorf("WriteResponse of %s = %v, %v", tt.name, res, err)
 		}
 		for _, status := range []int{200, 500} {
-			_, st, err := s.t.ReadResponse(nil, tt.b, &transcode.Response{Status: status}, noLimit)
+			_, st, err := readResponse(t, s.t, nil, tt.b, &transcode.Response{Status: status}, noLimit)
 			check(fmt.Sprintf("ReadResponse of %s with HTTP status %d", tt.name, status), err, tt.want)
 			if (st != nil) != (tt.want == nil && status == 500) {
 				t.Errorf("ReadResponse of %s with HTTP status %d = %+v", tt.name, status, st)
@@ -152,7 +150,7 @@ func TestCallsWithoutAForm(t *testing.T) {
 func TestPathOfAnotherRule(t *testing.T) {
 	s := newService(t, forms)
 	for _, path := range []string{"", "/", "/do", "/do/", "/do/a/b", "/free/x/a"} {
-		_, err := s.t.ReadRequest(nil, s.binding(t, "Do"), &transcode.Request{Method: "GET", Path: path}, noLimit)
+		_, err := readRequest(t, s.t, nil, s.binding(t, "Do"), &transcode.Request{Method: "GET", Path: path}, noLimit)
 		checkError(t, err, "RZ-RT-029", "the path of the request is none of the rule of the method")
 	}
 }
@@ -174,10 +172,10 @@ func TestLimitOfAMessage(t *testing.T) {
 				t.Fatal(err)
 			}
 			req := request(t, tt.line, tt.body)
-			if got, err := s.t.ReadRequest(nil, b, req, len(data)); err != nil || !slices.Equal(got, data) {
+			if got, err := readRequest(t, s.t, nil, b, req, len(data)); err != nil || !slices.Equal(got, data) {
 				t.Errorf("with a limit of %d bytes: %x, %v, want %x", len(data), got, err, data)
 			}
-			_, err = s.t.ReadRequest(nil, b, req, len(data)-1)
+			_, err = readRequest(t, s.t, nil, b, req, len(data)-1)
 			if code, _ := errcode.CodeOf(err); code != "RZ-RT-003" {
 				t.Errorf("with a limit of %d bytes: %v, want an error under RZ-RT-003", len(data)-1, err)
 			}
@@ -208,12 +206,12 @@ func TestTypesOfSeveralSets(t *testing.T) {
 		{"a type of both", both, `{"@type":"x/t.Both","ofFirst":"a"}`, `{"@type":"x/t.Both","ofFirst":"a"}`},
 		{"a type of the second set without it", first.t, `{"@type":"x/t.Own","value":"CgFh"}`, `{"@type":"x/t.Own","value":"CgFh"}`},
 	} {
-		data, err := tt.t.ReadRequest(nil, b, request(t, "POST /do", `{"any":`+tt.any+`}`), noLimit)
+		data, err := readRequest(t, tt.t, nil, b, request(t, "POST /do", `{"any":`+tt.any+`}`), noLimit)
 		if err != nil {
 			t.Errorf("%s: ReadRequest() = %v", tt.name, err)
 			continue
 		}
-		if res, err := tt.t.WriteResponse(b, data, noLimit); err != nil || string(res.Body) != `{"any":`+tt.want+`}` {
+		if res, err := writeResponse(t, tt.t, b, data, noLimit); err != nil || string(res.Body) != `{"any":`+tt.want+`}` {
 			t.Errorf("%s: WriteResponse() = %+v, %v, want %s", tt.name, res, err, tt.want)
 		}
 		if text, err := tt.t.Codec().AppendJSON(nil, first.set.Message("t.Holder"), data, noLimit); err != nil || string(text) != `{"any":`+tt.want+`}` {
@@ -225,11 +223,11 @@ func TestTypesOfSeveralSets(t *testing.T) {
 		{TypeURL: "x/google.rpc.ErrorInfo", Value: []byte("\x0a\x01R")},
 	}}
 	const want = `{"code":5,"details":[{"@type":"x/t.Own","name":"a"},{"@type":"x/google.rpc.ErrorInfo","reason":"R"}]}`
-	res, whole := both.WriteStatus(status, noLimit)
+	res, whole := writeStatus(t, both, status, noLimit)
 	if string(res.Body) != want || !whole {
 		t.Errorf("WriteStatus() = %s, %v, want %s", res.Body, whole, want)
 	}
-	if _, back, err := both.ReadResponse(nil, b, res, noLimit); err != nil || !equalStatus(*back, *status) {
+	if _, back, err := readResponse(t, both, nil, b, res, noLimit); err != nil || !equalStatus(*back, *status) {
 		t.Errorf("ReadResponse(%s) = %+v, %v, want %+v", res.Body, back, err, status)
 	}
 	if first.t.With() != first.t || first.t.With(first.set, first.set) != first.t {
@@ -293,20 +291,20 @@ func TestOneTranscoderForAll(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				_, req, err := s.t.WriteRequest(b.Method(), data, noLimit)
+				_, req, err := writeRequest(t, s.t, b.Method(), data, noLimit)
 				if err != nil || describe(req) != `POST /all/`+id+` application/json {"labels":{"k":"`+id+`"},"raw":{"data":"AA=="}}` {
 					t.Errorf("WriteRequest() = %v, %v", req, err)
 				}
-				res, err := s.t.WriteResponse(b, data, noLimit)
+				res, err := writeResponse(t, s.t, b, data, noLimit)
 				if err != nil {
 					t.Error(err)
 					return
 				}
-				if back, _, err := s.t.ReadResponse(nil, b, res, noLimit); err != nil || !slices.Equal(back, data) {
+				if back, _, err := readResponse(t, s.t, nil, b, res, noLimit); err != nil || !slices.Equal(back, data) {
 					t.Errorf("ReadResponse(%s) = %x, %v, want %x", res.Body, back, err, data)
 				}
-				res, _ = s.t.WriteStatus(status, noLimit)
-				if _, back, err := s.t.ReadResponse(nil, b, res, noLimit); err != nil || !equalStatus(*back, *status) {
+				res, _ = writeStatus(t, s.t, status, noLimit)
+				if _, back, err := readResponse(t, s.t, nil, b, res, noLimit); err != nil || !equalStatus(*back, *status) {
 					t.Errorf("ReadResponse(%s) = %+v, %v", res.Body, back, err)
 				}
 			}
@@ -322,10 +320,12 @@ func TestUnplacedChange(t *testing.T) {
 	m := s.set.Message("t.Request")
 	// The first element of the list has a field that the set does not declare.
 	data := slices.Concat(embed(4, []byte("\x08\x01\xc0\x3e\x01")), embed(4, []byte("\x08\x02")))
-	_, err := s.t.Codec().AppendEdited(nil, m, data, []byte(`{"list":[{"id":"3"}]}`), noLimit)
+	_, err := into(t, "WriteEdited", nil, func(to *jsonval.Buffer) error {
+		return s.t.Codec().WriteEdited(to, m, data, []byte(`{"list":[{"id":"3"}]}`), noLimit)
+	})
 	var e *message.Error
 	if !errors.As(err, &e) || e.Kind != message.Unplaced {
-		t.Fatalf("AppendEdited() = %v, want an error of the kind Unplaced", err)
+		t.Fatalf("WriteEdited() = %v, want an error of the kind Unplaced", err)
 	}
 	if _, coded := errcode.CodeOf(transcode.RequestError(err)); coded {
 		t.Errorf("RequestError(%v) has a code", err)

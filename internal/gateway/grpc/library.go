@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"runtime"
 	"runtime/debug"
 	"sync"
 
@@ -24,20 +25,17 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
-// compressFrom is the least size of a message that is compressed for a client
-// that takes it so. A smaller one takes one packet either way
-// (docs/architecture/07-multi-protocol.md "Compression").
-const compressFrom = 1 << 10
-
 // Library is what the Servers of a Node share: connect-go, which writes the
-// answers of calls in the protocols of their clients, and the memory that both
-// sides of a call are compressed with. It is safe for concurrent use.
+// answers of calls in the protocols of their clients, and what the messages of
+// both sides are compressed with. It is safe for concurrent use.
 type Library struct {
 	streamed, unary *connect.Handler
 	errors          *protocol.Errors
-	// inflaters holds the gzip readers that no request uses.
-	inflaters sync.Pool
-	log       *slog.Logger
+	// inflaters and deflaters hold the gzip readers and writers that nobody uses.
+	// deflating has an element for each writer in use.
+	inflaters, deflaters sync.Pool
+	deflating            chan struct{}
+	log                  *slog.Logger
 	// budget is charged with the answers that are made of those of an Upstream.
 	budget *body.Budget
 	// statusBudget and statusUndecided are the statuses of codeBudget and
@@ -59,16 +57,18 @@ func NewLibrary(log *slog.Logger, budget *body.Budget) *Library {
 	}
 	return &Library{
 		streamed: connect.NewServerStreamHandler("/", func(ctx context.Context, _ *connect.Request[frame], out *connect.ServerStream[frame]) error {
-			return answerOf(ctx).stream(out)
+			a := answerOf(ctx)
+			return a.stream(&outlet{call: out, w: a.w})
 		}, options...),
 		unary: connect.NewUnaryHandler("/", func(ctx context.Context, _ *connect.Request[frame]) (*connect.Response[frame], error) {
-			a := answerOf(ctx)
-			res := connect.NewResponse(&frame{a.message})
-			maps.Copy(res.Trailer(), a.trailer)
+			res := connect.NewResponse(new(frame))
+			maps.Copy(res.Trailer(), answerOf(ctx).trailer)
 			return res, nil
 		}, options...),
 		errors:    protocol.NewErrors(),
 		inflaters: sync.Pool{New: func() any { return new(gzip.Reader) }},
+		deflaters: sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }},
+		deflating: make(chan struct{}, runtime.GOMAXPROCS(0)),
 		log:       log, budget: budget,
 		statusBudget: errcode.Status(codeBudget), statusUndecided: errcode.Status(codeUndecided),
 	}
@@ -82,13 +82,16 @@ func (l *Library) logPanic(ctx context.Context, v any) {
 		slog.String(catalog.KeyStack, string(debug.Stack())))
 }
 
-// answer is what connect-go serves in the place of a method: the messages of a
-// call come from stream, or from message and trailer when the client speaks
-// Connect as for a unary call.
+// answer is what connect-go serves in the place of a method. stream sends the
+// messages of an enveloped call. For a client that speaks Connect as for a unary call
+// the answer is message, compressed when zipped says so, and trailer.
 type answer struct {
-	stream  func(out *connect.ServerStream[frame]) error
+	stream  func(out *outlet) error
 	message []byte
+	zipped  bool
 	trailer http.Header
+	// w is what the answer is written to.
+	w *flusher
 }
 
 // answerKey is the context key of an answer.
@@ -120,13 +123,24 @@ func (l *Library) write(ctx context.Context, w http.ResponseWriter, t *terms, a 
 	if t.accepts != "" {
 		h[accepted] = []string{t.accepts}
 	}
+	a.w = &flusher{ResponseWriter: w}
 	r := &http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/"}, ProtoMajor: 2, Header: h, Body: http.NoBody}
-	handler := l.unary
+	r = r.WithContext(context.WithValue(context.WithoutCancel(ctx), answerKey{}, a))
 	if t.call.Protocol != protocol.ConnectUnary {
-		handler = l.streamed
 		r.Body = io.NopCloser(new(blank))
+		l.streamed.ServeHTTP(a.w, r)
+		return
 	}
-	handler.ServeHTTP(w, r.WithContext(context.WithValue(context.WithoutCancel(ctx), answerKey{}, a)))
+	// connect-go has nothing to write but the header section, which goes out with the
+	// message.
+	l.unary.ServeHTTP(a.w, r)
+	if a.zipped {
+		w.Header()[sent] = []string{gzipCoding}
+	}
+	if len(a.message) > 0 {
+		// A client that is gone is no failure of the call.
+		_, _ = w.Write(a.message)
+	}
 }
 
 // inflater returns a gzip reader, which the caller gives back with keep.
@@ -156,12 +170,12 @@ func (b *blank) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// frame is a message on its way through connect-go: bytes, which it does not look
-// into.
-type frame struct{ data []byte }
+// frame is a message to connect-go, which has nothing in it: the Server reads and
+// writes the messages of a call itself.
+type frame struct{}
 
-// codec has connect-go take and give frames. Its name is that of the form their
-// bytes have.
+// codec has connect-go take and give frames. Its name is that of the form that the
+// messages have in their place.
 type codec struct{ name string }
 
 var _ connect.Codec = codec{}
@@ -172,14 +186,12 @@ func (c codec) Name() string { return c.name }
 // Marshal implements connect.Codec.
 func (c codec) Marshal(v any) ([]byte, error) { return c.MarshalAppend(nil, v) }
 
-// MarshalAppend appends the bytes of a frame to dst, which connect-go keeps for
-// later answers, so that the memory of the frame stays that of the Server.
-// connect-go also encodes the details of an error with it, which are a Protobuf
-// message.
+// MarshalAppend appends the bytes of v to dst. connect-go also encodes the details
+// of an error with it, which are a Protobuf message.
 func (codec) MarshalAppend(dst []byte, v any) ([]byte, error) {
 	switch m := v.(type) {
 	case *frame:
-		return append(dst, m.data...), nil
+		return dst, nil
 	case proto.Message:
 		return proto.MarshalOptions{}.MarshalAppend(dst, m)
 	default:

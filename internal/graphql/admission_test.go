@@ -508,9 +508,10 @@ func TestReadmit(t *testing.T) {
 }
 
 // TestAdmissionMemory checks what stays reserved for an operation: what its request was
-// read into while its checks run, and not a document that the Node holds, only its
-// canonical text after them, with what Reread has made of a body until that is over, and
-// nothing in the end. One that is refused keeps nothing, whatever refuses it.
+// read into while its checks run, the document that the Node has for its hash too, only
+// its canonical text after them, with what Reread has made of a body until that is over,
+// and nothing in the end. The memory of nothing goes back that the Admission still has.
+// One that is refused keeps nothing, whatever refuses it.
 func TestAdmissionMemory(t *testing.T) {
 	t.Parallel()
 	const text = "query Q{a b}"
@@ -524,21 +525,19 @@ func TestAdmissionMemory(t *testing.T) {
 		}
 		return r
 	}
-	for name, tt := range map[string]struct {
-		body string
-		held bool // the document itself
-	}{
-		"a document": {`{"query":` + string(appendJSON(nil, document)) + `}`, true},
-		"its hash":   {`{` + hashOf(document) + `}`, false},
+	for name, body := range map[string]string{
+		"a document": `{"query":` + string(appendJSON(nil, document)) + `,"variables":{"v":1},"extensions":{"e":1}}`,
+		"its hash":   `{` + hashOf(document) + `}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			l := &allocs.Ledger{Refusal: errNoRoom}
-			a, err := Admit(t.Context(), read(t, l, tt.body), docs)
+			r := read(t, l, body)
+			a, err := Admit(t.Context(), r, docs)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if held := l.Reserved >= int64(len(document)); held != tt.held || l.Reserved <= int64(len(text)) {
+			if l.Reserved <= int64(len(document)) {
 				t.Errorf("%d bytes are reserved during the checks, with a document of %d", l.Reserved, len(document))
 			}
 			if err := a.Settle(t.Context(), nil); err != nil {
@@ -547,6 +546,9 @@ func TestAdmissionMemory(t *testing.T) {
 			settled := jsonval.StringSize(int64(len(text)))
 			if l.Reserved != settled || a.Operation() != nil {
 				t.Errorf("%d bytes are reserved after the checks, want the %d of the text and no operation", l.Reserved, settled)
+			}
+			if a.document != "" || r.Query != "" || r.Variables != nil || r.Extensions != nil {
+				t.Errorf("a document of %d bytes, variables %q and extensions %q are there after the checks", len(a.document)+len(r.Query), r.Variables, r.Extensions)
 			}
 			o, err := a.Reread([]byte(`{"query":"query Q{a b}","variables":{"v":1}}`), l)
 			if err != nil {
@@ -563,8 +565,8 @@ func TestAdmissionMemory(t *testing.T) {
 					t.Errorf("Reread(%.20s) = %v, and %d bytes are reserved, want a refusal and %d", body, err, l.Reserved, settled)
 				}
 			}
-			if a.Free(); l.Reserved != 0 {
-				t.Errorf("%d bytes are reserved in the end", l.Reserved)
+			if a.Free(); l.Reserved != 0 || a.text != "" {
+				t.Errorf("%d bytes are reserved in the end, with a text of %d", l.Reserved, len(a.text))
 			}
 		})
 	}

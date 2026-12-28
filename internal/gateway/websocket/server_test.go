@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // jsonTree is the claims of a token as the tree that a JSON document is read into, and
@@ -123,14 +124,18 @@ func TestOpenEnvelope(t *testing.T) {
 			`"consumer":null,"claims":{},"path":"/caf%E9/` + "\u00e9" + `"`,
 		},
 	} {
-		got, err := openingOf(tt.x, sessionID, "chat-route", tt.claims)
+		o, err := introductionOf(tt.x, "chat-route", tt.claims)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		got, err := o.envelope(sessionID, 1<<20, new(allocs.Ledger))
 		if want := `{"type":"open","session":"` + sessionID + `","route":"chat-route",` + tt.want + `}`; string(got) != want || err != nil {
 			t.Errorf("%s: the open envelope is %s, %v, want %s", tt.name, got, err, want)
 		}
 	}
 	bad := errors.New("no value")
 	x := &filtertest.Exchange{Ident: &filter.Identity{Claims: native{err: bad}}}
-	if _, err := openingOf(x, sessionID, "chat-route", []string{"sub"}); !errors.Is(err, bad) {
+	if _, err := introductionOf(x, "chat-route", []string{"sub"}); !errors.Is(err, bad) {
 		t.Errorf("claims that cannot be read = %v, want %v", err, bad)
 	}
 }

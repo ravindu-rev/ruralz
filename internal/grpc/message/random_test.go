@@ -99,7 +99,7 @@ func kindOf(tb testing.TB, err error) message.Kind {
 // that no request of the shape carries.
 func (r request) around(tb testing.TB, codec *message.Codec, data []byte) ([]byte, bool) {
 	tb.Helper()
-	parts, err := codec.Split(r.shape, data, noLimit)
+	parts, err := split(tb, codec, r.shape, data, noLimit)
 	if err != nil {
 		if k := kindOf(tb, err); k != message.NoRequest && k != message.NoJSON && k != message.NotMessage {
 			tb.Fatalf("Split(%x) = %v", data, err)
@@ -109,7 +109,7 @@ func (r request) around(tb testing.TB, codec *message.Codec, data []byte) ([]byt
 	if values := pathValues(tb, r.s, r.shape, data); !slices.Equal(values, parts.Values) {
 		tb.Fatalf("PathValues(%x) = %q, want %q", data, values, parts.Values)
 	}
-	b := codec.NewBuilder(r.shape, noLimit)
+	b := newBuilder(tb, codec, r.shape, noLimit)
 	for i, v := range parts.Values {
 		if err := b.Bind(i, []byte(v)); err != nil {
 			tb.Fatalf("Bind(%d, %q) = %v", i, v, err)
@@ -231,7 +231,7 @@ func checkBytes(t *testing.T, r request, data []byte) {
 		t.Fatalf("AppendJSON(%x) = %s, which is no strict JSON: %v", data, text, err)
 	}
 	checkTolerant(t, r, data, text)
-	if _, err := r.s.codec.PathValues(r.shape, data, 16, noLimit); err != nil {
+	if _, err := boundValues(t, r.s.codec, r.shape, data, 16, noLimit); err != nil {
 		kindOf(t, err)
 	}
 	var members map[string]json.RawMessage
@@ -242,7 +242,7 @@ func checkBytes(t *testing.T, r request, data []byte) {
 	}
 	for f := range m.Fields() {
 		if f.IsMessage() && !f.Repeated() && f.Message().WellKnown() == descriptor.HTTPBody {
-			if _, _, err := r.s.codec.RawBody(m, f, data, noLimit); err != nil {
+			if _, _, err := rawBody(t, r.s.codec, m, f, data, noLimit); err != nil {
 				kindOf(t, err)
 			}
 		}
@@ -360,7 +360,7 @@ func checkText(t *testing.T, r request, data, text []byte) {
 			t.Fatalf("the message %x that %s stands for has no JSON form: %v", got, text, err)
 		}
 	}
-	b := r.s.codec.NewBuilder(r.shape, noLimit)
+	b := newBuilder(t, r.s.codec, r.shape, noLimit)
 	if _, err := b.AppendJSON(nil, text); err != nil {
 		kindOf(t, err)
 	}
@@ -472,7 +472,7 @@ func FuzzMessage(f *testing.F) {
 		if !bytes.ContainsAny(text, "=&") {
 			return
 		}
-		b := s.codec.NewBuilder(req.shape, noLimit)
+		b := newBuilder(t, s.codec, req.shape, noLimit)
 		for pair := range bytes.SplitSeq(text, []byte("&")) {
 			name, value, _ := bytes.Cut(pair, []byte("="))
 			if err := b.Add(name, value); err != nil {

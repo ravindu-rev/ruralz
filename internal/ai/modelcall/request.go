@@ -96,24 +96,22 @@ func (c *Call) Again(b Budget, body []byte) (*Request, error) {
 	// dialect.
 	spoken := func(func(string) bool) v1alpha1.AIDialect { return c.endpoint.Dialect }
 	var r *dialect.Request
-	err := Within(b, int64(len(body)), most, func(bound int64) (int64, error) {
-		var err error
-		if r, err = c.upstream.Decode(in, dialect.Options{MaxCost: bound, Dialect: spoken}); err != nil {
+	err := Reserving(b, func(m dialect.Memory) (int64, error) {
+		again, err := c.upstream.Decode(in, dialect.Options{MaxCost: most, Memory: m, Dialect: spoken})
+		switch {
+		case err != nil:
+		case again.Stream != c.stream:
+			err = dialect.Refuse("stream", errChanged)
+		case c.check != nil:
+			err = c.check(again)
+		}
+		if err != nil {
 			return 0, err
 		}
+		r = again
 		return r.Cost(), nil
 	})
 	if err != nil {
-		return nil, err
-	}
-	switch {
-	case r.Stream != c.stream:
-		err = dialect.Refuse("stream", errChanged)
-	case c.check != nil:
-		err = c.check(r)
-	}
-	if err != nil {
-		b.Release(r.Cost())
 		return nil, err
 	}
 	return c.newRequest(body, r), nil
@@ -127,7 +125,7 @@ func (r *Request) Texts() *Texts {
 		budget: r.budget,
 		source: func(t *Text, yield func(*Text) bool) { whole(content, t, yield) },
 		change: func(ctx context.Context, x filter.Exchange, changes []change) error {
-			body, held, err := rewritten(x, r.body, content, changes, content.Rewrite)
+			body, held, err := rewritten(x, r.body, content, changes)
 			if err != nil || same(body, r.body) {
 				return err
 			}

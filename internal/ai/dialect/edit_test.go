@@ -247,7 +247,7 @@ func TestApplyEdits(t *testing.T) {
 		{"two insertions in one place", []edit{{2, 2, []byte("a")}, {2, 2, []byte("b")}}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			out, err := applyEdits([]byte(body), c.edits, 0)
+			out, err := applyEdits([]byte(body), c.edits, 0, nil)
 			if c.want == "" && c.name != "everything" {
 				if !errors.Is(err, errOverlap) || out != nil {
 					t.Errorf("got %q, %v, want %v", out, err, errOverlap)
@@ -296,7 +296,7 @@ func TestEditLists(t *testing.T) {
 				e.add(top, m)
 				want = append(want, string(m))
 			}
-			out, err := e.bytes(0)
+			out, err := e.bytes(0, nil)
 			if err != nil || !strictJSON(string(out)) {
 				t.Fatalf("without %03b and with %d more: %s, %v", set, adds, out, err)
 			}
@@ -328,7 +328,7 @@ func TestEditInsideAMarker(t *testing.T) {
 	if err = r.edit(e, Attempt{Provider: &v1alpha1.AIProviderSpec{}, Model: "m", DisablePromptCache: true}); err != nil {
 		t.Fatal(err)
 	}
-	out, err := e.bytes(0)
+	out, err := e.bytes(0, nil)
 	if want := `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"x"}]}]}`; err != nil || string(out) != want {
 		t.Errorf("got %s, %v, want %s", out, err, want)
 	}

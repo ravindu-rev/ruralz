@@ -9,6 +9,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
@@ -52,9 +53,9 @@ func tooLarge(err error) bool {
 // ending returns what the request handler learns of err, which ends an answer that
 // the client has begun to get: the code of the stream, which is that of a failed
 // provider for the timeout of the Route too
-// (docs/architecture/06-ai-llm-gateway.md "Provider Fallback"), or err as it is
-// behind a whole answer, and where left says that nobody waits for more, since the
-// handler knows why.
+// (docs/architecture/06-ai-llm-gateway.md "Provider Fallback"), the code of a Node
+// without the memory to read on, or err as it is behind a whole answer, and where left
+// says that nobody waits for more, since the handler knows why.
 func ending(err error, left bool) error {
 	if _, coded := errcode.CodeOf(err); coded {
 		return err
@@ -62,6 +63,8 @@ func ending(err error, left bool) error {
 	switch {
 	case errors.Is(err, io.EOF), left:
 		return err
+	case errors.Is(err, filter.ErrBudget):
+		return errcode.Wrap(codeMemory, err)
 	case tooLarge(err):
 		return errcode.Wrap(codeFrame, err)
 	default:

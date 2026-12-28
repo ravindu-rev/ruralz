@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/grpc/httprule"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -58,9 +59,9 @@ func (t *transcoder) Transcode(_ context.Context, o *snapshot.Outbound) error {
 		req.Body = o.Body.Buffered()
 	}
 	by := t.rules.Transcoder()
-	msg, err := body.Build(x, len(path)+len(query)+len(req.Body), t.limits.MaxRequestBodyBytes, func(limit int64) ([]byte, error) {
-		msg, err := by.ReadRequest(nil, b, req, bytesOf(limit))
-		return msg, explained(err, transcode.RequestError)
+	// The message stays charged to the request until that is over.
+	msg, _, err := body.Build(x, len(path)+len(query)+len(req.Body), func(to *jsonval.Buffer) error {
+		return explained(by.ReadRequest(to, b, req, bytesOf(t.limits.MaxRequestBodyBytes)), transcode.RequestError)
 	})
 	if err != nil {
 		return err
@@ -175,35 +176,14 @@ func (f *forwarded) answer(ctx context.Context, u *snapshot.UpstreamResponse, c 
 // reply returns the response with the reply msg, its body charged to c unless it is
 // memory of msg.
 func (f *forwarded) reply(c body.Charger, msg []byte) (*transcode.Response, error) {
-	var res *transcode.Response
-	_, err := body.Build(c, len(msg), f.t.limits.MaxResponseBodyBytes, func(limit int64) ([]byte, error) {
-		var err error
-		res, err = f.t.rules.Transcoder().WriteResponse(f.b, msg, bytesOf(limit))
-		switch {
-		case err != nil:
-			return nil, explained(err, transcode.ReplyError)
-		case res.Raw:
-			return nil, nil
-		default:
-			return res.Body, nil
-		}
-	})
-	return res, err
+	res, err := f.t.rules.Transcoder().WriteResponse(c, f.b, msg, bytesOf(f.t.limits.MaxResponseBodyBytes))
+	return res, explained(err, transcode.ReplyError)
 }
 
 // status returns the response with st, the status of a call that failed, its body
 // charged to c. One that passes the limit goes without some of what it says.
 func (f *forwarded) status(c body.Charger, st *field.Status) (*transcode.Response, error) {
-	var res *transcode.Response
-	limit := f.t.limits.MaxResponseBodyBytes
-	_, err := body.Build(c, len(st.Message)+len(st.Details), limit, func(room int64) ([]byte, error) {
-		var whole bool
-		res, whole = f.t.rules.Transcoder().WriteStatus(&transcode.Status{Code: st.Code, Message: st.Message, Details: st.List()}, bytesOf(room))
-		if !whole && room < limit {
-			return nil, body.ErrTooLarge
-		}
-		return res.Body, nil
-	})
+	res, _, err := f.t.rules.Transcoder().WriteStatus(c, &transcode.Status{Code: st.Code, Message: st.Message, Details: st.List()}, bytesOf(f.t.limits.MaxResponseBodyBytes))
 	return res, err
 }
 
@@ -237,30 +217,30 @@ func (f *forwarded) given(u *snapshot.UpstreamResponse) {
 // made returns the response with the reply that text is the JSON form of. Its memory
 // is charged to the request until that is over.
 func (f *forwarded) made(text []byte) (*transcode.Response, error) {
-	msg, err := messageOf(f.x, f.forms.Reply, text, f.t.limits.MaxResponseBodyBytes)
+	msg, held, err := messageOf(f.x, f.forms.Reply, text, f.t.limits.MaxResponseBodyBytes)
 	if err != nil {
 		return nil, err
 	}
 	res, err := f.reply(f.x, msg)
 	if err != nil || !res.Raw {
-		f.x.Release(int64(cap(msg)))
+		f.x.Release(held)
 	}
 	return res, err
 }
 
 // messageOf returns the message that text is the JSON form of, or one without
-// fields for no text, charged to c.
-func messageOf(c body.Charger, f snapshot.Form, text []byte, limit int64) ([]byte, error) {
+// fields for no text, and how much of c is charged with it.
+func messageOf(c body.Charger, f snapshot.Form, text []byte, limit int64) (msg []byte, held int64, err error) {
 	if len(text) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
-	return body.Build(c, len(text), limit, func(limit int64) ([]byte, error) { return f.AppendMessage(nil, nil, text, limit) })
+	return body.Build(c, len(text), func(to *jsonval.Buffer) error { return f.WriteMessage(to, nil, text, limit) })
 }
 
 // textOf returns the JSON form of msg, which may be longer than limit when that has no
-// room for an empty one, charged to c.
-func textOf(c body.Charger, f snapshot.Form, msg []byte, limit int64) ([]byte, error) {
-	return body.Build(c, len(msg), max(limit, int64(len("{}"))), func(limit int64) ([]byte, error) { return f.AppendText(nil, msg, limit) })
+// room for an empty one, and how much of c is charged with it.
+func textOf(c body.Charger, f snapshot.Form, msg []byte, limit int64) (text []byte, held int64, err error) {
+	return body.Build(c, len(msg), func(to *jsonval.Buffer) error { return f.WriteText(to, msg, max(limit, int64(len("{}")))) })
 }
 
 // undecided returns the answer of the Node to a request that a Policy answered with

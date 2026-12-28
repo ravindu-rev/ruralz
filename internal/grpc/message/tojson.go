@@ -19,24 +19,32 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
-// AppendJSON appends the JSON form of the message that data encodes, of type
-// m, to dst. Its members come in the order in which data first holds the
-// fields, where those of a oneof count as one field. A record that m does not
-// declare has no JSON form and is left out, as every protobuf library does.
+// WriteJSON writes the JSON form of the message that data encodes, of type m, to
+// to. Its members come in the order in which data first holds the fields, where
+// those of a oneof count as one field. A record that m does not declare has no
+// JSON form and is left out, as every protobuf library does.
 //
 // The error is an [*Error]: [NotMessage], [NoJSON], or [TooLarge] for a JSON
 // form that has, with what the conversion holds beside it, more than limit
-// bytes.
-func (c *Codec) AppendJSON(dst []byte, m *descriptor.Message, data []byte, limit int) ([]byte, error) {
-	w, err := newWalk(c, dst, data, limit)
+// bytes. Or it is that of the budget of to, from which all memory is taken. After
+// an error to has a part of the form.
+func (c *Codec) WriteJSON(to *jsonval.Buffer, m *descriptor.Message, data []byte, limit int) error {
+	w, err := newWalk(c, to, data, limit)
 	if err != nil {
-		return dst, err
+		return err
 	}
+	defer w.free()
 	before, pieces := w.mark(), w.all()
 	if err := w.explain(before, w.message(m, pieces[:], nil)); err != nil {
-		return dst, err
+		return err
 	}
-	return w.out, nil
+	return to.Err()
+}
+
+// AppendJSON is [Codec.WriteJSON] for a caller without a budget: it appends the
+// JSON form to dst, which it returns as it was with an error.
+func (c *Codec) AppendJSON(dst []byte, m *descriptor.Message, data []byte, limit int) ([]byte, error) {
+	return appended(dst, func(to *jsonval.Buffer) error { return c.WriteJSON(to, m, data, limit) })
 }
 
 // explain takes the place of a value that turned out to have no JSON form, for
@@ -52,22 +60,28 @@ func (w *walk) explain(before mark, err error) error {
 	return w.quote([]byte(strings.TrimPrefix(e.Msg, "is ")), -1)
 }
 
-// AppendFieldJSON appends the JSON form of the value that field f has in the
-// message that data encodes, of type m, to dst. A field that the message does
-// not hold has the value that it reads as: null for one with presence, else
-// its default value, the empty list or the empty object of a map. The records
-// of other fields are read past. limit and the errors are those of
-// [Codec.AppendJSON].
-func (c *Codec) AppendFieldJSON(dst []byte, m *descriptor.Message, f *descriptor.Field, data []byte, limit int) ([]byte, error) {
-	w, err := newWalk(c, dst, data, limit)
+// WriteFieldJSON writes the JSON form of the value that field f has in the message
+// that data encodes, of type m, to to. A field that the message does not hold has
+// the value that it reads as: null for one with presence, else its default value,
+// the empty list or the empty object of a map. The records of other fields are
+// read past. limit and the errors are those of [Codec.WriteJSON].
+func (c *Codec) WriteFieldJSON(to *jsonval.Buffer, m *descriptor.Message, f *descriptor.Field, data []byte, limit int) error {
+	w, err := newWalk(c, to, data, limit)
 	if err != nil {
-		return dst, err
+		return err
 	}
+	defer w.free()
 	pieces := w.all()
 	if err := w.only(m, f, pieces[:]); err != nil {
-		return dst, err
+		return err
 	}
-	return w.out, nil
+	return to.Err()
+}
+
+// AppendFieldJSON is [Codec.WriteFieldJSON] for a caller without a budget, as
+// [Codec.AppendJSON] is.
+func (c *Codec) AppendFieldJSON(dst []byte, m *descriptor.Message, f *descriptor.Field, data []byte, limit int) ([]byte, error) {
+	return appended(dst, func(to *jsonval.Buffer) error { return c.WriteFieldJSON(to, m, f, data, limit) })
 }
 
 // only writes the value of field f of the message m in pieces.
@@ -98,7 +112,7 @@ func (w *walk) only(m *descriptor.Message, f *descriptor.Field, pieces []span) e
 
 // write writes s, a few bytes that are not over the limit by much.
 func (w *walk) write(s string) error {
-	w.out = append(w.out, s...)
+	w.out.AppendText(s)
 	return w.check(0)
 }
 
@@ -107,14 +121,14 @@ func (w *walk) open(c byte) error {
 	if !w.enter() {
 		return w.fail(NoJSON, -1, "nests deeper than the 64 levels of a JSON text")
 	}
-	w.out = append(w.out, c)
+	w.out.AppendByte(c)
 	return nil
 }
 
 // close ends an object or an array.
 func (w *walk) close(c byte) error {
 	w.depth--
-	w.out = append(w.out, c)
+	w.out.AppendByte(c)
 	return w.check(0)
 }
 
@@ -168,18 +182,20 @@ func (w *walk) members(m *descriptor.Message, pieces []span, p *plan, after bool
 			w.back()
 			continue
 		}
-		mark := len(w.out)
+		mark := w.size()
 		if after {
-			w.out = append(w.out, ',')
+			w.out.AppendByte(',')
 		}
 		name := h.field.JSONName()
 		if typed && name == typeMember {
 			return w.fail(NoJSON, -1, "has the JSON name of the type of a google.protobuf.Any")
 		}
-		if w.out, err = jsonval.AppendString(w.out, name); err != nil {
-			return w.fail(NoJSON, -1, "has a name that is no valid UTF-8")
+		if out, ok := w.out.SpareString(name, len(":")); ok {
+			if out, err = jsonval.AppendString(out, name); err != nil {
+				return w.fail(NoJSON, -1, "has a name that is no valid UTF-8")
+			}
+			w.out.Set(append(out, ':'))
 		}
-		w.out = append(w.out, ':')
 		before := w.mark()
 		ok, err := w.value(h, child)
 		if err != nil {
@@ -189,9 +205,9 @@ func (w *walk) members(m *descriptor.Message, pieces []span, p *plan, after bool
 			ok = true
 		}
 		w.back()
-		if !ok || (child != nil && len(w.out)-before.out <= len("{}")) {
+		if !ok || (child != nil && w.size()-before.out <= len("{}")) {
 			// The value is a default one, or all that it holds is in the path.
-			w.out = w.out[:mark]
+			w.cut(mark)
 			continue
 		}
 		after = true
@@ -242,7 +258,7 @@ func (w *walk) unset(f *descriptor.Field) error {
 
 // list writes the elements of the list that h holds.
 func (w *walk) list(h held) (bool, error) {
-	mark, n := len(w.out), 0
+	mark, n := w.size(), 0
 	if err := w.open('['); err != nil {
 		return false, err
 	}
@@ -290,7 +306,7 @@ func (w *walk) list(h held) (bool, error) {
 	}
 	if n == 0 {
 		w.depth--
-		w.out = w.out[:mark]
+		w.cut(mark)
 		return false, nil
 	}
 	return true, w.close(']')
@@ -299,7 +315,7 @@ func (w *walk) list(h held) (bool, error) {
 // element begins element n of a list.
 func (w *walk) element(n *int) {
 	if *n > 0 {
-		w.out = append(w.out, ',')
+		w.out.AppendByte(',')
 	}
 	w.at(place{index: *n})
 	*n++
@@ -321,15 +337,28 @@ func (w *walk) scalar(f *descriptor.Field, v uint64, data []byte, offset int) er
 	case protoreflect.EnumKind:
 		w.enum(f.Enum(), wire.Int32(v))
 	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind, protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
-		w.out = append(appendDigits(append(w.out, '"'), f.Kind(), v), '"')
+		w.digits(f.Kind(), v, true)
 	default:
-		if finite(f.Kind(), v) {
-			w.out = appendDigits(w.out, f.Kind(), v)
-		} else {
-			w.out = append(appendDigits(append(w.out, '"'), f.Kind(), v), '"')
-		}
+		w.digits(f.Kind(), v, !finite(f.Kind(), v))
 	}
 	return w.check(offset)
+}
+
+// maxDigits is how many bytes the text of a number or a boolean has at the most,
+// that of a double with 17 digits behind five zeros, with the quotes around it.
+const maxDigits = 32
+
+// digits writes the number or the boolean of kind k whose bits are v, as a string
+// when quoted is true.
+func (w *walk) digits(k protoreflect.Kind, v uint64, quoted bool) {
+	out, ok := w.out.Spare(maxDigits)
+	switch {
+	case !ok:
+	case quoted:
+		w.out.Set(append(appendDigits(append(out, '"'), k, v), '"'))
+	default:
+		w.out.Set(appendDigits(out, k, v))
+	}
 }
 
 // enum writes an enum value: its name, its number when the enum declares
@@ -338,11 +367,13 @@ func (w *walk) enum(e *descriptor.Enum, v int32) {
 	name, ok := e.ValueName(v)
 	switch {
 	case !ok:
-		w.out = strconv.AppendInt(w.out, int64(v), 10)
+		w.digits(protoreflect.EnumKind, signed(v), false)
 	case e.Null():
-		w.out = append(w.out, "null"...)
+		w.out.AppendText("null")
 	default:
-		w.out = append(append(append(w.out, '"'), name...), '"')
+		w.out.AppendByte('"')
+		w.out.AppendText(name)
+		w.out.AppendByte('"')
 	}
 }
 
@@ -425,8 +456,12 @@ func (w *walk) quote(s []byte, offset int) error {
 	if !w.room(n) {
 		return w.tooLarge(offset)
 	}
-	var err error
-	if w.out, err = jsonval.AppendStringBytes(w.out, s); err != nil {
+	out, ok := w.out.Spare(n)
+	if !ok {
+		return w.out.Err()
+	}
+	out, err := jsonval.AppendStringBytes(out, s)
+	if w.out.Set(out); err != nil {
 		return w.fail(NoJSON, offset, "is a string that is no valid UTF-8")
 	}
 	return nil
@@ -434,10 +469,15 @@ func (w *walk) quote(s []byte, offset int) error {
 
 // base64 writes bytes.
 func (w *walk) base64(b []byte, offset int) error {
-	if !w.room(base64.StdEncoding.EncodedLen(len(b)) + 2) {
+	n := base64.StdEncoding.EncodedLen(len(b)) + 2
+	if !w.room(n) {
 		return w.tooLarge(offset)
 	}
-	w.out = append(base64.StdEncoding.AppendEncode(append(w.out, '"'), b), '"')
+	out, ok := w.out.Spare(n)
+	if !ok {
+		return w.out.Err()
+	}
+	w.out.Set(append(base64.StdEncoding.AppendEncode(append(out, '"'), b), '"'))
 	return nil
 }
 
@@ -469,7 +509,7 @@ func (w *walk) entries(h held) error {
 		}
 		w.at(place{index: i, entry: true})
 		if table != nil {
-			key, err := w.key(h.field.MapKey(), &rec, &number)
+			key, err := w.keyOf(h.field.MapKey(), &rec, &number)
 			if err != nil {
 				return err
 			}
@@ -479,7 +519,7 @@ func (w *walk) entries(h held) error {
 			}
 		}
 		if n++; n > 1 {
-			w.out = append(w.out, ',')
+			w.out.AppendByte(',')
 		}
 		if err := w.entry(h.field, &rec); err != nil {
 			return err
@@ -514,13 +554,12 @@ func (w *walk) entry(f *descriptor.Field, rec *wire.Record) error {
 	if f.MapKey().Kind() == protoreflect.StringKind {
 		err = w.quote(k.Data, k.At)
 	} else {
-		v := bits(f.MapKey().Kind(), k.Value)
-		w.out = append(appendDigits(append(w.out, '"'), f.MapKey().Kind(), v), '"')
+		w.digits(f.MapKey().Kind(), bits(f.MapKey().Kind(), k.Value), true)
 	}
 	if err != nil {
 		return err
 	}
-	w.out = append(w.out, ':')
+	w.out.AppendByte(':')
 	before := w.mark()
 	if value.first == 0 {
 		err = w.unset(f.MapValue())
@@ -547,9 +586,9 @@ func (w *walk) entryValue(h held) error {
 	return w.record(h.field, &rec)
 }
 
-// key returns the key of the map entry that rec holds: the bytes of a string,
+// keyOf returns the key of the map entry that rec holds: the bytes of a string,
 // or a number in eight bytes, which it puts into number.
-func (w *walk) key(f *descriptor.Field, rec *wire.Record, number *[8]byte) ([]byte, error) {
+func (w *walk) keyOf(f *descriptor.Field, rec *wire.Record, number *[8]byte) ([]byte, error) {
 	r := w.each(payload(rec)[0])
 	var member, key wire.Record
 	for {
@@ -596,7 +635,7 @@ func (w *walk) index(h held, least int) (int, error) {
 		size *= 2
 	}
 	var ok bool
-	if w.tables, ok = extend(&w.conversion, w.tables, size); !ok {
+	if w.tables, ok = extend(&w.conversion, w.tables, size, shared); !ok {
 		return base, w.tooLarge(rec.Start)
 	}
 	table := w.tables[base:]
@@ -632,7 +671,7 @@ func (w *walk) hash(table []slot, key []byte) (place int, tag uint32) {
 // insert puts the entry in rec into table.
 func (w *walk) insert(table []slot, f *descriptor.Field, rec *wire.Record) error {
 	var number [8]byte
-	key, err := w.key(f, rec, &number)
+	key, err := w.keyOf(f, rec, &number)
 	if err != nil {
 		return err
 	}
@@ -662,7 +701,7 @@ func (w *walk) sameKey(f *descriptor.Field, key []byte, s slot) (wire.Record, bo
 		return rec, false, err
 	}
 	var number [8]byte
-	have, err := w.key(f, &rec, &number)
+	have, err := w.keyOf(f, &rec, &number)
 	return rec, string(have) == string(key), err
 }
 

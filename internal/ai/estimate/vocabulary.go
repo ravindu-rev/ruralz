@@ -64,8 +64,15 @@ type part struct {
 
 const unmergeable = math.MaxUint32
 
-// count returns how many tokens piece encodes to. It merges in scratch,
-// which it returns for the next call.
+// partBytes is the size of a part, and fewParts how many of them the first scratch
+// has room for, which most pieces need no more than.
+const (
+	partBytes = 8
+	fewParts  = 32
+)
+
+// count returns how many tokens piece encodes to. It merges in scratch, or in a larger
+// one where that has no room for the piece, and returns it for the next call.
 func (v *vocabulary) count(piece []byte, scratch []part) (int, []part) {
 	if _, ok := v.ranks[string(piece)]; ok {
 		return 1, scratch
@@ -78,6 +85,12 @@ func (v *vocabulary) count(piece []byte, scratch []part) (int, []part) {
 	}
 	n := uint32(len(piece)) //nolint:gosec // G115: at most maxPiece.
 	parts := scratch[:0]
+	if room := len(piece) + 1; room > cap(parts) {
+		if room = max(room, 2*cap(parts), fewParts); room > maxPiece/2 {
+			room = maxPiece + 1
+		}
+		parts = make([]part, 0, room)
+	}
 	for i := range n - 1 {
 		parts = append(parts, part{i, rank(i, i+2)})
 	}

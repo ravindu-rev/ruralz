@@ -72,7 +72,7 @@ func (s *events) Next(ctx context.Context, h *stream.Half) (stream.Piece, error)
 	if err := s.f.keep(ctx, h); err != nil {
 		return stream.Piece{}, s.stop(ctx, err)
 	}
-	for len(s.f.pending) == 0 {
+	for !s.f.wait() {
 		if s.f.over != nil {
 			return stream.Piece{}, s.stop(ctx, s.f.over)
 		}
@@ -221,7 +221,7 @@ func (s *events) Read(b []byte) (int, error) {
 		switch {
 		case s.over != nil:
 			return 0, s.over
-		case len(s.f.pending) > 0:
+		case s.f.wait():
 			s.left = s.take()
 			s.opened = s.opened || len(bytes.TrimSpace(s.left)) > 0
 		case s.f.over != nil:
@@ -251,8 +251,8 @@ func (s *events) Close() error {
 	err := s.raw.Close()
 	s.let()
 	said := *s.f.read.outcome()
-	s.said = &said
-	s.left, s.f.read, s.f.pending, s.f.buffer = nil, nil, nil, nil
+	s.said, s.left = &said, nil
+	s.f.clear()
 	s.f.give(0)
 	if s.buffer != nil {
 		s.buffer.Release()

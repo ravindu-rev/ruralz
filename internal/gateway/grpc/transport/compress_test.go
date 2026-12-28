@@ -4,6 +4,7 @@
 package transport
 
 import (
+	"compress/gzip"
 	"errors"
 	"io"
 	"net/http"
@@ -78,9 +79,35 @@ func TestOfferedCompression(t *testing.T) {
 	check("streamed")
 }
 
-// TestCompressedReplies checks that the messages a server compresses come
-// without their compression, and that the limit of a message holds for what is in
-// it, not for what it has on the wire.
+// zipped returns s compressed.
+func zipped(tb testing.TB, s string) string {
+	tb.Helper()
+	var b strings.Builder
+	z := gzip.NewWriter(&b)
+	if _, err := io.WriteString(z, s); err != nil {
+		tb.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		tb.Fatal(err)
+	}
+	return b.String()
+}
+
+// unzipped returns what the gzip data holds.
+func unzipped(data string) (string, error) {
+	z, err := gzip.NewReader(strings.NewReader(data))
+	if err != nil {
+		return "", err
+	}
+	b, err := io.ReadAll(z)
+	return string(b), err
+}
+
+// TestCompressedReplies checks that the message of a unary call comes without the
+// compression that the server gave it, and that its limit holds for what is in it, not
+// for what it has on the wire. A message of a stream comes as the server sent it, and
+// says so: whoever reads it decompresses it, within the memory and the limit of the
+// stream.
 func TestCompressedReplies(t *testing.T) {
 	const limit = 10_000
 	for _, tc := range []struct {
@@ -93,7 +120,7 @@ func TestCompressedReplies(t *testing.T) {
 		{name: "a message of the limit", size: limit},
 		{name: "a byte over the limit", size: limit + 1, over: true},
 		{name: "two bytes over the limit", size: limit + 2, over: true},
-		{name: "a message that is far over the limit", size: 1000 * limit, over: true},
+		{name: "a message that is far over the limit", size: 500 * limit, over: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			msg := strings.Repeat("m", tc.size)
@@ -117,12 +144,61 @@ func TestCompressedReplies(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = resp.Body.Close() }()
-			msgs, err := messagesOf(resp.Body)
-			switch {
-			case tc.over && (len(msgs) > 0 || !errors.Is(err, filter.ErrTooLarge)):
-				t.Errorf("the streamed call gave %d messages, %v; want none, %v", len(msgs), err, filter.ErrTooLarge)
-			case !tc.over && (err != nil || !slices.Equal(msgs, []string{msg})):
-				t.Errorf("the streamed call gave %d messages, %v; want the one of %d bytes", len(msgs), err, tc.size)
+			raw, zip, err := nextRaw(resp.Body)
+			if err != nil || zip != (tc.size > 0) {
+				t.Fatalf("the streamed call gave a message of %d bytes, compressed %t, %v; want a compressed one", len(raw), zip, err)
+			}
+			if zip {
+				raw, err = unzipped(raw)
+			}
+			if err != nil || raw != msg {
+				t.Errorf("the message of the streamed call holds %d bytes, %v; want the %d of the message", len(raw), err, tc.size)
+			}
+			if _, _, err := nextRaw(resp.Body); !errors.Is(err, io.EOF) {
+				t.Errorf("after the message of the streamed call came %v, want its end", err)
+			}
+		})
+	}
+}
+
+// TestBrokenCompression checks that a unary call fails whose reply is no gzip, or not a
+// whole one, and that a stream hands over whatever calls itself compressed, but for a
+// message without content.
+func TestBrokenCompression(t *testing.T) {
+	whole := zipped(t, strings.Repeat("reply ", 10_000))
+	for _, tc := range []struct{ name, msg string }{
+		{"nothing", ""},
+		{"no gzip", "no gzip at all, but long enough for one"},
+		{"cut off", whole[:len(whole)-1]},
+		{"a wrong checksum", whole[:len(whole)-5] + "\x00" + whole[len(whole)-4:]},
+		{"something behind it", whole + "more"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := raw(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/grpc")
+				w.Header().Set("Grpc-Encoding", "gzip")
+				m := mockgrpc.Frame([]byte(tc.msg))
+				m[0] = zippedFlag
+				_, _ = w.Write(m)
+				w.Header().Set(http.TrailerPrefix+"Grpc-Status", "0")
+			})
+			r := newRig(t, s.Addr(), nil)
+			p := &purse{limit: 1 << 30}
+			resp, body, err := r.unary(t.Context(), &Call{Memory: p}, nil, "")
+			if resp.StatusCode != 0 || err == nil {
+				t.Errorf("the unary call gave %d %.20q, %v; want an error", resp.StatusCode, body, err)
+			}
+			if held, _ := p.count(); held != 0 {
+				t.Errorf("after the unary call %d bytes are reserved, want none", held)
+			}
+			stream, err := r.stream(t.Context(), &Call{}, sending())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = stream.Body.Close() }()
+			got, zip, err := nextRaw(stream.Body)
+			if fails := tc.msg == ""; (err != nil) != fails || !fails && (!zip || got != tc.msg) {
+				t.Errorf("the streamed call gave %.20q, compressed %t, %v", got, zip, err)
 			}
 		})
 	}

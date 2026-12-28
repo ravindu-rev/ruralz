@@ -232,7 +232,10 @@ func (r *run) parallel(ctx context.Context, cancel context.CancelCauseFunc, i in
 		defer u.Release(1)
 	}
 	r.exec(ctx, i)
-	if res := &r.res[i]; res.failed && !r.c.steps[i].optional && !res.consequence {
+	res := &r.res[i]
+	// The other steps can take long, and the merge reads no more than this.
+	res.header, res.trailer = PartHeader(res.header), nil
+	if res.failed && !r.c.steps[i].optional && !res.consequence {
 		cancel(errSibling)
 	}
 }

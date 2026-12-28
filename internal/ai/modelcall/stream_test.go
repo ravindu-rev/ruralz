@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall/modelcalltest"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -704,6 +705,57 @@ func TestAnswerOfEveryAPI(t *testing.T) {
 			}
 			if same, err := x.Call.Answer(t.Context(), x); err != nil || same != next {
 				t.Error("an answer that nobody has changed is read again")
+			}
+		})
+	}
+}
+
+// TestAnswerInOneEvent: a stream may have all of its answer in one event, and a text that
+// is there gets another one of up to twice the length of the body and 32 KiB
+// (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic"), or a thousand of them
+// one each. What would be longer is refused, and changes nothing.
+func TestAnswerInOneEvent(t *testing.T) {
+	const n = 300 << 10
+	long := `data: {"choices":[{"index":0,"delta":{"content":"` + strings.Repeat("a", n) + `"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+	many := `data: {"choices":[],"added":[` + strings.Repeat(`"a",`, 1000) + `"a"]}` + "\n\ndata: [DONE]\n\n"
+	for _, c := range []struct {
+		name, body string
+		with       int
+		refused    bool
+	}{
+		{"a text as long", long, n, false},
+		{"a shorter one", long, 1, false},
+		{"a longer one", long, n + 30<<10, false},
+		{"one that is too long", long, n + 40<<10, true},
+		{"many texts", many, 1, false},
+		{"many longer ones", many, 30, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := modelcalltest.New(t, chatStream().request)
+			x.Answer(sse, c.body)
+			a, err := x.Call.Answer(t.Context(), x)
+			if err != nil {
+				t.Fatal(err)
+			}
+			texts, held, with := a.Texts(), x.Budget.Reserved, strings.Repeat("b", c.with)
+			for text := range texts.All() {
+				if !text.Name {
+					text.Set([]byte(with))
+				}
+			}
+			err = texts.Apply(t.Context(), x)
+			if c.refused {
+				if texts.Drop(); !errors.Is(err, jsonval.ErrTooLarge) || x.Body(t) != c.body || x.Budget.Reserved != held {
+					t.Errorf("Apply = %v, with %d bytes reserved and %d before, want %v and no change", err, x.Budget.Reserved, held, jsonval.ErrTooLarge)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := strings.NewReplacer(strings.Repeat("a", n), with, `"a"`, `"`+with+`"`).Replace(c.body)
+			if got := x.Body(t); got != want {
+				t.Errorf("the client gets %.200q of %d bytes, want %.200q of %d", got, len(got), want, len(want))
 			}
 		})
 	}

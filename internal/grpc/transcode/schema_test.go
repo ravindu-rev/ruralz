@@ -162,7 +162,7 @@ func (s *service) call(tb testing.TB, line, body string) (*httprule.Binding, []b
 	if answer != httprule.Found {
 		tb.Fatalf("no rule has %s: %v", line, answer)
 	}
-	data, err := s.t.ReadRequest(nil, b, req, noLimit)
+	data, err := readRequest(tb, s.t, nil, b, req, noLimit)
 	return b, data, err
 }
 

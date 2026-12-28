@@ -235,9 +235,9 @@ func TestCallStream(t *testing.T) {
 	t.Run("both directions", func(t *testing.T) {
 		k := newKit(t)
 		res := k.serveOne(func(ctx context.Context, c snapshot.Call) {
-			st, err := c.Stream(snapshot.StreamConfig{})
-			if err != nil || st == nil {
-				t.Fatalf("Stream = %v, %v, want a stream", st, err)
+			st, err := c.Stream(snapshot.StreamConfig{Scratch: true})
+			if err != nil || st == nil || !st.Subscribed() || k.budget.Used() != stream.Reservation {
+				t.Fatalf("Stream = %v, %v with %d bytes reserved, want one with subscribers", st, err, k.budget.Used())
 			}
 			defer st.Close()
 			c.Refuse(ctx, &filter.Response{Status: http.StatusOK})
@@ -266,7 +266,17 @@ func TestCallStream(t *testing.T) {
 			if st, err := c.Stream(snapshot.StreamConfig{}); st != nil || err != nil || k.budget.Used() != 0 {
 				t.Errorf("Stream = %v, %v with %d bytes reserved, want nothing", st, err, k.budget.Used())
 			}
-			st, err := c.Stream(snapshot.StreamConfig{Always: true})
+			scratch, err := c.Stream(snapshot.StreamConfig{Scratch: true})
+			if err != nil || scratch == nil || scratch.Subscribed() || k.budget.Used() != 0 {
+				t.Fatalf("Stream = %v, %v with %d bytes reserved, want one that reserves nothing yet", scratch, err, k.budget.Used())
+			}
+			if err := scratch.Half(stream.ToClient).Work(ctx, 1); err != nil || k.budget.Used() != stream.Reservation {
+				t.Errorf("Work = %v with %d bytes reserved", err, k.budget.Used())
+			}
+			if scratch.Close(); k.budget.Used() != 0 {
+				t.Errorf("a stream that is closed has %d bytes", k.budget.Used())
+			}
+			st, err := c.Stream(snapshot.StreamConfig{Always: true, Scratch: true})
 			if err != nil || st == nil || k.budget.Used() != stream.Reservation {
 				t.Fatalf("Stream = %v, %v with %d bytes reserved, want one that holds its messages", st, err, k.budget.Used())
 			}

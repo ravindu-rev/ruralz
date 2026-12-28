@@ -248,15 +248,16 @@ A closing snapshot ends a stream with such an event as well, and `RZ-RT-014` is 
 
 ### Memory of AI traffic
 
-Whatever the Node allocates for a request or an answer, temporary copies included, is within a bound that it knows before it starts, so it can reserve the memory from `limits.maxBufferedBytes` first ([Bounded resources](03-data-plane.md#bounded-resources)). Work that would need more ends with an error instead of a larger allocation. What the Node notes of a body or a frame may take 4 times the limit that it arrived under (target), the factor of values decoded for CEL ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)). It gives back what it has read of a body as soon as a Policy puts another one in its place.
+Whatever the Node allocates for a request or an answer, temporary copies included, it reserves from `limits.maxBufferedBytes` first, piece by piece as the work goes and at the size that each piece takes in memory ([Bounded resources](03-data-plane.md#bounded-resources)). All of it is within a bound that the Node knows before it starts: work that would need more ends with an error instead of a larger allocation, and most work ends far below it. What the Node notes of a body or a frame may take 4 times the limit that it arrived under (target), the factor of values decoded for CEL ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)). It gives back what it has read of a body as soon as a Policy puts another one in its place.
 
 | Work | Bound | Need |
 |---|---|---|
-| Decode a request | 4 times `limits.maxRequestBodyBytes` (target) | Next to nothing for long texts, twice the body for messages of 200 characters, 20 times the body for the shortest ones (hypothesis) |
+| Decode a request | 4 times `limits.maxRequestBodyBytes`, and 16 KiB while its tokens are counted (target) | Next to nothing for long texts, twice the body for messages of 200 characters, 20 times the body for the shortest ones (hypothesis) |
 | Edit or translate it for one attempt | A cost that the decode yields, and the new body: at most 8 times the client's and 1 KiB (target), for embeddings on `gemini` also 256 bytes and the model's name for each text | Beside the new body less than a tenth of the client's for long texts and media, 3 to 5 times it for many short messages (hypothesis) |
-| Read a frame of a stream | 4 times `limits.maxChunkBytes`, and 2 MiB from one frame to the next (target) | Several times the length of a short frame (hypothesis) |
+| Read a frame of a stream | 4 times `limits.maxChunkBytes`, and 2 MiB from one frame to the next (target). Where Policies read the event, also its longest text with escape sequences once more without these, if that has over 1 KiB (target) | Several times the length of a short frame (hypothesis) |
 | Read an answer whole | 4 times `limits.maxResponseBodyBytes` for what stays of it (target); while it reads a stream that it holds, up to 10 times and 2 MiB, one event and the lists that grow included (target) | As a request |
-| Compare a request for the Semantic Cache | Its question, 24 bytes for each part, tool and marker of it, and 6 KiB; then the vector, and 32 KiB for the entry (target) | The bound |
+| Compare a request for the Semantic Cache | Its question, 24 bytes for each part, tool and marker of it, and 6 KiB; then the vector, and until the State Store has answered 120 to 192 KiB by the number of dimensions, of which the completion stays (target) | The bound |
+| Ask an AIProvider to embed or to moderate texts | 6 times the texts, 128 bytes and the model's name for each, and 4 KiB; up to 512 KiB of that once more on its way out; then 4 times `limits.maxResponseBodyBytes` for what stays of the answer (target) | Twice the texts, and the vectors (hypothesis) |
 | Replay an entry of the Semantic Cache as a stream | 1 MiB (target) | 3 to 10 times the answer (hypothesis) |
 | Copy an answer for the Semantic Cache | 1 MiB, and 2 MiB more where it keeps the answer as the model gave it (target) | 3 to 8 times the answer (hypothesis) |
 | Scan a native answer that nothing reads whole | 2 MiB, whatever the size of the answer (target) | The bound |
@@ -264,6 +265,8 @@ Whatever the Node allocates for a request or an answer, temporary copies include
 | Replace the matches of a guardrail | 4 times the body or the frame, and 64 KiB, beside the list of the changes and a copy of the longest text that the body has in pieces (target). Before that, for the arguments of a tool call that are a JSON text in a string, 4 times these, and 64 KiB (target). In a stream that the Node holds, up to 12 times the body and 2.2 MiB beside the new one, which has at most twice its length and 32 KiB (target) | The new body, and less than 200 bytes for each match (hypothesis) |
 
 So an attempt for a request of 10 MiB with one long document takes some 11 MiB (hypothesis). A stream that keeps more than 1,024 texts and tool calls open at once (target) ends like one with a frame over `limits.maxChunkBytes`. A string of [`partialArgs`](#arguments-of-tool-calls) that waits for another piece counts as one of them.
+
+A request without room gets 503 `RZ-RT-004`. Once a stream has begun it waits for room, as every stream does ([Streaming](03-data-plane.md#streaming)). Another answer that the client has begun to get ends with that code where the Node has no room to read on.
 
 The Node gives the memory back with the part that it was for: that of a request once the provider has read it, that of an event once the client has it, and the rest at the end of the answer. A stream that waits for its provider therefore holds no event. A step of a composition also holds its own decoded request, with a body that a Policy of its Upstream has made, until its answer is read. What an `aggregate` decodes to reserve for its steps, once for each operation that they may call, goes back before the first of them runs.
 

@@ -377,9 +377,11 @@ type rigOptions struct {
 	Settings
 	// window is that of the Upstream's hop.
 	window int
-	// policies subscribe to the messages, which have maxChunk bytes at most.
+	// policies subscribe to the messages, which have maxChunk bytes at most, and
+	// budget has their memory, that of a budget without an end unless it is set.
 	policies policies
 	maxChunk int64
+	budget   stream.Budget
 	// tasks run beside the two directions.
 	tasks []Task
 	// client and upstream change the Node's ends of the connections.
@@ -406,7 +408,7 @@ type rig struct {
 // newRig starts a session.
 func newRig(t *testing.T, mods ...func(*rigOptions)) *rig {
 	t.Helper()
-	o := rigOptions{Settings: pipeSettings(), maxChunk: 1 << 20}
+	o := rigOptions{Settings: pipeSettings(), maxChunk: 1 << 20, budget: budget{}}
 	for _, m := range mods {
 		m(&o)
 	}
@@ -423,13 +425,19 @@ func newRig(t *testing.T, mods ...func(*rigOptions)) *rig {
 	}
 	r.down, r.client = clientHopOver(t, r.e, o.Settings, near), newPeer(t, far, true)
 	r.in, r.out = &relay{from: r.down, to: r.up}, &relay{from: r.up, to: r.down}
+	cfg := stream.Config{Budget: o.budget, MaxChunk: o.maxChunk, Scratch: o.policies == nil}
 	if o.policies != nil {
-		s, err := stream.Open(stream.Config{Budget: budget{}, MaxChunk: o.maxChunk, Chain: o.policies})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(s.Close)
-		r.in.half, r.out.half = s.Half(stream.ToUpstream), s.Half(stream.ToClient)
+		cfg.Chain = o.policies
+	}
+	s, err := stream.Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if in, out := s.Half(stream.ToUpstream), s.Half(stream.ToClient); s.Subscribed() {
+		r.in.half, r.out.half = in, out
+	} else {
+		r.in.scratch, r.out.scratch = in, out
 	}
 	// The end of the test's own context would come before the hard end that
 	// the cleanup below gives a session that is left.

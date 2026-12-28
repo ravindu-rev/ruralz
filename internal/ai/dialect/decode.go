@@ -30,6 +30,10 @@ type Options struct {
 	// error that matches jsonval.ErrTooLarge and is no Refusal. A few KiB that
 	// every decode takes do not count. Zero means no bound.
 	MaxCost int64
+	// Memory reserves what the decode takes, piece by piece and MaxCost at the most. Of
+	// that Request.Cost stays in use with the Request, and nothing with an error. nil is
+	// for a caller that has reserved the bound.
+	Memory Memory
 	// Dialect returns the dialect of the model that a body names, for a caller whose
 	// models speak several: openai and mistral have operations at the same path, whose
 	// bodies they do not read alike. named reports whether the model has a name. Decode
@@ -46,7 +50,7 @@ type Options struct {
 // refuse: the Node reads what it has to act on and leaves the rest to the
 // provider.
 //
-// The error is a Refusal unless the body is past o.MaxCost.
+// The error is a Refusal unless the body is past o.MaxCost, or o.Memory has none left.
 func Decode(d v1alpha1.AIDialect, in Input, o Options) (*Request, error) {
 	e, err := Match(d, in.Method, in.Path)
 	if err != nil {
@@ -93,7 +97,8 @@ func newDecoder(e Endpoint, facade bool, in Input, o Options) (*decoder, error) 
 	if c := in.Header.Get("Content-Encoding"); c != "" && !strings.EqualFold(c, "identity") {
 		return nil, refuse("header.content-encoding", "names a coding of the body")
 	}
-	x, err := jsonval.NewIndex(in.Body, jsonval.IndexOptions{MaxCost: o.MaxCost})
+	b := budget{max: o.MaxCost, memory: o.Memory}
+	x, err := jsonval.NewIndex(in.Body, b.indexing(jsonval.IndexOptions{}))
 	if err != nil {
 		return nil, refuseBody(err)
 	}
@@ -108,7 +113,7 @@ func newDecoder(e Endpoint, facade bool, in Input, o Options) (*decoder, error) 
 		}
 	}
 	r := &Request{Endpoint: e, Facade: facade, Model: e.Model, Stream: e.Stream, Content: Content{Body: in.Body}}
-	d := &decoder{walker: walker{x: x, budget: budget{max: o.MaxCost}}, r: r, c: &r.Content, message: -1}
+	d := &decoder{walker: walker{x: x, budget: b}, r: r, c: &r.Content, message: -1}
 	if d.open(nil); d.err != nil {
 		return nil, d.err
 	}

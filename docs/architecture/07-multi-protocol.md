@@ -114,7 +114,7 @@ Requests share HTTP/3 connections as they share HTTP/2 ones. quic-go's own `http
 
 Chunked encoding, DATA frames and QUIC packets are never `onChunk` units.
 
-Streams follow the [Data plane](03-data-plane.md#streaming) chunk rule: a subscribed stream reserves 32 KiB (target) of `maxBufferedBytes` before it commits, from the stream share or else from free general budget, and gets 503 `RZ-RT-004` where neither has room. Each chunk, one event or message, grows the reservation toward the Gateway's `limits.maxChunkBytes`, default 1 MiB (target); an unreservable chunk pauses reads on its sending side, bounded by the Route `timeout`, and only a chunk over the cap ends the stream (`RZ-RT-013`). Unsubscribed WebSocket and SSE streams copy through 32 KiB (target) buffers, uncapped; gRPC streams and GraphQL subscription operations always reserve, since the pass-through codec and the engine hold messages and events whole. Services that stream larger messages raise the cap: grpc-go clients accept 4 MiB by default ([source](https://pkg.go.dev/google.golang.org/grpc#MaxCallRecvMsgSize)).
+Streams follow the [Data plane](03-data-plane.md#streaming) chunk rule: a subscribed stream reserves 32 KiB (target) of `maxBufferedBytes` before it commits, from the stream share or else from free general budget, and gets 503 `RZ-RT-004` where neither has room. Each chunk, one event or message, grows the reservation toward the Gateway's `limits.maxChunkBytes`, default 1 MiB (target); an unreservable chunk pauses reads on its sending side, bounded by the Route `timeout`, and only a chunk over the cap ends the stream (`RZ-RT-013`). Unsubscribed WebSocket and SSE streams copy through 32 KiB (target) buffers, uncapped; gRPC streams and GraphQL subscription operations always reserve, since the pass-through codec and the engine hold messages and events whole, and so does a [compressed WebSocket message](#messages-and-frames) while it is read. Services that stream larger messages raise the cap: grpc-go clients accept 4 MiB by default ([source](https://pkg.go.dev/google.golang.org/grpc#MaxCallRecvMsgSize)).
 
 Each WebSocket session, streamed gRPC call, SSE response and GraphQL subscription operation holds one in-flight unit, for both directions, up to the Route `timeout`. Together they take at most `limits.maxLongLivedPercent` of the Node's units, default 50% (target), so they never starve ordinary requests; one past the share gets 503 `RZ-RT-005` before commit, or a GraphQL `error` on its session ([Bounded resources](03-data-plane.md#bounded-resources)). The default stream share holds about 4,000 subscribed streams per Node (hypothesis).
 
@@ -130,11 +130,11 @@ Each WebSocket session, streamed gRPC call, SSE response and GraphQL subscriptio
 
 ### Libraries and pass-through
 
-`connectrpc.com/connect` writes the answers of calls in gRPC, gRPC-Web and Connect on `net/http` ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)), and each call opens one grpc-go client stream. grpc-go's `ServeHTTP` requires HTTP/2, so ingress avoids it ([source](https://github.com/grpc/grpc-go/blob/master/server.go)). A message is bytes to both libraries.
+`connectrpc.com/connect` writes the header section and the end of an answer in gRPC, gRPC-Web and Connect on `net/http` ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)), and each call opens one grpc-go client stream. grpc-go's `ServeHTTP` requires HTTP/2, so ingress avoids it ([source](https://github.com/grpc/grpc-go/blob/master/server.go)). The messages between the two are bytes, which the Node reads and writes itself, so that it knows of each what it takes in memory before it is there ([Memory of messages](#memory-of-messages)).
 
-The Node itself reads the messages of a client. It charges each to `limits.maxBufferedBytes` before it reads a byte of it, and a compressed one as it decompresses, where a connect-go handler would read and decompress the first message before it runs ([source](https://github.com/connectrpc/connect-go/blob/v1.21.1/handler.go)). `auth.*` therefore decides on the header section alone, and a call it refuses costs no message.
+A connect-go handler would read and decompress the first message of a client before it runs ([source](https://github.com/connectrpc/connect-go/blob/v1.21.1/handler.go)). The Node reads it once `onRequestHeaders` is over, so `auth.*` decides on the header section alone, and a call it refuses costs no message.
 
-gRPC-Web has a text form, `application/grpc-web-text`, which is base64 around the bytes of the binary form ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md)). The JavaScript client of the gRPC project uses it by default, and streams replies in no other ([source](https://github.com/grpc/grpc-web)). connect-go does not know it, so the Node takes the base64 off what it reads and puts it around what connect-go writes. An answer has the form that the client's `Accept` names, and that of the request when it names neither.
+gRPC-Web has a text form, `application/grpc-web-text`, which is base64 around the bytes of the binary form ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md)). The JavaScript client of the gRPC project uses it by default, and streams replies in no other ([source](https://github.com/grpc/grpc-web)). connect-go does not know it, so the Node takes the base64 off what it reads and puts it around what goes out. An answer has the form that the client's `Accept` names, and that of the request when it names neither.
 
 What the Node relies on in the two libraries was measured by the gRPC and GraphQL study (R-1), as the tests of `test/study/grpc` on connect-go v1.21.1 and grpc-go v1.86.0:
 
@@ -178,7 +178,7 @@ Only the end of a unary call tells how it went, so an attempt has the whole of i
 
 An Upstream that ends a call before its first message has answered it. The response has the HTTP status of its gRPC status, by the [table of both](#transcoded-responses-and-statuses), for `retryOn`, `failureWhen`, passive ejection, metrics and Policies alike, so by default `UNAVAILABLE` and `DEADLINE_EXCEEDED` count as failures. A stream whose response headers came is a 200, whatever status ends it; the access record and the spans have that one ([Span model](10-observability.md#span-model)).
 
-A reply over `limits.maxResponseBodyBytes` is 502 `RZ-UP-010`, and a message of a stream over `limits.maxChunkBytes` ends it with `RZ-RT-013`; the client gets `RESOURCE_EXHAUSTED` for both. The Node charges a message of the Upstream once it is whole.
+A reply over `limits.maxResponseBodyBytes` is 502 `RZ-UP-010`, and a message of a stream over `limits.maxChunkBytes` ends it with `RZ-RT-013`; the client gets `RESOURCE_EXHAUSTED` for both. A message has to have its [memory](#memory-of-messages) before the Upstream sends all of it.
 
 Policies of the Upstream see an attempt as a request: a POST on `/<service>/<method>` with the metadata as header fields. `auth.upstream-sigv4` signs what goes out: the metadata in the form that a call gives it, the content type of gRPC, and as the body the message behind the five bytes that gRPC puts before one.
 
@@ -200,6 +200,22 @@ An answer is compressed for a client that compresses its own messages or says th
 
 The compression of a client ends at the Node. A message goes to the Upstream uncompressed, and the call offers the Upstream gzip, and nothing else, for its own messages. A message in another coding is a protocol error.
 
+### Memory of messages
+
+What a call holds of its messages is reserved from `limits.maxBufferedBytes` before it is there, for a unary call as for any body that is held whole ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)), and for a stream from the stream share ([Streams and chunks](#streams-and-chunks)):
+
+| Of a message | What it takes |
+|---|---|
+| Of the client | Its bytes, as they arrive. A compressed one counts for what it decompresses to, as it does, and takes 48 KiB more for that from its first byte to its last (target) |
+| Of the Upstream, on its way in | Its bytes, in pieces of 16 KiB (target). 64 KiB of a stream may arrive before the Node asks for them (target), and the Upstream gets leave to send the rest of a longer message once there is room for the whole |
+| Of the Upstream, as the call goes on with it | The copy that the Policies and the client get, for which the pieces go back as they are read. A compressed message is decompressed into it, with 48 KiB more meanwhile (target) |
+| [JSON form](#json-form-of-messages), or message made of a JSON text | The text as it grows, and both arrays while a longer one takes the place of another; the lists and tables that the conversion holds beside it |
+| In the coding of its reader | The compressed text |
+
+A unary call without room gets 503 `RZ-RT-004` (`UNAVAILABLE`). In a stream the side that sends waits for room, within the Route `timeout`: the client is not read, and the rest of a message of the Upstream stays with it.
+
+Not reserved are, for each call, the 64 KiB of the Upstream that come unasked and as much of messages that grpc-go copied and did not send yet (target). The compressors, of about 0.75 MiB each (hypothesis), are not reserved either: there are as many as the Node has processors, and a message waits for one.
+
 ### Policies on calls
 
 Which Phases run is in [Filter Chain applicability per protocol](#filter-chain-applicability-per-protocol). In the body Phases of a unary call, Policies, Plugins and CEL know a message in one form, its [JSON form](#json-form-of-messages), whatever the client speaks. Only the Policies of an `http` Upstream work on the messages of its API ([Reverse transcoding](#reverse-transcoding)):
@@ -213,7 +229,7 @@ Which Phases run is in [Filter Chain applicability per protocol](#filter-chain-a
 | The Policy's own answer, 2xx | Its body is the JSON form of the reply, and no body a message without fields. A body that is no reply of the method is a Policy that cannot decide, 503 `RZ-RT-011` |
 | The Policy's own answer, any other status | The gRPC status of the table below, or the `grpc-status` that the Policy sets. The client gets no body |
 
-The JSON form is made when something first reads it, and is charged to `limits.maxBufferedBytes`. A Route on which nothing reads messages thus forwards those of a Protobuf client unread. On one where something does, a message that is none of its method, or has no JSON form, gets `INVALID_ARGUMENT` with `RZ-RT-029`, and a call to a method that the descriptors do not declare `UNIMPLEMENTED`, whatever its type.
+The JSON form is made when something first reads it, with [memory](#memory-of-messages) of its own beside the message. A Route on which nothing reads messages thus forwards those of a Protobuf client unread. On one where something does, a message that is none of its method, or has no JSON form, gets `INVALID_ARGUMENT` with `RZ-RT-029`, and a call to a method that the descriptors do not declare `UNIMPLEMENTED`, whatever its type.
 
 A Policy on `onChunk` gets each message of a stream as Protobuf bytes, for a JSON client too. The messages of both directions pass the Policies one at a time, those of the client only while an attempt waits for them, so none passes twice when the first attempt fails. A Policy that ends the stream behind a message of the client lets the Upstream have that message, and the client gets `OK`.
 
@@ -437,7 +453,7 @@ Transcoding, JSON calls, CEL and body Policies share one form:
 
 A member that occurs twice, by one of its names or by both, is refused, and so is a null in a list or a map whose type has no such value. These messages have no JSON form: one with a `Timestamp` outside the years 1 to 9999, with a `Duration` or a `FieldMask` that ProtoJSON cannot write, with a `google.protobuf.Value` that has no value, with a string that is no UTF-8, or with more than 64 levels of objects and lists, those in an `Any` included.
 
-A conversion keeps no second copy of a message or a text, so its time and memory grow with its input and its result: at most 64 bytes for each byte of both, over 16 KiB and a table of the fields of its largest type (target), and twice as much for an edited message. What it writes is counted as it is written, with what the conversion holds beside it past 64 KiB (target). A message that grows as JSON, and a text that grows as a message, therefore end at the limit and not behind it.
+A conversion keeps no second copy of a message or a text, so its time and memory grow with its input and its result: at most 64 bytes for each byte of both, over 16 KiB and a table of the fields of its largest type (target), and twice as much for an edited message. What it writes is counted as it is written, with what the conversion holds beside it past 64 KiB (target). A message that grows as JSON, and a text that grows as a message, therefore end at the limit and not behind it. The [memory](#memory-of-messages) for all of it is reserved piece by piece ahead of the work. A conversion for which the Node has no room ends there with `RZ-RT-004`, and one in a stream waits for the room and begins anew.
 
 #### Transcoded responses and statuses
 
@@ -749,11 +765,12 @@ What Ruralz makes of a request is reserved from `maxBufferedBytes` before it is 
 
 | Part | Memory |
 |---|---|
-| Texts that the client sent with escapes, in the body or in the query string | The bytes of each without them |
-| The document | Up to 160 bytes for each token, and up to 280 while it is read (target). One of 15,000 tokens takes up to 4 MB, however short its text |
+| Texts that the client sent with escapes, in the body or in the query string | The bytes of each without them. A query string is read where it stands, without a copy of the rest |
+| The document | Up to 160 bytes for each token, and up to 280 while it is read (target). One of 15,000 tokens takes up to 4 MB, however short its text, and also where the client names it by its hash alone |
 | The canonical text and the normalized request | Their bytes. The normalized request is at most twice as long as the body that a client sent, and at most six times as long as its query string (target) |
+| The query string toward a service, in pass-through mode | What Policies wrote there, as they left it and as it goes on, and for a `GET` the whole of it with the operation |
 
-The normalized request is held as long as a body is, and the rest until the checks have ended.
+The normalized request takes the place of the client's body before the Policies of `onRequestBody` run, and is held as a body is. The query string toward a service is held until the request ends, and the rest until the checks have ended. A Route with a `cache` Policy reads the query string of a `GET` before all this, to see whether it names a persisted query, and gives the memory for that back at once; without room for it the cache takes no part in the request.
 
 In federation mode a short request can become a long one: fragments that each spread the next one twice double with every level, and one long variable can stand in a thousand places. Depth, aliases and cost are therefore counted without expanding the operation, and what Ruralz writes for a request counts toward a bound before it is written:
 
@@ -897,7 +914,7 @@ A fixed operation runs and answers like one step of a composition ([Composition 
 4. Never match an upgrade against `match.graphql`: host and path route a session, and its operations stay on that Route.
 5. Never match a request against it that is neither a `GET` nor a `POST` with a JSON media type, since it carries no operation. A `POST` that names JSON in a way that [Reading a request](#reading-a-request) refuses gets that refusal and no less specific Route.
 
-What the prefix says of the operation is what the whole body says, whatever comes after it: where the rest could change the answer, the request gets the 413, and one that [Reading a request](#reading-a-request) or [Reading a document](#reading-a-document) refuses by its prefix gets that refusal. The rest is held to the same: a request that was matched by its operation is read whole before it goes on, also to an `http` Upstream, and a second spelling of a part behind the prefix is refused there. The memory that reading the prefix takes is reserved as in [What a request becomes](#what-a-request-becomes), and given back once the Router has its answer.
+What the prefix says of the operation is what the whole body says, whatever comes after it: where the rest could change the answer, the request gets the 413, and one that [Reading a request](#reading-a-request) or [Reading a document](#reading-a-document) refuses by its prefix gets that refusal. The rest is held to the same: a request that was matched by its operation is read whole before it goes on, also to an `http` Upstream, and a second spelling of a part behind the prefix is refused there. The memory that reading the prefix takes is reserved as in [What a request becomes](#what-a-request-becomes), and given back once the Router has its answer, but for that of an operation name of more than 256 bytes (target), which stays with the request.
 
 These answers come before a Route is fixed. No Policy runs on them, a `cors` Policy neither, so a page of another origin cannot read them; one that sends hashes alone uses a path whose Routes have no `match.graphql`. A gRPC, gRPC-Web or Connect call in JSON, or in a `GET`, is held to the same, since another reader may take it for a GraphQL request, and its client gets the refusal in its own protocol ([Status mapping](#status-mapping)), so calls and `match.graphql` belong on different paths. A request for which no such Route is in play is matched by its header section alone, and nothing of its body is read ahead.
 
@@ -1066,6 +1083,8 @@ A message without an `onChunk` subscriber goes on as it comes through a 32 KiB (
 
 With `compression`, each side compresses a message without the ones before it. The Node takes the first offer of a client that it can serve and keeps to its `server_max_window_bits`; toward the Upstream it offers any window for its own messages, and an Upstream that insists on keeping a context fails the dial ([source](https://www.rfc-editor.org/rfc/rfc7692#section-7.1)). A message that goes out as one frame of under 512 bytes (target) stays uncompressed. A hop that agreed on nothing carries the same messages uncompressed, so one side of a session may be compressed and the other not.
 
+A compressed message that a peer sends takes 48 KiB (target) from its first byte to its last to decompress it, whether a Policy reads it or not. They come from the stream share in whole increments of 32 KiB (target), and the message waits for them as a chunk waits for its bytes ([Streams and chunks](#streams-and-chunks)). A session without such a message holds none of it. For what it sends the Node has one compressor for each processor, of about 1.2 MB (hypothesis), which each piece of a message has for as long as it takes to compress it; these are not reserved.
+
 ### Session end
 
 The first of these events ends a session in direct mode; [End of a multiplexed session](#end-of-a-multiplexed-session) has those of the other. Each peer gets a close frame, the access record a status and, for a failure, an `RZ` code:
@@ -1113,7 +1132,7 @@ The multiplexer mode, Planned (M3: WebSocket and SSE), keeps one Upstream connec
 | Phases | The Policies of the Upstream run once, on this handshake, without a Consumer or claims: `onUpstreamRequest` and `onUpstreamResponseHeaders`. They give it the fields and credentials that the Upstream asks for, or a path other than `/` through `transform.request` (OQ-multi-protocol-28). Those of the Gateway and the Route run for each client, at the upgrade and in `onChunk` |
 | Later sessions | A session that finds the connection open sends the Upstream nothing before its 101. No breaker, retry budget or bulkhead applies, and no attempt counts in the metrics |
 | A client's 101 | It holds what the Policies of the Gateway and the Route set, and no field of the Endpoint. A page of another origin gets one only where it could read it ([Pages of other origins](#pages-of-other-origins)). The subprotocols a client offers go unanswered unless one of these Policies sets `Sec-WebSocket-Protocol` to one of them (OQ-multi-protocol-27) |
-| Cost | A connection holds one `circuitBreaker.maxConnections` slot and 32 KiB (target) of the stream share while it is open, however many sessions it has, and no in-flight unit |
+| Cost | A connection holds one `circuitBreaker.maxConnections` slot and 32 KiB (target) of the stream share while it is open, however many sessions it has, and no in-flight unit. Where the Upstream agreed on `compression` it holds 64 KiB (target), 48 KiB of them to decompress what comes, since its reader never waits. The dial reserves as much as the connection may need before it sends anything; without room for that the sessions that wait for it get 503 `RZ-RT-004` |
 | Revisions | Each snapshot has connections of its own, so the sessions of two Revisions never share one |
 
 #### Sessions on a shared connection
@@ -1178,7 +1197,7 @@ The first of these events ends a session. The client gets a close frame as in [d
 
 - A `close` envelope of the Upstream, its message over the cap and the end of the shared connection come behind the messages that wait for the client, which it still gets. A retired snapshot and a Drain let those pass for up to 5 s (target), as the messages in hand of a direct session. Every other end drops them.
 - The `close` envelope waits for its turn as a message does and is the last of its session. A session that is over before its `open` went out leaves no trace at the Upstream.
-- An Upstream message needs room in the buffer budget twice: on the shared connection for the text of its envelope, until the queue has the message, and then on its session for the message, until the client has it. Where either finds none, that session ends, and what it held is free for the others by the time its end is recorded. The connection and the session have 32 KiB (target) each anyway: a plain text of 28 KiB fits in them while the session holds nothing else, and one of 56 KiB needs 32 KiB more for either.
+- An Upstream message needs room in the buffer budget twice: on the shared connection for the text of its envelope, until the queue has the message, and then on its session for the message, until the client has it. Where either finds none, that session ends, and what it held is free for the others by the time its end is recorded. Without `compression` the connection has 32 KiB (target) anyway, as the session has: a plain text of 28 KiB fits in them while the session holds nothing else, and one of 56 KiB needs 32 KiB more for either. With it the connection has 16 KiB (target) for the text.
 
 #### End of a shared connection
 

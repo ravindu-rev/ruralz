@@ -57,6 +57,8 @@ const (
 	persistedBytes = 32 << 20
 	// routeField is the field that names the Route of an answer.
 	routeField = "X-Route"
+	// nobodyAddress is the Endpoint of an Upstream that nobody answers for.
+	nobodyAddress = "127.0.0.1:1"
 )
 
 // Media types of a GraphQL result, the second for a client that does not ask for
@@ -131,7 +133,7 @@ func graphQLService(w http.ResponseWriter, r *http.Request, body []byte) {
 	}
 }
 
-// operationNode is a Node on the operations Bundle and the origin behind it.
+// operationNode is a Node on a Bundle with GraphQL Routes and the origin behind it.
 type operationNode struct {
 	*gateway
 	pins pinned
@@ -147,16 +149,16 @@ func startOperations(t *testing.T, documents ...string) *operationNode {
 	node.NeedServed(t, graphQLRoutes())
 	n := &operationNode{pins: pinned{}}
 	n.trust(t, documents...)
-	n.start(t, newTopology(t, n.pins))
+	n.start(t, newTopology(t, n.pins), n.bundle)
 	return n
 }
 
-// start starts the Node on its Bundle in top, with env in its environment, and the
-// origin behind it.
-func (n *operationNode) start(t *testing.T, top *topology.Topology, env ...string) {
+// start starts the Node in top on the Bundle that bundle renders for the origin behind
+// it, which starts first, with env in the environment of the Node.
+func (n *operationNode) start(t *testing.T, top *topology.Topology, bundle func() []byte, env ...string) {
 	t.Helper()
 	n.gateway = &gateway{top: top, origin: startOrigin(t, top), tls: top.ClientTLS()}
-	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{Bundle: n.bundle(), Pinned: n.pins, Secrets: listenerSecrets(t, top), Env: env})
+	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{Bundle: bundle(), Pinned: n.pins, Secrets: listenerSecrets(t, top), Env: env})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +179,68 @@ func (n *operationNode) trust(t testing.TB, documents ...string) {
 	n.pins[trustedFile] = b
 }
 
+// trustedConfig returns the config of a validation.graphql Policy that pins the trusted
+// documents of the Bundle.
+func (n *operationNode) trustedConfig() string {
+	return fmt.Sprintf("{trustedDocuments: {file: %s, digest: %q}}", trustedFile, revision.Sum(n.pins[trustedFile]).String())
+}
+
+// graphQLBundle is the text of a Bundle with GraphQL Routes, one resource after the
+// other.
+type graphQLBundle struct{ text strings.Builder }
+
+// gateway writes the Gateway name with the listeners web and secure and with further
+// lines of its spec.
+func (b *graphQLBundle) gateway(name, lines string) {
+	fmt.Fprintf(&b.text, `apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: %s
+spec:
+  admin:
+    port: 9901
+  listeners:
+    - name: web
+      protocol: http
+      port: 8080
+    - name: secure
+      protocol: https
+      port: 8443%s
+      tls:
+        certificates:
+          - name: main
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/main.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/main.key}}
+%s`, name, http3Lines(), lines)
+}
+
+// once are the lines of an Upstream without retries.
+const once = "\n  retries: {attempts: 0}"
+
+// upstream writes an Upstream with one Endpoint and with further lines of its spec, each
+// behind a line end.
+func (b *graphQLBundle) upstream(name, protocol, address, more string) {
+	fmt.Fprintf(&b.text, "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: %s\n  connectTimeout: %s\n  endpoints:\n    - address: %q%s\n",
+		name, protocol, originConnectTimeout, address, more)
+}
+
+// policy writes a Policy.
+func (b *graphQLBundle) policy(name, typ, config string) {
+	fmt.Fprintf(&b.text, "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: %s}\nspec:\n  type: %s\n  config: %s\n", name, typ, config)
+}
+
+// route writes a Route with the lines of its spec that say what serves it, and with
+// these Policies.
+func (b *graphQLBundle) route(name, match, lines string, policies ...string) {
+	fmt.Fprintf(&b.text, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match: {%s}\n%s", name, match, lines)
+	if len(policies) > 0 {
+		b.text.WriteString("  policies: [{name: " + strings.Join(policies, "}, {name: ") + "}]\n")
+	}
+}
+
+// toUpstream returns the lines of a Route to one Upstream.
+func toUpstream(upstream string) string { return "  upstreams: [{name: " + upstream + "}]\n" }
+
 // bundle renders the operations Bundle: the listeners web and secure, a graphql
 // Upstream per transport of the origin, one that nobody answers for and an http
 // Upstream, a validation.graphql Policy on the Gateway that allows five levels, and
@@ -194,83 +258,49 @@ func (n *operationNode) trust(t testing.TB, documents ...string) {
 //   - /products/, /partial/, /failed/, /refused/ and /text/ run a fixed operation
 //     each.
 func (n *operationNode) bundle() []byte {
-	var b strings.Builder
-	fmt.Fprintf(&b, `apiVersion: ruralz/v1alpha1
-kind: Gateway
-metadata:
-  name: operations
-spec:
-  admin:
-    port: 9901
-  listeners:
-    - name: web
-      protocol: http
-      port: 8080
-    - name: secure
-      protocol: https
-      port: 8443%s
-      tls:
-        certificates:
-          - name: main
-            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/main.crt}}
-            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/main.key}}
-  policies:
-    - name: shallow
-%s`, http3Lines(), n.telemetry)
-	upstream := func(name, protocol, address, more string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: %s\n  connectTimeout: %s\n  endpoints:\n    - address: %q\n  retries: {attempts: 0}%s\n",
-			name, protocol, originConnectTimeout, address, more)
-	}
-	policy := func(name, typ, config string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: %s}\nspec:\n  type: %s\n  config: %s\n", name, typ, config)
-	}
-	route := func(name, match, to, more string, policies ...string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match: {%s}\n  upstreams: [{name: %s}]\n%s", name, match, to, more)
-		if len(policies) > 0 {
-			b.WriteString("  policies: [{name: " + strings.Join(policies, "}, {name: ") + "}]\n")
-		}
-	}
-	policy("shallow", "validation.graphql", "{maxDepth: 5}")
-	policy("strict", "validation.graphql", "{introspection: false, automaticPersistedQueries: false}")
-	policy("documents", "validation.graphql", fmt.Sprintf("{trustedDocuments: {file: %s, digest: %q}}", trustedFile, revision.Sum(n.pins[trustedFile]).String()))
-	policy("tenant", "transform.request", `{set: [{target: query, name: tenant, valueExpression: '"acme"'}]}`)
-	policy("keep", "cache", "{}")
-	upstream("plain", "http", n.origin.addr(upH1), upH1.spec())
-	upstream("nobody", "graphql", "127.0.0.1:1", "")
+	var b graphQLBundle
+	b.gateway("operations", "  policies: [{name: shallow}]\n"+n.telemetry)
+	b.policy("shallow", "validation.graphql", "{maxDepth: 5}")
+	b.policy("strict", "validation.graphql", "{introspection: false, automaticPersistedQueries: false}")
+	b.policy("documents", "validation.graphql", n.trustedConfig())
+	b.policy("tenant", "transform.request", `{set: [{target: query, name: tenant, valueExpression: '"acme"'}]}`)
+	b.policy("keep", "cache", "{}")
+	b.upstream("plain", "http", n.origin.addr(upH1), once+upH1.spec())
+	b.upstream("nobody", "graphql", nobodyAddress, once)
 	for _, u := range upstreams() {
 		if !u.served() {
 			continue
 		}
-		upstream("graphql-"+u.String(), "graphql", n.origin.addr(u), u.spec())
-		route("graphql-"+u.String(), "path: {prefix: /graphql/"+u.String()+"/}", "graphql-"+u.String(), "", "tenant")
+		b.upstream("graphql-"+u.String(), "graphql", n.origin.addr(u), once+u.spec())
+		b.route("graphql-"+u.String(), "path: {prefix: /graphql/"+u.String()+"/}", toUpstream("graphql-"+u.String()), "tenant")
 	}
-	route("plain", "path: {prefix: /plain/}", "plain", "")
-	route("nobody", "path: {prefix: /nobody/}", "nobody", "")
+	b.route("plain", "path: {prefix: /plain/}", toUpstream("plain"))
+	b.route("nobody", "path: {prefix: /nobody/}", toUpstream("nobody"))
 	for name, match := range map[string]string{
 		"checkout":  "{operationType: mutation, operationName: Checkout}",
 		"mutations": "{operationType: mutation}",
 		"queries":   "{operationType: query}",
 		"rest":      "",
 	} {
-		policy("name-"+name, "headers", fmt.Sprintf("{response: {set: [{name: %s, value: %s}]}}", routeField, name))
-		to, criteria := "graphql-h1", "path: {exact: /selected/graphql}, graphql: "+match
+		b.policy("name-"+name, "headers", fmt.Sprintf("{response: {set: [{name: %s, value: %s}]}}", routeField, name))
+		service, criteria := "graphql-h1", "path: {exact: /selected/graphql}, graphql: "+match
 		if match == "" {
-			to, criteria = "plain", "path: {exact: /selected/graphql}"
+			service, criteria = "plain", "path: {exact: /selected/graphql}"
 		}
-		route(name, criteria, to, "", "name-"+name)
+		b.route(name, criteria, toUpstream(service), "name-"+name)
 	}
-	route("strict", "path: {exact: /strict/graphql}", "graphql-h1", "", "strict")
-	route("trusted", "path: {exact: /trusted/graphql}", "graphql-h1", "", "documents")
-	route("cached", "path: {exact: /cached/graphql}", "graphql-h1", "", "keep")
+	b.route("strict", "path: {exact: /strict/graphql}", toUpstream("graphql-h1"), "strict")
+	b.route("trusted", "path: {exact: /trusted/graphql}", toUpstream("graphql-h1"), "documents")
+	b.route("cached", "path: {exact: /cached/graphql}", toUpstream("graphql-h1"), "keep")
 	for path, name := range map[string]string{"products": "Get", "partial": partialOperation, "failed": failedOperation, "refused": refusedOperation, "text": textOperation} {
-		route("fixed-"+path, `path: {template: "/`+path+`/{id}"}`, "graphql-h1", fmt.Sprintf(`  graphql:
+		b.route("fixed-"+path, `path: {template: "/`+path+`/{id}"}`, toUpstream("graphql-h1")+fmt.Sprintf(`  graphql:
     operation:
       document: 'query %s($id: ID!) { product(id: $id) { id name } }'
       variables: {id: request.pathParams.id}
       target: product
 `, name))
 	}
-	return []byte(b.String())
+	return []byte(b.text.String())
 }
 
 // hashOf returns the hash that names document.
@@ -677,14 +707,17 @@ func padded(name string, size int) string {
 	return document + strings.Repeat("x", size-len(document))
 }
 
-// postWith sends the GraphQL request body to url with c and returns the body of its
-// answer, for clients at work at once.
-func postWith(ctx context.Context, c *http.Client, url, body string) (string, error) {
+// postWith sends the GraphQL request body to url with c, with further fields, and
+// returns the body of its answer, for clients at work at once.
+func postWith(ctx context.Context, c *http.Client, url, body string, header ...[2]string) (string, error) {
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
 	if err != nil {
 		return "", err
 	}
 	r.Header.Set("Content-Type", jsonType)
+	for _, f := range header {
+		r.Header.Set(f[0], f[1])
+	}
 	res, err := c.Do(r)
 	if err != nil {
 		return "", err
@@ -831,7 +864,7 @@ func TestOperationText(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.telemetry = fmt.Sprintf("  telemetry:\n    otlp: {endpoint: %q}\n    traceSampling: 1\n", sink.URL())
-	n.start(t, top, "RURALZ_LOG_LEVEL=debug")
+	n.start(t, top, n.bundle, "RURALZ_LOG_LEVEL=debug")
 
 	const (
 		target  = "/graphql/h1/" + bGraphQL

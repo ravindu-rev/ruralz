@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"sync"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/encoding"
+	"google.golang.org/grpc/encoding/gzip"
 	"google.golang.org/grpc/mem"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
@@ -21,7 +24,7 @@ type outgoing struct{ data mem.Buffer }
 
 // incoming is a message of a server.
 type incoming struct {
-	data mem.BufferSlice
+	arrived
 	// limit is the most bytes the message may have, and over is set by one that
 	// has more.
 	limit int64
@@ -31,9 +34,59 @@ type incoming struct {
 // errOver is an incoming message over its limit.
 var errOver = errors.New("transport: message over its limit")
 
-// codec passes the bytes of messages through grpc-go as they are. Its name is
-// that of the encoding the bytes have.
-type codec struct{}
+// zips keeps the compressed messages of a connection from being decompressed by
+// grpc-go, which would not ask anybody for the memory. grpc-go gives such a message
+// to Do and what that returns to the codec, one after the other on the goroutine
+// that reads the message. So Do returns a slice that stands for the message, which
+// take finds by its address.
+type zips struct {
+	mu  sync.Mutex
+	all map[*byte]*mem.Reader
+}
+
+// errZip is a message that says it is compressed and has nothing in it.
+var errZip = errors.New("transport: a compressed message without content")
+
+// Type implements grpc.Decompressor: the one coding that a call offers its server.
+func (*zips) Type() string { return gzip.Name }
+
+// Do implements grpc.Decompressor. It never returns a slice for a message that is
+// not taken: one byte is within the limit of every call.
+func (z *zips) Do(r io.Reader) ([]byte, error) {
+	m, ok := r.(*mem.Reader)
+	if !ok {
+		return nil, fmt.Errorf("transport: no message: %T", r)
+	}
+	if m.Remaining() == 0 {
+		return nil, errZip
+	}
+	b := make([]byte, 1)
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	if z.all == nil {
+		z.all = map[*byte]*mem.Reader{}
+	}
+	z.all[&b[0]] = m
+	return b, nil
+}
+
+// take returns the message that data stands for, and nil when it is a message
+// itself.
+func (z *zips) take(data mem.BufferSlice) *mem.Reader {
+	if len(data) != 1 || data.Len() != 1 {
+		return nil
+	}
+	at := &data[0].ReadOnlyData()[0]
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	m := z.all[at]
+	delete(z.all, at)
+	return m
+}
+
+// codec passes the bytes of messages through grpc-go as they are, compressed or not.
+// Its name is that of the encoding the bytes have.
+type codec struct{ zips *zips }
 
 var _ encoding.CodecV2 = codec{}
 
@@ -50,17 +103,20 @@ func (codec) Marshal(v any) (mem.BufferSlice, error) {
 }
 
 // Unmarshal keeps the bytes of a message in an incoming.
-func (codec) Unmarshal(data mem.BufferSlice, v any) error {
+func (c codec) Unmarshal(data mem.BufferSlice, v any) error {
 	m, ok := v.(*incoming)
 	if !ok {
 		return fmt.Errorf("transport: no incoming message: %T", v)
+	}
+	if zip := c.zips.take(data); zip != nil {
+		m.arrived = arrived{data: zip, zipped: true}
+		return nil
 	}
 	if int64(data.Len()) > m.limit {
 		m.over = true
 		return errOver
 	}
-	data.Ref()
-	m.data = data
+	m.arrived = arrived{data: data.Reader()}
 	return nil
 }
 

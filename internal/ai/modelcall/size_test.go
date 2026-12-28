@@ -5,6 +5,7 @@ package modelcall
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -76,65 +77,54 @@ func answerOf(tb testing.TB, payloads []string) *Answer {
 }
 
 // TestStreamKeepsWhatItSays: the texts of a stream that the Node holds take no more
-// than is counted for them, and not much less. Nothing of an event stays with a short
-// text of it.
+// than stays reserved for them, and not much less. Nothing of an event stays with a
+// short text of it.
 func TestStreamKeepsWhatItSays(t *testing.T) {
 	if RaceEnabled {
 		t.Skip("small allocations take more under the race detector")
 	}
-	const most = 1 << 30
 	for name, payloads := range heldStreams() {
 		a := answerOf(t, payloads)
-		kept := int64(0)
+		a.budget = new(allocs.Ledger)
 		held := allocs.Held(func() any {
-			var err error
-			if kept, err = a.readStream(most, most); err != nil {
+			if err := a.read(1 << 30); err != nil {
 				t.Fatal(name, err)
 			}
 			return a
 		})
-		if held > kept || kept > held+held/2+4<<10 {
-			t.Errorf("%s: the texts of %d bytes take %d, and %d are counted", name, len(a.body), held, kept)
+		if held > a.kept || a.kept > held+held/2+4<<10 {
+			t.Errorf("%s: the texts of %d bytes take %d, and %d stay reserved", name, len(a.body), held, a.kept)
 		}
 	}
 }
 
-// TestStreamTakesWhatItMay: reading the texts of a stream takes no more than its
-// bound at any time: with the least one that it needs, all that it allocates for a
-// single event is within that.
-func TestStreamTakesWhatItMay(t *testing.T) {
-	if RaceEnabled {
-		t.Skip("small allocations take more under the race detector")
-	}
+// TestStreamReservesFirst: reading the texts of a stream reserves what it takes before
+// it does, be they in one event or in many, and gives back all but what stays. Without
+// room for that nothing stays reserved.
+func TestStreamReservesFirst(t *testing.T) {
 	long := strings.Repeat("x", 200<<10)
-	for name, payload := range map[string]string{
-		"a long piece":                       delta(0, long),
-		"a long piece with escape sequences": delta(0, strings.Repeat(`a\"b\u00e9`, 20<<10)),
-		"a long text":                        `{"added":["` + long + ` a"]}`,
-		"many texts":                         `{"added":[` + strings.Repeat(`"a b",`, 5000) + `1]}`,
-		"a payload in two lines":             `{"added":["` + long + ` a",` + "\ndata: 1]}",
-	} {
-		a := answerOf(t, []string{payload})
-		read := func(bound int64) error {
-			_, err := a.readStream(bound, 1<<30)
-			return err
-		}
-		low, high := int64(0), int64(64<<20)
-		for low+1 < high {
-			if bound := (low + high) / 2; read(bound) != nil {
-				low = bound
-			} else {
-				high = bound
-			}
-		}
-		took := int64(allocs.Bytes(func() { //nolint:gosec // G115: a test allocates less than 2^63 bytes.
-			if err := read(high); err != nil {
-				t.Fatal(name, err)
-			}
-		}))
-		// The lists of many texts grow a few times, and each time the old one goes.
-		if most := high + high/2 + 16<<10; took > most {
-			t.Errorf("%s: an event of %d bytes takes %d with a bound of %d", name, len(payload), took, high)
-		}
+	streams := heldStreams()
+	maps.Copy(streams, map[string][]string{
+		"a long piece with escape sequences": {delta(0, strings.Repeat(`a\"b\u00e9`, 20<<10))},
+		"a long text":                        {`{"added":["` + long + ` a"]}`},
+		"many texts":                         {`{"added":[` + strings.Repeat(`"a b",`, 5000) + `1]}`},
+		"a payload in two lines":             {`{"added":["` + long + ` a",` + "\ndata: 1]}"},
+		"an end that is no JSON":             {delta(0, long), `{"added":["a b",`},
+	})
+	var works []allocs.Work
+	for name, payloads := range streams {
+		of := answerOf(t, payloads)
+		works = append(works, allocs.Work{
+			Name: name, Refused: strings.HasSuffix(payloads[len(payloads)-1], ","),
+			// The Reader is there before the first event.
+			Beside: 1 << 10,
+			Do: func(b *allocs.Ledger) (any, int64, error) {
+				a := &Answer{budget: b, body: of.body, format: of.format, framing: of.framing}
+				err := a.read(1 << 30)
+				return a, a.kept, err
+			},
+		})
 	}
+	allocs.CheckRefusals(t, works...)
+	allocs.CheckFirst(t, works...)
 }

@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"weak"
 
@@ -87,20 +89,28 @@ func tap(r *Route, wait func()) {
 // returned is the runtime of a candidate that says when its leg is over.
 type returned struct {
 	Runtime
-	over chan struct{}
+	over *atomic.Bool
 }
 
 // Leg implements Runtime.
 func (r returned) Leg(ctx context.Context, o *snapshot.Outbound, t upstream.Target) (*snapshot.UpstreamResponse, error) {
-	defer close(r.over)
+	defer r.over.Store(true)
 	return r.Runtime.Leg(ctx, o, t)
 }
 
 // await returns a function that waits until the leg to the first candidate of r, which
-// is asked once, has returned: from then on the Node reads the answer.
+// is asked once, has returned and the Node reads on in the stream that it holds.
 func await(r *Route) (wait func(ctx context.Context) error) {
-	t, c := r.up.Targets[r.up.Models[0].Candidates[0]], make(chan struct{})
-	t.Runtime = returned{t.Runtime, c}
+	var over atomic.Bool
+	var once sync.Once
+	c := make(chan struct{})
+	tap(r, func() {
+		if over.Load() {
+			once.Do(func() { close(c) })
+		}
+	})
+	t := r.up.Targets[r.up.Models[0].Candidates[0]]
+	t.Runtime = returned{t.Runtime, &over}
 	return func(ctx context.Context) error {
 		select {
 		case <-c:

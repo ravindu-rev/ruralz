@@ -4,6 +4,7 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -230,8 +231,10 @@ func (s *Status) size() int {
 
 // Encode returns s as a google.rpc.Status in the wire format, which is what the
 // trailer field grpc-status-details-bin holds.
-func (s *Status) Encode() []byte {
-	dst := make([]byte, 0, s.size())
+func (s *Status) Encode() []byte { return s.append(make([]byte, 0, s.size())) }
+
+// append appends what Encode returns to dst.
+func (s *Status) append(dst []byte) []byte {
 	dst = protowire.AppendVarint(protowire.AppendTag(dst, statusCode, protowire.VarintType), uint64(s.Code))
 	if s.Message != "" {
 		dst = protowire.AppendString(protowire.AppendTag(dst, statusMessage, protowire.BytesType), s.Message)
@@ -263,16 +266,24 @@ func (s *Status) Encode() []byte {
 // message that has more than limit bytes itself is left out.
 //
 // The details are converted at once, however many there are, so that their time
-// and memory grow with their bytes.
-func (t *Transcoder) WriteStatus(s *Status, limit int) (res *Response, whole bool) {
+// and memory grow with their bytes. The error is that of memory, in which all memory
+// is reserved, and with it none of that stays so.
+func (t *Transcoder) WriteStatus(memory jsonval.Budget, s *Status, limit int) (res *Response, whole bool, err error) {
 	code := s.Code
 	if code > math.MaxInt32 {
 		code = Unknown
 	}
 	res = &Response{Status: code.HTTPStatus(), ContentType: []string{jsonType}}
+	var held jsonval.Buffer // Holds the message as valid text, and then each status as it is encoded.
+	held.Reset(memory, 0)
+	defer held.Drop()
 	parts := []Status{{Code: code, Details: s.Details}}
 	if len(s.Message) <= limit {
-		text := strings.ToValidUTF8(s.Message, "\uFFFD")
+		text, size, err := validText(&held, s.Message)
+		if err != nil {
+			return nil, false, err
+		}
+		defer held.Release(size)
 		parts = []Status{{Code: code, Message: text, Details: s.Details}, {Code: code, Message: text}, parts[0]}
 	}
 	for _, part := range parts {
@@ -281,18 +292,60 @@ func (t *Transcoder) WriteStatus(s *Status, limit int) (res *Response, whole boo
 		if room <= 0 {
 			continue
 		}
-		body, err := t.statuses.tolerant.AppendJSON(nil, t.statuses.status, part.Encode(), room)
-		if err == nil {
-			res.Body = body
-			return res, len(part.Details) == len(s.Details) && (part.Message != "" || s.Message == "")
+		held.Clear()
+		encoded, ok := held.Spare(part.size())
+		if !ok {
+			return nil, false, held.Err()
+		}
+		held.Set(part.append(encoded))
+		res.Body, res.Held, err = jsonval.Build(memory, part.size(), func(to *jsonval.Buffer) error {
+			return t.statuses.tolerant.WriteJSON(to, t.statuses.status, held.Bytes(), room)
+		})
+		switch {
+		case err == nil:
+			return res, len(part.Details) == len(s.Details) && (part.Message != "" || s.Message == ""), nil
+		case kindOf(err) == 0:
+			return nil, false, err
 		}
 	}
-	res.Body = append(strconv.AppendUint([]byte(`{"code":`), uint64(code), 10), '}')
-	return res, s.Message == "" && len(s.Details) == 0
+	res.Body, res.Held, err = jsonval.Build(memory, 0, func(to *jsonval.Buffer) error {
+		to.AppendText(`{"code":` + strconv.FormatUint(uint64(code), 10) + `}`)
+		return to.Err()
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return res, s.Message == "" && len(s.Details) == 0, nil
 }
 
-// tooLarge reports whether err is that of a result over its limit.
-func tooLarge(err error) bool { return kindOf(err) == message.TooLarge }
+// validText returns s with U+FFFD in the place of every run of bytes that are no
+// UTF-8, and how many bytes stay reserved in b for that: none where it is s itself.
+func validText(b jsonval.Budget, s string) (text string, held int64, err error) {
+	if utf8.ValidString(s) {
+		return s, 0, nil
+	}
+	const instead = "\uFFFD"
+	n := 0
+	for broken, i := false, 0; i < len(s); {
+		c, size := utf8.DecodeRuneInString(s[i:])
+		switch wrong := c == utf8.RuneError && size == 1; {
+		case !wrong:
+			n, broken = n+size, false
+		case !broken:
+			n, broken = n+len(instead), true
+		}
+		i += size
+	}
+	// ToValidUTF8 begins with an array of the length of s, and may need one more.
+	held = jsonval.StringSize(int64(n))
+	beside := jsonval.StringSize(int64(len(s)+len(instead))) + 2*held
+	if err := b.Reserve(held + beside); err != nil {
+		return "", 0, err
+	}
+	text = strings.Clone(strings.ToValidUTF8(s, instead))
+	b.Release(beside)
+	return text, held, nil
+}
 
 // kindOf returns the kind of a [message.Error], or 0 for another error.
 func kindOf(err error) message.Kind {
@@ -349,34 +402,34 @@ func escapedSize(c byte) int {
 // the member error of the APIs that https://google.aip.dev/193 describes. The
 // code of either has to be one of the HTTP status, or the body is that of an
 // API with codes of its own. Otherwise the HTTP status gives the code, and the
-// message says no more than that.
-func (s *statuses) read(res *Response) *Status {
+// message says no more than that. The error is that of b, whose memory it takes.
+func (s *statuses) read(b jsonval.Budget, res *Response) (*Status, error) {
 	if !res.Coded && jsonval.IsJSONContent(res.ContentType) {
-		if status := s.parse(res); status != nil {
-			return status
+		if status, err := s.parse(b, res); status != nil || err != nil {
+			return status, err
 		}
 	}
-	return &Status{Code: CodeFromHTTP(res.Status), Message: "the Upstream answered with HTTP status " + strconv.Itoa(res.Status)}
+	return &Status{Code: CodeFromHTTP(res.Status), Message: "the Upstream answered with HTTP status " + strconv.Itoa(res.Status)}, nil
 }
 
 // parse returns the status that the body of res is, or nil.
-func (s *statuses) parse(res *Response) *Status {
+func (s *statuses) parse(b jsonval.Budget, res *Response) (*Status, error) {
 	// The members of the object that may be a status, and whether it has
 	// others.
 	var envelope, code, name, msg, details []byte
 	others := false
-	read := func(member string, value []byte) bool {
+	read := func(member, value []byte) bool {
 		var to *[]byte
-		switch member {
-		case "error":
+		switch {
+		case jsonval.TextIs(member, "error"):
 			to = &envelope
-		case "code":
+		case jsonval.TextIs(member, "code"):
 			to = &code
-		case "status":
+		case jsonval.TextIs(member, "status"):
 			to = &name
-		case "message":
+		case jsonval.TextIs(member, "message"):
 			to = &msg
-		case "details":
+		case jsonval.TextIs(member, "details"):
 			to = &details
 		default:
 			others = true
@@ -387,7 +440,7 @@ func (s *statuses) parse(res *Response) *Status {
 		return once
 	}
 	if !children(res.Body, jsonval.KindObjectStart, read) {
-		return nil
+		return nil, nil
 	}
 	status := &Status{}
 	if envelope != nil && code == nil {
@@ -396,7 +449,7 @@ func (s *statuses) parse(res *Response) *Status {
 		text := envelope
 		envelope = nil
 		if !children(text, jsonval.KindObjectStart, read) {
-			return nil
+			return nil, nil
 		}
 		status.Code = codeNamed(name)
 	} else if n, err := strconv.ParseUint(string(code[:min(len(code), 3)]), 10, 8); err == nil && !others && envelope == nil && name == nil {
@@ -405,42 +458,37 @@ func (s *statuses) parse(res *Response) *Status {
 	sentence, ok := stringOf(msg)
 	switch {
 	case status.Code == OK, status.Code > Unauthenticated, status.Code.HTTPStatus() != res.Status:
-		return nil
+		return nil, nil
 	case !ok, !null(details) && details[0] != '[':
-		return nil
+		return nil, nil
 	}
-	s.fill(status, sentence, details)
-	return status
+	return status, s.fill(b, status, sentence, details)
 }
 
-// fill puts into status, which has its code, as much of the message and of the
-// JSON array text of its details as maxTrailers takes: the first characters of
-// the message, and then of the first maxDetails elements each one that is the
-// JSON form of a google.protobuf.Any with a type, and for which there is room
-// behind those before it.
-func (s *statuses) fill(status *Status, sentence string, text []byte) {
-	end, escaped := 0, 0
-	for i, c := range sentence {
-		size := utf8.RuneLen(c) * escapedSize(sentence[i])
-		if trailers(escaped+size, 0) > maxTrailers {
-			break
-		}
-		end, escaped = i+utf8.RuneLen(c), escaped+size
-	}
-	status.Message = strings.Clone(sentence[:end])
+// fill puts into status, which has its code, as much of the message, the text of a
+// JSON string, and of the JSON array text of its details as maxTrailers takes: the
+// first characters of the message, and then of the first maxDetails elements each one
+// that is the JSON form of a google.protobuf.Any with a type, and for which there is
+// room behind those before it. The error is that of b.
+func (s *statuses) fill(b jsonval.Budget, status *Status, sentence, text []byte) error {
+	var escaped int
+	status.Message, escaped = beginning(sentence)
 	if null(text) {
-		return
+		return nil
 	}
+	var data jsonval.Buffer
+	data.Reset(b, 0)
+	defer data.Drop()
 	encoded, n := status.size(), 0
-	children(text, jsonval.KindArrayStart, func(_ string, text []byte) bool {
+	children(text, jsonval.KindArrayStart, func(_, text []byte) bool {
 		if n++; n > maxDetails {
 			return false
 		}
-		data, err := s.codec.AppendWire(nil, s.detail, text, maxTrailers, message.Ignore)
-		if err != nil {
-			return true
+		data.Clear()
+		if err := s.codec.WriteWire(&data, s.detail, text, maxTrailers, message.Ignore); err != nil {
+			return data.Err() == nil
 		}
-		d := detailOf(data)
+		d := detailOf(data.Bytes())
 		if d.TypeURL == "" || strings.HasSuffix(d.TypeURL, "/") {
 			return true
 		}
@@ -449,9 +497,28 @@ func (s *statuses) fill(status *Status, sentence string, text []byte) {
 		}
 		return true
 	})
+	return data.Err()
 }
 
-// detailOf returns what a google.protobuf.Any holds that AppendWire wrote.
+// beginning returns as many of the first characters of a message, the text of a JSON
+// string, as maxTrailers takes, and how many bytes they have in grpc-message.
+func beginning(sentence []byte) (text string, escaped int) {
+	var first []byte
+	u := jsonval.Unescaper{Raw: sentence}
+	for piece := u.Next(); piece != nil; piece = u.Next() {
+		for len(piece) > 0 {
+			_, n := utf8.DecodeRune(piece)
+			size := n * escapedSize(piece[0])
+			if trailers(escaped+size, 0) > maxTrailers {
+				return string(first), escaped
+			}
+			first, escaped, piece = append(first, piece[:n]...), escaped+size, piece[n:]
+		}
+	}
+	return string(first), escaped
+}
+
+// detailOf returns what a google.protobuf.Any holds that WriteWire wrote.
 func detailOf(data []byte) Detail {
 	var d Detail
 	r := wire.NewReader(data)
@@ -460,7 +527,7 @@ func detailOf(data []byte) Detail {
 		if rec.Number == anyType {
 			d.TypeURL = string(rec.Data)
 		} else {
-			d.Value = rec.Data
+			d.Value = bytes.Clone(rec.Data)
 		}
 	}
 	return d
@@ -470,7 +537,7 @@ func detailOf(data []byte) Detail {
 func codeNamed(text []byte) Code {
 	name, _ := stringOf(text)
 	for i, c := range codes() {
-		if c.name == name {
+		if jsonval.TextIs(name, c.name) {
 			return Code(i)
 		}
 	}
@@ -481,31 +548,31 @@ func codeNamed(text []byte) Code {
 // such member.
 func null(text []byte) bool { return len(text) == 0 || string(text) == "null" }
 
-// stringOf returns the value of a member that is a string, "" for one that is
-// null or not there, and false for another value.
-func stringOf(text []byte) (string, bool) {
+// stringOf returns what stands between the quotes of the value of a member that is a
+// string, nothing for one that is null or not there, and false for another value.
+func stringOf(text []byte) ([]byte, bool) {
 	if null(text) {
-		return "", true
+		return nil, true
 	}
-	s := jsonval.NewScanner(text, jsonval.ScanOptions{})
-	if t, err := s.Next(); err == nil && t.Kind == jsonval.KindString {
-		return s.Text(t), true
+	if text[0] != '"' {
+		return nil, false
 	}
-	return "", false
+	return text[1 : len(text)-1], true
 }
 
 // children calls f for each member of the object, or each element of the array,
-// that text is, by the kind of its first token: with the name of the member, or
-// "", and with the text of the value. It returns false for another text, and
-// after a call of f that does.
-func children(text []byte, kind jsonval.Kind, f func(name string, value []byte) bool) bool {
+// that text is, by the kind of its first token: with what stands between the quotes of
+// the name of the member, or nothing, and with the text of the value. It returns false
+// for another text, and after a call of f that does.
+func children(text []byte, kind jsonval.Kind, f func(name, value []byte) bool) bool {
 	// A name that comes twice is left to f, since finding every one takes memory
 	// that grows with the text.
 	s := jsonval.NewScanner(text, jsonval.ScanOptions{AllowDuplicateNames: true})
 	if t, err := s.Next(); err != nil || t.Kind != kind {
 		return false
 	}
-	name, start := "", -1
+	var name []byte
+	start := -1
 	for {
 		t, err := s.Next()
 		switch {
@@ -517,7 +584,7 @@ func children(text []byte, kind jsonval.Kind, f func(name string, value []byte) 
 			// The end of text itself.
 			continue
 		case t.Kind == jsonval.KindName && s.Depth() == 1:
-			name = s.Text(t)
+			name = text[t.Offset+1 : t.End-1]
 			continue
 		case start < 0:
 			start = t.Offset

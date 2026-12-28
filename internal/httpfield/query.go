@@ -172,7 +172,7 @@ func encodePair(name, value string) string {
 // 2.1: every byte outside the unreserved set (ALPHA, DIGIT, "-", ".", "_",
 // "~") becomes "%" and two uppercase hex digits, so a space is %20, never
 // "+". The result is one query name or value.
-func AppendQueryEscape(dst []byte, s string) []byte {
+func AppendQueryEscape[T string | []byte](dst []byte, s T) []byte {
 	const upperHex = "0123456789ABCDEF"
 	for i := range len(s) {
 		c := s[i]
@@ -246,6 +246,15 @@ func (q *Query) AppendRaw(dst []byte) []byte {
 		dst = append(dst, s...)
 	}
 	return dst
+}
+
+// Len returns how many bytes the query string has.
+func (q *Query) Len() int {
+	n := max(len(q.segs)-1, 0)
+	for _, s := range q.segs {
+		n += len(s)
+	}
+	return n
 }
 
 // String returns the query string, segments joined with "&".

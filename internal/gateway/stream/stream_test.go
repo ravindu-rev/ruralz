@@ -909,6 +909,101 @@ func TestWorkAndKeep(t *testing.T) {
 	}
 }
 
+// TestFreeAndSpend: a reader gives back a part of what it took for its work, and leaves
+// another to the message that it reads next, which then does not wait for bytes that
+// nobody has any more.
+func TestFreeAndSpend(t *testing.T) {
+	b := body.NewBudget(4096*kib, nil)
+	s := open(t, b, nil)
+	defer s.Close()
+	h := s.Half(stream.ToClient)
+	if err := h.Work(t.Context(), 320*kib); err != nil {
+		t.Fatal(err)
+	}
+	wantUsed(t, b, "with 320 KiB of work,", 320*kib)
+	h.Free(64 * kib)
+	wantUsed(t, b, "with 64 KiB of them given back,", 256*kib)
+	free := b.Effective() - b.StreamUsed()
+	if err := b.ReserveStream(free, 0); err != nil {
+		t.Fatal(err)
+	}
+	h.Spend(128 * kib)
+	// Without the bytes that were left to it, the message would wait for ever.
+	msg, err := h.Read(t.Context(), bytes.NewReader(message(128*kib)), 128*kib)
+	if err != nil || len(msg) != 128*kib {
+		t.Fatalf("Read = %d bytes, %v", len(msg), err)
+	}
+	b.ReleaseStream(free, 0)
+	wantUsed(t, b, "with a message of 128 KiB beside as much work,", 256*kib)
+	h.Free(128 * kib)
+	wantUsed(t, b, "with the message alone,", 128*kib)
+	h.Done()
+	s.Close()
+	wantUsed(t, b, "closed,", 0)
+}
+
+// TestScratch: a stream for what it takes to pass messages on, which nobody holds whole,
+// reserves that alone: nothing from its opening on, what each direction asks for beside
+// the other, and nothing again after Done. It waits for bytes as any stream does, with
+// none in hand, and has none left once it is closed.
+func TestScratch(t *testing.T) {
+	if _, err := stream.Open(stream.Config{Scratch: true}); code(err) != stream.CodeBudget {
+		t.Errorf("Open without a budget = %v, want %s", err, stream.CodeBudget)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		b := body.NewBudget(512*kib, nil)
+		s, err := stream.Open(stream.Config{Budget: b, MaxChunk: kib, Scratch: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Subscribed() {
+			t.Error("a stream without a Chain has subscribers")
+		}
+		wantUsed(t, b, "open,", 0)
+		in, out := s.Half(stream.ToUpstream), s.Half(stream.ToClient)
+		for _, h := range []*stream.Half{in, out} {
+			if err := h.Work(t.Context(), 48*kib); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wantUsed(t, b, "with 48 KiB for each direction,", 96*kib)
+		in.Done()
+		wantUsed(t, b, "with those of one,", 64*kib)
+		out.Free(48 * kib)
+		wantUsed(t, b, "with none,", 0)
+		out.Done()
+
+		all := b.Effective()
+		if err := b.ReserveStream(all, 0); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		work := func(ctx context.Context) {
+			go func() { done <- in.Work(ctx, 48*kib) }()
+			synctest.Wait()
+			if b.Waiting() != 1 {
+				t.Fatalf("%d streams wait for bytes that nobody has, want 1", b.Waiting())
+			}
+			wantUsed(t, b, "while it waits,", all)
+		}
+		gone := errors.New("the client is gone")
+		ctx, cancel := context.WithCancelCause(t.Context())
+		work(ctx)
+		cancel(gone)
+		if err := <-done; !errors.Is(err, gone) {
+			t.Errorf("Work of a request that ends = %v, want %v", err, gone)
+		}
+		work(t.Context())
+		b.ReleaseStream(all, 0)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		wantUsed(t, b, "after the wait,", 64*kib)
+		s.Close()
+		wantUsed(t, b, "closed,", 0)
+	})
+}
+
 // TestWorkWaits: the work on a chunk waits for bytes to free up as the chunk does,
 // and Grab does not wait.
 func TestWorkWaits(t *testing.T) {

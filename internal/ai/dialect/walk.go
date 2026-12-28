@@ -132,6 +132,20 @@ func spent(err error) bool {
 	return errors.Is(err, jsonval.ErrTooLarge) || errors.As(err, &none)
 }
 
+// indexing returns o for an index that takes no more than is left on the budget, and
+// whose storage the Memory has before it is taken. The index does not count toward the
+// bound yet: who reads it counts its entries.
+func (b *budget) indexing(o jsonval.IndexOptions) jsonval.IndexOptions {
+	if o.MaxCost = b.left(); b.memory != nil {
+		asked := int64(0)
+		o.Memory = func(n int64) error {
+			asked += n
+			return b.reserve(asked)
+		}
+	}
+	return o
+}
+
 // room returns an empty slice with room for n bytes.
 func (b *budget) room(n int) ([]byte, error) {
 	if err := b.take(taken(int64(n))); err != nil {

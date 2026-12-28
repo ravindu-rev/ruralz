@@ -207,18 +207,27 @@ func messagesOf(body io.Reader) ([]string, error) {
 	}
 }
 
-// next reads one message of a streamed call's body.
+// next reads one message of a streamed call's body, which is not compressed.
 func next(body io.Reader) (string, error) {
+	m, zipped, err := nextRaw(body)
+	if err == nil && zipped {
+		return "", errors.New("the message is compressed")
+	}
+	return m, err
+}
+
+// nextRaw reads one message of a streamed call's body as it came.
+func nextRaw(body io.Reader) (m string, zipped bool, err error) {
 	var head [prefix]byte
 	if _, err := io.ReadFull(body, head[:]); err != nil {
-		return "", err
+		return "", false, err
 	}
-	if head[0] != 0 {
-		return "", fmt.Errorf("the flags of a message are %#x", head[0])
+	if head[0] > zippedFlag {
+		return "", false, fmt.Errorf("the flags of a message are %#x", head[0])
 	}
 	b := make([]byte, binary.BigEndian.Uint32(head[1:]))
 	if _, err := io.ReadFull(body, b); err != nil {
-		return "", fmt.Errorf("in a message: %w", errors.Join(err, io.ErrUnexpectedEOF))
+		return "", false, fmt.Errorf("in a message: %w", errors.Join(err, io.ErrUnexpectedEOF))
 	}
-	return string(b), nil
+	return string(b), head[0] == zippedFlag, nil
 }

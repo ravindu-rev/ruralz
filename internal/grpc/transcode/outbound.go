@@ -38,13 +38,17 @@ const maxTries = 8
 // The error is [ErrStreams], [ErrNoRule] or that of [RequestError] for a
 // request of more than limit bytes, or for a message that no rule carries: what
 // is wrong with it for the first rule whose path holds it, or, when none does,
-// for the first rule.
-func (t *Transcoder) WriteRequest(m *descriptor.Method, msg []byte, limit int) (*httprule.Binding, *Request, error) {
+// for the first rule. Or it is that of memory, in which all memory is reserved, and
+// with an error none of it stays so.
+func (t *Transcoder) WriteRequest(memory jsonval.Budget, m *descriptor.Method, msg []byte, limit int) (*httprule.Binding, *Request, error) {
 	r, err := t.sender(m)
 	if err != nil {
 		return nil, nil, err
 	}
-	b, req, err := t.writeRequest(r, msg, limit)
+	var f fitting
+	f.path.Reset(memory, 0)
+	defer f.path.Drop()
+	b, req, err := t.writeRequest(&f, r, msg, limit)
 	if err != nil {
 		return nil, nil, RequestError(err)
 	}
@@ -52,23 +56,27 @@ func (t *Transcoder) WriteRequest(m *descriptor.Method, msg []byte, limit int) (
 }
 
 // writeRequest is WriteRequest by the rules r.
-func (t *Transcoder) writeRequest(r *rules, msg []byte, limit int) (*httprule.Binding, *Request, error) {
+func (t *Transcoder) writeRequest(f *fitting, r *rules, msg []byte, limit int) (*httprule.Binding, *Request, error) {
 	try := func(i int) (*httprule.Binding, *Request, error) {
-		req, err := t.request(r.bindings[i], r.shapes[i], msg, limit)
+		req, err := t.request(f, r.bindings[i], r.shapes[i], msg, limit)
 		return r.bindings[i], req, err
 	}
 	if r.paths == nil {
 		return try(r.sends[0])
 	}
-	values, err := t.codec.PathValues(r.paths, msg, httprule.MaxPath, limit)
+	values, held, err := t.codec.PathValues(&f.path, r.paths, msg, httprule.MaxPath, limit)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer f.path.Release(held)
 	var first error
 	tries := 0
-	var f fitting
 	for n, i := range r.sends {
-		if !f.fits(r.bindings[i].Template(), r.fields[n], values) {
+		fits, err := f.fits(r.bindings[i].Template(), r.fields[n], values)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !fits {
 			continue
 		}
 		b, req, err := try(i)
@@ -92,32 +100,65 @@ func (t *Transcoder) writeRequest(r *rules, msg []byte, limit int) (*httprule.Bi
 // fitting is the memory that the rules of a method share while the first one is
 // found whose path holds a message.
 type fitting struct {
-	path  []byte
+	path  jsonval.Buffer
 	texts []string
 }
 
 // fits reports whether the path of a template holds the values at fields, one
-// for each of its variables.
-func (f *fitting) fits(t *httprule.Template, fields []int, values []message.PathValue) bool {
+// for each of its variables. The error is that of the budget.
+func (f *fitting) fits(t *httprule.Template, fields []int, values []message.PathValue) (bool, error) {
 	f.texts = f.texts[:0]
 	for _, i := range fields {
 		if !values[i].Set || values[i].Long {
-			return false
+			return false, nil
 		}
 		f.texts = append(f.texts, values[i].Text)
 	}
-	var bad int
-	f.path, bad = t.Expand(f.path[:0], f.texts)
-	return bad < 0
+	_, bad, err := f.expand(t, f.texts)
+	return bad < 0, err
+}
+
+// expand returns what [httprule.Template.Expand] does, in memory that serves the next
+// call too.
+func (f *fitting) expand(t *httprule.Template, values []string) (path []byte, bad int, err error) {
+	n := t.ExpandedLen(values)
+	// The path is checked as a string of its own.
+	size := jsonval.StringSize(int64(n))
+	if err := f.path.Reserve(size); err != nil {
+		return nil, 0, err
+	}
+	defer f.path.Release(size)
+	f.path.Clear()
+	path, ok := f.path.Spare(n)
+	if !ok {
+		return nil, 0, f.path.Err()
+	}
+	path, bad = t.Expand(path, values)
+	f.path.Set(path)
+	return path, bad, nil
 }
 
 // request returns the request of the rule b, of shape s, for a message.
-func (t *Transcoder) request(b *httprule.Binding, s *message.Shape, msg []byte, limit int) (*Request, error) {
-	parts, err := t.codec.Split(s, msg, limit)
+func (t *Transcoder) request(f *fitting, b *httprule.Binding, s *message.Shape, msg []byte, limit int) (*Request, error) {
+	parts, err := t.codec.Split(&f.path, s, msg, limit)
 	if err != nil {
 		return nil, err
 	}
-	path, bad := b.Template().Expand(nil, parts.Values)
+	req, err := t.requestOf(f, b, s, parts)
+	f.path.Release(parts.Beside)
+	if err != nil {
+		f.path.Release(parts.Held)
+		return nil, err
+	}
+	return req, nil
+}
+
+// requestOf returns the request of the rule b, of shape s, with parts.
+func (t *Transcoder) requestOf(f *fitting, b *httprule.Binding, s *message.Shape, parts *message.Parts) (*Request, error) {
+	path, bad, err := f.expand(b.Template(), parts.Values)
+	if err != nil {
+		return nil, err
+	}
 	if bad >= 0 {
 		return nil, &message.Error{
 			Kind:   message.NoRequest,
@@ -130,7 +171,14 @@ func (t *Transcoder) request(b *httprule.Binding, s *message.Shape, msg []byte, 
 	if err != nil {
 		return nil, err
 	}
-	req := &Request{Method: b.HTTPMethod(), Path: string(path), Query: string(parts.Query), Body: parts.Body, Raw: parts.HasBody && s.HTTPBody()}
+	beside := jsonval.StringSize(int64(len(path))) + jsonval.StringSize(int64(len(parts.Query))) + jsonval.StringSize(int64(len(parts.ContentType)))
+	if err := f.path.Reserve(beside); err != nil {
+		return nil, err
+	}
+	req := &Request{
+		Method: b.HTTPMethod(), Path: string(path), Query: string(parts.Query),
+		Body: parts.Body, Raw: parts.HasBody && s.HTTPBody(), Held: parts.Held, Beside: beside,
+	}
 	if req.Method == httprule.AnyMethod {
 		req.Method = http.MethodPost
 	}
@@ -147,8 +195,8 @@ func (t *Transcoder) request(b *httprule.Binding, s *message.Shape, msg []byte, 
 	return req, nil
 }
 
-// ReadResponse appends the message of the reply that the HTTP response res
-// holds to dst, where the request followed the rule b, or returns the status of
+// ReadResponse writes the message of the reply that the HTTP response res
+// holds to to, where the request followed the rule b, or returns the status of
 // a call that failed.
 //
 // A status of the class 2xx is a reply. Its body is strict JSON with one
@@ -170,39 +218,41 @@ func (t *Transcoder) request(b *httprule.Binding, s *message.Shape, msg []byte, 
 // status and nothing of the body.
 //
 // The error is [ErrStreams], [ErrNoRule] or that of [ReplyError] for a body
-// that is no such message, or whose message has more than limit bytes.
-func (t *Transcoder) ReadResponse(dst []byte, b *httprule.Binding, res *Response, limit int) (msg []byte, status *Status, err error) {
+// that is no such message, or whose message has more than limit bytes. Or it is that
+// of the budget of to, from which all memory is taken but for the status, which has as
+// much as its trailer fields. After an error to has a part of the message.
+func (t *Transcoder) ReadResponse(to *jsonval.Buffer, b *httprule.Binding, res *Response, limit int) (*Status, error) {
 	if _, err := t.shape(b); err != nil {
-		return dst, nil, err
+		return nil, err
 	}
 	if !success(res.Status) {
-		return dst, t.statuses.read(res), nil
+		return t.statuses.read(to, res)
 	}
-	if msg, err = t.readReply(dst, b, res, limit); err != nil {
-		return dst, nil, ReplyError(err)
-	}
-	return msg, nil, nil
+	return nil, ReplyError(t.readReply(to, b, res, limit))
 }
 
-// readReply appends the message that the body of res is.
-func (t *Transcoder) readReply(dst []byte, b *httprule.Binding, res *Response, limit int) ([]byte, error) {
+// readReply writes the message that the body of res is.
+func (t *Transcoder) readReply(to *jsonval.Buffer, b *httprule.Binding, res *Response, limit int) error {
 	shape, err := responseShape(b)
 	if err != nil {
-		return dst, err
+		return err
 	}
 	m, f := b.Method().Output(), b.ResponseField()
 	switch {
-	case shape.HTTPBody():
-		return appendContent(dst, t.codec.NewBuilder(shape, limit), res.ContentType, res.Body, res.Coded)
-	case len(res.Body) == 0:
-		return t.codec.NewBuilder(shape, limit).Append(dst)
+	case shape.HTTPBody() || len(res.Body) == 0:
+		msg := t.codec.NewBuilder(to, shape, limit)
+		defer msg.Drop()
+		if !shape.HTTPBody() {
+			return msg.Write(to)
+		}
+		return writeContent(to, msg, res.ContentType, res.Body, res.Coded)
 	case !jsonval.IsJSONContent(res.ContentType):
-		return dst, fault("the response has a body without one Content-Type of a JSON media type")
+		return fault("the response has a body without one Content-Type of a JSON media type")
 	case res.Coded:
-		return dst, errCoded()
+		return errCoded()
 	case f != nil:
-		return t.codec.AppendFieldWire(dst, m, f, res.Body, limit, message.Ignore)
+		return t.codec.WriteFieldWire(to, m, f, res.Body, limit, message.Ignore)
 	default:
-		return t.codec.AppendWire(dst, m, res.Body, limit, message.Ignore)
+		return t.codec.WriteWire(to, m, res.Body, limit, message.Ignore)
 	}
 }

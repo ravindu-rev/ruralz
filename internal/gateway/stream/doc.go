@@ -33,9 +33,12 @@
 //   - Hold charges a message that a library already read into memory of its
 //     own, as a gRPC library does, until Done.
 //
-// What a protocol takes beside the message in hand, such as another form of it
-// or the copy its library writes it from, it charges with Lend, or with ReadLent
-// in one step with the message.
+// What a protocol takes beside the message in hand, such as the copy that its
+// library writes it from, it charges with Lend, or with ReadLent in one step with
+// the message. Another form of the message, such as its JSON text, is written with
+// Make, which has the memory for it before it takes any. What reading a message
+// takes, such as to decompress it, it charges with Work, and so does a protocol that
+// passes messages on without holding one whole, over a stream of Config.Scratch.
 //
 // Each grows the reservation for a chunk that needs more, from the stream
 // share, then from free general budget, and pauses until bytes are free or

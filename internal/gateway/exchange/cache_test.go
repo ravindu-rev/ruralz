@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -113,9 +114,14 @@ type asked struct {
 	n int
 }
 
-// Cacheable implements snapshot.Cacheable: a GET with a query string.
-func (d *asked) Cacheable(r *http.Request) bool {
+// Cacheable implements snapshot.Cacheable: a GET with a query string, for which there is
+// room.
+func (d *asked) Cacheable(r *http.Request, m jsonval.Budget) bool {
 	d.n++
+	if err := m.Reserve(1); err != nil {
+		return false
+	}
+	defer m.Release(1)
 	return r.Method == http.MethodGet && r.URL.RawQuery != ""
 }
 
@@ -125,7 +131,8 @@ func (*asked) Recheck(context.Context, filter.Exchange) error { return nil }
 func TestReceivedUncached(t *testing.T) {
 	// The Decoder of a Route with a cache Policy says which requests the
 	// Response Cache is for: the request as the client sent it, for the client
-	// view and the legs, and for that request alone.
+	// view and the legs, and for that request alone. It reads the request with the
+	// buffer budget of the Node.
 	f := newFixture(t)
 	d := &asked{}
 	cached, plain := teeRoute(false), testRoute("plain", snapshot.BodyNeeds{})
@@ -133,17 +140,23 @@ func TestReceivedUncached(t *testing.T) {
 	for _, tt := range []struct {
 		name, method, target string
 		rt                   *snapshot.Route
+		spent                bool
 		want                 bool
 		asks                 int
 	}{
-		{"for the cache", http.MethodGet, "/graphql?q=1", cached, false, 1},
-		{"not for the cache", http.MethodGet, "/graphql", cached, true, 1},
-		{"another method", http.MethodHead, "/graphql?q=1", cached, true, 1},
-		{"a Route without a cache Policy", http.MethodGet, "/graphql", plain, false, 0},
-		{"a Route without a Decoder", http.MethodGet, "/graphql", teeRoute(false), false, 0},
+		{"for the cache", http.MethodGet, "/graphql?q=1", cached, false, false, 1},
+		{"not for the cache", http.MethodGet, "/graphql", cached, false, true, 1},
+		{"another method", http.MethodHead, "/graphql?q=1", cached, false, true, 1},
+		{"for the cache of a Node without room", http.MethodGet, "/graphql?q=1", cached, true, true, 1},
+		{"a Route without a cache Policy", http.MethodGet, "/graphql", plain, false, false, 0},
+		{"a Route without a Decoder", http.MethodGet, "/graphql", teeRoute(false), false, false, 0},
 	} {
 		d.n = 0
+		if tt.spent {
+			f.bud.SetExternal(f.bud.Total())
+		}
 		x := f.routed(serverRequest(tt.method, tt.target, "", nil), tt.rt)
+		f.bud.SetExternal(0)
 		x.Enter(testPolicy("tr", 0, phase.ClassTransform, phase.ScopeRoute, 0), phase.OnRequestHeaders, nil)
 		x.Exchange().Message().SetRawQuery("q=2")
 		l := x.Leg("orders", "")

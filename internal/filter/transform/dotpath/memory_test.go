@@ -92,7 +92,7 @@ func TestEditorReservesFirst(t *testing.T) {
 		if n, err := c.run(&e, &dst, &capture); n == 0 || err != nil {
 			t.Errorf("%s: %d values, %v", c.name, n, err)
 		}
-		l.Heap.Compare(l.Reserved)
+		l.Heap.Measure(l.Reserved)
 		if l.Heap.Over > 1<<10 {
 			t.Errorf("%s: the heap was %d bytes above what was reserved", c.name, l.Heap.Over)
 		}
@@ -158,7 +158,7 @@ func TestEditorHoldsNoBody(t *testing.T) {
 		}
 	}()
 	// The arrays of short texts and the stacks of the scanners stay.
-	if h.Compare(0); h.Over > 256<<10 {
+	if h.Measure(0); h.Over > 256<<10 {
 		t.Errorf("%d bytes stay in use", h.Over)
 	}
 	runtime.KeepAlive(e)

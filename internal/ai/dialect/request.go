@@ -122,12 +122,13 @@ type StoredID struct {
 func (r *Request) Cost() int64 { return r.cost }
 
 // CallCost returns a bound of the memory that a Call takes beside the body that
-// it writes, in bytes, copies that are gone before it returns included: with
-// Attempt.MaxBody it is all that a Call takes, and once that has returned, the
-// length of Call.Body is what is left. It is known as soon as the request is,
-// whatever the dialect of the provider, so a caller reserves both from
-// limits.maxBufferedBytes before every Call. The header fields of a Call and
-// the strings of its Attempt are the caller's own and do not count.
+// it writes, in bytes, copies that are gone before it returns included: with that
+// body it is all that a Call takes, and once that has returned, what
+// Call.Body takes is all that is left. It is known as soon as the request is,
+// whatever the dialect of the provider, so a caller reserves it from
+// limits.maxBufferedBytes before every Call, and has Attempt.Memory reserve the
+// body. The header fields of a Call and the strings of its Attempt are the
+// caller's own and do not count.
 //
 // An edit of the client's own body takes 100 bytes or so for each stored ID,
 // marker and beta in there. A translation takes no copy of any text, however
@@ -238,6 +239,35 @@ type Attempt struct {
 	// beside each of at most 2,048 texts. Nearly every one is smaller than the
 	// client's.
 	MaxBody int64
+	// Memory reserves what the body that Call writes takes, once its length is known
+	// and before it is there, and nothing for the body of the client itself. nil is for
+	// a caller that has reserved MaxBody.
+	Memory Memory
+}
+
+// reserve has a.Memory reserve a body of size bytes.
+func (a *Attempt) reserve(size int64) error {
+	if a.Memory == nil {
+		return nil
+	}
+	if err := a.Memory(jsonval.AllocSize(size, false)); err != nil {
+		return &memoryError{err}
+	}
+	return nil
+}
+
+// body returns the body that write writes, as written does it, within MaxBody and with
+// memory from Memory.
+func (a *Attempt) body(write func(w *writer)) ([]byte, error) {
+	var w writer
+	size, err := w.measure(a.MaxBody, write)
+	if err == nil {
+		err = a.reserve(int64(size))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return w.fill(nil, size, write)
 }
 
 // Call is one HTTP request to a provider, without its base URL and its
@@ -302,16 +332,16 @@ func (r *Request) Call(header http.Header, a Attempt) (*Call, error) {
 		return nil, err
 	}
 	var err error
-	if c.Body, err = e.bytes(a.MaxBody); err != nil {
+	if c.Body, err = e.bytes(a.MaxBody, a.reserve); err != nil {
 		return nil, refuseEdit(err)
 	}
 	return c, nil
 }
 
 // refuseEdit turns edits that a body has no room for into a Refusal. A body
-// over its limit is none.
+// over its limit is none, nor is one that the Memory has no room for.
 func refuseEdit(err error) error {
-	if errors.Is(err, jsonval.ErrTooLarge) {
+	if spent(err) {
 		return err
 	}
 	return &Refusal{Reason: "cannot be edited in place", Err: err}

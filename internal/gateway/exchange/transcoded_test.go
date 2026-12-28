@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
 
@@ -174,31 +175,35 @@ func TestLegOfATranscodedCall(t *testing.T) {
 	}
 }
 
-// meteredForm is a Form that reports a conversion for which less is charged than it may
-// take.
+// meteredForm is a Form that reports a conversion for which less is charged than what it
+// writes to has room for.
 type meteredForm struct {
 	tagForm
 	tb   testing.TB
 	used func() int64
 }
 
-func (f *meteredForm) AppendText(dst, message []byte, limit int64) ([]byte, error) {
-	if used := f.used(); used < limit {
-		f.tb.Errorf("the text of a message may take %d bytes, and %d are charged", limit, used)
-	}
-	return f.tagForm.AppendText(dst, message, limit)
+func (f *meteredForm) WriteText(to *jsonval.Buffer, message []byte, limit int64) error {
+	return f.metered(to, func() error { return f.tagForm.WriteText(to, message, limit) })
 }
 
-func (f *meteredForm) AppendMessage(dst, was, text []byte, limit int64) ([]byte, error) {
-	if used := f.used(); used < limit {
-		f.tb.Errorf("a message may take %d bytes, and %d are charged", limit, used)
+func (f *meteredForm) WriteMessage(to *jsonval.Buffer, was, text []byte, limit int64) error {
+	return f.metered(to, func() error { return f.tagForm.WriteMessage(to, was, text, limit) })
+}
+
+// metered runs write, which writes to to.
+func (f *meteredForm) metered(to *jsonval.Buffer, write func() error) error {
+	before := f.used() - int64(cap(to.Bytes()))
+	err := write()
+	if used := f.used() - before; used < int64(cap(to.Bytes())) {
+		f.tb.Errorf("%d bytes are charged for a text with room for %d", used, cap(to.Bytes()))
 	}
-	return f.tagForm.AppendMessage(dst, was, text, limit)
+	return err
 }
 
 // TestConversionsAreChargedFirst: the memory of a message and of its text comes out of
 // the buffer budget before a conversion takes it, and a budget without room for that
-// refuses it unmade.
+// refuses it.
 func TestConversionsAreChargedFirst(t *testing.T) {
 	ctx := context.Background()
 	long := strings.Repeat("x", 40<<10)
@@ -232,10 +237,14 @@ func TestConversionsAreChargedFirst(t *testing.T) {
 	if err := x.GateMessage(ctx, message(long, snapshot.Forms{Request: reply})); err != nil {
 		t.Fatalf("GateMessage() = %v", err)
 	}
-	if _, err := policy(x, phase.OnRequestBody).Body(ctx); !errors.Is(err, filter.ErrBudget) || reply.texts.Load() != 0 {
-		t.Errorf("Body() = %v after %d conversions, want filter.ErrBudget before one", err, reply.texts.Load())
+	held := f.bud.Used()
+	if _, err := policy(x, phase.OnRequestBody).Body(ctx); !errors.Is(err, filter.ErrBudget) || f.bud.Used() != held {
+		t.Errorf("Body() = %v with %d bytes more charged, want filter.ErrBudget with none", err, f.bud.Used()-held)
 	}
 	f.pool.Put(x)
+	if used := f.bud.Used(); used != 0 {
+		t.Errorf("the budget holds %d bytes after Put, want none", used)
+	}
 }
 
 // Transcode implements snapshot.Transcoder.
@@ -252,21 +261,23 @@ func (tr *transcoding) Transcode(_ context.Context, o *snapshot.Outbound) error 
 // docs/architecture/07-multi-protocol.md "Policies on calls").
 func TestUnreadBody(t *testing.T) {
 	ctx := context.Background()
-	plain := func(f *fixture, needs snapshot.BodyNeeds) (*Request, snapshot.Form) {
+	plain := func(f *fixture, needs snapshot.BodyNeeds) *Request {
 		x := f.routed(serverRequest(http.MethodPost, "/", `{"tag":"pen"}`, jsonHeader()), testRoute("tags", needs))
 		if err := x.PrepareBody(ctx); err != nil {
 			t.Fatal(err)
 		}
-		return x, nil
+		return x
 	}
 	for _, tc := range []struct {
 		name    string
 		request func(f *fixture, needs snapshot.BodyNeeds) (*Request, snapshot.Form)
 	}{
-		{"a gated body", plain},
+		{"a gated body", func(f *fixture, needs snapshot.BodyNeeds) (*Request, snapshot.Form) {
+			return plain(f, needs), nil
+		}},
 		{"a body that the Decoder of the Route holds to strict JSON", func(f *fixture, needs snapshot.BodyNeeds) (*Request, snapshot.Form) {
 			needs.StrictJSON, needs.DecodedJSON = false, needs.StrictJSON
-			return plain(f, needs)
+			return plain(f, needs), nil
 		}},
 		{"a call", func(f *fixture, needs snapshot.BodyNeeds) (*Request, snapshot.Form) {
 			x, forms := f.call(needs), tags(false)

@@ -10,6 +10,8 @@ import (
 	"net"
 
 	coder "github.com/coder/websocket"
+
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 )
 
 // errFraming is what the library gets that writes to a hop: the frames of a
@@ -56,8 +58,11 @@ type Message struct {
 	// not binary.
 	Text bool
 
-	c     *Conn
-	src   io.Reader
+	c   *Conn
+	src io.Reader
+	// zip says that the message is compressed. flate then decompresses it, from
+	// the first Read to its end.
+	zip   bool
 	flate *inflater
 	check textCheck
 	// end is what Read returns once the message is over.
@@ -85,12 +90,39 @@ func (c *Conn) Next(ctx context.Context) (*Message, error) {
 		*m = Message{end: err}
 		return nil, err
 	}
-	*m, c.raw = Message{Text: typ == coder.MessageText, c: c, src: r}, r
-	if c.in.compressed.Load() {
-		m.flate = c.e.inflater(r)
-		m.src = m.flate
-	}
+	*m, c.raw = Message{Text: typ == coder.MessageText, c: c, src: r, zip: c.in.compressed.Load()}, r
 	return m, nil
+}
+
+// Hold reads the message whole into h and returns its bytes, valid until h.Done. It
+// waits for memory, and fails, as h.Read does. What it takes to decompress the message
+// is reserved too for as long as that lasts.
+func (m *Message) Hold(ctx context.Context, h *stream.Half) ([]byte, error) {
+	done, err := m.reserve(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return h.Read(ctx, m, -1)
+}
+
+// reserve has h reserve what it takes to read the message beside its bytes, which is
+// nothing but for a compressed one, and waits for it as h.Work does. done ends the use
+// of the message, and gives that back.
+func (m *Message) reserve(ctx context.Context, h *stream.Half) (done func(), err error) {
+	if !m.zip {
+		return func() {}, nil
+	}
+	if err := h.Work(ctx, inflating); err != nil {
+		return nil, err
+	}
+	return func() {
+		if m.end == nil {
+			m.end = errClosing
+		}
+		m.release()
+		h.Free(inflating)
+	}, nil
 }
 
 // Read implements io.Reader: it returns the message as it comes, and io.EOF at
@@ -99,6 +131,10 @@ func (c *Conn) Next(ctx context.Context) (*Message, error) {
 func (m *Message) Read(p []byte) (int, error) {
 	if m.end != nil {
 		return 0, m.end
+	}
+	if m.zip && m.flate == nil {
+		m.flate = m.c.e.inflater(m.src)
+		m.src = m.flate
 	}
 	n, err := m.src.Read(p)
 	over := errors.Is(err, io.EOF)

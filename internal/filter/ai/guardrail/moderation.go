@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -97,8 +98,12 @@ type question struct {
 	again []uint64
 }
 
-// givenSize is what noting one text takes, in bytes, with the room of a map.
-const givenSize = 64
+// notes returns what noting n texts by their hashes takes in a map, in bytes. Behind the
+// hash, where a value of no size stands, a place has as much again.
+func notes(n int) int64 {
+	const size = 16
+	return jsonval.MapSizeOf(int64(n), size) + jsonval.MapSpare(int64(n), size)
+}
 
 // prepare reserves what it takes to go through the texts, and reports whether
 // there is one to ask about.
@@ -116,18 +121,15 @@ func (q *question) prepare(x filter.Exchange, m *memory) (some bool, err error) 
 	if !some {
 		return false, nil
 	}
-	if err := m.take(x, int64(longest)); err != nil {
+	if err := m.take(x, allocated(longest)); err != nil {
 		return false, err
 	}
 	q.buffer = make([]byte, 0, longest)
 	if !repeats {
 		return true, nil
 	}
-	if err := m.take(x, int64(n/8+8)); err != nil {
-		return false, err
-	}
-	noted := int64(n) * givenSize
-	if err := m.take(x, noted); err != nil {
+	noted := notes(n)
+	if err := m.take(x, allocated(8*(n/64+1))+noted); err != nil {
 		return false, err
 	}
 	defer m.give(x, noted)

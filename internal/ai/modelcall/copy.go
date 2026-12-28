@@ -130,7 +130,7 @@ func (c *Copy) take(n int64) error {
 
 // fail ends the Copy with err.
 func (c *Copy) fail(x filter.Exchange, err error) {
-	c.err, c.assembly, c.tee = err, nil, nil
+	c.err = err
 	c.Release(x)
 }
 
@@ -191,8 +191,13 @@ func (c *Copy) fromLeg(x filter.Exchange) {
 	}
 }
 
-// Release gives back to the budget of x what the Copy has taken.
+// Release lets go of the answer and gives back to the budget of x what the Copy has
+// taken for it. A Copy that has made no document until then makes none any more.
 func (c *Copy) Release(x filter.Exchange) {
+	if c.err == nil {
+		c.err = ErrCut
+	}
+	c.assembly, c.tee = nil, nil
 	x.Release(c.held)
 	c.held = 0
 }

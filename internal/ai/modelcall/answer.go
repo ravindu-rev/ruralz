@@ -61,12 +61,8 @@ const (
 	runSize  = 64
 )
 
-const (
-	// readerRoom is more than a dialect.Reader keeps from one event to the next.
-	readerRoom = 1 << 20
-	// pageBytes is the most that the allocator adds to one piece of memory.
-	pageBytes = 8 << 10
-)
+// readerRoom is more than a dialect.Reader keeps from one event to the next.
+const readerRoom = 1 << 20
 
 // readerNotes returns more than a dialect.Reader adds to what it keeps for n bytes of
 // a stream.
@@ -115,23 +111,20 @@ func (c *Call) fromModel(m filter.Message) bool {
 }
 
 // read reads the texts, which may take limit, with memory from the budget.
-func (a *Answer) read(limit int64) error {
-	first, most, texts := 8*int64(len(a.body))+64<<10, limit+pageBytes, a.readDocument
-	if a.framing != dialect.FramingNone {
-		// The texts of a stream, with half as much again while their lists grow, and
-		// beside them the event at hand and what the Reader knows.
-		first, most, texts = first+readerNotes(len(a.body)), limit+limit/2+limit+2*readerRoom, a.readStream
+func (a *Answer) read(limit int64) (err error) {
+	p := purse{budget: a.budget}
+	if a.framing == dialect.FramingNone {
+		err = a.readDocument(limit, &p)
+	} else {
+		err = a.readStream(limit, &p)
 	}
-	return within(a.budget, first, most, func(bound int64) (kept int64, err error) {
-		if kept, err = texts(bound, limit); err == nil && kept > bound {
-			err = errTooLarge()
-		}
-		if err != nil {
-			a.document, a.items, a.runs = nil, nil, nil
-		}
-		a.kept = kept
-		return kept, err
-	})
+	if err != nil {
+		a.document, a.items, a.runs = nil, nil, nil
+		_ = p.settle(0)
+		return err
+	}
+	a.kept = p.held
+	return nil
 }
 
 // dropAnswer lets go of the answer that a Policy has read last, and gives back to b
@@ -144,27 +137,36 @@ func (c *Call) dropAnswer(b Budget) {
 	}
 }
 
-// readDocument reads an answer that is one JSON document. bound is all that it may
-// have in use, and limit what counts for an answer.
-func (a *Answer) readDocument(bound, limit int64) (kept int64, err error) {
-	r := dialect.NewReader(a.format, a.framing, dialect.AnswerOptions{MaxCost: min(bound, limit)})
-	if a.document, err = r.Read(a.body); err != nil {
-		return 0, err
+// readDocument reads an answer that is one JSON document, of which the texts and the
+// buffer that it takes to read them may have limit. p holds what stays of it.
+func (a *Answer) readDocument(limit int64, p *purse) (err error) {
+	r := dialect.NewReader(a.format, a.framing, dialect.AnswerOptions{MaxCost: limit})
+	if err = p.take(r.Kept()); err != nil {
+		return err
+	}
+	if a.document, err = r.ReadWith(a.body, p.take); err != nil {
+		return err
 	}
 	cost, n := a.document.Cost(), longest(&a.document.Content)
 	if cost+int64(n) > limit {
-		return 0, errTooLarge()
+		return errTooLarge()
 	}
-	return cost + bufferSize(n), nil
+	return p.settle(cost + bufferSize(n))
 }
 
-// events calls do for every event of the stream. room returns what is left for the
-// next one, with what the Reader knows of the stream, and limit is the most that
-// reading one may take. do gets what is left beside the event.
-func (a *Answer) events(limit int64, room func() int64, do func(e *dialect.Event, left int64) error) error {
+// events calls do for every event of the stream, with memory from b. room returns what
+// is left for the next one, with what the Reader knows of the stream, and limit is the
+// most that reading one may take. do gets what is left beside the event, and m for what
+// it takes until the next one.
+func (a *Answer) events(b Budget, limit int64, room func() int64, do func(e *dialect.Event, left int64, m dialect.Memory) error) error {
 	r := dialect.NewReader(a.format, a.framing, dialect.AnswerOptions{})
+	p := purse{budget: b}
+	defer func() { _ = p.settle(0) }()
 	for frame, err := range dialect.Frames(a.framing, a.body) {
 		if err != nil {
+			return err
+		}
+		if err = p.settle(r.Kept()); err != nil {
 			return err
 		}
 		most := min(room()-r.Kept()-readerNotes(len(frame)), limit)
@@ -172,11 +174,11 @@ func (a *Answer) events(limit int64, room func() int64, do func(e *dialect.Event
 			return errTooLarge()
 		}
 		r.Limit(most)
-		e, err := r.Read(frame)
+		e, err := r.ReadWith(frame, p.take)
 		if err != nil {
 			return err
 		}
-		if err = do(e, room()-r.Kept()-e.Cost()); err != nil {
+		if err = do(e, room()-r.Kept()-e.Cost(), p.take); err != nil {
 			return err
 		}
 	}
@@ -185,44 +187,49 @@ func (a *Answer) events(limit int64, room func() int64, do func(e *dialect.Event
 
 // streamTexts is the memory of the texts of a stream while they are read.
 type streamTexts struct {
+	// purse holds what they have in use.
+	*purse
 	// cost is what the texts count against limit, that of an answer.
 	cost, limit int64
-	// held is what they have in use, and left what they may have beside that and the
-	// event at hand.
-	held, left int64
+	// left is what they may have in use beside that and the event at hand.
+	left int64
 	// longest is the length of the longest text with escape sequences, which takes a
 	// buffer to read.
 	longest int
 }
 
-// take counts n bytes that are about to be taken, for which cost counts against the
+// take reserves n bytes that are about to be taken, for which cost counts against the
 // limit.
 func (s *streamTexts) take(cost, n int64) error {
 	s.cost += cost
-	s.held += n
 	s.left -= n
 	if s.cost+int64(s.longest) > s.limit || s.left < 0 {
 		return errTooLarge()
 	}
-	return nil
+	return s.purse.take(n)
 }
 
-// give counts n bytes that are not in use any more, of which cost has counted
+// give gives back n bytes that are not in use any more, of which cost has counted
 // against the limit.
 func (s *streamTexts) give(cost, n int64) {
 	s.cost -= cost
-	s.held -= n
 	s.left += n
+	_ = s.settle(s.held - n)
 }
 
-// readStream reads the texts of a stream, those of each run put together. bound is
-// all that it may have in use, and limit what counts for the texts, and what one
-// event may take.
-func (a *Answer) readStream(bound, limit int64) (kept int64, err error) {
+// readStream reads the texts of a stream, those of each run put together. limit is what
+// counts for the texts, and what one event may take. What is in use while they are read
+// may be more: half as much again while their lists grow, and beside them the event at
+// hand and what the Reader knows. p holds what stays of it.
+func (a *Answer) readStream(limit int64, p *purse) error {
+	bound := limit + limit/2 + limit + 2*readerRoom
+	s := &streamTexts{purse: p, limit: limit}
+	if err := p.take(jsonval.MapSizeOf(0, runSize)); err != nil {
+		return err
+	}
 	a.items, a.runs = nil, map[dialect.Run]int{}
-	s := &streamTexts{limit: limit, held: jsonval.MapSizeOf(0, runSize)}
-	inUse := func() int64 { return s.held + bufferSize(s.longest) }
-	err = a.events(limit, func() int64 { return bound - inUse() }, func(e *dialect.Event, left int64) error {
+	room := func() int64 { return bound - s.held - bufferSize(s.longest) }
+	err := a.events(p.budget, limit, room, func(e *dialect.Event, left int64, _ dialect.Memory) error {
 		s.left = left
 		for i := range e.Texts {
 			if err := a.addText(s, e, i); err != nil {
@@ -231,7 +238,10 @@ func (a *Answer) readStream(bound, limit int64) (kept int64, err error) {
 		}
 		return nil
 	})
-	return inUse(), err
+	if err != nil {
+		return err
+	}
+	return p.take(bufferSize(s.longest))
 }
 
 // addText adds the text i of an event to the items: to that of its run, or as one of
@@ -366,7 +376,7 @@ func (a *Answer) apply(ctx context.Context, x filter.Exchange, changes []change)
 	var held int64
 	var err error
 	if a.document != nil {
-		body, held, err = rewritten(x, a.body, &a.document.Content, changes, a.document.Rewrite)
+		body, held, err = rewritten(x, a.body, &a.document.Content, changes)
 	} else {
 		body, held, err = a.rewriteStream(x, changes)
 	}
@@ -381,8 +391,8 @@ func (a *Answer) apply(ctx context.Context, x filter.Exchange, changes []change)
 }
 
 // rewriteStream returns the body of a stream with the changes, of which held bytes
-// stay reserved. Half of changeBound is that of the new body, and of what reading
-// one event takes and changing it.
+// stay reserved. Half of changeBound is that of the new body. One event may have all
+// of it, and what it takes to read that and to change it comes several times.
 func (a *Answer) rewriteStream(x filter.Exchange, changes []change) (body []byte, held int64, err error) {
 	bound := changeBound(len(a.body))
 	size, written := int64(len(a.body)), int64(len(a.body))
@@ -399,25 +409,23 @@ func (a *Answer) rewriteStream(x filter.Exchange, changes []change) (body []byte
 	defer x.Release(notes)
 	var out jsonval.Buffer
 	defer out.Drop()
+	out.Reset(x, int(bound/2))
+	out.Grow(int(min(written, bound/2)))
+	r := newRewriter(a, changes)
 	// What the texts of an event read as and will read as is there beside it.
-	err = within(x, bound+readerNotes(len(a.body)), 3*bound+2*readerRoom, func(most int64) (int64, error) {
-		out.Reset(x, int(bound/2))
-		out.Grow(int(min(written, bound/2)))
-		r := newRewriter(a, changes)
-		err := a.events(bound/2, func() int64 { return most }, func(e *dialect.Event, left int64) error {
-			frame, err := r.frame(e, left, bound/2)
-			if err != nil {
-				return err
-			}
-			out.Append(frame)
-			return out.Err()
-		})
-		if errors.Is(err, jsonval.ErrOutputTooLarge) {
-			err = errTooLarge()
+	most := 3*bound + 2*readerRoom
+	err = a.events(x, most, func() int64 { return most }, func(e *dialect.Event, left int64, m dialect.Memory) error {
+		frame, err := r.frame(e, left, m)
+		if err != nil {
+			return err
 		}
-		return 0, err
+		out.Append(frame)
+		return out.Err()
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, jsonval.ErrOutputTooLarge):
+		return nil, 0, errTooLarge()
+	case err != nil:
 		return nil, 0, err
 	}
 	return out.Take()
@@ -467,9 +475,9 @@ func (r *rewriter) find(e *dialect.Event, i int) (at int, piece bool) {
 	return at, piece
 }
 
-// frame returns the frame of the event with the changes. What it takes is at most
-// left, and for the new frame by itself limit.
-func (r *rewriter) frame(e *dialect.Event, left, limit int64) ([]byte, error) {
+// frame returns the frame of the event with the changes. What it takes is at most left,
+// and m reserves it.
+func (r *rewriter) frame(e *dialect.Event, left int64, m dialect.Memory) ([]byte, error) {
 	first, changed := r.at, 0
 	for i := range e.Texts {
 		if at, _ := r.find(e, i); at >= 0 {
@@ -483,7 +491,7 @@ func (r *rewriter) frame(e *dialect.Event, left, limit int64) ([]byte, error) {
 		if left -= n; left <= 0 {
 			return errTooLarge()
 		}
-		return nil
+		return m(n)
 	}
 	if err := take(listed(changed)); err != nil {
 		return nil, err
@@ -517,7 +525,7 @@ func (r *rewriter) frame(e *dialect.Event, left, limit int64) ([]byte, error) {
 	if len(rs) == 0 {
 		return e.Bytes()
 	}
-	return e.Rewrite(rs, min(left, limit))
+	return e.RewriteWith(rs, left, m)
 }
 
 // spread gives a run other content over the pieces that it has. What the old and

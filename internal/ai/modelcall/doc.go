@@ -86,8 +86,8 @@
 // # Memory
 //
 // Whatever is taken here is reserved from the budget of the filter.Exchange that a
-// method gets, before it is taken, by the bounds of
-// docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic" (Within). What a
+// method gets, piece by piece and before it is taken, within the bounds of
+// docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic" (Reserving). What a
 // decoded request or an answer holds stays reserved until the request ends, or
 // until another body takes the place of the one that it was read from: Texts.Apply
 // lets go of it then, and Calls.LetGo does where another Policy has written that

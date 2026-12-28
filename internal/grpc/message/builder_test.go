@@ -63,7 +63,7 @@ func newShape(tb testing.TB, s *schema, typ string, paths []string, body string)
 // build returns the message of the call.
 func (c call) build(tb testing.TB, s *schema, limit int) ([]byte, error) {
 	tb.Helper()
-	b := s.codec.NewBuilder(c.shape(tb, s), limit)
+	b := newBuilder(tb, s.codec, c.shape(tb, s), limit)
 	for i, p := range c.path {
 		if err := b.Bind(i, []byte(p[1])); err != nil {
 			return nil, err
@@ -283,11 +283,11 @@ func TestHTTPBodyOfARequest(t *testing.T) {
 		if !shape.HTTPBody() {
 			t.Error("HTTPBody() = false")
 		}
-		got, err := s.codec.NewBuilder(shape, noLimit).AppendRaw(nil, "a/b", []byte(binary))
+		got, err := newBuilder(t, s.codec, shape, noLimit).AppendRaw(nil, "a/b", []byte(binary))
 		if want := cat(data(1, "a/b"), data(2, binary)); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("AppendRaw() = %x, %v, want %x", got, err, want)
 		}
-		got, err = s.codec.NewBuilder(shape, noLimit).AppendRaw(nil, "", nil)
+		got, err = newBuilder(t, s.codec, shape, noLimit).AppendRaw(nil, "", nil)
 		if err != nil || len(got) > 0 {
 			t.Errorf("AppendRaw() of nothing = %x, %v", got, err)
 		}
@@ -297,7 +297,7 @@ func TestHTTPBodyOfARequest(t *testing.T) {
 		if !shape.HTTPBody() {
 			t.Error("HTTPBody() = false")
 		}
-		b := s.codec.NewBuilder(shape, noLimit)
+		b := newBuilder(t, s.codec, shape, noLimit)
 		if err := errors.Join(b.Bind(0, []byte("p")), b.Add([]byte("wInt32"), []byte("5"))); err != nil {
 			t.Fatal(err)
 		}
@@ -307,16 +307,16 @@ func TestHTTPBodyOfARequest(t *testing.T) {
 		}
 	})
 	t.Run("a content type that is no UTF-8", func(t *testing.T) {
-		_, err := s.codec.NewBuilder(newShape(t, s, "google.api.HttpBody", nil, "*"), noLimit).AppendRaw(nil, "a/\xff", nil)
+		_, err := newBuilder(t, s.codec, newShape(t, s, "google.api.HttpBody", nil, "*"), noLimit).AppendRaw(nil, "a/\xff", nil)
 		checkError(t, err, message.Mismatch, `field "content_type" is no valid UTF-8`)
 	})
 	t.Run("over the limit", func(t *testing.T) {
 		shape := newShape(t, s, "google.api.HttpBody", nil, "*")
 		want := cat(data(1, "a/b"), data(2, binary))
-		if got, err := s.codec.NewBuilder(shape, len(want)).AppendRaw(nil, "a/b", []byte(binary)); err != nil || !bytes.Equal(got, want) {
+		if got, err := newBuilder(t, s.codec, shape, len(want)).AppendRaw(nil, "a/b", []byte(binary)); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("AppendRaw() with a limit of %d bytes = %x, %v", len(want), got, err)
 		}
-		_, err := s.codec.NewBuilder(shape, len(want)-1).AppendRaw(nil, "a/b", []byte(binary))
+		_, err := newBuilder(t, s.codec, shape, len(want)-1).AppendRaw(nil, "a/b", []byte(binary))
 		checkError(t, err, message.TooLarge, `the message is over the limit when it is converted`)
 	})
 	for _, tt := range []struct {
@@ -337,11 +337,11 @@ func TestBuilderThatGoesOn(t *testing.T) {
 	s := newSchema(t)
 	shape := newShape(t, s, "t.Known", []string{"w_string.value"}, "body")
 	build := func() *message.Builder {
-		b := s.codec.NewBuilder(shape, noLimit)
+		b := newBuilder(t, s.codec, shape, noLimit)
 		if err := errors.Join(b.Bind(0, []byte("p")), b.Add([]byte("wInt32"), []byte("5")), b.Add([]byte("empty"), nil)); err == nil {
 			t.Fatal("a parameter sets a message as a whole")
 		}
-		b = s.codec.NewBuilder(shape, noLimit)
+		b = newBuilder(t, s.codec, shape, noLimit)
 		if err := errors.Join(b.Bind(0, []byte("p")), b.Add([]byte("wInt32"), []byte("5"))); err != nil {
 			t.Fatal(err)
 		}
@@ -358,7 +358,7 @@ func TestBuilderThatGoesOn(t *testing.T) {
 			t.Errorf("AppendRaw() = %x, %v, want %x after what was there", got, err, raw)
 		}
 	}
-	whole := s.codec.NewBuilder(newShape(t, s, "t.Tree", []string{"left.name"}, "*"), noLimit)
+	whole := newBuilder(t, s.codec, newShape(t, s, "t.Tree", []string{"left.name"}, "*"), noLimit)
 	if err := whole.Bind(0, []byte("a")); err != nil {
 		t.Fatal(err)
 	}

@@ -33,6 +33,11 @@ func writes(p []byte) map[string]func(t *Buffer) {
 		"Extend": func(t *Buffer) {
 			t.Extend(len(p), func(dst []byte) ([]byte, error) { return append(dst, p...), nil })
 		},
+		"Spare": func(t *Buffer) {
+			if text, ok := t.Spare(len(p)); ok {
+				t.Set(append(text, p...))
+			}
+		},
 		"Fill": func(t *Buffer) {
 			t.Fill(func(dst []byte, _ int) (int, error) {
 				copy(dst, p)
@@ -84,7 +89,7 @@ func TestBufferReservesBeforeItGrows(t *testing.T) {
 			if err != nil || !bytes.Equal(text, want) || held != l.Reserved || held < int64(cap(text)) || held > int64(size)*4/3+16<<10 {
 				t.Errorf("%s: Take = %d of %d bytes, %d held of %d reserved, %v", name, len(text), size, held, l.Reserved, err)
 			}
-			l.Heap.Compare(l.Reserved)
+			l.Heap.Measure(l.Reserved)
 			if l.Heap.Over > 1<<10 {
 				t.Errorf("%s: the heap was %d bytes above what was reserved for %d", name, l.Heap.Over, size)
 			}
@@ -207,6 +212,72 @@ func TestBufferAgain(t *testing.T) {
 	}
 }
 
+// TestBufferSpare checks that what a function appends behind Spare stands in the array
+// that is reserved, that a text can be cut back to fewer bytes and written on, and that a
+// text which does not fit has no room and leaves what is there as it is.
+func TestBufferSpare(t *testing.T) {
+	var b Buffer
+	l := ledger(0)
+	b.Reset(l, 100)
+	for i := range 10 {
+		text, ok := b.Spare(10)
+		if !ok || cap(text)-len(text) < 10 {
+			t.Fatalf("Spare %d has room for %d bytes, %t, want 10", i+1, cap(text)-len(text), ok)
+		}
+		b.Set(append(text, "0123456789"...))
+	}
+	if want := strings.Repeat("0123456789", 10); string(b.Bytes()) != want || b.Left() != 0 || l.Reserved != int64(cap(b.Bytes())) {
+		t.Errorf("the text is %q with %d bytes left, %d reserved for %d", b.Bytes(), b.Left(), l.Reserved, cap(b.Bytes()))
+	}
+	b.Set(b.Bytes()[:97])
+	b.AppendText("abc")
+	if text, ok := b.Spare(1); ok || len(text) != 100 || !errors.Is(b.Err(), ErrOutputTooLarge) {
+		t.Errorf("Spare past the limit = %d bytes, %t, %v", len(text), ok, b.Err())
+	}
+	if !strings.HasSuffix(string(b.Bytes()), "3456abc") {
+		t.Errorf("the text ends with %q, want 3456abc", b.Bytes()[93:])
+	}
+	if b.Drop(); l.Reserved != 0 {
+		t.Errorf("%d bytes stay reserved", l.Reserved)
+	}
+}
+
+// TestBufferSpareString checks that there is room for the JSON form of a string and for
+// what comes after it, wherever in its array the text ends, and that a string that fits
+// takes no other array.
+func TestBufferSpareString(t *testing.T) {
+	for _, s := range []string{"", "a", "name", "é", "\"\\\n", "\x01\x02\x03", strings.Repeat("n", 40), strings.Repeat("\x1f", 40)} {
+		want, err := AppendString(nil, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, ':')
+		for before := range 65 {
+			var b Buffer
+			l := ledger(0)
+			b.Reset(l, before+len(want))
+			b.Append(bytes.Repeat([]byte("x"), before))
+			was := cap(b.Bytes())
+			text, ok := b.SpareString(s, len(":"))
+			if !ok || cap(text)-len(text) < len(want) || l.Reserved != int64(cap(text)) {
+				t.Fatalf("SpareString(%q) behind %d bytes has room for %d bytes, %t, with %d reserved for %d, want %d", s, before, cap(text)-len(text), ok, l.Reserved, cap(text), len(want))
+			}
+			if before+len(want) <= was && cap(text) != was {
+				t.Errorf("SpareString(%q) behind %d of %d bytes takes an array of %d", s, before, was, cap(text))
+			}
+			text, _ = AppendString(text, s)
+			b.Set(append(text, ':'))
+			if !bytes.Equal(b.Bytes()[before:], want) || b.Err() != nil {
+				t.Errorf("%q behind %d bytes is %q, %v, want %q", s, before, b.Bytes()[before:], b.Err(), want)
+			}
+			b.Set(b.Bytes()[:before])
+			if _, ok := b.SpareString(s, len(":")+1); ok || !errors.Is(b.Err(), ErrOutputTooLarge) {
+				t.Errorf("SpareString(%q) past the limit = %t, %v", s, ok, b.Err())
+			}
+		}
+	}
+}
+
 // TestBufferClear checks that the next text of a Buffer that was cleared stands in
 // the same array, for which no more is reserved, and is held to the same limit, and
 // that an error stays.
@@ -284,6 +355,61 @@ func TestBufferTake(t *testing.T) {
 				t.Error("the next text overwrites the one that was taken")
 			}
 		})
+	}
+}
+
+// TestBufferFinish checks that the last text of a Buffer goes with its array, small
+// ones too, unless it leaves that mostly empty, by more than a few hundred bytes, or the
+// array was made for an earlier text and is not reserved whole.
+func TestBufferFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// first is the length of an earlier text in the Buffer.
+		first, size int
+		spare       int64
+		copied      bool
+	}{
+		{"small", 0, 1000, 0, false},
+		{"small and a few hundred bytes empty", 0, 700, 704, false},
+		{"mostly empty", 0, 1100, 1152, true},
+		{"mostly empty without room", 0, 1100, 1151, false},
+		{"large", 0, 2 * maxScratch, 0, false},
+		{"empty", 0, 0, 0, true},
+		{"after a longer text", 30_000, 10_000, 10_240, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b Buffer
+			l := ledger(0)
+			b.Reset(l, 0)
+			if tc.first > 0 {
+				b.Append(bytes.Repeat([]byte("y"), tc.first))
+				b.Drop()
+			}
+			b.Append(bytes.Repeat([]byte("x"), tc.size))
+			array := b.text[:cap(b.text)]
+			l.Limit = l.Reserved + tc.spare
+			text, held, err := b.Finish()
+			if err != nil || text == nil || len(text) != tc.size || held < int64(cap(text)) || held != l.Reserved {
+				t.Fatalf("%d bytes in an array of %d, %d held of %d reserved, %v", len(text), cap(text), held, l.Reserved, err)
+			}
+			if copied := cap(text) == 0 || &text[:1][0] != &array[0]; copied != tc.copied {
+				t.Errorf("copied = %v, want %v", copied, tc.copied)
+			}
+		})
+	}
+	var b Buffer
+	b.Reset(nil, 1)
+	b.AppendText("ab")
+	if text, held, err := b.Finish(); text != nil || held != 0 || !errors.Is(err, ErrOutputTooLarge) {
+		t.Errorf("Finish of a text that is not whole = %q, %d, %v", text, held, err)
+	}
+	for _, room := range []int{0, 1, 1000, 2 * maxScratch} {
+		l := ledger(0)
+		b.Reset(l, 0)
+		b.Grow(room)
+		if text, held, err := b.Finish(); text == nil || cap(text) != 0 || held != 0 || l.Reserved != 0 || err != nil {
+			t.Errorf("Finish of no text with room for %d bytes = %v with room for %d, %d held of %d reserved, %v", room, text, cap(text), held, l.Reserved, err)
+		}
 	}
 }
 

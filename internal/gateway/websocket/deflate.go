@@ -20,16 +20,21 @@ const tailSize = 4
 // decompressor comes to an end of its own.
 const inflateTail = "\x00\x00\xff\xff\x01\x00\x00\xff\xff"
 
+// inflating is what an inflater takes, with what it looks back at. It is reserved
+// while a compressed message is read (Message.Hold).
+const inflating = 48 << 10
+
 // deflater compresses the pieces of messages. It takes over a megabyte, so
 // the Engine has few of them, each lent for one piece at a time.
 type deflater struct {
-	fw  *flate.Writer
+	fw *flate.Writer
+	// out is what the last piece came to.
 	out []byte
 }
 
 // newDeflater returns a deflater.
 func newDeflater() *deflater {
-	d := &deflater{}
+	d := &deflater{out: make([]byte, 0, bufferSize)}
 	// NewWriter fails for a level that does not exist only.
 	d.fw, _ = flate.NewWriter(d, flate.BestSpeed)
 	return d
@@ -41,16 +46,17 @@ func (d *deflater) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// piece appends b, the next piece of a message, its last one or not, to out,
-// compressed in a window of 1<<window bytes, and returns it. No piece refers
-// to one before it, and neither does a part of one that is as long as the
-// window, which is what keeps to a window smaller than the compressor's.
-func (d *deflater) piece(out, b []byte, window int, last bool) []byte {
+// piece returns b, the next piece of a message, its last one or not, compressed
+// in a window of 1<<window bytes, until the next call. No piece refers to one
+// before it, and neither does a part of one that is as long as the window, which is
+// what keeps to a window smaller than the compressor's.
+func (d *deflater) piece(b []byte, window int, last bool) []byte {
+	d.out = d.out[:0]
 	if len(b) == 0 {
 		// What is left of an empty block without its length fields.
-		return append(out, 0)
+		d.out = append(d.out, 0)
+		return d.out
 	}
-	d.out = out
 	for len(b) > 0 {
 		n := min(len(b), 1<<window)
 		d.fw.Reset(d)
@@ -59,11 +65,10 @@ func (d *deflater) piece(out, b []byte, window int, last bool) []byte {
 		_ = d.fw.Flush()
 		b = b[n:]
 	}
-	out, d.out = d.out, nil
 	if last {
-		out = out[:len(out)-tailSize]
+		return d.out[:len(d.out)-tailSize]
 	}
-	return out
+	return d.out
 }
 
 // inflater decompresses one message at a time as it is read. It is an

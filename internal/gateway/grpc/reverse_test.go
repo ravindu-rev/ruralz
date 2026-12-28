@@ -680,14 +680,17 @@ func TestReverseMemory(t *testing.T) {
 		code                connect.Code
 		text                string
 	}{
-		{"a call without room for its request", storeAdd, item(name, 0), 4, -1, 0, connect.CodeUnavailable, titled("RZ-RT-004")},
-		{"a call with room for both", storeAdd, item(name, 0), 5, -1, 4, 0, ""},
+		{"a call without room for its request", storeAdd, item(name, 0), 3, -1, 0, connect.CodeUnavailable, titled("RZ-RT-004")},
+		{"a call with room for both", storeAdd, item(name, 0), 4, -1, 4, 0, ""},
+		{"a call without room for a smaller copy of its request", storeAdd, item(name, 0), 5, -1, 5, 0, ""},
+		{"a call with room for a smaller copy of its request", storeAdd, item(name, 0), 6, -1, 4, 0, ""},
 		{"a call without room for a short request", storeGet, item("pen", 0), 1, -1, 0, connect.CodeUnavailable, titled("RZ-RT-004")},
 		{"a call with room for a short request", storeGet, item("pen", 0), 2, -1, 2, 0, ""},
-		{"a response without room for its message", storeGet, item("pen", 0), -1, 5, 2, connect.CodeUnavailable, titled("RZ-RT-004")},
-		{"a response with room for both", storeGet, item("pen", 0), -1, 6, 2, 0, ""},
-		{"a status without room for its message", storeDrop, item("pen", 0), -1, 3, 2, connect.CodeNotFound, answered(404)},
-		{"a status with room", storeDrop, item("pen", 0), -1, 4, 2, connect.CodeNotFound, "no such item"},
+		{"a response without room for its message", storeGet, item("pen", 0), -1, 6, 2, connect.CodeUnavailable, titled("RZ-RT-004")},
+		{"a response with room for both", storeGet, item("pen", 0), -1, 7, 2, 0, ""},
+		{"a status without room for its message", storeDrop, item("pen", 0), -1, 2, 2, connect.CodeNotFound, answered(404)},
+		{"a status with room", storeDrop, item("pen", 0), -1, 3, 2, connect.CodeNotFound, "no such item"},
+		{"a status with all the room there is", storeDrop, item("pen", 0), -1, -1, 2, connect.CodeNotFound, "no such item"},
 	} {
 		for _, p := range n.pairs() {
 			t.Run(tc.name+" in "+p.String(), func(t *testing.T) {

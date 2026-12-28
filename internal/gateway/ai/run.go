@@ -461,8 +461,10 @@ func (r *run) hold(ctx context.Context, u *snapshot.UpstreamResponse, s *events,
 		return nil
 	}
 	if !read {
-		said, _ := s.result()
-		d := &document{r: bytes.NewReader(r.buffer.Bytes()), form: s.form, first: s.f.first, out: said}
+		// The document outlives the parser, whose memory goes back with the stream.
+		of, _ := s.result()
+		said := *of
+		d := &document{r: bytes.NewReader(r.buffer.Bytes()), form: s.form, first: s.f.first, out: &said}
 		if d.buffer, r.buffer = r.buffer, nil; u.Leg != nil {
 			d.under = u.Body
 		} else {
@@ -668,7 +670,7 @@ func (r *run) done() {
 	if d := r.draft; d != nil {
 		// Its request belongs to the step, and not to the exchange.
 		r.call.Forget()
-		if r.draft, r.request = nil, nil; d.body != nil {
+		if r.draft, r.request, r.ids = nil, nil, nil; d.body != nil {
 			d.body.Release()
 		}
 	}

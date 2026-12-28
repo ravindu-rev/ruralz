@@ -157,15 +157,21 @@ func (s *Steps) share(ctx context.Context, x filter.Exchange, calls *modelcall.C
 func (s *Steps) inputs(memory modelcall.Budget, sent []byte, d dialect.Draft) ([]*estimate.Input, error) {
 	var out []*estimate.Input
 	most := filter.DecodedLimitFactor * s.env.Limits.RequestBody
-	err := modelcall.Within(memory, int64(len(sent)), most, func(bound int64) (int64, error) {
-		r, err := d.Decode(sent, bound)
+	err := modelcall.Reserving(memory, func(m dialect.Memory) (int64, error) {
+		r, err := d.Decode(sent, dialect.Options{MaxCost: most, Memory: m})
 		var refused *dialect.Refusal
-		if errors.As(err, &refused) {
-			in := s.env.Estimator.Input(estimate.InputOptions{})
-			out = append(out, in)
-			return 0, in.Text(sent)
+		if err != nil && !errors.As(err, &refused) {
+			return 0, err
 		}
-		if err != nil {
+		// One text after the other is counted, and an Input that has them all keeps a few
+		// numbers.
+		if err := m(estimate.MaxBytes); err != nil {
+			return 0, err
+		}
+		if refused != nil {
+			in := s.env.Estimator.Input(estimate.InputOptions{})
+			out, err = append(out, in), in.Text(sent)
+			in.Drop()
 			return 0, err
 		}
 		for _, pieces := range r.Forms() {
@@ -176,6 +182,7 @@ func (s *Steps) inputs(memory modelcall.Budget, sent []byte, d dialect.Draft) ([
 			if err != nil {
 				return 0, err
 			}
+			in.Drop()
 			out = append(out, in)
 		}
 		return 0, nil
@@ -274,7 +281,7 @@ func (r *run) compose(ctx context.Context, o *snapshot.Outbound, t upstream.Targ
 		r.leave(ctx)
 		return u, nil
 	}
-	if err := r.identify(); err != nil {
+	if err := r.identify(&r.memory); err != nil {
 		return r.refuse(ctx, err)
 	}
 	// The steps of an aggregate share the exchange, so each has variables of its own.

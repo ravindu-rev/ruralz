@@ -87,12 +87,12 @@ func replace(
 	if f == nil {
 		return set(b, held)
 	}
-	next, err := converted(acct, f, was, b, limit)
+	next, own, err := converted(acct, f, was, b, limit)
 	if err != nil {
 		return toPolicy(err)
 	}
-	if err := set(next, int64(cap(next))); err != nil {
-		acct.Release(int64(cap(next)))
+	if err := set(next, own); err != nil {
+		acct.Release(own)
 		return err
 	}
 	acct.Release(held)

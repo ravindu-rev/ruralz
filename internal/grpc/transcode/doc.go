@@ -25,5 +25,9 @@
 // that it has in package message: it includes what the conversion holds beside
 // the result, but for the first 64 KiB. Whatever a message or its HTTP form
 // holds, a function allocates at most 16 KiB and 64 bytes for each byte of
-// both, and its time grows with their size in the same way.
+// both, and its time grows with their size in the same way. It takes that memory from
+// the budget of its caller before it allocates, and says how much of it what it
+// returns holds ([Request.Held], [Request.Beside], [Response.Held]). Only a [Status]
+// that comes from a response is not reserved, which has at most what the trailer
+// fields of a call carry.
 package transcode

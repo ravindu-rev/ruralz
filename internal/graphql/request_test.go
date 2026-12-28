@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // hashA is the hash of the document "{a}".
@@ -394,11 +396,16 @@ func TestAddedQuery(t *testing.T) {
 		{"the whole query string", read, "query={a}&documentId=7&x&&y=2", "query={a}&documentId=7&x&&y=2", "documentId=7&x&y=2", ""},
 		{"the whole query string in another order and spelling", "query={a}&variables={}", "variables=%7B%7D&x=1&%71uery=%7Ba%7D", "variables=%7B%7D&x=1&%71uery=%7Ba%7D", "x=1", ""},
 		{"a POST", "tenant=1&documentId=7", "tenant=1&documentId=7&key=2", "tenant=1&key=2", "tenant=1&key=2", ""},
+		{"parts alone", read, "query={a}", "query={a}", "", ""},
+		{"no more than empty parameters", read, read + "&&", "&&", "", ""},
 
 		{"another document", read, "query={b}&documentId=7&tenant=1", "query={b}", "", "not the one that was read"},
 		{"another part", read, read + "&operationName=B", "operationName=B", "", "not the one that was read"},
 		{"a part removed", "query={a}&extensions={}", "query={a}", "", "", "not the one that was read"},
 		{"a part of a POST", "tenant=1", "tenant=1&variables={}", "variables={}", "", "not the one that was read"},
+		{"an empty part in the place of none", read, read + "&extensions=", "extensions=", "", "not the one that was read"},
+		{"a part with more behind it", read, "query={a}%20&documentId=7&tenant=1", "query={a}%20", "", "not the one that was read"},
+		{"a part with less in it", read, "query={a&documentId=7&tenant=1", "query={a", "", "not the one that was read"},
 		{"a part twice", read, read + "&query={a}", "query={a}", "", "twice"},
 		{"a part in another spelling", read, read + "&Query={b}", "Query={b}", "", "another spelling"},
 		{"a part in another spelling that is not in the query string", read, read, "query[]={b}", "", "another spelling"},
@@ -408,7 +415,11 @@ func TestAddedQuery(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := AddedQuery(tt.now, tt.read, tt.written)
+			m := new(allocs.Ledger)
+			got, held, err := AddedQuery(tt.now, tt.read, tt.written, m)
+			if held != m.Reserved {
+				t.Errorf("%d bytes are reserved, and AddedQuery holds %d", m.Reserved, held)
+			}
 			if tt.refusal != "" {
 				if err == nil {
 					t.Fatalf("AddedQuery = %q, want a refusal", got)
@@ -418,6 +429,9 @@ func TestAddedQuery(t *testing.T) {
 			}
 			if err != nil || got != tt.want {
 				t.Errorf("AddedQuery = %q, %v; want %q", got, err, tt.want)
+			}
+			if own := got != tt.written && got != ""; own != (held > 0) {
+				t.Errorf("AddedQuery holds %d bytes for %q of %q", held, got, tt.written)
 			}
 		})
 	}

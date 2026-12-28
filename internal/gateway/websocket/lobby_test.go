@@ -386,6 +386,8 @@ func (*visit) Outbound() *snapshot.Outbound { return &snapshot.Outbound{} }
 // Stream implements snapshot.Call.
 func (v *visit) Stream(o snapshot.StreamConfig) (*stream.Stream, error) {
 	switch {
+	case v.bare && o.Scratch:
+		return stream.Open(stream.Config{Budget: v.l.budget, MaxChunk: v.l.o.maxChunk, Scratch: true})
 	case v.bare:
 		return nil, nil
 	case !o.Always:

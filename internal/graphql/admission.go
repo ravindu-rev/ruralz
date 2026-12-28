@@ -167,8 +167,11 @@ func Readmit(r *Request) (*Admission, error) {
 // Operation returns the operation, or nil once its checks are over.
 func (a *Admission) Operation() *Operation { return a.operation }
 
-// Free gives back all that is reserved for a, which nothing uses any more.
-func (a *Admission) Free() { a.request.Free() }
+// Free gives back all that is reserved for a, which nobody uses any more.
+func (a *Admission) Free() {
+	a.operation, a.text, a.document = nil, "", ""
+	a.request.Free()
+}
 
 // Check refuses the operation when it breaks rs, the rules of a Policy that
 // applies to it. Its error is an *Error: PersistedQueryNotSupported for a hash

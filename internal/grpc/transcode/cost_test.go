@@ -97,7 +97,7 @@ func TestCostOfRequests(t *testing.T) {
 			b, _ := s.table.Find(req.Method, req.Path)
 			size := len(req.Path) + len(req.Query) + len(req.Body)
 			checkCost(t, func() int {
-				data, _ := s.t.ReadRequest(nil, b, req, noLimit)
+				data, _ := readRequest(t, s.t, nil, b, req, noLimit)
 				return size + len(data)
 			})
 		})
@@ -125,7 +125,7 @@ func TestLimitOfRequests(t *testing.T) {
 			req := request(t, tt.line, tt.body)
 			b, _ := s.table.Find(req.Method, req.Path)
 			var err error
-			checkLimit(t, limit, func() { _, err = s.t.ReadRequest(nil, b, req, limit) })
+			checkLimit(t, limit, func() { _, err = readRequest(t, s.t, nil, b, req, limit) })
 			if code, _ := errcode.CodeOf(err); code != "RZ-RT-003" {
 				t.Errorf("ReadRequest() = %v, want an error under RZ-RT-003", err)
 			}
@@ -148,22 +148,22 @@ func TestQueryThatIsTooLong(t *testing.T) {
 		{most, "GET /get?s="},
 		{most + 1, `POST /post application/json {"s":["",`},
 	} {
-		_, req, err := s.t.WriteRequest(get, many(tt.n), noLimit)
+		_, req, err := writeRequest(t, s.t, get, many(tt.n), noLimit)
 		if err != nil || !strings.HasPrefix(describe(req), tt.want) {
 			t.Errorf("a message with %d elements gives %.100v, %v, want %s", tt.n, req, err, tt.want)
 			continue
 		}
 		b, _ := s.table.Find(req.Method, req.Path)
-		if data, err := s.t.ReadRequest(nil, b, req, noLimit); err != nil || !bytes.Equal(data, many(tt.n)) {
+		if data, err := readRequest(t, s.t, nil, b, req, noLimit); err != nil || !bytes.Equal(data, many(tt.n)) {
 			t.Errorf("the request for %d elements reads back as %d bytes, %v", tt.n, len(data), err)
 		}
 	}
-	_, _, err := s.t.WriteRequest(list, many(most+1), noLimit)
+	_, _, err := writeRequest(t, s.t, list, many(most+1), noLimit)
 	checkError(t, err, "RZ-RT-029", `field "s" takes the query of the request over 65536 bytes at byte 43692`)
 	// A query that has no end is made no further than its bound.
 	large := many(1 << 20)
 	checkCost(t, func() int {
-		_, _, err := s.t.WriteRequest(list, large, noLimit)
+		_, _, err := writeRequest(t, s.t, list, large, noLimit)
 		if err == nil {
 			t.Error("a message of a million elements has a query")
 		}
@@ -200,7 +200,7 @@ func TestCostOfResponses(t *testing.T) {
 			res := &transcode.Response{Status: 404, ContentType: []string{"application/json"}, Body: []byte(tt.body)}
 			var status *transcode.Status
 			var err error
-			read := func() { _, status, err = s.t.ReadResponse(nil, b, res, noLimit) }
+			read := func() { _, status, err = readResponse(t, s.t, nil, b, res, noLimit) }
 			read()
 			// A string of the body is read as a whole before it is cut.
 			most := int64(costBase + costPerByte*maxTrailers)
@@ -245,7 +245,7 @@ func TestCostOfStatuses(t *testing.T) {
 			encoded := 2 + n*len(embed(3, slices.Concat(embed(1, []byte(tt.detail.TypeURL)), embed(2, tt.detail.Value))))
 			all := `{"code":5,"details":[` + strings.Repeat(tt.want+",", n-1) + tt.want + `]}`
 			check := func(limit int) (size int) {
-				res, whole := s.t.WriteStatus(status, limit)
+				res, whole := writeStatus(t, s.t, status, limit)
 				want := all
 				if !whole {
 					want = `{"code":5}`
@@ -277,7 +277,7 @@ func TestCostOfRulesThatAreTried(t *testing.T) {
 	long := strings.Repeat("%", 2000)
 	msg := s.wire(t, "t.Request", fmt.Sprintf("a: %q b: 'b' c: 'c' name: 'y'", long))
 	checkCost(t, func() int {
-		_, _, err := s.t.WriteRequest(m, msg, noLimit)
+		_, _, err := writeRequest(t, s.t, m, msg, noLimit)
 		if err == nil {
 			t.Error("a rule takes the message")
 		}
@@ -386,7 +386,7 @@ func TestDepthOfAStatus(t *testing.T) {
 	}
 	status := &transcode.Status{Code: transcode.Internal, Details: []transcode.Detail{{TypeURL: "/t.Late", Value: content}}}
 	checkCost(t, func() int {
-		res, whole := s.t.WriteStatus(status, noLimit)
+		res, whole := writeStatus(t, s.t, status, noLimit)
 		var got struct {
 			Details []struct{ Value []byte }
 		}

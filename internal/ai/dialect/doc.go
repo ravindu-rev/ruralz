@@ -122,19 +122,23 @@
 // # Memory
 //
 // Whatever a function of this package allocates, copies that are gone when it
-// returns included, is within a bound that its caller sets or knows before,
-// so a Node reserves it from limits.maxBufferedBytes first
-// (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic"). A few KiB
-// that a call takes whatever it reads do not count, nor does the copy of a text
+// returns included, is within a bound that its caller sets or knows before
+// (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic"). Few bodies need as
+// much, and nobody knows it of one before it is read, so a caller that reserves memory,
+// as a Node does from limits.maxBufferedBytes, gives a [Memory]: that reserves each
+// piece before it is taken, and where it has no more the work ends with its error. A
+// few KiB that a call takes whatever it reads do not count, nor does the copy of a text
 // or an ID that the caller asks for by itself.
 //
 //   - Decode, DecodeFacade and Draft.Decode take no more than Options.MaxCost beside
-//     the body, and of that Request.Cost stays in use with the Request. A decode
+//     the body, which Options.Memory reserves, and of that Request.Cost stays in use
+//     with the Request. A decode
 //     needs next to nothing for long texts, twice the body for messages of 200
 //     characters and 20 times the body for the shortest ones, so the bound
 //     is best a multiple of limits.maxRequestBodyBytes, not of the body at hand.
 //   - Request.Call takes Request.CallCost, which is known once the request is
-//     decoded, and Attempt.MaxBody for the body that it writes. Of these only
+//     decoded, and Attempt.MaxBody for the body that it writes, whose size
+//     Attempt.Memory reserves once that is known. Of these only
 //     the length of Call.Body is still in use when it has returned. A
 //     translation makes no copy of a text, a document or an image on its way
 //     from one body into the other, so its peak is the new body and the places
@@ -143,11 +147,13 @@
 //     one of many short messages, and never 10. The new body is hardly ever
 //     larger than the client's, and never more than 8 times as large but for 1
 //     KiB and what Attempt says of embeddings. So a request of 10 MiB with one
-//     long document takes some 11 MiB for a call. EmbeddingsCall takes its body
-//     alone.
-//   - Content.Redact and Event.Redact take no more than their maxCost, what they
+//     long document takes some 11 MiB for a call. EmbeddingsCall and
+//     ModerationCall take their body alone, which Attempt.Memory reserves too.
+//   - Content.Redact, Content.Rewrite, those of an Event, Event.Late, RedactJSON and
+//     Arguments.Redact take no more than their maxCost, what they
 //     return included. 64 KiB and 4 times the length of the body or the frame
-//     will do for all but one that is full of matches.
+//     will do for all but one that is full of matches. RewriteWith, LateWith and the
+//     last two have a Memory reserve what they take.
 //   - A Framer holds one frame that is not whole yet, of at most the length
 //     that NewFramer is given. A [Splitter] finds the frames in a buffer of its
 //     caller, and takes nothing.
@@ -156,8 +162,7 @@
 //     less than 2 MiB from one frame to the next. A read needs several times the
 //     length of a short frame, so this bound is best a multiple of
 //     limits.maxChunkBytes, or of limits.maxResponseBodyBytes for a document.
-//     Most frames need a few KiB, and nobody knows it of one before it is read,
-//     so ReadWith has a [Memory] reserve what it takes as it goes. Of that, what
+//     Most frames need a few KiB. Of what ReadWith has a Memory reserve, what
 //     Event.Cost says stays in use with the event, and what Kept says with the
 //     Reader, which has let go of the frame when the read returns.
 //   - A Scanner takes less than 2 MiB for an answer of any size.
@@ -176,6 +181,6 @@
 //     Memory reserve that as they go. 32 times the longest document will do for all
 //     but one of hundreds of parts with next to nothing in them.
 //   - Format.Classify takes at most 1 MiB beside the body of the error, and
-//     Format.Vectors at most twice the body and 48 KiB. ModerationCall takes its
-//     body alone.
+//     Format.Vectors at most twice the body and 48 KiB. Format.Flagged takes no more
+//     than its maxCost, which a Memory reserves.
 package dialect

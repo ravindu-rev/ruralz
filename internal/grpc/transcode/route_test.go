@@ -150,7 +150,7 @@ func TestForwardHasTheTypesOfAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := f.Transcoder().WriteResponse(b, second.wire(t, "t.Holder", `any { [x/t.Own] { name: "a" } }`), noLimit)
+	res, err := writeResponse(t, f.Transcoder(), b, second.wire(t, "t.Holder", `any { [x/t.Own] { name: "a" } }`), noLimit)
 	if err != nil || string(res.Body) != `{"any":{"@type":"x/t.Own","name":"a"}}` {
 		t.Errorf("WriteResponse() = %+v, %v", res, err)
 	}
@@ -314,7 +314,7 @@ func TestReverse(t *testing.T) {
 			if m != tt.sets[i].set.Method("t.Carts", got[0]) {
 				t.Errorf("%s: Upstream %d has the method %v", tt.name, i, m)
 			}
-			_, req, err := tr.WriteRequest(m, []byte("\x0a\x01a"), noLimit)
+			_, req, err := writeRequest(t, tr, m, []byte("\x0a\x01a"), noLimit)
 			if err != nil {
 				t.Errorf("%s: Upstream %d: %v", tt.name, i, err)
 				continue
@@ -335,11 +335,11 @@ func TestReverse(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr, m := v.Upstream(0, "/t.Carts/Get")
-	b, _, err := tr.WriteRequest(m, []byte("\x0a\x01a"), noLimit)
+	b, _, err := writeRequest(t, tr, m, []byte("\x0a\x01a"), noLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg, _, err := tr.ReadResponse(nil, b, &transcode.Response{Status: 200, ContentType: []string{"application/json"}, Body: []byte(`{"any":{"@type":"x/t.Own","name":"b"}}`)}, noLimit)
+	msg, _, err := readResponse(t, tr, nil, b, &transcode.Response{Status: 200, ContentType: []string{"application/json"}, Body: []byte(`{"any":{"@type":"x/t.Own","name":"b"}}`)}, noLimit)
 	if err != nil || !other.same(t, "t.Cart", msg, `any { [x/t.Own] { name: "b" } }`) {
 		t.Errorf("ReadResponse() = %q, %v", msg, err)
 	}

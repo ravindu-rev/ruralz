@@ -19,6 +19,7 @@ const (
 	frameRST       = 0x3
 	framePing      = 0x6
 	frameGoAway    = 0x7
+	frameWindow    = 0x8
 	flagEnd        = 0x1
 	flagAck        = 0x1
 	flagEndHeaders = 0x4
@@ -108,24 +109,31 @@ func (p *peer) send(frames ...frame) {
 	_, _ = p.Write(b)
 }
 
-// next returns the client's next frame of a call, or a PING's answer. It answers
-// the client's settings. ok is false once the connection ended.
+// any returns the client's next frame, whatever it is, and answers its settings. ok is
+// false once the connection ended.
+func (p *peer) any() (f frame, ok bool) {
+	var h [frameHeader]byte
+	if _, err := io.ReadFull(p.r, h[:]); err != nil {
+		return f, false
+	}
+	f = frame{kind: h[3], flags: h[4], stream: binary.BigEndian.Uint32(h[5:])}
+	f.payload = make([]byte, int(h[0])<<16|int(h[1])<<8|int(h[2]))
+	if _, err := io.ReadFull(p.r, f.payload); err != nil {
+		return f, false
+	}
+	if f.kind == typeSettings && f.flags&flagAck == 0 {
+		p.send(frame{kind: typeSettings, flags: flagAck})
+	}
+	return f, true
+}
+
+// next returns the client's next frame of a call, or a PING's answer. ok is false once
+// the connection ended.
 func (p *peer) next() (f frame, ok bool) {
 	for {
-		var h [frameHeader]byte
-		if _, err := io.ReadFull(p.r, h[:]); err != nil {
-			return f, false
-		}
-		f = frame{kind: h[3], flags: h[4], stream: binary.BigEndian.Uint32(h[5:])}
-		f.payload = make([]byte, int(h[0])<<16|int(h[1])<<8|int(h[2]))
-		if _, err := io.ReadFull(p.r, f.payload); err != nil {
-			return f, false
-		}
-		switch {
-		case f.kind == typeSettings && f.flags&flagAck == 0:
-			p.send(frame{kind: typeSettings, flags: flagAck})
-		case f.kind == frameHeaders, f.kind == frameData, f.kind == frameRST, f.kind == framePing:
-			return f, true
+		f, ok := p.any()
+		if !ok || f.kind == frameHeaders || f.kind == frameData || f.kind == frameRST || f.kind == framePing {
+			return f, ok
 		}
 	}
 }

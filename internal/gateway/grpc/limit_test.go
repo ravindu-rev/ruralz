@@ -26,9 +26,9 @@ type echoed struct {
 }
 
 // chat opens a stream in the protocol p, which ends with the test at the latest.
-func (n *node) chat(t *testing.T, w wire, p speaks) echoed {
+func (n *node) chat(t *testing.T, w wire, p speaks, more ...connect.ClientOption) echoed {
 	t.Helper()
-	e := echoed{t, w.client(p).of(cartChat).CallBidiStream(within(t))}
+	e := echoed{t, w.client(p, more...).of(cartChat).CallBidiStream(within(t))}
 	t.Cleanup(e.close)
 	return e
 }
@@ -119,9 +119,11 @@ func TestStreamReservations(t *testing.T) {
 }
 
 // TestMessageWaitsForTheShare: a message that needs more than the stream holds waits
-// until the budget has room, in either direction, and passes then.
+// until the budget has room, in either direction, and passes then. A short one that came
+// compressed needs more for what it is decompressed with, and the clients get long ones
+// compressed.
 func TestMessageWaitsForTheShare(t *testing.T) {
-	s := serve(t, func(c *mockgrpc.Call) error {
+	grows := func(c *mockgrpc.Call) error {
 		for {
 			m, err := c.Recv()
 			if errors.Is(err, io.EOF) {
@@ -137,16 +139,26 @@ func TestMessageWaitsForTheShare(t *testing.T) {
 				return err
 			}
 		}
-	})
-	n := newNode(t, opaque("", s.Addr()))
+	}
+	plain, zips := newNode(t, opaque("", serve(t, grows).Addr())), newNode(t, opaque("", serve(t, zipping(grows)).Addr()))
 	big := strings.Repeat("b", 100<<10)
 	for _, p := range every() {
-		for _, tc := range []struct{ name, sent, want string }{
-			{"of the client", big, big},
-			{"of the Upstream", "grow", strings.Repeat("g", 100<<10)},
+		for _, tc := range []struct {
+			name, sent, want string
+			n                *node
+			more             []connect.ClientOption
+		}{
+			{name: "of the client", sent: big, want: big, n: plain},
+			{name: "of the Upstream", sent: "grow", want: strings.Repeat("g", 100<<10), n: plain},
+			{name: "of the client, compressed", sent: strings.Repeat("c", 100), want: strings.Repeat("c", 100), n: plain, more: []connect.ClientOption{
+				connect.WithSendGzip(), connect.WithCompressMinBytes(100),
+			}},
+			{name: "of the Upstream, compressed", sent: "small", want: "small", n: zips},
+			{name: "of the Upstream, compressed to little", sent: "grow", want: strings.Repeat("g", 100<<10), n: zips},
 		} {
 			t.Run(tc.name+" in "+string(p), func(t *testing.T) {
-				e := n.chat(t, n.plain(2), p)
+				n := tc.n
+				e := n.chat(t, n.plain(2), p, tc.more...)
 				e.say("a")
 				e.hear("a")
 				rest := n.budget.Effective() - n.budget.Used()
@@ -252,12 +264,12 @@ func TestLongLivedShare(t *testing.T) {
 
 // TestMessagesOverTheCap: a message over limits.maxChunkBytes ends a stream behind
 // the messages before it, with RZ-RT-013 in the end of the answer, whichever side
-// sends it. One at the cap passes.
+// sends it, and whether the Upstream compresses it or not. One at the cap passes.
 func TestMessagesOverTheCap(t *testing.T) {
 	const limit = 32 << 10
 	at, over := strings.Repeat("m", limit), strings.Repeat("m", limit+1)
 	ended := make(chan struct{}, 8)
-	s := serve(t, func(c *mockgrpc.Call) error {
+	more := func(c *mockgrpc.Call) error {
 		for {
 			m, err := c.Recv()
 			if errors.Is(err, io.EOF) {
@@ -274,16 +286,23 @@ func TestMessagesOverTheCap(t *testing.T) {
 				return err
 			}
 		}
-	})
-	b := opaque("", s.Addr())
-	b.gateway = "  limits: {maxChunkBytes: 32Ki}\n"
-	n := newNode(t, b)
-	for _, w := range []wire{n.plain(2), n.secure(3)} {
-		for _, p := range every() {
-			if p == nativeGRPC && w.major == 3 {
-				continue
-			}
-			for _, tc := range []struct{ name, sent string }{{"of the client", over}, {"of the Upstream", "more"}} {
+	}
+	limited := func(h mockgrpc.Handler) *node {
+		b := opaque("", serve(t, h).Addr())
+		b.gateway = "  limits: {maxChunkBytes: 32Ki}\n"
+		return newNode(t, b)
+	}
+	plain, zips := limited(more), limited(zipping(more))
+	for _, tc := range []struct {
+		name, sent string
+		n          *node
+	}{{"of the client", over, plain}, {"of the Upstream", "more", plain}, {"of the Upstream, compressed", "more", zips}} {
+		n := tc.n
+		for _, w := range []wire{n.plain(2), n.secure(3)} {
+			for _, p := range every() {
+				if p == nativeGRPC && w.major == 3 {
+					continue
+				}
 				t.Run(fmt.Sprintf("%s in %s over %s", tc.name, p, w.name), func(t *testing.T) {
 					e := n.chat(t, w, p)
 					e.say(at)
@@ -379,6 +398,74 @@ func TestDecompressedSize(t *testing.T) {
 				n.lastRecord()
 				if used := n.budget.Used(); used != 0 {
 					t.Errorf("%d bytes are held after the calls", used)
+				}
+			})
+		}
+	}
+}
+
+// TestCompressedMemory: beside its message, a unary call takes what that is decompressed
+// with while it is read, and the compressed form of its reply. A call that the budget
+// has no room for in either is refused with RZ-RT-004, before its client has an answer.
+func TestCompressedMemory(t *testing.T) {
+	// The message takes two increments, and compression does not make it shorter.
+	long := item(noise(body.Increment+body.Increment/4), 0)
+	var n *node
+	var behind atomic.Int64
+	s := serve(t, mockgrpc.Unary(func(c *mockgrpc.Call, _ []byte) ([]byte, error) {
+		n.room(behind.Load())
+		if c.Procedure == cartGet {
+			return []byte(long), nil
+		}
+		return nil, nil
+	}))
+	n = newNode(t, cart(t, "", s.Addr()))
+	for _, tc := range []struct {
+		name, path, message string
+		sends, accepts      bool
+		// ahead and behind are what the budget needs until the Upstream has the call,
+		// and from then on, -1 for a side that the case is not about.
+		ahead, behind int64
+	}{
+		{"a message", cartPut, long, false, false, 2, -1},
+		{"a compressed message", cartPut, long, true, false, 4, -1},
+		{"a reply", cartGet, item("pen", 0), false, false, -1, 3},
+		{"a reply that is compressed", cartGet, item("pen", 0), false, true, -1, 5},
+	} {
+		for _, p := range every() {
+			t.Run(tc.name+" in "+string(p), func(t *testing.T) {
+				short := p == connectRPC
+				sent, accepted := codingFields(p, short)
+				for less, want := range map[int64]connect.Code{1: connect.CodeUnavailable, 0: 0} {
+					fields, msg, flags := http.Header{}, tc.message, byte(0)
+					if tc.sends {
+						fields.Set(sent, "gzip")
+						msg, flags = gzipped(t, msg), 1
+					}
+					if tc.accepts {
+						fields.Set(accepted, "gzip")
+					}
+					if !short {
+						msg = enveloped(flags, msg)
+					}
+					ahead, after := tc.ahead, tc.behind
+					if ahead > 0 {
+						ahead -= less
+					} else {
+						after -= less
+					}
+					behind.Store(after)
+					n.room(ahead)
+					a := n.plain(2).post(t, tc.path, p.media("proto", short), msg, fields)
+					n.room(-1)
+					code, text, _ := a.ended(t, p, short)
+					if code != want || want != 0 && text != titled("RZ-RT-004") {
+						t.Errorf("with %d increments less than it needs the call ended with %v %q, want %v", less, code, text, want)
+					}
+					n.lastRecord()
+					if used := n.budget.Used(); used != 0 {
+						t.Errorf("%d bytes are held after the call", used)
+					}
 				}
 			})
 		}

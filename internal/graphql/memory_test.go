@@ -79,6 +79,7 @@ func requests() []sent {
 		{name: "a long name of an extension", body: body("{a}", `,"extensions":{"`+strings.Repeat(`\u0061`, 1<<18)+`":1}`)},
 		{name: "variables of spaces", body: body("{a}", `,"variables":{"a":`+strings.Repeat(" ", 1<<20)+`1}`)},
 		{name: "a query string of escapes", query: "query=%7Ba%7D&variables=" + url.QueryEscape(`{"a":"`+strings.Repeat("é", 1<<14)+`"}`)},
+		{name: "a long query string without escapes", query: "query={a(b:\"" + strings.Repeat("x", 1<<17) + "\")}&operationName="},
 		{name: "a query string of many parameters", query: "query=%7Ba%7D" + strings.Repeat("&%61=%62", 1<<12)},
 		{name: "a version that is a long number", refused: true, body: `{"extensions":{"persistedQuery":{"version":` + strings.Repeat("1", 1<<20) + `}}}`},
 		{name: "a hash that is a long text", refused: true, body: `{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"` + strings.Repeat("a", 1<<20) + `"}}}`},
@@ -123,7 +124,7 @@ func TestRequestsReserveFirst(t *testing.T) {
 			*l = allocs.Ledger{Refusal: errNoRoom}
 			l.Heap = allocs.Watch()
 			r, o, body, query, held := all()
-			l.Heap.Compare(l.Reserved)
+			l.Heap.Measure(l.Reserved)
 			// The body of the request is made anew each time and is the caller's.
 			if over := l.Heap.Over - jsonval.AllocSize(int64(len(tt.body)), false); over > 4<<10 {
 				t.Errorf("the heap was %d bytes above what was reserved", over)
@@ -227,23 +228,30 @@ func TestRequestsWithoutRoom(t *testing.T) {
 }
 
 // TestSelectReservesFirst: the reader behind match.graphql reserves what it takes of
-// the beginning of a body too, and gives all of it back, and the name in its answer
-// keeps nothing of what was read.
+// the beginning of a body too, and gives all of it back but for the memory of a long
+// name in its answer, which keeps nothing else of what was read.
 func TestSelectReservesFirst(t *testing.T) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	name := strings.Repeat("Q", 100)
-	for _, tt := range []struct{ name, body string }{
-		{"a document", `{"query":"query ` + name + `{a(b:\"` + strings.Repeat("x", 40<<10) + `\")}"}`},
-		{"many fields", `{"query":"query ` + name + `{` + strings.Repeat("a ", MaxTokens-4) + `}"}`},
-		{"a document that goes on", `{"operationName":"` + name + `","query":"` + strings.Repeat("{}", 20<<10) + "query " + name + "{a(b:"},
-		{"a document of escapes that goes on", `{"operationName":"` + name + `","query":"` + strings.Repeat(`\n`, 20<<10) + "query " + name + "{a(b:"},
-		{"many members", `{"operationName":"` + name + `","query":"query ` + name + `{a}"` + numbered(4000, func(i string) string { return `,"a` + i + `":1` }) + `}`},
+	name, long := strings.Repeat("Q", freeName), strings.Repeat("Q", 20<<10)
+	known := "query " + name + `{a(b:"` + strings.Repeat("x", 40<<10) + `")}`
+	docs := cacheOf(t, known)
+	for _, tt := range []struct{ name, operation, body string }{
+		{"a document", name, `{"query":"query ` + name + `{a(b:\"` + strings.Repeat("x", 40<<10) + `\")}"}`},
+		{"many fields", name, `{"query":"query ` + name + `{` + strings.Repeat("a ", MaxTokens-4) + `}"}`},
+		{"a document that goes on", name, `{"operationName":"` + name + `","query":"` + strings.Repeat("{}", 20<<10) + "query " + name + "{a(b:"},
+		{"a document of escapes that goes on", name, `{"operationName":"` + name + `","query":"` + strings.Repeat(`\n`, 20<<10) + "query " + name + "{a(b:"},
+		{"many members", name, `{"operationName":"` + name + `","query":"query ` + name + `{a}"` + numbered(4000, func(i string) string { return `,"a` + i + `":1` }) + `}`},
+		{"a long name", long, `{"query":"query ` + long + `{a}"}`},
+		{"a long name that is given", long, `{"operationName":"` + long + `","query":"query ` + long + `{a}"}`},
+		{"a long name of a document that goes on", long, `{"operationName":null,"query":"query ` + long + "{a(b:"},
+		{"the hash of a document", name, `{` + hashOf(known) + `}`},
+		{"the hash of a document, and more that goes on", name, `{` + hashOf(known) + `,"variables":{"a":`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			prefix := []byte(tt.body)
 			complete := prefix[len(prefix)-1] == '}'
 			answer := func(m Memory) (Selector, error) {
-				return SelectBody(t.Context(), prefix, complete, Needs{Type: true, Name: true}, nil, m)
+				return SelectBody(t.Context(), prefix, complete, Needs{Type: true, Name: true}, docs, m)
 			}
 			if _, err := answer(nil); err != nil {
 				t.Fatal(err)
@@ -256,17 +264,22 @@ func TestSelectReservesFirst(t *testing.T) {
 				got, err = answer(l)
 				return got
 			})
-			if err != nil || got.Name != name || got.Type != "query" {
+			if err != nil || got.Name != tt.operation || got.Type != "query" {
 				t.Fatalf("the operation is %+v, %v", got, err)
 			}
-			if live > 512 {
-				t.Errorf("the answer keeps %d bytes", live)
+			held := int64(0)
+			if len(tt.operation) > freeName {
+				held = jsonval.StringSize(int64(len(tt.operation)))
 			}
+			if live > held+512 {
+				t.Errorf("the answer keeps %d bytes, and %d are reserved for it", live, held)
+			}
+			l.Heap.Measure(l.Reserved)
 			if over := l.Heap.Over; over > 4<<10 {
 				t.Errorf("the heap was %d bytes above what was reserved", over)
 			}
-			if l.Reserved != 0 || l.Peak < 1<<10 {
-				t.Errorf("%d bytes are reserved after the answer, %d at most", l.Reserved, l.Peak)
+			if l.Reserved != held || l.Peak < 1<<10 {
+				t.Errorf("%d bytes are reserved after the answer, %d at most, want %d after it", l.Reserved, l.Peak, held)
 			}
 			for after := 1; after < l.Calls; after += 1 + l.Calls/40 {
 				m := &allocs.Ledger{After: after, Refusal: errNoRoom}
@@ -306,7 +319,7 @@ func TestReadResultReservesFirst(t *testing.T) {
 			if err != nil || string(got.Value) != string(want.Value) {
 				t.Fatalf("ReadResult = %d bytes, %v, want %d", len(got.Value), err, len(want.Value))
 			}
-			l.Heap.Compare(l.Reserved)
+			l.Heap.Measure(l.Reserved)
 			if over := l.Heap.Over; over > 2<<10 {
 				t.Errorf("the heap was %d bytes above what was reserved", over)
 			}
@@ -326,6 +339,61 @@ func TestReadResultReservesFirst(t *testing.T) {
 			runtime.KeepAlive(got.Value)
 		})
 	}
+}
+
+// TestQueryStringsAreNotCopied: which parts of a request a query string names, and whether
+// they are the ones that were read, is found without a copy of the parameters, however long
+// these are.
+func TestQueryStringsAreNotCopied(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	h := typed("application/json")
+	text, same := strings.Repeat("%61+%C3%A9", 30<<10), strings.Repeat("a%20é", 30<<10)
+	value, name, part := "tenant="+text, text+"=1", "query="+text
+	now, longer := "tenant=1&%71uery="+same, "query="+same+"a"
+	for _, tt := range []struct {
+		name    string
+		refused bool
+		do      func() error
+	}{
+		{"a long value beside a POST", false, func() error { return CheckPost(h, value) }},
+		{"a long name beside a POST", false, func() error { return CheckPost(h, name) }},
+		{"a long part beside a POST", true, func() error { return CheckPost(h, part) }},
+		{"a long part in another spelling", false, func() error {
+			_, _, err := AddedQuery(now, part, "tenant=1", nil)
+			return err
+		}},
+		{"a long part with another end", true, func() error {
+			_, _, err := AddedQuery(longer, part, "", nil)
+			return err
+		}},
+		{"a long parameter that a Policy wrote", false, func() error {
+			_, _, err := AddedQuery(value, "", value, nil)
+			return err
+		}},
+	} {
+		if err := tt.do(); (err != nil) != tt.refused {
+			t.Errorf("%s: %v, want a refusal: %t", tt.name, err, tt.refused)
+		}
+		if n := allocs.Least(3, func() { _ = tt.do() }); n > 1<<10 {
+			t.Errorf("%s: %d bytes are allocated for a query string of %d", tt.name, n, len(text))
+		}
+	}
+}
+
+// TestAddedQueryReservesFirst: what goes on beside a request is reserved before it is
+// there, where it is not all that the Policies wrote.
+func TestAddedQueryReservesFirst(t *testing.T) {
+	const read = "query=%7Ba%7D"
+	written := read + "&tenant=" + strings.Repeat("%61+é", 30<<10) + "&&key=1"
+	works := []allocs.Work{{Name: "a part and a long parameter", Do: func(b *allocs.Ledger) (any, int64, error) {
+		added, held, err := AddedQuery(written, read, written, b)
+		if err == nil && added != written[len(read)+1:len(written)-len("&&key=1")]+"&key=1" {
+			t.Errorf("AddedQuery = %d bytes", len(added))
+		}
+		return added, held, err
+	}}}
+	allocs.CheckFirst(t, works...)
+	allocs.CheckRefusals(t, works...)
 }
 
 // TestHashOfNoCopy: the hash of a document, which may be as long as a body, is worked

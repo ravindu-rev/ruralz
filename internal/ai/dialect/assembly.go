@@ -284,13 +284,9 @@ func (a *Assembly) finish(u ai.Usage, state UsageState) []byte {
 
 // check makes sure that doc is a whole answer of the API.
 func (a *Assembly) check(doc []byte) {
-	if err := a.b.index(doc); err != nil {
-		a.fail(err)
-		return
-	}
-	o := jsonval.IndexOptions{MaxDepth: jsonval.MaxDepthLimit, MaxCost: a.b.left(), AllowDuplicateNames: true}
-	switch err := a.x.Reset(doc, o); {
-	case errors.Is(err, jsonval.ErrTooLarge):
+	o := jsonval.IndexOptions{MaxDepth: jsonval.MaxDepthLimit, AllowDuplicateNames: true}
+	switch err := a.x.Reset(doc, a.b.indexing(o)); {
+	case spent(err):
 		a.fail(err)
 	case err != nil:
 		a.fail(fmt.Errorf("%w: %w", ErrMalformed, err))

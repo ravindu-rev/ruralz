@@ -5,12 +5,12 @@ package body
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"net/http"
 	"slices"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // Made is a request body that the Node made from another one and holds whole. Its
@@ -62,43 +62,12 @@ type Charger interface {
 	Release(n int64)
 }
 
-// Build returns the bytes that build makes of an input of size bytes, with their
-// memory charged to c before it is taken. build gets the most bytes it may hold,
-// and has an error that wraps ErrTooLarge when it needs more. The first try has
-// room for four times the input, since few conversions need more, and each one
-// after it four times that of the last, up to limit; near the ceiling of the budget
-// it is the half, or the half of that, as long as that is more than the last. build
-// has to be free of effects for that. Without an error c is charged with the capacity
-// of the result alone, which the caller releases.
-func Build(c Charger, size int, limit int64, build func(limit int64) ([]byte, error)) ([]byte, error) {
-	limit = max(limit, 0)
-	room, last := min(max(DecodedFactor*int64(size), Increment), limit), int64(0)
-	for {
-		for {
-			err := c.Reserve(room)
-			if err == nil {
-				break
-			}
-			if room /= 2; room < Increment || room <= last {
-				return nil, err
-			}
-		}
-		b, err := build(room)
-		if err == nil {
-			over := int64(cap(b)) - room
-			if over <= 0 {
-				c.Release(-over)
-				return b, nil
-			}
-			// The array has grown in steps, past what was asked for.
-			if err = c.Reserve(over); err == nil {
-				return b, nil
-			}
-		}
-		c.Release(room)
-		if room >= limit || !errors.Is(err, ErrTooLarge) {
-			return nil, err
-		}
-		room, last = min(limit, DecodedFactor*room), room
-	}
+// Build returns the text that write makes of an input of size bytes. What it takes, the
+// smaller array beside the larger one while the text moves over, and what write reserves
+// beside it are charged to c before the memory is taken. write knows itself how long its
+// text may get. held is how much stays charged with the text: the caller gives that back
+// once it lets go of the text, or hands it on. With an error, that of c or of write,
+// nothing stays charged (jsonval.Build).
+func Build(c Charger, size int, write func(to *jsonval.Buffer) error) (text []byte, held int64, err error) {
+	return jsonval.Build(c, size, write)
 }

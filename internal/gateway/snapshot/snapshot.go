@@ -695,6 +695,24 @@ type Messages struct {
 	// Upload tells that the Upstream answers only once it has every message of
 	// the client: the method takes a stream and gives one reply.
 	Upload bool
+	// Memory takes the room for the messages of a stream that are larger than what the
+	// Upstream may send unasked, before it sends them. nil has a stream take it from
+	// nowhere. For the reply of a unary call the Upstream layer takes it from the
+	// Node's buffer budget.
+	Memory MessageMemory
+}
+
+// MessageMemory is what the transport of a call has reserved for the messages of an
+// Upstream before they come. One goroutine at a time uses it: the one that reads the
+// messages or, while that waits for one, another.
+type MessageMemory interface {
+	// Reserve takes n bytes for a message of size bytes that is about to come, or fails
+	// at once.
+	Reserve(size, n int64) error
+	// Await is Reserve for a message that waits for its memory, until ctx ends.
+	Await(ctx context.Context, size, n int64) error
+	// Release gives back n of the bytes, as the message is read.
+	Release(n int64)
 }
 
 // EarlyHints relays an Upstream's 103 Early Hints responses to the client

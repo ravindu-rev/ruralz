@@ -9,6 +9,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/wire"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // HTTPBody reports whether the body of the request is a google.api.HttpBody,
@@ -43,12 +44,15 @@ type httpBody struct {
 //
 // The error is an [*Error]: [NotMessage], [NoJSON] for a content type that no
 // header field can have, or [TooLarge] for a content type and a body that have,
-// with what the walk holds beside them, more than limit bytes.
-func (c *Codec) RawBody(m *descriptor.Message, f *descriptor.Field, data []byte, limit int) (contentType string, body []byte, err error) {
-	w, err := newWalk(c, nil, data, limit)
+// with what the walk holds beside them, more than limit bytes. Or it is that of b,
+// in which the memory is reserved. What stays reserved is the size of the content
+// type as a string, which the caller gives back with it.
+func (c *Codec) RawBody(b jsonval.Budget, m *descriptor.Message, f *descriptor.Field, data []byte, limit int) (contentType string, body []byte, err error) {
+	w, err := newAside(c, b, data, limit)
 	if err != nil {
 		return "", nil, err
 	}
+	defer w.free()
 	whole := w.all()
 	pieces := whole[:]
 	if f != nil {
@@ -68,11 +72,12 @@ func (c *Codec) RawBody(m *descriptor.Message, f *descriptor.Field, data []byte,
 		}
 		m = f.Message()
 	}
-	b, err := w.httpBody(m, pieces)
+	content, err := w.httpBody(m, pieces)
 	if err != nil {
 		return "", nil, err
 	}
-	return b.contentType, b.data, nil
+	w.reserved -= w.kept
+	return content.contentType, content.data, nil
 }
 
 // httpBody returns the google.api.HttpBody m in pieces. It holds nothing but
@@ -106,11 +111,16 @@ func (w *walk) httpBody(m *descriptor.Message, pieces []span) (httpBody, error) 
 		return httpBody{}, w.tooLarge(begin(pieces))
 	}
 	w.aside += len(contentType.Data) + len(b.data)
-	b.contentType = string(contentType.Data)
-	if !utf8.Valid(contentType.Data) || httpfield.CheckValue(b.contentType) != nil {
+	if httpfield.CheckValue(contentType.Data) != nil || !utf8.Valid(contentType.Data) {
 		w.at(place{field: m.ByNumber(1)})
 		return httpBody{}, w.fail(NoJSON, contentType.At, "is no value that a header field can have")
 	}
+	size := jsonval.StringSize(int64(len(contentType.Data)))
+	if !w.take(size) {
+		return httpBody{}, w.tooLarge(contentType.At)
+	}
+	w.kept += size
+	b.contentType = string(contentType.Data)
 	return b, nil
 }
 
@@ -127,33 +137,37 @@ func (w *splitter) raw(m *descriptor.Message, pieces []span) error {
 	return nil
 }
 
-// AppendRaw appends the message to dst whose body, a google.api.HttpBody by
-// the shape, has a content type and data.
-func (b *Builder) AppendRaw(dst []byte, contentType string, data []byte) ([]byte, error) {
-	if b.err != nil {
-		return dst, b.err
+// WriteRaw writes the message to to whose body, a google.api.HttpBody by the
+// shape, has a content type and data.
+func (b *Builder) WriteRaw(to *jsonval.Buffer, contentType string, data []byte) error {
+	var r reader
+	defer r.free()
+	if err := b.reader(&r, to, nil); err != nil {
+		return err
 	}
-	r := b.reader(dst, nil)
 	if b.shape.whole {
 		if err := r.raw(b.shape.message, contentType, data); err != nil {
-			return dst, err
+			return err
 		}
-		return r.out, nil
+		return to.Err()
 	}
 	f := b.shape.body
 	r.at(place{field: f})
 	r.tag(f)
 	start := r.begin()
 	if err := r.raw(f.Message(), contentType, data); err != nil {
-		return dst, err
+		return err
 	}
 	r.end(start)
 	r.back()
-	r.seen = append(r.seen, seen{field: f, set: true})
-	if err := r.finish(b.shape.message, 0, root); err != nil {
-		return dst, err
+	var ok bool
+	if r.seen, ok = push(&r.conversion, r.seen, seen{field: f, set: true}, alone); !ok {
+		return r.tooLarge(-1)
 	}
-	return r.out, nil
+	if err := r.finish(b.shape.message, 0, root); err != nil {
+		return err
+	}
+	return to.Err()
 }
 
 // raw appends the content of a google.api.HttpBody of type m.
@@ -165,9 +179,11 @@ func (r *reader) raw(m *descriptor.Message, contentType string, data []byte) err
 			return r.fail(Mismatch, -1, "is no valid UTF-8")
 		}
 		r.tag(f)
-		if err := r.data([]byte(contentType), -1); err != nil {
-			return err
+		r.varint(uint64(len(contentType)))
+		if !r.room(len(contentType)) {
+			return r.tooLarge(-1)
 		}
+		r.out.AppendText(contentType)
 	}
 	if len(data) > 0 {
 		r.tag(m.ByNumber(2))

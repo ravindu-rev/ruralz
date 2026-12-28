@@ -65,7 +65,7 @@ func termsOf(c protocol.Call, r *http.Request) (*terms, error) {
 		t.timeout, t.timed = d, true
 	}
 	if c.Get {
-		return t, t.query(r.URL.Query())
+		return t, t.query(r.URL.RawQuery)
 	}
 	if v := r.Header[protocol.VersionHeader]; connect && len(v) > 0 && (len(v) > 1 || v[0] != protocol.Version) {
 		return t, errVersion()
@@ -77,25 +77,54 @@ func termsOf(c protocol.Call, r *http.Request) (*terms, error) {
 // Node does not know.
 func errVersion() error { return malformed("the version of the Connect protocol is unknown") }
 
-// query reads the parameters of a Connect GET, the first of each name.
-func (t *terms) query(q url.Values) error {
-	if q.Has(protocol.VersionParam) && q.Get(protocol.VersionParam) != protocol.ParamVersion {
+// query reads the parameters of a Connect GET with the query raw, the first of each
+// name.
+func (t *terms) query(raw string) error {
+	if v, ok := param(raw, protocol.VersionParam); ok && v != protocol.ParamVersion {
 		return errVersion()
 	}
-	for _, name := range []string{protocol.CodecParam, paramMessage} {
-		if !q.Has(name) {
-			return malformed("the query has no parameter " + name)
-		}
+	if _, ok := param(raw, protocol.CodecParam); !ok {
+		return malformed("the query has no parameter " + protocol.CodecParam)
 	}
-	t.message = []byte(q.Get(paramMessage))
-	if q.Get(paramBase64) == "1" {
-		b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(q.Get(paramMessage), "="))
+	message, ok := param(raw, paramMessage)
+	if !ok {
+		return malformed("the query has no parameter " + paramMessage)
+	}
+	if v, _ := param(raw, paramBase64); v == "1" {
+		b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(message, "="))
 		if err != nil {
 			return malformed("the message in the query is no base64")
 		}
 		t.message = b
+	} else {
+		t.message = []byte(message)
 	}
-	return t.compressed(q[paramCompression])
+	if v, ok := param(raw, paramCompression); ok {
+		return t.compressed([]string{v})
+	}
+	return nil
+}
+
+// param returns the first value that the query raw has for name, and whether it has
+// one. It reads the query as net/url does, for which a pair with a semicolon or a
+// malformed escape is none, and keeps nothing of the other pairs, of which there may
+// be many.
+func param(raw, name string) (string, bool) {
+	for pair := range strings.SplitSeq(raw, "&") {
+		key, value, _ := strings.Cut(pair, "=")
+		if pair == "" || strings.Contains(pair, ";") {
+			continue
+		}
+		if key != name {
+			if k, err := url.QueryUnescape(key); err != nil || k != name {
+				continue
+			}
+		}
+		if v, err := url.QueryUnescape(value); err == nil {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // compressed reads the names of the compression of the client's messages.
@@ -110,20 +139,19 @@ func (t *terms) compressed(names []string) error {
 	return nil
 }
 
-// copies returns how many copies of a message connect-go makes to write it: its
-// own, and a compressed one for a client that gets those, by its rule: the answer
-// is compressed as the messages of the client are, or as the list of what it takes
-// says.
-func (t *terms) copies() int64 {
+// zips reports whether the client gets the messages of the answer compressed that are
+// long enough, by the rule of connect-go, which says so in the header section: they are
+// compressed as the messages of the client are, or as the list of what it takes says.
+func (t *terms) zips() bool {
 	if t.gzip {
-		return 2
+		return true
 	}
 	for name := range strings.FieldsFuncSeq(t.accepts, func(c rune) bool { return c == ',' || c == ' ' }) {
 		if name == gzipCoding {
-			return 2
+			return true
 		}
 	}
-	return 1
+	return false
 }
 
 // codings returns the names of the fields in which a client of p says how it

@@ -367,7 +367,7 @@ func (n *node) remoteProviders(cfg *resolver.Config) error {
 // the Node runs in; without one, as outside a Pod, its Upstreams are empty
 // and stale with the reason.
 func (n *node) upstreams(guard *egress.Guard) *upstream.Manager {
-	o := upstream.Options{Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), EndpointSlicesUnavailable: n.noKube}
+	o := upstream.Options{Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), Bodies: n.budget, EndpointSlicesUnavailable: n.noKube}
 	if n.kube != nil {
 		slices, err := n.kube.EndpointSlices()
 		if err != nil {
@@ -471,10 +471,10 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		Deps: storeDeps, Openers: manager.Openers{Memory: memory.Open, Redis: redis.Open},
 	})
 	n.onClose(func() { _ = n.stores.Close(context.WithoutCancel(ctx)) })
+	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
 	n.ups = n.upstreams(guard)
 	n.units = admission.NewUnits(admission.DefaultUnits)
 	n.conns = admission.NewConnLimiter(admission.DefaultConnections)
-	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
 	engine := composition.New(composition.Deps{
 		Clock: clk, Budget: n.budget, Units: n.units, Decoder: celc, Logger: rt.Logger(componentComposition),
 	})

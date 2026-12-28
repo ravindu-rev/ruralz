@@ -8,6 +8,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/grpc/httprule"
 	"github.com/ravindu-rev/ruralz/internal/grpc/message"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // Response is an HTTP response, as far as a rule maps it to a message.
@@ -24,6 +25,9 @@ type Response struct {
 	// Raw says of a response of WriteResponse that its body is the content of a
 	// google.api.HttpBody, and so memory of the message of the reply.
 	Raw bool
+	// Held is how many bytes are reserved for a response of WriteResponse or
+	// WriteStatus. Whoever has it gives them back when nothing refers to it any more.
+	Held int64
 }
 
 // WriteResponse returns the HTTP response with the reply that msg encodes, to a
@@ -34,8 +38,9 @@ type Response struct {
 // the bytes. The body shares the memory of msg then ([Response.Raw]).
 //
 // The error is [ErrStreams], [ErrNoRule] or that of [ReplyError] for a message
-// without such a form, or with one of more than limit bytes.
-func (t *Transcoder) WriteResponse(b *httprule.Binding, msg []byte, limit int) (*Response, error) {
+// without such a form, or with one of more than limit bytes. Or it is that of memory,
+// in which all memory is reserved, and with an error none of it stays so.
+func (t *Transcoder) WriteResponse(memory jsonval.Budget, b *httprule.Binding, msg []byte, limit int) (*Response, error) {
 	if _, err := t.shape(b); err != nil {
 		return nil, err
 	}
@@ -49,7 +54,8 @@ func (t *Transcoder) WriteResponse(b *httprule.Binding, msg []byte, limit int) (
 	case shape.HTTPBody():
 		res.Raw = true
 		var contentType string
-		contentType, res.Body, err = t.codec.RawBody(m, f, msg, limit)
+		contentType, res.Body, err = t.codec.RawBody(memory, m, f, msg, limit)
+		res.Held = jsonval.StringSize(int64(len(contentType)))
 		switch {
 		case contentType != "":
 			res.ContentType[0] = contentType
@@ -59,9 +65,9 @@ func (t *Transcoder) WriteResponse(b *httprule.Binding, msg []byte, limit int) (
 			res.ContentType = nil
 		}
 	case f != nil:
-		res.Body, err = t.codec.AppendFieldJSON(nil, m, f, msg, limit)
+		res.Body, res.Held, err = jsonval.Build(memory, len(msg), func(to *jsonval.Buffer) error { return t.codec.WriteFieldJSON(to, m, f, msg, limit) })
 	default:
-		res.Body, err = t.codec.AppendJSON(nil, m, msg, limit)
+		res.Body, res.Held, err = jsonval.Build(memory, len(msg), func(to *jsonval.Buffer) error { return t.codec.WriteJSON(to, m, msg, limit) })
 	}
 	if err != nil {
 		return nil, ReplyError(err)

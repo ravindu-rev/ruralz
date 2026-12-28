@@ -35,8 +35,9 @@ type relay struct {
 	to   sink
 	// half passes each message through the onChunk Policies of its direction,
 	// whole; without one a message is copied as it comes and never held whole,
-	// which only a hop takes.
-	half *stream.Half
+	// which only a hop takes. scratch then reserves what a compressed one takes, on a
+	// session that has them.
+	half, scratch *stream.Half
 	// count is how many messages came whole.
 	count int64
 }
@@ -72,6 +73,13 @@ func (c *Conn) endOf(err error) End {
 // either, so a sender of many small ones does not cost a write for each. more is
 // false once the session ends, with e.
 func (r *relay) copy(ctx context.Context, m *Message, to *Conn) (e End, more bool) {
+	if r.scratch != nil {
+		done, err := m.reserve(ctx, r.scratch)
+		if err != nil {
+			return r.from.endOf(err), false
+		}
+		defer done()
+	}
 	w := &to.out
 	if err := w.begin(ctx, m.Text); err != nil {
 		return to.endOf(err), false
@@ -113,7 +121,7 @@ func (r *relay) copy(ctx context.Context, m *Message, to *Conn) (e End, more boo
 // chunk passes m on through the onChunk Policies. more is false once the
 // session ends, with e.
 func (r *relay) chunk(ctx context.Context, m *Message) (e End, more bool) {
-	b, err := r.half.Read(ctx, m, -1)
+	b, err := m.Hold(ctx, r.half)
 	if err != nil {
 		return r.from.endOf(err), false
 	}

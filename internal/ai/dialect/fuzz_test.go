@@ -258,7 +258,7 @@ func edited(t *testing.T, fx fixture, r *Request) {
 	if err := r.edit(e, a); err != nil {
 		t.Fatal(err)
 	}
-	out, err := e.bytes(0)
+	out, err := e.bytes(0, nil)
 	if err != nil {
 		t.Fatalf("a body that decodes has no room for its edits: %v", err)
 	}

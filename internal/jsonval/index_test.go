@@ -238,6 +238,49 @@ func TestIndexTakesWhatItSays(t *testing.T) {
 	}
 }
 
+// indexWorks returns the indexing of texts whose storage is large for one reason or
+// another, with memory from a budget.
+func indexWorks() []allocs.Work {
+	var works []allocs.Work
+	for _, c := range []struct {
+		name, text string
+		refused    bool
+	}{
+		{"a small text", `{"a":[1,2]}`, false},
+		{"one long string", `{"a":"` + strings.Repeat("x", 1<<20) + `"}`, false},
+		{"numbers", "[" + strings.Repeat("1,", 1<<18) + "1]", false},
+		{"names", members(50_000, ""), false},
+		{"objects with ever more names", `[` + members(20, "") + `,` + members(200, "") + `,` + members(20_000, "") + `]`, false},
+		{"objects with ever fewer names", `[` + members(20_000, "") + `,` + members(200, "") + `,` + members(20, "") + `]`, false},
+		{"arrays in arrays", strings.Repeat("[", MaxDepthLimit) + strings.Repeat("]", MaxDepthLimit), false},
+		{"numbers and a fault", "[" + strings.Repeat("1,", 1<<18) + "]", true},
+		{"names and one of them twice", strings.TrimSuffix(members(50_000, ""), "}") + `,"k1":1}`, true},
+	} {
+		text := []byte(c.text)
+		works = append(works, allocs.Work{
+			// The Scanner has a bit for each open object and array, and so has the copy that counts.
+			Name: c.name, Refused: c.refused, Beside: 4 << 10, Do: func(b *allocs.Ledger) (any, int64, error) {
+				x := new(Index)
+				if err := x.Reset(text, IndexOptions{MaxDepth: MaxDepthLimit, Memory: b.Reserve}); err != nil {
+					b.Release(b.Reserved)
+					return nil, 0, err
+				}
+				b.Release(b.Reserved - x.Kept())
+				return x, x.Kept(), nil
+			},
+		})
+	}
+	return works
+}
+
+// TestIndexReservesFirst checks that an Index takes no storage that its Memory has not
+// reserved, and that Kept says what of that stays.
+func TestIndexReservesFirst(t *testing.T) { allocs.CheckFirst(t, indexWorks()...) }
+
+// TestIndexWithoutMemory checks that Reset ends with the error of the Memory wherever that
+// has no more, and leaves nothing of the text behind.
+func TestIndexWithoutMemory(t *testing.T) { allocs.CheckRefusals(t, indexWorks()...) }
+
 // TestIndexReadsWithoutMemory checks that nothing that a reader does for each
 // value of a text takes memory, so what an Index takes is all that reading it
 // takes.

@@ -71,9 +71,8 @@ func (d *decoder) read(call *modelcall.Call, in dialect.Input) (r *dialect.Reque
 		}
 		return to
 	}
-	err = modelcall.Within(d.memory, int64(len(in.Body)), most, func(bound int64) (int64, error) {
-		var err error
-		if r, err = d.up.Decode(in, dialect.Options{MaxCost: bound, Dialect: speaks}); err != nil {
+	err = modelcall.Reserving(d.memory, func(m dialect.Memory) (int64, error) {
+		if r, err = d.up.Decode(in, dialect.Options{MaxCost: most, Memory: m, Dialect: speaks}); err != nil {
 			return 0, err
 		}
 		return r.Cost(), nil
@@ -105,7 +104,7 @@ func (d *decoder) resolve(call *modelcall.Call, in dialect.Input, r *dialect.Req
 		return out, wrongRegion()
 	}
 	if d.o.Isolated {
-		provider, _, err := d.env.Keeper.Resolve(d.principal, providers(out.Model.Candidates), r)
+		provider, err := d.env.Keeper.Holder(d.principal, providers(out.Model.Candidates), r)
 		if err != nil {
 			return out, err
 		}
@@ -214,6 +213,10 @@ func (d *decoder) estimates(m *modelcall.Model) bool {
 // estimate returns E of r (docs/architecture/06-ai-llm-gateway.md "Authoritative
 // usage and estimates").
 func (d *decoder) estimate(r *dialect.Request, m *modelcall.Model) (int64, error) {
+	if err := d.memory.Reserve(estimate.MaxBytes); err != nil {
+		return 0, err
+	}
+	defer d.memory.Release(estimate.MaxBytes)
 	in := d.env.Estimator.Input(estimate.InputOptions{Ratio: m.Ratio, MaxTokens: m.MaxInputTokens(), Budgeted: d.o.Budgeted})
 	switch err := count(in, r.Pieces(), r.Parts); {
 	case err == nil:

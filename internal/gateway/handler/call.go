@@ -352,6 +352,9 @@ func (c *call) Stream(o snapshot.StreamConfig) (*stream.Stream, error) {
 		return st.x.OpenStream(chain, o.Codec)
 	}
 	if !o.Always && !st.run.Subscribed(o.Leg) {
+		if o.Scratch {
+			return st.x.OpenScratch()
+		}
 		return nil, nil
 	}
 	return st.x.OpenStream(st.run.Chunks(o.Leg, nil), o.Codec)

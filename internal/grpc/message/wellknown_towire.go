@@ -67,19 +67,21 @@ func (r *reader) any(t jsonval.Token) error {
 	if url.Kind != jsonval.KindString {
 		return r.mismatch(url, "is a google.protobuf.Any whose member @type is no string")
 	}
-	name := r.string(url)
-	m := r.codec.typeOf(string(name))
+	name, err := r.string(url)
+	if err != nil {
+		return err
+	}
+	m := r.codec.typeOf(name)
 	if len(name) > 0 {
-		r.out = protowire.AppendTag(r.out, 1, protowire.BytesType)
+		r.key(1, protowire.BytesType)
 		if err := r.data(name, url.Offset); err != nil {
 			return err
 		}
 	}
-	before := len(r.out)
-	r.out = protowire.AppendTag(r.out, 2, protowire.BytesType)
+	before := r.size()
+	r.key(2, protowire.BytesType)
 	start := r.begin()
 	r.boxes++
-	var err error
 	switch {
 	case m == nil, ownForm(m), m.Name() == emptyName:
 		err = r.boxed(m, t)
@@ -90,9 +92,9 @@ func (r *reader) any(t jsonval.Token) error {
 		return err
 	}
 	r.boxes--
-	if len(r.out) == start+1 {
-		r.out = r.out[:before]
-		return nil
+	if r.size() == start+1 {
+		r.cut(before)
+		return r.out.Err()
 	}
 	r.end(start)
 	return r.check(t.Offset)
@@ -108,21 +110,25 @@ func (r *reader) boxed(m *descriptor.Message, t jsonval.Token) error {
 		if name.Kind != jsonval.KindName {
 			break
 		}
-		s := string(r.string(name))
+		s, err := r.string(name)
+		if err != nil {
+			return err
+		}
+		isType, isValue := string(s) == typeMember, string(s) == valueMember
 		v := r.token()
 		switch {
-		case s == typeMember:
+		case isType:
 			r.skip(v)
-		case s == valueMember && m != nil:
+		case isValue && m != nil:
 			found = true
 			if err := r.message(m, v, none); err != nil {
 				return err
 			}
-		case s == valueMember:
+		case isValue:
 			if v.Kind != jsonval.KindString {
 				return r.mismatch(v, "is a google.protobuf.Any of a type that the descriptor set does not declare, whose value is no base64 text")
 			}
-			if err := r.base64(r.string(v), v.Offset, false); err != nil {
+			if err := r.bytes(v, false); err != nil {
 				return err
 			}
 		case m == nil:

@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // forms are the JSON forms of the messages of a unary call
@@ -57,15 +58,11 @@ func (s *shown) of(f snapshot.Form, acct *body.Account, message []byte, rawLimit
 		return s.text, s.err
 	}
 	s.done = true
-	text, err := body.Build(acct, len(message), textCap(rawLimit), func(limit int64) ([]byte, error) {
-		return f.AppendText(nil, message, limit)
+	text, held, err := body.Build(acct, len(message), func(to *jsonval.Buffer) error {
+		return f.WriteText(to, message, textCap(rawLimit))
 	})
-	if err != nil {
-		s.err = err
-		return nil, err
-	}
-	s.text, s.held = slices.Clip(text), int64(cap(text))
-	return s.text, nil
+	s.text, s.held, s.err = slices.Clip(text), held, err
+	return s.text, s.err
 }
 
 // drop forgets the text and returns its charge to acct.
@@ -128,10 +125,10 @@ func (x *Request) GateMessage(ctx context.Context, m *snapshot.Message) error {
 	}
 	if m.Text {
 		text, _ := x.reqBody.Gated()
-		msg, err := converted(&x.acct, m.Request, nil, text, limit)
+		msg, held, err := converted(&x.acct, m.Request, nil, text, limit)
 		if err == nil {
-			if err = x.reqBody.ReplaceReserved(msg, int64(cap(msg)), &x.acct); err != nil {
-				x.acct.Release(int64(cap(msg)))
+			if err = x.reqBody.ReplaceReserved(msg, held, &x.acct); err != nil {
+				x.acct.Release(held)
 			}
 		}
 		if err != nil {
@@ -153,12 +150,10 @@ func (x *Request) GateMessage(ctx context.Context, m *snapshot.Message) error {
 
 // converted returns the message of at most limit bytes that text is the JSON form
 // of, and that was edited from was unless that is nil. acct is charged for its
-// memory before it is taken, spare capacity included: the caller hands that on
-// with the message, or gives it back.
-func converted(acct *body.Account, f snapshot.Form, was, text []byte, limit int64) ([]byte, error) {
-	return body.Build(acct, len(was)+len(text), limit, func(limit int64) ([]byte, error) {
-		return f.AppendMessage(nil, was, text, limit)
-	})
+// memory before it is taken, and held is what stays charged for the message: the
+// caller hands that on with it, or gives it back.
+func converted(acct *body.Account, f snapshot.Form, was, text []byte, limit int64) (msg []byte, held int64, err error) {
+	return body.Build(acct, len(text), func(to *jsonval.Buffer) error { return f.WriteMessage(to, was, text, limit) })
 }
 
 // Uncover puts the client's own fields back that described its message, for the

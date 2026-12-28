@@ -4,13 +4,15 @@
 package body
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
+	"strings"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // TestMade covers the body of a request that the Node made: every attempt gets a
@@ -51,80 +53,75 @@ func TestMade(t *testing.T) {
 	}
 }
 
-// charges is a Charger that keeps what it was asked for.
-type charges struct {
-	held, limit, peak int64
-	asked             []int64
-}
-
-func (c *charges) Reserve(n int64) error {
-	c.asked = append(c.asked, n)
-	if c.held+n > c.limit {
-		return ErrBudget
+// written returns what Build runs for a text of n bytes that comes in pieces, with beside
+// bytes that stand beside it while it is written. fail is its error.
+func written(n, beside int, fail error) func(to *jsonval.Buffer) error {
+	return func(to *jsonval.Buffer) error {
+		if err := to.Reserve(int64(beside)); err != nil {
+			return err
+		}
+		defer to.Release(int64(beside))
+		piece := strings.Repeat("x", 100)
+		for left := n; left > 0; left -= len(piece) {
+			to.AppendText(piece[:min(left, len(piece))])
+		}
+		return errors.Join(to.Err(), fail)
 	}
-	c.held += n
-	c.peak = max(c.peak, c.held)
-	return nil
 }
 
-func (c *charges) Release(n int64) { c.held -= n }
-
-// TestBuildChargesFirst covers that memory is charged before a conversion takes
-// it: the conversion gets no more room than the budget gave, tries again with more
-// when that was too little, and leaves only its result charged.
-func TestBuildChargesFirst(t *testing.T) {
+// TestBuild covers that a text takes no memory that is not charged, while it grows and
+// moves over included, and that what stays charged is what the text holds, or nothing
+// after an error. The length of the input is only a guess: where the budget has no room
+// for as much, it may have it for the text.
+func TestBuild(t *testing.T) {
 	t.Parallel()
-	const kib = int64(1) << 10
+	const kib = 1 << 10
 	other := errors.New("no message")
 	for _, tc := range []struct {
-		name          string
-		size, need    int64
-		limit, budget int64
-		grown         int64
-		fail          error
-		rooms         []int64
-		want          error
-		held          int64
+		name               string
+		size, text, beside int
+		limit              int64
+		fail, want         error
 	}{
-		{name: "small", size: 10, need: 100, limit: 1 << 20, budget: 1 << 30, rooms: []int64{32 * kib}, held: 100},
-		{name: "four times the input", size: 100 * kib, need: 300 * kib, limit: 1 << 20, budget: 1 << 30, rooms: []int64{400 * kib}, held: 300 * kib},
-		{name: "again with more", size: 1, need: 600 * kib, limit: 1 << 20, budget: 1 << 30, rooms: []int64{32 * kib, 128 * kib, 512 * kib, 1024 * kib}, held: 600 * kib},
-		{name: "at the limit", size: 1, need: 10, limit: 10, budget: 1 << 30, rooms: []int64{10}, held: 10},
-		{name: "one over the limit", size: 1, need: 11, limit: 10, budget: 1 << 30, rooms: []int64{10}, want: ErrTooLarge},
-		{name: "no limit", size: 1, need: 1, limit: 0, budget: 1 << 30, rooms: []int64{0}, want: ErrTooLarge},
-		{name: "no budget", size: 1, need: 10, limit: 1 << 20, budget: 32*kib - 1, want: ErrBudget},
-		{name: "no budget for more", size: 1, need: 100 * kib, limit: 1 << 20, budget: 100 * kib, rooms: []int64{32 * kib, 64 * kib}, want: ErrBudget},
-		{name: "less near the ceiling", size: 100 * kib, need: 90 * kib, limit: 1 << 20, budget: 110 * kib, rooms: []int64{100 * kib}, held: 90 * kib},
-		{name: "a larger array", size: 1, need: 32 * kib, grown: 40 * kib, limit: 1 << 20, budget: 1 << 30, rooms: []int64{32 * kib}, held: 40 * kib},
-		{name: "no budget for a larger array", size: 1, need: 32 * kib, grown: 40 * kib, limit: 1 << 20, budget: 32 * kib, rooms: []int64{32 * kib}, want: ErrBudget},
-		{name: "another error", size: 1, need: 10, limit: 1 << 20, budget: 1 << 30, fail: other, rooms: []int64{32 * kib}, want: other},
+		{name: "nothing"},
+		{name: "nothing of an input", size: 100},
+		{name: "small", size: 10, text: 100},
+		{name: "as long as the input", size: 5000, text: 5000},
+		{name: "much shorter than the input", size: 1 << 20, text: 100},
+		{name: "many times the input", size: 100, text: 300 * kib},
+		{name: "beside something", size: 100, text: 3 * kib, beside: 200 * kib},
+		{name: "room for the text alone", size: 64 * kib, text: 1000, limit: 4 * kib},
+		{name: "no room", size: 64 * kib, text: 1000, limit: 999, want: ErrBudget},
+		{name: "no room for more", size: 100, text: 100 * kib, limit: 100 * kib, want: ErrBudget},
+		{name: "no room beside the text", size: 100, text: 100, beside: 5 * kib, limit: 5 * kib, want: ErrBudget},
+		{name: "another error", size: 100, text: 100 * kib, fail: other, want: other},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c := &charges{limit: tc.budget}
-			var rooms []int64
-			b, err := Build(c, int(tc.size), tc.limit, func(room int64) ([]byte, error) {
-				rooms = append(rooms, room)
-				if c.held < room {
-					t.Errorf("%d bytes are charged for a room of %d", c.held, room)
-				}
-				if tc.fail != nil {
-					return nil, tc.fail
-				}
-				if tc.need > room {
-					return nil, fmt.Errorf("converting: %w", ErrTooLarge)
-				}
-				return append(make([]byte, 0, max(tc.need, tc.grown)), bytes.Repeat([]byte("x"), int(tc.need))...), nil
-			})
-			if !errors.Is(err, tc.want) || err == nil && int64(len(b)) != tc.need {
-				t.Fatalf("%d bytes, error %v; want %d and %v", len(b), err, tc.need, tc.want)
+			l := &allocs.Ledger{Limit: tc.limit, Refusal: ErrBudget}
+			text, held, err := Build(l, tc.size, written(tc.text, tc.beside, tc.fail))
+			if !errors.Is(err, tc.want) || err == nil && len(text) != tc.text {
+				t.Fatalf("%d bytes, error %v; want %d and %v", len(text), err, tc.text, tc.want)
 			}
-			if !slices.Equal(rooms, tc.rooms) {
-				t.Errorf("rooms %v, want %v", rooms, tc.rooms)
+			if takes := jsonval.AllocSize(int64(cap(text)), false); held != takes || l.Reserved != held {
+				t.Errorf("%d bytes stay charged and %d are said to, for a text that takes %d", l.Reserved, held, takes)
 			}
-			if c.held != tc.held || int64(cap(b)) != tc.held {
-				t.Errorf("%d bytes stay charged for a result with room for %d, want %d", c.held, cap(b), tc.held)
+			if err == nil && cap(text) > max(2*tc.text, 64) {
+				t.Errorf("a text of %d bytes keeps room for %d", tc.text, cap(text))
 			}
 		})
 	}
+}
+
+// TestBuildChargesFirst measures that: the heap is never above what is charged.
+func TestBuildChargesFirst(t *testing.T) {
+	var works []allocs.Work
+	for _, n := range []int{100, 40 << 10, 300 << 10, 3 << 20} {
+		for _, size := range []int{0, n, 4 * n} {
+			works = append(works, allocs.Work{Name: fmt.Sprintf("%d bytes of %d", n, size), Do: func(b *allocs.Ledger) (any, int64, error) {
+				return Build(b, size, written(n, 0, nil))
+			}})
+		}
+	}
+	allocs.CheckFirst(t, works...)
 }

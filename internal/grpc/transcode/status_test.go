@@ -141,12 +141,12 @@ func TestStatuses(t *testing.T) {
 		{"LocalizedMessage", transcode.Status{Code: 3, Details: []transcode.Detail{detail("LocalizedMessage", text(1, "en"), text(2, "m"))}}, `{"code":3,"details":[{"@type":"type.googleapis.com/google.rpc.LocalizedMessage","locale":"en","message":"m"}]}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			res, whole := s.t.WriteStatus(&tt.status, noLimit)
+			res, whole := writeStatus(t, s.t, &tt.status, noLimit)
 			if !whole || res.Status != tt.status.Code.HTTPStatus() || !slices.Equal(res.ContentType, []string{"application/json"}) || string(res.Body) != tt.body {
 				t.Errorf("WriteStatus() = %d %q\n%s, %t, want %d\n%s", res.Status, res.ContentType, res.Body, whole, tt.status.Code.HTTPStatus(), tt.body)
 			}
 			b, _ := s.table.Find("GET", "/")
-			_, back, err := s.t.ReadResponse(nil, b, res, noLimit)
+			_, back, err := readResponse(t, s.t, nil, b, res, noLimit)
 			if err != nil || back == nil || !equalStatus(*back, tt.status) {
 				t.Errorf("ReadResponse(%s) = %+v, %v, want %+v", res.Body, back, err, tt.status)
 			}
@@ -205,7 +205,7 @@ func TestStatusesInPart(t *testing.T) {
 		{"no limit that holds a status", transcode.Status{Code: 5, Message: long, Details: []transcode.Detail{item("a")}}, 0, `{"code":5}`, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			res, whole := s.t.WriteStatus(&tt.status, tt.limit)
+			res, whole := writeStatus(t, s.t, &tt.status, tt.limit)
 			if string(res.Body) != tt.body || whole != tt.whole {
 				t.Errorf("WriteStatus() = %s, %t, want %s, %t", res.Body, whole, tt.body, tt.whole)
 			}
@@ -275,7 +275,7 @@ func TestStatusOfAResponse(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			req := request(t, "GET /", tt.body)
-			data, got, err := s.t.ReadResponse(nil, b, &transcode.Response{Status: tt.status, ContentType: req.ContentType, Body: req.Body}, noLimit)
+			data, got, err := readResponse(t, s.t, nil, b, &transcode.Response{Status: tt.status, ContentType: req.ContentType, Body: req.Body}, noLimit)
 			if err != nil || len(data) > 0 || got == nil || !equalStatus(*got, tt.want) {
 				t.Errorf("ReadResponse(%d %.200s) = %x, %+v, %v, want %+v", tt.status, tt.body, data, got, err, tt.want)
 			}
@@ -329,7 +329,7 @@ func TestStatusFitsTheTrailers(t *testing.T) {
 	read := func(t *testing.T, body string) *transcode.Status {
 		t.Helper()
 		res := &transcode.Response{Status: 503, ContentType: []string{"application/json"}, Body: []byte(body)}
-		_, got, err := s.t.ReadResponse(nil, b, res, noLimit)
+		_, got, err := readResponse(t, s.t, nil, b, res, noLimit)
 		if err != nil || got.Code != transcode.Unavailable {
 			t.Fatalf("ReadResponse(%.200s) = %+v, %v", body, got, err)
 		}

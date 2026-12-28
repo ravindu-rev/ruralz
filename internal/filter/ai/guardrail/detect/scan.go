@@ -36,6 +36,7 @@ func (c *Scan) Text(ctx context.Context, text []byte) error {
 		t.reset()
 	}
 	c.read = true
+	t.cover.holds(len(text))
 	defer t.release()
 	for at := 0; at < len(text) && !c.Done(); {
 		if err := ctx.Err(); err != nil {

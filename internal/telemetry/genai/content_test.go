@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -849,6 +850,66 @@ func TestReservesWhatItTakes(t *testing.T) {
 		if took := allocated(rec.Attach); took > b.all+few {
 			t.Errorf("%s: the span takes %d bytes, and %d were reserved", file, took, b.all)
 		}
+	}
+}
+
+// watched is a budget that compares what is reserved with the heap in use, before each
+// reservation and behind each release.
+type watched struct {
+	budget
+	heap *allocs.Heap
+}
+
+func (w *watched) ReserveCapture(n int64, s emit.Stripe) error {
+	w.heap.Compare(w.held)
+	return w.budget.ReserveCapture(n, s)
+}
+
+func (w *watched) ReleaseCapture(n int64, s emit.Stripe) {
+	w.budget.ReleaseCapture(n, s)
+	w.heap.Compare(w.held)
+}
+
+// TestGivesBackWhatIsGone: at no time is more in use of what a Recorder holds than what
+// is reserved, but for a few KiB: nothing refers any more to what it gives back.
+func TestGivesBackWhatIsGone(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	long := strings.Repeat("a", 400<<10)
+	document := []byte(`{"choices":[{"message":{"content":"` + long + `"},"finish_reason":"stop"}]}`)
+	event := []byte(`data: {"choices":[{"delta":{"content":"` + long + `"}}]}` + "\n\n")
+	request := chat(user(long)).request(t)
+	for _, c := range []struct {
+		name    string
+		framing dialect.Framing
+		pieces  [][]byte
+		// whole says that the end of the answer comes, and end is what becomes of the text.
+		whole bool
+		end   func(r *Recorder)
+	}{
+		{"a document in pieces", dialect.FramingNone, slices.Collect(slices.Chunk(document, 50_000)), true, (*Recorder).Attach},
+		{"a document that nobody gets", dialect.FramingNone, slices.Collect(slices.Chunk(document[:300<<10], 50_000)), false, (*Recorder).Drop},
+		{"a document without its end", dialect.FramingNone, slices.Collect(slices.Chunk(document[:300<<10], 50_000)), false, (*Recorder).Attach},
+		{"a stream", dialect.FramingSSE, [][]byte{event, event, event}, true, (*Recorder).Attach},
+		{"a stream that nobody gets", dialect.FramingSSE, [][]byte{event, event}, true, (*Recorder).Drop},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, s := &watched{heap: allocs.Watch()}, newContentSpan()
+			r := capturing().Record(s, b, 0, request)
+			for i, p := range c.pieces {
+				r.Sent(c.framing, p, c.whole && i == len(c.pieces)-1)
+			}
+			c.end(r)
+			b.heap.Measure(b.held)
+			if b.heap.Over > 32<<10 {
+				t.Errorf("the heap was %d bytes above what was reserved, which was %d at most", b.heap.Over, b.most)
+			}
+			if s.content.Release != nil {
+				s.content.Release()
+			}
+			if b.held != 0 {
+				t.Errorf("%d bytes stay reserved", b.held)
+			}
+		})
 	}
 }
 

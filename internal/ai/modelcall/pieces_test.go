@@ -97,7 +97,7 @@ func TestChangeOfAStringInPieces(t *testing.T) {
 			}
 			after := c.change(bytes.Clone(before))
 			within := func(most int64) ([]byte, error) {
-				rs, left, err := placed(&r.Content, []change{{at: first, with: after}}, c.n, raw, most)
+				rs, left, err := placed(&r.Content, []change{{at: first, with: after}}, c.n, raw, most, func(int64) error { return nil })
 				if err != nil {
 					return nil, err
 				}

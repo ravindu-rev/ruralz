@@ -4,11 +4,12 @@
 package message
 
 import (
+	"bytes"
+	"encoding/binary"
 	"math"
-	"reflect"
-	"strings"
 
 	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
@@ -67,27 +68,46 @@ func (c *Codec) Explaining() *Codec {
 
 // typeOf returns the type that the type URL of a google.protobuf.Any names
 // after its last slash, or nil when no set declares it.
-func (c *Codec) typeOf(url string) *descriptor.Message {
-	name := url[strings.LastIndexByte(url, '/')+1:]
+func (c *Codec) typeOf(url []byte) *descriptor.Message {
+	name := url[bytes.LastIndexByte(url, '/')+1:]
 	for _, s := range c.sets {
-		if m := s.Message(name); m != nil {
+		if m := s.MessageNamed(name); m != nil {
 			return m
 		}
 	}
 	return nil
 }
 
+// appended returns dst with what write writes behind it, or dst as it was with an
+// error, for a caller that has no budget for the memory.
+func appended(dst []byte, write func(to *jsonval.Buffer) error) ([]byte, error) {
+	var to jsonval.Buffer
+	to.Append(dst)
+	if err := write(&to); err != nil {
+		return dst, err
+	}
+	return to.Bytes(), nil
+}
+
 // conversion is what the conversions of both directions share: the result,
 // what it may cost, and the value that it is at.
+//
+// It counts what it holds beside the result twice. beside is for the limit, which
+// says what a message may be; reserved is for the memory of the Node, which it asks
+// for before it makes anything. When the budget refuses some, the conversion is over:
+// out has the error, takes nothing more, and fail and check return it.
 type conversion struct {
 	codec *Codec
-	// out is what the caller had, start bytes, and then the result.
-	out   []byte
+	// out has what the caller had, start bytes, and then the result.
+	out   *jsonval.Buffer
 	start int
 	// limit is how many bytes the result may have, aside how many of them are
 	// not in out, and beside how many bytes the conversion holds beside the
 	// result.
 	limit, aside, beside int
+	// reserved is how many bytes of the budget of out are reserved for what the
+	// conversion holds beside the result, as the allocator gives them.
+	reserved int64
 	// steps is how many records, numbers and tokens the conversion has read,
 	// and how many bytes of groups, whose end only reading finds. The tests
 	// hold it to the size of the input.
@@ -103,55 +123,101 @@ type conversion struct {
 // so that the limit of a small message is one of the message alone.
 const allowance = 64 << 10
 
-// newConversion returns a conversion that appends at most limit bytes to dst.
+// newConversion returns a conversion that appends at most limit bytes to to.
 // There is no limit that means none: one below 0 is 0, and one above the size
 // of the largest message is that size.
-func newConversion(c *Codec, dst []byte, limit int) conversion {
-	return conversion{codec: c, out: dst, start: len(dst), limit: max(0, min(limit, math.MaxInt32))}
+func newConversion(c *Codec, to *jsonval.Buffer, limit int) conversion {
+	return conversion{codec: c, out: to, start: len(to.Bytes()), limit: max(0, min(limit, math.MaxInt32))}
 }
 
 // room reports whether the result may have n more bytes.
 func (c *conversion) room(n int) bool {
-	return len(c.out)-c.start+c.aside+n <= c.limit-max(0, c.beside-allowance)
+	return c.size()-c.start+c.aside+n <= c.limit-max(0, c.beside-allowance)
 }
 
-// fail returns the error of the value that the conversion is at.
+// size returns how many bytes out has.
+func (c *conversion) size() int { return len(c.out.Bytes()) }
+
+// cut takes back what was written behind the first size bytes of out.
+func (c *conversion) cut(size int) { c.out.Set(c.out.Bytes()[:size]) }
+
+// fail returns the error of the value that the conversion is at, or that of the
+// budget once it had no memory for the conversion.
 func (c *conversion) fail(kind Kind, offset int, msg string) error {
+	if err := c.out.Err(); err != nil {
+		return err
+	}
 	return &Error{Kind: kind, Field: render(c.places), Msg: msg, Offset: offset, Param: c.param}
 }
 
-// tooLarge returns the error of a result over the limit.
+// tooLarge returns the error of a result over the limit, or of one for which there
+// is no memory.
 func (c *conversion) tooLarge(offset int) error {
 	return c.fail(TooLarge, offset, "is over the limit when it is converted")
 }
 
-// check returns an error when the result is over the limit.
+// check returns an error when the result is over the limit, or when there is no
+// memory for all of it.
 func (c *conversion) check(offset int) error {
-	if !c.room(0) {
+	if c.out.Err() != nil || !c.room(0) {
 		return c.tooLarge(offset)
 	}
 	return nil
 }
 
+// key appends the tag of a record of field n.
+func (c *conversion) key(n protowire.Number, t protowire.Type) {
+	if out, ok := c.out.Spare(binary.MaxVarintLen32); ok {
+		c.out.Set(protowire.AppendTag(out, n, t))
+	}
+}
+
+// tag appends the tag of a record of f that is not packed.
+func (c *conversion) tag(f *descriptor.Field) {
+	c.key(protowire.Number(f.Number()), wireType(f.Kind()))
+}
+
+// varint appends v.
+func (c *conversion) varint(v uint64) {
+	if out, ok := c.out.Spare(binary.MaxVarintLen64); ok {
+		c.out.Set(protowire.AppendVarint(out, v))
+	}
+}
+
+// number appends a number, a boolean or an enum value of kind k, whose bits are v,
+// in the wire format.
+func (c *conversion) number(k protoreflect.Kind, v uint64) {
+	if out, ok := c.out.Spare(binary.MaxVarintLen64); ok {
+		c.out.Set(appendNumber(out, k, v))
+	}
+}
+
 // begin begins a value of the wire format that has its length before it, and
 // returns where. The length gets one byte for now.
 func (c *conversion) begin() int {
-	c.out = append(c.out, 0)
-	return len(c.out) - 1
+	c.out.AppendByte(0)
+	return c.size() - 1
 }
 
 // end ends the value that begins at start and writes its length. Few values
 // have a length of more than one byte, and each of their bytes moves once.
 func (c *conversion) end(start int) {
-	n := len(c.out) - start - 1
+	if c.out.Err() != nil {
+		// The value is not whole, and may not even have begun.
+		return
+	}
+	n := c.size() - start - 1
 	if n < 0x80 {
-		c.out[start] = byte(n) //nolint:gosec // G115: below 0x80.
+		c.out.Bytes()[start] = byte(n) //nolint:gosec // G115: below 0x80.
 		return
 	}
 	size := protowire.SizeVarint(uint64(n))
-	c.out = append(c.out, "        "[:size-1]...)
-	copy(c.out[start+size:], c.out[start+1:start+1+n])
-	protowire.AppendVarint(c.out[:start], uint64(n))
+	if c.out.AppendText("        "[:size-1]); c.out.Err() != nil {
+		return
+	}
+	out := c.out.Bytes()
+	copy(out[start+size:], out[start+1:start+1+n])
+	protowire.AppendVarint(out[:start], uint64(n))
 }
 
 // enter goes one object or array deeper. It reports whether the JSON form may
@@ -162,48 +228,24 @@ func (c *conversion) enter() bool {
 }
 
 // at notes the step that the conversion takes to a value, until back.
-func (c *conversion) at(p place) { c.places = append(c.places, p) }
+func (c *conversion) at(p place) {
+	if len(c.places) == cap(c.places) {
+		c.deepen()
+	}
+	c.places = append(c.places, p)
+}
+
+// deepen makes room for more places, of which there are a few for each level of
+// nesting. When there is no memory for them, the next check says so.
+func (c *conversion) deepen() {
+	size := max(4, 2*cap(c.places))
+	c.take(jsonval.ListSize[place](size))
+	places := append(make([]place, 0, size), c.places...)
+	was := cap(c.places)
+	if c.places = places; c.out.Err() == nil {
+		c.give(jsonval.ListSize[place](was))
+	}
+}
 
 // back undoes the last at.
 func (c *conversion) back() { c.places = c.places[:len(c.places)-1] }
-
-// push appends v to s and charges c for what s grows by. It reports whether
-// that is within the limit.
-func push[T any](c *conversion, s []T, v T) ([]T, bool) {
-	if len(s) == cap(s) {
-		size := max(16, 2*cap(s))
-		if !charge[T](c, size-cap(s)) {
-			return s, false
-		}
-		s = append(make([]T, 0, size), s...)
-	}
-	return append(s, v), true
-}
-
-// extend appends n zero values to s and charges c for what s grows by. It
-// reports whether that is within the limit.
-func extend[T any](c *conversion, s []T, n int) ([]T, bool) {
-	if len(s)+n > cap(s) {
-		size := max(16, 2*cap(s), len(s)+n)
-		if !charge[T](c, size-cap(s)) {
-			return s, false
-		}
-		s = append(make([]T, 0, size), s...)
-	}
-	s = s[:len(s)+n]
-	clear(s[len(s)-n:])
-	return s, true
-}
-
-// charge charges c for n more values of type T. It reports whether that is
-// within the limit.
-func charge[T any](c *conversion, n int) bool {
-	c.beside += n * int(reflect.TypeFor[T]().Size())
-	return c.room(0)
-}
-
-// discharge takes back the charge for n values of type T, which the conversion
-// holds no more.
-func discharge[T any](c *conversion, n int) {
-	c.beside -= n * int(reflect.TypeFor[T]().Size())
-}

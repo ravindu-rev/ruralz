@@ -130,9 +130,27 @@ func inRange(negative bool, v, most uint64) bool {
 	return v <= most
 }
 
+// onStack is the length up to which a number is read without memory of the heap.
+const onStack = 32
+
 // floatOf returns the bits of the number that s, a number in the grammar of
-// JSON, is in a type of kind k, or what is wrong with it.
-func floatOf(s []byte, k protoreflect.Kind) (v uint64, problem string) {
+// JSON, is in a type of kind k, or what is wrong with it. Its error is that of the
+// budget: strconv reads a string, and puts another one with the number into its own
+// error.
+func (c *conversion) floatOf(s []byte, k protoreflect.Kind) (v uint64, problem string, err error) {
+	copies := int64(0)
+	if len(s) > onStack {
+		if copies = 2 * jsonval.StringSize(int64(len(s))); !c.take(copies) {
+			return 0, "", c.out.Err()
+		}
+	}
+	v, problem = parseFloat(s, k)
+	c.give(copies)
+	return v, problem, nil
+}
+
+// parseFloat is floatOf once there is memory for it.
+func parseFloat(s []byte, k protoreflect.Kind) (v uint64, problem string) {
 	if k == protoreflect.FloatKind {
 		f, err := strconv.ParseFloat(string(s), 32)
 		if err != nil {
@@ -173,34 +191,24 @@ func isFloat(k protoreflect.Kind) bool {
 }
 
 // numberOf returns the bits of the number that the text s, which stood between
-// quotes or in a parameter, is in a type of kind k.
-func numberOf(s []byte, k protoreflect.Kind) (v uint64, problem string) {
+// quotes or in a parameter, is in a type of kind k. Its error is that of floatOf.
+func (c *conversion) numberOf(s []byte, k protoreflect.Kind) (v uint64, problem string, err error) {
 	float := isFloat(k)
 	if float {
 		if v, ok := special(s, k); ok {
-			return v, ""
+			return v, "", nil
 		}
 	}
-	if !validNumber(s) {
-		if float {
-			return 0, "is no number"
-		}
-		return 0, "is no integer"
+	switch valid := jsonval.ValidNumber(s); {
+	case !valid && float:
+		return 0, "is no number", nil
+	case !valid:
+		return 0, "is no integer", nil
+	case float:
+		return c.floatOf(s, k)
 	}
-	if float {
-		return floatOf(s, k)
-	}
-	return integerOf(s, k)
-}
-
-// validNumber reports whether s is a number in the grammar of JSON.
-func validNumber(s []byte) bool {
-	// Most of what is no number shows in its first byte, before anything is
-	// copied.
-	if len(s) == 0 || (s[0] != '-' && (s[0] < '0' || s[0] > '9')) {
-		return false
-	}
-	return jsonval.ValidNumber(string(s))
+	v, problem = integerOf(s, k)
+	return v, problem, nil
 }
 
 // appendNumber appends a number, a boolean or an enum value of kind k, whose

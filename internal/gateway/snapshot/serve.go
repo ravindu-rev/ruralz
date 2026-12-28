@@ -12,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/problem"
 )
@@ -85,8 +86,10 @@ type Streamed interface {
 type Cacheable interface {
 	// Cacheable reports whether the Response Cache may answer r, the request as the
 	// client sent it, and keep what answers it (filter.Received.Uncached). It is
-	// asked at the match, on a Route with a cache Policy.
-	Cacheable(r *http.Request) bool
+	// asked at the match, on a Route with a cache Policy. What it takes to read r is
+	// reserved in m first and given back before it returns. A request that m has no
+	// room for is none for the cache, and Decode is the one to refuse it.
+	Cacheable(r *http.Request, m jsonval.Budget) bool
 	// Recheck holds the request of x, which the Response Cache kept as its Upstream
 	// got it and which the Node is about to send there again by itself
 	// (filter.Replayer), to what the Route asks of a request now. Its error says
@@ -187,16 +190,17 @@ type Replayable interface {
 // (docs/architecture/07-multi-protocol.md "JSON calls and edited messages"). The
 // error of a message or a text over limit wraps filter.ErrTooLarge. An error has
 // the RZ code, if there is one, that answers the request when it needs the
-// conversion itself; to a Policy it only means that it cannot decide. A Form is
-// safe for concurrent use.
+// conversion itself; to a Policy it only means that it cannot decide. All memory of a
+// conversion comes from the budget of the Buffer that it writes to, whose error comes
+// back as it is. After an error that has a part of the result. A Form is safe for
+// concurrent use.
 type Form interface {
-	// AppendText appends the JSON form of message, of at most limit bytes, to
-	// dst.
-	AppendText(dst, message []byte, limit int64) ([]byte, error)
-	// AppendMessage appends the message of at most limit bytes that text is the
-	// JSON form of to dst. was is the message that text was edited from, whose
+	// WriteText writes the JSON form of message, of at most limit bytes, to to.
+	WriteText(to *jsonval.Buffer, message []byte, limit int64) error
+	// WriteMessage writes the message of at most limit bytes that text is the
+	// JSON form of to to. was is the message that text was edited from, whose
 	// fields without a JSON form it keeps, and nil for a text of its own.
-	AppendMessage(dst, was, text []byte, limit int64) ([]byte, error)
+	WriteMessage(to *jsonval.Buffer, was, text []byte, limit int64) error
 }
 
 // Explained is an error of a Form, a Transcoder or a Transcoding whose Detail the
@@ -269,6 +273,11 @@ type StreamConfig struct {
 	// of the leg that Outbound feeds joins the stream by itself
 	// (LegRun.Join), while no message is on its way through it.
 	Early bool
+	// Scratch opens the stream without a subscriber too, for a protocol whose
+	// messages then pass without being held whole, but take memory while they do, as
+	// a compressed one: the stream reserves that alone (stream.Config.Scratch), and
+	// Stream.Subscribed tells it from one that the messages have to go through.
+	Scratch bool
 }
 
 // Call is one request a Server serves; the request handler implements it

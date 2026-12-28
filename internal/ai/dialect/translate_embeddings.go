@@ -219,7 +219,7 @@ func (e *embeddings) call(to Endpoint, a Attempt, c *Call) (err error) {
 	default:
 	}
 	c.Path, c.Format.API, c.Format.base64 = to.Path(a.Model), to.API, e.base64
-	if c.Body, err = written(nil, a.MaxBody, write); err != nil {
+	if c.Body, err = a.body(write); err != nil {
 		return err
 	}
 	for range e.all() {

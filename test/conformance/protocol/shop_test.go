@@ -146,6 +146,8 @@ const (
 	// minute, and doStep hands the call to the test, which answers it.
 	doFresh = "fresh"
 	doStep  = "step"
+	// doHold answers once the test has ended the wait of the call (visit.end).
+	doHold = "hold"
 )
 
 // failure is the status that doFail, doFailLate and doEnd end a call with: a message
@@ -240,7 +242,7 @@ func (v *visit) say(t testing.TB, m string) {
 	}
 }
 
-// end ends a call of doStep with OK.
+// end ends a call of doStep with OK, and the wait of one of doHold.
 func (v *visit) end() { v.over <- struct{}{} }
 
 // wantGone fails the test unless the call ends from the side of the Node.
@@ -361,12 +363,15 @@ func (s *shop) serve(server string) mockgrpc.Handler {
 		v, n := s.enter(server, c)
 		do := strings.Join(c.Metadata[doHeader], ",")
 		switch {
-		case do == doStep:
+		case do == doStep || do == doHold:
 			select {
 			case <-v.over:
 			case <-s.closing:
+				return nil
 			}
-			return nil
+			if do == doStep {
+				return nil
+			}
 		case do == doBusy && n == 1:
 			return mockgrpc.Status(uint32(codes.Unavailable), "busy")
 		}

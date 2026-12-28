@@ -394,10 +394,10 @@ func newNode(t testing.TB, b bundle) *node {
 		Deps: statestore.Deps{Clock: clk, NodeID: nodeID}, Openers: manager.Openers{Memory: memory.Open},
 	})
 	t.Cleanup(func() { _ = stores.Close(context.Background()) })
-	ups := upstream.NewManager(upstream.Options{Clock: clk, Status: n.rt, Tracer: n.tracer, Rand: least{}, Guard: guard})
+	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nil)
+	ups := upstream.NewManager(upstream.Options{Clock: clk, Status: n.rt, Tracer: n.tracer, Rand: least{}, Guard: guard, Bodies: n.budget})
 	running.Go(func() { _ = ups.Run(ctx) })
 	n.units = admission.NewUnits(admission.DefaultUnits)
-	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nil)
 	exchanges := exchange.NewPool(exchange.Deps{Budget: n.budget, Decoder: tc.cel})
 	exec := executor.New(executor.Deps{Clock: clock.Real(), Tracer: n.tracer, Logger: n.rt.Logger("filter")})
 	n.streams = stream.NewRegistry(clk, rand.NewPCG(3, 4))

@@ -5,6 +5,7 @@ package websocket
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
@@ -126,7 +128,7 @@ func (s *Server) direct(ctx context.Context, c snapshot.Call, r *http.Request, s
 		Fail(ctx, c, err)
 		return
 	}
-	chunks, err := c.Stream(snapshot.StreamConfig{Leg: res.Leg})
+	chunks, err := c.Stream(snapshot.StreamConfig{Leg: res.Leg, Scratch: settings.Compression})
 	if err != nil {
 		up.Dismiss()
 		res.Leg.End(ctx)
@@ -142,8 +144,12 @@ func (s *Server) direct(ctx context.Context, c snapshot.Call, r *http.Request, s
 		return
 	}
 	in, out := &relay{from: client, to: up}, &relay{from: up, to: client}
-	if chunks != nil {
+	switch {
+	case chunks == nil:
+	case chunks.Subscribed():
 		in.half, out.half = chunks.Half(stream.ToUpstream), chunks.Half(stream.ToClient)
+	default:
+		in.scratch, out.scratch = chunks.Half(stream.ToUpstream), chunks.Half(stream.ToClient)
 	}
 	defer func() {
 		c.Messages(in.count, out.count)
@@ -190,30 +196,48 @@ func (s *Server) multiplexed(ctx context.Context, c snapshot.Call, r *http.Reque
 }
 
 // introduce gives the session on p its id and returns its open envelope, of which
-// every byte of memory is reserved in chunks: what an Upstream learns of the client
-// that x is the exchange of, once and nowhere else.
+// every byte of memory is reserved in chunks before it is taken: what an Upstream
+// learns of the client that x is the exchange of, once and nowhere else.
 func (s *Server) introduce(x filter.Exchange, p *seat, chunks *stream.Stream, claims []string) ([]byte, error) {
 	id, err := ulid.New(s.e.clk.Now(), s.e.entropy)
 	if err != nil {
 		return nil, errcode.Wrap(codeFault, err)
 	}
 	p.id = id.String()
-	open, err := openingOf(x, p.id, s.cfg.Route, claims)
+	o, err := introductionOf(x, s.cfg.Route, claims)
+	if err != nil {
+		return nil, errcode.Wrap(codeFault, err)
+	}
+	open, err := o.envelope(p.id, p.c.limit, reserving{chunks})
 	switch {
+	case errors.Is(err, jsonval.ErrOutputTooLarge):
+		return nil, errcode.Wrap(stream.CodeTooLarge, errEnvelopeLimit)
+	case errors.Is(err, filter.ErrBudget):
+		return nil, errcode.Wrap(stream.CodeBudget, err)
 	case err != nil:
 		return nil, errcode.Wrap(codeFault, err)
-	case len(open) > p.c.limit:
-		return nil, errcode.Wrap(stream.CodeTooLarge, errEnvelopeLimit)
-	case !chunks.Reserve(sizeOf(open)):
-		return nil, errcode.Wrap(stream.CodeBudget, filter.ErrBudget)
 	}
 	return open, nil
 }
 
-// openingOf returns the open envelope of the session id on the Route of that name,
-// for the client that x is the exchange of: its Consumer, those of claims that its
-// token has, and the path and query as the request Phases left them.
-func openingOf(x filter.Exchange, id, route string, claims []string) ([]byte, error) {
+// reserving is a stream as the budget of what waits beside its messages.
+type reserving struct{ s *stream.Stream }
+
+// Reserve implements jsonval.Budget.
+func (r reserving) Reserve(n int64) error {
+	if !r.s.Reserve(int(n)) {
+		return filter.ErrBudget
+	}
+	return nil
+}
+
+// Release implements jsonval.Budget.
+func (r reserving) Release(n int64) { r.s.Release(int(n)) }
+
+// introductionOf returns what the Upstream learns of a session on the Route of that
+// name, for the client that x is the exchange of: its Consumer, those of claims that
+// its token has, and the path and query as the request Phases left them.
+func introductionOf(x filter.Exchange, route string, claims []string) (introduction, error) {
 	o := introduction{route: route, path: x.Path()}
 	if m := x.Message(); m != nil {
 		if p := m.Path(); p != "" {
@@ -229,10 +253,10 @@ func openingOf(x filter.Exchange, id, route string, claims []string) ([]byte, er
 		}
 		var err error
 		if o.claims, err = claimsOf(who.Claims, claims); err != nil {
-			return nil, err
+			return introduction{}, err
 		}
 	}
-	return appendOpen(nil, id, o)
+	return o, nil
 }
 
 // claimsOf returns the claims that names has and the token v is of, in the order of

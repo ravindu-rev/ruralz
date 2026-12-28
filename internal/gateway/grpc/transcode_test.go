@@ -508,13 +508,14 @@ func TestTranscodedMemory(t *testing.T) {
 		ahead, behind int64
 		status        int
 	}{
-		{"a request without room for its message", http.MethodPost, "/v1/items", `{"name":"` + name + `"}`, 3, -1, 503},
-		{"a request with room for both", http.MethodPost, "/v1/items", `{"name":"` + name + `"}`, 4, -1, 200},
+		{"a request without room for its message", http.MethodPost, "/v1/items", `{"name":"` + name + `"}`, 4, -1, 503},
+		{"a request with room for both", http.MethodPost, "/v1/items", `{"name":"` + name + `"}`, 5, -1, 200},
 		{"a request without room for a short message", http.MethodGet, "/v1/items/pen", "", 0, -1, 503},
-		{"a reply without room for its response", http.MethodGet, "/v1/items/pen", "", -1, 4, 503},
+		{"a reply without room for its response", http.MethodGet, "/v1/items/pen", "", -1, 5, 503},
 		{"a reply with room for both", http.MethodGet, "/v1/items/pen", "", -1, 6, 200},
-		{"a status without room for its response", http.MethodDelete, "/v1/items/pen", "", -1, 1, 503},
+		{"a status without room for its response", http.MethodDelete, "/v1/items/pen", "", -1, 2, 503},
 		{"a status with room", http.MethodDelete, "/v1/items/pen", "", -1, 3, 404},
+		{"a status with all the room there is", http.MethodDelete, "/v1/items/pen", "", -1, -1, 404},
 	} {
 		for _, w := range []wire{n.plain(1), n.plain(2), n.secure(3)} {
 			t.Run(tc.name+" over "+w.name, func(t *testing.T) {

@@ -19,18 +19,21 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
-// message is a request, or an answer to it, whose body has the word that a Policy
+// message is a request, or an answer to it, whose texts have the word that a Policy
 // replaces.
 type message struct {
 	name string
-	// request asks for the answer, whose Content-Type is contentType, or is empty for a
-	// message that is a request itself.
-	request, contentType, body string
+	// request asks for the answer, or for something of the same API where the message is
+	// a request itself.
+	request modelcalltest.Request
+	// contentType is that of an answer, and empty for a request.
+	contentType, body string
 }
 
 // messages are requests and answers of some 200 KiB, among them those that take most
 // memory for their length.
-func messages() []message {
+func messages(tb testing.TB) []message {
+	tb.Helper()
 	turn := func(content string) string { return `{"role":"user","content":` + content + `}` }
 	turns := func(all string) string { return `{"model":"chat","messages":[` + all + `]}` }
 	choice := func(content string) string {
@@ -41,22 +44,43 @@ func messages() []message {
 	}
 	const escaped = `a \"secret\"\n`
 	long := strings.Repeat("a secret ", 100)
-	stream := chatStream().request.Body
+	asked, stream, calling := modelcalltest.Request{Body: chat}, chatStream().request, pathed().request
 	var runs strings.Builder
 	for i := range 2000 {
 		runs.WriteString(piece(i%500, "a secret "))
 	}
+	// The strings of the arguments of a call, in pieces that cut the word in two, and
+	// under paths that have it.
+	called := func(entries string) string {
+		return `{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f","partialArgs":[` + entries + `]}}]}]}`
+	}
+	var paths strings.Builder
+	var strewn []string
+	for i := range 500 {
+		path := fmt.Sprintf("$['the secret'][%d]", i)
+		paths.WriteString(strings.Repeat(partial(path, "a")+",", 5))
+		strewn = append(strewn, partial(path, "a sec"), partial(path, "ret"))
+	}
 	return []message{
-		{"a long text", "", "", turns(turn(`"` + strings.Repeat(long, 200) + `"`))},
-		{"a text with escape sequences", "", "", turns(turn(`"` + strings.Repeat(escaped, 14<<10) + `"`))},
-		{"many short messages", "", "", turns(strings.Repeat(turn(`"secret"`)+",", 5000) + turn(`"a"`))},
-		{"many parts", "", "", turns(turn(`[` + strings.Repeat(`{"type":"text","text":"secret"},`, 6000) + `{"type":"text","text":"a"}]`))},
-		{"an answer", chat, "application/json", `{"choices":[` + choice(strings.Repeat(escaped, 14<<10)) + `]}`},
-		{"an answer with many texts", chat, "application/json", `{"choices":[` + strings.Repeat(choice("secret")+",", 3000) + choice("a") + `]}`},
+		{"a long text", asked, "", turns(turn(`"` + strings.Repeat(long, 200) + `"`))},
+		{"a text with escape sequences", asked, "", turns(turn(`"` + strings.Repeat(escaped, 14<<10) + `"`))},
+		{"many short messages", asked, "", turns(strings.Repeat(turn(`"secret"`)+",", 5000) + turn(`"a"`))},
+		{"many parts", asked, "", turns(turn(`[` + strings.Repeat(`{"type":"text","text":"secret"},`, 6000) + `{"type":"text","text":"a"}]`))},
+		{"a string in many pieces", calling, "", called(strings.Repeat(partial("$.a", "a sec")+","+partial("$.a", "ret ")+",", 1500) + partial("$.a", "b"))},
+		{"many strings with paths", calling, "", called(paths.String() + partial("$.a", "b"))},
+		{"an answer", asked, "application/json", `{"choices":[` + choice(strings.Repeat(escaped, 14<<10)) + `]}`},
+		{"an answer with many texts", asked, "application/json", `{"choices":[` + strings.Repeat(choice("secret")+",", 3000) + choice("a") + `]}`},
+		{
+			"an answer in a list of pieces", asked, "application/json",
+			`{"choices":[{"index":0,"message":{"role":"assistant","content":[` +
+				strings.Repeat(`{"type":"text","text":"some more of a sec"},{"type":"text","text":"ret, and so on "},`, 2000) + `{"type":"text","text":"b"}]}}]}`,
+		},
 		{"a stream of one run", stream, sse, strings.Repeat(piece(0, long), 200) + "data: [DONE]\n\n"},
 		{"a stream of one event", stream, sse, piece(0, strings.Repeat(long, 200)) + "data: [DONE]\n\n"},
+		{"a stream of one event with many texts", stream, sse, `data: {"choices":[],"added":[` + strings.Repeat(`"secret",`, 10_000) + "1]}\n\ndata: [DONE]\n\n"},
 		{"a stream with escape sequences", stream, sse, strings.Repeat(piece(0, strings.Repeat(escaped, 80)), 200)},
 		{"a stream of many runs", stream, sse, runs.String()},
+		{"a stream of strings with paths", calling, sse, pathed(strewn...).body(tb)},
 		{"a stream with texts that are no pieces", stream, sse, strings.Repeat(`data: {"choices":[],"added":["`+escaped+`",`+strings.Repeat(" ", 1<<10)+"\ndata: 1]}\n\n", 150)},
 	}
 }
@@ -64,12 +88,8 @@ func messages() []message {
 // exchange returns the Exchange with the message, all of whose body is on the budget.
 func (m message) exchange(tb testing.TB, body string) *modelcalltest.Exchange {
 	tb.Helper()
-	request := m.request
-	if request == "" {
-		request = chat
-	}
-	x := modelcalltest.New(tb, modelcalltest.Request{Body: request})
-	if m.request != "" {
+	x := modelcalltest.New(tb, m.request)
+	if m.contentType != "" {
 		x.Answer(m.contentType, "")
 	}
 	if err := x.Msg.SetBody(tb.Context(), []byte(body)); err != nil {
@@ -81,7 +101,7 @@ func (m message) exchange(tb testing.TB, body string) *modelcalltest.Exchange {
 // read returns the texts of the message, as a Policy asks for them.
 func (m message) read(tb testing.TB, x *modelcalltest.Exchange) (*modelcall.Texts, error) {
 	tb.Helper()
-	if m.request == "" {
+	if m.contentType == "" {
 		r, err := x.Call.Request(tb.Context(), x)
 		if err != nil {
 			return nil, err
@@ -96,15 +116,15 @@ func (m message) read(tb testing.TB, x *modelcalltest.Exchange) (*modelcall.Text
 }
 
 // police gives every text with the word another content, with memory from the budget
-// for it, as a Policy does. Without room for one it gives up, and left is then the
-// most that the list of the changes before that one takes.
-func (m message) police(tb testing.TB, x *modelcalltest.Exchange) (left int64, err error) {
+// for it, as a Policy does. Without room for one it gives up.
+func (m message) police(tb testing.TB, x *modelcalltest.Exchange) error {
 	tb.Helper()
 	texts, err := m.read(tb, x)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	changes, made := 0, int64(0)
+	defer texts.Drop()
+	made := int64(0)
 	defer func() { x.Release(made) }()
 	for text := range texts.All() {
 		if !bytes.Contains(text.Bytes(), []byte("secret")) {
@@ -112,18 +132,17 @@ func (m message) police(tb testing.TB, x *modelcalltest.Exchange) (left int64, e
 		}
 		n := jsonval.AllocSize(int64(len(text.Bytes())), false)
 		if err := x.Reserve(n); err != nil {
-			return max(int64(changes)*2*32*5/4, 8*32), err
+			return err
 		}
 		made += n
 		text.Set(bytes.ReplaceAll(text.Bytes(), []byte("secret"), []byte("[X]")))
-		changes++
 	}
-	return 0, texts.Apply(tb.Context(), x)
+	return texts.Apply(tb.Context(), x)
 }
 
-// changed checks that every word of the message is replaced, in what somebody reads who
-// puts the pieces of a stream together.
-func (m message) changed(tb testing.TB, x *modelcalltest.Exchange) {
+// all returns what somebody reads of the message who puts the pieces of each text
+// together.
+func (m message) all(tb testing.TB, x *modelcalltest.Exchange) []byte {
 	tb.Helper()
 	texts, err := m.read(tb, x)
 	if err != nil {
@@ -133,8 +152,15 @@ func (m message) changed(tb testing.TB, x *modelcalltest.Exchange) {
 	for text := range texts.All() {
 		all.Write(text.Bytes())
 	}
-	if n, want := bytes.Count(all.Bytes(), []byte("[X]")), strings.Count(m.body, "secret"); n != want || bytes.Contains(all.Bytes(), []byte("secret")) {
-		tb.Errorf("%d words are replaced, want %d, in %.200q", n, want, all.Bytes())
+	return all.Bytes()
+}
+
+// changed checks that every word of the message is replaced.
+func (m message) changed(tb testing.TB, x *modelcalltest.Exchange) {
+	tb.Helper()
+	all, want := m.all(tb, x), bytes.Count(m.all(tb, m.exchange(tb, m.body)), []byte("secret"))
+	if n := bytes.Count(all, []byte("[X]")); n != want || want == 0 || bytes.Contains(all, []byte("secret")) {
+		tb.Errorf("%d words are replaced, want %d, in %.200q", n, want, all)
 	}
 }
 
@@ -147,17 +173,17 @@ func TestMessageMemory(t *testing.T) {
 		t.Skip("small allocations take more under the race detector")
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	for _, m := range messages() {
+	for _, m := range messages(t) {
 		t.Run(m.name, func(t *testing.T) {
 			x := m.exchange(t, m.body)
 			// What is there counts as reserved: what goes of it is below nothing.
 			x.Budget.Reserved, x.Budget.Heap = 0, allocs.Watch()
 			// The second Policy reads what the first one has made.
 			for range 2 {
-				if _, err := m.police(t, x); err != nil {
+				if err := m.police(t, x); err != nil {
 					t.Fatal(err)
 				}
-				x.Budget.Heap.Compare(x.Budget.Reserved)
+				x.Budget.Heap.Measure(x.Budget.Reserved)
 			}
 			if over := x.Budget.Heap.Over; over > 4<<10 {
 				t.Errorf("the heap is %d bytes above what is reserved", over)
@@ -169,19 +195,19 @@ func TestMessageMemory(t *testing.T) {
 
 // TestMessageWithoutMemory: wherever the budget has no room, the error is that of the
 // budget, the body is as it was, and nothing more stays reserved than for a message
-// that nobody has changed, but for the list of changes that a Policy has not applied.
+// that nobody has changed.
 func TestMessageWithoutMemory(t *testing.T) {
-	for _, m := range messages() {
+	for _, m := range messages(t) {
 		t.Run(m.name, func(t *testing.T) {
 			whole := m.exchange(t, m.body)
 			whole.Budget.Calls = 0
-			if _, err := m.police(t, whole); err != nil {
+			if err := m.police(t, whole); err != nil {
 				t.Fatal(err)
 			}
 			for after := 1; after < whole.Budget.Calls; after += 1 + after/8 {
 				x := m.exchange(t, m.body)
 				x.Budget.Calls, x.Budget.After = 0, after
-				left, err := m.police(t, x)
+				err := m.police(t, x)
 				x.Budget.After = 0
 				if err == nil {
 					// What was refused in the end was more room than the body needs.
@@ -200,8 +226,8 @@ func TestMessageWithoutMemory(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if more := x.Budget.Reserved - same.Budget.Reserved; more < 0 || more > left {
-					t.Errorf("with %d grants of memory %d bytes stay reserved, want %d and %d for changes at most", after, x.Budget.Reserved, same.Budget.Reserved, left)
+				if x.Budget.Reserved != same.Budget.Reserved {
+					t.Errorf("with %d grants of memory %d bytes stay reserved, want %d", after, x.Budget.Reserved, same.Budget.Reserved)
 				}
 			}
 		})
@@ -217,10 +243,10 @@ func TestLetGo(t *testing.T) {
 		t.Skip("small allocations take more under the race detector")
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	for _, m := range messages() {
+	for _, m := range messages(t) {
 		t.Run(m.name, func(t *testing.T) {
 			x := m.exchange(t, m.body)
-			answer := m.request != ""
+			answer := m.contentType != ""
 			x.Calls.LetGo(x, false)
 			x.Calls.LetGo(x, true)
 			nothing := x.Budget.Reserved
@@ -239,7 +265,7 @@ func TestLetGo(t *testing.T) {
 					t.Errorf("%d bytes are reserved after the other body has gone, want %d", more, kept)
 				}
 				x.Calls.LetGo(x, answer)
-				if heap.Compare(0); x.Budget.Reserved != nothing || heap.Over > 2<<10 {
+				if heap.Measure(0); x.Budget.Reserved != nothing || heap.Over > 2<<10 {
 					t.Errorf("%d bytes stay reserved, and %d in use, of what the body read as", x.Budget.Reserved-nothing, heap.Over)
 				}
 			}
@@ -295,7 +321,7 @@ func TestChunkMemory(t *testing.T) {
 	})
 	end := handler(func(_ context.Context, x2 filter.Exchange) filter.Result {
 		// The bytes of the event itself are those of the source of the stream.
-		x.Budget.Heap.Compare(x.Budget.Reserved - before + int64(cap(x2.Chunk().Data())))
+		x.Budget.Heap.Measure(x.Budget.Reserved - before + int64(cap(x2.Chunk().Data())))
 		if over := x.Budget.Heap.Over; over > 2<<10 {
 			t.Errorf("the heap is %d bytes above what is reserved in event %d", over, measured)
 		}
@@ -312,5 +338,109 @@ func TestChunkMemory(t *testing.T) {
 	}
 	if x.Budget.Reserved != before {
 		t.Errorf("%d bytes stay reserved behind the stream, want %d", x.Budget.Reserved, before)
+	}
+}
+
+// TestPathsTakeMemory: the runs that end with an event, their paths, and what the
+// Policies have made of these before a Plugin has written the event anew, take no more
+// memory than is reserved for them.
+func TestPathsTakeMemory(t *testing.T) {
+	if modelcall.RaceEnabled {
+		t.Skip("small allocations take more under the race detector")
+	}
+	const strs = 500
+	var starts, ends []string
+	for i := range strs {
+		entry := partial(fmt.Sprintf(`$['the secret \u00e9'][%d]`, i), "a")
+		starts, ends = append(starts, entry), append(ends, strings.Replace(entry, `,"willContinue":true`, "", 1))
+	}
+	s := pathed(strings.Join(starts, ","), strings.Join(ends, ","), strings.Join(starts, ","))
+	x := modelcalltest.New(t, s.request)
+	most := int64(0)
+	measured := handler(func(_ context.Context, y filter.Exchange) filter.Result {
+		// The source of the stream reads what a Plugin has written, with memory of its own.
+		y.Chunk().Value()
+		asked := int64(0)
+		x.Budget.Full = func(n int64) bool {
+			asked += n
+			return false
+		}
+		var err error
+		took := int64(allocs.Bytes(func() { _, err = modelcall.ChunkOf(y) })) //nolint:gosec // a test allocates less than MaxInt64 bytes
+		if x.Budget.Full = nil; err != nil {
+			return filter.Undecided("RZ-AI-014", err)
+		}
+		if took > asked+1<<10 || asked > 2*took+4<<10 {
+			t.Errorf("the chunk takes %d bytes, and %d are reserved", took, asked)
+		}
+		most = max(most, took)
+		return filter.Next()
+	})
+	spaced := rewriting(func(data []byte) []byte { return bytes.ReplaceAll(data, []byte(`"parts":[`), []byte(`"parts": [`)) })
+	out := x.Stream(t.Context(), t, sse, s.body(t), measured, renaming("secret", "[X]"), measured, spaced, measured, measured)
+	if out.Undecided != nil {
+		t.Fatalf("a Policy cannot decide: %v", out.Undecided.Err)
+	}
+	if all := strings.Join(out.Sent, ""); strings.Contains(all, "secret") || strings.Count(all, "[X]") != 3*strs {
+		t.Errorf("the client gets %.500q", all)
+	}
+	if most < strs*int64(len("$['the [X]'][100]")) {
+		t.Errorf("no chunk takes more than %d bytes for %d paths", most, strs)
+	}
+	if held := x.Budget.Reserved; held != kept(t, x) {
+		t.Errorf("%d bytes stay reserved, want the %d of the request", held, kept(t, x))
+	}
+}
+
+// TestEscapedEventTakesMemory: what the longest text of an event with escape sequences
+// reads as is reserved before a Policy reads it, once for all Policies, and goes back
+// with the event. Without room for it no Policy gets the event.
+func TestEscapedEventTakesMemory(t *testing.T) {
+	const escaped = `a \"word\"\n`
+	event := func(n int) string {
+		return `data: {"choices":[{"index":0,"delta":{"content":"` + strings.Repeat(escaped, n) + `"}}]}` + "\n\n"
+	}
+	body := event(10_000) + event(3) + event(5000) + "data: [DONE]\n\n"
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+
+	x := modelcalltest.New(t, chatStream().request)
+	before, seen := x.Budget.Reserved, []int64(nil)
+	reads := handler(func(_ context.Context, y filter.Exchange) filter.Result {
+		c, err := modelcall.ChunkOf(y)
+		if err != nil {
+			return filter.Undecided("RZ-AI-014", err)
+		}
+		if held := x.Budget.Reserved - before; len(seen) == 0 || seen[len(seen)-1] != held {
+			seen = append(seen, held)
+		}
+		var most int
+		took := int64(allocs.Bytes(func() { //nolint:gosec // a test allocates less than MaxInt64 bytes
+			for text := range c.Texts().All() {
+				most = max(most, len(text.Bytes()))
+			}
+		}))
+		if held := x.Budget.Reserved - before; took > held+2<<10 && !modelcall.RaceEnabled {
+			t.Errorf("a text of %d bytes takes %d to read, and %d are reserved", most, took, held)
+		}
+		return filter.Next()
+	})
+	if out := x.Stream(t.Context(), t, sse, body, reads, reads); out.Undecided != nil {
+		t.Fatalf("a Policy cannot read an event: %v", out.Undecided.Err)
+	}
+	long := int64(10_000 * len(escaped))
+	if len(seen) < 3 || seen[0] < long || seen[1] != 0 || seen[2] < long/2 || seen[2] >= long {
+		t.Errorf("%d bytes are reserved for the events, want %d for the first, none for the second and half for the third", seen, long)
+	}
+	if x.Budget.Reserved != before {
+		t.Errorf("%d bytes stay reserved behind the stream", x.Budget.Reserved-before)
+	}
+
+	x = modelcalltest.New(t, chatStream().request)
+	x.Budget.Exhausted = true
+	if out := x.Stream(t.Context(), t, sse, body, reads); out.Undecided == nil || !errors.Is(out.Undecided.Err, filter.ErrBudget) {
+		t.Errorf("without memory the Policy gets %+v, want %v", out.Undecided, filter.ErrBudget)
+	}
+	if x.Budget.Reserved != before {
+		t.Errorf("%d bytes stay reserved without memory", x.Budget.Reserved-before)
 	}
 }

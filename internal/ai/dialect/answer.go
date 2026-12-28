@@ -245,8 +245,15 @@ type Event struct {
 }
 
 // Cost returns the memory that the event holds beside its frame, in bytes, for a
-// caller that keeps it.
-func (e *Event) Cost() int64 { return taken(eventSize) + e.cost }
+// caller that keeps it: with the event of the provider that Output reads, but not the
+// frame of that, where a Translator has made this one of it.
+func (e *Event) Cost() int64 {
+	cost := taken(eventSize) + e.cost
+	if e.output != nil && e.output != e {
+		cost += e.output.Cost()
+	}
+	return cost
+}
 
 // Name returns the event that an SSE frame or an AWS message names.
 func (e *Event) Name() string { return e.framed.name }
@@ -505,7 +512,7 @@ const (
 // bytes, beside that of its AnswerOptions, for a caller that reserves it: a few
 // KiB for most streams, and less than 2 MiB for any.
 func (r *Reader) Kept() int64 {
-	return readerBytes + r.index.Kept() + 8*int64(cap(r.known)) +
+	return readerBytes + r.index.Kept() + 8*int64(cap(r.known)) + r.tagger.kept() +
 		int64(r.most.entries)*entryBytes + int64(r.most.runs)*runBytes + int64(r.most.ended)*endedBytes
 }
 
@@ -515,7 +522,7 @@ func (r *Reader) next(frame []byte, b *budget) (*Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Event{framed: f, Content: Content{Body: f.payload}, api: r.format.API}
+	e := &Event{framed: f, Content: Content{Body: f.payload}, api: r.format.API, cost: b.cost}
 	e.output, r.before = e, r.flow
 	switch {
 	case f.failure:
@@ -526,6 +533,7 @@ func (r *Reader) next(frame []byte, b *budget) (*Event, error) {
 		// the final ones too.
 		r.Ended, r.final = true, r.final || r.report.any()
 		err = r.endRuns(e, all, b)
+		e.cost = b.cost
 	default:
 		err = r.document(e, f.payload, b)
 		if errors.Is(err, ErrMalformed) && r.framing == FramingSSE && f.name == errorEvent {
@@ -700,53 +708,25 @@ func (a *answer) payload() {
 // index is of a copy then, which has another character of the same length
 // in its place, and the client gets the bytes as they came.
 //
-// The index is not on the budget b, but no larger than what that has left, and
-// the Memory of b has it before it is taken. The copy is on the budget.
+// The index is that of budget.indexing. The copy is on the budget.
 func openText(x *jsonval.Index, text []byte, b *budget) ([]byte, error) {
-	if err := b.index(text); err != nil {
-		return nil, err
-	}
-	o := jsonval.IndexOptions{MaxDepth: jsonval.MaxDepthLimit, MaxCost: b.left(), AllowDuplicateNames: true}
-	err := x.Reset(text, o)
+	o := jsonval.IndexOptions{MaxDepth: jsonval.MaxDepthLimit, AllowDuplicateNames: true}
+	err := x.Reset(text, b.indexing(o))
 	if errors.Is(err, jsonval.ErrInvalidUTF8) || errors.Is(err, jsonval.ErrSurrogate) {
-		if err = b.take(taken(int64(len(text)))); err == nil {
-			err = b.index(text)
-		}
-		if err != nil {
+		if err = b.take(taken(int64(len(text)))); err != nil {
 			return nil, err
 		}
-		text, o.MaxCost = repair(text), b.left()
-		err = x.Reset(text, o)
+		text = repair(text)
+		err = x.Reset(text, b.indexing(o))
 	}
 	switch {
 	case err == nil:
 		return text, nil
-	case errors.Is(err, jsonval.ErrTooLarge):
+	case spent(err):
 		return nil, err
 	default:
 		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
-}
-
-// index has the Memory cover the index of text, which nobody has read yet: an
-// entry for each byte that stands in front of a value or a name at most, and for
-// the text itself. Such a byte may be one of a string. An Index has room for a few
-// hundred at first.
-func (b *budget) index(text []byte) error {
-	if b.memory == nil {
-		return nil
-	}
-	n := int64(1)
-	for _, c := range text {
-		if c == ',' || c == ':' || c == '{' || c == '[' {
-			n++
-		}
-	}
-	n = taken(max(n, 256) * jsonval.IndexEntryBytes)
-	if b.max > 0 {
-		n = min(n, b.left())
-	}
-	return b.reserve(n)
 }
 
 // repair returns text with every byte that is no UTF-8 and every escape of

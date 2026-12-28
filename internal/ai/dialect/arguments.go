@@ -46,13 +46,13 @@ const (
 // says that the first replacement goes on from the one that the piece before has
 // ended with, so it shows only where that one has not.
 //
-// maxCost bounds the memory that this takes, the result included. After an error
-// a is where it was.
-func (a *Arguments) Redact(piece []byte, rs []Replacement, more bool, maxCost int64) ([]byte, error) {
+// maxCost bounds the memory that this takes, the result included, and m, which may
+// be nil, reserves that as it goes. After an error a is where it was.
+func (a *Arguments) Redact(piece []byte, rs []Replacement, more bool, maxCost int64, m Memory) ([]byte, error) {
 	if len(piece) == 0 {
 		return piece, nil
 	}
-	d := redaction{budget: &budget{max: maxCost}}
+	d := redaction{budget: &budget{max: maxCost, memory: m}}
 	out, shown := piece, false
 	if len(rs) > 0 {
 		ranges, err := d.placed(piece, rs)

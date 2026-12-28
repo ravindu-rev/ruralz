@@ -9,13 +9,13 @@ import (
 	"net/http"
 	"slices"
 
-	"connectrpc.com/connect"
-
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/field"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/protocol"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // ending is how a call ends that has no answer yet.
@@ -23,8 +23,9 @@ type ending struct {
 	st field.Status
 	// message is the one message of the answer, when has tells that there is one:
 	// a stream may end with OK and without any.
-	message []byte
-	has     bool
+	// zipped tells that the message is compressed.
+	message     []byte
+	has, zipped bool
 	// trailer is the metadata behind the message, and late tells that response
 	// headers of the Upstream go ahead of the status.
 	trailer http.Header
@@ -73,12 +74,12 @@ func (v *served) conclude(ctx context.Context, r snapshot.Reply, e ending) {
 		v.c.Answer(ctx)
 		return
 	}
-	if e.has {
-		n := v.t.copies() * int64(len(e.message))
-		if err := v.c.Exchange().Reserve(n); err != nil {
+	if e.has && len(e.message) >= compressFrom && v.t.zips() {
+		zipped, _, err := body.Build(v.c.Exchange(), len(e.message)/4, func(to *jsonval.Buffer) error { return v.s.lib.deflate(to, e.message) })
+		if err != nil {
 			e = v.replace(&r, codeBudget, "")
 		} else {
-			defer v.c.Exchange().Release(n)
+			e.message, e.zipped = zipped, true
 		}
 	}
 	w := v.commit(&r, &e)
@@ -86,12 +87,12 @@ func (v *served) conclude(ctx context.Context, r snapshot.Reply, e ending) {
 		v.deny(ctx, w, &e)
 		return
 	}
-	v.s.lib.write(ctx, w, v.t, &answer{message: e.message, trailer: e.trailer, stream: func(out *connect.ServerStream[frame]) error {
-		maps.Copy(out.ResponseTrailer(), e.trailer)
+	v.s.lib.write(ctx, w, v.t, &answer{message: e.message, zipped: e.zipped, trailer: e.trailer, stream: func(out *outlet) error {
+		maps.Copy(out.trailer(), e.trailer)
 		if !e.has {
 			return nil
 		}
-		return out.Send(&frame{e.message})
+		return out.only(e.message, e.zipped)
 	}})
 }
 
@@ -120,8 +121,8 @@ func (v *served) deny(ctx context.Context, w http.ResponseWriter, e *ending) {
 	if e.late && v.t.call.Protocol == protocol.Web {
 		// The status of an answer without a body stands in the header section,
 		// where a client takes all there is for the metadata behind the messages.
-		v.s.lib.write(ctx, w, v.t, &answer{stream: func(out *connect.ServerStream[frame]) error {
-			if err := out.Send(nil); err != nil {
+		v.s.lib.write(ctx, w, v.t, &answer{stream: func(out *outlet) error {
+			if err := out.open(); err != nil {
 				return err
 			}
 			return protocol.Error(&e.st, e.trailer)
@@ -181,9 +182,10 @@ func (v *served) made(r *snapshot.Reply) ending {
 		return ending{has: true}
 	}
 	x, limit := v.c.Exchange(), v.s.limits.MaxResponseBodyBytes
-	msg, err := messageOf(x, v.m.reply, r.Body, limit)
+	msg, held, err := messageOf(x, v.m.reply, r.Body, limit)
 	if err == nil && v.json() {
-		msg, err = textOf(x, v.m.reply, msg, limit)
+		msg, _, err = textOf(x, v.m.reply, msg, limit)
+		x.Release(held)
 	}
 	if err != nil {
 		no := v.s.lib.undecided(err)

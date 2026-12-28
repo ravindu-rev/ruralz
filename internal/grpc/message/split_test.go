@@ -300,7 +300,7 @@ func TestPathOfARequest(t *testing.T) {
 					want.Query, want.Body, want.HasBody = []byte(tt.rest), []byte(tt.fieldBody), true
 				}
 				shape := newShape(t, s, tt.typ, tt.paths, body)
-				got, err := s.codec.Split(shape, tt.data, noLimit)
+				got, err := split(t, s.codec, shape, tt.data, noLimit)
 				switch {
 				case tt.want != "":
 					checkError(t, err, message.NoRequest, tt.want)
@@ -322,7 +322,7 @@ func TestPathOfARequest(t *testing.T) {
 // binds, or nil when the message lacks one of them.
 func pathValues(tb testing.TB, s *schema, shape *message.Shape, data []byte) []string {
 	tb.Helper()
-	values, err := s.codec.PathValues(shape, data, noLimit, noLimit)
+	values, err := boundValues(tb, s.codec, shape, data, noLimit, noLimit)
 	if err != nil {
 		tb.Fatalf("PathValues(%x) = %v", data, err)
 	}
@@ -364,7 +364,7 @@ func TestPathValuesThatAreTooLong(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			data := cat(data(14, strings.Repeat("a", tt.text)), data(15, strings.Repeat("\x00", tt.bytes)), varint(3, 7))
-			got, err := s.codec.PathValues(shape, data, tt.longest, 64)
+			got, err := boundValues(t, s.codec, shape, data, tt.longest, 64)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -379,11 +379,11 @@ func TestPathValuesThatAreTooLong(t *testing.T) {
 		})
 	}
 	t.Run("no message", func(t *testing.T) {
-		_, err := s.codec.PathValues(shape, []byte{0x08}, 8, 64)
+		_, err := boundValues(t, s.codec, shape, []byte{0x08}, 8, 64)
 		checkError(t, err, message.NotMessage, "the message ends inside a record at byte 0")
 	})
 	t.Run("a shape without a path", func(t *testing.T) {
-		if got, err := s.codec.PathValues(newShape(t, s, "t.Scalars", nil, "*"), data(14, "a"), 8, 64); err != nil || len(got) > 0 {
+		if got, err := boundValues(t, s.codec, newShape(t, s, "t.Scalars", nil, "*"), data(14, "a"), 8, 64); err != nil || len(got) > 0 {
 			t.Errorf("PathValues() = %+v, %v, want nothing", got, err)
 		}
 	})
@@ -449,7 +449,7 @@ func TestHTTPBodyInARequest(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := s.codec.Split(newShape(t, s, tt.typ, tt.paths, tt.body), tt.data, noLimit)
+			got, err := split(t, s.codec, newShape(t, s, tt.typ, tt.paths, tt.body), tt.data, noLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -478,16 +478,16 @@ func TestRawBody(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m := s.message(t, tt.typ)
-			contentType, body, err := s.codec.RawBody(m, m.ByName(tt.field), tt.data, noLimit)
+			contentType, body, err := rawBody(t, s.codec, m, m.ByName(tt.field), tt.data, noLimit)
 			if err != nil || contentType != tt.contentType || string(body) != tt.body {
 				t.Errorf("RawBody() = %q, %q, %v, want %q, %q", contentType, body, err, tt.contentType, tt.body)
 			}
 		})
 	}
 	known := s.message(t, "t.Known")
-	_, _, err := s.codec.RawBody(known, known.ByName("body"), embed(19, data(1, "a/b\n")), noLimit)
+	_, _, err := rawBody(t, s.codec, known, known.ByName("body"), embed(19, data(1, "a/b\n")), noLimit)
 	checkError(t, err, message.NoJSON, `field "body.content_type" is no value that a header field can have at byte 5`)
-	_, _, err = s.codec.RawBody(known, known.ByName("body"), embed(19, []byte{0x0a}), noLimit)
+	_, _, err = rawBody(t, s.codec, known, known.ByName("body"), embed(19, []byte{0x0a}), noLimit)
 	checkError(t, err, message.NotMessage, `field "body" ends inside a record at byte 3`)
 }
 
@@ -535,7 +535,7 @@ func TestRequestOfAMessage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := s.codec.Split(newShape(t, s, tt.typ, nil, tt.body), tt.data, noLimit)
+			got, err := split(t, s.codec, newShape(t, s, tt.typ, nil, tt.body), tt.data, noLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -574,7 +574,7 @@ func TestMessageWithoutARequest(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := s.codec.Split(newShape(t, s, tt.typ, tt.paths, tt.body), tt.data, noLimit)
+			_, err := split(t, s.codec, newShape(t, s, tt.typ, tt.paths, tt.body), tt.data, noLimit)
 			checkError(t, err, tt.kind, tt.want)
 		})
 	}
@@ -610,12 +610,12 @@ func TestLimitOfTheParts(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			shape := newShape(t, s, tt.typ, tt.paths, tt.body)
-			parts, err := s.codec.Split(shape, tt.data, noLimit)
+			parts, err := split(t, s.codec, shape, tt.data, noLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
 			n := len(strings.Join(parts.Values, "")) + len(parts.Query) + len(parts.Body) + len(parts.ContentType)
-			if _, err := s.codec.Split(shape, tt.data, n); err != nil {
+			if _, err := split(t, s.codec, shape, tt.data, n); err != nil {
 				t.Errorf("with a limit of %d bytes: %v", n, err)
 			}
 			if n == 1 {
@@ -623,7 +623,7 @@ func TestLimitOfTheParts(t *testing.T) {
 				return
 			}
 			var e *message.Error
-			if _, err := s.codec.Split(shape, tt.data, n-1); !errors.As(err, &e) || e.Kind != message.TooLarge {
+			if _, err := split(t, s.codec, shape, tt.data, n-1); !errors.As(err, &e) || e.Kind != message.TooLarge {
 				t.Errorf("with a limit of %d bytes: %v, want an error that it is too large", n-1, err)
 			}
 		})
@@ -657,14 +657,14 @@ func TestLongestQuery(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			shape := newShape(t, s, tt.typ, nil, "")
-			parts, err := s.codec.Split(shape, tt.data(0), noLimit)
+			parts, err := split(t, s.codec, shape, tt.data(0), noLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(parts.Query) != message.MaxQuery {
 				t.Errorf("the query has %d bytes, want %d", len(parts.Query), message.MaxQuery)
 			}
-			_, err = s.codec.Split(shape, tt.data(1), noLimit)
+			_, err = split(t, s.codec, shape, tt.data(1), noLimit)
 			checkError(t, err, message.NoRequest, tt.want)
 		})
 	}
@@ -715,7 +715,7 @@ func TestPathsInAnyOrder(t *testing.T) {
 			names, want = append(names, rest[i].name), append(want, rest[i].want)
 			rest = slices.Delete(rest, i, i+1)
 		}
-		got, err := s.codec.PathValues(newShape(t, s, "t.M", names, ""), content, 16, noLimit)
+		got, err := boundValues(t, s.codec, newShape(t, s, "t.M", names, ""), content, 16, noLimit)
 		if err != nil || !slices.Equal(got, want) {
 			t.Errorf("PathValues() of the paths %q = %+v, %v, want %+v", names, got, err, want)
 		}
@@ -738,7 +738,7 @@ func TestManyPathValues(t *testing.T) {
 	s := &schema{set: set, codec: message.NewCodec(set)}
 	shape := newShape(t, s, "t.M", names, "")
 	content := cat(data(1, "one"), data(n, "last"))
-	values, err := s.codec.PathValues(shape, content, 16, noLimit)
+	values, err := boundValues(t, s.codec, shape, content, 16, noLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -756,11 +756,11 @@ func TestManyPathValues(t *testing.T) {
 	}
 	for name, read := range map[string]func() error{
 		"PathValues": func() error {
-			_, err := s.codec.PathValues(shape, nil, 16, 1000)
+			_, err := boundValues(t, s.codec, shape, nil, 16, 1000)
 			return err
 		},
 		"Split": func() error {
-			_, err := s.codec.Split(shape, nil, 1000)
+			_, err := split(t, s.codec, shape, nil, 1000)
 			return err
 		},
 	} {

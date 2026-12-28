@@ -57,12 +57,12 @@ type account struct {
 	// lent is how many of all these bytes somebody reads who may still do so
 	// once the stream is closed.
 	lent int64
-	// units are the increments reserved: one or more while the stream is
+	// units are the increments reserved: floor or more while the stream is
 	// open, and no more than held and parked need, so a stream that waits for
 	// bytes keeps none that another stream waits for. A closed one has those
-	// that lent needs.
-	units int64
-	waits [numDirections]waiting
+	// that lent needs. floor is one, or none for a stream of Config.Scratch.
+	units, floor int64
+	waits        [numDirections]waiting
 	// closed is set once, with mu held, and from then on the account
 	// reserves nothing: what a call in progress still gets it returns.
 	closed atomic.Bool
@@ -77,15 +77,20 @@ type waiting struct {
 	covered bool
 }
 
-// open reserves the stream's first increment.
-func (a *account) open(b Budget, s emit.Stripe) error {
-	if b == nil {
+// open reserves the stream's first increment, which one of Config.Scratch goes
+// without.
+func (a *account) open(b Budget, s emit.Stripe, scratch bool) error {
+	switch {
+	case b == nil:
 		return filter.ErrBudget
+	case scratch:
+		a.budget, a.stripe = b, s
+		return nil
 	}
 	if err := b.ReserveStream(Reservation, s); err != nil {
 		return err
 	}
-	a.budget, a.stripe, a.units = b, s, 1
+	a.budget, a.stripe, a.units, a.floor = b, s, 1, 1
 	return nil
 }
 
@@ -207,7 +212,7 @@ func (a *account) take(d Direction, n int64) int64 {
 func (a *account) trim() {
 	need := increments(a.lent)
 	if !a.closed.Load() {
-		need = max(need, increments(a.held[ToClient]+a.held[ToUpstream]+a.parked), 1)
+		need = max(need, increments(a.held[ToClient]+a.held[ToUpstream]+a.parked), a.floor)
 	}
 	if k := a.units - need; k > 0 {
 		a.units = need

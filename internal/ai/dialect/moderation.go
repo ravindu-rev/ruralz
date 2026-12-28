@@ -4,7 +4,6 @@
 package dialect
 
 import (
-	"errors"
 	"fmt"
 	"iter"
 	"net/http"
@@ -31,7 +30,7 @@ func ModerationCall(a Attempt, texts iter.Seq[[]byte]) (*Call, error) {
 		return nil, refuse("", fmt.Sprintf("a provider of the dialect %s has no moderation", d))
 	}
 	sent := 0
-	body, err := written(nil, a.MaxBody, func(w *writer) {
+	body, err := a.body(func(w *writer) {
 		sent = 0
 		w.object(func() {
 			w.field("model").string(a.Model)
@@ -45,10 +44,7 @@ func ModerationCall(a Attempt, texts iter.Seq[[]byte]) (*Call, error) {
 			})
 		})
 	})
-	switch {
-	case errors.Is(err, jsonval.ErrTooLarge):
-		return nil, err
-	case err != nil:
+	if err != nil {
 		return nil, refuseEdit(err)
 	}
 	to := Endpoint{Dialect: d, API: APIChat}
@@ -65,14 +61,14 @@ func ModerationCall(a Attempt, texts iter.Seq[[]byte]) (*Call, error) {
 // and whether any category of mistral is true
 // (https://docs.mistral.ai/openapi.yaml). The usage is what the provider says the
 // call has used, if it does. Beside the body it takes no more than maxCost bytes,
-// some 16 for each value of it.
+// some 16 for each value of it, which m reserves first.
 //
-// The error matches jsonval.ErrTooLarge, or ErrMalformed for an answer that does
-// not say it of each text that the call has sent: no text passes that nobody has
-// judged.
-func (f Format) Flagged(body []byte, maxCost int64) (flagged bool, u ai.Usage, state UsageState, err error) {
+// The error is that of m, or matches jsonval.ErrTooLarge, or ErrMalformed for an
+// answer that does not say it of each text that the call has sent: no text passes that
+// nobody has judged.
+func (f Format) Flagged(body []byte, maxCost int64, m Memory) (flagged bool, u ai.Usage, state UsageState, err error) {
 	var x jsonval.Index
-	b := &budget{max: maxCost}
+	b := &budget{max: maxCost, memory: m}
 	if _, err = openText(&x, body, b); err != nil {
 		return false, ai.Usage{}, UsageNone, err
 	}

@@ -77,7 +77,8 @@
 // percent-encoded per RFC 3986 ([AppendQueryEscape]: every byte outside
 // the unreserved set, a space as %20). url.Values is not used because its
 // Encode reorders. A [QueryEdit] is a change of a query string by itself, for a
-// writer that says what it writes and leaves the writing to another.
+// writer that says what it writes and leaves the writing to another. A [QueryText]
+// reads what a name or a value stands for without a copy of it.
 //
 // The package imports nothing outside the standard library.
 package httpfield

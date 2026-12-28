@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -30,19 +31,21 @@ import (
 // with ! has no text.
 type quoted struct{ code string }
 
-func (q quoted) AppendText(dst, message []byte, _ int64) ([]byte, error) {
+func (q quoted) WriteText(to *jsonval.Buffer, message []byte, _ int64) error {
 	if bytes.HasPrefix(message, []byte("!")) {
-		return nil, explained{errcode.Errorf(q.code, "a message without a text"), "it starts with !"}
+		return explained{errcode.Errorf(q.code, "a message without a text"), "it starts with !"}
 	}
-	return strconv.AppendQuote(dst, string(message)), nil
+	to.AppendText(strconv.Quote(string(message)))
+	return to.Err()
 }
 
-func (q quoted) AppendMessage(dst, _, text []byte, _ int64) ([]byte, error) {
+func (q quoted) WriteMessage(to *jsonval.Buffer, _, text []byte, _ int64) error {
 	s, err := strconv.Unquote(string(text))
 	if err != nil {
-		return nil, explained{errcode.Errorf(q.code, "a text without a message"), "it is no string"}
+		return explained{errcode.Errorf(q.code, "a text without a message"), "it is no string"}
 	}
-	return append(dst, s...), nil
+	to.AppendText(s)
+	return to.Err()
 }
 
 // explained is an error that says detail to the client.

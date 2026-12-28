@@ -25,6 +25,12 @@ func TestParseQueryRoundTrip(t *testing.T) {
 		if got := q.String(); got != raw {
 			t.Errorf("ParseQuery(%q).String = %q", raw, got)
 		}
+		if got := q.Len(); got != len(raw) {
+			t.Errorf("ParseQuery(%q).Len = %d", raw, got)
+		}
+	}
+	if q := (Query{}); q.Len() != 0 {
+		t.Errorf("an empty Query has the length %d", q.Len())
 	}
 }
 

@@ -5,14 +5,15 @@ package ai
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/url"
 	"slices"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
+	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -21,10 +22,24 @@ import (
 type own struct {
 	body *body.Buffer
 	// request is what the decoder makes of it, ids what the provider calls the stored
-	// state that it names, and cost what the account holds for it beside its bytes.
-	request *dialect.Request
-	ids     []string
-	cost    int64
+	// state that it names, and cost what the account holds for both beside its bytes, of
+	// which named is for ids alone.
+	request     *dialect.Request
+	ids         []string
+	cost, named int64
+}
+
+// names has whoever reads the answer take over what the account holds for the IDs of a
+// request that a Policy of the Upstream has made, and returns how much that is: the
+// request may go before the answer does.
+func (r *run) names() int64 {
+	o := r.own
+	if o == nil {
+		return 0
+	}
+	n := o.named
+	o.cost, o.named = o.cost-n, 0
+	return n
 }
 
 // prepare makes the call for the attempt whose request the Policies of the Upstream
@@ -67,9 +82,19 @@ func (r *run) replaced(ctx context.Context, q *http.Request) error {
 		return err
 	}
 	r.own.request, r.own.cost = again.Decoded, again.Decoded.Cost()
-	if r.o.Isolated {
-		_, r.own.ids, err = r.env.Keeper.Resolve(r.principal, []string{r.to.Provider.Name}, r.own.request)
+	if !r.o.Isolated {
+		return nil
 	}
+	named := jsonval.ListSize[string](len(r.own.request.StoredIDs))
+	if err = r.memory.Reserve(named); err != nil {
+		return err
+	}
+	r.own.cost += named
+	for _, id := range r.own.request.StoredIDs {
+		named += jsonval.StringSize(int64(len(id.ID)))
+	}
+	r.own.named = named
+	_, r.own.ids, err = r.env.Keeper.Resolve(r.principal, []string{r.to.Provider.Name}, r.own.request)
 	return err
 }
 
@@ -88,28 +113,21 @@ func (r *run) write(request *dialect.Request, ids []string) error {
 		a.PromptCacheKey = r.key
 	default:
 	}
-	cost, most := request.CallCost(), filter.DecodedLimitFactor*r.env.Limits.RequestBody
-	for a.MaxBody = min(2*int64(len(request.Body))+maxHeld, most); ; a.MaxBody = most {
-		if err := r.memory.Reserve(cost + a.MaxBody); err != nil {
-			return err
+	return modelcall.Reserving(&r.memory, func(m dialect.Memory) (kept int64, err error) {
+		if err = m(request.CallCost()); err != nil {
+			return 0, err
 		}
+		a.MaxBody, a.Memory = filter.DecodedLimitFactor*r.env.Limits.RequestBody, m
 		made, err := request.Call(r.shown, a)
-		kept := int64(0)
-		if err == nil && !same(made.Body, request.Body) {
-			kept = int64(len(made.Body))
+		if err != nil {
+			return 0, err
 		}
-		r.memory.Release(cost + a.MaxBody - kept)
-		var over *dialect.SizeError
-		switch {
-		case errors.As(err, &over) && a.MaxBody < most:
-			// Hardly any request needs more than twice its own size.
-		case err != nil:
-			return err
-		default:
-			r.made, r.madeOf, r.payload, r.paid = made, request, newPayload(made.Body), kept
-			return nil
+		if !same(made.Body, request.Body) {
+			kept = jsonval.AllocSize(int64(cap(made.Body)), false)
 		}
-	}
+		r.made, r.madeOf, r.payload, r.paid = made, request, newPayload(made.Body), kept
+		return kept, nil
+	})
 }
 
 // limit returns C, and nil where nothing caps the output.
@@ -120,22 +138,23 @@ func (r *run) limit() *int64 {
 	return nil
 }
 
-// unsend lets go of the call of the last attempt.
+// unsend lets go of the call of the last attempt, before its memory goes back.
 func (r *run) unsend() {
-	if r.payload != nil {
-		r.payload.drop()
-	}
-	r.memory.Release(r.paid)
+	sent, paid := r.payload, r.paid
 	r.made, r.madeOf, r.payload, r.paid = nil, nil, nil, 0
+	if sent != nil {
+		sent.drop()
+	}
+	r.memory.Release(paid)
 }
 
 // drop is unsend for the request of a Policy of the Upstream too.
 func (r *run) drop() {
 	r.unsend()
 	if o := r.own; o != nil {
+		r.own, o.request, o.ids = nil, nil, nil
 		r.memory.Release(o.cost)
 		o.body.Release()
-		r.own = nil
 	}
 }
 

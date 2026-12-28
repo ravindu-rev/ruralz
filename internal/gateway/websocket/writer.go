@@ -89,8 +89,8 @@ func (w *writer) begin(ctx context.Context, text bool) error {
 func (w *writer) finish() { <-w.turn }
 
 // piece writes the next piece of the message whose turn it is, its last one
-// or not. It is what follows the first headerSize bytes of b, at most
-// pieceSize, and the writer may change all of b. A message that is short, or
+// or not. It is what follows the first headerSize bytes of b, a buffer, at most
+// pieceSize, and the writer may change all of it. A message that is short, or
 // whose pieces are not compressed on a hop that can, goes out as it is. piece
 // returns once the connection took it: with a *peerError when it did not, and
 // with errClosing when the hop closes.
@@ -106,12 +106,10 @@ func (w *writer) piece(b []byte, last bool) error {
 	if last {
 		first |= finBit
 	}
-	if !w.zip {
-		return w.data(first, b)
+	if w.zip {
+		b = w.e.deflate(b, w.window, last)
 	}
-	out := w.e.buffer()
-	defer w.e.buffers.Put(out)
-	return w.data(first, w.e.deflate(out.b[:headerSize], b[headerSize:], w.window, last))
+	return w.data(first, b)
 }
 
 // data writes a frame of a message, as frame does, and then the control

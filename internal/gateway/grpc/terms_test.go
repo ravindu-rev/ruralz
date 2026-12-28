@@ -6,6 +6,7 @@ package grpc
 import (
 	"encoding/base64"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -164,26 +165,42 @@ func TestTermsOfGet(t *testing.T) {
 	}
 }
 
-// TestCopies: the memory that an answer takes on its way through connect-go counts
-// one copy of the message, and a second for a client that gets it compressed.
-func TestCopies(t *testing.T) {
+// TestZips: a client gets messages compressed that sends them so, or that says it takes
+// them, and connect-go says so in the header section of each of those answers and of no
+// other.
+func TestZips(t *testing.T) {
+	l := NewLibrary(nil, nil)
 	for _, tc := range []struct {
-		fields []string
-		want   int64
+		// sent and accepted are the fields of the client.
+		sent, accepted []string
+		want           bool
 	}{
-		{nil, 1},
-		{[]string{"Grpc-Accept-Encoding", "gzip"}, 2},
-		{[]string{"Grpc-Accept-Encoding", "br, gzip"}, 2},
-		{[]string{"Grpc-Accept-Encoding", "br", "Grpc-Accept-Encoding", "gzip"}, 2},
-		{[]string{"Grpc-Accept-Encoding", "identity,br"}, 1},
-		{[]string{"Grpc-Accept-Encoding", "xgzip"}, 1},
-		{[]string{"Grpc-Encoding", "gzip"}, 2},
-		{[]string{"Grpc-Encoding", "identity"}, 1},
+		{nil, nil, false},
+		{nil, []string{"gzip"}, true},
+		{nil, []string{"br, gzip"}, true},
+		{nil, []string{"br", "gzip"}, true},
+		{nil, []string{"br gzip"}, true},
+		{nil, []string{"identity,br"}, false},
+		{nil, []string{"xgzip"}, false},
+		{nil, []string{"GZIP"}, false},
+		{[]string{"gzip"}, nil, true},
+		{[]string{"gzip"}, []string{"br"}, true},
+		{[]string{"identity"}, nil, false},
+		{[]string{"identity"}, []string{"gzip"}, true},
 	} {
-		c, r := callOf(t, mediaGRPC, tc.fields...)
-		got, err := termsOf(c, r)
-		if err != nil || got.copies() != tc.want {
-			t.Errorf("a client with %q makes %d copies, %v, want %d", tc.fields, got.copies(), err, tc.want)
+		for _, media := range []string{mediaGRPC, mediaWeb, mediaConnect} {
+			c, r := callOf(t, media)
+			sent, accepted := codings(c.Protocol)
+			r.Header[sent], r.Header[accepted] = tc.sent, tc.accepted
+			got, err := termsOf(c, r)
+			if err != nil || got.zips() != tc.want {
+				t.Errorf("a client with %q and %q: zips() = %t, %v, want %t", tc.sent, tc.accepted, got.zips(), err, tc.want)
+			}
+			w := httptest.NewRecorder()
+			l.write(t.Context(), w, got, &answer{stream: func(out *outlet) error { return out.open() }})
+			if said := w.Header().Get(sent) == gzipCoding; said != tc.want {
+				t.Errorf("a client with %q and %q: the answer in %s says that it is compressed: %t, want %t", tc.sent, tc.accepted, media, said, tc.want)
+			}
 		}
 	}
 }
@@ -229,11 +246,7 @@ func FuzzTermsOf(f *testing.F) {
 			r.Header["Grpc-Timeout"], r.Header["Connect-Timeout-Ms"] = []string{timeout}, []string{timeout}
 			r.Header[sent], r.Header[accepted] = []string{coding}, []string{coding}
 			r.Header["Connect-Protocol-Version"] = []string{version}
-			got, err := termsOf(c, r)
-			check(got, err)
-			if n := got.copies(); n != 1 && n != 2 {
-				t.Errorf("%d copies of a message", n)
-			}
+			check(termsOf(c, r))
 		}
 		r := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/", RawQuery: query}, Header: http.Header{}}
 		c, ok := protocol.Of(r)

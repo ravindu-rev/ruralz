@@ -98,13 +98,13 @@ func TestFlagged(t *testing.T) {
 		{"mistral, a broken one beside one that is true", `{"results":[{"categories":{"pii":true,"law":null}}]}`, mistral, 1, false, ai.Usage{}, UsageNone, ErrMalformed},
 		{"no JSON", `<html>`, openai, 1, false, ai.Usage{}, UsageNone, ErrMalformed},
 	} {
-		flagged, u, state, err := Format{Dialect: c.dialect, API: APIChat, texts: c.texts}.Flagged([]byte(c.body), 1<<20)
+		flagged, u, state, err := Format{Dialect: c.dialect, API: APIChat, texts: c.texts}.Flagged([]byte(c.body), 1<<20, nil)
 		if flagged != c.flagged || u != c.usage || state != c.state || !errors.Is(err, c.err) || (err == nil) != (c.err == nil) {
 			t.Errorf("%s: Flagged = %t, %+v, %d, %v, want %t, %+v, %d, %v", c.name, flagged, u, state, err, c.flagged, c.usage, c.state, c.err)
 		}
 	}
 	large := []byte(`{"results":[` + strings.Repeat(`{"flagged":false},`, 1000) + `{"flagged":false}]}`)
-	if _, _, _, err := (Format{Dialect: openai, API: APIChat, texts: 1001}).Flagged(large, 1<<10); !errors.Is(err, jsonval.ErrTooLarge) {
+	if _, _, _, err := (Format{Dialect: openai, API: APIChat, texts: 1001}).Flagged(large, 1<<10, nil); !errors.Is(err, jsonval.ErrTooLarge) {
 		t.Errorf("an answer over its bound: %v, want %v", err, jsonval.ErrTooLarge)
 	}
 }

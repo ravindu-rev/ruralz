@@ -52,9 +52,16 @@ type Call struct {
 	// left of it goes to the server as grpc-timeout; the zero time sends none.
 	// It ends nothing by itself: the context of the request does.
 	Deadline time.Time
-	// MaxMessage is the most bytes a message of the server may have, counted
-	// without the compression the server may have given it.
+	// MaxMessage is the most bytes a message of the server may have, as the server
+	// sends it, and that of a unary call also without the compression that the server
+	// may have given it.
 	MaxMessage int64
+	// Memory is charged with the messages of the server that do not fit into the window
+	// of a stream, before the server sends them, and with what the message of a unary
+	// call is decompressed to, before it is. nil charges nothing. The bytes go back as
+	// the body of the response is read, and the rest of them once it is closed. A
+	// message without its memory ends the body with the error of Memory.
+	Memory Memory
 	// Headers, when not nil, is called on the goroutine of RoundTrip once the
 	// response headers of a unary call came, with its message still to come.
 	Headers func()
@@ -153,7 +160,14 @@ type call struct {
 	spec     *Call
 	req      *http.Request
 	stream   grpc.ClientStream
-	in       incoming
+	// number is that of the stream on its connection, 0 before there is one.
+	number uint32
+	in     incoming
+	// memory is that of spec, room orders its use, and short is why there was none for a
+	// message.
+	memory Memory
+	room   room
+	short  error
 	// answered is set by the server's trailers: the status is the server's own.
 	answered atomic.Bool
 	// opened is set once the call is a stream of its connection, and ignored when
@@ -276,7 +290,10 @@ func (p *Pool) begin(ctx context.Context, g grant, spec *Call, req *http.Request
 	if t := httptrace.ContextClientTrace(ctx); t != nil && t.GotConn != nil {
 		t.GotConn(httptrace.GotConnInfo{Conn: g.m.c.Conn, Reused: g.reused})
 	}
-	c := &call{p: p, m: g.m, clk: p.o.Clock, deadline: spec.Deadline, spec: spec, req: req}
+	c := &call{p: p, m: g.m, clk: p.o.Clock, deadline: spec.Deadline, spec: spec, req: req, memory: spec.Memory}
+	if c.memory == nil {
+		c.memory = uncounted{}
+	}
 	c.Context, c.cancel = context.WithCancelCause(metadata.NewOutgoingContext(ctx, md))
 	c.in.limit = max(spec.MaxMessage, 0)
 	return c
@@ -286,6 +303,7 @@ func (p *Pool) begin(ctx context.Context, g grant, spec *Call, req *http.Request
 func (c *call) finish() {
 	c.over.Do(func() {
 		c.cancel(nil)
+		c.m.c.forget(c.number)
 		c.p.settle(c.m)
 	})
 }
@@ -300,6 +318,12 @@ func (c *call) open(desc *grpc.StreamDesc, replay int) error {
 	if host == "" {
 		host = c.req.URL.Host
 	}
+	select {
+	case c.m.opening <- struct{}{}:
+	case <-c.Done():
+		return context.Cause(c.Context)
+	}
+	defer func() { <-c.m.opening }()
 	s, err := c.m.cc.NewStream(c, desc, c.req.URL.EscapedPath(),
 		grpc.CallAuthority(host),
 		grpc.MaxCallRecvMsgSize(c.receiveLimit()),
@@ -307,6 +331,7 @@ func (c *call) open(desc *grpc.StreamDesc, replay int) error {
 	if err != nil {
 		return c.fault(err)
 	}
+	c.m.c.join(c)
 	c.stream = s
 	return nil
 }
@@ -328,28 +353,28 @@ func (c *call) unary(msg []byte) (*http.Response, error) {
 	if header != nil && c.spec.Headers != nil {
 		c.spec.Headers()
 	}
-	err := c.stream.RecvMsg(&c.in)
+	err := c.receive()
+	if err == nil && c.in.zipped {
+		err = c.inflate()
+	}
 	if err != nil {
 		return c.refused(header, err)
 	}
-	reply := c.in.data
-	c.in.data = nil
-	switch err := c.stream.RecvMsg(&c.in); {
+	reply := &whole{arrived: c.in.arrived, memory: c.memory}
+	switch err := c.receive(); {
 	case err == nil:
-		reply.Free()
-		c.in.data.Free()
+		c.in.drop(c.memory)
+		_ = reply.Close()
 		return nil, errMany
 	case errors.Is(err, io.EOF):
 	default:
-		reply.Free()
+		_ = reply.Close()
 		return c.refused(header, err)
 	}
 	c.finish()
 	trailer := c.stream.Trailer()
 	resp := c.response(transcode.OK, header)
-	resp.ContentLength = int64(reply.Len())
-	resp.Body = &whole{Reader: reply.Reader()}
-	reply.Free()
+	resp.ContentLength, resp.Body = int64(reply.data.Remaining()), reply
 	resp.Trailer = trailerOf(trailer, &field.Status{})
 	return resp, nil
 }
@@ -361,14 +386,12 @@ func (c *call) refused(header metadata.MD, err error) (*http.Response, error) {
 	if errors.Is(err, io.EOF) {
 		return nil, errNone
 	}
+	if c.short != nil {
+		return c.unread(header, -1, c.short), nil //nolint:nilerr // the body of the response ends with the error.
+	}
 	st := c.status(err)
 	if st == nil && c.tooLarge(err) {
-		// The server answered, and its answer is of no use to the client.
-		c.finish()
-		resp := c.response(transcode.OK, header)
-		resp.ContentLength = c.in.limit + 1
-		resp.Body = &whole{Reader: failing{c.tooLargeError()}}
-		return resp, nil
+		return c.unread(header, c.in.limit+1, c.tooLargeError()), nil
 	}
 	if st == nil {
 		return nil, c.fault(err)
@@ -390,6 +413,15 @@ func (c *call) refused(header metadata.MD, err error) (*http.Response, error) {
 	return resp, nil
 }
 
+// unread is the response of a server that answered with a message of size bytes, -1
+// for an unknown number, which the client cannot have because of err.
+func (c *call) unread(header metadata.MD, size int64, err error) *http.Response {
+	c.finish()
+	resp := c.response(transcode.OK, header)
+	resp.ContentLength, resp.Body = size, failing{err}
+	return resp
+}
+
 // duplex opens the stream for up and returns with the response headers.
 func (c *call) duplex(up Uplink, hk *hooks) (*http.Response, error) {
 	if err := c.open(&grpc.StreamDesc{ServerStreams: true, ClientStreams: true}, 0); err != nil {
@@ -401,7 +433,7 @@ func (c *call) duplex(up Uplink, hk *hooks) (*http.Response, error) {
 	up.Hold()
 	if header == nil {
 		// The stream ended without response headers of its own.
-		if err := c.stream.RecvMsg(&c.in); !errors.Is(err, io.EOF) {
+		if err := c.receive(); !errors.Is(err, io.EOF) {
 			return c.refused(nil, err)
 		}
 		c.finish()
@@ -412,7 +444,7 @@ func (c *call) duplex(up Uplink, hk *hooks) (*http.Response, error) {
 	}
 	resp := c.response(transcode.OK, header)
 	resp.Trailer = http.Header{}
-	resp.Body, resp.ContentLength = &messages{c: c, trailer: resp.Trailer}, -1
+	resp.Body, resp.ContentLength = &messages{c: c, trailer: resp.Trailer, at: prefix}, -1
 	return resp, nil
 }
 
@@ -456,10 +488,9 @@ func (c *call) status(err error) *field.Status {
 	if !c.answered.Load() || c.Err() != nil {
 		return nil
 	}
-	again := c.stream.RecvMsg(&c.in)
+	again := c.receive()
 	if again == nil {
-		c.in.data.Free()
-		c.in.data = nil
+		c.in.drop(c.memory)
 		return nil
 	}
 	st := status.Convert(err)
@@ -490,16 +521,14 @@ func (c *call) fault(err error) error {
 	return fmt.Errorf("transport: %s", st.Message())
 }
 
-// tooLarge reports whether err is that of a message over the limit, as it was
-// sent or once it was decompressed, for which grpc-go has a text each.
+// tooLarge reports whether err is that of a message over the limit, for which
+// grpc-go has a text of its own.
 func (c *call) tooLarge(err error) bool {
 	if c.in.over {
 		return true
 	}
-	st, limit := status.Convert(err), c.receiveLimit()
-	return st.Code() == codes.ResourceExhausted &&
-		(strings.HasSuffix(st.Message(), fmt.Sprintf(" vs. %d)", limit)) ||
-			strings.HasSuffix(st.Message(), fmt.Sprintf(" after decompression larger than max %d", limit)))
+	st := status.Convert(err)
+	return st.Code() == codes.ResourceExhausted && strings.HasSuffix(st.Message(), fmt.Sprintf(" vs. %d)", c.receiveLimit()))
 }
 
 // tooLargeError is the error of a message over the limit.
@@ -519,7 +548,7 @@ type sender struct {
 func (s *sender) Send(m []byte) error {
 	s.begin()
 	if len(m) <= copied {
-		return s.c.stream.SendMsg(&outgoing{data: mem.Copy(m, mem.DefaultBufferPool())})
+		return s.c.stream.SendMsg(&outgoing{data: mem.Copy(m, s.c.p.buffers)})
 	}
 	return s.lend(m)
 }
@@ -580,25 +609,36 @@ func (l *loan) Put(*[]byte) {
 	}
 }
 
-// whole is the body of a unary call's response.
-type whole struct{ io.Reader }
+// whole is the body of a unary call's response: the message, whose memory goes back
+// as it is read.
+type whole struct {
+	arrived
+	memory Memory
+}
 
-// Close gives the memory of the message back.
+// Read implements io.Reader.
+func (w *whole) Read(p []byte) (int, error) { return w.read(w.memory, p) }
+
+// Close gives back what is left of the memory of the message.
 func (w *whole) Close() error {
-	if c, ok := w.Reader.(io.Closer); ok {
-		return c.Close()
-	}
+	w.drop(w.memory)
 	return nil
 }
 
-// failing is a reader that only fails.
+// failing is the body of a response that cannot be read.
 type failing struct{ err error }
 
 func (f failing) Read([]byte) (int, error) { return 0, f.err }
 
+func (failing) Close() error { return nil }
+
 // prefix is the size of what stands before each message in a body: a byte of
-// flags and the length of the message.
-const prefix = 5
+// flags and the length of the message. zippedFlag is the flag of one that the server
+// compressed.
+const (
+	prefix     = 5
+	zippedFlag = 1
+)
 
 // messages is the body of a streamed call's response: the messages of the
 // server as they come, each behind its prefix. When it ends it fills the
@@ -606,11 +646,11 @@ const prefix = 5
 type messages struct {
 	c       *call
 	trailer http.Header
-	// head holds the prefix of the current message, from at on unread, and data
-	// its bytes.
+	// head holds the prefix of the current message, from at on unread, and msg
+	// the message.
 	head [prefix]byte
 	at   int
-	data *mem.Reader
+	msg  arrived
 	err  error
 }
 
@@ -624,17 +664,14 @@ func (b *messages) Read(p []byte) (int, error) {
 		switch {
 		case b.err != nil:
 			return 0, b.err
-		case b.data == nil:
-			b.next()
 		case b.at < prefix:
 			n := copy(p, b.head[b.at:])
 			b.at += n
 			return n, nil
-		case b.data.Remaining() == 0:
-			_ = b.data.Close()
-			b.data = nil
+		case b.msg.data == nil:
+			b.next()
 		default:
-			return b.data.Read(p)
+			return b.msg.read(b.c.memory, p)
 		}
 	}
 }
@@ -642,17 +679,24 @@ func (b *messages) Read(p []byte) (int, error) {
 // next takes the next message.
 func (b *messages) next() {
 	c := b.c
-	err := c.stream.RecvMsg(&c.in)
+	err := c.receive()
 	if err == nil {
-		b.data, b.at = c.in.data.Reader(), 0
+		b.msg, b.at = c.in.arrived, 0
 		b.head = [prefix]byte{}
-		binary.BigEndian.PutUint32(b.head[1:], uint32(min(b.data.Remaining(), math.MaxUint32))) //nolint:gosec // G115: capped to its range.
-		c.in.data.Free()
-		c.in.data = nil
+		if b.msg.zipped {
+			b.head[0] = zippedFlag
+		}
+		size := b.msg.data.Remaining()
+		binary.BigEndian.PutUint32(b.head[1:], uint32(min(size, math.MaxUint32))) //nolint:gosec // G115: capped to its range.
+		if size == 0 {
+			b.msg.drop(c.memory)
+		}
 		return
 	}
 	if errors.Is(err, io.EOF) {
 		b.end(&field.Status{})
+	} else if c.short != nil {
+		b.err = c.short
 	} else if st := c.status(err); st != nil {
 		b.end(st)
 	} else if c.tooLarge(err) {
@@ -676,9 +720,6 @@ func (b *messages) Close() error {
 	if b.err == nil {
 		b.err = errClosed
 	}
-	if b.data != nil {
-		_ = b.data.Close()
-		b.data = nil
-	}
+	b.msg.drop(b.c.memory)
 	return nil
 }

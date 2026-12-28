@@ -62,6 +62,7 @@ func (s *Stream) Read(ctx context.Context, text []byte, last bool) (n int, err e
 	}
 	s.begin()
 	t := s.t
+	t.cover.holds(len(text))
 	defer t.release()
 	if !s.holds {
 		for at := 0; at < len(text) && t.unsettled > 0; {

@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
@@ -363,6 +364,58 @@ func TestGRPCReplyOverTheLimit(t *testing.T) {
 				t.Errorf("status = %d, want 200", r.Status)
 			}
 		})
+	}
+}
+
+// TestGRPCReplyMemory checks that a reply that is larger than what a server may send
+// unasked is charged to the buffer budget before it comes and until it is read or its
+// body closed, and that a budget without room for it ends the body and not the attempt.
+func TestGRPCReplyMemory(t *testing.T) {
+	const size = 5 * body.Increment
+	reply := strings.Repeat("r", size)
+	srv := grpcServer(t, mockgrpc.Config{}, answer(reply))
+	f := newFixture(t)
+	bodies := body.NewBudget(100*body.Increment, nil)
+	f.m = NewManager(Options{Clock: f.clk, Rand: lowSource{}, Dial: f.dial.dial, Status: f.status, Tracer: f.tracer, Bodies: bodies})
+	up := f.upstream(f.compile(nil, Config{Upstream: grpcUpstream(srv.Addr())}), "orders")
+	for _, tc := range []struct {
+		name string
+		// room is what the budget has for the reply, in increments, and read how much of
+		// it is read before its body is closed.
+		room int64
+		read int64
+		err  error
+		// left is what is charged then, before it is.
+		left int64
+	}{
+		// The reply and its prefix are one byte longer than ten pieces of 16 KiB.
+		{"without room", 5, size, filter.ErrBudget, 0},
+		{"with room", 6, size, nil, 0},
+		{"half read", 6, size / 2, nil, 4},
+		{"unread", 6, 0, nil, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bodies.SetExternal(bodies.Total() - bodies.StreamShare() - tc.room*body.Increment)
+			defer bodies.SetExternal(0)
+			r, err := up.Leg(t.Context(), unaryCall(t, "m", nil), Target{})
+			if err != nil || r.Status != http.StatusOK {
+				t.Fatalf("Leg = %+v, %v", r, err)
+			}
+			b, err := io.ReadAll(io.LimitReader(r.Body, tc.read))
+			if !errors.Is(err, tc.err) || tc.err == nil && string(b) != reply[:tc.read] {
+				t.Errorf("read %d bytes, %v, want %d, %v", len(b), err, tc.read, tc.err)
+			}
+			if got := bodies.Used(); got != tc.left*body.Increment {
+				t.Errorf("%d bytes are charged for what is left, want %d increments", got, tc.left)
+			}
+			_ = r.Body.Close()
+			if got := bodies.Used(); got != 0 {
+				t.Errorf("%d bytes are charged after the reply", got)
+			}
+		})
+	}
+	if n := srv.Calls(); n != 4 {
+		t.Errorf("the server got %d calls, want 4: nothing is wrong with it", n)
 	}
 }
 

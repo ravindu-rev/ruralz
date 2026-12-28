@@ -13,11 +13,12 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/wire"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
-// AppendEdited appends the message of type m that data encodes to dst, as
-// somebody changed it in its JSON form: text is what became of the text that
-// [Codec.AppendJSON] gives for data. The records of data that the types do not
+// WriteEdited writes the message of type m that data encodes to to, as somebody
+// changed it in its JSON form: text is what became of the text that
+// [Codec.WriteJSON] gives for data. The records of data that the types do not
 // declare have no JSON form, so they are carried over, each to the message
 // that held it:
 //
@@ -32,35 +33,41 @@ import (
 // When a message with such records is gone and another one of its type has
 // come, it may have moved, and nothing says so: that is an [Unplaced] error,
 // so that no record is lost unnoticed. The other errors are those of
-// [Codec.AppendWire], where limit bounds the message without the records, the
+// [Codec.WriteWire], where limit bounds the message without the records, the
 // one with them, and what reading each of the two holds beside them. A caller
 // whose text was not changed keeps data.
-func (c *Codec) AppendEdited(dst []byte, m *descriptor.Message, data, text []byte, limit int) ([]byte, error) {
-	before, err := newWalk(c, dst, data, limit)
+func (c *Codec) WriteEdited(to *jsonval.Buffer, m *descriptor.Message, data, text []byte, limit int) error {
+	before, err := newWalk(c, to, data, limit)
 	if err != nil {
-		return dst, err
+		return err
 	}
+	defer before.free()
 	whole := before.all()
 	strange := false
 	if err := before.messages(m, whole[:], func(_ *descriptor.Message, s bool) { strange = strange || s }); err != nil {
-		return dst, err
+		return err
 	}
 	if !strange {
-		return c.AppendWire(dst, m, text, limit, Refuse)
+		before.free()
+		return c.WriteWire(to, m, text, limit, Refuse)
 	}
-	edited, err := c.AppendWire(nil, m, text, limit, Refuse)
+	// The message without the records, and what the walk of it writes: nothing.
+	var edited, none jsonval.Buffer
+	edited.Reset(to, 0)
+	defer edited.Drop()
+	if err := c.WriteWire(&edited, m, text, limit, Refuse); err != nil {
+		return err
+	}
+	none.Reset(to, 0)
+	after, err := newWalk(c, &none, edited.Bytes(), limit)
 	if err != nil {
-		return dst, err
+		return err
 	}
-	after, err := newWalk(c, nil, edited, limit)
-	if err != nil {
-		return dst, err
+	defer after.free()
+	if err := newEditor(before, after).edit(m); err != nil {
+		return err
 	}
-	e := newEditor(before, after)
-	if err := e.edit(m); err != nil {
-		return dst, err
-	}
-	return e.out, nil
+	return to.Err()
 }
 
 // maxMessages is how many messages lie in one another at the most in one with
@@ -72,6 +79,13 @@ const maxMessages = 4 * maxDepth
 func (w *walk) descend(pieces []span) error {
 	if w.depth++; w.depth > maxMessages {
 		return w.fail(NoJSON, begin(pieces), "nests deeper than the 64 levels of a JSON text")
+	}
+	if w.depth > w.deepest {
+		// Each level holds the record that it is at, and the place of a message in it.
+		if !w.take(jsonval.ListSize[wire.Record](1) + jsonval.ListSize[span](1)) {
+			return w.tooLarge(begin(pieces))
+		}
+		w.deepest = w.depth
 	}
 	return nil
 }
@@ -169,7 +183,7 @@ func (w *walk) packedIn(base frame) (*descriptor.Message, [1]span, error) {
 			return nil, [1]span{}, err
 		}
 	}
-	return w.codec.typeOf(string(url.Data)), payload(&value), nil
+	return w.codec.typeOf(url.Data), payload(&value), nil
 }
 
 // editor carries records over from the message before an edit, which is that of
@@ -180,13 +194,13 @@ type editor struct {
 	// gone are the types of the messages that the edit took out with records
 	// that the type does not declare, and come those of the messages that it
 	// put in.
-	gone, come map[*descriptor.Message]bool
+	gone, come table[*descriptor.Message, bool]
 }
 
 // newEditor returns the editor of the messages before and after an edit.
 func newEditor(before, after *walk) *editor {
 	before.seed, before.seeded = maphash.MakeSeed(), true
-	return &editor{walk: before, after: after, gone: map[*descriptor.Message]bool{}, come: map[*descriptor.Message]bool{}}
+	return &editor{walk: before, after: after}
 }
 
 // edit appends the message of type m after the edit, with the records that it
@@ -196,8 +210,12 @@ func (e *editor) edit(m *descriptor.Message) error {
 	if err := e.merge(m, was[:], now[:]); err != nil {
 		return err
 	}
-	for m := range e.gone {
-		if e.come[m] {
+	if err := e.out.Err(); err != nil {
+		// Not all of the types may be there.
+		return err
+	}
+	for m := range e.gone.at {
+		if e.come.at[m] {
 			return e.unplaced(m)
 		}
 	}
@@ -214,14 +232,14 @@ func (e *editor) unplaced(m *descriptor.Message) error {
 func (e *editor) leave(m *descriptor.Message, pieces []span) error {
 	return e.messages(m, pieces, func(m *descriptor.Message, strange bool) {
 		if strange {
-			e.gone[m] = true
+			e.gone.set(&e.conversion, m, true)
 		}
 	})
 }
 
 // enters notes the message m in pieces, which the edit put in.
 func (e *editor) enters(m *descriptor.Message, pieces []span) error {
-	return e.after.messages(m, pieces, func(m *descriptor.Message, _ bool) { e.come[m] = true })
+	return e.after.messages(m, pieces, func(m *descriptor.Message, _ bool) { e.come.set(&e.conversion, m, true) })
 }
 
 // keepRecord appends a record of the message after the edit as it is.
@@ -234,8 +252,8 @@ func (e *editor) bytes(b []byte) error {
 	if !e.room(len(b)) {
 		return e.tooLarge(-1)
 	}
-	e.out = append(e.out, b...)
-	return nil
+	e.out.Append(b)
+	return e.out.Err()
 }
 
 // merge appends the content of the message m as it is after the edit, and then
@@ -288,30 +306,26 @@ func (e *editor) merge(m *descriptor.Message, was, now []span) error {
 // fields appends the fields that were gathered at after, each merged with the
 // one that was gathered at before.
 func (e *editor) fields(before, after frame) error {
-	var had map[*descriptor.Field]held
+	var had table[*descriptor.Field, held]
 	fields := 0
 	for _, h := range e.held[before.held:] {
 		if h.field.IsMessage() {
-			if had == nil {
-				had = map[*descriptor.Field]held{}
-			}
 			// An entry of the map takes some 40 bytes with what the map keeps free.
-			if !charge[[5]uint64](&e.conversion, 1) {
+			if !charge[[5]uint64](&e.conversion, 1) || !had.set(&e.conversion, h.field, h) {
 				return e.tooLarge(-1)
 			}
 			fields++
-			had[h.field] = h
 		}
 	}
 	for i := after.held; i < len(e.after.held); i++ {
 		h := e.after.held[i]
-		old := had[h.field]
-		delete(had, h.field)
+		old := had.at[h.field]
+		delete(had.at, h.field)
 		if err := e.field(old, h); err != nil {
 			return err
 		}
 	}
-	for f, h := range had {
+	for f, h := range had.at {
 		err := e.forEach(h, func(rec *wire.Record) error {
 			one := payload(rec)
 			return e.leave(f.Message(), one[:])
@@ -320,6 +334,7 @@ func (e *editor) fields(before, after frame) error {
 			return err
 		}
 	}
+	had.drop(&e.conversion)
 	discharge[[5]uint64](&e.conversion, fields)
 	return nil
 }
@@ -355,7 +370,7 @@ func (e *editor) embed(f *descriptor.Field, was, now []span) error {
 		if err := e.merge(f.Message(), was, now); err != nil {
 			return err
 		}
-		e.out = protowire.AppendTag(e.out, protowire.Number(f.Number()), protowire.EndGroupType)
+		e.key(protowire.Number(f.Number()), protowire.EndGroupType)
 		return e.check(-1)
 	}
 	start := e.begin()
@@ -399,15 +414,15 @@ func (e *editor) packedMessage(before, after frame) error {
 	if !same {
 		return nil
 	}
-	mark := len(e.out)
-	e.out = protowire.AppendTag(e.out, 2, protowire.BytesType)
+	mark := e.size()
+	e.key(2, protowire.BytesType)
 	start := e.begin()
 	if err := e.merge(is, old[:], now[:]); err != nil {
 		return err
 	}
-	if len(e.out) == start+1 {
-		e.out = e.out[:mark]
-		return nil
+	if e.size() == start+1 {
+		e.cut(mark)
+		return e.out.Err()
 	}
 	e.end(start)
 	return e.check(-1)
@@ -428,7 +443,7 @@ func (e *editor) entries(f *descriptor.Field, old, h held) error {
 	had, has := e.slotsFrom(from), e.after.slotsFrom(to)
 	err = e.after.forEach(h, func(rec *wire.Record) error {
 		var number [8]byte
-		k, err := e.after.key(key, rec, &number)
+		k, err := e.after.keyOf(key, rec, &number)
 		if err != nil {
 			return err
 		}
@@ -450,7 +465,7 @@ func (e *editor) entries(f *descriptor.Field, old, h held) error {
 	}
 	err = e.forEach(old, func(rec *wire.Record) error {
 		var number [8]byte
-		k, err := e.key(key, rec, &number)
+		k, err := e.keyOf(key, rec, &number)
 		if err != nil || !e.newest(had, k, rec) {
 			return err
 		}
@@ -500,7 +515,7 @@ func (e *editor) list(w *walk, h held) ([]element, error) {
 		return nil, err
 	}
 	// Each comes with its index in byContent.
-	if !charge[element](&w.conversion, n) || !charge[int32](&w.conversion, n) {
+	if !charge[element](&w.conversion, n) || !charge[int32](&w.conversion, n) || !w.take(listed(n)) {
 		return nil, w.tooLarge(-1)
 	}
 	list := make([]element, 0, n)
@@ -524,10 +539,15 @@ func (e *editor) list(w *walk, h held) ([]element, error) {
 	return list, err
 }
 
-// drop takes back what list charged for the elements.
-func (w *walk) drop(list []element) {
-	discharge[element](&w.conversion, len(list))
-	discharge[int32](&w.conversion, len(list))
+// listed returns what a list of n elements takes with their indexes.
+func listed(n int) int64 { return jsonval.ListSize[element](n) + jsonval.ListSize[int32](n) }
+
+// drop takes back what the function list charged and reserved for so many elements,
+// which are gone.
+func (w *walk) drop(n int) {
+	discharge[element](&w.conversion, n)
+	discharge[int32](&w.conversion, n)
+	w.give(listed(n))
 }
 
 // elements appends the elements of the list f after the edit.
@@ -567,8 +587,8 @@ func (e *editor) elements(f *descriptor.Field, old, h held) error {
 			}
 		}
 	}
-	e.drop(was)
-	e.after.drop(now)
+	e.drop(len(was))
+	e.after.drop(len(now))
 	return nil
 }
 
@@ -790,7 +810,7 @@ func (e *editor) mapDigest(w *walk, h held) (uint64, error) {
 	var sum uint64
 	err = w.forEach(h, func(rec *wire.Record) error {
 		var number [8]byte
-		key, err := w.key(f.MapKey(), rec, &number)
+		key, err := w.keyOf(f.MapKey(), rec, &number)
 		if err != nil || !w.newest(table, key, rec) {
 			return err
 		}

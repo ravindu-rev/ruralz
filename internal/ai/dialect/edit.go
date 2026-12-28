@@ -29,8 +29,9 @@ var errOverlap = errors.New("dialect: two edits of one part of the body contradi
 // when the edits change nothing, so an unedited request goes out as the very
 // bytes that came in. Any other body is a new one, of which the size is known
 // before the memory for it is taken: a SizeError if that is more than limit
-// bytes, where limit is above 0.
-func applyEdits(body []byte, edits []edit, limit int64) ([]byte, error) {
+// bytes, where limit is above 0, and otherwise reserve, unless it is nil, has it
+// first.
+func applyEdits(body []byte, edits []edit, limit int64, reserve func(size int64) error) ([]byte, error) {
 	edits = slices.DeleteFunc(edits, func(e edit) bool { return bytes.Equal(body[e.start:e.end], e.with) })
 	if len(edits) == 0 {
 		return body, nil
@@ -74,6 +75,11 @@ func applyEdits(body []byte, edits []edit, limit int64) ([]byte, error) {
 	if limit > 0 && int64(size) > limit {
 		return nil, &SizeError{Limit: limit}
 	}
+	if reserve != nil {
+		if err := reserve(int64(size)); err != nil {
+			return nil, err
+		}
+	}
 	out := make([]byte, 0, size)
 	at = 0
 	for _, e := range kept {
@@ -86,19 +92,11 @@ func applyEdits(body []byte, edits []edit, limit int64) ([]byte, error) {
 // edited is applyEdits for a body that goes on the budget. The error of one that
 // is larger than what is left of it is that of the budget.
 func (b *budget) edited(body []byte, edits []edit) ([]byte, error) {
-	out, err := applyEdits(body, edits, b.left())
-	switch {
-	case errors.Is(err, jsonval.ErrTooLarge):
+	out, err := applyEdits(body, edits, b.left(), func(size int64) error { return b.take(taken(size)) })
+	if errors.Is(err, jsonval.ErrTooLarge) {
 		return nil, overBudget()
-	case err != nil:
-		return nil, err
-	case len(out) == len(body) && (len(out) == 0 || &out[0] == &body[0]):
-		return out, nil
 	}
-	if err = b.take(taken(int64(len(out)))); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return out, err
 }
 
 // list is an object of a body that an edit adds members to.
@@ -225,8 +223,8 @@ func concat(parts ...[]byte) []byte {
 }
 
 // bytes returns the edited body, or the body itself when nothing changed. The
-// limit is that of applyEdits.
-func (e *editor) bytes(limit int64) ([]byte, error) {
+// limit and reserve are those of applyEdits.
+func (e *editor) bytes(limit int64, reserve func(size int64) error) ([]byte, error) {
 	slices.SortFunc(e.cuts, func(a, b slot) int {
 		if a.in != b.in {
 			return a.in - b.in
@@ -245,7 +243,7 @@ func (e *editor) bytes(limit int64) ([]byte, error) {
 	for len(e.added) > 0 {
 		e.grow(e.added[0].in)
 	}
-	return applyEdits(e.body, e.edits, limit)
+	return applyEdits(e.body, e.edits, limit, reserve)
 }
 
 // cut takes slots out of the one list that they are in, in their order. A run

@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 )
 
@@ -41,10 +42,14 @@ func (s *source) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// inflating is what a gzip reader takes, with what it looks back at. It is charged
+// while a message is read that is compressed.
+const inflating = 48 << 10
+
 // envelopes reads the messages of an enveloped call. next goes to the next one,
 // whose bytes, decompressed, Read then returns until io.EOF. Nothing of a message
-// is held but what a gzip reader looks back at, so a message counts for what it
-// decompresses to, while it does.
+// is held but what a gzip reader looks back at (inflating), so a message counts for
+// what it decompresses to, while it does.
 //
 // An error is a fault when the client broke the protocol, and otherwise the one
 // that broke the request off.
@@ -53,13 +58,17 @@ type envelopes struct {
 	lib  *Library
 	// gzip tells that the client says how it compresses.
 	gzip bool
+	// up tells that the messages are those of the Upstream: what is wrong with one is
+	// no fault of the client.
+	up bool
 
 	head [prefixBytes]byte
-	// rest is how much of the current message is still to come, as it was sent,
-	// and zipped tells that it is compressed.
-	rest   int64
-	zipped bool
-	z      *gzip.Reader
+	// rest is how much of the current message is still to come, as it was sent, and
+	// zipped tells that it is compressed. z decompresses it from its first byte to its
+	// last, after which read is set.
+	rest         int64
+	zipped, read bool
+	z            *gzip.Reader
 }
 
 // next goes to the next message and returns its length, -1 for one that is
@@ -82,29 +91,31 @@ func (e *envelopes) next() (int64, error) {
 		return 0, malformed("a message is compressed, and the call does not say how")
 	}
 	e.rest = int64(binary.BigEndian.Uint32(e.head[1:]))
-	e.zipped = flags == flagCompressed && e.rest > 0
-	if !e.zipped {
-		return e.rest, nil
+	e.zipped, e.read = flags == flagCompressed && e.rest > 0, false
+	if e.zipped {
+		return -1, nil
 	}
-	if e.z == nil {
-		e.z = e.lib.inflater()
-	}
-	if err := e.z.Reset((*section)(e)); err != nil {
-		return 0, e.judge(err)
-	}
-	return -1, nil
+	return e.rest, nil
 }
 
 // Read implements io.Reader for the current message.
 func (e *envelopes) Read(p []byte) (int, error) {
-	var (
-		n   int
-		err error
-	)
-	if e.zipped {
-		n, err = e.z.Read(p)
-	} else {
-		n, err = (*section)(e).Read(p)
+	switch {
+	case !e.zipped:
+		n, err := (*section)(e).Read(p)
+		return n, e.judge(err)
+	case e.read:
+		return 0, io.EOF
+	case e.z == nil:
+		e.z = e.lib.inflater()
+		if err := e.z.Reset((*section)(e)); err != nil {
+			return 0, e.judge(err)
+		}
+	}
+	n, err := e.z.Read(p)
+	if errors.Is(err, io.EOF) {
+		e.read = true
+		e.release()
 	}
 	return n, e.judge(err)
 }
@@ -119,6 +130,8 @@ func (e *envelopes) judge(err error) error {
 		return e.body.err
 	case errors.Is(err, io.EOF):
 		return io.EOF
+	case e.up:
+		return fmt.Errorf("grpc: decompress a message of the Upstream: %w", err)
 	case e.body.ended && e.rest > 0:
 		return errCutShort()
 	default:
@@ -175,6 +188,12 @@ func (o only) Read(p []byte) (int, error) {
 func (e *envelopes) last() error {
 	if _, err := e.next(); err != nil {
 		return err
+	}
+	if e.zipped {
+		// One that is no message at all is another fault.
+		if _, err := gzip.NewReader((*section)(e)); err != nil {
+			return e.judge(err)
+		}
 	}
 	return unserved("the method takes one message")
 }

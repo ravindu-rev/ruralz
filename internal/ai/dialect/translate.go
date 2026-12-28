@@ -72,7 +72,7 @@ func (r *Request) translateChat(to Endpoint, a Attempt, c *Call) error {
 	if f.chat(r.size); f.err != nil {
 		return f.err
 	}
-	if c.Body, err = written(nil, a.MaxBody, f.write); err != nil {
+	if c.Body, err = a.body(f.write); err != nil {
 		return err
 	}
 	c.Path, c.DroppedMarkers = to.Path(a.Model), f.dropped()

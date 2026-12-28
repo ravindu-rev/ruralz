@@ -17,6 +17,11 @@ import (
 // (docs/architecture/07-multi-protocol.md "Route selection by operation").
 const PrefixBytes = 64 << 10
 
+// freeName is how long the name in a Selector may be that takes no memory of a budget
+// (target), as no short text of a request does: a budget gives out more than a name has
+// at once, and would hold it for each request.
+const freeName = 256
+
 // Selector is what match.graphql compares with a request: the type and the
 // name of the operation it runs. The name is the operation's own, whether or
 // not the request gives it in operationName, and empty for an anonymous
@@ -40,7 +45,9 @@ type Needs struct {
 // CodeQueryNotFound for a hash that docs does not know, and the refusal of
 // DecodeBody or Request.Operation for a request that no Route can run. What
 // reading takes is reserved in m, whose error it is too, as it is, and has gone
-// back when SelectBody returns; a nil m reserves nothing.
+// back when SelectBody returns; a nil m reserves nothing. Only the memory of a name
+// that is longer than 256 bytes stays reserved, for the request that the Selector is
+// kept with.
 //
 // An answer for the beginning of a body is the answer for each body that
 // begins so and is not refused whole, which CheckBody says.
@@ -103,13 +110,24 @@ func (r *Request) runs() error {
 }
 
 // selector returns the Selector of the request that v shows, and gives back what v
-// takes.
+// takes, but for the memory of a long name in it.
 func (v *bodyView) selector(ctx context.Context, needs Needs, docs Documents) (Selector, error) {
 	s, err := v.find(ctx, needs, docs)
+	var kept []string
+	if err == nil && len(s.Name) > freeName {
+		if err = v.request.mem.Reserve(jsonval.StringSize(int64(len(s.Name)))); err == nil {
+			kept = append(kept, s.Name)
+		}
+	}
+	if err != nil {
+		v.open = ""
+		v.request.Free()
+		return Selector{}, err
+	}
 	// The name is a part of the document, which goes.
-	s.Name = strings.Clone(s.Name)
-	v.request.Free()
-	return s, err
+	s.Name, v.open = strings.Clone(s.Name), ""
+	v.request.Free(kept...)
+	return s, nil
 }
 
 // find returns the Selector of the request that v shows.
@@ -131,6 +149,9 @@ func (v *bodyView) find(ctx context.Context, needs Needs, docs Documents) (Selec
 		switch {
 		case err == nil:
 			return v.ofDocument(r.Query)
+		case !refusedBy(err):
+			// The memory has no more.
+			return Selector{}, err
 		case v.cut && !v.query:
 			// The document may follow.
 			return Selector{}, beyondPrefix()

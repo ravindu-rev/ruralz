@@ -28,13 +28,26 @@
 // Whatever keeps a server from giving one is an error of RoundTrip or of the
 // body.
 //
-// Messages are bodies without compression, whatever the server does with its
-// own: a message goes out as it is, and a server may compress its messages with
-// gzip, the one coding a call offers it.
+// A message goes out as it is. A server may compress its messages with gzip, the one
+// coding a call offers it. The reply of a unary call is decompressed on its way into
+// the body of the response. The messages of a streamed call stand in theirs as the
+// server sent them, with the flag of gRPC that tells which are compressed, so whoever
+// reads them decompresses them into memory of its own.
 //
 // The header section on the wire is not the one of the request: metadata holds less
 // than HTTP lets a field, and grpc-go writes some fields itself. [AsSent] returns the
 // request as its server gets it, for a Policy that signs it.
+//
+// # Memory
+//
+// The window of a stream lets its server send 64 KiB that nobody asked for. For a
+// message that is longer grpc-go opens the window by the length of the message as soon
+// as the call reads its first bytes, whether there is room for it or not. The
+// connection holds the frame back that does so until the [Memory] of the call has the
+// bytes, and the rest of the message stays with the server meanwhile: the message of a
+// streamed call waits for them, and one that cannot have them ends the call. A message
+// that arrives compressed is decompressed into memory that is reserved piece by piece.
+// All of it goes back as the body of the response is read.
 //
 // # Connections
 //

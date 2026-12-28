@@ -4,6 +4,7 @@
 package message
 
 import (
+	"encoding/binary"
 	"time"
 	"unicode/utf8"
 
@@ -177,7 +178,9 @@ func (c *conversion) own(m *descriptor.Message, s []byte, offset int) error {
 	default:
 		return c.mask(s, offset)
 	}
-	c.out = appendTime(c.out, seconds, nanos)
+	if out, ok := c.out.Spare(2 * (1 + binary.MaxVarintLen64)); ok {
+		c.out.Set(appendTime(out, seconds, nanos))
+	}
 	return c.check(offset)
 }
 
@@ -202,18 +205,23 @@ func (c *conversion) mask(s []byte, offset int) error {
 		if n == 0 {
 			return c.fail(Mismatch, offset, "is a list of field paths of which one is empty")
 		}
-		c.out = protowire.AppendTag(c.out, 1, protowire.BytesType)
-		c.out = protowire.AppendVarint(c.out, uint64(n+upper))
+		c.key(1, protowire.BytesType)
+		c.varint(uint64(n + upper))
 		if !c.room(n + upper) {
 			return c.tooLarge(offset)
 		}
+		out, ok := c.out.Spare(n + upper)
+		if !ok {
+			return c.out.Err()
+		}
 		for _, b := range s[:n] {
 			if 'A' <= b && b <= 'Z' {
-				c.out = append(c.out, '_')
+				out = append(out, '_')
 				b += 'a' - 'A'
 			}
-			c.out = append(c.out, b)
+			out = append(out, b)
 		}
+		c.out.Set(out)
 		if more = n < len(s); more {
 			s = s[n+1:]
 		}

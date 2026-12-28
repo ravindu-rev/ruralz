@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
 
@@ -37,35 +38,37 @@ type tagText struct {
 	Tag *string `json:"tag"`
 }
 
-func (f *tagForm) AppendText(dst, message []byte, limit int64) ([]byte, error) {
+func (f *tagForm) WriteText(to *jsonval.Buffer, message []byte, limit int64) error {
 	f.texts.Add(1)
 	tag, _, _ := bytes.Cut(message, []byte("+"))
 	if bytes.HasPrefix(tag, []byte("!")) {
-		return nil, errcode.Errorf(f.code, "it starts with !")
+		return errcode.Errorf(f.code, "it starts with !")
 	}
 	text := "{}"
 	if len(tag) > 0 {
 		text = fmt.Sprintf(`{"tag":%q}`, tag)
 	}
 	if int64(len(text)) > limit {
-		return nil, errcode.Wrap(f.code, fmt.Errorf("the text: %w", filter.ErrTooLarge))
+		return errcode.Wrap(f.code, fmt.Errorf("the text: %w", filter.ErrTooLarge))
 	}
-	return append(dst, text...), nil
+	to.AppendText(text)
+	return to.Err()
 }
 
-func (f *tagForm) AppendMessage(dst, was, text []byte, limit int64) ([]byte, error) {
+func (f *tagForm) WriteMessage(to *jsonval.Buffer, was, text []byte, limit int64) error {
 	var t tagText
 	if err := json.Unmarshal(text, &t); err != nil || t.Tag == nil {
-		return nil, errcode.Errorf(f.code, "no tag")
+		return errcode.Errorf(f.code, "no tag")
 	}
 	message := *t.Tag
 	if _, rest, ok := bytes.Cut(was, []byte("+")); ok {
 		message += "+" + string(rest)
 	}
 	if int64(len(message)) > limit {
-		return nil, errcode.Wrap(f.code, fmt.Errorf("the message: %w", filter.ErrTooLarge))
+		return errcode.Wrap(f.code, fmt.Errorf("the message: %w", filter.ErrTooLarge))
 	}
-	return append(dst, message...), nil
+	to.AppendText(message)
+	return to.Err()
 }
 
 // tags returns the forms of a call whose messages are tags, for a client that gets

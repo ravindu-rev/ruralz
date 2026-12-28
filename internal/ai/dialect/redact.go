@@ -66,11 +66,11 @@ func (b *budget) redacted(body []byte, edits []edit, names bool) ([]byte, error)
 	if !names {
 		return out, nil
 	}
-	x, err := jsonval.NewIndex(out, jsonval.IndexOptions{MaxDepth: jsonval.MaxDepthLimit, MaxCost: b.left()})
+	x, err := jsonval.NewIndex(out, b.indexing(jsonval.IndexOptions{MaxDepth: jsonval.MaxDepthLimit}))
 	switch {
 	case err == nil:
 		err = b.take(x.Cost())
-	case !errors.Is(err, jsonval.ErrTooLarge):
+	case !spent(err):
 		err = &Refusal{Reason: "has two members of one name after the redaction", Err: err}
 	}
 	if err != nil {

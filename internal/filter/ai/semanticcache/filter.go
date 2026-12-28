@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -119,13 +120,14 @@ func (flt *Filter) Finish(ctx context.Context, x filter.Exchange) {
 	if st.entry != nil {
 		flt.store(ctx, x, st)
 	}
-	if st.copy != nil {
-		st.copy.Release(x)
-	}
-	st.keep(x, 0)
+	copied, held := st.copy, st.held
 	*x.PolicyState() = nil
 	*st = state{}
 	flt.f.states.Put(st)
+	if copied != nil {
+		copied.Release(x)
+	}
+	x.Release(held)
 }
 
 // The reasons for which the cache has no part in a request, or an entry that does not
@@ -205,19 +207,20 @@ func (flt *Filter) request(ctx context.Context, x filter.Exchange, calls *modelc
 	*x.PolicyState() = st
 	v := flt.look(ctx, x, calls, call, st)
 	var hit *modelcall.Hit
+	kept := int64(0)
 	switch v.result {
 	case usage.CacheHit:
 		e := &st.lookup.Entry
 		hit = &modelcall.Hit{Usage: e.Usage, Currency: e.Currency, Cost: price.Micros(e.Cost).Cost(), Charge: flt.charge}
-		st.keep(x, int64(cap(v.body)))
+		kept = jsonval.AllocSize(int64(cap(v.body)), false)
 	case usage.CacheMiss:
 		st.entry = newEntry(x, &st.lookup)
-		st.keep(x, vectorSize(len(st.lookup.Vector)))
+		kept = vectorSize(len(st.lookup.Vector))
 	default:
-		st.keep(x, 0)
 	}
 	// Whatever is still of use has another holder.
 	st.lookup, st.call = statestore.SemanticLookup{}, statestore.Call{}
+	st.keep(x, kept)
 	flt.tell(ctx, x, call, v, hit)
 	switch {
 	case v.failed:
@@ -286,15 +289,18 @@ func (flt *Filter) look(ctx context.Context, x filter.Exchange, calls *modelcall
 	if l.Vector, v = flt.embed(ctx, x, calls, question); v.result != "" {
 		return v
 	}
+	// Nobody reads the question again.
 	st.keep(x, size)
 	if !l.Valid() {
 		return undecided(ctx, CodeEmbedding, errNoDirection)
 	}
-	if take(statestore.MaxSemanticCompletion) != nil {
+	if take(l.Key.Index.LookupSize()) != nil {
 		return noRoom()
 	}
 	st.calls[0] = &st.call
 	flt.entries.Read(ctx, x.StateBudget(), st.calls[:])
+	// Of all that the lookup has taken there is the completion left.
+	st.keep(x, size+jsonval.AllocSize(int64(cap(l.Entry.Completion)), false))
 	switch err := st.call.Err; {
 	case l.Capped:
 		return bypass(reasonLookups, nil)
@@ -443,7 +449,7 @@ func replayOptions(calls *modelcall.Calls) dialect.ReplayOptions {
 }
 
 // vectorSize returns what a vector of n values takes in memory.
-func vectorSize(n int) int64 { return 4 * int64(n) }
+func vectorSize(n int) int64 { return jsonval.AllocSize(4*int64(n), false) }
 
 // nanos returns d as a histogram of durations takes it.
 func nanos(d time.Duration) uint64 {

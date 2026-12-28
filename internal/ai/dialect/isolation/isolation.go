@@ -7,11 +7,12 @@
 // prompt_cache_key of each request, and the tag behind each ID of what a
 // provider stores.
 //
-// CacheKey or RandomCacheKey gives an attempt its Attempt.PromptCacheKey, and
-// Keeper.Resolve its Attempt.StoredIDs. Keeper.Tagger gives the Reader or the
-// Scanner of the answer its AnswerOptions.Tag. On a Route without an
-// auth-class Policy nothing tells callers apart, so none of them is called and
-// keys and IDs pass both ways.
+// CacheKey or RandomCacheKey gives an attempt its Attempt.PromptCacheKey.
+// Keeper.Holder says which provider keeps the stored state that a request names,
+// and Keeper.Resolve what that calls it, for Attempt.StoredIDs. Keeper.Tagger
+// gives the Reader or the Scanner of the answer its AnswerOptions.Tag. On a Route
+// without an auth-class Policy nothing tells callers apart, so none of them is
+// called and keys and IDs pass both ways.
 //
 // A principal is what internal/identity makes of a verified credential, and ""
 // for a request that has none.
@@ -125,24 +126,41 @@ const (
 	reasonNoKey   = "names stored provider state, which this gateway has no key to check"
 )
 
-// Resolve checks the stored IDs that r names for principal. providers are the
+// Holder checks the stored IDs that r names for principal. providers are the
 // names of the AIProviders among the candidates of its model. It returns the
-// one whose account holds the state, so that only its candidates are tried, and
-// the IDs without their tags for Attempt.StoredIDs and AnswerOptions.StoredIDs;
-// or "" and nil for a request that names no stored state.
+// one whose account holds the state, so that only its candidates are tried, or ""
+// for a request that names no stored state.
 //
 // The error is a dialect.Refusal of the first ID that has no tag, or one for
 // another caller, or that is of a kind the Node never returns, or of another
 // provider than the ID before it. Nothing is sent then.
 //
-// It takes 16 bytes for each stored ID of r, and less than 4 KiB for each of the
-// providers.
+// It takes less than 4 KiB for each of the providers, and nothing for the IDs.
+func (k *Keeper) Holder(principal string, providers []string, r *dialect.Request) (provider string, err error) {
+	return k.find(principal, providers, r, func(string) {})
+}
+
+// Resolve is Holder, which returns the IDs without their tags too, for
+// Attempt.StoredIDs and AnswerOptions.StoredIDs. The caller reserves the list of
+// them before it asks, jsonval.ListSize[string] of their number.
 func (k *Keeper) Resolve(principal string, providers []string, r *dialect.Request) (provider string, ids []string, err error) {
 	if len(r.StoredIDs) == 0 {
 		return "", nil, nil
 	}
-	refuse := func(id dialect.StoredID, reason string) (string, []string, error) {
-		return "", nil, dialect.Refuse(r.Field(id.Value), reason)
+	ids = make([]string, 0, len(r.StoredIDs))
+	if provider, err = k.find(principal, providers, r, func(id string) { ids = append(ids, id) }); err != nil {
+		return "", nil, err
+	}
+	return provider, ids, nil
+}
+
+// find is Holder, which calls found with each ID without its tag, in their order.
+func (k *Keeper) find(principal string, providers []string, r *dialect.Request, found func(id string)) (provider string, err error) {
+	if len(r.StoredIDs) == 0 {
+		return "", nil
+	}
+	refuse := func(id dialect.StoredID, reason string) (string, error) {
+		return "", dialect.Refuse(r.Field(id.Value), reason)
 	}
 	for _, id := range r.StoredIDs {
 		if !id.Returned {
@@ -171,8 +189,7 @@ func (k *Keeper) Resolve(principal string, providers []string, r *dialect.Reques
 		}
 		return id, slices.IndexFunc(signers, func(s *signer) bool { return s.matches(id, tag) })
 	}
-	ids = make([]string, len(r.StoredIDs))
-	for i, stored := range r.StoredIDs {
+	for _, stored := range r.StoredIDs {
 		id, at := find(stored.ID)
 		switch {
 		case at < 0:
@@ -180,9 +197,10 @@ func (k *Keeper) Resolve(principal string, providers []string, r *dialect.Reques
 		case holder >= 0 && at != holder:
 			return refuse(stored, reasonMixed)
 		}
-		ids[i], holder = id, at
+		found(id)
+		holder = at
 	}
-	return providers[holder], ids, nil
+	return providers[holder], nil
 }
 
 // cutTag splits a tagged ID. One that is longer than any that gets a tag has

@@ -76,6 +76,10 @@ func (s *Set) MethodAt(path string) *Method {
 // type is one of the set's message types.
 func (s *Set) Message(name string) *Message { return s.messages[name] }
 
+// MessageNamed is Message for a name that somebody else wrote, of any length, which
+// it does not copy.
+func (s *Set) MessageNamed(name []byte) *Message { return s.messages[string(name)] }
+
 // Enum returns the enum of a full name, or nil.
 func (s *Set) Enum(name string) *Enum { return s.enums[name] }
 

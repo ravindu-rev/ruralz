@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/wire"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // Parts are the parts of the HTTP request that carries a message.
@@ -30,6 +31,10 @@ type Parts struct {
 	HasBody bool
 	// ContentType is the media type of a google.api.HttpBody, or "" for JSON.
 	ContentType string
+	// Held is how many bytes are reserved for the body, 0 for one that shares the
+	// memory of the message, and Beside how many are for the rest. Whoever has the
+	// parts gives them back when nothing refers to them any more.
+	Held, Beside int64
 }
 
 // MaxQuery is how many bytes the query of a request has at the most that
@@ -57,53 +62,112 @@ type PathValue struct {
 // query has no text, such as a map, or the query has more than [MaxQuery] bytes.
 // A record that the type does not declare is left out, since neither JSON nor a
 // query has a name for it. The parts, with what the conversion holds beside
-// them, have at most limit bytes together, or the error is [TooLarge].
-func (c *Codec) Split(s *Shape, data []byte, limit int) (*Parts, error) {
-	base, err := newWalk(c, nil, data, limit)
-	if err != nil {
-		return nil, err
-	}
-	w := &splitter{walk: base, shape: s, parts: &Parts{}}
-	if err := w.bound(s); err != nil {
+// them, have at most limit bytes together, or the error is [TooLarge]. Their
+// memory is reserved in b, and with an error none of it is.
+func (c *Codec) Split(b jsonval.Budget, s *Shape, data []byte, limit int) (*Parts, error) {
+	var w splitter
+	defer w.free()
+	if err := w.reset(c, b, s, data, limit); err != nil {
 		return nil, err
 	}
 	pieces := w.all()
 	if err := w.split(pieces[:]); err != nil {
 		return nil, err
 	}
-	if !charge[string](&w.conversion, len(w.values)) {
-		return nil, w.tooLarge(-1)
-	}
-	w.parts.Values = make([]string, len(w.values))
-	for i, v := range w.values {
-		if !v.Set {
-			w.places = w.places[:0]
-			for _, f := range s.paths[i] {
-				w.at(place{field: f})
-			}
-			return nil, w.fail(NoRequest, -1, "is in the path of the request, and is not set")
-		}
-		w.parts.Values[i] = v.Text
-	}
-	return w.parts, nil
+	return w.whole()
 }
 
-// bound makes room for the values of the fields that the path binds.
-func (w *walk) bound(s *Shape) error {
-	if !charge[PathValue](&w.conversion, len(s.paths)) {
-		return w.tooLarge(-1)
-	}
-	w.values = make([]PathValue, len(s.paths))
-	return nil
-}
-
-// splitter walks a message to split it.
+// splitter walks a message to split it. What the walk writes is the body.
 type splitter struct {
 	*walk
 	shape *Shape
 	parts *Parts
-	// prefix is what the name of a parameter begins with, escaped.
+	// prefix is what the name of a parameter begins with, escaped, and query the
+	// query.
 	prefix []byte
+	query  jsonval.Buffer
+}
+
+// reset makes w, which is zero, a splitter of the message that data encodes. The caller
+// has it on its stack, and frees it, after an error too.
+func (w *splitter) reset(c *Codec, b jsonval.Budget, s *Shape, data []byte, limit int) (err error) {
+	if w.walk, err = newAside(c, b, data, limit); err != nil {
+		return err
+	}
+	w.shape, w.parts = s, &Parts{}
+	w.query.Reset(b, 0)
+	return w.bound(s)
+}
+
+// free gives back what is reserved for the splitter and not for its parts.
+func (w *splitter) free() {
+	w.query.Drop()
+	if w.walk != nil {
+		w.walk.free()
+	}
+}
+
+// whole returns the parts of the message, which was read to its end.
+func (w *splitter) whole() (*Parts, error) {
+	for i, v := range w.values {
+		if !v.Set {
+			w.places = w.places[:0]
+			for _, f := range w.shape.paths[i] {
+				w.at(place{field: f})
+			}
+			return nil, w.fail(NoRequest, -1, "is in the path of the request, and is not set")
+		}
+	}
+	p, n := w.parts, len(w.values)
+	size := jsonval.ListSize[string](n)
+	if !charge[string](&w.conversion, n) || !w.take(size) {
+		return nil, w.tooLarge(-1)
+	}
+	if w.size() > 0 {
+		body, held, err := w.out.Finish()
+		if err != nil {
+			return nil, err
+		}
+		p.Body, p.Held = body, held
+	}
+	if len(w.query.Bytes()) > 0 {
+		query, held, err := w.query.Finish()
+		if err != nil {
+			w.out.Release(p.Held)
+			return nil, err
+		}
+		p.Query, p.Beside = query, held
+	}
+	p.Values = make([]string, n)
+	for i, v := range w.values {
+		p.Values[i] = v.Text
+	}
+	// The texts are the caller's from here on, and so is their list.
+	w.reserved -= w.kept + size
+	p.Beside += w.kept + size
+	return p, nil
+}
+
+// newAside returns a walk of data that writes nothing, or what it writes into a
+// Buffer of its own with memory from b. The caller frees it.
+func newAside(c *Codec, b jsonval.Budget, data []byte, limit int) (*walk, error) {
+	var out jsonval.Buffer
+	out.Reset(b, 0)
+	w, err := newWalk(c, &out, data, limit)
+	if err != nil {
+		return nil, err
+	}
+	w.own = true
+	return w, nil
+}
+
+// bound makes room for the values of the fields that the path binds.
+func (w *walk) bound(s *Shape) error {
+	if !charge[PathValue](&w.conversion, len(s.paths)) || !w.take(jsonval.ListSize[PathValue](len(s.paths))) {
+		return w.tooLarge(-1)
+	}
+	w.values = make([]PathValue, len(s.paths))
+	return nil
 }
 
 // split writes every field to its part.
@@ -116,7 +180,7 @@ func (w *splitter) split(pieces []span) error {
 		if err := w.message(s.message, pieces, s.plan); err != nil {
 			return err
 		}
-		w.parts.Body, w.parts.HasBody = w.out, true
+		w.parts.HasBody = true
 		return nil
 	default:
 		return w.fields(s.message, pieces, s.plan)
@@ -168,7 +232,7 @@ func (w *splitter) body(h held, p *plan) error {
 		return w.raw(h.field.Message(), w.spans[base:])
 	}
 	ok, err := w.value(h, p)
-	w.parts.Body, w.parts.HasBody = w.out, ok && len(w.out) > 0
+	w.parts.HasBody = ok && w.size() > 0
 	return err
 }
 
@@ -184,7 +248,7 @@ func (w *splitter) empty(f *descriptor.Field) error {
 	default:
 		err = w.unset(f)
 	}
-	w.parts.Body, w.parts.HasBody = w.out, true
+	w.parts.HasBody = true
 	return err
 }
 
@@ -215,6 +279,9 @@ func (w *splitter) parameter(m *descriptor.Message, h held, p *plan) error {
 		return w.fail(NoRequest, -1, "has no name that a query can carry")
 	}
 	mark := len(w.prefix)
+	if w.prefix, ok = w.widen(w.prefix, escapedMost*len(name)+len(".")); !ok {
+		return w.tooLarge(-1)
+	}
 	w.prefix = httpfield.AppendQueryEscape(w.prefix, name)
 	var err error
 	switch {
@@ -278,12 +345,12 @@ func (w *splitter) inner(h held, p *plan) error {
 		return err
 	}
 	w.prefix = append(w.prefix, '.')
-	before := len(w.parts.Query)
+	before := len(w.query.Bytes())
 	if err := w.fields(h.field.Message(), w.spans[base:], p); err != nil {
 		return err
 	}
 	w.spans = w.spans[:base]
-	if p == nil && len(w.parts.Query) == before {
+	if p == nil && len(w.query.Bytes()) == before {
 		return w.fail(NoRequest, -1, "is a message without a field that is set, which no query carries")
 	}
 	return nil
@@ -319,28 +386,38 @@ func (w *splitter) pair(f *descriptor.Field, v uint64, data []byte, offset int) 
 	return w.escaped(w.text, offset)
 }
 
+// escapedMost is how many bytes of a query stand for one of a text at the most.
+const escapedMost = len("%00")
+
 // escaped writes a parameter with the value text, which it escapes.
 func (w *splitter) escaped(text []byte, offset int) error {
-	q := w.parts.Query
-	if len(q) > 0 {
-		q = append(q, '&')
+	q := &w.query
+	before := len(q.Bytes())
+	if before > 0 {
+		q.AppendByte('&')
 	}
-	q = append(append(q, w.prefix...), '=')
-	// Up to three bytes stand for each one of the text, which may be long.
+	q.Append(w.prefix)
+	q.AppendByte('=')
+	// The text may be long, and the query is not.
 	for part := range slices.Chunk(text, 1<<10) {
-		q = httpfield.AppendQueryEscape(q, string(part))
-		if !w.room(len(q) - len(w.parts.Query)) {
+		if out, ok := q.Spare(escapedMost * len(part)); ok {
+			q.Set(httpfield.AppendQueryEscape(out, part))
+		}
+		if !w.room(len(q.Bytes()) - before) {
 			return w.tooLarge(offset)
 		}
-		if len(q) > MaxQuery {
+		if q.Err() != nil || len(q.Bytes()) > MaxQuery {
 			break
 		}
 	}
-	if len(q) > MaxQuery {
+	if err := q.Err(); err != nil {
+		w.out.Fail(err)
+		return err
+	}
+	if len(q.Bytes()) > MaxQuery {
 		return w.fail(NoRequest, offset, "takes the query of the request over "+strconv.Itoa(MaxQuery)+" bytes")
 	}
-	w.aside += len(q) - len(w.parts.Query)
-	w.parts.Query = q
+	w.aside += len(q.Bytes()) - before
 	return w.check(offset)
 }
 
@@ -351,24 +428,38 @@ func (w *walk) scalarText(f *descriptor.Field, v uint64, data []byte, offset int
 	if !w.room(len(data)) {
 		return w.tooLarge(offset)
 	}
-	size := cap(w.text)
-	w.text = w.text[:0]
+	var name string
+	var digits [maxDigits]byte
 	switch f.Kind() {
 	case protoreflect.StringKind:
 		if !utf8.Valid(data) {
 			return w.fail(NoJSON, offset, "is a string that is no valid UTF-8")
 		}
-		w.text = append(w.text, data...)
 	case protoreflect.BytesKind:
-		w.text = base64.URLEncoding.AppendEncode(w.text, data)
 	case protoreflect.EnumKind:
-		if name, ok := f.Enum().ValueName(wire.Int32(v)); ok {
-			w.text = append(w.text, name...)
-		} else {
-			w.text = strconv.AppendInt(w.text, wire.Int64(v), 10)
-		}
+		name, _ = f.Enum().ValueName(wire.Int32(v))
+		fallthrough
 	default:
-		w.text = appendDigits(w.text, f.Kind(), v)
+		data = appendDigits(digits[:0], f.Kind(), v)
+	}
+	size, n := cap(w.text), len(data)
+	switch {
+	case f.Kind() == protoreflect.BytesKind:
+		n = base64.URLEncoding.EncodedLen(n)
+	case name != "":
+		n = len(name)
+	}
+	var ok bool
+	if w.text, ok = w.widen(w.text[:0], n); !ok {
+		return w.tooLarge(offset)
+	}
+	switch {
+	case f.Kind() == protoreflect.BytesKind:
+		w.text = base64.URLEncoding.AppendEncode(w.text, data)
+	case name != "":
+		w.text = append(w.text, name...)
+	default:
+		w.text = append(w.text, data...)
 	}
 	if !charge[byte](&w.conversion, cap(w.text)-size) {
 		return w.tooLarge(offset)
@@ -420,6 +511,11 @@ func (w *walk) keep(f *descriptor.Field, p *plan, v uint64, data []byte, offset 
 		return err
 	}
 	w.aside += len(w.text)
+	size := jsonval.StringSize(int64(len(w.text)))
+	if !w.take(size) {
+		return w.tooLarge(offset)
+	}
+	w.kept += size
 	w.values[p.variable-1] = PathValue{Text: string(w.text), Set: true}
 	return w.check(offset)
 }
@@ -450,23 +546,26 @@ func (w *walk) rest(p *plan) error {
 // longest is how many bytes one text may have: of a longer one the result only
 // says that it is. The texts, with what the conversion holds beside them, have
 // at most limit bytes together, or the error is [TooLarge], as that of
-// [Codec.Split].
-func (c *Codec) PathValues(s *Shape, data []byte, longest, limit int) ([]PathValue, error) {
-	w, err := newWalk(c, nil, data, limit)
+// [Codec.Split]. Their memory is reserved in b: held bytes, which the caller
+// gives back when nothing refers to the values any more.
+func (c *Codec) PathValues(b jsonval.Budget, s *Shape, data []byte, longest, limit int) (values []PathValue, held int64, err error) {
+	w, err := newAside(c, b, data, limit)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
+	defer w.free()
 	if err := w.bound(s); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if s.plan == nil {
-		return w.values, nil
+	if s.plan != nil {
+		pieces := w.all()
+		if err := w.path(s.message, pieces[:], s.plan, longest); err != nil {
+			return nil, 0, err
+		}
 	}
-	pieces := w.all()
-	if err := w.path(s.message, pieces[:], s.plan, longest); err != nil {
-		return nil, err
-	}
-	return w.values, nil
+	held = w.kept + jsonval.ListSize[PathValue](len(w.values))
+	w.reserved -= held
+	return w.values, held, nil
 }
 
 // path keeps the values of the fields that p has in the message m in pieces.
@@ -513,7 +612,10 @@ func (w *walk) short(h held, p *plan, longest int) error {
 		}
 	}
 	if !v.Set || len(v.Text) > longest {
+		size := jsonval.StringSize(int64(len(v.Text)))
 		*v = PathValue{Set: true, Long: true}
+		w.kept -= size
+		w.give(size)
 	}
 	return nil
 }

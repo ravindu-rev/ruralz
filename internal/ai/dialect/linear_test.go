@@ -255,7 +255,7 @@ func TestEditIsLinear(t *testing.T) {
 				for _, m := range r.markers {
 					e.remove(m)
 				}
-				out, err := e.bytes(0)
+				out, err := e.bytes(0, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

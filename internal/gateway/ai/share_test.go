@@ -235,7 +235,7 @@ func TestSharesOfStepsWithoutABudget(t *testing.T) {
 }
 
 // TestSharesOfStepsAreBounded: to count the body of the client takes the memory of a decode,
-// which is reserved first and given back, and no more than the Node allows for a request.
+// which is given back, and no more than the Node allows for a request.
 func TestSharesOfStepsAreBounded(t *testing.T) {
 	g := newRig(t)
 	steps := g.compared(Options{Budgeted: true})
@@ -270,23 +270,49 @@ func TestSharesOfStepsAreBounded(t *testing.T) {
 				most = max(most, n)
 				return false
 			}
-			var refused *filter.Response
-			took := int64(allocs.Bytes(func() { _, refused = steps.Decode(t.Context(), x) })) //nolint:gosec // a test allocates less than MaxInt64 bytes
+			_, refused := steps.Decode(t.Context(), x)
 			if status, code := answered(refused); status != tt.status || code != tt.code {
 				t.Errorf("the request is refused with %d %s, want %d %s", status, code, tt.status, tt.code)
 			}
-			if allowed := filter.DecodedLimitFactor * tt.request; most > allowed {
+			// The count comes on top of what the decode holds.
+			if allowed := filter.DecodedLimitFactor*tt.request + estimate.MaxBytes; most > allowed {
 				t.Errorf("%d bytes are reserved at once, and a request may take %d", most, allowed)
-			}
-			// Where the first bound does not do, the work of that is lost.
-			if took > 2*most+64<<10 {
-				t.Errorf("the count takes %d bytes, and %d are reserved for it", took, most)
 			}
 			if n := x.Budget.Reserved; n != 0 {
 				t.Errorf("%d bytes stay reserved", n)
 			}
 		})
 	}
+}
+
+// TestInputsReserveFirst: whatever the body of the client is made of, what it takes to count
+// it as the input of a step is reserved before it is there, and goes back.
+func TestInputsReserveFirst(t *testing.T) {
+	g := newRig(t)
+	g.env.Limits.RequestBody = 4 << 20
+	steps := g.compared(Options{Budgeted: true})
+	draft := steps.steps[0].drafts[0]
+	const text = "Which bees sting, and why do the others not? "
+	message := func(content string) string { return `{"role":"user","content":` + content + `}` }
+	var works []allocs.Work
+	for name, body := range map[string]string{
+		"messages":               `{"messages":[` + strings.Repeat(message(`"`+text+`"`)+",", 5000) + message(`"a"`) + `]}`,
+		"a text with escapes":    `{"messages":[` + message(`"`+strings.Repeat(`a\n\"b\"`, 20_000)+`"`) + `]}`,
+		"a long text":            `{"messages":[` + message(`"`+strings.Repeat(text, 5000)+`"`) + `]}`,
+		"numbers":                `{"question":[1` + strings.Repeat(",1", 1<<16) + `]}`,
+		"token IDs":              `{"input":[1` + strings.Repeat(",1", 1<<16) + `]}`,
+		"members":                `{"question":{"a":[` + strings.Repeat(`{"b":"c"},`, 10_000) + `{}]}}`,
+		"no JSON":                strings.Repeat(text, 5000),
+		"an end that is no JSON": `{"messages":[` + strings.Repeat(message(`"`+text+`"`)+",", 5000),
+	} {
+		sent := []byte(body)
+		works = append(works, allocs.Work{Name: name, Do: func(b *allocs.Ledger) (any, int64, error) {
+			in, err := steps.inputs(b, sent, draft)
+			return in, 0, err
+		}})
+	}
+	allocs.CheckRefusals(t, works...)
+	allocs.CheckFirst(t, works...)
 }
 
 // TestStepsKeepToTheirShare: beside a Token Budget a step caps the output of its model

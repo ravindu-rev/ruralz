@@ -6,9 +6,11 @@ package composition
 import (
 	"context"
 	"errors"
+	"net/http"
 	"runtime"
 	"strings"
 	"testing"
+	"weak"
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
@@ -120,6 +122,41 @@ func TestStepsReserveFirst(t *testing.T) {
 		for _, total := range tt.tight {
 			t.Run(tt.name+", no room", func(t *testing.T) { run(t, total, tt.text, CodeBudget) })
 		}
+	}
+}
+
+// TestStepsWaitWithoutTheirHeaders: the header section of a step's response counts to the
+// in-flight unit of the step, so once that has gone back, while others still run, there
+// is no more of it than the merge reads.
+func TestStepsWaitWithoutTheirHeaders(t *testing.T) {
+	f := newFixture(t, "first", "later")
+	var kept weak.Pointer[string]
+	f.leg("first").fn = answer(func() *snapshot.UpstreamResponse {
+		// Go reads the lines of all fields into one array.
+		lines := []string{"max-age=60", strings.Repeat("h", 64<<10)}
+		kept = weak.Make(&lines[0])
+		resp := jsonResp(200, `{"a":1}`)
+		resp.Header["Cache-Control"], resp.Header["X-Long"], resp.Trailer = lines[:1:1], lines[1:], http.Header{"X-Sum": lines[1:]}
+		return resp
+	})
+	f.leg("later").fn = func(ctx context.Context, _ upstream.Target) (*snapshot.UpstreamResponse, error) {
+		for f.units.InUse() > 1 && ctx.Err() == nil {
+			runtime.Gosched()
+		}
+		runtime.GC()
+		if kept.Value() != nil {
+			t.Error("the header of a step is there after its unit went back")
+		}
+		resp := jsonResp(200, `{"b":2}`)
+		resp.Header["Cache-Control"] = []string{"max-age=90"}
+		return resp, nil
+	}
+	resp, err := f.forward(f.compile(composition(v1alpha1.CompositionModeAggregate, stepTo("first", "first", "/f"), stepTo("later", "later", "/l"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, body := resp.Header.Get("Cache-Control"), read(t, resp); got != "max-age=60" || body != `{"a":1,"b":2}` {
+		t.Errorf("the merged response is %s with Cache-Control %q", body, got)
 	}
 }
 

@@ -30,11 +30,14 @@
 // The Server reads the messages of the client itself, by the limits and the buffer
 // budget of the Node: an envelope says how long a message is before a byte of it is
 // read, and a compressed one counts for what it decompresses to while it does.
-// connect-go writes the answers. It never sees the request of the client, only one
-// of the Server's own that says the same of the protocol, the codec and the
-// compression (Library.write), and messages are bytes to it. Neither does it know the
-// text form of gRPC-Web, base64 around what the binary form has: the Server takes that
-// off what it reads and puts it around what connect-go writes.
+// connect-go writes the header section and the end of an answer. It never sees the
+// request of the client, only one of the Server's own that says the same of the
+// protocol, the codec and the compression (Library.write). The Server writes the
+// messages between the two (outlet), from the memory that they stand in and compressed
+// with memory of the budget, where connect-go would copy each into buffers that it
+// keeps. Neither library knows the text form of gRPC-Web, base64 around what the
+// binary form has: the Server takes that off what it reads and puts it around what
+// goes out.
 //
 // Between the client and the Upstream a message is the one that the client sent,
 // byte for byte. JSON is converted at the edge, by the descriptors, and in a unary

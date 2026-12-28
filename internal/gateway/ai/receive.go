@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream/sse"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -167,7 +168,9 @@ func (r *run) chunks() bool { return r.o.Chunks && !r.o.HoldStreams }
 
 // flow returns the flow of an answer that raw has in the framing.
 func (r *run) flow(raw io.Reader, framing dialect.Framing, read parser) *flow {
+	names := r.names()
 	f := &flow{
+		names: names, charged: names,
 		clock: r.env.Clock, memory: &r.memory, raw: raw, read: read, longest: r.env.Limits.Chunk,
 		frames: splitter{s: dialect.NewSplitter(framing, int(r.env.Limits.Chunk))},
 	}
@@ -203,7 +206,7 @@ func (r *run) stream(resp *http.Response, framing dialect.Framing) {
 	if r.o.HoldStreams {
 		limit = r.env.Limits.ResponseBody
 	}
-	for f.over == nil && f.first.IsZero() && int64(f.waiting()) <= limit {
+	for f.over == nil && f.first.IsZero() && f.waits <= limit {
 		f.fill()
 	}
 	r.answer = r.events(f, form, resp.Body)
@@ -294,7 +297,8 @@ func (r *run) translate(ctx context.Context, resp *http.Response) {
 	} else {
 		r.answer = r.document(f)
 	}
-	if r.judge(f.over, t.Outcome(), f.failure, true); r.failure != nil && !r.declined() {
+	said, _ := r.answer.result()
+	if r.judge(f.over, said, f.failure, true); r.failure != nil && !r.declined() {
 		return
 	}
 	r.streamed(resp, form)
@@ -304,18 +308,20 @@ func (r *run) translate(ctx context.Context, resp *http.Response) {
 	}
 }
 
-// document returns the one document that f has made of the answer in r.buffer.
+// document returns the one document that f has made of the answer in r.buffer, and
+// lets go of all else that f has read of that, which nobody asks for any more.
 func (r *run) document(f *flow) *document {
 	said := *f.read.outcome()
 	d := &document{out: &said, first: f.first, memory: &r.memory}
 	var data []byte
-	if len(f.pending) > 0 {
-		data = f.pending[0].data
+	if f.wait() {
+		data = f.pending[f.gone].data
 	}
+	f.clear()
 	if d.r = bytes.NewReader(data); same(data, r.buffer.Bytes()) {
 		d.buffer, r.buffer = r.buffer, nil
 	} else {
-		d.charged = int64(len(data))
+		d.charged = jsonval.AllocSize(int64(cap(data)), false)
 		r.release()
 	}
 	f.give(d.charged)
@@ -328,7 +334,7 @@ func (r *run) pass(ctx context.Context, resp *http.Response) {
 	o := r.options(0)
 	s := &scanned{
 		clock: r.env.Clock, memory: &r.memory, raw: resp.Body, tagged: o.Tag != nil, off: r.off,
-		scan: dialect.NewScanner(r.made.Format, o),
+		scan: dialect.NewScanner(r.made.Format, o), charged: r.names(),
 	}
 	r.answer = s
 	if s.tagged {
@@ -355,11 +361,11 @@ func (r *run) pass(ctx context.Context, resp *http.Response) {
 		r.fail(err, true)
 		return
 	}
-	said := s.scan.Outcome
 	_ = s.Close()
+	said := s.saw
 	d := &document{r: bytes.NewReader(r.buffer.Bytes()), out: &said, first: s.first, buffer: r.buffer}
 	r.answer, r.buffer = d, nil
-	r.judge(s.over, &said, s.scan.Failure, true)
+	r.judge(s.over, &said, s.broke, true)
 	resp.ContentLength = d.r.Size()
 	resize(resp.Header, resp.ContentLength)
 }

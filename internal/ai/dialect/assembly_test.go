@@ -735,12 +735,18 @@ func TestAssemblyHoldsWhatItReserves(t *testing.T) {
 		o.MaxCost = most
 		l := ledger{most: 1 << 40}
 		var a *Assembly
+		write := func(m Memory) (err error) {
+			for p := range slices.Chunk(body, 100) {
+				if err = a.Write(p, m); err != nil {
+					break
+				}
+			}
+			return err
+		}
 		held := allocs.Held(func() any {
 			a = NewAssembly(c.format, FramingSSE, o)
-			for p := range slices.Chunk(body, 100) {
-				if err := a.Write(p, l.reserve); err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
+			if err := write(l.reserve); err != nil {
+				t.Fatalf("%s: %v", name, err)
 			}
 			return a
 		})
@@ -754,7 +760,7 @@ func TestAssemblyHoldsWhatItReserves(t *testing.T) {
 		// Assembly held goes with it.
 		some := ledger{most: l.reserved - 1}
 		a = NewAssembly(c.format, FramingSSE, o)
-		err := a.Write(body, some.reserve)
+		err := write(some.reserve)
 		if err == nil {
 			_, err = a.Document(ai.Usage{}, UsageNone, some.reserve)
 		}

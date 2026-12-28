@@ -62,12 +62,9 @@ func (f *fate) close() {
 	}
 }
 
-// tagPiece is how much of an answer whose stored IDs get tags is read at once, and
-// tagRoom more than what a piece takes with its tags.
-const (
-	tagPiece = 4 << 10
-	tagRoom  = 32 << 10
-)
+// tagPiece is how much of an answer whose stored IDs get tags is read at once: the
+// Scanner makes a copy of each piece that has one.
+const tagPiece = 4 << 10
 
 // scanned is an answer that is one JSON document and that goes to the client as it
 // comes, for nothing has to see it whole: a dialect.Scanner reads along
@@ -77,7 +74,11 @@ type scanned struct {
 	clock  clock.Clock
 	memory *body.Account
 	raw    io.ReadCloser
-	scan   *dialect.Scanner
+	// scan is nil once Close has let go of it, and saw and broke are what it has said
+	// by then, of the answer and of a failure in it.
+	scan  *dialect.Scanner
+	saw   dialect.Outcome
+	broke *dialect.Failure
 	// tagged says that stored IDs get tags, which makes other bytes of the answer.
 	tagged bool
 	off    func() bool
@@ -110,11 +111,7 @@ var errNoObject = fmt.Errorf("%w: the answer is no JSON object", dialect.ErrMalf
 // those are too many, and s.over says then, as for any other failure and for anything
 // but a document, that there is no answer.
 func (s *scanned) start(most int64) (blank int64) {
-	room := int64(minBuffer)
-	if s.tagged {
-		room += tagRoom
-	}
-	if err := s.reserve(room); err != nil {
+	if err := s.reserve(minBuffer); err != nil {
 		s.finish(err)
 		return 0
 	}
@@ -173,6 +170,8 @@ func (s *scanned) Read(b []byte) (int, error) {
 		return 0, nil
 	}
 	for len(s.left) == 0 {
+		// The copy of the next piece takes the memory of the last one.
+		s.left = nil
 		if s.over != nil {
 			return 0, s.said
 		}
@@ -195,7 +194,10 @@ func (s *scanned) Read(b []byte) (int, error) {
 func (s *scanned) Close() error {
 	s.finish(errClosed)
 	err := s.raw.Close()
-	s.left = nil
+	if s.scan != nil {
+		s.saw, s.broke = s.scan.Outcome, s.scan.Failure
+	}
+	s.left, s.scan = nil, nil
 	s.memory.Release(s.charged)
 	s.charged = 0
 	s.close()
@@ -203,10 +205,20 @@ func (s *scanned) Close() error {
 }
 
 // result implements answer.
-func (s *scanned) result() (*dialect.Outcome, error) { return &s.scan.Outcome, s.over }
+func (s *scanned) result() (*dialect.Outcome, error) {
+	if s.scan == nil {
+		return &s.saw, s.over
+	}
+	return &s.scan.Outcome, s.over
+}
 
 // reported implements answer.
-func (s *scanned) reported() *dialect.Failure { return s.scan.Failure }
+func (s *scanned) reported() *dialect.Failure {
+	if s.scan == nil {
+		return s.broke
+	}
+	return s.scan.Failure
+}
 
 // document is an answer that the Node holds whole.
 type document struct {

@@ -4,7 +4,6 @@
 package dialect
 
 import (
-	"errors"
 	"fmt"
 	"iter"
 
@@ -41,12 +40,9 @@ func (f Format) Replay(doc []byte, o ReplayOptions, m Memory) ([]byte, error) {
 		return doc, nil
 	}
 	r := &replay{budget: budget{max: o.MaxCost, memory: m}, f: f, framing: f.Framing(""), doc: doc, most: o.MaxEvent}
-	if err := r.index(doc); err != nil {
-		return nil, err
-	}
-	err := r.x.Reset(doc, jsonval.IndexOptions{MaxDepth: jsonval.MaxDepthLimit, MaxCost: r.left(), AllowDuplicateNames: true})
+	err := r.x.Reset(doc, r.indexing(jsonval.IndexOptions{MaxDepth: jsonval.MaxDepthLimit, AllowDuplicateNames: true}))
 	switch {
-	case errors.Is(err, jsonval.ErrTooLarge):
+	case spent(err):
 		return nil, err
 	case err != nil:
 		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)

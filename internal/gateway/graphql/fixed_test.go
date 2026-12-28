@@ -161,7 +161,7 @@ func TestFixedReservesBeforeWriting(t *testing.T) {
 			if err := leg(l); err != nil {
 				t.Fatal(err)
 			}
-			if l.Heap.Compare(l.Reserved); !raceEnabled && l.Heap.Over > 4<<10 {
+			if l.Heap.Measure(l.Reserved); !raceEnabled && l.Heap.Over > 4<<10 {
 				t.Errorf("the heap was %d bytes above what was reserved", l.Heap.Over)
 			}
 			want := fixedHead + `{"id":"` + value + `"}}`

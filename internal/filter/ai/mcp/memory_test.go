@@ -86,7 +86,7 @@ func TestHoldsWhatItReserves(t *testing.T) {
 			x := reply(earlier(tc.method, tc.params), http.StatusOK, tc.answer)
 			answer := x.InternalFn
 			x.InternalFn = func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error) {
-				x.Budget.Heap.Compare(x.Budget.Reserved)
+				x.Budget.Heap.Measure(x.Budget.Reserved)
 				return answer(ctx, q)
 			}
 			x.Budget.Heap = allocs.Watch()
@@ -94,7 +94,7 @@ func TestHoldsWhatItReserves(t *testing.T) {
 			if r.Outcome != filter.Respond {
 				t.Fatalf("Handle = %+v, want an answer", r)
 			}
-			x.Budget.Heap.Compare(x.Budget.Reserved)
+			x.Budget.Heap.Measure(x.Budget.Reserved)
 			// What the tool's Route answered is the fake's.
 			if over := x.Budget.Heap.Over - taken([]byte(tc.answer)); over > noise {
 				t.Errorf("the heap was %d bytes above what was reserved, up to %d", over, x.Budget.Peak)

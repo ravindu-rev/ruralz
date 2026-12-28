@@ -53,7 +53,9 @@
 //
 // # Memory
 //
-// What the Policy holds is reserved from the budget of the request: the question and its
-// digest until the provider has answered, the vector and the entry that is found, the
-// replay of a hit, and the copy of an answer. The queue bounds what it holds itself.
+// What the Policy holds is reserved from the budget of the request before it is there:
+// the question and its digest until the provider has answered, the vector, all that a
+// lookup takes until the State Store has answered and the completion after that, the
+// replay of a hit, the copy of an answer, and an entry that is to be stored until the
+// queue has counted it. The queue bounds what it holds itself.
 package semanticcache

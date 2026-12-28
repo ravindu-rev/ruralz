@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 const (
@@ -25,6 +26,8 @@ const (
 	// maxHeld is how much of a stream the Node holds back while it waits for the
 	// first content event (docs/architecture/06-ai-llm-gateway.md "Streaming").
 	maxHeld = 64 << 10
+	// fewEvents is the longest list of events that a flow keeps for the next ones.
+	fewEvents = 16
 )
 
 // event is what the client gets for a frame or a part of one.
@@ -63,10 +66,13 @@ type flow struct {
 	at     int
 	failed error
 
-	// pending are the events that the client gets next, and over is what follows
-	// them: nil as long as the provider goes on, io.EOF behind a whole answer, and
-	// else why there is no more of it.
+	// pending are the events that the client gets next, behind the first gone ones,
+	// which it has got, and waits is how many bytes they have for it. over is what
+	// follows them: nil as long as the provider goes on, io.EOF behind a whole answer,
+	// and else why there is no more of it.
 	pending []event
+	gone    int
+	waits   int64
 	over    error
 	// failure is what the provider says has failed, when over says that it did.
 	failure *dialect.Failure
@@ -75,9 +81,11 @@ type flow struct {
 	first time.Time
 	pace  func(now time.Time)
 
-	// cost is the memory of the events that the client has not got, and charged
-	// what of it, of the buffer and of the parser the account holds.
-	cost, charged int64
+	// cost is the memory of the events that the client has not got, names that of the
+	// IDs in the request that the parser compares with those of the answer, where they are
+	// its own (run.names), and charged what of both, of the list of the events, of the
+	// buffer and of the parser the account holds.
+	cost, names, charged int64
 }
 
 // errProvider reports an answer that says that the provider has failed.
@@ -87,7 +95,13 @@ var errProvider = errors.New("ai: the provider reports an error in its answer")
 var errCut = errors.New("ai: the answer of the provider breaks off")
 
 // held is the memory that the flow takes between two frames.
-func (f *flow) held() int64 { return int64(cap(f.buffer)) + f.read.kept() + f.cost }
+func (f *flow) held() int64 {
+	n := jsonval.AllocSize(int64(cap(f.buffer)), false) + jsonval.ListSize[event](cap(f.pending)) + f.read.kept() + f.cost + f.names
+	if f.guard != nil {
+		n += f.guard.Kept()
+	}
+	return n
+}
 
 // reserve has the account hold n bytes more, as a dialect.Memory.
 func (f *flow) reserve(n int64) error {
@@ -142,7 +156,7 @@ func (f *flow) frame() error {
 			}
 			if cut.N > 0 {
 				f.at += cut.N
-				if err := f.reserve(int64(cut.N)); err != nil {
+				if err := f.reserve(jsonval.AllocSize(int64(cut.N), false)); err != nil {
 					return err
 				}
 				f.take(bytes.Clone(data[:cut.N]), f.reserve, true)
@@ -174,11 +188,11 @@ func (f *flow) more() error {
 		if room == int64(rest) {
 			return dialect.ErrFrameTooLarge
 		}
-		if err := f.reserve(room); err != nil {
+		if err := f.reserve(jsonval.AllocSize(room, false)); err != nil {
 			return err
 		}
 		f.buffer = append(make([]byte, 0, room), f.buffer...)
-		f.give(f.charged - int64(rest))
+		f.give(f.charged - jsonval.AllocSize(int64(rest), false))
 	}
 	n, err := f.raw.Read(f.buffer[rest:cap(f.buffer)])
 	f.buffer, f.failed = f.buffer[:rest+n], err
@@ -235,7 +249,7 @@ func (f *flow) keep(ctx context.Context, h *stream.Half) error {
 // take reads a frame, whose memory is the event's when own is set.
 func (f *flow) take(frame []byte, m dialect.Memory, own bool) {
 	events, err := f.read.read(frame, m)
-	f.add(events, frame, own)
+	f.add(events, frame, own, m)
 	if err != nil {
 		f.end(err)
 	}
@@ -244,7 +258,7 @@ func (f *flow) take(frame []byte, m dialect.Memory, own bool) {
 // close ends the answer behind its last frame.
 func (f *flow) close(m dialect.Memory) {
 	events, err := f.read.close(m)
-	f.add(events, nil, false)
+	f.add(events, nil, false, m)
 	switch {
 	case err != nil:
 		f.end(err)
@@ -255,15 +269,19 @@ func (f *flow) close(m dialect.Memory) {
 	}
 }
 
-// add puts what the client gets for a frame behind the pending events. Nothing of
-// one that takes the output over its cap goes out, nor of what the provider says of
-// a failure, for the client gets that from the Node.
-func (f *flow) add(events []*dialect.Event, frame []byte, own bool) {
+// add puts what the client gets for a frame behind the pending events, in a list that
+// m reserves. Nothing of one that takes the output over its cap goes out, nor of what
+// the provider says of a failure, for the client gets that from the Node.
+func (f *flow) add(events []*dialect.Event, frame []byte, own bool, m dialect.Memory) {
 	for _, e := range events {
-		if err := f.count(e); err != nil {
+		if err := f.count(e, m); err != nil {
 			f.end(err)
 			return
 		}
+	}
+	if err := f.room(len(events), m); err != nil {
+		f.end(err)
+		return
 	}
 	content := false
 	for _, e := range events {
@@ -289,15 +307,30 @@ func (f *flow) add(events []*dialect.Event, frame []byte, own bool) {
 			ev.cost = e.Cost()
 		}
 		if !same(ev.data, frame) {
-			ev.cost += int64(len(ev.data))
+			ev.cost += jsonval.AllocSize(int64(cap(ev.data)), false)
 		}
 		if own {
 			// The first event of a frame refers to it, and no other does.
-			ev.cost, own = ev.cost+int64(len(frame)), false
+			ev.cost, own = ev.cost+jsonval.AllocSize(int64(len(frame)), false), false
 		}
 		f.pending = append(f.pending, ev)
 		f.cost += ev.cost
+		f.waits += int64(len(ev.data))
 	}
+}
+
+// room makes room for n events more in the list of the pending ones, which m reserves.
+// The old list is there until the new one has what is in it.
+func (f *flow) room(n int, m dialect.Memory) error {
+	if len(f.pending)+n <= cap(f.pending) {
+		return nil
+	}
+	room := max(2*cap(f.pending), len(f.pending)+n)
+	if err := m(jsonval.ListSize[event](room)); err != nil {
+		return err
+	}
+	f.pending, f.gone = append(make([]event, 0, room), f.pending[f.gone:]...), 0
+	return nil
 }
 
 // content notes a frame of the provider with a content event, however many events the
@@ -318,13 +351,18 @@ func (f *flow) content() {
 // same reports whether a are bytes of b from its start on.
 func same(a, b []byte) bool { return len(a) == 0 || len(b) > 0 && &a[0] == &b[0] }
 
-// count has the guard count what the model wrote in e
+// count has the guard count what the model wrote in e, with memory that m reserves
 // (docs/architecture/06-ai-llm-gateway.md "Streaming guard").
-func (f *flow) count(e *dialect.Event) error {
+func (f *flow) count(e *dialect.Event, m dialect.Memory) error {
 	if f.guard == nil || e == nil {
 		return nil
 	}
 	for text, end := range e.Output() {
+		if n := f.guard.Room(len(text)); n > 0 {
+			if err := m(n); err != nil {
+				return err
+			}
+		}
 		err := f.guard.Text(text)
 		if err == nil && end {
 			err = f.guard.Break()
@@ -336,11 +374,19 @@ func (f *flow) count(e *dialect.Event) error {
 	return nil
 }
 
+// wait reports whether there are events that the client has not got.
+func (f *flow) wait() bool { return f.gone < len(f.pending) }
+
 // pop takes the first pending event off. Its memory counts until let gives it back.
 func (f *flow) pop() event {
-	ev := f.pending[0]
-	f.pending[0] = event{}
-	f.pending = f.pending[1:]
+	ev := f.pending[f.gone]
+	f.pending[f.gone] = event{}
+	f.waits -= int64(len(ev.data))
+	if f.gone++; !f.wait() {
+		if f.pending, f.gone = f.pending[:0], 0; cap(f.pending) > fewEvents {
+			f.pending = nil
+		}
+	}
 	return ev
 }
 
@@ -350,11 +396,8 @@ func (f *flow) let(ev *event) {
 	*ev = event{}
 }
 
-// waiting is the number of bytes that the client gets in the pending events.
-func (f *flow) waiting() int {
-	n := 0
-	for i := range f.pending {
-		n += len(f.pending[i].data)
-	}
-	return n
+// clear lets go of all that the flow holds.
+func (f *flow) clear() {
+	f.read, f.pending, f.buffer, f.guard = nil, nil, nil, nil
+	f.gone, f.waits, f.cost, f.names = 0, 0, 0, 0
 }

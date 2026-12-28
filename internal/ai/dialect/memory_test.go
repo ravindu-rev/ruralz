@@ -141,6 +141,12 @@ func TestDecodeTakesWhatItSays(t *testing.T) {
 			if _, err = decode(c.e, c.facade, Input{Body: c.body}, Options{MaxCost: cost - 1}); !errors.Is(err, jsonval.ErrTooLarge) {
 				t.Errorf("with a budget of one byte less: %v, want %v", err, jsonval.ErrTooLarge)
 			}
+			checkMemory(t, c.name, func() func(m Memory) error {
+				return func(m Memory) error {
+					_, err := decode(c.e, c.facade, Input{Body: c.body}, Options{Memory: m})
+					return err
+				}
+			})
 		})
 	}
 }
@@ -316,18 +322,34 @@ func TestTranslationOfABrokenDocument(t *testing.T) {
 }
 
 // checkCost makes the call of a for r once more and checks that it takes no
-// more memory than its caller knows before.
+// more memory than its caller knows before, and that it has the Memory reserve its body,
+// if that is a new one, before it takes any of it.
 func checkCost(tb testing.TB, name string, r *Request, a Attempt) {
 	tb.Helper()
 	header := http.Header{}
 	var c *Call
+	all := ledger{most: 1 << 40}
+	a.Memory = all.reserve
 	took := allocated(func() { c, _ = r.Call(header, a) })
-	bound := r.CallCost()
-	if c != nil && len(c.Body) > 0 && &c.Body[0] != &r.Body[0] {
+	bound, made := r.CallCost(), c != nil && len(c.Body) > 0 && &c.Body[0] != &r.Body[0]
+	if made {
 		bound += int64(len(c.Body))
 	}
 	if took > bound {
 		tb.Errorf("%s: a call to %s takes %d bytes, over the bound of %d, for a body of %d", name, a.Provider.Dialect, took, bound, len(r.Body))
+	}
+	if !made {
+		return
+	}
+	if want := jsonval.AllocSize(int64(cap(c.Body)), false); all.reserved != want {
+		tb.Errorf("%s: a call to %s reserves %d bytes for a body that takes %d", name, a.Provider.Dialect, all.reserved, want)
+	}
+	some := ledger{most: all.reserved - 1}
+	a.Memory = some.reserve
+	var err error
+	took = allocated(func() { c, err = r.Call(header, a) })
+	if !errors.Is(err, errNone) || c != nil || took > r.CallCost() {
+		tb.Errorf("%s: a call to %s without memory for its body takes %d bytes and ends with %v, want at most %d and %v", name, a.Provider.Dialect, took, err, r.CallCost(), errNone)
 	}
 }
 
@@ -416,6 +438,12 @@ func TestEmbeddingsCallTakesLittle(t *testing.T) {
 		if took > int64(len(c.Body))+callBase {
 			t.Errorf("%s: a body of %d bytes takes %d", to.dialect, len(c.Body), took)
 		}
+		checkMemory(t, "embeddings of "+string(to.dialect), func() func(m Memory) error {
+			return func(m Memory) error {
+				_, err := EmbeddingsCall(Attempt{Provider: &v1alpha1.AIProviderSpec{Dialect: to.dialect}, Model: to.model, Memory: m}, list, 256)
+				return err
+			}
+		})
 	}
 }
 
@@ -486,6 +514,90 @@ func TestReadTakesWhatItSays(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEventCostOfLongFrames: what the events of a frame say that they hold beside it is
+// all that they do, with the event of the provider that Output reads where a Translator
+// has made them, and not more than twice that. A caller keeps the events of a frame
+// until the client has got them.
+func TestEventCostOfLongFrames(t *testing.T) {
+	// holds checks the events that read returns for frame.
+	holds := func(t *testing.T, frame []byte, read func() ([]*Event, error)) {
+		t.Helper()
+		// Others in the process take memory too, so the least of a few measurements
+		// counts.
+		held, said := int64(math.MaxInt64), int64(0)
+		for tries := 0; held > said && tries < 5; tries++ {
+			said = 0
+			held = min(held, allocs.Held(func() any {
+				events, err := read()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range events {
+					if said += e.Cost(); len(e.framed.frame) > 0 && &e.framed.frame[0] != &frame[0] {
+						said += taken(int64(cap(e.framed.frame)))
+					}
+				}
+				said += 16 * int64(cap(events))
+				return events
+			}))
+		}
+		if held > said || said > 2*held+fewKiB {
+			t.Errorf("the events of a frame of %d bytes hold %d and say %d", len(frame), held, said)
+		}
+	}
+	for _, c := range longReplies(maxEntries / 2) {
+		t.Run(c.name, func(t *testing.T) {
+			for i, p := range c.frames {
+				frame := frameOf(t, c.framing, p)
+				holds(t, frame, func() ([]*Event, error) {
+					e, err := NewReader(c.format, c.framing, options().AnswerOptions).Read(frame)
+					return []*Event{e}, err
+				})
+				holds(t, frame, func() ([]*Event, error) {
+					tr := NewTranslator(c.format, c.framing, options())
+					for _, before := range c.frames[:i] {
+						if _, err := tr.Read(frameOf(t, c.framing, before)); err != nil {
+							return nil, err
+						}
+					}
+					return tr.Read(frame)
+				})
+			}
+		})
+	}
+	const n = 1 << 18
+	chat, many := streamOf(v1alpha1.AIDialectOpenAI, APIChat), strings.Repeat("a", 32)
+	for name, frame := range map[string]string{
+		"a comment":                  ": " + many + "\n\n",
+		"a long name of an event":    "event: " + strings.Repeat(many, n/32) + "\n\n",
+		"many data lines":            "data: {\"choices\":[\n" + strings.Repeat("data: {},\n", n/10) + "data: {}]}\n\n",
+		"many empty data lines":      "data: {\n" + strings.Repeat("data\n", n/5) + "data: }\n\n",
+		"many lines behind the end":  "data: [DONE]\n" + strings.Repeat("data: \n", n/7) + "\n",
+		"a text of broken character": `data: {"choices":[{"delta":{"content":"` + strings.Repeat("a \xff", n/3) + "\"}}]}\n\n",
+		"an error that is no JSON":   "event: error\ndata: " + strings.Repeat("a \xff", n/3) + "\n\n",
+		"many calls":                 `data: {"choices":[{"delta":{"tool_calls":[` + strings.Repeat(`{"index":0,"function":{"arguments":"{"}},`, n/40) + "{}]}}]}\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			holds(t, []byte(frame), func() ([]*Event, error) {
+				e, err := NewReader(chat, FramingSSE, AnswerOptions{}).Read([]byte(frame))
+				return []*Event{e}, err
+			})
+		})
+	}
+	// The end of a stream ends every run of text that is open.
+	t.Run("the end of many choices", func(t *testing.T) {
+		done := frameOf(t, FramingSSE, "[DONE]")
+		holds(t, done, func() ([]*Event, error) {
+			r := NewReader(chat, FramingSSE, AnswerOptions{Runs: true})
+			if _, err := r.Read(frameOf(t, FramingSSE, `{"choices":[`+strings.TrimSuffix(numbered(500, func(i string) string { return `{"index":` + i + `,"delta":{"content":"a"}},` }), ",")+`]}`)); err != nil {
+				return nil, err
+			}
+			e, err := r.Read(done)
+			return []*Event{e}, err
+		})
+	})
 }
 
 // TestReaderKeepsLittle: what a Reader keeps from one frame to the next is less

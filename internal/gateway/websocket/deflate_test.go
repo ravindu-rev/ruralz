@@ -132,7 +132,7 @@ func TestDeflateRoundTrip(t *testing.T) {
 				rest := msg
 				for {
 					n := min(size, len(rest))
-					payload = d.piece(payload, []byte(rest[:n]), window, n == len(rest))
+					payload = append(payload, d.piece([]byte(rest[:n]), window, n == len(rest))...)
 					if rest = rest[n:]; rest == "" {
 						break
 					}
@@ -155,25 +155,32 @@ func TestDeflateKeepsToTheWindow(t *testing.T) {
 	d := newDeflater()
 	for window := 8; window < 15; window++ {
 		once := noise(window, 1<<window)
-		twice := d.piece(nil, bytes.Repeat(once, 2), window, true)
-		if len(twice) < 2*len(once) {
+		if twice := d.piece(bytes.Repeat(once, 2), window, true); len(twice) < 2*len(once) {
 			t.Errorf("a window of %d bits: what repeats after %d bytes was compressed", window, len(once))
 		}
-		if wide := d.piece(nil, bytes.Repeat(once, 2), 15, true); len(wide) > len(once)*3/2 {
+		if wide := d.piece(bytes.Repeat(once, 2), 15, true); len(wide) > len(once)*3/2 {
 			t.Errorf("a window of 15 bits: %d bytes that repeat after %d went out as %d", 2*len(once), len(once), len(wide))
 		}
 	}
 }
 
 // TestDeflateFitsItsBuffer checks that a piece nothing compresses still fits in
-// the buffer it is framed in, whatever the window: the frame then has one length.
+// the buffer that it came in, whatever the window: the frame then has one length, and
+// the hop no second buffer.
 func TestDeflateFitsItsBuffer(t *testing.T) {
 	e := NewEngine(nil)
+	piece := noise(7, pieceSize)
 	for window := 8; window <= 15; window++ {
-		out := e.buffer()
-		b := e.deflate(out.b[:headerSize], noise(7, pieceSize), window, false)
-		if len(b) > bufferSize {
-			t.Errorf("a window of %d bits: a piece takes %d bytes, more than the %d of its buffer", window, len(b), bufferSize)
+		for _, last := range []bool{false, true} {
+			buf := e.buffer()
+			copy(buf.b[headerSize:], piece)
+			b := e.deflate(buf.b[:headerSize+pieceSize], window, last)
+			if len(b) <= headerSize+pieceSize || &b[0] != &buf.b[0] {
+				t.Errorf("a window of %d bits: a piece takes %d bytes, or memory beside the %d of its buffer", window, len(b), bufferSize)
+			}
+			if last && !bytes.Equal(inflated(t, b[headerSize:]), piece) {
+				t.Errorf("a window of %d bits: the piece does not come back", window)
+			}
 		}
 	}
 }
@@ -196,7 +203,7 @@ func TestDeflatersAreFew(t *testing.T) {
 		t.Errorf("an Engine that compressed nothing has %d compressors", n)
 	}
 	for range 3 * cap(e.deflaters) {
-		e.deflate(nil, []byte("a"), 15, true)
+		e.deflate(append(make([]byte, headerSize), 'a'), 15, true)
 	}
 	if n := made(); n < 1 || n > cap(e.deflaters) {
 		t.Errorf("%d compressors, want 1 to %d", n, cap(e.deflaters))

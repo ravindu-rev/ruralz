@@ -26,7 +26,7 @@ func checkCall(t *testing.T, s *service, line, body, method, want string) {
 	if m.Name() != method || !s.same(t, m.Input().Name(), data, want) {
 		t.Errorf("%s calls %s with\n%s, want %s with %s", line, m.Name(), s.text(t, m.Input().Name(), data), method, want)
 	}
-	back, req, err := s.t.WriteRequest(m, data, noLimit)
+	back, req, err := writeRequest(t, s.t, m, data, noLimit)
 	if err != nil {
 		t.Errorf("%s does not come back: %v", line, err)
 		return
@@ -539,11 +539,8 @@ func TestRequestsThatDoNotFit(t *testing.T) {
 		{"raw content of two types", "POST /raw", "a/b\rc/d\nc", "RZ-RT-029", "the body has more than one Content-Type"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, data, err := s.call(t, tt.line, tt.body)
+			_, _, err := s.call(t, tt.line, tt.body)
 			checkError(t, err, tt.code, tt.want)
-			if len(data) > 0 {
-				t.Errorf("ReadRequest() returns %x beside an error", data)
-			}
 			if strings.Contains(fmt.Sprint(err), "secret") {
 				t.Errorf("the error %v repeats the request", err)
 			}
@@ -588,7 +585,7 @@ func TestRequestsThatFit(t *testing.T) {
 	t.Run("raw content without a type", func(t *testing.T) {
 		req := &transcode.Request{Method: http.MethodPost, Path: "/raw", Body: []byte("a")}
 		b, _ := s.table.Find(req.Method, req.Path)
-		data, err := s.t.ReadRequest([]byte("before "), b, req, noLimit)
+		data, err := readRequest(t, s.t, []byte("before "), b, req, noLimit)
 		if err != nil || string(data[:7]) != "before " || !s.same(t, "t.Request", data[7:], `raw { data: "a" }`) {
 			t.Errorf("ReadRequest() = %q, %v", data, err)
 		}

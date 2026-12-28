@@ -18,6 +18,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter/ai/guardrail/check"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -247,13 +248,74 @@ func TestCost(t *testing.T) {
 					t.Fatalf("%s: %s: a fork of a stream takes %d bytes, more than %d", action, tt.name, got, most)
 				}
 			}
-			if grows := s.Cost(1<<20) - s.Cost(0); action == redact && grows > 1<<18 || action != redact && grows != 0 {
+			// A quarter of the text, in two lists of whole pages.
+			if grows := s.Cost(1<<20) - s.Cost(0); action == redact && grows > 1<<18+2*8<<10 || action != redact && grows != 0 {
 				t.Errorf("%s: %s: 1 MiB of text takes %d bytes", action, tt.name, grows)
 			}
 		}
 	}
 	if n := compiled(t, redact, typical(10)...).Cost(0); n > 32<<10 {
 		t.Errorf("ten typical detectors take %d bytes", n)
+	}
+}
+
+// TestCoverCost: while the list of the matched bytes gets longer, what it has and what it
+// moves to are within coverCost, for a text that is there at once and for one that
+// arrives byte by byte, and it moves once for every 1 KiB of that at most. The bits stay
+// what they were.
+func TestCoverCost(t *testing.T) {
+	size := func(c *cover) int64 { return jsonval.AllocSize(8*int64(cap(c.bits)), false) }
+	for _, n := range []int{1, 63, 64, 65, 700, 1 << 10, 5000, 1 << 16, 1<<20 + 1} {
+		var c cover
+		c.holds(n)
+		c.add(n-1, n)
+		if got, most := size(&c), coverCost(n)/2; got > most {
+			t.Errorf("the bits of a text of %d bytes take %d, more than %d", n, got, most)
+		}
+		had := cap(c.bits)
+		for at := range min(n, 1<<16) {
+			c.add(at, at+1)
+		}
+		if cap(c.bits) != had {
+			t.Errorf("the bits of a text of %d bytes move from a list of %d words to one of %d", n, had, cap(c.bits))
+		}
+	}
+	const text = 20_000
+	for _, from := range []int{0, 1, 63} {
+		// The first bytes have gone on.
+		c, moves := cover{floor: from}, 0
+		for at := from; at < text; at++ {
+			c.holds(at + 1 - from)
+			had := size(&c)
+			if at%3 > 0 {
+				c.add(at, at+1)
+			}
+			if got := size(&c); got != had {
+				moves++
+				if most := coverCost(at + 1 - from); had+got > most {
+					t.Fatalf("the bits of %d bytes move from a list of %d bytes to one of %d, more than %d together", at+1-from, had, got, most)
+				}
+			}
+		}
+		if moves > text>>10+1 {
+			t.Errorf("the bits of %d bytes move %d times", text, moves)
+		}
+		at := from
+		for r := range c.ranges(from, text) {
+			for ; at-from < r.From; at++ {
+				if at%3 > 0 {
+					t.Fatalf("byte %d has no bit", at)
+				}
+			}
+			for ; at-from < r.To; at++ {
+				if at%3 == 0 {
+					t.Fatalf("byte %d has a bit", at)
+				}
+			}
+		}
+		if at < text-2 {
+			t.Errorf("the last bit is that of byte %d of %d", at, text)
+		}
 	}
 }
 

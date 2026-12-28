@@ -16,7 +16,6 @@ import (
 	"testing/iotest"
 	"time"
 
-	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -38,21 +37,15 @@ func TestBlankMessage(t *testing.T) {
 	}
 }
 
-// TestCodec: messages are bytes to connect-go. It gets a copy, so that the memory of
-// a message stays that of the Server, and encodes the details of an error by the same
-// codec, which are Protobuf messages.
+// TestCodec: connect-go gets nothing of a message, and encodes the details of an error by
+// the same codec, which are Protobuf messages.
 func TestCodec(t *testing.T) {
 	c := codec{"proto"}
-	data := []byte("message")
-	b, err := c.Marshal(&frame{data})
-	if err != nil || string(b) != "message" || c.Name() != "proto" {
+	b, err := c.Marshal(new(frame))
+	if err != nil || len(b) > 0 || c.Name() != "proto" {
 		t.Fatalf("Marshal() = %q, %v by the codec %q", b, err, c.Name())
 	}
-	b[0] = 'M'
-	if string(data) != "message" {
-		t.Error("connect-go got the memory of the Server")
-	}
-	if b, err = c.MarshalAppend([]byte("ahead of "), &frame{data}); err != nil || string(b) != "ahead of message" {
+	if b, err = c.MarshalAppend([]byte("ahead"), new(frame)); err != nil || string(b) != "ahead" {
 		t.Errorf("MarshalAppend() = %q, %v", b, err)
 	}
 	if b, err = c.MarshalAppend([]byte("!"), wrapperspb.String("hi")); err != nil || string(b) != "!\x0a\x02hi" {
@@ -61,9 +54,8 @@ func TestCodec(t *testing.T) {
 	if b, err = c.Marshal("text"); err == nil {
 		t.Errorf("Marshal() of no message = %q", b)
 	}
-	var f frame
-	if err = c.Unmarshal([]byte("client's"), &f); err != nil || f.data != nil {
-		t.Errorf("Unmarshal() = %v and left %q, want nothing", err, f.data)
+	if err = c.Unmarshal([]byte("client's"), new(frame)); err != nil {
+		t.Errorf("Unmarshal() = %v, want nothing", err)
 	}
 }
 
@@ -82,9 +74,9 @@ func TestAnswerOutlivesItsCall(t *testing.T) {
 		w := httptest.NewRecorder()
 		l.write(ctx, w, terms, &answer{
 			message: []byte("message"), trailer: http.Header{"Shop": {"south"}},
-			stream: func(out *connect.ServerStream[frame]) error {
-				out.ResponseTrailer().Set("Shop", "south")
-				return out.Send(&frame{[]byte("message")})
+			stream: func(out *outlet) error {
+				out.trailer().Set("Shop", "south")
+				return out.only([]byte("message"), false)
 			},
 		})
 		res := w.Result()

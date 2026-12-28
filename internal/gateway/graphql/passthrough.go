@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -181,6 +182,8 @@ func (p *PassThrough) read(ctx context.Context, x filter.Exchange) (_ *request, 
 		r.contentType, r.written = h["Content-Type"], []string{gql.MediaTypeJSON}
 		h["Content-Type"] = r.written
 	} else {
+		// The variables and the extensions of a POST are parts of the body that goes.
+		o.Detach()
 		r.sent = sha256.Sum256(normalized)
 	}
 	if err := m.SetReservedBody(ctx, normalized, held); err != nil {
@@ -194,12 +197,16 @@ func (p *PassThrough) read(ctx context.Context, x filter.Exchange) (_ *request, 
 // names its document by the hash of a persisted query, with the document beside it
 // or not. No other request comes back in the same words by the design of its
 // client.
-func (p *PassThrough) Cacheable(r *http.Request) bool {
+func (p *PassThrough) Cacheable(r *http.Request, m jsonval.Budget) bool {
 	if r.Method != http.MethodGet {
 		return false
 	}
-	client, err := gql.DecodeQuery(r.URL.RawQuery, nil)
-	return err == nil && client.Hash != ""
+	client, err := gql.DecodeQuery(r.URL.RawQuery, m)
+	if err != nil {
+		return false
+	}
+	defer client.Free()
+	return client.Hash != ""
 }
 
 // Recheck implements snapshot.Cacheable: it holds the operation in the query
@@ -274,16 +281,11 @@ func (p *PassThrough) settle(ctx context.Context, o *snapshot.Outbound) error {
 	if err := r.admission.Settle(ctx, p.store); err != nil {
 		return err
 	}
-	written := ""
-	if o.Written != nil {
-		written = o.Written.String()
-	}
-	m := x.Message()
-	beside, err := gql.AddedQuery(m.RawQuery(), r.query, written)
+	beside, err := r.beside(o)
 	if err != nil {
 		return err
 	}
-	b, err := m.Body(ctx)
+	b, err := x.Message().Body(ctx)
 	if err != nil {
 		return err
 	}
@@ -291,6 +293,22 @@ func (p *PassThrough) settle(ctx context.Context, o *snapshot.Outbound) error {
 		return r.sendQuery(ctx, x, b, beside)
 	}
 	return r.sendBody(ctx, x, b, beside)
+}
+
+// beside returns the query string that goes on beside the request: the parameters
+// that Policies wrote. Its memory stays reserved until the request is over. Its error is
+// a Policy that changed a part of the request there, where nobody reads it any more, or
+// a spent buffer budget.
+func (r *request) beside(o *snapshot.Outbound) (string, error) {
+	written := ""
+	if o.Written != nil {
+		if err := o.X.Reserve(jsonval.StringSize(int64(o.Written.Len()))); err != nil {
+			return "", err
+		}
+		written = o.Written.String()
+	}
+	added, _, err := gql.AddedQuery(o.X.Message().RawQuery(), r.query, written, o.X)
+	return added, err
 }
 
 // sendBody makes a POST of the normalized request b, with beside as its query
@@ -316,8 +334,9 @@ func (r *request) rewrite(ctx context.Context, x filter.Exchange, b []byte) erro
 	if err != nil {
 		return err
 	}
-	defer o.Free()
 	normalized, held, err := o.Body(x)
+	// Nobody has a part of b any more once that goes.
+	o.Free()
 	if err != nil {
 		return err
 	}
@@ -343,6 +362,8 @@ func (r *request) sendQuery(ctx context.Context, x filter.Exchange, b []byte, be
 	if err != nil {
 		return err
 	}
+	// o was read from the body, which goes.
+	o.Detach()
 	m := x.Message()
 	m.SetRawQuery(q)
 	if err := m.SetBody(ctx, nil); err != nil {

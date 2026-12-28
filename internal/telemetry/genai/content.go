@@ -139,7 +139,7 @@ func (r *Recorder) Sent(f dialect.Framing, b []byte, last bool) {
 		return
 	}
 	if f == dialect.FramingNone && (!last || len(r.page) > 0) {
-		r.page = r.purse.extend(r.page, b)
+		r.purse.extend(&r.page, b)
 		b = r.page
 	}
 	switch {
@@ -159,12 +159,17 @@ func (r *Recorder) Sent(f dialect.Framing, b []byte, last bool) {
 		}
 		r.reader.Limit(limit)
 		r.ended = !r.read(f, b)
-		r.purse.give(room + r.kept)
-		r.kept = r.reader.Kept()
-		r.purse.take(r.kept)
+		kept := r.reader.Kept()
+		if more := kept - r.kept - room; more > 0 {
+			r.purse.take(more)
+		} else {
+			r.purse.give(-more)
+		}
+		r.kept = kept
 	}
-	r.purse.free(r.page)
-	if r.page = nil; r.purse.spent {
+	page := int64(cap(r.page))
+	r.page = nil
+	if r.purse.give(page); r.purse.spent {
 		r.Drop()
 	}
 }
@@ -223,6 +228,7 @@ func (r *Recorder) Attach() {
 	if r.reader != nil {
 		r.content.OutputMessages = r.out.answer()
 	}
+	r.reader, r.out, r.page = nil, box{}, nil
 	r.settle()
 	if r.purse.spent || r.content.Empty() {
 		r.Drop()
@@ -241,9 +247,9 @@ func (r *Recorder) Drop() {
 	if r == nil {
 		return
 	}
-	r.purse.give(r.purse.held)
-	to := r.span
-	if *r = (Recorder{ended: true}); to != nil {
+	p, to := r.purse, r.span
+	*r = Recorder{ended: true}
+	if p.give(p.held); to != nil {
 		to.SetContent(emit.Content{})
 	}
 }
@@ -296,20 +302,28 @@ func (p *purse) buffer(n int) []byte {
 	return make([]byte, 0, size)
 }
 
-// free gives back b, a buffer that is not used any more.
+// free gives back b, a buffer to which nothing refers any more.
 func (p *purse) free(b []byte) { p.give(int64(cap(b))) }
 
 // extend appends text to b, a buffer or nil, which moves to a larger one where it
 // has no room for that. Without the memory b stays as it is.
-func (p *purse) extend(b, text []byte) []byte {
-	if len(text) > cap(b)-len(b) {
-		larger := p.buffer(len(b) + len(text))
+func (p *purse) extend(b *[]byte, text []byte) {
+	if len(text) > cap(*b)-len(*b) {
+		larger := p.buffer(len(*b) + len(text))
 		if p.spent {
-			return b
+			return
 		}
-		larger = append(larger, b...)
-		p.free(b)
-		b = larger
+		old := int64(cap(*b))
+		*b = append(larger, *b...)
+		p.give(old)
 	}
-	return append(b, text...)
+	*b = append(*b, text...)
+}
+
+// copied returns text in a buffer of its own, and nil for an empty one and where the
+// budget has no room.
+func (p *purse) copied(text []byte) []byte {
+	var b []byte
+	p.extend(&b, text)
+	return b
 }

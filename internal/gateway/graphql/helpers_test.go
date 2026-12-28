@@ -47,11 +47,21 @@ func newNode(tb testing.TB, total int64) *node {
 }
 
 // begin returns the exchange of r at the end of its onRequestHeaders Phase, with
-// its body read. The Route has CEL fields that read the body.
+// its body read.
 func (n *node) begin(r *http.Request) *exchange.Request {
 	n.tb.Helper()
-	x := n.pool.Get()
+	x, err := n.read(r)
 	n.tb.Cleanup(func() { n.pool.Put(x) })
+	if err != nil {
+		n.tb.Fatalf("PrepareBody: %v", err)
+	}
+	return x
+}
+
+// read is begin for a caller that puts the exchange back, with the error of a body for
+// which the budget has no room. The Route has CEL fields that read the body.
+func (n *node) read(r *http.Request) (*exchange.Request, error) {
+	x := n.pool.Get()
 	x.Begin(r, &exchange.Start{
 		Time: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Listener: "public", Scheme: "https", Path: r.URL.Path,
 		Limits: snapshot.Limits{MaxRequestBodyBytes: n.limit, MaxResponseBodyBytes: 1 << 20, MaxBufferedBytes: n.budget.Total()},
@@ -60,10 +70,7 @@ func (n *node) begin(r *http.Request) *exchange.Request {
 		Name: "graph", View: &expr.Route{Name: "graph"}, Protocol: v1alpha1.UpstreamProtocolGraphQL,
 		Body: snapshot.BodyNeeds{RequestGate: true, DecodedJSON: true},
 	}, nil)
-	if err := x.PrepareBody(n.tb.Context()); err != nil {
-		n.tb.Fatalf("PrepareBody: %v", err)
-	}
-	return x
+	return x, x.PrepareBody(n.tb.Context())
 }
 
 // sent is the request that a leg got.

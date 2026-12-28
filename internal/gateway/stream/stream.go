@@ -102,6 +102,11 @@ type Config struct {
 	// Codec is the protocol's; without one Filters get no Value and what
 	// they put in the place of a chunk is forwarded as it is.
 	Codec Codec
+	// Scratch has the stream reserve nothing before a Half asks for it with
+	// Half.Work, and keep nothing after Half.Done. It is for one without a Chain
+	// whose chunks nobody holds whole, though it takes memory to pass one on, such
+	// as to decompress it: its Halves read nothing.
+	Scratch bool
 }
 
 // Stream is one open stream of chunks. One goroutine at a time uses each
@@ -124,15 +129,16 @@ type Stream struct {
 }
 
 // Open opens a stream, before its response commits: it reserves Reservation
-// bytes from the stream share, then from free general budget. When neither
-// has them the error carries CodeBudget, the answer in the response's place.
+// bytes from the stream share, then from free general budget, but for one of
+// Config.Scratch. When neither has them the error carries CodeBudget, the answer
+// in the response's place.
 // The caller calls Close once it uses neither Half any more.
 func Open(cfg Config) (*Stream, error) {
 	s := &Stream{max: cfg.MaxChunk, chain: cfg.Chain, codec: cfg.Codec}
 	for d := range numDirections {
 		s.halfs[d].s, s.halfs[d].d = s, d
 	}
-	if err := s.acct.open(cfg.Budget, cfg.Stripe); err != nil {
+	if err := s.acct.open(cfg.Budget, cfg.Stripe, cfg.Scratch); err != nil {
 		s.Close()
 		return nil, errcode.Wrap(CodeBudget, err)
 	}
@@ -142,6 +148,14 @@ func Open(cfg Config) (*Stream, error) {
 // Half returns the side of the stream that reads the chunks going d, runs
 // their subscribers and forwards them.
 func (s *Stream) Half(d Direction) *Half { return &s.halfs[d] }
+
+// Subscribed reports whether the open stream has a Chain, which its chunks go
+// through whole.
+func (s *Stream) Subscribed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.chain != nil
+}
 
 // Reserve charges n bytes to the stream for a message that waits beside its
 // chunks, in a queue that is the protocol's own: from the moment it is there

@@ -6,9 +6,7 @@ package graphql
 import (
 	"errors"
 	"io"
-	"maps"
 	"net/http"
-	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -38,10 +36,12 @@ type Request struct {
 	mem account
 }
 
-// Free gives back what is reserved for r and for its Operation, once nothing refers
-// to them any more but to the texts in kept, for which their memory stays reserved
-// until a later Free. Such a text is one of its own, as Operation.Text is.
+// Free forgets what r holds and gives back what is reserved for it and for its
+// Operation, once nobody else refers to them any more but to the texts in kept, for
+// which their memory stays reserved until a later Free. Such a text is one of its own,
+// as Operation.Text is.
 func (r *Request) Free(kept ...string) {
+	r.Query, r.OperationName, r.Variables, r.Extensions = "", "", nil, nil
 	held := int64(0)
 	for _, s := range kept {
 		held += jsonval.StringSize(int64(len(s)))
@@ -138,7 +138,7 @@ func CheckPost(h http.Header, rawQuery string) error {
 	if httpfield.NamesCoding(h["Content-Encoding"]) {
 		return refuse(messageCoding)
 	}
-	return parameters(rawQuery, func(string, string) error { return refuse(messageTwoPlaces) })
+	return parameters(rawQuery, func(string, httpfield.QueryText) error { return refuse(messageTwoPlaces) })
 }
 
 // DecodeBody returns the GraphQL request that a JSON request body holds. The
@@ -455,51 +455,51 @@ func notStrict(e *jsonval.Error) *Error {
 // last two as JSON texts. An empty parameter is one that is not there, and
 // one the request has twice is refused. Its memory and its errors are those of
 // Read. The Request may keep rawQuery.
-func DecodeQuery(rawQuery string, m Memory) (_ *Request, err error) {
+func DecodeQuery(rawQuery string, m Memory) (*Request, error) {
 	r := &Request{get: true, mem: account{memory: m}}
-	// Each parameter is there twice for a moment: its value, and that as the text
-	// of a JSON object. An allocation takes a quarter more than its bytes at most,
-	// and 16 bytes.
-	n := int64(len(rawQuery))
-	copies := 2 * (n + n/4 + partCount*16)
-	defer func() {
-		if err != nil {
-			r.Free()
-		}
-	}()
-	if err := r.mem.Reserve(copies); err != nil {
-		return nil, err
-	}
-	kept := int64(0)
 	seen := map[string]bool{}
-	err = parameters(rawQuery, func(name, value string) error {
+	if err := parameters(rawQuery, func(name string, value httpfield.QueryText) (err error) {
 		if seen[name] {
 			return refuse(messageTwice)
 		}
 		seen[name] = true
-		kept += jsonval.AllocSize(int64(len(value)), false)
 		switch name {
 		case memberQuery:
-			r.Query = value
+			r.Query, err = r.value(value)
 		case memberOperationName:
-			r.OperationName = value
+			r.OperationName, err = r.value(value)
 		default:
-			if value == "" {
-				return nil
-			}
-			return r.parameter(name, []byte(value))
+			err = r.parameter(name, value)
 		}
-		return nil
-	})
-	if err != nil {
+		return err
+	}); err != nil {
+		r.Free()
 		return nil, err
 	}
-	r.mem.Release(copies - kept)
 	return r, nil
 }
 
-// parameter reads the JSON text of the parameter variables or extensions.
-func (r *Request) parameter(name string, text []byte) error {
+// value returns what the value of a parameter stands for: the value as it is, or a copy.
+func (r *Request) value(of httpfield.QueryText) (string, error) {
+	if !of.Plain() {
+		if err := r.mem.Reserve(jsonval.StringSize(int64(of.Len()))); err != nil {
+			return "", err
+		}
+	}
+	return of.Text(), nil
+}
+
+// parameter reads the value of the parameter variables or extensions, a JSON text. An
+// empty one is not there.
+func (r *Request) parameter(name string, value httpfield.QueryText) error {
+	n := value.Len()
+	if n == 0 {
+		return nil
+	}
+	if err := r.mem.Reserve(jsonval.AllocSize(int64(n), false)); err != nil {
+		return err
+	}
+	text := value.Append(make([]byte, 0, n))
 	s := jsonval.NewScanner(text, jsonval.ScanOptions{Budget: &r.mem})
 	err := r.member(s, text, name, false)
 	if err == nil {
@@ -514,31 +514,31 @@ func (r *Request) parameter(name string, text []byte) error {
 }
 
 // parameters calls f for each parameter of a query string that names a part
-// of a GraphQL request, its value decoded, until f fails.
+// of a GraphQL request, with its value, until f fails.
 //
 // Whatever its name, it refuses what another reader may find a part of the
 // request in: what pairs refuses, and a name whose first word is that of a
 // part in any letters while the name is not the part's own. Some readers drop
 // the case of letters, others the spaces and control characters around a name,
 // and name[x] and name.x are a value within name to many.
-func parameters(rawQuery string, f func(name, value string) error) error {
-	return pairs(rawQuery, func(_, name, value string) error {
-		part := partCalled(firstWord(name))
-		if part == "" {
+func parameters(rawQuery string, f func(name string, value httpfield.QueryText) error) error {
+	return pairs(rawQuery, func(_ string, name, value httpfield.QueryText) error {
+		switch part, own := partIn(name); {
+		case part == "":
 			return nil
-		}
-		if name != part {
+		case !own:
 			return refuse(messageSpelling)
+		default:
+			return f(part, value)
 		}
-		return f(name, value)
 	})
 }
 
-// pairs calls f for each parameter of a query string, as it stands there and with
-// its name and its value decoded, until f fails. It refuses a semicolon that is
-// not escaped, where some readers begin the next parameter, and a parameter that
-// does not decode to UTF-8.
-func pairs(rawQuery string, f func(pair, name, value string) error) error {
+// pairs calls f for each parameter of a query string, as it stands there, with its name
+// and its value, until f fails. It refuses a semicolon that is not escaped, where some
+// readers begin the next parameter, and a parameter that does not decode to UTF-8. It
+// copies nothing, however long the query string is.
+func pairs(rawQuery string, f func(pair string, name, value httpfield.QueryText) error) error {
 	if strings.Contains(rawQuery, ";") {
 		return refuse(messageSemicolon)
 	}
@@ -549,12 +549,8 @@ func pairs(rawQuery string, f func(pair, name, value string) error) error {
 			continue
 		}
 		k, v, _ := strings.Cut(p, "=")
-		name, err := url.QueryUnescape(k)
-		if err != nil || !utf8.ValidString(name) {
-			return refuse(messageQueryString)
-		}
-		value, err := url.QueryUnescape(v)
-		if err != nil || !utf8.ValidString(value) {
+		name, value := httpfield.QueryText(k), httpfield.QueryText(v)
+		if !name.Valid() || !value.Valid() {
 			return refuse(messageQueryString)
 		}
 		if err := f(p, name, value); err != nil {
@@ -574,52 +570,98 @@ func pairs(rawQuery string, f func(pair, name, value string) error) error {
 // rawQuery is the query string as the Policies left it, and read the one that
 // the request was read from. Policies change a request in the form that they read
 // it in, so one with another part in its query string than it was read with is
-// refused: it would go on without the change. Its error is an *Error.
-func AddedQuery(rawQuery, read, written string) (string, error) {
+// refused: it would go on without the change.
+//
+// Where all of written goes on, the result is written itself. Else its memory, held
+// bytes, is reserved in m first; a nil m reserves nothing. Its error is an *Error, or
+// that of m as it is.
+func AddedQuery(rawQuery, read, written string, m Memory) (added string, held int64, err error) {
 	if rawQuery != read {
-		was, err := partsOf(read)
-		if err != nil {
-			return "", err
-		}
-		is, err := partsOf(rawQuery)
-		if err != nil {
-			return "", err
-		}
-		if !maps.Equal(was, is) {
-			return "", refuse(messageChangedPart)
+		if err := sameParts(rawQuery, read); err != nil {
+			return "", 0, err
 		}
 	}
-	var added strings.Builder
-	err := pairs(written, func(pair, name, _ string) error {
-		switch part := partCalled(firstWord(name)); {
-		case part == "":
-			if added.Len() > 0 {
-				added.WriteByte('&')
+	// goes calls f for each parameter that goes on.
+	goes := func(f func(pair string)) error {
+		return pairs(written, func(pair string, name, _ httpfield.QueryText) error {
+			switch part, own := partIn(name); {
+			case part == "":
+				f(pair)
+			case !own:
+				return refuse(messageSpelling)
+			default:
 			}
-			added.WriteString(pair)
-		case name != part:
-			return refuse(messageSpelling)
-		default:
-		}
-		return nil
-	})
-	if err != nil {
-		return "", err
+			return nil
+		})
 	}
-	return added.String(), nil
+	size := 0
+	if err := goes(func(pair string) { size += len(pair) + len("&") }); err != nil {
+		return "", 0, err
+	}
+	switch size -= len("&"); {
+	case size <= 0:
+		return "", 0, nil
+	case size == len(written):
+		return written, 0, nil
+	case m != nil:
+		held = jsonval.StringSize(int64(size))
+		if err := m.Reserve(held); err != nil {
+			return "", 0, err
+		}
+	default:
+	}
+	var text strings.Builder
+	text.Grow(size)
+	err = goes(func(pair string) {
+		if text.Len() > 0 {
+			text.WriteByte('&')
+		}
+		text.WriteString(pair)
+	})
+	return text.String(), held, err
 }
 
-// partsOf returns the parts of a GraphQL request that a query string has, the
-// value of each by its name.
-func partsOf(rawQuery string) (map[string]string, error) {
-	parts := map[string]string{}
-	return parts, parameters(rawQuery, func(name, value string) error {
-		if _, twice := parts[name]; twice {
-			return refuse(messageTwice)
+// sameParts refuses the query string rawQuery unless it has the parts of a GraphQL
+// request that read has, each with the same value.
+func sameParts(rawQuery, read string) error {
+	was, err := partsOf(read)
+	if err != nil {
+		return err
+	}
+	is, err := partsOf(rawQuery)
+	if err != nil {
+		return err
+	}
+	for i := range was {
+		if was[i].there != is[i].there || !was[i].value.Same(is[i].value) {
+			return refuse(messageChangedPart)
 		}
-		parts[name] = value
+	}
+	return nil
+}
+
+// partValue is the value of a part of a GraphQL request in a query string that has it.
+type partValue struct {
+	there bool
+	value httpfield.QueryText
+}
+
+// partsOf returns the parts of a GraphQL request that a query string has, in the order
+// of parts.
+func partsOf(rawQuery string) (found [partCount]partValue, err error) {
+	err = parameters(rawQuery, func(name string, value httpfield.QueryText) error {
+		for i, part := range parts() {
+			if part != name {
+				continue
+			}
+			if found[i].there {
+				return refuse(messageTwice)
+			}
+			found[i] = partValue{there: true, value: value}
+		}
 		return nil
 	})
+	return found, err
 }
 
 // partCount is how many parts a GraphQL request has.
@@ -641,12 +683,34 @@ func partCalled(name string) string {
 	return ""
 }
 
-// firstWord returns the first run of letters, digits, "_" and "-" in name.
-func firstWord(name string) string {
-	other := func(r rune) bool { return r != '_' && r != '-' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }
-	name = strings.TrimLeftFunc(name, other)
-	if end := strings.IndexFunc(name, other); end >= 0 {
-		name = name[:end]
+// partIn returns the name of the part of a GraphQL request that the first word of a
+// parameter's name is but for the case of its letters, or the empty string, and whether
+// the name is the part's own. A word is a run of letters, digits, "_" and "-".
+func partIn(name httpfield.QueryText) (part string, own bool) {
+	for _, part := range parts() {
+		if string(name) == part {
+			return part, true
+		}
 	}
-	return name
+	// A word with more characters than the longest name of a part is none.
+	var word [len(memberOperationName) * utf8.UTFMax]byte
+	size, length := 0, 0
+	for rest := name; rest != ""; {
+		var r rune
+		r, rest = rest.Cut()
+		if r != '_' && r != '-' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			if length > 0 {
+				break
+			}
+			continue
+		}
+		if length++; length > len(memberOperationName) {
+			return "", false
+		}
+		size += utf8.EncodeRune(word[size:], r)
+	}
+	if part = partCalled(string(word[:size])); part == "" {
+		return "", false
+	}
+	return part, name.Same(httpfield.QueryText(part))
 }

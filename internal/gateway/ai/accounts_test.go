@@ -476,7 +476,7 @@ func TestAccountMemory(t *testing.T) {
 		{name: "control characters", texts: []string{strings.Repeat("\x01", 100<<10)}, how: usage.SettlementReported},
 		{name: "no room for the call", account: 100 << 10, texts: []string{long}, full: true},
 		{name: "no room for the answer", gate: 1, texts: []string{long}, how: usage.SettlementInterrupted, full: true},
-		{name: "no room to read the answer", account: 24 << 10, texts: []string{"short"}, how: usage.SettlementNoneReported, full: true},
+		{name: "no room to read the answer", account: 8 << 10, texts: []string{"short"}, how: usage.SettlementNoneReported, full: true},
 	} {
 		for _, embeds := range []bool{false, true} {
 			t.Run(tc.name+map[bool]string{false: ", a moderation", true: ", embeddings"}[embeds], func(t *testing.T) {

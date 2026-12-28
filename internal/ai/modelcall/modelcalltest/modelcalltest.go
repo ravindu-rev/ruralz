@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -102,6 +103,9 @@ type Exchange struct {
 	limits modelcall.Limits
 	format dialect.Format
 	chunk  *chunk
+	// source is what the source of a stream has in use, and sent what the test keeps of
+	// what the client has got.
+	source, sent int64
 }
 
 var _ filter.Exchange = (*Exchange)(nil)
@@ -222,6 +226,12 @@ func (x *Exchange) Body(t testing.TB) string {
 	return string(b)
 }
 
+// Beside returns how many bytes a stream takes beside what its Policies do, as a test of
+// their memory has to know: the event at hand and what the Reader keeps, which a Node
+// reserves, the bytes of all of the stream, which are there from the start, and those that
+// the client has got (Streamed.Sent).
+func (x *Exchange) Beside() int64 { return x.source + x.sent }
+
 // Format returns the format in which the client gets the answer.
 func (x *Exchange) Format() dialect.Format { return x.format }
 
@@ -253,11 +263,14 @@ func (x *Exchange) Stream(ctx context.Context, t testing.TB, contentType, body s
 	reader := dialect.NewReader(x.format, x.format.Framing(contentType), dialect.AnswerOptions{Runs: true, MaxCost: filter.DecodedLimitFactor * x.limits.Chunk})
 	stream := x.Call.NewStream(func(data []byte) ([]*dialect.Event, error) { return reader.Again(data, most) })
 	defer stream.Clear()
+	// The event at hand is there until the next one is read, whatever takes its place.
+	var e *dialect.Event
 	next := func(frame []byte) bool {
-		e, err := reader.Read(frame)
-		if err != nil {
+		var err error
+		if e, err = reader.Read(frame); err != nil {
 			t.Fatalf("read an event: %v", err)
 		}
+		x.source = jsonval.AllocSize(int64(len(body)), false) + reader.Kept() + e.Cost()
 		if !e.Hidden {
 			stream.Next(e, frame)
 		}
@@ -287,6 +300,7 @@ func (x *Exchange) events(ctx context.Context, t testing.TB, contentType, body s
 	t.Helper()
 	most := int(x.limits.Chunk)
 	defer func() { x.chunk = nil }()
+	x.sent = 0
 
 	var out Streamed
 	event := func(frame []byte) bool {
@@ -301,6 +315,7 @@ func (x *Exchange) events(ctx context.Context, t testing.TB, contentType, body s
 			}
 		}
 		out.Sent = append(out.Sent, string(x.chunk.Bytes))
+		x.sent += jsonval.StringSize(int64(len(x.chunk.Bytes))) + 2*jsonval.SizeOf[string]()
 		out.Ended, out.Code = x.chunk.Ended, x.chunk.Code
 		return !out.Ended
 	}

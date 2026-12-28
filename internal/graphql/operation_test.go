@@ -281,6 +281,27 @@ func TestAppendBody(t *testing.T) {
 	}
 }
 
+// TestDetach checks that an operation lets go of the body that it was read from: it has
+// no variables and no extensions any more, nor has its request, and is itself as it was.
+func TestDetach(t *testing.T) {
+	t.Parallel()
+	r, err := DecodeBody([]byte(`{"query":"query Q { a }","variables":{"x":1},"extensions":{"y":2}}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := r.Operation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Detach()
+	if o.Variables() != nil || r.Variables != nil || r.Extensions != nil {
+		t.Errorf("the variables are %q and %q, the extensions %q", o.Variables(), r.Variables, r.Extensions)
+	}
+	if got, want := bodyOf(t, o), `{"query":"query Q{a}","operationName":"Q"}`; got != want {
+		t.Errorf("Body = %s, want %s", got, want)
+	}
+}
+
 // TestNormalizedRequestInProportion holds the requests whose normalized form
 // is longest for what the client sent: characters that a block string holds
 // as they are and that a string on one line escapes, once for the document

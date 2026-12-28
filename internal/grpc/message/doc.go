@@ -30,8 +30,16 @@
 // largest type it meets, where the fields of the messages that are open lie,
 // and the names of the objects that are open. Of a scalar it holds the last
 // record alone, and the functions that read some fields of a message,
-// [Codec.AppendFieldJSON], [Codec.PathValues] and [Codec.RawBody], hold nothing
+// [Codec.WriteFieldJSON], [Codec.PathValues] and [Codec.RawBody], hold nothing
 // for the records of the others.
+//
+// All of that memory comes from the budget that the caller gives, mostly with the
+// [jsonval.Buffer] for the result: it is reserved before it is taken, at the size of
+// the arrays that hold it, and what stood beside the result goes back at the end. The
+// error of a budget that has no more comes back as it is, whatever else went wrong. A
+// conversion that is broken off leaves nothing reserved but the part of the result that
+// it has written, which belongs to the Buffer. [Codec.AppendJSON] and [Codec.AppendWire]
+// have no budget, and serve a program that converts for its own user.
 //
 // No conversion keeps the message in memory in another form. Each reads its
 // input from left to right a fixed number of times for each level of nesting,

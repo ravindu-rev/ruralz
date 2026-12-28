@@ -470,6 +470,7 @@ func (p *passage) add(write func(w *writer)) {
 		p.err = p.take(taken(writerSize) + taken(eventSize) + 32)
 	}
 	var e *Event
+	before := p.cost
 	if p.err == nil {
 		e, p.err = p.t.out.next(frame, p.budget)
 	}
@@ -477,6 +478,8 @@ func (p *passage) add(write func(w *writer)) {
 		p.events = nil
 		return
 	}
+	// The budget goes on through all events of the frame.
+	e.cost -= before
 	e.Commits, e.output = p.commits, nil
 	if len(p.events) == 0 {
 		e.output = p.e

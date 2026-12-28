@@ -347,11 +347,11 @@ func (st *stream) grow(x filter.Exchange, r *run, n int) error {
 		return nil
 	}
 	size := room(cap(r.store), n)
-	if err := st.take(x, int64(size)); err != nil {
+	if err := st.take(x, allocated(size)); err != nil {
 		return err
 	}
 	// The old store goes back with the next event.
-	st.event += int64(cap(r.store))
+	st.event += allocated(cap(r.store))
 	r.store = make([]byte, 0, size)
 	r.now.rest = append(r.store, r.now.rest...)
 	return nil
@@ -491,12 +491,12 @@ func (st *stream) mask(x filter.Exchange, r *run, t *modelcall.Text, text []byte
 		}
 	}
 	if len(p.list) == 0 {
-		_, _ = args.Redact(text, nil, false, 0)
+		_, _ = args.Redact(text, nil, false, 0, nil)
 		return nil, false, nil
 	}
-	with, err = p.replace(func(rs []dialect.Replacement, bound int64) ([]byte, error) {
+	with, err = p.replace(x, func(rs []dialect.Replacement, bound int64, m dialect.Memory) ([]byte, error) {
 		ends = rs[len(rs)-1].To == len(text)
-		return args.Redact(text, rs, r.now.marked, bound)
+		return args.Redact(text, rs, r.now.marked, bound, m)
 	})
 	return with, ends, err
 }
@@ -538,8 +538,8 @@ func (st *stream) goOn(r *run, t *modelcall.Text, text []byte, n int, with []byt
 func (st *stream) let(x filter.Exchange, r *run, t *modelcall.Text) error {
 	text := t.Bytes()
 	if t.JSON {
-		_, _ = r.now.args.Redact(r.now.rest, nil, false, 0)
-		_, _ = r.now.args.Redact(text, nil, false, 0)
+		_, _ = r.now.args.Redact(r.now.rest, nil, false, 0, nil)
+		_, _ = r.now.args.Redact(text, nil, false, 0, nil)
 	}
 	if st.holds() && len(r.now.rest) > 0 {
 		with, err := st.keep(x, r, text)
@@ -577,7 +577,7 @@ func (st *stream) commit(x filter.Exchange) {
 		}
 		r.written = nil
 		st.give(x, r.cost)
-		st.event += int64(cap(r.store))
+		st.event += allocated(cap(r.store))
 	}
 	clear(st.touched)
 	st.touched = st.touched[:0]

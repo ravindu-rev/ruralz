@@ -5,7 +5,6 @@ package grpc
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"io"
 	"maps"
@@ -20,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
 
@@ -40,6 +40,7 @@ type streamed struct {
 	chunks *stream.Stream
 	in     envelopes
 	up     *uplink
+	down   downlink
 	// first is the message of a half-duplex call, which was read before its leg,
 	// and half tells that the call is one.
 	first []byte
@@ -69,7 +70,8 @@ func (v *served) stream(ctx context.Context) {
 	}
 	s := &streamed{
 		served: v, stop: stop, chunks: chunks, up: newUplink(),
-		in: v.incoming(),
+		in:   v.incoming(),
+		down: downlink{h: chunks.Half(stream.ToClient), zips: v.t.zips() && !v.json()},
 	}
 	s.run(ctx, life)
 }
@@ -155,19 +157,24 @@ func (s *streamed) read(life context.Context) ([]byte, error) {
 		return nil, err
 	}
 	h := s.chunks.Half(stream.ToUpstream)
+	if size < 0 {
+		// It is decompressed as it is read.
+		if err := h.Work(life, inflating); err != nil {
+			return nil, err
+		}
+	}
 	msg, err := h.Read(life, &s.in, size)
+	if size < 0 {
+		h.Free(inflating)
+	}
 	if err != nil || !s.json() {
 		return msg, err
 	}
 	// The Upstream and the Policies get the message, not its text.
-	msg, err = s.m.request.AppendMessage(nil, nil, msg, s.s.limits.MaxChunkBytes)
-	if err != nil {
-		return nil, tooLarge(err)
-	}
-	if msg == nil {
-		msg = []byte{}
-	}
-	return msg, h.Lend(life, int64(cap(msg)))
+	msg, err = h.Make(life, func(to *jsonval.Buffer) error {
+		return s.m.request.WriteMessage(to, nil, msg, s.s.limits.MaxChunkBytes)
+	})
+	return msg, tooLarge(err)
 }
 
 // tooLarge returns err, that of a Form, under the code of a chunk over its cap when
@@ -231,7 +238,7 @@ func (s *streamed) judge(ctx context.Context, h *stream.Half, msg []byte) ([]byt
 func (s *streamed) exchange(ctx, life context.Context) {
 	o := s.c.Outbound()
 	o.Body = &messages{s.up}
-	o.Messages = snapshot.Messages{MaxBytes: s.s.limits.MaxChunkBytes, Upload: s.m != nil && s.m.upload}
+	o.Messages = snapshot.Messages{MaxBytes: s.s.limits.MaxChunkBytes, Upload: s.m != nil && s.m.upload, Memory: &s.down}
 	u, err := s.s.forward.Forward(life, o)
 	switch cause := context.Cause(life); {
 	case err == nil && u.Generated == nil && u.Status == http.StatusOK && u.Body != nil:
@@ -286,14 +293,12 @@ func (s *streamed) answer(ctx, life context.Context, u *snapshot.UpstreamRespons
 		return
 	}
 	w := s.commit(&r, &e)
-	s.s.lib.write(ctx, w, s.t, &answer{stream: func(out *connect.ServerStream[frame]) error {
+	s.s.lib.write(ctx, w, s.t, &answer{stream: func(out *outlet) error {
 		if e.st.Code != transcode.OK {
 			return ended(&e.st, nil)
 		}
-		// The response headers go out ahead of the first message, which may be long
-		// in coming.
 		err := errUnsent
-		if out.Send(nil) == nil {
+		if out.open() == nil {
 			s.up.resume()
 			err = s.relay(ctx, life, r.Stream, out)
 		}
@@ -303,11 +308,11 @@ func (s *streamed) answer(ctx, life context.Context, u *snapshot.UpstreamRespons
 
 // settle returns what connect-go ends the committed answer of the stream with,
 // after err: io.EOF for one that the Upstream ended, whose status is in trailer.
-func (s *streamed) settle(life context.Context, err error, trailer http.Header, out *connect.ServerStream[frame]) error {
+func (s *streamed) settle(life context.Context, err error, trailer http.Header, out *outlet) error {
 	if errors.Is(err, io.EOF) {
 		st, _ := field.StatusOf(trailer)
 		s.c.End(int(st.Code), "")
-		maps.Copy(out.ResponseTrailer(), metadata(trailer))
+		maps.Copy(out.trailer(), metadata(trailer))
 		return ended(&st, nil)
 	}
 	err = why(life, err)
@@ -348,25 +353,29 @@ func (s *streamed) endCode(err error) string {
 // relay passes the messages of body, the response of the Upstream, through their
 // Policies to the client, each before it reads the next. It returns io.EOF once
 // the Upstream ended the call, and otherwise what ends the stream.
-func (s *streamed) relay(ctx, life context.Context, body io.Reader, out *connect.ServerStream[frame]) error {
-	h, copies := s.chunks.Half(stream.ToClient), s.t.copies()
-	var head [prefixBytes]byte
+func (s *streamed) relay(ctx, life context.Context, body io.Reader, out *outlet) error {
+	h, zips := s.chunks.Half(stream.ToClient), s.t.zips()
+	in := envelopes{body: source{r: body}, lib: s.s.lib, gzip: true, up: true}
+	defer in.release()
 	for {
-		if _, err := io.ReadFull(body, head[:]); err != nil {
+		size, err := in.next()
+		if err != nil {
 			return err
 		}
-		size := int64(binary.BigEndian.Uint32(head[1:]))
-		lent := copies * size
-		if s.json() {
-			lent = 0
+		lent, err := s.down.arrived(life, size)
+		if err != nil {
+			return err
 		}
-		msg, err := h.ReadLent(life, body, size, lent)
+		msg, err := h.ReadLent(life, &in, size, lent)
+		if size < 0 {
+			h.Free(inflating)
+		}
 		if err != nil {
 			return err
 		}
 		msg, end := h.Run(ctx, stream.Piece{Data: msg})
 		if msg != nil {
-			if err := s.deliver(life, h, msg, lent, out); err != nil {
+			if err := s.deliver(life, h, msg, zips, out); err != nil {
 				return err
 			}
 		}
@@ -380,24 +389,109 @@ func (s *streamed) relay(ctx, life context.Context, body io.Reader, out *connect
 	}
 }
 
-// deliver sends msg to the client, in the form that it reads. lent is what was
-// reserved for the copies of it.
-func (s *streamed) deliver(life context.Context, h *stream.Half, msg []byte, lent int64, out *connect.ServerStream[frame]) error {
-	need := s.t.copies() * int64(len(msg))
-	if s.json() {
-		text, err := s.m.reply.AppendText(nil, msg, s.s.limits.MaxChunkBytes)
+// downlink is the memory of the messages that the Upstream sends. What the transport
+// holds of one is reserved together with what relay makes of it, before the Upstream
+// sends it, so a stream that waits for one has nothing of it.
+type downlink struct {
+	h *stream.Half
+	// zips tells that the client gets a message compressed.
+	zips bool
+	// held is what the transport has, and spare what is there for relay.
+	held, spare int64
+}
+
+var _ snapshot.MessageMemory = (*downlink)(nil)
+
+// errRoom is a message that has to wait for its memory.
+var errRoom = errors.New("grpc: no room for a message without a wait")
+
+// Reserve implements snapshot.MessageMemory.
+func (d *downlink) Reserve(size, n int64) error {
+	spare := jsonval.AllocSize(size, false) + d.lent(size)
+	if !d.h.Grab(n + spare) {
+		return errRoom
+	}
+	d.held, d.spare = d.held+n, spare
+	return nil
+}
+
+// Await implements snapshot.MessageMemory.
+func (d *downlink) Await(ctx context.Context, size, n int64) error {
+	spare := jsonval.AllocSize(size, false) + d.lent(size)
+	if err := d.h.Work(ctx, d.held+n+spare); err != nil {
+		return err
+	}
+	d.held, d.spare = d.held+n, spare
+	return nil
+}
+
+// Release implements snapshot.MessageMemory.
+func (d *downlink) Release(n int64) {
+	d.held -= n
+	d.h.Free(n)
+}
+
+// arrived readies the direction for relay to read a message of size bytes that came, -1
+// for one that is compressed, and returns what has to be lent to it.
+func (d *downlink) arrived(ctx context.Context, size int64) (lent int64, err error) {
+	d.h.Spend(d.spare)
+	d.spare = 0
+	if size < 0 {
+		// It is decompressed as it is read.
+		return 0, d.h.Work(ctx, d.held+inflating)
+	}
+	return d.lent(size), nil
+}
+
+// lent returns what the form of a message of size bytes takes that the client gets.
+func (d *downlink) lent(size int64) int64 {
+	if !d.zips || size < compressFrom {
+		return 0
+	}
+	// The compressed form of a message is no longer than that.
+	return jsonval.AllocSize(deflated(size), false)
+}
+
+// deliver sends msg to the client in the form that it reads, compressed if it zips and
+// that form is long enough.
+func (s *streamed) deliver(life context.Context, h *stream.Half, msg []byte, zips bool, out *outlet) error {
+	zipped := false
+	if s.json() || zips && len(msg) >= compressFrom {
+		form, err := h.Make(life, func(to *jsonval.Buffer) (err error) {
+			zipped, err = s.write(to, msg, zips)
+			return err
+		})
 		if err != nil {
 			return tooLarge(err)
 		}
-		msg, need = text, int64(cap(text))+s.t.copies()*int64(len(text))
+		msg = form
 	}
-	if need > lent {
-		if err := h.Lend(life, need); err != nil {
-			return err
-		}
-	}
-	if err := out.Send(&frame{msg}); err != nil {
+	if out.send(msg, zipped) != nil {
 		return errUnsent
 	}
 	return nil
+}
+
+// write writes msg to to as deliver sends it, and reports whether that is compressed.
+func (s *streamed) write(to *jsonval.Buffer, msg []byte, zips bool) (zipped bool, err error) {
+	limit := s.s.limits.MaxChunkBytes
+	switch {
+	case !s.json():
+		// What was lent to the message is for one array of this size.
+		to.Grow(int(deflated(int64(len(msg)))))
+		return true, s.s.lib.deflate(to, msg)
+	case !zips:
+		return false, s.m.reply.WriteText(to, msg, limit)
+	}
+	var text jsonval.Buffer
+	text.Reset(to, 0)
+	defer text.Drop()
+	if err := s.m.reply.WriteText(&text, msg, limit); err != nil {
+		return false, err
+	}
+	if len(text.Bytes()) < compressFrom {
+		to.Append(text.Bytes())
+		return false, to.Err()
+	}
+	return true, s.s.lib.deflate(to, text.Bytes())
 }

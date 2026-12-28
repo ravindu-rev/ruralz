@@ -234,8 +234,8 @@ func TestVariablesHoldWhatTheyMatch(t *testing.T) {
 			if !template.Expandable() {
 				t.Fatalf("Expandable() = false")
 			}
-			path, bad := template.Expand([]byte("GET "), got)
-			if bad != -1 || string(path) != "GET "+want {
+			path, bad := expand(t, template, "GET ", got)
+			if bad != -1 || path != "GET "+want {
 				t.Errorf("Expand(%q) = %q, %d, want %q", got, path, bad, "GET "+want)
 			}
 			if again := values(t, template, want); !slices.Equal(again, tt.want) {
@@ -243,6 +243,18 @@ func TestVariablesHoldWhatTheyMatch(t *testing.T) {
 			}
 		})
 	}
+}
+
+// expand returns what Expand appends to before, and checks that it has room for that,
+// and for a path that it refuses, in as many bytes as ExpandedLen says.
+func expand(t *testing.T, template *httprule.Template, before string, values []string) (path string, bad int) {
+	t.Helper()
+	room := append(make([]byte, 0, len(before)+template.ExpandedLen(values)), before...)
+	dst, bad := template.Expand(room, values)
+	if &dst[:1][0] != &room[:1][0] {
+		t.Errorf("Expand(%.100q) takes more than the %d bytes of ExpandedLen", values, template.ExpandedLen(values))
+	}
+	return string(dst), bad
 }
 
 func TestMatchRefusesOtherPaths(t *testing.T) {
@@ -310,20 +322,20 @@ func TestExpandRefusesWhatNoPathHolds(t *testing.T) {
 		{"a verb that takes the path over its length", "/{a}:verb", []string{strings.Repeat("a", httprule.MaxPath-1)}, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			path, bad := parseTemplate(t, tt.template).Expand([]byte("GET "), tt.values)
-			if bad != tt.want || string(path) != "GET " {
+			path, bad := expand(t, parseTemplate(t, tt.template), "GET ", tt.values)
+			if bad != tt.want || path != "GET " {
 				t.Errorf("Expand(%q) = %q, %d, want nothing and %d", tt.values, path, bad, tt.want)
 			}
 		})
 	}
 	t.Run("the longest path", func(t *testing.T) {
 		value := strings.Repeat("a", httprule.MaxPath-len("/:verb"))
-		if path, bad := parseTemplate(t, "/{a}:verb").Expand(nil, []string{value}); bad != -1 || len(path) != httprule.MaxPath {
+		if path, bad := expand(t, parseTemplate(t, "/{a}:verb"), "", []string{value}); bad != -1 || len(path) != httprule.MaxPath {
 			t.Errorf("Expand returns %d bytes and %d, want %d bytes", len(path), bad, httprule.MaxPath)
 		}
 	})
 	t.Run("a dot segment before the verb is none", func(t *testing.T) {
-		if path, bad := parseTemplate(t, "/{a}:verb").Expand(nil, []string{".."}); bad != -1 || string(path) != "/..:verb" {
+		if path, bad := expand(t, parseTemplate(t, "/{a}:verb"), "", []string{".."}); bad != -1 || path != "/..:verb" {
 			t.Errorf("Expand = %q, %d, want /..:verb", path, bad)
 		}
 	})

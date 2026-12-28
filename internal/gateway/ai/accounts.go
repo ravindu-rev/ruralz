@@ -4,6 +4,7 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -62,14 +63,17 @@ func NewAccounts(c clock.Clock, limits modelcall.Limits, budget *body.Budget, of
 }
 
 // What a call takes beside its texts, in bytes: textRoom is what the APIs put around
-// each of them, the name of the model apart, and callRoom the request itself.
-// vectorRoom is what reading the vectors of an answer takes beside twice its length,
-// and drainBytes how much of an error answer is read so that its connection stays.
+// each of them, the name of the model apart, and callRoom the request itself. sendRoom
+// is the longest buffer through which net/http sends a request: over HTTP/2 it is as
+// long as the longest frame that the provider takes, if the request is not shorter.
+// numberBytes is what one number of a vector takes, and drainBytes how much of an
+// error answer is read so that its connection stays.
 const (
-	textRoom   = 128
-	callRoom   = 4 << 10
-	vectorRoom = 48 << 10
-	drainBytes = 4 << 10
+	textRoom    = 128
+	callRoom    = 4 << 10
+	sendRoom    = 512 << 10
+	numberBytes = 4
+	drainBytes  = 4 << 10
 )
 
 // Moderate implements modelcall.Accounts. An empty text has nothing in it to object
@@ -96,9 +100,8 @@ func (a *Accounts) Moderate(ctx context.Context, x filter.Exchange, m modelcall.
 		return false, nil, nil
 	}
 	q.read = func(f dialect.Format, answer []byte) (u ai.Usage, how usage.Settlement, err error) {
-		err = modelcall.Within(x, int64(len(answer)), a.decoded(), func(bound int64) (int64, error) {
-			var err error
-			flagged, u, _, err = f.Flagged(answer, bound)
+		err = modelcall.Reserving(x, func(m dialect.Memory) (_ int64, err error) {
+			flagged, u, _, err = f.Flagged(answer, a.decoded(), m)
 			return 0, err
 		})
 		if err != nil {
@@ -127,7 +130,7 @@ func (a *Accounts) Embed(ctx context.Context, x filter.Exchange, e modelcall.Emb
 	q.read = func(f dialect.Format, answer []byte) (u ai.Usage, how usage.Settlement, err error) {
 		u, how, err = a.counted(x, f, answer)
 		if err == nil {
-			vectors, err = vectorsOf(x, f, answer, e.Dimensions)
+			vectors, err = vectorsOf(x, f, answer, len(e.Texts), e.Dimensions)
 		}
 		return u, how, err
 	}
@@ -168,10 +171,13 @@ func (a *Accounts) counted(x filter.Exchange, f dialect.Format, answer []byte) (
 	return ai.Usage{}, usage.SettlementNoneReported, err
 }
 
-// vectorsOf returns the vectors in answer, one for each text, each of so many
+// vectorsOf returns the vectors in answer, one for each of so many texts, each of so many
 // dimensions where that is above 0.
-func vectorsOf(x filter.Exchange, f dialect.Format, answer []byte, dimensions int64) ([][]float32, error) {
-	most := 2*int64(len(answer)) + vectorRoom
+func vectorsOf(x filter.Exchange, f dialect.Format, answer []byte, texts int, dimensions int64) ([][]float32, error) {
+	// All numbers are in one array, and each but the last one of a vector has a comma
+	// behind it.
+	numbers := int64(bytes.Count(answer, []byte{','}) + texts)
+	most := jsonval.ListSize[[]float32](texts) + jsonval.AllocSize(numbers*numberBytes, false) + callRoom
 	if err := x.Reserve(most); err != nil {
 		return nil, err
 	}
@@ -210,11 +216,11 @@ func (a *Accounts) ask(ctx context.Context, q *question, timeout time.Duration) 
 	if to == nil {
 		return nil, undecided(q.provider, errNoAccount)
 	}
-	made, err := q.write(to)
+	made, held, err := q.write(to)
 	if err != nil {
 		return nil, undecided(q.provider, err)
 	}
-	defer q.x.Release(int64(len(made.Body)) + callRoom)
+	defer q.x.Release(held)
 	within, end := context.WithCancelCause(ctx)
 	defer end(nil)
 	timer := a.clock.AfterFunc(timeout, func() {
@@ -243,26 +249,31 @@ func (a *Accounts) ask(ctx context.Context, q *question, timeout time.Duration) 
 	return attempt, err
 }
 
-// write makes the request of q and leaves its bytes and callRoom reserved. JSON takes at
-// most six bytes for one of a text, and hardly ever more than one.
-func (q *question) write(to *Account) (*dialect.Call, error) {
-	beside := int64(q.texts) * int64(textRoom+len(q.model))
-	most := 6*q.size + beside + callRoom
-	for bound := q.size + q.size/8 + beside + callRoom; ; bound = most {
-		if err := q.x.Reserve(bound + callRoom); err != nil {
-			return nil, err
+// write makes the request of q and leaves its bytes, those that are on their way to the
+// provider once more, and callRoom reserved, held in all. JSON takes at most six bytes for
+// one of a text.
+func (q *question) write(to *Account) (made *dialect.Call, held int64, err error) {
+	err = modelcall.Reserving(q.x, func(m dialect.Memory) (int64, error) {
+		if err := m(callRoom); err != nil {
+			return 0, err
 		}
-		made, err := q.call(dialect.Attempt{Provider: to.Provider.Spec, Model: q.model, MaxBody: bound})
-		if err == nil {
-			q.x.Release(bound - int64(len(made.Body)))
-			return made, nil
+		if made, err = q.call(dialect.Attempt{
+			Provider: to.Provider.Spec, Model: q.model, Memory: m,
+			MaxBody: 6*q.size + int64(q.texts)*int64(textRoom+len(q.model)) + callRoom,
+		}); err != nil {
+			return 0, err
 		}
-		q.x.Release(bound + callRoom)
-		var over *dialect.SizeError
-		if bound == most || !errors.As(err, &over) {
-			return nil, err
+		sent := jsonval.AllocSize(min(int64(len(made.Body))+1, sendRoom), false)
+		if err := m(sent); err != nil {
+			return 0, err
 		}
+		held = callRoom + jsonval.AllocSize(int64(cap(made.Body)), false) + sent
+		return held, nil
+	})
+	if err != nil {
+		return nil, 0, err
 	}
+	return made, held, nil
 }
 
 // exchange sends the call made and reads its answer. The time that this takes is not

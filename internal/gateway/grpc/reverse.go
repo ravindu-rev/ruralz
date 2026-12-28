@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/grpc/httprule"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // mediaTypeGRPC is the content type that the response to a call has for Policies,
@@ -69,28 +70,12 @@ func (r *reversed) Request(_ context.Context, o *snapshot.Outbound, upstream str
 		return nil, noRequest()
 	}
 	by, m := r.s.rules.Upstream(slices.Index(r.s.upstreams, upstream), path)
-	msg := o.Body.Buffered()
-	var rule *httprule.Binding
-	var req *transcode.Request
-	_, err := body.Build(o.X, len(msg), r.s.limits.MaxRequestBodyBytes, func(limit int64) ([]byte, error) {
-		var err error
-		switch rule, req, err = by.WriteRequest(m, msg, bytesOf(limit)); {
-		case err != nil:
-			return nil, explained(err, transcode.RequestError)
-		case req.Raw:
-			return nil, nil
-		default:
-			return req.Body, nil
-		}
-	})
-	if err == nil {
-		err = o.X.Reserve(int64(len(req.Path) + len(req.Query)))
-	}
+	rule, req, err := by.WriteRequest(o.X, m, o.Body.Buffered(), bytesOf(r.s.limits.MaxRequestBodyBytes))
 	if err != nil {
 		if errors.Is(err, filter.ErrBudget) {
-			err = errcode.Wrap(codeBudget, err)
+			return nil, errcode.Wrap(codeBudget, err)
 		}
-		return nil, err
+		return nil, explained(err, transcode.RequestError)
 	}
 	r.o, r.by, r.rule = o, by, rule
 	r.sent = &snapshot.Sent{
@@ -127,9 +112,12 @@ func (r *reversed) Response(ctx context.Context, u *snapshot.UpstreamResponse) *
 		_ = u.Body.Close()
 	}
 	u.Leg = nil
+	if err != nil || same || st != nil {
+		// Nobody reads a message, and so nobody gives back what it takes.
+		c.free()
+	}
 	switch {
 	case err != nil:
-		c.free()
 		u.Header, u.Trailer, u.Body = maps.Clone(u.Header), nil, io.NopCloser(failed{err})
 		delete(u.Header, headerContentLength)
 	case same:
@@ -172,12 +160,12 @@ func (r *reversed) answer(ctx context.Context, u *snapshot.UpstreamResponse, c *
 	text, err := body.ReadGate(ctx, from, -1, r.s.limits.MaxResponseBodyBytes, r.s.lib.budget, r.o.Stripe)
 	if err == nil {
 		res.Body = text.Bytes()
-		msg, st, err = r.read(&c.held, res)
+		msg, _, st, err = r.read(&c.held, res)
+		res.Body = nil
 		text.Release()
 	}
 	if err != nil && !success(u.Status) && ctx.Err() == nil {
-		res.Body = nil
-		msg, st, err = r.read(&c.held, res)
+		msg, _, st, err = r.read(&c.held, res)
 	}
 	if err != nil || st != nil {
 		return st, err
@@ -191,17 +179,15 @@ func (r *reversed) answer(ctx context.Context, u *snapshot.UpstreamResponse, c *
 	return nil, nil
 }
 
-// read returns the message that res, a response of the API, holds, charged to c, or the
-// status of the call that it ends.
-func (r *reversed) read(c body.Charger, res *transcode.Response) ([]byte, *transcode.Status, error) {
-	var st *transcode.Status
-	msg, err := body.Build(c, len(res.Body), r.s.limits.MaxResponseBodyBytes, func(limit int64) ([]byte, error) {
-		var msg []byte
+// read returns the message that res, a response of the API, holds, and how much of c is
+// charged with it, or the status of the call that it ends.
+func (r *reversed) read(c body.Charger, res *transcode.Response) (msg []byte, held int64, st *transcode.Status, err error) {
+	msg, held, err = body.Build(c, len(res.Body), func(to *jsonval.Buffer) error {
 		var err error
-		msg, st, err = r.by.ReadResponse(nil, r.rule, res, bytesOf(limit))
-		return msg, explained(err, transcode.ReplyError)
+		st, err = r.by.ReadResponse(to, r.rule, res, bytesOf(r.s.limits.MaxResponseBodyBytes))
+		return explained(err, transcode.ReplyError)
 	})
-	return msg, st, err
+	return msg, held, st, err
 }
 
 // given makes the answer that a Policy of the Upstream gave itself that of a Policy of
@@ -236,12 +222,13 @@ func (r *reversed) given(u *snapshot.UpstreamResponse) {
 // charged to the request until that is over.
 func (r *reversed) text(res *transcode.Response) ([]byte, error) {
 	x := r.o.X
-	msg, _, err := r.read(x, res)
+	msg, held, _, err := r.read(x, res)
 	if err != nil {
 		return nil, err
 	}
-	defer x.Release(int64(cap(msg)))
-	return textOf(x, r.form, msg, r.s.limits.MaxResponseBodyBytes)
+	text, _, err := textOf(x, r.form, msg, r.s.limits.MaxResponseBodyBytes)
+	x.Release(held)
+	return text, err
 }
 
 const (

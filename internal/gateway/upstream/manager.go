@@ -19,6 +19,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
@@ -71,6 +72,10 @@ type Options struct {
 	// BalancerBudget is the Node's balancer memory budget;
 	// 0 means balance.DefaultBudget.
 	BalancerBudget int64
+	// Bodies is the Node's buffer budget, of which the reply of a unary call to a
+	// grpc Upstream takes its memory while the transport holds it; nil charges it
+	// nowhere.
+	Bodies *body.Budget
 }
 
 // maxRefreshes bounds the new Endpoint sources a Compile resolves at a
@@ -98,6 +103,7 @@ type Manager struct {
 	status   emit.NodeStatus
 	tracer   emit.Tracer
 	budget   int64
+	bodies   *body.Budget
 	prober   *health.Prober
 	gate     *balance.BuildGate
 	wake     chan struct{}
@@ -138,6 +144,7 @@ func NewManager(o Options) *Manager {
 		status:   o.Status,
 		tracer:   o.Tracer,
 		budget:   o.BalancerBudget,
+		bodies:   o.Bodies,
 		gate:     balance.NewBuildGate(balance.MaxConcurrentBuilds),
 		wake:     make(chan struct{}, 1),
 		runtimes: map[string]*runtime{},

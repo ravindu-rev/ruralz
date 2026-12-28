@@ -26,10 +26,10 @@ type Stream struct {
 	event    *dialect.Event
 	ends     []ending
 	versions []*Chunk
-	// held is what is reserved from budget for the ends and for the versions, but for
-	// the event itself.
-	held   int64
-	budget Budget
+	// held is what is reserved from budget for the ends, for the versions, but for the
+	// event itself, and for the buffer that a Policy reads their texts with.
+	held, buffer int64
+	budget       Budget
 }
 
 // ending is a run that ends with an event, and path the jsonPath that the event has
@@ -66,12 +66,36 @@ func (s *Stream) keep(b Budget, n int64) { s.budget, s.held = b, s.held+n }
 // stream calls it once the client has the event, before it gives the memory of the
 // event back; what Clear would have given back goes with the request otherwise.
 func (s *Stream) Clear() {
-	s.event, s.ends = nil, nil
+	s.event, s.ends, s.buffer = nil, nil, 0
 	clear(s.versions)
 	if s.versions = s.versions[:0]; s.held > 0 {
 		s.budget.Release(s.held)
 		s.held = 0
 	}
+}
+
+// shortText is the length up to which a text with escape sequences needs no mention: what
+// it reads as takes less than the stream itself does.
+const shortText = 1 << 10
+
+// reads reserves from b what the buffer takes that the longest text of c with escape
+// sequences is read with (Texts.read). Each Policy has one of its own, and it is gone
+// before the next Policy reads the event.
+func (s *Stream) reads(b Budget, c *Chunk) error {
+	most := 0
+	for _, e := range c.events {
+		most = max(most, longest(&e.Content))
+	}
+	more := bufferSize(most) - s.buffer
+	if most <= shortText || more <= 0 {
+		return nil
+	}
+	if err := b.Reserve(more); err != nil {
+		return err
+	}
+	s.keep(b, more)
+	s.buffer += more
+	return nil
 }
 
 // closing finds the runs that end with the event at hand, with memory from b.
@@ -265,7 +289,8 @@ func Replayed() *Chunk { return &Chunk{} }
 // ChunkOf returns the event that an onChunk call is for. The error is that of an
 // event which a Policy has replaced with something the API does not have,
 // filter.ErrBudget where there is no room for the list of the runs that end with
-// the event, or filter.ErrNotAvailable outside of onChunk.
+// the event or for what its longest text reads as, or filter.ErrNotAvailable outside of
+// onChunk.
 func ChunkOf(x filter.Exchange) (*Chunk, error) {
 	chunk := x.Chunk()
 	if chunk == nil {
@@ -302,6 +327,9 @@ func (c *Chunk) prepare(b Budget) error {
 			return err
 		}
 		v.fresh = false
+	}
+	if err := s.reads(b, c); err != nil {
+		return err
 	}
 	return c.lasts(b)
 }
@@ -438,32 +466,30 @@ func (c *Chunk) apply(_ context.Context, x filter.Exchange, changes []change) er
 	if chunk == nil {
 		return filter.ErrNotAvailable
 	}
-	next := &Chunk{stream: c.stream, paths: c.paths, was: c.was}
-	most := changeBound(len(chunk.Data()))
 	// A later Policy reads what is new in the event where the changes have it.
 	content := int64(0)
 	for _, c := range changes {
 		content += jsonval.AllocSize(int64(len(c.with)), false)
 	}
 	lists := c.lists(changes)
-	room := most + content + 2*lists
-	if err := x.Reserve(room); err != nil {
-		return err
-	}
-	out, late, err := next.build(c, changes, most)
-	if err == nil {
-		err = chunk.Replace(out)
-	}
-	if err != nil {
-		x.Release(room)
-		return err
-	}
-	next.sum(out)
-	stays := content + lists + late
-	c.stream.versions = append(c.stream.versions, next)
-	c.stream.keep(x, stays)
-	x.Release(room - stays)
-	return nil
+	return Reserving(x, func(m dialect.Memory) (stays int64, err error) {
+		if err = m(content + 2*lists); err != nil {
+			return 0, err
+		}
+		next := &Chunk{stream: c.stream, paths: c.paths, was: c.was}
+		out, late, err := next.build(c, changes, changeBound(len(chunk.Data())), m)
+		if err == nil {
+			err = chunk.Replace(out)
+		}
+		if err != nil {
+			return 0, err
+		}
+		next.sum(out)
+		stays = content + lists + late
+		c.stream.versions = append(c.stream.versions, next)
+		c.stream.keep(x, stays)
+		return stays, nil
+	})
 }
 
 // split returns which of the changes are of the paths and of the empty last pieces that
@@ -501,8 +527,8 @@ func (c *Chunk) lists(changes []change) int64 {
 }
 
 // build makes c the chunk from with the changes, and returns its bytes. What it
-// takes beside the lists is at most most, of which c keeps stays.
-func (c *Chunk) build(from *Chunk, changes []change, most int64) (out []byte, stays int64, err error) {
+// takes beside the lists is at most most, which m reserves, and of which c keeps stays.
+func (c *Chunk) build(from *Chunk, changes []change, most int64, m dialect.Memory) (out []byte, stays int64, err error) {
 	var parts [][]byte
 	// size is that of the parts, and own that of the frames that events refer to and
 	// that are no parts.
@@ -543,7 +569,7 @@ func (c *Chunk) build(from *Chunk, changes []change, most int64) (out []byte, st
 		}
 		var late *dialect.Event
 		err := add(nil, changed, func(left int64) (frame []byte, err error) {
-			if late, err = from.stream.event.Late(from.stream.ends[n/2].run, held.with, left); err != nil {
+			if late, err = from.stream.event.LateWith(from.stream.ends[n/2].run, held.with, left, m); err != nil {
 				return nil, err
 			}
 			if frame, err = late.Bytes(); err != nil {
@@ -559,7 +585,7 @@ func (c *Chunk) build(from *Chunk, changes []change, most int64) (out []byte, st
 			if left -= kept; left <= 0 {
 				return nil, errTooLarge()
 			}
-			return late.Rewrite(changed, left)
+			return late.RewriteWith(changed, left, m)
 		})
 		if err != nil {
 			return nil, 0, err
@@ -573,9 +599,10 @@ func (c *Chunk) build(from *Chunk, changes []change, most int64) (out []byte, st
 		changes, first = changes[own:], first+len(e.Texts)
 		err := add(e, changed, func(left int64) ([]byte, error) {
 			if len(changed) == 0 {
-				return e.Bytes()
+				// It has its tags once more.
+				left = 0
 			}
-			return e.Rewrite(changed, left)
+			return e.RewriteWith(changed, left, m)
 		})
 		if err != nil {
 			return nil, 0, err
@@ -583,6 +610,9 @@ func (c *Chunk) build(from *Chunk, changes []change, most int64) (out []byte, st
 	}
 	if len(parts) == 1 {
 		return parts[0], stays, nil
+	}
+	if err := m(jsonval.AllocSize(size, false)); err != nil {
+		return nil, 0, err
 	}
 	return slices.Concat(parts...), stays, nil
 }

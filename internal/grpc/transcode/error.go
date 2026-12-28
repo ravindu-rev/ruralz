@@ -55,6 +55,9 @@ func ReplyError(err error) error {
 
 // coded puts err under the code for its kind.
 func coded(err error, notJSON, tooLarge, other string) error {
+	if err == nil {
+		return nil
+	}
 	if _, ok := errcode.CodeOf(err); ok {
 		return err
 	}

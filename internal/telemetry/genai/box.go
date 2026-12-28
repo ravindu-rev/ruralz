@@ -227,7 +227,7 @@ func (x *box) put(p piece, v value) bool {
 		x.cut = true
 		return false
 	}
-	p.id, p.name = x.purse.extend(nil, p.id), x.purse.extend(nil, p.name)
+	p.id, p.name = x.purse.copied(p.id), x.purse.copied(p.name)
 	x.pieces = append(x.pieces, p)
 	x.fixed += p.fixed
 	x.fill(len(x.pieces)-1, v, length)
@@ -268,7 +268,8 @@ func (x *box) fill(at int, v value, length int) {
 		x.values += len(v.text)
 	default:
 		text := dialect.Head(v.text, length-len(p.value))
-		p.value, p.cut = x.purse.extend(p.value, text), v.cut || len(text) < len(v.text)
+		x.purse.extend(&p.value, text)
+		p.cut = v.cut || len(text) < len(v.text)
 		x.values += len(text)
 	}
 	p.form, x.cut = max(p.form, v.form), x.cut || p.cut
@@ -331,15 +332,17 @@ func (x *box) shorten(length int) {
 		x.values -= len(p.value)
 		if p.form == formValue {
 			// A part of a JSON value is none, so what is left is a text.
-			p.value = x.escaped(p.value, length)
+			text := p.value
+			p.value = nil
+			p.value = x.escaped(text, length)
 		}
 		p.form, p.cut, x.cut = formText, true, true
 		p.value = dialect.Head(p.value, length)
 		if len(p.value) <= cap(p.value)/2 {
 			// The memory goes with the text.
-			smaller := x.purse.extend(nil, p.value)
-			x.purse.free(p.value)
-			p.value = smaller
+			old := int64(cap(p.value))
+			p.value = x.purse.copied(p.value)
+			x.purse.give(old)
 		}
 		x.values += len(p.value)
 	}

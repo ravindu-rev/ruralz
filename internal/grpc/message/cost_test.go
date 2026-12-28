@@ -170,7 +170,7 @@ func TestCostOfAMessage(t *testing.T) {
 		t.Run(tc.name+" to a request", func(t *testing.T) {
 			checkCost(t, func(n int) (int, int) {
 				size := len(inputs[n])
-				if parts, err := s.codec.Split(shape, inputs[n], noLimit); err == nil {
+				if parts, err := split(t, s.codec, shape, inputs[n], noLimit); err == nil {
 					size += len(parts.Query)
 				} else if strings.Contains(err.Error(), "the query of the request") {
 					// So long was the query until then.
@@ -355,7 +355,7 @@ func TestCostOfARequest(t *testing.T) {
 				query = append(query, parameter{[]byte(name), []byte(text)})
 			}
 			got := descriptortest.Allocated(func() {
-				b := s.codec.NewBuilder(shape, noLimit)
+				b := newBuilder(t, s.codec, shape, noLimit)
 				for _, p := range query {
 					if err := b.Add(p.name, p.text); err != nil {
 						if kindOf(t, err) != message.Mismatch {
@@ -467,7 +467,7 @@ func TestLimitHoldsTheMemory(t *testing.T) {
 				return err
 			}, one},
 			{"to a request", func() error {
-				_, err := s.codec.Split(shape, input, limit)
+				_, err := split(t, s.codec, shape, input, limit)
 				return err
 			}, one},
 			// The text is read first, and then both messages.
@@ -513,7 +513,7 @@ func TestReadingSomeFields(t *testing.T) {
 	path := func(typ string, fields ...string) func([]byte, int) error {
 		shape := newShape(t, s, typ, fields, "")
 		return func(data []byte, limit int) error {
-			_, err := s.codec.PathValues(shape, data, 16, limit)
+			_, err := boundValues(t, s.codec, shape, data, 16, limit)
 			return err
 		}
 	}
@@ -527,7 +527,7 @@ func TestReadingSomeFields(t *testing.T) {
 	raw := func(typ, name string) func([]byte, int) error {
 		m := s.message(t, typ)
 		return func(data []byte, limit int) error {
-			_, _, err := s.codec.RawBody(m, m.ByName(name), data, limit)
+			_, _, err := rawBody(t, s.codec, m, m.ByName(name), data, limit)
 			return err
 		}
 	}
@@ -613,19 +613,19 @@ func TestNoLimitIsZero(t *testing.T) {
 				return err
 			}},
 			{"Split", func() error {
-				_, err := s.codec.Split(shape, data(1, "a"), limit)
+				_, err := split(t, s.codec, shape, data(1, "a"), limit)
 				return err
 			}},
 			{"PathValues", func() error {
-				_, err := s.codec.PathValues(shape, data(1, "a"), 16, limit)
+				_, err := boundValues(t, s.codec, shape, data(1, "a"), 16, limit)
 				return err
 			}},
 			{"RawBody", func() error {
-				_, _, err := s.codec.RawBody(body, nil, data(2, "a"), limit)
+				_, _, err := rawBody(t, s.codec, body, nil, data(2, "a"), limit)
 				return err
 			}},
 			{"Builder", func() error {
-				b := s.codec.NewBuilder(shape, limit)
+				b := newBuilder(t, s.codec, shape, limit)
 				if err := b.Bind(0, []byte("a")); err != nil {
 					return err
 				}

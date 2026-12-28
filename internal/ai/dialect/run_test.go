@@ -297,15 +297,15 @@ func TestRedactJSON(t *testing.T) {
 		all = append(all, Replacement{From: at + i, To: at + i + 4, With: "[x]"})
 		at += i + 4
 	}
-	out, err := RedactJSON([]byte(text), all, 1<<16)
+	out, err := RedactJSON([]byte(text), all, 1<<16, nil)
 	if err != nil || !json.Valid(out) || strings.Contains(string(out), "4111") {
 		t.Errorf("RedactJSON = %s, %v", out, err)
 	}
 	in := []byte(text)
-	if same, err := RedactJSON(in, nil, 1<<10); err != nil || &same[0] != &in[0] {
+	if same, err := RedactJSON(in, nil, 1<<10, nil); err != nil || &same[0] != &in[0] {
 		t.Errorf("RedactJSON without a match = %s, %v, want the text itself", same, err)
 	}
-	if _, err := RedactJSON([]byte(text), []Replacement{{From: 5, To: 100}}, 1<<16); !errors.Is(err, errReplacement) {
+	if _, err := RedactJSON([]byte(text), []Replacement{{From: 5, To: 100}}, 1<<16, nil); !errors.Is(err, errReplacement) {
 		t.Errorf("RedactJSON behind the text: %v, want %v", err, errReplacement)
 	}
 	for cut := range len(text) + 1 {
@@ -329,7 +329,7 @@ func redactArguments(t *testing.T, a *Arguments, piece string, from int, all []R
 			in = append(in, Replacement{From: start, To: end, With: r.With})
 		}
 	}
-	out, err := a.Redact([]byte(piece), in, false, 1<<16)
+	out, err := a.Redact([]byte(piece), in, false, 1<<16, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@
 package upstream
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -41,6 +42,9 @@ type grpcCall struct {
 	// waiting is set while the Upstream has nothing to answer, over once the round
 	// trip has ended.
 	waiting, over bool
+	// room is what the reply of a unary call has of the buffer budget while the
+	// transport holds it.
+	room replyRoom
 	// answer is the deadline of the response headers once waiting is over.
 	answer resilience.Deadline
 }
@@ -56,11 +60,28 @@ func (ls *legState) newCall(rec *attemptRecord, a *resilience.Attempt, body io.R
 	if _, c.streamed = body.(transport.Uplink); c.streamed {
 		c.Deadline, c.Upload = ls.o.Deadline, ls.o.Messages.Upload
 		c.Opened, c.Sent = c.opened, c.sent
+		if m := ls.o.Messages.Memory; m != nil {
+			c.Memory = m
+		}
 		return c
 	}
 	c.Headers = c.headers
+	if b := ls.u.rt.m.bodies; b != nil {
+		c.room.Bind(b, clientbody.Gate, ls.o.Stripe)
+		c.Memory = &c.room
+	}
 	return c
 }
+
+// replyRoom is the transport.Memory of the reply of a unary call, which has room or
+// ends the call: nobody waits for the memory of a body.
+type replyRoom struct{ clientbody.Account }
+
+// Reserve implements transport.Memory.
+func (r *replyRoom) Reserve(_, n int64) error { return r.Account.Reserve(n) }
+
+// Await implements transport.Memory.
+func (r *replyRoom) Await(_ context.Context, _, n int64) error { return r.Account.Reserve(n) }
 
 // framed returns the client's message as the call carries it: the GetBody of a
 // call.

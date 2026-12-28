@@ -50,10 +50,11 @@ type Scanner struct {
 	digest []byte
 
 	// memory reserves what the piece at hand takes, if there is one. It has
-	// reserved kept bytes for the storage of the Scanner, and spare for reading
-	// the digest, which each reading of a part of it takes again.
-	memory      Memory
-	kept, spare int64
+	// reserved kept bytes for the storage of the Scanner, copies for the copy of a
+	// piece with its tags, and spare for reading the digest, which each reading of a
+	// part of it takes again.
+	memory              Memory
+	kept, copies, spare int64
 }
 
 // level is one open object or array.
@@ -133,8 +134,9 @@ func (s *Scanner) Feed(p []byte) []byte {
 
 // FeedWith is Feed, which has m reserve what the Scanner takes for p: the most
 // that it may hold then, less than 2 MiB for an answer of any size, all of which
-// stays in use until Close has returned. The error is that of m, after which the
-// Scanner is not to be used.
+// stays in use until Close has returned, and the copy with the tags, which is the
+// caller's until the next piece. The error is that of m, after which the Scanner is
+// not to be used.
 func (s *Scanner) FeedWith(p []byte, m Memory) ([]byte, error) {
 	if s.format.Operation == OpModels {
 		return p, nil
@@ -170,13 +172,16 @@ func (s *Scanner) reserve(p []byte) error {
 	digest := min(len(s.digest)+len(p)+scanText, digestLimit+scanText+digestPath) + levels
 	need := scannerSize + 3*(taken(int64(levels)*levelSize)+taken(int64(digest)))
 	if n := need - s.kept; n > 0 {
-		if err := s.memory(n); err != nil {
-			return &memoryError{err}
+		if err := s.beside(n); err != nil {
+			return err
 		}
 		s.kept = need
 	}
 	return nil
 }
+
+// beside has the Memory of the piece at hand reserve n bytes more.
+func (s *Scanner) beside(n int64) error { return (&budget{memory: s.memory}).beside(n) }
 
 func (s *Scanner) feed(p []byte) []byte {
 	var out []byte
@@ -189,6 +194,9 @@ func (s *Scanner) feed(p []byte) []byte {
 				continue
 			}
 			if tag := s.endString(); tag != "" {
+				if out = s.copied(out, len(p)-sent+len(tag)); out == nil {
+					return nil
+				}
 				out = append(append(out, p[sent:i-1]...), tag...)
 				sent = i - 1
 			}
@@ -208,6 +216,28 @@ func (s *Scanner) feed(p []byte) []byte {
 		return p
 	}
 	return append(out, p[sent:]...)
+}
+
+// copyRoom is the room for more tags in the copy of a piece that has one.
+const copyRoom = 64
+
+// copied returns out, the copy of the piece at hand, with room for n bytes more, and
+// nil where there is no memory for it. The room doubles, for a piece may be full of
+// IDs, and the old copy is there until the new one has what is in it.
+func (s *Scanner) copied(out []byte, n int) []byte {
+	if out != nil && len(out)+n <= cap(out) {
+		return out
+	}
+	room := max(2*cap(out), len(out)+n+copyRoom)
+	need := jsonval.AllocSize(int64(cap(out)), false) + jsonval.AllocSize(int64(room), false)
+	if s.memory != nil && need > s.copies {
+		if err := s.beside(need - s.copies); err != nil {
+			s.err = err
+			return nil
+		}
+		s.copies = need
+	}
+	return append(make([]byte, 0, room), out...)
 }
 
 // byte reads a byte outside of strings and literals.
@@ -314,7 +344,10 @@ func (s *Scanner) endString() (tag string) {
 	}
 	if stored, repeated := s.stored(); stored && !s.long {
 		if id, ok := textOf(s.text); ok {
-			tag = s.tagger.of(string(id), repeated)
+			var err error
+			if tag, err = s.tagger.of(string(id), repeated, s.beside); err != nil {
+				s.err = err
+			}
 		}
 	}
 	if s.member(false) {

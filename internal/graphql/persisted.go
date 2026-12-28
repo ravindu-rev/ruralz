@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql/lru"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
 // Bounds of automatic persisted queries (targets)
@@ -90,7 +91,9 @@ func (ds AnyOf) Document(ctx context.Context, hash string) (string, bool, error)
 
 // find gives r the document that it names by its hash alone. Its error is an
 // *Error with CodeQueryNotFound, when docs, which may be nil, fails too: the
-// client then sends the document.
+// client then sends the document. The request takes the memory of the document as if
+// it had sent it, since docs may forget it at any time; the error of that is returned
+// as it is.
 func (r *Request) find(ctx context.Context, docs Documents) error {
 	if docs == nil {
 		return notFound(nil)
@@ -98,6 +101,9 @@ func (r *Request) find(ctx context.Context, docs Documents) error {
 	document, ok, err := docs.Document(ctx, r.Hash)
 	if err != nil || !ok {
 		return notFound(err)
+	}
+	if err := r.mem.Reserve(jsonval.StringSize(int64(len(document)))); err != nil {
+		return err
 	}
 	r.Query = document
 	return nil

@@ -125,8 +125,9 @@ func startCalls(t *testing.T, o callOptions) *callNode {
 }
 
 // startCallNode starts the shop, whose descriptors are the file shopFile of pins, and
-// one Node on the Bundle that bundle renders, which pins the files of pins.
-func startCallNode(t *testing.T, pins pinned, bundle func(g *callNode) []byte) *callNode {
+// one Node on the Bundle that bundle renders, which pins the files of pins, with env in the
+// environment of the Node.
+func startCallNode(t *testing.T, pins pinned, bundle func(g *callNode) []byte, env ...string) *callNode {
 	t.Helper()
 	top := newTopology(t, pins)
 	g := &callNode{gateway: &gateway{top: top, tls: top.ClientTLS()}, set: pins[shopFile], apiKey: top.Canary()}
@@ -145,7 +146,7 @@ func startCallNode(t *testing.T, pins pinned, bundle func(g *callNode) []byte) *
 		t.Fatal(err)
 	}
 	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{
-		Bundle: bundle(g), Pinned: pins, Secrets: map[string][]byte{refMainCert: cert, refMainKey: key},
+		Bundle: bundle(g), Pinned: pins, Secrets: map[string][]byte{refMainCert: cert, refMainKey: key}, Env: env,
 	})
 	if err != nil {
 		t.Fatal(err)

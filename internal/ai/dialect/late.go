@@ -29,12 +29,18 @@ var errRun = errors.New("dialect: the run does not end with this event")
 // the path as JSON strings, and less than 8 KiB beside them. The error is that of a
 // text which is no UTF-8 or needs more.
 func (e *Event) Late(r Run, text []byte, maxCost int64) (*Event, error) {
+	return e.LateWith(r, text, maxCost, nil)
+}
+
+// LateWith is Late, which has m reserve what it takes: of that the new event holds its
+// Cost.
+func (e *Event) LateWith(r Run, text []byte, maxCost int64, m Memory) (*Event, error) {
 	i := slices.IndexFunc(e.ending, func(o openRun) bool { return o.run == r })
 	if i < 0 {
 		return nil, errRun
 	}
 	l := lateEvent{e: e, run: r, place: e.ending[i].path, address: e.ending[i].address, text: text}
-	b := &budget{max: maxCost}
+	b := &budget{max: maxCost, memory: m}
 	if err := b.take(taken(eventSize) + taken(partSize) + taken(2*textSize) + taken(max(partialStartSize, argPieceSize))); err != nil {
 		return nil, err
 	}

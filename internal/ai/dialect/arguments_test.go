@@ -18,7 +18,7 @@ import (
 func behind(tb testing.TB, text string) *Arguments {
 	tb.Helper()
 	a := new(Arguments)
-	if out, err := a.Redact([]byte(text), nil, false, 0); string(out) != text || err != nil {
+	if out, err := a.Redact([]byte(text), nil, false, 0, nil); string(out) != text || err != nil {
 		tb.Fatalf("%q without a replacement is %q, %v", text, out, err)
 	}
 	return a
@@ -239,7 +239,7 @@ func TestArgumentsMore(t *testing.T) {
 			if from < at+len(piece) && to > at {
 				rs = []Replacement{{From: max(from-at, 0), To: min(to-at, len(piece)), With: "#"}}
 			}
-			out, err := a.Redact([]byte(piece), rs, from < at, 0)
+			out, err := a.Redact([]byte(piece), rs, from < at, 0, nil)
 			if err != nil {
 				t.Fatalf("%s: %v", c.name, err)
 			}
@@ -252,16 +252,16 @@ func TestArgumentsMore(t *testing.T) {
 	}
 	// Two matches side by side.
 	a := new(Arguments)
-	first, err := a.Redact([]byte(`"AM`), []Replacement{{From: 1, To: 3, With: "#"}}, false, 0)
+	first, err := a.Redact([]byte(`"AM`), []Replacement{{From: 1, To: 3, With: "#"}}, false, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next, err := a.Redact([]byte(`BER"`), []Replacement{{From: 0, To: 3, With: "#"}}, false, 0); string(first) != `"#` || string(next) != `#"` || err != nil {
+	if next, err := a.Redact([]byte(`BER"`), []Replacement{{From: 0, To: 3, With: "#"}}, false, 0, nil); string(first) != `"#` || string(next) != `#"` || err != nil {
 		t.Errorf("another match at the border: %q, %q, %v", first, next, err)
 	}
 	// Nothing has changed after an error.
 	was := *a
-	if _, err := a.Redact([]byte(`, "AMBER"`), []Replacement{{From: 3, To: 8, With: "#"}}, false, 1); !errors.Is(err, jsonval.ErrTooLarge) || *a != was {
+	if _, err := a.Redact([]byte(`, "AMBER"`), []Replacement{{From: 3, To: 8, With: "#"}}, false, 1, nil); !errors.Is(err, jsonval.ErrTooLarge) || *a != was {
 		t.Errorf("without memory: %v, and %+v, want %+v", err, *a, was)
 	}
 }
@@ -366,7 +366,7 @@ func checkReading(t *testing.T, as Reading, text string, whole, cuts []byte, fro
 			t.Fatalf("%q: %d bytes of %q wait", text, waits, held)
 		}
 		joined = append(joined, reads...)
-		if _, err := a.Redact(held[:n], nil, false, 0); err != nil {
+		if _, err := a.Redact(held[:n], nil, false, 0, nil); err != nil {
 			t.Fatal(err)
 		}
 		held = held[n:]

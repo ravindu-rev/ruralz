@@ -28,7 +28,12 @@ type Rewrite struct {
 // the length of its content as a JSON string, and for a member name what Redact
 // needs for one.
 func (c *Content) Rewrite(rs []Rewrite, maxCost int64) ([]byte, error) {
-	b := &budget{max: maxCost}
+	return c.RewriteWith(rs, maxCost, nil)
+}
+
+// RewriteWith is Rewrite, which has m reserve what it takes, the new body included.
+func (c *Content) RewriteWith(rs []Rewrite, maxCost int64, m Memory) ([]byte, error) {
+	b := &budget{max: maxCost, memory: m}
 	edits, names, err := c.rewrites(rs, b)
 	if err != nil {
 		return nil, err
@@ -43,7 +48,12 @@ func (c *Content) Rewrite(rs []Rewrite, maxCost int64) ([]byte, error) {
 // maxCost bounds the memory that this takes, the new frame included: beside what
 // is said of Content.Rewrite, one needs the size of the frame a second time.
 func (e *Event) Rewrite(rs []Rewrite, maxCost int64) ([]byte, error) {
-	b := &budget{max: maxCost}
+	return e.RewriteWith(rs, maxCost, nil)
+}
+
+// RewriteWith is Rewrite, which has m reserve what it takes, the new frame included.
+func (e *Event) RewriteWith(rs []Rewrite, maxCost int64, m Memory) ([]byte, error) {
+	b := &budget{max: maxCost, memory: m}
 	edits, _, err := e.rewrites(rs, b)
 	if err != nil {
 		return nil, err
@@ -96,9 +106,9 @@ func (c *Content) rewrites(rs []Rewrite, b *budget) (edits []edit, names bool, e
 // RedactJSON returns the JSON text with the replacements made, as Content.Redact
 // makes them in a text of FormJSON: the result is JSON if the text was. It does
 // not read Replacement.Text. maxCost bounds the memory that this takes, the
-// result included.
-func RedactJSON(text []byte, rs []Replacement, maxCost int64) ([]byte, error) {
-	d := redaction{budget: &budget{max: maxCost}}
+// result included, and m, which may be nil, reserves that as it goes.
+func RedactJSON(text []byte, rs []Replacement, maxCost int64, m Memory) ([]byte, error) {
+	d := redaction{budget: &budget{max: maxCost, memory: m}}
 	ranges, err := d.placed(text, rs)
 	if err != nil {
 		return nil, err

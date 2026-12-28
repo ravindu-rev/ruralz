@@ -73,19 +73,19 @@ func FuzzTemplate(f *testing.F) {
 			return
 		}
 		held := values(t, template, path)
-		again, bad := template.Expand(nil, held)
+		again, bad := expand(t, template, "", held)
 		if len(path) > httprule.MaxPath/3 && bad >= 0 {
 			return
 		}
 		if bad >= 0 {
 			t.Fatalf("Expand(%q) of %q has no path for value %d, want one like %s", held, text, bad, path)
 		}
-		if norm, err := routematch.NormalizePath(string(again)); err != nil || norm != string(again) {
+		if norm, err := routematch.NormalizePath(again); err != nil || norm != again {
 			t.Errorf("Expand(%q) of %q = %s, which is not normal: %q, %v", held, text, again, norm, err)
 		}
-		if b, _ := table.Find("GET", string(again)); b != binding {
+		if b, _ := table.Find("GET", again); b != binding {
 			t.Errorf("Expand(%q) of %q = %s, which the template does not match", held, text, again)
-		} else if got := values(t, template, string(again)); !slices.Equal(got, held) {
+		} else if got := values(t, template, again); !slices.Equal(got, held) {
 			t.Errorf("the path %s that %q expands to holds %q", again, held, got)
 		}
 	})

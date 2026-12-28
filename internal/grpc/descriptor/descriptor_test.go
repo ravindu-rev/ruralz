@@ -180,6 +180,9 @@ func checkSame(t *testing.T, set *descriptor.Set, files *protoregistry.Files) (m
 			messages++
 			checkEnums(m.Enums())
 			checkMessage(t, set.Message(string(m.FullName())), m, extensions[m.FullName()])
+			if name := string(m.FullName()); set.MessageNamed([]byte(name)) != set.Message(name) || set.MessageNamed([]byte(name+"x")) != nil {
+				t.Errorf("MessageNamed(%s) is another one than Message has", name)
+			}
 		})
 		for i := range f.Services().Len() {
 			checkService(t, set, f.Services().Get(i))

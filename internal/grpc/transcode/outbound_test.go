@@ -75,7 +75,7 @@ func TestMessagesToRequests(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newService(t, `service S { rpc Do(Request) returns (Request) { option (google.api.http) = { `+tt.rule+` }; } }`+messages)
 			m := s.set.Method("t.S", "Do")
-			b, req, err := s.t.WriteRequest(m, s.wire(t, "t.Request", tt.message), noLimit)
+			b, req, err := writeRequest(t, s.t, m, s.wire(t, "t.Request", tt.message), noLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,7 +87,7 @@ func TestMessagesToRequests(t *testing.T) {
 					t.Fatalf("the request %s is one of rule %v, want %v", describe(req), found, b)
 				}
 			}
-			if back, err := s.t.ReadRequest(nil, b, req, noLimit); err != nil || !s.same(t, "t.Request", back, tt.message) {
+			if back, err := readRequest(t, s.t, nil, b, req, noLimit); err != nil || !s.same(t, "t.Request", back, tt.message) {
 				t.Errorf("%s reads back as %s, %v", describe(req), s.text(t, "t.Request", back), err)
 			}
 		})
@@ -108,7 +108,7 @@ func TestMessagesToRequests(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newService(t, `service S { rpc Do(Request) returns (Request) { option (google.api.http) = { `+tt.rule+` }; } }`+messages)
-			_, req, err := s.t.WriteRequest(s.set.Method("t.S", "Do"), s.wire(t, "t.Request", tt.message), noLimit)
+			_, req, err := writeRequest(t, s.t, s.set.Method("t.S", "Do"), s.wire(t, "t.Request", tt.message), noLimit)
 			checkError(t, err, "RZ-RT-029", tt.want)
 			if req != nil {
 				t.Errorf("WriteRequest() = %s beside an error", describe(req))
@@ -139,7 +139,7 @@ func TestWhatARequestAsksFor(t *testing.T) {
 		{"Part", `text: "a"`, "", false},
 	} {
 		msg := s.wire(t, "t.M", tt.message)
-		_, req, err := s.t.WriteRequest(s.set.Method("t.S", tt.method), msg, noLimit)
+		_, req, err := writeRequest(t, s.t, s.set.Method("t.S", tt.method), msg, noLimit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +174,7 @@ func TestMessagesThatAreNone(t *testing.T) {
 			{"a message over the limit", "\x0a\x01a\x12\x05hello", 12, "RZ-RT-003", `field "text" is over the limit when it is converted at byte 5`},
 		} {
 			t.Run(method+" "+tt.name, func(t *testing.T) {
-				_, _, err := s.t.WriteRequest(m, []byte(tt.data), tt.limit)
+				_, _, err := writeRequest(t, s.t, m, []byte(tt.data), tt.limit)
 				checkError(t, err, tt.code, tt.want)
 			})
 		}
@@ -205,7 +205,7 @@ func TestRulesThatAreTried(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newService(t, `service S { rpc Do(Request) returns (Request) { option (google.api.http) = { `+tt.rules+` }; } }`+message)
-			_, req, err := s.t.WriteRequest(s.set.Method("t.S", "Do"), s.wire(t, "t.Request", tt.message), noLimit)
+			_, req, err := writeRequest(t, s.t, s.set.Method("t.S", "Do"), s.wire(t, "t.Request", tt.message), noLimit)
 			switch {
 			case tt.want == "" && err == nil:
 				t.Errorf("WriteRequest() = %s, want an error", describe(req))
@@ -225,7 +225,7 @@ func TestUnknownFieldsOfARequest(t *testing.T) {
 		service S { rpc Do(Request) returns (Request) { option (google.api.http) = { post: "/{name}" body: "*" }; } }
 		message Request { string name = 1; Request inner = 2; }`)
 	data := slices.Concat([]byte("\x0a\x01a"), []byte("\x98\x06\x01"), embed(2, []byte("\x98\x06\x01")))
-	_, req, err := s.t.WriteRequest(s.set.Method("t.S", "Do"), data, noLimit)
+	_, req, err := writeRequest(t, s.t, s.set.Method("t.S", "Do"), data, noLimit)
 	if err != nil || describe(req) != `POST /a application/json {"inner":{}}` {
 		t.Errorf("WriteRequest() = %v, %v", req, err)
 	}

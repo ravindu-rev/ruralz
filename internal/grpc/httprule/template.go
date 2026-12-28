@@ -362,6 +362,20 @@ func literals(segments []Segment) bool {
 // client's (docs/architecture/03-data-plane.md "Transform Policies").
 const MaxPath = 8 << 10
 
+// ExpandedLen returns how many bytes [Template.Expand] appends for values at the
+// most, those of a path that turns out to be over [MaxPath] included.
+func (t *Template) ExpandedLen(values []string) int {
+	n := len("/") + len(":") + len(t.verb)
+	for _, s := range t.segments {
+		n += len("/") + len(s.Text)
+	}
+	// Each byte of a value may need an escape, and each variable has a slash before it.
+	for _, v := range values {
+		n += len("/") + len("%00")*min(len(v), MaxPath)
+	}
+	return n
+}
+
 // Expand appends to dst the normalized path that the template matches with
 // the value of each variable in values, in the order of
 // [Template.Variables]. bad is -1 then. When there is no such path, it is the

@@ -27,8 +27,9 @@ const NoPos Pos = -1
 const IndexEntryBytes = 16
 
 // firstEntries is the number of entries that an Index has room for before it
-// counts those of a text.
-const firstEntries = 256
+// counts those of a text, and firstOpen the number of open objects and arrays that
+// it has room for at first.
+const firstEntries, firstOpen = 256, 16
 
 // IndexOptions configures Index.Reset. The zero value is the strict default
 // of a Scanner, without a cost budget.
@@ -46,6 +47,22 @@ type IndexOptions struct {
 	// Index.Entries of an earlier Index of it, which spares counting them. A
 	// text that has more fails with ErrTooLarge. Zero means that nobody knows.
 	Entries int
+	// Memory, unless it is nil, reserves n bytes more for storage that Reset is
+	// about to take, as much as the allocator gives for it (AllocSize). What that
+	// takes the place of is gone once Reset returns. An error ends Reset, which
+	// returns it as it is.
+	Memory func(n int64) error
+}
+
+// storage returns an empty slice with room for n elements that hold no pointers, whose
+// memory it has o reserve first.
+func storage[T any](o *IndexOptions, n int) ([]T, error) {
+	if o.Memory != nil {
+		if err := o.Memory(AllocSize(int64(n)*SizeOf[T](), false)); err != nil {
+			return nil, err
+		}
+	}
+	return make([]T, 0, n), nil
 }
 
 // indexNode is one value or member name. A name is followed by the node of
@@ -92,8 +109,8 @@ func NewIndex(data []byte, o IndexOptions) (*Index, error) {
 }
 
 // Reset indexes data, dropping what the Index held before. A failure is an
-// *Error, and leaves the Index empty. Storage over about 64 KiB is not kept
-// from one text to the next.
+// *Error, or that of IndexOptions.Memory, and leaves the Index empty. Storage over
+// about 64 KiB is not kept from one text to the next.
 func (x *Index) Reset(data []byte, o IndexOptions) error {
 	x.Clear()
 	if len(data) > math.MaxInt32 {
@@ -101,7 +118,7 @@ func (x *Index) Reset(data []byte, o IndexOptions) error {
 	}
 	x.scan.Reset(data, ScanOptions{MaxDepth: o.MaxDepth, AllowDuplicateNames: true})
 	x.data = data
-	err := x.build(o)
+	err := x.build(&o)
 	x.scan.Reset(nil, ScanOptions{})
 	if cap(x.keys) > maxScratchNames {
 		x.keys = nil
@@ -130,14 +147,16 @@ func tooLarge(offset int) error {
 }
 
 // build records every token of the scanner's text.
-func (x *Index) build(o IndexOptions) error {
+func (x *Index) build(o *IndexOptions) (err error) {
 	open := x.open[:0]
 	defer func() { x.open = open[:0] }()
 	if o.Entries > cap(x.nodes) {
 		if o.MaxCost > 0 && int64(o.Entries)*IndexEntryBytes > o.MaxCost {
 			return tooLarge(0)
 		}
-		x.nodes = make([]indexNode, 0, o.Entries)
+		if x.nodes, err = storage[indexNode](o, o.Entries); err != nil {
+			return err
+		}
 	}
 	for {
 		t, err := x.scan.Next()
@@ -153,7 +172,7 @@ func (x *Index) build(o IndexOptions) error {
 			x.nodes[n].end = int32(t.End)         //nolint:gosec // Reset bounds the text to MaxInt32 bytes
 			x.nodes[n].next = int32(len(x.nodes)) //nolint:gosec // a node takes at least one byte of the text
 			if t.Kind == KindObjectEnd && !o.AllowDuplicateNames {
-				if err := x.distinct(Pos(n), o.MaxCost); err != nil {
+				if err := x.distinct(Pos(n), o); err != nil {
 					return err
 				}
 			}
@@ -166,7 +185,7 @@ func (x *Index) build(o IndexOptions) error {
 			return tooLarge(t.Offset)
 		}
 		if len(x.nodes) == cap(x.nodes) {
-			if err := x.grow(o.MaxCost); err != nil {
+			if err := x.grow(o); err != nil {
 				return err
 			}
 		}
@@ -176,6 +195,13 @@ func (x *Index) build(o IndexOptions) error {
 			next: n + 1, kind: t.Kind, escaped: t.Escaped,
 		})
 		if t.Kind == KindObjectStart || t.Kind == KindArrayStart {
+			if len(open) == cap(open) {
+				room, err := storage[int32](o, max(2*cap(open), firstOpen))
+				if err != nil {
+					return err
+				}
+				open = append(room, open...)
+			}
 			open = append(open, n)
 		}
 	}
@@ -184,15 +210,15 @@ func (x *Index) build(o IndexOptions) error {
 // grow makes room for the token at hand and for all that the rest of the text
 // has, which it counts. So the storage moves once, whatever the size of the
 // text, and none is taken for a text that is no JSON or over its budget.
-func (x *Index) grow(maxCost int64) error {
+func (x *Index) grow(o *IndexOptions) (err error) {
 	if cap(x.nodes) == 0 {
 		// Every value or name but one takes at least two bytes.
 		n := min(firstEntries, len(x.data)/2+1)
-		if maxCost > 0 {
-			n = min(n, int(maxCost/IndexEntryBytes))
+		if o.MaxCost > 0 {
+			n = min(n, int(o.MaxCost/IndexEntryBytes))
 		}
-		x.nodes = make([]indexNode, 0, n)
-		return nil
+		x.nodes, err = storage[indexNode](o, n)
+		return err
 	}
 	rest := x.scan
 	rest.stack = slices.Clone(rest.stack)
@@ -209,18 +235,22 @@ func (x *Index) grow(maxCost int64) error {
 			continue
 		}
 		n++
-		if cost += IndexEntryBytes; maxCost > 0 && cost > maxCost {
+		if cost += IndexEntryBytes; o.MaxCost > 0 && cost > o.MaxCost {
 			return tooLarge(t.Offset)
 		}
 	}
-	x.nodes = append(make([]indexNode, 0, n), x.nodes...)
+	room, err := storage[indexNode](o, n)
+	if err != nil {
+		return err
+	}
+	x.nodes = append(room, x.nodes...)
 	return nil
 }
 
 // distinct returns the error of an object whose members do not all have names
 // of their own. A few names are compared with each other, more of them in the
 // order of their hashes.
-func (x *Index) distinct(p Pos, maxCost int64) error {
+func (x *Index) distinct(p Pos, o *IndexOptions) (err error) {
 	var few [linearNames]Pos
 	n := 0
 	for k := range x.Members(p) {
@@ -237,11 +267,14 @@ func (x *Index) distinct(p Pos, maxCost int64) error {
 	if n <= len(few) {
 		return nil
 	}
-	if x.cost += int64(n) * NameBytes; maxCost > 0 && x.cost > maxCost {
+	if x.cost += int64(n) * NameBytes; o.MaxCost > 0 && x.cost > o.MaxCost {
 		return tooLarge(int(x.nodes[p].start))
 	}
 	if n > cap(x.keys) {
-		x.keys = make([]nameKey, 0, n)
+		x.keys = nil
+		if x.keys, err = storage[nameKey](o, n); err != nil {
+			return err
+		}
 	}
 	if !x.seeded {
 		x.seed, x.seeded = maphash.MakeSeed(), true
@@ -290,7 +323,7 @@ func (x *Index) Visits() int64 { return x.visits }
 // Kept returns the memory of the storage that the Index has for its next text,
 // in bytes. After Clear that is less than 200 KiB.
 func (x *Index) Kept() int64 {
-	return IndexEntryBytes*int64(cap(x.nodes)) + NameBytes*int64(cap(x.keys)) + 4*int64(cap(x.open))
+	return AllocSize(IndexEntryBytes*int64(cap(x.nodes)), false) + AllocSize(NameBytes*int64(cap(x.keys)), false) + AllocSize(4*int64(cap(x.open)), false)
 }
 
 // node returns the node of p, or nil for a value that is not there.

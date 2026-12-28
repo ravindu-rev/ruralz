@@ -80,6 +80,11 @@ type Half struct {
 	buf              []byte
 	lent, work, kept int64
 	charged          int64
+	// made holds the text of Make, for which making bytes are taken, with what its
+	// writer has beside it. short is what the direction would have taken when there
+	// was no room for that.
+	made          jsonval.Buffer
+	making, short int64
 	// off is where the bytes of buf that Scan has not handed out begin, and
 	// err what ended its reads.
 	off int
@@ -142,6 +147,7 @@ func (h *Half) Run(ctx context.Context, p Piece) ([]byte, error) {
 // the Reservation goes back to the budget. So whoever reads the direction refers
 // to nothing of the chunk any more, or has Keep hold it.
 func (h *Half) Done() {
+	h.made.Drop()
 	h.lent, h.work = 0, 0
 	rest := h.buf[h.off:]
 	switch {
@@ -155,6 +161,9 @@ func (h *Half) Done() {
 	}
 	if h.size() > idleBuffers {
 		h.chunk.spares = [2][]byte{}
+	}
+	if h.size()+taken(cap(h.made.Bytes())) > idleBuffers {
+		h.made = jsonval.Buffer{}
 	}
 	take := h.size()
 	if len(rest) == 0 && h.kept == 0 {
@@ -190,6 +199,70 @@ func (h *Half) Lend(ctx context.Context, n int64) error {
 	return h.charge(ctx)
 }
 
+// Make returns the text that write makes of the message in hand, such as its JSON
+// form, valid until the next call or Done. Its memory, and that of what write reserves
+// beside it (jsonval.Buffer), is the stream's before it is taken. What Lend or ReadLent
+// reserved for the message serves first. More of it comes without a wait, since write
+// has a part of the text by then: where the budget has no room, write returns the error
+// it got and has nothing reserved any more, Make waits as Read does, for all of it at
+// once, and write begins anew. So it has no other effects. Any other error of write
+// comes back as it is. The cap of a chunk is not about the text, of which write
+// knows itself how long it may get.
+func (h *Half) Make(ctx context.Context, write func(to *jsonval.Buffer) error) ([]byte, error) {
+	for !h.s.acct.closed.Load() {
+		h.made.Reset((*making)(h), 0)
+		err := write(&h.made)
+		if err == nil {
+			err = h.made.Err()
+		}
+		if err == nil {
+			h.giveBack(h.size())
+			if b := h.made.Bytes(); b != nil {
+				return b, nil
+			}
+			return []byte{}, nil
+		}
+		h.made.Drop()
+		if !errors.Is(err, errShort) {
+			return nil, err
+		}
+		h.giveBack(h.size())
+		// A text that is not whole yet needs more than what it was short of.
+		n, err := h.s.acct.hold(ctx, h.d, h.short, 2*h.short-h.size())
+		if err != nil {
+			return nil, waited(err)
+		}
+		h.charged = n
+	}
+	return nil, ErrClosed
+}
+
+// making is the budget of a text that Make has written.
+type making Half
+
+// errShort is the error of a text that has to wait for its memory.
+var errShort = errors.New("stream: no room for the text without a wait")
+
+// Reserve implements jsonval.Budget.
+func (m *making) Reserve(n int64) error {
+	h := (*Half)(m)
+	h.making += n
+	take := h.size()
+	if take <= h.charged {
+		return nil
+	}
+	if !h.s.acct.grab(h.d, take) {
+		h.making -= n
+		h.short = take
+		return errShort
+	}
+	h.charged = take
+	return nil
+}
+
+// Release implements jsonval.Budget.
+func (m *making) Release(n int64) { m.making -= n }
+
 // Work reserves the n bytes that reading the piece at hand takes beside its own,
 // such as to decode it, until Done: n in all, so a reader that finds out as it
 // goes asks again with what it takes by then, and gives back what it has let go
@@ -214,6 +287,19 @@ func (h *Half) Grab(n int64) bool {
 	h.work += n
 	return true
 }
+
+// Free gives back n of the bytes that Work and Grab reserved, once the reader let go
+// of them.
+func (h *Half) Free(n int64) {
+	h.work -= n
+	h.giveBack(h.size())
+}
+
+// Spend leaves n of the bytes that Work and Grab reserved to what is read next, which so
+// does not wait for them. A reader that knows how long the next piece is before a library
+// of the protocol takes it in reserves for both copies at once: a stream that waits for
+// the second with the first in hand could wait for other streams that do the same.
+func (h *Half) Spend(n int64) { h.work -= n }
 
 // Keep reserves the n bytes that whoever reads the direction holds from one piece
 // to the next, n in all, until another call says how much that is or the stream
@@ -366,7 +452,7 @@ func (h *Half) grow(ctx context.Context, least int64) error {
 	h.chunk.spares = [2][]byte{}
 	least = taken(int(least))
 	most := max(least, taken(int(min(max(2*int64(had), minBuffer), limit))))
-	beside := h.lent + h.work + h.kept
+	beside := h.beside()
 	n, err := h.s.acct.hold(ctx, h.d, beside+least, beside+most)
 	if err != nil {
 		return waited(err)
@@ -405,9 +491,11 @@ func (h *Half) charge(ctx context.Context) error {
 }
 
 // size returns what the direction's buffers take, and what goes with them.
-func (h *Half) size() int64 {
-	return taken(cap(h.buf)) + h.lent + h.work + h.kept + h.chunk.size()
-}
+func (h *Half) size() int64 { return taken(cap(h.buf)) + h.beside() + h.chunk.size() }
+
+// beside returns what the direction takes beside its buffers. The text of Make has the
+// room that was lent to the message.
+func (h *Half) beside() int64 { return max(h.lent, h.making) + h.work + h.kept }
 
 // waited is the end of a wait for bytes with err, the cause of its context.
 func waited(err error) error {

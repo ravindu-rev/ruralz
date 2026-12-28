@@ -22,7 +22,11 @@
 // comes, whatever its size, and a fragment goes on without a wait for the next.
 // One that a Policy does is a chunk of package stream: read whole, within the
 // stream's reservation and limits.maxChunkBytes, both of which count what a
-// compressed message decompresses to.
+// compressed message decompresses to. What decompressing takes is reserved too
+// while a message is read, on a session without a subscriber over a stream that has
+// nothing else (stream.Config.Scratch): a direction without room for it waits before
+// it reads the message. A piece is compressed in the memory of the one buffer that it
+// came in, with a compressor that all sessions share.
 //
 // # Pages of other origins
 //
@@ -60,7 +64,9 @@
 // An intake reads the text of an envelope and a codec what it says. All that the
 // connection and its sessions hold is reserved in their streams, and whatever
 // refers to a buffer lets go of it before its bytes go back: a message or an
-// envelope may wait longer than the session it is of.
+// envelope may wait longer than the session it is of. What it takes to decompress an
+// envelope the connection has from its dial to its end, since its reader waits for
+// nothing.
 //
 // # Hops
 //
@@ -162,9 +168,9 @@
 // Where ok is false the client has its answer. res is a 101 with the subprotocol, and
 // Live where the Node itself speaks the protocol, by which Welcome judges the page.
 // Either hop may be missing, as on both sides of a shared connection. A read Task
-// calls Conn.Next and hands the message to stream.Half.Read, which holds it whole;
-// a write Task takes what waits for the client from a bounded queue and calls
-// Conn.Write, under the same write bound. A protocol with close codes of its own
-// returns an End that has them, and one that records another RZ code for an end of
-// the loop's own replaces it in what Run returns.
+// calls Conn.Next and then Message.Hold, which reads the message whole into a
+// stream.Half; a write Task takes what waits for the client from a bounded queue and
+// calls Conn.Write, under the same write bound. A protocol with close codes of its
+// own returns an End that has them, and one that records another RZ code for an end
+// of the loop's own replaces it in what Run returns.
 package websocket
