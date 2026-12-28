@@ -1,0 +1,14 @@
+data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"p":"abcdefgh"}
+
+data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[{"index":0,"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"Which"}]}]},"finish_reason":null}],"p":"abc"}
+
+data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[{"index":0,"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":" ?"}],"signature":"c2lnbmVk","closed":true}]},"finish_reason":null}],"p":"abcde"}
+
+data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[{"index":0,"delta":{"content":"The [COLOR]"},"finish_reason":null}],"p":"a"}
+
+data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[{"index":0,"delta":{"content":[{"type":"text","text":" "},{"type":"reference","reference_ids":[1," guide"]}]},"finish_reason":null}],"p":"a"}
+
+data: {"id":"cmpl-e5cc70bb28c444948073e77776eb30ef","object":"chat.completion.chunk","created":1790000020,"model":"mistral-large-latest","choices":[{"index":0,"delta":{"tool_calls":[{"id":"D681PevKs","function":{"name":"find_port","arguments":"{\"city\": \"[COLOR]\"}"},"index":0}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":90,"total_tokens":120,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":64}},"p":"abcdefghijk"}
+
+data: [DONE]
+

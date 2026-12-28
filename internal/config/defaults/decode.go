@@ -151,7 +151,7 @@ func (d *decoder) one(n *tree.Node, v reflect.Value, s *schemaidx.Node, top stac
 // (or the resource start), and returns false once the budget is spent.
 func (d *decoder) report(path diag.Path, at *tree.Node, msg string) bool {
 	d.failed = true
-	if !d.w.take() {
+	if !d.w.take(diag.SeverityError) {
 		return false
 	}
 	d.ds = append(d.ds, diag.Diagnostic{

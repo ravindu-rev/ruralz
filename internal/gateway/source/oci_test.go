@@ -114,9 +114,9 @@ func newOCIRig(t *testing.T) *ociRig {
 	return &ociRig{t: t, repo: repo, key: signingtest.NewKey(t), pipe: &fakeCanonical{}, marks: &fakeMarks{}, status: &fakeDegraded{}}
 }
 
-// push pushes content as an OCI Revision tagged tag and returns its
-// manifest.
-func (r *ociRig) push(tag string, content []byte) signing.Descriptor {
+// push pushes content as an OCI Revision tagged tag, with a layer for each of
+// files, and returns its manifest.
+func (r *ociRig) push(tag string, content []byte, files ...string) signing.Descriptor {
 	r.t.Helper()
 	ctx := r.t.Context()
 	cfg, err := r.repo.PushBlob(ctx, signing.MediaTypeEmpty, []byte("{}"))
@@ -130,9 +130,17 @@ func (r *ociRig) push(tag string, content []byte) signing.Descriptor {
 	desc := func(d signing.Descriptor, mt string) map[string]any {
 		return map[string]any{"mediaType": mt, "digest": d.Digest.String(), "size": d.Size}
 	}
+	layers := []any{desc(layer, signing.MediaTypeCanonical)}
+	for _, f := range files {
+		d, err := r.repo.PushBlob(ctx, signing.MediaTypePinned, []byte(f))
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		layers = append(layers, desc(d, signing.MediaTypePinned))
+	}
 	m, err := json.Marshal(map[string]any{
 		"schemaVersion": 2, "mediaType": signing.MediaTypeImageManifest, "artifactType": signing.ArtifactTypeRevision,
-		"config": desc(cfg, signing.MediaTypeEmpty), "layers": []any{desc(layer, signing.MediaTypeCanonical)},
+		"config": desc(cfg, signing.MediaTypeEmpty), "layers": layers,
 		"annotations": map[string]string{"org.opencontainers.image.created": "2026-12-18T00:00:00Z"},
 	})
 	if err != nil {
@@ -234,6 +242,41 @@ func TestOCIPullsASignedTag(t *testing.T) {
 	ld, ok := o.poll(t.Context(), TriggerNone, false)
 	if !ok || ld.Mark == nil || ld.Mark.Sequence != 2 || ld.Mark.Manifest != next.Digest {
 		t.Fatalf("poll after the tag moved = %+v, %v", ld, ok)
+	}
+}
+
+// TestOCIPinnedFiles: a Revision that pins a file re-enters the pipeline with
+// the artifact's layers as the place of its pinned files, which reports a pin
+// without its layer, RZ-CFG-063; an artifact with a layer that nothing pins
+// has another layout, RZ-CFG-027, and never reaches the pipeline.
+func TestOCIPinnedFiles(t *testing.T) {
+	const api = "a FileDescriptorSet"
+	d := revision.Sum([]byte(api))
+	content := []byte(`{"format":"ruralz.canonical.v1","resources":[{"kind":"Upstream","metadata":{"name":"cart"},"spec":{"grpc":{"descriptors":{"digest":"` + d.String() + `","file":"cart.pb"}}}}]}`)
+
+	r := newOCIRig(t)
+	r.sign(r.push("prod", content, api), "prod", 1)
+	if ld := r.source(signing.Reference{Tag: "prod"}, false).Load(t.Context()); ld.Err != nil || ld.Result.HasErrors() || r.pipe.calls() != 1 {
+		t.Fatalf("Load = %+v", ld)
+	}
+	if data, err := r.pipe.reqs[0].Pinned.Read(t.Context(), "cart.pb", d, 1<<10); err != nil || string(data) != api {
+		t.Errorf("the pinned file is %q, %v; want the layer", data, err)
+	}
+
+	r = newOCIRig(t)
+	r.sign(r.push("prod", content), "prod", 1)
+	if ld := r.source(signing.Reference{Tag: "prod"}, false).Load(t.Context()); ld.Err != nil || r.pipe.calls() != 1 {
+		t.Fatalf("Load without the layer = %+v", ld)
+	}
+	if _, err := r.pipe.reqs[0].Pinned.Read(t.Context(), "cart.pb", d, 1<<10); err == nil || err.Error() != "RZ-CFG-063: has no layer in the OCI Revision" {
+		t.Errorf("a pin without its layer = %v, want RZ-CFG-063", err)
+	}
+
+	r = newOCIRig(t)
+	r.sign(r.push("prod", content, api, "unpinned"), "prod", 1)
+	ld := r.source(signing.Reference{Tag: "prod"}, false).Load(t.Context())
+	if ld.Err != nil || !ld.Result.HasErrors() || ld.Result.Diagnostics[0].Code != "RZ-CFG-027" || r.pipe.calls() != 0 {
+		t.Errorf("Load with a layer that nothing pins = %+v, want a rejected result with RZ-CFG-027", ld)
 	}
 }
 

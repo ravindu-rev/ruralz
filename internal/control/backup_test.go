@@ -109,7 +109,7 @@ func (h *harness) joined(t *testing.T, n *node, extra string) *node {
 		t.Fatal(err)
 	}
 	second := h.newNode(extra)
-	res, err := join.Client{Clock: h.clk}.JoinDir(t.Context(), replicadir.Dir{Root: second.dir}, tok.String(), "", second.advertise())
+	res, err := h.joinClient().JoinDir(t.Context(), replicadir.Dir{Root: second.dir}, tok.String(), "", second.advertise())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func (c *apiClient) controlStore(headers map[string]string) controlStoreAnswer {
 // verifies past its fork record, and the restore hold. It then backs up
 // and takes a joining replica as any deployment does.
 func TestBackupAndRestore(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	root := newOfflineRoot(t)
 	public, private := backupKey(t, ecdh.X25519())
 	standby, _ := backupKey(t, ecdh.P256())

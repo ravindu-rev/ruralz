@@ -741,13 +741,34 @@ func TestSets(t *testing.T) {
 	schemaFile := func(v string) *fstest.MapFile {
 		return &fstest.MapFile{Data: []byte(`{"properties":{"apiVersion":{"const":"ruralz/` + v + `"}}}`)}
 	}
-	s, err := loadFS(fstest.MapFS{
+	fsys := fstest.MapFS{
 		"ruralz/v2/rendered.schema.json":  schemaFile("v2"),
 		"ruralz/v1/rendered.schema.json":  schemaFile("v1"),
 		"ruralz/v1/authoring.schema.json": {Data: []byte(`not read`)},
-	})
+		"ruralz/v3/rendered.schema.json":  {Data: []byte(`{`)},
+	}
+	s, err := loadViews(fsys, []string{"ruralz/v2", "ruralz/v1"})
 	if err != nil || !slices.Equal(s.Served(), []string{"ruralz/v1", "ruralz/v2"}) {
-		t.Fatalf("loadFS = %v, %v", s, err)
+		t.Fatalf("loadViews = %v, %v", s, err)
+	}
+	// Only the views named are read, and loadFS reads every one.
+	if s, err := loadViews(fsys, []string{"ruralz/v2"}); err != nil || !slices.Equal(s.Served(), []string{"ruralz/v2"}) {
+		t.Errorf("loadViews(ruralz/v2) = %v, %v", s, err)
+	}
+	if _, err := loadFS(fsys); !errors.Is(err, ErrSchema) || !strings.HasPrefix(err.Error(), "ruralz/v3/rendered.schema.json: ") {
+		t.Errorf("a view that does not parse: %v", err)
+	}
+	delete(fsys, "ruralz/v3/rendered.schema.json")
+	if s, err := loadFS(fsys); err != nil || !slices.Equal(s.Served(), []string{"ruralz/v1", "ruralz/v2"}) {
+		t.Errorf("loadFS = %v, %v", s, err)
+	}
+	for _, v := range []string{"ruralz/v9", "ruralz", "", "../ruralz/v1", "other/v1"} {
+		if _, err := loadViews(fsys, []string{"ruralz/v1", v}); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "no rendered schema of apiVersion "+strconv.Quote(v)) {
+			t.Errorf("loadViews(%q): %v, want ErrSchema that names it", v, err)
+		}
+	}
+	if _, err := loadViews(fsys, []string{"ruralz/v1", "ruralz/v1"}); err == nil {
+		t.Error("an apiVersion named twice loaded twice")
 	}
 	if _, err := loadFS(fstest.MapFS{}); !errors.Is(err, ErrSchema) {
 		t.Errorf("empty FS: %v", err)

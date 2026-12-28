@@ -1,0 +1,8 @@
+Gemini embed, model "vectors", stream false, usage chunk false
+cap none, choices 1, cache key "" false, extended cache false, 0 markers
+approximate false
+0.0 user text text at content.parts[0].text
+	text "The quick brown fox"
+0.1 user media (inline-media) inlineData at content.parts[1].inline_data.data
+-1.0  text title at title
+	text "A fable"

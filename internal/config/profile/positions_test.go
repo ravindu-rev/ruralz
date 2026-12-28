@@ -24,7 +24,7 @@ func TestTabColumns(t *testing.T) {
 		{"- \t\"x\"\n", `[s:"x"@1:4]`},
 		{"x: [b,\t'e']\n", `{x@1:1:[s:"b"@1:5,s:"e"@1:8]}`},
 		{"x: {a: b\tc, d: \"e\"}\n", `{x@1:1:{a@1:5:s:"b\tc"@1:8,d@1:13:s:"e"@1:16}}`},
-		{"apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name:\t\"r1\"\n", `{apiVersion@1:1:s:"ruralz/v1alpha1"@1:13,kind@2:1:s:"Route"@2:7,metadata@3:1:{name@4:3:s:"r1"@4:9}}`},
+		{"apiVersion: test/v1\nkind: Route\nmetadata:\n  name:\t\"r1\"\n", `{apiVersion@1:1:s:"test/v1"@1:13,kind@2:1:s:"Route"@2:7,metadata@3:1:{name@4:3:s:"r1"@4:9}}`},
 		{"a:\t!!str x\n  y\n", `{a@1:1:s:"x y"@1:4}`},
 		{"a:\tb\n  c\n", `{a@1:1:s:"b c"@1:4}`},
 		{"a: !!str\tx\n", `{a@1:1:s:"x"@1:4}`},

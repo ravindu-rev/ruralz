@@ -1,0 +1,20 @@
+[
+  {
+    "code": "RZ-CFG-061",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "grpc",
+      "descriptors"
+    ],
+    "message": "file \"shop/orders/v1/orders.proto\" imports \"shop/money/v1/money.proto\", which the FileDescriptorSet does not hold",
+    "hint": "build the set with protoc --include_imports --descriptor_set_out=<file>, or with buf build --as-file-descriptor-set"
+  }
+]

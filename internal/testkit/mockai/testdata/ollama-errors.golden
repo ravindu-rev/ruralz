@@ -1,0 +1,120 @@
+rate limited: ollama chat completions: 429
+  {"error":{"message":"too many requests","type":"api_error","param":null,"code":null}}
+rate limited: ollama: 429
+  {"error":"too many requests"}
+spend capped: ollama chat completions: 402
+  {"error":{"message":"required usage credits are depleted","type":"api_error","param":null,"code":null}}
+spend capped: ollama: 402
+  {"error":"required usage credits are depleted"}
+overloaded: ollama chat completions: 503
+  {"error":{"message":"server busy, please try again. maximum pending requests exceeded","type":"api_error","param":null,"code":null}}
+overloaded: ollama: 503
+  {"error":"server busy, please try again. maximum pending requests exceeded"}
+broken: ollama chat completions: 500
+  {"error":{"message":"the model failed to generate a response","type":"api_error","param":null,"code":null}}
+broken: ollama: 500
+  {"error":"the model failed to generate a response"}
+model failed: ollama chat completions: 502
+  {"error":{"message":"the model cannot be reached","type":"api_error","param":null,"code":null}}
+model failed: ollama: 502
+  {"error":"the model cannot be reached"}
+unauthenticated: ollama chat completions: 401
+  {"error":{"message":"unauthorized","type":"api_error","param":null,"code":null}}
+unauthenticated: ollama: 401
+  {"error":"unauthorized"}
+forbidden: ollama chat completions: 403
+  {"error":{"message":"insufficient permissions","type":"api_error","param":null,"code":null}}
+forbidden: ollama: 403
+  {"error":"insufficient permissions"}
+unknown model: ollama chat completions: 404
+  {"error":{"message":"model not found","type":"not_found_error","param":null,"code":null}}
+unknown model: ollama: 404
+  {"error":"model not found"}
+unknown endpoint: ollama chat completions: 404
+  {"error":{"message":"404 page not found","type":"not_found_error","param":null,"code":null}}
+unknown endpoint: ollama: 404
+  {"error":"404 page not found"}
+context exceeded: ollama chat completions: 400
+  {"error":{"message":"the input length exceeds the context length","type":"invalid_request_error","param":null,"code":null}}
+context exceeded: ollama: 400
+  {"error":"the input length exceeds the context length"}
+invalid: ollama chat completions: 400
+  {"error":{"message":"invalid request","type":"invalid_request_error","param":null,"code":null}}
+invalid: ollama: 400
+  {"error":"invalid request"}
+too large: ollama chat completions: 413
+  {"error":{"message":"request body too large","type":"api_error","param":null,"code":null}}
+too large: ollama: 413
+  {"error":"request body too large"}
+rate limited: ollama chat completions stream:
+  data: {"error":{"message":"too many requests","type":"api_error","param":null,"code":null}}
+  
+  data: [DONE]
+rate limited: ollama stream:
+  {"error":"too many requests"}
+spend capped: ollama chat completions stream:
+  data: {"error":{"message":"required usage credits are depleted","type":"api_error","param":null,"code":null}}
+  
+  data: [DONE]
+spend capped: ollama stream:
+  {"error":"required usage credits are depleted"}
+overloaded: ollama chat completions stream:
+  data: {"error":{"message":"server busy, please try again. maximum pending requests exceeded","type":"api_error","param":null,"code":null}}
+  
+  data: [DONE]
+overloaded: ollama stream:
+  {"error":"server busy, please try again. maximum pending requests exceeded"}
+broken: ollama chat completions stream:
+  data: {"error":{"message":"the model failed to generate a response","type":"api_error","param":null,"code":null}}
+  
+  data: [DONE]
+broken: ollama stream:
+  {"error":"the model failed to generate a response"}
+model failed: ollama chat completions stream:
+  data: {"error":{"message":"the model cannot be reached","type":"api_error","param":null,"code":null}}
+  
+  data: [DONE]
+model failed: ollama stream:
+  {"error":"the model cannot be reached"}
+unauthenticated: ollama chat completions stream:
+  data: {"error":{"message":"unauthorized","type":"api_error","param":null,"code":null}}
+  
+  data: [DONE]
+unauthenticated: ollama stream:
+  {"error":"unauthorized"}
+forbidden: ollama chat completions stream:
+  data: {"error":{"message":"insufficient permissions","type":"api_error","param":null,"code":null}}
+  
+  data: [DONE]
+forbidden: ollama stream:
+  {"error":"insufficient permissions"}
+unknown model: ollama chat completions stream:
+  data: {"error":{"message":"model not found","type":"not_found_error","param":null,"code":null}}
+  
+  data: [DONE]
+unknown model: ollama stream:
+  {"error":"model not found"}
+unknown endpoint: ollama chat completions stream:
+  data: {"error":{"message":"404 page not found","type":"not_found_error","param":null,"code":null}}
+  
+  data: [DONE]
+unknown endpoint: ollama stream:
+  {"error":"404 page not found"}
+context exceeded: ollama chat completions stream:
+  data: {"error":{"message":"the input length exceeds the context length","type":"invalid_request_error","param":null,"code":null}}
+  
+  data: [DONE]
+context exceeded: ollama stream:
+  {"error":"the input length exceeds the context length"}
+invalid: ollama chat completions stream:
+  data: {"error":{"message":"invalid request","type":"invalid_request_error","param":null,"code":null}}
+  
+  data: [DONE]
+invalid: ollama stream:
+  {"error":"invalid request"}
+too large: ollama chat completions stream:
+  data: {"error":{"message":"request body too large","type":"api_error","param":null,"code":null}}
+  
+  data: [DONE]
+too large: ollama stream:
+  {"error":"request body too large"}

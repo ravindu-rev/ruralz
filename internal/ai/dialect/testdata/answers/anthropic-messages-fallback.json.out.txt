@@ -1,0 +1,15 @@
+frame 0 
+0.1 assistant text text at content[1].text
+	text "Amber it is"
+-1.0  other text from at content[0].from
+	text "claude-fable-5-2"
+-1.1  other text to at content[0].to
+	text "claude-opus-5-5"
+-1.2  other text trigger at content[0].trigger
+	text "refusal"
+	text "cyber"
+	output "Amber it is", end true
+	tag behind "msg_07" at id
+content true, ended true, complete true, refused false
+stop end "end_turn"
+usage final: {Input:810 CacheRead:50 CacheWrite:0 ExtendedCacheWrite:0 Output:240 Reasoning:0 WebSearches:0 WebFetches:0}

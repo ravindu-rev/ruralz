@@ -1,0 +1,57 @@
+# A server of an earlier version, which keeps sessions: the Endpoint that opened
+# one has to get every message of it.
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: catalog-mcp
+spec:
+  protocol: http
+  endpoints:
+    - address: "catalog-mcp-0.shop.svc:8080"
+    - address: "catalog-mcp-1.shop.svc:8080"
+  loadBalancing:
+    algorithm: ring-hash
+    hashKey: consumer.name              # the sessions of an agent are on one Endpoint
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: catalog-mcp
+spec:
+  match:
+    hosts: ["catalog.mcp.shop.example"]
+    path: {exact: /mcp}
+    methods: [POST]
+  policies:
+    - name: catalog-tool-allowlist
+  upstreams:
+    - name: catalog-mcp
+  timeout: 60s
+---
+# GET opens the event stream of a session and DELETE ends the session. Neither
+# carries a message, so there is no tool to allow.
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: catalog-mcp-session
+spec:
+  match:
+    hosts: ["catalog.mcp.shop.example"]
+    path: {exact: /mcp}
+    methods: [GET, DELETE]
+  upstreams:
+    - name: catalog-mcp
+  timeout: 1h                           # ends the stream; the client opens the next one
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: catalog-tool-allowlist}
+spec:
+  type: authz.cel
+  config:
+    rule: >-
+      request.body.all(k, k in ["jsonrpc", "id", "method", "params"])
+      && (request.body.method in ["initialize", "notifications/initialized", "notifications/cancelled", "ping", "tools/list"]
+      || (request.body.method == "tools/call"
+      && request.body.params.all(k, k in ["name", "arguments", "_meta"])
+      && request.body.params.name == "search_catalog"))

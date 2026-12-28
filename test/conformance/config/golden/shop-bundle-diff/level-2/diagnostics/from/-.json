@@ -1,0 +1,18 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "policies/common.yaml",
+    "line": 68,
+    "column": 5,
+    "resource": {
+      "kind": "Policy",
+      "name": "semantic-cache-support"
+    },
+    "path": [
+      "spec",
+      "config"
+    ],
+    "message": "missing required field embedding"
+  }
+]

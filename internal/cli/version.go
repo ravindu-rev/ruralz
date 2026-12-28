@@ -13,7 +13,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -37,19 +39,21 @@ type versionInfo struct {
 	ControlStream string         `json:"controlStream"`
 }
 
-// versionSpec returns the ruralz version command.
-func versionSpec(o Options) command.Spec {
+// versionSpec returns the ruralz version command of a build that serves what
+// s says.
+func versionSpec(o Options, s milestone.Serving) command.Spec {
 	return command.Spec{
 		Path:    []string{"version"},
 		Summary: "Version, commit, flavor, levels",
-		New:     func() command.Command { return &versionCommand{opts: o} },
+		New:     func() command.Command { return &versionCommand{opts: o, serving: s} },
 	}
 }
 
 // versionCommand is one run of ruralz version.
 type versionCommand struct {
-	opts   Options
-	output string
+	opts    Options
+	serving milestone.Serving
+	output  string
 }
 
 // Flags binds --output text|json.
@@ -71,27 +75,28 @@ func (c *versionCommand) Run(_ context.Context, sio command.IO, _ []string) erro
 }
 
 // info gathers the build metadata of this binary: buildinfo's version,
-// commit, flavor and served apiVersions, a set Version option replacing
-// the version, the schema level of each served apiVersion from the
-// embedded schemas (schemaidx.Index.Level), and the contracts.
+// commit and flavor, a set Version option replacing the version, the
+// apiVersions the build serves (convert.DefaultFor) with the schema level of
+// each from the embedded schemas (schemaidx.Index.Level), and the contracts.
 func (c *versionCommand) info() (versionInfo, error) {
 	bi := buildinfo.Get()
 	if c.opts.Version != "" {
 		bi.Version = c.opts.Version
 	}
-	set, err := schemaidx.Embedded()
+	served := convert.DefaultFor(c.serving).Served()
+	set, err := schemaidx.EmbeddedOf(served...)
 	if err != nil {
 		return versionInfo{}, fmt.Errorf("load the schemas this CLI serves: %w", err)
 	}
 	levels := map[string]int{}
-	for _, v := range bi.APIVersions {
+	for _, v := range served {
 		if idx, ok := set.Index(v); ok {
 			levels[v] = idx.Level()
 		}
 	}
 	return versionInfo{
 		Version: bi.Version, Commit: bi.Commit, Flavor: bi.Flavor,
-		APIVersions: bi.APIVersions, SchemaLevels: levels,
+		APIVersions: served, SchemaLevels: levels,
 		PluginABI: string(v1alpha1.PluginABIV1), ControlStream: controlStreamContract,
 	}, nil
 }

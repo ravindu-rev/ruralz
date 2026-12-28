@@ -155,6 +155,8 @@ func newFixture(t *testing.T, version string) *fixture {
 		"deploy/systemd/ruralz-control.sysusers":           "u ruralz-control - \"Ruralz Control\" /var/lib/ruralz-control\n",
 		"api/schema/ruralz/v1alpha1/authoring.schema.json": `{"title":"authoring"}` + "\n",
 		"api/schema/ruralz/v1alpha1/rendered.schema.json":  `{"title":"rendered"}` + "\n",
+		"api/schema/ruralz/v1beta1/authoring.schema.json":  `{"title":"authoring v1beta1"}` + "\n",
+		"api/schema/ruralz/v1beta1/rendered.schema.json":   `{"title":"rendered v1beta1"}` + "\n",
 		"api/openapi/ruralz-control-v1.yaml":               "openapi: 3.1.0\n",
 		"deploy/crds/ruralz-crds.yaml":                     "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n",
 		"deploy/helm/.helmignore":                          "*.tgz\n",

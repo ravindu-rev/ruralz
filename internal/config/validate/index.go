@@ -127,6 +127,8 @@ func (s setting) related(what string) []diag.Related {
 // bundleIndex is what the checks of one run read about the whole Bundle.
 // It is built before the workers start and only read afterwards.
 type bundleIndex struct {
+	// bundle is the Bundle, for the values of the content it pins.
+	bundle *hub.Bundle
 	// resources are the Bundle's resources in canonical order.
 	resources []*hub.Resource
 	// byKind maps each Bundle kind to its resources by name.
@@ -160,16 +162,28 @@ type bundleIndex struct {
 	// spec.policies attach it, sorted and distinct: the destination of an
 	// auth.upstream-sigv4 sessionToken.
 	upstreamsOf map[string][]string
+	// mcpRoutes maps an ai.mcp Policy to the Routes that attach it, the MCP
+	// Servers of its tools, in canonical order.
+	mcpRoutes map[string][]*hub.Resource
+	// hostGates holds the hostnames of the listeners that have some, for a
+	// Bundle with an MCP Route.
+	hostGates map[string]*hostGate
+	// schemaStop is the ai.mcp tool from which on no input schema is built.
+	schemaStop *schemaStop
+	// ai is what the residency check of an AIModel reads (indexAI).
+	ai aiIndex
 }
 
 // index builds the bundle index of b; files locates authored settings.
 func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundleIndex {
 	ix := &bundleIndex{
+		bundle:      b,
 		resources:   b.Resources(),
 		byKind:      map[v1alpha1.Kind]map[string]*hub.Resource{},
 		names:       map[v1alpha1.Kind]*nameSet{},
 		quotas:      map[string]map[v1alpha1.QuotaUnit]quotaDecl{},
 		upstreamsOf: map[string][]string{},
+		mcpRoutes:   map[string][]*hub.Resource{},
 	}
 	ix.badMatch = make([]bool, len(ix.resources))
 	names := map[v1alpha1.Kind][]string{}
@@ -220,9 +234,25 @@ func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundle
 					quotaNames[q.Unit] = append(quotaNames[q.Unit], q.Name)
 				}
 			}
+		case v1alpha1.KindRoute:
+			// Every Policy comes before the Routes in canonical order.
+			rt, ok := hub.Object[v1alpha1.Route](r)
+			if !ok || rt == nil {
+				continue
+			}
+			for _, ref := range rt.Spec.Policies {
+				w.charge(1)
+				if p := ix.byKind[v1alpha1.KindPolicy][ref.Name]; p != nil {
+					if _, mcp := p.Config.(*v1alpha1.AIMCPConfig); mcp {
+						ix.mcpRoutes[ref.Name] = append(ix.mcpRoutes[ref.Name], r)
+					}
+				}
+			}
 		default:
 		}
 	}
+	ix.ai = v.indexAI(ix, w)
+	ix.schemaStop = v.limitSchemas(ix, w)
 	for k, ns := range names {
 		ix.names[k] = newNameSet(ns)
 	}
@@ -248,6 +278,9 @@ func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundle
 		}
 	}
 	ix.listenerNames = newNameSet(ix.listeners)
+	if len(ix.mcpRoutes) > 0 {
+		ix.hostGates = hostGates(ix.gw.Spec.Listeners, w)
+	}
 	f := l.newFinder(ix.gateway, w)
 	spec := ix.gw.Spec
 	if a := spec.Admin; a != nil && a.Port != nil {

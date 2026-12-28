@@ -112,6 +112,7 @@ func TestLoadValid(t *testing.T) {
 		EnvStateStoreMACKeyFile, f.key,
 		EnvStateStoreURL, "redis://user:pw@127.0.0.1:6379",
 		EnvZone, "eu-west-1a",
+		EnvRegion, "eu-west-1",
 		EnvBindLoopback, "true",
 		EnvGeoIPDatabaseFile, filepath.Join(f.base, "geoip", ".", "GeoLite2-Country.mmdb"),
 		EnvRevocationFile, filepath.Join(f.base, "revoked")+"//entries.json",
@@ -131,6 +132,7 @@ func TestLoadValid(t *testing.T) {
 		AdminTLSDir:           filepath.Join(f.base, "admin", "tls"),
 		MACKeyFile:            f.key,
 		Zone:                  "eu-west-1a",
+		Region:                "eu-west-1",
 		BindLoopback:          true,
 		GeoIPDatabaseFile:     filepath.Join(f.base, "geoip", "GeoLite2-Country.mmdb"),
 		RevocationFile:        filepath.Join(f.base, "revoked", "entries.json"),
@@ -154,7 +156,7 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if s.Mode != ModeFile || s.Config != "/srv/bundle" || s.DataDir != DefaultDataDir ||
 		s.LogLevel != LogInfo || s.SecretRoot != DefaultSecretRoot || s.MACKey.IsSet() ||
-		s.FetchAllow != "" || s.Unused != nil || s.AdminTokenFile != "" || s.Zone != "" || s.BindLoopback ||
+		s.FetchAllow != "" || s.Unused != nil || s.AdminTokenFile != "" || s.Zone != "" || s.Region != "" || s.BindLoopback ||
 		s.GeoIPDatabaseFile != "" || s.RevocationFile != "" {
 		t.Fatalf("Load = %+v", s)
 	}
@@ -385,6 +387,23 @@ func TestLoadExit2(t *testing.T) {
 		{name: "zone trailing newline", env: good.with(EnvZone, "lab-a\n"), setting: EnvZone, want: ErrZone},
 		{name: "zone non-ASCII", env: good.with(EnvZone, "zoné"), setting: EnvZone, want: ErrZone},
 		{name: "zone long echo bounded", env: good.with(EnvZone, strings.Repeat("Z", 200)), setting: EnvZone, want: ErrZone, msg: `..."`},
+		// RURALZ_REGION: 1 to 63 characters from [a-z0-9-], as an entry of
+		// an AIModel's allowedRegions.
+		{name: "region", env: good.with(EnvRegion, "eu-west-1"), want: nil},
+		{name: "region one character", env: good.with(EnvRegion, "a"), want: nil},
+		{name: "region digits and hyphens", env: good.with(EnvRegion, "-0-"), want: nil},
+		{name: "region 63 characters", env: good.with(EnvRegion, strings.Repeat("r", 63)), want: nil},
+		{name: "region empty is unset", env: good.with(EnvRegion, ""), want: nil},
+		{name: "region beside a zone", env: good.with(EnvRegion, "eu", EnvZone, "eu-a"), want: nil},
+		{name: "region 64 characters", env: good.with(EnvRegion, strings.Repeat("r", 64)), setting: EnvRegion, want: ErrRegion, msg: "region must be 1 to 63 characters"},
+		{name: "region uppercase", env: good.with(EnvRegion, "EU"), setting: EnvRegion, want: ErrRegion, msg: `got "EU"`},
+		{name: "region underscore", env: good.with(EnvRegion, "eu_west"), setting: EnvRegion, want: ErrRegion},
+		{name: "region dot", env: good.with(EnvRegion, "eu.west"), setting: EnvRegion, want: ErrRegion},
+		{name: "region list", env: good.with(EnvRegion, "eu,us"), setting: EnvRegion, want: ErrRegion},
+		{name: "region blank", env: good.with(EnvRegion, " "), setting: EnvRegion, want: ErrRegion},
+		{name: "region trailing newline", env: good.with(EnvRegion, "eu\n"), setting: EnvRegion, want: ErrRegion},
+		{name: "region non-ASCII", env: good.with(EnvRegion, "régionale"), setting: EnvRegion, want: ErrRegion},
+		{name: "region long echo bounded", env: good.with(EnvRegion, strings.Repeat("R", 200)), setting: EnvRegion, want: ErrRegion, msg: `..."`},
 		// RURALZ_BIND_LOOPBACK: true or false; any other value refuses
 		// start.
 		{name: "bind loopback true", env: good.with(EnvBindLoopback, "true"), want: nil},
@@ -563,6 +582,7 @@ func TestLoadReportsEverySetting(t *testing.T) {
 		EnvStateStoreMACKeyFile: "rel",
 		EnvAdminTLSDir:          "tls",
 		EnvZone:                 "Zone A",
+		EnvRegion:               "Region A",
 		EnvBindLoopback:         "on",
 	}.lookup)
 	var got []string
@@ -573,7 +593,7 @@ func TestLoadReportsEverySetting(t *testing.T) {
 		}
 		got = append(got, se.Setting)
 	}
-	want := []string{EnvConfig, EnvLogLevel, EnvFetchAllow, EnvZone, EnvBindLoopback, EnvAdminTLSDir, EnvStateStoreMACKeyFile, EnvDataDir}
+	want := []string{EnvConfig, EnvLogLevel, EnvFetchAllow, EnvZone, EnvRegion, EnvBindLoopback, EnvAdminTLSDir, EnvStateStoreMACKeyFile, EnvDataDir}
 	if !slices.Equal(got, want) {
 		t.Fatalf("settings reported %v, want %v", got, want)
 	}
@@ -798,16 +818,40 @@ func TestLoadOSEnvironment(t *testing.T) {
 	for _, name := range []string{
 		EnvConfig, EnvDataDir, EnvLogLevel, EnvSecretRoot, EnvFetchAllow,
 		EnvAdminTokenFile, EnvAdminMetricsTokenFile, EnvAdminTLSDir, EnvStateStoreMACKeyFile, EnvZone,
-		EnvBindLoopback, EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvRevocationFile,
+		EnvRegion, EnvBindLoopback, EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvRevocationFile,
 	} {
 		t.Setenv(name, "")
 	}
 	t.Setenv(EnvConfig, "/srv/os-bundle")
 	t.Setenv(EnvZone, "lab-a")
+	t.Setenv(EnvRegion, "lab")
 	t.Setenv(EnvBindLoopback, "true")
 	s, err := Load(t.Context(), nil, nil)
-	if err != nil || s.Config != "/srv/os-bundle" || s.Zone != "lab-a" || !s.BindLoopback {
+	if err != nil || s.Config != "/srv/os-bundle" || s.Zone != "lab-a" || s.Region != "lab" || !s.BindLoopback {
 		t.Fatalf("Load = %+v, %v", s, err)
+	}
+}
+
+// TestRegion covers what a Node takes for its Region: RURALZ_REGION as it is
+// written, and none when the setting is unset or empty, so a Node whose
+// operator named no Region serves no AIModel with allowedRegions.
+func TestRegion(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		env  env
+		want string
+	}{
+		{"set", env{EnvRegion: "eu-central-1"}, "eu-central-1"},
+		{"empty", env{EnvRegion: ""}, ""},
+		{"unset", env{}, ""},
+		{"unset beside a zone", env{EnvZone: "eu-central-1a"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, err := Load(t.Context(), nil, c.env.with(EnvConfig, "/srv/bundle").lookup)
+			if err != nil || s.Region != c.want {
+				t.Errorf("Load = %v, %v, want the Region %q", s.Region, err, c.want)
+			}
+		})
 	}
 }
 
@@ -844,37 +888,61 @@ func FuzzLoadFetchAllow(f *testing.F) {
 	})
 }
 
-// zoneKeywords returns the pattern, minLength and maxLength of the zone of
-// a State Store zone map entry in the embedded rendered schema.
-func zoneKeywords(t testing.TB) (*regexp.Regexp, int, int) {
+// keywords are the schema keywords of a text.
+type keywords struct {
+	Pattern   string `json:"pattern"`
+	MinLength int    `json:"minLength"`
+	MaxLength int    `json:"maxLength"`
+}
+
+// accept returns whether the keywords k accept a text.
+func (k keywords) accept(t testing.TB) func(v string) bool {
+	t.Helper()
+	if k.Pattern == "" || k.MaxLength == 0 {
+		t.Fatalf("the rendered schema lacks a pattern or a maxLength: %+v", k)
+	}
+	pattern := regexp.MustCompile(k.Pattern)
+	return func(v string) bool {
+		n := utf8.RuneCountInString(v)
+		return pattern.MatchString(v) && n >= k.MinLength && n <= k.MaxLength
+	}
+}
+
+// placeKeywords returns the keywords of the embedded rendered schema for the
+// zone of a State Store zone map entry and for the name of a Region, an entry
+// of an AIModel's allowedRegions.
+func placeKeywords(t testing.TB) (zone, region keywords) {
 	t.Helper()
 	var doc struct {
 		Defs map[string]struct {
-			Properties map[string]struct {
-				Pattern   string `json:"pattern"`
-				MinLength int    `json:"minLength"`
-				MaxLength int    `json:"maxLength"`
-			} `json:"properties"`
+			keywords
+			Properties map[string]keywords `json:"properties"`
 		} `json:"$defs"`
 	}
 	if err := json.Unmarshal(schema.RenderedV1alpha1(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	z, ok := doc.Defs["StateStoreZone"].Properties["zone"]
-	if !ok || z.Pattern == "" || z.MaxLength == 0 {
-		t.Fatalf("the rendered schema has no StateStoreZone zone keywords: %+v", z)
-	}
-	return regexp.MustCompile(z.Pattern), z.MinLength, z.MaxLength
+	return doc.Defs["StateStoreZone"].Properties["zone"], doc.Defs["RegionName"].keywords
 }
 
-// FuzzZoneMatchesSchema keeps RURALZ_ZONE in the form of the zones of
-// Gateway spec.stateStore.zones and spec.stateStore.cache.zones (foundation
-// pack section 2; the configuration model "Gateway"): Load accepts a set
-// value exactly when the schema's pattern, minLength and maxLength accept
-// it as a zone, keeps it verbatim, and refuses every other value with an
-// *Error naming the setting and wrapping ErrZone.
-func FuzzZoneMatchesSchema(f *testing.F) {
-	pattern, minLen, maxLen := zoneKeywords(f)
+// FuzzPlaceMatchesSchema keeps RURALZ_ZONE in the form of the zones of
+// Gateway spec.stateStore.zones and spec.stateStore.cache.zones, and
+// RURALZ_REGION in the form of the entries of an AIModel's allowedRegions
+// (foundation pack section 2; the configuration model "Gateway" and
+// "AIModel"): Load accepts a set value exactly when the schema's pattern,
+// minLength and maxLength accept it there, keeps it verbatim, and refuses
+// every other value with an *Error naming the setting and its form.
+func FuzzPlaceMatchesSchema(f *testing.F) {
+	zone, region := placeKeywords(f)
+	places := []struct {
+		setting string
+		form    error
+		accept  func(string) bool
+		got     func(*Settings) string
+	}{
+		{EnvZone, ErrZone, zone.accept(f), func(s *Settings) string { return s.Zone }},
+		{EnvRegion, ErrRegion, region.accept(f), func(s *Settings) string { return s.Region }},
+	}
 	for _, s := range []string{
 		"a", "eu-west-1a", "-", "0", strings.Repeat("a", 63), strings.Repeat("a", 64), "A", "a_b", "a.b", "a b",
 		" a", "a\n", "zoné", "\x00", "lab-a\r",
@@ -885,21 +953,21 @@ func FuzzZoneMatchesSchema(f *testing.F) {
 		if v == "" {
 			return // unset
 		}
-		n := utf8.RuneCountInString(v)
-		schemaOK := pattern.MatchString(v) && n >= minLen && n <= maxLen
-		s, err := Load(t.Context(), nil, env{EnvConfig: "/srv/bundle", EnvZone: v}.lookup)
-		if (err == nil) != schemaOK {
-			t.Fatalf("RURALZ_ZONE=%q: Load error %v, schema accepts %v", v, err, schemaOK)
-		}
-		if err == nil {
-			if s.Zone != v {
-				t.Fatalf("RURALZ_ZONE=%q: Zone = %q", v, s.Zone)
+		for _, p := range places {
+			s, err := Load(t.Context(), nil, env{EnvConfig: "/srv/bundle", p.setting: v}.lookup)
+			if ok := p.accept(v); (err == nil) != ok {
+				t.Fatalf("%s=%q: Load error %v, schema accepts %v", p.setting, v, err, ok)
 			}
-			return
-		}
-		var se *Error
-		if !errors.As(err, &se) || se.Setting != EnvZone || !errors.Is(err, ErrZone) {
-			t.Fatalf("error %v does not name %s with ErrZone", err, EnvZone)
+			if err == nil {
+				if got := p.got(&s); got != v {
+					t.Fatalf("%s=%q: Load keeps %q", p.setting, v, got)
+				}
+				continue
+			}
+			var se *Error
+			if !errors.As(err, &se) || se.Setting != p.setting || !errors.Is(err, p.form) {
+				t.Fatalf("error %v does not name %s with %v", err, p.setting, p.form)
+			}
 		}
 	})
 }

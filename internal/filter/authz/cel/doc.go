@@ -17,7 +17,11 @@
 // limit is filter.ErrTooLarge (413 RZ-RT-003) and a refused buffer
 // reservation filter.ErrBudget (503 RZ-RT-004), whatever the rule says
 // (docs/architecture/02-configuration-model.md "Body buffering and
-// limits"). A body that is not JSON reads as null.
+// limits"). A client's body that claims to be JSON and is not strict JSON is
+// refused before any Policy runs (400 RZ-RT-028), and such a body that an
+// earlier Policy wrote cannot decide, so a rule that admits a request without
+// a body never admits one whose body only the Upstream reads. An empty body
+// and one of another media type read as null.
 //
 // # Decision
 //

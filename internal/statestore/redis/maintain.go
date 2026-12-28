@@ -73,7 +73,12 @@ func (d *Driver) options() rueidis.ClientOption {
 		opt.PipelineMultiplex = -1
 	}
 	opt.RingScaleEachConn = ringScaleOf(d.lim.InFlight, d.lim.PipelinedPerShard)
-	opt.BlockingPoolSize = max(d.lim.DedicatedPerShard, 1)
+	// No call of the State client uses a dedicated connection: those are the
+	// vector client's.
+	opt.BlockingPoolSize = 1
+	if d.parent != nil {
+		d.vectorOptions(&opt)
+	}
 	switch d.topo {
 	case statestore.TopologyCluster:
 		opt.Sentinel = rueidis.SentinelOption{}
@@ -147,9 +152,11 @@ func (d *Driver) maintain(ctx context.Context) {
 // tick runs one maintenance pass: it creates the State client when there
 // is none, follows the sentinel client's primary for the zone label,
 // starts the periodic sentinel check (checkSentinels), keeps a cluster's
-// slot map, probes half-open breakers, opens the pipelined connections of
-// each shard that serves for the first time (warm), reads INFO memory and
-// retries pending script loads.
+// slot map and makes the client know each of its primaries (introduce),
+// probes half-open breakers, opens the pipelined connections of each shard
+// that serves for the first time (warm), reads INFO memory and retries
+// pending script loads. A vector client leaves the readings to its parent
+// and keeps each shard's lanes and indexes (tend).
 func (d *Driver) tick(ctx context.Context) {
 	c := d.loadClient()
 	if c == nil {
@@ -181,10 +188,17 @@ func (d *Driver) tick(ctx context.Context) {
 			}
 		}
 	}
+	var known map[string]rueidis.Client
+	if d.topo == statestore.TopologyCluster {
+		known = c.Nodes()
+	}
 	var buf [16]*shard
 	for _, sh := range d.active(buf[:0]) {
 		if sh == d.unmapped {
 			continue
+		}
+		if known != nil && known[sh.addr] == nil && sh.brk.State() != breaker.Open {
+			d.introduce(ctx, c, sh)
 		}
 		if sh.brk.ProbeDue() {
 			d.probeShard(ctx, sh)
@@ -193,12 +207,19 @@ func (d *Driver) tick(ctx context.Context) {
 			continue
 		}
 		d.warm(ctx, c, sh)
+		if sh.vec != nil {
+			d.tend(ctx, c, sh)
+		}
 		now := d.clk.Now()
 		if !sh.mem.due(now) {
 			continue
 		}
 		if sh.pending.Load() {
 			d.requestScripts(ctx, sh)
+		}
+		if sh.vec != nil {
+			sh.mem.postpone(now, d.lim.MemoryPollSlow)
+			continue
 		}
 		d.readMemory(ctx, c, sh, now)
 	}
@@ -251,6 +272,7 @@ func (d *Driver) connectClient(ctx context.Context) bool {
 	}
 	d.client.Store(&clientRef{c: c})
 	d.readyOnce.Do(func() { close(d.ready) })
+	d.changes.raise()
 	return true
 }
 
@@ -307,25 +329,19 @@ func (d *Driver) probeShard(ctx context.Context, sh *shard) {
 	d.putTrip(tr)
 }
 
-// maxWarmPings bounds the PINGs one shard's warm-up sends (warm).
-const maxWarmPings = 64
+// maxHellos bounds the HELLOs openPipelined sends.
+const maxHellos = 64
 
-// warm opens, once per shard, the pipelined connections of sh that the
-// State client has not dialed yet, so no call waits for a first dial: the
-// client is created off the request path and keeps PipelinedPerShard
-// pipelined connections per shard
+// warm opens, once per shard, the pipelined connections of sh, so no call
+// waits for a first dial: the client is created off the request path and
+// keeps PipelinedPerShard pipelined connections per shard
 // (docs/architecture/11-scalability-and-distributed-state.md "State client
-// and RZ-STS error codes"), but rueidis dials a pipelined connection only
-// when the first command is routed to it, and that command's caller would
-// wait for the dial, the TLS handshake, AUTH and SCRIPT LOAD within its
-// stateStoreTimeout and the per-request deadline, failing past them. rueidis
-// routes each command that names a slot to one of the shard's pipelined
-// connections at random, so warm sends PINGs that name one, each within
-// the admin timeout, until the dialer holds every pipelined connection of
-// the shard, at most maxWarmPings of them. The first PING that fails, as
-// each does once the driver closed, ends the warm-up, and the connections
-// it did not open dial on demand, as a closed connection redials. A
-// cluster node the client does not know yet is warmed by a later pass.
+// and RZ-STS error codes"), but rueidis dials one only when the first command
+// is routed to it, and that command's caller would wait for the dial, the TLS
+// handshake, AUTH and SCRIPT LOAD within its stateStoreTimeout and the
+// per-request deadline, failing past them. The connections that openPipelined
+// left closed dial on demand, as a closed connection redials. A cluster node
+// the client does not know yet is warmed by a later pass.
 func (d *Driver) warm(ctx context.Context, c rueidis.Client, sh *shard) {
 	if sh.warmed.Load() {
 		return
@@ -335,21 +351,43 @@ func (d *Driver) warm(ctx context.Context, c rueidis.Client, sh *shard) {
 		return
 	}
 	sh.warmed.Store(true)
+	d.openPipelined(ctx, node)
+}
+
+// openPipelined opens the pipelined connections to node's server that are not
+// open. rueidis routes each command that names a slot to one of them at
+// random, so it sends HELLOs that name one, each within the admin timeout,
+// until as many connections answered as the client keeps, at most maxHellos of
+// them. A HELLO without arguments changes nothing, is open to every ACL user
+// and returns the ID of the connection that carried it; replies without one
+// count as one connection. How many connections the dialer holds would not
+// tell: rueidis dials every seed of a cluster at once, goes on with the first
+// that answers, and closes the connection of each other one, which carries no
+// command, when its answer comes. The first HELLO without a reply, as each is
+// once the driver closed, ends it. It reports whether that many answered.
+func (d *Driver) openPipelined(ctx context.Context, node rueidis.Client) bool {
 	want := pipelinedConns(d.lim.PipelinedPerShard)
-	for i := 0; i < maxWarmPings && d.conns.countOf(sh) < want; i++ {
+	answered := make(map[int64]struct{}, want)
+	for i := 0; i < maxHellos && len(answered) < want; i++ {
 		actx, cancel := context.WithTimeout(ctx, d.opts.AdminTimeout)
-		err := node.Do(actx, node.B().Ping().Build().SetSlot(strconv.Itoa(i))).Error()
+		r := node.Do(actx, node.B().Arbitrary("HELLO").Build().SetSlot(strconv.Itoa(i)))
 		cancel()
-		if err != nil {
-			return
+		if r.NonRedisError() != nil {
+			return false
 		}
+		m, _ := r.AsMap()
+		v := m["id"]
+		id, _ := v.AsInt64()
+		answered[id] = struct{}{}
 	}
+	return len(answered) == want
 }
 
 // readMemory reads INFO memory from sh. A failed or incomplete reading is
 // retried after the fast interval. The first reading without
 // maxmemory_policy logs one WARN (eviction policy unknown), and the first
-// with maxmemory 0 one WARN (no store admitted).
+// with maxmemory 0 one WARN (no store that keeps to the memory rules is
+// admitted).
 func (d *Driver) readMemory(ctx context.Context, c rueidis.Client, sh *shard, now time.Time) {
 	node := d.nodeClient(c, sh.addr)
 	if node == nil {
@@ -369,6 +407,6 @@ func (d *Driver) readMemory(ctx context.Context, c rueidis.Client, sh *shard, no
 		d.log.WarnContext(ctx, "state store reading lacks maxmemory_policy; eviction policy unknown", slog.String(catalog.KeyShard, sh.id))
 	}
 	if r.max == 0 && d.unlimitedWarned.CompareAndSwap(false, true) {
-		d.log.WarnContext(ctx, "state store reports maxmemory 0; Response Cache stores skip", slog.String(catalog.KeyShard, sh.id))
+		d.log.WarnContext(ctx, "state store reports maxmemory 0; cache stores under the memory rules skip", slog.String(catalog.KeyShard, sh.id))
 	}
 }

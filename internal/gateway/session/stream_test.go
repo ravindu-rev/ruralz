@@ -90,6 +90,7 @@ func TestHeartbeatInterval(t *testing.T) {
 	r.pass(time.Second)
 	st.Heartbeat(t)
 	st.Reply(t, nil, -1, time.Hour)
+	r.due(controlstream.MissedHeartbeats * maxInterval) // the reader took the reply, too: the stream may be silent for as long
 	r.pass(5 * time.Minute)
 	st.Heartbeat(t)
 	st.Send(t, &controlv1.StreamResponse{Message: &controlv1.StreamResponse_HeartbeatReply{HeartbeatReply: &controlv1.HeartbeatReply{HeartbeatInterval: durationpb.New(-time.Second)}}})

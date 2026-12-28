@@ -1,0 +1,22 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 51,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "digest"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "token-budget"
+      }
+    ],
+    "message": "Policy \"token-budget\" (ai.token-budget) reserves once for every ai step, but in mode: sequential a when decides, after earlier answers, which steps run",
+    "hint": "a Token Budget needs mode: aggregate"
+  }
+]

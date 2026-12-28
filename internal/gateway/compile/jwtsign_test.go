@@ -49,7 +49,7 @@ func TestJWTSignAttachment(t *testing.T) {
 		routeDoc("r", "/", "orders", attach("sign")), policyDoc("sign", "auth.jwt-sign", signConfig("ES256"), ""),
 	), nil).Snapshot
 	rt := s.Routes[0]
-	if want := (snapshot.BodyNeeds{ResponseGate: true}); rt.Body != want {
+	if want := (snapshot.BodyNeeds{ResponseGate: true, Readable: true}); rt.Body != want {
 		t.Errorf("Body = %+v, want %+v", rt.Body, want)
 	}
 	if rt.Chain.AuthPolicies != 0 {
@@ -60,6 +60,15 @@ func TestJWTSignAttachment(t *testing.T) {
 	}
 	if _, ok := rt.Chain.Policies[0].Filter.(*jwtsign.Filter); !ok {
 		t.Errorf("Filter = %T, want the auth.jwt-sign Filter", rt.Chain.Policies[0].Filter)
+	}
+
+	// Claims that read the body have it decoded for them.
+	s = h.mustCompile(h.validate(
+		gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""), routeDoc("r", "/", "orders", attach("sign")),
+		policyDoc("sign", "auth.jwt-sign", strings.Replace(signConfig("ES256"), `"paths":["token"]`, `"claims":"response.body.claims","target":"token"`, 1), ""),
+	), nil).Snapshot
+	if want, got := (snapshot.BodyNeeds{ResponseGate: true, Readable: true, ResponseJSON: true}), s.Routes[0].Body; got != want {
+		t.Errorf("Body = %+v, want %+v", got, want)
 	}
 }
 

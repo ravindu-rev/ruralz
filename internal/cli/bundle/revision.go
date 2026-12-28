@@ -13,6 +13,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 )
@@ -65,7 +66,9 @@ func resolveRevision(ctx context.Context, api *restclient.Client, arg, environme
 // its canonical content into the pipeline. An Environment flag names the
 // Environment whose Revision it must be; without one, the Environment that
 // records the Revision, when that is one, becomes the side's. Content that
-// does not hash to the digest fails the side with RZ-CFG-027.
+// does not hash to the digest fails the side with RZ-CFG-027. The files the
+// Revision pins stay unread: Ruralz Control held them against their pins when
+// it recorded it.
 func (c *diffCommand) runRevisionSide(ctx context.Context, inv *invocation, s *side) error {
 	api, err := c.bundle.Client(c.opts.api(inv.sio))
 	if err != nil {
@@ -75,30 +78,48 @@ func (c *diffCommand) runRevisionSide(ctx context.Context, inv *invocation, s *s
 	if err != nil {
 		return s.failure(err)
 	}
-	path, query := revisionsPath+"/"+url.PathEscape(digest.String()), ""
-	if s.env != "" {
-		query = "?" + url.Values{"environment": {s.env}}.Encode()
-	} else {
+	environment := s.env
+	if environment == "" {
 		var detail struct {
 			Environments []string `json:"environments"`
 		}
-		if err := api.Call(ctx, http.MethodGet, path, nil, &detail); err != nil {
+		if err := api.Call(ctx, http.MethodGet, revisionPath(digest), nil, &detail); err != nil {
 			return s.failure(err)
 		}
 		if len(detail.Environments) == 1 {
 			s.env = detail.Environments[0]
 		}
 	}
-	content := bounded{limit: inv.p.Limits().MaxSourceBytes}
-	if _, err := api.Download(ctx, http.MethodGet, path+"/content"+query, &content); err != nil {
+	content, err := inv.revisionContent(ctx, api, digest, environment)
+	if err != nil {
 		return s.failure(err)
 	}
-	res, err := inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: content.buf.Bytes(), Digest: digest, Name: s.arg})
+	res, err := inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: content, Digest: digest, Name: s.arg, Pinned: pinned.Unread()})
 	if err != nil {
 		return err
 	}
 	s.res, s.diags = res, res.Diagnostics
 	return nil
+}
+
+// revisionPath is the REST API's path of the Revision digest.
+func revisionPath(digest revision.Digest) string {
+	return revisionsPath + "/" + url.PathEscape(digest.String())
+}
+
+// revisionContent returns the canonical content of the Revision digest of
+// Ruralz Control, one that environment recorded unless that is empty. The
+// caller holds it to the digest (pipeline.FromCanonical).
+func (inv *invocation) revisionContent(ctx context.Context, api *restclient.Client, digest revision.Digest, environment string) ([]byte, error) {
+	path := revisionPath(digest) + "/content"
+	if environment != "" {
+		path += "?" + url.Values{"environment": {environment}}.Encode()
+	}
+	content := bounded{limit: inv.p.Limits().MaxSourceBytes}
+	if _, err := api.Download(ctx, http.MethodGet, path, &content); err != nil {
+		return nil, err
+	}
+	return content.buf.Bytes(), nil
 }
 
 // failure returns err, which kept the side from being read, naming the

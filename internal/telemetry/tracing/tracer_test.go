@@ -145,6 +145,63 @@ func TestDecideCaps(t *testing.T) {
 	}
 }
 
+// TestDecideChild covers the decision of a request the Node makes for another
+// one (docs/architecture/03-data-plane.md "Internal requests"): it stays in
+// that one's trace with its tracestate and its sampling, takes no turn at a
+// cap, however many there are, and its server span is a child of that one's,
+// whether the trace began at the Node or came from a client.
+func TestDecideChild(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		client  http.Header
+		ratio   float64
+		sampled bool
+	}{
+		{"root", nil, 1, true},
+		{"client's trace", header(HeaderTraceparent, tpSampled, HeaderTracestate, "congo=t61rcWkgMzE"), 0, true},
+		{"unsampled root", nil, 0, false},
+		{"unsampled client's trace", header(HeaderTraceparent, tpUnsampled), 1, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var c testCounters
+			tr, mem := newMemTracer(t, Options{Clock: clocktest.New(time.Unix(1_700_000_000, 0)), Counters: c.wire(), RootPerSecond: 1, ParentPerSecond: 1})
+			var parent, d emit.Decision
+			tr.Decide(tt.client, tt.ratio, &parent)
+			if parent.Sampled != tt.sampled {
+				t.Fatalf("parent sampled = %t, want %t", parent.Sampled, tt.sampled)
+			}
+			ctx, server := tr.StartServer(t.Context(), &parent, http.MethodPost, emit.ServerAttrs{})
+			ids := map[[8]byte]bool{{}: true, parent.ServerSpanID: true}
+			for range 3 {
+				tr.DecideChild(&parent, &d)
+				want := emit.Decision{TraceID: parent.TraceID, ParentSpanID: parent.ServerSpanID, ServerSpanID: d.ServerSpanID, Sampled: tt.sampled, TraceState: parent.TraceState}
+				if d != want || ids[d.ServerSpanID] {
+					t.Fatalf("DecideChild = %+v, want %+v with a new server span ID", d, want)
+				}
+				ids[d.ServerSpanID] = true
+			}
+			if root, client := c.root.Load(), c.parent.Load(); root != 0 || client != 0 {
+				t.Errorf("unsampled by a cap = %d roots, %d parents; want none", root, client)
+			}
+			_, child := tr.StartServer(ctx, &d, http.MethodGet, emit.ServerAttrs{})
+			child.End(http.StatusOK, "", "")
+			server.End(http.StatusOK, "", "")
+			spans := flushed(t.Context(), t, tr, mem)
+			if !tt.sampled {
+				if len(spans) != 0 {
+					t.Fatalf("%d spans of an unsampled trace, want none", len(spans))
+				}
+				return
+			}
+			got, _ := byName(spans, http.MethodGet)
+			if len(spans) != 2 || got.SpanContext.SpanID() != d.ServerSpanID || got.SpanContext.TraceID() != parent.TraceID ||
+				got.Parent.SpanID() != parent.ServerSpanID || got.Parent.IsRemote() {
+				t.Errorf("span %v under %v of %d, want %x under the local span %x", got.SpanContext, got.Parent, len(spans), d.ServerSpanID, parent.ServerSpanID)
+			}
+		})
+	}
+}
+
 // TestInject covers injection into an upstream leg: the parent ID and
 // flags of the new traceparent, the tracestate, and the client values it
 // replaces or removes.
@@ -446,7 +503,9 @@ func names(spans tracetest.SpanStubs) []string {
 
 // TestSpanStatusAndErrors covers the status rules: server Error on 5xx
 // only, client Error on 4xx, 5xx and every error.type, internal spans
-// Error when they carry an error.type.
+// Error when they carry an error.type. The gRPC status of a call decides
+// whatever HTTP status went ahead of it: server Error where it says that the
+// server could not serve the call, client Error for all but OK.
 func TestSpanStatusAndErrors(t *testing.T) {
 	tr, mem := newMemTracer(t, Options{})
 	ctx := context.Background()
@@ -469,23 +528,33 @@ func TestSpanStatusAndErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		start    func(context.Context) emit.Span
+		rpc      string
 		end      end
 		wantErr  bool
 		wantType string
 	}{
-		{"server 404", nil, end{404, "RZ-RT-001", ""}, false, ""},
-		{"server 499 client abort", nil, end{499, "", "client_abort"}, false, "client_abort"},
-		{"server 502", nil, end{502, "RZ-UP-001", ""}, true, "502"},
-		{"server 503 typed", nil, end{503, "RZ-RT-005", "admission"}, true, "admission"},
-		{"upstream 404", upstreamStart, end{404, "", ""}, true, ""},
-		{"upstream 200", upstreamStart, end{200, "", ""}, false, ""},
-		{"upstream connect", upstreamStart, end{0, "RZ-UP-001", "connect"}, true, "connect"},
-		{"upstream timeout", upstreamStart, end{0, "", "timeout"}, true, "timeout"},
-		{"upstream reset", upstreamStart, end{0, "", "reset"}, true, "reset"},
-		{"upstream tls", upstreamStart, end{0, "", "tls"}, true, "tls"},
-		{"filter respond 401", filterStart, end{401, "RZ-AUTH-001", ""}, false, ""},
-		{"filter cannot decide", filterStart, end{0, "RZ-STS-001", "state_store"}, true, "state_store"},
-		{"route match cel error", matchStart, end{500, "RZ-RT-006", "cel"}, true, "cel"},
+		{"server 404", nil, "", end{404, "RZ-RT-001", ""}, false, ""},
+		{"server 499 client abort", nil, "", end{499, "", "client_abort"}, false, "client_abort"},
+		{"server 502", nil, "", end{502, "RZ-UP-001", ""}, true, "502"},
+		{"server 503 typed", nil, "", end{503, "RZ-RT-005", "admission"}, true, "admission"},
+		{"server call served", nil, "OK", end{200, "", ""}, false, ""},
+		{"server call refused", nil, "NOT_FOUND", end{404, "RZ-RT-001", ""}, false, ""},
+		{"server call given up", nil, "CANCELLED", end{0, "", ""}, false, ""}, //nolint:misspell // gRPC spells it with two letters l.
+		{"server call failed", nil, "UNAVAILABLE", end{503, "RZ-UP-008", ""}, true, "UNAVAILABLE"},
+		{"server stream failed", nil, "UNAVAILABLE", end{200, "RZ-UP-009", ""}, true, "UNAVAILABLE"},
+		{"server stream refused", nil, "RESOURCE_EXHAUSTED", end{200, "RZ-RT-013", ""}, false, ""},
+		{"upstream 404", upstreamStart, "", end{404, "", ""}, true, ""},
+		{"upstream 200", upstreamStart, "", end{200, "", ""}, false, ""},
+		{"upstream connect", upstreamStart, "", end{0, "RZ-UP-001", "connect"}, true, "connect"},
+		{"upstream timeout", upstreamStart, "", end{0, "", "timeout"}, true, "timeout"},
+		{"upstream reset", upstreamStart, "", end{0, "", "reset"}, true, "reset"},
+		{"upstream tls", upstreamStart, "", end{0, "", "tls"}, true, "tls"},
+		{"upstream call served", upstreamStart, "OK", end{200, "", ""}, false, ""},
+		{"upstream call refused", upstreamStart, "NOT_FOUND", end{404, "", ""}, true, "NOT_FOUND"},
+		{"upstream stream refused", upstreamStart, "ABORTED", end{200, "", ""}, true, "ABORTED"},
+		{"filter respond 401", filterStart, "", end{401, "RZ-AUTH-001", ""}, false, ""},
+		{"filter cannot decide", filterStart, "", end{0, "RZ-STS-001", "state_store"}, true, "state_store"},
+		{"route match cel error", matchStart, "", end{500, "RZ-RT-006", "cel"}, true, "cel"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mem.Reset()
@@ -495,6 +564,9 @@ func TestSpanStatusAndErrors(t *testing.T) {
 			target := server
 			if tc.start != nil {
 				target = tc.start(sctx)
+			}
+			if tc.rpc != "" {
+				target.SetAttr(catalog.AttrRPCStatus, slog.StringValue(tc.rpc))
 			}
 			target.End(tc.end.status, tc.end.code, tc.end.typ)
 			if tc.start != nil {
@@ -513,6 +585,9 @@ func TestSpanStatusAndErrors(t *testing.T) {
 			}
 			if got := a[semconv.ErrorTypeKey].AsString(); got != tc.wantType {
 				t.Fatalf("error.type = %q, want %q", got, tc.wantType)
+			}
+			if got := a[semconv.RPCResponseStatusCodeKey].AsString(); got != tc.rpc {
+				t.Fatalf("rpc.response.status_code = %q, want %q", got, tc.rpc)
 			}
 			if tc.end.code != "" && a[catalog.AttrCode].AsString() != tc.end.code {
 				t.Fatalf("ruralz.code = %v", a[catalog.AttrCode])
@@ -739,27 +814,37 @@ func TestSpansNeedExporterAndSample(t *testing.T) {
 	if got := flushed(ctx, t, tr, mem); len(got) != 0 {
 		t.Fatalf("spans after the exporter was removed: %v", names(got))
 	}
-	// Nil decision and a no-op StartChunk.
+	// Nil decision and a no-op Filter span.
 	if _, s := tr.StartServer(ctx, nil, http.MethodGet, emit.ServerAttrs{}); s.SpanID() != ([8]byte{}) {
 		t.Fatal("nil decision")
 	}
-	if c, s := tr.StartChunk(ctx, catalog.FilterSpanName("c"), emit.FilterAttrs{Phase: phase.OnChunk}); c != ctx || s.SpanID() != ([8]byte{}) {
-		t.Fatal("StartChunk without a span")
+	c, s := tr.StartFilter(ctx, catalog.FilterSpanName("c"), emit.FilterAttrs{Phase: phase.OnChunk})
+	if c != ctx || s.SpanID() != ([8]byte{}) {
+		t.Fatal("StartFilter without a span")
 	}
+	s.Event(catalog.EventStreamEnded, "RZ-PLG-001")
 }
 
-// TestStartChunk covers the M3 helper.
-func TestStartChunk(t *testing.T) {
+// TestChunkSpan: the span of an onChunk Policy's stream is a child of the
+// server span and holds the event of a closed failure that ended the stream,
+// with its code.
+func TestChunkSpan(t *testing.T) {
 	tr, mem := newMemTracer(t, Options{})
 	var d emit.Decision
 	tr.Decide(nil, 1, &d)
 	sctx, s := tr.StartServer(context.Background(), &d, http.MethodGet, emit.ServerAttrs{})
-	_, c := tr.StartChunk(sctx, catalog.FilterSpanName("stream"), emit.FilterAttrs{PolicyType: "ai.guard", Phase: phase.OnChunk})
+	_, c := tr.StartFilter(sctx, catalog.FilterSpanName("stream"), emit.FilterAttrs{PolicyType: "ai.guard", Phase: phase.OnChunk})
+	c.Event(catalog.EventStreamEnded, "RZ-PLG-001")
+	c.Event("bare", "")
 	c.End(0, "", "")
 	s.End(http.StatusOK, "", "")
 	cs, ok := byName(flushed(t.Context(), t, tr, mem), catalog.FilterSpanName("stream"))
 	if !ok || attrs(cs)[catalog.AttrPhase].AsString() != "onChunk" || cs.Parent.SpanID() != d.ServerSpanID {
 		t.Fatalf("chunk span %+v", cs)
+	}
+	if ev := cs.Events; len(ev) != 2 || ev[0].Name != "ruralz.stream.ended" || len(ev[0].Attributes) != 1 ||
+		ev[0].Attributes[0] != attribute.String("ruralz.code", "RZ-PLG-001") || ev[1].Name != "bare" || len(ev[1].Attributes) != 0 {
+		t.Errorf("events %+v", ev)
 	}
 }
 

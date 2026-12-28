@@ -1,0 +1,45 @@
+stream false
+frame 0
+	{"id":"msg_02","object":"chat.completion","created":1767225600,"model":"claude-opus-5-6","choices":[{"index":0,"message":{"role":"assistant","content":"The amber\tlamp","refusal":null,"tool_calls":[{"id":"toolu_02","type":"function","function":{"name":"find_port","arguments":"{\"city\":\"amber\",\"deep\":[true,null,4111]}"}}]},"logprobs":null,"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":220,"completion_tokens":77,"total_tokens":297,"prompt_tokens_details":{"cached_tokens":40,"cache_write_tokens":120},"completion_tokens_details":{"reasoning_tokens":33}}}
+		output "Which lamp?", end true
+		output "The amber\tlamp", end true
+		output "code_execution", end true
+		output "{\"code\": \"print('amber')\"}", end true
+		output "web_fetch", end true
+		output "{\"url\": \"https://example.com/guide\"}", end true
+		output "berths", end true
+		output "{\"port\": \"amber bay\"}", end true
+		output "find_port", end true
+		output "{\"city\": \"amber\", \"deep\": [true, null, 4111]}", end true
+end
+content true, ended true, complete true, refused false
+stop tool "tool_use"
+usage final: {Input:60 CacheRead:40 CacheWrite:120 ExtendedCacheWrite:0 Output:77 Reasoning:33 WebSearches:0 WebFetches:1}
+
+stream true
+frame 0
+	data: {"id":"msg_02","object":"chat.completion.chunk","created":1767225600,"model":"claude-opus-5-6","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "Which lamp?", end true
+		output "The amber\tlamp", end true
+		output "code_execution", end true
+		output "{\"code\": \"print('amber')\"}", end true
+		output "web_fetch", end true
+		output "{\"url\": \"https://example.com/guide\"}", end true
+		output "berths", end true
+		output "{\"port\": \"amber bay\"}", end true
+		output "find_port", end true
+		output "{\"city\": \"amber\", \"deep\": [true, null, 4111]}", end true
+	data: {"id":"msg_02","object":"chat.completion.chunk","created":1767225600,"model":"claude-opus-5-6","choices":[{"index":0,"delta":{"content":"The amber\tlamp","tool_calls":[{"index":0,"id":"toolu_02","type":"function","function":{"name":"find_port","arguments":"{\"city\":\"amber\",\"deep\":[true,null,4111]}"}}]},"finish_reason":null}],"usage":null}
+		commits
+	data: {"id":"msg_02","object":"chat.completion.chunk","created":1767225600,"model":"claude-opus-5-6","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}
+		commits
+	data: {"id":"msg_02","object":"chat.completion.chunk","created":1767225600,"model":"claude-opus-5-6","choices":[],"usage":{"prompt_tokens":220,"completion_tokens":77,"total_tokens":297,"prompt_tokens_details":{"cached_tokens":40,"cache_write_tokens":120},"completion_tokens_details":{"reasoning_tokens":33}}}
+		commits
+	data: [DONE]
+		commits
+end
+content true, ended true, complete true, refused false
+stop tool "tool_use"
+usage final: {Input:60 CacheRead:40 CacheWrite:120 ExtendedCacheWrite:0 Output:77 Reasoning:33 WebSearches:0 WebFetches:1}
+

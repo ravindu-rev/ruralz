@@ -5,6 +5,7 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strconv"
 	"sync"
@@ -165,6 +166,24 @@ func inspect(d *Driver, k statestoretest.Key) (statestoretest.Stored, bool) {
 			return statestoretest.Stored{}, false
 		}
 		return statestoretest.Stored{Value: strconv.FormatInt(e.n, 10), TTL: ttl(e.exp)}, true
+	case statestoretest.KeyBudget:
+		s := d.shardOf(int(keys.DigestSlot(k.Digest)))
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		e, ok := s.qt[budgetKey(k.Counter, k.WindowStart.UnixMilli(), k.Digest)]
+		if !ok || expired(e.exp, now) {
+			return statestoretest.Stored{}, false
+		}
+		return statestoretest.Stored{Value: strconv.FormatInt(e.n, 10), TTL: ttl(e.exp)}, true
+	case statestoretest.KeyReservation:
+		s := d.shardOf(int(keys.DigestSlot(k.Digest)))
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		r, ok := s.tr[trKey{k.ID, k.Digest}]
+		if !ok || expired(r.exp, now) {
+			return statestoretest.Stored{}, false
+		}
+		return statestoretest.Stored{Value: fmt.Sprint(r.amounts), TTL: ttl(r.exp)}, true
 	case statestoretest.KeyCacheGeneration:
 		s := d.shardOf(int(keys.DigestSlot(k.Cache.URI)))
 		s.mu.Lock()
@@ -269,6 +288,9 @@ func minExpiry(s *shard) int64 {
 	}
 	for _, e := range s.qt {
 		m = min(m, e.exp)
+	}
+	for _, r := range s.tr {
+		m = min(m, r.exp)
 	}
 	for _, e := range s.gen {
 		m = min(m, e.exp)

@@ -160,7 +160,7 @@ func (n *node) retirementAudits() []audit.Entry {
 // replica closes too. All stay closed after a restart, while 8092 and 9902
 // stay up.
 func TestRetirement(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	leader, b, root, record := h.retirable(t)
 	follower := h.joined(t, leader, root.config())
 	auth := bearer(b.adminToken)
@@ -204,7 +204,7 @@ func TestRetirement(t *testing.T) {
 // of the record closes too, keeps the record in its data directory over a
 // restart, and has it committed once there is a leader again.
 func TestRetirementWithoutALeader(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	cut, b, root, record := h.retirable(t)
 	other := h.joined(t, cut, root.config())
 	g := h.enrolled(t, cut, b.c.mint(bearer(b.adminToken)))
@@ -232,7 +232,7 @@ func TestRetirementWithoutALeader(t *testing.T) {
 // forwarded request and no joining replica, also before the leader
 // committed the record.
 func TestRetiredReplicaTakesNothing(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	leader, b, root, record := h.retirable(t)
 	follower := h.joined(t, leader, root.config())
 	token, err := leader.r.joiner.Mint(t.Context(), join.MintOptions{Peer: leader.advertise()})

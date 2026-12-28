@@ -1,0 +1,16 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+
+[build]
+target = "wasm32-unknown-unknown"
+
+[target.wasm32-unknown-unknown]
+# Twice what the engine lets a script use of it (MAX_STACK in src/plugin.rs),
+# and half of what the linker would take of the Plugin's memory.
+rustflags = ["-Clink-arg=-zstack-size=524288"]
+
+[env]
+# QuickJS-ng pools small blocks and keeps a freed one as it was. This switch of
+# its own turns only the pool off, so every block goes through the allocator of
+# the engine, which zeroes it (src/heap.rs).
+CFLAGS_wasm32_unknown_unknown = { value = "-D__SANITIZE_ADDRESS__=1", force = true }

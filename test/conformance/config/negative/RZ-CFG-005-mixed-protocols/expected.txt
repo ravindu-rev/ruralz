@@ -1,0 +1,1 @@
+ruralz.yaml:38:7 error RZ-CFG-005 Route/orders spec.upstreams[name=updates]: Upstream "updates" has protocol websocket, and Upstream "orders" has protocol http: the entries of upstreams speak one protocol (declared in ruralz.yaml:10:1)

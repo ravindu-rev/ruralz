@@ -1,0 +1,21 @@
+[
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 46,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "cache"
+      }
+    ],
+    "message": "Policy \"cache\" (cache) needs a response to cache, which a gRPC stream never has: the grpc.descriptors of Upstream \"orders\" do not prove every matched method unary"
+  }
+]

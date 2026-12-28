@@ -257,7 +257,7 @@ func TestPoolIdleConnTimeout(t *testing.T) {
 	if len(pools) != 1 {
 		t.Fatalf("pools = %d, want 1", len(pools))
 	}
-	if got := pools[0].tr.IdleConnTimeout; got != 90*time.Second {
+	if got := pools[0].tr.(*http.Transport).IdleConnTimeout; got != 90*time.Second {
 		t.Errorf("pool IdleConnTimeout = %v, want 90s", got)
 	}
 }

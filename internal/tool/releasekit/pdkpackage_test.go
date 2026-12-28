@@ -15,10 +15,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/cli/wasmlink"
+	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost"
+	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// pdkFixture is a repository whose commit holds both PDKs with their
-// legal files, and the crate cargo packages of it.
+// pdkFixture is a repository whose commit holds the PDKs with their legal
+// files, the crate cargo packages of it and the package npm packs of it.
 type pdkFixture struct {
 	pdkRepo
 	commit string
@@ -26,6 +32,8 @@ type pdkFixture struct {
 	crate map[string]string
 	// prefix is the directory of every member.
 	prefix string
+	// npm are the members of the npm package below package/.
+	npm map[string]string
 }
 
 const (
@@ -39,7 +47,7 @@ func newPDKFixture(t *testing.T) *pdkFixture {
 	fx := &pdkFixture{pdkRepo: pdkRepo{newRepo(t)}, prefix: "ruralz-pdk-1.0.0/"}
 	fx.write("LICENSE", pdkLicenseText)
 	fx.write("NOTICE", pdkNoticeText)
-	fx.write(".gitignore", "/sdk/rust/target/\n")
+	fx.write(".gitignore", "/sdk/rust/target/\n/sdk/typescript/dist/\n")
 	fx.goPDK("1.0.0", goPDKModule)
 	fx.write("sdk/go/pdk/pdk.go", "package pdk\n")
 	fx.write("sdk/go/pdk/pdk_test.go", "package pdk\n")
@@ -49,7 +57,16 @@ func newPDKFixture(t *testing.T) *pdkFixture {
 	fx.write("sdk/rust/src/lib.rs", "#![no_std]\n")
 	fx.write("sdk/rust/src/abi/mod.rs", "pub const OK: i32 = 0;\n")
 	fx.write("sdk/rust/target/debug/x.rs", "ignored\n")
-	for dir, title := range map[string]string{"sdk/go/": goPDKModule, "sdk/rust/": "ruralz-pdk 1.0.0"} {
+	fx.write(typeScriptPDKManifest, pdkNPMManifest)
+	fx.write("sdk/typescript/tsconfig.json", "{}\n")
+	fx.write("sdk/typescript/src/index.ts", "export {};\n")
+	fx.write("sdk/typescript/src/abi/index.ts", "export const OK = 0;\n")
+	fx.write("sdk/typescript/src/engine.d.ts", "declare module \"ruralz:log\";\n")
+	fx.write("sdk/typescript/engine/src/lib.rs", "#![no_std]\n")
+	fx.write("sdk/Cargo.toml", "[workspace]\nmembers = [\"typescript/engine\"]\n")
+	fx.write("sdk/Cargo.lock", "version = 4\n")
+	fx.write("sdk/typescript/dist/old.js", "ignored\n")
+	for dir, title := range map[string]string{"sdk/go/": goPDKModule, "sdk/rust/": "ruralz-pdk 1.0.0", "sdk/typescript/": "@ruralz/pdk 1.0.0"} {
 		fx.write(dir+"LICENSE", pdkLicenseText)
 		fx.write(dir+"NOTICE", pdkNoticeText)
 		fx.write(dir+"THIRD_PARTY_LICENSES", "THIRD_PARTY_LICENSES for "+title+"\n")
@@ -66,7 +83,63 @@ func newPDKFixture(t *testing.T) *pdkFixture {
 		"src/lib.rs":           "#![no_std]\n",
 		"src/abi/mod.rs":       "pub const OK: i32 = 0;\n",
 	}
+	fx.npm = map[string]string{
+		"package.json":         pdkNPMManifest,
+		"LICENSE":              pdkLicenseText,
+		"NOTICE":               pdkNoticeText,
+		"THIRD_PARTY_LICENSES": "THIRD_PARTY_LICENSES for @ruralz/pdk 1.0.0\n",
+		"dist/index.js":        "export {};\n",
+		"dist/index.d.ts":      "export {};\n",
+		"dist/abi/index.js":    "export const OK = 0;\n",
+		"dist/abi/index.d.ts":  "export declare const OK = 0;\n",
+		"dist/engine.wasm":     string(testEngine(ht.NewGuest("clock_now"), "_initialize")),
+	}
 	return fx
+}
+
+// pdkNPMManifest is the package.json of the fixture's TypeScript PDK.
+const pdkNPMManifest = `{
+  "name": "@ruralz/pdk",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ravindu-rev/ruralz.git",
+    "directory": "sdk/typescript"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./engine.wasm": "./dist/engine.wasm",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3"
+  }
+}
+`
+
+// testEngine makes an engine of g, a guest that has only its imports: with
+// every Phase, a place for a script and an initializer that it exports as
+// initialize.
+func testEngine(g *ht.Guest, initialize string) []byte {
+	var phases []v1alpha1.Phase
+	for p := range phase.Count {
+		phases = append(phases, p.V1alpha1())
+	}
+	for _, name := range pluginhost.Exports(phases) {
+		if strings.HasPrefix(name, "rz_on_") {
+			g.Phase(name, nil, ht.I32Const(0))
+		}
+	}
+	g.M.ExportFunc(initialize, g.Func(ht.Sig(nil), nil))
+	g.M.Export(wasmlink.ScriptExport, ht.KindGlobal, g.M.Global(ht.I32, false, 64))
+	return g.Encode()
 }
 
 // crateBytes packs members below prefix as cargo does, a gzip-compressed
@@ -84,14 +157,23 @@ func crateBytes(t *testing.T, prefix string, members map[string]string) []byte {
 	return b.Bytes()
 }
 
+// files writes the crate and the npm package of the fixture.
+func (fx *pdkFixture) files() (crate, npm string) {
+	fx.t.Helper()
+	dir := fx.t.TempDir()
+	crate, npm = filepath.Join(dir, "ruralz-pdk-1.0.0.crate"), filepath.Join(dir, "ruralz-pdk-1.0.0.tgz")
+	writeFile(fx.t, crate, string(crateBytes(fx.t, fx.prefix, fx.crate)))
+	writeFile(fx.t, npm, string(crateBytes(fx.t, npmRoot, fx.npm)))
+	return crate, npm
+}
+
 // pack runs pdk-package on the fixture at a product version and returns
 // the output directory besides the result.
 func (fx *pdkFixture) pack(version string) (string, pdkPackages, error) {
 	fx.t.Helper()
-	crate := filepath.Join(fx.t.TempDir(), "ruralz-pdk-1.0.0.crate")
-	writeFile(fx.t, crate, string(crateBytes(fx.t, fx.prefix, fx.crate)))
+	crate, npm := fx.files()
 	out := filepath.Join(fx.t.TempDir(), "pdk")
-	p, err := runPDKPackage(fx.t.Context(), pdkPackageOptions{root: fx.dir, version: version, commit: fx.commit, crate: crate, out: out}, runGit)
+	p, err := runPDKPackage(fx.t.Context(), pdkPackageOptions{root: fx.dir, version: version, commit: fx.commit, crate: crate, npm: npm, out: out}, runGit)
 	return out, p, err
 }
 
@@ -113,9 +195,9 @@ func filesBelow(t *testing.T, dir string) []string {
 	return out
 }
 
-// TestPDKPackage packages both PDKs: the Go module as a module proxy's
-// files, exactly the ones Git holds, and the crate unchanged; a rerun of
-// the commit reproduces the module byte for byte.
+// TestPDKPackage packages the PDKs: the Go module as a module proxy's
+// files, exactly the ones Git holds, and the crate and the npm package
+// unchanged; a rerun of the commit reproduces the module byte for byte.
 func TestPDKPackage(t *testing.T) {
 	fx := newPDKFixture(t)
 	out, p, err := fx.pack("0.2.0")
@@ -123,7 +205,7 @@ func TestPDKPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	const module = "go/github.com/ravindu-rev/ruralz/sdk/go/@v/"
-	want := []string{module + "list", module + "v1.0.0.info", module + "v1.0.0.mod", module + "v1.0.0.zip", "ruralz-pdk-1.0.0.crate"}
+	want := []string{module + "list", module + "v1.0.0.info", module + "v1.0.0.mod", module + "v1.0.0.zip", "ruralz-pdk-1.0.0.crate", "ruralz-pdk-1.0.0.tgz"}
 	if got := filesBelow(t, out); !slices.Equal(got, want) {
 		t.Errorf("packages %q, want %q", got, want)
 	}
@@ -143,8 +225,15 @@ func TestPDKPackage(t *testing.T) {
 		t.Errorf("module holds %q, want %q", names, want)
 	}
 	if p.Module != goPDKModule || p.ModuleVersion != "v1.0.0" || p.Crate != "ruralz-pdk-1.0.0.crate" ||
-		p.CrateSHA256 != sha256Hex(readBack(t, filepath.Join(out, p.Crate))) {
+		p.CrateSHA256 != sha256Hex(readBack(t, filepath.Join(out, p.Crate))) ||
+		p.NPM != "ruralz-pdk-1.0.0.tgz" || p.NPMIntegrity != integrity(readBack(t, filepath.Join(out, p.NPM))) {
 		t.Errorf("packages %+v", p)
+	}
+	crate, npm := fx.files()
+	for name, file := range map[string]string{p.Crate: crate, p.NPM: npm} {
+		if !bytes.Equal(readBack(t, filepath.Join(out, name)), readBack(t, file)) {
+			t.Errorf("%s differs from what its tool packaged", name)
+		}
 	}
 	again, _, err := fx.pack("0.2.0")
 	if err != nil || !bytes.Equal(readBack(t, filepath.Join(again, module+"v1.0.0.zip")), zip) {
@@ -213,8 +302,7 @@ func TestPDKPackageAuditsTheModule(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fx := newPDKFixture(t)
 			c.change(fx)
-			fx.commit = fx.commitAll("fix(sdk): change the module")
-			fx.crate[crateVCSInfo] = `{"git":{"sha1":"` + fx.commit + `"},"path_in_vcs":"sdk/rust"}`
+			fx.recommit()
 			out, _, err := fx.pack("0.2.0")
 			wantPDKFinding(t, err, "github.com/ravindu-rev/ruralz/sdk/go: "+c.want)
 			if got := filesBelow(t, out); len(got) != 0 {
@@ -341,6 +429,117 @@ func TestPDKPackageAuditsTheCrate(t *testing.T) {
 	}
 }
 
+// TestPDKPackageAuditsTheNPMPackage: a member that is added, missing or not
+// the repository's, an engine no Plugin can be linked from or whose bytes
+// come from the paths of the machine that built it, a manifest that
+// states another license or repository, that runs a script where the package
+// is installed, depends on another package or exports a file the package
+// lacks, a version the pipeline never publishes and stale legal files are
+// findings, and nothing is packaged.
+func TestPDKPackageAuditsTheNPMPackage(t *testing.T) {
+	// manifest changes the package.json of both the package and the
+	// repository, so only what it states is refused.
+	manifest := func(from, to string) func(fx *pdkFixture) {
+		return func(fx *pdkFixture) {
+			text := strings.Replace(pdkNPMManifest, from, to, 1)
+			if text == pdkNPMManifest {
+				fx.t.Fatalf("the manifest holds no %q", from)
+			}
+			fx.npm["package.json"] = text
+			fx.write(typeScriptPDKManifest, text)
+			fx.recommit()
+		}
+	}
+	engine := func(data []byte) func(fx *pdkFixture) {
+		return func(fx *pdkFixture) { fx.npm[npmEngine] = string(data) }
+	}
+	// imports returns an engine that imports name of the ABI as a function
+	// without parameters.
+	imports := func(name string) []byte {
+		g := ht.NewGuest()
+		g.M.ImportFunc(ht.ABIModule, name, ht.Sig(nil, ht.I32))
+		return testEngine(g, "_initialize")
+	}
+	// naming returns an engine that holds text among its data.
+	naming := func(text string) []byte {
+		g := ht.NewGuest("clock_now")
+		g.M.Data(1024, []byte(text))
+		return testEngine(g, "_initialize")
+	}
+	// engineNaming packages an engine that names a file of the checkout.
+	engineNaming := func(file ...string) func(fx *pdkFixture) {
+		return func(fx *pdkFixture) {
+			root, err := realPath(fx.dir)
+			if err != nil {
+				fx.t.Fatal(err)
+			}
+			engine(naming(filepath.Join(append([]string{root}, file...)...)))(fx)
+		}
+	}
+	for name, c := range map[string]struct {
+		change func(fx *pdkFixture)
+		want   string
+	}{
+		"added member":          {func(fx *pdkFixture) { fx.npm[".npmrc"] = "x" }, "holds .npmrc, which the package does not include"},
+		"added source":          {func(fx *pdkFixture) { fx.npm["src/index.ts"] = "export {};\n" }, "holds src/index.ts, which the package does not include"},
+		"old build output":      {func(fx *pdkFixture) { fx.npm["dist/old.js"] = "x" }, "holds dist/old.js, which the package does not include"},
+		"declarations of types": {func(fx *pdkFixture) { fx.npm["dist/engine.d.ts"] = "x" }, "holds dist/engine.d.ts, which the package does not include"},
+		"missing declarations":  {func(fx *pdkFixture) { delete(fx.npm, "dist/abi/index.d.ts") }, "lacks dist/abi/index.d.ts: run make pdk-typescript"},
+		"changed manifest":      {func(fx *pdkFixture) { fx.npm["package.json"] += "\n" }, "package.json differs from sdk/typescript/package.json"},
+		"no NOTICE":             {func(fx *pdkFixture) { delete(fx.npm, "NOTICE") }, "NOTICE is missing"},
+		"stale legal files": {func(fx *pdkFixture) {
+			fx.npm["THIRD_PARTY_LICENSES"] = "THIRD_PARTY_LICENSES for @ruralz/pdk 0.9.0\n"
+			fx.write("sdk/typescript/THIRD_PARTY_LICENSES", fx.npm["THIRD_PARTY_LICENSES"])
+			fx.recommit()
+		}, "THIRD_PARTY_LICENSES is not for @ruralz/pdk 1.0.0: run make generate"},
+		"another license":     {manifest("Apache-2.0", "MIT"), `package.json: license is "MIT", want "Apache-2.0"`},
+		"another repository":  {manifest("ruralz.git", "Ruralz.git"), `package.json: repository.url is "git+https://github.com/ravindu-rev/Ruralz.git", want "git+https://github.com/ravindu-rev/ruralz.git"`},
+		"another directory":   {manifest(`"directory": "sdk/typescript"`, `"directory": "typescript"`), `package.json: repository.directory is "typescript", want "sdk/typescript"`},
+		"install script":      {manifest(`"test": `, `"postinstall": `), "package.json: the script postinstall runs on every machine that installs the package"},
+		"dependency":          {manifest("devDependencies", "dependencies"), "package.json: dependencies names typescript: the package depends on no other"},
+		"optional dependency": {manifest("devDependencies", "optionalDependencies"), "package.json: optionalDependencies names typescript"},
+		"peer dependency":     {manifest("devDependencies", "peerDependencies"), "package.json: peerDependencies names typescript"},
+		"export of nothing":   {manifest("./dist/index.js", "./dist/main.js"), "package.json exports ./dist/main.js, which the package lacks"},
+		"no X.Y.Z": {func(fx *pdkFixture) {
+			manifest(`"version": "1.0.0"`, `"version": "1.0.0-rc.1"`)(fx)
+			fx.npm["THIRD_PARTY_LICENSES"] = "THIRD_PARTY_LICENSES for @ruralz/pdk 1.0.0-rc.1\n"
+			fx.write("sdk/typescript/THIRD_PARTY_LICENSES", fx.npm["THIRD_PARTY_LICENSES"])
+			fx.recommit()
+		}, `version "1.0.0-rc.1" is not X.Y.Z, the only versions a PDK is published at`},
+		"no engine":                {engine([]byte("wasm")), "dist/engine.wasm: the engine: not a WebAssembly 2.0 module: no header"},
+		"engine without its start": {engine(testEngine(ht.NewGuest(), "_start")), "dist/engine.wasm: the engine exports no function _initialize"},
+		"engine that needs WASI": {
+			engine(testEngine(ht.NewGuest("clock_now", "wasi.fd_write", "wasi.clock_time_get"), "_initialize")),
+			"dist/engine.wasm: the engine imports wasi_snapshot_preview1.fd_write, wasi_snapshot_preview1.clock_time_get, not the Host Functions of the Plugin ABI alone",
+		},
+		"engine that names a source":       {engineNaming("sdk", "rust", "src", "buffer.rs"), "dist/engine.wasm names a path of the machine that built it, below "},
+		"engine that names a build output": {engineNaming("dist", "engine", "release", "out", "bindings.rs"), "dist/engine.wasm names a path of the machine that built it, below "},
+		"engine that names cargo's sources": {
+			engine(naming("/home/x/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rquickjs-sys-0.15.0/src/lib.rs")),
+			"dist/engine.wasm names a path of the machine that built it, below /registry/src/: another machine would build other bytes",
+		},
+		"engine of a later ABI": {engine(imports("warp")), "dist/engine.wasm: RZ-CFG-028: the Plugin artifact needs a later ABI level than this release serves: it imports ruralz.plugin.v1.warp"},
+		"engine of another ABI": {engine(imports("clock_now")), "dist/engine.wasm: RZ-CFG-028: the Plugin artifact imports ruralz.plugin.v1.clock_now with the wrong signature"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newPDKFixture(t)
+			c.change(fx)
+			out, _, err := fx.pack("0.2.0")
+			wantPDKFinding(t, err, "@ruralz/pdk: "+c.want)
+			if got := filesBelow(t, out); slices.Contains(got, "ruralz-pdk-1.0.0.tgz") {
+				t.Errorf("a refused run packaged %q", got)
+			}
+		})
+	}
+}
+
+// recommit commits the fixture's working tree, which its crate names.
+func (fx *pdkFixture) recommit() {
+	fx.t.Helper()
+	fx.commit = fx.commitAll("fix(sdk): change the PDKs")
+	fx.crate[crateVCSInfo] = `{"git":{"sha1":"` + fx.commit + `"},"path_in_vcs":"sdk/rust"}`
+}
+
 // TestPDKPackageCrateDependencies: a crate may depend on crates.io.
 func TestPDKPackageCrateDependencies(t *testing.T) {
 	fx := newPDKFixture(t)
@@ -361,6 +560,8 @@ func TestPDKPackageOfAModifiedTree(t *testing.T) {
 	fx.write("sdk/rust/src/lib.rs", "#![no_std]\n// more\n")
 	fx.crate["src/lib.rs"] = "#![no_std]\n// more\n"
 	fx.crate[crateVCSInfo] = `{"git":{"sha1":"` + fx.commit + `","dirty":true},"path_in_vcs":"sdk/rust"}`
+	fx.write("sdk/typescript/src/kv.ts", "export {};\n")
+	fx.npm["dist/kv.js"], fx.npm["dist/kv.d.ts"] = "export {};\n", "export {};\n"
 	out, _, err := fx.pack(dev)
 	if err != nil {
 		t.Fatal(err)
@@ -381,16 +582,15 @@ func TestPDKPackageOfAModifiedTree(t *testing.T) {
 		t.Errorf("a development crate without its commit: %v", err)
 	}
 	_, _, err = fx.pack("0.2.0")
-	wantPDKFinding(t, err, "the release 0.2.0 packages PDKs that "+short(fx.commit)+" does not hold: sdk/go/pdk/pdk_test.go, sdk/rust/src/lib.rs, sdk/go/pdk/new.go")
+	wantPDKFinding(t, err, "the release 0.2.0 packages PDKs that "+short(fx.commit)+" does not hold: sdk/go/pdk/pdk_test.go, sdk/rust/src/lib.rs, sdk/go/pdk/new.go and 1 more")
 }
 
-// TestPDKPackageErrors: an unreadable crate, a bad version or commit, a
-// filled output directory and a file no package holds are errors; only a
-// development build may package the Go PDK alone.
+// TestPDKPackageErrors: an unreadable crate or npm package, a bad version or
+// commit, a filled output directory and a file no package holds are errors;
+// only a development build may package the Go PDK alone.
 func TestPDKPackageErrors(t *testing.T) {
 	fx := newPDKFixture(t)
-	crate := filepath.Join(t.TempDir(), "x.crate")
-	writeFile(t, crate, string(crateBytes(t, fx.prefix, fx.crate)))
+	crate, npm := fx.files()
 	filled := t.TempDir()
 	writeFile(t, filepath.Join(filled, "x"), "x")
 	noTar := filepath.Join(t.TempDir(), "x.crate")
@@ -400,7 +600,10 @@ func TestPDKPackageErrors(t *testing.T) {
 		writeFile(t, p, string(crateBytes(t, prefix, members)))
 		return p
 	}
-	ok := pdkPackageOptions{root: fx.dir, version: "0.2.0", commit: fx.commit, crate: crate}
+	manifest := func(text string) string {
+		return write("m.tgz", "package/", map[string]string{"package.json": text})
+	}
+	ok := pdkPackageOptions{root: fx.dir, version: "0.2.0", commit: fx.commit, crate: crate, npm: npm}
 	for name, c := range map[string]struct {
 		change func(o *pdkPackageOptions)
 		want   string
@@ -411,6 +614,13 @@ func TestPDKPackageErrors(t *testing.T) {
 		"no archive":       {func(o *pdkPackageOptions) { o.crate = noTar }, noTar},
 		"another crate":    {func(o *pdkPackageOptions) { o.crate = write("a.crate", "other-1.0.0/", fx.crate) }, "is no file below ruralz-pdk-<version>/"},
 		"empty crate":      {func(o *pdkPackageOptions) { o.crate = write("b.crate", "", nil) }, "the crate is empty"},
+		"no npm package":   {func(o *pdkPackageOptions) { o.npm = filepath.Join(filled, "absent") }, "run npm pack first"},
+		"no npm archive":   {func(o *pdkPackageOptions) { o.npm = noTar }, noTar},
+		"another root":     {func(o *pdkPackageOptions) { o.npm = write("a.tgz", "pdk/", fx.npm) }, "is no file below package/"},
+		"empty package":    {func(o *pdkPackageOptions) { o.npm = write("b.tgz", "", nil) }, "the package has no package.json"},
+		"another package":  {func(o *pdkPackageOptions) { o.npm = manifest(`{"name": "pdk", "version": "1.0.0"}`) }, `package.json names the package "pdk", not @ruralz/pdk`},
+		"no npm version":   {func(o *pdkPackageOptions) { o.npm = manifest(`{"name": "@ruralz/pdk"}`) }, "package.json declares no version"},
+		"no npm manifest":  {func(o *pdkPackageOptions) { o.npm = manifest(`[]`) }, "package.json: json: "},
 		"filled directory": {func(o *pdkPackageOptions) { o.out = filled }, "is not empty"},
 		"no repository":    {func(o *pdkPackageOptions) { o.root = filled }, ""},
 	} {
@@ -423,13 +633,16 @@ func TestPDKPackageErrors(t *testing.T) {
 		}
 	}
 	dev := ok
-	dev.version, dev.crate, dev.out = "0.2.0-dev", "", filepath.Join(t.TempDir(), "pdk")
-	if p, err := runPDKPackage(t.Context(), dev, runGit); err != nil || p.Crate != "" || p.Sum == "" {
-		t.Errorf("a development build without a crate: %+v, %v; want the Go PDK alone", p, err)
+	dev.version, dev.crate, dev.npm, dev.out = "0.2.0-dev", "", "", filepath.Join(t.TempDir(), "pdk")
+	if p, err := runPDKPackage(t.Context(), dev, runGit); err != nil || p.Crate != "" || p.NPM != "" || p.Sum == "" {
+		t.Errorf("a development build without a crate and an npm package: %+v, %v; want the Go PDK alone", p, err)
 	}
-	dev.version, dev.out = "0.2.0", filepath.Join(t.TempDir(), "pdk")
+	dev.version, dev.npm, dev.out = "0.2.0", npm, filepath.Join(t.TempDir(), "pdk")
 	_, err := runPDKPackage(t.Context(), dev, runGit)
 	wantPDKFinding(t, err, "ruralz-pdk: the release 0.2.0 has no crate: package it with cargo")
+	dev.crate, dev.npm, dev.out = crate, "", filepath.Join(t.TempDir(), "pdk")
+	_, err = runPDKPackage(t.Context(), dev, runGit)
+	wantPDKFinding(t, err, "@ruralz/pdk: the release 0.2.0 has no package of it: build it with make pdk-typescript and package it with npm")
 	mixed := write("c.crate", "", map[string]string{"ruralz-pdk-1.0.0/a": "a", "ruralz-pdk-1.0.1/b": "b"})
 	if _, _, err := crateFiles(readBack(t, mixed)); err == nil || !strings.Contains(err.Error(), "is not of version") {
 		t.Errorf("a crate of two versions: err %v", err)
@@ -444,25 +657,25 @@ func TestPDKPackageErrors(t *testing.T) {
 	}
 }
 
-// TestPDKPackageCommand: the subcommand prints the checksums go.sum and
-// crates.io list, exits 1 on findings and needs its flags.
+// TestPDKPackageCommand: the subcommand prints the checksums go.sum,
+// crates.io and npm list, exits 1 on findings and needs its flags.
 func TestPDKPackageCommand(t *testing.T) {
 	fx := newPDKFixture(t)
-	crate := filepath.Join(t.TempDir(), "ruralz-pdk-1.0.0.crate")
-	writeFile(t, crate, string(crateBytes(t, fx.prefix, fx.crate)))
+	crate, npm := fx.files()
 	pack := func(args ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), append([]string{"pdk-package", "-C", fx.dir, "-version", "0.2.0", "-commit", fx.commit}, args...), &stdout, &stderr, testEnv(nil, nil))
 		return code, stdout.String(), stderr.String()
 	}
-	code, stdout, stderr := pack("-crate", crate, "-out", filepath.Join(t.TempDir(), "pdk"))
+	code, stdout, stderr := pack("-crate", crate, "-npm", npm, "-out", filepath.Join(t.TempDir(), "pdk"))
 	lines := strings.Split(stdout, "\n")
-	if code != 0 || len(lines) != 3 || !strings.HasPrefix(lines[0], "releasekit: packaged github.com/ravindu-rev/ruralz/sdk/go v1.0.0, h1:") || !strings.Contains(lines[0], ", go.mod h1:") ||
-		lines[1] != "releasekit: packaged ruralz-pdk-1.0.0.crate, sha256 "+sha256Hex(readBack(t, crate)) {
+	if code != 0 || len(lines) != 4 || !strings.HasPrefix(lines[0], "releasekit: packaged github.com/ravindu-rev/ruralz/sdk/go v1.0.0, h1:") || !strings.Contains(lines[0], ", go.mod h1:") ||
+		lines[1] != "releasekit: packaged ruralz-pdk-1.0.0.crate, sha256 "+sha256Hex(readBack(t, crate)) ||
+		lines[2] != "releasekit: packaged ruralz-pdk-1.0.0.tgz, "+integrity(readBack(t, npm)) {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	fx.write("sdk/go/LICENSE", "MIT\n")
-	if code, stdout, stderr := pack("-crate", crate, "-out", filepath.Join(t.TempDir(), "pdk")); code != 1 || stdout != "" || !strings.Contains(stderr, "releasekit pdk-package: 1 finding(s)") {
+	if code, stdout, stderr := pack("-crate", crate, "-npm", npm, "-out", filepath.Join(t.TempDir(), "pdk")); code != 1 || stdout != "" || !strings.Contains(stderr, "releasekit pdk-package: 1 finding(s)") {
 		t.Errorf("findings: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if code, _, stderr := pack("-crate", crate); code != 2 || !strings.Contains(stderr, "releasekit pdk-package: -out is required") {

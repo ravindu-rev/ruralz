@@ -1,0 +1,1 @@
+{"model":"vectors","input":["The quick brown fox","jumped over"],"truncate":true,"dimensions":256,"keep_alive":300,"options":{"num_ctx":8192,"note":"to the model"}}

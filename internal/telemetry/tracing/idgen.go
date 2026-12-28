@@ -55,7 +55,8 @@ func (s *source) spanID(spanID *[8]byte) {
 }
 
 // serverParent is the span StartServer puts in the context it starts the
-// server span from: the client's span when its traceparent was valid,
+// server span from: the client's span when its traceparent was valid, the
+// server span of the request an internal request is made for (DecideChild),
 // else no span (an invalid span context makes the server span a root).
 // It carries the request's Decision to the IDGenerator; the server span's
 // children see the server span, not this one, as the span of their
@@ -65,16 +66,16 @@ type serverParent struct {
 	d *emit.Decision
 }
 
-// SpanContext returns the client's span context, or an invalid one.
+// SpanContext returns the parent's span context, or an invalid one.
 func (p *serverParent) SpanContext() trace.SpanContext {
-	if !p.d.Remote {
+	if p.d.ParentSpanID == ([8]byte{}) {
 		return trace.SpanContext{}
 	}
 	return trace.NewSpanContext(trace.SpanContextConfig{
 		TraceID:    p.d.TraceID,
 		SpanID:     p.d.ParentSpanID,
 		TraceFlags: trace.FlagsSampled,
-		Remote:     true,
+		Remote:     p.d.Remote,
 	})
 }
 
@@ -98,7 +99,7 @@ func (g *IDGenerator) NewIDs(ctx context.Context) (trace.TraceID, trace.SpanID) 
 }
 
 // NewSpanID returns the Decision's server span ID for a server span with
-// a remote parent in traceID, or a random span ID.
+// a parent in traceID, or a random span ID.
 func (g *IDGenerator) NewSpanID(ctx context.Context, traceID trace.TraceID) trace.SpanID {
 	if d := serverDecision(ctx); d != nil && d.TraceID == traceID {
 		return d.ServerSpanID

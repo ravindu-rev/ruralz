@@ -1,0 +1,31 @@
+[
+  {
+    "code": "RZ-CFG-059",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 43,
+    "column": 17,
+    "resource": {
+      "kind": "AIModel",
+      "name": "chat"
+    },
+    "path": [
+      "spec",
+      "candidates",
+      {
+        "name": "backup"
+      },
+      "provider"
+    ],
+    "message": "AIProvider \"mistral-prod\" names no region, and allowedRegions lists eu",
+    "hint": "set region on the AIProvider to where it processes data, or use one that does so in an allowed Region",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 27,
+        "column": 3,
+        "message": "declared in"
+      }
+    ]
+  }
+]

@@ -1,0 +1,4 @@
+PHASE             LEG     POLICY       FROM   REASON
+onRequestHeaders  client  agent-token  Route  slot auth
+onRequestHeaders  client  agent-scope  Route  own slot
+onRequestHeaders  client  agent-rate   Route  own slot

@@ -205,20 +205,17 @@ func (b *Breaker) AllowLease(cfg *BreakerConfig, deadline time.Time) (p Permit, 
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.refusesLocked() {
+		return Permit{}, false
+	}
 	w := b.word.Load()
 	switch State(w & stateMask) {
 	case StateClosed:
 		return Permit{gen: w >> stateBits}, true
 	case StateOpen:
-		if b.clk.Now().Before(b.openUntil) {
-			return Permit{}, false
-		}
 		b.setLocked(StateHalfOpen, cfg)
 	case StateHalfOpen:
 		if b.probing {
-			if b.probeUntil.IsZero() || b.clk.Now().Before(b.probeUntil) {
-				return Permit{}, false
-			}
 			// The probe outlived its lease: a new period of the same state
 			// makes its permit stale. Not a transition: no callback.
 			b.word.Store((w>>stateBits+1)<<stateBits | uint64(StateHalfOpen))
@@ -230,6 +227,30 @@ func (b *Breaker) AllowLease(cfg *BreakerConfig, deadline time.Time) (p Permit, 
 		b.probeUntil = deadline.Add(max(cfg.OpenDuration, 0))
 	}
 	return Permit{gen: b.word.Load() >> stateBits, probe: true}, true
+}
+
+// Refuses reports whether Allow would refuse a leg at this moment. It admits
+// none and changes nothing, so a leg that comes after it may still be refused.
+func (b *Breaker) Refuses() bool {
+	if b.State() == StateClosed {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.refusesLocked()
+}
+
+// refusesLocked is Refuses: the breaker is open and its openDuration has not
+// passed, or half-open with a probe in flight whose lease has not ended.
+func (b *Breaker) refusesLocked() bool {
+	switch b.State() {
+	case StateOpen:
+		return b.clk.Now().Before(b.openUntil)
+	case StateHalfOpen:
+		return b.probing && (b.probeUntil.IsZero() || b.clk.Now().Before(b.probeUntil))
+	default:
+		return false
+	}
 }
 
 // Admits reports whether a leg admitted with p may start another attempt, a

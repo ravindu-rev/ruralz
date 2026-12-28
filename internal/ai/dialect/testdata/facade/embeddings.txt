@@ -1,0 +1,104 @@
+one text
+  openai     /v1/embeddings {"model":"gpt-5.6","input":"Hi there"}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     /v1beta/models/gemini-3.5-flash:embedContent {"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi there"}]}}
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    /v1/embeddings {"model":"mistral-large-latest","input":"Hi there","encoding_format":"float"}
+  ollama     /v1/embeddings {"model":"llama4","input":"Hi there"}
+
+several texts
+  openai     /v1/embeddings {"model":"gpt-5.6","input":["Hi","","caf\u00e9"]}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     /v1beta/models/gemini-3.5-flash:batchEmbedContents {"requests":[{"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi"}]}},{"model":"models/gemini-3.5-flash","content":{"parts":[{"text":""}]}},{"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"caf\u00e9"}]}}]}
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    /v1/embeddings {"model":"mistral-large-latest","input":["Hi","","caf\u00e9"],"encoding_format":"float"}
+  ollama     /v1/embeddings {"model":"llama4","input":["Hi","","caf\u00e9"]}
+
+dimensions
+  openai     /v1/embeddings {"model":"gpt-5.6","input":["Hi","there"],"dimensions":256}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     /v1beta/models/gemini-3.5-flash:batchEmbedContents {"requests":[{"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi"}]},"outputDimensionality":256},{"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"there"}]},"outputDimensionality":256}]}
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    /v1/embeddings {"model":"mistral-large-latest","input":["Hi","there"],"encoding_format":"float","output_dimension":256}
+  ollama     /v1/embeddings {"model":"llama4","input":["Hi","there"],"dimensions":256}
+
+no dimensions
+  openai     /v1/embeddings {"model":"gpt-5.6","input":"Hi","dimensions":0}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     RZ-AI-002: dimensions is no number of dimensions
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    RZ-AI-002: dimensions is no number of dimensions
+  ollama     RZ-AI-002: dimensions is no number of dimensions
+
+too many dimensions
+  openai     /v1/embeddings {"model":"gpt-5.6","input":"Hi","dimensions":4294967296}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     RZ-AI-002: dimensions is no number of dimensions
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    RZ-AI-002: dimensions is no number of dimensions
+  ollama     RZ-AI-002: dimensions is no number of dimensions
+
+base64
+  openai     /v1/embeddings {"model":"gpt-5.6","input":["Hi"],"encoding_format":"base64"}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     /v1beta/models/gemini-3.5-flash:embedContent {"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi"}]}}
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    /v1/embeddings {"model":"mistral-large-latest","input":["Hi"],"encoding_format":"float"}
+  ollama     /v1/embeddings {"model":"llama4","input":["Hi"],"encoding_format":"base64"}
+
+floats
+  openai     /v1/embeddings {"model":"gpt-5.6","input":["Hi"],"encoding_format":"float"}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     /v1beta/models/gemini-3.5-flash:embedContent {"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi"}]}}
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    /v1/embeddings {"model":"mistral-large-latest","input":["Hi"],"encoding_format":"float"}
+  ollama     /v1/embeddings {"model":"llama4","input":["Hi"]}
+
+another format
+  openai     /v1/embeddings {"model":"gpt-5.6","input":["Hi"],"encoding_format":"int8"}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     RZ-AI-002: encoding_format is no format that OpenAI defines
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    RZ-AI-002: encoding_format is no format that OpenAI defines
+  ollama     RZ-AI-002: encoding_format is no format that OpenAI defines
+
+tokens
+  openai     /v1/embeddings {"model":"gpt-5.6","input":[1,2,3]}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     RZ-AI-002: input[0] has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    RZ-AI-002: input[0] has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[0] has no counterpart in dialect ollama
+
+lists of tokens
+  openai     /v1/embeddings {"model":"gpt-5.6","input":[[1,2],[3]]}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     RZ-AI-002: input[0] has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    RZ-AI-002: input[0] has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[0] has no counterpart in dialect ollama
+
+user
+  openai     /v1/embeddings {"model":"gpt-5.6","input":"Hi","user":"u-1"}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     /v1beta/models/gemini-3.5-flash:embedContent {"model":"models/gemini-3.5-flash","content":{"parts":[{"text":"Hi"}]}}
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    /v1/embeddings {"model":"mistral-large-latest","input":"Hi","encoding_format":"float"}
+  ollama     /v1/embeddings {"model":"llama4","input":"Hi"}
+
+no input
+  openai     /v1/embeddings {"model":"gpt-5.6","dimensions":256}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     RZ-AI-002: input is missing
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    RZ-AI-002: input is missing
+  ollama     RZ-AI-002: input is missing
+
+a member that OpenAI does not have
+  openai     /v1/embeddings {"model":"gpt-5.6","input":"Hi","truncate":true}
+  anthropic  RZ-AI-002: path asks for embeddings, which dialect anthropic does not have
+  gemini     RZ-AI-002: truncate has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: path asks for embeddings, which dialect bedrock does not have
+  mistral    RZ-AI-002: truncate has no counterpart in dialect mistral
+  ollama     RZ-AI-002: truncate has no counterpart in dialect ollama
+

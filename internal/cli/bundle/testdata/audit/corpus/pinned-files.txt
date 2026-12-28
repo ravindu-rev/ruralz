@@ -1,0 +1,16 @@
+exit 0
+--- stdout ---
+ruralz.yaml:10:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP
+ruralz.yaml:18:13 warning cleartext-hop Upstream/orders spec.protocol: Upstream "orders" connects to its Endpoints without TLS
+ruralz.yaml:31:13 warning cleartext-hop Upstream/products spec.protocol: Upstream "products" connects to its Endpoints without TLS
+ruralz.yaml:40:13 warning cleartext-hop Upstream/reviews spec.protocol: Upstream "reviews" connects to its Endpoints without TLS
+ruralz.yaml:54:1 warning route-without-auth Route/shop-graph: Route "shop-graph" runs no authentication Policy
+--- stderr ---
+exit 0
+--- stdout ---
+ruralz.yaml:10:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP [environment=prod]
+ruralz.yaml:18:13 warning cleartext-hop Upstream/orders spec.protocol: Upstream "orders" connects to its Endpoints without TLS [environment=prod]
+ruralz.yaml:31:13 warning cleartext-hop Upstream/products spec.protocol: Upstream "products" connects to its Endpoints without TLS [environment=prod]
+ruralz.yaml:40:13 warning cleartext-hop Upstream/reviews spec.protocol: Upstream "reviews" connects to its Endpoints without TLS [environment=prod]
+ruralz.yaml:54:1 warning route-without-auth Route/shop-graph: Route "shop-graph" runs no authentication Policy [environment=prod]
+--- stderr ---

@@ -29,7 +29,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -106,6 +108,8 @@ type legCall struct {
 	header         http.Header
 	source         filter.Source
 	route          string
+	sent           string
+	params         []expr.Param
 	consumer, auth bool
 	hooks          bool
 	hinted         bool
@@ -133,7 +137,7 @@ func (l *legRunner) RunLeg(ctx context.Context, name string, o *snapshot.Outboun
 		c.route = r.Name
 	}
 	if v := x.Vars(); v != nil {
-		c.consumer, c.auth = v.Consumer != nil, v.Auth != nil
+		c.consumer, c.auth, c.sent, c.params = v.Consumer != nil, v.Auth != nil, v.Request.Path, slices.Clone(v.Request.PathParams)
 	}
 	l.mu.Lock()
 	l.calls = append(l.calls, c)
@@ -303,6 +307,101 @@ func TestReplayNotAvailable(t *testing.T) {
 	}
 }
 
+// TestReplayPath checks the two paths of a saved request: the leg sends the one that
+// the Policies had left, and the one that the client asked for, the fragment of the
+// saved target where the two differ, has the captures of the Route's template as it
+// is by then. A Route that no longer takes the path does not send it.
+func TestReplayPath(t *testing.T) {
+	template := func(s string) *v1alpha1.RouteMatch {
+		return &v1alpha1.RouteMatch{Path: &v1alpha1.PathMatch{Template: s}}
+	}
+	for _, tt := range []struct {
+		name, target string
+		match        *v1alpha1.RouteMatch
+		asked, sent  string
+		params       []expr.Param
+		err          error
+	}{
+		{"as the client asked", "http://api.example/items/a%2Fb?q=1", template("/items/{id}"), "/items/a%2Fb", "/items/a%2Fb", []expr.Param{{Name: "id", Value: "a/b", Raw: "a%2Fb"}}, nil},
+		{"a path that a Policy rewrote", "http://api.example/things/1?q=1#%2Fitems%2Fa%252Fb", template("/items/{id}"), "/items/a%2Fb", "/things/1", []expr.Param{{Name: "id", Value: "a/b", Raw: "a%2Fb"}}, nil},
+		{"a template with another name", "http://api.example/items/7", template("/items/{item}"), "/items/7", "/items/7", []expr.Param{{Name: "item", Value: "7", Raw: "7"}}, nil},
+		{"a Route without a template", "http://api.example/things/1#%2Fitems%2F7", nil, "/items/7", "/things/1", nil, nil},
+		{"a template that does not match any more", "http://api.example/items/7", template("/items/{id}/details"), "", "", nil, filter.ErrNotAvailable},
+		{"a template that matches the rewritten path only", "http://api.example/things/1#%2Fitems%2F7", template("/things/{id}"), "", "", nil, filter.ErrNotAvailable},
+		{"a fragment that is no path", "http://api.example/items/7#%2Fitems%2F%25zz", nil, "", "", nil, routematch.ErrRejected},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, 4)
+			legs := &legRunner{}
+			route := plainRoute(0)
+			route.Match = tt.match
+			f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{route}})
+			resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, tt.target, http.Header{}))
+			closeResponse(resp)
+			calls := legs.list()
+			if tt.err != nil {
+				if !errors.Is(err, tt.err) || len(calls) != 0 || f.units.InUse() != 0 {
+					t.Fatalf("Replay = %v with the legs %+v, want %v and none", err, calls, tt.err)
+				}
+				return
+			}
+			if err != nil || len(calls) != 1 {
+				t.Fatalf("Replay = %v with %d legs, want one", err, len(calls))
+			}
+			if c := calls[0]; c.path != tt.asked || c.sent != tt.sent || !slices.Equal(c.params, tt.params) {
+				t.Errorf("sent %s for %s with %v, want %s for %s with %v", c.sent, c.path, c.params, tt.sent, tt.asked, tt.params)
+			}
+		})
+	}
+}
+
+// strict is a Decoder that lets a saved request go by its query string.
+type strict struct {
+	snapshot.Decoder
+	asked []string
+}
+
+var errForbidden = errors.New("forbidden by now")
+
+// Cacheable implements snapshot.Cacheable.
+func (*strict) Cacheable(*http.Request, jsonval.Budget) bool { return true }
+
+// Recheck implements snapshot.Cacheable.
+func (d *strict) Recheck(_ context.Context, x filter.Exchange) error {
+	q := x.Message().RawQuery()
+	d.asked = append(d.asked, x.Method()+" "+x.Route().Name+" "+q)
+	if q != "query=a" {
+		return errForbidden
+	}
+	return nil
+}
+
+// TestReplayRechecks checks that a saved request goes to the Upstream only while the
+// protocol of its Route lets it, which a leg by itself does not ask.
+func TestReplayRechecks(t *testing.T) {
+	f := newFixture(t, 4)
+	legs, d := &legRunner{}, &strict{}
+	route := plainRoute(0)
+	route.Decoder = d
+	snap := f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{route}})
+	resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/graphql?query=a", http.Header{}))
+	closeResponse(resp)
+	if err != nil || len(legs.list()) != 1 {
+		t.Fatalf("Replay = %v with %d legs, want one", err, len(legs.list()))
+	}
+	resp, err = f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/graphql?query=b", http.Header{}))
+	closeResponse(resp)
+	if !errors.Is(err, errForbidden) || resp != nil || len(legs.list()) != 1 {
+		t.Errorf("Replay = %v, %v with %d legs, want the refusal and no second leg", resp, err, len(legs.list()))
+	}
+	if want := []string{"GET orders query=a", "GET orders query=b"}; !slices.Equal(d.asked, want) {
+		t.Errorf("the Decoder was asked for %q, want %q", d.asked, want)
+	}
+	if f.units.InUse() != 0 || pins(snap) != 0 {
+		t.Errorf("units %d, pins %d after the refusal, want none", f.units.InUse(), pins(snap))
+	}
+}
+
 // TestReplayNoRequest checks that a Replay without a request fails without
 // taking anything.
 func TestReplayNoRequest(t *testing.T) {
@@ -362,6 +461,135 @@ func TestReplayFailures(t *testing.T) {
 		})
 	}
 }
+
+// queryServer is a Server whose requests hold their message in the query.
+type queryServer struct{ err error }
+
+// Serve implements snapshot.Server.
+func (queryServer) Serve(context.Context, snapshot.Call) {}
+
+// GateSaved implements snapshot.Replayable.
+func (s queryServer) GateSaved(ctx context.Context, path string, r *http.Request, gate func(context.Context, *snapshot.Message) error) error {
+	if s.err != nil {
+		return s.err
+	}
+	return gate(ctx, &snapshot.Message{Body: strings.NewReader(path + " " + r.URL.Query().Get("message")), Length: -1})
+}
+
+// bareServer is a Server that knows no saved requests.
+type bareServer struct{}
+
+// Serve implements snapshot.Server.
+func (bareServer) Serve(context.Context, snapshot.Call) {}
+
+// TestReplaySavedMessage checks a replay on a Route whose Server frames its
+// exchanges itself: the leg sends the message that the Server finds in the
+// saved request, and its reply is held to limits.maxResponseBodyBytes. A
+// request without one the Server knows ends the replay before its leg, and any
+// other Server's Route gets the request as it is.
+func TestReplaySavedMessage(t *testing.T) {
+	errNone := errors.New("no message")
+	limits := handlertest.DefaultLimits()
+	limits.MaxResponseBodyBytes = 7 << 10
+	for _, tt := range []struct {
+		name   string
+		server snapshot.Server
+		body   string
+		err    error
+	}{
+		{"in the query", queryServer{}, "/shop.v1.Cart/Get pen", nil},
+		{"none", queryServer{err: errNone}, "", errNone},
+		{"another Server", bareServer{}, "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, 4)
+			var sent []string
+			legs := &legRunner{fn: func(_ context.Context, _ string, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+				var b []byte
+				if o.Body != nil {
+					b = o.Body.Buffered()
+				}
+				sent = append(sent, string(b))
+				if o.Messages.MaxBytes != limits.MaxResponseBodyBytes {
+					t.Errorf("the reply may have %d bytes, want %d", o.Messages.MaxBytes, limits.MaxResponseBodyBytes)
+				}
+				return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Upstream: "orders"}, nil
+			}}
+			rt := plainRoute(0)
+			rt.Forward, rt.Calls = nil, tt.server
+			f.publish(handlertest.Spec{Legs: legs, Limits: limits, Routes: []handlertest.Route{rt}})
+			resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/shop.v1.Cart/./Get?message=pen", http.Header{}))
+			closeResponse(resp)
+			if !errors.Is(err, tt.err) {
+				t.Fatalf("Replay = %v, want %v", err, tt.err)
+			}
+			var want []string
+			if tt.err == nil {
+				want = []string{tt.body}
+			}
+			if !slices.Equal(sent, want) {
+				t.Errorf("the leg sent %q, want %q", sent, want)
+			}
+			if f.units.InUse() != 0 || f.budget.Used() != 0 {
+				t.Errorf("units %d and %d bytes in use after the replay, want none", f.units.InUse(), f.budget.Used())
+			}
+		})
+	}
+}
+
+// TestReplayTranscoded checks a replay on a Route that transcodes: the leg gets the
+// call that the saved request is, found by its own path and query, and a request that
+// is no call any more ends the replay before its leg, with the code of that.
+func TestReplayTranscoded(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"a call", nil, ""},
+		{"no call", errcode.Errorf("RZ-RT-001", "no rule takes the request"), "RZ-RT-001"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, 4)
+			made := &transcoding{}
+			var got []string
+			legs := &legRunner{fn: func(_ context.Context, _ string, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+				got = append(got, "leg")
+				if o.Transcoded != made {
+					t.Errorf("the leg has the call %v, want that of the saved request", o.Transcoded)
+				}
+				return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Upstream: "orders"}, nil
+			}}
+			rt := plainRoute(0)
+			rt.Protocol = v1alpha1.UpstreamProtocolGRPC
+			rt.Transcoder = handlertest.TranscoderFunc(func(_ context.Context, o *snapshot.Outbound) error {
+				path, query := filter.Target(o.X)
+				got = append(got, o.X.Method()+" "+path+"?"+query)
+				o.Transcoded = made
+				return tt.err
+			})
+			f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{rt}})
+			resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/v1/./orders/7?view=full", http.Header{}))
+			closeResponse(resp)
+			if code, _ := errcode.CodeOf(err); (err != nil) != (tt.err != nil) || code != tt.code {
+				t.Fatalf("Replay = %v, want %v", err, tt.err)
+			}
+			want := []string{"GET /v1/orders/7?view=full", "leg"}
+			if tt.err != nil {
+				want = want[:1]
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the replay ran %q, want %q", got, want)
+			}
+			if f.units.InUse() != 0 {
+				t.Errorf("units %d in use after the replay, want none", f.units.InUse())
+			}
+		})
+	}
+}
+
+// transcoding is a snapshot.Transcoding that nothing asks.
+type transcoding struct{ snapshot.Transcoding }
 
 // TestReplayDeadline checks the replay's deadline: the Route timeout from
 // the call's start on the Replayer's clock cancels the leg with
@@ -494,6 +722,93 @@ func TestReplayComposition(t *testing.T) {
 	}
 	if pins(snap) != 0 || f.units.InUse() != 0 {
 		t.Errorf("pins %d, units %d after Close, want 0 and 0", pins(snap), f.units.InUse())
+	}
+}
+
+// modelForwarder is what calls a model for a Route or a step of a composition, and
+// records what the Decoder of the Route has left for it.
+type modelForwarder struct{ got []any }
+
+// Upstream implements snapshot.LegForwarder.
+func (*modelForwarder) Upstream() string { return "llm" }
+
+// Forward implements snapshot.Forwarder.
+func (m *modelForwarder) Forward(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+	m.got = append(m.got, o.X.Protocol())
+	return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("models")), Upstream: "llm"}, nil
+}
+
+// Leg implements composition.Leg.
+func (m *modelForwarder) Leg(ctx context.Context, o *snapshot.Outbound, _ upstream.Target) (*snapshot.UpstreamResponse, error) {
+	return m.Forward(ctx, o)
+}
+
+// TestReplayDecodes checks the replays whose Forwarder sends what a Decoder has read:
+// the model call of an AI Route, which no LegRunner makes, and a composition with a step
+// that calls a model. The Decoder has the saved request, as that of a client in
+// onRequestBody, before the Forwarder runs. Its refusal ends the replay with the code,
+// and so does an entry from another Upstream than the one of the Route.
+func TestReplayDecodes(t *testing.T) {
+	refused := &filter.Response{Status: http.StatusNotFound, Code: "RZ-AI-001"}
+	for _, tt := range []struct {
+		name     string
+		composed bool
+		upstream string
+		refused  *filter.Response
+		err      error
+		code     string
+	}{
+		{name: "AI Route", upstream: "llm"},
+		{name: "AI Route refuses", upstream: "llm", refused: refused, err: ErrGenerated, code: refused.Code},
+		{name: "entry of another Upstream", upstream: "other", err: filter.ErrNotAvailable},
+		{name: "composition", composed: true},
+		{name: "composition refuses", composed: true, refused: refused, err: ErrGenerated, code: refused.Code},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, m, legs := newFixture(t, 4), &modelForwarder{}, &legRunner{}
+			const read = "what the request asks for"
+			rt := handlertest.Route{Name: "chat", Forward: m, Body: snapshot.BodyNeeds{RequestGate: true}}
+			rt.Decoder = handlertest.DecoderFunc(func(ctx context.Context, x filter.Exchange) (any, *filter.Response) {
+				if b, err := x.Message().Body(ctx); err != nil || len(b) != 0 || x.Path() != "/v1/models" {
+					t.Errorf("the Decoder reads %q of %s, %v; want the saved request, which has no body", b, x.Path(), err)
+				}
+				return read, tt.refused
+			})
+			if tt.composed {
+				e := composition.New(composition.Deps{Clock: f.clk, Budget: f.budget, Units: f.units, Decoder: celtest.Compiler(t)})
+				comp, err := e.Compile(composition.Input{
+					Route: "chat", Composition: &v1alpha1.Composition{
+						Mode: v1alpha1.CompositionModeSequential, Steps: []v1alpha1.CompositionStep{{Name: "ask", Upstream: "llm", Path: "/v1/models"}},
+					},
+					Upstream: func(string) (composition.Leg, bool) { return m, true },
+					Builder:  celtest.Compiler(t).NewBuilder(nil, expr.InputCaps{}), Limits: handlertest.DefaultLimits(),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rt.Forward = comp
+			}
+			snap := f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{rt}})
+			resp, err := f.p.Replay(t.Context(), "chat", tt.upstream, saved(t, "http://api.example/v1/models", http.Header{}))
+			code, _ := errcode.CodeOf(err)
+			if !errors.Is(err, tt.err) || code != tt.code {
+				t.Fatalf("Replay = %v, want %v with the code %q", err, tt.err, tt.code)
+			}
+			var want []any
+			if tt.err == nil {
+				want = []any{read}
+				if b, err := io.ReadAll(resp.Body); err != nil || string(b) != "models" {
+					t.Errorf("the replay answers %q, %v; want the answer of the model call", b, err)
+				}
+				closeResponse(resp)
+			}
+			if !slices.Equal(m.got, want) || len(legs.list()) != 0 {
+				t.Errorf("the Forwarder got %v, and the LegRunner %d legs, want %v and none", m.got, len(legs.list()), want)
+			}
+			if pins(snap) != 0 || f.units.InUse() != 0 || f.budget.Used() != 0 {
+				t.Errorf("pins %d, units %d and %d bytes after the replay, want none", pins(snap), f.units.InUse(), f.budget.Used())
+			}
+		})
 	}
 }
 

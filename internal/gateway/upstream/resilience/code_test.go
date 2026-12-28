@@ -18,7 +18,7 @@ const codeTable = `
 | RZ-UP-001 | 502 | Connect failed or dial timed out, no retry |
 | RZ-UP-002 | 502 | TLS handshake or verification failed or timed out, no retry |
 | RZ-UP-003 | 504 | Deadline expired, or the final attempt timed out |
-| RZ-UP-004 | 502 | Reset or protocol error before a response, no retry |
+| RZ-UP-004 | 502 | Reset or protocol error before a response, or in a response body read whole before commit, no retry |
 | RZ-UP-005 | 503 | Circuit breaker open, or half-open with its probe in flight |
 | RZ-UP-006 | 503 | In-flight ceiling and pending queue full |
 | RZ-UP-007 | 502 | Retries ran and the last attempt got no response |

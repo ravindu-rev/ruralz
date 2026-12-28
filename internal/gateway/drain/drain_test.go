@@ -40,7 +40,8 @@ func TestNewRequiresParts(t *testing.T) {
 
 // TestSignalDrainTimeline checks the stop-signal timeline of "Drain
 // timeline defaults": at 0 s readiness fails, STOPPING=1 is sent, the
-// source stops and the lock is released; stop-accepting at 5 s; shard i at
+// source stops and the lock is released; stop-accepting at 5 s, and right
+// after it the long-lived streams are told to go away; shard i at
 // its draw within the i-th eighth of 5 to 15 s; at 25 s the deadline ends
 // the remaining work with the drain reason, closes the retirer and the
 // listeners and runs the steps in order; exit 0. The deadline's record
@@ -189,8 +190,8 @@ func TestFlushBoundEndsSteps(t *testing.T) {
 // TestHandoverDrainTimeline checks a handover's Drain from the linger's
 // end: the Notifier is muted before anything, so no STOPPING=1 or STATUS=
 // is sent; readiness fails, the source stops and the lock is released; no
-// accept window, the waves across the first 10 s and the deadline at 20 s;
-// exit 0.
+// accept window, the long-lived streams told to go away at once, the waves
+// across the first 10 s and the deadline at 20 s; exit 0.
 func TestHandoverDrainTimeline(t *testing.T) {
 	r := newRig(t)
 	r.run(t.Context())
@@ -275,7 +276,8 @@ func TestHoldDefersSignalToHandover(t *testing.T) {
 	r.waitArmed(t)
 	r.d.Signal()
 	r.finished(t)
-	want := eventsAt(3*sec, "mute", "readiness", "source", "lock", "stop")
+	want := eventsAt(3*sec, "mute", "readiness", "source", "lock")
+	want = append(want, wavesEvents(3*sec, 0)...)
 	want = append(want, deadlineEvents(3*sec)...)
 	r.wantEvents(t, want)
 }
@@ -327,7 +329,7 @@ func TestResumeStartsDeferredDrain(t *testing.T) {
 	r.d.Signal()
 	r.finished(t)
 	want := eventsAt(2*sec, "readiness", "stopping", "source", "lock")
-	want = append(want, eventsAt(7*sec, "stop")...)
+	want = append(want, wavesEvents(7*sec, 0)...)
 	want = append(want, deadlineEvents(7*sec)...)
 	r.wantEvents(t, want)
 }
@@ -616,11 +618,60 @@ func TestPartFailuresDoNotStopTheDrain(t *testing.T) {
 	}
 }
 
+// TestLateDrainKeepsTheJitterWindow checks a Drain whose process stalls through
+// the end of the accept window: the long-lived streams get what is left of the
+// jitter window, so all of them are told by its planned end, ahead of the
+// deadline, and at once when nothing is left.
+func TestLateDrainKeepsTheJitterWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Duration
+		want string
+	}{
+		{"inside the window", 12 * sec, "goaway 3s@12s"},
+		{"past the window", 16 * sec, "goaway 0s@16s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.run(t.Context())
+			r.d.Signal()
+			r.waitArmed(t)
+			r.clk.Jump(tc.at)
+			r.waitArmed(t)
+			if !r.ev.has(tc.want) {
+				t.Errorf("events %q, want %s", r.ev.all(), tc.want)
+			}
+			r.d.Signal() // end the test's Drain
+			r.finished(t)
+		})
+	}
+}
+
+// TestGoAwayPanicDoesNotStopTheDrain checks that a panic while the
+// long-lived streams are told to go away is logged, every wave and the
+// deadline still follow, and the exit code is 1.
+func TestGoAwayPanicDoesNotStopTheDrain(t *testing.T) {
+	r := newRig(t, func(_ *rig, c *Config) { c.GoAway = func(time.Duration) { panic("a stream broke") } })
+	r.run(t.Context())
+	r.d.Handover()
+	r.stepWaves(t, 0, Waves)
+	r.step(t, 20*sec)
+	if code := r.finished(t); code != setting.ExitRuntime {
+		t.Errorf("exit code = %d, want %d after a panicking hook", code, setting.ExitRuntime)
+	}
+	if n := r.logs.count("ERROR drain step panicked", "step=going away", "a stream broke"); n != 1 {
+		t.Errorf("%d panic records, want 1", n)
+	}
+	if !r.ev.has("shard7@") || !r.ev.has("endall@20s") {
+		t.Errorf("events %q, want every wave and the deadline", r.ev.all())
+	}
+}
+
 // TestOptionalPartsMayBeMissing checks a Drainer without Notifier, lock,
-// source or steps, as in a process that holds no lock.
+// source, long-lived streams or steps, as in a process that holds no lock.
 func TestOptionalPartsMayBeMissing(t *testing.T) {
 	r := newRig(t, func(_ *rig, c *Config) {
-		c.Notifier, c.Lock, c.StopSource, c.Steps = nil, nil, nil, nil
+		c.Notifier, c.Lock, c.StopSource, c.GoAway, c.Steps = nil, nil, nil, nil, nil
 	})
 	r.run(t.Context())
 	r.d.Handover()

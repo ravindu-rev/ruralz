@@ -46,6 +46,19 @@ func (h *captureHandler) has(level slog.Level, part string) bool {
 	return false
 }
 
+// count returns the number of records with message msg.
+func (h *captureHandler) count(msg string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, r := range h.recs {
+		if _, m, _ := strings.Cut(r, " "); m == msg {
+			n++
+		}
+	}
+	return n
+}
+
 // TestServerErrorLogBridged checks that Server.ErrorLog writes to the
 // error-log handler of the Options at WARN, as the telemetry bridge
 // expects: a failed handshake's net/http log line arrives there.

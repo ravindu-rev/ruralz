@@ -11,10 +11,27 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
+
+// TestCallKeys: the keys by which a Node names the attributes of a call are those of
+// the OpenTelemetry conventions for RPC.
+func TestCallKeys(t *testing.T) {
+	for got, want := range map[string]attribute.Key{
+		catalog.AttrRPCSystem: semconv.RPCSystemNameKey, catalog.AttrRPCMethod: semconv.RPCMethodKey, catalog.AttrRPCStatus: semconv.RPCResponseStatusCodeKey,
+	} {
+		if got != string(want) {
+			t.Errorf("key %q, want %q", got, want)
+		}
+	}
+	if v := semconv.RPCSystemNameGRPC.Value.AsString(); v != catalog.RPCSystemGRPC {
+		t.Errorf("system %q, want %q", catalog.RPCSystemGRPC, v)
+	}
+}
 
 // enrollRPC is an RPC of the Control Stream.
 func enrollRPC() RPC {

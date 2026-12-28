@@ -38,9 +38,10 @@ const firstRead = 4 << 10
 // notCounted marks a connection whose outcome is not counted yet.
 const notCounted = -1
 
-// Conn is one client connection as its listener accepted it, below TLS:
-// what the request handler needs from the connection, and its share of
-// the listener metrics. Handlers get it with ConnFrom. tlsconf records on
+// Conn is one client connection as its listener accepted it, below TLS, or
+// one QUIC connection, which has no bytes to read or write here: what the
+// request handler needs from the connection, and its share of the listener
+// metrics. Handlers get it with ConnFrom. tlsconf records on
 // it, through the embedded ClientCertRequest, whether the handshake
 // requested a client certificate (auth.mtls answers 421 RZ-AUTH-008 on a
 // connection that requested none).
@@ -98,6 +99,22 @@ func newConn(c net.Conn, listener string, m *emit.ListenerMetrics, stripe emit.S
 	return rec
 }
 
+// newQUICConn records a QUIC connection, admitted at start, as open under
+// http3.
+func newQUICConn(c *quicConn, listener string, m *emit.ListenerMetrics, stripe emit.Stripe, start time.Time) *Conn {
+	m.OpenConns[emit.ProtoHTTP3].Add(stripe, 1)
+	return &Conn{
+		Conn:     c,
+		listener: listener,
+		metrics:  m,
+		stripe:   stripe,
+		start:    start,
+		tls:      true,
+		proto:    emit.ProtoHTTP3,
+		outcome:  notCounted,
+	}
+}
+
 // Listener returns the name of the listener that accepted the connection.
 func (c *Conn) Listener() string { return c.listener }
 
@@ -107,8 +124,9 @@ func (c *Conn) Listener() string { return c.listener }
 func (c *Conn) Stripe() emit.Stripe { return c.stripe }
 
 // Peer returns the connection peer for the client-address rule: the PROXY
-// v2 source on a proxyProtocol listener, else the TCP peer
-// (clientaddr.PeerOf).
+// v2 source on a proxyProtocol listener, else the TCP or UDP peer
+// (clientaddr.PeerOf). A QUIC client that moved to another address and
+// proved that it receives packets there has that one from then on.
 func (c *Conn) Peer() netip.AddrPort { return clientaddr.PeerOf(c) }
 
 // Cache returns the connection's memo (filter.ConnTLS.Cache), safe for
@@ -211,7 +229,14 @@ func (c *Conn) CloseWrite() error {
 // Close closes the connection once: it leaves the open connections, and a
 // cleartext connection not counted yet counts as accepted http1.
 func (c *Conn) Close() error {
+	c.ended()
+	return c.Conn.Close()
+}
+
+// ended takes the connection from the open ones, once.
+func (c *Conn) ended() {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if !c.closed {
 		c.closed = true
 		c.metrics.OpenConns[c.proto].Add(c.stripe, -1)
@@ -220,8 +245,6 @@ func (c *Conn) Close() error {
 			c.metrics.Conns[emit.ProtoHTTP1][emit.ConnAccepted].Add(c.stripe, 1)
 		}
 	}
-	c.mu.Unlock()
-	return c.Conn.Close()
 }
 
 // sniff matches b against the rest of the h2c preface: a mismatch makes

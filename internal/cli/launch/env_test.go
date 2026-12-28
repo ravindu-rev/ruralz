@@ -26,6 +26,7 @@ func TestEnviron(t *testing.T) {
 		"RURALZ_ADMIN_TLS_DIR=/etc/tls",
 		"RURALZ_ADMIN_METRICS_TOKEN_FILE=/etc/metrics",
 		"RURALZ_LOG_LEVEL=debug",
+		"RURALZ_REGION=eu-central-1",
 		"RURALZ_SECRET_DB=x",
 		"RURALZ_STATE_STORE_URL=redis://h",
 		"RURALZ_STATE_STORE_MAC_KEY_FILE=/etc/mac",
@@ -33,7 +34,7 @@ func TestEnviron(t *testing.T) {
 		"RURALZ_CONFIG=/twice",
 	}
 	set := []string{
-		"RURALZ_CONFIG=/private/bundle.yaml",
+		"RURALZ_CONFIG=/private/config/bundle.yaml",
 		"RURALZ_DATA_DIR=/private/data",
 		"RURALZ_ADMIN_TOKEN_FILE=/private/admin-token",
 		"RURALZ_BIND_LOOPBACK=true",
@@ -41,6 +42,7 @@ func TestEnviron(t *testing.T) {
 	passed := []string{
 		"PATH=/bin",
 		"RURALZ_LOG_LEVEL=debug",
+		"RURALZ_REGION=eu-central-1",
 		"RURALZ_SECRET_DB=x",
 		"RURALZ_STATE_STORE_URL=redis://h",
 		"RURALZ_STATE_STORE_MAC_KEY_FILE=/etc/mac",
@@ -108,6 +110,23 @@ func nativePaths(env []string) []string {
 		}
 	}
 	return out
+}
+
+// TestFetchAllow: a command that calls what a Bundle names does so under the
+// allowance the child would get from the same environment.
+func TestFetchAllow(t *testing.T) {
+	ws := &Workspace{root: "/private"}
+	for name, environ := range map[string][]string{
+		"unset": nil,
+		"empty": {"RURALZ_FETCH_ALLOW="},
+		"set":   {"RURALZ_FETCH_ALLOW=10.0.0.0/8,env-proxy"},
+	} {
+		got := FetchAllow(func(key string) (string, bool) { return Lookup(environ, key) })
+		want, ok := Lookup(Environ(environ, ws, false, ""), "RURALZ_FETCH_ALLOW")
+		if !ok || got != want {
+			t.Errorf("%s: FetchAllow = %q, the child gets %q", name, got, want)
+		}
+	}
 }
 
 // TestEnvironName checks entry names, Windows "=C:" entries included.

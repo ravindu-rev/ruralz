@@ -1,0 +1,141 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "Which lamp?"
+      },
+      {
+        "type": "anthropic.redacted_thinking"
+      },
+      {
+        "type": "text",
+        "content": "The amber\tlamp"
+      },
+      {
+        "type": "server_tool_call",
+        "id": "srvtoolu_02",
+        "name": "code_execution",
+        "server_tool_call": {
+          "type": "server_tool_use",
+          "arguments": {
+            "code": "print('amber')"
+          }
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "id": "srvtoolu_02",
+        "server_tool_call_response": {
+          "type": "code_execution_tool_result",
+          "response": {
+            "type": "code_execution_result",
+            "stdout": "amber\n",
+            "stderr": "",
+            "return_code": 0,
+            "content": [
+              {
+                "type": "code_execution_output"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "id": "srvtoolu_03",
+        "name": "web_fetch",
+        "server_tool_call": {
+          "type": "server_tool_use",
+          "arguments": {
+            "url": "https://example.com/guide"
+          }
+        }
+      },
+      {
+        "type": "blob",
+        "modality": "document"
+      },
+      {
+        "type": "server_tool_call_response",
+        "id": "srvtoolu_03",
+        "server_tool_call_response": {
+          "type": "web_fetch_tool_result",
+          "response": {
+            "type": "web_fetch_result",
+            "url": "https://example.com/guide",
+            "content": {
+              "type": "document",
+              "source": {
+                "type": "base64"
+              },
+              "title": "Lamp guide",
+              "citations": {
+                "enabled": true
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "id": "srvtoolu_04",
+        "server_tool_call_response": {
+          "type": "web_search_tool_result",
+          "response": {
+            "type": "web_search_tool_result_error"
+          }
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "id": "mcptoolu_01",
+        "name": "berths",
+        "server_tool_call": {
+          "type": "mcp_tool_use",
+          "arguments": {
+            "port": "amber bay"
+          }
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "id": "mcptoolu_01",
+        "server_tool_call_response": {
+          "type": "mcp_tool_result",
+          "response": [
+            {
+              "type": "text",
+              "text": "two free berths"
+            }
+          ]
+        }
+      },
+      {
+        "type": "tool_call",
+        "id": "toolu_02",
+        "name": "find_port",
+        "arguments": {
+          "city": "amber",
+          "deep": [
+            true,
+            null,
+            4111
+          ]
+        }
+      }
+    ]
+  }
+]

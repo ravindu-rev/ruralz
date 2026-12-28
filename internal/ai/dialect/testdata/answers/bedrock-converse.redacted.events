@@ -1,0 +1,26 @@
+event messageStart {"p":"abcdefghijk","role":"assistant"}
+event contentBlockDelta {"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"The [COLOR]  first."}},"p":"abcd"}
+event contentBlockDelta {"contentBlockIndex":0,"delta":{"reasoningContent":{"signature":"EqQBCgIYAhIM1gbcDa9GJwZA2b3h"}},"p":"abcdefgh"}
+event contentBlockStop {"contentBlockIndex":0,"p":"abcdefghijklmn"}
+event contentBlockDelta {"contentBlockIndex":1,"delta":{"reasoningContent":{"redactedContent":"EmwKAhgBEgy3va3pzix/LafPsn4="}},"p":"ab"}
+event contentBlockStop {"contentBlockIndex":1,"p":"abcdefghijklmn"}
+event contentBlockDelta {"contentBlockIndex":2,"delta":{"text":"The [COLOR] "},"p":"abcdefghij"}
+event contentBlockDelta {"contentBlockIndex":2,"delta":{"citation":{"title":"Lamp guide","source":"https://example.com/s","sourceContent":[{"text":"[COLOR] s are warm"}],"location":{"documentChar":{"documentIndex":0,"start":0,"end":20}}}},"p":"a"}
+event contentBlockDelta {"contentBlockIndex":2,"delta":{"text":" \u00abis\u00bb on"},"p":"abc"}
+event contentBlockStop {"contentBlockIndex":2,"p":"abcdefghijklmn"}
+event contentBlockStart {"contentBlockIndex":3,"p":"abcdef","start":{"toolUse":{"name":"find_port","toolUseId":"tooluse_1"}}}
+event contentBlockDelta {"contentBlockIndex":3,"delta":{"toolUse":{"input":""}},"p":"abcdefghijkl"}
+event contentBlockDelta {"contentBlockIndex":3,"delta":{"toolUse":{"input":"{\"city\": \"amb"}},"p":"abcde"}
+event contentBlockDelta {"contentBlockIndex":3,"delta":{"toolUse":{"input":"er\", \"n\": 4111}"}},"p":"abcdefghi"}
+event contentBlockStop {"contentBlockIndex":3,"p":"abcdefghijklmn"}
+event contentBlockStart {"contentBlockIndex":4,"start":{"toolUse":{"name":"nova_grounding","toolUseId":"tooluse_2","type":"server_tool_use"}}}
+event contentBlockDelta {"contentBlockIndex":4,"delta":{"toolUse":{"input":"{\"query\":\"[COLOR]\"}"}}}
+event contentBlockStop {"contentBlockIndex":4}
+event contentBlockStart {"contentBlockIndex":5,"start":{"toolResult":{"toolUseId":"tooluse_2","type":"nova_grounding_result","status":"success"}}}
+event contentBlockDelta {"contentBlockIndex":5,"delta":{"toolResult":[{"text":"warm s"},{"json":{"found":["[COLOR] lane",2]}}]}}
+event contentBlockStop {"contentBlockIndex":5}
+event contentBlockStart {"contentBlockIndex":6,"start":{"image":{"format":"png"}}}
+event contentBlockDelta {"contentBlockIndex":6,"delta":{"image":{"source":{"bytes":"iVBORw0KGgo="}}}}
+event contentBlockStop {"contentBlockIndex":6}
+event messageStop {"additionalModelResponseFields":{"stop_details":"[COLOR] words left"},"p":"abcdefghijklmno","stopReason":"tool_use"}
+event metadata {"metrics":{"latencyMs":1275},"p":"abcdefghijklmnopqrstuvwxyzABCD","usage":{"cacheDetails":[{"ttl":"1h","inputTokens":500},{"ttl":"5m","inputTokens":200}],"cacheReadInputTokens":300,"cacheWriteInputTokens":700,"inputTokens":50,"outputTokens":75,"totalTokens":1125},"trace":{"guardrail":{"inputAssessment":{"gr1":{"wordPolicy":{"customWords":[{"match":"[COLOR] alarm","action":"NONE","detected":true}],"managedWordLists":[]}}},"actionReason":"No action."}},"performanceConfig":{"latency":"standard"},"serviceTier":{"type":"default"}}

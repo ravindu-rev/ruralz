@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
@@ -67,6 +68,20 @@ func (f fixture) write(t *testing.T, prefix string) {
 	if err := os.Rename(tmp, f.bundle); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// lastKnownGood returns the digest of the Last-Known-Good that the Node's
+// /debug/snapshots names, "" for none. The Node serves a Revision and reports
+// it ready before it writes it as Last-Known-Good, and a Drain that starts
+// first skips that write: a test waits for the digest before it stops a Node
+// that is to boot the Revision again.
+func (f fixture) lastKnownGood(ctx context.Context) string {
+	_, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.adminPort)+admin.PathSnapshots, true)
+	var v struct {
+		LastKnownGood string `json:"lastKnownGood"`
+	}
+	_ = json.Unmarshal([]byte(body), &v)
+	return v.LastKnownGood
 }
 
 // env returns the settings of a Node on f.
@@ -319,6 +334,10 @@ func TestRunWithSharesTheProcess(t *testing.T) {
 	f := newFixture(t, up.Listener.Addr().String())
 	clk := clocktest.New(epoch())
 	ctx := t.Context()
+	// wazero keeps its version in a variable that the first runtime of a
+	// process sets without a lock. A Node makes its first runtime alone, but
+	// these two start at once, so one Plugin host comes up before them.
+	_ = pluginhost.NewEngine(pluginhost.Options{Clock: clk})
 	type embedded struct {
 		host   string
 		logs   *syncBuffer
@@ -545,16 +564,7 @@ func TestRunBootsLastKnownGood(t *testing.T) {
 	adminURL := "http://127.0.0.1:" + strconv.Itoa(f.adminPort)
 	first := startNode(t, f.env(nil))
 	first.eventually("/readyz ready", func() bool { code, _, _ := get(ctx, adminURL+admin.PathReadyz, false); return code == http.StatusOK })
-	// Readiness reports the Revision before its Last-Known-Good write, and a
-	// Drain started first skips that write: wait for /debug/snapshots to
-	// name it.
-	first.eventually("Last-Known-Good written", func() bool {
-		code, _, body := get(ctx, adminURL+admin.PathSnapshots, true)
-		var v struct {
-			LastKnownGood *string `json:"lastKnownGood"`
-		}
-		return code == http.StatusOK && json.Unmarshal([]byte(body), &v) == nil && v.LastKnownGood != nil
-	})
+	first.eventually("Last-Known-Good written", func() bool { return f.lastKnownGood(ctx) != "" })
 	if code := first.stop(); code != ExitOK {
 		t.Fatalf("Run() = %d, want %d", code, ExitOK)
 	}

@@ -1,0 +1,19 @@
+frame 0 
+failure rate_limit, status 429, code "RESOURCE_EXHAUSTED"
+-1.0  other text message at error.message
+	text "You exceeded your current quota. Please retry in 34.07s."
+-1.1  other text status at error.status
+	text "RESOURCE_EXHAUSTED"
+-1.2  other text details at error.details
+	name "@type"
+	text "type.googleapis.com/google.rpc.QuotaFailure"
+	text "generativelanguage.googleapis.com/generate_content_requests"
+	text "GenerateRequestsPerMinutePerProjectPerModel"
+	name "@type"
+	text "type.googleapis.com/google.rpc.RetryInfo"
+	text "34.074824224s"
+frame 1 
+frame 2 
+content false, ended true, complete true, refused false
+stop error "RESOURCE_EXHAUSTED"
+usage none: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

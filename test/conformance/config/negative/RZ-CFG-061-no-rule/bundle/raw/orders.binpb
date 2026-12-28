@@ -1,0 +1,14 @@
+
+å
+shop/orders/v1/orders.protoshop.orders.v1"!
+GetOrderRequest
+id (	Rid"0
+WatchOrdersRequest
+customer (	Rcustomer"8
+Order
+id (	Rid
+total_cents (R
+totalCents2ž
+OrderServiceB
+GetOrder.shop.orders.v1.GetOrderRequest.shop.orders.v1.OrderJ
+WatchOrders".shop.orders.v1.WatchOrdersRequest.shop.orders.v1.Order0bproto3

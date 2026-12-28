@@ -39,8 +39,8 @@ type Rank struct {
 	Template Template
 	// Prefix is the normalized prefix of a PathPrefix candidate.
 	Prefix string
-	// Constraints counts which of methods, headers, grpc and when are set
-	// (0 to 4).
+	// Constraints counts which of methods, headers, grpc, graphql and when are
+	// set (0 to 5).
 	Constraints int
 	// Name is the Route's metadata.name.
 	Name string
@@ -73,8 +73,8 @@ func RankOf(host HostPattern, c *Criteria, name string) (Rank, error) {
 	return r, nil
 }
 
-// Constraints returns how many of methods, headers, grpc and when c sets:
-// precedence rank 5 counts fields, not entries.
+// Constraints returns how many of methods, headers, grpc, graphql and when c
+// sets: precedence rank 5 counts fields, not entries.
 func Constraints(c *Criteria) int {
 	n := 0
 	if len(c.Methods) > 0 {
@@ -84,6 +84,9 @@ func Constraints(c *Criteria) int {
 		n++
 	}
 	if c.GRPC != nil {
+		n++
+	}
+	if c.GraphQL != nil {
 		n++
 	}
 	if c.When != "" {
@@ -103,7 +106,7 @@ func Constraints(c *Criteria) int {
 //     parameter; where one template has run out, the longer one first (a
 //     trailing slash counts as a final literal segment).
 //  4. Within prefix: the longer prefix first.
-//  5. More of methods, headers, grpc and when set first.
+//  5. More of methods, headers, grpc, graphql and when set first.
 //  6. metadata.name in byte order.
 //
 // Ranks 3 and 4 do not apply to regex paths, which order by ranks 5 and 6

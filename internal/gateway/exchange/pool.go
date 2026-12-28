@@ -12,10 +12,11 @@ import (
 )
 
 // Decoder decodes one JSON body for CEL and Filters; expr.Compiler
-// implements it. budget is the decoded-size cap: past it the decoder fails
-// with expr.ErrTooLarge. built is the size of the values it built.
+// implements it. Past limit the decoder fails with expr.ErrTooLarge. It reserves
+// from b what it takes before it takes it, held is what v keeps of that, and an
+// error of b ends the decode as it is.
 type Decoder interface {
-	DecodeJSON(data []byte, budget int64) (v expr.Value, built int64, err error)
+	DecodeJSON(data []byte, limit int64, b expr.Budget) (v expr.Value, held int64, err error)
 }
 
 // Deps are the Node-wide dependencies of every Request.
@@ -26,6 +27,10 @@ type Deps struct {
 	Budget *body.Budget
 	// Decoder decodes JSON bodies; nil treats every body as not JSON.
 	Decoder Decoder
+	// Region is the Node's Region, its RURALZ_REGION, which every request and
+	// leg reads as the CEL variable region; empty when unset
+	// (docs/architecture/06-ai-llm-gateway.md "Data residency routing").
+	Region string
 }
 
 // Pool hands out Requests and their leg states. It is safe for concurrent
@@ -33,6 +38,7 @@ type Deps struct {
 type Pool struct {
 	budget *body.Budget
 	dec    Decoder
+	region string
 	// noop is the RouteMetrics of a Request without a Route's handles: no-op
 	// handles, shared because they record nothing.
 	noop emit.RouteMetrics
@@ -46,8 +52,8 @@ type Pool struct {
 
 // NewPool returns a Pool over d.
 func NewPool(d Deps) *Pool {
-	p := &Pool{budget: d.Budget, dec: d.Decoder}
-	p.noop = emit.RouteMetrics{Requests: noopStatus{}, Duration: noopHistogram{}}
+	p := &Pool{budget: d.Budget, dec: d.Decoder, region: d.Region}
+	p.noop = emit.RouteMetrics{Requests: noopStatus{}, Duration: noopHistogram{}, SSEBuffered: noopCounter{}, AI: emit.NoopRouteAI()}
 	for i := range p.noop.Cache {
 		p.noop.Cache[i] = noopCounter{}
 	}

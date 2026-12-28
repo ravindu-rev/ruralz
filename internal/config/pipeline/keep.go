@@ -37,16 +37,17 @@ type kept struct {
 }
 
 // keeper keeps the first diagnostics of a run in the total order of
-// compareKept: one more than the cap, which tells that the cap was passed.
-// It sorts and drops its tail whenever it holds twice that, so a run holds
-// a bounded number of diagnostics however many the stages report. A
-// keeper belongs to the goroutine of its run: the stages hand their
-// findings over once they return.
+// compareKept, errors before warnings: one more than the cap, which tells
+// that the cap was passed. It sorts and drops its tail whenever it holds
+// twice that, so a run holds a bounded number of diagnostics however many
+// the stages report. A keeper belongs to the goroutine of its run: the
+// stages hand their findings over once they return.
 type keeper struct {
 	max  int
 	list []kept
-	// seen counts every diagnostic offered and errs the errors among them.
-	seen, errs int
+	// errs counts every error offered and unanswered those of pinned
+	// content whose place did not answer.
+	errs, unanswered int
 }
 
 // newKeeper returns a keeper for the cap maxDiagnostics. math.MaxInt, the
@@ -68,7 +69,6 @@ func (k *keeper) trimAt() int {
 // add offers the diagnostics of item i of stage s.
 func (k *keeper) add(s, i int, ds diag.List) {
 	for j := range ds {
-		k.seen++
 		if ds[j].Severity != diag.SeverityWarning {
 			k.errs++
 		}
@@ -88,34 +88,35 @@ func (k *keeper) trim() {
 	}
 }
 
-// full reports whether more diagnostics than the cap were offered: the
-// cap stops the run (docs/architecture/02-configuration-model.md
-// "Validation and diff semantics").
-func (k *keeper) full() bool { return k.seen >= k.max }
+// full reports whether more errors than the cap were offered, which stops
+// the run (docs/architecture/02-configuration-model.md "Validation and diff
+// semantics"); no number of warnings does.
+func (k *keeper) full() bool { return k.errs >= k.max }
 
-// hasErrors reports whether an error was offered or the cap was passed,
-// which the result reports as an RZ-CFG-001 error. A run with an error
-// has no Revision.
-func (k *keeper) hasErrors() bool { return k.errs > 0 || k.full() }
+// allUnanswered reports errors that are all of pinned content whose place did
+// not answer.
+func (k *keeper) allUnanswered() bool { return k.errs > 0 && k.unanswered == k.errs }
 
-// result returns the kept diagnostics in diag.List.Sort order: all of them
-// below the cap, else the first max-1 and one RZ-CFG-001 "too many
-// diagnostics", exactly as a diag.Collector of the cap returns them.
+// hasErrors reports whether an error was offered. A run with an error has no
+// Revision.
+func (k *keeper) hasErrors() bool { return k.errs > 0 }
+
+// result returns the kept diagnostics in diag.List.Sort order, cut to the cap
+// (diag.List.Cut).
 func (k *keeper) result() diag.List {
 	k.trim()
-	c := diag.NewCollector(k.max - 1)
+	var out diag.List
 	for _, x := range k.list {
-		if !c.Add(x.d) {
-			break
-		}
+		out = append(out, x.d)
 	}
-	return c.List()
+	return out.Cut(k.max - 1)
 }
 
-// compareKept orders diagnostics as diag.List.Sort does, then by stage,
-// item and position, which makes the order total.
+// compareKept orders errors before warnings, each as diag.List.Sort does,
+// then by stage, item and position, which makes the order total.
 func compareKept(a, b kept) int {
 	return cmp.Or(
+		a.d.Severity.Compare(b.d.Severity),
 		cmp.Compare(a.d.Environment, b.d.Environment),
 		cmp.Compare(a.d.File, b.d.File),
 		cmp.Compare(a.d.Line, b.d.Line),

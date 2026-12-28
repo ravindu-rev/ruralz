@@ -79,8 +79,9 @@ func (r *Runner) copyBody(req *http.Request, stripe emit.Stripe, refs int) (*bod
 
 // grow raises the copy's capacity to hold n bytes, reserving the new
 // capacity before allocating it: doubled, at least one increment, else
-// exactly n when the budget refuses the doubling. It reports false,
-// changing nothing, when even n is refused.
+// exactly n when the budget refuses the doubling. The array that the bytes
+// come from counts too until they moved. It reports false, changing nothing,
+// when even n is refused.
 func (c *bodyCopy) grow(n int64) bool {
 	have := int64(cap(c.buf))
 	if n <= have {
@@ -92,9 +93,7 @@ func (c *bodyCopy) grow(n int64) bool {
 			return false
 		}
 	}
-	nb := make([]byte, len(c.buf), want)
-	copy(nb, c.buf)
-	c.buf = nb
+	c.acct.Beside(have, func() { c.buf = append(make([]byte, 0, want), c.buf...) })
 	return true
 }
 

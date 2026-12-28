@@ -1,0 +1,627 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package guardrail
+
+import (
+	"context"
+	"errors"
+
+	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
+	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
+	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/ai/guardrail/detect"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// codeBudget ends a stream of which the Policy holds text that it can no longer
+// give out, since the buffer budget has no room.
+const codeBudget = "RZ-RT-004"
+
+// stream is what the Policy knows of one streamed answer, from its first event to
+// Finish. It belongs to the goroutine of the stream.
+type stream struct {
+	flt *Filter
+	memory
+	// whole looks through the texts that do not come in pieces.
+	whole finder
+	view  view
+	// runs are the texts that are arriving, touched those that the event at hand
+	// has a piece of, and spare a few that have ended, for the next ones.
+	runs           map[dialect.Run]*run
+	touched, spare []*run
+	// v is what the detectors have found so far.
+	v verdict
+}
+
+// maxSpare is how many runs that have ended a stream keeps for others. Most have
+// one text open at a time.
+const maxSpare = 4
+
+// run is one text of an answer that arrives in pieces.
+type run struct {
+	key dialect.Run
+	// written looks through the text, and repaired from the first byte on that JSON
+	// does not have, where it reads in two ways. written is nil as long as the
+	// budget has no room for it.
+	written, repaired *detect.Stream
+	// cost is what is reserved for each of the two, and noted how many of the
+	// detectors of each are in the verdict.
+	cost  int64
+	noted [2]int
+	// store is storage for what waits, all of it reserved.
+	store []byte
+	// now is how far the run has gone on, and was how far before the event at hand.
+	now, was progress
+	// touched says that the event at hand has a piece of the run, and last that it
+	// has the last one.
+	touched, last bool
+}
+
+// progress is how far a run has gone on to the client.
+type progress struct {
+	// args is the text up to there, for a run of JSON.
+	args dialect.Arguments
+	// marked says that it ends with a marker.
+	marked bool
+	// rest is the text behind it, in the store: what may still become part of a
+	// match. Under flag, which holds nothing back, it is an escape sequence whose
+	// end has not arrived.
+	rest []byte
+}
+
+// chunk decides about an event of a stream, in onChunk. What the detectors find in
+// a stream that streaming: buffer holds, onResponse decides about.
+func (flt *Filter) chunk(ctx context.Context, x filter.Exchange) filter.Result {
+	if flt.buffer {
+		return flt.released(ctx, x)
+	}
+	if flt.local == 0 {
+		return filter.Next()
+	}
+	call := modelcall.Of(x).One()
+	if call == nil {
+		return flt.undecided(ctx, errNoCall)
+	}
+	st, _ := (*x.PolicyState()).(*stream)
+	if st == nil {
+		st = &stream{flt: flt, runs: map[dialect.Run]*run{}}
+		st.whole = finder{flt: flt, memory: &st.memory, phase: phase.OnChunk}
+		*x.PolicyState() = st
+	}
+	if st.settled() {
+		return filter.Next()
+	}
+	st.next(x)
+	err := st.handle(ctx, x)
+	flt.conclude(ctx, x, call, phase.OnChunk, &st.v, err == nil)
+	switch {
+	case flt.blocks(&st.v):
+		return end(x, CodeBlocked, filter.Next())
+	case err != nil:
+		return st.over(ctx, x, err)
+	}
+	if st.settled() {
+		st.drop(x)
+	}
+	if st.v.failed != nil {
+		r := flt.undecided(ctx, st.v.failed)
+		r.Passed = true
+		return r
+	}
+	return filter.Next()
+}
+
+// released decides about an event under streaming: buffer. Those of a stream that the
+// Node has held go out behind onResponse, which has decided about the text, and have
+// none for a Policy any more. One with a text is of a stream that passes by, and no
+// detector reads it.
+func (flt *Filter) released(ctx context.Context, x filter.Exchange) filter.Result {
+	c, err := modelcall.ChunkOf(x)
+	if err != nil {
+		return flt.undecided(ctx, unread(err))
+	}
+	for range c.Texts().All() {
+		return flt.undecided(ctx, errPassing)
+	}
+	return filter.Next()
+}
+
+// Finish lets go of the stream (filter.Finisher).
+func (flt *Filter) Finish(_ context.Context, x filter.Exchange) {
+	if st, _ := (*x.PolicyState()).(*stream); st != nil {
+		*x.PolicyState() = nil
+		st.drop(x)
+	}
+}
+
+// settled reports that nothing more can be found: under flag, which leaves the text
+// alone, once every detector has found something.
+func (st *stream) settled() bool {
+	return st.flt.action == v1alpha1.GuardrailActionFlag && st.v.n == st.flt.local
+}
+
+// drop lets go of the texts, and gives back what they took.
+func (st *stream) drop(x filter.Exchange) {
+	st.runs, st.touched, st.spare = nil, nil, nil
+	st.whole, st.view = finder{}, view{}
+	st.close(x)
+}
+
+// end takes the event at hand out, and ends the stream with the code.
+func end(x filter.Exchange, code string, r filter.Result) filter.Result {
+	c := x.Chunk()
+	c.End(code)
+	if err := c.Replace(nil); err != nil {
+		return filter.Result{Outcome: filter.CannotDecide, Code: code, Err: err, Passed: true}
+	}
+	return r
+}
+
+// handle looks through the event at hand, and puts what may go on of it in its
+// place. An error says that the stream ends there.
+//
+// Under failureMode open a text goes on as the Policy got it, behind what the Policy
+// holds of its run, where the Policy cannot look through it or cannot replace what
+// it has found there, and all of the event does where the event itself cannot be
+// changed. The client misses nothing: where what is held cannot go out, that is an
+// error.
+func (st *stream) handle(ctx context.Context, x filter.Exchange) error {
+	v := &st.v
+	v.failed, v.marked, v.left = nil, false, false
+	c, err := modelcall.ChunkOf(x)
+	if err != nil {
+		if err = st.lapse(ctx, unread(err)); err == nil && st.holding() {
+			// Nobody knows where it would go.
+			err = v.failed
+		}
+		return err
+	}
+	texts := c.Texts()
+	defer texts.Drop()
+	if err := st.read(ctx, x, texts); err != nil {
+		return err
+	}
+	if err := texts.Apply(ctx, x); err != nil {
+		if errors.Is(err, jsonval.ErrTooLarge) {
+			err = errRedaction
+		}
+		if err = st.lapse(ctx, err); err != nil {
+			return err
+		}
+		v.marked, v.left = false, v.left || v.marked
+		if err := st.pass(ctx, x, c); err != nil {
+			return err
+		}
+	}
+	st.commit(x)
+	return nil
+}
+
+// lapse is Filter.lapse for the event at hand.
+func (st *stream) lapse(ctx context.Context, err error) error {
+	return st.flt.lapse(ctx, phase.OnChunk, &st.v, err)
+}
+
+// over returns the Result for the event at hand, with which the stream ends because
+// of err. Under failureMode closed that is what the executor does. Under open the
+// Policy itself does it: it holds text that it cannot give out, and nobody would know
+// that it is missing.
+func (st *stream) over(ctx context.Context, x filter.Exchange, err error) filter.Result {
+	r := st.flt.undecided(ctx, err)
+	if !st.flt.open || ctx.Err() != nil || errors.Is(err, filter.ErrTooLarge) {
+		return r
+	}
+	r.Passed = true
+	if errors.Is(err, filter.ErrBudget) {
+		return end(x, codeBudget, r)
+	}
+	return end(x, CodeUndecided, r)
+}
+
+// read looks through the texts of an event, and gives each what may go on of it.
+// Nothing of that lasts before commit. The first finding under action block ends it
+// with detect.ErrBlocked, whatever keeps the Policy from the rest of the event.
+func (st *stream) read(ctx context.Context, x filter.Exchange, texts *modelcall.Texts) error {
+	for t := range texts.All() {
+		var err error
+		if t.Piece {
+			err = st.piece(ctx, x, t)
+		} else {
+			err = st.whole.text(ctx, x, t, &st.v)
+		}
+		if st.flt.blocks(&st.v) {
+			return detect.ErrBlocked
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// piece looks through the next piece of a run. Where that cannot be done it goes on
+// as it is, or the error says why the event does not (Filter.lapse).
+func (st *stream) piece(ctx context.Context, x filter.Exchange, t *modelcall.Text) error {
+	r := st.run(t)
+	if r == nil {
+		return nil
+	}
+	args, marked := r.now.args, r.now.marked
+	err := st.look(ctx, x, r, t)
+	if err == nil || st.flt.blocks(&st.v) {
+		return err
+	}
+	if err := st.lapse(ctx, err); err != nil {
+		return err
+	}
+	r.now.args, r.now.marked = args, marked
+	return st.let(x, r, t)
+}
+
+// holds reports an action under which text waits.
+func (st *stream) holds() bool { return st.flt.action != v1alpha1.GuardrailActionFlag }
+
+// run returns the run that t is a piece of. It is nil for one that has no text.
+func (st *stream) run(t *modelcall.Text) *run {
+	r := st.runs[t.Run]
+	if r == nil {
+		if len(t.Bytes()) == 0 {
+			return nil
+		}
+		if n := len(st.spare); n > 0 {
+			r, st.spare = st.spare[n-1], st.spare[:n-1]
+		} else {
+			r = new(run)
+		}
+		r.key = t.Run
+		st.runs[t.Run] = r
+	}
+	if !r.touched {
+		r.touched = true
+		// What the event before got out of the store is gone.
+		r.now.rest = append(r.store[:0], r.now.rest...)
+		r.was = r.now
+		st.touched = append(st.touched, r)
+	}
+	r.last = r.last || t.Last
+	return r
+}
+
+// look has the detectors look through what waits of the run and its next piece t,
+// and gives t what may go on of that.
+func (st *stream) look(ctx context.Context, x filter.Exchange, r *run, t *modelcall.Text) error {
+	text := t.Bytes()
+	if len(r.now.rest) > 0 {
+		var err error
+		if text, err = st.keep(x, r, text); err != nil {
+			return err
+		}
+	}
+	if err := st.detectors(x, r, len(text)); err != nil {
+		return err
+	}
+	n, short, err := st.search(ctx, x, r, t, text, false)
+	if err != nil {
+		return err
+	}
+	if short == nil {
+		short = st.wait(x, r, t, text, n)
+	}
+	if short != nil {
+		if err := st.lapse(ctx, short); err != nil {
+			return err
+		}
+	}
+	if short != nil && n < len(text) {
+		// Without the room that it takes to wait, nothing does.
+		if n, _, err = st.search(ctx, x, r, t, text, true); err != nil {
+			return err
+		}
+	}
+	with, ends, err := st.mask(x, r, t, text[:n])
+	if err != nil {
+		st.v.left = true
+		return err
+	}
+	st.goOn(r, t, text, n, with, ends)
+	return nil
+}
+
+// keep puts text behind what waits of the run, and returns all of it, in the store.
+func (st *stream) keep(x filter.Exchange, r *run, text []byte) ([]byte, error) {
+	if err := st.grow(x, r, len(text)); err != nil {
+		return nil, err
+	}
+	return append(r.now.rest, text...), nil
+}
+
+// grow makes room in the store for n bytes behind what waits of the run. It leaves
+// alone what the store has held before in the same event, which texts of the event
+// may have.
+func (st *stream) grow(x filter.Exchange, r *run, n int) error {
+	n += len(r.now.rest)
+	if n <= cap(r.now.rest) {
+		return nil
+	}
+	size := room(cap(r.store), n)
+	if err := st.take(x, allocated(size)); err != nil {
+		return err
+	}
+	// The old store goes back with the next event.
+	st.event += allocated(cap(r.store))
+	r.store = make([]byte, 0, size)
+	r.now.rest = append(r.store, r.now.rest...)
+	return nil
+}
+
+// detectors gives the run its detectors, and reserves what they take for a text of
+// n bytes.
+func (st *stream) detectors(x filter.Exchange, r *run, n int) error {
+	cost, each := st.flt.set.Cost(n), int64(1)
+	if r.repaired != nil {
+		each = 2
+	}
+	if err := st.take(x, each*(cost-r.cost)); err != nil {
+		return err
+	}
+	if r.cost = max(r.cost, cost); r.written == nil {
+		r.written = st.flt.set.Stream()
+	}
+	return nil
+}
+
+// note adds what s has found to the verdict, of which noted detectors are there.
+func (st *stream) note(s *detect.Stream, noted *int) {
+	if n := s.Found(); n > *noted {
+		*noted = n
+		st.flt.findings(&st.v, s.Findings())
+	}
+}
+
+// search has the detectors of the run read text, which is what waits of it and its
+// next piece t, and returns how many bytes of that may go on.
+//
+// A JSON text they read as whoever parses it does. Once it has a byte that JSON does
+// not have it reads in two ways, and what may go on may in both. short is the error
+// of one that is read as it is written alone, since the budget has no room for the
+// detectors of the other way.
+//
+// again says that text is that of the call before, which ends there for them: they
+// settle all of it, so nothing of it waits.
+func (st *stream) search(ctx context.Context, x filter.Exchange, r *run, t *modelcall.Text, text []byte, again bool) (n int, short, err error) {
+	if again {
+		if !st.holds() {
+			return len(text), nil, nil
+		}
+		r.written.Keep(0)
+		if r.repaired != nil {
+			r.repaired.Keep(0)
+		}
+	}
+	last := t.Last || again
+	if !t.JSON {
+		n, err = r.written.Read(ctx, text, last)
+		st.note(r.written, &r.noted[0])
+		return n, nil, err
+	}
+	args := &r.now.args
+	reads, arrived, two, err := st.view.read(&st.memory, x, args, text, dialect.AsWritten, last)
+	if err != nil {
+		return 0, nil, err
+	}
+	if two && r.repaired == nil && !again {
+		if short = st.take(x, r.cost); short == nil {
+			r.repaired, r.noted[1] = r.written.Fork(), r.noted[0]
+		}
+	}
+	n, err = r.written.Read(ctx, reads, last)
+	if st.note(r.written, &r.noted[0]); err != nil {
+		return 0, nil, err
+	}
+	n = placeOf(args, text, dialect.AsWritten, n)
+	if r.repaired != nil {
+		if reads, _, _, err = st.view.read(&st.memory, x, args, text, dialect.AsRepaired, last); err != nil {
+			return 0, nil, err
+		}
+		other, err := r.repaired.Read(ctx, reads, last)
+		if st.note(r.repaired, &r.noted[1]); err != nil {
+			return 0, nil, err
+		}
+		if st.holds() {
+			var written, repaired int
+			n, repaired = args.Cut(text, dialect.AsRepaired, min(n, placeOf(args, text, dialect.AsRepaired, other)))
+			_, written = args.Cut(text, dialect.AsWritten, n)
+			r.written.Keep(written)
+			r.repaired.Keep(repaired)
+		}
+	}
+	if !st.holds() {
+		// All of it has gone on. What has not been read is behind arrived.
+		n = arrived
+	}
+	return n, short, nil
+}
+
+// placeOf returns the place in text that n is in what the text reads as behind
+// args.
+func placeOf(args *dialect.Arguments, text []byte, as dialect.Reading, n int) int {
+	at := [1]dialect.Replacement{{From: n, To: n}}
+	args.Locate(text, as, at[:])
+	return at[0].From
+}
+
+// wait makes room in the store for what goOn puts there of text, whose first n bytes
+// go on.
+func (st *stream) wait(x filter.Exchange, r *run, t *modelcall.Text, text []byte, n int) error {
+	if n == len(text) || len(r.now.rest) > 0 {
+		return nil
+	}
+	if st.holds() && (t.JSON || !r.marks()) {
+		n = 0
+	}
+	return st.grow(x, r, len(text)-n)
+}
+
+// marks reports whether a marker goes into the text that goes on, as it is written.
+func (r *run) marks() bool {
+	for range r.written.Ranges() {
+		return true
+	}
+	return false
+}
+
+// mask returns text, which goes on of the run, with a marker in the place of each
+// match, and nil where it goes on as it is. ends says that it ends with a match.
+func (st *stream) mask(x filter.Exchange, r *run, t *modelcall.Text, text []byte) (with []byte, ends bool, err error) {
+	if !t.JSON {
+		return st.masked(x, text, r.written.Ranges(), r.now.marked)
+	}
+	args := &r.now.args
+	p := places{memory: &st.memory, text: text}
+	defer p.close(x)
+	if err := p.add(x, args, dialect.AsWritten, r.written.Ranges()); err != nil {
+		return nil, false, err
+	}
+	if r.repaired != nil {
+		if err := p.add(x, args, dialect.AsRepaired, r.repaired.Ranges()); err != nil {
+			return nil, false, err
+		}
+	}
+	if len(p.list) == 0 {
+		_, _ = args.Redact(text, nil, false, 0, nil)
+		return nil, false, nil
+	}
+	with, err = p.replace(x, func(rs []dialect.Replacement, bound int64, m dialect.Memory) ([]byte, error) {
+		ends = rs[len(rs)-1].To == len(text)
+		return args.Redact(text, rs, r.now.marked, bound, m)
+	})
+	return with, ends, err
+}
+
+// goOn gives t what goes on of text, which is what waited of the run and t itself:
+// the first n bytes, or where it is not nil with in their place, which ends with a
+// match or not. The rest waits. Where all of a piece goes on as it is, the event
+// stays as it is.
+func (st *stream) goOn(r *run, t *modelcall.Text, text []byte, n int, with []byte, ends bool) {
+	if n > 0 {
+		r.now.marked = ends
+	}
+	if with != nil {
+		st.v.marked = true
+	}
+	if len(r.now.rest) == 0 {
+		if n == len(text) && with == nil {
+			return
+		}
+		// text is that of t, which is there until the next one.
+		first := n
+		if with == nil && st.holds() {
+			first = 0
+		}
+		text = append(r.now.rest, text[first:]...)
+		n -= first
+	}
+	if st.holds() {
+		if with == nil {
+			with = text[:n:n]
+		}
+		t.Set(with)
+	}
+	r.now.rest = text[n:]
+}
+
+// let lets t go on as it is, behind what waits of its run. The detectors of the run
+// start anew behind it. An error says that it cannot, for want of room.
+func (st *stream) let(x filter.Exchange, r *run, t *modelcall.Text) error {
+	text := t.Bytes()
+	if t.JSON {
+		_, _ = r.now.args.Redact(r.now.rest, nil, false, 0, nil)
+		_, _ = r.now.args.Redact(text, nil, false, 0, nil)
+	}
+	if st.holds() && len(r.now.rest) > 0 {
+		with, err := st.keep(x, r, text)
+		if err != nil {
+			return err
+		}
+		t.Set(with)
+	}
+	if r.owes() {
+		st.v.left = true
+	}
+	r.now.marked, r.now.rest = false, nil
+	st.restart(x, r)
+	return nil
+}
+
+// owes reports whether a match that is found is in the text that waits.
+func (r *run) owes() bool {
+	return r.written != nil && r.written.Owes() || r.repaired != nil && r.repaired.Owes()
+}
+
+// commit makes what the event has done to its runs last, and lets go of those that
+// have ended.
+func (st *stream) commit(x filter.Exchange) {
+	for _, r := range st.touched {
+		if r.touched, r.was = false, (progress{}); !r.last {
+			continue
+		}
+		delete(st.runs, r.key)
+		st.restart(x, r)
+		r.last, r.now = false, progress{}
+		if len(st.spare) < maxSpare {
+			st.spare = append(st.spare, r)
+			continue
+		}
+		r.written = nil
+		st.give(x, r.cost)
+		st.event += allocated(cap(r.store))
+	}
+	clear(st.touched)
+	st.touched = st.touched[:0]
+}
+
+// restart has the detectors of the run start anew with its next piece.
+func (st *stream) restart(x filter.Exchange, r *run) {
+	if r.written != nil {
+		r.written.Restart()
+	}
+	if r.repaired != nil {
+		r.repaired = nil
+		st.give(x, r.cost)
+	}
+}
+
+// holding reports whether the Policy has text that the client has not got.
+func (st *stream) holding() bool {
+	for _, r := range st.runs {
+		if st.holds() && len(r.now.rest) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// pass lets c go on as it is, each of its runs behind what waits of it, whatever
+// read has made of them. Behind that the detectors start anew.
+func (st *stream) pass(ctx context.Context, x filter.Exchange, c *modelcall.Chunk) error {
+	for _, r := range st.touched {
+		r.now, r.last = r.was, false
+		r.now.rest = append(r.store[:0], r.now.rest...)
+	}
+	texts := c.Texts()
+	defer texts.Drop()
+	for t := range texts.All() {
+		if !t.Piece {
+			continue
+		}
+		if r := st.run(t); r != nil {
+			if err := st.let(x, r, t); err != nil {
+				return err
+			}
+		}
+	}
+	return texts.Apply(ctx, x)
+}

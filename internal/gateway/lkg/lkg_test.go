@@ -256,6 +256,31 @@ func TestWriteNeedsTheLock(t *testing.T) {
 	}
 }
 
+// TestWriteFailed covers a write that never started: it raises
+// lkg_write_failed once, changes no file, and the next write that succeeds
+// lowers the reason.
+func TestWriteFailed(t *testing.T) {
+	r := newRig(t)
+	r.s.WriteFailed()
+	r.s.WriteFailed()
+	if !r.s.Failing() {
+		t.Error("Failing = false after WriteFailed")
+	}
+	if got := r.files(); len(got) != 0 {
+		t.Errorf("lkg/ holds %v after WriteFailed", got)
+	}
+	if err := r.s.Write(r.lock, rev("A"), true); err != nil {
+		t.Fatal(err)
+	}
+	if r.s.Failing() {
+		t.Error("Failing after a successful write")
+	}
+	want := []string{"lkg_write_failed/lkg=on", "lkg_write_failed/lkg=off"}
+	if got := r.status.calls(); !slices.Equal(got, want) {
+		t.Errorf("degraded calls %v, want %v", got, want)
+	}
+}
+
 func TestFailedWriteRaisesDegradedUntilSuccess(t *testing.T) {
 	r := newRig(t)
 	a, b := rev("A"), rev("B")

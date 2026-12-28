@@ -320,6 +320,65 @@ func TestConnSetExternal(t *testing.T) {
 	_ = r.conn.Close()
 }
 
+// TestConnTake takes the slots of a QUIC connection at once and refuses,
+// taking none, when fewer are free, and a Return wakes a waiting Accept.
+func TestConnTake(t *testing.T) {
+	if QUICSlots != 16 || DefaultConnections/QUICSlots != 1250 {
+		t.Fatalf("a QUIC connection takes %d slots, so %d fit", QUICSlots, DefaultConnections/QUICSlots)
+	}
+	c := NewConnLimiter(2*QUICSlots + 1)
+	for range 2 {
+		if !c.Take(QUICSlots) {
+			t.Fatal("Take refused below the ceiling")
+		}
+	}
+	if c.Open() != 2*QUICSlots {
+		t.Fatalf("Open = %d, want %d", c.Open(), 2*QUICSlots)
+	}
+	if c.Take(QUICSlots) {
+		t.Fatal("Take took slots past the ceiling")
+	}
+	if c.Open() != 2*QUICSlots {
+		t.Fatalf("Open after a refused Take = %d, want %d", c.Open(), 2*QUICSlots)
+	}
+
+	// One slot is left for one TCP connection; the next waits until a
+	// QUIC connection returns its slots.
+	inner := newFakeListener()
+	ln := c.Wrap(inner)
+	inner.queue(t)
+	first, err := ln.Accept()
+	if err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	inner.queue(t)
+	res := acceptAsync(ln)
+	waitFor(t, "Accept to wait at the ceiling", func() bool { return waiters(c) == 1 })
+	c.Return(QUICSlots)
+	r := <-res
+	if r.err != nil {
+		t.Fatalf("Accept after Return: %v", r.err)
+	}
+	if c.Open() != QUICSlots+2 {
+		t.Fatalf("Open = %d, want %d", c.Open(), QUICSlots+2)
+	}
+
+	// The ceiling a handover lowers holds for Take as well.
+	_, _ = first.Close(), r.conn.Close()
+	c.SetExternal(2)
+	if c.Take(QUICSlots) {
+		t.Fatal("Take took slots past the lowered ceiling")
+	}
+	c.SetExternal(1)
+	if !c.Take(QUICSlots) {
+		t.Fatal("Take refused at exactly the lowered ceiling")
+	}
+	c.Return(2 * QUICSlots)
+	if c.Open() != 0 {
+		t.Fatalf("Open = %d after every Return", c.Open())
+	}
+}
+
 // TestAdminCeiling is the admin listener's own ceiling.
 func TestAdminCeiling(t *testing.T) {
 	if AdminConnections != 256 || DefaultConnections != 20_000 {

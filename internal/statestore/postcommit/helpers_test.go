@@ -169,6 +169,8 @@ func idOf(w *statestore.Write) string {
 		return w.Refund.Name
 	case statestore.OpCacheInvalidate:
 		return "inv" + strconv.Itoa(int(w.Invalidate[0]))
+	case statestore.OpSemanticSet:
+		return string(w.Semantic.Entry.Completion)
 	default:
 		return w.Cache.Names
 	}
@@ -181,7 +183,7 @@ func refund(id string) *statestore.Write {
 
 // store returns a cache store write named id with an entry of n bytes.
 func store(id string, n int) *statestore.Write {
-	return &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: statestore.CacheStore{Names: id, Entry: make([]byte, n)}}
+	return &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: &statestore.CacheStore{Names: id, Entry: make([]byte, n)}}
 }
 
 // invalidation returns an invalidation whose digest starts with i.

@@ -4,12 +4,14 @@
 package composition
 
 import (
+	"context"
 	"errors"
 	"io"
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 )
 
 // errBodyClosed is returned by a read of a held body after Close.
@@ -20,9 +22,12 @@ var errBodyClosed = errors.New("composition: response body closed")
 // its own reservation. Close returns the reservation once; a read after it
 // fails. It is safe for concurrent use.
 type heldBody struct {
-	mu     sync.Mutex
-	data   []byte
-	off    int
+	mu   sync.Mutex
+	data []byte
+	off  int
+	// end is what follows data: nil for io.EOF, stream.ErrEnd for a body a
+	// Filter cut on purpose, which nothing may store.
+	end    error
 	acct   body.Account
 	buf    *body.Buffer
 	closed bool
@@ -36,6 +41,9 @@ func (b *heldBody) Read(p []byte) (int, error) {
 		return 0, errBodyClosed
 	}
 	if b.off >= len(b.data) {
+		if b.end != nil {
+			return 0, b.end
+		}
 		return 0, io.EOF
 	}
 	n := copy(p, b.data[b.off:])
@@ -88,3 +96,26 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 
 // Close closes the leg's body.
 func (b *limitedBody) Close() error { return b.rc.Close() }
+
+// Interrupt implements stream.Interrupter for a leg's body that does.
+func (b *limitedBody) Interrupt() {
+	if i, ok := b.rc.(stream.Interrupter); ok {
+		i.Interrupt()
+	}
+}
+
+// limitedSource is the Source of a final step, cut as limitedBody is where
+// its pieces pass the step's maxBodyBytes.
+type limitedSource struct {
+	stream.Source
+	left int64
+}
+
+// Next implements stream.Source.
+func (s *limitedSource) Next(ctx context.Context, h *stream.Half) (stream.Piece, error) {
+	p, err := s.Source.Next(ctx, h)
+	if s.left -= int64(len(p.Data)); err == nil && s.left < 0 {
+		return stream.Piece{}, errcode.Wrap(CodeAfterCommit, body.ErrTooLarge)
+	}
+	return p, err
+}

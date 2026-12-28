@@ -1,0 +1,56 @@
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: in-europe}
+spec:
+  dialect: mistral
+  region: eu
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_EU}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: in-europe-by-another-name}
+spec:
+  dialect: mistral
+  region: EU
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_EU_UPPER}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: nowhere}
+spec:
+  dialect: openai
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_NOWHERE}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata: {name: european}
+spec:
+  strategy: fallback
+  allowedRegions: [eu, eu-central-1]
+  candidates:
+    - {name: allowed, provider: in-europe, model: large}
+    - {name: other-letter-case, provider: in-europe-by-another-name, model: large}
+    - {name: no-region, provider: nowhere, model: gpt}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata: {name: many-regions}
+spec:
+  strategy: fallback
+  allowedRegions: [r1, r2, r3, r4, r5, r6, r7, r8, r9]
+  candidates: [{name: outside, provider: in-europe, model: large}]
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata: {name: no-region-allowed}
+spec:
+  strategy: fallback
+  allowedRegions: []
+  candidates: [{name: outside, provider: in-europe, model: large}]
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata: {name: unlimited}
+spec:
+  strategy: fallback
+  candidates: [{name: no-region, provider: nowhere, model: gpt}]

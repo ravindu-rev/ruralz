@@ -7,7 +7,7 @@
 //
 // For each resource, in order, after the converter registry's
 // RZ-CFG-025 warnings for a deprecated apiVersion or field of its
-// lifecycle table (CM Figure 3; the table is empty in M1), read from
+// lifecycle table (CM Figure 3), read from
 // the tree as authored (and never for content that re-enters as
 // ruralz.canonical.v1, tree.RoleCanonical: it names no apiVersion of
 // its own and holds the defaults an earlier run wrote, so the warnings
@@ -86,13 +86,14 @@
 // treats it as null, and Normalize reports it as one.
 //
 // Diagnostics are bounded by Options.MaxDiagnostics, the cap of the run,
-// 10,000 by default: each resource records at most the cap plus one in
-// tree order, and Run returns the first cap plus one of all of them in
-// diag.List.Sort order, the same for every worker count (and for every
-// input order, but for diagnostics that tie on the whole sort key). Stage
-// G never appends RZ-CFG-001 "too many diagnostics" itself: a result
-// longer than the cap tells the pipeline's diag.Collector, which appends
-// the run's one RZ-CFG-001, that the cap was reached. A diagnostic costs
+// 10,000 by default: each resource records at most the cap plus one errors
+// in tree order, and as many warnings, and Run returns the first cap plus
+// one of all of them, errors before warnings, in diag.List.Sort order, the
+// same for every worker count (and for every input order, but for
+// diagnostics that tie on the whole sort key). Stage G never appends
+// RZ-CFG-001 "too many diagnostics" itself: a result longer than the cap
+// tells the pipeline, which cuts the run's list to the cap (diag.List.Cut),
+// that the cap was passed. A diagnostic costs
 // the depth of its key-aware path, whatever the size of the list elements
 // on it: Normalize names each element once, by its key member or its RFC
 // 8785 text, for all the diagnostics below it, and the paths of a
@@ -172,9 +173,10 @@ type Options struct {
 	Converters *convert.Registry
 	// MaxDiagnostics is the cap of the run: the pipeline passes its
 	// Limits.MaxDiagnostics, or what earlier stages left of it. Each
-	// resource records at most MaxDiagnostics+1 diagnostics, and Run and
-	// Resource return at most MaxDiagnostics+1, so a diag.Collector of the
-	// same cap sees that it was reached and appends its one RZ-CFG-001.
+	// resource records, and Resource returns, at most MaxDiagnostics+1
+	// errors and as many warnings, and Run returns at most
+	// MaxDiagnostics+1 diagnostics, errors before warnings, so a list cut
+	// to the same cap (diag.List.Cut) shows that it was passed.
 	// Zero means DefaultMaxDiagnostics; a negative value is an error.
 	// Every positive value is valid: math.MaxInt, the usual way to say no
 	// cap, counts as math.MaxInt-1, so the cap plus one never overflows
@@ -266,6 +268,19 @@ func unregisteredType(hubIdx *schemaidx.Index, reg *registry.Registry) (string, 
 // HubIndex returns the schema index of the hub representation.
 func (s *Stage) HubIndex() *schemaidx.Index { return s.hub }
 
+// At returns s for a run that renders at levels, the schema level per
+// apiVersion (pipeline.Request.Levels): it converts the apiVersions that
+// levels names, and warns of the deprecations in force there
+// (convert.Registry.At). Nil levels bound nothing: At returns s itself.
+func (s *Stage) At(levels map[string]int) *Stage {
+	if levels == nil {
+		return s
+	}
+	out := *s
+	out.conv = s.conv.At(levels)
+	return &out
+}
+
 // Resource runs stage G on res, a resource that passed stage F: defaults
 // under its own apiVersion's schema, conversion to the hub, normalization
 // and typed decode. It rewrites res.Root in place and returns the
@@ -275,14 +290,15 @@ func (s *Stage) HubIndex() *schemaidx.Index { return s.hub }
 // and come in step order (the RZ-CFG-025 warnings of the converters'
 // lifecycle table, conversion, normalization, decode), each step's in
 // tree order (the decode's: the kind struct's, then the config's), at
-// most Options.MaxDiagnostics+1 of them (the rest are dropped, and the
-// resource still fails when one was an error).
+// most Options.MaxDiagnostics+1 errors and as many warnings (the rest are
+// dropped, and the resource still fails when one was an error).
 func (s *Stage) Resource(res *tree.Resource, files *tree.FileTable) (*hub.Resource, diag.List) {
 	return s.resource(res, files, s.newWork())
 }
 
-// resource is Resource on worker w: diagnostics draw on a budget of
-// w.keep, and it returns nil whenever res has an error, recorded or not.
+// resource is Resource on worker w: its errors and its warnings draw on a
+// budget of w.keep each, and it returns nil whenever res has an error,
+// recorded or not.
 func (s *Stage) resource(res *tree.Resource, files *tree.FileTable, w *work) (*hub.Resource, diag.List) {
 	w.begin()
 	if res == nil {
@@ -392,15 +408,15 @@ func (s *Stage) own(res *tree.Resource, files *tree.FileTable, ds diag.List, w *
 // nil when any resource failed.
 //
 // Every resource is processed, each recording at most
-// Options.MaxDiagnostics+1 diagnostics in tree order, and Run returns the
-// first MaxDiagnostics+1 of them all in diag.List.Sort order, ties broken
-// by input order. The result is therefore the same for every worker
-// count, and for every input order unless two diagnostics of different
-// resources tie on the whole sort key; one longer than MaxDiagnostics
-// means the cap was reached, which the pipeline's diag.Collector reports
-// as RZ-CFG-001. The diagnostics held at any time are at most
-// MaxDiagnostics+1 per worker (the resource it processes) and fewer than
-// twice that in the keeper; each has a message that quotes authored
+// Options.MaxDiagnostics+1 errors in tree order and as many warnings, and
+// Run returns the first MaxDiagnostics+1 of them all, errors before
+// warnings, in diag.List.Sort order, ties broken by input order. The result
+// is therefore the same for every worker count, and for every input order
+// unless two diagnostics of different resources tie on the whole sort key;
+// one longer than MaxDiagnostics means the cap was passed, which
+// diag.List.Cut reports as RZ-CFG-001. The diagnostics held at any time are
+// at most twice MaxDiagnostics+1 per worker (the resource it processes) and
+// fewer than that in the keeper; each has a message that quotes authored
 // values clipped to 64 code points and a path of one element per level,
 // which shares its member names and keys with the tree and its set
 // element texts with the other diagnostics below that element. No path is

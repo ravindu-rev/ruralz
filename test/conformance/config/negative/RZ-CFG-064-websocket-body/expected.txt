@@ -1,0 +1,1 @@
+ruralz.yaml:28:7 error RZ-CFG-064 Route/updates spec.policies[name=validate]: Policy "validate" (validation.json-schema) needs onRequestBody, which a session with websocket Upstream "updates" never has: its messages are chunks

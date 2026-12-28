@@ -40,6 +40,9 @@ func TestCheckVersion(t *testing.T) {
 		{Valkey9, map[string]string{"valkey_version": "10.0.0"}, true},
 		{Valkey9, map[string]string{"valkey_version": "9.0.0", "redis_version": "7.2.4"}, false},
 		{Valkey9, map[string]string{"redis_version": "9.0.1"}, false},
+		{Valkey9Search, map[string]string{"valkey_version": "9.1.5", "redis_version": "7.2.4"}, true},
+		{Valkey9SearchCluster, map[string]string{"valkey_version": "9.0.0"}, false},
+		{Valkey9SearchSentinel, map[string]string{"valkey_version": "8.1.4"}, false},
 		{Redis8, map[string]string{"redis_version": "8.0.0"}, true},
 		{Redis8Cluster, map[string]string{"redis_version": "8.4.6"}, true},
 		{Redis8, map[string]string{"redis_version": "7.4.2"}, false},
@@ -53,6 +56,60 @@ func TestCheckVersion(t *testing.T) {
 		}
 		if err != nil && !strings.Contains(err.Error(), "version") {
 			t.Errorf("checkVersion(%s): %v does not name the version", tc.k, err)
+		}
+	}
+}
+
+// TestOffersVectorSearch checks which kinds the suites of the Semantic
+// Cache want answers from: the images by what they are, a local
+// redis-server from Redis 8.4.6 on.
+func TestOffersVectorSearch(t *testing.T) {
+	for _, tc := range []struct {
+		k    Kind
+		info map[string]string
+		want bool
+	}{
+		{Redis8, nil, true},
+		{Redis8Cluster, nil, true},
+		{Redis8Sentinel, nil, true},
+		{Valkey9Search, nil, true},
+		{Valkey9SearchCluster, nil, true},
+		{Valkey9SearchSentinel, nil, true},
+		{Valkey9, nil, false},
+		{Valkey9Cluster, nil, false},
+		{Valkey9Sentinel, nil, false},
+		{Dragonfly, map[string]string{"redis_version": "9.0.0"}, false},
+		{Process, map[string]string{"redis_version": "7.0.15"}, false},
+		{Process, map[string]string{"redis_version": "8.4.5"}, false},
+		{Process, map[string]string{"redis_version": "8.4.6"}, true},
+		{ProcessCluster, map[string]string{"redis_version": "8.10.3"}, true},
+		{ProcessSentinel, map[string]string{"redis_version": "9.0.0"}, true},
+		{Process, map[string]string{"redis_version": "8.4.6", "valkey_version": "9.0.1"}, false},
+		{Process, nil, false},
+	} {
+		if got := offersVectorSearch(tc.k, tc.info); got != tc.want {
+			t.Errorf("offersVectorSearch(%s, %v) = %v, want %v", tc.k, tc.info, got, tc.want)
+		}
+	}
+}
+
+// TestCheckSearch checks that a server counts as one with valkey-search by
+// the module it has loaded, in its version, not by its image.
+func TestCheckSearch(t *testing.T) {
+	const others = "# Modules\r\nmodule:name=json,ver=99999,api=1,filters=0,usedby=[search],using=[],options=[]\r\n"
+	for _, tc := range []struct {
+		name, modules string
+		ok            bool
+	}{
+		{"1.2.1 beside another", others + "module:name=search,ver=66049,api=1,filters=0,usedby=[],using=[json],options=[]\r\n", true},
+		{"1.2.0", "module:name=search,ver=66048,api=1\r\n", true},
+		{"1.0.3", "module:name=search,ver=10003,api=1\r\n", false},
+		{"no version", "module:name=search,ver=,api=1\r\n", false},
+		{"another module", others, false},
+		{"none", "# Modules\r\n", false},
+	} {
+		if err := checkSearch(Valkey9Search, tc.modules); (err == nil) != tc.ok {
+			t.Errorf("%s: %v, want accepted: %v", tc.name, err, tc.ok)
 		}
 	}
 }

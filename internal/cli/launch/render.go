@@ -14,7 +14,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/render"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
@@ -58,7 +60,8 @@ type Request struct {
 }
 
 // Renderer renders one source into test renders in one Workspace, keeping
-// each listener's and the admin port's replacement across renders.
+// each listener's and the admin port's replacement across renders, and which
+// pinned files stand beside the test render.
 type Renderer struct {
 	p   *pipeline.Pipeline
 	ws  *Workspace
@@ -67,12 +70,24 @@ type Renderer struct {
 	// the admin port's, 0 until assigned.
 	ports map[string]int
 	admin int
+	// beside are the pinned files of the newest swapped test render.
+	beside besideFiles
+	// looked are the pinned files that the newest render looked for, once
+	// it was hasLooked.
+	looked    []loader.Looked
+	hasLooked bool
 }
 
 // NewRenderer returns the Renderer of req in ws over p.
 func NewRenderer(p *pipeline.Pipeline, ws *Workspace, req Request) *Renderer {
-	return &Renderer{p: p, ws: ws, req: req, ports: map[string]int{}}
+	return &Renderer{p: p, ws: ws, req: req, ports: map[string]int{}, beside: besideFiles{dir: ws.configDir()}}
 }
+
+// Looked returns the pinned files that the newest Render looked for, valid or
+// not, as it found them: one that changes, or appears, changes what a Render
+// gives. It reports false when that Render did not come to look for any, as
+// that of a source that cannot be read.
+func (r *Renderer) Looked() ([]loader.Looked, bool) { return r.looked, r.hasLooked }
 
 // Port is one port of a test render: as authored and as served.
 type Port struct {
@@ -88,6 +103,9 @@ type Listener struct {
 	Port
 	// Protocol is http or https.
 	Protocol string
+	// HTTP3 reports a listener with http3: ruralzd also binds its port for
+	// UDP.
+	HTTP3 bool
 }
 
 // URL returns the loopback URL ruralzd serves the listener on.
@@ -106,6 +124,8 @@ type Render struct {
 	// TestDigest is the digest of the test render, the Revision ruralzd
 	// reports; equal to Revision when nothing was rewritten.
 	TestDigest revision.Digest
+	// Bundle is the unmodified rendered Bundle, that of Revision.
+	Bundle *hub.Bundle
 	// Listeners are the Gateway's listeners in Bundle order.
 	Listeners []Listener
 	// Admin is the admin port.
@@ -121,6 +141,9 @@ type Render struct {
 
 	bytes   []byte
 	secrets []secretCopy
+	// pinned are the files that the test render pins, until Swap has copied
+	// them.
+	pinned []hub.PinnedFile
 }
 
 // Ports returns the rewritten ports, listeners first, then the admin port;
@@ -187,12 +210,17 @@ func (r *Renderer) Render(ctx context.Context) (*Render, error) {
 	} else {
 		req.Variables = r.req.Variables
 	}
+	r.looked, r.hasLooked = nil, false
 	res, err := r.p.Run(ctx, req)
 	if err != nil {
 		return nil, sourceError(r.req.Source, err)
 	}
+	r.looked, r.hasLooked = res.Looked, true
 	if res.Validated == nil {
 		return nil, &Failure{Diagnostics: res.Diagnostics}
+	}
+	if ds := misplaced(res); len(ds) > 0 {
+		return nil, &Failure{Diagnostics: ds}
 	}
 	var ov *overrides
 	if r.req.Overrides != "" {
@@ -200,7 +228,7 @@ func (r *Renderer) Render(ctx context.Context) (*Render, error) {
 			return nil, err
 		}
 	}
-	out := &Render{Revision: res.Validated.Revision.Digest, Diagnostics: res.Diagnostics}
+	out := &Render{Revision: res.Validated.Revision.Digest, Diagnostics: res.Diagnostics, pinned: res.Validated.PinnedPaths()}
 	rewrite, failed, err := r.rewrite(ctx, res, out, ov)
 	if err != nil {
 		return nil, err
@@ -222,7 +250,7 @@ func (r *Renderer) Render(ctx context.Context) (*Render, error) {
 	}
 	out.TestDigest = out.Revision
 	if rewrite {
-		if out.TestDigest, err = r.testDigest(ctx); err != nil {
+		if out.TestDigest, err = r.testDigest(ctx, res.Validated.PinnedFiles); err != nil {
 			return nil, err
 		}
 	}
@@ -230,14 +258,16 @@ func (r *Renderer) Render(ctx context.Context) (*Render, error) {
 		out.secrets = ov.copies()
 		out.Warnings = ov.unused()
 	}
+	out.Bundle = res.Validated.Bundle
 	return out, nil
 }
 
 // testDigest runs the staged test render through the pipeline, as ruralzd
 // loads it: one file, no Environment and no variable, since a rendered
-// Bundle holds no ${VAR} left to substitute.
-func (r *Renderer) testDigest(ctx context.Context) (revision.Digest, error) {
-	res, err := r.p.Run(ctx, pipeline.Request{Source: loader.Source{Path: r.ws.staged()}})
+// Bundle holds no ${VAR} left to substitute. files are the pinned files that
+// the render read, which Swap has yet to copy.
+func (r *Renderer) testDigest(ctx context.Context, files []hub.PinnedFile) (revision.Digest, error) {
+	res, err := r.p.Run(ctx, pipeline.Request{Source: loader.Source{Path: r.ws.staged(), Pinned: pinned.NewContents(files, pinnedMissing)}})
 	if err != nil {
 		return revision.Digest{}, command.NoResultf("check the test render: %w", err)
 	}
@@ -295,8 +325,7 @@ func (r *Renderer) rewrite(ctx context.Context, res *pipeline.Result, out *Rende
 				failed = append(failed, diag.Diagnostic{
 					Code: codeSecret, Severity: diag.SeverityError,
 					Location: res.Files.Location(ref.Pos), Resource: resource, Path: c.Path(),
-					Message: fmt.Sprintf("secretRef %s:%s has no entry in --secret-overrides %s; with overrides every file reference needs one",
-						provider, name, ov.file),
+					Message: ov.missing(provider, name),
 				})
 			}
 			return schemaidx.ErrSkipChildren
@@ -350,7 +379,10 @@ func (r *Renderer) rewriteGateway(ctx context.Context, gw *tree.Node, out *Rende
 				l.Set("port", tree.Pos{}, intNode(test))
 				changed = true
 			}
-			out.Listeners = append(out.Listeners, Listener{Port: Port{Name: name, Port: port, TestPort: test}, Protocol: protocol})
+			http3, set := l.Get("http3")
+			out.Listeners = append(out.Listeners, Listener{
+				Port: Port{Name: name, Port: port, TestPort: test}, Protocol: protocol, HTTP3: set && http3.Bool,
+			})
 		}
 	}
 	admin, ok := spec.Get("admin")
@@ -413,15 +445,20 @@ func (r *Renderer) freePort(ctx context.Context) (int, error) {
 }
 
 // Swap renames the staged test render of rend over the file ruralzd
-// watches, after copying its secret files into the private secret root,
-// so ruralzd finds them when it loads the render.
+// watches, after copying its secret files into the private secret root and
+// its pinned files beside that file, so ruralzd finds them when it loads the
+// render. rend then lets go of the pinned files.
 func (r *Renderer) Swap(rend *Render) error {
 	if err := copySecrets(rend.secrets); err != nil {
 		return err
 	}
+	if err := r.beside.place(rend.pinned); err != nil {
+		return noResult("copy the pinned files", err)
+	}
 	if err := writeAtomic(r.ws.Config(), rend.bytes); err != nil {
 		return noResult("swap the test render", err)
 	}
+	rend.pinned = nil
 	_ = os.Remove(r.ws.staged())
 	return nil
 }

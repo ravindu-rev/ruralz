@@ -1,0 +1,87 @@
+You are the assistant of a small bicycle shop. Answer the customer's question from the notes below, in at most five sentences, and say so when the notes do not cover it.
+
+Notes from the workshop, Tuesday
+
+The blue touring bike came back because the rear wheel rubbed against the frame whenever its owner climbed a hill. Two spokes on the drive side had lost their tension, so the rim moved by about three millimeters under load. I trued the wheel, replaced the worn brake pads and rode it around the block twice; it now runs quietly. The owner also asked whether a wider tire would fit. It would: the frame leaves room for 42 mm, but the fenders do not, and she rides to work in all weathers. I told her to keep the 37 mm tires and to come back in spring.
+
+A father wants to know when his daughter can move from the balance bike to one with pedals. There is no fixed age. Most children manage it once they can glide for ten seconds with both feet off the ground and look where they are going instead of at the front wheel. We keep three sizes for a test ride, and we take the old bike back at half its price if it is less than two years old.
+
+How we work
+
+Every repair starts with an inspection, because the noise that brought somebody to us is seldom the only thing that is wrong. We write down what we find, sort it into what has to be done now, what can wait until autumn and what is only a matter of taste, and we call before we spend more than the customer expected. Nobody pays for a surprise. If a part is worn but safe, we say how long it will probably last, and we let the customer decide.
+
+Prices are for labor; parts come on top, at the price on the shelf. A flat tire takes a quarter of an hour, a full service about two hours, and a wheel that we build from scratch takes most of an afternoon. When we are late, the next inspection is free. Electric bikes are welcome, but we do not open batteries: a swollen or damaged battery goes back to its maker in a metal box, and we would rather lose a sale than send someone home with one.
+
+Customer: "Hi! I bought a used racing bike online, and the seller says it's 'like new'. When I shift to the smallest gear, the chain sometimes falls off towards the wheel. Is that dangerous? How much would you charge to fix it, and could I wait for it on Saturday morning?"
+
+Here is what our booking service returns for Saturday:
+
+```json
+{
+  "date": "2026-05-16",
+  "slots": [
+    {"start": "09:00", "minutes": 30, "mechanic": "Ines", "free": true},
+    {"start": "09:30", "minutes": 60, "mechanic": "Tomasz", "free": false},
+    {"start": "10:30", "minutes": 30, "mechanic": "Ines", "free": true}
+  ],
+  "prices": {"derailleur_adjustment": 25.0, "chain": 38.5, "inspection": null}
+}
+```
+
+And this is the function that picks the first free slot. Please check that it handles an empty list:
+
+```go
+// firstFree returns the earliest free slot that is long enough, and false
+// when there is none.
+func firstFree(slots []Slot, need time.Duration) (Slot, bool) {
+	best, found := Slot{}, false
+	for _, s := range slots {
+		if !s.Free || s.Length < need {
+			continue
+		}
+		if !found || s.Start.Before(best.Start) {
+			best, found = s, true
+		}
+	}
+	return best, found
+}
+```
+
+```python
+def total(items, discount=0.0):
+    """Return the price of a repair, rounded to cents."""
+    subtotal = sum(price * count for price, count in items)
+    return round(subtotal * (1 - discount), 2)
+
+assert total([(25.0, 1), (4.75, 2)], discount=0.1) == 31.05
+```
+
+```sql
+SELECT mechanic, COUNT(*) AS repairs, AVG(minutes) AS average_minutes
+FROM jobs
+WHERE finished_at >= '2026-05-01' AND status IN ('done', 'collected')
+GROUP BY mechanic
+ORDER BY repairs DESC, mechanic
+LIMIT 10;
+```
+
+| Part            | In stock | Price  |
+|-----------------|---------:|-------:|
+| Chain, 9 speed  |       14 |  €21.90 |
+| Brake pads      |        6 |  €12.50 |
+| Inner tube, 28" |       53 |   €6.20 |
+
+Many of our customers write in other languages. Answer each of them in the language they used:
+
+- Guten Tag, ich möchte mein Fahrrad vor dem Sommerurlaub überprüfen lassen. Die Vorderbremse quietscht, und beim Schalten springt die Kette. Wie lange dauert so etwas ungefähr, und muss ich vorher einen Termin vereinbaren?
+- Hola, ayer dejé la bicicleta de mi hermano en el taller y olvidé preguntar si también podían cambiar las luces. ¿Me avisan cuando esté lista? Gracias por todo.
+- Bonjour, le vélo que vous avez réparé la semaine dernière roule très bien, mais la selle descend un peu à chaque trajet. Faut-il simplement resserrer la vis ?
+- Olá! Vocês alugam bicicletas para o fim de semana? Somos quatro adultos e duas crianças, e queremos seguir o rio até à praia.
+- Здравствуйте! Подскажите, пожалуйста, есть ли у вас зимние шины с шипами и сколько стоит их установка?
+- こんにちは。通勤用の自転車を探しています。駅まで片道五キロで、坂が多いです。電動アシスト付きのモデルを試乗できますか。
+- 你好，我的自行车后胎总是漏气，已经换过两次内胎了。请问可能是什么原因？周六上午可以送过来检查吗？
+- 안녕하세요. 아이 자전거의 보조 바퀴를 떼고 싶은데, 매장에서 도와주실 수 있나요?
+- नमस्ते, क्या आप पुरानी साइकिल की मरम्मत करते हैं? इसके ब्रेक ठीक से काम नहीं करते और पहिया थोड़ा टेढ़ा है।
+- مرحبًا، هل يمكنني شراء خوذة وقفل من متجركم، وهل تفتحون يوم الأحد؟
+
+Finally, write a friendly reminder for everyone who has not collected their bike yet. Mention that we close at 6 p.m. on weekdays and at 1 p.m. on Saturdays, that we store a finished bike for four weeks without charge, and that they can reply to this message if somebody else will pick it up.

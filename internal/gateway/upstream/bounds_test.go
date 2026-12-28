@@ -249,7 +249,9 @@ func poolOf(t *testing.T, f *fixture, s *Set, identity string) *pool {
 	if !ok {
 		t.Fatalf("no Endpoint %s", identity)
 	}
-	return u.rt.poolFor(st, u.tls)
+	p := u.rt.poolFor(st, u.tls)
+	p.done()
+	return p
 }
 
 // TestPoolPingTimeout checks healthCheck.pingTimeout: a pool's HTTP/2
@@ -272,7 +274,7 @@ func TestPoolPingTimeout(t *testing.T) {
 				u.Spec.HealthCheck = &v1alpha1.HealthCheck{PingTimeout: tc.ping}
 			}
 			p := poolOf(t, f, f.compile(nil, Config{Upstream: u}), "10.0.0.1:80")
-			if h := p.tr.HTTP2; h == nil || h.PingTimeout != tc.want || h.SendPingTimeout != health.PingAfter || health.PingAfter != time.Second {
+			if h := p.tr.(*http.Transport).HTTP2; h == nil || h.PingTimeout != tc.want || h.SendPingTimeout != health.PingAfter || health.PingAfter != time.Second {
 				t.Fatalf("HTTP2Config = %+v, want a ping after 1 s of silence and a %v ping timeout", h, tc.want)
 			}
 		})
@@ -322,8 +324,8 @@ func TestPoolBoundsInPoolKey(t *testing.T) {
 			if (pb != pa) != tc.new {
 				t.Fatalf("new pool = %v, want %v", pb != pa, tc.new)
 			}
-			if pb.entry.conn != tc.want || pb.tr.HTTP2.PingTimeout != tc.want.ping {
-				t.Errorf("pool bounds = %+v, ping timeout %v; want %+v", pb.entry.conn, pb.tr.HTTP2.PingTimeout, tc.want)
+			if pb.entry.conn != tc.want || pb.tr.(*http.Transport).HTTP2.PingTimeout != tc.want.ping {
+				t.Errorf("pool bounds = %+v, ping timeout %v; want %+v", pb.entry.conn, pb.tr.(*http.Transport).HTTP2.PingTimeout, tc.want)
 			}
 		})
 	}

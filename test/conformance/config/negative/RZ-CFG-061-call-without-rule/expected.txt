@@ -1,0 +1,1 @@
+ruralz.yaml:33:5 error RZ-CFG-061 Route/count-orders spec.upstreams: no method that the Route matches has an HTTP request, such as "shop.orders.v1.OrderService.CountOrders", which has no google.api.http rule that says a whole path (descriptors pinned in ruralz.yaml:21:7)

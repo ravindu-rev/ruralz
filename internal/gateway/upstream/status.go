@@ -15,7 +15,7 @@ import (
 // sets, health, ejections and breaker states; docs/architecture/03-data-plane.md
 // "Admin endpoints").
 type Status struct {
-	// Name is the Upstream's metadata.name.
+	// Name is the Upstream's metadata.name, or Config.Runtime.
 	Name string
 	// Live reports that a live snapshot holds the runtime: an activated
 	// Set not yet closed. A runtime only a Set being compiled or never

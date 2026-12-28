@@ -36,12 +36,17 @@ func checked() []v1alpha1.PolicyType {
 		v1alpha1.PolicyTypeAuthzGeoIP,
 		v1alpha1.PolicyTypeRateLimit,
 		v1alpha1.PolicyTypeValidationJSONSchema,
+		v1alpha1.PolicyTypeValidationGraphQL,
 		v1alpha1.PolicyTypeCORS,
 		v1alpha1.PolicyTypeHeaders,
 		v1alpha1.PolicyTypeTransformRequest,
 		v1alpha1.PolicyTypeTransformResponse,
 		v1alpha1.PolicyTypeAuthUpstreamOAuth2,
 		v1alpha1.PolicyTypeAuthUpstreamSigV4,
+		v1alpha1.PolicyTypeAITokenBudget,
+		v1alpha1.PolicyTypeAISemanticCache,
+		v1alpha1.PolicyTypeAIGuardrail,
+		v1alpha1.PolicyTypeAIMCP,
 	}
 }
 
@@ -104,7 +109,7 @@ func policy(typ v1alpha1.PolicyType, cfg any) *hub.Resource {
 func TestTableWiresEachType(t *testing.T) {
 	str := func(s string) *string { return &s }
 	yes := true
-	zero := v1alpha1.Duration(0)
+	zero, none := v1alpha1.Duration(0), int32(0)
 	bad := map[v1alpha1.PolicyType]struct {
 		cfg  any
 		code string
@@ -125,6 +130,7 @@ func TestTableWiresEachType(t *testing.T) {
 			{Requests: 10, Window: v1alpha1.Duration(1500 * time.Microsecond)},
 		}}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeValidationJSONSchema: {&v1alpha1.ValidationJSONSchemaConfig{Schema: v1alpha1.JSONSchemaDocument(`{"type":"nope"}`)}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeValidationGraphQL:    {&v1alpha1.ValidationGraphQLConfig{MaxDepth: &none}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeCORS:                 {&v1alpha1.CORSConfig{AllowOrigins: []string{"*"}, AllowCredentials: &yes}, "RZ-CFG-005"},
 		v1alpha1.PolicyTypeHeaders: {&v1alpha1.HeadersConfig{Request: &v1alpha1.HeaderRequestOps{
 			Remove: []string{"bad name"},
@@ -141,6 +147,10 @@ func TestTableWiresEachType(t *testing.T) {
 		v1alpha1.PolicyTypeAuthUpstreamSigV4: {&v1alpha1.AuthUpstreamSigV4Config{
 			Region: "us-east-1.example", Service: "s3", Credentials: v1alpha1.SigV4CredentialsInstanceMetadata,
 		}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAITokenBudget:   {&v1alpha1.AITokenBudgetConfig{Limits: []v1alpha1.TokenBudgetLimit{{Window: &zero}}}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAISemanticCache: {&v1alpha1.AISemanticCacheConfig{Embedding: v1alpha1.SemanticEmbedding{Timeout: &zero}}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAIGuardrail:     {&v1alpha1.AIGuardrailConfig{Detectors: []v1alpha1.GuardrailDetector{{Name: "card", Pattern: "("}}}, "RZ-CFG-005"},
+		v1alpha1.PolicyTypeAIMCP:           {&v1alpha1.AIMCPConfig{AllowOrigins: []string{"shop.example"}}, "RZ-CFG-005"},
 	}
 	tab := Table()
 	for typ, c := range tab {

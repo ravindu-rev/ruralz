@@ -1,0 +1,296 @@
+# subgraph books at /graphql, line 43
+root Query: book books search version
+root Mutation: addBook
+root Book: isbn title place weight size author
+root Person: id | external name
+child Item: isbn title
+child Place: hall shelf
+child Size: height width
+child Hit
+key Book { isbn }
+key Book { place { hall shelf } }
+key Person { id } source only
+provides Book.author { name }
+entities Book
+type Query {
+  book(isbn: ID!): Book
+  books(take: Int = 10, by: Order): [Book!]!
+  search(text: String!): [Hit!]!
+  version: String!
+}
+type Mutation {
+  addBook(book: NewBook!): Book
+}
+interface Item {
+  isbn: ID!
+  title: String!
+}
+type Book implements Item & Hit {
+  isbn: ID!
+  title: String!
+  place: Place!
+  weight: Int
+  size: Size
+  author: Person
+}
+type Place {
+  hall: String!
+  shelf: Int!
+}
+type Size {
+  height: Int
+  width: Int
+}
+type Person implements Hit {
+  id: ID!
+  name: String
+}
+interface Hit
+enum Order {
+  NEWEST
+  TITLE
+  STAFF
+}
+enum Wear {
+  NEW
+}
+input NewBook {
+  isbn: ID!
+  title: String!
+  tags: [String!] = []
+}
+"Asks a subgraph to answer from its cache."
+directive @cached(maxAge: Int = 60) on FIELD
+
+# subgraph loans at /v1/graph, line 44
+root Query: overdue version
+root Mutation: lend
+root Subscription: lent
+root Book: isbn postage loans rating wear | external weight size
+root Loan: id book borrower due
+root Person: id loans
+child Size: height
+key Book { isbn }
+key Loan { id }
+key Person { id }
+requires Book.postage { size { height } weight }
+entities Book Loan Person
+type Query {
+  overdue: [Loan!]!
+  version: String!
+}
+type Mutation {
+  lend(isbn: ID!, to: ID!): Loan
+}
+type Subscription {
+  lent: Loan!
+}
+type Book {
+  isbn: ID!
+  weight: Int
+  size: Size
+  postage(express: Boolean = false): Int
+  loans(open: Boolean): [Loan!]!
+  rating: Float
+  wear: Wear
+}
+type Size {
+  height: Int
+}
+type Loan {
+  id: ID!
+  book: Book!
+  borrower: Person!
+  due: Date
+}
+type Person {
+  id: ID!
+  loans: [Loan!]!
+}
+enum Wear {
+  NEW
+  USED
+  LOST
+}
+scalar Date
+"Asks a subgraph to answer from its cache."
+directive @cached(maxAge: Int = 60) on FIELD
+
+# subgraph people at /graphql, line 45
+root Query: me version audit
+root Person: id name email phone
+key Person { id }
+entities Person
+type Query {
+  me: Person
+  version: String!
+  audit: String
+}
+type Person {
+  id: ID!
+  name: String
+  email: String
+  phone: String
+}
+"Asks a subgraph to answer from its cache."
+directive @cached(maxAge: Int = 60) on FIELD
+
+# definition
+schema {
+  query: Query
+  mutation: Mutation
+  subscription: Subscription
+}
+type Query {
+  book(isbn: ID!): Book
+  books(take: Int = 10, by: Order): [Book!]!
+  search(text: String!): [Hit!]!
+  overdue: [Loan!]!
+  me: Person
+  version: String!
+  audit: String
+}
+type Mutation {
+  addBook(book: NewBook!): Book
+  lend(isbn: ID!, to: ID!): Loan
+}
+type Subscription {
+  lent: Loan!
+}
+interface Item {
+  isbn: ID!
+  title: String!
+}
+type Book implements Item & Hit {
+  isbn: ID!
+  title: String!
+  place: Place!
+  weight: Int
+  size: Size
+  author: Person
+  postage(express: Boolean = false): Int
+  loans(open: Boolean): [Loan!]!
+  rating: Float
+  wear: Wear
+}
+type Place {
+  hall: String!
+  shelf: Int!
+}
+type Size {
+  height: Int
+  width: Int
+}
+type Loan {
+  id: ID!
+  book: Book!
+  borrower: Person!
+  due: Date
+}
+type Person implements Hit {
+  id: ID!
+  name: String
+  email: String
+  phone: String
+  loans: [Loan!]!
+}
+interface Hit
+enum Order {
+  NEWEST
+  TITLE
+  STAFF @inaccessible
+}
+enum Wear {
+  NEW
+  USED
+  LOST @inaccessible
+}
+input NewBook {
+  isbn: ID!
+  title: String!
+  tags: [String!] = []
+}
+scalar Date
+"Asks a subgraph to answer from its cache."
+directive @cached(maxAge: Int = 60) on FIELD
+directive @inaccessible on OBJECT | ENUM_VALUE
+
+# clients
+"A library: its books, who borrows them, and the members."
+schema {
+  query: Query
+  mutation: Mutation
+  subscription: Subscription
+}
+type Query {
+  book(isbn: ID!): Book
+  "The newest books first."
+  books(take: Int = 10, by: Order): [Book!]!
+  search(text: String!): [Hit!]!
+  overdue: [Loan!]!
+  me: Person
+  version: String!
+}
+type Mutation {
+  addBook(book: NewBook!): Book
+  lend(isbn: ID!, to: ID!): Loan
+}
+type Subscription {
+  lent: Loan!
+}
+"Something on a shelf."
+interface Item {
+  isbn: ID!
+  title: String!
+}
+type Book implements Item {
+  isbn: ID!
+  title: String!
+  place: Place!
+  weight: Int
+  size: Size
+  author: Person
+  postage(express: Boolean = false): Int
+  loans(open: Boolean): [Loan!]!
+  rating: Float
+  wear: Wear
+}
+type Place {
+  hall: String!
+  shelf: Int!
+}
+type Size {
+  height: Int
+  width: Int
+}
+type Loan {
+  id: ID!
+  book: Book!
+  borrower: Person!
+  due: Date
+}
+type Person {
+  id: ID!
+  name: String
+  email: String
+  loans: [Loan!]!
+}
+union Hit = Book | Person
+enum Order {
+  NEWEST
+  TITLE
+}
+"How worn a book is."
+enum Wear {
+  NEW
+  USED
+}
+input NewBook {
+  isbn: ID!
+  title: String!
+  tags: [String!] = []
+}
+scalar Date @specifiedBy(url: "https://dates.example/iso")
+"Asks a subgraph to answer from its cache."
+directive @cached(maxAge: Int = 60) on FIELD
+

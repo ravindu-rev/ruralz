@@ -10,6 +10,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // Execute runs one invocation of program (the binary name, "ruralz") over
@@ -69,7 +71,7 @@ func writeHelp(sio IO, err error) int {
 // run executes one resolved command.
 func (t *table) run(ctx context.Context, sio IO, s *Spec, rest []string) int {
 	path := t.program + " " + s.Name()
-	if s.Planned != "" {
+	if !s.Planned.IsZero() {
 		return plannedFailure(path, s.Planned).print(sio.Stderr)
 	}
 	cmd := s.New()
@@ -277,9 +279,10 @@ func (f *failure) print(w io.Writer) int {
 	return ExitNoResult
 }
 
-// plannedFailure is the message for a Planned command, one not built yet.
-func plannedFailure(path, milestone string) *failure {
-	return &failure{msg: fmt.Sprintf("%s is Planned (%s) and not in this build", path, milestone)}
+// plannedFailure is the message for a Planned command, one this build does
+// not serve.
+func plannedFailure(path string, i milestone.Item) *failure {
+	return &failure{msg: fmt.Sprintf("%s is %s and not in this build", path, i.Tag())}
 }
 
 // table indexes a command table for dispatch, help and completion.
@@ -300,26 +303,26 @@ type noun struct {
 func (n *noun) built() []*Spec {
 	out := make([]*Spec, 0, len(n.verbs))
 	for _, v := range n.verbs {
-		if v.Planned == "" {
+		if v.Planned.IsZero() {
 			out = append(out, v)
 		}
 	}
 	return out
 }
 
-// planned returns the earliest milestone of a noun without runnable
-// verbs, or "" when some verb is built.
-func (n *noun) planned() string {
-	m := ""
+// planned returns the first item to deliver a verb of a noun without
+// runnable ones, or the zero Item when some verb runs.
+func (n *noun) planned() milestone.Item {
+	var first milestone.Item
 	for _, v := range n.verbs {
-		if v.Planned == "" {
-			return ""
+		if v.Planned.IsZero() {
+			return milestone.Item{}
 		}
-		if m == "" || v.Planned < m {
-			m = v.Planned
+		if first.IsZero() || milestone.Compare(v.Planned, first) < 0 {
+			first = v.Planned
 		}
 	}
-	return m
+	return first
 }
 
 func (n *noun) verb(name string) *Spec {
@@ -398,7 +401,7 @@ func (t *table) resolve(args []string) (target, *failure) {
 		}
 		return target{}, &failure{prefix: t.program, usage: true, msg: msg}
 	}
-	if m := n.planned(); m != "" {
+	if m := n.planned(); !m.IsZero() {
 		if len(args) > 1 {
 			if v := n.verb(args[1]); v != nil {
 				return target{spec: v, rest: args[2:]}, nil
@@ -423,12 +426,12 @@ func (t *table) resolve(args []string) (target, *failure) {
 func (t *table) topWords() []string {
 	out := make([]string, 0, len(t.tops)+len(t.nouns))
 	for name, s := range t.tops {
-		if s.Planned == "" {
+		if s.Planned.IsZero() {
 			out = append(out, name)
 		}
 	}
 	for name, n := range t.nouns {
-		if n.planned() == "" {
+		if n.planned().IsZero() {
 			out = append(out, name)
 		}
 	}
@@ -466,7 +469,7 @@ func (t *table) help(sio IO, args []string) int {
 		return writeHelp(sio, t.writeNounHelp(sio.Stdout, tg.noun))
 	}
 	s := tg.spec
-	if s.Planned != "" {
+	if !s.Planned.IsZero() {
 		return plannedFailure(t.program+" "+s.Name(), s.Planned).print(sio.Stderr)
 	}
 	return writeHelp(sio, t.writeCommandHelp(sio.Stdout, s, FlagSpecsOf(*s)))

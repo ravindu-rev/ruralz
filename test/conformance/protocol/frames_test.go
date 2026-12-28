@@ -152,7 +152,7 @@ func caseStreamLimit(t *testing.T, g *gateway, p proto) {
 	ids := make([]uint32, h2MaxStreams)
 	for i := range ids {
 		ids[i] = c.newStream()
-		if err := c.writeHeaders(ids[i], req.h2Fields(p, g.addr(p)), true); err != nil {
+		if err := c.writeHeaders(ids[i], req.fieldList(p, g.addr(p)), true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -162,7 +162,7 @@ func caseStreamLimit(t *testing.T, g *gateway, p proto) {
 		t.Fatal(err)
 	}
 	extra := c.newStream()
-	if err := c.writeHeaders(extra, req.h2Fields(p, g.addr(p)), true); err != nil {
+	if err := c.writeHeaders(extra, req.fieldList(p, g.addr(p)), true); err != nil {
 		t.Fatal(err)
 	}
 	ev, ok := c.waitEvent(guard(t, exchangeGuard), func(e h2Event) bool { return e.StreamID == extra || e.Type == http2.FrameGoAway })
@@ -193,7 +193,7 @@ func caseReceiveBuffers(t *testing.T, g *gateway, p proto) {
 		c := g.dialH2(t, p)
 		defer c.close()
 		id := c.newStream()
-		fields := request{Method: http.MethodPost, Target: "/blackhole/" + bOK}.h2Fields(p, g.addr(p))
+		fields := request{Method: http.MethodPost, Target: "/blackhole/" + bOK}.fieldList(p, g.addr(p))
 		if err := c.writeHeaders(id, fields, false); err != nil {
 			t.Fatal(err)
 		}
@@ -209,7 +209,7 @@ func caseReceiveBuffers(t *testing.T, g *gateway, p proto) {
 	t.Run("connection", func(t *testing.T) {
 		c := g.dialH2(t, p)
 		defer c.close()
-		fields := request{Method: http.MethodPost, Target: "/blackhole/" + bOK}.h2Fields(p, g.addr(p))
+		fields := request{Method: http.MethodPost, Target: "/blackhole/" + bOK}.fieldList(p, g.addr(p))
 		var ids []uint32
 		for range h2ConnWindow / h2StreamWindow {
 			id := c.newStream()
@@ -255,7 +255,7 @@ func caseFrameSize(t *testing.T, g *gateway, p proto) {
 	defer c.close()
 	id := c.newStream()
 	oid := g.origin.newCase()
-	fields := request{Method: http.MethodPost, Target: upH1.path(bOK), Header: withCase(oid)}.h2Fields(p, g.addr(p))
+	fields := request{Method: http.MethodPost, Target: upH1.path(bOK), Header: withCase(oid)}.fieldList(p, g.addr(p))
 	if err := c.writeHeaders(id, fields, false); err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +312,7 @@ func caseContinuationFlood(t *testing.T, g *gateway, p proto) {
 	c := g.dialH2(t, p)
 	defer c.close()
 	id := c.newStream()
-	start := request{Target: upH1.path(bOK)}.h2Fields(p, g.addr(p))
+	start := request{Target: upH1.path(bOK)}.fieldList(p, g.addr(p))
 	if err := c.writeFrames(func(fr *http2.Framer) error {
 		return fr.WriteHeaders(http2.HeadersFrameParam{StreamID: id, BlockFragment: c.encode(start), EndStream: true})
 	}); err != nil {
@@ -353,7 +353,7 @@ func caseRapidReset(t *testing.T, g *gateway, p proto) {
 	c := g.dialH2(t, p)
 	defer c.close()
 	id := g.origin.newCase()
-	fields := request{Target: upH1.path(bHold), Header: withCase(id)}.h2Fields(p, g.addr(p))
+	fields := request{Target: upH1.path(bHold), Header: withCase(id)}.fieldList(p, g.addr(p))
 	started, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)

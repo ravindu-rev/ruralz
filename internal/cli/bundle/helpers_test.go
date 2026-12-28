@@ -48,7 +48,7 @@ func newTestPipeline(o pipeline.Options) (*pipeline.Pipeline, error) {
 		return nil, err
 	}
 	o.Checks, o.Engines, o.CEL, o.Now = checks.Table(), checks.Engines(), c, clocktest.New(epoch()).Now
-	o.ConfigSchemas = checks.ConfigSchemas()
+	o.ConfigSchemas, o.Pinned, o.GRPCMethods = checks.ConfigSchemas(), checks.Pinned(), checks.GRPCMethods()
 	return pipeline.New(o)
 }
 
@@ -257,7 +257,13 @@ func envFile(t *testing.T) string {
 // unless the run is clean.
 func build(t *testing.T, dir, envs, env string) revision.Revision {
 	t.Helper()
-	p, err := sharedPipeline()
+	return buildWith(t, sharedPipeline, dir, envs, env)
+}
+
+// buildWith is build on the pipeline that with returns.
+func buildWith(t *testing.T, with func() (*pipeline.Pipeline, error), dir, envs, env string) revision.Revision {
+	t.Helper()
+	p, err := with()
 	if err != nil {
 		t.Fatal(err)
 	}

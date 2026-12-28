@@ -1,0 +1,26 @@
+[
+  {
+    "code": "RZ-CFG-061",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 33,
+    "column": 5,
+    "resource": {
+      "kind": "Route",
+      "name": "order-events"
+    },
+    "path": [
+      "spec",
+      "upstreams"
+    ],
+    "message": "the google.api.http rules that take the requests of the Route are those of methods that stream, such as \"shop.orders.v1.OrderService.WatchOrder\"",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 21,
+        "column": 7,
+        "message": "descriptors pinned in"
+      }
+    ]
+  }
+]

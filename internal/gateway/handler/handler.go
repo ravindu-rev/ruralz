@@ -18,8 +18,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/protocol"
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -101,6 +103,11 @@ type Deps struct {
 	// Mirrors runs the mirror legs of the Routes with mirrors; nil mirrors
 	// nothing.
 	Mirrors *mirror.Runner
+	// Streams is the Node's Registry of open streams and sessions, which asks
+	// them to go away when their snapshot retires (retire.Config.OnClosing)
+	// and when the Node drains (drain.Config.GoAway); nil makes one nobody
+	// else reaches.
+	Streams *stream.Registry
 	// Clock times requests: the request start every Phase and CEL now
 	// see, the Route deadline the Upstream layer checks and the timer that
 	// ends it, durations and the Date field. ruralzd passes the process
@@ -139,14 +146,18 @@ type Handler struct {
 	wall   clock.Clock // dates the socket deadlines
 	log    *slog.Logger
 	connOf func(ctx context.Context) Conn
+	// streams holds the open streams and sessions.
+	streams *stream.Registry
 
 	states sync.Pool // *state
 	view   atomic.Pointer[snapView]
 	date   dateCache
 	noop   noopHandles
-	// statuses is the registered status of each code with a single one
+	// statuses is the status of a response with each registered code
 	// (statusTable), read-only after New.
 	statuses map[string]int
+	// calls writes the refusals of calls that no Server answers.
+	calls *protocol.Errors
 }
 
 // New returns the Handler over d.
@@ -168,7 +179,7 @@ func New(d Deps) (*Handler, error) {
 	h := &Handler{
 		snaps: d.Snapshots, units: d.Units, pre: d.PreRouting, pool: d.Exchanges, exec: d.Executor,
 		tracer: d.Tracer, alog: d.AccessLog, node: d.Node, tap: d.Tap, mirror: d.Mirrors, clk: d.Clock, wall: d.Wall, log: d.Logger, connOf: d.Conn,
-		statuses: statusTable(),
+		statuses: statusTable(), calls: protocol.NewErrors(),
 	}
 	if h.clk == nil {
 		h.clk = clock.Real()
@@ -181,6 +192,9 @@ func New(d Deps) (*Handler, error) {
 	}
 	if h.connOf == nil {
 		h.connOf = connFrom
+	}
+	if h.streams = d.Streams; h.streams == nil {
+		h.streams = stream.NewRegistry(h.clk, nil)
 	}
 	h.noop.init()
 	if h.node == nil {
@@ -249,7 +263,11 @@ func (h *Handler) countBare(r *http.Request, conn Conn, code string) {
 			lm = m
 		}
 	}
-	lm.Requests.Inc(s, protoIndex(r), status, emit.OriginOf(code, false))
+	proto := protoIndex(r)
+	if _, ok := protocol.Sure(r); ok {
+		proto = emit.ProtoGRPC
+	}
+	lm.Requests.Inc(s, proto, status, emit.OriginOf(code, false))
 	h.node.NodeResponses.Inc(s, code)
 	if snap := h.snaps.Active(); snap != nil && snap.Metrics != nil {
 		if rm := snap.Metrics.Route(unmatchedRoute); rm != nil {

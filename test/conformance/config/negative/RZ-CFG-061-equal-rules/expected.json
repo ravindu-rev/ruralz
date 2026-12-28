@@ -1,0 +1,27 @@
+[
+  {
+    "code": "RZ-CFG-061",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 33,
+    "column": 5,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "upstreams"
+    ],
+    "message": "the google.api.http rule of method \"shop.orders.v1.OrderService.FindOrder\" has the path template \"/v1/orders/{reference}\" for GET, which matches the same paths as \"/v1/orders/{order_id}\" in the google.api.http rule of method \"shop.orders.v1.OrderService.GetOrder\"",
+    "hint": "give each method a path of its own, or pin a descriptor set without one of them",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 21,
+        "column": 7,
+        "message": "descriptors pinned in"
+      }
+    ]
+  }
+]

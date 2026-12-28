@@ -8,7 +8,8 @@
 // github.com/aws/aws-sdk-go-v2, which depguard confines to this package
 // (docs/engineering/01-tech-stack-and-libraries.md "Library catalog"). It
 // is Filter class upstream-auth, Upstream scope only, Phase
-// onUpstreamRequest, failureMode closed only.
+// onUpstreamRequest, failureMode closed only. The credentials.sigv4 of a
+// bedrock AIProvider signs through the package too (Sources.Signer).
 //
 // # Signing at the transport-time hook
 //
@@ -67,8 +68,8 @@
 //     Upstreams the Policy signs for. Both secrets are read from the
 //     Revision's secret table on every request, trimmed of surrounding
 //     white space, as a key file ends with a newline, so a rotated value
-//     signs from the next request on; one the table does not hold at Build
-//     is RZ-CFG-026.
+//     signs from the next request on, under the same access key ID too
+//     (signers); one the table does not hold at Build is RZ-CFG-026.
 //   - web-identity: keyless. The Node reads the projected token from
 //     config.webIdentityTokenFile (DefaultWebIdentityTokenFile when
 //     absent) anew on every fetch, at most MaxResponseBytes, trimmed of
@@ -110,4 +111,15 @@
 // 401 before any byte reaches the Upstream. Credentials never reach a log,
 // an error, a metric or a span: Credentials holds its secrets as
 // secret.Value, and errors carry fixed text.
+//
+// # AIProviders
+//
+// An AIProvider of dialect bedrock may hold credentials.sigv4, whose source
+// is one of the credential sources above with the same fields
+// (docs/architecture/06-ai-llm-gateway.md "Credentials and trust
+// boundaries"). Sources.Signer gives it a Signer, which signs each attempt
+// as the Filter does, for the service bedrock and the Region of the field,
+// always over the body. Its keyless credentials have a registry entry of
+// the AIProvider's own, and a failure is an error with RZ-AUTH-020 instead
+// of a Result: it fails the attempt, not the request.
 package upstreamsigv4

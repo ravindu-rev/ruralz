@@ -6,9 +6,9 @@
 // tests"): under the integration build tag, in the PR pipeline's
 // integration job, it drives the
 // controllable-clock ruralzd build of internal/testkit/binaries through the
-// process harness of internal/testkit/topology over real sockets. Every M1
-// place of docs/architecture/02-configuration-model.md "Allowed places"
-// meets each runtime-error kind its input caps leave reachable: an
+// process harness of internal/testkit/topology over real sockets. Every
+// served place of docs/architecture/02-configuration-model.md "Allowed
+// places" meets each runtime-error kind its input caps leave reachable: an
 // evaluation error and the 1,000,000-unit cost limit, reached in one call
 // and inside a comprehension, through one expression that the 64 KiB
 // header cap leaves tracked. Each case asserts the place's "On runtime

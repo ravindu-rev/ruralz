@@ -1,0 +1,29 @@
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: bedrock-eu
+spec:
+  dialect: bedrock
+  baseUrl: https://bedrock-runtime.eu-central-1.amazonaws.com
+  credentials:
+    apiKey: {secretRef: {provider: file, name: /etc/ruralz/ai/bedrock-eu-key}}
+  region: eu
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: embeddings-eu
+spec:
+  dialect: ollama
+  baseUrl: https://embeddings.ai.svc:11434
+  region: eu
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: openai-prod
+spec:
+  dialect: openai
+  credentials:
+    apiKey: {secretRef: {provider: file, name: /etc/ruralz/ai/openai-key}}
+  region: us

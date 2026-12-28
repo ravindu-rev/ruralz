@@ -23,6 +23,8 @@
 //     breaker, Retry-After (ParseRetryAfter) and the retry budget; full
 //     jitter backoff uniform(0, min(250 ms, 25 ms × 2^(n−1))) (Backoff);
 //     the breaker gate again when each attempt starts (Leg.StartAttempt);
+//     for a leg to a connection that others share, breaker and budget only
+//     for what it sends itself (Leg.BeginShared, Leg.Admit);
 //   - the retry budget: in-flight retries at most max(3, floor(20% ×
 //     in-flight originals)) per Upstream per Node, every retry counted from
 //     its backoff start to its leg's end (RetryBudget);
@@ -54,8 +56,8 @@
 // The package imports internal/clock, internal/expr and internal/errcode
 // only. It performs no I/O and records no telemetry: the Upstream core
 // counts ruralz_upstream_retries_total for each retry attempt that starts
-// (retries made), ruralz_upstream_retry_budget_exhausted_total from
-// Leg.Decide's ReasonBudget, ruralz_upstream_cel_errors_total from the
+// (retries made), ruralz_upstream_retry_budget_exhausted_total from the
+// ReasonBudget of Leg.Decide and Leg.Admit, ruralz_upstream_cel_errors_total from the
 // errors EvalRetryOn and EvalFailureWhen return, and sets
 // ruralz_upstream_breaker_state_info from the Breaker's change callback;
 // Kind and State values index the emit attempt-error and breaker-state

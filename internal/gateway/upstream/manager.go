@@ -19,6 +19,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
@@ -26,6 +27,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // ErrRunning is returned by Run while another Run is active.
@@ -70,6 +72,10 @@ type Options struct {
 	// BalancerBudget is the Node's balancer memory budget;
 	// 0 means balance.DefaultBudget.
 	BalancerBudget int64
+	// Bodies is the Node's buffer budget, of which the reply of a unary call to a
+	// grpc Upstream takes its memory while the transport holds it; nil charges it
+	// nowhere.
+	Bodies *body.Budget
 }
 
 // maxRefreshes bounds the new Endpoint sources a Compile resolves at a
@@ -97,6 +103,7 @@ type Manager struct {
 	status   emit.NodeStatus
 	tracer   emit.Tracer
 	budget   int64
+	bodies   *body.Budget
 	prober   *health.Prober
 	gate     *balance.BuildGate
 	wake     chan struct{}
@@ -118,8 +125,11 @@ type Manager struct {
 	// lookup or a Kubernetes API request.
 	mu       sync.Mutex
 	runtimes map[string]*runtime
-	active   *Set
-	plan     balance.Plan
+	// shares holds the gauges of the Upstreams whose runtimes have names of
+	// their own (Config.Runtime), by the Upstream's name.
+	shares map[string]*shared
+	active *Set
+	plan   balance.Plan
 }
 
 // NewManager returns a Manager with no Upstream.
@@ -134,9 +144,11 @@ func NewManager(o Options) *Manager {
 		status:   o.Status,
 		tracer:   o.Tracer,
 		budget:   o.BalancerBudget,
+		bodies:   o.Bodies,
 		gate:     balance.NewBuildGate(balance.MaxConcurrentBuilds),
 		wake:     make(chan struct{}, 1),
 		runtimes: map[string]*runtime{},
+		shares:   map[string]*shared{},
 	}
 	if m.clk == nil {
 		m.clk = clock.Real()
@@ -347,10 +359,10 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 		if err != nil {
 			return nil, err
 		}
-		if seen[st.name] {
-			return nil, fmt.Errorf("upstream: Upstream %q appears twice", st.name)
+		if seen[st.runtime] {
+			return nil, fmt.Errorf("upstream: Upstream %q appears twice", st.runtime)
 		}
-		seen[st.name] = true
+		seen[st.runtime] = true
 		sts[i] = st
 	}
 	m.compileMu.Lock()
@@ -380,7 +392,7 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 	}
 	plan := m.planLocked(s)
 	for _, u := range s.sorted() {
-		v, fallback := plan.VirtualNodes(u.name)
+		v, fallback := plan.VirtualNodes(u.rt.name)
 		u.rt.mu.Lock()
 		b, err := u.rt.balancerLocked(u.alg, v, fallback)
 		if err == nil {
@@ -421,30 +433,46 @@ func refreshPending(ctx context.Context, s *Set) {
 // entry and, when needed, a new Endpoint source, which Compile resolves
 // next. m.mu is held.
 func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.Store) error {
-	rt := m.runtimes[st.name]
+	rt := m.runtimes[st.runtime]
 	fresh := rt == nil
 	if fresh {
 		rt = newRuntime(m, st)
-		m.runtimes[st.name] = rt
+		m.runtimes[st.runtime] = rt
+		if st.runtime != st.name {
+			sh := m.shares[st.name]
+			if sh == nil {
+				sh = newShared()
+				m.shares[st.name] = sh
+			}
+			sh.refs++
+			rt.shared, rt.parts = sh, sh.parts()
+		}
 	}
+	handles := withNoops(c.Metrics)
 	u := &Upstream{
 		set:      s,
 		rt:       rt,
 		name:     st.name,
 		scheme:   st.scheme,
+		ws:       st.ws,
+		grpc:     st.protocol == v1alpha1.UpstreamProtocolGRPC,
 		alg:      st.alg,
 		res:      st.res,
 		passive:  st.passive,
 		active:   st.active,
 		source:   st.source,
 		hashKey:  c.HashKey,
-		metrics:  withNoops(c.Metrics),
+		handles:  handles,
+		metrics:  handles,
 		spanName: catalog.UpstreamSpanName(st.name),
+	}
+	if rt.shared != nil {
+		u.metrics = partsOf(handles, rt.parts)
 	}
 	rt.mu.Lock()
 	rt.refs++
 	rt.mu.Unlock()
-	s.ups[st.name] = u
+	s.ups[st.runtime] = u
 
 	e, err := rt.tlsEntry(st, secrets)
 	if err != nil {
@@ -478,7 +506,7 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 // refresh set.
 func (m *Manager) newSource(st *settings, prev *discovery.Set) (discovery.Provider, error) {
 	src, err := discovery.NewProvider(st.source, discovery.Options{
-		Upstream: st.name,
+		Upstream: st.runtime,
 		Clock:    m.clk,
 		Resolver: m.resolver,
 		Rand:     m.rand,
@@ -504,7 +532,7 @@ func (rt *runtime) tlsEntry(st *settings, secrets secret.Store) (*tlsEntry, erro
 		e.refs++
 		return e, nil
 	}
-	e := &tlsEntry{key: st.poolKey, maxConns: st.res.Bulkhead.MaxConnections, conn: st.conn}
+	e := &tlsEntry{key: st.poolKey, protocol: st.protocol, version: st.version, http1: st.ws != nil, shared: st.ws.shares(), maxConns: st.res.Bulkhead.MaxConnections, conn: st.conn}
 	if st.tls != nil {
 		cfg, err := tlsconf.Upstream(*st.tls, secrets)
 		if err != nil {
@@ -546,7 +574,7 @@ func (m *Manager) applyPlanLocked(s *Set, plan balance.Plan) {
 			u.rt.setBudget(false)
 			continue
 		}
-		v, fallback := plan.VirtualNodes(u.name)
+		v, fallback := plan.VirtualNodes(u.rt.name)
 		u.bal.bal.SetPlan(v, fallback)
 		u.rt.setBudget(fallback)
 	}

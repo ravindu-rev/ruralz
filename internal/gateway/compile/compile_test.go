@@ -117,8 +117,8 @@ func TestCompileResult(t *testing.T) {
 	res := h.validate(shopBundle()...)
 	c := h.mustCompile(res, nil)
 	s := c.Snapshot
-	if s.Validated != res.Validated || s.Revision.Digest != res.Validated.Revision.Digest {
-		t.Errorf("snapshot Revision %s, Validated %p; want %s, %p", s.Revision.Digest, s.Validated, res.Validated.Revision.Digest, res.Validated)
+	if s.Validated == nil || s.Validated.Bundle != res.Validated.Bundle || s.Revision.Digest != res.Validated.Revision.Digest {
+		t.Errorf("snapshot Revision %s, Validated %+v; want %s and its Bundle", s.Revision.Digest, s.Validated, res.Validated.Revision.Digest)
 	}
 	if s.Consumers["acme"] == nil || len(s.Consumers) != 1 {
 		t.Errorf("Consumers = %v, want acme", s.Consumers)

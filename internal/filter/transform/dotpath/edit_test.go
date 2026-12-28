@@ -27,18 +27,28 @@ type literal struct{ old, new []byte }
 // lit returns the literal replacer of old with repl.
 func lit(old, repl string) literal { return literal{[]byte(old), []byte(repl)} }
 
-func (r literal) Replace(dst, s []byte) ([]byte, bool) {
+func (r literal) Replace(dst *jsonval.Buffer, s []byte, escaped bool) bool {
 	i := bytes.Index(s, r.old)
 	if i < 0 {
-		return append(dst, s...), false
+		return false
 	}
 	for i >= 0 {
-		dst = append(dst, s[:i]...)
-		dst = append(dst, r.new...)
+		put(dst, s[:i], escaped)
+		put(dst, r.new, escaped)
 		s = s[i+len(r.old):]
 		i = bytes.Index(s, r.old)
 	}
-	return append(dst, s...), true
+	put(dst, s, escaped)
+	return true
+}
+
+// put appends p to dst, escaped or as it is.
+func put(dst *jsonval.Buffer, p []byte, escaped bool) {
+	if escaped {
+		dst.AppendEscaped(p)
+		return
+	}
+	dst.Append(p)
 }
 
 // pattern replaces the matches of an RE2 pattern.
@@ -47,11 +57,12 @@ type pattern struct {
 	repl string
 }
 
-func (r pattern) Replace(dst, s []byte) ([]byte, bool) {
+func (r pattern) Replace(dst *jsonval.Buffer, s []byte, escaped bool) bool {
 	if !r.re.Match(s) {
-		return append(dst, s...), false
+		return false
 	}
-	return append(dst, r.re.ReplaceAll(s, []byte(r.repl))...), true
+	put(dst, r.re.ReplaceAll(s, []byte(r.repl)), escaped)
+	return true
 }
 
 // tokenizer rewrites an object as a JSON string, its prefix and the
@@ -62,11 +73,13 @@ type tokenizer struct {
 	fail   error
 }
 
-func (r tokenizer) Rewrite(dst, obj []byte) ([]byte, error) {
+func (r tokenizer) Rewrite(dst *jsonval.Buffer, obj []byte) error {
 	if r.fail != nil {
-		return dst, r.fail
+		return r.fail
 	}
-	return jsonval.AppendString(dst, r.prefix+base64.RawURLEncoding.EncodeToString(obj))
+	token, err := jsonval.AppendString(nil, r.prefix+base64.RawURLEncoding.EncodeToString(obj))
+	dst.Append(token)
+	return err
 }
 
 // tok returns the JSON string tokenizer{prefix: "t."} writes for obj.
@@ -82,6 +95,21 @@ func mustPath(tb testing.TB, s string) Path {
 		tb.Fatalf("Parse(%q) = %v", s, err)
 	}
 	return p
+}
+
+// holding returns a Buffer that has text already.
+func holding(text string) *jsonval.Buffer {
+	b := limited(0)
+	b.Append([]byte(text))
+	return b
+}
+
+// limited returns an empty Buffer whose text has at most so many bytes, 0 for any
+// number.
+func limited(most int) *jsonval.Buffer {
+	b := &jsonval.Buffer{}
+	b.Reset(nil, most)
+	return b
 }
 
 // opCase is one operation on a document.
@@ -103,35 +131,46 @@ type opCase struct {
 	segment int
 }
 
-// runEditor runs c on a fresh Editor and returns what it wrote.
+// runEditor runs c on e and returns what it wrote.
 func runEditor(tb testing.TB, e *Editor, c opCase) oracleResult {
 	tb.Helper()
-	p := mustPath(tb, c.path)
-	doc := []byte(c.doc)
-	var res oracleResult
-	switch c.op {
-	case opRemove:
-		res.doc, res.n, res.err = e.Remove(nil, doc, p)
-	case opExtract:
-		res.doc, res.captured, res.n, res.err = e.Extract(nil, doc, p, nil)
-	case opCollect:
-		res.captured, res.n, res.err = e.Collect(doc, p, nil)
-		res.doc = doc
-	case opSet:
-		res.doc, res.n, res.err = e.Set(nil, doc, p, []byte(c.payload))
-	case opAppend:
-		res.doc, res.err = e.Append(nil, doc, p, []byte(c.payload))
-		if res.err == nil && !bytes.Equal(res.doc, doc) {
-			res.n = 1
-		}
-	case opReplace:
-		res.doc, res.n, res.err = e.Replace(nil, doc, p, c.r)
-	case opRewrite:
-		res.doc, res.n, res.err = e.RewriteObjects(nil, doc, p, c.rewriter())
-	default:
-		tb.Fatalf("unknown op %d", c.op)
+	dst, capture := limited(0), limited(0)
+	res := oracleResult{}
+	res.n, res.err = c.run(tb, e, dst, capture)
+	res.doc, res.captured = dst.Bytes(), capture.Bytes()
+	if c.op == opCollect {
+		res.doc = []byte(c.doc)
 	}
 	return res
+}
+
+// run runs the operation on e with dst and capture, and returns how many values it
+// acted on.
+func (c opCase) run(tb testing.TB, e *Editor, dst, capture *jsonval.Buffer) (int, error) {
+	tb.Helper()
+	p, doc := mustPath(tb, c.path), []byte(c.doc)
+	switch c.op {
+	case opRemove:
+		return e.Remove(dst, doc, p)
+	case opExtract:
+		return e.Extract(dst, doc, p, capture)
+	case opCollect:
+		return e.Collect(doc, p, capture)
+	case opSet:
+		return e.Set(dst, doc, p, []byte(c.payload))
+	case opAppend:
+		if err := e.Append(dst, doc, p, []byte(c.payload)); err != nil || bytes.Equal(dst.Bytes(), doc) {
+			return 0, err
+		}
+		return 1, nil
+	case opReplace:
+		return e.Replace(dst, doc, p, c.r)
+	case opRewrite:
+		return e.RewriteObjects(dst, doc, p, c.rewriter())
+	default:
+		tb.Fatalf("unknown op %d", c.op)
+		return 0, nil
+	}
 }
 
 // rewriter returns the case's Rewriter: rw, or tokenizer{prefix: "t."}.
@@ -277,43 +316,67 @@ func TestEditorOperations(t *testing.T) {
 // the document.
 func TestEditorAppendsToPrefix(t *testing.T) {
 	var e Editor
-	out, n, err := e.Remove([]byte(`prefix,`), []byte(`[1,2]`), mustPath(t, "0"))
-	if err != nil || n != 1 || string(out) != `prefix,[2]` {
-		t.Errorf("Remove after a prefix = %s, %d, %v; want prefix,[2]", out, n, err)
+	out := holding(`prefix,`)
+	n, err := e.Remove(out, []byte(`[1,2]`), mustPath(t, "0"))
+	if err != nil || n != 1 || string(out.Bytes()) != `prefix,[2]` {
+		t.Errorf("Remove after a prefix = %s, %d, %v; want prefix,[2]", out.Bytes(), n, err)
 	}
-	out, _, err = e.Set([]byte(`{`), []byte(`{}`), mustPath(t, "a"), []byte(`1`))
-	if err != nil || string(out) != `{{"a":1}` {
-		t.Errorf("Set after a prefix = %s, %v", out, err)
+	out = holding(`{`)
+	if _, err = e.Set(out, []byte(`{}`), mustPath(t, "a"), []byte(`1`)); err != nil || string(out.Bytes()) != `{{"a":1}` {
+		t.Errorf("Set after a prefix = %s, %v", out.Bytes(), err)
 	}
 }
 
-// TestEditorLimit checks the output cap: a write past Limit stops with
-// ErrOutputCap, also in Normalize, and an output at the limit passes.
+// TestEditorLimit checks the output cap: a write past what dst may hold stops with
+// jsonval.ErrOutputTooLarge, also in Normalize, and an output of just that passes.
 func TestEditorLimit(t *testing.T) {
-	e := Editor{Limit: 16}
-	if _, _, err := e.Set(nil, []byte(`{}`), mustPath(t, "a"), []byte(`"012345678"`)); !errors.Is(err, ErrOutputCap) {
-		t.Errorf("Set past the limit = %v, want ErrOutputCap", err)
-	}
-	if out, _, err := e.Set(nil, []byte(`{}`), mustPath(t, "a"), []byte(`"01234567"`)); err != nil || len(out) != 16 {
-		t.Errorf("Set at the limit = %s, %v", out, err)
-	}
-	if _, _, err := e.Set(nil, []byte(`{"l":[{},{}]}`), mustPath(t, "l.*.x"), []byte(`1`)); !errors.Is(err, ErrOutputCap) {
-		t.Errorf("Set through a star past the limit = %v, want ErrOutputCap", err)
-	}
-	if _, err := e.Normalize(nil, []byte(`{"a":"0123456789abcdef"}`)); !errors.Is(err, ErrOutputCap) {
-		t.Errorf("Normalize past the limit = %v, want ErrOutputCap", err)
-	}
-	if _, err := e.Append(nil, []byte(`{"l":[]}`), mustPath(t, "l"), []byte(`"0123456789"`)); !errors.Is(err, ErrOutputCap) {
-		t.Errorf("Append past the limit = %v, want ErrOutputCap", err)
-	}
-	if _, _, err := e.Replace(nil, []byte(`{"a":"x"}`), mustPath(t, "a"), lit("x", "0123456789")); !errors.Is(err, ErrOutputCap) {
-		t.Errorf("Replace past the limit = %v, want ErrOutputCap", err)
-	}
-	if _, _, err := e.RewriteObjects(nil, []byte(`{"a":{}}`), mustPath(t, "a"), tokenizer{prefix: "012345"}); !errors.Is(err, ErrOutputCap) {
-		t.Errorf("RewriteObjects past the limit = %v, want ErrOutputCap", err)
-	}
-	if out, _, err := e.RewriteObjects(nil, []byte(`{"a":{}}`), mustPath(t, "a"), tokenizer{prefix: "01234"}); err != nil || len(out) != 16 {
-		t.Errorf("RewriteObjects at the limit = %s, %v", out, err)
+	var e Editor
+	for name, tc := range map[string]struct {
+		run func(dst *jsonval.Buffer) error
+		fit bool
+	}{
+		"Set past the limit": {run: func(dst *jsonval.Buffer) error {
+			_, err := e.Set(dst, []byte(`{}`), mustPath(t, "a"), []byte(`"012345678"`))
+			return err
+		}},
+		"Set at the limit": {fit: true, run: func(dst *jsonval.Buffer) error {
+			_, err := e.Set(dst, []byte(`{}`), mustPath(t, "a"), []byte(`"01234567"`))
+			return err
+		}},
+		"Set at the limit in place of a value": {fit: true, run: func(dst *jsonval.Buffer) error {
+			_, err := e.Set(dst, []byte(`{"a":[1,2,3,4]}`), mustPath(t, "a"), []byte(`"01234567"`))
+			return err
+		}},
+		"Set through a star": {run: func(dst *jsonval.Buffer) error {
+			_, err := e.Set(dst, []byte(`{"l":[{},{}]}`), mustPath(t, "l.*.x"), []byte(`1`))
+			return err
+		}},
+		"Normalize": {run: func(dst *jsonval.Buffer) error {
+			return e.Normalize(dst, []byte(`{"a":"0123456789abcdef"}`))
+		}},
+		"Normalize at the limit": {fit: true, run: func(dst *jsonval.Buffer) error {
+			return e.Normalize(dst, []byte(` { "a" : "01234567" } `))
+		}},
+		"Append": {run: func(dst *jsonval.Buffer) error {
+			return e.Append(dst, []byte(`{"l":[]}`), mustPath(t, "l"), []byte(`"0123456789"`))
+		}},
+		"Replace": {run: func(dst *jsonval.Buffer) error {
+			_, err := e.Replace(dst, []byte(`{"a":"x"}`), mustPath(t, "a"), lit("x", "0123456789"))
+			return err
+		}},
+		"RewriteObjects": {run: func(dst *jsonval.Buffer) error {
+			_, err := e.RewriteObjects(dst, []byte(`{"a":{}}`), mustPath(t, "a"), tokenizer{prefix: "012345"})
+			return err
+		}},
+		"RewriteObjects at the limit": {fit: true, run: func(dst *jsonval.Buffer) error {
+			_, err := e.RewriteObjects(dst, []byte(`{"a":{}}`), mustPath(t, "a"), tokenizer{prefix: "01234"})
+			return err
+		}},
+	} {
+		dst := limited(16)
+		if err := tc.run(dst); tc.fit && (err != nil || len(dst.Bytes()) != 16) || !tc.fit && !errors.Is(err, jsonval.ErrOutputTooLarge) {
+			t.Errorf("%s: %v, wrote %s", name, err, dst.Bytes())
+		}
 	}
 }
 
@@ -324,35 +387,38 @@ func TestRewriteObjectsError(t *testing.T) {
 	var e Editor
 	refused := errors.New("refused")
 	calls := 0
-	rw := rewriterFunc(func(dst, _ []byte) ([]byte, error) {
+	rw := rewriterFunc(func(dst *jsonval.Buffer, _ []byte) error {
 		calls++
 		if calls == 2 {
-			return dst, refused
+			return refused
 		}
-		return append(dst, '1'), nil
+		dst.AppendByte('1')
+		return nil
 	})
-	if _, n, err := e.RewriteObjects(nil, []byte(`{"l":[{},{},{}]}`), mustPath(t, "l.*"), rw); !errors.Is(err, refused) || n != 1 || calls != 2 {
+	if n, err := e.RewriteObjects(limited(0), []byte(`{"l":[{},{},{}]}`), mustPath(t, "l.*"), rw); !errors.Is(err, refused) || n != 1 || calls != 2 {
 		t.Errorf("RewriteObjects = n %d, %v after %d calls; want the Rewriter's error after 2 calls, 1 rewritten", n, err, calls)
 	}
-	out, n, err := e.RewriteObjects([]byte(`prefix,`), []byte(`{"a":{"b":1}}`), mustPath(t, "a"), tokenizer{prefix: "t."})
-	if err != nil || n != 1 || string(out) != `prefix,{"a":`+tok(`{"b":1}`)+`}` {
-		t.Errorf("RewriteObjects after a prefix = %s, %d, %v", out, n, err)
+	out := holding(`prefix,`)
+	n, err := e.RewriteObjects(out, []byte(`{"a":{"b":1}}`), mustPath(t, "a"), tokenizer{prefix: "t."})
+	if err != nil || n != 1 || string(out.Bytes()) != `prefix,{"a":`+tok(`{"b":1}`)+`}` {
+		t.Errorf("RewriteObjects after a prefix = %s, %d, %v", out.Bytes(), n, err)
 	}
 }
 
 // rewriterFunc adapts a function to Rewriter.
-type rewriterFunc func(dst, obj []byte) ([]byte, error)
+type rewriterFunc func(dst *jsonval.Buffer, obj []byte) error
 
-func (f rewriterFunc) Rewrite(dst, obj []byte) ([]byte, error) { return f(dst, obj) }
+func (f rewriterFunc) Rewrite(dst *jsonval.Buffer, obj []byte) error { return f(dst, obj) }
 
 // TestNormalize checks the transform form and the strict JSON check: a
 // body that CEL reads as null (invalid JSON, a duplicate member name,
 // invalid UTF-8, nesting past 64 levels) is ErrNotJSON.
 func TestNormalize(t *testing.T) {
 	var e Editor
-	got, err := e.Normalize(nil, []byte(" {\"b\" : [ 1 , \"\\u0041\" ] , \"a\" : 1.50E+02 } "))
-	if err != nil || string(got) != `{"b":[1,"A"],"a":1.50E+02}` {
-		t.Errorf("Normalize = %s, %v", got, err)
+	got := limited(0)
+	err := e.Normalize(got, []byte(" {\"b\" : [ 1 , \"\\u0041\" ] , \"a\" : 1.50E+02 } "))
+	if err != nil || string(got.Bytes()) != `{"b":[1,"A"],"a":1.50E+02}` {
+		t.Errorf("Normalize = %s, %v", got.Bytes(), err)
 	}
 	for name, in := range map[string]string{
 		"invalid":   `{"a":`,
@@ -362,15 +428,17 @@ func TestNormalize(t *testing.T) {
 		"empty":     ``,
 		"two texts": `1 2`,
 	} {
-		if _, err := e.Normalize(nil, []byte(in)); !errors.Is(err, ErrNotJSON) {
+		if err := e.Normalize(limited(0), []byte(in)); !errors.Is(err, ErrNotJSON) {
 			t.Errorf("Normalize(%s) = %v, want ErrNotJSON", name, err)
 		}
-		if e.Valid([]byte(in)) {
-			t.Errorf("Valid(%s) = true", name)
+		if err := e.Valid([]byte(in), nil); !errors.Is(err, ErrNotJSON) {
+			t.Errorf("Valid(%s) = %v, want ErrNotJSON", name, err)
 		}
 	}
-	if !e.Valid([]byte(` {"a": [1, "x"]} `)) || !e.Valid([]byte(strings.Repeat("[", 64)+strings.Repeat("]", 64))) {
-		t.Error("Valid refused strict JSON")
+	for _, in := range []string{` {"a": [1, "x"]} `, strings.Repeat("[", 64) + strings.Repeat("]", 64)} {
+		if err := e.Valid([]byte(in), nil); err != nil {
+			t.Errorf("Valid refused strict JSON: %v", err)
+		}
 	}
 }
 
@@ -413,33 +481,38 @@ func ordersDoc() []byte {
 func TestEditorAllocations(t *testing.T) {
 	var e Editor
 	doc := ordersDoc()
-	bufA, bufB := make([]byte, 0, 4096), make([]byte, 0, 4096)
-	val, capt := make([]byte, 0, 1024), make([]byte, 0, 1024)
+	var a, b, capture jsonval.Buffer
 	skus, to, internal := mustPath(t, "items.*.sku"), mustPath(t, "skus"), mustPath(t, "internal")
 	email, tags := mustPath(t, "customer.email"), mustPath(t, "items.0.tags")
 	var repl Replacer = lit("alice", "*****") // boxed once, as a Filter keeps it
 	elems := []byte(`"c"`)
 	run := func() {
-		cur, err := e.Normalize(bufA[:0], doc)
-		if err != nil {
+		a.Drop()
+		b.Drop()
+		capture.Drop()
+		if err := e.Normalize(&a, doc); err != nil {
 			t.Fatal(err)
 		}
 		// move from items.*.sku to skus: extract, then set the array.
-		next, captured, _, err := e.Extract(bufB[:0], cur, skus, capt[:0])
-		if err != nil {
+		capture.AppendByte('[')
+		if _, err := e.Extract(&b, a.Bytes(), skus, &capture); err != nil {
 			t.Fatal(err)
 		}
-		v := append(append(append(val[:0], '['), captured...), ']')
-		if cur, _, err = e.Set(bufA[:0], next, to, v); err != nil {
+		capture.AppendByte(']')
+		a.Drop()
+		if _, err := e.Set(&a, b.Bytes(), to, capture.Bytes()); err != nil {
 			t.Fatal(err)
 		}
-		if next, _, err = e.Remove(bufB[:0], cur, internal); err != nil {
+		b.Drop()
+		if _, err := e.Remove(&b, a.Bytes(), internal); err != nil {
 			t.Fatal(err)
 		}
-		if cur, _, err = e.Replace(bufA[:0], next, email, repl); err != nil {
+		a.Drop()
+		if _, err := e.Replace(&a, b.Bytes(), email, repl); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = e.Append(bufB[:0], cur, tags, elems); err != nil {
+		b.Drop()
+		if err := e.Append(&b, a.Bytes(), tags, elems); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -461,10 +534,11 @@ func FuzzEditorMatchesOracle(f *testing.F) {
 	payloads := []string{`1`, `"s"`, `{"k":[true,null]}`, `[]`, `"x","y"`}
 	var e Editor
 	f.Fuzz(func(t *testing.T, raw []byte, path string, opByte, payloadByte byte) {
-		doc, err := e.Normalize(nil, raw)
-		if err != nil {
+		normal := limited(0)
+		if err := e.Normalize(normal, raw); err != nil {
 			return
 		}
+		doc := normal.Bytes()
 		p, err := Parse(path)
 		if err != nil {
 			return
@@ -494,8 +568,9 @@ func FuzzEditorMatchesOracle(f *testing.F) {
 				doc, path, c.op, c.payload, got.doc, got.captured, got.n, want.doc, want.captured, want.n)
 		}
 		// The edited document is in the transform form.
-		if again, err := e.Normalize(nil, got.doc); err != nil && !errors.Is(err, ErrNotJSON) || err == nil && !bytes.Equal(again, got.doc) {
-			t.Fatalf("edited document %s is not in the transform form: %s, %v", got.doc, again, err)
+		again := limited(0)
+		if err := e.Normalize(again, got.doc); err != nil && !errors.Is(err, ErrNotJSON) || err == nil && !bytes.Equal(again.Bytes(), got.doc) {
+			t.Fatalf("edited document %s is not in the transform form: %s, %v", got.doc, again.Bytes(), err)
 		}
 	})
 }

@@ -1,0 +1,8 @@
+stream false
+frame 0
+	{"id":"cf79f7daaee244b1a0ae5c7b1444424a","object":"list","data":[{"object":"embedding","embedding":[0.1,0.2,0.3],"index":0},{"object":"embedding","embedding":[0.4,0.5,0.6],"index":1}],"model":"mistral-embed","usage":{"prompt_tokens":15,"total_tokens":15,"completion_tokens":0,"prompt_audio_seconds":null}}
+end
+content false, ended true, complete true, refused false
+stop none ""
+usage final: {Input:15 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}
+

@@ -4,6 +4,8 @@
 package httpfield
 
 import (
+	"bytes"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +25,12 @@ func TestParseQueryRoundTrip(t *testing.T) {
 		if got := q.String(); got != raw {
 			t.Errorf("ParseQuery(%q).String = %q", raw, got)
 		}
+		if got := q.Len(); got != len(raw) {
+			t.Errorf("ParseQuery(%q).Len = %d", raw, got)
+		}
+	}
+	if q := (Query{}); q.Len() != 0 {
+		t.Errorf("an empty Query has the length %d", q.Len())
 	}
 }
 
@@ -78,6 +86,78 @@ func TestQueryEdits(t *testing.T) {
 				t.Errorf("result = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestQueryEdit checks edits by themselves: each does what the method of its
+// kind does, they apply in their order, and Edit reports whether the query
+// string changed.
+func TestQueryEdit(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		raw     string
+		edits   []QueryEdit
+		want    string
+		changed bool
+	}{
+		{"none", "a=1&&b", nil, "a=1&&b", false},
+		{"set", "a=1&b=2&%61=3", []QueryEdit{SetParam("a", "x y")}, "a=x%20y&b=2", true},
+		{"set to what is there", "a=1&b=2", []QueryEdit{SetParam("a", "1")}, "a=1&b=2", false},
+		{"set to what is there in other letters", "%61=1", []QueryEdit{SetParam("a", "1")}, "a=1", true},
+		{"set to the first of two", "a=1&a=2", []QueryEdit{SetParam("a", "1")}, "a=1", true},
+		{"set a new one", "", []QueryEdit{SetParam("a", "")}, "a=", true},
+		{"add beside others", "a=1&b=2", []QueryEdit{AddParam("a", "1&2")}, "a=1&b=2&a=1%262", true},
+		{"remove", "a=1&b=2&a", []QueryEdit{RemoveParam("a")}, "b=2", true},
+		{"remove what is not there", "a=1", []QueryEdit{RemoveParam("A")}, "a=1", false},
+		{"one after the other", "a=1", []QueryEdit{RemoveParam("a"), AddParam("a", "2"), SetParam("a", "3"), RemoveParam("b")}, "a=3", true},
+	} {
+		q := ParseQuery(tt.raw)
+		if changed := q.Edit(tt.edits...); q.String() != tt.want || changed != tt.changed {
+			t.Errorf("%s: Edit gives %q, %t; want %q, %t", tt.name, q.String(), changed, tt.want, tt.changed)
+		}
+	}
+}
+
+// TestQueryKeepsLittleStorage: a Query that held a long query string keeps no
+// storage of it.
+func TestQueryKeepsLittleStorage(t *testing.T) {
+	q := ParseQuery(strings.Repeat("&", 4*maxKeptSegments))
+	q.Reset("")
+	if cap(q.segs) > maxKeptSegments {
+		t.Errorf("an emptied Query keeps room for %d segments, want at most %d", cap(q.segs), maxKeptSegments)
+	}
+}
+
+func TestAppendQueryUnescape(t *testing.T) {
+	for _, tt := range []struct {
+		s, want string
+		ok      bool
+	}{
+		{"", "", true},
+		{"a-z_0.9~", "a-z_0.9~", true},
+		{"a+b", "a b", true},
+		{"a%2Bb%2fc", "a+b/c", true},
+		{"%C3%A9%00%ff", "é\x00\xff", true},
+		{"a;b=c", "a;b=c", true},
+		{"%", "", false},
+		{"a%4", "", false},
+		{"a%zz", "", false},
+		{"a%4gb", "", false},
+	} {
+		got, ok := AppendQueryUnescape([]byte("x="), tt.s)
+		if ok != tt.ok || string(got) != "x="+tt.want {
+			t.Errorf("AppendQueryUnescape(%q) = %q, %t, want %q, %t", tt.s, got, ok, "x="+tt.want, tt.ok)
+		}
+		if want, err := url.QueryUnescape(tt.s); (err == nil) != ok || (ok && string(got) != "x="+want) {
+			t.Errorf("AppendQueryUnescape(%q) = %q, %t, and url.QueryUnescape gives %q, %v", tt.s, got, ok, want, err)
+		}
+	}
+	all := make([]byte, 256)
+	for i := range all {
+		all[i] = byte(i)
+	}
+	if got, ok := AppendQueryUnescape(nil, string(AppendQueryEscape(nil, string(all)))); !ok || !bytes.Equal(got, all) {
+		t.Errorf("the escaped form of every byte reads back as %q, %t", got, ok)
 	}
 }
 

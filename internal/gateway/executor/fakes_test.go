@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -79,7 +80,7 @@ const maxPolicies = 64
 // fakeState is a snapshot.RequestState. Slots and when decisions are
 // arrays indexed by Policy.Index, so steady-state use allocates nothing.
 type fakeState struct {
-	x     *filtertest.Exchange
+	x     *exchange
 	cur   *snapshot.Policy
 	ph    phase.Phase
 	span  emit.Span
@@ -91,10 +92,17 @@ type fakeState struct {
 	shorts   []shortRec
 	fails    []failRec
 	enters   int
-	setLegs  int
-	released bool
+	// setLegs counts the attempts that SetLeg got, and ended the nil ones.
+	setLegs, ended int
+	released       bool
 
 	upstream, step string
+	// unread is the code of a response body that could not be read.
+	unread string
+	// chunk is the chunk of the current onChunk call, and streams the budget
+	// OpenStream reserves from.
+	chunk   filter.Chunk
+	streams budget
 	// legs are the leg states handed out; spare is reused by Leg when set
 	// (allocation tests).
 	legs     []*fakeState
@@ -103,8 +111,19 @@ type fakeState struct {
 }
 
 func newState() *fakeState {
-	return &fakeState{x: &filtertest.Exchange{Msg: &filtertest.Message{}, StripeV: 3}}
+	s := &fakeState{x: &exchange{Exchange: filtertest.Exchange{Msg: &filtertest.Message{}, StripeV: 3}}}
+	s.x.s = s
+	return s
 }
+
+// exchange is the filtertest.Exchange of a fakeState, whose chunk is the one
+// the executor set.
+type exchange struct {
+	filtertest.Exchange
+	s *fakeState
+}
+
+func (x *exchange) Chunk() filter.Chunk { return x.s.chunk }
 
 var _ snapshot.RequestState = (*fakeState)(nil)
 
@@ -120,8 +139,17 @@ func (s *fakeState) Enter(p *snapshot.Policy, ph phase.Phase, span emit.Span) {
 }
 
 func (s *fakeState) SetLeg(l *filter.Leg) {
-	s.x.LegV = l
+	if s.x.LegV = l; l == nil {
+		s.ended++
+		return
+	}
 	s.setLegs++
+}
+
+func (s *fakeState) SetChunk(c filter.Chunk) { s.chunk = c }
+
+func (s *fakeState) OpenStream(c stream.Chain, codec stream.Codec) (*stream.Stream, error) {
+	return stream.Open(stream.Config{Budget: &s.streams, MaxChunk: maxChunk, Chain: c, Codec: codec})
 }
 
 func (s *fakeState) When(p *snapshot.Policy) (decided, skip bool) {
@@ -144,6 +172,8 @@ func (s *fakeState) RecordShortCircuit(p *snapshot.Policy, ph phase.Phase, statu
 func (s *fakeState) RecordFailure(p *snapshot.Policy, ph phase.Phase, mode v1alpha1.FailureMode) {
 	s.fails = append(s.fails, failRec{p.Name, ph, mode})
 }
+
+func (s *fakeState) Unread() string { return s.unread }
 
 func (s *fakeState) Budget() *statestore.RequestBudget {
 	if s.noBudget {
@@ -377,12 +407,15 @@ type fakeSpan struct {
 	name      string
 	ph        phase.Phase
 	policyTyp string
-	mu        sync.Mutex
-	attrs     map[string]string
-	ended     int
-	status    int
-	code      string
-	errType   string
+	// parent is the span of the context the span started in.
+	parent  *fakeSpan
+	mu      sync.Mutex
+	attrs   map[string]string
+	events  []string
+	ended   int
+	status  int
+	code    string
+	errType string
 }
 
 func (s *fakeSpan) SetAttr(key string, v slog.Value) {
@@ -391,6 +424,12 @@ func (s *fakeSpan) SetAttr(key string, v slog.Value) {
 		s.attrs = map[string]string{}
 	}
 	s.attrs[key] = v.String()
+	s.mu.Unlock()
+}
+
+func (s *fakeSpan) Event(name, code string) {
+	s.mu.Lock()
+	s.events = append(s.events, name+" "+code)
 	s.mu.Unlock()
 }
 
@@ -418,6 +457,8 @@ type spanKey struct{}
 
 func (*fakeTracer) Decide(http.Header, float64, *emit.Decision) {}
 
+func (*fakeTracer) DecideChild(_, _ *emit.Decision) {}
+
 func (*fakeTracer) StartServer(ctx context.Context, _ *emit.Decision, _ string, _ emit.ServerAttrs) (context.Context, emit.Span) {
 	return ctx, &fakeSpan{}
 }
@@ -427,7 +468,8 @@ func (*fakeTracer) StartRouteMatch(ctx context.Context) (context.Context, emit.S
 }
 
 func (t *fakeTracer) StartFilter(ctx context.Context, name string, a emit.FilterAttrs) (context.Context, emit.Span) {
-	s := &fakeSpan{name: name, ph: a.Phase, policyTyp: a.PolicyType}
+	parent, _ := ctx.Value(spanKey{}).(*fakeSpan)
+	s := &fakeSpan{name: name, ph: a.Phase, policyTyp: a.PolicyType, parent: parent}
 	t.mu.Lock()
 	t.spans = append(t.spans, s)
 	t.mu.Unlock()
@@ -462,12 +504,15 @@ type noopTracer struct{ fakeTracer }
 type noopSpan struct{}
 
 func (noopSpan) SetAttr(string, slog.Value) {}
+func (noopSpan) Event(string, string)       {}
 func (noopSpan) SpanID() [8]byte            { return [8]byte{} }
 func (noopSpan) End(int, string, string)    {}
 
 func (*noopTracer) StartFilter(ctx context.Context, _ string, _ emit.FilterAttrs) (context.Context, emit.Span) {
 	return ctx, noopSpan{}
 }
+
+func (*noopTracer) ContextWithSpan(ctx context.Context, _ emit.Span) context.Context { return ctx }
 
 // Chain construction, as internal/gateway/compile will do it: Policies in
 // request order, request Phases in that order, response Phases reversed.

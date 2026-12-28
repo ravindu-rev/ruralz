@@ -1,0 +1,9 @@
+exit 0
+--- stdout ---
+ruralz.yaml:8:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP
+--- stderr ---
+exit 0
+--- stdout ---
+ruralz.yaml:8:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP [environment=staging]
+ruralz.yaml:8:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP [environment=prod]
+--- stderr ---

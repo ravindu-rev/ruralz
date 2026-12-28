@@ -1,0 +1,116 @@
+field	"project nightjar"	"nightjar"
+{"added_later":...}	other text	other text
+{"added_later":{"items":[...]}}	other text	other text
+{...:true}	other text	-
+model	model	model
+messages	refused	refused
+messages[0]	refused	refused
+messages[0]{"added_later":...}	other text	other text
+messages[0]{"added_later":{"items":[...]}}	other text	other text
+messages[0]{...:true}	other text	-
+messages[0].role	other text	other text
+messages[0].content	text	text
+messages[1]	refused	refused
+messages[1]{"added_later":...}	other text	other text
+messages[1]{"added_later":{"items":[...]}}	other text	other text
+messages[1]{...:true}	other text	-
+messages[1].role	other text	other text
+messages[1].content	text	text
+messages[1].images	refused	refused
+messages[1].images[0]	inline-media	inline-media
+messages[2]	refused	refused
+messages[2]{"added_later":...}	other text	other text
+messages[2]{"added_later":{"items":[...]}}	other text	other text
+messages[2]{...:true}	other text	-
+messages[2].role	other text	other text
+messages[2].content	text	text
+messages[2].thinking	reasoning	reasoning
+messages[2].tool_calls	refused	refused
+messages[2].tool_calls[0]	refused	refused
+messages[2].tool_calls[0]{"added_later":...}	other text	other text
+messages[2].tool_calls[0]{"added_later":{"items":[...]}}	other text	other text
+messages[2].tool_calls[0]{...:true}	other text	-
+messages[2].tool_calls[0].id	tool call	tool call
+messages[2].tool_calls[0].function	refused	refused
+messages[2].tool_calls[0].function{"added_later":...}	other text	other text
+messages[2].tool_calls[0].function{"added_later":{"items":[...]}}	other text	other text
+messages[2].tool_calls[0].function{...:true}	other text	-
+messages[2].tool_calls[0].function.index	other text	other text
+messages[2].tool_calls[0].function.name	tool call	tool call
+messages[2].tool_calls[0].function.arguments	tool call	tool call
+messages[2].tool_calls[0].function.arguments{"added_later":...}	tool call	tool call
+messages[2].tool_calls[0].function.arguments{"added_later":{"items":[...]}}	tool call	tool call
+messages[2].tool_calls[0].function.arguments{...:true}	tool call	tool call
+messages[2].tool_calls[0].function.arguments.city	tool call	tool call
+messages[2].tool_calls[0].function.arguments.days	tool call	tool call
+messages[3]	refused	refused
+messages[3]{"added_later":...}	other text	other text
+messages[3]{"added_later":{"items":[...]}}	other text	other text
+messages[3]{...:true}	other text	-
+messages[3].role	other text	other text
+messages[3].tool_name	tool result	tool result
+messages[3].tool_call_id	tool result	tool result
+messages[3].content	tool result	tool result
+messages[4]	refused	refused
+messages[4]{"added_later":...}	other text	other text
+messages[4]{"added_later":{"items":[...]}}	other text	other text
+messages[4]{...:true}	other text	-
+messages[4].role	other text	other text
+messages[4].content	text	text
+format	other text	-
+format{"added_later":...}	schema	schema
+format{"added_later":{"items":[...]}}	schema	schema
+format{...:true}	schema	schema
+format.type	schema	schema
+format.properties	schema	schema
+format.properties{"added_later":...}	schema	schema
+format.properties{"added_later":{"items":[...]}}	schema	schema
+format.properties{...:true}	schema	schema
+format.properties.files	schema	schema
+format.properties.files{"added_later":...}	schema	schema
+format.properties.files{"added_later":{"items":[...]}}	schema	schema
+format.properties.files{...:true}	schema	schema
+format.properties.files.type	schema	schema
+keep_alive	other text	-
+logprobs	other text	other text
+options	refused	refused
+options{"added_later":...}	other text	other text
+options{"added_later":{"items":[...]}}	other text	other text
+options{...:true}	other text	-
+options.num_predict	refused	refused
+options.num_ctx	other text	other text
+options.seed	other text	other text
+options.stop	other text	other text
+options.stop[0]	other text	other text
+options.temperature	other text	other text
+shift	other text	other text
+stream	refused	refused
+think	other text	-
+tools	refused	refused
+tools[0]	refused	refused
+tools[0]{"added_later":...}	tool definition	tool definition
+tools[0]{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0]{...:true}	tool definition	tool definition
+tools[0].type	tool definition	-
+tools[0].function	server-tools	server-tools
+tools[0].function{"added_later":...}	tool definition	tool definition
+tools[0].function{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].function{...:true}	tool definition	tool definition
+tools[0].function.name	tool definition	tool definition
+tools[0].function.description	tool definition	tool definition
+tools[0].function.parameters	tool definition	tool definition
+tools[0].function.parameters{"added_later":...}	tool definition	tool definition
+tools[0].function.parameters{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].function.parameters{...:true}	tool definition	tool definition
+tools[0].function.parameters.type	tool definition	tool definition
+tools[0].function.parameters.properties	tool definition	tool definition
+tools[0].function.parameters.properties{"added_later":...}	tool definition	tool definition
+tools[0].function.parameters.properties{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].function.parameters.properties{...:true}	tool definition	tool definition
+tools[0].function.parameters.properties.city	tool definition	tool definition
+tools[0].function.parameters.properties.city{"added_later":...}	tool definition	tool definition
+tools[0].function.parameters.properties.city{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].function.parameters.properties.city{...:true}	tool definition	tool definition
+tools[0].function.parameters.properties.city.type	tool definition	tool definition
+top_logprobs	other text	other text
+truncate	other text	other text

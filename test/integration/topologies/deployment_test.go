@@ -421,6 +421,26 @@ func (d *deployment) node(t *testing.T, p place) *topology.Node {
 	return list[0]
 }
 
+// oneServes waits until one of nodes serves the Revision digest, as a canary
+// does once it activated it. A Rollout that is rolled back earlier ends at
+// once, since no Node has to return from the Revision, while the canary may
+// be about to activate it.
+func (r *rig) oneServes(t *testing.T, factor time.Duration, digest string, nodes ...*topology.Node) {
+	t.Helper()
+	want := topology.DisplayRevision(digest)
+	r.until(t, factor, "a Node serves "+want, func() error {
+		var got []string
+		for _, n := range nodes {
+			doc, status, err := n.Readyz(t.Context())
+			if err == nil && status == http.StatusOK && doc.Revision == want {
+				return nil
+			}
+			got = append(got, fmt.Sprintf("%s: %d %+v %v", n.Name(), status, doc, err))
+		}
+		return fmt.Errorf("none does: %q", got)
+	})
+}
+
 // serves waits until every Node of nodes serves the Revision digest.
 func (r *rig) serves(t *testing.T, factor time.Duration, digest string, nodes ...*topology.Node) {
 	t.Helper()

@@ -13,15 +13,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 )
 
-// fieldDoc builds a resource envelope of f.Kind in which the position
-// f.Path holds a generated value, with every dispatch condition on the way
-// satisfied. ok is false for the resource root.
-func fieldDoc(f schemaidx.Field) (*tree.Node, bool) {
+// fieldDoc builds a resource envelope of f.Kind in apiVersion in which the
+// position f.Path holds a generated value, with every dispatch condition on
+// the way satisfied. ok is false for the resource root.
+func fieldDoc(apiVersion string, f schemaidx.Field) (*tree.Node, bool) {
 	if f.Path == "" {
 		return nil, false
 	}
 	root := &tree.Node{Kind: tree.KindMap}
-	root.Set("apiVersion", tree.Pos{}, str(HubAPIVersion))
+	root.Set("apiVersion", tree.Pos{}, str(apiVersion))
 	root.Set("kind", tree.Pos{}, str(f.Kind))
 	root.Set("metadata", tree.Pos{}, &tree.Node{Kind: tree.KindMap, Members: []tree.Member{{Key: "name", Value: str("x")}}})
 	for _, d := range f.Where {
@@ -152,52 +152,57 @@ func generate(n *schemaidx.Node) *tree.Node {
 	}
 }
 
-// roundTrip converts doc from the hub to each served apiVersion and back
-// and reports the first version whose round trip changed the tree.
-func roundTrip(r *Registry, kind string, doc *tree.Node) error {
+// roundTrip converts doc, of apiVersion from, to each served apiVersion and
+// back and reports the first version whose round trip changed the tree.
+func roundTrip(r *Registry, from, kind string, doc *tree.Node) error {
 	for _, v := range r.Served() {
-		down, ds := r.Convert(HubAPIVersion, v, kind, doc.Clone(), false)
+		there, ds := r.Convert(from, v, kind, doc.Clone(), false)
 		if ds.HasErrors() {
 			return fmt.Errorf("to %s: %v", v, ds)
 		}
-		up, ds := r.Convert(v, HubAPIVersion, kind, down, false)
+		back, ds := r.Convert(v, from, kind, there, false)
 		if ds.HasErrors() {
 			return fmt.Errorf("from %s: %v", v, ds)
 		}
-		if !equivalent(up, doc) {
-			return fmt.Errorf("through %s: got %s, want %s", v, dump(up), dump(doc))
+		if !equivalent(back, doc) {
+			return fmt.Errorf("through %s: got %s, want %s", v, dump(back), dump(doc))
 		}
 	}
 	return nil
 }
 
 // TestRoundTripEveryField is the round-trip property: for every property
-// path enumerated from schemaidx, a generated value survives the
-// conversion to each served apiVersion and back, here with the default registry
-// and with a registry that adds a renaming spoke keeping a field in the
+// path that schemaidx enumerates of each apiVersion, a generated value
+// survives the conversion to every served apiVersion and back, with the
+// registry of a build that serves ruralz/v1beta1 and, from the hub's
+// apiVersion, with one that adds a renaming spoke keeping a field in the
 // conversion-data annotation.
 func TestRoundTripEveryField(t *testing.T) {
-	idx := hubIndex(t)
-	beta, err := NewRegistry(Lifecycle{}, V1alpha1(), betaConverter{})
+	renaming, err := NewRegistry(Lifecycle{}, V1alpha1(), betaConverter{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	registries := map[string]*Registry{"default": Default(), "with v1test": beta}
-	count := 0
-	for f := range idx.FieldsSeq() {
-		doc, ok := fieldDoc(f)
-		if !ok {
-			continue
+	for _, from := range []string{v1, v1b} {
+		registries := map[string]*Registry{"preview": preview()}
+		if from == HubAPIVersion {
+			registries["with v1test"] = renaming
 		}
-		count++
-		for name, r := range registries {
-			if err := roundTrip(r, f.Kind, doc); err != nil {
-				t.Errorf("%s %s (%s): %v", f.Kind, f.Path, name, err)
+		count := 0
+		for f := range index(t, from).FieldsSeq() {
+			doc, ok := fieldDoc(from, f)
+			if !ok {
+				continue
+			}
+			count++
+			for name, r := range registries {
+				if err := roundTrip(r, from, f.Kind, doc); err != nil {
+					t.Errorf("%s %s %s (%s): %v", from, f.Kind, f.Path, name, err)
+				}
 			}
 		}
-	}
-	if count < 500 {
-		t.Errorf("enumerated %d fields; the v1alpha1 schema has many more", count)
+		if count < 500 {
+			t.Errorf("enumerated %d fields; the schema of %s has many more", count, from)
+		}
 	}
 }
 
@@ -208,8 +213,8 @@ func TestFaultyConverterDetected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := mustParse(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "a"}, "spec": {"timeout": "5s"}}`)
-	if err := roundTrip(r, "Route", doc); err == nil {
+	doc := mustParse(t, `{"apiVersion": "`+v1+`", "kind": "Route", "metadata": {"name": "a"}, "spec": {"timeout": "5s"}}`)
+	if err := roundTrip(r, HubAPIVersion, "Route", doc); err == nil {
 		t.Error("round trip through a lossy converter passed")
 	}
 }
@@ -239,7 +244,7 @@ func FuzzConversionRoundTrip(f *testing.F) {
 	for _, s := range seeds {
 		f.Add(s)
 	}
-	beta, err := NewRegistry(Lifecycle{}, V1alpha1(), betaConverter{})
+	renaming, err := NewRegistry(Lifecycle{}, V1alpha1(), betaConverter{})
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -253,18 +258,19 @@ func FuzzConversionRoundTrip(f *testing.F) {
 			kind = k.Text
 		}
 		StripConversionData(doc)
-		if _, ok := doc.Get("apiVersion"); ok {
-			// The registry rewrites apiVersion; start from the hub's.
-			setAPIVersion(doc, HubAPIVersion)
+		for _, from := range []string{HubAPIVersion, v1b} {
+			// The registry rewrites apiVersion: the document starts as one
+			// of the version it is converted from.
+			setAPIVersion(doc, from)
+			if err := roundTrip(preview(), from, kind, doc); err != nil {
+				t.Fatal(err)
+			}
 		}
 		// The renaming test spoke changes names a document may already
 		// use; it round-trips only documents without them.
-		registries := []*Registry{Default()}
+		setAPIVersion(doc, HubAPIVersion)
 		if !usesBetaNames(doc) {
-			registries = append(registries, beta)
-		}
-		for _, r := range registries {
-			if err := roundTrip(r, kind, doc); err != nil {
+			if err := roundTrip(renaming, HubAPIVersion, kind, doc); err != nil {
 				t.Fatal(err)
 			}
 		}

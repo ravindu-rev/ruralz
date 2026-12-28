@@ -1,0 +1,10 @@
+# prod pins a map that the Bundle lacks.
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: graph-limits
+spec:
+  config:
+    trustedDocuments:
+      file: graphql/trusted.json
+      digest: "sha256:4fa5810bdb677a888838d6f093e60f235c3cad3071163e5fced4f01f7b8f349d"

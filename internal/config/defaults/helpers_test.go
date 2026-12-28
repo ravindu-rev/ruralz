@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -42,9 +43,21 @@ func hubIndex(t testing.TB) *schemaidx.Index {
 	return x
 }
 
+// newStage returns a Stage that serves every apiVersion and deprecates none.
 func newStage(t testing.TB) *Stage {
 	t.Helper()
-	s, err := New(Options{Schemas: schemas(t), Registry: registry.New()})
+	return stageWith(t, Options{})
+}
+
+// stageWith returns a Stage of the embedded schemas with options o, and with
+// the converters of newStage when o has none.
+func stageWith(t testing.TB, o Options) *Stage {
+	t.Helper()
+	o.Schemas, o.Registry = schemas(t), registry.New()
+	if o.Converters == nil {
+		o.Converters = versions.All()
+	}
+	s, err := New(o)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -94,8 +107,11 @@ func envelope(root *tree.Node) *tree.Resource {
 
 // parse builds a positioned tree from JSON text as the profile's JSON
 // front end does: an integer literal (no '.', 'e' or 'E') is KindInt,
-// every other number KindFloat with its text.
+// every other number KindFloat with its text. The tests of this package are
+// about the hub form, so a document is in the hub's apiVersion whichever
+// one src names, and no position in it depends on the release.
 func parse(src string, file tree.FileID) (*tree.Node, error) {
+	src = versions.In(v1, src)
 	p := &parser{s: jsonval.NewScanner([]byte(src), jsonval.ScanOptions{}), loc: jsonval.NewLocator([]byte(src)), file: file}
 	t, err := p.s.Next()
 	if err != nil {

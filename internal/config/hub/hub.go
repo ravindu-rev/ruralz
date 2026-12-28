@@ -3,8 +3,8 @@
 
 // Package hub is the validated configuration model: the typed, normalized
 // resources of one rendered Bundle, the effective Filter Chain of every
-// Route, and the pipeline output a Node compiles and the CLI renders. In
-// M1 the hub types are the ruralz/v1alpha1 types; a later apiVersion
+// Route, and the pipeline output a Node compiles and the CLI renders. The
+// hub types are the ruralz/v1alpha1 types; a resource of another apiVersion
 // converts into them through internal/config/convert. This package holds
 // data only; internal/config/defaults (stage G) and
 // internal/config/precedence (stage I) produce it.
@@ -12,6 +12,7 @@ package hub
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -100,6 +101,8 @@ func Object[T any](r *Resource) (*T, bool) {
 type Bundle struct {
 	resources []*Resource
 	byID      map[ID]*Resource
+	// pinned holds the values of pinned content at hand (WithPinned).
+	pinned map[PinnedKey]any
 }
 
 // NewBundle sorts rs and indexes them; a duplicate identity keeps the first.
@@ -116,6 +119,24 @@ func NewBundle(rs []*Resource) *Bundle {
 		}
 	}
 	return b
+}
+
+// With returns a Bundle that holds rs in the place of b's resources of the same
+// identities; every other resource and the values of pinned content stay. b is
+// not changed.
+func (b *Bundle) With(rs ...*Resource) *Bundle {
+	given := make(map[ID]*Resource, len(rs))
+	for _, r := range rs {
+		given[r.ID] = r
+	}
+	out := *b
+	out.resources, out.byID = slices.Clone(b.resources), maps.Clone(b.byID)
+	for i, old := range out.resources {
+		if r, ok := given[old.ID]; ok {
+			out.resources[i], out.byID[r.ID] = r, r
+		}
+	}
+	return &out
 }
 
 // Resources returns every resource in canonical order.
@@ -234,6 +255,9 @@ const (
 	Replaced RemovalReason = iota + 1
 	// Excluded by spec.excludePolicies.
 	Excluded
+	// NotServed is a Policy of a type that reads one protocol, on a Route
+	// that does not serve it: it never joined the chain.
+	NotServed
 )
 
 // Removed is a Gateway Policy absent from a Route's chain.
@@ -242,8 +266,11 @@ type Removed struct {
 	Policy string
 	// Slot is its slot.
 	Slot string
-	// By is the replacing Route Policy, or "" when excluded.
+	// By is the replacing Route Policy, or "" for any other reason.
 	By string
+	// Protocol is the one protocol whose requests a NotServed Policy
+	// reads, or "" for any other reason.
+	Protocol v1alpha1.UpstreamProtocol
 	// Reason says why.
 	Reason RemovalReason
 }
@@ -268,7 +295,8 @@ type Chain struct {
 	Client [phase.Count][]Entry
 	// Legs are the upstream legs in first-appearance order.
 	Legs []Leg
-	// Removed lists Gateway Policies removed, replaced before excluded.
+	// Removed lists the Gateway Policies that left the chain or never
+	// joined it: replaced, then excluded, then not served.
 	Removed []Removed
 }
 
@@ -298,9 +326,12 @@ type SecretUse struct {
 	// Destination is where the Node transmits the resolved value
 	// (secret-to-destination binding):
 	// DestinationLocal for verification material that never leaves the
-	// Node (TLS keys, CA bundles, CRLs, API keys), else the remote origin
-	// "https://host:port" (auth.upstream-oauth2 clientSecret: its tokenUrl)
-	// or "state-store" (stateStore.url, self-describing). One Ref used with
+	// Node (TLS keys, CA bundles, CRLs, Consumer API keys, signing keys),
+	// else the remote origin "https://host:port" (an OAuth2 clientSecret
+	// or subjectToken: its tokenUrl; an AIProvider's apiKey or sigv4
+	// sessionToken: its base URL), DestinationUpstreamPrefix and the
+	// Upstreams an auth.upstream-sigv4 sessionToken is sent to, or
+	// "state-store" (stateStore.url, self-describing). One Ref used with
 	// two destinations is RZ-CFG-041 at stage H.
 	Destination string
 }
@@ -323,31 +354,42 @@ const DestinationStateStore = "state-store"
 // and reports findings with RZ-CFG codes at key-aware paths under
 // spec.config; loc maps such a path to its source location (the resource
 // start when unknown). It never resolves secrets, compiles CEL (stage J
-// does) or opens a connection.
+// does) or opens a connection. The checks of auth.upstream-sigv4 and
+// auth.upstream-oauth2 also run on an AIProvider with credentials.sigv4 or
+// credentials.oauth2, which share their fields, and report at paths under
+// spec.credentials there.
 type PolicyCheck func(r *Resource, loc func(diag.Path) diag.Location, add func(diag.Diagnostic))
 
-// ConfigSchemas compiles the JSON Schema of Plugin configSchemas: stage H
-// refuses a configSchema no Node compiles and checks each plugin Policy's
-// config against its Plugin's, with RZ-CFG-021. Each binary passes
+// ConfigSchemas compiles the JSON Schema documents that stage H reads beside
+// the Policy that holds them: a Plugin configSchema, of which it refuses one no
+// Node compiles and to which it holds the config of each plugin Policy
+// (RZ-CFG-021), and a body schema that inputSchemaFrom of an ai.mcp tool merges
+// with the captures of a path (RZ-CFG-005). Each binary passes
 // internal/filter/builtin/checks.ConfigSchemas(), which compiles under the
 // rules of validation.json-schema's schemas, so internal/config never
 // imports internal/filter. Implementations are safe for concurrent use.
 type ConfigSchemas interface {
-	// Compile compiles doc, a configSchema whose marked fields
-	// configschema.Waive set to true. It returns nil and the issues, at
-	// JSON Pointers into doc, when doc does not compile.
+	// Compile compiles doc, a body schema, or a configSchema whose marked
+	// fields configschema.Waive set to true. It returns nil and the issues,
+	// at JSON Pointers into doc, when doc does not compile.
 	Compile(doc map[string]any) (ConfigSchema, []SchemaIssue)
 }
 
-// ConfigSchema is a compiled configSchema, safe for concurrent use.
+// ConfigSchema is a compiled JSON Schema document, safe for concurrent use.
 type ConfigSchema interface {
 	// Validate validates v, a decoded config with json.Number numbers. On
 	// failure it returns the JSON Pointer, into the compiled document, of
 	// the keyword of the first failing leaf, "" for the root.
 	Validate(v any) (keywordLocation string, ok bool)
+	// Obstacle returns the JSON Pointer of a keyword that keeps the document,
+	// whose root describes objects, from taking the members names as further
+	// required properties: one that would judge them as members of what the
+	// document describes, or a reference that would ask for them elsewhere too.
+	// found is false when there is none.
+	Obstacle(names []string) (keywordLocation string, found bool)
 }
 
-// SchemaIssue is one reason a configSchema does not compile.
+// SchemaIssue is one reason a document does not compile.
 type SchemaIssue struct {
 	// Pointer is the RFC 6901 JSON Pointer of the offending location in
 	// the document; "" is the document itself.
@@ -398,4 +440,8 @@ type Validated struct {
 	// policies at stage J, and from its policy artifact at the online
 	// stage. A Node compiles a bundle's engine at activation instead.
 	Engines map[string]*CompiledEngine
+	// PinnedFiles holds the content of every file the Bundle pins, once per
+	// digest and in order of the digests: what travels beside the Revision.
+	// A run that reads no pinned content (pinned.Unread) leaves it empty.
+	PinnedFiles []PinnedFile
 }

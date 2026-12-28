@@ -49,13 +49,14 @@ func run(t *testing.T) map[string]string {
 	return out
 }
 
-// TestGenerate covers both PDKs' constants: one type per enum, its values
+// TestGenerate covers every PDK's constants: one type per enum, its values
 // named after the enum without the proto prefix (Go keeping the SHA
-// initialism), the proto comments as doc comments, and Rust's from_i32.
+// initialism), the proto comments as doc comments, Rust's from_i32, and
+// TypeScript's object and type of the same name.
 func TestGenerate(t *testing.T) {
 	out := run(t)
-	if len(out) != 2 {
-		t.Fatalf("generated %d files, want 2: %v", len(out), out)
+	if len(out) != 3 {
+		t.Fatalf("generated %d files, want 3: %v", len(out), out)
 	}
 	// protogen formats Go output, aligning the constants: compare with
 	// every run of blanks as one space.
@@ -88,6 +89,19 @@ func TestGenerate(t *testing.T) {
 	} {
 		if !strings.Contains(rs, want) {
 			t.Errorf("Rust output lacks %q:\n%s", want, rs)
+		}
+	}
+	ts := out[typeScriptOut]
+	for _, want := range []string{
+		"// " + header + "\n",
+		"/**\n * Err is the error results.\n * Second line.\n */\nexport const Err = {\n  Unspecified: 0,\n",
+		"  /** Advisory: absent. */\n  Absent: -1,\n",
+		"  Denied: -7,\n} as const;\n\n/** One value of {@link Err}. */\nexport type Err = (typeof Err)[keyof typeof Err];\n",
+		"  Sha256: 1,\n",
+		"export const Direction = {\n",
+	} {
+		if !strings.Contains(ts, want) {
+			t.Errorf("TypeScript output lacks %q:\n%s", want, ts)
 		}
 	}
 }

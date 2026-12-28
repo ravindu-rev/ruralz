@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
+	"github.com/ravindu-rev/ruralz/internal/control/conversion"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/gitops"
 	"github.com/ravindu-rev/ruralz/internal/control/gitsig"
@@ -1022,6 +1023,9 @@ func TestOpenAPIEnums(t *testing.T) {
 		"components/schemas/SigningKey/properties/kind/enum":                           []string{gitsig.KindSSH, gitsig.KindOpenPGP},
 		"components/schemas/Source/properties/kind/enum":                               []fleet.SourceKind{fleet.SourceGit, fleet.SourcePush, fleet.SourceCRD},
 		"components/schemas/Sources/properties/definitions/items/properties/kind/enum": []fleet.SourceKind{fleet.SourceGit, fleet.SourceCRD},
+		"components/schemas/Sources/properties/customResourceDefinitions/items/properties/status/enum": []conversion.Status{
+			conversion.Single, conversion.Named, conversion.Other, conversion.Unnamed, conversion.Failing, conversion.Early, conversion.Foreign, conversion.Missing, conversion.Unread,
+		},
 	}) {
 		t.Error(d)
 	}

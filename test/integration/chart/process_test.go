@@ -10,21 +10,18 @@ import (
 	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha1" //nolint:gosec // G505: RFC 6238 TOTP, as Ruralz Control computes it.
+	"crypto/tls"
 	"crypto/x509"
-	"encoding/base32"
-	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -33,12 +30,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/ravindu-rev/ruralz/internal/capin"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/authenticator"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
@@ -53,13 +55,13 @@ const limit = 2 * time.Minute
 const controlReplicas = 3
 
 // inNetwork runs the calling test again in a network namespace of its own,
-// where newKubelet can give it a network of pods, with the built commands.
-// It reports whether this process is that run; the other one has nothing
-// left to do.
-func inNetwork(t *testing.T, commands ...string) (binaries.Set, bool) {
+// where newKubelet can give it a network of pods, with the binaries built as
+// o says. It reports whether this process is that run; the other one has
+// nothing left to do.
+func inNetwork(t *testing.T, o binaries.BuildOptions) (binaries.Set, bool) {
 	t.Helper()
 	if proc.NetNSChild(t) {
-		set, err := binaries.FromDir(os.Getenv(binaries.EnvBinDir), commands...)
+		set, err := binaries.FromDir(os.Getenv(binaries.EnvBinDir), o.Commands...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +75,7 @@ func inNetwork(t *testing.T, commands ...string) (binaries.Set, bool) {
 		t.Fatal(err)
 	}
 	dir := cmp.Or(os.Getenv(binaries.EnvBinDir), t.TempDir())
-	if _, err := binaries.Build(t.Context(), root, dir, binaries.BuildOptions{Commands: commands}); err != nil {
+	if _, err := binaries.Build(t.Context(), root, dir, o); err != nil {
 		t.Fatal(err)
 	}
 	// Root creates the namespace alone; anyone else needs a user namespace
@@ -221,7 +223,12 @@ func (o *operator) standingToken(credential string) string {
 		o.post("/api/v1/access/enroll", nil, map[string]string{"token": made.Invitation, "password": password}, http.StatusOK, &enrolled)
 		uris[u.name] = enrolled.URI
 	}
-	cookies := o.post("/api/v1/session", nil, map[string]string{"user": "root", "password": password, "totp": totp(o.t, uris["root"], 0)}, http.StatusCreated, nil)
+	app, err := authenticator.New(uris["root"])
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	step := authenticator.StepOf(time.Now())
+	cookies := o.post("/api/v1/session", nil, map[string]string{"user": "root", "password": password, "totp": app.Code(step)}, http.StatusCreated, nil)
 	headers := map[string]string{}
 	for _, c := range cookies {
 		switch c.Name {
@@ -232,31 +239,14 @@ func (o *operator) standingToken(credential string) string {
 		}
 	}
 	// A code serves once; the next step's is already accepted.
-	headers[rest.HeaderTOTP] = totp(o.t, uris["root"], 1)
+	step = app.Fresh(max(step, authenticator.StepOf(time.Now())) + 1)
+	eventually(o.t, "a fresh code has its time", func() bool { return step <= authenticator.StepOf(time.Now())+1 })
+	headers[rest.HeaderTOTP] = app.Code(step)
 	var issued struct {
 		Token string `json:"token"`
 	}
 	o.post("/api/v1/access/tokens", headers, map[string]any{"user": "root", "never": true, "operations": access.AutomationOperations()}, http.StatusCreated, &issued)
 	return issued.Token
-}
-
-// totp returns the code of an otpauth URI's secret, step 30-second steps
-// from now.
-func totp(t *testing.T, uri string, step int64) string {
-	t.Helper()
-	u, err := url.Parse(uri)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(u.Query().Get("secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mac := hmac.New(sha1.New, key)
-	mac.Write(binary.BigEndian.AppendUint64(nil, uint64(time.Now().Unix()/30+step))) //nolint:gosec // G115: positive.
-	sum := mac.Sum(nil)
-	at := sum[len(sum)-1] & 0x0f
-	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[at:])&0x7fffffff)%1_000_000)
 }
 
 // members waits until the deployment has a leader and controlReplicas
@@ -324,7 +314,7 @@ func randomKey(t *testing.T) string {
 // operator, once the standing API token exists; and a restart of every pod
 // at once, each on its volume, needs nothing.
 func TestControlPods(t *testing.T) {
-	bins, ok := inNetwork(t, binaries.RuralzControl, binaries.RuralzControlKube)
+	bins, ok := inNetwork(t, binaries.BuildOptions{Commands: []string{binaries.RuralzControl, binaries.RuralzControlKube}})
 	if !ok {
 		return
 	}
@@ -424,14 +414,152 @@ func TestControlPods(t *testing.T) {
 	}
 }
 
+// TestConversionWebhookPods installs the chart of a release with the conversion
+// webhook, with the real ruralz-control, in a cluster whose definitions serve
+// two versions of ruralz.io. With the rights that the chart grants it the
+// leader names the chart's Service in all ten, and the API server converts
+// through it: an object can be read and changed in either version, whichever
+// replica answers, and while the replicas restart one by one.
+func TestConversionWebhookPods(t *testing.T) {
+	bins, ok := inNetwork(t, binaries.BuildOptions{Commands: []string{binaries.RuralzControl, binaries.RuralzControlKube}, Preview: true})
+	if !ok {
+		return
+	}
+	bins.NeedServed(t, convert.Planned("ruralz/v1beta1"))
+	k := newKubelet(t, map[string][]string{binaries.RuralzControl: {bins.RuralzControl, bins.RuralzControlKube}})
+	const set, bound = release + "-control", "shop-prod"
+	if err := k.Define("kubectl", kubeapi.ClientSide, definitions(t, "v1alpha1", "v1beta1")...); err != nil {
+		t.Fatal(err)
+	}
+	rootKey, _ := trustRoot(t)
+	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"key-encryption-key": randomKey(t), "trust-root.pem": rootKey})
+	m := renderChart(t, webhookChart(t, true), k.kubeconfig, "", "--set-json", bindings)
+	k.install(m)
+	control, bootstrap := get[*appsv1.StatefulSet](t, m, set), job(t, m)
+	pods := k.replicas(control)
+	if code, message := k.start(bootstrap.Name+"-1", "", bootstrap.Spec.Template, nil).wait(); code != 0 {
+		t.Fatalf("the bootstrap Job ended with %d: %s", code, message)
+	}
+	ready(t, "every replica is ready", pods)
+
+	eventually(t, "every definition names the webhook of the release", func() bool {
+		return !slices.ContainsFunc(definitionNames(t), func(name string) bool {
+			o, _ := k.Definition(name)
+			b, err := json.Marshal(o["spec"])
+			var spec struct {
+				Conversion struct {
+					Webhook struct {
+						ClientConfig struct{ Service corev1.ObjectReference }
+					}
+				}
+			}
+			if err != nil || json.Unmarshal(b, &spec) != nil {
+				t.Fatalf("the definition %s: %v", name, o)
+			}
+			return spec.Conversion.Webhook.ClientConfig.Service.Name != webhookName
+		})
+	})
+	versions := []string{"v1alpha1", "v1beta1"}
+	readable := func(when, timeout string) {
+		t.Helper()
+		for range pods {
+			for _, v := range versions {
+				o, err := k.Get(t.Context(), "ruralz.io/"+v, "routes", bound, "orders")
+				if spec, _ := o["spec"].(map[string]any); err != nil || o["apiVersion"] != "ruralz.io/"+v || spec["timeout"] != timeout {
+					t.Errorf("%s: the Route in %s = %v, %v; want the timeout %s", when, v, o, err, timeout)
+				}
+			}
+		}
+	}
+	for i, v := range versions {
+		timeout := fmt.Sprintf("%ds", i+1)
+		route := fmt.Sprintf(`{"apiVersion":"ruralz.io/%s","kind":"Route","metadata":{"name":"orders"},"spec":{"timeout":%q}}`, v, timeout)
+		if err := k.Apply("kubectl", bound, route); err != nil {
+			t.Fatalf("a Route in %s is refused: %v", v, err)
+		}
+		readable("applied in "+v, timeout)
+	}
+	for i, p := range pods {
+		p.stop()
+		readable(p.name+" is away", "2s")
+		pods[i] = k.replica(control, i)
+		ready(t, "the replica is back", pods)
+	}
+	readable("after the restarts", "2s")
+	calls := k.Conversions()
+	if len(calls) == 0 {
+		t.Error("the API server called no webhook")
+	}
+	for _, c := range calls {
+		if c.Err != "" || c.Service != webhookName || c.Namespace != namespace {
+			t.Errorf("a conversion by the webhook = %+v", c)
+		}
+	}
+}
+
 // TestNodePod runs a Node of the chart with the real ruralzd: it reads the
 // Bundle and every file of the operator's Secrets as the kubelet mounts
 // them, its probes speak TLS, and it proxies a request.
 func TestNodePod(t *testing.T) {
-	bins, ok := inNetwork(t, binaries.Ruralzd)
+	bins, ok := inNetwork(t, binaries.BuildOptions{Commands: []string{binaries.Ruralzd}})
 	if !ok {
 		return
 	}
+	node, _, _ := startNode(t, bins, "")
+	proxied(t, &http.Transport{DisableKeepAlives: true}, "http://"+net.JoinHostPort(node.addr.String(), "8080"))
+	node.stop()
+}
+
+// TestNodePodHTTP3 runs a Node of the chart with nodes.http3 and a listener
+// with http3: true: the Service's UDP port leads to the socket on which the
+// Node serves HTTP/3, and has the number that Alt-Svc gives the clients that
+// come over TCP.
+func TestNodePodHTTP3(t *testing.T) {
+	bins, ok := inNetwork(t, binaries.BuildOptions{Commands: []string{binaries.Ruralzd}, Preview: true})
+	if !ok {
+		return
+	}
+	bins.NeedServed(t, milestone.Item{Milestone: 3, Track: milestone.HTTP3})
+	node, m, trust := startNode(t, bins, `
+    - name: secure
+      protocol: https
+      port: 8443
+      http3: true
+      tls:
+        certificates:
+          - name: edge
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls.key}}`, "--set", "nodes.http3=true")
+	c := container(t, node.spec, "ruralzd")
+	ports := map[corev1.Protocol]corev1.ServicePort{}
+	for _, p := range get[*corev1.Service](t, m, release+"-nodes").Spec.Ports {
+		if p.Name != "http" {
+			ports[p.Protocol] = p
+		}
+	}
+	base := func(p corev1.Protocol) string {
+		return fmt.Sprintf("https://%s:%d", node.addr, targetPort(t, c, ports[p].TargetPort))
+	}
+
+	version, header := proxied(t, &http.Transport{TLSClientConfig: trust.Clone(), ForceAttemptHTTP2: true, DisableKeepAlives: true}, base(corev1.ProtocolTCP))
+	equal(t, "protocol over TCP", version, "HTTP/2.0")
+	if got, want := header.Get("Alt-Svc"), fmt.Sprintf(`h3=":%d"`, ports[corev1.ProtocolUDP].Port); !strings.HasPrefix(got, want) {
+		t.Errorf("Alt-Svc = %q, want the Service's port, %s", got, want)
+	}
+	udp := &http3.Transport{TLSClientConfig: trust.Clone()}
+	defer func() { _ = udp.Close() }()
+	version, _ = proxied(t, udp, base(corev1.ProtocolUDP))
+	equal(t, "protocol over UDP", version, "HTTP/3.0")
+	node.stop()
+}
+
+// startNode runs a Node of the chart in file mode, with the chart's values
+// args beside those of file-path, until it is ready. Its Bundle proxies every
+// request to an Upstream of the test and has the YAML of listeners beside the
+// http listener. startNode returns the pod, the rendered chart and what a
+// client needs to trust the certificate of the Secret <release>-nodes-secrets.
+func startNode(t *testing.T, bins binaries.Set, listeners string, args ...string) (*podRun, manifest, *tls.Config) {
+	t.Helper()
 	k := newKubelet(t, map[string][]string{binaries.Ruralzd: {bins.Ruralzd}})
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(bridgeAddr, "0"))
 	if err != nil {
@@ -441,7 +569,7 @@ func TestNodePod(t *testing.T) {
 		_, _ = io.WriteString(w, "hello from "+r.URL.Path) //nolint:gosec // G705: no browser reads it.
 	})}
 	go func() { _ = upstream.Serve(ln) }()
-	defer func() { _ = upstream.Close() }()
+	t.Cleanup(func() { _ = upstream.Close() })
 
 	ca, err := pki.NewCA(pki.CAOptions{})
 	if err != nil {
@@ -452,35 +580,49 @@ func TestNodePod(t *testing.T) {
 		t.Fatal(err)
 	}
 	const set = release + "-nodes"
-	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"bundle.yaml": nodeBundle(ln.Addr().String()), "state-store-mac-key": randomKey(t)})
-	k.SetData(kubeapi.Secrets, set+"-admin", map[string]string{
-		"token": "operator-0123456789abcdef", "metrics-token": "metrics-0123456789abcdef", "tls.crt": string(leaf.ChainPEM), "tls.key": string(leaf.KeyPEM),
-	})
+	files := map[string]string{"tls.crt": string(leaf.ChainPEM), "tls.key": string(leaf.KeyPEM)}
+	k.SetData(kubeapi.Secrets, set+"-secrets", files)
+	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"bundle.yaml": nodeBundle(ln.Addr().String(), listeners), "state-store-mac-key": randomKey(t)})
+	admin := maps.Clone(files)
+	admin["token"], admin["metrics-token"] = "operator-0123456789abcdef", "metrics-0123456789abcdef"
+	k.SetData(kubeapi.Secrets, set+"-admin", admin)
 	k.SetData(kubeapi.Secrets, set+"-env", map[string]string{"RURALZ_LOG_LEVEL": "debug"})
-	m := k.render(t, "file-path")
+	m := k.render(t, "file-path", args...)
 	k.install(m)
 	node := k.replica(get[*appsv1.StatefulSet](t, m, set), 0)
 	ready(t, "the Node is ready", []*podRun{node})
-
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+net.JoinHostPort(node.addr.String(), "8080")+"/shop", nil)
+	trust, err := pki.ClientTLS(ca, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 30 * time.Second}).Do(req)
+	trust.ServerName = "localhost"
+	return node, m, trust
+}
+
+// proxied sends a request through the Node at base, checks that the Upstream
+// of startNode answers it, and returns the response's version and header.
+func proxied(t *testing.T, over http.RoundTripper, base string) (string, http.Header) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/shop", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: over, Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || resp.StatusCode != http.StatusOK || string(body) != "hello from /shop" {
-		t.Errorf("a request through the Node = %d %q, %v", resp.StatusCode, body, err)
+		t.Errorf("a request through the Node at %s = %d %q, %v", base, resp.StatusCode, body, err)
 	}
-	node.stop()
+	return resp.Proto, resp.Header
 }
 
 // nodeBundle is a rendered Bundle that proxies every request to upstream on
-// the port of the chart's Service.
-func nodeBundle(upstream string) string {
+// the port of the chart's Service, and has the YAML of listeners beside its
+// http listener.
+func nodeBundle(upstream, listeners string) string {
 	return `apiVersion: ruralz/v1alpha1
 kind: Gateway
 metadata:
@@ -489,7 +631,7 @@ spec:
   listeners:
     - name: web
       protocol: http
-      port: 8080
+      port: 8080` + listeners + `
 ---
 apiVersion: ruralz/v1alpha1
 kind: Upstream

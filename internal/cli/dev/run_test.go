@@ -4,6 +4,7 @@
 package dev
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"os"
@@ -19,6 +20,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/cli/restclient/resttest"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
 )
 
 // Tests for ruralz dev run that launch no ruralzd: the usage errors, the
@@ -57,6 +61,13 @@ spec:
   upstreams:
     - name: hello
 `
+
+// pinnedUpstream is the document of a grpc Upstream whose descriptors pin
+// the file at path with content.
+func pinnedUpstream(path, content string) string {
+	return "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: cart}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"cart:9090\"}]\n" +
+		"  grpc: {descriptors: {file: " + path + ", digest: \"" + revision.Sum([]byte(content)).String() + "\"}}\n"
+}
 
 // selfBinary returns the test binary, an executable regular file that
 // stands where --ruralzd must name one for the cases that never launch.
@@ -191,6 +202,63 @@ func TestRunWatchesInvalidFirstRender(t *testing.T) {
 	}
 }
 
+// TestRunWatchesPinnedFiles: the pinned files that a render looked for are
+// watched as DIR is, also those that no walk of DIR finds: one that appears
+// renders again. That a render looked for them is no change, nor is it that
+// the source and they are gone, once a render said so.
+func TestRunWatchesPinnedFiles(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	for _, tc := range []struct {
+		name, bundle, file, missing string
+	}{
+		{"beside a one-file Bundle", "all.yaml", "pb/cart.pb", `file "pb/cart.pb" is not beside all.yaml`},
+		{"below a name that starts with a dot", "ruralz.yaml", ".pins/cart.pb", `file ".pins/cart.pb" is not in the Bundle`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := clocktest.New(epoch())
+			dir := t.TempDir()
+			src := writeFile(t, dir, tc.bundle, helloBundle+pinnedUpstream(tc.file, "cart"))
+			if tc.bundle == loader.RootFile {
+				src = dir
+			}
+			inv := start(t, runOptions(t, clk), nil, "dev", "run", src, "--ruralzd", selfBinary(t))
+			printed := func(text string, n int) {
+				t.Helper()
+				waitFor(t, "a render that prints "+text, func() bool { return strings.Count(inv.stderr.String(), text) == n && clk.Pending() == 1 })
+				for range 4 {
+					clk.Advance(launch.PollInterval)
+					waitFor(t, "the next poll", func() bool { return clk.Pending() == 1 })
+				}
+				if got := strings.Count(inv.stderr.String(), text); got != n {
+					t.Fatalf("%d renders print %s without a change, want %d:\n%s", got, text, n, inv.stderr)
+				}
+			}
+			settle := func() {
+				t.Helper()
+				clk.Advance(launch.PollInterval)
+				waitFor(t, "the settle wait", func() bool { return clk.Pending() == 1 })
+				clk.Advance(launch.SettleTime)
+			}
+			printed(tc.missing, 1)
+			writeFile(t, dir, tc.file, "another cart")
+			settle()
+			printed(" error RZ-CFG-027 Upstream/cart spec.grpc.descriptors: ", 1)
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			settle()
+			printed("ruralz dev run: cannot read ", 1)
+			inv.interrupt(os.Interrupt)
+			if code := inv.wait(t); code != command.ExitInterrupted {
+				t.Errorf("dev run = exit %d, want 130", code)
+			}
+		})
+	}
+}
+
 // TestRunEnvironmentOfControl: --env without --environments renders with
 // the Environment of Ruralz Control, which is read once, at the start:
 // every later render of the watch uses it, also once Ruralz Control
@@ -284,6 +352,32 @@ func TestRunFailureColors(t *testing.T) {
 		inv.wait(t)
 		if !strings.Contains(inv.stderr.String(), c.want) {
 			t.Errorf("%q: stderr %q lacks %q", c.environ, inv.stderr, c.want)
+		}
+	}
+}
+
+// TestDiagnosticsArePrintable: what a diagnostic quotes from a Bundle or an
+// artifact stays on its line and cannot drive the terminal, with and without
+// color.
+func TestDiagnosticsArePrintable(t *testing.T) {
+	ds := diag.List{{
+		Code: "RZ-CFG-005", Severity: diag.SeverityWarning, Location: diag.Location{File: "a\x1b[2J.yaml", Line: 3, Column: 7},
+		Message: "the value is \"\x1b]0;title\a\u202e\r\nerror\"",
+	}}
+	for _, c := range []struct {
+		name  string
+		color bool
+		want  string
+	}{
+		{"plain", false, "a\ufffd[2J.yaml:3:7 warning RZ-CFG-005: "},
+		{"colored", true, "a\ufffd[2J.yaml:3:7 \x1b[33mwarning\x1b[0m RZ-CFG-005: "},
+	} {
+		var out bytes.Buffer
+		r := &runner{errw: command.NewLineWriter(&out), colorErr: c.color}
+		r.printDiagnostics(ds)
+		text, ok := strings.CutPrefix(out.String(), c.want)
+		if !ok || strings.Count(text, "\n") != 1 || !strings.HasSuffix(text, "\n") || strings.ContainsAny(text, "\x1b\a\r\u202e") {
+			t.Errorf("%s: printed %q, want one line without control characters after %q", c.name, out.String(), c.want)
 		}
 	}
 }

@@ -59,7 +59,7 @@ func Check(specs []Spec) error {
 		if s.Summary == "" {
 			errs = append(errs, fmt.Errorf("%s: missing summary", where))
 		}
-		if s.Planned != "" {
+		if !s.Planned.IsZero() {
 			if s.New != nil {
 				errs = append(errs, fmt.Errorf("%s: a Planned command has no New", where))
 			}

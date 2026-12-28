@@ -13,6 +13,7 @@
 package envflags
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,8 +23,10 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/render"
 	"github.com/ravindu-rev/ruralz/internal/control/sourcetree"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -154,7 +157,7 @@ func (e *Flags) Load(ctx context.Context, p *pipeline.Pipeline, o restclient.Opt
 		if err != nil {
 			return err
 		}
-		src, err := fetch(ctx, client, name)
+		src, err := fetch(ctx, client, p.Converters(), name)
 		if err != nil {
 			return err
 		}
@@ -197,9 +200,10 @@ func (e *Flags) ReadFile(ctx context.Context, p *pipeline.Pipeline) (*loader.Env
 const environmentsPath = "/api/v1/environments/"
 
 // fetch returns the Environment name of Ruralz Control as an environments
-// file that holds it alone. Diagnostics name the file by the path of the
-// resource it came from.
-func fetch(ctx context.Context, c *restclient.Client, name string) (loader.Source, error) {
+// file that holds it alone, in the newest apiVersion that conv serves: no run
+// warns of a version that the user did not write. Diagnostics name the file
+// by the path of the resource it came from.
+func fetch(ctx context.Context, c *restclient.Client, conv *convert.Registry, name string) (loader.Source, error) {
 	path := environmentsPath + url.PathEscape(name)
 	var answer struct {
 		Name string          `json:"name"`
@@ -211,17 +215,32 @@ func fetch(ctx context.Context, c *restclient.Client, name string) (loader.Sourc
 	if answer.Name != name || len(answer.Spec) == 0 {
 		return loader.Source{}, command.NoResultf("GET %s: the answer holds no Environment %s", path, name)
 	}
-	doc, err := json.MarshalIndent(struct {
+	// The REST API answers in the form of the hub.
+	doc, err := json.Marshal(struct {
 		APIVersion string            `json:"apiVersion"`
 		Kind       v1alpha1.Kind     `json:"kind"`
 		Metadata   map[string]string `json:"metadata"`
 		Spec       json.RawMessage   `json:"spec"`
-	}{v1alpha1.APIVersion, v1alpha1.KindEnvironment, map[string]string{"name": name}, answer.Spec}, "", "  ")
+	}{convert.HubAPIVersion, v1alpha1.KindEnvironment, map[string]string{"name": name}, answer.Spec})
 	if err != nil {
 		return loader.Source{}, err
 	}
+	newest := conv.Newest()
+	doc, found, err := render.ConvertObject(ctx, doc, newest, conv)
+	if err != nil {
+		return loader.Source{}, err
+	}
+	if doc == nil {
+		d, _ := found.FirstError()
+		return loader.Source{}, command.NoResultf("GET %s: the Environment does not convert to %s: %s (%s)", path, newest, d.Message, d.Code)
+	}
+	var text bytes.Buffer
+	if err := json.Indent(&text, doc, "", "  "); err != nil {
+		return loader.Source{}, err
+	}
+	text.WriteByte('\n')
 	file := strings.TrimPrefix(path, "/") + ".json"
-	tree, err := sourcetree.New([]sourcetree.File{{Path: file, Data: append(doc, '\n')}})
+	tree, err := sourcetree.New([]sourcetree.File{{Path: file, Data: text.Bytes()}})
 	if err != nil {
 		return loader.Source{}, command.NoResultf("GET %s: %w", path, err)
 	}

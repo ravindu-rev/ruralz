@@ -8,14 +8,23 @@
 // before it is normalized and canonicalized, so a Bundle may mix
 // apiVersions and converting a Bundle never changes its Revision.
 //
-// The hub field set equals ruralz/v1alpha1 exactly and the registry holds
-// one identity converter, but every caller still converts through a
-// Registry, so ruralz/v1beta1 (Planned (M3)) plugs in without touching
+// The hub field set equals ruralz/v1alpha1 exactly, and ruralz/v1beta1
+// (Planned (M3)) declares every field as ruralz/v1alpha1 has it, so both
+// converters are the identity. Every caller still converts through a
+// Registry, so an apiVersion that renames a field plugs in without touching
 // the callers. Converters work on generic value trees (tree.Node), not on
 // typed structs, and accept partial documents: an overlay patch with
 // $patch entries and unsubstituted ${VAR} strings converts like a whole
 // resource, which ruralz bundle render --api-version needs to rewrite
 // source files unmerged and unsubstituted.
+//
+// The table of apiVersions names what delivers each one (internal/milestone),
+// so Default serves an apiVersion exactly in the builds that serve its
+// milestone, as the served-feature table does a kind, a field or a Policy
+// type. Registry.At narrows a registry to the apiVersions a run may read:
+// Ruralz Control builds from no apiVersion that some replica of its Control
+// Store's version does not know. What Ruralz authors itself, such as an
+// imported Bundle, is written in the one that Registry.Newest names.
 //
 // Fields that only a newer apiVersion has survive a down-conversion in
 // the annotation ruralz.io/conversion-data and are restored by the
@@ -24,8 +33,9 @@
 // converter writes it yet.
 //
 // The registry also holds the deprecation lifecycle table (empty while
-// nothing is deprecated), from which Deprecations reports RZ-CFG-025 warnings on the tree
-// as authored; stage G calls it before it writes the defaults.
+// nothing is deprecated), from which Deprecations reports RZ-CFG-025
+// warnings on the tree as authored; stage G calls it before it writes the
+// defaults.
 //
 // A Registry is immutable after construction and safe for concurrent use.
 // The package never logs, reads files, the network or the clock.
@@ -45,7 +55,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // ConversionDataAnnotation is the metadata.annotations key that carries
@@ -113,6 +125,42 @@ func (identity) FromHub(_ string, doc *tree.Node, _ bool) (*tree.Node, diag.List
 // hub field set equals ruralz/v1alpha1.
 func V1alpha1() Converter { return identity{version: v1alpha1.APIVersion} }
 
+// V1beta1 returns the ruralz/v1beta1 converter: the identity too, since
+// ruralz/v1beta1 has every field of ruralz/v1alpha1 with its name, type and
+// default, and no other.
+func V1beta1() Converter { return identity{version: v1beta1.APIVersion} }
+
+// version is an apiVersion with a converter.
+type version struct {
+	converter Converter
+	// planned is what delivers the apiVersion, the zero Item for that of the
+	// first release. A row keeps it once a release serves the apiVersion:
+	// the release notes read from it which release is the first (Planned).
+	planned milestone.Item
+}
+
+// versions returns the table of apiVersions, oldest first. A successor
+// replaces the one before it, which stays served while it is deprecated.
+func versions() []version {
+	return []version{
+		{converter: V1alpha1()},
+		{converter: V1beta1(), planned: milestone.Item{Milestone: 3}},
+	}
+}
+
+// Planned returns what delivers apiVersion: a release serves it once it
+// serves the item. It is the zero Item, which every release serves, for the
+// apiVersion of the first release and for one the table does not hold, such as
+// one that this release removed.
+func Planned(apiVersion string) milestone.Item {
+	for _, v := range versions() {
+		if v.converter.APIVersion() == apiVersion {
+			return v.planned
+		}
+	}
+	return milestone.Item{}
+}
+
 // Notice announces the removal of a deprecated apiVersion or field.
 type Notice struct {
 	// Removal is the release that removes it, such as "0.9.0".
@@ -133,6 +181,31 @@ type Lifecycle struct {
 	Fields map[string]map[string]Notice
 }
 
+// lifecycle returns the deprecation table of the release. An apiVersion is
+// deprecated by the release that ships its successor
+// (docs/engineering/04-release-versioning-and-compatibility.md "apiVersion
+// lifecycle and deprecation windows"), which names here the release that
+// removes it, in one line:
+//
+//	return Lifecycle{APIVersions: map[string]Notice{v1alpha1.APIVersion: {Removal: "<release>", Replacement: v1beta1.APIVersion}}}
+func lifecycle() Lifecycle { return Lifecycle{} }
+
+// Deprecated returns the notice of a deprecated apiVersion in the release's
+// deprecation table, and false for one that is not deprecated.
+func Deprecated(apiVersion string) (Notice, bool) {
+	n, ok := lifecycle().APIVersions[apiVersion]
+	return n, ok
+}
+
+// without returns lc for a registry that does not serve the apiVersions of
+// left: nothing could be written in one of them, so what they succeed is not
+// deprecated yet.
+func (lc Lifecycle) without(left []string) Lifecycle {
+	out := lc.clone()
+	maps.DeleteFunc(out.APIVersions, func(_ string, n Notice) bool { return slices.Contains(left, n.Replacement) })
+	return out
+}
+
 // clone returns a deep copy, so a Registry never shares the caller's maps.
 func (lc Lifecycle) clone() Lifecycle {
 	out := Lifecycle{APIVersions: maps.Clone(lc.APIVersions)}
@@ -151,16 +224,21 @@ func (lc Lifecycle) clone() Lifecycle {
 // through it is RZ-CFG-007 (defaults.New refuses it).
 type Registry struct {
 	byVersion map[string]Converter
-	served    []string
+	// served are the served apiVersions, sorted, and byAge the same ones,
+	// oldest first.
+	served, byAge []string
+	// withheld are the apiVersions the release serves and At left out.
+	withheld  []string
 	lifecycle Lifecycle
 }
 
 // ErrRegistry marks every error NewRegistry returns.
 var ErrRegistry = errors.New("convert: invalid converter registry")
 
-// NewRegistry returns a registry of the converters cs with the deprecation
-// table lc. Each converter needs a distinct, non-empty apiVersion, and one
-// of them must serve HubAPIVersion, the hub's own field set.
+// NewRegistry returns a registry of the converters cs, oldest apiVersion
+// first, with the deprecation table lc. Each converter needs a distinct,
+// non-empty apiVersion, and one of them must serve HubAPIVersion, the hub's
+// own field set.
 func NewRegistry(lc Lifecycle, cs ...Converter) (*Registry, error) {
 	r := &Registry{byVersion: make(map[string]Converter, len(cs)), lifecycle: lc.clone()}
 	for _, c := range cs {
@@ -175,27 +253,79 @@ func NewRegistry(lc Lifecycle, cs ...Converter) (*Registry, error) {
 			return nil, fmt.Errorf("%w: two converters for apiVersion %q", ErrRegistry, v)
 		}
 		r.byVersion[v] = c
-		r.served = append(r.served, v)
+		r.byAge = append(r.byAge, v)
 	}
 	if _, ok := r.byVersion[HubAPIVersion]; !ok {
 		return nil, fmt.Errorf("%w: no converter serves the hub apiVersion %q", ErrRegistry, HubAPIVersion)
 	}
-	slices.Sort(r.served)
+	r.served = slices.Sorted(slices.Values(r.byAge))
 	return r, nil
 }
 
-// Default returns the registry of the release: the ruralz/v1alpha1 identity converter
-// and an empty lifecycle table. It builds a new Registry on every call;
-// there is no package-level registry.
-func Default() *Registry {
-	return &Registry{
-		byVersion: map[string]Converter{v1alpha1.APIVersion: V1alpha1()},
-		served:    []string{v1alpha1.APIVersion},
+// Default returns the registry of this build (milestone.Current): the
+// converter of every apiVersion it serves, and the lifecycle table of the
+// release. It builds a new Registry on every call; there is no
+// package-level registry.
+func Default() *Registry { return DefaultFor(milestone.Current()) }
+
+// DefaultFor returns the registry of a build that serves what s says.
+// ruralz/v1alpha1, the hub's apiVersion, is always among it. A build that
+// serves the successor of an apiVersion deprecates it, and no other build does.
+func DefaultFor(s milestone.Serving) *Registry {
+	r := &Registry{byVersion: map[string]Converter{}}
+	var left []string
+	for _, v := range versions() {
+		name := v.converter.APIVersion()
+		if s.Serves(v.planned) {
+			r.byVersion[name], r.byAge = v.converter, append(r.byAge, name)
+		} else {
+			left = append(left, name)
+		}
 	}
+	r.served, r.lifecycle = slices.Sorted(slices.Values(r.byAge)), lifecycle().without(left)
+	return r
+}
+
+// At returns r for a run that renders at levels, the schema level per
+// apiVersion (pipeline.Request.Levels): it serves those of r's apiVersions
+// that levels names, and CheckServed says of another one of r's that the
+// levels leave it out. An apiVersion whose successor they leave out is not
+// deprecated there, since nothing could be written in its place: a run at the
+// levels of an earlier release says what that release says. Nil levels bound
+// nothing: At returns r itself.
+func (r *Registry) At(levels map[string]int) *Registry {
+	if levels == nil {
+		return r
+	}
+	out := &Registry{byVersion: make(map[string]Converter, len(levels)), withheld: slices.Clone(r.withheld)}
+	for _, v := range r.byAge {
+		if _, ok := levels[v]; ok {
+			out.byVersion[v], out.byAge = r.byVersion[v], append(out.byAge, v)
+		} else {
+			out.withheld = append(out.withheld, v)
+		}
+	}
+	out.served, out.lifecycle = slices.Sorted(slices.Values(out.byAge)), r.lifecycle.without(out.withheld)
+	return out
 }
 
 // Served returns the served apiVersions, sorted.
 func (r *Registry) Served() []string { return slices.Clone(r.served) }
+
+// Newest returns the newest apiVersion r serves, in which Ruralz writes
+// every resource that it authors itself, so that no user is warned of text
+// they did not write: the last one that the deprecation table does not name,
+// or the last one of all when it names each. "" for a registry that serves
+// none.
+func (r *Registry) Newest() string {
+	newest, current := "", false
+	for _, v := range r.byAge {
+		if _, deprecated := r.lifecycle.APIVersions[v]; !deprecated || !current {
+			newest, current = v, !deprecated
+		}
+	}
+	return newest
+}
 
 // Serves reports whether a converter serves apiVersion.
 func (r *Registry) Serves(apiVersion string) bool {
@@ -209,6 +339,18 @@ func (r *Registry) Converter(apiVersion string) (Converter, bool) {
 	return c, ok
 }
 
+// Alike reports that r serves both apiVersions and that each has the hub's
+// fields as they are, so that a resource converts from one to the other by
+// its apiVersion alone.
+func (r *Registry) Alike(a, b string) bool {
+	for _, v := range []string{a, b} {
+		if _, ok := r.byVersion[v].(identity); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // CheckServed reports an apiVersion no converter serves as RZ-CFG-007 at
 // apiVersion, with the served apiVersions as the hint. The caller adds
 // the resource and the source Location.
@@ -217,13 +359,16 @@ func (r *Registry) CheckServed(apiVersion string) (diag.Diagnostic, bool) {
 		return diag.Diagnostic{}, false
 	}
 	hint := "served apiVersions: " + strings.Join(r.served, ", ")
-	if near, ok := diag.Nearest(apiVersion, r.served); ok {
+	by := "by this release"
+	if slices.Contains(r.withheld, apiVersion) {
+		by = "at the schema levels in force"
+	} else if near, ok := diag.Nearest(apiVersion, r.served); ok {
 		hint = "did you mean " + near + "? " + hint
 	}
 	return diag.Diagnostic{
 		Code: CodeUnserved, Severity: diag.SeverityError,
 		Path:    diag.Path{diag.Field("apiVersion")},
-		Message: fmt.Sprintf("apiVersion %q is not served by this release", clip(apiVersion)),
+		Message: fmt.Sprintf("apiVersion %q is not served %s", clip(apiVersion), by),
 		Hint:    hint,
 	}, true
 }
@@ -326,7 +471,7 @@ func kindName(k tree.Kind) string {
 // An unserved from or to is RZ-CFG-007 at apiVersion.
 func (r *Registry) Convert(from, to, kind string, doc *tree.Node, partial bool) (*tree.Node, diag.List) {
 	if d, bad := r.CheckServed(to); bad {
-		d.Message = fmt.Sprintf("target apiVersion %q is not served by this release", clip(to))
+		d.Message = "target " + d.Message
 		return doc, diag.List{d}
 	}
 	hub, ds := r.ToHub(from, kind, doc, partial)
@@ -374,7 +519,7 @@ func StripConversionData(doc *tree.Node) bool {
 // apiVersion is deprecated, and one per present field whose schema path is
 // deprecated. idx is the schema of res's apiVersion; files gives source
 // locations (nil: line and column only). Nothing is reported for an empty
-// table, such as Default's.
+// table.
 //
 // It reads the tree as authored: stage G calls it before it writes the
 // defaults, and a node styled tree.StyleDefaulted, with everything below

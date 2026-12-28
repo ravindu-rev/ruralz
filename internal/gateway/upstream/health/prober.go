@@ -37,11 +37,14 @@ type Probe struct {
 	Endpoint string
 	// Path is healthCheck.active.path.
 	Path string
+	// Service is healthCheck.active.service.
+	Service string
 }
 
-// ProbeFunc sends one active check: GET p.Path to the Endpoint with the
-// Upstream's TLS settings, dialed through the egress guard like any Node
-// connection, taking no bulkhead slot. It returns the response status or
+// ProbeFunc sends one active check: GET p.Path to the Endpoint, or a health
+// check of p.Service to that of a grpc Upstream, with the Upstream's TLS
+// settings, dialed through the egress guard like any Node connection, taking no
+// bulkhead slot. It returns the response status, 200 for a service that serves, or
 // an error; ctx ends at the probe timeout (cause ErrProbeTimeout) or
 // when the Prober stops. The Upstream layer provides it per Upstream.
 type ProbeFunc func(ctx context.Context, p Probe) (status int, err error)
@@ -343,7 +346,7 @@ func (p *Prober) probeOnce(ctx context.Context, a *attachment, e *endpoint, act 
 	pctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	tm := p.clk.AfterFunc(act.Timeout, func() { cancel(ErrProbeTimeout) })
-	status, err := a.probe(pctx, Probe{Upstream: a.t.upstream, Endpoint: e.identity, Path: act.Path})
+	status, err := a.probe(pctx, Probe{Upstream: a.t.upstream, Endpoint: e.identity, Path: act.Path, Service: act.Service})
 	timedOut := !tm.Stop()
 	if ctx.Err() != nil {
 		return

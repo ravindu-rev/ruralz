@@ -1,0 +1,24 @@
+# a list of lists
+{ rows { id text } }
+1 a: {rows {id text}}
+gives {rows[[{id! text}]!]}
+
+# one with fields of another subgraph
+{ rows { note } }
+refused: RZ-RT-033: the operation has no plan across the subgraphs at 1:1: the engine has a wrong plan: at rows it asks "b" for objects in a list of lists, where the engine finds none
+
+# a query below a field
+{ viewer { name query { version } } }
+1 a: {viewer {name query {version}}}
+gives {viewer!{name query!{version}}}
+
+# one with fields of another subgraph
+{ viewer { query { version build } } }
+1 a: {viewer {query {version}}}
+2 b at viewer.query: {build}
+gives {viewer!{query!{version build}}}
+
+# one that may not be there
+{ perhaps { query { build } } }
+refused: RZ-RT-033: the operation has no plan across the subgraphs at 1:1: internal: printOperation planner id: 0: validation failed: internal: astvalidation selection set on path query.perhaps is empty
+

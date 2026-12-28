@@ -23,6 +23,10 @@ func Listen(ctx context.Context, addr string) (*net.TCPListener, error) {
 	return listenTCP(ctx, net.ListenConfig{Control: setReusePort}, addr)
 }
 
+// udpConfig returns the configuration of ListenUDP's sockets, which sets
+// SO_REUSEPORT before bind.
+func udpConfig() net.ListenConfig { return net.ListenConfig{Control: setReusePort} }
+
 // setReusePort sets SO_REUSEPORT before bind.
 func setReusePort(_, _ string, c syscall.RawConn) error {
 	var serr error

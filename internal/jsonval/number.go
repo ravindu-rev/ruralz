@@ -17,8 +17,8 @@ import (
 const MaxSafeInteger = 1<<53 - 1
 
 // ValidNumber reports whether s is an RFC 8259 number literal.
-func ValidNumber(s string) bool {
-	if s == "" {
+func ValidNumber[T ~string | ~[]byte](s T) bool {
+	if len(s) == 0 {
 		return false
 	}
 	// scanNumber reads a prefix; the literal must be all of s.
@@ -147,6 +147,196 @@ func CheckNumber(lit json.Number) error {
 		return ErrNumberRange
 	}
 	return nil
+}
+
+// decimal is a number literal taken apart. It stands for value × 10^exp, value
+// being the integer of its significant digits, which neither start nor end with
+// a 0.
+type decimal struct {
+	neg bool
+	// value has the sign of the literal, and is the nearest bound of an int64
+	// where that has no room for it.
+	value int64
+	// head is the integer of the first headDigits digits, and n is the number of
+	// all of them, 0 for a literal that is zero.
+	head uint64
+	n    int
+	exp  int64
+}
+
+// headDigits is how many digits an uint64 has room for, whatever they are.
+const headDigits = 19
+
+// add puts the digit c behind those of d.
+func (d *decimal) add(c byte) {
+	if d.n < headDigits {
+		d.head = d.head*10 + uint64(c-'0')
+	}
+	d.n++
+	d.value = shiftDigit(d.value, c, d.neg)
+}
+
+// shiftDigit returns v × 10 and the digit c, or the bound of an int64 that
+// this would pass. v is not above 0 with neg, and not below it without.
+func shiftDigit(v int64, c byte, neg bool) int64 {
+	digit := int64(c - '0')
+	switch {
+	case neg && v < (math.MinInt64+digit)/10:
+		return math.MinInt64
+	case neg:
+		return v*10 - digit
+	case v > (math.MaxInt64-digit)/10:
+		return math.MaxInt64
+	default:
+		return v*10 + digit
+	}
+}
+
+// readDecimal takes a valid number literal of any length apart, without a copy
+// of it.
+func readDecimal[T ~string | ~[]byte](lit T) decimal {
+	d := decimal{neg: lit[0] == '-'}
+	i := 0
+	if d.neg {
+		i = 1
+	}
+	// zeros are those behind the last digit that counts so far.
+	zeros, fraction := 0, 0
+	point := false
+	for ; i < len(lit) && lit[i] != 'e' && lit[i] != 'E'; i++ {
+		c := lit[i]
+		if c == '.' {
+			point = true
+			continue
+		}
+		if point {
+			fraction++
+		}
+		if c == '0' {
+			if d.n > 0 {
+				zeros++
+			}
+			continue
+		}
+		for ; zeros > 0; zeros-- {
+			d.add('0')
+		}
+		d.add(c)
+	}
+	exp, neg := int64(0), false
+	for i++; i < len(lit); i++ {
+		switch c := lit[i]; c {
+		case '+':
+		case '-':
+			neg = true
+		default:
+			// Past the bound the number is 0, or too large for every type.
+			exp = min(exp*10+int64(c-'0'), math.MaxInt32)
+		}
+	}
+	if neg {
+		exp = -exp
+	}
+	d.exp = exp - int64(fraction) + int64(zeros)
+	return d
+}
+
+// Integer returns the integer that the number literal lit stands for,
+// whatever its spelling: 1000, 1000.0 and 1e3 are one integer. One outside
+// the range of an int64 is returned as its nearest bound. ok is false when
+// lit is no RFC 8259 number or has a fraction.
+func Integer[T ~string | ~[]byte](lit T) (v int64, ok bool) {
+	if len(lit) == 0 {
+		return 0, false
+	}
+	if end, bad := scanNumber(lit, 0); bad >= 0 || end != len(lit) {
+		return 0, false
+	}
+	d := readDecimal(lit)
+	if d.n == 0 {
+		return 0, true
+	}
+	if d.exp < 0 {
+		return 0, false
+	}
+	v = d.value
+	for ; d.exp > 0 && v != math.MaxInt64 && v != math.MinInt64; d.exp-- {
+		v = shiftDigit(v, '0', d.neg)
+	}
+	return v, true
+}
+
+// Double returns the double nearest to the number that the literal lit stands
+// for, as strconv.ParseFloat does. ok is false when lit is no RFC 8259 number or
+// out of the range of a double. It takes less than 2 KiB, however long the literal
+// is, where ParseFloat keeps a copy of one that is out of range in its error.
+func Double[T ~string | ~[]byte](lit T) (v float64, ok bool) {
+	if len(lit) == 0 {
+		return 0, false
+	}
+	if end, bad := scanNumber(lit, 0); bad >= 0 || end != len(lit) {
+		return 0, false
+	}
+	d := readDecimal(lit)
+	exp := d.exp + int64(max(d.n-headDigits, 0))
+	v, ok = shortDouble(d.neg, d.head, exp)
+	if d.n <= headDigits {
+		return v, ok
+	}
+	// What follows the head adds less than one to its last digit, so where that
+	// one makes no other double, neither does what follows.
+	if next, fits := shortDouble(d.neg, d.head+1, exp); next == v && fits == ok {
+		return v, ok
+	}
+	return longDouble(lit, d)
+}
+
+// farExponent is past the exponents that a double has with an integer of any
+// uint64 before it.
+const farExponent = 1000
+
+// shortDouble returns the double nearest to m × 10^exp.
+func shortDouble(neg bool, m uint64, exp int64) (float64, bool) {
+	// A sign, at most 20 digits and an exponent of at most 6 bytes: a string of
+	// that size needs no memory of its own.
+	var buf [32]byte
+	out := buf[:0]
+	if neg {
+		out = append(out, '-')
+	}
+	out = append(strconv.AppendUint(out, m, 10), 'e')
+	exp = min(max(exp, -farExponent), farExponent)
+	return finiteDouble(string(strconv.AppendInt(out, exp, 10)))
+}
+
+// decidingDigits is more than the digits of any number halfway between two
+// doubles: which of the two is the nearest one is known from as many digits, and
+// from whether another follows that is not 0.
+const decidingDigits = 800
+
+// longDouble is Double for a literal whose first digits leave two doubles.
+func longDouble[T ~string | ~[]byte](lit T, d decimal) (float64, bool) {
+	var buf [decidingDigits + 32]byte
+	out := buf[:0]
+	if d.neg {
+		out = append(out, '-')
+	}
+	// ParseFloat reads an exponent behind more than 800 digits without a point
+	// as that of the first 800, so all of them follow one.
+	out = append(out, "0."...)
+	keep := min(d.n, decidingDigits)
+	for i, n := 0, 0; n < keep; i++ {
+		// Neither the sign, the point nor a leading 0 is one of the digits.
+		if c := lit[i]; c > '0' || c == '0' && n > 0 {
+			out = append(out, c)
+			n++
+		}
+	}
+	if d.n > keep {
+		// The last digit of all is not 0.
+		out = append(out, '1')
+	}
+	return finiteDouble(string(strconv.AppendInt(append(out, 'e'), d.exp+int64(d.n), 10)))
 }
 
 // safeInteger returns the magnitude of a valid number literal that is an

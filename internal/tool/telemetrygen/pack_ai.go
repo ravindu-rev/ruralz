@@ -1,0 +1,131 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+)
+
+// aiDashboard charts the AI gateway: what the calls to providers use, cost and
+// take, where they fail and fall back, whether their usage was reported, and
+// what Token Budgets, the Semantic Cache and guardrails decide. Costs are
+// never added up over currencies, nor reasoning tokens to the output tokens
+// that they are a part of.
+func aiDashboard() dashboardDef {
+	const (
+		onRoute  = `route=~"$route"`
+		called   = `aimodel=~"$aimodel",provider=~"$provider"`
+		provider = `provider=~"$provider"`
+	)
+	sel := func(matchers string) string {
+		if matchers == "" {
+			return rateWindow
+		}
+		return "{" + matchers + "}" + rateWindow
+	}
+	// share is a percentage: the rate of the series of name that part
+	// selects, of the rate of those that whole selects.
+	share := func(name, by, part, whole string) string {
+		return fmt.Sprintf("sum by (%[1]s) (rate(%[2]s%[3]s)) / sum by (%[1]s) (rate(%[2]s%[4]s))", by, name, sel(part), sel(whole))
+	}
+	// quantiles charts quantiles of the histogram name per model.
+	quantiles := func(name, matchers string, qs ...int) []targetDef {
+		var out []targetDef
+		for _, p := range qs {
+			out = append(out, q(fmt.Sprintf("histogram_quantile(%s, sum by (le, provider, model) (rate(%s_bucket%s)))",
+				scaled(p*objectiveScale/100), name, sel(matchers)), fmt.Sprintf("p%d {{provider}} {{model}}", p)))
+		}
+		return out
+	}
+	// costPer charts the cost per hour by the given label and currency.
+	costPer := func(label string) targetDef {
+		return q(fmt.Sprintf("3600 * sum by (%s, currency) (rate(%s%s))", label, catalog.AICostTotal, sel(onRoute+","+called)),
+			"{{"+label+"}} {{currency}}")
+	}
+	const tokens, cache = catalog.AITokensTotal, catalog.AISemanticCacheRequestsTotal
+	return dashboardDef{
+		uid: "ruralz-ai-gateway", title: dashAI,
+		description: "Tokens, cost, attempts and their times, Provider Fallbacks and failures, lost usage, and Token Budget, Semantic Cache and guardrail decisions of the selected AIModels and AIProviders; only tokens, cost and the Semantic Cache have a Route.",
+		vars: []queryVar{
+			{name: "route", label: "Route", metric: catalog.AITokensTotal},
+			{name: "aimodel", label: "AIModel", metric: catalog.AITokensTotal},
+			{name: "provider", label: "AIProvider", metric: catalog.AITokensTotal},
+		},
+		panels: []panelDef{
+			ts("Tokens per second by type", unitShort,
+				q(`sum by (type) (rate(`+tokens+sel(onRoute+","+called)+`))`, "{{type}}")).
+				withDescription("input leaves out the tokens a Prompt Cache served (cache_read) or stored (cache_write); reasoning is a part of output."),
+			ts("Tokens per second by model", unitShort,
+				q(`sum by (provider, model) (rate(`+tokens+sel(onRoute+","+called+`,type!="reasoning"`)+`))`, "{{provider}} {{model}}")).
+				withDescription("Input and output, those of a Prompt Cache included."),
+			ts("Cost per hour by AIModel", unitShort, costPer("aimodel")).
+				withDescription("In the currency of each AIProvider's pricing. A line without an AIModel is what embeddings and moderations of Policies cost."),
+			ts("Cost per hour by Route", unitShort, costPer("route")),
+			ts("Cost per hour by Tier", unitShort, costPer("tier")).
+				withDescription("A line without a Tier is of requests without a Consumer or whose Consumer has none. The cost of each Consumer is in the access log, which ruralz ai cost adds up."),
+			ts("Attempts without a price", unitShort,
+				q(`sum by (provider, model) (increase(`+catalog.AIUnpricedRequestsTotal+sel(called)+`)) > 0`, "{{provider}} {{model}}")).
+				withDescription("The model has no entry in the pricing of its AIProvider, so the cost panels leave these attempts out."),
+			ts("Attempts by model", unitOps,
+				q(`sum by (provider, model) (rate(`+catalog.AIRequestDurationSeconds+`_count`+sel(called)+`))`, "{{provider}} {{model}}")),
+			ts("Attempt duration", unitSeconds, quantiles(catalog.AIRequestDurationSeconds, called, 50, 99)...).
+				withDescription("From sending the request of an attempt until its answer, a streamed one included, was received whole or ended otherwise."),
+			ts("Time to first token", unitSeconds, quantiles(catalog.AITimeToFirstTokenSeconds, called, 50, 99)...).
+				withDescription("Streamed answers: from sending the request to the first content event."),
+			ts("Time per output chunk", unitSeconds, quantiles(catalog.AITimePerOutputChunkSeconds, called, 50, 99)...).
+				withDescription("Streamed answers: from each content event to the next."),
+			ts("Provider Fallbacks", unitShort,
+				q(`sum by (aimodel, from, to, error_class) (increase(`+catalog.AIFallbacksTotal+sel(`aimodel=~"$aimodel",from=~"$provider"`)+`)) > 0`,
+					"{{aimodel}} {{from}} to {{to}} {{error_class}}")).
+				withDescription("From the AIProvider that failed to the one that followed. The first one for a credential tickets (RuralzAIProviderCredential)."),
+			ts("Share of attempts that failed", unitPercent,
+				q(`sum by (provider, model) (rate(`+catalog.AIFailedAttemptsTotal+sel(provider)+`)) / sum by (provider, model) (rate(`+
+					catalog.AIRequestDurationSeconds+`_count`+sel(provider)+`))`, "{{provider}} {{model}}")),
+			ts("Failed and abandoned attempts", unitOps,
+				q(`sum by (provider, model) (rate(`+catalog.AIFailedAttemptsTotal+sel(provider)+`))`, "failed {{provider}} {{model}}"),
+				q(`sum by (provider, model) (rate(`+catalog.AIAbandonedAttemptsTotal+sel(provider)+`))`, "abandoned {{provider}} {{model}}")).
+				withDescription("failed: an error status, or the provider was never reached. abandoned: Provider Fallback went on, and the provider may bill what it had done."),
+			ts("Settled and missing usage", unitOps,
+				q(`sum by (provider) (rate(`+catalog.AISettlementsTotal+sel(provider)+`))`, "settled {{provider}}"),
+				q(`sum by (provider, reason) (rate(`+catalog.AIUsageMissingTotal+sel(provider)+`)) > 0`, "{{reason}} {{provider}}")).
+				withDescription("settled: the provider reported the final usage. none_reported, interrupted and oversized are lost usage; disconnect and abandoned are not."),
+			ts("Model calls with reported usage", unitPercent,
+				q("1 - "+lostUsage("sum by (provider) ", provider, strings.Trim(rateWindow, "[]")), "{{provider}}")).
+				withDescription("SLO-AI-1 by AIProvider."),
+			ts("Estimated to reported input tokens", unitPercent, quantiles(catalog.AIEstimateErrorRatio, provider, 10, 50, 90)...).
+				withDescription("Above 100% a Token Budget reserves more than a request uses, below it less. ruralz ai calibrate measures the tokenEstimate of an AIProvider."),
+			ts("Token Budget decisions", unitOps,
+				q(`sum by (policy, result) (rate(`+catalog.AIBudgetDecisionsTotal+rateWindow+`))`, "{{policy}} {{result}}")).
+				withDescription("denied and no_quota refuse the request. fail_closed refuses it and fail_open lets it pass while the State Store cannot decide."),
+			ts("Share of requests a Token Budget refused", unitPercent,
+				q(share(catalog.AIBudgetDecisionsTotal, "policy", `result=~"denied|no_quota|fail_closed"`, ""), "{{policy}}")),
+			ts("Semantic Cache results", unitReqps,
+				q(`sum by (route, result) (rate(`+cache+sel(onRoute)+`))`, "{{route}} {{result}}")),
+			ts("Semantic Cache hit ratio", unitPercent,
+				q(share(cache, "route", onRoute+`,result="hit"`, onRoute+`,result!="bypass"`), "{{route}}")).
+				withDescription("Hits over every result but bypass."),
+			ts("Semantic Cache stores skipped", unitOps,
+				q(`sum by (route, reason) (rate(`+catalog.AISemanticCacheStoreSkippedTotal+sel(onRoute)+`)) > 0`, "{{route}} {{reason}}")).
+				withDescription("memory: the deployment is over its memory watermark, or the Node over its share of the store rate; it tickets after 10 minutes (RuralzAISemanticCacheMemory)."),
+			ts("Semantic Cache degraded reasons", unitShort,
+				q(`max by (instance, reason) (`+catalog.NodeDegradedInfo+`{reason=~"`+
+					reasonAlternation(catalog.ReasonSemanticCacheUnsupported, catalog.ReasonStateStoreEvictionPolicy)+`"}) > 0`, "{{instance}} {{reason}}")).
+				withDescription("semantic_cache_unsupported: the deployment has no vector commands. state_store_eviction_policy: a deployment, this one or another, may evict what must stay."),
+			ts("Guardrail decisions", unitOps,
+				q(`sum by (policy, phase, action) (rate(`+catalog.AIGuardrailDecisionsTotal+rateWindow+`))`, "{{policy}} {{phase}} {{action}}")),
+			ts("Calls of Policies", unitOps,
+				q(`sum by (provider, model) (rate(`+catalog.AIRequestDurationSeconds+`_count`+sel(`aimodel="",`+provider)+`))`, "{{provider}} {{model}}")).
+				withDescription("Embeddings of the Semantic Cache and moderations of guardrails, which have no AIModel."),
+			ts("Prompt Cache share of input tokens", unitPercent,
+				q(share(tokens, "provider, model", onRoute+","+called+`,type="cache_read"`, onRoute+","+called+`,type=~"input|cache_read|cache_write"`), "{{provider}} {{model}}")).
+				withDescription("Input tokens that the Prompt Cache of the provider served."),
+			ts("Prompt Cache markers dropped", unitShort,
+				q(`sum by (provider, model) (increase(`+catalog.AICacheMarkersDroppedTotal+sel(called)+`)) > 0`, "{{provider}} {{model}}")).
+				withDescription("Markers that the API of the answering provider has no place for."),
+		},
+	}
+}

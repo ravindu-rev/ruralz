@@ -1,0 +1,585 @@
+{
+  "packages": [
+    {
+      "name": "cc",
+      "version": "1.16.0",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#cc@1.16.0",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "description": "A build-time dependency for Cargo build scripts to assist in invoking the native\nC compiler to compile native C code into a static archive to be linked into Rust\ncode.\n",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [
+        {
+          "name": "find-msvc-tools",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "^0.1.18",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": true,
+          "features": [],
+          "target": null,
+          "registry": null
+        },
+        {
+          "name": "jobserver",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "^0.1.32",
+          "kind": null,
+          "rename": null,
+          "optional": true,
+          "uses_default_features": false,
+          "features": [],
+          "target": null,
+          "registry": null
+        },
+        {
+          "name": "shlex",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "^2.0.1",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": true,
+          "features": [],
+          "target": null,
+          "registry": null
+        },
+        {
+          "name": "tempfile",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "^3.0.4",
+          "kind": "dev",
+          "rename": null,
+          "optional": false,
+          "uses_default_features": true,
+          "features": [],
+          "target": null,
+          "registry": null
+        },
+        {
+          "name": "libc",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "^0.2.168",
+          "kind": null,
+          "rename": null,
+          "optional": true,
+          "uses_default_features": false,
+          "features": [],
+          "target": "cfg(unix)",
+          "registry": null
+        }
+      ],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "cc",
+          "src_path": "/ci/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cc-1.16.0/src/lib.rs",
+          "edition": "2021",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {
+        "compile-commands": [],
+        "jobserver": [],
+        "parallel": [
+          "dep:jobserver",
+          "dep:libc"
+        ]
+      },
+      "manifest_path": "/ci/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cc-1.16.0/Cargo.toml",
+      "metadata": {
+        "docs": {
+          "rs": {
+            "all-features": true
+          }
+        }
+      },
+      "publish": null,
+      "authors": [],
+      "categories": [
+        "development-tools::build-utils"
+      ],
+      "keywords": [
+        "build-dependencies"
+      ],
+      "readme": "README.md",
+      "repository": "https://github.com/rust-lang/cc-rs",
+      "homepage": "https://github.com/rust-lang/cc-rs",
+      "documentation": "https://docs.rs/cc",
+      "edition": "2021",
+      "links": null,
+      "default_run": null,
+      "rust_version": "1.65.0"
+    },
+    {
+      "name": "find-msvc-tools",
+      "version": "0.1.18",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#find-msvc-tools@0.1.18",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "description": "Find windows-specific tools, read MSVC versions from the registry and from COM interfaces",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "find_msvc_tools",
+          "src_path": "/ci/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/find-msvc-tools-0.1.18/src/lib.rs",
+          "edition": "2021",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "/ci/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/find-msvc-tools-0.1.18/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [
+        "development-tools::build-utils"
+      ],
+      "keywords": [
+        "build-dependencies"
+      ],
+      "readme": "README.md",
+      "repository": "https://github.com/rust-lang/cc-rs",
+      "homepage": null,
+      "documentation": "https://docs.rs/find-msvc-tools",
+      "edition": "2021",
+      "links": null,
+      "default_run": null,
+      "rust_version": "1.65.0"
+    },
+    {
+      "name": "rquickjs-sys",
+      "version": "0.15.0",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#rquickjs-sys@0.15.0",
+      "license": "MIT",
+      "license_file": null,
+      "description": "QuickJS bindings for rquickjs",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [
+        {
+          "name": "bindgen",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "^0.72",
+          "kind": "build",
+          "rename": "bindgen-rs",
+          "optional": true,
+          "uses_default_features": true,
+          "features": [],
+          "target": null,
+          "registry": null
+        },
+        {
+          "name": "cc",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "^1",
+          "kind": "build",
+          "rename": null,
+          "optional": false,
+          "uses_default_features": true,
+          "features": [],
+          "target": null,
+          "registry": null
+        },
+        {
+          "name": "pretty_env_logger",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "^0.5",
+          "kind": "build",
+          "rename": null,
+          "optional": true,
+          "uses_default_features": true,
+          "features": [],
+          "target": null,
+          "registry": null
+        }
+      ],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "rquickjs_sys",
+          "src_path": "/ci/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rquickjs-sys-0.15.0/src/lib.rs",
+          "edition": "2021",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        },
+        {
+          "kind": [
+            "custom-build"
+          ],
+          "crate_types": [
+            "bin"
+          ],
+          "name": "build-script-build",
+          "src_path": "/ci/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rquickjs-sys-0.15.0/build.rs",
+          "edition": "2021",
+          "doc": false,
+          "doctest": false,
+          "test": false
+        }
+      ],
+      "features": {
+        "bindgen": [
+          "bindgen-rs"
+        ],
+        "bindgen-rs": [
+          "dep:bindgen-rs"
+        ],
+        "disable-assertions": [],
+        "dump-atoms": [],
+        "dump-bytecode": [],
+        "dump-free": [],
+        "dump-gc": [],
+        "dump-gc-free": [],
+        "dump-leaks": [],
+        "dump-mem": [],
+        "dump-module-resolve": [],
+        "dump-objects": [],
+        "dump-promise": [],
+        "dump-read-object": [],
+        "dump-shapes": [],
+        "logging": [
+          "pretty_env_logger"
+        ],
+        "pretty_env_logger": [
+          "dep:pretty_env_logger"
+        ],
+        "update-bindings": [
+          "bindgen"
+        ]
+      },
+      "manifest_path": "/ci/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rquickjs-sys-0.15.0/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [
+        "external-ffi-bindings"
+      ],
+      "keywords": [
+        "quickjs",
+        "ecmascript",
+        "javascript",
+        "es6",
+        "es2020"
+      ],
+      "readme": "README.md",
+      "repository": "https://github.com/DelSkayn/rquickjs.git",
+      "homepage": null,
+      "documentation": null,
+      "edition": "2021",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "ruralz-engine",
+      "version": "0.0.0",
+      "id": "path+file:///ci/work/npm-pdk/engine#ruralz-engine@0.0.0",
+      "license": "Apache-2.0",
+      "license_file": null,
+      "description": null,
+      "source": null,
+      "dependencies": [
+        {
+          "name": "rquickjs-sys",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "=0.15.0",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": true,
+          "features": [
+            "disable-assertions"
+          ],
+          "target": null,
+          "registry": null
+        },
+        {
+          "name": "ruralz-pdk",
+          "source": null,
+          "req": "*",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": true,
+          "features": [],
+          "target": null,
+          "registry": null,
+          "path": "/ci/work/rust-pdk"
+        }
+      ],
+      "targets": [
+        {
+          "kind": [
+            "cdylib"
+          ],
+          "crate_types": [
+            "cdylib"
+          ],
+          "name": "engine",
+          "src_path": "/ci/work/npm-pdk/engine/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": false,
+          "test": false
+        }
+      ],
+      "features": {},
+      "manifest_path": "/ci/work/npm-pdk/engine/Cargo.toml",
+      "metadata": null,
+      "publish": [],
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": "1.100"
+    },
+    {
+      "name": "ruralz-pdk",
+      "version": "1.0.0",
+      "id": "path+file:///ci/work/rust-pdk#ruralz-pdk@1.0.0",
+      "license": "Apache-2.0",
+      "license_file": null,
+      "description": "Plugin development kit of Ruralz Plugin ABI v1 (ruralz.plugin.v1)",
+      "source": null,
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "ruralz_pdk",
+          "src_path": "/ci/work/rust-pdk/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {
+        "allocator": [],
+        "panic-handler": []
+      },
+      "manifest_path": "/ci/work/rust-pdk/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [
+        "wasm",
+        "no-std"
+      ],
+      "keywords": [
+        "ruralz",
+        "wasm",
+        "plugin",
+        "gateway"
+      ],
+      "readme": null,
+      "repository": "https://github.com/ravindu-rev/ruralz",
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": "1.100"
+    },
+    {
+      "name": "shlex",
+      "version": "2.0.1",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#shlex@2.0.1",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "description": "Split a string into shell words, like Python's shlex.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "shlex",
+          "src_path": "/ci/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/shlex-2.0.1/src/lib.rs",
+          "edition": "2018",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {
+        "default": [
+          "std"
+        ],
+        "std": []
+      },
+      "manifest_path": "/ci/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/shlex-2.0.1/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [
+        "command-line-interface",
+        "parser-implementations"
+      ],
+      "keywords": [],
+      "readme": "README.md",
+      "repository": "https://github.com/comex/rust-shlex",
+      "homepage": null,
+      "documentation": null,
+      "edition": "2018",
+      "links": null,
+      "default_run": null,
+      "rust_version": "1.46.0"
+    }
+  ],
+  "workspace_members": [
+    "path+file:///ci/work/npm-pdk/engine#ruralz-engine@0.0.0"
+  ],
+  "workspace_default_members": [
+    "path+file:///ci/work/npm-pdk/engine#ruralz-engine@0.0.0"
+  ],
+  "resolve": {
+    "nodes": [
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#cc@1.16.0",
+        "dependencies": [
+          "registry+https://github.com/rust-lang/crates.io-index#find-msvc-tools@0.1.18",
+          "registry+https://github.com/rust-lang/crates.io-index#shlex@2.0.1"
+        ],
+        "deps": [
+          {
+            "name": "find_msvc_tools",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#find-msvc-tools@0.1.18",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          },
+          {
+            "name": "shlex",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#shlex@2.0.1",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          }
+        ],
+        "features": []
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#find-msvc-tools@0.1.18",
+        "dependencies": [],
+        "deps": [],
+        "features": []
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#rquickjs-sys@0.15.0",
+        "dependencies": [
+          "registry+https://github.com/rust-lang/crates.io-index#cc@1.16.0"
+        ],
+        "deps": [
+          {
+            "name": "cc",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#cc@1.16.0",
+            "dep_kinds": [
+              {
+                "kind": "build",
+                "target": null
+              }
+            ]
+          }
+        ],
+        "features": [
+          "disable-assertions"
+        ]
+      },
+      {
+        "id": "path+file:///ci/work/npm-pdk/engine#ruralz-engine@0.0.0",
+        "dependencies": [
+          "registry+https://github.com/rust-lang/crates.io-index#rquickjs-sys@0.15.0",
+          "path+file:///ci/work/rust-pdk#ruralz-pdk@1.0.0"
+        ],
+        "deps": [
+          {
+            "name": "rquickjs_sys",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#rquickjs-sys@0.15.0",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          },
+          {
+            "name": "ruralz_pdk",
+            "pkg": "path+file:///ci/work/rust-pdk#ruralz-pdk@1.0.0",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          }
+        ],
+        "features": []
+      },
+      {
+        "id": "path+file:///ci/work/rust-pdk#ruralz-pdk@1.0.0",
+        "dependencies": [],
+        "deps": [],
+        "features": []
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#shlex@2.0.1",
+        "dependencies": [],
+        "deps": [],
+        "features": [
+          "default",
+          "std"
+        ]
+      }
+    ],
+    "root": "path+file:///ci/work/npm-pdk/engine#ruralz-engine@0.0.0"
+  },
+  "target_directory": "/ci/work/npm-pdk/engine/target",
+  "build_directory": "/ci/work/npm-pdk/engine/target",
+  "version": 1,
+  "workspace_root": "/ci/work",
+  "metadata": null
+}

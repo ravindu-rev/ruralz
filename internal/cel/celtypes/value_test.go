@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // Tests for JSON values as CEL reads them and for the expr.Value contract
@@ -210,6 +213,9 @@ func TestAppendBody(t *testing.T) {
 				if _, err := tc.v.Native(); err == nil {
 					t.Errorf("Native succeeded where AppendBody failed")
 				}
+				if n, err := tc.v.PutBody(nil, math.MaxInt, nil); n != 0 || !errors.Is(err, tc.wantErr) {
+					t.Errorf("PutBody = %d, %v, want %v", n, err, tc.wantErr)
+				}
 				return
 			}
 			if err != nil {
@@ -218,8 +224,27 @@ func TestAppendBody(t *testing.T) {
 			if want := "prefix:" + tc.want; string(got) != want {
 				t.Errorf("AppendBody = %q, want %q", got, want)
 			}
+			put, err := put(tc.v.PutBody)
+			if err != nil || string(put) != tc.want {
+				t.Errorf("PutBody = %q, %v, want %q", put, err, tc.want)
+			}
 		})
 	}
+}
+
+// put returns the text that a PutBody or PutJSON writes, after asking it how long
+// that is.
+func put(write func(dst []byte, most int, b expr.Budget) (int, error)) ([]byte, error) {
+	n, err := write(nil, math.MaxInt, nil)
+	if err != nil {
+		return nil, err
+	}
+	text := make([]byte, n)
+	again, err := write(text, math.MaxInt, nil)
+	if again != n {
+		return nil, fmt.Errorf("%d bytes and then %d", n, again)
+	}
+	return text, err
 }
 
 // celMap builds a cel-go map from alternating keys and values.
@@ -233,6 +258,25 @@ func celMap(kv ...ref.Val) ref.Val {
 
 // celList builds a cel-go list.
 func celList(vs ...ref.Val) ref.Val { return types.NewRefValList(types.DefaultTypeAdapter, vs) }
+
+// TestLongNumberIsNotCopied checks that CEL reads a number of any length without a
+// copy of its text, as the double that a short text of the same number is.
+func TestLongNumberIsNotCopied(t *testing.T) {
+	zeros, sevens := strings.Repeat("0", 1<<20), strings.Repeat("7", 1<<20)
+	for lit, want := range map[string]float64{
+		"1" + zeros + "e-1048576": 1, "-1." + zeros: -1, "0." + sevens: 7.0 / 9, "0." + zeros + "1": 0,
+		sevens: math.Inf(1), "-" + sevens: math.Inf(-1), "-1." + sevens + "e999": math.Inf(-1),
+	} {
+		var got ref.Val
+		n := allocs.Least(3, func() { got = numberVal(json.Number(lit)) })
+		if n > 4<<10 {
+			t.Errorf("a number of %d bytes takes %d bytes", len(lit), n)
+		}
+		if got != types.Double(want) {
+			t.Errorf("numberVal(%.10s...%s) = %v, want %v", lit, lit[len(lit)-5:], got, want)
+		}
+	}
+}
 
 // decodeJSON decodes one JSON text with json.Number numbers.
 func decodeJSON(t testing.TB, b []byte) any {
@@ -319,6 +363,29 @@ func TestNativeMatchesAppendBody(t *testing.T) {
 	}
 }
 
+// TestPutJSONRepeatedPart checks that a value with one part of a request in many
+// places, as request.body.items.map(i, request.body.note) makes, is not written
+// past its limit: the text would be a thousand times as long as the request.
+func TestPutJSONRepeatedPart(t *testing.T) {
+	const limit = 1 << 20
+	note := strings.Repeat("n", limit/4)
+	native := make([]any, 4000)
+	views := make([]ref.Val, len(native))
+	for i := range native {
+		native[i], views[i] = note, nativeVal(map[string]any{"note": note})
+	}
+	for name, v := range map[string]*Value{
+		"native":  FromNative(native),
+		"CEL":     FromVal(celList(views...)),
+		"strings": FromVal(celMap(types.String("a"), types.String(note), types.String("b"), celList(slices.Repeat([]ref.Val{types.String(note)}, 4000)...))),
+		"bytes":   FromVal(celList(slices.Repeat([]ref.Val{types.Bytes(note)}, 4000)...)),
+	} {
+		if n, err := v.PutJSON(nil, limit, nil); err != nil || n <= limit || n > 2*limit {
+			t.Errorf("%s: PutJSON with at most %d bytes = %d, %v, want an end soon after the limit", name, limit, n, err)
+		}
+	}
+}
+
 // TestValueDepth checks the nesting ceiling of AppendBody and Native.
 func TestValueDepth(t *testing.T) {
 	var deep any = "leaf"
@@ -350,17 +417,11 @@ func TestValueDepth(t *testing.T) {
 	if _, err := FromVal(deepCEL).Native(); !errors.Is(err, ErrNotJSON) {
 		t.Errorf("Native deep CEL = %v", err)
 	}
-	if _, err := appendJSON(nil, nil, 0); !errors.Is(err, ErrNotJSON) {
-		t.Errorf("appendJSON(nil) = %v", err)
+	if err := (&writer{grows: true}).json(nil, 0); !errors.Is(err, ErrNotJSON) {
+		t.Errorf("writing no value = %v", err)
 	}
 	if _, err := toNative(nil, 0); !errors.Is(err, ErrNotJSON) {
 		t.Errorf("toNative(nil) = %v", err)
-	}
-	if _, err := appendNativeMap(nil, map[string]any{}, maxDepth+1); !errors.Is(err, ErrNotJSON) {
-		t.Errorf("appendNativeMap past depth = %v", err)
-	}
-	if _, err := appendNativeList(nil, []any{}, maxDepth+1); !errors.Is(err, ErrNotJSON) {
-		t.Errorf("appendNativeList past depth = %v", err)
 	}
 	if _, err := cloneNative(nil, maxDepth+1); !errors.Is(err, ErrNotJSON) {
 		t.Errorf("cloneNative past depth = %v", err)
@@ -447,4 +508,49 @@ func TestValueStates(t *testing.T) {
 		t.Errorf("ToVal(failing foreign) = %v", v)
 	}
 	var _ expr.Value = FromNative(nil)
+}
+
+// TestDocumentGivesItsTree checks that the Value of a decoded document hands the
+// tree itself to code that reads it in place (expr.Tree), reads and writes as
+// FromNative's does, and still copies the tree for code that edits it; and that a
+// Value of another origin, which has no such tree, does not say that it has one.
+func TestDocumentGivesItsTree(t *testing.T) {
+	tree := map[string]any{"n": json.Number("1.50"), "l": []any{"a"}}
+	var v expr.Value = NewDocument(tree)
+	d, ok := v.(expr.Tree)
+	if !ok {
+		t.Fatal("a Document is no expr.Tree")
+	}
+	d.Tree().(map[string]any)["probe"] = true
+	if _, shared := tree["probe"]; !shared {
+		t.Error("Tree returned a copy")
+	}
+	delete(tree, "probe")
+	native, err := v.Native()
+	if err != nil {
+		t.Fatal(err)
+	}
+	native.(map[string]any)["probe"] = true
+	if _, shared := tree["probe"]; shared {
+		t.Error("Native returned the tree itself")
+	}
+	same := FromNative(tree)
+	got, err := v.AppendBody(nil)
+	want, wantErr := same.AppendBody(nil)
+	if err != nil || wantErr != nil || string(got) != string(want) {
+		t.Errorf("AppendBody = %s, %v; FromNative's %s, %v", got, err, want, wantErr)
+	}
+	if ToVal(v).Equal(same.Val()) != types.True {
+		t.Errorf("ToVal(Document) = %v, want %v", ToVal(v), same.Val())
+	}
+	if n := testing.AllocsPerRun(100, func() { _ = ToVal(v) }); n != 0 {
+		t.Errorf("ToVal(Document) allocates %v times: the view is there already", n)
+	}
+	for name, other := range map[string]expr.Value{
+		"dyn result": FromVal(types.String("s")), "null": Null(), "failed body": ErrorValue(errors.New("x")),
+	} {
+		if _, ok := other.(expr.Tree); ok {
+			t.Errorf("the Value of a %s says that it has a decoded tree", name)
+		}
+	}
 }

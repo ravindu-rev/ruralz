@@ -1,0 +1,12 @@
+frame 0 response.created
+	tag behind "resp_3" at response.id
+frame 1 response.failed
+failure pre_content, status 0, code "server_error"
+-1.0  other text code at response.error.code
+	text "server_error"
+-1.1  other text message at response.error.message
+	text "The model failed to generate a response."
+	tag behind "resp_3" at response.id
+content false, ended true, complete true, refused false
+stop error "server_error"
+usage none: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

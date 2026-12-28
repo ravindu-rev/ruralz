@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package artifact is the Node's OCI artifact store for Plugin artifacts
-// (docs/architecture/05-wasm-plugin-system.md "OCI artifact") and the
-// policy artifacts of authz.opa and authz.cedar Policies
-// (docs/architecture/08-security-and-identity.md "OPA and Cedar schemas"):
+// (docs/architecture/05-wasm-plugin-system.md "OCI artifact"), the policy
+// artifacts of authz.opa and authz.cedar Policies
+// (docs/architecture/08-security-and-identity.md "OPA and Cedar schemas")
+// and the content that Revisions pin by digest
+// (docs/architecture/02-configuration-model.md "Content pinned by digest"):
 // it fetches each by digest, in file mode from the registry its reference
 // names, with the Node's registry credentials and through the egress
 // guard, and in Control mode through Ruralz Control's Plugin pull relay
@@ -15,14 +17,18 @@
 // artifact is verified again whenever it is read, every blob against its
 // digest and its Sigstore bundles under the trust policy in force, so a
 // restarted Node boots Last-Known-Good while the registry is down, and a
-// cache entry that fails any check is fetched again. After each
-// activation Retain drops the entries that neither the active Revision nor
-// the Revisions a restart boots name.
+// cache entry that fails any check is fetched again. A pinned file has no
+// manifest and no signature of its own: the cache holds its bytes as one
+// blob, which the signed Revision names (Pinned). After each activation
+// Retain drops the entries that neither the active Revision nor the
+// Revisions a restart boots name.
 package artifact
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -113,13 +119,17 @@ const maxPassed = 4096
 // kind is one kind of artifact the cache holds: its manifest layout, the
 // codes of its deterministic failures and the bound of its layers.
 type kind struct {
-	name     string
-	layout   signing.ArtifactLayout
-	code     string
-	sigCode  string
-	sizeCode string
-	maxBytes int64
+	name       string
+	layout     signing.ArtifactLayout
+	code       string
+	sigCode    string
+	sizeCode   string
+	digestCode string
+	maxBytes   int64
 }
+
+// kinds are the kinds of artifact, whose manifests Retain reads.
+func kinds() []kind { return []kind{policyKind(), pluginKind(), pinnedKind()} }
 
 // policyKind is the policy artifact of authz.opa and authz.cedar: any
 // layers over the OCI empty config, every failure RZ-CFG-054.
@@ -146,9 +156,9 @@ func pluginKind() kind {
 	}
 }
 
-// Store fetches, verifies and caches Plugin and policy artifacts. It
-// implements hub.PolicyArtifacts, and Plugins its pluginhost.Source; it is
-// safe for concurrent use.
+// Store fetches, verifies and caches Plugin and policy artifacts and pinned
+// content. It implements hub.PolicyArtifacts, Plugins its pluginhost.Source
+// and Pinned its side of pinned content; it is safe for concurrent use.
 type Store struct {
 	cfg Config
 	dir string
@@ -278,6 +288,12 @@ func (s *Store) repository(r signing.Reference) (*signing.Repository, func(), er
 	if err != nil {
 		return nil, nil, err
 	}
+	return s.relay(name)
+}
+
+// relay returns the relay's repository name and the function that ends the
+// pull.
+func (s *Store) relay(name string) (*signing.Repository, func(), error) {
 	t := s.cfg.Relay.Transport()
 	t.IdleConnTimeout = relayIdleTimeout
 	repo, err := signing.NewRepository(signing.Reference{Registry: s.cfg.Relay.Address, Repository: name},
@@ -290,49 +306,64 @@ func (s *Store) repository(r signing.Reference) (*signing.Repository, func(), er
 
 // pull returns the layers of the artifact of kind k that ref names, from
 // the cache, its registry or the relay; want, when set, is the digest ref
-// must pin.
+// must pin. An artifact the cache does not take costs only a pull later.
 func (s *Store) pull(ctx context.Context, ref string, want revision.Digest, k kind) ([]signing.ArtifactLayer, error) {
+	layers, unwritten, err := s.load(ctx, ref, want, k)
+	if unwritten != nil {
+		s.log.WarnContext(ctx, "artifact cache write failed", "artifact", ref, catalog.KeyError, unwritten.Error())
+	}
+	return layers, err
+}
+
+// load is pull, and unwritten is why the cache does not hold an artifact it
+// pulled.
+func (s *Store) load(ctx context.Context, ref string, want revision.Digest, k kind) (layers []signing.ArtifactLayer, unwritten, err error) {
 	r, err := signing.ParseReference(ref)
 	if err != nil {
-		return nil, errcode.Wrap(k.code, err)
+		return nil, nil, errcode.Wrap(k.code, err)
 	}
 	switch {
 	case r.Digest.IsZero():
-		return nil, errcode.Wrap(k.code, fmt.Errorf("%s is not pinned by digest", ref))
+		return nil, nil, errcode.Wrap(k.code, fmt.Errorf("%s is not pinned by digest", ref))
 	case !want.IsZero() && r.Digest != want:
-		return nil, errcode.Wrap(k.code, fmt.Errorf("%s pins %s, not %s", ref, r.Digest, want))
+		return nil, nil, errcode.Wrap(k.code, fmt.Errorf("%s pins %s, not %s", ref, r.Digest, want))
 	}
 	t := s.trust.Load()
 	if t.err != nil {
-		return nil, errcode.Wrap(cmp.Or(k.sigCode, k.code), fmt.Errorf("%s: %w", ref, t.err))
+		return nil, nil, errcode.Wrap(cmp.Or(k.sigCode, k.code), fmt.Errorf("%s: %w", ref, t.err))
 	}
 	if layers, ok := s.read(t.verifier, r.Digest, k); ok {
 		s.pass(r.Digest, t)
-		return layers, nil
+		return layers, nil, nil
 	}
 	repo, end, err := s.repository(r)
 	if err != nil {
-		return nil, errcode.Wrap(k.code, err)
+		return nil, nil, errcode.Wrap(k.code, err)
 	}
 	defer end()
 	pulled, err := signing.PullArtifact(ctx, repo, signing.Descriptor{MediaType: signing.MediaTypeImageManifest, Digest: r.Digest},
 		signing.ArtifactOptions{
-			ArtifactLayout: k.layout, Code: k.code, SignatureCode: k.sigCode, SizeCode: k.sizeCode,
+			ArtifactLayout: k.layout, Code: k.code, SignatureCode: k.sigCode, SizeCode: k.sizeCode, DigestCode: k.digestCode,
 			Verifier: t.verifier, MaxBytes: k.maxBytes,
 		})
 	if err != nil {
 		if _, coded := errcode.CodeOf(err); !coded && s.cfg.Relay != nil {
-			return nil, fmt.Errorf("through Ruralz Control's Plugin pull relay: %w", err)
+			return nil, nil, throughRelay(err)
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	if pulled.Unverified != nil {
 		s.log.WarnContext(ctx, "artifact signature does not pass; the Plugin trust policy's mode warn lets it through",
 			"kind", k.name, "artifact", ref, catalog.KeyError, pulled.Unverified.Error())
 	}
-	s.write(ctx, pulled)
+	unwritten = s.write(pulled)
 	s.pass(r.Digest, t)
-	return pulled.Layers, nil
+	return pulled.Layers, unwritten, nil
+}
+
+// throughRelay says that err is of the relay, for one that carries no code.
+func throughRelay(err error) error {
+	return fmt.Errorf("through Ruralz Control's Plugin pull relay: %w", err)
 }
 
 // read returns the cached artifact of kind k whose manifest is d when
@@ -391,42 +422,72 @@ func (s *Store) verified(v *signing.SigstoreVerifier, d revision.Digest) bool {
 	return false
 }
 
+// Errors of a cached blob that is there and is not what its digest names.
+var (
+	errBlobOther = errors.New("the artifact cache holds other bytes")
+	errBlobKind  = errors.New("the artifact cache holds no regular file")
+	errBlobLarge = errors.New("the blob passes the limit")
+)
+
 // blob reads the cached blob of digest d, at most limit bytes, and reports
 // whether it is there and hashes to d.
 func (s *Store) blob(d revision.Digest, limit int64) ([]byte, bool) {
+	data, err := s.cached(d, limit)
+	return data, err == nil
+}
+
+// cached reads the cached blob of digest d and holds its bytes against d. A
+// blob that hashes to d and has more than limit bytes is errBlobLarge, which
+// it tells without holding the blob in memory.
+func (s *Store) cached(d revision.Digest, limit int64) ([]byte, error) {
+	info, err := os.Lstat(s.path(d))
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errBlobKind
+	}
 	f, err := os.Open(s.path(d))
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
-		return nil, false
+	if info, err = f.Stat(); err != nil {
+		return nil, err
+	}
+	want := d.Bytes()
+	if info.Size() > limit {
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(h.Sum(nil), want[:]) {
+			return nil, errBlobOther
+		}
+		return nil, errBlobLarge
 	}
 	data := make([]byte, info.Size())
 	if _, err := io.ReadFull(f, data); err != nil {
-		return nil, false
+		return nil, err
 	}
 	if revision.Sum(data) != d {
-		return nil, false
+		return nil, errBlobOther
 	}
-	return data, true
+	return data, nil
 }
 
 // write caches pulled: its layers and verified bundles, then its manifest
 // and its signature list, so a reader never meets a manifest whose blobs
-// are missing. A failed write only costs a fetch later.
-func (s *Store) write(ctx context.Context, p *signing.PulledArtifact) {
+// are missing.
+func (s *Store) write(p *signing.PulledArtifact) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		s.log.WarnContext(ctx, "artifact cache unwritable", catalog.KeyError, err.Error())
-		return
+		return err
 	}
 	for _, l := range p.Layers {
 		if err := s.put(l.Digest, l.Data); err != nil {
-			s.log.WarnContext(ctx, "artifact cache write failed", catalog.KeyError, err.Error())
-			return
+			return err
 		}
 	}
 	var list strings.Builder
@@ -436,19 +497,15 @@ func (s *Store) write(ctx context.Context, p *signing.PulledArtifact) {
 		}
 		bd := revision.Sum(sig.Bundle)
 		if err := s.put(bd, sig.Bundle); err != nil {
-			s.log.WarnContext(ctx, "artifact cache write failed", catalog.KeyError, err.Error())
-			return
+			return err
 		}
 		list.WriteString(bd.String())
 		list.WriteByte('\n')
 	}
 	if err := s.put(p.Manifest.Digest, p.Raw); err != nil {
-		s.log.WarnContext(ctx, "artifact cache write failed", catalog.KeyError, err.Error())
-		return
+		return err
 	}
-	if err := s.replace(s.path(p.Manifest.Digest)+signaturesSuffix, []byte(list.String())); err != nil {
-		s.log.WarnContext(ctx, "artifact cache write failed", catalog.KeyError, err.Error())
-	}
+	return s.replace(s.path(p.Manifest.Digest)+signaturesSuffix, []byte(list.String()))
 }
 
 // put writes data as the blob of digest d unless it is there.
@@ -488,8 +545,9 @@ func (s *Store) path(d revision.Digest) string {
 
 // Retain drops every cache entry no reference of refs or Config.Kept
 // keeps: the manifests they name, their layers, signature lists and
-// bundles stay, everything else is removed. The activation calls it with
-// the Plugin images and policy artifacts of the Revision it published;
+// bundles stay, everything else is removed. The digest of a pinned file is a
+// reference too, to one blob. The activation calls it with the Plugin
+// images, policy artifacts and pinned content of the Revision it published;
 // Config.Kept adds those of the Revisions a restart boots meanwhile, so
 // neither a crash before the new Revision is written as Last-Known-Good
 // nor, in Control mode, a Last-Known-Good older than the active Revision
@@ -502,6 +560,10 @@ func (s *Store) Retain(ctx context.Context, refs []string) {
 	defer s.mu.Unlock()
 	keep := map[string]bool{}
 	for _, ref := range refs {
+		if d, err := revision.Parse(ref); err == nil {
+			keep[s.name(d)] = true
+			continue
+		}
 		r, err := signing.ParseReference(ref)
 		if err != nil || r.Digest.IsZero() {
 			continue
@@ -512,7 +574,7 @@ func (s *Store) Retain(ctx context.Context, refs []string) {
 		if !ok {
 			continue
 		}
-		for _, k := range []kind{policyKind(), pluginKind()} {
+		for _, k := range kinds() {
 			if descs, err := signing.ParseArtifact(raw, k.layout); err == nil {
 				for _, l := range descs {
 					keep[s.name(l.Digest)] = true

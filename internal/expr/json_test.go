@@ -25,6 +25,20 @@ func (v jsonValue) IsNull() bool                          { return v.tree == nil
 func (v jsonValue) AppendBody(dst []byte) ([]byte, error) { return dst, nil }
 func (v jsonValue) Native() (any, error)                  { return v.tree, v.err }
 
+// document is a jsonValue that gives its tree for reading in place, and counts
+// how often it is copied.
+type document struct {
+	jsonValue
+	copies *int
+}
+
+func (d document) Tree() any { return d.tree }
+
+func (d document) Native() (any, error) {
+	*d.copies++
+	return d.jsonValue.Native()
+}
+
 // tree decodes text as the CEL implementation does, numbers as
 // json.Number.
 func tree(t *testing.T, text string) any {
@@ -105,6 +119,21 @@ func TestBaseJSON(t *testing.T) {
 	got, _ = BaseJSON(&Vars{Auth: &Auth{Method: "api-key"}}, false)
 	if c := got["auth"].(map[string]any)["claims"]; !reflect.DeepEqual(c, map[string]any{}) {
 		t.Errorf("claims = %v, want {}", c)
+	}
+	// The trees of a body and of claims that give them are read in place, so that
+	// they are not there twice.
+	copies := 0
+	body, claims := map[string]any{"a": "b"}, map[string]any{"sub": "u"}
+	got, err = BaseJSON(&Vars{
+		Request: &Request{Body: document{jsonValue{tree: body}, &copies}},
+		Auth:    &Auth{Method: "jwt", Claims: document{jsonValue{tree: claims}, &copies}},
+	}, true)
+	if err != nil || copies != 0 {
+		t.Errorf("BaseJSON = %v after %d copies, want none", err, copies)
+	}
+	body["probe"], claims["probe"] = true, true
+	if got["request"].(map[string]any)["body"].(map[string]any)["probe"] != true || got["auth"].(map[string]any)["claims"].(map[string]any)["probe"] != true {
+		t.Errorf("BaseJSON = %v, want the trees themselves", got)
 	}
 	bad := errors.New("bad value")
 	if _, err := BaseJSON(&Vars{Auth: &Auth{Method: "jwt", Claims: jsonValue{err: bad}}}, false); !errors.Is(err, bad) {

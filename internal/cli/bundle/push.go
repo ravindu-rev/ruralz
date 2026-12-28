@@ -13,29 +13,29 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
-	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
 // pushHelp is the paragraph of ruralz bundle push --help.
 const pushHelp = `Sends the source Bundle to the Ruralz Control that --control names, with the
-digest it renders to for --env. Ruralz Control renders it too, runs the online
-stage and records the Revision when both digests are equal; it refuses a push to
-an Environment that requires approval unless its process configuration allows
-one. Prints rev-<12 hex> and the full digest.
+files it pins and the digest it renders to for --env. Ruralz Control renders it
+too, runs the online stage and records the Revision when both digests are equal;
+it refuses a push to an Environment that requires approval unless its process
+configuration allows one. Prints rev-<12 hex> and the full digest.
 
-With --oci, renders the Bundle for --env and publishes its Revision to
-REFERENCE, a repository and tag, for file-mode Nodes. The online stage runs
-first, as in ruralz bundle build, unless --offline is set: a Plugin or policy
-artifact that does not pass stops the push. The signature binds the
-Environment and a sequence, one more than the highest the repository's tags
-carry for it, so a Node refuses an older Revision: to roll back, push that
-Revision again. Signs with --key, else keyless, with the OIDC token of
-SIGSTORE_ID_TOKEN, which GitLab CI's id_tokens sets, or of GitHub Actions, and
-the services of --signing-config, else of Sigstore's public-good instance, and
-verifies the signature under the revisions policy of --trust-policy-file
-before it uploads anything. The tag names the Revision once its signature is
-uploaded. Prints REFERENCE@sha256:<digest>.`
+With --oci, renders the Bundle for --env and publishes its Revision, with a
+layer for each file it pins, to REFERENCE, a repository and tag, for file-mode
+Nodes. The online stage runs first, as in ruralz bundle build, unless --offline
+is set: a Plugin artifact, policy artifact or pinned image that does not pass
+stops the push. The signature binds the Environment and a sequence, one more
+than the highest the repository's tags carry for it, so a Node refuses an older
+Revision: to roll back, push that Revision again. Signs with --key, else
+keyless, with the OIDC token of SIGSTORE_ID_TOKEN, which GitLab CI's id_tokens
+sets, or of GitHub Actions, and the services of --signing-config, else of
+Sigstore's public-good instance, and verifies the signature under the revisions
+policy of --trust-policy-file before it uploads anything. The tag names the
+Revision once its signature is uploaded. Prints REFERENCE@sha256:<digest>.`
 
 // PushSpec returns the ruralz bundle push command.
 func PushSpec(o Options) command.Spec {
@@ -66,7 +66,7 @@ func (c *pushCommand) Flags(f *command.Flags) {
 	c.f = f
 	c.bundle.Bind(f, envflags.Options{Control: "that receives the Bundle without --oci, and that --env is read from without --environments"})
 	f.String(&c.oci, "oci", "REFERENCE", "", "Publish the signed Revision to this repository and tag", command.CompleteNone)
-	f.Bool(&c.offline, "offline", "With --oci, skip the online stage: the Plugin and policy artifact checks")
+	f.Bool(&c.offline, "offline", "With --oci, skip the online stage: the Plugin, policy artifact and pinned image checks")
 	c.registry.Bind(f)
 	c.signing.Bind(f)
 	f.Output(&c.output, outputText, outputText, outputJSON)
@@ -146,7 +146,7 @@ func (c *pushCommand) pushOCI(ctx context.Context, sio command.IO, dir string) e
 	if err != nil {
 		return err
 	}
-	repo, err := signing.NewRepository(ref, ociclient.RegistryOptions(c.opts.registry, creds))
+	repo, err := signing.NewRepository(ref, ociclient.RegistryOptions(c.opts.registry(), creds))
 	if err != nil {
 		return command.NoResult(err)
 	}
@@ -154,11 +154,9 @@ func (c *pushCommand) pushOCI(ctx context.Context, sio command.IO, dir string) e
 	opts := c.opts
 	if !c.offline {
 		opts.env = env
-		f, err := opts.fetchers(ctx, &c.registry)
-		if err != nil {
+		if opts, err = opts.online(ctx, &c.registry); err != nil {
 			return err
 		}
-		opts.artifacts, opts.plugins = f.Policies, f.Plugins
 	}
 	inv, err := start(sio, opts)
 	if err != nil {
@@ -196,7 +194,7 @@ func (c *pushCommand) pushOCI(ctx context.Context, sio command.IO, dir string) e
 	if out.Sequence, err = signing.NextSequence(ctx, repo, verifier, c.bundle.Env); err != nil {
 		return command.NoResultf("the sequence of the next Revision of Environment %s: %w", c.bundle.Env, err)
 	}
-	published, err := publishRevision(ctx, ociclient.Publisher{Repository: repo, Signer: signer, Verifier: verifier}, ref.Tag, rev, c.bundle.Env, out.Sequence, c.opts)
+	published, err := publishRevision(ctx, ociclient.Publisher{Repository: repo, Signer: signer, Verifier: verifier}, ref.Tag, res.Validated, c.bundle.Env, out.Sequence, c.opts)
 	switch {
 	case errors.Is(err, ociclient.ErrUnverified):
 		_, _ = fmt.Fprintf(sio.Stderr, "ruralz bundle push: %v (the revisions policy of %s)\n", err, policyPath)
@@ -212,15 +210,21 @@ func (c *pushCommand) pushOCI(ctx context.Context, sio command.IO, dir string) e
 	return inv.writeStdout([]byte(out.Reference + "\n"))
 }
 
-// publishRevision publishes rev under tag as an OCI Revision
+// publishRevision publishes the Revision of v under tag as an OCI Revision
 // (docs/architecture/08-security-and-identity.md "Signed Revisions and
-// Plugin artifacts"): the OCI empty config, the canonical content as the
-// one layer, and a signature binding environment and sequence.
-func publishRevision(ctx context.Context, p ociclient.Publisher, tag string, rev revision.Revision, environment string, sequence uint64, o Options) (ociclient.Published, error) {
+// Plugin artifacts"): the OCI empty config; as layers the canonical content
+// and then, in order of their digests, each file the Revision pins, titled
+// with the first path it is pinned at; and a signature binding environment and
+// sequence.
+func publishRevision(ctx context.Context, p ociclient.Publisher, tag string, v *hub.Validated, environment string, sequence uint64, o Options) (ociclient.Published, error) {
+	layers := []ociclient.Blob{{MediaType: signing.MediaTypeCanonical, Content: v.Revision.Content}}
+	for _, f := range v.PinnedFiles {
+		layers = append(layers, ociclient.Blob{MediaType: signing.MediaTypePinned, Content: f.Data, Annotations: map[string]string{signing.AnnotationTitle: f.Path}})
+	}
 	return p.Publish(ctx, tag, ociclient.Artifact{
 		Type:   signing.ArtifactTypeRevision,
 		Config: ociclient.Blob{MediaType: signing.MediaTypeEmpty, Content: []byte(signing.EmptyConfig)},
-		Layer:  ociclient.Blob{MediaType: signing.MediaTypeCanonical, Content: rev.Content},
+		Layers: layers,
 		Signed: signing.RevisionAnnotations(environment, sequence),
 	}, o.timer().Now())
 }

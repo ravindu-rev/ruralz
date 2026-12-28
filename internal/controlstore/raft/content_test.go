@@ -53,6 +53,33 @@ func TestContentPutGet(t *testing.T) {
 	}
 }
 
+// TestContentPinnedFile stores a pinned file and another object of the same
+// bytes in either order: neither keeps the other from being recorded, and the
+// object serves both.
+func TestContentPinnedFile(t *testing.T) {
+	for name, order := range map[string][]controlstore.Kind{
+		"the pinned file first": {controlstore.KindPinned, controlstore.KindRevision, controlstore.KindPinned},
+		"the Revision first":    {controlstore.KindRevision, controlstore.KindPinned, controlstore.KindRevision},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, err := openContent(t.TempDir(), func(controlstore.Digest) bool { return false })
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, kind := range order {
+				o := controlstore.Object{Kind: kind, Format: kind.String() + ".v1", Data: []byte("content")}
+				if err := c.put(o); err != nil {
+					t.Fatalf("a put as %s: %v", kind, err)
+				}
+				got, err := c.get(o.Digest())
+				if err != nil || !got.Is(kind) || string(got.Data) != "content" {
+					t.Errorf("after a put as %s: get = %+v, %v", kind, got, err)
+				}
+			}
+		})
+	}
+}
+
 // TestContentSelfVerifies: a stored object whose bytes no longer hash to
 // its name is removed and reported missing, so the replica fetches it.
 func TestContentSelfVerifies(t *testing.T) {

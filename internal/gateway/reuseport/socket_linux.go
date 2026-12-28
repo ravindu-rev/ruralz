@@ -18,6 +18,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/ravindu-rev/ruralz/internal/sockbuf"
 )
 
 const (
@@ -119,7 +121,8 @@ func Probe(ctx context.Context, addr string) error {
 
 // configure sets the options every ruralzd listening socket carries:
 // SO_REUSEADDR (as net.Listen sets it), SO_REUSEPORT unless reusePort is
-// false (a probe) and, on IPv6, dual stack.
+// false (a probe), on IPv6 dual stack, and the bounds of what the kernel holds
+// for each client (sockbuf.Listening).
 func configure(fd, family int, reusePort bool) error {
 	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
 		return os.NewSyscallError("setsockopt", err)
@@ -134,6 +137,7 @@ func configure(fd, family int, reusePort bool) error {
 			return os.NewSyscallError("setsockopt", err)
 		}
 	}
+	sockbuf.Listening(fd)
 	return nil
 }
 
@@ -252,17 +256,18 @@ func Listen(ctx context.Context, addr string) (*net.TCPListener, error) {
 	return ln, nil
 }
 
-// Steer attaches to the reuseport group of ln, a listening socket, a
-// classic BPF program that returns index (SO_ATTACH_REUSEPORT_CBPF), so
-// every new connection of the group goes to the socket at that position;
-// a position past the end falls back to the kernel's hash. The program
-// replaces the group's previous one and outlives ln while another socket
+// Steer attaches to the reuseport group of s, a listening TCP socket or a
+// bound UDP one, a classic BPF program that returns index
+// (SO_ATTACH_REUSEPORT_CBPF), so every new connection of the group, or
+// every datagram of a UDP group, goes to the socket at that position; a
+// position past the end falls back to the kernel's hash. The program
+// replaces the group's previous one and outlives s while another socket
 // remains in the group.
-func Steer(ln syscall.Conn, index int) error {
+func Steer(s syscall.Conn, index int) error {
 	if index < 0 || int64(index) > math.MaxUint32 {
 		return fmt.Errorf("reuseport: steer: position %d out of range", index)
 	}
-	rc, err := ln.SyscallConn()
+	rc, err := s.SyscallConn()
 	if err != nil {
 		return fmt.Errorf("reuseport: steer: %w", err)
 	}

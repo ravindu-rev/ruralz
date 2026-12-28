@@ -252,6 +252,54 @@ func TestUndecided(t *testing.T) {
 	}
 }
 
+// TestReadBody checks what every authorizer that reads the request body does
+// before it decides: a body over its cap and a spent budget are the request's
+// answer and no decision, a body that is not the JSON it claims to be cannot
+// decide and counts, and any other body is the Policy's to judge.
+func TestReadBody(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  filter.Message
+		// want is the sentinel ReadBody answers with, nil when the Policy
+		// judges the body; counted is set when the answer is a decision.
+		want    error
+		counted bool
+	}{
+		{name: "a decoded body", msg: &filtertest.Message{}},
+		{name: "no message"},
+		{name: "a body that is not available", msg: &filtertest.Message{DecodedErr: filter.ErrNotAvailable}},
+		{name: "over its cap", msg: &filtertest.Message{DecodedErr: filter.ErrTooLarge}, want: filter.ErrTooLarge},
+		{name: "a spent budget", msg: &filtertest.Message{DecodedErr: filter.ErrBudget}, want: filter.ErrBudget},
+		{name: "not the JSON it claims to be", msg: &filtertest.Message{DecodedErr: filter.ErrInvalidJSON}, want: filter.ErrInvalidJSON, counted: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &decisions{}
+			r, ok := NewAuthz(metricsWith(rec)).ReadBody(t.Context(), &filtertest.Exchange{Msg: tt.msg})
+			if tt.want == nil {
+				if !ok || r.Outcome != filter.Continue || len(rec.denies) != 0 {
+					t.Fatalf("ReadBody = %+v, %t with denials %v, want the body left to the Policy", r, ok, rec.denies)
+				}
+				return
+			}
+			if ok || r.Outcome != filter.CannotDecide || !errors.Is(r.Err, tt.want) {
+				t.Fatalf("ReadBody = %+v, %t, want cannot decide with %v", r, ok, tt.want)
+			}
+			code, denies := "", 0
+			if tt.counted {
+				code, denies = CodeAuthzUndecided, 1
+				var typed interface{ ErrorType() string }
+				if !errors.As(r.Err, &typed) || typed.ErrorType() != "input" {
+					t.Errorf("error.type of %v is not input", r.Err)
+				}
+			}
+			if r.Code != code || len(rec.denies) != denies || rec.allows != 0 {
+				t.Errorf("code %q, %d allows, denials %v; want code %q and %d denials", r.Code, rec.allows, rec.denies, code, denies)
+			}
+		})
+	}
+}
+
 func TestAllow(t *testing.T) {
 	rec := &decisions{}
 	if r := NewAuthz(metricsWith(rec)).Allow(&filtertest.Exchange{StripeV: 5}); r.Outcome != filter.Continue {

@@ -51,7 +51,7 @@ func cacheBypass(set promtext.Set) float64 {
 	return set.Sum(catalog.CacheRequestsTotal, promtext.L("route", "cache", "result", "bypass"))
 }
 
-// places returns every M1 CEL place with its variants.
+// places returns every served CEL place with its variants.
 func places() []place {
 	h := func(pairs ...string) map[string]string {
 		m := map[string]string{}
@@ -177,6 +177,7 @@ func places() []place {
 			},
 		)
 	}
+	ps = append(ps, aiPlaces()...)
 	return append(ps,
 		place{
 			// A runtime error picks a random Endpoint: the request goes on.

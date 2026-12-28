@@ -81,9 +81,9 @@ func TestRouteWithoutAuthIsResourceLevel(t *testing.T) {
 	}
 }
 
-// TestCleartextHop: http listeners, Upstreams without tls, an http OTLP
-// endpoint and an http AIProvider baseUrl are cleartext hops; https and
-// TLS ones are not, nor is an ai Upstream, whose AIProviders are the hops.
+// TestCleartextHop: http listeners, Upstreams without tls and an http OTLP
+// endpoint are cleartext hops; https and TLS ones are not, nor is an ai
+// Upstream or its AIProvider, which is called over https alone.
 func TestCleartextHop(t *testing.T) {
 	httpGateway := `apiVersion: ruralz/v1alpha1
 kind: Gateway
@@ -114,7 +114,7 @@ metadata:
   name: local
 spec:
   dialect: ollama
-  baseUrl: http://ollama.internal:11434
+  baseUrl: https://ollama.internal:11434
 `,
 		`apiVersion: ruralz/v1alpha1
 kind: AIModel
@@ -159,9 +159,8 @@ spec:
 			want: []string{`ruralz.yaml:33:13 warning cleartext-hop Upstream/legacy spec.protocol: Upstream "legacy" connects to its Endpoints without TLS`},
 		},
 		{
-			name: "an ai Upstream and an http AIProvider",
+			name: "an ai Upstream and its AIProvider",
 			docs: append([]string{tlsGateway}, ai...),
-			want: []string{`ruralz.yaml:24:12 warning cleartext-hop AIProvider/local spec.baseUrl: AIProvider "local" calls a cleartext http baseUrl`},
 		},
 	}
 	for _, tc := range tests {
@@ -515,7 +514,7 @@ func TestCheckIsSorted(t *testing.T) {
 // TestCheckWithoutBundle: a nil Validated, or one without a Bundle, has
 // no findings.
 func TestCheckWithoutBundle(t *testing.T) {
-	if fs := Check(nil, nil, nil); fs != nil {
+	if fs := Check(nil, nil, nil, nil); fs != nil {
 		t.Errorf("Check(nil) = %v, want nil", fs)
 	}
 }
@@ -544,6 +543,9 @@ spec:
 		pluginPolicy("q-run", "q", "  config: {}\n"),
 		pluginPolicy("r-run", "r", "  config: {r: 1}\n"),
 		route("orders", "  policies: [{name: open}, {name: q-run}, {name: r-run}]\n"),
+		aiProvider("eu", "eu"), aiProvider("us", "us"),
+		aiModel("chat", "  captureContent: true\n", candidate{"eu", "eu", whenMixed}, candidate{"us", "us", whenOther}),
+		aiUpstream("llm", "chat"), semanticCachePolicy(), aiRoute("llm", "llm", "cache"),
 	}
 	fs := audited(t, docs...)
 	seen := map[string]bool{}

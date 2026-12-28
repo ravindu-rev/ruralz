@@ -118,9 +118,10 @@ func (s *fakeSentinel) setMaster(set, addr string) {
 	s.masters[set] = addr
 }
 
-// switchMaster names to as set's primary and publishes +switch-master to
-// every subscriber.
-func (s *fakeSentinel) switchMaster(set, to string) {
+// switchMaster names to as the primary of the set main and publishes
+// +switch-master to every subscriber.
+func (s *fakeSentinel) switchMaster(to string) {
+	const set = "main"
 	s.mu.Lock()
 	from := s.masters[set]
 	s.masters[set] = to

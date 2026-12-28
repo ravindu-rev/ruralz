@@ -1,0 +1,2 @@
+event messageStart {"role":"assistant"}
+exception throttlingException {"message":"Too many requests, please wait before trying again."}

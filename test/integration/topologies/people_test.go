@@ -8,12 +8,8 @@ package topologies_test
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha1" //nolint:gosec // G505: RFC 6238 TOTP, as Ruralz Control computes it.
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base32"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +25,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
+	"github.com/ravindu-rev/ruralz/internal/testkit/authenticator"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
@@ -37,21 +34,18 @@ import (
 type person struct {
 	d              *deployment
 	name, password string
-	// secret is their authenticator's.
-	secret []byte
+	// app is their authenticator.
+	app *authenticator.App
 	// tokenFile holds the API token their ruralz commands use.
 	tokenFile string
 
 	mu sync.Mutex
-	// used is the last code they used, and typed its 30-second step.
+	// used is the last code they used, and typed its step.
 	used  string
 	typed int64
 	// session are the headers of their session in Ruralz Console.
 	session map[string]string
 }
-
-// totpStep is how long a code of an authenticator stands.
-const totpStep = 30 * time.Second
 
 // code returns a TOTP code of the person's authenticator that they have not
 // used. Ruralz Control takes each once and the next one early, so at most
@@ -59,8 +53,8 @@ const totpStep = 30 * time.Second
 func (p *person) code() (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	now := func() int64 { return p.d.r.Now().Unix() / int64(totpStep/time.Second) }
-	at := max(now(), p.typed+1)
+	now := func() int64 { return authenticator.StepOf(p.d.r.Now()) }
+	at := p.app.Fresh(max(now(), p.typed+1))
 	defer p.d.r.pace.at(fast)()
 	tick := time.NewTicker(clockTick)
 	defer tick.Stop()
@@ -69,12 +63,7 @@ func (p *person) code() (string, error) {
 			return "", errors.New("the clock stands")
 		}
 	}
-	p.typed = at
-	mac := hmac.New(sha1.New, p.secret)
-	mac.Write(binary.BigEndian.AppendUint64(nil, uint64(at))) //nolint:gosec // G115: positive.
-	sum := mac.Sum(nil)
-	from := sum[len(sum)-1] & 0x0f
-	p.used = fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[from:])&0x7fffffff)%1_000_000)
+	p.typed, p.used = at, p.app.Code(at)
 	return p.used, nil
 }
 
@@ -259,11 +248,10 @@ func (d *deployment) invite(t *testing.T, c call, name string, grants ...access.
 	if err != nil {
 		t.Fatal(err)
 	}
-	secret := u.Query().Get("secret")
-	if p.secret, err = base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret); err != nil || len(p.secret) == 0 {
-		t.Fatalf("the authenticator URI of %s has the secret %q: %v", name, secret, err)
+	d.r.Secret(name+"'s authenticator secret", u.Query().Get("secret"))
+	if p.app, err = authenticator.New(enrolled.URI); err != nil {
+		t.Fatalf("the authenticator of %s: %v", name, err)
 	}
-	d.r.Secret(name+"'s authenticator secret", secret)
 	d.signIn(t, p)
 	return p
 }
@@ -306,7 +294,7 @@ func (d *deployment) signIn(t *testing.T, p *person) {
 // to d: it knows their account, but none of their credentials.
 func (d *deployment) returns(t *testing.T, p *person) *person {
 	t.Helper()
-	q := &person{d: d, name: p.name, password: p.password, secret: p.secret, typed: p.typed}
+	q := &person{d: d, name: p.name, password: p.password, app: p.app, typed: p.typed}
 	d.signIn(t, q)
 	return q
 }

@@ -152,15 +152,23 @@ func TestRecorder(t *testing.T) {
 	if err != nil || res.Diagnostics.HasErrors() {
 		t.Fatalf("Load: %v, %v", res.Diagnostics, err)
 	}
-	tree, err := r.Tree()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, f := range tree.Files() {
-		got = append(got, f.Path)
-	}
-	if want := []string{".ruralzignore", "overlays/prod/orders.yaml", "overlays/staging/orders.yaml", "ruralz.yaml", "upstreams/orders.yaml"}; !slices.Equal(got, want) {
-		t.Errorf("the recorder kept %q, want %q", got, want)
+	for _, tt := range []struct {
+		name          string
+		without, want []string
+	}{
+		{"every file", nil, []string{".ruralzignore", "overlays/prod/orders.yaml", "overlays/staging/orders.yaml", "ruralz.yaml", "upstreams/orders.yaml"}},
+		{"less files it opened and one it did not", []string{"upstreams/orders.yaml", ".ruralzignore", "README.md"}, []string{"overlays/prod/orders.yaml", "overlays/staging/orders.yaml", "ruralz.yaml"}},
+	} {
+		tree, err := r.Tree(tt.without...)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		var got []string
+		for _, f := range tree.Files() {
+			got = append(got, f.Path)
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s: the recorder kept %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }

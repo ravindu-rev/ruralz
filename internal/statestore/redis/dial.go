@@ -178,7 +178,8 @@ func (d *Driver) connect(ctx context.Context, dst string, sh *shard, dialer *net
 // error reply does not: an AUTH refusal is left to the client's HELLO, a
 // server answering SCRIPT as unknown or not permitted lacks the script
 // command set (RZ-STS-005), and any other refusal leaves the load pending
-// for the maintenance goroutine.
+// for the maintenance goroutine. A vector client then asks the server what
+// it is (identify).
 func (d *Driver) preload(ctx context.Context, nc net.Conn, sh *shard) error {
 	if dl, ok := ctx.Deadline(); ok {
 		if err := nc.SetDeadline(dl); err != nil {
@@ -188,6 +189,12 @@ func (d *Driver) preload(ctx context.Context, nc net.Conn, sh *shard) error {
 	stop := context.AfterFunc(ctx, func() { _ = nc.SetDeadline(time.Unix(1, 0)) })
 	r := bufio.NewReaderSize(nc, 128)
 	err := d.preloadOn(ctx, nc, r, sh)
+	if err == nil && sh.vec != nil {
+		var id identity
+		if id, err = identify(connAsker(nc, r)); err == nil {
+			d.identified(ctx, sh, id)
+		}
+	}
 	if !stop() {
 		// The cancellation already moved the deadline into the past.
 		if err == nil {
@@ -232,7 +239,7 @@ func (d *Driver) preloadOn(ctx context.Context, nc net.Conn, r *bufio.Reader, sh
 		if sh.scriptLog.allow(d.clk.Now()) {
 			d.log.ErrorContext(ctx, "state store script load returned another SHA-1", slog.String(catalog.KeyShard, sh.id))
 		}
-	case lacksScriptsMsg(reply.err):
+	case lacksCommandMsg(reply.err):
 		d.scriptsRefused(ctx, sh, reply.err)
 	default:
 		sh.pending.Store(true)

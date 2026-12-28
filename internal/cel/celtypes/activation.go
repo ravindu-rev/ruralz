@@ -54,6 +54,8 @@ func (a *Activation) ResolveName(name string) (any, bool) {
 		return types.Duration{Duration: a.Duration}, true
 	case varAI:
 		return viewOf(a.AI), true
+	case varRegion:
+		return types.String(a.Region), true
 	default:
 		return nil, false
 	}

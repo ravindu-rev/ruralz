@@ -76,7 +76,7 @@ func auditOpenPluginDocs() map[string]string {
 // json, and runs.
 func TestAuditSpec(t *testing.T) {
 	s := AuditSpec(Options{})
-	if s.Name() != "bundle audit" || s.Summary != "Security and best-practice findings" || s.New == nil || s.Planned != "" {
+	if s.Name() != "bundle audit" || s.Summary != "Security and best-practice findings" || s.New == nil || !s.Planned.IsZero() {
 		t.Fatalf("AuditSpec = %+v, want the runnable bundle audit row", s)
 	}
 	if len(s.Args) != 1 || s.Args[0].Name != "DIR" || !s.Args[0].Optional || s.Args[0].Default != "." ||
@@ -151,6 +151,29 @@ func TestAuditInvalidBundle(t *testing.T) {
 	r = run(t, "bundle", "audit", "--output", "json", dir)
 	r.wantCode(t, "audit --output json of an invalid Bundle", command.ExitNegative)
 	golden(t, "audit/invalid.json", auditTranscript(r))
+}
+
+// TestAuditCleartextAIProvider: validation owns the cleartext hop to a
+// provider, so an http baseUrl is the RZ-CFG-058 error of the audit and
+// never a cleartext-hop warning, whatever other hop the Bundle has.
+func TestAuditCleartextAIProvider(t *testing.T) {
+	files := simpleBundle()
+	files["ai.yaml"] = `apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: local
+spec:
+  dialect: ollama
+  baseUrl: http://ollama.internal:11434
+`
+	r := run(t, "bundle", "audit", writeBundle(t, files))
+	r.wantCode(t, "audit of an http baseUrl", command.ExitNegative)
+	if !strings.Contains(r.stdout, "ai.yaml:7:12 error RZ-CFG-058 AIProvider/local spec.baseUrl: ") {
+		t.Errorf("audit stdout lacks the RZ-CFG-058 error of the baseUrl:\n%s", r.stdout)
+	}
+	if strings.Contains(r.stdout, "cleartext-hop") {
+		t.Errorf("the cleartext-hop rule ran on a Bundle that validation refuses:\n%s", r.stdout)
+	}
 }
 
 // TestAuditWarningsStayWarnings: the run's own warnings, such as a
@@ -293,8 +316,10 @@ func TestAuditColors(t *testing.T) {
 // scanning"): its Bundle, a diff entry's to/, without --env and, for an
 // entry with environments.yaml, once per Environment. Any finding the
 // committed transcript does not expect, or one it expects that is gone,
-// fails.
+// fails. An entry keeps the apiVersion it was added in, so the release that
+// runs it deprecates none.
 func TestAuditGoldenCorpus(t *testing.T) {
+	o := optionsWith(bothPipeline)
 	entries, err := os.ReadDir(auditGoldenRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -311,9 +336,9 @@ func TestAuditGoldenCorpus(t *testing.T) {
 			if _, err := os.Stat(dir); err != nil {
 				dir = filepath.Join(root, "to")
 			}
-			got := auditTranscript(run(t, "bundle", "audit", dir))
+			got := auditTranscript(execute(t, o, nil, "bundle", "audit", dir))
 			if envs := filepath.Join(root, "environments.yaml"); auditFileExists(envs) {
-				got += auditTranscript(run(t, "bundle", "audit", dir, "--environments", envs))
+				got += auditTranscript(execute(t, o, nil, "bundle", "audit", dir, "--environments", envs))
 			}
 			golden(t, "audit/corpus/"+e.Name()+".txt", got)
 		})

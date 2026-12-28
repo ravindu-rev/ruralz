@@ -31,14 +31,16 @@ const (
 	stFixed
 )
 
-// groupKey identifies a group within its family: the resource (or
-// listener) name, the mirror Upstream of a Route mirror family ("" else),
-// and the Phase for per-Phase Policy families (-1 else).
+// groupKey identifies a group within its family: the values of
+// family.labels, joined by labelSep, and the Phase for per-Phase Policy
+// families (-1 else).
 type groupKey struct {
 	res   string
-	sub   string
 	phase int8
 }
+
+// joinLabels returns the values of a key's labels as groupKey.res.
+func joinLabels(values ...string) string { return strings.Join(values, labelSep) }
 
 // group is the unit of admission, folding and retirement: the label sets
 // of one family for one resource (and Phase), which share one cell.
@@ -82,9 +84,10 @@ type group struct {
 	// as a retiring foldable group, -1 otherwise.
 	qpos int
 
-	// col is the collection state of each fixed label set, owned by the
-	// collector.
-	col []colState
+	// col is the collection state of each fixed label set, and money that of
+	// the one of a layoutMoney family, owned by the collector.
+	col   []colState
+	money *moneyState
 }
 
 // colState is a label set's collection state: the last sum over stripes
@@ -119,10 +122,11 @@ type codeGroup struct {
 	auth *authTarget
 }
 
-// compareGroups orders a family's groups for export: by resource name,
-// then mirror Upstream, then Phase.
+// compareGroups orders a family's groups for export: by the value of each
+// label they are keyed by, then by Phase. labelSep sorts before every other
+// byte, so joined values compare one after the other.
 func compareGroups(a, b *group) int {
-	return cmp.Or(cmp.Compare(a.key.res, b.key.res), cmp.Compare(a.key.sub, b.key.sub), cmp.Compare(a.key.phase, b.key.phase))
+	return cmp.Or(cmp.Compare(a.key.res, b.key.res), cmp.Compare(a.key.phase, b.key.phase))
 }
 
 // groupSpec is what a new group needs besides its family.
@@ -152,11 +156,11 @@ func (r *Registry) newGroup(f *family, s groupSpec) *group {
 		g.n = 1
 	}
 	base := make([]attribute.KeyValue, 0, 4)
-	if f.resLabel != "" {
-		base = append(base, attribute.String(f.resLabel, s.key.res))
-	}
-	if f.subLabel != "" {
-		base = append(base, attribute.String(f.subLabel, s.key.sub))
+	rest := s.key.res
+	for _, l := range f.labels {
+		var v string
+		v, rest, _ = strings.Cut(rest, labelSep)
+		base = append(base, attribute.String(l, v))
 	}
 	if s.key.phase >= 0 {
 		base = append(base, attribute.String(labelPhase, f.phase[s.key.phase]))
@@ -165,14 +169,19 @@ func (r *Registry) newGroup(f *family, s groupSpec) *group {
 	for i := range g.n {
 		g.attrs[i] = attribute.NewSet(slices.Concat(base, f.setLabels(i))...)
 	}
-	if f.hist {
+	switch {
+	case f.layout == layoutMoney:
+		g.cell = newCell(&r.tab, moneyWords, r.stripes, g.striped)
+		g.slots = []slot{{c: g.cell}}
+		g.money = &moneyState{}
+	case f.hist:
 		g.cell = newCell(&r.tab, g.n*histWords, r.stripes, g.striped)
 		g.ex = make([]exemplarSlot, g.n)
 		g.hslots = make([]histSlot, g.n)
 		for i := range g.hslots {
 			g.hslots[i] = histSlot{c: g.cell, off: i * histWords, ex: &g.ex[i], b: f.bounds}
 		}
-	} else {
+	default:
 		hot := g.n
 		if f.layout == layoutAttempts {
 			// The status classes of error="none" share one striped line;
@@ -235,7 +244,7 @@ func (r *Registry) newGroup(f *family, s groupSpec) *group {
 			zero:  true,
 		}
 		g.events.names = g.code.table
-	case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
+	case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed, layoutMoney:
 	}
 	g.sets = g.n
 	switch {
@@ -318,7 +327,7 @@ func (f *family) setLabels(i int) []attribute.KeyValue {
 	case layoutEvents:
 		// The one series of the _overflow group.
 		return []attribute.KeyValue{attribute.String(labelName, Overflow)}
-	case layoutValues, layoutStatus, layoutListenerRequests, layoutCode, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
+	case layoutValues, layoutStatus, layoutListenerRequests, layoutCode, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed, layoutMoney:
 	}
 	vals := f.labelValues(i)
 	kv := make([]attribute.KeyValue, len(vals))

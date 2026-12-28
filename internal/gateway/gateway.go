@@ -35,9 +35,12 @@
 // signed feed, the built-in Filter tables and their Components, the
 // State Store manager with the memory and redis openers and the Node's
 // RURALZ_ZONE, the Upstream manager, the composition engine, the in-flight
-// unit and connection ceilings, the buffer budget, the retirer, the request
-// handler with the Response Cache replayer, the client listeners, the
-// readiness tracker, the admin server and its sockets, the /tap hub,
+// unit and connection ceilings, the buffer budget, the pool of the requests'
+// state and the snapshot compiler, both with the Node's RURALZ_REGION, the
+// registry of the long-lived streams and sessions, which a retiring snapshot
+// and the Drain ask to end (internal/gateway/stream), the retirer, the
+// request handler with the Response Cache replayer, the client listeners,
+// the readiness tracker, the admin server and its sockets, the /tap hub,
 // Last-Known-Good, the source watcher, the activation loader, sd_notify
 // with its watchdog, and the Drain. A Control-mode Node
 // (docs/architecture/04-control-plane-and-gitops.md "Control Stream") has
@@ -63,7 +66,8 @@
 //
 // The Drain runs before the Node boots, so a stop signal during the boot
 // drains at once: SIGTERM and SIGINT go to it (drain.Notify), SIGHUP to the
-// source (source.NotifySIGHUP), and SIGPIPE is ignored. The process then
+// source (source.NotifySIGHUP), until the process ends, and SIGPIPE is
+// ignored. The process then
 // tries the data-directory lock. The lock holder writes holder.json, serves
 // the handover socket, binds the admin port of the Bundle it boots when
 // that Bundle's Gateway parses, else Last-Known-Good's, else 9901
@@ -133,7 +137,10 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
+	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
 )
 
@@ -182,15 +189,20 @@ type Options struct {
 	// each needs an address of its own.
 	Hosts []string
 	// RootCAs verify the certificates of the OCI registries, the identity
-	// providers and the AWS STS endpoints the Node calls; nil is the system
-	// roots. A process reads those once, so it cannot give each Node its own
-	// through SSL_CERT_FILE.
+	// providers, the AWS STS endpoints and, for a Policy, the LLM providers the
+	// Node calls; nil is the system roots. A process reads those once, so it
+	// cannot give each Node its own through SSL_CERT_FILE.
 	RootCAs *x509.CertPool
 	// Embedded marks a Node that shares its process with others: it
 	// registers no process signal, so the end of its context is what stops
 	// it, and leaves the OpenTelemetry SDK's error handler, a library
 	// global, alone.
 	Embedded bool
+	// Serving is what the Node serves of the roadmap; nil is what this build
+	// serves. A test passes milestone.Preview() to reach the items of the
+	// milestone in progress (docs/engineering/03-testing-and-quality-strategy.md
+	// "Preview builds").
+	Serving *milestone.Serving
 }
 
 // lookup is a function that reads variables, as a subst.Source.
@@ -215,9 +227,9 @@ func (o Options) process() process {
 		}
 	}
 	if o.Embedded {
-		p.signals, p.libraryErrors = false, false
+		p.signals, p.libraryErrors = nil, false
 	}
-	p.hosts, p.roots = o.Hosts, o.RootCAs
+	p.hosts, p.roots, p.serving = o.Hosts, o.RootCAs, o.Serving
 	return p
 }
 
@@ -236,9 +248,10 @@ type process struct {
 	variables func() subst.Source
 	// pid is the process ID holder.json, the handover and MAINPID= name.
 	pid int
-	// signals registers the stop signals and SIGHUP; tests stop a Node
-	// through its context instead.
-	signals bool
+	// signals forwards the stop signals of the process to d and SIGHUP to r
+	// until the process ends; nil forwards none, as tests stop a Node through
+	// its context instead.
+	signals func(d *drain.Drainer, r source.Reloader)
 	// libraryErrors routes the OpenTelemetry SDK's errors to the process
 	// log, a library global set once per process.
 	libraryErrors bool
@@ -247,20 +260,25 @@ type process struct {
 	hosts []string
 	// fileLimit returns the soft RLIMIT_NOFILE; nil reads the process's.
 	fileLimit func() (uint64, bool)
-	// rand draws the Drain jitter, the retry backoffs and the sampling of
-	// the Routes' mirrors; nil means the math/rand/v2 runtime generator.
+	// rand draws the Drain jitter, of the server shards and of the long-lived
+	// streams, the retry hints, the retry backoffs and the sampling of the
+	// Routes' mirrors; it is safe for concurrent use. nil means the
+	// math/rand/v2 runtime generator.
 	rand rand.Source
 	// start is when the process started: a handover successor's gate
 	// counts from it. Zero means the process clock's reading at start.
 	start time.Time
 	// roots verify the certificates of the OCI registries, the identity
-	// providers and the AWS STS endpoints the Node calls; nil means the
-	// system roots, which SSL_CERT_FILE and SSL_CERT_DIR extend.
+	// providers, the AWS STS endpoints and, for a Policy, the LLM providers
+	// the Node calls; nil means the system roots, which SSL_CERT_FILE and
+	// SSL_CERT_DIR extend.
 	roots *x509.CertPool
 	// serviceAccountDir is where the kubelet projects the service account
 	// of the Node's Pod; "" means kube.ServiceAccountDir. Tests set it for
 	// an API server of their own.
 	serviceAccountDir string
+	// serving is what the Node serves; nil means milestone.Current().
+	serving *milestone.Serving
 }
 
 // osProcess returns the process of the ruralzd binary.
@@ -273,9 +291,18 @@ func osProcess() process {
 		variables:     func() subst.Source { return telemetry.ScrubOTELEnvironment() },
 		lookupEnv:     os.LookupEnv,
 		pid:           os.Getpid(),
-		signals:       true,
+		signals:       forwardSignals,
 		libraryErrors: true,
 	}
+}
+
+// forwardSignals is the signals of the ruralzd binary. Nothing takes the signals back:
+// Go's default action would end the process by one that comes after the Drain, while the
+// Node closes what it opened, in place of the Drain's exit code and before the last log
+// lines are written.
+func forwardSignals(d *drain.Drainer, r source.Reloader) {
+	drain.Notify(d)
+	source.NotifySIGHUP(r)
 }
 
 // run is Run over p.

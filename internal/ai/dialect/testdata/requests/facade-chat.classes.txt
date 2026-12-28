@@ -1,0 +1,115 @@
+field	"project nightjar"	"nightjar"
+{"added_later":...}	other text	other text
+{"added_later":{"items":[...]}}	other text	other text
+{...:true}	other text	-
+cache_control	other text	other text
+cache_control{"added_later":...}	other text	other text
+cache_control{"added_later":{"items":[...]}}	other text	other text
+cache_control{...:true}	other text	-
+cache_control.type	other text	-
+model	model	model
+messages	refused	refused
+messages[0]	refused	refused
+messages[0]{"added_later":...}	other text	other text
+messages[0]{"added_later":{"items":[...]}}	other text	other text
+messages[0]{...:true}	other text	-
+messages[0].role	other text	other text
+messages[0].content	text	text
+messages[0].content[0]	refused	refused
+messages[0].content[0]{"added_later":...}	other text	other text
+messages[0].content[0]{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[0]{...:true}	other text	-
+messages[0].content[0].type	by-reference	by-reference
+messages[0].content[0].text	text	text
+messages[0].content[0].cache_control	other text	other text
+messages[0].content[0].cache_control{"added_later":...}	other text	other text
+messages[0].content[0].cache_control{"added_later":{"items":[...]}}	other text	other text
+messages[0].content[0].cache_control{...:true}	other text	-
+messages[0].content[0].cache_control.type	other text	-
+messages[0].content[0].cache_control.ttl	other text	-
+messages[1]	refused	refused
+messages[1]{"added_later":...}	other text	other text
+messages[1]{"added_later":{"items":[...]}}	other text	other text
+messages[1]{...:true}	other text	-
+messages[1].role	other text	other text
+messages[1].content	text	text
+messages[1].content[0]	refused	refused
+messages[1].content[0]{"added_later":...}	other text	other text
+messages[1].content[0]{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[0]{...:true}	other text	-
+messages[1].content[0].type	by-reference	by-reference
+messages[1].content[0].text	text	text
+messages[1].content[1]	refused	refused
+messages[1].content[1]{"added_later":...}	other text	other text
+messages[1].content[1]{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[1]{...:true}	other text	-
+messages[1].content[1].type	by-reference	by-reference
+messages[1].content[1].image_url	by-reference	by-reference
+messages[1].content[1].image_url{"added_later":...}	other text	other text
+messages[1].content[1].image_url{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[1].image_url{...:true}	other text	-
+messages[1].content[1].image_url.url	by-reference	by-reference
+messages[1].content[1].cache_control	other text	other text
+messages[1].content[1].cache_control{"added_later":...}	other text	other text
+messages[1].content[1].cache_control{"added_later":{"items":[...]}}	other text	other text
+messages[1].content[1].cache_control{...:true}	other text	-
+messages[1].content[1].cache_control.type	other text	-
+messages[2]	refused	refused
+messages[2]{"added_later":...}	other text	other text
+messages[2]{"added_later":{"items":[...]}}	other text	other text
+messages[2]{...:true}	other text	-
+messages[2].role	other text	other text
+messages[2].content	text	text
+messages[2].tool_calls	refused	refused
+messages[2].tool_calls[0]	refused	refused
+messages[2].tool_calls[0]{"added_later":...}	other text	other text
+messages[2].tool_calls[0]{"added_later":{"items":[...]}}	other text	other text
+messages[2].tool_calls[0]{...:true}	other text	-
+messages[2].tool_calls[0].id	tool call	tool call
+messages[2].tool_calls[0].type	other text	-
+messages[2].tool_calls[0].function	refused	refused
+messages[2].tool_calls[0].function{"added_later":...}	other text	other text
+messages[2].tool_calls[0].function{"added_later":{"items":[...]}}	other text	other text
+messages[2].tool_calls[0].function{...:true}	other text	-
+messages[2].tool_calls[0].function.name	tool call	tool call
+messages[2].tool_calls[0].function.arguments	tool call	tool call
+messages[2].tool_calls[0].extra_content	other text	other text
+messages[2].tool_calls[0].extra_content{"added_later":...}	other text	other text
+messages[2].tool_calls[0].extra_content{"added_later":{"items":[...]}}	other text	other text
+messages[2].tool_calls[0].extra_content{...:true}	other text	-
+messages[2].tool_calls[0].extra_content.google	other text	other text
+messages[2].tool_calls[0].extra_content.google{"added_later":...}	other text	other text
+messages[2].tool_calls[0].extra_content.google{"added_later":{"items":[...]}}	other text	other text
+messages[2].tool_calls[0].extra_content.google{...:true}	other text	-
+messages[2].tool_calls[0].extra_content.google.thought_signature	other text	-
+messages[3]	refused	refused
+messages[3]{"added_later":...}	other text	other text
+messages[3]{"added_later":{"items":[...]}}	other text	other text
+messages[3]{...:true}	other text	-
+messages[3].role	other text	other text
+messages[3].tool_call_id	tool result	tool result
+messages[3].content	tool result	tool result
+max_completion_tokens	refused	refused
+stream	refused	refused
+stream_options	refused	refused
+stream_options{"added_later":...}	other text	other text
+stream_options{"added_later":{"items":[...]}}	other text	other text
+stream_options{...:true}	other text	-
+stream_options.include_usage	refused	refused
+tools	refused	refused
+tools[0]	refused	refused
+tools[0]{"added_later":...}	tool definition	tool definition
+tools[0]{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0]{...:true}	tool definition	tool definition
+tools[0].type	server-tools	server-tools
+tools[0].function	server-tools	server-tools
+tools[0].function{"added_later":...}	tool definition	tool definition
+tools[0].function{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].function{...:true}	tool definition	tool definition
+tools[0].function.name	tool definition	tool definition
+tools[0].function.description	tool definition	tool definition
+tools[0].function.parameters	tool definition	tool definition
+tools[0].function.parameters{"added_later":...}	tool definition	tool definition
+tools[0].function.parameters{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].function.parameters{...:true}	tool definition	tool definition
+tools[0].function.parameters.type	tool definition	tool definition

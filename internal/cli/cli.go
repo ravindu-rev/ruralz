@@ -8,10 +8,10 @@
 // being the only exceptions. The table holds every noun and verb of the
 // CLI command registry (docs/_meta/foundation-pack.md section 9) and the
 // reference's command table: the commands this build runs, from the noun
-// packages bundle, control, dev, node, plugin, rollout, testrun and trust,
-// version and completion, and every command a later milestone builds as a
-// Planned row, which exits 2 naming its milestone and stays out of help and
-// completion.
+// packages ai, bundle, control, dev, node, plugin, rollout, testrun and
+// trust, version and completion, and every command this build does not
+// serve (internal/milestone) as a Planned row, which exits 2 naming its
+// milestone and track and stays out of help and completion.
 //
 // The package holds no state: Registry builds the table per call, and Run
 // builds the invocation's streams, environment snapshot and clock, and a
@@ -24,6 +24,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/ravindu-rev/ruralz/internal/cli/ai"
 	"github.com/ravindu-rev/ruralz/internal/cli/bundle"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
@@ -35,6 +36,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/testrun"
 	"github.com/ravindu-rev/ruralz/internal/cli/trust"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // Program is the name of the CLI binary, the first word of every command.
@@ -69,16 +71,19 @@ type Options struct {
 	// Version is the CLI's build version; empty is
 	// buildinfo.Get().Version.
 	Version string
-	// Stdin is what a Bundle source "-" reads; nil is os.Stdin.
+	// Stdin is what a Bundle source "-" and ruralz ai cost without a FILE
+	// read; nil is os.Stdin.
 	Stdin io.Reader
 	// Dev holds the launcher's and the signals' dependencies of ruralz dev
-	// run; its Clock, Rand and Version come from these Options.
+	// run; its Clock, Rand and Version come from these Options, its Serving
+	// from what the build serves.
 	Dev dev.Options
 	// Test holds those of ruralz test run --bundle; its Clock, Rand and
-	// Version come from these Options.
+	// Version come from these Options, its Serves and Serving from what the
+	// build serves.
 	Test testrun.Options
 	// Plugin holds those of the plugin commands; its Clock comes from these
-	// Options.
+	// Options, its Serves from what the build serves.
 	Plugin plugin.Options
 	// Control holds those of ruralz control serve and join; its Clock
 	// comes from these Options.
@@ -87,30 +92,35 @@ type Options struct {
 
 // Registry returns the command table of ruralz: the rows of every noun,
 // version and completion, with o's dependencies, each summary the purpose
-// the reference's command table gives it.
-func Registry(o Options) []command.Spec {
+// the reference's command table gives it. A command this build does not
+// serve is a Planned row.
+func Registry(o Options) []command.Spec { return registry(o, milestone.Current()) }
+
+// registry returns the command table of a build that serves what s says.
+func registry(o Options, s milestone.Serving) []command.Spec {
 	var specs []command.Spec
-	specs = append(specs, bundle.Specs(bundle.Options{Clock: o.Clock, Rand: o.Rand, Version: o.Version, Stdin: o.Stdin})...)
+	specs = append(specs, bundle.Specs(bundle.Options{Clock: o.Clock, Rand: o.Rand, Version: o.Version, Stdin: o.Stdin, Serving: &s})...)
 	d := o.Dev
-	d.Clock, d.Rand, d.Version = o.Clock, o.Rand, o.Version
+	d.Clock, d.Rand, d.Version, d.Serving = o.Clock, o.Rand, o.Version, &s
 	specs = append(specs, dev.Specs(d)...)
 	specs = append(specs, node.Specs(node.Options{Clock: o.Clock, Rand: o.Rand, Version: o.Version})...)
 	tr := o.Test
 	tr.Clock, tr.Rand, tr.Version = o.Clock, o.Rand, o.Version
+	tr.Serves, tr.Serving = s.Serves, &s
 	specs = append(specs, testrun.Specs(tr)...)
 	po := o.Plugin
-	po.Clock = o.Clock
+	po.Clock, po.Serves = o.Clock, s.Serves
 	specs = append(specs, plugin.Specs(po)...)
 	specs = append(specs, trust.Specs(trust.Options{Clock: o.Clock})...)
 	co := o.Control
 	co.Clock = o.Clock
 	specs = append(specs, control.Specs(co)...)
 	specs = append(specs, rollout.Specs(rollout.Options{Clock: o.Clock})...)
-	specs = append(specs, plannedSpecs()...)
-	specs = append(specs, versionSpec(o))
-	comp := completion.Spec(Program, func() []command.Spec { return Registry(o) })
+	specs = append(specs, ai.Specs(ai.Options{Clock: o.Clock, Stdin: o.Stdin, Serving: &s})...)
+	specs = append(specs, versionSpec(o, s))
+	comp := completion.Spec(Program, func() []command.Spec { return registry(o, s) })
 	comp.Summary = "Shell completion script"
-	return append(specs, comp)
+	return command.Serve(append(specs, comp), s)
 }
 
 // Run executes the ruralz CLI with args (without the program name) and
@@ -124,14 +134,4 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	sio := command.NewIO(stdout, stderr, os.Environ(), clock.Real().Now, "")
 	return command.Execute(ctx, sio, Program, Registry(Options{}), args)
-}
-
-// plannedSpecs returns the commands of the noun without a package in this
-// build, each a Planned row: ruralz ai
-// (docs/reference/01-cli-and-api-surface.md "Command table").
-func plannedSpecs() []command.Spec {
-	return []command.Spec{
-		{Path: []string{"ai", "cost"}, Summary: "Cost attribution from provider-reported usage", Planned: "M3"},
-		{Path: []string{"ai", "models"}, Summary: "List AIModel candidates", Planned: "M3"},
-	}
 }

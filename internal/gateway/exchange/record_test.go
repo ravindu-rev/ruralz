@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -215,6 +217,56 @@ func TestRejectedAfter(t *testing.T) {
 				t.Errorf("RejectedAfter = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestUsageFeedsAccessRecord checks filter.Exchange.AddUsage: the model calls
+// recorded on the client view and on the views of concurrent legs (run under
+// -race) are the access record's ai, a call with an attempt is what makes the
+// request one that called an AIProvider, and Put forgets them.
+func TestUsageFeedsAccessRecord(t *testing.T) {
+	f := newFixture(t)
+	x := f.begin(serverRequest(http.MethodPost, "/", "", nil))
+	if x.CalledProvider() {
+		t.Error("CalledProvider() before any call")
+	}
+	x.Exchange().AddUsage(usage.Record{AIModel: "support-chat", Cache: usage.CacheHit})
+	if x.CalledProvider() {
+		t.Error("CalledProvider() after a call without an attempt")
+	}
+	const legs = 6
+	var wg sync.WaitGroup
+	for i := range legs {
+		l := x.Leg("llm", fmt.Sprint("s", i))
+		wg.Go(func() {
+			v := l.Exchange()
+			v.AddUsage(usage.Record{Step: fmt.Sprint("s", i), Attempts: []usage.Attempt{{Provider: "openai-prod", Model: "gpt-4.1-mini", Settlement: usage.SettlementReported}}})
+			l.Release()
+			v.AddUsage(usage.Record{Step: "after its leg"})
+		})
+	}
+	wg.Wait()
+	if !x.CalledProvider() {
+		t.Error("CalledProvider() = false after an attempt")
+	}
+	var rec emit.AccessRecord
+	x.FillAccess(&rec)
+	var steps []string
+	for _, r := range rec.AI {
+		steps = append(steps, r.Step)
+	}
+	if slices.Sort(steps[1:]); !slices.Equal(steps, []string{"", "s0", "s1", "s2", "s3", "s4", "s5"}) || rec.AI[0].Cache != usage.CacheHit {
+		t.Errorf("usage records of steps %q, want the client's first and one of each leg", steps)
+	}
+	if calls := x.ModelCalls(); !reflect.DeepEqual(calls, rec.AI) {
+		t.Errorf("ModelCalls() = %+v, want those of the access record, %+v", calls, rec.AI)
+	}
+	f.pool.Put(x)
+	y := f.begin(serverRequest(http.MethodGet, "/", "", nil))
+	defer f.pool.Put(y)
+	y.FillAccess(&rec)
+	if len(rec.AI) != 0 || y.CalledProvider() {
+		t.Errorf("the next request has the usage records %+v", rec.AI)
 	}
 }
 

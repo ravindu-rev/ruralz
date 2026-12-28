@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 // Tests for the Nodes part of the process harness
@@ -82,6 +83,41 @@ func TestNodesServeTheirOwnTestRender(t *testing.T) {
 		if resp := get(t, topo.HTTPClient(), n.URL("https")+"/"); resp.StatusCode != http.StatusOK || resp.TLS == nil {
 			t.Errorf("%s https answered %d over TLS %v", n.Name(), resp.StatusCode, resp.TLS != nil)
 		}
+	}
+}
+
+// The files that a Bundle pins stand beside the Node's test render when it
+// starts, in a directory with no other file of the Node's, and a later write
+// replaces them.
+func TestPinnedFilesBesideTheTestRender(t *testing.T) {
+	topo := standinTopology(t)
+	o := nodeOptions(t, topo)
+	o.Pinned = map[string][]byte{"pb/cart.pb": []byte("cart one"), "trusted.json": []byte("{}")}
+	n := addNodes(t, topo, 1, o)[0]
+	holds := func(want string) {
+		t.Helper()
+		dir := filepath.Dir(n.configPath)
+		var got []string
+		err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || p == n.configPath {
+				return err
+			}
+			data, err := os.ReadFile(p) //nolint:gosec // G304: a file of the test's own Node.
+			rel, relErr := filepath.Rel(dir, p)
+			got = append(got, filepath.ToSlash(rel)+"="+string(data))
+			return errors.Join(err, relErr)
+		})
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("beside the test render stand %q (%v), want %q", got, err, want)
+		}
+	}
+	holds("pb/cart.pb=cart one trusted.json={}")
+	if err := n.WritePinned(map[string][]byte{"pb/cart.pb": []byte("cart two"), "sdl/cart.graphql": []byte("type Query")}); err != nil {
+		t.Fatal(err)
+	}
+	holds("pb/cart.pb=cart two sdl/cart.graphql=type Query trusted.json={}")
+	if got, want := n.PinnedPath("pb/cart.pb"), filepath.Join(filepath.Dir(n.configPath), "pb", "cart.pb"); got != want {
+		t.Errorf("PinnedPath = %q, want %q", got, want)
 	}
 }
 
@@ -318,9 +354,7 @@ func TestAddNodesRefuses(t *testing.T) {
 		{"no Gateway", func(o *NodeOptions) { o.Bundle = []byte(upstream) }, "holds 0 Gateways"},
 		{"two Gateways", func(o *NodeOptions) { o.Bundle = []byte(gateway + "---\n" + gateway) }, "holds 2 Gateways"},
 		{"unparsable", func(o *NodeOptions) { o.Bundle = []byte("kind: [") }, "does not parse"},
-		{"unserved apiVersion", func(o *NodeOptions) {
-			o.Bundle = []byte(strings.Replace(gateway, "ruralz/v1alpha1", "ruralz/v9", 1))
-		}, "unserved apiVersion"},
+		{"unserved apiVersion", func(o *NodeOptions) { o.Bundle = []byte(versions.In("ruralz/v9", gateway)) }, "unserved apiVersion"},
 		{"secret without canary", func(o *NodeOptions) { o.Secrets[refCert] = []byte("-----BEGIN CERTIFICATE-----") }, "carries no canary"},
 		{"MAC key without canary", func(o *NodeOptions) { o.MACKey = bytes.Repeat([]byte("k"), 32) }, "MACKey carries no canary"},
 		{"secret variable without canary", func(o *NodeOptions) { o.Env = []string{"RURALZ_SECRET_TOKEN=plain"} }, "RURALZ_SECRET_TOKEN carries no canary"},
@@ -328,6 +362,9 @@ func TestAddNodesRefuses(t *testing.T) {
 		{"a host without a source", func(o *NodeOptions) { o.Host = &Host{} }, "are for a Node with Source"},
 		{"an enrollment token without a source", func(o *NodeOptions) { o.EnrollmentToken = "t" }, "are for a Node with Source"},
 		{"a source with a Bundle", func(o *NodeOptions) { o.Source, o.Host = "oci://registry.example/shop:prod", &Host{} }, "has no test render"},
+		{"a source with pinned files", func(o *NodeOptions) {
+			*o = NodeOptions{Source: "oci://registry.example/shop:prod", Host: &Host{}, Pinned: map[string][]byte{"cart.pb": nil}}
+		}, "has no test render"},
 		{"a source without a host", func(o *NodeOptions) { *o = NodeOptions{Source: "ruralz-control://10.77.1.1:8091"} }, "on a Host of its own"},
 		{"an enrollment token the scan does not know", func(o *NodeOptions) {
 			*o = NodeOptions{Source: "ruralz-control://10.77.1.1:8091", Host: &Host{}, EnrollmentToken: "rznode1.t"}

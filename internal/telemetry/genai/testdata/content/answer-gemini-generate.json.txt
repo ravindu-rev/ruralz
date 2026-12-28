@@ -1,0 +1,84 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "Which lamp?"
+      },
+      {
+        "type": "text",
+        "content": "The amber\tlamp"
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      },
+      {
+        "type": "server_tool_call",
+        "id": "ec-1",
+        "name": "executableCode",
+        "server_tool_call": {
+          "type": "executableCode",
+          "arguments": "print('amber')"
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "server_tool_call_response": {
+          "type": "codeExecutionResult",
+          "response": "amber\n"
+        }
+      },
+      {
+        "type": "server_tool_call",
+        "id": "tc-1",
+        "name": "GOOGLE_SEARCH_WEB",
+        "server_tool_call": {
+          "type": "toolCall",
+          "arguments": {
+            "queries": [
+              "amber lamp"
+            ]
+          }
+        }
+      },
+      {
+        "type": "server_tool_call_response",
+        "server_tool_call_response": {
+          "type": "toolResponse",
+          "response": {
+            "search_suggestions": "warm lamps"
+          }
+        }
+      },
+      {
+        "type": "gcp.gen_ai.fileData"
+      },
+      {
+        "type": "tool_call",
+        "id": "fc-2",
+        "name": "find_port",
+        "arguments": {
+          "city": "amber",
+          "deep": [
+            true,
+            null,
+            4111
+          ]
+        }
+      }
+    ]
+  }
+]

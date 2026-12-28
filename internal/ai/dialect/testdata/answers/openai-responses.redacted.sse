@@ -1,0 +1,69 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1","object":"response","created_at":1790000010,"status":"in_progress","background":false,"error":null,"incomplete_details":null,"instructions":"Answer in [COLOR] prose.","max_output_tokens":512,"model":"gpt-6-2026-09-01","output":[],"parallel_tool_calls":true,"previous_response_id":"resp_0","reasoning":{"effort":"low","summary":"auto"},"service_tier":"auto","store":true,"temperature":1.0,"text":{"format":{"type":"text"}},"tool_choice":"auto","tools":[{"type":"web_search","search_context_size":"low"},{"type":"code_interpreter","container":"cntr_9"}],"top_p":1.0,"truncation":"disabled","usage":null,"user":null,"metadata":{}}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","object":"response","created_at":1790000010,"status":"in_progress","model":"gpt-6-2026-09-01","output":[],"usage":null}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[]}}
+
+event: response.reasoning_summary_part.added
+data: {"type":"response.reasoning_summary_part.added","sequence_number":3,"item_id":"rs_1","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","sequence_number":4,"item_id":"rs_1","output_index":0,"summary_index":0,"delta":"Looking for the "}
+
+event: response.reasoning_summary_text.done
+data: {"type":"response.reasoning_summary_text.done","sequence_number":5,"item_id":"rs_1","output_index":0,"summary_index":0,"text":"Looking for the "}
+
+event: response.reasoning_summary_part.done
+data: {"type":"response.reasoning_summary_part.done","sequence_number":6,"item_id":"rs_1","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":"Looking for the "}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"Looking for the "}],"encrypted_content":"gAAAAABo3x_T-9"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":8,"output_index":1,"item":{"id":"ws_1","type":"web_search_call","status":"in_progress","action":{"type":"search","query":"[COLOR] "}}}
+
+event: response.web_search_call.in_progress
+data: {"type":"response.web_search_call.in_progress","sequence_number":9,"output_index":1,"item_id":"ws_1"}
+
+event: response.web_search_call.searching
+data: {"type":"response.web_search_call.searching","sequence_number":10,"output_index":1,"item_id":"ws_1"}
+
+event: response.web_search_call.completed
+data: {"type":"response.web_search_call.completed","sequence_number":11,"output_index":1,"item_id":"ws_1"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":12,"output_index":1,"item":{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"[COLOR] ","queries":["[COLOR] "],"sources":[{"type":"url","url":"https://example.com/s?kind=[COLOR] "}]}}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":13,"output_index":2,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":14,"item_id":"msg_1","output_index":2,"content_index":0,"part":{"type":"output_text","text":"","annotations":[],"logprobs":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":15,"item_id":"msg_1","output_index":2,"content_index":0,"delta":"The [COLOR]","logprobs":[],"obfuscation":"kF2"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":16,"item_id":"msg_1","output_index":2,"content_index":0,"delta":"  is on","logprobs":[],"obfuscation":"x"}
+
+event: response.output_text.annotation.added
+data: {"type":"response.output_text.annotation.added","sequence_number":17,"item_id":"msg_1","output_index":2,"content_index":0,"annotation_index":0,"annotation":{"type":"url_citation","title":"All s","url":"https://example.com/s","start_index":0,"end_index":9}}
+
+event: response.output_text.annotation.added
+data: {"type":"response.output_text.annotation.added","sequence_number":18,"item_id":"msg_1","output_index":2,"content_index":0,"annotation_index":1,"annotation":{"type":"container_file_citation","container_id":"cntr_9","file_id":"cfile_2","filename":" list.csv","start_index":0,"end_index":9}}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","sequence_number":19,"item_id":"msg_1","output_index":2,"content_index":0,"text":"The [COLOR]  is on","logprobs":[]}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","sequence_number":20,"item_id":"msg_1","output_index":2,"content_index":0,"part":{"type":"output_text","text":"The [COLOR]  is on","annotations":[],"logprobs":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":21,"output_index":2,"item":{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"The [COLOR]  is on","annotations":[],"logprobs":[]}]}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":22,"response":{"id":"resp_1","object":"response","created_at":1790000010,"completed_at":1790000014,"status":"completed","error":null,"incomplete_details":null,"model":"gpt-6-2026-09-01","output":[{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"Looking for the "}],"encrypted_content":"gAAAAABo3x_T-9"},{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"[COLOR] "}},{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"The [COLOR]  is on","annotations":[],"logprobs":[]}]}],"previous_response_id":"resp_0","tool_usage":{"image_gen":{"input_tokens":0,"output_tokens":0,"total_tokens":0},"web_search":{"num_requests":2}},"usage":{"input_tokens":300,"input_tokens_details":{"cached_tokens":100,"cache_write_tokens":90,"cache_write_tokens_details":{"ttl_30m_tokens":60,"ttl_12h_tokens":30}},"output_tokens":45,"output_tokens_details":{"reasoning_tokens":15},"total_tokens":345}}}
+

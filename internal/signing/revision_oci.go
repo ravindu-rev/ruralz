@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 )
@@ -18,23 +21,39 @@ import (
 // manifest of artifact type ArtifactTypeRevision, the OCI empty config,
 // and one layer of media type MediaTypeCanonical holding the Revision's
 // ruralz.canonical.v1 bytes, so the layer's digest is the Revision digest.
+// One layer of media type MediaTypePinned follows for each file the Revision
+// pins by digest, whose digest is the pin, in the order of the digests and
+// titled with the first path the Bundle pins it at.
 const (
 	// ArtifactTypeRevision is the artifact type of an OCI Revision.
 	ArtifactTypeRevision = "application/vnd.ruralz.revision.v1"
-	// MediaTypeCanonical is the media type of its one layer.
+	// MediaTypeCanonical is the media type of its first layer.
 	MediaTypeCanonical = "application/vnd.ruralz.canonical.v1+json"
+	// MediaTypePinned is the media type of the layer of a pinned file.
+	MediaTypePinned = "application/vnd.ruralz.pinned.v1"
 )
+
+// maxFileFetches bounds the pinned files of one Revision that a pull fetches
+// at once.
+const maxFileFetches = 4
 
 // ErrLayout reports a manifest that is not an OCI Revision: RZ-CFG-027,
 // as content that cannot be the Revision it names.
 var ErrLayout = errors.New("signing: the manifest is not an OCI Revision")
 
-// RevisionLayer reads manifest, the bytes of an OCI Revision's manifest,
-// and returns the descriptor of its layer, whose digest is the Revision
-// digest. A manifest of another layout is RZ-CFG-027 matching ErrLayout.
-func RevisionLayer(manifest []byte) (Descriptor, error) {
-	fail := func(format string, args ...any) (Descriptor, error) {
-		return Descriptor{}, errcode.Wrap(CodeRevision, fmt.Errorf("%w: %s", ErrLayout, fmt.Sprintf(format, args...)))
+// layoutError returns the RZ-CFG-027 of another layout.
+func layoutError(format string, args ...any) error {
+	return errcode.Wrap(CodeRevision, fmt.Errorf("%w: %s", ErrLayout, fmt.Sprintf(format, args...)))
+}
+
+// RevisionLayers reads manifest, the bytes of an OCI Revision's manifest,
+// and returns the descriptor of its first layer, whose digest is the
+// Revision digest, and those of the pinned files that follow it. A manifest
+// of another layout is RZ-CFG-027 matching ErrLayout; whether the Revision
+// pins the files only its content tells.
+func RevisionLayers(manifest []byte) (content Descriptor, files []LayerDescriptor, err error) {
+	fail := func(format string, args ...any) (Descriptor, []LayerDescriptor, error) {
+		return Descriptor{}, nil, layoutError(format, args...)
 	}
 	var m referrerManifest
 	if err := json.Unmarshal(manifest, &m); err != nil {
@@ -47,8 +66,8 @@ func RevisionLayer(manifest []byte) (Descriptor, error) {
 		return fail("artifact type %q, want %s", m.ArtifactType, ArtifactTypeRevision)
 	case m.Config.MediaType != MediaTypeEmpty:
 		return fail("config media type %q, want the OCI empty config", m.Config.MediaType)
-	case len(m.Layers) != 1:
-		return fail("%d layers, want one", len(m.Layers))
+	case len(m.Layers) == 0:
+		return fail("no layer")
 	case m.Layers[0].MediaType != MediaTypeCanonical:
 		return fail("layer media type %q, want %s", m.Layers[0].MediaType, MediaTypeCanonical)
 	}
@@ -59,7 +78,23 @@ func RevisionLayer(manifest []byte) (Descriptor, error) {
 	if m.Layers[0].Size <= 0 {
 		return fail("layer size %d", m.Layers[0].Size)
 	}
-	return Descriptor{MediaType: MediaTypeCanonical, Digest: d, Size: m.Layers[0].Size}, nil
+	for i, l := range m.Layers[1:] {
+		if l.MediaType != MediaTypePinned {
+			return fail("layer %d media type %q, want %s", i+1, l.MediaType, MediaTypePinned)
+		}
+		fd, err := ParseDigest(l.Digest)
+		if err != nil {
+			return fail("layer %d digest: %v", i+1, err)
+		}
+		if l.Size < 0 {
+			return fail("layer %d size %d", i+1, l.Size)
+		}
+		if i > 0 && pinned.Compare(files[i-1].Digest, fd) >= 0 {
+			return fail("layer %d, %s, does not follow %s in the order of the digests", i+1, fd, files[i-1].Digest)
+		}
+		files = append(files, LayerDescriptor{Descriptor: Descriptor{MediaType: MediaTypePinned, Digest: fd, Size: l.Size}, Title: l.Annotations[AnnotationTitle]})
+	}
+	return Descriptor{MediaType: MediaTypeCanonical, Digest: d, Size: m.Layers[0].Size}, files, nil
 }
 
 // PullOptions configures PullRevision.
@@ -76,8 +111,8 @@ type PullOptions struct {
 	AnyEnvironment bool
 	// Mark is the Node's high-water mark of Environment.
 	Mark Mark
-	// MaxContentBytes bounds the Revision's content; zero or more than
-	// MaxArtifactBytes means MaxArtifactBytes.
+	// MaxContentBytes bounds the Revision's content and the files it pins
+	// together; zero or more than MaxArtifactBytes means MaxArtifactBytes.
 	MaxContentBytes int64
 }
 
@@ -90,6 +125,10 @@ type PulledRevision struct {
 	// Content is the Revision's ruralz.canonical.v1 bytes, which hash to
 	// Revision.
 	Content []byte
+	// Files are the pinned files the artifact holds, in the order of their
+	// digests, which each hashes to, at the first path the Revision pins it
+	// at. A pin without its layer is not among them.
+	Files []hub.PinnedFile
 	// Binding is what the signature bound, nil without a Verifier and under
 	// AnyEnvironment.
 	Binding *Binding
@@ -99,15 +138,17 @@ type PulledRevision struct {
 }
 
 // PullRevision pulls the OCI Revision whose manifest is m from repo,
-// within FetchTimeout: the manifest, checked against RevisionLayer's
+// within FetchTimeout: the manifest, checked against RevisionLayers'
 // layout; its signatures under o.Verifier, bound to o.Environment above
-// o.Mark (BindRevision) unless o.AnyEnvironment; then the layer, by
-// digest, within MaxContentBytes. Nothing of the content is read before
-// the signature passes. A layout or content that does not match is
-// RZ-CFG-027 and a signature that does not pass RZ-CFG-033, each
-// deterministic; a registry that cannot answer (ErrUnavailable, ErrDenied,
-// ErrNotFound) or the time budget passing (ErrTimeout) carries no RZ code,
-// so the caller polls again.
+// o.Mark (BindRevision) unless o.AnyEnvironment; then the content and the
+// files it pins, by digest, within MaxContentBytes together. Nothing of the
+// layers is read before the signature passes. A layout, a layer that nothing
+// pins among it, or content that does not match is RZ-CFG-027 and a signature
+// that does not pass RZ-CFG-033, each deterministic; a registry that cannot
+// answer (ErrUnavailable, ErrDenied, ErrNotFound) or the time budget passing
+// (ErrTimeout) carries no RZ code, so the caller polls again. A pin without
+// its layer is RZ-CFG-063 once the content runs through the pipeline, at the
+// pin (PulledRevision.Pinned).
 func PullRevision(ctx context.Context, repo *Repository, m Descriptor, o PullOptions) (*PulledRevision, error) {
 	limit := o.MaxContentBytes
 	if limit <= 0 || limit > MaxArtifactBytes {
@@ -122,12 +163,18 @@ func PullRevision(ctx context.Context, repo *Repository, m Descriptor, o PullOpt
 		if err != nil {
 			return contentFailure(err)
 		}
-		layer, err := RevisionLayer(raw)
+		layer, files, err := RevisionLayers(raw)
 		if err != nil {
 			return err
 		}
-		if layer.Size > limit {
-			return errcode.Wrap(CodeRevision, fmt.Errorf("%w: the Revision holds %d bytes, more than %d", ErrTooLarge, layer.Size, limit))
+		left := limit - layer.Size
+		for _, f := range files {
+			if left >= 0 {
+				left -= f.Size
+			}
+		}
+		if left < 0 {
+			return errcode.Wrap(CodeRevision, fmt.Errorf("%w: the Revision and the files it pins hold more than %d bytes", ErrTooLarge, limit))
 		}
 		p := &PulledRevision{Manifest: m, Revision: layer.Digest}
 		if o.Verifier != nil && o.Verifier.Mode() != ModeOff {
@@ -149,6 +196,9 @@ func PullRevision(ctx context.Context, repo *Repository, m Descriptor, o PullOpt
 			return contentFailure(err)
 		}
 		p.Content = content
+		if p.Files, err = pullFiles(ctx, repo, content, files); err != nil {
+			return err
+		}
 		out = p
 		return nil
 	})
@@ -156,6 +206,74 @@ func PullRevision(ctx context.Context, repo *Repository, m Descriptor, o PullOpt
 		return nil, err
 	}
 	return out, nil
+}
+
+// Pinned returns where the pipeline finds the files that the Revision pins:
+// the layers of its artifact.
+func (p *PulledRevision) Pinned() pinned.Source {
+	return pinned.NewContents(p.Files, "has no layer in the OCI Revision")
+}
+
+// pullFiles fetches layers, the files of an OCI Revision, each of which
+// content pins.
+func pullFiles(ctx context.Context, repo *Repository, content []byte, layers []LayerDescriptor) ([]hub.PinnedFile, error) {
+	if len(layers) == 0 {
+		return nil, nil
+	}
+	pins, err := pinned.InContent(content)
+	if err != nil {
+		return nil, errcode.Wrap(CodeRevision, err)
+	}
+	paths := make(map[revision.Digest]string, len(pins.Files))
+	for _, f := range pins.Files {
+		paths[f.Digest] = f.Path
+	}
+	out := make([]hub.PinnedFile, len(layers))
+	for i, l := range layers {
+		path, ok := paths[l.Digest]
+		if !ok {
+			return nil, layoutError("layer %d, %s, is no file that the Revision pins", i+1, l.Digest)
+		}
+		out[i] = hub.PinnedFile{Digest: l.Digest, Path: path}
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var wg sync.WaitGroup
+	next := make(chan int)
+	for range min(maxFileFetches, len(layers)) {
+		wg.Go(func() {
+			for i := range next {
+				data, err := fetchLayer(ctx, repo, layers[i].Descriptor)
+				if err != nil {
+					cancel(contentFailure(fmt.Errorf("pinned file %q: %w", out[i].Path, err)))
+					return
+				}
+				out[i].Data = data
+			}
+		})
+	}
+	for i := range layers {
+		select {
+		case next <- i:
+		case <-ctx.Done():
+		}
+	}
+	close(next)
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
+	return out, nil
+}
+
+// fetchLayer fetches the layer d, which holds exactly d.Size bytes: a file
+// may be empty, a size that FetchBlob takes as unknown.
+func fetchLayer(ctx context.Context, repo *Repository, d Descriptor) ([]byte, error) {
+	data, err := repo.FetchBlob(ctx, d, max(d.Size, 1))
+	if err == nil && int64(len(data)) != d.Size {
+		return nil, fmt.Errorf("%w: blob %s holds %d bytes, its descriptor says %d", ErrMismatch, d.Digest.Short(), len(data), d.Size)
+	}
+	return data, err
 }
 
 // contentFailure gives a fetch error its meaning for a Revision: content

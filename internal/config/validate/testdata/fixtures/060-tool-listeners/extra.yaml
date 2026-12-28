@@ -1,0 +1,78 @@
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: tools-everywhere}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - {name: on-https, route: on-https, description: A tool., inputSchema: {type: object}}
+      - {name: on-both, route: on-both, description: A tool., inputSchema: {type: object}}
+      - {name: on-every, route: on-every, description: A tool., inputSchema: {type: object}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: tools-on-https}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - {name: on-http, route: on-http, description: A tool., inputSchema: {type: object}}
+      - {name: on-https, route: on-https, description: A tool., inputSchema: {type: object}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: tools-on-no-route}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - {name: on-http, route: on-http, description: A tool., inputSchema: {type: object}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: mcp-everywhere}
+spec:
+  match: {hosts: [mcp.shop.example], path: {exact: /everywhere}}
+  policies: [{name: tools-everywhere}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: mcp-on-https}
+spec:
+  listeners: [https]
+  match: {hosts: [mcp.shop.example], path: {exact: /https}}
+  policies: [{name: tools-on-https}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: on-both}
+spec:
+  listeners: [http, https]
+  match: {hosts: [api.shop.example], path: {exact: /both}, methods: [GET]}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: on-every}
+spec:
+  match: {hosts: [api.shop.example], path: {exact: /every}, methods: [GET]}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: on-http}
+spec:
+  listeners: [http]
+  match: {hosts: [api.shop.example], path: {exact: /http}, methods: [GET]}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: on-https}
+spec:
+  listeners: [https]
+  match: {hosts: [api.shop.example], path: {exact: /https}, methods: [GET]}
+  upstreams: [{name: orders}]

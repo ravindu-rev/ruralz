@@ -3,7 +3,9 @@
 
 // Package router is the Router of one listener
 // (docs/architecture/03-data-plane.md "Router"): the snapshot.Router that
-// maps a request to exactly one Route from pre-body data only.
+// maps a request to exactly one Route, from the data before its body and, for a
+// Route with match.graphql, the operation that the body or the query string
+// carries.
 //
 // # Compiled structure
 //
@@ -16,17 +18,17 @@
 // the candidates of a request in the total order of ranks 1 to 6 of
 // "Precedence" whatever the order of its input. Compile also rejects what
 // validation rejects for the listener: invalid criteria (RZ-CFG-005),
-// identical criteria (RZ-CFG-023), and GraphQL and topic criteria, which
-// need more than pre-body data (RZ-CFG-040).
+// identical criteria (RZ-CFG-023), and topic criteria, which are about events
+// (RZ-CFG-040).
 //
 // # Matching
 //
 // Match takes the normalized path (routematch.NormalizePath; the caller
 // answers RZ-RT-017 before routing) and normalizes the host itself, which
 // costs nothing for a normal host. Listener hostnames bound the listener:
-// a host outside them reaches no Route. A candidate whose methods, headers
-// or grpc criterion fails, or whose match.when is false, falls through to
-// the next; none left is RZ-RT-001. A CORS preflight, an OPTIONS request
+// a host outside them reaches no Route. A candidate whose methods, headers,
+// grpc or graphql criterion fails, or whose match.when is false, falls through
+// to the next; none left is RZ-RT-001. A CORS preflight, an OPTIONS request
 // with Origin and Access-Control-Request-Method fields, meets methods when
 // they list the method it asks for or OPTIONS, so it reaches the Route of
 // the actual request, whose cors Policy answers it. A match.when runtime error ends
@@ -35,6 +37,15 @@
 // candidate's template captures as request.pathParams, decoded, and
 // request.rawPathParams, as the normalized path holds them; on return the
 // activation holds the winner's captures, or none.
+//
+// The operation of a request is known to nobody until it is read, so Match
+// asks for it (docs/architecture/07-multi-protocol.md "Route selection by
+// operation"): where all other criteria leave a Route with match.graphql as
+// the next one and MatchRequest.Operation does not say whether that matches,
+// the result is Undecided and names the members that the Route compares. The
+// caller reads the request for them and matches again. A request that never
+// comes to such a Route is never read, and one is read no further than for the
+// Routes it comes to.
 //
 // Match allocates nothing when params has room for MaxParams captures,
 // except to decode a percent-encoded capture, to join a repeated header

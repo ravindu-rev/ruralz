@@ -1,0 +1,6 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_4","object":"response","created_at":1790000012,"status":"in_progress","model":"gpt-6-2026-09-01","output":[]}}
+
+event: error
+data: {"type":"error","sequence_number":1,"code":"rate_limit_exceeded","message":"Rate limit reached for gpt-6 on tokens per min","param":null}
+

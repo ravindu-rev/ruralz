@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
-	tclog "github.com/testcontainers/testcontainers-go/log"
 	tcregistry "github.com/testcontainers/testcontainers-go/modules/registry"
 	"github.com/testcontainers/testcontainers-go/wait"
 
@@ -101,7 +100,7 @@ func StartContainer(tb testing.TB) *Container {
 	ctx, cancel := context.WithTimeout(tb.Context(), containerTimeout)
 	defer cancel()
 	ctr, err := tcregistry.Run(ctx, Image,
-		testcontainers.WithLogger(tclog.TestLogger(tb)),
+		testcontainers.WithLogger(redisserver.NewTestLog(tb)),
 		tcregistry.WithHtpasswdFile(htpasswdPath),
 		testcontainers.WithFiles(
 			testcontainers.ContainerFile{HostFilePath: certPath, ContainerFilePath: certDir + "/tls.crt", FileMode: 0o644},

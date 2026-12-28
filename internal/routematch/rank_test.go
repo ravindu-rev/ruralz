@@ -54,6 +54,7 @@ func TestCompareRanks(t *testing.T) {
 		Methods: []string{"GET"}, Headers: []HeaderCriteria{{Name: "a", Exact: "b"}},
 		GRPC: &GRPCCriteria{Service: "s"}, When: "true",
 	}
+	byOperation := &Criteria{GraphQL: &GraphQLCriteria{OperationName: "Orders"}}
 	threeConstraints := &Criteria{
 		Methods: []string{"GET", "POST", "PUT"}, Headers: []HeaderCriteria{{Name: "a", Exact: "b"}, {Name: "c", Exact: "d"}},
 		When: "true",
@@ -77,6 +78,8 @@ func TestCompareRanks(t *testing.T) {
 		{"4 longer prefix first", mustRank(t, "", pathC("prefix", "/v1/orders"), "z"), mustRank(t, "", withMethods, "a")},
 		{"4 normalized prefix length", mustRank(t, "", pathC("prefix", "/v1/o"), "z"), mustRank(t, "", pathC("prefix", "/v1/%6F/.."), "a")},
 		{"5 more constraints first", mustRank(t, "", fourConstraints, "z"), mustRank(t, "", threeConstraints, "a")},
+		{"5 graphql before none", mustRank(t, "", byOperation, "z"), mustRank(t, "", &Criteria{}, "a")},
+		{"5 graphql counts once", mustRank(t, "", &Criteria{GraphQL: &GraphQLCriteria{OperationType: "query"}}, "a"), mustRank(t, "", &Criteria{GraphQL: &GraphQLCriteria{OperationType: "query", OperationName: "Orders"}}, "b")},
 		{"5 regex by constraints only", mustRank(t, "", regexMore, "z"), mustRank(t, "", pathC("regex", "^/v1/orders/[0-9]+$"), "a")},
 		{"6 name in byte order", mustRank(t, "", pathC("prefix", "/v1"), "B"), mustRank(t, "", pathC("prefix", "/v2"), "a")},
 		{"6 regex by name", mustRank(t, "", pathC("regex", "z"), "a"), mustRank(t, "", pathC("regex", "a"), "b")},

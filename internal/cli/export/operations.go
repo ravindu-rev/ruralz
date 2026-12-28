@@ -84,7 +84,7 @@ func Operations(v *hub.Validated) ([]Operation, []Skip) {
 		if r.Kind != v1alpha1.KindRoute || !ok {
 			continue
 		}
-		own, reason := qualify(v.Bundle, rt)
+		own, reason := qualify(v, r.Name, rt)
 		if reason != "" {
 			skips = append(skips, Skip{Route: r.Name, Reason: reason})
 			continue
@@ -129,11 +129,12 @@ func Operations(v *hub.Validated) ([]Operation, []Skip) {
 	return ops, skips
 }
 
-// qualify returns the OpenAPI path of rt, the exact path or the template
-// as written, or the reason rt has no operation: a grpc, graphql or topic
-// match, a path that is not exact or template, an exact path holding a
-// brace, or an Upstream it reaches that does not speak http.
-func qualify(b *hub.Bundle, rt *v1alpha1.Route) (path, reason string) {
+// qualify returns the OpenAPI path of the Route rt named name, the exact path
+// or the template as written, or the reason it has no operation: a grpc,
+// graphql or topic match, a path that is not exact or template, an exact path
+// holding a brace, an ai.mcp Policy, which answers JSON-RPC, or an Upstream it
+// reaches that does not speak http.
+func qualify(v *hub.Validated, name string, rt *v1alpha1.Route) (path, reason string) {
 	m := rt.Spec.Match
 	switch {
 	case m.GRPC != nil:
@@ -160,10 +161,13 @@ func qualify(b *hub.Bundle, rt *v1alpha1.Route) (path, reason string) {
 	default:
 		return "", "a Route without a path has no OpenAPI path"
 	}
-	for _, name := range reached(rt) {
-		up, ok := b.Upstream(name)
+	if policy, ok := firstPolicy(v, name, v1alpha1.PolicyTypeAIMCP); ok {
+		return "", fmt.Sprintf("ai.mcp Policy %s answers MCP messages, which have no OpenAPI operation", strconv.Quote(policy))
+	}
+	for _, upstream := range reached(rt) {
+		up, ok := v.Bundle.Upstream(upstream)
 		if ok && up.Spec.Protocol != v1alpha1.UpstreamProtocolHTTP {
-			return "", fmt.Sprintf("Upstream %s speaks %s, not http", strconv.Quote(name), up.Spec.Protocol)
+			return "", fmt.Sprintf("Upstream %s speaks %s, not http", strconv.Quote(upstream), up.Spec.Protocol)
 		}
 	}
 	return path, ""
@@ -279,30 +283,37 @@ func schemaPath() diag.Path {
 	return diag.Path{diag.Field("spec"), diag.Field("config"), diag.Field("schema")}
 }
 
-// bodySchema returns the config.schema node of the first
-// validation.json-schema Policy of route's effective client chain, in
-// execution order: Phase by Phase, each Phase's Policies in order; nil
-// without one.
-func bodySchema(v *hub.Validated, route string) *tree.Node {
+// firstPolicy returns the first Policy of type typ in route's effective client
+// chain, in execution order: Phase by Phase, each Phase's Policies in order.
+func firstPolicy(v *hub.Validated, route string, typ v1alpha1.PolicyType) (name string, ok bool) {
 	c := v.Chains[route]
 	if c == nil {
-		return nil
+		return "", false
 	}
 	for p := phase.OnRequestHeaders; p < phase.Count; p++ {
 		for _, e := range c.Client[p] {
-			if e.Type != v1alpha1.PolicyTypeValidationJSONSchema {
-				continue
-			}
-			r, ok := v.Bundle.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: e.Policy})
-			if !ok {
-				continue
-			}
-			if n, ok := r.Tree.At(schemaPath()); ok {
-				return n
+			if e.Type == typ {
+				return e.Policy, true
 			}
 		}
 	}
-	return nil
+	return "", false
+}
+
+// bodySchema returns the config.schema node of the first
+// validation.json-schema Policy of route's effective client chain; nil
+// without one.
+func bodySchema(v *hub.Validated, route string) *tree.Node {
+	name, ok := firstPolicy(v, route, v1alpha1.PolicyTypeValidationJSONSchema)
+	if !ok {
+		return nil
+	}
+	r, ok := v.Bundle.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: name})
+	if !ok {
+		return nil
+	}
+	n, _ := r.Tree.At(schemaPath())
+	return n
 }
 
 // clientPolicies returns the Policies of c's client leg in execution

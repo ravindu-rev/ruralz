@@ -15,7 +15,7 @@ type detector struct {
 
 // DetectorVersion versions the credential detector list: a change to
 // the list or a pattern changes it.
-const DetectorVersion = 1
+const DetectorVersion = 2
 
 // byteClass is a set of bytes.
 type byteClass [256]bool
@@ -94,6 +94,7 @@ func newDetectors() []detector {
 	alnumUnderscore := classOf("A-Za-z0-9_")
 	alnumDash := classOf("A-Za-z0-9-")
 	token := classOf("A-Za-z0-9._~+/-")
+	paramValue := classOf("A-Za-z0-9!#$%&'*+.^_`|~\"-")
 	github, slack := classOf("pousr"), classOf("abposr")
 	return []detector{
 		// -----BEGIN [A-Z ]*PRIVATE KEY-----: the run of [A-Z ] after the
@@ -168,8 +169,11 @@ func newDetectors() []detector {
 		{name: "API secret key", match: func(s string, read func(int)) bool {
 			return prefixRun(s, "sk-", jwtChar, 20, read)
 		}},
+		// (Bearer|Basic) [A-Za-z0-9._~+/-]{16,}=*, unless one = and the
+		// first byte of a value follow the run: then the run names a
+		// parameter of a challenge, such as resource_metadata="...".
 		{name: "Authorization header credentials", match: func(s string, read func(int)) bool {
-			return prefixRun(s, "Bearer ", token, 16, read) || prefixRun(s, "Basic ", token, 16, read)
+			return schemeRun(s, "Bearer ", token, paramValue, 16, read) || schemeRun(s, "Basic ", token, paramValue, 16, read)
 		}},
 	}
 }
@@ -184,6 +188,27 @@ func prefixRun(s, prefix string, c *byteClass, n int, read func(int)) bool {
 		}
 		start := i + len(prefix)
 		if runEnd(s, start, c, n, read)-start >= n {
+			return true
+		}
+		p = i + 1
+	}
+}
+
+// schemeRun reports whether s holds prefix, an authentication scheme and
+// its space, followed by credentials: a run of at least n bytes of class
+// c that names no parameter. A scheme is followed by credentials or by
+// parameters (RFC 9110, section 11.4), and a parameter is a name, one =
+// and a value, which starts with a byte of value. A run holds no space, so
+// each byte is in the run of one prefix at most.
+func schemeRun(s, prefix string, c, value *byteClass, n int, read func(int)) bool {
+	for p := 0; ; {
+		i := indexFrom(s, prefix, p, read)
+		if i < 0 {
+			return false
+		}
+		start := i + len(prefix)
+		end := runEnd(s, start, c, 0, read)
+		if end-start >= n && (end+1 >= len(s) || s[end] != '=' || !value[s[end+1]]) {
 			return true
 		}
 		p = i + 1

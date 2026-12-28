@@ -734,36 +734,44 @@ func probedFilter(t testing.TB, f *Filter, schema string, m *heapMeter) *Filter 
 	return newFilter(&s, f.status, f.limits)
 }
 
-// meterExchange records the largest reservation, as peakExchange does,
-// and marks the meter at every reservation, where the decoded values are
-// live and the pass about to run has not started.
+// meterExchange records the largest reservation of validation, once the body
+// is decoded, and marks the meter at every reservation of it, where the decoded
+// values are live and the pass about to run has not started. What decoding
+// itself reserves is compared with the heap in TestHandleReservesFirst.
 type meterExchange struct {
 	*filtertest.Exchange
-	m    *heapMeter
-	peak int64
+	m *heapMeter
+	// decoded is what the decoded values hold, and working the decision
+	// pass's working set: what is reserved when a pass reserves its own.
+	decoded, working int64
+	peak             int64
 }
 
 // Reserve reserves n and marks the meter.
 func (x *meterExchange) Reserve(n int64) error {
+	before := x.Budget.Reserved
 	if err := x.Exchange.Reserve(n); err != nil {
 		return err
 	}
-	x.peak = max(x.peak, x.Budget.Reserved)
-	x.m.mark("reserve")
+	if before == x.decoded || before == x.decoded+x.working {
+		x.peak = max(x.peak, x.Budget.Reserved)
+		x.m.mark("reserve")
+	}
 	return nil
 }
 
 // handlePeak runs Handle in onRequestBody on a JSON body through f's
 // probed copy (probedFilter), measuring with m: it returns the result and
-// the largest reservation, and m's peak is the live heap growth at
-// Handle's peak, marked at each reservation, which holds the decoded
-// values, and in each pass as heapMeter schedules it, with the copies the
-// passes made, and the location walk's pointers, on top.
+// the largest reservation of validation (meterExchange), and m's peak is the
+// live heap growth at its peak, marked at each reservation, which holds the
+// decoded values, and in each pass as heapMeter schedules it, with the copies
+// the passes made, and the location walk's pointers, on top.
 func handlePeak(t testing.TB, f *Filter, schema, body string, m *heapMeter) (filter.Result, int64) {
 	t.Helper()
 	x, _ := exchange("application/json", []byte(body))
 	pf := probedFilter(t, f, schema, m)
 	mx := &meterExchange{Exchange: x, m: m}
+	mx.decoded, mx.working = reservations(t, f, body)
 	m.start()
 	r := pf.Handle(t.Context(), phase.OnRequestBody, mx)
 	m.check(t)
@@ -773,7 +781,7 @@ func handlePeak(t testing.TB, f *Filter, schema, body string, m *heapMeter) (fil
 	// The location pass ran: its walk's pointers, replayed on the tree of
 	// f's own location pass.
 	if m.ends == 2 {
-		v, _, err := f.decode([]byte(body))
+		v, _, err := f.decode([]byte(body), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -783,6 +791,19 @@ func handlePeak(t testing.TB, f *Filter, schema, body string, m *heapMeter) (fil
 		}
 	}
 	return r, mx.peak
+}
+
+// reservations returns what Handle reserves for body: what the decoded values
+// hold, and the working set of the decision pass.
+func reservations(t testing.TB, f *Filter, body string) (decoded, working int64) {
+	t.Helper()
+	v, held, err := f.decode([]byte(body), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan := bodyScan{ws: &f.schema.work, numbers: f.schema.numbers, workLimit: f.limits.work}
+	scan.scan(v)
+	return held, scan.decideMemory()
 }
 
 // meteredPattern is a pattern of a probed compile whose matches mark the
@@ -939,8 +960,8 @@ func appendPair[E any](n int) int64 {
 }
 
 // arrayBytes returns what an array of n items of E takes: its allocation
-// size (allocSize), with the header the allocator puts in front of it past
-// 512 bytes when E holds pointers (pointerSlice).
+// size (allocSize), with the header the allocator puts in front of it when E
+// holds pointers (pointerSlice).
 func arrayBytes[E any](n int) int64 {
 	typ := reflect.TypeFor[E]()
 	if typ.Kind() == reflect.String || typ.Kind() == reflect.Pointer {
@@ -948,6 +969,13 @@ func arrayBytes[E any](n int) int64 {
 	}
 	return allocSize(int64(n) * int64(min(typ.Size(), math.MaxInt64)))
 }
+
+// tinyBlockBytes is the block of the allocator's tiny allocator, which takes
+// every allocation without pointers shorter than it, and mallocHeaderBytes the
+// header that the allocator puts in front of an object holding pointers past
+// 512 bytes, up to largestSmall, past which an object takes whole pages (runtime
+// mallocgc in Go 1.27).
+const tinyBlockBytes, mallocHeaderBytes, largestSmall = 16, 8, 32<<10 - mallocHeaderBytes
 
 // allocSize returns what the allocator takes for an object of n bytes: its
 // size class, or whole pages past 32 KiB, as append rounds a byte slice up
@@ -1212,12 +1240,12 @@ func validationErrorBytes() int64 {
 }
 
 // pointerSlice returns what a slice of n items of size bytes holding
-// pointers takes, made at that length (make, slices.Clone): its bytes with
-// the header the allocator puts in front of them past 512 bytes, at their
+// pointers takes, made at that length (make, slices.Clone): its bytes, with
+// the header the allocator puts in front of them (mallocHeaderBytes), at their
 // allocation size (allocSize).
 func pointerSlice(n int, size int64) int64 {
 	bytes := int64(n) * size
-	if bytes > 512 {
+	if bytes > 512 && bytes <= largestSmall {
 		bytes += mallocHeaderBytes
 	}
 	return allocSize(bytes)

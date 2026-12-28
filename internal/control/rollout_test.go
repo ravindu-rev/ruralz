@@ -347,7 +347,7 @@ func (oneNode) Changed() <-chan struct{} { return nil }
 // replica's Control Stream, and judges their binary versions by the newest
 // replica's.
 func TestRolloutsSeeNodesAndReplicas(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	h.binary = "0.2.0"
 	n1 := h.trustedServe("")
 	n1.build("content a")

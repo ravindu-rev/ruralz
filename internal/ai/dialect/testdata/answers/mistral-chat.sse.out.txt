@@ -1,0 +1,34 @@
+frame 0 , commits
+0.0 assistant text text at choices[0].delta.content
+	text ""
+	output "", end false
+frame 1 , commits
+0.0 assistant reasoning thinking at choices[0].delta.content[0].thinking[0].text
+	text "Which"
+	output "Which", end false
+frame 2 , commits
+0.0 assistant reasoning thinking at choices[0].delta.content[0].thinking[0].text
+	text " lamp?"
+	output " lamp?", end false
+frame 3 , commits
+0.0 assistant text text at choices[0].delta.content
+	text "The amber"
+	output "The amber", end false
+frame 4 , commits
+0.0 assistant text text at choices[0].delta.content[0].text
+	text " lamp"
+0.0 assistant reference (by-reference) reference at choices[0].delta.content[1]
+-1.0  other text reference_ids at choices[0].delta.content[1].reference_ids
+	number "1"
+	text "lamp guide"
+	output " lamp", end false
+frame 5 , commits
+0.0 assistant tool call function at choices[0].delta.tool_calls[0].function.arguments, id "D681PevKs", name "find_port"
+	text "find_port"
+	partial JSON "{\"city\": \"amber\"}"
+	output "find_port", end true
+	output "{\"city\": \"amber\"}", end false
+frame 6 
+content true, ended true, complete true, refused false
+stop tool "tool_calls"
+usage final: {Input:26 CacheRead:64 CacheWrite:0 ExtendedCacheWrite:0 Output:30 Reasoning:0 WebSearches:0 WebFetches:0}

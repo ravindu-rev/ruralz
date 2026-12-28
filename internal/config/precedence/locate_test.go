@@ -133,7 +133,7 @@ func TestLocatorPositionedBundle(t *testing.T) {
 // in a file-mode load; the example diagnostics keep their file, line and
 // column.
 func TestLocatorWithoutFiles(t *testing.T) {
-	b, _ := fixture(t, shopEntry, "019-exclude")
+	b, _ := fixture(t, shopExample, "019-exclude")
 	_, ds, err := mustNew(t, nil, Options{Body: bodyOracle{}}).Run(t.Context(), b, nil, 1)
 	if err != nil {
 		t.Fatal(err)

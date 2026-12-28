@@ -1,0 +1,14 @@
+field	"project nightjar"	"nightjar"
+{"added_later":...}	other text	other text
+{"added_later":{"items":[...]}}	other text	other text
+{...:true}	other text	-
+model	model	model
+input	text	text
+output_dimension	other text	-
+output_dtype	other text	-
+encoding_format	other text	-
+metadata	other text	other text
+metadata{"added_later":...}	other text	other text
+metadata{"added_later":{"items":[...]}}	other text	other text
+metadata{...:true}	other text	other text
+metadata.ticket	other text	other text

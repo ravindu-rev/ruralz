@@ -13,8 +13,8 @@ import (
 )
 
 // CodeRejected is the code of a request target that [NormalizePath]
-// rejects: 400, "Request target or framing rejected by request hardening"
-// .
+// rejects: 400, "Request target, framing or WebSocket handshake rejected by
+// request hardening".
 const CodeRejected = "RZ-RT-017"
 
 // CodeNoRoute is the code of a request that matches no Route: 404,

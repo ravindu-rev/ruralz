@@ -1,0 +1,2 @@
+extra.yaml:13:14 error RZ-CFG-057 Upstream/llm spec.policies[name=upstream-oauth]: Policy "upstream-oauth" (auth.upstream-oauth2) authenticates to an ai Upstream (an AIProvider's credentials alone authenticate to it) (declared in policies.yaml:21:1)
+extra.yaml:13:38 error RZ-CFG-057 Upstream/llm spec.policies[name=signer]: Policy "signer" (auth.upstream-sigv4) authenticates to an ai Upstream (an AIProvider's credentials alone authenticate to it) (declared in extra.yaml:1:1)

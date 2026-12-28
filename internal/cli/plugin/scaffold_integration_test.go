@@ -7,13 +7,19 @@ package plugin
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,15 +38,18 @@ import (
 // harness"), publishes signed with ruralz plugin push and reads back with
 // ruralz plugin inspect. The toolchain resolves the scaffold's PDK pin from
 // the package that a release of this checkout publishes, so a scaffold
-// needs no edit once the PDK is published. A missing toolchain skips,
-// unless RURALZ_TEST_PDK_TOOLCHAINS is required.
+// needs no edit once the PDK is published. A language that no release serves
+// yet runs in a build that does. A missing toolchain skips, unless
+// RURALZ_TEST_PDK_TOOLCHAINS is required.
 func TestScaffoldsPassUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		language, tool string
+		o              Options
 		serve          func(t *testing.T, dir string)
 	}{
 		{language: LanguageGo, tool: "tinygo", serve: serveGoPDK},
 		{language: LanguageRust, tool: "cargo", serve: serveRustPDK},
+		{language: LanguageTypeScript, tool: "node", o: serving(3), serve: serveTypeScriptPDK},
 	} {
 		t.Run(tc.language, func(t *testing.T) {
 			if _, err := exec.LookPath(tc.tool); err != nil {
@@ -49,14 +58,15 @@ func TestScaffoldsPassUnchanged(t *testing.T) {
 			dir := t.TempDir()
 			tc.serve(t, dir)
 			t.Chdir(dir)
-			if r := execute(t, Options{}, nil, "plugin", "init", "hello", "--language", tc.language); r.code != command.ExitOK {
+			if r := execute(t, tc.o, nil, "plugin", "init", "hello", "--language", tc.language); r.code != command.ExitOK {
 				t.Fatalf("init = %d %q", r.code, r.stderr)
 			}
-			if r := execute(t, Options{}, nil, "plugin", "test", "hello"); r.code != command.ExitOK || !strings.HasSuffix(r.stdout, "1/1 cases passed\n") {
+			if r := execute(t, tc.o, nil, "plugin", "test", "hello"); r.code != command.ExitOK || !strings.HasSuffix(r.stdout, "1/1 cases passed\n") {
 				t.Fatalf("the scaffold's test = %d\n%s%s", r.code, r.stdout, r.stderr)
 			}
 			reg := ociregistry.Start(t, ociregistry.Options{})
-			o := Options{Registry: signing.RegistryOptions{RootCAs: reg.RootCAs()}}
+			o := tc.o
+			o.Registry = signing.RegistryOptions{RootCAs: reg.RootCAs()}
 			k := newSigningKey(t)
 			ref := reg.Host() + "/acme/hello:0.1.0"
 			r := execute(t, o, nil, "plugin", "push", ref, "hello", "--key", k.keyFile, "--trust-policy-file", k.trustFile)
@@ -77,7 +87,7 @@ func TestScaffoldsPassUnchanged(t *testing.T) {
 // go.sum must hold every checksum the build needs.
 func serveGoPDK(t *testing.T, _ string) {
 	t.Helper()
-	packages := filepath.ToSlash(packagePDKs(t, ""))
+	packages := filepath.ToSlash(packagePDKs(t))
 	if !strings.HasPrefix(packages, "/") {
 		packages = "/" + packages
 	}
@@ -99,7 +109,7 @@ func serveRustPDK(t *testing.T, dir string) {
 	if out, err := pack.CombinedOutput(); err != nil {
 		t.Fatalf("cargo package: %v\n%s", err, out)
 	}
-	packages := packagePDKs(t, filepath.Join(target, "package", crate))
+	packages := packagePDKs(t, "-crate", filepath.Join(target, "package", crate))
 	f, err := os.Open(filepath.Join(packages, crate)) //nolint:gosec // G304: the crate file releasekit wrote into the test's directory.
 	if err != nil {
 		t.Fatal(err)
@@ -140,10 +150,152 @@ func serveRustPDK(t *testing.T, dir string) {
 		"[source.crates-io]\nreplace-with = \"release\"\n\n[source.release]\ndirectory = %q\n", filepath.ToSlash(source)))
 }
 
+// serveTypeScriptPDK packs the TypeScript PDK that make pdk-typescript built
+// as the release does, and makes a registry of its own the only one that npm
+// can install from, with an empty cache: it holds the audited package and the
+// esbuild and the TypeScript that the PDK is tested with.
+func serveTypeScriptPDK(t *testing.T, _ string) {
+	t.Helper()
+	pdk := filepath.Join("..", "..", "..", "sdk", "typescript")
+	pluginbuild.Check(t, pluginbuild.TypeScriptPDK(pdk, "npm"))
+	npm, packed := t.TempDir(), t.TempDir()
+	for name, value := range map[string]string{"cache": "cache", "userconfig": "user.npmrc", "globalconfig": "global.npmrc"} {
+		t.Setenv("npm_config_"+name, filepath.Join(npm, value))
+	}
+	pack := exec.CommandContext(t.Context(), "npm", "pack", "--ignore-scripts", "--no-update-notifier", "--pack-destination", packed) //nolint:gosec // G204: the toolchain on PATH on this checkout's package.
+	pack.Dir = pdk
+	if out, err := pack.CombinedOutput(); err != nil {
+		t.Fatalf("npm pack: %v\n%s", err, out)
+	}
+	file := "ruralz-pdk-" + TypeScriptPDKVersion + ".tgz"
+	data, err := os.ReadFile(filepath.Join(packagePDKs(t, "-npm", filepath.Join(packed, file)), file))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// What the registry serves by path: the document of each package, below
+	// its name, and its file.
+	held := map[string][]byte{}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		data, ok := held[req.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	url := "http://" + srv.Listener.Addr().String()
+	// add holds one version of a package, whose file is data.
+	add := func(manifest map[string]any, data []byte) {
+		name, version := manifest["name"].(string), manifest["version"].(string)
+		file, sum := "/files/"+name+".tgz", sha512.Sum512(data)
+		manifest["dist"] = map[string]string{"tarball": url + file, "integrity": "sha512-" + base64.StdEncoding.EncodeToString(sum[:])}
+		document, err := json.Marshal(map[string]any{"name": name, "dist-tags": map[string]string{"latest": version}, "versions": map[string]any{version: manifest}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		held["/"+name], held[file] = document, data
+	}
+	manifest := func(data []byte) (m map[string]any) {
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	add(manifest(readTarGz(t, data)["package/package.json"]), data)
+	// The esbuild of a platform is a package of its own beside esbuild.
+	modules := filepath.Join(pdk, "node_modules")
+	esbuild, err := filepath.EvalSymlinks(filepath.Join(modules, "esbuild"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	platforms, err := filepath.Glob(filepath.Join(filepath.Dir(esbuild), "@esbuild", "*"))
+	if err != nil || len(platforms) == 0 {
+		t.Fatalf("esbuild has no program for this platform beside it (%v)", err)
+	}
+	for _, dir := range append(platforms, esbuild, filepath.Join(modules, "typescript")) {
+		data := npmPackage(t, dir)
+		m := manifest(readTarGz(t, data)["package/package.json"])
+		add(m, data)
+		// npm asks for the esbuild of every platform, and installs its own.
+		others, _ := m["optionalDependencies"].(map[string]any)
+		for name, version := range others {
+			if held["/"+name] == nil {
+				add(map[string]any{"name": name, "version": version, "os": []string{"none"}}, nil)
+			}
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	t.Setenv("npm_config_registry", url+"/")
+}
+
+// npmPackage packs the installed npm package in dir again.
+func npmPackage(t *testing.T, dir string) []byte {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	zw := gzip.NewWriter(&out)
+	tw := tar.NewWriter(zw)
+	err = fs.WalkDir(os.DirFS(dir), ".", func(name string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && d.Name() == "node_modules":
+			return fs.SkipDir
+		case d.IsDir():
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name))) //nolint:gosec // G304: a file of an installed package.
+		if err != nil {
+			return err
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: "package/" + name, Mode: int64(info.Mode().Perm()), Size: int64(len(data))}); err != nil {
+			return err
+		}
+		_, err = tw.Write(data)
+		return err
+	})
+	if err := errors.Join(err, tw.Close(), zw.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// readTarGz reads the files of a .tar.gz archive by name.
+func readTarGz(t *testing.T, archive []byte) map[string][]byte {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	for tr := tar.NewReader(zr); ; {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return files
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if files[h.Name], err = io.ReadAll(tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // packagePDKs runs the release's packaging and audit of the PDKs on this
 // checkout, as it is, and returns the directory of the packages: the Go
-// PDK's module proxy tree go/ and, when given, the audited crate file.
-func packagePDKs(t *testing.T, crate string) string {
+// PDK's module proxy tree go/ and the audited file that flags give it of
+// another PDK, -crate or -npm.
+func packagePDKs(t *testing.T, flags ...string) string {
 	t.Helper()
 	root := filepath.Join("..", "..", "..")
 	head, err := exec.CommandContext(t.Context(), "git", "-C", root, "rev-parse", "HEAD").Output() //nolint:gosec // G204: git on this checkout.
@@ -152,10 +304,7 @@ func packagePDKs(t *testing.T, crate string) string {
 	}
 	out := filepath.Join(t.TempDir(), "pdk")
 	args := []string{"run", "./internal/tool/releasekit", "pdk-package", "-version", "0.0.0-dev", "-commit", strings.TrimSpace(string(head)), "-out", out}
-	if crate != "" {
-		args = append(args, "-crate", crate)
-	}
-	pack := exec.CommandContext(t.Context(), "go", args...) //nolint:gosec // G204: this checkout's own tool.
+	pack := exec.CommandContext(t.Context(), "go", append(args, flags...)...) //nolint:gosec // G204: this checkout's own tool.
 	pack.Dir = root
 	if b, err := pack.CombinedOutput(); err != nil {
 		t.Fatalf("releasekit pdk-package: %v\n%s", err, b)

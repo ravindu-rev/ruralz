@@ -1,0 +1,21 @@
+Chat Completions generate, model "assistant", stream true, usage chunk true
+cap 4000, choices 1, cache key "" false, extended cache false, 3 markers
+approximate false
+tool function "look_up" at tools[0]
+0.0 system text text at messages[0].content[0].text
+	text "Answer in one sentence."
+1.0 user text text at messages[1].content[0].text
+	text "What is in these?"
+1.1 user media (inline-media) image_url at messages[1].content[1].image_url.url
+2.0 assistant tool call function at messages[2].tool_calls[0].function.arguments, id "call_1", name "look_up"
+	text "call_1"
+	text "look_up"
+	JSON "{\"city\": \"Oslo\"}"
+3.0 tool tool result text at messages[3].content, id "call_1"
+	text "7 degrees"
+	text "call_1"
+-1.0  tool definition tool at tools[0]
+	text "look_up"
+	text "Weather of a city"
+	name "type"
+	text "object"

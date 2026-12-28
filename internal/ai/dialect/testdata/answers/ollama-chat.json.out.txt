@@ -1,0 +1,20 @@
+frame 0 
+0.0 assistant reasoning thinking at message.thinking
+	text "Which lamp?"
+0.0 assistant text content at message.content
+	text "The amber\tlamp"
+0.0 assistant tool call function at message.tool_calls[0].function.arguments, name "find_port"
+	text "find_port"
+	name "city"
+	text "amber"
+	name "deep"
+	number "4111"
+0.1 assistant other text logprobs at logprobs, repeats
+	text "The"
+	output "Which lamp?", end true
+	output "The amber\tlamp", end true
+	output "find_port", end true
+	output "{\"city\": \"amber\", \"deep\": [true, null, 4111]}", end true
+content true, ended true, complete true, refused false
+stop tool "stop"
+usage final: {Input:26 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:298 Reasoning:0 WebSearches:0 WebFetches:0}

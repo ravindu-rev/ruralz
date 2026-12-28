@@ -168,7 +168,7 @@ func TestScriptsRefusedAreUnsupported(t *testing.T) {
 				t.Fatal("the unsupported call is not counted skipped")
 			}
 			w := &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: callTO, Invalidate: statestore.DigestOf("u")}
-			take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: statestore.CacheLease{
+			take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: &statestore.CacheLease{
 				Key: statestore.CacheKey{URI: statestore.DigestOf("u")}, Mode: statestore.LeaseTake, Token: 1,
 			}}
 			f.write(w, take)
@@ -204,7 +204,7 @@ func TestNeverEval(t *testing.T) {
 	f.consume(gcraCall(d, oneLimit()), quotaCall(time.Hour, 5, d))
 	k := statestore.CacheKey{URI: d, Partition: d}
 	f.read(lookupCall(k, d))
-	f.write(&statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: statestore.CacheStore{
+	f.write(&statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: &statestore.CacheStore{
 		Key: k, Names: "n", Variant: d, TTL: time.Hour, Entry: []byte("e"), Token: 1,
 	}}, &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: callTO, Invalidate: d})
 	if f.srv.count("EVAL") != 0 {
@@ -307,7 +307,9 @@ func luaGlobals() []string {
 func luaCommands() []string {
 	return []string{
 		"TIME", "GET", "SET", "INCRBY", "DECRBY", "PEXPIREAT", "PEXPIRE", "PTTL", "EXISTS", "DEL",
-		"HGET", "HSET", "HDEL", "HEXISTS",
+		"HGET", "HSET", "HDEL", "HEXISTS", "HMGET", "HLEN", "UNLINK",
+		"ZADD", "ZCARD", "ZRANGEBYSCORE", "ZREM", "ZSCORE",
+		"VADD", "VCARD", "VGETATTR", "VREM",
 	}
 }
 

@@ -16,6 +16,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // packageOptions are the flags of `releasekit package`.
@@ -217,37 +220,33 @@ func archiveMembers(a artifact, binary, notice, thirdParty []byte, repo repoFile
 	return ms
 }
 
-// schemaSources lists the JSON Schema files under api/schema/ruralz/ by
-// asset name: api/schema/ruralz/<apiversion>/<view>.schema.json ships as
-// ruralz-<apiversion>-<view>.schema.json.
-func schemaSources(root string) ([]fileAsset, error) {
-	base := filepath.Join(root, "api", "schema", "ruralz")
-	versions, err := os.ReadDir(base)
-	if err != nil {
-		return nil, err
-	}
+// schemaSources lists the JSON Schema files of every apiVersion that a
+// release serving s serves, by asset name:
+// api/schema/ruralz/<version>/<view>.schema.json ships as
+// ruralz-<version>-<view>.schema.json. The files of an apiVersion that is
+// still planned are no assets, and a served one without files is an error.
+func schemaSources(root string, s milestone.Serving) ([]fileAsset, error) {
 	var out []fileAsset
-	for _, v := range versions {
-		if !v.IsDir() {
-			continue
-		}
-		files, err := os.ReadDir(filepath.Join(base, v.Name()))
+	for _, v := range convert.DefaultFor(s).Served() {
+		dir := path.Join("api/schema", v)
+		files, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(dir)))
 		if err != nil {
 			return nil, err
 		}
+		found := len(out)
 		for _, f := range files {
 			view, ok := strings.CutSuffix(f.Name(), ".schema.json")
 			if !ok || !f.Type().IsRegular() {
 				continue
 			}
 			out = append(out, fileAsset{
-				Name:   fmt.Sprintf("ruralz-%s-%s.schema.json", v.Name(), view),
-				Source: path.Join("api/schema/ruralz", v.Name(), f.Name()),
+				Name:   fmt.Sprintf("%s-%s.schema.json", strings.ReplaceAll(v, "/", "-"), view),
+				Source: path.Join(dir, f.Name()),
 			})
 		}
-	}
-	if len(out) == 0 {
-		return nil, errors.New("no JSON Schema under api/schema/ruralz")
+		if len(out) == found {
+			return nil, fmt.Errorf("no JSON Schema of %s under %s", v, dir)
+		}
 	}
 	slices.SortFunc(out, func(a, b fileAsset) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
@@ -381,7 +380,7 @@ func runPackage(ctx context.Context, o packageOptions, d packageDeps) (*manifest
 		return nil, err
 	}
 
-	schemas, err := schemaSources(o.root)
+	schemas, err := schemaSources(o.root, milestone.Released())
 	if err != nil {
 		return nil, err
 	}

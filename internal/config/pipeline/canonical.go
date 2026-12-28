@@ -10,6 +10,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -40,6 +41,11 @@ type Canonical struct {
 	// /config/dump document for ReadDump, whose positions count from its
 	// start; nil means Content.
 	Text []byte
+	// Pinned is where the files that the content pins are, such as the
+	// layers of its OCI Revision or a Node's artifact cache; pinned.Unread
+	// leaves them unread, for one side of a comparison. Nil fails each with
+	// RZ-CFG-063.
+	Pinned pinned.Source
 }
 
 // FromResources runs stages F to M on canonical content (Last-Known-Good,
@@ -67,7 +73,10 @@ func (p *Pipeline) FromResources(ctx context.Context, c Canonical, online bool) 
 		text = c.Content
 	}
 	res := &Result{Files: c.Files}
-	in := input{resources: rs, files: c.Files, online: online, canonical: c.Content, canonicalText: text, isCanonical: true}
+	in := input{
+		resources: rs, files: c.Files, online: online, canonical: c.Content, canonicalText: text, isCanonical: true,
+		pinned: c.Pinned, used: int64(len(c.Content)),
+	}
 	if err := p.finish(ctx, res, newKeeper(p.limits.MaxDiagnostics), in); err != nil {
 		return nil, err
 	}
@@ -86,6 +95,9 @@ type CanonicalRequest struct {
 	Name string
 	// Online runs the online stage after the digest.
 	Online bool
+	// Pinned is where the files that the content pins are, as in
+	// Canonical.Pinned.
+	Pinned pinned.Source
 }
 
 // FromCanonical decodes canonical content and re-enters it with
@@ -132,7 +144,7 @@ func (p *Pipeline) FromCanonical(ctx context.Context, req CanonicalRequest) (*Re
 		keep.add(stageLoad, 0, canonical.DiagnosticsOf(err))
 		return &Result{Files: files, Diagnostics: keep.result(), Stopped: true}, nil
 	}
-	return p.FromResources(ctx, Canonical{Resources: rs, Files: files, Content: req.Content}, req.Online)
+	return p.FromResources(ctx, Canonical{Resources: rs, Files: files, Content: req.Content, Pinned: req.Pinned}, req.Online)
 }
 
 // canonicalText returns the text lookup of canonical content: text, for

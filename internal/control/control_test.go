@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -36,6 +37,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
@@ -79,15 +81,41 @@ type harness struct {
 	// system roots.
 	registryCAs *x509.CertPool
 	// pods is the Kubernetes cluster the replicas made next run in, nil for
-	// none.
-	pods *kubernetes
+	// none, and chart the deployment of the Helm chart there that they are of,
+	// nil for none.
+	pods  *kubernetes
+	chart *release
 	// tweak changes the options of the replicas that start next; nil
 	// changes nothing.
 	tweak func(*Options)
 	// settings are lines of every replica's configuration file.
 	settings string
+	// patience is how long the replicas hear nothing of one another before
+	// a follower starts an election and a leader steps down.
+	patience time.Duration
+	// nodes are the replicas made so far.
+	nodes []*node
 }
 
+// The patience of a test's replicas. raft measures it on the real clock, so
+// that of several replicas leaves a machine under load its time: a leader
+// that steps down refuses what the test asks of it. A replica alone cannot
+// lose its majority, and waits the patience out before it first leads.
+const (
+	alonePatience = 100 * time.Millisecond
+	groupPatience = 500 * time.Millisecond
+)
+
+// newGroup returns the harness of a test that runs several replicas at a
+// time.
+func newGroup(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.patience = groupPatience
+	return h
+}
+
+// newHarness returns the harness of a test that runs one replica at a time.
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	dir := t.TempDir()
@@ -95,7 +123,10 @@ func newHarness(t *testing.T) *harness {
 	if _, err := rand.Read(k); err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, clk: &replicaClock{Fake: clocktest.New(testStart)}, kek: filepath.Join(dir, "kek"), token: filepath.Join(dir, "admin-token")}
+	h := &harness{
+		t: t, clk: &replicaClock{Fake: clocktest.New(testStart)}, patience: alonePatience,
+		kek: filepath.Join(dir, "kek"), token: filepath.Join(dir, "admin-token"),
+	}
 	if err := os.WriteFile(h.kek, k, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -120,20 +151,33 @@ type node struct {
 	// pod is the service account directory of the replica's Pod, "" outside
 	// Kubernetes.
 	pod string
+	// address is the peer address of a replica of the Helm chart, "" of
+	// another one, which advertises its loopback port.
+	address string
 }
 
 // newNode prepares a replica with a fresh data directory, a configuration
-// file of the harness's key plus extra, and a reserved 8092 port.
+// file of the harness's key plus extra, and a port for 8092 that no other
+// socket takes while the replica is down.
 func (h *harness) newNode(extra string) *node {
 	h.t.Helper()
 	n := &node{h: h, dir: filepath.Join(h.t.TempDir(), "data"), cfgFile: filepath.Join(h.t.TempDir(), "ruralz-control.yaml"), out: &syncBuffer{}}
-	n.peerLn = listen(h.t.Context(), h.t, "")
-	_, n.peerPort, _ = net.SplitHostPort(n.peerLn.Addr().String())
+	n.peerPort = strconv.Itoa(proc.FreePort(h.t))
+	n.peerLn = listen(h.t.Context(), h.t, n.peerPort)
 	n.writeConfig(extra)
 	n.env = map[string]string{EnvConfig: n.cfgFile, EnvDataDir: n.dir, "RURALZ_ADMIN_TOKEN_FILE": h.token}
 	if h.pods != nil {
 		h.pods.host(n)
 	}
+	if h.chart != nil {
+		h.chart.host(n)
+	}
+	h.nodes = append(h.nodes, n)
+	h.t.Cleanup(func() {
+		if out := n.out.String(); h.t.Failed() && out != "" {
+			h.t.Logf("log of the replica at %s:\n%s", n.advertise(), out)
+		}
+	})
 	return n
 }
 
@@ -147,12 +191,32 @@ func (n *node) writeConfig(extra string) {
 }
 
 // advertise is the replica's peer address.
-func (n *node) advertise() string { return "127.0.0.1:" + n.peerPort }
+func (n *node) advertise() string {
+	if n.address != "" {
+		return n.address
+	}
+	return "127.0.0.1:" + n.peerPort
+}
+
+// host is the name in the replica's certificates.
+func (n *node) host() string {
+	host, _, _ := net.SplitHostPort(n.advertise())
+	return host
+}
+
+// joinClient returns the client by which another replica joins.
+func (h *harness) joinClient() join.Client {
+	c := join.Client{Clock: h.clk}
+	if h.chart != nil {
+		c.Dial = h.chart.dial
+	}
+	return c
+}
 
 // options are the replica's dependencies: its settings, the harness's
-// clock, loopback ports with 8092 fixed, and fast raft timing.
+// clock, loopback ports with 8092 fixed, and the harness's raft timing.
 func (n *node) options() Options {
-	binary := n.h.binary
+	binary, patience := n.h.binary, n.h.patience
 	o := Options{
 		Getenv: func(k string) string { return n.env[k] },
 		Clock:  n.h.clk,
@@ -167,7 +231,7 @@ func (n *node) options() Options {
 			return (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 		},
 		Raft: func(c *raft.Config) {
-			c.HeartbeatTimeout, c.ElectionTimeout, c.LeaderLeaseTimeout, c.CommitTimeout = 100*time.Millisecond, 100*time.Millisecond, 100*time.Millisecond, 5*time.Millisecond
+			c.HeartbeatTimeout, c.ElectionTimeout, c.LeaderLeaseTimeout, c.CommitTimeout = patience, patience, patience, 5*time.Millisecond
 			if binary != "" {
 				c.BinaryVersion = binary
 			}
@@ -175,6 +239,9 @@ func (n *node) options() Options {
 		ServiceAccountDir: n.pod, RegistryCAs: n.h.registryCAs,
 		// The race detector makes the hashes of a real count take seconds.
 		PasswordIterations: 1000,
+	}
+	if n.h.chart != nil {
+		n.h.chart.options(n, &o)
 	}
 	if n.h.tweak != nil {
 		n.h.tweak(&o)
@@ -185,6 +252,9 @@ func (n *node) options() Options {
 // start starts the replica and serves it until stopped.
 func (n *node) start() {
 	n.h.t.Helper()
+	if n.h.patience < groupPatience && slices.ContainsFunc(n.h.nodes, func(o *node) bool { return o.r != nil }) {
+		n.h.t.Fatal("a test that runs several replicas at a time takes the harness of newGroup")
+	}
 	r, err := start(context.Background(), n.options(), n.out)
 	if err != nil {
 		n.h.t.Fatalf("start: %v\n%s", err, n.out.String())
@@ -313,11 +383,6 @@ func (h *harness) firstServe(extra string) *node {
 	n := h.newNode(extra)
 	n.env[EnvAdvertise] = n.advertise()
 	n.start()
-	h.t.Cleanup(func() {
-		if h.t.Failed() {
-			h.t.Logf("replica log:\n%s", n.out.String())
-		}
-	})
 	waitFor(h.t, "the first replica to lead with its certificates and its bootstrap credential", func() bool {
 		return n.leads() && n.issued() && n.credentialed()
 	})
@@ -576,7 +641,7 @@ func TestServeRefusesAnUnfinishedRestore(t *testing.T) {
 // leader over the status class, and both replicas renew every
 // certificate at two thirds of its validity.
 func TestJoinAndRenewal(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	n1 := h.firstServe("")
 	tok, err := n1.r.joiner.Mint(t.Context(), join.MintOptions{Peer: n1.advertise()})
 	if err != nil {
@@ -684,10 +749,34 @@ func TestReload(t *testing.T) {
 	})
 }
 
+// TestAbortOfALeader: what a start began ends although the replica leads by
+// then, as when its last step fails, which no transfer of the leadership comes
+// before.
+func TestAbortOfALeader(t *testing.T) {
+	n := newHarness(t).newNode("")
+	n.env[EnvAdvertise] = n.advertise()
+	r, err := start(t.Context(), n.options(), n.out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.r = r
+	waitFor(t, "the certificates, which a leader issues", n.issued)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		r.abort(t.Context())
+	}()
+	select {
+	case <-ended:
+	case <-time.After(waitBound):
+		t.Fatal("a replica that leads does not end")
+	}
+}
+
 // TestStopTransfersLeadership: SIGTERM to the leader of three voters
 // fails its /readyz, hands leadership to another voter and exits 0.
 func TestStopTransfersLeadership(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	n1 := h.firstServe("")
 	nodes := []*node{n1}
 	for range 2 {

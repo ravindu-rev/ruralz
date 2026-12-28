@@ -13,7 +13,8 @@ import (
 )
 
 // TestRefs checks the static facts a program reports: the variables it
-// reads, the bodies it selects (body gates), and the steps it reads.
+// reads, the bodies it selects (body gates), the request header fields it
+// names, and the steps it reads.
 func TestRefs(t *testing.T) {
 	bodyWhen := expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestBody, GatesBody: true}
 	cases := []struct {
@@ -40,7 +41,31 @@ func TestRefs(t *testing.T) {
 		},
 		{
 			"no body", at(expr.PlaceAuthzCELRule), `request.headers["x"] == "y"`,
+			expr.Refs{Vars: expr.VarRequest, RequestHeaders: []string{"x"}},
+		},
+		{
+			"header names by index, selection, presence and in", at(expr.PlaceAuthzCELRule),
+			`request.headers["X-B"] == "1" && request.headers.d == "2" && has(request.headers.c) && "x-a" in request.headers && request.headers["X-B"] != ""`,
+			expr.Refs{Vars: expr.VarRequest, RequestHeaders: []string{"X-B", "c", "d", "x-a"}},
+		},
+		{
+			"header names in a comprehension and a ternary", at(expr.PlaceAuthzCELRule),
+			`["a", "b"].exists(k, k == request.headers["x-a"]) || (request.method == "GET" ? "x-b" in request.headers : false)`,
+			expr.Refs{Vars: expr.VarRequest, RequestHeaders: []string{"x-a", "x-b"}},
+		},
+		{
+			"computed header names", at(expr.PlaceAuthzCELRule),
+			`request.headers["x-" + request.method] == "1" || request.method in request.headers || request.headers.exists(k, k == "authorization")`,
 			expr.Refs{Vars: expr.VarRequest},
+		},
+		{
+			"other maps and the map itself name no header", at(expr.PlaceAuthzCELRule),
+			`has(request.headers) && request.query["x"] == "1" && "y" in request.query && request.headers.size() > 0 && request.pathParams.headers == "z"`,
+			expr.Refs{Vars: expr.VarRequest},
+		},
+		{
+			"response headers are not the request's", at(expr.PlaceAccessLogWhen), `response.headers["authorization"] == "a"`,
+			expr.Refs{Vars: expr.VarResponse},
 		},
 		{
 			"response body", at(expr.PlaceTransformResponseValue), `string(response.body.total)`,
@@ -60,7 +85,7 @@ func TestRefs(t *testing.T) {
 		},
 		{
 			"computed step key", sequential(expr.PlaceStepWhen, "order"), `steps[request.headers["s"]].status == 200`,
-			expr.Refs{Vars: expr.VarRequest | expr.VarSteps, AnyStep: true},
+			expr.Refs{Vars: expr.VarRequest | expr.VarSteps, AnyStep: true, RequestHeaders: []string{"s"}},
 		},
 		{
 			"every step iterated", sequential(expr.PlaceStepWhen, "order"), `steps.all(k, steps[k].status == 200)`,
@@ -72,7 +97,30 @@ func TestRefs(t *testing.T) {
 		},
 		{
 			"computed step body", sequential(expr.PlaceStepWhen, "order"), `steps[request.headers["s"]].body.ok == true`,
-			expr.Refs{Vars: expr.VarRequest | expr.VarSteps, AnyStep: true},
+			expr.Refs{Vars: expr.VarRequest | expr.VarSteps, AnyStep: true, RequestHeaders: []string{"s"}},
+		},
+		{
+			"what a model request costs nothing to say", at(expr.PlaceCandidateWhen),
+			`ai.model == "chat" && ai.maxOutputTokens < 100 && !ai.stream && region == "eu"`,
+			expr.Refs{Vars: expr.VarAI | expr.VarRegion},
+		},
+		{
+			"the estimate of a model request",
+			expr.Site{Place: expr.PlaceTokenBudgetKey, AI: true},
+			`ai.estimatedInputTokens > 1000 ? "large" : "small"`,
+			expr.Refs{Vars: expr.VarAI, InputTokens: true},
+		},
+		{
+			"whether there is one", at(expr.PlaceCandidateWhen), `has(ai.estimatedInputTokens)`,
+			expr.Refs{Vars: expr.VarAI, InputTokens: true},
+		},
+		{
+			"ai passed on whole", at(expr.PlaceCandidateWhen), `[ai].exists(a, a.estimatedInputTokens > 1000)`,
+			expr.Refs{Vars: expr.VarAI, InputTokens: true},
+		},
+		{
+			"a local named ai", at(expr.PlaceCandidateWhen), `[1].exists(ai, ai == 1) && region == "eu"`,
+			expr.Refs{Vars: expr.VarRegion},
 		},
 	}
 	c := newCompiler(t)

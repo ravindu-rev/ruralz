@@ -242,6 +242,13 @@ func (t *Term) undecided(cluster string) bool {
 	if !t.st.restored() && len(t.st.rollouts.under(cluster)) > 0 {
 		return false
 	}
+	return t.reconnecting(cluster)
+}
+
+// reconnecting reports whether a Node of a Cluster may still be on its way
+// back since the streams were disturbed, so that the leader does not know
+// all of them yet.
+func (t *Term) reconnecting(cluster string) bool {
 	return t.now.Before(t.steady().Add(ReconnectGrace)) && t.missing(cluster, t.nodesOf(cluster)) > 0
 }
 

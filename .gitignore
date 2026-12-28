@@ -16,9 +16,14 @@ coverage.*
 # Rust: cargo build output of the PDK and the conformance guests
 target/
 
-# Ruralz Console: its dependencies, and its build, which make console
-# writes over the committed placeholder page that the Go build embeds
+# TypeScript PDK: the compiled package and its engine (make pdk-typescript)
+/sdk/typescript/dist/
+
+# Dependencies of Ruralz Console, the TypeScript PDK and its Plugins
 node_modules/
+
+# Ruralz Console: its build, which make console writes over the committed
+# placeholder page that the Go build embeds
 /internal/console/dist/*
 !/internal/console/dist/index.html
 
@@ -26,6 +31,9 @@ node_modules/
 .env
 .env.*
 !.env.example
+
+# Keys that the test cases of the example Bundles send
+/examples/tests/*.key
 
 # Scratch
 tmp/

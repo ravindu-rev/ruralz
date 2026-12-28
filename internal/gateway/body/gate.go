@@ -17,13 +17,17 @@ import (
 // forwarded. Its backing array is reserved from the budget (Gate kind) in
 // whole increments before it is allocated, so the reservation always
 // covers the memory the gate holds (the backing array's capacity is at most
-// Reserved()). The reservation lasts until Release.
+// Reserved()), while a larger array takes its place included
+// (Budget.Beside). The reservation lasts until Release.
 type Buffer struct {
 	bud    *Budget
 	b      []byte
 	held   int64 // increments reserved; cap(b) == held*Increment
 	stripe emit.Stripe
 	probe  [1]byte
+	// kept is set for a body that may be read for longer than it is held: its
+	// array serves no other body.
+	kept bool
 }
 
 // Bytes returns the body; nil or empty for an empty body. The slice is
@@ -45,17 +49,19 @@ func (g *Buffer) Reserved() int64 { return g.held * Increment }
 // Release returns the reservation and recycles the backing array (one of
 // one or two increments, at most PoolMax, goes back to the budget's pool,
 // where the next gate on the Node writes another body into it). No slice
-// obtained from Bytes may be used after Release. The Buffer is inert
-// afterwards: Bytes is empty and a second Release does nothing.
+// obtained from Bytes may be used after Release, but for the message of
+// Request.PrepareMessage, whose array is left to the garbage collector. The
+// Buffer is inert afterwards: Bytes is empty and a second Release does nothing.
 func (g *Buffer) Release() {
-	bud := g.bud
+	bud, b, held, kept := g.bud, g.b, g.held, g.kept
+	g.bud, g.b, g.held, g.kept = nil, nil, 0, false
 	if bud == nil {
-		g.b, g.held = nil, 0
 		return
 	}
-	bud.release(Gate, g.held, g.stripe)
-	bud.recycle(g.b)
-	g.bud, g.b, g.held = nil, nil, 0
+	if !kept {
+		bud.recycle(b)
+	}
+	bud.release(Gate, held, g.stripe)
 }
 
 // ReadGate reads the whole body from r within limit bytes: declared is the
@@ -70,11 +76,17 @@ func (g *Buffer) Release() {
 // empty. A body passing limit is ErrTooLarge, detected by reading at most
 // one byte past it. ctx is checked between reads; the read deadline of the
 // client connection bounds a stalled client. The gauge records the
-// reservation on the request's stripe s. On any error the reservation is
-// returned and no Buffer is returned.
+// reservation on the request's stripe s. On any error, and when r panics, the
+// reservation is returned and no Buffer is returned.
 func ReadGate(ctx context.Context, r io.Reader, declared, limit int64, bud *Budget, s emit.Stripe) (*Buffer, error) {
-	g := &Buffer{}
-	if err := g.fill(ctx, r, declared, limit, bud, s); err != nil {
+	g, returned := &Buffer{}, false
+	defer func() {
+		if !returned {
+			g.Release()
+		}
+	}()
+	err := g.fill(ctx, r, declared, limit, bud, s)
+	if returned = true; err != nil {
 		return nil, err
 	}
 	return g, nil
@@ -191,9 +203,10 @@ func (g *Buffer) probeEnd(r io.Reader) (done bool, err error) {
 // empty, so an empty gate holds nothing.
 func (g *Buffer) dropEmpty() {
 	if len(g.b) == 0 && g.held > 0 {
-		g.bud.release(Gate, g.held, g.stripe)
-		g.bud.recycle(g.b)
+		b, held := g.b, g.held
 		g.b, g.held = nil, 0
+		g.bud.recycle(b)
+		g.bud.release(Gate, held, g.stripe)
 	}
 }
 
@@ -220,9 +233,6 @@ func (g *Buffer) grow(declared, limit int64) bool {
 	if got == 0 {
 		return false
 	}
-	g.held += got
-	nb := append(g.bud.array(g.held*Increment), g.b...)
-	g.bud.recycle(g.b)
-	g.b = nb
+	g.bud.enlarge(&g.b, &g.held, got, g.stripe)
 	return true
 }

@@ -20,8 +20,11 @@ import (
 var update = flag.Bool("update", false, "rewrite the golden files under testdata")
 
 // fixedShape is the registry of the name identity gate: two listeners,
-// three Routes (one cached), two Upstreams and Policies at each scope.
+// three Routes (one cached, one an AI Route with a Semantic Cache), two
+// Upstreams and Policies at each scope, so that every family has a series.
 func fixedShape() emit.Shape {
+	mini := emit.AICallShape{Provider: "openai-prod", Model: "gpt-4.1-mini", Currency: "USD"}
+	claude := emit.AICallShape{Provider: "anthropic-prod", Model: "claude-sonnet-4-5", Currency: "USD"}
 	return emit.Shape{
 		Listeners: []string{"http", "https"},
 		Routes:    []string{"orders", "stock", "users"},
@@ -32,8 +35,16 @@ func fixedShape() emit.Shape {
 			{Name: "per-tenant", Type: "ratelimit", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestHeaders)},
 			{Name: "orders-cache", Type: "cache", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestHeaders, phase.OnResponse)},
 			{Name: "tenant", Type: "plugin", Plugin: "tenant-header", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestHeaders)},
+			{Name: "budget", Type: "ai.token-budget", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnLog)},
+			{Name: "guard", Type: "ai.guardrail", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnResponse)},
 		},
 		CachedRoutes: []string{"orders"},
+		GatedRoutes:  []string{"stock"},
+		AI: emit.AIShape{
+			Tiers:  []string{"", "gold"},
+			Models: []emit.AIModelShape{{Name: "support-chat", Candidates: []emit.AICallShape{mini, claude}}},
+			Routes: []emit.AIRouteShape{{Route: "users", Models: []string{"support-chat"}, SemanticCache: true}},
+		},
 	}
 }
 

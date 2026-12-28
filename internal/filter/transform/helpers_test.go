@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -130,7 +131,7 @@ func bodyValue(tb testing.TB, h http.Header, body string) expr.Value {
 	if err != nil {
 		tb.Fatalf("cel.New: %v", err)
 	}
-	v, _, err := c.DecodeJSON([]byte(body), 0)
+	v, _, err := c.DecodeJSON([]byte(body), 0, nil)
 	if err != nil {
 		return celtypes.Null()
 	}
@@ -140,10 +141,12 @@ func bodyValue(tb testing.TB, h http.Header, body string) expr.Value {
 // message is a filter.Message that counts its writes and can fail them.
 type message struct {
 	filtertest.Message
-	// bodyErr fails Body, setBodyErr SetBody and decodedErr Decoded.
+	// bodyErr fails Body, setBodyErr SetReservedBody and decodedErr Decoded.
 	bodyErr, setBodyErr, decodedErr error
-	// bodyReads, setBodies, setQueries and setPaths count the calls.
-	bodyReads, setBodies, setQueries, setPaths int
+	// bodyReads, setBodies, editQueries and setPaths count the calls.
+	bodyReads, setBodies, editQueries, setPaths int
+	// written is what the edits of the query wrote.
+	written httpfield.Query
 }
 
 // Body counts the read and fails with bodyErr when set.
@@ -155,13 +158,13 @@ func (m *message) Body(ctx context.Context) ([]byte, error) {
 	return m.Message.Body(ctx)
 }
 
-// SetBody counts the write and fails with setBodyErr when set.
-func (m *message) SetBody(ctx context.Context, b []byte) error {
+// SetReservedBody counts the write and fails with setBodyErr when set.
+func (m *message) SetReservedBody(ctx context.Context, b []byte, held int64) error {
 	m.setBodies++
 	if m.setBodyErr != nil {
 		return m.setBodyErr
 	}
-	return m.Message.SetBody(ctx, b)
+	return m.Message.SetReservedBody(ctx, b, held)
 }
 
 // Decoded fails with decodedErr when set.
@@ -172,10 +175,11 @@ func (m *message) Decoded(ctx context.Context) (expr.Value, error) {
 	return m.Message.Decoded(ctx)
 }
 
-// SetRawQuery counts the write.
-func (m *message) SetRawQuery(q string) {
-	m.setQueries++
-	m.Message.SetRawQuery(q)
+// EditQuery counts the call and keeps what the edits write by themselves.
+func (m *message) EditQuery(edits ...httpfield.QueryEdit) {
+	m.editQueries++
+	m.written.Edit(edits...)
+	m.Message.EditQuery(edits...)
 }
 
 // SetPath counts the write.

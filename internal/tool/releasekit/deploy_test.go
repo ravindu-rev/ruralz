@@ -601,7 +601,7 @@ func TestImagePortsAndDataDirectory(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	if got, want := imageSpecNamed(t, "ruralz-control").Ports, tcp(control.PortAPI, control.PortStream, control.PortPeer, control.PortAdmin); !slices.Equal(got, want) {
+	if got, want := imageSpecNamed(t, "ruralz-control").Ports, tcp(control.PortAPI, control.PortStream, control.PortPeer, control.PortWebhook, control.PortAdmin); !slices.Equal(got, want) {
 		t.Errorf("the ruralz-control image exposes %q, want %q", got, want)
 	}
 	pack := readRepo(t, "docs/_meta/foundation-pack.md")
@@ -613,6 +613,9 @@ func TestImagePortsAndDataDirectory(t *testing.T) {
 		var want []string
 		for _, m := range regexp.MustCompile(`\*\*(\d+)\*\*`).FindAllStringSubmatch(row[i+1], -1) {
 			want = append(want, m[1]+"/tcp")
+		}
+		for _, m := range regexp.MustCompile(`\bUDP (\d+)\b`).FindAllStringSubmatch(row[i+1], -1) {
+			want = append(want, m[1]+"/udp")
 		}
 		slices.Sort(want)
 		if got := imageSpecNamed(t, name).Ports; !slices.Equal(got, want) {

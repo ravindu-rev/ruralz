@@ -6,6 +6,7 @@ package compile
 import (
 	"cmp"
 	"crypto/tls"
+	"fmt"
 	"maps"
 	"net/netip"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter/header"
 	"github.com/ravindu-rev/ruralz/internal/filter/transform/request"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
@@ -35,6 +37,8 @@ const (
 	defaultMaxResponseBodyBytes  = 10 << 20
 	defaultMaxCompositionSteps   = 16
 	defaultMaxBufferedBytes      = 512 << 20
+	defaultMaxChunkBytes         = 1 << 20
+	defaultMaxLongLivedPercent   = 50
 	defaultAdminPort             = 9901
 	defaultTraceSampling         = 0.01
 )
@@ -52,12 +56,16 @@ const codeSchema = "RZ-CFG-005"
 // field, else its schema default, with limits.maxRequestHeaderBytes capped
 // at the 256 KiB process ceiling, which the activation reports as
 // header_limit_capped (docs/architecture/03-data-plane.md "Listeners and
-// protocols").
+// protocols"), and limits.maxChunkBytes at the stream share of
+// limits.maxBufferedBytes, to which the default is lowered where that
+// limit is small, while validation refuses a set value above it
+// (docs/architecture/02-configuration-model.md "Gateway").
 func limitsOf(gl *v1alpha1.Limits) snapshot.Limits {
 	l := snapshot.Limits{
 		MaxRequestBodyBytes: defaultMaxRequestBodyBytes, MaxResponseBodyBytes: defaultMaxResponseBodyBytes,
 		MaxBufferedBytes: defaultMaxBufferedBytes, MaxCompositionSteps: defaultMaxCompositionSteps,
 		MaxRequestHeaderBytes: defaultMaxRequestHeaderBytes,
+		MaxChunkBytes:         defaultMaxChunkBytes, MaxLongLivedPercent: defaultMaxLongLivedPercent,
 	}
 	if gl != nil {
 		if v := gl.MaxRequestBodyBytes; v != nil {
@@ -75,7 +83,14 @@ func limitsOf(gl *v1alpha1.Limits) snapshot.Limits {
 		if v := gl.MaxRequestHeaderBytes; v != nil {
 			l.MaxRequestHeaderBytes = int64(*v)
 		}
+		if v := gl.MaxChunkBytes; v != nil {
+			l.MaxChunkBytes = int64(*v)
+		}
+		if v := gl.MaxLongLivedPercent; v != nil {
+			l.MaxLongLivedPercent = int(*v)
+		}
 	}
+	l.MaxChunkBytes = min(l.MaxChunkBytes, body.StreamShareOf(l.MaxBufferedBytes))
 	if l.MaxRequestHeaderBytes > listener.MaxHeaderBytes {
 		l.MaxRequestHeaderBytes, l.HeaderLimitCapped = listener.MaxHeaderBytes, true
 	}
@@ -88,7 +103,8 @@ func limitsOf(gl *v1alpha1.Limits) snapshot.Limits {
 // previous snapshot's programs.
 func (b *build) prepare() {
 	b.limits = limitsOf(b.gw.Spec.Limits)
-	b.consumers = identity.CompileBundle(b.b).Map()
+	consumers := identity.CompileBundle(b.b)
+	b.consumers, b.tiers = consumers.Map(), consumers.Tiers()
 	for _, name := range slices.Sorted(maps.Keys(b.consumers)) {
 		b.c.d.CEL.PrepareConsumer(b.consumers[name])
 	}
@@ -195,7 +211,9 @@ func (b *build) compileGateway() error {
 // compileListeners returns the client listeners in name order, an https
 // listener with its TLS settings: the minimum version, the certificates
 // in name order as secret references, and a client certificate request
-// when a Route bound to it holds auth.mtls in its effective chain.
+// when a Route bound to it holds auth.mtls in its effective chain. With
+// http3 it also serves HTTP/3, which its Alt-Svc value advertises on
+// http3AdvertisedPort, by default the listener's port.
 func (b *build) compileListeners() []*snapshot.Listener {
 	mtls := map[string]bool{}
 	for _, rt := range b.routes {
@@ -229,11 +247,28 @@ func (b *build) compileListeners() []*snapshot.Listener {
 			}
 			slices.SortFunc(t.Certificates, func(x, y snapshot.Certificate) int { return cmp.Compare(x.Name, y.Name) })
 			sl.TLS = t
+			if l.HTTP3 != nil && *l.HTTP3 {
+				port := l.Port
+				if l.HTTP3AdvertisedPort != nil {
+					port = *l.HTTP3AdvertisedPort
+				}
+				sl.HTTP3, sl.AltSvc = true, altSvc(port)
+			}
 		}
 		out = append(out, sl)
 	}
 	slices.SortFunc(out, func(x, y *snapshot.Listener) int { return cmp.Compare(x.Name, y.Name) })
 	return out
+}
+
+// altSvcMaxAge is how many seconds a client may remember that a listener
+// serves HTTP/3 (target) (docs/architecture/03-data-plane.md "Listeners
+// and protocols").
+const altSvcMaxAge = 3600
+
+// altSvc returns the Alt-Svc field (RFC 7838) that offers HTTP/3 on port.
+func altSvc(port int32) []string {
+	return []string{fmt.Sprintf(`h3=":%d"; ma=%d`, port, altSvcMaxAge)}
 }
 
 // warningsOf returns the activation warnings: one when the Revision
@@ -259,9 +294,14 @@ func (b *build) warningsOf() []Warning {
 }
 
 // connectionsOf returns the summed circuitBreaker.maxConnections of the
-// reached Upstreams, the default 1,024 for one that sets none.
+// reached Upstreams, the default 1,024 for one that sets none; for an ai
+// Upstream it bounds the connections of each candidate of its models. The
+// AIProviders that Policies call themselves come on top.
 func (b *build) connectionsOf() int {
 	n := 0
+	if b.ai != nil {
+		n = b.ai.calls * accountConnections
+	}
 	for _, name := range b.upstreams {
 		u, ok := b.b.Upstream(name)
 		if !ok {
@@ -270,6 +310,9 @@ func (b *build) connectionsOf() int {
 		c := resilience.DefaultMaxConnections
 		if cb := u.Spec.CircuitBreaker; cb != nil && cb.MaxConnections != nil {
 			c = int(*cb.MaxConnections)
+		}
+		if u.Spec.Protocol == v1alpha1.UpstreamProtocolAI {
+			c *= len(b.ai.upstreams[name].Targets)
 		}
 		n += c
 	}

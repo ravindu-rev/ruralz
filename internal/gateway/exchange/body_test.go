@@ -6,6 +6,7 @@ package exchange
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -19,9 +20,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
 
-// gateRoute gates the request body.
+// gateRoute gates the request body, which its CEL fields read.
 func gateRoute() *snapshot.Route {
-	return testRoute("orders", snapshot.BodyNeeds{RequestGate: true})
+	return testRoute("orders", snapshot.BodyNeeds{RequestGate: true, DecodedJSON: true})
 }
 
 // gatedRequest returns a routed Request whose body PrepareBody read.
@@ -113,6 +114,60 @@ func TestPrepareBodyLimits(t *testing.T) {
 	})
 }
 
+// TestGateBody checks a body the caller read itself: it is the gated
+// request body of onRequestBody Policies, CEL and the Forwarder, which may
+// rewrite it; one over limits.maxRequestBodyBytes is filter.ErrTooLarge and
+// one the budget cannot cover filter.ErrBudget, both with an empty body
+// left; and its reservation goes with the request.
+func TestGateBody(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	x := f.routed(serverRequest(http.MethodPost, "/", "framed", jsonHeader()), testRoute("r", snapshot.BodyNeeds{StrictJSON: true}))
+	if err := x.GateBody(ctx, []byte(`{"a":1}`)); err != nil {
+		t.Fatalf("GateBody() = %v", err)
+	}
+	x.Enter(testPolicy("p", 0, phase.ClassTransform, phase.ScopeRoute, 0), phase.OnRequestBody, nil)
+	m := x.Exchange().Message()
+	if b, err := m.Body(ctx); err != nil || string(b) != `{"a":1}` {
+		t.Errorf("Body() = %q, %v, want the message", b, err)
+	}
+	if v := x.Exchange().Vars().Request.Body; v == nil {
+		t.Error("request.body is not the decoded message")
+	}
+	if err := m.SetBody(ctx, []byte(`{"b":2}`)); err != nil {
+		t.Fatalf("SetBody() = %v", err)
+	}
+	if got := string(x.Outbound().Body.Buffered()); got != `{"b":2}` || !x.Outbound().Body.Replayable() {
+		t.Errorf("the Forwarder's body = %q, want the rewritten one, replayable", got)
+	}
+	f.pool.Put(x)
+	if used := f.bud.Used(); used != 0 {
+		t.Errorf("budget used %d after Put, want 0", used)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		total int64
+		size  int64
+		err   error
+		code  string
+	}{
+		{"over the limit", 1 << 20, testLimits().MaxRequestBodyBytes + 1, filter.ErrTooLarge, "RZ-RT-003"},
+		{"over the budget", 0, 1, filter.ErrBudget, "RZ-RT-004"},
+	} {
+		f := newFixtureBudget(t, tc.total)
+		x := f.routed(serverRequest(http.MethodPost, "/", "", nil), testRoute("r", snapshot.BodyNeeds{}))
+		if err := x.GateBody(ctx, make([]byte, tc.size)); !errors.Is(err, tc.err) || body.Code(err, body.SideRequest) != tc.code {
+			t.Errorf("%s: GateBody() = %v, want %v, %s", tc.name, err, tc.err, tc.code)
+		}
+		x.Enter(testPolicy("p", 0, phase.ClassTransform, phase.ScopeRoute, 0), phase.OnRequestBody, nil)
+		if _, err := x.Exchange().Message().Body(ctx); !errors.Is(err, filter.ErrNotAvailable) || x.RequestBody().ContentLength() != 0 {
+			t.Errorf("%s: Body() = %v with %d bytes left, want ErrNotAvailable and none", tc.name, err, x.RequestBody().ContentLength())
+		}
+		f.pool.Put(x)
+	}
+}
+
 // TestRequestSetBody checks filter.Message.SetBody on the client request:
 // the new body replaces the gated one for later Policies and the
 // Forwarder, is reserved from the buffer budget (filter.ErrBudget leaves
@@ -121,7 +176,8 @@ func TestPrepareBodyLimits(t *testing.T) {
 func TestRequestSetBody(t *testing.T) {
 	f := newFixture(t)
 	h := jsonHeader()
-	for _, k := range []string{"Content-Encoding", "Content-Digest", "Repr-Digest", "Digest", "Content-Md5"} {
+	h.Set("Content-Encoding", "identity")
+	for _, k := range []string{"Content-Digest", "Repr-Digest", "Digest", "Content-Md5"} {
 		h.Set(k, "x")
 	}
 	x := f.gatedRequest(t, `{"a":1}`, h)
@@ -173,11 +229,12 @@ func TestRequestSetBody(t *testing.T) {
 
 // TestDecodedRequestBody checks the decoded request body and request.body:
 // a JSON body (application/json or +json) decodes once per body version,
-// shared by Decoded and CEL; a body that is empty, of another media type,
-// with two Content-Type lines or not valid JSON is not JSON (Decoded
-// returns nil, CEL reads null); past 4 times the raw limit it is
-// filter.ErrTooLarge and a refused charge filter.ErrBudget, and CEL then
-// reads no body (a runtime error).
+// shared by Decoded and CEL; a body that is empty or of another media type is
+// not JSON (Decoded returns nil, CEL reads null), and one that claims to be
+// JSON and is not strict JSON, has a content coding, or whose Content-Type names
+// JSON among several lines or in a list, is filter.ErrInvalidJSON, where CEL
+// reads null too; past 4 times the raw limit it is filter.ErrTooLarge and a
+// refused charge filter.ErrBudget, and CEL then reads no body (a runtime error).
 func TestDecodedRequestBody(t *testing.T) {
 	dense := "[" + strings.Repeat("0,", 400) + "0]"
 	for _, tc := range []struct {
@@ -194,9 +251,20 @@ func TestDecodedRequestBody(t *testing.T) {
 		{"object", `{"a":[1,2]}`, jsonHeader(), true, false, nil, 1},
 		{"plus json", `{"a":1}`, http.Header{"Content-Type": {"application/vnd.acme+json; charset=utf-8"}}, true, false, nil, 1},
 		{"other media type", `{"a":1}`, http.Header{"Content-Type": {"text/plain"}}, false, true, nil, 0},
-		{"two content types", `{"a":1}`, http.Header{"Content-Type": {"application/json", "application/json"}}, false, true, nil, 0},
-		{"invalid", `{"a":`, jsonHeader(), false, true, nil, 1},
+		{"two JSON content types", `{"a":1}`, http.Header{"Content-Type": {"application/json", "application/json"}}, false, true, filter.ErrInvalidJSON, 0},
+		{"a JSON content type after another", `{"a":1}`, http.Header{"Content-Type": {"text/plain", "application/json"}}, false, true, filter.ErrInvalidJSON, 0},
+		{"two other content types", `{"a":1}`, http.Header{"Content-Type": {"text/plain", "text/plain"}}, false, true, nil, 0},
+		{"a list with a JSON content type", `{"a":1}`, http.Header{"Content-Type": {"text/plain, application/json"}}, false, true, filter.ErrInvalidJSON, 0},
+		{"a list of other content types", `{"a":1}`, http.Header{"Content-Type": {"text/plain, text/html"}}, false, true, nil, 0},
+		{"a quoted comma in a parameter", `{"a":1}`, http.Header{"Content-Type": {`application/json; a="x, y"`}}, true, false, nil, 1},
+		{"a content coding", `{"a":1}`, http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"deflate"}}, false, true, filter.ErrInvalidJSON, 0},
+		{"a content coding of another media type", `{"a":1}`, http.Header{"Content-Type": {"text/plain"}, "Content-Encoding": {"deflate"}}, false, true, nil, 0},
+		{"the coding identity", `{"a":1}`, http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"Identity"}}, true, false, nil, 1},
+		{"empty with a content coding", "", http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"gzip"}}, false, true, nil, 0},
+		{"invalid", `{"a":`, jsonHeader(), false, true, filter.ErrInvalidJSON, 1},
+		{"a member twice", `{"a":1,"a":2}`, jsonHeader(), false, true, filter.ErrInvalidJSON, 1},
 		{"empty", "", jsonHeader(), false, true, nil, 0},
+		{"empty with two content types", "", http.Header{"Content-Type": {"application/json", "application/json"}}, false, true, nil, 0},
 		{"dense", dense, jsonHeader(), false, false, filter.ErrTooLarge, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,7 +283,7 @@ func TestDecodedRequestBody(t *testing.T) {
 				t.Error("request.body is not the decoded body")
 			case tc.null && (cel == nil || !cel.IsNull()):
 				t.Errorf("request.body = %v, want null", cel)
-			case tc.err != nil && cel != nil:
+			case tc.err != nil && !tc.null && cel != nil:
 				t.Errorf("request.body = %v after %v, want none", cel, tc.err)
 			}
 			_, _ = x.Exchange().Message().Decoded(ctx)
@@ -223,6 +291,95 @@ func TestDecodedRequestBody(t *testing.T) {
 				t.Errorf("decoded %d times, want %d", n, tc.calls)
 			}
 		})
+	}
+}
+
+// TestBodyWrittenOverACodedOne checks a body that a Policy writes in place of one
+// in a content coding, on the client request and on the response: the coded body
+// is no JSON that the Node reads, while the written one, which has no coding, is.
+func TestBodyWrittenOverACodedOne(t *testing.T) {
+	ctx := t.Context()
+	coded := jsonHeader()
+	coded.Set("Content-Encoding", "gzip")
+	f := newFixture(t)
+	req := f.gatedRequest(t, "not JSON as it is", coded)
+	defer f.pool.Put(req)
+	req.Enter(testPolicy("p", 0, phase.ClassTransform, phase.ScopeRoute, 0), phase.OnRequestBody, nil)
+	resp := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("r", snapshot.BodyNeeds{ResponseGate: true}))
+	defer f.pool.Put(resp)
+	u, _ := upstreamReply(http.StatusOK, "not JSON as it is")
+	u.Header.Set("Content-Encoding", "gzip")
+	resp.SetResponse(u)
+	responder(resp)
+	for name, m := range map[string]filter.Message{"request": req.Exchange().Message(), "response": resp.Exchange().Message()} {
+		if v, err := m.Decoded(ctx); v != nil || !errors.Is(err, filter.ErrInvalidJSON) {
+			t.Errorf("%s: Decoded() of the coded body = %v, %v, want ErrInvalidJSON", name, v, err)
+		}
+		if err := m.SetBody(ctx, []byte(`{"a":2}`)); err != nil {
+			t.Fatalf("%s: SetBody() = %v", name, err)
+		}
+		v, err := m.Decoded(ctx)
+		if err != nil || !reflect.DeepEqual(numbersAsText(nativeOf(t, v)), map[string]any{"a": "2"}) {
+			t.Errorf("%s: Decoded() of the written body = %v, %v", name, v, err)
+		}
+	}
+}
+
+// TestInvalidJSONOfAnEarlierPolicy checks a body that a Policy wrote in place
+// of the client's strict JSON: the next Policy, on the client leg and on an
+// Upstream leg, learns that it claims to be JSON and is not strict JSON
+// (filter.ErrInvalidJSON), where one that names another media type is no
+// JSON body at all. Its bytes stay readable, and CEL reads null for both.
+func TestInvalidJSONOfAnEarlierPolicy(t *testing.T) {
+	ctx := t.Context()
+	for name, wrote := range map[string]string{
+		"a member twice": `{"role":"user","role":"admin"}`,
+		"invalid UTF-8":  "{\"role\":\"\xff\"}",
+		"65 levels":      strings.Repeat("[", 65) + strings.Repeat("]", 65),
+	} {
+		for _, leg := range []bool{false, true} {
+			for contentType, want := range map[string]error{"application/json": filter.ErrInvalidJSON, "text/plain": nil} {
+				t.Run(fmt.Sprintf("%s/leg=%t/%s", name, leg, contentType), func(t *testing.T) {
+					f := newFixture(t)
+					x := f.gatedRequest(t, `{"role":"user"}`, jsonHeader()) //nolint:contextcheck // the fixture's requests run on the test's context.
+					defer f.pool.Put(x)
+					exchange := x.Exchange
+					enter := func(position int) {
+						x.Enter(testPolicy("p", position, phase.ClassAuthz, phase.ScopeRoute, position), phase.OnRequestBody, nil)
+					}
+					if leg {
+						l := x.Leg("orders", "")
+						defer l.Release()
+						l.SetLeg(&filter.Leg{Upstream: "orders", Attempt: 1, Request: outRequest(t, x, "")})
+						exchange = l.Exchange
+						enter = func(position int) {
+							l.Enter(testPolicy("p", position, phase.ClassTransform, phase.ScopeUpstream, position), phase.OnUpstreamRequest, nil)
+						}
+					}
+					enter(0)
+					m := exchange().Message()
+					if v, err := m.Decoded(ctx); v == nil || err != nil {
+						t.Fatalf("Decoded() of the client's body = %v, %v", v, err)
+					}
+					if err := m.SetBody(ctx, []byte(wrote)); err != nil {
+						t.Fatal(err)
+					}
+					m.Header()["Content-Type"] = []string{contentType}
+
+					enter(1)
+					m = exchange().Message()
+					if v, err := m.Decoded(ctx); v != nil || !errors.Is(err, want) {
+						t.Errorf("Decoded() = %v, %v, want %v", v, err, want)
+					}
+					if b, err := m.Body(ctx); string(b) != wrote || err != nil {
+						t.Errorf("Body() = %q, %v, want what the first Policy wrote", b, err)
+					}
+					if v := exchange().Vars().Request.Body; v == nil || !v.IsNull() {
+						t.Errorf("request.body = %v, want null", v)
+					}
+				})
+			}
+		}
 	}
 }
 

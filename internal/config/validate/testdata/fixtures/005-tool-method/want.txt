@@ -1,0 +1,6 @@
+extra.yaml:9:55 error RZ-CFG-005 Policy/tools spec.config.tools[name=not-listed].method: Route "get-or-put" does not list method "DELETE" in match.methods (declared in extra.yaml:30:72)
+extra.yaml:10:62 error RZ-CFG-005 Policy/tools spec.config.tools[name=other-letter-case].method: Route "get-or-put" does not list method "get" in match.methods (declared in extra.yaml:30:72)
+extra.yaml:11:9 error RZ-CFG-005 Policy/tools spec.config.tools[name=of-several].method: tool "of-several" needs a method, since Route "get-or-put" lists 2 methods in match.methods (the default is the only method of the Route) (declared in extra.yaml:30:72)
+extra.yaml:12:9 error RZ-CFG-005 Policy/tools spec.config.tools[name=of-none].method: tool "of-none" needs a method, since Route "any-method" lists no method in match.methods (the default is the only method of the Route) (declared in extra.yaml:23:10)
+extra.yaml:13:59 error RZ-CFG-005 Policy/tools spec.config.tools[name=authored-empty].method: method "" is no HTTP method
+extra.yaml:14:54 error RZ-CFG-005 Policy/tools spec.config.tools[name=no-method].method: method "GET /" is no HTTP method

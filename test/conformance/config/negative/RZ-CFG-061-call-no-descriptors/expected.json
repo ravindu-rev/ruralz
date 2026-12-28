@@ -1,0 +1,30 @@
+[
+  {
+    "code": "RZ-CFG-061",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 29,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "upstreams",
+      {
+        "name": "orders"
+      }
+    ],
+    "message": "Upstream \"orders\" pins no grpc.descriptors, whose google.api.http rules say which HTTP request a call is",
+    "hint": "pin a FileDescriptorSet of the services as grpc.descriptors",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 10,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  }
+]

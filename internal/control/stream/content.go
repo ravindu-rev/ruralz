@@ -194,7 +194,7 @@ func (c *contents) read(ctx context.Context, d controlstore.Digest) ([]byte, err
 	if err != nil {
 		return nil, fmt.Errorf("the content of Revision %s: %w", d, err)
 	}
-	if o.Kind != controlstore.KindRevision {
+	if !o.Is(controlstore.KindRevision) {
 		return nil, fmt.Errorf("content %s is %s, not a Revision", d, o.Kind)
 	}
 	c.mu.Lock()

@@ -1,0 +1,21 @@
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: signer}
+spec:
+  type: auth.upstream-sigv4
+  config: {region: eu-central-1, service: bedrock, credentials: instance-metadata}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: llm}
+spec:
+  protocol: ai
+  policies: [{name: upstream-oauth}, {name: signer}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: signed}
+spec:
+  protocol: http
+  endpoints: [{address: "signed.shop.svc:8080"}]
+  policies: [{name: signer}]

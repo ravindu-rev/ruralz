@@ -1,0 +1,1 @@
+ruralz.yaml:33:5 error RZ-CFG-061 Route/orders spec.upstreams: the descriptors have no google.api.http rule (annotate a unary method with option (google.api.http)) (descriptors pinned in ruralz.yaml:21:7)

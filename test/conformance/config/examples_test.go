@@ -20,18 +20,27 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/descriptorpb"
+
 	"github.com/ravindu-rev/ruralz/api/schema"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -51,6 +60,24 @@ const (
 	// shopRestBundle is the part of it a Node serves without Kubernetes or
 	// a Plugin (configuration model "REST example Bundle").
 	shopRestBundle = "shop-rest-bundle"
+	// mcpGatewayBundle, mcpServerBundle and a2aBundle are the Bundles of agent
+	// traffic (AI gateway "MCP and A2A example Bundles").
+	mcpGatewayBundle = "mcp-gateway-bundle"
+	mcpServerBundle  = "mcp-server-bundle"
+	a2aBundle        = "a2a-bundle"
+	// modelComparisonBundle asks two models one question (AI gateway "Model
+	// comparison example Bundle").
+	modelComparisonBundle = "model-comparison-bundle"
+	// transcodingBundle has a Route for each direction of HTTP/JSON transcoding
+	// (multi-protocol "HTTP/JSON transcoding and reflection").
+	transcodingBundle = "transcoding-bundle"
+)
+
+const (
+	// aiGatewayDoc shows the Bundles of agent and of model traffic.
+	aiGatewayDoc = "docs/architecture/06-ai-llm-gateway.md"
+	// multiProtocolDoc shows the transcoding Bundle and the cases that call it.
+	multiProtocolDoc = "docs/architecture/07-multi-protocol.md"
 )
 
 // exampleSource is one document section that shows files of examples/: a
@@ -64,6 +91,10 @@ func exampleSources() []exampleSource {
 	return []exampleSource{
 		{configModelDoc, "## Complete annotated example Bundle", shopBundle},
 		{configModelDoc, "## REST example Bundle", shopRestBundle},
+		// The captions of these name each file from the repository root.
+		{aiGatewayDoc, "## MCP and A2A stance", mcpGatewayBundle},
+		{aiGatewayDoc, "## Model comparison example Bundle", modelComparisonBundle},
+		{multiProtocolDoc, "### HTTP/JSON transcoding and reflection", transcodingBundle},
 	}
 }
 
@@ -160,11 +191,16 @@ func TestShownFiles(t *testing.T) {
 	}
 }
 
-// authoringView compiles the authoring view of ruralz/v1alpha1 once, with
-// the index loaded from the same bytes, as schemaview.Compile requires.
+// authoringView compiles the authoring view of the newest apiVersion that the
+// release serves once, with the index loaded from the same bytes, as
+// schemaview.Compile requires.
 var authoringView = sync.OnceValues(func() (*schemaview.View, error) {
-	data := schema.AuthoringV1alpha1()
-	idx, err := schemaidx.Load(v1alpha1.APIVersion, data)
+	newest := convert.Default().Newest()
+	data, err := fs.ReadFile(schema.FS(), newest+"/authoring.schema.json")
+	if err != nil {
+		return nil, err
+	}
+	idx, err := schemaidx.Load(newest, data)
 	if err != nil {
 		return nil, err
 	}
@@ -191,8 +227,9 @@ func resourceOf(doc profile.Document) *tree.Resource {
 
 // checkDocuments parses the file rel of the examples tree dir with the
 // production front ends (the restricted YAML profile, strict JSON) and
-// validates each document whose apiVersion starts with ruralz/ against the
-// authoring view, since raw documents precede substitution. It returns one
+// validates each document whose apiVersion starts with ruralz/, which is the
+// newest that the release serves, against the authoring view of that one, since
+// raw documents precede substitution. It returns one
 // problem per finding, the parse's included when required is set, and the
 // documents it validated; a file that need not be a Ruralz file at all
 // (outside every Bundle and control/, such as a Compose file with anchors)
@@ -224,7 +261,12 @@ func checkDocuments(t testing.TB, dir, rel string, required bool) (problems []st
 			continue
 		}
 		validated++
-		for _, d := range view.Validate(resourceOf(doc), files) {
+		res := resourceOf(doc)
+		if newest := convert.Default().Newest(); res.APIVersion != newest {
+			problems = append(problems, fmt.Sprintf("%s: %s is written in %s, not in %s, the newest apiVersion that the release serves", rel, res.ID, res.APIVersion, newest))
+			continue
+		}
+		for _, d := range view.Validate(res, files) {
 			problems = append(problems, strings.TrimSpace(texts(diag.List{d})))
 		}
 	}
@@ -258,9 +300,9 @@ func bundleRoots(t testing.TB, dir string) []string {
 // do and returns one problem per finding, warnings included, and the count
 // of documents and renders it checked:
 //   - every document of a Bundle's base files (those discovery reads,
-//     overlay patches aside) and of control/ validates against the
-//     authoring view, and so does every ruralz/ document of another file
-//     that parses (checkDocuments);
+//     overlay patches aside) and of control/ is written in the newest
+//     apiVersion and validates against its authoring view, and so does every
+//     ruralz/ document of another file that parses (checkDocuments);
 //   - control/environments.yaml has no finding;
 //   - every Bundle renders without --env and for each Environment with no
 //     diagnostic, each problem "<Bundle root>: <diagnostic>", and every
@@ -400,7 +442,7 @@ func TestExampleDefinitions(t *testing.T) {
 }
 
 // writeFiles writes files (slash paths relative to root).
-func writeFiles(t testing.TB, root string, files map[string]string) {
+func writeFiles[T string | []byte](t testing.TB, root string, files map[string]T) {
 	t.Helper()
 	for name, data := range files {
 		p := filepath.Join(root, filepath.FromSlash(name))
@@ -456,6 +498,11 @@ func TestCheckExampleTree(t *testing.T) {
 			"control parse",
 			map[string]string{"control/clusters.yaml": "a: &x 1\n"},
 			[]string{"control/clusters.yaml:1:4 error RZ-CFG-003: anchors are not allowed (&x)"},
+		},
+		{
+			"control in another apiVersion",
+			map[string]string{"control/clusters.yaml": strings.Replace(base["control/clusters.yaml"], convert.Default().Newest(), standInAPIVersion, 1)},
+			[]string{"control/clusters.yaml: Cluster/c1 is written in " + standInAPIVersion + ", not in " + convert.Default().Newest() + ", the newest apiVersion that the release serves"},
 		},
 		{
 			"control schema",
@@ -870,15 +917,9 @@ func TestExampleBundlesServed(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantServe := []string{
-		`ai/models.yaml:2:7 error RZ-CFG-040 AIModel/support-chat kind: kind "AIModel" is not served by this release (Planned (M3))`,
-		`ai/providers.yaml:2:7 error RZ-CFG-040 AIProvider/anthropic-prod kind: kind "AIProvider" is not served by this release (Planned (M3))`,
-		`ai/providers.yaml:21:7 error RZ-CFG-040 AIProvider/openai-prod kind: kind "AIProvider" is not served by this release (Planned (M3))`,
-		`policies/common.yaml:65:9 error RZ-CFG-040 Policy/token-budget-partner spec.type: Policy type "ai.token-budget" is not served by this release (Planned (M3))`,
-		`policies/common.yaml:75:9 error RZ-CFG-040 Policy/semantic-cache-support spec.type: Policy type "ai.semantic-cache" is not served by this release (Planned (M3))`,
-		`routes/cart-grpc.yaml:9:7 error RZ-CFG-040 Route/cart-grpc spec.match.grpc: field "grpc" is not served by this release (Planned (M3))`,
-		`ruralz.yaml:15:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3))`,
-		`upstreams/services.yaml:42:13 error RZ-CFG-040 Upstream/cart spec.protocol: protocol "grpc" is not served by this release (Planned (M3))`,
-		`upstreams/services.yaml:55:13 error RZ-CFG-040 Upstream/llm spec.protocol: protocol "ai" is not served by this release (Planned (M3))`,
+		`routes/cart-grpc.yaml:9:7 error RZ-CFG-040 Route/cart-grpc spec.match.grpc: field "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`,
+		`ruralz.yaml:15:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`,
+		`upstreams/services.yaml:42:13 error RZ-CFG-040 Upstream/cart spec.protocol: protocol "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`,
 	}
 	if got := strings.Split(strings.TrimSuffix(texts(ds), "\n"), "\n"); !slices.Equal(got, wantServe) {
 		t.Errorf("the serve check of the shop-bundle =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantServe, "\n"))
@@ -890,6 +931,83 @@ func TestExampleBundlesServed(t *testing.T) {
 	}
 	if got := secretProblems(shop); !slices.Equal(got, wantSecrets) {
 		t.Errorf("secretProblems(shop-bundle) =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantSecrets, "\n"))
+	}
+}
+
+// TestProtocolBundlesServed checks that a Node which serves the milestone in
+// progress serves the Bundles of agent traffic, of model traffic and of transcoding
+// in every render, with secretRefs that need no Kubernetes. The release serves those
+// of agent and model traffic as well.
+func TestProtocolBundlesServed(t *testing.T) {
+	s := mustSuite(t)
+	preview, err := pipeline.New(pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: s.cel,
+		Registry: registry.NewFor(milestone.Preview()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		bundle string
+		nodes  []*pipeline.Pipeline
+	}{
+		{mcpGatewayBundle, []*pipeline.Pipeline{s.node, preview}},
+		{a2aBundle, []*pipeline.Pipeline{s.node, preview}},
+		{mcpServerBundle, []*pipeline.Pipeline{s.node, preview}},
+		{modelComparisonBundle, []*pipeline.Pipeline{s.node, preview}},
+		{transcodingBundle, []*pipeline.Pipeline{preview}},
+	} {
+		renders := exampleRenders(t, s, tc.bundle)
+		for _, r := range sortedKeys(renders) {
+			res := renders[r]
+			for _, node := range tc.nodes {
+				ds, err := compile.Serve(node, res.Validated, res.Files)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(ds) > 0 {
+					t.Errorf("%s, render %s: a Node refuses\n%s", tc.bundle, r, texts(ds))
+				}
+			}
+			if ps := secretProblems(res); len(ps) > 0 {
+				t.Errorf("%s, render %s: secretRefs outside the limits of an example\n%s", tc.bundle, r, strings.Join(ps, "\n"))
+			}
+		}
+	}
+}
+
+// TestExampleProtos checks that the .proto texts of the transcoding Bundle are the
+// sources of the descriptor sets that it pins: each set holds the file that its text
+// compiles to.
+func TestExampleProtos(t *testing.T) {
+	s := mustSuite(t)
+	read := func(name string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(s.path(examplesDir + "/" + transcodingBundle + "/protos/" + name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	fileOf := func(set []byte, name string) *descriptorpb.FileDescriptorProto {
+		t.Helper()
+		var files descriptorpb.FileDescriptorSet
+		if err := proto.Unmarshal(set, &files); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(files.GetFile(), func(f *descriptorpb.FileDescriptorProto) bool { return f.GetName() == name })
+		if i < 0 {
+			t.Fatalf("the set holds no %s", name)
+		}
+		return files.GetFile()[i]
+	}
+	for _, name := range []string{"cart", "inventory"} {
+		source := "shop/" + name + "/v1/" + name + ".proto"
+		got := fileOf(read(name+".binpb"), source)
+		want := fileOf(descriptortest.Compile(t, descriptortest.Source{Name: source, Text: string(read(source))}), source)
+		if !proto.Equal(got, want) {
+			t.Errorf("%s.binpb holds\n%s\nand its text compiles to\n%s", name, prototext.Format(got), prototext.Format(want))
+		}
 	}
 }
 

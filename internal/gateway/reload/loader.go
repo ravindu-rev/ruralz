@@ -17,6 +17,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
@@ -161,8 +162,13 @@ type Config struct {
 	// Source is the watched RURALZ_CONFIG; required. Its Sink must call
 	// Offer.
 	Source Source
-	// Pipeline re-enters Last-Known-Good and candidate content; required.
+	// Pipeline re-enters Last-Known-Good and candidate content, and in
+	// Control mode what Ruralz Control delivers; required.
 	Pipeline Canonical
+	// Pinned finds the pinned files of a Revision that comes without them
+	// and keeps in the artifact cache what a Revision pins, before lkg/
+	// names it. Nil finds none, RZ-CFG-063 at each pin, and keeps nothing.
+	Pinned Pinned
 	// Compiler compiles each Revision (CompilerOf); required.
 	Compiler Compiler
 	// Holder publishes and retires the snapshots; required.
@@ -255,6 +261,9 @@ type Loader struct {
 	// holds it.
 	seqMark    *lkg.Mark
 	seqWritten bool
+	// pins is what the active Revision pins, its files with their content,
+	// until the artifact cache holds it.
+	pins pinned.Pins
 	// controlState is zero in file mode.
 	controlState
 	// holds counts the handover holds; activations wait while positive.

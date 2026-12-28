@@ -6,6 +6,7 @@ package cache
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -52,16 +53,10 @@ func (f *Filter) startStore(x filter.Exchange, st *state) {
 		status: status, initialAge: age, route: st.route, method: x.Method(),
 		reqHeader: f.savedRequest(x.Header()), header: storedHeader(lh, st.received),
 	}
-	rawQuery := x.Received().RawQuery
-	if vars != nil {
-		if vars.Request != nil {
-			rawQuery = vars.Request.RawQuery()
-		}
-		if vars.Upstream != nil {
-			e.upstream = vars.Upstream.Name
-		}
+	if vars != nil && vars.Upstream != nil && !vars.Upstream.Composed {
+		e.upstream = vars.Upstream.Name
 	}
-	e.target = target(x, rawQuery)
+	e.target = target(x)
 	if st.credentialed {
 		e.flags |= flagCredentialed
 	}
@@ -98,8 +93,10 @@ func (f *Filter) startStore(x filter.Exchange, st *state) {
 // the URI's Vary names and, when the memory rules admit the entry's bytes
 // (plus the generation key a store creates), queues the store, under the
 // token its lookup read, or creating the generation key with a fresh one.
-// A refusal of the memory rules counts memory; a store the queue drops is
-// counted there.
+// The store and the followers share one copy of what the tee holds. Without
+// room for it in the buffer budget there is neither, which counts
+// buffer_budget. A refusal of the memory rules counts memory; a store the
+// queue drops is counted there.
 func (f *Filter) finishStore(ctx context.Context, x filter.Exchange, st *state) {
 	if st.tee == nil {
 		return
@@ -110,24 +107,37 @@ func (f *Filter) finishStore(ctx context.Context, x filter.Exchange, st *state) 
 		st.ticket.Abandon()
 		return
 	}
-	e := &st.pending
-	if st.ticket.Role() == coalesce.Leader {
-		st.ticket.Publish(st.storeNames, st.storeVariant, &published{
-			status: e.status, header: e.header, body: append([]byte(nil), body...),
-			initialAge: e.initialAge, received: st.received,
-		})
-	}
 	f.f.names.learn(st.key.URI, st.storeNames)
 	charged := n
 	if st.create {
 		charged += generationKeyBytes
 	}
-	if !f.store.AdmitStoreBytes(st.key, charged) {
+	admitted := f.store.AdmitStoreBytes(st.key, charged)
+	if !admitted {
 		f.skip(x, emit.SkipMemory)
+	}
+	leads := st.ticket.Role() == coalesce.Leader
+	if !admitted && !leads {
 		return
 	}
-	b := make([]byte, 0, n)
-	b = append(append(b, st.prefix...), body...)
+	e := &st.pending
+	b := st.encode(x, body)
+	if b == nil {
+		if admitted {
+			f.skip(x, emit.SkipBufferBudget)
+		}
+		st.ticket.Abandon()
+		return
+	}
+	if leads {
+		st.ticket.Publish(st.storeNames, st.storeVariant, &published{
+			status: e.status, header: e.header, body: b[len(st.prefix):], size: n,
+			initialAge: e.initialAge, received: st.received,
+		})
+	}
+	if !admitted {
+		return
+	}
 	f.enqueueStore(ctx, &statestore.CacheStore{
 		Key: st.key, Names: st.storeNames, Variant: st.storeVariant, Generation: e.token, Create: st.create,
 		TTL: st.storeTTL, Entry: b, Received: st.received,
@@ -155,7 +165,7 @@ func (f *Filter) finishRefresh(ctx context.Context, x filter.Exchange, st *state
 // of the post-commit queue, which owns the write from then on.
 func (f *Filter) enqueueStore(ctx context.Context, c *statestore.CacheStore) {
 	c.Token = f.f.uint64()
-	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: f.timeout, Cache: *c}
+	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: f.timeout, Cache: c}
 	if !f.queue.Enqueue(statestore.ClassStore, w) {
 		f.log.DebugContext(ctx, "cache store dropped by the post-commit queue", catalog.KeyPolicy, f.policy)
 	}
@@ -198,15 +208,22 @@ func storedHeader(h http.Header, received time.Time) http.Header {
 }
 
 // target returns the saved request's target in absolute form: the scheme,
-// the authority as the client sent it, the normalized path and rawQuery.
-func target(x filter.Exchange, rawQuery string) string {
+// the authority as the client sent it, and the path and query that its leg asked
+// the Upstream for. Where a Policy rewrote the path, the one that the client asked
+// for is the fragment, which no request line carries: a replay reads
+// request.pathParams from it (filter.Replayer).
+func target(x filter.Exchange) string {
 	authority := x.Received().Authority
 	if authority == "" {
 		authority = x.Host()
 	}
-	t := x.Scheme() + "://" + authority + x.Path()
+	path, rawQuery := filter.Target(x)
+	t := x.Scheme() + "://" + authority + path
 	if rawQuery != "" {
 		t += "?" + rawQuery
+	}
+	if asked := x.Path(); asked != path {
+		t += "#" + url.PathEscape(asked)
 	}
 	return t
 }

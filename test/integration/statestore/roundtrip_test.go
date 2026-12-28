@@ -42,8 +42,29 @@ const quotaMargin = 30 * time.Minute
 func quotaWindow(start time.Time) string {
 	for h := 1; ; h++ {
 		w := time.Duration(h) * time.Hour
-		if w-time.Duration(start.UnixNano()%int64(w)) >= quotaMargin {
+		if windowLeft(start, w) >= quotaMargin {
 			return strconv.Itoa(h) + "h"
+		}
+	}
+}
+
+// windowLeft returns how long the window of length w that is open at at still
+// runs. Windows count from the Unix epoch, time.Truncate from the year 1.
+func windowLeft(at time.Time, w time.Duration) time.Duration {
+	return w - time.Duration(at.UnixNano()%int64(w))
+}
+
+// TestWindowLeft: a window of five hours, which does not divide a day, ends
+// where the State Store ends it.
+func TestWindowLeft(t *testing.T) {
+	at := time.Date(2026, time.December, 28, 11, 57, 9, 0, time.UTC)
+	for w, want := range map[time.Duration]time.Duration{
+		time.Hour:      2*time.Minute + 51*time.Second,
+		5 * time.Hour:  3*time.Hour + 2*time.Minute + 51*time.Second,
+		24 * time.Hour: 12*time.Hour + 2*time.Minute + 51*time.Second,
+	} {
+		if got := windowLeft(at, w); got != want {
+			t.Errorf("windowLeft(%s, %s) = %s, want %s", at.Format(time.RFC3339), w, got, want)
 		}
 	}
 }

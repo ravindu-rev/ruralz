@@ -1,0 +1,8 @@
+frame 0 messageStart
+frame 1 throttlingException
+failure rate_limit, status 0, code "throttlingException"
+-1.0  other text message at message
+	text "Too many requests, please wait before trying again."
+content false, ended true, complete true, refused false
+stop error "throttlingException"
+usage none: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

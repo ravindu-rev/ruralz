@@ -721,6 +721,51 @@ func TestClientTimeout(t *testing.T) {
 	}
 }
 
+// TestClientMaxConns sends requests side by side, in two rounds: no more connections
+// than MaxConns are open, the requests beyond wait for one, and the second round finds
+// all of them still there.
+func TestClientMaxConns(t *testing.T) {
+	const conns = 4
+	var opened atomic.Int64
+	arrived, release := make(chan struct{}, 2*conns), make(chan struct{})
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		arrived <- struct{}{}
+		<-release
+	}))
+	s.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	s.StartTLS()
+	defer s.Close()
+	c := loopbackGuard(t).Client(ClientOptions{TLS: rootsFor(s), MaxConns: conns})
+	defer c.CloseIdleConnections()
+	for range 2 {
+		var running sync.WaitGroup
+		for range 2 * conns {
+			running.Go(func() {
+				if status, _, err := get(t, c, s.URL); status != http.StatusOK || err != nil {
+					t.Errorf("a request got %d, %v", status, err)
+				}
+			})
+		}
+		for range conns {
+			<-arrived
+		}
+		for range 2 * conns {
+			release <- struct{}{}
+		}
+		running.Wait()
+		for range conns {
+			<-arrived
+		}
+	}
+	if n := opened.Load(); n != conns {
+		t.Errorf("%d connections were opened, want %d", n, conns)
+	}
+}
+
 // failingResolver fails every lookup without contacting a DNS server.
 func failingResolver() *net.Resolver {
 	return &net.Resolver{

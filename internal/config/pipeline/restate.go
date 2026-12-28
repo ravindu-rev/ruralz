@@ -4,6 +4,8 @@
 package pipeline
 
 import (
+	"slices"
+
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
@@ -12,28 +14,38 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// failures holds the resources that failed stage F or G. Stages H to K run
-// on the Bundle of the resources stage G built, without them, and a
+// failures holds the resources that failed a stage before H: stage C
+// dropped the document, or stage F or G refused the resource. Stages H to K
+// run on the Bundle of the resources stage G built, without them, and a
 // finding that only restates such a failure is left out
 // (docs/architecture/02-configuration-model.md "Validation and diff
-// semantics").
+// semantics"). A resource may have failed in two documents, its own and an
+// overlay's.
 type failures struct {
-	byID map[tree.ID]*tree.Resource
+	byID map[tree.ID][]*tree.Resource
 }
 
-// add records r as failed; the first resource of an identity stays.
+// add records r as failed.
 func (f *failures) add(r *tree.Resource) {
 	if f.byID == nil {
-		f.byID = map[tree.ID]*tree.Resource{}
+		f.byID = map[tree.ID][]*tree.Resource{}
 	}
-	if _, ok := f.byID[r.ID]; !ok {
-		f.byID[r.ID] = r
+	f.byID[r.ID] = append(f.byID[r.ID], r)
+}
+
+// any reports whether a failed document of kind matches.
+func (f *failures) any(kind v1alpha1.Kind, matches func(root *tree.Node) bool) bool {
+	for id, rs := range f.byID {
+		if id.Kind == kind && slices.ContainsFunc(rs, func(r *tree.Resource) bool { return matches(r.Root) }) {
+			return true
+		}
 	}
+	return false
 }
 
 // filter returns the stage H findings of ds that do not restate a failure
-// of stage F or G, in order. b is the Bundle stage H validated and idx the
-// hub schema index.
+// of an earlier stage, in order. b is the Bundle stage H validated and idx
+// the hub schema index.
 func (f *failures) filter(ds diag.List, b *hub.Bundle, idx *schemaidx.Index) diag.List {
 	if len(f.byID) == 0 {
 		return ds
@@ -48,7 +60,7 @@ func (f *failures) filter(ds diag.List, b *hub.Bundle, idx *schemaidx.Index) dia
 }
 
 // restates reports whether stage H finding d holds only because a resource
-// failed stage F or G:
+// failed an earlier stage:
 //
 //   - RZ-CFG-009 at an x-ruralz-ref field whose target, of the kind the
 //     field implies, failed;
@@ -92,35 +104,25 @@ func (f *failures) restates(d diag.Diagnostic, b *hub.Bundle, idx *schemaidx.Ind
 // declaresQuota reports whether a failed Consumer declares a quota named
 // name in its spec.quotas.
 func (f *failures) declaresQuota(name string) bool {
-	for id, r := range f.byID {
-		if id.Kind != v1alpha1.KindConsumer {
-			continue
-		}
-		quotas, ok := r.Root.At(diag.Path{diag.Field("spec"), diag.Field("quotas")})
+	return f.any(v1alpha1.KindConsumer, func(root *tree.Node) bool {
+		quotas, ok := root.At(diag.Path{diag.Field("spec"), diag.Field("quotas")})
 		if !ok || quotas.Kind != tree.KindList {
-			continue
+			return false
 		}
-		for _, q := range quotas.Items {
-			if n, ok := q.Get("name"); ok && n != nil && n.Kind == tree.KindString && n.Text == name {
-				return true
-			}
-		}
-	}
-	return false
+		return slices.ContainsFunc(quotas.Items, func(q *tree.Node) bool {
+			n, ok := q.Get("name")
+			return ok && n != nil && n.Kind == tree.KindString && n.Text == name
+		})
+	})
 }
 
 // gatewayAuthored reports whether a failed Gateway authors spec.limits
 // member name: a value no default wrote.
 func (f *failures) gatewayAuthored(name string) bool {
-	for id, r := range f.byID {
-		if id.Kind != v1alpha1.KindGateway {
-			continue
-		}
-		if n, ok := r.Root.At(diag.Path{diag.Field("spec"), diag.Field("limits"), diag.Field(name)}); ok && n.Style != tree.StyleDefaulted {
-			return true
-		}
-	}
-	return false
+	return f.any(v1alpha1.KindGateway, func(root *tree.Node) bool {
+		n, ok := root.At(diag.Path{diag.Field("spec"), diag.Field("limits"), diag.Field(name)})
+		return ok && n.Style != tree.StyleDefaulted
+	})
 }
 
 // isPath reports whether p is the path of the object members names.

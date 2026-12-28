@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/price"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -141,6 +142,8 @@ type Listener struct {
 	RequestBody  *Histogram
 	ResponseBody *Histogram
 	Active       *Gauge
+	// Sessions are indexed by protocol, as emit.ListenerMetrics.Session is.
+	Sessions map[int]*Histogram
 }
 
 // NewListener returns readable listener handles.
@@ -156,6 +159,11 @@ func NewListener() *Listener {
 			l.M.Conns[p][r] = &Counter{}
 		}
 	}
+	l.Sessions = make(map[int]*Histogram, emit.NumSessionProtocols)
+	for i := range l.M.Sessions {
+		h := &Histogram{}
+		l.M.Sessions[i], l.Sessions[emit.NumProtocols+i] = h, h
+	}
 	return l
 }
 
@@ -165,12 +173,14 @@ type RouteHandles struct {
 	Requests *StatusCounter
 	Duration *Histogram
 	Cache    [emit.NumCacheResults]*Counter
+	// Buffered is RouteMetrics.SSEBuffered.
+	Buffered *Counter
 }
 
 // NewRoute returns readable Route handles.
 func NewRoute() *RouteHandles {
-	r := &RouteHandles{Requests: &StatusCounter{}, Duration: &Histogram{}}
-	r.M = &emit.RouteMetrics{Requests: r.Requests, Duration: r.Duration}
+	r := &RouteHandles{Requests: &StatusCounter{}, Duration: &Histogram{}, Buffered: &Counter{}}
+	r.M = &emit.RouteMetrics{Requests: r.Requests, Duration: r.Duration, SSEBuffered: r.Buffered, AI: emit.NoopRouteAI()}
 	for i := range r.Cache {
 		r.Cache[i] = &Counter{}
 		r.M.Cache[i] = r.Cache[i]
@@ -216,18 +226,162 @@ func NewMirror() *MirrorHandles {
 	return m
 }
 
+// UpstreamHandles are an Upstream's readable handles; M is what the compiler
+// takes, whose other handles are nil, which the Upstream layer fills.
+type UpstreamHandles struct {
+	M *emit.UpstreamMetrics
+	// CELErrors are indexed by the emit.CEL* field.
+	CELErrors [emit.NumCELFields]*Counter
+}
+
+// NewUpstream returns readable Upstream handles.
+func NewUpstream() *UpstreamHandles {
+	u := &UpstreamHandles{M: &emit.UpstreamMetrics{}}
+	for i := range u.CELErrors {
+		u.CELErrors[i] = &Counter{}
+		u.M.CELErrors[i] = u.CELErrors[i]
+	}
+	return u
+}
+
+// Money is a readable emit.MoneyCounter.
+type Money struct {
+	mu  sync.Mutex
+	sum price.Cost
+}
+
+// Add implements emit.MoneyCounter.
+func (m *Money) Add(_ emit.Stripe, c price.Cost) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sum = m.sum.Add(c)
+}
+
+// Value returns the sum.
+func (m *Money) Value() price.Cost {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sum
+}
+
+// maxCandidates is how many candidates an AIModel of a test may have, and maxTiers how
+// many Tiers its Consumers.
+const (
+	maxCandidates = 8
+	maxTiers      = 4
+)
+
+// AICallHandles are the readable handles of a candidate; M is what a call of it records
+// into.
+type AICallHandles struct {
+	M *emit.AICallMetrics
+	// Tokens are indexed by the emit.AITokens* type, Cost by the index of the Tier and
+	// UsageMissing by the emit.AIUsage* reason.
+	Tokens                                               [emit.NumAITokenTypes]*Counter
+	Cost                                                 [maxTiers]*Money
+	UsageMissing                                         [emit.NumAIUsageMissingReasons]*Counter
+	Unpriced, MarkersDropped, Settled, Failed, Abandoned *Counter
+	Duration, FirstToken, PerOutputChunk, EstimateError  *Histogram
+}
+
+// newAICall returns readable handles of a candidate.
+func newAICall() *AICallHandles {
+	h := &AICallHandles{
+		Unpriced: &Counter{}, MarkersDropped: &Counter{}, Settled: &Counter{}, Failed: &Counter{}, Abandoned: &Counter{},
+		Duration: &Histogram{}, FirstToken: &Histogram{}, PerOutputChunk: &Histogram{}, EstimateError: &Histogram{},
+	}
+	h.M = &emit.AICallMetrics{Cost: make([]emit.MoneyCounter, maxTiers), AIModelCallMetrics: &emit.AIModelCallMetrics{
+		Unpriced: h.Unpriced, Duration: h.Duration, FirstToken: h.FirstToken, PerOutputChunk: h.PerOutputChunk, MarkersDropped: h.MarkersDropped,
+		AIProviderMetrics: &emit.AIProviderMetrics{Settled: h.Settled, Failed: h.Failed, Abandoned: h.Abandoned, EstimateError: h.EstimateError},
+	}}
+	for i := range h.Tokens {
+		h.Tokens[i] = &Counter{}
+		h.M.Tokens[i] = h.Tokens[i]
+	}
+	for i := range h.Cost {
+		h.Cost[i] = &Money{}
+		h.M.Cost[i] = h.Cost[i]
+	}
+	for i := range h.UsageMissing {
+		h.UsageMissing[i] = &Counter{}
+		h.M.UsageMissing[i] = h.UsageMissing[i]
+	}
+	return h
+}
+
+// AIModelHandles are the readable handles of an AIModel on a Route; M is what the
+// compiler takes, and Candidates are those of its candidates.
+type AIModelHandles struct {
+	M          *emit.AIModelMetrics
+	Candidates [maxCandidates]*AICallHandles
+}
+
+// NewAIModel returns readable handles for an AIModel of at most maxCandidates
+// candidates.
+func NewAIModel() *AIModelHandles {
+	h := &AIModelHandles{M: &emit.AIModelMetrics{Candidates: make([]*emit.AICallMetrics, maxCandidates)}}
+	for i := range h.Candidates {
+		h.Candidates[i] = newAICall()
+		h.M.Candidates[i] = h.Candidates[i].M
+	}
+	f := &emit.AIFallbackMetrics{
+		Provider: make([]int, maxCandidates), Providers: maxCandidates, Counters: make([][emit.NumAIErrorClasses]emit.Counter, maxCandidates*maxCandidates),
+	}
+	for i := range f.Provider {
+		f.Provider[i] = i
+	}
+	for i := range f.Counters {
+		for class := range f.Counters[i] {
+			f.Counters[i][class] = &Counter{}
+		}
+	}
+	h.M.Fallbacks = f
+	return h
+}
+
+// Fallbacks returns every Provider Fallback counted, how often by the indexes of the
+// candidate that failed and of the next one, and by the emit.AIError* class.
+func (h *AIModelHandles) Fallbacks() map[[3]int]int64 {
+	out := map[[3]int]int64{}
+	for i, classes := range h.M.Fallbacks.Counters {
+		for class := range classes {
+			if c, ok := classes[class].(*Counter); ok && c.Value() != 0 {
+				out[[3]int{i / maxCandidates, i % maxCandidates, class}] = c.Value()
+			}
+		}
+	}
+	return out
+}
+
 // Plan is an emit.Plan over readable handles, created on first use; its
 // Route("_unmatched") is the requests no Route matched.
 type Plan struct {
 	mu        sync.Mutex
 	listeners map[string]*Listener
 	routes    map[string]*RouteHandles
+	upstreams map[string]*UpstreamHandles
 	mirrors   map[[2]string]*MirrorHandles
+	models    map[[2]string]*AIModelHandles
 }
 
 // NewPlan returns an empty Plan.
 func NewPlan() *Plan {
-	return &Plan{listeners: map[string]*Listener{}, routes: map[string]*RouteHandles{}, mirrors: map[[2]string]*MirrorHandles{}}
+	return &Plan{
+		listeners: map[string]*Listener{}, routes: map[string]*RouteHandles{}, upstreams: map[string]*UpstreamHandles{},
+		mirrors: map[[2]string]*MirrorHandles{}, models: map[[2]string]*AIModelHandles{},
+	}
+}
+
+// handlesOf returns the handles at k of m, made by of on first use.
+func handlesOf[K comparable, H any](mu *sync.Mutex, m map[K]*H, k K, of func() *H) *H {
+	mu.Lock()
+	defer mu.Unlock()
+	h := m[k]
+	if h == nil {
+		h = of()
+		m[k] = h
+	}
+	return h
 }
 
 // Mirror implements emit.Plan.
@@ -238,15 +392,7 @@ func (p *Plan) Mirror(route, upstream string) *emit.MirrorMetrics {
 // MirrorHandles returns the readable handles of the mirror of route to
 // upstream.
 func (p *Plan) MirrorHandles(route, upstream string) *MirrorHandles {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	k := [2]string{route, upstream}
-	m := p.mirrors[k]
-	if m == nil {
-		m = NewMirror()
-		p.mirrors[k] = m
-	}
-	return m
+	return handlesOf(&p.mu, p.mirrors, [2]string{route, upstream}, NewMirror)
 }
 
 // Listener implements emit.Plan.
@@ -255,32 +401,33 @@ func (p *Plan) Listener(name string) *emit.ListenerMetrics { return p.ListenerHa
 // Route implements emit.Plan.
 func (p *Plan) Route(name string) *emit.RouteMetrics { return p.RouteHandles(name).M }
 
-// Upstream implements emit.Plan; no handle is readable.
-func (*Plan) Upstream(string) *emit.UpstreamMetrics { return nil }
+// Upstream implements emit.Plan.
+func (p *Plan) Upstream(name string) *emit.UpstreamMetrics { return p.UpstreamHandles(name).M }
+
+// UpstreamHandles returns the readable handles of Upstream name.
+func (p *Plan) UpstreamHandles(name string) *UpstreamHandles {
+	return handlesOf(&p.mu, p.upstreams, name, NewUpstream)
+}
 
 // Policy implements emit.Plan; no handle is readable.
 func (*Plan) Policy(string) *emit.PolicyMetrics { return nil }
 
+// AIModel implements emit.Plan.
+func (p *Plan) AIModel(route, aimodel string) *emit.AIModelMetrics {
+	return p.AIModelHandles(route, aimodel).M
+}
+
+// AIModelHandles returns the readable handles of the AIModel on route.
+func (p *Plan) AIModelHandles(route, aimodel string) *AIModelHandles {
+	return handlesOf(&p.mu, p.models, [2]string{route, aimodel}, NewAIModel)
+}
+
 // ListenerHandles returns the readable handles of listener name.
 func (p *Plan) ListenerHandles(name string) *Listener {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	l := p.listeners[name]
-	if l == nil {
-		l = NewListener()
-		p.listeners[name] = l
-	}
-	return l
+	return handlesOf(&p.mu, p.listeners, name, NewListener)
 }
 
 // RouteHandles returns the readable handles of Route name.
 func (p *Plan) RouteHandles(name string) *RouteHandles {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	r := p.routes[name]
-	if r == nil {
-		r = NewRoute()
-		p.routes[name] = r
-	}
-	return r
+	return handlesOf(&p.mu, p.routes, name, NewRoute)
 }

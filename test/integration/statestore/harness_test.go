@@ -29,7 +29,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest/redisserver"
+	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockup"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
@@ -69,14 +71,21 @@ func epoch() time.Time { return time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC) }
 
 // revisionDigest returns the topology's digest function: the Revision
 // digest the configuration pipeline computes for a one-file Bundle, as a
-// file-mode Node loads it without ${VAR} values.
-func revisionDigest(t *testing.T) func([]byte) (string, error) {
+// file-mode Node of the build set loads it without ${VAR} values.
+func revisionDigest(t *testing.T, set binaries.Set) func([]byte) (string, error) {
 	t.Helper()
 	celc, err := cel.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: epoch})
+	serving := milestone.Released()
+	if set.Preview {
+		serving = milestone.Preview()
+	}
+	p, err := pipeline.New(pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(),
+		GRPCMethods: checks.GRPCMethods(), CEL: celc, Serving: &serving, Now: epoch,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +188,7 @@ func newEnv(t *testing.T, o envOptions) *env {
 		o.kind = redisserver.Process
 	}
 	top := topology.New(t, topology.Config{
-		Binary: set.Ruralzd, TestClock: set.TestClock, Digest: revisionDigest(t), Transport: o.transport,
+		Binary: set.Ruralzd, TestClock: set.TestClock, Digest: revisionDigest(t, set), Transport: o.transport,
 	})
 	e := &env{t: t, top: top, kind: o.kind, stores: map[string]*topology.StateStore{}}
 	if !o.noStore {
@@ -202,16 +211,23 @@ func newEnv(t *testing.T, o envOptions) *env {
 // start starts the env's one Node on bundle and waits until it is ready.
 func (e *env) start(bundle []byte, urls map[string]string, extra ...func(*topology.NodeOptions)) *topology.Node {
 	e.t.Helper()
+	return e.startNodes(1, bundle, urls, extra...)[0]
+}
+
+// startNodes starts n Nodes on bundle and waits until they are ready. The first is
+// the env's Node, which its other methods mean.
+func (e *env) startNodes(n int, bundle []byte, urls map[string]string, extra ...func(*topology.NodeOptions)) []*topology.Node {
+	e.t.Helper()
 	o := topology.NodeOptions{Bundle: bundle, StateStoreURLs: urls}
 	for _, f := range extra {
 		f(&o)
 	}
-	nodes, err := e.top.AddNodes(e.t.Context(), 1, o)
+	nodes, err := e.top.AddNodes(e.t.Context(), n, o)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	e.node = nodes[0]
-	return e.node
+	return nodes
 }
 
 // mainURLs maps the main State Store URL reference to "main".
@@ -288,19 +304,29 @@ func (e *env) do(method, path string, body []byte, header ...string) response {
 // send sends one request to the Node's web listener with client, for at
 // most requestTimeout or the client's longer Timeout.
 func (e *env) send(client *http.Client, method, path string, body []byte, header ...string) (response, error) {
+	return e.sendTo(e.node, client, method, path, body, header...)
+}
+
+// sendTo is send to the Node n.
+func (e *env) sendTo(n *topology.Node, client *http.Client, method, path string, body []byte, header ...string) (response, error) {
 	ctx, cancel := context.WithTimeout(e.t.Context(), max(requestTimeout, client.Timeout))
 	defer cancel()
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, e.node.URL("web")+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, n.URL("web")+path, rd)
 	if err != nil {
 		return response{}, err
 	}
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
 	}
+	return roundTrip(client, req)
+}
+
+// roundTrip sends req with client and reads the response.
+func roundTrip(client *http.Client, req *http.Request) (response, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		return response{}, err
@@ -382,14 +408,20 @@ func (e *env) degraded(reason string) bool {
 // of real time.
 func (e *env) waitFor(what string, cond func() bool) {
 	e.t.Helper()
+	waitFor(e.t, what, cond)
+}
+
+// waitFor is env.waitFor for a test without an env.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
 	deadline := time.Now().Add(waitTimeout)
 	for !cond() {
 		if time.Now().After(deadline) {
-			e.t.Fatalf("timed out waiting for %s", what)
+			t.Fatalf("timed out waiting for %s", what)
 		}
 		select {
-		case <-e.t.Context().Done():
-			e.t.Fatalf("waiting for %s: %v", what, e.t.Context().Err())
+		case <-t.Context().Done():
+			t.Fatalf("waiting for %s: %v", what, t.Context().Err())
 		case <-time.After(pollEvery):
 		}
 	}

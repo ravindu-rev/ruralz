@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"strconv"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
@@ -37,7 +36,7 @@ func scanOptions() jsonval.ScanOptions {
 // its exp member is a NumericDate (RFC 7519 section 2: a JSON number of
 // seconds since the epoch, fractions allowed) at most MaxExpiry after now.
 // An exp in the past is signed as it is. s is the caller's scanner, reset
-// here.
+// here. The check copies nothing of the claims.
 func checkExp(s *jsonval.Scanner, claims []byte, now time.Time) error {
 	s.Reset(claims, scanOptions())
 	defer s.Reset(nil, jsonval.ScanOptions{})
@@ -77,9 +76,9 @@ func expWithin(s *jsonval.Scanner, vt jsonval.Token, now time.Time) error {
 	if vt.Kind != jsonval.KindNumber {
 		return errNoExp
 	}
-	exp, err := strconv.ParseFloat(string(s.Bytes(vt)), 64)
+	exp, ok := jsonval.Double(s.Bytes(vt))
 	switch {
-	case err != nil || math.IsInf(exp, 0) || math.IsNaN(exp):
+	case !ok:
 		return errNoExp
 	case exp >= farSeconds:
 		return errExpTooLate
@@ -96,11 +95,12 @@ func expWithin(s *jsonval.Scanner, vt jsonval.Token, now time.Time) error {
 
 // nameIs reports whether the member name token nt decodes to name.
 func nameIs(s *jsonval.Scanner, nt jsonval.Token, name string) bool {
+	b := s.Bytes(nt)
+	raw := b[1 : len(b)-1]
 	if !nt.Escaped {
-		b := s.Bytes(nt)
-		return len(b) == len(name)+2 && string(b[1:len(b)-1]) == name
+		return string(raw) == name
 	}
-	return s.Text(nt) == name
+	return jsonval.TextIs(raw, name)
 }
 
 // skip consumes the rest of the value whose first token is t.

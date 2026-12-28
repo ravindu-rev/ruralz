@@ -10,8 +10,9 @@
 // the peer a joined replica reports to until it knows the leader, the
 // record that retired its deployment, if one did, and the replica's local
 // keys and certificates: the 8092 peer credential with the
-// peer CA, the 8091 server credential and, unless process configuration
-// supplies one, the 8090 credential. Keys are ECDSA P-256 PKCS #8 files
+// peer CA, the 8091 server credential, unless process configuration
+// supplies one, the 8090 credential and, on a replica that serves the
+// conversion webhook, the 8093 credential. Keys are ECDSA P-256 PKCS #8 files
 // readable only by their user, and never leave the host; ruralz control
 // serve, ruralz control join and ruralz control restore write it, join only
 // while it holds no peer certificate. While a restore is prepared and not
@@ -68,10 +69,13 @@ const (
 	// API is the 8090 credential, issued by the server CA unless process
 	// configuration names api.tlsCertFile.
 	API Kind = "api"
+	// Webhook is the 8093 credential, issued by the server CA for the Service
+	// of the conversion webhook.
+	Webhook Kind = "webhook"
 )
 
 // Kinds returns every credential kind.
-func Kinds() []Kind { return []Kind{Peer, Server, API} }
+func Kinds() []Kind { return []Kind{Peer, Server, API, Webhook} }
 
 // Files of a credential directory.
 const (

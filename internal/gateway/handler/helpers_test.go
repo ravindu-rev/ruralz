@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -26,6 +28,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -45,13 +48,18 @@ type kit struct {
 	units  *admission.Units
 	pre    *admission.PreRouting
 	budget *body.Budget
-	tracer *handlertest.Tracer
-	alog   *handlertest.AccessLog
-	node   *handlertest.Node
-	plan   *handlertest.Plan
-	conn   *handlertest.Conn
-	tap    *tap.Hub
-	logs   *logCapture
+	// exchanges and executor are the Node's exchange pool and executor.
+	exchanges *exchange.Pool
+	executor  *executor.Executor
+	// streams is the Node's Registry of open streams.
+	streams *stream.Registry
+	tracer  *handlertest.Tracer
+	alog    *handlertest.AccessLog
+	node    *handlertest.Node
+	plan    *handlertest.Plan
+	conn    *handlertest.Conn
+	tap     *tap.Hub
+	logs    *logCapture
 	// mirrors is the Node's mirror Runner when kitOptions.mirrors is set.
 	mirrors *mirror.Runner
 	h       *Handler
@@ -63,6 +71,10 @@ type kitOptions struct {
 	preRouting int64
 	start      time.Time
 	noConn     bool
+	// decode has the exchanges read bodies as JSON, as a Node's do.
+	decode bool
+	// region is the Node's Region.
+	region string
 	// mirrors runs the Node's mirror Runner, on the kit's clock.
 	mirrors bool
 	// wall, when set, is the handler's wall clock, apart from its clock.
@@ -85,14 +97,19 @@ func newKit(t *testing.T, mods ...func(*kitOptions)) *kit {
 	k.units = admission.NewUnits(o.units)
 	k.pre = admission.NewPreRouting(o.preRouting, k.clk)
 	k.budget = body.NewBudget(64<<20, &handlertest.Gauge{})
+	k.streams = stream.NewRegistry(k.clk, rand.NewPCG(1, 2))
 	k.conn = handlertest.NewConn(handlertest.ListenerName, "192.0.2.10:40000")
 	k.tap = tap.New(tap.Config{Dropped: &handlertest.Counter{}, Clock: k.clk})
+	xd := exchange.Deps{Budget: k.budget, Region: o.region}
+	if o.decode {
+		xd.Decoder = celtest.Compiler(t)
+	}
+	k.exchanges = exchange.NewPool(xd)
+	k.executor = executor.New(executor.Deps{Clock: k.clk, Tracer: k.tracer})
 	d := Deps{
-		Snapshots: k.holder, Units: k.units, PreRouting: k.pre,
-		Exchanges: exchange.NewPool(exchange.Deps{Budget: k.budget}),
-		Executor:  executor.New(executor.Deps{Clock: k.clk, Tracer: k.tracer}),
-		Tracer:    k.tracer, AccessLog: k.alog, Node: k.node.M, Tap: k.tap, Clock: k.clk,
-		Logger: slog.New(k.logs),
+		Snapshots: k.holder, Units: k.units, PreRouting: k.pre, Exchanges: k.exchanges, Executor: k.executor,
+		Tracer: k.tracer, AccessLog: k.alog, Node: k.node.M, Tap: k.tap, Clock: k.clk,
+		Streams: k.streams, Logger: slog.New(k.logs),
 	}
 	if o.wall != nil {
 		d.Wall = o.wall
@@ -279,11 +296,11 @@ func filterFunc(f func(ctx context.Context, p phase.Phase, x filter.Exchange) fi
 	return handlertest.FilterFunc(f)
 }
 
-// header returns a Filter that sets name to value on the message of every
+// respHeader returns a Filter that sets X-Resp: 1 on the message of every
 // Phase it runs in.
-func header(name, value string) filter.Filter {
+func respHeader() filter.Filter {
 	return filterFunc(func(_ context.Context, _ phase.Phase, x filter.Exchange) filter.Result {
-		x.Message().Header().Set(name, value)
+		x.Message().Header().Set("X-Resp", "1")
 		return filter.Next()
 	})
 }

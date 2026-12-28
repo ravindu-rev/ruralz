@@ -1,0 +1,20 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 32,
+    "column": 53,
+    "resource": {
+      "kind": "Route",
+      "name": "top-products"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "operation",
+      "document"
+    ],
+    "message": "the document has more than one operation"
+  }
+]

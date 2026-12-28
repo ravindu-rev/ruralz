@@ -1,0 +1,102 @@
+# inputSchemaFrom takes the input schema of a tool from its Route: the Revision
+# holds the schema, with the captures of the path as required properties beside
+# the body schema, and the rendered Bundle keeps the field.
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: order-body
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      properties:
+        sku: {type: string}
+        quantity: {type: integer, minimum: 1}
+      required: [sku]
+      additionalProperties: false
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    hosts: [api.shop.example]
+    path: {template: "/shops/{shopId}/orders/{orderId}"}
+    methods: [GET, PUT]
+  policies:
+    - name: order-body
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: carts
+spec:
+  match:
+    hosts: [api.shop.example]
+    path: {template: "/carts/{cartId}"}
+    methods: [GET]
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: shop-tools
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - name: put_order
+        route: orders
+        method: PUT
+        description: Writes an order of a shop.
+        inputSchemaFrom: openapi
+      - name: get_cart
+        route: carts
+        description: Returns a cart by its id.
+        inputSchemaFrom: openapi
+      - name: get_order
+        route: orders
+        method: GET
+        description: Returns an order of a shop.
+        inputSchema:
+          type: object
+          properties:
+            shopId: {type: string}
+            orderId: {type: string}
+          required: [shopId, orderId]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: mcp
+spec:
+  match:
+    path: {exact: /mcp}
+    methods: [POST]
+  policies:
+    - name: shop-tools

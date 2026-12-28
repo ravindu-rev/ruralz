@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-063",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 30,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "shop-graph"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "supergraph"
+    ],
+    "message": "file \"graphql/shop.graphql\" is not in the Bundle"
+  }
+]

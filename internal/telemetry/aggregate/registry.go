@@ -357,7 +357,7 @@ func (r *Registry) buildNode() error {
 		case layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
 			continue
 		case layoutValues, layoutResultCode, layoutCode:
-		case layoutStatus, layoutListenerRequests, layoutAttempts, layoutEvents:
+		case layoutStatus, layoutListenerRequests, layoutAttempts, layoutEvents, layoutMoney:
 			return fmt.Errorf("%w: Node-wide %s has a resource layout", errCatalog, f.cat.Name)
 		}
 		striped := f.cat.Striped && r.stripes > 1

@@ -4,8 +4,10 @@
 package v1alpha1
 
 // RouteSpec is the spec of a Route. It sets exactly one of upstreams,
-// composition and redirect.
-// +ruralz:exactlyOneOf=upstreams,composition,redirect
+// composition, redirect and graphql.supergraph, or none of them when its
+// policies attach an ai.mcp Policy, which answers every request itself; any
+// other choice is RZ-CFG-005.
+// +ruralz:atMostOneOf=upstreams,composition,redirect
 type RouteSpec struct {
 	// Listeners names Gateway listeners; default all.
 	// +ruralz:list=set
@@ -20,14 +22,14 @@ type RouteSpec struct {
 	// ExcludePolicies removes inherited Gateway Policies.
 	// +ruralz:list=map,key=name
 	ExcludePolicies []PolicyRef `json:"excludePolicies,omitempty"`
-	// Upstreams are weighted legs; exactly one of upstreams, composition and redirect is set.
+	// Upstreams are weighted legs; at most one of upstreams, composition, redirect and graphql.supergraph is set.
 	// +ruralz:list=map,key=name
 	// +ruralz:impact=routing
 	Upstreams []RouteUpstream `json:"upstreams,omitempty"`
-	// Composition calls several Upstreams per request; exactly one of upstreams, composition and redirect is set.
+	// Composition calls several Upstreams per request; at most one of upstreams, composition, redirect and graphql.supergraph is set.
 	// +ruralz:impact=routing
 	Composition *Composition `json:"composition,omitempty"`
-	// Redirect answers every request with a redirect after the onRequestHeaders Policies, instead of forwarding it; exactly one of upstreams, composition and redirect is set.
+	// Redirect answers every request with a redirect after the onRequestHeaders Policies, instead of forwarding it; at most one of upstreams, composition, redirect and graphql.supergraph is set.
 	// +ruralz:impact=routing
 	// +ruralz:since=1
 	Redirect *RouteRedirect `json:"redirect,omitempty"`
@@ -36,9 +38,68 @@ type RouteSpec struct {
 	// +ruralz:impact=routing,traffic
 	// +ruralz:since=1
 	Mirrors []RouteMirror `json:"mirrors,omitempty"`
+	// GraphQL federates a supergraph instead of forwarding to upstreams, or sends one fixed operation for REST clients. Planned (M3: gRPC and GraphQL).
+	// +ruralz:impact=routing
+	// +ruralz:since=2
+	// +ruralz:planned=M3:grpc-graphql
+	GraphQL *RouteGraphQL `json:"graphql,omitempty"`
 	// Timeout is the whole-request deadline.
 	// +ruralz:impact=traffic
 	Timeout *Duration `json:"timeout,omitempty"`
+}
+
+// RouteGraphQL serves GraphQL on a Route: a supergraph federated over
+// graphql Upstreams, one fixed operation, or both. A supergraph missing
+// beside subgraphs, or one that does not parse, and a subgraph that is
+// unmapped, unknown or mapped to an Upstream of another protocol are
+// RZ-CFG-062. Planned (M3: gRPC and GraphQL).
+// +ruralz:atLeastOneOf=supergraph,operation
+type RouteGraphQL struct {
+	// Supergraph is the supergraph SDL the Node plans operations against, pinned by digest; it takes the place of upstreams.
+	// +ruralz:since=2
+	Supergraph *PinnedContent `json:"supergraph,omitempty"`
+	// Subgraphs maps each subgraph the supergraph names to its Upstream; required with supergraph.
+	// +ruralz:list=map,key=name
+	// +ruralz:since=2
+	Subgraphs []RouteSubgraph `json:"subgraphs,omitempty"`
+	// Operation is one fixed operation the Node sends for every request, to the supergraph or to the Route's graphql upstreams, so a REST client calls GraphQL.
+	// +ruralz:since=2
+	Operation *GraphQLOperation `json:"operation,omitempty"`
+}
+
+// RouteSubgraph maps one subgraph of a Route's supergraph to the Upstream
+// that serves it.
+type RouteSubgraph struct {
+	// Name is the subgraph's name in the supergraph.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=2
+	Name string `json:"name"`
+	// Upstream is the metadata.name of an Upstream with protocol graphql.
+	// +ruralz:required
+	// +ruralz:ref=Upstream
+	// +ruralz:since=2
+	Upstream string `json:"upstream"`
+}
+
+// GraphQLOperation is the fixed GraphQL operation of a Route. A document
+// that does not parse, holds no or more than one operation or a
+// subscription, or breaks the Route's operation limits, a variables name the
+// operation does not declare, a non-null variable without a default or an
+// entry, and a target that is no dot path are RZ-CFG-005.
+type GraphQLOperation struct {
+	// Document is the GraphQL document: exactly one query or mutation, with the fragments it uses.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=2
+	Document string `json:"document"`
+	// Variables maps a variable of the operation to the CEL expression that computes its value.
+	// +ruralz:cel=request,source,route,consumer,auth,now:dyn
+	// +ruralz:since=2
+	Variables map[string]string `json:"variables,omitempty"`
+	// Target is a dot path into the result's data that becomes the response body; default all of data.
+	// +ruralz:since=2
+	Target string `json:"target,omitempty"`
 }
 
 // RouteMirror sends a copy of a sampled share of a Route's requests to one
@@ -138,11 +199,11 @@ type RouteMatch struct {
 	// Headers match request headers.
 	// +ruralz:list=map,key=name
 	Headers []HeaderMatch `json:"headers,omitempty"`
-	// GRPC matches a gRPC service and method. Planned (M3).
-	// +ruralz:planned=M3
+	// GRPC matches a gRPC service and method. Planned (M3: gRPC and GraphQL).
+	// +ruralz:planned=M3:grpc-graphql
 	GRPC *GRPCMatch `json:"grpc,omitempty"`
-	// GraphQL matches a GraphQL operation. Planned (M3).
-	// +ruralz:planned=M3
+	// GraphQL matches a GraphQL operation. Planned (M3: gRPC and GraphQL).
+	// +ruralz:planned=M3:grpc-graphql
 	GraphQL *GraphQLMatch `json:"graphql,omitempty"`
 	// Topic matches an event topic. Planned (M4); its ingress declaration is OQ-configuration-model-11.
 	// +ruralz:planned=M4
@@ -188,10 +249,23 @@ type GRPCMatch struct {
 	Method string `json:"method,omitempty"`
 }
 
+// GraphQLOperationType is the type of a GraphQL operation.
+type GraphQLOperationType string
+
+// GraphQL operation types.
+const (
+	// GraphQLOperationTypeQuery is a query.
+	GraphQLOperationTypeQuery GraphQLOperationType = "query"
+	// GraphQLOperationTypeMutation is a mutation.
+	GraphQLOperationTypeMutation GraphQLOperationType = "mutation"
+	// GraphQLOperationTypeSubscription is a subscription.
+	GraphQLOperationTypeSubscription GraphQLOperationType = "subscription"
+)
+
 // GraphQLMatch matches a GraphQL operation.
 type GraphQLMatch struct {
-	// OperationType is the operation type, such as query.
-	OperationType string `json:"operationType,omitempty"`
+	// OperationType is the operation type: query, mutation or subscription; default any.
+	OperationType GraphQLOperationType `json:"operationType,omitempty"`
 	// OperationName is the operation name.
 	OperationName string `json:"operationName,omitempty"`
 }

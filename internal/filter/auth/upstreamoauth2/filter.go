@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -73,18 +74,6 @@ func (fa Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter
 	if !ok || cfg == nil {
 		return nil, errcode.Errorf(CodeConfig, "auth.upstream-oauth2: config is %T, want *v1alpha1.AuthUpstreamOAuth2Config", env.Config)
 	}
-	s, err := settingsOf(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("auth.upstream-oauth2: %w", err)
-	}
-	if field := credentialField(s.grant); field != "" {
-		if env.Secrets == nil {
-			return nil, errcode.Errorf(CodeUnresolved, "auth.upstream-oauth2: config.%s %s: no secret table", field, s.ref)
-		}
-		if _, ok := env.Secrets.Get(s.ref); !ok {
-			return nil, errcode.Errorf(CodeUnresolved, "auth.upstream-oauth2: config.%s %s is not resolved", field, s.ref)
-		}
-	}
 	var name string
 	if env.Policy != nil {
 		name = env.Policy.Metadata.Name
@@ -93,9 +82,48 @@ func (fa Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter
 	if m := env.Metrics; m != nil {
 		h.Age, h.Failures = m.UpstreamTokenAge, m.UpstreamRefreshes
 	}
-	key := upstreamcred.Key{Policy: name, Params: s, Timeout: s.timeout}
-	lease := fa.Registry.Acquire(key, func() upstreamcred.Source { return fa.newSource(s) }, h)
-	return &Filter{lease: lease}, nil
+	t, err := fa.tokens(cfg, policySite(), upstreamcred.Key{Policy: name}, h)
+	if err != nil {
+		return nil, fmt.Errorf("auth.upstream-oauth2: %w", err)
+	}
+	return &Filter{Tokens: t}, nil
+}
+
+// Tokens returns a hold on the tokens of cfg, the credentials.oauth2 of the
+// AIProvider named name: obtained, shared by the live snapshots, refreshed
+// and refused exactly as those of an auth.upstream-oauth2 Policy, in an
+// entry of the provider's own, so the Node keeps one token per provider
+// (docs/architecture/08-security-and-identity.md "Upstream
+// authentication"). A cfg that Check refuses is that refusal, with its
+// code; a credential secret missing from h.Secrets is RZ-CFG-026; a Factory
+// without a Registry is an error without a code. Tokens fetches nothing:
+// the first Authorization does. Close it once its snapshot retires, or its
+// entry keeps refreshing.
+func (fa Factory) Tokens(name string, cfg *v1alpha1.AuthUpstreamOAuth2Config, h upstreamcred.Holder) (*Tokens, error) {
+	if fa.Registry == nil {
+		return nil, errNoRegistry
+	}
+	return fa.tokens(cfg, providerSite(), upstreamcred.Key{Provider: name}, h)
+}
+
+// tokens validates cfg, the config at a site, checks that h's secret table
+// holds its credential, and acquires the registry entry of key, whose
+// Params and Timeout it sets from cfg.
+func (fa Factory) tokens(cfg *v1alpha1.AuthUpstreamOAuth2Config, at site, key upstreamcred.Key, h upstreamcred.Holder) (*Tokens, error) {
+	s, err := settingsAt(cfg, at)
+	if err != nil {
+		return nil, err
+	}
+	if field := credentialField(s.grant); field != "" {
+		if h.Secrets == nil {
+			return nil, errcode.Errorf(CodeUnresolved, "%s.%s %s: no secret table", at.name, field, s.ref)
+		}
+		if _, ok := h.Secrets.Get(s.ref); !ok {
+			return nil, errcode.Errorf(CodeUnresolved, "%s.%s %s is not resolved", at.name, field, s.ref)
+		}
+	}
+	key.Params, key.Timeout = s, s.timeout
+	return &Tokens{lease: fa.Registry.Acquire(key, func() upstreamcred.Source { return fa.newSource(s) }, h)}, nil
 }
 
 // credentialField returns the config field holding the credential secret
@@ -113,13 +141,52 @@ func credentialField(g grant) string {
 	}
 }
 
+// Tokens is a hold on the tokens of one Policy or AIProvider. It is safe
+// for concurrent use.
+type Tokens struct {
+	// lease holds the entry in the upstream credential registry, whose
+	// credentials are *token.
+	lease *upstreamcred.Lease
+}
+
+// Authorization returns the value of the Authorization field that carries a
+// token valid now, "Bearer <token>": the held token without a wait, else
+// the one a fetch obtains, waited for within ctx and marked on wait (package
+// documentation "Tokens in the upstream credential registry"). Its error
+// carries RZ-AUTH-020 and never a secret or a token.
+func (t *Tokens) Authorization(ctx context.Context, wait emit.Excluder) (string, error) {
+	v, err := t.authorization(ctx, wait)
+	if err != nil {
+		return "", errcode.Wrap(CodeUpstreamAuth, err)
+	}
+	return v, nil
+}
+
+// authorization is Authorization with an error that carries no code.
+func (t *Tokens) authorization(ctx context.Context, wait emit.Excluder) (string, error) {
+	cred, _, err := t.lease.Get(ctx, wait)
+	if err != nil {
+		return "", err
+	}
+	tok, ok := cred.Value.(*token)
+	if !ok || tok == nil {
+		return "", errNoToken
+	}
+	return tok.header, nil
+}
+
+// Close releases the entry; its last holder closes it. It is idempotent and
+// always returns nil.
+func (t *Tokens) Close() error {
+	t.lease.Close()
+	return nil
+}
+
 // Filter is a compiled auth.upstream-oauth2 Policy: it puts the Policy's
 // token on every attempt of the legs of its Upstreams. It is safe for
 // concurrent Handle calls.
 type Filter struct {
-	// lease holds the Policy's entry in the upstream credential registry,
-	// whose credentials are *token.
-	lease *upstreamcred.Lease
+	*Tokens
 }
 
 var (
@@ -141,15 +208,11 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if h == nil {
 		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-oauth2: %w", errNoRequest))
 	}
-	cred, _, err := f.lease.Get(ctx)
+	v, err := f.authorization(ctx, x.Excluder())
 	if err != nil {
 		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-oauth2: %w", err))
 	}
-	tok, ok := cred.Value.(*token)
-	if !ok || tok == nil {
-		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-oauth2: %w", errNoToken))
-	}
-	h[headerAuthorization] = []string{tok.header}
+	h[headerAuthorization] = []string{v}
 	return filter.Next()
 }
 
@@ -167,12 +230,5 @@ func outgoingHeader(x filter.Exchange) http.Header {
 		}
 		return l.Request.Header
 	}
-	return nil
-}
-
-// Close releases the Filter's entry; the last Filter of an entry closes
-// it. It is idempotent and always returns nil.
-func (f *Filter) Close() error {
-	f.lease.Close()
 	return nil
 }

@@ -24,9 +24,7 @@ import (
 //     pathExpression result at runtime; the query after its first "?"
 //     holds no raw control byte, which no request line can carry
 //     (routematch.CheckForwardQuery);
-//   - target is a dot path (jsonval.ParseDotPath): no empty segment, no
-//     escape other than "\.", "\*" and "\\", no "*" inside a longer
-//     segment;
+//   - target is a dot path (dotPath);
 //   - collection: true has a non-empty group: the schema states the rule
 //     for an absent group (stage F), and an empty one is no group either.
 func (u *unit) step(at diag.Path, s *v1alpha1.CompositionStep) {
@@ -36,18 +34,27 @@ func (u *unit) step(at diag.Path, s *v1alpha1.CompositionStep) {
 			u.report(CodeSchema, p, msg, "", nil)
 		}
 	}
-	if s.Target != "" {
-		if _, err := jsonval.ParseDotPath(s.Target); err != nil {
-			u.report(CodeSchema, at.Append(diag.Field("target")),
-				"target "+quote(s.Target)+" is not a valid dot path ("+dotPathReason(err)+")",
-				`"." separates segments; "\." writes a literal dot, "\*" a literal star and "\\" a backslash`, nil)
-		}
-	}
+	u.dotPath(at.Append(diag.Field("target")), s.Target)
 	if s.Collection != nil && *s.Collection && s.Group == "" {
 		if g := at.Append(diag.Field("group")); u.f.node(g) != nil {
 			u.report(CodeSchema, g, "step "+quote(s.Name)+" sets collection: true with an empty group",
 				"name the key the array merges under", nil)
 		}
+	}
+}
+
+// dotPath checks the target at at, which names a place in a JSON value as a
+// dot path (jsonval.ParseDotPath), RZ-CFG-005: no empty segment, no escape
+// other than "\.", "\*" and "\\", no "*" inside a longer segment. An empty
+// target is none.
+func (u *unit) dotPath(at diag.Path, target string) {
+	if target == "" {
+		return
+	}
+	if _, err := jsonval.ParseDotPath(target); err != nil {
+		u.report(CodeSchema, at,
+			"target "+quote(target)+" is not a valid dot path ("+dotPathReason(err)+")",
+			`"." separates segments; "\." writes a literal dot, "\*" a literal star and "\\" a backslash`, nil)
 	}
 }
 

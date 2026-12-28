@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 
@@ -74,6 +73,10 @@ func (o *op) body() bool {
 	}
 }
 
+// json reports whether the operation edits the body as a JSON document: every
+// body operation but a replace without path, which rewrites its bytes.
+func (o *op) json() bool { return o.body() && o.kind != opReplaceRaw }
+
 // Build compiles the transform config s at env's attachment. A config with
 // a finding of the package documentation ("Configuration") is RZ-CFG-005
 // naming the first finding, and a CEL field that does not compile at its
@@ -125,7 +128,7 @@ func Build(ctx context.Context, env filter.BuildEnv, s Spec) (*Filter, error) {
 	// the field line copies it.
 	ct := s.contentType()
 	f.ctLine = []string{ct}
-	f.ctJSON = jsonval.IsJSONMediaType(ct)
+	f.ctJSON = jsonval.IsJSONContent(f.ctLine)
 	c := compiler{env: env, side: s.Side, typ: typ}
 	if s.Body != "" {
 		prg, err := c.compile(s.Side.bodyPlace(), 0, s.Body, "config.body")
@@ -173,11 +176,11 @@ func Build(ctx context.Context, env filter.BuildEnv, s Spec) (*Filter, error) {
 		if literal(r) {
 			o.repl = &literalReplacer{old: []byte(r.Pattern), repl: []byte(r.Replacement)}
 		} else {
-			re, err := regexp.Compile(r.Pattern)
+			repl, err := newPatternReplacer(r.Pattern, r.Replacement)
 			if err != nil {
 				return nil, errcode.Errorf(CodeConfig, "%s: %s.pattern: %v", typ, o.at, err)
 			}
-			o.repl = &patternReplacer{re: re, repl: []byte(r.Replacement)}
+			o.repl = repl
 		}
 		f.ops = append(f.ops, o)
 	}
@@ -258,10 +261,13 @@ func (c *compiler) compile(place expr.PlaceID, result expr.Result, src, at strin
 	return prg, nil
 }
 
-// finish derives what Handle needs from the compiled entries: whether the
-// Filter reads the body, and which header fields it may write.
+// finish derives what Handle and the snapshot compiler need from the compiled
+// entries: whether the Filter reads the body, whole and as JSON, and which
+// header fields it may write.
 func (f *Filter) finish() {
 	f.needsBody = f.rewrites || f.valuesReadBody
+	// The operations run after config.body, so on what it wrote.
+	f.editsJSON = f.body == nil && slices.ContainsFunc(f.ops, func(o op) bool { return o.json() })
 	add := func(key string) {
 		if !slices.Contains(f.fold, key) {
 			f.fold = append(f.fold, key)

@@ -125,6 +125,9 @@ func (d *Driver) Consume(ctx context.Context, rb *statestore.RequestBudget, call
 	for _, c := range group {
 		c.Done, c.Err, c.Elapsed, c.Batch, c.Trip = false, nil, 0, batch, rt
 		timeout = min(timeout, c.Timeout)
+		if c.Kind == statestore.OpBudget {
+			c.Budget.Reset()
+		}
 	}
 	stripe := stripeOf(rb)
 	if slot < 0 {
@@ -160,7 +163,8 @@ func (d *Driver) consume(ctx context.Context, rb *statestore.RequestBudget, grou
 		return
 	}
 	tr := d.getTrip()
-	if !d.encodeConsume(tr, group) {
+	node := time.UnixMilli(d.clk.Now().UnixMilli()).UTC()
+	if !d.encodeConsume(tr, group, node.UnixMilli()) {
 		d.putTrip(tr)
 		for _, c := range group {
 			c.Err = statestore.ErrFailed
@@ -186,7 +190,11 @@ func (d *Driver) consume(ctx context.Context, rb *statestore.RequestBudget, grou
 		skip(statestore.ErrFailed)
 		return
 	}
+	// From here the server may hold the group's reservations.
+	offer(group, node)
+	begin(rb, tr.start)
 	out, elapsed := tr.wait(ctx, t)
+	spend(rb, elapsed)
 	if out != replied {
 		for _, c := range group {
 			c.Err, c.Elapsed = statestore.ErrTimeout, elapsed
@@ -198,6 +206,10 @@ func (d *Driver) consume(ctx context.Context, rb *statestore.RequestBudget, grou
 	m, _, err := tr.result(0)
 	switch {
 	case err != nil:
+		if _, answered := rueidis.IsRedisErr(err); answered {
+			// The library writes no reservation before an error reply.
+			offer(group, time.Time{})
+		}
 		d.logSkew(ctx, group, err)
 		e := tr.failure(ctx, 0, err)
 		for _, c := range group {
@@ -219,6 +231,16 @@ func (d *Driver) consume(ctx context.Context, rb *statestore.RequestBudget, grou
 	d.finishConsume(stripe, label, zone, group, res, elapsed)
 }
 
+// offer records on the group's budgets the Node clock reading their
+// candidate windows came from, or, zero, that the server reserved nothing.
+func offer(group []*statestore.Call, node time.Time) {
+	for _, c := range group {
+		if c.Kind == statestore.OpBudget {
+			c.Budget.Offered = node
+		}
+	}
+}
+
 // finishConsume records one attempted consumptive round trip.
 func (d *Driver) finishConsume(stripe emit.Stripe, label, zone int, group []*statestore.Call, res statestore.Result, elapsed time.Duration) {
 	d.count(stripe, label, res)
@@ -228,13 +250,16 @@ func (d *Driver) finishConsume(stripe emit.Stripe, label, zone int, group []*sta
 	}
 }
 
-// encodeConsume writes the group's EVALSHA: KEYS are every limit's TAT
-// key, then each Quota's two window keys (the Node clock's window and its
-// nearer neighbor, statestore.QuotaCandidates); ARGV is c, the call
-// count, then per call g, the cost, the limit count and each limit's T
-// and τ, or q, the limit, the cost (quotaCost) and each candidate's start
-// and end. False is a call the library would refuse.
-func (d *Driver) encodeConsume(tr *trip, group []*statestore.Call) bool {
+// encodeConsume writes the group's EVALSHA. KEYS are, per call, every
+// limit's TAT key; a Quota's two window keys (the window of the Node clock
+// reading nodeMs and its nearer neighbor, statestore.QuotaCandidates); a
+// Budget's reservation record, then each limit's two window keys; or a
+// Plugin key. ARGV is c, the call count, then per call g, the cost, the
+// limit count and each limit's T and τ; q, the limit, the cost (quotaCost)
+// and each candidate's start and end; b, the limit count and, per limit,
+// the limit, the amount and each candidate's start and end; or p, the
+// increment and its TTL. False is a call the library would refuse.
+func (d *Driver) encodeConsume(tr *trip, group []*statestore.Call, nodeMs int64) bool {
 	nkeys := 0
 	for _, c := range group {
 		switch c.Kind {
@@ -259,40 +284,48 @@ func (d *Driver) encodeConsume(tr *trip, group []*statestore.Call) bool {
 				return false
 			}
 			nkeys++
+		case statestore.OpBudget:
+			if !c.Budget.Valid() {
+				return false
+			}
+			nkeys += 1 + 2*len(c.Budget.Limits)
 		default:
 			return false
 		}
 	}
-	nodeMs := d.clk.Now().UnixMilli()
 	tr.cmd(0, "EVALSHA", d.sha, strconv.Itoa(nkeys))
 	var buf [512]byte
 	for _, c := range group {
-		if c.Kind == statestore.OpGCRA {
+		switch c.Kind {
+		case statestore.OpGCRA:
 			g := &c.GCRA
 			for _, l := range g.Limits {
 				tr.key(string(keys.AppendRateLimit(buf[:0], g.Policy, l, g.Digest)))
 			}
-			continue
-		}
-		if c.Kind == statestore.OpPluginIncr {
+		case statestore.OpPluginIncr:
 			tr.key(c.Plugin.Key)
-			continue
+		case statestore.OpBudget:
+			b := &c.Budget
+			tr.key(string(keys.AppendReservation(buf[:0], b.ID, b.Digest)))
+			for i := range b.Limits {
+				tr.counterKeys(b.Limits[i].BudgetCounter, nodeMs, b.Digest)
+			}
+		default: // statestore.OpQuota: the check above takes no other kind
+			q := &c.Quota
+			a, b := statestore.QuotaCandidates(nodeMs, q.Window, q.Month)
+			tr.key(string(keys.AppendQuotaCounter(buf[:0], q.Name, q.Window, q.Month, time.UnixMilli(a.Start), q.Digest)))
+			tr.key(string(keys.AppendQuotaCounter(buf[:0], q.Name, q.Window, q.Month, time.UnixMilli(b.Start), q.Digest)))
 		}
-		q := &c.Quota
-		a, b := statestore.QuotaCandidates(nodeMs, q.Window, q.Month)
-		tr.key(string(keys.AppendQuotaCounter(buf[:0], q.Name, q.Window, q.Month, time.UnixMilli(a.Start), q.Digest)))
-		tr.key(string(keys.AppendQuotaCounter(buf[:0], q.Name, q.Window, q.Month, time.UnixMilli(b.Start), q.Digest)))
 	}
 	tr.arg(opConsume)
 	tr.arg(strconv.Itoa(len(group)))
 	for _, c := range group {
-		if c.Kind == statestore.OpPluginIncr {
+		switch c.Kind {
+		case statestore.OpPluginIncr:
 			tr.arg(kindPlugin)
 			tr.arg(strconv.FormatInt(c.Plugin.Delta, 10))
 			tr.arg(strconv.FormatInt(c.Plugin.TTL.Milliseconds(), 10))
-			continue
-		}
-		if c.Kind == statestore.OpGCRA {
+		case statestore.OpGCRA:
 			g := &c.GCRA
 			cost, _ := statestore.Cost(g.Cost)
 			tr.arg(kindGCRA)
@@ -303,25 +336,51 @@ func (d *Driver) encodeConsume(tr *trip, group []*statestore.Call) bool {
 				tr.arg(formatFloat(t))
 				tr.arg(formatFloat(tau))
 			}
-			continue
+		case statestore.OpBudget:
+			b := &c.Budget
+			tr.arg(kindBudget)
+			tr.arg(strconv.Itoa(len(b.Limits)))
+			for i := range b.Limits {
+				l := &b.Limits[i]
+				limit, amount := l.Asked()
+				tr.arg(strconv.FormatInt(limit, 10))
+				tr.arg(strconv.FormatInt(amount, 10))
+				tr.candidateArgs(statestore.QuotaCandidates(nodeMs, l.Window, l.Month))
+			}
+		default: // statestore.OpQuota
+			q := &c.Quota
+			tr.arg(kindQuota)
+			tr.arg(strconv.FormatInt(q.Limit, 10))
+			tr.arg(strconv.FormatInt(quotaCost(q), 10))
+			tr.candidateArgs(statestore.QuotaCandidates(nodeMs, q.Window, q.Month))
 		}
-		q := &c.Quota
-		a, b := statestore.QuotaCandidates(nodeMs, q.Window, q.Month)
-		tr.arg(kindQuota)
-		tr.arg(strconv.FormatInt(q.Limit, 10))
-		tr.arg(strconv.FormatInt(quotaCost(q), 10))
-		tr.arg(strconv.FormatInt(a.Start, 10))
-		tr.arg(strconv.FormatInt(a.End, 10))
-		tr.arg(strconv.FormatInt(b.Start, 10))
-		tr.arg(strconv.FormatInt(b.End, 10))
 	}
 	return true
 }
 
+// counterKeys adds the keys of a Token Budget counter's two candidate
+// windows for the Node clock reading nodeMs.
+func (tr *trip) counterKeys(c statestore.BudgetCounter, nodeMs int64, digest statestore.Digest) {
+	var buf [512]byte
+	a, b := statestore.QuotaCandidates(nodeMs, c.Window, c.Month)
+	tr.key(string(keys.AppendBudgetCounter(buf[:0], c, time.UnixMilli(a.Start), digest)))
+	tr.key(string(keys.AppendBudgetCounter(buf[:0], c, time.UnixMilli(b.Start), digest)))
+}
+
+// candidateArgs adds the starts and ends of two candidate windows.
+func (tr *trip) candidateArgs(a, b statestore.QuotaWindow) {
+	tr.arg(strconv.FormatInt(a.Start, 10))
+	tr.arg(strconv.FormatInt(a.End, 10))
+	tr.arg(strconv.FormatInt(b.Start, 10))
+	tr.arg(strconv.FormatInt(b.End, 10))
+}
+
 // parseConsume reads the library's reply: TIME's seconds and microseconds,
 // then one entry per call it ran, the last a deny unless every call ran.
-// It fills the calls' outcomes and marks them Done; false is an
-// unparsable reply, which leaves every call to the caller to fail.
+// It fills the calls' outcomes and marks them Done; a reply whose last
+// entry is a deny reserved for none of the group's budgets, any other for
+// all of them. False is an unparsable reply, which leaves every call to
+// the caller to fail.
 func (d *Driver) parseConsume(m rueidis.RedisMessage, group []*statestore.Call) bool {
 	arr, err := m.ToArray()
 	if err != nil || len(arr) < 3 || len(arr)-2 > len(group) {
@@ -337,6 +396,7 @@ func (d *Driver) parseConsume(m rueidis.RedisMessage, group []*statestore.Call) 
 	}
 	now := instantOf(sec, usec)
 	ran := arr[2:]
+	reserved := true
 	for i := range ran {
 		sub, err := ran[i].ToArray()
 		if err != nil || len(sub) == 0 {
@@ -351,6 +411,7 @@ func (d *Driver) parseConsume(m rueidis.RedisMessage, group []*statestore.Call) 
 			// A deny ends the script; only a deny ends it early.
 			return false
 		}
+		reserved = allowed
 		c := group[i]
 		ok := false
 		switch c.Kind {
@@ -358,6 +419,8 @@ func (d *Driver) parseConsume(m rueidis.RedisMessage, group []*statestore.Call) 
 			ok = gcraOutcome(&c.GCRA, sub[1:], now, allowed)
 		case statestore.OpPluginIncr:
 			ok = pluginOutcome(&c.Plugin, sub[1:], allowed)
+		case statestore.OpBudget:
+			ok = budgetOutcome(&c.Budget, sub[1:], now, allowed)
 		default:
 			ok = quotaOutcome(&c.Quota, sub[1:], now, allowed)
 		}
@@ -366,7 +429,14 @@ func (d *Driver) parseConsume(m rueidis.RedisMessage, group []*statestore.Call) 
 		}
 	}
 	for i := range ran {
-		group[i].Done = true
+		c := group[i]
+		c.Done = true
+		if c.Kind == statestore.OpBudget && reserved {
+			c.Budget.Confirm()
+		}
+	}
+	if !reserved {
+		offer(group, time.Time{})
 	}
 	return true
 }
@@ -457,32 +527,70 @@ func quotaOutcome(q *statestore.Quota, msgs []rueidis.RedisMessage, now instant,
 	return true
 }
 
-// quotaWindowName names q's window in logs: its length, or month.
-func quotaWindowName(q *statestore.Quota) string {
-	if q.Month {
-		return "month"
+// budgetOutcome fills b from the count and window start the library
+// returned for each counter: the windows must be the ones the server's
+// clock holds, and the counts must give the library's decision.
+func budgetOutcome(b *statestore.Budget, msgs []rueidis.RedisMessage, now instant, allowed bool) bool {
+	if len(msgs) != 2*len(b.Limits) {
+		return false
 	}
-	return q.Window.String()
+	for i := range b.Limits {
+		l := &b.Limits[i]
+		used, err := msgs[2*i].AsInt64()
+		if err != nil || used < 0 {
+			return false
+		}
+		ws, err := msgs[2*i+1].AsInt64()
+		win := statestore.QuotaWindowOf(now.ms, l.Window, l.Month)
+		if err != nil || ws != win.Start {
+			return false
+		}
+		l.Used = used
+		l.WindowStart, l.WindowEnd = time.UnixMilli(win.Start).UTC(), time.UnixMilli(win.End).UTC()
+	}
+	return b.Decide(time.UnixMilli(now.ms).UTC()) == allowed
 }
 
-// logSkew logs, at most once per interval, a Quota call the library
-// refused because the Node clock is more than half a window off.
+// logSkew logs, at most once per interval, a Quota or Token Budget call
+// the library refused because the Node clock is more than half a window
+// off.
 func (d *Driver) logSkew(ctx context.Context, group []*statestore.Call, err error) {
 	re, ok := rueidis.IsRedisErr(err)
 	if !ok {
 		return
 	}
-	idx, found := strings.CutPrefix(re.Error(), skewPrefix)
+	at, found := strings.CutPrefix(re.Error(), skewPrefix)
 	if !found {
 		return
 	}
-	i, perr := strconv.Atoi(strings.TrimSpace(idx))
-	if perr != nil || i < 1 || i > len(group) || group[i-1].Kind != statestore.OpQuota || !d.skewLog.allow(d.clk.Now()) {
+	c, ok := skewed(group, at)
+	if !ok || !d.skewLog.allow(d.clk.Now()) {
 		return
 	}
-	q := &group[i-1].Quota
 	d.log.WarnContext(ctx, "state store clock skew beyond half a quota window; call failed",
-		catalog.KeyCode, statestore.ErrFailed.Code(), "quota", q.Name, "window", quotaWindowName(q))
+		append([]any{catalog.KeyCode, statestore.ErrFailed.Code()}, c.LogAttrs()...)...)
+}
+
+// skewed returns the counter a skew error reply names: at is a call's
+// 1-based index and, for a budget, a space and its limit's.
+func skewed(group []*statestore.Call, at string) (statestore.BudgetCounter, bool) {
+	call, limit, _ := strings.Cut(strings.TrimSpace(at), " ")
+	i, err := strconv.Atoi(call)
+	if err != nil || i < 1 || i > len(group) {
+		return statestore.BudgetCounter{}, false
+	}
+	switch c := group[i-1]; c.Kind {
+	case statestore.OpQuota:
+		return statestore.BudgetCounter{Quota: c.Quota.Name, Window: c.Quota.Window, Month: c.Quota.Month}, true
+	case statestore.OpBudget:
+		j, err := strconv.Atoi(limit)
+		if err != nil || j < 1 || j > len(c.Budget.Limits) {
+			return statestore.BudgetCounter{}, false
+		}
+		return c.Budget.Limits[j-1].BudgetCounter, true
+	default:
+		return statestore.BudgetCounter{}, false
+	}
 }
 
 // pluginOutcome reads a Plugin increment's new value: the key's exact

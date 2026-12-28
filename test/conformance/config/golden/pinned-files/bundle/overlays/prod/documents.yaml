@@ -1,0 +1,10 @@
+# prod runs other documents: an overlay pins another file.
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: graph-limits
+spec:
+  config:
+    trustedDocuments:
+      file: raw/trusted-prod.json
+      digest: "sha256:a54505150a2d3841e2d03491b90a0ab093a9c48c0a2c8deea7a1c35d89940535"

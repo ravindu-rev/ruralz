@@ -4,6 +4,7 @@
 package snapshot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -224,5 +225,68 @@ func TestEndReasons(t *testing.T) {
 	var r PinnedRequest
 	if r.Ended != EndNone || EndGrace == EndDrain || EndGrace == EndNone {
 		t.Fatal("end reasons are not distinct or EndNone is not zero")
+	}
+}
+
+// endedRun is a LegRun that says when it ends.
+type endedRun struct {
+	LegRun
+	end func()
+}
+
+func (r endedRun) End(context.Context) { r.end() }
+
+// TestLegStreamEnds: a leg ends once, whoever ends it, and what its last attempt
+// left behind is written down before its Policies finish.
+func TestLegStreamEnds(t *testing.T) {
+	var got []string
+	say := func(what string) func() { return func() { got = append(got, what) } }
+	tests := []struct {
+		name string
+		leg  func() *LegStream
+		want []string
+	}{
+		{"none", func() *LegStream { return nil }, nil},
+		{"hooks", func() *LegStream { return NewLegStream(endedRun{end: say("hooks")}, nil) }, []string{"hooks"}},
+		{"in order", func() *LegStream {
+			l := NewLegStream(endedRun{end: say("hooks")}, say("then"))
+			l.Before(say("first"))
+			return l
+		}, []string{"first", "hooks", "then"}},
+		{"without hooks", func() *LegStream {
+			l := NewLegStream(nil, nil)
+			l.Before(say("first"))
+			return l
+		}, []string{"first"}},
+		{"a fault in the first step", func() *LegStream {
+			l := NewLegStream(endedRun{end: say("hooks")}, say("then"))
+			l.Before(func() { panic("a fault") })
+			return l
+		}, []string{"hooks", "then", "a fault"}},
+		{"a fault in the hooks", func() *LegStream {
+			return NewLegStream(endedRun{end: func() { panic("a fault") }}, say("then"))
+		}, []string{"then", "a fault"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got = nil
+			l := tt.leg()
+			if l.Ended() {
+				t.Error("the leg has ended before End")
+			}
+			for range 2 {
+				func() {
+					defer func() {
+						if v, ok := recover().(string); ok {
+							got = append(got, v)
+						}
+					}()
+					l.End(t.Context())
+				}()
+			}
+			if !slices.Equal(got, tt.want) || l.Ended() != (l != nil) {
+				t.Errorf("the end of the leg calls %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

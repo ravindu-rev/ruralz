@@ -1,0 +1,17 @@
+200 text/event-stream; charset=utf-8
+data: {"id":"cmpl-000000000000000000000001","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"usage":null}
+
+data: {"id":"cmpl-000000000000000000000001","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"Hm"}]}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"cmpl-000000000000000000000001","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"m."}]}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"cmpl-000000000000000000000001","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":null}],"usage":null}
+
+data: {"id":"cmpl-000000000000000000000001","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":"lo <b>&"},"finish_reason":null}],"usage":null}
+
+data: {"id":"cmpl-000000000000000000000001","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"000000002","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"cmpl-000000000000000000000001","object":"chat.completion.chunk","created":1767225600,"model":"m","choices":[{"index":0,"delta":{"content":""},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":5000,"completion_tokens":50,"total_tokens":5050,"prompt_tokens_details":{"cached_tokens":4000}}}
+
+data: [DONE]
+

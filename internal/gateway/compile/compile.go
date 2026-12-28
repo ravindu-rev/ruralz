@@ -11,9 +11,11 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/estimate"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -22,9 +24,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/routing"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore/manager"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -69,8 +77,20 @@ type Deps struct {
 	// authz.cedar bundles, verified under the Plugin trust policy
 	// (internal/gateway/artifact); nil fails each bundle with RZ-CFG-054.
 	// One that implements Retainer keeps, after each activation, only the
-	// artifacts the active Revision names.
+	// artifacts and the pinned content the active Revision names.
 	PolicyArtifacts hub.PolicyArtifacts
+	// PinnedImages fetches the images that Revisions pin by digest,
+	// verified under the Plugin trust policy (internal/gateway/artifact);
+	// nil fails each with RZ-CFG-063.
+	PinnedImages hub.PinnedImages
+	// Descriptors returns the descriptor set that c, the grpc.descriptors of
+	// an Upstream of b, pins, as the hook of the Pipeline read it
+	// (internal/filter/builtin/checks.Descriptors). nil has none for any
+	// Upstream, so the Node knows no method of one.
+	Descriptors func(b *hub.Bundle, c *v1alpha1.PinnedContent) (*transcode.Shared, bool)
+	// Budget is the Node's buffer budget, which the replies of transcoded calls are
+	// charged to while the Node converts them. nil has room for none.
+	Budget *body.Budget
 	// Secrets resolves every secretRef of a Revision
 	// (internal/secret/resolver). Required.
 	Secrets secret.Resolver
@@ -85,13 +105,16 @@ type Deps struct {
 	Upstreams *upstream.Manager
 	// Composition is the composition engine. Required.
 	Composition *composition.Engine
+	// Models are what the calls of AI Routes to LLM providers take of the Node.
+	// A Revision with an ai Upstream that a Route reaches requires its Budget.
+	Models ModelDeps
 	// Meter admits each Revision's metric label sets. Required.
 	Meter emit.Meter
 	// Status receives the degraded reasons Filters raise
 	// (filter.BuildEnv.Status); nil records none.
 	Status emit.NodeStatus
-	// Clock is the Node clock of the Filters and of the build workers'
-	// yields; nil means clock.Real().
+	// Clock is the Node clock of the Filters, of the WebSocket sessions and
+	// of the build workers' yields; nil means clock.Real().
 	Clock clock.Clock
 	// Logger is the Filters' logger, and records a Filter whose Close
 	// panics when a compile is discarded; nil discards.
@@ -101,9 +124,19 @@ type Deps struct {
 	// request path.
 	Replayer filter.Replayer
 	// Rand draws the weighted picks of the plain-upstreams forwarders and
-	// must be safe for concurrent use; nil means the math/rand/v2 runtime
-	// generator.
+	// the first candidates of the strategies weighted and latency. It must be
+	// safe for concurrent use; nil means the math/rand/v2 runtime generator.
 	Rand rand.Source
+	// Region is the Node's Region, its RURALZ_REGION; empty when unset. The
+	// decoder of an AI Route holds the allowedRegions of the model a request
+	// names against it before anything is reserved, cached or forwarded: a
+	// Node without a Region, or with one outside the list, answers 403
+	// RZ-AI-015 (docs/architecture/06-ai-llm-gateway.md "Data residency
+	// routing").
+	Region string
+	// FIPS is set on a Node in FIPS 140-3 mode, which refuses HTTP/3 on a
+	// listener and on an Upstream (docs/adr/0009-http-stack-net-http-quic-go.md).
+	FIPS bool
 	// Workers is the most Filter builds that run at once; zero means
 	// Pipeline.Workers(), as the Node's activation runs the pipeline.
 	Workers int
@@ -118,6 +151,24 @@ type Compiler struct {
 	clk       clock.Clock
 	log       *slog.Logger
 	lookupEnv func(string) (string, bool)
+	// webSockets makes the sessions of every snapshot, which share its
+	// memory.
+	webSockets *websocket.Engine
+	// grpc is what the Servers of match.grpc Routes and the Transcoders share, in
+	// every snapshot.
+	grpc *grpc.Library
+	// estimator counts the tokens of every AI Route of the Node. Its
+	// vocabulary takes a while to load and stays in memory, so only the first
+	// Revision with an ai Upstream makes it.
+	estimator func() (*estimate.Estimator, error)
+	// documents has the GraphQL documents that the clients of the Node have
+	// registered, for the Routes of every snapshot
+	// (docs/architecture/07-multi-protocol.md "Depth, complexity and persisted
+	// queries").
+	documents *graphql.Cache
+	// routing is what the Node learns of the candidates of its AIModels from
+	// its own traffic, which a Revision that leaves a candidate alone keeps.
+	routing *routing.State
 }
 
 // New returns a Compiler over d. It fails with an error wrapping ErrDeps
@@ -161,6 +212,11 @@ func New(d Deps) (*Compiler, error) {
 	if c.lookupEnv == nil {
 		c.lookupEnv = os.LookupEnv
 	}
+	c.webSockets = websocket.NewEngine(c.clk)
+	c.grpc = grpc.NewLibrary(c.log, d.Budget)
+	c.estimator = sync.OnceValues(func() (*estimate.Estimator, error) { return estimate.New(c.clk) })
+	c.documents = graphql.NewCache(graphql.CacheBytes)
+	c.routing = routing.New(routing.Options{Clock: c.clk, Rand: d.Rand})
 	return c, nil
 }
 
@@ -233,9 +289,9 @@ func (c *Compiled) Activate() {
 
 // Discard releases a compiled snapshot that is never published: it closes
 // the Filters the compile built that the active snapshot does not share,
-// closes the Upstream set and releases the State Store handles. After
-// Activate it does nothing, as the retirer then owns the snapshot's
-// resources; later calls do nothing either.
+// the Upstream set and what the calls to its AIProviders hold, and releases
+// the State Store handles. After Activate it does nothing, as the retirer
+// then owns the snapshot's resources; later calls do nothing either.
 func (c *Compiled) Discard() {
 	if !c.state.CompareAndSwap(0, 2) {
 		return
@@ -244,17 +300,21 @@ func (c *Compiled) Discard() {
 }
 
 // resources are what one compile opened: the Filters it built that the
-// previous snapshot does not hold, the Upstream set and the State Store
-// handles. release closes them, Filters first, as the retirer does.
+// previous snapshot does not hold, the Upstream set, what the calls to LLM
+// providers hold, which is the credentials, the connections and what the
+// snapshot names of the Node's model routing, and the State Store handles.
+// release closes them, Filters first, as the retirer does.
 type resources struct {
 	filters []io.Closer
 	set     *upstream.Set
+	models  []io.Closer
 	handles manager.Handles
 	log     *slog.Logger
 }
 
-// release closes every Filter, the set and the handles. A Filter whose
-// Close panics is logged, and the rest are still closed.
+// release closes every Filter, the set, what the calls to LLM providers hold and
+// the handles. A Filter whose Close panics is logged, and the rest are still
+// closed.
 func (r *resources) release() {
 	for i := len(r.filters) - 1; i >= 0; i-- {
 		closeContained(r.log, r.filters[i])
@@ -264,6 +324,10 @@ func (r *resources) release() {
 		_ = r.set.Close()
 		r.set = nil
 	}
+	for _, c := range r.models {
+		_ = c.Close()
+	}
+	r.models = nil
 	r.handles.Release()
 	r.handles = manager.Handles{}
 }
@@ -308,9 +372,11 @@ func (c *Compiler) Compile(ctx context.Context, in Input) (*Compiled, diag.List,
 		}
 	}()
 	b.collect()
-	// Step 1 for policy artifacts: fetch, verify and compile each bundle,
-	// and check the engines' Revision-wide ceiling.
-	if ds, err := b.policyEngines(ctx); err != nil || len(ds) > 0 {
+	// Step 1 for what the Revision names in a registry: fetch and verify
+	// each pinned image and each policy artifact, hand the image to its
+	// field, compile the bundle, and check the engines' Revision-wide
+	// ceiling.
+	if ds, err := b.fetch(ctx); err != nil || len(ds) > 0 {
 		return nil, ds, err
 	}
 	// Step 9: resolve every secretRef and open the State Store handles.

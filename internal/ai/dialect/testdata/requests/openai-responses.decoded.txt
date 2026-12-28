@@ -1,0 +1,226 @@
+Responses generate, model "assistant", stream true, usage chunk false
+cap 4000, choices 1, cache key "thread 17" true, extended cache true, 1 markers
+approximate true
+tool function "later" at input[18].tools[0]
+tool server "file_search" at input[18].tools[1]
+tool function "last" at input[19].tools.add[0].definition
+tool server "web_search" at input[19].tools.add[1].definition
+tool function "look_up" at tools[0]
+tool function "shell" at tools[1]
+tool server "web_search" at tools[2]
+tool server "file_search" at tools[3]
+tool server "code_interpreter" at tools[4]
+tool server "code_interpreter" at tools[5]
+tool server "mcp" at tools[6]
+tool server "mcp" at tools[7]
+tool server "mcp" at tools[8]
+tool server "shell" at tools[9]
+tool server "shell" at tools[10]
+tool server "image_generation" at tools[11]
+tool server "namespace" at tools[12]
+stored ID foreign "file-img1" at input[1].content[3].file_id
+stored ID foreign "file-doc1" at input[1].content[6].file_id
+stored ID foreign "file-aud1" at input[1].content[9].file_id
+stored ID returned "msg_1" at input[2].id
+stored ID foreign "file-doc2" at input[2].content[0].annotations[1].file_id
+stored ID returned "cntr_1" at input[2].content[0].annotations[2].container_id
+stored ID foreign "cfile_1" at input[2].content[0].annotations[2].file_id
+stored ID returned "fc_1" at input[3].id
+stored ID returned "fco_1" at input[4].id
+stored ID foreign "file-doc3" at input[5].output[1].file_id
+stored ID returned "ctc_1" at input[6].id
+stored ID returned "ctco_1" at input[7].id
+stored ID returned "rs_1" at input[8].id
+stored ID returned "msg_2" at input[9].id
+stored ID returned "msg_3" at input[10].id
+stored ID returned "ws_1" at input[11].id
+stored ID returned "fs_1" at input[12].id
+stored ID foreign "file-doc4" at input[12].results[0].file_id
+stored ID returned "ci_1" at input[13].id
+stored ID returned "cntr_2" at input[13].container_id
+stored ID foreign "file-shot1" at input[14].output.file_id
+stored ID returned "mcpr_1" at input[15].id
+stored ID returned "mcpr_1" at input[16].approval_request_id
+stored ID returned "mcpl_1" at input[17].id
+stored ID returned "at_1" at input[18].id
+stored ID foreign "vs_2" at input[18].tools[1].vector_store_ids[0]
+stored ID returned "cu_1" at input[19].id
+stored ID returned "cmp_1" at input[20].id
+stored ID foreign "conv_1" at conversation.id
+stored ID returned "resp_1" at previous_response_id
+stored ID foreign "pmpt_1" at prompt.id
+stored ID returned "resp_0" at prompt_cache_options.comparison_response_id
+stored ID foreign "vs_1" at tools[3].vector_store_ids[0]
+stored ID returned "cntr_3" at tools[4].container
+stored ID foreign "file-doc5" at tools[5].container.file_ids[0]
+stored ID foreign "tun_1" at tools[8].tunnel_id
+stored ID foreign "file-doc6" at tools[9].environment.file_ids[0]
+stored ID foreign "skill_1" at tools[9].environment.skills[0].skill_id
+stored ID returned "cntr_4" at tools[10].environment.container_id
+stored ID foreign "file-mask1" at tools[11].input_image_mask.file_id
+0.0 system text text at input[0].content
+	text "Be brief."
+1.0 user text input_text at input[1].content[0].text
+	text "Summarize these."
+1.1 user media (inline-media) input_image at input[1].content[1].image_url
+1.2 user reference (by-reference) input_image at input[1].content[2].image_url
+1.3 user reference (by-reference) input_image at input[1].content[3].file_id
+1.4 user media (inline-media) input_file at input[1].content[4].file_data
+1.5 user reference (by-reference) input_file at input[1].content[5].file_url
+1.6 user reference (by-reference) input_file at input[1].content[6].file_id
+1.7 user media (inline-media) input_audio at input[1].content[7].input_audio.data
+1.8 user media (inline-media) input_audio at input[1].content[8].audio_url
+1.9 user reference (by-reference) input_audio at input[1].content[9].file_id
+1.10 user reference (by-reference) input_video_reference at input[1].content[10]
+1.11 user other text filename at input[1].content[4].filename
+	text "report q3.pdf"
+2.0 assistant text output_text at input[2].content[0].text
+	text "See the report."
+2.1 assistant reference (by-reference) file_id at input[2].content[0].annotations[1].file_id
+2.2 assistant reference (by-reference) container_id at input[2].content[0].annotations[2].container_id
+2.3 assistant reference (by-reference) file_id at input[2].content[0].annotations[2].file_id
+2.4 assistant other text logprobs at input[2].content[0].logprobs, repeats
+	text "See the"
+	text "Look at"
+2.5 assistant refusal refusal at input[2].content[1].refusal
+	text "No more than that."
+2.6 assistant other text url at input[2].content[0].annotations[0].url
+	text "https://example.com/a b"
+2.7 assistant other text title at input[2].content[0].annotations[0].title
+	text "A page"
+2.8 assistant other text filename at input[2].content[0].annotations[1].filename
+	text "a b.txt"
+2.9 assistant other text filename at input[2].content[0].annotations[2].filename
+	text "plot 1.png"
+3.0 assistant tool call function_call at input[3].arguments, id "call_1", name "look_up"
+	text "call_1"
+	text "look_up"
+	JSON "{\"city\":\"Oslo\"}"
+3.1 assistant other text namespace at input[3].namespace
+	name "namespace"
+	text "weather data"
+3.2 assistant other text caller_id at input[3].caller.caller_id
+	text "prog 1"
+4.0 tool tool result text at input[4].output, id "call_1", name "look_up"
+	text "7 degrees"
+	text "call_1"
+	text "look_up"
+4.1 tool other text namespace at input[4].namespace
+	name "namespace"
+	text "weather data"
+5.0 tool tool result input_text at input[5].output[0].text, id "call_9"
+	text "8 degrees"
+5.1 tool reference (by-reference) input_file at input[5].output[1].file_id, id "call_9"
+5.2 tool tool result function_call_output, id "call_9"
+	text "call_9"
+6.0 assistant tool call custom_tool_call at input[6].input, id "call_2", name "shell"
+	text "call_2"
+	text "shell"
+	text "ls -l"
+6.1 assistant other text namespace at input[6].namespace
+	name "namespace"
+	text "local tools"
+7.0 tool tool result text at input[7].output, id "call_2"
+	text "total 0"
+	text "call_2"
+8.0 assistant reference (by-reference) reasoning at input[8]
+8.1 assistant reasoning reasoning at input[8].summary[0].text
+	text "Looked at the files."
+8.2 assistant reasoning reasoning at input[8].content[0].text
+	text "They are short."
+9.0  reference (by-reference) item_reference at input[9]
+10.0  reference (by-reference) item_reference at input[10]
+11.0  reference (by-reference) web_search_call at input[11]
+12.0  reference (by-reference) file_search_call at input[12]
+13.0  reference (by-reference) code_interpreter_call at input[13]
+14.0  reference (by-reference) computer_call_output at input[14]
+15.0  reference (by-reference) mcp_approval_request at input[15]
+16.0  reference (by-reference) mcp_approval_response at input[16]
+17.0  reference (by-reference) mcp_list_tools at input[17]
+18.0  reference (by-reference) additional_tools at input[18]
+-1.0  tool definition tool at input[18].tools[0]
+	text "later"
+	text "Added later"
+	name "type"
+	text "object"
+19.0  reference (by-reference) configuration_update at input[19]
+-1.1  tool definition tool at input[19].tools.add[0].definition
+	text "last"
+	text "Added at last"
+19.1  other text type at input[19].tools.add[2].reference.type
+	name "type"
+	text "function"
+19.2  other text name at input[19].tools.add[2].reference.name
+	name "name"
+	text "later on"
+19.3  other text type at input[19].tools.remove[0].type
+	name "type"
+	text "mcp"
+19.4  other text server_label at input[19].tools.remove[0].server_label
+	name "server_label"
+	text "mail box"
+20.0  reference (by-reference) compaction at input[20]
+-1.2  reference (by-reference) conversation at conversation
+-1.3 system text instructions at instructions
+	text "Answer in one sentence."
+-1.4  reference (by-reference) previous_response_id at previous_response_id
+-1.5  reference (by-reference) prompt at prompt.id
+-1.6  text variable at prompt.variables.*
+	text "Ada L."
+-1.7  reference (by-reference) input_image at prompt.variables.photo.image_url
+-1.8  text input_text at prompt.variables.note.text
+	text "a note"
+-1.9  reference (by-reference) comparison_response_id at prompt_cache_options.comparison_response_id
+-1.10  schema json_schema at text.format
+	text "summary"
+	text "What the files hold"
+	name "type"
+	text "object"
+	name "properties"
+	name "files"
+	name "type"
+	text "integer"
+-1.11  tool definition tool at tools[0]
+	text "look_up"
+	text "Weather of a city"
+	name "type"
+	text "object"
+	name "properties"
+	name "city"
+	name "type"
+	text "string"
+-1.12  tool definition tool at tools[1]
+	text "shell"
+	text "Runs a command"
+-1.13  other text continuation_id at background_options.continuation_id
+	name "continuation_id"
+	text "job 12"
+-1.14  other text metadata at metadata
+	name "metadata"
+	name "ticket"
+	text "case 4711"
+-1.15  other text version at prompt.version
+	name "version"
+	text "2"
+-1.16  other text * at prompt.variables.*
+	name "customer name"
+-1.17  other text photo at prompt.variables.photo
+	name "photo"
+-1.18  other text note at prompt.variables.note
+	name "note"
+-1.19  other text prompt_cache_key at prompt_cache_key
+	text "thread 17"
+-1.20  other text safety_identifier at safety_identifier
+	name "safety_identifier"
+	text "user 42"
+-1.21  other text storage_routing at storage_routing
+	name "storage_routing"
+	name "routing_key"
+	text "north or south"
+-1.22  other text server_label at tool_choice.server_label
+	text "mail"
+-1.23  other text name at tool_choice.name
+	text "send"
+-1.24  other text user at user
+	name "user"
+	text "user 42"

@@ -13,23 +13,26 @@ import (
 // transform Policies do, as auth.jwt-sign writes its tokens into the
 // buffered Upstream response (docs/architecture/08-security-and-identity.md
 // "JWT signing"; docs/architecture/03-data-plane.md "Transform Policies",
-// "Absent and empty bodies", "Validators").
+// "Absent, partial and empty bodies", "Validators").
 
 // rewriteFold is the canonical keys MarkRewritten writes, which it folds
 // first.
 func rewriteFold() []string { return []string{keyContentType, keyETag, keyAcceptRanges} }
 
-// BodyRewritable reports whether the body of the response message m of x
-// may be rewritten: not on a response that cannot have content, to a HEAD
-// request or with status 1xx, 204 or 304, nor on a 206 or a response with
-// Content-Range, whose body is never rewritten.
-func BodyRewritable(x filter.Exchange, m filter.Message) bool {
-	return bodyAllowed(x, m, m.Header())
-}
+// HasContent reports whether the response message m of x can have content: not
+// one to a HEAD request or with status 1xx, 204 or 304, on which no body
+// operation runs.
+func HasContent(x filter.Exchange, m filter.Message) bool { return hasContent(x, m) }
 
-// JSONContent reports whether h has exactly one Content-Type field line
-// and it names JSON, application/json or a +json type: the rule by which
-// CEL reads a body as JSON and a body operation edits it.
+// Partial reports whether the response message m, which can have content, holds
+// part of a body, a 206: a part is never rewritten, so a Policy that rewrites
+// the body cannot decide on one.
+func Partial(m filter.Message) bool { return partial(m) }
+
+// JSONContent reports whether the body under the header h is JSON: its
+// Content-Type is one well-formed media type, application/json or a +json type,
+// and it has no content coding. It is the rule by which CEL reads a body as JSON
+// and a body operation edits it.
 func JSONContent(h http.Header) bool { return jsonContent(h) }
 
 // MarkRewritten applies to h, the header of a response whose body a Policy

@@ -25,7 +25,7 @@ func hostLog(c *call, m api.Memory, stack []uint64) int32 {
 	}
 	checkRange(m, p, l)
 	n := min(l, uint32(logMessageBytes+1))
-	c.guestLog(level, mem(m, p, n), uint64(l))
+	c.guestLog(level, view(m, p, n), uint64(l))
 	return 0
 }
 
@@ -43,11 +43,7 @@ func hostClockNow(c *call, m api.Memory, stack []uint64) int32 {
 func hostRandomBytes(c *call, m api.Memory, stack []uint64) int32 {
 	o, n := u32(stack, 0), u32(stack, 1)
 	checkRange(m, o, n)
-	b := make([]byte, n)
-	c.e.randomBytes(b)
-	if n > 0 {
-		m.Write(o, b)
-	}
+	c.e.randomBytes(view(m, o, n))
 	return lenResult(int(n))
 }
 
@@ -87,7 +83,7 @@ func hostRequestInfo(c *call, m api.Memory, stack []uint64) int32 {
 	default:
 		return errInvalid
 	}
-	return output(m, o, n, []byte(v))
+	return output(m, o, n, v)
 }
 
 // requestHeader returns the request header of the Phase: the attempt's
@@ -122,11 +118,12 @@ func (c *call) hidden(name string) bool {
 }
 
 // headerValue returns the field lines of name in h joined with ", ", and
-// whether any exists.
-func headerValue(h http.Header, name string) (string, bool) {
+// whether any exists that the call may read.
+func (c *call) headerValue(h http.Header, name []byte) (string, bool) {
 	var vs []string
 	for k, lines := range h {
-		if strings.EqualFold(k, name) {
+		// name is copied only at the length of a name that is there.
+		if len(k) == len(name) && strings.EqualFold(k, string(name)) && !c.hidden(k) {
 			vs = append(vs, lines...)
 		}
 	}
@@ -138,20 +135,16 @@ func headerValue(h http.Header, name string) (string, bool) {
 
 // getHeader is request_header_get and response_header_get.
 func (c *call) getHeader(h http.Header, m api.Memory, stack []uint64) int32 {
-	np, nl, o, n := u32(stack, 0), u32(stack, 1), u32(stack, 2), u32(stack, 3)
-	name := memString(m, np, nl)
+	name, o, n := view(m, u32(stack, 0), u32(stack, 1)), u32(stack, 2), u32(stack, 3)
 	checkRange(m, o, n)
 	if !httpfield.IsToken(name) {
 		return errInvalid
 	}
-	if c.hidden(name) {
-		return errAbsent
-	}
-	v, ok := headerValue(h, name)
+	v, ok := c.headerValue(h, name)
 	if !ok {
 		return errAbsent
 	}
-	return output(m, o, n, []byte(v))
+	return output(m, o, n, v)
 }
 
 // hostRequestHeaderGet is request_header_get(name, o, c).
@@ -172,49 +165,77 @@ func hostRequestHeadersList(c *call, m api.Memory, stack []uint64) int32 {
 	o, n := u32(stack, 0), u32(stack, 1)
 	checkRange(m, o, n)
 	h := c.requestHeader()
-	type line struct{ name, value string }
-	var lines []line
+	size := 0
 	keys := make([]string, 0, len(h))
-	for k := range h {
-		keys = append(keys, k)
-	}
-	slices.SortFunc(keys, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
-	for _, k := range keys {
+	for k, lines := range h {
 		if c.hidden(k) {
 			continue
 		}
-		lk := strings.ToLower(k)
+		keys = append(keys, k)
+		for _, v := range lines {
+			size += 4 + len(k) + 4 + len(v)
+		}
+	}
+	if size > int(n) {
+		return lenResult(size)
+	}
+	slices.SortFunc(keys, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	// The list is written in place: out ends before the guest's buffer does.
+	out := view(m, o, n)[:0]
+	for _, k := range keys {
 		for _, v := range h[k] {
-			lines = append(lines, line{lk, v})
+			out = binary.LittleEndian.AppendUint32(out, uint32(len(k))) //nolint:gosec // G115: header names are bounded by the header ceiling.
+			out = append(out, k...)
+			lower(out[len(out)-len(k):])
+			out = binary.LittleEndian.AppendUint32(out, uint32(len(v))) //nolint:gosec // G115: header values are bounded by the header ceiling.
+			out = append(out, v...)
 		}
 	}
-	var out []byte
-	for _, l := range lines {
-		out = binary.LittleEndian.AppendUint32(out, uint32(len(l.name))) //nolint:gosec // G115: header names are bounded by the header ceiling.
-		out = append(out, l.name...)
-		out = binary.LittleEndian.AppendUint32(out, uint32(len(l.value))) //nolint:gosec // G115: header values are bounded by the header ceiling.
-		out = append(out, l.value...)
-	}
-	return output(m, o, n, out)
+	return lenResult(size)
 }
 
-// checkWrite reports whether a header write of name and value is allowed
+// lower sets the upper-case ASCII letters of b, a header name, to lower case.
+func lower(b []byte) {
+	for i, ch := range b {
+		if 'A' <= ch && ch <= 'Z' {
+			b[i] = ch + 'a' - 'A'
+		}
+	}
+}
+
+// writeName reads the n bytes at p of guest memory m as the name of a header field
+// to write, and reports whether that is allowed
 // (docs/architecture/05-wasm-plugin-system.md "Host Function rules",
-// Message writes): name an RFC 9110 token the Node does not manage (not
+// Message writes): an RFC 9110 token the Node does not manage (not
 // host, a pseudo-header, a hop-by-hop or framing field, expect or the
-// trace context), value without control bytes but HTAB.
-func checkWrite(name, value string) bool {
-	return httpfield.ValidName(name) && httpfield.Protect(name) == httpfield.Unprotected && httpfield.ValidValue(value)
+// trace context).
+func writeName(m api.Memory, p, n uint32) (string, bool) {
+	name := text(m, p, n, httpfield.MaxNameBytes)
+	return name, httpfield.ValidName(name) && httpfield.Protect(name) == httpfield.Unprotected
 }
 
-// setHeader replaces every line of name in h, under any case, with value.
-func setHeader(h http.Header, name, value string) {
-	for k := range h {
-		if strings.EqualFold(k, name) {
-			delete(h, k)
+// setHeader is request_header_set and response_header_set: it replaces every line
+// of the name in h, under any case, with the value, which has no control bytes but
+// HTAB. A value that is longer than httpfield.MaxValueBytes, the most that any
+// other Policy writes, can be a whole body, so it holds the buffer budget until the
+// request ends: ERR_LIMIT when that has no room for it.
+func (c *call) setHeader(h http.Header, m api.Memory, stack []uint64) int32 {
+	name, ok := writeName(m, u32(stack, 0), u32(stack, 1))
+	value := view(m, u32(stack, 2), u32(stack, 3))
+	if !ok || !httpfield.ValidValue(value) {
+		return errInvalid
+	}
+	if h == nil {
+		return errAbsent
+	}
+	if len(value) > httpfield.MaxValueBytes {
+		if err := c.x.Reserve(jsonval.StringSize(int64(len(value)))); err != nil {
+			return errLimit
 		}
 	}
-	h[textproto.CanonicalMIMEHeaderKey(name)] = []string{value}
+	removeHeader(h, name)
+	h[textproto.CanonicalMIMEHeaderKey(name)] = []string{string(value)}
+	return 0
 }
 
 // removeHeader removes every line of name in h, under any case.
@@ -228,23 +249,13 @@ func removeHeader(h http.Header, name string) {
 
 // hostRequestHeaderSet is request_header_set(name, value).
 func hostRequestHeaderSet(c *call, m api.Memory, stack []uint64) int32 {
-	name := memString(m, u32(stack, 0), u32(stack, 1))
-	value := memString(m, u32(stack, 2), u32(stack, 3))
-	if !checkWrite(name, value) {
-		return errInvalid
-	}
-	h := c.requestHeader()
-	if h == nil {
-		return errAbsent
-	}
-	setHeader(h, name, value)
-	return 0
+	return c.setHeader(c.requestHeader(), m, stack)
 }
 
 // hostRequestHeaderRemove is request_header_remove(name).
 func hostRequestHeaderRemove(c *call, m api.Memory, stack []uint64) int32 {
-	name := memString(m, u32(stack, 0), u32(stack, 1))
-	if !httpfield.ValidName(name) || httpfield.Protect(name) != httpfield.Unprotected {
+	name, ok := writeName(m, u32(stack, 0), u32(stack, 1))
+	if !ok {
 		return errInvalid
 	}
 	h := c.requestHeader()
@@ -257,17 +268,7 @@ func hostRequestHeaderRemove(c *call, m api.Memory, stack []uint64) int32 {
 
 // hostResponseHeaderSet is response_header_set(name, value).
 func hostResponseHeaderSet(c *call, m api.Memory, stack []uint64) int32 {
-	name := memString(m, u32(stack, 0), u32(stack, 1))
-	value := memString(m, u32(stack, 2), u32(stack, 3))
-	if !checkWrite(name, value) {
-		return errInvalid
-	}
-	h := c.responseHeader()
-	if h == nil {
-		return errAbsent
-	}
-	setHeader(h, name, value)
-	return 0
+	return c.setHeader(c.responseHeader(), m, stack)
 }
 
 // readBody is request_body_read and response_body_read: the body bytes
@@ -289,18 +290,20 @@ func (c *call) readBody(m api.Memory, stack []uint64) int32 {
 }
 
 // replaceBody is request_body_replace and response_body_replace: the body
-// becomes the guest's bytes, within limit; the Node recomputes framing.
+// becomes the guest's bytes, within limit and within what the buffer budget has
+// room for; the Node recomputes framing.
 func (c *call) replaceBody(m api.Memory, stack []uint64, limit int64) int32 {
 	p, l := u32(stack, 0), u32(stack, 1)
 	if limit > 0 && int64(l) > limit {
 		checkRange(m, p, l)
 		return errLimit
 	}
-	b := mem(m, p, l)
-	if b == nil {
-		b = []byte{}
+	b, held, err := c.kept(view(m, p, l))
+	if err != nil {
+		return errLimit
 	}
-	if err := c.x.Message().SetBody(c.reqCtx, b); err != nil {
+	if err := c.x.Message().SetReservedBody(c.reqCtx, b, held); err != nil {
+		c.x.Release(held)
 		return errLimit
 	}
 	return 0
@@ -373,66 +376,60 @@ func hostConsumerInfo(c *call, m api.Memory, stack []uint64) int32 {
 }
 
 // hostResponseSend is response_send(status, body): the response the
-// Policy produces when the Phase returns RESPOND; status 200 to 599.
+// Policy produces when the Phase returns RESPOND; status 200 to 599. A body that
+// the buffer budget has no room for is ERR_LIMIT, and an earlier response stands.
 func hostResponseSend(c *call, m api.Memory, stack []uint64) int32 {
-	status, p, l := s32(stack), u32(stack, 1), u32(stack, 2)
-	body := mem(m, p, l)
+	status, sent := s32(stack), view(m, u32(stack, 1), u32(stack, 2))
 	if status < 200 || status > 599 {
 		return errInvalid
 	}
-	c.sent, c.sendStatus, c.sendBody = true, int(status), body
+	body, held, err := c.kept(sent)
+	if err != nil {
+		return errLimit
+	}
+	c.unsend()
+	c.sent, c.sendStatus, c.sendBody, c.sendHeld = true, int(status), body, held
 	return 0
 }
 
-// Chunker is what onChunk sources give the Plugin host: the chunk of the
-// call, its direction and its replacement. The streaming sources that call
-// onChunk (SSE, WebSocket and LLM token streams) implement it on their
-// Exchange.
-type Chunker interface {
-	// Chunk returns the chunk and whether it travels from the Upstream to
-	// the client.
-	Chunk() (data []byte, toClient bool)
-	// ReplaceChunk replaces the chunk forwarded.
-	ReplaceChunk(b []byte) error
-	// EndStream ends the stream after this chunk (END_STREAM).
-	EndStream()
-}
-
-// hostChunkRead is chunk_read(o, c, out): the chunk's bytes from where the
-// call's last read ended, 0 at the end, and its direction at out.
+// hostChunkRead is chunk_read(o, c, out): the bytes of the chunk the call
+// got from where its last read ended, 0 at the end, and its direction at out.
 func hostChunkRead(c *call, m api.Memory, stack []uint64) int32 {
 	o, n, out := u32(stack, 0), u32(stack, 1), u32(stack, 2)
 	checkRange(m, o, n)
 	checkRange(m, out, 4)
-	ch, ok := c.x.(Chunker)
-	if !ok {
+	ch := c.x.Chunk()
+	if ch == nil {
 		return errAbsent
 	}
-	data, toClient := ch.Chunk()
+	if !c.chunkSeen {
+		c.chunk, c.chunkSeen = ch.Data(), true
+	}
 	dir := directionToUpstream
-	if toClient {
+	if ch.ToClient() {
 		dir = directionToClient
 	}
 	m.WriteUint32Le(out, uint32(dir))
-	if c.chunkOff >= len(data) {
+	if c.chunkOff >= len(c.chunk) {
 		return 0
 	}
-	w := partial(m, o, n, data[c.chunkOff:])
+	w := partial(m, o, n, c.chunk[c.chunkOff:])
 	c.chunkOff += int(w)
 	return w
 }
 
-// hostChunkReplace is chunk_replace(p, l).
+// hostChunkReplace is chunk_replace(p, l): ERR_LIMIT for one the stream
+// refuses, over limits.maxChunkBytes or what the buffer budget has free.
 func hostChunkReplace(c *call, m api.Memory, stack []uint64) int32 {
-	b := mem(m, u32(stack, 0), u32(stack, 1))
-	ch, ok := c.x.(Chunker)
-	if !ok {
+	b := view(m, u32(stack, 0), u32(stack, 1)) // Replace copies it.
+	ch := c.x.Chunk()
+	if ch == nil {
 		return errAbsent
 	}
-	if b == nil {
-		b = []byte{}
+	if !c.chunkSeen {
+		c.chunk, c.chunkSeen = ch.Data(), true
 	}
-	if err := ch.ReplaceChunk(b); err != nil {
+	if err := ch.Replace(b); err != nil {
 		return errLimit
 	}
 	return 0
@@ -441,10 +438,10 @@ func hostChunkReplace(c *call, m api.Memory, stack []uint64) int32 {
 // hostContextGet is context_get(key, o, c): the request's value of key
 // for this Policy.
 func hostContextGet(c *call, m api.Memory, stack []uint64) int32 {
-	key := memString(m, u32(stack, 0), u32(stack, 1))
+	key := view(m, u32(stack, 0), u32(stack, 1))
 	o, n := u32(stack, 2), u32(stack, 3)
 	checkRange(m, o, n)
-	v, ok := c.req.ctx[key]
+	v, ok := c.req.ctx[string(key)]
 	if !ok {
 		return errAbsent
 	}
@@ -454,13 +451,9 @@ func hostContextGet(c *call, m api.Memory, stack []uint64) int32 {
 // hostContextSet is context_set(key, value): keys and values of one
 // Policy's request context hold at most 4 KiB.
 func hostContextSet(c *call, m api.Memory, stack []uint64) int32 {
-	key := memString(m, u32(stack, 0), u32(stack, 1))
-	v := mem(m, u32(stack, 2), u32(stack, 3))
-	if v == nil {
-		v = []byte{}
-	}
+	key, v := view(m, u32(stack, 0), u32(stack, 1)), view(m, u32(stack, 2), u32(stack, 3))
 	used := c.req.ctxBytes
-	if old, ok := c.req.ctx[key]; ok {
+	if old, ok := c.req.ctx[string(key)]; ok {
 		used -= len(key) + len(old)
 	}
 	if used+len(key)+len(v) > contextBytes {
@@ -469,7 +462,7 @@ func hostContextSet(c *call, m api.Memory, stack []uint64) int32 {
 	if c.req.ctx == nil {
 		c.req.ctx = map[string][]byte{}
 	}
-	c.req.ctx[key] = v
+	c.req.ctx[string(key)] = append([]byte{}, v...)
 	c.req.ctxBytes = used + len(key) + len(v)
 	return 0
 }
@@ -479,7 +472,7 @@ func hostContextSet(c *call, m api.Memory, stack []uint64) int32 {
 // ^[a-z][a-z0-9_]{0,31}$ is ERR_INVALID, a negative value or a 17th name
 // ERR_LIMIT.
 func hostMetricAdd(c *call, m api.Memory, stack []uint64) int32 {
-	name := memString(m, u32(stack, 0), u32(stack, 1))
+	name := text(m, u32(stack, 0), u32(stack, 1), metricNameMax)
 	value := s64(stack, 2)
 	if !validEventName(name) {
 		return errInvalid

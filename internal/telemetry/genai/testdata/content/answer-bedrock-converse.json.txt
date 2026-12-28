@@ -1,0 +1,50 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "Which lamp?"
+      },
+      {
+        "type": "aws.bedrock.redactedContent"
+      },
+      {
+        "type": "text",
+        "content": "The amber\tlamp"
+      },
+      {
+        "type": "text",
+        "content": "It is warm"
+      },
+      {
+        "type": "tool_call",
+        "id": "tooluse_3",
+        "name": "find_port",
+        "arguments": {
+          "city": "amber",
+          "deep": [
+            true,
+            null,
+            4111
+          ]
+        }
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      }
+    ]
+  }
+]

@@ -543,6 +543,30 @@ func TestSilentStream(t *testing.T) {
 	}
 }
 
+// TestApplyingIsNoSilence: the time the Node takes to apply a message is not
+// silence of Ruralz Control, which counts from the end of it.
+func TestApplyingIsNoSilence(t *testing.T) {
+	r := newRig(t)
+	applying, applied := make(chan uint32), make(chan struct{})
+	r.cfg.Count = func(n uint32) {
+		applying <- n
+		<-applied
+	}
+	r.start()
+	st := r.attach() // its reply withholds the count
+	st.Reply(t, nil, 3, 0)
+	get(r, "a count", applying)
+	r.clk.Advance(2 * controlstream.AckTimeout)
+	close(applied)
+	st.Reply(t, nil, 4, 0)
+	if n := get(r, "the count of the next message", applying); n != 4 {
+		t.Errorf("count = %d, want 4", n)
+	}
+	r.pass(controlstream.AckTimeout)
+	st.Gone(t)
+	r.eventually("the reason in the log", func() bool { return r.log.count("WARN", errSilent.Error()) == 1 })
+}
+
 // TestUnknownMessage: a message a later minor added attaches the Node like
 // any other and changes nothing.
 func TestUnknownMessage(t *testing.T) {
@@ -552,10 +576,8 @@ func TestUnknownMessage(t *testing.T) {
 	st.Heartbeat(t)
 	st.Send(t, &controlv1.StreamResponse{})
 	get(r, "the Node to be attached", r.loader.answered)
+	r.eventually("the message in the log", func() bool { return r.log.count("DEBUG", "a message this version does not know") == 1 })
 	r.quiet(st)
-	if n := r.log.count("DEBUG", "a message this version does not know"); n != 1 {
-		t.Errorf("%d records of the unknown message; the log:\n%s", n, r.log)
-	}
 }
 
 // TestMismatch: a mismatched re-hash is reported by a Nack without a nonce,

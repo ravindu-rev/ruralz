@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -35,26 +36,28 @@ const (
 // error, and returns the findings sorted (Sort). files turns the tree
 // positions of the run into locations; idx, the hub schema index the run
 // used, supplies the schema defaults of the limits a resource leaves out,
-// since stage G creates no absent object. Findings name no Environment.
-func Check(v *hub.Validated, files *tree.FileTable, idx *schemaidx.Index) []Finding {
+// since stage G creates no absent object; cel, the compiler the run used,
+// tells the residency terms of a candidate. Findings name no Environment.
+func Check(v *hub.Validated, files *tree.FileTable, idx *schemaidx.Index, cel expr.Compiler) []Finding {
 	if v == nil || v.Bundle == nil {
 		return nil
 	}
-	c := &checker{v: v, files: files, idx: idx}
+	c := &checker{v: v, files: files, idx: idx, cel: cel, models: map[string]*modelResidency{}}
 	for _, r := range v.Bundle.Resources() {
 		switch r.Kind {
 		case v1alpha1.KindRoute:
 			c.route(r)
+			c.semanticCache(r)
 		case v1alpha1.KindGateway:
 			c.gateway(r)
 		case v1alpha1.KindUpstream:
 			c.upstream(r)
-		case v1alpha1.KindAIProvider:
-			c.aiProvider(r)
 		case v1alpha1.KindPlugin:
 			c.plugin(r)
 		case v1alpha1.KindPolicy:
 			c.policy(r)
+		case v1alpha1.KindAIModel:
+			c.aiModel(r)
 		default:
 		}
 	}
@@ -68,7 +71,10 @@ type checker struct {
 	v     *hub.Validated
 	files *tree.FileTable
 	idx   *schemaidx.Index
-	out   []Finding
+	cel   expr.Compiler
+	// models holds what residency learned about each AIModel, by name.
+	models map[string]*modelResidency
+	out    []Finding
 }
 
 // add records a finding of rule about r at path, located at the path's
@@ -76,10 +82,16 @@ type checker struct {
 // ancestor; an empty path is the resource's start. Its severity is the
 // rule's.
 func (c *checker) add(rule string, r *hub.Resource, path diag.Path, msg string) {
-	c.out = append(c.out, Finding{
+	c.out = append(c.out, c.finding(rule, r, path, msg))
+}
+
+// finding returns the finding that add records, for a rule that adds a hint
+// or related locations to it.
+func (c *checker) finding(rule string, r *hub.Resource, path diag.Path, msg string) Finding {
+	return Finding{
 		Rule: rule, Severity: severityOf(rule), Location: c.locate(r, path),
 		Resource: r.ResourceID(), Path: path, Message: msg,
-	})
+	}
 }
 
 // severityOf returns the severity of rule in Rules.
@@ -173,7 +185,8 @@ func cleartextURL(s string) bool {
 }
 
 // upstream reports an Upstream that sends its traffic without TLS. An ai
-// Upstream has no Endpoints of its own: its AIProviders are the hops.
+// Upstream has no Endpoints of its own: its AIProviders are the hops, which
+// a valid Bundle calls over https alone (RZ-CFG-058).
 func (c *checker) upstream(r *hub.Resource) {
 	u, ok := hub.Object[v1alpha1.Upstream](r)
 	if !ok || u.Spec.Protocol == v1alpha1.UpstreamProtocolAI || u.Spec.TLS != nil {
@@ -181,16 +194,6 @@ func (c *checker) upstream(r *hub.Resource) {
 	}
 	c.add(RuleCleartextHop, r, spec(diag.Field("protocol")),
 		"Upstream "+strconv.Quote(r.Name)+" connects to its Endpoints without TLS")
-}
-
-// aiProvider reports an AIProvider whose baseUrl is cleartext http.
-func (c *checker) aiProvider(r *hub.Resource) {
-	p, ok := hub.Object[v1alpha1.AIProvider](r)
-	if !ok || !cleartextURL(p.Spec.BaseURL) {
-		return
-	}
-	c.add(RuleCleartextHop, r, spec(diag.Field("baseUrl")),
-		"AIProvider "+strconv.Quote(r.Name)+" calls a cleartext http baseUrl")
 }
 
 // highRiskReads are the Capabilities that make log.write and metrics.write

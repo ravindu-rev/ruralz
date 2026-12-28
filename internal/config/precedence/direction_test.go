@@ -119,7 +119,8 @@ func genericDirectionCases() []directionCase {
 // typedDirectionCases are the direction cases with registry types:
 // transform.response and headers on one Upstream, ai.token-budget and
 // ai.guardrail at Gateway and Route (onRequestBody, onChunk, onResponse and
-// onLog at once), and onRoute plugins at both client scopes.
+// onLog at once) of a Route to an ai Upstream, and onRoute plugins at both
+// client scopes.
 func typedDirectionCases() []directionCase {
 	xresp := &v1alpha1.TransformResponseConfig{Body: "response.body"}
 	upstreamBody := func(b *builder) {
@@ -144,7 +145,8 @@ func typedDirectionCases() []directionCase {
 		b.policy("tb-r", v1alpha1.PolicyTypeAITokenBudget, nil)
 		b.policy("gr-r", v1alpha1.PolicyTypeAIGuardrail, nil)
 		b.gateway("tb-g", "gr-g")
-		b.route("r", []string{"tb-r", "gr-r"}, nil, nil)
+		b.speaking(v1alpha1.UpstreamProtocolAI, "llm")
+		b.route("r", []string{"tb-r", "gr-r"}, nil, []string{"llm"})
 	}
 	route := func(b *builder) {
 		b.plugin("pl-route", v1alpha1.PhaseOnRoute)

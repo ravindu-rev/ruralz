@@ -50,14 +50,20 @@ type shard struct {
 
 	mem memory
 
+	// vec is what a vector client knows of the server, nil on the State
+	// client.
+	vec *vectors
+
 	// warmed is set once the maintenance goroutine began opening the
 	// shard's pipelined connections (warm).
 	warmed atomic.Bool
 
-	// reconnects spaces the READONLY reconnects (minRefreshGap).
-	reconnects rateLog
+	// reconnects spaces the READONLY reconnects and introductions the
+	// commands that make the client know the server (introduce), each by
+	// minRefreshGap.
+	reconnects, introductions rateLog
 
-	connLog, scriptLog, reconnectLog rateLog
+	connLog, scriptLog, reconnectLog, indexLog rateLog
 }
 
 // shardID returns ss- and the first 8 hex digits of the SHA-256 of addr.
@@ -67,9 +73,13 @@ func shardID(addr string) string {
 }
 
 // newShard returns the shard of addr with a closed breaker and a pacer
-// without failures.
+// without failures. The id of a vector client's shard ends in -v.
 func (d *Driver) newShard(addr string) *shard {
 	sh := &shard{id: shardID(addr), addr: addr}
+	if d.parent != nil {
+		sh.id += "-v"
+		sh.vec = newVectors(d.lanes())
+	}
 	lim := d.lim
 	sh.brk = breaker.New(d.clk, breaker.Config{
 		Window: lim.BreakerWindow, MinCalls: lim.BreakerMinCalls, FailureRatio: lim.BreakerFailureRatio,
@@ -84,10 +94,12 @@ func (d *Driver) newShard(addr string) *shard {
 }
 
 // breakerChanged logs a breaker transition: open at WARN, close at INFO,
-// half-open at DEBUG.
+// half-open at DEBUG. An open one ends the wait of the shard's lookups
+// (reach).
 func (d *Driver) breakerChanged(sh *shard, from, to breaker.State) {
 	switch to {
 	case breaker.Open:
+		d.changes.raise()
 		d.log.Warn("state store breaker opened", slog.String(catalog.KeyShard, sh.id), slog.String("from", from.String()))
 	case breaker.Closed:
 		d.log.Info("state store breaker closed", slog.String(catalog.KeyShard, sh.id))
@@ -135,18 +147,43 @@ type slotMap struct {
 	at time.Time
 }
 
-// shardOfSlot returns the shard serving slot: the standalone server, or
-// the cluster primary owning it, else the unmapped shard.
-func (d *Driver) shardOfSlot(slot uint16) *shard {
-	if d.single != nil {
-		return d.single
-	}
-	m := d.slots.Load()
-	if m == nil {
-		return d.unmapped
-	}
-	return m.shards[m.owner[slot%keys.Slots]]
+// slotOwners is one reading of which shard serves each slot. A round trip
+// that names the shard of a key more than once, to admit it and to write its
+// commands, takes one reading for all of it: the maintenance goroutine may
+// replace the slot map in between, as the first map does while the State
+// client connects and each later one after a failover or a resharding, and
+// the shard of another map holds no ticket of the trip.
+type slotOwners struct {
+	// all serves every slot: the standalone server, the primary the
+	// sentinels name, or the unmapped shard of a cluster without a slot map.
+	all *shard
+	// m, when set, is a cluster's slot map.
+	m *slotMap
 }
+
+// owners reads which shard serves each slot now.
+func (d *Driver) owners() slotOwners {
+	if d.single != nil {
+		return slotOwners{all: d.single}
+	}
+	if m := d.slots.Load(); m != nil {
+		return slotOwners{m: m}
+	}
+	return slotOwners{all: d.unmapped}
+}
+
+// of returns the shard serving slot: the standalone server, or the cluster
+// primary owning it, else the unmapped shard.
+func (o slotOwners) of(slot uint16) *shard {
+	if o.m == nil {
+		return o.all
+	}
+	return o.m.shards[o.m.owner[slot%keys.Slots]]
+}
+
+// shardOfSlot returns the shard serving slot now, for a caller that names it
+// once.
+func (d *Driver) shardOfSlot(slot uint16) *shard { return d.owners().of(slot) }
 
 // active returns the shards that serve calls: the standalone server, or a
 // cluster's primaries, with the unmapped shard while some slot has no

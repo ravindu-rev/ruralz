@@ -6,6 +6,7 @@ package compile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 // httpsListener is an https listener with http3, served from M3, and one
@@ -28,20 +30,20 @@ const httpsListener = "    - name: https\n      protocol: https\n      port: 844
 // source, and the compile ends there: no secret resolves, no State Store
 // opens, no metric label set is admitted and no Filter builds.
 func TestServeCheck(t *testing.T) {
-	h := newHarness(t)
+	h := newHarnessOf(t, olderToolchain)
 	res := h.validate(
-		gateway(httpsListener),
+		gateway(""),
 		upstreamDoc("up", "127.0.0.1:9000", ""),
-		doc("Upstream", "legacy", "  protocol: grpc\n  endpoints:\n    - address: \"127.0.0.1:9100\"\n"),
+		doc("Upstream", "events", "  protocol: kafka\n  endpoints:\n    - address: \"127.0.0.1:9092\"\n  messaging:\n    topic: orders\n"),
 		routeDoc("r", "/", "up", attach("hdr")),
 		policyDoc("hdr", "headers", headersConfig, ""),
-		policyDoc("guard", "ai.guardrail", `{}`, ""),
+		policyDoc("guard", "ai.guardrail", `{detectors: [{name: key, pattern: "sk-[a-z]+"}]}`, ""),
 	)
 	got := h.rejects(res)
 	want := []string{
-		`ruralz.yaml:13:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3))`,
-		`ruralz.yaml:34:13 error RZ-CFG-040 Upstream/legacy spec.protocol: protocol "grpc" is not served by this release (Planned (M3))`,
-		`ruralz.yaml:64:9 error RZ-CFG-040 Policy/guard spec.type: Policy type "ai.guardrail" is not served by this release (Planned (M3))`,
+		`ruralz.yaml:25:13 error RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4))`,
+		`ruralz.yaml:29:5 error RZ-CFG-040 Upstream/events spec.messaging: field "messaging" is not served by this release (Planned (M4))`,
+		`ruralz.yaml:57:9 error RZ-CFG-040 Policy/guard spec.type: Policy type "ai.guardrail" is not served by this release (Planned (M3: AI gateway))`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("findings\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -77,6 +79,64 @@ func TestServeCheck(t *testing.T) {
 			t.Errorf("Serve with %s = %v, want ErrInput", name, err)
 		}
 	}
+}
+
+// TestServeCheckInEitherVersion: a protocol and a field of a later milestone
+// are RZ-CFG-040 where they are written, whichever apiVersion their resource
+// is in, although the check reads the Revision in its hub form.
+func TestServeCheckInEitherVersion(t *testing.T) {
+	h := newHarnessOf(t, previewToolchain)
+	served := h.tc.pipe.Converters().Served()
+	if len(served) < 2 {
+		t.Fatalf("the build serves %q alone", served)
+	}
+	const later = "  protocol: kafka\n  endpoints:\n    - address: \"127.0.0.1:9092\"\n  messaging:\n    topic: orders\n"
+	want := []string{
+		`ruralz.yaml:36:13 error RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4))`,
+		`ruralz.yaml:40:5 error RZ-CFG-040 Upstream/events spec.messaging: field "messaging" is not served by this release (Planned (M4))`,
+	}
+	for _, v := range served {
+		written := versions.In(v, doc("Upstream", "events", later))
+		got := h.rejects(h.validate(gateway(""), upstreamDoc("up", "127.0.0.1:9000", ""), routeDoc("r", "/", "up", ""), written))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: findings\n%s\nwant\n%s", v, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}
+
+// TestServeCheckInFIPSMode: a Node in FIPS 140-3 mode refuses HTTP/3 on a
+// listener and on an Upstream, reached or not, with RZ-CFG-040, once even
+// where the release does not serve the field either, and serves the rest.
+func TestServeCheckInFIPSMode(t *testing.T) {
+	fips := func(d *Deps) { d.FIPS = true }
+	h3 := "  protocol: http\n  httpVersion: %s\n  endpoints:\n    - address: \"127.0.0.1:9100\"\n  tls: {}\n"
+	docs := []string{
+		gateway(httpsListener),
+		upstreamDoc("up", "127.0.0.1:9000", ""),
+		doc("Upstream", "auto", fmt.Sprintf(h3, "auto")),
+		doc("Upstream", "quic", fmt.Sprintf(h3, "http3")),
+		routeDoc("r", "/", "up", ""),
+	}
+	h := newHarnessOf(t, previewToolchain, fips)
+	want := []string{
+		`ruralz.yaml:13:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: HTTP/3 is not served in FIPS 140-3 mode`,
+		`ruralz.yaml:46:16 error RZ-CFG-040 Upstream/quic spec.httpVersion: HTTP/3 is not served in FIPS 140-3 mode`,
+	}
+	if got := h.rejects(h.validate(docs...)); !slices.Equal(got, want) {
+		t.Errorf("findings\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	h = newHarness(t, fips)
+	got := h.rejects(h.validate(docs...))
+	for _, l := range got {
+		if !strings.Contains(l, "is not served by this release") {
+			t.Errorf("the release refuses the field twice: %s", l)
+		}
+	}
+	if len(got) < 2 {
+		t.Errorf("findings\n%s", strings.Join(got, "\n"))
+	}
+	h = newHarnessOf(t, previewToolchain, fips)
+	h.mustCompile(h.validate(gateway(""), upstreamDoc("up", "127.0.0.1:9000", ""), routeDoc("r", "/", "up", "")), nil)
 }
 
 // TestSecretRefusals covers step 9's resolution: every secretRef use of the

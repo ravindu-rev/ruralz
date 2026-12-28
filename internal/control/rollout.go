@@ -49,7 +49,8 @@ func (r *replica) rolloutOptions() (rollout.Options, error) {
 
 // rolloutCompiler returns the configuration pipeline every binary builds,
 // which reproduces the NACKs of Nodes, those about a Plugin or policy
-// artifact included, and compares the Revisions of a revert.
+// artifact or pinned content included, and compares the Revisions of a
+// revert.
 func (r *replica) rolloutCompiler() (rollout.Compiler, error) {
 	c, err := cel.New()
 	if err != nil {
@@ -59,7 +60,8 @@ func (r *replica) rolloutCompiler() (rollout.Compiler, error) {
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(),
 		Plugins: pluginhost.Checker{Clock: r.clk}, CEL: c, Now: r.clk.Now,
 		PluginArtifacts: r.sources.registries.Plugins(), PolicyArtifacts: r.sources.registries.Policies(),
-	})
+		Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), PinnedImages: r.sources.registries.Pinned(),
+	}, r.store)
 }
 
 // prometheus returns the store that external Rollout gates query, as the

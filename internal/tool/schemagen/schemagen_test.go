@@ -18,34 +18,55 @@ const (
 	schemaDir = "../../../api/schema/ruralz/v1alpha1"
 )
 
-func realInput(t *testing.T) input {
+// sourceDir is the directory of the Go sources of v, and viewDir the one of
+// its generated schema files.
+func sourceDir(v version) string { return "../../../pkg/config/" + v.name }
+
+func viewDir(v version) string { return "../../../api/schema/" + v.apiVersion }
+
+// versionInput reads the source package of v.
+func versionInput(t *testing.T, v version) input {
 	t.Helper()
-	files, err := sourceFiles(pkgDir)
+	in, err := readInput(sourceDir(v))
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := parseSources(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return input{source: info, resources: resourceTypes(), configs: policyConfigTypes()}
+	return in
 }
 
-// TestCommittedSchemaIsCurrent fails when the committed schema files differ
-// from what the Go types generate; run `make generate`.
+// realInput reads the source package of ruralz/v1alpha1. What a test finds
+// in it holds for ruralz/v1beta1 too, whose types are the same
+// (TestVersionsAgree).
+func realInput(t *testing.T) input {
+	t.Helper()
+	return versionInput(t, v1alpha1Version())
+}
+
+// fixtureInput is the input of fixture kinds, whose fields use the scalar
+// types of ruralz/v1alpha1.
+func fixtureInput(info sourceInfo, resources ...reflect.Type) input {
+	v := v1alpha1Version()
+	v.resources, v.configs = resources, nil
+	return input{version: v, source: info}
+}
+
+// TestCommittedSchemaIsCurrent fails when the committed schema files of a
+// version differ from what its Go types generate; run `make generate`.
 func TestCommittedSchemaIsCurrent(t *testing.T) {
-	in := realInput(t)
-	for v, name := range outputs() {
-		got, err := generate(in, v)
-		if err != nil {
-			t.Fatalf("%s: %v", v, err)
-		}
-		want, err := os.ReadFile(filepath.Join(schemaDir, name)) //nolint:gosec // Test reads the committed schema files.
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Errorf("%s is stale; run `make generate`", name)
+	for _, ver := range versions() {
+		in := versionInput(t, ver)
+		for v, name := range outputs() {
+			got, err := generate(in, v)
+			if err != nil {
+				t.Fatalf("%s: %s: %v", ver.apiVersion, v, err)
+			}
+			want, err := os.ReadFile(filepath.Join(viewDir(ver), name)) //nolint:gosec // Test reads the committed schema files.
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Errorf("%s of %s is stale; run `make generate`", name, ver.apiVersion)
+			}
 		}
 	}
 }
@@ -187,7 +208,7 @@ func TestKeywords(t *testing.T) {
 		t.Error("auth.jwt config must be open until its feature fields are registered")
 	}
 	// Every Policy type selects a config, and type plugin requires
-	// plugin: one requiredIf rule beside the 24 config dispatches.
+	// plugin: one requiredIf rule beside the 26 config dispatches.
 	n, requiredIf := 0, 0
 	for _, rule := range dig(t, s, "$defs", "PolicySpec", "allOf").([]any) {
 		if _, ok := dig(t, rule, "then").(map[string]any)["properties"]; ok {
@@ -203,8 +224,8 @@ func TestKeywords(t *testing.T) {
 		}
 		requiredIf++
 	}
-	if n != 24 || requiredIf != 1 {
-		t.Errorf("PolicySpec dispatches %d types and has %d requiredIf rules, want 24 and 1", n, requiredIf)
+	if n != 26 || requiredIf != 1 {
+		t.Errorf("PolicySpec dispatches %d types and has %d requiredIf rules, want 26 and 1", n, requiredIf)
 	}
 }
 
@@ -216,7 +237,7 @@ func TestFieldMinProperties(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, v := range []view{authoring, rendered} {
-		out, err := generate(input{source: info, resources: []reflect.Type{reflect.TypeFor[MapMinProperties]()}}, v)
+		out, err := generate(fixtureInput(info, reflect.TypeFor[MapMinProperties]()), v)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -327,12 +348,12 @@ func TestRuleViolations(t *testing.T) {
 		{reflect.TypeFor[NegMinProperties](), "want a non-negative integer"},
 	}
 	for _, c := range cases {
-		_, err := generate(input{source: info, resources: []reflect.Type{c.typ}}, rendered)
+		_, err := generate(fixtureInput(info, c.typ), rendered)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.typ.Name(), err, c.want)
 		}
 	}
-	if _, err := generate(input{source: info, resources: []reflect.Type{reflect.TypeFor[Good]()}}, authoring); err != nil {
+	if _, err := generate(fixtureInput(info, reflect.TypeFor[Good]()), authoring); err != nil {
 		t.Errorf("Good: %v", err)
 	}
 }

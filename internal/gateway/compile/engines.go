@@ -36,7 +36,8 @@ var ErrArtifactsUnavailable = fmt.Errorf("%w: a policy artifact's registry did n
 
 // Retainer is implemented by the PolicyArtifacts that cache: after an
 // activation, the Compiled snapshot keeps the entries of the policy
-// artifacts its Revision names and drops the rest.
+// artifacts, the Plugin images and the pinned content its Revision names, a
+// pinned file by its digest, and drops the rest.
 type Retainer interface {
 	Retain(ctx context.Context, refs []string)
 }
@@ -50,7 +51,7 @@ type Retainer interface {
 // engine, inline from stage J or fetched, in canonical order of their
 // Policies (RZ-CFG-046). It fills b.engines for the Filters and returns
 // the findings; ErrArtifactsUnavailable joins them when every one is a
-// registry that did not answer. The error is otherwise ctx's.
+// registry that did not answer. The error is otherwise ctx's or a fault's.
 func (b *build) policyEngines(ctx context.Context) (diag.List, error) {
 	var names []string
 	seen := map[string]bool{}

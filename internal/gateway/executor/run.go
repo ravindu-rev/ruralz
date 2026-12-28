@@ -29,24 +29,27 @@ const (
 	// response that is not an Upstream failure, such as 413 RZ-RT-003 or
 	// 504 RZ-RT-007. transform.response, auth.jwt-sign, cache and
 	// ai.semantic-cache do not run on it, unless a request Phase's
-	// short-circuit is a response the Response Cache serves
-	// (filter.Response.Cached), on which every onResponse Policy runs.
+	// short-circuit is a response the Response Cache or the Semantic Cache
+	// serves (filter.Response.Cached), on which every onResponse Policy runs.
 	ResponseGenerated
 	// ResponseUpstreamError is Node-generated after the Upstream leg failed
-	// (an RZ-UP code, the breaker included). transform.response,
-	// auth.jwt-sign and ai.semantic-cache do not run on it; cache does, so
-	// stale-if-error can replace it.
+	// (an RZ-UP code, the breaker included), or where no provider of a model
+	// answers (RZ-AI-004, 005 and 013). transform.response, auth.jwt-sign and
+	// ai.semantic-cache do not run on it; cache does, so stale-if-error can
+	// replace it.
 	ResponseUpstreamError
 )
 
 // Run is one request's Filter Chain execution over its client
 // RequestState. It is used by the request goroutine only, except BeginLeg,
-// which concurrent legs may call. Run implements snapshot.LegHooks, so the
+// which concurrent legs may call, and the Chains Chunks returns, which the
+// goroutines of a stream call. Run implements snapshot.LegHooks, so the
 // handler passes it as snapshot.Outbound.Hooks.
 //
 // The handler calls Request for onRequestHeaders, onRequestBody and
-// onRoute, BeginLeg through the Forwarder, Response for onResponse, Log
-// for onLog and Finish, and Release after every leg has ended.
+// onRoute, BeginLeg through the Forwarder, Response for onResponse, Chunks
+// for the onChunk Policies of a stream, Log for onLog and Finish once every
+// stream is closed, and Release after every leg has ended.
 type Run struct {
 	cursor
 
@@ -54,13 +57,18 @@ type Run struct {
 	legs  map[string]*snapshot.LegChain
 	store statestore.Store
 	// generated is set once a request Phase produced the response; served
-	// instead when that response is one the Response Cache serves
-	// (filter.Response.Cached), which is no generated response.
+	// instead when that response is one the Response Cache or the Semantic
+	// Cache serves (filter.Response.Cached), which is no generated response.
 	generated, served bool
 	logged            bool
 
 	// legMu serializes RequestState.Leg for concurrent legs.
 	legMu sync.Mutex
+	// chunkMu serializes the onChunk calls of the request's streams, and
+	// with them the end of a leg whose Policies they call. early is the Chain of
+	// a stream that was open before the leg.
+	chunkMu sync.Mutex
+	early   *chunks
 
 	// Consumptive batching scratch (reused through the pool).
 	members []member
@@ -104,7 +112,7 @@ func (e *Executor) BeginLegs(rs snapshot.RequestState, legs map[string]*snapshot
 func (r *Run) Release() {
 	e := r.e
 	r.reset()
-	r.chain, r.legs, r.store = nil, nil, nil
+	r.chain, r.legs, r.store, r.early = nil, nil, nil, nil
 	r.generated, r.served, r.logged = false, false, false
 	r.noBudget = statestore.RequestBudget{}
 	if e != nil {
@@ -118,11 +126,11 @@ func (r *Run) Release() {
 // sentinel, or Security rule 1), after which the handler goes to
 // onResponse; nil lets the request continue.
 //
-// In onRequestHeaders, a run of consecutive Consumptive Policies is
-// batched into shared State Store round trips (pack 8.7 rule 3), and once
-// the auth-class Policies are past, a chain whose every auth-class Policy
-// was skipped by spec.when fails with 401 RZ-AUTH-001 carrying each auth
-// Policy's challenge (Security rule 1).
+// A run of consecutive Consumptive Policies whose first Phase this is, is
+// batched into shared State Store round trips (pack 8.7 rule 3). In
+// onRequestHeaders, once the auth-class Policies are past, a chain whose
+// every auth-class Policy was skipped by spec.when fails with 401
+// RZ-AUTH-001 carrying each auth Policy's challenge (Security rule 1).
 func (r *Run) Request(ctx context.Context, ph phase.Phase) *filter.Response {
 	if r.chain == nil || !ph.CanShortCircuit() || !ph.ClientLeg() {
 		return nil
@@ -140,12 +148,12 @@ func (r *Run) Request(ctx context.Context, ph phase.Phase) *filter.Response {
 				return r.shortCircuit(resp)
 			}
 		}
-		if ph == phase.OnRequestHeaders && p.Consumptive != nil {
+		if batched(p, ph) {
 			j := i + 1
-			for j < len(list) && list[j].Consumptive != nil {
+			for j < len(list) && batched(list[j], ph) {
 				j++
 			}
-			if resp := r.batch(ctx, list[i:j]); resp != nil {
+			if resp := r.batch(ctx, ph, list[i:j]); resp != nil {
 				return r.shortCircuit(resp)
 			}
 			i = j
@@ -169,7 +177,7 @@ func (r *Run) Request(ctx context.Context, ph phase.Phase) *filter.Response {
 }
 
 // shortCircuit marks the response generated, or served when the Response
-// Cache serves it (Cached), and returns it.
+// Cache or the Semantic Cache serves it (Cached), and returns it.
 func (r *Run) shortCircuit(resp *filter.Response) *filter.Response {
 	if resp != nil && resp.Cached {
 		r.served = true
@@ -220,13 +228,15 @@ func (r *Run) authRule() *filter.Response {
 // response kind describes. First, for an Upstream response or failure, a
 // Policy implementing filter.Substituter (the Response Cache) may serve a
 // stored response in its place, passed to Exchange.ReplaceResponse. A
-// response the Response Cache serves, a request Phase's Cached
-// short-circuit or such a substitute, runs every Policy, as an Upstream
-// response does. A closed failure replaces an Upstream or served response
+// response a cache serves, a request Phase's Cached short-circuit or such a
+// substitute, runs every Policy, as an Upstream response does. A closed
+// failure replaces an Upstream or served response
 // with 502 (RZ-RT-012 or the Filter's code), passed to
 // Exchange.ReplaceResponse, and the remaining Policies run on that
-// generated response; a failure on a response that is already generated is
-// counted and never replaces it again. It returns the replacement, or nil.
+// generated response, as they do on one that a Policy has decided to put in
+// the place of the response itself; a failure on a response that is already
+// generated is counted and never replaces it again. It returns the
+// replacement of a failure or a substitute, or nil.
 func (r *Run) Response(ctx context.Context, kind ResponseKind) *filter.Response {
 	if r.chain == nil {
 		return nil
@@ -252,12 +262,23 @@ func (r *Run) Response(ctx context.Context, kind ResponseKind) *filter.Response 
 		if !run {
 			continue
 		}
-		if v, resp := r.invoke(ctx, p, phase.OnResponse, gen, whenErr); v == replace {
+		v, resp := r.invoke(ctx, p, phase.OnResponse, gen, whenErr)
+		if v == replace {
 			r.x.ReplaceResponse(resp)
-			out, gen, upstreamErr = resp, true, false
+			out = resp
+		}
+		if v == replace || !gen && replaced(r.x) {
+			gen, upstreamErr = true, false
 		}
 	}
 	return out
+}
+
+// replaced reports whether the response of x is generated by now, as one is
+// that a Policy has put there (Exchange.ReplaceResponse).
+func replaced(x filter.Exchange) bool {
+	m := x.Message()
+	return m != nil && m.Generated()
 }
 
 // substitute offers the response to every onResponse Policy of list that
@@ -296,26 +317,6 @@ func excluded(t v1alpha1.PolicyType, upstreamErr bool) bool {
 	default:
 		return false
 	}
-}
-
-// Chunk runs the client onChunk subscribers for one chunk (M3 sources; the
-// executor accepts subscribers and never calls the State Store from it).
-// It reports whether the stream must end: a closed failure or an SPI
-// sentinel after commit (FP 4).
-func (r *Run) Chunk(ctx context.Context) (end bool) {
-	if r.chain == nil {
-		return false
-	}
-	for _, p := range r.chain.Client[phase.OnChunk] {
-		run, whenErr := r.admit(ctx, p, phase.OnChunk)
-		if !run {
-			continue
-		}
-		if v, _ := r.invoke(ctx, p, phase.OnChunk, true, whenErr); v == respond {
-			return true
-		}
-	}
-	return false
 }
 
 // Log runs onLog in request order, read-only (failures reach telemetry

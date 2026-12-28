@@ -82,6 +82,18 @@
 // usable for parameter ("proto=https", ","). Operators of such proxies
 // must make them remove or overwrite a client's Forwarded field.
 //
+// # Where a client sent its request
+//
+// Behind a trusted peer, the scheme and the authority with which the Node gets a
+// request are not always those that the client addressed: a load balancer ends the TLS
+// session, or rewrites Host. [Target] returns the client's. They are the proto and host
+// parameters of the Forwarded element that gave Resolve the address of the client, which
+// the proxy wrote that got the request from it. What that element does not say, or a
+// request without one, is in X-Forwarded-Proto and X-Forwarded-Host, of which the
+// leftmost value counts, since a proxy adds its own on the right. ws and wss, which some
+// proxies write for a WebSocket handshake, stand for http and https, and any other
+// scheme says nothing. A request of an untrusted peer was sent where the Node got it.
+//
 // # Forwarding headers toward Upstreams
 //
 // [Rewrite] (and [Trusted.Rewrite]) builds the forwarding fields of an

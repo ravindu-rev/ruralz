@@ -11,9 +11,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
-	"syscall"
 
-	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reuseport"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -73,10 +71,11 @@ func BindAdminPort(ctx context.Context, o AdminPortOptions) (*AdminPort, error) 
 	if p.log == nil {
 		p.log = slog.New(slog.DiscardHandler)
 	}
+	what := "admin port " + strconv.Itoa(o.Port)
 	addr := net.JoinHostPort(o.Host, strconv.Itoa(o.Port))
 	if o.Steer && o.Port != 0 {
 		if err := reuseport.Probe(ctx, addr); err != nil {
-			return nil, bindError(ctx, o.Port, fmt.Errorf("probe bind: %w", err))
+			return nil, bindError(ctx, what, fmt.Errorf("probe bind: %w", err))
 		}
 	}
 	sock, err := reuseport.Bind(ctx, addr)
@@ -84,7 +83,7 @@ func BindAdminPort(ctx context.Context, o AdminPortOptions) (*AdminPort, error) 
 	case errors.Is(err, errors.ErrUnsupported):
 		tcp, lerr := reuseport.Listen(ctx, addr)
 		if lerr != nil {
-			return nil, bindError(ctx, o.Port, lerr)
+			return nil, bindError(ctx, what, lerr)
 		}
 		p.tcp, p.local = tcp, tcp.Addr()
 		p.group.Add(tcp)
@@ -92,14 +91,14 @@ func BindAdminPort(ctx context.Context, o AdminPortOptions) (*AdminPort, error) 
 			p.pinLocked()
 		}
 	case err != nil:
-		return nil, bindError(ctx, o.Port, err)
+		return nil, bindError(ctx, what, err)
 	default:
 		p.sock, p.local = sock, sock.Addr()
 	}
 	if o.Steer {
 		if _, err := p.Listen(); err != nil {
 			p.StopAccepting()
-			return nil, bindError(ctx, o.Port, err)
+			return nil, bindError(ctx, what, err)
 		}
 	}
 	return p, nil
@@ -112,7 +111,7 @@ func BindAdminPort(ctx context.Context, o AdminPortOptions) (*AdminPort, error) 
 // per address, as every client listener does
 // (docs/architecture/03-data-plane.md "Listeners and protocols"). On port
 // 0 every host after the first binds the port the first one got, binding
-// again on another free port when a later host finds it taken. Each
+// again on another free port when a later host cannot bind it. Each
 // AdminPort keeps its own reuseport group, since the kernel groups sockets
 // by address: the handover pins and steers each. On error none stays
 // bound.
@@ -126,8 +125,7 @@ func BindAdminPorts(ctx context.Context, hosts []string, o AdminPortOptions) ([]
 		if err == nil {
 			return ports, nil
 		}
-		retry := o.Port == 0 && len(hosts) > 1 && attempt < freePortAttempts && errors.Is(err, syscall.EADDRINUSE) && ctx.Err() == nil
-		if !retry {
+		if o.Port != 0 || attempt == freePortAttempts || ctx.Err() != nil {
 			return nil, err
 		}
 	}
@@ -153,14 +151,6 @@ func bindAdminHosts(ctx context.Context, hosts []string, o AdminPortOptions) ([]
 		}
 	}
 	return out, nil
-}
-
-// bindError returns ctx's error when ctx ended, else err as RZ-CFG-039.
-func bindError(ctx context.Context, port int, err error) error {
-	if cerr := ctx.Err(); cerr != nil {
-		return cerr
-	}
-	return errcode.Wrap(codeBind, fmt.Errorf("admin port %d: %w", port, err))
 }
 
 // Addr returns the bound address, with the port the kernel chose for

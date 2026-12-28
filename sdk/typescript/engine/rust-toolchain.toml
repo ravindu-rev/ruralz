@@ -1,0 +1,8 @@
+# Copyright 2026 Revington
+# SPDX-License-Identifier: Apache-2.0
+
+[toolchain]
+channel = "1.100.1"
+targets = ["wasm32-unknown-unknown"]
+components = ["clippy", "rustfmt"]
+profile = "minimal"

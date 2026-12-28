@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // oneOfConsts returns a oneOf of k const branches, the usual enum shape
@@ -223,6 +224,29 @@ func scanBody(t testing.TB, s *Schema, body string) (any, *bodyScan) {
 		t.Fatalf("body has a number out of range")
 	}
 	return v, scan
+}
+
+// TestUnknownTypeIsNotCounted checks that the scan knows every type of the data model and
+// panics for another one, of which it cannot say what validation takes.
+func TestUnknownTypeIsNotCounted(t *testing.T) {
+	s := mustCompile(t, `{"type":["object","array"]}`)
+	scan := func(v any) (caught any) {
+		defer func() { caught = recover() }()
+		b := bodyScan{ws: &s.work, numbers: s.numbers, workLimit: maxWorkLimit}
+		b.scan(v)
+		return nil
+	}
+	known := []any{nil, true, "a", json.Number("1.5"), 1, 1.5, []any{}, map[string]any{"a": map[string]any{}}}
+	if caught := scan(known); caught != nil {
+		t.Errorf("the scan of %v panics: %v", known, caught)
+	}
+	for _, v := range []any{[]byte("a"), []string{"a"}, map[string]string{"a": "b"}, json.RawMessage("1"), new(string)} {
+		for _, within := range []any{v, []any{v}, map[string]any{"a": v}} {
+			if scan(within) == nil {
+				t.Errorf("the scan takes a %T in %T for a decoded value", v, within)
+			}
+		}
+	}
 }
 
 // TestWorkingSetCoversPeak covers the working-set bound (proposed) of
@@ -610,18 +634,15 @@ func TestHandleBoundsMatchedItems(t *testing.T) {
 	}
 }
 
-// peakExchange records the largest reservation.
-type peakExchange struct {
-	*filtertest.Exchange
-	peak int64
-}
-
-func (x *peakExchange) Reserve(n int64) error {
-	if err := x.Exchange.Reserve(n); err != nil {
-		return err
+// decoding returns the most that decoding body reserves, and how often it
+// asks for more.
+func decoding(t testing.TB, f *Filter, body string) (peak int64, calls int) {
+	t.Helper()
+	b := &allocs.Ledger{}
+	if _, _, err := f.decode([]byte(body), b); err != nil {
+		t.Fatal(err)
 	}
-	x.peak = max(x.peak, x.Budget.Reserved)
-	return nil
+	return b.Peak, b.Calls
 }
 
 // TestHandleBoundsValidationMemory is the regression test of the
@@ -640,16 +661,16 @@ func TestHandleBoundsValidationMemory(t *testing.T) {
 	big := []byte(denseArray(1_000_000, `"x"`, 0))
 	f := buildFilter(t, schema, 0)
 	var r filter.Result
-	allocs := func(run func()) float64 {
+	allocated := func(run func()) float64 {
 		runtime.GC()
 		runtime.ReadMemStats(&before)
 		run()
 		runtime.ReadMemStats(&after)
 		return float64(after.TotalAlloc - before.TotalAlloc)
 	}
-	decoded := allocs(func() { _, _, _ = f.decode(big) })
+	decoded := allocated(func() { _, _, _ = f.decode(big, nil) })
 	x, _ := exchange("application/json", big)
-	handled := allocs(func() { r = f.Handle(t.Context(), phase.OnRequestBody, x) })
+	handled := allocated(func() { r = f.Handle(t.Context(), phase.OnRequestBody, x) })
 	if r.Outcome != filter.CannotDecide || !errors.Is(r.Err, errWorkingSetTooLarge) || !errors.Is(r.Err, filter.ErrTooLarge) {
 		t.Fatalf("Handle = %+v, want CannotDecide with the working-set ErrTooLarge", r)
 	}
@@ -961,7 +982,7 @@ func TestHandleWalkMemory(t *testing.T) {
 }
 
 // TestHandleLocationPass covers the two passes (proposed): a valid body
-// runs the decision pass only, reserving its working set with the decoded
+// runs the decision pass only, reserving its working set beside the decoded
 // values; a failing body gets the location of the failing keyword when the
 // location pass fits the working-set limit, its work the work limit with
 // the first pass's, and its reservation the budget, and otherwise
@@ -985,20 +1006,17 @@ func TestHandleLocationPass(t *testing.T) {
 		}
 		return r
 	}
-	_, scan := scanBody(t, f.schema, small)
-	_, cost, err := f.decode([]byte(small))
-	if err != nil {
-		t.Fatal(err)
+	// The values are reserved while they are decoded, and then the passes.
+	_, values := decoding(t, f, small)
+	_, want := reservations(t, f, small)
+	if r := run(f, small, 0); r.Outcome != filter.Continue || len(reserves) != values+1 || reserves[values] != want {
+		t.Errorf("valid body: %+v, reserved %v, want Continue reserving %d once for the pass", r, reserves, want)
 	}
-	want := cost + scan.extra + scan.decideMemory()
-	if r := run(f, small, 0); r.Outcome != filter.Continue || len(reserves) != 1 || reserves[0] != want {
-		t.Errorf("valid body: %+v, reserved %v, want Continue reserving %d once", r, reserves, want)
-	}
-	if got := detailOf(t, run(f, failing, 0)); got != DetailMismatch+" at /$defs/item/properties/qty/minimum" || len(reserves) != 2 {
-		t.Errorf("failing body: %q, reserved %v, want the location after two reservations", got, reserves)
+	if got := detailOf(t, run(f, failing, 0)); got != DetailMismatch+" at /$defs/item/properties/qty/minimum" || len(reserves) != values+2 {
+		t.Errorf("failing body: %q, reserved %v, want the location after a reservation for each pass", got, reserves)
 	}
 	// The location pass's reservation refused: the decision stands.
-	if got := detailOf(t, run(f, failing, 2)); got != DetailMismatch {
+	if got := detailOf(t, run(f, failing, values+2)); got != DetailMismatch {
 		t.Errorf("location reservation refused: %q, want DetailMismatch alone", got)
 	}
 	// The location pass over the working-set limit, or the two passes
@@ -1006,7 +1024,7 @@ func TestHandleLocationPass(t *testing.T) {
 	tight := buildFilter(t, recordsSchema, 0)
 	_, fs := scanBody(t, tight.schema, failing)
 	tight.limits.workingSet = fs.decideMemory()
-	if got := detailOf(t, run(tight, failing, 0)); got != DetailMismatch || len(reserves) != 1 {
+	if got := detailOf(t, run(tight, failing, 0)); got != DetailMismatch || len(reserves) != values+1 {
 		t.Errorf("location over the working-set limit: %q, reserved %v, want DetailMismatch alone", got, reserves)
 	}
 	tight = buildFilter(t, recordsSchema, 0)
@@ -1306,7 +1324,7 @@ func TestNumberCheckMemory(t *testing.T) {
 // whole while it validates (they are rounded up to their allocation size,
 // up to a quarter more past 32 KiB: the copy of a 100,000-byte string
 // takes 106,496 bytes, and the sorted names of an object of 50,000 members
-// 802,824):
+// 802,816):
 //
 //   - a string's copy (copyBytes), for every length to 256 KiB, past which
 //     whole pages round every length alike, and around every power of two
@@ -1349,7 +1367,7 @@ func TestCopySizes(t *testing.T) {
 	for n := 1; n <= 16<<10; {
 		got := pointerSlice(n, 16)
 		end := int(got / 16)
-		if got > 512 {
+		if got > 512 && got <= 32<<10 {
 			end = int((got - mallocHeaderBytes) / 16)
 		}
 		checkNames(n, end)

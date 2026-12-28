@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -46,7 +47,7 @@ type staticSource struct {
 	closed atomic.Int64
 }
 
-func (s *staticSource) Credentials(context.Context) (Credentials, error) {
+func (s *staticSource) Credentials(context.Context, emit.Excluder) (Credentials, error) {
 	s.calls.Add(1)
 	return s.creds, s.err
 }

@@ -1,0 +1,18 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - {name: http, protocol: http, port: 8080}
+    - name: https
+      protocol: https
+      port: 8443
+      tls:
+        certificates:
+          - name: api-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  policies:
+    - name: jwt
+    - name: gateway-guardrail

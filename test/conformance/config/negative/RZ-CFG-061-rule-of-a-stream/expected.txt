@@ -1,0 +1,1 @@
+ruralz.yaml:33:5 error RZ-CFG-061 Route/order-events spec.upstreams: the google.api.http rules that take the requests of the Route are those of methods that stream, such as "shop.orders.v1.OrderService.WatchOrder" (descriptors pinned in ruralz.yaml:21:7)

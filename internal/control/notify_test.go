@@ -113,6 +113,11 @@ func (m *manager) stopped() {
 	}
 }
 
+// tick moves the clock by half the watchdog interval. The timer of a tick bounds
+// no call only: it is armed until the next one, so the clock moves whatever is
+// under way.
+func (h *harness) tick() { h.clk.Fake.Advance(15 * time.Second) }
+
 // managed returns a first replica the manager m starts, with a 30-second
 // watchdog, not started yet.
 func (h *harness) managed(m *manager) *node {
@@ -169,7 +174,7 @@ func TestNotifyServiceManager(t *testing.T) {
 	if got := m.queued(); len(got) != 0 {
 		t.Fatalf("notifications %q on a clock that stands still, want none", got)
 	}
-	h.clk.Advance(15 * time.Second)
+	h.tick()
 	if s := m.next(); s != "WATCHDOG=1" {
 		t.Errorf("after half the watchdog interval = %q, want WATCHDOG=1", s)
 	}
@@ -261,12 +266,12 @@ func TestWatchdogHungStore(t *testing.T) {
 	}()
 	late := `"part":"Control Store"`
 	waitFor(t, "the Control Store to count as hung", func() bool {
-		h.clk.Advance(15 * time.Second)
+		h.tick()
 		return strings.Contains(n.out.String(), late)
 	})
 	m.queued()
-	h.clk.Advance(15 * time.Second)
-	h.clk.Advance(15 * time.Second)
+	h.tick()
+	h.tick()
 	if got := m.queued(); len(got) != 0 {
 		t.Errorf("notifications of a hung replica = %q, want none", got)
 	}
@@ -277,7 +282,7 @@ func TestWatchdogHungStore(t *testing.T) {
 		}
 	}
 	waitFor(t, "WATCHDOG=1 once the store answers", func() bool {
-		h.clk.Advance(15 * time.Second)
+		h.tick()
 		// The probes run on real time: leave them some before the next tick.
 		s, err := m.read(250 * time.Millisecond)
 		return err == nil && s == "WATCHDOG=1"

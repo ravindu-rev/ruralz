@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // epoch is the fake clock's start.
@@ -643,6 +645,44 @@ func TestBudgetRefusesCopy(t *testing.T) {
 			t.Errorf("counts %v, legs %d, budget %d; want dropped, none, 0", m.counts(), len(f.legs.list()), f.budget.Used())
 		}
 	})
+}
+
+// TestCopyReservesBothArrays: while a copy moves to a larger array, the smaller one is
+// reserved too, and where the budget has no room for both the copy still completes.
+func TestCopyReservesBothArrays(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	piece := bytes.Repeat([]byte("a"), body.Increment)
+	for _, tt := range []struct {
+		name        string
+		total, peak int64
+	}{
+		{"with room for both", 8 << 20, 1536 << 10},
+		// A quarter of the budget is the streams'.
+		{"with room for one", 1366 << 10, 1 << 20},
+	} {
+		g := &allocs.Gauge[emit.Stripe]{}
+		b := body.NewBudget(tt.total, g)
+		c := &bodyCopy{done: make(chan struct{}), refs: 1}
+		c.acct.Bind(b, body.Gate, 0)
+		g.Watch()
+		for i := range 32 {
+			if !c.write(piece) {
+				t.Fatalf("%s: the budget has no room for piece %d", tt.name, i+1)
+			}
+		}
+		if g.Peak != tt.peak {
+			t.Errorf("%s: %d KiB are reserved at most, want %d", tt.name, g.Peak>>10, tt.peak>>10)
+		}
+		if g.Heap.Over > 1<<10 {
+			t.Errorf("%s: the heap was %d bytes above what was reserved", tt.name, g.Heap.Over)
+		}
+		if c.end(true); len(c.bytes()) != 1<<20 {
+			t.Errorf("%s: the copy has %d bytes", tt.name, len(c.bytes()))
+		}
+		if c.release(); b.Used() != 0 {
+			t.Errorf("%s: %d bytes are reserved for no copy", tt.name, b.Used())
+		}
+	}
 }
 
 // TestPinRefused: a leg past the Drain deadline pins nothing and is

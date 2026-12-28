@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/testkit/pluginbuild"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // guestNames are the guests every PDK builds.
@@ -20,10 +21,13 @@ func guestNames() []string { return []string{"full", "headers", "scaffold"} }
 // rustTargets are the wasm32 targets the Rust PDK builds for.
 func rustTargets() []string { return []string{"wasm32-unknown-unknown", "wasm32v1-none"} }
 
+// typeScriptPDK is the TypeScript PDK of this checkout.
+func typeScriptPDK() string { return filepath.Join("..", "..", "..", "sdk", "typescript") }
+
 // flavor is one PDK build: a PDK on a target, with the guests it built
 // or why it could not build them.
 type flavor struct {
-	// Name is the subtest name: go, or rust/<target>.
+	// Name is the subtest name: go, rust/<target> or typescript.
 	Name string
 	// WASI reports a guest whose runtime imports WASI: a TinyGo one.
 	WASI   bool
@@ -48,8 +52,8 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// buildFlavors builds the Go PDK's guests and the Rust PDK's for each
-// target under dir.
+// buildFlavors builds the Go PDK's guests, the Rust PDK's for each target
+// and the TypeScript PDK's under dir.
 func buildFlavors(ctx context.Context, dir string) []*flavor {
 	out := []*flavor{buildGo(ctx, filepath.Join(dir, "go"))}
 	for _, t := range rustTargets() {
@@ -57,7 +61,19 @@ func buildFlavors(ctx context.Context, dir string) []*flavor {
 		f.guests, f.err = pluginbuild.Cargo(ctx, filepath.Join("testdata", "rust"), t, filepath.Join(dir, "rust"), guestNames()...)
 		out = append(out, f)
 	}
-	return out
+	return append(out, buildTypeScript(ctx, filepath.Join(dir, "typescript")))
+}
+
+// buildTypeScript builds the TypeScript PDK's guests, each with the
+// Capabilities it calls Host Functions of: a build leaves any other one out
+// of the module.
+func buildTypeScript(ctx context.Context, dir string) *flavor {
+	f := &flavor{Name: "typescript"}
+	f.guests, f.err = pluginbuild.TypeScript(ctx, typeScriptPDK(), filepath.Join("testdata", "typescript"), dir,
+		pluginbuild.TypeScriptGuest{Name: "full", Capabilities: allCapabilities()},
+		pluginbuild.TypeScriptGuest{Name: "headers", Capabilities: []v1alpha1.Capability{v1alpha1.CapabilityRequestHeadersRead}},
+		pluginbuild.TypeScriptGuest{Name: "scaffold"})
+	return f
 }
 
 // buildGo builds the Go PDK's guests with TinyGo.

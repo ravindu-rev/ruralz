@@ -87,7 +87,7 @@ func (p Plan) validate() error {
 
 // ParsePlan decodes a plan's content object.
 func ParsePlan(o controlstore.Object) (Plan, error) {
-	if o.Kind != controlstore.KindPlan || o.Format != PlanFormat {
+	if !o.Is(controlstore.KindPlan) || o.Kind == controlstore.KindPlan && o.Format != PlanFormat {
 		return Plan{}, fmt.Errorf("fleet: content %s is no %s plan", o.Digest(), PlanFormat)
 	}
 	var p Plan

@@ -1,0 +1,4 @@
+PHASE             LEG     POLICY      FROM     REASON
+onRequestHeaders  client  caller-key  Gateway  slot auth, inherited
+onRequestBody     client  answers     Route    slot semantic-cache
+onResponse        client  answers     Route    slot semantic-cache

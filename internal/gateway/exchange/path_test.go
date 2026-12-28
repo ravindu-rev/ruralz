@@ -10,13 +10,10 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
-	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
-	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Tests for the forwarded path (filter.Message.Path and SetPath, the
@@ -124,9 +121,8 @@ func TestResponseMessagesHaveNoPath(t *testing.T) {
 // TestLegResponseStreamsWithoutBodyNeed checks onUpstreamResponseBody for
 // a Policy that reads no body, such as a transform.response that edits
 // only headers: its activation leaves the response body unread and
-// response.body unset. A Policy whose spec.when reads response.body gets
-// the body gated for it, and once a Filter gated the body, the activation
-// decodes it.
+// response.body unset. Once a Filter gated the body, the activation decodes
+// it.
 func TestLegResponseStreamsWithoutBodyNeed(t *testing.T) {
 	f := newFixture(t)
 	x := f.begin(serverRequest(http.MethodGet, "/", "", nil))
@@ -152,25 +148,5 @@ func TestLegResponseStreamsWithoutBodyNeed(t *testing.T) {
 	}
 	if got := nativeOf(t, l.Exchange().Vars().Response.Body); !reflect.DeepEqual(numbersAsText(got), map[string]any{"n": "1"}) {
 		t.Errorf("response.body after the gate = %v", got)
-	}
-
-	// A spec.when that reads response.body gates the body itself.
-	when := celtest.Program(t, expr.Site{
-		Place: expr.PlacePolicyWhen, Scope: phase.ScopeUpstream, PolicyType: v1alpha1.PolicyTypeTransformResponse,
-		FirstPhase: phase.OnUpstreamResponseBody,
-	}, `response.body.n == 2`)
-	p := legPolicy()
-	p.When = when
-	l2 := x.Leg("orders", "")
-	defer l2.Release()
-	resp2, orig2 := upstreamResponse(http.StatusOK, `{"n":2}`)
-	defer func() { _ = resp2.Body.Close() }()
-	l2.SetLeg(&filter.Leg{Upstream: "orders", Attempt: 1, Response: resp2})
-	l2.Enter(p, phase.OnUpstreamResponseBody, nil)
-	if got := nativeOf(t, l2.Exchange().Vars().Response.Body); !reflect.DeepEqual(numbersAsText(got), map[string]any{"n": "2"}) {
-		t.Errorf("response.body for a when that reads it = %v", got)
-	}
-	if resp2.Body == orig2 {
-		t.Error("the body a when reads was not gated")
 	}
 }

@@ -376,7 +376,7 @@ func TestFlushedAndBridge(t *testing.T) {
 		if got := string(p.AppendLine(nil)); got != lines[i] {
 			t.Errorf("bridge line %d differs from stdout:\n%s\n%s", i, got, lines[i])
 		}
-		if p.Size() != int64(entryOverhead+len(p.e.arena)) || p.Size() <= entryOverhead {
+		if p.Size() != int64(entryOverhead+len(p.e.arena)) || len(p.e.arena) == 0 {
 			t.Errorf("record %d Size = %d", i, p.Size())
 		}
 	}

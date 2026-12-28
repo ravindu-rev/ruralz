@@ -1,0 +1,16 @@
+stream false
+frame 0
+	{
+	  "object": "list",
+	  "data": [
+	    {"object": "embedding", "index": 0, "embedding": [0.0023064255, -0.009327292, 1.5e-05]},
+	    {"object": "embedding", "index": 1, "embedding": "AAAAPwAAgL8="}
+	  ],
+	  "model": "text-embedding-4",
+	  "usage": {"prompt_tokens": 8, "total_tokens": 8}
+	}
+end
+content false, ended true, complete true, refused false
+stop none ""
+usage final: {Input:8 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}
+

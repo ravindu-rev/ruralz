@@ -1,0 +1,135 @@
+frame 0 response.created
+-1.0  other text instructions at response.instructions, echo
+	text "Answer in amber prose."
+-1.1  other text reasoning at response.reasoning, echo
+	name "effort"
+	text "low"
+	name "summary"
+	text "auto"
+-1.2  other text text at response.text, echo
+	name "format"
+	name "type"
+	text "text"
+-1.3  other text tool_choice at response.tool_choice, echo
+	text "auto"
+-1.4  other text tools at response.tools, echo
+	name "type"
+	text "web_search"
+	name "search_context_size"
+	text "low"
+	name "type"
+	text "code_interpreter"
+-1.5  other text truncation at response.truncation, echo
+	text "disabled"
+-1.6  other text metadata at response.metadata, echo
+	tag behind "resp_1" at response.id
+	tag behind "resp_0" at response.previous_response_id
+frame 1 response.in_progress
+	tag behind "resp_1" at response.id
+frame 2 response.output_item.added
+	tag behind "rs_1" at item.id
+frame 3 response.reasoning_summary_part.added
+0.512 assistant reasoning summary_text at part.text
+	text ""
+	output "", end true
+	tag behind "rs_1" at item_id
+frame 4 response.reasoning_summary_text.delta, commits
+0.512 assistant reasoning reasoning_summary_text at delta
+	text "Looking for the lamp"
+	output "Looking for the lamp", end false
+	tag behind "rs_1" at item_id
+frame 5 response.reasoning_summary_text.done
+0.512 assistant reasoning reasoning_summary_text at text, repeats
+	text "Looking for the lamp"
+	tag behind "rs_1" at item_id
+frame 6 response.reasoning_summary_part.done
+0.512 assistant reasoning summary_text at part.text, repeats
+	text "Looking for the lamp"
+	tag behind "rs_1" at item_id
+frame 7 response.output_item.done
+0.512 assistant reasoning summary_text at item.summary[0].text, repeats
+	text "Looking for the lamp"
+	tag behind "rs_1" at item.id
+frame 8 response.output_item.added
+0.1024 assistant tool call web_search_call at item.action
+	text "search"
+	text "amber lamp"
+	output "{\"type\":\"search\",\"query\":\"amber lamp\"}", end true
+	tag behind "ws_1" at item.id
+frame 9 response.web_search_call.in_progress
+	tag behind "ws_1" at item_id
+frame 10 response.web_search_call.searching
+	tag behind "ws_1" at item_id
+frame 11 response.web_search_call.completed
+	tag behind "ws_1" at item_id
+frame 12 response.output_item.done
+0.1024 assistant tool call web_search_call at item.action, repeats
+	text "search"
+	text "amber lamp"
+	text "amber lamp"
+	text "url"
+	text "https://example.com/lamps?kind=amber lamp"
+	tag behind "ws_1" at item.id
+frame 13 response.output_item.added
+	tag behind "msg_1" at item.id
+frame 14 response.content_part.added
+0.2048 assistant text output_text at part.text
+	text ""
+0.2049 assistant other text logprobs at part.logprobs, repeats
+	output "", end true
+	tag behind "msg_1" at item_id
+frame 15 response.output_text.delta, commits
+0.2048 assistant text output_text at delta
+	text "The amber"
+0.2049 assistant other text logprobs at logprobs, repeats
+	text "The amber"
+	output "The amber", end false
+	tag behind "msg_1" at item_id
+frame 16 response.output_text.delta, commits
+0.2048 assistant text output_text at delta
+	text " lamp is on"
+0.2049 assistant other text logprobs at logprobs, repeats
+	output " lamp is on", end false
+	tag behind "msg_1" at item_id
+frame 17 response.output_text.annotation.added
+-1.0  other text title at annotation.title
+	text "All lamps"
+-1.1  other text url at annotation.url
+	text "https://example.com/lamps"
+	tag behind "msg_1" at item_id
+frame 18 response.output_text.annotation.added
+-1.0  other text filename at annotation.filename
+	text "lamp list.csv"
+	tag behind "msg_1" at item_id
+frame 19 response.output_text.done
+0.2048 assistant text output_text at text, repeats
+	text "The amber lamp is on"
+0.2049 assistant other text logprobs at logprobs, repeats
+	tag behind "msg_1" at item_id
+frame 20 response.content_part.done
+0.2048 assistant text output_text at part.text, repeats
+	text "The amber lamp is on"
+0.2049 assistant other text logprobs at part.logprobs, repeats
+	tag behind "msg_1" at item_id
+frame 21 response.output_item.done
+0.2048 assistant text output_text at item.content[0].text, repeats
+	text "The amber lamp is on"
+0.2049 assistant other text logprobs at item.content[0].logprobs, repeats
+	tag behind "msg_1" at item.id
+frame 22 response.completed
+0.512 assistant reasoning summary_text at response.output[0].summary[0].text, repeats
+	text "Looking for the lamp"
+0.1024 assistant tool call web_search_call at response.output[1].action, repeats
+	text "search"
+	text "amber lamp"
+0.2048 assistant text output_text at response.output[2].content[0].text, repeats
+	text "The amber lamp is on"
+0.2049 assistant other text logprobs at response.output[2].content[0].logprobs, repeats
+	tag behind "resp_1" at response.id
+	tag behind "rs_1" at response.output[0].id
+	tag behind "ws_1" at response.output[1].id
+	tag behind "msg_1" at response.output[2].id
+	tag behind "resp_0" at response.previous_response_id
+content true, ended true, complete true, refused false
+stop end "completed"
+usage final: {Input:110 CacheRead:100 CacheWrite:60 ExtendedCacheWrite:30 Output:45 Reasoning:15 WebSearches:2 WebFetches:0}

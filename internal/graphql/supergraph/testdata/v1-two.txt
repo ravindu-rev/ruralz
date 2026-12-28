@@ -1,0 +1,89 @@
+# subgraph products at /graphql, line 18
+root Product: name price upc
+root Query: product topProducts
+key Product { upc }
+entities Product
+type Product {
+  name: String
+  price: Int
+  upc: String!
+}
+type Query {
+  product(upc: String!): Product
+  topProducts(first: Int = 5): [Product]
+}
+
+# subgraph reviews at /graphql, line 19
+root Product: reviews upc
+root Query: latestReviews
+root Subscription: reviewAdded
+child Review: author body product
+key Product { upc }
+entities Product
+type Product {
+  reviews(first: Int): [Review]
+  upc: String!
+}
+type Query {
+  latestReviews: [Review!]!
+}
+type Review {
+  author: String
+  body: String!
+  product: Product
+}
+type Subscription {
+  reviewAdded(upc: String!): Review
+}
+
+# definition
+schema {
+  query: Query
+  subscription: Subscription
+}
+type Product {
+  name: String
+  price: Int
+  reviews(first: Int): [Review]
+  upc: String!
+}
+type Query {
+  latestReviews: [Review!]!
+  product(upc: String!): Product
+  topProducts(first: Int = 5): [Product]
+}
+type Review {
+  author: String
+  body: String!
+  product: Product
+}
+type Subscription {
+  reviewAdded(upc: String!): Review
+}
+directive @inaccessible on OBJECT | ENUM_VALUE
+
+# clients
+schema {
+  query: Query
+  subscription: Subscription
+}
+type Product {
+  name: String
+  price: Int
+  reviews(first: Int): [Review]
+  upc: String!
+}
+type Query {
+  latestReviews: [Review!]!
+  product(upc: String!): Product
+  topProducts(first: Int = 5): [Product]
+}
+type Review {
+  author: String
+  body: String!
+  product: Product
+}
+type Subscription {
+  reviewAdded(upc: String!): Review
+}
+

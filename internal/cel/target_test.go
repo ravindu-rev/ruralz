@@ -150,9 +150,21 @@ func TestReferences(t *testing.T) {
 	}
 }
 
-// TestEvalValueNestedJSON checks AppendJSON on the Values EvalValue
-// returns: a string quoted, bytes as base64, other values as AppendBody
-// writes them, and a value without a JSON form refused.
+// putJSON returns what v writes as a value nested in a document.
+func putJSON(t *testing.T, v expr.Value) (string, error) {
+	t.Helper()
+	text, ok := v.(expr.Text)
+	if !ok {
+		t.Fatalf("%T is no expr.Text", v)
+	}
+	dst := make([]byte, 100)
+	n, err := text.PutJSON(dst, len(dst), nil)
+	return string(dst[:n]), err
+}
+
+// TestEvalValueNestedJSON checks PutJSON on the Values EvalValue returns: a
+// string quoted, bytes as base64, other values as AppendBody writes them, and a
+// value without a JSON form refused.
 func TestEvalValueNestedJSON(t *testing.T) {
 	c := newCompiler(t)
 	site := expr.Site{Place: expr.PlaceTransformRequestBody, Scope: phase.ScopeRoute}
@@ -177,13 +189,9 @@ func TestEvalValueNestedJSON(t *testing.T) {
 		if err != nil {
 			t.Fatalf("EvalValue(%q) = %v", tc.src, err)
 		}
-		nj, ok := v.(expr.NestedJSON)
-		if !ok {
-			t.Fatalf("EvalValue(%q) returned %T, which is no expr.NestedJSON", tc.src, v)
-		}
-		got, err := nj.AppendJSON([]byte("p:"))
-		if err != nil || string(got) != "p:"+tc.nested {
-			t.Errorf("AppendJSON of %s = %q, %v; want %q", tc.src, got, err, tc.nested)
+		got, err := putJSON(t, v)
+		if err != nil || got != tc.nested {
+			t.Errorf("PutJSON of %s = %q, %v; want %q", tc.src, got, err, tc.nested)
 		}
 		body, err := v.AppendBody(nil)
 		if err != nil || string(body) != tc.body {
@@ -195,12 +203,12 @@ func TestEvalValueNestedJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := v.(expr.NestedJSON).AppendJSON(nil); err == nil {
-		t.Error("AppendJSON of NaN succeeded")
+	if _, err := putJSON(t, v); err == nil {
+		t.Error("PutJSON of NaN succeeded")
 	}
 }
 
-// TestDecodedBodyNestedJSON checks AppendJSON on a decoded body view:
+// TestDecodedBodyNestedJSON checks PutJSON on a decoded body view:
 // numbers keep their literal text and a top-level string is quoted.
 func TestDecodedBodyNestedJSON(t *testing.T) {
 	c := newCompiler(t)
@@ -208,13 +216,13 @@ func TestDecodedBodyNestedJSON(t *testing.T) {
 		`{"total": 1.50E+02, "a": "x"}`: `{"a":"x","total":1.50E+02}`,
 		`"plain"`:                       `"plain"`,
 	} {
-		v, _, err := c.DecodeJSON([]byte(in), 0)
+		v, _, err := c.DecodeJSON([]byte(in), 0, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := v.(expr.NestedJSON).AppendJSON(nil)
-		if err != nil || string(got) != want {
-			t.Errorf("AppendJSON of decoded %s = %q, %v; want %q", in, got, err, want)
+		got, err := putJSON(t, v)
+		if err != nil || got != want {
+			t.Errorf("PutJSON of decoded %s = %q, %v; want %q", in, got, err, want)
 		}
 	}
 }

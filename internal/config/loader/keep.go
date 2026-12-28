@@ -40,16 +40,16 @@ type kept struct {
 }
 
 // keeper keeps the first max diagnostics of a run in the total order of
-// compareKept, however they are offered: workers add whole lists, and the
-// keeper sorts and drops the tail whenever it holds twice max. The result
-// is the same for every worker count and schedule. It is safe for
-// concurrent use.
+// compareKept, errors before warnings, however they are offered: workers add
+// whole lists, and the keeper sorts and drops the tail whenever it holds
+// twice max. The result is the same for every worker count and schedule. It
+// is safe for concurrent use.
 type keeper struct {
 	mu   sync.Mutex
 	max  int
 	list []kept
-	// seen counts every diagnostic offered and errs the errors among them.
-	seen, errs int
+	// errs counts every error offered.
+	errs int
 }
 
 // newKeeper returns a keeper for the cap maxDiagnostics: it keeps one more
@@ -77,7 +77,6 @@ func (k *keeper) add(s, i int, ds diag.List) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for j := range ds {
-		k.seen++
 		if ds[j].Severity != diag.SeverityWarning {
 			k.errs++
 		}
@@ -97,61 +96,51 @@ func (k *keeper) trim() {
 	}
 }
 
-// full reports whether more diagnostics than the cap were offered.
+// full reports whether more errors than the cap were offered, which stops
+// the load; no number of warnings does.
 func (k *keeper) full() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.seen >= k.max
-}
-
-// hasErrors reports whether an error was offered or the cap was passed,
-// which the result reports as an RZ-CFG-001 error.
-func (k *keeper) hasErrors() bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.errs > 0 || k.seen >= k.max
+	return k.errs >= k.max
 }
 
 // clone returns a keeper holding what k holds.
 func (k *keeper) clone() *keeper {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return &keeper{max: k.max, list: slices.Clone(k.list), seen: k.seen, errs: k.errs}
+	return &keeper{max: k.max, list: slices.Clone(k.list), errs: k.errs}
 }
 
-// merge offers everything o kept, keeping o's sort keys and counts.
+// merge offers everything o kept, keeping o's sort keys and count.
 func (k *keeper) merge(o *keeper) {
 	o.mu.Lock()
-	list, seen, errs := slices.Clone(o.list), o.seen, o.errs
+	list, errs := slices.Clone(o.list), o.errs
 	o.mu.Unlock()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.list = append(k.list, list...)
-	k.seen += seen
 	k.errs += errs
 	k.trim()
 }
 
-// result returns the kept diagnostics in diag.List.Sort order: all of them
-// below the cap, else the first max-1 and one RZ-CFG-001 "too many
-// diagnostics", exactly as a diag.Collector of the cap returns them.
+// result returns the kept diagnostics in diag.List.Sort order, cut to the cap
+// (diag.List.Cut).
 func (k *keeper) result() diag.List {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.trim()
-	c := diag.NewCollector(k.max - 1)
+	var out diag.List
 	for _, x := range k.list {
-		if !c.Add(x.d) {
-			break
-		}
+		out = append(out, x.d)
 	}
-	return c.List()
+	return out.Cut(k.max - 1)
 }
 
-// compareKept orders diagnostics as diag.List.Sort does, then by step,
-// item and position, which makes the order total.
+// compareKept orders errors before warnings, each as diag.List.Sort does,
+// then by step, item and position, which makes the order total.
 func compareKept(a, b kept) int {
 	return cmp.Or(
+		a.d.Severity.Compare(b.d.Severity),
 		cmp.Compare(a.d.Environment, b.d.Environment),
 		cmp.Compare(a.d.File, b.d.File),
 		cmp.Compare(a.d.Line, b.d.Line),

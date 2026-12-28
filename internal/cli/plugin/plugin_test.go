@@ -5,6 +5,7 @@ package plugin
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 )
@@ -50,6 +52,10 @@ func execute(t *testing.T, o Options, env []string, args ...string) result {
 	code := command.Execute(t.Context(), sio, "ruralz", Specs(o), args)
 	return result{code: code, stdout: out.String(), stderr: errb.String()}
 }
+
+// serving returns the Options of a build that serves every milestone up to a
+// release, whose commands take the PDK languages of those.
+func serving(release int) Options { return Options{Serves: milestone.Serving{Release: release}.Serves} }
 
 // compileTo returns a Compile hook that "builds" every project into bin.
 func compileTo(bin []byte) func(context.Context, command.IO, *Project) ([]byte, error) {
@@ -86,6 +92,13 @@ func writeProject(t *testing.T, body string, cases map[string]string) string {
 	if err := os.WriteFile(filepath.Join(dir, ProjectFile), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeCases(t, dir, cases)
+	return dir
+}
+
+// writeCases writes the case files of the project in dir.
+func writeCases(t *testing.T, dir string, cases map[string]string) {
+	t.Helper()
 	for name, c := range cases {
 		p := filepath.Join(dir, "tests", name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
@@ -95,7 +108,6 @@ func writeProject(t *testing.T, body string, cases map[string]string) string {
 			t.Fatal(err)
 		}
 	}
-	return dir
 }
 
 // project is a plugin.yaml of the Phases and Capabilities given.
@@ -105,8 +117,9 @@ func project(phases, caps string) string {
 
 // TestInit writes each language's scaffold, whose plugin.yaml loads and
 // whose PDK pin is this CLI's: go.mod and the checksums of go.sum for Go,
-// which build without go mod tidy, and an exact requirement for Rust, which
-// no newer crate satisfies.
+// which build without go mod tidy, and an exact requirement for Rust and
+// TypeScript, which no newer package satisfies, with the releases of esbuild
+// and TypeScript that the PDK is tested with.
 func TestInit(t *testing.T) {
 	const module = "github.com/ravindu-rev/ruralz/sdk/go "
 	for _, tc := range []struct {
@@ -115,10 +128,17 @@ func TestInit(t *testing.T) {
 		{language: "go", pin: "go.mod", pinned: "require " + module + GoPDKVersion + "\n"},
 		{language: "go", pin: "go.sum", pinned: module + GoPDKVersion + " " + goPDKSum + "\n" + module + GoPDKVersion + "/go.mod " + goPDKModSum + "\n"},
 		{language: "rust", pin: "Cargo.toml", pinned: `ruralz-pdk = { version = "=` + RustPDKVersion + `"`},
+		{language: "typescript", pin: "package.json", pinned: `"dependencies": {
+    "@ruralz/pdk": "` + TypeScriptPDKVersion + `"
+  },
+  "devDependencies": {
+    "esbuild": "` + esbuildVersion + `",
+    "typescript": "` + typescriptVersion + `"
+  }`},
 	} {
 		t.Run(tc.language+" "+tc.pin, func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			r := execute(t, Options{}, nil, "plugin", "init", "geo-block", "--language", tc.language)
+			r := execute(t, serving(3), nil, "plugin", "init", "geo-block", "--language", tc.language)
 			if r.code != command.ExitOK {
 				t.Fatalf("init = %d, stderr %q", r.code, r.stderr)
 			}
@@ -132,11 +152,11 @@ func TestInit(t *testing.T) {
 				t.Errorf("%s = %q, %v; want it to hold %q", tc.pin, pin, err, tc.pinned)
 			}
 			var errb bytes.Buffer
-			p, err := loadProject(t.Context(), command.NewIO(&bytes.Buffer{}, &errb, nil, fixedNow, "linux"), "geo-block")
+			p, err := serving(3).loadProject(t.Context(), command.NewIO(&bytes.Buffer{}, &errb, nil, fixedNow, "linux"), "geo-block")
 			if err != nil || p.Name != "geo-block" || p.Language != tc.language {
 				t.Fatalf("the scaffold's project = %+v, %v; stderr %q", p, err, errb.String())
 			}
-			if r := execute(t, Options{}, nil, "plugin", "init", "geo-block", "--language", tc.language); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "not empty") {
+			if r := execute(t, serving(3), nil, "plugin", "init", "geo-block", "--language", tc.language); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "not empty") {
 				t.Errorf("init into a written directory = %d %q, want 2", r.code, r.stderr)
 			}
 		})
@@ -144,23 +164,44 @@ func TestInit(t *testing.T) {
 }
 
 // TestInitRefuses: a NAME that is no RFC 1123 label, no --language, an
-// unknown one and one of a later milestone.
+// unknown one and one of a later release, whose --help names it too.
 func TestInitRefuses(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, tc := range []struct {
+		name string
+		o    Options
 		args []string
 		want string
 	}{
-		{args: []string{"Geo_Block", "--language", "go"}, want: "RFC 1123"},
-		{args: []string{"geo"}, want: "--language is required"},
-		{args: []string{"geo", "--language", "java"}, want: "rust or go"},
-		{args: []string{"geo", "--language", "typescript"}, want: "Planned (M3)"},
-		{args: []string{"geo", "--language", "csharp"}, want: "Planned (M4)"},
+		{name: "a name with an underscore", o: serving(2), args: []string{"Geo_Block", "--language", "go"}, want: "RFC 1123"},
+		{name: "no language", o: serving(2), args: []string{"geo"}, want: "--language is required: rust or go\n"},
+		{name: "no language, M3 served", o: serving(3), args: []string{"geo"}, want: "--language is required: rust, go or typescript\n"},
+		{name: "an unknown language", o: serving(2), args: []string{"geo", "--language", "java"}, want: "--language must be rust or go\n"},
+		{name: "an unknown language, M3 served", o: serving(3), args: []string{"geo", "--language", "java"}, want: "--language must be rust, go or typescript\n"},
+		{name: "typescript", o: serving(2), args: []string{"geo", "--language", "typescript"}, want: "--language typescript is Planned (M3) and not in this build\n"},
+		{name: "csharp", o: serving(3), args: []string{"geo", "--language", "csharp"}, want: "--language csharp is Planned (M4) and not in this build\n"},
 	} {
-		r := execute(t, Options{}, nil, append([]string{"plugin", "init"}, tc.args...)...)
-		if r.code != command.ExitNoResult || !strings.Contains(r.stderr, tc.want) {
-			t.Errorf("init %q = %d %q, want 2 naming %q", tc.args, r.code, r.stderr, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			r := execute(t, tc.o, nil, append([]string{"plugin", "init"}, tc.args...)...)
+			if r.code != command.ExitNoResult || !strings.Contains(r.stderr, tc.want) {
+				t.Errorf("init %q = %d %q, want 2 naming %q", tc.args, r.code, r.stderr, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		o     Options
+		usage string
+	}{
+		{"the help of M2", serving(2), "The PDK language: rust or go (typescript Planned (M3), csharp Planned (M4))\n"},
+		{"the help of M3", serving(3), "The PDK language: rust, go or typescript (csharp Planned (M4))\n"},
+		{"the help of M4", serving(4), "The PDK language: rust, go, typescript or csharp\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if r := execute(t, tc.o, nil, "plugin", "init", "--help"); r.code != command.ExitOK || !strings.Contains(r.stdout, tc.usage) {
+				t.Errorf("init --help = %d\n%s\nwant it to hold %q", r.code, r.stdout, tc.usage)
+			}
+		})
 	}
 }
 
@@ -180,9 +221,42 @@ func TestPDKVersionsMatchTheSDK(t *testing.T) {
 	if m := regexp.MustCompile(`(?m)^version = "([^"]+)"`).FindSubmatch(cargo); m == nil || string(m[1]) != RustPDKVersion {
 		t.Errorf("sdk/rust's version = %q, RustPDKVersion %s", m, RustPDKVersion)
 	}
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "sdk", "typescript", "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pkg struct {
+		Version         string
+		DevDependencies map[string]string
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil || pkg.Version != TypeScriptPDKVersion {
+		t.Errorf("sdk/typescript's version = %q (%v), TypeScriptPDKVersion %s", pkg.Version, err, TypeScriptPDKVersion)
+	}
+	if e, c := pkg.DevDependencies["esbuild"], pkg.DevDependencies["typescript"]; e != esbuildVersion || c != typescriptVersion {
+		t.Errorf("sdk/typescript is tested with esbuild %q and typescript %q, a scaffold pins %s and %s", e, c, esbuildVersion, typescriptVersion)
+	}
 	toolchain, err := os.ReadFile(filepath.Join("..", "..", "..", "sdk", "rust", "rust-toolchain.toml"))
 	if err != nil || !strings.Contains(string(toolchain), `channel = "`+rustToolchain+`"`) {
 		t.Errorf("sdk/rust/rust-toolchain.toml does not pin %s (%v)", rustToolchain, err)
+	}
+}
+
+// TestTypeScriptPDKIsPrivateUntilItIsServed holds the npm package to the
+// language: it is private, so that no release publishes it, exactly while a
+// release does not serve TypeScript
+// (docs/engineering/04-release-versioning-and-compatibility.md "Publishing
+// the PDKs").
+func TestTypeScriptPDKIsPrivateUntilItIsServed(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "sdk", "typescript", "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pkg struct{ Private bool }
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := (Options{Serves: milestone.Released().Serves}).serves(LanguageTypeScript); ok == pkg.Private {
+		t.Errorf("a release serves TypeScript: %t; sdk/typescript/package.json is private: %t", ok, pkg.Private)
 	}
 }
 
@@ -236,13 +310,18 @@ func TestPDKSumsMatchTheSDK(t *testing.T) {
 // position and exits 2.
 func TestProjectProblems(t *testing.T) {
 	for _, tc := range []struct {
-		name, body, want string
+		name string
+		// release is the milestone the build serves, M3 for 0.
+		release    int
+		body, want string
 	}{
 		{name: "an unknown field", body: project("[onRequestHeaders]", "[]") + "image: x\n", want: `7:1: unknown field "image"`},
 		{name: "another abi", body: strings.Replace(project("[onRequestHeaders]", "[]"), "ruralz.plugin.v1", "proxy-wasm", 1), want: "abi must be ruralz.plugin.v1"},
 		{name: "an unknown Phase", body: project("[onEverything]", "[]"), want: `"onEverything" is no Phase`},
 		{name: "a Capability listed twice", body: project("[onRequestHeaders]", "[log.write, log.write]"), want: "Capability log.write is listed twice"},
-		{name: "a language of a later milestone", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: typescript", 1), want: "language typescript is Planned (M3)"},
+		{name: "a language of a later release", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: csharp", 1), want: "3:11: language csharp is Planned (M4)"},
+		{name: "an unknown language", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: java", 1), want: "3:11: language must be rust, go or typescript\n"},
+		{name: "an unknown language, M2 served", release: 2, body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: java", 1), want: "3:11: language must be rust or go\n"},
 		{name: "a misplaced marker", body: project("[onRequestHeaders]", "[]") + "configSchema:\n  allOf:\n    - x-ruralz-secret: true\n", want: "configSchema:"},
 		{name: "a schema that does not compile", body: project("[onRequestHeaders]", "[]") + "configSchema:\n  type: 7\n", want: "configSchema"},
 		{name: "a negative timeout", body: project("[onRequestHeaders]", "[]") + "limits:\n  timeout: -5ms\n", want: "limits"},
@@ -250,7 +329,9 @@ func TestProjectProblems(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeProject(t, tc.body, nil)
-			r := execute(t, Options{Compile: compileTo(headerGuest())}, nil, "plugin", "build", dir)
+			o := serving(cmp.Or(tc.release, 3))
+			o.Compile = compileTo(headerGuest())
+			r := execute(t, o, nil, "plugin", "build", dir)
 			if r.code != command.ExitNoResult || !strings.Contains(r.stderr, filepath.Join(dir, ProjectFile)+":") || !strings.Contains(r.stderr, tc.want) {
 				t.Errorf("build = %d %q, want 2 naming %q at a position", r.code, r.stderr, tc.want)
 			}
@@ -304,10 +385,30 @@ func TestBuild(t *testing.T) {
 			t.Errorf("build = %d %q, want 1", r.code, r.stderr)
 		}
 	})
-	t.Run("a missing toolchain", func(t *testing.T) {
-		t.Setenv("PATH", t.TempDir())
-		if r := execute(t, Options{}, nil, "plugin", "build", dir); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "cargo is not on PATH") {
-			t.Errorf("build = %d %q, want 2", r.code, r.stderr)
+	for language, want := range map[string]string{
+		LanguageGo:         "tinygo is not on PATH: a Go Plugin builds with TinyGo",
+		LanguageRust:       "cargo is not on PATH: a Rust Plugin builds with cargo",
+		LanguageTypeScript: "node is not on PATH: a TypeScript Plugin builds with Node.js",
+	} {
+		t.Run("a missing "+language+" toolchain", func(t *testing.T) {
+			t.Setenv("PATH", t.TempDir())
+			dir := writeProject(t, strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: "+language, 1), nil)
+			for _, verb := range []string{"build", "test"} {
+				if verb == "test" {
+					writeCases(t, dir, map[string]string{"x.yaml": "format: ruralz.plugintest.v1\nname: x\ncases:\n  - name: y\n    phases: [onRequestHeaders]\n    expect: {result: continue}\n"})
+				}
+				if r := execute(t, serving(3), nil, "plugin", verb, dir); r.code != command.ExitNoResult || !strings.Contains(r.stderr, want) {
+					t.Errorf("%s = %d %q, want 2 naming %q", verb, r.code, r.stderr, want)
+				}
+			}
+		})
+	}
+	t.Run("a language of a later release", func(t *testing.T) {
+		older := serving(2)
+		older.Compile = compileTo(headerGuest())
+		dir := writeProject(t, strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: typescript", 1), nil)
+		if r := execute(t, older, nil, "plugin", "build", dir); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "language typescript is Planned (M3)") {
+			t.Errorf("build = %d %q, want 2 naming the milestone", r.code, r.stderr)
 		}
 	})
 }
@@ -375,6 +476,56 @@ cases:
 	})
 }
 
+// TestPluginTestGuestLog: when a Plugin does not activate, or the host fails
+// its call, the case lists what the guest logged about it, each line on the
+// case's own.
+func TestPluginTestGuestLog(t *testing.T) {
+	const (
+		failing = "format: ruralz.plugintest.v1\nname: x\ncases:\n  - name: y\n    phases: [onRequestHeaders]\n    expect: {result: continue}\n"
+		trapped = "format: ruralz.plugintest.v1\nname: x\ncases:\n  - name: y\n    phases: [onRequestHeaders]\n    expect: {result: cannotDecide, code: RZ-PLG-001}\n"
+	)
+	// guest logs a line that names where and traps in the Phase, or as it
+	// takes its config.
+	guest := func(where string) []byte {
+		g := ht.NewGuest("log")
+		trap := ht.Code(g.Call("log", ht.I32Const(3), g.Str(where+": boom\n    at line 3")), ht.Op(ht.OpDrop), ht.Op(ht.OpUnreachable))
+		if where == "configure" {
+			g.Configure(trap)
+			trap = ht.I32Const(0)
+		}
+		g.Phase("rz_on_request_headers", nil, trap)
+		return g.Encode()
+	}
+	for _, tc := range []struct {
+		name, where, cases string
+		code               int
+		want               []string
+	}{
+		{
+			name: "a trap as it takes its config", where: "configure", cases: failing, code: command.ExitNegative,
+			want: []string{"the Plugin does not activate: RZ-CFG-051", `; the guest logged "configure: boom\n    at line 3"` + "\n0/1 cases passed\n"},
+		},
+		{
+			name: "a trap in a Phase", where: "a Phase", cases: failing, code: command.ExitNegative,
+			want: []string{`: y: result cannotDecide, want continue; the guest logged "a Phase: boom\n    at line 3"` + "\n0/1 cases passed\n"},
+		},
+		{name: "a trap the case expects", where: "a Phase", cases: trapped, want: []string{": y\n1/1 cases passed\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeProject(t, project("[onRequestHeaders]", "[log.write]"), map[string]string{"x.yaml": tc.cases})
+			r := execute(t, Options{Compile: compileTo(guest(tc.where))}, nil, "plugin", "test", dir)
+			if r.code != tc.code {
+				t.Errorf("test = %d, want %d; stderr %q", r.code, tc.code, r.stderr)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(r.stdout, want) {
+					t.Errorf("test printed\n%s\nwant it to hold %q", r.stdout, want)
+				}
+			}
+		})
+	}
+}
+
 // TestPluginTestStateStore: a case's injected State Store failure, seeded
 // keys and latency reach the guest, and a latency past the Gateway's
 // default State Store timeout fails the call once that timeout passes on
@@ -416,8 +567,8 @@ cases:
 	}
 }
 
-// TestPDKVersionOfProjects reads the PDK version of a Go project's go.mod
-// and a Rust project's Cargo.lock.
+// TestPDKVersionOfProjects reads the PDK version of a Go project's go.mod,
+// a Rust project's Cargo.lock and a TypeScript project's packages.
 func TestPDKVersionOfProjects(t *testing.T) {
 	for _, tc := range []struct {
 		name, language, file, body, want string
@@ -425,10 +576,15 @@ func TestPDKVersionOfProjects(t *testing.T) {
 		{name: "a require line", language: LanguageGo, file: "go.mod", body: "module x\n\nrequire github.com/ravindu-rev/ruralz/sdk/go v1.2.3 // pinned\n", want: "v1.2.3"},
 		{name: "a require block", language: LanguageGo, file: "go.mod", body: "module x\n\nrequire (\n\texample.com/a v0.1.0\n\tgithub.com/ravindu-rev/ruralz/sdk/go v1.0.0\n)\n", want: "v1.0.0"},
 		{name: "Cargo.lock", language: LanguageRust, file: "Cargo.lock", body: "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"ruralz-pdk\"\nversion = \"1.0.0\"\n", want: "1.0.0"},
+		{name: "node_modules", language: LanguageTypeScript, file: "node_modules/@ruralz/pdk/package.json", body: `{"name": "@ruralz/pdk", "version": "1.4.0"}`, want: "1.4.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.body), 0o600); err != nil {
+			file := filepath.Join(dir, filepath.FromSlash(tc.file))
+			if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(tc.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			got, err := pdkVersion(&Project{Dir: dir, Language: tc.language})

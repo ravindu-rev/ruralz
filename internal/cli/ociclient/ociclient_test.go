@@ -14,6 +14,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
@@ -84,6 +85,9 @@ func TestFetchersSettings(t *testing.T) {
 			}
 			if pf, ok := fs.Plugins.(pluginFetcher); !ok || pf.f != f {
 				t.Errorf("Plugins = %#v, want the same fetcher", fs.Plugins)
+			}
+			if pf, ok := fs.Pinned.(pinnedFetcher); !ok || pf.f != f {
+				t.Errorf("Pinned = %#v, want the same fetcher", fs.Pinned)
 			}
 		})
 	}
@@ -215,5 +219,64 @@ func TestFetchPlugin(t *testing.T) {
 	_, err = f.Fetch(ctx, s.Host()+"/acme/none@sha256:"+strings.Repeat("a", 64))
 	if _, coded := errcode.CodeOf(err); err == nil || coded {
 		t.Errorf("a missing artifact: %v, want an uncoded registry answer", err)
+	}
+}
+
+// TestFetchPinned covers the online stage's fetch of a pinned image: the one
+// layer of a signed image whatever its types say; RZ-CFG-063 for an unsigned
+// one, another number of layers, a reference not pinned by digest and one
+// that does not parse; RZ-CFG-027 for bytes of another digest; no signature
+// asked for without a verifier (mode off); and no code for a registry that
+// does not answer.
+func TestFetchPinned(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	ctx := t.Context()
+	repo, err := signing.NewRepository(signing.Reference{Registry: s.Host(), Repository: "acme/schemas"}, signing.RegistryOptions{RootCAs: s.RootCAs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := signingtest.NewKey(t)
+	v, err := signing.NewSigstoreVerifier(policyOf(t, k, signing.ModeEnforce))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := pinnedFetcher{&fetcher{verifier: v, opts: signing.RegistryOptions{RootCAs: s.RootCAs()}}}
+	push := func(content string, sign *signingtest.Key) string {
+		return s.Host() + "/acme/schemas@" + pluginartifact.Push(ctx, t, repo, []byte(content), pluginartifact.Options{
+			Sign: sign, ArtifactType: "application/vnd.example.schema.v1", ConfigMediaType: signing.MediaTypeEmpty, LayerMediaType: "text/plain",
+		}).Digest.String()
+	}
+	signed, unsigned := push("type Query", k), push("type Mutation", nil)
+	if got, err := f.Fetch(ctx, signed); err != nil || string(got) != "type Query" {
+		t.Fatalf("Fetch = %q, %v", got, err)
+	}
+	two, err := signing.ArtifactManifest("application/vnd.example.schema.v1", Blob{MediaType: signing.MediaTypeEmpty, Content: []byte(signing.EmptyConfig)}.descriptor(),
+		[]signing.Descriptor{Blob{MediaType: "text/plain", Content: []byte("a")}.descriptor(), Blob{MediaType: "text/plain", Content: []byte("b")}.descriptor()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layers, err := repo.PushManifest(ctx, signing.MediaTypeImageManifest, two, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := push("written", k)
+	s.Tamper(revision.Sum([]byte("written")).String(), []byte("altered"))
+	for name, tt := range map[string]struct{ ref, code string }{
+		"unsigned":                  {unsigned, hub.CodePinnedContent},
+		"two layers":                {s.Host() + "/acme/schemas@" + layers.Digest.String(), hub.CodePinnedContent},
+		"not pinned":                {s.Host() + "/acme/schemas:latest", hub.CodePinnedContent},
+		"malformed":                 {"no registry", hub.CodePinnedContent},
+		"bytes of another digest":   {tampered, hub.CodePinnedDigest},
+		"an image it does not hold": {s.Host() + "/acme/none@sha256:" + strings.Repeat("a", 64), ""},
+	} {
+		if _, err := f.Fetch(ctx, tt.ref); err == nil {
+			t.Errorf("%s: the image served", name)
+		} else if code, _ := errcode.CodeOf(err); code != tt.code {
+			t.Errorf("%s: Fetch = %v, want code %q", name, err, tt.code)
+		}
+	}
+	f.f.verifier = nil
+	if got, err := f.Fetch(ctx, unsigned); err != nil || string(got) != "type Mutation" {
+		t.Errorf("an unsigned image without a verifier = %q, %v", got, err)
 	}
 }

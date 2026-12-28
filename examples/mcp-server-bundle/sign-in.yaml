@@ -1,0 +1,39 @@
+# How a client without a token finds the server that issues one: the 401 names a
+# document (RFC 9728), which any web server can hold.
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: sign-in}
+spec:
+  type: headers
+  when: response.status == 401
+  config:
+    response:                           # the scopes are those of all tools, as the 403 of a tool is a result
+      set:
+        - name: www-authenticate
+          valueExpression: >-
+            response.headers["www-authenticate"]
+            + ', resource_metadata="https://api.shop.example/.well-known/oauth-protected-resource/mcp"'
+            + ', scope="orders:read orders:write"'
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: shop-mcp-metadata
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {exact: /.well-known/oauth-protected-resource/mcp}
+    methods: [GET]
+  excludePolicies:
+    - name: caller-token
+  upstreams:
+    - name: static-files
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: static-files
+spec:
+  protocol: http
+  endpoints:
+    - address: "static.shop.svc:8080"

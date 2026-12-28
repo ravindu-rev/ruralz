@@ -126,10 +126,11 @@ func (e *Environments) Select(name string) (*Environment, diag.List) {
 
 // ReadEnvironments reads and checks an --environments file: each document
 // an Environment (a Cluster is skipped, any other kind is RZ-CFG-007),
-// validated with the rendered schema (RZ-CFG-005, RZ-CFG-006), unique by
-// name (RZ-CFG-008), with acyclic promotion.from chains (RZ-CFG-022). The
-// file has its own source budget of Limits.MaxSourceBytes. The error is
-// ErrSource for a file that cannot be read, or ctx's.
+// validated with the rendered schema of its apiVersion (RZ-CFG-005,
+// RZ-CFG-006) and read in the hub form, unique by name (RZ-CFG-008), with
+// acyclic promotion.from chains (RZ-CFG-022). The file has its own source
+// budget of Limits.MaxSourceBytes. The error is ErrSource for a file that
+// cannot be read, or ctx's.
 func (l *Loader) ReadEnvironments(ctx context.Context, src Source) (*Environments, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -179,6 +180,9 @@ func (l *Loader) ReadEnvironments(ctx context.Context, src Source) (*Environment
 	valid := make([]bool, len(envs))
 	err = l.parallel(ctx, len(envs), func(w *worker, i int) {
 		ds, _ := l.views.ValidateWith(envs[i], files, schemaview.Options{MaxDiagnostics: l.limits.MaxDiagnostics, Yield: w.yield})
+		if !ds.HasErrors() {
+			ds = append(ds, l.hubForm(envs[i], files)...)
+		}
 		keep.add(stepEnvironments, len(res[0].docs)+i, ds)
 		valid[i] = !ds.HasErrors()
 	})
@@ -250,8 +254,8 @@ func (l *Loader) environmentDocs(p parsed, files *tree.FileTable, keep *keeper, 
 	return envs, true
 }
 
-// environmentOf reads an Environment that passed the schema: its overlay,
-// variables and promotion source.
+// environmentOf reads an Environment in the hub form: its overlay, variables
+// and promotion source.
 func environmentOf(r *tree.Resource, files *tree.FileTable) *Environment {
 	env := &Environment{Name: r.ID.Name, Overlay: r.ID.Name, Location: files.Location(namePos(r)), Variables: subst.Map{}}
 	spec, _ := r.Root.Get("spec")

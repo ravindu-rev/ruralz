@@ -1,0 +1,59 @@
+{
+  "format": "ruralz.diff.v1",
+  "from": {
+    "revision": "rev-0266a2e123d6",
+    "digest": "sha256:0266a2e123d677e1dfbd482abf7aaadb38420a54d4d8e815524bba2ae1a00706"
+  },
+  "to": {
+    "revision": "rev-412d21f76358",
+    "bundle": "./pinned-files",
+    "digest": "sha256:412d21f76358c843575a57beb7854e746543461de1bd9837aeb9c9f2e4e7f7b3"
+  },
+  "environment": "prod",
+  "resources": [
+    {
+      "kind": "Policy",
+      "name": "graph-limits",
+      "change": "modified",
+      "source": "ruralz.yaml",
+      "impact": [
+        "security"
+      ],
+      "ops": [
+        {
+          "op": "replace",
+          "path": [
+            "spec",
+            "config",
+            "trustedDocuments",
+            "digest"
+          ],
+          "from": "sha256:4fa5810bdb677a888838d6f093e60f235c3cad3071163e5fced4f01f7b8f349d",
+          "to": "sha256:a54505150a2d3841e2d03491b90a0ab093a9c48c0a2c8deea7a1c35d89940535"
+        },
+        {
+          "op": "replace",
+          "path": [
+            "spec",
+            "config",
+            "trustedDocuments",
+            "file"
+          ],
+          "from": "raw/trusted.json",
+          "to": "raw/trusted-prod.json"
+        }
+      ]
+    }
+  ],
+  "effective": [],
+  "summary": {
+    "changed": 1,
+    "added": 0,
+    "removed": 0,
+    "modified": 1,
+    "routeChainsChanged": 0,
+    "impact": [
+      "security"
+    ]
+  }
+}

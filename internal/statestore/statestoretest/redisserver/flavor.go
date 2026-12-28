@@ -97,7 +97,8 @@ func (f Flavor) Kinds() []Kind {
 		out = append(out, Process, ProcessCluster, ProcessSentinel)
 	}
 	if f&FlavorContainer != 0 {
-		out = append(out, Redis8, Valkey9, Dragonfly, Redis8Cluster, Valkey9Cluster, Redis8Sentinel, Valkey9Sentinel)
+		out = append(out, Redis8, Valkey9, Valkey9Search, Dragonfly, Redis8Cluster, Valkey9Cluster, Valkey9SearchCluster,
+			Redis8Sentinel, Valkey9Sentinel, Valkey9SearchSentinel)
 	}
 	return out
 }
@@ -120,6 +121,9 @@ const (
 	Redis8 Kind = "redis-8"
 	// Valkey9 is ImageValkey9 through modules/valkey.
 	Valkey9 Kind = "valkey-9"
+	// Valkey9Search is ImageValkeySearch, Valkey with the valkey-search
+	// module, as a generic container.
+	Valkey9Search Kind = "valkey-9-search"
 	// Dragonfly is ImageDragonfly as a generic container.
 	Dragonfly Kind = "dragonfly"
 	// Redis8Cluster is a three-primary cluster of ImageRedis8 generic
@@ -128,12 +132,19 @@ const (
 	// Valkey9Cluster is a three-primary cluster of ImageValkey9 generic
 	// containers.
 	Valkey9Cluster Kind = "valkey-9-cluster"
+	// Valkey9SearchCluster is a three-primary cluster of ImageValkeySearch
+	// generic containers, whose modules do not know of one another.
+	Valkey9SearchCluster Kind = "valkey-9-search-cluster"
 	// Redis8Sentinel is a primary, its replica and a sentinel monitoring
 	// them as master set MasterSet, ImageRedis8 generic containers.
 	Redis8Sentinel Kind = "redis-8-sentinel"
 	// Valkey9Sentinel is a primary, its replica and a sentinel monitoring
 	// them as master set MasterSet, ImageValkey9 generic containers.
 	Valkey9Sentinel Kind = "valkey-9-sentinel"
+	// Valkey9SearchSentinel is a primary, its replica and a sentinel
+	// monitoring them as master set MasterSet, ImageValkeySearch generic
+	// containers.
+	Valkey9SearchSentinel Kind = "valkey-9-search-sentinel"
 )
 
 // MasterSet is the master set the sentinel kinds monitor: their URLs'
@@ -145,7 +156,8 @@ func (k Kind) Flavor() Flavor {
 	switch k {
 	case Process, ProcessCluster, ProcessSentinel:
 		return FlavorProcess
-	case Redis8, Valkey9, Dragonfly, Redis8Cluster, Valkey9Cluster, Redis8Sentinel, Valkey9Sentinel:
+	case Redis8, Valkey9, Valkey9Search, Dragonfly, Redis8Cluster, Valkey9Cluster, Valkey9SearchCluster,
+		Redis8Sentinel, Valkey9Sentinel, Valkey9SearchSentinel:
 		return FlavorContainer
 	default:
 		return FlavorNone
@@ -155,9 +167,9 @@ func (k Kind) Flavor() Flavor {
 // Topology returns the shape of k, as stateStore.topology names it.
 func (k Kind) Topology() statestore.Topology {
 	switch k {
-	case ProcessCluster, Redis8Cluster, Valkey9Cluster:
+	case ProcessCluster, Redis8Cluster, Valkey9Cluster, Valkey9SearchCluster:
 		return statestore.TopologyCluster
-	case ProcessSentinel, Redis8Sentinel, Valkey9Sentinel:
+	case ProcessSentinel, Redis8Sentinel, Valkey9Sentinel, Valkey9SearchSentinel:
 		return statestore.TopologySentinel
 	default:
 		return statestore.TopologyStandalone
@@ -167,10 +179,12 @@ func (k Kind) Topology() statestore.Topology {
 // server returns the server binary of a generic container of k:
 // valkey-server for the Valkey images, else redis-server.
 func (k Kind) server() string {
-	if k.Image() == ImageValkey9 {
+	switch k.Image() {
+	case ImageValkey9, ImageValkeySearch:
 		return "valkey-server"
+	default:
+		return "redis-server"
 	}
-	return "redis-server"
 }
 
 // Image returns the image k runs; "" for the process flavor.
@@ -180,6 +194,8 @@ func (k Kind) Image() string {
 		return ImageRedis8
 	case Valkey9, Valkey9Cluster, Valkey9Sentinel:
 		return ImageValkey9
+	case Valkey9Search, Valkey9SearchCluster, Valkey9SearchSentinel:
+		return ImageValkeySearch
 	case Dragonfly:
 		return ImageDragonfly
 	default:

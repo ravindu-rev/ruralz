@@ -26,10 +26,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
-// leaderLoop runs the leader's own work for each term this replica leads.
-// The leader series restart with a term and stop with it.
+// leaderLoop runs the leader's own work for each term this replica leads,
+// until ctx ends. The replica may lead then still: only a stop hands the
+// leadership over first, and a start that fails does not. The leader series
+// restart with a term and stop with it.
 func (r *replica) leaderLoop(ctx context.Context) {
-	for {
+	for ctx.Err() == nil {
 		lead, err := r.store.AwaitLeadership(ctx)
 		if err != nil {
 			return

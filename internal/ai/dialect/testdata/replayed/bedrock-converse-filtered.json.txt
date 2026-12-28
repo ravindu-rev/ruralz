@@ -1,0 +1,3 @@
+event messageStart {"role":"assistant"}
+event messageStop {"stopReason":"content_filtered"}
+event metadata {"metrics":{"latencyMs":300},"usage":{"inputTokens":33,"outputTokens":0,"totalTokens":33}}

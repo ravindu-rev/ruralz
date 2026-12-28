@@ -67,7 +67,7 @@ func Entries(specs []command.Spec) []Entry {
 	var out []Entry
 	nouns := map[string]bool{}
 	for _, s := range specs {
-		if s.IsNoun() || s.Planned != "" || s.Deprecated != "" || s.New == nil {
+		if s.IsNoun() || !s.Planned.IsZero() || s.Deprecated != "" || s.New == nil {
 			continue
 		}
 		if len(s.Path) == 2 {

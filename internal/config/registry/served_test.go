@@ -12,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -80,7 +81,7 @@ spec:
       protocol: https
       port: 8443
       http3: true
-`, []string{`gw.yaml:12:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3))`}},
+`, []string{`gw.yaml:12:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`}},
 		// http3 has no default: an explicit false is a value other than it.
 		{"http3 false", `apiVersion: ruralz/v1alpha1
 kind: Gateway
@@ -88,7 +89,7 @@ metadata: {name: edge}
 spec:
   listeners:
     - {name: http, protocol: http, port: 8080, http3: false}
-`, []string{`gw.yaml:6:55 error RZ-CFG-040 Gateway/edge spec.listeners[name=http].http3: field "http3" is not served by this release (Planned (M3))`}},
+`, []string{`gw.yaml:6:55 error RZ-CFG-040 Gateway/edge spec.listeners[name=http].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`}},
 		{"served gateway", `apiVersion: ruralz/v1alpha1
 kind: Gateway
 metadata: {name: edge}
@@ -106,8 +107,8 @@ spec:
     topic: orders
   upstreams: [{name: up}]
 `, []string{
-			`gw.yaml:6:11 error RZ-CFG-040 Route/r spec.match.grpc: field "grpc" is not served by this release (Planned (M3))`,
-			`gw.yaml:7:14 error RZ-CFG-040 Route/r spec.match.graphql: field "graphql" is not served by this release (Planned (M3))`,
+			`gw.yaml:6:11 error RZ-CFG-040 Route/r spec.match.grpc: field "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`,
+			`gw.yaml:7:14 error RZ-CFG-040 Route/r spec.match.graphql: field "graphql" is not served by this release (Planned (M3: gRPC and GraphQL))`,
 			`gw.yaml:8:12 error RZ-CFG-040 Route/r spec.match.topic: field "topic" is not served by this release (Planned (M4))`,
 		}},
 		{"served route", `apiVersion: ruralz/v1alpha1
@@ -123,7 +124,7 @@ metadata: {name: up}
 spec:
   protocol: grpc
   endpoints: [{address: up.internal:80}]
-`, []string{`gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "grpc" is not served by this release (Planned (M3))`}},
+`, []string{`gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`}},
 		{"messaging", `apiVersion: ruralz/v1alpha1
 kind: Upstream
 metadata: {name: up}
@@ -154,24 +155,28 @@ kind: Plugin
 metadata: {name: p}
 spec: {image: "registry.example/p@sha256:0000000000000000000000000000000000000000000000000000000000000000"}
 `, nil},
-		{"ai provider kind", `apiVersion: ruralz/v1alpha1
+		{"a served AIProvider kind", `apiVersion: ruralz/v1alpha1
 kind: AIProvider
 metadata: {name: p}
 spec: {}
-`, []string{`gw.yaml:2:7 error RZ-CFG-040 AIProvider/p kind: kind "AIProvider" is not served by this release (Planned (M3))`}},
-		{"ai model kind", `apiVersion: ruralz/v1alpha1
+`, nil},
+		{"a served AIModel kind", `apiVersion: ruralz/v1alpha1
 kind: AIModel
 metadata: {name: m}
 spec: {}
-`, []string{`gw.yaml:2:7 error RZ-CFG-040 AIModel/m kind: kind "AIModel" is not served by this release (Planned (M3))`}},
-		// Policy types are CheckServed's.
-		{"unserved policy type", `apiVersion: ruralz/v1alpha1
-kind: Policy
-metadata: {name: guard}
-spec:
-  type: ai.guardrail
-  config: {}
 `, nil},
+		{"a served ai Upstream", `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: up}
+spec: {protocol: ai}
+`, nil},
+		{"websocket upstream", `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: up}
+spec:
+  protocol: websocket
+  endpoints: [{address: up.internal:80}]
+`, []string{`gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "websocket" is not served by this release (Planned (M3: WebSocket and SSE))`}},
 	}
 	for _, c := range cases {
 		got := checkDoc(t, reg, "gw.yaml", c.src)
@@ -179,14 +184,25 @@ spec:
 			t.Errorf("%s: findings\n%s\nwant\n%s", c.name, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
 		}
 	}
+	// Policy types are CheckServed's, also those that a build of M2 does not serve.
+	const guard = `apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: guard}
+spec:
+  type: ai.guardrail
+  config: {}
+`
+	if got := checkDoc(t, NewFor(milestone.Serving{Release: 2}), "gw.yaml", guard); len(got) > 0 {
+		t.Errorf("a Policy of a type that the build does not serve: findings\n%s\nwant none", strings.Join(got, "\n"))
+	}
 }
 
 // TestCheckFeaturesDefault checks the default rule: a feature present with
 // its schema default, as stage G materializes it, is served, and any other
 // value is not.
 func TestCheckFeaturesDefault(t *testing.T) {
-	reg := New()
-	reg.features = newFeatures([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.admin.port", Milestone: "M2"}})
+	reg, m2 := New(), milestone.Item{Milestone: 2}
+	reg.features = newFeatures([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.admin.port", Planned: m2}}, milestone.Serving{Release: 1})
 	doc := func(port string) string {
 		return "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners: [{name: http, protocol: http, port: 8080}]\n  admin: {port: " + port + "}\n"
 	}
@@ -198,7 +214,7 @@ func TestCheckFeaturesDefault(t *testing.T) {
 		t.Errorf("admin.port 9902: findings %v, want %v", got, want)
 	}
 	// An enum value equal to its field's default is served too.
-	reg.features = newFeatures([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.stateStore.driver", Value: "memory", Milestone: "M2"}})
+	reg.features = newFeatures([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.stateStore.driver", Value: "memory", Planned: m2}}, milestone.Serving{Release: 1})
 	src := "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners: [{name: http, protocol: http, port: 8080}]\n  stateStore: {driver: memory}\n"
 	if got := checkDoc(t, reg, "gw.yaml", src); len(got) != 0 {
 		t.Errorf("driver at its default memory: findings %v, want none", got)
@@ -209,13 +225,13 @@ func TestCheckFeaturesDefault(t *testing.T) {
 // row applies to Policies of its type only, a typed-map row to each map
 // value, and a field inside a reported field is not reported again.
 func TestCheckFeaturesPaths(t *testing.T) {
-	reg := New()
+	reg, m2 := New(), milestone.Item{Milestone: 2}
 	reg.features = newFeatures([]Feature{
-		{Kind: v1alpha1.KindPolicy, PolicyType: v1alpha1.PolicyTypeCache, Path: "spec.config.key", Milestone: "M2"},
-		{Kind: v1alpha1.KindRoute, Path: "metadata.labels{}", Milestone: "M2"},
-		{Kind: v1alpha1.KindUpstream, Path: "spec.healthCheck", Milestone: "M2"},
-		{Kind: v1alpha1.KindUpstream, Path: "spec.healthCheck.active", Milestone: "M3"},
-	})
+		{Kind: v1alpha1.KindPolicy, PolicyType: v1alpha1.PolicyTypeCache, Path: "spec.config.key", Planned: m2},
+		{Kind: v1alpha1.KindRoute, Path: "metadata.labels{}", Planned: m2},
+		{Kind: v1alpha1.KindUpstream, Path: "spec.healthCheck", Planned: m2},
+		{Kind: v1alpha1.KindUpstream, Path: "spec.healthCheck.active", Planned: milestone.Item{Milestone: 3}},
+	}, milestone.Serving{Release: 1})
 	cache := "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: c}\nspec:\n  type: cache\n  config: {key: route.name}\n"
 	want := []string{`p.yaml:6:17 error RZ-CFG-040 Policy/c spec.config.key: field "key" is not served by this release (Planned (M2))`}
 	if got := checkDoc(t, reg, "p.yaml", cache); !slices.Equal(got, want) {
@@ -240,21 +256,17 @@ func TestCheckFeaturesPaths(t *testing.T) {
 	}
 }
 
-// TestFeatures checks the generated table this release reads: every row
-// names a milestone later than ReleaseMilestone, and New indexes each.
+// TestFeatures checks the generated table this release reads: the release
+// serves no row, and New indexes each.
 func TestFeatures(t *testing.T) {
 	rows := Features()
 	if len(rows) == 0 {
 		t.Fatal("the served-feature table is empty")
 	}
-	release, ok := milestoneOf(ReleaseMilestone)
-	if !ok {
-		t.Fatalf("ReleaseMilestone %q is not a milestone", ReleaseMilestone)
-	}
-	reg := New()
+	reg := NewFor(milestone.Released())
 	for _, r := range rows {
-		if n, ok := milestoneOf(r.Milestone); !ok || n <= release {
-			t.Errorf("row %+v: milestone not after %s", r, ReleaseMilestone)
+		if milestone.Released().Serves(r.Planned) {
+			t.Errorf("row %+v: the release serves it", r)
 		}
 		if r.Path == "" {
 			if _, ok := reg.features.kinds[r.Kind]; !ok {
@@ -268,11 +280,60 @@ func TestFeatures(t *testing.T) {
 	}
 }
 
-// milestoneOf returns n of "M<n>".
-func milestoneOf(s string) (int, bool) {
-	rest, ok := strings.CutPrefix(s, "M")
-	if !ok || len(rest) != 1 || rest[0] < '1' || rest[0] > '9' {
-		return 0, false
+// TestCheckFeaturesByTrack: a build refuses the features of the tracks it
+// does not serve and no others, the preview build only those of a later
+// milestone.
+func TestCheckFeaturesByTrack(t *testing.T) {
+	const gateway = `apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata: {name: edge}
+spec:
+  listeners:
+    - {name: https, protocol: https, port: 8443, http3: true}
+`
+	const upstream = `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: up}
+spec:
+  protocol: websocket
+  endpoints: [{address: up.internal:80}]
+`
+	const route = `apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: r}
+spec:
+  match: {topic: orders}
+  upstreams: [{name: up}]
+`
+	const (
+		noHTTP3 = `gw.yaml:6:57 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`
+		noWS    = `gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "websocket" is not served by this release (Planned (M3: WebSocket and SSE))`
+		noTopic = `gw.yaml:5:18 error RZ-CFG-040 Route/r spec.match.topic: field "topic" is not served by this release (Planned (M4))`
+	)
+	after := func(tracks ...milestone.Track) milestone.Serving {
+		return milestone.Serving{Release: 2, Exited: append([]milestone.Track{milestone.AI, milestone.GRPCGraphQL}, tracks...)}
 	}
-	return int(rest[0] - '0'), true
+	tests := []struct {
+		name              string
+		serving           milestone.Serving
+		gateway, upstream []string
+	}{
+		{"neither track exited", after(), []string{noHTTP3}, []string{noWS}},
+		{"WebSocket and SSE exited", after(milestone.WebSocketSSE), []string{noHTTP3}, nil},
+		{"HTTP/3 exited", after(milestone.HTTP3), nil, []string{noWS}},
+		{"M3 exited", milestone.Serving{Release: 3}, nil, nil},
+		{"the preview build", milestone.Preview(), nil, nil},
+	}
+	for _, tc := range tests {
+		reg := NewFor(tc.serving)
+		if got := checkDoc(t, reg, "gw.yaml", gateway); !slices.Equal(got, tc.gateway) {
+			t.Errorf("%s: Gateway findings %v, want %v", tc.name, got, tc.gateway)
+		}
+		if got := checkDoc(t, reg, "gw.yaml", upstream); !slices.Equal(got, tc.upstream) {
+			t.Errorf("%s: Upstream findings %v, want %v", tc.name, got, tc.upstream)
+		}
+		if got := checkDoc(t, reg, "gw.yaml", route); !slices.Equal(got, []string{noTopic}) {
+			t.Errorf("%s: Route findings %v, want %s", tc.name, got, noTopic)
+		}
+	}
 }

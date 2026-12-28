@@ -58,37 +58,39 @@ func TestKeeperOrderIndependent(t *testing.T) {
 	}
 }
 
-// TestKeeperErrors covers hasErrors: warnings alone are no error; an error
-// is, and so is a passed cap, which the result reports as RZ-CFG-001.
-func TestKeeperErrors(t *testing.T) {
-	k := newKeeper(5)
-	k.add(stepParse, 0, diag.List{findingAt("a", 1, diag.SeverityWarning)})
-	if k.hasErrors() {
-		t.Error("a warning counts as an error")
+// TestKeeperWarnings: no number of warnings stops a load or fails it: those
+// past the cap are left out, which one RZ-CFG-001 warning says, and an error
+// that comes after them is kept.
+func TestKeeperWarnings(t *testing.T) {
+	k := newKeeper(2)
+	for i := range 40 {
+		k.add(stepParse, i, diag.List{findingAt("a", 40-i, diag.SeverityWarning)})
 	}
-	k.add(stepParse, 1, diag.List{findingAt("a", 2, diag.SeverityError)})
-	if !k.hasErrors() {
-		t.Error("an error does not count")
+	if got := k.result(); k.full() || got.HasErrors() || len(got) != 3 || got[0].Code != CodeLimit || got[1].Line != 1 || got[2].Line != 2 {
+		t.Errorf("40 warnings: full %v, %q; want the first two and RZ-CFG-001", k.full(), texts(got))
 	}
-	w := newKeeper(1)
-	w.add(stepParse, 0, diag.List{findingAt("a", 1, diag.SeverityWarning), findingAt("a", 2, diag.SeverityWarning)})
-	if !w.hasErrors() || !w.result().HasErrors() {
-		t.Error("a passed cap counts as no error")
+	k.add(stepParse, 40, diag.List{findingAt("z", 1, diag.SeverityError)})
+	if got := k.result(); k.full() || len(got) != 3 || got[1].Line != 1 || got[2].File != "z" {
+		t.Errorf("an error after them: full %v, %q; want it kept", k.full(), texts(got))
+	}
+	k.add(stepParse, 41, diag.List{findingAt("z", 2, diag.SeverityError), findingAt("z", 3, diag.SeverityError)})
+	if got := k.result(); !k.full() || got.FirstErrorCode() != CodeLimit {
+		t.Errorf("more errors than the cap: full %v, %q", k.full(), texts(got))
 	}
 }
 
 // TestKeeperMergeAndClone covers merge and clone: a merged keeper keeps
-// the sort keys and counts of both, and a clone is independent.
+// the sort keys and the errors of both, and a clone is independent.
 func TestKeeperMergeAndClone(t *testing.T) {
 	a, b := newKeeper(3), newKeeper(3)
-	a.add(stepParse, 0, diag.List{findingAt("b", 1, diag.SeverityError)})
-	b.add(stepParse, 0, diag.List{findingAt("a", 1, diag.SeverityWarning), findingAt("c", 1, diag.SeverityWarning)})
+	a.add(stepParse, 0, diag.List{findingAt("b", 1, diag.SeverityWarning)})
+	b.add(stepParse, 0, diag.List{findingAt("a", 1, diag.SeverityError), findingAt("c", 1, diag.SeverityError)})
 	c := a.clone()
 	c.merge(b)
-	if got := texts(c.result()); len(got) != 3 || c.seen != 3 || c.errs != 1 {
-		t.Errorf("merged: %q, seen %d, errs %d", got, c.seen, c.errs)
+	if got := texts(c.result()); len(got) != 3 || c.errs != 2 {
+		t.Errorf("merged: %q, errs %d", got, c.errs)
 	}
-	if len(a.list) != 1 {
+	if len(a.list) != 1 || a.errs != 0 {
 		t.Error("merging into a clone changed the original")
 	}
 	c.merge(b)

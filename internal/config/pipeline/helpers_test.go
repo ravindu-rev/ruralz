@@ -51,26 +51,32 @@ func newPipeline(t testing.TB, o Options) *Pipeline {
 	if err != nil {
 		t.Fatalf("build the shared schemas: %v", err)
 	}
+	d := testOptions(b)
 	if o.Schemas == nil {
-		o.Schemas, o.Views = b.schemas, b.views
+		o.Schemas, o.Views = d.Schemas, d.Views
 	}
 	if o.CEL == nil {
-		o.CEL = b.cel
+		o.CEL = d.CEL
 	}
 	if o.Checks == nil {
-		o.Checks = hub.Checks{}
+		o.Checks = d.Checks
 	}
 	if o.Engines == nil {
-		o.Engines = hub.Engines{}
+		o.Engines = d.Engines
 	}
 	if o.ConfigSchemas == nil {
-		o.ConfigSchemas = acceptSchemas{}
+		o.ConfigSchemas = d.ConfigSchemas
 	}
 	p, err := New(o)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	return p
+}
+
+// testOptions returns the options newPipeline fills in from b.
+func testOptions(b *base) Options {
+	return Options{Schemas: b.schemas, Views: b.views, CEL: b.cel, Checks: hub.Checks{}, Engines: hub.Engines{}, ConfigSchemas: acceptSchemas{}}
 }
 
 // acceptSchemas is a hub.ConfigSchemas whose every configSchema compiles
@@ -82,10 +88,12 @@ func (acceptSchemas) Compile(map[string]any) (hub.ConfigSchema, []hub.SchemaIssu
 	return acceptSchema{}, nil
 }
 
-// acceptSchema accepts every value.
+// acceptSchema accepts every value and takes every member.
 type acceptSchema struct{}
 
 func (acceptSchema) Validate(any) (string, bool) { return "", true }
+
+func (acceptSchema) Obstacle([]string) (string, bool) { return "", false }
 
 // gatewayDoc is ruralz.yaml of the test Bundles: one http listener.
 const gatewayDoc = `apiVersion: ruralz/v1alpha1

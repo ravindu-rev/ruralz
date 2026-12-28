@@ -1,0 +1,6 @@
+extra.yaml:6:12 error RZ-CFG-058 AIProvider/authored-empty spec.baseUrl: baseUrl "" is not an https URL (every call to a provider runs over TLS)
+extra.yaml:14:12 error RZ-CFG-058 AIProvider/cleartext spec.baseUrl: baseUrl "http://api.anthropic.example" is not an https URL (every call to a provider runs over TLS)
+extra.yaml:22:12 error RZ-CFG-058 AIProvider/cleartext-ollama spec.baseUrl: baseUrl "http://10.4.5.6:11434" is not an https URL (every call to a provider runs over TLS)
+extra.yaml:29:12 error RZ-CFG-058 AIProvider/no-host spec.baseUrl: baseUrl "https:///v1beta" is not an https URL (every call to a provider runs over TLS)
+extra.yaml:37:12 error RZ-CFG-058 AIProvider/no-scheme spec.baseUrl: baseUrl "api.mistral.example" is not an https URL (every call to a provider runs over TLS)
+extra.yaml:45:12 error RZ-CFG-058 AIProvider/unparsable spec.baseUrl: baseUrl "https://bedrock.example:port" is not an https URL (every call to a provider runs over TLS)

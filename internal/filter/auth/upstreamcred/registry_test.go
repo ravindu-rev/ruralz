@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // TestSingleFlight checks that Gets missing together share one fetch per
@@ -31,7 +33,7 @@ func TestSingleFlight(t *testing.T) {
 	results := make(chan result, n)
 	for range n {
 		wg.Go(func() {
-			c, _, err := l.Get(t.Context())
+			c, _, err := l.Get(t.Context(), emit.NoopExcluder())
 			results <- result{c, err}
 		})
 	}
@@ -171,6 +173,94 @@ func TestExpiredOnArrival(t *testing.T) {
 	}
 }
 
+// mark is one Enter or Leave, at the time since testStart.
+type mark struct {
+	enter bool
+	at    time.Duration
+}
+
+// marks is an Excluder that records what is marked on it.
+type marks struct{ got []mark }
+
+func (m *marks) Enter(now time.Time) { m.got = append(m.got, mark{true, now.Sub(testStart())}) }
+func (m *marks) Leave(now time.Time) { m.got = append(m.got, mark{false, now.Sub(testStart())}) }
+
+// TestWaitIsMarked checks what a Get marks as the wait for a declared remote
+// call: all of the time that it waits for a fetch, however that ends, and
+// nothing where it has its answer at once: a credential that is held, a miss
+// within MinFetchInterval of a failure, an entry that closed and a Registry
+// that stopped.
+func TestWaitIsMarked(t *testing.T) {
+	const took = 700 * time.Millisecond
+	for _, tt := range []struct {
+		name   string
+		answer responder
+		// leaves says that the request ends before the answer comes.
+		leaves bool
+		// err is what the Get that waits returns, and next what one after the
+		// answer does.
+		err, next error
+	}{
+		{name: "a credential comes", answer: issue(300 * time.Second)},
+		{name: "the fetch fails", answer: fail(), err: errEndpoint, next: ErrHoldoff},
+		{name: "the request ends", answer: issue(300 * time.Second), leaves: true, err: ErrWait},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := newGate(t)
+			h := running(t)
+			src := newSource(held(g, tt.answer))
+			l := h.acquire(testPolicy, testParams{}, src, nil)
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			waited, done := &marks{}, make(chan error, 1)
+			go func() {
+				_, _, err := l.Get(ctx, waited)
+				done <- err
+			}()
+			src.waitArrival(t, 1)
+			h.clk.Advance(took)
+			if tt.leaves {
+				leave()
+			} else {
+				g.open()
+			}
+			if err := <-done; !errors.Is(err, tt.err) {
+				t.Errorf("Get = %v, want %v", err, tt.err)
+			}
+			if want := []mark{{true, 0}, {false, took}}; !slices.Equal(waited.got, want) {
+				t.Errorf("marked %v, want %v", waited.got, want)
+			}
+			g.open()
+			h.waitFetches(1)
+			after := &marks{}
+			if _, _, err := l.Get(t.Context(), after); !errors.Is(err, tt.next) {
+				t.Errorf("the next Get = %v, want %v", err, tt.next)
+			}
+			if len(after.got) != 0 {
+				t.Errorf("the next Get marked %v, want nothing: it waits for no fetch", after.got)
+			}
+		})
+	}
+	for _, tt := range []struct {
+		name string
+		end  func(*harness, leased)
+		err  error
+	}{
+		{"the entry closed", func(_ *harness, l leased) { l.Close() }, ErrClosed},
+		{"the Registry stopped", func(h *harness, _ leased) { _ = h.stop() }, ErrStopped},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := running(t)
+			l := h.acquire(testPolicy, testParams{}, newSource(issue(300*time.Second)), nil)
+			tt.end(h, l)
+			refused := &marks{}
+			if _, _, err := l.Get(t.Context(), refused); !errors.Is(err, tt.err) || len(refused.got) != 0 {
+				t.Errorf("Get = %v after marking %v, want %v and no mark", err, refused.got, tt.err)
+			}
+		})
+	}
+}
+
 // TestHoldoffAfterFailure checks that a failing endpoint gets at most one
 // fetch per MinFetchInterval: a miss within it of a failed fetch fails at
 // once with ErrHoldoff, wrapping the failure, and the first miss after it
@@ -179,15 +269,15 @@ func TestHoldoffAfterFailure(t *testing.T) {
 	h := running(t)
 	src := newSource(fail())
 	l := h.acquire(testPolicy, testParams{}, src, nil)
-	if _, _, err := l.Get(t.Context()); !errors.Is(err, errEndpoint) || errors.Is(err, ErrHoldoff) {
+	if _, _, err := l.Get(t.Context(), emit.NoopExcluder()); !errors.Is(err, errEndpoint) || errors.Is(err, ErrHoldoff) {
 		t.Fatalf("first miss = %v, want the endpoint's failure", err)
 	}
 	h.clk.Advance(MinFetchInterval - time.Nanosecond)
-	if _, _, err := l.Get(t.Context()); !errors.Is(err, ErrHoldoff) || !errors.Is(err, errEndpoint) || src.count() != 1 {
+	if _, _, err := l.Get(t.Context(), emit.NoopExcluder()); !errors.Is(err, ErrHoldoff) || !errors.Is(err, errEndpoint) || src.count() != 1 {
 		t.Fatalf("miss in the hold-off = %v after %d fetches; want ErrHoldoff wrapping the failure, without a fetch", err, src.count())
 	}
 	h.clk.Advance(time.Nanosecond)
-	if _, _, err := l.Get(t.Context()); errors.Is(err, ErrHoldoff) || src.count() != 2 {
+	if _, _, err := l.Get(t.Context(), emit.NoopExcluder()); errors.Is(err, ErrHoldoff) || src.count() != 2 {
 		t.Fatalf("miss after the hold-off = %v after %d fetches; want a new fetch", err, src.count())
 	}
 	// A fetch counts its failure after its waiters are released.
@@ -298,7 +388,7 @@ func TestRunLifecycle(t *testing.T) {
 	if n := l.failures.n.Load(); n != 0 {
 		t.Errorf("the fetch canceled by shutdown counted %d failures, want 0", n)
 	}
-	if _, _, err := l.Get(t.Context()); !errors.Is(err, ErrStopped) {
+	if _, _, err := l.Get(t.Context(), emit.NoopExcluder()); !errors.Is(err, ErrStopped) {
 		t.Fatalf("miss after Run returned = %v, want ErrStopped", err)
 	}
 	if c := src.count(); c != 1 {
@@ -322,7 +412,7 @@ func TestMissBeforeRun(t *testing.T) {
 	l := h.acquire(testPolicy, testParams{}, src, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := l.Get(ctx); !errors.Is(err, ErrWait) {
+	if _, _, err := l.Get(ctx, emit.NoopExcluder()); !errors.Is(err, ErrWait) {
 		t.Fatalf("miss before Run = %v, want ErrWait", err)
 	}
 	if c := src.count(); c != 0 {
@@ -416,7 +506,7 @@ func TestCloseCancelsFetch(t *testing.T) {
 	l := h.acquire(testPolicy, testParams{}, src, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := l.Get(ctx); !errors.Is(err, ErrWait) {
+	if _, _, err := l.Get(ctx, emit.NoopExcluder()); !errors.Is(err, ErrWait) {
 		t.Fatalf("Get = %v, want ErrWait", err)
 	}
 	src.waitArrival(t, 1)
@@ -439,7 +529,7 @@ func TestCloseCancelsFetch(t *testing.T) {
 	if n := src.idle.Load(); n != 1 {
 		t.Errorf("idle connections closed %d times, want once after the fetch returned", n)
 	}
-	if _, _, err := l.Get(t.Context()); !errors.Is(err, ErrClosed) {
+	if _, _, err := l.Get(t.Context(), emit.NoopExcluder()); !errors.Is(err, ErrClosed) {
 		t.Errorf("Get after the last Close = %v, want ErrClosed", err)
 	}
 }
@@ -479,7 +569,7 @@ func TestFetchPanicRecovered(t *testing.T) {
 		return issue(300*time.Second)(ctx, n, s, start)
 	})
 	l := h.acquire(testPolicy, testParams{}, src, nil)
-	if _, _, err := l.Get(t.Context()); !errors.Is(err, ErrPanic) {
+	if _, _, err := l.Get(t.Context(), emit.NoopExcluder()); !errors.Is(err, ErrPanic) {
 		t.Fatalf("Get = %v, want ErrPanic", err)
 	}
 	h.clk.Advance(MinFetchInterval)

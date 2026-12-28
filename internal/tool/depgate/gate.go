@@ -502,6 +502,10 @@ type options struct {
 	// output of a Rust PDK, "-" for standard input; the run gates that PDK
 	// instead of the Go binaries.
 	cargo string
+	// npm, when set, is the package directory of an npm PDK, which ships the
+	// module that the crates of cargo build, its engine, instead of the
+	// crates.
+	npm string
 	// gomod, when set, is the directory of a Go PDK's module; the run gates
 	// that PDK instead of the Go binaries.
 	gomod string
@@ -605,9 +609,9 @@ func sortedUnique(findings []string) []string {
 	return slices.Compact(findings)
 }
 
-// runCargo applies G2 to the crates a Rust PDK ships and, when asked and
-// the gate passed, writes the PDK package's notices or compares the
-// committed ones.
+// runCargo applies G2 to the crates a Rust PDK ships, or to what the engine
+// of an npm PDK holds, and, when asked and the gate passed, writes the PDK
+// package's notices or compares the committed ones.
 func runCargo(o options) (findings, summary []string, err error) {
 	in, err := openInput(o.cargo, o.stdin)
 	if err != nil {
@@ -622,6 +626,9 @@ func runCargo(o options) (findings, summary []string, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if o.npm != "" {
+		return runEngine(o, md, pol)
+	}
 	res, err := analyzeCargo(md, pol, readLegal, os.ReadFile)
 	if err != nil {
 		return nil, nil, err
@@ -632,6 +639,22 @@ func runCargo(o options) (findings, summary []string, err error) {
 	return finishPackage(o, res.title, fmt.Sprintf("depgate: G2 passes over the %d crates %s ships", len(res.crates), res.title),
 		func(notice string) packageNotices {
 			return packageNotices{thirdParty: renderCrateThirdParty(res), notice: renderCrateNotice(res, notice)}
+		})
+}
+
+// runEngine is runCargo for the npm package in o.npm, whose engine is built
+// from the crates of md.
+func runEngine(o options, md cargoMetadata, pol spdxPolicy) (findings, summary []string, err error) {
+	res, err := analyzeEngine(md, o.npm, pol, readLegal, os.ReadFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(res.findings) > 0 {
+		return sortedUnique(res.findings), nil, nil
+	}
+	return finishPackage(o, res.title, fmt.Sprintf("depgate: G2 passes over the %d components of the engine %s ships", len(res.crates), res.title),
+		func(notice string) packageNotices {
+			return packageNotices{thirdParty: renderEngineThirdParty(res), notice: renderEngineNotice(res, notice)}
 		})
 }
 

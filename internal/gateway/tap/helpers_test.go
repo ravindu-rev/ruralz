@@ -107,6 +107,26 @@ func sparseEvent() (Event, adminapi.TapEvent) {
 	return ev, want
 }
 
+// sessionEvent returns the event of an event stream whose messages were
+// counted, and its wire value: both counts, the one of 0 too.
+func sessionEvent() (Event, adminapi.TapEvent) {
+	ev, want := sparseEvent()
+	ev.Protocol, ev.Messages, ev.MessagesOut = "sse", true, 128
+	in, out := int64(0), int64(128)
+	want.Protocol, want.MessagesIn, want.MessagesOut = "sse", &in, &out
+	return ev, want
+}
+
+// modelEvent returns the event of a request that called a model provider, and its wire
+// value: both counts, the one of 0 too.
+func modelEvent() (Event, adminapi.TapEvent) {
+	ev, want := sparseEvent()
+	ev.Route, ev.Tokens, ev.InputTokens = "search", true, 812
+	in, out := int64(812), int64(0)
+	want.Route, want.InputTokens, want.OutputTokens = "search", &in, &out
+	return ev, want
+}
+
 // drain moves everything s holds into a byte slice, as the stream does.
 func drain(s *subscriber) []byte {
 	var out bytes.Buffer

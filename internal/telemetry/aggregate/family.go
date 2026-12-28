@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // role is how a family's label sets are keyed and admitted.
@@ -28,6 +29,10 @@ const (
 	roleUpstream
 	rolePolicy
 	rolePlugin
+	// roleAIModel and roleAIProvider families are keyed by an AIModel or by
+	// a model of an AIProvider and fold like those.
+	roleAIModel
+	roleAIProvider
 )
 
 // layout is the shape of one group's label sets.
@@ -66,6 +71,9 @@ const (
 	// layoutNamed: label sets that come and go with the resource their
 	// first label names, recorded through Named.
 	layoutNamed
+	// layoutMoney: one label set that adds up an amount of money, whose
+	// currency is its last label.
+	layoutMoney
 )
 
 // Label names the aggregates treat specially.
@@ -81,6 +89,7 @@ const (
 	labelInstrument  = "instrument"
 	labelState       = "state"
 	labelName        = "name"
+	labelCurrency    = "currency"
 )
 
 // Resource labels by admission class.
@@ -89,7 +98,17 @@ const (
 	labelUpstream = "upstream"
 	labelPolicy   = "policy"
 	labelPlugin   = "plugin"
+	labelAIModel  = "aimodel"
+	labelProvider = "provider"
+	labelModel    = "model"
+	labelTier     = "tier"
+	labelFrom     = "from"
+	labelTo       = "to"
 )
+
+// labelSep separates the values of the labels in a key; no label value
+// holds it.
+const labelSep = "\x00"
 
 // Reserved resource label values. Resource names are DNS labels, so
 // values starting with "_" never collide with them.
@@ -113,12 +132,17 @@ const (
 	typeQuota          = "quota"
 	typeCache          = "cache"
 	typePlugin         = "plugin"
+	typeTokenBudget    = "ai.token-budget"
+	typeGuardrail      = "ai.guardrail"
 )
 
 // Phase indexes the aggregates need (phase.Phase values; checked by a test).
 const (
+	phaseOnRequestBody     = 1
 	phaseOnUpstreamRequest = 3 // the last Phase that can short-circuit
+	phaseOnResponse        = 6
 	phaseOnLog             = 7
+	phaseOnChunk           = 8
 )
 
 // Histogram word layout: 13 bucket counts, +Inf, the integer sum and one
@@ -138,19 +162,18 @@ const numClasses = 5
 
 // family is one catalog family with its registry state.
 type family struct {
-	idx      int
-	cat      catalog.Family
-	role     role
-	layout   layout
-	hist     bool
-	gauge    bool
-	resLabel string
-	// subLabel is the second resource label of a Route family keyed by a
-	// Route and an Upstream, the mirror Upstream of
-	// ruralz_upstream_mirrors_total; "" for every other family. Its label
-	// sets are admitted per Route mirror (emit.Shape.Mirrors), not per
-	// Route.
-	subLabel string
+	idx    int
+	cat    catalog.Family
+	role   role
+	layout layout
+	hist   bool
+	gauge  bool
+	// labels are the labels a group's label sets have in common, which lead
+	// the family's: those that name the listener or the resources they
+	// belong to, one of keyLabels. A Node-wide family has none.
+	labels []string
+	// folded is the key of the _overflow group: _overflow for each of labels.
+	folded string
 	// phase is the phase label's enumeration when the family is keyed by
 	// Phase as well as by resource.
 	phase []string
@@ -169,9 +192,10 @@ type family struct {
 	unmatchedStriped bool
 
 	// Registry state, guarded by Registry.mu.
-	groups    map[groupKey]*group
-	fixed     []*group
-	overflow  map[int8]*group
+	groups map[groupKey]*group
+	fixed  []*group
+	// overflow are the _overflow groups by the key overflowKey returns.
+	overflow  map[groupKey]*group
 	unmatched *group
 	sorted    []*group
 	dirty     bool
@@ -190,7 +214,54 @@ type family struct {
 
 // foldable reports whether the family's label sets can fold.
 func (f *family) foldable() bool {
-	return f.role == roleRoute || f.role == roleUpstream || f.role == rolePolicy || f.role == rolePlugin
+	switch f.role {
+	case roleRoute, roleUpstream, rolePolicy, rolePlugin, roleAIModel, roleAIProvider:
+		return true
+	case roleNode, roleListener:
+	}
+	return false
+}
+
+// perMirror reports whether the label sets of a Route family belong to its
+// mirrors, one per emit.Shape.Mirrors.
+func (f *family) perMirror() bool {
+	return f.role == roleRoute && len(f.labels) > 1 && f.labels[1] == labelUpstream
+}
+
+// perCall reports whether the label sets of a Route family belong to the
+// provider calls it makes, for its AIModels and its Policies.
+func (f *family) perCall() bool {
+	return f.role == roleRoute && len(f.labels) > 1 && f.labels[1] == labelAIModel
+}
+
+// overflowKey returns the key of the _overflow group that the label sets of
+// key fold into. Every label they have in common reads _overflow, except the
+// currency of an amount of money: two currencies have no sum.
+func (f *family) overflowKey(key groupKey) groupKey {
+	out := groupKey{res: f.folded, phase: key.phase}
+	if f.layout == layoutMoney {
+		out.res = strings.TrimSuffix(f.folded, Overflow) + key.res[strings.LastIndex(key.res, labelSep)+1:]
+	}
+	return out
+}
+
+// overflowKeys returns the keys of the _overflow groups the family can fold
+// into: one for each Phase of a per-Phase family, for each of currencies of
+// an amount of money, and one for any other family.
+func (f *family) overflowKeys(currencies []string) []groupKey {
+	if f.layout != layoutMoney {
+		phases := f.overflowPhases()
+		out := make([]groupKey, len(phases))
+		for i, ph := range phases {
+			out[i] = groupKey{res: f.folded, phase: ph}
+		}
+		return out
+	}
+	out := make([]groupKey, len(currencies))
+	for i, c := range currencies {
+		out[i] = f.overflowKey(groupKey{res: c, phase: -1})
+	}
+	return out
 }
 
 // seriesPerSet is the series count of one label set: 16 for a
@@ -221,6 +292,8 @@ func specialLayout(name string) (layout, bool) {
 		return layoutCode, true
 	case catalog.PluginGuestEventsTotal:
 		return layoutEvents, true
+	case catalog.AICostTotal:
+		return layoutMoney, true
 	case catalog.ConfigRevisionInfo:
 		return layoutRevisionInfo, true
 	case catalog.ControlConfigInfo:
@@ -234,6 +307,59 @@ func specialLayout(name string) (layout, bool) {
 	}
 }
 
+// keyLabels returns the lists of labels that the families of a role can
+// start with, the longest first: what the label sets of a group have in
+// common.
+func keyLabels(r role) [][]string {
+	switch r {
+	case roleListener:
+		return [][]string{{labelListener}}
+	case roleRoute:
+		return [][]string{
+			{labelRoute, labelAIModel, labelProvider, labelModel, labelTier, labelCurrency},
+			{labelRoute, labelAIModel, labelProvider, labelModel},
+			{labelRoute, labelUpstream},
+			{labelRoute},
+		}
+	case roleUpstream:
+		return [][]string{{labelUpstream}}
+	case rolePolicy:
+		return [][]string{{labelPolicy}}
+	case rolePlugin:
+		return [][]string{{labelPlugin}}
+	case roleAIModel:
+		return [][]string{{labelAIModel, labelProvider, labelModel}, {labelAIModel, labelFrom, labelTo}}
+	case roleAIProvider:
+		return [][]string{{labelProvider, labelModel}}
+	case roleNode:
+	}
+	return nil
+}
+
+// setKeyLabels sets the labels of the family: the first list of keyLabels
+// that it starts with. Such a label takes names, never an enumeration.
+func (f *family) setKeyLabels() error {
+	var names []string
+	for _, l := range f.cat.Labels {
+		if l.Values != nil || l.Code {
+			break
+		}
+		names = append(names, l.Name)
+	}
+	lists := keyLabels(f.role)
+	for _, l := range lists {
+		if len(l) <= len(names) && slices.Equal(names[:len(l)], l) {
+			f.labels = l
+			f.folded = strings.Repeat(Overflow+labelSep, len(l)-1) + Overflow
+			return nil
+		}
+	}
+	if len(lists) > 0 {
+		return fmt.Errorf("%w: %s starts with the labels %q, want one of %q", errCatalog, f.cat.Name, names, lists)
+	}
+	return nil
+}
+
 // newFamily classifies one catalog family.
 func newFamily(idx int, c catalog.Family) (*family, error) {
 	f := &family{
@@ -242,29 +368,33 @@ func newFamily(idx int, c catalog.Family) (*family, error) {
 		hist:     c.Kind == catalog.Histogram,
 		gauge:    c.Kind == catalog.Gauge,
 		groups:   make(map[groupKey]*group),
-		overflow: make(map[int8]*group),
+		overflow: make(map[groupKey]*group),
 	}
 	switch c.Class {
 	case catalog.ClassRoute:
-		f.role, f.resLabel = roleRoute, labelRoute
+		f.role = roleRoute
 	case catalog.ClassUpstream:
-		f.role, f.resLabel = roleUpstream, labelUpstream
+		f.role = roleUpstream
 	case catalog.ClassPolicy:
-		f.role, f.resLabel = rolePolicy, labelPolicy
+		f.role = rolePolicy
 	case catalog.ClassPlugin:
-		f.role, f.resLabel = rolePlugin, labelPlugin
+		f.role = rolePlugin
+	case catalog.ClassAIModel:
+		f.role = roleAIModel
+	case catalog.ClassAIProvider:
+		f.role = roleAIProvider
 	case catalog.ClassListener:
 		f.role = roleNode
 		if len(c.Labels) > 0 && c.Labels[0].Name == labelListener {
-			f.role, f.resLabel = roleListener, labelListener
+			f.role = roleListener
 		}
 	case catalog.ClassNamed:
 		f.role, f.layout = roleNode, layoutNamed
 	default:
 		return nil, fmt.Errorf("%w: %s has admission class %d", errCatalog, c.Name, c.Class)
 	}
-	if f.foldable() && (len(c.Labels) == 0 || c.Labels[0].Name != f.resLabel) {
-		return nil, fmt.Errorf("%w: %s does not start with label %q", errCatalog, c.Name, f.resLabel)
+	if err := f.setKeyLabels(); err != nil {
+		return nil, err
 	}
 	if f.hist {
 		b, err := newHistBounds(c.Bounds)
@@ -277,13 +407,8 @@ func newFamily(idx int, c catalog.Family) (*family, error) {
 		return f, f.checkNamed()
 	}
 	special, isSpecial := specialLayout(c.Name)
-	for i, l := range c.Labels {
+	for _, l := range c.Labels[len(f.labels):] {
 		switch {
-		case i == 0 && f.resLabel != "":
-		case i == 1 && f.role == roleRoute && l.Name == labelUpstream && l.Values == nil && !l.Code:
-			// A Route mirror family: the Route, then the mirror's
-			// Upstream, each a resource name.
-			f.subLabel = labelUpstream
 		case l.Name == labelPhase && f.role == rolePolicy:
 			f.phase = l.Values
 		case l.Code, l.Values == nil:
@@ -320,7 +445,7 @@ func (f *family) checkLayout() error {
 			return bad("[status_class]")
 		}
 	case layoutListenerRequests:
-		if f.n != 2*numClasses*3 || len(f.enums) != 3 || f.enums[1].Name != labelStatusClass {
+		if f.n != emit.NumRequestProtocols*numClasses*emit.NumOrigins || len(f.enums) != 3 || f.enums[1].Name != labelStatusClass {
 			return bad("[protocol status_class origin]")
 		}
 	case layoutAttempts:
@@ -349,6 +474,10 @@ func (f *family) checkLayout() error {
 			return bad("[] on a gauge with free labels")
 		}
 		f.n = 0
+	case layoutMoney:
+		if f.hist || f.gauge || len(f.enums) != 0 || len(f.labels) == 0 || f.labels[len(f.labels)-1] != labelCurrency {
+			return bad("[] on a counter that ends with the label currency")
+		}
 	case layoutRevisionInfo, layoutComputed, layoutNamed:
 		f.n = 0
 	case layoutValues:
@@ -405,6 +534,10 @@ func policyApplies(f *family, typ string) bool {
 		return typ == typeQuota
 	case catalog.CacheStoreSkippedTotal:
 		return typ == typeCache
+	case catalog.AIBudgetDecisionsTotal:
+		return typ == typeTokenBudget
+	case catalog.AIGuardrailDecisionsTotal:
+		return typ == typeGuardrail
 	case catalog.PluginCallDurationSeconds, catalog.PluginCallOverheadSeconds, catalog.PluginPoolWaitSeconds,
 		catalog.PluginFailuresTotal, catalog.PluginPoolInstances, catalog.PluginGuestEventsTotal, catalog.PluginGuestLogsTotal:
 		return typ == typePlugin
@@ -440,7 +573,7 @@ func (f *family) hasUnmatched() bool {
 		return true
 	case layoutValues:
 		return f.hist
-	case layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutEvents, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed:
+	case layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutEvents, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed, layoutMoney:
 	}
 	return false
 }
@@ -466,6 +599,10 @@ func phaseApplies(f *family, p int) bool {
 	case catalog.FilterFailuresTotal:
 		// onLog is read-only; failureMode never applies there.
 		return p != phaseOnLog
+	case catalog.AIGuardrailDecisionsTotal:
+		// The Phases that see a prompt or an answer
+		// (docs/architecture/06-ai-llm-gateway.md "Guardrail hooks").
+		return p == phaseOnRequestBody || p == phaseOnResponse || p == phaseOnChunk
 	default:
 		return true
 	}

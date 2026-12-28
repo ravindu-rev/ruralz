@@ -11,14 +11,14 @@
 // as *Error values and ruralzd exits 2 (ExitUsage) naming each setting.
 // Settings errors carry no RZ code.
 //
-// Load checks syntax, RURALZ_ZONE and RURALZ_BIND_LOOPBACK included, the
-// configuration mode, the secret root overlap rule, reads the State Store
-// entry MAC key and loads the trust policy file through
-// internal/signing.LoadTrustPolicyFile. The
-// owners of the other settings read their files later: internal/adminauth
-// the admin token files and TLS directory, internal/egress.ParseAllow the
-// fetch allow-list (whose syntax Load already checked, so both reject the
-// same values), internal/filter/authz/geoip the GeoIP database file and
+// Load checks syntax, RURALZ_ZONE, RURALZ_REGION and RURALZ_BIND_LOOPBACK
+// included, the configuration mode and the secret root overlap rule, reads
+// the State Store entry MAC key and loads the trust policy file through
+// internal/signing.LoadTrustPolicyFile. The owners of the other settings
+// read their files later: internal/adminauth the admin token files and TLS
+// directory, internal/egress.ParseAllow the fetch allow-list (whose syntax
+// Load already checked, so both reject the same values),
+// internal/filter/authz/geoip the GeoIP database file and
 // internal/revocation the revocation file, which each reads again when the
 // file changes, internal/enrollcred the Enrollment token file, which it
 // reads again for every Enrollment, and internal/secret/resolver
@@ -39,6 +39,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/secret/vault"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
@@ -71,6 +72,9 @@ const (
 	// EnvZone is the Node's failure-zone name, which the State client
 	// compares with the State Store zone maps.
 	EnvZone = "RURALZ_ZONE"
+	// EnvRegion is the Region the Node runs in, which the allowedRegions of
+	// an AIModel are held against.
+	EnvRegion = "RURALZ_REGION"
 	// EnvBindLoopback binds every client listener and the admin port to
 	// loopback instead of every interface: true or false.
 	EnvBindLoopback = "RURALZ_BIND_LOOPBACK"
@@ -142,6 +146,10 @@ once at start:
   RURALZ_ZONE                      failure zone of this Node, compared with
                                    the State Store zone maps: 1 to 63
                                    characters from [a-z0-9-] (default none)
+  RURALZ_REGION                    Region of this Node, 1 to 63 characters from
+                                   [a-z0-9-]: it serves an AIModel with
+                                   allowedRegions only when they name it
+                                   (default none, which serves no such model)
   RURALZ_BIND_LOOPBACK             true binds every listener and the admin
                                    port to 127.0.0.1 and ::1 only, false to
                                    every interface (default false)
@@ -175,8 +183,9 @@ once at start:
 var (
 	// ErrUsage reports a command-line argument; ruralzd takes none.
 	ErrUsage = errors.New("ruralzd accepts no arguments or flags")
-	// ErrRequired reports an unset required setting.
-	ErrRequired = errors.New("required setting is not set")
+	// ErrRequired reports an unset required setting, the Vault client's
+	// included.
+	ErrRequired = vault.ErrRequired
 	// ErrControlAddress reports a ruralz-control:// RURALZ_CONFIG that
 	// names no HOST:PORT.
 	ErrControlAddress = errors.New("not a ruralz-control://HOST:PORT address")
@@ -203,8 +212,9 @@ var (
 	// ErrLogLevel reports a log level other than debug, info, warn or
 	// error.
 	ErrLogLevel = errors.New("log level must be debug, info, warn or error")
-	// ErrNotAbsolute reports a path setting that must be absolute.
-	ErrNotAbsolute = errors.New("not an absolute path")
+	// ErrNotAbsolute reports a path setting that must be absolute, the Vault
+	// client's included.
+	ErrNotAbsolute = vault.ErrNotAbsolute
 	// ErrInsideSecretRoot reports a protected path that is
 	// RURALZ_SECRET_ROOT or lies inside it.
 	ErrInsideSecretRoot = errors.New("must lie outside " + EnvSecretRoot)
@@ -212,6 +222,8 @@ var (
 	ErrFetchAllow = errors.New("invalid allow-list entry")
 	// ErrZone reports a RURALZ_ZONE outside its form.
 	ErrZone = errors.New("zone must be 1 to 63 characters from [a-z0-9-]")
+	// ErrRegion reports a RURALZ_REGION outside its form.
+	ErrRegion = errors.New("region must be 1 to 63 characters from [a-z0-9-]")
 	// ErrBindLoopback reports a RURALZ_BIND_LOOPBACK other than true or
 	// false.
 	ErrBindLoopback = errors.New("must be true or false")
@@ -358,6 +370,13 @@ type Settings struct {
 	// spec.stateStore.cache.zones, to label the call's duration same,
 	// cross or unknown.
 	Zone string
+	// Region is RURALZ_REGION, the Region the Node runs in, by the names the
+	// operator gives them, empty without the setting. The wiring passes it to
+	// the snapshot compiler as compile.Deps.Region, which holds the
+	// allowedRegions of each AIModel against it, and to the exchange pool as
+	// exchange.Deps.Region, the CEL variable region
+	// (docs/architecture/06-ai-llm-gateway.md "Data residency routing").
+	Region string
 	// BindLoopback is RURALZ_BIND_LOOPBACK=true: every client listener
 	// and the admin port bind 127.0.0.1 and, where the host has IPv6, ::1,
 	// one socket per address, instead of every interface
@@ -428,7 +447,7 @@ func (s *Settings) Protected() []ProtectedPath {
 		{EnvStateStoreMACKeyFile, s.MACKeyFile},
 		{EnvEnrollmentTokenFile, s.EnrollmentTokenFile},
 		{EnvRegistryAuthFile, s.RegistryAuthFile},
-	}, s.Vault.protected()...) {
+	}, protectedVault(s.Vault)...) {
 		if p.Path != "" {
 			out = append(out, p)
 		}
@@ -481,7 +500,10 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 		s.FetchAllow = v
 	}
 	if v := get(EnvZone); v != "" {
-		s.Zone = l.zone(v)
+		s.Zone = l.place(EnvZone, v, ErrZone)
+	}
+	if v := get(EnvRegion); v != "" {
+		s.Region = l.place(EnvRegion, v, ErrRegion)
 	}
 	if v := get(EnvBindLoopback); v != "" {
 		s.BindLoopback = l.bindLoopback(v)
@@ -527,7 +549,7 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 		// secret root, where a secretRef could name it.
 		s.EnrollmentTokenFile = l.makeAbs(EnvEnrollmentTokenFile, v)
 	}
-	s.Vault = l.vault(get)
+	s.Vault = vault.ParseSettings(get, l.fail)
 	if s.SecretRoot != "" {
 		for _, p := range s.Protected() {
 			if within(p.Path, s.SecretRoot) {
@@ -734,20 +756,22 @@ func (l *loader) fetchAllow(v string) {
 	}
 }
 
-// maxZone bounds a RURALZ_ZONE value.
-const maxZone = 63
+// maxPlace bounds a RURALZ_ZONE and a RURALZ_REGION value.
+const maxPlace = 63
 
-// zone checks RURALZ_ZONE: 1 to 63 characters from [a-z0-9-], the form of
-// the zone of each State Store zone map entry, so the State client can
-// find the Node's zone among them (pack section 2).
-func (l *loader) zone(v string) string {
-	ok := len(v) <= maxZone
+// place checks RURALZ_ZONE and RURALZ_REGION, each 1 to 63 characters from
+// [a-z0-9-] (pack section 2): the form of the zone of each State Store zone
+// map entry, so the State client can find the Node's zone among them, and
+// the form of each entry of an AIModel's allowedRegions, so a Region that
+// passes here can be in them. Any other value is form.
+func (l *loader) place(setting, v string, form error) string {
+	ok := len(v) <= maxPlace
 	for i := 0; ok && i < len(v); i++ {
 		c := v[i]
 		ok = c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-'
 	}
 	if !ok {
-		l.fail(EnvZone, fmt.Errorf("%w, got %q", ErrZone, echo(v)))
+		l.fail(setting, fmt.Errorf("%w, got %q", form, echo(v)))
 		return ""
 	}
 	return v

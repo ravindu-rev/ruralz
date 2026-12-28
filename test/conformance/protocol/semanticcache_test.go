@@ -1,0 +1,348 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package protocol
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest/redisserver"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
+	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
+	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// semanticCacheDoc is the document of the rules of ai.semantic-cache.
+const semanticCacheDoc = "docs/architecture/06-ai-llm-gateway.md#semantic-cache"
+
+// replayedAPI is an API of models in which the clients of the cases ask.
+type replayedAPI struct {
+	// name is that of the case, of the AIModel and of the Route, which takes the requests
+	// with the name in the header field X-Api.
+	name    string
+	surface v1alpha1.AISurface
+	// dialect is that of the provider that answers.
+	dialect v1alpha1.AIDialect
+	// whole and stream are the paths for an answer in one document and for a stream.
+	whole, stream string
+	// body is a request with the question TEXT, which asks for a stream where STREAM is
+	// true.
+	body string
+	// media is the media type of a stream, and end is what only the end of one has.
+	media, end string
+}
+
+// replayedAPIs returns the façade in front of another dialect, every native API, and the
+// two framings of a stream that Gemini has.
+func replayedAPIs() []replayedAPI {
+	const (
+		native   = v1alpha1.AISurfaceNative
+		chat     = "/v1/chat/completions"
+		sse      = "text/event-stream"
+		messages = `"stream":STREAM,"messages":[{"role":"user","content":TEXT}]}`
+		contents = `{"contents":[{"role":"user","parts":[{"text":TEXT}]}]}`
+		blocks   = `{"messages":[{"role":"user","content":[{"text":TEXT}]}]}`
+		done     = "data: [DONE]"
+		finished = `"finishReason"`
+	)
+	return []replayedAPI{
+		{"facade", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectAnthropic, chat, chat, `{"model":"facade",` + messages, sse, done},
+		{"chat", native, v1alpha1.AIDialectOpenAI, chat, chat, `{"model":"chat",` + messages, sse, done},
+		{"responses", native, v1alpha1.AIDialectOpenAI, "/v1/responses", "/v1/responses", `{"model":"responses","stream":STREAM,"input":TEXT}`, sse, "response.completed"},
+		{"messages", native, v1alpha1.AIDialectAnthropic, "/v1/messages", "/v1/messages", `{"model":"messages","max_tokens":50,` + messages, sse, "message_stop"},
+		{"gemini", native, v1alpha1.AIDialectGemini, "/v1beta/models/gemini:generateContent", "/v1beta/models/gemini:streamGenerateContent?alt=sse", contents, sse, finished},
+		{"gemini-array", native, v1alpha1.AIDialectGemini, "/v1beta/models/gemini-array:generateContent", "/v1beta/models/gemini-array:streamGenerateContent", contents, "application/json", finished},
+		{"converse", native, v1alpha1.AIDialectBedrock, "/model/converse/converse", "/model/converse/converse-stream", blocks, "application/vnd.amazon.eventstream", "messageStop"},
+		{"mistral", native, v1alpha1.AIDialectMistral, chat, chat, `{"model":"mistral",` + messages, sse, done},
+		{"ollama", native, v1alpha1.AIDialectOllama, "/api/chat", "/api/chat", `{"model":"ollama",` + messages, "application/x-ndjson", `"done":true`},
+	}
+}
+
+// replayNode is a Node with a Route for each replayedAPI that answers from the Semantic
+// Cache.
+type replayNode struct {
+	*gateway
+	// apiKey is that of the Consumer, and sink gets the spans of the Node.
+	apiKey string
+	sink   *otlpsink.Sink
+	// writers are the providers that answer, by their dialects.
+	writers map[v1alpha1.AIDialect]*mockai.Server
+}
+
+// startReplay starts a replayNode in front of a State Store with vector search.
+func startReplay(t *testing.T) *replayNode {
+	t.Helper()
+	node.NeedServed(t, agentTraffic())
+	needsTestClock(t)
+	top := newTopology(t)
+	store := top.StartStateStore("main", topology.StateStoreOptions{Kind: redisserver.Redis8})
+	// A server without a maxmemory is given nothing to keep.
+	for _, srv := range store.Deployment().Nodes() {
+		if _, err := srv.Do(t.Context(), "CONFIG", "SET", "maxmemory", "16gb"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sink, err := top.StartOTLPSink(otlpsink.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted, err := top.ServerTLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &replayNode{gateway: &gateway{top: top}, apiKey: top.Canary(), sink: sink, writers: map[v1alpha1.AIDialect]*mockai.Server{}}
+
+	const storeURL = "/etc/ruralz/state-store-url"
+	secrets := listenerSecrets(t, top)
+	var b strings.Builder
+	doc := func(kind, name, spec string) {
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: %s\nmetadata:\n  name: %s\nspec:%s\n", kind, name, spec)
+	}
+	doc("Gateway", "replay", `
+  admin:
+    port: 9901
+  listeners:
+    - name: `+plainListener+`
+      protocol: http
+      port: 8080
+    - name: `+secureListener+`
+      protocol: https
+      port: 8443`+http3Lines()+`
+      tls:
+        certificates:
+          - name: main
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/main.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/main.key}}
+  stateStore:
+    driver: redis
+    topology: standalone
+    url: {secretRef: {provider: file, name: `+storeURL+`}}
+  telemetry:
+    otlp: {endpoint: "`+sink.URL()+`"}`)
+	// One account embeds the questions, and one of each dialect answers them.
+	account := func(name string, d v1alpha1.AIDialect) *mockai.Server {
+		key, file := top.Canary(), "/etc/ruralz/ai/"+name+".key"
+		mock, err := mockai.Start(t.Context(), mockai.Config{Dialect: d, TLS: trusted, Credentials: mockai.Credentials{APIKey: key}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = mock.Close() })
+		secrets["file:"+file] = []byte(key)
+		doc("AIProvider", name, `
+  dialect: `+string(d)+`
+  baseUrl: `+mock.URL()+`
+  credentials:
+    apiKey: {secretRef: {provider: file, name: `+file+`}}`)
+		return mock
+	}
+	account("embedder", v1alpha1.AIDialectOpenAI)
+	doc("Consumer", "acme", `
+  credentials:
+    apiKeys: [{name: primary, hash: "`+apiKeyHash(n.apiKey)+`"}]`)
+	doc("Policy", "keys", `
+  type: auth.api-key
+  config: {header: x-api-key}`)
+	doc("Policy", "answers", `
+  type: ai.semantic-cache
+  config:
+    embedding: {provider: embedder, model: embed, dimensions: 64}`)
+	for _, a := range replayedAPIs() {
+		if n.writers[a.dialect] == nil {
+			n.writers[a.dialect] = account(string(a.dialect), a.dialect)
+		}
+		doc("AIModel", a.name, `
+  strategy: fallback
+  candidates:
+    - {name: only, provider: `+string(a.dialect)+`, model: `+a.name+`-model}
+  limits: {maxOutputTokens: 100}
+  cache:
+    semantic: {similarityThreshold: 0.95, ttl: 1h}`)
+		doc("Upstream", a.name, `
+  protocol: ai
+  ai:
+    surface: `+string(a.surface)+`
+    models: [{name: `+a.name+`}]`)
+		doc("Route", a.name, `
+  match:
+    path: {prefix: /}
+    headers: [{name: x-api, exact: `+a.name+`}]
+  upstreams:
+    - name: `+a.name+`
+  policies:
+    - name: keys
+    - name: answers`)
+	}
+	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{
+		Bundle: []byte(b.String()), Secrets: secrets, StateStoreURLs: map[string]string{"file:" + storeURL: "main"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.node, n.tls = nodes[0], top.ClientTLS()
+	return n
+}
+
+// says has the provider behind a answer with text from now on.
+func (n *replayNode) says(t testing.TB, a replayedAPI, text string) {
+	t.Helper()
+	if err := n.writers[a.dialect].SetModel(a.name+"-model", mockai.Answer{Text: []string{text}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// asks sends body to the Route of a over p, for a stream or not, with more header fields.
+// In body TEXT is the question and STREAM whether a stream is asked for.
+func (n *replayNode) asks(t testing.TB, p proto, a replayedAPI, body, question string, stream bool, more ...[2]string) *response {
+	t.Helper()
+	target := a.whole
+	if stream {
+		target = a.stream
+	}
+	return n.do(t, p, request{
+		Method: http.MethodPost, Target: target,
+		Header: append([][2]string{
+			{"Content-Type", "application/json"}, {"Anthropic-Version", "2023-06-01"}, {"X-Api-Key", n.apiKey}, {"X-Api", a.name},
+		}, more...),
+		Body: []byte(strings.NewReplacer("TEXT", strconv.Quote(question), "STREAM", strconv.FormatBool(stream)).Replace(body)),
+	})
+}
+
+// remembers asks the question, for a stream or not, until the cache answers it: a second
+// of the Node clock further each time, since on that clock the Node learns what its State
+// Store offers and how much memory is left there.
+func (n *replayNode) remembers(t testing.TB, a replayedAPI, question string, stream bool) {
+	t.Helper()
+	ctx, writer := guard(t, holdWait), n.writers[a.dialect]
+	for {
+		before := writer.Stats().Received
+		if err := advancing(ctx, n.top, func() error {
+			if r := n.asks(t, h1, a, a.body, question, stream); r.Status != http.StatusOK { //nolint:contextcheck // the connection is the test's.
+				t.Fatalf("%s: %q gets %v, want 200", a.name, question, r)
+			}
+			return ctx.Err()
+		}); err != nil {
+			t.Fatalf("%s: the cache has no answer to %q: %v", a.name, question, err)
+		}
+		if writer.Stats().Received == before {
+			return
+		}
+		if err := n.top.Advance(ctx, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// wantReplay checks that r is an answer with the word in it, whole and framed as the API
+// has it, a stream or a document, with the length that the Node knows of either, and that
+// nothing in its header section is of the provider.
+func (a replayedAPI) wantReplay(t testing.TB, p proto, r *response, stream bool, word string) {
+	t.Helper()
+	what, media, end := "a document", "application/json", ""
+	if stream {
+		what, media, end = "a stream", a.media, a.end
+	}
+	what += " over " + p.String()
+	switch {
+	case r.Status != http.StatusOK || r.Broken != nil || r.WasReset:
+		t.Fatalf("%s: %v, want a whole answer", what, r)
+	case r.Header.Get("Content-Type") != media, r.Header.Get("Content-Length") != strconv.Itoa(len(r.Body)):
+		t.Errorf("%s: the header fields are %v, want the media type %s and the length %d", what, r.Header, media, len(r.Body))
+	case !strings.Contains(string(r.Body), word) || !strings.Contains(string(r.Body), end):
+		t.Errorf("%s: the client gets %q, want %q and, at the end, %q", what, r.Body, word, end)
+	case media == "application/json" && !json.Valid(r.Body):
+		t.Errorf("%s: the client gets %q, want JSON", what, r.Body)
+	}
+	for _, name := range []string{"Request-Id", "X-Request-Id", "X-Amzn-Requestid"} {
+		if v := r.Header.Get(name); v != "" {
+			t.Errorf("%s: the client gets %s %q of a request that somebody made before", what, name, v)
+		}
+	}
+}
+
+// TestSemanticCache checks what a client reads of an answer that the Semantic Cache gives,
+// in every API and on every client protocol: a document and a stream, whichever of the two
+// the answer was when the provider wrote it. It checks also what the spans and the access
+// records say of a hit, a miss and a request that goes by the cache.
+func TestSemanticCache(t *testing.T) {
+	t.Parallel()
+	n := startReplay(t)
+	const question = "Where is my order?"
+	for _, a := range replayedAPIs() {
+		for _, streamed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, streamed %t", a.name, streamed), func(t *testing.T) {
+				t.Logf("rule: %s, a hit", semanticCacheDoc)
+				asked := fmt.Sprintf("%s I have asked for a stream: %t.", question, streamed)
+				n.says(t, a, "apricot")
+				n.remembers(t, a, asked, streamed)
+				n.says(t, a, "blackcurrant")
+				before := n.writers[a.dialect].Stats().Received
+				for _, p := range servedProtos() {
+					for _, stream := range []bool{false, true} {
+						a.wantReplay(t, p, n.asks(t, p, a, a.body, asked, stream), stream, "apricot")
+					}
+				}
+				if got := n.writers[a.dialect].Stats().Received - before; got != 0 {
+					t.Errorf("the hits have cost %d calls of the provider, want none", got)
+				}
+			})
+		}
+	}
+	facade := replayedAPIs()[0]
+	n.says(t, facade, "apricot")
+	n.remembers(t, facade, question, false)
+	for _, c := range []struct{ name, body, question, result, reason string }{
+		{"a hit", facade.body, question, "hit", ""},
+		{"a miss", facade.body, "What does it cost?", "miss", ""},
+		{
+			"a tool result", `{"model":"facade","messages":[{"role":"user","content":TEXT},` +
+				`{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"find","arguments":"{}"}}]},` +
+				`{"role":"tool","tool_call_id":"call_1","content":"It has arrived."}]}`,
+			question, "bypass", "tool_result",
+		},
+	} {
+		t.Run("telemetry of "+c.name, func(t *testing.T) {
+			t.Logf("rule: %s, what the signals say", semanticCacheDoc)
+			trace := newTraceID(t)
+			if r := n.asks(t, h1, facade, c.body, c.question, false, [2]string{"Traceparent", "00-" + trace + "-00f067aa0ba902b7-01"}); r.Status != http.StatusOK {
+				t.Fatalf("%v, want 200", r)
+			}
+			rec := n.record(t, trace)
+			if rec["cache"] != c.result {
+				t.Errorf("the access record has the cache result %v, want %s", rec["cache"], c.result)
+			}
+			calls, _ := rec["ai"].([]any)
+			said := false
+			for _, call := range calls {
+				members, _ := call.(map[string]any)
+				said = said || members["aimodel"] == facade.name && members["cache"] == c.result
+			}
+			if !said {
+				t.Errorf("the usage records are %v, want the one of %s with the cache result %s", calls, facade.name, c.result)
+			}
+			ctx := guard(t, spanWait)
+			var spans []otlpsink.Span
+			if err := advancing(ctx, n.top, func() (err error) {
+				spans, err = n.sink.WaitSpans(ctx, 1, func(s otlpsink.Span) bool {
+					return s.TraceID() == trace && s.Name() == catalog.SpanFilterPrefix+"answers" && s.AttrString(catalog.AttrPhase) == "onRequestBody"
+				})
+				return err
+			}); err != nil {
+				t.Fatalf("no span of the Policy: %v\n%s", err, n.sink.FormatTree(trace))
+			}
+			result, reason := spans[0].AttrString(catalog.AttrSemanticCacheResult), spans[0].AttrString(catalog.AttrSemanticCacheReason)
+			if result != c.result || reason != c.reason {
+				t.Errorf("the span says %q for %q, want %q for %q", result, reason, c.result, c.reason)
+			}
+		})
+	}
+}

@@ -11,7 +11,7 @@ import (
 )
 
 // Attempt phases, in the low two bits of Attempt.state; the rest is the
-// attempt's generation, which grows with each reuse.
+// attempt's generation, which grows with each reuse and each Resume.
 const (
 	phaseIdle uint64 = iota
 	phaseRunning
@@ -27,8 +27,9 @@ const (
 // finishes it. The timer is created once and reset per attempt, so tracking
 // allocates nothing after the first use.
 //
-// Begin, Headers, End and Cancel must be called from one goroutine at a
-// time (the attempt's); only the stall timer runs concurrently with them.
+// Begin, Pause, Resume, Headers, End and Cancel must be called from one
+// goroutine at a time (the attempt's); only the stall timer runs concurrently
+// with them.
 // The stall timer comes from the clock of the first Tracker the Attempt
 // serves, so every Tracker it serves must share that clock (the Node's).
 type Attempt struct {
@@ -109,6 +110,26 @@ func (a *Attempt) settle() {
 	}
 }
 
+// Pause stops the stall timer: the Endpoint has nothing to answer yet, since the
+// client of a streamed call sends in its own time.
+func (a *Attempt) Pause() {
+	if a.ended || a.state.Load()&phaseMask == phaseIdle {
+		return
+	}
+	a.timer.Stop()
+	a.settle()
+}
+
+// Resume starts the stall timer of a paused attempt anew at now.
+func (a *Attempt) Resume(now time.Time) {
+	if a.ended || a.state.Load()&phaseMask != phaseSettled {
+		return
+	}
+	a.start.Store(a.tr.Load().at(now))
+	a.state.Store((a.state.Load()>>2+1)<<2 | phaseRunning)
+	a.timer.Reset(time.Duration(a.stall.Load()))
+}
+
 // Stalled reports whether the attempt is stalled now.
 func (a *Attempt) Stalled() bool { return a.state.Load()&phaseMask == phaseStalled }
 
@@ -139,6 +160,9 @@ func (a *Attempt) End(now time.Time, o Outcome) bool {
 		return false
 	}
 	a.ended = true
+	// A timeout as long as the stall timeout can end the attempt before its stall timer
+	// has run. The attempt is stalled all the same: its age decides.
+	a.onStall()
 	e, t := a.ep.Load(), a.tr.Load()
 	n := t.at(now)
 	// Suspicion is judged with this attempt still counted, under its own

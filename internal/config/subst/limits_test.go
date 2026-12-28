@@ -46,8 +46,8 @@ func raceScaled(full, race int) int {
 func testBudget() int { return raceScaled(DefaultMaxDiagnostics, DefaultMaxDiagnostics/10) }
 
 // substProducer builds a resource with k occurrences of one stage E
-// diagnostic. list marks a producer whose occurrences are list elements
-// past which, once the budget is spent, the walk does no work.
+// diagnostic. list marks a producer of errors whose occurrences are list
+// elements past which, once the budget is spent, the walk does no work.
 type substProducer struct {
 	name, code string
 	build      func(k int) string
@@ -81,16 +81,16 @@ func substProducers() []substProducer {
 		{"credential header literals", CodeWarning, func(k int) string {
 			set := repeat(k, ",", func(i int) string { return `{"name":"authorization","value":"v` + strconv.Itoa(i) + `"}` })
 			return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"set":[` + set + `]}}}}`
-		}, true},
+		}, false},
 	}
 }
 
 // TestDiagnosticBudget checks that one Apply call records the first
-// MaxDiagnostics+1 diagnostics in walk order, warnings included, so the
-// caller's cap appends its RZ-CFG-001, and stops, so a resource with many
-// more occurrences allocates no more. Every producer of a per-occurrence
-// diagnostic is one row. The budget is the default one, but under -race
-// (testBudget).
+// MaxDiagnostics+1 errors, or warnings, in walk order, so the caller's cap
+// adds its RZ-CFG-001, and that a resource with many more occurrences
+// allocates no more: the walk stops at the last error, and goes on after the
+// last warning without one. Every producer of a per-occurrence diagnostic is
+// one row. The budget is the default one, but under -race (testBudget).
 func TestDiagnosticBudget(t *testing.T) {
 	budget := testBudget()
 	k := budget + 50
@@ -109,11 +109,12 @@ func TestDiagnosticBudget(t *testing.T) {
 					t.Fatalf("diagnostic %d is %s, want %s", i, d.AppendText(nil), p.code)
 				}
 			}
+			warned := p.code == CodeWarning
 			c := diag.NewCollector(budget)
 			c.AddAll(ds)
-			if l := c.List(); len(l) != budget+1 || !c.Full() || l.FirstErrorCode() != "RZ-CFG-001" {
-				t.Errorf("a collector with the same cap kept %d diagnostics (full %v, first error %s), want %d and RZ-CFG-001",
-					len(l), c.Full(), l.FirstErrorCode(), budget+1)
+			if l := c.List(); len(l) != budget+1 || l[0].Code != "RZ-CFG-001" || c.Full() == warned || l.HasErrors() == warned {
+				t.Errorf("a collector with the same cap kept %d diagnostics (full %v, the first %s), want %d and RZ-CFG-001",
+					len(l), c.Full(), l[0].AppendText(nil), budget+1)
 			}
 			allocs := func(k int) float64 {
 				rs := []*tree.Resource{parse(k), parse(k)}
@@ -141,15 +142,47 @@ func TestDiagnosticBudget(t *testing.T) {
 	}
 }
 
-// TestReportAfterBudget: once the diagnostic beyond the budget is
-// recorded, report records nothing more, whatever still calls it.
+// TestReportAfterBudget: once the error beyond the budget is recorded,
+// nothing more is, whatever still calls report or warning; warnings have a
+// budget of their own, which stops nothing.
 func TestReportAfterBudget(t *testing.T) {
 	w := &walker{s: New(Options{MaxDiagnostics: 1})}
+	for range 5 {
+		w.warning(diag.Location{}, "looks like a secret", "")
+	}
+	if len(w.diags) != 2 || w.full || w.diags.HasErrors() {
+		t.Errorf("5 warnings: %d recorded (full %v), want 2 and not full", len(w.diags), w.full)
+	}
 	for range 3 {
 		w.report(diag.Diagnostic{Code: CodeUndefined})
 	}
-	if len(w.diags) != 2 || !w.full {
-		t.Errorf("%d diagnostics recorded (full %v), want 2 and full", len(w.diags), w.full)
+	if len(w.diags) != 4 || !w.full {
+		t.Errorf("3 errors after them: %d recorded (full %v), want 4 and full", len(w.diags), w.full)
+	}
+	w = &walker{s: New(Options{}), full: true}
+	if w.warning(diag.Location{}, "", ""); len(w.diags) != 0 {
+		t.Errorf("a warning is recorded after the walk stopped: %v", w.diags)
+	}
+}
+
+// TestSubstitutesPastWarnings: a resource with more warnings than the run
+// may report is substituted whole, and an error after them is recorded.
+func TestSubstitutesPastWarnings(t *testing.T) {
+	src := labelsRoute(9, keyN, func(i int) string {
+		if i == 8 {
+			return "${UNDEFINED}"
+		}
+		return "${TOKEN:-v" + strconv.Itoa(i) + "}"
+	})
+	r := docs(t, &tree.FileTable{}, "r.yaml", src)[0]
+	ds := New(Options{Schemas: schemas(t), MaxDiagnostics: 2}).Apply(r)
+	if len(ds) != 4 || ds[3].Code != CodeUndefined {
+		t.Errorf("%d diagnostics, the last %s; want 3 warnings, then RZ-CFG-010", len(ds), ds[len(ds)-1].AppendText(nil))
+	}
+	for i := range 8 {
+		if text := at(t, r.Root, "metadata.labels.k"+strconv.Itoa(i)).Text; text != "v"+strconv.Itoa(i) {
+			t.Errorf("label k%d = %q, want its default", i, text)
+		}
 	}
 }
 

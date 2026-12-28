@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
@@ -28,11 +29,26 @@ type epState struct {
 	// the response body included: the in-flight part of least-request's
 	// load and of the per-Endpoint cap.
 	inflight atomic.Int64
+	// shared are those of them that are a connection which sessions share, and
+	// sessions the sessions on such connections: what they weigh in the load of
+	// least-request is the sessions, and not the connections.
+	shared, sessions atomic.Int64
 	// pools are the connection pools by TLS setting (poolList).
 	pools atomic.Pointer[poolList]
 	// removed is set once the Endpoint left the set; its pools retire.
 	removed atomic.Bool
 }
+
+var _ snapshot.SharedEndpoint = (*epState)(nil)
+
+// Identity implements snapshot.SharedEndpoint.
+func (e *epState) Identity() string { return e.identity }
+
+// Enter implements snapshot.SharedEndpoint.
+func (e *epState) Enter() { e.sessions.Add(1) }
+
+// Leave implements snapshot.SharedEndpoint.
+func (e *epState) Leave() { e.sessions.Add(-1) }
 
 // epNet is how an Endpoint is reached.
 type epNet struct {
@@ -224,10 +240,13 @@ func (v *attemptView) Grade(i int) balance.Grade {
 	return balance.GradeOf(down, avoid)
 }
 
-// Load implements balance.View: in-flight attempts plus the attempts that
-// matched failureWhen in the last second.
+// Load implements balance.View: in-flight attempts, with the sessions on a
+// shared connection in its place, plus the attempts that matched failureWhen in
+// the last second.
 func (v *attemptView) Load(i int) int64 {
-	n := v.tab.eps[i].st.inflight.Load()
+	st := v.tab.eps[i].st
+	// A connection counts in both until it leaves both: shared first.
+	n := max(st.inflight.Load()-st.shared.Load(), 0) + st.sessions.Load()
 	if j, ok := v.health(i); ok {
 		n += v.hv.Failures(j)
 	}

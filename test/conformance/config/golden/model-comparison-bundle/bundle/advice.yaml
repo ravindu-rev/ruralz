@@ -1,0 +1,62 @@
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: compare-advice
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {exact: /v1/advice/compare}
+    methods: [POST]
+  policies:
+    - name: advice-question
+    - name: model-spend
+  composition:
+    mode: aggregate                     # {"small": {"answer": "..."}, "large": {"answer": "..."}}
+    steps:
+      - name: small
+        upstream: advisor-small
+        path: "/v1/chat/completions?"   # the ? keeps the query of the client out of the call
+        target: choices.0.message
+        select: [content]
+        rename: {content: answer}
+        group: small
+        optional: true                  # without this model, the other's answer and ruralz-partial: true
+      - name: large
+        upstream: advisor-large
+        path: "/v1/chat/completions?"
+        target: choices.0.message
+        select: [content]
+        rename: {content: answer}
+        group: large
+        optional: true
+  timeout: 60s                          # both answers arrive whole, which takes longer than the default of 15s
+---
+# What a client sends: a question, and no message, model or parameter of its own.
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: advice-question}
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      required: [question]
+      additionalProperties: false
+      properties:
+        question: {type: string, minLength: 1, maxLength: 2000}
+---
+# The prompt, once for both models. The question is text at its place, whatever it holds.
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: advisor-prompt}
+spec:
+  type: transform.request
+  config:
+    body: >-
+      {
+        "model": upstream.name,
+        "messages": [
+          {"role": "system", "content": "You advise the customers of an outdoor shop. Answer in at most three sentences."},
+          {"role": "user", "content": request.body.question}
+        ]
+      }

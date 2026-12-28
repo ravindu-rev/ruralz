@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -351,9 +352,9 @@ func TestBatchSkipsWhenFalseAndBreaksOnNonConsumptive(t *testing.T) {
 	}
 }
 
-func TestConsumptiveOutsideRequestHeadersUsesHandle(t *testing.T) {
-	// Consumptive batching is for onRequestHeaders only; a Consumptive
-	// Filter's other Phases (quota's onLog settlement) call Handle.
+func TestConsumptiveUsesHandleAfterItsFirstPhase(t *testing.T) {
+	// A Consumptive Filter is batched in the first Phase it runs in only; its
+	// other Phases (quota's onLog settlement) call Handle.
 	h := newHarness(t)
 	q := h.consumer("quota")
 	ch, _ := h.consumptive(nil, q)
@@ -363,6 +364,297 @@ func TestConsumptiveOutsideRequestHeadersUsesHandle(t *testing.T) {
 	r.Log(context.Background())
 	if q.callCount() != 1 || !slices.Contains(h.ev.list(), "quota.onLog") {
 		t.Fatalf("Handle calls %d, events %v", q.callCount(), h.ev.list())
+	}
+}
+
+// inRequestBody compiles cs as consecutive ai.token-budget Policies, whose
+// first Phase is onRequestBody, before a guardrail Policy of that Phase. The
+// probes hold the metrics of cs.
+func (h *harness) inRequestBody(modes []v1alpha1.FailureMode, cs ...*consumer) (*snapshot.Chain, []*probe) {
+	var ps []*snapshot.Policy
+	var probes []*probe
+	for i, c := range cs {
+		mode := v1alpha1.FailureModeClosed
+		if i < len(modes) {
+			mode = modes[i]
+		}
+		p := policy(spec{
+			name: c.name, class: phase.ClassAdmission, typ: v1alpha1.PolicyTypeAITokenBudget, mode: mode,
+			phases: []phase.Phase{phase.OnRequestBody, phase.OnChunk, phase.OnLog}, f: c,
+		})
+		m, pr := newProbe()
+		p.Metrics = m
+		ps, probes = append(ps, p), append(probes, pr)
+	}
+	ps = append(ps, policy(spec{name: "guardrail", class: phase.ClassValidation, phases: []phase.Phase{phase.OnRequestBody}, f: h.filter("guardrail", nil)}))
+	return chain(ps, nil), probes
+}
+
+func TestBatchInRequestBody(t *testing.T) {
+	// Policies whose first Phase is onRequestBody (ai.token-budget) are
+	// batched there by the same rules: one round trip for calls that share a
+	// slot and one after another for others, up to the first deny or closed
+	// failure, after which the later members get Undo. The response, the
+	// metrics, the records and the spans are those of onRequestBody.
+	const ph = phase.OnRequestBody
+	const open, closed = v1alpha1.FailureModeOpen, v1alpha1.FailureModeClosed
+	// answer answers the first n calls of a round trip as members named in
+	// denied are denied.
+	answer := func(calls []*statestore.Call, n int, denied string) int {
+		for _, c := range calls[:n] {
+			c.Done, c.GCRA.Allowed = true, c.GCRA.Policy != denied
+			if !c.GCRA.Allowed {
+				break
+			}
+		}
+		return n
+	}
+	fail := func(calls []*statestore.Call, n int, err *statestore.Error) int {
+		for _, c := range calls[:n] {
+			c.Err = err
+		}
+		return n
+	}
+	for _, tt := range []struct {
+		name    string
+		modes   []v1alpha1.FailureMode
+		consume func(calls []*statestore.Call) int
+		// local decides the member b in its Prepare.
+		local  func(filter.Exchange, *statestore.Call) (filter.Result, bool)
+		want   string
+		trips  int
+		events []string
+		short  string
+		fails  []failRec
+		// outcomes are those of the spans of a, b and c.
+		outcomes [3]string
+	}{
+		{
+			name:    "calls that share a slot are one round trip",
+			consume: func(calls []*statestore.Call) int { return answer(calls, len(calls), "") },
+			want:    "no response", trips: 1,
+			events:   []string{"a.prepare", "b.prepare", "c.prepare", "a.complete", "b.complete", "c.complete", "guardrail.onRequestBody"},
+			outcomes: [3]string{emit.OutcomeContinue, emit.OutcomeContinue, emit.OutcomeContinue},
+		},
+		{
+			name:    "calls that share none are one round trip each",
+			consume: func(calls []*statestore.Call) int { return answer(calls, 1, "") },
+			want:    "no response", trips: 3,
+			events:   []string{"a.prepare", "b.prepare", "c.prepare", "a.complete", "b.complete", "c.complete", "guardrail.onRequestBody"},
+			outcomes: [3]string{emit.OutcomeContinue, emit.OutcomeContinue, emit.OutcomeContinue},
+		},
+		{
+			name:    "a deny ends the round trips and undoes the later member",
+			consume: func(calls []*statestore.Call) int { return answer(calls, 1, "b") },
+			want:    "429 RZ-RL-002", trips: 2, short: "b",
+			events:   []string{"a.prepare", "b.prepare", "c.prepare", "a.complete", "b.complete", "c.undo"},
+			outcomes: [3]string{emit.OutcomeContinue, emit.OutcomeRespond, emit.OutcomeSkipped},
+		},
+		{
+			name: "a member that denies locally sends nothing",
+			local: func(filter.Exchange, *statestore.Call) (filter.Result, bool) {
+				return filter.Deny(http.StatusForbidden, "RZ-AI-007", nil), true
+			},
+			want: "403 RZ-AI-007", short: "b",
+			events:   []string{"a.prepare", "b.prepare", "a.undo"},
+			outcomes: [3]string{emit.OutcomeSkipped, emit.OutcomeRespond},
+		},
+		{
+			name: "a closed failure rejects the request and undoes the later member", modes: []v1alpha1.FailureMode{open, closed, open},
+			consume: func(calls []*statestore.Call) int { return fail(calls, len(calls), statestore.ErrTimeout) },
+			want:    "503 RZ-STS-001", trips: 1,
+			events:   []string{"a.prepare", "b.prepare", "c.prepare", "a.complete", "b.complete", "c.undo"},
+			fails:    []failRec{{"a", ph, open}, {"b", ph, closed}},
+			outcomes: [3]string{emit.OutcomeCannotDecide, emit.OutcomeCannotDecide, emit.OutcomeSkipped},
+		},
+		{
+			name: "after an open failure the next round trip goes on", modes: []v1alpha1.FailureMode{open, open, open},
+			consume: func(calls []*statestore.Call) int { return fail(calls, 1, statestore.ErrBreakerOpen) },
+			want:    "no response", trips: 3,
+			events:   []string{"a.prepare", "b.prepare", "c.prepare", "a.complete", "b.complete", "c.complete", "guardrail.onRequestBody"},
+			fails:    []failRec{{"a", ph, open}, {"b", ph, open}, {"c", ph, open}},
+			outcomes: [3]string{emit.OutcomeCannotDecide, emit.OutcomeCannotDecide, emit.OutcomeCannotDecide},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.store.ConsumeFn = tt.consume
+			a, b, c := h.consumer("a"), h.consumer("b"), h.consumer("c")
+			b.prepare = tt.local
+			ch, probes := h.inRequestBody(tt.modes, a, b, c)
+			r := h.e.Begin(h.st, ch, h.store)
+			defer r.Release()
+			if resp := r.Request(context.Background(), phase.OnRequestHeaders); resp != nil || len(h.ev.list()) != 0 {
+				t.Fatalf("onRequestHeaders: response %s, events %v, want neither", got(resp), h.ev.list())
+			}
+			if resp := r.Request(context.Background(), ph); got(resp) != tt.want {
+				t.Errorf("response %s, want %s", got(resp), tt.want)
+			}
+			if evs := h.ev.list(); !slices.Equal(evs, tt.events) || h.store.Trips != tt.trips {
+				t.Errorf("events %v in %d round trips, want %v in %d", evs, h.store.Trips, tt.events, tt.trips)
+			}
+			if !slices.Equal(h.st.fails, tt.fails) {
+				t.Errorf("failures %+v, want %+v", h.st.fails, tt.fails)
+			}
+			var shorts []shortRec
+			if tt.short != "" {
+				var status int
+				_, _ = fmt.Sscanf(tt.want, "%d", &status)
+				shorts = []shortRec{{tt.short, ph, status}}
+			}
+			if !slices.Equal(h.st.shorts, shorts) {
+				t.Errorf("short-circuits %+v, want %+v", h.st.shorts, shorts)
+			}
+			for i, m := range []*consumer{a, b, c} {
+				if n := m.callCount(); n != 0 {
+					t.Errorf("%s: %d calls of Handle in its first Phase", m.name, n)
+				}
+				spans := h.tr.named(m.name)
+				if tt.outcomes[i] == "" {
+					if len(spans) != 0 {
+						t.Errorf("%s: %d spans of a Policy that never ran", m.name, len(spans))
+					}
+					continue
+				}
+				if len(spans) != 1 || spans[0].ph != ph || spans[0].attr(catalog.AttrOutcome) != tt.outcomes[i] || spans[0].ended != 1 {
+					t.Errorf("%s: spans %+v, want one of %v with the outcome %s", m.name, spans, ph, tt.outcomes[i])
+				}
+				if n := probes[i].dur[ph].n.Load(); n != 1 || probes[i].dur[phase.OnRequestHeaders].n.Load() != 0 {
+					t.Errorf("%s: %d durations recorded in %v, want 1 and none elsewhere", m.name, n, ph)
+				}
+			}
+		})
+	}
+}
+
+func TestBatchPanicNamesItsPhase(t *testing.T) {
+	// A panic in Prepare, Complete or Undo is logged with the Phase the batch
+	// runs in.
+	for _, tt := range []struct {
+		name  string
+		setup func(h *harness) []filter.Filter
+	}{
+		{"Prepare", func(h *harness) []filter.Filter {
+			a := h.consumer("a")
+			a.prepare = func(filter.Exchange, *statestore.Call) (filter.Result, bool) { panic("prepare") }
+			return []filter.Filter{a}
+		}},
+		{"Complete", func(h *harness) []filter.Filter {
+			a := h.consumer("a")
+			a.complete = func(filter.Exchange, *statestore.Call) filter.Result { panic("complete") }
+			return []filter.Filter{a}
+		}},
+		{"Undo", func(h *harness) []filter.Filter {
+			b := h.consumer("b")
+			b.prepare = func(filter.Exchange, *statestore.Call) (filter.Result, bool) {
+				return filter.Deny(http.StatusForbidden, "RZ-AI-007", nil), true
+			}
+			return []filter.Filter{&panicUndo{consumer: *h.consumer("a")}, b}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rh := &recordHandler{}
+			h := newHarness(t)
+			h.e = New(Deps{Tracer: h.tr, Logger: slog.New(rh)})
+			var ps []*snapshot.Policy
+			for i, f := range tt.setup(h) {
+				ps = append(ps, policy(spec{name: string(rune('a' + i)), class: phase.ClassAdmission, phases: []phase.Phase{phase.OnRequestBody, phase.OnLog}, f: f}))
+			}
+			r := h.e.Begin(h.st, chain(ps, nil), h.store)
+			defer r.Release()
+			if resp := r.Request(context.Background(), phase.OnRequestBody); resp == nil {
+				t.Fatal("no response")
+			}
+			if out := rh.text(); !strings.Contains(out, "filter panic recovered policy=a phase=onRequestBody") {
+				t.Errorf("the log does not name a and onRequestBody:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestBatchMembersConsumeInTheirFirstPhase(t *testing.T) {
+	// Only a Policy whose first Phase is the one being run joins a batch: a
+	// Consumptive Policy that consumed in onRequestHeaders gets Handle in
+	// onRequestBody and splits the run there, as any other Policy does.
+	h := newHarness(t)
+	early, a, b := h.consumer("early"), h.consumer("a"), h.consumer("b")
+	member := func(c *consumer, phases ...phase.Phase) *snapshot.Policy {
+		return policy(spec{name: c.name, class: phase.ClassAdmission, phases: phases, f: c})
+	}
+	ch := chain([]*snapshot.Policy{
+		member(a, phase.OnRequestBody), member(early, phase.OnRequestHeaders, phase.OnRequestBody), member(b, phase.OnRequestBody),
+	}, nil)
+	r := h.e.Begin(h.st, ch, h.store)
+	defer r.Release()
+	for _, ph := range []phase.Phase{phase.OnRequestHeaders, phase.OnRequestBody} {
+		if resp := r.Request(context.Background(), ph); resp != nil {
+			t.Fatalf("%v: response %s", ph, got(resp))
+		}
+	}
+	want := []string{"early.prepare", "early.complete", "a.prepare", "a.complete", "early.onRequestBody", "b.prepare", "b.complete"}
+	if evs := h.ev.list(); !slices.Equal(evs, want) || h.store.Trips != 3 {
+		t.Errorf("events %v in %d round trips, want %v in 3", evs, h.store.Trips, want)
+	}
+}
+
+// keeper is a Consumptive Filter that keeps its call from Prepare to Undo.
+type keeper struct {
+	consumer
+	call *statestore.Call
+	// undone is what the call held in Undo.
+	undone statestore.Call
+}
+
+func (k *keeper) Prepare(ctx context.Context, x filter.Exchange, call *statestore.Call) (filter.Result, bool) {
+	k.call = call
+	return k.consumer.Prepare(ctx, x, call)
+}
+
+func (k *keeper) Undo(x filter.Exchange) {
+	k.consumer.Undo(x)
+	k.undone = *k.call
+}
+
+func TestBatchCallKeepsItsAnswerUntilUndo(t *testing.T) {
+	// When an earlier member of a script fails closed, a later one gets Undo
+	// although the script may have run: its call still holds the answer, by
+	// which it releases what the State Store may have reserved
+	// (statestore.Budget.Offered). A member whose round trip was never sent
+	// finds none.
+	offered := time.UnixMilli(1)
+	for _, tt := range []struct {
+		name  string
+		taken int
+		want  *statestore.Error
+	}{
+		{"in the script that failed", 2, statestore.ErrTimeout},
+		{"in a round trip never sent", 1, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.store.ConsumeFn = func(calls []*statestore.Call) int {
+				for _, c := range calls[:tt.taken] {
+					c.Err, c.Budget.Offered = statestore.ErrTimeout, offered
+				}
+				return tt.taken
+			}
+			b := &keeper{consumer: *h.consumer("b")}
+			ch := chain([]*snapshot.Policy{
+				policy(spec{name: "a", class: phase.ClassAdmission, phases: []phase.Phase{phase.OnRequestBody}, f: h.consumer("a")}),
+				policy(spec{name: "b", class: phase.ClassAdmission, phases: []phase.Phase{phase.OnRequestBody}, f: b}),
+			}, nil)
+			r := h.e.Begin(h.st, ch, h.store)
+			defer r.Release()
+			if resp := r.Request(context.Background(), phase.OnRequestBody); got(resp) != "503 RZ-STS-001" {
+				t.Fatalf("response %s", got(resp))
+			}
+			if evs := h.ev.list(); !slices.Equal(evs, []string{"a.prepare", "b.prepare", "a.complete", "b.undo"}) {
+				t.Fatalf("events %v", evs)
+			}
+			if b.undone.Err != tt.want || b.undone.Budget.Offered.IsZero() != (tt.want == nil) {
+				t.Errorf("in Undo the call holds Err %v and a budget offered at %v, want %v", b.undone.Err, b.undone.Budget.Offered, tt.want)
+			}
+		})
 	}
 }
 

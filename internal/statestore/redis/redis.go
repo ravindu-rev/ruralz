@@ -37,7 +37,8 @@ const (
 	// follows.
 	MaxRedirects = 3
 	// minRefreshGap spaces the slot map refreshes that closed connections
-	// request, and a shard's reconnects after READONLY replies.
+	// request, a shard's reconnects after READONLY replies, and the commands
+	// that make rueidis know a shard's server.
 	minRefreshGap = time.Second
 )
 
@@ -145,6 +146,23 @@ type Driver struct {
 
 	skewLog, macLog, clientLog, sentinelLog rateLog
 	evictionWarned, unlimitedWarned         atomic.Bool
+
+	// semantic is the vector client, nil while no snapshot uses the Semantic
+	// Cache; semanticMu serializes its start, its end and what is handed to
+	// it (SetSemantic, SetZones).
+	semanticMu sync.Mutex
+	semantic   atomic.Pointer[Driver]
+
+	// The rest is a vector client's alone (vector.go). parent is the driver
+	// it belongs to, uses the indexes in use, nextBeat when it next renews
+	// them in the registry, in Unix nanoseconds, beatNow that it has to
+	// before that time, and changes wakes the lookups that wait for a shard,
+	// its engine or an index.
+	parent   *Driver
+	uses     atomic.Pointer[semanticUses]
+	nextBeat atomic.Int64
+	beatNow  atomic.Bool
+	changes  signal
 }
 
 var _ statestore.Driver = (*Driver)(nil)
@@ -223,40 +241,56 @@ func New(ctx context.Context, cfg statestore.Config, deps statestore.Deps, opts 
 	d := &Driver{
 		cfg: cfg, topo: topo, ep: ep, clk: clk, log: logger, metrics: deps.Metrics, mac: mac, lim: lim,
 		opts: opts, gate: gate, sha: scriptSHA(), probe: probe, tlsc: tlsc, zone: deps.Zone, nodes: deps.Nodes,
-		reg:   registry{byAddr: map[string]*shard{}},
-		ready: make(chan struct{}), closing: make(chan struct{}), idle: make(chan struct{}, 1),
-		maintDone: make(chan struct{}), wake: make(chan struct{}, 1),
-		conns: connSet{conns: map[*trackedConn]struct{}{}},
 	}
 	d.zones.Store(newZoneTable(deps.Zone, cfg.Zones))
+	d.start(ctx)
+	return d, nil
+}
+
+// start gives a driver whose configuration is set its shards and starts its
+// maintenance goroutine.
+func (d *Driver) start(ctx context.Context) {
+	d.reg.byAddr = map[string]*shard{}
+	d.conns.conns = map[*trackedConn]struct{}{}
+	d.ready, d.closing, d.maintDone = make(chan struct{}), make(chan struct{}), make(chan struct{})
+	d.idle, d.wake = make(chan struct{}, 1), make(chan struct{}, 1)
 	d.trips.New = func() any { return d.newTrip() }
-	switch topo {
+	seed := d.ep.opt.InitAddress[0]
+	switch d.topo {
 	case statestore.TopologyCluster:
 		d.unmapped = d.newShard("unmapped")
 	case statestore.TopologySentinel:
 		// The primary moves between servers: one shard follows it.
-		seeds := ep.opt.Sentinel.MasterSet + "@" + ep.opt.InitAddress[0]
+		seeds := d.ep.opt.Sentinel.MasterSet + "@" + seed
 		d.single = d.newShard("primary/" + seeds)
 		d.sentinels = d.newShard("sentinels/" + seeds)
 		d.sentinelMark = &tls.Config{MinVersion: tls.VersionTLS12}
 	default:
-		d.single = d.shardAt(ep.opt.InitAddress[0])
+		d.single = d.shardAt(seed)
 	}
 	mctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	d.stop = stop
 	go d.maintain(mctx)
-	return d, nil
 }
 
-// Close closes the State client and every connection, stops the
-// maintenance goroutine and waits for every goroutine the driver started,
-// or for ctx. Later calls fail with RZ-STS-002, like calls on a closed
-// connection; later Close calls wait the same way.
+// Close closes the State client, the vector client and every connection,
+// stops the maintenance goroutine and waits for every goroutine the driver
+// started, or for ctx. Later calls fail with RZ-STS-002, like calls on a
+// closed connection; later Close calls wait the same way.
 func (d *Driver) Close(ctx context.Context) error {
 	if d.closed.CompareAndSwap(false, true) {
 		close(d.closing)
 		d.stop()
 		d.conns.closeAll()
+	}
+	// SetSemantic opens no vector client on a closed driver.
+	d.semanticMu.Lock()
+	v := d.semantic.Load()
+	d.semanticMu.Unlock()
+	if v != nil {
+		if err := v.Close(ctx); err != nil {
+			return err
+		}
 	}
 	select {
 	case <-d.maintDone:
@@ -266,7 +300,7 @@ func (d *Driver) Close(ctx context.Context) error {
 	if c := d.loadClient(); c != nil {
 		c.Close()
 	}
-	if d.tlsc != nil {
+	if d.tlsc != nil && d.parent == nil {
 		d.tlsc.Close()
 	}
 	for d.goroutines.Load() > 0 {
@@ -281,8 +315,8 @@ func (d *Driver) Close(ctx context.Context) error {
 
 // Status reports the breakers of the shards that serve calls, their
 // latest eviction policies, as limit keys and as Response Cache entries
-// judge them, a redis:// URL as cleartext and a loopback URL without
-// credentials as unauthenticated.
+// judge them, whether they offer vector search, a redis:// URL as cleartext
+// and a loopback URL without credentials as unauthenticated.
 func (d *Driver) Status() statestore.Status {
 	st := statestore.Status{
 		Cleartext:       !d.ep.tls,
@@ -303,6 +337,14 @@ func (d *Driver) Status() statestore.Status {
 		caches.add(sh.mem.cacheEviction())
 	}
 	st.EvictionPolicy, st.CacheEvictionPolicy = limits.result(), caches.result()
+	if v := d.semantic.Load(); v != nil {
+		st.SemanticSearch = v.search()
+		for _, sh := range v.active(buf[:0]) {
+			if sh.brk.State() != breaker.Closed {
+				st.BreakerNotClosed = true
+			}
+		}
+	}
 	return st
 }
 
@@ -334,11 +376,20 @@ func (v *evictionVerdict) result() statestore.Tristate {
 }
 
 // Supports reports the script command set unless a shard that serves
-// calls answered SCRIPT LOAD as unknown or not permitted; no vector
-// search is served yet.
+// calls answered SCRIPT LOAD as unknown or not permitted, and Vector Sets
+// or valkey-search once the vector client found every shard to offer them.
 func (d *Driver) Supports(c statestore.Capability) bool {
-	if c&^statestore.CapScripts != 0 {
+	if c&^(statestore.CapScripts|statestore.CapVectorSets|statestore.CapValkeySearch) != 0 {
 		return false
+	}
+	v := d.semantic.Load()
+	for _, e := range [...]struct {
+		c statestore.Capability
+		e engine
+	}{{statestore.CapVectorSets, engineVectorSets}, {statestore.CapValkeySearch, engineSearch}} {
+		if c&e.c != 0 && (v == nil || !v.offers(e.e)) {
+			return false
+		}
 	}
 	if c&statestore.CapScripts == 0 {
 		return true
@@ -390,6 +441,17 @@ func fillLimits(l statestore.Limits) statestore.Limits {
 	l.ShardsRefresh = dur(l.ShardsRefresh, def.ShardsRefresh)
 	l.MemoryPollSlow = dur(l.MemoryPollSlow, def.MemoryPollSlow)
 	l.MemoryPollFast = dur(l.MemoryPollFast, def.MemoryPollFast)
+	l.SemanticTimeout = dur(l.SemanticTimeout, def.SemanticTimeout)
+	if l.SemanticPartitionEntries <= 0 {
+		l.SemanticPartitionEntries = def.SemanticPartitionEntries
+	}
+	if l.SemanticPrincipalEntries <= 0 {
+		l.SemanticPrincipalEntries = def.SemanticPrincipalEntries
+	}
+	if l.SemanticPrincipalBytes <= 0 {
+		l.SemanticPrincipalBytes = def.SemanticPrincipalBytes
+	}
+	l.SemanticTrim = pick(l.SemanticTrim, def.SemanticTrim)
 	return l
 }
 
@@ -447,6 +509,21 @@ func (d *Driver) callTimeout(ctx context.Context, rb *statestore.RequestBudget, 
 		policy = min(policy, dl.Sub(now))
 	}
 	return policy, policy > 0
+}
+
+// begin tells the request's budget that a round trip began at now; spend ends
+// it.
+func begin(rb *statestore.RequestBudget, now time.Time) {
+	if rb != nil {
+		rb.Begin(now)
+	}
+}
+
+// spend takes the time a round trip took from the per-request deadline.
+func spend(rb *statestore.RequestBudget, elapsed time.Duration) {
+	if rb != nil {
+		rb.Spend(elapsed)
+	}
 }
 
 // goStart counts a goroutine the driver is about to start; false after

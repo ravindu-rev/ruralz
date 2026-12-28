@@ -36,7 +36,7 @@ type runner struct {
 	sup *launch.Supervisor
 
 	active *launch.Render
-	// last is the sources as the last render read them.
+	// last is the sources as the last render (render) read them.
 	last snapshot
 }
 
@@ -97,7 +97,7 @@ func (r *runner) runChild(ctx context.Context) error {
 func (r *runner) firstRender(ctx context.Context) (*launch.Render, error) {
 	r.last = r.snapshot(ctx)
 	for attempt := 0; ; attempt++ {
-		rend, err := r.renderer.Render(ctx)
+		rend, err := r.render(ctx)
 		if err == nil {
 			r.printWarnings(rend)
 			return rend, nil
@@ -214,7 +214,7 @@ func (r *runner) serve(ctx context.Context) error {
 // newest swapped one only copies its secret files again, so ruralzd's
 // file watch rotates them.
 func (r *runner) rerender(ctx context.Context, pending *activation) (*activation, error) {
-	rend, err := r.renderer.Render(ctx)
+	rend, err := r.render(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, r.sup.Stop(ctx)

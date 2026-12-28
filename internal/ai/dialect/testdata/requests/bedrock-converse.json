@@ -1,0 +1,77 @@
+{
+  "additionalModelRequestFields": {
+    "anthropic_beta": ["context-1m-2025-08-07", "tool-search-2025-10-19"],
+    "cache_control": {"type": "ephemeral", "ttl": "1h"},
+    "generationConfig": {"maxOutputTokens": 4500, "candidateCount": 1, "stopSequences": ["END OF"]},
+    "inferenceConfig": {"max_new_tokens": 4400, "topK": 20, "note": "to the model"},
+    "max_tokens": 4300,
+    "reasoning_config": {"type": "enabled", "budget_tokens": 1024},
+    "textGenerationConfig": {"maxTokenCount": 4200, "stopSequences": ["fin"]},
+    "tools": [
+      {"type": "web_search_20260209", "name": "web_search"},
+      {"name": "extra", "description": "Added beside", "input_schema": {"type": "object"}, "cache_control": {"type": "ephemeral"}}
+    ],
+    "top_k": 5
+  },
+  "additionalModelResponseFieldPaths": ["/stop_sequence"],
+  "guardrailConfig": {"guardrailIdentifier": "arn:aws:bedrock:eu-north-1:111122223333:guardrail/abc", "guardrailVersion": "DRAFT", "trace": "enabled", "streamProcessingMode": "async"},
+  "inferenceConfig": {"maxTokens": 4000, "stopSequences": ["END OF"], "temperature": 0.2, "topP": 0.9},
+  "messages": [
+    {"role": "user", "content": [
+      {"text": "What is in \u0022these\u0022 files?"},
+      {"image": {"format": "png", "source": {"bytes": "iVBORw0KGgo="}}},
+      {"image": {"format": "png", "source": {"s3Location": {"uri": "s3://bucket/cat.png", "bucketOwner": "111122223333"}}}},
+      {"document": {"format": "pdf", "name": "report q3", "source": {"bytes": "JVBERi0="}, "context": "From the archive", "citations": {"enabled": true}}},
+      {"document": {"format": "txt", "name": "note", "source": {"text": "It rains in Bergen."}}},
+      {"document": {"name": "parts", "source": {"content": [{"text": "It snows in Oslo."}]}}},
+      {"document": {"name": "far", "source": {"s3Location": {"uri": "s3://bucket/report.pdf"}}}},
+      {"video": {"format": "mp4", "source": {"bytes": "AAAAGGZ0eXA="}}},
+      {"video": {"format": "mp4", "source": {"s3Location": {"uri": "s3://bucket/clip.mp4"}}}},
+      {"audio": {"format": "wav", "source": {"bytes": "UklGRiQAAABXQVZF"}}},
+      {"cachePoint": {"type": "default", "ttl": "5m"}},
+      {"guardContent": {"text": {"text": "Only this is looked at.", "qualifiers": ["guard_content", "query"]}}},
+      {"guardContent": {"image": {"format": "png", "source": {"bytes": "iVBORw0KGgo="}}}},
+      {"searchResult": {"source": "https://example.com/a b", "title": "A page", "content": [{"text": "What it says"}], "citations": {"enabled": true}}}
+    ]},
+    {"role": "assistant", "content": [
+      {"reasoningContent": {"reasoningText": {"text": "They want the weather.", "signature": "EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds="}}},
+      {"reasoningContent": {"redactedContent": "EmwKAhgBEgy3va3pzix/LafPsn4aDFIT2Xlxh0L5L8rLVyIwxtE3rAFBa8cr3qpP"}},
+      {"text": "I will look it up."},
+      {"toolUse": {"toolUseId": "tooluse_1", "name": "look_up", "input": {"city": "Oslo", "days": 3}}},
+      {"toolUse": {"toolUseId": "tooluse_2", "name": "nova_grounding", "input": {}, "type": "server_tool_use"}},
+      {"citationsContent": {"content": [{"text": "It rains there."}], "citations": [{"title": "Report 1", "source": "a source", "sourceContent": [{"text": "It rains in Bergen."}], "location": {"documentChar": {"documentIndex": 0, "start": 0, "end": 19}}}, {"location": {"web": {"url": "https://example.com/a b", "domain": "example dot com"}}}]}}
+    ]},
+    {"role": "user", "content": [
+      {"toolResult": {"toolUseId": "tooluse_1", "status": "success", "content": [
+        {"text": "7 degrees"},
+        {"json": {"temperature": 7, "sky": "clear all day"}},
+        {"image": {"format": "png", "source": {"bytes": "iVBORw0KGgo="}}},
+        {"document": {"name": "map", "source": {"bytes": "JVBERi0="}}},
+        {"video": {"format": "mp4", "source": {"bytes": "AAAAGGZ0eXA="}}},
+        {"searchResult": {"source": "s", "title": "Another page", "content": [{"text": "What that says"}]}}
+      ]}},
+      {"toolResult": {"toolUseId": "tooluse_2", "type": "nova_grounding_result", "content": [{"json": "plain"}]}},
+      {"toolAddition": {"tool": {"type": "tool_reference", "name": "look up"}}},
+      {"toolRemoval": {"tool": {"type": "tool_reference", "name": "old one"}}}
+    ]}
+  ],
+  "outputConfig": {"effort": "low", "textFormat": {"type": "json_schema", "structure": {"jsonSchema": {"schema": "{\"type\": \"object\", \"title\": \"The files\"}", "name": "summary", "description": "What the files hold"}}}},
+  "performanceConfig": {"latency": "optimized"},
+  "projectIdentifier": "the north project",
+  "promptVariables": {"customer name": {"text": "Ada L."}},
+  "requestMetadata": {"ticket": "case 4711"},
+  "serviceTier": {"type": "priority"},
+  "system": [
+    {"text": "Answer in one sentence."},
+    {"cachePoint": {"type": "default"}},
+    {"guardContent": {"text": {"text": "Mind the rain."}}}
+  ],
+  "toolConfig": {
+    "toolChoice": {"tool": {"name": "look_up"}},
+    "tools": [
+      {"toolSpec": {"name": "look_up", "description": "Weather of a city", "inputSchema": {"json": {"type": "object", "properties": {"city": {"type": "string"}}}}, "strict": true}},
+      {"cachePoint": {"type": "default", "ttl": "1h"}},
+      {"systemTool": {"name": "nova_grounding"}}
+    ]
+  }
+}

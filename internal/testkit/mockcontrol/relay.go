@@ -30,7 +30,8 @@ type Relay struct {
 type Pull struct {
 	// Node is the node.id of the client certificate.
 	Node string
-	// Registry and Repository are the artifact's own.
+	// Registry and Repository are the artifact's own; for a file that a
+	// Revision pins, "" and relayref.Pinned.
 	Registry, Repository string
 	// Kind is manifests, blobs or referrers.
 	Kind string
@@ -41,8 +42,9 @@ type Pull struct {
 }
 
 // Relay serves the Plugin pull relay from content, an OCI registry that
-// holds each artifact under the repository relayref.Repository names. Call
-// it at most once, before a Node dials.
+// holds each artifact under the repository relayref.Repository names, and
+// each file that a Revision pins as a blob of relayref.Pinned. Call it at
+// most once, before a Node dials.
 func (s *Server) Relay(content http.Handler) *Relay {
 	r := &Relay{content: content}
 	s.Handle("/v2/", r)
@@ -113,6 +115,9 @@ func pullOf(path string) (Pull, bool) {
 		digest := rest[i+len(kind)+2:]
 		if _, err := signing.ParseDigest(digest); err != nil {
 			return Pull{}, false
+		}
+		if rest[:i] == relayref.Pinned {
+			return Pull{Repository: relayref.Pinned, Kind: kind, Digest: digest}, kind == "blobs"
 		}
 		registry, repository, err := relayref.Split(rest[:i])
 		if err != nil {

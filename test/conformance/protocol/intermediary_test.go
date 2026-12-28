@@ -116,21 +116,30 @@ func tableRows(t testing.TB, doc, heading string) []string {
 	return rows
 }
 
-// eachProto runs f as a subtest per client protocol of ps.
+// eachProto runs f as a subtest per client protocol of ps, which skips when
+// the Node under test does not serve it.
 func eachProto(t *testing.T, ps []proto, f func(t *testing.T, p proto)) {
 	t.Helper()
 	for _, p := range ps {
-		t.Run(p.String(), func(t *testing.T) { f(t, p) })
+		t.Run(p.String(), func(t *testing.T) {
+			p.need(t)
+			f(t, p)
+		})
 	}
 }
 
 // eachPairing runs f as a subtest per pairing of a client protocol of ps
-// with an Upstream transport, for a behavior that crosses the hop.
+// with an Upstream transport, for a behavior that crosses the hop; a pairing
+// the Node under test does not serve skips.
 func eachPairing(t *testing.T, ps []proto, f func(t *testing.T, p proto, u upstream)) {
 	t.Helper()
 	for _, p := range ps {
 		for _, u := range upstreams() {
-			t.Run(p.String()+"-to-"+u.String(), func(t *testing.T) { f(t, p, u) })
+			t.Run(p.String()+"-to-"+u.String(), func(t *testing.T) {
+				p.need(t)
+				u.need(t)
+				f(t, p, u)
+			})
 		}
 	}
 }
@@ -164,7 +173,7 @@ const continueTimeout = 10 * time.Second
 // Continue goes out when the Node first reads the body; the Upstream
 // request carries no Expect; on HTTP/1.1 net/http answers another
 // expectation with a plain 417 and ignores the 100-continue of an HTTP/1.0
-// request; on HTTP/2 another expectation is dropped.
+// request; on HTTP/2 and HTTP/3 another expectation is dropped.
 func caseExpect(t *testing.T, g *gateway) {
 	body := []byte("expected-body")
 	t.Run("continue-then-forward", func(t *testing.T) {
@@ -208,7 +217,7 @@ func caseExpect(t *testing.T, g *gateway) {
 				t.Errorf("the origin saw %d requests of a 417", n)
 			}
 		})
-		eachProto(t, h2Protos(), func(t *testing.T, p proto) {
+		eachProto(t, append(h2Protos(), h3), func(t *testing.T, p proto) {
 			id := g.origin.newCase()
 			wantOK(t, g.do(t, p, request{Target: upH1.path(bOK), Header: withCase(id, [2]string{"Expect", "x-conformance"})}))
 			if v, ok := g.origin.only(t, id).Header["Expect"]; ok {
@@ -242,7 +251,35 @@ func caseExpect(t *testing.T, g *gateway) {
 func (g *gateway) expectContinue(t testing.TB, p proto, req request, sendBody bool) *response {
 	t.Helper()
 	ctx := guard(t, exchangeGuard)
-	if !p.isH2() {
+	if p == h3 {
+		c := g.dialH3(t)
+		defer c.close()
+		s := c.mustOpen(ctx)
+		s.must(s.writeHead(req))
+		typ, payload, err := s.next(guard(t, continueTimeout))
+		if err != nil || typ != h3FrameHeaders {
+			t.Fatalf("no response to the request head: a frame of type %#x, %v", typ, err)
+		}
+		fields, err := decodeSection(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, header := splitStatus(fields)
+		if status != http.StatusContinue {
+			r := s.collect(ctx)
+			r.Status, r.Header = status, header
+			return r
+		}
+		if !sendBody {
+			t.Fatalf("100 Continue to a request the Node rejects")
+		}
+		s.must(s.writeFrame(h3FrameData, req.Body))
+		s.must(s.str.Close())
+		r := s.collect(ctx)
+		r.Interim = append([]interim{{Status: status, Header: header}}, r.Interim...)
+		return r
+	}
+	if p.isH1() {
 		c := g.dialH1(t, p)
 		defer c.close()
 		c.write(req.h1Head(g.addr(p)))
@@ -269,7 +306,7 @@ func (g *gateway) expectContinue(t testing.TB, p proto, req request, sendBody bo
 	c := g.dialH2(t, p)
 	defer c.close()
 	id := c.newStream()
-	if err := c.writeHeaders(id, req.h2Fields(p, g.addr(p)), false); err != nil {
+	if err := c.writeHeaders(id, req.fieldList(p, g.addr(p)), false); err != nil {
 		t.Fatal(err)
 	}
 	wait := guard(t, continueTimeout)
@@ -305,9 +342,10 @@ func readBody(r *http.Response) ([]byte, error) {
 // caseUpgrade checks the Upgrade row: websocket on a Route whose Upstream
 // protocol is http is 400 RZ-RT-023 after the match, with the response
 // Phases run; any other token, h2c included, is dropped with the other
-// hop-by-hop fields and the request is served as HTTP/1.1. On HTTP/2,
-// where Upgrade is a connection-specific field (RFC 9113 section 8.2.2),
-// net/http answers a plain 400 before any handler.
+// hop-by-hop fields and the request is served as HTTP/1.1. On HTTP/2 and
+// HTTP/3, where Upgrade is a connection-specific field (RFC 9113 section
+// 8.2.2, RFC 9114 section 4.2), net/http answers a plain 400 and quic-go
+// resets the stream with H3_MESSAGE_ERROR, before any handler.
 func caseUpgrade(t *testing.T, g *gateway) {
 	t.Run("websocket", func(t *testing.T) {
 		eachProto(t, h1Protos(), func(t *testing.T, p proto) {
@@ -329,6 +367,13 @@ func caseUpgrade(t *testing.T, g *gateway) {
 			wantPlain(t, r, http.StatusBadRequest)
 			if n := len(g.origin.requests(id)); n != 0 {
 				t.Errorf("the origin saw %d requests of a malformed HTTP/2 request", n)
+			}
+		})
+		t.Run(h3.String(), func(t *testing.T) {
+			id := g.origin.newCase()
+			wantMalformed(t, "upgrade: websocket", g.do(t, h3, request{Target: "/policy/" + bOK, Header: withCase(id, [2]string{"upgrade", "websocket"})}))
+			if n := len(g.origin.requests(id)); n != 0 {
+				t.Errorf("the origin saw %d requests of a malformed HTTP/3 request", n)
 			}
 		})
 	})
@@ -391,6 +436,9 @@ func caseInterim(t *testing.T, g *gateway) {
 	t.Run("103-without-hop-by-hop", func(t *testing.T) {
 		// The 103's Connection field names X-Hint-Private, a hop-by-hop
 		// field of that 103 like Keep-Alive (RFC 9110 section 7.6.1).
+		// net/http's HTTP/2 server sends the Connection field of a 1xx all
+		// the same; quic-go's drops it, as RFC 9114 section 4.2 demands, so
+		// over upH3 the field it named is an end-to-end field.
 		eachPairing(t, protos(), func(t *testing.T, p proto, u upstream) {
 			r := g.do(t, p, request{Target: u.path(bHopHints), Header: withCase(g.origin.newCase())})
 			wantOK(t, r)
@@ -401,7 +449,13 @@ func caseInterim(t *testing.T, g *gateway) {
 			if h.Get("Link") != "</style.css>; rel=preload; as=style" {
 				t.Errorf("the relayed 103 lost its Link: %v", h)
 			}
-			for _, f := range []string{"Keep-Alive", "Connection", "X-Hint-Private"} {
+			dropped := []string{"Keep-Alive", "Connection"}
+			if u != upH3 {
+				dropped = append(dropped, "X-Hint-Private")
+			} else if h.Get("X-Hint-Private") != "secret" {
+				t.Errorf("the end-to-end field X-Hint-Private did not pass over HTTP/3: %v", h)
+			}
+			for _, f := range dropped {
 				if v, ok := h[f]; ok {
 					t.Errorf("the relayed 103 carries the hop-by-hop field %s %q", f, v)
 				}
@@ -446,18 +500,18 @@ func caseInterim(t *testing.T, g *gateway) {
 // Trailer and chunked on HTTP/1.1, undeclared ones too, hop-by-hop and
 // framing fields never, those the message's Connection field names
 // included; an HTTP/1.0 client gets none; a client's declared trailer
-// fields reach the Upstream after the body by the same rule; no Phase
-// reads or edits them.
+// fields reach the Upstream after the body by the same rule, and undeclared
+// ones of an HTTP/2 or HTTP/3 request do not; no Phase reads or edits them.
 func caseTrailers(t *testing.T, g *gateway) {
 	t.Run("response", func(t *testing.T) {
 		eachPairing(t, protos(), func(t *testing.T, p proto, u upstream) {
 			r := g.do(t, p, request{Target: u.path(bTrailers), Header: withCase(g.origin.newCase())})
 			wantOK(t, r)
 			wantTrailers(t, r)
-			if !p.isH2() && r.Header.Get("Content-Length") != "" {
+			if p.isH1() && r.Header.Get("Content-Length") != "" {
 				t.Errorf("an HTTP/1.1 response with trailers carries Content-Length %q, want chunked", r.Header.Get("Content-Length"))
 			}
-			if p.isH2() && !strings.EqualFold(r.Header.Get("Trailer"), "X-Trailer-Declared") {
+			if !p.isH1() && !strings.EqualFold(r.Header.Get("Trailer"), "X-Trailer-Declared") {
 				t.Errorf("Trailer announces %q, want X-Trailer-Declared", r.Header.Get("Trailer"))
 			}
 		})
@@ -481,10 +535,9 @@ func caseTrailers(t *testing.T, g *gateway) {
 	t.Run("response-connection-named-dropped", func(t *testing.T) {
 		// The response's Connection field names a declared and an
 		// undeclared trailer field, hop-by-hop fields of the whole
-		// response (RFC 9110 section 7.6.1). HTTP/2 has no Connection
-		// field (RFC 9113 section 8.2.2): net/http's server drops it from
-		// the final response, so over upH2 the fields it named reach the
-		// Node as end-to-end fields.
+		// response (RFC 9110 section 7.6.1). HTTP/2 and HTTP/3 have no
+		// Connection field, so there the fields it named reach the Node as
+		// end-to-end fields.
 		eachPairing(t, protos(), func(t *testing.T, p proto, u upstream) {
 			r := g.do(t, p, request{Target: u.path(bConnTrailers), Header: withCase(g.origin.newCase())})
 			wantOK(t, r)
@@ -492,10 +545,10 @@ func caseTrailers(t *testing.T, g *gateway) {
 			for _, f := range []string{"X-Trailer-Hop", "X-Trailer-Hop-Late"} {
 				_, ok := r.Trailer[f]
 				switch {
-				case u != upH2 && ok:
+				case u.isH1() && ok:
 					t.Errorf("the client got trailer field %s %q, which the Upstream's Connection names", f, r.Trailer[f])
-				case u == upH2 && !ok:
-					t.Errorf("the end-to-end trailer field %s did not pass over HTTP/2: %v", f, r.Trailer)
+				case !u.isH1() && !ok:
+					t.Errorf("the end-to-end trailer field %s did not pass: %v", f, r.Trailer)
 				}
 			}
 		})
@@ -531,6 +584,18 @@ func caseTrailers(t *testing.T, g *gateway) {
 			s := g.origin.only(t, id)
 			if string(s.Body) != "payload" || s.Trailer.Get("X-Client-Checksum") != "c0ffee" {
 				t.Errorf("the origin got body %q trailers %v, want the body then X-Client-Checksum", s.Body, s.Trailer)
+			}
+		})
+	})
+	t.Run("request-undeclared-dropped", func(t *testing.T) {
+		eachPairing(t, append(h2Protos(), h3), func(t *testing.T, p proto, u upstream) {
+			id := g.origin.newCase()
+			wantOK(t, g.do(t, p, request{
+				Method: http.MethodPost, Target: u.path(bOK), Body: []byte("payload"), Header: withCase(id),
+				Trailer: [][2]string{{"X-Client-Checksum", "c0ffee"}},
+			}))
+			if s := g.origin.only(t, id); string(s.Body) != "payload" || len(s.Trailer) != 0 {
+				t.Errorf("the origin got body %q trailers %v, want the body without the undeclared field", s.Body, s.Trailer)
 			}
 		})
 	})
@@ -570,9 +635,10 @@ func wantTrailers(t testing.TB, r *response) {
 }
 
 // caseTE checks the TE row: TE is hop-by-hop; a trailers member reaches
-// the Upstream as exactly TE: trailers and no other member does; on
-// HTTP/2 a TE other than trailers makes the request malformed, which
-// net/http answers with a plain 400 before any handler.
+// the Upstream as exactly TE: trailers and no other member does; on HTTP/2
+// and HTTP/3 a TE other than trailers makes the request malformed, which
+// net/http answers with a plain 400 and quic-go with a stream reset, before
+// any handler.
 func caseTE(t *testing.T, g *gateway) {
 	t.Run("trailers-member-only", func(t *testing.T) {
 		eachPairing(t, h1Protos(), func(t *testing.T, p proto, u upstream) {
@@ -593,8 +659,8 @@ func caseTE(t *testing.T, g *gateway) {
 			}
 		})
 	})
-	t.Run("http2-trailers", func(t *testing.T) {
-		eachPairing(t, h2Protos(), func(t *testing.T, p proto, u upstream) {
+	t.Run("trailers", func(t *testing.T) {
+		eachPairing(t, append(h2Protos(), h3), func(t *testing.T, p proto, u upstream) {
 			id := g.origin.newCase()
 			wantOK(t, g.do(t, p, request{Target: u.path(bOK), Header: withCase(id, [2]string{"te", "trailers"})}))
 			if got := g.origin.only(t, id).Header["Te"]; !slices.Equal(got, []string{"trailers"}) {
@@ -602,10 +668,15 @@ func caseTE(t *testing.T, g *gateway) {
 			}
 		})
 	})
-	t.Run("http2-malformed", func(t *testing.T) {
-		eachProto(t, h2Protos(), func(t *testing.T, p proto) {
+	t.Run("malformed", func(t *testing.T) {
+		eachProto(t, append(h2Protos(), h3), func(t *testing.T, p proto) {
 			id := g.origin.newCase()
-			wantPlain(t, g.do(t, p, request{Target: upH1.path(bOK), Header: withCase(id, [2]string{"te", "gzip"})}), http.StatusBadRequest)
+			r := g.do(t, p, request{Target: upH1.path(bOK), Header: withCase(id, [2]string{"te", "gzip"})})
+			if p == h3 {
+				wantMalformed(t, "te: gzip", r)
+			} else {
+				wantPlain(t, r, http.StatusBadRequest)
+			}
 			if n := len(g.origin.requests(id)); n != 0 {
 				t.Errorf("the origin saw %d requests of a malformed one", n)
 			}
@@ -722,11 +793,12 @@ func caseAsteriskForm(t *testing.T, g *gateway) {
 
 // caseHostAuthority checks the Host and :authority row: an HTTP/2
 // request whose Host names another host than :authority, compared
-// lowercased and without a default port, is 400 RZ-RT-017; net/http
-// answers an HTTP/1.1 request without Host, or with two, with a plain
-// 400; toward the Upstream, Host is the Endpoint authority and the
-// client's host travels in X-Forwarded-Host, whatever forwarding fields an
-// untrusted client sent.
+// lowercased and without a default port, is 400 RZ-RT-017; quic-go resets
+// the stream of an HTTP/3 request whose Host is not the same as :authority,
+// letter for letter; net/http answers an HTTP/1.1 request without Host, or
+// with two, with a plain 400; toward the Upstream, Host is the Endpoint
+// authority and the client's host travels in X-Forwarded-Host, whatever
+// forwarding fields an untrusted client sent.
 func caseHostAuthority(t *testing.T, g *gateway) {
 	t.Run("http2-host-differs", func(t *testing.T) {
 		eachProto(t, h2Protos(), func(t *testing.T, p proto) {
@@ -742,6 +814,20 @@ func caseHostAuthority(t *testing.T, g *gateway) {
 				Header: withCase(g.origin.newCase(), [2]string{"host", routedHost + port}),
 			}))
 		})
+	})
+	t.Run("http3-host-differs", func(t *testing.T) {
+		for _, host := range []string{"other.example", "routed.conformance.test", routedHost + ":443"} {
+			id := g.origin.newCase()
+			wantMalformed(t, "host "+host, g.do(t, h3, request{
+				Target: upH1.path(bOK), Host: "Routed.Conformance.TEST", Header: withCase(id, [2]string{"host", host}),
+			}))
+			if n := len(g.origin.requests(id)); n != 0 {
+				t.Errorf("host %s: the origin saw %d requests", host, n)
+			}
+		}
+		wantOK(t, g.do(t, h3, request{
+			Target: upH1.path(bOK), Host: routedHost, Header: withCase(g.origin.newCase(), [2]string{"host", routedHost}),
+		}))
 	})
 	t.Run("http1-host-count", func(t *testing.T) {
 		eachProto(t, h1Protos(), func(t *testing.T, p proto) {
@@ -790,7 +876,7 @@ func caseHostAuthority(t *testing.T, g *gateway) {
 // a value that is not a decimal number, which net/http reads as 0, gets the
 // handler's 400 RZ-RT-017; a stream that ends short gets the INTERNAL_ERROR
 // reset of the aborted request, since a handler cannot choose the reset
-// code.
+// code. On HTTP/3 each of these is a stream reset with H3_MESSAGE_ERROR.
 func caseContentLength(t *testing.T, g *gateway) {
 	t.Run("equal-lines", func(t *testing.T) {
 		eachPairing(t, h1Protos(), func(t *testing.T, p proto, u upstream) {
@@ -881,6 +967,43 @@ func caseContentLength(t *testing.T, g *gateway) {
 			}
 		})
 	})
+	t.Run("http3-payload-differs", func(t *testing.T) {
+		for _, tt := range []struct {
+			name   string
+			length []string
+			body   string
+		}{
+			{"more DATA than declared", []string{"5"}, "hello!"},
+			{"less DATA than declared", []string{"5"}, "hell"},
+			{"content declared without DATA", []string{"5"}, ""},
+			{"DATA after a declared 0", []string{"0"}, "hello"},
+			{"differing content-length fields", []string{"5", "6"}, "hello"},
+			{"a list", []string{"5, 5"}, "hello"},
+			{"a sign", []string{"+5"}, "hello"},
+			{"no number", []string{"none"}, "hello"},
+		} {
+			id := g.origin.newCase()
+			req := request{Method: http.MethodPost, Target: upH1.path(bOK), Body: []byte(tt.body), Chunked: true, Header: withCase(id)}
+			for _, v := range tt.length {
+				req.Header = append(req.Header, [2]string{"content-length", v})
+			}
+			wantMalformed(t, tt.name, g.do(t, h3, req))
+			for _, s := range g.origin.requests(id) {
+				if !s.Truncated {
+					t.Errorf("%s: the origin got the malformed request as a complete one, body %q", tt.name, s.Body)
+				}
+			}
+		}
+		// Equal field lines count as one on HTTP/3 too.
+		id := g.origin.newCase()
+		wantOK(t, g.do(t, h3, request{
+			Method: http.MethodPost, Target: upH1.path(bOK), Body: []byte("hello"), Chunked: true,
+			Header: withCase(id, [2]string{"content-length", "5"}, [2]string{"content-length", "5"}),
+		}))
+		if s := g.origin.only(t, id); string(s.Body) != "hello" {
+			t.Errorf("the origin got body %q, want hello", s.Body)
+		}
+	})
 }
 
 // caseHeadAnd304 checks the HEAD and 304 row: methods match literally, so
@@ -935,7 +1058,7 @@ func caseHeadAnd304(t *testing.T, g *gateway) {
 // the second response; it returns the HEAD's response.
 func (g *gateway) headTwice(t testing.TB, p proto, req request) *response {
 	t.Helper()
-	if p.isH2() {
+	if !p.isH1() {
 		return g.do(t, p, req)
 	}
 	c := g.dialH1(t, p)
