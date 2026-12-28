@@ -37,7 +37,8 @@ const (
 	// follows.
 	MaxRedirects = 3
 	// minRefreshGap spaces the slot map refreshes that closed connections
-	// request, and a shard's reconnects after READONLY replies.
+	// request, a shard's reconnects after READONLY replies, and the commands
+	// that make rueidis know a shard's server.
 	minRefreshGap = time.Second
 )
 

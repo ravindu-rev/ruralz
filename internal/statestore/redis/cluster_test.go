@@ -183,3 +183,14 @@ func TestClusterUnmappedBreaker(t *testing.T) {
 		t.Fatalf("call once the cluster answers: Err %v", c.Err)
 	}
 }
+
+// split gives the slots of the cluster to its primaries in even parts.
+func (c *fakeCluster) split(primaries ...*fakeServer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ranges = nil
+	for i, s := range primaries {
+		n := len(primaries)
+		c.ranges = append(c.ranges, fakeRange{first: i * keys.Slots / n, last: (i+1)*keys.Slots/n - 1, srv: s})
+	}
+}

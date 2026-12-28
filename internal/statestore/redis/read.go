@@ -59,11 +59,12 @@ func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls [
 		return
 	}
 	invalid := false
+	own := d.owners()
 	var sbuf [8]*shard
 	shs := sbuf[:0]
 	for _, c := range calls {
 		if c.Kind == statestore.OpPluginGet {
-			sh := d.shardOfSlot(keys.SlotString(c.Plugin.Key))
+			sh := own.of(keys.SlotString(c.Plugin.Key))
 			if sh.brk.State() == breaker.Open {
 				c.Err = statestore.ErrBreakerOpen
 				d.count(stripe, c.Kind.Label(), statestore.ResultSkipped)
@@ -76,7 +77,7 @@ func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls [
 			c.Err, invalid = statestore.ErrFailed, true
 			continue
 		}
-		gs, ps := d.lookupShards(&c.Lookup)
+		gs, ps := own.lookupShards(&c.Lookup)
 		if (!c.Lookup.SkipToken && gs.brk.State() == breaker.Open) || ps.brk.State() == breaker.Open {
 			c.Err = statestore.ErrBreakerOpen
 			d.count(stripe, c.Kind.Label(), statestore.ResultSkipped)
@@ -106,7 +107,7 @@ func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls [
 		noTrip()
 		return
 	}
-	sent, reads, plugins := d.encodeLookups(tr, calls, stripe)
+	sent, reads, plugins := d.encodeLookups(tr, own, calls, stripe)
 	tr.cancelUnused()
 	if sent == 0 {
 		d.gate.Release()
@@ -160,8 +161,8 @@ func (d *Driver) finishRead(stripe emit.Stripe, zone int, res statestore.Result,
 
 // lookupShards returns the shards of a lookup's generation key and
 // partition.
-func (d *Driver) lookupShards(l *statestore.CacheLookup) (gen, part *shard) {
-	return d.shardOfSlot(keys.DigestSlot(l.Key.URI)), d.shardOfSlot(keys.PartitionSlot(l.Key))
+func (o slotOwners) lookupShards(l *statestore.CacheLookup) (gen, part *shard) {
+	return o.of(keys.DigestSlot(l.Key.URI)), o.of(keys.PartitionSlot(l.Key))
 }
 
 // addShard appends sh unless shs holds it.
@@ -174,7 +175,8 @@ func addShard(shs []*shard, sh *shard) []*shard {
 	return append(shs, sh)
 }
 
-// ticketOf returns the index of sh's ticket.
+// ticketOf returns the index of sh's ticket: sh is a shard the trip was
+// prepared with (setShards).
 func (tr *trip) ticketOf(sh *shard) int {
 	for i := range tr.tickets {
 		if tr.tickets[i].sh == sh {
@@ -187,8 +189,9 @@ func (tr *trip) ticketOf(sh *shard) int {
 // encodeLookups writes the commands of every lookup whose shards admitted
 // the trip (lookupCommands of them: the GET unless SkipToken, the HMGET
 // and the TIME routed to the partition's shard), skips the others with
-// RZ-STS-003, and returns how many lookups it wrote and their key reads.
-func (d *Driver) encodeLookups(tr *trip, calls []*statestore.Call, stripe emit.Stripe) (sent, reads, plugins int) {
+// RZ-STS-003, and returns how many lookups it wrote and their key reads. own
+// is the reading of the slot owners the trip's shards came from.
+func (d *Driver) encodeLookups(tr *trip, own slotOwners, calls []*statestore.Call, stripe emit.Stripe) (sent, reads, plugins int) {
 	var kb [keys.CachePartitionLen]byte
 	var fb [keys.FieldLen]byte
 	for _, c := range calls {
@@ -196,7 +199,7 @@ func (d *Driver) encodeLookups(tr *trip, calls []*statestore.Call, stripe emit.S
 			continue
 		}
 		if c.Kind == statestore.OpPluginGet {
-			si := tr.ticketOf(d.shardOfSlot(keys.SlotString(c.Plugin.Key)))
+			si := tr.ticketOf(own.of(keys.SlotString(c.Plugin.Key)))
 			if tr.tickets[si].refused {
 				c.Err = statestore.ErrBreakerOpen
 				d.count(stripe, c.Kind.Label(), statestore.ResultSkipped)
@@ -209,7 +212,7 @@ func (d *Driver) encodeLookups(tr *trip, calls []*statestore.Call, stripe emit.S
 			continue
 		}
 		l := &c.Lookup
-		gs, ps := d.lookupShards(l)
+		gs, ps := own.lookupShards(l)
 		gi, pi := -1, tr.ticketOf(ps)
 		if !l.SkipToken {
 			gi = tr.ticketOf(gs)

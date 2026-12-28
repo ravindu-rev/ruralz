@@ -55,6 +55,48 @@ func (d *Driver) refreshSlots(ctx context.Context, c rueidis.Client) error {
 	return err
 }
 
+// introduce makes c know the server of sh, a primary that the slot map names
+// and c does not, such as one that joined the cluster. rueidis learns of a
+// server only when a command is redirected there, or with its own next
+// reading of the slot map up to 10 s later, and until then no call would find
+// a connection to it open. So introduce sends a command for a slot of sh, at
+// most once per minRefreshGap, to the server that rueidis takes for the slot's
+// owner: a MOVED reply names sh's, and a connection that fails makes rueidis
+// read the slot map again. The command, which every user of the driver may
+// run, is a call of the library without an operation, so a server that runs it
+// changes nothing.
+func (d *Driver) introduce(ctx context.Context, c rueidis.Client, sh *shard) {
+	if !sh.introductions.allowEvery(d.clk.Now(), minRefreshGap) {
+		return
+	}
+	key, ok := d.keyOn(sh)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.opts.AdminTimeout)
+	defer cancel()
+	c.Do(ctx, c.B().Evalsha().Sha1(d.sha).Numkeys(1).Key(key).Build())
+}
+
+// slotTags is how many numbers it takes for each slot to be that of one of
+// them as a hash tag.
+const slotTags = 110_000
+
+// keyOn returns a key that no entry has in a slot of sh. The overflow shard,
+// which stands for several servers, has none.
+func (d *Driver) keyOn(sh *shard) (string, bool) {
+	if sh.host.Load() == nil {
+		return "", false
+	}
+	owners := d.owners()
+	for n := range slotTags {
+		if tag := strconv.Itoa(n); owners.of(keys.SlotString(tag)) == sh {
+			return keys.PrefixCache + "probe{" + tag + "}", true
+		}
+	}
+	return "", false
+}
+
 // slotRange is one CLUSTER SLOTS entry: slots first to last served by the
 // primary at addr.
 type slotRange struct {

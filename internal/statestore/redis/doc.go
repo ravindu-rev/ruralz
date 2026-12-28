@@ -51,9 +51,15 @@
 // it, so the maintenance goroutine opens every pipelined connection of a
 // shard once, when the shard first serves (warm), and no call waits for a
 // first dial within its deadline; a connection that closes later redials
-// on demand. Client-side caching and retries are off: no call makes a
-// second round trip, and a cluster command follows at most MaxRedirects
-// MOVED or ASK replies.
+// on demand. rueidis knows no primary that joined the cluster until a command
+// is redirected there, so the goroutine first sends one for a slot of each
+// that the driver's slot map names and rueidis does not know (introduce). It
+// tells the pipelined connections by the IDs that a HELLO returns, not by how
+// many are open: rueidis dials every seed of a cluster at once and closes the
+// connection of one that answers late.
+// Client-side caching and retries are off: no call makes a second round
+// trip, and a cluster command follows at most MaxRedirects MOVED or ASK
+// replies.
 // rediss:// verifies every server, cluster node and sentinel for the host
 // it dials, against its TLS block's CA and presenting its client
 // certificate (tlsconf.StateStoreClient, which follows rotations until
@@ -153,8 +159,10 @@
 // sees no request probe for 1 s is probed with PING, bounded by the
 // Gateway's stateStore.timeout. In a cluster, a slot whose owner is not
 // known yet uses the unmapped shard, whose probe is a client creation or
-// slot map refresh. A timeout is recorded at the timeout, before the caller
-// hands the round trip to its goroutine.
+// slot map refresh. A round trip reads the slot map once: another map that
+// arrives meanwhile changes neither which breakers admit the trip nor which
+// ones count its outcome. A timeout is recorded at the timeout, before the
+// caller hands the round trip to its goroutine.
 //
 // # Memory readings
 //

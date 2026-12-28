@@ -243,8 +243,9 @@ func (tr *trip) run(ctx context.Context) {
 	d.putTrip(tr)
 }
 
-// send builds the commands with c's builder and runs them through c.
-func (tr *trip) send(ctx context.Context, c rueidis.Client) {
+// send builds the commands with c's builder, runs them through c and reports
+// whether the server answered every one.
+func (tr *trip) send(ctx context.Context, c rueidis.CommandClient) bool {
 	b := c.B()
 	for _, sp := range tr.specs {
 		w := tr.words[sp.start : sp.start+sp.tok+sp.keys+sp.args]
@@ -257,9 +258,19 @@ func (tr *trip) send(ctx context.Context, c rueidis.Client) {
 	if len(tr.cmds) == 1 {
 		tr.one[0] = c.Do(ctx, tr.cmds[0])
 		tr.res = tr.one[:]
-		return
+	} else {
+		tr.res = c.DoMulti(ctx, tr.cmds...)
 	}
-	tr.res = c.DoMulti(ctx, tr.cmds...)
+	for _, r := range tr.res {
+		if r.NonRedisError() != nil {
+			// rueidis fails the commands of a connection that ended, or of a
+			// call given up, while the writer of the connection may still
+			// read them: the next trip must not write over them.
+			tr.cmds = nil
+			return false
+		}
+	}
+	return true
 }
 
 // failAll answers every command with err.

@@ -126,13 +126,14 @@ func inRound(st uint8, first bool) bool {
 // whether a generation step applied, leaving its write's partition step
 // for the second round trip.
 func (d *Driver) writeRound(ctx context.Context, batch []*statestore.Write, steps []uint8, timeout time.Duration, first bool) (pending bool) {
+	own := d.owners()
 	var sbuf [8]*shard
 	shs := sbuf[:0]
 	for i, w := range batch {
 		if w.Err != nil || !inRound(steps[i], first) {
 			continue
 		}
-		sh, script, ok := d.stepShard(w, steps[i])
+		sh, script, ok := own.stepShard(w, steps[i])
 		switch {
 		case !ok:
 			d.skipWrite(w, statestore.ErrFailed)
@@ -163,7 +164,7 @@ func (d *Driver) writeRound(ctx context.Context, batch []*statestore.Write, step
 		skipRound(err)
 		return false
 	}
-	sent, label := d.encodeWrites(tr, batch, steps, first)
+	sent, label := d.encodeWrites(tr, own, batch, steps, first)
 	tr.cancelUnused()
 	if sent == 0 {
 		d.gate.Release()
@@ -225,15 +226,15 @@ func (d *Driver) writeRound(ctx context.Context, batch []*statestore.Write, step
 // stepShard returns the shard of w's command at step st and whether a
 // script writes it: the generation key's shard for a generation step, else
 // writeShard's. ok is false for a write of an unknown kind or lease mode.
-func (d *Driver) stepShard(w *statestore.Write, st uint8) (sh *shard, script, ok bool) {
+func (o slotOwners) stepShard(w *statestore.Write, st uint8) (sh *shard, script, ok bool) {
 	if st != stepGeneration {
-		return d.writeShard(w)
+		return o.writeShard(w)
 	}
 	switch w.Lease.Mode {
 	case 0:
-		return d.shardOfSlot(keys.DigestSlot(w.Cache.Key.URI)), true, true
+		return o.of(keys.DigestSlot(w.Cache.Key.URI)), true, true
 	case statestore.LeaseRefresh, statestore.LeaseEndStale:
-		return d.shardOfSlot(keys.DigestSlot(w.Lease.Key.URI)), true, true
+		return o.of(keys.DigestSlot(w.Lease.Key.URI)), true, true
 	default:
 		return nil, false, false
 	}
@@ -242,7 +243,7 @@ func (d *Driver) stepShard(w *statestore.Write, st uint8) (sh *shard, script, ok
 // writeShard returns the shard of w's keys and whether a script writes
 // it; ok is false for a write of an unknown kind or lease mode, a refund
 // of negative units, or a settlement no reservation can have.
-func (d *Driver) writeShard(w *statestore.Write) (sh *shard, script, ok bool) {
+func (o slotOwners) writeShard(w *statestore.Write) (sh *shard, script, ok bool) {
 	slot := keys.WriteSlot(w)
 	if slot < 0 {
 		return nil, false, false
@@ -266,19 +267,20 @@ func (d *Driver) writeShard(w *statestore.Write) (sh *shard, script, ok bool) {
 			return nil, false, false
 		}
 	}
-	return d.shardOfSlot(uint16(slot)), script, true //nolint:gosec // G115: a slot below 16384
+	return o.of(uint16(slot)), script, true //nolint:gosec // G115: a slot below 16384
 }
 
 // encodeWrites writes the command of every write in the round whose shard
 // admitted the trip, skips the others with RZ-STS-003, and returns how
-// many it wrote and the op label of the last.
-func (d *Driver) encodeWrites(tr *trip, batch []*statestore.Write, steps []uint8, first bool) (sent, label int) {
+// many it wrote and the op label of the last. own is the reading of the slot
+// owners the trip's shards came from.
+func (d *Driver) encodeWrites(tr *trip, own slotOwners, batch []*statestore.Write, steps []uint8, first bool) (sent, label int) {
 	label = -1
 	for i, w := range batch {
 		if w.Err != nil || !inRound(steps[i], first) {
 			continue
 		}
-		sh, _, _ := d.stepShard(w, steps[i])
+		sh, _, _ := own.stepShard(w, steps[i])
 		k := tr.ticketOf(sh)
 		if tr.tickets[k].refused {
 			d.skipWrite(w, statestore.ErrBreakerOpen)

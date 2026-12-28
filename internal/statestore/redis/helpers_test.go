@@ -187,8 +187,10 @@ type fixtureOptions struct {
 	tls      *statestore.TLS
 	fake     fakeOptions
 	noServer bool
-	// setup runs on the fake server before the driver opens.
-	setup func(s *fakeServer)
+	// setup runs on the fake server, and setupCluster on the primaries of a
+	// cluster, before the driver opens.
+	setup        func(s *fakeServer)
+	setupCluster func(primaries []*fakeServer)
 	// urlFor returns the driver's URL from the fake server's.
 	urlFor func(s *fakeServer) string
 	// cluster starts that many fake primaries splitting the slots evenly,
@@ -215,6 +217,8 @@ type fixtureOptions struct {
 	zones statestore.Zones
 	// nodeCount is the published Node count (Deps.NodeCount).
 	nodeCount func() int64
+	// gate replaces the in-flight ceiling (Deps.InFlight).
+	gate *statestore.InFlight
 }
 
 // hostAt returns the loopback address of the i-th server of o.
@@ -245,6 +249,9 @@ func newFixture(t *testing.T, o fixtureOptions) *fixture {
 			f.cl.ranges = append(f.cl.ranges, fakeRange{first: first, last: last, srv: n})
 		}
 		f.srv = f.nodes[0]
+		if o.setupCluster != nil {
+			o.setupCluster(f.nodes)
+		}
 		o.topology = statestore.TopologyCluster
 		if o.seeds > 0 {
 			seeds = seeds[:o.seeds]
@@ -283,7 +290,9 @@ func newFixture(t *testing.T, o fixtureOptions) *fixture {
 		}
 	}
 	lim := fillLimits(o.limits)
-	f.gate = statestore.NewInFlight(lim.InFlight, nil)
+	if f.gate = o.gate; f.gate == nil {
+		f.gate = statestore.NewInFlight(lim.InFlight, nil)
+	}
 	if o.opts.Rand == nil {
 		o.opts.Rand = lowRand
 	}
@@ -331,6 +340,28 @@ func (f *fixture) awaitIdle() {
 	defer cancel()
 	if err := f.clk.BlockUntil(ctx, 1); err != nil {
 		f.t.Fatalf("the maintenance goroutine never armed its next tick: %v", err)
+	}
+}
+
+// step lets d go by and waits until the maintenance has done what was due
+// (awaitIdle), so that time never outruns it, however slow the machine.
+func (f *fixture) step(d time.Duration) {
+	f.t.Helper()
+	f.awaitIdle()
+	f.clk.Advance(d)
+	f.awaitIdle()
+}
+
+// steps lets one step of d after another go by until cond holds; it fails
+// once most went by without it. No pass runs while it asks cond, and the one
+// that makes it hold is the last.
+func (f *fixture) steps(what string, cond func() bool, d, most time.Duration) {
+	f.t.Helper()
+	from := f.clk.Now()
+	for f.awaitIdle(); !cond(); f.step(d) {
+		if waited := f.clk.Since(from); waited >= most {
+			f.t.Fatalf("not within %v: %s", waited, what)
+		}
 	}
 }
 

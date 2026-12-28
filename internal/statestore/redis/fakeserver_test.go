@@ -38,15 +38,21 @@ type fakeServer struct {
 	cluster        *fakeCluster
 	version        string
 
-	mu         sync.Mutex
-	strs       map[string]fstr
-	hashes     map[string]*fhash
-	scripts    map[string]bool
-	counts     map[string]int
-	log        []string
-	conns      map[net.Conn]struct{}
-	accepted   int
-	faults     []*fault
+	mu      sync.Mutex
+	strs    map[string]fstr
+	hashes  map[string]*fhash
+	scripts map[string]bool
+	counts  map[string]int
+	log     []string
+	// carried are the commands of each connection, in the order the server
+	// accepted them.
+	carried  [][]string
+	conns    map[net.Conn]struct{}
+	accepted int
+	faults   []*fault
+	// holds are the holds of every fault so far: one that ends after so many
+	// commands may hold a reply when it is gone from faults.
+	holds      []chan struct{}
 	info       string
 	scriptsOff string
 	reject     bool
@@ -169,7 +175,9 @@ func (s *fakeServer) accept() {
 			_ = c.Close()
 			return
 		}
+		n := s.accepted
 		s.accepted++
+		s.carried = append(s.carried, nil)
 		if s.reject {
 			s.mu.Unlock()
 			_ = c.Close()
@@ -177,7 +185,7 @@ func (s *fakeServer) accept() {
 		}
 		s.conns[c] = struct{}{}
 		s.mu.Unlock()
-		s.wg.Go(func() { s.serve(c) })
+		s.wg.Go(func() { s.serve(c, n) })
 	}
 }
 
@@ -185,15 +193,7 @@ func (s *fakeServer) accept() {
 func (s *fakeServer) close() {
 	s.mu.Lock()
 	s.closed = true
-	for _, f := range s.faults {
-		if f.hold != nil {
-			select {
-			case <-f.hold:
-			default:
-				close(f.hold)
-			}
-		}
-	}
+	s.release()
 	for c := range s.conns {
 		_ = c.Close()
 	}
@@ -216,22 +216,29 @@ func (s *fakeServer) inject(f *fault) *fault {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.faults = append(s.faults, f)
+	if f.hold != nil {
+		s.holds = append(s.holds, f.hold)
+	}
 	return f
+}
+
+// release lets every held reply go; the caller holds s.mu.
+func (s *fakeServer) release() {
+	for _, hold := range s.holds {
+		select {
+		case <-hold:
+		default:
+			close(hold)
+		}
+	}
+	s.holds = nil
 }
 
 // clearFaults removes every fault and releases held replies.
 func (s *fakeServer) clearFaults() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, f := range s.faults {
-		if f.hold != nil {
-			select {
-			case <-f.hold:
-			default:
-				close(f.hold)
-			}
-		}
-	}
+	s.release()
 	s.faults = nil
 }
 
@@ -247,6 +254,18 @@ func (s *fakeServer) connections() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.accepted
+}
+
+// carriedBy returns the commands of each connection, in the order the server
+// accepted them.
+func (s *fakeServer) carriedBy() [][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]string, len(s.carried))
+	for i, ops := range s.carried {
+		out[i] = append([]string(nil), ops...)
+	}
+	return out
 }
 
 // commands returns the command names received, in order.
@@ -311,6 +330,12 @@ func (s *fakeServer) refuseScripts(err string) {
 func cmdName(args []string) string {
 	name := strings.ToUpper(args[0])
 	switch name {
+	case "HELLO":
+		// The client's own names a protocol version; the driver's has no
+		// arguments and asks for the connection's ID.
+		if len(args) == 1 {
+			return "HELLO ID"
+		}
 	case "SCRIPT", "CLIENT", "CLUSTER", "CONFIG":
 		if len(args) > 1 {
 			return name + " " + strings.ToUpper(args[1])
@@ -334,7 +359,8 @@ func (s *fakeServer) faultFor(name string) *fault {
 	return nil
 }
 
-func (s *fakeServer) serve(c net.Conn) {
+// serve answers the commands of c, the n-th connection.
+func (s *fakeServer) serve(c net.Conn, n int) {
 	defer func() {
 		s.mu.Lock()
 		delete(s.conns, c)
@@ -343,7 +369,7 @@ func (s *fakeServer) serve(c net.Conn) {
 	}()
 	r := bufio.NewReader(c)
 	w := bufio.NewWriter(c)
-	authed := s.password == ""
+	session := &fakeSession{id: int64(n) + 1, authed: s.password == ""}
 	for {
 		args, err := readCommand(r)
 		if err != nil {
@@ -353,6 +379,7 @@ func (s *fakeServer) serve(c net.Conn) {
 		s.mu.Lock()
 		s.counts[name]++
 		s.log = append(s.log, name)
+		s.carried[n] = append(s.carried[n], name)
 		f := s.faultFor(name)
 		var reply string
 		switch {
@@ -362,7 +389,7 @@ func (s *fakeServer) serve(c net.Conn) {
 			reply = f.raw
 		case f != nil && f.drop:
 		default:
-			reply = s.handle(args, &authed)
+			reply = s.handle(args, session)
 		}
 		s.mu.Unlock()
 		if f != nil && f.drop {
@@ -456,12 +483,18 @@ func (s *fakeServer) moved(key string) string {
 	return ""
 }
 
-// handle answers one command; the caller holds s.mu.
-func (s *fakeServer) handle(args []string, authed *bool) string {
+// fakeSession is what the server knows of one connection.
+type fakeSession struct {
+	id     int64
+	authed bool
+}
+
+// handle answers one command of session c; the caller holds s.mu.
+func (s *fakeServer) handle(args []string, c *fakeSession) string {
 	name := strings.ToUpper(args[0])
 	switch name {
 	case "HELLO":
-		return s.hello(args, authed)
+		return s.hello(args, c)
 	case "AUTH":
 		user, pass := "default", ""
 		if len(args) == 2 {
@@ -472,10 +505,10 @@ func (s *fakeServer) handle(args []string, authed *bool) string {
 		if !s.credentialsOK(user, pass) {
 			return errorReply("WRONGPASS invalid username-password pair or user is disabled.")
 		}
-		*authed = true
+		c.authed = true
 		return simple("OK")
 	}
-	if !*authed {
+	if !c.authed {
 		return errorReply("NOAUTH Authentication required.")
 	}
 	switch name {
@@ -549,16 +582,16 @@ func (s *fakeServer) credentialsOK(user, pass string) bool {
 	return user == s.user && pass == s.password
 }
 
-func (s *fakeServer) hello(args []string, authed *bool) string {
+func (s *fakeServer) hello(args []string, c *fakeSession) string {
 	for i := 2; i < len(args); i++ {
 		if strings.EqualFold(args[i], "AUTH") && i+2 < len(args) {
 			if !s.credentialsOK(args[i+1], args[i+2]) {
 				return errorReply("WRONGPASS invalid username-password pair or user is disabled.")
 			}
-			*authed = true
+			c.authed = true
 		}
 	}
-	if !*authed {
+	if !c.authed {
 		return errorReply("NOAUTH HELLO must be called with the client already authenticated")
 	}
 	mode := "standalone"
@@ -567,7 +600,7 @@ func (s *fakeServer) hello(args []string, authed *bool) string {
 	}
 	kv := []string{
 		bulk("server"), bulk("redis"), bulk("version"), bulk(s.version), bulk("proto"), integer(3),
-		bulk("id"), integer(1), bulk("mode"), bulk(mode), bulk("role"), bulk("master"), bulk("modules"), array(),
+		bulk("id"), integer(c.id), bulk("mode"), bulk(mode), bulk("role"), bulk("master"), bulk("modules"), array(),
 	}
 	return "%" + strconv.Itoa(len(kv)/2) + "\r\n" + strings.Join(kv, "")
 }
@@ -622,24 +655,24 @@ func (s *fakeServer) evalsha(args []string) string {
 	if len(args) < 3 {
 		return errorReply("ERR wrong number of arguments")
 	}
+	n, err := strconv.Atoi(args[2])
+	if err != nil || n < 0 || 3+n > len(args) {
+		return errorReply("ERR Number of keys can't be greater than number of args")
+	}
+	keyArgs, argv := args[3:3+n], args[3+n:]
+	// A server redirects a command before it runs it, so before it looks for
+	// the script.
+	for _, k := range keyArgs {
+		if m := s.moved(k); m != "" {
+			return m
+		}
+	}
 	lib, loaded := s.scripts[strings.ToLower(args[1])]
 	if !loaded {
 		return errorReply("NOSCRIPT No matching script. Please use EVAL.")
 	}
 	if !lib {
 		return errorReply("ERR the fake server runs only the ruralz_v1 library")
-	}
-	n, err := strconv.Atoi(args[2])
-	if err != nil || n < 0 || 3+n > len(args) {
-		return errorReply("ERR Number of keys can't be greater than number of args")
-	}
-	keyArgs, argv := args[3:3+n], args[3+n:]
-	if s.cluster != nil {
-		for _, k := range keyArgs {
-			if m := s.moved(k); m != "" {
-				return m
-			}
-		}
 	}
 	return s.library(keyArgs, argv)
 }

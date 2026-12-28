@@ -54,8 +54,10 @@ type shard struct {
 	// shard's pipelined connections (warm).
 	warmed atomic.Bool
 
-	// reconnects spaces the READONLY reconnects (minRefreshGap).
-	reconnects rateLog
+	// reconnects spaces the READONLY reconnects and introductions the
+	// commands that make the client know the server (introduce), each by
+	// minRefreshGap.
+	reconnects, introductions rateLog
 
 	connLog, scriptLog, reconnectLog rateLog
 }
@@ -135,18 +137,43 @@ type slotMap struct {
 	at time.Time
 }
 
-// shardOfSlot returns the shard serving slot: the standalone server, or
-// the cluster primary owning it, else the unmapped shard.
-func (d *Driver) shardOfSlot(slot uint16) *shard {
-	if d.single != nil {
-		return d.single
-	}
-	m := d.slots.Load()
-	if m == nil {
-		return d.unmapped
-	}
-	return m.shards[m.owner[slot%keys.Slots]]
+// slotOwners is one reading of which shard serves each slot. A round trip
+// that names the shard of a key more than once, to admit it and to write its
+// commands, takes one reading for all of it: the maintenance goroutine may
+// replace the slot map in between, as the first map does while the State
+// client connects and each later one after a failover or a resharding, and
+// the shard of another map holds no ticket of the trip.
+type slotOwners struct {
+	// all serves every slot: the standalone server, the primary the
+	// sentinels name, or the unmapped shard of a cluster without a slot map.
+	all *shard
+	// m, when set, is a cluster's slot map.
+	m *slotMap
 }
+
+// owners reads which shard serves each slot now.
+func (d *Driver) owners() slotOwners {
+	if d.single != nil {
+		return slotOwners{all: d.single}
+	}
+	if m := d.slots.Load(); m != nil {
+		return slotOwners{m: m}
+	}
+	return slotOwners{all: d.unmapped}
+}
+
+// of returns the shard serving slot: the standalone server, or the cluster
+// primary owning it, else the unmapped shard.
+func (o slotOwners) of(slot uint16) *shard {
+	if o.m == nil {
+		return o.all
+	}
+	return o.m.shards[o.m.owner[slot%keys.Slots]]
+}
+
+// shardOfSlot returns the shard serving slot now, for a caller that names it
+// once.
+func (d *Driver) shardOfSlot(slot uint16) *shard { return d.owners().of(slot) }
 
 // active returns the shards that serve calls: the standalone server, or a
 // cluster's primaries, with the unmapped shard while some slot has no
