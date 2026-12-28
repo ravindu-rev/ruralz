@@ -72,11 +72,10 @@ func epoch() time.Time { return time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC) }
 // revisionDigest returns the topology's digest function: the Revision
 // digest the configuration pipeline computes for a one-file Bundle, as a
 // file-mode Node of the build set loads it without ${VAR} values.
-func revisionDigest(t *testing.T, set binaries.Set) func([]byte) (string, error) {
-	t.Helper()
+func revisionDigest(set binaries.Set) (func([]byte) (string, error), error) {
 	celc, err := cel.New()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	serving := milestone.Released()
 	if set.Preview {
@@ -87,7 +86,7 @@ func revisionDigest(t *testing.T, set binaries.Set) func([]byte) (string, error)
 		GRPCMethods: checks.GRPCMethods(), CEL: celc, Serving: &serving, Now: epoch,
 	})
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	return func(rendered []byte) (string, error) {
 		res, err := p.Run(context.Background(), pipeline.Request{
@@ -105,7 +104,7 @@ func revisionDigest(t *testing.T, set binaries.Set) func([]byte) (string, error)
 			return "", fmt.Errorf("the Bundle renders no Revision:%s", b.String())
 		}
 		return res.Validated.Revision.Digest.String(), nil
-	}
+	}, nil
 }
 
 // allKinds returns every redisserver kind: the process kinds run wherever
@@ -188,7 +187,7 @@ func newEnv(t *testing.T, o envOptions) *env {
 		o.kind = redisserver.Process
 	}
 	top := topology.New(t, topology.Config{
-		Binary: set.Ruralzd, TestClock: set.TestClock, Digest: revisionDigest(t, set), Transport: o.transport,
+		Binary: set.Ruralzd, TestClock: set.TestClock, Digest: revisionOf, Transport: o.transport,
 	})
 	e := &env{t: t, top: top, kind: o.kind, stores: map[string]*topology.StateStore{}}
 	if !o.noStore {

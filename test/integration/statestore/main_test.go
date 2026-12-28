@@ -48,13 +48,15 @@ import (
 // buildTimeout bounds the build of the ruralzd under test.
 const buildTimeout = 10 * time.Minute
 
-// The ruralzd under test, built once per test binary on first use, so a
-// run whose every case skips builds nothing.
+// The ruralzd under test and what names the Revision of a Bundle for it
+// (revisionDigest), built once per test binary on first use, so a run whose
+// every case skips builds nothing.
 var (
-	binDir    string
-	buildOnce sync.Once
-	built     binaries.Set
-	buildErr  error
+	binDir     string
+	buildOnce  sync.Once
+	built      binaries.Set
+	revisionOf func([]byte) (string, error)
+	buildErr   error
 )
 
 // TestMain owns the directory the ruralzd under test is built into and
@@ -90,7 +92,9 @@ func ruralzd(t *testing.T) binaries.Set {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 		defer cancel()
-		built, buildErr = binaries.Build(ctx, root, binDir, binaries.BuildOptions{TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd}})
+		if built, buildErr = binaries.Build(ctx, root, binDir, binaries.BuildOptions{TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd}}); buildErr == nil {
+			revisionOf, buildErr = revisionDigest(built)
+		}
 	})
 	if buildErr != nil {
 		t.Fatalf("statestore: build ruralzd: %v", buildErr)
