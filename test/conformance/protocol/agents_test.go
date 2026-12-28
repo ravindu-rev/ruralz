@@ -51,11 +51,11 @@ const (
 	refExampleKey  = "file:/etc/ruralz/tls/tls.key"
 )
 
-// exampleBundle returns the example Bundle name as one file. Its listener takes
-// the name that gateway.addr knows, with http3, and replace holds the values that
-// belong to the place a Bundle runs in, each the text of the example and the one
-// of the test: the addresses of Upstreams, the hash of a key, the identity
-// provider.
+// exampleBundle returns the example Bundle name as one file. Its listeners take
+// the names that gateway.addr knows, one for https with http3, and replace holds
+// the values that belong to the place a Bundle runs in, each the text of the
+// example and the one of the test: the addresses of Upstreams, the hash of a key,
+// the identity provider.
 func exampleBundle(t testing.TB, name string, replace ...string) []byte {
 	t.Helper()
 	fsys := os.DirFS(filepath.Join(examplesDir, name))
@@ -72,7 +72,12 @@ func exampleBundle(t testing.TB, name string, replace ...string) []byte {
 		t.Fatal(err)
 	}
 	text := strings.Join(docs, "---\n")
-	replace = append(replace, "- name: https\n      protocol: https", "- name: "+secureListener+"\n      protocol: https"+http3Lines())
+	const plain, secure = "- name: http\n      protocol: http", "- name: https\n      protocol: https"
+	if strings.Contains(text, plain) {
+		replace = append(replace, plain, "- name: "+plainListener+"\n      protocol: http")
+	} else {
+		replace = append(replace, secure, "- name: "+secureListener+"\n      protocol: https"+http3Lines())
+	}
 	for i := 0; i < len(replace); i += 2 {
 		if !strings.Contains(text, replace[i]) {
 			t.Fatalf("the example Bundle %s has no %q", name, replace[i])

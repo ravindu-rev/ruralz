@@ -80,6 +80,11 @@
 // and the Region of a Node. What a client has to read of a native answer comes
 // from a second mock, which the Node does not know.
 //
+// Several models in one Route: docs/architecture/06-ai-llm-gateway.md of that name
+// and the prompt templates of docs/architecture/03-data-plane.md "Transform
+// Policies", on the example Bundle that compares two models and on compositions of
+// the suite's own, one with a step in the native API of every dialect.
+//
 // WebSocket sessions: docs/architecture/07-multi-protocol.md "WebSocket" in
 // direct mode, over HTTP/1.1 and HTTP/1.1 over TLS, to an Upstream in cleartext
 // and to one over TLS: the opening handshake, the messages, and one case for

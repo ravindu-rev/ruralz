@@ -510,6 +510,31 @@ func TestModelListStep(t *testing.T) {
 	}
 }
 
+// replay asks again for the response to r, as the Response Cache does for one that it holds
+// of the Route route or of its Upstream upstream.
+func (n *modelNode) replay(route, upstream string, r *http.Request) result {
+	n.t.Helper()
+	p, err := replay.New(replay.Deps{
+		Snapshots: n.holder, Units: n.units, Tracer: n.tracer, Clock: n.clk,
+		Exchanges: exchange.NewPool(exchange.Deps{Budget: n.budget, Decoder: n.tools.cel}),
+		Executor:  executor.New(executor.Deps{Clock: n.clk, Tracer: n.tracer}),
+	})
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	resp, err := p.Replay(n.t.Context(), route, upstream, r)
+	if err != nil {
+		n.t.Fatalf("Replay of the Route %s = %v", route, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	res := result{ResponseRecorder: httptest.NewRecorder()}
+	res.WriteHeader(resp.StatusCode)
+	if _, err := io.Copy(res, resp.Body); err != nil {
+		n.t.Errorf("the replayed response: %v", err)
+	}
+	return res
+}
+
 // TestReplayOfModelCalls: the Response Cache may ask again for what it holds of an AI
 // Route or of a composition with model calls. The replay reads the saved request like
 // that of a client and calls the providers, and no onLog Policy runs for it.
@@ -520,14 +545,6 @@ func TestReplayOfModelCalls(t *testing.T) {
 		document("Route", "chat", "{match: {path: {prefix: /v1/}, methods: [GET]}, upstreams: [{name: llm}], policies: [{name: books}]}"),
 		stepRoute("POST", "aggregate", "policies: [{name: books}]",
 			modelStep("first", "quick", "/v1/chat/completions", "group: first"), modelStep("second", "deep", "/v1/chat/completions", "group: second")))...)
-	p, err := replay.New(replay.Deps{
-		Snapshots: n.holder, Units: n.units, Tracer: n.tracer, Clock: n.clk,
-		Exchanges: exchange.NewPool(exchange.Deps{Budget: n.budget, Decoder: n.tools.cel}),
-		Executor:  executor.New(executor.Deps{Clock: n.clk, Tracer: n.tracer}),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, tt := range []struct {
 		name, route, upstream string
 		request               *http.Request
@@ -537,15 +554,10 @@ func TestReplayOfModelCalls(t *testing.T) {
 		{"model list of an AI Route", "chat", "llm", httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", http.NoBody), []string{`"object":"list"`}, [2]int{1, 0}},
 		{"composition", "digest", "", n.chatRequest(prompt), []string{"From one.", "From two."}, [2]int{2, 1}},
 	} {
-		resp, err := p.Replay(t.Context(), tt.route, tt.upstream, tt.request)
-		if err != nil {
-			t.Fatalf("%s: Replay = %v", tt.name, err)
-		}
-		b, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
+		res := n.replay(tt.route, tt.upstream, tt.request)
 		for _, want := range tt.want {
-			if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(b), want) {
-				t.Errorf("%s: %d %s, %v, want %q in it", tt.name, resp.StatusCode, b, err, want)
+			if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), want) {
+				t.Errorf("%s: %d %s, want %q in it", tt.name, res.Code, res.Body, want)
 			}
 		}
 		if got := [2]int{len(n.mocks["one"].Calls()), len(n.mocks["two"].Calls())}; got != tt.calls {

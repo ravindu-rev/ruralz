@@ -120,6 +120,13 @@ func (in *Input) text(raw []byte, next source, end bool) error {
 	return in.check()
 }
 
+// Unread counts n bytes of the request that are in none of its parts, as text that is
+// not encoded counts: one token for every three of them.
+func (in *Input) Unread(n int64) error {
+	in.units += n
+	return in.check()
+}
+
 // Media counts a part that carries an image, sound or a document inline.
 func (in *Input) Media() error {
 	in.fixed += mediaTokens
@@ -156,8 +163,8 @@ func (in *Input) Tokens() int64 {
 
 // TokensAt returns E at other options: the same number, or the same error,
 // as an Input with the options o gives after the same parts. A composition
-// reads its request once, at the zero options, and reserves for each of its
-// steps, which reach models with ratios and limits of their own. An error
+// counts the body of its client at the zero options and reserves for each of
+// its steps, which reach models with ratios and limits of their own. An error
 // says nothing about the other steps.
 func (in *Input) TokensAt(o InputOptions) (int64, error) {
 	if in.err != nil {

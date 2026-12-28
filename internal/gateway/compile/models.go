@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect/isolation"
@@ -396,16 +397,43 @@ func (b *build) callsModels(name string) bool { return b.ai != nil && b.ai.upstr
 // decode the request of each of them when it runs, and nil where none does.
 func (b *build) modelSteps(rt *v1alpha1.Route) *ai.Steps {
 	var steps *ai.Steps
-	for _, st := range rt.Spec.Composition.Steps {
+	for i := range rt.Spec.Composition.Steps {
+		st := &rt.Spec.Composition.Steps[i]
 		if !b.callsModels(st.Upstream) {
 			continue
 		}
 		if steps == nil {
 			steps = ai.NewSteps(b.modelEnv(rt), b.modelOptions(rt))
 		}
-		steps.Add(st.Name, b.ai.upstreams[st.Upstream])
+		steps.Add(ai.Step{Name: st.Name, Upstream: b.ai.upstreams[st.Upstream], Method: st.Method, Path: b.stepPath(rt, st)})
 	}
 	return steps
+}
+
+// stepPath returns the path of the request of st, a step of rt, without the query, and ""
+// where only the run tells it: an expression computes it, or a Policy of the Upstream
+// sets it.
+func (b *build) stepPath(rt *v1alpha1.Route, st *v1alpha1.CompositionStep) string {
+	if ch := b.v.Chains[rt.Metadata.Name]; ch != nil {
+		if leg, ok := ch.Leg(st.Upstream); ok && slices.ContainsFunc(distinct(&leg.Phases), b.setsPath) {
+			return ""
+		}
+	}
+	path, _, _ := strings.Cut(st.Path, "?")
+	return path
+}
+
+// setsPath reports whether the Policy of e may give a request another path, which only a
+// transform.request can.
+func (b *build) setsPath(e hub.Entry) bool {
+	a := b.attachmentOf(e)
+	if a == nil {
+		return false
+	}
+	c, ok := a.res.Config.(*v1alpha1.TransformRequestConfig)
+	return ok && c != nil && slices.ContainsFunc(c.Set, func(s v1alpha1.TransformRequestSet) bool {
+		return s.Target == v1alpha1.TransformRequestTargetPath
+	})
 }
 
 // modelOptions returns what the Policies and the expressions of rt ask of its model

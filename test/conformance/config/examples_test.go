@@ -59,9 +59,12 @@ const (
 	mcpGatewayBundle = "mcp-gateway-bundle"
 	mcpServerBundle  = "mcp-server-bundle"
 	a2aBundle        = "a2a-bundle"
+	// modelComparisonBundle asks two models one question (AI gateway "Model
+	// comparison example Bundle").
+	modelComparisonBundle = "model-comparison-bundle"
 )
 
-// aiGatewayDoc shows the Bundles of agent traffic.
+// aiGatewayDoc shows the Bundles of agent and of model traffic.
 const aiGatewayDoc = "docs/architecture/06-ai-llm-gateway.md"
 
 // exampleSource is one document section that shows files of examples/: a
@@ -75,8 +78,9 @@ func exampleSources() []exampleSource {
 	return []exampleSource{
 		{configModelDoc, "## Complete annotated example Bundle", shopBundle},
 		{configModelDoc, "## REST example Bundle", shopRestBundle},
-		// Its captions name each file from the repository root.
+		// Their captions name each file from the repository root.
 		{aiGatewayDoc, "## MCP and A2A stance", mcpGatewayBundle},
+		{aiGatewayDoc, "## Model comparison example Bundle", modelComparisonBundle},
 	}
 }
 
@@ -906,11 +910,11 @@ func TestExampleBundlesServed(t *testing.T) {
 	}
 }
 
-// TestAgentBundlesServed checks that a Node which serves the milestone in
-// progress serves the Bundles of agent traffic in every render, with secretRefs
-// that need no Kubernetes. The Routes to an MCP server and to an A2A agent are
-// Routes like any other, so the release serves those two as well.
-func TestAgentBundlesServed(t *testing.T) {
+// TestAIBundlesServed checks that a Node which serves the milestone in progress
+// serves the Bundles of agent and of model traffic in every render, with
+// secretRefs that need no Kubernetes. The Routes to an MCP server and to an A2A
+// agent are Routes like any other, so the release serves those two as well.
+func TestAIBundlesServed(t *testing.T) {
 	s := mustSuite(t)
 	preview, err := pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: s.cel,
@@ -926,6 +930,7 @@ func TestAgentBundlesServed(t *testing.T) {
 		{mcpGatewayBundle, []*pipeline.Pipeline{s.node, preview}},
 		{a2aBundle, []*pipeline.Pipeline{s.node, preview}},
 		{mcpServerBundle, []*pipeline.Pipeline{preview}},
+		{modelComparisonBundle, []*pipeline.Pipeline{preview}},
 	} {
 		renders := exampleRenders(t, s, tc.bundle)
 		for _, r := range sortedKeys(renders) {

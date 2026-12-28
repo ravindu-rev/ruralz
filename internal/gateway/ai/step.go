@@ -5,7 +5,9 @@ package ai
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -13,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
+	"github.com/ravindu-rev/ruralz/internal/ai/estimate"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
@@ -34,12 +37,24 @@ type Steps struct {
 	steps []modelStep
 }
 
-// modelStep is one step that calls an ai Upstream.
+// Step is a step of a composition that calls an ai Upstream.
+type Step struct {
+	Name     string
+	Upstream *Upstream
+	// Method is that of its request, and "" for that of the client's.
+	Method string
+	// Path is the escaped path of its request without the query, and "" where only the run
+	// tells it.
+	Path string
+}
+
+// modelStep is a Step with what all requests of it share.
 type modelStep struct {
-	name string
-	up   *Upstream
+	Step
 	// betas are those that some candidate of the Upstream may get.
 	betas []string
+	// drafts are the operations that it may ask for in a body.
+	drafts []dialect.Draft
 }
 
 var (
@@ -54,11 +69,10 @@ func NewSteps(env *Env, o Options) *Steps {
 	return &Steps{env: env, o: Options{Budgeted: o.Budgeted, Isolated: o.Isolated}}
 }
 
-// Add adds the step with the name, which calls up. It is for the snapshot compiler,
-// before the first request.
-func (s *Steps) Add(name string, up *Upstream) {
-	st := modelStep{name: name, up: up}
-	for _, m := range up.Models {
+// Add adds a step. It is for the snapshot compiler, before the first request.
+func (s *Steps) Add(of Step) {
+	st := modelStep{Step: of, drafts: of.Upstream.Drafts(of.Path)}
+	for _, m := range of.Upstream.Models {
 		for _, c := range m.Candidates {
 			for _, beta := range c.Provider.Spec.AllowedBetas {
 				if !slices.Contains(st.betas, beta) {
@@ -72,27 +86,113 @@ func (s *Steps) Add(name string, up *Upstream) {
 
 // Decode implements snapshot.Decoder: the value is the modelcall.Calls of the
 // request, with a Call for each step in the order of the composition. None has a
-// request before its step runs, so there is nothing to refuse yet.
-func (s *Steps) Decode(context.Context, filter.Exchange) (v any, refused *filter.Response) {
+// request before its step runs, so there is none to refuse yet. Beside a Token Budget
+// the share of each is fixed here, before the first Policy reserves for them.
+func (s *Steps) Decode(ctx context.Context, x filter.Exchange) (v any, refused *filter.Response) {
 	calls := modelcall.New(modelcall.Options{
 		Limits: s.env.Limits, Budgeted: s.o.Budgeted, Composition: true, Accounts: s.env.Accounts,
 	})
 	for i := range s.steps {
-		calls.Add(s.steps[i].name, s.steps[i].up.Upstream)
+		calls.Add(s.steps[i].Name, s.steps[i].Upstream.Upstream)
+	}
+	if s.o.Budgeted && len(s.steps) > 0 {
+		if err := s.share(ctx, x, calls); err != nil {
+			return calls, refusal(calls.All()[0], err)
+		}
 	}
 	return calls, nil
+}
+
+// share fixes what each of calls may use of a Token Budget before its step has a request
+// (docs/architecture/06-ai-llm-gateway.md "Several models in one Route"): E of the body of
+// the client, where the step sends that, at the largest ratio among the models that it can
+// reach, with the largest cap and all the candidates of these. E is never less than what
+// the surface decoder makes of the request later, unless a Policy adds to that.
+func (s *Steps) share(ctx context.Context, x filter.Exchange, calls *modelcall.Calls) error {
+	sent, err := x.Message().Body(ctx)
+	if err != nil {
+		return err
+	}
+	// Steps that may ask for the same operation count the body once.
+	counted := map[dialect.Draft][]*estimate.Input{}
+	for i, call := range calls.All() {
+		st := &s.steps[i]
+		if cmp.Or(st.Method, x.Method()) != http.MethodPost || len(st.drafts) == 0 {
+			// No other request has a model read or write anything.
+			call.Reserve(modelcall.Share{})
+			continue
+		}
+		input := int64(0)
+		for _, d := range st.drafts {
+			if x.Method() != http.MethodPost {
+				// The body of the client goes only with its method.
+				break
+			}
+			if counted[d] == nil {
+				if counted[d], err = s.inputs(x, sent, d); err != nil {
+					return err
+				}
+			}
+			for _, in := range counted[d] {
+				n, err := in.TokensAt(estimate.InputOptions{Ratio: st.Upstream.Ratio()})
+				if err != nil {
+					return err
+				}
+				input = max(input, n)
+			}
+		}
+		share := st.Upstream.Share(input)
+		if !slices.ContainsFunc(st.drafts, dialect.Draft.Generates) {
+			share.Output = 0
+		}
+		call.Reserve(share)
+	}
+	return nil
+}
+
+// inputs counts the body sent as the input of the operation d, in each form in which its
+// request may have it. What the API takes for no part of the prompt counts by its length,
+// such as a number in a member that it does not know, for a Policy may make a prompt of
+// that. A body that no surface decoder reads is text from its first byte to its last.
+func (s *Steps) inputs(memory modelcall.Budget, sent []byte, d dialect.Draft) ([]*estimate.Input, error) {
+	var out []*estimate.Input
+	most := filter.DecodedLimitFactor * s.env.Limits.RequestBody
+	err := modelcall.Within(memory, int64(len(sent)), most, func(bound int64) (int64, error) {
+		r, err := d.Decode(sent, bound)
+		var refused *dialect.Refusal
+		if errors.As(err, &refused) {
+			in := s.env.Estimator.Input(estimate.InputOptions{})
+			out = append(out, in)
+			return 0, in.Text(sent)
+		}
+		if err != nil {
+			return 0, err
+		}
+		for _, pieces := range r.Forms() {
+			in := s.env.Estimator.Input(estimate.InputOptions{})
+			if err = count(in, pieces, r.Parts); err == nil {
+				err = in.Unread(r.Rest())
+			}
+			if err != nil {
+				return 0, err
+			}
+			out = append(out, in)
+		}
+		return 0, nil
+	})
+	return out, err
 }
 
 // Leg implements composition.Leg: the model call of the step t.Step. Its answer is
 // one document within t.MaxBodyBytes that the Node holds whole.
 func (s *Steps) Leg(ctx context.Context, o *snapshot.Outbound, t upstream.Target) (*snapshot.UpstreamResponse, error) {
-	i := slices.IndexFunc(s.steps, func(st modelStep) bool { return st.name == t.Step })
+	i := slices.IndexFunc(s.steps, func(st modelStep) bool { return st.Name == t.Step })
 	calls := modelcall.Of(o.X)
 	if i < 0 || calls == nil {
 		return nil, errUndecoded
 	}
 	r := &run{
-		env: s.env, up: s.steps[i].up, o: s.o, call: calls.Step(t.Step), principal: principal(o.X), step: t.Step, most: t.MaxBodyBytes,
+		env: s.env, up: s.steps[i].Upstream, o: s.o, call: calls.Step(t.Step), principal: principal(o.X), step: t.Step, most: t.MaxBodyBytes,
 	}
 	r.begin(ctx, o)
 	returned := false

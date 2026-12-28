@@ -32,6 +32,11 @@
 // a Kind with a Class: media and references count by rules of their own, and
 // input that came as token IDs has its size in Part.Tokens.
 //
+// A [Draft] reads a body that is no request yet, that of a client of a composition,
+// of which each step makes a request of its own. Content.Forms yields its text in
+// each form in which the request may have it, and Content.Rest is the size of all
+// that is not among it.
+//
 // # Forwarder
 //
 // The Forwarder of a Route makes an [Attempt] for each candidate, and
@@ -116,8 +121,8 @@
 // that a call takes whatever it reads do not count, nor does the copy of a text
 // or an ID that the caller asks for by itself.
 //
-//   - Decode and DecodeFacade take no more than Options.MaxCost beside the
-//     body, and of that Request.Cost stays in use with the Request. A decode
+//   - Decode, DecodeFacade and Draft.Decode take no more than Options.MaxCost beside
+//     the body, and of that Request.Cost stays in use with the Request. A decode
 //     needs next to nothing for long texts, twice the body for messages of 200
 //     characters and 20 times the body for the shortest ones, so the bound
 //     is best a multiple of limits.maxRequestBodyBytes, not of the body at hand.

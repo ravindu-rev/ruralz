@@ -253,8 +253,8 @@ func TestExportArguments(t *testing.T) {
 // TestExportExamples exports the example Bundles, read in place: every
 // format exits 0, and openapi warns for the gRPC Route and the Route to
 // the ai Upstream of shop-bundle, the second host with a path of
-// mcp-gateway-bundle, the prefix Route of a2a-bundle and the MCP Server of
-// mcp-server-bundle.
+// mcp-gateway-bundle, the prefix Route of a2a-bundle, the MCP Server of
+// mcp-server-bundle and the models of model-comparison-bundle.
 func TestExportExamples(t *testing.T) {
 	for _, tc := range []struct {
 		dir, stderr string
@@ -267,6 +267,7 @@ func TestExportExamples(t *testing.T) {
 			"warning: Route/orders-mcp: DELETE /mcp is already exported by Route \"catalog-mcp-session\"\n"},
 		{"a2a-bundle", "warning: Route/returns-agent: a prefix path has no OpenAPI path\n"},
 		{"mcp-server-bundle", "warning: Route/shop-mcp: ai.mcp Policy \"shop-tools\" answers MCP messages, which have no OpenAPI operation\n"},
+		{"model-comparison-bundle", "warning: Route/compare-advice: Upstream \"advisor-small\" speaks ai, not http\n"},
 	} {
 		dir := filepath.Join(examplesDir, tc.dir)
 		for _, format := range []string{"openapi", "postman", "dot"} {

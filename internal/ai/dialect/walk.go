@@ -27,6 +27,9 @@ type walker struct {
 	// lenient is set for an answer. Nothing in it is refused: a value of a
 	// kind the API does not document is left to decoder.sweep.
 	lenient bool
+	// draft is set for a body that a transform may change before it is a request.
+	// Nothing in that is refused either, and all else is as in a request.
+	draft bool
 	// The budget has the memory that was taken for what was read, the index
 	// included, and scratch the part of it that is gone when the reader is.
 	budget
@@ -264,7 +267,7 @@ func (w *walker) all(p jsonval.Pos) iter.Seq[jsonval.Pos] {
 
 // refuse records that the value at p does not do.
 func (w *walker) refuse(p jsonval.Pos, reason string) {
-	if w.err == nil && !w.lenient {
+	if w.err == nil && !w.lenient && !w.draft {
 		w.err = refuse(w.x.Path(p), reason)
 	}
 }

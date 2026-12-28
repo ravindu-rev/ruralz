@@ -109,7 +109,7 @@ github.com/ravindu-rev/ruralz
 ├── console/                     Ruralz Console TypeScript source
 ├── deploy/                      container/, systemd/, grafana/; helm/ chart, crds/ (generated)
 ├── test/                        conformance/, integration/, property/, t5/, study/, fixtures/
-├── examples/                    example Bundles, validated in CI; plugins/, example Plugins
+├── examples/                    example Bundles, validated in CI; tests/, their cases; plugins/, example Plugins
 ├── docs/                        documentation (see Docs as code)
 ├── scripts/                     install-tools.sh (pinned CI tools), update-test-suites.sh (vendored suites)
 ├── .github/                     workflows/, dependabot.yml, CODEOWNERS, pull request template
@@ -132,7 +132,7 @@ github.com/ravindu-rev/ruralz
 | `sdk/` | Plugin PDKs, each with the `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES` its published package carries ([Publishing the PDKs](04-release-versioning-and-compatibility.md#publishing-the-pdks)); the Go PDK is its own module, tagged `sdk/go/vX.Y.Z` on its own SemVer; the TypeScript PDK is an npm package with its engine's crate in `engine/` ([TypeScript PDK toolchain](#typescript-pdk-toolchain)) | [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) | M2 Go and Rust; TypeScript Planned (M3); C# Planned (M4) |
 | `console/` | Ruralz Console source, a React and TypeScript SPA | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md) (content); this document (toolchain) | M2 |
 | `deploy/` | Dockerfile, systemd units and helper, alert rules and Grafana dashboards; Helm chart, whose `files/grafana/` is a generated copy of `grafana/`, CRDs ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Deployment topologies](../operations/01-deployment-topologies.md) | M1; M2 chart and CRDs |
-| `test/`, `examples/` | Suites needing built binaries or a State Store, fixtures; example Bundles | [Testing and quality strategy](03-testing-and-quality-strategy.md) | M1 |
+| `test/`, `examples/` | Suites needing built binaries or a State Store, fixtures; example Bundles and, in `examples/tests/`, cases for them that `ruralz test run` takes | [Testing and quality strategy](03-testing-and-quality-strategy.md) | M1 |
 | `test/study/` | Studies that measure a library's fit for the design as tests: `grpc` and `graphql`, the gRPC and GraphQL study (R-1), whose results [Multi-protocol](../architecture/07-multi-protocol.md) and [ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md) state; size probes under each study's `testdata/` | [Testing and quality strategy](03-testing-and-quality-strategy.md) | M2 |
 | `examples/plugins/` | Example Plugins `header-rewrite`, `hmac-auth` and `consumer-counter`, each a directory with a README holding its Plugin and Policy YAML, a Go (TinyGo) module in `go/` and a Rust crate in `rust/`, the crates one Cargo workspace; `test/integration/plugins` builds each and runs it against `ruralzd` | [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) | M2 |
 

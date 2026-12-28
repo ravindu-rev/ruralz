@@ -32,6 +32,9 @@ node_modules/
 .env.*
 !.env.example
 
+# Keys that the test cases of the example Bundles send
+/examples/tests/*.key
+
 # Scratch
 tmp/
 

@@ -181,9 +181,8 @@ const (
 	ollamaEmbed   = "/api/embed"
 )
 
-// TestDecodeRefuses: every request that is invalid or that two parsers may
-// read in two ways is RZ-AI-002, and the refusal names the field.
-func TestDecodeRefuses(t *testing.T) {
+// refusals are requests that are invalid or that two parsers may read in two ways.
+func refusals() []refused {
 	const (
 		openai    = v1alpha1.AIDialectOpenAI
 		anthropic = v1alpha1.AIDialectAnthropic
@@ -193,7 +192,7 @@ func TestDecodeRefuses(t *testing.T) {
 		ollama    = v1alpha1.AIDialectOllama
 	)
 	deep := strings.Repeat(`{"a":`, 64) + "1" + strings.Repeat("}", 64)
-	for _, c := range []refused{
+	return []refused{
 		{"no JSON", openai, chatPath, `model=m`, ""},
 		{"no object", openai, chatPath, `[{"model":"m"}]`, ""},
 		{"two documents", openai, chatPath, `{"model":"m"}{}`, ""},
@@ -308,7 +307,13 @@ func TestDecodeRefuses(t *testing.T) {
 			"a known and an unknown content", bedrock, conversePath,
 			`{"messages":[{"content":[{"text":"x","addedLater":"y"}]}]}`, "messages[0].content[0].addedLater",
 		},
-	} {
+	}
+}
+
+// TestDecodeRefuses: every request that is invalid or that two parsers may
+// read in two ways is RZ-AI-002, and the refusal names the field.
+func TestDecodeRefuses(t *testing.T) {
+	for _, c := range refusals() {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := Decode(c.dialect, Input{Method: "POST", Path: c.path, Body: []byte(c.body)}, Options{})
 			checkRefusal(t, err, c.field)

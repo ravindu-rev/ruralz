@@ -205,8 +205,9 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 		}
 		if rt.Spec.Redirect == nil {
 			out.Body = b.bodyNeeds(ch, gate)
-			// A Decoder refuses such a body itself, in the words of its protocol.
-			out.Body.StrictJSON = out.Decoder == nil && b.strictJSON(res, ch, protocol)
+			// The Decoder of a protocol refuses such a body itself, in the words of that.
+			// The one of a composition reads no request of the client: its steps do.
+			out.Body.StrictJSON = (out.Decoder == nil || rt.Spec.Composition != nil) && b.strictJSON(res, ch, protocol)
 		}
 		out.StateStoreMax = b.stateStoreMax(&out.Chain)
 		b.routes[i] = out
@@ -280,8 +281,8 @@ func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 // reads must be one value under each name (docs/architecture/03-data-plane.md
 // "Transform Policies"). On an ai Route the Decoder reads the body first and
 // refuses any other in the client's API
-// (docs/architecture/06-ai-llm-gateway.md "Surface decoder"), as every Decoder
-// does in the words of its protocol, so nobody asks for a Route with one.
+// (docs/architecture/06-ai-llm-gateway.md "Surface decoder"), as the Decoder of
+// every protocol does in the words of that, so nobody asks for a Route with one.
 func (b *build) strictJSON(res *hub.Resource, ch *hub.Chain, p v1alpha1.UpstreamProtocol) bool {
 	if p == v1alpha1.UpstreamProtocolAI {
 		return false

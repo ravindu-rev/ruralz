@@ -468,6 +468,92 @@ func TestModelOptions(t *testing.T) {
 	}
 }
 
+// TestStrictJSONOfModelSteps: a composition with ai steps holds the body of the client to
+// strict JSON where a CEL field or a Policy reads it, since that is before a step has made
+// a request of it. The Decoder of an ai Route reads the body first, and refuses any other
+// itself (docs/architecture/06-ai-llm-gateway.md "Surface decoder").
+func TestStrictJSONOfModelSteps(t *testing.T) {
+	const reads = `{"set":[{"target":"body","name":"model","valueExpression":"\"chat\""}]}`
+	steps := func(when, extra string) string {
+		return doc("Route", "a", "  match:\n    path: {prefix: /a}\n    methods: [POST]\n  composition:\n    mode: conditional\n    steps:\n"+
+			"      - {name: ask, upstream: llm, path: /v1/chat/completions"+when+"}\n"+extra)
+	}
+	for _, tt := range []struct {
+		name, route string
+		// upstream are the fields of the Upstream llm.
+		upstream string
+		want     bool
+	}{
+		{name: "nothing reads it", route: steps("", "")},
+		{name: "a step reads the head", route: steps(", when: \"request.path == '/a/b'\"", "")},
+		{name: "a step reads it", route: steps(", when: \"request.body.kind == 'a'\"", ""), want: true},
+		{name: "a Policy of the Route reads it", route: steps("", attach("edit")), want: true},
+		{name: "a Policy of the Upstream reads it", route: steps("", ""), upstream: attach("edit"), want: true},
+		{name: "an ai Route with a Policy that reads it", route: routeDoc("a", "/a", "llm", attach("edit"))},
+		{name: "an ai Route whose Upstream has one", route: routeDoc("a", "/a", "llm", ""), upstream: attach("edit")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := aiHarness(t)
+			h.behave("transform.request", "edit", behavior{readsJSON: true})
+			docs := chatDocs(tt.route, policyDoc("edit", "transform.request", reads, ""))
+			docs[len(docs)-3] += tt.upstream
+			s := h.mustCompile(h.validate(docs...), nil).Snapshot
+			if got := routeOf(t, s, "a").Body; !got.RequestGate || got.StrictJSON != tt.want {
+				t.Errorf("Body = %+v, want a gate and StrictJSON %t", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestSharesOfModelSteps: what a Token Budget reserves for a step follows from the method and
+// the path that the Bundle gives its request. Where only the run tells the path, since an
+// expression computes it or a Policy of the Upstream sets it, the step may ask for anything.
+func TestSharesOfModelSteps(t *testing.T) {
+	const chat, vectors = "/v1/chat/completions", "/v1/embeddings"
+	sets := func(target, value string) string {
+		return `{"set":[{"target":"` + target + `","valueExpression":"\"` + value + `\""}]}`
+	}
+	for _, tt := range []struct {
+		// step are fields of the step, and policy is the config of the one Policy of its
+		// Upstream.
+		name, step, policy string
+		// input says that the body of the client counts, and output is the cap.
+		input  bool
+		output int64
+	}{
+		{"a chat", "path: " + chat, "", true, 256},
+		{"embeddings", "path: " + vectors, "", true, 0},
+		{"embeddings with a query", "path: \"" + vectors + "?to=" + chat + "\"", "", true, 0},
+		{"a chat with the method of the client", "method: POST, path: " + chat, "", true, 256},
+		{"the model list", "method: GET, path: /v1/models", "", false, 0},
+		{"an expression that computes the path", "pathExpression: \"'" + vectors + "'\"", "", true, 256},
+		{"a Policy that sets the path", "path: " + vectors, sets("path", chat), true, 256},
+		{"a Policy that sets a parameter", "path: " + vectors, sets(`query","name":"to`, chat), true, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := aiHarness(t)
+			docs := chatDocs(policyDoc("budget", "ai.token-budget", `{"limits":[{"tokens":100000,"window":"1h"}]}`, ""),
+				doc("Route", "a", "  match:\n    path: {prefix: /a}\n    methods: [POST]\n  composition:\n    mode: aggregate\n    steps:\n"+
+					"      - {name: ask, upstream: llm, "+tt.step+"}\n"+attach("budget")))
+			if tt.policy != "" {
+				docs[4] += attach("edit")
+				docs = append(docs, policyDoc("edit", "transform.request", tt.policy, ""))
+			}
+			b := builtOf(h, h.validate(docs...))
+			v, refused := b.routes[0].Decoder.Decode(t.Context(), &filtertest.Exchange{
+				MethodV: "POST", Msg: &filtertest.Message{Raw: []byte(`{"messages":[{"role":"user","content":"Hi"}]}`)},
+			})
+			if refused != nil {
+				t.Fatalf("the request is refused with %+v", refused)
+			}
+			share := v.(*modelcall.Calls).Step("ask").Share()
+			if (share.Input > 0) != tt.input || share.Output != tt.output {
+				t.Errorf("the step may use %d + %d tokens, want an input: %t, and %d", share.Input, share.Output, tt.input, tt.output)
+			}
+		})
+	}
+}
+
 // TestModelRefusals covers what a compile refuses of an AIProvider and an AIModel that
 // validation let pass, each once at its field, however many Upstreams and candidates name
 // it: a base URL or a host that no attempt could reach, credentials the dialect does not

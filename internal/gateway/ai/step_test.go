@@ -78,7 +78,7 @@ func (g *rig) step(r *Route, most int64, q request) (s *stepped, fault any) {
 	ctx, span := g.spans.StartServer(ctx, &emit.Decision{}, http.MethodPost, emit.ServerAttrs{})
 	defer func() { span.End(http.StatusOK, "", "") }()
 	steps := NewSteps(&g.env, r.o)
-	steps.Add("ask", r.up)
+	steps.Add(Step{Name: "ask", Upstream: r.up, Method: q.method, Path: q.path})
 	v, refused := steps.Decode(ctx, s.x)
 	if refused != nil {
 		g.t.Fatalf("Decode refuses the request with %+v, before the step runs", refused)

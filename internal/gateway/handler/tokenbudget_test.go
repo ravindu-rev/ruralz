@@ -144,14 +144,20 @@ func (b *budgetNode) settle() int {
 // used returns what the counter of key holds in the window that is open now.
 func (b *budgetNode) used(c statestore.BudgetCounter, key string) int64 {
 	b.t.Helper()
+	return usedOf(b.t, b.store.Driver, c, key)
+}
+
+// usedOf is used for the counters that a driver holds.
+func usedOf(t *testing.T, d statestore.Driver, c statestore.BudgetCounter, key string) int64 {
+	t.Helper()
 	call := &statestore.Call{Kind: statestore.OpBudget, Timeout: budgetTimeout, Budget: statestore.Budget{
 		ID: statestore.ReservationID{1}, Digest: statestore.DigestOf(key), Limits: []statestore.BudgetLimit{{BudgetCounter: c}},
 	}}
-	b.store.Driver.Consume(b.t.Context(), nil, []*statestore.Call{call})
+	d.Consume(t.Context(), nil, []*statestore.Call{call})
 	if call.Err != nil || !call.Budget.Reserved {
-		b.t.Fatalf("read counter %+v: %v", c, call.Err)
+		t.Fatalf("read counter %+v: %v", c, call.Err)
 	}
-	b.store.Write(b.t.Context(), []*statestore.Write{{Kind: statestore.OpSettle, Timeout: budgetTimeout, Settle: call.Budget.Release()}})
+	d.Write(t.Context(), []*statestore.Write{{Kind: statestore.OpSettle, Timeout: budgetTimeout, Settle: call.Budget.Release()}})
 	return call.Budget.Limits[0].Used
 }
 

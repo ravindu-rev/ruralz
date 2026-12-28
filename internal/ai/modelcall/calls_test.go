@@ -203,6 +203,42 @@ func TestShareOfAStep(t *testing.T) {
 	}
 }
 
+// TestDraftsOfAnUpstream checks which operations a step may ask an Upstream for in a body:
+// those of the façade, whatever its models speak, or of each API that the models behind a
+// native surface have, once, and at a path that is known only those that it is of.
+func TestDraftsOfAnUpstream(t *testing.T) {
+	const openai, mistral, ollama = v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral, v1alpha1.AIDialectOllama
+	of := func(dialects ...v1alpha1.AIDialect) (out []*modelcall.Model) {
+		for _, d := range dialects {
+			p := modelcalltest.Provider(t, "acme", v1alpha1.AIProviderSpec{Dialect: d})
+			spec := v1alpha1.AIModelSpec{Candidates: []v1alpha1.AIModelCandidate{{Name: "acme", Provider: "acme", Model: "m"}}}
+			out = append(out, modelcalltest.Model(t, "chat", spec, []*modelcall.Provider{p}))
+		}
+		return out
+	}
+	facade := &modelcall.Upstream{Surface: v1alpha1.AISurfaceOpenAI, Dialect: openai, Models: of(ollama)}
+	native := &modelcall.Upstream{Surface: v1alpha1.AISurfaceNative, Dialect: mistral, Models: of(mistral, openai, mistral)}
+	for _, c := range []struct {
+		name string
+		up   *modelcall.Upstream
+		path string
+		want []dialect.Draft
+	}{
+		{"the façade", facade, "", dialect.Drafts(openai, true, "")},
+		{"a path of the façade", facade, "/v1/embeddings", dialect.Drafts(openai, true, "/v1/embeddings")},
+		{"a path that it does not serve", facade, "/api/chat", nil},
+		{"models of two APIs", native, "", slices.Concat(dialect.Drafts(mistral, false, ""), dialect.Drafts(openai, false, ""))},
+		{"a path of both", native, "/v1/chat/completions", slices.Concat(dialect.Drafts(mistral, false, "/v1/chat/completions"), dialect.Drafts(openai, false, "/v1/chat/completions"))},
+		{"a path of one", native, "/v1/responses", dialect.Drafts(openai, false, "/v1/responses")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.up.Drafts(c.path); !slices.Equal(got, c.want) || c.path == "" && len(got) < 2 {
+				t.Errorf("Drafts(%q) = %+v, want %+v", c.path, got, c.want)
+			}
+		})
+	}
+}
+
 // TestCharge checks what a request is charged for each way in which an attempt
 // ends, against the share of its own call.
 func TestCharge(t *testing.T) {

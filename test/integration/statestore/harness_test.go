@@ -322,6 +322,11 @@ func (e *env) sendTo(n *topology.Node, client *http.Client, method, path string,
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
 	}
+	return roundTrip(client, req)
+}
+
+// roundTrip sends req with client and reads the response.
+func roundTrip(client *http.Client, req *http.Request) (response, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		return response{}, err

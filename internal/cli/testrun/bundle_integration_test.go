@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -29,7 +30,7 @@ import (
 // buildTimeout bounds the build of ruralzd.
 const buildTimeout = 10 * time.Minute
 
-// step is how far runBundle moves both clocks at a time, and the real time
+// step is how far runCases moves both clocks at a time, and the real time
 // between two moves.
 const step = 100 * time.Millisecond
 
@@ -120,29 +121,32 @@ cases:
     expect: {status: 200}
 `
 
-// runBundle runs ruralz test run --bundle on a directory of bundleYAML and
-// files, and on bundleCases, with the built ruralzd until the command ends.
-// Both clocks stand still until the child serves, then walk with real time
-// until its Drain starts, so the command's ready timeout leaves the child the
-// time it gives it in production; then the child's clock alone runs through
-// the Drain, so the command's exit bound does not end a child still shutting
-// down.
+// runBundle is runCases for a directory of bundleYAML and files, and for
+// bundleCases behind the case files among args.
 func runBundle(t *testing.T, files map[string]string, args ...string) (int, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, dir, "bundle/ruralz.yaml", bundleYAML)
+	for name, content := range files {
+		write(t, dir, "bundle/"+name, content)
+	}
+	cases := write(t, dir, "redirects.yaml", bundleCases)
+	return runCases(t, nil, filepath.Join(dir, "bundle"), append(slices.Clone(args), cases)...)
+}
+
+// runCases runs ruralz test run --bundle on the Bundle at dir, with the
+// environment environ and with args, the last of which are the case files. The
+// built ruralzd runs until the command ends. Both clocks stand still until the
+// child serves, then walk with real time until its Drain starts, so the
+// command's ready timeout leaves the child the time it gives it in production;
+// then the child's clock alone runs through the Drain, so the command's exit
+// bound does not end a child still shutting down.
+func runCases(t *testing.T, environ []string, dir string, args ...string) (int, string, string) {
 	t.Helper()
 	if !builtRuralzd.TestClock {
 		t.Skip("the ruralzd under test is not the controllable-clock build")
 	}
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-	dir := filepath.Join(tmp, "bundle")
-	write(t, dir, "ruralz.yaml", bundleYAML)
-	for name, content := range files {
-		write(t, dir, name, content)
-	}
-	cases := filepath.Join(tmp, "redirects.yaml")
-	if err := os.WriteFile(cases, []byte(bundleCases), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("TMPDIR", t.TempDir())
 	clk := clocktest.New(epoch())
 	node, child := launchtest.CommandSocket(t)
 	o := Options{Clock: clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd), Serves: servesPreview}
@@ -150,9 +154,9 @@ func runBundle(t *testing.T, files map[string]string, args ...string) (int, stri
 	o.Notify = func(chan<- os.Signal, ...os.Signal) {}
 	o.StopNotify = func(chan<- os.Signal) {}
 	stdout, stderr := &lockedBuffer{}, &lockedBuffer{}
-	sio := command.NewIO(stdout, stderr, nil, epoch, "linux")
+	sio := command.NewIO(stdout, stderr, environ, epoch, "linux")
 	done := make(chan int, 1)
-	all := append(append([]string{"test", "run", "--bundle", dir, "--ruralzd", builtRuralzd.Ruralzd}, args...), cases)
+	all := append([]string{"test", "run", "--bundle", dir, "--ruralzd", builtRuralzd.Ruralzd}, args...)
 	go func() { done <- command.Execute(context.Background(), sio, "ruralz", Specs(o), all) }()
 	deadline := time.Now().Add(90 * time.Second)
 	for {

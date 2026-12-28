@@ -401,14 +401,18 @@ const pieceBytes = 4 << 10
 // the body or a buffer that the next one overwrites; no more than 4 KiB are
 // copied at a time, however long a text is.
 func (c *Content) Pieces() iter.Seq2[[]byte, bool] {
-	return c.pieces(func(k Kind) bool { return k.Class() == "" }, false)
+	return c.pieces(isInline, false, nil)
 }
+
+// isInline reports whether the Texts of a part of the kind hold all of it.
+func isInline(k Kind) bool { return k.Class() == "" }
 
 // pieces yields those of the parts whose kind keep takes. With more the
 // strings that are the values of parts go on in another body, so nothing
 // marks their end. Of partialArgs, which name the place of each piece anew, it
-// yields the values alone then.
-func (c *Content) pieces(keep func(Kind) bool, more bool) iter.Seq2[[]byte, bool] {
+// yields the values alone then. With w a value that is no string comes as that
+// writes it.
+func (c *Content) pieces(keep func(Kind) bool, more bool, w *compactor) iter.Seq2[[]byte, bool] {
 	return func(yield func(piece []byte, end bool) bool) {
 		var buf []byte
 		text := func(s Span, more bool) bool {
@@ -417,6 +421,9 @@ func (c *Content) pieces(keep func(Kind) bool, more bool) iter.Seq2[[]byte, bool
 				return true
 			}
 			if raw[0] != '"' {
+				if w != nil {
+					return w.write(raw, yield)
+				}
 				return yield(raw, true)
 			}
 			raw = raw[1 : len(raw)-1]

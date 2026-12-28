@@ -35,6 +35,7 @@ func jsonText(s string) feed { return func(in *Input) error { return in.JSONText
 func media() feed            { return (*Input).Media }
 func reference() feed        { return (*Input).Reference }
 func tokenIDs(n int64) feed  { return func(in *Input) error { return in.TokenIDs(n) } }
+func unread(n int64) feed    { return func(in *Input) error { return in.Unread(n) } }
 
 // the returns n tokens of 4 bytes each, " the".
 func the(n int) string { return strings.Repeat(" the", n) }
@@ -68,6 +69,8 @@ func TestInput(t *testing.T) {
 		{"text after that counts as bytes divided by 3", InputOptions{}, []feed{text(the(65_536 + 750))}, 66_536},                                                // + 3,000 / 3
 		{"over all parts together", InputOptions{}, []feed{text(the(40_000)), jsonText(the(25_536)), text(the(750)), jsonText(the(750))}, 67_536},                // + 2 × 3,000 / 3
 		{"the length of an escape is that of its text", InputOptions{}, []feed{text(the(65_536)), jsonText(strings.Repeat(`\u65e5\n\"!`, 500))}, 68_536 - 2_000}, // + 500 × 6 / 3
+		{"bytes in no part count divided by 3, and are scaled too", InputOptions{Ratio: sonnet}, []feed{unread(1_000), unread(2_000)}, 1_150},
+		{"and leave all text encoded", InputOptions{}, []feed{unread(300_000), text(the(65_536))}, 165_536},
 		{"an inline media part counts 1,500 tokens, at any ratio", InputOptions{Ratio: sonnet}, []feed{text(the(100)), media(), media()}, 3_115},
 		{"a part by reference counts limits.maxInputTokens", InputOptions{MaxTokens: 200_000}, []feed{text(the(100)), reference(), media()}, 200_000},
 		{"in any order", InputOptions{MaxTokens: 200_000, Budgeted: true}, []feed{reference(), text(the(100))}, 200_000},
@@ -108,6 +111,7 @@ func TestInputRefuses(t *testing.T) {
 		{"media alone", limited, []feed{media(), media()}, ErrInput, "RZ-AI-003"},
 		{"a scaled count", InputOptions{Ratio: 1_150_000_000, MaxTokens: 114}, []feed{text(the(100))}, ErrInput, "RZ-AI-003"},
 		{"bytes that are not encoded", limited, []feed{text(strings.Repeat("a", 3*limit+1))}, ErrInput, "RZ-AI-003"},
+		{"bytes in no part", limited, []feed{unread(3 * limit), unread(1)}, ErrInput, "RZ-AI-003"},
 		{"text beside a part by reference", limited, []feed{reference(), text(the(limit + 1))}, ErrInput, "RZ-AI-003"},
 		{"a part by reference without a limit", InputOptions{Ratio: One, Budgeted: true}, []feed{text("a"), reference()}, ErrReference, "RZ-AI-002"},
 	} {
@@ -119,7 +123,7 @@ func TestInputRefuses(t *testing.T) {
 					t.Fatalf("part %d: %v, want %v from the last one", i+1, err, tt.want)
 				}
 			}
-			for name, part := range map[string]feed{"text": text("a"), "media": media(), "reference": reference()} {
+			for name, part := range map[string]feed{"text": text("a"), "media": media(), "reference": reference(), "bytes in no part": unread(1)} {
 				if err := part(in); !errors.Is(err, tt.want) {
 					t.Errorf("%s after the refusal: %v", name, err)
 				}

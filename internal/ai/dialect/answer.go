@@ -333,7 +333,7 @@ func (e *Event) Output() iter.Seq2[[]byte, bool] {
 		}
 		e.output.pieces(func(k Kind) bool {
 			return k == KindText || k == KindReasoning || k == KindRefusal || k == KindToolCall
-		}, e.output.delta)(yield)
+		}, e.output.delta, nil)(yield)
 	}
 }
 

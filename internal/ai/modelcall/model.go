@@ -5,6 +5,7 @@ package modelcall
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
 	"github.com/ravindu-rev/ruralz/internal/ai/estimate"
@@ -239,6 +240,25 @@ func (u *Upstream) Decode(in dialect.Input, o dialect.Options) (*dialect.Request
 		o.Dialect = u.Speaks
 	}
 	return dialect.Decode(e.Dialect, in, o)
+}
+
+// Drafts returns the operations with a body that a request with this escaped path may ask
+// u for, "" for a path that nobody knows yet: those of the façade or, behind surface:
+// native, of every API that its models have. There is none for a path that u does not
+// serve.
+func (u *Upstream) Drafts(path string) []dialect.Draft {
+	if u.Surface != v1alpha1.AISurfaceNative {
+		return dialect.Drafts(u.Dialect, true, path)
+	}
+	var out []dialect.Draft
+	for _, m := range u.Models {
+		for _, d := range dialect.Drafts(m.Dialect(), false, path) {
+			if !slices.Contains(out, d) {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
 }
 
 // Ratio returns the largest tokenEstimate ratio among the candidates of its

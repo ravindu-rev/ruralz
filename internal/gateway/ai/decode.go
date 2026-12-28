@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"net/http"
 	"slices"
 
@@ -214,7 +215,7 @@ func (d *decoder) estimates(m *modelcall.Model) bool {
 // usage and estimates").
 func (d *decoder) estimate(r *dialect.Request, m *modelcall.Model) (int64, error) {
 	in := d.env.Estimator.Input(estimate.InputOptions{Ratio: m.Ratio, MaxTokens: m.MaxInputTokens(), Budgeted: d.o.Budgeted})
-	switch err := count(in, r); {
+	switch err := count(in, r.Pieces(), r.Parts); {
 	case err == nil:
 		return in.Tokens(), nil
 	case errors.Is(err, estimate.ErrReference):
@@ -228,16 +229,17 @@ func (d *decoder) estimate(r *dialect.Request, m *modelcall.Model) (int64, error
 	}
 }
 
-// count has in read every part of r, up to the one that is too much.
-func count(in *estimate.Input, r *dialect.Request) error {
-	for text, end := range r.Pieces() {
+// count has in read all parts of a request, whose texts pieces yields, up to the one that
+// is too much.
+func count(in *estimate.Input, pieces iter.Seq2[[]byte, bool], parts []dialect.Part) error {
+	for text, end := range pieces {
 		if err := in.Piece(text, end); err != nil {
 			return err
 		}
 	}
-	for i := range r.Parts {
+	for i := range parts {
 		var err error
-		switch p := &r.Parts[i]; p.Kind {
+		switch p := &parts[i]; p.Kind {
 		case dialect.KindMedia:
 			err = in.Media()
 		case dialect.KindReference:

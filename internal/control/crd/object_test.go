@@ -312,7 +312,7 @@ func buildFor(t *testing.T, p *pipeline.Pipeline, src loader.Source, environment
 // builds the same Revision.
 func TestNamespaceBuildsTheRevisionOfItsGitRender(t *testing.T) {
 	p := newPipeline(t)
-	for _, bundle := range []string{"shop-bundle", "shop-rest-bundle", "mcp-server-bundle"} {
+	for _, bundle := range []string{"shop-bundle", "shop-rest-bundle", "mcp-server-bundle", "model-comparison-bundle"} {
 		for _, environment := range []string{"staging", "prod"} {
 			t.Run(bundle+"/"+environment, func(t *testing.T) {
 				git := buildFor(t, p, loader.Source{Path: filepath.Join(examplesDir, bundle)}, environment, true)

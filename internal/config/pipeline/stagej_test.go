@@ -380,6 +380,37 @@ func TestStageJCompositionSites(t *testing.T) {
 	}
 }
 
+// TestStageJModelStepSites covers when and pathExpression of a step behind one
+// that calls an ai Upstream: they read the completion of the earlier step like
+// any other response, and no ai, since a step decodes its request once it runs.
+func TestStageJModelStepSites(t *testing.T) {
+	p := newPipeline(t, Options{})
+	for _, tc := range []struct {
+		name, field string
+		refused     bool
+	}{
+		{"when reads the completion of the step before", `path: /v1/chat/completions, when: 'size(steps.one.body.choices[0].message.content) < 100'`, false},
+		{"pathExpression reads the completion of the step before", `pathExpression: '"/v1beta/models/" + string(steps.one.body.model) + ":generateContent"'`, false},
+		{"when reads ai", `path: /v1/chat/completions, when: 'ai.model == "chat"'`, true},
+		{"pathExpression reads ai", `pathExpression: '"/v1beta/models/" + ai.model + ":generateContent"'`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := run(t, p, bundle(map[string]string{
+				"ruralz.yaml": gatewayDoc, "u.yaml": modelDocs,
+				"r.yaml": "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: steps\nspec:\n  match:\n    path: {prefix: /steps}\n  composition:\n    mode: sequential\n    steps:\n" +
+					"      - {name: one, upstream: llm, method: POST, path: /v1/chat/completions}\n      - {name: two, upstream: llm, method: POST, " + tc.field + "}\n",
+			}), Request{})
+			if !tc.refused {
+				wantClean(t, tc.name, res.Diagnostics)
+				return
+			}
+			if len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != CodeCEL || !strings.Contains(res.Diagnostics[0].Message, "undeclared reference to 'ai'") {
+				t.Errorf("diagnostics %q, want one %s for ai", texts(res.Diagnostics), CodeCEL)
+			}
+		})
+	}
+}
+
 // TestStageJListsCELUses covers hub.Validated.CEL: every expression that
 // can run with its site, a Policy's field once per site of its
 // attachments, a default stage G wrote at the nearest authored ancestor,

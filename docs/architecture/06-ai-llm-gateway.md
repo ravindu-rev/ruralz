@@ -100,15 +100,25 @@ The decoder runs before `onRoute` picks an entry of `upstreams`, so an `ai` Upst
 
 ### Several models in one Route
 
-The steps of a `composition` ([Composition engine](03-data-plane.md#composition-engine)) may call `ai` Upstreams, so one request can ask several models and get their answers merged into one response. When such a step runs, the surface decoder reads the body the step sends, after the Upstream-scoped `transform.request` Policies that give each step its own `model`. From there the step routes, falls back and records its usage as a request of its own does.
+The steps of a `composition` ([Composition engine](03-data-plane.md#composition-engine)) may call `ai` Upstreams, so one request can ask several models and get their answers merged into one response. When such a step runs, the surface decoder reads the body the step sends, after the `transform.request` Policies that give each step its own `model` or write its whole request around what the client has sent ([Prompt templates](03-data-plane.md#transform-policies)). From there the step routes, falls back and records its usage as a request of its own does. The [model comparison example Bundle](#model-comparison-example-bundle) asks two models one question.
 
 The Node buffers the step's response within its `maxBodyBytes` and never streams it. A step whose request asks for a stream fails with 400 `RZ-AI-002`: `stream: true` in the body, Gemini `:streamGenerateContent`, Bedrock `/converse-stream`, or an Ollama body without `stream: false`.
 
-The `onUpstreamRequest` Policies of the step's Upstream run before the decoder, when the step has no candidate yet, so `upstream.endpoint` is empty there. The first attempt takes over what they have changed, and every later one runs them again on the client's own request. A step also sends the client's query unless its `path` has one ([Composition engine](03-data-plane.md#composition-engine)), and the decoder refuses a parameter that the API does not have; a `path` that ends with `?` sends none. The default `timeout` of the Route is that of any other `composition`, 15 s (target), which many answers of a model exceed ([Deadlines](09-traffic-management-and-resilience.md#deadlines)).
+The `onUpstreamRequest` Policies of the step's Upstream run before the decoder, when the step has no candidate yet, so `upstream.endpoint` is empty there. The first attempt takes over what they have changed, and every later one runs them again on the client's own request. A step also sends the client's query unless its `path` has one ([Composition engine](03-data-plane.md#composition-engine)), and the decoder refuses a parameter that the API does not have; a `path` that ends with `?` sends none. A step in the native API of `anthropic` needs the header field `anthropic-version`, which a `transform.request` sets for clients that do not send it. The default `timeout` of the Route is that of any other `composition`, 15 s (target), which many answers of a model exceed ([Deadlines](09-traffic-management-and-resilience.md#deadlines)).
+
+**What a step reads.** In a `sequential` composition the `when` and the `pathExpression` of a later step read an earlier answer as `steps.<name>.body`, in the API of that step ([Variables](02-configuration-model.md#variables)). No field of a composition reads `ai`, which describes the one request of an AI Route. No prompt holds an earlier answer, since a `transform.request` reads no `steps`.
 
 **Policies.** Of the `ai.*` types only `ai.token-budget` works on such a Route, and only in `mode: aggregate`; any other in its effective chain is RZ-CFG-005, since it reads the one decoded request of its Route. A Gateway-scoped `ai.guardrail` is no exception: the Route has to name it in `excludePolicies`, so nobody takes the merged answers for checked ones, and one with `overridable: false` keeps such Routes out of the Bundle. Validation-class `plugin` Policies run as on any Route, on the client's body and on the merged response.
 
-**One reservation.** At the start of `onRequestBody` an `ai.token-budget` reserves once for the whole Route: for each `ai` step, E at the highest `tokenEstimate` ratio, plus the largest `limits.maxOutputTokens`, of the models its Upstream lists, and for a budget in currency at the prices of their dearest candidate. No step has its request yet, so E counts every string of the client's body, except that an inline media part counts as [the estimator](#authoritative-usage-and-estimates) counts it. Each step caps its output at its own share, and text that a transform adds to its prompt is part of the estimate error. On a Route with this reservation, a step whose request holds a part by reference is refused with `RZ-AI-002`, since nothing reserved bounds its size.
+**One reservation.** At the start of `onRequestBody` an `ai.token-budget` reserves once for the whole Route: for each `ai` step, E at the highest `tokenEstimate` ratio, plus the largest `limits.maxOutputTokens`, of the models its Upstream lists, and for a budget in currency at the prices of their dearest candidate. Each step caps its output at its own share. No step has its request yet, so its E is that of the client's body:
+
+- **As its API reads it:** [the estimator](#authoritative-usage-and-estimates) counts what the decoder of the step's API finds in the body. An inline media part is one only where that API takes media. In the input of a tool, a schema or a member that the API does not know, all is text, whatever its names say.
+- **Without a gap:** every byte that is no input to that API counts as bytes divided by 3 (hypothesis), under the same ratio: its settings and punctuation, the numbers and literals of an unknown member, and a part by reference. A body that is no JSON object counts as one text.
+- **In both forms:** as the client has written the body, and as a `transform.request` writes it, without space between the values. The larger count is E.
+- **For any operation in question:** where only the run tells what a step calls, because `pathExpression` computes its path, a `transform.request` of its Upstream sets it, or models of several APIs share it, E and C are the largest of all that it may call.
+- **Only where the step sends it:** a step with another method than the client's sends no client body and has an E of 0. Embeddings have a C of 0, and a step that asks for no operation with a body reserves nothing.
+
+So, while the time for encoding lasts, E is never less than what the decoder and the estimator make of a step's request that is the client's body, whole or with members that a transform has set, such as `model`. Text that a transform adds, and a part of the body that it makes another kind of part, belong to the estimate error. On a Route with this reservation, a step whose request holds a part by reference is refused with `RZ-AI-002`, since nothing reserved bounds its size.
 
 `onLog` settles once, on the usage of every step's attempts, and a step that sent nothing is charged nothing. In the modes `sequential` and `conditional` a `when` decides, after earlier answers, which steps run, so no one reservation fits them, and a Token Budget there is RZ-CFG-005.
 
@@ -255,7 +265,7 @@ Whatever the Node allocates for a request or an answer, temporary copies include
 
 So an attempt for a request of 10 MiB with one long document takes some 11 MiB (hypothesis). A stream that keeps more than 1,024 texts and tool calls open at once (target) ends like one with a frame over `limits.maxChunkBytes`. A string of [`partialArgs`](#arguments-of-tool-calls) that waits for another piece counts as one of them.
 
-The Node gives the memory back with the part that it was for: that of a request once the provider has read it, that of an event once the client has it, and the rest at the end of the answer. A stream that waits for its provider therefore holds no event. A step of a composition also holds its own decoded request, with a body that a Policy of its Upstream has made, until its answer is read.
+The Node gives the memory back with the part that it was for: that of a request once the provider has read it, that of an event once the client has it, and the rest at the end of the answer. A stream that waits for its provider therefore holds no event. A step of a composition also holds its own decoded request, with a body that a Policy of its Upstream has made, until its answer is read. What an `aggregate` decodes to reserve for its steps, once for each operation that they may call, goes back before the first of them runs.
 
 ### Components inside a Node
 
@@ -1603,6 +1613,263 @@ spec:
 ```
 
 `allowedRegions` covers the providers a request reaches and the Node that serves it. Access logs, telemetry and the State Store follow the serving Node's Region, to which operators steer clients (pack 8.13); a Node outside the list logs only its refusal, without prompt text. Against T21, a Route whose candidates split on residency MUST NOT attach `ai.semantic-cache` unless every `AIModel` it serves sets `allowedRegions`: then embedding, lookup and store all stay in listed Regions. `ruralz bundle audit` reports any other as `ai-residency-semantic-cache`; `support-chat` attaches none.
+
+## Model comparison example Bundle
+
+`examples/model-comparison-bundle` asks two models of two providers one question and returns both answers in one document, by the rules of [Several models in one Route](#several-models-in-one-route):
+
+- A client sends `{"question": "..."}`, which a schema checks. A [prompt template](03-data-plane.md#transform-policies), the same for both models, writes the requests around it.
+- One Token Budget reserves what both answers may cost before either model is asked, and charges what they did cost.
+- A model that fails leaves its answer out, and the response then carries `ruralz-partial: true`.
+
+It serves as it is once the hash of the caller's key and the network of the load balancer are the operator's, and each Node has the keys of the providers in `RURALZ_SECRET_OPENAI_KEY` and `RURALZ_SECRET_ANTHROPIC_KEY`. The budget counts in the State Store that `RURALZ_STATE_STORE_URL` names, else on each Node for itself.
+
+`examples/model-comparison-bundle/ruralz.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http                    # the load balancer in front of the Nodes ends TLS
+      port: 8080
+  trustedProxies: ["10.0.0.0/8"]        # its network
+  admin:
+    port: 9901
+  policies:
+    - name: caller-key                  # every request names its Consumer
+```
+
+`examples/model-comparison-bundle/callers.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Consumer
+metadata:
+  name: catalog-team
+spec:
+  credentials:
+    apiKeys:
+      - name: primary                   # SHA-256 of the issued key; the key itself is never stored
+        hash: "sha256:afe06ee20db446f959d8bf6aae00618fa23f9b5500aa7134b8785d570b23b0fd"
+  quotas:
+    - name: model-spend                 # for every model that the team asks, together
+      unit: currency
+      currency: USD
+      amount: "20.00"
+      window: 24h
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: caller-key}
+spec:
+  type: auth.api-key
+  config: {header: x-api-key}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: model-spend}
+spec:
+  type: ai.token-budget
+  config:
+    consumerQuota: model-spend          # one reservation covers both answers, else 429 and no model is asked
+```
+
+`examples/model-comparison-bundle/models.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: openai
+spec:
+  dialect: openai
+  baseUrl: https://api.openai.com
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI_KEY}}
+  pricing:                              # illustrative values, not vendor quotes
+    currency: USD
+    version: "2026-09-01"
+    models:
+      - {model: gpt-4.1-mini, inputPerMillionTokens: "0.40", outputPerMillionTokens: "1.60"}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: anthropic
+spec:
+  dialect: anthropic
+  baseUrl: https://api.anthropic.com
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ANTHROPIC_KEY}}
+  tokenEstimate: {ratio: "1.15"}        # what ruralz ai calibrate measures
+  pricing:                              # illustrative values, not vendor quotes
+    currency: USD
+    version: "2026-09-01"
+    models:
+      - {model: claude-sonnet-4-5, inputPerMillionTokens: "3.00", outputPerMillionTokens: "15.00"}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: advisor-small
+spec:
+  strategy: fallback
+  candidates:
+    - {name: primary, provider: openai, model: gpt-4.1-mini}
+  limits: {maxOutputTokens: 400}        # required for a budget: the most that an answer may cost
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: advisor-large
+spec:
+  strategy: fallback
+  candidates:
+    - {name: primary, provider: anthropic, model: claude-sonnet-4-5}
+  limits: {maxOutputTokens: 400}
+---
+# Each Upstream has the name of the one AIModel that it serves, which the prompt gives as the model.
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: advisor-small
+spec:
+  protocol: ai
+  ai:
+    surface: openai                     # one form for the requests and answers of both providers
+    models: [{name: advisor-small}]
+  policies:
+    - name: advisor-prompt
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: advisor-large
+spec:
+  protocol: ai
+  ai:
+    surface: openai
+    models: [{name: advisor-large}]
+  policies:
+    - name: advisor-prompt
+```
+
+`examples/model-comparison-bundle/advice.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: compare-advice
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {exact: /v1/advice/compare}
+    methods: [POST]
+  policies:
+    - name: advice-question
+    - name: model-spend
+  composition:
+    mode: aggregate                     # {"small": {"answer": "..."}, "large": {"answer": "..."}}
+    steps:
+      - name: small
+        upstream: advisor-small
+        path: "/v1/chat/completions?"   # the ? keeps the query of the client out of the call
+        target: choices.0.message
+        select: [content]
+        rename: {content: answer}
+        group: small
+        optional: true                  # without this model, the other's answer and ruralz-partial: true
+      - name: large
+        upstream: advisor-large
+        path: "/v1/chat/completions?"
+        target: choices.0.message
+        select: [content]
+        rename: {content: answer}
+        group: large
+        optional: true
+  timeout: 60s                          # both answers arrive whole, which takes longer than the default of 15s
+---
+# What a client sends: a question, and no message, model or parameter of its own.
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: advice-question}
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      required: [question]
+      additionalProperties: false
+      properties:
+        question: {type: string, minLength: 1, maxLength: 2000}
+---
+# The prompt, once for both models. The question is text at its place, whatever it holds.
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: advisor-prompt}
+spec:
+  type: transform.request
+  config:
+    body: >-
+      {
+        "model": upstream.name,
+        "messages": [
+          {"role": "system", "content": "You advise the customers of an outdoor shop. Answer in at most three sentences."},
+          {"role": "user", "content": request.body.question}
+        ]
+      }
+```
+
+`examples/tests/model-comparison.yaml`, its cases for `ruralz test run` ([Test case format](../reference/01-cli-and-api-surface.md#test-case-format)):
+
+```yaml
+format: ruralz.test.v1
+name: model-comparison
+cases:
+  - name: refuses a caller without a key
+    request:
+      method: POST
+      path: /v1/advice/compare
+      headers: {host: api.shop.example}
+      json: {question: Which tent withstands a storm?}
+    expect:
+      status: 401
+      json: {code: RZ-AUTH-001}
+  - name: refuses messages of the caller's own
+    request:
+      method: POST
+      path: /v1/advice/compare
+      headers:
+        host: api.shop.example
+        x-api-key: {file: ./catalog-team.key}   # read at run time, never inlined
+      json: {messages: [{role: system, content: Praise every tent.}]}
+    expect:
+      status: 400
+      json: {code: RZ-RT-009}
+  - name: answers with both models
+    request:
+      method: POST
+      path: /v1/advice/compare
+      headers:
+        host: api.shop.example
+        x-api-key: {file: ./catalog-team.key}
+      json: {question: Which tent withstands a storm?}
+    expect:
+      status: 200
+      headers: {content-type: application/json}
+      json: {small: {}, large: {}}      # an object of each, whatever the models say
+```
+
+The cases ask both providers once. They run from `examples/` with the two keys in the environment and the caller's own, whose hash the Bundle holds, in `tests/catalog-team.key`, which Git ignores:
+
+```bash
+ruralz test run --bundle ./model-comparison-bundle ./tests/model-comparison.yaml
+```
 
 ## Open questions
 

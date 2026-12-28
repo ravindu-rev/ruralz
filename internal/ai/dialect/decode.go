@@ -137,7 +137,7 @@ func (d *decoder) request() (*Request, error) {
 	}
 	d.sweep(0)
 	d.join(new(flow), nil)
-	if d.err == nil && r.Model == "" {
+	if d.err == nil && r.Model == "" && !d.draft {
 		d.err = refuse("model", "is missing")
 	}
 	if d.err != nil {
@@ -458,8 +458,13 @@ func (d *decoder) choices(p jsonval.Pos) {
 	}
 }
 
-// model reads the field that names the model.
+// model reads the field that names the model. In a draft it is no text either way,
+// whatever the client has put there, since the step says which model it calls.
 func (d *decoder) model(p jsonval.Pos) {
+	if d.draft {
+		d.claim(p)
+		return
+	}
 	if d.string(p) {
 		d.mark(p)
 		d.r.Model, d.r.model = d.copied(p), d.span(p)

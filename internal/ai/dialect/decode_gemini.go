@@ -200,6 +200,10 @@ func (d *decoder) geminiEmbedding() {
 // geminiModel reads the model of a body whose path names one too. Two
 // models in one request are ambiguous.
 func (d *decoder) geminiModel(v jsonval.Pos) {
+	if d.draft {
+		d.model(v)
+		return
+	}
 	if !d.string(v) {
 		return
 	}

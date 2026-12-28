@@ -239,6 +239,7 @@ func (n *dialectNode) bundle() []byte {
 		steps.WriteString("\n      - {name: " + name + ", upstream: ask-" + name + ", path: \"/v1/chat/completions?\", group: " + name + "}")
 	}
 	doc("Route", "steps", "\n  match:\n    hosts: ["+stepsHost+"]\n    path: {exact: /digest}\n    methods: [POST]\n  composition:\n    mode: aggregate\n    steps:"+steps.String())
+	b.WriteString(stepDocuments())
 	return []byte(b.String())
 }
 
@@ -482,6 +483,10 @@ func TestDialects(t *testing.T) {
 		{"a client that leaves a stream", modelStreamsDoc, caseReaderLeaves},
 		{"errors", modelErrorsDoc, caseModelErrors},
 		{"two models in one Route", severalModelsDoc, caseTwoModels},
+		{"a step in every API", promptTemplatesDoc, caseStepOfEach},
+		{"one budget for a step in every API", severalModelsDoc, caseBudgetOfEach},
+		{"a model that chooses the next", severalModelsDoc, caseStepChooses},
+		{"a step that fails beside another", severalModelsDoc, caseStepFails},
 		{"callers on one account", sharedAccountsDoc, caseSharedAccount},
 	} {
 		t.Run(c.name, func(t *testing.T) {

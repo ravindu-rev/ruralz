@@ -339,8 +339,9 @@ func TestTokenBudgetNodeDrain(t *testing.T) {
 // on every kind (docs/adr/0008-rate-limiting-local-bucket-and-gcra.md): the Token
 // Budgets whose counters share a hash tag reserve in one script and the others in one
 // each, in order and up to the first that denies; the settlements, one for each
-// reservation, follow the response; and a request that is refused without a look at a
-// counter sends nothing.
+// reservation, follow the response; an aggregate that asks two models costs no more than
+// a request of one; and a request that is refused without a look at a counter sends
+// nothing.
 func TestTokenBudgetNodeRoundTrips(t *testing.T) {
 	served := func(name string, spec ...string) aiModel {
 		return aiModel{name: name, spec: spec, candidates: []aiCandidate{{v1alpha1.AIDialectOpenAI, "", answering()}}}
@@ -352,6 +353,8 @@ func TestTokenBudgetNodeRoundTrips(t *testing.T) {
 		"denied": {"spent"}, "denied-with-another": {"other", "spent"}, "denied-after-another": {"own", "spent"},
 		"no-quota": {"own", "plan"}, "no-key": {"own", "keyless"},
 	}
+	// The aggregates among the Routes ask two models each.
+	aggregates := map[string][]string{"steps": {"own", "same"}, "steps-denied": {"other", "one-step"}, "steps-denied-after-another": {"own", "one-step"}}
 	cases := []struct {
 		route, model string
 		status       int
@@ -372,6 +375,9 @@ func TestTokenBudgetNodeRoundTrips(t *testing.T) {
 		{"one", "unknown", http.StatusNotFound, "RZ-AI-001", 0, 0},
 		{"one", "elsewhere", http.StatusForbidden, "RZ-AI-015", 0, 0},
 		{"one", "small", http.StatusBadRequest, "RZ-AI-003", 0, 0},
+		{"steps", "chat", http.StatusOK, "", 1, 2},
+		{"steps-denied", "chat", http.StatusTooManyRequests, "RZ-AI-006", 1, 0},
+		{"steps-denied-after-another", "chat", http.StatusTooManyRequests, "RZ-AI-006", 2, 1},
 	}
 	for _, k := range allKinds() {
 		t.Run(string(k), func(t *testing.T) {
@@ -381,10 +387,14 @@ func TestTokenBudgetNodeRoundTrips(t *testing.T) {
 			docs := append(e.serve(models...),
 				budget("own", tokenLimits("x-own", 1_000_000, window)), budget("same", tokenLimits("x-own", 1_000_000, window)),
 				budget("other", tokenLimits("x-other", 1_000_000, window)), budget("spent", tokenLimits("x-other", 1, window)),
+				budget("one-step", tokenLimits("x-other", 2*askTokens, window)),
 				budget("keyless", tokenLimits("x-none", 1_000_000, window)), budget("plan", "config: {consumerQuota: plan}"),
 				document("Consumer", "acme", "credentials: {apiKeys: [{name: primary, hash: "+apiKeyHash+"}]}", "quotas: [{name: plan, unit: tokens, limit: 1000, window: "+window+"}]"))
 			for name, policies := range routes {
 				docs = append(docs, aiRoute(name, facade, policies...))
+			}
+			for name, policies := range aggregates {
+				docs = append(docs, stepsRoute(name, []string{"chat", "listed"}, "", policies...)...)
 			}
 			e.startAI(1, docs, "RURALZ_REGION=us")
 			m := e.meter("main")
@@ -405,12 +415,15 @@ func TestTokenBudgetNodeRoundTrips(t *testing.T) {
 				want := 0
 				if c.status == http.StatusOK {
 					want = 1
+					if _, ok := aggregates[c.route]; ok {
+						want = 2
+					}
 				}
 				if got := e.calls() - calls; got != want {
 					t.Errorf("%s made %d calls of the provider, want %d", what, got, want)
 				}
 			}
-			e.holds("every request has ended", "o", 0, tallies{"rz:tb:own:tokens": 4 * usedTokens, "rz:tb:same:tokens": usedTokens})
+			e.holds("every request has ended", "o", 0, tallies{"rz:tb:own:tokens": 6 * usedTokens, "rz:tb:same:tokens": 3 * usedTokens})
 			e.holds("every request has ended", "p", 0, tallies{"rz:tb:other:tokens": usedTokens})
 		})
 	}
