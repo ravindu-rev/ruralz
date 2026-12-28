@@ -83,20 +83,55 @@ func (m *manager) until(want string) []string {
 	}
 }
 
-// queued returns the notifications already sent: datagrams reach one
-// socket in the order they are sent, so a marker follows them.
-func (m *manager) queued() []string {
+// dial returns a connection that sends the manager notifications.
+func (m *manager) dial() net.Conn {
 	m.t.Helper()
 	c, err := (&net.Dialer{}).DialContext(m.t.Context(), "unixgram", m.path)
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	defer func() { _ = c.Close() }()
-	if _, err := c.Write([]byte("MARKER=1")); err != nil {
+	m.t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// queued returns the notifications already sent: datagrams reach one
+// socket in the order they are sent, so a marker follows them. It goes out
+// beside the reads, since a full socket takes it only once they made room.
+func (m *manager) queued() []string {
+	m.t.Helper()
+	c, sent := m.dial(), make(chan error, 1)
+	go func() {
+		_, err := c.Write([]byte("MARKER=1"))
+		sent <- err
+	}()
+	got := m.until("MARKER=1")
+	if err := <-sent; err != nil {
 		m.t.Fatal(err)
 	}
-	got := m.until("MARKER=1")
 	return got[:len(got)-1]
+}
+
+// TestManagerFullSocket: the notifications that a socket is full of are read
+// back, so a test whose replica sent more than fits does not hang.
+func TestManagerFullSocket(t *testing.T) {
+	m := newManager(t)
+	c, sent := m.dial(), 0
+	for {
+		if err := c.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := c.Write([]byte("WATCHDOG=1"))
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent++
+	}
+	if got := m.queued(); len(got) != sent {
+		t.Errorf("a full socket gives back %d notifications, want %d", len(got), sent)
+	}
 }
 
 // stopped checks that the notifications since the last read are those of a
