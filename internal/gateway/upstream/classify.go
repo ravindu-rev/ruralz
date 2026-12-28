@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/h3"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
@@ -23,7 +24,8 @@ const lostPingText = "http2: client connection lost"
 // leg and Route deadlines (an ended attempt context) give timeout; the
 // pool's dialer marks dial failures (connect) and handshake failures (tls)
 // so the stage decides when the error alone does not
-// (resilience.ClassifyStage).
+// (resilience.ClassifyStage). A server of a grpc Upstream that took a connection
+// and speaks no HTTP/2 on it is a dial failure: nothing of a call reached it.
 //
 // Causes follow docs/architecture/09-traffic-management-and-resilience.md
 // "Health checking and outlier detection": connect errors and the close of a
@@ -37,8 +39,9 @@ func classify(actx context.Context, err error) (resilience.Kind, health.Cause) {
 	var de *dialError
 	var he *handshakeError
 	var qe *h3.HandshakeError
+	var pe *transport.PrefaceError
 	switch {
-	case errors.As(err, &de):
+	case errors.As(err, &de), errors.As(err, &pe):
 		stage = resilience.StageDial
 	case errors.As(err, &he), errors.As(err, &qe):
 		stage = resilience.StageTLS

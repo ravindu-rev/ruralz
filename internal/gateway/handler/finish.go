@@ -9,10 +9,12 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -105,12 +107,18 @@ func (st *state) requestBytes() int64 {
 
 // finalStatus returns what the access record and /tap report as the status
 // of a request that ended with status: the one its Server gave for a
-// committed exchange, such as a gRPC status (snapshot.Call), else status.
+// committed exchange, such as a gRPC status (snapshot.Call), else status. A
+// call whose client went away before any answer has the gRPC status of one
+// that was canceled, since 0 is that of success.
 func (st *state) finalStatus(status int) int {
-	if st.endSet && st.committed {
+	switch {
+	case st.endSet && st.committed:
 		return st.endStatus
+	case st.proto == emit.ProtoGRPC && !st.committed:
+		return int(transcode.Canceled)
+	default:
+		return status
 	}
-	return status
 }
 
 // count records the request metrics: ruralz_http_requests_total and
@@ -220,7 +228,8 @@ func (st *state) publishTap(status int, dur time.Duration) {
 
 // endSpan ends the server span with the Revision, the Consumer and Tier
 // when authenticated, the virtual model and the candidates that were tried
-// when the request called one, the status and the RZ code.
+// when the request called one, the method and the gRPC status of a call, the
+// status and the RZ code.
 func (st *state) endSpan(status int) {
 	s := st.span
 	if s == nil || st.spanEnded {
@@ -238,6 +247,12 @@ func (st *state) endSpan(status int) {
 	}
 	if st.decision.Sampled {
 		genai.Request(s, st.x.ModelCalls())
+	}
+	if st.proto == emit.ProtoGRPC {
+		end := transcode.Code(max(st.finalStatus(status), 0)) //nolint:gosec // G115: a gRPC status, which is a uint32.
+		s.SetAttr(catalog.AttrRPCSystem, slog.StringValue(catalog.RPCSystemGRPC))
+		s.SetAttr(catalog.AttrRPCMethod, slog.StringValue(strings.TrimPrefix(st.path, "/")))
+		s.SetAttr(catalog.AttrRPCStatus, slog.StringValue(end.String()))
 	}
 	s.End(status, st.code, "")
 }

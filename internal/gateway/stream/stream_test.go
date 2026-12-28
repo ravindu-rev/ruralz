@@ -120,6 +120,9 @@ func readings() []reading {
 		{"a library's memory", func(ctx context.Context, h *stream.Half, msg []byte) ([]byte, error) {
 			return msg, h.Hold(ctx, len(msg))
 		}},
+		{"a declared length and nothing beside it", func(ctx context.Context, h *stream.Half, msg []byte) ([]byte, error) {
+			return h.ReadLent(ctx, bytes.NewReader(msg), int64(len(msg)), 0)
+		}},
 	}
 }
 
@@ -175,6 +178,139 @@ func TestChunkGrowsTheReservation(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestReadLent: a message whose protocol copies it takes the bytes of the copy
+// beside its own until it was forwarded, whether it declares its length or not,
+// and the cap counts only the message.
+func TestReadLent(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		size, lent, held int64
+	}{
+		{"both in the reservation", 10 * kib, 10 * kib, 32 * kib},
+		{"the copy past it", 20 * kib, 20 * kib, 64 * kib},
+		{"both past it", 100 * kib, 100 * kib, 224 * kib},
+		{"a message of the cap", 1024 * kib, 1024 * kib, 2048 * kib},
+		{"an empty message", 0, 40 * kib, 64 * kib},
+	} {
+		for _, declared := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, declared %t", tt.name, declared), func(t *testing.T) {
+				b := body.NewBudget(tt.held, nil)
+				s := open(t, b, nil)
+				defer s.Close()
+				h, msg, size := s.Half(stream.ToClient), message(int(tt.size)), tt.size
+				if !declared {
+					size = -1
+				}
+				got, err := h.ReadLent(t.Context(), bytes.NewReader(msg), size, tt.lent)
+				if err != nil || !bytes.Equal(got, msg) {
+					t.Fatalf("read %d bytes, %v", len(got), err)
+				}
+				wantUsed(t, b, "with the chunk read,", tt.held)
+				if out, err := h.Run(t.Context(), stream.Piece{Data: got}); err != nil || !bytes.Equal(out, msg) {
+					t.Fatalf("forwards %d bytes, %v", len(out), err)
+				}
+				h.Done()
+				wantUsed(t, b, "with the chunk forwarded,", 32*kib)
+				// The next message takes nothing for the copy of the last one.
+				if _, err := h.Read(t.Context(), strings.NewReader("x"), 1); err != nil {
+					t.Fatal(err)
+				}
+				wantUsed(t, b, "with the next chunk,", 32*kib)
+			})
+		}
+	}
+}
+
+// TestReadLentWaitsForBoth: a message and its copy are reserved together, so a
+// stream that waits for them keeps nothing that another one waits for.
+func TestReadLentWaitsForBoth(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := body.NewBudget(256*kib, nil)
+		if err := b.ReserveStream(160*kib, 0); err != nil {
+			t.Fatal(err)
+		}
+		s := open(t, b, nil)
+		defer s.Close()
+		o := start(t.Context(), reading{read: func(ctx context.Context, h *stream.Half, msg []byte) ([]byte, error) {
+			return h.ReadLent(ctx, bytes.NewReader(msg), int64(len(msg)), int64(len(msg)))
+		}}, s.Half(stream.ToClient), message(64*kib))
+		// The message alone would fit in the 64 KiB that are free.
+		if o.done || b.Waiting() != 1 {
+			t.Fatalf("done %t with %d waiting, %v", o.done, b.Waiting(), o.err)
+		}
+		wantUsed(t, b, "while it waits,", (160+32)*kib)
+		b.ReleaseStream(32*kib, 0)
+		synctest.Wait()
+		if !o.done || o.err != nil || len(o.msg) != 64*kib {
+			t.Fatalf("done %t with %d bytes, %v", o.done, len(o.msg), o.err)
+		}
+		wantUsed(t, b, "with the chunk read,", (128+128)*kib)
+	})
+}
+
+// TestLend: another form of the message in hand is charged beside it until
+// Done, a later one in the place of an earlier one, whatever the cap of the
+// message is; it waits for its bytes, and a closed stream lends nothing.
+func TestLend(t *testing.T) {
+	t.Run("beside the message", func(t *testing.T) {
+		b := body.NewBudget(8<<20, nil)
+		s := open(t, b, nil)
+		defer s.Close()
+		h := s.Half(stream.ToUpstream)
+		if _, err := h.Read(t.Context(), bytes.NewReader(message(1<<20)), 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Lend(t.Context(), 1<<20+1); err != nil {
+			t.Fatalf("a form over the cap of the message: %v", err)
+		}
+		wantUsed(t, b, "with a form of the message,", 2048*kib+32*kib)
+		if err := h.Lend(t.Context(), 2<<20); err != nil {
+			t.Fatal(err)
+		}
+		wantUsed(t, b, "with a larger one in its place,", 3072*kib)
+		h.Done()
+		wantUsed(t, b, "with the chunk forwarded,", 32*kib)
+	})
+	t.Run("waits", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := body.NewBudget(128*kib, nil)
+			if err := b.ReserveStream(64*kib, 0); err != nil {
+				t.Fatal(err)
+			}
+			s := open(t, b, nil)
+			defer s.Close()
+			lend := reading{read: func(ctx context.Context, h *stream.Half, msg []byte) ([]byte, error) {
+				return msg, h.Lend(ctx, int64(len(msg)))
+			}}
+			ctx, cancel := context.WithCancelCause(t.Context())
+			o := start(ctx, lend, s.Half(stream.ToClient), message(100*kib))
+			if o.done || b.Waiting() != 1 {
+				t.Fatalf("done %t with %d waiting, %v", o.done, b.Waiting(), o.err)
+			}
+			cancel(context.DeadlineExceeded)
+			synctest.Wait()
+			if !o.done || !errors.Is(o.err, context.DeadlineExceeded) {
+				t.Fatalf("done %t with %v", o.done, o.err)
+			}
+			o = start(t.Context(), lend, s.Half(stream.ToClient), message(100*kib))
+			b.ReleaseStream(64*kib, 0)
+			synctest.Wait()
+			if !o.done || o.err != nil {
+				t.Fatalf("done %t with %v", o.done, o.err)
+			}
+		})
+	})
+	t.Run("closed", func(t *testing.T) {
+		b := body.NewBudget(128*kib, nil)
+		s := open(t, b, nil)
+		s.Close()
+		if err := s.Half(stream.ToClient).Lend(t.Context(), 1); !errors.Is(err, stream.ErrClosed) {
+			t.Errorf("Lend = %v", err)
+		}
+		wantUsed(t, b, "closed,", 0)
+	})
 }
 
 // outcome is a read that runs on a goroutine of its own.

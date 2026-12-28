@@ -33,6 +33,10 @@
 //   - Hold charges a message that a library already read into memory of its
 //     own, as a gRPC library does, until Done.
 //
+// What a protocol takes beside the message in hand, such as another form of it
+// or the copy its library writes it from, it charges with Lend, or with ReadLent
+// in one step with the message.
+//
 // Each grows the reservation for a chunk that needs more, from the stream
 // share, then from free general budget, and pauses until bytes are free or
 // its ctx ends. A stream that waits keeps nothing another one waits for. A

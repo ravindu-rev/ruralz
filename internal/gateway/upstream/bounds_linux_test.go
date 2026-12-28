@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockgrpc"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -172,6 +173,28 @@ func TestConnectionBuffers(t *testing.T) {
 		seatedOn(t, r, err, e.addr, 1)
 		roundTrip(t, c.conn(t))
 	}
+	call := func(t *testing.T, f *fixture, v version) {
+		e, cfg := &endpoint{server: &server{}, v: v, ca: newCA(t)}, mockgrpc.Config{}
+		if v.tls {
+			leaf, err := e.ca.Server("127.0.0.1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.TLS, err = leaf.ServerTLS(nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.addr = grpcServer(t, cfg, answer("order 42")).Addr()
+		u := grpcUpstream(e.addr)
+		u.Spec.TLS = e.upstream().Spec.TLS
+		r, err := f.upstream(f.compile(e.secrets(), Config{Upstream: u}), "orders").Leg(t.Context(), unaryCall(t, "id=42", nil), Target{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := readAll(t, r); b != "order 42" {
+			t.Fatalf("got %q", b)
+		}
+	}
 	h1 := version{value: v1alpha1.UpstreamHTTPVersionAuto, proto: "HTTP/1.1"}
 	h1s := version{value: v1alpha1.UpstreamHTTPVersionAuto, tls: true, proto: "HTTP/1.1"}
 	h2 := version{value: v1alpha1.UpstreamHTTPVersionAuto, tls: true, proto: "HTTP/2.0"}
@@ -186,6 +209,8 @@ func TestConnectionBuffers(t *testing.T) {
 		{"HTTP/1.1 over TLS", response, h1s, true},
 		{"HTTP/2", response, h2, false},
 		{"HTTP/2 in cleartext", response, h2c, false},
+		{"a gRPC call", call, h2c, false},
+		{"a gRPC call over TLS", call, h2, false},
 		{"a WebSocket session", session, h1, true},
 		{"a WebSocket session over TLS", session, h1s, true},
 		{"shared WebSocket connection", shared, h1, false},

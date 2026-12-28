@@ -178,12 +178,13 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 		Stripe: c.stripe, Limits: c.snap.Gateway.Limits,
 	})
 	x.SetRoute(rt, nil)
-	if err := x.PrepareBody(ctx); err != nil {
+	if err := c.gate(ctx, rt, path, hreq); err != nil {
 		return nil, fmt.Errorf("replay: request body: %w", err)
 	}
 	c.run = c.p.exec.BeginLegs(x, c.snap.LegChains)
 	o := x.Outbound()
 	o.Trace, o.Deadline, o.Hooks, o.Replay = &c.decision, c.start.Add(rt.Timeout), c.run, true
+	o.Messages.MaxBytes = c.snap.Gateway.Limits.MaxResponseBodyBytes
 	if rt.Timeout > 0 {
 		cancel := c.cancel
 		c.timer = c.p.clk.AfterFunc(rt.Timeout, func() { cancel(context.DeadlineExceeded) })
@@ -217,6 +218,15 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 		Header: h, Trailer: u.Trailer, ContentLength: contentLength(h),
 		Body: &respBody{c: c, rc: u.Body}, Request: req,
 	}, nil
+}
+
+// gate makes what the saved request r for path carries the body of its legs. Only
+// the Server of the Route knows where the message of a call is.
+func (c *call) gate(ctx context.Context, rt *snapshot.Route, path string, r *http.Request) error {
+	if s, ok := rt.Calls.(snapshot.Replayable); ok {
+		return s.GateSaved(ctx, path, r, c.x.GateMessage)
+	}
+	return c.x.PrepareBody(ctx)
 }
 
 // ended reports whether the ending protocol ended the replay.

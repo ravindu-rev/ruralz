@@ -11,6 +11,7 @@ import (
 	"slices"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -172,6 +173,30 @@ func Parse(tb testing.TB, sources ...Source) *descriptor.Set {
 
 // Text returns a source named "test.proto" with the text.
 func Text(text string) Source { return Source{Name: "test.proto", Text: text} }
+
+// Named returns the bytes of a small set that descriptor.Parse takes, for a test
+// that pins one and calls no method of it: the name of its file, which is name,
+// tells it from the set of another name. Like most sets it is no UTF-8 text.
+func Named(name string) string {
+	field := protowire.AppendTag(nil, 1, protowire.BytesType) // FieldDescriptorProto.name
+	field = protowire.AppendString(field, "f")
+	field = protowire.AppendTag(field, 3, protowire.VarintType) // .number
+	field = protowire.AppendVarint(field, 200)                  // the bytes c8 01, which break UTF-8
+	field = protowire.AppendTag(field, 4, protowire.VarintType) // .label
+	field = protowire.AppendVarint(field, uint64(descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL))
+	field = protowire.AppendTag(field, 5, protowire.VarintType) // .type
+	field = protowire.AppendVarint(field, uint64(descriptorpb.FieldDescriptorProto_TYPE_INT32))
+	message := protowire.AppendTag(nil, 1, protowire.BytesType) // DescriptorProto.name
+	message = protowire.AppendString(message, "M")
+	message = protowire.AppendTag(message, 2, protowire.BytesType) // .field
+	message = protowire.AppendBytes(message, field)
+	file := protowire.AppendTag(nil, 1, protowire.BytesType) // FileDescriptorProto.name
+	file = protowire.AppendString(file, name)
+	file = protowire.AppendTag(file, 4, protowire.BytesType) // .message_type
+	file = protowire.AppendBytes(file, message)
+	set := protowire.AppendTag(nil, 1, protowire.BytesType) // FileDescriptorSet.file
+	return string(protowire.AppendBytes(set, file))
+}
 
 // Allocated returns the bytes that f allocates, with those of whatever runs
 // beside it, which is nothing in a test that is not parallel.

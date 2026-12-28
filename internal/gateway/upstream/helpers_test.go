@@ -190,6 +190,8 @@ type spanRecord struct {
 	attrs   emit.UpstreamAttrs
 	status  int
 	errType string
+	// rpc is what the span says of a call: its system, method and status.
+	rpc [3]string
 }
 
 // fakeTracer records upstream spans and injects a fixed traceparent.
@@ -241,12 +243,21 @@ func (t *fakeTracer) list() []spanRecord {
 type fakeSpan struct {
 	t     *fakeTracer
 	attrs emit.UpstreamAttrs
+	rpc   [3]string
 	ended atomic.Bool
 }
 
-func (*fakeSpan) SetAttr(string, slog.Value) {}
-func (*fakeSpan) Event(string, string)       {}
-func (*fakeSpan) SpanID() [8]byte            { return [8]byte{1} }
+func (*fakeSpan) Event(string, string) {}
+func (*fakeSpan) SpanID() [8]byte      { return [8]byte{1} }
+
+func (s *fakeSpan) SetAttr(key string, v slog.Value) {
+	if s.ended.Load() {
+		panic("an attribute of an ended span")
+	}
+	if i := slices.Index([]string{catalog.AttrRPCSystem, catalog.AttrRPCMethod, catalog.AttrRPCStatus}, key); i >= 0 {
+		s.rpc[i] = v.String()
+	}
+}
 
 func (s *fakeSpan) End(status int, _, errType string) {
 	if s.ended.Swap(true) {
@@ -254,7 +265,7 @@ func (s *fakeSpan) End(status int, _, errType string) {
 	}
 	s.t.mu.Lock()
 	defer s.t.mu.Unlock()
-	s.t.spans = append(s.t.spans, spanRecord{attrs: s.attrs, status: status, errType: errType})
+	s.t.spans = append(s.t.spans, spanRecord{attrs: s.attrs, status: status, errType: errType, rpc: s.rpc})
 }
 
 // hooks is a scripted snapshot.LegHooks recording every call.
@@ -368,6 +379,11 @@ func (r *legRun) Keep(leg *filter.Leg, attempt emit.Span) bool {
 		r.h.record("keep %d %d under %d", leg.Attempt, leg.Response.StatusCode, s.attrs.Attempt)
 	}
 	return r.h.keep
+}
+
+func (r *legRun) Join(leg *filter.Leg, attempt emit.Span) {
+	s, _ := attempt.(*fakeSpan)
+	r.h.record("join %d under %d", leg.Attempt, s.attrs.Attempt)
 }
 
 func (r *legRun) End(context.Context) {

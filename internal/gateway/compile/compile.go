@@ -23,9 +23,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore/manager"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -76,6 +78,11 @@ type Deps struct {
 	// verified under the Plugin trust policy (internal/gateway/artifact);
 	// nil fails each with RZ-CFG-063.
 	PinnedImages hub.PinnedImages
+	// Descriptors returns the descriptor set that c, the grpc.descriptors of
+	// an Upstream of b, pins, as the hook of the Pipeline read it
+	// (internal/filter/builtin/checks.Descriptors). nil has none for any
+	// Upstream, so the Node knows no method of one.
+	Descriptors func(b *hub.Bundle, c *v1alpha1.PinnedContent) (*descriptor.Set, bool)
 	// Secrets resolves every secretRef of a Revision
 	// (internal/secret/resolver). Required.
 	Secrets secret.Resolver
@@ -136,6 +143,8 @@ type Compiler struct {
 	// webSockets makes the sessions of every snapshot, which share its
 	// memory.
 	webSockets *websocket.Engine
+	// grpc is what the Servers of match.grpc Routes share, in every snapshot.
+	grpc *grpc.Library
 }
 
 // New returns a Compiler over d. It fails with an error wrapping ErrDeps
@@ -180,6 +189,7 @@ func New(d Deps) (*Compiler, error) {
 		c.lookupEnv = os.LookupEnv
 	}
 	c.webSockets = websocket.NewEngine(c.clk)
+	c.grpc = grpc.NewLibrary(c.log)
 	return c, nil
 }
 

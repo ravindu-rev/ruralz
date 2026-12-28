@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 )
 
 // toolchain returns the options of the pipeline every binary builds,
@@ -34,7 +35,7 @@ var toolchain = sync.OnceValues(func() (pipeline.Options, error) {
 		return pipeline.Options{}, err
 	}
 	return pipeline.Options{
-		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: c, Workers: 2, Now: start,
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: c, Workers: 2, Now: start,
 	}, nil
 })
 
@@ -121,6 +122,7 @@ func revisionWith(t *testing.T, files map[string]string, docs ...string) Content
 	if err != nil {
 		t.Fatal(err)
 	}
+	o.Pinned = nil // the content is what the test makes it, right or wrong
 	p, err := pipeline.New(o)
 	if err != nil {
 		t.Fatal(err)
@@ -290,7 +292,8 @@ spec:
 // that does not answer says nothing about the Revision, whichever code the
 // pipeline has for it. A comparison needs none of the content.
 func TestCompilingPinnedContent(t *testing.T) {
-	const good, bad = "\x0a\x01cart", "broken descriptors"
+	const bad = "broken descriptors"
+	good := descriptortest.Named("cart")
 	outOfReach := errors.New("dial tcp: connection refused")
 	pinFile := func(data string) Content {
 		return revisionWith(t, map[string]string{"pb/cart.pb": data}, edgeDoc, cartDoc(`{file: pb/cart.pb, digest: "`+controlstore.Sum([]byte(data)).String()+`"}`))
@@ -309,11 +312,11 @@ func TestCompilingPinnedContent(t *testing.T) {
 		{name: "a file", store: stored(good, good), rev: file},
 		{name: "a file of other bytes", store: stored(good, "other bytes"), rev: file, want: []string{hub.CodePinnedDigest}},
 		{name: "a file past the size of a Revision", store: stored(good, strings.Repeat("x", 8<<10)), rev: file, want: []string{pipeline.CodeLimit}},
-		{name: "a file that breaks a rule", store: stored(bad, bad), rev: broken, want: []string{"RZ-CFG-064"}},
+		{name: "a file that breaks a rule", store: stored(bad, bad), rev: broken, want: []string{"RZ-CFG-061"}},
 		{name: "a file the store does not return", rev: file, fails: errNoContent},
 		{name: "an image, without a registry", rev: image},
 		{name: "an image as it is named", images: imageRegistry{data: good}, rev: image},
-		{name: "an image that breaks a rule", images: imageRegistry{data: bad}, rev: image, want: []string{"RZ-CFG-064"}},
+		{name: "an image that breaks a rule", images: imageRegistry{data: bad}, rev: image, want: []string{"RZ-CFG-061"}},
 		{
 			name: "an image of another signer", images: imageRegistry{registryFake: registryFake{errcode.Errorf(hub.CodePinnedContent, "no signature passes")}},
 			rev: image, want: []string{hub.CodePinnedContent},
@@ -330,12 +333,6 @@ func TestCompilingPinnedContent(t *testing.T) {
 				t.Fatal(err)
 			}
 			o.Limits.MaxSourceBytes = 8 << 10
-			o.Pinned = hub.PinnedHooks{hub.PinnedDescriptors: func(_ context.Context, data []byte) (any, []hub.PinnedFinding, error) {
-				if string(data) != good {
-					return nil, []hub.PinnedFinding{{Code: "RZ-CFG-064", Message: "the descriptors do not parse"}}, nil
-				}
-				return "parsed", nil, nil
-			}}
 			if tt.images != nil {
 				o.PluginArtifacts, o.PolicyArtifacts, o.PinnedImages, o.Plugins = pluginRegistry{}, policyRegistry{}, tt.images, noFindings{}
 			}

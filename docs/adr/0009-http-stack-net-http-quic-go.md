@@ -46,7 +46,7 @@ Chosen option: "net/http plus quic-go", because the ingress libraries, connect-g
 | `golang.org/x/net/http2` | Non-deprecated low-level APIs only, such as `Framer` ([source](https://github.com/golang/net/blob/v0.59.0/http2/frame.go)); none in use | |
 | fasthttp | Never linked | Not planned: it is not `net/http` |
 
-*Figure 1: the stack per listener and upstream leg; dashed edges are Planned (M3: HTTP/3); gRPC and WebSocket stay on TCP.*
+*Figure 1: the stack per listener and upstream leg; dashed edges are Planned (M3: HTTP/3); native gRPC and WebSocket stay on TCP.*
 
 ```mermaid
 flowchart LR
@@ -57,7 +57,7 @@ flowchart LR
   nh["net/http Server with HTTP2Config"]
   q["quic-go http3, excluded from FIPS builds"]
   h["One http.Handler: Router and Filter Chain"]
-  cg["connect-go generic handlers"]
+  cg["gRPC ingress, whose answers connect-go writes"]
   ws["coder/websocket and SSE flushing"]
   tr["net/http Transport for http Upstreams"]
   gg["grpc-go client for grpc Upstreams"]

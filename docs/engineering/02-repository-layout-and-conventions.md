@@ -62,7 +62,7 @@ github.com/ravindu-rev/ruralz
 │   └── ruralz/                  main package of the CLI
 ├── internal/
 │   ├── gateway/                 ruralzd supervisor; snapshot, handler, exchange, executor, stream, router,
-│   │                            listener, upstream, admin, reload, lkg, drain, handover (Package layers)
+│   │                            listener, upstream, grpc, admin, reload, lkg, drain, handover (Package layers)
 │   ├── control/                 ruralz-control's replica: configuration, REST API, Control Stream server, Git and
 │   │                            CRD sources, Revision builds, Rollouts, revocation, keys, backup (Package layers)
 │   ├── chart/                   the Helm chart's helper: init containers volume and join, both Jobs
@@ -202,7 +202,7 @@ L4    config/{loader,validate,diff,render,delta}    gateway/{composition,drain,r
 L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,convert,precedence,canonical}
       statestore/{memory,redis,manager,postcommit}
       gateway/{executor,exchange,retire,router,redirect,listener,reuseport,tap,readiness,admin}
-      gateway/{upstream,websocket,nodecount,artifact}    gateway/upstream/mirror    gateway/ai/{credential,routing}
+      gateway/{upstream,websocket,nodecount,artifact,grpc}    gateway/upstream/mirror    gateway/ai/{credential,routing}
       pluginhost{,/harness}    cli/restclient
       filter/auth/{jwt,jwt/jwks,jwtsign,apikey,basic,mtls,upstreamoauth2,upstreamsigv4}
       filter/authz/{ip,cel,geoip,opa,cedar}    filter/cors
@@ -215,12 +215,13 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
       filter/validation/graphql/check
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
       telemetry/{aggregate,tracing,genai,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
-      gateway/{setting,admission,body}    gateway/listener/h3    gateway/upstream/{balance,discovery,h3,health,resilience}
+      gateway/{setting,admission,body}    gateway/listener/h3    gateway/grpc/transport
+      gateway/upstream/{balance,discovery,h3,health,resilience}
       clientaddr    egress    tlsconf    adminauth    redact    signing    enrolltoken    enrollcred    sdnotify
       controlstream    controlstore/raft    cli/{command,completion,export,audit,wasmlink}
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/{snapshot,rollout}
-      gateway/stream{,/sse}    signed    controlstore    graphql/planner
+      gateway/stream{,/sse}    gateway/grpc/{field,protocol}    signed    controlstore    graphql/planner
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
       telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema,/dialect,/dialect/eventstream}
       ai/dialect/isolation    grpc/{wire,descriptor,httprule,message,transcode,reach}    gateway/websocket/handshake
@@ -234,7 +235,7 @@ test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    ce
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest
       pluginhost/pluginhosttest    telemetry/aggregate/aggregatetest    cli/launch/launchtest    cli/restclient/resttest
       testkit/{binaries,proc,pki,faultproxy,canary,promtext,corpus,allocs}
-      testkit/{mockup,mockidp,mockcontrol,mockai,awssig,otlpsink,loadgen,topology,kubeapi,wspeer}
+      testkit/{mockup,mockidp,mockcontrol,mockai,mockgrpc,awssig,otlpsink,loadgen,topology,kubeapi,wspeer}
       testkit/{gitserver,ociregistry,pluginartifact,pluginbuild,mcpclient,authenticator}
       test/conformance/{config,protocol,plugin}    test/{property,t5}    test/study/{grpc,graphql}
       test/integration/{cel,telemetry,security,statestore,plugins,control,chart,topologies}
@@ -363,12 +364,13 @@ formatters:
 | `github.com/sigstore`, `oras.land/oras-go` and `github.com/opencontainers` outside `internal/signing` | `internal/signing` | S7 wrapping ([ADR-0017](../adr/0017-artifact-signing.md)) |
 | `cel.dev/cel-go`, `cel.dev/expr` outside `internal/cel` | `internal/expr` contracts | Everything else codes against the contracts |
 | `github.com/lestrrat-go/jwx` outside `internal/filter/auth/jwt`; its `jwt`, `jwe` and root packages anywhere | `jwk`, `jws` and `jwa` there | The others link `golang.org/x/crypto` (G3) |
-| `go.opentelemetry.io`, `github.com/prometheus` outside `internal/telemetry` and `internal/testkit/otlpsink`; `google.golang.org/grpc` outside those, `test/study/grpc` and the tests of `internal/cli/testrun` | `internal/telemetry` handles | [ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md) confinement; the gRPC study's Upstream and clients; the server that the `grpc` cases of `ruralz test run` are tested against |
+| `go.opentelemetry.io`, `github.com/prometheus` outside `internal/telemetry` and `internal/testkit/otlpsink` | `internal/telemetry` handles | [ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md) confinement |
+| `google.golang.org/grpc` outside `internal/telemetry`, `internal/gateway/grpc`, `internal/testkit`, `test/conformance/protocol`, `test/study/grpc` and the tests of `internal/cli/testrun` | `internal/telemetry` handles; the `grpc` pool of `internal/gateway/upstream` | S7 wrapping of the OTLP transport ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)) and of the client of `grpc` Upstreams, whose one importer in a binary is `internal/gateway/grpc/transport`; the servers and clients of tests |
 | `github.com/aws` outside `internal/filter/auth/upstreamsigv4` and `internal/control/signer/awskms`; `cloud.google.com/go/kms` and `google.golang.org/api` outside `internal/control/signer/gcpkms`; `github.com/Azure/azure-sdk-for-go` outside `internal/control/signer/azurekeyvault` | Those packages | Each SDK links into one binary through one package: the SigV4 signer into `ruralzd`, the external signers into `ruralz-control` |
 | `github.com/wundergraph` outside `internal/graphql`, `internal/gateway/graphql` and `test/study/graphql`; `github.com/99designs/gqlgen`, `github.com/movio/bramble` and `github.com/graphql-go/graphql` anywhere | `internal/graphql/planner`, whose API has no type of the engine | S7 wrapping; the engine reads only what Ruralz wrote and shares nothing between clients ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)) |
 | `github.com/coder/websocket` outside `internal/gateway/websocket`, `internal/gateway/graphql`, `internal/cli/testrun`, `internal/testkit`, `test/conformance/protocol` and `test/study/graphql` | `internal/gateway/websocket` | S7 wrapping: every session of a Node runs on one loop, with one table of close codes and one write bound; `internal/gateway/graphql`, Planned (M3: gRPC and GraphQL), opens the subscriptions toward subgraphs; `ruralz test run` opens the sessions of its `websocket` cases itself, and the others are the peers of tests |
 | `github.com/go-git` outside `internal/control/gitops` and `internal/testkit/gitserver`; `github.com/ProtonMail/go-crypto` outside `internal/control/gitsig`; `golang.org/x/crypto` outside `internal/testkit/gitserver` and the tests of `internal/control/gitsig` | Those packages | S7 wrapping of Ruralz Control's Git source, its commit signature checks and the tests' Git server; no Ruralz package of a binary imports `golang.org/x/crypto` itself (G3) |
-| `connectrpc.com/connect` outside `internal/controlstream`, the generated `internal/gen/proto` and `test/study/grpc` | The Control Stream client and server of `internal/controlstream` | S7 wrapping of the Control Stream's RPC library ([ADR-0007](../adr/0007-control-stream-protocol.md)); `cmd/ruralz` links no connect ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)); gRPC ingress, Planned (M3: gRPC and GraphQL), confines it to its own packages too |
+| `connectrpc.com/connect` outside `internal/controlstream`, the generated `internal/gen/proto`, `internal/gateway/grpc`, `internal/testkit`, `test/conformance/protocol` and `test/study/grpc` | The Control Stream client and server of `internal/controlstream`; the calls of `internal/gateway/grpc` | S7 wrapping of the Control Stream's RPC library ([ADR-0007](../adr/0007-control-stream-protocol.md)), and of the one that writes the answers of gRPC ingress, Planned (M3: gRPC and GraphQL); `cmd/ruralz` links no connect ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)) |
 | `github.com/tiktoken-go` outside `internal/ai/estimate` | `internal/ai/estimate` | S7 wrapping; token counts serve only estimates and the streaming guard, never a charge ([ADR-0014](../adr/0014-ai-api-surface.md)) |
 | `golang.org/x/sys` outside `internal/gateway/reuseport`, `internal/gateway/handover`, `internal/testkit/proc`; `golang.org/x/net` outside `test/conformance/protocol` | Standard library | Socket steering, peer credentials, test namespaces; the HTTP/2 `Framer` in tests |
 | `k8s.io/` outside `internal/kube` and `test/integration/chart` | `internal/kube` | S7 wrapping; the Helm chart's suite decodes what it renders into the Kubernetes API types |

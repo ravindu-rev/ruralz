@@ -28,7 +28,7 @@ const (
 	// without hashKey.
 	codeSchema = "RZ-CFG-005"
 	// codeUnserved is a feature this Node release does not serve: a
-	// protocol other than http and websocket.
+	// protocol other than http, websocket and grpc.
 	codeUnserved = "RZ-CFG-040"
 )
 
@@ -58,8 +58,9 @@ type Config struct {
 // settings is one Upstream's configuration in one snapshot: Upstream.spec
 // converted, with the defaults applied.
 type settings struct {
-	name   string
-	scheme string
+	name     string
+	protocol v1alpha1.UpstreamProtocol
+	scheme   string
 	// version is httpVersion, auto when absent.
 	version v1alpha1.UpstreamHTTPVersion
 	source  discovery.Spec
@@ -86,9 +87,10 @@ type settings struct {
 // and "Health checking and outlier detection"): the dial (connectTimeout,
 // whose expiry is error kind connect), the TLS handshake
 // (tls.handshakeTimeout, error kind tls) and the ping of an HTTP/2 or HTTP/3
-// connection (healthCheck.pingTimeout, which closes the connection). The
-// bounds are part of the pool key, since an http.Transport fixes its HTTP/2
-// ping timeout when it starts, and a QUIC connection its own.
+// connection (healthCheck.pingTimeout, which closes the connection), zero for a
+// grpc Upstream, whose connections send none. The bounds are part of the pool
+// key, since an http.Transport fixes its HTTP/2 ping timeout when it starts, and
+// a QUIC connection its own.
 type connBounds struct {
 	connect   time.Duration
 	handshake time.Duration
@@ -128,11 +130,11 @@ func parseSettings(c *Config) (settings, error) {
 	name := u.Metadata.Name
 	sp := &u.Spec
 	switch sp.Protocol {
-	case v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket:
+	case v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolGRPC:
 	default:
 		return settings{}, errcode.Errorf(codeUnserved, "Upstream %q: protocol %q is not served by this release", name, sp.Protocol)
 	}
-	st := settings{name: name, scheme: "http", passive: health.PassivePolicy{}.WithDefaults(), ws: webSocketOf(sp)}
+	st := settings{name: name, protocol: sp.Protocol, scheme: "http", passive: health.PassivePolicy{}.WithDefaults(), ws: webSocketOf(sp)}
 	var err error
 	if st.version, err = httpVersion(name, sp); err != nil {
 		return settings{}, err
@@ -164,6 +166,9 @@ func parseSettings(c *Config) (settings, error) {
 			a := activePolicy(hc.Active)
 			st.active = &a
 		}
+	}
+	if sp.Protocol == v1alpha1.UpstreamProtocolGRPC {
+		st.conn.ping = 0
 	}
 	if t := sp.TLS; t != nil {
 		st.scheme = "https"
@@ -289,6 +294,7 @@ func activePolicy(a *v1alpha1.ActiveHealthCheck) health.ActivePolicy {
 		Timeout:            duration(a.Timeout, 0),
 		HealthyThreshold:   count(a.HealthyThreshold, 0),
 		UnhealthyThreshold: count(a.UnhealthyThreshold, 0),
+		Service:            a.Service,
 	}
 	if a.Path != nil {
 		p.Path = *a.Path

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
-	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/qlog"
 	"github.com/quic-go/quic-go/quicvarint"
 
@@ -278,14 +277,14 @@ func caseH3RapidReset(t *testing.T, g *gateway) {
 		if i%2 == 0 {
 			s.must(s.str.Close())
 		}
-		s.reset(http3.ErrCodeRequestCanceled)
+		s.cancel()
 		if i == h3Flood/2 {
 			wantOK(t, other.roundTrip(ctx, request{Target: upH1.path(bOK), Header: withCase(g.origin.newCase())}))
 		}
 	}
 	t.Logf("the origin saw %d of %d requests", len(g.origin.requests(flood)), h3Flood)
 	for _, s := range g.holdH3(ctx, t, c, held) {
-		s.reset(http3.ErrCodeRequestCanceled)
+		s.cancel()
 	}
 	for _, id := range []string{flood, held} {
 		if err := g.origin.waitHeld(ctx, id, 0); err != nil {

@@ -39,10 +39,10 @@ const onLogPhase = "onLog"
 // slice once; a full buffer is flushed early, as that of an attempt at an
 // AIProvider is, whose gen_ai attributes no other upstream span has.
 const (
-	serverAttrs   = 19
+	serverAttrs   = 20
 	matchAttrs    = 4
 	filterAttrs   = 10
-	upstreamAttrs = 7
+	upstreamAttrs = 10
 	rpcAttrs      = 9
 	requestAttrs  = 14
 )
@@ -68,6 +68,7 @@ type span struct {
 	kind   spanKind
 	method string // server: http.request.method, the first word of the name
 	route  string // server: ruralz.route, the second word of the name
+	rpc    string // rpc.response.status_code of a call, which decides on its error
 	attrs  []attribute.KeyValue
 
 	// content is the text the span ends with, or nil, proc what takes it then,
@@ -144,14 +145,18 @@ var _ emit.Span = (*span)(nil)
 // SetAttr sets one attribute; slog kinds map to OTLP types (durations as
 // seconds, such as ruralz.state.duration), and a []string to an array of
 // strings. On the server span,
-// ruralz.route also names the span "<method> <route>" at End.
+// ruralz.route also names the span "<method> <route>" at End, and
+// rpc.response.status_code decides there whether a call failed.
 func (s *span) SetAttr(key string, v slog.Value) {
 	kv, ok := attrOf(key, v)
 	if !ok {
 		return
 	}
-	if s.kind == kindServer && key == catalog.AttrRoute {
+	switch {
+	case s.kind == kindServer && key == catalog.AttrRoute:
 		s.route = kv.Value.AsString()
+	case key == catalog.AttrRPCStatus:
+		s.rpc = kv.Value.AsString()
 	}
 	s.put(kv)
 }
@@ -181,15 +186,25 @@ func (s *span) End(status int, code, errorType string) {
 	failed := errorType != ""
 	switch s.kind {
 	case kindServer:
-		// Status Error for 5xx only; semconv sets error.type to the
-		// status code when nothing more specific is known.
-		failed = status >= 500
-		if errorType == "" && failed {
+		// Status Error for 5xx only, and for a call whose status says as much,
+		// which it may give behind the response headers of a 200; semconv sets
+		// error.type to the status code when nothing more specific is known.
+		failed = status >= 500 || serverFailed(s.rpc)
+		switch {
+		case errorType != "" || !failed:
+		case s.rpc != "":
+			errorType = s.rpc
+		default:
 			errorType = strconv.Itoa(status)
 		}
 	case kindUpstream:
-		// Status Error for 4xx, 5xx or an error.
-		failed = failed || status >= 400
+		// Status Error for 4xx, 5xx, a call that did not end with OK, or an
+		// error.
+		refused := s.rpc != "" && s.rpc != rpcOK
+		if errorType == "" && refused {
+			errorType = s.rpc
+		}
+		failed = failed || refused || status >= 400
 	case kindMatch, kindFilter, kindRPC, kindRequest:
 	}
 	if errorType != "" {

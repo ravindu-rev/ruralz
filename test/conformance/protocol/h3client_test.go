@@ -377,11 +377,11 @@ func (s *h3Stream) must(err error) {
 	}
 }
 
-// reset resets the client's half of the stream and asks the Node to stop
-// sending on its own.
-func (s *h3Stream) reset(code http3.ErrCode) {
-	s.str.CancelWrite(quic.StreamErrorCode(code))
-	s.str.CancelRead(quic.StreamErrorCode(code))
+// cancel gives the request up: it resets the client's half of the stream and asks
+// the Node to stop sending on its own.
+func (s *h3Stream) cancel() {
+	s.str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+	s.str.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 }
 
 // next reads the next frame until ctx ends. The error is io.EOF at the end of

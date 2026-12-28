@@ -199,11 +199,12 @@ func statusClasses() []string { return []string{"1xx", "2xx", "3xx", "4xx", "5xx
 // SessionProtocols returns, in label order, the protocol values of the
 // requests that last as long as their client and Upstream talk, which
 // ruralz_http_session_duration_seconds measures: a response that is an
-// event stream, and a WebSocket session. In the request families they
-// follow the protocols of a connection, since a request counts under one
-// or the other (docs/architecture/10-observability.md "Naming and label
+// event stream, a WebSocket session, and a gRPC, gRPC-Web or Connect call whose
+// messages stream. In the request families they follow the protocols of a
+// connection, since a request counts under one or the other: a call always under
+// grpc, a unary one too (docs/architecture/10-observability.md "Naming and label
 // rules").
-func SessionProtocols() []string { return []string{"sse", "websocket"} }
+func SessionProtocols() []string { return []string{"sse", "websocket", "grpc"} }
 
 // Ops returns the State Store op values: those of the core gateway, of the
 // Plugin host, of Token Budgets, then of the Semantic Cache.
@@ -763,6 +764,20 @@ const (
 	AttrCluster     = "ruralz.cluster"
 	AttrEnvironment = "ruralz.environment"
 )
+
+// Span attribute keys of the OpenTelemetry conventions for RPC, on the server
+// span of a gRPC, gRPC-Web or Connect call and on the spans of its attempts: the
+// system, RPCSystemGRPC, the full name of the method,
+// "<package>.<Service>/<Method>", and the name of the gRPC status the call ended
+// with.
+const (
+	AttrRPCSystem = "rpc.system.name"
+	AttrRPCMethod = "rpc.method"
+	AttrRPCStatus = "rpc.response.status_code"
+)
+
+// RPCSystemGRPC is the value of AttrRPCSystem.
+const RPCSystemGRPC = "grpc"
 
 // EventStreamEnded names the event on the span of an onChunk Policy whose
 // closed failure ended the stream; it has ruralz.code.

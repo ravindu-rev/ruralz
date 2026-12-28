@@ -9,6 +9,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 )
@@ -31,22 +33,24 @@ type requestMessage Request
 // Header returns the client request's live header map.
 func (m *requestMessage) Header() http.Header { return m.hdr }
 
-// Body returns the gated request body; filter.ErrNotAvailable outside
-// onRequestBody and onRoute or when the body streams.
+// Body returns the gated request body, the JSON form of one that is a message;
+// filter.ErrNotAvailable outside onRequestBody and onRoute or when the body
+// streams.
 func (m *requestMessage) Body(context.Context) ([]byte, error) {
 	x := (*Request)(m)
 	if !x.requestPhase() {
 		return nil, filter.ErrNotAvailable
 	}
-	b, ok := x.gatedRequest()
-	if !ok {
+	if _, ok := x.gatedRequest(); !ok {
 		return nil, filter.ErrNotAvailable
 	}
-	return b, nil
+	b, err := x.requestText()
+	return b, toPolicy(err)
 }
 
 // SetBody replaces the gated request body (body.Request.Replace) for the
-// later Policies and every leg; filter.ErrNotAvailable where Body is.
+// later Policies and every leg, one that is a message by the message that b is
+// the JSON form of; filter.ErrNotAvailable where Body is.
 func (m *requestMessage) SetBody(ctx context.Context, b []byte) error {
 	return m.SetReservedBody(ctx, b, 0)
 }
@@ -54,15 +58,43 @@ func (m *requestMessage) SetBody(ctx context.Context, b []byte) error {
 // SetReservedBody is SetBody with held bytes of the request's account.
 func (m *requestMessage) SetReservedBody(_ context.Context, b []byte, held int64) error {
 	x := (*Request)(m)
-	if _, ok := x.gatedRequest(); !ok || !x.requestPhase() {
+	was, ok := x.gatedRequest()
+	if !ok || !x.requestPhase() {
 		return filter.ErrNotAvailable
 	}
-	x.letGo(false)
-	if err := x.reqBody.ReplaceReserved(b, held, &x.acct); err != nil {
+	err := replace(&x.acct, x.forms.request, was, b, held, x.limits.MaxRequestBodyBytes, func(next []byte, held int64) error {
+		x.letGo(false)
+		return x.reqBody.ReplaceReserved(next, held, &x.acct)
+	})
+	if err != nil {
 		return err
 	}
 	setBodyFields(x.hdr, len(b))
 	x.invalidateRequestView()
+	return nil
+}
+
+// replace has set put b, a Policy's body of which acct has held bytes, in the place
+// of was: b itself or, for f, the form of a message, the message that b is the text
+// of. That is made before anything changes, so a b that fits no message leaves the
+// body as it was. set gets the new body and how many bytes of acct are its own, which
+// it takes over unless it returns an error. After an error of replace the held bytes
+// are still the Policy's (filter.Message.SetReservedBody).
+func replace(
+	acct *body.Account, f snapshot.Form, was, b []byte, held, limit int64, set func(next []byte, held int64) error,
+) error {
+	if f == nil {
+		return set(b, held)
+	}
+	next, err := converted(acct, f, was, b, limit)
+	if err != nil {
+		return toPolicy(err)
+	}
+	if err := set(next, int64(cap(next))); err != nil {
+		acct.Release(int64(cap(next)))
+		return err
+	}
+	acct.Release(held)
 	return nil
 }
 
@@ -201,22 +233,25 @@ func (m *legRequestMessage) Header() http.Header {
 	return http.Header{}
 }
 
-// Body returns this attempt's request body in onUpstreamRequest;
-// filter.ErrNotAvailable when the client body streams and none was set.
+// Body returns this attempt's request body in onUpstreamRequest, the JSON form
+// of one that is a message; filter.ErrNotAvailable when the client body streams
+// and none was set.
 func (m *legRequestMessage) Body(context.Context) ([]byte, error) {
 	l := m.state()
 	if l == nil {
 		return nil, filter.ErrNotAvailable
 	}
-	b, ok := l.requestBody()
+	b, ok, err := l.requestText()
 	if !ok {
 		return nil, filter.ErrNotAvailable
 	}
-	return b, nil
+	return b, toPolicy(err)
 }
 
-// SetBody makes b this attempt's outgoing body in onUpstreamRequest; the
-// client's input is unchanged, so the next attempt starts from it again.
+// SetBody makes b, or the message that b is the JSON form of, this attempt's
+// outgoing body in onUpstreamRequest; the client's input is unchanged, so the
+// next attempt starts from it again. filter.ErrNotAvailable for a request that
+// is a stream of messages.
 func (m *legRequestMessage) SetBody(ctx context.Context, b []byte) error {
 	return m.SetReservedBody(ctx, b, 0)
 }
@@ -325,7 +360,8 @@ func (m *legResponseMessage) Header() http.Header {
 	return http.Header{}
 }
 
-// Body returns the gated response body in onUpstreamResponseBody.
+// Body returns the gated response body in onUpstreamResponseBody, the JSON form
+// of one that is a message.
 func (m *legResponseMessage) Body(ctx context.Context) ([]byte, error) {
 	l := m.state()
 	if l == nil {
@@ -334,6 +370,10 @@ func (m *legResponseMessage) Body(ctx context.Context) ([]byte, error) {
 	lb, err := l.gateResponse(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if f := l.replyForm(); f != nil {
+		b, err := l.respText.of(f, &l.acct, lb.bytes(), l.responseLimit())
+		return b, toPolicy(err)
 	}
 	return lb.bytes(), nil
 }

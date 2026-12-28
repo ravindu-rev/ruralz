@@ -25,6 +25,9 @@ type Buffer struct {
 	held   int64 // increments reserved; cap(b) == held*Increment
 	stripe emit.Stripe
 	probe  [1]byte
+	// kept is set for a body that may be read for longer than it is held: its
+	// array serves no other body.
+	kept bool
 }
 
 // Bytes returns the body; nil or empty for an empty body. The slice is
@@ -46,17 +49,18 @@ func (g *Buffer) Reserved() int64 { return g.held * Increment }
 // Release returns the reservation and recycles the backing array (one of
 // one or two increments, at most PoolMax, goes back to the budget's pool,
 // where the next gate on the Node writes another body into it). No slice
-// obtained from Bytes may be used after Release. The Buffer is inert
-// afterwards: Bytes is empty and a second Release does nothing.
+// obtained from Bytes may be used after Release, but for the message of
+// Request.PrepareMessage, whose array is left to the garbage collector. The
+// Buffer is inert afterwards: Bytes is empty and a second Release does nothing.
 func (g *Buffer) Release() {
-	bud := g.bud
+	bud, b, held, kept := g.bud, g.b, g.held, g.kept
+	g.bud, g.b, g.held, g.kept = nil, nil, 0, false
 	if bud == nil {
-		g.b, g.held = nil, 0
 		return
 	}
-	b, held := g.b, g.held
-	g.bud, g.b, g.held = nil, nil, 0
-	bud.recycle(b)
+	if !kept {
+		bud.recycle(b)
+	}
 	bud.release(Gate, held, g.stripe)
 }
 

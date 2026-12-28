@@ -737,6 +737,105 @@ func TestLegProbe(t *testing.T) {
 	next.End(LegSuccess)
 }
 
+// TestLegWait covers the wait of a streamed call for its client: the attempt then
+// starts anew, with the Upstream's timeout and perTryTimeout as they were before
+// the wait, and never beyond the Route deadline.
+func TestLegWait(t *testing.T) {
+	const route = time.Hour
+	for _, tc := range []struct {
+		name            string
+		timeout, perTry time.Duration
+		// before is how long the leg ran until it waited, for wait.
+		before, wait time.Duration
+		// left is the time that the attempt then has, and leg that of the leg.
+		left, leg time.Duration
+		cause     error
+	}{
+		{"the Route alone", 0, 0, time.Second, 10 * time.Minute, route - 10*time.Minute - time.Second, route - 10*time.Minute - time.Second, ErrLegTimeout},
+		{"the Upstream's timeout", 30 * time.Second, 0, time.Second, 10 * time.Minute, 29 * time.Second, 29 * time.Second, ErrLegTimeout},
+		{"perTryTimeout", 30 * time.Second, 2 * time.Second, time.Second, 10 * time.Minute, 2 * time.Second, 29 * time.Second, ErrAttemptTimeout},
+		{"no more than the Route leaves", 30 * time.Second, 0, time.Second, route - 5*time.Second, 4 * time.Second, 4 * time.Second, ErrLegTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLegFixture(fixedSource{0})
+			f.cfg.Timeout, f.cfg.Retry.PerTryTimeout = tc.timeout, tc.perTry
+			end := f.clk.Now().Add(route)
+			var l Leg
+			if g := l.Begin(f.rt, &f.cfg, end, 1); g != GateNone {
+				t.Fatal(g)
+			}
+			mustStart(t, &l)
+			f.clk.Advance(tc.before)
+			l.Wait()
+			f.clk.Advance(tc.wait)
+			a := l.Resume(end)
+			now := f.clk.Now()
+			if a.Number != 1 || !a.Start.Equal(now) || a.PerTry != tc.perTry || !a.Deadline.Equal(now.Add(tc.left)) || !errors.Is(a.Cause, tc.cause) {
+				t.Errorf("the attempt after the wait is %+v, want %v from now with %v", a, tc.left, tc.cause)
+			}
+			if !l.Deadline().Equal(now.Add(tc.leg)) {
+				t.Errorf("the leg has %v, want %v", l.Deadline().Sub(now), tc.leg)
+			}
+			l.End(LegSuccess)
+			if n := f.rt.Breaker().Stats().WindowLegs; n != 1 {
+				t.Errorf("the breaker counted %d legs, want 1", n)
+			}
+		})
+	}
+}
+
+// TestLegWaitGivesTheProbeBack: the probe of a half-open breaker holds no slot
+// while it waits for its client, is the probe again after the wait when no other
+// leg is, and else goes on without counting.
+func TestLegWaitGivesTheProbeBack(t *testing.T) {
+	half := func(t *testing.T) (*legFixture, *Leg) {
+		t.Helper()
+		f := newLegFixture(fixedSource{0})
+		for range BreakerMinimumLegs {
+			l := f.begin(t)
+			l.StartAttempt()
+			l.End(LegFailure)
+		}
+		f.clk.Advance(24 * time.Second)
+		probe := f.begin(t)
+		mustStart(t, probe)
+		if !probe.Probe() {
+			t.Fatal("the first leg after openDuration is not the probe")
+		}
+		return f, probe
+	}
+	t.Run("alone", func(t *testing.T) {
+		f, probe := half(t)
+		probe.Wait()
+		probe.Resume(time.Time{})
+		var other Leg
+		if g := other.Begin(f.rt, &f.cfg, time.Time{}, 1); !probe.Probe() || g != GateBreaker {
+			t.Errorf("probe = %v, gate of another leg = %d; want the leg to be the probe again", probe.Probe(), g)
+		}
+		probe.End(LegFailure)
+		if st := f.rt.Breaker().State(); st != StateOpen {
+			t.Errorf("breaker = %v after the probe failed, want open", st)
+		}
+	})
+	t.Run("beside another leg", func(t *testing.T) {
+		f, probe := half(t)
+		probe.Wait()
+		next := f.begin(t)
+		if !next.Probe() {
+			t.Fatal("the next leg is not the probe while the first waits")
+		}
+		probe.Resume(time.Time{})
+		if probe.Probe() || probe.Decide(wantRetry()).Reason != ReasonBreakerOpen {
+			t.Error("two probes at once")
+		}
+		probe.End(LegFailure)
+		if st := f.rt.Breaker().State(); st != StateHalfOpen {
+			t.Errorf("breaker = %v after a leg that does not count, want half-open", st)
+		}
+		next.End(LegSuccess)
+	})
+}
+
 // TestLegReuse: End returns the Leg to idle for pooled reuse, releasing
 // the retry budget.
 func TestLegReuse(t *testing.T) {

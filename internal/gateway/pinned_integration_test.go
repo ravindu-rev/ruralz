@@ -8,6 +8,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
@@ -72,7 +74,8 @@ func TestBuiltNodePinnedContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const stock, file = "stock descriptors", "pb/cart.pb"
+	const file = "pb/cart.pb"
+	one, two, stock := descriptortest.Named("cart one"), descriptortest.Named("cart two"), descriptortest.Named("stock")
 	key := signingtest.NewKey(t)
 	md := pluginartifact.Push(ctx, t, repo, []byte(stock), pluginartifact.Options{
 		Sign: key, ArtifactType: "application/vnd.acme.descriptors", ConfigMediaType: signing.MediaTypeEmpty, LayerMediaType: "application/x-protobuf",
@@ -95,7 +98,7 @@ func TestBuiltNodePinnedContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	nodes, err := top.AddNodes(ctx, 1, topology.NodeOptions{
-		Bundle: bundle("/orders", "cart one"), Pinned: map[string][]byte{file: []byte("cart one")}, Env: []string{setting.EnvTrustPolicyFile + "=" + trust},
+		Bundle: bundle("/orders", one), Pinned: map[string][]byte{file: []byte(one)}, Env: []string{setting.EnvTrustPolicyFile + "=" + trust},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +128,7 @@ func TestBuiltNodePinnedContent(t *testing.T) {
 	holds := func(step string, contents ...string) {
 		t.Helper()
 		for _, want := range contents {
-			until(step+": the artifact cache lacks "+want, func() bool {
+			until(fmt.Sprintf("%s: the artifact cache lacks %q", step, want), func() bool {
 				got, err := os.ReadFile(cached(want))
 				return err == nil && string(got) == want
 			})
@@ -151,18 +154,18 @@ func TestBuiltNodePinnedContent(t *testing.T) {
 			t.Fatalf("%s: %v", step, err)
 		}
 	}
-	holds("the boot", "cart one", stock)
+	holds("the boot", one, stock)
 
 	// The file and its pin change together; the image is fetched once.
-	if err := n.WritePinned(map[string][]byte{file: []byte("cart two")}); err != nil {
+	if err := n.WritePinned(map[string][]byte{file: []byte(two)}); err != nil {
 		t.Fatal(err)
 	}
-	r, err := n.Reload(ctx, bundle("/v2", "cart two"))
+	r, err := n.Reload(ctx, bundle("/v2", two))
 	if err != nil {
 		t.Fatal(err)
 	}
 	serves("the changed file", r.TestDigest)
-	holds("the changed file", "cart two", stock)
+	holds("the changed file", two, stock)
 
 	down.Store(true)
 	asked := len(reg.Requests())
@@ -195,7 +198,7 @@ func TestBuiltNodePinnedContent(t *testing.T) {
 	if code, err := n.Stop(ctx); err != nil || code != ExitOK {
 		t.Fatalf("the Node exited %d, %v", code, err)
 	}
-	if err := os.WriteFile(cached("cart two"), []byte("cart owt"), 0o600); err != nil {
+	if err := os.WriteFile(cached(two), []byte(descriptortest.Named("cart owt")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := n.Start(ctx); err != nil {
@@ -205,11 +208,11 @@ func TestBuiltNodePinnedContent(t *testing.T) {
 	if doc, status, err := n.Readyz(ctx); err != nil || status != http.StatusServiceUnavailable || doc.Revision != "" {
 		t.Errorf("/readyz with a changed cache file = %d %+v, %v, want 503 without a Revision", status, doc, err)
 	}
-	if err := n.WritePinned(map[string][]byte{file: []byte("cart two")}); err != nil {
+	if err := n.WritePinned(map[string][]byte{file: []byte(two)}); err != nil {
 		t.Fatal(err)
 	}
 	serves("the file is back", r.TestDigest)
-	holds("the file is back", "cart two", stock)
+	holds("the file is back", two, stock)
 	if code, err := n.Stop(ctx); err != nil || code != ExitOK {
 		t.Errorf("the Node exited %d, %v", code, err)
 	}

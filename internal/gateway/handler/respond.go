@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/protocol"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
@@ -160,7 +161,7 @@ func (st *state) nodeFields(hdr http.Header, now time.Time) {
 	if st.generated || len(hdr[headerDate]) == 0 {
 		hdr[headerDate] = st.h.date.get(now)
 	}
-	altSvcField(hdr, st.lis, st.proto)
+	altSvcField(hdr, st.lis, protoIndex(st.r))
 	st.rateLimitFields(hdr, st.status)
 }
 
@@ -173,9 +174,9 @@ func (st *state) codeHead(hdr http.Header, code string, status int) {
 
 // commitBare commits a problem document for code with no other field, for
 // a response no Filter Chain built: pre-routing refusals, an ended
-// request, an internal fault. A request the ending protocol ended first
-// gets its end code instead. It returns false when a response was already
-// committed.
+// request, an internal fault. The client of a call gets it in the words of its
+// protocol. A request the ending protocol ended first gets its end code instead.
+// It returns false when a response was already committed.
 func (st *state) commitBare(code string) bool {
 	return st.commitBareStatus(code, st.h.statusOf(code))
 }
@@ -207,7 +208,11 @@ func (st *state) headBare(code string, status int) bool {
 	}
 	hdr := st.w.Header()
 	clear(hdr)
-	st.problemHead(hdr, code, status)
+	if c, ok := st.callOf(); ok {
+		st.callHead(hdr, c, code, status)
+	} else {
+		st.problemHead(hdr, code, status)
+	}
 	return true
 }
 
@@ -447,8 +452,13 @@ func (st *state) RelayHints(token uint64, h http.Header) {
 }
 
 // writeBareProblem writes the problem document of code for a request
-// answered without a pinned snapshot: 503 RZ-RT-005 or RZ-RT-016.
+// answered without a pinned snapshot, 503 RZ-RT-005 or RZ-RT-016, or tells the
+// client of a call in the words of its protocol.
 func (h *Handler) writeBareProblem(w http.ResponseWriter, r *http.Request, code string, d *emit.Decision) {
+	if c, ok := protocol.Sure(r); ok {
+		h.writeBareCall(w, r, c, code)
+		return
+	}
 	status := h.statusOf(code)
 	var buf [256]byte
 	doc := problem.Append(buf[:0], problem.Problem{

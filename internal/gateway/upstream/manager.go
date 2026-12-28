@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // ErrRunning is returned by Run while another Run is active.
@@ -433,6 +434,7 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 		name:     st.name,
 		scheme:   st.scheme,
 		ws:       st.ws,
+		grpc:     st.protocol == v1alpha1.UpstreamProtocolGRPC,
 		alg:      st.alg,
 		res:      st.res,
 		passive:  st.passive,
@@ -505,7 +507,7 @@ func (rt *runtime) tlsEntry(st *settings, secrets secret.Store) (*tlsEntry, erro
 		e.refs++
 		return e, nil
 	}
-	e := &tlsEntry{key: st.poolKey, version: st.version, http1: st.ws != nil, shared: st.ws.shares(), maxConns: st.res.Bulkhead.MaxConnections, conn: st.conn}
+	e := &tlsEntry{key: st.poolKey, protocol: st.protocol, version: st.version, http1: st.ws != nil, shared: st.ws.shares(), maxConns: st.res.Bulkhead.MaxConnections, conn: st.conn}
 	if st.tls != nil {
 		cfg, err := tlsconf.Upstream(*st.tls, secrets)
 		if err != nil {

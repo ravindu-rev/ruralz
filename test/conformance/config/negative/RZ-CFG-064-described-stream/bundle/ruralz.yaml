@@ -1,0 +1,57 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: grpc
+  endpoints:
+    - address: "orders.shop.svc:9090"
+  grpc:
+    descriptors:
+      file: raw/orders.binpb
+      digest: "sha256:a4e3a3004997902e8c79d71479a27ea2806209af2090efbacf7beab2135b6813"
+---
+# GetOrder is unary, and can run the Policy.
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: get-order
+spec:
+  match:
+    grpc: {service: shop.orders.v1.OrderService, method: GetOrder}
+  policies:
+    - name: cache
+  upstreams:
+    - name: orders
+---
+# The service has a method that streams.
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    grpc: {service: shop.orders.v1.OrderService}
+  policies:
+    - name: cache
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: cache
+spec:
+  type: cache
+  config:
+    ttl: 60s

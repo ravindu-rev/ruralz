@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
@@ -191,6 +192,9 @@ type legState struct {
 	responded bool
 	cause     error
 	canceled  bool
+	// waited is set when the attempt ended while it waited for its client
+	// (grpcCall).
+	waited bool
 	// over is set when the client body passed its limit during an attempt.
 	over bool
 	// broken is set when reading the client body failed during an
@@ -243,7 +247,7 @@ func (m *Manager) putLeg(ls *legState) {
 	ls.conn.Store(nil)
 	ls.armed.Store(nil)
 	ls.endpoint, ls.kind, ls.failed, ls.responded = "", resilience.KindNone, false, false
-	ls.cause, ls.canceled, ls.over, ls.broken, ls.mirrored, ls.delay = nil, false, false, false, false, 0
+	ls.cause, ls.canceled, ls.waited, ls.over, ls.broken, ls.mirrored, ls.delay = nil, false, false, false, false, false, 0
 	ls.dialing = nil
 	ls.park = parked{}
 	m.legs.Put(ls)
@@ -481,6 +485,11 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 	sctx, span := m.tracer.StartUpstream(rec, u.spanName, emit.UpstreamAttrs{Attempt: a.Number, Endpoint: ep.identity, Step: ls.t.Step})
 	end.span = span
 	rctx := ls.traced(sctx, rec)
+	var gc *grpcCall
+	if u.grpc {
+		gc = ls.newCall(rec, a, body)
+		rctx = transport.With(rctx, &gc.Call)
+	}
 	end.out = m.getOut()
 	req := ls.newRequest(rctx, rec, end.out, ep, body, cl) //nolint:contextcheck // rctx and rec are contexts derived from ctx by begin.
 	m.tracer.Inject(sctx, ls.o.Trace, req.Header)          //nolint:contextcheck // sctx is a context derived from ctx by begin.
@@ -533,6 +542,13 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 		ls.mirrored = true
 		ls.o.Mirror.MirrorAttempt(req)
 	}
+	if gc != nil {
+		describeCall(span, req)
+		if gc.streamed && ls.hooks != nil {
+			// Its Policies see the client's messages from the first one on.
+			ls.hooks.Join(&ls.fleg, span)
+		}
+	}
 	if a.Number > 1 {
 		u.metrics.Retries.Add(ls.o.Stripe, 1)
 	}
@@ -544,20 +560,32 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 	if j, ok := ls.view.health(ch.Index); ok {
 		tracked = ls.view.hv.Begin(&ls.ha, j, end.start)
 	}
-	// The round trip is Upstream I/O, out of gateway-added time.
-	ex := ls.o.Excluder
+	if gc != nil {
+		gc.tracked = tracked
+	}
+	resp, err := ls.roundTrip(end, gc, req)
+	if resp, err = answered(rec, end.dl, ask, req, resp, err); err != nil { //nolint:contextcheck // rec is a context derived from ctx by begin.
+		return ls.onError(ctx, rec, a, err, end, tracked, ep.identity)
+	}
+	return ls.onResponse(ctx, sctx, a, resp, end, tracked, ep.identity)
+}
+
+// roundTrip sends req on the pool of the attempt end, whose call gc is when the
+// Upstream is a grpc one. It is Upstream I/O, out of gateway-added time.
+func (ls *legState) roundTrip(end *attemptEnd, gc *grpcCall, req *http.Request) (*http.Response, error) {
+	ex, clk := ls.o.Excluder, ls.u.rt.m.clk
 	if ex != nil {
 		ex.Enter(end.start)
 	}
 	resp, err := end.pool.send.RoundTrip(req)
 	if ex != nil {
-		ex.Leave(m.clk.Now())
+		ex.Leave(clk.Now())
 	}
 	end.conn = ls.conn.Swap(nil)
-	if resp, err = answered(rec, end.dl, ask, req, resp, err); err != nil { //nolint:contextcheck // rec is a context derived from ctx by begin.
-		return ls.onError(ctx, rec, a, err, end, tracked, ep.identity)
+	if gc != nil {
+		ls.waited = gc.end()
 	}
-	return ls.onResponse(ctx, sctx, a, resp, end, tracked, ep.identity)
+	return resp, err
 }
 
 // answered settles the round trip of an attempt whose context is actx, whose
@@ -724,9 +752,11 @@ func (ls *legState) onError(ctx, actx context.Context, a *resilience.Attempt, er
 	}
 	kind, cause := classify(actx, err)
 	end.errType = kind.String()
-	if resilience.Canceled(actx) {
-		// The client went away or a sibling step canceled the leg: no
-		// Upstream failure, so no failureWhen, ejection, count or retry.
+	if resilience.Canceled(actx) || ls.waited && actx.Err() != nil {
+		// The client went away or a sibling step canceled the leg, or the Route
+		// deadline passed before the client of a streamed call gave the Upstream
+		// anything to answer: no Upstream failure, so no failureWhen, ejection,
+		// count or retry.
 		if tracked {
 			ls.ha.Cancel()
 		}
@@ -755,7 +785,9 @@ func (ls *legState) onError(ctx, actx context.Context, a *resilience.Attempt, er
 	if headersPhase {
 		ls.fleg.Response, ls.fleg.ErrorKind = nil, kind.String()
 		retry, replace := ls.hooks.OnUpstreamResponseHeaders(u.rt.m.tracer.ContextWithSpan(ctx, span), &ls.fleg)
-		endSpan(span, end.status, end.errType)
+		if span != nil {
+			span.End(end.status, "", end.errType)
+		}
 		if replace != nil {
 			return stepDone, ls.generated(ctx, replace, ls.breakerResult(ls.leg.Outcome(false, kind))), nil
 		}
@@ -795,6 +827,11 @@ func (ls *legState) onResponse(ctx, sctx context.Context, a *resilience.Attempt,
 	httpfield.StripHopByHop(resp.Header, httpfield.TowardClient)
 	httpfield.StripNamed(resp.Trailer, end.connOpts)
 	end.status = resp.StatusCode
+	if u.grpc {
+		// The status of a stream comes behind its messages (finalBody.Read).
+		describeStatus(end.span, resp.Header)
+		describeStatus(end.span, resp.Trailer)
+	}
 	v := ls.legVars(a.Number, resp, resilience.KindNone, endpoint)
 	failed := ls.failureWhen(v)
 	if tracked {
@@ -865,9 +902,11 @@ func (ls *legState) final(ctx context.Context, resp *http.Response, end attemptE
 	ls.leg.End(resilience.BreakerResult(ls.failed, o, 0, 0))
 	rec := end.rec
 	fb := &rec.body
-	fb.rc, fb.resp, fb.end, fb.ex, fb.clk = resp.Body, resp, end, ls.o.Excluder, ls.u.rt.m.clk
-	fb.empty = !contentAllowed(rec.req.Method, resp.StatusCode)
-	fb.sized = fb.empty || resp.ContentLength >= 0 || resp.Body == http.NoBody
+	fb.rc, fb.resp, fb.end, fb.ex, fb.clk, fb.grpc = resp.Body, resp, end, ls.o.Excluder, ls.u.rt.m.clk, u.grpc
+	fb.empty = !u.grpc && !contentAllowed(rec.req.Method, resp.StatusCode)
+	// A grpc Upstream's end of a stream is its own word: transport.Pool gives
+	// io.EOF for nothing else.
+	fb.sized = fb.empty || u.grpc || resp.ContentLength >= 0 || resp.Body == http.NoBody
 	resp.Body = fb
 	ls.fleg.Response = resp
 	var replace *filter.Response
@@ -882,7 +921,7 @@ func (ls *legState) final(ctx context.Context, resp *http.Response, end attemptE
 		fb.end.span = nil
 		replace = ls.hooks.OnUpstreamResponseBody(u.rt.m.tracer.ContextWithSpan(ctx, span), &ls.fleg)
 		if fb.done.Load() {
-			endSpan(span, fb.end.status, fb.end.errType)
+			fb.endSpan(span)
 		} else {
 			fb.end.span = span
 		}
@@ -903,7 +942,7 @@ func (ls *legState) final(ctx context.Context, resp *http.Response, end attemptE
 		// the attempt, if the Phase did not.
 		body = &joinedBody{ReadCloser: r.Body, attempt: fb}
 	}
-	kept := ls.keep(&fb.end)
+	kept := ls.keep(&fb.end, fb)
 	if kept != nil {
 		// Closing the body ends a leg that nobody else did.
 		fb.endLeg = func() { kept.End(ctx) }
@@ -932,14 +971,18 @@ func (ls *legState) admitted(resp *http.Response) bool {
 // keep hands the leg on when a Policy of it subscribes to onChunk, and
 // returns nil when none does. Whoever reads the response's messages ends the
 // leg, and with it the span of its last attempt, end: the onChunk spans are
-// its children.
-func (ls *legState) keep(end *attemptEnd) *snapshot.LegStream {
+// its children. fb is the body of the response, nil for a connection.
+func (ls *legState) keep(end *attemptEnd, fb *finalBody) *snapshot.LegStream {
 	if ls.hooks == nil || !ls.hooks.Keep(&ls.fleg, end.span) {
 		return nil
 	}
 	span, status, errType := end.span, end.status, end.errType
 	end.span = nil
-	kept := snapshot.NewLegStream(ls.hooks, func() { endSpan(span, status, errType) })
+	done := func() { endSpan(span, status, errType) }
+	if fb != nil {
+		done = func() { fb.endSpan(span) }
+	}
+	kept := snapshot.NewLegStream(ls.hooks, done)
 	ls.hooks = nil
 	return kept
 }
@@ -1225,14 +1268,6 @@ func (e *attemptEnd) recycle() {
 	}
 }
 
-// endSpan ends an attempt's span that a leg Phase kept open past the rest
-// of the attempt, as attemptEnd.finish would have; nil ends nothing.
-func endSpan(s emit.Span, status int, errType string) {
-	if s != nil {
-		s.End(status, "", errType)
-	}
-}
-
 // contentAllowed reports whether a response with status to a request with
 // method may have content (RFC 9110 section 6.4.1).
 func contentAllowed(method string, status int) bool {
@@ -1263,6 +1298,11 @@ type finalBody struct {
 	sized bool
 	// cut is the error of a body that was cut off (cutOff).
 	cut error
+	// grpc reports a response of a grpc Upstream, and trailer holds its trailer
+	// section once the body was read to its end: whoever ends the span then may
+	// be another goroutine than the one that read.
+	grpc    bool
+	trailer atomic.Pointer[http.Header]
 	// endLeg ends a leg that outlived its attempts (legState.keep); nil for
 	// one that did not.
 	endLeg func()
@@ -1295,6 +1335,7 @@ func (b *finalBody) Read(p []byte) (int, error) {
 			// net/http has completed the trailer section: drop the
 			// undeclared fields the response's Connection field names.
 			httpfield.StripNamed(b.resp.Trailer, b.end.connOpts)
+			b.trailer.Store(&b.resp.Trailer)
 		}
 		b.finish()
 	}
@@ -1338,7 +1379,32 @@ func (b *finalBody) Interrupt() { b.end.rec.dl.Cancel() }
 // finish ends the attempt once.
 func (b *finalBody) finish() {
 	if b.done.CompareAndSwap(false, true) {
+		b.describe(b.end.span)
 		b.end.finish()
+	}
+}
+
+// endSpan ends the attempt's span s that a leg Phase kept open past the rest
+// of the attempt, as finish would have; nil ends nothing.
+func (b *finalBody) endSpan(s emit.Span) {
+	if s != nil {
+		b.describe(s)
+		endSpan(s, b.end.status, b.end.errType)
+	}
+}
+
+// endSpan ends an attempt's span that outlasted the rest of the attempt, as
+// attemptEnd.finish would have; nil ends nothing.
+func endSpan(s emit.Span, status int, errType string) {
+	if s != nil {
+		s.End(status, "", errType)
+	}
+}
+
+// describe gives s the status that a grpc Upstream ended its stream with.
+func (b *finalBody) describe(s emit.Span) {
+	if t := b.trailer.Load(); b.grpc && s != nil && t != nil {
+		describeStatus(s, *t)
 	}
 }
 

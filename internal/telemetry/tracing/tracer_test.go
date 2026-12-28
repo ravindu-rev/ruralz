@@ -503,7 +503,9 @@ func names(spans tracetest.SpanStubs) []string {
 
 // TestSpanStatusAndErrors covers the status rules: server Error on 5xx
 // only, client Error on 4xx, 5xx and every error.type, internal spans
-// Error when they carry an error.type.
+// Error when they carry an error.type. The gRPC status of a call decides
+// whatever HTTP status went ahead of it: server Error where it says that the
+// server could not serve the call, client Error for all but OK.
 func TestSpanStatusAndErrors(t *testing.T) {
 	tr, mem := newMemTracer(t, Options{})
 	ctx := context.Background()
@@ -526,23 +528,33 @@ func TestSpanStatusAndErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		start    func(context.Context) emit.Span
+		rpc      string
 		end      end
 		wantErr  bool
 		wantType string
 	}{
-		{"server 404", nil, end{404, "RZ-RT-001", ""}, false, ""},
-		{"server 499 client abort", nil, end{499, "", "client_abort"}, false, "client_abort"},
-		{"server 502", nil, end{502, "RZ-UP-001", ""}, true, "502"},
-		{"server 503 typed", nil, end{503, "RZ-RT-005", "admission"}, true, "admission"},
-		{"upstream 404", upstreamStart, end{404, "", ""}, true, ""},
-		{"upstream 200", upstreamStart, end{200, "", ""}, false, ""},
-		{"upstream connect", upstreamStart, end{0, "RZ-UP-001", "connect"}, true, "connect"},
-		{"upstream timeout", upstreamStart, end{0, "", "timeout"}, true, "timeout"},
-		{"upstream reset", upstreamStart, end{0, "", "reset"}, true, "reset"},
-		{"upstream tls", upstreamStart, end{0, "", "tls"}, true, "tls"},
-		{"filter respond 401", filterStart, end{401, "RZ-AUTH-001", ""}, false, ""},
-		{"filter cannot decide", filterStart, end{0, "RZ-STS-001", "state_store"}, true, "state_store"},
-		{"route match cel error", matchStart, end{500, "RZ-RT-006", "cel"}, true, "cel"},
+		{"server 404", nil, "", end{404, "RZ-RT-001", ""}, false, ""},
+		{"server 499 client abort", nil, "", end{499, "", "client_abort"}, false, "client_abort"},
+		{"server 502", nil, "", end{502, "RZ-UP-001", ""}, true, "502"},
+		{"server 503 typed", nil, "", end{503, "RZ-RT-005", "admission"}, true, "admission"},
+		{"server call served", nil, "OK", end{200, "", ""}, false, ""},
+		{"server call refused", nil, "NOT_FOUND", end{404, "RZ-RT-001", ""}, false, ""},
+		{"server call given up", nil, "CANCELLED", end{0, "", ""}, false, ""}, //nolint:misspell // gRPC spells it with two letters l.
+		{"server call failed", nil, "UNAVAILABLE", end{503, "RZ-UP-008", ""}, true, "UNAVAILABLE"},
+		{"server stream failed", nil, "UNAVAILABLE", end{200, "RZ-UP-009", ""}, true, "UNAVAILABLE"},
+		{"server stream refused", nil, "RESOURCE_EXHAUSTED", end{200, "RZ-RT-013", ""}, false, ""},
+		{"upstream 404", upstreamStart, "", end{404, "", ""}, true, ""},
+		{"upstream 200", upstreamStart, "", end{200, "", ""}, false, ""},
+		{"upstream connect", upstreamStart, "", end{0, "RZ-UP-001", "connect"}, true, "connect"},
+		{"upstream timeout", upstreamStart, "", end{0, "", "timeout"}, true, "timeout"},
+		{"upstream reset", upstreamStart, "", end{0, "", "reset"}, true, "reset"},
+		{"upstream tls", upstreamStart, "", end{0, "", "tls"}, true, "tls"},
+		{"upstream call served", upstreamStart, "OK", end{200, "", ""}, false, ""},
+		{"upstream call refused", upstreamStart, "NOT_FOUND", end{404, "", ""}, true, "NOT_FOUND"},
+		{"upstream stream refused", upstreamStart, "ABORTED", end{200, "", ""}, true, "ABORTED"},
+		{"filter respond 401", filterStart, "", end{401, "RZ-AUTH-001", ""}, false, ""},
+		{"filter cannot decide", filterStart, "", end{0, "RZ-STS-001", "state_store"}, true, "state_store"},
+		{"route match cel error", matchStart, "", end{500, "RZ-RT-006", "cel"}, true, "cel"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mem.Reset()
@@ -552,6 +564,9 @@ func TestSpanStatusAndErrors(t *testing.T) {
 			target := server
 			if tc.start != nil {
 				target = tc.start(sctx)
+			}
+			if tc.rpc != "" {
+				target.SetAttr(catalog.AttrRPCStatus, slog.StringValue(tc.rpc))
 			}
 			target.End(tc.end.status, tc.end.code, tc.end.typ)
 			if tc.start != nil {
@@ -570,6 +585,9 @@ func TestSpanStatusAndErrors(t *testing.T) {
 			}
 			if got := a[semconv.ErrorTypeKey].AsString(); got != tc.wantType {
 				t.Fatalf("error.type = %q, want %q", got, tc.wantType)
+			}
+			if got := a[semconv.RPCResponseStatusCodeKey].AsString(); got != tc.rpc {
+				t.Fatalf("rpc.response.status_code = %q, want %q", got, tc.rpc)
 			}
 			if tc.end.code != "" && a[catalog.AttrCode].AsString() != tc.end.code {
 				t.Fatalf("ruralz.code = %v", a[catalog.AttrCode])

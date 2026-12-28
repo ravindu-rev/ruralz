@@ -47,7 +47,7 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Route after the match | Handler | Planned |
 |---|---|---|
-| `match.grpc` | connect-go generic handler | Planned (M3: gRPC and GraphQL) |
+| `match.grpc` | gRPC, gRPC-Web and Connect calls ([gRPC](#grpc)) | Planned (M3: gRPC and GraphQL) |
 | `path` match to a `grpc` Upstream | HTTP/JSON transcoder | Planned (M3: gRPC and GraphQL) |
 | `Upgrade: websocket` to a `websocket` or `graphql` Upstream or a supergraph, without `graphql.operation` | WebSocket session | Planned (M3: gRPC and GraphQL); to a `websocket` Upstream Planned (M3: WebSocket and SSE) |
 | Other requests to a `graphql` Upstream or a supergraph | GraphQL engine, with the client's operation or that of `graphql.operation` | Planned (M3: gRPC and GraphQL) |
@@ -81,7 +81,7 @@ Toward the client the Node answers as the origin server, and toward the Upstream
 
 ### HTTP/3
 
-With `http3: true`, `quic-go` `http3` serves the same Routes on UDP 8443, which clients find through `Alt-Svc` at the listener's `http3AdvertisedPort` ([Listeners and protocols](03-data-plane.md#listeners-and-protocols)); native gRPC and WebSocket need TCP. quic-go is pinned, since pre-1.0 minors such as v0.63.0 break APIs ([source](https://github.com/quic-go/quic-go/releases/tag/v0.63.0)), and refused in FIPS 140-3 mode, since it skips FIPS enforcement for Initial packets ([source](https://github.com/quic-go/quic-go/blob/master/FIPS140.md)); binary upgrades lose QUIC connections ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)).
+With `http3: true`, `quic-go` `http3` serves the same Routes on UDP 8443, which clients find through `Alt-Svc` at the listener's `http3AdvertisedPort` ([Listeners and protocols](03-data-plane.md#listeners-and-protocols)); native gRPC and WebSocket need TCP, while gRPC-Web and Connect do not. quic-go is pinned, since pre-1.0 minors such as v0.63.0 break APIs ([source](https://github.com/quic-go/quic-go/releases/tag/v0.63.0)), and refused in FIPS 140-3 mode, since it skips FIPS enforcement for Initial packets ([source](https://github.com/quic-go/quic-go/blob/master/FIPS140.md)); binary upgrades lose QUIC connections ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)).
 
 The handler sees an HTTP/3 request as it sees an HTTP/2 one, so the Phases, the limits and the table above hold for both. One fact has to be waited for: the HEADERS frame of an HTTP/2 request without content says that the request ends with it, while an HTTP/3 request ends with its QUIC stream. A client sends that end in the packet of the header section, so only loss, reordering or content on its way keeps it back. The Node waits for it, 200 ms at most (target), before it serves a request without `Content-Length` whose method defines no content (`GET`, `HEAD`, `DELETE`, `OPTIONS`, `TRACE`) and one that declares a length of 0. A request found to have no content is retried and cached as over HTTP/2; any other without `Content-Length` goes to the Upstream as one of unknown length.
 
@@ -125,46 +125,103 @@ Each WebSocket session, streamed gRPC call, SSE response and GraphQL subscriptio
 | Milestone | Planned (M3: gRPC and GraphQL) |
 | Use cases | Service and mobile RPC; browsers through gRPC-Web or Connect; REST clients through transcoding |
 | Kind mapping | `Route.spec.match.grpc.service`, optional `method`, or `path` and `methods` for transcoding; `Upstream.spec.protocol: grpc` (`http` for reverse transcoding); descriptors in `Upstream.spec.grpc.descriptors` |
-| Policy applicability | Header-Phase types read metadata as headers; body-Phase types and `cache` only on unary calls (below); `cors` only for browser clients |
-| Limits | Unary messages are bodies; stream messages, and those of native unary calls without descriptors, are chunks failing over `limits.maxChunkBytes`; `grpc-timeout` clamped by Route `timeout`; native gRPC needs HTTP/2 |
+| Policy applicability | Header-Phase types read metadata as headers; body-Phase types and `cache` only on unary calls ([Policies on calls](#policies-on-calls)); `cors` only for browser clients |
+| Limits | The message of a unary call is a body, held to `limits.maxRequestBodyBytes` and `maxResponseBodyBytes`; each message of any other call, a native unary call without descriptors included, is a chunk, held to `limits.maxChunkBytes`. The Route `timeout` clamps the time a client gives its call. Native gRPC needs HTTP/2, or HTTP/1.1 for a call with one request message |
 
 ### Libraries and pass-through
 
-`connectrpc.com/connect` serves gRPC, gRPC-Web and Connect on `net/http` ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)); `WithRequestGate` lets `auth.*` reject a call before decompression ([source](https://github.com/connectrpc/connect-go/releases/tag/v1.21.0)). Each call opens one grpc-go client stream; grpc-go's `ServeHTTP` requires HTTP/2, so ingress avoids it ([source](https://github.com/grpc/grpc-go/blob/master/server.go)).
+`connectrpc.com/connect` writes the answers of calls in gRPC, gRPC-Web and Connect on `net/http` ([source](https://github.com/connectrpc/connect-go/blob/main/README.md)), and each call opens one grpc-go client stream. grpc-go's `ServeHTTP` requires HTTP/2, so ingress avoids it ([source](https://github.com/grpc/grpc-go/blob/master/server.go)). A message is bytes to both libraries.
 
-The gRPC and GraphQL study (R-1) measured this pass-through as the tests of `test/study/grpc`, on connect-go v1.21.1 and grpc-go v1.86.0:
+The Node itself reads the messages of a client. It charges each to `limits.maxBufferedBytes` before it reads a byte of it, and a compressed one as it decompresses, where a connect-go handler would read and decompress the first message before it runs ([source](https://github.com/connectrpc/connect-go/blob/v1.21.1/handler.go)). `auth.*` therefore decides on the header section alone, and a call it refuses costs no message.
 
-- Generic handlers carry all four stream types for gRPC over HTTP/2, with prior knowledge and over TLS, gRPC-Web and Connect over HTTP/2 and HTTP/1.1, and gRPC over HTTP/1.1 for unary and server-streaming calls, with payloads, text and binary metadata, response headers and trailers intact. One handler serves every method of a service prefix, the procedure taken from the request path.
-- The pass-through codec forwards messages as bytes yet still marshals Protobuf messages: connect-go encodes the `google.rpc.Status` of `grpc-status-details-bin` with the handler's `proto` codec, and a codec of bytes alone turns every gRPC or gRPC-Web error carrying details into `INTERNAL`. Headers become metadata, binary ones decoded, and the Upstream's headers and trailers pass back.
-- The Upstream's status reaches every protocol with its code, message, details and trailers. Over `net/http`, connect-go sends a gRPC error that precedes every message as headers followed by HTTP trailers, never as one HEADERS frame, so `grpc-status` is a trailer; a gRPC-Web error without response headers is trailers-only, `grpc-status` a header.
-- The client's deadline, from `grpc-timeout` or `connect-timeout-ms`, reaches the Upstream through the handler's context, clamped by the Route `timeout`, which also applies to a call without one.
+gRPC-Web has a text form, `application/grpc-web-text`, which is base64 around the bytes of the binary form ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md)). The JavaScript client of the gRPC project uses it by default, and streams replies in no other ([source](https://github.com/grpc/grpc-web)). connect-go does not know it, so the Node takes the base64 off what it reads and puts it around what connect-go writes. An answer has the form that the client's `Accept` names, and that of the request when it names neither.
+
+What the Node relies on in the two libraries was measured by the gRPC and GraphQL study (R-1), as the tests of `test/study/grpc` on connect-go v1.21.1 and grpc-go v1.86.0:
+
+- All four stream types pass as bytes: gRPC over HTTP/2, with prior knowledge and over TLS, gRPC-Web and Connect over HTTP/2 and HTTP/1.1, and gRPC over HTTP/1.1 for unary and server-streaming calls, with payloads, text and binary metadata, response headers and trailers intact.
+- A codec of bytes still has to marshal Protobuf messages: connect-go encodes the `google.rpc.Status` of `grpc-status-details-bin` with the handler's `proto` codec, and one of bytes alone turns every gRPC or gRPC-Web error carrying details into `INTERNAL`.
+- The Upstream's status reaches every protocol with its code, message, details and trailers. A gRPC error that precedes every message goes out as headers followed by HTTP trailers, never as one HEADERS frame, so `grpc-status` is a trailer; a gRPC-Web error without response headers is trailers-only, `grpc-status` a header. Over HTTP/1.0, which has no trailers, the Node puts the status of gRPC there too.
 - A client resetting its stream cancels the Upstream stream at once: grpc-go clients reset on cancellation, connect-go clients when they close the response. A client's half-close reaches the Upstream as the end of its messages.
-- A procedure no Route matches, and a JSON call without descriptors, get `UNIMPLEMENTED` from connect-go's `ErrorWriter` in the client's protocol without a byte of the request body read.
-- A Connect GET reaches the unary handler when the handler is marked free of side effects, for every procedure that handler serves.
-- The pass-through adds connect-go, 0.3 MiB stripped, to a `ruralzd` that already links grpc-go for OTLP export. On one AMD Ryzen 9 9950X3D under Docker, a 1 KiB unary call took 191 µs direct and 504 µs proxied, with 247 more allocations (hypothesis: the second loopback hop dominates).
+- connect-go adds 0.3 MiB, stripped, to a `ruralzd` that already links grpc-go for OTLP export. On one AMD Ryzen 9 9950X3D under Docker, a 1 KiB unary call took 191 µs direct and 504 µs proxied, with 247 more allocations (hypothesis: the second loopback hop dominates).
 
 ### Method types, retries and balancing
 
-Without descriptors the Node cannot tell unary from streaming methods:
+A call is unary or a stream by its protocol, and by what the descriptors say of the method that its path names. Without descriptors the Node cannot tell unary from streaming methods:
 
 | Call | Treated as | Retries |
 |---|---|---|
 | Connect unary (`application/proto`, `application/json`, GET) | Unary | Replay rule ([System overview](01-system-overview.md#request-lifecycle)) |
-| Enveloped call whose `grpc.descriptors` prove every matched method unary | Unary | Replay rule |
+| Enveloped call to a method that the `grpc.descriptors` of every Upstream of the Route prove unary | Unary | Replay rule |
 | Other enveloped calls on HTTP/1.x | Half-duplex server stream: one request message, then responses; a second request message is an error | Before the request message is forwarded |
 | Other enveloped calls on HTTP/2 or HTTP/3, including all without descriptors | Bidirectional stream: `onChunk` per message; no body Phases or `cache` | Before the first request message is forwarded |
 
-connect-go serves a bidirectional handler only over HTTP/2, answering HTTP/1.x with 505 and a closed connection, so the protocol version also picks the handler ([gRPC proxying](../engineering/01-tech-stack-and-libraries.md#grpc-proxying)): on HTTP/1.x a server-streaming handler serves enveloped calls half-duplex, and a second request message gets `UNIMPLEMENTED`. connect-go clients refuse a bidirectional stream over HTTP/1.1 before sending.
+Over HTTP/1.x a request ends before its response begins, so every enveloped call there is half-duplex, native gRPC over HTTP/1.1 included; connect-go clients refuse a bidirectional stream over HTTP/1.1 before sending. A unary or half-duplex call without a message, or with a second one, gets `UNIMPLEMENTED`, as gRPC has it for a server whose method takes one ([source](https://github.com/grpc/grpc/blob/master/doc/statuscodes.md)). Native gRPC over HTTP/1.0 or HTTP/3 gets the same status.
+
+The Node reads a call before it picks one of the Route's Upstreams, so the descriptors of all of them count. They describe a method when each set declares it, and prove it unary, a stream of requests with one reply, or free of side effects only when each says so. Messages have the types of the first Upstream in the list, and an `Any` those of every set. A Connect GET is served for a method that is marked `NO_SIDE_EFFECTS`, and gets `UNIMPLEMENTED` for any other.
 
 Active health checks of a `grpc` Upstream call `grpc.health.v1` for the service that `healthCheck.active.service` names ([Health checking](09-traffic-management-and-resilience.md#health-checking-and-outlier-detection)).
 
 A unary message is a gate reserved from `maxBufferedBytes`: over `maxRequestBodyBytes` it gets 413 (`RESOURCE_EXHAUSTED`), and unreservable 503 `RZ-RT-004` (`UNAVAILABLE`), before commit.
 
-JSON-codec calls to a `grpc` Upstream need descriptors, else `UNIMPLEMENTED`. Half-close and cancellation propagate; balancing picks an Endpoint per call. grpc-go reports a message-less Upstream error as a status, not frames, and the Node presents it to `retryOn` as `response.headers["grpc-status"]`, so `retryOn` can test `response != null && "grpc-status" in response.headers && response.headers["grpc-status"] == "14"`.
+JSON-codec calls to a `grpc` Upstream need descriptors, else `UNIMPLEMENTED`. Half-close and cancellation propagate; balancing picks an Endpoint per call. grpc-go reports a message-less Upstream error as a status, not frames, and the Node presents it to `retryOn` as `response.headers["grpc-status"]`, so `retryOn` can test `response != null && "grpc-status" in response.headers && response.headers["grpc-status"] == "14"`. A call is a POST, so the default `retryOn` repeats it after an error of kind `connect` alone.
+
+### The leg to a grpc Upstream
+
+An attempt is one HTTP/2 stream that grpc-go opens on a connection of the Node's own. The [Upstream layer](03-data-plane.md#upstream-layer) dials, balances, retries and checks health as for an `http` Upstream, so whatever grpc-go would decide of that is off: each of its client connections gets one open connection, and never another.
+
+- Calls share a connection up to the stream limit that its server states, and another one opens when none has a place left, within `circuitBreaker.maxConnections`. A connection without calls closes after 90 s.
+- A server that takes a connection and speaks no HTTP/2 on it, or does not say so within `connectTimeout`, is error kind `connect`, since nothing of the call reached it. Over TLS a server that does not agree on `h2` by ALPN is `tls`.
+- A call that its server took no notice of, because the connection was closing or the server refused the stream, goes to another connection, three times in all at most (target), and stays one attempt.
+- A unary call that ends with `OK` and without a message, or with two, is a protocol error, kind `reset`.
+
+Only the end of a unary call tells how it went, so an attempt has the whole of its time for it, and says so as `grpc-timeout`. The client of a stream sends when it likes. The bounds up to the response headers, `retries.perTryTimeout`, the Upstream `timeout` and `healthCheck.stallTimeout`, therefore stand still from the open stream until the Upstream has something to answer, and start anew then. That is the first message, or the last one for a method that the descriptors prove to take a stream and give one reply. The Route `timeout` runs all the time, and a stream has it as its `grpc-timeout`. When it ends such a wait, the client gets `RZ-UP-003`, and neither the breaker nor passive ejection counts the leg.
+
+An Upstream that ends a call before its first message has answered it. The response has the HTTP status of its gRPC status, by the [table of both](#transcoded-responses-and-statuses), for `retryOn`, `failureWhen`, passive ejection, metrics and Policies alike, so by default `UNAVAILABLE` and `DEADLINE_EXCEEDED` count as failures. A stream whose response headers came is a 200, whatever status ends it; the access record and the spans have that one ([Span model](10-observability.md#span-model)).
+
+A reply over `limits.maxResponseBodyBytes` is 502 `RZ-UP-010`, and a message of a stream over `limits.maxChunkBytes` ends it with `RZ-RT-013`; the client gets `RESOURCE_EXHAUSTED` for both. The Node charges a message of the Upstream once it is whole.
+
+Policies of the Upstream see an attempt as a request: a POST on `/<service>/<method>` with the metadata as header fields. What `auth.upstream-sigv4` signs as the body is what goes out, the message behind the five bytes that gRPC puts before one.
+
+### Metadata and status
+
+Header fields are the metadata of a call, in both directions. These are not, since HTTP or one of the three protocols reads them for itself: `Host`, `User-Agent`, `TE`, `Expect`, `Accept-Encoding`, `Content-Type`, `Content-Length`, `Content-Encoding`, the hop-by-hop and framing fields, `grpc-timeout`, `grpc-encoding`, `grpc-accept-encoding`, `grpc-message-type`, the fields of the status, `x-grpc-web`, `x-user-agent` and all that begin with `connect-`. The user agent an Upstream sees is that of grpc-go.
+
+gRPC lets metadata hold less than HTTP lets a field ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md)). A name with other characters than letters, digits, `-`, `_` and `.`, a value outside printable ASCII and one of a `-bin` name that is no base64 are left out, and the call goes on. The base64 of a `-bin` value may be padded or not, with several values behind commas; the Node writes one value per field, without padding.
+
+Response headers of the Upstream are the header section that response Policies read and change. Its trailing metadata reaches the client behind the messages, in the form of the client's protocol, and no Policy sees it. An Upstream that ends a call without a message sends all of its metadata in one block. Policies find that in the header section, and the client gets it as trailing metadata, with what a Policy added ahead of it as response headers. A gRPC client has no trailing metadata, so request trailers are dropped.
+
+A call that fails before its first message has its status in the header section too, as the fields `grpc-status`, `grpc-message` and `grpc-status-details-bin`. What the response Policies leave there is what the client gets: a `grpc-status` other than 0 ends the call with that status, whoever wrote it, and without one an HTTP status outside 2xx ends it with the gRPC status of the [table below](#status-mapping).
+
+### Compression
+
+A client compresses its messages with gzip or not at all. Any other coding gets `UNIMPLEMENTED`, with gzip named in the field that says what a server takes. Limits count what a message decompresses to.
+
+An answer is compressed for a client that compresses its own messages or says that it takes gzip, but only from 1 KiB on (target), since a smaller message takes one packet either way (hypothesis). An answer to a Connect GET says `Vary: Accept-Encoding`.
+
+The compression of a client ends at the Node. A message goes to the Upstream uncompressed, and the call offers the Upstream gzip, and nothing else, for its own messages. A message in another coding is a protocol error.
+
+### Policies on calls
+
+Which Phases run is in [Filter Chain applicability per protocol](#filter-chain-applicability-per-protocol). In the body Phases of a unary call, Policies, Plugins and CEL know a message in one form, its [JSON form](#json-form-of-messages), whatever the client speaks:
+
+| Of a unary call | What a Policy finds, or what becomes of its answer |
+|---|---|
+| Request message | The JSON form, `{}` for a message without fields. It is made of the message, which for a JSON client is made of its text first, so a Policy never reads that text itself |
+| `Content-Type` | `application/json` where the Route reads the message: on the request from `onRequestBody` on, on the response in the Phases that have its body. The records of the request have the client's own |
+| A message that the Policy changes | Becomes a message again at once ([JSON calls and edited messages](#json-calls-and-edited-messages)) |
+| Reply | The JSON form as well. A call that failed has no message, and a Policy cannot give it one |
+| The Policy's own answer, 2xx | Its body is the JSON form of the reply, and no body a message without fields. A body that is no reply of the method is a Policy that cannot decide, 503 `RZ-RT-011` |
+| The Policy's own answer, any other status | The gRPC status of the table below, or the `grpc-status` that the Policy sets. The client gets no body |
+
+The JSON form is made when something first reads it, and is charged to `limits.maxBufferedBytes`. A Route on which nothing reads messages thus forwards those of a Protobuf client unread. On one where something does, a message that is none of its method, or has no JSON form, gets `INVALID_ARGUMENT` with `RZ-RT-029`, and a call to a method that the descriptors do not declare `UNIMPLEMENTED`, whatever its type.
+
+A Policy on `onChunk` gets each message of a stream as Protobuf bytes, for a JSON client too. The messages of both directions pass the Policies one at a time, those of the client only while an attempt waits for them, so none passes twice when the first attempt fails. A Policy that ends the stream behind a message of the client lets the Upstream have that message, and the client gets `OK`.
+
+The `cache` Policy serves and stores the calls that come as a Connect GET, since any other is a POST ([Response caching](09-traffic-management-and-resilience.md#response-caching)). The codec, the compression and the message stand in the URI, so each has an entry of its own. An entry holds the reply as a message and no trailing metadata.
 
 ### Status mapping
 
-connect-go encodes each outcome per protocol, with the `RZ-<AREA>-<NNN>` code in the status message:
+Each call ends with a gRPC status, encoded for its protocol by connect-go. An outcome of the Node or of a Policy has the message `<RZ code>: <title>`, with the detail of the [problem document](03-data-plane.md#error-response-format) behind it, and this status:
 
 | Ruralz outcome | HTTP status | gRPC status |
 |---|---|---|
@@ -174,10 +231,18 @@ connect-go encodes each outcome per protocol, with the `RZ-<AREA>-<NNN>` code in
 | Closed non-security `failureMode`, Node overload, open breaker, full bulkhead, no Endpoint | 503 | `UNAVAILABLE` (14) |
 | Other Upstream leg failure or retries exhausted | 502 | `UNAVAILABLE` |
 | Deadline expired | 504 | `DEADLINE_EXCEEDED` |
-| No matching Route or procedure | 404; a Connect call 501, connect-go's mapping | `UNIMPLEMENTED` |
-| Transcoded request whose path, query or body does not fit the method's request message, or a message that no HTTP rule of its method carries (`RZ-RT-029`) | 400 | `INVALID_ARGUMENT` |
+| No matching Route or procedure (`RZ-RT-001`), or a call that none can take: in another codec than Protobuf and JSON, in another compression than gzip, or without exactly one message where the method takes one | 404; a Connect call 501, connect-go's mapping | `UNIMPLEMENTED` |
+| A call that breaks its protocol (`RZ-RT-017`): framing, a timeout or a version that cannot be read, data that is no gzip or no base64, a Connect GET without a message | 400 | `INVALID_ARGUMENT` |
+| Transcoded request whose path, query or body does not fit the method's request message, a message that no HTTP rule of its method carries, or a message of a call that does not fit its method (`RZ-RT-029`); text of a JSON call that is no strict JSON (`RZ-RT-028`) | 400 | `INVALID_ARGUMENT` |
+| A fault of the Node (`RZ-RT-025`) | 500 | `INTERNAL` |
+
+The HTTP status is the one that Policies and metrics see. Of the clients only that of a Connect unary call gets one, by the table of its protocol ([source](https://connectrpc.com/docs/protocol/#error-codes)); every other answer to a call is a 200 that carries the status in its own way.
 
 An Upstream's own non-OK `grpc-status` passes through with its message and details; `RZ-UP` codes mark only leg failures (pack 8.6).
+
+What the Node refuses about a call by itself, such as its codec, waits until `onRequestHeaders` is over, so a client that `auth.*` refuses learns nothing about a method.
+
+A request that no Route takes, or that is refused before the match, is answered as a call when its header section leaves no doubt that it is one: `application/grpc`, `application/grpc-web`, `application/grpc-web-text`, `application/connect+<codec>` or `application/proto` as its `Content-Type`, JSON with `Connect-Protocol-Version`, or a GET with `connect=v1`. On a Route with HTTP criteria every request gets problem documents. On a `match.grpc` Route a JSON POST is a Connect call as well, and a request that is no call gets 404 `RZ-RT-001`, except for the preflight of a browser, which the `cors` Policy answers.
 
 ### HTTP/JSON transcoding and reflection
 
@@ -410,7 +475,7 @@ Every other response ends the call with the gRPC status of the table above. A bo
 
 #### JSON calls and edited messages
 
-A call with `application/grpc+json`, `application/connect+json` or `application/json` on a `match.grpc` Route to a `grpc` Upstream is converted message by message, both ways and in the form above. A message of the client that does not fit is `RZ-RT-028` or `RZ-RT-029`, and one of the Upstream without a JSON form `RZ-UP-004`.
+A call with `application/grpc+json`, `application/grpc-web+json`, `application/connect+json` or `application/json` on a `match.grpc` Route to a `grpc` Upstream is converted message by message, both ways and in the form above. A message of the client that does not fit is `RZ-RT-028` or `RZ-RT-029`, and one of the Upstream without a JSON form `RZ-UP-004`. A limit holds for the text and for the message: that of the body of a unary call, `RZ-RT-003` and `RZ-UP-010`, and `limits.maxChunkBytes` for each message of a stream, `RZ-RT-013`.
 
 CEL and body Policies read a unary message in the same form. One that no Policy changes is forwarded byte for byte, and a changed form becomes a message again. The form lacks the fields that the descriptors do not declare, so the new message takes them over from the one before the change:
 
@@ -563,7 +628,7 @@ In federation mode a short request can become a long one: fragments that each sp
 | `__schema` and `__type` | The answer, which Ruralz writes without a subgraph |
 | Subgraph requests | The body of each request of the plan, without the entities that it asks for, which are part of [the result](#results). Each event of a subscription takes it anew |
 
-The bound is 4 times `limits.maxRequestBodyBytes` (target), as for every body that is decoded ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)). A request past it is refused with 413 `RZ-RT-003`, an operation on a session with an `error` of that code.
+The bound is 4 times `limits.maxRequestBodyBytes` (target), as for every body that is decoded ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)), and holds for the variables of a [fixed operation](#fixed-operations) in either mode. A request past it is refused with 413 `RZ-RT-003`, an operation on a session with an `error` of that code.
 
 The memory for this work is more than these texts, and is reserved apart from the bound, in steps of 32 KiB (target): the arrays that the texts stand in, both of them while a longer one takes the place of another, and the maps, lists and records of the work. Most of it is given back once the operation has its plan. Until the request ends it holds its variables, the answer to `__schema` and `__type`, and its plan, which the cache of plans can let go of sooner: some 500 bytes for each field of the result and 3 KiB for each subgraph request (target).
 
@@ -694,9 +759,11 @@ A fixed operation runs and answers like one step of a composition ([Composition 
 2. Read the type and the name of the operation that runs, as far as the `match.graphql` of the Routes in play compare them, from `operationName`, `query` and `extensions.persistedQuery` (GET: query string). The name is the one that the operation has in its document. An anonymous operation matches only Routes whose `match.graphql` omits `operationName`; a needed field beyond the prefix returns 413 `RZ-RT-032`, never a less specific Route. Clients SHOULD send these fields before `variables`.
 3. Resolve a hash-only persisted query before matching; a miss returns `PersistedQueryNotFound`, so no Node cache chooses the Route.
 4. Never match an upgrade against `match.graphql`: host and path route a session, and its operations stay on that Route.
-5. Never match a request against it that is neither a `GET` nor a `POST` with a JSON media type, since it carries no operation.
+5. Never match a request against it that is neither a `GET` nor a `POST` with a JSON media type, since it carries no operation. A `POST` that names JSON in a way that [Reading a request](#reading-a-request) refuses gets that refusal and no less specific Route.
 
-What the prefix says of the operation is what the whole body says, whatever comes after it: where the rest could change the answer, the request gets the 413, and one that [Reading a request](#reading-a-request) or [Reading a document](#reading-a-document) refuses by its prefix gets that refusal. The memory that reading it takes is reserved as in [What a request becomes](#what-a-request-becomes), and given back once the Router has its answer.
+What the prefix says of the operation is what the whole body says, whatever comes after it: where the rest could change the answer, the request gets the 413, and one that [Reading a request](#reading-a-request) or [Reading a document](#reading-a-document) refuses by its prefix gets that refusal. The rest is held to the same: a request that was matched by its operation is read whole before it goes on, also to an `http` Upstream, and a second spelling of a part behind the prefix is refused there. The memory that reading the prefix takes is reserved as in [What a request becomes](#what-a-request-becomes), and given back once the Router has its answer.
+
+What the prefix says of the operation is what the whole body says, whatever comes after it: where the rest could change the answer, the request gets the 413, and one that [Reading a request](#reading-a-request) or [Reading a document](#reading-a-document) refuses by its prefix gets that refusal.
 
 ### Subscriptions
 
@@ -1276,8 +1343,8 @@ An RZ-CFG-064 sits at the `PolicyRef` that attaches the Policy, with three excep
 |---|---|---|---|---|---|
 | Closed `failureMode` in `onChunk` after commit | SSE `error` event, then end | `UNAVAILABLE` in trailers | Close 1011 | An `error` for the operation; the session stays | Not applicable: PUBLISHes run request Phases |
 | Chunk or packet over the cap | SSE `error` event, `RZ-RT-013` | `RESOURCE_EXHAUSTED` in trailers, `RZ-RT-013` | Close 1009, `RZ-RT-013` | An `error` with `RZ-RT-013`; the session stays | Over `MaximumPacketSize`: connection closed; unreservable: PUBACK 0x97 or close, `RZ-RT-004` |
-| Upstream failure mid-stream | Error event with an `RZ-UP` or `RZ-AI` code | `UNAVAILABLE` in trailers | Close 1011 | An `error` with an `RZ-UP` code; the session stays | MQTT 5: PUBACK failure reason code; 3.1.1: connection closed |
-| Retired snapshot or Drain | SSE end with a `retry` hint; GOAWAY on HTTP/2 and HTTP/3 | GOAWAY; pinned streams end with `UNAVAILABLE` | Close 1001 | Close 1001 | MQTT 5: DISCONNECT 0x8B; 3.1.1: connection closed |
+| Upstream failure mid-stream | Error event with an `RZ-UP` or `RZ-AI` code | `UNAVAILABLE` in trailers, `RZ-UP-009`; at the Route `timeout` `DEADLINE_EXCEEDED`, `RZ-UP-003` | Close 1011 | An `error` with an `RZ-UP` code; the session stays | MQTT 5: PUBACK failure reason code; 3.1.1: connection closed |
+| Retired snapshot or Drain | SSE end with a `retry` hint; GOAWAY on HTTP/2 and HTTP/3 | GOAWAY at a Drain; pinned streams end with `UNAVAILABLE`, `RZ-RT-014` or `RZ-RT-016` | Close 1001 | Close 1001 | MQTT 5: DISCONNECT 0x8B; 3.1.1: connection closed |
 
 Sessions keep their snapshot until it retires ([System overview](01-system-overview.md#compile-before-swap)); clients then reconnect.
 
@@ -1302,3 +1369,12 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-26 | Should a call that streams its replies have an HTTP form? | (a) No (current); (b) One JSON object per line; (c) Server-Sent Events | multi-protocol | No |
 | OQ-multi-protocol-27 | How does the client of a multiplexed session get an answer to the subprotocols it offers? A browser fails a session whose offer goes unanswered ([source](https://websockets.spec.whatwg.org/#websocket-opening-handshake)) | (a) From a Policy that sets one of them on the 101 (current); (b) A list in `websocket` names those the Node selects from; (c) The `open` envelope carries the offer and the Upstream selects one, so each 101 waits for its answer | multi-protocol | No |
 | OQ-multi-protocol-28 | Which path has the handshake of a shared connection? | (a) `/`, unless a `transform.request` of the Upstream sets another (current); (b) That of a field in `websocket`, `/` by default | multi-protocol | No |
+| OQ-multi-protocol-29 | Should native gRPC be served over HTTP/3, as gRPC-Web and Connect are? | (a) No, `UNIMPLEMENTED` (current); (b) Yes, since HTTP/3 has the streams and trailers it needs | multi-protocol | No |
+| OQ-multi-protocol-30 | Should calls in another codec than Protobuf and JSON, such as `application/grpc+thrift`, reach an Upstream? | (a) No, `UNIMPLEMENTED` (current); (b) Yes, as bytes under their own `Content-Type`, on a Route where nothing reads messages | multi-protocol | No |
+| OQ-multi-protocol-31 | Which codes do the calls get that the Node cannot take: another codec or compression, no message or a second one, a GET of a method with side effects, a protocol that is broken? | (a) `RZ-RT-001` where gRPC says `UNIMPLEMENTED`, and `RZ-RT-017` for a broken protocol, each with a detail (current); (b) A code of its own for each | data-plane | No |
+| OQ-multi-protocol-32 | Should the time that a stream waits for its client count for the bounds of an attempt? | (a) No: they stand still until the Upstream has something to answer (current); (b) Yes, so a client that sends nothing for the Upstream `timeout` gets `RZ-UP-003`; (c) A field of the Upstream | traffic-management-and-resilience | No |
+| OQ-multi-protocol-33 | Should methods that the descriptors mark `NO_SIDE_EFFECTS` or `IDEMPOTENT` be retried by default as GET and PUT are? | (a) No, a call is a POST to the default `retryOn` (current); (b) Yes, for unary calls | traffic-management-and-resilience | No |
+| OQ-multi-protocol-34 | Should a retry wait for the time that a server names in `grpc-retry-pushback-ms` or in a `google.rpc.RetryInfo` detail? | (a) No, only for that of `retry-after` metadata (current); (b) Yes, both under the rules of `Retry-After` | traffic-management-and-resilience | No |
+| OQ-multi-protocol-35 | Should a message that is none of its method reach the Upstream on a Route where a Policy reads messages? | (a) No, `RZ-RT-029` before any body Phase (current); (b) Yes, and a Policy that reads it cannot decide | multi-protocol | No |
+| OQ-multi-protocol-36 | Should `mirrors` copy the calls of a `match.grpc` Route? | (a) No, RZ-CFG-040 (current); (b) Unary calls, whose one message a copy holds as it does a request body; (c) Streams as well, with a bounded queue of messages for each copy | traffic-management-and-resilience | No |
+| OQ-multi-protocol-37 | Should the Node serve the text form of gRPC-Web, `application/grpc-web-text`? | (a) Yes, since the JavaScript client of the gRPC project uses it by default and streams in no other (current); (b) No, `UNIMPLEMENTED`, so its users set the client to the binary form and do without streams | multi-protocol | No |

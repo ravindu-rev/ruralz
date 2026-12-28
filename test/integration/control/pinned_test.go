@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/gateway/artifact"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -25,10 +26,10 @@ import (
 )
 
 // pinnedFile is the path of the pinned file below the Bundle root, and stock
-// the content of the pinned image.
+// names the descriptor set in the pinned image.
 const (
 	pinnedFile = "pb/cart.pb"
-	stock      = "stock descriptors"
+	stock      = "stock"
 )
 
 // TestPinnedContent takes a Bundle that pins a file and a signed image
@@ -51,7 +52,7 @@ func TestPinnedContent(t *testing.T) {
 	public, private := recipient(t)
 	more := fmt.Sprintf("registries: [{host: %q}]\npluginTrustPolicy: {mode: enforce, keys: %s}\nbackup: {recipientFiles: [%s]}\n%s", reg.Host(), keys, public, escrowed(t))
 	d := s.bringUp(t, "pinned", more, binding{directory: "bundles/pins", environment: "pins"})
-	p := &pinning{c: d.newCluster("pins", ""), dev: d.editor(t), reg: reg, image: reg.hold(t, "stock", []byte(stock), pluginartifact.Options{
+	p := &pinning{c: d.newCluster("pins", ""), dev: d.editor(t), reg: reg, image: reg.hold(t, "stock", []byte(descriptortest.Named(stock)), pluginartifact.Options{
 		ArtifactType: "application/vnd.acme.descriptors", ConfigMediaType: signing.MediaTypeEmpty, LayerMediaType: "application/x-protobuf",
 	})}
 	steps := []struct {
@@ -85,15 +86,16 @@ type pinning struct {
 	dev   *person
 	reg   *registry
 	image string
-	// digest is the Revision the Cluster runs, and cart the content of the file
-	// it pins.
+	// digest is the Revision the Cluster runs, and cart names the descriptor
+	// set in the file it pins.
 	digest, cart string
 }
 
-// files returns the files of the Bundle whose pinned file holds cart. Two
-// Upstreams pin the file, and a third one the image.
+// files returns the files of the Bundle whose pinned file holds the set cart.
+// Two Upstreams pin the file, and a third one the image.
 func (p *pinning) files(cart string) map[string]string {
-	pin := fmt.Sprintf("{file: %s, digest: %q}", pinnedFile, revision.Sum([]byte(cart)))
+	set := descriptortest.Named(cart)
+	pin := fmt.Sprintf("{file: %s, digest: %q}", pinnedFile, revision.Sum([]byte(set)))
 	upstream := func(name, descriptors string) string {
 		return fmt.Sprintf(`apiVersion: ruralz/v1alpha1
 kind: Upstream
@@ -103,7 +105,7 @@ spec: {protocol: grpc, endpoints: [{address: "127.0.0.1:9"}], grpc: {descriptors
 	}
 	return map[string]string{
 		"ruralz.yaml": p.c.d.bundle(upstream("cart", pin), upstream("cart-next", pin), upstream("stock", fmt.Sprintf("{image: %q}", p.image))),
-		pinnedFile:    cart,
+		pinnedFile:    set,
 	}
 }
 
@@ -140,7 +142,8 @@ func (p *pinning) runs(t *testing.T, digest, cart string) {
 // kept checks the artifact cache of a Node.
 func (p *pinning) kept(t *testing.T, n *node) {
 	t.Helper()
-	for _, want := range []string{p.cart, stock} {
+	for _, name := range []string{p.cart, stock} {
+		want := descriptortest.Named(name)
 		file := filepath.Join(n.dir, filepath.FromSlash(artifact.CacheDir), "sha256", revision.Sum([]byte(want)).Hex())
 		if b, err := os.ReadFile(file); err != nil || string(b) != want { //nolint:gosec // G304: a file of the test's own Node.
 			t.Errorf("the artifact cache of Node %s holds %q, %v, want %q", n.name, b, err, want)
@@ -235,7 +238,7 @@ func (p *pinning) rendered(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(out, "pb"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(out, filepath.FromSlash(pinnedFile)), "cart three")
+	writeFile(t, filepath.Join(out, filepath.FromSlash(pinnedFile)), descriptortest.Named("cart three"))
 	digest := p.sent(t, one)
 	if again := p.sent(t, source); again != digest {
 		t.Errorf("the rendered Bundle is the Revision %s, and its source %s", digest, again)

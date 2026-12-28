@@ -187,7 +187,7 @@ func newPipeline(clk clock.Clock, serving *milestone.Serving) (*pipeline.Pipelin
 		return nil, err
 	}
 	return pipeline.New(pipeline.Options{
-		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: c, Workers: runtime.GOMAXPROCS(0), Now: clk.Now,
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: c, Workers: runtime.GOMAXPROCS(0), Now: clk.Now,
 		Serving: serving,
 	})
 }

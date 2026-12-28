@@ -423,7 +423,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		return fail("cel: %w", err)
 	}
 	pipe := pipeline.Options{
-		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: celc, Now: n.p.wall.Now,
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: celc, Now: n.p.wall.Now,
 		Serving: n.p.serving,
 	}
 	n.pipe, err = pipeline.New(pipe)

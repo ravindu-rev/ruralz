@@ -189,6 +189,7 @@ func (legRun) OnUpstreamResponseHeaders(context.Context, *filter.Leg) (bool, *fi
 
 func (legRun) OnUpstreamResponseBody(context.Context, *filter.Leg) *filter.Response { return nil }
 func (legRun) Keep(*filter.Leg, emit.Span) bool                                     { return false }
+func (legRun) Join(*filter.Leg, emit.Span)                                          {}
 func (legRun) End(context.Context)                                                  {}
 
 // server is a loopback Upstream that counts requests.

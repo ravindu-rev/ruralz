@@ -12,10 +12,12 @@
 // and LegRun (Upstream layer to executor), RequestBody (body buffering to
 // Upstream layer), RequestState (exchange to executor), Redirector
 // (redirect to handler), Decoder, Server and Call (the protocols beside
-// HTTP to handler), LegStream (Upstream layer to whoever reads a leg's
-// response as a stream), and MirrorSink and MirrorLegs (Upstream layer to
-// handler, mirror legs to Upstream layer). It holds data and interfaces
-// only, plus the pin stripes and the once-only end of a LegStream.
+// HTTP to handler), Transcoder and Transcoding (a leg that speaks another
+// protocol than its client, to handler and Upstream layer), LegStream
+// (Upstream layer to whoever reads a leg's response as a stream), and
+// MirrorSink and MirrorLegs (Upstream layer to handler, mirror legs to
+// Upstream layer). It holds data and interfaces only, plus the pin stripes
+// and the once-only end of a LegStream.
 package snapshot
 
 import (
@@ -254,7 +256,7 @@ type Route struct {
 	// protocol: graphql for a supergraph, and http for a composition,
 	// whose steps decode the bodies they send themselves, a redirect Route
 	// and one an ai.mcp Policy answers. The handler dispatches on it, on
-	// the request and on Decoder, Upgrade and Calls
+	// the request and on Decoder, Transcoder, Upgrade and Calls
 	// (docs/architecture/07-multi-protocol.md "One listener, dispatch after
 	// the match"); a protocol the release does not serve never reaches a
 	// snapshot, as the serve check refuses it with RZ-CFG-040.
@@ -262,6 +264,9 @@ type Route struct {
 	// Decoder reads the requests Forward serves before their onRequestBody
 	// Policies run; nil on a Route whose protocol decodes none.
 	Decoder Decoder
+	// Transcoder makes the calls that Forward sends out of the requests of a
+	// Route with HTTP criteria to grpc Upstreams; nil on every other Route.
+	Transcoder Transcoder
 	// Upgrade serves the WebSocket upgrades of the Route; nil on a Route
 	// that serves no session, whose upgrades get 400 RZ-RT-023.
 	Upgrade Server
@@ -585,6 +590,14 @@ type Outbound struct {
 	// goes back as it arrived for the caller to answer in its place. nil
 	// admits every response, and a composition step never asks.
 	Admit func(status int, h http.Header) bool
+	// Messages is what a leg to a grpc Upstream must know of the call.
+	Messages Messages
+	// Transcoded has every leg send what it makes of the request, and makes the
+	// response of what a leg returned: on a Route with a Transcoder, which sets
+	// it, and for a call whose message came with it (Message.Transcoded). The
+	// response is read whole, so a leg asks for one that the Node can read
+	// (Readable). nil sends the request itself.
+	Transcoded Transcoding
 	// Reached, when set, records that an attempt of the request reached an
 	// Upstream: the transport gave it a connection, connected and past
 	// TLS, so the Upstream may have served it. Composition steps share the
@@ -595,6 +608,18 @@ type Outbound struct {
 	// whose sessions share them (websocket.mode multiplex). The Server of a
 	// Route with such an Upstream sets it; every other leg leaves it alone.
 	Shares Sharer
+}
+
+// Messages is what a leg to a grpc Upstream must know of the call besides its
+// request (docs/architecture/07-multi-protocol.md "The leg to a grpc Upstream").
+type Messages struct {
+	// MaxBytes is the most bytes a message of the Upstream may have:
+	// limits.maxResponseBodyBytes for the reply of a unary call,
+	// limits.maxChunkBytes for a message of a stream.
+	MaxBytes int64
+	// Upload tells that the Upstream answers only once it has every message of
+	// the client: the method takes a stream and gives one reply.
+	Upload bool
 }
 
 // EarlyHints relays an Upstream's 103 Early Hints responses to the client
@@ -689,6 +714,13 @@ type LegRun interface {
 	// its final attempt, which Keep copies, and attempt the attempt's span,
 	// under which the onChunk spans start until End.
 	Keep(leg *filter.Leg, attempt emit.Span) bool
+	// Join has the messages of a stream that was opened before the leg
+	// (StreamConfig.Early) pass the leg's onChunk Policies as well, from now
+	// on: the attempt leg, whose span is attempt, is about to send them. It
+	// takes the place of the attempt that joined before. The Upstream layer
+	// calls it as the last step before the attempt of a call whose request is a
+	// stream goes out.
+	Join(leg *filter.Leg, attempt emit.Span)
 	// End finishes the leg.
 	End(ctx context.Context)
 }
@@ -835,11 +867,14 @@ const (
 )
 
 // PinnedRequest is the pooled per-request record the ending protocol acts
-// on. Mu guards Committed and Ended; the handler commits under Mu.
+// on. Mu guards Committed, Words and Ended; the handler commits under Mu.
 type PinnedRequest struct {
 	Mu        sync.Mutex
 	Committed bool
-	Ended     EndReason
+	// Words is set for a stream that tells its client in its protocol's words,
+	// behind what it was sent, that it was ended (LongLived.Words).
+	Words bool
+	Ended EndReason
 	// Cancel cancels the request's root context.
 	Cancel context.CancelFunc
 	// RC sets deadlines on the client connection.

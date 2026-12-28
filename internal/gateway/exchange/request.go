@@ -133,6 +133,10 @@ type Request struct {
 	reqBody body.Request
 	gated   bool
 	bodyDec sharedDecoded
+	// forms are those of a call's messages. fixed is set for a request that is
+	// a stream of messages: no Policy puts one body in its place.
+	forms forms
+	fixed bool
 	// proto is the decoded request of the Route's protocol
 	// (filter.Exchange.Protocol).
 	proto any
@@ -145,6 +149,7 @@ type Request struct {
 	resp        response
 	respBody    body.Request
 	respDec     decoded
+	respText    shown
 	respGate    stream.Gated
 	sseBuffered bool
 	// The leg response kept for the Response Cache store
@@ -297,13 +302,16 @@ func (x *Request) strictJSON() error {
 		return nil
 	}
 	x.ensureRequestView()
-	err := x.bodyDec.v.invalid
+	err := x.bodyDec.text.err
+	if v := x.bodyDec.v.invalid; v != nil {
+		err = errcode.Wrap(CodeRequestJSON, v)
+	}
 	if err == nil {
 		return nil
 	}
 	x.invalidateRequestView()
 	x.gated = false
-	return errcode.Wrap(CodeRequestJSON, err)
+	return err
 }
 
 // GateBody makes b the gated request body, for a protocol whose server
@@ -331,6 +339,10 @@ func (x *Request) GateBody(ctx context.Context, b []byte) error {
 	x.gated = true
 	return x.strictJSON()
 }
+
+// FixBody has the request body stay what it is, a stream of messages: no Policy
+// puts a body of its own in its place.
+func (x *Request) FixBody() { x.fixed = true }
 
 // SetProtocol makes v the decoded request of the Route's protocol, which
 // Filters read from filter.Exchange.Protocol until Put.
@@ -370,9 +382,9 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 
 // received returns the client request as it arrived (filter.Received):
 // the Host it named, its raw query before any Policy rewrote it, its
-// declared body length, whether the Node made it for a Filter, whether it
-// carried Authorization, and whether a Policy of its Route reads the body of the
-// client response (BodyNeeds.ResponseGate).
+// declared body length, whether the Node made it for a Filter, whether it carried
+// Authorization, and whether a Policy of its Route reads the body of the client
+// response (BodyNeeds.ResponseGate).
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
@@ -495,7 +507,7 @@ func (x *Request) ensureRequestView() {
 		return
 	}
 	b, _ := x.reqBody.Gated()
-	sd.v = x.pool.decode(&x.acct, x.hdr, b, x.limits.MaxRequestBodyBytes)
+	sd.v = x.pool.view(&sd.text, x.forms.request, &x.acct, x.hdr, b, x.limits.MaxRequestBodyBytes)
 	x.req.Body = sd.v.cel()
 	sd.ready.Store(true)
 }
@@ -515,15 +527,26 @@ func (x *Request) requestView() (d *decoded, ok bool) {
 // no leg runs.
 func (x *Request) invalidateRequestView() {
 	x.bodyDec.v.drop(&x.acct)
+	x.bodyDec.text.drop(&x.acct)
 	x.bodyDec.ready.Store(false)
 	x.req.Body = nil
 }
 
+// readsBody reports whether a CEL field may read request.body. The body of a unary
+// call, and of a request that becomes one, is whole whatever its Route does with it, so
+// there the compiled Route says it, and a body that nothing reads is neither converted nor
+// decoded (docs/architecture/07-multi-protocol.md "Policies on calls").
+func (x *Request) readsBody() bool {
+	return x.route == nil || x.route.Body.StrictJSON || !x.forms.unary && x.route.Transcoder == nil
+}
+
 // activation returns the client CEL activation of the current Phase:
-// request.body once the body is gated, response.body in onResponse when
-// the response is gated or the Route gates it.
+// request.body once the body is gated and where something reads it, response.body in
+// onResponse when the response is gated or the Route gates it.
 func (x *Request) activation() *expr.Vars {
-	x.ensureRequestView()
+	if x.readsBody() {
+		x.ensureRequestView()
+	}
 	if x.ph == phase.OnResponse {
 		x.ensureResponseView(context.Background())
 	}
@@ -598,8 +621,9 @@ func (x *Request) reset() {
 	clear(x.calls)
 	x.calls = x.calls[:0]
 	x.charges.reset()
-	x.bodyDec.v = decoded{}
+	x.bodyDec.v, x.bodyDec.text = decoded{}, shown{}
 	x.bodyDec.ready.Store(false)
+	x.forms, x.fixed = forms{}, false
 	x.id.Store(nil)
 
 	x.traceID, x.idHex = [16]byte{}, [32]byte{}
@@ -612,7 +636,7 @@ func (x *Request) reset() {
 	x.match, x.out = snapshot.MatchRequest{}, snapshot.Outbound{}
 	x.cur, x.ph, x.span, x.ident = nil, 0, nil, nil
 	x.gated, x.proto, x.chunk = false, nil, nil
-	x.resp, x.respDec, x.final, x.cache = response{}, decoded{}, filter.Final{}, ""
+	x.resp, x.respDec, x.respText, x.final, x.cache = response{}, decoded{}, shown{}, filter.Final{}, ""
 	x.sseBuffered = false
 	// A kept leg body's array stays with the pooled Request only up to
 	// body.PoolMax, as the budget's pools keep no larger buffer.

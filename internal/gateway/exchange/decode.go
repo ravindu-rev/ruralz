@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
@@ -65,6 +66,8 @@ type sharedDecoded struct {
 	mu    sync.Mutex
 	ready atomic.Bool
 	v     decoded
+	// text is the JSON form v was decoded from, for a body that is a message.
+	text shown
 }
 
 // nullBody is JSON null, the CEL value of a body that is not JSON
@@ -79,6 +82,23 @@ func (nullBody) AppendBody(dst []byte) ([]byte, error) { return append(dst, "nul
 
 // Native returns nil, JSON null.
 func (nullBody) Native() (any, error) { return nil, nil }
+
+// view returns the decoded view of b, a body under the header h that arrived
+// under rawLimit: of the body itself, or of its text, which goes to text, when it
+// is a message with the form f.
+func (p *Pool) view(text *shown, f snapshot.Form, acct *body.Account, h http.Header, b []byte, rawLimit int64) decoded {
+	if f == nil {
+		return p.decode(acct, h, b, rawLimit)
+	}
+	t, err := text.of(f, acct, b, rawLimit)
+	if err != nil {
+		return decoded{done: true, err: toPolicy(err)}
+	}
+	if p.dec == nil {
+		return decoded{done: true}
+	}
+	return p.decodeJSON(acct, t, rawLimit)
+}
 
 // decode decodes b, a body under the header h that arrived under rawLimit,
 // into memory that it reserves on acct before it takes it. A body that is
@@ -99,6 +119,11 @@ func (p *Pool) decode(acct *body.Account, h http.Header, b []byte, rawLimit int6
 	default:
 		return decoded{done: true, invalid: errMediaTypes}
 	}
+	return p.decodeJSON(acct, b, rawLimit)
+}
+
+// decodeJSON is decode for a b that is JSON.
+func (p *Pool) decodeJSON(acct *body.Account, b []byte, rawLimit int64) decoded {
 	limit := body.DecodedCap(rawLimit)
 	if limit <= 0 {
 		// No raw limit admits a non-empty body; a limit of 0 would mean an
@@ -129,17 +154,14 @@ var (
 )
 
 // setBodyFields updates the fields a replaced body of n bytes makes wrong:
-// Content-Length is set, and Content-Encoding (the Node writes a body in no
-// content coding) and the body digests (Content-Digest and Repr-Digest of RFC
-// 9530, the legacy Digest and Content-MD5) are removed.
+// Content-Length is set, and the others that describe the bytes are removed
+// (httpfield.DropContent).
 func setBodyFields(h http.Header, n int) {
 	if h == nil {
 		return
 	}
+	httpfield.DropContent(h)
 	h["Content-Length"] = []string{strconv.Itoa(n)}
-	for _, k := range [...]string{"Content-Encoding", "Content-Digest", "Repr-Digest", "Digest", "Content-Md5"} {
-		delete(h, k)
-	}
 }
 
 // declaredLength returns the Content-Length of h, -1 when absent or

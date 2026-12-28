@@ -363,6 +363,81 @@ func TestReplayFailures(t *testing.T) {
 	}
 }
 
+// queryServer is a Server whose requests hold their message in the query.
+type queryServer struct{ err error }
+
+// Serve implements snapshot.Server.
+func (queryServer) Serve(context.Context, snapshot.Call) {}
+
+// GateSaved implements snapshot.Replayable.
+func (s queryServer) GateSaved(ctx context.Context, path string, r *http.Request, gate func(context.Context, *snapshot.Message) error) error {
+	if s.err != nil {
+		return s.err
+	}
+	return gate(ctx, &snapshot.Message{Body: strings.NewReader(path + " " + r.URL.Query().Get("message")), Length: -1})
+}
+
+// bareServer is a Server that knows no saved requests.
+type bareServer struct{}
+
+// Serve implements snapshot.Server.
+func (bareServer) Serve(context.Context, snapshot.Call) {}
+
+// TestReplaySavedMessage checks a replay on a Route whose Server frames its
+// exchanges itself: the leg sends the message that the Server finds in the
+// saved request, and its reply is held to limits.maxResponseBodyBytes. A
+// request without one the Server knows ends the replay before its leg, and any
+// other Server's Route gets the request as it is.
+func TestReplaySavedMessage(t *testing.T) {
+	errNone := errors.New("no message")
+	limits := handlertest.DefaultLimits()
+	limits.MaxResponseBodyBytes = 7 << 10
+	for _, tt := range []struct {
+		name   string
+		server snapshot.Server
+		body   string
+		err    error
+	}{
+		{"in the query", queryServer{}, "/shop.v1.Cart/Get pen", nil},
+		{"none", queryServer{err: errNone}, "", errNone},
+		{"another Server", bareServer{}, "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, 4)
+			var sent []string
+			legs := &legRunner{fn: func(_ context.Context, _ string, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+				var b []byte
+				if o.Body != nil {
+					b = o.Body.Buffered()
+				}
+				sent = append(sent, string(b))
+				if o.Messages.MaxBytes != limits.MaxResponseBodyBytes {
+					t.Errorf("the reply may have %d bytes, want %d", o.Messages.MaxBytes, limits.MaxResponseBodyBytes)
+				}
+				return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Upstream: "orders"}, nil
+			}}
+			rt := plainRoute(0)
+			rt.Forward, rt.Calls = nil, tt.server
+			f.publish(handlertest.Spec{Legs: legs, Limits: limits, Routes: []handlertest.Route{rt}})
+			resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/shop.v1.Cart/./Get?message=pen", http.Header{}))
+			closeResponse(resp)
+			if !errors.Is(err, tt.err) {
+				t.Fatalf("Replay = %v, want %v", err, tt.err)
+			}
+			var want []string
+			if tt.err == nil {
+				want = []string{tt.body}
+			}
+			if !slices.Equal(sent, want) {
+				t.Errorf("the leg sent %q, want %q", sent, want)
+			}
+			if f.units.InUse() != 0 || f.budget.Used() != 0 {
+				t.Errorf("units %d and %d bytes in use after the replay, want none", f.units.InUse(), f.budget.Used())
+			}
+		})
+	}
+}
+
 // TestReplayDeadline checks the replay's deadline: the Route timeout from
 // the call's start on the Replayer's clock cancels the leg with
 // context.DeadlineExceeded.

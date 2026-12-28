@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/artifact"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
@@ -46,7 +47,7 @@ func TestRunWithServing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const cart = "cart"
+	cart := descriptortest.Named("cart")
 	writeFile(t, filepath.Join(filepath.Dir(f.bundle), "cart.pb"), cart)
 	writeFile(t, f.bundle, string(b)+pinningUpstream("cart", `{file: cart.pb, digest: "`+revision.Sum([]byte(cart)).String()+`"}`))
 	for _, tt := range []struct {
@@ -100,8 +101,9 @@ func TestRunPullsPinnedFiles(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(filepath.Dir(f.bundle), "pb"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	// revise renders the Bundle that routes prefix and pins cart.
+	// revise renders the Bundle that routes prefix and pins the set cart.
 	revise := func(prefix, cart string) *hub.Validated {
+		cart = descriptortest.Named(cart)
 		t.Helper()
 		f.write(t, prefix)
 		b, err := os.ReadFile(f.bundle)
@@ -130,7 +132,8 @@ func TestRunPullsPinnedFiles(t *testing.T) {
 		code, _, _ := get(t.Context(), "http://127.0.0.1:"+strconv.Itoa(f.webPort)+path, false)
 		return code == http.StatusOK
 	}
-	holds := func(content string) bool {
+	holds := func(cart string) bool {
+		content := descriptortest.Named(cart)
 		b, err := os.ReadFile(cachedBlob(f.data, content))
 		return err == nil && string(b) == content
 	}

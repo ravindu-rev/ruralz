@@ -147,7 +147,7 @@ func (b *switchedBody) Close() error {
 func (ls *legState) hold(ctx context.Context, resp *http.Response, b *switchedBody, end attemptEnd) *snapshot.UpstreamResponse {
 	o := ls.leg.Outcome(true, resilience.KindNone)
 	ls.leg.End(resilience.BreakerResult(ls.failed, o, 0, 0))
-	kept := ls.keep(&end)
+	kept := ls.keep(&end, nil)
 	ls.endHooks(ctx)
 	// The Policies that wait for messages still read the request, so its
 	// header is not used again.

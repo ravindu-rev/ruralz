@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/sourcetree"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 )
 
 // pinnedImage is an image the Bundles of the tests pin.
@@ -50,7 +51,8 @@ func (r *rig) record(t *testing.T, d controlstore.Digest) controlstore.RevisionR
 // recorded Revisions needs none of them.
 func TestPinnedFiles(t *testing.T) {
 	r := newRig(t)
-	const cart, stock, secret = "\x0a\x01cart", "\x0a\x01stock", "TOKEN=canary"
+	const secret = "TOKEN=canary"
+	cart, stock := descriptortest.Named("cart"), descriptortest.Named("stock")
 	files := shop(map[string]string{
 		"grpc.yaml": strings.Join([]string{
 			pinning("cart", pinOf("pb/cart.pb", cart)), pinning("cart-eu", pinOf("pb/cart.pb", cart)),
@@ -91,7 +93,7 @@ func TestPinnedFiles(t *testing.T) {
 		t.Error("the content store holds a file that no Revision pins")
 	}
 
-	const newer = "\x0a\x01cart, changed"
+	newer := descriptortest.Named("cart, changed")
 	files["pb/cart.pb"] = newer
 	files["grpc.yaml"] = strings.ReplaceAll(files["grpc.yaml"], pinOf("pb/cart.pb", cart), pinOf("pb/cart.pb", newer))
 	two := r.mustBuild(t, prod(), "c2", files)
@@ -109,7 +111,7 @@ func TestPinnedFiles(t *testing.T) {
 // recorded but the build, and since no later read of the same files gives
 // another answer it is not tried again.
 func TestPinnedFindings(t *testing.T) {
-	const cart = "\x0a\x01cart"
+	cart := descriptortest.Named("cart")
 	crd := fleet.Source{Kind: fleet.SourceCRD, Name: "shop/edge", Ref: "sha256:bb", Time: testTime()}
 	for _, tt := range []struct {
 		name    string
@@ -159,7 +161,7 @@ func (f *imagesFake) Fetch(_ context.Context, image string) ([]byte, error) {
 // like any failure of the online check that one is tried again. A preview
 // without the online check fetches nothing.
 func TestPinnedImages(t *testing.T) {
-	images := &imagesFake{data: "\x0a\x01cart"}
+	images := &imagesFake{data: descriptortest.Named("cart")}
 	named := "ghcr.example/acme/cart@" + strings.SplitN(pinnedImage, "@", 2)[1]
 	r := newRig(t, func(_ *rig, o *Options) {
 		o.PinnedImages = images
@@ -202,7 +204,7 @@ func TestPinnedImages(t *testing.T) {
 // another.
 func TestPushPinnedFiles(t *testing.T) {
 	r := newRig(t)
-	const cart = "\x0a\x01cart"
+	cart := descriptortest.Named("cart")
 	files := shop(map[string]string{"grpc.yaml": pinning("cart", pinOf("pb/cart.pb", cart)), "pb/cart.pb": cart})
 	want := r.digest(t, files)
 	b, err := r.Push(t.Context(), prod(), pushed(t, files), want)

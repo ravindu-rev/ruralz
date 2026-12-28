@@ -71,11 +71,12 @@ const (
 )
 
 // Protocols of a session, in catalog.SessionProtocols() order: sse,
-// websocket. A request counts under one of them or under its connection's
+// websocket, grpc. A request counts under one of them or under its connection's
 // protocol, so their indexes follow those.
 const (
 	ProtoSSE = iota + NumProtocols
 	ProtoWebSocket
+	ProtoGRPC
 	NumRequestProtocols
 	// NumSessionProtocols is how many protocols sessions have.
 	NumSessionProtocols = NumRequestProtocols - NumProtocols

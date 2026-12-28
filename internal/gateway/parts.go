@@ -31,7 +31,7 @@ func (n *node) exchangeDeps(dec exchange.Decoder) exchange.Deps {
 func (n *node) compileDeps(celc expr.Compiler, engine *composition.Engine, replayer filter.Replayer) compile.Deps {
 	return compile.Deps{
 		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: n.artifacts,
-		PinnedImages: n.artifacts.Pinned(), Secrets: n.res, LookupEnv: n.p.lookupEnv,
+		PinnedImages: n.artifacts.Pinned(), Descriptors: checks.Descriptors, Secrets: n.res, LookupEnv: n.p.lookupEnv,
 		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: n.rt.Meter(), Status: n.rt, Clock: n.clk,
 		Logger: n.rt.Logger(componentCompile), Replayer: replayer, Region: n.s.Region, FIPS: fips140.Enabled(),
 	}

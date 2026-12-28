@@ -133,11 +133,13 @@ func (s *Set) sorted() []*Upstream {
 // attempt loop the plain-upstreams forwarder and the composition engine
 // call.
 type Upstream struct {
-	set     *Set
-	rt      *runtime
-	name    string
-	scheme  string
-	ws      *webSocket
+	set    *Set
+	rt     *runtime
+	name   string
+	scheme string
+	ws     *webSocket
+	// grpc is set for protocol grpc.
+	grpc    bool
 	alg     balance.Algorithm
 	res     resilience.Config
 	passive health.PassivePolicy

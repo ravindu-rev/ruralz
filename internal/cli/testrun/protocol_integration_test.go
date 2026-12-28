@@ -146,7 +146,6 @@ func TestBundleRunProtocols(t *testing.T) {
 		},
 		{
 			name:  "grpc",
-			skip:  "ruralzd forwards no gRPC call yet",
 			needs: []milestone.Item{{Milestone: 3, Track: milestone.GRPCGraphQL}},
 			resources: routeTo("cart", "grpc", address(serveShop(t, nil, answerShop)), ", grpc: {descriptors: {file: pb/shop.pb, digest: \""+revision.Sum([]byte(shop)).String()+"\"}}",
 				"{grpc: {service: shop.cart.v1.CartService}}", ""),

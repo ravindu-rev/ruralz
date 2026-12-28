@@ -299,6 +299,89 @@ func TestCallStream(t *testing.T) {
 	})
 }
 
+// TestCallStreamEarly checks a stream that a Server opens before the leg of its
+// call runs: its messages pass the Route's onChunk Policies, and those of the
+// Upstream as well once an attempt joined it. They are the body of the request
+// from then on, which no Policy replaces. Without a subscriber there is no
+// stream, unless the protocol wants its messages held all the same.
+func TestCallStreamEarly(t *testing.T) {
+	named := func(name string) *snapshot.Policy {
+		p := onChunk(func(c filter.Chunk) filter.Result {
+			_ = c.Replace(append(slices.Clone(c.Data()), name...))
+			return filter.Next()
+		})
+		p.Name = name
+		return p
+	}
+	for _, tt := range []struct {
+		name string
+		// route and up say who has an onChunk Policy, and always what the Server
+		// asks for.
+		route, up, always bool
+		// first and joined are what a client's message leaves as before and after
+		// the attempt joined, "" when there is no stream.
+		first, joined string
+	}{
+		{"nobody", false, false, false, "", ""},
+		{"nobody, held all the same", false, false, true, "m", "m"},
+		{"the Route", true, false, false, "mr", "mr"},
+		{"the Upstream", false, true, false, "m", "mu"},
+		{"both", true, true, true, "mr", "mru"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			k := newKit(t)
+			var set error
+			body := handlertest.Policy("body", phase.ClassTransform, v1alpha1.PolicyTypeTransformRequest, filterFunc(func(ctx context.Context, _ phase.Phase, x filter.Exchange) filter.Result {
+				set = x.Message().SetBody(ctx, []byte("other"))
+				return filter.Next()
+			}), phase.OnUpstreamRequest)
+			rt := callRoute(func(ctx context.Context, c snapshot.Call) {
+				st, err := c.Stream(snapshot.StreamConfig{Always: tt.always, Early: true})
+				if err != nil || (st != nil) != (tt.first != "") {
+					t.Errorf("Stream = %v, %v", st, err)
+				}
+				l := c.Outbound().Hooks.BeginLeg(ctx, "up", "")
+				defer l.End(ctx)
+				leg := filter.Leg{Upstream: "up", Attempt: 1, Request: httptest.NewRequestWithContext(ctx, http.MethodPost, "http://up/", nil)}
+				if st != nil {
+					defer st.Close()
+					passes := func(want string) {
+						if b, err := st.Half(stream.ToUpstream).Run(ctx, stream.Piece{Data: []byte("m")}); err != nil || string(b) != want {
+							t.Errorf("a message leaves as %q, %v, want %q", b, err, want)
+						}
+						st.Half(stream.ToUpstream).Done()
+					}
+					passes(tt.first)
+					l.OnUpstreamRequest(ctx, &leg)
+					l.Join(&leg, nil)
+					passes(tt.joined)
+				} else {
+					l.OnUpstreamRequest(ctx, &leg)
+				}
+				if errors.Is(set, filter.ErrNotAvailable) != (st != nil) {
+					t.Errorf("a Policy that sets the body of the leg: %v", set)
+				}
+				c.Refuse(ctx, &filter.Response{Status: http.StatusOK})
+				c.Answer(ctx)
+			})
+			rt.Legs = map[string][]*snapshot.Policy{"up": {body}}
+			if tt.route {
+				rt.Policies = append(rt.Policies, named("r"))
+			}
+			if tt.up {
+				p := named("u")
+				p.Scope = phase.ScopeUpstream
+				rt.Legs["up"] = append(rt.Legs["up"], p)
+			}
+			k.publish(handlertest.Spec{Routes: []handlertest.Route{rt}})
+			res := k.do(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("body")))
+			if res.Code != http.StatusOK || k.budget.Used() != 0 {
+				t.Errorf("status %d with %d bytes held at the end, want 200 and none", res.Code, k.budget.Used())
+			}
+		})
+	}
+}
+
 // TestCallOperation checks the units of the operations a session carries: each
 // takes one of the Node's, a long-lived one a place in the share too, both given
 // back once, and nothing kept by a refusal.

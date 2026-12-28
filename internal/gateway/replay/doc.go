@@ -17,6 +17,10 @@
 // in-flight ceiling, no published snapshot, or a snapshot the ending
 // protocol already ended is filter.ErrNotAvailable.
 //
+// A saved request has no body. On a Route whose Server frames its calls itself
+// (snapshot.Replayable) that Server finds the message in it, which a Connect GET
+// has in its query, and the leg sends that.
+//
 // The replay runs on a synthetic exchange: CEL request is the saved
 // request, route the named Route, source empty, consumer and auth null. On
 // a Route with upstreams it runs one leg to the named Upstream through the

@@ -44,7 +44,7 @@ func (c *runCommand) runBundle(ctx context.Context, sio command.IO, files []*cas
 		return command.NoResultf("build the configuration pipeline: %w", err)
 	}
 	p, err := pipeline.New(pipeline.Options{
-		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: cc, Workers: runtime.GOMAXPROCS(0), Now: lo.Clock.Now,
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: cc, Workers: runtime.GOMAXPROCS(0), Now: lo.Clock.Now,
 		Serving: c.opts.Serving,
 	})
 	if err != nil {

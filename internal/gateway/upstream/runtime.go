@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
@@ -424,9 +425,10 @@ func setGauge(g emit.Gauge, on bool) {
 	g.Set(0)
 }
 
-// probe is the runtime's health.ProbeFunc: GET path to the Endpoint on its
-// pool for the active TLS setting (the Upstream's TLS settings, the egress
-// guard), taking no bulkhead slot. The Prober judges the status.
+// probe is the runtime's health.ProbeFunc: GET path to the Endpoint, or a health
+// check of the service to that of a grpc Upstream, on its pool for the active TLS
+// setting (the Upstream's TLS settings, the egress guard), taking no bulkhead
+// slot. The Prober judges the status.
 func (rt *runtime) probe(ctx context.Context, p health.Probe) (int, error) {
 	t := rt.target.Load()
 	st, ok := rt.lookup(p.Endpoint)
@@ -435,13 +437,14 @@ func (rt *runtime) probe(ctx context.Context, p health.Probe) (int, error) {
 	}
 	pl := rt.poolFor(st, t.tls)
 	defer pl.done()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.scheme+"://"+st.net.Load().authority+p.Path, http.NoBody)
-	if err != nil {
-		return 0, fmt.Errorf("upstream: probe request: %w", err)
-	}
 	// GotConn runs on this goroutine, during RoundTrip; a transport retry on
 	// another connection moves the count.
 	var conn *trackedConn
+	defer func() {
+		if conn != nil {
+			conn.end()
+		}
+	}()
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
 		c := trackedOf(info.Conn)
 		if c == nil || !c.begin() {
@@ -452,11 +455,18 @@ func (rt *runtime) probe(ctx context.Context, p health.Probe) (int, error) {
 		}
 		conn = c
 	}}
-	req = req.WithContext(httptrace.WithClientTrace(ctx, trace))
-	resp, err := pl.tr.RoundTrip(req)
-	if conn != nil {
-		defer conn.end()
+	ctx = httptrace.WithClientTrace(ctx, trace)
+	if gp, ok := pl.tr.(*transport.Pool); ok {
+		if err := gp.Check(ctx, st.net.Load().authority, p.Service); err != nil {
+			return 0, fmt.Errorf("upstream: probe: %w", err)
+		}
+		return http.StatusOK, nil
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.scheme+"://"+st.net.Load().authority+p.Path, http.NoBody)
+	if err != nil {
+		return 0, fmt.Errorf("upstream: probe request: %w", err)
+	}
+	resp, err := pl.tr.RoundTrip(req)
 	if err != nil {
 		return 0, fmt.Errorf("upstream: probe: %w", err)
 	}

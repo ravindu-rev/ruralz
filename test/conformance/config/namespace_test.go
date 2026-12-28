@@ -360,9 +360,11 @@ func outOfNamespace() map[string]unreachable {
 		"RZ-CFG-025-deprecated-field":       noKind,
 		"RZ-CFG-027-pinned-file":            noPinned,
 		"RZ-CFG-030-overlay-api-version":    noOverlay,
+		"RZ-CFG-061-missing-import":         noPinned,
 		"RZ-CFG-063-descriptors-directory":  noPinned,
 		"RZ-CFG-063-overlay-documents":      noOverlay,
 		"RZ-CFG-063-supergraph-missing":     noPinned,
+		"RZ-CFG-064-described-stream":       noPinned,
 	}
 }
 

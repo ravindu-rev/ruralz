@@ -41,6 +41,14 @@
 // last one. Streams run on every pairing as above, the ends the Node gives
 // them on every client protocol.
 //
+// gRPC calls: docs/architecture/07-multi-protocol.md "gRPC" and the gRPC column of
+// "Termination per protocol", in gRPC, both forms of gRPC-Web and Connect, which the
+// suite writes and reads itself, on every client protocol that carries them, and with
+// the clients of grpc-go and connect-go. The Upstreams are servers of
+// internal/testkit/mockgrpc behind Routes with descriptors and without. The time of a
+// call, the share of the in-flight units, a Drain, Hot Reloads and health checks have
+// a Node each.
+//
 // Agent traffic: docs/architecture/06-ai-llm-gateway.md "MCP and A2A stance"
 // and "MCP Server", on the example Bundles those sections show and on one of the
 // suite's own, with internal/testkit/mcpclient as the MCP client and with
@@ -70,7 +78,7 @@
 // to anything but a pass are named with the reason
 // (docs/engineering/03-testing-and-quality-strategy.md "Autobahn cases").
 //
-// Phase mapping: the HTTP, SSE and WebSocket columns of
+// Phase mapping: the HTTP, SSE, WebSocket and gRPC columns of
 // docs/architecture/07-multi-protocol.md "Filter Chain applicability per
 // protocol", read from the ruralz.filter spans an OTLP sink receives and the
 // access record onLog writes.
@@ -175,11 +183,15 @@ func needsTestClock(t testing.TB) {
 	}
 }
 
-// newTopology returns the process harness of t over the Node under test.
-func newTopology(t testing.TB) *topology.Topology {
+// newTopology returns the process harness of t over the Node under test, whose
+// Bundles pin the files of pins, if any.
+func newTopology(t testing.TB, pins ...pinned) *topology.Topology {
 	t.Helper()
-	return topology.New(t, topology.Config{Binary: node.Ruralzd, TestClock: node.TestClock, Digest: revisionDigest(t)})
+	return topology.New(t, topology.Config{Binary: node.Ruralzd, TestClock: node.TestClock, Digest: revisionDigest(t, pins...)})
 }
+
+// pinned are files that a Bundle pins by digest, by the paths of their pins.
+type pinned map[string][]byte
 
 // pipelineEpoch is the fixed clock of the digest pipeline's yield timers,
 // which never decide a digest.
@@ -194,9 +206,9 @@ func served() milestone.Serving {
 }
 
 // revisionDigest returns the topology's digest function: the Revision
-// digest the configuration pipeline computes for a one-file Bundle, as a
-// file-mode Node loads it without ${VAR} values.
-func revisionDigest(t testing.TB) func([]byte) (string, error) {
+// digest the configuration pipeline computes for a one-file Bundle beside the
+// files of pins, as a file-mode Node loads it without ${VAR} values.
+func revisionDigest(t testing.TB, pins ...pinned) func([]byte) (string, error) {
 	t.Helper()
 	celc, err := cel.New()
 	if err != nil {
@@ -204,15 +216,21 @@ func revisionDigest(t testing.TB) func([]byte) (string, error) {
 	}
 	serving := served()
 	p, err := pipeline.New(pipeline.Options{
-		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc,
-		Serving: &serving, Now: pipelineEpoch,
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(),
+		GRPCMethods: checks.GRPCMethods(), CEL: celc, Serving: &serving, Now: pipelineEpoch,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return func(rendered []byte) (string, error) {
+		files := fstest.MapFS{"ruralz.yaml": &fstest.MapFile{Data: rendered}}
+		for _, pin := range pins {
+			for path, data := range pin {
+				files[path] = &fstest.MapFile{Data: data}
+			}
+		}
 		res, err := p.Run(context.Background(), pipeline.Request{
-			Source:    loader.Source{FS: fstest.MapFS{"ruralz.yaml": &fstest.MapFile{Data: rendered}}, Path: "ruralz.yaml"},
+			Source:    loader.Source{FS: files, Path: "ruralz.yaml"},
 			Variables: subst.Map{},
 		})
 		if err != nil {

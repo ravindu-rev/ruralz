@@ -21,7 +21,11 @@
 //     bytes arrive and reserve the increments covering each new capacity
 //     before allocating it.
 //   - Request implements snapshot.RequestBody over the gate or the client
-//     stream.
+//     stream. A gate may hold one message of a call, whose readers hand it over
+//     whole (NewMessage, Framed).
+//   - Build has a conversion write what it makes of a body within a limit, and
+//     charges the room for it first; Made implements snapshot.RequestBody over such
+//     a body.
 //
 // Whoever builds something from a body reserves the memory first, at the size
 // that the allocator gives it, copies that live only while it is built

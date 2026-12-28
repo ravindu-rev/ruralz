@@ -371,7 +371,7 @@ func NewPipeline(o Options) (*pipeline.Pipeline, error) {
 	return pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), PolicyArtifacts: o.artifacts,
 		PluginArtifacts: o.plugins, Plugins: pluginhost.Checker{Clock: o.timer()}, CEL: c,
-		Pinned: checks.Pinned(), PinnedImages: o.images, Serving: o.Serving,
+		Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), PinnedImages: o.images, Serving: o.Serving,
 		Workers: runtime.GOMAXPROCS(0), Now: o.timer().Now,
 	})
 }

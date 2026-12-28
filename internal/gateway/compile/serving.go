@@ -4,15 +4,22 @@
 package compile
 
 import (
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
+	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -81,9 +88,17 @@ func timeoutsOf(rt *v1alpha1.Route, p v1alpha1.UpstreamProtocol) (timeout, strea
 func (b *build) servingOf(rt *v1alpha1.Route, res *hub.Resource, p v1alpha1.UpstreamProtocol) (serving, *refusal) {
 	switch p {
 	case v1alpha1.UpstreamProtocolHTTP:
+		if r := b.httpUnserved(rt, res); r != nil {
+			return serving{}, r
+		}
 		return b.httpServing(rt, res)
 	case v1alpha1.UpstreamProtocolWebSocket:
 		return b.webSocketServing(rt, res)
+	case v1alpha1.UpstreamProtocolGRPC:
+		if r := b.grpcUnserved(rt, res); r != nil {
+			return serving{}, r
+		}
+		return b.grpcServing(rt, res)
 	default:
 		return serving{}, nil
 	}
@@ -170,4 +185,82 @@ func (b *build) httpServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *re
 		return serving{}, r
 	}
 	return serving{forward: f}, nil
+}
+
+// httpUnserved returns the refusal of what the release does not serve on a Route
+// to http Upstreams: gRPC calls, which would have to become HTTP requests, and a
+// mirror that is a grpc Upstream, for which a request would have to become a call.
+func (b *build) httpUnserved(rt *v1alpha1.Route, res *hub.Resource) *refusal {
+	if rt.Spec.Match.GRPC != nil {
+		return unserved(res, specPath("match", "grpc"), "gRPC calls go to grpc Upstreams only in this release")
+	}
+	for _, m := range rt.Spec.Mirrors {
+		if u, ok := b.b.Upstream(m.Upstream); ok && u.Spec.Protocol == v1alpha1.UpstreamProtocolGRPC {
+			return unserved(res, specPath("mirrors").Append(diag.Keyed("upstream", m.Upstream)),
+				"Upstream "+m.Upstream+" has protocol grpc, and this release mirrors to http Upstreams only")
+		}
+	}
+	return nil
+}
+
+// grpcUnserved returns the refusal of what the release does not serve on a Route
+// to grpc Upstreams: HTTP requests, which would have to become calls, and mirrors.
+func (b *build) grpcUnserved(rt *v1alpha1.Route, res *hub.Resource) *refusal {
+	switch {
+	case rt.Spec.Match.GRPC == nil:
+		return unserved(res, specPath("upstreams"), "grpc Upstreams take the calls of match.grpc only in this release")
+	case len(rt.Spec.Mirrors) > 0:
+		return unserved(res, specPath("mirrors"), "this release mirrors no gRPC calls")
+	default:
+		return nil
+	}
+}
+
+// unserved returns the RZ-CFG-040 of resource res at path.
+func unserved(res *hub.Resource, path diag.Path, message string) *refusal {
+	return &refusal{res: res, path: path, err: errcode.Errorf(registry.CodeUnserved, "%s", message)}
+}
+
+// grpcServing returns the serving of a match.grpc Route to grpc Upstreams: the
+// Server of its calls, which knows their methods by the descriptors that the
+// Upstreams pin (docs/architecture/07-multi-protocol.md "Method types, retries and
+// balancing").
+func (b *build) grpcServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
+	name, ups := rt.Metadata.Name, rt.Spec.Upstreams
+	f, err := forward.New(name, ups, b.set, b.c.d.Rand)
+	if err != nil {
+		return serving{}, &refusal{res: res, path: specPath("upstreams"), err: err}
+	}
+	sets := make([]*descriptor.Set, len(ups))
+	for i := range ups {
+		sets[i] = b.descriptorsOf(ups[i].Name)
+	}
+	m := rt.Spec.Match.GRPC
+	return serving{calls: b.c.grpc.Server(grpc.Config{
+		Forward: f, Service: m.Service, Method: m.Method, Sets: sets,
+		Whole: b.wholeMessages(res, b.v.Chains[name]), Limits: b.limits,
+	})}, nil
+}
+
+// descriptorsOf returns the descriptor set that the Upstream name pins, nil for one
+// without.
+func (b *build) descriptorsOf(name string) *descriptor.Set {
+	u, ok := b.b.Upstream(name)
+	if !ok || u.Spec.GRPC == nil || u.Spec.GRPC.Descriptors == nil || b.c.d.Descriptors == nil {
+		return nil
+	}
+	set, _ := b.c.d.Descriptors(b.b, u.Spec.GRPC.Descriptors)
+	return set
+}
+
+// wholeMessages reports whether a Policy or a CEL field reads or writes the
+// messages of a match.grpc Route, resource res with chain ch, whole: what
+// validation wants descriptors for that prove every matched method unary
+// (docs/architecture/07-multi-protocol.md "Validation rules").
+func (b *build) wholeMessages(res *hub.Resource, ch *hub.Chain) bool {
+	n := b.bodyNeeds(ch, false)
+	if n.RequestGate || n.ResponseGate || n.ResponseTee || b.strictJSON(res, ch, v1alpha1.UpstreamProtocolGRPC) {
+		return true
+	}
+	return ch != nil && slices.ContainsFunc(ch.Legs, func(l hub.Leg) bool { return len(l.Phases[phase.OnUpstreamResponseBody]) > 0 })
 }

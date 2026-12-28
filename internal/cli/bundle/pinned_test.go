@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/control/sourcetree"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
@@ -37,10 +38,9 @@ import (
 // The contents of the pinned files of the test Bundles. A descriptor set is
 // binary, so a push sends it in base64, and a trusted document is named by
 // its SHA-256.
-const (
-	cartPB      = "\x0a\xff\xfe cart"
-	trustedJSON = `{"96b7aa2709236287ebc62615f62cc1c8bc6f7a5c76efe325d2c935a604f35f2a":"{ shop }"}`
-)
+var cartPB = descriptortest.Named("cart")
+
+const trustedJSON = `{"96b7aa2709236287ebc62615f62cc1c8bc6f7a5c76efe325d2c935a604f35f2a":"{ shop }"}`
 
 // pinOf returns the pin of the file at path that holds content.
 func pinOf(path, content string) string {
@@ -164,7 +164,7 @@ func contents(files []sourcetree.File) map[string]string {
 // Environment that sets it, and one that only another overlay pins may be
 // missing. lastPush renders what was sent as Ruralz Control does.
 func TestPushControlPinnedFiles(t *testing.T) {
-	const prodPB, stagingPB = "\x0a prod", "\x0a staging"
+	prodPB, stagingPB := descriptortest.Named("prod"), descriptortest.Named("staging")
 	files := pinningBundle()
 	files["overlays/prod/cart.yaml"] = repin(pinOf("pb/prod.pb", prodPB))
 	files["overlays/staging/cart.yaml"] = repin(pinOf("pb/staging.pb", stagingPB))
@@ -229,7 +229,7 @@ func repinDocs(name, pin string) string {
 // that digest in the pin, the next push would send it. The secrets of the
 // test all hold the word canary.
 func TestPushControlSendsOnlyPinnedContent(t *testing.T) {
-	const prodPB, sharedPB = "\x0a prod", "\x0a shared"
+	prodPB, sharedPB := descriptortest.Named("prod"), descriptortest.Named("shared")
 	const lfs = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n"
 	secrets := map[string]string{".env": "TOKEN=canary\n", ".git/config": "[remote \"origin\"]\n\turl = https://canary@git.example\n", "tls/key.pem": "canary"}
 	digest := func(content string) string { return revision.Sum([]byte(content)).String() }
@@ -467,7 +467,7 @@ func TestPushControlPinnedInvalid(t *testing.T) {
 // that passes it is a finding at a pin that names it. One that meets no pin
 // is not sent and takes nothing of the limit.
 func TestPushControlPinnedLimit(t *testing.T) {
-	big := strings.Repeat("x", 3000)
+	big := descriptortest.Named(strings.Repeat("x", 3000))
 	envs := envFile(t)
 	overlays := simpleBundle()
 	overlays["overlays/qa/cart.yaml"] = grpcDoc("cart", pinOf("pb/a.pb", big))
@@ -625,16 +625,16 @@ func (f *ociFixture) layersOf(t *testing.T, manifest string) []string {
 // a Node pulls them with the Revision, and a diff side reads them there.
 func TestPushPinnedLayers(t *testing.T) {
 	f := newOCIFixture(t, ociregistry.Options{})
-	files := pinningBundle()
-	files["more.yaml"] = docs(grpcDoc("same", pinOf("pb/cart.pb", cartPB)), grpcDoc("copy", pinOf("a/copy.pb", cartPB)), grpcDoc("empty", pinOf("pb/empty.pb", "")))
-	files["a/copy.pb"], files["pb/empty.pb"] = cartPB, ""
+	files, stockPB := pinningBundle(), descriptortest.Named("stock")
+	files["more.yaml"] = docs(grpcDoc("same", pinOf("pb/cart.pb", cartPB)), grpcDoc("copy", pinOf("a/copy.pb", cartPB)), grpcDoc("stock", pinOf("pb/stock.pb", stockPB)))
+	files["a/copy.pb"], files["pb/stock.pb"] = cartPB, stockPB
 	dir := writeBundle(t, files)
 	rev := build(t, dir, f.envs, "prod")
 	manifest := f.push(t, dir, "prod", "prod")
 	want := []string{
 		"application/vnd.ruralz.pinned.v1 " + revision.Sum([]byte(cartPB)).String() + " a/copy.pb",
 		"application/vnd.ruralz.pinned.v1 " + revision.Sum([]byte(trustedJSON)).String() + " graphql/docs.json",
-		"application/vnd.ruralz.pinned.v1 " + revision.Sum(nil).String() + " pb/empty.pb",
+		"application/vnd.ruralz.pinned.v1 " + revision.Sum([]byte(stockPB)).String() + " pb/stock.pb",
 	}
 	slices.Sort(want)
 	want = append([]string{"application/vnd.ruralz.canonical.v1+json " + rev.Digest.String()}, want...)
@@ -646,7 +646,7 @@ func TestPushPinnedLayers(t *testing.T) {
 	for _, file := range p.Files {
 		held[file.Path] = string(file.Data)
 	}
-	if p.Revision != rev.Digest || !maps.Equal(held, map[string]string{"a/copy.pb": cartPB, "graphql/docs.json": trustedJSON, "pb/empty.pb": ""}) {
+	if p.Revision != rev.Digest || !maps.Equal(held, map[string]string{"a/copy.pb": cartPB, "graphql/docs.json": trustedJSON, "pb/stock.pb": stockPB}) {
 		t.Errorf("a Node pulls Revision %s with the files %q", p.Revision, held)
 	}
 
@@ -659,16 +659,16 @@ func TestPushPinnedLayers(t *testing.T) {
 	if r.stderr != "" {
 		t.Errorf("diff printed %q", r.stderr)
 	}
-	changed := maps.Clone(files)
-	changed["pins.yaml"] = docs(grpcDoc("cart", pinOf("pb/cart.pb", "another cart")), trustedDoc("trusted", pinOf("graphql/docs.json", trustedJSON)))
-	changed["more.yaml"], changed["pb/cart.pb"] = "", "another cart"
+	changed, another := maps.Clone(files), descriptortest.Named("another cart")
+	changed["pins.yaml"] = docs(grpcDoc("cart", pinOf("pb/cart.pb", another)), trustedDoc("trusted", pinOf("graphql/docs.json", trustedJSON)))
+	changed["more.yaml"], changed["pb/cart.pb"] = "", another
 	other := f.push(t, writeBundle(t, changed), "prod", "other")
 	r = diff(side(manifest), side(other))
 	r.wantCode(t, "diff of two Revisions", command.ExitNegative)
-	if missing := containsAll(r.stdout, "~ Upstream/cart ", revision.Sum([]byte("another cart")).String()); len(missing) > 0 {
+	if missing := containsAll(r.stdout, "~ Upstream/cart ", revision.Sum([]byte(another)).String()); len(missing) > 0 {
 		t.Errorf("the diff lacks %q:\n%s", missing, r.stdout)
 	}
-	f.reg.Tamper(revision.Sum([]byte("another cart")).String(), []byte("another carp"))
+	f.reg.Tamper(revision.Sum([]byte(another)).String(), []byte(descriptortest.Named("another carp")))
 	r = diff(side(other), dir)
 	if r.code != command.ExitNoResult || !strings.Contains(r.stderr, "from: "+side(other)+" error RZ-CFG-027: ") {
 		t.Errorf("diff of a Revision with a layer of other bytes = exit %d, %q", r.code, r.stderr)
@@ -687,7 +687,8 @@ func TestPushPinnedLayers(t *testing.T) {
 // uploaded.
 func TestPublishOnlyPinnedContent(t *testing.T) {
 	f := newOCIFixture(t, ociregistry.Options{})
-	const secret, stagingPB = "TOKEN=canary\n", "\x0a staging"
+	const secret = "TOKEN=canary\n"
+	stagingPB := descriptortest.Named("staging")
 	files := pinningBundle()
 	files[".env"], files["pb/staging.pb"] = secret, stagingPB
 	files["overlays/staging/cart.yaml"] = repin(pinOf("pb/staging.pb", stagingPB))
@@ -784,8 +785,9 @@ func TestPinnedImagesOnline(t *testing.T) {
 func TestConvertPinnedFiles(t *testing.T) {
 	envs := envFile(t)
 	files := pinningBundle()
-	files["overlays/prod/cart.yaml"] = repin(pinOf("pb/prod.pb", "prod"))
-	files["pb/prod.pb"] = "prod"
+	prodPB := descriptortest.Named("prod")
+	files["overlays/prod/cart.yaml"] = repin(pinOf("pb/prod.pb", prodPB))
+	files["pb/prod.pb"] = prodPB
 	dir := writeBundle(t, files)
 	oneFile := writeFile(t, "all.yaml", docs(gatewayDoc, grpcDoc("cart", pinOf("pb/cart.pb", cartPB))))
 	writeFiles(t, filepath.Dir(oneFile), map[string]string{"pb/cart.pb": cartPB})
@@ -823,9 +825,9 @@ func TestConvertPinnedFiles(t *testing.T) {
 func TestDiffPinnedSides(t *testing.T) {
 	dir, envs := writeBundle(t, pinningBundle()), envFile(t)
 	rev := build(t, dir, envs, "prod")
-	changed := pinningBundle()
-	changed["pins.yaml"] = docs(grpcDoc("cart", pinOf("pb/cart.pb", "another cart")), trustedDoc("trusted", pinOf("graphql/docs.json", trustedJSON)))
-	changed["pb/cart.pb"] = "another cart"
+	changed, another := pinningBundle(), descriptortest.Named("another cart")
+	changed["pins.yaml"] = docs(grpcDoc("cart", pinOf("pb/cart.pb", another)), trustedDoc("trusted", pinOf("graphql/docs.json", trustedJSON)))
+	changed["pb/cart.pb"] = another
 	other := writeBundle(t, changed)
 	c := control(t, revisions(recorded{rev: rev, environments: []string{"prod"}}))
 	dump := writeFile(t, "dump.json", string(dumpOf(t, rev, revision.Digest{})))
@@ -838,7 +840,7 @@ func TestDiffPinnedSides(t *testing.T) {
 			t.Errorf("%s against its Bundle: diff = exit %d, %q%s", name, r.code, r.stderr, r.stdout)
 		}
 		r := run(t, append(args, other)...)
-		if missing := containsAll(r.stdout, "~ Upstream/cart ", revision.Sum([]byte("another cart")).String()); r.code != command.ExitNegative || len(missing) > 0 {
+		if missing := containsAll(r.stdout, "~ Upstream/cart ", revision.Sum([]byte(another)).String()); r.code != command.ExitNegative || len(missing) > 0 {
 			t.Errorf("%s against another pin: diff = exit %d, %q, lacks %q:\n%s", name, r.code, r.stderr, missing, r.stdout)
 		}
 	}

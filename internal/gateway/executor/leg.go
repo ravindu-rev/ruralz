@@ -54,11 +54,12 @@ type legRun struct {
 	cursor
 	run   *Run
 	chain *snapshot.LegChain
-	// kept is set once Keep kept the leg for its stream: last is then its
-	// final attempt, and the onChunk spans start under attempt.
-	kept    bool
-	last    filter.Leg
-	attempt emit.Span
+	// kept is set once Keep kept the leg for its stream, and joined once an
+	// attempt joined one that was open before: last is then its final attempt, or
+	// the one that joined, and the onChunk spans start under attempt.
+	kept, joined bool
+	last         filter.Leg
+	attempt      emit.Span
 }
 
 var _ snapshot.LegRun = (*legRun)(nil)
@@ -175,9 +176,34 @@ func (l *legRun) Keep(leg *filter.Leg, attempt emit.Span) bool {
 	if len(l.chain.Phases[phase.OnChunk]) == 0 {
 		return false
 	}
-	l.kept, l.last, l.attempt = true, *leg, attempt
-	l.rs.SetLeg(&l.last)
+	mu := &l.run.chunkMu
+	mu.Lock()
+	defer mu.Unlock()
+	l.kept = true
+	l.remain(leg, attempt)
 	return true
+}
+
+// Join has the messages of the stream that EarlyChunks opened pass the leg's
+// onChunk Policies from now on, which see leg, the attempt that is about to send
+// them, and whose spans start under attempt.
+func (l *legRun) Join(leg *filter.Leg, attempt emit.Span) {
+	mu := &l.run.chunkMu
+	mu.Lock()
+	defer mu.Unlock()
+	s := l.run.early
+	if s == nil || len(l.chain.Phases[phase.OnChunk]) == 0 {
+		return
+	}
+	l.joined = true
+	l.remain(leg, attempt)
+	s.join(l)
+}
+
+// remain makes a copy of leg the attempt that the leg's onChunk Policies see.
+func (l *legRun) remain(leg *filter.Leg, attempt emit.Span) {
+	l.last, l.attempt = *leg, attempt
+	l.rs.SetLeg(&l.last)
 }
 
 // End finishes the leg: Finish on every leg Policy that ran and implements
@@ -190,17 +216,21 @@ func (l *legRun) End(ctx context.Context) {
 	if l.rs == nil {
 		return
 	}
-	if l.kept {
+	if l.kept || l.joined {
 		mu := &l.run.chunkMu
 		mu.Lock()
 		defer mu.Unlock()
+	}
+	if l.joined {
+		l.run.early.leave()
+		l.run.early.over = true
 	}
 	slices.SortStableFunc(l.ran, requestOrder)
 	l.finishRan(ctx, l.ran, false)
 	l.rs.Release()
 	e := l.e
 	l.reset()
-	l.run, l.chain, l.kept, l.last, l.attempt = nil, nil, false, filter.Leg{}, nil
+	l.run, l.chain, l.kept, l.joined, l.last, l.attempt = nil, nil, false, false, filter.Leg{}, nil
 	e.legs.Put(l)
 }
 
@@ -236,6 +266,9 @@ func (noLeg) OnUpstreamResponseBody(context.Context, *filter.Leg) *filter.Respon
 
 // Keep keeps nothing: no Policy subscribes to onChunk.
 func (noLeg) Keep(*filter.Leg, emit.Span) bool { return false }
+
+// Join adds nothing: no Policy subscribes to onChunk.
+func (noLeg) Join(*filter.Leg, emit.Span) {}
 
 // End does nothing.
 func (noLeg) End(context.Context) {}

@@ -6,15 +6,19 @@ package handler
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -30,6 +34,10 @@ import (
 func (st *state) serveCall(ctx context.Context, srv snapshot.Server) {
 	st.callIO = newCallIO(st)
 	srv.Serve(ctx, &st.call)
+	// Nobody asks the Server for anything any more, and what the records of the
+	// request say of its header section is what the client sent.
+	st.leaveRegistry()
+	st.x.Uncover()
 	switch {
 	case st.abort:
 	case st.committed:
@@ -88,6 +96,79 @@ func (c *call) GateBody(ctx context.Context, b []byte) *filter.Response {
 	return c.st.nodeResponse(code)
 }
 
+// Unary implements snapshot.Call.
+func (c *call) Unary(f snapshot.Forms) {
+	c.st.unary = true
+	c.st.x.SetForms(f)
+}
+
+// GateMessage implements snapshot.Call.
+func (c *call) GateMessage(ctx context.Context, m *snapshot.Message) (*filter.Response, bool) {
+	c.Unary(m.Forms)
+	st := c.st
+	err := st.x.GateMessage(ctx, m)
+	if err == nil {
+		return nil, true
+	}
+	code := requestCode(err)
+	if code == "" {
+		code = st.cutShort()
+	}
+	if code == "" {
+		st.abort = true
+		return nil, false
+	}
+	refused := st.nodeResponse(code)
+	refused.Detail = detailOf(err)
+	return refused, true
+}
+
+// cutShort returns the code of what ended the time of a request whose message was
+// still being read: the ending protocol or the request's deadline. It is "" when
+// neither did, as when the client left or broke its framing.
+func (st *state) cutShort() string {
+	if c := st.endedCode(); c != "" {
+		return c
+	}
+	if !st.h.clk.Now().Before(st.deadline) {
+		return codeRouteTimeout
+	}
+	return ""
+}
+
+// detailOf returns what err says for the client to read (snapshot.Explained), ""
+// for an error that says nothing for it.
+func detailOf(err error) string {
+	var e snapshot.Explained
+	if errors.As(err, &e) {
+		return e.Detail()
+	}
+	return ""
+}
+
+// Within implements snapshot.Call.
+func (c *call) Within(d time.Duration) {
+	st := c.st
+	if at := st.start.Add(d); at.Before(st.deadline) {
+		st.moveDeadline(d)
+	}
+}
+
+// StopReading implements snapshot.Call. The read of a body that is at its end
+// cannot be in progress, and the deadline would then end the read by which
+// net/http waits for the client of an HTTP/1.1 connection to leave.
+func (c *call) StopReading() {
+	st, b := c.st, &c.st.callIO.r
+	if b.stopped.Swap(true) || b.ended.Load() {
+		return
+	}
+	st.rec.Mu.Lock()
+	defer st.rec.Mu.Unlock()
+	if rc := st.rec.RC; rc != nil && st.rec.Ended == snapshot.EndNone {
+		_ = rc.SetReadDeadline(time.Unix(1, 0))
+	}
+}
+
 // Phase implements snapshot.Call.
 func (c *call) Phase(ctx context.Context, ph phase.Phase) *filter.Response {
 	return c.st.run.Request(ctx, ph)
@@ -119,15 +200,33 @@ func (c *call) Fail(ctx context.Context, err error) (snapshot.Reply, bool) {
 }
 
 // reply runs the response Phases on the client response of kind and returns
-// what they left; false for an aborted request, which gets none. The handler
-// closes the response's stream as it ends the request.
+// what they left; false for an aborted request, which gets none. The reply of a
+// unary call whose client gets its JSON form may not have one any more, now that a
+// Policy changed it, and is refused then. The handler closes the response's
+// stream as it ends the request.
 func (c *call) reply(ctx context.Context, kind executor.ResponseKind) (snapshot.Reply, bool) {
 	st := c.st
 	if st.abort {
 		return snapshot.Reply{}, false
 	}
 	st.run.Response(ctx, kind)
+	if err := st.x.ReadyReply(); err != nil {
+		refused := st.nodeResponse(replyCode(err))
+		refused.Detail = detailOf(err)
+		st.x.SetGenerated(refused)
+	}
 	return st.x.Reply(), true
+}
+
+// replyCode returns the RZ code of a reply that was refused with err.
+func replyCode(err error) string {
+	if code, _ := errcode.CodeOf(err); code != "" {
+		return code
+	}
+	if code := body.Code(err, body.SideResponse); code != "" {
+		return code
+	}
+	return codeUpstreamReset
 }
 
 // Answer implements snapshot.Call.
@@ -194,9 +293,18 @@ func (c *call) LongLived(o snapshot.LongLived) error {
 		window = WriteWindow
 	}
 	st.callIO.guard.start(window)
-	st.going = make(chan string, 1)
+	st.going, st.goAway = make(chan string, 1), o.GoAway
+	st.endsInWords(o.Words)
 	st.enter(o.Stays)
 	return nil
+}
+
+// endsInWords says whether the Server ends a committed stream in its protocol's
+// words also when the ending protocol ended it, which leaves it the time then.
+func (st *state) endsInWords(words bool) {
+	st.rec.Mu.Lock()
+	defer st.rec.Mu.Unlock()
+	st.rec.Words = words
 }
 
 // GoingAway implements snapshot.Call.
@@ -205,6 +313,15 @@ func (c *call) GoingAway() <-chan string { return c.st.going }
 // Stream implements snapshot.Call.
 func (c *call) Stream(o snapshot.StreamConfig) (*stream.Stream, error) {
 	st := c.st
+	if o.Early {
+		chain := st.run.EarlyChunks()
+		if chain == nil && !o.Always {
+			return nil, nil
+		}
+		// The messages of the client are the body from here on.
+		st.x.FixBody()
+		return st.x.OpenStream(chain, o.Codec)
+	}
 	if !o.Always && !st.run.Subscribed(o.Leg) {
 		return nil, nil
 	}
@@ -273,14 +390,26 @@ type callBody struct {
 	t   emit.Excluder
 	clk clock.Clock
 	n   atomic.Int64
+	// ended is set once the content was read to its end, and stopped once nobody
+	// reads on (call.StopReading).
+	ended, stopped atomic.Bool
 }
+
+// errStopped is the error of a read behind call.StopReading.
+var errStopped = errors.New("handler: the request is not read any further")
 
 // Read implements io.Reader.
 func (b *callBody) Read(p []byte) (int, error) {
+	if b.stopped.Load() {
+		return 0, errStopped
+	}
 	b.t.Enter(b.clk.Now())
 	n, err := b.src.Read(p)
 	b.t.Leave(b.clk.Now())
 	b.n.Add(int64(n))
+	if errors.Is(err, io.EOF) {
+		b.ended.Store(true)
+	}
 	return n, err
 }
 

@@ -71,7 +71,7 @@ const (
 	DefaultEndingBound = 6 * time.Second
 	// DefaultWriteSlack is how far ahead the ending protocol sets the write
 	// deadline of an uncommitted request, so the handler can still write
-	// its 503.
+	// its 503, and of a stream that still tells its client that it ended.
 	DefaultWriteSlack = 5 * time.Second
 	// DefaultPollInterval is the fallback pin poll while a retired snapshot
 	// is still pinned; Unpin wakes the retirer at once, so polling only
@@ -94,7 +94,8 @@ type Config struct {
 	// the ending protocol; nil selects clock.Real().
 	Clock clock.Clock
 	// Wall dates the write deadline the ending protocol gives an
-	// uncommitted request, a socket deadline the Go runtime enforces on
+	// uncommitted request or a stream with an end of its own, a socket
+	// deadline the Go runtime enforces on
 	// real time, so it must track wall time in every build: the wiring
 	// passes clock.Real(), also in the controllable-clock ruralzd build,
 	// whose Clock moves only on the harness's commands
@@ -121,8 +122,9 @@ type Config struct {
 	// Plugin; one that does gets its PluginTimeout on top. <= 0 selects
 	// DefaultEndingBound.
 	EndingBound time.Duration
-	// WriteSlack is the write deadline slack of an uncommitted ended
-	// request; <= 0 selects DefaultWriteSlack.
+	// WriteSlack is the write deadline slack of an ended request that is not
+	// committed, or is a stream with an end of its own; <= 0 selects
+	// DefaultWriteSlack.
 	WriteSlack time.Duration
 	// PollInterval is the fallback pin poll; <= 0 selects
 	// DefaultPollInterval.

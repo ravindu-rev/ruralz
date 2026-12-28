@@ -64,8 +64,10 @@ type Run struct {
 	// legMu serializes RequestState.Leg for concurrent legs.
 	legMu sync.Mutex
 	// chunkMu serializes the onChunk calls of the request's streams, and
-	// with them the end of a leg whose Policies they call.
+	// with them the end of a leg whose Policies they call. early is the Chain of
+	// a stream that was open before the leg.
 	chunkMu sync.Mutex
+	early   *chunks
 
 	// Consumptive batching scratch (reused through the pool).
 	members []member
@@ -109,7 +111,7 @@ func (e *Executor) BeginLegs(rs snapshot.RequestState, legs map[string]*snapshot
 func (r *Run) Release() {
 	e := r.e
 	r.reset()
-	r.chain, r.legs, r.store = nil, nil, nil
+	r.chain, r.legs, r.store, r.early = nil, nil, nil, nil
 	r.generated, r.served, r.logged = false, false, false
 	r.noBudget = statestore.RequestBudget{}
 	if e != nil {

@@ -74,11 +74,12 @@ type Half struct {
 	d     Direction
 	count atomic.Int64
 
-	// buf is the buffer Scan and Read read into, lent what Hold reserved,
-	// and charged what the stream's account holds for the direction.
-	buf     []byte
-	lent    int64
-	charged int64
+	// buf is the buffer Scan and Read read into, lent what Hold reserved, work
+	// what Work and Grab did, kept what Keep did, and charged what the stream's
+	// account holds for the direction.
+	buf              []byte
+	lent, work, kept int64
+	charged          int64
 	// off is where the bytes of buf that Scan has not handed out begin, and
 	// err what ended its reads.
 	off int
@@ -138,9 +139,10 @@ func (h *Half) Run(ctx context.Context, p Piece) ([]byte, error) {
 
 // Done ends the chunk Run got last, once its bytes were forwarded: what it
 // took of the stream's bytes is free for the next one, and what it took past
-// the Reservation goes back to the budget.
+// the Reservation goes back to the budget. So whoever reads the direction refers
+// to nothing of the chunk any more, or has Keep hold it.
 func (h *Half) Done() {
-	h.lent = 0
+	h.lent, h.work = 0, 0
 	rest := h.buf[h.off:]
 	switch {
 	case len(rest) == 0 && cap(h.buf) > idleBuffers:
@@ -155,12 +157,17 @@ func (h *Half) Done() {
 		h.chunk.spares = [2][]byte{}
 	}
 	take := h.size()
-	if len(rest) == 0 {
+	if len(rest) == 0 && h.kept == 0 {
 		take = 0
 	}
-	if take < h.charged {
-		h.s.acct.shrink(h.d, take)
-		h.charged = take
+	h.giveBack(take)
+}
+
+// giveBack makes the direction take no more than n bytes.
+func (h *Half) giveBack(n int64) {
+	if n < h.charged {
+		h.s.acct.shrink(h.d, n)
+		h.charged = n
 	}
 }
 
@@ -171,7 +178,56 @@ func (h *Half) Hold(ctx context.Context, n int) error {
 	if int64(n) > h.s.max {
 		return tooLarge(h.s.max)
 	}
-	h.lent = taken(n)
+	return h.Lend(ctx, taken(n))
+}
+
+// Lend reserves n bytes, in the place of those of an earlier call, that the
+// message in hand takes beside its own until Done: another form of it, or the
+// copy that a library of the protocol writes it from. It waits for them as Read
+// does. The cap is for the message, not for what is made of it.
+func (h *Half) Lend(ctx context.Context, n int64) error {
+	h.lent = n
+	return h.charge(ctx)
+}
+
+// Work reserves the n bytes that reading the piece at hand takes beside its own,
+// such as to decode it, until Done: n in all, so a reader that finds out as it
+// goes asks again with what it takes by then, and gives back what it has let go
+// of with a smaller n. It waits for them and fails as Read does. The cap of a
+// chunk is not about them.
+func (h *Half) Work(ctx context.Context, n int64) error {
+	h.work = n
+	return h.reserve(ctx)
+}
+
+// Grab is Work for n bytes more without a wait, and reports whether it has them:
+// for a Codec, which decodes a chunk while its subscribers run and the other
+// direction waits for them.
+func (h *Half) Grab(n int64) bool {
+	take := h.size() + n
+	if take > h.charged {
+		if !h.s.acct.grab(h.d, take) {
+			return false
+		}
+		h.charged = take
+	}
+	h.work += n
+	return true
+}
+
+// Keep reserves the n bytes that whoever reads the direction holds from one piece
+// to the next, n in all, until another call says how much that is or the stream
+// closes. They take the place of what Work reserved, since the piece at hand is
+// read once its reader knows what stays of it. It waits for them and fails as Read
+// does.
+func (h *Half) Keep(ctx context.Context, n int64) error {
+	h.work, h.kept = 0, n
+	return h.reserve(ctx)
+}
+
+// reserve has the account hold what the direction takes, be it more or less.
+func (h *Half) reserve(ctx context.Context) error {
+	h.giveBack(h.size())
 	return h.charge(ctx)
 }
 
@@ -185,16 +241,25 @@ func (h *Half) Hold(ctx context.Context, n int) error {
 // of ctx when that ends first. A message over the cap ends the stream with
 // CodeTooLarge, before any of it is read when its length is declared.
 func (h *Half) Read(ctx context.Context, r io.Reader, size int64) ([]byte, error) {
-	h.buf, h.off = h.buf[:0], 0
+	return h.ReadLent(ctx, r, size, 0)
+}
+
+// ReadLent is Read for a message that takes n bytes more until Done (Lend). With
+// a declared length both are reserved at once, so a stream that waits for the
+// second keeps nothing of the first.
+func (h *Half) ReadLent(ctx context.Context, r io.Reader, size, n int64) ([]byte, error) {
+	h.buf, h.off, h.lent = h.buf[:0], 0, n
 	// The message is handed out whole, so none of buf is left to read.
 	defer func() { h.off = len(h.buf) }()
-	if err := h.charge(ctx); err != nil {
-		return nil, err
-	}
 	if size >= 0 {
 		if err := h.grow(ctx, max(size, 1)); err != nil {
 			return nil, err
 		}
+	}
+	if err := h.charge(ctx); err != nil {
+		return nil, err
+	}
+	if size >= 0 {
 		h.buf = h.buf[:size]
 		if _, err := io.ReadFull(r, h.buf); err != nil {
 			if errors.Is(err, io.EOF) {
@@ -301,12 +366,13 @@ func (h *Half) grow(ctx context.Context, least int64) error {
 	h.chunk.spares = [2][]byte{}
 	least = taken(int(least))
 	most := max(least, taken(int(min(max(2*int64(had), minBuffer), limit))))
-	n, err := h.s.acct.hold(ctx, h.d, h.lent+least, h.lent+most)
+	beside := h.lent + h.work + h.kept
+	n, err := h.s.acct.hold(ctx, h.d, beside+least, beside+most)
 	if err != nil {
 		return waited(err)
 	}
 	h.charged = n
-	size := n - h.lent
+	size := n - beside
 	if taken(int(size)) != size {
 		// The budget has a part of most, which need not be what a buffer takes.
 		size = max(least, size/page*page)
@@ -338,8 +404,10 @@ func (h *Half) charge(ctx context.Context) error {
 	return nil
 }
 
-// size returns what the direction's buffers take.
-func (h *Half) size() int64 { return taken(cap(h.buf)) + h.lent + h.chunk.size() }
+// size returns what the direction's buffers take, and what goes with them.
+func (h *Half) size() int64 {
+	return taken(cap(h.buf)) + h.lent + h.work + h.kept + h.chunk.size()
+}
 
 // waited is the end of a wait for bytes with err, the cause of its context.
 func waited(err error) error {

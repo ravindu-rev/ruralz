@@ -150,7 +150,7 @@ func newSuite() (*suite, error) {
 		return nil, err
 	}
 	s := &suite{root: root, corpus: c, cel: compiler}
-	if s.cli, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: compiler, Workers: runtime.GOMAXPROCS(0)}); err != nil {
+	if s.cli, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: compiler, Workers: runtime.GOMAXPROCS(0)}); err != nil {
 		return nil, err
 	}
 	if s.commands, err = bundle.NewPipeline(bundle.Options{Clock: clocktest.New(cliEpoch())}); err != nil {
@@ -160,7 +160,7 @@ func newSuite() (*suite, error) {
 	if s.preview, err = bundle.NewPipeline(bundle.Options{Clock: clocktest.New(cliEpoch()), Serving: &serving}); err != nil {
 		return nil, err
 	}
-	if s.node, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: compiler}); err != nil {
+	if s.node, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: compiler}); err != nil {
 		return nil, err
 	}
 	si, err := newStandIns()

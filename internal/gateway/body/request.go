@@ -42,6 +42,8 @@ const (
 //     rewritten by a transform): replayable; every Open is an independent
 //     reader from the first byte, so parallel composition steps each get
 //     the body; Buffered returns the bytes for GetBody;
+//   - a message (PrepareMessage), which is gated too: the readers of Open hand
+//     it over whole (Message), and its bytes stay as they are for good;
 //   - streamed: replayable only while no byte has been read and no read is
 //     in progress; a second Open after that is
 //     snapshot.ErrNotReplayable; the stream is cut at its limit with
@@ -63,6 +65,8 @@ type Request struct {
 	mu   sync.RWMutex // guards the fields below against stale readers
 	gen  uint64       // bumped by Reset, Replace and Set*; never reset
 	mode uint8
+	// message is set for a gated body that is one message of a call.
+	message bool
 
 	// Gated: cur is the body (the gate's bytes, or a rewritten body whose
 	// reservation acct holds); gate owns the gate reservation until the
@@ -137,6 +141,27 @@ func (q *Request) Prepare(ctx context.Context, body io.Reader, declared int64, g
 	return nil
 }
 
+// PrepareMessage is Prepare for a body that is one message of a call. All of it
+// is read now, an empty one included, and an error leaves q empty. What a reader
+// of Open hands over (Message) is never used for another body, since a library
+// that sends it may still read it when the request is long over.
+func (q *Request) PrepareMessage(ctx context.Context, body io.Reader, declared, limit int64, bud *Budget, s emit.Stripe) error {
+	q.mu.Lock()
+	q.clearLocked()
+	q.bud, q.stripe = bud, s
+	q.mu.Unlock()
+	q.own.kept = true
+	if err := q.own.fill(ctx, body, declared, limit, bud, s); err != nil {
+		q.own.kept = false
+		return err
+	}
+	q.SetGated(&q.own)
+	q.mu.Lock()
+	q.message = true
+	q.mu.Unlock()
+	return nil
+}
+
 // SetGated makes g the body; q owns g and releases it on Reset or when the
 // body is replaced. Without a budget from Prepare, q takes g's budget and
 // stripe for Replace.
@@ -169,8 +194,8 @@ func (q *Request) SetStream(body io.Reader, declared, limit int64) {
 // included, is reserved from the budget (ErrBudget, 503 RZ-RT-004, leaves the
 // body unchanged), then the superseded body's reservation is returned. Readers
 // opened before are stale afterwards. q takes b; the caller must not modify it.
-// Replacing a streamed or empty body makes it gated. Whoever builds b for this
-// reserves its memory first and calls ReplaceReserved.
+// Replacing a streamed or empty body makes it gated, and a message stays one.
+// Whoever builds b for this reserves its memory first and calls ReplaceReserved.
 //
 // b may be, or share memory with, the current gated body (a Filter passing
 // back the slice it got from Message.Body, unchanged, truncated, emptied or
@@ -217,8 +242,9 @@ func (q *Request) replaceLocked(b []byte, held int64, from *Account) error {
 	if shared {
 		b = bytes.Clone(b)
 	}
+	message := q.message
 	q.clearLocked()
-	q.mode, q.cur, q.acct = modeGated, b, next
+	q.mode, q.message, q.cur, q.acct = modeGated, message, b, next
 	return nil
 }
 
@@ -247,7 +273,7 @@ func (q *Request) Reset() {
 // clearLocked empties q and invalidates its readers.
 func (q *Request) clearLocked() {
 	q.gen++
-	q.mode, q.cur, q.declared = modeEmpty, nil, 0
+	q.mode, q.message, q.cur, q.declared = modeEmpty, false, nil, 0
 	if q.gate != nil {
 		q.gate.Release()
 		q.gate = nil
@@ -362,7 +388,8 @@ func (q *Request) Replayable() bool {
 
 // Open implements snapshot.RequestBody: a reader from the first byte for
 // one attempt or step. An empty body (a streamed one found empty included)
-// is http.NoBody; a gated body gets an independent reader per call; a
+// is http.NoBody; a gated body gets an independent reader per call, that of a
+// message with the method Message; a
 // streamed body gets a reader over the client stream while it is
 // replayable, which makes every earlier reader stale, and
 // snapshot.ErrNotReplayable afterwards. Closing a reader never closes the
@@ -372,8 +399,11 @@ func (q *Request) Open() (io.ReadCloser, error) {
 	defer q.mu.RUnlock()
 	switch q.mode {
 	case modeGated:
-		if len(q.cur) == 0 {
+		switch {
+		case len(q.cur) == 0:
 			return http.NoBody, nil
+		case q.message:
+			return &messageReader{gateReader: gateReader{q: q, gen: q.gen}, msg: slices.Clip(q.cur)}, nil
 		}
 		return &gateReader{q: q, gen: q.gen}, nil
 	case modeStream:

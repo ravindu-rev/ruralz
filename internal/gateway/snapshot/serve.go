@@ -42,10 +42,9 @@ type Reply struct {
 }
 
 // Decoder reads the request of a protocol whose Policies see it decoded:
-// the model request of an ai Upstream's surface, the operation of a GraphQL
-// endpoint, the message of a transcoded call
-// (docs/architecture/07-multi-protocol.md "One listener, dispatch after the
-// match"). The handler calls Decode once per request, after
+// the model request of an ai Upstream's surface, or the operation of a GraphQL
+// endpoint (docs/architecture/07-multi-protocol.md "One listener, dispatch after
+// the match"). The handler calls Decode once per request, after
 // onRequestHeaders, with the whole body read, since the snapshot compiler
 // gates it on a Route with a Decoder (BodyNeeds.RequestGate), and before the
 // first onRequestBody Policy, so no Policy decides on, reserves for or
@@ -118,6 +117,66 @@ type Fault struct {
 	Stack []byte
 }
 
+// Replayable is what a Server implements whose protocol has requests that the
+// Response Cache may keep an answer to although they hold their message somewhere
+// else than in a body: a Connect GET has it in its query. The Node asks the Server
+// for it when it sends such a request again by itself (filter.Replayer).
+type Replayable interface {
+	// GateSaved hands the message of r, a request for path as the Response Cache
+	// kept it, to gate, which has read it whole when it returns, and returns gate's
+	// error. A request that is none of the protocol, or that the Server would
+	// refuse, is an error.
+	GateSaved(ctx context.Context, path string, r *http.Request, gate func(context.Context, *Message) error) error
+}
+
+// Form converts a message of a call between the bytes the call carries and the
+// JSON form that Policies and CEL read in its place
+// (docs/architecture/07-multi-protocol.md "JSON calls and edited messages"). The
+// error of a message or a text over limit wraps filter.ErrTooLarge. An error has
+// the RZ code, if there is one, that answers the request when it needs the
+// conversion itself; to a Policy it only means that it cannot decide. A Form is
+// safe for concurrent use.
+type Form interface {
+	// AppendText appends the JSON form of message, of at most limit bytes, to
+	// dst.
+	AppendText(dst, message []byte, limit int64) ([]byte, error)
+	// AppendMessage appends the message of at most limit bytes that text is the
+	// JSON form of to dst. was is the message that text was edited from, whose
+	// fields without a JSON form it keeps, and nil for a text of its own.
+	AppendMessage(dst, was, text []byte, limit int64) ([]byte, error)
+}
+
+// Explained is an error of a Form, a Transcoder or a Transcoding whose Detail the
+// client may read: it says which field is at fault, and never what is in it.
+type Explained interface {
+	error
+	Detail() string
+}
+
+// Forms say what the two messages of a unary call are to Policies and CEL, and to
+// its client (Call.Unary).
+type Forms struct {
+	// Request and Reply convert the messages; nil for a method whose descriptors
+	// nobody has.
+	Request, Reply Form
+	// Text tells that the client speaks JSON: it sends the JSON form of its
+	// message, and the Body of the Reply that the Call returns is that of its
+	// answer.
+	Text bool
+}
+
+// Message is the request message of a unary call (Call.GateMessage).
+type Message struct {
+	Forms
+	// Body is the message as the client sent it, without framing and
+	// compression, and Length its length, -1 when it is not known.
+	Body   io.Reader
+	Length int64
+	// Transcoded makes the requests of the call's legs out of the message, for a
+	// call to http Upstreams (Outbound.Transcoded); nil for one that is forwarded.
+	Transcoded Transcoding
+}
+
 // LongLived is what a Server says about the session or stream it serves
 // (Call.LongLived).
 type LongLived struct {
@@ -125,6 +184,15 @@ type LongLived struct {
 	// ends by itself, as a gRPC stream does. Any other is asked to go away
 	// within the Drain's jitter window. A closing snapshot asks both.
 	Stays bool
+	// GoAway, when not nil, is called with the code that GoingAway would
+	// signal, in its place, on a goroutine of the Node's that it must not keep.
+	// It is not called again, nor once Serve returned.
+	GoAway func(code string)
+	// Words tells that the Server ends a committed stream in its protocol's words
+	// also once the ending protocol ended the request (Call.Ended), as it does with
+	// the trailers of a gRPC stream. It then has the time for that which an
+	// uncommitted request has for its answer. Any other stream is cut off.
+	Words bool
 	// WriteTimeout is how long one write to the client may take; 0 selects
 	// the Node's own bound.
 	WriteTimeout time.Duration
@@ -143,6 +211,11 @@ type StreamConfig struct {
 	// messages the Node holds whole either way, as those of gRPC: they are
 	// reserved, capped and counted all the same.
 	Always bool
+	// Early opens the stream after the request Phases, before a leg runs, for a
+	// call whose request is a stream of messages too. Leg is nil: each attempt
+	// of the leg that Outbound feeds joins the stream by itself
+	// (LegRun.Join), while no message is on its way through it.
+	Early bool
 }
 
 // Call is one request a Server serves; the request handler implements it
@@ -185,6 +258,30 @@ type Call interface {
 	// the memory itself before it takes it, with Exchange().Reserve, and
 	// gives that back once GateBody has returned.
 	GateBody(ctx context.Context, b []byte) *filter.Response
+	// Unary says that the request is a unary call, before its first Phase, since
+	// the Response Cache may have the answer of one in that. The reply of the call
+	// is gated on every Route. Where f has a Form for it, Policies and CEL read and
+	// rewrite its JSON form, and an edited one is a message again before the next
+	// one sees it. Its Body in the Reply is the message, or its text for a client
+	// that speaks JSON, unless its status says that there is none.
+	Unary(f Forms)
+	// GateMessage reads m, the request message of a unary call, whole and makes
+	// it the request body. Outbound's Body holds its bytes and hands them over
+	// as one message. Policies and CEL read and rewrite it as they do the reply.
+	//
+	// It returns the response that refuses the request, as GateBody does, also
+	// for a message that is not one of its method on a Route that reads it, for
+	// a read of Body that failed with an RZ code, and for one that the end of
+	// the request's time cut short. ok is false, and the request aborted, when
+	// the message cannot be read for any other reason.
+	GateMessage(ctx context.Context, m *Message) (refused *filter.Response, ok bool)
+	// Within ends the time of the request d after its start, when that is
+	// earlier than the Route's deadline: what the client itself gives its call. A
+	// Server that calls LongLived does so first.
+	Within(d time.Duration)
+	// StopReading ends the read of Request's body that is in progress, if there
+	// is one, and fails every later one. The response is not touched by it.
+	StopReading()
 	// Phase runs one request Phase, onRequestHeaders, onRequestBody or
 	// onRoute, and returns the response a Filter ended the request with,
 	// for Refuse, or nil to go on.
@@ -266,7 +363,9 @@ type Call interface {
 	// before commit. The Server closes the stream before it ends its Leg and
 	// before Serve returns, whatever happens in between. The Filters of a
 	// stream share the request's exchange with those of a Phase, so the
-	// response Phases run before its first message does.
+	// response Phases run before its first message does. With Early they run
+	// between two messages: the Server passes none from the return of the leg
+	// until Respond, Refuse or Fail returned.
 	Stream(o StreamConfig) (*stream.Stream, error)
 	// Apart begins an exchange of the Node's own beside the request, on the
 	// request's snapshot and Route, whose legs open what more than this request

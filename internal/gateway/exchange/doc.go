@@ -96,6 +96,12 @@
 // decoded view is shared with the legs, which read it concurrently, so it is
 // built once under a lock.
 //
+// Where a body is a message of a call, Policies and CEL read and write its JSON form
+// (snapshot.Forms), which is made when something first reads it, and never on a Route
+// where nothing does. A leg whose request was transcoded has forms of its own: what
+// the client speaks and what the leg does are two things, so the Policies of the
+// Gateway and the Route read the one and those of the Upstream the other.
+//
 // What the decoded request of the Route's protocol keeps of a body of the client
 // exchange goes with that body: a snapshot.Keeper is told before the body gives its
 // bytes back, whether a Policy sets another one or replaces the whole response.

@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // TestPinnedGraphQL covers the hook of trusted documents. Its value is the
@@ -65,5 +68,106 @@ func TestPinnedGraphQL(t *testing.T) {
 				t.Errorf("the hook of a run that ended returns %v", err)
 			}
 		})
+	}
+}
+
+// shopSource declares a service with a unary method alone and one that streams.
+const shopSource = `
+	syntax = "proto3";
+	package shop.v1;
+	message Order { string id = 1; }
+	service Orders { rpc Get(Order) returns (Order); }
+	service Updates {
+		rpc Get(Order) returns (Order);
+		rpc Watch(Order) returns (stream Order);
+	}`
+
+// TestPinnedDescriptors: the hook of grpc.descriptors reads a set once for the
+// rest of the release, and says in one RZ-CFG-061 what is wrong with one that
+// cannot be read. The end of its context is no finding.
+func TestPinnedDescriptors(t *testing.T) {
+	hook := Pinned()[hub.PinnedDescriptors]
+	imported := descriptortest.Files(t, descriptortest.Source{Name: "a.proto", Text: `syntax = "proto3"; message A {}`},
+		descriptortest.Source{Name: "b.proto", Text: `syntax = "proto3"; import "a.proto"; message B { A a = 1; }`})
+	imported.File = imported.GetFile()[1:]
+	good := descriptortest.Compile(t, descriptortest.Text(shopSource))
+	for _, tt := range []struct {
+		name, data, message, hint string
+	}{
+		{name: "a set", data: string(good)},
+		{name: "a set without an import", data: string(descriptortest.Encode(t, imported)), message: `file "b.proto" imports "a.proto", which the FileDescriptorSet does not hold`, hint: "--include_imports"},
+		{name: "no set", data: "syntax = \"proto3\";", message: "FileDescriptorSet"},
+		{name: "nothing", message: "FileDescriptorSet"},
+		{name: "a set that breaks off", data: string(good[:len(good)-1]), message: "FileDescriptorSet"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			value, findings, err := hook(t.Context(), []byte(tt.data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.message == "" {
+				if len(findings) != 0 || value == nil {
+					t.Errorf("hook = %v, %v, want a set and no finding", value, findings)
+				}
+				return
+			}
+			if value != nil || len(findings) != 1 {
+				t.Fatalf("hook = %v, %v, want one finding and no value", value, findings)
+			}
+			if f := findings[0]; f.Code != "RZ-CFG-061" || !strings.Contains(f.Message, tt.message) || !strings.Contains(f.Hint, tt.hint) {
+				t.Errorf("finding %+v, want RZ-CFG-061 with %q and the hint %q", f, tt.message, tt.hint)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if value, findings, err := hook(ctx, good); !errors.Is(err, context.Canceled) || value != nil || findings != nil {
+		t.Errorf("hook of an ended context = %v, %v, %v, want its error", value, findings, err)
+	}
+}
+
+// TestGRPCMethods: the oracle of stage I reads the set that the hook made, the
+// same one for every resource that pins the content, and says that it knows
+// nothing where the set is not at hand.
+func TestGRPCMethods(t *testing.T) {
+	data := descriptortest.Compile(t, descriptortest.Text(shopSource))
+	value, _, err := Pinned()[hub.PinnedDescriptors](t.Context(), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := &v1alpha1.PinnedContent{File: "shop.binpb", Digest: "sha256:aa"}
+	moved := &v1alpha1.PinnedContent{File: "old/shop.binpb", Digest: "sha256:aa"}
+	image := &v1alpha1.PinnedContent{Image: "registry.example/shop:1@sha256:bb"}
+	b := new(hub.Bundle).WithPinned(map[hub.PinnedKey]any{{Field: hub.PinnedDescriptors, Name: hub.PinnedName(file)}: value})
+
+	one, ok := Descriptors(b, file)
+	two, same := Descriptors(b, moved)
+	if !ok || !same || one != two {
+		t.Errorf("Descriptors = %p, %v and %p, %v, want one set for one content", one, ok, two, same)
+	}
+	for _, c := range []*v1alpha1.PinnedContent{nil, image} {
+		if set, ok := Descriptors(b, c); ok || set != nil {
+			t.Errorf("Descriptors(%+v) = %v, %v, want none", c, set, ok)
+		}
+	}
+
+	for _, tt := range []struct {
+		name            string
+		content         *v1alpha1.PinnedContent
+		service, method string
+		unary, known    bool
+	}{
+		{"a unary method", file, "shop.v1.Orders", "Get", true, true},
+		{"a service of unary methods", file, "shop.v1.Orders", "", true, true},
+		{"a method that streams", file, "shop.v1.Updates", "Watch", false, true},
+		{"a service with one that streams", file, "shop.v1.Updates", "", false, true},
+		{"a unary method beside one that streams", file, "shop.v1.Updates", "Get", true, true},
+		{"a method the set lacks", file, "shop.v1.Orders", "List", false, true},
+		{"a service the set lacks", file, "shop.v1.Carts", "", false, true},
+		{"an image that is not at hand", image, "shop.v1.Orders", "Get", false, false},
+	} {
+		if unary, known := GRPCMethods().Unary(b, tt.content, tt.service, tt.method); unary != tt.unary || known != tt.known {
+			t.Errorf("%s: Unary = %v, %v, want %v, %v", tt.name, unary, known, tt.unary, tt.known)
+		}
 	}
 }

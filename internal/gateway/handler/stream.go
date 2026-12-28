@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -62,11 +63,12 @@ type streaming struct {
 	entry   stream.Entry
 	entered bool
 	// away is the stream.Reason GoAway came with, 0 before. going hands its
-	// code to the Server of a session; stopWait and body end what a response's
-	// stream waits for. They are set before the entry is entered, and
-	// GoAway reads them no more once it left.
+	// code to the Server of a session, or goAway when that has one; stopWait and
+	// body end what a response's stream waits for. They are set before the entry
+	// is entered, and GoAway reads them no more once it left.
 	away     atomic.Uint32
 	going    chan string
+	goAway   func(code string)
 	stopWait context.CancelCauseFunc
 	body     stream.Interrupter
 }
@@ -90,15 +92,22 @@ func (st *state) admit(status int, h http.Header) bool {
 // toStreamTimeout moves the request from the deadline its Route gives a
 // request to the one it gives a stream, unless the first has passed.
 func (st *state) toStreamTimeout() {
-	d := st.route.StreamTimeout
-	if d <= 0 || d == st.route.Timeout || !st.h.clk.Now().Before(st.deadline) {
+	if d := st.route.StreamTimeout; d > 0 && d != st.route.Timeout {
+		st.moveDeadline(d)
+	}
+}
+
+// moveDeadline moves the request's deadline to d after its start, unless the one
+// it has has passed. That of d may have: the request ends at once then.
+func (st *state) moveDeadline(d time.Duration) {
+	if !st.h.clk.Now().Before(st.deadline) {
 		return
 	}
 	if st.deadlineTimer != nil && !st.deadlineTimer.Stop() {
 		return
 	}
 	st.deadline = st.start.Add(d)
-	st.armDeadline(d)
+	st.armDeadline(max(d, 1))
 	st.extendDeadlines(st.deadline.Add(RouteGrace))
 }
 
@@ -385,9 +394,10 @@ func (st *state) flush() error {
 }
 
 // streamCode returns the RZ code a committed response ends with after err, what
-// stopped it: that of the ending protocol, which then lets nothing more out,
-// err's own, or RZ-UP-009 for a failure of the Upstream without one. It is ""
-// for a client that went away, which is nobody's failure.
+// stopped it: that of the ending protocol, which lets nothing more out of a
+// response but the words that a Server has for it, err's own, or RZ-UP-009 for a
+// failure of the Upstream without one. It is "" for a client that went away,
+// which is nobody's failure.
 func (st *state) streamCode(err error) string {
 	if c := st.endedCode(); c != "" {
 		return c
@@ -424,7 +434,10 @@ func (st *state) enter(stays bool) {
 // it waits for ends now.
 func (st *state) GoAway(why stream.Reason) {
 	st.away.Store(uint32(why))
-	if st.going != nil {
+	switch {
+	case st.goAway != nil:
+		st.goAway(awayCode(why))
+	case st.going != nil:
 		select {
 		case st.going <- awayCode(why):
 		default:
@@ -451,15 +464,21 @@ func (st *state) endStream(ctx context.Context) {
 // leaveStream is endStream without the end of the leg, which the close of the
 // response's body ends too.
 func (st *state) leaveStream() {
-	if st.entered {
-		st.h.streams.Leave(&st.entry)
-		st.entered = false
-	}
+	st.leaveRegistry()
 	st.guard.stop()
 	if st.callIO != nil {
 		st.callIO.guard.stop()
 	}
 	st.endChunks()
+}
+
+// leaveRegistry takes the stream or session out of the Node's Registry, if it is
+// there: GoAway is not called any more once it returned.
+func (st *state) leaveRegistry() {
+	if st.entered {
+		st.h.streams.Leave(&st.entry)
+		st.entered = false
+	}
 }
 
 // endChunks closes the stream of the response's messages, if there is one, and

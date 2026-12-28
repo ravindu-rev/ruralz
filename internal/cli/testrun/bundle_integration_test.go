@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 )
@@ -203,7 +204,7 @@ func TestBundleRun(t *testing.T) {
 // beside the test render, so it becomes ready and the cases run.
 func TestBundleRunPinnedFiles(t *testing.T) {
 	builtRuralzd.NeedServed(t, milestone.Item{Milestone: 3, Track: milestone.GRPCGraphQL})
-	const descriptors = "\x0a\x01x"
+	descriptors := descriptortest.Named("cart")
 	code, stdout, stderr := runBundle(t, map[string]string{
 		"pb/cart.pb": descriptors,
 		"cart.yaml": "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: cart}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"cart:9090\"}]\n" +

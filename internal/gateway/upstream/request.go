@@ -90,6 +90,11 @@ func (m *Manager) putOut(oh *outHeader) {
 //     body, so net/http can resend it on a fresh connection; and the
 //     client's forwardable trailer fields after the body (withTrailer).
 //
+// The request of a call to a grpc Upstream is the one the wire carries, whatever
+// the client's was: a POST without a query, whose GetBody gives the message
+// behind its prefix, which is what a signer signs, and without trailer fields,
+// for which a call has no place.
+//
 // The request lives in rec, so building it allocates nothing beyond the
 // record.
 func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *outHeader, st *epState, body io.ReadCloser, cl int64) *http.Request {
@@ -149,10 +154,16 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 		ContentLength: cl,
 	}
 	gated := ls.o.Body != nil && ls.o.Body.Buffered() != nil
-	if gated {
+	switch {
+	case u.grpc:
+		r.Method, target.RawQuery = http.MethodPost, ""
+		if gated {
+			r.GetBody = ls.framed
+		}
+	case gated:
 		r.GetBody = ls.getBody
 	}
-	if len(ls.o.Trailer) > 0 && ls.o.Body != nil && body != http.NoBody {
+	if len(ls.o.Trailer) > 0 && ls.o.Body != nil && body != http.NoBody && !u.grpc {
 		withTrailer(&r, ls.o.Trailer, gated)
 	}
 	// WithContext inlines, so its copy lands in rec without a heap

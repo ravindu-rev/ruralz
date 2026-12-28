@@ -39,6 +39,37 @@ func (r *Run) Chunks(leg *snapshot.LegStream, deliver func([]byte)) stream.Chain
 	return asChain(r.subscribe(leg, r.clientChunks(), deliver))
 }
 
+// EarlyChunks is Chunks for a stream that is open before the request's leg runs
+// (snapshot.StreamConfig.Early). Its messages pass the Policies of the client
+// chain and, once an attempt joined it (legRun.Join), those of that attempt's
+// leg. When such a leg ends, so does the stream: no message passes by its
+// Policies.
+func (r *Run) EarlyChunks() stream.Chain {
+	ofRun := r.clientChunks()
+	if len(ofRun) == 0 && !r.legChunks() {
+		return nil
+	}
+	r.chunkMu.Lock()
+	defer r.chunkMu.Unlock()
+	s := &chunks{r: r, subs: make([]subscriber, 0, len(ofRun))}
+	for _, p := range ofRun {
+		s.subs = append(s.subs, subscriber{p: p, c: &r.cursor})
+	}
+	r.early = s
+	return s
+}
+
+// legChunks reports whether a Policy of any leg the request may have subscribes
+// to onChunk.
+func (r *Run) legChunks() bool {
+	for _, lc := range r.legs {
+		if lc != nil && len(lc.Phases[phase.OnChunk]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // clientChunks returns the onChunk Policies of the client chain.
 func (r *Run) clientChunks() []*snapshot.Policy {
 	if r.chain == nil {
@@ -90,6 +121,29 @@ type chunks struct {
 	// them, the first ofLeg of them the leg's.
 	subs  []subscriber
 	ofLeg int
+	// over is set once a leg ended whose Policies the messages of an early
+	// stream passed.
+	over bool
+}
+
+// join puts the onChunk Policies of l, whose attempt is about to send, in the
+// place of those of the attempt before. The caller holds chunkMu.
+func (s *chunks) join(l *legRun) {
+	s.leave()
+	of := l.chain.Phases[phase.OnChunk]
+	subs := make([]subscriber, 0, len(of)+len(s.subs))
+	for _, p := range of {
+		subs = append(subs, subscriber{p: p, c: &l.cursor, under: l.attempt})
+	}
+	s.subs, s.ofLeg = append(subs, s.subs...), len(of)
+}
+
+// leave ends the subscriptions of the leg. The caller holds chunkMu.
+func (s *chunks) leave() {
+	for i := range s.subs[:s.ofLeg] {
+		s.subs[i].end()
+	}
+	s.subs, s.ofLeg = s.subs[s.ofLeg:], 0
 }
 
 // subscriber is one Policy's subscription to a stream, which has one span
@@ -117,7 +171,7 @@ type subscriber struct {
 func (s *chunks) Run(ctx context.Context, c *stream.Chunk) error {
 	s.r.chunkMu.Lock()
 	defer s.r.chunkMu.Unlock()
-	if s.leg.Ended() {
+	if s.over || s.leg.Ended() {
 		return stream.ErrClosed
 	}
 	if !c.ToClient() {

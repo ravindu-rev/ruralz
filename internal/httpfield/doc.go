@@ -46,6 +46,11 @@
 // [StripNamed] applies the options read from a header section to the
 // message's trailer section before it is forwarded.
 //
+// # Content
+//
+// [DropContent] removes the fields that describe the bytes of a message's content,
+// for one that gets another content.
+//
 // # Media types
 //
 // [MediaType] reads a value that is one well-formed media type (RFC 9110
@@ -55,7 +60,6 @@
 // type decides by its type, and anything else, several lines, a list or a
 // malformed value, names a type when any part between two commas does, commas
 // inside quotes included, since another reader may take any of the parts.
-// [NamesCoding] finds the content that is not the bytes a message carries.
 //
 // # Query editor
 //

@@ -28,6 +28,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
@@ -425,7 +426,8 @@ func TestRunPinnedFiles(t *testing.T) {
 		writeFile(t, dir, "pb/cart.pb", content)
 		writeFile(t, dir, "ruralz.yaml", devBundle(up, mark)+pinnedUpstream("pb/cart.pb", content))
 	}
-	bundle("one", "cart")
+	first, second := descriptortest.Named("cart"), descriptortest.Named("changed cart")
+	bundle("one", first)
 	d := startDevRun(t, nil, dir, "--ephemeral-ports")
 	r := d.readyBlock()
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -436,14 +438,14 @@ func TestRunPinnedFiles(t *testing.T) {
 		}
 		held, err := filepath.Glob(filepath.Join(d.tmp, "*", "data", "cache", "oci", "sha256", revision.Sum([]byte(content)).Hex()))
 		if err != nil || len(held) != 1 {
-			t.Errorf("the artifact cache holds %q, %v, want the file with %q", held, err, content)
+			t.Errorf("the artifact cache holds %q, %v, want the file with the descriptors of Bundle %s", held, err, mark)
 		}
 	}
-	serves("one", "cart")
+	serves("one", first)
 	before := d.inv.stdout.String()
-	bundle("two", "changed cart")
+	bundle("two", second)
 	d.drive("the activation", func() bool { return strings.Contains(strings.TrimPrefix(d.inv.stdout.String(), before), "active rev-") })
-	serves("two", "changed cart")
+	serves("two", second)
 	client.CloseIdleConnections()
 	d.signal(os.Interrupt)
 	d.driveNode("the Drain", d.exited)

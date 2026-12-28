@@ -138,8 +138,8 @@ func statusNames(m *Manager) []string {
 // are RZ-CFG-005, an unresolved TLS secret is RZ-CFG-026; a failed Compile
 // keeps no runtime.
 func TestCompileRejects(t *testing.T) {
-	grpc := newUpstream("orders", "10.0.0.1:80")
-	grpc.Spec.Protocol = v1alpha1.UpstreamProtocolGRPC
+	graphql := newUpstream("orders", "10.0.0.1:80")
+	graphql.Spec.Protocol = v1alpha1.UpstreamProtocolGraphQL
 	kube := newUpstream("orders")
 	kube.Spec.Discovery = &v1alpha1.Discovery{Type: v1alpha1.DiscoveryTypeKubernetes, Service: "orders.shop.svc", Port: &v1alpha1.IntOrString{Int: 80}}
 	unknown := newUpstream("orders")
@@ -161,7 +161,7 @@ func TestCompileRejects(t *testing.T) {
 		u    *v1alpha1.Upstream
 		code string
 	}{
-		{"grpc protocol", grpc, "RZ-CFG-040"},
+		{"graphql protocol", graphql, "RZ-CFG-040"},
 		{"kubernetes discovery of a DNS name", kube, "RZ-CFG-005"},
 		{"unknown discovery", unknown, "RZ-CFG-005"},
 		{"ring-hash without hashKey", ring, "RZ-CFG-005"},

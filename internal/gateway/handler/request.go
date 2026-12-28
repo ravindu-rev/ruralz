@@ -132,6 +132,9 @@ type state struct {
 	hijacked  net.Conn
 	endStatus int
 	endSet    bool
+	// unary is set once the Server said that the request is a unary call, whose
+	// reply is read whole on every Route (call.Unary).
+	unary bool
 
 	// streaming is what the request holds of a stream or session, and guard
 	// watches the writes of a stream the handler sends; the pooled guard keeps
@@ -176,7 +179,7 @@ func (st *state) cancelRoot() {
 // reset drops everything st holds for the next request, keeping its
 // buffers.
 func (st *state) reset() {
-	st.rec.Committed, st.rec.Ended, st.rec.Cancel, st.rec.RC = false, snapshot.EndNone, nil, nil
+	st.rec.Committed, st.rec.Words, st.rec.Ended, st.rec.Cancel, st.rec.RC = false, false, snapshot.EndNone, nil, nil
 	st.rc = http.ResponseController{}
 	st.w, st.r, st.conn, st.start, st.wallStart, st.stripe, st.cancel, st.deadlineTimer = nil, nil, nil, time.Time{}, time.Time{}, 0, nil, nil
 	st.snap, st.view, st.lis, st.lm, st.x, st.run, st.route = nil, nil, nil, nil, nil, nil, nil
@@ -186,7 +189,7 @@ func (st *state) reset() {
 	clear(st.locHdr)
 	st.status, st.code, st.generated, st.fromUpstream, st.abort, st.respBytes = 0, "", false, false, false, 0
 	st.upstream, st.endpoint, st.attempts, st.stream, st.upTrailer = "", "", 0, nil, nil
-	st.proto, st.callIO, st.hijacked, st.endStatus, st.endSet = 0, nil, nil, 0, false
+	st.proto, st.callIO, st.hijacked, st.endStatus, st.endSet, st.unary = 0, nil, nil, 0, false, false
 	st.streaming = streaming{}
 	st.caller, st.only = nil, ""
 	clear(st.kept)
@@ -522,7 +525,9 @@ func (st *state) extendDeadlines(t time.Time) bool {
 	wt := st.wallStart.Add(t.Sub(st.start))
 	// A writer without deadlines (http.ErrNotSupported) is served without
 	// them.
-	_ = st.rc.SetReadDeadline(wt)
+	if st.callIO == nil || !st.callIO.r.stopped.Load() {
+		_ = st.rc.SetReadDeadline(wt)
+	}
 	_ = st.rc.SetWriteDeadline(wt)
 	return true
 }
@@ -817,6 +822,7 @@ func (st *state) outbound() *snapshot.Outbound {
 	o := st.x.Outbound()
 	o.Trace, o.Deadline, o.Hooks, o.Via = &st.decision, st.deadline, st.run, viaEntry(st.r)
 	o.Excluder, o.Reached = &st.up, &st.reached
+	o.Messages.MaxBytes = st.snap.Gateway.Limits.MaxResponseBodyBytes
 	if st.caller != nil {
 		// The Node itself reads the response, and the credentials the request
 		// carries are for the Policies that ran.
@@ -948,14 +954,17 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 		return executor.ResponseGenerated
 	}
 	st.upTrailer = nil
-	x.SetGenerated(st.nodeResponse(code))
+	refused := st.nodeResponse(code)
+	refused.Detail = detailOf(err)
+	x.SetGenerated(refused)
 	return kindOf(code)
 }
 
 // gates reports whether the response of the request's leg is read whole before
-// the response Phases run: where a Policy of the Route reads it so, and for an
-// internal request, whose caller gets it whole.
-func (st *state) gates() bool { return st.caller != nil || st.route.Body.ResponseGate }
+// the response Phases run: where a Policy of the Route reads it so, for an
+// internal request, whose caller gets it whole, and for a unary call, whose reply
+// is one message.
+func (st *state) gates() bool { return st.caller != nil || st.unary || st.route.Body.ResponseGate }
 
 // redirectTo returns a redirect Route's answer, the response onResponse
 // runs on: the redirect status with the Location r builds from the

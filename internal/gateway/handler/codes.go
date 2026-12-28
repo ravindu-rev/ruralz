@@ -33,6 +33,9 @@ const (
 	codeFull = admission.CodeFull
 	// codeWhen is 500: a match.when runtime error.
 	codeWhen = "RZ-RT-006"
+	// codeRouteTimeout is 504: the time of the request was over before an Upstream
+	// got it.
+	codeRouteTimeout = "RZ-RT-007"
 	// codeGrace and codeDrain end a pinned request: 503 before commit.
 	codeGrace = "RZ-RT-014"
 	codeDrain = "RZ-RT-016"
@@ -82,6 +85,7 @@ const (
 	protoHTTP3     = "http3"
 	protoSSE       = "sse"
 	protoWebSocket = "websocket"
+	protoGRPC      = "grpc"
 )
 
 // beforeCommit follows the status in the registered note of a code whose
@@ -143,6 +147,8 @@ func protoLabel(i int) string {
 		return protoSSE
 	case emit.ProtoWebSocket:
 		return protoWebSocket
+	case emit.ProtoGRPC:
+		return protoGRPC
 	default:
 		return protoHTTP1
 	}

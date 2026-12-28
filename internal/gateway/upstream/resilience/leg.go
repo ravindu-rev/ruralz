@@ -209,6 +209,8 @@ type Leg struct {
 	// gate is the gate that refused the leg's last attempt that could not
 	// start; GateNone when none.
 	gate Gate
+	// waiting is since when the leg waits for its client (Wait).
+	waiting time.Time
 	// pending is true while the attempt StartAttempt last counted may still
 	// be abandoned.
 	pending bool
@@ -296,11 +298,7 @@ func (l *Leg) StartAttempt() (Attempt, Gate) {
 	retriesLeft := l.cfg.Retry.Attempts - (l.attempts - 1)
 	perTry := PerTryTimeout(l.cfg.Retry.PerTryTimeout, l.deadline, now, retriesLeft)
 	deadline := AttemptDeadline(l.deadline, now, perTry)
-	cause := ErrAttemptTimeout
-	if !l.deadline.IsZero() && deadline.Equal(l.deadline) {
-		cause = ErrLegTimeout
-	}
-	return Attempt{Number: l.attempts, Start: now, PerTry: perTry, Deadline: deadline, Cause: cause}, GateNone
+	return Attempt{Number: l.attempts, Start: now, PerTry: perTry, Deadline: deadline, Cause: l.cause(deadline)}, GateNone
 }
 
 // Admit asks for the attempt StartAttempt last counted, of a leg that BeginShared
@@ -404,6 +402,41 @@ func (l *Leg) Decide(in RetryInput) Decision {
 	}
 	l.retries++
 	return Decision{Retry: true, Delay: delay, Reason: ReasonRetry}
+}
+
+// Wait stops the clocks of the leg while its Upstream has nothing to answer: the
+// client of a streamed call sends its messages in its own time, for which no
+// Upstream answers. A half-open probe gives its slot to the next leg meanwhile,
+// so that no silent client keeps the breaker from closing. Resume ends the wait,
+// whatever ends it.
+func (l *Leg) Wait() {
+	l.waiting = l.rt.clk.Now()
+	l.rt.breaker.Record(&l.cfg.Breaker, l.permit, LegNotCounted)
+	l.permit = Permit{}
+}
+
+// Resume ends the wait that Wait began and returns the timing of the running
+// attempt from now on. The leg deadline moves by the wait, within the Route
+// deadline route (zero: none), and the attempt has retries.perTryTimeout, or
+// without one all the leg time left, for what was sent is not sent again. The
+// leg asks the breaker anew: one that it refuses goes on and does not count.
+func (l *Leg) Resume(route time.Time) Attempt {
+	now := l.rt.clk.Now()
+	if l.cfg.Timeout > 0 {
+		l.deadline = Earliest(route, l.deadline.Add(max(now.Sub(l.waiting), 0)))
+	}
+	l.permit, _ = l.rt.breaker.AllowLease(&l.cfg.Breaker, l.deadline)
+	perTry := max(l.cfg.Retry.PerTryTimeout, 0)
+	deadline := AttemptDeadline(l.deadline, now, perTry)
+	return Attempt{Number: l.attempts, Start: now, PerTry: perTry, Deadline: deadline, Cause: l.cause(deadline)}
+}
+
+// cause is the context cause of an attempt that ends at deadline.
+func (l *Leg) cause(deadline time.Time) error {
+	if !l.deadline.IsZero() && deadline.Equal(l.deadline) {
+		return ErrLegTimeout
+	}
+	return ErrAttemptTimeout
 }
 
 // Outcome returns the leg's outcome for code selection: responded and

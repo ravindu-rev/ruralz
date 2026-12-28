@@ -145,7 +145,7 @@ func (g *gateway) openH3(t testing.TB, req request) *openRequest {
 	}
 	return &openRequest{
 		send:  func(b []byte) { s.must(s.writeFrame(h3FrameData, b)) },
-		leave: func() { s.reset(http3.ErrCodeRequestCanceled) },
+		leave: s.cancel,
 		first: func(ctx context.Context) []byte {
 			for {
 				typ, payload, err := s.next(ctx)

@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
@@ -41,7 +42,7 @@ func (g *gateway) pulls(n *node, repository string) *signing.Repository {
 // and its relay hands them out for the pins the Revision's content names. The
 // leader's Rollout engine compiles the Revision with the same content.
 func TestPinnedContentFromGitToANode(t *testing.T) {
-	const cart, stock = "\x0a\x04cart\xff\x00", "\x0a\x05stock"
+	cart, stock := descriptortest.Named("cart"), descriptortest.Named("stock")
 	key := signingtest.NewKey(t)
 	reg := ociregistry.Start(t, ociregistry.Options{})
 	repo, err := signing.NewRepository(signing.Reference{Registry: reg.Host(), Repository: "acme/stock"}, signing.RegistryOptions{RootCAs: reg.RootCAs()})

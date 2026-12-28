@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/h3"
@@ -82,8 +83,10 @@ func (e *handshakeError) Unwrap() error { return e.err }
 // that keep the key; the live snapshots referencing it count in refs.
 type tlsEntry struct {
 	key string
-	// version is the HTTP version of its pools' connections.
-	version v1alpha1.UpstreamHTTPVersion
+	// protocol is the Upstream's, and version the HTTP version of its pools'
+	// connections.
+	protocol v1alpha1.UpstreamProtocol
+	version  v1alpha1.UpstreamHTTPVersion
 	// cfg is nil for a cleartext Upstream.
 	cfg *tlsconf.ClientConfig
 	// http1 keeps the pools of a websocket Upstream to HTTP/1.1, the one
@@ -126,9 +129,10 @@ type roundTripper interface {
 }
 
 // pool is the connection pool of one (TLS entry, Endpoint): an
-// http.Transport, or an h3.Pool with httpVersion http3, whose dialer reaches
-// only that Endpoint, through the egress guard, within the entry's
-// connectTimeout, with its TLS handshake within tls.handshakeTimeout.
+// http.Transport, an h3.Pool with httpVersion http3, or a transport.Pool with
+// protocol grpc, whose dialer reaches only that Endpoint, through the egress
+// guard, within the entry's connectTimeout, with its TLS handshake within
+// tls.handshakeTimeout.
 type pool struct {
 	rt    *runtime
 	st    *epState
@@ -151,23 +155,34 @@ type pool struct {
 // attempts that hold the pool.
 const poolRetired = uint64(1) << 63
 
-// newPool builds the pool of entry e for Endpoint st, whose httpVersion
-// decides what it speaks
-// (docs/architecture/07-multi-protocol.md "Upstream HTTP versions").
-// HTTP/2 and HTTP/3 connections ping after health.PingAfter of silence and
-// close after the entry's healthCheck.pingTimeout unanswered, and an
-// Upstream's stream limit opens another connection; every attempt holds a
-// bulkhead slot, so nothing queues unseen in the pool.
+// newPool builds the pool of entry e for Endpoint st, whose protocol and
+// httpVersion decide what it speaks
+// (docs/architecture/07-multi-protocol.md "Upstream HTTP versions" and "The leg
+// to a grpc Upstream"). HTTP/2 and HTTP/3 connections ping after
+// health.PingAfter of silence and close after the entry's healthCheck.pingTimeout
+// unanswered, those of a grpc Upstream apart, and an Upstream's stream limit
+// opens another connection; every attempt holds a bulkhead slot, so nothing
+// queues unseen in the pool.
 func newPool(rt *runtime, st *epState, e *tlsEntry) *pool {
 	p := &pool{rt: rt, st: st, entry: e, dialAddr: rt.m.dialFunc(), conns: map[*trackedConn]struct{}{}}
-	if e.version == v1alpha1.UpstreamHTTPVersionHTTP3 {
+	switch {
+	case e.protocol == v1alpha1.UpstreamProtocolGRPC:
+		p.tr = transport.NewPool(transport.Options{
+			Clock:          rt.m.clk,
+			Dial:           p.dialGRPC,
+			Secure:         e.cfg != nil,
+			PrefaceTimeout: e.conn.connect,
+			IdleTimeout:    IdleConnTimeout,
+			MaxHeaderBytes: MaxResponseHeaderBytes,
+		})
+	case e.version == v1alpha1.UpstreamHTTPVersionHTTP3:
 		p.tr = h3.NewPool(h3.Options{
 			Clock:       rt.m.clk,
 			Dial:        p.dialQUIC,
 			Track:       func(c net.Conn) net.Conn { return p.track(c) },
 			IdleTimeout: IdleConnTimeout,
 		})
-	} else {
+	default:
 		p.tr = p.transport()
 	}
 	if p.send = p.tr; rt.m.send != nil {
@@ -310,18 +325,53 @@ func (p *pool) dialH2C(ctx context.Context, network, addr string) (net.Conn, err
 	return &shortFrames{Conn: c}, nil
 }
 
-// dialTLS dials like dial and runs the TLS handshake within the entry's
+// dialTLS dials like dial and runs the TLS handshake, in which it offers HTTP/2
+// and HTTP/1.1.
+func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, error) {
+	c, err := p.dialSecure(ctx, network, addr, alpnH2, alpnHTTP11)
+	if err != nil {
+		return nil, err
+	}
+	if c.ConnectionState().NegotiatedProtocol == alpnH2 {
+		return newSecureFrames(c), nil
+	}
+	p.limitUnread(c)
+	return c, nil
+}
+
+// errNoH2 is a TLS server of a grpc Upstream that did not agree on HTTP/2.
+var errNoH2 = errors.New("the server did not negotiate HTTP/2")
+
+// dialGRPC opens a connection of a grpc Upstream: HTTP/2 with prior knowledge in
+// cleartext, and over TLS the protocol the server must agree on in the
+// handshake.
+func (p *pool) dialGRPC(ctx context.Context) (net.Conn, error) {
+	if p.entry.cfg == nil {
+		return p.dial(ctx, "tcp", "")
+	}
+	c, err := p.dialSecure(ctx, "tcp", "", alpnH2)
+	if err != nil {
+		return nil, err
+	}
+	if c.ConnectionState().NegotiatedProtocol != alpnH2 {
+		_ = c.Close()
+		return nil, &handshakeError{err: errNoH2}
+	}
+	return c, nil
+}
+
+// dialSecure dials like dial and runs the TLS handshake within the entry's
 // tls.handshakeTimeout with the TLS entry's current configuration: rotated
 // values reach new connections only. The server name is the SNI when set,
 // else the Endpoint host (an IP literal verifies IP SANs and sends no
-// SNI).
-func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, error) {
+// SNI). protos are the protocols it offers.
+func (p *pool) dialSecure(ctx context.Context, network, addr string, protos ...string) (*tls.Conn, error) {
 	raw, err := p.dial(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}
 	cfg := p.entry.cfg.ForHost(p.st.net.Load().host)
-	cfg.NextProtos = []string{alpnH2, alpnHTTP11}
+	cfg.NextProtos = protos
 	if p.entry.http1 {
 		cfg.NextProtos = []string{alpnHTTP11}
 	}
@@ -338,10 +388,6 @@ func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, err
 		}
 		return nil, &handshakeError{err: err}
 	}
-	if tc.ConnectionState().NegotiatedProtocol == alpnH2 {
-		return newSecureFrames(tc), nil
-	}
-	p.limitUnread(tc)
 	return tc, nil
 }
 

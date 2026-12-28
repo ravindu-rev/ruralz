@@ -60,7 +60,7 @@ func (r *replica) rolloutCompiler() (rollout.Compiler, error) {
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(),
 		Plugins: pluginhost.Checker{Clock: r.clk}, CEL: c, Now: r.clk.Now,
 		PluginArtifacts: r.sources.registries.Plugins(), PolicyArtifacts: r.sources.registries.Policies(),
-		Pinned: checks.Pinned(), PinnedImages: r.sources.registries.Pinned(),
+		Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), PinnedImages: r.sources.registries.Pinned(),
 	}, r.store)
 }
 

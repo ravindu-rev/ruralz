@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/protocol"
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
@@ -155,6 +156,8 @@ type Handler struct {
 	// statuses is the status of a response with each registered code
 	// (statusTable), read-only after New.
 	statuses map[string]int
+	// calls writes the refusals of calls that no Server answers.
+	calls *protocol.Errors
 }
 
 // New returns the Handler over d.
@@ -176,7 +179,7 @@ func New(d Deps) (*Handler, error) {
 	h := &Handler{
 		snaps: d.Snapshots, units: d.Units, pre: d.PreRouting, pool: d.Exchanges, exec: d.Executor,
 		tracer: d.Tracer, alog: d.AccessLog, node: d.Node, tap: d.Tap, mirror: d.Mirrors, clk: d.Clock, wall: d.Wall, log: d.Logger, connOf: d.Conn,
-		statuses: statusTable(),
+		statuses: statusTable(), calls: protocol.NewErrors(),
 	}
 	if h.clk == nil {
 		h.clk = clock.Real()
@@ -260,7 +263,11 @@ func (h *Handler) countBare(r *http.Request, conn Conn, code string) {
 			lm = m
 		}
 	}
-	lm.Requests.Inc(s, protoIndex(r), status, emit.OriginOf(code, false))
+	proto := protoIndex(r)
+	if _, ok := protocol.Sure(r); ok {
+		proto = emit.ProtoGRPC
+	}
+	lm.Requests.Inc(s, proto, status, emit.OriginOf(code, false))
 	h.node.NodeResponses.Inc(s, code)
 	if snap := h.snaps.Active(); snap != nil && snap.Metrics != nil {
 		if rm := snap.Metrics.Route(unmatchedRoute); rm != nil {
