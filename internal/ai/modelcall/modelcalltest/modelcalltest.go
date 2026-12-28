@@ -239,6 +239,7 @@ func (x *Exchange) Format() dialect.Format { return x.format }
 // Answer takes x to onResponse with a whole answer in the format of the client: a
 // JSON document, or for a contentType of a stream one that the Node holds.
 func (x *Exchange) Answer(contentType, body string) {
+	x.Call.Passes(false)
 	x.Msg = &filtertest.Message{Hdr: http.Header{"Content-Type": {contentType}}, Raw: []byte(body), Code: http.StatusOK, Budget: &x.Budget}
 	x.chunk = nil
 }
@@ -264,6 +265,7 @@ func (x *Exchange) Stream(ctx context.Context, t testing.TB, contentType, body s
 	reader := dialect.NewReader(x.format, x.format.Framing(contentType), dialect.AnswerOptions{Runs: true, MaxCost: filter.DecodedLimitFactor * x.limits.Chunk})
 	stream := x.Call.NewStream(func(data []byte) ([]*dialect.Event, error) { return reader.Again(data, most) })
 	defer stream.Clear()
+	x.Call.Passes(true)
 	// The event at hand is there until the next one is read, whatever takes its place.
 	var e *dialect.Event
 	next := func(frame []byte) bool {

@@ -1150,9 +1150,7 @@ func TestNoAnswer(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := modelcalltest.New(t, c.request)
-			if c.passing {
-				x.Call.NewStream(nil)
-			}
+			x.Call.Passes(c.passing)
 			x.Msg = &c.message
 			if a, err := x.Call.Answer(t.Context(), x); a != nil || err != nil {
 				t.Errorf("Answer = %v, %v, want none", a, err)

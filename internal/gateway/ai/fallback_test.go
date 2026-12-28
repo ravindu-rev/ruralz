@@ -680,6 +680,58 @@ func TestDeclinedAnswer(t *testing.T) {
 	}
 }
 
+// TestAnswerPasses: the call says of the answer that the client gets, and of no other,
+// whether the Policies of the Route read it event by event. On a native surface a provider
+// may answer a request for a stream with a document, and a refusal that was kept goes out
+// behind the failure of a later candidate.
+func TestAnswerPasses(t *testing.T) {
+	const whole = `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	document := raw(whole, "Content-Type", "application/json")
+	refusal := raw(strings.NewReplacer(`"Hello."`, "null", `"stop"`, `"content_filter"`).Replace(whole), "Content-Type", "application/json")
+	// A chunk with a delta commits a stream, so this one declines without.
+	declining := raw(`data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}`+"\n\ndata: [DONE]\n\n", "Content-Type", "text/event-stream")
+	broken := mockai.Answer{Text: []string{"Hello."}, Fault: &mockai.Fault{At: mockai.BeforeContent(), Kind: mockai.Cut}}
+	stream, failed := mockai.Answer{Text: []string{"Hello."}}, mockai.Answer{Failure: mockai.Broken}
+	fallback := capped()
+	fallback.ContentPolicyFallback = ptr(true)
+	for _, tc := range []struct {
+		name          string
+		first, second mockai.Answer
+		streamed      bool
+	}{
+		{"a document behind a broken stream", broken, document, false},
+		{"a stream behind a broken stream", broken, stream, true},
+		{"a document behind a declined stream", declining, document, false},
+		{"a stream behind a declined document", refusal, stream, true},
+		{"a declined document, and a broken stream behind it", refusal, broken, false},
+		{"a declined stream, and an error behind it", declining, failed, true},
+	} {
+		for _, held := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, held %v", tc.name, held), func(t *testing.T) {
+				g := newRig(t)
+				for name, a := range map[string]mockai.Answer{"acme": tc.first, "second": tc.second} {
+					if err := g.provider(name, v1alpha1.AIDialectOpenAI).SetAnswer(mockai.Generate, a); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s := g.send(g.route(setup{
+					native: v1alpha1.AIDialectOpenAI, options: Options{Chunks: true, HoldStreams: held, HoldDocuments: true},
+					models: []*modelcall.Model{g.model("chat", fallback, "acme", "second")},
+				}), request{body: chat(`"stream":true`)})
+				if s.status() != http.StatusOK || s.code() != "" || len(s.attempts()) != 2 {
+					t.Fatalf("answered %d %s behind %v", s.status(), s.code(), s.attempts())
+				}
+				if streamed := s.u.Source != nil || s.u.Held; streamed != tc.streamed {
+					t.Errorf("a stream: %v, want %v", streamed, tc.streamed)
+				}
+				if got, want := s.calls.One().Passing(), tc.streamed && !held; got != want {
+					t.Errorf("Passing = %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
 // TestDeadlines: what bounds the wait for an answer, and what the client and the
 // record learn of it (docs/architecture/09-traffic-management-and-resilience.md
 // "Deadlines").

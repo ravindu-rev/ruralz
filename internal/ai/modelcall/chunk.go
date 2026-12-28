@@ -41,15 +41,19 @@ type ending struct {
 	path []byte
 }
 
-// NewStream returns the Stream of an answer whose events go to the Policies of
-// onChunk one by one: Answer has nothing to give in onResponse then. The events
-// come from a dialect.Reader or a dialect.Translator with AnswerOptions.Runs, and
-// again is its Again. The source of the stream reserves what an event takes until
-// Clear, and so does again for those that it returns.
+// NewStream returns the Stream that shows the events of an answer to the Policies of
+// onChunk one by one. The events come from a dialect.Reader or a dialect.Translator with
+// AnswerOptions.Runs, and again is its Again. The source of the stream reserves what an
+// event takes until Clear, and so does again for those that it returns.
 func (c *Call) NewStream(again func(data []byte) ([]*dialect.Event, error)) *Stream {
-	c.passing = true
 	return &Stream{again: again, seed: maphash.MakeSeed(), signed: c.format.API.SignsReasoning()}
 }
+
+// Passes says of the answer that the client gets whether the Policies read it event by
+// event, by a Stream: Answer has nothing to give in onResponse then. The Forwarder says so
+// when it hands that answer over, for an earlier candidate may have begun one of the other
+// kind.
+func (c *Call) Passes(events bool) { c.passing = events }
 
 // Passing reports, in onChunk, that the event at hand is of an answer which goes to the
 // Policies event by event. It is false for one that they have read whole in onResponse

@@ -403,6 +403,8 @@ func (r *run) hand(ctx context.Context, u *snapshot.UpstreamResponse) {
 		r.drop()
 	}
 	u.Attempts = len(r.call.Attempts())
+	s, _ := u.Source.(*events)
+	r.call.Passes(s != nil && s.shown != nil)
 	if u.Leg == nil {
 		// Whoever reads the answer ends the leg, and with it the attempt, before the
 		// onLog Policies ask what that has used.
