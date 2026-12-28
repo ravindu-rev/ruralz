@@ -27,9 +27,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 	"github.com/ravindu-rev/ruralz/internal/signed"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -59,6 +59,16 @@ func shop(files map[string]string) map[string]string {
 	maps.Copy(out, files)
 	maps.DeleteFunc(out, func(_, data string) bool { return data == "" })
 	return out
+}
+
+// olderShop is shop with the files that it has by itself in ruralz/v1alpha1.
+func olderShop(files map[string]string) map[string]string {
+	own := shop(nil)
+	for name, docs := range own {
+		own[name] = versions.In(v1alpha1.APIVersion, docs)
+	}
+	maps.Copy(own, files)
+	return shop(own)
 }
 
 // tree returns files as a file system.
@@ -571,50 +581,51 @@ func (r *rig) meta(t *testing.T, d controlstore.Digest) fleet.RevisionMeta {
 
 // TestBuildLevels renders at the schema levels of the Control Store's
 // version, so a replica of the next release refuses a field the others do
-// not know until the upgrade is finalized.
+// not know until the upgrade is finalized. Both versions serve
+// ruralz/v1alpha1 alone.
 func TestBuildLevels(t *testing.T) {
 	r := newRig(t, func(r *rig, o *Options) {
 		o.Store = controlstoretest.NewAt(r.clk, controlstore.Version{Major: 0, Minor: 1})
 	})
 	build := func(id string, files map[string]string) fleet.Build {
 		t.Helper()
-		b, err := r.Build(t.Context(), prod(), Change{Files: tree(t, shop(files)), Source: commit(id)})
+		b, err := r.Build(t.Context(), prod(), Change{Files: tree(t, olderShop(files)), Source: commit(id)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return b
 	}
+	sign := map[string]string{"sign.yaml": versions.In(v1alpha1.APIVersion, signDoc)}
 	if b := build("c1", nil); !b.Succeeded() || b.Levels[v1alpha1.APIVersion] != 0 {
 		t.Errorf("a Bundle of level 0 = %+v", b)
 	}
-	if b := build("c2", map[string]string{"sign.yaml": signDoc}); b.Code != "RZ-CFG-024" || b.Retry {
+	if b := build("c2", sign); b.Code != "RZ-CFG-024" || b.Retry {
 		t.Errorf("a field of level 1 before the upgrade is finalized = %+v, want RZ-CFG-024", b)
 	}
 	if err := r.store.Advance(); err != nil {
 		t.Fatal(err)
 	}
-	if b := build("c2", map[string]string{"sign.yaml": signDoc}); !b.Succeeded() || b.Levels[v1alpha1.APIVersion] != 1 {
+	if b := build("c2", sign); !b.Succeeded() || b.Levels[v1alpha1.APIVersion] != 1 {
 		t.Errorf("the same commit after the upgrade is finalized = %+v", b)
 	}
 }
 
 // beta returns docs in ruralz/v1beta1.
-func beta(docs string) string {
-	return strings.ReplaceAll(docs, v1alpha1.APIVersion, v1beta1.APIVersion)
-}
+func beta(docs string) string { return versions.In(v1beta1.APIVersion, docs) }
 
 // newVersionRig returns a rig whose binary first serves ruralz/v1beta1, in
-// release 0.4, over a Control Store of the release before it. Its row is all
-// that a release adds to serve another apiVersion.
+// release 0.4 of a table of its own, over a Control Store of the release
+// before it. Its row is all that a release adds to serve another apiVersion.
 func newVersionRig(t *testing.T) *rig {
 	t.Helper()
-	r := newRig(t, func(r *rig, o *Options) {
+	return newRig(t, func(r *rig, o *Options) {
 		o.Store = controlstoretest.NewAt(r.clk, controlstore.Version{Major: 0, Minor: 3})
-		serving := milestone.Preview()
-		o.Serving = &serving
-		o.Releases = append(releases(), Release{Version: controlstore.Version{Major: 0, Minor: 4}, Levels: map[string]int{v1alpha1.APIVersion: 2, v1beta1.APIVersion: 0}})
+		o.Converters = versions.All()
+		o.Releases = []Release{
+			{Version: controlstore.Version{Major: 0, Minor: 3}, Levels: map[string]int{v1alpha1.APIVersion: 2}},
+			{Version: controlstore.Version{Major: 0, Minor: 4}, Levels: map[string]int{v1alpha1.APIVersion: 2, v1beta1.APIVersion: 0}},
+		}
 	})
-	return r
 }
 
 // TestConverters: a source converts what it reads between the apiVersions
@@ -644,8 +655,8 @@ func TestBuildNewVersion(t *testing.T) {
 	r := newVersionRig(t)
 	const why = `apiVersion \"ruralz/v1beta1\" is not served at the schema levels in force`
 	sources := map[string]map[string]string{
-		"a base file": shop(map[string]string{"upstreams.yaml": beta(upstreamDoc)}),
-		"an overlay":  shop(map[string]string{"overlays/production/more.yaml": beta(strings.ReplaceAll(upstreamDoc, "orders", "more"))}),
+		"a base file": olderShop(map[string]string{"upstreams.yaml": beta(upstreamDoc)}),
+		"an overlay":  olderShop(map[string]string{"overlays/production/more.yaml": beta(strings.ReplaceAll(upstreamDoc, "orders", "more"))}),
 	}
 	for name, files := range sources {
 		b, err := r.Build(t.Context(), prod(), Change{Files: tree(t, files), Source: commit(name)})
@@ -670,7 +681,7 @@ func TestBuildNewVersion(t *testing.T) {
 	if err := r.store.Advance(); err != nil {
 		t.Fatal(err)
 	}
-	want := r.mustBuild(t, prod(), "older", shop(nil)).Digest
+	want := r.mustBuild(t, prod(), "older", olderShop(nil)).Digest
 	for name, files := range sources {
 		if stands, err := r.Stands(prod(), before[name], commit(name)); err != nil || stands {
 			t.Errorf("the refused build of %s stands once the upgrade is finalized: %v", name, err)
@@ -696,8 +707,8 @@ func TestNeededLevel(t *testing.T) {
 	if err := r.store.Advance(); err != nil {
 		t.Fatal(err)
 	}
-	for doc, want := range map[string]uint32{"": 0, signDoc: 1, beta(signDoc): 1} {
-		files := shop(map[string]string{"upstreams.yaml": beta(upstreamDoc), "sign.yaml": doc})
+	for doc, want := range map[string]uint32{"": 0, versions.In(v1alpha1.APIVersion, signDoc): 1, beta(signDoc): 1} {
+		files := olderShop(map[string]string{"upstreams.yaml": beta(upstreamDoc), "sign.yaml": doc})
 		meta := r.meta(t, r.mustBuild(t, prod(), "sign "+doc, files).Digest)
 		if !maps.Equal(meta.Levels, map[string]uint32{v1alpha1.APIVersion: want}) {
 			t.Errorf("the Revision with %q needs levels %v, want %d of ruralz/v1alpha1 alone", doc, meta.Levels, want)

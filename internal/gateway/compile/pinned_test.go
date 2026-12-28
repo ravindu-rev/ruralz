@@ -20,7 +20,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -82,7 +81,7 @@ func pinningHarness(t *testing.T, arts hub.PolicyArtifacts, images hub.PinnedIma
 	engines := hub.Engines{v1alpha1.PolicyTypeAuthzOPA: engineFake{}}
 	p, err := pipeline.New(pipeline.Options{
 		Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: engines, CEL: tc.cel, Workers: 1,
-		Schemas: tc.pipe.Schemas(), Registry: registry.NewFor(milestone.Preview()), Pinned: pinnedHooks(),
+		Schemas: tc.pipe.Schemas(), Registry: registry.NewFor(m3()), Pinned: pinnedHooks(),
 	})
 	if err != nil {
 		t.Fatal(err)

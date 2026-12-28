@@ -506,34 +506,34 @@ func TestCredentialWarnings(t *testing.T) {
 		vars      Map
 	}{
 		{"request set authorization literal", headers("request", "set", `{"name":"Authorization","value":"secret"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=Authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=Authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, nil},
 		{"response set cookie literal", headers("response", "set", `{"name":"cookie","value":"a=b"}`), []string{
-			`r.yaml:1:152 warning RZ-CFG-013 Policy/h spec.config.response.set[name=cookie].value: literal value for the credential header "cookie" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:151 warning RZ-CFG-013 Policy/h spec.config.response.set[name=cookie].value: literal value for the credential header "cookie" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, nil},
 		{"x-api-key and proxy-authorization", headers("request", "set", `{"name":"X-API-Key","value":"k"},{"name":"proxy-authorization","value":"p"}`), []string{
-			`r.yaml:1:154 warning RZ-CFG-013 Policy/h spec.config.request.set[name=X-API-Key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
-			`r.yaml:1:197 warning RZ-CFG-013 Policy/h spec.config.request.set[name=proxy-authorization].value: literal value for the credential header "proxy-authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:153 warning RZ-CFG-013 Policy/h spec.config.request.set[name=X-API-Key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:196 warning RZ-CFG-013 Policy/h spec.config.request.set[name=proxy-authorization].value: literal value for the credential header "proxy-authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, nil},
 		{"one warning when a detector also matches", headers("request", "set", `{"name":"authorization","value":"Bearer abcdefghijklmnopqrstuvwx"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: credential-shaped value (Authorization header credentials) (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: credential-shaped value (Authorization header credentials) (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, nil},
 		{"empty value", headers("request", "set", `{"name":"authorization","value":""}`), nil, nil},
 		{"valueExpression", headers("request", "set", `{"name":"authorization","valueExpression":"auth.token"}`), nil, nil},
 		{"other header", headers("request", "set", `{"name":"x-trace","value":"1"}`), nil, nil},
 		{"add list is not the set list", headers("request", "add", `{"name":"authorization","value":"secret"}`), nil, nil},
 		{"an unresolved expression is not a literal", headers("request", "set", `{"name":"authorization","value":"${U}"}`), []string{
-			`r.yaml:1:158 error RZ-CFG-010 Policy/h spec.config.request.set[name=authorization].value: variable "U" is not defined and has no default`,
+			`r.yaml:1:157 error RZ-CFG-010 Policy/h spec.config.request.set[name=authorization].value: variable "U" is not defined and has no default`,
 		}, nil},
 		{"a malformed expression is not a literal", headers("request", "set", `{"name":"authorization","value":"${1U}"}`), []string{
-			`r.yaml:1:158 error RZ-CFG-005 Policy/h spec.config.request.set[name=authorization].value: malformed substitution (a variable name matches [A-Za-z_][A-Za-z0-9_]*); write $${ for a literal ${`,
+			`r.yaml:1:157 error RZ-CFG-005 Policy/h spec.config.request.set[name=authorization].value: malformed substitution (a variable name matches [A-Za-z_][A-Za-z0-9_]*); write $${ for a literal ${`,
 		}, nil},
 		{"a secret-like variable warns once", headers("request", "set", `{"name":"authorization","value":"${AUTH_TOKEN}"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: variable "AUTH_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: variable "AUTH_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
 		}, Map{"AUTH_TOKEN": "t"}},
 		{"a value from a variable is not a literal", headers("request", "set", `{"name":"authorization","value":"Basic ${CRED}"}`), nil, Map{"CRED": "x"}},
 		{"an escaped ${ is a literal", headers("request", "set", `{"name":"cookie","value":"$${C}"}`), []string{
-			`r.yaml:1:151 warning RZ-CFG-013 Policy/h spec.config.request.set[name=cookie].value: literal value for the credential header "cookie" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:150 warning RZ-CFG-013 Policy/h spec.config.request.set[name=cookie].value: literal value for the credential header "cookie" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, nil},
 		// Defaults: a default, taken or not, is text written in the
 		// Bundle. The value is a literal when its authored runs hold text
@@ -541,24 +541,24 @@ func TestCredentialWarnings(t *testing.T) {
 		// without letters or digits), or when no expression takes its text
 		// from the variable source.
 		{"a default taken for an unset variable is a literal", headers("request", "set", `{"name":"authorization","value":"${X:-hunter2}"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, nil},
 		{"a default taken for an empty variable is a literal", headers("request", "set", `{"name":"authorization","value":"${X:-hunter2}"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"X": ""}},
 		{"a default not taken is still authored text", headers("request", "set", `{"name":"authorization","value":"${X:-hunter2}"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"X": "v"}},
 		{"one default taken beside a variable is a literal", headers("response", "set", `{"name":"cookie","value":"${A}; ${B:-b=1}"}`), []string{
-			`r.yaml:1:152 warning RZ-CFG-013 Policy/h spec.config.response.set[name=cookie].value: literal value for the credential header "cookie" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:151 warning RZ-CFG-013 Policy/h spec.config.response.set[name=cookie].value: literal value for the credential header "cookie" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"A": "a=1"}},
 		{"a default beside a variable is authored text whether taken or not", headers("response", "set", `{"name":"cookie","value":"${A}; ${B:-b=1}"}`), []string{
-			`r.yaml:1:152 warning RZ-CFG-013 Policy/h spec.config.response.set[name=cookie].value: literal value for the credential header "cookie" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:151 warning RZ-CFG-013 Policy/h spec.config.response.set[name=cookie].value: literal value for the credential header "cookie" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"A": "a=1", "B": "b=2"}},
 		{"two variables are not a literal", headers("response", "set", `{"name":"cookie","value":"${A}; ${B}"}`), nil, Map{"A": "a=1", "B": "b=2"}},
 		{"a framing default taken beside a sourced variable is not a literal", headers("request", "set", `{"name":"cookie","value":"${A}${B:-; }"}`), nil, Map{"A": "sid=1"}},
 		{"framing around an empty default is a literal", headers("request", "set", `{"name":"authorization","value":"Bearer ${X:-}"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, nil},
 		{"a non-string value is left to schema validation", headers("request", "set", `{"name":"authorization","value":1}`), nil, nil},
 		{"an empty default alone leaves an empty value", headers("request", "set", `{"name":"authorization","value":"${X:-}"}`), nil, nil},
@@ -566,39 +566,39 @@ func TestCredentialWarnings(t *testing.T) {
 		// The framing rule: only a leading Bearer or Basic scheme and text
 		// without letters or digits frame a variable.
 		{"an escaped ${ beside a variable is literal text", headers("request", "set", `{"name":"x-api-key","value":"$${K}${K}"}`), []string{
-			`r.yaml:1:154 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-api-key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:153 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-api-key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"K": "v"}},
 		{"literal text before a variable set to empty", headers("request", "set", `{"name":"x-api-key","value":"hardcodedkey${E}"}`), []string{
-			`r.yaml:1:154 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-api-key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:153 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-api-key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"E": ""}},
 		// A value with several authored runs is a literal when any run is
 		// not framing, the first included, not only the last.
 		{"literal text before a variable followed by framing", headers("request", "set", `{"name":"x-api-key","value":"key${A};"}`), []string{
-			`r.yaml:1:154 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-api-key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:153 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-api-key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"A": "v"}},
 		{"framing before a variable followed by literal text", headers("request", "set", `{"name":"x-api-key","value":";${A}key"}`), []string{
-			`r.yaml:1:154 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-api-key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:153 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-api-key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"A": "v"}},
 		{"literal text after a variable", headers("request", "set", `{"name":"authorization","value":"${T}x"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"T": "t"}},
 		{"a scheme in any case is framing", headers("request", "set", `{"name":"authorization","value":"bEaReR ${T}"}`), nil, Map{"T": "t"}},
 		{"a Basic scheme is framing for proxy-authorization", headers("request", "set", `{"name":"proxy-authorization","value":"Basic ${T}"}`), nil, Map{"T": "t"}},
 		{"another scheme is literal text", headers("request", "set", `{"name":"authorization","value":"Token ${T}"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"T": "t"}},
 		{"a scheme after a variable is literal text", headers("request", "set", `{"name":"authorization","value":"${T} Bearer ${T}"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"T": "t"}},
 		{"a cookie name is literal text", headers("request", "set", `{"name":"cookie","value":"session=${S}"}`), []string{
-			`r.yaml:1:151 warning RZ-CFG-013 Policy/h spec.config.request.set[name=cookie].value: literal value for the credential header "cookie" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:150 warning RZ-CFG-013 Policy/h spec.config.request.set[name=cookie].value: literal value for the credential header "cookie" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"S": "s"}},
 		{"punctuation around variables is framing", headers("request", "set", `{"name":"cookie","value":"\"${A}\"; ${B}:${C}"}`), nil, Map{"A": "a", "B": "b", "C": "c"}},
 		{"a letter outside ASCII is literal text", headers("request", "set", `{"name":"x-api-key","value":"ключ${K}"}`), []string{
-			`r.yaml:1:154 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-api-key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:153 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-api-key].value: literal value for the credential header "x-api-key" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"K": "v"}},
 		{"a scheme alone is a literal", headers("request", "set", `{"name":"authorization","value":"Bearer "}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, nil},
 		// An empty default supplies no text.
 		{"an empty default beside a variable supplies no text", headers("request", "set", `{"name":"authorization","value":"${A}${B:-}"}`), nil, Map{"A": "tok"}},
@@ -607,35 +607,35 @@ func TestCredentialWarnings(t *testing.T) {
 		// gateway sends, and quoted as authored, never as the variable's
 		// value.
 		{"a header name from a variable with a default value", headers("request", "set", `{"name":"${H}","value":"${X:-pw}"}`), []string{
-			`r.yaml:1:149 warning RZ-CFG-013 Policy/h spec.config.request.set[name="${H}"].value: literal value for the credential header "${H}" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:148 warning RZ-CFG-013 Policy/h spec.config.request.set[name="${H}"].value: literal value for the credential header "${H}" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"H": "Proxy-Authorization"}},
 		{"a header name from a variable naming a credential header", headers("request", "set", `{"name":"${H}","value":"abc"}`), []string{
-			`r.yaml:1:149 warning RZ-CFG-013 Policy/h spec.config.request.set[name="${H}"].value: literal value for the credential header "${H}" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:148 warning RZ-CFG-013 Policy/h spec.config.request.set[name="${H}"].value: literal value for the credential header "${H}" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"H": "authorization"}},
 		{"a header name from a variable naming another header", headers("request", "set", `{"name":"${H}","value":"abc"}`), nil, Map{"H": "x-other"}},
 		{"a header name partly from a variable", headers("request", "set", `{"name":"x-${H}","value":"abc"}`), []string{
-			`r.yaml:1:151 warning RZ-CFG-013 Policy/h spec.config.request.set[name="x-${H}"].value: literal value for the credential header "x-${H}" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:150 warning RZ-CFG-013 Policy/h spec.config.request.set[name="x-${H}"].value: literal value for the credential header "x-${H}" (keep credentials out of the Bundle: reference a secret with secretRef)`,
 		}, Map{"H": "API-Key"}},
 		{"a header name with an undefined variable", headers("request", "set", `{"name":"${U}","value":"abc"}`), []string{
-			`r.yaml:1:134 error RZ-CFG-010 Policy/h spec.config.request.set[name="${U}"].name: variable "U" is not defined and has no default`,
+			`r.yaml:1:133 error RZ-CFG-010 Policy/h spec.config.request.set[name="${U}"].name: variable "U" is not defined and has no default`,
 		}, nil},
 		// Two RZ-CFG-013 rules on one scalar: the secret-like name warns at
 		// each use, and the text warns once more, by a detector or as a
 		// credential header literal (walker.warn).
 		{"a secret-like variable with its default taken warns per rule", headers("request", "set", `{"name":"authorization","value":"${AUTH_TOKEN:-hunter2}"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: variable "AUTH_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: literal value for the credential header "authorization" (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: variable "AUTH_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
 		}, nil},
 		{"a value a detector matches is not authored text: the secret-like name warns alone", headers("request", "set", `{"name":"authorization","value":"${AUTH_TOKEN}"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: variable "AUTH_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: variable "AUTH_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
 		}, Map{"AUTH_TOKEN": "Bearer abcdefghijklmnopqrstuvwx"}},
 		{"a secret-like variable with a credential default warns per rule", headers("request", "set", `{"name":"authorization","value":"${AUTH_TOKEN:-Bearer abcdefghijklmnopqrstuvwx}"}`), []string{
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: credential-shaped value (Authorization header credentials) (keep credentials out of the Bundle: reference a secret with secretRef)`,
-			`r.yaml:1:158 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: variable "AUTH_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: credential-shaped value (Authorization header credentials) (keep credentials out of the Bundle: reference a secret with secretRef)`,
+			`r.yaml:1:157 warning RZ-CFG-013 Policy/h spec.config.request.set[name=authorization].value: variable "AUTH_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
 		}, Map{"AUTH_TOKEN": "t"}},
 		{"each use of a secret-like variable warns", headers("request", "set", `{"name":"x-trace","value":"${A_TOKEN}${A_TOKEN}"}`), []string{
-			`r.yaml:1:152 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-trace].value: variable "A_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
-			`r.yaml:1:152 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-trace].value: variable "A_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
+			`r.yaml:1:151 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-trace].value: variable "A_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
+			`r.yaml:1:151 warning RZ-CFG-013 Policy/h spec.config.request.set[name=x-trace].value: variable "A_TOKEN" looks like a secret (use a secretRef with provider: env instead of substitution)`,
 		}, Map{"A_TOKEN": "t"}},
 	} {
 		t.Run("headers "+tc.name, func(t *testing.T) {

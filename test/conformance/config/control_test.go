@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -26,6 +27,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
@@ -70,9 +72,10 @@ const (
 var errOneEnvironment = errors.New("ruralz-control builds a Bundle for one Environment at a time")
 
 // environmentText returns the document that defines an Environment without
-// an overlay and variables.
-func environmentText(name string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: " + name + "\nspec: {}\n"
+// an overlay and variables, in the newest apiVersion that p serves, so that it
+// adds no finding to a run.
+func environmentText(p *pipeline.Pipeline, name string) string {
+	return "apiVersion: " + p.Converters().Newest() + "\nkind: Environment\nmetadata:\n  name: " + name + "\nspec: {}\n"
 }
 
 // controlCase is what a run gives Ruralz Control: the files of the Bundle,
@@ -82,6 +85,9 @@ type controlCase struct {
 	definitions  []byte
 	environments []string
 	standIns     bool
+	// file is what ruralz calls the environments file in its findings
+	// (run.environmentsFile).
+	file string
 }
 
 // caseOf reads what a run gives Ruralz Control. A one-file Bundle is the
@@ -89,7 +95,11 @@ type controlCase struct {
 // .ruralzignore that names them, as ruralz bundle push sends it.
 func (s *suite) caseOf(ctx context.Context, t testing.TB, r run) (controlCase, error) {
 	t.Helper()
-	c := controlCase{definitions: []byte(environmentText(controlEnvironment)), environments: []string{controlEnvironment}, standIns: r.standIns}
+	p := s.reads(r).p
+	c := controlCase{
+		definitions: []byte(environmentText(p, controlEnvironment)), environments: []string{controlEnvironment},
+		standIns: r.standIns, file: environmentsName,
+	}
 	info, err := os.Stat(r.bundle)
 	if err != nil {
 		return c, err
@@ -116,12 +126,11 @@ func (s *suite) caseOf(ctx context.Context, t testing.TB, r run) (controlCase, e
 	if r.environments == "" {
 		return c, nil
 	}
-	if c.definitions, err = os.ReadFile(r.environments); err != nil {
+	if c.file, err = r.environmentsFile(); err != nil {
 		return c, err
 	}
-	p := s.cli
-	if r.standIns {
-		p = s.standIn
+	if c.definitions, err = os.ReadFile(r.environments); err != nil {
+		return c, err
 	}
 	envs, err := p.ReadEnvironments(ctx, environmentsSource(r.environments))
 	if err != nil {
@@ -138,7 +147,7 @@ func (c controlCase) sum() [sha256.Size]byte {
 		_, _ = fmt.Fprintf(h, "%d %s %d ", len(name), name, len(data))
 		_, _ = h.Write(data)
 	}
-	put(fmt.Sprint(c.standIns, c.environments), c.definitions)
+	put(fmt.Sprint(c.standIns, c.environments, c.file), c.definitions)
 	for _, name := range sortedKeys(c.bundle) {
 		put(name, c.bundle[name])
 	}
@@ -360,7 +369,7 @@ func (c *control) fromCommit(t testing.TB, intercept func(http.ResponseWriter, *
 		}()
 		var out map[string]outcome
 		err = awaitRecords(ctx, store, clk, func(v controlstore.View) (ok bool, err error) {
-			out, ok, err = recorded(v, fleet.SourceGit, commit, in.environments)
+			out, ok, err = recorded(v, fleet.SourceGit, commit, in)
 			return ok, err
 		})
 		return out, err
@@ -419,28 +428,32 @@ func TestCommitIsFetchedAgain(t *testing.T) {
 }
 
 // recorded returns the outcome per Environment of the change ref of a kind
-// of source, any change for an empty one, as the Control Store records it:
-// a build of every Environment, or what is wrong with the definitions of a
-// change that applies none. It is false while something is missing.
-func recorded(v controlstore.View, kind fleet.SourceKind, ref string, environments []string) (map[string]outcome, bool, error) {
+// of source, any change for an empty one, as the Control Store records it for
+// the case in: the findings of the definitions with those of the build for the
+// Environment, or those of the definitions alone where they are refused. It is
+// false while something is missing.
+func recorded(v controlstore.View, kind fleet.SourceKind, ref string, in controlCase) (map[string]outcome, bool, error) {
 	of := func(src fleet.Source) bool { return src.Kind == kind && (ref == "" || src.Ref == ref) }
 	defs, _, err := fleet.DefinitionsOf(v, kind)
 	if err != nil || !of(defs.Source) {
 		return nil, false, err
 	}
 	out := map[string]outcome{}
-	for _, name := range environments {
-		findings, digest := defs.Diagnostics, ""
-		if defs.Code == "" {
-			builds, err := fleet.Builds(v, name)
-			if err != nil || len(builds) == 0 || !of(builds[0].Source) {
-				return nil, false, err
+	for _, name := range in.environments {
+		var o outcome
+		if defs.Code != "" {
+			o, err = undefined(in.file, defs.Diagnostics)
+		} else {
+			builds, buildErr := fleet.Builds(v, name)
+			if buildErr != nil || len(builds) == 0 || !of(builds[0].Source) {
+				return nil, false, buildErr
 			}
-			if findings = builds[0].Diagnostics; builds[0].Succeeded() {
+			digest := ""
+			if builds[0].Succeeded() {
 				digest = builds[0].Digest.String()
 			}
+			o, err = controlOutcome(in.file, defs.Diagnostics, builds[0].Diagnostics, digest)
 		}
-		o, err := controlOutcome(findings, digest)
 		if err != nil {
 			return nil, false, err
 		}
@@ -450,26 +463,88 @@ func recorded(v controlstore.View, kind fleet.SourceKind, ref string, environmen
 	return out, true, nil
 }
 
-// controlOutcome returns what Ruralz Control records or answers as an
-// outcome. findings is the JSON form on one line, whose indent makes it what
-// ruralz prints; a finding about an Environment names the file under
-// control/ that defines it, which the corpus keeps beside the Bundle.
-func controlOutcome(findings json.RawMessage, digest string) (outcome, error) {
+// finding is a diagnostic as Ruralz Control writes it.
+type finding struct {
+	d   diag.Diagnostic
+	raw json.RawMessage
+}
+
+// findingsOf returns the diagnostics of a JSON array, none for an empty text.
+func findingsOf(array json.RawMessage) ([]finding, error) {
+	var raws []json.RawMessage
+	if len(array) > 0 {
+		if err := json.Unmarshal(array, &raws); err != nil {
+			return nil, fmt.Errorf("ruralz-control writes the diagnostics %s: %w", array, err)
+		}
+	}
+	out := make([]finding, len(raws))
+	for i, raw := range raws {
+		if err := json.Unmarshal(raw, &out[i].d); err != nil {
+			return nil, fmt.Errorf("ruralz-control writes the diagnostic %s: %w", raw, err)
+		}
+		out[i].raw = raw
+	}
+	return out, nil
+}
+
+// arrayOf returns the JSON array of findings, whose bytes stay as they are.
+func arrayOf(findings []finding) json.RawMessage {
+	parts := make([][]byte, len(findings))
+	for i, f := range findings {
+		parts[i] = f.raw
+	}
+	return slices.Concat([]byte("["), bytes.Join(parts, []byte(",")), []byte("]"))
+}
+
+// withDefinitions returns the findings of a build with those of the
+// definitions of its Environment. Ruralz Control says the second once, of the
+// definitions, and ruralz with those of each run that reads the environments
+// file, in one order (diag.Compare).
+func withDefinitions(definitions, build []finding) []finding {
+	out := make([]finding, 0, len(definitions)+len(build))
+	for _, b := range build {
+		// What a record leaves out is its last finding, and in no file.
+		for len(definitions) > 0 && (b.d.File == "" || diag.Compare(definitions[0].d, b.d) < 0) {
+			out, definitions = append(out, definitions[0]), definitions[1:]
+		}
+		out = append(out, b)
+	}
+	return append(out, definitions...)
+}
+
+// controlOutcome returns what Ruralz Control records or answers for an
+// Environment as an outcome: the findings of its definitions and those of the
+// Bundle, each a JSON array on one line, whose indent makes it what ruralz
+// prints. A finding about an Environment names the file under control/ that
+// defines it, and file is what ruralz calls it.
+func controlOutcome(file string, definitions, build json.RawMessage, digest string) (outcome, error) {
 	member := func(name string) []byte { return []byte(`"file":"` + name + `"`) }
-	if len(findings) == 0 {
-		findings = json.RawMessage("[]")
+	var lists [2][]finding
+	for i, array := range []json.RawMessage{definitions, build} {
+		var err error
+		if lists[i], err = findingsOf(bytes.ReplaceAll(array, member(controlDefinitions), member(file))); err != nil {
+			return outcome{}, err
+		}
 	}
-	findings = bytes.ReplaceAll(findings, member(controlDefinitions), member(environmentsName))
-	var ds diag.List
-	if err := json.Unmarshal(findings, &ds); err != nil {
-		return outcome{}, fmt.Errorf("ruralz-control writes the diagnostics %s: %w", findings, err)
-	}
+	all := withDefinitions(lists[0], lists[1])
 	var js bytes.Buffer
-	if err := json.Indent(&js, findings, "", "  "); err != nil {
+	if err := json.Indent(&js, arrayOf(all), "", "  "); err != nil {
 		return outcome{}, err
 	}
 	js.WriteByte('\n')
+	var ds diag.List
+	for _, f := range all {
+		ds = append(ds, f.d)
+	}
 	return outcome{text: []byte(texts(ds)), json: js.Bytes(), digest: digest, list: ds}, nil
+}
+
+// undefined returns the outcome for the Environments of definitions that
+// Ruralz Control refuses.
+func undefined(file string, definitions json.RawMessage) (outcome, error) {
+	o, err := controlOutcome(file, definitions, nil, "")
+	o.undefined = true
+	return o, err
 }
 
 // fromPush builds a case as POST /api/v1/revisions does for a client that
@@ -485,8 +560,7 @@ func (c *control) fromPush(ctx context.Context, in controlCase, r run) (map[stri
 	}
 	var o outcome
 	if stand.Code != "" {
-		// No Environment is there to push to.
-		o, err = controlOutcome(stand.Diagnostics, "")
+		o, err = undefined(in.file, stand.Diagnostics)
 		return map[string]outcome{r.env: o}, err
 	}
 	var env fleet.Environment
@@ -518,13 +592,18 @@ func (c *control) fromPush(ctx context.Context, in controlCase, r run) (map[stri
 			Authors: []fleet.Author{{User: "ana", Verified: true}},
 		},
 	}, want)
+	var findings json.RawMessage
 	var refused interface{ Diagnostics() json.RawMessage }
+	digest := ""
 	switch {
 	case err == nil:
-		o, err = controlOutcome(built.Diagnostics, built.Digest.String())
+		findings, digest = built.Diagnostics, built.Digest.String()
 	case errors.As(err, &refused):
-		o, err = controlOutcome(refused.Diagnostics(), "")
+		findings = refused.Diagnostics()
+	default:
+		return nil, err
 	}
+	o, err = controlOutcome(in.file, stand.Diagnostics, findings, digest)
 	return map[string]outcome{r.env: o}, err
 }
 

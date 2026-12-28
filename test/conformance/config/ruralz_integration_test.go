@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -46,8 +47,7 @@ func (b ruralzBinary) validate(ctx context.Context, r run) (outcome, error) {
 	if r.environments == "" {
 		return b.commands(ctx, "", r.bundle, nil, true)
 	}
-	dir := filepath.Dir(r.bundle)
-	envs, err := filepath.Rel(dir, r.environments)
+	envs, err := r.environmentsFile()
 	if err != nil {
 		return outcome{}, err
 	}
@@ -55,7 +55,7 @@ func (b ruralzBinary) validate(ctx context.Context, r run) (outcome, error) {
 	if r.env != "" {
 		flags = append(flags, "--env", r.env)
 	}
-	return b.commands(ctx, dir, "."+string(filepath.Separator)+filepath.Base(r.bundle), flags, r.env != "")
+	return b.commands(ctx, filepath.Dir(r.bundle), "."+string(filepath.Separator)+filepath.Base(r.bundle), flags, r.env != "")
 }
 
 // commands runs ruralz bundle validate on arg with flags in dir, in text
@@ -137,12 +137,10 @@ func TestBuiltRuralzVersion(t *testing.T) {
 	if err := json.Unmarshal(out, &v); err != nil {
 		t.Fatalf("ruralz version prints %q: %v", out, err)
 	}
-	if v.Version == "" || len(v.APIVersions) == 0 {
+	if v.Version == "" {
 		t.Fatalf("ruralz version prints %q", out)
 	}
-	for _, api := range v.APIVersions {
-		if level, ok := v.SchemaLevels[api]; !ok || level != s.cli.HubIndex().Level() {
-			t.Errorf("ruralz version: schemaLevels[%s] = %d, %v; want %d", api, level, ok, s.cli.HubIndex().Level())
-		}
+	if levels := s.cli.Levels(); !maps.Equal(v.SchemaLevels, levels) || !slices.Equal(v.APIVersions, s.cli.Converters().Served()) {
+		t.Errorf("ruralz version: apiVersions %v at schemaLevels %v; want %v", v.APIVersions, v.SchemaLevels, levels)
 	}
 }

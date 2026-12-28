@@ -95,12 +95,17 @@ func definitionNames() []string {
 	return out
 }
 
+// oneVersion and twoVersions are what a release that serves ruralz/v1alpha1
+// alone does, and one that serves ruralz/v1beta1 beside it.
+func oneVersion() milestone.Serving  { return milestone.Serving{Release: 2} }
+func twoVersions() milestone.Serving { return milestone.Serving{Release: 3} }
+
 // install has the replicas made from now on be those of a deployment of the
 // Helm chart whose build serves two apiVersions, in a cluster with the
 // definitions of a file with these versions.
 func (h *harness) install(versions ...string) *release {
 	h.t.Helper()
-	r := &release{serving: milestone.Preview(), ports: map[*node]map[int]string{}}
+	r := &release{serving: twoVersions(), ports: map[*node]map[int]string{}}
 	r.kubernetes = h.in(kubeapi.Options{Services: func(ctx context.Context, namespace, name string, port int) (net.Conn, error) {
 		return r.dial(ctx, "tcp", fmt.Sprintf("%s.%s.svc:%d", name, namespace, port))
 	}}, kubeapi.Rule{Resource: kubeapi.Definitions, Verbs: []string{"get", "patch"}, Names: definitionNames()})
@@ -567,7 +572,7 @@ func TestConversionWebhookOfEveryReplica(t *testing.T) {
 func TestConversionWebhookOfAnExistingDeployment(t *testing.T) {
 	h := newHarness(t)
 	k := h.install("v1alpha1")
-	k.serving = milestone.Released()
+	k.serving = oneVersion()
 	k.opened()
 	n := h.trustedServe(crdSettings)
 	b := h.bootstrap(t, n)
@@ -589,7 +594,7 @@ func TestConversionWebhookOfAnExistingDeployment(t *testing.T) {
 	serial := n.r.creds.server.leaf().SerialNumber
 	n.stop()
 
-	k.serving = milestone.Preview()
+	k.serving = twoVersions()
 	n.start()
 	waitFor(t, "the certificate of the webhook", func() bool { return n.r.creds.webhook.leaf() != nil })
 	if _, err := k.convert(t.Context(), n, n.serverRoots(t)); err != nil {
@@ -637,10 +642,10 @@ func (h *harness) earlierLeader() {
 func TestConversionWebhookUnderAnEarlierLeader(t *testing.T) {
 	h := newGroup(t)
 	k := h.install("v1alpha1")
-	h.binary, k.serving = "0.3.0", milestone.Released()
+	h.binary, k.serving = "0.3.0", oneVersion()
 	h.earlierLeader()
 	first := h.firstServe("")
-	h.binary, k.serving, h.tweak = "0.4.0", milestone.Preview(), nil
+	h.binary, k.serving, h.tweak = "0.4.0", twoVersions(), nil
 	second := h.joined(t, first, "")
 	leader, _ := second.r.store.Leader()
 	if string(leader) != first.r.id {
@@ -728,7 +733,7 @@ func TestConversionWebhookCertificate(t *testing.T) {
 // none.
 func TestConversionWebhookPort(t *testing.T) {
 	h := newHarness(t)
-	serving := milestone.Preview()
+	serving := twoVersions()
 	type bound struct {
 		port     int
 		loopback bool

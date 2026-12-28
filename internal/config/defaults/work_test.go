@@ -44,17 +44,6 @@ func hostileQuota(name string, n int) string {
 	return b.String()
 }
 
-// stageWith returns a Stage of the embedded schemas with options o.
-func stageWith(t testing.TB, o Options) *Stage {
-	t.Helper()
-	o.Schemas, o.Registry = schemas(t), registry.New()
-	s, err := New(o)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	return s
-}
-
 // hostileRun returns resources of the hostile quota Policies q0 to q<n-1>,
 // each in its own file and with each errors.
 func hostileRun(t testing.TB, n, each int) (*fixture, []*tree.Resource) {

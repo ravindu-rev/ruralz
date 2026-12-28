@@ -49,7 +49,7 @@ func TestScaffoldsPassUnchanged(t *testing.T) {
 	}{
 		{language: LanguageGo, tool: "tinygo", serve: serveGoPDK},
 		{language: LanguageRust, tool: "cargo", serve: serveRustPDK},
-		{language: LanguageTypeScript, tool: "node", o: preview(), serve: serveTypeScriptPDK},
+		{language: LanguageTypeScript, tool: "node", o: serving(3), serve: serveTypeScriptPDK},
 	} {
 		t.Run(tc.language, func(t *testing.T) {
 			if _, err := exec.LookPath(tc.tool); err != nil {

@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
-	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/defaults"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -27,8 +26,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -120,7 +119,7 @@ var schemas = sync.OnceValues(func() (*stages, error) {
 	if !ok {
 		return nil, errors.New("no ruralz/v1alpha1 index")
 	}
-	g, err := defaults.New(defaults.Options{Schemas: idx, Registry: registry.New(), Converters: preview()})
+	g, err := defaults.New(defaults.Options{Schemas: idx, Registry: registry.New(), Converters: versions.All()})
 	if err != nil {
 		return nil, err
 	}
@@ -128,16 +127,12 @@ var schemas = sync.OnceValues(func() (*stages, error) {
 	if err != nil {
 		return nil, err
 	}
-	ld, err := loader.New(loader.Options{Schemas: idx, Views: views, Converters: preview()})
+	ld, err := loader.New(loader.Options{Schemas: idx, Views: views, Converters: versions.All()})
 	if err != nil {
 		return nil, err
 	}
 	return &stages{idx: idx, views: views, hub: hubIdx, g: g, resolver: r, loader: ld}, nil
 })
-
-// preview returns the converters of a build that serves the milestone in
-// progress: every apiVersion with a schema.
-func preview() *convert.Registry { return convert.DefaultFor(milestone.Preview()) }
 
 // stages are the process-wide inputs of the test pipeline.
 type stages struct {

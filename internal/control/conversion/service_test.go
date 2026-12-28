@@ -16,6 +16,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 // The Service of the webhook follows from the address that the Helm chart
@@ -77,7 +78,7 @@ func leafOf(t *testing.T, ca *pki.CA, host string) *tls.Certificate {
 func TestAsk(t *testing.T) {
 	ca, other := newCA(t), newCA(t)
 	own := Service{Namespace: "gateways", Name: "ruralz-control-webhook"}
-	versions := []string{"v1alpha1", "v1beta1"}
+	wanted := []string{"v1alpha1", "v1beta1"}
 	const host = "ruralz-control-webhook.gateways.svc:8093: "
 	answer := func(status int, body string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -102,13 +103,13 @@ func TestAsk(t *testing.T) {
 		at   time.Time
 		want string
 	}{
-		"a webhook of this release":  {h: NewWebhook(WebhookOptions{Converters: preview()})},
-		"one of two certificates":    {h: NewWebhook(WebhookOptions{Converters: preview()}), cas: append(append([]byte{}, other.CertPEM...), ca.CertPEM...)},
-		"another CA":                 {h: NewWebhook(WebhookOptions{Converters: preview()}), cas: other.CertPEM, want: "tls: failed to verify certificate: x509: certificate signed by unknown authority"},
-		"no CA":                      {h: NewWebhook(WebhookOptions{Converters: preview()}), cas: []byte{}, want: "tls: failed to verify certificate: x509: certificate signed by unknown authority"},
-		"a certificate that expired": {h: NewWebhook(WebhookOptions{Converters: preview()}), at: start().AddDate(1, 0, 0), want: "tls: failed to verify certificate: x509: certificate has expired or is not yet valid"},
+		"a webhook of this release":  {h: NewWebhook(WebhookOptions{Converters: versions.All()})},
+		"one of two certificates":    {h: NewWebhook(WebhookOptions{Converters: versions.All()}), cas: append(append([]byte{}, other.CertPEM...), ca.CertPEM...)},
+		"another CA":                 {h: NewWebhook(WebhookOptions{Converters: versions.All()}), cas: other.CertPEM, want: "tls: failed to verify certificate: x509: certificate signed by unknown authority"},
+		"no CA":                      {h: NewWebhook(WebhookOptions{Converters: versions.All()}), cas: []byte{}, want: "tls: failed to verify certificate: x509: certificate signed by unknown authority"},
+		"a certificate that expired": {h: NewWebhook(WebhookOptions{Converters: versions.All()}), at: start().AddDate(1, 0, 0), want: "tls: failed to verify certificate: x509: certificate has expired or is not yet valid"},
 		"a certificate of a replica": {
-			h: NewWebhook(WebhookOptions{Converters: preview()}), cert: leafOf(t, ca, "ruralz-control-0.ruralz-control-peers.gateways.svc"),
+			h: NewWebhook(WebhookOptions{Converters: versions.All()}), cert: leafOf(t, ca, "ruralz-control-0.ruralz-control-peers.gateways.svc"),
 			want: "tls: failed to verify certificate: x509: certificate is valid for ruralz-control-0.ruralz-control-peers.gateways.svc, not ruralz-control-webhook.gateways.svc",
 		},
 		"a webhook of an earlier release": {
@@ -153,7 +154,7 @@ func TestAsk(t *testing.T) {
 				asked = address
 				return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
 			}}
-			err = c.ask(t.Context(), own.webhook(cas), versions)
+			err = c.ask(t.Context(), own.webhook(cas), wanted)
 			switch {
 			case asked != strings.TrimSuffix(host, ": "):
 				t.Errorf("the leader asks at %s", asked)
@@ -167,7 +168,7 @@ func TestAsk(t *testing.T) {
 	c := caller{now: start, dial: func(context.Context, string, string) (net.Conn, error) {
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: io.ErrUnexpectedEOF}
 	}}
-	if err := c.ask(t.Context(), own.webhook(ca.CertPEM), versions); err == nil || err.Error() != host+"dial tcp: unexpected EOF" {
+	if err := c.ask(t.Context(), own.webhook(ca.CertPEM), wanted); err == nil || err.Error() != host+"dial tcp: unexpected EOF" {
 		t.Errorf("ask of a Service that is not reached = %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -176,7 +177,7 @@ func TestAsk(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}}
-	if err := hung.ask(ctx, &kube.ConversionWebhook{Namespace: "a", Service: "b", Port: Port}, versions); err == nil {
+	if err := hung.ask(ctx, &kube.ConversionWebhook{Namespace: "a", Service: "b", Port: Port}, wanted); err == nil {
 		t.Error("ask of a Service that hangs succeeds")
 	}
 }

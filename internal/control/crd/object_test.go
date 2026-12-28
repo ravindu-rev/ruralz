@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -33,13 +34,15 @@ func testTime() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 func TestEntryIsTheBundleFormOfItsObject(t *testing.T) {
 	// The group changes, and of the metadata the name, labels and
-	// annotations stay; every number keeps the text the API server sent.
+	// annotations stay; every number keeps the text the API server sent. The
+	// API server answers in the version objects are stored in, whose content
+	// is the hub's.
 	e := newEntry(v1alpha1.KindRoute, kube.Object{
 		Name: "orders", Version: "12", Generation: 3, Labels: map[string]string{"team": "a&b"}, Annotations: map[string]string{"note": "${HOST}"},
 		Spec: []byte(`{"timeouts":{"request":"5s"},"weight":9007199254740993}`), Created: testTime(),
 		Changes: []kube.Change{{Manager: "kubectl", Time: testTime()}}, Conditions: []kube.Condition{{Type: typeAccepted}},
 	})
-	want := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"annotations":{"note":"${HOST}"},"labels":{"team":"a\u0026b"},"name":"orders"},` +
+	want := `{"apiVersion":"` + v1alpha1.APIVersion + `","kind":"Route","metadata":{"annotations":{"note":"${HOST}"},"labels":{"team":"a\u0026b"},"name":"orders"},` +
 		`"spec":{"timeouts":{"request":"5s"},"weight":9007199254740993}}`
 	if string(e.text) != want {
 		t.Errorf("text\n%s\nwant\n%s", e.text, want)
@@ -52,7 +55,7 @@ func TestEntryIsTheBundleFormOfItsObject(t *testing.T) {
 	}
 
 	bare := newEntry(v1alpha1.KindConsumer, kube.Object{Name: "ana"})
-	if want := `{"apiVersion":"ruralz/v1alpha1","kind":"Consumer","metadata":{"name":"ana"}}`; string(bare.text) != want {
+	if want := `{"apiVersion":"` + v1alpha1.APIVersion + `","kind":"Consumer","metadata":{"name":"ana"}}`; string(bare.text) != want {
 		t.Errorf("an object without a spec is %s, want %s", bare.text, want)
 	}
 }
@@ -131,8 +134,8 @@ func TestKindsAreTheGeneratedDefinitions(t *testing.T) {
 			return n.Text
 		}
 		var stored []string
-		versions, _ := spec.Get("versions")
-		for _, v := range versions.Items {
+		served, _ := spec.Get("versions")
+		for _, v := range served.Items {
 			if storage, _ := v.Get("storage"); storage.Bool {
 				name, _ := v.Get("name")
 				stored = append(stored, name.Text)
@@ -183,7 +186,7 @@ func TestAssemble(t *testing.T) {
 				if err := fstest.TestFS(f, loader.RootFile, "routes/orders.json"); err != nil {
 					t.Error(err)
 				}
-				if got, want := string(f["routes/orders.json"]), strings.Replace(string(route.text), v1alpha1.APIVersion, version, 1); got != want {
+				if got, want := string(f["routes/orders.json"]), versions.In(version, string(route.text)); got != want {
 					t.Errorf("the Route's file is %s, want %s", got, want)
 				}
 				root := string(f[loader.RootFile])
@@ -191,7 +194,7 @@ func TestAssemble(t *testing.T) {
 					if strings.Count(root, "apiVersion: "+version+"\nkind: Gateway") != 2 || strings.Count(root, tc.root) != 1 {
 						t.Errorf("root file\n%s\nwant two documents of %s", root, version)
 					}
-				} else if want := strings.Replace(tc.root, v1alpha1.APIVersion, version, 1); root != want {
+				} else if want := versions.In(version, tc.root); root != want {
 					t.Errorf("root file\n%s\nwant\n%s", root, want)
 				}
 			})
@@ -202,7 +205,7 @@ func TestAssemble(t *testing.T) {
 	// refuse.
 	broken := newEntry(v1alpha1.KindRoute, kube.Object{Name: "broken", Spec: []byte(`{`)})
 	f, err := assemble(t.Context(), []*entry{route, broken}, newer)
-	if err != nil || string(f["routes/broken.json"]) != string(broken.text) || string(f["routes/orders.json"]) != strings.Replace(string(route.text), v1alpha1.APIVersion, v1beta1.APIVersion, 1) {
+	if err != nil || string(f["routes/broken.json"]) != string(broken.text) || string(f["routes/orders.json"]) != versions.In(v1beta1.APIVersion, string(route.text)) {
 		t.Errorf("beside one that does not convert the files are %s and %s, %v", f["routes/broken.json"], f["routes/orders.json"], err)
 	}
 

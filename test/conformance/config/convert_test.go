@@ -17,13 +17,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/diff"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // TestGoldenConversion migrates every golden Bundle and every example to
-// ruralz/v1beta1 and back (migrate), and holds both trees to the Bundle and
-// the Bundle to the corpus, at every schema level its entry has
+// ruralz/v1beta1 and the result to ruralz/v1alpha1 (migrate), and holds both
+// trees to the Bundle and the Bundle to the corpus, at every schema level its
+// entry has
 // (docs/engineering/03-testing-and-quality-strategy.md "Golden tests"):
 //
 //   - The Bundle gives the outputs the level pins, byte for byte, unless this
@@ -33,12 +35,16 @@ import (
 //     A rendered Bundle names the apiVersion of the tree, and a finding the
 //     line where the tree has the field.
 //   - The diff between the Bundle and each tree is empty for every render.
-//   - The way back ends at what the Bundle itself converts to in its own
-//     apiVersion.
+//   - The second tree is what the Bundle itself converts to in
+//     ruralz/v1alpha1.
 //
-// It writes nothing under the corpus: the committed files are those of
-// ruralz/v1alpha1.
+// It writes nothing under the corpus: the committed files are those of the
+// apiVersion that the entry is written in. Under -update it has nothing to
+// hold a Bundle to until TestGolden wrote the outputs of a new entry.
 func TestGoldenConversion(t *testing.T) {
+	if *update {
+		t.Skip("-update writes the corpus this reads")
+	}
 	s := mustSuite(t)
 	entries := s.golden()
 	for _, e := range entries {
@@ -69,7 +75,7 @@ func checkMigration(t *testing.T, s *suite, e *corpus.Entry, bundles map[string]
 	same := migrate(t, s, bundles, envFile, v1alpha1.APIVersion)
 	for _, name := range sortedKeys(bundles) {
 		if d := sameFiles(readTree(t, back[name]), readTree(t, same[name])); d != "" {
-			t.Errorf("%s/ converted to %s and back is not %s/ converted to its own apiVersion: %s", name, v1beta1.APIVersion, name, d)
+			t.Errorf("%s/ converted to %s and then to %s is not %s/ converted to that: %s", name, v1beta1.APIVersion, v1alpha1.APIVersion, name, d)
 		}
 	}
 	trees := map[string]map[string]string{v1beta1.APIVersion: newer, v1alpha1.APIVersion: back}
@@ -83,7 +89,7 @@ func checkMigration(t *testing.T, s *suite, e *corpus.Entry, bundles map[string]
 		if served || l.N == own {
 			pinned := readTree(t, s.corpusPath(e.Name+"/"+corpus.LevelDir(l.N)))
 			for _, name := range sortedKeys(want) {
-				if d := sameFiles(pinnedFor(name, want[name].files), pinnedFor(name, pinned)); d != "" {
+				if d := sameBy(sameOutput, pinnedFor(name, want[name].files), pinnedFor(name, pinned)); d != "" {
 					t.Errorf("%s gives other outputs at level %d than the corpus pins: %s", name, l.N, d)
 				}
 			}
@@ -152,18 +158,14 @@ func pinnedFor(name string, files map[string][]byte) map[string][]byte {
 	return out
 }
 
-// inVersion returns the outputs of a Bundle in ruralz/v1alpha1 with version in
-// its rendered Bundles, which name the apiVersion of each resource.
+// inVersion returns the outputs of a Bundle with version in its rendered
+// Bundles, which name the apiVersion of each resource.
 func inVersion(files map[string][]byte, version string) map[string][]byte {
 	out := maps.Clone(files)
 	for name, data := range out {
-		if !strings.HasPrefix(name, outRendered+"/") {
-			continue
+		if strings.HasPrefix(name, outRendered+"/") {
+			out[name] = []byte(versions.In(version, string(data)))
 		}
-		for _, member := range []string{"apiVersion: ", `"apiVersion": "`} {
-			data = bytes.ReplaceAll(data, []byte(member+v1alpha1.APIVersion), []byte(member+version))
-		}
-		out[name] = data
 	}
 	return out
 }
@@ -234,7 +236,7 @@ func migrate(t *testing.T, s *suite, bundles map[string]string, envFile, version
 	t.Helper()
 	if envFile == "" {
 		envFile = filepath.Join(t.TempDir(), environmentsName)
-		if err := os.WriteFile(envFile, []byte(environmentText(controlEnvironment)), 0o600); err != nil {
+		if err := os.WriteFile(envFile, []byte(environmentText(s.preview, controlEnvironment)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1313,7 +1313,10 @@ export interface ResourcePage {
 
 /** A Bundle resource in a Revision. */
 export interface Resource {
-  /** The resource in its canonical form, with apiVersion, kind, metadata and spec. */
+  /**
+   * The resource in its canonical form, with kind, metadata and spec. It names no apiVersion, since
+   * a Revision is the same whichever one its source is written in.
+   */
   resource: Readonly<Record<string, unknown>>;
   conditions: readonly Condition[];
 }

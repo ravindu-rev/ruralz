@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // pinningUpstream is the document of a grpc Upstream whose descriptors are
@@ -59,6 +60,8 @@ func TestRunWithServing(t *testing.T) {
 		{"the milestone before", 2, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			// Both releases read this apiVersion.
+			f.in(t, v1alpha1.APIVersion)
 			env := f.env(map[string]string{setting.EnvDataDir: filepath.Join(t.TempDir(), "data")})
 			o := Options{Serving: &milestone.Serving{Release: tt.release}}
 			n := startNode(t, env, func(p *process) { p.serving = o.process().serving })

@@ -269,7 +269,7 @@ func TestValidateNil(t *testing.T) {
 // TestValidateWithoutFiles reports line and column without a file table.
 func TestValidateWithoutFiles(t *testing.T) {
 	v := testView(t)
-	root, err := parseJSON([]byte(`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}}`), 0)
+	root, err := parseJSON([]byte(`{"apiVersion": "`+v1alpha1.APIVersion+`", "kind": "Route", "metadata": {"name": "r"}}`), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

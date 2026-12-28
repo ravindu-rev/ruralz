@@ -10,15 +10,19 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // TestIn: every apiVersion of this source becomes the one asked for, in YAML
 // and in JSON, and nothing else changes: not the group of the
 // CustomResourceDefinitions, nor a version that no build serves.
 func TestIn(t *testing.T) {
-	const docs = "apiVersion: ruralz/v1alpha1\nkind: Route\n---\n" + `{"apiVersion": "ruralz/v1beta1", "kind": "Route"}` + "\nruralz.io/v1alpha1 ruralz/v1 ruralz/v1alpha10 ruralz/v1beta1x\n"
-	const want = "apiVersion: ruralz/v9\nkind: Route\n---\n" + `{"apiVersion": "ruralz/v9", "kind": "Route"}` + "\nruralz.io/v1alpha1 ruralz/v1 ruralz/v1alpha10 ruralz/v1beta1x\n"
-	if got := In("ruralz/v9", docs); got != want {
+	const others = "\nruralz.io/v1alpha1 ruralz/v1 ruralz/v1alpha10 ruralz/v1beta1x\n"
+	docs := func(yaml, json string) string {
+		return "apiVersion: " + yaml + "\nkind: Route\n---\n" + `{"apiVersion": "` + json + `", "kind": "Route"}` + others
+	}
+	if got, want := In("ruralz/v9", docs(v1alpha1.APIVersion, v1beta1.APIVersion)), docs("ruralz/v9", "ruralz/v9"); got != want {
 		t.Errorf("In =\n%s\nwant\n%s", got, want)
 	}
 }

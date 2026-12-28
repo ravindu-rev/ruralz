@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -28,7 +29,11 @@ func TestVersionsValidateAlike(t *testing.T) {
 	check := func(t *testing.T, apiVersion, src string, limit int) (string, [3]int) {
 		t.Helper()
 		files := &tree.FileTable{}
-		res := memoryResource(t, files, src)
+		body, stripped := strings.CutPrefix(src, "stripped:")
+		res := resourceAsWritten(t, files, "r.json", body)
+		if stripped {
+			stripPositions(res)
+		}
 		v, ok := s.View(apiVersion)
 		if !ok || res.APIVersion != apiVersion {
 			t.Fatalf("a resource in %q for the view of %q", res.APIVersion, apiVersion)
@@ -38,6 +43,7 @@ func TestVersionsValidateAlike(t *testing.T) {
 	}
 	n := 0
 	for name, src := range everyDoc(t) {
+		src = versions.In(v1alpha1.APIVersion, src)
 		// The space keeps every later position of the line.
 		newer := strings.ReplaceAll(src, `"`+v1alpha1.APIVersion+`"`, `"`+v1beta1.APIVersion+`" `)
 		if newer == src {

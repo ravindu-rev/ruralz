@@ -213,7 +213,7 @@ func TestFaultyConverterDetected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := mustParse(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "a"}, "spec": {"timeout": "5s"}}`)
+	doc := mustParse(t, `{"apiVersion": "`+v1+`", "kind": "Route", "metadata": {"name": "a"}, "spec": {"timeout": "5s"}}`)
 	if err := roundTrip(r, HubAPIVersion, "Route", doc); err == nil {
 		t.Error("round trip through a lossy converter passed")
 	}

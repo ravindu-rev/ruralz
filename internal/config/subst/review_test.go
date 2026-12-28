@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 // TestCredentialLiteralsWithErrors covers the RZ-CFG-013 credential rule,
@@ -268,34 +269,34 @@ func TestNeverSubstituted(t *testing.T) {
 		want      []string
 	}{
 		{"an expression in a label key", route(`{"name":"r","labels":{"${K}":"v"}}`, `{}`), []string{
-			`r.yaml:1:81 error RZ-CFG-011 Route/r metadata.labels["${K}"]: substitution is not allowed in a mapping key ` + keyHint,
+			`r.yaml:1:80 error RZ-CFG-011 Route/r metadata.labels["${K}"]: substitution is not allowed in a mapping key ` + keyHint,
 		}},
 		{"an escape in a label key", route(`{"name":"r","labels":{"$${K}":"v"}}`, `{}`), []string{
-			`r.yaml:1:81 error RZ-CFG-011 Route/r metadata.labels["$${K}"]: substitution is not allowed in a mapping key ` + keyHint,
+			`r.yaml:1:80 error RZ-CFG-011 Route/r metadata.labels["$${K}"]: substitution is not allowed in a mapping key ` + keyHint,
 		}},
 		{"a malformed expression in an annotation key", route(`{"name":"r","annotations":{"a${":"v"}}`, `{}`), []string{
-			`r.yaml:1:86 error RZ-CFG-011 Route/r metadata.annotations["a${"]: substitution is not allowed in a mapping key ` + keyHint,
+			`r.yaml:1:85 error RZ-CFG-011 Route/r metadata.annotations["a${"]: substitution is not allowed in a mapping key ` + keyHint,
 		}},
 		{"an escape in a key of free content", `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"cors","config":{"$${X}":1}}}`, []string{
-			`r.yaml:1:105 error RZ-CFG-011 Policy/p spec.config["$${X}"]: substitution is not allowed in a mapping key ` + keyHint,
+			`r.yaml:1:104 error RZ-CFG-011 Policy/p spec.config["$${X}"]: substitution is not allowed in a mapping key ` + keyHint,
 		}},
 		{"an escape in metadata.name", route(`{"name":"$${N}"}`, `{}`), []string{
-			`r.yaml:1:67 error RZ-CFG-011 Route/$${N} metadata.name: substitution is not allowed in metadata.name (metadata.name must not contain ${; it is never substituted, so $${ is not an escape there)`,
+			`r.yaml:1:66 error RZ-CFG-011 Route/$${N} metadata.name: substitution is not allowed in metadata.name (metadata.name must not contain ${; it is never substituted, so $${ is not an escape there)`,
 		}},
 		{"an expression in metadata.name", route(`{"name":"${N}"}`, `{}`), []string{
-			`r.yaml:1:67 error RZ-CFG-011 Route/${N} metadata.name: substitution is not allowed in metadata.name (metadata.name must not contain ${; it is never substituted, so $${ is not an escape there)`,
+			`r.yaml:1:66 error RZ-CFG-011 Route/${N} metadata.name: substitution is not allowed in metadata.name (metadata.name must not contain ${; it is never substituted, so $${ is not an escape there)`,
 		}},
 		{"a credential beside an escape in metadata.name takes RZ-CFG-011 alone", route(`{"name":"AKIAABCDEFGHIJKLMNOP$${N}"}`, `{}`), []string{
-			`r.yaml:1:67 error RZ-CFG-011 Route/AKIAABCDEFGHIJKLMNOP$${N} metadata.name: substitution is not allowed in metadata.name (metadata.name must not contain ${; it is never substituted, so $${ is not an escape there)`,
+			`r.yaml:1:66 error RZ-CFG-011 Route/AKIAABCDEFGHIJKLMNOP$${N} metadata.name: substitution is not allowed in metadata.name (metadata.name must not contain ${; it is never substituted, so $${ is not an escape there)`,
 		}},
 		{"an escape in apiVersion", `{"apiVersion":"$${V}","kind":"Route","metadata":{"name":"r"},"spec":{}}`, []string{
 			`r.yaml:1:15 error RZ-CFG-011 Route/r apiVersion: substitution is not allowed in apiVersion (apiVersion must not contain ${; it is never substituted, so $${ is not an escape there)`,
 		}},
 		{"an escape in kind", `{"apiVersion":"ruralz/v1alpha1","kind":"$${K}","metadata":{"name":"r"},"spec":{}}`, []string{
-			`r.yaml:1:40 error RZ-CFG-011 $${K}/r kind: substitution is not allowed in kind (kind must not contain ${; it is never substituted, so $${ is not an escape there)`,
+			`r.yaml:1:39 error RZ-CFG-011 $${K}/r kind: substitution is not allowed in kind (kind must not contain ${; it is never substituted, so $${ is not an escape there)`,
 		}},
 		{"a CEL field still offers the escape", route(`{"name":"r"}`, `{"match":{"when":"'${X}'"}}`), []string{
-			`r.yaml:1:96 error RZ-CFG-011 Route/r spec.match.when: substitution is not allowed in a CEL expression (write $${ for a literal ${)`,
+			`r.yaml:1:95 error RZ-CFG-011 Route/r spec.match.when: substitution is not allowed in a CEL expression (write $${ for a literal ${)`,
 		}},
 	}
 	for _, tc := range cases {
@@ -463,7 +464,7 @@ func TestKeyCredentials(t *testing.T) {
 				"spec.config.tenants",
 			},
 		} {
-			src := tc.src
+			src := versions.In(v1, tc.src)
 			_, ds := apply(t, src, nil)
 			if len(ds) != 1 || ds[0].Code != CodeWarning || ds[0].Message != "credential-shaped mapping key ("+d.name+")" {
 				t.Errorf("%s in a %s key: %q, want one RZ-CFG-013 naming the detector", d.name, where, texts(ds))

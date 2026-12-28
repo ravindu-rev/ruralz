@@ -19,14 +19,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
-// Nodes of the two builds of this source on the configuration apiVersions:
-// a release before milestone M3 exits, which serves ruralz/v1alpha1 alone, and
-// one that serves the whole milestone, ruralz/v1beta1 with it
-// (docs/architecture/02-configuration-model.md "Configuration versioning").
+// Nodes of two releases on the configuration apiVersions: one of milestone M2,
+// which serves ruralz/v1alpha1 alone, and one of M3, which serves
+// ruralz/v1beta1 with it (docs/architecture/02-configuration-model.md
+// "Configuration versioning").
 
 // hubLevel returns the schema level of ruralz/v1alpha1 this source holds.
 func hubLevel(t *testing.T) uint32 {
@@ -42,9 +43,9 @@ func hubLevel(t *testing.T) uint32 {
 	return uint32(idx.Level()) //nolint:gosec // G115: a small count
 }
 
-// versionBuilds returns what each build serves and the schema levels its
+// versionReleases returns what each release serves and the schema levels its
 // Nodes advertise.
-func versionBuilds(t *testing.T) map[string]struct {
+func versionReleases(t *testing.T) map[string]struct {
 	serving milestone.Serving
 	levels  map[string]uint32
 } {
@@ -54,30 +55,30 @@ func versionBuilds(t *testing.T) map[string]struct {
 		serving milestone.Serving
 		levels  map[string]uint32
 	}{
-		"a release before M3 exits": {milestone.Serving{Release: 2}, map[string]uint32{v1alpha1.APIVersion: level}},
-		"the preview build":         {milestone.Preview(), map[string]uint32{v1alpha1.APIVersion: level, v1beta1.APIVersion: 0}},
+		"a release of M2": {milestone.Serving{Release: 2}, map[string]uint32{v1alpha1.APIVersion: level}},
+		"a release of M3": {milestone.Serving{Release: 3}, map[string]uint32{v1alpha1.APIVersion: level, v1beta1.APIVersion: 0}},
 	}
 }
 
-// newer rewrites the Bundle of f in ruralz/v1beta1.
-func (f fixture) newer(t *testing.T) {
+// in rewrites the Bundle of f in apiVersion.
+func (f fixture) in(t *testing.T, apiVersion string) {
 	t.Helper()
 	b, err := os.ReadFile(f.bundle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, f.bundle, strings.ReplaceAll(string(b), "apiVersion: "+v1alpha1.APIVersion, "apiVersion: "+v1beta1.APIVersion))
+	writeFile(t, f.bundle, versions.In(apiVersion, string(b)))
 }
 
-// TestRunReadsVersions runs a file-mode Node of each build on a Bundle in
-// ruralz/v1beta1: the build that serves the apiVersion serves the Bundle, the
+// TestRunReadsVersions runs a file-mode Node of each release on a Bundle in
+// ruralz/v1beta1: the release that serves the apiVersion serves the Bundle, the
 // other refuses it with RZ-CFG-007 and never gets ready.
 func TestRunReadsVersions(t *testing.T) {
 	up := upstreamServer(t)
-	for name, b := range versionBuilds(t) {
+	for name, b := range versionReleases(t) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, up.Listener.Addr().String())
-			f.newer(t)
+			f.in(t, v1beta1.APIVersion)
 			n := startNode(t, f.env(map[string]string{setting.EnvDataDir: filepath.Join(t.TempDir(), "data")}), func(p *process) { p.serving = &b.serving })
 			r := controlRig{t: t, f: f}
 			if _, serves := b.levels[v1beta1.APIVersion]; serves {
@@ -98,19 +99,19 @@ func TestRunReadsVersions(t *testing.T) {
 	}
 }
 
-// TestRunControlModeVersions runs a Control-mode Node of each build: it enrolls
-// and says Hello with the schema level of each apiVersion the build serves, and
+// TestRunControlModeVersions runs a Control-mode Node of each release: it enrolls
+// and says Hello with the schema level of each apiVersion the release serves, and
 // runs a Revision whose Bundle was written in ruralz/v1beta1, which names no
 // apiVersion. A Revision with a field above its level it refuses with
 // RZ-CFG-024, a NACK that no retry changes, and serves on.
 func TestRunControlModeVersions(t *testing.T) {
-	for name, b := range versionBuilds(t) {
+	for name, b := range versionReleases(t) {
 		t.Run(name, func(t *testing.T) {
 			r := newControlRig(t)
-			older := r.routing("/")
-			r.f.newer(t)
-			preview := milestone.Preview()
-			content := validatedAs(t, r.f.bundle, &preview).Revision.Content
+			r.f.in(t, v1alpha1.APIVersion)
+			older := canonicalOf(t, r.f.bundle)
+			r.f.in(t, v1beta1.APIVersion)
+			content := validatedAs(t, r.f.bundle, &milestone.Serving{Release: 3}).Revision.Content
 			if !bytes.Equal(content, older) {
 				t.Fatalf("the Bundle in ruralz/v1beta1 renders\n%s\nwant\n%s", content, older)
 			}

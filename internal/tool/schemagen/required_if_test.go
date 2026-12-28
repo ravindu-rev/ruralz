@@ -267,7 +267,7 @@ func TestStateStoreRedisNeedsURL(t *testing.T) {
 }
 
 // validateGateway parses src as one JSON resource and validates it with
-// the embedded rendered views.
+// the embedded rendered view of its apiVersion.
 func validateGateway(t *testing.T, views *schemaview.Set, src string) diag.List {
 	t.Helper()
 	files := &tree.FileTable{}
@@ -276,13 +276,15 @@ func validateGateway(t *testing.T, views *schemaview.Set, src string) diag.List 
 	if err != nil || len(diags) != 0 || len(docs) != 1 {
 		t.Fatalf("parse: %d documents, %v, %v", len(docs), diags, err)
 	}
-	res := &tree.Resource{ID: tree.ID{Kind: v1alpha1.KindGateway, Name: "edge"}, APIVersion: v1alpha1.APIVersion, Root: docs[0].Root, Start: docs[0].Start}
+	version, _ := docs[0].Root.Get("apiVersion")
+	res := &tree.Resource{ID: tree.ID{Kind: v1alpha1.KindGateway, Name: "edge"}, APIVersion: version.Text, Root: docs[0].Root, Start: docs[0].Start}
 	l, _ := views.Validate(res, files)
 	return l
 }
 
 // validateJSON parses src as one JSON resource of kind and validates it
-// with the embedded rendered views, returning "<code> <path>" per finding.
+// with the embedded rendered view of its apiVersion, returning
+// "<code> <path>" per finding.
 func validateJSON(t *testing.T, views *schemaview.Set, kind v1alpha1.Kind, src string) []string {
 	t.Helper()
 	files := &tree.FileTable{}
@@ -291,7 +293,8 @@ func validateJSON(t *testing.T, views *schemaview.Set, kind v1alpha1.Kind, src s
 	if err != nil || len(diags) != 0 || len(docs) != 1 {
 		t.Fatalf("parse: %d documents, %v, %v", len(docs), diags, err)
 	}
-	res := &tree.Resource{ID: tree.ID{Kind: kind, Name: "r"}, APIVersion: v1alpha1.APIVersion, Root: docs[0].Root, Start: docs[0].Start}
+	version, _ := docs[0].Root.Get("apiVersion")
+	res := &tree.Resource{ID: tree.ID{Kind: kind, Name: "r"}, APIVersion: version.Text, Root: docs[0].Root, Start: docs[0].Start}
 	l, _ := views.Validate(res, files)
 	var out []string
 	for _, d := range l {

@@ -26,6 +26,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/api/schema"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
@@ -190,11 +191,16 @@ func TestShownFiles(t *testing.T) {
 	}
 }
 
-// authoringView compiles the authoring view of ruralz/v1alpha1 once, with
-// the index loaded from the same bytes, as schemaview.Compile requires.
+// authoringView compiles the authoring view of the newest apiVersion that the
+// release serves once, with the index loaded from the same bytes, as
+// schemaview.Compile requires.
 var authoringView = sync.OnceValues(func() (*schemaview.View, error) {
-	data := schema.AuthoringV1alpha1()
-	idx, err := schemaidx.Load(v1alpha1.APIVersion, data)
+	newest := convert.Default().Newest()
+	data, err := fs.ReadFile(schema.FS(), newest+"/authoring.schema.json")
+	if err != nil {
+		return nil, err
+	}
+	idx, err := schemaidx.Load(newest, data)
 	if err != nil {
 		return nil, err
 	}
@@ -221,8 +227,9 @@ func resourceOf(doc profile.Document) *tree.Resource {
 
 // checkDocuments parses the file rel of the examples tree dir with the
 // production front ends (the restricted YAML profile, strict JSON) and
-// validates each document whose apiVersion starts with ruralz/ against the
-// authoring view, since raw documents precede substitution. It returns one
+// validates each document whose apiVersion starts with ruralz/, which is the
+// newest that the release serves, against the authoring view of that one, since
+// raw documents precede substitution. It returns one
 // problem per finding, the parse's included when required is set, and the
 // documents it validated; a file that need not be a Ruralz file at all
 // (outside every Bundle and control/, such as a Compose file with anchors)
@@ -254,7 +261,12 @@ func checkDocuments(t testing.TB, dir, rel string, required bool) (problems []st
 			continue
 		}
 		validated++
-		for _, d := range view.Validate(resourceOf(doc), files) {
+		res := resourceOf(doc)
+		if newest := convert.Default().Newest(); res.APIVersion != newest {
+			problems = append(problems, fmt.Sprintf("%s: %s is written in %s, not in %s, the newest apiVersion that the release serves", rel, res.ID, res.APIVersion, newest))
+			continue
+		}
+		for _, d := range view.Validate(res, files) {
 			problems = append(problems, strings.TrimSpace(texts(diag.List{d})))
 		}
 	}
@@ -288,9 +300,9 @@ func bundleRoots(t testing.TB, dir string) []string {
 // do and returns one problem per finding, warnings included, and the count
 // of documents and renders it checked:
 //   - every document of a Bundle's base files (those discovery reads,
-//     overlay patches aside) and of control/ validates against the
-//     authoring view, and so does every ruralz/ document of another file
-//     that parses (checkDocuments);
+//     overlay patches aside) and of control/ is written in the newest
+//     apiVersion and validates against its authoring view, and so does every
+//     ruralz/ document of another file that parses (checkDocuments);
 //   - control/environments.yaml has no finding;
 //   - every Bundle renders without --env and for each Environment with no
 //     diagnostic, each problem "<Bundle root>: <diagnostic>", and every
@@ -486,6 +498,11 @@ func TestCheckExampleTree(t *testing.T) {
 			"control parse",
 			map[string]string{"control/clusters.yaml": "a: &x 1\n"},
 			[]string{"control/clusters.yaml:1:4 error RZ-CFG-003: anchors are not allowed (&x)"},
+		},
+		{
+			"control in another apiVersion",
+			map[string]string{"control/clusters.yaml": strings.Replace(base["control/clusters.yaml"], convert.Default().Newest(), standInAPIVersion, 1)},
+			[]string{"control/clusters.yaml: Cluster/c1 is written in " + standInAPIVersion + ", not in " + convert.Default().Newest() + ", the newest apiVersion that the release serves"},
 		},
 		{
 			"control schema",

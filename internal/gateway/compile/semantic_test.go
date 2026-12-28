@@ -12,7 +12,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 )
 
@@ -37,7 +36,7 @@ func TestSemanticCacheIndexes(t *testing.T) {
 	h := newHarness(t)
 	pipe, err := pipeline.New(pipeline.Options{
 		Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: h.tc.cel, Workers: 1,
-		Registry: registry.NewFor(milestone.Preview()),
+		Registry: registry.NewFor(m3()),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -20,7 +20,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -106,9 +105,9 @@ func TestServingOfNothing(t *testing.T) {
 	}
 }
 
-// previewHarness is a harness that serves the milestone in progress, with the
+// servingHarness is a harness of a build of M3, with the
 // hooks that read pinned content.
-func previewHarness(t *testing.T) *harness {
+func servingHarness(t *testing.T) *harness {
 	t.Helper()
 	tc, err := sharedToolchain()
 	if err != nil {
@@ -116,7 +115,7 @@ func previewHarness(t *testing.T) *harness {
 	}
 	p, err := pipeline.New(pipeline.Options{
 		Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: tc.cel, Workers: 1,
-		Schemas: tc.pipe.Schemas(), Registry: registry.NewFor(milestone.Preview()), Pinned: checks.Pinned(),
+		Schemas: tc.pipe.Schemas(), Registry: registry.NewFor(m3()), Pinned: checks.Pinned(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +163,7 @@ func (c *upgradeCall) Fail(_ context.Context, err error) (snapshot.Reply, bool) 
 // settings of each Upstream, with the schema's defaults, of which the longest
 // writeTimeout bounds the writes to a client that has no Upstream yet.
 func TestServingWebSocket(t *testing.T) {
-	h := previewHarness(t)
+	h := servingHarness(t)
 	s := h.mustCompile(h.validate(
 		gateway(""),
 		webSocketDoc("brief", "  websocket: {mode: direct, writeTimeout: 10s, compression: true}\n"),
@@ -199,7 +198,7 @@ func TestServingWebSocket(t *testing.T) {
 // among the resources of the snapshot, which ends them after its Filters and before the
 // Upstream set whose Endpoints they are on. A Route in direct mode leaves nothing.
 func TestServingMultiplexed(t *testing.T) {
-	h := previewHarness(t)
+	h := servingHarness(t)
 	s := h.mustCompile(h.validate(
 		gateway(""),
 		webSocketDoc("alone", ""),
@@ -231,7 +230,7 @@ func TestServingMultiplexed(t *testing.T) {
 // TestServingWebSocketRefusals covers the refusal of a Route to websocket Upstreams
 // that the forwarder refuses, at the Route.
 func TestServingWebSocketRefusals(t *testing.T) {
-	h := previewHarness(t)
+	h := servingHarness(t)
 	res := h.validate(gateway(""), webSocketDoc("chat", ""), routeDoc("a", "/a", "chat", ""))
 	// Edit the typed view the compiler reads, past validation.
 	a, _ := res.Validated.Bundle.Route("a")

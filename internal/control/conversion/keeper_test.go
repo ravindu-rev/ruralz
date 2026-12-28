@@ -27,6 +27,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 const (
@@ -137,7 +138,7 @@ func (c *cluster) cutOff(cut bool) {
 func (c *cluster) serve(s Service, ca *pki.CA) {
 	c.t.Helper()
 	cert := leafOf(c.t, ca, s.Host())
-	addr := serveWebhook(c.t, NewWebhook(WebhookOptions{Converters: preview()}), func() (*tls.Certificate, error) { return cert, nil })
+	addr := serveWebhook(c.t, NewWebhook(WebhookOptions{Converters: versions.All()}), func() (*tls.Certificate, error) { return cert, nil })
 	c.put(s, addr)
 }
 
@@ -281,7 +282,7 @@ func (c *cluster) lead(s Service, connect func() (API, error)) *leader {
 			}
 			return out, nil
 		},
-		Service: s, Connect: connect, Converters: preview(), Clock: c.clock, Logger: slog.New(slog.NewTextHandler(l.log, nil)),
+		Service: s, Connect: connect, Converters: versions.All(), Clock: c.clock, Logger: slog.New(slog.NewTextHandler(l.log, nil)),
 		Dial: func(ctx context.Context, _, address string) (net.Conn, error) {
 			c.mu.Lock()
 			c.asked++

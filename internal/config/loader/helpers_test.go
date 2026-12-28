@@ -27,12 +27,17 @@ import (
 // compiling the views takes a while.
 var shared = sync.OnceValues(func() (*Loader, error) { return New(Options{Converters: versions.All()}) })
 
-// newLoader returns a Loader with o and the shared compiled schemas.
+// newLoader returns a Loader with o and the shared compiled schemas. Where o
+// has no converters it serves every apiVersion and deprecates none, whatever
+// this release does.
 func newLoader(t testing.TB, o Options) *Loader {
 	t.Helper()
 	base, err := shared()
 	if err != nil {
 		t.Fatalf("New: %v", err)
+	}
+	if o.Converters == nil {
+		o.Converters = versions.All()
 	}
 	if o.Schemas == nil {
 		o.Schemas, o.Views = base.schemas, base.views

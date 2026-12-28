@@ -48,12 +48,15 @@ func standInCodes() []string { return []string{"RZ-CFG-025", "RZ-CFG-030"} }
 func usesStandIns(code string) bool { return slices.Contains(standInCodes(), code) }
 
 // standIns holds the schemas, views and converter registry of the
-// stand-in pipelines, and the views a binary serves without them.
+// stand-in pipelines with its deprecation table, and the views a binary
+// serves without them.
 type standIns struct {
 	schemas *schemaidx.Set
 	views   *schemaview.Set
 	conv    *convert.Registry
 	served  *schemaview.Set
+	// lifecycle is the deprecation table of conv.
+	lifecycle convert.Lifecycle
 }
 
 // newStandIns builds the stand-ins: the embedded ruralz/v1alpha1 schema,
@@ -98,11 +101,11 @@ func newStandIns() (*standIns, error) {
 	if si.views, err = schemaview.NewSet(hubView, view); err != nil {
 		return nil, err
 	}
-	lc := convert.Lifecycle{
+	si.lifecycle = convert.Lifecycle{
 		APIVersions: map[string]convert.Notice{standInAPIVersion: {Removal: standInRemoval, Replacement: v1alpha1.APIVersion}},
 		Fields:      map[string]map[string]convert.Notice{standInAPIVersion: {standInField: {Removal: standInRemoval}}},
 	}
-	if si.conv, err = convert.NewRegistry(lc, convert.V1alpha1(), spoke{}); err != nil {
+	if si.conv, err = convert.NewRegistry(si.lifecycle, convert.V1alpha1(), spoke{}); err != nil {
 		return nil, err
 	}
 	return si, nil

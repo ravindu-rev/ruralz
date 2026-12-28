@@ -28,7 +28,7 @@ const timeoutPatch = "apiVersion: " + v1alpha1.APIVersion + "\nkind: Upstream\nm
 // overlay document patches a resource of its own version, and is RZ-CFG-030
 // on one of the other, whichever is newer.
 func TestMixedVersions(t *testing.T) {
-	l := newLoader(t, Options{Converters: versions.All()})
+	l := newLoader(t, Options{})
 	for _, tt := range []struct {
 		name          string
 		base, overlay func(string) string
@@ -70,7 +70,7 @@ func TestMixedVersions(t *testing.T) {
 // version: a document in it is RZ-CFG-007 wherever a source holds one, which
 // says why, and the Loader itself still reads it.
 func TestAt(t *testing.T) {
-	l := newLoader(t, Options{Converters: versions.All()})
+	l := newLoader(t, Options{})
 	old := l.At(map[string]int{convert.HubAPIVersion: 0})
 	const why = `apiVersion "ruralz/v1beta1" is not served at the schema levels in force (served apiVersions: ruralz/v1alpha1)`
 	m := mapFS(map[string]string{

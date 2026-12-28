@@ -28,7 +28,7 @@ func graphQLDoc(name string) string {
 // gated, and sends them on. The Decoder refuses a body that is no strict JSON
 // itself, a subscription may take an hour, and no request is mirrored.
 func TestServingGraphQL(t *testing.T) {
-	h := previewHarness(t)
+	h := servingHarness(t)
 	s := h.mustCompile(h.validate(
 		gateway(attach("limits")), graphQLDoc("shop"), graphQLDoc("stock"), upstreamDoc("orders", "127.0.0.1:9001", ""),
 		routeDoc("graph", "/graph", "shop", "    - name: stock\n  mirrors:\n    - upstream: orders\n"+attach("rule")),
@@ -65,7 +65,7 @@ func TestServingGraphQL(t *testing.T) {
 // validation.graphql Policy whose Filter has no rules for operations, a fault of
 // the release.
 func TestServingGraphQLRefusals(t *testing.T) {
-	h := previewHarness(t)
+	h := servingHarness(t)
 	docs := []string{
 		gateway(""), graphQLDoc("shop"), routeDoc("a", "/a", "shop", attach("limits")),
 		policyDoc("limits", "validation.graphql", `{}`, ""),
@@ -102,7 +102,7 @@ func operationDoc(name, expression, extra string) string {
 // no other reason: the validation.graphql Policies have checked the operation when
 // the Bundle was validated.
 func TestServingFixedOperation(t *testing.T) {
-	h := previewHarness(t)
+	h := servingHarness(t)
 	s := h.mustCompile(h.validate(
 		gateway(attach("limits")), graphQLDoc("shop"),
 		operationDoc("path", `request.path`, attach("own")),
@@ -143,7 +143,7 @@ func TestServingFixedOperationRefusals(t *testing.T) {
 		{"a variable that is not declared", func(o *v1alpha1.GraphQLOperation) { o.Document = "{me{id}}" }, `spec.graphql.operation.variables: graphql: the operation of Route "a" declares no variable "id"`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			h := previewHarness(t)
+			h := servingHarness(t)
 			res := h.validate(gateway(""), graphQLDoc("shop"), operationDoc("a", `request.path`, ""))
 			// Edit the typed view the compiler reads, past validation.
 			a, _ := res.Validated.Bundle.Route("a")
@@ -185,7 +185,7 @@ func TestMatchDocuments(t *testing.T) {
 			policyDoc("nowhere", "validation.graphql", pins["unused"], ""),
 		), nil).Snapshot
 	}
-	h := previewHarness(t)
+	h := servingHarness(t)
 	if s := compiled(h, ""); s.Documents != nil {
 		t.Errorf("without match.graphql the documents are %v, want none", s.Documents)
 	}

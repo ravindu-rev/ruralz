@@ -41,11 +41,16 @@
 //
 // # apiVersions
 //
-// The corpus is written in ruralz/v1alpha1. TestGoldenConversion migrates its
-// golden Bundles and the examples to ruralz/v1beta1 and back, on a pipeline
-// that serves both, and holds what the trees give to the same files.
-// TestGoldenObjects has the conversion webhook of ruralz-control do the same
-// with their resources as Kubernetes objects.
+// An entry of the corpus keeps the apiVersion it was added in, with its
+// outputs. What a release says of that apiVersion once it deprecates it is none
+// of them: the suite holds each run to the release's own tables for it
+// (suite.pins), and what is left to the corpus.
+//
+// TestGoldenConversion migrates the golden Bundles and the examples to
+// ruralz/v1beta1 and to ruralz/v1alpha1, on a pipeline that serves both, and
+// holds what the trees give to the same files. TestGoldenObjects has the
+// conversion webhook of ruralz-control do the same with their resources as
+// Kubernetes objects.
 //
 // # Regeneration
 //
@@ -126,6 +131,7 @@ type suite struct {
 	// (standIns): the converter registry that deprecates an apiVersion and
 	// a field, and the second served apiVersion.
 	standIn, standInNode *pipeline.Pipeline
+	stands               *standIns
 	// control is what the paths of ruralz-control share.
 	control *control
 	// diff compares rendered states as ruralz bundle diff does.
@@ -167,6 +173,7 @@ func newSuite() (*suite, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stand-ins: %w", err)
 	}
+	s.stands = si
 	if s.standIn, err = pipeline.New(si.options(compiler, runtime.GOMAXPROCS(0))); err != nil {
 		return nil, err
 	}
@@ -207,15 +214,16 @@ func (s *suite) corpusPath(rel string) string { return s.path(corpus.Dir + "/" +
 func (s *suite) levels() []int { return []int{s.cli.HubIndex().Level()} }
 
 // readEnvironments returns the Environments of an environments file in file
-// order, failing t on any finding: the corpus and examples/control hold
-// only files that pass.
+// order, failing t on any finding but the warning of a deprecated apiVersion,
+// which each run that reads the file is held to (pins): the corpus and
+// examples/control hold only files that pass.
 func (s *suite) readEnvironments(t testing.TB, p *pipeline.Pipeline, file string) []string {
 	t.Helper()
 	envs, err := p.ReadEnvironments(context.Background(), environmentsSource(file))
 	if err != nil {
 		t.Fatalf("read %s: %v", file, err)
 	}
-	if ds := envs.Diagnostics(); len(ds) > 0 {
+	if ds := slices.DeleteFunc(envs.Diagnostics(), isVersionWarning); len(ds) > 0 {
 		t.Fatalf("%s:\n%s", file, texts(ds))
 	}
 	for _, name := range envs.FileOrder() {

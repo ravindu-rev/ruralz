@@ -99,12 +99,12 @@ func TestDefinitionsUpgrade(t *testing.T) {
 // products returns the release that the upgrade begins at, and the one after
 // it, which is the first to serve ruralz/v1beta1.
 func products() (earlier, next product) {
-	released, preview := milestone.Released(), milestone.Preview()
+	m2, m3 := milestone.Serving{Release: 2}, milestone.Serving{Release: 3}
 	rows := []builder.Release{
 		{Version: controlstore.Version{Minor: 3}, Levels: map[string]int{v1alpha1.APIVersion: 2}},
 		{Version: controlstore.Version{Minor: 4}, Levels: map[string]int{v1alpha1.APIVersion: 2, v1beta1.APIVersion: 0}},
 	}
-	return product{version: "0.3.0", serving: &released, releases: rows[:1]}, product{version: "0.4.0", serving: &preview, releases: rows}
+	return product{version: "0.3.0", serving: &m2, releases: rows[:1]}, product{version: "0.4.0", serving: &m3, releases: rows}
 }
 
 // release applies the Bundle in a version of ruralz.io so that the answers of

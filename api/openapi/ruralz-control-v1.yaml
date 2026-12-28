@@ -3873,7 +3873,7 @@ components:
       properties:
         resource:
           type: object
-          description: The resource in its canonical form, with apiVersion, kind, metadata and spec.
+          description: The resource in its canonical form, with kind, metadata and spec. It names no apiVersion, since a Revision is the same whichever one its source is written in.
         conditions:
           type: array
           items:

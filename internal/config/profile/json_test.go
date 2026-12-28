@@ -12,10 +12,10 @@ import (
 )
 
 // TestParseJSONTree checks the JSON front end's tree, styles and
-// positions.
+// positions. An apiVersion is a string like any other to the parser.
 func TestParseJSONTree(t *testing.T) {
 	src := "{\n" +
-		"  \"apiVersion\": \"ruralz/v1alpha1\",\n" +
+		"  \"apiVersion\": \"test/v1\",\n" +
 		"  \"spec\": {\"port\": 8080, \"ratio\": 0.5, \"neg\": -0, \"big\": 1E+3,\n" +
 		"    \"ok\": true, \"no\": false, \"none\": null, \"list\": [1, \"é\", {}], \"empty\": []}\n" +
 		"}\n"
@@ -23,7 +23,7 @@ func TestParseJSONTree(t *testing.T) {
 	if len(diags) != 0 || len(docs) != 1 {
 		t.Fatalf("diagnostics %q, %d documents", codes(diags), len(docs))
 	}
-	want := `{apiVersion@2:3:s:"ruralz/v1alpha1"@2:17,spec@3:3:{port@3:12:i:8080@3:20,ratio@3:26:f:0.5@3:35,` +
+	want := `{apiVersion@2:3:s:"test/v1"@2:17,spec@3:3:{port@3:12:i:8080@3:20,ratio@3:26:f:0.5@3:35,` +
 		`neg@3:40:i:0@3:47,big@3:51:f:1E+3@3:58,ok@4:5:b:true@4:11,no@4:17:b:false@4:23,none@4:30:n@4:38,` +
 		`list@4:44:[i:1@4:53,s:"é"@4:56,{}],empty@4:66:[]}}`
 	if got := show(docs[0].Root, true); got != want {

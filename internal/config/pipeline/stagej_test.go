@@ -17,7 +17,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -56,9 +58,9 @@ func TestStageJPositions(t *testing.T) {
 			"r.yaml:8:35 error RZ-CFG-014 Route/r spec.match.when: " + noResponse,
 		},
 		{
-			"JSON string", "r.json", `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}, "spec": {"match": {"path": {"prefix": "/r"}, "when": "request.method == \"G` +
+			"JSON string", "r.json", `{"apiVersion": "ruralz/v1alpha1",` + "\n" + `"kind": "Route", "metadata": {"name": "r"}, "spec": {"match": {"path": {"prefix": "/r"}, "when": "request.method == \"G` +
 				`\` + `u00c9T\" && response.status == 1"}, "upstreams": [{"name": "orders"}]}}`,
-			"r.json:1:167 error RZ-CFG-014 Route/r spec.match.when: " + noResponse,
+			"r.json:2:133 error RZ-CFG-014 Route/r spec.match.when: " + noResponse,
 		},
 		{
 			"block scalar", "r.yaml", routeWhen("r", "orders", "    when: |\n      request.method == \"GET\" &&\n      response.status == 1\n", ""),
@@ -453,7 +455,8 @@ func TestStageJListsCELUses(t *testing.T) {
 
 // TestStageJUnmappedField covers ErrPlace: an x-ruralz-cel field that maps
 // to no CEL place, a fault of the release, fails the run with an error
-// rather than a finding.
+// rather than a finding. The release serves ruralz/v1alpha1 alone, whose
+// schema holds the field.
 func TestStageJUnmappedField(t *testing.T) {
 	var doc map[string]any
 	if err := json.Unmarshal(schema.RenderedV1alpha1(), &doc); err != nil {
@@ -484,9 +487,9 @@ func TestStageJUnmappedField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := newPipeline(t, Options{Schemas: schemas, Views: views})
+	p := newPipeline(t, Options{Serving: &milestone.Serving{Release: 2}, Schemas: schemas, Views: views})
 	_, err = p.Run(t.Context(), Request{Source: loader.Source{FS: bundle(map[string]string{
-		"ruralz.yaml": gatewayDoc, "u.yaml": upstreamDoc("orders") + "  timeout: 2s\n",
+		"ruralz.yaml": versions.In(v1alpha1.APIVersion, gatewayDoc), "u.yaml": versions.In(v1alpha1.APIVersion, upstreamDoc("orders")+"  timeout: 2s\n"),
 	}), Path: "."}})
 	if !errors.Is(err, ErrPlace) {
 		t.Errorf("Run = %v, want ErrPlace", err)

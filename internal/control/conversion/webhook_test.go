@@ -22,7 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 const (
@@ -31,9 +31,6 @@ const (
 )
 
 func start() time.Time { return time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC) }
-
-// preview are the converters of a build that serves ruralz/v1beta1.
-func preview() *convert.Registry { return convert.DefaultFor(milestone.Preview()) }
 
 // earlier are the converters of a release that serves ruralz/v1alpha1 alone.
 func earlier(t *testing.T) *convert.Registry {
@@ -143,7 +140,7 @@ func converted(t *testing.T, a answered, uid string, count int) []string {
 // but its version: not its metadata, its status, a field no schema has, a
 // number that no Bundle may hold, nor its white space.
 func TestWebhookConvertsEveryKind(t *testing.T) {
-	h := NewWebhook(WebhookOptions{Converters: preview()})
+	h := NewWebhook(WebhookOptions{Converters: versions.All()})
 	kinds := resources()
 	if len(kinds) != 10 {
 		t.Fatalf("%d kinds, want ten", len(kinds))
@@ -163,7 +160,7 @@ func TestWebhookConvertsEveryKind(t *testing.T) {
 // One request may hold objects of several kinds and versions, those in the
 // wanted version among them, and is answered in its order.
 func TestWebhookConvertsLists(t *testing.T) {
-	h := NewWebhook(WebhookOptions{Converters: preview()})
+	h := NewWebhook(WebhookOptions{Converters: versions.All()})
 	// White space and members in another order stay as they are.
 	odd := `{ "kind" : "Route", "metadata": {"name":"odd"}, "apiVersion" : "` + beta + `" }`
 	got := converted(t, post(t, h, reviewOf(`a "uid" of é`, beta,
@@ -183,7 +180,7 @@ func TestWebhookConvertsLists(t *testing.T) {
 // The request may name what the contract does not, and leave out the response
 // that the API server sends along.
 func TestWebhookReadsTheContract(t *testing.T) {
-	h := NewWebhook(WebhookOptions{Converters: preview()})
+	h := NewWebhook(WebhookOptions{Converters: versions.All()})
 	body := ` {"request":{"later":{"objects":[{"apiVersion":7}],"uid":"no"},"objects":[` + stored(alpha, "Route", "a") + `],"desiredAPIVersion":"` + beta +
 		`","uid":"u-3"},"later":[{"kind":"no"}],"apiVersion":"apiextensions.k8s.io/v1","kind":"ConversionReview"} ` + "\n"
 	if got := converted(t, post(t, h, body), "u-3", 1); got[0] != stored(beta, "Route", "a") {
@@ -363,7 +360,7 @@ func TestWebhookOfAnEarlierRelease(t *testing.T) {
 // The names of a request are cut in a message, at a character's end, and so
 // is the message.
 func TestWebhookCutsNames(t *testing.T) {
-	h := NewWebhook(WebhookOptions{Converters: preview()})
+	h := NewWebhook(WebhookOptions{Converters: versions.All()})
 	long := strings.Repeat("é", 4000)
 	a := post(t, h, reviewOf("u", beta, `{"apiVersion":"`+alpha+`","kind":"`+long+`","metadata":{"name":"`+long+`","namespace":"`+long+`"}}`))
 	if m := a.Response.Result.Message; a.Response.Result.Status != "Failed" || len(m) > maxMessage || strings.Contains(m, "�") || !strings.Contains(m, "é... é") {
@@ -406,7 +403,7 @@ func TestWebhookErrorsOfHTTP(t *testing.T) {
 		"a body too long":   {"POST", Path, json, good + strings.Repeat(" ", 4<<20), 413, "the request is longer than the 4194304 bytes the conversion webhook takes"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newWebhook(WebhookOptions{Converters: preview()}, small())
+			h := newWebhook(WebhookOptions{Converters: versions.All()}, small())
 			req := httptest.NewRequestWithContext(t.Context(), tc.method, "https://webhook.test"+tc.path, strings.NewReader(tc.body))
 			req.Header = tc.header.Clone()
 			a := send(t, h, req)
@@ -429,7 +426,7 @@ func TestWebhookErrorsOfHTTP(t *testing.T) {
 // A body that ends early is an error of HTTP, and one whose sender is gone
 // has no answer.
 func TestWebhookBodyThatDoesNotArrive(t *testing.T) {
-	h := newWebhook(WebhookOptions{Converters: preview()}, small())
+	h := newWebhook(WebhookOptions{Converters: versions.All()}, small())
 	broken := io.MultiReader(strings.NewReader(`{"kind"`), errReader{errors.New("the peer left")})
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, Path, broken)
 	req.Header.Set("Content-Type", "application/json")
@@ -452,7 +449,7 @@ func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 
 // The body and the objects of one request may reach their bounds.
 func TestWebhookTakesItsBounds(t *testing.T) {
-	h := newWebhook(WebhookOptions{Converters: preview()}, small())
+	h := newWebhook(WebhookOptions{Converters: versions.All()}, small())
 	object := func(apiVersion, name string) string {
 		return `{"apiVersion":"` + apiVersion + `","kind":"Plugin","metadata":{"name":"` + name + `"},"spec":"`
 	}
@@ -482,7 +479,7 @@ func TestWebhookTakesItsBounds(t *testing.T) {
 // The text of all requests is bounded: while others hold all of it, a request
 // for a list is told to come back, and one for an object is served.
 func TestWebhookBoundsText(t *testing.T) {
-	h := newWebhook(WebhookOptions{Converters: preview()}, small())
+	h := newWebhook(WebhookOptions{Converters: versions.All()}, small())
 	h.max.objects = 1000
 	long := make([]string, 200)
 	for i := range long {
@@ -527,7 +524,7 @@ func TestWebhookBoundsText(t *testing.T) {
 
 // The answer takes of the text's budget too.
 func TestWebhookBoundsAnswers(t *testing.T) {
-	h := newWebhook(WebhookOptions{Converters: preview()}, small())
+	h := newWebhook(WebhookOptions{Converters: versions.All()}, small())
 	object := `{"apiVersion":"` + alpha + `","kind":"Plugin","spec":"` + strings.Repeat("x", 2*FirstText) + `"}`
 	body := reviewOf("u", beta, object)
 	// The body grows to 4 times FirstText, of which the first is free.
@@ -546,7 +543,7 @@ func TestWebhookBoundsAnswers(t *testing.T) {
 // no longer than its sender does.
 func TestWebhookBoundsConversions(t *testing.T) {
 	clk := clocktest.New(start())
-	h := newWebhook(WebhookOptions{Converters: preview(), Clock: clk}, small())
+	h := newWebhook(WebhookOptions{Converters: versions.All(), Clock: clk}, small())
 	body := reviewOf("u", beta, stored(alpha, "Route", "cart"))
 	h.slots <- struct{}{}
 	wait := func(ctx context.Context) chan answered {

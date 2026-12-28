@@ -59,7 +59,7 @@ func TestDefaultFor(t *testing.T) {
 				t.Errorf("%s: CheckServed(%s) = %+v, want RZ-CFG-007 with the hint %q", tc.name, v, d, want)
 			}
 		}
-		res := &tree.Resource{APIVersion: v1, ID: tree.ID{Kind: "Route", Name: "r"}, Root: mustParse(t, `{"apiVersion": "ruralz/v1alpha1"}`)}
+		res := &tree.Resource{APIVersion: v1, ID: tree.ID{Kind: "Route", Name: "r"}, Root: mustParse(t, `{"apiVersion": "`+v1+`"}`)}
 		if got, want := len(r.Deprecations(nil, res, nil)) == 1, listed && r.Serves(notice.Replacement); got != want {
 			t.Errorf("%s: %s is deprecated: %t, want %t", tc.name, v1, got, want)
 		}
@@ -174,7 +174,7 @@ func TestAt(t *testing.T) {
 	if got := full.Served(); !slices.Equal(got, []string{v1, v1b}) {
 		t.Errorf("At changed the registry it narrows: Served() = %v", got)
 	}
-	doc := mustParse(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"}, "spec": {}}`)
+	doc := mustParse(t, `{"apiVersion": "`+v1b+`", "kind": "Route", "metadata": {"name": "r"}, "spec": {}}`)
 	for name, run := range map[string]func() diag.List{
 		"CheckServed": func() diag.List { d, _ := before.CheckServed(v1b); return diag.List{d} },
 		"ToHub":       func() diag.List { _, ds := before.ToHub(v1b, "Route", doc, false); return ds },
@@ -195,7 +195,7 @@ func TestAt(t *testing.T) {
 	if d, _ := before.CheckServed("ruralz/v9"); d.Message != `apiVersion "ruralz/v9" is not served by this release` {
 		t.Errorf("CheckServed(ruralz/v9) = %+v, want no word of the levels", d)
 	}
-	res := &tree.Resource{APIVersion: v1, ID: tree.ID{Kind: "Route", Name: "r"}, Root: mustParse(t, `{"apiVersion": "ruralz/v1alpha1"}`)}
+	res := &tree.Resource{APIVersion: v1, ID: tree.ID{Kind: "Route", Name: "r"}, Root: mustParse(t, `{"apiVersion": "`+v1+`"}`)}
 	if ds := before.Deprecations(nil, res, nil); len(ds) != 1 {
 		t.Errorf("Deprecations = %+v, want the warning of the whole registry", ds)
 	}
@@ -333,7 +333,7 @@ func TestZeroRegistry(t *testing.T) {
 	if c, ok := r.Converter(HubAPIVersion); ok || c != nil {
 		t.Errorf("Converter(hub) = %v, %v", c, ok)
 	}
-	doc := mustParse(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}, "spec": {}}`)
+	doc := mustParse(t, `{"apiVersion": "`+v1+`", "kind": "Route", "metadata": {"name": "r"}, "spec": {}}`)
 	for name, run := range map[string]func() diag.List{
 		"CheckServed": func() diag.List { d, _ := r.CheckServed(v1); return diag.List{d} },
 		"ToHub":       func() diag.List { _, ds := r.ToHub(v1, "Route", doc, false); return ds },
@@ -615,7 +615,7 @@ func TestConversionDataRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
-	src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "a"},
+	src := `{"apiVersion": "` + v1 + `", "kind": "Route", "metadata": {"name": "a"},
  "spec": {"upstreams": [{"name": "u"}], "timeout": "5s"}}`
 	down, ds := r.Convert(v1, vTest, "Route", mustParse(t, src), false)
 	if len(ds) != 0 {

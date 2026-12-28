@@ -232,7 +232,8 @@ func TestServe(t *testing.T) {
 	}{
 		{"no track exited", milestone.Serving{Release: 2}, []string{"version"}},
 		{"the AI gateway exited", milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.AI}}, []string{"ai models", "version"}},
-		{"the preview build", milestone.Preview(), []string{"ai models", "a b", "version"}},
+		{"every track of M3", milestone.Serving{Release: 2, InProgress: true}, []string{"ai models", "a b", "version"}},
+		{"M3 exited", milestone.Serving{Release: 3}, []string{"ai models", "a b", "version"}},
 		{"M4 exited", milestone.Serving{Release: 4}, []string{"ai models", "a b", "a c", "version"}},
 	}
 	for _, tc := range tests {

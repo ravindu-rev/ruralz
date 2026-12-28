@@ -217,7 +217,8 @@ func TestFindingsOfObjects(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("the corpus does not hold %s", fixture)
 	}
-	reported, err := (cliPath{s}).validate(t.Context(), fixtureRun(s, negatives[i]))
+	r := fixtureRun(s, negatives[i])
+	reported, err := (cliPath{s}).validate(t.Context(), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +231,7 @@ func TestFindingsOfObjects(t *testing.T) {
 		{"the objects of a namespace", outcome{recorded: true, unplaced: true}, []string{"spec.timeout"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o, err := reported.like(tc.path)
+			o, err := reported.like(r, tc.path)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -6,6 +6,7 @@ package binaries
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -80,16 +81,18 @@ func TestBuildPreviewTagsEveryCommand(t *testing.T) {
 		return map[string]string{Ruralzd: s.Ruralzd, RuralzControl: s.RuralzControl, Ruralz: s.Ruralz}
 	}
 	both := TestClockTag + "," + PreviewTag
+	// next is the milestone in progress, whose items the fixture asks for.
+	next := "serves M" + strconv.Itoa(milestone.Release+1)
 	tests := []struct {
 		name string
 		o    BuildOptions
 		tags map[string]string
 		out  string
 	}{
-		{"release", BuildOptions{}, map[string]string{}, "preview false, serves M3 false"},
-		{"preview", BuildOptions{Preview: true}, map[string]string{Ruralzd: PreviewTag, RuralzControl: PreviewTag, Ruralz: PreviewTag}, "preview true, serves M3 true"},
-		{"controllable clock", BuildOptions{TestClock: true}, map[string]string{Ruralzd: TestClockTag, RuralzControl: TestClockTag}, "preview false, serves M3 false"},
-		{"preview on the controllable clock", BuildOptions{TestClock: true, Preview: true}, map[string]string{Ruralzd: both, RuralzControl: both, Ruralz: PreviewTag}, "preview true, serves M3 true"},
+		{"release", BuildOptions{}, map[string]string{}, "preview false, " + next + " false"},
+		{"preview", BuildOptions{Preview: true}, map[string]string{Ruralzd: PreviewTag, RuralzControl: PreviewTag, Ruralz: PreviewTag}, "preview true, " + next + " true"},
+		{"controllable clock", BuildOptions{TestClock: true}, map[string]string{Ruralzd: TestClockTag, RuralzControl: TestClockTag}, "preview false, " + next + " false"},
+		{"preview on the controllable clock", BuildOptions{TestClock: true, Preview: true}, map[string]string{Ruralzd: both, RuralzControl: both, Ruralz: PreviewTag}, "preview true, " + next + " true"},
 	}
 	built := map[string]Set{}
 	for _, tc := range tests {

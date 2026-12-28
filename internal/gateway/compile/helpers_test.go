@@ -43,6 +43,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -64,14 +65,17 @@ var sharedToolchain = sync.OnceValues(func() (*toolchain, error) {
 	return newToolchain(c, milestone.Released())
 })
 
-// previewToolchain is sharedToolchain for a build that serves every track
-// of the milestone in progress.
+// m3 returns what a build of M3 serves: every track of it, and nothing that
+// is planned for later.
+func m3() milestone.Serving { return milestone.Serving{Release: 3} }
+
+// previewToolchain is sharedToolchain for a build of M3.
 var previewToolchain = sync.OnceValues(func() (*toolchain, error) {
 	c, err := cel.New()
 	if err != nil {
 		return nil, err
 	}
-	return newToolchain(c, milestone.Preview())
+	return newToolchain(c, m3())
 })
 
 // newToolchain returns the pipeline and CEL compiler of a build that serves
@@ -175,10 +179,15 @@ func newHarnessOf(t *testing.T, toolchain func() (*toolchain, error), edit ...fu
 }
 
 // validate runs the pipeline on the YAML documents docs, one file
-// ruralz.yaml, and fails the test unless it validates.
+// ruralz.yaml, and fails the test unless it validates. A build that serves one
+// apiVersion gets them in that one.
 func (h *harness) validate(docs ...string) *pipeline.Result {
 	h.t.Helper()
-	fs := fstest.MapFS{"ruralz.yaml": {Data: []byte(strings.Join(docs, "---\n"))}}
+	bundle := strings.Join(docs, "---\n")
+	if served := h.tc.pipe.Converters().Served(); len(served) == 1 {
+		bundle = versions.In(served[0], bundle)
+	}
+	fs := fstest.MapFS{"ruralz.yaml": {Data: []byte(bundle)}}
 	res, err := h.tc.pipe.Run(h.t.Context(), pipeline.Request{Source: loader.Source{FS: fs, Path: "."}})
 	if err != nil {
 		h.t.Fatalf("pipeline: %v", err)

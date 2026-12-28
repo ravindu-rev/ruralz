@@ -316,8 +316,10 @@ func TestAuditColors(t *testing.T) {
 // scanning"): its Bundle, a diff entry's to/, without --env and, for an
 // entry with environments.yaml, once per Environment. Any finding the
 // committed transcript does not expect, or one it expects that is gone,
-// fails.
+// fails. An entry keeps the apiVersion it was added in, so the release that
+// runs it deprecates none.
 func TestAuditGoldenCorpus(t *testing.T) {
+	o := optionsWith(bothPipeline)
 	entries, err := os.ReadDir(auditGoldenRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -334,9 +336,9 @@ func TestAuditGoldenCorpus(t *testing.T) {
 			if _, err := os.Stat(dir); err != nil {
 				dir = filepath.Join(root, "to")
 			}
-			got := auditTranscript(run(t, "bundle", "audit", dir))
+			got := auditTranscript(execute(t, o, nil, "bundle", "audit", dir))
 			if envs := filepath.Join(root, "environments.yaml"); auditFileExists(envs) {
-				got += auditTranscript(run(t, "bundle", "audit", dir, "--environments", envs))
+				got += auditTranscript(execute(t, o, nil, "bundle", "audit", dir, "--environments", envs))
 			}
 			golden(t, "audit/corpus/"+e.Name()+".txt", got)
 		})

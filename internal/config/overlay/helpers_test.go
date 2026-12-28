@@ -18,10 +18,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
-const v1 = "ruralz/v1alpha1"
+// v1 is the apiVersion of the documents of these tests, whichever one of this
+// source their text names, so that no column of a line that holds one depends
+// on the release.
+const v1 = v1beta1.APIVersion
 
 // embedded indexes the committed rendered view once per test binary.
 var embedded = sync.OnceValues(schemaidx.Embedded)
@@ -125,6 +130,7 @@ func (p *jsonParser) value() (*tree.Node, error) {
 }
 
 func parseJSON(src string, file tree.FileID) (*tree.Node, error) {
+	src = versions.In(v1, src)
 	return parseRange(src, 0, len(src), file)
 }
 
@@ -160,6 +166,7 @@ func docs(t testing.TB, files *tree.FileTable, role tree.Role, path, src string)
 }
 
 func docsErr(files *tree.FileTable, role tree.Role, path, src string) ([]*tree.Resource, error) {
+	src = versions.In(v1, src)
 	id := files.Add(tree.File{Path: path, Role: role})
 	var out []*tree.Resource
 	from := 0
@@ -313,11 +320,11 @@ func schemaSet(t testing.TB, extra ...string) *schemaidx.Set {
 	}
 	x1, ok := schemas(t).Index(v1)
 	if !ok {
-		t.Fatal("no ruralz/v1alpha1 index")
+		t.Fatalf("no index of %s", v1)
 	}
 	idx := []*schemaidx.Index{x1}
 	for _, v := range extra {
-		src := bytes.ReplaceAll(schema.RenderedV1alpha1(), []byte(`"`+v1+`"`), []byte(strconv.Quote(v)))
+		src := bytes.ReplaceAll(schema.RenderedV1beta1(), []byte(`"`+v1+`"`), []byte(strconv.Quote(v)))
 		x, err := schemaidx.Load(v, src)
 		if err != nil {
 			t.Fatalf("Load(%s): %v", v, err)

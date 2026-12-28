@@ -278,10 +278,11 @@ func fixtureRun(s *suite, e *corpus.Entry) run {
 
 // TestGoldenNegative runs every negative fixture: its files follow the
 // rules (checkFixture), ruralz reports exactly its expected.txt and
-// expected.json, its code among them at the source it names (checkFinding,
-// on the facade's diagnostics, which print as ruralz's), and so does every
-// other runner of a binary it names (under -update, ruralz's diagnostics
-// are written as the expected ones, refusing the files a release holds).
+// expected.json (suite.pinned), its code among them at the source it names
+// (checkFinding, on the facade's diagnostics, which print as ruralz's), and
+// every other runner of a binary it names reports what ruralz does (under
+// -update, ruralz's diagnostics are written as the expected ones, refusing the
+// files a release holds).
 func TestGoldenNegative(t *testing.T) {
 	s := mustSuite(t)
 	w := &writer{s: s, held: map[string]bool{}}
@@ -309,20 +310,17 @@ func TestGoldenNegative(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ruralz: %v", err)
 			}
+			own := s.pinned(t, s.reads(r), r, ref)
 			if *update {
-				for name, data := range map[string][]byte{corpus.ExpectedTextFile: ref.text, corpus.ExpectedFile: ref.json} {
-					if have, err := os.ReadFile(s.corpusPath(e.Name + "/" + name)); err != nil || !bytes.Equal(have, data) {
+				for name, data := range map[string][]byte{corpus.ExpectedTextFile: own.text, corpus.ExpectedFile: own.json} {
+					if have, err := os.ReadFile(s.corpusPath(e.Name + "/" + name)); err != nil || !sameOutput(data, have) {
 						w.write(t, e.Name+"/"+name, data)
 					}
 				}
-			} else if !bytes.Equal(ref.text, e.ExpectedText) || !bytes.Equal(ref.json, e.Expected) {
-				t.Errorf("ruralz reports\n%s\nexpected.txt holds\n%s(run go test ./test/conformance/config -run Golden -update after review)", ref.text, e.ExpectedText)
+			} else if !sameOutput(own.text, e.ExpectedText) || !sameOutput(own.json, e.Expected) {
+				t.Errorf("ruralz reports\n%s\nexpected.txt holds\n%s(run go test ./test/conformance/config -run Golden -update after review)", own.text, e.ExpectedText)
 			}
-			pl := s.cli
-			if r.standIns {
-				pl = s.standIn
-			}
-			fac, err := facadeOutcome(t.Context(), pl, r)
+			fac, err := facadeOutcome(t.Context(), s.reads(r).p, r)
 			if err != nil {
 				t.Fatal(err)
 			}

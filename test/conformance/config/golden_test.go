@@ -192,18 +192,37 @@ type outputs struct {
 	digests map[string]string
 	// states holds the rendered state behind each digest.
 	states map[string]*hub.Validated
-}
-
-// add adds what a run came to, as name in expected.json.
-func (o outputs) add(name string, res *pipeline.Result) {
-	if res.Validated != nil {
-		o.digests[name], o.states[name] = res.Validated.Revision.Digest.String(), res.Validated
-	}
+	// reported holds all that each run reports, by the same names. The files
+	// hold what the corpus pins of it.
+	reported map[string]outcome
 }
 
 // newOutputs returns the outputs of a level before the first run.
 func newOutputs() outputs {
-	return outputs{files: map[string][]byte{}, digests: map[string]string{}, states: map[string]*hub.Validated{}}
+	return outputs{files: map[string][]byte{}, digests: map[string]string{}, states: map[string]*hub.Validated{}, reported: map[string]outcome{}}
+}
+
+// add adds what the run r of rd came to, as name in expected.json, and returns
+// what the corpus pins of its findings (suite.pinned).
+func (o outputs) add(t *testing.T, s *suite, rd reading, r run, name string, res *pipeline.Result) outcome {
+	t.Helper()
+	digest := ""
+	if res.Validated != nil {
+		digest = res.Validated.Revision.Digest.String()
+		o.digests[name], o.states[name] = digest, res.Validated
+	}
+	all, err := outcomeOf(res.Diagnostics, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.reported[name] = all
+	return s.pinned(t, rd, r, all)
+}
+
+// diagnostics adds the files of findings in both forms, diagnostics/<name>.txt
+// and .json.
+func (o outputs) diagnostics(name string, found outcome) {
+	o.files[outDiagnostics+"/"+name+".txt"], o.files[outDiagnostics+"/"+name+".json"] = found.text, found.json
 }
 
 // end adds the expected.json of level n.
@@ -241,10 +260,11 @@ func bundleOutputs(t *testing.T, s *suite, rd reading, e *corpus.Entry, bundle, 
 	out := newOutputs()
 	results := make([]*pipeline.Result, len(renders))
 	for i, r := range renders {
-		res := rd.run(t, renderRun(bundle, envFile, r))
+		one := renderRun(bundle, envFile, r)
+		res := rd.run(t, one)
 		results[i] = res
+		out.diagnostics(r, out.add(t, s, rd, one, r, res))
 		renderOutputs(t, rd.p, res, r, out.files)
-		out.add(r, res)
 		if i > 0 && results[i-1].Validated != nil && res.Validated != nil {
 			addDiff(t, s, results[i-1], renders[i-1], res, r, toLocation(goldenName(e)), out.files)
 		}
@@ -253,12 +273,11 @@ func bundleOutputs(t *testing.T, s *suite, rd reading, e *corpus.Entry, bundle, 
 	return out
 }
 
-// renderOutputs adds the outputs of render r of res, a run of p, to out: its
-// diagnostics, and for a run that reached its digest the canonical bytes,
+// renderOutputs adds what render r of res, a run of p, gives beside its
+// diagnostics to out, for a run that reached its digest: the canonical bytes,
 // the rendered Bundle and every Route's effective Filter Chain table.
 func renderOutputs(t *testing.T, p *pipeline.Pipeline, res *pipeline.Result, r string, out map[string][]byte) {
 	t.Helper()
-	addDiagnostics(t, res, r, out)
 	if res.Validated == nil {
 		return
 	}
@@ -284,18 +303,6 @@ func renderOutputs(t *testing.T, p *pipeline.Pipeline, res *pipeline.Result, r s
 			out[outEffective+"/"+r+"/"+route+ext] = b.Bytes()
 		}
 	}
-}
-
-// addDiagnostics adds the diagnostics of res to out in both forms, as
-// diagnostics/<name>.txt and .json.
-func addDiagnostics(t *testing.T, res *pipeline.Result, name string, out map[string][]byte) {
-	t.Helper()
-	o, err := outcomeOf(res.Diagnostics, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	out[outDiagnostics+"/"+name+".txt"] = o.text
-	out[outDiagnostics+"/"+name+".json"] = o.json
 }
 
 // routeNames returns the Route names of a run that reached its digest, in
@@ -343,9 +350,7 @@ func diffOutputs(t *testing.T, s *suite, e *corpus.Entry, n int) map[string][]by
 	out := pairOutputs(t, s, reading{p: s.cli}, e, sides, envFile, n)
 	for _, r := range s.renders(t, envFile) {
 		for _, side := range sortedKeys(sides) {
-			if o := s.agreeAll(t, renderRun(sides[side], envFile, r)); o.digest != out.digests[side+"/"+r] {
-				t.Errorf("ruralz renders %s/ for %s to digest %q, its pipeline to %q", side, r, o.digest, out.digests[side+"/"+r])
-			}
+			s.agreeWith(t, renderRun(sides[side], envFile, r), out.reported[side+"/"+r])
 		}
 	}
 	return out.files
@@ -362,11 +367,13 @@ func pairOutputs(t *testing.T, s *suite, rd reading, e *corpus.Entry, sides map[
 	for _, r := range s.renders(t, envFile) {
 		built := map[string]*pipeline.Result{}
 		for _, side := range []string{corpus.FromDir, corpus.ToDir} {
-			res := rd.run(t, renderRun(sides[side], envFile, r))
-			if out.add(side+"/"+r, res); res.Validated != nil {
+			one, name := renderRun(sides[side], envFile, r), side+"/"+r
+			res := rd.run(t, one)
+			found := out.add(t, s, rd, one, name, res)
+			if res.Validated != nil {
 				built[side] = res
 			} else {
-				addDiagnostics(t, res, side+"/"+r, out.files)
+				out.diagnostics(name, found)
 			}
 		}
 		if len(built) == len(sides) {
@@ -391,7 +398,7 @@ func checkTwin(t *testing.T, s *suite, twin, envFile string, renders []string, o
 			t.Errorf("the JSON twin rendered for %s has digest %q, its Bundle %q\n%s", r, got, out.digests[r], texts(res.Diagnostics))
 			continue
 		}
-		if o := s.agreeAll(t, renderRun(twin, envFile, r)); o.digest != got {
+		if o := s.agreePinned(t, renderRun(twin, envFile, r)); o.digest != got {
 			t.Errorf("ruralz renders the JSON twin for %s to digest %q, its pipeline to %q", r, o.digest, got)
 		}
 		if res.Validated != nil && !bytes.Equal(res.Validated.Revision.Content, out.files[outCanonical+"/"+r+".json"]) {
@@ -402,7 +409,7 @@ func checkTwin(t *testing.T, s *suite, twin, envFile string, renders []string, o
 
 // checkPaths runs an entry's Bundle on every path: each render a path can
 // ask for (a file-mode Node renders without an Environment only) reports
-// the corpus's diagnostics and digest, and each rendered Bundle loads back
+// the diagnostics and the digest of out, and each rendered Bundle loads back
 // to its render's digest without an error; on the CLI's path it also
 // renders to its own bytes (docs/architecture/02-configuration-model.md
 // "Rendered Bundle": render is idempotent).
@@ -415,9 +422,7 @@ func checkPaths(t *testing.T, s *suite, bundle, envFile string, renders []string
 			if r != noEnv && p.binary() == binaryNode {
 				continue
 			}
-			s.agree(t, p, renderRun(bundle, envFile, r), outcome{
-				text: out.files[outDiagnostics+"/"+r+".txt"], json: out.files[outDiagnostics+"/"+r+".json"], digest: out.digests[r],
-			})
+			s.agree(t, p, renderRun(bundle, envFile, r), out.reported[r])
 		}
 		for _, r := range renders {
 			yaml, ok := out.files[outRendered+"/"+r+".yaml"]
@@ -509,7 +514,8 @@ type writer struct {
 }
 
 // level compares the outputs of entry e at level n with its level
-// directory: every output is there byte for byte and nothing else is.
+// directory: every output is there byte for byte (sameOutput) and nothing
+// else is.
 // Under -update it writes what differs and deletes what is stale, refusing
 // the files a release holds.
 func (w *writer) level(t *testing.T, e *corpus.Entry, n int, out map[string][]byte) {
@@ -524,7 +530,7 @@ func (w *writer) level(t *testing.T, e *corpus.Entry, n int, out map[string][]by
 	}
 	for _, name := range sortedKeys(out) {
 		got, want := out[name], have[name]
-		if _, ok := have[name]; ok && bytes.Equal(got, want) {
+		if _, ok := have[name]; ok && sameOutput(got, want) {
 			continue
 		}
 		switch _, ok := have[name]; {
@@ -658,13 +664,16 @@ func entryInputs(t *testing.T, s *suite, e *corpus.Entry) map[string][]byte {
 
 // sameFiles describes the first difference between two file sets, "" when
 // they are equal.
-func sameFiles(got, want map[string][]byte) string {
+func sameFiles(got, want map[string][]byte) string { return sameBy(bytes.Equal, got, want) }
+
+// sameBy is sameFiles with same deciding whether two files are equal.
+func sameBy(same func(got, want []byte) bool, got, want map[string][]byte) string {
 	for _, name := range sortedKeys(want) {
 		g, ok := got[name]
 		switch {
 		case !ok:
 			return name + " is missing"
-		case !bytes.Equal(g, want[name]):
+		case !same(g, want[name]):
 			return name + " differs: " + firstDiff(string(g), string(want[name]))
 		}
 	}

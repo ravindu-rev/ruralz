@@ -13,8 +13,8 @@ package versions
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -41,13 +41,28 @@ func Deprecating() *convert.Registry {
 // In returns docs, the text of YAML or JSON documents, with apiVersion in the
 // place of every apiVersion of this source.
 func In(apiVersion, docs string) string {
+	const group = "ruralz/"
 	served := All().Served()
-	return regexp.MustCompile(`\bruralz/v[0-9]+(?:(?:alpha|beta)[0-9]+)?\b`).ReplaceAllStringFunc(docs, func(v string) string {
-		if slices.Contains(served, v) {
-			return apiVersion
+	var b strings.Builder
+	for {
+		start := strings.Index(docs, group)
+		if start < 0 {
+			break
 		}
-		return v
-	})
+		end := start + len(group)
+		for end < len(docs) && (docs[end] >= 'a' && docs[end] <= 'z' || docs[end] >= '0' && docs[end] <= '9') {
+			end++
+		}
+		v := docs[start:end]
+		if slices.Contains(served, v) {
+			v = apiVersion
+		}
+		b.WriteString(docs[:start])
+		b.WriteString(v)
+		docs = docs[end:]
+	}
+	b.WriteString(docs)
+	return b.String()
 }
 
 // registry returns the registry of every apiVersion with the deprecation

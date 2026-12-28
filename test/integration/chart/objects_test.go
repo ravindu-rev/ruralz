@@ -759,8 +759,61 @@ func rights(rules []rbacv1.PolicyRule) []string {
 	return out
 }
 
+// grants returns every rule the chart grants, by the Role that holds it, and
+// the service accounts whose pods get a token of the Kubernetes API. It fails t
+// for a Role that is not bound to the one service account it is for.
+func grants(t *testing.T, m manifest) map[string][]string {
+	t.Helper()
+	got := map[string][]string{}
+	bound := map[string]string{}
+	for _, o := range all[*rbacv1.Role](m) {
+		got["Role "+o.Namespace+"/"+o.Name] = rights(o.Rules)
+	}
+	for _, o := range all[*rbacv1.ClusterRole](m) {
+		got["ClusterRole /"+o.Name] = rights(o.Rules)
+	}
+	subject := func(id string, ref rbacv1.RoleRef, name string, subjects []rbacv1.Subject) {
+		equal(t, id+": role", ref.Name, name)
+		if len(subjects) != 1 || subjects[0].Kind != "ServiceAccount" || subjects[0].Namespace != namespace {
+			t.Errorf("%s: subjects %v, want one service account of %s", id, subjects, namespace)
+			return
+		}
+		get[*corev1.ServiceAccount](t, m, subjects[0].Name)
+		bound[ref.Kind+" "+id] = subjects[0].Name
+	}
+	for _, o := range all[*rbacv1.RoleBinding](m) {
+		subject(o.Namespace+"/"+o.Name, o.RoleRef, o.Name, o.Subjects)
+	}
+	for _, o := range all[*rbacv1.ClusterRoleBinding](m) {
+		subject("/"+o.Name, o.RoleRef, o.Name, o.Subjects)
+	}
+	for id := range got {
+		account := bound[id]
+		if account == "" || !strings.Contains(id, account) {
+			t.Errorf("%s is bound to %q", id, account)
+		}
+	}
+
+	// A pod gets a token of the Kubernetes API only when it calls it:
+	// the Jobs always do.
+	for _, p := range pods(m) {
+		account := get[*corev1.ServiceAccount](t, m, p.template.Spec.ServiceAccountName)
+		equal(t, account.Name+": automountServiceAccountToken", *account.AutomountServiceAccountToken, false)
+		token := *p.template.Spec.AutomountServiceAccountToken
+		if strings.HasPrefix(p.owner, "StatefulSet") {
+			if token {
+				got["ServiceAccount token of "+account.Name+" "] = nil
+			}
+			continue
+		}
+		equal(t, p.owner+": automountServiceAccountToken", token, true)
+	}
+	return got
+}
+
 // TestRBAC holds the T4 row "RBAC": every rule the chart grants, by the
-// Role that holds it.
+// Role that holds it, in the chart of a release without the conversion webhook
+// and in that of one with it.
 func TestRBAC(t *testing.T) {
 	jobs := map[string][]string{
 		"Role edge/shop-control-bootstrap": {
@@ -785,68 +838,38 @@ func TestRBAC(t *testing.T) {
 		maps.Copy(out, more)
 		return out
 	}
-	want := map[string]map[string][]string{
-		"defaults": jobs, "large": jobs, "nodes-only": {}, "file-path": {},
-		"crd": with(map[string][]string{
-			"Role shop-staging/shop-control-crds":   crds(kinds...),
-			"Role shop-prod/shop-control-crds":      crds(kinds...),
-			"ClusterRole /edge-shop-control-crds":   crds("environments", "clusters"),
-			"ServiceAccount token of shop-control ": nil,
-		}),
-		"file-oci": {
-			"Role edge/shop-nodes-secrets":        {"get,watch secrets [oidc-client partner.keys]"},
-			"Role shop/shop-nodes-discovery":      {"list,watch endpointslices.discovery.k8s.io"},
-			"Role payments/shop-nodes-discovery":  {"list,watch endpointslices.discovery.k8s.io"},
-			"ServiceAccount token of shop-nodes ": nil,
-		},
+	control := []string{"environments", "clusters"}
+	names := make([]string, 0, len(kinds)+len(control))
+	for _, k := range slices.Concat(kinds, control) {
+		names = append(names, k+".ruralz.io")
 	}
-	eachValues(t, func(t *testing.T, name string, m manifest) {
-		got := map[string][]string{}
-		bound := map[string]string{}
-		for _, o := range all[*rbacv1.Role](m) {
-			got["Role "+o.Namespace+"/"+o.Name] = rights(o.Rules)
+	for _, webhook := range []bool{false, true} {
+		cluster := crds(control...)
+		if webhook {
+			cluster = append(cluster, "get,patch customresourcedefinitions.apiextensions.k8s.io ["+strings.Join(names, " ")+"]")
 		}
-		for _, o := range all[*rbacv1.ClusterRole](m) {
-			got["ClusterRole /"+o.Name] = rights(o.Rules)
+		want := map[string]map[string][]string{
+			"defaults": jobs, "large": jobs, "nodes-only": {}, "file-path": {},
+			"crd": with(map[string][]string{
+				"Role shop-staging/shop-control-crds":   crds(kinds...),
+				"Role shop-prod/shop-control-crds":      crds(kinds...),
+				"ClusterRole /edge-shop-control-crds":   cluster,
+				"ServiceAccount token of shop-control ": nil,
+			}),
+			"file-oci": {
+				"Role edge/shop-nodes-secrets":        {"get,watch secrets [oidc-client partner.keys]"},
+				"Role shop/shop-nodes-discovery":      {"list,watch endpointslices.discovery.k8s.io"},
+				"Role payments/shop-nodes-discovery":  {"list,watch endpointslices.discovery.k8s.io"},
+				"ServiceAccount token of shop-nodes ": nil,
+			},
 		}
-		subject := func(id string, ref rbacv1.RoleRef, name string, subjects []rbacv1.Subject) {
-			equal(t, id+": role", ref.Name, name)
-			if len(subjects) != 1 || subjects[0].Kind != "ServiceAccount" || subjects[0].Namespace != namespace {
-				t.Errorf("%s: subjects %v, want one service account of %s", id, subjects, namespace)
-				return
-			}
-			get[*corev1.ServiceAccount](t, m, subjects[0].Name)
-			bound[ref.Kind+" "+id] = subjects[0].Name
+		chart := webhookChart(t, webhook)
+		for _, name := range valuesFiles(t) {
+			t.Run(fmt.Sprintf("%s, conversion webhook %t", name, webhook), func(t *testing.T) {
+				equal(t, "rights", grants(t, renderChart(t, chart, "", name)), want[name])
+			})
 		}
-		for _, o := range all[*rbacv1.RoleBinding](m) {
-			subject(o.Namespace+"/"+o.Name, o.RoleRef, o.Name, o.Subjects)
-		}
-		for _, o := range all[*rbacv1.ClusterRoleBinding](m) {
-			subject("/"+o.Name, o.RoleRef, o.Name, o.Subjects)
-		}
-		for id := range got {
-			account := bound[id]
-			if account == "" || !strings.Contains(id, account) {
-				t.Errorf("%s is bound to %q", id, account)
-			}
-		}
-
-		// A pod gets a token of the Kubernetes API only when it calls it:
-		// the Jobs always do.
-		for _, p := range pods(m) {
-			account := get[*corev1.ServiceAccount](t, m, p.template.Spec.ServiceAccountName)
-			equal(t, account.Name+": automountServiceAccountToken", *account.AutomountServiceAccountToken, false)
-			token := *p.template.Spec.AutomountServiceAccountToken
-			if strings.HasPrefix(p.owner, "StatefulSet") {
-				if token {
-					got["ServiceAccount token of "+account.Name+" "] = nil
-				}
-				continue
-			}
-			equal(t, p.owner+": automountServiceAccountToken", token, true)
-		}
-		equal(t, "rights", got, want[name])
-	})
+	}
 }
 
 // TestSizing holds the defaults to

@@ -14,14 +14,16 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/estimate"
-	"github.com/ravindu-rev/ruralz/internal/cli/bundle"
+	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -199,20 +201,27 @@ func TestCalibratePastes(t *testing.T) {
 // Bundle writes it in, so that the output is an overlay of a Bundle that mixes
 // the versions: one in another version than its base is RZ-CFG-030.
 func TestCalibrateVersions(t *testing.T) {
-	serving := milestone.Preview()
-	p, err := bundle.NewPipeline(bundle.Options{Clock: clocktest.New(epoch()), Serving: &serving})
+	c, err := cel.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	beta := func(doc string) string { return strings.Replace(doc, v1alpha1.APIVersion, v1beta1.APIVersion, 1) }
+	p, err := pipeline.New(pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c,
+		Converters: versions.All(), Now: clocktest.New(epoch()).Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha := func(doc string) string { return versions.In(v1alpha1.APIVersion, doc) }
+	beta := func(doc string) string { return versions.In(v1beta1.APIVersion, doc) }
 	l := newLab(t)
 	s := l.mock(mockai.Config{Dialect: v1alpha1.AIDialectOpenAI})
 	l.provider("newer", v1alpha1.AIDialectOpenAI, s.URL(), ownKey, "a", "b")
 	l.provider("older", v1alpha1.AIDialectOpenAI, s.URL(), ownKey, "a")
-	l.docs[1] = beta(l.docs[1])
+	l.docs[1], l.docs[2] = beta(l.docs[1]), alpha(l.docs[2])
 	dir := l.bundle()
 	r := runWith(t, Options{Clock: l.clk, TLS: l.tls, Pipeline: p}, l.environ, "ai", "calibrate", dir, "--prompts", writeFile(t, "prompts.txt", testPrompt))
-	r.want(t, "calibrate", command.ExitOK, beta(ratioDoc("newer", "a", "1.5"))+"      - model: b\n        ratio: \"1.5\"\n---\n"+ratioDoc("older", "a", "1.5"), "")
+	r.want(t, "calibrate", command.ExitOK, beta(ratioDoc("newer", "a", "1.5"))+"      - model: b\n        ratio: \"1.5\"\n---\n"+alpha(ratioDoc("older", "a", "1.5")), "")
 	overlay := filepath.Join(dir, "overlays", "prod")
 	if err := os.MkdirAll(overlay, 0o750); err != nil {
 		t.Fatal(err)

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 // webhookName is the name the API server verifies.
@@ -111,7 +112,7 @@ func TestServer(t *testing.T) {
 	}
 	var held atomic.Pointer[tls.Certificate]
 	none := errors.New("no certificate yet")
-	addr := serveWebhook(t, NewWebhook(WebhookOptions{Converters: preview()}), func() (*tls.Certificate, error) {
+	addr := serveWebhook(t, NewWebhook(WebhookOptions{Converters: versions.All()}), func() (*tls.Certificate, error) {
 		if c := held.Load(); c != nil {
 			return c, nil
 		}

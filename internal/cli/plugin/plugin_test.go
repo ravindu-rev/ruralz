@@ -5,6 +5,7 @@ package plugin
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -52,9 +53,9 @@ func execute(t *testing.T, o Options, env []string, args ...string) result {
 	return result{code: code, stdout: out.String(), stderr: errb.String()}
 }
 
-// preview returns the Options of a build that serves the milestone in
-// progress, whose commands take every PDK language of it.
-func preview() Options { return Options{Serves: milestone.Preview().Serves} }
+// serving returns the Options of a build that serves every milestone up to a
+// release, whose commands take the PDK languages of those.
+func serving(release int) Options { return Options{Serves: milestone.Serving{Release: release}.Serves} }
 
 // compileTo returns a Compile hook that "builds" every project into bin.
 func compileTo(bin []byte) func(context.Context, command.IO, *Project) ([]byte, error) {
@@ -137,7 +138,7 @@ func TestInit(t *testing.T) {
 	} {
 		t.Run(tc.language+" "+tc.pin, func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			r := execute(t, preview(), nil, "plugin", "init", "geo-block", "--language", tc.language)
+			r := execute(t, serving(3), nil, "plugin", "init", "geo-block", "--language", tc.language)
 			if r.code != command.ExitOK {
 				t.Fatalf("init = %d, stderr %q", r.code, r.stderr)
 			}
@@ -151,11 +152,11 @@ func TestInit(t *testing.T) {
 				t.Errorf("%s = %q, %v; want it to hold %q", tc.pin, pin, err, tc.pinned)
 			}
 			var errb bytes.Buffer
-			p, err := preview().loadProject(t.Context(), command.NewIO(&bytes.Buffer{}, &errb, nil, fixedNow, "linux"), "geo-block")
+			p, err := serving(3).loadProject(t.Context(), command.NewIO(&bytes.Buffer{}, &errb, nil, fixedNow, "linux"), "geo-block")
 			if err != nil || p.Name != "geo-block" || p.Language != tc.language {
 				t.Fatalf("the scaffold's project = %+v, %v; stderr %q", p, err, errb.String())
 			}
-			if r := execute(t, preview(), nil, "plugin", "init", "geo-block", "--language", tc.language); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "not empty") {
+			if r := execute(t, serving(3), nil, "plugin", "init", "geo-block", "--language", tc.language); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "not empty") {
 				t.Errorf("init into a written directory = %d %q, want 2", r.code, r.stderr)
 			}
 		})
@@ -166,20 +167,19 @@ func TestInit(t *testing.T) {
 // unknown one and one of a later release, whose --help names it too.
 func TestInitRefuses(t *testing.T) {
 	t.Chdir(t.TempDir())
-	released := Options{Serves: milestone.Serving{Release: 2}.Serves}
 	for _, tc := range []struct {
 		name string
 		o    Options
 		args []string
 		want string
 	}{
-		{name: "a name with an underscore", o: released, args: []string{"Geo_Block", "--language", "go"}, want: "RFC 1123"},
-		{name: "no language", o: released, args: []string{"geo"}, want: "--language is required: rust or go\n"},
-		{name: "no language, M3 served", o: preview(), args: []string{"geo"}, want: "--language is required: rust, go or typescript\n"},
-		{name: "an unknown language", o: released, args: []string{"geo", "--language", "java"}, want: "--language must be rust or go\n"},
-		{name: "an unknown language, M3 served", o: preview(), args: []string{"geo", "--language", "java"}, want: "--language must be rust, go or typescript\n"},
-		{name: "typescript", o: released, args: []string{"geo", "--language", "typescript"}, want: "--language typescript is Planned (M3) and not in this build\n"},
-		{name: "csharp", o: preview(), args: []string{"geo", "--language", "csharp"}, want: "--language csharp is Planned (M4) and not in this build\n"},
+		{name: "a name with an underscore", o: serving(2), args: []string{"Geo_Block", "--language", "go"}, want: "RFC 1123"},
+		{name: "no language", o: serving(2), args: []string{"geo"}, want: "--language is required: rust or go\n"},
+		{name: "no language, M3 served", o: serving(3), args: []string{"geo"}, want: "--language is required: rust, go or typescript\n"},
+		{name: "an unknown language", o: serving(2), args: []string{"geo", "--language", "java"}, want: "--language must be rust or go\n"},
+		{name: "an unknown language, M3 served", o: serving(3), args: []string{"geo", "--language", "java"}, want: "--language must be rust, go or typescript\n"},
+		{name: "typescript", o: serving(2), args: []string{"geo", "--language", "typescript"}, want: "--language typescript is Planned (M3) and not in this build\n"},
+		{name: "csharp", o: serving(3), args: []string{"geo", "--language", "csharp"}, want: "--language csharp is Planned (M4) and not in this build\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := execute(t, tc.o, nil, append([]string{"plugin", "init"}, tc.args...)...)
@@ -193,9 +193,9 @@ func TestInitRefuses(t *testing.T) {
 		o     Options
 		usage string
 	}{
-		{"the help of M2", released, "The PDK language: rust or go (typescript Planned (M3), csharp Planned (M4))\n"},
-		{"the help of M3", preview(), "The PDK language: rust, go or typescript (csharp Planned (M4))\n"},
-		{"the help of M4", Options{Serves: milestone.Serving{Release: 4}.Serves}, "The PDK language: rust, go, typescript or csharp\n"},
+		{"the help of M2", serving(2), "The PDK language: rust or go (typescript Planned (M3), csharp Planned (M4))\n"},
+		{"the help of M3", serving(3), "The PDK language: rust, go or typescript (csharp Planned (M4))\n"},
+		{"the help of M4", serving(4), "The PDK language: rust, go, typescript or csharp\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if r := execute(t, tc.o, nil, "plugin", "init", "--help"); r.code != command.ExitOK || !strings.Contains(r.stdout, tc.usage) {
@@ -310,14 +310,18 @@ func TestPDKSumsMatchTheSDK(t *testing.T) {
 // position and exits 2.
 func TestProjectProblems(t *testing.T) {
 	for _, tc := range []struct {
-		name, body, want string
+		name string
+		// release is the milestone the build serves, M3 for 0.
+		release    int
+		body, want string
 	}{
 		{name: "an unknown field", body: project("[onRequestHeaders]", "[]") + "image: x\n", want: `7:1: unknown field "image"`},
 		{name: "another abi", body: strings.Replace(project("[onRequestHeaders]", "[]"), "ruralz.plugin.v1", "proxy-wasm", 1), want: "abi must be ruralz.plugin.v1"},
 		{name: "an unknown Phase", body: project("[onEverything]", "[]"), want: `"onEverything" is no Phase`},
 		{name: "a Capability listed twice", body: project("[onRequestHeaders]", "[log.write, log.write]"), want: "Capability log.write is listed twice"},
 		{name: "a language of a later release", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: csharp", 1), want: "3:11: language csharp is Planned (M4)"},
-		{name: "an unknown language", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: java", 1), want: "3:11: language must be rust or go"},
+		{name: "an unknown language", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: java", 1), want: "3:11: language must be rust, go or typescript\n"},
+		{name: "an unknown language, M2 served", release: 2, body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: java", 1), want: "3:11: language must be rust or go\n"},
 		{name: "a misplaced marker", body: project("[onRequestHeaders]", "[]") + "configSchema:\n  allOf:\n    - x-ruralz-secret: true\n", want: "configSchema:"},
 		{name: "a schema that does not compile", body: project("[onRequestHeaders]", "[]") + "configSchema:\n  type: 7\n", want: "configSchema"},
 		{name: "a negative timeout", body: project("[onRequestHeaders]", "[]") + "limits:\n  timeout: -5ms\n", want: "limits"},
@@ -325,7 +329,9 @@ func TestProjectProblems(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeProject(t, tc.body, nil)
-			r := execute(t, Options{Compile: compileTo(headerGuest())}, nil, "plugin", "build", dir)
+			o := serving(cmp.Or(tc.release, 3))
+			o.Compile = compileTo(headerGuest())
+			r := execute(t, o, nil, "plugin", "build", dir)
 			if r.code != command.ExitNoResult || !strings.Contains(r.stderr, filepath.Join(dir, ProjectFile)+":") || !strings.Contains(r.stderr, tc.want) {
 				t.Errorf("build = %d %q, want 2 naming %q at a position", r.code, r.stderr, tc.want)
 			}
@@ -391,16 +397,17 @@ func TestBuild(t *testing.T) {
 				if verb == "test" {
 					writeCases(t, dir, map[string]string{"x.yaml": "format: ruralz.plugintest.v1\nname: x\ncases:\n  - name: y\n    phases: [onRequestHeaders]\n    expect: {result: continue}\n"})
 				}
-				if r := execute(t, preview(), nil, "plugin", verb, dir); r.code != command.ExitNoResult || !strings.Contains(r.stderr, want) {
+				if r := execute(t, serving(3), nil, "plugin", verb, dir); r.code != command.ExitNoResult || !strings.Contains(r.stderr, want) {
 					t.Errorf("%s = %d %q, want 2 naming %q", verb, r.code, r.stderr, want)
 				}
 			}
 		})
 	}
 	t.Run("a language of a later release", func(t *testing.T) {
-		released := Options{Serves: milestone.Serving{Release: 2}.Serves, Compile: compileTo(headerGuest())}
+		older := serving(2)
+		older.Compile = compileTo(headerGuest())
 		dir := writeProject(t, strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: typescript", 1), nil)
-		if r := execute(t, released, nil, "plugin", "build", dir); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "language typescript is Planned (M3)") {
+		if r := execute(t, older, nil, "plugin", "build", dir); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "language typescript is Planned (M3)") {
 			t.Errorf("build = %d %q, want 2 naming the milestone", r.code, r.stderr)
 		}
 	})

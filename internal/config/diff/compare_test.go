@@ -148,7 +148,7 @@ func reversed(t *testing.T, v *hub.Validated, id string, path ...string) *hub.Va
 func TestCanonicalEnvelope(t *testing.T) {
 	a := render(t, shop(t, "to"))
 	b := altered(t, a, "Gateway/edge", func(root *tree.Node) {
-		root.Set("apiVersion", tree.Pos{}, str("ruralz/v1beta1"))
+		root.Set("apiVersion", tree.Pos{}, str("ruralz/v9"))
 		at(root, "metadata").Set("annotations", tree.Pos{}, &tree.Node{Kind: tree.KindMap, Members: []tree.Member{{Key: conversionData, Value: str(`{"x":1}`)}}})
 		at(root, "spec", "telemetry").Set("traceSampling", tree.Pos{}, &tree.Node{Kind: tree.KindFloat, Text: "0.050"})
 		at(root, "spec", "admin").Set("port", tree.Pos{}, &tree.Node{Kind: tree.KindInt, Text: "9902"})

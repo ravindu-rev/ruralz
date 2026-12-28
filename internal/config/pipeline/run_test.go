@@ -149,7 +149,7 @@ func TestRunLeavesOutRestatedFindings(t *testing.T) {
 		return "apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  bogus: 1\n  credentials:\n    apiKeys:\n      - name: primary\n        hash: \"sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6\"\n  quotas:\n    - name: " + quota + "\n      unit: requests\n      limit: 10\n      window: 1h\n"
 	}
 	quota := policyDoc("q", "quota", "  config:\n    consumerQuota: daily\n") + "---\n" + routeDoc("quota-route", "orders", "  policies:\n    - name: q\n")
-	unserved := func(doc string) string { return strings.Replace(doc, "ruralz/v1alpha1", "ruralz/v9", 1) }
+	unserved := func(doc string) string { return versions.In("ruralz/v9", doc) }
 	tests := []struct {
 		name  string
 		files map[string]string

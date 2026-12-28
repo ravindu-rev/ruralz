@@ -15,7 +15,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -67,7 +66,7 @@ func TestInternalRequests(t *testing.T) {
 	}
 	p, err := pipeline.New(pipeline.Options{
 		Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: tc.cel, Workers: 1,
-		Schemas: tc.pipe.Schemas(), Registry: registry.NewFor(milestone.Preview()),
+		Schemas: tc.pipe.Schemas(), Registry: registry.NewFor(m3()),
 	})
 	if err != nil {
 		t.Fatal(err)

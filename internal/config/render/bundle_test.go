@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -349,7 +350,7 @@ func TestWriteBundleInputErrors(t *testing.T) {
 	s := mustStages(t)
 	files := &tree.FileTable{}
 	good := resource(t, files, "ruralz.yaml", minimalGateway)
-	unserved := resource(t, files, "x.yaml", strings.Replace(minimalGateway, "ruralz/v1alpha1", "ruralz/v9", 1))
+	unserved := resource(t, files, "x.yaml", versions.In("ruralz/v9", minimalGateway))
 	unknownKind := resource(t, files, "y.yaml", minimalGateway)
 	unknownKind.ID.Kind = "Gizmo"
 	scalarRoot := &tree.Resource{ID: good.ID, APIVersion: good.APIVersion, Root: &tree.Node{Kind: tree.KindString, Text: "x"}}

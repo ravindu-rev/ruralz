@@ -129,7 +129,7 @@ func objectsOf(ctx context.Context, s *suite, in controlCase, r run, apiVersion 
 		for _, d := range docs {
 			res := resourceOf(d)
 			switch {
-			case res.APIVersion != v1alpha1.APIVersion || !slices.ContainsFunc(kubeapi.RuralzKinds(), func(k kubeapi.Kind) bool { return !k.Cluster && k.Kind == string(res.ID.Kind) }):
+			case !s.cli.Converters().Serves(res.APIVersion) || !slices.ContainsFunc(kubeapi.RuralzKinds(), func(k kubeapi.Kind) bool { return !k.Cluster && k.Kind == string(res.ID.Kind) }):
 				return nil, noKind
 			case res.ID.Kind == v1alpha1.KindGateway && name != bundleRoot:
 				return nil, noFile
@@ -197,9 +197,8 @@ func objectOf(d profile.Document, apiVersion string) (string, error) {
 // fromNamespace builds a case as the CRD source does, from the objects of a
 // namespace bound to every Environment of the run that has no overlay. They
 // are applied in apiVersion: the stored one, which is the one version of the
-// cluster's definitions and of the release, or the later one, in the cluster
-// of a release that serves both, whose API server converts every object
-// through the webhook.
+// cluster's definitions, or the later one, in a cluster whose definitions serve
+// both and whose API server converts every object through the webhook.
 func (c *control) fromNamespace(t testing.TB, apiVersion string) func(context.Context, controlCase, run) (map[string]outcome, error) {
 	var hook *webhook
 	return func(ctx context.Context, in controlCase, r run) (map[string]outcome, error) {
@@ -208,12 +207,13 @@ func (c *control) fromNamespace(t testing.TB, apiVersion string) func(context.Co
 			return nil, err
 		}
 		settings := controlconfig.CRD{ControlKinds: true}
-		var bound []string
-		for _, name := range in.environments {
+		all := in.environments
+		in.environments = nil
+		for _, name := range all {
 			if overlay, err := hasOverlay(ctx, c.s, r, name); err != nil {
 				return nil, err
 			} else if !overlay {
-				bound = append(bound, name)
+				in.environments = append(in.environments, name)
 				settings.Bindings = append(settings.Bindings, controlconfig.CRDBinding{Namespace: conformanceNamespace, Environment: name})
 			}
 		}
@@ -282,7 +282,7 @@ func (c *control) fromNamespace(t testing.TB, apiVersion string) func(context.Co
 		}()
 		var out map[string]outcome
 		if err := awaitRecords(ctx, store, clk, func(v controlstore.View) (ok bool, err error) {
-			out, ok, err = recorded(v, fleet.SourceCRD, "", bound)
+			out, ok, err = recorded(v, fleet.SourceCRD, "", in)
 			return ok, err
 		}); err != nil {
 			return nil, err
@@ -293,11 +293,12 @@ func (c *control) fromNamespace(t testing.TB, apiVersion string) func(context.Co
 			}
 		}
 		for name, o := range out {
-			if o, err = outcomeOf(unplaced(o.list), o.digest); err != nil {
+			objects, err := outcomeOf(unplaced(o.list), o.digest)
+			if err != nil {
 				return nil, err
 			}
-			o.recorded, o.unplaced = true, true
-			out[name] = o
+			objects.recorded, objects.unplaced, objects.undefined = true, true, o.undefined
+			out[name] = objects
 		}
 		return out, nil
 	}

@@ -262,6 +262,12 @@ func TestCRDNamespaceBuilds(t *testing.T) {
 	}
 	h.soon("a watch per kind", func() bool { return k.Watches() == 10 })
 	for _, r := range k.Requests() {
+		if r.Resource == kubeapi.Definitions {
+			// A release that serves two apiVersions looks at the definitions for
+			// its conversion webhook, and the chart grants that right together
+			// with the webhook, which these replicas have none of.
+			continue
+		}
 		// The clock of the tests may end a status write, and it is tried again:
 		// one the API server had taken already then meets the version it made.
 		again := r.Verb == "patch" && (r.Status == 0 || r.Status == http.StatusConflict)

@@ -352,19 +352,21 @@ func (l List) HasErrors() bool {
 // isError reports whether d blocks a Revision.
 func (d Diagnostic) isError() bool { return d.Severity != SeverityWarning }
 
-// Sort orders by (environment, file, line, column, code, path, message).
-func (l List) Sort() {
-	slices.SortStableFunc(l, func(a, b Diagnostic) int {
-		return cmp.Or(
-			cmp.Compare(a.Environment, b.Environment),
-			cmp.Compare(a.File, b.File),
-			cmp.Compare(a.Line, b.Line),
-			cmp.Compare(a.Column, b.Column),
-			cmp.Compare(a.Code, b.Code),
-			cmp.Compare(a.Path.String(), b.Path.String()),
-			cmp.Compare(a.Message, b.Message),
-		)
-	})
+// Sort orders l by Compare.
+func (l List) Sort() { slices.SortStableFunc(l, Compare) }
+
+// Compare orders diagnostics as every run reports them: by (environment, file,
+// line, column, code, path, message).
+func Compare(a, b Diagnostic) int {
+	return cmp.Or(
+		cmp.Compare(a.Environment, b.Environment),
+		cmp.Compare(a.File, b.File),
+		cmp.Compare(a.Line, b.Line),
+		cmp.Compare(a.Column, b.Column),
+		cmp.Compare(a.Code, b.Code),
+		cmp.Compare(a.Path.String(), b.Path.String()),
+		cmp.Compare(a.Message, b.Message),
+	)
 }
 
 // Without returns the diagnostics of l that shared does not hold, counting

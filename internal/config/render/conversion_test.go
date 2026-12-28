@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -86,14 +87,14 @@ func buildDir(t *testing.T, dir string) BuildFunc {
 // entries as authored and comments dropped; the files its .ruralzignore
 // excludes are no source.
 func TestConvertKeepsSources(t *testing.T) {
-	for _, target := range preview().Served() {
+	for _, target := range versions.All().Served() {
 		t.Run(target, func(t *testing.T) { keepsSources(t, target) })
 	}
 }
 
 func keepsSources(t *testing.T, target string) {
 	src := sourceFiles(t, shopDir(t))
-	files, ds, err := Convert(t.Context(), src, target, preview())
+	files, ds, err := Convert(t.Context(), src, target, versions.All())
 	if err != nil || len(ds) > 0 {
 		t.Fatalf("Convert = %v, %v", ds, err)
 	}
@@ -116,7 +117,7 @@ func keepsSources(t *testing.T, target string) {
 	back := sourceFiles(t, filepath.Join(dir, "out"))
 	want := values(t, src)
 	for p, docs := range want {
-		want[p] = strings.ReplaceAll(docs, `"apiVersion":"ruralz/v1alpha1"`, `"apiVersion":"`+target+`"`)
+		want[p] = versions.In(target, docs)
 	}
 	if got := values(t, back); !mapsEqual(got, want) {
 		t.Errorf("converted files hold other values:\n got %v\nwant %v", got, want)
@@ -171,7 +172,7 @@ func mapsEqual(a, b map[string]string) bool {
 func TestConversionKeepsRevision(t *testing.T) {
 	from := shopDir(t)
 	for _, target := range []string{v1alpha1.APIVersion, v1beta1.APIVersion, v1alpha1.APIVersion} {
-		files, ds, err := Convert(t.Context(), sourceFiles(t, from), target, preview())
+		files, ds, err := Convert(t.Context(), sourceFiles(t, from), target, versions.All())
 		if err != nil || len(ds) > 0 {
 			t.Fatalf("Convert to %s = %v, %v", target, ds, err)
 		}
@@ -214,12 +215,12 @@ func TestConvertJSONVerbatim(t *testing.T) {
 	if err != nil || len(ds) > 0 {
 		t.Fatal(ds, err)
 	}
-	files, ds, err := Convert(t.Context(), []SourceFile{{Path: "routes/web.json", Documents: []*tree.Node{docs[0].Root}}}, v1alpha1.APIVersion, convert.Default())
+	files, ds, err := Convert(t.Context(), []SourceFile{{Path: "routes/web.json", Documents: []*tree.Node{docs[0].Root}}}, v1alpha1.APIVersion, versions.All())
 	if err != nil || len(ds) > 0 || len(files) != 1 {
 		t.Fatalf("Convert = %v, %v, %v", files, ds, err)
 	}
 	got := string(files[0].Content)
-	for _, want := range []string{"{\n  \"apiVersion\": \"ruralz/v1alpha1\",\n  \"kind\": \"Route\",", `"costs $${PRICE}"`, `"weight": "${WEIGHT}"`} {
+	for _, want := range []string{"{\n  \"apiVersion\": \"" + v1alpha1.APIVersion + "\",\n  \"kind\": \"Route\",", `"costs $${PRICE}"`, `"weight": "${WEIGHT}"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("converted JSON lacks %s:\n%s", want, got)
 		}
@@ -239,7 +240,7 @@ func TestConvertMultiDocumentOrder(t *testing.T) {
 		}},
 		{Path: "empty.yml"},
 	}
-	files, ds, err := Convert(t.Context(), src, v1alpha1.APIVersion, convert.Default())
+	files, ds, err := Convert(t.Context(), src, v1alpha1.APIVersion, versions.All())
 	if err != nil || len(ds) > 0 {
 		t.Fatal(ds, err)
 	}
@@ -261,8 +262,8 @@ func TestConvertUnservedTarget(t *testing.T) {
 		conv         *convert.Registry
 		target, want string
 	}{
-		{convert.DefaultFor(milestone.Released()), v1beta1.APIVersion, `- error RZ-CFG-007: target apiVersion "ruralz/v1beta1" is not served by this release (served apiVersions: ruralz/v1alpha1)`},
-		{preview(), "ruralz/v9", `- error RZ-CFG-007: target apiVersion "ruralz/v9" is not served by this release (served apiVersions: ruralz/v1alpha1, ruralz/v1beta1)`},
+		{convert.DefaultFor(milestone.Serving{Release: 2}), v1beta1.APIVersion, `- error RZ-CFG-007: target apiVersion "ruralz/v1beta1" is not served by this release (served apiVersions: ruralz/v1alpha1)`},
+		{versions.All(), "ruralz/v9", `- error RZ-CFG-007: target apiVersion "ruralz/v9" is not served by this release (served apiVersions: ruralz/v1alpha1, ruralz/v1beta1)`},
 	} {
 		files, ds, err := Convert(t.Context(), src, tt.target, tt.conv)
 		if err != nil {
@@ -284,7 +285,7 @@ func TestConvertUnservedSource(t *testing.T) {
 	out, ds, err := Convert(t.Context(), []SourceFile{
 		{Path: "ruralz.yaml", Documents: []*tree.Node{good.Root}},
 		{Path: "routes/web.yaml", Documents: []*tree.Node{bad.Root}},
-	}, v1alpha1.APIVersion, convert.Default())
+	}, v1alpha1.APIVersion, versions.All())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +321,7 @@ func TestConvertInputErrors(t *testing.T) {
 		{"no JSON document", []SourceFile{{Path: "a.json"}}, ErrInput},
 	}
 	for _, tc := range cases {
-		if _, _, err := Convert(t.Context(), tc.files, v1alpha1.APIVersion, convert.Default()); !errors.Is(err, tc.want) {
+		if _, _, err := Convert(t.Context(), tc.files, v1alpha1.APIVersion, versions.All()); !errors.Is(err, tc.want) {
 			t.Errorf("%s: Convert error = %v, want %v", tc.name, err, tc.want)
 		}
 	}
@@ -329,7 +330,7 @@ func TestConvertInputErrors(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := Convert(ctx, []SourceFile{{Path: "a.yaml", Documents: one}}, v1alpha1.APIVersion, convert.Default()); !errors.Is(err, context.Canceled) {
+	if _, _, err := Convert(ctx, []SourceFile{{Path: "a.yaml", Documents: one}}, v1alpha1.APIVersion, versions.All()); !errors.Is(err, context.Canceled) {
 		t.Errorf("Convert(canceled) error = %v", err)
 	}
 }
@@ -339,7 +340,7 @@ func TestConvertInputErrors(t *testing.T) {
 func TestConvertLeavesInputUnchanged(t *testing.T) {
 	src := sourceFiles(t, shopDir(t))
 	before := values(t, src)
-	conv, err := convert.NewRegistry(convert.Lifecycle{}, renaming{})
+	conv, err := convert.NewRegistry(convert.Lifecycle{}, renaming{}, convert.V1beta1())
 	if err != nil {
 		t.Fatal(err)
 	}

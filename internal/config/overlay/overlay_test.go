@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 type file struct{ path, src string }
@@ -260,53 +261,53 @@ func TestRedispatchedBasePatch(t *testing.T) {
 	}{
 		{
 			name: "type changed to an open config (the reported fuzz input)", schema: `{"$patch":1}`, over: `"spec":{"type":"cors"}`,
-			want: []string{stray("133", "spec.config.schema.$patch", "88")}, result: `{}`,
+			want: []string{stray("132", "spec.config.schema.$patch", "87")}, result: `{}`,
 		},
 		{
 			name: "type changed to plugin", schema: `{"$patch":1}`, over: `"spec":{"type":"plugin","plugin":"geo"}`,
-			want: []string{stray("133", "spec.config.schema.$patch", "88")}, result: `{}`,
+			want: []string{stray("132", "spec.config.schema.$patch", "87")}, result: `{}`,
 		},
 		{
 			name: "type changed to a closed config without schema", schema: `{"$patch":1}`, over: `"spec":{"type":"auth.basic"}`,
-			want: []string{stray("133", "spec.config.schema.$patch", "88")}, result: `{}`,
+			want: []string{stray("132", "spec.config.schema.$patch", "87")}, result: `{}`,
 		},
 		{
 			name: "type removed", schema: `{"$patch":1}`, over: `"spec":{"type":null}`,
-			want: []string{stray("133", "spec.config.schema.$patch", "88")}, result: `{}`,
+			want: []string{stray("132", "spec.config.schema.$patch", "87")}, result: `{}`,
 		},
 		{
 			name: "type changed to an unresolved expression", schema: `{"$patch":1}`, over: `"spec":{"type":"${PT}"}`,
-			want: []string{stray("133", "spec.config.schema.$patch", "88")}, result: `{}`,
+			want: []string{stray("132", "spec.config.schema.$patch", "87")}, result: `{}`,
 		},
 		{
 			name: "overlay merges into the former document", schema: `{"$patch":1,"type":"object"}`,
 			over: `"spec":{"type":"cors","config":{"schema":{"type":"string","minLength":1}}}`,
-			want: []string{stray("133", "spec.config.schema.$patch", "88")}, result: `{"type":"string","minLength":1}`,
+			want: []string{stray("132", "spec.config.schema.$patch", "87")}, result: `{"type":"string","minLength":1}`,
 		},
 		{
 			name: "dispatch member after the config in the overlay", schema: `{"$patch":1}`,
 			over: `"spec":{"config":{"x":1},"type":"cors"}`,
-			want: []string{stray("133", "spec.config.schema.$patch", "105")}, result: `{}`,
+			want: []string{stray("132", "spec.config.schema.$patch", "104")}, result: `{}`,
 		},
 		{
 			name: "nested object", schema: `{"properties":{"$patch":{"type":"string"},"a":{"type":"string"}}}`, over: `"spec":{"type":"cors"}`,
-			want: []string{stray("147", "spec.config.schema.properties.$patch", "88")}, result: `{"properties":{"a":{"type":"string"}}}`,
+			want: []string{stray("146", "spec.config.schema.properties.$patch", "87")}, result: `{"properties":{"a":{"type":"string"}}}`,
 		},
 		{
 			name: "object in a list", schema: `{"allOf":[{"$patch":1},{"type":"object"}]}`, over: `"spec":{"type":"cors"}`,
-			want: []string{stray("143", "spec.config.schema.allOf[0].$patch", "88")}, result: `{"allOf":[{},{"type":"object"}]}`,
+			want: []string{stray("142", "spec.config.schema.allOf[0].$patch", "87")}, result: `{"allOf":[{},{"type":"object"}]}`,
 		},
 		{
 			name: "two objects", schema: `{"$patch":1,"items":{"$patch":2}}`, over: `"spec":{"type":"cors"}`,
 			want: []string{
-				stray("133", "spec.config.schema.$patch", "88"),
-				stray("153", "spec.config.schema.items.$patch", "88"),
+				stray("132", "spec.config.schema.$patch", "87"),
+				stray("152", "spec.config.schema.items.$patch", "87"),
 			},
 			result: `{"items":{}}`,
 		},
 		{
 			name: "a $patch inside a $patch value goes with it", schema: `{"$patch":{"$patch":1}}`, over: `"spec":{"type":"cors"}`,
-			want: []string{stray("133", "spec.config.schema.$patch", "88")}, result: `{}`,
+			want: []string{stray("132", "spec.config.schema.$patch", "87")}, result: `{}`,
 		},
 		{name: "type kept", schema: `{"$patch":1}`, over: `"spec":{"type":"validation.json-schema"}`, result: `{"$patch":1}`},
 		{name: "metadata only", schema: `{"$patch":1}`, over: `"metadata":{"labels":{"a":"b"}}`, result: `{"$patch":1}`},
@@ -351,21 +352,21 @@ func TestRedispatchedBasePatch(t *testing.T) {
 			base: base(`{"$patch":1},"x":{"$patch":2}`),
 			over: over(`"spec":{"type":"cors"}`),
 			want: []string{
-				stray("133", "spec.config.schema.$patch", "88"),
-				`ruralz.yaml:1:150 error RZ-CFG-006 Policy/v spec.config.x.$patch: $patch is valid only in overlays`,
+				stray("132", "spec.config.schema.$patch", "87"),
+				`ruralz.yaml:1:149 error RZ-CFG-006 Policy/v spec.config.x.$patch: $patch is valid only in overlays`,
 			},
 		},
 		{
 			name: "free content of an open config, type changed to another open config",
 			base: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"cors","config":{"x":{"$patch":1}}}}`,
 			over: over(`"spec":{"type":"plugin","plugin":"geo"}`),
-			want: []string{`ruralz.yaml:1:110 error RZ-CFG-006 Policy/v spec.config.x.$patch: $patch is valid only in overlays`},
+			want: []string{`ruralz.yaml:1:109 error RZ-CFG-006 Policy/v spec.config.x.$patch: $patch is valid only in overlays`},
 		},
 		{
 			name: "free content moved into a JSON Schema document",
 			base: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"cors","config":{"schema":{"$patch":1}}}}`,
 			over: over(`"spec":{"type":"validation.json-schema"}`),
-			want: []string{`ruralz.yaml:1:115 error RZ-CFG-006 Policy/v spec.config.schema.$patch: $patch is valid only in overlays`},
+			want: []string{`ruralz.yaml:1:114 error RZ-CFG-006 Policy/v spec.config.schema.$patch: $patch is valid only in overlays`},
 		},
 	} {
 		t.Run("reported once: "+tc.name, func(t *testing.T) {
@@ -681,9 +682,10 @@ func TestRedispatchRelated(t *testing.T) {
 			if len(ds) != 1 || ds[0].Code != CodeBasePatch || len(ds[0].Related) != 1 {
 				t.Fatalf("diagnostics %q, want one redispatched base $patch", texts(ds))
 			}
-			col := strings.Index(tc.over, `"spec":`) + len(`"spec":`) + 1
+			over := versions.In(v1, tc.over)
+			col := strings.Index(over, `"spec":`) + len(`"spec":`) + 1
 			if tc.at != "" {
-				col = strings.Index(tc.over[col-1:], tc.at) + col
+				col = strings.Index(over[col-1:], tc.at) + col
 			}
 			if got, want := ds[0].Related[0].Location, (diag.Location{File: "o.yaml", Line: 1, Column: col}); got != want {
 				t.Errorf("related %v, want %v", got, want)
@@ -811,7 +813,7 @@ func TestPatchAnnotation(t *testing.T) {
 	t.Run("unsupported value is RZ-CFG-005 and the document is not applied", func(t *testing.T) {
 		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"patch"}},"spec":{"timeout":"1s"}}`
 		out, ds, _ := run(t, []file{{"ruralz.yaml", route}}, []file{{"overlays/prod/r.yaml", over}})
-		want := []string{`overlays/prod/r.yaml:1:104 error RZ-CFG-005 Route/r metadata.annotations["ruralz.io/patch"]: unsupported ruralz.io/patch value "patch" (use delete or replace)`}
+		want := []string{`overlays/prod/r.yaml:1:103 error RZ-CFG-005 Route/r metadata.annotations["ruralz.io/patch"]: unsupported ruralz.io/patch value "patch" (use delete or replace)`}
 		if g := texts(ds); !slices.Equal(g, want) {
 			t.Errorf("diagnostics = %q, want %q", g, want)
 		}
@@ -841,52 +843,52 @@ func TestDirectiveErrors(t *testing.T) {
 		{
 			name: "$patch: merge in a list entry",
 			spec: `{"policies":[{"name":"auth","$patch":"merge"}]}`,
-			want: []string{`o.yaml:1:121 error RZ-CFG-005 Gateway/edge spec.policies[name=auth].$patch: unsupported $patch value "merge" in a list entry (use $patch: delete, or {$patch: replace} as the first element of an orderedMap list)`},
+			want: []string{`o.yaml:1:120 error RZ-CFG-005 Gateway/edge spec.policies[name=auth].$patch: unsupported $patch value "merge" in a list entry (use $patch: delete, or {$patch: replace} as the first element of an orderedMap list)`},
 		},
 		{
 			name: "{$patch: replace} second",
 			spec: `{"policies":[{"name":"rl"},{"$patch":"replace"}]}`,
-			want: []string{`o.yaml:1:111 error RZ-CFG-005 Gateway/edge spec.policies[1]: {$patch: replace} must be the first element of the list`},
+			want: []string{`o.yaml:1:110 error RZ-CFG-005 Gateway/edge spec.policies[1]: {$patch: replace} must be the first element of the list`},
 		},
 		{
 			name: "{$patch: replace} on a map list",
 			spec: `{"listeners":[{"$patch":"replace"}]}`,
-			want: []string{`o.yaml:1:98 error RZ-CFG-005 Gateway/edge spec.listeners[0]: {$patch: replace} is valid only in an orderedMap list (a map list merges by "name"; remove entries with $patch: delete)`},
+			want: []string{`o.yaml:1:97 error RZ-CFG-005 Gateway/edge spec.listeners[0]: {$patch: replace} is valid only in an orderedMap list (a map list merges by "name"; remove entries with $patch: delete)`},
 		},
 		{
 			name: "$patch in an object",
 			spec: `{"$patch":"replace","trustedProxies":["1.2.3.4/32"]}`,
-			want: []string{`o.yaml:1:85 error RZ-CFG-005 Gateway/edge spec.$patch: $patch is not valid in an object (delete a keyed-list entry with {<key>: <value>, $patch: delete}; remove or replace a resource with the ruralz.io/patch annotation)`},
+			want: []string{`o.yaml:1:84 error RZ-CFG-005 Gateway/edge spec.$patch: $patch is not valid in an object (delete a keyed-list entry with {<key>: <value>, $patch: delete}; remove or replace a resource with the ruralz.io/patch annotation)`},
 		},
 		{
 			name: "keyed entry without its key field",
 			spec: `{"listeners":[{"port":1}]}`,
-			want: []string{`o.yaml:1:98 error RZ-CFG-005 Gateway/edge spec.listeners[0]: list entry has no key field "name"`},
+			want: []string{`o.yaml:1:97 error RZ-CFG-005 Gateway/edge spec.listeners[0]: list entry has no key field "name"`},
 		},
 		{
 			name: "delete entry without its key field",
 			spec: `{"listeners":[{"$patch":"delete"}]}`,
-			want: []string{`o.yaml:1:98 error RZ-CFG-005 Gateway/edge spec.listeners[0]: list entry has no key field "name"`},
+			want: []string{`o.yaml:1:97 error RZ-CFG-005 Gateway/edge spec.listeners[0]: list entry has no key field "name"`},
 		},
 		{
 			name: "keyed entry that is not an object",
 			spec: `{"listeners":["http"]}`,
-			want: []string{`o.yaml:1:98 error RZ-CFG-005 Gateway/edge spec.listeners[0]: list entry must be an object with its key field "name"`},
+			want: []string{`o.yaml:1:97 error RZ-CFG-005 Gateway/edge spec.listeners[0]: list entry must be an object with its key field "name"`},
 		},
 		{
 			name: "delete entry with other members",
 			spec: `{"listeners":[{"name":"http","port":1,"$patch":"delete"}]}`,
-			want: []string{`o.yaml:1:98 error RZ-CFG-005 Gateway/edge spec.listeners[name=http]: a $patch: delete entry holds only "name" and $patch`},
+			want: []string{`o.yaml:1:97 error RZ-CFG-005 Gateway/edge spec.listeners[name=http]: a $patch: delete entry holds only "name" and $patch`},
 		},
 		{
 			name: "two entries with one key in one overlay list",
 			spec: `{"listeners":[{"name":"http","port":1},{"name":"http","port":2}]}`,
-			want: []string{`o.yaml:1:131 error RZ-CFG-005 Gateway/edge spec.listeners[name=http]: two entries with name "http" in one overlay list (first entry o.yaml:1:106)`},
+			want: []string{`o.yaml:1:130 error RZ-CFG-005 Gateway/edge spec.listeners[name=http]: two entries with name "http" in one overlay list (first entry o.yaml:1:105)`},
 		},
 		{
 			name: "$patch in a set list element object",
 			spec: `{"trustedProxies":[{"$patch":"delete"}]}`,
-			want: []string{`o.yaml:1:104 error RZ-CFG-005 Gateway/edge spec.trustedProxies[item={"$patch":"delete"}].$patch: $patch is valid only in an entry of a map or orderedMap list (a set list is replaced whole: write the complete list)`},
+			want: []string{`o.yaml:1:103 error RZ-CFG-005 Gateway/edge spec.trustedProxies[item={"$patch":"delete"}].$patch: $patch is valid only in an entry of a map or orderedMap list (a set list is replaced whole: write the complete list)`},
 		},
 	}
 	for _, tc := range cases {
@@ -904,8 +906,8 @@ func TestDirectiveErrors(t *testing.T) {
 		b := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"policies":[{"name":"a","$patch":"delete"}],"match":{"$patch":"x"}}}`
 		_, ds, _ := run(t, []file{{"routes/r.yaml", b}}, nil)
 		want := []string{
-			`routes/r.yaml:1:104 error RZ-CFG-006 Route/r spec.policies[name=a].$patch: $patch is valid only in overlays`,
-			`routes/r.yaml:1:133 error RZ-CFG-006 Route/r spec.match.$patch: $patch is valid only in overlays`,
+			`routes/r.yaml:1:103 error RZ-CFG-006 Route/r spec.policies[name=a].$patch: $patch is valid only in overlays`,
+			`routes/r.yaml:1:132 error RZ-CFG-006 Route/r spec.match.$patch: $patch is valid only in overlays`,
 		}
 		if g := texts(ds); !slices.Equal(g, want) {
 			t.Errorf("diagnostics =\n%q\nwant\n%q", g, want)
@@ -915,8 +917,8 @@ func TestDirectiveErrors(t *testing.T) {
 		b := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","config":{"a":{"$patch":"delete"},"l":[{"k":"b","$patch":"delete"}]}}}`
 		_, ds, _ := run(t, []file{{"ruralz.yaml", b}}, nil)
 		want := []string{
-			`ruralz.yaml:1:112 error RZ-CFG-006 Policy/p spec.config.a.$patch: $patch is valid only in overlays`,
-			`ruralz.yaml:1:145 error RZ-CFG-006 Policy/p spec.config.l[0].$patch: $patch is valid only in overlays`,
+			`ruralz.yaml:1:111 error RZ-CFG-006 Policy/p spec.config.a.$patch: $patch is valid only in overlays`,
+			`ruralz.yaml:1:144 error RZ-CFG-006 Policy/p spec.config.l[0].$patch: $patch is valid only in overlays`,
 		}
 		if g := texts(ds); !slices.Equal(g, want) {
 			t.Errorf("diagnostics =\n%q\nwant\n%q", g, want)
@@ -942,8 +944,8 @@ func TestFreeContentDirectives(t *testing.T) {
 			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"l":[{"$patch":"replace"},{"k":"b","$patch":"delete"}]}}}`,
 			path: "spec.config.l", result: `[{"k":"b"}]`,
 			want: []string{
-				`o.yaml:1:96 error RZ-CFG-005 Policy/p spec.config.l[0]: {$patch: replace} is valid only in an orderedMap list (a list without x-ruralz-list is replaced whole: write the complete list)`,
-				`o.yaml:1:126 error RZ-CFG-005 Policy/p spec.config.l[1].$patch: $patch is valid only in an entry of a map or orderedMap list (a list without x-ruralz-list is replaced whole: write the complete list)`,
+				`o.yaml:1:95 error RZ-CFG-005 Policy/p spec.config.l[0]: {$patch: replace} is valid only in an orderedMap list (a list without x-ruralz-list is replaced whole: write the complete list)`,
+				`o.yaml:1:125 error RZ-CFG-005 Policy/p spec.config.l[1].$patch: $patch is valid only in an entry of a map or orderedMap list (a list without x-ruralz-list is replaced whole: write the complete list)`,
 			},
 		},
 		{
@@ -952,7 +954,7 @@ func TestFreeContentDirectives(t *testing.T) {
 			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"m":{"$patch":"delete","y":2}}}}`,
 			path: "spec.config.m", result: `{"x":1,"y":2}`,
 			want: []string{
-				`o.yaml:1:96 error RZ-CFG-005 Policy/p spec.config.m.$patch: $patch is not valid in an object (content without a schema merges as data, objects member by member and lists replaced whole; remove $patch)`,
+				`o.yaml:1:95 error RZ-CFG-005 Policy/p spec.config.m.$patch: $patch is not valid in an object (content without a schema merges as data, objects member by member and lists replaced whole; remove $patch)`,
 			},
 		},
 		{
@@ -961,7 +963,7 @@ func TestFreeContentDirectives(t *testing.T) {
 			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"n":[[{"$patch":"x"}]]}}}`,
 			path: "spec.config.n", result: `[[]]`,
 			want: []string{
-				`o.yaml:1:98 error RZ-CFG-005 Policy/p spec.config.n[0][0].$patch: $patch is valid only in an entry of a map or orderedMap list (a list without x-ruralz-list is replaced whole: write the complete list)`,
+				`o.yaml:1:97 error RZ-CFG-005 Policy/p spec.config.n[0][0].$patch: $patch is valid only in an entry of a map or orderedMap list (a list without x-ruralz-list is replaced whole: write the complete list)`,
 			},
 		},
 		{
@@ -970,7 +972,7 @@ func TestFreeContentDirectives(t *testing.T) {
 			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"config":{"request":{"add":[{"$patch":"replace"},{"name":"b","value":"2"}]}}}}`,
 			path: "spec.config.request.add", result: `[{"name":"b","value":"2"}]`,
 			want: []string{
-				`o.yaml:1:109 error RZ-CFG-005 Policy/h spec.config.request.add[0]: {$patch: replace} is valid only in an orderedMap list (an atomic list is replaced whole: write the complete list)`,
+				`o.yaml:1:108 error RZ-CFG-005 Policy/h spec.config.request.add[0]: {$patch: replace} is valid only in an orderedMap list (an atomic list is replaced whole: write the complete list)`,
 			},
 		},
 	}
@@ -1021,7 +1023,7 @@ func TestUnresolvedDispatch(t *testing.T) {
 	})
 	t.Run("CheckBase reads a base config.schema as outside a document", func(t *testing.T) {
 		_, ds, _ := run(t, []file{{"ruralz.yaml", policy("${T}", `{"schema":{"$patch":1}}`)}}, nil)
-		want := []string{`ruralz.yaml:1:115 error RZ-CFG-006 Policy/p spec.config.schema.$patch: $patch is valid only in overlays`}
+		want := []string{`ruralz.yaml:1:114 error RZ-CFG-006 Policy/p spec.config.schema.$patch: $patch is valid only in overlays`}
 		if g := texts(ds); !slices.Equal(g, want) {
 			t.Errorf("diagnostics =\n%q\nwant\n%q", g, want)
 		}
@@ -1034,8 +1036,8 @@ func TestUnresolvedDispatch(t *testing.T) {
 		base := policy("validation.json-schema", `{"schema":{"$patch":1}}`)
 		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"${T}"}}`
 		out, ds, _ := run(t, []file{{"ruralz.yaml", base}}, []file{{"o.yaml", over}})
-		want := []string{`ruralz.yaml:1:133 error RZ-CFG-006 Policy/p spec.config.schema.$patch: $patch is valid only in overlays: this base $patch is no longer inside a JSON Schema document after the overlay merge ` +
-			`(the overlay changes how this value is read, as a new Policy spec.type does; remove $patch from the base value or keep the base type) (the overlay changes its schema in o.yaml:1:88)`}
+		want := []string{`ruralz.yaml:1:132 error RZ-CFG-006 Policy/p spec.config.schema.$patch: $patch is valid only in overlays: this base $patch is no longer inside a JSON Schema document after the overlay merge ` +
+			`(the overlay changes how this value is read, as a new Policy spec.type does; remove $patch from the base value or keep the base type) (the overlay changes its schema in o.yaml:1:87)`}
 		if g := texts(ds); !slices.Equal(g, want) {
 			t.Errorf("diagnostics =\n%q\nwant\n%q", g, want)
 		}
@@ -1066,7 +1068,7 @@ func TestIdentityRules(t *testing.T) {
 	}
 	t.Run("two files", func(t *testing.T) {
 		out, ds, _ := run(t, []file{{"ruralz.yaml", route}}, []file{{"overlays/prod/b.yaml", p("2s")}, {"overlays/prod/a.yaml", p("1s")}})
-		want := []string{`overlays/prod/b.yaml:1:67 error RZ-CFG-008 Route/r metadata.name: Route/r is declared twice in the overlay; results never depend on file order (first declared in overlays/prod/a.yaml:1:67)`}
+		want := []string{`overlays/prod/b.yaml:1:66 error RZ-CFG-008 Route/r metadata.name: Route/r is declared twice in the overlay; results never depend on file order (first declared in overlays/prod/a.yaml:1:66)`}
 		if g := texts(ds); !slices.Equal(g, want) {
 			t.Errorf("diagnostics =\n%q\nwant\n%q", g, want)
 		}
@@ -1077,17 +1079,17 @@ func TestIdentityRules(t *testing.T) {
 	t.Run("one file", func(t *testing.T) {
 		_, ds, _ := run(t, []file{{"ruralz.yaml", route}}, []file{{"overlays/prod/a.yaml", p("1s") + "\n---\n" + p("2s") + "\n---\n" + p("3s")}})
 		want := []string{
-			`overlays/prod/a.yaml:3:67 error RZ-CFG-008 Route/r metadata.name: Route/r is declared twice in the overlay; results never depend on file order (first declared in overlays/prod/a.yaml:1:67)`,
-			`overlays/prod/a.yaml:5:67 error RZ-CFG-008 Route/r metadata.name: Route/r is declared twice in the overlay; results never depend on file order (first declared in overlays/prod/a.yaml:1:67)`,
+			`overlays/prod/a.yaml:3:66 error RZ-CFG-008 Route/r metadata.name: Route/r is declared twice in the overlay; results never depend on file order (first declared in overlays/prod/a.yaml:1:66)`,
+			`overlays/prod/a.yaml:5:66 error RZ-CFG-008 Route/r metadata.name: Route/r is declared twice in the overlay; results never depend on file order (first declared in overlays/prod/a.yaml:1:66)`,
 		}
 		if g := texts(ds); !slices.Equal(g, want) {
 			t.Errorf("diagnostics =\n%q\nwant\n%q", g, want)
 		}
 	})
 	t.Run("apiVersion differs from the base: RZ-CFG-030", func(t *testing.T) {
-		over := strings.Replace(p("1s"), "ruralz/v1alpha1", "ruralz/v1alpha2", 1)
+		over := versions.In("ruralz/v1alpha2", p("1s"))
 		out, ds, _ := run(t, []file{{"ruralz.yaml", route}}, []file{{"overlays/prod/a.yaml", over}}, "ruralz/v1alpha2")
-		want := []string{`overlays/prod/a.yaml:1:15 error RZ-CFG-030 Route/r apiVersion: overlay apiVersion "ruralz/v1alpha2" differs from the base resource's "ruralz/v1alpha1" (patch a resource with the apiVersion of its base document) (base resource declared in ruralz.yaml:1:15)`}
+		want := []string{`overlays/prod/a.yaml:1:15 error RZ-CFG-030 Route/r apiVersion: overlay apiVersion "ruralz/v1alpha2" differs from the base resource's "` + v1 + `" (patch a resource with the apiVersion of its base document) (base resource declared in ruralz.yaml:1:15)`}
 		if g := texts(ds); !slices.Equal(g, want) {
 			t.Errorf("diagnostics =\n%q\nwant\n%q", g, want)
 		}
@@ -1103,14 +1105,14 @@ func TestIdentityRules(t *testing.T) {
 		}
 	})
 	t.Run("unserved apiVersion is RZ-CFG-007 only", func(t *testing.T) {
-		over := strings.Replace(p("1s"), "ruralz/v1alpha1", "ruralz/v9", 1)
+		over := versions.In("ruralz/v9", p("1s"))
 		_, ds, _ := run(t, []file{{"ruralz.yaml", route}}, []file{{"overlays/prod/a.yaml", over}})
 		if g := codes(ds); !slices.Equal(g, []string{CodeAPIVersion}) {
 			t.Errorf("codes = %v, want [%s]", g, CodeAPIVersion)
 		}
 	})
 	t.Run("unserved base apiVersion is RZ-CFG-007 and dropped", func(t *testing.T) {
-		b := strings.Replace(route, "ruralz/v1alpha1", "ruralz/v9", 1)
+		b := versions.In("ruralz/v9", route)
 		out, ds, _ := run(t, []file{{"ruralz.yaml", b}}, nil)
 		if g := codes(ds); !slices.Equal(g, []string{CodeAPIVersion}) || len(out) != 0 {
 			t.Errorf("codes = %v, resources %v", g, ids(out))
@@ -1179,7 +1181,7 @@ func TestPositions(t *testing.T) {
 		"spec.listeners.0.protocol":  "ruralz.yaml:2:48",
 		"spec.listeners.0.name":      "ruralz.yaml:2:30",
 		"spec.listeners.0":           "ruralz.yaml:2:22",
-		"kind":                       "ruralz.yaml:1:40",
+		"kind":                       "ruralz.yaml:1:39",
 		"spec.listeners.1.port":      "ruralz.yaml:3:44",
 	} {
 		if got := loc(path); got != want {

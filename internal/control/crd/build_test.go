@@ -252,7 +252,7 @@ func TestRevisionsOfADeprecatedVersion(t *testing.T) {
 	}
 	after, second := build(v1beta1.APIVersion)
 	for name, text := range before {
-		if want := strings.ReplaceAll(string(text), v1alpha1.APIVersion, v1beta1.APIVersion); string(after[name]) != want || want == string(text) {
+		if want := versions.In(v1beta1.APIVersion, string(text)); string(after[name]) != want || want == string(text) {
 			t.Errorf("%s = %s\nwant %s", name, after[name], want)
 		}
 	}

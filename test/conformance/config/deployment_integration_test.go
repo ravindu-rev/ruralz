@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -188,7 +189,7 @@ func (d *deployment) run(t testing.TB, s *suite, dir string, launch func(proc.Sp
 			"url": d.source, "caFile": gitCA,
 			"bundles": []any{map[string]any{
 				"url": d.source, "caFile": gitCA, "directory": committedDirectory,
-				"environments": []string{committedEnvironment + markOf([]byte(environmentText(committedEnvironment)))},
+				"environments": []string{committedEnvironment + markOf([]byte(environmentText(s.cli, committedEnvironment)))},
 			}},
 		},
 		"webhooks": []any{map[string]any{"source": d.source, "secretFile": paths["webhook"]}},
@@ -525,9 +526,15 @@ func (d *deployment) define(ctx context.Context, t testing.TB, file []byte) (*de
 	if err != nil {
 		return nil, err
 	}
+	// They are about every file that the repository holds.
+	all, err := findingsOf(stand.Diagnostics)
+	if err != nil {
+		return nil, err
+	}
+	f.findings = arrayOf(slices.DeleteFunc(all, func(found finding) bool { return found.d.File != f.path() }))
 	switch {
 	case stand.Code != "":
-		f.findings, d.rejected = stand.Diagnostics, f.path()
+		f.refused, d.rejected = true, f.path()
 	case stand.InForce != commit || stand.Promotion != "":
 		return nil, fmt.Errorf("the definitions of commit %s do not all apply: %s is in force, and promotion %q waits", commit, stand.InForce, stand.Promotion)
 	}

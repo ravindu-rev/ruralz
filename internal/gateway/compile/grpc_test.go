@@ -14,7 +14,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -24,9 +23,9 @@ var grpcToolchain = sync.OnceValues(func() (*toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	preview := milestone.Preview()
+	serving := m3()
 	p, err := pipeline.New(pipeline.Options{
-		Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: tc.cel, Serving: &preview, Workers: 1,
+		Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: tc.cel, Serving: &serving, Workers: 1,
 		Schemas: tc.pipe.Schemas(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(),
 	})
 	return &toolchain{pipe: p, cel: tc.cel}, err

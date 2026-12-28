@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/builder"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 // The names that a release of the Helm chart gives its replicas, by their
@@ -200,7 +200,7 @@ func (k *kubernetes) define(t *testing.T, versions ...string) {
 // Environments and Clusters, as objects of the version, such as v1beta1.
 func (k *kubernetes) apply(t *testing.T, version, namespace, resources string) {
 	t.Helper()
-	text := strings.ReplaceAll(resources, "apiVersion: ruralz/v1alpha1\n", "apiVersion: ruralz.io/"+version+"\n")
+	text := versions.In("ruralz.io/"+version, resources)
 	if err := k.Apply("kubectl", namespace, documents(t, "objects.yaml", []byte(text))...); err != nil {
 		t.Fatalf("objects in %s: %v", version, err)
 	}

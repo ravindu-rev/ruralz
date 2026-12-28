@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -38,14 +39,14 @@ func TestConvertObject(t *testing.T) {
 		{"a resource of a Bundle", strings.Replace(liveObject, "ruralz.io/", "ruralz/", 1), v1alpha1.APIVersion, v1beta1.APIVersion},
 		{"a deep one", `{"apiVersion":"ruralz.io/v1alpha1","kind":"Route","spec":` + strings.Repeat(`{"a":`, 500) + "1" + strings.Repeat("}", 501), "ruralz.io/v1alpha1", "ruralz.io/v1beta1"},
 	} {
-		there, ds, err := ConvertObject(t.Context(), []byte(tt.object), tt.to, preview())
+		there, ds, err := ConvertObject(t.Context(), []byte(tt.object), tt.to, versions.All())
 		if err != nil || len(ds) > 0 {
 			t.Fatalf("%s: ConvertObject = %s, %v", tt.name, diagText(t, ds), err)
 		}
 		if want := strings.Replace(tt.object, tt.from, tt.to, 1); string(there) != want {
 			t.Errorf("%s: ConvertObject =\n%s\nwant\n%s", tt.name, there, want)
 		}
-		back, ds, err := ConvertObject(t.Context(), there, tt.from, preview())
+		back, ds, err := ConvertObject(t.Context(), there, tt.from, versions.All())
 		if err != nil || len(ds) > 0 || string(back) != tt.object {
 			t.Errorf("%s: and back =\n%s\n%s%v, want\n%s", tt.name, back, diagText(t, ds), err, tt.object)
 		}
@@ -74,8 +75,8 @@ func TestConvertObjectKeepsStoredObjects(t *testing.T) {
 		conv         *convert.Registry
 		want         string
 	}{
-		{"versions with the same fields", storedOddity, preview(), strings.Replace(storedOddity, "ruralz.io/v1beta1", alpha, 1)},
-		{"white space", spaced, preview(), strings.Replace(spaced, "ruralz.io/v1beta1", alpha, 1)},
+		{"versions with the same fields", storedOddity, versions.All(), strings.Replace(storedOddity, "ruralz.io/v1beta1", alpha, 1)},
+		{"white space", spaced, versions.All(), strings.Replace(spaced, "ruralz.io/v1beta1", alpha, 1)},
 		{"a converter", storedOddity, rewriting, strings.NewReplacer(
 			"ruralz.io/v1beta1", alpha, `,"annotations":{"ruralz.io/conversion-data":"{}"}`, "", `"unknown"`, `"known"`,
 			"100000000000000000000", "100000000000000000000.0", `"b":-0`, `"b":-0.0`, "775809", "775809.0",
@@ -134,27 +135,27 @@ func TestConvertObjectFindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	released := convert.DefaultFor(milestone.Released())
+	older := convert.DefaultFor(milestone.Serving{Release: 2})
 	const served = " is not served by this release (served apiVersions: ruralz/v1alpha1, ruralz/v1beta1)"
 	for _, tt := range []struct {
 		name, object, target string
 		conv                 *convert.Registry
 		want                 []string
 	}{
-		{"no JSON", `{"apiVersion": }`, beta, preview(), []string{"- error RZ-CFG-001: invalid JSON: invalid character at start of value"}},
-		{"no object", `[]`, beta, preview(), []string{"- error RZ-CFG-005: a resource must be a mapping"}},
-		{"a cut object", `{"apiVersion":"ruralz.io/v1alpha1","kind":"Route"`, beta, preview(), []string{"- error RZ-CFG-001: invalid JSON: unexpected end of input"}},
-		{"two apiVersions", `{"apiVersion":"ruralz.io/v1alpha1","kind":"Route","apiVersion":"ruralz.io/v1beta1"}`, beta, preview(), []string{
+		{"no JSON", `{"apiVersion": }`, beta, versions.All(), []string{"- error RZ-CFG-001: invalid JSON: invalid character at start of value"}},
+		{"no object", `[]`, beta, versions.All(), []string{"- error RZ-CFG-005: a resource must be a mapping"}},
+		{"a cut object", `{"apiVersion":"ruralz.io/v1alpha1","kind":"Route"`, beta, versions.All(), []string{"- error RZ-CFG-001: invalid JSON: unexpected end of input"}},
+		{"two apiVersions", `{"apiVersion":"ruralz.io/v1alpha1","kind":"Route","apiVersion":"ruralz.io/v1beta1"}`, beta, versions.All(), []string{
 			`- error RZ-CFG-002: duplicate key "apiVersion"`,
 		}},
-		{"an apiVersion that is no string", `{"apiVersion":1,"kind":"Route"}`, beta, preview(), []string{`- error RZ-CFG-007 apiVersion: apiVersion ""` + served}},
-		{"an empty kind", `{"apiVersion":"ruralz.io/v1alpha1","kind":""}`, beta, preview(), []string{"- error RZ-CFG-007 kind: kind is required"}},
-		{"no kind", `{"apiVersion":"ruralz.io/v1alpha1"}`, beta, preview(), []string{"- error RZ-CFG-007 kind: kind is required"}},
-		{"no apiVersion", `{"kind":"Route","metadata":{"name":"r"}}`, beta, preview(), []string{`- error RZ-CFG-007 Route/r apiVersion: apiVersion ""` + served}},
-		{"an unserved apiVersion", strings.Replace(route(""), "v1alpha1", "v9", 1), beta, preview(), []string{`- error RZ-CFG-007 Route/r apiVersion: apiVersion "ruralz/v9"` + served}},
-		{"an unserved target", route(""), "ruralz.io/v9", preview(), []string{`- error RZ-CFG-007 Route/r apiVersion: target apiVersion "ruralz/v9"` + served}},
-		{"a target of another group", route(""), "apps/v1", preview(), []string{`- error RZ-CFG-007 Route/r apiVersion: target apiVersion "apps/v1"` + served}},
-		{"a target the release does not serve", route(""), beta, released, []string{
+		{"an apiVersion that is no string", `{"apiVersion":1,"kind":"Route"}`, beta, versions.All(), []string{`- error RZ-CFG-007 apiVersion: apiVersion ""` + served}},
+		{"an empty kind", `{"apiVersion":"ruralz.io/v1alpha1","kind":""}`, beta, versions.All(), []string{"- error RZ-CFG-007 kind: kind is required"}},
+		{"no kind", `{"apiVersion":"ruralz.io/v1alpha1"}`, beta, versions.All(), []string{"- error RZ-CFG-007 kind: kind is required"}},
+		{"no apiVersion", `{"kind":"Route","metadata":{"name":"r"}}`, beta, versions.All(), []string{`- error RZ-CFG-007 Route/r apiVersion: apiVersion ""` + served}},
+		{"an unserved apiVersion", strings.Replace(route(""), "v1alpha1", "v9", 1), beta, versions.All(), []string{`- error RZ-CFG-007 Route/r apiVersion: apiVersion "ruralz/v9"` + served}},
+		{"an unserved target", route(""), "ruralz.io/v9", versions.All(), []string{`- error RZ-CFG-007 Route/r apiVersion: target apiVersion "ruralz/v9"` + served}},
+		{"a target of another group", route(""), "apps/v1", versions.All(), []string{`- error RZ-CFG-007 Route/r apiVersion: target apiVersion "apps/v1"` + served}},
+		{"a target the release does not serve", route(""), beta, older, []string{
 			`- error RZ-CFG-007 Route/r apiVersion: target apiVersion "ruralz/v1beta1" is not served by this release (served apiVersions: ruralz/v1alpha1)`,
 		}},
 		{"an error of the converter", route(`"upstream":"bad"`), beta, strict, []string{
@@ -180,7 +181,7 @@ func TestConvertObjectFindings(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := ConvertObject(ctx, []byte(liveObject), beta, preview()); !errors.Is(err, context.Canceled) {
+	if _, _, err := ConvertObject(ctx, []byte(liveObject), beta, versions.All()); !errors.Is(err, context.Canceled) {
 		t.Errorf("ConvertObject on a canceled context: %v", err)
 	}
 }

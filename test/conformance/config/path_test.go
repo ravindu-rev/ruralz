@@ -67,6 +67,13 @@ type run struct {
 	digest string
 }
 
+// environmentsFile returns the name of r's environments file in the findings
+// of ruralz, which runs in the directory that holds the Bundle.
+func (r run) environmentsFile() (string, error) {
+	name, err := filepath.Rel(filepath.Dir(r.bundle), r.environments)
+	return filepath.ToSlash(name), err
+}
+
 // outcome is what a runner reports for a run: its diagnostics in the text
 // and JSON forms of docs/architecture/02-configuration-model.md
 // "Diagnostics and source map", the findings of the steps that follow the
@@ -90,6 +97,10 @@ type outcome struct {
 	// unplaced ones without positions, in the order of unplaced: those of
 	// Kubernetes objects, which have no files.
 	recorded, unplaced bool
+	// undefined reports that Ruralz Control refused the definitions of the
+	// run. It has no Environment to build the Bundle for then, so the findings
+	// are those of the environments file alone.
+	undefined bool
 }
 
 // renders reports whether the run came to digest. One that Ruralz Control
@@ -98,14 +109,21 @@ func (o outcome) renders(digest string) bool {
 	return o.digest == digest || o.refused && o.digest == ""
 }
 
-// like returns o, what ruralz reports, in the form of other.
-func (o outcome) like(other outcome) (outcome, error) {
-	if !other.recorded && !other.unplaced {
+// like returns o, what ruralz reports for r, in the form of other.
+func (o outcome) like(r run, other outcome) (outcome, error) {
+	if !other.recorded && !other.unplaced && !other.undefined {
 		return o, nil
 	}
 	var ds diag.List
 	if err := json.Unmarshal(o.json, &ds); err != nil {
 		return o, err
+	}
+	if other.undefined {
+		file, err := r.environmentsFile()
+		if err != nil {
+			return o, err
+		}
+		ds = slices.DeleteFunc(ds, func(d diag.Diagnostic) bool { return d.File != file })
 	}
 	if other.unplaced {
 		ds = unchosen(ds)
@@ -214,7 +232,7 @@ func (s *suite) agree(t testing.TB, p runner, r run, want outcome) {
 			continue
 		}
 		if err == nil {
-			ref, err = ref.like(o)
+			ref, err = ref.like(one, o)
 		}
 		if err != nil {
 			t.Fatalf("%s%s: %v", nameOf(p), what, err)
@@ -231,20 +249,33 @@ func (s *suite) agree(t testing.TB, p runner, r run, want outcome) {
 }
 
 // agreeAll checks that every runner reports for r what ruralz does, and
-// returns that. A file-mode Node reads no environments file, so it joins
-// only a run without one.
+// returns that.
 func (s *suite) agreeAll(t testing.TB, r run) outcome {
 	t.Helper()
 	want, err := cliPath{s}.validate(t.Context(), r)
 	if err != nil {
 		t.Fatalf("ruralz: %v", err)
 	}
+	s.agreeWith(t, r, want)
+	return want
+}
+
+// agreeWith checks that every runner reports want for r. A file-mode Node
+// reads no environments file, so it joins only a run without one.
+func (s *suite) agreeWith(t testing.TB, r run, want outcome) {
+	t.Helper()
 	for _, p := range s.runners(t) {
 		if p.binary() != binaryNode || r.environments == "" {
 			s.agree(t, p, r, want)
 		}
 	}
-	return want
+}
+
+// agreePinned is agreeAll, and returns what the corpus pins of what ruralz
+// reports.
+func (s *suite) agreePinned(t testing.TB, r run) outcome {
+	t.Helper()
+	return s.pinned(t, s.reads(r), r, s.agreeAll(t, r))
 }
 
 // loaderSource returns the loader source of an OS path.
@@ -345,8 +376,7 @@ func (c cliPath) validate(ctx context.Context, r run) (outcome, error) {
 	if r.environments == "" {
 		return c.commands(ctx, r.bundle, nil, true)
 	}
-	dir := filepath.Dir(r.bundle)
-	envs, err := filepath.Rel(dir, r.environments)
+	envs, err := r.environmentsFile()
 	if err != nil {
 		return outcome{}, err
 	}
@@ -355,7 +385,7 @@ func (c cliPath) validate(ctx context.Context, r run) (outcome, error) {
 		flags = append(flags, "--env", r.env)
 	}
 	var o outcome
-	err = inDir(dir, func() error {
+	err = inDir(filepath.Dir(r.bundle), func() error {
 		var err error
 		o, err = c.commands(ctx, "."+string(filepath.Separator)+filepath.Base(r.bundle), flags, r.env != "")
 		return err

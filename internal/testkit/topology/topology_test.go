@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 // Tests for the Nodes part of the process harness
@@ -353,9 +354,7 @@ func TestAddNodesRefuses(t *testing.T) {
 		{"no Gateway", func(o *NodeOptions) { o.Bundle = []byte(upstream) }, "holds 0 Gateways"},
 		{"two Gateways", func(o *NodeOptions) { o.Bundle = []byte(gateway + "---\n" + gateway) }, "holds 2 Gateways"},
 		{"unparsable", func(o *NodeOptions) { o.Bundle = []byte("kind: [") }, "does not parse"},
-		{"unserved apiVersion", func(o *NodeOptions) {
-			o.Bundle = []byte(strings.Replace(gateway, "ruralz/v1alpha1", "ruralz/v9", 1))
-		}, "unserved apiVersion"},
+		{"unserved apiVersion", func(o *NodeOptions) { o.Bundle = []byte(versions.In("ruralz/v9", gateway)) }, "unserved apiVersion"},
 		{"secret without canary", func(o *NodeOptions) { o.Secrets[refCert] = []byte("-----BEGIN CERTIFICATE-----") }, "carries no canary"},
 		{"MAC key without canary", func(o *NodeOptions) { o.MACKey = bytes.Repeat([]byte("k"), 32) }, "MACKey carries no canary"},
 		{"secret variable without canary", func(o *NodeOptions) { o.Env = []string{"RURALZ_SECRET_TOKEN=plain"} }, "RURALZ_SECRET_TOKEN carries no canary"},

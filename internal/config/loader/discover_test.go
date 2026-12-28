@@ -12,6 +12,7 @@ import (
 	"testing/fstest"
 
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // TestLongNamesClipped covers the bound on authored text in diagnostics:
@@ -20,9 +21,9 @@ import (
 func TestLongNamesClipped(t *testing.T) {
 	long := strings.Repeat("k", 100)
 	m := mapFS(minimal())
-	m["a.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: " + long + "\nmetadata:\n  name: \"a\\tb\"\n")}
+	m["a.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: " + v1beta1.APIVersion + "\nkind: " + long + "\nmetadata:\n  name: \"a\\tb\"\n")}
 	got := texts(load(t, newLoader(t, Options{}), m).Diagnostics)
-	want := `a.yaml:2:7 error RZ-CFG-007 ` + strings.Repeat("k", 64) + `.../"a\tb" kind: kind "` + strings.Repeat("k", 64) + `..." is not served by apiVersion "ruralz/v1alpha1"`
+	want := `a.yaml:2:7 error RZ-CFG-007 ` + strings.Repeat("k", 64) + `.../"a\tb" kind: kind "` + strings.Repeat("k", 64) + `..." is not served by apiVersion "ruralz/v1beta1"`
 	if len(got) != 1 || got[0] != want {
 		t.Errorf("diagnostics %q\nwant %q", got, want)
 	}

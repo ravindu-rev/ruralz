@@ -27,6 +27,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -400,17 +401,15 @@ func TestRenderOverrides(t *testing.T) {
 // Store are rewritten as those of a Bundle in ruralz/v1alpha1 are, whose
 // Revision it has.
 func TestRenderVersions(t *testing.T) {
-	beta := func(kind, docs string) string {
-		return strings.ReplaceAll(docs, "apiVersion: "+v1alpha1.APIVersion+"\nkind: "+kind, "apiVersion: "+v1beta1.APIVersion+"\nkind: "+kind)
-	}
-	older := writeTestFile(t, t.TempDir(), "bundle.yaml", testBundle)
+	alpha := versions.In(v1alpha1.APIVersion, testBundle)
+	older := writeTestFile(t, t.TempDir(), "bundle.yaml", alpha)
 	dir := t.TempDir()
 	overrides := writeTestFile(t, dir, "overrides.yaml", "file:/etc/ruralz/tls/tls.crt: tls.crt\nfile:/etc/ruralz/tls/keys.json: keys.json\n")
 	writeTestFile(t, dir, "tls.crt", "cert-canary")
 	writeTestFile(t, dir, "keys.json", `{"pem":"key-canary"}`)
 	for _, src := range []string{
-		writeTestFile(t, dir, "gateway.yaml", beta("Gateway", testBundle)),
-		writeTestFile(t, dir, "bundle.yaml", beta("", testBundle)),
+		writeTestFile(t, dir, "gateway.yaml", strings.Replace(alpha, v1alpha1.APIVersion+"\nkind: Gateway\n", v1beta1.APIVersion+"\nkind: Gateway\n", 1)),
+		writeTestFile(t, dir, "bundle.yaml", versions.In(v1beta1.APIVersion, testBundle)),
 	} {
 		written, err := os.ReadFile(src) //nolint:gosec // G304: a file the test wrote.
 		if err != nil {

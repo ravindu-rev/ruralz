@@ -73,7 +73,7 @@ func TestJSONSubset(t *testing.T) {
 			}
 			digests := map[string]string{}
 			for _, b := range []string{yaml.Name, js.Name} {
-				o := s.agreeAll(t, run{bundle: filepath.Join(s.corpusPath(e.Name), b)})
+				o := s.agreePinned(t, run{bundle: filepath.Join(s.corpusPath(e.Name), b)})
 				if len(o.text) > 0 || o.digest == "" {
 					t.Fatalf("%s/ renders\n%s", b, o.text)
 				}
@@ -320,7 +320,7 @@ func TestCELCost(t *testing.T) {
 		if e == nil {
 			t.Fatalf("no %s entry", name)
 		}
-		if o := s.agreeAll(t, run{bundle: filepath.Join(s.corpusPath(e.Name), corpus.BundleDir)}); len(o.text) > 0 || o.digest == "" {
+		if o := s.agreePinned(t, run{bundle: filepath.Join(s.corpusPath(e.Name), corpus.BundleDir)}); len(o.text) > 0 || o.digest == "" {
 			t.Errorf("%s reports\n%s", e.Name, o.text)
 		}
 	}

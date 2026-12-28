@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -342,9 +343,13 @@ func TestResourceErrors(t *testing.T) {
 		t.Errorf("decode failure: %v %q", h, texts(ds))
 	}
 	// A spoke whose apiVersion has a schema but no converter.
+	alone, err := convert.NewRegistry(convert.Lifecycle{}, convert.V1alpha1())
+	if err != nil {
+		t.Fatal(err)
+	}
 	res = f.resource(t, "e.json", route(`{"match": {}}`))
 	res.APIVersion = "ruralz/v1beta1"
-	if _, ds := s.Resource(res, f.files); len(ds) != 1 || ds[0].Code != CodeUnserved {
+	if _, ds := stageWith(t, Options{Converters: alone}).Resource(res, f.files); len(ds) != 1 || ds[0].Code != CodeUnserved {
 		t.Errorf("no converter: %q", texts(ds))
 	}
 }
@@ -593,10 +598,10 @@ func (versionConverter) FromHub(_ string, doc *tree.Node, _ bool) (*tree.Node, d
 // replacement as the hint, while the resource is still accepted; a field
 // only a default wrote gives none, since the warnings read the tree as
 // authored; the warnings draw on the diagnostic budget like any other;
-// and the default registry's empty table gives none.
+// and a registry with an empty table gives none.
 func TestStageDeprecations(t *testing.T) {
 	reg, err := convert.NewRegistry(convert.Lifecycle{
-		APIVersions: map[string]convert.Notice{v1: {Removal: "0.9.0", Replacement: "ruralz/v1beta1"}},
+		APIVersions: map[string]convert.Notice{v1: {Removal: versions.Removal, Replacement: "ruralz/v1beta1"}},
 		Fields:      map[string]map[string]convert.Notice{v1: {"spec.upstreams[].weight": {Removal: "0.8.0"}}},
 	}, convert.V1alpha1())
 	if err != nil {
@@ -610,7 +615,7 @@ func TestStageDeprecations(t *testing.T) {
 		t.Fatalf("Resource rejected a resource with warnings only: %q", texts(ds))
 	}
 	want := []string{
-		"r.json:1:16 warning RZ-CFG-025 Route/r apiVersion: apiVersion ruralz/v1alpha1 is deprecated and is removed in 0.9.0 (use ruralz/v1beta1)",
+		"r.json:1:16 warning RZ-CFG-025 Route/r apiVersion: apiVersion ruralz/v1alpha1 is deprecated and is removed in " + versions.Removal + " (use ruralz/v1beta1)",
 		"r.json:1:139 warning RZ-CFG-025 Route/r spec.upstreams[name=a].weight: field spec.upstreams[].weight is deprecated and is removed in 0.8.0",
 	}
 	if got := texts(ds); !slices.Equal(got, want) {
@@ -625,10 +630,10 @@ func TestStageDeprecations(t *testing.T) {
 	if h, ds := capped.Resource(res, f.files); h == nil || len(ds) != 2 || ds.HasErrors() {
 		t.Errorf("capped Resource = %v, %q; want the resource and cap+1 warnings", h, texts(ds))
 	}
-	// The default registry has an empty table.
+	// The registry of newStage has an empty table.
 	res = f.resource(t, "r.json", route(`{"match": {}, "upstreams": [{"name": "a", "weight": 2}]}`))
 	if h, ds := newStage(t).Resource(res, f.files); h == nil || len(ds) != 0 {
-		t.Errorf("Resource with the default registry = %v, %q; want no warning", h, texts(ds))
+		t.Errorf("Resource with an empty table = %v, %q; want no warning", h, texts(ds))
 	}
 	// The walk of the table counts toward the worker's yield timer:
 	// one unit or more per position it visits.
@@ -647,7 +652,7 @@ func TestStageDeprecations(t *testing.T) {
 // every other one, as the Stage itself does.
 func TestAt(t *testing.T) {
 	s := spokeStage(t, convert.Lifecycle{
-		APIVersions: map[string]convert.Notice{v1: {Removal: "0.9.0", Replacement: vSpoke}},
+		APIVersions: map[string]convert.Notice{v1: {Removal: versions.Removal, Replacement: vSpoke}},
 		Fields:      map[string]map[string]convert.Notice{v1: {"spec.timeout": {Removal: "0.8.0"}}},
 	})
 	if s.At(nil) != s {
@@ -655,7 +660,7 @@ func TestAt(t *testing.T) {
 	}
 	f := newFixture()
 	const (
-		version = "r.json:1:16 warning RZ-CFG-025 Route/r apiVersion: apiVersion ruralz/v1alpha1 is deprecated and is removed in 0.9.0 (use " + vSpoke + ")"
+		version = "r.json:1:16 warning RZ-CFG-025 Route/r apiVersion: apiVersion ruralz/v1alpha1 is deprecated and is removed in " + versions.Removal + " (use " + vSpoke + ")"
 		field   = "r.json:1:112 warning RZ-CFG-025 Route/r spec.timeout: field spec.timeout is deprecated and is removed in 0.8.0"
 	)
 	for _, tc := range []struct {
@@ -673,7 +678,7 @@ func TestAt(t *testing.T) {
 			t.Errorf("%s: accepted %t with\n%s\nwant it with\n%s", tc.name, h != nil, strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
 		}
 	}
-	if h, ds := s.At(map[string]int{v1: 0}).Resource(f.resource(t, "s.json", strings.Replace(route(`{}`), v1, vSpoke, 1)), f.files); h != nil || ds.FirstErrorCode() != CodeUnserved {
+	if h, ds := s.At(map[string]int{v1: 0}).Resource(f.resource(t, "s.json", versions.In(vSpoke, route(`{}`))), f.files); h != nil || ds.FirstErrorCode() != CodeUnserved {
 		t.Errorf("a resource in an apiVersion the levels leave out = %v, %q, want RZ-CFG-007", h, texts(ds))
 	}
 }
@@ -687,7 +692,7 @@ func TestAt(t *testing.T) {
 // field, while the same resource as authored content gets both.
 func TestCanonicalNoDeprecations(t *testing.T) {
 	reg, err := convert.NewRegistry(convert.Lifecycle{
-		APIVersions: map[string]convert.Notice{v1: {Removal: "0.9.0"}},
+		APIVersions: map[string]convert.Notice{v1: {Removal: versions.Removal}},
 		Fields:      map[string]map[string]convert.Notice{v1: {"spec.upstreams[].weight": {Removal: "0.8.0"}}},
 	}, convert.V1alpha1())
 	if err != nil {
