@@ -48,7 +48,7 @@ type PlaceID string
 const (
 	PlaceRouteMatchWhen         PlaceID = "Route.spec.match.when"
 	PlaceRedirectLocation       PlaceID = "Route.spec.redirect.locationExpression"
-	PlaceOperationVariables     PlaceID = "Route.spec.graphql.operation.variables{}" // validation only until M3
+	PlaceOperationVariables     PlaceID = "Route.spec.graphql.operation.variables{}"
 	PlacePolicyWhen             PlaceID = "Policy.spec.when"
 	PlaceStepPathExpression     PlaceID = "Route.spec.composition.steps[].pathExpression"
 	PlaceStepWhen               PlaceID = "Route.spec.composition.steps[].when" //nolint:gosec // G101: a CEL place name, not a credential.
@@ -839,7 +839,12 @@ type AttemptError struct{ Kind string }
 
 // Upstream is the upstream variable: the Upstream name and the selected
 // Endpoint address host:port.
-type Upstream struct{ Name, Endpoint string }
+type Upstream struct {
+	Name, Endpoint string
+	// Composed is set beside the response of a composition, whose last leg the
+	// two others describe: the response is no one Upstream's. CEL does not read it.
+	Composed bool
+}
 
 // Step is one completed composition step.
 type Step struct {

@@ -27,6 +27,18 @@
 // reading it does. Limits.Check compares the Size with the limits of a
 // validation.graphql Policy or their defaults.
 //
+// # Admission
+//
+// A client's operation passes the checks of its Route as an Admission. Admit
+// finds the document, by its hash where the client sent that alone, and reads
+// the operation. Each validation.graphql Policy that applies then calls Check
+// with its Rules, which are its Limits, whether clients register documents and
+// which documents it trusts, and Settle ends the checks: it holds an operation
+// without a Policy to the defaults and registers its document. What a later
+// Policy makes of the request is read by Reread, which checks another
+// operation as the client's was checked. A request that the Node kept, and
+// sends again by itself, comes back through Readmit.
+//
 // # Memory
 //
 // Whoever reads a request gives the Memory that it comes out of, the buffer budget
@@ -59,7 +71,8 @@
 // # Concurrency
 //
 // Package functions are safe for concurrent use. A Request belongs to one
-// goroutine until its Operation is made, and a Budget to the one that works
-// on its request; an Operation, a Fixed, a Trusted and Limits are read by any
-// number of goroutines and never change. A Cache is safe for concurrent use.
+// goroutine until its Operation is made, and an Admission and a Budget to the
+// one that works on its request; an Operation, a Fixed, a Trusted and Rules are
+// read by any number of goroutines and never change. A Cache is safe for
+// concurrent use.
 package graphql

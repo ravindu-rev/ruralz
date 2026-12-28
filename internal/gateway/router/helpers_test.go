@@ -105,11 +105,17 @@ func (f *fixture) match(tb testing.TB, rq req) got {
 	if res.Route >= 0 {
 		g.route = f.names[res.Route]
 	}
-	g.code, _ = errcode.CodeOf(res.Err)
+	g.code = errCode(res.Err)
 	if res.Err != nil && res.Route != -1 {
 		tb.Errorf("%s %s%s: Route = %d with error %v, want -1", method, rq.host, rq.path, res.Route, res.Err)
 	}
 	return g
+}
+
+// errCode returns the RZ code of err, "" for none.
+func errCode(err error) string {
+	code, _ := errcode.CodeOf(err)
+	return code
 }
 
 // expect checks that rq reaches route with params (nil for none) and no

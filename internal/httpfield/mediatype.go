@@ -10,7 +10,45 @@ import "strings"
 // section 8.3.1): two tokens and a slash, then parameters, each OWS ";" OWS
 // and optionally a token name, "=" and a token or a closed quoted-string. ok is
 // false for anything else, a list of media types among it.
-func MediaType(v string) (essence string, ok bool) {
+func MediaType(v string) (essence string, ok bool) { return mediaType(v, nil) }
+
+// MediaTypeParams calls f for each parameter of v, a Content-Type value that is
+// one well-formed media type (MediaType), in their order: its name as it was
+// written and its value without quotes and escapes. It calls f for no value
+// that is none, and reports whether v is one.
+func MediaTypeParams(v string, f func(name, value string)) bool {
+	if _, ok := mediaType(v, nil); !ok {
+		return false
+	}
+	_, _ = mediaType(v, f)
+	return true
+}
+
+// NamesOtherCharset reports whether v, a Content-Type value, names a charset
+// other than UTF-8 for its body, whichever of its readers is asked. JSON is
+// UTF-8 (RFC 8259 section 8.1), and a reader that goes by a charset finds
+// another text than the one that was checked: UTF-7 writes a quote as "+ACI-",
+// which is five characters of a string in UTF-8.
+//
+// Every charset parameter counts, since a reader may take any of them. One in
+// the extended or the continued form of RFC 2231, "charset*", "charset*0" or
+// "charset*0*", counts as another charset whatever its value: only readers that
+// know these forms see it, so no client writes them for JSON. A v that is no
+// well-formed media type (MediaType) names none.
+func NamesOtherCharset(v string) bool {
+	other := false
+	MediaTypeParams(v, func(name, value string) {
+		name, _, extended := strings.Cut(name, "*")
+		if strings.EqualFold(name, "charset") && (extended || !strings.EqualFold(value, "utf-8") && !strings.EqualFold(value, "utf8")) {
+			other = true
+		}
+	})
+	return other
+}
+
+// mediaType is MediaType, and calls f, unless it is nil, for each parameter up
+// to the place where v stops being a media type.
+func mediaType(v string, f func(name, value string)) (essence string, ok bool) {
 	v = TrimOWS(v)
 	n := essenceLen(v)
 	if n == 0 {
@@ -33,8 +71,10 @@ func MediaType(v string) (essence string, ok bool) {
 		if n = tokenLen(rest); n == 0 || n == len(rest) || rest[n] != '=' {
 			return "", false
 		}
+		name := rest[:n]
 		rest = rest[n+1:]
-		if rest != "" && rest[0] == '"' {
+		quoted := rest != "" && rest[0] == '"'
+		if quoted {
 			n = quotedLen(rest)
 		} else {
 			n = tokenLen(rest)
@@ -42,8 +82,31 @@ func MediaType(v string) (essence string, ok bool) {
 		if n == 0 {
 			return "", false
 		}
+		if f != nil {
+			value := rest[:n]
+			if quoted {
+				value = unquote(value)
+			}
+			f(name, value)
+		}
 		rest = rest[n:]
 	}
+}
+
+// unquote returns what the RFC 9110 quoted-string s stands for.
+func unquote(s string) string {
+	s = s[1 : len(s)-1]
+	if strings.IndexByte(s, '\\') < 0 {
+		return s
+	}
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+		}
+		out = append(out, s[i])
+	}
+	return string(out)
 }
 
 // NamesMediaType reports whether lines, the Content-Type field lines of a

@@ -206,6 +206,8 @@ const (
 	bAltSvc = "alt-svc"
 	// bJSON answers with a JSON object that names the transport as origin.
 	bJSON = "json"
+	// bGraphQL answers as a GraphQL service (graphQLService).
+	bGraphQL = "graphql"
 	// bSession begins a WebSocket session, whose server the test plays, where
 	// it expects one (origin.expectSessions).
 	bSession = "session"
@@ -782,6 +784,10 @@ func (o *origin) handler(u upstream) http.Handler {
 		attempt := o.record(id, s)
 		if behavior == bEvents {
 			o.events(w, r, id)
+			return
+		}
+		if behavior == bGraphQL {
+			graphQLService(w, r, body)
 			return
 		}
 		// The handshake of a connection that sessions share has the path of none.

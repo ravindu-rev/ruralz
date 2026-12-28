@@ -138,6 +138,54 @@ func TestLegRequestBodyPerAttempt(t *testing.T) {
 	}
 }
 
+// TestLegOwnRequest checks the request that a leg sends in the Node's own words
+// (filter.Leg.Body), as a fixed GraphQL operation: its Policies read its method
+// and its body, also through CEL, and never the client's, a rewrite holds for the
+// attempt, and the next attempt begins with the same words.
+func TestLegOwnRequest(t *testing.T) {
+	f := newFixture(t)
+	x := f.gatedRequest(t, `{"client":1}`, jsonHeader())
+	defer f.pool.Put(x)
+	ctx := context.Background()
+	l := x.Leg("orders", "")
+	defer l.Release()
+	m := l.Exchange().Message
+	own := []byte(`{"query":"{me{id}}"}`)
+	for attempt := 1; attempt <= 2; attempt++ {
+		out := outRequest(t, x, "")
+		out.Method = http.MethodPut
+		l.SetLeg(&filter.Leg{Upstream: "orders", Attempt: attempt, Request: out, Body: own})
+		l.Enter(legPolicy(), phase.OnUpstreamRequest, nil)
+		if b, err := m().Body(ctx); err != nil || string(b) != string(own) {
+			t.Fatalf("attempt %d Body() = %q, %v, want the Node's", attempt, b, err)
+		}
+		if v, err := m().Decoded(ctx); err != nil || !reflect.DeepEqual(nativeOf(t, v), map[string]any{"query": "{me{id}}"}) {
+			t.Errorf("attempt %d Decoded() = %v, %v", attempt, nativeOf(t, v), err)
+		}
+		r := l.Exchange().Vars().Request
+		if got := nativeOf(t, r.Body); !reflect.DeepEqual(got, map[string]any{"query": "{me{id}}"}) || r.Method != http.MethodPut {
+			t.Errorf("attempt %d request = %s %v, want what the leg sends", attempt, r.Method, got)
+		}
+		if err := m().SetBody(ctx, []byte(`{"b":2}`)); err != nil {
+			t.Fatalf("SetBody() = %v", err)
+		}
+		if b, _ := m().Body(ctx); string(b) != `{"b":2}` || readAll(t, out.Body) != `{"b":2}` {
+			t.Errorf("attempt %d sends %q after a rewrite", attempt, b)
+		}
+	}
+	if cv := x.Exchange().Vars().Request; cv.Method != http.MethodPost {
+		t.Errorf("the client's request.method is %q after the leg", cv.Method)
+	}
+	if got := x.Exchange().Method(); got != http.MethodPost || l.Exchange().Method() != got {
+		t.Errorf("Method() = %q, on the leg %q, want the client's on both", got, l.Exchange().Method())
+	}
+	l.SetLeg(&filter.Leg{Upstream: "orders", Attempt: 3, Request: outRequest(t, x, ""), Body: []byte{}})
+	l.Enter(legPolicy(), phase.OnUpstreamRequest, nil)
+	if b, err := m().Body(ctx); err != nil || len(b) != 0 {
+		t.Errorf("Body() of an empty request = %q, %v, want none and never the client's", b, err)
+	}
+}
+
 // decodedReserved returns what the client's decoded body reserved beyond
 // the gate (whole increments).
 func decodedReserved(x *Request) int64 { return x.acct.Reserved() }

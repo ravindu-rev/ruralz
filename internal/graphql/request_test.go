@@ -195,6 +195,15 @@ func TestDecodeQueryRefusals(t *testing.T) {
 	}
 }
 
+// typed returns the header section of a message with one Content-Type, or without
+// one for an empty contentType.
+func typed(contentType string) http.Header {
+	if contentType == "" {
+		return http.Header{}
+	}
+	return http.Header{"Content-Type": {contentType}}
+}
+
 // TestRead checks which HTTP requests carry a GraphQL request, and that one
 // names its parts in one place only.
 func TestRead(t *testing.T) {
@@ -215,6 +224,18 @@ func TestRead(t *testing.T) {
 		{"a POST of a form", http.MethodPost, "application/x-www-form-urlencoded", "", "query={a}", "JSON media type", true},
 		{"a POST of application/graphql", http.MethodPost, "application/graphql", "", "{a}", "JSON media type", true},
 		{"a POST without a media type", http.MethodPost, "", "", body, "JSON media type", true},
+		{"a POST of UTF-8 in quotes", http.MethodPost, `application/json;Charset="UTF-8"`, "", body, "{a}", false},
+		{"a POST of UTF-8 without its hyphen", http.MethodPost, "application/json; charset=utf8; v=1", "", body, "{a}", false},
+		{"a POST of UTF-7", http.MethodPost, "application/json; charset=utf-7", "", body, "another charset", true},
+		{"a POST of UTF-7, written with escapes", http.MethodPost, `application/json; CHARSET="\u\t\f-7"`, "", body, "another charset", true},
+		{"a POST of two charsets", http.MethodPost, "application/json; charset=utf-8; charset=utf-16", "", body, "another charset", true},
+		{"a POST of an extended charset", http.MethodPost, "application/json; charset*=UTF-8''utf-7", "", body, "another charset", true},
+		{"a POST of an extended charset in capitals", http.MethodPost, "application/json; CHARSET*=UTF-8''utf-8", "", body, "another charset", true},
+		{"a POST of a continued charset", http.MethodPost, "application/json; charset*0=utf-7", "", body, "another charset", true},
+		{"a POST of a continued charset in capitals", http.MethodPost, "application/json; Charset*0=utf-8", "", body, "another charset", true},
+		{"a POST of an extended charset in pieces", http.MethodPost, "application/json; charset*0*=UTF-8''ut; charset*1=f-7", "", body, "another charset", true},
+		{"a POST of UTF-8 and an extended charset", http.MethodPost, "application/json; charset=utf-8; charset*=UTF-8''utf-16", "", body, "another charset", true},
+		{"a POST of two media types", http.MethodPost, "application/json, text/plain", "", body, "JSON media type", true},
 		{"a POST with a document in its query string", http.MethodPost, "application/json", "query={b}", body, "query string", true},
 		{"a POST with an operationName there, spelled otherwise", http.MethodPost, "application/json", "operation%4eame=B", body, "query string", true},
 		{"a POST with a query string that does not decode", http.MethodPost, "application/json", "x=%", body, "not valid", true},
@@ -224,7 +245,7 @@ func TestRead(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			r, err := Read(tt.method, tt.contentType, tt.rawQuery, []byte(tt.body), nil)
+			r, err := Read(tt.method, typed(tt.contentType), tt.rawQuery, []byte(tt.body), nil)
 			switch {
 			case tt.refused && err == nil:
 				t.Fatalf("Read = %+v, want a refusal", r)
@@ -296,7 +317,7 @@ func TestReadOneWay(t *testing.T) {
 				if method == http.MethodPost {
 					query, body, want = tt.query, `{"query":"{a}"}`, tt.post
 				}
-				r, err := Read(method, "application/json", query, []byte(body), nil)
+				r, err := Read(method, typed("application/json"), query, []byte(body), nil)
 				switch {
 				case want != "" && err == nil:
 					t.Errorf("Read of the %s with %q = %+v, want a refusal", method, query, r)
@@ -312,8 +333,94 @@ func TestReadOneWay(t *testing.T) {
 	}
 	// The case the semicolon rule is for on a GET alone: with it the document
 	// would go on to the next ampersand for one reader and stop for another.
-	_, err := Read(http.MethodGet, "", "query={a};operationName=B", nil, nil)
+	_, err := Read(http.MethodGet, nil, "query={a};operationName=B", nil, nil)
 	wantRefusal(t, err, CodeRefused, semicolon)
+}
+
+// TestCheckPost checks what the header section of a POST may say of its body: one
+// media type on one line, where another reader could take another line, and no
+// content coding, under which the body would be another text than the one read.
+func TestCheckPost(t *testing.T) {
+	t.Parallel()
+	const json = "application/json"
+	for _, tt := range []struct {
+		name        string
+		contentType []string
+		coding      []string
+		refused     string // a text of the refusal, empty for a header section that passes
+	}{
+		{"no media type", nil, nil, "JSON media type"},
+		{"one media type", []string{json + "; charset=utf-8"}, nil, ""},
+		{"one media type twice", []string{json, json}, nil, "JSON media type"},
+		{"two media types", []string{"text/plain", json}, nil, "JSON media type"},
+		{"no coding by name", []string{json}, []string{"identity"}, ""},
+		{"a coding", []string{json}, []string{"gzip"}, "content coding"},
+		{"a coding after identity", []string{json}, []string{"identity", "x-snappy"}, "content coding"},
+		{"an empty coding", []string{json}, []string{""}, ""},
+	} {
+		h := http.Header{"Content-Type": tt.contentType, "Content-Encoding": tt.coding}
+		err := CheckPost(h, "")
+		switch {
+		case tt.refused == "" && err != nil:
+			t.Errorf("%s: CheckPost: %v", tt.name, err)
+		case tt.refused != "" && err == nil:
+			t.Errorf("%s: CheckPost passes it", tt.name)
+		case tt.refused != "":
+			wantRefusal(t, err, CodeRefused, tt.refused)
+		}
+	}
+}
+
+// TestAddedQuery checks what goes on of a query string beside the GraphQL
+// request: what Policies wrote, whatever the client sent, and nothing that only
+// the client did.
+func TestAddedQuery(t *testing.T) {
+	t.Parallel()
+	const read = "query={a}&documentId=7&tenant=1"
+	tests := []struct {
+		name    string
+		read    string
+		now     string
+		written string
+		want    string
+		refusal string // a text of the refusal's message
+	}{
+		{"the client's own", read, read, "", "", ""},
+		{"a parameter set to the value that the client sent", read, read, "tenant=1", "tenant=1", ""},
+		{"a parameter set to another value", read, "query={a}&documentId=7&tenant=2", "tenant=2", "tenant=2", ""},
+		{"a parameter added beside the client's", read, read + "&tenant=2", "tenant=2", "tenant=2", ""},
+		{"a parameter that the client did not send", read, read + "&key=s%20p%26q&k+2=%7e", "key=s%20p%26q&k+2=%7e", "key=s%20p%26q&k+2=%7e", ""},
+		{"a parameter removed", read, "query={a}&documentId=7", "", "", ""},
+		{"the whole query string", read, "query={a}&documentId=7&x&&y=2", "query={a}&documentId=7&x&&y=2", "documentId=7&x&y=2", ""},
+		{"the whole query string in another order and spelling", "query={a}&variables={}", "variables=%7B%7D&x=1&%71uery=%7Ba%7D", "variables=%7B%7D&x=1&%71uery=%7Ba%7D", "x=1", ""},
+		{"a POST", "tenant=1&documentId=7", "tenant=1&documentId=7&key=2", "tenant=1&key=2", "tenant=1&key=2", ""},
+
+		{"another document", read, "query={b}&documentId=7&tenant=1", "query={b}", "", "not the one that was read"},
+		{"another part", read, read + "&operationName=B", "operationName=B", "", "not the one that was read"},
+		{"a part removed", "query={a}&extensions={}", "query={a}", "", "", "not the one that was read"},
+		{"a part of a POST", "tenant=1", "tenant=1&variables={}", "variables={}", "", "not the one that was read"},
+		{"a part twice", read, read + "&query={a}", "query={a}", "", "twice"},
+		{"a part in another spelling", read, read + "&Query={b}", "Query={b}", "", "another spelling"},
+		{"a part in another spelling that is not in the query string", read, read, "query[]={b}", "", "another spelling"},
+		{"a semicolon", read, read + "&x=1;query={b}", "x=1;query={b}", "", "semicolon"},
+		{"a broken escape", read, read + "&x=%", "x=%", "", "not valid"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := AddedQuery(tt.now, tt.read, tt.written)
+			if tt.refusal != "" {
+				if err == nil {
+					t.Fatalf("AddedQuery = %q, want a refusal", got)
+				}
+				wantRefusal(t, err, CodeRefused, tt.refusal)
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Errorf("AddedQuery = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
 }
 
 // TestOtherReadersAgree reads query strings of every spelling the way servers
@@ -367,7 +474,7 @@ func TestOtherReadersAgree(t *testing.T) {
 				for _, separator := range []string{"&", ";", "%26", "%3B"} {
 					hidden := fmt.Sprintf(spelling, name) + "={b}"
 					get, post := "query={a}"+separator+hidden, "x=1"+separator+hidden
-					r, err := Read(http.MethodGet, "", get, nil, nil)
+					r, err := Read(http.MethodGet, nil, get, nil, nil)
 					if err == nil {
 						passed++
 					}
@@ -381,7 +488,7 @@ func TestOtherReadersAgree(t *testing.T) {
 								t.Errorf("a GET with %q says %v, and a reader with %s finds %v", get, want, other.name, got)
 							}
 						}
-						if _, err := Read(http.MethodPost, "application/json", post, []byte(`{"query":"{a}"}`), nil); err == nil {
+						if _, err := Read(http.MethodPost, typed("application/json"), post, []byte(`{"query":"{a}"}`), nil); err == nil {
 							if got := read(other.split, other.key, post); len(got) != 0 {
 								t.Errorf("a POST with %q passes, and a reader with %s finds %v", post, other.name, got)
 							}

@@ -219,6 +219,8 @@ Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accep
 
 A response over HTTP/2 or HTTP/3 whose client does not take it holds up to 256 KiB more than m_unit and m_u say, and an HTTP/2 connection to an Upstream up to 64 KiB more than m_up for the frames that it reads (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)). M_flood grows by 5,000 MiB where every unit is such a response, and by 1,250 MiB more where each has a connection of its own (hypothesis).
 
+A Node whose Routes serve GraphQL, Planned (M3: gRPC and GraphQL), adds up to 32 MiB to M_fix for the documents that its clients register, and with a supergraph as much again for its plans (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)).
+
 A QUIC connection, Planned (M3: HTTP/3), is 16 connections of this model: it takes 16 slots of C_max, and its worst case before a handler runs is 16 × m_c (hypothesis). M_flood leaves out what quic-go takes for a connection beside that ([Bounded resources](../architecture/03-data-plane.md#bounded-resources), OQ-data-plane-20). For planned traffic M_node holds: the 16 × m_tls it charges per QUIC connection, 1.5 MiB, leaves room for it (hypothesis).
 
 ### Kernel memory

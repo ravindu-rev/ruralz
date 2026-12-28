@@ -29,8 +29,9 @@ func operationType(w string) OperationType {
 // the order the document has them.
 type Document struct {
 	// Source is the text the document was read from, into which every Offset
-	// points.
+	// points, and Tokens how many tokens it has, comments and commas aside.
 	Source     string
+	Tokens     int
 	Operations []Operation
 	Fragments  []Fragment
 }

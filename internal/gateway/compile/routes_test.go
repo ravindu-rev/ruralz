@@ -40,6 +40,30 @@ func entryNames(es []hub.Entry) []string {
 	return out
 }
 
+// TestRouteCaptures covers the captures that a Route has for a request which comes to
+// it without a match, as one that the Response Cache saved: those of its path
+// template, and none on a Route without one.
+func TestRouteCaptures(t *testing.T) {
+	h := newHarness(t)
+	s := h.mustCompile(h.validate(
+		gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""), routeDoc("plain", "/plain", "orders", ""),
+		doc("Route", "items", "  match:\n    path:\n      template: \"/items/{id}\"\n  upstreams:\n    - name: orders\n"),
+	), nil).Snapshot
+	if rt := routeOf(t, s, "plain"); rt.Captures != nil {
+		t.Error("a Route without a template has captures")
+	}
+	of := routeOf(t, s, "items").Captures
+	if of == nil {
+		t.Fatal("a Route with a template has no captures")
+	}
+	if got, ok := of("/items/a%2Fb"); !ok || !slices.Equal(got, []expr.Param{{Name: "id", Value: "a/b", Raw: "a%2Fb"}}) {
+		t.Errorf("the captures of /items/a%%2Fb are %v, %t", got, ok)
+	}
+	if got, ok := of("/plain"); ok {
+		t.Errorf("/plain has the captures %v", got)
+	}
+}
+
 // TestChains covers each Route's compiled chain: its client Policies once
 // each in request order (class, scope, position), Index their position,
 // the auth Policies counted; per-Phase arrays in the effective chain's

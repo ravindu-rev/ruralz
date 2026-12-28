@@ -42,9 +42,10 @@ func phasesGuest() []byte {
 // attempt and 200 to the retry, and OTLP trace export to sink. A Node that
 // serves WebSocket sessions gets a second Route, /sessions/, to a websocket
 // Upstream with the same Policies, but for the two that read a body, which
-// validation refuses there. The Route timeouts and the connectTimeouts run on
-// the Node clock, which the test moves while the request runs, so they are set
-// well beyond it.
+// validation refuses there, and one that serves GraphQL a Route /operations/ to
+// a graphql Upstream with all of them. The Route timeouts and the connectTimeouts
+// run on the Node clock, which the test moves while the request runs, so they are
+// set well beyond it.
 func phasesBundle(o *origin, sink *otlpsink.Sink, apiKey, image string) []byte {
 	b := fmt.Appendf(nil, `apiVersion: ruralz/v1alpha1
 kind: Gateway
@@ -184,6 +185,41 @@ spec:
   upstreams:
     - name: phases
 `, sink.URL(), apiKeyHash(apiKey), image, originConnectTimeout, o.addr(upH1))
+	if node.Serves(graphQLRoutes()) {
+		b = fmt.Appendf(b, `---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: operations
+spec:
+  protocol: graphql
+  connectTimeout: %s
+  endpoints:
+    - address: "%s"
+  retries:
+    attempts: 1
+  policies:
+    - name: ph-up-headers
+    - name: ph-up-body
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: operations
+spec:
+  match:
+    path: {prefix: /operations/}
+  timeout: 120s
+  policies:
+    - name: ph-auth
+    - name: ph-quota
+    - name: ph-route-headers
+    - name: ph-body
+    - name: ph-route
+  upstreams:
+    - name: operations
+`, originConnectTimeout, o.addr(upH1))
+	}
 	if !node.Serves(webSockets()) {
 		return b
 	}
@@ -255,13 +291,13 @@ type phaseColumn struct {
 	in, out int
 }
 
-// phaseRequest returns the exchange of a request to the behavior given, whose
-// response is whole once it is read.
-func phaseRequest(behavior string) func(t *testing.T, g *gateway, apiKey string) (id, trace string) {
+// phaseRequest returns the exchange of a GET of target, whose response is whole
+// once it is read.
+func phaseRequest(target string) func(t *testing.T, g *gateway, apiKey string) (id, trace string) {
 	return func(t *testing.T, g *gateway, apiKey string) (id, trace string) {
 		t.Helper()
 		id, trace = g.origin.newCase(), newTraceID(t)
-		wantOK(t, g.do(t, h1, request{Target: "/phases/" + behavior, Header: withCase(id,
+		wantOK(t, g.do(t, h1, request{Target: target, Header: withCase(id,
 			[2]string{"X-Api-Key", apiKey}, [2]string{"Traceparent", "00-" + trace + "-00f067aa0ba902b7-01"})}))
 		return id, trace
 	}
@@ -281,7 +317,7 @@ func phaseSession(t *testing.T, g *gateway, apiKey string) (id, trace string) {
 	return s.id, s.trace
 }
 
-// TestPhaseMapping checks the HTTP, WebSocket and SSE columns of
+// TestPhaseMapping checks the HTTP, GraphQL query, WebSocket and SSE columns of
 // docs/architecture/07-multi-protocol.md "Filter Chain applicability per
 // protocol", each read from the Phase and order of the ruralz.filter spans of
 // one sampled request whose first attempt is retried: onRequestHeaders,
@@ -313,9 +349,10 @@ func TestPhaseMapping(t *testing.T) {
 	}
 	g := &gateway{top: top, node: nodes[0], origin: o, tls: top.ClientTLS()}
 	for _, c := range []phaseColumn{
-		{name: "HTTP", exchange: phaseRequest(bFlaky)},
+		{name: "HTTP", exchange: phaseRequest("/phases/" + bFlaky)},
+		{name: "GraphQL query", needs: graphQLRoutes(), exchange: phaseRequest("/operations/" + bFlaky + "?query={me}")},
 		{name: "WebSocket", needs: webSockets(), exchange: phaseSession, noBody: true, in: 2, out: 3},
-		{name: "SSE", needs: eventStreams(), exchange: phaseRequest(bFlakyEvents), out: 2},
+		{name: "SSE", needs: eventStreams(), exchange: phaseRequest("/phases/" + bFlakyEvents), out: 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			node.NeedServed(t, c.needs)

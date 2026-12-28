@@ -5,7 +5,9 @@ package graphql
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
@@ -51,6 +53,9 @@ func (f Finding) Text() string {
 type Trusted struct {
 	documents []trustedDocument
 	index     map[string]int
+	// operations returns the digests of the canonical texts of all operations in
+	// the documents. The first call works them out.
+	operations func() map[[sha256.Size]byte]struct{}
 }
 
 // trustedDocument is one entry of the map.
@@ -126,7 +131,41 @@ func ParseTrusted(data []byte) (*Trusted, []Finding) {
 	if fs != nil {
 		return nil, fs
 	}
+	t.operations = sync.OnceValue(func() map[[sha256.Size]byte]struct{} { return operationsOf(t.documents) })
 	return t, nil
+}
+
+// operationsOf returns the digests of the canonical texts of the operations of
+// ds. A document that is no GraphQL, and an operation that is wrong, run nowhere
+// and are left out.
+func operationsOf(ds []trustedDocument) map[[sha256.Size]byte]struct{} {
+	all := make(map[[sha256.Size]byte]struct{}, len(ds))
+	for _, d := range ds {
+		doc, err := syntax.ParseExecutable(d.text, MaxTokens)
+		if err != nil {
+			continue
+		}
+		z := newSizer(doc)
+		for i := range doc.Operations {
+			if o, err := newOperation(z, &doc.Operations[i]); err == nil {
+				all[sha256.Sum256([]byte(o.text))] = struct{}{}
+			}
+		}
+	}
+	return all
+}
+
+// has reports whether t has the document whose Hash is hash.
+func (t *Trusted) has(hash string) bool {
+	_, ok := t.index[hash]
+	return ok
+}
+
+// runs reports whether a document of t has the operation whose canonical text
+// (Operation.Text) is text, whichever way the document writes it.
+func (t *Trusted) runs(text string) bool {
+	_, ok := t.operations()[sha256.Sum256([]byte(text))]
+	return ok
 }
 
 // Document returns the trusted document whose Hash is hash, and whether

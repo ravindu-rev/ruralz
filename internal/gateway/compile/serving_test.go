@@ -93,18 +93,21 @@ func TestTimeoutsOf(t *testing.T) {
 }
 
 // TestServingOfNothing covers the Routes that forward nothing: one without
-// upstreams or a composition, which an ai.mcp Policy answers, and one of a
-// protocol the release has no case for.
+// upstreams or a composition, which an ai.mcp Policy answers, one with a
+// supergraph and one of a protocol the release has no case for.
 func TestServingOfNothing(t *testing.T) {
 	b := &build{}
-	for _, p := range []v1alpha1.UpstreamProtocol{v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolKafka} {
+	for _, p := range []v1alpha1.UpstreamProtocol{
+		v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolGraphQL, v1alpha1.UpstreamProtocolKafka,
+	} {
 		if sv, r := b.servingOf(&v1alpha1.Route{}, nil, p); sv != (serving{}) || r != nil {
 			t.Errorf("servingOf an empty %s Route = %+v, %v, want nothing", p, sv, r)
 		}
 	}
 }
 
-// previewHarness is a harness that serves the milestone in progress.
+// previewHarness is a harness that serves the milestone in progress, with the
+// hooks that read pinned content.
 func previewHarness(t *testing.T) *harness {
 	t.Helper()
 	tc, err := sharedToolchain()
@@ -113,7 +116,7 @@ func previewHarness(t *testing.T) *harness {
 	}
 	p, err := pipeline.New(pipeline.Options{
 		Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: tc.cel, Workers: 1,
-		Schemas: tc.pipe.Schemas(), Registry: registry.NewFor(milestone.Preview()),
+		Schemas: tc.pipe.Schemas(), Registry: registry.NewFor(milestone.Preview()), Pinned: checks.Pinned(),
 	})
 	if err != nil {
 		t.Fatal(err)

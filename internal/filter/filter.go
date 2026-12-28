@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -93,6 +94,10 @@ type Received struct {
 	// request (Exchange.Internal). The credentials it carries are for the
 	// Policies of its Route alone, so its Upstream answers without them.
 	Internal bool
+	// Uncached marks a request that the protocol of its Route keeps out of the
+	// Response Cache, for its lookups as for its stores. It is set on a Route with
+	// a cache Policy only.
+	Uncached bool
 	// Authorized reports that the request carried Authorization, whatever a
 	// Policy has made of the field since. A shared cache may keep the answer
 	// to such a request only under public, s-maxage or must-revalidate (RFC
@@ -341,8 +346,16 @@ type Message interface {
 	Decoded(ctx context.Context) (expr.Value, error)
 	// RawQuery returns the raw query of a request message; "" otherwise.
 	RawQuery() string
-	// SetRawQuery replaces the raw query of a request message.
+	// SetRawQuery replaces the raw query of a request message whole. Every
+	// parameter of q is then one that a Policy wrote (EditQuery), those that q
+	// keeps of the client's too.
 	SetRawQuery(q string)
+	// EditQuery changes single parameters of a request message's raw query, by
+	// edits in their order, and leaves the others as they are. The message of
+	// the client request keeps what Policies write apart from what the client
+	// sent, equal or not: a protocol may send on the one and not the other
+	// (docs/architecture/07-multi-protocol.md "Reading a document").
+	EditQuery(edits ...httpfield.QueryEdit)
 	// Path returns the path a request message is forwarded with: the one
 	// normalized path, or the one a transform.request set[] entry with
 	// target path rewrote it to; "" for a response.
@@ -414,6 +427,10 @@ type Leg struct {
 	Endpoint string
 	// Request is the outgoing request, mutable in onUpstreamRequest.
 	Request *http.Request
+	// Body is the body of a Request that the Node has worded itself, and nil for
+	// one that sends the client's. It is what the Message of the attempt begins
+	// with in onUpstreamRequest.
+	Body []byte
 	// Response is set after response headers arrived; nil for an attempt
 	// that got none.
 	Response *http.Response
@@ -917,7 +934,10 @@ type Component interface {
 // Policies, breaker, bulkhead, retries) outside any client request, for
 // Response Cache revalidation. The implementation (internal/gateway/replay)
 // pins the currently published snapshot for the whole call and resolves
-// route and upstream by name in it; either being gone is ErrNotAvailable.
+// route and upstream by name in it; either being gone is ErrNotAvailable. An
+// empty upstream asks for the Route's whole composition. The URL of req has the
+// path that the leg sends, and as its Fragment, decoded, the path that the client
+// asked for where the two differ, which request.pathParams are read from.
 // The caller closes the response body.
 type Replayer interface {
 	Replay(ctx context.Context, route, upstream string, req *http.Request) (*http.Response, error)

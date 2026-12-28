@@ -244,6 +244,11 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 		}
 		a.readsRequest = ok && jr.ReadsRequestJSON() || b.reads(*a.res.ResourceID(), here, readsRequestBody)
 		a.readsEstimate = b.reads(*a.res.ResourceID(), here, readsEstimate)
+		if a.pol.Spec.Type == v1alpha1.PolicyTypeValidationGraphQL {
+			// It reads the operation that the Decoder of the Route has read, and
+			// on a Route with a fixed operation there is none.
+			a.gatesBody = a.readsRequest
+		}
 	}
 }
 

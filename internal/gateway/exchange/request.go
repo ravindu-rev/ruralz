@@ -6,6 +6,7 @@ package exchange
 import (
 	"context"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -96,6 +98,9 @@ type Request struct {
 
 	route  *snapshot.Route
 	budget statestore.RequestBudget
+	// uncached is what the Decoder of the Route says of the request
+	// (filter.Received.Uncached).
+	uncached bool
 
 	// The CEL activation and the views it points at.
 	vars    expr.Vars
@@ -105,6 +110,9 @@ type Request struct {
 	respV   expr.Response
 	up      expr.Upstream
 	params  []expr.Param
+	// written has the parameters of req's raw query that Policies wrote
+	// (snapshot.Outbound.Written); editor is storage for editing that query.
+	written, editor httpfield.Query
 
 	match snapshot.MatchRequest
 	out   snapshot.Outbound
@@ -128,9 +136,11 @@ type Request struct {
 	// the responses that they made.
 	replies body.Account
 
-	// The request body, whether PrepareBody or GateBody gated it, and its
-	// decoded view.
+	// The request body, its beginning when that was read before the Route was
+	// known (ReadPrefix), whether PrepareBody or GateBody gated it for the
+	// Policies, and its decoded view.
 	reqBody body.Request
+	prefix  *body.Prefix
 	gated   bool
 	bodyDec sharedDecoded
 	// forms are those of a call's messages. fixed is set for a request that is
@@ -221,7 +231,7 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 
 	x.acct.Bind(x.pool.budget, body.Gate, s.Stripe)
 	x.replies.Bind(x.pool.budget, body.Gate, s.Stripe)
-	x.out = snapshot.Outbound{X: (*view)(x), Body: &x.reqBody, Stripe: s.Stripe, Excluder: &x.timer}
+	x.out = snapshot.Outbound{X: (*view)(x), Body: &x.reqBody, Written: &x.written, Stripe: s.Stripe, Excluder: &x.timer}
 }
 
 // tlsVersion returns the negotiated TLS version, 0 on cleartext.
@@ -244,11 +254,12 @@ func (x *Request) ParamBuf() []expr.Param { return x.params[:0] }
 
 // SetRoute fixes the matched Route rt and its template captures (the
 // MatchResult's Params): CEL route and request.pathParams, the Route's
-// metric handles, the State Store budget of its largest stateStoreTimeout
-// and whether its legs ask for a response the Node can read
-// (Outbound.Readable). A nil rt leaves the request unmatched.
+// metric handles, the State Store budget of its largest stateStoreTimeout,
+// whether its legs ask for a response the Node can read (Outbound.Readable)
+// and whether the Response Cache is for the request (snapshot.Cacheable). A nil
+// rt leaves the request unmatched.
 func (x *Request) SetRoute(rt *snapshot.Route, params []expr.Param) {
-	x.route = rt
+	x.route, x.uncached = rt, false
 	x.req.PathParams = params
 	if cap(params) > cap(x.params) {
 		x.params = params[:0]
@@ -258,12 +269,53 @@ func (x *Request) SetRoute(rt *snapshot.Route, params []expr.Param) {
 	if rt != nil {
 		x.vars.Route, x.out.Readable = rt.View, rt.Body.Readable
 		maxWait = rt.StateStoreMax
+		if d, ok := rt.Decoder.(snapshot.Cacheable); ok && rt.Body.ResponseTee {
+			x.uncached = !d.Cacheable(x.hreq)
+		}
 	}
 	x.budget = statestore.NewRequestBudget(maxWait, x.stripe)
 }
 
 // Route returns the matched Route, nil when none.
 func (x *Request) Route() *snapshot.Route { return x.route }
+
+// ReadPrefix reads the beginning of the request body, at most size bytes, for a
+// Router that needs it to fix the Route (body.ReadPrefix), and returns it; body.Code
+// maps its errors with body.SideRequest. It is called once at most, before
+// SetRoute. PrepareBody and ClientBody then begin with it, so the client's body
+// is read once.
+func (x *Request) ReadPrefix(ctx context.Context, size int64) (*body.Prefix, error) {
+	p, err := body.ReadPrefix(ctx, x.hreq.Body, size, x.hreq.ContentLength, x.limits.MaxRequestBodyBytes, x.pool.budget, x.stripe)
+	if err != nil {
+		return nil, err
+	}
+	x.prefix = p
+	return p, nil
+}
+
+// ClientBody returns the request body as the client sends it, from its first
+// byte, for a protocol whose server reads the request's framing itself
+// (snapshot.Call). It reads nothing before that.
+func (x *Request) ClientBody() io.ReadCloser {
+	switch {
+	case x.prefix != nil:
+		return x.prefix
+	case x.hreq.Body == nil:
+		return http.NoBody
+	default:
+		return x.hreq.Body
+	}
+}
+
+// BodyRead returns how many bytes of the request body were read from the client:
+// by PrepareBody or a leg, or by ReadPrefix where nobody read more.
+func (x *Request) BodyRead() int64 {
+	n := x.reqBody.BytesRead()
+	if x.prefix != nil {
+		n = max(n, x.prefix.Len())
+	}
+	return n
+}
 
 // CodeRequestJSON refuses a request body that claims to be JSON and is not
 // strict JSON, on a Route that reads it (BodyNeeds.StrictJSON): 400.
@@ -277,19 +329,25 @@ const CodeRequestJSON = "RZ-RT-028"
 // read; body.Code maps the errors with body.SideRequest. On a Route that
 // needs strict JSON (BodyNeeds.StrictJSON) a gated body that claims to be
 // JSON and is not fails with CodeRequestJSON, and no Policy reads it.
+//
+// A body whose beginning ReadPrefix read is read whole on every Route, for the
+// caller to hold it to what the beginning said (body.Request.Gated of
+// RequestBody). The Policies of a Route that does not gate it see no more of it
+// than of a streamed one.
 func (x *Request) PrepareBody(ctx context.Context) error {
 	gate := x.route != nil && x.route.Body.RequestGate
-	var (
-		rd       = x.hreq.Body
-		declared = x.hreq.ContentLength
-	)
 	x.invalidateRequestView()
 	x.gated = false
-	if err := x.reqBody.Prepare(ctx, rd, declared, gate, x.limits.MaxRequestBodyBytes, x.pool.budget, x.stripe); err != nil {
+	if err := x.reqBody.Prepare(ctx, x.ClientBody(), x.hreq.ContentLength, x.ReadsWhole(), x.limits.MaxRequestBodyBytes, x.pool.budget, x.stripe); err != nil {
 		return err
 	}
 	x.gated = gate
 	return x.strictJSON()
+}
+
+// ReadsWhole reports whether PrepareBody reads the whole body.
+func (x *Request) ReadsWhole() bool {
+	return x.prefix != nil || x.route != nil && x.route.Body.RequestGate
 }
 
 // strictJSON holds the gated request body to what its media type says, where
@@ -360,10 +418,10 @@ func (x *Request) letGo(response bool) {
 // Outbound.Body.
 func (x *Request) RequestBody() *body.Request { return &x.reqBody }
 
-// Outbound returns the Forwarder's input with X, Body, Stripe, Readable and
-// Excluder (the request's gateway-added timer, which the Upstream layer marks
-// with its I/O) set; the handler sets Trace, Deadline and Hooks. It is x's
-// memory, valid until Put.
+// Outbound returns the Forwarder's input with X, Body, Written, Stripe, Readable
+// and Excluder (the request's gateway-added timer, which the Upstream layer
+// marks with its I/O) set; the handler sets Trace, Deadline and Hooks. It is
+// x's memory, valid until Put.
 func (x *Request) Outbound() *snapshot.Outbound { return &x.out }
 
 // Timer returns the request's gateway-added time measurement, reset at
@@ -382,17 +440,18 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 
 // received returns the client request as it arrived (filter.Received):
 // the Host it named, its raw query before any Policy rewrote it, its
-// declared body length, whether the Node made it for a Filter, whether it carried
+// declared body length, whether the Node made it for a Filter, whether the
+// protocol of its Route keeps it out of the Response Cache, whether it carried
 // Authorization, and whether a Policy of its Route reads the body of the client
-// response (BodyNeeds.ResponseGate).
+// response (BodyNeeds.ResponseGate and DocumentGate).
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
 		return filter.Received{}
 	}
 	out := filter.Received{
-		Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made, Authorized: x.authorized,
-		Whole: x.route != nil && x.route.Body.ResponseGate,
+		Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made, Uncached: x.uncached, Authorized: x.authorized,
+		Whole: x.route != nil && (x.route.Body.ResponseGate || x.route.Body.DocumentGate),
 	}
 	if r.URL != nil {
 		out.RawQuery = r.URL.RawQuery
@@ -596,6 +655,10 @@ func (x *Request) routeMetrics() *emit.RouteMetrics {
 // what was reserved for it; endLegs has ended its legs.
 func (x *Request) reset() {
 	x.reqBody.Reset()
+	if x.prefix != nil {
+		x.prefix.Release()
+		x.prefix = nil
+	}
 	x.respBody.Reset()
 	for _, t := range x.tees {
 		t.Release()
@@ -629,10 +692,11 @@ func (x *Request) reset() {
 	x.traceID, x.idHex = [16]byte{}, [32]byte{}
 	x.start, x.listener, x.path = time.Time{}, "", ""
 	x.hdr, x.src, x.tls, x.stripe, x.limits, x.hreq = nil, filter.Source{}, nil, 0, snapshot.Limits{}, nil
-	x.internal, x.made = nil, false
+	x.internal, x.made, x.uncached = nil, false, false
 	x.route, x.budget = nil, statestore.RequestBudget{}
 	x.vars, x.req, x.srcView, x.auth = expr.Vars{}, expr.Request{}, expr.Source{}, expr.Auth{}
 	x.respV, x.up = expr.Response{}, expr.Upstream{}
+	x.written.Reset("")
 	x.match, x.out = snapshot.MatchRequest{}, snapshot.Outbound{}
 	x.cur, x.ph, x.span, x.ident = nil, 0, nil, nil
 	x.gated, x.proto, x.chunk = false, nil, nil

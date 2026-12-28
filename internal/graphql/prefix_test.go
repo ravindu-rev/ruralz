@@ -6,10 +6,12 @@ package graphql
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // both are the Needs of Routes that compare the type and the name.
@@ -114,6 +116,64 @@ func TestSelectBody(t *testing.T) {
 	}
 }
 
+// TestCheckWhole checks the requests that go on as they came: what follows the
+// beginning of a body never makes it another request than SelectBody saw, and what
+// SelectQuery did not look at is looked at here. What that takes is reserved, and
+// given back.
+func TestCheckWhole(t *testing.T) {
+	t.Parallel()
+	seen := `{"operationName":"Seen","query":"query Seen{a}query Other{b}","variables":{"x":"` + strings.Repeat("x", PrefixBytes) + `"}`
+	body := func(s string) func(m Memory) error {
+		return func(m Memory) error { return CheckBody([]byte(s), m) }
+	}
+	query := func(s string) func(m Memory) error { return func(m Memory) error { return CheckQuery(s, m) } }
+	tests := []struct {
+		name  string
+		check func(m Memory) error
+		code  string // empty for a request that passes
+		text  string
+	}{
+		{"a POST", body(seen + `}`), "", ""},
+		{"a GET", query("query={a}&tenant=1"), "", ""},
+		{"a hash alone", body(`{` + hashOf("{a}") + `}`), "", ""},
+		{"a hash alone in a GET", query("extensions=" + url.QueryEscape(`{"persistedQuery":{"version":1,"sha256Hash":"`+Hash("{a}")+`"}}`)), "", ""},
+		{"a second operationName", body(seen + `,"operationName":"Other"}`), CodeNotJSON, "duplicate"},
+		{"a second operationName in other letters", body(seen + `,"operationname":"Other"}`), CodeRefused, "in other letters"},
+		{"a second object", body(seen + `}{}`), CodeNotJSON, "strict JSON"},
+		{"a document that is not GraphQL to its end", body(`{"query":"query Seen{a} ?"}`), CodeRefused, "starts no token"},
+		{"a document that is not GraphQL to its end in a GET", query("query=query Seen{a} ?"), CodeRefused, "starts no token"},
+		{"a document with the hash of another", body(`{"query":"query Seen{a}",` + hashOf("{b}") + `}`), CodeRefused, "names by its hash"},
+		{"nothing to run", body(`{}`), CodeRefused, "neither a document nor the hash"},
+		{"nothing to run in a GET", query("tenant=1"), CodeRefused, "neither a document nor the hash"},
+		{"an operationName that the document does not have", body(`{"operationName":"Other","query":"query Seen{a}"}`), CodeRefused, "operationName"},
+		{"a mutation in a GET", query("query=mutation{a}"), CodeRefused, "runs no mutation"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			l := &allocs.Ledger{Refusal: errNoRoom}
+			err := tt.check(l)
+			if l.Calls == 0 && tt.code == "" || l.Reserved != 0 {
+				t.Errorf("%d bytes stay reserved after %d reservations", l.Reserved, l.Calls)
+			}
+			for after := 1; after < l.Calls; after++ {
+				m := &allocs.Ledger{After: after, Refusal: errNoRoom}
+				if err := tt.check(m); err != errNoRoom || m.Reserved != 0 { //nolint:errorlint // the error of the memory itself, not one that wraps it
+					t.Fatalf("with room for %d of %d reservations: %v, %d reserved", after, l.Calls, err, m.Reserved)
+				}
+			}
+			switch {
+			case tt.code == "" && err != nil:
+				t.Errorf("the check fails: %v", err)
+			case tt.code != "" && err == nil:
+				t.Errorf("the check passes the request, want %s", tt.code)
+			case tt.code != "":
+				wantRefusal(t, err, tt.code, tt.text)
+			}
+		})
+	}
+}
+
 // TestSelectBodyWithoutTheStore checks that a store that fails is a hash it
 // does not know: the client sends the document.
 func TestSelectBodyWithoutTheStore(t *testing.T) {
@@ -177,14 +237,11 @@ func fullSelector(ctx context.Context, body []byte, docs Store) (Selector, error
 	if err != nil {
 		return Selector{}, err
 	}
-	if err := (PersistedQueries{Automatic: true, Store: docs}).Resolve(ctx, r); err != nil {
-		return Selector{}, err
-	}
-	o, err := r.Operation()
+	a, err := Admit(ctx, r, docs)
 	if err != nil {
 		return Selector{}, err
 	}
-	return Selector{Type: o.Type(), Name: o.Name()}, nil
+	return Selector{Type: a.Operation().Type(), Name: a.Operation().Name()}, nil
 }
 
 // checkPrefix fails the test when the answer for the first n bytes of body

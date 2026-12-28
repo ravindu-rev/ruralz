@@ -23,6 +23,43 @@ type Query struct {
 	segs []string
 }
 
+// maxKeptSegments is the most segments whose storage a Query keeps for its next
+// content (4 KiB), so a pooled one does not hold on to what one long query took.
+const maxKeptSegments = 256
+
+// QueryEdit is one change of a query string, made by [SetParam], [AddParam] or
+// [RemoveParam]. [Query.Edit] applies it, to as many queries as there are.
+type QueryEdit struct {
+	op   queryOp
+	name string
+	// pair is the "name=value" that the edit writes, percent-encoded.
+	pair string
+}
+
+// queryOp is what a QueryEdit does.
+type queryOp uint8
+
+const (
+	queryRemove queryOp = iota
+	querySet
+	queryAdd
+)
+
+// SetParam returns the edit that gives name the one value, as [Query.Set] does.
+func SetParam(name, value string) QueryEdit {
+	return QueryEdit{op: querySet, name: name, pair: encodePair(name, value)}
+}
+
+// AddParam returns the edit that appends "name=value", written as [Query.Set]
+// writes a pair, beside what name has already.
+func AddParam(name, value string) QueryEdit {
+	return QueryEdit{op: queryAdd, name: name, pair: encodePair(name, value)}
+}
+
+// RemoveParam returns the edit that removes every pair of name, as [Query.Del]
+// does.
+func RemoveParam(name string) QueryEdit { return QueryEdit{op: queryRemove, name: name} }
+
 // ParseQuery splits raw into its segments. It never fails and allocates
 // one slice; the segments share raw's bytes.
 func ParseQuery(raw string) Query {
@@ -32,10 +69,13 @@ func ParseQuery(raw string) Query {
 }
 
 // Reset replaces q's content with the segments of raw, reusing q's
-// storage.
+// storage unless it is large.
 func (q *Query) Reset(raw string) {
 	clear(q.segs)
 	q.segs = q.segs[:0]
+	if cap(q.segs) > maxKeptSegments {
+		q.segs = nil
+	}
 	if raw == "" {
 		return
 	}
@@ -67,6 +107,25 @@ func (q *Query) Get(name string) (string, bool) {
 	return "", false
 }
 
+// Edit applies edits to q in their order, and reports whether one of them
+// changed the query string.
+func (q *Query) Edit(edits ...QueryEdit) bool {
+	changed := false
+	for _, e := range edits {
+		done := false
+		switch e.op {
+		case querySet:
+			done = q.set(e.name, e.pair)
+		case queryAdd:
+			q.segs, done = append(q.segs, e.pair), true
+		default:
+			done = q.del(e.name)
+		}
+		changed = changed || done
+	}
+	return changed
+}
+
 // Set gives name the value: the first pair whose key equals name is
 // replaced, in its place, by one pair "name=value", and later pairs with
 // that key are dropped; without such a pair, "name=value" is appended.
@@ -75,24 +134,29 @@ func (q *Query) Get(name string) (string, bool) {
 // %XX with uppercase hex digits, a space %20, so the pair decodes back to
 // name and value whatever their bytes. Other segments are untouched
 // (docs/architecture/03-data-plane.md "Transform Policies").
-func (q *Query) Set(name, value string) {
+func (q *Query) Set(name, value string) { q.set(name, encodePair(name, value)) }
+
+// set is Set with the pair it writes, and reports whether q changed.
+func (q *Query) set(name, pair string) (changed bool) {
 	out := q.segs[:0]
 	found := false
 	for _, s := range q.segs {
 		if key, _, _ := strings.Cut(s, "="); s != "" && keyEquals(key, name) {
 			if found {
+				changed = true
 				continue
 			}
-			found = true
-			s = encodePair(name, value)
+			found, changed = true, s != pair
+			s = pair
 		}
 		out = append(out, s)
 	}
 	clear(q.segs[len(out):])
 	if !found {
-		out = append(out, encodePair(name, value))
+		out, changed = append(out, pair), true
 	}
 	q.segs = out
+	return changed
 }
 
 // encodePair returns "name=value" with both percent-encoded per RFC 3986
@@ -156,16 +220,21 @@ func isUnreserved(c byte) bool {
 
 // Del removes every pair whose key equals name. Other segments are
 // untouched.
-func (q *Query) Del(name string) {
+func (q *Query) Del(name string) { q.del(name) }
+
+// del is Del, and reports whether q changed.
+func (q *Query) del(name string) (changed bool) {
 	out := q.segs[:0]
 	for _, s := range q.segs {
 		if key, _, _ := strings.Cut(s, "="); s != "" && keyEquals(key, name) {
+			changed = true
 			continue
 		}
 		out = append(out, s)
 	}
 	clear(q.segs[len(out):])
 	q.segs = out
+	return changed
 }
 
 // AppendRaw appends the query string, segments joined with "&", to dst.

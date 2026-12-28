@@ -192,6 +192,7 @@ func (p *parser) document(src string, maxTokens int) (*Document, error) {
 	if err := p.distinct(len(d.Fragments), func(i int) (string, int) { return d.Fragments[i].Name, d.Fragments[i].Offset }, "two fragments have one name"); err != nil {
 		return nil, err
 	}
+	d.Tokens = p.lex.seen
 	return d, nil
 }
 

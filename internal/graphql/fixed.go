@@ -143,38 +143,25 @@ func (f *Fixed) undeclared() int {
 	return -1
 }
 
-// AppendRequest appends the body of the POST that runs the operation with
-// the variables vs, each a tree value of the jsonval package by its name.
-// They are written in the order of their names, so equal variables give equal
-// requests. Its error is an *Error for a value that JSON does not hold, such
-// as an infinity.
-func (f *Fixed) AppendRequest(dst []byte, vs map[string]any) ([]byte, error) {
-	dst = append(dst, f.head...)
-	dst = append(dst, `,"variables":`...)
-	dst, err := AppendVariables(dst, vs)
-	if err != nil {
-		return nil, err
+// WriteRequest writes the body of the POST that runs the operation to t. variables
+// writes the JSON object of its variables there, so that nobody holds their text
+// twice. Without it the operation runs with the defaults of its document.
+func (f *Fixed) WriteRequest(t *jsonval.Buffer, variables func(t *jsonval.Buffer)) {
+	t.Append(f.head)
+	t.AppendText(`,"variables":`)
+	if variables == nil {
+		t.AppendText("{}")
+	} else {
+		variables(t)
 	}
-	return append(dst, '}'), nil
-}
-
-// AppendVariables appends the JSON object of the variables vs as
-// AppendRequest writes it.
-func AppendVariables(dst []byte, vs map[string]any) ([]byte, error) {
-	if vs == nil {
-		return append(dst, `{}`...), nil
-	}
-	dst, err := jsonval.Append(dst, vs)
-	if err != nil {
-		return nil, &Error{Code: CodeResult, Message: "a variable of the fixed operation has a value that JSON does not hold", Cause: err}
-	}
-	return dst, nil
+	t.AppendByte('}')
 }
 
 // Result is what a fixed operation answers its client with.
 type Result struct {
-	// Value is the JSON text of the answer: a part of the result's bytes, null, or
-	// for a target with a "*" a text of its own.
+	// Value is the JSON text of the answer: a part of the result's bytes, null,
+	// or, for a target with a "*", a list of its own that is no longer than they
+	// are.
 	Value []byte
 	// Held is what stays reserved for a text of its own, until whoever has the
 	// Value lets go of it.

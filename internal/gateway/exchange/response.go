@@ -54,7 +54,7 @@ func (x *Request) SetResponse(u *snapshot.UpstreamResponse) {
 	if u == nil {
 		return
 	}
-	x.up = expr.Upstream{Name: u.Upstream, Endpoint: u.Endpoint}
+	x.up = expr.Upstream{Name: u.Upstream, Endpoint: u.Endpoint, Composed: u.Composed}
 	x.vars.Upstream = nil
 	if u.Upstream != "" {
 		x.vars.Upstream = &x.up

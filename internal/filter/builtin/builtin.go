@@ -62,6 +62,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/ratelimit"
 	"github.com/ravindu-rev/ruralz/internal/filter/transform/request"
 	"github.com/ravindu-rev/ruralz/internal/filter/transform/response"
+	"github.com/ravindu-rev/ruralz/internal/filter/validation/graphql"
 	"github.com/ravindu-rev/ruralz/internal/filter/validation/jsonschema"
 	"github.com/ravindu-rev/ruralz/internal/identity"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
@@ -230,6 +231,7 @@ func New(o Options) (*filter.Registry, error) {
 		v1alpha1.PolicyTypeRateLimit:            ratelimit.Factory{Table: limits},
 		v1alpha1.PolicyTypeQuota:                quota.Factory{Cache: denials},
 		v1alpha1.PolicyTypeValidationJSONSchema: jsonschema.Factory{},
+		v1alpha1.PolicyTypeValidationGraphQL:    graphql.Factory{},
 		v1alpha1.PolicyTypeCORS:                 cors.Factory{},
 		v1alpha1.PolicyTypeCache:                cacheFactory,
 		v1alpha1.PolicyTypeHeaders:              header.Factory{},

@@ -43,7 +43,7 @@ type Needs struct {
 // back when SelectBody returns; a nil m reserves nothing.
 //
 // An answer for the beginning of a body is the answer for each body that
-// begins so and is not refused whole.
+// begins so and is not refused whole, which CheckBody says.
 func SelectBody(ctx context.Context, prefix []byte, complete bool, needs Needs, docs Documents, m Memory) (Selector, error) {
 	v, err := view(prefix, complete, m)
 	if err != nil {
@@ -61,6 +61,45 @@ func SelectQuery(ctx context.Context, rawQuery string, needs Needs, docs Documen
 	}
 	v := bodyView{request: *r}
 	return v.selector(ctx, needs, docs)
+}
+
+// CheckBody refuses the body of a POST that, read whole, is no GraphQL request
+// that runs. What passes runs the operation that SelectBody saw, for a service
+// that reads it in any way, so it is for a request that goes on as it came to a
+// service that Ruralz does not read requests for. Its error is an *Error. A
+// document that the request names by its hash alone is for that service to find.
+// It takes memory as SelectBody does.
+func CheckBody(body []byte, m Memory) error {
+	r, err := DecodeBody(body, m)
+	if err != nil {
+		return err
+	}
+	defer r.Free()
+	return r.runs()
+}
+
+// CheckQuery refuses the query string of a GET as CheckBody does the body of a
+// POST. What passes runs the operation that SelectQuery saw.
+func CheckQuery(rawQuery string, m Memory) error {
+	r, err := DecodeQuery(rawQuery, m)
+	if err != nil {
+		return err
+	}
+	defer r.Free()
+	return r.runs()
+}
+
+// runs refuses a request without one operation that runs, but for one that says
+// the hash of its document alone.
+func (r *Request) runs() error {
+	switch {
+	case r.Hash != "" && r.Query == "":
+		return nil
+	case r.Hash != "" && Hash(r.Query) != r.Hash:
+		return refuse(messageOtherHash)
+	}
+	_, err := r.Operation()
+	return err
 }
 
 // selector returns the Selector of the request that v shows, and gives back what v

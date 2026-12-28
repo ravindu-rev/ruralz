@@ -14,10 +14,11 @@
 //
 // The request goroutine takes a Request from a Pool and follows "Anatomy
 // of a request": Begin with the request and what the handler knows before
-// routing; MatchRequest and ParamBuf for the Router; SetRoute; PrepareBody
+// routing; MatchRequest and ParamBuf for the Router; ReadPrefix for a Router
+// that asks for what the body begins with; SetRoute; PrepareBody
 // after onRequestHeaders, which reads the request gate (BodyNeeds.RequestGate)
 // before onRequestBody, or GateBody with the one message of a protocol whose
-// server read the request's framing itself; SetProtocol with the decoded
+// server read the request's framing itself from ClientBody; SetProtocol with the decoded
 // request of the Route's protocol, which Filters read from
 // filter.Exchange.Protocol; Outbound for the Forwarder, whose Excluder is the
 // request's gateway-added timer (Timer), so the Upstream layer excludes its
@@ -72,7 +73,10 @@
 // Bodies follow docs/architecture/02-configuration-model.md "Body buffering
 // and limits". The request body is the request's body.Request: gated by
 // PrepareBody or GateBody and readable in onRequestBody, onRoute and, as the input of
-// every attempt, in onUpstreamRequest. The client response is gated within
+// every attempt, in onUpstreamRequest. One whose beginning ReadPrefix read before
+// the Route was known is read whole on every Route, from that beginning on, and
+// the Policies of a Route that does not gate it get filter.ErrNotAvailable as for
+// a body that streams. The client response is gated within
 // limits.maxResponseBodyBytes in onResponse, and a leg response in
 // onUpstreamResponseBody within the leg's filter.Leg.MaxBodyBytes (a
 // composition step's maxBodyBytes; 0 means limits.maxResponseBodyBytes),

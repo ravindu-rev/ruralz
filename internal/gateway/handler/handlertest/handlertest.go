@@ -184,11 +184,15 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 	bound := map[string][]router.Route{}
 	for i := range s.Routes {
 		r := &s.Routes[i]
+		captures, err := router.Captures(r.Match)
+		if err != nil {
+			t.Fatalf("handlertest: the path template of Route %s: %v", r.Name, err)
+		}
 		rt := &snapshot.Route{
 			Index: int32(i), Name: r.Name, View: &expr.Route{Name: r.Name}, Listeners: r.Listeners,
 			Protocol: r.Protocol, Timeout: r.Timeout, StreamTimeout: r.StreamTimeout,
 			Forward: r.Forward, Decoder: r.Decoder, Upgrade: r.Upgrade, Calls: r.Calls, Redirect: r.Redirect, Mirrors: r.Mirrors,
-			Internal: r.Internal, Body: r.Body, Metrics: r.Metrics,
+			Internal: r.Internal, Body: r.Body, Metrics: r.Metrics, Captures: captures,
 		}
 		if rt.Protocol == "" {
 			rt.Protocol = v1alpha1.UpstreamProtocolHTTP

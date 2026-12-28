@@ -49,6 +49,20 @@
 // from the pre-routing limiter, which aborts without writing past 2,000 at
 // once, and still get an access record and a /tap event.
 //
+// Where a Route with match.graphql comes next, the Router asks for the GraphQL
+// operation of the request (docs/architecture/07-multi-protocol.md "Route
+// selection by operation"), and only then is the request read before its Route
+// is known: a GET from its query string, and a POST that names JSON from the
+// first 64 KiB of its body (exchange.Request.ReadPrefix), which the client has
+// PrefixWindow to send, else 408 RZ-RT-031. A spent buffer budget is 503
+// RZ-RT-004, a declared length over limits.maxRequestBodyBytes 413 RZ-RT-003,
+// and a request that GraphQL refuses, or whose operation does not show, is
+// answered in the shape of a GraphQL result; all of them are pre-routing
+// responses. Any other request, an upgrade included, carries no operation and
+// goes to the first Route without match.graphql. The body of a request whose
+// Route was chosen by its operation is read whole after onRequestHeaders and held
+// to what its beginning said, unless the Route's Decoder reads GraphQL itself.
+//
 // # The matched Route
 //
 // The Route timeout starts at the request start: on the handler's clock it

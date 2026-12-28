@@ -84,7 +84,15 @@
 // to anything but a pass are named with the reason
 // (docs/engineering/03-testing-and-quality-strategy.md "Autobahn cases").
 //
-// Phase mapping: the HTTP, SSE, WebSocket and gRPC columns of
+// GraphQL operations: docs/architecture/07-multi-protocol.md "GraphQL" for Routes to
+// one graphql Upstream: the request that a service gets of what a client sent, on
+// every client protocol and to every transport, the requests that are refused, the
+// choice among Routes by the operation, fixed operations, trusted documents, and the
+// documents that clients leave on the Node, at once and more than it keeps. The
+// service of the origin reads a request with the standard library alone, so its
+// result says what somebody else understands.
+//
+// Phase mapping: the HTTP, SSE, WebSocket, gRPC and GraphQL query columns of
 // docs/architecture/07-multi-protocol.md "Filter Chain applicability per
 // protocol", read from the ruralz.filter spans an OTLP sink receives and the
 // access record onLog writes.

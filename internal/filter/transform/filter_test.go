@@ -88,8 +88,9 @@ func TestHeaderValueInvalid(t *testing.T) {
 // TestQueryEdits covers query entries: names compare after decoding, set
 // replaces every occurrence with one parameter at the first one's place
 // or appends it, remove drops every occurrence, written names and values
-// are percent-encoded per RFC 3986, untouched parameters keep their bytes,
-// and the query is written only when it changed.
+// are percent-encoded per RFC 3986, and untouched parameters keep their
+// bytes. The message gets all of them in one call and so knows what the Policy
+// wrote, a value that the client sent too included.
 func TestQueryEdits(t *testing.T) {
 	cfg := &v1alpha1.TransformRequestConfig{
 		Set: []v1alpha1.TransformRequestSet{
@@ -103,14 +104,26 @@ func TestQueryEdits(t *testing.T) {
 	// a%2Bb decodes to the name a+b; a+b decodes to "a b", another name.
 	x, m := onRequest(t, nil, "", "a=1&b=2&a=3&a%2Bb=4&a+b=5&c%2Ed=6&keep=%7e&e=7")
 	wantNext(t, "Handle", f.Handle(context.Background(), phase.OnRequestBody, x))
-	if want := "a=x%20y&b=2&a%2Bb=z&a+b=5&keep=%7e&e=7&new=%C3%A9%26%3D"; m.Query != want || m.setQueries != 1 {
-		t.Errorf("query = %q after %d writes, want %q once", m.Query, m.setQueries, want)
+	if want := "a=x%20y&b=2&a%2Bb=z&a+b=5&keep=%7e&e=7&new=%C3%A9%26%3D"; m.Query != want || m.editQueries != 1 {
+		t.Errorf("query = %q after %d edits, want %q after one", m.Query, m.editQueries, want)
 	}
-	unchanged := build(t, &v1alpha1.TransformRequestConfig{Remove: []v1alpha1.TransformRequestRemove{reqRemove("query", "zzz")}}, phase.ScopeRoute)
-	x, m = onRequest(t, nil, "", "a=1;b&c")
-	wantNext(t, "unchanged", unchanged.Handle(context.Background(), phase.OnRequestBody, x))
-	if m.Query != "a=1;b&c" || m.setQueries != 0 {
-		t.Errorf("query = %q after %d writes, want it untouched", m.Query, m.setQueries)
+	if got, want := m.written.String(), "a=x%20y&a%2Bb=z&new=%C3%A9%26%3D"; got != want {
+		t.Errorf("the edits write %q, want %q", got, want)
+	}
+	same := build(t, &v1alpha1.TransformRequestConfig{
+		Set:    []v1alpha1.TransformRequestSet{reqSet("query", "b", `"2"`)},
+		Remove: []v1alpha1.TransformRequestRemove{reqRemove("query", "zzz")},
+	}, phase.ScopeRoute)
+	x, m = onRequest(t, nil, "", "a=1;b&b=2&c")
+	wantNext(t, "same", same.Handle(context.Background(), phase.OnRequestBody, x))
+	if got := m.written.String(); m.Query != "a=1;b&b=2&c" || m.editQueries != 1 || got != "b=2" {
+		t.Errorf("query = %q after %d edits that write %q, want it as it was after one that writes b=2", m.Query, m.editQueries, got)
+	}
+	none := build(t, &v1alpha1.TransformRequestConfig{Set: []v1alpha1.TransformRequestSet{reqSet("header", "x-a", `"1"`)}}, phase.ScopeRoute)
+	x, m = onRequest(t, nil, "", "a=1")
+	wantNext(t, "none", none.Handle(context.Background(), phase.OnRequestBody, x))
+	if m.editQueries != 0 {
+		t.Errorf("a Policy without a query entry makes %d edits", m.editQueries)
 	}
 }
 
@@ -316,7 +329,7 @@ func TestAtomicity(t *testing.T) {
 	x, m := onRequest(t, h, `{"a": 1, "num": 1}`, "q=1")
 	wantUndecided(t, "Handle", f.Handle(context.Background(), phase.OnRequestBody, x), errTypePath)
 	if h.Get("X-A") != "" || h.Get("X-Keep") != "k" || m.Query != "q=1" || m.PathV != "/v1/orders/42" ||
-		string(m.Raw) != `{"a": 1, "num": 1}` || m.setBodies+m.setQueries+m.setPaths != 0 {
+		string(m.Raw) != `{"a": 1, "num": 1}` || m.setBodies+m.editQueries+m.setPaths != 0 {
 		t.Errorf("edited after a failure: header %v, query %q, path %q, body %s", h, m.Query, m.PathV, m.Raw)
 	}
 }

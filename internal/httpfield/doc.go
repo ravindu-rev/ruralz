@@ -60,6 +60,9 @@
 // type decides by its type, and anything else, several lines, a list or a
 // malformed value, names a type when any part between two commas does, commas
 // inside quotes included, since another reader may take any of the parts.
+// [NamesOtherCharset] finds the media type of a body that some reader takes for
+// text in another charset than UTF-8, and [NamesCoding] the content that is not
+// the bytes a message carries.
 //
 // # Query editor
 //
@@ -68,7 +71,8 @@
 // space, "&" separates pairs and ";" is data, and the pairs it writes are
 // percent-encoded per RFC 3986 ([AppendQueryEscape]: every byte outside
 // the unreserved set, a space as %20). url.Values is not used because its
-// Encode reorders.
+// Encode reorders. A [QueryEdit] is a change of a query string by itself, for a
+// writer that says what it writes and leaves the writing to another.
 //
 // The package imports nothing outside the standard library.
 package httpfield

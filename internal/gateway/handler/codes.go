@@ -47,6 +47,9 @@ const (
 	// codeUpgradeRequired is 426: a plain request on a Route whose Upstream
 	// protocol is websocket.
 	codeUpgradeRequired = "RZ-RT-030"
+	// codePrefixLate is 408: the beginning of a body that a Route depends on did
+	// not come within PrefixWindow.
+	codePrefixLate = "RZ-RT-031"
 	// codeFault is 500: an internal fault outside the Filter Chain.
 	codeFault = "RZ-RT-025"
 	// codeRedirectLocation is 500: a redirect whose locationExpression
@@ -83,6 +86,7 @@ const (
 	protoSSE       = "sse"
 	protoWebSocket = "websocket"
 	protoGRPC      = "grpc"
+	protoGraphQL   = "graphql"
 )
 
 // beforeCommit follows the status in the registered note of a code whose
@@ -146,6 +150,8 @@ func protoLabel(i int) string {
 		return protoWebSocket
 	case emit.ProtoGRPC:
 		return protoGRPC
+	case emit.ProtoGraphQL:
+		return protoGraphQL
 	default:
 		return protoHTTP1
 	}

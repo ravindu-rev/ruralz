@@ -370,12 +370,8 @@ type callIO struct {
 // newCallIO returns the client's side of st's request.
 func newCallIO(st *state) *callIO {
 	t, clk := st.timer(), st.h.clk
-	src := st.r.Body
-	if src == nil {
-		src = http.NoBody
-	}
 	c := &callIO{
-		r: callBody{src: src, t: t, clk: clk},
+		r: callBody{src: st.x.ClientBody(), t: t, clk: clk},
 		w: callWriter{st: st, gen: st.gen, w: st.w, rc: http.NewResponseController(st.w), t: t, clk: clk},
 	}
 	c.guard.clk, c.guard.cut = clk, st.cutWrites

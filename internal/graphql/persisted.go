@@ -68,95 +68,39 @@ type Store interface {
 	Register(ctx context.Context, hash, document string) error
 }
 
-// PersistedQueries are the rules of one Route for documents that clients
-// name by their hash.
-type PersistedQueries struct {
-	// Automatic lets a client send a hash alone and register its document
-	// in Store.
-	Automatic bool
-	Store     Store
-	// Trusted, unless nil, holds the only documents that run, whatever
-	// Automatic says, and nothing registers.
-	Trusted *Trusted
-}
+// AnyOf is the Documents that several of them know together. A document is the
+// same whichever of them has it, as its hash says.
+type AnyOf []Documents
 
-// Resolve gives r the document it runs: the one the client sent, once its
-// hash is right, or the one known by the hash it sent alone. Its error is an
-// *Error: PersistedQueryNotFound for a hash that Store does not know, and
-// when Store fails, since the client then sends the document;
-// PersistedQueryNotSupported for a hash alone without Automatic; else
-// CodeRefused.
-func (p PersistedQueries) Resolve(ctx context.Context, r *Request) error {
-	if r.Query == "" && r.Hash == "" {
-		return refuse(messageNoDocument)
-	}
-	if p.Trusted != nil {
-		return p.resolveTrusted(ctx, r)
-	}
-	if r.Query != "" {
-		if r.Hash != "" && Hash(r.Query) != r.Hash {
-			return refuse(messageOtherHash)
+// Document returns the document whose Hash is hash from the first that knows
+// it. Its error is that of one that failed, when none of the others does.
+func (ds AnyOf) Document(ctx context.Context, hash string) (string, bool, error) {
+	var failed error
+	for _, d := range ds {
+		document, ok, err := d.Document(ctx, hash)
+		if ok && err == nil {
+			return document, true, nil
 		}
-		return nil
+		if failed == nil {
+			failed = err
+		}
 	}
-	if !p.Automatic {
-		return &Error{Code: CodeQueryNotSupported, Message: messageQueryNotSupported}
-	}
-	return r.find(ctx, p.Store)
+	return "", false, failed
 }
 
-// messageOtherHash refuses a document that is not the one its hash names. It
-// would register under the hash of another one.
-const messageOtherHash = "the document is not the one that extensions.persistedQuery names by its hash"
-
-// find looks up the document that r names by its hash alone.
+// find gives r the document that it names by its hash alone. Its error is an
+// *Error with CodeQueryNotFound, when docs, which may be nil, fails too: the
+// client then sends the document.
 func (r *Request) find(ctx context.Context, docs Documents) error {
-	miss := &Error{Code: CodeQueryNotFound, Message: messageQueryNotFound}
 	if docs == nil {
-		return miss
+		return notFound(nil)
 	}
 	document, ok, err := docs.Document(ctx, r.Hash)
-	if err != nil {
-		miss.Cause = err
-		return miss
+	if err != nil || !ok {
+		return notFound(err)
 	}
-	if !ok {
-		return miss
-	}
-	r.Query, r.found = document, true
+	r.Query = document
 	return nil
-}
-
-// resolveTrusted is Resolve with trusted documents. One that a client sends
-// is looked up by the hash of the text it sent, so it is the trusted one to
-// the byte.
-func (p PersistedQueries) resolveTrusted(ctx context.Context, r *Request) error {
-	hash := r.Hash
-	if r.Query != "" {
-		if hash = Hash(r.Query); r.Hash != "" && r.Hash != hash {
-			return refuse(messageOtherHash)
-		}
-	}
-	document, ok, _ := p.Trusted.Document(ctx, hash)
-	if !ok {
-		return refuse("the document is none of the trusted documents of this Route")
-	}
-	r.Query, r.found = document, true
-	return nil
-}
-
-// Register stores the document of r under the hash the client gave with it.
-// It does nothing for a request without both, for one resolved by its hash,
-// for a document past MaxRegisteredBytes, and on a Route that takes no
-// automatic persisted queries or trusts a fixed set of documents. Callers
-// register a document only once the request was authenticated and its
-// operation passed every check. An error is that of Store, and the request
-// runs whatever it says.
-func (p PersistedQueries) Register(ctx context.Context, r *Request) error {
-	if !p.Automatic || p.Trusted != nil || p.Store == nil || r.found || r.Hash == "" || r.Query == "" || len(r.Query) > MaxRegisteredBytes {
-		return nil
-	}
-	return p.Store.Register(ctx, r.Hash, r.Query)
 }
 
 // Cache is the Store of a Node: the registered documents used last, in a

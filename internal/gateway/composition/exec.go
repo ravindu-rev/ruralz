@@ -195,6 +195,9 @@ func (r *run) responded(ctx context.Context, i int, resp *snapshot.UpstreamRespo
 			r.fail(ctx, i, err, nil, failOwn)
 			return
 		}
+		if r.c.read != nil {
+			return
+		}
 		// The merge holds decoded values, not the body's bytes.
 		buf := res.buf
 		res.buf, res.data = nil, nil
@@ -310,7 +313,8 @@ func (r *run) decodeForSteps(i int) error {
 
 // contribute decodes step i's body for the merge under the Transform
 // Policies rule and shapes it: the value at target, an array of objects
-// with collection, else an object, with select and rename applied.
+// with collection, else an object, with select and rename applied. The body of
+// a Single is read by whoever made it.
 func (r *run) contribute(i int) error {
 	st, res := &r.c.steps[i], &r.res[i]
 	switch {
@@ -318,6 +322,17 @@ func (r *run) contribute(i int) error {
 		return errcode.Errorf(CodeStepFailed, "merged body is empty")
 	case !jsonBody(res.header):
 		return errcode.Errorf(CodeStepFailed, "merged body is not JSON by its Content-Type")
+	}
+	if r.c.read != nil {
+		a, err := r.c.read(res.data, &res.acct)
+		switch {
+		case errors.Is(err, body.ErrBudget):
+			return errcode.Wrap(CodeBudget, err)
+		case err != nil:
+			return errcode.Wrap(CodeStepFailed, err)
+		}
+		res.answer = a
+		return nil
 	}
 	tree, err := r.c.e.decode(res.data, body.DecodedCap(st.maxBody), &res.acct)
 	switch {

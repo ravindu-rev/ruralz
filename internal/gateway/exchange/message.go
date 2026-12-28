@@ -11,6 +11,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 )
@@ -116,8 +117,34 @@ func (m *requestMessage) Decoded(context.Context) (expr.Value, error) {
 func (m *requestMessage) RawQuery() string { return m.req.RawQuery() }
 
 // SetRawQuery replaces the client request's raw query, which CEL
-// request.query and the Forwarder read.
-func (m *requestMessage) SetRawQuery(q string) { m.req.SetRawQuery(q) }
+// request.query and the Forwarder read. All of it is then written by Policies
+// (snapshot.Outbound.Written).
+func (m *requestMessage) SetRawQuery(q string) {
+	m.req.SetRawQuery(q)
+	m.written.Reset(q)
+}
+
+// EditQuery changes the client request's raw query and what Policies wrote of
+// it (snapshot.Outbound.Written) by the same edits, so a parameter that the
+// client sent too, with the value a Policy gives it, is the Policy's.
+func (m *requestMessage) EditQuery(edits ...httpfield.QueryEdit) {
+	if q, changed := editQuery(&m.editor, m.req.RawQuery(), edits); changed {
+		m.req.SetRawQuery(q)
+	}
+	m.written.Edit(edits...)
+}
+
+// editQuery returns the raw query with edits applied and whether they changed
+// it. q is storage that it leaves empty.
+func editQuery(q *httpfield.Query, raw string, edits []httpfield.QueryEdit) (string, bool) {
+	q.Reset(raw)
+	changed := q.Edit(edits...)
+	if changed {
+		raw = q.String()
+	}
+	q.Reset("")
+	return raw, changed
+}
 
 // Path returns the path the client request is forwarded with, CEL
 // request.path: the normalized path, or the one a transform.request
@@ -196,6 +223,9 @@ func (*responseMessage) RawQuery() string { return "" }
 
 // SetRawQuery does nothing on a response.
 func (*responseMessage) SetRawQuery(string) {}
+
+// EditQuery does nothing on a response.
+func (*responseMessage) EditQuery(...httpfield.QueryEdit) {}
 
 // Path returns "": a response has none.
 func (*responseMessage) Path() string { return "" }
@@ -304,6 +334,18 @@ func (m *legRequestMessage) SetRawQuery(q string) {
 	l.req.SetRawQuery(q)
 }
 
+// EditQuery changes the outgoing request's raw query and CEL request.query on
+// the leg.
+func (m *legRequestMessage) EditQuery(edits ...httpfield.QueryEdit) {
+	l := (*legHandle)(m).leg()
+	if l == nil {
+		return
+	}
+	if q, changed := editQuery(&l.editor, m.RawQuery(), edits); changed {
+		m.SetRawQuery(q)
+	}
+}
+
 // Path returns the outgoing request's path, CEL request.path on the leg.
 func (m *legRequestMessage) Path() string {
 	l := (*legHandle)(m).leg()
@@ -409,6 +451,9 @@ func (*legResponseMessage) RawQuery() string { return "" }
 
 // SetRawQuery does nothing on a response.
 func (*legResponseMessage) SetRawQuery(string) {}
+
+// EditQuery does nothing on a response.
+func (*legResponseMessage) EditQuery(...httpfield.QueryEdit) {}
 
 // Path returns "": a response has none.
 func (*legResponseMessage) Path() string { return "" }

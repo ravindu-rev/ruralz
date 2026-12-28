@@ -94,6 +94,9 @@ type state struct {
 	path         string
 	pathCode     string
 	hints        bool
+	// prefix is the beginning of the request body, read for a Router that
+	// needs the operation in it (readPrefix).
+	prefix *body.Prefix
 	// connOpts are the client's Connection field values, read before the
 	// admission strip removes them: they name hop-by-hop fields of the
 	// request's trailer section too.
@@ -186,6 +189,7 @@ func (st *state) reset() {
 	st.snap, st.view, st.lis, st.lm, st.x, st.run, st.route = nil, nil, nil, nil, nil, nil, nil
 	st.decision, st.span, st.spanEnded, st.tls, st.src, st.resp = emit.Decision{}, nil, false, filter.ConnTLS{}, filter.Source{}, filter.Response{}
 	st.deadline, st.listenerName, st.scheme, st.path, st.pathCode, st.hints, st.connOpts = time.Time{}, "", "", "", "", false, nil
+	st.prefix = nil
 	st.redirect, st.offer = snapshot.RedirectRequest{}, mirror.Offer{}
 	clear(st.locHdr)
 	st.status, st.code, st.generated, st.fromUpstream, st.abort, st.respBytes = 0, "", false, false, false, 0
@@ -431,16 +435,21 @@ func (st *state) handle(ctx context.Context) {
 		return
 	}
 	_, mspan := h.tracer.StartRouteMatch(sctx)
-	res := router.Match(x.MatchRequest(), x.ParamBuf())
-	if st.elsewhere(&res) {
-		res = snapshot.MatchResult{Route: -1}
-	}
+	res, refused := st.match(sctx, router)
 	routeName := unmatchedRoute
 	if res.Err == nil && res.Route >= 0 && int(res.Route) < len(snap.Routes) {
 		routeName = snap.Routes[res.Route].Name
 	}
 	mspan.SetAttr(catalog.AttrRoute, slog.StringValue(routeName))
 	switch {
+	case st.abort:
+		mspan.End(0, "", "")
+		st.finish(sctx)
+		panic(http.ErrAbortHandler)
+	case refused != nil:
+		mspan.End(0, refused.Code, "")
+		st.beforeRouting(sctx, refused)
+		return
 	case res.Err != nil:
 		mspan.End(0, codeWhen, "")
 		st.preRouting(sctx, codeWhen)
@@ -572,19 +581,30 @@ func (st *state) endReason() snapshot.EndReason {
 	return c.rec.Ended
 }
 
-// preRouting answers a request before or at routing: RZ-RT-001, RZ-RT-002,
-// RZ-RT-006 or RZ-RT-017. No Filter Chain runs; the response gets a 5 s
-// write deadline through the pre-routing limiter, which aborts the request
-// without writing past its bound, and the request still gets an access
-// record, selected by the snapshot's accessLog.when, and a /tap event. The
-// answer to an internal request goes to no client, so nothing bounds its
-// write.
+// preRouting answers a request before or at routing with the problem document of
+// code: RZ-RT-001, RZ-RT-002, RZ-RT-006 or RZ-RT-017 (beforeRouting).
 func (st *state) preRouting(ctx context.Context, code string) {
-	st.x.SetGenerated(st.nodeResponse(code))
+	st.beforeRouting(ctx, st.nodeResponse(code))
+}
+
+// beforeRouting answers a request that has no Route with gen, which without
+// content is the problem document of its code, and for a call, whatever its content,
+// the code in the words of its protocol. No Filter Chain runs; the response
+// gets a 5 s write deadline through the pre-routing limiter, which aborts the
+// request without writing past its bound, and the request still gets an access
+// record, selected by the snapshot's accessLog.when, and a /tap event. The answer
+// to an internal request goes to no client, so nothing bounds its write.
+func (st *state) beforeRouting(ctx context.Context, gen *filter.Response) {
+	st.x.SetGenerated(gen)
+	commit := func() { st.commit(ctx) }
+	if _, call := st.callOf(); len(gen.Body) == 0 || call && gen.Code != "" {
+		code, status := gen.Code, gen.Status
+		commit = func() { st.commitBareStatus(code, status) }
+	}
 	if st.caller != nil {
-		st.commitBare(code)
+		commit()
 	} else {
-		st.h.pre.Do(&st.rc, func() { st.commitBare(code) })
+		st.h.pre.Do(&st.rc, commit)
 	}
 	st.finish(ctx)
 }
@@ -604,6 +624,9 @@ func (st *state) nodeResponse(code string) *filter.Response {
 func (st *state) proxy(ctx context.Context, rt *snapshot.Route) {
 	h, x := st.h, st.x
 	st.route = rt
+	if passesOperations(rt) {
+		st.proto = emit.ProtoGraphQL
+	}
 	st.deadline = st.start.Add(rt.Timeout)
 	if c := st.caller; c != nil && c.deadline.Before(st.deadline) {
 		st.deadline = c.deadline
@@ -658,6 +681,14 @@ func (st *state) proxy(ctx context.Context, rt *snapshot.Route) {
 	}
 }
 
+// passesOperations reports a Route on which clients send GraphQL operations,
+// whose requests, refused ones too, count under the protocol graphql
+// (docs/architecture/10-observability.md "Naming and label rules"). The
+// clients of a Route with a fixed operation speak plain HTTP.
+func passesOperations(rt *snapshot.Route) bool {
+	return rt.Protocol == v1alpha1.UpstreamProtocolGraphQL && rt.Decoder != nil
+}
+
 // unserved reports a Route whose Upstream protocol the Node has nothing to
 // serve with. The serve check refuses such a Revision with RZ-CFG-040, so a
 // snapshot that holds one is a fault, not a client error.
@@ -665,6 +696,10 @@ func unserved(rt *snapshot.Route) bool {
 	switch rt.Protocol {
 	case "", v1alpha1.UpstreamProtocolHTTP:
 		return false
+	case v1alpha1.UpstreamProtocolGraphQL:
+		// A fixed operation is the Bundle's, so its Route has a Forwarder and
+		// nothing to decode.
+		return rt.Decoder == nil && rt.Upgrade == nil && rt.Forward == nil
 	default:
 		return rt.Decoder == nil && rt.Upgrade == nil && rt.Calls == nil
 	}
@@ -700,6 +735,9 @@ func (st *state) requestPhases(ctx context.Context, rt *snapshot.Route) *filter.
 		return st.redirectTo(rt.Redirect)
 	}
 	if gen := st.prepareBody(ctx); gen != nil || st.abort {
+		return gen
+	}
+	if gen := st.checkOperation(rt); gen != nil {
 		return gen
 	}
 	if rt.Decoder != nil {
@@ -789,12 +827,12 @@ func upgradesToWebSocket(r *http.Request) bool {
 // the request aborts.
 func (st *state) prepareBody(ctx context.Context) *filter.Response {
 	x := st.x
-	gate := st.route.Body.RequestGate
-	if gate {
+	whole := x.ReadsWhole()
+	if whole {
 		x.Timer().Enter(st.h.clk.Now())
 	}
 	err := x.PrepareBody(ctx)
-	if gate {
+	if whole {
 		x.Timer().Leave(st.h.clk.Now())
 	}
 	if err == nil {

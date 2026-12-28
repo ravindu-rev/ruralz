@@ -112,7 +112,7 @@ spec:
 ### Naming and label rules
 
 - Names follow `ruralz_<component>_<name>_<unit>` (pack 2): base units, a counted noun for gauges, `total` for counters, `ratio` for fractions, `info` for 1-or-0 gauges. Instruments register UCUM units; `/metrics` MUST NOT append suffixes.
-- `route`, `upstream`, `policy`, `plugin` and `listener` are resource or listener names (`route="_unmatched"` without a match); `phase` is a Phase; `code` a registered `RZ` code; `status_class` `1xx` to `5xx`, so a request whose client went away before any response, which has no status, counts in no `status_class` series; `protocol` `http1`, `http2`, `sse` (Planned (M3: AI gateway)), `grpc` (Planned (M3: gRPC and GraphQL)), `websocket` (Planned (M3: WebSocket and SSE)), `http3` (Planned (M3: HTTP/3)), or `kafka`, `nats` or `mqtt` (Planned (M4)). A request whose response is an event stream with content counts under `sse`, whatever HTTP version carries it and also when a gate buffered it. A gRPC, gRPC-Web or Connect call counts under `grpc`, with the `status_class` of the HTTP status that its gRPC status stands for ([Status mapping](07-multi-protocol.md#status-mapping)), or `2xx` once a stream has its response headers. Other labels are enumerations in their row or a named registry.
+- `route`, `upstream`, `policy`, `plugin` and `listener` are resource or listener names (`route="_unmatched"` without a match); `phase` is a Phase; `code` a registered `RZ` code; `status_class` `1xx` to `5xx`, so a request whose client went away before any response, which has no status, counts in no `status_class` series; `protocol` `http1`, `http2`, `sse` (Planned (M3: AI gateway)), `grpc` and `graphql` (Planned (M3: gRPC and GraphQL)), `websocket` (Planned (M3: WebSocket and SSE)), `http3` (Planned (M3: HTTP/3)), or `kafka`, `nats` or `mqtt` (Planned (M4)). A request whose response is an event stream with content counts under `sse`, whatever HTTP version carries it and also when a gate buffered it. A gRPC, gRPC-Web or Connect call counts under `grpc`, with the `status_class` of the HTTP status that its gRPC status stands for ([Status mapping](07-multi-protocol.md#status-mapping)), or `2xx` once a stream has its response headers. A request on a Route that takes GraphQL operations from its clients counts under `graphql`, a refused one too; one that is refused before a Route is found, and one of a Route with a [fixed operation](07-multi-protocol.md#fixed-operations), whose clients speak plain HTTP, count under their HTTP version. Other labels are enumerations in their row or a named registry.
 - Never a label: Consumer, credential, client address, method, path, query, host, trace ID, `node.id` or any user-supplied string other than Plugin guest event names (O5). Tier is allowed (Bundle-bounded).
 - Histograms use five sets of 13 boundaries (16 series per label set); every SLO threshold is a boundary:
 
@@ -137,7 +137,7 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 | `ruralz_http_session_duration_seconds` | Histogram, control | seconds | `listener`, `protocol` | Lifetime of a session, an event stream or a gRPC call whose messages stream, from the start of its request, which then records no `ruralz_http_request_duration_seconds` |
 | `ruralz_http_gateway_duration_seconds` | Histogram, fast | seconds | `listener` | SLI of SLO-GW-2, SLO-GW-3 |
 | `ruralz_http_gateway_duration_skipped_total` | Counter | requests | `reason` | clock_anomaly |
-| `ruralz_http_request_body_bytes`, `ruralz_http_response_body_bytes` | Histogram, bytes | bytes | `listener` | Body sizes |
+| `ruralz_http_request_body_bytes`, `ruralz_http_response_body_bytes` | Histogram, bytes | bytes | `listener` | Body sizes, that of a request as the client sent it, whatever a Policy made of it |
 | `ruralz_http_active_requests` | Gauge | requests | `listener` | In flight |
 | `ruralz_listener_open_connections` | Gauge | connections | `listener`, `protocol` | Open connections; `http1` until a connection is known to speak HTTP/2 (ALPN `h2` or the h2c preface); a QUIC connection is `http3` from its first packet on, Planned (M3: HTTP/3) |
 | `ruralz_listener_connections_total` | Counter | connections | `listener`, `protocol`, `result` | accepted, tls_failure, refused; once per connection, accepted with its protocol once known, and `http1` before it is known, so every tls_failure and refused of a TCP connection counts under `http1`; every result of a QUIC connection counts under `http3`, a refusal once however many packets the client sends within 1 s (target), Planned (M3: HTTP/3) |
@@ -379,7 +379,7 @@ The request goroutine evaluates `when` and copies every field, truncated, into a
 | `listener`, `protocol`, `route` | Listener name and protocol; matched Route or `_unmatched` |
 | `method`, `host`, `path`, `truncated` | No query string; `host` and `path` cut at 256 and 1,024 bytes (target), flagged in `truncated` |
 | `status`, `code` | Final status, the number of the gRPC status of a call, 1 for `CANCELLED` when its client left first, or WebSocket close code, 1005 for a close frame without one and 1006 for a session that ended without a close frame ([Session end](07-multi-protocol.md#session-end), [End of a multiplexed session](07-multi-protocol.md#end-of-a-multiplexed-session)); the `RZ` code |
-| `duration`, `request_bytes`, `response_bytes` | Total time or session lifetime; body bytes, for a WebSocket session those of the frames on the client's connection |
+| `duration`, `request_bytes`, `response_bytes` | Total time or session lifetime; body bytes as they came from the client and went to it, for a WebSocket session those of the frames on the client's connection |
 | `gateway_duration`, `upstream_duration`, `state_store_duration` | Gateway-added time; upstream I/O; State Store round trips |
 | `client_address` | `source.ip` after trusted-proxy handling, the address without a port, empty when unknown; masking is OQ-observability-7 |
 | `user_agent`, `tls_version` | `User-Agent` cut at 256 bytes (target), flagged in `truncated`; TLS version `1.2` or `1.3`, as CEL `source.tlsVersion`, empty on cleartext |
@@ -753,7 +753,7 @@ The table counts the worst case of one Revision (hypothesis):
 - 50 `AIModel`s of two candidates with a price, no model twice, and four Tiers;
 - 300 Policy and Phase pairs: 50 `plugin` Policies in one Phase, and 25 Policies each of `auth.jwt`, `ratelimit`, `quota`, `ai.token-budget` and `ai.guardrail` in every Phase of their type.
 
-It is about 73,100 series per Node (hypothesis):
+It is about 73,300 series per Node (hypothesis):
 
 | Families | Series |
 |---|---|
@@ -761,9 +761,9 @@ It is about 73,100 series per Node (hypothesis):
 | Filter, upstream attempt, Plugin and AI histograms | 4,800; 4,800; 2,400; 6,400 (hypothesis) |
 | AI token and cost counters at their limits; other AI counters | 12,000; 2,250 (hypothesis) |
 | Cache counters; Plugin guest events; guest logs | 5,000; 800; 150 (hypothesis) |
-| Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 8,100; 2,775; 2,600 (hypothesis) |
+| Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 8,100; 2,775; 2,800 (hypothesis) |
 
-With the Route histogram at its limit it is about 89,100 (hypothesis): about 8.9 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
+With the Route histogram at its limit it is about 89,300 (hypothesis): about 8.9 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
 
 ## Open questions
 
@@ -787,3 +787,4 @@ With the Route histogram at its limit it is about 89,100 (hypothesis): about 8.9
 | OQ-observability-20 | Should TB-12 allow unreported cleartext OTLP to a loopback address or Unix socket, checked on the resolved address? | (a) Yes (proposed; see OQ-security-and-identity-29); (b) No (current) | system-overview | No |
 | OQ-observability-21 | Which cleartext hops should alert, given that Security and identity makes every cleartext hop a degraded state? | (a) Ticket for `state_store`, `telemetry` and `admin`, chart only for `client` and `upstream` (current); (b) no degraded reason for hops the transport table allows | security-and-identity | No |
 | OQ-observability-22 | Should the injected `traceparent` keep a valid parent's random flag (`02`) of Trace Context Level 2, a draft? | (a) No: flags `01` or `00`, Level 1 (current); (b) keep `02` from a valid parent, as Level 2 and the OpenTelemetry Go SDK's propagator do | observability | No |
+| OQ-observability-23 | Which attributes tell the GraphQL operation of a request, Planned (M3: gRPC and GraphQL)? | (a) None (current); (b) `graphql.operation.type` and `graphql.operation.name` ([source](https://opentelemetry.io/docs/specs/semconv/graphql/graphql-spans/)) on the server span, the name cut like any string attribute and never a metric label, and never the document (proposed); (c) the same two in the access record as well | observability | No |

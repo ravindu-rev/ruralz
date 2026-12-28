@@ -77,6 +77,22 @@ type Streamed interface {
 	Streamed() bool
 }
 
+// Cacheable is what a Decoder implements when the Response Cache is for some
+// requests of its protocol only, and when a request that the cache has kept passes
+// no check of the protocol by itself: a GraphQL endpoint, whose operations stand in
+// the query string of a GET (docs/architecture/07-multi-protocol.md "GraphQL").
+type Cacheable interface {
+	// Cacheable reports whether the Response Cache may answer r, the request as the
+	// client sent it, and keep what answers it (filter.Received.Uncached). It is
+	// asked at the match, on a Route with a cache Policy.
+	Cacheable(r *http.Request) bool
+	// Recheck holds the request of x, which the Response Cache kept as its Upstream
+	// got it and which the Node is about to send there again by itself
+	// (filter.Replayer), to what the Route asks of a request now. Its error says
+	// why the request does not go.
+	Recheck(ctx context.Context, x filter.Exchange) error
+}
+
 // Problems is what a Decoder implements whose clients look for an error where
 // their API has it (docs/architecture/06-ai-llm-gateway.md "Error answers"). The
 // handler asks it for the body of every error that the Node itself answers on the

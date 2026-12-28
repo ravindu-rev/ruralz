@@ -19,8 +19,8 @@ import (
 const (
 	// codeDuplicate is two Routes with identical match criteria.
 	codeDuplicate = "RZ-CFG-023"
-	// codeUnserved is a criterion the Router does not serve: GraphQL and
-	// topic matching need more than pre-body data.
+	// codeUnserved is a criterion the Router does not serve: topic matching
+	// is about events and not about requests.
 	codeUnserved = "RZ-CFG-040"
 	// codeWhen is a match.when runtime error.
 	codeWhen = "RZ-RT-006"
@@ -101,9 +101,10 @@ func (r *Router) MaxParams() int { return r.maxParams }
 
 // Match implements snapshot.Router: q.Path is the normalized path and
 // params is the caller's storage for the winner's captures. The result is
-// the winner, Route -1 when none is left (RZ-RT-001), or Route -1 with an
-// RZ-RT-006 error when a match.when failed. On return q.Vars holds the
-// winner's captures, or none.
+// the winner, Route -1 when none is left (RZ-RT-001), Route -1 with an
+// RZ-RT-006 error when a match.when failed, or Route -1 and Undecided when a
+// match.graphql compares what q.Operation does not say. On return q.Vars holds
+// the winner's captures, or none.
 func (r *Router) Match(q *snapshot.MatchRequest, params []expr.Param) snapshot.MatchResult {
 	m := matcher{q: q, preflight: preflightMethod(q), params: params[:0], route: -1}
 	host := routematch.NormalizeHost(q.Host)
@@ -114,7 +115,11 @@ func (r *Router) Match(q *snapshot.MatchRequest, params []expr.Param) snapshot.M
 	}
 	if m.route < 0 {
 		m.setPathParams(m.params)
-		return snapshot.MatchResult{Route: -1, Err: m.err}
+		res := snapshot.MatchResult{Route: -1, Err: m.err}
+		if m.undecided != nil {
+			res.Undecided, res.Needs = true, m.undecided.needs
+		}
+		return res
 	}
 	m.setPathParams(m.won)
 	return snapshot.MatchResult{Route: m.route, Params: m.won}

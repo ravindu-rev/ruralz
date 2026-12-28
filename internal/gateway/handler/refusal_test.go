@@ -254,3 +254,48 @@ func TestRefusedCallNamesHTTP3(t *testing.T) {
 		t.Errorf("Alt-Svc is %q, want %q", res.Header().Get(headerAltSvc), offer)
 	}
 }
+
+// TestCallOnOperationPath checks the calls that meet a Route with match.graphql
+// (docs/architecture/07-multi-protocol.md "Route selection by operation"). One in
+// JSON or in a query string is held to the forms of a GraphQL request, which another
+// reader could take it for, and its client reads the refusal in the words of its
+// protocol; any other carries no operation and goes past that Route.
+func TestCallOnOperationPath(t *testing.T) {
+	past := refusal{code: codeNoRoute, status: 404, grpc: 12, text: "RZ-RT-001: No matching Route", connect: "unimplemented", unary: 501}
+	noJSON := refusal{code: "RZ-RT-028", status: 400, grpc: 3, text: "RZ-RT-028: Request body is not strict JSON", connect: "invalid_argument", unary: 400}
+	noOperation := refusal{code: "RZ-RT-033", status: 400, grpc: 3, text: "RZ-RT-033: GraphQL operation refused", connect: "invalid_argument", unary: 400}
+	for name, want := range map[string]refusal{
+		"gRPC": past, "gRPC-Web": past, "unary Connect": past,
+		"Connect": noJSON, "unary Connect in JSON": noJSON,
+		"a Connect GET": noOperation,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := speakers()[slices.IndexFunc(speakers(), func(s speaker) bool { return s.name == name })]
+			k := newKit(t)
+			k.publish(handlertest.Spec{Routes: []handlertest.Route{{
+				Name: "operations", Protocol: v1alpha1.UpstreamProtocolGraphQL, Forward: ok(),
+				Match: &v1alpha1.RouteMatch{GraphQL: &v1alpha1.GraphQLMatch{OperationType: "query"}},
+			}}})
+			res := k.do(s.call(t.Context()))
+			status, code := http.StatusOK, strconv.Itoa(want.grpc)
+			if s.unary {
+				status = want.unary
+			}
+			if !strings.HasPrefix(s.media, "application/grpc") {
+				code = want.connect
+			}
+			if res.aborted || res.Code != status {
+				t.Fatalf("the answer has the status %d (aborted %t), want %d", res.Code, res.aborted, status)
+			}
+			if got, message := s.read(t, res.Header(), res.Result().Trailer, res.Body.String()); got != code || message != want.text {
+				t.Errorf("the client reads %q %q, want %q %q", got, message, code, want.text)
+			}
+			if c := k.node.Responses.Codes(); !slices.Equal(c, []string{want.code}) {
+				t.Errorf("the Node counts the answers %v, want %s", c, want.code)
+			}
+			if recs := k.alog.Records(); len(recs) != 1 || recs[0].Status != want.grpc || recs[0].Code != want.code || recs[0].Protocol != protoGRPC {
+				t.Errorf("the access records are %+v, want one with %d, %s and grpc", recs, want.grpc, want.code)
+			}
+		})
+	}
+}

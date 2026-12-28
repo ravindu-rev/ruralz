@@ -133,6 +133,23 @@ func TestOperationOfAGet(t *testing.T) {
 	wantRefusal(t, err, CodeRefused, "a GET runs no mutation")
 }
 
+// TestCheckSingle checks which operations a Route answers with one result.
+func TestCheckSingle(t *testing.T) {
+	t.Parallel()
+	const document = "query Q { q }\nmutation M { m }\nsubscription S { s }"
+	for _, name := range []string{"Q", "M"} {
+		if err := operationOf(t, document, name).CheckSingle(); err != nil {
+			t.Errorf("CheckSingle of %s: %v", name, err)
+		}
+	}
+	err := operationOf(t, document, "S").CheckSingle()
+	wantRefusal(t, err, CodeRefused, "is a subscription")
+	var e *Error
+	if errors.As(err, &e); e.Position != (syntax.Position{Line: 3, Column: 1}) {
+		t.Errorf("the refusal is about %v, want the subscription", e.Position)
+	}
+}
+
 // TestCyclesOfUnusedFragments checks that a fragment no operation uses
 // refuses nothing: it does not run.
 func TestCyclesOfUnusedFragments(t *testing.T) {

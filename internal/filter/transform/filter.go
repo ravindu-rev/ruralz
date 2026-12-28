@@ -55,10 +55,6 @@ var (
 	errQueryValue = errors.New("query value longer than " + strconv.Itoa(httpfield.MaxQueryValueBytes) + " bytes")
 )
 
-// maxQuery is the largest buffer for a query that a pooled scratch keeps between
-// calls.
-const maxQuery = 64 << 10
-
 // Filter is a compiled transform Policy at one attachment environment. It
 // is immutable and safe for concurrent use; the field lines it hands out
 // are shared and read-only (package documentation, "Cost").
@@ -138,11 +134,10 @@ type scratch struct {
 	buf [2]jsonval.Buffer
 	// capt holds the values a move or append takes, val one JSON value.
 	capt, val jsonval.Buffer
-	q         httpfield.Query
-	qbuf      []byte
 	strs      []string
 	vals      []expr.Value
 	edits     []headerEdit
+	query     []httpfield.QueryEdit
 }
 
 // get takes a scratch from the pool, sized for f's results.
@@ -169,10 +164,8 @@ func (f *Filter) put(s *scratch) {
 	clear(s.vals)
 	clear(s.edits)
 	s.edits = s.edits[:0]
-	s.q.Reset("")
-	if cap(s.qbuf) > maxQuery {
-		s.qbuf = nil
-	}
+	clear(s.query)
+	s.query = s.query[:0]
 	s.reset(nil, 0)
 	f.pool.Put(s)
 }
@@ -213,10 +206,9 @@ type run struct {
 	// used.
 	lines []string
 	nl    int
-	// query is set once s.q holds the query to commit; path is the
-	// forwarded path to commit when pathSet.
-	query, pathSet bool
-	path           string
+	// path is the forwarded path to commit when pathSet.
+	pathSet bool
+	path    string
 }
 
 // do runs the Policy: it reads the body when needed, evaluates every CEL
@@ -471,9 +463,9 @@ func (r *run) apply(o *op) error {
 	case opRemoveHeader:
 		r.edit(o.key, nil)
 	case opSetQuery:
-		r.queryEditor().Set(o.key, r.s.strs[o.slot])
+		r.s.query = append(r.s.query, httpfield.SetParam(o.key, r.s.strs[o.slot]))
 	case opRemoveQuery:
-		r.queryEditor().Del(o.key)
+		r.s.query = append(r.s.query, httpfield.RemoveParam(o.key))
 	case opSetPath:
 		r.path, r.pathSet = r.s.strs[o.slot], true
 	case opSetBody:
@@ -496,16 +488,6 @@ func (r *run) apply(o *op) error {
 // edit records a header edit.
 func (r *run) edit(key string, line []string) {
 	r.s.edits = append(r.s.edits, headerEdit{key: key, line: line})
-}
-
-// queryEditor returns the query to edit, parsed from the message's raw
-// query at the first query entry.
-func (r *run) queryEditor() *httpfield.Query {
-	if !r.query {
-		r.s.q.Reset(r.m.RawQuery())
-		r.query = true
-	}
-	return &r.s.q
 }
 
 // spare returns the scratch buffer that the next step writes, and its index: the
@@ -744,12 +726,8 @@ func (r *run) commit() error {
 		weakenETag(r.h)
 		delete(r.h, keyAcceptRanges)
 	}
-	if r.query {
-		raw := r.m.RawQuery()
-		r.s.qbuf = r.s.q.AppendRaw(r.s.qbuf[:0])
-		if string(r.s.qbuf) != raw {
-			r.m.SetRawQuery(string(r.s.qbuf))
-		}
+	if len(r.s.query) > 0 {
+		r.m.EditQuery(r.s.query...)
 	}
 	if r.pathSet {
 		r.m.SetPath(r.path)

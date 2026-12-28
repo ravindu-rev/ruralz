@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -80,7 +81,8 @@ type leg struct {
 	sent  *snapshot.Sent
 	forms forms
 
-	// This attempt's rewritten request body and its decoded view.
+	// This attempt's own request body, a rewritten one or that of a request the
+	// Node has worded itself, and its decoded view.
 	rewritten bool
 	reqBytes  []byte
 	reqDec    decoded
@@ -97,6 +99,8 @@ type leg struct {
 
 	// scratch serves a message whose attempt has no request or response.
 	scratch http.Header
+	// editor is storage for editing the outgoing request's raw query.
+	editor httpfield.Query
 
 	rec record
 }
@@ -326,7 +330,7 @@ func (l *leg) handOver(replies *body.Account) {
 }
 
 // copyRequestView sets the leg's request view from the client's, with the
-// attempt's outgoing headers, query and path when it has a request: in
+// attempt's outgoing method, headers, query and path when it has a request: in
 // onUpstreamRequest CEL request describes the attempt's outgoing request,
 // such as a composition step's own path (docs/architecture/03-data-plane.md
 // "Transform Policies"), or the call that the request was transcoded to.
@@ -342,6 +346,9 @@ func (l *leg) copyRequestView() {
 		l.req.SetRawQuery(s.RawQuery)
 	}
 	if a := l.attempt; a != nil && a.Request != nil {
+		if a.Request.Method != "" {
+			l.req.Method = a.Request.Method
+		}
 		if a.Request.Header != nil {
 			l.req.Header = a.Request.Header
 		}
@@ -406,10 +413,12 @@ func (l *leg) setLeg(a *filter.Leg) {
 // newAttempt drops the previous attempt's body state and the header writes
 // a Filter made on an attempt without a message (scratchHeader);
 // reservations of a rewritten request body stay until Release, since a
-// transport may still read it.
+// transport may still read it. A request that the Node has worded itself has a
+// body of its own from the start (filter.Leg.Body).
 func (l *leg) newAttempt() {
 	clear(l.scratch)
-	l.rewritten, l.reqBytes = false, nil
+	l.reqBytes = l.attempt.Body
+	l.rewritten = l.reqBytes != nil
 	l.reqDec.drop(&l.acct)
 	l.reqText.drop(&l.acct)
 	l.rb, l.rbErr = nil, nil

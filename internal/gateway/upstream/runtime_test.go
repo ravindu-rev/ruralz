@@ -138,8 +138,8 @@ func statusNames(m *Manager) []string {
 // are RZ-CFG-005, an unresolved TLS secret is RZ-CFG-026; a failed Compile
 // keeps no runtime.
 func TestCompileRejects(t *testing.T) {
-	graphql := newUpstream("orders", "10.0.0.1:80")
-	graphql.Spec.Protocol = v1alpha1.UpstreamProtocolGraphQL
+	kafka := newUpstream("orders", "10.0.0.1:80")
+	kafka.Spec.Protocol = v1alpha1.UpstreamProtocolKafka
 	kube := newUpstream("orders")
 	kube.Spec.Discovery = &v1alpha1.Discovery{Type: v1alpha1.DiscoveryTypeKubernetes, Service: "orders.shop.svc", Port: &v1alpha1.IntOrString{Int: 80}}
 	unknown := newUpstream("orders")
@@ -161,7 +161,7 @@ func TestCompileRejects(t *testing.T) {
 		u    *v1alpha1.Upstream
 		code string
 	}{
-		{"graphql protocol", graphql, "RZ-CFG-040"},
+		{"kafka protocol", kafka, "RZ-CFG-040"},
 		{"kubernetes discovery of a DNS name", kube, "RZ-CFG-005"},
 		{"unknown discovery", unknown, "RZ-CFG-005"},
 		{"ring-hash without hashKey", ring, "RZ-CFG-005"},
@@ -194,12 +194,15 @@ func TestCompileRejects(t *testing.T) {
 }
 
 // TestCheckPasses checks that Check passes what Compile serves: a
-// cleartext Upstream and one whose TLS CA bundle loads.
+// cleartext Upstream, one whose TLS CA bundle loads, and those of the
+// protocols whose requests are HTTP requests.
 func TestCheckPasses(t *testing.T) {
 	srv := newTLSServer(t, status(http.StatusOK, ""))
 	secure := newUpstream("secure", srv.addr)
 	secure.Spec.TLS = &v1alpha1.UpstreamTLS{CACertificate: &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: v1alpha1.SecretProviderFile, Name: caRef().Name}}}
-	for _, c := range []Config{{Upstream: newUpstream("plain", "10.0.0.1:80")}, {Upstream: secure}} {
+	sockets, calls, graphql := newUpstream("sockets", "10.0.0.1:80"), newUpstream("calls", "10.0.0.1:80"), newUpstream("graphql", "10.0.0.1:80")
+	sockets.Spec.Protocol, calls.Spec.Protocol, graphql.Spec.Protocol = v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolGRPC, v1alpha1.UpstreamProtocolGraphQL
+	for _, c := range []Config{{Upstream: newUpstream("plain", "10.0.0.1:80")}, {Upstream: secure}, {Upstream: sockets}, {Upstream: calls}, {Upstream: graphql}} {
 		if err := Check(&c, caStore(srv.Server)); err != nil {
 			t.Errorf("Check(%s) = %v, want nil", c.Upstream.Metadata.Name, err)
 		}

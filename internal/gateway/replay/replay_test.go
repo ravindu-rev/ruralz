@@ -30,6 +30,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -106,6 +107,8 @@ type legCall struct {
 	header         http.Header
 	source         filter.Source
 	route          string
+	sent           string
+	params         []expr.Param
 	consumer, auth bool
 	hooks          bool
 	hinted         bool
@@ -133,7 +136,7 @@ func (l *legRunner) RunLeg(ctx context.Context, name string, o *snapshot.Outboun
 		c.route = r.Name
 	}
 	if v := x.Vars(); v != nil {
-		c.consumer, c.auth = v.Consumer != nil, v.Auth != nil
+		c.consumer, c.auth, c.sent, c.params = v.Consumer != nil, v.Auth != nil, v.Request.Path, slices.Clone(v.Request.PathParams)
 	}
 	l.mu.Lock()
 	l.calls = append(l.calls, c)
@@ -300,6 +303,101 @@ func TestReplayNotAvailable(t *testing.T) {
 				t.Errorf("units %d, pins %v after the refusal, want none", f.units.InUse(), snap)
 			}
 		})
+	}
+}
+
+// TestReplayPath checks the two paths of a saved request: the leg sends the one that
+// the Policies had left, and the one that the client asked for, the fragment of the
+// saved target where the two differ, has the captures of the Route's template as it
+// is by then. A Route that no longer takes the path does not send it.
+func TestReplayPath(t *testing.T) {
+	template := func(s string) *v1alpha1.RouteMatch {
+		return &v1alpha1.RouteMatch{Path: &v1alpha1.PathMatch{Template: s}}
+	}
+	for _, tt := range []struct {
+		name, target string
+		match        *v1alpha1.RouteMatch
+		asked, sent  string
+		params       []expr.Param
+		err          error
+	}{
+		{"as the client asked", "http://api.example/items/a%2Fb?q=1", template("/items/{id}"), "/items/a%2Fb", "/items/a%2Fb", []expr.Param{{Name: "id", Value: "a/b", Raw: "a%2Fb"}}, nil},
+		{"a path that a Policy rewrote", "http://api.example/things/1?q=1#%2Fitems%2Fa%252Fb", template("/items/{id}"), "/items/a%2Fb", "/things/1", []expr.Param{{Name: "id", Value: "a/b", Raw: "a%2Fb"}}, nil},
+		{"a template with another name", "http://api.example/items/7", template("/items/{item}"), "/items/7", "/items/7", []expr.Param{{Name: "item", Value: "7", Raw: "7"}}, nil},
+		{"a Route without a template", "http://api.example/things/1#%2Fitems%2F7", nil, "/items/7", "/things/1", nil, nil},
+		{"a template that does not match any more", "http://api.example/items/7", template("/items/{id}/details"), "", "", nil, filter.ErrNotAvailable},
+		{"a template that matches the rewritten path only", "http://api.example/things/1#%2Fitems%2F7", template("/things/{id}"), "", "", nil, filter.ErrNotAvailable},
+		{"a fragment that is no path", "http://api.example/items/7#%2Fitems%2F%25zz", nil, "", "", nil, routematch.ErrRejected},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, 4)
+			legs := &legRunner{}
+			route := plainRoute(0)
+			route.Match = tt.match
+			f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{route}})
+			resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, tt.target, http.Header{}))
+			closeResponse(resp)
+			calls := legs.list()
+			if tt.err != nil {
+				if !errors.Is(err, tt.err) || len(calls) != 0 || f.units.InUse() != 0 {
+					t.Fatalf("Replay = %v with the legs %+v, want %v and none", err, calls, tt.err)
+				}
+				return
+			}
+			if err != nil || len(calls) != 1 {
+				t.Fatalf("Replay = %v with %d legs, want one", err, len(calls))
+			}
+			if c := calls[0]; c.path != tt.asked || c.sent != tt.sent || !slices.Equal(c.params, tt.params) {
+				t.Errorf("sent %s for %s with %v, want %s for %s with %v", c.sent, c.path, c.params, tt.sent, tt.asked, tt.params)
+			}
+		})
+	}
+}
+
+// strict is a Decoder that lets a saved request go by its query string.
+type strict struct {
+	snapshot.Decoder
+	asked []string
+}
+
+var errForbidden = errors.New("forbidden by now")
+
+// Cacheable implements snapshot.Cacheable.
+func (*strict) Cacheable(*http.Request) bool { return true }
+
+// Recheck implements snapshot.Cacheable.
+func (d *strict) Recheck(_ context.Context, x filter.Exchange) error {
+	q := x.Message().RawQuery()
+	d.asked = append(d.asked, x.Method()+" "+x.Route().Name+" "+q)
+	if q != "query=a" {
+		return errForbidden
+	}
+	return nil
+}
+
+// TestReplayRechecks checks that a saved request goes to the Upstream only while the
+// protocol of its Route lets it, which a leg by itself does not ask.
+func TestReplayRechecks(t *testing.T) {
+	f := newFixture(t, 4)
+	legs, d := &legRunner{}, &strict{}
+	route := plainRoute(0)
+	route.Decoder = d
+	snap := f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{route}})
+	resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/graphql?query=a", http.Header{}))
+	closeResponse(resp)
+	if err != nil || len(legs.list()) != 1 {
+		t.Fatalf("Replay = %v with %d legs, want one", err, len(legs.list()))
+	}
+	resp, err = f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/graphql?query=b", http.Header{}))
+	closeResponse(resp)
+	if !errors.Is(err, errForbidden) || resp != nil || len(legs.list()) != 1 {
+		t.Errorf("Replay = %v, %v with %d legs, want the refusal and no second leg", resp, err, len(legs.list()))
+	}
+	if want := []string{"GET orders query=a", "GET orders query=b"}; !slices.Equal(d.asked, want) {
+		t.Errorf("the Decoder was asked for %q, want %q", d.asked, want)
+	}
+	if f.units.InUse() != 0 || pins(snap) != 0 {
+		t.Errorf("units %d, pins %d after the refusal, want none", f.units.InUse(), pins(snap))
 	}
 }
 

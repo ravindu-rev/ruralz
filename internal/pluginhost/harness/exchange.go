@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -137,6 +138,12 @@ func (m *message) SetBody(ctx context.Context, b []byte) error {
 func (m *message) SetReservedBody(_ context.Context, b []byte, _ int64) error {
 	m.body = append([]byte(nil), b...)
 	return nil
+}
+
+func (m *message) EditQuery(edits ...httpfield.QueryEdit) {
+	q := httpfield.ParseQuery(m.rawQuery)
+	q.Edit(edits...)
+	m.rawQuery = q.String()
 }
 
 var _ filter.Message = (*message)(nil)

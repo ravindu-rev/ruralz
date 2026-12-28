@@ -143,13 +143,13 @@ func (f *Filter) put(s *scratch) {
 	f.pool.Put(s)
 }
 
-// reset empties the buffers. The claims may be of any length, as the cap is that of
-// the body.
+// reset empties the buffers. The claims get no more than the body may have either: their
+// token is longer than they are, and has to fit in there.
 func (s *scratch) reset(b jsonval.Budget, limit int) {
 	for i := range s.buf {
 		s.buf[i].Reset(b, limit)
 	}
-	s.val.Reset(b, 0)
+	s.val.Reset(b, limit)
 	s.tok.Reset(b, limit)
 }
 
@@ -236,6 +236,9 @@ func (r *run) claimsMode() error {
 	switch err := claims.Err(); {
 	case errors.Is(err, filter.ErrBudget):
 		return err
+	case errors.Is(err, jsonval.ErrOutputTooLarge):
+		// The token, longer than its claims, has to fit the response body.
+		return &signError{at: "config.claims", kind: errTypeOutputCap, err: errOutputCap}
 	case err != nil:
 		return &signError{at: "config.claims", kind: errTypeResultType, err: err}
 	}

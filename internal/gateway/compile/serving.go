@@ -101,6 +101,8 @@ func (b *build) servingOf(rt *v1alpha1.Route, res *hub.Resource, p v1alpha1.Upst
 		return b.grpcServing(rt, res)
 	case v1alpha1.UpstreamProtocolAI:
 		return b.modelServing(rt), nil
+	case v1alpha1.UpstreamProtocolGraphQL:
+		return b.graphQLServing(rt, res)
 	default:
 		return serving{}, nil
 	}

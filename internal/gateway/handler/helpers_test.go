@@ -48,6 +48,9 @@ type kit struct {
 	units  *admission.Units
 	pre    *admission.PreRouting
 	budget *body.Budget
+	// exchanges and executor are the Node's exchange pool and executor.
+	exchanges *exchange.Pool
+	executor  *executor.Executor
 	// streams is the Node's Registry of open streams.
 	streams *stream.Registry
 	tracer  *handlertest.Tracer
@@ -101,11 +104,11 @@ func newKit(t *testing.T, mods ...func(*kitOptions)) *kit {
 	if o.decode {
 		xd.Decoder = celtest.Compiler(t)
 	}
+	k.exchanges = exchange.NewPool(xd)
+	k.executor = executor.New(executor.Deps{Clock: k.clk, Tracer: k.tracer})
 	d := Deps{
-		Snapshots: k.holder, Units: k.units, PreRouting: k.pre,
-		Exchanges: exchange.NewPool(xd),
-		Executor:  executor.New(executor.Deps{Clock: k.clk, Tracer: k.tracer}),
-		Tracer:    k.tracer, AccessLog: k.alog, Node: k.node.M, Tap: k.tap, Clock: k.clk,
+		Snapshots: k.holder, Units: k.units, PreRouting: k.pre, Exchanges: k.exchanges, Executor: k.executor,
+		Tracer: k.tracer, AccessLog: k.alog, Node: k.node.M, Tap: k.tap, Clock: k.clk,
 		Streams: k.streams, Logger: slog.New(k.logs),
 	}
 	if o.wall != nil {

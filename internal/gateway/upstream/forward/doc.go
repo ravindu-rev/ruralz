@@ -33,6 +33,10 @@
 // RZ-RT-007 when the Route deadline passed before the leg's first attempt;
 // and a leg the client canceled.
 //
+// ForwardTo does the same for a request that the Node words itself, such as
+// the fixed operation of a graphql Route: its legs send another method and
+// path than the client's.
+//
 // Picks draw from the injected randomness, which must be safe for
 // concurrent use; a Forwarder is immutable, safe for concurrent use and
 // allocates nothing of its own per request, refusals included up to 64

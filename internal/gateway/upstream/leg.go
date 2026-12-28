@@ -180,8 +180,8 @@ type legState struct {
 	leg    resilience.Leg
 	ha     health.Attempt
 	view   attemptView
-	// vars is the leg activation of retryOn and failureWhen; req stands in
-	// for a missing client request view.
+	// vars is the leg activation of retryOn and failureWhen; req stands in for a
+	// client request view that is missing or has another method than the leg.
 	vars expr.Vars
 	req  expr.Request
 	resp expr.Response
@@ -257,7 +257,7 @@ func (m *Manager) putLeg(ls *legState) {
 	ls.tried = ls.tried[:0]
 	ls.view = attemptView{}
 	ls.vars = expr.Vars{}
-	ls.req.Reset()
+	ls.req = expr.Request{}
 	ls.resp, ls.errv, ls.upv = expr.Response{}, expr.AttemptError{}, expr.Upstream{}
 	ls.fleg, ls.own = nil, filter.Leg{}
 	ls.conn.Store(nil)
@@ -542,7 +542,7 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 	if ask != nil {
 		ask.Write(req.Header)
 	}
-	*ls.fleg = filter.Leg{Upstream: u.name, Step: ls.t.Step, Attempt: number, Endpoint: ep.identity, Request: req, MaxBodyBytes: ls.t.MaxBodyBytes}
+	*ls.fleg = filter.Leg{Upstream: u.name, Step: ls.t.Step, Attempt: number, Endpoint: ep.identity, Request: req, Body: ls.ownBody(), MaxBodyBytes: ls.t.MaxBodyBytes}
 	if ls.hooks == nil {
 		if call != nil {
 			ls.hooks = call.Hooks(ctx)
@@ -763,6 +763,19 @@ func (ls *legState) openBody() (io.ReadCloser, int64, error) {
 		return rc, 0, nil
 	}
 	return rc, b.ContentLength(), nil
+}
+
+// ownBody returns the body of a request that the Node has worded itself
+// (snapshot.Outbound.Own), and nil for the client's.
+func (ls *legState) ownBody() []byte {
+	switch b := ls.o.Body; {
+	case !ls.o.Own:
+		return nil
+	case b == nil || b.Buffered() == nil:
+		return []byte{}
+	default:
+		return b.Buffered()
+	}
 }
 
 // replayable reports whether another attempt can send the body.
@@ -1199,8 +1212,12 @@ func (ls *legState) drain(p *parked) {
 }
 
 // legVars returns the leg activation of retryOn and failureWhen: the
-// client request (without body), the response or the error, the attempt
-// and the upstream (name and Endpoint).
+// client request (without body) with the method that the leg sends, the
+// response or the error, the attempt and the upstream (name and Endpoint).
+//
+// The method is the leg's own, since both fields ask what may be sent again: a
+// composition step, or the Node itself, may make a POST of a client's GET
+// (docs/architecture/09-traffic-management-and-resilience.md "Retries").
 func (ls *legState) legVars(attempt int, resp *http.Response, kind resilience.Kind, endpoint string) *expr.Vars {
 	v := &ls.vars
 	if ls.base != nil {
@@ -1208,8 +1225,12 @@ func (ls *legState) legVars(attempt int, resp *http.Response, kind resilience.Ki
 	} else {
 		*v = expr.Vars{}
 	}
-	if v.Request == nil {
-		ls.req.Method = ls.method
+	if r := v.Request; r == nil || r.Method != ls.method {
+		ls.req = expr.Request{Method: ls.method}
+		if r != nil {
+			ls.req.Scheme, ls.req.Host, ls.req.Path, ls.req.PathParams, ls.req.Header = r.Scheme, r.Host, r.Path, r.PathParams, r.Header
+			ls.req.SetRawQuery(r.RawQuery())
+		}
 		v.Request = &ls.req
 	}
 	v.Response, v.Error = nil, nil

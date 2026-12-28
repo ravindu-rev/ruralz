@@ -50,7 +50,7 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 | `match.grpc` | gRPC, gRPC-Web and Connect calls ([gRPC](#grpc)) | Planned (M3: gRPC and GraphQL) |
 | `path` match to a `grpc` Upstream | HTTP/JSON transcoder | Planned (M3: gRPC and GraphQL) |
 | `Upgrade: websocket` to a `websocket` or `graphql` Upstream or a supergraph, without `graphql.operation` | WebSocket session | Planned (M3: gRPC and GraphQL); to a `websocket` Upstream Planned (M3: WebSocket and SSE) |
-| Other requests to a `graphql` Upstream or a supergraph | GraphQL engine, with the client's operation or that of `graphql.operation` | Planned (M3: gRPC and GraphQL) |
+| Other requests to a `graphql` Upstream or a supergraph | GraphQL pass-through, or with a supergraph the engine, with the client's operation or that of `graphql.operation` | Planned (M3: gRPC and GraphQL) |
 | `ai` Upstream | AI surface decoder ([Surface decoder](06-ai-llm-gateway.md#surface-decoder)) | Planned (M3: AI gateway) |
 | No Upstream, an `ai.mcp` Policy | MCP Server ([MCP Server](06-ai-llm-gateway.md#mcp-server)) | Planned (M3: AI gateway) |
 | `kafka`, `nats` or `mqtt` Upstream | Publisher | Planned (M4) |
@@ -508,7 +508,7 @@ A Route that reaches no unary method with a rule is RZ-CFG-061, as is one to an 
 | Milestone | Planned (M3: gRPC and GraphQL) |
 | Use cases | One API over several services (federation); pass-through with limits; subscriptions; REST clients calling GraphQL |
 | Kind mapping | `Route.spec.match` on `path`, plus `match.graphql` for non-upgrade requests; `Upstream.spec.protocol: graphql` per subgraph or service; federation through `Route.spec.graphql.supergraph` and `graphql.subgraphs`; one fixed operation through `graphql.operation` |
-| Policy applicability | Header-Phase types as for HTTP; `onRequestBody` types see each normalized operation; `validation.graphql` sets the operation limits; `cache` only for GET with a persisted-query hash, and on a fixed operation as for HTTP |
+| Policy applicability | Header-Phase types as for HTTP; `onRequestBody` types see each normalized operation; `validation.graphql` sets the operation limits; `cache` only for a `GET` with a persisted-query hash, which any other request bypasses, and on a fixed operation as for HTTP ([Response caching](09-traffic-management-and-resilience.md#response-caching)) |
 | Limits | Rules below; `maxRequestBodyBytes`; a federated result and the subgraph answers it is made of, each within `maxResponseBodyBytes`; each event a reserved chunk, subscriber or not; subscriptions end at the Route `timeout` |
 
 ### Engine
@@ -586,15 +586,18 @@ Ruralz takes a GraphQL request in two forms of GraphQL over HTTP ([source](https
 | Form | Request |
 |---|---|
 | `GET` | The parameters `query`, `operationName`, `variables` and `extensions` of the query string, the last two as JSON texts. An empty parameter is an absent one. The operation is never a mutation, and the request has no body |
-| `POST` | One strict JSON object with the members of these names, under a JSON media type; null is an absent one. A list, which is a batch of requests, is refused |
+| `POST` | One strict JSON object with the members of these names, under one JSON media type and without a content coding; null is an absent one. A list, which is a batch of requests, is refused |
+
+Any other request carries no operation, and a Route that takes operations refuses it: a form, an upload and one of another method. An `OPTIONS` is among these, so a browser's preflight needs a `cors` Policy, which answers it before.
 
 A request stands in one place and reads one way. One that another reader could take for a different request is refused, since the operation that runs there would not be the one that was checked:
 
 - The parameters of a query string are split at `&` alone and decoded once. A query string that holds an unescaped `;`, where some servers begin the next parameter, is refused for a `GET` and a `POST` alike, whatever its parameters are called: a client that means the character sends `%3B`. So is an escape that does not decode to UTF-8.
-- A `POST` whose query string names a part of the request is refused, and so is a `GET` that names one twice, even with one value.
+- A `POST` whose query string names a part of the request is refused, and so is a `GET` that names one twice, even with one value, or that has a body.
 - In both forms a parameter is refused when the first word of its name, the first run of letters, digits, `_` and `-`, is a part's name in any letter case while the whole name is not exactly that: `Query`, `query[]`, `variables.id`, `+query` and `query%00x` are parts to some servers. A member of the body is refused when it differs from a part's name in letter case alone. Other names, such as `tenant`, `query_id` or `x[query]`, say nothing about the request.
+- The body of a `POST` is UTF-8, and a `Content-Type` with any other `charset` is refused, also where it names UTF-8 beside it. So is one that spells the parameter in the extended or the continued form, as `charset*`, `charset*0` or `charset*0*` ([source](https://www.rfc-editor.org/rfc/rfc2231), [source](https://www.rfc-editor.org/rfc/rfc8187)), whatever its value: a reader that knows these forms would decode the body by it, and no client writes them for JSON.
 
-These refusals are 400 `RZ-RT-033`, and a body that is not strict JSON is 400 `RZ-RT-028`.
+These refusals are 400 `RZ-RT-033`, and a body that is not strict JSON is 400 `RZ-RT-028`. A Route gives them after the Policies of `onRequestHeaders`, whose denials come first, and before those of `onRequestBody`.
 
 ### Reading a document
 
@@ -605,7 +608,19 @@ Ruralz reads every document itself, a client's, a Bundle's and a supergraph, by 
 - repeats the name of an argument, an input field, a variable of one operation, an operation or a fragment, or has an anonymous operation beside another one;
 - has a type system definition among its operations, or an operation that spreads a fragment which is missing or spreads itself.
 
-Of a request's document one operation runs, the one `operationName` names or the only one. Its canonical text is the operation and the fragments it uses, in the order of their first use, without comments, commas, descriptions, unused definitions and every space the grammar can do without, each string in its quoted form. `onRequestBody` Policies read the normalized request, and it alone goes to an Upstream: `query` with the canonical text, `operationName` when the operation has a name, `variables` as sent, and `extensions` without `persistedQuery`.
+Of a request's document one operation runs, the one `operationName` names or the only one. Its canonical text is the operation and the fragments it uses, in the order of their first use, without comments, commas, descriptions and unused definitions, each string in its quoted form, and with no space but one between two words and one between a word and a spread. The normalized request is `query` with the canonical text, `operationName` when the operation has a name, `variables` with the values that the client sent, and `extensions` without `persistedQuery`.
+
+`onRequestBody` Policies read the normalized request as a body of `application/json`, for a `GET` too, and it alone goes to an Upstream. In pass-through mode it goes in the client's form, as the body of a `POST` or in the query string of a `GET`. A body that a Policy changed is read again, and where the operation is another one than before, the limits and trusted documents that it passed are asked for it once more.
+
+In pass-through mode, what stands beside the request in the query string goes to the Upstream only as far as a Policy wrote it there. A service may know a name of its own for an operation, such as `documentId`, and would run one that nobody checked. The rule goes by who wrote a parameter, never by its value, and is the same for a `GET` and a `POST`:
+
+| Parameter | Toward the Upstream |
+|---|---|
+| One that only the client sent | Never. An operator passes one on by writing it, as a `transform.request` does that sets `tenant` to `request.query["tenant"]` |
+| One that a Policy set or added | Always, with every value that a Policy wrote, also where the client sent the same one. A value of the client beside an added one stays behind |
+| One that a Policy removed | Never |
+| Those of a query string that a Policy wrote as a whole, without naming parameters | All of them: the Policy answers for what it wrote |
+| A part of the GraphQL request that a Policy changed there | The request is refused with 400 `RZ-RT-033`, since the checks have read it before. A Policy changes it in the body |
 
 ### What a request becomes
 
@@ -744,12 +759,12 @@ A fixed operation runs and answers like one step of a composition ([Composition 
 | Part | Rule |
 |---|---|
 | `document` | One query or mutation, never a subscription, that declares every variable it uses. Validation parses it, applies the Route's [operation limits](#depth-complexity-and-persisted-queries) and, with a supergraph, plans it: a refusal is RZ-CFG-005, at the online stage for a supergraph `image`. The Bundle holds it, so the Route's `trustedDocuments` need not |
-| `variables` | Each entry names a variable that the document declares, and each variable of a non-null type without a default has one, else RZ-CFG-005. An entry is CEL over the Base variables, its result sent as the variable's JSON value. An entry that reads `request.body` makes the request body a gate. A runtime error is 502 `RZ-RT-015`, and so is a value that JSON does not have, such as an infinity |
-| Request | A buffered `POST` of `application/json` to `/graphql`; the client's query string and body go no further. An Upstream-scoped `transform.request` with target `path` sets another path. As for any POST, `retryOn` retries only `connect` errors by default, so a query's Upstream sets it wider |
+| `variables` | Each entry names a variable that the document declares, and each variable of a non-null type without a default has one, else RZ-CFG-005. An entry is CEL over the Base variables, its result sent as the variable's JSON value. An entry that reads `request.body` makes the request body a gate. A runtime error is 502 `RZ-RT-015`, and so is a value that JSON does not have, such as an infinity. An expression can repeat a part of the body for each of its elements, so the values take at most 4 times `limits.maxRequestBodyBytes` together (target), else 413 `RZ-RT-003`, and are reserved from `maxBufferedBytes` as they are written, else 503 `RZ-RT-004` |
+| Request | A buffered `POST` of `application/json` to `/graphql`, which accepts a GraphQL result in either of its media types. The client's query string, body and trailers go no further, whatever a Policy made of them: they are there for the variables to read. Its header fields go on as the Policies left them, without those about its body, a range or a response that it has, such as `If-None-Match`. The Policies of the Upstream see this `POST`, its path and its body, and an Upstream-scoped `transform.request` with target `path` sets another path. As for any POST, `retryOn` retries only `connect` errors by default, so a query's Upstream sets it wider |
 | Result | 200 with the value at `target` in the result's `data`, or all of `data` without a `target`, under the header fields of a merged response ([Merge rules](03-data-plane.md#merge-rules)). With a `*` in `target` the value is one list of what the elements have there. Null or nothing there is 200 with null |
 | `errors` in the result, other than an empty list | With a value at `target`, 200 with `ruralz-partial: true`; with null or nothing there, 502 `RZ-RT-015` |
 | Upstream answers other than 2xx | 502 `RZ-UP-011` |
-| A 2xx answer that is no GraphQL result in strict JSON | 502 `RZ-RT-015` |
+| A 2xx answer that is no GraphQL result in strict JSON under one JSON media type | 502 `RZ-RT-015` |
 
 ### Route selection by operation
 
@@ -757,13 +772,13 @@ A fixed operation runs and answers like one step of a composition ([Composition 
 
 1. Reserve 64 KiB from `maxBufferedBytes` and read a body prefix within 1 s (target): 503 `RZ-RT-004` if unreservable, 408 `RZ-RT-031` on timeout.
 2. Read the type and the name of the operation that runs, as far as the `match.graphql` of the Routes in play compare them, from `operationName`, `query` and `extensions.persistedQuery` (GET: query string). The name is the one that the operation has in its document. An anonymous operation matches only Routes whose `match.graphql` omits `operationName`; a needed field beyond the prefix returns 413 `RZ-RT-032`, never a less specific Route. Clients SHOULD send these fields before `variables`.
-3. Resolve a hash-only persisted query before matching; a miss returns `PersistedQueryNotFound`, so no Node cache chooses the Route.
+3. Resolve a hash-only persisted query before matching, among the documents that clients registered on the Node and those that any `trustedDocuments` of the Revision pins; a miss returns `PersistedQueryNotFound`, so no Node cache chooses the Route.
 4. Never match an upgrade against `match.graphql`: host and path route a session, and its operations stay on that Route.
 5. Never match a request against it that is neither a `GET` nor a `POST` with a JSON media type, since it carries no operation. A `POST` that names JSON in a way that [Reading a request](#reading-a-request) refuses gets that refusal and no less specific Route.
 
 What the prefix says of the operation is what the whole body says, whatever comes after it: where the rest could change the answer, the request gets the 413, and one that [Reading a request](#reading-a-request) or [Reading a document](#reading-a-document) refuses by its prefix gets that refusal. The rest is held to the same: a request that was matched by its operation is read whole before it goes on, also to an `http` Upstream, and a second spelling of a part behind the prefix is refused there. The memory that reading the prefix takes is reserved as in [What a request becomes](#what-a-request-becomes), and given back once the Router has its answer.
 
-What the prefix says of the operation is what the whole body says, whatever comes after it: where the rest could change the answer, the request gets the 413, and one that [Reading a request](#reading-a-request) or [Reading a document](#reading-a-document) refuses by its prefix gets that refusal.
+These answers come before a Route is fixed. No Policy runs on them, a `cors` Policy neither, so a page of another origin cannot read them; one that sends hashes alone uses a path whose Routes have no `match.graphql`. A gRPC, gRPC-Web or Connect call in JSON, or in a `GET`, is held to the same, since another reader may take it for a GraphQL request, and its client gets the refusal in its own protocol ([Status mapping](#status-mapping)), so calls and `match.graphql` belong on different paths. A request for which no such Route is in play is matched by its header section alone, and nothing of its body is read ahead.
 
 ### Subscriptions
 
@@ -786,7 +801,7 @@ A WebSocket upgrade runs `onRequestHeaders` and `onResponse` as session admissio
 
 ### Depth, complexity and persisted queries
 
-A `validation.graphql` Policy, Planned (M3: gRPC and GraphQL), sets the limits of one Route, or from the Gateway those of every Route with a `graphql` Upstream or a supergraph. Without the Policy its defaults apply:
+A `validation.graphql` Policy, Planned (M3: gRPC and GraphQL), sets the limits of one Route, or from the Gateway those of every Route with a `graphql` Upstream or a supergraph. Without the Policy its defaults apply, as they do for a request that the `when` of every such Policy leaves out:
 
 | Control | Rule | Field and default |
 |---|---|---|
@@ -802,7 +817,9 @@ A `validation.graphql` Policy, Planned (M3: gRPC and GraphQL), sets the limits o
 
 `trustedDocuments` pins a JSON object from the lower-case hexadecimal SHA-256 of each document to the document ([Content pinned by digest](02-configuration-model.md#content-pinned-by-digest)), the map that the Relay compiler ([source](https://relay.dev/docs/guides/persisted-queries/)) and GraphQL Code Generator ([source](https://the-guild.dev/graphql/codegen/plugins/presets/preset-client)) write. Validation refuses with RZ-CFG-005 a map whose keys are not the hashes of their documents, and each document that no Route with the Policy can run or that the limits of one refuse. So one map can serve Routes to several APIs, and its Policy can stand on the Gateway. A Route with a [fixed operation](#fixed-operations) sends no document of a client, so it takes no part.
 
-Checks run per operation in `onRequestBody`, before any subgraph call. A refused operation gets a GraphQL error with `RZ-RT-033` in `extensions.code`: the body of a 400 before commit, or an `error` message on a session. A body that is not strict JSON is 400 `RZ-RT-028`. An error is one line in fixed words with its place in the document, and never quotes the request.
+Checks run per operation in `onRequestBody`, before any Upstream call, each Policy's in its place in the Filter Chain. The Policies of `onRequestHeaders` have run by then, so a refused operation costs a token of a Rate Limit like any other request. The defaults of a Route without the Policy are checked before the first `onRequestBody` Policy, and those of a request that no Policy applied to after the last one. A Policy of the Upstream changes the request of its attempt after all checks, and none runs again: that is the word of whoever wrote the Bundle. A `cache` hit answers before the checks, which the operation of the stored answer has passed ([Response caching](09-traffic-management-and-resilience.md#response-caching)).
+
+A refused operation gets a GraphQL error with `RZ-RT-033` in `extensions.code`: the body of a 400 before commit, or an `error` message on a session. A body that is not strict JSON is 400 `RZ-RT-028`. An error is one line in fixed words with its place in the document, and never quotes the request.
 
 Two answers are no refusals: `PersistedQueryNotFound` and `PersistedQueryNotSupported` ask the client to send the document with its hash. They go out as a result with status 200 and the codes of the protocol, `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` ([source](https://www.apollographql.com/docs/apollo-server/data/errors)), since clients compare these. A document that does not have the hash it comes with is refused with `RZ-RT-033`, and so is an unknown hash where a Route has trusted documents.
 
@@ -1302,9 +1319,9 @@ Ruralz Gateway mediates rather than proxying broker protocols, keeping every mes
 | `onRequestHeaders` | Once | Once, on metadata | Once, on metadata | Once | Once, at upgrade or POST; `ratelimit` and `quota` also per operation on a session | Once, at upgrade | Once | Once | Per message, no `auth` slot | CONNECT: Gateway `auth` slot, proposed; PUBLISH: the rest |
 | `onRequestBody` | If subscribed | If subscribed, with descriptors | Skipped | Normalized operation | SSE: once; WebSocket: per operation | Skipped | If subscribed | Always | If subscribed | If subscribed, per PUBLISH |
 | `onRoute` | Once | Once | Once | Once | Once | Once | Once | Once | Per message | Per PUBLISH |
-| `onUpstreamRequest` | Per attempt | Per attempt | Per attempt, before the first message | Per subgraph fetch | Per subgraph subscription | Per dial attempt | Per attempt | Per attempt | Per attempt | Per attempt |
-| `onUpstreamResponseHeaders` | Per attempt | Per attempt | Per attempt | Per subgraph fetch | At subscription start | Per dial attempt | Per attempt | On acknowledgment | Per attempt | Per attempt |
-| `onUpstreamResponseBody` | If subscribed | If subscribed, with descriptors | Skipped | Per subgraph fetch, if subscribed | Skipped | Skipped | If subscribed: buffers, 502 at the cap | Skipped | If subscribed | If subscribed |
+| `onUpstreamRequest` | Per attempt | Per attempt | Per attempt, before the first message | Per attempt or subgraph fetch | Per subgraph subscription | Per dial attempt | Per attempt | Per attempt | Per attempt | Per attempt |
+| `onUpstreamResponseHeaders` | Per attempt | Per attempt | Per attempt | Per attempt or subgraph fetch | At subscription start | Per dial attempt | Per attempt | On acknowledgment | Per attempt | Per attempt |
+| `onUpstreamResponseBody` | If subscribed | If subscribed, with descriptors | Skipped | Per attempt or subgraph fetch, if subscribed | Skipped | Skipped | If subscribed: buffers, 502 at the cap | Skipped | If subscribed | If subscribed |
 | `onResponse` | Once | Once | On response headers | Once | Once: SSE headers or 101 | Once, 101 | On response headers | Once, 202 | Skipped, no client | PUBACK reason code; none at QoS 0 |
 | `onLog` | Once | Once | At stream end | Once | At session end | At close | At stream end | Once | Per message | Per PUBLISH and at DISCONNECT |
 | `onChunk` | Skipped | Skipped | Per message, if subscribed | Skipped | Per event, if subscribed | Per data message, if subscribed | Per event, if subscribed | Skipped | Skipped | Skipped |
@@ -1378,3 +1395,6 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-35 | Should a message that is none of its method reach the Upstream on a Route where a Policy reads messages? | (a) No, `RZ-RT-029` before any body Phase (current); (b) Yes, and a Policy that reads it cannot decide | multi-protocol | No |
 | OQ-multi-protocol-36 | Should `mirrors` copy the calls of a `match.grpc` Route? | (a) No, RZ-CFG-040 (current); (b) Unary calls, whose one message a copy holds as it does a request body; (c) Streams as well, with a bounded queue of messages for each copy | traffic-management-and-resilience | No |
 | OQ-multi-protocol-37 | Should the Node serve the text form of gRPC-Web, `application/grpc-web-text`? | (a) Yes, since the JavaScript client of the gRPC project uses it by default and streams in no other (current); (b) No, `UNIMPLEMENTED`, so its users set the client to the binary form and do without streams | multi-protocol | No |
+| OQ-multi-protocol-38 | Where does a `GET` without any GraphQL parameter belong that meets a path with `match.graphql`, as of a browser that opens a page there? | (a) Nowhere: it is refused with `RZ-RT-033`, like any request in a form of GraphQL that holds none (current); (b) To the next Route without `match.graphql`, since it carries no operation (proposed) | multi-protocol | No |
+| OQ-multi-protocol-39 | How does a parameter that only the client sent reach the Upstream beside a GraphQL request? | (a) Through a Policy that writes it (current); (b) Also by its name in a list of `Route.spec.graphql` | multi-protocol | No |
+| OQ-multi-protocol-40 | May a page of another origin read an answer that comes before a Route is fixed, such as `PersistedQueryNotFound`? | (a) No, since no Policy runs on it (current); (b) Yes, under the `cors` Policy of the first Route in play | multi-protocol | No |

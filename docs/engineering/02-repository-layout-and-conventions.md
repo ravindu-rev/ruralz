@@ -197,7 +197,7 @@ L6    gateway/{reload,lkg,source,session,enrollment}    cli/{ai,bundle,launch,de
       control/{gitops,crd,conversion,stream,rest}
 L5    config/pipeline    gateway/{handler,handover,compile}    filter/builtin    filter/builtin/checks
       cli/{node,rollout,envflags}    control/{builder,rollout}
-L4    config/{loader,validate,diff,render,delta}    gateway/{composition,drain,replay}    gateway/upstream/forward
+L4    config/{loader,validate,diff,render,delta}    gateway/{composition,drain,graphql,replay}    gateway/upstream/forward
       cli/{adminclient,ociclient,openapi,trust}    cli/plugin/typescript    control/{definition,revocation}
 L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,convert,precedence,canonical}
       statestore/{memory,redis,manager,postcommit}
@@ -206,7 +206,7 @@ L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,co
       pluginhost{,/harness}    cli/restclient
       filter/auth/{jwt,jwt/jwks,jwtsign,apikey,basic,mtls,upstreamoauth2,upstreamsigv4}
       filter/authz/{ip,cel,geoip,opa,cedar}    filter/cors
-      filter/validation/jsonschema    filter/header    filter/transform{,/dotpath,/request,/response}
+      filter/validation/{graphql,jsonschema}    filter/header    filter/transform{,/dotpath,/request,/response}
       filter/{ratelimit,quota,cache}    filter/cache/{revalidate,coalesce}
       filter/ai/{tokenbudget,guardrail,mcp{,/check}}
       control/{config,keys,backup,pki,join,access,fleet,registry,relay,signer,satoken}

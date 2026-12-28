@@ -97,12 +97,13 @@ func (st *state) endGateway(now time.Time) {
 
 // requestBytes returns the body bytes read from the client: those its
 // Server read for a served request, in the framing of the protocol, else
-// those of the request body.
+// those of the request body, and never fewer than were read for its Route.
 func (st *state) requestBytes() int64 {
+	n := st.x.BodyRead()
 	if st.callIO != nil {
-		return st.callIO.r.n.Load()
+		n = max(n, st.callIO.r.n.Load())
 	}
-	return st.x.RequestBody().BytesRead()
+	return n
 }
 
 // finalStatus returns what the access record and /tap report as the status

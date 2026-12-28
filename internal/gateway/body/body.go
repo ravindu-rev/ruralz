@@ -20,6 +20,8 @@
 //     its limit. Gates and tees grow their buffers as
 //     bytes arrive and reserve the increments covering each new capacity
 //     before allocating it.
+//   - Prefix is the beginning of a request body, read to choose the Route of
+//     the request, and gives the whole body again to the Route.
 //   - Request implements snapshot.RequestBody over the gate or the client
 //     stream. A gate may hold one message of a call, whose readers hand it over
 //     whole (NewMessage, Framed).

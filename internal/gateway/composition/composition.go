@@ -114,6 +114,8 @@ type Composition struct {
 	route string
 	mode  v1alpha1.CompositionMode
 	steps []step
+	// read is set for a Composition of one leg (Single), which has no mode.
+	read func(body []byte, b jsonval.Budget) (Answer, error)
 	// maxResponse is limits.maxResponseBodyBytes, the merged body's cap.
 	maxResponse int64
 	reqGate     bool

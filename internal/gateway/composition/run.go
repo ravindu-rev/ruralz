@@ -79,9 +79,11 @@ type result struct {
 	data []byte
 	cut  bool
 	// celBody is the body later steps read as steps.<name>.body; contrib
-	// is the value the step merges.
+	// is the value the step merges, and answer what was read of the body of a
+	// Single.
 	celBody expr.Value
 	contrib any
+	answer  Answer
 	// acct charges the step's decoded values.
 	acct body.Account
 	// deferred is set for a non-2xx result of a step that merges nothing:
@@ -121,7 +123,19 @@ func (c *Composition) Forward(ctx context.Context, o *snapshot.Outbound) (*snaps
 	}
 	r := c.e.getRun(c, o)
 	defer c.e.putRun(r)
-	switch c.mode {
+	u, err := r.answer(ctx)
+	if u != nil {
+		u.Composed = true
+	}
+	return u, err
+}
+
+// answer runs the steps as the composition's mode has them.
+func (r *run) answer(ctx context.Context) (*snapshot.UpstreamResponse, error) {
+	if r.c.read != nil {
+		return r.single(ctx)
+	}
+	switch r.c.mode {
 	case v1alpha1.CompositionModeAggregate:
 		return r.aggregate(ctx)
 	case v1alpha1.CompositionModeSequential:

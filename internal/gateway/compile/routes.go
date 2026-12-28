@@ -137,8 +137,9 @@ func (b *build) legChain(leg *hub.Leg) *snapshot.LegChain {
 // its match.when, chain, what its protocol serves it with and its mirrors,
 // or its redirect, body needs, timeouts and State Store bound, recording
 // each refusal. Without an Upstream set (an Upstream was refused)
-// forwarders and mirrors are left out. It returns the compiled match.when
-// of each Route by name, for the Routers, or ctx's error.
+// forwarders and mirrors are left out. No request of a Route to graphql
+// Upstreams is mirrored. It returns the compiled match.when of each Route by
+// name, for the Routers, or ctx's error.
 func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, error) {
 	routes := b.b.Routes()
 	whens := make(map[string]expr.Program, len(routes))
@@ -164,12 +165,18 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 			}
 			whens[name] = prg
 		}
+		captures, err := router.Captures(&rt.Spec.Match)
+		if err != nil {
+			if err := b.refuse(refusal{res: res, path: specPath("match", "path", "template"), err: err}); err != nil {
+				return nil, err
+			}
+		}
 		ch := b.v.Chains[name]
 		protocol := b.protocolOf(rt)
 		timeout, streamTimeout := timeoutsOf(rt, protocol)
 		out := &snapshot.Route{
 			Index: index, Name: name, View: b.views[name], Listeners: b.boundListeners(rt),
-			Protocol: protocol, Timeout: timeout, StreamTimeout: streamTimeout, Chain: b.chainOf(ch), Metrics: b.plan.Route(name),
+			Protocol: protocol, Timeout: timeout, StreamTimeout: streamTimeout, Captures: captures, Chain: b.chainOf(ch), Metrics: b.plan.Route(name),
 		}
 		gate := false
 		switch {
@@ -192,13 +199,14 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 			}
 			out.Forward, out.Decoder, out.Upgrade, out.Calls = sv.forward, sv.decoder, sv.upgrade, sv.calls
 			gate = sv.gatesRequest()
-			if rt.Spec.Composition == nil {
+			if rt.Spec.Composition == nil && protocol != v1alpha1.UpstreamProtocolGraphQL {
 				out.Mirrors = b.mirrorsOf(rt, inFlight)
 			}
 		}
 		if rt.Spec.Redirect == nil {
 			out.Body = b.bodyNeeds(ch, gate)
-			out.Body.StrictJSON = b.strictJSON(res, ch, protocol)
+			// A Decoder refuses such a body itself, in the words of its protocol.
+			out.Body.StrictJSON = out.Decoder == nil && b.strictJSON(res, ch, protocol)
 		}
 		out.StateStoreMax = b.stateStoreMax(&out.Chain)
 		b.routes[i] = out
@@ -272,7 +280,8 @@ func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 // reads must be one value under each name (docs/architecture/03-data-plane.md
 // "Transform Policies"). On an ai Route the Decoder reads the body first and
 // refuses any other in the client's API
-// (docs/architecture/06-ai-llm-gateway.md "Surface decoder").
+// (docs/architecture/06-ai-llm-gateway.md "Surface decoder"), as every Decoder
+// does in the words of its protocol, so nobody asks for a Route with one.
 func (b *build) strictJSON(res *hub.Resource, ch *hub.Chain, p v1alpha1.UpstreamProtocol) bool {
 	if p == v1alpha1.UpstreamProtocolAI {
 		return false

@@ -28,6 +28,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/filter/validation/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
@@ -87,8 +88,8 @@ func newToolchain(c *cel.Compiler, s milestone.Serving) (*toolchain, error) {
 // harness compiles Revisions as a Node's activation does: a real
 // configuration pipeline, CEL compiler, secret resolver, State Store
 // manager, Upstream manager, composition engine and meter, and a fake
-// Factory for every served Policy type. Each piece records what the
-// compiler asked of it.
+// Factory for every served Policy type but validation.graphql. Each piece
+// records what the compiler asked of it.
 type harness struct {
 	t      *testing.T
 	tc     *toolchain
@@ -146,9 +147,10 @@ func newHarnessOf(t *testing.T, toolchain func() (*toolchain, error), edit ...fu
 		t.Fatal(err)
 	}
 	h.meter = &recordingMeter{Meter: meter}
-	factories := map[v1alpha1.PolicyType]filter.Factory{}
+	// The rules of a validation.graphql Policy are its Filter's to say.
+	factories := map[v1alpha1.PolicyType]filter.Factory{v1alpha1.PolicyTypeValidationGraphQL: graphql.Factory{}}
 	for _, e := range tc.pipe.Registry().Entries() {
-		if e.Served {
+		if _, own := factories[e.Type]; e.Served && !own {
 			f := &fakeFactory{typ: e.Type, behave: map[string]behavior{}}
 			h.facs[e.Type] = f
 			factories[e.Type] = f

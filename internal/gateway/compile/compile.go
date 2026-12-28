@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore/manager"
@@ -154,6 +155,11 @@ type Compiler struct {
 	// vocabulary takes a while to load and stays in memory, so only the first
 	// Revision with an ai Upstream makes it.
 	estimator func() (*estimate.Estimator, error)
+	// documents has the GraphQL documents that the clients of the Node have
+	// registered, for the Routes of every snapshot
+	// (docs/architecture/07-multi-protocol.md "Depth, complexity and persisted
+	// queries").
+	documents *graphql.Cache
 }
 
 // New returns a Compiler over d. It fails with an error wrapping ErrDeps
@@ -200,6 +206,7 @@ func New(d Deps) (*Compiler, error) {
 	c.webSockets = websocket.NewEngine(c.clk)
 	c.grpc = grpc.NewLibrary(c.log)
 	c.estimator = sync.OnceValues(func() (*estimate.Estimator, error) { return estimate.New(c.clk) })
+	c.documents = graphql.NewCache(graphql.CacheBytes)
 	return c, nil
 }
 

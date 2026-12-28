@@ -36,6 +36,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -60,6 +62,11 @@ type Snapshot struct {
 	Routers map[string]Router
 	// Routes are indexed by Route.Index.
 	Routes []*Route
+	// Documents finds the GraphQL document that a request names by its hash
+	// alone, for a Router that compares the operation of a request whose Route
+	// is not known yet: the documents that clients of the Node registered and
+	// those that a Policy trusts. nil when no Route has match.graphql.
+	Documents graphql.Documents
 	// Consumers are the compiled Consumers by name.
 	Consumers map[string]*expr.Consumer
 	// Programs is the CEL program set, passed as prev to the next Builder.
@@ -221,7 +228,8 @@ type Router interface {
 	Match(q *MatchRequest, params []expr.Param) MatchResult
 }
 
-// MatchRequest is the pre-body request data routing uses.
+// MatchRequest is the request data routing uses: what stands before the body,
+// and of the body what Operation says.
 type MatchRequest struct {
 	// Host is the request host (r.Host); the Router normalizes it.
 	Host string
@@ -232,6 +240,21 @@ type MatchRequest struct {
 	// Vars is the pre-route activation (request, source, now) for
 	// match.when; Match sets its request.pathParams.
 	Vars *expr.Vars
+	// Operation is what the request was found to carry for match.graphql. Only
+	// a Router that has such a Route next asks for it (MatchResult.Undecided),
+	// so it is zero for every other request.
+	Operation Operation
+}
+
+// Operation is what is known of the GraphQL operation that a request carries
+// (docs/architecture/07-multi-protocol.md "Route selection by operation").
+type Operation struct {
+	// Read is set once the request was read for its operation, and None too
+	// when it can carry none, which no match.graphql matches.
+	Read, None bool
+	// Known says which members of Selector are known, the others being empty.
+	Known graphql.Needs
+	graphql.Selector
 }
 
 // MatchResult is the Router's answer.
@@ -242,6 +265,12 @@ type MatchResult struct {
 	Params []expr.Param
 	// Err is a match.when runtime error: RZ-RT-006, no fallthrough.
 	Err error
+	// Undecided is set when the Route that comes next has match.graphql and
+	// MatchRequest.Operation does not say whether it matches: the request is to
+	// be read for Needs, the members that the Route compares, and matched
+	// again. Route is -1 then.
+	Undecided bool
+	Needs     graphql.Needs
 }
 
 // Route is one compiled Route.
@@ -286,6 +315,11 @@ type Route struct {
 	// StateStoreMax is the largest stateStoreTimeout of its State Store
 	// Policies (statestore.RouteMax); 0 when none.
 	StateStoreMax time.Duration
+	// Captures returns the captures of the Route's path template in a normalized
+	// path, and false for a path that the template does not match: the Params of a
+	// MatchResult, for a request that comes to its Route without a match, as one
+	// that the Response Cache saved. It is nil on a Route without a template.
+	Captures func(path string) ([]expr.Param, bool)
 	// Chain holds the compiled Policies.
 	Chain Chain
 	// Forward runs plain upstreams, a composition or a supergraph's plans;
@@ -509,8 +543,12 @@ func (p *Policy) Authenticates() bool {
 }
 
 // Forwarder sends a request to its Upstream legs: the Upstream layer
-// (plain upstreams) or the composition engine. Exactly one of the results
-// is non-nil; a failure error carries its RZ code (errcode.CodeOf).
+// (plain upstreams), the composition engine or the protocol of the Route.
+// Exactly one of the results is non-nil; a failure error carries its RZ code
+// (errcode.CodeOf), and a response the Forwarder makes in place of a leg goes
+// back as UpstreamResponse.Generated. The request is still in its last request
+// Phase, so a Forwarder that has to send another body or query string than the
+// Policies left sets it on o.X.Message before its first leg.
 type Forwarder interface {
 	Forward(ctx context.Context, o *Outbound) (*UpstreamResponse, error)
 }
@@ -531,6 +569,18 @@ type Outbound struct {
 	X filter.Exchange
 	// Body is the client request body.
 	Body RequestBody
+	// Own says that Body is none of the client's: a Forwarder has worded the
+	// request that its legs send, as a fixed GraphQL operation
+	// (docs/architecture/07-multi-protocol.md "Fixed operations"). Its bytes are
+	// all in memory, and the Policies of an Upstream read them in the place of the
+	// client's (filter.Leg.Body).
+	Own bool
+	// Written has the parameters of the request's query string that Policies
+	// wrote (filter.Message.EditQuery), whatever the client sent, for a
+	// Forwarder that leaves the client's own ones behind
+	// (docs/architecture/07-multi-protocol.md "Reading a document"); nil for a
+	// request that no Policy of a Route has seen.
+	Written *httpfield.Query
 	// Trace is the request's sampling decision; every leg injects it
 	// (emit.Tracer.Inject).
 	Trace *emit.Decision
@@ -862,6 +912,10 @@ type UpstreamResponse struct {
 	Endpoint  string
 	Attempts  int
 	ErrorKind string
+	// Composed is set by a composition for whatever it answers with, the response of
+	// its last step too: what the Response Cache keeps of it comes from a run of the
+	// whole composition and from none of its Upstreams alone.
+	Composed bool
 }
 
 // Switched is the Body of the 101 of a leg to a websocket Upstream, the one

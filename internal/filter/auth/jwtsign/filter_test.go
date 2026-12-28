@@ -433,6 +433,41 @@ func TestOutputCap(t *testing.T) {
 	}
 }
 
+// repeating is a result of config.claims that holds one part of a response in many
+// places: its text is longer than any limit. It notes the limit that it is given.
+type repeating struct {
+	expr.Value
+	limit int
+}
+
+func (v *repeating) PutBody([]byte, int, expr.Budget) (int, error) { panic("not a body") }
+
+func (v *repeating) PutJSON(_ []byte, most int, _ expr.Budget) (int, error) {
+	v.limit = most
+	return most + 1, nil
+}
+
+// program is an expression with the result v.
+type program struct {
+	expr.Program
+	v expr.Value
+}
+
+func (p program) EvalValue(*expr.Vars) (expr.Value, error) { return p.v, nil }
+
+// TestClaimsWrittenWithinOutputCap checks that claims are written as far as the
+// output cap and no further, and not first whole and then refused.
+func TestClaimsWrittenWithinOutputCap(t *testing.T) {
+	f := build(t, claimsConfig(v1alpha1.JWTSignAlgorithmEdDSA, `{"exp": 1}`, "t"), newStore(pkcs8(t, keys(t).ed)))
+	v := &repeating{}
+	f.claims = program{v: v}
+	x, m := onResponse(t, http.StatusOK, jsonHeader(), `{}`)
+	wantUndecided(t, "claims over the cap", f.Handle(t.Context(), phase.OnResponse, x), errTypeOutputCap)
+	if v.limit != testLimit || m.setBodies != 0 {
+		t.Errorf("the claims were written with the limit %d, and the body %d times, want %d and never", v.limit, m.setBodies, testLimit)
+	}
+}
+
 // TestBufferSentinels: a spent buffer budget or an oversized body, when
 // the body is read, decoded for CEL or replaced, is the SPI sentinel.
 func TestBufferSentinels(t *testing.T) {

@@ -540,6 +540,9 @@ func TestReplace(t *testing.T) {
 	if err := q.Replace(rewritten); err != nil {
 		t.Fatalf("Replace: %v", err)
 	}
+	if n := q.BytesRead(); n != 100*kib {
+		t.Errorf("BytesRead after a rewrite = %d, want the %d the client sent", n, 100*kib)
+	}
 	if bud.GateUsed() != 32*kib {
 		t.Fatalf("after Replace the budget holds %d, want one increment", bud.GateUsed())
 	}
@@ -563,12 +566,15 @@ func TestReplace(t *testing.T) {
 	if b := q.Buffered(); b == nil || len(b) != 0 || bud.Used() != 0 {
 		t.Fatalf("empty rewrite: %v, used %d", b, bud.Used())
 	}
+	if n := q.BytesRead(); n != 100*kib {
+		t.Errorf("BytesRead after an empty rewrite = %d, want the %d the client sent", n, 100*kib)
+	}
 	if rc, err := q.Open(); err != nil || rc != http.NoBody {
 		t.Fatalf("Open of an empty rewrite = %v, %v", rc, err)
 	}
 	q.Reset()
-	if bud.Used() != 0 {
-		t.Fatalf("Used = %d", bud.Used())
+	if bud.Used() != 0 || q.BytesRead() != 0 {
+		t.Fatalf("Used = %d, BytesRead = %d", bud.Used(), q.BytesRead())
 	}
 	// Without a budget a non-empty rewrite is refused.
 	var bare Request
@@ -583,8 +589,8 @@ func TestReplace(t *testing.T) {
 	if err := s.Replace([]byte("xyz!")); err != nil {
 		t.Fatal(err)
 	}
-	if b, ok := s.Gated(); !ok || string(b) != "xyz!" || s.Streamed() {
-		t.Fatal("a replaced stream is not gated")
+	if b, ok := s.Gated(); !ok || string(b) != "xyz!" || s.Streamed() || s.BytesRead() != 0 {
+		t.Fatal("a replaced stream is not gated, or counts as read")
 	}
 	s.Reset()
 	if bud.Used() != 0 {

@@ -60,6 +60,7 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 	m.Requests.Inc(1, emit.ProtoHTTP2, 503, emit.OriginDependency)
 	m.Requests.Inc(0, emit.ProtoSSE, 200, emit.OriginUpstream)
 	m.Requests.Inc(0, emit.ProtoWebSocket, 101, emit.OriginUpstream)
+	m.Requests.Inc(0, emit.ProtoGraphQL, 400, emit.OriginNode)
 	m.Requests.Inc(1, emit.NumRequestProtocols, 200, emit.OriginNode) // invalid protocol: dropped
 	m.Requests.Inc(1, emit.ProtoHTTP1, 200, 9)                        // invalid origin: dropped
 	m.Session(emit.ProtoSSE).Record(0, uint64(90*time.Second))
@@ -71,6 +72,7 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 		catalog.HTTPListenerRequestsTotal + `{listener="public-a",origin="dependency",protocol="http2",status_class="5xx"}`:   1,
 		catalog.HTTPListenerRequestsTotal + `{listener="public-a",origin="upstream",protocol="sse",status_class="2xx"}`:       1,
 		catalog.HTTPListenerRequestsTotal + `{listener="public-a",origin="upstream",protocol="websocket",status_class="1xx"}`: 1,
+		catalog.HTTPListenerRequestsTotal + `{listener="public-a",origin="node",protocol="graphql",status_class="4xx"}`:       1,
 		catalog.ListenerConnectionsTotal + `{listener="public-a",protocol="http1",result="tls_failure"}`:                      2,
 		catalog.ListenerOpenConnections + `{listener="public-a",protocol="http2"}`:                                            3,
 	} {
@@ -82,8 +84,8 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 	for _, p := range familySeries(pts, catalog.HTTPListenerRequestsTotal) {
 		total += p.value
 	}
-	if total != 3 {
-		t.Errorf("listener requests total = %v, want 3 (invalid indexes dropped)", total)
+	if total != 4 {
+		t.Errorf("listener requests total = %v, want 4 (invalid indexes dropped)", total)
 	}
 	if p := mustGet(t, pts, catalog.HTTPSessionDurationSeconds+`{listener="public-a",protocol="sse"}`); p.count != 1 || p.sum != 90 {
 		t.Errorf("event stream duration = %d records of %v s, want one of 90 s", p.count, p.sum)

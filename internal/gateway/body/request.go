@@ -74,6 +74,8 @@ type Request struct {
 	cur  []byte
 	gate *Buffer
 	acct Account
+	// sent is how much the client sent of a gated body, whatever became of it.
+	sent int64
 
 	// Streamed: st is allocated per request so a read blocked in a
 	// transport goroutine never races with the next request using this
@@ -173,7 +175,7 @@ func (q *Request) SetGated(g *Buffer) {
 	} else {
 		q.gen++ // re-setting the current gate keeps it, readers turn stale
 	}
-	q.mode, q.gate, q.cur = modeGated, g, g.Bytes()
+	q.mode, q.gate, q.cur, q.sent = modeGated, g, g.Bytes(), int64(g.Len())
 	if q.bud == nil {
 		q.bud, q.stripe = g.bud, g.stripe
 	}
@@ -242,9 +244,9 @@ func (q *Request) replaceLocked(b []byte, held int64, from *Account) error {
 	if shared {
 		b = bytes.Clone(b)
 	}
-	message := q.message
+	sent, message := q.readLocked(), q.message
 	q.clearLocked()
-	q.mode, q.message, q.cur, q.acct = modeGated, message, b, next
+	q.mode, q.message, q.cur, q.acct, q.sent = modeGated, message, b, next, sent
 	return nil
 }
 
@@ -273,7 +275,7 @@ func (q *Request) Reset() {
 // clearLocked empties q and invalidates its readers.
 func (q *Request) clearLocked() {
 	q.gen++
-	q.mode, q.message, q.cur, q.declared = modeEmpty, false, nil, 0
+	q.mode, q.message, q.cur, q.sent, q.declared = modeEmpty, false, nil, 0, 0
 	if q.gate != nil {
 		q.gate.Release()
 		q.gate = nil
@@ -308,15 +310,21 @@ func (q *Request) Streamed() bool {
 	return q.mode == modeStream
 }
 
-// BytesRead returns the body bytes read from the client: the gated length,
-// or the bytes a streamed body returned so far
-// (ruralz_http_request_body_bytes).
+// BytesRead returns the body bytes read from the client
+// (ruralz_http_request_body_bytes): the length of a gated body as it came,
+// whatever a transform made of it, or the bytes a streamed body returned so
+// far.
 func (q *Request) BytesRead() int64 {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
+	return q.readLocked()
+}
+
+// readLocked is BytesRead under q's lock.
+func (q *Request) readLocked() int64 {
 	switch q.mode {
 	case modeGated:
-		return int64(len(q.cur))
+		return q.sent
 	case modeStream:
 		q.st.mu.Lock()
 		defer q.st.mu.Unlock()

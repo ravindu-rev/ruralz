@@ -15,11 +15,12 @@ import (
 const headerAltSvc = "Alt-Svc"
 
 // altSvcField puts the Alt-Svc field of l in hdr, the header section of a
-// response over proto, so that clients of HTTP/1.1 and HTTP/2 find HTTP/3
-// (docs/architecture/03-data-plane.md "Listeners and protocols"). A response
-// over HTTP/3 never carries it. The field speaks of the origin the client
-// asked, so on a listener with http3 an Upstream's own, which speaks of the
-// Upstream, never passes; a listener without http3 leaves it as it came.
+// response over proto, the label of its HTTP version (protoIndex) whatever
+// protocol the request counts under, so that clients of HTTP/1.1 and HTTP/2
+// find HTTP/3 (docs/architecture/03-data-plane.md "Listeners and protocols").
+// A response over HTTP/3 never carries it. The field speaks of the origin the
+// client asked, so on a listener with http3 an Upstream's own, which speaks of
+// the Upstream, never passes; a listener without http3 leaves it as it came.
 func altSvcField(hdr http.Header, l *snapshot.Listener, proto int) {
 	switch {
 	case l == nil || len(l.AltSvc) == 0:

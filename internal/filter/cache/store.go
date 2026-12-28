@@ -6,6 +6,7 @@ package cache
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -52,16 +53,16 @@ func (f *Filter) startStore(x filter.Exchange, st *state) {
 		status: status, initialAge: age, route: st.route, method: x.Method(),
 		reqHeader: f.savedRequest(x.Header()), header: storedHeader(lh, st.received),
 	}
-	rawQuery := x.Received().RawQuery
+	path, rawQuery := x.Path(), x.Received().RawQuery
 	if vars != nil {
 		if vars.Request != nil {
-			rawQuery = vars.Request.RawQuery()
+			path, rawQuery = vars.Request.Path, vars.Request.RawQuery()
 		}
-		if vars.Upstream != nil {
+		if vars.Upstream != nil && !vars.Upstream.Composed {
 			e.upstream = vars.Upstream.Name
 		}
 	}
-	e.target = target(x, rawQuery)
+	e.target = target(x, path, rawQuery)
 	if st.credentialed {
 		e.flags |= flagCredentialed
 	}
@@ -213,15 +214,22 @@ func storedHeader(h http.Header, received time.Time) http.Header {
 }
 
 // target returns the saved request's target in absolute form: the scheme,
-// the authority as the client sent it, the normalized path and rawQuery.
-func target(x filter.Exchange, rawQuery string) string {
+// the authority as the client sent it, and the path and rawQuery as the
+// request Phases left them, which is what the leg sent. Where a Policy
+// rewrote the path, the one that the client asked for is the fragment, which
+// no request line carries: a replay reads request.pathParams from it
+// (filter.Replayer).
+func target(x filter.Exchange, path, rawQuery string) string {
 	authority := x.Received().Authority
 	if authority == "" {
 		authority = x.Host()
 	}
-	t := x.Scheme() + "://" + authority + x.Path()
+	t := x.Scheme() + "://" + authority + path
 	if rawQuery != "" {
 		t += "?" + rawQuery
+	}
+	if asked := x.Path(); asked != path {
+		t += "#" + url.PathEscape(asked)
 	}
 	return t
 }

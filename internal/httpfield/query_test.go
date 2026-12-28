@@ -83,6 +83,45 @@ func TestQueryEdits(t *testing.T) {
 	}
 }
 
+// TestQueryEdit checks edits by themselves: each does what the method of its
+// kind does, they apply in their order, and Edit reports whether the query
+// string changed.
+func TestQueryEdit(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		raw     string
+		edits   []QueryEdit
+		want    string
+		changed bool
+	}{
+		{"none", "a=1&&b", nil, "a=1&&b", false},
+		{"set", "a=1&b=2&%61=3", []QueryEdit{SetParam("a", "x y")}, "a=x%20y&b=2", true},
+		{"set to what is there", "a=1&b=2", []QueryEdit{SetParam("a", "1")}, "a=1&b=2", false},
+		{"set to what is there in other letters", "%61=1", []QueryEdit{SetParam("a", "1")}, "a=1", true},
+		{"set to the first of two", "a=1&a=2", []QueryEdit{SetParam("a", "1")}, "a=1", true},
+		{"set a new one", "", []QueryEdit{SetParam("a", "")}, "a=", true},
+		{"add beside others", "a=1&b=2", []QueryEdit{AddParam("a", "1&2")}, "a=1&b=2&a=1%262", true},
+		{"remove", "a=1&b=2&a", []QueryEdit{RemoveParam("a")}, "b=2", true},
+		{"remove what is not there", "a=1", []QueryEdit{RemoveParam("A")}, "a=1", false},
+		{"one after the other", "a=1", []QueryEdit{RemoveParam("a"), AddParam("a", "2"), SetParam("a", "3"), RemoveParam("b")}, "a=3", true},
+	} {
+		q := ParseQuery(tt.raw)
+		if changed := q.Edit(tt.edits...); q.String() != tt.want || changed != tt.changed {
+			t.Errorf("%s: Edit gives %q, %t; want %q, %t", tt.name, q.String(), changed, tt.want, tt.changed)
+		}
+	}
+}
+
+// TestQueryKeepsLittleStorage: a Query that held a long query string keeps no
+// storage of it.
+func TestQueryKeepsLittleStorage(t *testing.T) {
+	q := ParseQuery(strings.Repeat("&", 4*maxKeptSegments))
+	q.Reset("")
+	if cap(q.segs) > maxKeptSegments {
+		t.Errorf("an emptied Query keeps room for %d segments, want at most %d", cap(q.segs), maxKeptSegments)
+	}
+}
+
 func TestAppendQueryUnescape(t *testing.T) {
 	for _, tt := range []struct {
 		s, want string

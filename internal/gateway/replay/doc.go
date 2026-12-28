@@ -13,7 +13,8 @@
 // closes the response body. It resolves the Route and the Upstream by
 // name in the pinned snapshot: a Route the snapshot no longer holds as the
 // entry knew it (a composition Route for an entry without an Upstream, a
-// Route with upstreams otherwise), an Upstream it no longer holds, a full
+// Route with upstreams otherwise, a path template that does not match the
+// path of the client), an Upstream it no longer holds, a full
 // in-flight ceiling, no published snapshot, or a snapshot the ending
 // protocol already ended is filter.ErrNotAvailable.
 //
@@ -22,7 +23,12 @@
 // has in its query, and the leg sends that.
 //
 // The replay runs on a synthetic exchange: CEL request is the saved
-// request, route the named Route, source empty, consumer and auth null. On
+// request as the request Phases of the client's had left it, with the captures
+// of the path that the client asked for as its pathParams, route the named
+// Route, source empty, consumer and auth null. Those Phases do not run again.
+// Where the protocol of the Route has rules of its own for a request, its
+// Decoder checks that the request passes them still (snapshot.Cacheable), and
+// one that does not is an error. On
 // a Route with upstreams it runs one leg to the named Upstream through the
 // snapshot's snapshot.LegRunner, with that Upstream's upstream-leg
 // Policies, breaker, bulkhead and retries; on a composition Route it runs

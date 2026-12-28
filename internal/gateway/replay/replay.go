@@ -16,6 +16,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
@@ -110,7 +111,9 @@ type call struct {
 // Replay sends req, the saved request, to upstream on route in the
 // published snapshot (filter.Replayer): one leg to the named Upstream, or
 // for a composition entry, whose upstream is empty, the Route's whole
-// composition. The response holds the pin and the in-flight unit until
+// composition. The path that the client asked for, which request.pathParams are
+// captures of, is the fragment of the URL of req where a Policy rewrote it. The
+// response holds the pin and the in-flight unit until
 // the caller closes its body; only StatusCode, Status, Header, Trailer
 // (filled once the body was read to its end), ContentLength, Body and
 // Request are set. req is not modified.
@@ -161,6 +164,19 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 	if err != nil {
 		return nil, fmt.Errorf("replay: %w", err)
 	}
+	asked := path
+	if req.URL.Fragment != "" {
+		if asked, err = routematch.NormalizePath(req.URL.Fragment); err != nil {
+			return nil, fmt.Errorf("replay: the path that the client asked for: %w", err)
+		}
+	}
+	var params []expr.Param
+	if rt.Captures != nil {
+		var ok bool
+		if params, ok = rt.Captures(asked); !ok {
+			return nil, fmt.Errorf("replay: route %q no longer takes the path: %w", route, filter.ErrNotAvailable)
+		}
+	}
 	scheme := strings.ToLower(req.URL.Scheme)
 	if scheme == "" {
 		scheme = "http"
@@ -174,12 +190,20 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 	x := c.p.pool.Get()
 	c.x = x
 	x.Begin(hreq, &exchange.Start{
-		TraceID: c.decision.TraceID, Time: c.start, Scheme: scheme, Path: path,
+		TraceID: c.decision.TraceID, Time: c.start, Scheme: scheme, Path: asked,
 		Stripe: c.stripe, Limits: c.snap.Gateway.Limits,
 	})
-	x.SetRoute(rt, nil)
+	x.SetRoute(rt, params)
+	x.Exchange().Message().SetPath(path)
 	if err := c.gate(ctx, rt, path, hreq); err != nil {
 		return nil, fmt.Errorf("replay: request body: %w", err)
+	}
+	if d, ok := rt.Decoder.(snapshot.Cacheable); ok && !composed {
+		// The leg goes past the Decoder, which alone knows what the Route asks of a
+		// request.
+		if err := d.Recheck(ctx, x.Exchange()); err != nil {
+			return nil, fmt.Errorf("replay: route %q no longer sends the request: %w", route, err)
+		}
 	}
 	c.run = c.p.exec.BeginLegs(x, c.snap.LegChains)
 	o := x.Outbound()

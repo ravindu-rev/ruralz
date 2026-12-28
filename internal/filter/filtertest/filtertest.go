@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
@@ -100,6 +101,13 @@ func (m *Message) RawQuery() string { return m.Query }
 
 // SetRawQuery implements filter.Message.
 func (m *Message) SetRawQuery(q string) { m.Query = q }
+
+// EditQuery implements filter.Message.
+func (m *Message) EditQuery(edits ...httpfield.QueryEdit) {
+	q := httpfield.ParseQuery(m.Query)
+	q.Edit(edits...)
+	m.Query = q.String()
+}
 
 // Path implements filter.Message: PathV.
 func (m *Message) Path() string { return m.PathV }

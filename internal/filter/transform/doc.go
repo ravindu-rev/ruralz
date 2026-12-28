@@ -111,7 +111,9 @@
 // every occurrence with one parameter at the first one's place, else
 // appends it, written percent-encoded per RFC 3986 (httpfield.Query); a
 // computed value over httpfield.MaxQueryValueBytes is invalid_value. The
-// query is committed only when it changed.
+// message gets every query entry as an edit (filter.Message.EditQuery), one
+// that changes nothing too: what the Policy writes is the Policy's, also where
+// the client sent the same.
 //
 // A set entry with target path rewrites the forwarded path
 // (filter.Message.SetPath) with its string result, which must start with
@@ -183,6 +185,6 @@
 // read-only, between requests. A call of literal operations (remove,
 // literal replace and arrayOps entries) allocates only the rewritten body
 // the message keeps; a pattern replace allocates as the regexp package
-// does once a string matches, a query edit its new query string, and CEL
-// entries their results. A Filter is immutable and safe for concurrent use.
+// does once a string matches, a query edit the parameter it writes and the new
+// query string, and CEL entries their results. A Filter is immutable and safe for concurrent use.
 package transform

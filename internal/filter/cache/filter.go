@@ -81,7 +81,7 @@ func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
 	}
 	rcv := x.Received()
 	st.whole = rcv.Whole
-	if rcv.ContentLength != 0 || st.req.NoStore {
+	if rcv.ContentLength != 0 || rcv.Uncached || st.req.NoStore {
 		return f.bypass(x, st)
 	}
 	value, ok := f.partition(ctx, x)

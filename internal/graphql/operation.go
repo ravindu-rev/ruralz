@@ -27,6 +27,8 @@ type Operation struct {
 	// Size is what the limits of an operation count.
 	Size Size
 
+	// request is what the operation was read from, which has the memory of both.
+	request    *Request
 	sizer      *sizer
 	text       string
 	variables  []byte
@@ -70,9 +72,13 @@ func (r *Request) Operation() (_ *Operation, err error) {
 	if err != nil {
 		return nil, err
 	}
-	o.variables, o.extensions = r.Variables, r.Extensions
+	o.request, o.variables, o.extensions = r, r.Variables, r.Extensions
 	return o, nil
 }
+
+// Free gives back what is reserved for the Operation of a Request and for that, as
+// Request.Free does.
+func (o *Operation) Free() { o.request.Free() }
 
 // selectOperation returns the operation of d called name, or the only one
 // for an empty name. Its error is an *Error.
@@ -100,6 +106,9 @@ const (
 	// messageGetMutation refuses to change something for a request whose
 	// method says that it does not.
 	messageGetMutation = "a GET runs no mutation"
+	// messageSubscription refuses an operation that has a result for each
+	// event.
+	messageSubscription = "the operation is a subscription, and this Route answers a request with one result"
 )
 
 // newOperation returns the operation def of the document z measures, with
@@ -161,6 +170,15 @@ func (o *Operation) Type() syntax.OperationType { return o.Definition.Type }
 
 // Name returns the operation's name, empty for an anonymous one.
 func (o *Operation) Name() string { return o.Definition.Name }
+
+// CheckSingle refuses a subscription, for a Route that answers each request
+// with one result. Its error is an *Error.
+func (o *Operation) CheckSingle() error {
+	if o.Type() == syntax.Subscription {
+		return refusal(o.Document.Source, o.Definition.Offset, messageSubscription)
+	}
+	return nil
+}
 
 // Text returns the canonical text of the operation: the operation and the
 // fragments it uses, as syntax.AppendOperation writes them. It is what

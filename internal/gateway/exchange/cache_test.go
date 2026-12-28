@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -72,11 +73,15 @@ func TestReceived(t *testing.T) {
 	if got := y.Exchange().Received(); got.ContentLength != -1 || got.Internal || got.Authorized {
 		t.Fatalf("Received() of a chunked body = %+v, want the length -1, no internal request and no Authorization", got)
 	}
-	for _, gate := range []bool{true, false} {
+	for needs, want := range map[snapshot.BodyNeeds]bool{
+		{ResponseGate: true, Readable: true}:               true,
+		{DocumentGate: true, Chunks: true, Readable: true}: true,
 		// A Policy of an Upstream alone reads its leg's response, not the client's.
-		z := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("r", snapshot.BodyNeeds{ResponseGate: gate, Readable: true}))
-		if got := z.Exchange().Received().Whole; got != gate {
-			t.Errorf("Received().Whole = %t on a Route whose client response is gated: %t", got, gate)
+		{Readable: true}: false,
+	} {
+		z := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("r", needs))
+		if got := z.Exchange().Received().Whole; got != want {
+			t.Errorf("Received().Whole = %t on a Route with %+v, want %t", got, needs, want)
 		}
 		f.pool.Put(z)
 	}
@@ -99,6 +104,72 @@ func TestReceivedInternal(t *testing.T) {
 	f.pool.Put(x)
 	if x.made {
 		t.Error("the pooled state is still that of an internal request")
+	}
+}
+
+// asked is a Decoder that has some requests kept out of the Response Cache.
+type asked struct {
+	snapshot.Decoder
+	n int
+}
+
+// Cacheable implements snapshot.Cacheable: a GET with a query string.
+func (d *asked) Cacheable(r *http.Request) bool {
+	d.n++
+	return r.Method == http.MethodGet && r.URL.RawQuery != ""
+}
+
+// Recheck implements snapshot.Cacheable.
+func (*asked) Recheck(context.Context, filter.Exchange) error { return nil }
+
+func TestReceivedUncached(t *testing.T) {
+	// The Decoder of a Route with a cache Policy says which requests the
+	// Response Cache is for: the request as the client sent it, for the client
+	// view and the legs, and for that request alone.
+	f := newFixture(t)
+	d := &asked{}
+	cached, plain := teeRoute(false), testRoute("plain", snapshot.BodyNeeds{})
+	cached.Decoder, plain.Decoder = d, d
+	for _, tt := range []struct {
+		name, method, target string
+		rt                   *snapshot.Route
+		want                 bool
+		asks                 int
+	}{
+		{"for the cache", http.MethodGet, "/graphql?q=1", cached, false, 1},
+		{"not for the cache", http.MethodGet, "/graphql", cached, true, 1},
+		{"another method", http.MethodHead, "/graphql?q=1", cached, true, 1},
+		{"a Route without a cache Policy", http.MethodGet, "/graphql", plain, false, 0},
+		{"a Route without a Decoder", http.MethodGet, "/graphql", teeRoute(false), false, 0},
+	} {
+		d.n = 0
+		x := f.routed(serverRequest(tt.method, tt.target, "", nil), tt.rt)
+		x.Enter(testPolicy("tr", 0, phase.ClassTransform, phase.ScopeRoute, 0), phase.OnRequestHeaders, nil)
+		x.Exchange().Message().SetRawQuery("q=2")
+		l := x.Leg("orders", "")
+		if got, onLeg := x.Exchange().Received().Uncached, l.Exchange().Received().Uncached; got != tt.want || onLeg != tt.want || d.n != tt.asks {
+			t.Errorf("%s: Received().Uncached = %t, on a leg %t, and the Decoder was asked %d times; want %t and %d", tt.name, got, onLeg, d.n, tt.want, tt.asks)
+		}
+		l.Release()
+		f.pool.Put(x)
+		if x.uncached {
+			t.Errorf("%s: the pooled state keeps what was said of its last request", tt.name)
+		}
+	}
+}
+
+func TestUpstreamOfAComposition(t *testing.T) {
+	// The response of a composition is no one Upstream's for the Response Cache,
+	// while CEL has the Upstream of its last step.
+	f := newFixture(t)
+	for _, composed := range []bool{true, false} {
+		x := f.routed(serverRequest(http.MethodGet, "/", "", nil), teeRoute(false))
+		x.SetResponse(&snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Upstream: "orders", Endpoint: "e:80", Composed: composed})
+		x.Enter(testPolicy("cache", 1, phase.ClassCache, phase.ScopeRoute, 1), phase.OnResponse, nil)
+		if got, want := x.Exchange().Vars().Upstream, (expr.Upstream{Name: "orders", Endpoint: "e:80", Composed: composed}); got == nil || *got != want {
+			t.Errorf("Vars().Upstream = %+v, want %+v", got, want)
+		}
+		f.pool.Put(x)
 	}
 }
 

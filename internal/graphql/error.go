@@ -150,6 +150,22 @@ func (e *Error) AppendResult(dst []byte) []byte {
 	return append(dst, `]}`...)
 }
 
+// Answer returns the response that e is before commit, for a client that sent
+// these Accept header fields: its status, its header fields and its body.
+func (e *Error) Answer(accept []string) (status int, header http.Header, body []byte) {
+	header = http.Header{"Content-Type": {ResultMediaType(accept)}, "Cache-Control": {"no-store"}}
+	return e.Status(), header, e.AppendResult(nil)
+}
+
+// Registered returns the code that a Node records of a response with e. The
+// two answers of the persisted queries protocol are no failures and have none.
+func (e *Error) Registered() string {
+	if e.Code == CodeQueryNotFound || e.Code == CodeQueryNotSupported {
+		return ""
+	}
+	return e.Code
+}
+
 // The media types of a GraphQL result.
 const (
 	// MediaTypeResult is the media type of GraphQL over HTTP, whose status

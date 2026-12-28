@@ -5,7 +5,9 @@ package graphql
 
 import (
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -87,6 +89,54 @@ func TestErrorText(t *testing.T) {
 	}
 	if got, want := (&Error{Message: "a"}).Explain(), "a"; got != want {
 		t.Errorf("Explain() without a cause = %q, want %q", got, want)
+	}
+}
+
+// TestAnswer checks the response that a refusal is, and the code that a Node
+// records of it: none for the answers of the persisted queries protocol.
+func TestAnswer(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		e        *Error
+		accept   []string
+		status   int
+		media    string
+		body     string
+		recorded string
+	}{
+		{
+			"a refusal", refuse("no"),
+			[]string{MediaTypeResult},
+			http.StatusBadRequest, MediaTypeResult,
+			`{"errors":[{"message":"no","extensions":{"code":"RZ-RT-033"}}]}`, CodeRefused,
+		},
+		{
+			"a refusal beyond the prefix", &Error{Code: CodeBeyondPrefix, Message: "no"}, nil, http.StatusRequestEntityTooLarge, MediaTypeJSON,
+			`{"errors":[{"message":"no","extensions":{"code":"RZ-RT-032"}}]}`, CodeBeyondPrefix,
+		},
+		{
+			"an unknown hash", Unknown(), nil, http.StatusOK, MediaTypeJSON,
+			`{"errors":[{"message":"PersistedQueryNotFound","extensions":{"code":"PERSISTED_QUERY_NOT_FOUND"}}]}`, "",
+		},
+		{
+			"a hash that no one takes", Unknown(Rules{}),
+			[]string{"*/*"},
+			http.StatusOK, MediaTypeJSON,
+			`{"errors":[{"message":"PersistedQueryNotSupported","extensions":{"code":"PERSISTED_QUERY_NOT_SUPPORTED"}}]}`, "",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			status, header, body := tt.e.Answer(tt.accept)
+			want := http.Header{"Content-Type": {tt.media}, "Cache-Control": {"no-store"}}
+			if status != tt.status || !maps.EqualFunc(header, want, slices.Equal) || string(body) != tt.body {
+				t.Errorf("Answer = %d, %v, %s, want %d, %v, %s", status, header, body, tt.status, want, tt.body)
+			}
+			if got := tt.e.Registered(); got != tt.recorded {
+				t.Errorf("Registered() = %q, want %q", got, tt.recorded)
+			}
+		})
 	}
 }
 

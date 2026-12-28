@@ -65,9 +65,9 @@
 // cannot diverge, with one shared LegChain per Upstream; its forwarder
 // (upstream/forward.New for upstreams, the composition engine for
 // composition), or, for a redirect Route, its redirect (internal/gateway/redirect,
-// with no forwarder and no body need); the mirrors of a Route with
-// upstreams, in Upstream name order, each with the in-flight counter of
-// the previous snapshot's mirror of the same Route and Upstream, so
+// with no forwarder and no body need); the mirrors of a Route with upstreams
+// of any protocol but graphql, in Upstream name order, each with the in-flight
+// counter of the previous snapshot's mirror of the same Route and Upstream, so
 // maxInFlight bounds the Node across Hot Reloads, and its
 // ruralz_upstream_mirrors_total handles; its Route timeout (15 s); the
 // largest stateStoreTimeout of its State Store Policies; and its body
@@ -77,8 +77,8 @@
 // does, and a JSON body has to be strict JSON where a CEL field of the Route
 // reads request.body, or a Policy on its client leg or on an Upstream leg
 // reads the body, in a CEL field or by what its Filter says
-// (filter.JSONReader), except on an ai Route, whose Decoder refuses the body
-// itself; the client response is gated for a client transform.response whose
+// (filter.JSONReader), except on a Route with a Decoder, which refuses such a
+// body itself; the client response is gated for a client transform.response whose
 // config or when reads the body, and for an ai.guardrail, which leaves a stream
 // that it reads event by event ungated; it is teed for the Response Cache on a
 // Route whose chain holds a cache Policy; and the legs ask their Upstreams for
@@ -106,6 +106,23 @@
 // AIProvider that no attempt could reach or authenticate to, each Router,
 // forwarder and composition, and each compiled CEL field (RZ-CFG-014,
 // RZ-CFG-015).
+//
+// # GraphQL Routes
+//
+// A Route to graphql Upstreams hands the operations of its clients on whole
+// (docs/architecture/07-multi-protocol.md "GraphQL"): a graphql.PassThrough over
+// its forwarder is both its Decoder and its Forwarder, built with the
+// validation.graphql Policies of its chain and with the documents that the clients
+// of the Node have registered, which outlive a snapshot. A Router with a
+// match.graphql looks for the document of a hash there and in the trusted
+// documents of every attached validation.graphql Policy (Snapshot.Documents).
+//
+// One with graphql.operation is a REST Route to its clients: a composition of one
+// leg (graphql.NewFixed) sends the operation of the Bundle over the same forwarder,
+// with a program per variable. It has no Decoder, so its body needs are those of an
+// http Route, and a variable that reads request.body gates the body. Its
+// validation.graphql Policies have held the operation to their limits when the
+// Bundle was validated, so they gate nothing.
 //
 // # Invalidating Routes
 //

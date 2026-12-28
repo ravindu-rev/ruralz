@@ -118,12 +118,23 @@
 // upstream, endpoint and attempts describe the last step in list order whose
 // leg ran (snapshot.UpstreamResponse, Error).
 //
+// # One leg
+//
+// Engine.Single makes a Composition of one leg whose request somebody else words
+// and whose answer somebody else reads: the fixed operation of a GraphQL Route
+// (docs/architecture/07-multi-protocol.md "Fixed operations"). The leg runs and
+// fails as a step that merges does, and the response has the header fields of a
+// merged one over what was read, without a decoded copy of the body. To the rest
+// of the Node such a Route is a composition Route: it relays no 103 and mirrors
+// nothing, and the Response Cache runs it whole to revalidate an entry.
+//
 // # Bodies and resources
 //
 // The final step that streams keeps its leg's body, cut where it passes
 // maxBodyBytes with an error carrying RZ-UP-009; every other step body is
 // gated through body.ReadGate and released when the request no longer
-// needs it. The merged body holds its reservation until it is closed.
+// needs it. The merged body holds its reservation until it is closed, as the
+// answer of a Single does, a part of the gated body or a text of its own.
 // Times come from the injected clock, so tests run on clocktest.Fake; the
 // engine starts goroutines only for aggregate steps, and joins every one
 // before Forward returns.

@@ -29,7 +29,7 @@ const (
 	// without hashKey.
 	codeSchema = "RZ-CFG-005"
 	// codeUnserved is a feature this Node release does not serve: a
-	// protocol other than http, websocket and grpc.
+	// protocol other than http, websocket, grpc and graphql.
 	codeUnserved = "RZ-CFG-040"
 )
 
@@ -140,7 +140,7 @@ func parseSettings(c *Config) (settings, error) {
 	name := u.Metadata.Name
 	sp := &u.Spec
 	switch sp.Protocol {
-	case v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolGRPC:
+	case v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolGRPC, v1alpha1.UpstreamProtocolGraphQL:
 	default:
 		return settings{}, errcode.Errorf(codeUnserved, "Upstream %q: protocol %q is not served by this release", name, sp.Protocol)
 	}

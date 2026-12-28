@@ -6,12 +6,14 @@ package graphql
 import (
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
@@ -32,9 +34,6 @@ type Request struct {
 	Hash string
 	// get is set for the request of a GET, which runs no mutation.
 	get bool
-	// found is set once a document was found by its hash: it is not the
-	// client's to register.
-	found bool
 	// mem is what is reserved for the Request and its Operation.
 	mem account
 }
@@ -74,11 +73,20 @@ const (
 	messageSemicolon   = "the query string holds a semicolon that is not escaped"
 	messageSpelling    = "a parameter of the query string is another spelling of a part of a GraphQL request"
 	messageMemberCase  = "a member of the request body is a part of a GraphQL request in other letters"
+	messageMediaType   = "the body of a GraphQL request has a JSON media type"
+	messageCharset     = "the body of a GraphQL request is UTF-8, and its media type names another charset"
+	messageCoding      = "the body of a GraphQL request has no content coding, and this one names one"
+	messageBody        = "a GET has its GraphQL request in the query string, and this one has a body too"
+	messageMethod      = "a GraphQL request is a GET or a POST"
+	messageTwoPlaces   = "the query string of a POST names a part of the GraphQL request that its body holds"
+	messageTwice       = "a parameter of the query string stands there twice"
+	messageChangedPart = "a part of the GraphQL request in the query string is not the one that was read"
 )
 
-// Read returns the GraphQL request that an HTTP request carries: in the query
-// string of a GET, or in the body of a POST whose Content-Type is JSON
-// (docs/architecture/07-multi-protocol.md "Reading a request").
+// Read returns the GraphQL request that an HTTP request with the header section
+// h carries: in the query string of a GET, or in the body of a POST whose
+// Content-Type is JSON (docs/architecture/07-multi-protocol.md "Reading a
+// request").
 //
 // Whatever it takes beside the body is reserved in m first, until Request.Free
 // gives it back; a nil m reserves nothing. Its error is an *Error, or that of m as
@@ -88,28 +96,49 @@ const (
 // may take for a part of it is refused, since the operation that runs there
 // would not be the one that was checked: a parameter in the query string of a
 // POST, the body of a GET, a second spelling of a name.
-func Read(method, contentType, rawQuery string, body []byte, m Memory) (*Request, error) {
+func Read(method string, h http.Header, rawQuery string, body []byte, m Memory) (*Request, error) {
 	switch method {
 	case http.MethodGet:
-		if len(body) > 0 {
-			return nil, refuse("a GET has its GraphQL request in the query string, and this one has a body too")
+		if err := CheckGet(body); err != nil {
+			return nil, err
 		}
 		return DecodeQuery(rawQuery, m)
 	case http.MethodPost:
+		if err := CheckPost(h, rawQuery); err != nil {
+			return nil, err
+		}
+		return DecodeBody(body, m)
 	default:
-		return nil, refuse("a GraphQL request is a GET or a POST")
+		return nil, refuse(messageMethod)
 	}
-	if !jsonval.IsJSONMediaType(contentType) {
-		return nil, refuse("the body of a GraphQL request has a JSON media type")
+}
+
+// CheckGet refuses a GET that has a body, or the beginning of one, where another
+// reader could find another request than its query string holds. Its error is an
+// *Error.
+func CheckGet(body []byte) error {
+	if len(body) > 0 {
+		return refuse(messageBody)
 	}
-	named := false
-	if err := parameters(rawQuery, func(string, string) error { named = true; return nil }); err != nil {
-		return nil, err
+	return nil
+}
+
+// CheckPost refuses a POST for what it says beside its body, where another
+// reader could find another request than the body holds: a media type that is
+// not JSON in UTF-8, a content coding, and a query string that names a part of
+// the request. Its error is an *Error.
+func CheckPost(h http.Header, rawQuery string) error {
+	lines := h["Content-Type"]
+	if len(lines) != 1 || !jsonval.IsJSONMediaType(lines[0]) {
+		return refuse(messageMediaType)
 	}
-	if named {
-		return nil, refuse("the query string of a POST names a part of the GraphQL request that its body holds")
+	if httpfield.NamesOtherCharset(lines[0]) {
+		return refuse(messageCharset)
 	}
-	return DecodeBody(body, m)
+	if httpfield.NamesCoding(h["Content-Encoding"]) {
+		return refuse(messageCoding)
+	}
+	return parameters(rawQuery, func(string, string) error { return refuse(messageTwoPlaces) })
 }
 
 // DecodeBody returns the GraphQL request that a JSON request body holds. The
@@ -445,7 +474,7 @@ func DecodeQuery(rawQuery string, m Memory) (_ *Request, err error) {
 	seen := map[string]bool{}
 	err = parameters(rawQuery, func(name, value string) error {
 		if seen[name] {
-			return refuse("a parameter of the query string stands there twice")
+			return refuse(messageTwice)
 		}
 		seen[name] = true
 		kept += jsonval.AllocSize(int64(len(value)), false)
@@ -488,19 +517,37 @@ func (r *Request) parameter(name string, text []byte) error {
 // of a GraphQL request, its value decoded, until f fails.
 //
 // Whatever its name, it refuses what another reader may find a part of the
-// request in. Those are a semicolon that is not escaped, where some readers
-// begin the next parameter, a parameter that does not decode to UTF-8, and a
-// name whose first word is that of a part in any letters while the name is
-// not the part's own: some readers drop the case of letters, others the spaces
-// and control characters around a name, and name[x] and name.x are a value
-// within name to many.
+// request in: what pairs refuses, and a name whose first word is that of a
+// part in any letters while the name is not the part's own. Some readers drop
+// the case of letters, others the spaces and control characters around a name,
+// and name[x] and name.x are a value within name to many.
 func parameters(rawQuery string, f func(name, value string) error) error {
+	return pairs(rawQuery, func(_, name, value string) error {
+		part := partCalled(firstWord(name))
+		if part == "" {
+			return nil
+		}
+		if name != part {
+			return refuse(messageSpelling)
+		}
+		return f(name, value)
+	})
+}
+
+// pairs calls f for each parameter of a query string, as it stands there and with
+// its name and its value decoded, until f fails. It refuses a semicolon that is
+// not escaped, where some readers begin the next parameter, and a parameter that
+// does not decode to UTF-8.
+func pairs(rawQuery string, f func(pair, name, value string) error) error {
 	if strings.Contains(rawQuery, ";") {
 		return refuse(messageSemicolon)
 	}
 	for rawQuery != "" {
 		var p string
 		p, rawQuery, _ = strings.Cut(rawQuery, "&")
+		if p == "" {
+			continue
+		}
 		k, v, _ := strings.Cut(p, "=")
 		name, err := url.QueryUnescape(k)
 		if err != nil || !utf8.ValidString(name) {
@@ -510,18 +557,69 @@ func parameters(rawQuery string, f func(name, value string) error) error {
 		if err != nil || !utf8.ValidString(value) {
 			return refuse(messageQueryString)
 		}
-		part := partCalled(firstWord(name))
-		if part == "" {
-			continue
-		}
-		if name != part {
-			return refuse(messageSpelling)
-		}
-		if err := f(name, value); err != nil {
+		if err := f(p, name, value); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// AddedQuery returns the query string that goes to an Upstream beside a GraphQL
+// request (docs/architecture/07-multi-protocol.md "Reading a document"): the
+// parameters of written, the ones that Policies wrote, each as it stands there.
+// What only the client sent stays behind. A service may know another name for an
+// operation than the parts of a request have, and would run one that nobody
+// checked.
+//
+// rawQuery is the query string as the Policies left it, and read the one that
+// the request was read from. Policies change a request in the form that they read
+// it in, so one with another part in its query string than it was read with is
+// refused: it would go on without the change. Its error is an *Error.
+func AddedQuery(rawQuery, read, written string) (string, error) {
+	if rawQuery != read {
+		was, err := partsOf(read)
+		if err != nil {
+			return "", err
+		}
+		is, err := partsOf(rawQuery)
+		if err != nil {
+			return "", err
+		}
+		if !maps.Equal(was, is) {
+			return "", refuse(messageChangedPart)
+		}
+	}
+	var added strings.Builder
+	err := pairs(written, func(pair, name, _ string) error {
+		switch part := partCalled(firstWord(name)); {
+		case part == "":
+			if added.Len() > 0 {
+				added.WriteByte('&')
+			}
+			added.WriteString(pair)
+		case name != part:
+			return refuse(messageSpelling)
+		default:
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return added.String(), nil
+}
+
+// partsOf returns the parts of a GraphQL request that a query string has, the
+// value of each by its name.
+func partsOf(rawQuery string) (map[string]string, error) {
+	parts := map[string]string{}
+	return parts, parameters(rawQuery, func(name, value string) error {
+		if _, twice := parts[name]; twice {
+			return refuse(messageTwice)
+		}
+		parts[name] = value
+		return nil
+	})
 }
 
 // partCount is how many parts a GraphQL request has.

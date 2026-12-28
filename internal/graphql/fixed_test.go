@@ -4,9 +4,8 @@
 package graphql
 
 import (
-	"encoding/json"
 	"errors"
-	"math"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -107,49 +106,47 @@ func TestFixedVariables(t *testing.T) {
 	}
 }
 
-// TestAppendRequest checks the body a fixed operation sends: the canonical
+// TestWriteRequest checks the body a fixed operation sends: the canonical
 // text, its name and the variables in the order of their names.
-func TestAppendRequest(t *testing.T) {
+func TestWriteRequest(t *testing.T) {
 	t.Parallel()
 	f := fixedOf(t, "query GetProduct($id: ID!, $n: Int) { product(id: $id, n: $n) { name } }")
-	in := jsonval.NewObject(2)
-	in.Set("b", json.Number("1.50"))
-	in.Set("a", nil)
+	written := func(text string) func(*jsonval.Buffer) { return func(b *jsonval.Buffer) { b.AppendText(text) } }
 	tests := []struct {
-		name string
-		vs   map[string]any
-		want string
+		name      string
+		variables func(*jsonval.Buffer)
+		want      string
 	}{
-		{"variables", map[string]any{"n": int64(3), "id": `a"é`}, `"variables":{"id":"a\"é","n":3}`},
-		{"trees", map[string]any{"n": []any{true, in}}, `"variables":{"n":[true,{"a":null,"b":1.50}]}`},
+		{"variables", written(`{"id":"a\"é","n":3}`), `"variables":{"id":"a\"é","n":3}`},
+		{"none given", written(`{}`), `"variables":{}`},
 		{"none", nil, `"variables":{}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			b, err := f.AppendRequest([]byte("x"), tt.vs)
-			if err != nil {
-				t.Fatalf("AppendRequest: %v", err)
+			var out jsonval.Buffer
+			out.AppendByte('x')
+			if f.WriteRequest(&out, tt.variables); out.Err() != nil {
+				t.Fatalf("WriteRequest: %v", out.Err())
 			}
+			b := out.Bytes()
 			want := `x{"query":"query GetProduct($id:ID!$n:Int){product(id:$id n:$n){name}}","operationName":"GetProduct",` + tt.want + `}`
 			if string(b) != want {
-				t.Errorf("AppendRequest = %s, want %s", b, want)
+				t.Errorf("WriteRequest writes %s, want %s", b, want)
 			}
 			if _, err := DecodeBody(b[1:], nil); err != nil {
 				t.Errorf("the request is none: %v", err)
 			}
 		})
 	}
-	if b, err := fixedOf(t, "{a}").AppendRequest(nil, nil); err != nil || string(b) != `{"query":"query{a}","variables":{}}` {
-		t.Errorf("AppendRequest of an anonymous query = %s, %v", b, err)
+	var out jsonval.Buffer
+	if fixedOf(t, "{a}").WriteRequest(&out, nil); out.Err() != nil || string(out.Bytes()) != `{"query":"query{a}","variables":{}}` {
+		t.Errorf("WriteRequest of an anonymous query writes %s, %v", out.Bytes(), out.Err())
 	}
-	for name, v := range map[string]any{"an infinity": math.Inf(1), "no UTF-8": "\xff", "no JSON value": struct{}{}} {
-		_, err := f.AppendRequest(nil, map[string]any{"id": v})
-		if err == nil {
-			t.Errorf("a variable that is %s is sent", name)
-			continue
-		}
-		wantRefusal(t, err, CodeResult, "JSON does not hold")
+	failure := errors.New("no JSON")
+	out.Reset(nil, 0)
+	if f.WriteRequest(&out, func(b *jsonval.Buffer) { b.Fail(failure) }); !errors.Is(out.Err(), failure) {
+		t.Errorf("WriteRequest = %v, want the error of the variables", out.Err())
 	}
 }
 
@@ -233,5 +230,26 @@ func TestReadResult(t *testing.T) {
 				t.Errorf("ReadResult = %s, partial %t, want %s, partial %t", got.Value, got.Partial, tt.want, tt.partial)
 			}
 		})
+	}
+}
+
+// TestReadResultManyElements checks the memory that a list of short values takes:
+// that of their text, and nothing for each of them.
+func TestReadResultManyElements(t *testing.T) {
+	const n = 1 << 20
+	body := []byte(`{"data":{"a":[1` + strings.Repeat(",1", n-1) + `]}}`)
+	target, err := jsonval.ParseDotPath("a.*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got, err := ReadResult(body, target, nil)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(got.Value) != 2*n+1 {
+		t.Fatalf("ReadResult = %d bytes, %v, want %d", len(got.Value), err, 2*n+1)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > 8*uint64(len(body)) {
+		t.Errorf("ReadResult took %d bytes for an answer of %d", took, len(body))
 	}
 }
