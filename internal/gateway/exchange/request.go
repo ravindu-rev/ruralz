@@ -612,22 +612,24 @@ func (x *Request) invalidateRequestView() {
 	x.req.Body = nil
 }
 
-// readsBody reports whether a CEL field may read request.body. The body of a unary
-// call, and of a request that becomes one, is whole whatever its Route does with it, so
-// there the compiled Route says it, and a body that nothing reads is neither converted nor
-// decoded (docs/architecture/07-multi-protocol.md "Policies on calls").
-func (x *Request) readsBody() bool {
-	return x.route == nil || x.route.Body.StrictJSON || !x.forms.unary && x.route.Transcoder == nil
-}
+// readsBody reports whether a CEL field may read request.body, which the compiled Route
+// says (BodyNeeds.RequestJSON). A body is whole for many reasons that need no value of
+// it, such as the Decoder of a protocol, a signature or a unary call, and one that
+// nothing reads is neither converted nor decoded
+// (docs/architecture/02-configuration-model.md "Body buffering and limits").
+func (x *Request) readsBody() bool { return x.route == nil || x.route.Body.RequestJSON() }
 
-// activation returns the client CEL activation of the current Phase:
-// request.body once the body is gated and where something reads it, response.body in
-// onResponse when the response is gated or the Route gates it.
+// readsReply is readsBody for response.body, on either leg (BodyNeeds.ResponseJSON).
+func (x *Request) readsReply() bool { return x.route == nil || x.route.Body.ResponseJSON }
+
+// activation returns the client CEL activation of the current Phase: request.body once
+// the body is gated, and response.body in onResponse when the response is gated or the
+// Route gates it, each where something reads it.
 func (x *Request) activation() *expr.Vars {
 	if x.readsBody() {
 		x.ensureRequestView()
 	}
-	if x.ph == phase.OnResponse {
+	if x.ph == phase.OnResponse && x.readsReply() {
 		x.ensureResponseView(context.Background())
 	}
 	return &x.vars

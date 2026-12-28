@@ -324,7 +324,7 @@ func TestReplyForms(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			x := f.call(snapshot.BodyNeeds{ResponseGate: true})
+			x := f.call(snapshot.BodyNeeds{ResponseGate: true, ResponseJSON: true})
 			x.SetForms(tags(tc.text))
 			reply(x, http.StatusOK, "pen+x")
 			if err := x.GateResponse(ctx); err != nil {
@@ -488,7 +488,7 @@ func TestCachedReply(t *testing.T) {
 func TestLegForms(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
-	x := f.call(snapshot.BodyNeeds{RequestGate: true, StrictJSON: true})
+	x := f.call(snapshot.BodyNeeds{RequestGate: true, StrictJSON: true, ResponseJSON: true})
 	forms := tags(false)
 	if err := x.GateMessage(ctx, message("pen+x", forms)); err != nil {
 		t.Fatalf("GateMessage() = %v", err)

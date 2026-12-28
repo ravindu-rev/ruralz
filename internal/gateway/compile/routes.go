@@ -205,9 +205,14 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 		}
 		if rt.Spec.Redirect == nil {
 			out.Body = b.bodyNeeds(ch, gate)
-			// The Decoder of a protocol refuses such a body itself, in the words of that.
-			// The one of a composition reads no request of the client: its steps do.
-			out.Body.StrictJSON = (out.Decoder == nil || rt.Spec.Composition != nil) && b.strictJSON(res, ch, protocol)
+			if b.readsRequest(res, ch) {
+				// The Decoder of a protocol refuses a body that is no strict JSON itself,
+				// in the words of that (docs/architecture/06-ai-llm-gateway.md "Surface
+				// decoder"). The one of a composition reads no request of the client: its
+				// steps do.
+				decoded := rt.Spec.Composition == nil && (out.Decoder != nil || protocol == v1alpha1.UpstreamProtocolAI)
+				out.Body.StrictJSON, out.Body.DecodedJSON = !decoded, decoded
+			}
 		}
 		out.StateStoreMax = b.stateStoreMax(&out.Chain)
 		b.routes[i] = out
@@ -247,7 +252,8 @@ func (b *build) boundListeners(rt *v1alpha1.Route) []string {
 // (cachesLeg). An event stream is read event by event when a Policy of the
 // client leg or of an Upstream leg subscribes to onChunk. The Upstreams are
 // asked for a response the Node can read when a Policy on either leg reads its
-// events or its body.
+// events or its body, and one becomes a value for CEL when a field of such a Policy
+// reads response.body.
 func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 	n := snapshot.BodyNeeds{RequestGate: gate}
 	if ch == nil {
@@ -261,14 +267,16 @@ func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 		n.RequestGate = n.RequestGate || a.gatesBody
 		n.ResponseGate = n.ResponseGate || a.readsResponse
 		n.DocumentGate = n.DocumentGate || a.readsDocuments
+		n.ResponseJSON = n.ResponseJSON || a.valuesResponse
 		n.ResponseTee = n.ResponseTee || e.Type == v1alpha1.PolicyTypeCache
 	}
 	n.ResponseTee = n.ResponseTee || b.cachesLeg(ch)
 	n.Chunks = len(ch.Client[phase.OnChunk]) > 0
 	for i := range ch.Legs {
 		for _, e := range distinct(&ch.Legs[i].Phases) {
-			if a := b.attachmentOf(e); a != nil && a.gatesBody {
-				n.RequestGate = true
+			if a := b.attachmentOf(e); a != nil {
+				n.RequestGate = n.RequestGate || a.gatesBody
+				n.ResponseJSON = n.ResponseJSON || a.valuesResponse
 			}
 		}
 		n.Chunks = n.Chunks || len(ch.Legs[i].Phases[phase.OnChunk]) > 0
@@ -277,19 +285,13 @@ func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 	return n
 }
 
-// strictJSON reports whether the JSON request bodies of a Route, resource
-// res of protocol p, have to be strict JSON: a CEL field of the Route reads
+// readsRequest reports whether anything on a Route, resource res with chain ch,
+// reads the JSON of the request body: a CEL field of the Route reads
 // request.body, or a Policy on its client leg or on an Upstream leg reads the
-// body (attachment.readsRequest), so what they read and what the Upstream
-// reads must be one value under each name (docs/architecture/03-data-plane.md
-// "Transform Policies"). On an ai Route the Decoder reads the body first and
-// refuses any other in the client's API
-// (docs/architecture/06-ai-llm-gateway.md "Surface decoder"), as the Decoder of
-// every protocol does in the words of that, so nobody asks for a Route with one.
-func (b *build) strictJSON(res *hub.Resource, ch *hub.Chain, p v1alpha1.UpstreamProtocol) bool {
-	if p == v1alpha1.UpstreamProtocolAI {
-		return false
-	}
+// body (attachment.readsRequest). What they read and what the Upstream reads must
+// be one value under each name, so the body has to be strict JSON then
+// (docs/architecture/03-data-plane.md "Transform Policies").
+func (b *build) readsRequest(res *hub.Resource, ch *hub.Chain) bool {
 	if b.reads(*res.ResourceID(), func(u *hub.CELUse) (expr.Site, bool) { return u.Site, true }, readsRequestBody) {
 		return true
 	}

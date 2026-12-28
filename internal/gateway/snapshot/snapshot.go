@@ -474,7 +474,19 @@ type BodyNeeds struct {
 	// Policy reads it, 400 RZ-RT-028 (docs/architecture/03-data-plane.md
 	// "Transform Policies").
 	StrictJSON bool
+	// DecodedJSON takes the place of StrictJSON on a Route whose Decoder refuses
+	// such a body itself, in the words of its protocol.
+	DecodedJSON bool
+	// ResponseJSON is set when a CEL field of a Policy on the client leg or on an
+	// Upstream leg reads response.body. Where none does, a response that is whole for
+	// another reason is not decoded for CEL.
+	ResponseJSON bool
 }
+
+// RequestJSON reports whether a CEL field or a Policy of the Route reads the JSON of the
+// request body. Where nothing does, a body that is whole for another reason is not
+// decoded for CEL.
+func (n BodyNeeds) RequestJSON() bool { return n.StrictJSON || n.DecodedJSON }
 
 // Chain is a Route's compiled Filter Chain, built from hub.Chain.
 type Chain struct {

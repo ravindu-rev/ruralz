@@ -47,7 +47,7 @@ func newNode(tb testing.TB, total int64) *node {
 }
 
 // begin returns the exchange of r at the end of its onRequestHeaders Phase, with
-// its body read.
+// its body read. The Route has CEL fields that read the body.
 func (n *node) begin(r *http.Request) *exchange.Request {
 	n.tb.Helper()
 	x := n.pool.Get()
@@ -58,7 +58,7 @@ func (n *node) begin(r *http.Request) *exchange.Request {
 	})
 	x.SetRoute(&snapshot.Route{
 		Name: "graph", View: &expr.Route{Name: "graph"}, Protocol: v1alpha1.UpstreamProtocolGraphQL,
-		Body: snapshot.BodyNeeds{RequestGate: true},
+		Body: snapshot.BodyNeeds{RequestGate: true, DecodedJSON: true},
 	}, nil)
 	if err := x.PrepareBody(n.tb.Context()); err != nil {
 		n.tb.Fatalf("PrepareBody: %v", err)

@@ -186,7 +186,7 @@ func newRequestFixture(t *testing.T) *requestFixture {
 func TestExecutorDrivesExchange(t *testing.T) {
 	rf := newRequestFixture(t)
 	f := newFixture(t)
-	rt := testRoute("orders", snapshot.BodyNeeds{RequestGate: true})
+	rt := testRoute("orders", snapshot.BodyNeeds{RequestGate: true, StrictJSON: true})
 	rt.Chain = *rf.ch
 	x := f.routed(serverRequest(http.MethodPost, "/v1/orders", `{"kind":"order"}`, jsonHeader()), rt)
 	defer f.pool.Put(x)
@@ -253,7 +253,7 @@ func TestExecutorShortCircuitFeedsRecords(t *testing.T) {
 		},
 	}
 	f := newFixture(t)
-	rt := testRoute("orders", snapshot.BodyNeeds{RequestGate: true})
+	rt := testRoute("orders", snapshot.BodyNeeds{RequestGate: true, StrictJSON: true})
 	rt.Chain = *rf.ch
 	x := f.routed(serverRequest(http.MethodPost, "/v1/orders", `{"kind":"other"}`, jsonHeader()), rt)
 	defer f.pool.Put(x)
@@ -301,7 +301,7 @@ func TestWhenReadsTheResponseBodyOfALeg(t *testing.T) {
 			f, calls := newFixture(t), &callLog{}
 			p := compiled("p", phase.ClassTransform, phase.ScopeUpstream, &scripted{name: "p", log: calls}, phase.OnUpstreamResponseBody)
 			p.When = when
-			x := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("orders", snapshot.BodyNeeds{}))
+			x := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("orders", snapshot.BodyNeeds{ResponseJSON: true}))
 			defer f.pool.Put(x)
 			run := executor.New(executor.Deps{}).Begin(x, chainOf(nil, []*snapshot.Policy{p}), nil)
 			defer run.Release()

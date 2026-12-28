@@ -55,7 +55,7 @@ func TestLegOfATranscodedRequest(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	r := serverRequest(http.MethodPut, "/v1/tags/pen?x=1", `{"note":"x"}`, jsonHeader())
-	x := f.routed(r, testRoute("tags", snapshot.BodyNeeds{RequestGate: true}))
+	x := f.routed(r, testRoute("tags", snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}))
 	if err := x.PrepareBody(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -244,16 +244,30 @@ func (tr *transcoding) Transcode(_ context.Context, o *snapshot.Outbound) error 
 	return nil
 }
 
-// TestUnreadBody: the body of a call, and of a request that becomes one, is whole on
-// every Route. Where no CEL field and no Policy reads it, expressions that read something
-// else have it neither converted nor decoded, on the request and on its legs, and nothing
-// beside it is charged (docs/architecture/07-multi-protocol.md "Policies on calls").
+// TestUnreadBody: a body is whole for a Decoder or a signature that needs no value of
+// it, and that of a call, and of a request that becomes one, on every Route. Where no CEL
+// field and no Policy reads it, expressions that read something else have it neither
+// converted nor decoded, on the request and on its legs, and nothing beside it is charged
+// (docs/architecture/02-configuration-model.md "Body buffering and limits",
+// docs/architecture/07-multi-protocol.md "Policies on calls").
 func TestUnreadBody(t *testing.T) {
 	ctx := context.Background()
+	plain := func(f *fixture, needs snapshot.BodyNeeds) (*Request, snapshot.Form) {
+		x := f.routed(serverRequest(http.MethodPost, "/", `{"tag":"pen"}`, jsonHeader()), testRoute("tags", needs))
+		if err := x.PrepareBody(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return x, nil
+	}
 	for _, tc := range []struct {
 		name    string
 		request func(f *fixture, needs snapshot.BodyNeeds) (*Request, snapshot.Form)
 	}{
+		{"a gated body", plain},
+		{"a body that the Decoder of the Route holds to strict JSON", func(f *fixture, needs snapshot.BodyNeeds) (*Request, snapshot.Form) {
+			needs.StrictJSON, needs.DecodedJSON = false, needs.StrictJSON
+			return plain(f, needs)
+		}},
 		{"a call", func(f *fixture, needs snapshot.BodyNeeds) (*Request, snapshot.Form) {
 			x, forms := f.call(needs), tags(false)
 			if err := x.GateMessage(ctx, message("pen", forms)); err != nil {
@@ -299,9 +313,13 @@ func TestUnreadBody(t *testing.T) {
 					}
 					return
 				}
-				if onRequest.Body != nil || onLeg.Body != nil || f.dec.n.Load() != 0 || made(form) != 0 || f.bud.Used() != held {
+				texts := int64(0)
+				if form != nil {
+					texts = made(form)
+				}
+				if onRequest.Body != nil || onLeg.Body != nil || f.dec.n.Load() != 0 || texts != 0 || f.bud.Used() != held {
 					t.Errorf("a body that nothing reads is %v and %v after %d texts and %d decodings, with %d bytes charged beside it",
-						onRequest.Body, onLeg.Body, made(form), f.dec.n.Load(), f.bud.Used()-held)
+						onRequest.Body, onLeg.Body, texts, f.dec.n.Load(), f.bud.Used()-held)
 				}
 				if b, err := l.Exchange().Message().Body(ctx); err != nil || string(b) != `{"tag":"pen"}` {
 					t.Errorf("Body() = %q, %v, want the text for a Policy that asks for it", b, err)

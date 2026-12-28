@@ -457,9 +457,9 @@ func (l *leg) reset() {
 	l.bodies = 0
 }
 
-// activation returns the leg's CEL activation of the current Phase:
-// request.body is the leg's current body in onUpstreamRequest, where something reads
-// it, and response.body the gated response in onUpstreamResponseBody.
+// activation returns the leg's CEL activation of the current Phase: request.body is the
+// leg's current body in onUpstreamRequest, and response.body the gated response in
+// onUpstreamResponseBody, each where something reads it.
 //
 // In onUpstreamResponseBody the response body is decoded for CEL only when
 // it is gated already, because a Filter read it, as a Policy that needs the
@@ -478,7 +478,7 @@ func (l *leg) activation() *expr.Vars {
 			l.req.Body = d.cel()
 		}
 	case phase.OnUpstreamResponseBody:
-		if l.rb != nil || l.rbErr != nil {
+		if (l.rb != nil || l.rbErr != nil) && l.parent.readsReply() {
 			// The body is there, or it failed, so nothing is read here.
 			l.respV.Body = l.responseDecoded(context.Background()).cel()
 		}

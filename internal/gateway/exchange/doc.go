@@ -94,7 +94,9 @@
 // or not strict JSON is not JSON: CEL reads null, and Decoded returns nil, with
 // filter.ErrInvalidJSON for one that claims to be JSON, by any part of its
 // Content-Type, and is not strict JSON or not under one media type
-// (jsonval.ClaimsJSON). Where a CEL field or a Policy of the Route reads the
+// (jsonval.ClaimsJSON). CEL has a body only where the compiled Route says that
+// something reads its values (BodyNeeds.RequestJSON, BodyNeeds.ResponseJSON): one that
+// is whole for another reason is not decoded. Where a CEL field or a Policy of the Route reads the
 // JSON of the request body (BodyNeeds.StrictJSON), a gated request body of
 // that last kind fails with CodeRequestJSON before a Policy reads it, so a
 // Policy meets one only where an earlier Policy wrote it. The request body's

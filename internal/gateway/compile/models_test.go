@@ -563,14 +563,17 @@ func TestStrictJSONOfModelSteps(t *testing.T) {
 		// upstream are the fields of the Upstream llm.
 		upstream string
 		want     bool
+		// decoded says the same of a Route whose Decoder refuses the body.
+		decoded bool
 	}{
 		{name: "nothing reads it", route: steps("", "")},
 		{name: "a step reads the head", route: steps(", when: \"request.path == '/a/b'\"", "")},
 		{name: "a step reads it", route: steps(", when: \"request.body.kind == 'a'\"", ""), want: true},
 		{name: "a Policy of the Route reads it", route: steps("", attach("edit")), want: true},
 		{name: "a Policy of the Upstream reads it", route: steps("", ""), upstream: attach("edit"), want: true},
-		{name: "an ai Route with a Policy that reads it", route: routeDoc("a", "/a", "llm", attach("edit"))},
-		{name: "an ai Route whose Upstream has one", route: routeDoc("a", "/a", "llm", ""), upstream: attach("edit")},
+		{name: "an ai Route with a Policy that reads it", route: routeDoc("a", "/a", "llm", attach("edit")), decoded: true},
+		{name: "an ai Route whose Upstream has one", route: routeDoc("a", "/a", "llm", ""), upstream: attach("edit"), decoded: true},
+		{name: "an ai Route where nothing reads it", route: routeDoc("a", "/a", "llm", "")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h := aiHarness(t)
@@ -578,8 +581,12 @@ func TestStrictJSONOfModelSteps(t *testing.T) {
 			docs := chatDocs(tt.route, policyDoc("edit", "transform.request", reads, ""))
 			docs[len(docs)-3] += tt.upstream
 			s := h.mustCompile(h.validate(docs...), nil).Snapshot
-			if got := routeOf(t, s, "a").Body; !got.RequestGate || got.StrictJSON != tt.want {
-				t.Errorf("Body = %+v, want a gate and StrictJSON %t", got, tt.want)
+			got := routeOf(t, s, "a").Body
+			if !got.RequestGate || got.StrictJSON != tt.want || got.DecodedJSON != tt.decoded {
+				t.Errorf("Body = %+v, want a gate, StrictJSON %t and DecodedJSON %t", got, tt.want, tt.decoded)
+			}
+			if got.RequestJSON() != (tt.want || tt.decoded) {
+				t.Errorf("RequestJSON() = %t, want what a CEL field or a Policy does", got.RequestJSON())
 			}
 		})
 	}

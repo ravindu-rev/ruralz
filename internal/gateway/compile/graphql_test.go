@@ -44,7 +44,7 @@ func TestServingGraphQL(t *testing.T) {
 	if rt.Protocol != v1alpha1.UpstreamProtocolGraphQL || rt.Timeout != 15*time.Second || rt.StreamTimeout != time.Hour {
 		t.Errorf("Route graph: protocol %s, timeouts %v and %v; want graphql, 15 s and an hour", rt.Protocol, rt.Timeout, rt.StreamTimeout)
 	}
-	if want := (snapshot.BodyNeeds{RequestGate: true}); rt.Body != want {
+	if want := (snapshot.BodyNeeds{RequestGate: true, DecodedJSON: true}); rt.Body != want {
 		t.Errorf("Route graph: Body = %+v, want %+v", rt.Body, want)
 	}
 	if web := routeOf(t, s, "web"); len(web.Mirrors) != 1 || len(rt.Mirrors) != 0 || !web.Body.StrictJSON {

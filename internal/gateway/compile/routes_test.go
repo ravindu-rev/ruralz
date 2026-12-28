@@ -307,6 +307,7 @@ func TestBodyNeeds(t *testing.T) {
 		valueTR    = `{"set":[{"target":"header","name":"x-t","valueExpression":"request.body.id"}]}`
 		headerTR   = `{"set":[{"target":"header","name":"x-t","valueExpression":"\"1\""}]}`
 		bodyResp   = `{"remove":[{"target":"body","name":"secret"}]}`
+		valueResp  = `{"set":[{"target":"header","name":"x-r","valueExpression":"response.body.id"}]}`
 		headerResp = `{"set":[{"target":"header","name":"x-r","valueExpression":"\"1\""}]}`
 	)
 	for _, tc := range []struct {
@@ -318,7 +319,7 @@ func TestBodyNeeds(t *testing.T) {
 		want             snapshot.BodyNeeds
 		compositionGates bool
 	}{
-		{name: "response when reads the body", typ: "transform.response", config: headerResp, when: "response.body.ok == true", want: snapshot.BodyNeeds{ResponseGate: true, Readable: true}},
+		{name: "response when reads the body", typ: "transform.response", config: headerResp, when: "response.body.ok == true", want: snapshot.BodyNeeds{ResponseGate: true, Readable: true, ResponseJSON: true}},
 		{name: "response when reads the status", typ: "transform.response", config: headerResp, when: "response.status == 200"},
 		{name: "headers", typ: "headers", config: headersConfig},
 		{name: "body rule", typ: "authz.cel", config: bodyRule, want: snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}},
@@ -338,9 +339,11 @@ func TestBodyNeeds(t *testing.T) {
 		{name: "upstream body operation", typ: "transform.request", config: removeTR, upstream: true, want: snapshot.BodyNeeds{RequestGate: true}},
 		{name: "upstream Filter that reads the body", typ: "transform.request", config: removeTR, upstream: true, readsJSON: true, want: snapshot.BodyNeeds{RequestGate: true, StrictJSON: true}},
 		{name: "client body response", typ: "transform.response", config: bodyResp, want: snapshot.BodyNeeds{ResponseGate: true, Readable: true}},
+		{name: "client header from the response", typ: "transform.response", config: valueResp, want: snapshot.BodyNeeds{ResponseGate: true, Readable: true, ResponseJSON: true}},
 		{name: "client header response", typ: "transform.response", config: headerResp},
 		{name: "upstream body response", typ: "transform.response", config: bodyResp, upstream: true, want: snapshot.BodyNeeds{Readable: true}},
-		{name: "upstream when reads the body", typ: "transform.response", config: headerResp, when: "response.body.ok == true", upstream: true, want: snapshot.BodyNeeds{Readable: true}},
+		{name: "upstream when reads the body", typ: "transform.response", config: headerResp, when: "response.body.ok == true", upstream: true, want: snapshot.BodyNeeds{Readable: true, ResponseJSON: true}},
+		{name: "upstream header from the response", typ: "transform.response", config: valueResp, upstream: true, want: snapshot.BodyNeeds{Readable: true, ResponseJSON: true}},
 		{name: "upstream header response", typ: "transform.response", config: headerResp, upstream: true},
 		{name: "cache", typ: "cache", config: cacheConfig, want: snapshot.BodyNeeds{ResponseTee: true}},
 		{name: "composition", typ: "headers", config: headersConfig, compositionGates: true, want: snapshot.BodyNeeds{RequestGate: true}},
@@ -384,7 +387,7 @@ func compositionDoc(name, prefix, mode, first string) string {
 // TestStrictJSON covers the CEL fields of a Route itself: a composition step
 // whose when or pathExpression reads request.body makes the Route hold a JSON
 // body to strict JSON, one that reads the request's head does not; no field of
-// another Route counts. On an ai Route the Decoder refuses the body itself.
+// another Route counts.
 func TestStrictJSON(t *testing.T) {
 	h := newHarness(t)
 	s := h.mustCompile(h.validate(
@@ -409,8 +412,8 @@ func TestStrictJSON(t *testing.T) {
 	for _, e := range distinct(&ch.Client) {
 		b.byKey[attachKey{policy: e.Policy, scope: e.Scope, phases: e.Phases}] = &attachment{readsRequest: true}
 	}
-	if !b.strictJSON(r, ch, v1alpha1.UpstreamProtocolHTTP) || b.strictJSON(r, ch, v1alpha1.UpstreamProtocolAI) {
-		t.Error("strictJSON is not that of every Route but an ai one")
+	if !b.readsRequest(r, ch) {
+		t.Error("a Policy that reads the body is not among the readers of its Route")
 	}
 }
 

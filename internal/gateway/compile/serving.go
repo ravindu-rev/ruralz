@@ -340,7 +340,7 @@ func (b *build) descriptorsOf(name string) *transcode.Shared {
 // (docs/architecture/07-multi-protocol.md "Validation rules").
 func (b *build) wholeMessages(res *hub.Resource, ch *hub.Chain) bool {
 	n := b.bodyNeeds(ch, false)
-	if n.RequestGate || n.ResponseGate || n.ResponseTee || b.strictJSON(res, ch, v1alpha1.UpstreamProtocolGRPC) {
+	if n.RequestGate || n.ResponseGate || n.ResponseTee || b.readsRequest(res, ch) {
 		return true
 	}
 	return ch != nil && slices.ContainsFunc(ch.Legs, func(l hub.Leg) bool { return len(l.Phases[phase.OnUpstreamResponseBody]) > 0 })

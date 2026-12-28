@@ -189,8 +189,9 @@ func asKey(v any) any {
 }
 
 // buildOne compiles one attachment: its spec.when at the attachment's
-// site, whether it gates and reads the request body or reads the estimate of a
-// model request, and its Filter from the Policy type's Factory.
+// site, whether it gates and reads the request body, has a value of the response body
+// or reads the estimate of a model request, and its Filter from the Policy type's
+// Factory.
 func (b *build) buildOne(ctx context.Context, a *attachment) {
 	scope, phases := a.key.scope, a.key.phases
 	site := func(place expr.PlaceID) expr.Site { return b.c.d.Pipeline.PolicySite(a.res, place, nil, scope, phases) }
@@ -244,6 +245,7 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 		}
 		a.readsRequest = ok && jr.ReadsRequestJSON() || b.reads(*a.res.ResourceID(), here, readsRequestBody)
 		a.readsEstimate = b.reads(*a.res.ResourceID(), here, readsEstimate)
+		a.valuesResponse = b.reads(*a.res.ResourceID(), here, readsResponseBody)
 		if a.pol.Spec.Type == v1alpha1.PolicyTypeValidationGraphQL {
 			// It reads the operation that the Decoder of the Route has read, and
 			// on a Route with a fixed operation there is none.

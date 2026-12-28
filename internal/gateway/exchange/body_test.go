@@ -20,9 +20,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
 
-// gateRoute gates the request body.
+// gateRoute gates the request body, which its CEL fields read.
 func gateRoute() *snapshot.Route {
-	return testRoute("orders", snapshot.BodyNeeds{RequestGate: true})
+	return testRoute("orders", snapshot.BodyNeeds{RequestGate: true, DecodedJSON: true})
 }
 
 // gatedRequest returns a routed Request whose body PrepareBody read.
@@ -122,7 +122,7 @@ func TestPrepareBodyLimits(t *testing.T) {
 func TestGateBody(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
-	x := f.routed(serverRequest(http.MethodPost, "/", "framed", jsonHeader()), testRoute("r", snapshot.BodyNeeds{}))
+	x := f.routed(serverRequest(http.MethodPost, "/", "framed", jsonHeader()), testRoute("r", snapshot.BodyNeeds{StrictJSON: true}))
 	if err := x.GateBody(ctx, []byte(`{"a":1}`)); err != nil {
 		t.Fatalf("GateBody() = %v", err)
 	}

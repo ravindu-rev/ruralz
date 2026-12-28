@@ -65,6 +65,9 @@ type attachment struct {
 	// and a Plugin in onUpstreamResponseBody
 	// (registry.Registry.GatesResponse).
 	readsResponse bool
+	// valuesResponse is set when a CEL field of the Policy reads response.body
+	// there.
+	valuesResponse bool
 	// readsDocuments is set when the attachment reads a client response whole
 	// that is no stream of messages, and those of a stream one by one: an
 	// ai.guardrail, whose readsResponse is its streaming: buffer.
@@ -298,6 +301,9 @@ func (b *build) reads(id diag.ResourceID, siteOf func(*hub.CELUse) (expr.Site, b
 
 // readsRequestBody is what reads asks for request.body.
 func readsRequestBody(r expr.Refs) bool { return r.RequestBody }
+
+// readsResponseBody is what reads asks for response.body.
+func readsResponseBody(r expr.Refs) bool { return r.ResponseBody }
 
 // readsEstimate is what reads asks for ai.estimatedInputTokens.
 func readsEstimate(r expr.Refs) bool { return r.InputTokens }
