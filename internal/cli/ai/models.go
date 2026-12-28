@@ -78,7 +78,7 @@ func (c *modelsCommand) Run(ctx context.Context, sio command.IO, args []string) 
 	if err := c.check(args); err != nil {
 		return err
 	}
-	r, err := bundle.NewReader(sio, bundle.Options{Clock: c.opts.Clock, Pipeline: c.opts.Pipeline}, &c.bundle)
+	r, err := bundle.NewReader(sio, bundle.Options{Clock: c.opts.Clock, Pipeline: c.opts.Pipeline, Serving: c.opts.Serving}, &c.bundle)
 	if err != nil {
 		return err
 	}

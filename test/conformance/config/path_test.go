@@ -397,14 +397,20 @@ func (c cliPath) commands(ctx context.Context, arg string, flags []string, diges
 	return o, nil
 }
 
-// execute runs the ruralz command args in process and returns its standard
-// output and exit code, 0 or 1, the codes of a result; any other code is
-// an error that carries its standard error.
+// execute runs the ruralz command args over the suite's compiled pipeline
+// (execute).
 func (c cliPath) execute(ctx context.Context, args []string) ([]byte, int, error) {
+	return execute(ctx, c.s.commands, args)
+}
+
+// execute runs the ruralz command args in process over the pipeline p and
+// returns its standard output and exit code, 0 or 1, the codes of a result;
+// any other code is an error that carries its standard error.
+func execute(ctx context.Context, p *pipeline.Pipeline, args []string) ([]byte, int, error) {
 	clk := clocktest.New(cliEpoch())
 	var stdout, stderr bytes.Buffer
 	sio := command.NewIO(&stdout, &stderr, nil, clk.Now, "")
-	code := command.Execute(ctx, sio, binaryCLI, bundle.Specs(bundle.Options{Clock: clk, Pipeline: c.s.commands}), args)
+	code := command.Execute(ctx, sio, binaryCLI, bundle.Specs(bundle.Options{Clock: clk, Pipeline: p}), args)
 	if code != command.ExitOK && code != command.ExitNegative {
 		return nil, code, fmt.Errorf("ruralz %s: exit %d: %s", strings.Join(args, " "), code, strings.TrimSpace(stderr.String()))
 	}

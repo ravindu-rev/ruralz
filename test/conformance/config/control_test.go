@@ -179,14 +179,16 @@ func newControl(s *suite, si *standIns) (*control, error) {
 
 // open starts a run with an empty Control Store and returns it with the
 // builder of the case, so that nothing an earlier run recorded decides what
-// this one records.
+// this one records. No release's version serves the apiVersion of the
+// stand-ins, so their store has none, as one that a development build began:
+// it serves what the builder does.
 func (c *control) open(in controlCase, clk *clocktest.Fake) (*controlstoretest.Store, *builder.Builder) {
-	store := controlstoretest.New(clk)
-	c.store.Store(store)
+	store, b := controlstoretest.New(clk), c.release
 	if in.standIns {
-		return store, c.standIn
+		store, b = controlstoretest.NewAt(clk, controlstore.Version{}), c.standIn
 	}
-	return store, c.release
+	c.store.Store(store)
+	return store, b
 }
 
 // runStore is the Control Store of the run under way.

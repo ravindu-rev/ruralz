@@ -466,6 +466,67 @@ func TestRunNotesOnRepository(t *testing.T) {
 	}
 }
 
+// TestSchemaNotesOfAPlannedVersion: the schema of an apiVersion lies in the
+// repository before the milestone that delivers it exits. The notes of the
+// releases before name it nowhere, those of the first release that serves it
+// say so, and later ones list its changes. A commit without the milestone
+// file, as those of the first releases are, serves all it holds.
+func TestSchemaNotesOfAPlannedVersion(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "--quiet", "--initial-branch=main")
+	schemaFile := func(version string) string {
+		return filepath.Join(dir, "api", "schema", "ruralz", version, "authoring.schema.json")
+	}
+	release := func(tag, milestones string) {
+		if milestones != "" {
+			writeFile(t, filepath.Join(dir, filepath.FromSlash(milestoneFile)), "package milestone\n\n// Release is the newest milestone this release serves.\nconst Release = "+milestones+"\n\nconst Last = 5\n")
+		}
+		gitIn(t, dir, "add", ".")
+		gitIn(t, dir, "commit", "--quiet", "--allow-empty", "-m", "feat(config): "+tag)
+		gitIn(t, dir, "tag", tag)
+	}
+	writeFile(t, schemaFile("v1alpha1"), schemaDoc(`"Gateway"`, `"RouteSpec":{"properties":{}}`))
+	release("v0.2.0", "")
+	writeFile(t, schemaFile("v1beta1"), schemaDoc(`"Gateway","Route"`, `"RouteSpec":{"properties":{}}`))
+	release("v0.3.0", "2")
+	release("v0.4.0", "2")
+	release("v0.5.0", "3")
+	for _, v := range []string{"v1alpha1", "v1beta1"} {
+		writeFile(t, schemaFile(v), schemaDoc(`"Gateway","Route"`, `"RouteSpec":{"properties":{"retries":{}}}`))
+	}
+	release("v0.6.0", "3")
+	release("v0.7.0", `"three"`)
+
+	for _, c := range []struct {
+		from, to string
+		want     []string
+	}{
+		{"", "v0.2.0", []string{"`ruralz/v1alpha1` is served for the first time, with the kinds `Gateway`."}},
+		{"v0.2.0", "v0.3.0", []string{"`ruralz/v1alpha1`: no schema changes."}},
+		{"", "v0.3.0", []string{"`ruralz/v1alpha1` is served for the first time, with the kinds `Gateway`."}},
+		{"v0.3.0", "v0.4.0", []string{"`ruralz/v1alpha1`: no schema changes."}},
+		{"v0.4.0", "v0.5.0", []string{"`ruralz/v1alpha1`: no schema changes.", "`ruralz/v1beta1` is served for the first time, with the kinds `Gateway`, `Route`."}},
+		{"v0.5.0", "v0.6.0", []string{
+			"`ruralz/v1alpha1`: Kind `Route` added.", "`ruralz/v1alpha1`: `RouteSpec.retries` added.", "`ruralz/v1beta1`: `RouteSpec.retries` added.",
+		}},
+	} {
+		got, err := schemaNotes(t.Context(), runGit, dir, c.from, c.to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = slices.DeleteFunc(got, func(s string) bool { return !strings.HasPrefix(s, "`ruralz/") })
+		if !slices.Equal(got, c.want) {
+			t.Errorf("the notes from %q to %s are\n%s\nwant\n%s", c.from, c.to, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+		}
+	}
+	if _, err := schemaNotes(t.Context(), runGit, dir, "v0.6.0", "v0.7.0"); err == nil || !strings.Contains(err.Error(), milestoneFile+" declares no int constant Release") {
+		t.Errorf("a milestone file without a number: %v", err)
+	}
+}
+
 // TestRunNotesErrors: bad flags and failing git are errors.
 func TestRunNotesErrors(t *testing.T) {
 	// The stub resolves any ref and fails every other git command.

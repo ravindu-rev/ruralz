@@ -56,8 +56,8 @@ type File struct {
 // apiVersion target, the first half of ruralz bundle render --api-version.
 // Every document is converted from its own apiVersion to target through
 // the hub with convert.Registry.Convert, which runs both halves even when
-// the two apiVersions are equal, so the whole path runs in M1, where
-// ruralz/v1alpha1 is the only served apiVersion. Each is converted as a
+// the two apiVersions are equal, so a release that serves one apiVersion
+// runs the whole path. Each is converted as a
 // partial document: source documents are unsubstituted and overlay
 // documents patch part of a resource, so ${VAR} text, $${ escapes, $patch
 // entries and ruralz.io/patch annotations pass through as authored, and
@@ -79,8 +79,7 @@ func Convert(ctx context.Context, files []SourceFile, target string, conv *conve
 		return nil, nil, fmt.Errorf("%w: no converter registry", ErrOptions)
 	}
 	if d, bad := conv.CheckServed(target); bad {
-		d.Message = "target apiVersion " + strconv.Quote(clip(target)) + " is not served by this release"
-		d.Path = nil
+		d.Message, d.Path = "target "+d.Message, nil
 		return nil, diag.List{d}, nil
 	}
 	sorted, err := sourceOrder(files)

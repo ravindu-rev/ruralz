@@ -38,6 +38,12 @@
 // reads their Environments from a Git repository, and answers a client that
 // sends their Bundles as an edit and as a push (builtControlPath).
 //
+// # apiVersions
+//
+// The corpus is written in ruralz/v1alpha1. TestGoldenConversion migrates its
+// golden Bundles and the examples to ruralz/v1beta1 and back, on a pipeline
+// that serves both, and holds what the trees give to the same files.
+//
 // # Regeneration
 //
 // Only go test ./test/conformance/config -run Golden -update regenerates
@@ -65,6 +71,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diff"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 )
 
@@ -105,6 +112,10 @@ type suite struct {
 	// commands is the pipeline the ruralz bundle commands compile for
 	// themselves, compiled once for all of the suite's.
 	commands *pipeline.Pipeline
+	// preview is the pipeline of the ruralz bundle commands in a build that
+	// serves the milestone in progress, and with it every apiVersion that has
+	// a converter.
+	preview *pipeline.Pipeline
 	// node is the Node's: the same checks and compiler, and the worker
 	// default of a Node's activation.
 	node *pipeline.Pipeline
@@ -140,6 +151,10 @@ func newSuite() (*suite, error) {
 		return nil, err
 	}
 	if s.commands, err = bundle.NewPipeline(bundle.Options{Clock: clocktest.New(cliEpoch())}); err != nil {
+		return nil, err
+	}
+	serving := milestone.Preview()
+	if s.preview, err = bundle.NewPipeline(bundle.Options{Clock: clocktest.New(cliEpoch()), Serving: &serving}); err != nil {
 		return nil, err
 	}
 	if s.node, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: compiler}); err != nil {

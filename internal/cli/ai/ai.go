@@ -85,6 +85,9 @@ type Options struct {
 	// that runs many commands; nil compiles one per run
 	// (bundle.NewPipeline).
 	Pipeline *pipeline.Pipeline
+	// Serving is what the build serves, which decides the apiVersions and the
+	// Policy types of a pipeline that a run compiles; nil is milestone.Current().
+	Serving *milestone.Serving
 	// Stdin is what ruralz ai cost reads without a FILE; nil is os.Stdin.
 	Stdin io.Reader
 	// TLS is the client configuration of the calls of ruralz ai calibrate, to

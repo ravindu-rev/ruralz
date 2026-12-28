@@ -79,6 +79,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Timing and bounds of a CRD source, every one a target
@@ -195,8 +196,8 @@ type Options struct {
 	// Rand draws jitter; nil selects the math/rand/v2 global source. It is
 	// called from several goroutines at once.
 	Rand rand.Source
-	// Views check the objects of control kinds; nil is what this release
-	// serves, compiled for the first of them.
+	// Views check the objects of control kinds in the version they are read
+	// in; nil is the embedded schema of it, compiled for the first of them.
 	Views *schemaview.Set
 }
 
@@ -225,9 +226,8 @@ func New(o Options) *Watcher {
 		if o.Views != nil {
 			return o.Views, nil
 		}
-		// Compiling the schemas takes a while and only control kinds need
-		// them.
-		idx, err := schemaidx.Embedded()
+		// Compiling a schema takes a while and only control kinds need it.
+		idx, err := schemaidx.EmbeddedOf(v1alpha1.APIVersion)
 		if err != nil {
 			return nil, err
 		}

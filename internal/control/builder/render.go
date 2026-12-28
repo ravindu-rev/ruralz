@@ -134,7 +134,7 @@ func (b *Builder) levels() (map[string]int, error) {
 	}); err != nil {
 		return nil, err
 	}
-	return levelsOf(v, b.p.Levels()), nil
+	return levelsOf(b.releases, v, b.p.Levels()), nil
 }
 
 // view runs fn on the committed state.

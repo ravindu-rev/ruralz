@@ -39,10 +39,24 @@ func NewReader(sio command.IO, o Options, b *envflags.Flags) (*Reader, error) {
 // ${VAR} values. A source that cannot be read exits 2; what is wrong with
 // the Bundle is in the result's diagnostics.
 func (r *Reader) Dir(ctx context.Context, path string) (*pipeline.Result, error) {
+	return r.dir(ctx, path, false)
+}
+
+// Rendered is Dir for a command that prints resources for the Bundle, such as
+// ruralz ai calibrate: the result also holds the Bundle's own, each in the
+// apiVersion it is written in (pipeline.Result.Rendered).
+func (r *Reader) Rendered(ctx context.Context, path string) (*pipeline.Result, error) {
+	return r.dir(ctx, path, true)
+}
+
+// dir is Dir, or with render Rendered.
+func (r *Reader) dir(ctx context.Context, path string, render bool) (*pipeline.Result, error) {
 	if err := r.inv.load(ctx, r.flags); err != nil {
 		return nil, err
 	}
-	res, err := r.inv.p.Run(ctx, r.inv.request(loader.Source{Path: path}, r.flags))
+	req := r.inv.request(loader.Source{Path: path}, r.flags)
+	req.Render = render
+	res, err := r.inv.p.Run(ctx, req)
 	if err != nil {
 		return nil, sourceError(path, err)
 	}

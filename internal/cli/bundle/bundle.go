@@ -224,6 +224,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
@@ -247,6 +248,9 @@ type Options struct {
 	// stage, for a process that runs many commands: compiling one takes
 	// longer than most runs. Nil compiles one per run, as NewPipeline does.
 	Pipeline *pipeline.Pipeline
+	// Serving is what the build serves, which decides the apiVersions and the
+	// Policy types of a pipeline that a run compiles; nil is milestone.Current().
+	Serving *milestone.Serving
 	// RegistryCAs verify the certificates of the OCI registries that a push,
 	// an online stage and an OCI side of a diff call; nil uses the system
 	// roots. A process reads those once, so one that runs many commands cannot
@@ -367,7 +371,7 @@ func NewPipeline(o Options) (*pipeline.Pipeline, error) {
 	return pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), PolicyArtifacts: o.artifacts,
 		PluginArtifacts: o.plugins, Plugins: pluginhost.Checker{Clock: o.timer()}, CEL: c,
-		Pinned: checks.Pinned(), PinnedImages: o.images,
+		Pinned: checks.Pinned(), PinnedImages: o.images, Serving: o.Serving,
 		Workers: runtime.GOMAXPROCS(0), Now: o.timer().Now,
 	})
 }

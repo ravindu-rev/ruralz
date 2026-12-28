@@ -100,15 +100,27 @@ func TestConvertEnv(t *testing.T) {
 }
 
 // TestConvertUnservedVersion: an unserved VERSION is RZ-CFG-007 and exits
-// 2, writing nothing.
+// 2, writing nothing. A release before milestone M3 exits serves
+// ruralz/v1alpha1 alone, and its hint names nothing else.
 func TestConvertUnservedVersion(t *testing.T) {
 	dir := writeBundle(t, convertBundle())
-	out := filepath.Join(t.TempDir(), "converted")
-	r := run(t, "bundle", "render", "--api-version", "ruralz/v9", "--output-dir", out, "--environments", envFile(t), dir)
-	r.want(t, "convert to ruralz/v9", command.ExitNoResult, "",
-		"- error RZ-CFG-007: --api-version \"ruralz/v9\" is not served by this release (served apiVersions: ruralz/v1alpha1)\n")
-	if _, err := os.Stat(out); !os.IsNotExist(err) {
-		t.Errorf("DIR exists after a refused conversion: %v", err)
+	envs := envFile(t)
+	for _, tc := range []struct {
+		build   func() (*pipeline.Pipeline, error)
+		version string
+		served  string
+	}{
+		{releasePipeline, "ruralz/v9", "ruralz/v1alpha1"},
+		{releasePipeline, "ruralz/v1beta1", "ruralz/v1alpha1"},
+		{previewPipeline, "ruralz/v9", "ruralz/v1alpha1, ruralz/v1beta1"},
+	} {
+		out := filepath.Join(t.TempDir(), "converted")
+		r := execute(t, optionsWith(tc.build), nil, "bundle", "render", "--api-version", tc.version, "--output-dir", out, "--environments", envs, dir)
+		r.want(t, "convert to "+tc.version, command.ExitNoResult, "",
+			"- error RZ-CFG-007: --api-version \""+tc.version+"\" is not served by this release (served apiVersions: "+tc.served+")\n")
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Errorf("DIR exists after a refused conversion: %v", err)
+		}
 	}
 }
 

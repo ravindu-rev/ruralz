@@ -117,6 +117,8 @@ type Builder struct {
 	p    *pipeline.Pipeline
 	enc  *canonical.Encoder
 	diff *diff.Engine
+	// releases are the rows of releases().
+	releases []release
 	// renders holds the renders of requests; records the one change of
 	// builds, Revisions and signatures under way, so what it read of the
 	// Control Store still holds when it commits.
@@ -158,15 +160,21 @@ func New(o Options) (*Builder, error) {
 		return nil, fmt.Errorf("builder: %w", err)
 	}
 	return &Builder{
-		o: o, log: o.Logger.With(slog.String(catalog.KeyComponent, "builder")), p: p, enc: canonical.NewEncoder(p.HubIndex()), diff: d,
+		o: o, log: o.Logger.With(slog.String(catalog.KeyComponent, "builder")), p: p, enc: canonical.NewEncoder(p.HubIndex()), diff: d, releases: releases(),
 		renders: make(chan struct{}, Renders), records: make(chan struct{}, 1),
 	}, nil
 }
 
 // Definitions reads the Environment and Cluster definitions of a control/
-// directory with the pipeline's rules.
+// directory with the pipeline's rules, in the apiVersions a render reads now
+// (Levels). The error is the store's, loader.ErrSource for a directory that
+// cannot be read, or ctx's.
 func (b *Builder) Definitions(ctx context.Context, src loader.Source) (*loader.Definitions, error) {
-	return b.p.ReadDefinitions(ctx, src)
+	levels, err := b.levels()
+	if err != nil {
+		return nil, err
+	}
+	return b.p.ReadDefinitions(ctx, src, levels)
 }
 
 // KeyID returns the ID of the online key that signs Revisions now, RZ-CP-014

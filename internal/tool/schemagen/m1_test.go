@@ -421,10 +421,10 @@ func TestSecretFieldsCarrySecurity(t *testing.T) {
 	}
 }
 
-// releasedLevels are the fields each released schema level added, as
-// "Definition.property": 0.2.0 shipped level 1. The fields 0.1.0 shipped
-// are level 0 and carry no x-ruralz-since. When a release ships a new
-// level, its fields join the table.
+// releasedLevels are the fields each released schema level of ruralz/v1alpha1
+// added, as "Definition.property": 0.2.0 shipped level 1. The fields 0.1.0
+// shipped are level 0 and carry no x-ruralz-since. When a release ships a
+// new level, its fields join the table.
 func releasedLevels() [][]string {
 	return [][]string{
 		{ // 1
@@ -449,6 +449,23 @@ func releasedLevels() [][]string {
 			"RouteRedirect.query", "RouteRedirect.scheme", "RouteRedirect.status", "RouteSpec.mirrors",
 			"RouteSpec.redirect",
 		},
+	}
+}
+
+// TestUnshippedVersionIsLevelZero checks the schema levels of
+// ruralz/v1beta1, which no release has shipped: the fields of the first
+// release that serves an apiVersion are level 0, so no field carries
+// x-ruralz-since (docs/architecture/02-configuration-model.md "Version
+// skew").
+func TestUnshippedVersionIsLevelZero(t *testing.T) {
+	for _, v := range []view{authoring, rendered} {
+		out, err := generate(versionInput(t, v1beta1Version()), v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := propertyKeyword(t, decode(t, out), "x-ruralz-since"); len(got) != 0 {
+			t.Errorf("%s view: %d fields of ruralz/v1beta1 carry x-ruralz-since, such as %s; remove their +ruralz:since", v, len(got), slices.Sorted(maps.Keys(got))[0])
+		}
 	}
 }
 
@@ -704,7 +721,7 @@ func TestFixtureSubstitution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := generate(input{source: info, resources: []reflect.Type{reflect.TypeFor[Good]()}}, authoring)
+	out, err := generate(fixtureInput(info, reflect.TypeFor[Good]()), authoring)
 	if err != nil {
 		t.Fatal(err)
 	}

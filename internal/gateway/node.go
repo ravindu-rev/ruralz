@@ -21,7 +21,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -426,9 +425,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	}
 	pipe := pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: celc, Now: n.p.wall.Now,
-	}
-	if n.p.serving != nil {
-		pipe.Registry = registry.NewFor(*n.p.serving)
+		Serving: n.p.serving,
 	}
 	n.pipe, err = pipeline.New(pipe)
 	if err != nil {

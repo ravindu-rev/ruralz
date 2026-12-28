@@ -71,7 +71,7 @@ func TestDeprecationsSchemaPaths(t *testing.T) {
 	idx := hubIndex(t)
 	var docs []*tree.Resource
 	for f := range idx.FieldsSeq() {
-		doc, ok := fieldDoc(f)
+		doc, ok := fieldDoc(HubAPIVersion, f)
 		if !ok {
 			continue
 		}

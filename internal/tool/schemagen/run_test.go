@@ -17,6 +17,52 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
+// TestRunVersions checks that the run of a version other than the hub's
+// writes exactly its two committed views, as `make generate` does, and that
+// it takes neither -registry nor -crds: the served-feature table and the
+// definitions come from the run whose version has the hub's field set.
+func TestRunVersions(t *testing.T) {
+	beta := v1beta1Version()
+	out := filepath.Join(t.TempDir(), "schema")
+	if err := run(sourceDir(beta), out, "", "", milestone.Released()); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadDir(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(written) != len(outputs()) {
+		t.Errorf("the run wrote %d files, want the two views", len(written))
+	}
+	for _, name := range outputs() {
+		got, err := os.ReadFile(filepath.Join(out, name)) //nolint:gosec // Test reads files it wrote.
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.ReadFile(filepath.Join(viewDir(beta), name)) //nolint:gosec // Test reads the committed files.
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s differs from the committed file", name)
+		}
+	}
+	for flag, dirs := range map[string][2]string{"-registry": {t.TempDir(), ""}, "-crds": {"", t.TempDir()}} {
+		none := filepath.Join(t.TempDir(), "schema")
+		err := run(sourceDir(beta), none, dirs[0], dirs[1], milestone.Released())
+		if err == nil || !strings.Contains(err.Error(), flag+" is required for pkg/config/v1alpha1, whose field set the hub form has, and for no other version") {
+			t.Errorf("%s for %s: err = %v, want it refused", flag, beta.apiVersion, err)
+		}
+		if _, err := os.Stat(none); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s for %s: the views were written (err %v)", flag, beta.apiVersion, err)
+		}
+	}
+	// A marker the release has reached is refused in every version.
+	if err := run(sourceDir(beta), out, "", "", milestone.Serving{Release: 3}); err == nil || !strings.Contains(err.Error(), "after the release's own (M3)") {
+		t.Errorf("release M3: err = %v, want the M3 markers refused", err)
+	}
+}
+
 // TestRun checks that the command writes exactly the committed files, as
 // `make generate` does: both schema views, the CustomResourceDefinitions
 // with their list of checks, and the served-feature table.
@@ -105,7 +151,7 @@ func TestSourceFilesSkipsTests(t *testing.T) {
 // TestPolicyDispatchErrors covers the Policy type table checks.
 func TestPolicyDispatchErrors(t *testing.T) {
 	in := realInput(t)
-	all := policyConfigTypes()
+	all := in.configs
 	cases := []struct {
 		name      string
 		resources []reflect.Type
@@ -120,7 +166,9 @@ func TestPolicyDispatchErrors(t *testing.T) {
 		{"no resources", nil, nil, "no resource types"},
 	}
 	for _, c := range cases {
-		_, err := generate(input{source: in.source, resources: c.resources, configs: c.configs}, rendered)
+		in := in
+		in.resources, in.configs = c.resources, c.configs
+		_, err := generate(in, rendered)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
 		}
@@ -137,7 +185,7 @@ func TestTagErrors(t *testing.T) {
 		reflect.TypeFor[MissingTag](): "missing json tag",
 		reflect.TypeFor[DashTag]():    "must name the field",
 	} {
-		_, err := generate(input{source: info, resources: []reflect.Type{typ}}, rendered)
+		_, err := generate(fixtureInput(info, typ), rendered)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", typ.Name(), err, want)
 		}

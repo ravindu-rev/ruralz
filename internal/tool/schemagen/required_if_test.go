@@ -142,7 +142,7 @@ func TestRequiredIfMarker(t *testing.T) {
 	info := condSources(t)
 	want := `[{"if":{"properties":{"driver":{"const":"redis"}},"required":["driver"]},"then":{"required":["url"]}}]`
 	for _, v := range []view{authoring, rendered} {
-		out, err := generate(input{source: info, resources: []reflect.Type{reflect.TypeFor[CondGood]()}}, v)
+		out, err := generate(fixtureInput(info, reflect.TypeFor[CondGood]()), v)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +163,7 @@ func TestRequiredIfMarker(t *testing.T) {
 		{reflect.TypeFor[CondBadValue](), `"rediss" is not a CondDriver value`},
 		{reflect.TypeFor[CondBadFlag](), `"yes" is not true or false`},
 	} {
-		_, err := generate(input{source: info, resources: []reflect.Type{c.typ}}, rendered)
+		_, err := generate(fixtureInput(info, c.typ), rendered)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.typ.Name(), err, c.want)
 		}
@@ -177,7 +177,7 @@ func TestRequiredIfBoolMember(t *testing.T) {
 	info := condSources(t)
 	want := `[{"if":{"properties":{"enabled":{"const":true}},"required":["enabled"]},"then":{"required":["url"]}}]`
 	for _, v := range []view{authoring, rendered} {
-		out, err := generate(input{source: info, resources: []reflect.Type{reflect.TypeFor[CondFlag]()}}, v)
+		out, err := generate(fixtureInput(info, reflect.TypeFor[CondFlag]()), v)
 		if err != nil {
 			t.Fatal(err)
 		}

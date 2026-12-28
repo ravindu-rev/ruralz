@@ -18,8 +18,8 @@
 // adding a +ruralz:default or +ruralz:impact marker to pkg/config/v1alpha1
 // and regenerating the schema needs no code change.
 //
-// An Index is built once per process with Load or Embedded and passed
-// explicitly; it is immutable and safe for concurrent use.
+// An Index is built once per process with Load, Embedded or EmbeddedOf and
+// passed explicitly; it is immutable and safe for concurrent use.
 package schemaidx
 
 import (
@@ -433,7 +433,7 @@ func (x *Index) Def(name string) (*Node, bool) {
 	return n, ok
 }
 
-// Set holds one Index per served apiVersion. It is immutable.
+// Set holds one Index per apiVersion it serves. It is immutable.
 type Set struct {
 	byVersion map[string]*Index
 	served    []string
@@ -454,29 +454,45 @@ func NewSet(indexes ...*Index) (*Set, error) {
 	return s, nil
 }
 
+// renderedView is the file name of a rendered view in the directory of its
+// apiVersion.
+const renderedView = "rendered.schema.json"
+
 // Embedded indexes every rendered view embedded in api/schema
 // (ruralz/<version>/rendered.schema.json serves apiVersion
-// ruralz/<version>).
-func Embedded() (*Set, error) {
-	return loadFS(schema.FS())
-}
+// ruralz/<version>). A view is embedded before a release serves its
+// apiVersion, so what reads configuration uses EmbeddedOf.
+func Embedded() (*Set, error) { return loadFS(schema.FS()) }
+
+// EmbeddedOf is Embedded for the apiVersions named alone, such as those a
+// converter registry serves (convert.Registry.Served). One without an
+// embedded view is ErrSchema.
+func EmbeddedOf(apiVersions ...string) (*Set, error) { return loadViews(schema.FS(), apiVersions) }
 
 func loadFS(fsys fs.FS) (*Set, error) {
-	files, err := fs.Glob(fsys, "ruralz/*/rendered.schema.json")
+	files, err := fs.Glob(fsys, "ruralz/*/"+renderedView)
 	if err != nil {
 		return nil, fmt.Errorf("schemaidx: %w", err)
 	}
 	if len(files) == 0 {
 		return nil, fmt.Errorf("%w: no rendered schema found", ErrSchema)
 	}
+	apiVersions := make([]string, len(files))
+	for i, f := range files {
+		apiVersions[i] = path.Dir(f)
+	}
+	return loadViews(fsys, apiVersions)
+}
+
+func loadViews(fsys fs.FS, apiVersions []string) (*Set, error) {
 	var indexes []*Index
-	for _, f := range files {
+	for _, v := range apiVersions {
+		f := path.Join(v, renderedView)
 		data, err := fs.ReadFile(fsys, f)
 		if err != nil {
-			return nil, fmt.Errorf("schemaidx: %w", err)
+			return nil, fmt.Errorf("%w: no rendered schema of apiVersion %q: %w", ErrSchema, v, err)
 		}
-		version := "ruralz/" + path.Base(path.Dir(f))
-		x, err := Load(version, data)
+		x, err := Load(v, data)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
@@ -485,12 +501,12 @@ func loadFS(fsys fs.FS) (*Set, error) {
 	return NewSet(indexes...)
 }
 
-// Index returns the index of apiVersion; false for an unserved apiVersion
-// (the loader reports RZ-CFG-007).
+// Index returns the index of apiVersion; false for one the set does not
+// serve (the loader reports RZ-CFG-007).
 func (s *Set) Index(apiVersion string) (*Index, bool) {
 	x, ok := s.byVersion[apiVersion]
 	return x, ok
 }
 
-// Served returns the served apiVersions, sorted.
+// Served returns the apiVersions the set has an index of, sorted.
 func (s *Set) Served() []string { return slices.Clone(s.served) }

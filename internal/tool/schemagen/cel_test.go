@@ -108,7 +108,7 @@ func TestCELMarkerEmitsMinLength(t *testing.T) {
 			`"description":"Variables holds an expression per name.","type":"object"}`,
 	}
 	for _, v := range []view{authoring, rendered} {
-		out, err := generate(input{source: info, resources: []reflect.Type{reflect.TypeFor[CELGood]()}}, v)
+		out, err := generate(fixtureInput(info, reflect.TypeFor[CELGood]()), v)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,7 +138,7 @@ func TestCELMarkerRefusals(t *testing.T) {
 		{reflect.TypeFor[CELEmptyDefault](), "shorter than minLength 1"},
 		{reflect.TypeFor[CELMapOfLists](), "+ruralz:cel on a map needs string values"},
 	} {
-		_, err := generate(input{source: info, resources: []reflect.Type{c.typ}}, rendered)
+		_, err := generate(fixtureInput(info, c.typ), rendered)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.typ.Name(), err, c.want)
 		}

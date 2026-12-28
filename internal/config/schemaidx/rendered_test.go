@@ -25,20 +25,38 @@ func isMarker(k string) bool { return k == "default" || strings.HasPrefix(k, "x-
 
 func TestEmbeddedSet(t *testing.T) {
 	// Resources decode under their own apiVersion's rendered schema; an
-	// unserved apiVersion has no index (RZ-CFG-007 upstream).
-	s, err := Embedded()
-	if err != nil {
-		t.Fatal(err)
+	// apiVersion the set does not serve has no index (RZ-CFG-007 upstream),
+	// one with an embedded schema that was not asked for among them.
+	const alpha, beta = "ruralz/v1alpha1", "ruralz/v1beta1"
+	of := func(names ...string) func() (*Set, error) {
+		return func() (*Set, error) { return EmbeddedOf(names...) }
 	}
-	if got := s.Served(); !slices.Contains(got, "ruralz/v1alpha1") {
-		t.Fatalf("Served() = %v, want ruralz/v1alpha1", got)
+	for _, tc := range []struct {
+		name string
+		load func() (*Set, error)
+		want []string
+	}{
+		{"Embedded()", Embedded, []string{alpha, beta}},
+		{"EmbeddedOf(alpha)", of(alpha), []string{alpha}},
+		{"EmbeddedOf(beta, alpha)", of(beta, alpha), []string{alpha, beta}},
+		{"EmbeddedOf()", of(), nil},
+	} {
+		s, err := tc.load()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := s.Served(); !slices.Equal(got, tc.want) {
+			t.Fatalf("%s.Served() = %v, want %v", tc.name, got, tc.want)
+		}
+		for _, v := range []string{alpha, beta, "ruralz/v9"} {
+			x, ok := s.Index(v)
+			if ok != slices.Contains(tc.want, v) || ok && x.APIVersion() != v {
+				t.Errorf("%s.Index(%s) = %v, %v", tc.name, v, x, ok)
+			}
+		}
 	}
-	x, ok := s.Index("ruralz/v1alpha1")
-	if !ok || x.APIVersion() != "ruralz/v1alpha1" {
-		t.Fatalf("Index(ruralz/v1alpha1) = %v, %v", x, ok)
-	}
-	if _, ok := s.Index("ruralz/v9"); ok {
-		t.Error("Index(ruralz/v9) found")
+	if _, err := EmbeddedOf(alpha, "ruralz/v9"); !errors.Is(err, ErrSchema) {
+		t.Errorf("EmbeddedOf(ruralz/v9) = %v, want ErrSchema", err)
 	}
 }
 

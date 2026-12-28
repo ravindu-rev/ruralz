@@ -3,8 +3,8 @@
 
 // Package hub is the validated configuration model: the typed, normalized
 // resources of one rendered Bundle, the effective Filter Chain of every
-// Route, and the pipeline output a Node compiles and the CLI renders. In
-// M1 the hub types are the ruralz/v1alpha1 types; a later apiVersion
+// Route, and the pipeline output a Node compiles and the CLI renders. The
+// hub types are the ruralz/v1alpha1 types; a resource of another apiVersion
 // converts into them through internal/config/convert. This package holds
 // data only; internal/config/defaults (stage G) and
 // internal/config/precedence (stage I) produce it.

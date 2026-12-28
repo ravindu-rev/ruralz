@@ -132,11 +132,8 @@ func plannedSources(t *testing.T) sourceInfo {
 // of a field of its type, and a Policy config field one row under
 // spec.config with its Policy type; rows are sorted.
 func TestPlannedTable(t *testing.T) {
-	in := input{
-		source:    plannedSources(t),
-		resources: []reflect.Type{reflect.TypeFor[Planned](), reflect.TypeFor[PlannedKind](), reflect.TypeFor[PlannedPolicy]()},
-		configs:   []reflect.Type{reflect.TypeFor[PlannedConfig]()},
-	}
+	in := fixtureInput(plannedSources(t), reflect.TypeFor[Planned](), reflect.TypeFor[PlannedKind](), reflect.TypeFor[PlannedPolicy]())
+	in.configs = []reflect.Type{reflect.TypeFor[PlannedConfig]()}
 	got, err := plannedTable(in, milestone.Serving{Release: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +181,7 @@ func TestPlannedTable(t *testing.T) {
 // milestone after the release's own, up to M5, alone or with one of its
 // tracks that has not exited, wherever the marker is.
 func TestPlannedMilestones(t *testing.T) {
-	in := input{source: plannedSources(t), resources: []reflect.Type{reflect.TypeFor[Planned](), reflect.TypeFor[PlannedKind]()}}
+	in := fixtureInput(plannedSources(t), reflect.TypeFor[Planned](), reflect.TypeFor[PlannedKind]())
 	if _, err := plannedTable(in, milestone.Serving{Release: 1}); err != nil {
 		t.Fatalf("release M1: %v", err)
 	}
@@ -227,7 +224,7 @@ func TestPlannedMilestones(t *testing.T) {
 		}
 		for where, src := range cases {
 			info := parseTemp(t, src)
-			_, err := plannedTable(input{source: info, resources: []reflect.Type{reflect.TypeFor[PlannedKind]()}}, c.release)
+			_, err := plannedTable(fixtureInput(info, reflect.TypeFor[PlannedKind]()), c.release)
 			switch {
 			case c.want == "" && err != nil:
 				t.Errorf("%s %q for %+v: err = %v, want the marker accepted", where, c.value, c.release, err)
@@ -243,7 +240,6 @@ func TestPlannedMilestones(t *testing.T) {
 // constant, not on a named string type, and a constant takes no other
 // marker.
 func TestPlannedMarkerPlaces(t *testing.T) {
-	kinds := []reflect.Type{reflect.TypeFor[PlannedKind]()}
 	cases := []struct {
 		name, src, want string
 	}{
@@ -252,14 +248,14 @@ func TestPlannedMarkerPlaces(t *testing.T) {
 		{"policy type constant", "type PolicyType string\n\nconst (\n\t// PolicyTypeX is a type.\n\t// +ruralz:planned=M2\n\tPolicyTypeX PolicyType = \"x\"\n)\n", "Policy type registry"},
 	}
 	for _, c := range cases {
-		_, err := plannedTable(input{source: parseTemp(t, c.src), resources: kinds}, milestone.Serving{Release: 1})
+		_, err := plannedTable(fixtureInput(parseTemp(t, c.src), reflect.TypeFor[PlannedKind]()), milestone.Serving{Release: 1})
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
 		}
 	}
 	// A named string type takes no planned marker; its constants do.
 	info := parseTemp(t, "// S is a string.\n// +ruralz:planned=M2\ntype S string\n")
-	g := &generator{in: input{source: sourceInfo{"PlannedProto": {doc: info["S"].doc}}}, defs: map[string]schema{}, building: map[string]bool{}, known: newWellKnown()}
+	g := &generator{in: fixtureInput(sourceInfo{"PlannedProto": {doc: info["S"].doc}}), defs: map[string]schema{}, building: map[string]bool{}}
 	if _, err := g.stringDef(reflect.TypeFor[PlannedProto]()); err == nil || !strings.Contains(err.Error(), "marker planned is not allowed on a string type") {
 		t.Errorf("string type: err = %v, want the marker refused", err)
 	}
@@ -278,7 +274,7 @@ func TestPlannedMarkerPlaces(t *testing.T) {
 func TestPlannedNoSchemaKeyword(t *testing.T) {
 	info := plannedSources(t)
 	for _, typ := range []reflect.Type{reflect.TypeFor[Planned](), reflect.TypeFor[PlannedKind]()} {
-		out, err := generate(input{source: info, resources: []reflect.Type{typ}}, rendered)
+		out, err := generate(fixtureInput(info, typ), rendered)
 		if err != nil {
 			t.Fatalf("%s: %v", typ.Name(), err)
 		}
@@ -286,7 +282,7 @@ func TestPlannedNoSchemaKeyword(t *testing.T) {
 			t.Errorf("%s: the schema carries the marker:\n%s", typ.Name(), out)
 		}
 	}
-	out, err := generate(input{source: info, resources: []reflect.Type{reflect.TypeFor[Planned]()}}, rendered)
+	out, err := generate(fixtureInput(info, reflect.TypeFor[Planned]()), rendered)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,18 +310,24 @@ func parseTemp(t *testing.T, src string) sourceInfo {
 }
 
 // TestCommittedPlannedIsCurrent fails when the committed served-feature
-// table differs from what the markers generate; run `make generate`.
+// table differs from what the markers of a version generate; run `make
+// generate`. The table holds the paths of the hub form alone, which the
+// serve check walks for a resource of either version, so the markers of
+// both versions must give the same rows: a planned field of ruralz/v1beta1
+// has its row through the ruralz/v1alpha1 field it converts to.
 func TestCommittedPlannedIsCurrent(t *testing.T) {
-	rows, err := plannedTable(realInput(t), milestone.Released())
-	if err != nil {
-		t.Fatal(err)
-	}
 	want, err := os.ReadFile(filepath.Join(registryDir, plannedFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(plannedSource(rows), want) {
-		t.Errorf("%s is stale; run `make generate`", plannedFile)
+	for _, v := range versions() {
+		rows, err := plannedTable(versionInput(t, v), milestone.Released())
+		if err != nil {
+			t.Fatalf("%s: %v", v.apiVersion, err)
+		}
+		if !bytes.Equal(plannedSource(rows), want) {
+			t.Errorf("%s is stale for the markers of pkg/config/%s; run `make generate`", plannedFile, v.name)
+		}
 	}
 }
 

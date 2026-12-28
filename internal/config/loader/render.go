@@ -6,6 +6,7 @@ package loader
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -25,6 +26,12 @@ type Result struct {
 	// order. It holds what passed stages A to E; it is nil when the load
 	// stopped.
 	Resources []*tree.Resource
+	// Dropped holds the documents of the base and of the overlay that stage
+	// C refused although it could read their kind and name, as authored: in
+	// an apiVersion that is not served, for one. Resources leaves them out,
+	// so a later stage can tell a reference to one of them from a reference
+	// to nothing. The trees are shared: treat them as read-only.
+	Dropped []*tree.Resource
 	// Diagnostics are the findings of the run, sorted: at most
 	// Limits.MaxDiagnostics, then one RZ-CFG-001 "too many diagnostics"
 	// when there were more, as a diag.Collector of that cap holds them.
@@ -148,7 +155,7 @@ func (b *Bundle) render(ctx context.Context, env *Environment, vars subst.Source
 	if extra != nil {
 		keep.merge(extra)
 	}
-	res := &Result{Files: b.files, text: b.text, src: b.src, used: b.used}
+	res := &Result{Files: b.files, Dropped: slices.Clip(b.dropped), text: b.text, src: b.src, used: b.used}
 	if env != nil {
 		res.Environment = env.Name
 	}
@@ -170,7 +177,7 @@ func (b *Bundle) render(ctx context.Context, env *Environment, vars subst.Source
 		if over {
 			return res.stop(keep), nil
 		}
-		if patches, ok = b.overlayDocs(parsed, keep); !ok {
+		if patches, ok = b.overlayDocs(parsed, res, keep); !ok {
 			return res.stop(keep), nil
 		}
 	}
@@ -225,14 +232,15 @@ func (b *Bundle) selectOverlay(env *Environment, res *Result, keep *keeper) *ove
 
 // overlayDocs runs the envelope checks of stage C on the documents of the
 // selected overlay and returns those that pass: Apply reports duplicates.
-// ok is false when the overlay passes the resource limit, which stops the
+// One that fails although its identity could be read joins res.Dropped. ok
+// is false when the overlay passes the resource limit, which stops the
 // load.
-func (b *Bundle) overlayDocs(parsed []parsed, keep *keeper) (patches []*tree.Resource, ok bool) {
+func (b *Bundle) overlayDocs(parsed []parsed, res *Result, keep *keeper) (patches []*tree.Resource, ok bool) {
 	item := 0
 	for _, p := range parsed {
 		for _, doc := range p.docs {
 			item++
-			r, _, ds := b.l.envelope(doc, b.files)
+			r, known, ds := b.l.envelope(doc, b.files)
 			if len(ds) == 0 {
 				if d, ok := controlKind(r, b.files); ok {
 					ds = diag.List{d}
@@ -240,6 +248,9 @@ func (b *Bundle) overlayDocs(parsed []parsed, keep *keeper) (patches []*tree.Res
 			}
 			if len(ds) > 0 {
 				keep.add(stepOverlayUnion, item, ds)
+				if known {
+					res.Dropped = append(res.Dropped, r)
+				}
 				continue
 			}
 			if len(patches) == b.l.limits.MaxResources {

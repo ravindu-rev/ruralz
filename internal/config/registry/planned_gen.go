@@ -5,10 +5,11 @@ package registry
 import "github.com/ravindu-rev/ruralz/internal/milestone"
 
 // plannedFeatures returns the served-feature table that schemagen
-// generates from the +ruralz:planned markers of pkg/config/v1alpha1: one
-// row for each kind, field and enum value the release does not serve, at
-// each schema path where a resource of the kind holds it, in kind, Policy
-// type, path and value order.
+// generates from the +ruralz:planned markers of pkg/config/v1alpha1, whose
+// field set is the hub form's: one row for each kind, field and enum value
+// the release does not serve, at each schema path where a resource of the
+// kind holds it in that form, whichever apiVersion it was written in, in
+// kind, Policy type, path and value order.
 func plannedFeatures() []Feature {
 	return []Feature{
 		{Kind: "AIModel", Planned: milestone.Item{Milestone: 3, Track: "ai"}},

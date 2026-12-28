@@ -142,19 +142,6 @@ func TestOverlayDirectives(t *testing.T) {
 	}
 }
 
-// TestOverlayAPIVersionMismatch covers RZ-CFG-030 through the loader: two
-// served apiVersions, and an overlay that patches a base resource with
-// the other one.
-func TestOverlayAPIVersionMismatch(t *testing.T) {
-	l := twoVersions(t)
-	m := overlayBundle()
-	m["overlays/prod/scale.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta9\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n")}
-	r := loadEnv(t, l, m, envs, "prod")
-	if got := codes(r.Diagnostics); !slices.Equal(got, []string{"RZ-CFG-030"}) {
-		t.Errorf("diagnostics %q, want RZ-CFG-030", texts(r.Diagnostics))
-	}
-}
-
 // TestOverlayEnvelope covers stage C on overlay documents: a document
 // without an apiVersion or of a kind outside the Bundle never reaches the
 // merge.

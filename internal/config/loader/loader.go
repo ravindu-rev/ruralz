@@ -170,7 +170,8 @@ func (l Limits) check() error {
 // serves every load of a process.
 type Options struct {
 	// Schemas indexes the rendered schema of every served apiVersion; nil
-	// indexes the schemas embedded in api/schema.
+	// indexes those that api/schema embeds of the apiVersions Converters
+	// serves.
 	Schemas *schemaidx.Set
 	// Views compiles the same schemas for validating Environment
 	// resources; nil compiles the embedded views of Schemas.
@@ -238,7 +239,7 @@ func New(o Options) (*Loader, error) {
 	}
 	var err error
 	if l.schemas == nil {
-		if l.schemas, err = schemaidx.Embedded(); err != nil {
+		if l.schemas, err = schemaidx.EmbeddedOf(l.conv.Served()...); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 		}
 	}
@@ -260,6 +261,19 @@ func New(o Options) (*Loader, error) {
 
 // Limits returns the limits the Loader applies, defaults filled in.
 func (l *Loader) Limits() Limits { return l.limits }
+
+// At returns l for a source that is rendered at levels, the schema level per
+// apiVersion (pipeline.Request.Levels): it reads the apiVersions that levels
+// names, and a document in another one is RZ-CFG-007 (convert.Registry.At).
+// Nil levels bound nothing: At returns l itself.
+func (l *Loader) At(levels map[string]int) *Loader {
+	if levels == nil {
+		return l
+	}
+	out := *l
+	out.conv = l.conv.At(levels)
+	return &out
+}
 
 // served returns the schema index of apiVersion when this release serves
 // it: a converter and a schema both exist.

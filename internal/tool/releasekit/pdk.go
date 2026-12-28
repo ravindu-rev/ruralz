@@ -116,7 +116,17 @@ func typeScriptPDK() pdk {
 
 // goPDKVersion reads the constant Version of the Go PDK's version file.
 func goPDKVersion(src []byte) (string, error) {
-	f, err := parser.ParseFile(token.NewFileSet(), goPDKVersionFile, src, parser.SkipObjectResolution)
+	lit, err := constant(goPDKVersionFile, "Version", token.STRING, src)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Unquote(lit)
+}
+
+// constant returns the literal, of the kind given, of the constant name that
+// src, the content of the Go file at path, declares.
+func constant(path, name string, kind token.Token, src []byte) (string, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), path, src, parser.SkipObjectResolution)
 	if err != nil {
 		return "", err
 	}
@@ -127,15 +137,15 @@ func goPDKVersion(src []byte) (string, error) {
 		}
 		for _, s := range g.Specs {
 			v, ok := s.(*ast.ValueSpec)
-			if !ok || len(v.Names) != 1 || v.Names[0].Name != "Version" || len(v.Values) != 1 {
+			if !ok || len(v.Names) != 1 || v.Names[0].Name != name || len(v.Values) != 1 {
 				continue
 			}
-			if lit, ok := v.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-				return strconv.Unquote(lit.Value)
+			if lit, ok := v.Values[0].(*ast.BasicLit); ok && lit.Kind == kind {
+				return lit.Value, nil
 			}
 		}
 	}
-	return "", fmt.Errorf("%s declares no string constant Version", goPDKVersionFile)
+	return "", fmt.Errorf("%s declares no %s constant %s", path, strings.ToLower(kind.String()), name)
 }
 
 // rustPDKVersion reads the version of the Rust PDK's manifest.

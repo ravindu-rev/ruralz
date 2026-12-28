@@ -10,25 +10,57 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
-const v1 = v1alpha1.APIVersion
+const (
+	v1  = v1alpha1.APIVersion
+	v1b = v1beta1.APIVersion
+)
 
-// TestDefaultServesV1alpha1 checks that the release serves only ruralz/v1alpha1,
-// through an identity converter.
-func TestDefaultServesV1alpha1(t *testing.T) {
+// TestDefaultFor: a build serves the apiVersions its milestones deliver.
+// ruralz/v1beta1 is Planned (M3) without a track, so no exit of a track
+// serves it, only the exit of the milestone and a preview build, and the
+// default registry is this build's. An unserved apiVersion is RZ-CFG-007
+// with a hint that names the served ones alone.
+func TestDefaultFor(t *testing.T) {
+	tracks := []milestone.Track{milestone.AI, milestone.GRPCGraphQL, milestone.WebSocketSSE, milestone.HTTP3}
+	for _, tc := range []struct {
+		name string
+		s    milestone.Serving
+		want []string
+	}{
+		{"M2", milestone.Serving{Release: 2}, []string{v1}},
+		{"every track of M3 exited", milestone.Serving{Release: 2, Exited: tracks}, []string{v1}},
+		{"M3 exited", milestone.Serving{Release: 3}, []string{v1, v1b}},
+		{"the preview build", milestone.Serving{Release: 2, InProgress: true}, []string{v1, v1b}},
+	} {
+		r := DefaultFor(tc.s)
+		if got := r.Served(); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: Served() = %v, want %v", tc.name, got, tc.want)
+		}
+		for _, v := range []string{v1, v1b} {
+			served := slices.Contains(tc.want, v)
+			c, ok := r.Converter(v)
+			if r.Serves(v) != served || ok != served || ok && c.APIVersion() != v {
+				t.Errorf("%s: Serves(%s) = %v, Converter = %v, %v, want served %v", tc.name, v, r.Serves(v), c, ok, served)
+			}
+			d, unserved := r.CheckServed(v)
+			if unserved == served {
+				t.Errorf("%s: CheckServed(%s) = %v, want %v", tc.name, v, unserved, !served)
+			}
+			if want := "served apiVersions: " + strings.Join(tc.want, ", "); unserved && (d.Code != CodeUnserved || d.Hint != want || d.Message != `apiVersion "`+v+`" is not served by this release`) {
+				t.Errorf("%s: CheckServed(%s) = %+v, want RZ-CFG-007 with the hint %q", tc.name, v, d, want)
+			}
+		}
+	}
 	r := Default()
-	if got := r.Served(); !slices.Equal(got, []string{v1}) {
-		t.Errorf("Served() = %v, want [%s]", got, v1)
-	}
-	if !r.Serves(v1) || r.Serves("ruralz/v1beta1") {
-		t.Errorf("Serves: v1alpha1 %v, v1beta1 %v", r.Serves(v1), r.Serves("ruralz/v1beta1"))
-	}
-	c, ok := r.Converter(v1)
-	if !ok || c.APIVersion() != v1 {
-		t.Fatalf("Converter(%s) = %v, %v", v1, c, ok)
+	if got, want := r.Served(), DefaultFor(milestone.Current()).Served(); !slices.Equal(got, want) {
+		t.Errorf("Default().Served() = %v, want what this build serves, %v", got, want)
 	}
 	if HubAPIVersion != v1 {
 		t.Errorf("HubAPIVersion = %q, want %q", HubAPIVersion, v1)
@@ -38,6 +70,124 @@ func TestDefaultServesV1alpha1(t *testing.T) {
 	s[0] = "x"
 	if r.Served()[0] != v1 {
 		t.Error("Served exposes the registry's slice")
+	}
+}
+
+// TestVersions holds the table of apiVersions to what is true of each row:
+// the hub's is the first and served by every build, each has its schema
+// embedded, and a build serves one exactly when it serves the item that
+// Planned names, the zero Item for an apiVersion that the table lacks.
+func TestVersions(t *testing.T) {
+	all := versions()
+	if v := all[0]; v.converter.APIVersion() != HubAPIVersion || !v.planned.IsZero() {
+		t.Errorf("the first apiVersion is %s, %s; want the hub's, planned for nothing", v.converter.APIVersion(), v.planned)
+	}
+	seen := map[string]bool{}
+	for _, v := range all {
+		name := v.converter.APIVersion()
+		if seen[name] {
+			t.Errorf("%s is listed twice", name)
+		}
+		seen[name] = true
+		if _, err := schemaidx.EmbeddedOf(name); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		for m := range milestone.Last + 1 {
+			s := milestone.Serving{Release: m}
+			if got, want := DefaultFor(s).Serves(name), s.Serves(Planned(name)); got != want {
+				t.Errorf("a release of M%d serves %s: %t, and Planned is %s", m, name, got, Planned(name))
+			}
+		}
+	}
+	if got := Planned(v1b); got != (milestone.Item{Milestone: 3}) {
+		t.Errorf("Planned(%s) = %s, want M3", v1b, got)
+	}
+	if got := Planned("ruralz/v1alpha0"); !got.IsZero() {
+		t.Errorf("Planned of an apiVersion the table lacks = %s, want none", got)
+	}
+}
+
+// TestLifecycleNamesServed holds the release's deprecation table to the
+// lifecycle of an apiVersion: from the release that ships its successor on
+// it warns, naming the release that removes it and the successor, and not
+// before.
+func TestLifecycleNamesServed(t *testing.T) {
+	served, lc := DefaultFor(milestone.Released()), lifecycle()
+	var order []string
+	for _, v := range versions() {
+		if name := v.converter.APIVersion(); served.Serves(name) {
+			order = append(order, name)
+		}
+	}
+	for i, name := range order {
+		n, deprecated := lc.APIVersions[name]
+		switch {
+		case i+1 < len(order) && (!deprecated || n.Removal == "" || n.Replacement != order[len(order)-1]):
+			t.Errorf("the release serves %s, so %s is deprecated, and its row is %+v: lifecycle() names the release that removes it and %s",
+				order[i+1], name, n, order[len(order)-1])
+		case i+1 == len(order) && deprecated:
+			t.Errorf("%s is deprecated in %+v, and the release serves no successor", name, n)
+		}
+	}
+	for name := range lc.APIVersions {
+		if !served.Serves(name) {
+			t.Errorf("%s is deprecated and not served: remove its row", name)
+		}
+	}
+	for name := range lc.Fields {
+		if !served.Serves(name) {
+			t.Errorf("fields of %s are deprecated and the release does not serve it: remove their rows", name)
+		}
+	}
+}
+
+// TestAt: a run at the schema levels of another version serves only the
+// apiVersions they name. One they leave out is RZ-CFG-007 that says so, in
+// every use of the registry, and one that nobody serves is not blamed on
+// the levels. The deprecations stay, and nil levels leave the registry as
+// it is.
+func TestAt(t *testing.T) {
+	full, err := NewRegistry(Lifecycle{APIVersions: map[string]Notice{v1: {Removal: "9.9.9"}}}, V1alpha1(), V1beta1())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.At(nil) != full {
+		t.Error("At(nil) returned another registry")
+	}
+	before := full.At(map[string]int{v1: 2, "ruralz/v1": 0})
+	if got := before.Served(); !slices.Equal(got, []string{v1}) || before.Serves(v1b) || !before.Serves(v1) {
+		t.Errorf("Served() = %v, want %s alone", got, v1)
+	}
+	if got := full.Served(); !slices.Equal(got, []string{v1, v1b}) {
+		t.Errorf("At changed the registry it narrows: Served() = %v", got)
+	}
+	doc := mustParse(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"}, "spec": {}}`)
+	for name, run := range map[string]func() diag.List{
+		"CheckServed": func() diag.List { d, _ := before.CheckServed(v1b); return diag.List{d} },
+		"ToHub":       func() diag.List { _, ds := before.ToHub(v1b, "Route", doc, false); return ds },
+		"FromHub":     func() diag.List { _, ds := before.FromHub(v1b, "Route", doc, false); return ds },
+		"Convert":     func() diag.List { _, ds := before.Convert(v1b, v1, "Route", doc, false); return ds },
+		// Levels that already left it out leave it out for good.
+		"twice": func() diag.List { d, _ := before.At(map[string]int{v1: 2}).CheckServed(v1b); return diag.List{d} },
+	} {
+		ds := run()
+		if len(ds) != 1 || ds[0].Code != CodeUnserved || ds[0].Path.String() != "apiVersion" ||
+			ds[0].Message != `apiVersion "ruralz/v1beta1" is not served at the schema levels in force` || ds[0].Hint != "served apiVersions: ruralz/v1alpha1" {
+			t.Errorf("%s = %+v, want one RZ-CFG-007 that names the levels", name, ds)
+		}
+	}
+	if _, ds := before.Convert(v1, v1b, "Route", doc, false); len(ds) != 1 || ds[0].Message != `target apiVersion "ruralz/v1beta1" is not served at the schema levels in force` {
+		t.Errorf("Convert to it = %+v", ds)
+	}
+	if d, _ := before.CheckServed("ruralz/v9"); d.Message != `apiVersion "ruralz/v9" is not served by this release` {
+		t.Errorf("CheckServed(ruralz/v9) = %+v, want no word of the levels", d)
+	}
+	res := &tree.Resource{APIVersion: v1, ID: tree.ID{Kind: "Route", Name: "r"}, Root: mustParse(t, `{"apiVersion": "ruralz/v1alpha1"}`)}
+	if ds := before.Deprecations(nil, res, nil); len(ds) != 1 {
+		t.Errorf("Deprecations = %+v, want the warning of the whole registry", ds)
+	}
+	if none := full.At(map[string]int{}); len(none.Served()) != 0 {
+		t.Errorf("at no level at all, Served() = %v", none.Served())
 	}
 }
 
@@ -111,30 +261,32 @@ func TestNewRegistry(t *testing.T) {
 	}
 }
 
-// TestToHubIdentity checks that the v1alpha1 conversion keeps the tree,
-// its member order and positions, and strips the conversion-data
-// annotation.
+// TestToHubIdentity checks that the conversion of each apiVersion keeps the
+// tree, its member order and positions, changes only the apiVersion member
+// and strips the conversion-data annotation.
 func TestToHubIdentity(t *testing.T) {
-	src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route",
+	for _, from := range []string{v1, v1b} {
+		src := `{"apiVersion": "` + from + `", "kind": "Route",
  "metadata": {"name": "a", "annotations": {"team": "x", "ruralz.io/conversion-data": "{}"}},
  "spec": {"upstreams": [{"name": "u"}], "match": {"path": {"prefix": "/"}}}}`
-	doc := mustParse(t, src)
-	want := mustParse(t, strings.Replace(src, `, "ruralz.io/conversion-data": "{}"`, "", 1))
-	out, ds := Default().ToHub(v1, "Route", doc, false)
-	if len(ds) != 0 {
-		t.Fatalf("ToHub diagnostics: %v", ds)
-	}
-	if !equal(out, want) {
-		t.Errorf("ToHub = %s\nwant %s", dump(out), dump(want))
-	}
-	spec, _ := out.Get("spec")
-	if spec.Members[0].Key != "upstreams" {
-		t.Errorf("member order changed: %s", dump(spec))
-	}
-	orig := mustParse(t, src)
-	origSpec, _ := orig.Get("spec")
-	if !samePositions(spec, origSpec) {
-		t.Error("positions changed")
+		doc := mustParse(t, src)
+		want := mustParse(t, strings.NewReplacer(`, "ruralz.io/conversion-data": "{}"`, "", from, HubAPIVersion).Replace(src))
+		out, ds := preview().ToHub(from, "Route", doc, false)
+		if len(ds) != 0 {
+			t.Fatalf("%s: ToHub diagnostics: %v", from, ds)
+		}
+		if !equal(out, want) {
+			t.Errorf("%s: ToHub = %s\nwant %s", from, dump(out), dump(want))
+		}
+		spec, _ := out.Get("spec")
+		if spec.Members[0].Key != "upstreams" {
+			t.Errorf("%s: member order changed: %s", from, dump(spec))
+		}
+		orig := mustParse(t, src)
+		origSpec, _ := orig.Get("spec")
+		if !samePositions(spec, origSpec) {
+			t.Errorf("%s: positions changed", from)
+		}
 	}
 }
 
@@ -217,26 +369,34 @@ func TestUnserved(t *testing.T) {
 }
 
 // TestConvertPartial checks that a partial overlay document with $patch
-// entries and unsubstituted ${VAR} text converts unchanged, keeping
-// member order and positions.
+// entries and unsubstituted ${VAR} text converts between every two served
+// apiVersions, both ways and to its own, with nothing but its apiVersion
+// changed: same members, order and positions.
 func TestConvertPartial(t *testing.T) {
 	src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "edge"},
  "spec": {"listeners": [{"name": "http", "$patch": "delete"}],
   "policies": [{"$patch": "replace"}, {"name": "b"}],
   "admin": {"port": "${ADMIN_PORT:-9901}"}, "stateStore": {"timeout": "$${literal}"}}}`
-	out, ds := Default().Convert(v1, v1, "Gateway", mustParse(t, src), true)
-	if len(ds) != 0 {
-		t.Fatalf("Convert diagnostics: %v", ds)
-	}
-	want := mustParse(t, src)
-	if !equal(out, want) || !samePositions(out, want) {
-		t.Errorf("Convert = %s\nwant %s", dump(out), dump(want))
-	}
-	// A partial document without apiVersion or metadata converts too.
-	frag := mustParse(t, `{"spec": {"timeout": "${T}"}}`)
-	out, ds = Default().Convert(v1, v1, "Route", frag, true)
-	if len(ds) != 0 || !equal(out, mustParse(t, `{"spec": {"timeout": "${T}"}}`)) {
-		t.Errorf("Convert fragment = %s, %v", dump(out), ds)
+	for _, from := range []string{v1, v1b} {
+		for _, to := range []string{v1, v1b} {
+			in := mustParse(t, src)
+			setAPIVersion(in, from)
+			out, ds := preview().Convert(from, to, "Gateway", in, true)
+			if len(ds) != 0 {
+				t.Fatalf("%s to %s: Convert diagnostics: %v", from, to, ds)
+			}
+			want := mustParse(t, src)
+			setAPIVersion(want, to)
+			if !equal(out, want) || !samePositions(out, want) {
+				t.Errorf("%s to %s: Convert = %s\nwant %s", from, to, dump(out), dump(want))
+			}
+			// A partial document without apiVersion or metadata converts too.
+			frag := mustParse(t, `{"spec": {"timeout": "${T}"}}`)
+			out, ds = preview().Convert(from, to, "Route", frag, true)
+			if len(ds) != 0 || !equal(out, mustParse(t, `{"spec": {"timeout": "${T}"}}`)) {
+				t.Errorf("%s to %s: Convert fragment = %s, %v", from, to, dump(out), ds)
+			}
+		}
 	}
 }
 

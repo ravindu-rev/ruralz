@@ -132,7 +132,7 @@ func TestRunReportsEveryStageInOneRun(t *testing.T) {
 
 // TestRunLeavesOutRestatedFindings covers stages G to K running on what
 // passed the stages before them: a finding that only restates a failure of
-// stage F or G is left out, and one that does not stays.
+// stage C, F or G is left out, and one that does not stays.
 func TestRunLeavesOutRestatedFindings(t *testing.T) {
 	steps := func(n int) string {
 		s := "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: comp\nspec:\n  match:\n    path: {prefix: /comp}\n  composition:\n    mode: aggregate\n    steps:\n"
@@ -146,11 +146,43 @@ func TestRunLeavesOutRestatedFindings(t *testing.T) {
 		return "apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  bogus: 1\n  credentials:\n    apiKeys:\n      - name: primary\n        hash: \"sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6\"\n  quotas:\n    - name: " + quota + "\n      unit: requests\n      limit: 10\n      window: 1h\n"
 	}
 	quota := policyDoc("q", "quota", "  config:\n    consumerQuota: daily\n") + "---\n" + routeDoc("quota-route", "orders", "  policies:\n    - name: q\n")
+	unserved := func(doc string) string { return strings.Replace(doc, "ruralz/v1alpha1", "ruralz/v9", 1) }
 	tests := []struct {
 		name  string
 		files map[string]string
 		want  []string
 	}{
+		{"reference to a resource stage C dropped", map[string]string{
+			"ruralz.yaml": gatewayDoc,
+			"u.yaml":      unserved(upstreamDoc("orders")),
+			"r.yaml":      routeDoc("a", "orders", ""),
+		}, []string{"RZ-CFG-007"}},
+		{"reference to a resource of the overlay stage C dropped", map[string]string{
+			"ruralz.yaml":          gatewayDoc,
+			"overlays/prod/u.yaml": unserved(upstreamDoc("orders")),
+			"r.yaml":               routeDoc("a", "orders", ""),
+		}, []string{"RZ-CFG-007"}},
+		{"reference to a missing target named like a dropped resource of another kind", map[string]string{
+			"ruralz.yaml": gatewayDoc,
+			"p.yaml":      unserved(policyDoc("pol", "headers", "  config:\n    response:\n      set: [{name: x-a, value: b}]\n")),
+			"r.yaml":      routeDoc("a", "pol", ""),
+		}, []string{"RZ-CFG-007", "RZ-CFG-009"}},
+		{"quota a dropped Consumer declares", map[string]string{
+			"ruralz.yaml": gatewayDoc, "u.yaml": upstreamDoc("orders"), "c.yaml": unserved(consumer("daily")), "q.yaml": quota,
+		}, []string{"RZ-CFG-007"}},
+		{"quota no dropped Consumer declares", map[string]string{
+			"ruralz.yaml": gatewayDoc, "u.yaml": upstreamDoc("orders"), "c.yaml": unserved(consumer("weekly")), "q.yaml": quota,
+		}, []string{"RZ-CFG-007", "RZ-CFG-009"}},
+		{"quota a dropped overlay document declares for a sound Consumer", map[string]string{
+			"ruralz.yaml": gatewayDoc, "u.yaml": upstreamDoc("orders"), "q.yaml": quota,
+			"c.yaml":               strings.Replace(consumer("weekly"), "  bogus: 1\n", "", 1),
+			"overlays/prod/c.yaml": unserved(consumer("daily")),
+		}, []string{"RZ-CFG-007"}},
+		{"step limit a dropped Gateway authors", map[string]string{
+			"ruralz.yaml": unserved(gatewayDoc + "  limits:\n    maxCompositionSteps: 20\n"),
+			"u.yaml":      upstreamDoc("orders"),
+			"r.yaml":      steps(17),
+		}, []string{"RZ-CFG-007"}},
 		{"reference to a resource that failed stage F", map[string]string{
 			"ruralz.yaml": gatewayDoc,
 			"u.yaml":      upstreamDoc("orders") + "---\n" + upstreamDoc("broken") + "  unknown: 1\n",
@@ -206,9 +238,10 @@ func TestRunLeavesOutRestatedFindings(t *testing.T) {
 		}, []string{"RZ-CFG-006", "RZ-CFG-031"}},
 	}
 	p := newPipeline(t, Options{})
+	prod := loader.Source{FS: fstest.MapFS{"envs.yaml": {Data: []byte(environmentDoc("prod", " {}"))}}, Path: "envs.yaml"}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			res := run(t, p, bundle(tc.files), Request{})
+			res := run(t, p, bundle(tc.files), Request{Environments: prod, Environment: "prod"})
 			got := codes(res.Diagnostics)
 			slices.Sort(got)
 			want := slices.Sorted(slices.Values(tc.want))

@@ -14,13 +14,16 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/estimate"
+	"github.com/ravindu-rev/ruralz/internal/cli/bundle"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // TestCalibrateDialects has every dialect count the text for a model by the
@@ -192,6 +195,45 @@ func TestCalibratePastes(t *testing.T) {
 	}
 }
 
+// TestCalibrateVersions prints each AIProvider in the apiVersion that the
+// Bundle writes it in, so that the output is an overlay of a Bundle that mixes
+// the versions: one in another version than its base is RZ-CFG-030.
+func TestCalibrateVersions(t *testing.T) {
+	serving := milestone.Preview()
+	p, err := bundle.NewPipeline(bundle.Options{Clock: clocktest.New(epoch()), Serving: &serving})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta := func(doc string) string { return strings.Replace(doc, v1alpha1.APIVersion, v1beta1.APIVersion, 1) }
+	l := newLab(t)
+	s := l.mock(mockai.Config{Dialect: v1alpha1.AIDialectOpenAI})
+	l.provider("newer", v1alpha1.AIDialectOpenAI, s.URL(), ownKey, "a", "b")
+	l.provider("older", v1alpha1.AIDialectOpenAI, s.URL(), ownKey, "a")
+	l.docs[1] = beta(l.docs[1])
+	dir := l.bundle()
+	r := runWith(t, Options{Clock: l.clk, TLS: l.tls, Pipeline: p}, l.environ, "ai", "calibrate", dir, "--prompts", writeFile(t, "prompts.txt", testPrompt))
+	r.want(t, "calibrate", command.ExitOK, beta(ratioDoc("newer", "a", "1.5"))+"      - model: b\n        ratio: \"1.5\"\n---\n"+ratioDoc("older", "a", "1.5"), "")
+	overlay := filepath.Join(dir, "overlays", "prod")
+	if err := os.MkdirAll(overlay, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(overlay, "estimates.yaml"), []byte(r.stdout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.Run(t.Context(), pipeline.Request{
+		Source: loader.Source{Path: dir}, Environment: "prod", Environments: loader.Source{Path: writeFile(t, "environments.yaml", environments)},
+	})
+	if err != nil || res.Validated == nil || len(res.Diagnostics) > 0 {
+		t.Fatalf("the output as an overlay: %v, diagnostics %v", err, res.Diagnostics)
+	}
+	for _, name := range []string{"newer", "older"} {
+		found, _ := res.Validated.Bundle.Get(hub.ID{Kind: v1alpha1.KindAIProvider, Name: name})
+		if a, ok := hub.Object[v1alpha1.AIProvider](found); !ok || a.Spec.TokenEstimate == nil {
+			t.Errorf("the overlay gives %s no tokenEstimate", name)
+		}
+	}
+}
+
 // TestCalibrateNames prints a model's name on one line of standard error
 // whatever it holds, and carries it as it is in JSON.
 func TestCalibrateNames(t *testing.T) {
@@ -251,9 +293,9 @@ func TestCalibratePrompts(t *testing.T) {
 		b := order
 		for _, r := range s {
 			if order == "\xff\xfe" {
-				b += string([]byte{byte(r), 0})
+				b += string([]byte{byte(r), 0}) //nolint:gosec // G115: the test's text is ASCII.
 			} else {
-				b += string([]byte{0, byte(r)})
+				b += string([]byte{0, byte(r)}) //nolint:gosec // G115: the test's text is ASCII.
 			}
 		}
 		return b

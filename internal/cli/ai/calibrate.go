@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/render"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/egress"
@@ -124,11 +125,11 @@ func (c *calibrateCommand) Run(ctx context.Context, sio command.IO, args []strin
 	if err != nil {
 		return command.NoResult(err)
 	}
-	r, err := bundle.NewReader(sio, bundle.Options{Clock: c.opts.Clock, Pipeline: c.opts.Pipeline}, &c.bundle)
+	r, err := bundle.NewReader(sio, bundle.Options{Clock: c.opts.Clock, Pipeline: c.opts.Pipeline, Serving: c.opts.Serving}, &c.bundle)
 	if err != nil {
 		return err
 	}
-	res, err := r.Dir(ctx, args[0])
+	res, err := r.Rendered(ctx, args[0])
 	if err != nil {
 		return err
 	}
@@ -136,7 +137,7 @@ func (c *calibrateCommand) Run(ctx context.Context, sio command.IO, args []strin
 	if res.HasErrors() || res.Validated == nil {
 		return command.Exit(command.ExitNoResult)
 	}
-	accounts := accountsOf(res.Validated.Bundle)
+	accounts := accountsOf(res)
 	from, err := newSecrets(sio, c.opts.clock(), accounts, res.Validated.Secrets, overrides)
 	if err != nil {
 		return err
@@ -205,7 +206,9 @@ func (c *calibrateCommand) text() (string, error) {
 // for.
 type account struct {
 	name string
-	spec *v1alpha1.AIProviderSpec
+	// apiVersion is the one the Bundle writes the AIProvider in.
+	apiVersion string
+	spec       *v1alpha1.AIProviderSpec
 	// models are the models that candidates have it serve, each once, in the
 	// order of their names, and measured what became of each.
 	models   []string
@@ -221,9 +224,15 @@ type measurement struct {
 	err    error
 }
 
-// accountsOf returns the AIProviders that the candidates of b name, in the
-// order of their names.
-func accountsOf(b *hub.Bundle) []*account {
+// accountsOf returns the AIProviders that the candidates of the Bundle of res
+// name, in the order of their names.
+func accountsOf(res *pipeline.Result) []*account {
+	b, versions := res.Validated.Bundle, map[string]string{}
+	for _, r := range res.Rendered {
+		if r.ID.Kind == v1alpha1.KindAIProvider {
+			versions[r.ID.Name] = r.APIVersion
+		}
+	}
 	models := map[string][]string{}
 	for _, r := range b.Resources() {
 		if m, ok := hub.Object[v1alpha1.AIModel](r); ok && m != nil {
@@ -234,10 +243,10 @@ func accountsOf(b *hub.Bundle) []*account {
 	}
 	var out []*account
 	for _, name := range slices.Sorted(maps.Keys(models)) {
-		res, _ := b.Get(hub.ID{Kind: v1alpha1.KindAIProvider, Name: name})
+		found, _ := b.Get(hub.ID{Kind: v1alpha1.KindAIProvider, Name: name})
 		// Validation refuses a candidate whose AIProvider the Bundle lacks.
-		if p, ok := hub.Object[v1alpha1.AIProvider](res); ok && p != nil {
-			a := &account{name: name, spec: &p.Spec, models: slices.Compact(slices.Sorted(slices.Values(models[name])))}
+		if p, ok := hub.Object[v1alpha1.AIProvider](found); ok && p != nil {
+			a := &account{name: name, apiVersion: versions[name], spec: &p.Spec, models: slices.Compact(slices.Sorted(slices.Values(models[name])))}
 			a.measured = make([]measurement, len(a.models))
 			out = append(out, a)
 		}
@@ -290,6 +299,8 @@ type ratioRow struct {
 	Model    string `json:"model"`
 	// Ratio is the ratio of a tokenEstimate, a decimal.
 	Ratio string `json:"ratio"`
+	// apiVersion is that of the AIProvider, for its YAML document alone.
+	apiVersion string
 }
 
 // ratios returns a row per model of accounts that was counted.
@@ -310,7 +321,7 @@ func ratios(accounts []*account, text string, clk clock.Clock) ([]ratioRow, erro
 				}
 				own = max(e.Count([]byte(text)), 1)
 			}
-			rows = append(rows, ratioRow{Provider: a.name, Model: a.models[i], Ratio: ratio(r.tokens, own)})
+			rows = append(rows, ratioRow{Provider: a.name, Model: a.models[i], Ratio: ratio(r.tokens, own), apiVersion: a.apiVersion})
 		}
 	}
 	return rows, nil
@@ -330,7 +341,8 @@ func ratio(tokens, own int64) string {
 
 // writeEstimates writes rows as YAML, one AIProvider per provider that holds
 // its tokenEstimate alone: the lines below spec are those to paste, and a
-// whole document is an overlay of an Environment.
+// whole document is an overlay of an Environment, so it has the apiVersion
+// that the Bundle writes the AIProvider in, as an overlay must (RZ-CFG-030).
 func writeEstimates(w io.Writer, rows []ratioRow) error {
 	var docs []*tree.Node
 	var models *tree.Node
@@ -338,7 +350,7 @@ func writeEstimates(w io.Writer, rows []ratioRow) error {
 		if i == 0 || r.Provider != rows[i-1].Provider {
 			models = &tree.Node{Kind: tree.KindList}
 			docs = append(docs, object(
-				member{"apiVersion", scalar(v1alpha1.APIVersion)},
+				member{"apiVersion", scalar(r.apiVersion)},
 				member{"kind", scalar(string(v1alpha1.KindAIProvider))},
 				member{"metadata", object(member{"name", scalar(r.Provider)})},
 				member{"spec", object(member{"tokenEstimate", object(member{"models", models})})},

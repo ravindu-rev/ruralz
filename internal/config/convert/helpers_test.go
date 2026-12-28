@@ -14,23 +14,31 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
-// embedded indexes the committed rendered view once per test binary.
+// embedded indexes the committed rendered views once per test binary.
 var embedded = sync.OnceValues(schemaidx.Embedded)
 
-func hubIndex(t testing.TB) *schemaidx.Index {
+func hubIndex(t testing.TB) *schemaidx.Index { return index(t, HubAPIVersion) }
+
+// index returns the index of the embedded schema of apiVersion.
+func index(t testing.TB, apiVersion string) *schemaidx.Index {
 	t.Helper()
 	set, err := embedded()
 	if err != nil {
 		t.Fatalf("schemaidx.Embedded: %v", err)
 	}
-	x, ok := set.Index(HubAPIVersion)
+	x, ok := set.Index(apiVersion)
 	if !ok {
-		t.Fatalf("no index for %s", HubAPIVersion)
+		t.Fatalf("no index for %s", apiVersion)
 	}
 	return x
 }
+
+// preview returns the registry of a build that serves the milestone in
+// progress, with the converter of ruralz/v1beta1.
+func preview() *Registry { return DefaultFor(milestone.Preview()) }
 
 // parse builds a positioned tree from JSON text as the profile's JSON
 // front end does: an integer literal (no '.', 'e' or 'E') is KindInt,

@@ -113,7 +113,7 @@ func TestRunPullsPinnedFiles(t *testing.T) {
 		return validatedOf(t, f.bundle)
 	}
 	first := revise("/", "cart one")
-	reg.push("prod", first.Revision.Content, "prod", 1, first.PinnedFiles...)
+	reg.push(first.Revision.Content, "prod", 1, first.PinnedFiles...)
 
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "release.pem"), string(reg.key.PublicKeyPEM(t)))
@@ -138,26 +138,26 @@ func TestRunPullsPinnedFiles(t *testing.T) {
 	n := start()
 	n.eventually("the first Revision served, its file cached", func() bool { return serves("/c") && holds("cart one") })
 	second := revise("/v2", "cart two")
-	reg.push("prod", second.Revision.Content, "prod", 2, second.PinnedFiles...)
+	reg.push(second.Revision.Content, "prod", 2, second.PinnedFiles...)
 	n.eventually("the second Revision served, its file cached", func() bool { return serves("/v2/c") && holds("cart two") })
 
 	// A layer missing and a layer too many each refuse the Revision.
 	third := revise("/v3", "cart three")
-	reg.push("prod", third.Revision.Content, "prod", 3)
+	reg.push(third.Revision.Content, "prod", 3)
 	n.eventually("the Revision without its layer refused", func() bool {
 		return strings.Contains(n.logs.String(), "RZ-CFG-063") && strings.Contains(n.logs.String(), "has no layer in the OCI Revision")
 	})
 	more := slices.SortedFunc(slices.Values(slices.Concat(second.PinnedFiles, third.PinnedFiles)), func(a, b hub.PinnedFile) int {
 		return strings.Compare(a.Digest.String(), b.Digest.String())
 	})
-	reg.push("prod", third.Revision.Content, "prod", 4, more...)
+	reg.push(third.Revision.Content, "prod", 4, more...)
 	n.eventually("the Revision with a layer that nothing pins refused", func() bool {
 		return strings.Contains(n.logs.String(), "RZ-CFG-027") && strings.Contains(n.logs.String(), "is no file that the Revision pins")
 	})
 	if serves("/v3/c") || !serves("/v2/c") {
 		t.Error("the Node left the Revision it served for one it refused")
 	}
-	reg.push("prod", third.Revision.Content, "prod", 5, third.PinnedFiles...)
+	reg.push(third.Revision.Content, "prod", 5, third.PinnedFiles...)
 	n.eventually("the third Revision served, its file cached", func() bool { return serves("/v3/c") && holds("cart three") })
 	n.eventually("Last-Known-Good written", func() bool { return f.lastKnownGood(t.Context()) == third.Revision.Digest.String() })
 	if holds("cart one") {

@@ -4,8 +4,9 @@
 // Package milestone decides which items of the roadmap a build serves
 // (docs/engineering/02-repository-layout-and-conventions.md "Release
 // milestone and tracks"). The served-feature table, the Policy type
-// registry and the CLI command table all ask it, so one rule decides for a
-// kind, a field, an enum value, a Policy type and a command alike.
+// registry, the table of apiVersions and the CLI command table all ask it, so
+// one rule decides for a kind, a field, an enum value, a Policy type, an
+// apiVersion and a command alike.
 //
 // An Item says what delivers one of them: a milestone, and a track for an
 // item that one track of the milestone serves at its own exit. It has two

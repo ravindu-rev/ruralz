@@ -123,6 +123,9 @@ type Options struct {
 	// Serves reports the roadmap items that the build serves; nil is
 	// milestone.Current().Serves.
 	Serves func(milestone.Item) bool
+	// Serving is what the build serves, which decides the apiVersions and the
+	// Policy types of the Bundle that --bundle renders; nil is milestone.Current().
+	Serving *milestone.Serving
 	// Launch holds the launcher's own dependencies; its Clock, Rand and
 	// Version are taken from these Options.
 	Launch launch.Options

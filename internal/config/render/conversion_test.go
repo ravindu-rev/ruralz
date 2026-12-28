@@ -19,8 +19,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // sourceFiles parses every configuration file of the Bundle at dir,
@@ -78,13 +80,20 @@ func buildDir(t *testing.T, dir string) BuildFunc {
 }
 
 // TestConvertKeepsSources checks the rewrite of render --api-version on the
-// example Bundle: every base and overlay file comes back at its own path in
-// its own format, holding the same values, with ${VAR} expressions and
-// $patch entries as authored and comments dropped; the files its
-// .ruralzignore excludes are no source.
+// example Bundle, to its own apiVersion and to another: every base and
+// overlay file comes back at its own path in its own format, holding the
+// same values but for the apiVersion, with ${VAR} expressions and $patch
+// entries as authored and comments dropped; the files its .ruralzignore
+// excludes are no source.
 func TestConvertKeepsSources(t *testing.T) {
+	for _, target := range preview().Served() {
+		t.Run(target, func(t *testing.T) { keepsSources(t, target) })
+	}
+}
+
+func keepsSources(t *testing.T, target string) {
 	src := sourceFiles(t, shopDir(t))
-	files, ds, err := Convert(t.Context(), src, v1alpha1.APIVersion, convert.Default())
+	files, ds, err := Convert(t.Context(), src, target, preview())
 	if err != nil || len(ds) > 0 {
 		t.Fatalf("Convert = %v, %v", ds, err)
 	}
@@ -92,20 +101,24 @@ func TestConvertKeepsSources(t *testing.T) {
 	for _, f := range files {
 		paths = append(paths, f.Path)
 	}
-	want := []string{
+	wantPaths := []string{
 		"ai/models.yaml", "ai/providers.yaml", "consumers/partner-acme.yaml", "overlays/prod/scale.yaml",
 		"overlays/staging/models.yaml", "plugins/geo-block.yaml", "policies/common.yaml", "routes/cart-grpc.yaml",
 		"routes/orders-summary.yaml", "routes/support-chat.yaml", "ruralz.yaml", "upstreams/services.yaml",
 	}
-	if !slices.Equal(paths, want) {
-		t.Fatalf("paths = %q\nwant %q", paths, want)
+	if !slices.Equal(paths, wantPaths) {
+		t.Fatalf("paths = %q\nwant %q", paths, wantPaths)
 	}
 	dir := t.TempDir()
 	if err := WriteTree(filepath.Join(dir, "out"), files, TreeOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	back := sourceFiles(t, filepath.Join(dir, "out"))
-	if got, want := values(t, back), values(t, src); !mapsEqual(got, want) {
+	want := values(t, src)
+	for p, docs := range want {
+		want[p] = strings.ReplaceAll(docs, `"apiVersion":"ruralz/v1alpha1"`, `"apiVersion":"`+target+`"`)
+	}
+	if got := values(t, back); !mapsEqual(got, want) {
 		t.Errorf("converted files hold other values:\n got %v\nwant %v", got, want)
 	}
 	byPath := map[string]string{}
@@ -151,33 +164,42 @@ func mapsEqual(a, b map[string]string) bool {
 }
 
 // TestConversionKeepsRevision is the rule "render --api-version
-// conversion MUST yield the same Revision": the example Bundle converted
-// to ruralz/v1alpha1, the identity through the hub, builds the same
-// Revision as its source for every Environment of the --environments
-// file, so every comparison is Equal.
+// conversion MUST yield the same Revision": the example Bundle converted to
+// its own apiVersion, from there to ruralz/v1beta1 and back builds the same
+// Revision as its source for every Environment of the --environments file,
+// so every comparison is Equal.
 func TestConversionKeepsRevision(t *testing.T) {
-	files, ds, err := Convert(t.Context(), sourceFiles(t, shopDir(t)), v1alpha1.APIVersion, convert.Default())
-	if err != nil || len(ds) > 0 {
-		t.Fatalf("Convert = %v, %v", ds, err)
-	}
-	out := filepath.Join(t.TempDir(), "converted")
-	if err := WriteTree(out, files, TreeOptions{SourceRoot: shopDir(t)}); err != nil {
-		t.Fatal(err)
-	}
-	cs, err := VerifyConversion(t.Context(), []string{"staging", "prod"}, buildDir(t, shopDir(t)), buildDir(t, out))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !AllEqual(cs) {
-		t.Errorf("conversion changed a Revision: %+v", cs)
-	}
-	for _, c := range cs {
-		if c.Source.Digest.IsZero() {
-			t.Errorf("%s: no Revision built", c.Environment)
+	from := shopDir(t)
+	for _, target := range []string{v1alpha1.APIVersion, v1beta1.APIVersion, v1alpha1.APIVersion} {
+		files, ds, err := Convert(t.Context(), sourceFiles(t, from), target, preview())
+		if err != nil || len(ds) > 0 {
+			t.Fatalf("Convert to %s = %v, %v", target, ds, err)
 		}
-	}
-	if cs[0].Source.Digest == cs[1].Source.Digest {
-		t.Error("staging and prod built one Revision, so the overlays were not compared")
+		for _, f := range files {
+			if n := bytes.Count(f.Content, []byte("apiVersion: ")); n == 0 || n != bytes.Count(f.Content, []byte("apiVersion: "+target+"\n")) {
+				t.Errorf("%s converted to %s holds another apiVersion:\n%s", f.Path, target, f.Content)
+			}
+		}
+		out := filepath.Join(t.TempDir(), "converted")
+		if err := WriteTree(out, files, TreeOptions{SourceRoot: from}); err != nil {
+			t.Fatal(err)
+		}
+		cs, err := VerifyConversion(t.Context(), []string{"staging", "prod"}, buildDir(t, shopDir(t)), buildDir(t, out))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !AllEqual(cs) {
+			t.Errorf("conversion to %s changed a Revision: %+v", target, cs)
+		}
+		for _, c := range cs {
+			if c.Source.Digest.IsZero() {
+				t.Errorf("%s: no Revision built", c.Environment)
+			}
+		}
+		if cs[0].Source.Digest == cs[1].Source.Digest {
+			t.Error("staging and prod built one Revision, so the overlays were not compared")
+		}
+		from = out
 	}
 }
 
@@ -230,18 +252,25 @@ func TestConvertMultiDocumentOrder(t *testing.T) {
 	}
 }
 
-// TestConvertUnservedTarget checks that a target apiVersion this release
-// does not serve is one RZ-CFG-007 diagnostic naming it, with no files.
+// TestConvertUnservedTarget checks that a target apiVersion the build does
+// not serve is one RZ-CFG-007 diagnostic naming it and those it serves, with
+// no files.
 func TestConvertUnservedTarget(t *testing.T) {
-	files, ds, err := Convert(t.Context(), sourceFiles(t, shopDir(t)), "ruralz/v1beta1", convert.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(files) > 0 || len(ds) != 1 || ds[0].Code != CodeUnserved || !strings.Contains(ds[0].Message, `target apiVersion "ruralz/v1beta1"`) {
-		t.Errorf("Convert(v1beta1) = %d files, %+v; want one RZ-CFG-007", len(files), ds)
-	}
-	if !strings.Contains(ds[0].Hint, v1alpha1.APIVersion) {
-		t.Errorf("hint = %q, want the served apiVersions", ds[0].Hint)
+	src := sourceFiles(t, shopDir(t))
+	for _, tt := range []struct {
+		conv         *convert.Registry
+		target, want string
+	}{
+		{convert.DefaultFor(milestone.Released()), v1beta1.APIVersion, `- error RZ-CFG-007: target apiVersion "ruralz/v1beta1" is not served by this release (served apiVersions: ruralz/v1alpha1)`},
+		{preview(), "ruralz/v9", `- error RZ-CFG-007: target apiVersion "ruralz/v9" is not served by this release (served apiVersions: ruralz/v1alpha1, ruralz/v1beta1)`},
+	} {
+		files, ds, err := Convert(t.Context(), src, tt.target, tt.conv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) > 0 || len(ds) != 1 || string(ds[0].AppendText(nil)) != tt.want {
+			t.Errorf("Convert to %s = %d files, %s; want %s", tt.target, len(files), diagText(t, ds), tt.want)
+		}
 	}
 }
 

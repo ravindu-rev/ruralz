@@ -88,7 +88,7 @@ func (c *dumpCommand) Run(ctx context.Context, sio command.IO, _ []string) error
 // others after it.
 func checkDump(ctx context.Context, body []byte, where string) (canonical.Dump, error) {
 	op := http.MethodGet + " " + where
-	set, err := schemaidx.Embedded()
+	set, err := schemaidx.EmbeddedOf(v1alpha1.APIVersion)
 	if err != nil {
 		return canonical.Dump{}, command.NoResultf("%s: load the schema this CLI serves: %w", op, err)
 	}

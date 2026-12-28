@@ -7,11 +7,16 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"go/token"
 	"os"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // repoURL is the source repository the notes link to.
@@ -449,33 +454,71 @@ func writeVerification(b *strings.Builder, in notesInput) {
 		"`xattr -d com.apple.quarantine ruralz` (or `ruralzd` or `ruralz-control`). A download with `curl` never carries the flag.\n")
 }
 
+// milestoneFile declares, as its constant Release, the newest milestone whose
+// items a release serves.
+const milestoneFile = "internal/milestone/milestone.go"
+
+// servingAt returns what a release of the commit ref serves: the milestones up
+// to the constant Release of its tree. A commit without the file is one from
+// before anything of its tree could be planned, and serves all of it.
+func servingAt(ctx context.Context, git gitRunner, dir, ref string) (milestone.Serving, error) {
+	files, err := git(ctx, dir, "ls-tree", "--name-only", "--end-of-options", ref, milestoneFile)
+	if err != nil {
+		return milestone.Serving{}, err
+	}
+	if strings.TrimSpace(string(files)) == "" {
+		return milestone.Serving{Release: milestone.Last}, nil
+	}
+	src, err := git(ctx, dir, "show", "--end-of-options", ref+":"+milestoneFile)
+	if err != nil {
+		return milestone.Serving{}, err
+	}
+	lit, err := constant(milestoneFile, "Release", token.INT, src)
+	if err != nil {
+		return milestone.Serving{}, fmt.Errorf("%s at %s: %w", milestoneFile, ref, err)
+	}
+	n, err := strconv.Atoi(lit)
+	if err != nil {
+		return milestone.Serving{}, fmt.Errorf("%s at %s: Release is %s: %w", milestoneFile, ref, lit, err)
+	}
+	return milestone.Serving{Release: n}, nil
+}
+
+// servedVersions returns the directories of api/schema/ruralz/ at the commit
+// ref whose apiVersions a release of ref serves, sorted: a tree holds the
+// schema of an apiVersion before the milestone that delivers it exits.
+func servedVersions(ctx context.Context, git gitRunner, dir, ref string) ([]string, error) {
+	out, err := git(ctx, dir, "ls-tree", "--name-only", "--end-of-options", ref, "api/schema/ruralz/")
+	if err != nil {
+		return nil, err
+	}
+	serving, err := servingAt(ctx, git, dir, ref)
+	if err != nil {
+		return nil, err
+	}
+	var vs []string
+	for _, l := range strings.Fields(string(out)) {
+		if v := path.Base(l); serving.Serves(convert.Planned("ruralz/" + v)) {
+			vs = append(vs, v)
+		}
+	}
+	slices.Sort(vs)
+	return vs, nil
+}
+
 // schemaNotes summarizes the schema, Plugin ABI and Control Stream changes
 // of the range from..to (from "" for the first release).
 func schemaNotes(ctx context.Context, git gitRunner, dir, from, to string) ([]string, error) {
-	versions := func(ref string) ([]string, error) {
-		out, err := git(ctx, dir, "ls-tree", "--name-only", "--end-of-options", ref, "api/schema/ruralz/")
-		if err != nil {
-			return nil, err
-		}
-		var vs []string
-		for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			if l != "" {
-				vs = append(vs, path.Base(l))
-			}
-		}
-		slices.Sort(vs)
-		return vs, nil
-	}
 	show := func(ref, p string) ([]byte, error) {
 		return git(ctx, dir, "show", "--end-of-options", ref+":"+p)
 	}
-	toVersions, err := versions(to)
+	toVersions, err := servedVersions(ctx, git, dir, to)
 	if err != nil {
 		return nil, err
 	}
 	var fromVersions []string
 	if from != "" {
-		if fromVersions, err = versions(from); err != nil {
+		if fromVersions, err = servedVersions(ctx, git, dir, from); err != nil {
 			return nil, err
 		}
 	}

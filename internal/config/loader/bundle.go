@@ -49,9 +49,10 @@ type Bundle struct {
 	// without kind or name. lost holds the identities of base documents
 	// stage C dropped. An overlay document with such an identity, or any
 	// overlay addition when tainted, would be a cascade: Render withholds
-	// it.
+	// it. dropped holds the documents behind lost, in union order.
 	tainted bool
 	lost    map[tree.ID]bool
+	dropped []*tree.Resource
 	// gateway is the Gateway of the root file, when it has one.
 	gateway    tree.ID
 	hasGateway bool
@@ -500,6 +501,7 @@ func (b *Bundle) union(ctx context.Context) error {
 				b.keep.add(stepUnion, item, ds)
 				if known {
 					b.lost[r.ID] = true
+					b.dropped = append(b.dropped, r)
 				} else {
 					b.tainted = true
 				}

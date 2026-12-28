@@ -94,7 +94,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
@@ -179,9 +178,10 @@ func revisionDigest(t testing.TB) func([]byte) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	serving := served()
 	p, err := pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc,
-		Registry: registry.NewFor(served()), Now: pipelineEpoch,
+		Serving: &serving, Now: pipelineEpoch,
 	})
 	if err != nil {
 		t.Fatal(err)

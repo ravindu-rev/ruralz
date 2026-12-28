@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // runHelp is the paragraph of ruralz dev run --help.
@@ -89,7 +90,7 @@ func (c *runCommand) Run(ctx context.Context, sio command.IO, args []string) err
 		return err
 	}
 	lo := c.opts.launchOptions()
-	p, err := newPipeline(lo.Clock)
+	p, err := newPipeline(lo.Clock, c.opts.Serving)
 	if err != nil {
 		return command.NoResultf("build the configuration pipeline: %w", err)
 	}
@@ -178,13 +179,15 @@ func checkSource(src string) error {
 
 // newPipeline builds the configuration pipeline every binary builds: the
 // offline Policy checks of checks.Table() and the CEL compiler, with
-// GOMAXPROCS workers per stage, as the CLI runs it.
-func newPipeline(clk clock.Clock) (*pipeline.Pipeline, error) {
+// GOMAXPROCS workers per stage, as the CLI runs it. It serves what serving
+// says.
+func newPipeline(clk clock.Clock, serving *milestone.Serving) (*pipeline.Pipeline, error) {
 	c, err := cel.New()
 	if err != nil {
 		return nil, err
 	}
 	return pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: c, Workers: runtime.GOMAXPROCS(0), Now: clk.Now,
+		Serving: serving,
 	})
 }

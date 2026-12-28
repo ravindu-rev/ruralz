@@ -75,10 +75,12 @@ type Options struct {
 	// read; nil is os.Stdin.
 	Stdin io.Reader
 	// Dev holds the launcher's and the signals' dependencies of ruralz dev
-	// run; its Clock, Rand and Version come from these Options.
+	// run; its Clock, Rand and Version come from these Options, its Serving
+	// from what the build serves.
 	Dev dev.Options
 	// Test holds those of ruralz test run --bundle; its Clock, Rand and
-	// Version come from these Options.
+	// Version come from these Options, its Serves and Serving from what the
+	// build serves.
 	Test testrun.Options
 	// Plugin holds those of the plugin commands; its Clock comes from these
 	// Options, its Serves from what the build serves.
@@ -97,14 +99,14 @@ func Registry(o Options) []command.Spec { return registry(o, milestone.Current()
 // registry returns the command table of a build that serves what s says.
 func registry(o Options, s milestone.Serving) []command.Spec {
 	var specs []command.Spec
-	specs = append(specs, bundle.Specs(bundle.Options{Clock: o.Clock, Rand: o.Rand, Version: o.Version, Stdin: o.Stdin})...)
+	specs = append(specs, bundle.Specs(bundle.Options{Clock: o.Clock, Rand: o.Rand, Version: o.Version, Stdin: o.Stdin, Serving: &s})...)
 	d := o.Dev
-	d.Clock, d.Rand, d.Version = o.Clock, o.Rand, o.Version
+	d.Clock, d.Rand, d.Version, d.Serving = o.Clock, o.Rand, o.Version, &s
 	specs = append(specs, dev.Specs(d)...)
 	specs = append(specs, node.Specs(node.Options{Clock: o.Clock, Rand: o.Rand, Version: o.Version})...)
 	tr := o.Test
 	tr.Clock, tr.Rand, tr.Version = o.Clock, o.Rand, o.Version
-	tr.Serves = s.Serves
+	tr.Serves, tr.Serving = s.Serves, &s
 	specs = append(specs, testrun.Specs(tr)...)
 	po := o.Plugin
 	po.Clock, po.Serves = o.Clock, s.Serves
@@ -114,8 +116,8 @@ func registry(o Options, s milestone.Serving) []command.Spec {
 	co.Clock = o.Clock
 	specs = append(specs, control.Specs(co)...)
 	specs = append(specs, rollout.Specs(rollout.Options{Clock: o.Clock})...)
-	specs = append(specs, ai.Specs(ai.Options{Clock: o.Clock, Stdin: o.Stdin})...)
-	specs = append(specs, versionSpec(o))
+	specs = append(specs, ai.Specs(ai.Options{Clock: o.Clock, Stdin: o.Stdin, Serving: &s})...)
+	specs = append(specs, versionSpec(o, s))
 	comp := completion.Spec(Program, func() []command.Spec { return registry(o, s) })
 	comp.Summary = "Shell completion script"
 	return command.Serve(append(specs, comp), s)

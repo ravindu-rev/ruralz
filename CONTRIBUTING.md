@@ -56,7 +56,7 @@ make console                                    # and, for a change to Ruralz Co
 - The protos under `api/proto/` generate the Go code under `internal/gen/proto/`: change a proto, run `make generate`, and commit both.
 - Client-facing errors carry an `RZ-<AREA>-<NNN>` code registered in `internal/errcode`.
 - `console/src/api/schema.gen.ts` is generated from `api/openapi/ruralz-control-v1.yaml`: change the document, run `make generate`, and commit both.
-- The JSON Schema under `api/schema/` is generated from the Go types in `pkg/config/v1alpha1`: change the types and their `+ruralz:` markers, run `make generate`, and commit both.
+- The JSON Schema under `api/schema/` is generated from the Go types of each configuration apiVersion, `pkg/config/v1alpha1` and `pkg/config/v1beta1`: change the types and their `+ruralz:` markers in both packages alike, run `make generate`, and commit them with the schema.
 - No `init()`, no mutable package-level variables, no `import "C"`, and no `fmt.Print*` outside `internal/cli`.
 - A new dependency needs a row in the [Tech stack catalog](docs/engineering/01-tech-stack-and-libraries.md) in the same pull request, and a Go one an entry in the depguard allow list of `.golangci.yml`.
 

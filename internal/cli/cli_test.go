@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -600,22 +601,47 @@ func servedLevel(t *testing.T) int {
 	return idx.Level()
 }
 
+// build is what one build of this source serves: the milestones, and the
+// configuration apiVersions with the schema level of each.
+type build struct {
+	name    string
+	serving milestone.Serving
+	levels  map[string]int
+}
+
+// builds are a release build before milestone M3 exits, which serves
+// ruralz/v1alpha1 alone, and one that serves the whole milestone, ruralz/v1beta1
+// with it, whose schema is at level 0.
+func builds(t *testing.T) []build {
+	t.Helper()
+	level := servedLevel(t)
+	return []build{
+		{"a release before M3 exits", milestone.Serving{Release: 2}, map[string]int{"ruralz/v1alpha1": level}},
+		{"the preview build", milestone.Preview(), map[string]int{"ruralz/v1alpha1": level, "ruralz/v1beta1": 0}},
+	}
+}
+
 // TestVersionText checks the text form: aligned lines, the Version option
-// replacing the build version, the schema levels as <apiVersion>=<level>:
-// level 1, which the fields added since 0.1.0's level 0 carry, and the
-// contracts of the release.
+// replacing the build version, the apiVersions the build serves, the schema
+// levels as <apiVersion>=<level>, and the contracts of the release.
 func TestVersionText(t *testing.T) {
-	r := execute(t, testOptions(), "linux", "version")
 	bi := buildinfo.Get()
-	want := "version:       " + testVersion + "\n" +
-		"commit:        " + bi.Commit + "\n" +
-		"flavor:        " + bi.Flavor + "\n" +
-		"apiVersions:   ruralz/v1alpha1\n" +
-		fmt.Sprintf("schemaLevels:  ruralz/v1alpha1=%d\n", servedLevel(t)) +
-		"pluginAbi:     ruralz.plugin.v1\n" +
-		"controlStream: ruralz.control.v1\n"
-	if r.code != ExitOK || r.stdout != want || r.stderr != "" {
-		t.Fatalf("version = exit %d\n%s\nstderr %q\nwant\n%s", r.code, r.stdout, r.stderr, want)
+	for _, b := range builds(t) {
+		versions := slices.Sorted(maps.Keys(b.levels))
+		var rows []string
+		for _, v := range versions {
+			rows = append(rows, fmt.Sprintf("%s=%d", v, b.levels[v]))
+		}
+		want := "version:       " + testVersion + "\n" +
+			"commit:        " + bi.Commit + "\n" +
+			"flavor:        " + bi.Flavor + "\n" +
+			"apiVersions:   " + strings.Join(versions, ", ") + "\n" +
+			"schemaLevels:  " + strings.Join(rows, ", ") + "\n" +
+			"pluginAbi:     ruralz.plugin.v1\n" +
+			"controlStream: ruralz.control.v1\n"
+		if r := executeOf(t, registry(testOptions(), b.serving), "linux", "version"); r.code != ExitOK || r.stdout != want || r.stderr != "" {
+			t.Errorf("version of %s = exit %d\n%s\nstderr %q\nwant\n%s", b.name, r.code, r.stdout, r.stderr, want)
+		}
 	}
 }
 
@@ -623,6 +649,19 @@ func TestVersionText(t *testing.T) {
 // apiVersions, schemaLevels, pluginAbi and controlStream in that order, the
 // last two the protobuf packages of the contracts.
 func TestVersionJSON(t *testing.T) {
+	for _, b := range builds(t) {
+		var got struct {
+			APIVersions  []string       `json:"apiVersions"`
+			SchemaLevels map[string]int `json:"schemaLevels"`
+		}
+		r := executeOf(t, registry(testOptions(), b.serving), "linux", "version", "--output", "json")
+		if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || r.code != ExitOK {
+			t.Fatalf("version --output json = exit %d, %v\n%s\nstderr %q", r.code, err, r.stdout, r.stderr)
+		}
+		if !slices.Equal(got.APIVersions, slices.Sorted(maps.Keys(b.levels))) || !maps.Equal(got.SchemaLevels, b.levels) {
+			t.Errorf("%s names %v at %v, want %v", b.name, got.APIVersions, got.SchemaLevels, b.levels)
+		}
+	}
 	r := execute(t, testOptions(), "linux", "version", "--output", "json")
 	if r.code != ExitOK || r.stderr != "" {
 		t.Fatalf("version --output json = exit %d, stderr %q", r.code, r.stderr)
@@ -631,12 +670,8 @@ func TestVersionJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
 		t.Fatalf("output is not JSON: %v\n%s", err, r.stdout)
 	}
-	if string(got["version"]) != `"`+testVersion+`"` || string(got["apiVersions"]) == "" {
-		t.Errorf("version = %s, apiVersions = %s", got["version"], got["apiVersions"])
-	}
-	var levels map[string]int
-	if want := servedLevel(t); json.Unmarshal(got["schemaLevels"], &levels) != nil || len(levels) != 1 || levels["ruralz/v1alpha1"] != want {
-		t.Errorf("schemaLevels = %s; want {\"ruralz/v1alpha1\": %d}", got["schemaLevels"], want)
+	if string(got["version"]) != `"`+testVersion+`"` {
+		t.Errorf("version = %s", got["version"])
 	}
 	if want := `"` + string(pluginv1.File_ruralz_plugin_v1_abi_proto.Package()) + `"`; string(got["pluginAbi"]) != want {
 		t.Errorf("pluginAbi = %s, want %s", got["pluginAbi"], want)

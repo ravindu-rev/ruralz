@@ -413,7 +413,7 @@ func TestExampleDefinitions(t *testing.T) {
 }
 
 // writeFiles writes files (slash paths relative to root).
-func writeFiles(t testing.TB, root string, files map[string]string) {
+func writeFiles[T string | []byte](t testing.TB, root string, files map[string]T) {
 	t.Helper()
 	for name, data := range files {
 		p := filepath.Join(root, filepath.FromSlash(name))

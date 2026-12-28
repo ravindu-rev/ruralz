@@ -10,11 +10,14 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
@@ -23,9 +26,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // buildRig is the Builder of a replica over an in-memory Control Store.
@@ -58,7 +63,7 @@ func (r *buildRig) Fetch(context.Context, string) ([]byte, error) {
 
 var _ hub.PluginArtifacts = (*buildRig)(nil)
 
-func newBuildRig(t *testing.T) *buildRig {
+func newBuildRig(t *testing.T, edit ...func(*builder.Options)) *buildRig {
 	t.Helper()
 	clk := clocktest.New(testTime())
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -66,14 +71,18 @@ func newBuildRig(t *testing.T) *buildRig {
 		t.Fatal(err)
 	}
 	r := &buildRig{store: controlstoretest.New(clk), key: key}
-	b, err := builder.New(builder.Options{Store: r.store, Clock: clk, Workers: 1, PluginArtifacts: r, Signer: func() (signed.Signer, error) {
+	o := builder.Options{Store: r.store, Clock: clk, Workers: 1, PluginArtifacts: r, Signer: func() (signed.Signer, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.key == nil {
 			return nil, errcode.Errorf(builder.CodeKey, "no online key")
 		}
 		return signed.KeySigner{Key: r.key}, nil
-	}})
+	}}
+	for _, e := range edit {
+		e(&o)
+	}
+	b, err := builder.New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +203,61 @@ func TestRevisionsBuild(t *testing.T) {
 	proposals := r.store.Proposals
 	if err := r.Build(t.Context(), c); err != nil || r.store.Proposals != proposals {
 		t.Errorf("the same change again: %v, %d proposals", err, r.store.Proposals-proposals)
+	}
+}
+
+// TestRevisionsOfADeprecatedVersion builds the objects of a namespace once a
+// release deprecates the apiVersion they become resources of, through a
+// lifecycle table that no release has: the build of each Environment succeeds
+// and warns once for each object, naming it and the release that removes the
+// apiVersion.
+func TestRevisionsOfADeprecatedVersion(t *testing.T) {
+	r := newBuildRig(t, func(o *builder.Options) {
+		var err error
+		if o.Converters, err = convert.NewRegistry(convert.Lifecycle{APIVersions: map[string]convert.Notice{
+			v1alpha1.APIVersion: {Removal: "9.9.0", Replacement: v1beta1.APIVersion},
+		}}, convert.V1alpha1(), convert.V1beta1()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var entries []*entry
+	for _, o := range []struct {
+		kind       v1alpha1.Kind
+		name, spec string
+	}{
+		{v1alpha1.KindGateway, "edge", `{"listeners":[{"name":"http","protocol":"http","port":8080}]}`},
+		{v1alpha1.KindRoute, "orders", `{"match":{"path":{"prefix":"/orders"}},"upstreams":[{"name":"orders"}]}`},
+		{v1alpha1.KindUpstream, "orders", `{"protocol":"http","endpoints":[{"address":"${ORDERS_ADDR}"}]}`},
+	} {
+		entries = append(entries, newEntry(o.kind, kube.Object{Name: o.name, Spec: []byte(o.spec)}))
+	}
+	c := shop("dev", "prod")
+	var err error
+	if c.Files, err = assemble(t.Context(), entries); err != nil {
+		t.Fatal(err)
+	}
+	r.define(t, "dev", "orders.dev:80")
+	r.define(t, "prod", "orders.prod:80")
+	if err := r.Build(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"dev", "prod"} {
+		_, b := r.newest(t, name)
+		var found diag.List
+		if err := json.Unmarshal(b.Diagnostics, &found); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, d := range found {
+			got = append(got, fmt.Sprintf("%s %s %s %s/%s: %s (%s)", d.File, d.Severity, d.Code, d.Resource.Kind, d.Resource.Name, d.Message, d.Hint))
+		}
+		var want []string
+		for _, e := range []string{"routes/orders.json warning RZ-CFG-025 Route/orders", "ruralz.yaml warning RZ-CFG-025 Gateway/edge", "upstreams/orders.json warning RZ-CFG-025 Upstream/orders"} {
+			want = append(want, e+": apiVersion ruralz/v1alpha1 is deprecated and is removed in 9.9.0 (use ruralz/v1beta1)")
+		}
+		if !b.Succeeded() || !slices.Equal(got, want) {
+			t.Errorf("%s: succeeded %t with\n%s\nwant a Revision with\n%s", name, b.Succeeded(), strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
 	}
 }
 

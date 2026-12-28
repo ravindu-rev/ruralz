@@ -24,7 +24,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
@@ -58,7 +57,7 @@ var sharedToolchain = sync.OnceValues(func() (*toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newToolchain(c, registry.New())
+	return newToolchain(c, milestone.Released())
 })
 
 // previewToolchain is sharedToolchain for a build that serves every track
@@ -68,14 +67,14 @@ var previewToolchain = sync.OnceValues(func() (*toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newToolchain(c, registry.NewFor(milestone.Preview()))
+	return newToolchain(c, milestone.Preview())
 })
 
 // newToolchain returns the pipeline and CEL compiler of a build that serves
-// what reg does. It runs no offline checks of the Policy types: the fake
+// what s says. It runs no offline checks of the Policy types: the fake
 // Factories decide what a Build refuses.
-func newToolchain(c *cel.Compiler, reg *registry.Registry) (*toolchain, error) {
-	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: c, Registry: reg, Workers: 1})
+func newToolchain(c *cel.Compiler, s milestone.Serving) (*toolchain, error) {
+	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: c, Serving: &s, Workers: 1})
 	if err != nil {
 		return nil, err
 	}

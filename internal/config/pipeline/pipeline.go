@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/validate"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -87,15 +88,22 @@ type Options struct {
 	// it does not know, stage I reports only Upstreams without descriptors
 	// and leaves the others to the online stage.
 	GRPCMethods precedence.MethodOracle
+	// Serving is what the build serves (internal/milestone), which decides
+	// the apiVersions, the Policy types and the features of a Pipeline that
+	// is given no Converters or no Registry; nil means milestone.Current().
+	Serving *milestone.Serving
 	// Schemas indexes the rendered schema of every served apiVersion; nil
-	// indexes the schemas embedded in api/schema.
+	// indexes those that api/schema embeds of the apiVersions Converters
+	// serves.
 	Schemas *schemaidx.Set
 	// Views compiles the same schemas for stage F; nil compiles the
 	// embedded views of Schemas.
 	Views *schemaview.Set
-	// Converters is the conversion registry; nil means convert.Default().
+	// Converters is the conversion registry; nil means convert.DefaultFor
+	// of Serving.
 	Converters *convert.Registry
-	// Registry is the Policy type registry; nil means registry.New().
+	// Registry is the Policy type registry; nil means registry.NewFor of
+	// Serving.
 	Registry *registry.Registry
 	// Limits bound each run: the loader's source, file, resource, nesting,
 	// node and ignore-pattern limits, and the diagnostics cap of every
@@ -173,16 +181,20 @@ func New(o Options) (*Pipeline, error) {
 	if p.workers == 0 {
 		p.workers = max(1, runtime.GOMAXPROCS(0)/2)
 	}
+	serving := milestone.Current()
+	if o.Serving != nil {
+		serving = *o.Serving
+	}
 	if p.reg == nil {
-		p.reg = registry.New()
+		p.reg = registry.NewFor(serving)
 	}
 	if p.conv == nil {
-		p.conv = convert.Default()
+		p.conv = convert.DefaultFor(serving)
 	}
 	conv := p.conv
 	var err error
 	if p.schemas == nil {
-		if p.schemas, err = schemaidx.Embedded(); err != nil {
+		if p.schemas, err = schemaidx.EmbeddedOf(conv.Served()...); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 		}
 	}
@@ -264,9 +276,11 @@ func (p *Pipeline) ReadEnvironments(ctx context.Context, src loader.Source) (*lo
 
 // ReadDefinitions reads the Environments and Clusters of a directory's
 // configuration files, such as the control/ of a Git source, with the rules
-// of an environments file (loader.Loader.ReadDefinitions).
-func (p *Pipeline) ReadDefinitions(ctx context.Context, src loader.Source) (*loader.Definitions, error) {
-	return p.loader.ReadDefinitions(ctx, src)
+// of an environments file (loader.Loader.ReadDefinitions). Like
+// Request.Levels, levels names the apiVersions they may be in; nil is every
+// served one.
+func (p *Pipeline) ReadDefinitions(ctx context.Context, src loader.Source, levels map[string]int) (*loader.Definitions, error) {
+	return p.loader.At(levels).ReadDefinitions(ctx, src)
 }
 
 // Resolver returns stage I, whose Rows give the effective Filter Chain

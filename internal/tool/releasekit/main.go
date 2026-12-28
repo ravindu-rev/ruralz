@@ -73,9 +73,9 @@
 // and README.md, NOTICE and THIRD_PARTY_LICENSES from depgate's -notices
 // directory and, for linux ruralzd and ruralz-control, the binary's files
 // of deploy/systemd/; then the archive of the chart's layout -chart, a byte
-// copy of each api/schema/ruralz/<apiVersion>/<view>.schema.json as
-// ruralz-<apiVersion>-<view>.schema.json and of each other file asset, such
-// as ruralz-control-v1.openapi.yaml, one of the OpenSSF Scorecard result
+// copy of the api/schema/ruralz/<version>/<view>.schema.json of each
+// apiVersion the release serves as ruralz-<version>-<view>.schema.json and of
+// each other file asset, such as ruralz-control-v1.openapi.yaml, one of the OpenSSF Scorecard result
 // -scorecard as scorecard.json, and release-manifest.json with the digests
 // of the chart and of each image's layout, -image/<image name>/. It refuses a binary not built with the release flags, one that only an image
 // holds included: the pinned toolchain without GOEXPERIMENT, CGO_ENABLED=0,

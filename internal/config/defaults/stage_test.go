@@ -278,9 +278,10 @@ func TestNew(t *testing.T) {
 	}
 }
 
+// otherConverter converts an apiVersion that has no schema.
 type otherConverter struct{}
 
-func (otherConverter) APIVersion() string { return "ruralz/v1beta1" }
+func (otherConverter) APIVersion() string { return "ruralz/v9" }
 
 func (otherConverter) ToHub(_ string, doc *tree.Node, _ bool) (*tree.Node, diag.List) {
 	return doc, nil
@@ -358,7 +359,7 @@ func TestResourceNoSchema(t *testing.T) {
 	s := &Stage{schemas: schemas(t), hub: hubIndex(t), reg: registry.New(), conv: conv}
 	f := newFixture()
 	res := f.resource(t, "r.json", route(`{"match": {}}`))
-	res.APIVersion = "ruralz/v1beta1"
+	res.APIVersion = "ruralz/v9"
 	_, ds := s.Resource(res, f.files)
 	if len(ds) != 1 || ds[0].Code != CodeUnserved || !strings.Contains(ds[0].Message, "has no schema") {
 		t.Errorf("no schema: %q", texts(ds))

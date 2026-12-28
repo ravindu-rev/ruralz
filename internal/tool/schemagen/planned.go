@@ -44,10 +44,9 @@ func compareFeatures(a, b feature) int {
 
 // tableBuilder collects the rows of the served-feature table.
 type tableBuilder struct {
-	in    input
-	pkg   string
-	known wellKnown
-	rows  map[feature]bool
+	in   input
+	pkg  string
+	rows map[feature]bool
 }
 
 // plannedTable returns the served-feature table of in, sorted: a row for
@@ -63,7 +62,7 @@ func plannedTable(in input, release milestone.Serving) ([]feature, error) {
 	if len(in.resources) == 0 {
 		return nil, errors.New("no resource types")
 	}
-	b := &tableBuilder{in: in, pkg: in.resources[0].PkgPath(), known: newWellKnown(), rows: map[feature]bool{}}
+	b := &tableBuilder{in: in, pkg: in.resources[0].PkgPath(), rows: map[feature]bool{}}
 	specs := map[string]reflect.Type{}
 	for _, t := range in.resources {
 		spec, ok := t.FieldByName("Spec")
@@ -157,7 +156,7 @@ func (b *tableBuilder) check(specs map[string]reflect.Type, release milestone.Se
 			switch name {
 			case "Kind":
 				return fmt.Errorf("Kind constant %q: +ruralz:planned goes on the kind's spec type", value)
-			case b.known.policyType.Name():
+			case b.in.known.policyType.Name():
 				return fmt.Errorf("PolicyType constant %q: a Policy type takes its milestone from the Policy type registry, not +ruralz:planned", value)
 			}
 			if err := marker(name+" constant "+strconv.Quote(value), m.value); err != nil {
@@ -173,7 +172,7 @@ func (b *tableBuilder) check(specs map[string]reflect.Type, release milestone.Se
 // for list elements and "{}" for typed-map values. stack holds the structs
 // being walked, so a recursive type ends.
 func (b *tableBuilder) walk(kind, policyType string, t reflect.Type, path string, stack []reflect.Type) {
-	if b.known.opaque(t) {
+	if b.in.known.opaque(t) {
 		return
 	}
 	switch t.Kind() {
@@ -238,10 +237,11 @@ func plannedSource(rows []feature) []byte {
 		b.WriteString("import \"" + reflect.TypeFor[milestone.Item]().PkgPath() + "\"\n\n")
 	}
 	b.WriteString(`// plannedFeatures returns the served-feature table that schemagen
-// generates from the +ruralz:planned markers of pkg/config/v1alpha1: one
-// row for each kind, field and enum value the release does not serve, at
-// each schema path where a resource of the kind holds it, in kind, Policy
-// type, path and value order.
+// generates from the +ruralz:planned markers of pkg/config/v1alpha1, whose
+// field set is the hub form's: one row for each kind, field and enum value
+// the release does not serve, at each schema path where a resource of the
+// kind holds it in that form, whichever apiVersion it was written in, in
+// kind, Policy type, path and value order.
 func plannedFeatures() []Feature {
 `)
 	if len(rows) == 0 {

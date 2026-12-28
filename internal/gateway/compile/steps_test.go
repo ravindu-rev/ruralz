@@ -80,6 +80,29 @@ func TestServeCheck(t *testing.T) {
 	}
 }
 
+// TestServeCheckInEitherVersion: a protocol and a field of a later milestone
+// are RZ-CFG-040 where they are written, whichever apiVersion their resource
+// is in, although the check reads the Revision in its hub form.
+func TestServeCheckInEitherVersion(t *testing.T) {
+	h := newHarnessOf(t, previewToolchain)
+	versions := h.tc.pipe.Converters().Served()
+	if len(versions) < 2 {
+		t.Fatalf("the build serves %q alone", versions)
+	}
+	const later = "  protocol: kafka\n  endpoints:\n    - address: \"127.0.0.1:9092\"\n  messaging:\n    topic: orders\n"
+	want := []string{
+		`ruralz.yaml:36:13 error RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4))`,
+		`ruralz.yaml:40:5 error RZ-CFG-040 Upstream/events spec.messaging: field "messaging" is not served by this release (Planned (M4))`,
+	}
+	for _, v := range versions {
+		written := strings.Replace(doc("Upstream", "events", later), "ruralz/v1alpha1", v, 1)
+		got := h.rejects(h.validate(gateway(""), upstreamDoc("up", "127.0.0.1:9000", ""), routeDoc("r", "/", "up", ""), written))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: findings\n%s\nwant\n%s", v, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}
+
 // TestServeCheckInFIPSMode: a Node in FIPS 140-3 mode refuses HTTP/3 on a
 // listener and on an Upstream, reached or not, with RZ-CFG-040, once even
 // where the release does not serve the field either, and serves the rest.

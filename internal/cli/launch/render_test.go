@@ -23,12 +23,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // sharedPipeline is the pipeline of every render test: every binary's
@@ -39,10 +39,11 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 	if err != nil {
 		return nil, err
 	}
+	serving := milestone.Preview()
 	return pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: runtime.GOMAXPROCS(0),
-		Now:      clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)).Now,
-		Registry: registry.NewFor(milestone.Preview()),
+		Now:     clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)).Now,
+		Serving: &serving,
 	})
 })
 
@@ -391,6 +392,46 @@ func TestRenderOverrides(t *testing.T) {
 	}
 	if f.Error() != "the render failed with 2 errors" {
 		t.Errorf("Failure.Error() = %q", f.Error())
+	}
+}
+
+// TestRenderVersions: the test render of a Bundle that mixes the apiVersions
+// keeps the one of each resource, and its ports, secret references and State
+// Store are rewritten as those of a Bundle in ruralz/v1alpha1 are, whose
+// Revision it has.
+func TestRenderVersions(t *testing.T) {
+	beta := func(kind, docs string) string {
+		return strings.ReplaceAll(docs, "apiVersion: "+v1alpha1.APIVersion+"\nkind: "+kind, "apiVersion: "+v1beta1.APIVersion+"\nkind: "+kind)
+	}
+	older := writeTestFile(t, t.TempDir(), "bundle.yaml", testBundle)
+	dir := t.TempDir()
+	overrides := writeTestFile(t, dir, "overrides.yaml", "file:/etc/ruralz/tls/tls.crt: tls.crt\nfile:/etc/ruralz/tls/keys.json: keys.json\n")
+	writeTestFile(t, dir, "tls.crt", "cert-canary")
+	writeTestFile(t, dir, "keys.json", `{"pem":"key-canary"}`)
+	for _, src := range []string{
+		writeTestFile(t, dir, "gateway.yaml", beta("Gateway", testBundle)),
+		writeTestFile(t, dir, "bundle.yaml", beta("", testBundle)),
+	} {
+		written, err := os.ReadFile(src) //nolint:gosec // G304: a file the test wrote.
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := newTestWorkspace(t)
+		r := NewRenderer(testPipeline(t), ws, Request{Source: src, Overrides: overrides, EphemeralPorts: true, MemoryStateStore: true})
+		rend := mustRender(t, r)
+		if rend.Revision != digestOf(t, older) {
+			t.Errorf("%s renders %s, want the Revision of the Bundle in ruralz/v1alpha1, %s", src, rend.Revision, digestOf(t, older))
+		}
+		text := swapped(t, r, ws, rend)
+		for _, version := range []string{v1alpha1.APIVersion, v1beta1.APIVersion} {
+			if got, want := strings.Count(text, "apiVersion: "+version+"\n"), strings.Count(string(written), "apiVersion: "+version+"\n"); got != want {
+				t.Errorf("the test render of %s names %s %d times, want %d:\n%s", src, version, got, want, text)
+			}
+		}
+		if rend.TestDigest == rend.Revision || digestOf(t, ws.Config()) != rend.TestDigest || !strings.Contains(text, "port: "+itoa(rend.Admin.TestPort)) ||
+			!strings.Contains(text, "driver: memory") || strings.Contains(text, "name: /etc/ruralz/tls") {
+			t.Errorf("the test render of %s is not rewritten, or has another test digest:\n%s", src, text)
+		}
 	}
 }
 

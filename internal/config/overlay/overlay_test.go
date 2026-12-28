@@ -1103,7 +1103,7 @@ func TestIdentityRules(t *testing.T) {
 		}
 	})
 	t.Run("unserved apiVersion is RZ-CFG-007 only", func(t *testing.T) {
-		over := strings.Replace(p("1s"), "ruralz/v1alpha1", "ruralz/v1beta1", 1)
+		over := strings.Replace(p("1s"), "ruralz/v1alpha1", "ruralz/v9", 1)
 		_, ds, _ := run(t, []file{{"ruralz.yaml", route}}, []file{{"overlays/prod/a.yaml", over}})
 		if g := codes(ds); !slices.Equal(g, []string{CodeAPIVersion}) {
 			t.Errorf("codes = %v, want [%s]", g, CodeAPIVersion)

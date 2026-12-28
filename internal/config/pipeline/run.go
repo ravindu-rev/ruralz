@@ -49,8 +49,9 @@ type Request struct {
 	// Control, which renders at the levels of its Control Store version
 	// (docs/engineering/04-release-versioning-and-compatibility.md "Ruralz
 	// Control upgrades"). A field above its level is RZ-CFG-024, set to its
-	// default or not. An apiVersion it leaves out renders at the binary's
-	// own level.
+	// default or not, and a document in an apiVersion that Levels leaves
+	// out is RZ-CFG-007: a release of that Control Store version may not
+	// know it. Nil bounds nothing.
 	Levels map[string]int
 }
 
@@ -100,7 +101,7 @@ func (r *Result) HasErrors() bool { return r.Diagnostics.HasErrors() }
 // stage when the request asks for it. Each stage runs on what passed the
 // stages before it: stage G on the resources stage F accepted and stages H
 // to K on the Bundle of the resources stage G built, leaving out a finding
-// that only restates a failure of stage F or G; a limit, the diagnostics
+// that only restates a failure of an earlier stage; a limit, the diagnostics
 // cap, the substitution output limit or an Environment that cannot be used
 // ends the run there. Stages L and M run only when no stage found an
 // error, so every error of the Bundle comes back in one run.
@@ -112,7 +113,7 @@ func (r *Result) HasErrors() bool { return r.Diagnostics.HasErrors() }
 // reaches the caller on its goroutine, once every goroutine of the run has
 // stopped.
 func (p *Pipeline) Run(ctx context.Context, req Request) (*Result, error) {
-	lres, err := p.loader.Load(ctx, loader.Request{
+	lres, err := p.loader.At(req.Levels).Load(ctx, loader.Request{
 		Source: req.Source, Environments: req.Environments, Environment: req.Environment, Selected: req.Selected, Variables: req.Variables,
 	})
 	if err != nil {
@@ -132,8 +133,10 @@ type input struct {
 	online    bool
 	levels    map[string]int
 	// loadFailed holds the resources an error of stages A to E names,
-	// which stage F does not validate.
+	// which stage F does not validate, and dropped the documents stage C
+	// refused, which resources leaves out.
 	loadFailed map[tree.ID]bool
+	dropped    []*tree.Resource
 	// canonical, for canonical re-entry, is the content the resources were
 	// decoded from: the recomputed bytes must equal it (RZ-CFG-027), at
 	// positions counted in canonicalText.
@@ -163,7 +166,7 @@ func (p *Pipeline) afterLoad(ctx context.Context, lres *loader.Result, shared di
 	keep := newKeeper(p.limits.MaxDiagnostics)
 	keep.add(stageLoad, 0, ds)
 	in.resources, in.files, in.text = lres.Resources, lres.Files, lres.Text
-	in.loadFailed = loadFailures(lres.Diagnostics)
+	in.loadFailed, in.dropped = loadFailures(lres.Diagnostics), lres.Dropped
 	files := lres.Pinned()
 	in.pinned, in.used = files, lres.SourceBytes()
 	err := p.finish(ctx, res, keep, in)
@@ -234,6 +237,9 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 			continue
 		}
 		accepted = append(accepted, r)
+	}
+	for _, r := range in.dropped {
+		failed.add(r)
 	}
 	if keep.full() {
 		res.stop(keep)

@@ -32,6 +32,10 @@ type EncodeOptions struct {
 	// YAML11 also quotes the words a YAML 1.1 reader, such as kubectl,
 	// takes for booleans: y, yes, n, no, on and off in any case.
 	YAML11 bool
+	// Compact makes EncodeJSON write no white space at all, the final
+	// newline included, as a program reads JSON: indentation grows with the
+	// product of the depth and the length of a value.
+	Compact bool
 }
 
 // Encode writes docs as a restricted-profile YAML stream: block style with
@@ -316,15 +320,15 @@ func isLetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }
 // EncodeJSON writes v as JSON indented by two spaces, with mapping members
 // in tree order, no HTML escaping and a final newline: the --output json
 // form of "ruralz bundle render" (the caller passes the list of resources)
-// and the form of a converted .json source file. Strings follow
-// EncodeOptions as in EncodeWith.
+// and the form of a converted .json source file; EncodeOptions.Compact
+// leaves the white space out. Strings follow EncodeOptions as in EncodeWith.
 func EncodeJSON(w io.Writer, v *tree.Node, o EncodeOptions) error {
 	e := &jsonEncoder{opts: o}
 	e.value(v, 0)
 	if e.err != nil {
 		return e.err
 	}
-	e.w.WriteByte('\n')
+	e.newline(0)
 	if _, err := w.Write(e.w.Bytes()); err != nil {
 		return fmt.Errorf("profile: write: %w", err)
 	}
@@ -338,7 +342,12 @@ type jsonEncoder struct {
 	err  error
 }
 
+// newline ends the line and indents the next by ind spaces, unless the
+// output is compact.
 func (e *jsonEncoder) newline(ind int) {
+	if e.opts.Compact {
+		return
+	}
 	e.w.WriteByte('\n')
 	for range ind {
 		e.w.WriteByte(' ')
@@ -383,7 +392,10 @@ func (e *jsonEncoder) value(n *tree.Node, ind int) {
 			}
 			e.newline(ind + 2)
 			e.str(m.Key)
-			e.w.WriteString(": ")
+			e.w.WriteByte(':')
+			if !e.opts.Compact {
+				e.w.WriteByte(' ')
+			}
 			e.value(m.Value, ind+2)
 		}
 		e.newline(ind)
