@@ -41,9 +41,10 @@ const maxText = 1024
 // Refusals: access.ErrNotFound for an unknown Cluster, RZ-CP-016 for a
 // Revision of another Environment, RZ-CP-017 for one that is not among the
 // Cluster's last fleet.TargetsKept complete ones, RZ-CP-008 when the
-// Cluster serves it already or a restore hold is in force, RZ-CP-023 for a
-// tombstoned one, RZ-CP-009 while another Rollout is active, and
-// RZ-CFG-024 while a Node serves a lower schema level than it needs.
+// Cluster serves it already, a restore hold is in force or its Nodes have
+// not all reported to a new leader, RZ-CP-023 for a tombstoned one,
+// RZ-CP-009 while another Rollout is active, and RZ-CFG-024 while a Node
+// serves a lower schema level than it needs.
 func (e *Engine) StartRollout(ctx context.Context, cluster string, d controlstore.Digest, by Operator) (fleet.Rollout, error) {
 	impacts := map[controlstore.Digest]Impact{}
 	for range maxTries {

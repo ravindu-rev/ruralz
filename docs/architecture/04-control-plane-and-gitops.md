@@ -530,7 +530,7 @@ A revert assigns the previous Revision to the whole Cluster at the next sequence
 
 ### Rollout states
 
-The states match pack 8.3 exactly: `pending`, `canary`, `progressing`, `paused`, `complete`, `rolled-back` and `failed`, which means only that the revert could not finish and pages an operator. A promotion's Rollout exists only after approval, a revert's once it starts; either stays `pending`, the pack's queued state, until its plan dispatches, and a [held revert](#rolling-back-in-three-steps) also until an `approver` releases it. Dispatch waits until every enrolled Node is connected or the reconnect grace passed, unless as many members are connected as the Cluster had, and until every member serves the schema levels the Revision needs (RZ-CFG-024); `ruralz rollout status` names what a Rollout waits for. Pack 8.3 lacks the transitions to `failed` (OQ-control-plane-and-gitops-15).
+The states match pack 8.3 exactly: `pending`, `canary`, `progressing`, `paused`, `complete`, `rolled-back` and `failed`, which means only that the revert could not finish and pages an operator. A promotion's Rollout exists only after approval, a revert's once it starts; either stays `pending`, the pack's queued state, until its plan dispatches, and a [held revert](#rolling-back-in-three-steps) also until an `approver` releases it. Dispatch waits until every enrolled Node is connected or the reconnect grace passed, unless as many members are connected as the Cluster had; `ruralz rollout status` names what a Rollout waits for. A `pending` Rollout whose Revision needs a higher schema level than a member serves (RZ-CFG-024) is discarded, so that it keeps no other Revision from its Cluster: its promotion waits for the Nodes in its place, and a revert is started again once they serve that level. Pack 8.3 lacks the transitions to `failed` (OQ-control-plane-and-gitops-15).
 
 *Figure 3: Rollout states; failures follow `autoRollback`.*
 
@@ -538,7 +538,7 @@ The states match pack 8.3 exactly: `pending`, `canary`, `progressing`, `paused`,
 stateDiagram-v2
     state "rolled-back" as RolledBack
     [*] --> pending: promotion approved or not gated, or revert started, Cluster free
-    pending --> [*]: held revert rejected, record discarded
+    pending --> [*]: held revert rejected or a member serves too low a schema level, record discarded
     pending --> canary: plan dispatched, strategy canary
     pending --> progressing: plan dispatched, strategy all-at-once
     canary --> progressing: canary ACKs and gates pass after bake
@@ -856,7 +856,7 @@ A promotion converges every Cluster of an Environment on one Revision. Values ne
 
 A Rollout ending `rolled-back` or `failed` stops its promotion, leaving a mixed Environment, not Drift; an `operator` may retry it, with new approval under `requireApproval`.
 
-A retry goes on with the Clusters that lack the Revision, whoever retried may not approve it, and one that a newer change followed is refused with `RZ-CP-008`. A Cluster that serves the Revision already takes no Rollout. A promotion that waits says why in its record: a gate that is not satisfied (`RZ-CP-005`), another active Rollout in its next Cluster (`RZ-CP-009`), or Nodes there that serve a lower schema level than the Revision needs (RZ-CFG-024). The last of these stops it once a newer change is ready to promote.
+A retry goes on with the Clusters that lack the Revision, whoever retried may not approve it, and one that a newer change followed is refused with `RZ-CP-008`. A Cluster that serves the Revision already takes no Rollout. A promotion that waits says why in its record: a gate that is not satisfied (`RZ-CP-005`), another active Rollout in its next Cluster (`RZ-CP-009`), or Nodes there that serve a lower schema level than the Revision needs (RZ-CFG-024). The last of these stops it once a newer change is ready to promote. A new leader learns only from the replicas' reports which schema levels the Nodes serve, so a Revision that needs a higher level than the Cluster's last `complete` one also waits while enrolled Nodes may still be reconnecting, for the reconnect grace at most; a revert to one is refused with `RZ-CP-008` meanwhile.
 
 A Cluster that an Environment gains takes the Revision of its last complete promotion, one Cluster at a time. When an Environment is deleted, its promotion under way stops, and one that waits never starts.
 
