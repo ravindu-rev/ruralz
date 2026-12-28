@@ -36,7 +36,8 @@ type ReadyReason struct {
 // TapEvent is one NDJSON line of /tap per sampled exchange. Header values
 // of credential headers are "[REDACTED]"; bodies and query strings never
 // appear. The message counts are there for a stream or session whose
-// messages the Node counted, 0 included.
+// messages the Node counted, 0 included, and the token counts for a request
+// that called a model provider, 0 included.
 type TapEvent struct {
 	Time            string              `json:"time"`
 	TraceID         string              `json:"traceId"`
@@ -53,6 +54,8 @@ type TapEvent struct {
 	ResponseBytes   int64               `json:"responseBytes"`
 	MessagesIn      *int64              `json:"messagesIn,omitempty"`
 	MessagesOut     *int64              `json:"messagesOut,omitempty"`
+	InputTokens     *int64              `json:"inputTokens,omitempty"`
+	OutputTokens    *int64              `json:"outputTokens,omitempty"`
 	Upstream        string              `json:"upstream,omitempty"`
 	Endpoint        string              `json:"endpoint,omitempty"`
 	Consumer        string              `json:"consumer,omitempty"`

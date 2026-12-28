@@ -122,6 +122,18 @@ func (a *Attempt) LostUsage() int64 {
 	}
 }
 
+// Reported returns what the providers reported for calls together, the partial usage of
+// attempts that lost their final one included. asked is false where none of them made an
+// attempt at a provider, as when a Policy refused the request before one.
+func Reported(calls []Record) (all ai.Usage, asked bool) {
+	for i := range calls {
+		for j := range calls[i].Attempts {
+			all, asked = all.Add(calls[i].Attempts[j].Usage), true
+		}
+	}
+	return all, asked
+}
+
 // Settlement is how an attempt ended
 // (docs/architecture/06-ai-llm-gateway.md "Settlement"): reported, failed,
 // or the reason why its usage was lost, under the name

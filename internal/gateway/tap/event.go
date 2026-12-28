@@ -44,6 +44,12 @@ type Event struct {
 	// MessagesIn those the client sent, MessagesOut those it got.
 	Messages                bool
 	MessagesIn, MessagesOut int64
+	// Tokens is set for a request that called a model provider: InputTokens
+	// are all input tokens that the providers reported for it, those of the
+	// Prompt Cache included, and OutputTokens all output tokens, reasoning
+	// included.
+	Tokens                    bool
+	InputTokens, OutputTokens int64
 	// Upstream and Endpoint describe the last upstream leg, Consumer the
 	// authenticated Consumer; "" for none.
 	Upstream, Endpoint, Consumer string
@@ -94,6 +100,12 @@ func appendLine(dst []byte, ev *Event) []byte {
 		dst = strconv.AppendInt(dst, ev.MessagesIn, 10)
 		dst = append(dst, `,"messagesOut":`...)
 		dst = strconv.AppendInt(dst, ev.MessagesOut, 10)
+	}
+	if ev.Tokens {
+		dst = append(dst, `,"inputTokens":`...)
+		dst = strconv.AppendInt(dst, ev.InputTokens, 10)
+		dst = append(dst, `,"outputTokens":`...)
+		dst = strconv.AppendInt(dst, ev.OutputTokens, 10)
 	}
 	dst = appendOptional(dst, `,"upstream":`, ev.Upstream)
 	dst = appendOptional(dst, `,"endpoint":`, ev.Endpoint)

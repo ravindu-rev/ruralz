@@ -1584,7 +1584,7 @@ A credential that the Node cannot obtain, under `oauth2` as under `sigv4`, and a
 
 **Calls of Policies.** The embeddings of `ai.semantic-cache` and the moderations of `ai.guardrail` go to their `AIProvider` with the same credential. Each is one request, without a retry and without following a redirect, under the egress rule of [Secrets](08-security-and-identity.md#secrets) rule 6 and over at most 1,024 connections for each provider of a snapshot (target). What it sends and what it reads is reserved from `limits.maxBufferedBytes`. An answer over `limits.maxResponseBodyBytes`, or without exactly one result for each text, is a failed call.
 
-Per [Trust boundaries](01-system-overview.md#trust-boundaries), on TB-3 every `AIProvider` `baseUrl`, `ollama` included, MUST use TLS, and one that is not `https` is RZ-CFG-058. Semantic Cache entries may hold personal data, so TB-4 needs TLS and authentication on whichever connection holds them. TB-12 carries prompt content only for an `AIModel` with `captureContent`, and `ruralz dev tap` SHOULD show AI bodies only as sizes and token counts.
+Per [Trust boundaries](01-system-overview.md#trust-boundaries), on TB-3 every `AIProvider` `baseUrl`, `ollama` included, MUST use TLS, and one that is not `https` is RZ-CFG-058. Semantic Cache entries may hold personal data, so TB-4 needs TLS and authentication on whichever connection holds them. TB-12 carries prompt content only for an `AIModel` with `captureContent`, and `ruralz dev tap` shows AI bodies only as sizes and token counts ([Admin endpoints](03-data-plane.md#admin-endpoints)).
 
 ### Shared provider accounts
 

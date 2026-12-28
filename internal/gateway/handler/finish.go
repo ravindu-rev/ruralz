@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
@@ -218,12 +219,14 @@ func (st *state) publishTap(status int, dur time.Duration) {
 	if id := x.Exchange().Identity(); id != nil && id.Consumer != nil {
 		consumer = id.Consumer.Name
 	}
+	used, asked := usage.Reported(x.ModelCalls())
 	st.ev = tap.Event{
 		Time: st.start, TraceID: st.decision.TraceID, Listener: st.listenerName, Protocol: protoLabel(st.proto),
 		Route: route, Method: st.r.Method, Host: x.Exchange().Host(), Path: st.path,
 		Status: st.finalStatus(status), Code: st.code, Duration: dur,
 		RequestBytes: st.requestBytes(), ResponseBytes: st.respBytes,
 		Messages: st.counted, MessagesIn: st.in, MessagesOut: st.out,
+		Tokens: asked, InputTokens: used.AllInput(), OutputTokens: used.Output,
 		Upstream: st.upstream, Endpoint: st.endpoint, Consumer: consumer,
 		RequestHeaders: st.r.Header, ResponseHeaders: st.w.Header(), Credentials: st.view.creds,
 	}

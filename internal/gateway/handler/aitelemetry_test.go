@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/ai"
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
@@ -947,6 +948,73 @@ func TestTextBehindGuardrails(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestTapOfModelCalls: the /tap event of a request that called a model provider has, beside
+// the sizes of its bodies, the input tokens that the providers reported for it, those of the
+// Prompt Cache included, and the output tokens, reasoning included. The event of any other
+// request has no such counts (docs/architecture/03-data-plane.md "Admin endpoints").
+func TestTapOfModelCalls(t *testing.T) {
+	const llm = v1alpha1.AISurfaceOpenAI
+	used := mockai.Answer{Text: []string{"Hello."}, Usage: &ai.Usage{Input: 70, CacheRead: 10, Output: 30, Reasoning: 12}}
+	for _, tt := range []struct {
+		name string
+		docs []string
+		// body is that of the request, asking the model chat unless it is given.
+		body string
+		// acme is the answer of the first account, used unless it is given.
+		acme          *mockai.Answer
+		status        int
+		called        bool
+		input, output int64
+	}{
+		{name: "an answer", status: http.StatusOK, called: true, input: 80, output: 30},
+		{name: "a stream", body: asking("chat", `"stream":true`), status: http.StatusOK, called: true, input: 80, output: 30},
+		{name: "an answer of the second candidate", acme: &mockai.Answer{Failure: mockai.Overloaded}, status: http.StatusOK, called: true, input: 7, output: 5},
+		{name: "an answer without usage", acme: &mockai.Answer{UsageAt: mockai.UsageNever}, status: http.StatusOK, called: true},
+		{
+			name: "two steps", docs: []string{stepRoute("POST", "aggregate", "", modelStep("a", "llm", "/v1/chat/completions", "group: a"), modelStep("b", "llm", "/v1/chat/completions", "group: b"))},
+			status: http.StatusOK, called: true, input: 160, output: 60,
+		},
+		{name: "a model that the Upstream does not have", body: asking("other", ""), status: http.StatusNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newMeteredNode(t, "")
+			n.accounts()
+			if tt.acme == nil {
+				tt.acme = &used
+			}
+			n.answer("acme", *tt.acme)
+			n.answer("spare", mockai.Answer{Usage: &ai.Usage{Input: 7, Output: 5}})
+			if tt.docs == nil {
+				tt.docs = []string{aiRoute("")}
+			}
+			if tt.body == "" {
+				tt.body = asking("chat", "")
+			}
+			n.serve(append(tt.docs, aiModel("chat", "limits: {maxOutputTokens: 40}", "acme", "spare"), aiUpstream(llm, "", "chat"))...)
+			tapped := subscribe(t, n.kit)
+			res := n.do(n.chatRequest(tt.body))
+			if res.Code != tt.status {
+				t.Fatalf("%d %s, want %d", res.Code, res.Body, tt.status)
+			}
+			size := int64(res.Body.Len())
+			<-tapped.lines
+			var got adminapi.TapEvent
+			if err := json.Unmarshal([]byte(tapped.String()), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.RequestBytes != int64(len(tt.body)) || got.ResponseBytes != size {
+				t.Errorf("the event has %d and %d bytes, want %d and %d", got.RequestBytes, got.ResponseBytes, len(tt.body), size)
+			}
+			switch {
+			case (got.InputTokens != nil) != tt.called || (got.OutputTokens != nil) != tt.called:
+				t.Errorf("the event %s counts tokens, want: %t", tapped, tt.called)
+			case tt.called && (*got.InputTokens != tt.input || *got.OutputTokens != tt.output):
+				t.Errorf("the event has %d input and %d output tokens, want %d and %d", *got.InputTokens, *got.OutputTokens, tt.input, tt.output)
+			}
+		})
 	}
 }
 
