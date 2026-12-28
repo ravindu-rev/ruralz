@@ -15,9 +15,11 @@
 // for the classes of config.allow, and under action flag records it instead
 // (docs/architecture/06-ai-llm-gateway.md "Uninspected input"). Then the pattern
 // and denyList detectors read every text, and last the moderation ones ask their
-// providers. What is found refuses the request with 400 RZ-AI-010, or gives way
-// to a marker in the body before a Policy behind this one, the router or a cache
-// sees it.
+// providers. The text parts that stand side by side in a message are one text, so
+// nobody can split a phrase over them. The first two kinds of detectors also look at
+// each such part by itself, since the text beside it may hide what it shows. What is
+// found refuses the request with 400 RZ-AI-010, or gives way to a marker in the body
+// before a Policy behind this one, the router or a cache sees it.
 //
 // # Answers
 //

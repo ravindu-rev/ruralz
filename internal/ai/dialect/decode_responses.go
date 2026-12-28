@@ -120,7 +120,7 @@ func (d *decoder) responsesPrompt(v jsonval.Pos) {
 	}
 	for _, e := range d.members(variables) {
 		if d.x.Kind(e) == jsonval.KindObjectStart {
-			d.responsesPart(e)
+			d.inRow(func() { d.responsesPart(e) })
 		} else {
 			d.text(KindText, "variable", e)
 		}
@@ -176,7 +176,7 @@ func (d *decoder) responsesItem(p jsonval.Pos) {
 		for _, list := range []string{"summary", "content"} {
 			d.content(d.get(p, list), func(e jsonval.Pos) {
 				d.typeOf(e)
-				d.text(KindReasoning, typ, d.get(e, "text"))
+				d.piece(KindReasoning, typ, d.get(e, "text"))
 			})
 		}
 		d.opaque(d.get(p, "encrypted_content"))
@@ -223,13 +223,15 @@ func (d *decoder) responsesPart(p jsonval.Pos) {
 	d.fields(p, responsesPartFields)
 	switch typ := d.typeOf(p); typ {
 	case "input_text", "output_text", "text":
-		d.text(KindText, typ, d.get(p, "text"))
-		d.annotations(d.get(p, "annotations"))
-		d.logprobs(d.get(p, "logprobs"))
+		d.piece(KindText, typ, d.get(p, "text"))
+		d.between(func() {
+			d.annotations(d.get(p, "annotations"))
+			d.logprobs(d.get(p, "logprobs"))
+		})
 	case "reasoning_text", "summary_text":
-		d.text(KindReasoning, typ, d.get(p, "text"))
+		d.piece(KindReasoning, typ, d.get(p, "text"))
 	case "refusal":
-		d.text(KindRefusal, typ, d.get(p, "refusal"))
+		d.piece(KindRefusal, typ, d.get(p, "refusal"))
 	case "input_image":
 		d.setting(d.get(p, "detail"))
 		d.media(typ, d.get(p, "image_url"), false)

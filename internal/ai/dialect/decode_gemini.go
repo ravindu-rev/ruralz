@@ -261,11 +261,18 @@ func (d *decoder) geminiContent(p jsonval.Pos) {
 	}
 	for name, v := range d.protoFields(p, geminiContentFields) {
 		if name == "parts" {
-			for _, part := range d.protoEach(v) {
-				d.geminiPart(part)
-			}
+			d.geminiParts(v)
 		}
 	}
+}
+
+// geminiParts reads a list of parts.
+func (d *decoder) geminiParts(v jsonval.Pos) {
+	d.inRow(func() {
+		for _, part := range d.protoEach(v) {
+			d.geminiPart(part)
+		}
+	})
 }
 
 // geminiRole reads the role of a Content. The system instruction takes any.
@@ -307,7 +314,7 @@ func (d *decoder) geminiPart(p jsonval.Pos) {
 		}
 		switch name {
 		case "text":
-			d.text(kind, name, v)
+			d.piece(kind, name, v)
 		case "inlineData":
 			d.geminiBlob(v)
 		case "fileData":
@@ -645,9 +652,7 @@ func (d *decoder) geminiResponse(p jsonval.Pos) {
 		case "response":
 			d.value(KindToolResult, "functionResponse", v)
 		case "parts":
-			for _, e := range d.protoEach(v) {
-				d.geminiPart(e)
-			}
+			d.geminiParts(v)
 		case "scheduling":
 			d.setting(v)
 		default:

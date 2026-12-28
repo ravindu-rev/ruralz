@@ -931,7 +931,7 @@ func TestAnswerInLists(t *testing.T) {
 				if text.Piece || text.Repeat {
 					t.Errorf("the text %q is a piece: %t, or comes again: %t", text.Bytes(), text.Piece, text.Repeat)
 				}
-				if got := string(text.Bytes()); got != want || text.Field() != c.field {
+				if got := string(text.Bytes()); got != want || text.Field(0) != c.field {
 					others = append(others, got)
 					continue
 				}

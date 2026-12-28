@@ -22,7 +22,7 @@ func TestSizes(t *testing.T) {
 		size int
 	}{
 		{reflect.TypeFor[change](), changeSize},
-		{reflect.TypeFor[dialect.Rewrite](), changeSize},
+		{reflect.TypeFor[dialect.Rewrite](), rewriteSize},
 		{reflect.TypeFor[item](), itemSize},
 		{reflect.TypeFor[spread](), spreadSize},
 		{reflect.TypeFor[struct {

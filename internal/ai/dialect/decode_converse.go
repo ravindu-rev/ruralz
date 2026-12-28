@@ -115,6 +115,12 @@ func (d *decoder) converseMessage(m jsonval.Pos) {
 // one with a cache marker holds nothing else, and taking out the marker
 // takes out no content. With pieces the texts of the list are the pieces of one.
 func (d *decoder) converseBlocks(blocks jsonval.Pos, pieces bool) {
+	d.inRow(func() { d.converseList(blocks, pieces) })
+}
+
+// converseList is converseBlocks for a list inside of a block, whose texts go on in those
+// of the blocks beside that.
+func (d *decoder) converseList(blocks jsonval.Pos, pieces bool) {
 	if !d.array(blocks) {
 		return
 	}
@@ -142,7 +148,7 @@ func (d *decoder) converseBlocks(blocks jsonval.Pos, pieces bool) {
 func (d *decoder) converseBlock(typ string, v jsonval.Pos, own bool) {
 	switch typ {
 	case "text":
-		d.text(KindText, typ, v)
+		d.piece(KindText, typ, v)
 	case "json":
 		d.value(KindToolResult, typ, v)
 	case "image", "video", "audio":
@@ -199,7 +205,7 @@ func (d *decoder) converseBlock(typ string, v jsonval.Pos, own bool) {
 	case "citationsContent":
 		if d.object(v) {
 			d.fields(v, "content citations")
-			d.converseBlocks(d.get(v, "content"), own)
+			d.converseList(d.get(v, "content"), own)
 			d.shape(d.get(v, "citations"), converseCitationNames, "")
 		}
 	default:
@@ -227,7 +233,7 @@ func (d *decoder) converseGuarded(v jsonval.Pos) {
 			for _, q := range d.elements(qualifiers) {
 				grounds = grounds || d.x.Is(q, "grounding_source")
 			}
-			add := func() { d.text(KindText, typ, d.get(e, "text")) }
+			add := func() { d.piece(KindText, typ, d.get(e, "text")) }
 			if grounds {
 				d.sources(add)
 			} else {
@@ -251,7 +257,7 @@ func (d *decoder) converseReasoning(v jsonval.Pos) {
 	case "reasoningText":
 		if d.object(e) {
 			d.fields(e, "text signature")
-			d.text(KindReasoning, typ, d.get(e, "text"))
+			d.piece(KindReasoning, typ, d.get(e, "text"))
 			d.opaque(d.get(e, "signature"))
 		}
 	default:

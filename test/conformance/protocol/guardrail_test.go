@@ -60,8 +60,10 @@ const (
 	// openai and mistral.
 	guardedJudge = "judge"
 	guardedJury  = "jury"
-	// guardedDetector is the detector that finds guardedName.
+	// guardedDetector is the detector that finds guardedName, and guardedTicket the one
+	// that finds a number like Ticket-4711, with nothing of a word beside it.
 	guardedDetector = "code-names"
+	guardedTicket   = "ticket-numbers"
 )
 
 // moderationLimit is the timeout of the moderation detectors, on the Node clock.
@@ -73,6 +75,7 @@ func guardedChains() map[string][]string {
 	return map[string][]string{
 		"none":         nil,
 		"block":        {"block"},
+		"edges":        {"edges"},
 		"redact":       {"redact"},
 		"flag":         {"flag"},
 		"allow":        {"allow"},
@@ -146,6 +149,12 @@ type guardedAPI struct {
 	// body is a request with the prompt TEXT for the model MODEL, which asks for a
 	// stream where STREAM is true. field is the place of the prompt.
 	body, field string
+	// parts takes the place of TEXT where the prompt stands in two text parts of the
+	// message, ONE and TWO, with BETWEEN in front of the second. partFields are the places
+	// of the two, and other is a part with a text of another kind, OTHER. An API whose
+	// messages have no parts has none of these.
+	parts, other string
+	partFields   [2]string
 	// text and args are the places of the text of an answer and of the arguments of
 	// its tool calls, in a whole answer and in the events of a stream, and end is
 	// what only the last of these has.
@@ -163,6 +172,8 @@ func guardedAPIs() []guardedAPI {
 		server     = v1alpha1.GuardrailInputServerTools
 		sse        = "text/event-stream"
 		firstText  = "messages[0].content"
+		twoParts   = `[{"type":"text","text":ONE},BETWEEN{"type":"text","text":TWO}]`
+		refusal    = `{"type":"refusal","refusal":OTHER}`
 		secondPart = "messages[0].content[1]"
 	)
 	// said returns a request in the API of OpenAI for the content of a message and
@@ -184,6 +195,7 @@ func guardedAPIs() []guardedAPI {
 		return guardedAPI{
 			name: name, upstream: upstream, dialect: d,
 			whole: "/v1/chat/completions", stream: "/v1/chat/completions", media: sse, body: body, field: firstText,
+			parts: twoParts, other: refusal, partFields: [2]string{firstText + "[0].text", secondPart + ".text"},
 			text: []guardedPlace{{"", "choices.*.message.content"}, {"", "choices.*.delta.content"}},
 			args: []guardedPlace{
 				{"", "choices.*.message.tool_calls.*.function.arguments"}, {"", "choices.*.delta.tool_calls.*.function.arguments"},
@@ -221,6 +233,8 @@ func guardedAPIs() []guardedAPI {
 			name: "responses", upstream: native(v1alpha1.AIDialectOpenAI), dialect: v1alpha1.AIDialectOpenAI,
 			whole: "/v1/responses", stream: "/v1/responses", media: sse,
 			body: `{"model":"MODEL","stream":STREAM,"input":TEXT}`, field: "input",
+			parts: `[{"role":"user","content":[{"type":"input_text","text":ONE},BETWEEN{"type":"input_text","text":TWO}]}]`,
+			other: refusal, partFields: [2]string{"input[0].content[0].text", "input[0].content[1].text"},
 			text: []guardedPlace{{"", "output.*.content.*.text"}, {"response.output_text.delta", "delta"}},
 			args: []guardedPlace{{"", "output.*.arguments"}, {"response.function_call_arguments.delta", "delta"}},
 			end:  guardedPlace{"response.completed", "type"},
@@ -234,9 +248,11 @@ func guardedAPIs() []guardedAPI {
 			name: "messages", upstream: native(v1alpha1.AIDialectAnthropic), dialect: v1alpha1.AIDialectAnthropic,
 			whole: "/v1/messages", stream: "/v1/messages", media: sse,
 			body: said("TEXT", `,"max_tokens":100000,"stream":STREAM`), field: firstText,
-			text: []guardedPlace{{"", "content.*.text"}, {"", "delta.text"}},
-			args: []guardedPlace{{"", "content.*.input"}, {"", "delta.partial_json"}},
-			end:  guardedPlace{"message_stop", "type"},
+			parts: twoParts, other: `{"type":"thinking","thinking":OTHER,"signature":"c2ln"}`,
+			partFields: [2]string{firstText + "[0].text", secondPart + ".text"},
+			text:       []guardedPlace{{"", "content.*.text"}, {"", "delta.text"}},
+			args:       []guardedPlace{{"", "content.*.input"}, {"", "delta.partial_json"}},
+			end:        guardedPlace{"message_stop", "type"},
 			inputs: []guardedInput{
 				{inline, secondPart + ".source.data", said(`[{"type":"text","text":"What is this?"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}]`, `,"max_tokens":100000`)},
 				{reference, secondPart + ".source", said(`[{"type":"text","text":"What is this?"},{"type":"image","source":{"type":"url","url":"`+link+`"}}]`, `,"max_tokens":100000`)},
@@ -247,9 +263,11 @@ func guardedAPIs() []guardedAPI {
 			name: "converse", upstream: native(v1alpha1.AIDialectBedrock), dialect: v1alpha1.AIDialectBedrock,
 			whole: "/model/MODEL/converse", stream: "/model/MODEL/converse-stream", media: "application/vnd.amazon.eventstream",
 			body: `{"messages":[{"role":"user","content":[{"text":TEXT}]}]}`, field: "messages[0].content[0].text",
-			text: []guardedPlace{{"", "output.message.content.*.text"}, {"", "delta.text"}},
-			args: []guardedPlace{{"", "output.message.content.*.toolUse.input"}, {"", "delta.toolUse.input"}},
-			end:  guardedPlace{"", "stopReason"},
+			parts: `ONE},BETWEEN{"text":TWO`, other: `{"reasoningContent":{"reasoningText":{"text":OTHER,"signature":"c2ln"}}}`,
+			partFields: [2]string{"messages[0].content[0].text", "messages[0].content[1].text"},
+			text:       []guardedPlace{{"", "output.message.content.*.text"}, {"", "delta.text"}},
+			args:       []guardedPlace{{"", "output.message.content.*.toolUse.input"}, {"", "delta.toolUse.input"}},
+			end:        guardedPlace{"", "stopReason"},
 			inputs: []guardedInput{
 				{inline, secondPart + ".image.source.bytes", `{"messages":[{"role":"user","content":[{"text":"What is this?"},{"image":{"format":"png","source":{"bytes":"aGk="}}}]}]}`},
 				{reference, secondPart + ".image.source.s3Location", `{"messages":[{"role":"user","content":[{"text":"What is this?"},{"image":{"format":"png","source":{"s3Location":{"uri":"s3://bucket/a.png"}}}}]}]}`},
@@ -275,9 +293,11 @@ func guardedAPIs() []guardedAPI {
 			whole:  "/v1beta/models/MODEL:generateContent",
 			stream: "/v1beta/models/MODEL:streamGenerateContent" + c.query, media: c.media,
 			body: `{"contents":[{"role":"user","parts":[{"text":TEXT}]}]}`, field: "contents[0].parts[0].text",
-			text: []guardedPlace{{"", "candidates.*.content.parts.*.text"}},
-			args: []guardedPlace{{"", "candidates.*.content.parts.*.functionCall.args"}},
-			end:  guardedPlace{"", "candidates.*.finishReason"},
+			parts: `ONE},BETWEEN{"text":TWO`, other: `{"text":OTHER,"thought":true}`,
+			partFields: [2]string{"contents[0].parts[0].text", "contents[0].parts[1].text"},
+			text:       []guardedPlace{{"", "candidates.*.content.parts.*.text"}},
+			args:       []guardedPlace{{"", "candidates.*.content.parts.*.functionCall.args"}},
+			end:        guardedPlace{"", "candidates.*.finishReason"},
 			inputs: []guardedInput{
 				{inline, "contents[0].parts[1].inlineData.data", `{"contents":[{"role":"user","parts":[{"text":"What is this?"},{"inlineData":{"mimeType":"image/png","data":"aGk="}}]}]}`},
 				{reference, "contents[0].parts[1].fileData.fileUri", `{"contents":[{"role":"user","parts":[{"text":"What is this?"},{"fileData":{"fileUri":"` + link + `"}}]}]}`},
@@ -306,6 +326,18 @@ func (a *guardedAPI) request(chain, text string, stream bool) request {
 		target = a.stream
 	}
 	return a.post(chain, target, strings.NewReplacer("STREAM", strconv.FormatBool(stream), "TEXT", string(prompt)).Replace(a.body))
+}
+
+// inParts returns the request for a whole answer with a prompt in two parts of its message
+// to the Route with the chain. Each text of other is one of another kind between the two.
+func (a *guardedAPI) inParts(chain, one, two string, other ...string) request {
+	text := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	between := ""
+	for _, s := range other {
+		between += strings.ReplaceAll(a.other, "OTHER", text(s)) + ","
+	}
+	parts := strings.NewReplacer("ONE", text(one), "BETWEEN", between, "TWO", text(two)).Replace(a.parts)
+	return a.post(chain, a.whole, strings.NewReplacer("STREAM", "false", "TEXT", parts).Replace(a.body))
 }
 
 // post returns the request that posts body to the Route with the chain.
@@ -529,6 +561,7 @@ func guardedBundle(mocks map[string]*mockai.Server, opt guardedOptions) []byte {
 		doc("Policy", name, "\n  type: ai.guardrail"+more+"\n  config:\n    detectors:"+detectors+config)
 	}
 	policy("block", names, "", "")
+	policy("edges", "\n      - {name: "+guardedTicket+", pattern: '\\bTicket-[0-9]{4}\\b'}", "", "")
 	policy("redact", names, "\n    action: redact", "")
 	policy("flag", names, "\n    action: flag", "")
 	policy("allow", names, "\n    allow: [inline-media, by-reference, server-tools]", "")
@@ -666,7 +699,7 @@ func wantGuarded(t testing.TB, r *response, status int, code, detail string) {
 // wantNothingOf fails t where r says what a detector has found, or which one.
 func wantNothingOf(t testing.TB, r *response) {
 	t.Helper()
-	for _, found := range []string{guardedName, "NightJar", guardedWord, guardedDetector, guardedJudge, guardedJury} {
+	for _, found := range []string{guardedName, "NightJar", guardedWord, guardedDetector, guardedTicket, guardedJudge, guardedJury} {
 		if bytes.Contains(r.Body, []byte(found)) {
 			t.Errorf("response %v holds %q", r, found)
 		}
@@ -677,7 +710,9 @@ func wantNothingOf(t testing.TB, r *response) {
 // something, in every API: 400 RZ-AI-010 under block, which names the field and
 // reaches no provider; under redact the marker in its place, in the call as the
 // dialect of the provider has it; and nothing under flag. Of two guardrails on a
-// Route each reads what the one in front of it has left.
+// Route each reads what the one in front of it has left. A prompt that stands in two
+// parts of its message is one text to all of them, whatever empty part of another kind is
+// in between, and what a part shows by itself counts as well.
 func TestGuardrailRequests(t *testing.T) {
 	t.Parallel()
 	n := startGuarded(t, newTopology(t), guardedOptions{})
@@ -715,6 +750,37 @@ func TestGuardrailRequests(t *testing.T) {
 			if len(sent) != 1 || !strings.Contains(guardedTexts(t, sent[0]), c.sent+"\n") {
 				t.Errorf("%s: the provider gets %+v, want one call with %q", c.chain, sent, c.sent)
 			}
+		}
+		if a.parts == "" {
+			return
+		}
+
+		const one, two = "What do you know of Project Night", "Jar and others?"
+		for _, c := range []struct {
+			chain, one, two string
+			other           []string
+			// at is the part that the refusal names.
+			at int
+		}{
+			{"block", one, two, nil, 0},
+			{"block", one, two, []string{"", ""}, 0},
+			{"edges", "What do you know of x", "Ticket-4711?", nil, 1},
+		} {
+			r := n.do(t, p, a.inParts(c.chain, c.one, c.two, c.other...))
+			wantGuarded(t, r, http.StatusBadRequest, "RZ-AI-010", a.partFields[c.at]+" holds text that a guardrail refuses")
+			decided(t, c.chain+" onRequestBody block")
+		}
+		if got := a.read(t, n.do(t, p, a.inParts("redact", one, two))); got.text != "Hello from the mock" {
+			t.Errorf("a prompt in two parts: the client reads %+v, want the answer of the provider", got)
+		}
+		decided(t, "redact onRequestBody redact")
+		sent := calls()
+		if len(sent) != 1 {
+			t.Fatalf("a prompt in two parts makes %d calls, want one for the request with a marker", len(sent))
+		}
+		texts := guardedTexts(t, sent[0])
+		if !strings.Contains(texts, "What do you know of "+guardedMark) || !strings.Contains(texts, " and others?") || strings.Contains(texts, "Night") || strings.Contains(texts, "Jar") {
+			t.Errorf("the provider gets %q, want the marker in the place of the name and the rest of both parts", texts)
 		}
 	})
 }

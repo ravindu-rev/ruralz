@@ -122,7 +122,7 @@ func (c *Call) Again(b Budget, body []byte) (*Request, error) {
 func (r *Request) Texts() *Texts {
 	content := &r.Decoded.Content
 	return &Texts{
-		budget: r.budget,
+		budget: r.budget, asked: true,
 		source: func(t *Text, yield func(*Text) bool) { whole(content, t, yield) },
 		change: func(ctx context.Context, x filter.Exchange, changes []change) error {
 			body, held, err := rewritten(x, r.body, content, changes)

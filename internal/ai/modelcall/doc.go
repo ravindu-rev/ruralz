@@ -33,10 +33,11 @@
 // ai.guardrail reads in onRequestBody the Texts of Call.Request and what
 // Request.Uninspected yields, in onChunk the Texts of the event of ChunkOf, and in
 // onResponse those of Call.Answer, which is nil where onChunk has the text. In each
-// Phase it goes through Texts.All, gives a text other content with Text.Set, and
-// ends with Texts.Apply. A stream that it has to end it ends with filter.Chunk.End
-// and the code, and takes the event at hand out of it. Calls.Moderate asks a
-// provider for its verdict, and Call.Decide records each decision.
+// Phase it goes through Texts.All, gives a text other content with Text.Set, or with
+// Text.SetPart where it stands in several parts of a message, and ends with
+// Texts.Apply. A stream that it has to end it ends with filter.Chunk.End and the
+// code, and takes the event at hand out of it. Calls.Moderate asks a provider for its
+// verdict, and Call.Decide records each decision.
 //
 // ai.semantic-cache reads the same Call.Request, asks Calls.Embed for the vector
 // of the prompt, and records what it has found with Call.Cached. A completion that

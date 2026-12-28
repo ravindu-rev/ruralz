@@ -71,17 +71,17 @@
 //
 // # Guardrail
 //
-// Content.TextBytes reads each of the Texts of a Request or an Event, and
-// Kind.Class and Request.ServerTools say what is in there that no detector can
-// read. The [Replacement] of each match goes to Content.Redact, after which the
-// new body is decoded like the one of the client, or to Event.Redact, whose
-// frame goes to the client in the place of Event.Bytes. The texts of a stream
-// arrive in pieces: Event.Run names the text that one is a piece of, and with
-// AnswerOptions.Runs Event.Ends says which of them end with an event. Who holds
-// back the end of a text, since a match may begin there, gives it out in the last
-// piece of the text, with Event.Rewrite, or in an event of its own that Event.Late
-// makes. What a Policy has found in the JSON text of a tool's arguments goes to
-// RedactJSON, or piece by piece to an [Arguments].
+// Content.TextBytes reads each of the Texts of a Request or an Event, Content.Next
+// says which of them are one text, and Kind.Class and Request.ServerTools say what
+// is in there that no detector can read. The [Replacement] of each match goes to
+// Content.Redact, after which the new body is decoded like the one of the client, or
+// to Event.Redact, whose frame goes to the client in the place of Event.Bytes. The
+// texts of a stream arrive in pieces: Event.Run names the text that one is a piece
+// of, and with AnswerOptions.Runs Event.Ends says which of them end with an event.
+// Who holds back the end of a text, since a match may begin there, gives it out in
+// the last piece of the text, with Event.Rewrite, or in an event of its own that
+// Event.Late makes. What a Policy has found in the JSON text of a tool's arguments
+// goes to RedactJSON, or piece by piece to an [Arguments].
 //
 // On the façade the events are those of the Translator, which hold what the client
 // reads. Part.Echo marks what an answer gives back of its request, which no

@@ -205,10 +205,16 @@ func (d *decoder) chatMessage(m jsonval.Pos) {
 
 // content reads a field that is a string or a list of parts.
 func (d *decoder) content(v jsonval.Pos, part func(jsonval.Pos)) {
+	d.inRow(func() { d.contentList(v, part) })
+}
+
+// contentList is content for a field inside of a part, whose texts go on in those of the
+// parts beside that.
+func (d *decoder) contentList(v jsonval.Pos, part func(jsonval.Pos)) {
 	switch d.x.Kind(v) {
 	case jsonval.KindInvalid, jsonval.KindNull:
 	case jsonval.KindString:
-		d.text(KindText, "text", v)
+		d.piece(KindText, "text", v)
 	case jsonval.KindArrayStart:
 		for _, p := range d.elements(v) {
 			if d.object(p) {
@@ -226,9 +232,9 @@ func (d *decoder) chatPart(p jsonval.Pos) {
 	d.fields(p, chatPartFields)
 	switch typ := d.typeOf(p); typ {
 	case "text":
-		d.text(KindText, typ, d.get(p, "text"))
+		d.piece(KindText, typ, d.get(p, "text"))
 	case "refusal":
-		d.text(KindRefusal, typ, d.get(p, "refusal"))
+		d.piece(KindRefusal, typ, d.get(p, "refusal"))
 	case "image_url", "document_url":
 		url := d.get(p, typ)
 		if d.x.Kind(url) == jsonval.KindObjectStart {
@@ -252,14 +258,20 @@ func (d *decoder) chatPart(p jsonval.Pos) {
 		}
 		d.file(typ, p)
 	case "thinking":
-		d.content(d.get(p, typ), func(t jsonval.Pos) {
-			if inner := d.typeOf(t); inner == "text" {
-				d.text(KindReasoning, typ, d.get(t, "text"))
-			} else {
+		d.contentList(d.get(p, typ), func(t jsonval.Pos) {
+			switch inner := d.typeOf(t); inner {
+			case "text":
+				d.piece(KindReasoning, typ, d.get(t, "text"))
+			case "reference":
+				d.between(func() { d.uninspected(KindReference, inner, t) })
+			default:
 				d.uninspected(KindReference, inner, t)
 			}
 		})
 		d.opaque(d.get(p, "signature"))
+	case "reference":
+		// Mistral cuts a text where it cites something, and names that in between.
+		d.between(func() { d.uninspected(KindReference, typ, p) })
 	default:
 		d.state(p, jsonval.NoPos, "", "file_id")
 		d.uninspected(KindReference, typ, p)

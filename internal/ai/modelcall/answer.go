@@ -493,7 +493,7 @@ func (r *rewriter) frame(e *dialect.Event, left int64, m dialect.Memory) ([]byte
 		}
 		return m(n)
 	}
-	if err := take(listed(changed)); err != nil {
+	if err := take(rewriting(changed)); err != nil {
 		return nil, err
 	}
 	rs := make([]dialect.Rewrite, 0, changed)

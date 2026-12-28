@@ -152,6 +152,10 @@ func TestModerationReads(t *testing.T) {
 		contentType, answer string
 		want                []string
 	}{
+		{
+			"a text in two parts, and another message", openai(chat(`{"role":"user","content":[{"type":"text","text":"one "},{"type":"text","text":"text"}]},`+user("b")), nil), "", "",
+			[]string{"one text", "b"},
+		},
 		{"arguments", openai(call(`{"q":"a \u006eight","n":1}`), nil), "", "", []string{"t1", "f", `{"q":"a night","n":1}`}},
 		{"arguments that are no JSON", openai(call(`{"q":1,} a \u006eight`), nil), "", "", []string{"t1", "f", `{"q":1,} a \u006eight`, `{"q":1,} a night`}},
 		{

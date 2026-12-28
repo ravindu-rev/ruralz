@@ -153,10 +153,10 @@ func (d *decoder) messagesBlock(p jsonval.Pos) {
 	d.fields(p, messagesBlockFields)
 	switch typ := d.typeOf(p); typ {
 	case "text":
-		d.text(KindText, typ, d.get(p, "text"))
+		d.piece(KindText, typ, d.get(p, "text"))
 		d.citations(d.get(p, "citations"))
 	case "thinking":
-		d.text(KindReasoning, typ, d.get(p, "thinking"))
+		d.piece(KindReasoning, typ, d.get(p, "thinking"))
 		d.opaque(d.get(p, "signature"))
 	case "image", "document":
 		d.sources(func() {

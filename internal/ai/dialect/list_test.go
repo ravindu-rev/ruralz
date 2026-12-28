@@ -198,11 +198,11 @@ func answersInLists() []inLists {
 	}
 }
 
-// answered reports whether the text at the position i of Texts is one of the answer: what
-// the model wrote, or what a tool of the provider has found, and neither a name nor an ID.
-func answered(e *Event, i int) bool {
-	s := e.Texts[i]
-	p := &e.Parts[s.Part]
+// answered reports whether the text at the position i of Texts is one of a message: what
+// somebody wrote, or what a tool has found, and neither a name nor an ID.
+func answered(c *Content, i int) bool {
+	s := c.Texts[i]
+	p := &c.Parts[s.Part]
 	return p.Kind <= KindToolResult && s.Form != FormName && s.Span != p.Name && s.Span != p.ID
 }
 
@@ -215,19 +215,7 @@ func (l *inLists) document(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	checkContent(t, &e.Content)
-	var got []string
-	for i := range e.Texts {
-		next, first := e.Next(i)
-		if !first || !answered(e, i) {
-			continue
-		}
-		text := string(e.TextBytes(nil, e.Texts[i]))
-		for ; next >= 0; next, _ = e.Next(next) {
-			text += "|" + string(e.TextBytes(nil, e.Texts[next]))
-		}
-		got = append(got, text)
-	}
-	return got
+	return spoken(&e.Content)
 }
 
 // stream returns the texts of the answer as a stream has them, and checks that each run
@@ -249,7 +237,7 @@ func (l *inLists) stream(t *testing.T) []string {
 			if next, first := e.Next(i); next >= 0 || !first {
 				t.Errorf("the event %s has a text that goes on in %d", payload, next)
 			}
-			if !answered(e, i) {
+			if !answered(&e.Content, i) {
 				continue
 			}
 			text := string(e.TextBytes(nil, e.Texts[i]))
@@ -481,7 +469,7 @@ func TestLinksOfLongLists(t *testing.T) {
 			}
 			texts := 0
 			for i := range e.Texts {
-				if _, first := e.Next(i); first && answered(e, i) {
+				if _, first := e.Next(i); first && answered(&e.Content, i) {
 					texts++
 				}
 			}

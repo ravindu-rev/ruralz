@@ -269,8 +269,8 @@ Whatever the Node allocates for a request or an answer, temporary copies include
 | Replay an entry of the Semantic Cache as a stream | 1 MiB (target) | 3 to 10 times the answer (hypothesis) |
 | Copy an answer for the Semantic Cache | 1 MiB, and 2 MiB more where it keeps the answer as the model gave it (target) | 3 to 8 times the answer (hypothesis) |
 | Scan a native answer that nothing reads whole | 2 MiB, whatever the size of the answer (target) | The bound |
-| Look for matches in a text | What the detectors keep, at most some 3 MiB with all patterns at their limit and twice that in a stream of arguments that are no JSON; under `redact` a quarter of the text; and a copy of arguments with escape sequences (target) | Less than 16 KiB for a hundred detectors (hypothesis) |
-| Replace the matches of a guardrail | 4 times the body or the frame, and 64 KiB, beside the list of the changes and a copy of the longest text that the body has in pieces (target). Before that, for the arguments of a tool call that are a JSON text in a string, 4 times these, and 64 KiB (target). In a stream that the Node holds, up to 12 times the body and 2.2 MiB beside the new one, which has at most twice its length and 32 KiB (target) | The new body, and less than 200 bytes for each match (hypothesis) |
+| Look for matches in a text | What the detectors keep, at most some 3 MiB with all patterns at their limit, and under `redact` a quarter of the text; both twice for a text in several parts, and in a stream of arguments that are no JSON; and a copy of a text in several parts, or of arguments with escape sequences (target) | Less than 16 KiB for a hundred detectors (hypothesis) |
+| Replace the matches of a guardrail | 4 times the body or the frame, and 64 KiB, beside the list of the changes and a copy of the longest text that the body has in pieces or in several parts (target). Before that, for the arguments of a tool call that are a JSON text in a string, 4 times these, and 64 KiB (target). In a stream that the Node holds, up to 12 times the body and 2.2 MiB beside the new one, which has at most twice its length and 32 KiB (target) | The new body, and less than 200 bytes for each match (hypothesis) |
 
 So an attempt for a request of 10 MiB with one long document takes some 11 MiB (hypothesis). A stream that keeps more than 1,024 texts and tool calls open at once (target) ends like one with a frame over `limits.maxChunkBytes`. A string of [`partialArgs`](#arguments-of-tool-calls) that waits for another piece counts as one of them.
 
@@ -830,7 +830,7 @@ spec:
 
 A `moderation` detector makes one call per Phase with all the inline text parts, within its `timeout`, default 2 s (target). It is a declared remote call (pack 8.7) that sends the text to that provider, so none runs unless configured. Its result names no position, so `action: redact` beside it is RZ-CFG-005.
 
-The provider gets each text as whoever reads it has it: [the arguments of a tool call](#arguments-of-tool-calls) without their escape sequences, and in both ways where they read in two. Left out are empty texts, what an answer repeats of its request, such as the `instructions` in one of Responses, and what the end of a stream gives a second time. A message without any other text makes no call.
+The provider gets each text as whoever reads it has it: text parts [side by side](#pattern-and-deny-list-detectors) as one text, and [the arguments of a tool call](#arguments-of-tool-calls) without their escape sequences, and in both ways where they read in two. Left out are empty texts, what an answer repeats of its request, such as the `instructions` in one of Responses, and what the end of a stream gives a second time. A message without any other text makes no call.
 
 | Phase | Input seen | Actions |
 |---|---|---|
@@ -841,7 +841,7 @@ The provider gets each text as whoever reads it has it: [the arguments of a tool
 
 **Order.** A request is first looked at for [uninspected input](#uninspected-input). Then the `pattern` and `denyList` detectors read every text, and last the `moderation` ones ask their providers, one after the other in the order of `detectors`. Under `block` no text goes to a provider once the Node itself has found something, and the first provider that reports something settles the message; under `flag` every detector runs. Of two guardrails on one Route, each reads what the one before it has left.
 
-**What the client learns.** The `detail` of a blocked request names the first field in which the Node has found something, as in `messages[2].content holds text that a guardrail refuses`, or only the body where a provider has reported it. Neither that nor the error that ends an answer names a detector: whoever learns which one has fired learns what to write instead.
+**What the client learns.** The `detail` of a blocked request names the first field in which the Node has found something, as in `messages[2].content holds text that a guardrail refuses`, for a match over several parts the one where it starts, or only the body where a provider has reported it. Neither that nor the error that ends an answer names a detector: whoever learns which one has fired learns what to write instead.
 
 **Streamed output.** Under `streaming: incremental` the `pattern` and `denyList` detectors read the text in `onChunk` while it arrives ([Pattern and deny-list detectors](#pattern-and-deny-list-detectors)), so a late violation truncates a stream, and no `moderation` detector reads it: an operator who wants moderated streams sets `streaming: buffer`. Under `buffer` the Node holds a streamed completion to its last event, within `maxResponseBodyBytes` (`RZ-AI-013` beyond), and every detector checks it whole in `onResponse` before anything is committed. Provider Fallback therefore applies until that last event. `perTryTimeout` still ends at the first content event, and the Route `timeout` bounds the rest. One Policy with `buffer` in the effective chain has the Node hold the stream for all of its guardrails.
 
@@ -851,9 +851,15 @@ A block is a decision (`RZ-AI-010`), never `RZ-STS`; what a guardrail cannot dec
 
 ### Pattern and deny-list detectors
 
-These two run in the Node, over one text at a time: a part of a request, or a run of output, which is one choice, one content block or the arguments of one tool call, or one string of these where the API gives each by itself ([Arguments of tool calls](#arguments-of-tool-calls)). No match goes from one text into the next.
+These two run in the Node, over one text at a time: a text of a request, or a run of output, which is one choice, one content block or the arguments of one tool call, or one string of these where the API gives each by itself ([Arguments of tool calls](#arguments-of-tool-calls)). No match goes from one text into the next.
 
 A run is one text however an answer cuts it. A stream cuts it into events, and an answer that is one document may have it in a list: the text parts that a Gemini candidate has side by side, the chunks of a Mistral `content`, with what they cite in between ([source](https://docs.mistral.ai/capabilities/citations/)), or a `citationsContent` of Converse ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CitationsContentBlock.html)). The `text` blocks in the `content` of a Converse `toolResult` are one text as well, whatever stands between them, for a stream gives them as pieces ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolResultBlockDelta.html)). Each string and each number of a `json` block there is a text of its own, and so is each text further in, in a `searchResult` or a `document`. In a shell call of Responses every command is a text, and so are the `stdout` and the `stderr` of each one ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_shell_call_output_content_delta_event.py)).
+
+**Texts side by side.** A request may cut a text too: the text parts that stand side by side in one message, in the system prompt or in the result of a tool are one text, so nobody gets a phrase past a detector in two of them. An image, a file, a document, a tool call or a text of another kind between them, such as reasoning, ends that text, and so does the end of the list. What a text cites, a cache marker and an empty text of another kind do not.
+
+Such a text gets two looks: one at all of it, and one at each part by itself, with edges of its own. For the text beside a part may hide what the part shows, as `abc` in front of `123-45-6789` does from a pattern that starts with `\b`. What either look finds counts, and one marker stands for matches of both that overlap or touch. Any other text gets one look, and so does a run of output, however the answer cuts it.
+
+A match over several parts has its marker in the part where it starts, and what it leaves of each part stays there. A part that would keep nothing but white space gets a marker of its own, since a provider may refuse one without a text ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_SystemContentBlock.html)).
 
 | Rule | `pattern` | `denyList` |
 |---|---|---|
@@ -891,7 +897,7 @@ A run is one text however an answer cuts it. A stream cuts it into events, and a
 | A phrase | 1 KiB (target) |
 | The phrases together | 1 MiB (target) |
 
-The work grows in proportion to the text, whatever an expression repeats and nests: for each character, at worst one step per instruction, and one pass for all phrases together. One core reads 1 MiB of prose in about 2 ms with one detector, 15 ms with ten and 40 ms with a hundred (target); an expression that any text may start adds about 3 ms by itself (target). A search looks at the request's context every few milliseconds of work at the latest (target), so it ends with its request.
+The work grows in proportion to the text, whatever an expression repeats and nests: for each character, at worst one step per instruction, and one pass for all phrases together, in each look at the text. One core reads 1 MiB of prose in about 2 ms with one detector, 15 ms with ten and 40 ms with a hundred (target); an expression that any text may start adds about 3 ms by itself (target). A search looks at the request's context every few milliseconds of work at the latest (target), so it ends with its request.
 
 ### Arguments of tool calls
 

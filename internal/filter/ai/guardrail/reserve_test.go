@@ -108,6 +108,13 @@ func loads(tb testing.TB) []load {
 		}
 		return chat(strings.Join(texts, ","))
 	}
+	// split is a message with each of the texts in a part of its own.
+	split := func(texts ...string) string {
+		for i, text := range texts {
+			texts[i] = `{"type":"text","text":` + quote(text) + `}`
+		}
+		return chat(`{"role":"user","content":[` + strings.Join(texts, ",") + `]}`)
+	}
 	said := func(content string) string {
 		return `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":` +
 			quote(content) + `},"finish_reason":"stop"}]}`
@@ -138,6 +145,9 @@ func loads(tb testing.TB) []load {
 			"a text of matches that touch": turns(touching),
 			"texts that get longer":        turns(each(40, func(i int) string { return matches[:200*(i+1)] })...),
 			"many short texts":             turns(each(3000, func(int) string { return "a " + secret })...),
+			"a long text in parts":         split(pieces(long, 50)...),
+			"matches over parts":           split(pieces(matches, 500)...),
+			"parts inside of matches":      split(pieces(strings.Repeat(secret, 1500), 4000)...),
 			"long arguments":               calls(args(long)),
 			"arguments of matches":         calls(args(plain)),
 			"arguments with escapes":       calls(args(escaped)),
@@ -187,6 +197,7 @@ func loads(tb testing.TB) []load {
 		responses := named("Responses")
 		for name, l := range map[string]load{
 			"many texts":           {s: s, ask: turns(each(3000, func(int) string { return "a text" })...)},
+			"a text in many parts": {s: s, ask: split(pieces(long, 3000)...)},
 			"arguments":            {s: s, ask: calls(broken(escaped))},
 			"many arguments":       {s: s, ask: calls(each(2000, func(int) string { return broken(`a \u0041`) })...)},
 			"texts that are twice": {s: responses, stream: true, answer: responses.frame(tb, responses.stream(pieces(long, 40), pieces(args(escaped), 40)))},
@@ -290,6 +301,33 @@ func TestReservesFirst(t *testing.T) {
 				t.Errorf("%d bytes stay reserved, want %d", got, want)
 			}
 		})
+	}
+}
+
+// TestReservesEachLook: the detectors look at a text in several parts as a whole and at each
+// part by itself, and what they take is reserved for both looks, once for all texts.
+func TestReservesEachLook(t *testing.T) {
+	const parts = `{"role":"user","content":[{"type":"text","text":"a bird"},{"type":"text","text":"and more"}]}`
+	for _, c := range []struct {
+		name, messages string
+		want           int
+	}{
+		{"two texts", user("a bird") + "," + user("and more"), 1},
+		{"a text in two parts", parts, 2},
+		{"several such texts", user("a bird") + "," + parts + "," + parts, 2},
+	} {
+		p := newPolicy(t, "guard", closed, detectors(block))
+		x := modelcalltest.New(t, openai(chat(c.messages), nil))
+		looks := 0
+		x.Budget.Full = func(n int64) bool {
+			if n == p.set.Cost(0) {
+				looks++
+			}
+			return false
+		}
+		if resp := ask(t.Context(), x, p); resp != nil || looks != c.want {
+			t.Errorf("%s: the response is %+v after %d reservations for the detectors, want %d", c.name, resp, looks, c.want)
+		}
 	}
 }
 

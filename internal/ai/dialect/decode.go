@@ -187,6 +187,8 @@ type decoder struct {
 	outside        int
 	role           Role
 	repeat, source bool
+	// row is the text of the list of parts at hand that the next part may go on with.
+	row row
 
 	// caller names the functionCall of Gemini that was read last in a request, and
 	// calling says that the next one goes on with it.

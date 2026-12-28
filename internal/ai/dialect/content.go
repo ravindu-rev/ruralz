@@ -233,12 +233,12 @@ type Content struct {
 	starts []partialStart
 	// args are the texts that are strings of partialArgs, in the order of Texts.
 	args []argPiece
-	// links are the texts of an answer that is one JSON document of which some go on
-	// in others, in the order of Texts.
+	// links are the texts of which some go on in others, in the order of Texts: those of
+	// a request, and of an answer that is one JSON document.
 	links []textLink
 }
 
-// textLink says where a text goes on that an answer has in several strings.
+// textLink says where a text goes on that the body has in several strings.
 type textLink struct {
 	// text is the position of the string in Texts, and next that of the one behind it,
 	// or -1.
@@ -281,7 +281,8 @@ func (c *Content) arg(i int) *argPiece {
 // a text that goes on from another one there.
 //
 // A body has one text in several strings where Vertex AI has given a string of the
-// arguments of a call so, and an answer that is one JSON document wherever a stream
+// arguments of a call so. So has a request with texts of one kind side by side in the
+// parts of a message (row), and an answer that is one JSON document wherever a stream
 // would give them as the pieces of one Run (answer.link). The events of a stream have
 // their Run for that.
 func (c *Content) Next(i int) (next int, first bool) {

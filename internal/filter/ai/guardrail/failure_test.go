@@ -531,7 +531,8 @@ func everyReservation(t *testing.T, s surface, events []string, runs, whole [][]
 // found by then is recorded.
 func TestWholeEveryReservation(t *testing.T) {
 	const args = `{"a":1,} nightjar \u006eightjar`
-	ask1 := chat(user("a nightjar") + `,{"role":"assistant","tool_calls":[{"id":"t1","type":"function","function":{"name":"f","arguments":` + quote(args) + `}}]}`)
+	const split = `{"role":"user","content":[{"type":"text","text":"a night"},{"type":"text","text":"jar b"}]}`
+	ask1 := chat(user("a nightjar") + `,` + split + `,{"role":"assistant","tool_calls":[{"id":"t1","type":"function","function":{"name":"f","arguments":` + quote(args) + `}}]}`)
 	const answered = `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"a nightjar","tool_calls":[{"id":"t1","type":"function","function":{"name":"f","arguments":@}}]},"finish_reason":"stop"}]}`
 	for _, ph := range []phase.Phase{phase.OnRequestBody, phase.OnResponse} {
 		for _, action := range []v1alpha1.GuardrailAction{block, redact, flag} {
