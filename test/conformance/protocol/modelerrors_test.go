@@ -63,14 +63,14 @@ func modelRequests(stream bool) []modelRequest {
 // apiWord returns what an API calls an error with the status
 // (docs/architecture/06-ai-llm-gateway.md "Error answers").
 func apiWord(api string, status int) string {
-	statuses := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusBadGateway, http.StatusServiceUnavailable}
-	openai := []string{"invalid_request_error", "invalid_request_error", "invalid_request_error", "server_error", "service_unavailable_error"}
+	statuses := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout}
+	openai := []string{"invalid_request_error", "invalid_request_error", "invalid_request_error", "server_error", "service_unavailable_error", "server_error"}
 	return map[string][]string{
 		string(v1alpha1.AIDialectOpenAI): openai, responsesAPI: openai,
-		string(v1alpha1.AIDialectAnthropic): {"invalid_request_error", "permission_error", "not_found_error", "api_error", "overloaded_error"},
-		string(v1alpha1.AIDialectGemini):    {"INVALID_ARGUMENT", "PERMISSION_DENIED", "NOT_FOUND", "UNAVAILABLE", "UNAVAILABLE"},
-		string(v1alpha1.AIDialectBedrock):   {"ValidationException", "AccessDeniedException", "ResourceNotFoundException", "ModelErrorException", "ServiceUnavailableException"},
-		string(v1alpha1.AIDialectMistral):   {"invalid_request_error", "invalid_request_error", "invalid_request_error", "internal_server_error", "internal_server_error"},
+		string(v1alpha1.AIDialectAnthropic): {"invalid_request_error", "permission_error", "not_found_error", "api_error", "overloaded_error", "timeout_error"},
+		string(v1alpha1.AIDialectGemini):    {"INVALID_ARGUMENT", "PERMISSION_DENIED", "NOT_FOUND", "UNAVAILABLE", "UNAVAILABLE", "DEADLINE_EXCEEDED"},
+		string(v1alpha1.AIDialectBedrock):   {"ValidationException", "AccessDeniedException", "ResourceNotFoundException", "ModelErrorException", "ServiceUnavailableException", "ModelTimeoutException"},
+		string(v1alpha1.AIDialectMistral):   {"invalid_request_error", "invalid_request_error", "invalid_request_error", "internal_server_error", "internal_server_error", "internal_server_error"},
 		// A client of Ollama reads a sentence.
 		string(v1alpha1.AIDialectOllama): make([]string, len(statuses)),
 	}[api][slices.Index(statuses, status)]

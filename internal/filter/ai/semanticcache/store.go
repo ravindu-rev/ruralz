@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
@@ -30,10 +31,11 @@ type entry struct {
 	stripe emit.Stripe
 }
 
-// newEntry returns the entry of the question that l has found no answer to.
-func newEntry(x filter.Exchange, l *statestore.SemanticLookup) *entry {
+// newEntry returns the entry of the question that l has found no answer to, which lives
+// for ttl.
+func newEntry(x filter.Exchange, l *statestore.SemanticLookup, ttl time.Duration) *entry {
 	e := &entry{
-		store:  statestore.SemanticStore{Key: l.Key, Vector: l.Vector, TTL: l.MaxAge},
+		store:  statestore.SemanticStore{Key: l.Key, Vector: l.Vector, TTL: ttl},
 		capped: x.RouteMetrics().AI.StoreSkipped[emit.AISkipCap], stripe: x.Stripe(),
 	}
 	e.store.Observer = e

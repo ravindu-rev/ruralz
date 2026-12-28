@@ -5,7 +5,8 @@
 // revalidation model and its background revalidation workers
 // (docs/architecture/09-traffic-management-and-resilience.md "Response
 // caching"). The cache Filter (internal/filter/cache) builds on it; the
-// stored entry's encoding stays the Filter's, behind Entry.
+// stored entry's encoding stays the Filter's, behind Entry. The
+// ai.semantic-cache Filter reads the directives of a request with [Parse].
 //
 // # Freshness and stale serving
 //

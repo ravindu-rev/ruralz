@@ -20,10 +20,19 @@
 // never seen, however near it is.
 //
 // A request goes by, a bypass, where nothing can or should be compared: without a
-// principal, for an AIModel without both parameters of cache.semantic, with media,
-// tool results or parameters off the grid, with a question over MaxText, where config.key
-// has a runtime error, and where the Node has as many embedding calls or lookups under way
-// as it may, or no memory for one more.
+// principal, for an AIModel without both parameters of cache.semantic, with no-store, with
+// media, tool results or parameters off the grid, with a question over MaxText, where
+// config.key has a runtime error, and where the Node has as many embedding calls or lookups
+// under way as it may, or no memory for one more.
+//
+// # What a client may ask
+//
+// The Cache-Control of a request counts by the rules of the Response Cache
+// (docs/architecture/09-traffic-management-and-resilience.md "Response caching"). max-age
+// and min-fresh bound the age of the entry that the State Store is asked for. Where no
+// entry would do, as with no-cache, the question is embedded without a lookup, so that the
+// answer of the model can be stored. With only-if-cached no model is asked: a miss and a
+// bypass end the request with RZ-RT-018.
 //
 // # Hits
 //

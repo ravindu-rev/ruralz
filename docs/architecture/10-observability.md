@@ -298,7 +298,7 @@ A sampled request has a server span `<method> <route>` (`_OTHER` for methods out
 - A mirror leg creates no span: its copy carries the trace context fields the primary attempt sent, so the mirror Upstream's spans join the trace under that attempt's `ruralz.upstream.<name>` span.
 - A string attribute holds at most 256 bytes of UTF-8 (target): a longer value is cut, and bytes that are not UTF-8 read U+FFFD, so no client's header keeps the spans of its batch from the collector. An attribute that is a list holds at most 32 such strings (target), the first ones. Captured AI content has a limit of its own ([Content capture](#content-capture)).
 - State Store calls are attributes of the calling Filter's span; a shared round trip is recorded on the first Filter's span and named by the others in `ruralz.state.batch`.
-- The span of an `ai.semantic-cache` Policy in `onRequestBody` says in `ruralz.semantic_cache.result` whether the request is a hit, a miss or a bypass, and in `ruralz.semantic_cache.reason` why it [bypasses the cache](06-ai-llm-gateway.md#requests-that-bypass-the-semantic-cache) or why the entry found does not serve it. It says nothing of the question.
+- The span of an `ai.semantic-cache` Policy in `onRequestBody` says in `ruralz.semantic_cache.result` whether the request is a hit, a miss or a bypass, and in `ruralz.semantic_cache.reason` why it [bypasses the cache](06-ai-llm-gateway.md#requests-that-bypass-the-semantic-cache), wants no entry, or gets nothing of the entry found. It says nothing of the question.
 
 *Figure 2: the 15 Ruralz spans of one sampled request to the Configuration model's `orders-summary` Route, which aggregates two Upstreams.*
 

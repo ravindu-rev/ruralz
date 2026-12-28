@@ -334,6 +334,7 @@ func TestBypass(t *testing.T) {
 		{name: "an AIModel without cache.semantic", request: cached(nil), reason: "model"},
 		{name: "a Route without an auth-class Policy", request: ask(france), edit: func(x *modelcalltest.Exchange) { x.Ident = nil }, reason: "principal"},
 		{name: "a client without a principal", request: ask(france), edit: func(x *modelcalltest.Exchange) { x.Ident = &filter.Identity{Method: "jwt"} }, reason: "principal"},
+		{name: "a client that wants nothing stored", request: directed(france, "no-store"), reason: "no_store"},
 		{name: "a config.key with a runtime error", key: byName, request: ask(france), edit: func(x *modelcalltest.Exchange) {
 			x.VarsV.Consumer = celtest.Consumer(expr.Consumer{Name: "acme"})
 		}, reason: "key"},

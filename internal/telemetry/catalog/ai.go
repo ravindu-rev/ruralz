@@ -83,8 +83,8 @@ func AISemanticCacheSkipReasons() []string {
 }
 
 // The span of an ai.semantic-cache Policy that has looked at a request: what the
-// cache has answered, one of AISemanticCacheResults, and why it was bypassed, or why
-// the answer that it has did not serve.
+// cache has answered, one of AISemanticCacheResults, and why it was bypassed, was not
+// searched, or has an answer that did not serve.
 const (
 	AttrSemanticCacheResult = "ruralz.semantic_cache.result"
 	AttrSemanticCacheReason = "ruralz.semantic_cache.reason"

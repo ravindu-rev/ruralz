@@ -541,7 +541,7 @@ sequenceDiagram
 | Final usage reported | Any attempt | That usage | `ruralz_ai_settlements_total` |
 | Attempt reached the provider and ended without its final usage | `perTryTimeout`, reset, stream error, interruption, client disconnect before or after commit, `RZ-AI-013` | R, or the partial usage read when that is larger | `ruralz_ai_usage_missing_total` by reason; `ruralz_ai_abandoned_attempts_total` when Provider Fallback cancelled it |
 | Attempt answered with an error status, or never sent | 4xx or 5xx; connect or TLS failure | Nothing | `ruralz_ai_failed_attempts_total` by error class |
-| No attempt after the reservation | Guardrail block, `RZ-AI-004`, Semantic Cache hit | Nothing; a hit under `chargeHits: true` costs the stored completion's usage or cost ([Semantic Cache](#semantic-cache)) | None |
+| No attempt after the reservation | Guardrail block, `RZ-AI-004`, Semantic Cache hit, `RZ-RT-018` | Nothing; a hit under `chargeHits: true` costs the stored completion's usage or cost ([Semantic Cache](#semantic-cache)) | None |
 
 An attempt is over, and settled, before the first `onLog` Policy runs, whatever has ended it: its last event, a Policy, the client, the Route `timeout` or a Drain. It counts as `abandoned` only where the Node itself has given it up for another one, as at `perTryTimeout`; one that its provider broke off is `interrupted`. A model list costs nothing, so a whole one counts as reported, without usage.
 
@@ -739,6 +739,18 @@ spec:
 
 **Header fields.** A hit is a 200 with the media type of the client's API and no header field of the provider. Its `Cache-Status` (RFC 9211) is `ruralz;hit;ttl=<s>`, as on a hit of the [Response Cache](09-traffic-management-and-resilience.md#response-caching), where `ttl` is the whole seconds for which the entry still lives. An answer of a model has no such member.
 
+**Request directives.** The `Cache-Control` of a request says what its client takes from the cache, by the rules of the [Response Cache](09-traffic-management-and-resilience.md#response-caching):
+
+| Directive | Effect |
+|---|---|
+| `no-store` | The request bypasses the cache: nothing of it is embedded, looked up or stored |
+| `no-cache` or `max-age=0` | A model answers, and its answer is stored, in the place of an entry with the same vector |
+| `max-age=<s>` | No entry that is older serves |
+| `min-fresh=<s>` | No entry serves whose `ttl` ends sooner. A value of the `ttl` or more acts as `no-cache` |
+| `only-if-cached` | No model answers. A miss and a bypass end with 504 `RZ-RT-018`, while `failureMode` decides about a failure |
+
+`max-stale` and `stale-if-error` change nothing, since no entry serves past its `ttl`. Whatever a client asks for, the answer to it is stored for the `ttl` of the `AIModel`.
+
 **Deployment.** Entries live on the Gateway's `stateStore.cache` deployment when it is set, else on the main State Store, through dedicated connections either way. The deployment runs `noeviction`, since evicting one of a partition's keys would falsify its caps. Once full it refuses writes, so one deployment MUST NOT hold both a Semantic Cache and the keys of an `ai.token-budget`, which would fail every reservation: a Cell that uses both sets `stateStore.cache` ([Distributed caches](11-scalability-and-distributed-state.md#distributed-caches)). Each activation of a Revision that attaches `ai.semantic-cache` and a limit Policy type (`ratelimit`, `quota` or `ai.token-budget`) without `stateStore.cache` logs one warning.
 
 **Storage.** A principal's keys share one hash tag, so one store script adds the entry and enforces three fixed caps: 10,000 entries per partition (target), and 20,000 entries and 128 MiB per principal (target). The timestamp, usage, cost and completion, at most 32 KiB (target), sit in Vector Set attributes or a valkey-search hash with a native TTL; a sorted set orders entries for trimming ([Semantic Cache layout](11-scalability-and-distributed-state.md#semantic-cache-layout)). Each store refreshes `PEXPIRE` to `cache.semantic.ttl` on the partition's keys, so idle partitions vanish within one TTL, and trims at most 64 expired entries (target). Lookups SHOULD take 5 ms or less at p99 (target); on valkey-search, which compares every entry of the partition, they do up to about 3,500 entries with 1.2 and 6,000 with 1.3 (hypothesis).
@@ -751,12 +763,13 @@ On valkey-search, each Node issues `FT.CREATE` per `AIModel`, embedding `AIProvi
 
 #### Requests that bypass the Semantic Cache
 
-A request that bypasses the cache goes to a model as if there were none. The span of the Policy names the reason, as does a `debug` line of the process log ([Span model](10-observability.md#span-model)):
+A request that bypasses the cache goes to a model as if there were none, unless it has [`only-if-cached`](#semantic-cache). The span of the Policy names the reason, as does a `debug` line of the process log ([Span model](10-observability.md#span-model)):
 
 | Reason | Request |
 |---|---|
 | `principal` | It has no principal, as on a Route without an auth-class Policy |
 | `model` | Its `AIModel` is never cached |
+| `no_store` | Its `Cache-Control` has `no-store` |
 | `uninspected` | It has media, parts by reference or server tools ([Uninspected input](#uninspected-input)), which the embedding does not see |
 | `tool_result` | It has the result of a tool, which is as good as the moment in which the tool gave it |
 | `no_text` | The user says nothing in it |
@@ -769,7 +782,13 @@ A request that bypasses the cache goes to a model as if there were none. The spa
 | `failure` | The embedding provider or the State Store has failed. `failureMode` decides what becomes of it, and under `closed` the client gets the error |
 | `canceled` | It has ended before the cache could answer |
 
-A miss has a reason only where the cache found an entry near enough that cannot serve the request: `cost` for one that `chargeHits` cannot charge, and `replay` for one that has no stream in the client's API within `limits.maxChunkBytes`.
+A miss has one of these reasons, or none where the cache found no entry for the question:
+
+| Reason | Request |
+|---|---|
+| `no_cache` | Its `Cache-Control` takes no entry, so the cache looks for none |
+| `cost` | `chargeHits` cannot charge the entry found |
+| `replay` | The entry found has no stream in the client's API within `limits.maxChunkBytes` |
 
 #### Partitions of the Semantic Cache
 
@@ -1988,4 +2007,3 @@ ruralz test run --bundle ./model-comparison-bundle ./tests/model-comparison.yaml
 | OQ-ai-llm-gateway-26 | What becomes of a request whose `partialArgs` have a `jsonPath` that says no single place? | (a) Its entry goes on with the string that is open (current); (b) the request is 400 `RZ-AI-002`, as one that a guardrail may read otherwise than the provider does; (c) as (b), but only on a Route with an `ai.guardrail` | ai-llm-gateway | No |
 | OQ-ai-llm-gateway-28 | Which part of a request does the Semantic Cache compare by its meaning? | (a) The text of the user's last turn, and all the rest to the letter (current); (b) the whole conversation, which finds more, and takes any two questions about one long text for alike; (c) what a field of `config` names | ruralz-core | No |
 | OQ-ai-llm-gateway-29 | Does a Semantic Cache entry end with a Revision that changes the `candidates` of its `AIModel`, so that another model would answer? | (a) No, it lives until its `ttl`, and another constant in `config.key` starts an empty cache (current); (b) a digest of the `candidates` splits the partitions | ruralz-core | No |
-| OQ-ai-llm-gateway-33 | May a client ask for a new answer where the Semantic Cache has one, or that its answer is not stored? | (a) No, whatever its `Cache-Control` says (current); (b) as with the [Response Cache](09-traffic-management-and-resilience.md#response-caching), `no-cache` or `max-age=0` asks the model and stores what it answers, and `no-store` bypasses the cache (proposed) | ai-llm-gateway | No |
