@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -419,7 +420,13 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("cel: %w", err)
 	}
-	n.pipe, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: n.p.wall.Now})
+	pipe := pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: celc, Now: n.p.wall.Now,
+	}
+	if n.p.serving != nil {
+		pipe.Registry = registry.NewFor(*n.p.serving)
+	}
+	n.pipe, err = pipeline.New(pipe)
 	if err != nil {
 		return fail("configuration pipeline: %w", err)
 	}
@@ -487,7 +494,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	}
 	compiler, err := compile.New(compile.Deps{
 		Pipeline: n.pipe, CEL: celc, Filters: n.filters, Engines: checks.Engines(), PolicyArtifacts: n.artifacts,
-		Secrets: n.res, LookupEnv: n.p.lookupEnv,
+		PinnedImages: n.artifacts.Pinned(), Secrets: n.res, LookupEnv: n.p.lookupEnv,
 		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: meter, Status: rt, Clock: clk,
 		Logger: rt.Logger(componentCompile), Replayer: replayer,
 	})
@@ -580,7 +587,7 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		boot = reload.BootSuccessor
 	}
 	loader, err = reload.New(reload.Config{ //nolint:contextcheck // the loader reads its pointers here and only logs with its context.
-		Boot: boot, Source: n.watcher, Pipeline: n.pipe, Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
+		Boot: boot, Source: n.watcher, Pipeline: n.pipe, Pinned: n.artifacts.Pinned(), Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
 		Readiness: n.tracker, LKG: n.store, Lock: n.lock.Held,
 		Parts: []reload.Part{
 			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt), budgetPart{budget: n.budget},

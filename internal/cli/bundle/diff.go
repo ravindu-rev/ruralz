@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/diff"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
@@ -330,7 +331,7 @@ func newRevisionPuller(ctx context.Context, sio command.IO, o Options, fl *ocicl
 	if err != nil {
 		return nil, err
 	}
-	p := &revisionPuller{registry: ociclient.RegistryOptions(o.registry, creds), path: path}
+	p := &revisionPuller{registry: ociclient.RegistryOptions(o.registry(), creds), path: path}
 	if policy.Mode == signing.ModeOff {
 		return p, nil
 	}
@@ -377,7 +378,7 @@ func (inv *invocation) runOCISide(ctx context.Context, s *side, p *revisionPulle
 			s.env = b[0].Environment
 		}
 	}
-	res, err := inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: pulled.Content, Digest: pulled.Revision, Name: s.arg})
+	res, err := inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: pulled.Content, Digest: pulled.Revision, Name: s.arg, Pinned: pulled.Pinned()})
 	if err != nil {
 		return err
 	}
@@ -538,7 +539,9 @@ func (inv *invocation) runSide(ctx context.Context, s *side, envs loader.Source)
 			return sourceError(s.label+" "+s.arg, err)
 		}
 	} else {
-		c := pipeline.Canonical{Resources: s.rs, Files: s.files, Content: s.dump.Content, Text: s.dump.Body}
+		// A dump holds pins and no pinned file: its Node held each against
+		// its pin.
+		c := pipeline.Canonical{Resources: s.rs, Files: s.files, Content: s.dump.Content, Text: s.dump.Body, Pinned: pinned.Unread()}
 		if res, err = inv.p.FromResources(ctx, c, false); err != nil {
 			return err
 		}

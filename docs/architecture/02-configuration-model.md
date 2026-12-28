@@ -811,7 +811,7 @@ Base files form a union and never patch each other: `ruralz.yaml` first, then th
 
 `$patch` is the only non-`camelCase` key and is valid only in overlays: in a base document it is RZ-CFG-006, whether or not an overlay applies. One identity MUST NOT appear in two files of one overlay (RZ-CFG-008), so results never depend on file order. An overlay document MUST use the same `apiVersion` as the base resource it patches (RZ-CFG-030), so merge runs on one version's field names and `x-ruralz-list` types.
 
-A selected directory that does not exist is an empty overlay, or RZ-CFG-009 at `spec.overlay` when the Environment names it, with the nearest overlay as the hint; a one-file Bundle has no overlays. Every overlay is read with the Bundle, so the limits cover it, but only a render that selects it parses it and reports its findings. An overlay MAY patch the `Gateway` but neither adds another nor removes it (RZ-CFG-016). When stages A to C lose a base document, an overlay document that may patch it is not added as a new resource: one of its identity, or any new one when its identity is unknown. The loss is then the only finding.
+A selected directory that does not exist is an empty overlay, or RZ-CFG-009 at `spec.overlay` when the Environment names it, with the nearest overlay as the hint; a one-file Bundle has no overlays. Every overlay is read with the Bundle, so the limits cover it, but only a render that selects it parses it and reports its findings; Planned (M3: gRPC and GraphQL), a push to Ruralz Control also parses the others for [the files they pin](#content-pinned-by-digest). An overlay MAY patch the `Gateway` but neither adds another nor removes it (RZ-CFG-016). When stages A to C lose a base document, an overlay document that may patch it is not added as a new resource: one of its identity, or any new one when its identity is unknown. The loss is then the only finding.
 
 ### Rendered Bundle
 
@@ -834,7 +834,7 @@ Three fields, all Planned (M3: gRPC and GraphQL), name content that is no resour
 | `file` with `digest` | A path relative to the Bundle root, with `/` separators and no empty, `.` or `..` segment, and the `sha256:<64 hex>` of the file's bytes | At stage H, from the place the next table names |
 | `image` | An OCI reference with a required `@sha256:` digest | At the online stage and on the Node, through the registry rules of Plugin artifacts |
 
-The pin sits in the resource, so the Revision digest covers the content and changed content needs a new pin. A pinned file counts toward the source text limit, as every file a load reads. The loader never reads it as configuration, so one that ends in `.json`, `.yaml` or `.yml` needs a `.ruralzignore` entry, or discovery reads it as resources too.
+The pin sits in the resource, so the Revision digest covers the content and changed content needs a new pin. A pinned file counts toward the source text limit, as every file a load reads, so the canonical bytes and the pinned files of a Revision share that limit too. The loader never reads it as configuration, so one that ends in `.json`, `.yaml` or `.yml` needs a `.ruralzignore` entry, or discovery reads it as resources too.
 
 A Revision's canonical bytes hold the pins and never the content, which travels beside them, addressed by its digest. Each load finds a `file` in one place:
 
@@ -844,9 +844,11 @@ A Revision's canonical bytes hold the pins and never the content, which travels 
 | A one-file Bundle, such as a [rendered](#rendered-bundle) one | The same path under the directory of that file. `ruralz bundle render` writes no pinned file, so an operator ships them beside its output |
 | An OCI Revision | The layer of the artifact whose digest is the pin: one layer per distinct pin follows the canonical bytes ([Signed Revisions and Plugin artifacts](08-security-and-identity.md#signed-revisions-and-plugin-artifacts)) |
 | A Control-mode Revision | The content Ruralz Control recorded with the Revision, which a Node fetches by digest through its relay ([Building and recording a Revision](04-control-plane-and-gitops.md#building-and-recording-a-revision)) |
-| Last-Known-Good, or a handover from an older process | The Node's artifact cache, `${RURALZ_DATA_DIR}/cache/oci/sha256/` |
+| Last-Known-Good, or a handover from an older process | The Node's artifact cache, `${RURALZ_DATA_DIR}/cache/oci/sha256/`; in Control mode, what the cache lacks comes through the relay again |
 
 In a Bundle directory a symbolic link is no regular file, as for every file the loader reads there. Beside a one-file Bundle it is followed, so a file mounted as a link loads. A Bundle without files of its own, from standard input or Kubernetes custom resources, pins an `image` instead.
+
+A push to Ruralz Control sends the files that the base and every overlay pin, because other Environments build from the same files. It sends a file only when its bytes hash to a pin that names it, so no pin reveals a file whose content its author does not have ([Bundle verbs in detail](../reference/01-cli-and-api-surface.md#bundle-verbs-in-detail)).
 
 The Node writes each pinned content it loads to its artifact cache, hashes it again on every read, and keeps there what its active Revision, its candidate and Last-Known-Good pin. So a restart during a registry or Ruralz Control outage needs no fetch.
 

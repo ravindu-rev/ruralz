@@ -57,6 +57,20 @@
 // /config/dump as a diff source): stages F to M again, and content whose
 // recomputed canonical bytes differ is RZ-CFG-027.
 //
+// # Pinned content
+//
+// The pipeline is the one reader of content pinned by digest (configuration
+// model, "Content pinned by digest"). Stage H reads every file a Bundle pins
+// before its rules: under the Bundle root or beside a one-file Bundle for
+// Run, from Canonical.Pinned for canonical re-entry. It holds each against
+// its pin, hands it to the hook of its field (Options.Pinned) and leaves the
+// value in the Bundle (hub.Bundle.PinnedValue) for the rules of stages H and
+// I. The files count toward the source limit and come back in
+// hub.Validated.PinnedFiles, for what travels beside the Revision.
+// FetchPinned does the same for pinned images, at the online stage and at a
+// Node's activation, and then runs stages H and I again. A finding is at the
+// pin's field of every resource that pins the content.
+//
 // Parse, ReadEnvironments, Converters and BuildFunc give ruralz bundle
 // render --api-version the facade's own loader, conversion registry and
 // builds, and Schemas, HubIndex, Registry and Resolver give the rendered
@@ -121,8 +135,9 @@
 //
 // # Online stage
 //
-// Online follows the digest and never changes it. It fetches every Plugin
-// artifact through Options.PluginArtifacts and checks it with
+// Online follows the digest and never changes it. It fetches every pinned
+// image through Options.PinnedImages (FetchPinned), and every Plugin
+// artifact through Options.PluginArtifacts, and checks it with
 // Options.Plugins as a Node activates it, rz_configure included, and
 // fetches and compiles the policy artifacts of authz.opa and authz.cedar
 // Policies; a run without the fetches fails each Plugin with RZ-CFG-028.

@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diff"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
@@ -89,9 +90,15 @@ func (r *Rendered) Diagnostics() (json.RawMessage, error) {
 
 // Render renders files, a Bundle's directory rooted at ruralz.yaml, for env
 // with every offline check, and the online check of its Plugin and policy
-// artifacts when online is set. The error is the store's, loader.ErrSource
-// for files that cannot be read, or ctx's; findings are in the result.
+// artifacts and pinned images when online is set. The error is the store's,
+// loader.ErrSource for files that cannot be read, or ctx's; findings are in
+// the result.
 func (b *Builder) Render(ctx context.Context, env fleet.Environment, files fs.FS, online bool) (*Rendered, error) {
+	return b.renderSource(ctx, env, loader.Source{FS: files, Path: "."}, online)
+}
+
+// renderSource renders the Bundle directory src as Render does.
+func (b *Builder) renderSource(ctx context.Context, env fleet.Environment, src loader.Source, online bool) (*Rendered, error) {
 	inputs, err := env.Inputs().Digest()
 	if err != nil {
 		return nil, err
@@ -100,8 +107,9 @@ func (b *Builder) Render(ctx context.Context, env fleet.Environment, files fs.FS
 	if err != nil {
 		return nil, err
 	}
-	read := sourcetree.Record(files)
-	res, err := b.p.Run(ctx, pipeline.Request{Source: loader.Source{FS: read, Path: "."}, Selected: selected(env), Online: online, Levels: levels})
+	read := sourcetree.Record(src.FS)
+	src.FS = read
+	res, err := b.p.Run(ctx, pipeline.Request{Source: src, Selected: selected(env), Online: online, Levels: levels})
 	if err != nil {
 		return nil, fmt.Errorf("builder: render for Environment %s: %w", env.Name, err)
 	}
@@ -148,9 +156,18 @@ func unsigned(levels map[string]int) map[string]uint32 {
 }
 
 // artifacts returns the references of every Plugin and policy artifact the
-// Bundle names, as fleet.RevisionMeta.Artifacts holds them.
+// Bundle names and of every image it pins, as fleet.RevisionMeta.Artifacts
+// holds them.
 func artifacts(b *hub.Bundle) ([]string, error) {
 	seen := map[string]bool{}
+	add := func(r *hub.Resource, ref string) error {
+		a, err := signing.ParseReference(ref)
+		if err != nil || a.Digest.IsZero() {
+			return fmt.Errorf("builder: %s %s names no artifact by digest: %q", r.Kind, r.Name, ref)
+		}
+		seen[strings.ToLower(a.Registry)+"/"+a.Repository+"@"+a.Digest.String()] = true
+		return nil
+	}
 	for _, r := range b.Resources() {
 		var ref string
 		if p, ok := hub.Object[v1alpha1.Plugin](r); ok {
@@ -158,18 +175,24 @@ func artifacts(b *hub.Bundle) ([]string, error) {
 		} else if ref, ok = hub.EngineBundle(r.Config); !ok {
 			continue
 		}
-		a, err := signing.ParseReference(ref)
-		if err != nil || a.Digest.IsZero() {
-			return nil, fmt.Errorf("builder: %s %s names no artifact by digest: %q", r.Kind, r.Name, ref)
+		if err := add(r, ref); err != nil {
+			return nil, err
 		}
-		seen[strings.ToLower(a.Registry)+"/"+a.Repository+"@"+a.Digest.String()] = true
+	}
+	for _, p := range b.Pins() {
+		if ref := p.Image(); ref != "" {
+			if err := add(p.Resource, ref); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return slices.Sorted(maps.Keys(seen)), nil
 }
 
 // stateOf returns the pipeline's output for a recorded Revision, run again
-// from its content. A Revision this release no longer reads, and none, is
-// the empty Bundle, against which a diff shows all of the other side.
+// from its content, for a comparison, which reads none of the content it
+// pins. A Revision this release no longer reads, and none, is the empty
+// Bundle, against which a diff shows all of the other side.
 func (b *Builder) stateOf(ctx context.Context, d controlstore.Digest) (*hub.Validated, error) {
 	if !d.IsZero() {
 		o, err := b.o.Store.Content(ctx, d)
@@ -180,7 +203,7 @@ func (b *Builder) stateOf(ctx context.Context, d controlstore.Digest) (*hub.Vali
 		if err != nil {
 			return nil, fmt.Errorf("builder: %w", err)
 		}
-		res, err := b.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: o.Data, Digest: digest, Name: digest.Short()})
+		res, err := b.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: o.Data, Digest: digest, Name: digest.Short(), Pinned: pinned.Unread()})
 		if err != nil {
 			return nil, fmt.Errorf("builder: Revision %s: %w", d, err)
 		}

@@ -5,11 +5,11 @@ package validate
 
 import (
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -251,39 +251,16 @@ func (u *unit) graphQL(sp *v1alpha1.RouteSpec, t *routeTarget) {
 // (docs/architecture/02-configuration-model.md "Content pinned by digest"),
 // RZ-CFG-005: relative to the Bundle root, with / separators and no empty,
 // "." or ".." segment. The schema holds that c names a file with its digest
-// or an image, never both.
+// or an image, never both, and the pipeline reads the file.
 func (u *unit) pinned(at diag.Path, c *v1alpha1.PinnedContent) {
 	u.w.charge(1)
 	if c == nil || c.Image != "" {
 		return
 	}
-	if reason := pinnedPathReason(c.File); reason != "" {
+	if reason := pinned.PathReason(c.File); reason != "" {
 		u.report(CodeSchema, at.Append(diag.Field("file")), "file "+quote(c.File)+" is not a path below the Bundle root: "+reason,
 			"write it relative to the Bundle root, with / separators and no empty, . or .. segment", nil)
 	}
-}
-
-// pinnedPathReason says why file is not the path of a pinned file, or "".
-func pinnedPathReason(file string) string {
-	if file == "" {
-		return "it is empty"
-	}
-	if strings.HasPrefix(file, "/") {
-		return "it is absolute"
-	}
-	if strings.Contains(file, `\`) {
-		return "it holds a backslash"
-	}
-	for segment := range strings.SplitSeq(file, "/") {
-		switch segment {
-		case "":
-			return "it holds an empty segment"
-		case ".", "..":
-			return "it holds a " + segment + " segment"
-		default:
-		}
-	}
-	return ""
 }
 
 // protocolFields checks the fields of an Upstream that only some protocols

@@ -18,6 +18,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
@@ -52,6 +53,13 @@ func newOCIRegistry(t *testing.T) *ociRegistry {
 // canonicalOf renders the Bundle at path to its canonical content.
 func canonicalOf(t *testing.T, path string) []byte {
 	t.Helper()
+	return validatedOf(t, path).Revision.Content
+}
+
+// validatedOf renders the Bundle at path, with the files beside it that it
+// pins.
+func validatedOf(t *testing.T, path string) *hub.Validated {
+	t.Helper()
 	celc, err := cel.New()
 	if err != nil {
 		t.Fatal(err)
@@ -64,12 +72,13 @@ func canonicalOf(t *testing.T, path string) []byte {
 	if err != nil || res.HasErrors() || res.Validated == nil {
 		t.Fatalf("render %s: %v %+v", path, err, res.Diagnostics)
 	}
-	return res.Validated.Revision.Content
+	return res.Validated
 }
 
-// push pushes content as an OCI Revision tagged tag, signed for env at
-// seq unless seq is 0, and returns its manifest.
-func (r *ociRegistry) push(tag string, content []byte, env string, seq uint64) signing.Descriptor {
+// push pushes content as an OCI Revision tagged tag, with the layers of the
+// files it pins, signed for env at seq unless seq is 0, and returns its
+// manifest.
+func (r *ociRegistry) push(tag string, content []byte, env string, seq uint64, files ...hub.PinnedFile) signing.Descriptor {
 	r.t.Helper()
 	ctx := r.t.Context()
 	cfg, err := r.repo.PushBlob(ctx, signing.MediaTypeEmpty, []byte("{}"))
@@ -80,10 +89,20 @@ func (r *ociRegistry) push(tag string, content []byte, env string, seq uint64) s
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	layers := []any{map[string]any{"mediaType": signing.MediaTypeCanonical, "digest": layer.Digest.String(), "size": layer.Size}}
+	for _, f := range files {
+		d, err := r.repo.PushBlob(ctx, signing.MediaTypePinned, f.Data)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		layers = append(layers, map[string]any{
+			"mediaType": signing.MediaTypePinned, "digest": d.Digest.String(), "size": d.Size, "annotations": map[string]string{signing.AnnotationTitle: f.Path},
+		})
+	}
 	m, err := json.Marshal(map[string]any{
 		"schemaVersion": 2, "mediaType": signing.MediaTypeImageManifest, "artifactType": signing.ArtifactTypeRevision,
 		"config":      map[string]any{"mediaType": signing.MediaTypeEmpty, "digest": cfg.Digest.String(), "size": cfg.Size},
-		"layers":      []any{map[string]any{"mediaType": signing.MediaTypeCanonical, "digest": layer.Digest.String(), "size": layer.Size}},
+		"layers":      layers,
 		"annotations": map[string]string{"org.opencontainers.image.created": epoch().Format(time.RFC3339)},
 	})
 	if err != nil {

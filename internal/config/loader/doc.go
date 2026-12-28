@@ -74,6 +74,16 @@
 // positions count, so the configuration pipeline can place a CEL finding
 // at a character inside a scalar.
 //
+// # Pinned files
+//
+// A file that a resource pins by digest is content, not configuration: no
+// stage of the load reads it. Result.Pinned gives the pipeline's stage H the
+// files of the rendered Bundle, under the root of a directory or beside a
+// one-file Bundle, with the guards discovery has: no symbolic link, submodule
+// or special file inside a directory. They share what Result.SourceBytes
+// leaves of the source limit. PinnedFiles.Looked and Look tell a watcher
+// what the load looked for and whether it changed.
+//
 // # Limits and diagnostics
 //
 // Limits bound a load: source bytes, files, resources, nesting, YAML nodes

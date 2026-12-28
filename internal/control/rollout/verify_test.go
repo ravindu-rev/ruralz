@@ -33,7 +33,9 @@ var toolchain = sync.OnceValues(func() (pipeline.Options, error) {
 	if err != nil {
 		return pipeline.Options{}, err
 	}
-	return pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: 2, Now: start}, nil
+	return pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: c, Workers: 2, Now: start,
+	}, nil
 })
 
 // compilerOf returns the Compiler of the pipeline, which fetches artifacts
@@ -46,9 +48,9 @@ func compilerOf(t *testing.T, plugins hub.PluginArtifacts, policies hub.PolicyAr
 	}
 	o.PluginArtifacts, o.PolicyArtifacts = plugins, policies
 	if plugins != nil {
-		o.Plugins = noFindings{}
+		o.Plugins, o.PinnedImages = noFindings{}, imageRegistry{}
 	}
-	c, err := NewCompiler(o)
+	c, err := NewCompiler(o, contents{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +82,40 @@ type policyRegistry struct{ registryFake }
 // Fetch implements hub.PolicyArtifacts.
 func (r policyRegistry) Fetch(context.Context, string) ([]hub.PolicyLayer, error) { return nil, r.err }
 
+// imageRegistry is a registryFake of pinned images, whose content is data.
+type imageRegistry struct {
+	registryFake
+	data string
+}
+
+// Fetch implements hub.PinnedImages.
+func (r imageRegistry) Fetch(context.Context, string) ([]byte, error) { return []byte(r.data), r.err }
+
+// contents is a content store that holds what it maps from its digest; one
+// that lacks an object does not answer.
+type contents map[controlstore.Digest]string
+
+// errNoContent is the answer of contents about what it does not hold.
+var errNoContent = errors.New("no replica holds the object")
+
+// Content implements Contents.
+func (c contents) Content(_ context.Context, d controlstore.Digest) (controlstore.Object, error) {
+	data, ok := c[d]
+	if !ok {
+		return controlstore.Object{}, errNoContent
+	}
+	return controlstore.Object{Kind: controlstore.KindPinned, Data: []byte(data)}, nil
+}
+
 // revisionOf builds the Revision of a one-file Bundle.
 func revisionOf(t *testing.T, docs ...string) Content {
+	t.Helper()
+	return revisionWith(t, nil, docs...)
+}
+
+// revisionWith builds the Revision of a one-file Bundle and the files it
+// pins, by path.
+func revisionWith(t *testing.T, files map[string]string, docs ...string) Content {
 	t.Helper()
 	o, err := toolchain()
 	if err != nil {
@@ -91,8 +125,11 @@ func revisionOf(t *testing.T, docs ...string) Content {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := loader.Source{FS: fstest.MapFS{"ruralz.yaml": {Data: []byte(strings.Join(docs, "---\n"))}}, Path: "."}
-	res, err := p.Run(t.Context(), pipeline.Request{Source: src})
+	bundle := fstest.MapFS{"ruralz.yaml": {Data: []byte(strings.Join(docs, "---\n"))}}
+	for name, data := range files {
+		bundle[name] = &fstest.MapFile{Data: []byte(data)}
+	}
+	res, err := p.Run(t.Context(), pipeline.Request{Source: loader.Source{FS: bundle, Path: "."}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,8 +264,94 @@ func TestCompilingARevision(t *testing.T) {
 			}
 		})
 	}
-	if _, err := NewCompiler(pipeline.Options{}); err == nil {
+	if _, err := NewCompiler(pipeline.Options{}, contents{}); err == nil {
 		t.Error("NewCompiler takes a pipeline without its checks")
+	}
+}
+
+// cartDoc returns an Upstream whose descriptors pin pins.
+func cartDoc(pin string) string {
+	return `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: cart
+spec:
+  protocol: grpc
+  endpoints:
+    - address: cart.internal:9090
+  grpc:
+    descriptors: ` + pin + "\n"
+}
+
+// TestCompilingPinnedContent reproduces what a Node finds in the content a
+// Revision pins: a file it reads from the content store, and an image it
+// fetches as a Node does. Bytes that are not those of the pin and content
+// that breaks a rule of its field are findings; a content store or registry
+// that does not answer says nothing about the Revision, whichever code the
+// pipeline has for it. A comparison needs none of the content.
+func TestCompilingPinnedContent(t *testing.T) {
+	const good, bad = "\x0a\x01cart", "broken descriptors"
+	outOfReach := errors.New("dial tcp: connection refused")
+	pinFile := func(data string) Content {
+		return revisionWith(t, map[string]string{"pb/cart.pb": data}, edgeDoc, cartDoc(`{file: pb/cart.pb, digest: "`+controlstore.Sum([]byte(data)).String()+`"}`))
+	}
+	file, broken := pinFile(good), pinFile(bad)
+	image := revisionOf(t, edgeDoc, cartDoc(`{image: "registry.example/apis/cart:1@sha256:0c37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435"}`))
+	stored := func(at, data string) contents { return contents{controlstore.Sum([]byte(at)): data} }
+	for _, tt := range []struct {
+		name   string
+		store  contents
+		images hub.PinnedImages
+		rev    Content
+		want   []string
+		fails  error
+	}{
+		{name: "a file", store: stored(good, good), rev: file},
+		{name: "a file of other bytes", store: stored(good, "other bytes"), rev: file, want: []string{hub.CodePinnedDigest}},
+		{name: "a file past the size of a Revision", store: stored(good, strings.Repeat("x", 8<<10)), rev: file, want: []string{pipeline.CodeLimit}},
+		{name: "a file that breaks a rule", store: stored(bad, bad), rev: broken, want: []string{"RZ-CFG-064"}},
+		{name: "a file the store does not return", rev: file, fails: errNoContent},
+		{name: "an image, without a registry", rev: image},
+		{name: "an image as it is named", images: imageRegistry{data: good}, rev: image},
+		{name: "an image that breaks a rule", images: imageRegistry{data: bad}, rev: image, want: []string{"RZ-CFG-064"}},
+		{
+			name: "an image of another signer", images: imageRegistry{registryFake: registryFake{errcode.Errorf(hub.CodePinnedContent, "no signature passes")}},
+			rev: image, want: []string{hub.CodePinnedContent},
+		},
+		{
+			name: "an image of another digest", images: imageRegistry{registryFake: registryFake{errcode.Errorf(hub.CodePinnedDigest, "digest mismatch")}},
+			rev: image, want: []string{hub.CodePinnedDigest},
+		},
+		{name: "an image whose registry is down", images: imageRegistry{registryFake: registryFake{outOfReach}}, rev: image, fails: outOfReach},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o, err := toolchain()
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Limits.MaxSourceBytes = 8 << 10
+			o.Pinned = hub.PinnedHooks{hub.PinnedDescriptors: func(_ context.Context, data []byte) (any, []hub.PinnedFinding, error) {
+				if string(data) != good {
+					return nil, []hub.PinnedFinding{{Code: "RZ-CFG-064", Message: "the descriptors do not parse"}}, nil
+				}
+				return "parsed", nil, nil
+			}}
+			if tt.images != nil {
+				o.PluginArtifacts, o.PolicyArtifacts, o.PinnedImages, o.Plugins = pluginRegistry{}, policyRegistry{}, tt.images, noFindings{}
+			}
+			c, err := NewCompiler(o, tt.store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.Codes(t.Context(), tt.rev.Digest, tt.rev.Data)
+			if !errors.Is(err, tt.fails) || !slices.Equal(got, tt.want) {
+				t.Errorf("Codes = %v, %v, want %v, %v", got, err, tt.want, tt.fails)
+			}
+		})
+	}
+	got, err := compilerOf(t, nil, nil).Compare(t.Context(), file, broken)
+	if want := (Impact{Classes: schemaidx.ImpactRouting | schemaidx.ImpactSecurity}); err != nil || got != want {
+		t.Errorf("Compare = %+v, %v, want %+v without a read of the content", got, err, want)
 	}
 }
 

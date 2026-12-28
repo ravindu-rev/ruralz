@@ -1,0 +1,19 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package shop.orders.v1;
+
+message GetOrderRequest {
+  string id = 1;
+}
+
+message Order {
+  string id = 1;
+  int64 total_cents = 2;
+}
+
+service OrderService {
+  rpc GetOrder(GetOrderRequest) returns (Order);
+}

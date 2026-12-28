@@ -4,6 +4,8 @@
 package ai
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -328,6 +330,30 @@ func TestModelsOfARevision(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestModelsOfARevisionWithPins lists a Revision whose Bundle pins a file:
+// its content names the file by digest alone, which Ruralz Control held
+// against the file when it recorded the Revision.
+func TestModelsOfARevisionWithPins(t *testing.T) {
+	const document = "{ shop }"
+	hash := sha256.Sum256([]byte(document))
+	trusted := `{"` + hex.EncodeToString(hash[:]) + `":"` + document + `"}`
+	files := modelsBundle()
+	files["trusted.json"] = trusted
+	files[".ruralzignore"] = "trusted.json\n"
+	files["trusted.yaml"] = `apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: trusted}
+spec:
+  type: validation.graphql
+  config:
+    trustedDocuments: {file: trusted.json, digest: "` + revision.Sum([]byte(trusted)).String() + `"}
+`
+	rev := build(t, writeBundle(t, files))
+	c := revisions(t, rev, rev.Content)
+	run(t, nil, slices.Concat([]string{"ai", "models", "--revision", rev.Digest.String()}, c.Args())...).
+		want(t, "a Revision that pins a file", command.ExitOK, modelsTable, "")
 }
 
 // TestModelsRevisionRefusals exits 2 for a Revision Ruralz Control does not

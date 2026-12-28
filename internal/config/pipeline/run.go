@@ -12,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaview"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
@@ -69,6 +70,14 @@ type Result struct {
 	// (RZ-CFG-001), the diagnostics cap, the substitution output limit or
 	// an Environment that cannot be used.
 	Stopped bool
+	// Unanswered reports errors that are all of pinned content whose place,
+	// such as Ruralz Control's relay or a registry, did not answer: the run
+	// may pass when it is asked again.
+	Unanswered bool
+	// Looked are the pinned files that the run of a source Bundle looked
+	// for, in path order: a caller that loads again on a change watches them
+	// beside the Bundle's own files.
+	Looked []loader.Looked
 	// Validated is the pipeline's output when stages A to M found no error,
 	// warnings aside: the hub Bundle, every Route's effective Filter
 	// Chain, the Revision, every secretRef use and every CEL expression
@@ -131,6 +140,10 @@ type input struct {
 	canonical     []byte
 	canonicalText []byte
 	isCanonical   bool
+	// pinned is where the pinned files are, and used the bytes of the source
+	// limit that the files read before them, or the content, take up.
+	pinned pinned.Source
+	used   int64
 }
 
 // afterLoad turns the loader's result into a run's: the findings of
@@ -151,7 +164,11 @@ func (p *Pipeline) afterLoad(ctx context.Context, lres *loader.Result, shared di
 	keep.add(stageLoad, 0, ds)
 	in.resources, in.files, in.text = lres.Resources, lres.Files, lres.Text
 	in.loadFailed = loadFailures(lres.Diagnostics)
-	return res, p.finish(ctx, res, keep, in)
+	files := lres.Pinned()
+	in.pinned, in.used = files, lres.SourceBytes()
+	err := p.finish(ctx, res, keep, in)
+	res.Looked = files.Looked()
+	return res, err
 }
 
 // loadFailures returns the resources that failed stages A to E: those an
@@ -253,13 +270,26 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 	}
 	b := hub.NewBundle(ok)
 
-	// Stage H: references, cross-resource rules, secret destinations and
-	// the injected Policy checks.
+	// Stage H: the content of pinned files, references, cross-resource
+	// rules, secret destinations and the injected Policy checks.
+	pins, err := p.pinnedFiles(ctx, b, in)
+	if err != nil {
+		return err
+	}
+	keep.add(stageH, 0, pins.ds)
+	keep.unanswered += pins.unanswered
+	if pins.limited || keep.full() {
+		res.stop(keep)
+		return nil
+	}
+	if len(pins.values) > 0 {
+		b = b.WithPinned(pins.values)
+	}
 	vres, hds, err := p.validator.Run(ctx, b, in.files, p.workers)
 	if err != nil {
 		return err
 	}
-	keep.add(stageH, 0, failed.filter(hds, b, p.hub))
+	keep.add(stageH, 1, failed.filter(hds, b, p.hub))
 	if keep.full() {
 		res.stop(keep)
 		return nil
@@ -310,7 +340,7 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 		return nil
 	}
 	if keep.hasErrors() {
-		res.Diagnostics = keep.result()
+		res.end(keep)
 		return nil
 	}
 
@@ -319,40 +349,52 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 	if err != nil {
 		return fmt.Errorf("pipeline: stage L: %w", err)
 	}
-	if limit := p.limits.MaxSourceBytes; int64(len(rev.Content)) > limit {
-		// A Node accepts no larger Snapshot, and no larger content again
-		// from its Last-Known-Good.
+	if size, limit := int64(len(rev.Content))+pins.size(), p.limits.MaxSourceBytes; size > limit {
+		// A Node accepts no larger Snapshot, no larger content again from its
+		// Last-Known-Good, and no more pinned files beside either.
+		what := "the canonical encoding of the Bundle has "
+		if len(pins.files) > 0 {
+			what = "the canonical encoding of the Bundle and the files it pins have "
+		}
 		keep.add(stageL, 0, diag.List{{
 			Code: CodeLimit, Severity: diag.SeverityError,
-			Message: "the canonical encoding of the Bundle has " + strconv.Itoa(len(rev.Content)) + " bytes, which passes the limit of " + strconv.FormatInt(limit, 10) + " bytes",
+			Message: what + strconv.FormatInt(size, 10) + " bytes, which passes the limit of " + strconv.FormatInt(limit, 10) + " bytes",
 		}})
-		res.Diagnostics = keep.result()
+		res.end(keep)
 		return nil
 	}
 	if in.isCanonical {
 		if d, differs := recomputed(rev.Content, in.canonical, in.canonicalText, rs, in.files); differs {
 			keep.add(stageL, 0, diag.List{d})
-			res.Diagnostics = keep.result()
+			res.end(keep)
 			return nil
 		}
 	}
-	res.Validated = &hub.Validated{Bundle: b, Chains: chains, Revision: rev, Level: level, Secrets: vres.Secrets, CEL: uses, Engines: engines}
+	res.Validated = &hub.Validated{Bundle: b, Chains: chains, Revision: rev, Level: level, Secrets: vres.Secrets, CEL: uses, Engines: engines, PinnedFiles: pins.files}
 	res.Rendered = rendered
 	if in.online {
-		ds, err := p.Online(ctx, res.Validated)
+		ds, unanswered, err := p.online(ctx, res.Validated, in.files)
 		if err != nil {
 			return err
 		}
 		keep.add(stageOnline, 0, ds)
+		keep.unanswered += unanswered
 	}
-	res.Diagnostics = keep.result()
+	res.end(keep)
 	return nil
 }
 
-// stop ends a run at the diagnostics cap: the kept findings and their one
-// RZ-CFG-001, and no later stage.
+// end takes over the findings of a run.
+func (r *Result) end(keep *keeper) {
+	r.Diagnostics, r.Unanswered = keep.result(), keep.allUnanswered()
+}
+
+// stop ends a run before its last stage: at the diagnostics cap, with the
+// kept findings and their one RZ-CFG-001, or at a pinned file past the source
+// limit.
 func (r *Result) stop(keep *keeper) {
-	r.Diagnostics, r.Stopped = keep.result(), true
+	r.end(keep)
+	r.Stopped = true
 }
 
 // cloneResources returns deep copies of rs.

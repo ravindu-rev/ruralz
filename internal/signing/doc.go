@@ -12,8 +12,9 @@
 //
 // revision.Digest is the only digest type: an expected digest is always
 // the full sha256:<64 lowercase hex>, never the display form rev-<12 hex>.
-// Content that does not hash to its digest is RZ-CFG-027 for Revisions
-// and RZ-CFG-028 for Plugin artifacts (VerifyRevision, VerifyArtifact,
+// Content that does not hash to its digest is RZ-CFG-027 for Revisions and
+// the content they pin (PullRevision, PinnedImageOptions) and RZ-CFG-028 for
+// Plugin artifacts (VerifyRevision, VerifyArtifact,
 // ReadArtifact). The checks are always on and not configurable. Verifier
 // is the content check: DigestOnly, or the digest check followed by a
 // check of a signature over the content (WithSignature).

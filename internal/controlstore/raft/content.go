@@ -128,7 +128,9 @@ func (c *contentStore) missing(ds []controlstore.Digest) []controlstore.Digest {
 
 // put stores an object durably: a temporary file, synced, renamed into
 // place, and the directory synced. Storing a stored object checks that
-// its kind and format agree.
+// its kind and format agree, but for a pinned file, whose bytes may be those
+// of any other object: whichever is stored first serves both
+// (controlstore.Object.Is).
 func (c *contentStore) put(o controlstore.Object) error {
 	if err := o.Validate(); err != nil {
 		return err
@@ -137,7 +139,7 @@ func (c *contentStore) put(o controlstore.Object) error {
 	if c.has(d) {
 		h, err := c.header(d)
 		if err == nil {
-			if h.Kind != o.Kind || h.Format != o.Format {
+			if (h.Kind != o.Kind || h.Format != o.Format) && h.Kind != controlstore.KindPinned && o.Kind != controlstore.KindPinned {
 				return fmt.Errorf("%w: object %s is stored as %s %s, not %s %s", controlstore.ErrInvalid, d, h.Kind, h.Format, o.Kind, o.Format)
 			}
 			return nil

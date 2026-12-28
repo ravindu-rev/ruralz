@@ -15,9 +15,10 @@ import (
 // buildHelp is the paragraph of ruralz bundle build --help.
 const buildHelp = `Builds the Revision of one Environment and prints rev-<12 hex> and its full
 digest. The online stage runs unless --offline is set: it fetches each Plugin
-artifact and the policy artifact of each authz.opa and authz.cedar Policy by
-digest, verified under the plugins policy of --trust-policy-file, checks each
-Plugin as a Node activates it, rz_configure included, and compiles each policy.
+artifact, the policy artifact of each authz.opa and authz.cedar Policy and each
+image the Bundle pins by digest, verified under the plugins policy of
+--trust-policy-file, checks each Plugin as a Node activates it, rz_configure
+included, compiles each policy and checks the pinned content.
 --output-file receives the ruralz.canonical.v1 content, which hashes to the
 digest.`
 
@@ -47,7 +48,7 @@ type buildCommand struct {
 func (c *buildCommand) Flags(f *command.Flags) {
 	c.bundle.Bind(f, envflags.Options{})
 	c.registry.Bind(f)
-	f.Bool(&c.offline, "offline", "Skip the online stage: the Plugin and policy artifact checks")
+	f.Bool(&c.offline, "offline", "Skip the online stage: the Plugin, policy artifact and pinned image checks")
 	f.OutputFile(&c.outputFile, "Write the canonical content (ruralz.canonical.v1) to PATH")
 	f.Output(&c.output, outputText, outputText, outputJSON)
 }
@@ -71,11 +72,10 @@ func (c *buildCommand) Run(ctx context.Context, sio command.IO, args []string) e
 	}
 	opts := c.opts
 	if !c.offline {
-		f, err := opts.fetchers(ctx, &c.registry)
-		if err != nil {
+		var err error
+		if opts, err = opts.online(ctx, &c.registry); err != nil {
 			return err
 		}
-		opts.artifacts, opts.plugins = f.Policies, f.Plugins
 	}
 	inv, err := start(sio, opts)
 	if err != nil {

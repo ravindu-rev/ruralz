@@ -120,7 +120,9 @@ type build struct {
 }
 
 // newBuild starts the compile of in, whose Revision must hold its
-// Gateway.
+// Gateway. The snapshot gets a view of its own: the pinned images change its
+// Bundle, and the bytes of the pinned files stay with the Input, since a
+// snapshot needs only what the hooks made of them.
 func (c *Compiler) newBuild(in Input) (*build, error) {
 	var gwRes *hub.Resource
 	for _, r := range in.Validated.Bundle.Resources() {
@@ -133,8 +135,10 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 	if !ok || gw == nil {
 		return nil, fmt.Errorf("%w: the Revision holds no Gateway", ErrInput)
 	}
+	v := *in.Validated
+	v.PinnedFiles = nil
 	b := &build{
-		c: c, in: in, v: in.Validated, b: in.Validated.Bundle, gw: gw, gwRes: gwRes,
+		c: c, in: in, v: &v, b: v.Bundle, gw: gw, gwRes: gwRes,
 		loc: locator{files: in.Files}, opened: resources{log: c.log},
 		stateTimeout: statestore.DefaultTimeout,
 	}

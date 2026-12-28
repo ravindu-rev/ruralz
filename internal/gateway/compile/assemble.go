@@ -158,7 +158,7 @@ func (b *build) result() *Compiled {
 	return &Compiled{
 		Snapshot: s, Secrets: b.secrets, Upstreams: b.set, Warnings: b.warnings,
 		UpstreamConnections: b.upstreamConns, resolver: b.c.d.Secrets, opened: b.opened,
-		artifacts: append(slices.Clone(b.artifacts), pluginImages(b.v.Bundle)...), retainer: retainer,
+		artifacts: slices.Concat(b.artifacts, pluginImages(b.b), pinnedNames(b.b)), retainer: retainer,
 	}
 }
 

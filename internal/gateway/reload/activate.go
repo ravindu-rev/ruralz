@@ -188,7 +188,7 @@ func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 	}
 
 	// Step 4 of Activation: one atomic pointer store.
-	snap := cmp.Snapshot()
+	snap, pins := cmp.Snapshot(), l.pinsOf(c)
 	l.mu.Lock()
 	if l.stopped {
 		l.mu.Unlock()
@@ -215,7 +215,7 @@ func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 	}
 	published = true
 	prev := l.active
-	l.active, l.origin = c.res.Validated.Revision, c.origin
+	l.active, l.origin, l.pins = c.res.Validated.Revision, c.origin, pins
 	l.seqMark, l.seqWritten = c.seqMark, false
 	if c.seqMark != nil {
 		l.cfg.LKG.Hold(*c.seqMark)
@@ -450,14 +450,14 @@ func (l *Loader) lock() *nodedir.Lock {
 }
 
 // lkgOwedLocked reports whether lkg/ does not name the active Revision
-// yet: a failed write to retry, or a handover successor that took the
-// lock.
+// yet, or the artifact cache may lack what it pins: a failed write to retry,
+// or a handover successor that took the lock.
 func (l *Loader) lkgOwedLocked() bool {
 	if l.cfg.Control != nil {
 		return l.deliveryOwedLocked()
 	}
 	d := l.active.Digest
-	return !d.IsZero() && (l.lkgCandidate != d || l.lkgPointer != d || (l.seqMark != nil && !l.seqWritten))
+	return !d.IsZero() && (l.lkgCandidate != d || l.lkgPointer != d || (l.seqMark != nil && !l.seqWritten) || !l.pins.Empty())
 }
 
 // writeLKG writes what lkg/ owes the active Revision when the process
@@ -465,8 +465,10 @@ func (l *Loader) lkgOwedLocked() bool {
 // candidate and, in file mode, Last-Known-Good, so the candidate never
 // names a Revision above the mark on disk and a Node restarted after a
 // failed mark write cannot accept a sequence the candidate's Revision
-// outranks. A failed write retries after lkg.RetryDelay, a failed mark
-// leaving the candidate unwritten; the Store raises lkg_write_failed
+// outranks. What the Revision pins is in the artifact cache before a file
+// names it, so a restart needs no fetch (keepPinned). A failed write
+// retries after lkg.RetryDelay, a failed mark or a failed write of the
+// cache leaving the candidate unwritten; the Store raises lkg_write_failed
 // meanwhile. Without the lock nothing is written, and nothing is owed
 // until it is held.
 func (l *Loader) writeLKG(ctx context.Context) {
@@ -492,6 +494,9 @@ func (l *Loader) writeLKG(ctx context.Context) {
 		}
 	}
 	if err == nil {
+		err = l.keepPinned(ctx)
+	}
+	if err == nil {
 		err = l.cfg.LKG.Write(lock, rev, true)
 	}
 	l.wroteLKG(ctx, rev.Digest, err, func() {
@@ -502,7 +507,7 @@ func (l *Loader) writeLKG(ctx context.Context) {
 
 // wroteLKG records how a write of d under lkg/ ended: done runs under
 // Loader.mu after one that succeeded, and a failed one is due again after
-// lkg.RetryDelay.
+// lkg.RetryDelay. One that Stop abandoned is neither.
 func (l *Loader) wroteLKG(ctx context.Context, d revision.Digest, err error, done func()) {
 	now := l.clk.Now()
 	l.mu.Lock()
@@ -512,7 +517,7 @@ func (l *Loader) wroteLKG(ctx context.Context, d revision.Digest, err error, don
 		done()
 		l.lkgFailures, l.lkgDue = 0, time.Time{}
 		l.log.DebugContext(ctx, "Last-Known-Good written", catalog.KeyRevision, d.Short())
-	case errors.Is(err, lkg.ErrNotHolder), errors.Is(err, nodedir.ErrReleased):
+	case errors.Is(err, lkg.ErrNotHolder), errors.Is(err, nodedir.ErrReleased), errors.Is(err, errStopped):
 	default:
 		l.lkgFailures++
 		wait := lkg.RetryDelay(l.lkgFailures)

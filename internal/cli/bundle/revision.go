@@ -13,6 +13,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 )
@@ -65,7 +66,9 @@ func resolveRevision(ctx context.Context, api *restclient.Client, arg, environme
 // its canonical content into the pipeline. An Environment flag names the
 // Environment whose Revision it must be; without one, the Environment that
 // records the Revision, when that is one, becomes the side's. Content that
-// does not hash to the digest fails the side with RZ-CFG-027.
+// does not hash to the digest fails the side with RZ-CFG-027. The files the
+// Revision pins stay unread: Ruralz Control held them against their pins when
+// it recorded it.
 func (c *diffCommand) runRevisionSide(ctx context.Context, inv *invocation, s *side) error {
 	api, err := c.bundle.Client(c.opts.api(inv.sio))
 	if err != nil {
@@ -91,7 +94,7 @@ func (c *diffCommand) runRevisionSide(ctx context.Context, inv *invocation, s *s
 	if err != nil {
 		return s.failure(err)
 	}
-	res, err := inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: content, Digest: digest, Name: s.arg})
+	res, err := inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: content, Digest: digest, Name: s.arg, Pinned: pinned.Unread()})
 	if err != nil {
 		return err
 	}

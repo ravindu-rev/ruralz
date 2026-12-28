@@ -197,9 +197,12 @@ Ruralz Control deployment
   heartbeats per second = N_all / K-16 interval
   T_batch  ≈ n_batch / (replicas × K-15 Snapshots per second), when a Delta does not fit
   D_store  = E × (n_keep + n_ref) × (s_rev + s_diff + s_src) + d_audit × days kept
-             + L_raft + two Raft snapshots + s_relay
+             + L_raft + two Raft snapshots + s_relay + s_pin
   s_relay  = the Plugin artifacts and signature referrers retained Revisions reference,
-             each digest once: the Plugin pull relay cache under ${RURALZ_DATA_DIR}
+             each digest once, and s_pin: the Plugin pull relay cache under
+             ${RURALZ_DATA_DIR}
+  s_pin    = the files retained Revisions pin by digest, each digest once, in the
+             content store; Planned (M3: gRPC and GraphQL)
   s_git    = 256 MiB per tracked Git branch, twice that while one is fetched:
              ${RURALZ_DATA_DIR}/git, on every replica that led                         (target)
   days kept = audit.retentionDays, 365 by default (target); a segment past it is pruned
@@ -457,12 +460,13 @@ Ruralz Control is off the request path, so its size follows Node count, Revision
 | Control Store content, n_keep = 50 (target), n_ref = 3 | 159 Revisions × 17.6 MiB ≈ 2.7 GiB (target) [H] |
 | Audit, Raft log, two Raft snapshots | 3.6 + 1 + 0.2 GiB (target) [H] |
 | Plugin pull relay cache s_relay | The Plugin artifacts retained Revisions reference, each digest once; add it to D_store when Revisions carry Plugins (target) |
+| Pinned files s_pin, Planned (M3: gRPC and GraphQL) | The files retained Revisions [pin by digest](../architecture/02-configuration-model.md#content-pinned-by-digest), each digest once; it counts in D_store and again in s_relay when Revisions pin files (target) |
 | Tracked Git branches s_git | 0.5 GiB for one branch while it is fetched (target) |
 | Volume per replica | (D_store 7.5 GiB + s_git) / 0.7, so 20 GiB (target) [H] |
 | Audit at the 365-day default retention (target) | Bounded at the 3.6 GiB above; while backups fail, pruning stops and 10 MiB per day fills 70% of the volume after about 614 days (target) [H] |
 | Replica container | 2 vCPU, 4 GiB (target) [H]; the leader renders one Bundle for the Git source and two for requests at a time, and holds at most 192 MiB of pushed and edited files (target) |
 | Enrollment of a 90-Node step | 4.5 s (target) [H] |
-| `${RURALZ_DATA_DIR}` per Node | 2 × (s_rev + s_src) = 34 MiB, within 1 GiB (target) [H] |
+| `${RURALZ_DATA_DIR}` per Node | 2 × (s_rev + s_src) = 34 MiB, and the artifact cache, within 1 GiB (target) [H] |
 
 Every replica becomes a voter once it catches up after `ruralz control join` ([Control plane](../architecture/04-control-plane-and-gitops.md#certificates-and-replica-join)); a deployment serves at most 10,000 Nodes (target). In three zones, three voters keep zone-loss survivors at or below 4,000 streams, 80% of the shedding onset, up to 8,000 Nodes (hypothesis); five voters (target) keep 3,333 at 10,000 Nodes and quorum when the zone holding two fails, stricter than Scalability's ceil(N / 5,000) + 1, which leaves survivors at the onset. Each `ruralz control backup` of the Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) is about D_store; [HA and DR](04-high-availability-and-disaster-recovery.md) owns restores.
 

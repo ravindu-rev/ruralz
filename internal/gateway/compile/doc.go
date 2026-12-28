@@ -20,6 +20,18 @@
 // markers) present with a value other than their default, and the Policy
 // types the Policy type registry does not serve (CheckServed).
 //
+// # Pinned images and policy artifacts (step 1)
+//
+// Every image the Revision pins (docs/architecture/02-configuration-model.md
+// "Content pinned by digest"), whether or not a Route reaches it, is fetched
+// through the Node's artifact store and handed to the hook of its field
+// (pipeline.Pipeline.FetchPinned), whose value the snapshot's Bundle then
+// holds beside those of the pinned files, which the pipeline read. The
+// policy artifact of every attached authz.opa and authz.cedar Policy is
+// fetched the same way and compiled by the Policy type's Engine. A registry
+// or a relay that does not answer is transient (ErrTransient); every other
+// failure is a finding that reproduces.
+//
 // # Secrets and the State Store (step 9)
 //
 // Every secretRef use of the Revision (hub.Validated.Secrets) resolves

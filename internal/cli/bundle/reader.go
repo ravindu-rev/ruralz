@@ -10,6 +10,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/envflags"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 )
 
@@ -52,7 +53,8 @@ func (r *Reader) Dir(ctx context.Context, path string) (*pipeline.Result, error)
 // Ruralz Control that the flags name: one that the Environment of --env
 // recorded, or without the flag any. A Revision that cannot be read exits
 // 2, and content that does not hash to the digest is RZ-CFG-027 in the
-// result's diagnostics.
+// result's diagnostics. The files the Revision pins stay unread: Ruralz
+// Control held them against their pins when it recorded it.
 func (r *Reader) Revision(ctx context.Context, arg string) (*pipeline.Result, error) {
 	api, err := r.flags.Client(r.inv.opts.api(r.inv.sio))
 	if err != nil {
@@ -66,7 +68,7 @@ func (r *Reader) Revision(ctx context.Context, arg string) (*pipeline.Result, er
 	if err != nil {
 		return nil, err
 	}
-	return r.inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: content, Digest: digest, Name: arg})
+	return r.inv.p.FromCanonical(ctx, pipeline.CanonicalRequest{Content: content, Digest: digest, Name: arg, Pinned: pinned.Unread()})
 }
 
 // Diagnostics prints ds, errors and warnings alike, as text lines on

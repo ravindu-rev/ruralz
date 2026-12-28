@@ -49,6 +49,10 @@ type NodeOptions struct {
 	// ruralz bundle render, holding exactly one Gateway. Required without
 	// Source.
 	Bundle []byte
+	// Pinned are the files that Bundle pins, by the paths of their pins:
+	// they stand beside the test render, where a Node looks for those of a
+	// one-file Bundle. Node.WritePinned changes them.
+	Pinned map[string][]byte
 	// Source is the Node's RURALZ_CONFIG in place of a test render of
 	// Bundle: ruralz-control://HOST:PORT, the address of a replica or a
 	// balancer, or an oci:// reference. The harness rewrites nothing that
@@ -174,7 +178,7 @@ func (t *Topology) checkNodeOptions(n int, o NodeOptions) error {
 		return errors.New("topology: NodeOptions.Bundle is empty")
 	case o.Source == "" && (o.Host != nil || o.EnrollmentToken != "" || o.StateStore != "" || o.AdminPort != 0):
 		return errors.New("topology: NodeOptions.Host, EnrollmentToken, StateStore and AdminPort are for a Node with Source")
-	case o.Source != "" && (len(o.Bundle) > 0 || len(o.Secrets) > 0 || len(o.StateStoreURLs) > 0):
+	case o.Source != "" && (len(o.Bundle) > 0 || len(o.Pinned) > 0 || len(o.Secrets) > 0 || len(o.StateStoreURLs) > 0):
 		return errors.New("topology: a Node with NodeOptions.Source has no test render of a Bundle, whose secret references the harness could supply")
 	case o.Source != "" && (n != 1 || o.Host == nil):
 		return errors.New("topology: a Node with NodeOptions.Source is added by itself, on a Host of its own")
@@ -189,10 +193,10 @@ func (t *Topology) checkNodeOptions(n int, o NodeOptions) error {
 // prepare creates the Node's directory, credentials, State Store links
 // and first test render.
 func (n *Node) prepare(ctx context.Context) error {
-	if err := n.makeDirs("secrets"); err != nil {
+	if err := n.makeDirs("secrets", "config"); err != nil {
 		return err
 	}
-	n.configPath = filepath.Join(n.dir, "bundle.yaml")
+	n.configPath = filepath.Join(n.dir, "config", "bundle.yaml")
 	n.secretRoot = filepath.Join(n.dir, "secrets")
 	if err := n.writeAdmin(); err != nil {
 		return err
@@ -215,8 +219,33 @@ func (n *Node) prepare(ctx context.Context) error {
 		n.storeURLs[ref] = link.url
 		n.mu.Unlock()
 	}
+	if err := n.WritePinned(n.opts.Pinned); err != nil {
+		return err
+	}
 	_, err := n.Reload(ctx, n.opts.Bundle)
 	return err
+}
+
+// PinnedPath returns where the file that a Bundle pins at the path file
+// stands, beside the Node's test render.
+func (n *Node) PinnedPath(file string) string {
+	return filepath.Join(filepath.Dir(n.configPath), filepath.FromSlash(file))
+}
+
+// WritePinned writes files, by the paths of their pins, beside the Node's
+// test render, each by an atomic rename: before a Reload with a Bundle that
+// pins them, as ruralz dev run copies them before it swaps its render.
+func (n *Node) WritePinned(files map[string][]byte) error {
+	for file, data := range files {
+		path := n.PinnedPath(file)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return fmt.Errorf("topology: %s: %w", n.name, err)
+		}
+		if err := replaceFile(path, data); err != nil {
+			return fmt.Errorf("topology: %s: %w", n.name, err)
+		}
+	}
+	return nil
 }
 
 // prepareSource prepares a Node whose configuration comes from

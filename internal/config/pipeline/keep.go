@@ -45,8 +45,9 @@ type kept struct {
 type keeper struct {
 	max  int
 	list []kept
-	// seen counts every diagnostic offered and errs the errors among them.
-	seen, errs int
+	// seen counts every diagnostic offered, errs the errors among them and
+	// unanswered those of pinned content whose place did not answer.
+	seen, errs, unanswered int
 }
 
 // newKeeper returns a keeper for the cap maxDiagnostics. math.MaxInt, the
@@ -92,6 +93,10 @@ func (k *keeper) trim() {
 // cap stops the run (docs/architecture/02-configuration-model.md
 // "Validation and diff semantics").
 func (k *keeper) full() bool { return k.seen >= k.max }
+
+// allUnanswered reports errors that are all of pinned content whose place did
+// not answer.
+func (k *keeper) allUnanswered() bool { return k.errs > 0 && k.unanswered == k.errs }
 
 // hasErrors reports whether an error was offered or the cap was passed,
 // which the result reports as an RZ-CFG-001 error. A run with an error

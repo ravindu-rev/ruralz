@@ -17,7 +17,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
+	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	controlconfig "github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/crd"
 	"github.com/ravindu-rev/ruralz/internal/control/definition"
@@ -54,6 +56,7 @@ const (
 	noOverlay unreachable = "its Environments share the objects, so none has an overlay"
 	noText    unreachable = "an object holds values, not the text of a file"
 	noFile    unreachable = "an object is in no file"
+	noPinned  unreachable = "no file stands beside an object for it to pin"
 	noKind    unreachable = "the API server serves the kinds of a Bundle in one version"
 	noName    unreachable = "an object has a name, which no other of its kind has"
 )
@@ -130,6 +133,8 @@ func objectsOf(ctx context.Context, s *suite, in controlCase, r run) ([]string, 
 				return nil, noFile
 			case res.ID.Name == "" || seen[res.ID]:
 				return nil, noName
+			case pinsFile(d, res):
+				return nil, noPinned
 			}
 			seen[res.ID] = true
 			text, err := objectOf(d)
@@ -140,6 +145,22 @@ func objectsOf(ctx context.Context, s *suite, in controlCase, r run) ([]string, 
 		}
 	}
 	return out, nil
+}
+
+// pinsFile reports whether d, the document of res, pins a file of its Bundle
+// by digest (docs/architecture/02-configuration-model.md "Content pinned by
+// digest"). One whose path no Bundle can hold is refused as it is, wherever
+// it is written.
+func pinsFile(d profile.Document, res *tree.Resource) bool {
+	return slices.ContainsFunc(hub.PinnedFields(), func(f hub.PinnedField) bool {
+		kind, at := f.Site()
+		if res.ID.Kind != kind {
+			return false
+		}
+		pin, _ := d.Root.At(at)
+		file, ok := pin.Get("file")
+		return ok && pinned.PathReason(file.Text) == ""
+	})
 }
 
 // documentsOf parses a file that has no finding.
@@ -301,14 +322,23 @@ func outOfNamespace() map[string]unreachable {
 		"RZ-CFG-017-environment-in-bundle":  noKind,
 		"RZ-CFG-025-deprecated-api-version": noKind,
 		"RZ-CFG-025-deprecated-field":       noKind,
+		"RZ-CFG-027-pinned-file":            noPinned,
 		"RZ-CFG-030-overlay-api-version":    noOverlay,
+		"RZ-CFG-063-descriptors-directory":  noPinned,
+		"RZ-CFG-063-overlay-documents":      noOverlay,
+		"RZ-CFG-063-supergraph-missing":     noPinned,
 	}
 }
+
+// pinningEntries returns the golden entries whose Bundle pins files, which
+// the objects of a namespace cannot hold for any Environment.
+func pinningEntries() []string { return []string{corpus.GoldenDir + "/" + pinnedEntry} }
 
 // TestNamespaceReach holds which Bundles the path of a Kubernetes namespace
 // leaves out (agree), so that none is left out unseen: the negative fixtures
 // of outOfNamespace, and of the entries that render and the examples each
-// run for an Environment whose overlay the Bundle holds, no other.
+// run for an Environment whose overlay the Bundle holds and each run of
+// pinningEntries, no other.
 func TestNamespaceReach(t *testing.T) {
 	s := mustSuite(t)
 	// left returns why the namespace cannot hold the runs of r, by their
@@ -353,13 +383,18 @@ func TestNamespaceReach(t *testing.T) {
 		t.Errorf("the list names %s, which the corpus does not hold", name)
 	}
 
-	renders := func(t *testing.T, bundle, envFile string) {
+	renders := func(t *testing.T, bundle, envFile string, pins bool) {
 		t.Helper()
 		for _, r := range s.renders(t, envFile) {
-			_, err := os.Stat(filepath.Join(bundle, "overlays", r))
+			var want unreachable
+			if _, err := os.Stat(filepath.Join(bundle, "overlays", r)); err == nil {
+				want = noOverlay
+			} else if pins {
+				want = noPinned
+			}
 			got, _ := left(t, renderRun(bundle, envFile, r))
-			if why, out := got[strings.TrimPrefix(r, noEnv)]; out != (err == nil) || out && why != noOverlay {
-				t.Errorf("render %s is left out: %t, %v; its overlay is there: %t", r, out, why, err == nil)
+			if why := got[strings.TrimPrefix(r, noEnv)]; why != want {
+				t.Errorf("render %s is left out for %q, want %q", r, why, want)
 			}
 		}
 	}
@@ -368,14 +403,14 @@ func TestNamespaceReach(t *testing.T) {
 			t.Run(strings.ReplaceAll(e.Name, "/", " "), func(t *testing.T) {
 				dir, envFile := entryDir(s, e)
 				for _, b := range e.Bundles {
-					renders(t, filepath.Join(dir, b.Name), envFile)
+					renders(t, filepath.Join(dir, b.Name), envFile, slices.Contains(pinningEntries(), e.Name))
 				}
 			})
 		}
 	}
 	for _, x := range exampleBundles(t, s) {
 		t.Run(examplesDir+" "+x, func(t *testing.T) {
-			renders(t, s.path(examplesDir+"/"+x), s.path(examplesDir+"/"+controlDir+"/"+environmentsName))
+			renders(t, s.path(examplesDir+"/"+x), s.path(examplesDir+"/"+controlDir+"/"+environmentsName), false)
 		})
 	}
 }

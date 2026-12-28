@@ -27,6 +27,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
@@ -46,7 +48,8 @@ const buildTimeout = 10 * time.Minute
 var builtRuralzd binaries.Set
 
 // TestMain builds ruralzd once per test binary as the controllable-clock
-// build, and removes it when the tests end.
+// build that serves the milestone in progress, and removes it when the tests
+// end.
 func TestMain(m *testing.M) { os.Exit(runTests(m)) }
 
 func runTests(m *testing.M) int {
@@ -63,7 +66,7 @@ func runTests(m *testing.M) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 	defer cancel()
-	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Commands: []string{binaries.Ruralzd}})
+	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd}})
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "dev: %v\n", err)
 		return 2
@@ -408,6 +411,44 @@ func TestRunServesAndHotReloads(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(d.tmp); len(entries) != 0 {
 		t.Errorf("the private directory stays: %v", entries)
+	}
+}
+
+// TestRunPinnedFiles: ruralzd finds the files that the Bundle pins beside the
+// test render, at the start and after a change of one, and keeps in its
+// artifact cache what its Revision pins.
+func TestRunPinnedFiles(t *testing.T) {
+	builtRuralzd.NeedServed(t, milestone.Item{Milestone: 3, Track: milestone.GRPCGraphQL})
+	up := upstream(t)
+	dir := t.TempDir()
+	bundle := func(mark, content string) {
+		writeFile(t, dir, "pb/cart.pb", content)
+		writeFile(t, dir, "ruralz.yaml", devBundle(up, mark)+pinnedUpstream("pb/cart.pb", content))
+	}
+	bundle("one", "cart")
+	d := startDevRun(t, nil, dir, "--ephemeral-ports")
+	r := d.readyBlock()
+	client := &http.Client{Timeout: 10 * time.Second}
+	serves := func(mark, content string) {
+		t.Helper()
+		if code, got, _ := get(t, client, r.listeners["http"]+"/"); code != http.StatusOK || got != mark {
+			t.Errorf("GET = %d, x-dev %q, want %q", code, got, mark)
+		}
+		held, err := filepath.Glob(filepath.Join(d.tmp, "*", "data", "cache", "oci", "sha256", revision.Sum([]byte(content)).Hex()))
+		if err != nil || len(held) != 1 {
+			t.Errorf("the artifact cache holds %q, %v, want the file with %q", held, err, content)
+		}
+	}
+	serves("one", "cart")
+	before := d.inv.stdout.String()
+	bundle("two", "changed cart")
+	d.drive("the activation", func() bool { return strings.Contains(strings.TrimPrefix(d.inv.stdout.String(), before), "active rev-") })
+	serves("two", "changed cart")
+	client.CloseIdleConnections()
+	d.signal(os.Interrupt)
+	d.driveNode("the Drain", d.exited)
+	if code := d.inv.wait(t); code != command.ExitInterrupted {
+		t.Errorf("dev run = exit %d, want 130\n%s", code, d.inv.stderr)
 	}
 }
 

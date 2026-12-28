@@ -6,7 +6,6 @@ package pipeline
 import (
 	"errors"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -133,7 +132,7 @@ spec:
   protocol: grpc
   endpoints: [{address: "cart.internal:9090"}]
 `
-	pin := "  grpc: {descriptors: {file: cart.binpb, digest: \"sha256:" + strings.Repeat("a", 64) + "\"}}\n"
+	pin := "  grpc: {descriptors: " + filePin("cart.binpb", apiPB) + "}\n"
 	call := func(service, policies string) string {
 		return "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: " + service + "}}\n  upstreams: [{name: cart}]\n  policies: [" + policies + "]\n"
 	}
@@ -160,7 +159,7 @@ spec:
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			res := run(t, newPipeline(t, Options{GRPCMethods: tc.methods}), bundle(map[string]string{
-				"ruralz.yaml": gatewayDoc, "u.yaml": tc.upstream, "p.yaml": p, "r.yaml": tc.route,
+				"ruralz.yaml": gatewayDoc, "u.yaml": tc.upstream, "p.yaml": p, "r.yaml": tc.route, "cart.binpb": apiPB,
 			}), Request{})
 			got := withCode(res.Diagnostics, precedence.CodeProtocol)
 			if len(got) != tc.want || len(res.Diagnostics) != tc.want {

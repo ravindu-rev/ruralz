@@ -7,11 +7,12 @@
 // format replaces the standard one (config.json under DOCKER_CONFIG, else
 // under ~/.docker, through the credential helpers it names); the
 // --trust-policy-file flag, a file in the RURALZ_TRUST_POLICY_FILE form
-// that defaults to that setting; and the Plugin and policy artifact
-// fetches the online stage of ruralz bundle build, ruralz bundle push --oci
-// and ruralz bundle validate --online runs, verified under that file's
-// plugins policy, which trusts nothing without the file; its mode warn lets
-// an artifact whose signature does not pass through, as on a Node. It also
+// that defaults to that setting; and the fetches of Plugin artifacts,
+// policy artifacts and pinned images that the online stage of ruralz bundle
+// build, ruralz bundle push --oci and ruralz bundle validate --online runs,
+// verified under that file's plugins policy, which trusts nothing without
+// the file; its mode warn lets an artifact whose signature does not pass
+// through, as on a Node. It also
 // holds what ruralz plugin push and ruralz bundle push --oci share: the
 // --key and --signing-config flags (SigningFlags) and the signed upload
 // (Publisher).
@@ -78,6 +79,8 @@ type Fetchers struct {
 	Policies hub.PolicyArtifacts
 	// Plugins fetches Plugin artifacts.
 	Plugins hub.PluginArtifacts
+	// Pinned fetches the images that hold pinned content.
+	Pinned hub.PinnedImages
 }
 
 // Fetchers returns the online stage's artifact fetches over connections as
@@ -103,7 +106,7 @@ func (fl *Flags) Fetchers(ctx context.Context, env Env, base signing.RegistryOpt
 		}
 	}
 	f := &fetcher{verifier: v, opts: RegistryOptions(base, creds)}
-	return Fetchers{Policies: f, Plugins: pluginFetcher{f}}, nil
+	return Fetchers{Policies: f, Plugins: pluginFetcher{f}, Pinned: pinnedFetcher{f}}, nil
 }
 
 // RegistryOptions returns the options of the CLI's registry connections:
@@ -190,25 +193,35 @@ type fetcher struct {
 	opts     signing.RegistryOptions
 }
 
-var _ hub.PolicyArtifacts = (*fetcher)(nil)
-
-// Fetch returns the layers of the policy artifact ref names, pulled and
-// checked (signing.PullArtifact). A reference that is not pinned by
-// digest, and every deterministic failure of the pull, is RZ-CFG-054.
-func (f *fetcher) Fetch(ctx context.Context, ref string) ([]hub.PolicyLayer, error) {
+// pull fetches the artifact that ref names as o says, under the fetcher's
+// verifier (signing.PullArtifact). A reference that does not parse or is not
+// pinned by digest is o.Code, as every deterministic failure of the pull is
+// one of o's codes.
+func (f *fetcher) pull(ctx context.Context, ref string, o signing.ArtifactOptions) (*signing.PulledArtifact, error) {
 	r, err := signing.ParseReference(ref)
 	if err != nil {
-		return nil, errcode.Wrap(hub.CodeEngineArtifact, err)
+		return nil, errcode.Wrap(o.Code, err)
 	}
 	if r.Digest.IsZero() {
-		return nil, errcode.Wrap(hub.CodeEngineArtifact, fmt.Errorf("%s is not pinned by digest", ref))
+		return nil, errcode.Wrap(o.Code, fmt.Errorf("%s is not pinned by digest", ref))
 	}
 	repo, err := signing.NewRepository(r, f.opts)
 	if err != nil {
-		return nil, errcode.Wrap(hub.CodeEngineArtifact, err)
+		return nil, errcode.Wrap(o.Code, err)
 	}
-	pulled, err := signing.PullArtifact(ctx, repo, signing.Descriptor{MediaType: signing.MediaTypeImageManifest, Digest: r.Digest},
-		signing.ArtifactOptions{ArtifactLayout: signing.ArtifactLayout{ArtifactType: hub.ArtifactTypePolicy}, Code: hub.CodeEngineArtifact, Verifier: f.verifier})
+	o.Verifier = f.verifier
+	return signing.PullArtifact(ctx, repo, signing.Descriptor{MediaType: signing.MediaTypeImageManifest, Digest: r.Digest}, o)
+}
+
+var _ hub.PolicyArtifacts = (*fetcher)(nil)
+
+// Fetch returns the layers of the policy artifact ref names. A reference
+// that is not pinned by digest, and every deterministic failure of the pull,
+// is RZ-CFG-054.
+func (f *fetcher) Fetch(ctx context.Context, ref string) ([]hub.PolicyLayer, error) {
+	pulled, err := f.pull(ctx, ref, signing.ArtifactOptions{
+		ArtifactLayout: signing.ArtifactLayout{ArtifactType: hub.ArtifactTypePolicy}, Code: hub.CodeEngineArtifact,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -224,32 +237,36 @@ type pluginFetcher struct{ f *fetcher }
 
 var _ hub.PluginArtifacts = pluginFetcher{}
 
-// Fetch returns the guest binary of the Plugin artifact image names,
-// pulled and checked (signing.PullArtifact) as a Node pulls it: an image
-// not pinned by digest, a layout of another kind or content of another
-// digest is RZ-CFG-028, a signature that does not pass RZ-CFG-033, and a
-// binary past hub.MaxPluginBytes RZ-CFG-048, refused before it is fetched.
+// Fetch returns the guest binary of the Plugin artifact image names, as a
+// Node pulls it: an image not pinned by digest, a layout of another kind or
+// content of another digest is RZ-CFG-028, a signature that does not pass
+// RZ-CFG-033, and a binary past hub.MaxPluginBytes RZ-CFG-048, refused before
+// it is fetched.
 func (p pluginFetcher) Fetch(ctx context.Context, image string) ([]byte, error) {
-	r, err := signing.ParseReference(image)
+	pulled, err := p.f.pull(ctx, image, signing.ArtifactOptions{
+		ArtifactLayout: signing.ArtifactLayout{
+			ArtifactType: hub.ArtifactTypePlugin, ConfigMediaType: hub.MediaTypePluginConfig,
+			LayerMediaType: hub.MediaTypeWasm, Layers: 1,
+		},
+		Code: hub.CodePluginArtifact, SignatureCode: hub.CodePluginSignature, SizeCode: hub.CodePluginStructure,
+		MaxBytes: hub.MaxPluginBytes,
+	})
 	if err != nil {
-		return nil, errcode.Wrap(hub.CodePluginArtifact, err)
+		return nil, err
 	}
-	if r.Digest.IsZero() {
-		return nil, errcode.Wrap(hub.CodePluginArtifact, fmt.Errorf("%s is not pinned by digest", image))
-	}
-	repo, err := signing.NewRepository(r, p.f.opts)
-	if err != nil {
-		return nil, errcode.Wrap(hub.CodePluginArtifact, err)
-	}
-	pulled, err := signing.PullArtifact(ctx, repo, signing.Descriptor{MediaType: signing.MediaTypeImageManifest, Digest: r.Digest},
-		signing.ArtifactOptions{
-			ArtifactLayout: signing.ArtifactLayout{
-				ArtifactType: hub.ArtifactTypePlugin, ConfigMediaType: hub.MediaTypePluginConfig,
-				LayerMediaType: hub.MediaTypeWasm, Layers: 1,
-			},
-			Code: hub.CodePluginArtifact, SignatureCode: hub.CodePluginSignature, SizeCode: hub.CodePluginStructure,
-			Verifier: p.f.verifier, MaxBytes: hub.MaxPluginBytes,
-		})
+	return pulled.Layers[0].Data, nil
+}
+
+// pinnedFetcher pulls pinned images by digest through a fetcher.
+type pinnedFetcher struct{ f *fetcher }
+
+var _ hub.PinnedImages = pinnedFetcher{}
+
+// Fetch returns the content of the image that a Bundle pins, as a Node pulls
+// it: an image not pinned by digest, another layout and a signature that does
+// not pass are RZ-CFG-063, and bytes of another digest RZ-CFG-027.
+func (p pinnedFetcher) Fetch(ctx context.Context, image string) ([]byte, error) {
+	pulled, err := p.f.pull(ctx, image, signing.PinnedImageOptions(nil))
 	if err != nil {
 		return nil, err
 	}

@@ -350,10 +350,10 @@ Nouns are fixed: `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control`, 
 
 | Command | Purpose | Planned |
 |---|---|---|
-| `ruralz bundle validate` | Offline validation with source-mapped diagnostics (`--output json`); `--online` adds the Plugin and policy artifact checks | |
+| `ruralz bundle validate` | Offline validation with source-mapped diagnostics (`--output json`); `--online` adds the Plugin and policy artifact checks and, Planned (M3: gRPC and GraphQL), those of pinned images | |
 | `ruralz bundle render` | Render for one Environment (`--env`, `--environments`); `--effective --route` prints resolved Filter Chains; `--api-version` converts | |
 | `ruralz bundle diff` | Compare two rendered states (Bundle, Revision or a Node's `/config/dump`); exit 0, 1 or 2 | |
-| `ruralz bundle build` | Produce a Revision; runs the online stage, the Plugin and policy artifact checks, unless `--offline` | |
+| `ruralz bundle build` | Produce a Revision; runs the online stage, the checks of `--online`, unless `--offline` | |
 | `ruralz bundle push` | Send a source Bundle and expected digest to Ruralz Control, or publish and sign a rendered Revision in an OCI registry, after the online stage unless `--offline` | |
 | `ruralz bundle import openapi` | Generate Routes and Upstreams from an OpenAPI 3.x document | |
 | `ruralz bundle export openapi` | Emit an OpenAPI 3.x document for a rendered Bundle's HTTP Routes | |

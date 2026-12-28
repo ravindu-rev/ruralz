@@ -285,6 +285,7 @@ func (n *node) start(t *testing.T) {
 		Hosts:     []string{n.host},
 		RootCAs:   n.s.nodeCAs,
 		Embedded:  true,
+		Serving:   n.s.serving,
 	}
 	go func() { exit <- gateway.RunWith(ctx, nil, n.log, n.log, o) }()
 	n.cancel, n.exit = cancel, exit

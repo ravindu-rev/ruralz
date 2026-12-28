@@ -20,7 +20,8 @@ import (
 const tokenBytes = 32
 
 // stagedConfig is the file a test render is written to before it is
-// checked and renamed over ConfigFile; ruralzd watches only ConfigFile.
+// checked and written over ConfigFile. It lies outside ConfigDir, where a
+// pinned file may have any name but ConfigFile.
 const stagedConfig = ".bundle.yaml.next"
 
 // Workspace is the private directory of one launch: mode 0700, its path
@@ -32,9 +33,9 @@ type Workspace struct {
 
 // NewWorkspace creates the private directory of one launch in the
 // system's temporary directory, its name starting with prefix, with the
-// data directory and the operator token file, a fresh token drawn from rnd
-// (nil is crypto/rand.Reader). A failure removes what it created and
-// exits 2.
+// test render's directory, the data directory and the operator token file, a
+// fresh token drawn from rnd (nil is crypto/rand.Reader). A failure removes
+// what it created and exits 2.
 func NewWorkspace(prefix string, rnd io.Reader) (w *Workspace, err error) {
 	if rnd == nil {
 		rnd = rand.Reader
@@ -52,6 +53,9 @@ func NewWorkspace(prefix string, rnd io.Reader) (w *Workspace, err error) {
 		return nil, noResult("resolve the private directory", err)
 	}
 	w = &Workspace{root: dir}
+	if err := os.Mkdir(w.configDir(), 0o700); err != nil {
+		return nil, noResult("create the test render's directory", err)
+	}
 	if err := os.Mkdir(w.DataDir(), 0o700); err != nil {
 		return nil, noResult("create the data directory", err)
 	}
@@ -69,8 +73,12 @@ func NewWorkspace(prefix string, rnd io.Reader) (w *Workspace, err error) {
 // Root returns the private directory.
 func (w *Workspace) Root() string { return w.root }
 
+// configDir returns the directory of the test render and of the files it
+// pins.
+func (w *Workspace) configDir() string { return filepath.Join(w.root, ConfigDir) }
+
 // Config returns the test render's path, RURALZ_CONFIG.
-func (w *Workspace) Config() string { return filepath.Join(w.root, ConfigFile) }
+func (w *Workspace) Config() string { return filepath.Join(w.configDir(), ConfigFile) }
 
 // DataDir returns RURALZ_DATA_DIR.
 func (w *Workspace) DataDir() string { return filepath.Join(w.root, DataDir) }

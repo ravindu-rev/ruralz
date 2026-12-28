@@ -28,6 +28,10 @@ import (
 // any number of Environments, concurrently too. A Bundle is immutable.
 type Bundle struct {
 	l *Loader
+	// src is where the Bundle came from, whose pinned files a render reads
+	// again, and used the bytes of the files read, of the source limit.
+	src  Source
+	used int64
 	// oneFile reports a one-file Bundle; root is the path of its root
 	// file: ruralz.yaml, or the one file as given.
 	oneFile bool
@@ -145,7 +149,7 @@ func (l *Loader) Parse(ctx context.Context, src Source) (*Bundle, error) {
 	}
 	defer o.close()
 	b := &Bundle{
-		l: l, files: &tree.FileTable{}, keep: newKeeper(l.limits.MaxDiagnostics),
+		l: l, src: src, files: &tree.FileTable{}, keep: newKeeper(l.limits.MaxDiagnostics),
 		baseIDs: map[tree.ID]bool{}, lost: map[tree.ID]bool{}, overlays: map[string]*overlaySet{},
 	}
 	if o.root == nil {
@@ -200,6 +204,7 @@ func (b *Bundle) readOne(o *opened) error {
 		return nil
 	}
 	s.data = data
+	b.used = int64(len(data))
 	b.sources = append(b.sources, s)
 	return nil
 }
@@ -219,7 +224,7 @@ func lfsFinding(path string) diag.Diagnostic {
 	return diag.Diagnostic{
 		Code: CodeLimit, Severity: diag.SeverityError, Location: diag.Location{File: path},
 		Message: "Git LFS pointer, not the file's content: a Bundle holds the content itself",
-		Hint:    "fetch the content with git lfs pull, or commit the file without LFS",
+		Hint:    lfsHint,
 	}
 }
 
@@ -283,7 +288,7 @@ func (b *Bundle) readDir(ctx context.Context, root fs.FS) error {
 		return nil
 	}
 
-	used := w.used
+	b.used = w.used
 	slices.SortFunc(w.files, func(a, c candidate) int { return strings.Compare(a.path, c.path) })
 	for i, c := range w.files {
 		if i%readDirBatch == 0 {
@@ -291,7 +296,7 @@ func (b *Bundle) readDir(ctx context.Context, root fs.FS) error {
 				return err
 			}
 		}
-		left := limits.MaxSourceBytes - used
+		left := limits.MaxSourceBytes - b.used
 		data, over, err := readFile(root, c.path, left)
 		switch {
 		case errors.Is(err, errNotRegular):
@@ -303,7 +308,7 @@ func (b *Bundle) readDir(ctx context.Context, root fs.FS) error {
 			b.stop(stepDiscover, sizeLimit(c.path, data, left, limits.MaxSourceBytes))
 			return nil
 		}
-		used += int64(len(data))
+		b.used += int64(len(data))
 		s := &source{path: c.path, overlay: c.overlay, format: formatOf(c.path)}
 		role := tree.RoleBase
 		if c.overlay != "" {

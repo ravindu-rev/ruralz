@@ -17,7 +17,7 @@ func populated(t *testing.T) *fixture {
 	f := newFixtureOf(t, Version{Major: 0, Minor: 3})
 	f.openEpoch(50)
 	d := f.record("rev-a")
-	f.mustAccept(RecordRevision{Revision: RevisionRecord{Environment: "staging", Digest: digest("rev-s"), Source: digest("src"), Diff: digest("diff"), Meta: []byte(`{"commit":"abc"}`)}})
+	f.mustAccept(RecordRevision{Revision: RevisionRecord{Environment: "staging", Digest: digest("rev-s"), Source: digest("src"), Diff: digest("diff"), Pinned: []Digest{digest("api.pb")}, Meta: []byte(`{"commit":"abc"}`)}})
 	f.mustAccept(Assign{Assignment: assignment("prod-eu", "prod", d, 50, 1, "sig")})
 	f.mustAccept(Promote{Promotion: Promotion{Cluster: "prod-eu", PromotedDigest: d, Fence: Fence{Epoch: 50, Seq: 1}, Signed: []byte("psig")}})
 	f.mustAccept(Put{Bucket: "users", Key: "alice", Value: []byte("a"), Refs: []Digest{digest("plan")}})
@@ -64,7 +64,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	}
 	var refs []Digest
 	m.View(func(v View) { refs = v.References() })
-	if want := []Digest{digest("rev-a"), digest("rev-s"), digest("src"), digest("diff"), digest("plan"), digest("seg")}; !sameDigests(refs, want) {
+	if want := []Digest{digest("rev-a"), digest("rev-s"), digest("src"), digest("diff"), digest("api.pb"), digest("plan"), digest("seg")}; !sameDigests(refs, want) {
 		t.Errorf("References = %v, want %v", refs, want)
 	}
 }

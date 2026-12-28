@@ -28,10 +28,11 @@
 // digest of the unmodified render; Config.Digest computes both, since the
 // harness runs no configuration pipeline of its own. Each Node owns a
 // private directory of mode 0700 holding the test render RURALZ_CONFIG
-// names, RURALZ_DATA_DIR, RURALZ_SECRET_ROOT, the admin operator and
-// metrics token files, the admin TLS directory, the optional State Store
-// MAC key file and its process logs. A Node process inherits nothing
-// implicitly: its environment is those settings, RURALZ_BIND_LOOPBACK=true,
+// names, with the files that it pins beside it (NodeOptions.Pinned,
+// Node.WritePinned), RURALZ_DATA_DIR, RURALZ_SECRET_ROOT, the admin
+// operator and metrics token files, the admin TLS directory, the optional
+// State Store MAC key file and its process logs. A Node process inherits
+// nothing implicitly: its environment is those settings, RURALZ_BIND_LOOPBACK=true,
 // RURALZ_FETCH_ALLOW=127.0.0.0/8,::1 for the loopback mocks, SSL_CERT_FILE
 // naming a bundle of the harness's CAs, GOMAXPROCS, then Config.Env and
 // NodeOptions.Env.

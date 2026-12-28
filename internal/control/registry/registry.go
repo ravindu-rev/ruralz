@@ -230,6 +230,10 @@ func (c *Client) Policies() hub.PolicyArtifacts { return policies{c} }
 // under the Plugin trust policy.
 func (c *Client) Plugins() hub.PluginArtifacts { return plugins{c} }
 
+// Pinned returns the online stage's fetches of pinned images, verified under
+// the Plugin trust policy.
+func (c *Client) Pinned() hub.PinnedImages { return pinnedImages{c} }
+
 // policies fetches policy artifacts through a Client.
 type policies struct{ c *Client }
 
@@ -267,6 +271,20 @@ func (p plugins) Fetch(ctx context.Context, image string) ([]byte, error) {
 		Code: hub.CodePluginArtifact, SignatureCode: hub.CodePluginSignature, SizeCode: hub.CodePluginStructure,
 		MaxBytes: hub.MaxPluginBytes,
 	})
+	if err != nil {
+		return nil, err
+	}
+	return pulled.Layers[0].Data, nil
+}
+
+// pinnedImages fetches pinned images through a Client.
+type pinnedImages struct{ c *Client }
+
+// Fetch returns the content of the image that a Bundle pins, as a Node pulls
+// it: a registry outside registries[], another layout and a signature that
+// does not pass are RZ-CFG-063, and bytes of another digest RZ-CFG-027.
+func (p pinnedImages) Fetch(ctx context.Context, image string) ([]byte, error) {
+	pulled, err := p.c.pull(ctx, image, signing.PinnedImageOptions(nil))
 	if err != nil {
 		return nil, err
 	}

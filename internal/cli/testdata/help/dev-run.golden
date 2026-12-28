@@ -6,11 +6,11 @@ Renders DIR for --env, or from the process environment, into a private
 directory and runs a local ruralzd on that test render, bound to loopback,
 with a generated operator token. Once ruralzd is ready the command prints
 its Revision, admin URL, listeners and a ruralz dev tap command line, then
-polls DIR, the --environments and --secret-overrides files and the files
-these name, and swaps in a new test render once a change has settled;
-ruralzd Hot Reloads it. An Environment of Ruralz Control is read once, at
-the start. Ctrl-C stops ruralzd through a Drain, and a second Ctrl-C ends
-the Drain at once.
+polls DIR, the files it pins, the --environments and --secret-overrides
+files and the files these name, and swaps in a new test render once a
+change has settled; ruralzd Hot Reloads it. An Environment of Ruralz Control
+is read once, at the start. Ctrl-C stops ruralzd through a Drain, and a
+second Ctrl-C ends the Drain at once.
 
 Arguments:
   DIR  Bundle directory or one-file Bundle (default .)

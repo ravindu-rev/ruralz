@@ -68,6 +68,14 @@ type Options struct {
 	// without both the stage fails every Plugin with RZ-CFG-028.
 	PluginArtifacts hub.PluginArtifacts
 	Plugins         hub.PluginChecker
+	// Pinned are the hooks that read the content a Bundle pins by digest:
+	// each binary passes internal/filter/builtin/checks.Pinned(), so
+	// internal/config imports no parser. The content of a field without a
+	// hook is read and verified, no more.
+	Pinned hub.PinnedHooks
+	// PinnedImages fetches pinned images for the online stage; nil fails
+	// each there with RZ-CFG-063.
+	PinnedImages hub.PinnedImages
 	// CEL is the CEL compiler (internal/cel in every binary): stage I asks
 	// it which authz.cel rules read the request body and which transforms
 	// read the body they act on, and stage J compiles every expression with
@@ -120,17 +128,20 @@ type Pipeline struct {
 	artifacts  hub.PolicyArtifacts
 	pluginArts hub.PluginArtifacts
 	plugins    hub.PluginChecker
-	body       phaseOracle
-	loader     *loader.Loader
-	defaults   *defaults.Stage
-	validator  *validate.Validator
-	resolver   *precedence.Resolver
-	encoder    *canonical.Encoder
-	decoder    *canonical.Decoder
-	limits     loader.Limits
-	workers    int
-	now        func() time.Time
-	yieldAfter time.Duration
+	// pinnedHooks and pinnedImages are Options.Pinned and PinnedImages.
+	pinnedHooks  hub.PinnedHooks
+	pinnedImages hub.PinnedImages
+	body         phaseOracle
+	loader       *loader.Loader
+	defaults     *defaults.Stage
+	validator    *validate.Validator
+	resolver     *precedence.Resolver
+	encoder      *canonical.Encoder
+	decoder      *canonical.Decoder
+	limits       loader.Limits
+	workers      int
+	now          func() time.Time
+	yieldAfter   time.Duration
 }
 
 // New returns a Pipeline. It compiles the embedded schemas when o leaves
@@ -155,6 +166,7 @@ func New(o Options) (*Pipeline, error) {
 	p := &Pipeline{
 		schemas: o.Schemas, views: o.Views, reg: o.Registry, conv: o.Converters, cel: o.CEL,
 		engines: o.Engines, artifacts: o.PolicyArtifacts, pluginArts: o.PluginArtifacts, plugins: o.Plugins,
+		pinnedHooks: o.Pinned, pinnedImages: o.PinnedImages,
 		body:    phaseOracle{cel: o.CEL, engines: o.Engines},
 		workers: o.Workers, now: o.Now, yieldAfter: cmp.Or(o.YieldAfter, loader.DefaultYieldAfter),
 	}

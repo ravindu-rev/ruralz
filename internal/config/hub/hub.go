@@ -100,6 +100,8 @@ func Object[T any](r *Resource) (*T, bool) {
 type Bundle struct {
 	resources []*Resource
 	byID      map[ID]*Resource
+	// pinned holds the values of pinned content at hand (WithPinned).
+	pinned map[PinnedKey]any
 }
 
 // NewBundle sorts rs and indexes them; a duplicate identity keeps the first.
@@ -411,4 +413,8 @@ type Validated struct {
 	// policies at stage J, and from its policy artifact at the online
 	// stage. A Node compiles a bundle's engine at activation instead.
 	Engines map[string]*CompiledEngine
+	// PinnedFiles holds the content of every file the Bundle pins, once per
+	// digest and in order of the digests: what travels beside the Revision.
+	// A run that reads no pinned content (pinned.Unread) leaves it empty.
+	PinnedFiles []PinnedFile
 }

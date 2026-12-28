@@ -38,8 +38,10 @@ import (
 // must lie outside the source Bundle; the files are written into a hidden
 // directory beside DIR and renamed into place (render.WriteTree), so DIR
 // holds all of them or none. A one-file Bundle is written to DIR under its
-// own file name. The command exits 1 unless every Environment's Revisions
-// are equal, which is exactly when every diff is empty.
+// own file name. A file that the Bundle pins is no configuration file: DIR
+// does not get it, and both trees are built with those of the source Bundle.
+// The command exits 1 unless every Environment's Revisions are equal, which is
+// exactly when every diff is empty.
 func (c *renderCommand) convert(ctx context.Context, inv *invocation, arg string) error {
 	conv := inv.p.Converters()
 	if d, bad := conv.CheckServed(c.apiVersion); bad {
@@ -86,12 +88,12 @@ func (c *renderCommand) convert(ctx context.Context, inv *invocation, arg string
 	if err := render.WriteTree(c.outputDir, out, render.TreeOptions{SourceRoot: root}); err != nil {
 		return command.NoResultf("--output-dir %s: %s", c.outputDir, strings.TrimPrefix(err.Error(), "render: "))
 	}
-	converted := loader.Source{Path: c.outputDir}
+	converted := loader.Source{Path: c.outputDir, Pinned: loader.NewPinnedFiles(src)}
 	if oneFile {
 		if len(out) != 1 {
 			return command.NoResultf("convert %s: a one-file Bundle converted to %d files", arg, len(out))
 		}
-		converted = loader.Source{Path: filepath.Join(c.outputDir, filepath.FromSlash(out[0].Path))}
+		converted.Path = filepath.Join(c.outputDir, filepath.FromSlash(out[0].Path))
 	}
 	return c.checkConversion(ctx, inv, order, src, converted, arg)
 }

@@ -33,7 +33,7 @@ func TestEnviron(t *testing.T) {
 		"RURALZ_CONFIG=/twice",
 	}
 	set := []string{
-		"RURALZ_CONFIG=/private/bundle.yaml",
+		"RURALZ_CONFIG=/private/config/bundle.yaml",
 		"RURALZ_DATA_DIR=/private/data",
 		"RURALZ_ADMIN_TOKEN_FILE=/private/admin-token",
 		"RURALZ_BIND_LOOPBACK=true",

@@ -20,6 +20,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/control"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/gitserver"
@@ -60,6 +61,9 @@ type site struct {
 	// listeners is a listener of the Bundle's Gateway beside the first.
 	nodeEnv   map[string]string
 	listeners string
+	// serving is what every Node serves of the roadmap; nil is what this
+	// build serves.
+	serving *milestone.Serving
 	// deployments are those of Ruralz Control that were set up here, and
 	// nodes the Nodes.
 	deployments []*deployment

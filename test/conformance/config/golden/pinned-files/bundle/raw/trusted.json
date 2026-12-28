@@ -1,0 +1,4 @@
+{
+  "3f675bafcc3aae00ecfd55941b45609f9674a0f8710e15926faff695c3b2f22c": "query GetProduct($id: ID!) { product(id: $id) { name } }",
+  "cf7bba50a95eed51fd7be193bfd1a08dca98cc0aa7d46d3a2f5174856c384d14": "query GetReviews($id: ID!) { product(id: $id) { name reviews { score text } } }"
+}

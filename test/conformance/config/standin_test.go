@@ -112,7 +112,7 @@ func newStandIns() (*standIns, error) {
 // CEL compiler c and workers.
 func (si *standIns) options(c *cel.Compiler, workers int) pipeline.Options {
 	return pipeline.Options{
-		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: workers,
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: c, Workers: workers,
 		Schemas: si.schemas, Views: si.views, Converters: si.conv,
 	}
 }

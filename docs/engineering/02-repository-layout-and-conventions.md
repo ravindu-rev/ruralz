@@ -204,7 +204,7 @@ L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,co
       filter/validation/jsonschema    filter/header    filter/transform{,/dotpath,/request,/response}
       filter/{ratelimit,quota,cache}    filter/cache/{revalidate,coalesce}    filter/ai/mcp/check
       control/{config,keys,backup,pki,join,access,fleet,registry,relay,signer,satoken}
-L2    config/{schemaidx,registry,profile}    identity    filter/auth    filter/auth/upstreamcred
+L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    filter/auth/upstreamcred
       filter/auth/{jwt,upstreamsigv4}/check    filter/authz/{geoip,opa,cedar}/check
       filter/ai/{tokenbudget,semanticcache,guardrail}/check
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema

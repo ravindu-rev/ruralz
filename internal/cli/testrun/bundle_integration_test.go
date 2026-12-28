@@ -20,6 +20,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 )
 
@@ -35,7 +37,8 @@ const step = 100 * time.Millisecond
 var builtRuralzd binaries.Set
 
 // TestMain builds ruralzd once per test binary as the controllable-clock
-// build, and removes it when the tests end.
+// build that serves the milestone in progress, and removes it when the tests
+// end.
 func TestMain(m *testing.M) { os.Exit(runTests(m)) }
 
 func runTests(m *testing.M) int {
@@ -52,7 +55,7 @@ func runTests(m *testing.M) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 	defer cancel()
-	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Commands: []string{binaries.Ruralzd}})
+	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd}})
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "testrun: %v\n", err)
 		return 2
@@ -116,13 +119,14 @@ cases:
     expect: {status: 200}
 `
 
-// runBundle runs ruralz test run --bundle on bundleYAML and bundleCases
-// with the built ruralzd until the command ends. Both clocks stand still
-// until the child serves, then walk with real time until its Drain starts,
-// so the command's ready timeout leaves the child the time it gives it in
-// production; then the child's clock alone runs through the Drain, so the
-// command's exit bound does not end a child still shutting down.
-func runBundle(t *testing.T, args ...string) (int, string, string) {
+// runBundle runs ruralz test run --bundle on a directory of bundleYAML and
+// files, and on bundleCases, with the built ruralzd until the command ends.
+// Both clocks stand still until the child serves, then walk with real time
+// until its Drain starts, so the command's ready timeout leaves the child the
+// time it gives it in production; then the child's clock alone runs through
+// the Drain, so the command's exit bound does not end a child still shutting
+// down.
+func runBundle(t *testing.T, files map[string]string, args ...string) (int, string, string) {
 	t.Helper()
 	if !builtRuralzd.TestClock {
 		t.Skip("the ruralzd under test is not the controllable-clock build")
@@ -130,11 +134,9 @@ func runBundle(t *testing.T, args ...string) (int, string, string) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	dir := filepath.Join(tmp, "bundle")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "ruralz.yaml"), []byte(bundleYAML), 0o600); err != nil {
-		t.Fatal(err)
+	write(t, dir, "ruralz.yaml", bundleYAML)
+	for name, content := range files {
+		write(t, dir, name, content)
 	}
 	cases := filepath.Join(tmp, "redirects.yaml")
 	if err := os.WriteFile(cases, []byte(bundleCases), 0o600); err != nil {
@@ -179,7 +181,7 @@ func runBundle(t *testing.T, args ...string) (int, string, string) {
 // standard error, reports each case and the summary, stops the child and
 // exits 1 for the failing case.
 func TestBundleRun(t *testing.T) {
-	code, stdout, stderr := runBundle(t)
+	code, stdout, stderr := runBundle(t, nil)
 	if code != command.ExitNegative {
 		t.Fatalf("exit %d, want 1\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
 	}
@@ -197,10 +199,25 @@ func TestBundleRun(t *testing.T) {
 	}
 }
 
+// TestBundleRunPinnedFiles: ruralzd finds the file that the Bundle pins
+// beside the test render, so it becomes ready and the cases run.
+func TestBundleRunPinnedFiles(t *testing.T) {
+	builtRuralzd.NeedServed(t, milestone.Item{Milestone: 3, Track: milestone.GRPCGraphQL})
+	const descriptors = "\x0a\x01x"
+	code, stdout, stderr := runBundle(t, map[string]string{
+		"pb/cart.pb": descriptors,
+		"cart.yaml": "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: cart}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"cart:9090\"}]\n" +
+			"  grpc: {descriptors: {file: pb/cart.pb, digest: \"" + revision.Sum([]byte(descriptors)).String() + "\"}}\n",
+	})
+	if code != command.ExitNegative || !strings.Contains(stdout, "1/2 cases passed\n") {
+		t.Errorf("exit %d, want 1 with both cases run\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
+	}
+}
+
 // TestBundleRunJSON tags each result with the Revision and the test
 // digest.
 func TestBundleRunJSON(t *testing.T) {
-	code, stdout, stderr := runBundle(t, "--output", "json")
+	code, stdout, stderr := runBundle(t, nil, "--output", "json")
 	if code != command.ExitNegative {
 		t.Fatalf("exit %d, want 1\n%s%s", code, stdout, stderr)
 	}

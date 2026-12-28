@@ -41,6 +41,10 @@ type Result struct {
 	// text reads the bytes of a file of the load; nil for a load that
 	// read none.
 	text func(tree.FileID) ([]byte, bool)
+	// src and used are the Bundle's: where its pinned files are, and the
+	// bytes its other files take of the source limit.
+	src  Source
+	used int64
 }
 
 // HasErrors reports an error among the diagnostics: such a load yields no
@@ -144,7 +148,7 @@ func (b *Bundle) render(ctx context.Context, env *Environment, vars subst.Source
 	if extra != nil {
 		keep.merge(extra)
 	}
-	res := &Result{Files: b.files, text: b.text}
+	res := &Result{Files: b.files, text: b.text, src: b.src, used: b.used}
 	if env != nil {
 		res.Environment = env.Name
 	}

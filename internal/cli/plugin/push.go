@@ -109,7 +109,7 @@ func (c *pushCommand) Run(ctx context.Context, sio command.IO, args []string) er
 	published, err := ociclient.Publisher{Repository: repo, Signer: signer, Verifier: verifier}.Publish(ctx, ref.Tag, ociclient.Artifact{
 		Type:   hub.ArtifactTypePlugin,
 		Config: ociclient.Blob{MediaType: hub.MediaTypePluginConfig, Content: cfg},
-		Layer:  ociclient.Blob{MediaType: hub.MediaTypeWasm, Content: b.module, Annotations: map[string]string{signing.AnnotationTitle: p.Name + ".wasm"}},
+		Layers: []ociclient.Blob{{MediaType: hub.MediaTypeWasm, Content: b.module, Annotations: map[string]string{signing.AnnotationTitle: p.Name + ".wasm"}}},
 	}, c.opts.clock().Now())
 	switch {
 	case errors.Is(err, ociclient.ErrUnverified):

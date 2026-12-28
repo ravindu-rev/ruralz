@@ -69,8 +69,12 @@ type Deps struct {
 	// authz.cedar bundles, verified under the Plugin trust policy
 	// (internal/gateway/artifact); nil fails each bundle with RZ-CFG-054.
 	// One that implements Retainer keeps, after each activation, only the
-	// artifacts the active Revision names.
+	// artifacts and the pinned content the active Revision names.
 	PolicyArtifacts hub.PolicyArtifacts
+	// PinnedImages fetches the images that Revisions pin by digest,
+	// verified under the Plugin trust policy (internal/gateway/artifact);
+	// nil fails each with RZ-CFG-063.
+	PinnedImages hub.PinnedImages
 	// Secrets resolves every secretRef of a Revision
 	// (internal/secret/resolver). Required.
 	Secrets secret.Resolver
@@ -308,9 +312,11 @@ func (c *Compiler) Compile(ctx context.Context, in Input) (*Compiled, diag.List,
 		}
 	}()
 	b.collect()
-	// Step 1 for policy artifacts: fetch, verify and compile each bundle,
-	// and check the engines' Revision-wide ceiling.
-	if ds, err := b.policyEngines(ctx); err != nil || len(ds) > 0 {
+	// Step 1 for what the Revision names in a registry: fetch and verify
+	// each pinned image and each policy artifact, hand the image to its
+	// field, compile the bundle, and check the engines' Revision-wide
+	// ceiling.
+	if ds, err := b.fetch(ctx); err != nil || len(ds) > 0 {
 		return nil, ds, err
 	}
 	// Step 9: resolve every secretRef and open the State Store handles.

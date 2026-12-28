@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -82,7 +83,8 @@ type controlCase struct {
 }
 
 // caseOf reads what a run gives Ruralz Control. A one-file Bundle is the
-// ruralz.yaml of its directory, as ruralz bundle push sends it.
+// ruralz.yaml of its directory, beside the files that it pins and a
+// .ruralzignore that names them, as ruralz bundle push sends it.
 func (s *suite) caseOf(ctx context.Context, t testing.TB, r run) (controlCase, error) {
 	t.Helper()
 	c := controlCase{definitions: []byte(environmentText(controlEnvironment)), environments: []string{controlEnvironment}, standIns: r.standIns}
@@ -98,6 +100,16 @@ func (s *suite) caseOf(ctx context.Context, t testing.TB, r run) (controlCase, e
 			return c, err
 		}
 		c.bundle = map[string][]byte{bundleRoot: data}
+		pins, err := s.pinnedBy(ctx, r.bundle)
+		if err != nil {
+			return c, err
+		}
+		for _, name := range pins {
+			if c.bundle[name], err = os.ReadFile(filepath.Join(filepath.Dir(r.bundle), filepath.FromSlash(name))); err != nil {
+				return c, err
+			}
+			c.bundle[loader.IgnoreFile] = append(c.bundle[loader.IgnoreFile], "/"+name+"\n"...)
+		}
 	}
 	if r.environments == "" {
 		return c, nil

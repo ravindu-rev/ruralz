@@ -1,0 +1,20 @@
+[
+  {
+    "code": "RZ-CFG-027",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "grpc",
+      "descriptors"
+    ],
+    "message": "file \"raw/orders.binpb\" has the digest sha256:2f39e8c3f2714435e73485719dee5cd2c3ed9c03572c65cee5c3f5342a92f83a, not sha256:a54505150a2d3841e2d03491b90a0ab093a9c48c0a2c8deea7a1c35d89940535",
+    "hint": "changed content needs a new pin: set digest to that of the file"
+  }
+]

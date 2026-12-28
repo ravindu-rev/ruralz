@@ -65,6 +65,7 @@ func (r *replica) gitService() (service, error) {
 	})}
 	if s.builder, err = builder.New(builder.Options{
 		Store: r.store, Signer: r.keys.Signer, PolicyArtifacts: s.registries.Policies(), PluginArtifacts: s.registries.Plugins(),
+		PinnedImages: s.registries.Pinned(),
 		Signatures: func(artifact string) (fleet.ArtifactSignature, bool) {
 			found, ok := s.registries.Signatures(artifact)
 			return fleet.ArtifactSignature{Artifact: artifact, Signers: found.Signers, Unverified: found.Unverified}, ok

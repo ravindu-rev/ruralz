@@ -5,11 +5,11 @@
 // Revisions (docs/architecture/04-control-plane-and-gitops.md "Building and
 // recording a Revision"): per Environment it renders them with the
 // Environment's overlay and variables, runs every offline check and the
-// online check of Plugin and policy artifacts, and records the canonical
-// content, the source files and the diff from the Environment's Revision
-// before it, with the signed Revision record, the build and its audit
-// entry in one entry of the Control Store. A build that finds errors is
-// recorded with its diagnostics.
+// online check of Plugin and policy artifacts and pinned images, and records
+// the canonical content, the source files, the files the Revision pins and
+// the diff from the Environment's Revision before it, with the signed
+// Revision record, the build and its audit entry in one entry of the Control
+// Store. A build that finds errors is recorded with its diagnostics.
 //
 // The input is a file system and the fleet.Source it came from, so a commit
 // of a Git source, a push and any other source build alike. The builder
@@ -79,10 +79,11 @@ type Options struct {
 	// Signer returns the active online key's signer, RZ-CP-014 when there
 	// is none: nothing is recorded then.
 	Signer func() (signed.Signer, error)
-	// PolicyArtifacts and PluginArtifacts fetch what the online check
-	// reads.
+	// PolicyArtifacts, PluginArtifacts and PinnedImages fetch what the
+	// online check reads.
 	PolicyArtifacts hub.PolicyArtifacts
 	PluginArtifacts hub.PluginArtifacts
+	PinnedImages    hub.PinnedImages
 	// Signatures returns what the last fetch of an artifact, named as
 	// fleet.RevisionMeta.Artifacts does, found of its signatures; nil knows
 	// of none.
@@ -146,6 +147,7 @@ func New(o Options) (*Builder, error) {
 	p, err := pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(),
 		PolicyArtifacts: o.PolicyArtifacts, PluginArtifacts: o.PluginArtifacts, Plugins: pluginhost.Checker{Clock: o.Clock},
+		Pinned: checks.Pinned(), PinnedImages: o.PinnedImages,
 		CEL: c, Workers: o.Workers, Now: o.Clock.Now, Schemas: o.Schemas, Views: o.Views, Converters: o.Converters,
 	})
 	if err != nil {

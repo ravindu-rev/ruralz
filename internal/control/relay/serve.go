@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -55,8 +56,9 @@ type answer struct {
 
 // ServeHTTP serves the API under Prefix: GET and HEAD of a manifest, a
 // blob, or the signature referrers of an artifact, each by digest, for the
-// artifacts the recorded Revisions of the asking Node's Environment name.
-// Errors are in the OCI error format.
+// artifacts the recorded Revisions of the asking Node's Environment name, and
+// of the files they pin, each a blob of relayref.Pinned. Errors are in the
+// OCI error format.
 func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	h := w.Header()
 	h.Set(headerVersion, apiVersion)
@@ -67,7 +69,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	repository, k, arg, ok := route(req.URL.Path)
-	refs, a := r.admit(req, repository)
+	of, a := r.admit(req, repository)
 	switch {
 	case a != nil:
 	case repository == "" && ok:
@@ -78,7 +80,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		refuse(w, answer{http.StatusNotFound, codeUnsupported, "the relay serves manifests, blobs and referrers by digest"})
 		return
 	default:
-		a = r.serve(w, req, refs, k, arg)
+		a = r.serve(w, req, of, k, arg)
 	}
 	status := http.StatusOK
 	if a != nil {
@@ -120,32 +122,32 @@ func route(path string) (repository string, k kind, arg string, ok bool) {
 }
 
 // admit checks the request's Node certificate as a stream's is checked and
-// returns the artifacts of the Node's Environment served under repository.
-func (r *Relay) admit(req *http.Request, repository string) ([]signing.Reference, *answer) {
+// returns what the Node's Environment is served under repository.
+func (r *Relay) admit(req *http.Request, repository string) (offer, *answer) {
 	peer, err := controlstream.PeerOf(req)
 	if err != nil {
-		return nil, &answer{http.StatusUnauthorized, codeUnauthorized, err.Error()}
+		return offer{}, &answer{http.StatusUnauthorized, codeUnauthorized, err.Error()}
 	}
-	var refs []signing.Reference
+	var of offer
 	var refused error
 	err = r.o.Store.View(func(v controlstore.View) {
 		var node fleet.Node
 		if node, refused = r.o.Admit(v, peer); refused == nil {
-			refs = r.retained.under(v, node.Environment, repository)
+			of = r.retained.under(v, node.Environment, repository)
 		}
 	})
 	switch {
 	case err != nil:
-		return nil, &answer{http.StatusServiceUnavailable, codeUnavailable, err.Error()}
+		return offer{}, &answer{http.StatusServiceUnavailable, codeUnavailable, err.Error()}
 	case refused != nil:
-		return nil, &answer{http.StatusUnauthorized, codeUnauthorized, refused.Error()}
+		return offer{}, &answer{http.StatusUnauthorized, codeUnauthorized, refused.Error()}
 	}
-	return refs, nil
+	return of, nil
 }
 
-// serve answers one request for an object of the artifacts refs; the
-// answer it returns, if any, is still to be sent.
-func (r *Relay) serve(w http.ResponseWriter, req *http.Request, refs []signing.Reference, k kind, arg string) *answer {
+// serve answers one request for an object of the offer; the answer it
+// returns, if any, is still to be sent.
+func (r *Relay) serve(w http.ResponseWriter, req *http.Request, of offer, k kind, arg string) *answer {
 	d, err := signing.ParseDigest(arg)
 	if err != nil {
 		if k == kindManifest {
@@ -154,26 +156,40 @@ func (r *Relay) serve(w http.ResponseWriter, req *http.Request, refs []signing.R
 		return &answer{http.StatusBadRequest, codeDigestInvalid, err.Error()}
 	}
 	if k == kindReferrers {
-		return r.serveReferrers(w, req, refs, d)
+		return r.serveReferrers(w, req, of.artifacts, d)
 	}
-	if len(refs) == 0 {
+	if len(of.artifacts) == 0 && len(of.files) == 0 {
 		return &answer{http.StatusNotFound, codeNameUnknown, errUnknown.Error()}
 	}
-	a, o, err := r.find(req.Context(), refs, k, d)
-	if err != nil {
-		return failure(err, k)
-	}
-	f, err := r.open(req.Context(), a, o)
+	f, mediaType, err := r.object(req.Context(), of, k, d)
 	if err != nil {
 		return failure(err, k)
 	}
 	defer func() { _ = f.Close() }()
 	h := w.Header()
-	h.Set("Content-Type", contentType(k, o.desc.MediaType))
+	h.Set("Content-Type", contentType(k, mediaType))
 	h.Set(headerDigest, d.String())
 	h.Set("Etag", `"`+d.String()+`"`)
 	http.ServeContent(w, req, "", time.Time{}, f)
 	return nil
+}
+
+// object opens the manifest or blob d of the offer, with the media type of a
+// manifest. A pinned file is a blob that no manifest names.
+func (r *Relay) object(ctx context.Context, of offer, k kind, d revision.Digest) (*os.File, string, error) {
+	if len(of.files) > 0 {
+		if k != kindBlob || !of.files[d] {
+			return nil, "", errUnknown
+		}
+		f, err := r.openPinned(ctx, d)
+		return f, "", err
+	}
+	a, o, err := r.find(ctx, of.artifacts, k, d)
+	if err != nil {
+		return nil, "", err
+	}
+	f, err := r.open(ctx, a, o)
+	return f, o.desc.MediaType, err
 }
 
 // serveReferrers answers with the signatures of the artifact d of refs. An

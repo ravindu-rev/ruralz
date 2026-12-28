@@ -26,11 +26,11 @@ const runHelp = `Renders DIR for --env, or from the process environment, into a 
 directory and runs a local ruralzd on that test render, bound to loopback,
 with a generated operator token. Once ruralzd is ready the command prints
 its Revision, admin URL, listeners and a ruralz dev tap command line, then
-polls DIR, the --environments and --secret-overrides files and the files
-these name, and swaps in a new test render once a change has settled;
-ruralzd Hot Reloads it. An Environment of Ruralz Control is read once, at
-the start. Ctrl-C stops ruralzd through a Drain, and a second Ctrl-C ends
-the Drain at once.`
+polls DIR, the files it pins, the --environments and --secret-overrides
+files and the files these name, and swaps in a new test render once a
+change has settled; ruralzd Hot Reloads it. An Environment of Ruralz Control
+is read once, at the start. Ctrl-C stops ruralzd through a Drain, and a
+second Ctrl-C ends the Drain at once.`
 
 // workspacePrefix starts the name of dev run's private directory.
 const workspacePrefix = "ruralz-dev-"
@@ -185,6 +185,6 @@ func newPipeline(clk clock.Clock) (*pipeline.Pipeline, error) {
 		return nil, err
 	}
 	return pipeline.New(pipeline.Options{
-		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: runtime.GOMAXPROCS(0), Now: clk.Now,
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), CEL: c, Workers: runtime.GOMAXPROCS(0), Now: clk.Now,
 	})
 }

@@ -134,6 +134,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
 )
 
@@ -191,6 +192,11 @@ type Options struct {
 	// it, and leaves the OpenTelemetry SDK's error handler, a library
 	// global, alone.
 	Embedded bool
+	// Serving is what the Node serves of the roadmap; nil is what this build
+	// serves. A test passes milestone.Preview() to reach the items of the
+	// milestone in progress (docs/engineering/03-testing-and-quality-strategy.md
+	// "Preview builds").
+	Serving *milestone.Serving
 }
 
 // lookup is a function that reads variables, as a subst.Source.
@@ -217,7 +223,7 @@ func (o Options) process() process {
 	if o.Embedded {
 		p.signals, p.libraryErrors = false, false
 	}
-	p.hosts, p.roots = o.Hosts, o.RootCAs
+	p.hosts, p.roots, p.serving = o.Hosts, o.RootCAs, o.Serving
 	return p
 }
 
@@ -261,6 +267,8 @@ type process struct {
 	// of the Node's Pod; "" means kube.ServiceAccountDir. Tests set it for
 	// an API server of their own.
 	serviceAccountDir string
+	// serving is what the Node serves; nil means milestone.Current().
+	serving *milestone.Serving
 }
 
 // osProcess returns the process of the ruralzd binary.

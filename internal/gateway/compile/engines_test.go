@@ -87,8 +87,8 @@ func enginePipeline(t *testing.T, e hub.Engine) *pipeline.Pipeline {
 	return p
 }
 
-// pinned is a bundle reference pinned by digest d (one hex digit).
-func pinned(name, d string) string {
+// pinnedRef is a reference pinned by digest d (one hex digit).
+func pinnedRef(name, d string) string {
 	return "registry.example/" + name + "@sha256:" + strings.Repeat(d, 64)
 }
 
@@ -162,12 +162,12 @@ func TestPolicyEngines(t *testing.T) {
 		"inline": {Key: "k-i", MemoryBytes: 100}, "fetched": {Key: "k-f", MemoryBytes: 40, Entities: 3},
 	}}
 	p := enginePipeline(t, e)
-	arts := &artifactsFake{layers: map[string]string{pinned("a", "a"): "fetched"}}
+	arts := &artifactsFake{layers: map[string]string{pinnedRef("a", "a"): "fetched"}}
 	h := newHarness(t, func(d *Deps) {
 		d.Pipeline, d.Engines, d.PolicyArtifacts = p, hub.Engines{v1alpha1.PolicyTypeAuthzOPA: e}, arts
 	})
 	res := engineBundle(t, p, map[string]string{
-		"b1": "bundle: " + pinned("a", "a"), "b2": "bundle: " + pinned("a", "a"), "in": "module: inline",
+		"b1": "bundle: " + pinnedRef("a", "a"), "b2": "bundle: " + pinnedRef("a", "a"), "in": "module: inline",
 	})
 	c := h.mustCompile(res, nil)
 	if len(arts.fetched) != 1 {
@@ -183,7 +183,7 @@ func TestPolicyEngines(t *testing.T) {
 		t.Errorf("engine use %d bytes, %d entities; want 140, 3", c.Snapshot.EngineMemoryBytes, c.Snapshot.EngineEntities)
 	}
 	c.Activate()
-	if len(arts.retained) != 1 || !slices.Equal(arts.retained[0], []string{pinned("a", "a")}) {
+	if len(arts.retained) != 1 || !slices.Equal(arts.retained[0], []string{pinnedRef("a", "a")}) {
 		t.Errorf("retained %v, want the active Revision's artifact", arts.retained)
 	}
 }
@@ -198,9 +198,9 @@ func TestPolicyEngineFailures(t *testing.T) {
 		"big": {Key: "k-big", MemoryBytes: hub.MaxEngineMemoryBytes}, "more": {Key: "k-more", MemoryBytes: 1},
 	}}
 	p := enginePipeline(t, e)
-	down, unsigned := pinned("down", "d"), pinned("unsigned", "e")
+	down, unsigned := pinnedRef("down", "d"), pinnedRef("unsigned", "e")
 	arts := &artifactsFake{
-		layers: map[string]string{pinned("bad", "b"): "bad", pinned("more", "c"): "more"},
+		layers: map[string]string{pinnedRef("bad", "b"): "bad", pinnedRef("more", "c"): "more"},
 		errs: map[string]error{
 			down:     errors.New("connection refused"),
 			unsigned: errcode.Wrap(hub.CodeEngineArtifact, errors.New("no valid signature")),
@@ -219,8 +219,8 @@ func TestPolicyEngineFailures(t *testing.T) {
 		{"unavailable", map[string]string{"p": "bundle: " + down}, hub.CodeEngineArtifact, "is unavailable: connection refused", true},
 		{"unsigned", map[string]string{"p": "bundle: " + unsigned}, hub.CodeEngineArtifact, "no valid signature", false},
 		{"both", map[string]string{"p": "bundle: " + down, "q": "bundle: " + unsigned}, hub.CodeEngineArtifact, "", false},
-		{"does not compile", map[string]string{"p": "bundle: " + pinned("bad", "b")}, hub.CodeEngineCompile, "does not compile", false},
-		{"ceiling", map[string]string{"p": "module: big", "q": "bundle: " + pinned("more", "c")}, hub.CodeEngineLimit, "more than the ceiling", false},
+		{"does not compile", map[string]string{"p": "bundle: " + pinnedRef("bad", "b")}, hub.CodeEngineCompile, "does not compile", false},
+		{"ceiling", map[string]string{"p": "module: big", "q": "bundle: " + pinnedRef("more", "c")}, hub.CodeEngineLimit, "more than the ceiling", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			res := engineBundle(t, p, tt.configs)
@@ -237,7 +237,7 @@ func TestPolicyEngineFailures(t *testing.T) {
 		})
 	}
 	noRegistry := newHarness(t, func(d *Deps) { d.Pipeline, d.Engines = p, hub.Engines{v1alpha1.PolicyTypeAuthzOPA: e} })
-	_, ds, err := noRegistry.compile(engineBundle(t, p, map[string]string{"p": "bundle: " + pinned("more", "c")}), nil)
+	_, ds, err := noRegistry.compile(engineBundle(t, p, map[string]string{"p": "bundle: " + pinnedRef("more", "c")}), nil)
 	if err != nil || len(ds) != 1 || !strings.Contains(ds[0].Message, "no registry access") {
 		t.Errorf("without registry access: %v, %s", err, text(ds))
 	}

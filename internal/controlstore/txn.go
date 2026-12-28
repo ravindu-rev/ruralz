@@ -353,6 +353,10 @@ func (t *txn) recordRevision(r RevisionRecord) *Rejection {
 	if r.Environment == "" || r.Digest.IsZero() {
 		return reject(RejectInvalid, "a Revision needs an Environment and a digest")
 	}
+	var ok bool
+	if r.Pinned, ok = uniqueRefs(r.Pinned); !ok {
+		return reject(RejectInvalid, "a pinned file is the zero digest")
+	}
 	env := t.st.envs[r.Environment]
 	if env != nil && env[r.Digest] != nil {
 		return nil

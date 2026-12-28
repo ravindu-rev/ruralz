@@ -354,6 +354,7 @@ func checkTwin(t *testing.T, s *suite, twin, envFile string, renders []string, o
 func checkPaths(t *testing.T, s *suite, bundle, envFile string, renders []string, out map[string][]byte, exp expectedDoc) {
 	t.Helper()
 	tmp := t.TempDir()
+	copyPinned(t, s, bundle, tmp)
 	for _, p := range s.runners(t) {
 		for _, r := range renders {
 			if r != noEnv && p.binary() == binaryNode {
@@ -373,6 +374,11 @@ func checkPaths(t *testing.T, s *suite, bundle, envFile string, renders []string
 				t.Fatal(err)
 			}
 			o, err := p.validate(t.Context(), run{bundle: file, digest: exp.Digests[r]})
+			if errors.As(err, new(unreachable)) {
+				// As for the entry's Bundle, whose files it pins too.
+				t.Logf("%s: the rendered Bundle of %s: %v", nameOf(p), r, err)
+				continue
+			}
 			if err != nil {
 				t.Fatalf("%s: the rendered Bundle of %s: %v", nameOf(p), r, err)
 			}
@@ -396,6 +402,45 @@ func checkPaths(t *testing.T, s *suite, bundle, envFile string, renders []string
 		}
 		if !bytes.Equal(again.Bytes(), yaml) {
 			t.Errorf("rendering the rendered Bundle of %s again changes it: %s", r, firstDiff(again.String(), string(yaml)))
+		}
+	}
+}
+
+// pinnedBy returns the paths of the files that the Bundle at an OS path pins
+// by digest, its overlays included, in path order.
+func (s *suite) pinnedBy(ctx context.Context, bundle string) ([]string, error) {
+	b, err := s.cli.Parse(ctx, loaderSource(bundle))
+	if err != nil {
+		return nil, err
+	}
+	pins, err := b.PinnedPaths(ctx)
+	out := make([]string, len(pins))
+	for i, p := range pins {
+		out[i] = p.Path
+	}
+	return out, err
+}
+
+// copyPinned copies the files that the Bundle at bundle pins to dir, where a
+// rendered Bundle of it finds them beside itself: rendering writes none
+// (docs/architecture/02-configuration-model.md "Content pinned by digest").
+func copyPinned(t *testing.T, s *suite, bundle, dir string) {
+	t.Helper()
+	pins, err := s.pinnedBy(t.Context(), bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range pins {
+		data, err := os.ReadFile(filepath.Join(bundle, filepath.FromSlash(name))) //nolint:gosec // G304: a file of the corpus.
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

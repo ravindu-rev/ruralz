@@ -57,6 +57,7 @@ func offlineStages() map[string]string {
 		"RZ-CFG-022": "C",
 		"RZ-CFG-023": "H",
 		"RZ-CFG-025": "G",
+		"RZ-CFG-027": "H",
 		"RZ-CFG-029": "I",
 		"RZ-CFG-030": "D",
 		"RZ-CFG-031": "H",
@@ -84,14 +85,14 @@ func offlineStages() map[string]string {
 	}
 }
 
-// postDigestCodes returns the RZ-CFG codes of the checks after the digest
-// (Figure 3: the online stage, Ruralz Control and the Node), which may
-// carry no source position: the integration cases assert them by code
-// and resource (docs/engineering/03-testing-and-quality-strategy.md
+// postDigestCodes returns the RZ-CFG codes that only the checks after the
+// digest raise (Figure 3: the online stage, Ruralz Control and the Node),
+// which may carry no source position: the integration cases assert them by
+// code and resource (docs/engineering/03-testing-and-quality-strategy.md
 // "Conformance suites"), never a negative fixture.
 func postDigestCodes() []string {
 	return []string{
-		"RZ-CFG-024", "RZ-CFG-026", "RZ-CFG-027", "RZ-CFG-028", "RZ-CFG-033",
+		"RZ-CFG-024", "RZ-CFG-026", "RZ-CFG-028", "RZ-CFG-033",
 		"RZ-CFG-039", "RZ-CFG-040", "RZ-CFG-042", "RZ-CFG-044", "RZ-CFG-045",
 		"RZ-CFG-047", "RZ-CFG-048", "RZ-CFG-049", "RZ-CFG-050", "RZ-CFG-051",
 		"RZ-CFG-054",
@@ -118,9 +119,6 @@ func exemptions() []exemption {
 	grpcGraphQL := milestone.Item{Milestone: 3, Track: milestone.GRPCGraphQL}
 	return []exemption{
 		{"RZ-CFG-061", v1alpha1.KindRoute, "usable descriptors behind a transcoding Route", grpcGraphQL},
-		{"RZ-CFG-063", v1alpha1.KindRoute, "a pinned supergraph file the load can read", grpcGraphQL},
-		{"RZ-CFG-063", v1alpha1.KindUpstream, "a pinned descriptor file the load can read", grpcGraphQL},
-		{"RZ-CFG-063", v1alpha1.KindPolicy, "a pinned file of trusted documents the load can read", grpcGraphQL},
 	}
 }
 

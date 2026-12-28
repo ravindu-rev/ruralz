@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/cli/bundle"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	clicontrol "github.com/ravindu-rev/ruralz/internal/cli/control"
 	clinode "github.com/ravindu-rev/ruralz/internal/cli/node"
@@ -278,20 +279,36 @@ func (d *deployment) equip(t *testing.T) {
 	t.Helper()
 	s := d.staff.lead.session(t)
 	for p, role := range d.staff.all() {
-		in := map[string]any{"user": p.name, "grants": []any{grant(role)}, "days": tokenDays}
-		out, refused := d.send(t, http.MethodPost, "/api/v1/access/tokens", with(s, rest.HeaderTOTP, d.staff.lead.code()), in)
-		if refused != nil {
-			t.Fatalf("mint an API token for %s: %s", p.name, refused)
-		}
-		var v struct {
-			Token string `json:"token"`
-		}
-		if err := json.Unmarshal(out.body, &v); err != nil {
-			t.Fatal(err)
-		}
-		p.tokenFile = filepath.Join(d.owner.TempDir(), p.name+".token")
-		writeFile(t, p.tokenFile, v.Token+"\n")
+		d.token(t, s, p, role)
 	}
+}
+
+// token has lead mint an API token for a person in lead's session.
+func (d *deployment) token(t *testing.T, session map[string]string, p *person, role string) {
+	t.Helper()
+	in := map[string]any{"user": p.name, "grants": []any{grant(role)}, "days": tokenDays}
+	out, refused := d.send(t, http.MethodPost, "/api/v1/access/tokens", with(session, rest.HeaderTOTP, d.staff.lead.code()), in)
+	if refused != nil {
+		t.Fatalf("mint an API token for %s: %s", p.name, refused)
+	}
+	var v struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(out.body, &v); err != nil {
+		t.Fatal(err)
+	}
+	p.tokenFile = filepath.Join(d.owner.TempDir(), p.name+".token")
+	writeFile(t, p.tokenFile, v.Token+"\n")
+}
+
+// editor hires someone who edits Bundles, and may push them.
+func (d *deployment) editor(t *testing.T) *person {
+	t.Helper()
+	s := d.staff.root.session(t)
+	stepUp := func() map[string]string { return with(s, rest.HeaderTOTP, d.staff.root.code()) }
+	p := d.account(t, stepUp, "dev", access.RoleEditor)
+	d.token(t, d.staff.lead.session(t), p, access.RoleEditor)
+	return p
 }
 
 // bearer returns the header of the person's API token.
@@ -357,6 +374,7 @@ func (d *deployment) ruralz(t *testing.T, p *person, environment []string, args 
 		clicontrol.Specs(clicontrol.Options{Clock: d.clk, Prompt: func(context.Context, string) (string, error) { return totp, nil }}),
 		clitrust.Specs(clitrust.Options{Clock: d.clk}),
 		clinode.Specs(clinode.Options{Clock: d.clk}),
+		bundle.Specs(bundle.Options{Clock: d.clk, RegistryCAs: d.registryCAs}),
 	)
 	d.clk.run(t, "ruralz "+strings.Join(args, " "), func() { code = command.Execute(t.Context(), sio, "ruralz", specs, args) })
 	return code, out.String(), errs.String()

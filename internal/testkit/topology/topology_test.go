@@ -85,6 +85,41 @@ func TestNodesServeTheirOwnTestRender(t *testing.T) {
 	}
 }
 
+// The files that a Bundle pins stand beside the Node's test render when it
+// starts, in a directory with no other file of the Node's, and a later write
+// replaces them.
+func TestPinnedFilesBesideTheTestRender(t *testing.T) {
+	topo := standinTopology(t)
+	o := nodeOptions(t, topo)
+	o.Pinned = map[string][]byte{"pb/cart.pb": []byte("cart one"), "trusted.json": []byte("{}")}
+	n := addNodes(t, topo, 1, o)[0]
+	holds := func(want string) {
+		t.Helper()
+		dir := filepath.Dir(n.configPath)
+		var got []string
+		err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || p == n.configPath {
+				return err
+			}
+			data, err := os.ReadFile(p) //nolint:gosec // G304: a file of the test's own Node.
+			rel, relErr := filepath.Rel(dir, p)
+			got = append(got, filepath.ToSlash(rel)+"="+string(data))
+			return errors.Join(err, relErr)
+		})
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("beside the test render stand %q (%v), want %q", got, err, want)
+		}
+	}
+	holds("pb/cart.pb=cart one trusted.json={}")
+	if err := n.WritePinned(map[string][]byte{"pb/cart.pb": []byte("cart two"), "sdl/cart.graphql": []byte("type Query")}); err != nil {
+		t.Fatal(err)
+	}
+	holds("pb/cart.pb=cart two sdl/cart.graphql=type Query trusted.json={}")
+	if got, want := n.PinnedPath("pb/cart.pb"), filepath.Join(filepath.Dir(n.configPath), "pb", "cart.pb"); got != want {
+		t.Errorf("PinnedPath = %q, want %q", got, want)
+	}
+}
+
 // A literal "${" in a rendered Bundle is written "$${", so substitution
 // leaves it alone; the test render keeps that escape as it is instead of
 // escaping it again, so the Node serves the value the Bundle holds.
@@ -328,6 +363,9 @@ func TestAddNodesRefuses(t *testing.T) {
 		{"a host without a source", func(o *NodeOptions) { o.Host = &Host{} }, "are for a Node with Source"},
 		{"an enrollment token without a source", func(o *NodeOptions) { o.EnrollmentToken = "t" }, "are for a Node with Source"},
 		{"a source with a Bundle", func(o *NodeOptions) { o.Source, o.Host = "oci://registry.example/shop:prod", &Host{} }, "has no test render"},
+		{"a source with pinned files", func(o *NodeOptions) {
+			*o = NodeOptions{Source: "oci://registry.example/shop:prod", Host: &Host{}, Pinned: map[string][]byte{"cart.pb": nil}}
+		}, "has no test render"},
 		{"a source without a host", func(o *NodeOptions) { *o = NodeOptions{Source: "ruralz-control://10.77.1.1:8091"} }, "on a Host of its own"},
 		{"an enrollment token the scan does not know", func(o *NodeOptions) {
 			*o = NodeOptions{Source: "ruralz-control://10.77.1.1:8091", Host: &Host{}, EnrollmentToken: "rznode1.t"}

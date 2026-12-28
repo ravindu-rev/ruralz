@@ -63,8 +63,8 @@ func TestPlugins(t *testing.T) {
 	t.Run("a NACK that lasts", func(t *testing.T) { vanished(t, d, reg) })
 }
 
-// registry is an OCI registry of signed Plugins that only the replicas are
-// to reach: it notes who asks.
+// registry is an OCI registry of signed artifacts that no Node is to reach:
+// it notes who asks.
 type registry struct {
 	*ociregistry.Server
 	signer *signingtest.Key
@@ -88,13 +88,6 @@ func newRegistry(t *testing.T) *registry {
 // the registry counts who asks.
 func (r *registry) push(t *testing.T, text string, until time.Time) string {
 	t.Helper()
-	r.Intercept(nil)
-	defer r.Intercept(r.intercept)
-	repository := "acme/" + text
-	repo, err := signing.NewRepository(signing.Reference{Registry: r.Host(), Repository: repository}, signing.RegistryOptions{RootCAs: r.RootCAs()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	g := pluginhosttest.NewGuest("response_send", "clock_now")
 	if !until.IsZero() {
 		now := pluginhosttest.Addr(pluginhosttest.Scratch)
@@ -103,8 +96,23 @@ func (r *registry) push(t *testing.T, text string, until time.Time) string {
 	}
 	g.Phase("rz_on_request_headers", nil,
 		pluginhosttest.Check(g.Call("response_send", pluginhosttest.I32Const(http.StatusForbidden), g.Str(text)), 0), pluginhosttest.I32Const(1))
-	md := pluginartifact.Push(t.Context(), t, repo, g.Encode(), pluginartifact.Options{Sign: r.signer})
-	return r.Host() + "/" + repository + ":1.0.0@" + md.Digest.String()
+	return r.hold(t, text, g.Encode(), pluginartifact.Options{})
+}
+
+// hold pushes data, signed, as the artifact that o describes to a repository
+// named after name, and returns the image that names it. The registry counts
+// who asks from then on.
+func (r *registry) hold(t *testing.T, name string, data []byte, o pluginartifact.Options) string {
+	t.Helper()
+	r.Intercept(nil)
+	defer r.Intercept(r.intercept)
+	repository := "acme/" + name
+	repo, err := signing.NewRepository(signing.Reference{Registry: r.Host(), Repository: repository}, signing.RegistryOptions{RootCAs: r.RootCAs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Sign = r.signer
+	return r.Host() + "/" + repository + ":1.0.0@" + pluginartifact.Push(t.Context(), t, repo, data, o).Digest.String()
 }
 
 // intercept notes who asks, and answers when the registry is to fail.
