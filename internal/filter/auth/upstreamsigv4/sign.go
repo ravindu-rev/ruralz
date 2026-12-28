@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -79,6 +80,30 @@ func paramsOf(cfg *v1alpha1.AuthUpstreamSigV4Config) params {
 // s3 reports whether the service is Amazon S3, whose canonical path is the
 // request's path as sent.
 func (p params) s3() bool { return p.service == serviceS3 }
+
+// signers gives the signer of the secret access key in use: aws/signer/v4
+// keeps the signing key it derives for a day under the access key ID, the
+// Region and the service alone, so a signer that has signed with one value
+// of a secret would sign with it for the rest of the day after a rotation
+// replaced it. It is safe for concurrent use.
+type signers struct{ current atomic.Pointer[secretSigner] }
+
+// secretSigner is a signer that has signed with one secret alone.
+type secretSigner struct {
+	secret string
+	signer *v4.Signer
+}
+
+// of returns the signer of the secret access key secret, a new one when it
+// is not that of the last request.
+func (s *signers) of(secret string) *v4.Signer {
+	if c := s.current.Load(); c != nil && c.secret == secret {
+		return c.signer
+	}
+	c := &secretSigner{secret: secret, signer: v4.NewSigner()}
+	s.current.Store(c)
+	return c.signer
+}
 
 // sign signs r in place at t with c, as the transport-time signing hook
 // does: it merges the case variants of every header field under the
