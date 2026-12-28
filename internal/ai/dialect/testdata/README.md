@@ -4,7 +4,7 @@ Every fixture is written by hand from the documentation of its provider. None is
 
 ## requests
 
-`<name>.json` holds every field and every part that the provider documents for one operation, with unusual spacing, escapes and an order of its own. The tests write these beside it with `go test ./internal/ai/dialect -update`:
+`<name>.json` holds every field and every part that the provider documents for one operation, with unusual spacing, escapes and an order of its own. A field that the Node refuses whatever its value is there as `null`. The tests write these beside it with `go test ./internal/ai/dialect -update`:
 
 | File | Content |
 |---|---|

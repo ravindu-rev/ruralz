@@ -11,7 +11,8 @@ import (
 // (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html).
 const (
 	converseFields = "messages system inferenceConfig toolConfig guardrailConfig additionalModelRequestFields " +
-		"additionalModelResponseFieldPaths promptVariables outputConfig performanceConfig serviceTier"
+		"additionalModelResponseFieldPaths promptVariables outputConfig performanceConfig serviceTier " +
+		"projectIdentifier"
 	converseBlockFields = "text image document video audio toolUse toolResult guardContent cachePoint " +
 		"reasoningContent citationsContent searchResult json"
 	converseDocumentFields = "format name source context citations"
@@ -28,7 +29,7 @@ const (
 	extraChoices = "n num_generations numResults candidateCount"
 	// extraConfigs are the objects that hold them in some of those APIs.
 	extraConfigs = "inferenceConfig textGenerationConfig generationConfig"
-	extraFields  = "anthropic_beta cache_control tools"
+	extraFields  = "anthropic_beta cache_control tools fallbacks"
 )
 
 // converse reads the body of a Converse or ConverseStream request.
@@ -81,6 +82,8 @@ func (d *decoder) converse() {
 			d.converseFormat(d.get(v, "textFormat", "structure", "jsonSchema"))
 		case "performanceConfig", "serviceTier":
 			d.shape(v, "", "latency type")
+		case "projectIdentifier":
+			d.forbid(v, "names a project, which is up to the operator")
 		default:
 		}
 	}
@@ -314,8 +317,8 @@ func (d *decoder) converseTools(tools jsonval.Pos) {
 }
 
 // converseExtra reads additionalModelRequestFields, which Bedrock adds to
-// the request the model gets. A cap, a choice count, a beta, a tool or a
-// cache marker counts there as it does in its own place, and every other
+// the request the model gets. A cap, a choice count, a beta, fallbacks, a tool
+// or a cache marker counts there as it does in its own place, and every other
 // text in it is input.
 func (d *decoder) converseExtra(p jsonval.Pos) {
 	d.converseLimits(p)
@@ -327,6 +330,8 @@ func (d *decoder) converseExtra(p jsonval.Pos) {
 			d.converseBetas(d.member(p, k, v), v)
 		case name == "cache_control":
 			d.memberMarker(p, name)
+		case name == "fallbacks":
+			d.forbid(v, otherModels)
 		case name == "tools" && d.x.Kind(v) == jsonval.KindArrayStart:
 			d.messagesTools(v)
 		}

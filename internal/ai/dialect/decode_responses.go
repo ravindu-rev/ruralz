@@ -12,7 +12,7 @@ import (
 // The fields of the Responses API that the decoder reads
 // (https://github.com/openai/openai-python/tree/main/src/openai/types/responses).
 const (
-	responsesFields = "model input instructions max_output_tokens n stream tools tool_choice text reasoning " +
+	responsesFields = "model input instructions max_output_tokens n stream background tools tool_choice text reasoning " +
 		"previous_response_id conversation prompt prompt_cache_key prompt_cache_options moderation " +
 		"context_management access_programs background_options stream_options image " + responsesSettings
 	responsesSettings = "service_tier truncation include prompt_cache_retention"
@@ -53,6 +53,10 @@ func (d *decoder) responses() {
 			d.choices(v)
 		case "stream":
 			r.Stream = d.bool(v)
+		case "background":
+			if d.bool(v) {
+				d.forbid(v, "asks for an answer that comes later, whose usage could not be settled")
+			}
 		case "tools":
 			d.responsesTools(v)
 		case "tool_choice":

@@ -469,6 +469,16 @@ func (d *decoder) choices(p jsonval.Pos) {
 	}
 }
 
+// forbid refuses a field with which a request goes around the configuration of the
+// operator, so that its usage, its cost or its residency could not be held to that
+// (docs/architecture/06-ai-llm-gateway.md "Native passthrough"). One that is null was
+// not sent.
+func (d *decoder) forbid(p jsonval.Pos, reason string) {
+	if d.present(p) {
+		d.refuse(p, reason)
+	}
+}
+
 // model reads the field that names the model. In a draft it is no text either way,
 // whatever the client has put there, since the step says which model it calls.
 func (d *decoder) model(p jsonval.Pos) {

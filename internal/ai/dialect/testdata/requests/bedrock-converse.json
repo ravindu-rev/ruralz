@@ -57,7 +57,7 @@
   ],
   "outputConfig": {"effort": "low", "textFormat": {"type": "json_schema", "structure": {"jsonSchema": {"schema": "{\"type\": \"object\", \"title\": \"The files\"}", "name": "summary", "description": "What the files hold"}}}},
   "performanceConfig": {"latency": "optimized"},
-  "projectIdentifier": "the north project",
+  "projectIdentifier": null,
   "promptVariables": {"customer name": {"text": "Ada L."}},
   "requestMetadata": {"ticket": "case 4711"},
   "serviceTier": {"type": "priority"},

@@ -11,9 +11,9 @@ import (
 // (https://github.com/anthropics/anthropic-sdk-python/tree/main/src/anthropic/types,
 // https://platform.claude.com/docs/en/api/messages/create).
 const (
-	messagesFields = "model max_tokens messages system tools tool_choice stream n thinking cache_control " +
-		"container output_config output_format mcp_servers diagnostics thread resumption context_management " +
-		"compaction user_profile_id " + messagesSettings
+	messagesFields = "model fallbacks max_tokens messages system tools tool_choice stream n thinking " +
+		"cache_control container output_config output_format mcp_servers diagnostics thread resumption " +
+		"context_management compaction user_profile_id " + messagesSettings
 	messagesSettings = "service_tier speed inference_geo"
 
 	messagesBlockFields = "type text citations thinking signature source title context content id name input " +
@@ -23,6 +23,10 @@ const (
 		"allowed_callers defer_loading eager_input_streaming"
 )
 
+// otherModels is the reason to refuse fallbacks: the provider would answer from a model
+// that the AIModel does not list.
+const otherModels = "names other models, which is up to the operator"
+
 // messages reads the body of an Anthropic Messages request.
 func (d *decoder) messages() {
 	r := d.r
@@ -31,6 +35,8 @@ func (d *decoder) messages() {
 		switch name := d.name(k, messagesFields); name {
 		case "model":
 			d.model(v)
+		case "fallbacks":
+			d.forbid(v, otherModels)
 		case "max_tokens":
 			d.outputCap(0, k, v, false, false)
 		case "messages":

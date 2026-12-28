@@ -52,7 +52,7 @@
  ]},
  "diagnostics":{"previous_message_id":"msg_1"},
  "fallback_credit_token":"a token",
- "fallbacks":[{"model":"claude-haiku-5-5"}],
+ "fallbacks":null,
  "inference_geo":"us",
  "mcp_servers":[{"type":"url","url":"https://mail.example.com/sse","name":"mail","authorization_token":"token"}],
  "metadata":{"user_id":"user 42"},

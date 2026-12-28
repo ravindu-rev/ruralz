@@ -132,14 +132,11 @@ stored ID foreign "s3://bucket/clip.mp4" at messages[0].content[8].video.source.
 	text "fin"
 -1.10  other text stopSequences at inferenceConfig.stopSequences[0]
 	text "END OF"
--1.11  other text projectIdentifier at projectIdentifier
-	name "projectIdentifier"
-	text "the north project"
--1.12  other text * at promptVariables.*
+-1.11  other text * at promptVariables.*
 	name "customer name"
--1.13  other text requestMetadata at requestMetadata
+-1.12  other text requestMetadata at requestMetadata
 	name "requestMetadata"
 	name "ticket"
 	text "case 4711"
--1.14  other text name at toolConfig.toolChoice.tool.name
+-1.13  other text name at toolConfig.toolChoice.tool.name
 	text "look_up"

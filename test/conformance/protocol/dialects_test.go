@@ -356,9 +356,9 @@ func nativeCalls() []nativeCall {
 		{name: "embeddings of openai", dialect: openai, op: embed, path: "/v1/embeddings", body: texts},
 		{name: "models of openai", dialect: openai, op: list, path: "/v1/models"},
 		{name: "a page of the models of openai", dialect: openai, op: list, path: "/v1/models?order=asc&limit=5&after=gpt-of-acme"},
-		{name: "responses", dialect: openai, op: generate, path: responses, body: `{"input":"Say hello.", "model":"%m",%c}`, asks: `"max_output_tokens":` + clientCap, sent: `"max_output_tokens":` + nodeCap},
+		{name: "responses", dialect: openai, op: generate, path: responses, body: `{"input":"Say hello.","background":false, "model":"%m",%c}`, asks: `"max_output_tokens":` + clientCap, sent: `"max_output_tokens":` + nodeCap},
 		{name: "responses, streamed", dialect: openai, op: generate, path: responses, stream: true, body: `{"input":"Say hello.","stream":true, "model":"%m"%c}`, sent: `,"max_output_tokens":` + nodeCap},
-		{name: "messages", dialect: anthropic, op: generate, path: messages, body: `{%c, ` + said + `,"model":"%m","metadata":{"user_id":"7"}}`, asks: maxTokens, sent: nodeTokens},
+		{name: "messages", dialect: anthropic, op: generate, path: messages, body: `{%c, ` + said + `,"fallbacks":null,"model":"%m","metadata":{"user_id":"7"}}`, asks: maxTokens, sent: nodeTokens},
 		{name: "messages, streamed", dialect: anthropic, op: generate, path: messages, stream: true, body: `{%c, ` + said + `,"stream":true,"model":"%m"}`, asks: maxTokens, sent: nodeTokens},
 		{name: "messages of a beta call", dialect: anthropic, op: generate, path: messages + "?beta=true", body: `{` + said + `,"model":"%m"%c}`, sent: `,` + nodeTokens},
 		{name: "messages of a beta call, streamed", dialect: anthropic, op: generate, path: messages + "?beta=true", stream: true, body: `{%c, ` + said + `,"stream":true,"model":"%m"}`, asks: maxTokens, sent: nodeTokens},
@@ -371,7 +371,7 @@ func nativeCalls() []nativeCall {
 		{name: "embedContent", dialect: gemini, op: embed, path: "/v1beta/models/%m:embedContent", body: `{"content":{"parts":[{"text":"one two"}]}, "taskType":"RETRIEVAL_QUERY"}`},
 		{name: "models of gemini", dialect: gemini, op: list, path: "/v1beta/models"},
 		{name: "a page of the models of gemini", dialect: gemini, op: list, path: "/v1beta/models?pageToken=next&pageSize=5"},
-		{name: "converse", dialect: bedrock, op: generate, path: "/model/%m/converse", body: `{` + blocks + `, "inferenceConfig":{"maxTokens":%c}}`, asks: clientCap, sent: nodeCap},
+		{name: "converse", dialect: bedrock, op: generate, path: "/model/%m/converse", body: `{` + blocks + `, "projectIdentifier":null,"inferenceConfig":{"maxTokens":%c}}`, asks: clientCap, sent: nodeCap},
 		{name: "converse-stream", dialect: bedrock, op: generate, path: "/model/%m/converse-stream", stream: true, body: `{` + blocks + `%c}`, sent: `,"inferenceConfig":{"maxTokens":` + nodeCap + `}`},
 		{
 			name: "converse with betas", dialect: bedrock, op: generate, path: "/model/%m/converse", body: `{` + blocks + `, %c}`,
@@ -576,6 +576,30 @@ func caseNativeCalls(t *testing.T, n *dialectNode) {
 				c.body = `{"contents":[{"parts":[{"text":"Say hello."}]}]}`
 			}
 			wantProblem(t, n.do(t, h2c, c.request(string(c.dialect))), http.StatusBadRequest, "RZ-AI-002")
+			if got := n.count(c.dialect) - before; got != 0 {
+				t.Errorf("the provider has got %d calls", got)
+			}
+		})
+	}
+	// Nor does a field of the body with which a request goes around the configuration of the
+	// operator. The client learns which one it is.
+	const said, blocks = `"messages":[{"role":"user","content":"Say hello."}]`, `"messages":[{"role":"user","content":[{"text":"Say hello."}]}]`
+	for field, c := range map[string]nativeCall{
+		"background":        {dialect: v1alpha1.AIDialectOpenAI, path: "/v1/responses", body: `{"model":"%m","input":"Say hello.","background":true}`},
+		"fallbacks":         {dialect: v1alpha1.AIDialectAnthropic, path: "/v1/messages", body: `{"model":"%m","max_tokens":5,` + said + `,"fallbacks":[{"model":"claude-of-the-client"}]}`},
+		"projectIdentifier": {dialect: v1alpha1.AIDialectBedrock, path: "/model/%m/converse", body: `{` + blocks + `,"projectIdentifier":"project-of-the-client"}`},
+		"additionalModelRequestFields.fallbacks": {
+			dialect: v1alpha1.AIDialectBedrock, path: "/model/%m/converse", body: `{` + blocks + `,"additionalModelRequestFields":{"fallbacks":"default"}}`,
+		},
+	} {
+		t.Run("refused "+string(c.dialect)+" "+field, func(t *testing.T) {
+			before := n.count(c.dialect)
+			r := n.do(t, h2c, c.request(string(c.dialect)))
+			wantProblem(t, r, http.StatusBadRequest, "RZ-AI-002")
+			all := wantAPIError(t, string(c.dialect), r.Body, http.StatusBadRequest, "RZ-AI-002", field)
+			if detail, _ := all["detail"].(string); !strings.HasPrefix(detail, field+" ") {
+				t.Errorf("the detail is %q, want one that names %s", detail, field)
+			}
 			if got := n.count(c.dialect) - before; got != 0 {
 				t.Errorf("the provider has got %d calls", got)
 			}
