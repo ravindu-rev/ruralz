@@ -65,21 +65,21 @@ func TestPinnedImage(t *testing.T) {
 	k := signingtest.NewKey(t)
 	ref, _ := g.pushPlugin(t, []byte("descriptors"), k, imageOptions())
 	dir := t.TempDir()
-	if got, err := newStore(t, dir, verifier(t, k), g).Pinned().Fetch(t.Context(), ref); err != nil || string(got) != "descriptors" {
+	if got, err := newStore(t, dir, verifier(t, k), g).Pinned().Fetch(t.Context(), ref, noLimit); err != nil || string(got) != "descriptors" {
 		t.Fatalf("Fetch = %q, %v", got, err)
 	}
 	g.down.Store(true)
 	restarted := newStore(t, dir, verifier(t, k), g).Pinned()
-	if got, err := restarted.Fetch(t.Context(), ref); err != nil || string(got) != "descriptors" {
+	if got, err := restarted.Fetch(t.Context(), ref, noLimit); err != nil || string(got) != "descriptors" {
 		t.Errorf("Fetch of a restarted Node while the registry is down = %q, %v, want the cached content", got, err)
 	}
 	layer := revision.Sum([]byte("descriptors"))
 	damage(t, dir, layer, "descriptorz")
-	if got, err := restarted.Fetch(t.Context(), ref); !codeIs(err, "") {
+	if got, err := restarted.Fetch(t.Context(), ref, noLimit); !codeIs(err, "") {
 		t.Errorf("Fetch of a changed cache file while the registry is down = %q, %v, want an error without a code", got, err)
 	}
 	g.down.Store(false)
-	if got, err := restarted.Fetch(t.Context(), ref); err != nil || string(got) != "descriptors" {
+	if got, err := restarted.Fetch(t.Context(), ref, noLimit); err != nil || string(got) != "descriptors" {
 		t.Errorf("Fetch of a changed cache file = %q, %v, want the content of the registry", got, err)
 	}
 	if got, err := os.ReadFile(blobPath(dir, layer)); err != nil || string(got) != "descriptors" {
@@ -132,7 +132,7 @@ func TestPinnedImageRefusals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, err := s.Pinned().Fetch(t.Context(), tt.ref); !codeIs(err, tt.code) {
+			if got, err := s.Pinned().Fetch(t.Context(), tt.ref, noLimit); !codeIs(err, tt.code) {
 				t.Errorf("Fetch = %q, %v, want code %q", got, err, tt.code)
 			}
 		})
@@ -141,11 +141,37 @@ func TestPinnedImageRefusals(t *testing.T) {
 	cause := errors.New("pluginTrustPolicy holds an unknown member")
 	s := newStore(t, t.TempDir(), verifier(t, k), g)
 	s.Distrust(cause)
-	if _, err := s.Pinned().Fetch(t.Context(), signed); !codeIs(err, hub.CodePinnedContent) || !errors.Is(err, cause) {
+	if _, err := s.Pinned().Fetch(t.Context(), signed, noLimit); !codeIs(err, hub.CodePinnedContent) || !errors.Is(err, cause) {
 		t.Errorf("Fetch without a usable trust policy = %v, want RZ-CFG-063 with its cause", err)
 	}
-	if got, err := newStore(t, t.TempDir(), nil, g).Pinned().Fetch(t.Context(), unsigned); err != nil || string(got) != "unsigned" {
+	if got, err := newStore(t, t.TempDir(), nil, g).Pinned().Fetch(t.Context(), unsigned, noLimit); err != nil || string(got) != "unsigned" {
 		t.Errorf("Fetch under a trust policy of mode off = %q, %v", got, err)
+	}
+}
+
+// TestPinnedImageLimit covers an image of more bytes than the source limit
+// leaves: RZ-CFG-001, from the registry and from the cache, which knows the size
+// without asking a registry. One that fits is served from either place, with
+// nothing left empty content too.
+func TestPinnedImageLimit(t *testing.T) {
+	g := newRegistry(t)
+	k := signingtest.NewKey(t)
+	full, _ := g.pushPlugin(t, []byte("descriptors"), k, imageOptions())
+	empty, _ := g.pushPlugin(t, nil, k, imageOptions())
+	src := newStore(t, t.TempDir(), verifier(t, k), g).Pinned()
+	for _, from := range []string{"the registry", "the cache"} {
+		for _, limit := range []int64{10, 0, -1} {
+			if got, err := src.Fetch(t.Context(), full, limit); !codeIs(err, hub.CodePinnedLimit) {
+				t.Errorf("Fetch of 11 bytes from %s with %d left = %q, %v, want RZ-CFG-001", from, limit, got, err)
+			}
+		}
+		if got, err := src.Fetch(t.Context(), full, 11); err != nil || string(got) != "descriptors" {
+			t.Errorf("Fetch of 11 bytes from %s with 11 left = %q, %v", from, got, err)
+		}
+		if got, err := src.Fetch(t.Context(), empty, 0); err != nil || len(got) != 0 {
+			t.Errorf("Fetch of empty content from %s with 0 left = %q, %v", from, got, err)
+		}
+		g.down.Store(true)
 	}
 }
 
@@ -343,7 +369,7 @@ func TestKeep(t *testing.T) {
 		if got, err := restarted.Read(t.Context(), file.Path, file.Digest, noLimit); err != nil || string(got) != "type Query" {
 			t.Errorf("the pinned file after a restart = %q, %v", got, err)
 		}
-		if got, err := restarted.Fetch(t.Context(), image); err != nil || string(got) != "descriptors" {
+		if got, err := restarted.Fetch(t.Context(), image, noLimit); err != nil || string(got) != "descriptors" {
 			t.Errorf("the pinned image after a restart = %q, %v", got, err)
 		}
 	}
@@ -403,7 +429,7 @@ func TestKeep(t *testing.T) {
 			t.Errorf("Keep of a pinned %s in a cache that takes nothing = nil", name)
 		}
 	}
-	if got, err := unwritable.Fetch(t.Context(), image); err != nil || string(got) != "descriptors" {
+	if got, err := unwritable.Fetch(t.Context(), image, noLimit); err != nil || string(got) != "descriptors" {
 		t.Errorf("Fetch with a cache that takes nothing = %q, %v, want the content", got, err)
 	}
 }
@@ -442,7 +468,7 @@ func TestRetainPinned(t *testing.T) {
 		}
 	}
 	for ref, held := range map[string]bool{image: true, oldImage: false} {
-		if _, err := src.Fetch(t.Context(), ref); (err == nil) != held {
+		if _, err := src.Fetch(t.Context(), ref, noLimit); (err == nil) != held {
 			t.Errorf("image %s after Retain: %v, want it held: %v", ref, err, held)
 		}
 	}

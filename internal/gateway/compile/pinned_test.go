@@ -34,7 +34,7 @@ type imagesFake struct {
 	before func()
 }
 
-func (f *imagesFake) Fetch(ctx context.Context, image string) ([]byte, error) {
+func (f *imagesFake) Fetch(ctx context.Context, image string, limit int64) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fetched = append(f.fetched, image)
@@ -43,6 +43,9 @@ func (f *imagesFake) Fetch(ctx context.Context, image string) ([]byte, error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if n := len(f.contents[image]); int64(n) > limit {
+		return nil, errcode.Errorf(hub.CodePinnedLimit, "the layer holds %d bytes", n)
 	}
 	return []byte(f.contents[image]), f.errs[image]
 }
@@ -72,17 +75,21 @@ func pinnedHooks() hub.PinnedHooks {
 // pinningHarness is a harness that serves the milestone in progress, whose
 // fields pin content, with the policy artifacts of arts, and the Factory of
 // its authz.opa Policies.
-func pinningHarness(t *testing.T, arts hub.PolicyArtifacts, images hub.PinnedImages) (*harness, *pipeline.Pipeline, *fakeFactory) {
+func pinningHarness(t *testing.T, arts hub.PolicyArtifacts, images hub.PinnedImages, edit ...func(*pipeline.Options)) (*harness, *pipeline.Pipeline, *fakeFactory) {
 	t.Helper()
 	tc, err := sharedToolchain()
 	if err != nil {
 		t.Fatal(err)
 	}
 	engines := hub.Engines{v1alpha1.PolicyTypeAuthzOPA: engineFake{}}
-	p, err := pipeline.New(pipeline.Options{
+	o := pipeline.Options{
 		Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: engines, CEL: tc.cel, Workers: 1,
 		Schemas: tc.pipe.Schemas(), Registry: registry.NewFor(m3()), Pinned: pinnedHooks(),
-	})
+	}
+	for _, fn := range edit {
+		fn(&o)
+	}
+	p, err := pipeline.New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,6 +247,43 @@ func TestPinnedImageFailures(t *testing.T) {
 	_, ds, err := noRegistry.compile(runPinning(t, p, nil, gateway(""), grpcDoc("cart", `{image: "`+good+`"}`)), nil)
 	if err != nil || len(ds) != 1 || !strings.Contains(text(ds), atImage+good+" cannot be fetched: this run has no registry access") {
 		t.Errorf("without registry access: %v, %s", err, text(ds))
+	}
+}
+
+// TestPinnedImageLimit covers the source limit of a Node, which the canonical
+// bytes, the pinned files and the pinned images of a Revision share: the image
+// that passes it refuses the Revision for good with RZ-CFG-001.
+func TestPinnedImageLimit(t *testing.T) {
+	one, two := pinnedRef("one", "a"), pinnedRef("two", "b")
+	images := &imagesFake{contents: map[string]string{one: strings.Repeat("1", 3000), two: strings.Repeat("2", 3000)}}
+	file := strings.Repeat("f", 3000)
+	docs := []string{
+		gateway(""), grpcDoc("one", `{image: "`+one+`"}`), grpcDoc("two", `{image: "`+two+`"}`),
+		grpcDoc("shop", `{file: "shop.pb", digest: "`+pinnedDigest(file)+`"}`),
+	}
+	files := map[string]string{"shop.pb": file}
+	_, p, _ := pinningHarness(t, nil, images)
+	size := int64(len(runPinning(t, p, files, docs...).Validated.Revision.Content)) + 9000
+	for _, tt := range []struct {
+		name  string
+		limit int64
+		want  string
+	}{
+		{name: "at the limit", limit: size},
+		{name: "one byte past it", limit: size - 1, want: "error RZ-CFG-001 Upstream/two spec.grpc.descriptors: image " + two + " takes the content of the Revision past the limit of"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h, p, _ := pinningHarness(t, nil, images, func(o *pipeline.Options) { o.Limits.MaxSourceBytes = tt.limit })
+			res := runPinning(t, p, files, docs...)
+			if tt.want == "" {
+				h.mustCompile(res, nil).Discard()
+				return
+			}
+			c, ds, err := h.compile(res, nil)
+			if c != nil || err != nil || len(ds) != 1 || !strings.Contains(text(ds), tt.want) {
+				t.Errorf("Compile = %v, %v, %s; want %s and no other try", c, err, text(ds), tt.want)
+			}
+		})
 	}
 }
 

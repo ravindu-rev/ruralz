@@ -129,7 +129,9 @@ type kind struct {
 }
 
 // kinds are the kinds of artifact, whose manifests Retain reads.
-func kinds() []kind { return []kind{policyKind(), pluginKind(), pinnedKind()} }
+func kinds() []kind {
+	return []kind{policyKind(), pluginKind(), pinnedKind(signing.MaxArtifactBytes)}
+}
 
 // policyKind is the policy artifact of authz.opa and authz.cedar: any
 // layers over the OCI empty config, every failure RZ-CFG-054.
@@ -332,9 +334,12 @@ func (s *Store) load(ctx context.Context, ref string, want revision.Digest, k ki
 	if t.err != nil {
 		return nil, nil, errcode.Wrap(cmp.Or(k.sigCode, k.code), fmt.Errorf("%s: %w", ref, t.err))
 	}
-	if layers, ok := s.read(t.verifier, r.Digest, k); ok {
+	if layers, err = s.read(t.verifier, r.Digest, k); err == nil {
 		s.pass(r.Digest, t)
 		return layers, nil, nil
+	}
+	if !errors.Is(err, errMiss) {
+		return nil, nil, err
 	}
 	repo, end, err := s.repository(r)
 	if err != nil {
@@ -344,7 +349,7 @@ func (s *Store) load(ctx context.Context, ref string, want revision.Digest, k ki
 	pulled, err := signing.PullArtifact(ctx, repo, signing.Descriptor{MediaType: signing.MediaTypeImageManifest, Digest: r.Digest},
 		signing.ArtifactOptions{
 			ArtifactLayout: k.layout, Code: k.code, SignatureCode: k.sigCode, SizeCode: k.sizeCode, DigestCode: k.digestCode,
-			Verifier: t.verifier, MaxBytes: k.maxBytes,
+			Verifier: t.verifier, MaxBytes: cmp.Or(k.maxBytes, -1),
 		})
 	if err != nil {
 		if _, coded := errcode.CodeOf(err); !coded && s.cfg.Relay != nil {
@@ -366,39 +371,47 @@ func throughRelay(err error) error {
 	return fmt.Errorf("through Ruralz Control's Plugin pull relay: %w", err)
 }
 
+// errMiss reports an artifact that the cache does not hold, or not as it was
+// pulled.
+var errMiss = errors.New("artifact: not in the cache")
+
 // read returns the cached artifact of kind k whose manifest is d when
-// every blob hashes to its digest, the layers fit k, and, under a verifier
-// v of mode enforce, a cached bundle still verifies; false is a miss.
-func (s *Store) read(v *signing.SigstoreVerifier, d revision.Digest, k kind) ([]signing.ArtifactLayer, bool) {
+// every blob hashes to its digest and, under a verifier v of mode enforce,
+// a cached bundle still verifies, else errMiss. The digest covers the sizes of
+// the layers too, so layers past the bound of k are the error of the pull,
+// without one.
+func (s *Store) read(v *signing.SigstoreVerifier, d revision.Digest, k kind) ([]signing.ArtifactLayer, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	raw, ok := s.blob(d, signing.MaxArtifactBytes)
 	if !ok {
-		return nil, false
+		return nil, errMiss
 	}
 	descs, err := signing.ParseArtifact(raw, k.layout)
 	if err != nil {
-		return nil, false
+		return nil, errMiss
 	}
 	if v != nil && v.Mode() == signing.ModeEnforce && !s.verified(v, d) {
-		return nil, false
+		return nil, errMiss
 	}
-	out := make([]signing.ArtifactLayer, 0, len(descs))
 	// Each stated size is held against what the layers before it leave: a sum
 	// of them could pass the range of an int64.
 	left := k.maxBytes
 	for _, l := range descs {
 		if l.Size > left {
-			return nil, false
+			return nil, errcode.Wrap(cmp.Or(k.sizeCode, k.code), fmt.Errorf("%w: the artifact's layers hold more than %d bytes", signing.ErrTooLarge, k.maxBytes))
 		}
 		left -= l.Size
+	}
+	out := make([]signing.ArtifactLayer, 0, len(descs))
+	for _, l := range descs {
 		data, ok := s.blob(l.Digest, l.Size)
 		if !ok || int64(len(data)) != l.Size {
-			return nil, false
+			return nil, errMiss
 		}
 		out = append(out, signing.ArtifactLayer{MediaType: l.MediaType, Title: l.Title, Digest: l.Digest, Data: data})
 	}
-	return out, true
+	return out, nil
 }
 
 // verified reports whether a bundle cached for manifest d verifies under

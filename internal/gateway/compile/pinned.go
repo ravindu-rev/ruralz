@@ -25,13 +25,15 @@ var ErrPinnedUnavailable = fmt.Errorf("%w: a pinned image's registry did not ans
 // registry: every image it pins, whose content reaches the hook of its field
 // and then the checks that read it, and every policy artifact of
 // policyEngines. It returns the findings of both, sorted, with an error that
-// wraps ErrTransient beside them when none reproduces from the Revision.
+// wraps ErrTransient beside them when none reproduces from the Revision. The
+// bytes of the pinned files, which share a limit with the images, then stay
+// with the Input: a snapshot needs only what the hooks made of them.
 func (b *build) fetch(ctx context.Context) (diag.List, error) {
 	ds, unanswered, err := b.c.d.Pipeline.FetchPinned(ctx, b.v, b.c.d.PinnedImages, b.in.Files)
 	if err != nil {
 		return nil, err
 	}
-	b.b = b.v.Bundle
+	b.b, b.v.PinnedFiles = b.v.Bundle, nil
 	found, err := b.policyEngines(ctx)
 	transient := errors.Is(err, ErrTransient)
 	switch {

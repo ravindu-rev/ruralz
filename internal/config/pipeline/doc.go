@@ -75,8 +75,9 @@
 // I. The files count toward the source limit and come back in
 // hub.Validated.PinnedFiles, for what travels beside the Revision.
 // FetchPinned does the same for pinned images, at the online stage and at a
-// Node's activation, and then runs stages H and I again. A finding is at the
-// pin's field of every resource that pins the content.
+// Node's activation, and then runs stages H and I again. The images share the
+// source limit with the canonical bytes and the pinned files. A finding is at
+// the pin's field of every resource that pins the content.
 //
 // Parse, ReadEnvironments, Converters and BuildFunc give ruralz bundle
 // render --api-version the facade's own loader, conversion registry and

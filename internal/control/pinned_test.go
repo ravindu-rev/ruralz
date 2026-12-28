@@ -125,7 +125,7 @@ func TestPinnedContentFromGitToANode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := signing.PullArtifact(t.Context(), g.pulls(n, name), signing.Descriptor{Digest: ref.Digest}, signing.PinnedImageOptions(verifier))
+	p, err := signing.PullArtifact(t.Context(), g.pulls(n, name), signing.Descriptor{Digest: ref.Digest}, signing.PinnedImageOptions(verifier, signing.MaxArtifactBytes))
 	if err != nil || string(p.Layers[0].Data) != stock {
 		t.Errorf("the Node pulled the pinned image as %+v, %v", p, err)
 	}

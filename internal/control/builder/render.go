@@ -62,7 +62,8 @@ type Rendered struct {
 	// online check that failed leaves it set.
 	state *hub.Validated
 	// unanswered reports an error of the online check, which, unlike an
-	// offline one, another render may not repeat: a registry may answer.
+	// offline one, another render may not repeat: a registry may answer. An
+	// image past the source limit stays that, whatever else is found.
 	unanswered bool
 	// read holds the files the render read.
 	read *sourcetree.Recorder
@@ -116,9 +117,13 @@ func (b *Builder) renderSource(ctx context.Context, env fleet.Environment, src l
 	}
 	return &Rendered{
 		Environment: env.Name, Inputs: inputs, Levels: unsigned(levels), Findings: res.Diagnostics, authors: env.Authors,
-		state: res.Validated, unanswered: res.Validated != nil && res.HasErrors(), read: read,
+		state: res.Validated, unanswered: res.Validated != nil && res.HasErrors() && !slices.ContainsFunc(res.Diagnostics, pastLimit), read: read,
 	}, nil
 }
+
+// pastLimit reports the finding of a resource whose content passes the source
+// limit; the finding of too many diagnostics has the same code and names none.
+func pastLimit(d diag.Diagnostic) bool { return d.Code == codeLimit && d.Resource != nil }
 
 // Levels returns the schema level per apiVersion a render uses now.
 func (b *Builder) Levels() (map[string]uint32, error) {

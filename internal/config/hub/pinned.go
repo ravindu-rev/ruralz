@@ -20,6 +20,9 @@ import (
 // (docs/architecture/02-configuration-model.md "Content pinned by digest").
 // Content that breaks a rule of its field keeps the code of that rule.
 const (
+	// CodePinnedLimit is RZ-CFG-001: content that passes what the source
+	// limit leaves for it.
+	CodePinnedLimit = "RZ-CFG-001"
 	// CodePinnedDigest is RZ-CFG-027: content that does not hash to its
 	// pin.
 	CodePinnedDigest = "RZ-CFG-027"
@@ -189,14 +192,15 @@ type PinnedFinding struct {
 
 // PinnedImages fetches the content of pinned images: by digest, from the
 // registry the reference names with the binary's credentials, verified under
-// the Plugin trust policy. An error with CodePinnedDigest or
-// CodePinnedContent is lasting: a digest mismatch, another layout, a
-// signature that does not pass or a registry that may not be asked. Any
-// other is the registry not answering within the fetch limits, which a Node
-// retries. Implementations are safe for concurrent use.
+// the Plugin trust policy. An error with CodePinnedLimit, CodePinnedDigest or
+// CodePinnedContent is lasting: more content than the caller takes, a digest
+// mismatch, another layout, a signature that does not pass or a registry that
+// may not be asked. Any other is the registry not answering within the fetch
+// limits, which a Node retries. Implementations are safe for concurrent use.
 type PinnedImages interface {
-	// Fetch returns the content of the image a pin names.
-	Fetch(ctx context.Context, image string) ([]byte, error)
+	// Fetch returns the content of the image a pin names. More than limit
+	// bytes are CodePinnedLimit, told before any of them is fetched.
+	Fetch(ctx context.Context, image string, limit int64) ([]byte, error)
 }
 
 // PinnedFile is the verified content of the files that a Revision pins by

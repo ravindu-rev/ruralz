@@ -46,7 +46,8 @@ import (
 
 // Codes the builder raises beside the pipeline's.
 const (
-	// codeLimit is RZ-CFG-001: a Revision too large to record.
+	// codeLimit is RZ-CFG-001: a Revision too large to record, or more
+	// content than the source limit takes.
 	codeLimit = "RZ-CFG-001"
 	// CodeMismatch is RZ-CFG-027: a pushed Bundle that renders to another
 	// digest than the push named.

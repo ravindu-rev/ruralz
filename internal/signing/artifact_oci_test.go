@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -428,11 +429,11 @@ func TestPullPinnedImage(t *testing.T) {
 			if !tt.unsigned {
 				signWith(ctx, t, r, k, m)
 			}
-			o := PinnedImageOptions(trustKeys(t, k))
+			o := PinnedImageOptions(trustKeys(t, k), MaxArtifactBytes)
 			if tt.change != nil {
 				tt.change(s, m)
 				if errors.Is(tt.is, ErrUnavailable) {
-					o = PinnedImageOptions(nil)
+					o = PinnedImageOptions(nil, MaxArtifactBytes)
 				}
 			}
 			p, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, o)
@@ -445,6 +446,69 @@ func TestPullPinnedImage(t *testing.T) {
 			}
 			if err != nil || len(p.Layers) != 1 || string(p.Layers[0].Data) != tt.want {
 				t.Fatalf("PullArtifact = %+v, %v, want %q", p, err, tt.want)
+			}
+		})
+	}
+}
+
+// TestPinnedImageLimit covers what the source limit leaves for a pinned image:
+// one that fits is pulled, and more bytes are RZ-CFG-001 before any of them is
+// fetched. With no room left only empty content passes. A larger source limit
+// leaves the 64 MiB of every pull in force, RZ-CFG-063.
+func TestPinnedImageLimit(t *testing.T) {
+	ctx := t.Context()
+	s := ociregistry.Start(t, ociregistry.Options{})
+	r := newRepo(t, s, nil)
+	five := pushImage(ctx, t, r, testLayer{"x/y", "", []byte("hello")})
+	empty := pushImage(ctx, t, r, testLayer{"x/y", "", nil})
+	// stated returns an image whose manifest states size bytes of content.
+	stated := func(size int64) Descriptor {
+		content, err := json.Marshal(referrerManifest{
+			SchemaVersion: 2, MediaType: MediaTypeImageManifest, Config: ociDescriptor{MediaType: MediaTypeEmpty, Digest: revision.Sum([]byte("{}")).String(), Size: 2},
+			Layers: []ociDescriptor{{MediaType: "x/y", Digest: revision.Sum([]byte("large")).String(), Size: size}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := r.PushManifest(ctx, MediaTypeImageManifest, content, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	var blobs atomic.Int32
+	s.Intercept(func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
+			blobs.Add(1)
+		}
+		return false
+	})
+	for _, tt := range []struct {
+		name  string
+		image Descriptor
+		limit int64
+		want  string
+		code  string
+	}{
+		{name: "as many bytes as are left", image: five, limit: 5, want: "hello"},
+		{name: "one byte more", image: five, limit: 4, code: hub.CodePinnedLimit},
+		{name: "nothing left", image: five, limit: 0, code: hub.CodePinnedLimit},
+		{name: "less than nothing left", image: five, limit: -1, code: hub.CodePinnedLimit},
+		{name: "empty content with nothing left", image: empty, limit: 0},
+		{name: "more than a pull takes", image: stated(MaxArtifactBytes + 1), limit: MaxArtifactBytes, code: hub.CodePinnedLimit},
+		{name: "more than a pull takes under a larger limit", image: stated(MaxArtifactBytes + 1), limit: MaxArtifactBytes + 1, code: hub.CodePinnedContent},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := blobs.Load()
+			p, err := PullArtifact(ctx, r, Descriptor{Digest: tt.image.Digest}, PinnedImageOptions(nil, tt.limit))
+			if tt.code != "" {
+				if !errors.Is(err, ErrTooLarge) || !hasCode(err, tt.code) || blobs.Load() != before {
+					t.Errorf("PullArtifact = %+v, %v after %d fetches of content, want %s before any", p, err, blobs.Load()-before, tt.code)
+				}
+				return
+			}
+			if err != nil || string(p.Layers[0].Data) != tt.want {
+				t.Errorf("PullArtifact = %+v, %v, want %q", p, err, tt.want)
 			}
 		})
 	}

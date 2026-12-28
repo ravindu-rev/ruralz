@@ -150,7 +150,7 @@ type imagesFake struct {
 	fetched []string
 }
 
-func (f *imagesFake) Fetch(_ context.Context, image string) ([]byte, error) {
+func (f *imagesFake) Fetch(_ context.Context, image string, _ int64) ([]byte, error) {
 	f.fetched = append(f.fetched, image)
 	return []byte(f.data), f.err
 }
@@ -158,8 +158,9 @@ func (f *imagesFake) Fetch(_ context.Context, image string) ([]byte, error) {
 // TestPinnedImages fetches a pinned image with the online check, once for
 // all that pin it, and names it in the record with its signers as every
 // artifact. An image nobody can vouch for fails the build with RZ-CFG-063;
-// like any failure of the online check that one is tried again. A preview
-// without the online check fetches nothing.
+// like any failure of the online check that one is tried again. One that passes
+// the source limit is RZ-CFG-001 and stays that, so it is not. A preview without
+// the online check fetches nothing.
 func TestPinnedImages(t *testing.T) {
 	images := &imagesFake{data: descriptortest.Named("cart")}
 	named := "ghcr.example/acme/cart@" + strings.SplitN(pinnedImage, "@", 2)[1]
@@ -182,19 +183,20 @@ func TestPinnedImages(t *testing.T) {
 	if !slices.Equal(meta.Artifacts, []string{named}) || len(meta.Signatures) != 1 || meta.Signatures[0].Artifact != named || len(r.record(t, b.Digest).Pinned) != 0 {
 		t.Errorf("the record names the artifacts %v with the signatures %+v", meta.Artifacts, meta.Signatures)
 	}
-	for name, err := range map[string]error{
-		"no answer":      errors.New("dial tcp: connection refused"),
-		"no signature":   errcode.Errorf(hub.CodePinnedContent, "no Sigstore bundle referrer"),
-		"another digest": errcode.Errorf(hub.CodePinnedDigest, "the layer does not hash to its digest"),
+	for name, tt := range map[string]struct {
+		err   error
+		code  string
+		retry bool
+	}{
+		"no answer":      {errors.New("dial tcp: connection refused"), hub.CodePinnedContent, true},
+		"no signature":   {errcode.Errorf(hub.CodePinnedContent, "no Sigstore bundle referrer"), hub.CodePinnedContent, true},
+		"another digest": {errcode.Errorf(hub.CodePinnedDigest, "the layer does not hash to its digest"), hub.CodePinnedDigest, true},
+		"past the limit": {errcode.Errorf(hub.CodePinnedLimit, "the layer has more bytes"), hub.CodePinnedLimit, false},
 	} {
-		images.err = err
-		want := hub.CodePinnedContent
-		if name == "another digest" {
-			want = hub.CodePinnedDigest
-		}
+		images.err = tt.err
 		b, err := r.Build(t.Context(), prod(), Change{Files: tree(t, files), Source: commit("of " + name)})
-		if err != nil || b.Code != want || !b.Retry {
-			t.Errorf("%s: Build = %+v, %v, want %s and another try", name, b, err, want)
+		if err != nil || b.Code != tt.code || b.Retry != tt.retry {
+			t.Errorf("%s: Build = %+v, %v, want %s and another try %t", name, b, err, tt.code, tt.retry)
 		}
 	}
 }

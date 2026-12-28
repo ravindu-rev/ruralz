@@ -228,8 +228,9 @@ func TestStatedSizes(t *testing.T) {
 	if err := s.put(restated, raw); err != nil {
 		t.Fatal(err)
 	}
-	if n := allocs.Bytes(func() { _, ok = s.read(nil, restated, policyKind()) }); ok || n >= uint64(len(large)) {
-		t.Errorf("read = %v with %d bytes allocated, want a miss that does not read the layer of %d bytes", ok, n, len(large))
+	var err error
+	if n := allocs.Bytes(func() { _, err = s.read(nil, restated, policyKind()) }); !errors.Is(err, signing.ErrTooLarge) || n >= uint64(len(large)) {
+		t.Errorf("read = %v with %d bytes allocated, want ErrTooLarge before it reads the layer of %d bytes", err, n, len(large))
 	}
 }
 

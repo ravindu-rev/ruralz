@@ -638,12 +638,15 @@ type fakeImages struct {
 	fetches []string
 }
 
-func (f *fakeImages) Fetch(ctx context.Context, image string) ([]byte, error) {
+func (f *fakeImages) Fetch(ctx context.Context, image string, limit int64) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fetches = append(f.fetches, image)
 	if err := f.errs[image]; err != nil {
 		return nil, err
+	}
+	if n := len(f.data[image]); int64(n) > limit {
+		return nil, errcode.Errorf(hub.CodePinnedLimit, "the layer holds %d bytes", n)
 	}
 	return []byte(f.data[image]), ctx.Err()
 }
@@ -788,6 +791,74 @@ func TestPinnedImages(t *testing.T) {
 	cancel()
 	if _, _, err := newPipeline(t, Options{}).FetchPinned(ctx, v, &fakeImages{}, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("FetchPinned(canceled) = %v", err)
+	}
+}
+
+// TestPinnedImagesLimit covers the source limit, which the canonical bytes, the
+// pinned files and the pinned images of a Revision share: the image that passes
+// it is RZ-CFG-001 at each of its pins, the same one whatever the order in which
+// they arrive, and asking again finds no other answer. The Bundle then has the
+// value of no image, and nothing is said of what the others hold.
+func TestPinnedImagesLimit(t *testing.T) {
+	const size = 4000
+	file := strings.Repeat("f", size)
+	files := map[string]string{"ruralz.yaml": gatewayDoc, "f.yaml": grpcUpstream("a-file", filePin("f.pb", file)), "f.pb": file}
+	data := map[string]string{}
+	for i := range 6 {
+		name := fmt.Sprintf("u%d", i)
+		files[name+".yaml"] = docs(grpcUpstream(name, imagePin(imageOf(name))), grpcUpstream(name+"-b", imagePin(imageOf(name))))
+		data[imageOf(name)] = strings.Repeat(fmt.Sprint(i), size)
+	}
+	data[imageOf("u1")] = "bad" + data[imageOf("u1")][3:]
+	used := int64(len(run(t, newPipeline(t, Options{}), bundle(files), Request{}).Validated.Revision.Content)) + size
+	outage, refused := errors.New("connection refused"), errcode.Errorf(hub.CodePinnedContent, "no valid signature of a trusted key")
+	for _, tt := range []struct {
+		name string
+		// left is what the content and the file leave of the limit.
+		left int64
+		errs map[string]error
+		want []string
+	}{
+		{name: "at the limit", left: 6 * size, want: []string{"u1 RZ-CFG-062", "u1-b RZ-CFG-062"}},
+		{name: "one byte past it", left: 6*size - 1, want: []string{"u5 RZ-CFG-001", "u5-b RZ-CFG-001"}},
+		{name: "before the last image", left: 3*size - 1, errs: map[string]error{imageOf("u4"): refused}, want: []string{"u2 RZ-CFG-001", "u2-b RZ-CFG-001"}},
+		{name: "nothing left", want: []string{"u0 RZ-CFG-001", "u0-b RZ-CFG-001"}},
+		{
+			name: "beside a registry that does not answer", left: 3*size - 1, errs: map[string]error{imageOf("u0"): outage},
+			want: []string{"u0 RZ-CFG-063", "u0-b RZ-CFG-063", "u3 RZ-CFG-001", "u3-b RZ-CFG-001"},
+		},
+	} {
+		for _, workers := range []int{1, 4} {
+			t.Run(fmt.Sprintf("%s, %d workers", tt.name, workers), func(t *testing.T) {
+				hooks := hub.PinnedHooks{hub.PinnedDescriptors: func(_ context.Context, data []byte) (any, []hub.PinnedFinding, error) {
+					if strings.HasPrefix(string(data), "bad") {
+						return nil, []hub.PinnedFinding{{Code: "RZ-CFG-062", Message: "the content breaks a rule"}}, nil
+					}
+					return len(data), nil, nil
+				}}
+				limit := used + tt.left
+				p := newPipeline(t, Options{
+					Workers: workers, Pinned: hooks, PinnedImages: &fakeImages{data: data, errs: tt.errs}, Limits: loader.Limits{MaxSourceBytes: limit},
+				})
+				res := run(t, p, bundle(files), Request{Online: true})
+				var got []string
+				for _, d := range res.Diagnostics {
+					got = append(got, d.Resource.Name+" "+d.Code)
+					if d.Code == CodeLimit && !strings.HasSuffix(d.Message, fmt.Sprintf(" takes the content of the Revision past the limit of %d bytes", limit)) {
+						t.Errorf("%s: %s", d.Resource.Name, d.Message)
+					}
+				}
+				if !slices.Equal(got, tt.want) || res.Unanswered || res.Validated == nil {
+					t.Fatalf("diagnostics %q, Unanswered %t; want %q\n%s", got, res.Unanswered, tt.want, strings.Join(texts(res.Diagnostics), "\n"))
+				}
+				limited := slices.Contains(codes(res.Diagnostics), CodeLimit)
+				for name, value := range valuesOf(res.Validated) {
+					if held := value != "-"; held != (name == "Upstream/a-file" || (!limited && !strings.HasPrefix(name, "Upstream/u1"))) {
+						t.Errorf("%s has the value %q", name, value)
+					}
+				}
+			})
+		}
 	}
 }
 

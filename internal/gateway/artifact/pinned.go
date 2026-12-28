@@ -20,12 +20,16 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
-// pinnedKind is an image that a Bundle pins by digest: any OCI image manifest
-// with one layer, whose bytes are the content. Bytes of another digest are
-// RZ-CFG-027, and every other deterministic failure is RZ-CFG-063.
-func pinnedKind() kind {
-	o := signing.PinnedImageOptions(nil)
-	return kind{name: "pinned", layout: o.ArtifactLayout, code: o.Code, digestCode: o.DigestCode, maxBytes: signing.MaxArtifactBytes}
+// pinnedKind is an image that a Bundle pins by digest, of at most limit bytes:
+// any OCI image manifest with one layer, whose bytes are the content. Bytes of
+// another digest are RZ-CFG-027, more than limit RZ-CFG-001, and every other
+// deterministic failure is RZ-CFG-063.
+func pinnedKind(limit int64) kind {
+	o := signing.PinnedImageOptions(nil, limit)
+	return kind{
+		name: "pinned", layout: o.ArtifactLayout, code: o.Code, sizeCode: o.SizeCode, digestCode: o.DigestCode,
+		maxBytes: min(max(limit, 0), signing.MaxArtifactBytes),
+	}
 }
 
 // Pinned returns the Node's side of content pinned by digest on s.
@@ -49,10 +53,11 @@ var (
 // when its entry verifies, else pulled, verified under the Plugin trust
 // policy and cached as policy artifacts are. Another layout, a signature that
 // does not pass, and a registry that the egress guard keeps the Node from
-// asking, are RZ-CFG-063, and bytes of another digest RZ-CFG-027; a registry
-// or relay that does not answer carries no code.
-func (p Pinned) Fetch(ctx context.Context, image string) ([]byte, error) {
-	layers, err := p.s.pull(ctx, image, revision.Digest{}, pinnedKind())
+// asking, are RZ-CFG-063, more than limit bytes RZ-CFG-001, and bytes of
+// another digest RZ-CFG-027; a registry or relay that does not answer carries
+// no code.
+func (p Pinned) Fetch(ctx context.Context, image string, limit int64) ([]byte, error) {
+	layers, err := p.s.pull(ctx, image, revision.Digest{}, pinnedKind(limit))
 	if err != nil {
 		return nil, refused(err)
 	}
@@ -166,7 +171,7 @@ func (p Pinned) Keep(ctx context.Context, pins pinned.Pins) error {
 		}
 	}
 	for _, image := range pins.Images {
-		_, unwritten, err := p.s.load(ctx, image, revision.Digest{}, pinnedKind())
+		_, unwritten, err := p.s.load(ctx, image, revision.Digest{}, pinnedKind(signing.MaxArtifactBytes))
 		if err := errors.Join(err, unwritten); err != nil {
 			return fmt.Errorf("artifact: keep the pinned image %s: %w", image, err)
 		}

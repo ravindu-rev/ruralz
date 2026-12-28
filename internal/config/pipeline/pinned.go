@@ -29,8 +29,9 @@ type pinnedRun struct {
 	// place did not answer.
 	ds         diag.List
 	unanswered int
-	// limited reports a pinned file past the source limit, which ends the
-	// run.
+	// limit is the source limit, and limited reports content past it, which
+	// ends the run of a file and leaves an image without a value.
+	limit   int64
 	limited bool
 	// files are the verified files, once per digest and in order of the
 	// digests.
@@ -58,6 +59,12 @@ func (r *pinnedRun) failed(p hub.Pin, subject string, err error) {
 		r.unanswered++
 	}
 	r.report(p, f)
+}
+
+// passes adds the finding of content that takes what past the source limit.
+func (r *pinnedRun) passes(p hub.Pin, subject, what string) {
+	r.limited = true
+	r.report(p, hub.PinnedFinding{Code: CodeLimit, Message: subject + " takes " + what + " past the limit of " + strconv.FormatInt(r.limit, 10) + " bytes"})
 }
 
 // size returns the bytes of the verified files.
@@ -142,7 +149,7 @@ func (r *pinnedRun) take(h *hookRun) error {
 // limit RZ-CFG-001, each at the pin's field. The error is ctx's or a fault of
 // the release.
 func (p *Pipeline) pinnedFiles(ctx context.Context, b *hub.Bundle, in input) (*pinnedRun, error) {
-	run := &pinnedRun{locate: in.files}
+	run := &pinnedRun{locate: in.files, limit: p.limits.MaxSourceBytes}
 	src := in.pinned
 	if src == nil {
 		src = pinned.None("cannot be read: this run has no place to read it from")
@@ -162,8 +169,7 @@ func (p *Pipeline) pinnedFiles(ctx context.Context, b *hub.Bundle, in input) (*p
 			switch {
 			case errors.Is(f.err, pinned.ErrUnread):
 			case errors.Is(f.err, pinned.ErrLimit):
-				run.limited = true
-				run.report(pin, hub.PinnedFinding{Code: CodeLimit, Message: subject + " takes " + in.budgetName() + " past the limit of " + strconv.FormatInt(p.limits.MaxSourceBytes, 10) + " bytes"})
+				run.passes(pin, subject, in.budgetName())
 			case f.err != nil:
 				run.failed(pin, subject, f.err)
 			case f.sum != d:
@@ -286,11 +292,13 @@ func (p *Pipeline) readPinned(ctx context.Context, src pinned.Source, fs []*read
 //
 // An image that cannot be fetched, of another layout or without a valid
 // signature is RZ-CFG-063 at the pin's field, one whose bytes do not hash to
-// their digest RZ-CFG-027, and without images each is RZ-CFG-063. unanswered
-// reports findings that are all of a registry, or a relay, that did not
-// answer, so that asking again may not find them. files locates the findings;
-// nil locates them by each resource's own source. The error is ctx's or a
-// fault of the release.
+// their digest RZ-CFG-027, and without images each is RZ-CFG-063. The images
+// share the source limit with the canonical bytes and the pinned files of v:
+// the one that passes it, in the order of their first pins, is RZ-CFG-001, and
+// the Bundle then gets no value of any. unanswered reports findings that are
+// all of a registry, or a relay, that did not answer, so that asking again may
+// not find them. files locates the findings; nil locates them by each
+// resource's own source. The error is ctx's or a fault of the release.
 func (p *Pipeline) FetchPinned(ctx context.Context, v *hub.Validated, images hub.PinnedImages, files *tree.FileTable) (ds diag.List, unanswered bool, err error) {
 	return p.fetchPinned(ctx, v, images, files, nil)
 }
@@ -298,15 +306,8 @@ func (p *Pipeline) FetchPinned(ctx context.Context, v *hub.Validated, images hub
 // fetchPinned is FetchPinned with the bytes of the files of the run, which
 // place a finding within a field.
 func (p *Pipeline) fetchPinned(ctx context.Context, v *hub.Validated, images hub.PinnedImages, files *tree.FileTable, text func(tree.FileID) ([]byte, bool)) (ds diag.List, unanswered bool, err error) {
-	type fetched struct {
-		// ref is the reference of the first pin, and hooked has the pins by
-		// field.
-		ref    string
-		hooked []*hookRun
-		err    error
-	}
-	byName := map[string]*fetched{}
-	var order []*fetched
+	byName := map[string]*pinnedImage{}
+	var order []*pinnedImage
 	for _, pin := range v.Bundle.Pins() {
 		if pin.Image() == "" {
 			continue
@@ -314,7 +315,7 @@ func (p *Pipeline) fetchPinned(ctx context.Context, v *hub.Validated, images hub
 		name := hub.PinnedName(pin.Content)
 		f := byName[name]
 		if f == nil {
-			f = &fetched{ref: pin.Image()}
+			f = &pinnedImage{ref: pin.Image()}
 			byName[name] = f
 			order = append(order, f)
 		}
@@ -329,35 +330,31 @@ func (p *Pipeline) fetchPinned(ctx context.Context, v *hub.Validated, images hub
 	if len(order) == 0 {
 		return nil, false, ctx.Err()
 	}
-	// The bytes of an image go once its hooks have run, so a run holds those
-	// of at most Workers images.
-	if err := p.parallel(ctx, len(order), func(_ *worker, i int) {
-		f := order[i]
-		if images == nil {
-			f.err = pinned.Unavailable("cannot be fetched: this run has no registry access", "", nil)
-			return
-		}
-		data, err := images.Fetch(ctx, f.ref)
-		if f.err = err; err != nil {
-			return
-		}
-		for _, h := range f.hooked {
-			p.hook(ctx, h, data)
-		}
-	}); err != nil {
+	budget := p.limits.MaxSourceBytes - int64(len(v.Revision.Content))
+	for _, f := range v.PinnedFiles {
+		budget -= int64(len(f.Data))
+	}
+	order, fits, err := p.fetchImages(ctx, images, order, max(budget, 0))
+	if err != nil {
 		return nil, false, err
 	}
-	run := &pinnedRun{locate: files}
+	run := &pinnedRun{locate: files, limit: p.limits.MaxSourceBytes}
 	for _, f := range order {
 		for _, h := range f.hooked {
-			if f.err != nil {
+			switch {
+			case f.passes():
+				for _, pin := range h.pins {
+					run.passes(pin, "image "+pin.Image(), "the content of the Revision")
+				}
+			case f.err != nil:
 				for _, pin := range h.pins {
 					run.failed(pin, "image "+pin.Image(), f.err)
 				}
-				continue
-			}
-			if err := run.take(h); err != nil {
-				return nil, false, err
+			case fits:
+				if err := run.take(h); err != nil {
+					return nil, false, err
+				}
+			default:
 			}
 		}
 	}
@@ -370,6 +367,87 @@ func (p *Pipeline) fetchPinned(ctx context.Context, v *hub.Validated, images hub
 		run.ds = append(run.ds, found...)
 	}
 	return run.ds, run.unanswered > 0 && run.unanswered == len(run.ds), nil
+}
+
+// pinnedImage is one image of a run, fetched once however many pins name it.
+type pinnedImage struct {
+	// ref is the reference of the first pin, and hooked has the pins by
+	// field.
+	ref    string
+	hooked []*hookRun
+	// asked reports a fetch: size is how many bytes the image has, or err why
+	// they are not at hand.
+	asked bool
+	size  int64
+	err   error
+}
+
+// passes reports an image with more bytes than its fetch took.
+func (f *pinnedImage) passes() bool {
+	code, _ := errcode.CodeOf(f.err)
+	return code == hub.CodePinnedLimit
+}
+
+// fetchImages fetches fs, which together may take budget bytes, at most
+// Workers at a time, and hands each to the hooks of its pins, after which its
+// bytes go. fits is false when they pass the budget: the images it returns then
+// end at the one that passes it, and what the hooks made of the others counts
+// for nothing.
+//
+// Which image a shared budget stops depends on the schedule, so past it the
+// images are counted again in order, and one of unknown size is fetched again.
+func (p *Pipeline) fetchImages(ctx context.Context, images hub.PinnedImages, fs []*pinnedImage, budget int64) (_ []*pinnedImage, fits bool, _ error) {
+	fetch := func(f *pinnedImage, limit int64) []byte {
+		f.asked, f.size = true, 0
+		if images == nil {
+			f.err = pinned.Unavailable("cannot be fetched: this run has no registry access", "", nil)
+			return nil
+		}
+		var data []byte
+		if data, f.err = images.Fetch(ctx, f.ref, limit); f.err != nil {
+			return nil
+		}
+		f.size = int64(len(data))
+		return data
+	}
+	var left atomic.Int64
+	var passed atomic.Bool
+	left.Store(budget)
+	if err := p.parallel(ctx, len(fs), func(_ *worker, i int) {
+		if passed.Load() {
+			return
+		}
+		f := fs[i]
+		data := fetch(f, max(left.Load(), 0))
+		if f.passes() || left.Add(-f.size) < 0 {
+			passed.Store(true)
+			return
+		}
+		if f.err != nil {
+			return
+		}
+		for _, h := range f.hooked {
+			p.hook(ctx, h, data)
+		}
+	}); err != nil || !passed.Load() {
+		return fs, true, err
+	}
+	for i, f := range fs {
+		if !f.asked || f.passes() {
+			fetch(f, budget)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		if f.size > budget {
+			f.err = errcode.Wrap(hub.CodePinnedLimit, pinned.ErrLimit)
+		}
+		if f.passes() {
+			return fs[:i+1], false, nil
+		}
+		budget -= f.size
+	}
+	return fs, false, nil
 }
 
 // recheck runs stages H and I and, for the GraphQL documents, K on b, which

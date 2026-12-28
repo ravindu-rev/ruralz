@@ -90,7 +90,12 @@ type imageRegistry struct {
 }
 
 // Fetch implements hub.PinnedImages.
-func (r imageRegistry) Fetch(context.Context, string) ([]byte, error) { return []byte(r.data), r.err }
+func (r imageRegistry) Fetch(_ context.Context, _ string, limit int64) ([]byte, error) {
+	if r.err == nil && int64(len(r.data)) > limit {
+		return nil, errcode.Errorf(hub.CodePinnedLimit, "the layer holds %d bytes", len(r.data))
+	}
+	return []byte(r.data), r.err
+}
 
 // contents is a content store that holds what it maps from its digest; one
 // that lacks an object does not answer.
@@ -288,9 +293,10 @@ spec:
 // TestCompilingPinnedContent reproduces what a Node finds in the content a
 // Revision pins: a file it reads from the content store, and an image it
 // fetches as a Node does. Bytes that are not those of the pin and content
-// that breaks a rule of its field are findings; a content store or registry
-// that does not answer says nothing about the Revision, whichever code the
-// pipeline has for it. A comparison needs none of the content.
+// that breaks a rule of its field are findings, and so is more content than the
+// source limit takes; a content store or registry that does not answer says
+// nothing about the Revision, whichever code the pipeline has for it. A
+// comparison needs none of the content.
 func TestCompilingPinnedContent(t *testing.T) {
 	const bad = "broken descriptors"
 	good := descriptortest.Named("cart")
@@ -325,6 +331,7 @@ func TestCompilingPinnedContent(t *testing.T) {
 			name: "an image of another digest", images: imageRegistry{registryFake: registryFake{errcode.Errorf(hub.CodePinnedDigest, "digest mismatch")}},
 			rev: image, want: []string{hub.CodePinnedDigest},
 		},
+		{name: "an image past the size of a Revision", images: imageRegistry{data: strings.Repeat("x", 8<<10)}, rev: image, want: []string{pipeline.CodeLimit}},
 		{name: "an image whose registry is down", images: imageRegistry{registryFake: registryFake{outOfReach}}, rev: image, fails: outOfReach},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
