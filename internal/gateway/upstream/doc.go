@@ -67,7 +67,9 @@
 // fixed) and close after healthCheck.pingTimeout (5 s by default)
 // unanswered; a server's stream limit opens another connection. No pool asks
 // for or decodes compression, and each caps a response header block at the
-// client header ceiling, 256 KiB (MaxResponseHeaderBytes). Connections count
+// client header ceiling, 256 KiB (MaxResponseHeaderBytes). The body of a
+// request goes to an HTTP/2 server in frames of at most 32 KiB, as long as the
+// buffer that net/http holds for it (shortFrames). Connections count
 // in ruralz_upstream_pool_connections, active while an attempt uses them.
 // Idle connections close after 90 s (IdleConnTimeout).
 //

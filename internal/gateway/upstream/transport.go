@@ -183,6 +183,7 @@ func (p *pool) transport() *http.Transport {
 	switch {
 	case e.version == v1alpha1.UpstreamHTTPVersionH2C:
 		protos.SetUnencryptedHTTP2(true)
+		tr.DialContext = p.dialH2C
 	case e.cfg != nil:
 		protos.SetHTTP1(true)
 		protos.SetHTTP2(!e.http1)
@@ -260,6 +261,15 @@ func (p *pool) dial(ctx context.Context, network, _ string) (net.Conn, error) {
 	return p.track(c), nil
 }
 
+// dialH2C dials like dial a server that speaks HTTP/2 from its first byte on.
+func (p *pool) dialH2C(ctx context.Context, network, addr string) (net.Conn, error) {
+	c, err := p.dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	return &shortFrames{Conn: c}, nil
+}
+
 // dialTLS dials like dial and runs the TLS handshake within the entry's
 // tls.handshakeTimeout with the TLS entry's current configuration: rotated
 // values reach new connections only. The server name is the SNI when set,
@@ -287,6 +297,9 @@ func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, err
 			err = fmt.Errorf("%w: %w", errHandshakeTimeout, err)
 		}
 		return nil, &handshakeError{err: err}
+	}
+	if tc.ConnectionState().NegotiatedProtocol == alpnH2 {
+		return newSecureFrames(tc), nil
 	}
 	return tc, nil
 }
@@ -416,15 +429,19 @@ func (c *trackedConn) Close() error {
 }
 
 // trackedOf returns the trackedConn under a connection the pool reports
-// (httptrace.GotConnInfo.Conn): the connection itself for cleartext and
-// HTTP/3, the one under the *tls.Conn for TLS over TCP.
+// (httptrace.GotConnInfo.Conn): the connection itself for HTTP/1.1 in cleartext
+// and for HTTP/3, the one under the *tls.Conn for TLS over TCP, and for HTTP/2
+// the one under its frames.
 func trackedOf(c net.Conn) *trackedConn {
 	switch x := c.(type) {
 	case *trackedConn:
 		return x
+	case *shortFrames:
+		return trackedOf(x.Conn)
+	case *secureFrames:
+		return trackedOf(x.tls)
 	case *tls.Conn:
-		t, _ := x.NetConn().(*trackedConn)
-		return t
+		return trackedOf(x.NetConn())
 	default:
 		return nil
 	}
