@@ -235,6 +235,24 @@ func TestLateStallCallback(t *testing.T) {
 	}
 }
 
+// TestEndAtTheStallTimeout checks that a timeout as long as the stall timeout ejects the
+// Endpoint also where the attempt's timer runs before the one of its stall: what counts
+// is that the attempt got no headers for as long.
+func TestEndAtTheStallTimeout(t *testing.T) {
+	for timeout, want := range map[time.Duration]bool{DefaultStallTimeout - time.Nanosecond: false, DefaultStallTimeout: true} {
+		tr, clk, _, _ := newTracker(t, 2, nil)
+		var a Attempt
+		ejected := false
+		// Of two timers due at once, the clock fires the one armed first.
+		clk.AfterFunc(timeout, func() { ejected = a.End(clk.Now(), Outcome{Failed: true, Cause: CauseTimeout}) })
+		tr.View(clk.Now()).Begin(&a, 0, clk.Now())
+		clk.Advance(DefaultStallTimeout)
+		if healthy, _ := tr.Healthy(clk.Now()); ejected != want || (healthy == 1) != want || tr.stalled.Load() != 0 {
+			t.Errorf("a timeout of %v: ejected %v, %d Endpoints healthy, %d attempts stalled, want an ejection: %v", timeout, ejected, healthy, tr.stalled.Load(), want)
+		}
+	}
+}
+
 // TestAttemptsRealClock runs attempts concurrently on the real clock under
 // the race detector: stall timers fire asynchronously while Attempts are
 // reused.
