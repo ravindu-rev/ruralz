@@ -279,14 +279,14 @@ func TestReadOnlyAfterDemotion(t *testing.T) {
 	if n := m.since(before).errors["READONLY"]; n != 1 {
 		t.Errorf("READONLY replies = %d, want 1", n)
 	}
-	loads := commandStats(e, promoted)["SCRIPT LOAD"]
+	loads := commandStats(t, promoted)["SCRIPT LOAD"]
 	var r response
 	e.waitFor("a call on the new primary", func() bool {
 		e.advance(time.Second)
 		r = e.get("/limited", "x-client", "d")
 		return r.status == http.StatusOK
 	})
-	if got := commandStats(e, promoted); got["SCRIPT LOAD"] <= loads || got["EVALSHA"] == 0 {
+	if got := commandStats(t, promoted); got["SCRIPT LOAD"] <= loads || got["EVALSHA"] == 0 {
 		t.Errorf("the new primary got %d script loads and %d EVALSHA calls after the demotion", got["SCRIPT LOAD"]-loads, got["EVALSHA"])
 	}
 }

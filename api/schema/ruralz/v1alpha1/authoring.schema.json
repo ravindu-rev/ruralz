@@ -6803,6 +6803,7 @@
         "dimensions": {
           "anyOf": [
             {
+              "maximum": 4096,
               "minimum": 1,
               "type": "integer"
             },

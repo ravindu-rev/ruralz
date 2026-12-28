@@ -73,7 +73,12 @@ func (d *Driver) options() rueidis.ClientOption {
 		opt.PipelineMultiplex = -1
 	}
 	opt.RingScaleEachConn = ringScaleOf(d.lim.InFlight, d.lim.PipelinedPerShard)
-	opt.BlockingPoolSize = max(d.lim.DedicatedPerShard, 1)
+	// No call of the State client uses a dedicated connection: those are the
+	// vector client's.
+	opt.BlockingPoolSize = 1
+	if d.parent != nil {
+		d.vectorOptions(&opt)
+	}
 	switch d.topo {
 	case statestore.TopologyCluster:
 		opt.Sentinel = rueidis.SentinelOption{}
@@ -150,7 +155,8 @@ func (d *Driver) maintain(ctx context.Context) {
 // slot map and makes the client know each of its primaries (introduce),
 // probes half-open breakers, opens the pipelined connections of each shard
 // that serves for the first time (warm), reads INFO memory and retries
-// pending script loads.
+// pending script loads. A vector client leaves the readings to its parent
+// and keeps each shard's lanes and indexes (tend).
 func (d *Driver) tick(ctx context.Context) {
 	c := d.loadClient()
 	if c == nil {
@@ -201,12 +207,19 @@ func (d *Driver) tick(ctx context.Context) {
 			continue
 		}
 		d.warm(ctx, c, sh)
+		if sh.vec != nil {
+			d.tend(ctx, c, sh)
+		}
 		now := d.clk.Now()
 		if !sh.mem.due(now) {
 			continue
 		}
 		if sh.pending.Load() {
 			d.requestScripts(ctx, sh)
+		}
+		if sh.vec != nil {
+			sh.mem.postpone(now, d.lim.MemoryPollSlow)
+			continue
 		}
 		d.readMemory(ctx, c, sh, now)
 	}
@@ -259,6 +272,7 @@ func (d *Driver) connectClient(ctx context.Context) bool {
 	}
 	d.client.Store(&clientRef{c: c})
 	d.readyOnce.Do(func() { close(d.ready) })
+	d.changes.raise()
 	return true
 }
 
@@ -350,8 +364,8 @@ func (d *Driver) warm(ctx context.Context, c rueidis.Client, sh *shard) {
 // tell: rueidis dials every seed of a cluster at once, goes on with the first
 // that answers, and closes the connection of each other one, which carries no
 // command, when its answer comes. The first HELLO without a reply, as each is
-// once the driver closed, ends it.
-func (d *Driver) openPipelined(ctx context.Context, node rueidis.Client) {
+// once the driver closed, ends it. It reports whether that many answered.
+func (d *Driver) openPipelined(ctx context.Context, node rueidis.Client) bool {
 	want := pipelinedConns(d.lim.PipelinedPerShard)
 	answered := make(map[int64]struct{}, want)
 	for i := 0; i < maxHellos && len(answered) < want; i++ {
@@ -359,19 +373,21 @@ func (d *Driver) openPipelined(ctx context.Context, node rueidis.Client) {
 		r := node.Do(actx, node.B().Arbitrary("HELLO").Build().SetSlot(strconv.Itoa(i)))
 		cancel()
 		if r.NonRedisError() != nil {
-			return
+			return false
 		}
 		m, _ := r.AsMap()
 		v := m["id"]
 		id, _ := v.AsInt64()
 		answered[id] = struct{}{}
 	}
+	return len(answered) == want
 }
 
 // readMemory reads INFO memory from sh. A failed or incomplete reading is
 // retried after the fast interval. The first reading without
 // maxmemory_policy logs one WARN (eviction policy unknown), and the first
-// with maxmemory 0 one WARN (no store admitted).
+// with maxmemory 0 one WARN (no store that keeps to the memory rules is
+// admitted).
 func (d *Driver) readMemory(ctx context.Context, c rueidis.Client, sh *shard, now time.Time) {
 	node := d.nodeClient(c, sh.addr)
 	if node == nil {
@@ -391,6 +407,6 @@ func (d *Driver) readMemory(ctx context.Context, c rueidis.Client, sh *shard, no
 		d.log.WarnContext(ctx, "state store reading lacks maxmemory_policy; eviction policy unknown", slog.String(catalog.KeyShard, sh.id))
 	}
 	if r.max == 0 && d.unlimitedWarned.CompareAndSwap(false, true) {
-		d.log.WarnContext(ctx, "state store reports maxmemory 0; Response Cache stores skip", slog.String(catalog.KeyShard, sh.id))
+		d.log.WarnContext(ctx, "state store reports maxmemory 0; cache stores under the memory rules skip", slog.String(catalog.KeyShard, sh.id))
 	}
 }

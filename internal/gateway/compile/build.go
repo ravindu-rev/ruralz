@@ -101,6 +101,8 @@ type build struct {
 	// limitPolicies and cachePolicies report a reached ratelimit, quota
 	// or ai.token-budget Policy and a reached cache Policy.
 	limitPolicies, cachePolicies bool
+	// semantic is the indexes the Routes' Semantic Caches use.
+	semantic []statestore.SemanticUse
 
 	stateTimeout time.Duration
 	limits       snapshot.Limits
@@ -164,9 +166,10 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 }
 
 // collect finds what some Route reaches: the attachment of each Policy an
-// effective chain runs, client and upstream legs alike, and the Upstreams
-// the Routes name in upstreams, a composition step or a mirror. It indexes
-// the CEL expressions of the Revision by their resource.
+// effective chain runs, client and upstream legs alike, the indexes of its
+// Semantic Cache, and the Upstreams the Routes name in upstreams, a
+// composition step or a mirror. It indexes the CEL expressions of the
+// Revision by their resource.
 func (b *build) collect() {
 	b.byKey = map[attachKey]*attachment{}
 	b.uses = map[diag.ResourceID][]hub.CELUse{}
@@ -192,6 +195,7 @@ func (b *build) collect() {
 		if ch == nil {
 			continue
 		}
+		b.semantic = append(b.semantic, b.semanticUses(rt, ch)...)
 		for ph := range phase.Count {
 			for _, e := range ch.Client[ph] {
 				b.attach(e)

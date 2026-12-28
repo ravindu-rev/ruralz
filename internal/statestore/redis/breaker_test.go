@@ -73,8 +73,8 @@ func TestOpenBreakerSkipsWritesAndReads(t *testing.T) {
 	ws := []*statestore.Write{
 		{Kind: statestore.OpRefund, Timeout: callTO, Refund: statestore.Refund{Name: "q", Window: time.Hour, WindowStart: start(), Digest: d}},
 		{Kind: statestore.OpCacheInvalidate, Timeout: callTO, Invalidate: d},
-		{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: statestore.CacheStore{Key: k, Variant: d, TTL: time.Hour, Entry: []byte("e"), Token: 1}},
-		{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: statestore.CacheLease{Key: k, Mode: statestore.LeaseTake, Token: 1}},
+		{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: &statestore.CacheStore{Key: k, Variant: d, TTL: time.Hour, Entry: []byte("e"), Token: 1}},
+		{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: &statestore.CacheLease{Key: k, Mode: statestore.LeaseTake, Token: 1}},
 	}
 	f.write(ws...)
 	for i, w := range ws {

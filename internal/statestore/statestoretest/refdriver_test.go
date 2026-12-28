@@ -35,6 +35,11 @@ type refDriver struct {
 	str    map[string]refValue
 	hash   map[string]*refHash
 	closed bool
+
+	semantic *statestoretest.SemanticModel
+	uses     map[statestore.SemanticIndex]bool
+	// off is what the Node clock is ahead of the store's.
+	off time.Duration
 }
 
 type refValue struct {
@@ -48,12 +53,15 @@ type refHash struct {
 	exp int64
 }
 
-func newRefDriver(clk *clocktest.Fake, macKey []byte) (*refDriver, error) {
-	mac, err := keys.NewMAC(macKey)
+func newRefDriver(clk *clocktest.Fake, o statestoretest.OpenOptions) (*refDriver, error) {
+	mac, err := keys.NewMAC(o.MACKey)
 	if err != nil {
 		return nil, err
 	}
-	return &refDriver{mu: &sync.Mutex{}, clk: clk, mac: mac, model: statestoretest.NewModel(), str: map[string]refValue{}, hash: map[string]*refHash{}}, nil
+	return &refDriver{
+		mu: &sync.Mutex{}, clk: clk, mac: mac, model: statestoretest.NewModel(), str: map[string]refValue{}, hash: map[string]*refHash{},
+		semantic: statestoretest.NewSemanticModel(o.Limits),
+	}, nil
 }
 
 // newRefPeer returns a driver on r's keys with its own MAC key.
@@ -62,7 +70,31 @@ func newRefPeer(r *refDriver, macKey []byte) (*refDriver, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &refDriver{mu: r.mu, clk: r.clk, mac: mac, model: r.model, str: r.str, hash: r.hash}, nil
+	return &refDriver{mu: r.mu, clk: r.clk, mac: mac, model: r.model, str: r.str, hash: r.hash, semantic: r.semantic}, nil
+}
+
+// SetSemantic takes the indexes in use, which each driver has its own of.
+func (r *refDriver) SetSemantic(uses []statestore.SemanticUse) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.uses = map[statestore.SemanticIndex]bool{}
+	for _, u := range uses {
+		r.uses[u.Index] = true
+	}
+}
+
+// semanticGet answers one Semantic Cache lookup by the model.
+func (r *refDriver) semanticGet(ctx context.Context, rb *statestore.RequestBudget, c *statestore.Call) {
+	c.Done, c.Err, c.Trip, c.Batch = false, nil, statestore.TripSingle, -1
+	now := r.clk.Now()
+	switch l := c.Semantic; {
+	case !r.budget(ctx, rb, c.Timeout):
+		c.Err = statestore.ErrNotAttempted
+	case r.closed, l == nil, !r.uses[l.Key.Index], !r.semantic.Lookup(r.mac, now, now.Add(r.off), l):
+		c.Err = statestore.ErrFailed
+	default:
+		c.Done = true
+	}
 }
 
 func (r *refDriver) nowMs() int64 { return r.clk.Now().UnixMilli() }
@@ -86,7 +118,7 @@ func (r *refDriver) getHash(k string) *refHash {
 }
 
 func (r *refDriver) budget(ctx context.Context, rb *statestore.RequestBudget, t time.Duration) bool {
-	if rb == nil {
+	if ctx.Err() != nil || rb == nil {
 		return t > 0 && ctx.Err() == nil
 	}
 	_, ok := rb.CallTimeout(ctx, r.clk.Now(), t)
@@ -131,7 +163,8 @@ func (r *refDriver) Consume(ctx context.Context, rb *statestore.RequestBudget, c
 		return fail(statestore.ErrNotAttempted)
 	}
 	now := r.clk.Now()
-	script := r.model.Budgets(now, now)
+	node := now.Add(r.off)
+	script := r.model.Budgets(node, now)
 	denied := false
 	for _, c := range group {
 		var allowed bool
@@ -163,7 +196,7 @@ func (r *refDriver) Consume(ctx context.Context, rb *statestore.RequestBudget, c
 			}
 		default:
 			q := &c.Quota
-			if ok, _ := r.model.Quota(now, now, q); !ok {
+			if ok, _ := r.model.Quota(node, now, q); !ok {
 				return fail(statestore.ErrFailed)
 			}
 			allowed = q.Allowed
@@ -243,16 +276,31 @@ func (r *refDriver) settle(st *statestore.Settlement) (applied, ok bool) {
 func (r *refDriver) Read(ctx context.Context, rb *statestore.RequestBudget, calls []*statestore.Call) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	t := calls[0].Timeout
-	for _, c := range calls {
+	var others []*statestore.Call
+	first := -1
+	for i, c := range calls {
+		if c.Kind == statestore.OpSemanticGet {
+			r.semanticGet(ctx, rb, c)
+			continue
+		}
+		if len(others) == 0 {
+			first = i
+		}
+		others = append(others, c)
+	}
+	if len(others) == 0 {
+		return
+	}
+	t := others[0].Timeout
+	for _, c := range others {
 		c.Done, c.Err, c.Trip, c.Batch = false, nil, statestore.TripPipeline, -1
-		if len(calls) > 1 {
-			c.Batch = 0
+		if len(others) > 1 {
+			c.Batch = first
 		}
 		t = min(t, c.Timeout)
 	}
 	ok := r.budget(ctx, rb, t)
-	for _, c := range calls {
+	for _, c := range others {
 		if !ok {
 			c.Err = statestore.ErrNotAttempted
 			continue
@@ -297,6 +345,13 @@ func (r *refDriver) Write(ctx context.Context, batch []*statestore.Write) {
 			continue
 		}
 		switch {
+		case w.Kind == statestore.OpSemanticSet:
+			now := r.clk.Now()
+			if st := w.Semantic; r.closed || st == nil || !r.uses[st.Key.Index] || !r.semantic.Store(r.mac, now, now.Add(r.off), st) {
+				w.Err = statestore.ErrFailed
+				continue
+			}
+			w.Applied = w.Semantic.Outcome == statestore.SemanticStored
 		case w.Kind == statestore.OpRefund:
 			units, valid := statestore.Cost(w.Refund.Units)
 			if !valid {
@@ -326,10 +381,10 @@ func (r *refDriver) Write(ctx context.Context, batch []*statestore.Write) {
 		case w.Kind == statestore.OpCacheInvalidate:
 			r.str[string(keys.AppendCacheGeneration(nil, w.Invalidate))] = refValue{string(keys.AppendToken(nil, w.Bump)), r.nowMs() + genTTLMs}
 			w.Applied = true
-		case w.Lease.Mode != 0:
-			w.Applied = r.lease(&w.Lease)
+		case w.Lease != nil:
+			w.Applied = r.lease(w.Lease)
 		default:
-			w.Applied = r.store(&w.Cache)
+			w.Applied = r.store(w.Cache)
 		}
 	}
 }
@@ -431,8 +486,10 @@ func (r *refDriver) delayMs(received time.Time) int64 {
 }
 
 func (r *refDriver) AdmitStoreBytes(statestore.CacheKey, int) bool { return true }
-func (r *refDriver) Supports(c statestore.Capability) bool         { return c == statestore.CapScripts }
-func (r *refDriver) RoundTrips() bool                              { return true }
+func (r *refDriver) Supports(c statestore.Capability) bool {
+	return (statestore.CapScripts|statestore.CapVectorSets)&c == c
+}
+func (r *refDriver) RoundTrips() bool { return true }
 func (r *refDriver) Status() statestore.Status {
 	return statestore.Status{EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes}
 }
@@ -482,9 +539,25 @@ func TestConformanceReferenceDriver(t *testing.T) {
 		return reg[d]
 	}
 	statestoretest.RunConformance(t, statestoretest.Harness{
-		Exact: true, Parallel: true, DigestSlot: keys.DigestSlot,
+		Exact: true, Parallel: true, DigestSlot: keys.DigestSlot, VectorSearch: true,
+		ReadSemantic: func(t *testing.T, d statestore.Driver, k statestore.SemanticKey, v []float32) statestoretest.SemanticRecord {
+			r := get(d)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			e, ok := r.semantic.Record(k, v)
+			if !ok {
+				t.Fatal("no Semantic Cache entry to read")
+			}
+			return e
+		},
+		WriteSemantic: func(_ *testing.T, d statestore.Driver, e statestoretest.SemanticRecord) {
+			r := get(d)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.semantic.Put(e)
+		},
 		Open: func(t *testing.T, o statestoretest.OpenOptions) statestore.Driver {
-			r, err := newRefDriver(clocktest.New(start()), o.MACKey)
+			r, err := newRefDriver(clocktest.New(start()), o)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -504,7 +577,13 @@ func TestConformanceReferenceDriver(t *testing.T) {
 			return r
 		},
 		Advance: func(_ *testing.T, d statestore.Driver, by time.Duration) { get(d).clk.Advance(by) },
-		Now:     func(d statestore.Driver) time.Time { return get(d).clk.Now() },
+		SkewNode: func(_ *testing.T, d statestore.Driver, off time.Duration) {
+			r := get(d)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.off = off
+		},
+		Now: func(d statestore.Driver) time.Time { return get(d).clk.Now() },
 		Inspect: func(_ *testing.T, d statestore.Driver, k statestoretest.Key) (statestoretest.Stored, bool) {
 			return get(d).inspect(k)
 		},

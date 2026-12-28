@@ -276,9 +276,8 @@ func TestLegViewReadsClient(t *testing.T) {
 }
 
 // TestLegBudgetIsCopy checks that a leg's State Store budget is a copy of
-// the request's: its first call starts the leg's own deadline, so
-// concurrent legs never share one (statestore.RequestBudget needs no
-// lock).
+// the request's: what the leg waits spends its own deadline, so concurrent
+// legs never share one (statestore.RequestBudget needs no lock).
 func TestLegBudgetIsCopy(t *testing.T) {
 	f := newFixture(t)
 	x := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("r", snapshot.BodyNeeds{}))
@@ -286,12 +285,12 @@ func TestLegBudgetIsCopy(t *testing.T) {
 	l := x.Leg("orders", "")
 	defer l.Release()
 	ctx := context.Background()
-	if _, ok := l.Budget().CallTimeout(ctx, testStart(), time.Second); !ok {
-		t.Fatal("the leg has no budget")
+	l.Budget().Spend(15 * time.Millisecond)
+	if d, ok := l.Budget().CallTimeout(ctx, testStart(), time.Second); !ok || d != 5*time.Millisecond {
+		t.Fatalf("leg CallTimeout() = %v, %v, want the 5ms it did not spend", d, ok)
 	}
-	later := testStart().Add(15 * time.Millisecond)
-	if d, _ := x.Budget().CallTimeout(ctx, later, time.Second); d != 20*time.Millisecond {
-		t.Errorf("client CallTimeout() = %v, want the full 20ms: the leg started its own deadline", d)
+	if d, _ := x.Budget().CallTimeout(ctx, testStart(), time.Second); d != 20*time.Millisecond {
+		t.Errorf("client CallTimeout() = %v, want the full 20ms: the leg spends its own", d)
 	}
 	if l.Exchange().StateBudget() != l.Budget() {
 		t.Error("leg StateBudget and Budget differ")

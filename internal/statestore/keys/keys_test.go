@@ -39,6 +39,8 @@ func goldenKeys() [][2]string {
 	day := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
 	month := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	id := statestore.ReservationID{0x00, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32}
+	ix := statestore.SemanticIndex{AIModel: "chat", Provider: "openai", Model: "text-embedding-3-small", Dimensions: 1536}.ID()
+	entry := EntryIDOf([]byte{0, 0, 0x80, 0x3f})
 	s := func(b []byte) string { return string(b) }
 	return [][2]string{
 		{"ratelimit-1s", s(AppendRateLimit(nil, "ratelimit-gold", statestore.GCRALimit{Requests: 100, Window: time.Second, Burst: 100}, user))},
@@ -69,6 +71,18 @@ func goldenKeys() [][2]string {
 		{"field-time", s(AppendField(nil, FieldTime, v))},
 		{"field-entry", s(AppendField(nil, FieldEntry, v))},
 		{"digest-empty", s(AppendHex(nil, statestore.DigestOf("")))},
+		{"semantic-index", s(AppendSemanticIndex(nil, ix))},
+		{"semantic-index-id", s(AppendIndexID(nil, ix))},
+		{"semantic-partition", s(AppendSemanticPartition(nil, ix, user, p))},
+		{"semantic-order", s(AppendSemanticOrder(nil, ix, user, p))},
+		{"semantic-entry", s(AppendSemanticEntry(nil, ix, user, p, entry))},
+		{"semantic-entry-id", s(AppendEntryID(nil, entry))},
+		{"semantic-ledger", s(AppendSemanticLedger(nil, user))},
+		{"semantic-partitions", s(AppendSemanticPartitions(nil, user))},
+		{"semantic-field", s(AppendSemanticField(nil, ix, p))},
+		{"semantic-tag", s(AppendSemanticTag(nil, user, p))},
+		{"semantic-registry", SemanticIndexes},
+		{"semantic-probe", SemanticProbe},
 	}
 }
 
@@ -207,7 +221,7 @@ func TestGenerationToken(t *testing.T) {
 
 func TestPrefixes(t *testing.T) {
 	// The built-in prefixes plus rzplg:, reserved for Plugin state.
-	want := []string{"rz:rl:", "rz:qt:", "rz:tb:", "rz:tr:", "rz:rc:", "rzplg:"}
+	want := []string{"rz:rl:", "rz:qt:", "rz:tb:", "rz:tr:", "rz:rc:", "rz:sc:", "rzplg:"}
 	got := Prefixes()
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("Prefixes() = %v, want %v", got, want)
@@ -226,6 +240,7 @@ func TestPrefixes(t *testing.T) {
 		{"rz:tb:p:tokens:1h0m0s:0:{x}", false},
 		{"rz:tr:00:{x}", false},
 		{"rz:rc:{x}:gen", false},
+		{"rz:sc:{x}:l", false},
 		{"rzplg", false},
 	} {
 		if got := Reserved(c.key); got != c.want {
@@ -346,6 +361,8 @@ func TestBuildersDoNotAllocate(t *testing.T) {
 	ck := statestore.CacheKey{URI: d, Partition: d}
 	l := statestore.GCRALimit{Requests: 5000, Window: time.Minute}
 	start := time.UnixMilli(1757376000000)
+	ix := statestore.SemanticIndexID{1}
+	unit := make([]byte, 4*1536)
 	buf := make([]byte, 0, 256)
 	cases := map[string]func(){
 		"AppendRateLimit":    func() { buf = AppendRateLimit(buf[:0], "ratelimit-gold", l, d) },
@@ -362,6 +379,14 @@ func TestBuildersDoNotAllocate(t *testing.T) {
 		"AppendField":           func() { buf = AppendField(buf[:0], FieldEntry, d) },
 		"AppendDuration":        func() { buf = AppendDuration(buf[:0], 1500*time.Millisecond) },
 		"AppendEscaped":         func() { buf = AppendEscaped(buf[:0], "a{b}:é") },
+		"AppendSemanticEntry": func() {
+			buf = AppendSemanticEntry(buf[:0], ix, d, d, EntryIDOf(unit))
+		},
+		"AppendSemanticOrder":      func() { buf = AppendSemanticOrder(buf[:0], ix, d, d) },
+		"AppendSemanticLedger":     func() { buf = AppendSemanticLedger(buf[:0], d) },
+		"AppendSemanticPartitions": func() { buf = AppendSemanticPartitions(buf[:0], d) },
+		"AppendSemanticField":      func() { buf = AppendSemanticField(buf[:0], ix, d) },
+		"AppendSemanticTag":        func() { buf = AppendSemanticTag(buf[:0], d, d) },
 	}
 	for name, fn := range cases {
 		if n := testing.AllocsPerRun(100, fn); n != 0 {

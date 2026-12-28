@@ -6,7 +6,8 @@
 -- (docs/architecture/11-scalability-and-distributed-state.md "State client
 -- and RZ-STS error codes"). Nodes load it with SCRIPT LOAD at connect,
 -- reconnect and failover, and run it only with EVALSHA. ARGV[1] names the
--- operation; every key it touches is in KEYS and shares one hash slot.
+-- operation. Every key it touches shares one hash slot and is in KEYS, but
+-- for the entries w drops, whose names it reads in their partition's order.
 --
 --   c  consumptive calls of one slot, in order, stopping after the first
 --      deny: g runs GCRA over every limit of one ratelimit Policy with the
@@ -40,6 +41,12 @@
 --      the server time less the write's receipt delay
 --   x  ends a variant's stale window, under the revalidation lease
 --   i  bumps a URI's generation key to the Node's token
+--   v  stores a Semantic Cache entry as an element of its partition's
+--      Vector Set, w as a hash that a valkey-search index covers, in place
+--      of an older entry with the same vector, its time the server time
+--      less the write's receipt delay. It holds the caps of the partition
+--      and of the principal, trims expired entries, refreshes the expiry of
+--      the partition's keys, and returns what it did
 --
 -- Numbers cross as text: TATs with %.17g, which reads back exactly,
 -- integers with %.0f, so no server's number conversion rounds them.
@@ -66,6 +73,12 @@ local GENERATION_TTL = '93600000'
 local MAX_COUNT = 9007199254740991
 local RESERVATION_TTL = 86400000
 
+-- What v and w return: the entry is stored, an entry with a newer time
+-- stays, the entry had expired before it came, or it stays out at the cap of
+-- the partition's entries, the principal's entries or the principal's bytes.
+local STORED, KEPT, LATE = 1, 2, 3
+local PARTITION_FULL, PRINCIPAL_FULL, PRINCIPAL_BYTES = 4, 5, 6
+
 local function int(n)
   return string.format('%.0f', n)
 end
@@ -79,9 +92,9 @@ local function tokenok(t)
   return t ~= nil and string.len(t) == TOKEN and not string.find(t, '[^0-9a-f]')
 end
 
--- count returns the number of a Token Budget counter, amount or charge: a
--- whole number of at most MAX_COUNT, written as INCRBY takes it; nil for
--- any other text.
+-- count returns the number of a Token Budget counter, amount or charge, or
+-- of a Semantic Cache time, size or cap: a whole number of at most
+-- MAX_COUNT, written as INCRBY takes it; nil for any other text.
 local function count(v)
   if v == '0' or string.find(v, '^[1-9]%d*$') then
     local n = tonumber(v)
@@ -115,6 +128,16 @@ local function extend(key, ttl)
     ttl = MAX_PARTITION_TTL
   end
   return ttl
+end
+
+-- share returns the entries and the bytes that a principal's ledger counts
+-- for one partition, none without a count.
+local function share(v)
+  local n, b = string.match(v or '', '^(%d+):(%d+)$')
+  if not n then
+    return 0, 0
+  end
+  return tonumber(n), tonumber(b)
 end
 
 if op == 'c' then
@@ -514,6 +537,200 @@ if op == 'i' then
   end
   redis.call('SET', KEYS[1], token, 'PX', GENERATION_TTL)
   return 1
+end
+
+if op == 'v' or op == 'w' then
+  -- KEYS are the partition's Vector Set (v) or the entry's hash (w), the
+  -- partition's order, and the principal's ledger and partitions. The order
+  -- scores each entry, named <id>:<bytes>:<time>, by when it expires; the
+  -- ledger counts the entries and bytes of the principal (n, b) and of each
+  -- partition; the partitions are scored by when their keys expire.
+  local field = ARGV[2]
+  local id = ARGV[3]
+  local ttl = count(ARGV[4] or '')
+  local delay = count(ARGV[5] or '')
+  local size = count(ARGV[6] or '')
+  local max_partition = count(ARGV[7] or '')
+  local max_principal = count(ARGV[8] or '')
+  local max_bytes = count(ARGV[9] or '')
+  local trim = count(ARGV[10] or '')
+  local vector = ARGV[11]
+  local payload = ARGV[12]
+  if not ttl or ttl < 1 or not delay or not size or not max_partition or not max_principal or not max_bytes or
+      not trim or not payload or op == 'w' and not ARGV[13] then
+    return bad('entry')
+  end
+  if delay >= ttl then
+    return LATE
+  end
+  local at = now_ms - delay
+
+  -- Everything is read first, so that a store at a cap writes nothing. The
+  -- ledger holds one field for each partition besides its own two; when it
+  -- does not, one of the principal's two keys was lost and both start anew.
+  local held = redis.call('HMGET', KEYS[3], 'n', 'b', field)
+  local total = count(held[1] or '')
+  local bytes = count(held[2] or '')
+  local mine = held[3]
+  local fields = redis.call('HLEN', KEYS[3])
+  local parts = redis.call('ZCARD', KEYS[4])
+  local broken = fields + parts > 0 and (fields ~= parts + 2 or not total or not bytes)
+  local gone = {}
+  if broken or fields == 0 then
+    total, bytes, mine = 0, 0, false
+  else
+    gone = redis.call('ZRANGEBYSCORE', KEYS[4], '-inf', '(' .. int(now_ms), 'LIMIT', '0', int(trim))
+  end
+  for i = 1, #gone do
+    local n, b = share(redis.call('HGET', KEYS[3], gone[i]))
+    total = total - n
+    bytes = bytes - b
+    if gone[i] == field then
+      mine = false
+    end
+  end
+
+  -- A partition whose keys do not hold what the ledger counts lost some of
+  -- them, and starts anew too.
+  local entries, weight = share(mine)
+  local ordered = redis.call('ZCARD', KEYS[2])
+  local lives = redis.call('PTTL', KEYS[2])
+  local elements = ordered
+  if op == 'v' then
+    elements = redis.call('VCARD', KEYS[1])
+  end
+  local lost = ordered ~= entries or elements ~= ordered
+  if lost then
+    total = total - entries
+    bytes = bytes - weight
+    entries, weight, lives = 0, 0, 0
+  end
+
+  -- The entry that this one replaces.
+  local t, s
+  if op == 'w' then
+    local h = redis.call('HMGET', KEYS[1], 't', 's')
+    t, s = h[1], h[2]
+  elseif not lost then
+    t, s = string.match(redis.call('VGETATTR', KEYS[1], id) or '', '^{"t":(%d+),"s":(%d+),')
+  end
+  t = count(t or '')
+  s = count(s or '')
+  if t and t > at then
+    return KEPT
+  end
+  local old
+  if t and s and not lost then
+    old = id .. ':' .. int(s) .. ':' .. int(t)
+    if not redis.call('ZSCORE', KEYS[2], old) then
+      old = nil
+    end
+  end
+
+  -- At most trim entries go: the expired ones, then those that were stored
+  -- under a longer TTL and outlived this one. Others under a longer TTL take
+  -- this one.
+  local drops = {}
+  local moves = {}
+  local expired = 0
+  if not lost then
+    drops = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', '(' .. int(now_ms), 'LIMIT', '0', int(trim))
+    expired = #drops
+    local long = redis.call('ZRANGEBYSCORE', KEYS[2], '(' .. int(now_ms + ttl), '+inf', 'LIMIT', '0', int(trim - expired))
+    for i = 1, #long do
+      local dies = tonumber(string.match(long[i], ':(%d+)$')) + ttl
+      if dies < now_ms then
+        drops[#drops + 1] = long[i]
+      elseif dies <= now_ms + ttl and string.match(long[i], '^%x+') ~= id then
+        moves[#moves + 1] = {name = long[i], dies = dies}
+      end
+    end
+  end
+  local freed = #drops
+  local freed_bytes = 0
+  for i = 1, #drops do
+    freed_bytes = freed_bytes + tonumber(string.match(drops[i], ':(%d+):'))
+    if drops[i] == old then
+      old = nil
+    end
+  end
+  if old then
+    freed = freed + 1
+    freed_bytes = freed_bytes + s
+  end
+  entries = entries - freed + 1
+  weight = weight - freed_bytes + size
+  total = total - freed + 1
+  bytes = bytes - freed_bytes + size
+  if entries > max_partition then
+    return PARTITION_FULL
+  end
+  if total > max_principal then
+    return PRINCIPAL_FULL
+  end
+  if bytes > max_bytes then
+    return PRINCIPAL_BYTES
+  end
+
+  -- The entry is the first write, so a server out of memory refuses it
+  -- before anything changed; only keys of a lost partition go before it.
+  local expires = now_ms + math.max(ttl, lives)
+  if lost and ordered > 0 then
+    redis.call('UNLINK', KEYS[2])
+  end
+  if op == 'v' then
+    if lost and elements > 0 then
+      redis.call('UNLINK', KEYS[1])
+    end
+    redis.call('VADD', KEYS[1], 'FP32', vector, id, 'NOQUANT', 'EF', '100', 'SETATTR',
+      '{"t":' .. int(at) .. ',"s":' .. int(size) .. ',"v":"' .. payload .. '"}', 'M', '16')
+    redis.call('PEXPIREAT', KEYS[1], int(expires))
+  else
+    redis.call('HSET', KEYS[1], 'v', vector, 'p', ARGV[13], 't', int(at), 's', int(size), 'e', payload)
+    redis.call('PEXPIREAT', KEYS[1], int(at + ttl))
+  end
+  -- An expired hash is gone by its own expiry, and its name may stand for a
+  -- later entry with the same vector.
+  local prefix = string.sub(KEYS[1], 1, -string.len(id) - 1)
+  for i = 1, #drops do
+    local name = string.match(drops[i], '^%x+')
+    if name ~= id then
+      if op == 'v' then
+        redis.call('VREM', KEYS[1], name)
+      elseif i > expired then
+        redis.call('UNLINK', prefix .. name)
+      end
+    end
+    redis.call('ZREM', KEYS[2], drops[i])
+  end
+  for i = 1, #moves do
+    if op == 'w' then
+      redis.call('PEXPIREAT', prefix .. string.match(moves[i].name, '^%x+'), int(moves[i].dies))
+    end
+    redis.call('ZADD', KEYS[2], int(moves[i].dies), moves[i].name)
+  end
+  if old then
+    redis.call('ZREM', KEYS[2], old)
+  end
+  redis.call('ZADD', KEYS[2], int(at + ttl), id .. ':' .. int(size) .. ':' .. int(at))
+  redis.call('PEXPIREAT', KEYS[2], int(expires))
+  if broken then
+    redis.call('DEL', KEYS[3], KEYS[4])
+  end
+  redis.call('HSET', KEYS[3], 'n', int(total), 'b', int(bytes), field, int(entries) .. ':' .. int(weight))
+  redis.call('ZADD', KEYS[4], int(expires), field)
+  for i = 1, #gone do
+    if gone[i] ~= field then
+      redis.call('HDEL', KEYS[3], gone[i])
+      redis.call('ZREM', KEYS[4], gone[i])
+    end
+  end
+  -- The ledger lives as long as the longest-lived partition it counts.
+  if redis.call('PTTL', KEYS[3]) < expires - now_ms then
+    redis.call('PEXPIREAT', KEYS[3], int(expires))
+    redis.call('PEXPIREAT', KEYS[4], int(expires))
+  end
+  return STORED
 end
 
 return bad('operation')

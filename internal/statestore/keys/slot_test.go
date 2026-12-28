@@ -109,7 +109,8 @@ func TestDigestSlots(t *testing.T) {
 	// Consumptive keys of one config.key value share one slot, so a
 	// ratelimit, a quota and the Token Budgets keyed alike merge, and a
 	// reservation's record lies beside the counters it charged; a partition
-	// hash and its lease share one slot.
+	// hash and its lease share one slot, and so do the Semantic Cache keys
+	// of one principal, whatever index and partition they belong to.
 	d := statestore.DigestOf("user-42")
 	want := DigestSlot(d)
 	rl := AppendRateLimit(nil, "ratelimit-gold", statestore.GCRALimit{Requests: 100, Window: time.Second}, d)
@@ -120,9 +121,14 @@ func TestDigestSlots(t *testing.T) {
 	bq := AppendBudgetCounter(nil, statestore.BudgetCounter{Quota: "daily-tokens", Window: 24 * time.Hour}, time.UnixMilli(1790380800000), d)
 	tr := AppendReservation(nil, statestore.ReservationID{1}, d)
 	gen := AppendCacheGeneration(nil, d)
+	ix, other := statestore.SemanticIndexID{1}, statestore.SemanticIndexID{2}
+	p1, p2 := statestore.DigestOf("p1"), statestore.DigestOf("p2")
 	for name, key := range map[string][]byte{
 		"ratelimit": rl, "ratelimit 1m": rl2, "quota": qt, "quota month": qm,
 		"budget": bt, "budget by consumer quota": bq, "reservation": tr, "generation": gen,
+		"semantic partition": AppendSemanticPartition(nil, ix, d, p1), "semantic partition 2": AppendSemanticPartition(nil, other, d, p2),
+		"semantic order": AppendSemanticOrder(nil, ix, d, p1), "semantic entry": AppendSemanticEntry(nil, ix, d, p1, EntryID{1}),
+		"semantic ledger": AppendSemanticLedger(nil, d), "semantic partitions": AppendSemanticPartitions(nil, d),
 	} {
 		if got := Slot(key); got != want {
 			t.Errorf("%s key %q in slot %d, want DigestSlot %d", name, key, got, want)
@@ -146,6 +152,7 @@ func TestDigestSlots(t *testing.T) {
 		{statestore.Call{Kind: statestore.OpQuota, Quota: statestore.Quota{Digest: d}}, int(want)},
 		{statestore.Call{Kind: statestore.OpBudget, Budget: statestore.Budget{Digest: d}}, int(want)},
 		{statestore.Call{Kind: statestore.OpCacheGet, Lookup: statestore.CacheLookup{Key: ck}}, -1},
+		{statestore.Call{Kind: statestore.OpSemanticGet, Semantic: &statestore.SemanticLookup{Key: statestore.SemanticKey{Principal: d}}}, -1},
 		{statestore.Call{}, -1},
 	}
 	for i, c := range calls {
@@ -158,11 +165,13 @@ func TestDigestSlots(t *testing.T) {
 		want int
 	}{
 		{statestore.Write{Kind: statestore.OpRefund, Refund: statestore.Refund{Digest: d}}, int(want)},
-		{statestore.Write{Kind: statestore.OpCacheSet, Cache: statestore.CacheStore{Key: ck}}, int(ps)},
-		{statestore.Write{Kind: statestore.OpCacheSet, Lease: statestore.CacheLease{Key: ck, Mode: statestore.LeaseTake}}, int(ps)},
+		{statestore.Write{Kind: statestore.OpCacheSet, Cache: &statestore.CacheStore{Key: ck}}, int(ps)},
+		{statestore.Write{Kind: statestore.OpCacheSet, Lease: &statestore.CacheLease{Key: ck, Mode: statestore.LeaseTake}}, int(ps)},
 		{statestore.Write{Kind: statestore.OpCacheInvalidate, Invalidate: ck.URI}, int(DigestSlot(ck.URI))},
 		{statestore.Write{Kind: statestore.OpSettle, Settle: &statestore.Settlement{Digest: d}}, int(want)},
 		{statestore.Write{Kind: statestore.OpSettle}, -1},
+		{statestore.Write{Kind: statestore.OpSemanticSet, Semantic: &statestore.SemanticStore{Key: statestore.SemanticKey{Principal: d}}}, int(want)},
+		{statestore.Write{Kind: statestore.OpSemanticSet}, -1},
 		{statestore.Write{Kind: statestore.OpGCRA}, -1},
 	}
 	for i, c := range writes {

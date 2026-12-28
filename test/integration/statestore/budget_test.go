@@ -64,17 +64,7 @@ func openRedis(t *testing.T, k redisserver.Kind) *direct {
 	d.node = clocktest.New(d.serverTime().Truncate(time.Second))
 	storeURL := dep.URL()
 	if dep.Topology() == statestore.TopologyStandalone {
-		var err error
-		if d.proxy, err = respproxy.Start(t.Context(), respproxy.Config{Fault: faultproxy.Config{Upstream: dep.Primary().Addr()}}); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = d.proxy.Close() })
-		u, err := url.Parse(storeURL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		u.Host = d.proxy.Addr()
-		storeURL = u.String()
+		d.proxy, storeURL = proxied(t, dep)
 	}
 	d.use(redis.Open(context.Background(), statestore.Config{Driver: statestore.DriverRedis, Topology: dep.Topology(), URL: storeURL}, statestore.Deps{Clock: d.node}))
 	return d
@@ -83,18 +73,41 @@ func openRedis(t *testing.T, k redisserver.Kind) *direct {
 // serverTime returns the TIME of the deployment's servers.
 func (d *direct) serverTime() time.Time {
 	d.t.Helper()
-	now, err := d.dep.Nodes()[0].Do(d.t.Context(), "TIME")
+	return serverTime(d.t, d.dep.Nodes()[0])
+}
+
+// serverTime returns the TIME of srv.
+func serverTime(t *testing.T, srv *redisserver.Server) time.Time {
+	t.Helper()
+	now, err := srv.Do(t.Context(), "TIME")
 	if err != nil || len(now.Elems) != 2 {
-		d.t.Fatalf("TIME = %v, %v", now, err)
+		t.Fatalf("TIME = %v, %v", now, err)
 	}
 	// Redis and Valkey answer strings, Dragonfly integers.
 	var parts [2]int64
 	for i, e := range now.Elems {
 		if parts[i], err = strconv.ParseInt(strings.Trim(e.String(), `"`), 10, 64); err != nil {
-			d.t.Fatalf("TIME = %v: %v", now, err)
+			t.Fatalf("TIME = %v: %v", now, err)
 		}
 	}
 	return time.Unix(parts[0], parts[1]*int64(time.Microsecond)).UTC()
+}
+
+// proxied puts a counting proxy in front of a standalone deployment and
+// returns it with the State Store URL through it.
+func proxied(t *testing.T, dep *redisserver.Deployment) (*respproxy.Proxy, string) {
+	t.Helper()
+	p, err := respproxy.Start(t.Context(), respproxy.Config{Fault: faultproxy.Config{Upstream: dep.Primary().Addr()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	u, err := url.Parse(dep.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Host = p.Addr()
+	return p, u.String()
 }
 
 // openMemory opens the memory driver on the Node clock node. A nil server

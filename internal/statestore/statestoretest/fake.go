@@ -23,15 +23,29 @@ import (
 // itself: every consumptive call is allowed (Remaining 0) and every Token
 // Budget reserved whatever its limits, every lookup misses and every write
 // applies. It attempts a round trip only within its per-request deadline,
-// on the real clock, failing its calls with RZ-STS-004
+// on its Clock, failing its calls with RZ-STS-004
 // (statestore.ErrNotAttempted) otherwise, and with RZ-STS-002
 // (statestore.ErrFailed) once closed. Adjacent consumptive calls with an
 // equal config.key digest merge into one script_multi round trip. It
-// supports scripts only. The zero value is ready to use; Fake is safe for
-// concurrent use.
+// supports scripts, and vector search for the Semantic Cache with Semantic.
+// The zero value is ready to use; Fake is safe for concurrent use.
 type Fake struct {
+	// Semantic, when set, answers the Semantic Cache lookups and stores, for
+	// any index; without it they fail with RZ-STS-005.
+	Semantic *SemanticModel
+	// Clock is the clock of the Node and of the store; nil is the real one.
+	Clock clock.Clock
+
 	mu     sync.Mutex
 	closed bool
+}
+
+// now returns the Fake's time.
+func (f *Fake) now() time.Time {
+	if f.Clock == nil {
+		return clock.Real().Now()
+	}
+	return f.Clock.Now()
 }
 
 var _ statestore.Driver = (*Fake)(nil)
@@ -47,9 +61,14 @@ func (f *Fake) Close(context.Context) error {
 	return nil
 }
 
-// Supports implements statestore.Store: scripts only.
+// Supports implements statestore.Store: scripts, and Vector Sets with
+// Semantic.
 func (f *Fake) Supports(c statestore.Capability) bool {
-	return statestore.CapScripts&c == c
+	has := statestore.CapScripts
+	if f.Semantic != nil {
+		has |= statestore.CapVectorSets
+	}
+	return has&c == c
 }
 
 // RoundTrips implements statestore.Store.
@@ -77,7 +96,7 @@ func consumptiveDigest(c *statestore.Call) (statestore.Digest, bool) {
 // it is attempted: RZ-STS-004 once the per-request deadline, or the
 // context's without a budget, leaves no time, and RZ-STS-002 once closed.
 func (f *Fake) attempt(ctx context.Context, rb *statestore.RequestBudget, policy time.Duration) *statestore.Error {
-	if !budget(ctx, rb, policy) {
+	if !f.budget(ctx, rb, policy) {
 		return statestore.ErrNotAttempted
 	}
 	f.mu.Lock()
@@ -90,11 +109,11 @@ func (f *Fake) attempt(ctx context.Context, rb *statestore.RequestBudget, policy
 
 // budget reports whether the per-request deadline, or the context
 // deadline alone without a budget, leaves the round trip time.
-func budget(ctx context.Context, rb *statestore.RequestBudget, policy time.Duration) bool {
+func (f *Fake) budget(ctx context.Context, rb *statestore.RequestBudget, policy time.Duration) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	now := clock.Real().Now()
+	now := f.now()
 	if rb != nil {
 		_, ok := rb.CallTimeout(ctx, now, policy)
 		return ok
@@ -121,7 +140,7 @@ func (f *Fake) Consume(ctx context.Context, rb *statestore.RequestBudget, calls 
 		policy = min(policy, c.Timeout)
 	}
 	err := f.attempt(ctx, rb, policy)
-	now := clock.Real().Now()
+	now := f.now()
 	for _, c := range group {
 		c.Batch, c.Trip, c.Elapsed = batch, trip, 0
 		if c.Kind == statestore.OpBudget {
@@ -188,21 +207,32 @@ func groupLen(calls []*statestore.Call) int {
 	return n
 }
 
-// Read implements statestore.Store: every lookup misses.
+// Read implements statestore.Store: every Response Cache lookup misses, and
+// Semantic answers those of the Semantic Cache.
 func (f *Fake) Read(ctx context.Context, rb *statestore.RequestBudget, calls []*statestore.Call) {
-	if len(calls) == 0 {
+	batch, others := -1, 0
+	var policy time.Duration
+	for i, c := range calls {
+		if c.Kind == statestore.OpSemanticGet {
+			f.semanticGet(ctx, rb, c)
+			continue
+		}
+		if others++; others == 1 {
+			batch, policy = i, c.Timeout
+		}
+		policy = min(policy, c.Timeout)
+	}
+	if others == 0 {
 		return
 	}
-	batch := -1
-	if len(calls) > 1 {
-		batch = 0
-	}
-	policy := calls[0].Timeout
-	for _, c := range calls {
-		policy = min(policy, c.Timeout)
+	if others == 1 {
+		batch = -1
 	}
 	err := f.attempt(ctx, rb, policy)
 	for _, c := range calls {
+		if c.Kind == statestore.OpSemanticGet {
+			continue
+		}
 		c.Batch, c.Trip, c.Elapsed = batch, statestore.TripPipeline, 0
 		if err != nil {
 			c.Done, c.Err = false, err
@@ -217,9 +247,31 @@ func (f *Fake) Read(ctx context.Context, rb *statestore.RequestBudget, calls []*
 	}
 }
 
+// semanticGet answers one Semantic Cache lookup.
+func (f *Fake) semanticGet(ctx context.Context, rb *statestore.RequestBudget, c *statestore.Call) {
+	c.Done, c.Err, c.Batch, c.Trip, c.Elapsed = false, nil, -1, statestore.TripSingle, 0
+	if c.Semantic != nil {
+		c.Semantic.Reset()
+	}
+	if f.Semantic == nil {
+		c.Err = statestore.ErrUnsupported
+		return
+	}
+	if c.Err = f.attempt(ctx, rb, c.Timeout); c.Err != nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.now()
+	if c.Done = f.Semantic.Lookup(nil, now, now, c.Semantic); !c.Done {
+		c.Err = statestore.ErrFailed
+	}
+}
+
 // Write implements statestore.Store: every write applies, but one with a
 // zero timeout or an ended context, which is not attempted (RZ-STS-004),
-// and every write once closed (RZ-STS-002).
+// every write once closed (RZ-STS-002), and a Semantic Cache store, which
+// Semantic decides or which finds none (RZ-STS-005).
 func (f *Fake) Write(ctx context.Context, batch []*statestore.Write) {
 	f.mu.Lock()
 	closed := f.closed
@@ -231,8 +283,24 @@ func (f *Fake) Write(ctx context.Context, batch []*statestore.Write) {
 			w.Err = statestore.ErrNotAttempted
 		case closed:
 			w.Err = statestore.ErrFailed
+		case w.Kind == statestore.OpSemanticSet && f.Semantic == nil:
+			w.Err = statestore.ErrUnsupported
+		case w.Kind == statestore.OpSemanticSet:
+			f.semanticSet(w)
 		default:
 			w.Applied = true
 		}
 	}
+}
+
+// semanticSet runs one Semantic Cache store.
+func (f *Fake) semanticSet(w *statestore.Write) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.now()
+	if !f.Semantic.Store(nil, now, now, w.Semantic) {
+		w.Err = statestore.ErrFailed
+		return
+	}
+	w.Applied = w.Semantic.Outcome == statestore.SemanticStored
 }

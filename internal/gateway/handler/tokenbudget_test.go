@@ -511,7 +511,7 @@ func TestTokenBudgetOfAnAggregate(t *testing.T) {
 		"sentiment": {{Settlement: usage.SettlementInterrupted, Usage: ai.Usage{Input: 900, Output: 20}}},
 	}
 	b.serve(decode, handlertest.ForwardFunc(func(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
-		if got := b.used(hourly("budget"), ""); got != 2*budgetR {
+		if got := b.used(hourly("budget"), ""); got != 2*budgetR { //nolint:contextcheck // the test reads the counter, not the request.
 			t.Errorf("the counter holds %d while the steps run, want R of both, %d", got, 2*budgetR)
 		}
 		var running sync.WaitGroup
@@ -633,5 +633,35 @@ func TestTokenBudgetOfAClientThatLeft(t *testing.T) {
 	}
 	if got := b.used(hourly("budget"), ""); got != budgetR {
 		t.Errorf("the request is charged %d tokens, want R, %d", got, budgetR)
+	}
+}
+
+// TestTokenBudgetAfterASlowBody: a budget reserves however long the client took to send
+// its body after a Policy of onRequestHeaders had called the State Store, as only the
+// time that a request waits for the State Store counts toward its deadline (pack 8.7
+// rule 2).
+func TestTokenBudgetAfterASlowBody(t *testing.T) {
+	b := newBudgetNode(t)
+	early := handlertest.Policy("early", phase.ClassAdmission, "", filterFunc(func(ctx context.Context, _ phase.Phase, x filter.Exchange) filter.Result {
+		call := &statestore.Call{Kind: statestore.OpBudget, Timeout: budgetTimeout, Batch: -1, Budget: statestore.Budget{
+			ID: statestore.ReservationID{2}, Limits: []statestore.BudgetLimit{{BudgetCounter: hourly("early")}},
+		}}
+		if b.store.Consume(ctx, x.StateBudget(), []*statestore.Call{call}); call.Err != nil {
+			t.Errorf("the call of onRequestHeaders: %v", call.Err)
+		}
+		return filter.Next()
+	}), phase.OnRequestHeaders)
+	decode := b.decode()
+	b.serve(handlertest.DecoderFunc(func(ctx context.Context, x filter.Exchange) (any, *filter.Response) {
+		b.clk.Advance(10 * budgetTimeout) // The rest of the body arrives.
+		return decode.Decode(ctx, x)
+	}), b.provider(reportedUsage(1100, 300), func() {}), early, b.policy("budget", hourlyTokens(100_000, "")))
+
+	wantAnswer(t, b.post(), http.StatusOK, "")
+	if got := b.store.roundTrips(); got != 2 {
+		t.Errorf("%d round trips, want one in each Phase", got)
+	}
+	if got := b.used(hourly("budget"), ""); got != budgetR {
+		t.Errorf("the counter holds %d, want R, %d", got, budgetR)
 	}
 }

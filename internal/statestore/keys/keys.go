@@ -3,12 +3,13 @@
 
 // Package keys is the State Store key layout
 // (docs/architecture/11-scalability-and-distributed-state.md
-// "Distributed state catalog"): the rz:rl:, rz:qt:, rz:tb:, rz:tr: and
-// rz:rc: prefixes with rzplg: reserved for Plugin state, the escaping of
-// free-form names, the hash tags that keep one partition in one Redis
+// "Distributed state catalog"): the rz:rl:, rz:qt:, rz:tb:, rz:tr:, rz:rc:
+// and rz:sc: prefixes with rzplg: reserved for Plugin state, the escaping
+// of free-form names, the hash tags that keep one partition in one Redis
 // Cluster slot, the CRC16 slot function, the Response Cache generation,
 // partition and lease keys with their hash fields and the generation
-// token's text, and the entry MAC.
+// token's text, the Semantic Cache's keys, fields and entry names, and the
+// entry MAC.
 //
 // Every builder appends to dst and allocates nothing when dst has the
 // capacity; the layout is a compatibility surface (the release document's
@@ -38,6 +39,10 @@ const (
 	PrefixReservation = "rz:tr:"
 	// PrefixCache holds Response Cache generations, partitions and leases.
 	PrefixCache = "rz:rc:"
+	// PrefixSemantic holds the Semantic Cache: partitions, entries, the
+	// ledger of each principal, and the names and the registry of the
+	// valkey-search indexes.
+	PrefixSemantic = "rz:sc:"
 	// PrefixPlugin holds Plugin state, apart from every built-in key (pack
 	// section 8.7 rule 7; AppendPlugin).
 	PrefixPlugin = "rzplg:"
@@ -46,7 +51,7 @@ const (
 // Prefixes returns every key prefix in catalog order, the reserved one
 // last.
 func Prefixes() []string {
-	return []string{PrefixRateLimit, PrefixQuota, PrefixBudget, PrefixReservation, PrefixCache, PrefixPlugin}
+	return []string{PrefixRateLimit, PrefixQuota, PrefixBudget, PrefixReservation, PrefixCache, PrefixSemantic, PrefixPlugin}
 }
 
 // Reserved reports whether key lies in the Plugin namespace (rzplg:),

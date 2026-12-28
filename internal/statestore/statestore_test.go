@@ -17,8 +17,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
-// Tests for the State Store contract: the per-request deadline starting at
-// the first blocking call (pack 8.7 rule 2), the stripe it carries,
+// Tests for the State Store contract: the per-request deadline, which only
+// State Store calls spend (pack 8.7 rule 2), the stripe it carries,
 // RouteMax, the five RZ-STS failures and their result labels, the op label
 // mapping against catalog.Ops() and the Capability bits. Deps.MACKey is a
 // field only; statestore/keys tests the HMAC it keys.
@@ -30,35 +30,44 @@ func TestCallTimeout(t *testing.T) {
 	ctx := context.Background()
 	b := NewRequestBudget(50*time.Millisecond, 3)
 
-	// Starts at the first call, not at construction.
 	d, ok := b.CallTimeout(ctx, t0(), 20*time.Millisecond)
 	if !ok || d != 20*time.Millisecond {
 		t.Fatalf("first call = %v, %v; want the Policy timeout 20ms", d, ok)
 	}
 	// The smaller of the Policy timeout and what is left of the budget.
+	b.Spend(40 * time.Millisecond)
 	d, ok = b.CallTimeout(ctx, t0().Add(40*time.Millisecond), 20*time.Millisecond)
 	if !ok || d != 10*time.Millisecond {
 		t.Fatalf("second call = %v, %v; want the 10ms left", d, ok)
 	}
 	// Spent: RZ-STS-004.
+	b.Spend(10 * time.Millisecond)
 	if d, ok = b.CallTimeout(ctx, t0().Add(50*time.Millisecond), 20*time.Millisecond); ok || d > 0 {
 		t.Fatalf("spent budget = %v, %v; want not ok", d, ok)
 	}
 	if _, ok = b.CallTimeout(ctx, t0().Add(time.Second), 20*time.Millisecond); ok {
 		t.Fatal("a later call restarted the budget")
 	}
+	// A clock that went back spends nothing and gives nothing back.
+	b.Spend(-time.Second)
+	if _, ok = b.CallTimeout(ctx, t0(), 20*time.Millisecond); ok {
+		t.Fatal("a negative wait gave the budget time back")
+	}
 }
 
-func TestCallTimeoutStartsLate(t *testing.T) {
-	// A budget built at request start but first used 30ms later still
-	// grants its whole length from the first call.
+// TestCallTimeoutCountsOnlyWaits checks that the time a request spends
+// outside the State Store, before the first call or between two, costs it
+// nothing: a lookup behind an embedding call of a second has all the time
+// the calls before it left.
+func TestCallTimeoutCountsOnlyWaits(t *testing.T) {
 	b := NewRequestBudget(50*time.Millisecond, 0)
-	late := t0().Add(30 * time.Millisecond)
+	late := t0().Add(30 * time.Second)
 	if d, ok := b.CallTimeout(context.Background(), late, time.Second); !ok || d != 50*time.Millisecond {
-		t.Fatalf("CallTimeout = %v, %v; want 50ms from the first call", d, ok)
+		t.Fatalf("CallTimeout = %v, %v; want 50ms at the first call", d, ok)
 	}
-	if d, ok := b.CallTimeout(context.Background(), late.Add(49*time.Millisecond), time.Second); !ok || d != time.Millisecond {
-		t.Fatalf("CallTimeout = %v, %v; want 1ms", d, ok)
+	b.Spend(time.Millisecond)
+	if d, ok := b.CallTimeout(context.Background(), late.Add(time.Second), time.Second); !ok || d != 49*time.Millisecond {
+		t.Fatalf("CallTimeout = %v, %v; want the 49ms no call spent", d, ok)
 	}
 }
 
@@ -94,6 +103,7 @@ func TestStripe(t *testing.T) {
 			t.Fatalf("Stripe = %d, want %d", b.Stripe(), s)
 		}
 		b.CallTimeout(context.Background(), t0(), time.Millisecond)
+		b.Spend(time.Millisecond)
 		if b.Stripe() != s {
 			t.Fatal("a call changed the stripe")
 		}
@@ -178,7 +188,7 @@ func TestErrors(t *testing.T) {
 
 func TestOpLabels(t *testing.T) {
 	// catalog.Ops()[op.Label()] == op.String() for every OpKind.
-	opsList := []OpKind{OpGCRA, OpQuota, OpCacheGet, OpCacheSet, OpCacheInvalidate, OpRefund, OpPluginGet, OpPluginIncr, OpBudget, OpSettle}
+	opsList := []OpKind{OpGCRA, OpQuota, OpCacheGet, OpCacheSet, OpCacheInvalidate, OpRefund, OpPluginGet, OpPluginIncr, OpBudget, OpSettle, OpSemanticGet, OpSemanticSet}
 	ops := catalog.Ops()
 	for _, op := range opsList {
 		l := op.Label()
@@ -195,7 +205,7 @@ func TestOpLabels(t *testing.T) {
 	}
 	// catalog.WriteKinds()[op.WriteLabel()] for every write kind.
 	kinds := catalog.WriteKinds()
-	writes := []OpKind{OpRefund, OpCacheSet, OpCacheInvalidate, OpPluginIncr, OpSettle}
+	writes := []OpKind{OpRefund, OpCacheSet, OpCacheInvalidate, OpPluginIncr, OpSettle, OpSemanticSet}
 	if len(writes) != len(kinds) {
 		t.Errorf("%d write ops for the kinds %v", len(writes), kinds)
 	}
@@ -205,7 +215,7 @@ func TestOpLabels(t *testing.T) {
 			t.Errorf("%s.WriteLabel() = %d (%q)", op, w, at(kinds, w))
 		}
 	}
-	for _, op := range []OpKind{OpGCRA, OpQuota, OpCacheGet, OpPluginGet, OpBudget} {
+	for _, op := range []OpKind{OpGCRA, OpQuota, OpCacheGet, OpPluginGet, OpBudget, OpSemanticGet} {
 		if op.WriteLabel() != -1 {
 			t.Errorf("%s is not a post-commit write but WriteLabel = %d", op, op.WriteLabel())
 		}
@@ -251,6 +261,12 @@ func TestDefaults(t *testing.T) {
 	}
 	if DefaultLimits() != l {
 		t.Fatal("DefaultLimits is not a pure function")
+	}
+	// The caps of docs/architecture/06-ai-llm-gateway.md "Semantic Cache",
+	// Storage, and the timeout of the connections of vector commands.
+	if l.SemanticPartitionEntries != 10_000 || l.SemanticPrincipalEntries != 20_000 || l.SemanticPrincipalBytes != 128<<20 ||
+		l.SemanticTrim != 64 || l.SemanticTimeout != time.Second {
+		t.Errorf("Semantic Cache limits = %+v", l)
 	}
 }
 

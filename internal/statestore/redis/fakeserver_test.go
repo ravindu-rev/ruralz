@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,7 +25,8 @@ import (
 
 // fakeServer is a loopback RESP3 server for the unit tests: the commands
 // the State client sends (HELLO, CLIENT, SELECT, PING, ROLE, TIME, GET,
-// SET, HMGET, INFO, SCRIPT LOAD and FLUSH, EVALSHA, CLUSTER SLOTS), with
+// SET, HMGET, INFO, SCRIPT LOAD and FLUSH, EVALSHA, CLUSTER SLOTS, and those
+// of the Semantic Cache its identity offers, fakevector_test.go), with
 // EVALSHA of the library running fakeLibrary, a line-by-line Go mirror of
 // ruralz_v1.lua, on strings and hashes that expire on its clock. Faults
 // hold, fail, garble or drop the replies to a command.
@@ -33,21 +35,36 @@ type fakeServer struct {
 	ln   net.Listener
 	addr string
 	clk  clock.Clock
+	// ahead is how far its clock runs ahead of clk.
+	ahead time.Duration
 
 	user, password string
 	cluster        *fakeCluster
 	version        string
 
-	mu      sync.Mutex
-	strs    map[string]fstr
-	hashes  map[string]*fhash
+	mu     sync.Mutex
+	strs   map[string]fstr
+	hashes map[string]*fhash
+	zsets  map[string]*fzset
+	vsets  map[string]*fvset
+	// indexes are the valkey-search indexes by name.
+	indexes map[string]*findex
+	// identity is what the server says it is, and runs numbers its runs.
+	identity fakeIdentity
+	runs     int
+	// claimed, when set, is the cosine a search claims for an entry at the
+	// cosine it is given.
+	claimed func(cos float64) float64
 	scripts map[string]bool
 	counts  map[string]int
 	log     []string
 	// carried are the commands of each connection, in the order the server
-	// accepted them.
-	carried  [][]string
-	conns    map[net.Conn]struct{}
+	// accepted them, an EVALSHA with the operation it runs, and last the
+	// arguments of the latest command of each name.
+	carried [][]string
+	last    map[string][]string
+	// conns are the open connections, each with its place in carried.
+	conns    map[net.Conn]int
 	accepted int
 	faults   []*fault
 	// holds are the holds of every fault so far: one that ends after so many
@@ -126,6 +143,11 @@ type fakeOptions struct {
 	// host is the loopback address the server listens on; default
 	// 127.0.0.1.
 	host string
+	// identity is what the server says it is; default Redis 7.4.0, without
+	// vector commands.
+	identity fakeIdentity
+	// ahead is how far the server's clock runs ahead of the test's.
+	ahead time.Duration
 }
 
 // newFakeServer starts a fake server on a loopback port; it closes when
@@ -144,10 +166,14 @@ func newFakeServer(t testing.TB, clk clock.Clock, o fakeOptions) *fakeServer {
 		ln = tls.NewListener(ln, o.tls)
 	}
 	s := &fakeServer{
-		t: t, ln: ln, addr: ln.Addr().String(), clk: clk, user: o.user, password: o.password,
+		t: t, ln: ln, addr: ln.Addr().String(), clk: clk, ahead: o.ahead, user: o.user, password: o.password,
 		cluster: o.cluster, version: o.version, scriptsOff: o.scriptsOff, info: o.info, reject: o.reject,
-		strs: map[string]fstr{}, hashes: map[string]*fhash{}, scripts: map[string]bool{},
-		counts: map[string]int{}, conns: map[net.Conn]struct{}{},
+		strs: map[string]fstr{}, hashes: map[string]*fhash{}, zsets: map[string]*fzset{}, vsets: map[string]*fvset{},
+		indexes: map[string]*findex{}, identity: o.identity, runs: 1, scripts: map[string]bool{},
+		counts: map[string]int{}, last: map[string][]string{}, conns: map[net.Conn]int{},
+	}
+	if s.identity.version == "" {
+		s.identity = redisIdentity("7.4.0")
 	}
 	if s.version == "" {
 		s.version = "7.4.0"
@@ -183,7 +209,7 @@ func (s *fakeServer) accept() {
 			_ = c.Close()
 			continue
 		}
-		s.conns[c] = struct{}{}
+		s.conns[c] = n
 		s.mu.Unlock()
 		s.wg.Go(func() { s.serve(c, n) })
 	}
@@ -208,6 +234,18 @@ func (s *fakeServer) dropConns() {
 	defer s.mu.Unlock()
 	for c := range s.conns {
 		_ = c.Close()
+	}
+}
+
+// dropLanes closes every client connection but the pipelined ones, which
+// alone carry the HELLO that asks for a connection's ID.
+func (s *fakeServer) dropLanes() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c, n := range s.conns {
+		if !slices.Contains(s.carried[n], "HELLO ID") {
+			_ = c.Close()
+		}
 	}
 }
 
@@ -256,8 +294,27 @@ func (s *fakeServer) connections() int {
 	return s.accepted
 }
 
-// carriedBy returns the commands of each connection, in the order the server
-// accepted them.
+// commands returns the command names received, in order.
+func (s *fakeServer) commands() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.log...)
+}
+
+// operation returns the name of a command, an EVALSHA's with the operation
+// of the library that it runs.
+func operation(name string, args []string) string {
+	if name != "EVALSHA" || len(args) < 3 {
+		return name
+	}
+	if n, err := strconv.Atoi(args[2]); err == nil && n >= 0 && 3+n < len(args) {
+		name += " " + args[3+n]
+	}
+	return name
+}
+
+// carriedBy returns the operations of each connection, in the order the
+// server accepted them.
 func (s *fakeServer) carriedBy() [][]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -268,11 +325,11 @@ func (s *fakeServer) carriedBy() [][]string {
 	return out
 }
 
-// commands returns the command names received, in order.
-func (s *fakeServer) commands() []string {
+// lastArgs returns the latest command named name as it arrived.
+func (s *fakeServer) lastArgs(name string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]string(nil), s.log...)
+	return append([]string(nil), s.last[name]...)
 }
 
 // memInfo renders an INFO memory reply; an empty policy omits the field.
@@ -379,7 +436,8 @@ func (s *fakeServer) serve(c net.Conn, n int) {
 		s.mu.Lock()
 		s.counts[name]++
 		s.log = append(s.log, name)
-		s.carried[n] = append(s.carried[n], name)
+		s.carried[n] = append(s.carried[n], operation(name, args))
+		s.last[name] = args
 		f := s.faultFor(name)
 		var reply string
 		switch {
@@ -458,12 +516,15 @@ func array(items ...string) string {
 	return "*" + strconv.Itoa(len(items)) + "\r\n" + strings.Join(items, "")
 }
 
+// now returns the server's time.
+func (s *fakeServer) now() time.Time { return s.clk.Now().Add(s.ahead) }
+
 // nowMs returns the server's time in Unix milliseconds.
-func (s *fakeServer) nowMs() int64 { return s.clk.Now().UnixMilli() }
+func (s *fakeServer) nowMs() int64 { return s.now().UnixMilli() }
 
 // timeNow returns TIME's seconds and microseconds.
 func (s *fakeServer) timeNow() (sec, usec int64) {
-	t := s.clk.Now()
+	t := s.now()
 	return t.Unix(), int64(t.Nanosecond() / 1000)
 }
 
@@ -525,7 +586,7 @@ func (s *fakeServer) handle(args []string, c *fakeSession) string {
 		sec, usec := s.timeNow()
 		return array(bulk(strconv.FormatInt(sec, 10)), bulk(strconv.FormatInt(usec, 10)))
 	case "INFO":
-		return bulk(s.info)
+		return s.infoCmd(args)
 	case "CLUSTER":
 		return s.clusterCmd(args)
 	case "SCRIPT":
@@ -568,7 +629,12 @@ func (s *fakeServer) handle(args []string, c *fakeSession) string {
 			return s.setCmd(args)
 		}
 	default:
-		return errorReply(fmt.Sprintf("ERR unknown command '%s'", args[0]))
+		if len(args) > 1 {
+			if reply, ok := s.vectorCmd(name, args); ok {
+				return reply
+			}
+		}
+		return errorReply(fmt.Sprintf("ERR unknown command '%s', with args beginning with: ", args[0]))
 	}
 }
 
@@ -759,6 +825,10 @@ func (s *fakeServer) hset(k string, kv ...string) {
 	for i := 0; i+1 < len(kv); i += 2 {
 		h.f[kv[i]] = kv[i+1]
 	}
+	// An index covers a hash from its next write on.
+	for _, ix := range s.indexes {
+		delete(ix.hidden, k)
+	}
 }
 
 // hdel deletes fields of hash k; an emptied hash is deleted.
@@ -786,19 +856,24 @@ func (s *fakeServer) exists(k string) bool {
 
 // pttl returns k's remaining TTL in ms: -2 when missing, -1 without one.
 func (s *fakeServer) pttl(k string) int64 {
-	if v, ok := s.strs[k]; ok && s.live(v.exp) {
-		if v.exp == 0 {
-			return -1
-		}
-		return v.exp - s.nowMs()
+	exp := int64(-1)
+	if v, ok := s.strs[k]; ok {
+		exp = v.exp
+	} else if h, ok := s.hashes[k]; ok {
+		exp = h.exp
+	} else if z, ok := s.zsets[k]; ok {
+		exp = z.exp
+	} else if v, ok := s.vsets[k]; ok {
+		exp = v.exp
 	}
-	if h, ok := s.hashes[k]; ok && s.live(h.exp) {
-		if h.exp == 0 {
-			return -1
-		}
-		return h.exp - s.nowMs()
+	switch {
+	case exp < 0 || !s.live(exp):
+		return -2
+	case exp == 0:
+		return -1
+	default:
+		return exp - s.nowMs()
 	}
-	return -2
 }
 
 // pexpireAt sets k's expiry to the Unix ms at.
@@ -810,6 +885,12 @@ func (s *fakeServer) pexpireAt(k string, at int64) {
 	}
 	if h, ok := s.hashes[k]; ok && s.live(h.exp) {
 		h.exp = at
+	}
+	if z, ok := s.zsets[k]; ok && s.live(z.exp) {
+		z.exp = at
+	}
+	if v, ok := s.vsets[k]; ok && s.live(v.exp) {
+		v.exp = at
 	}
 }
 

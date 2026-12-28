@@ -21,7 +21,10 @@
 // the overshoot bound (docs/architecture/06-ai-llm-gateway.md "Overshoot
 // bound"). The ai.token-budget Filter runs in process too, on the redis
 // driver of each kind: what it reserves, settles, denies and gives back is
-// read from the servers, also when one is slow, full, a replica or gone.
+// read from the servers, also when one is slow, full, a replica or gone. So
+// does the storage of the Semantic Cache, through the Manager of a Node
+// (docs/architecture/11-scalability-and-distributed-state.md "Semantic Cache
+// layout").
 package statestore
 
 import (

@@ -189,7 +189,7 @@ func stateDashboard() dashboardDef {
 			ts("Operations by kind", unitOps,
 				q(`sum by (kind) (rate(ruralz_state_ops_total`+rateWindow+`))`, "{{kind}}")),
 			ts("State Store degraded states", unitShort,
-				q(`max by (instance, reason) (ruralz_node_degraded_info{reason=~"state_store_breaker_open|state_store_memory_fallback|state_store_unauthenticated|state_store_eviction_policy"}) > 0`, "{{instance}} {{reason}}")),
+				q(`max by (instance, reason) (ruralz_node_degraded_info{reason=~"state_store_breaker_open|state_store_memory_fallback|state_store_unauthenticated|state_store_eviction_policy|semantic_cache_unsupported"}) > 0`, "{{instance}} {{reason}}")),
 			ts("Dropped writes and write queue", unitShort,
 				q(`sum by (kind) (increase(ruralz_state_writes_dropped_total`+rateWindow+`))`, "dropped {{kind}}"),
 				q(`sum(ruralz_state_write_queue_items)`, "queued")),

@@ -24,7 +24,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/testcontainers/testcontainers-go"
-	tclog "github.com/testcontainers/testcontainers-go/log"
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest/redisserver"
@@ -139,11 +138,11 @@ func TestAutobahn(t *testing.T) {
 				for _, r := range runs.of {
 					t.Run("the client, "+r.name, func(t *testing.T) {
 						t.Parallel()
-						judge(t, r, fuzz(ctx, t, r, "ws://"+g.addr(h1)+echoPath(r.compressed)))
+						judge(t, r, fuzz(ctx, t, r, "ws://"+g.addr(h1)+echoPath(r.compressed))) //nolint:contextcheck // the reports are read on the test's context.
 					})
 					t.Run("the Upstream, "+r.name, func(t *testing.T) {
 						t.Parallel()
-						judge(t, r, servers[r.name].run(ctx, t, g.addr(h1), r.host()))
+						judge(t, r, servers[r.name].run(ctx, t, g.addr(h1), r.host())) //nolint:contextcheck // the reports are read on the test's context.
 					})
 				}
 			})
@@ -244,7 +243,7 @@ func (r autobahnRun) start(ctx context.Context, t *testing.T, mode string, spec 
 		t.Fatal(err)
 	}
 	ctr, err := testcontainers.Run(ctx, autobahnImage, append([]testcontainers.ContainerCustomizer{
-		testcontainers.WithLogger(tclog.TestLogger(t)),
+		testcontainers.WithLogger(redisserver.NewTestLog(t)),
 		testcontainers.WithCmd("pypy", "-c", autobahnMain, "--mode", mode, "--spec", autobahnSpec, "--webport", "0"),
 		testcontainers.WithFiles(testcontainers.ContainerFile{Reader: bytes.NewReader(data), ContainerFilePath: autobahnSpec, FileMode: 0o644}),
 	}, opts...)...)

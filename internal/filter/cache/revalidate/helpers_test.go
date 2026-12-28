@@ -387,7 +387,7 @@ func (h *harness) awaitReplay() {
 // clock past the store's 1 s fill lease.
 func (h *harness) seed(k statestore.CacheKey) {
 	h.t.Helper()
-	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: statestore.CacheStore{
+	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: &statestore.CacheStore{
 		Key: k, Variant: testVariant(), Generation: fixtureToken(), Create: true, TTL: time.Hour,
 		Entry: []byte("stale"), Received: h.clk.Now(), Token: 1 << 40,
 	}}
@@ -420,7 +420,7 @@ func (h *harness) lookup(k statestore.CacheKey) (string, bool) {
 // takeLease takes k's revalidation lease for another holder.
 func (h *harness) takeLease(k statestore.CacheKey) {
 	h.t.Helper()
-	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: statestore.CacheLease{
+	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{
 		Key: k, Mode: statestore.LeaseTake, Token: 1 << 50,
 	}}
 	h.mem.Write(context.Background(), []*statestore.Write{w})

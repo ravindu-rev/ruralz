@@ -167,7 +167,7 @@ func (b *build) stores(ctx context.Context) (diag.List, error) {
 		// out every SpecOf error.
 		return nil, fmt.Errorf("compile: stateStore: %w", err)
 	}
-	spec.Limits, spec.Caches = b.limitPolicies, b.cachePolicies
+	spec.Limits, spec.Caches, spec.Semantic = b.limitPolicies, b.cachePolicies, b.semantic
 	hs, err := b.c.d.StateStores.Acquire(ctx, spec)
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {

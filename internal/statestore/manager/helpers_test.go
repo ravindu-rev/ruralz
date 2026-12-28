@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -51,8 +52,10 @@ func (e *events) list() []string {
 }
 
 // driver is a fake statestore.Driver. Status returns status; Write
-// records the refunds' names, waiting on blockWrite when set; Close waits
-// for its context when blockClose is set and returns closeErr.
+// records the names of refunds and of Semantic Cache stores, waiting on
+// blockWrite when set; SetSemantic records what it is handed, and
+// AdmitSemanticBytes admits what refuse does not name; Close waits for its
+// context when blockClose is set and returns closeErr.
 type driver struct {
 	cfg    statestore.Config
 	name   string
@@ -61,6 +64,9 @@ type driver struct {
 	mu     sync.Mutex
 	status statestore.Status
 	writes []string
+	uses   [][]statestore.SemanticUse
+	// refuse is the size of a Semantic Cache store the memory rules skip.
+	refuse int
 
 	blockWrite   chan struct{}
 	writeEntered chan struct{}
@@ -79,7 +85,29 @@ type driver struct {
 	lateCalls   atomic.Int64 // calls ending after Close
 }
 
-var _ statestore.Driver = (*driver)(nil)
+var (
+	_ statestore.Driver           = (*driver)(nil)
+	_ statestore.SemanticHolder   = (*driver)(nil)
+	_ statestore.SemanticAdmitter = (*driver)(nil)
+)
+
+func (d *driver) SetSemantic(uses []statestore.SemanticUse) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.uses = append(d.uses, slices.Clone(uses))
+	if d.events != nil {
+		d.events.add(strconv.Itoa(len(uses)) + " indexes for " + d.name)
+	}
+}
+
+// handed returns every list of indexes the driver was handed.
+func (d *driver) handed() [][]statestore.SemanticUse {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.uses)
+}
+
+func (d *driver) AdmitSemanticBytes(_ *statestore.SemanticKey, n int) bool { return n != d.refuse }
 
 func (d *driver) Consume(context.Context, *statestore.RequestBudget, []*statestore.Call) int {
 	d.calls.Add(1)
@@ -129,9 +157,13 @@ func (d *driver) Write(ctx context.Context, batch []*statestore.Write) {
 	defer d.mu.Unlock()
 	for _, w := range batch {
 		w.Applied = true
-		d.writes = append(d.writes, w.Refund.Name)
+		name := w.Refund.Name
+		if w.Semantic != nil {
+			name = string(w.Semantic.Entry.Completion)
+		}
+		d.writes = append(d.writes, name)
 		if d.events != nil {
-			d.events.add("write " + w.Refund.Name + " to " + d.name)
+			d.events.add("write " + name + " to " + d.name)
 		}
 	}
 }

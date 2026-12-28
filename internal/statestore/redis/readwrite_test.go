@@ -53,7 +53,7 @@ func TestLookupReadsTheStoredVariant(t *testing.T) {
 	if !first.Lookup.HasToken || first.Lookup.Token != tok || first.Lookup.Partition {
 		t.Fatalf("lookup after the bump: %+v", first.Lookup)
 	}
-	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: statestore.CacheStore{
+	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: &statestore.CacheStore{
 		Key: k, Names: "accept", Variant: v, Generation: tok, TTL: time.Hour, Entry: []byte("body"), Token: 7,
 		Received: f.clk.Now().Add(-1200 * time.Millisecond),
 	}}
@@ -104,7 +104,7 @@ func TestStoreGenerationSteps(t *testing.T) {
 	k := statestore.CacheKey{URI: d, Partition: statestore.DigestOf("p")}
 	v := statestore.DigestOf("v")
 	store := func(tok statestore.Token, create bool, lease uint64) *statestore.Write {
-		w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: statestore.CacheStore{
+		w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: &statestore.CacheStore{
 			Key: k, Names: "n", Variant: v, TTL: time.Hour, Entry: []byte("e"), Token: lease, Generation: tok, Create: create,
 		}}
 		f.write(w)
@@ -129,9 +129,9 @@ func TestStoreGenerationSteps(t *testing.T) {
 	}
 	f.write(&statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: callTO, Invalidate: d, Bump: two})
 	f.clk.Advance(1100 * time.Millisecond)
-	take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: statestore.CacheLease{Key: k, Mode: statestore.LeaseTake, Token: 9}}
-	refresh := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: statestore.CacheLease{Key: k, Variant: v, Mode: statestore.LeaseRefresh, Token: 9, Generation: one, Entry: []byte("x"), TTL: time.Hour}}
-	end := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: statestore.CacheLease{Key: k, Variant: v, Mode: statestore.LeaseEndStale, Token: 9, Generation: one}}
+	take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: &statestore.CacheLease{Key: k, Mode: statestore.LeaseTake, Token: 9}}
+	refresh := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: &statestore.CacheLease{Key: k, Variant: v, Mode: statestore.LeaseRefresh, Token: 9, Generation: one, Entry: []byte("x"), TTL: time.Hour}}
+	end := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: &statestore.CacheLease{Key: k, Variant: v, Mode: statestore.LeaseEndStale, Token: 9, Generation: one}}
 	f.write(take, refresh, end)
 	if !take.Applied || refresh.Applied || end.Applied || refresh.Err != nil || end.Err != nil {
 		t.Fatalf("after the bump: take %+v refresh %+v end %+v; want the take only", *take, *refresh, *end)
@@ -144,18 +144,26 @@ func TestStoreGenerationSteps(t *testing.T) {
 }
 
 // TestWriteRefusesUnknownKind checks that a write of another kind or an
-// unknown lease mode fails with RZ-STS-002 without a call, while the rest
-// of its batch is written.
+// unknown lease mode, and a cache write with neither a store nor a lease,
+// fail with RZ-STS-002 without a call, while the rest of their batch is
+// written.
 func TestWriteRefusesUnknownKind(t *testing.T) {
 	f := newFixture(t, fixtureOptions{})
 	f.ready()
 	d := statestore.DigestOf("k")
 	bad := &statestore.Write{Kind: statestore.OpGCRA, Timeout: callTO}
-	mode := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: statestore.CacheLease{Key: statestore.CacheKey{URI: d}, Mode: 9}}
+	mode := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: &statestore.CacheLease{Key: statestore.CacheKey{URI: d}, Mode: 9}}
+	none := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO}
+	noMode := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: &statestore.CacheLease{Key: statestore.CacheKey{URI: d}}}
 	good := &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: callTO, Invalidate: d}
-	f.write(bad, mode, good)
-	if bad.Err != statestore.ErrFailed || mode.Err != statestore.ErrFailed || good.Err != nil || !good.Applied {
-		t.Fatalf("bad %v, mode %v, good %v %v", bad.Err, mode.Err, good.Err, good.Applied)
+	f.write(bad, mode, none, noMode, good)
+	for name, w := range map[string]*statestore.Write{"kind": bad, "lease mode": mode, "neither store nor lease": none, "lease without a mode": noMode} {
+		if w.Err != statestore.ErrFailed || w.Applied {
+			t.Errorf("%s: %v, applied %v, want RZ-STS-002", name, w.Err, w.Applied)
+		}
+	}
+	if good.Err != nil || !good.Applied {
+		t.Fatalf("the good write: %v, applied %v", good.Err, good.Applied)
 	}
 	if f.srv.count("EVALSHA") != 1 {
 		t.Fatalf("%d EVALSHA, want only the invalidation", f.srv.count("EVALSHA"))

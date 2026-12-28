@@ -109,9 +109,15 @@ func TestBudgetLostReply(t *testing.T) {
 				t.Fatalf("first budget: %+v, Err %v", kept.Budget, kept.Err)
 			}
 			f.srv.inject(tc.f)
-			sent := f.clk.Now()
+			sent, evals := f.clk.Now(), f.srv.count("EVALSHA")
 			c := budgetCall(2, 30, d)
-			f.advanceUntil(background(func() { f.consume(c) }), 10*time.Millisecond)
+			done := background(func() { f.consume(c) })
+			waitFor(t, "the call to be sent", func() bool { return f.srv.count("EVALSHA") > evals })
+			var step time.Duration
+			if tc.err == statestore.ErrTimeout {
+				step = 10 * time.Millisecond
+			}
+			f.advanceUntil(done, step)
 			b := &c.Budget
 			if c.Err != tc.err || c.Done || b.Allowed || b.Reserved || b.Denied != -1 {
 				t.Fatalf("Done %v Err %v budget %+v, want %v and no answer", c.Done, c.Err, *b, tc.err)

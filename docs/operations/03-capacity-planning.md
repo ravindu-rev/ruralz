@@ -110,7 +110,7 @@ Each coefficient is this document's own (target) or (hypothesis), or a value its
 | K-2 | c_leg, per extra upstream leg; c_merge, per KiB merged | 14 µs; 30 µs (hypothesis) | This document |
 | K-3 | c_plg, per Plugin Phase call; c_chunk, per chunk or message | 30 µs; 12 µs (target) | This document |
 | K-4 | c_est, per prompt KiB estimated; c_hs, per TLS 1.3 handshake | 25 µs; 500 µs (hypothesis) | This document |
-| K-5 | M_fix: loaded RSS, `maxBufferedBytes`, state tables; m_route per Route | 256 + 512 + 475 = 1,243 MiB; 2 KB (target) | This document; `maxBufferedBytes`: [Configuration model](../architecture/02-configuration-model.md#body-buffering-and-limits); state tables: [Per-Node limits](../architecture/11-scalability-and-distributed-state.md#per-node-limits) |
+| K-5 | M_fix: loaded RSS, `maxBufferedBytes`, state tables; m_route per Route | 256 + 512 + 490 = 1,258 MiB; 2 KB (target) | This document; `maxBufferedBytes`: [Configuration model](../architecture/02-configuration-model.md#body-buffering-and-limits); state tables: [Per-Node limits](../architecture/11-scalability-and-distributed-state.md#per-node-limits) |
 | K-6 | m_tls, TLS connection or WebSocket session; m_clear, cleartext or upstream connection | 96 KiB; 24 KiB (target) | This document |
 | K-7 | m_unit, one in-flight unit: a request, a step, or a stream or session with both its directions | 64 KiB plus headers (hypothesis) | [Data plane](../architecture/03-data-plane.md#streaming) |
 | K-8 | Flood: m_c per connection; m_u per unit at a 256 KiB header block | 592 KiB; 320 KiB (hypothesis) | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
@@ -242,12 +242,12 @@ I        = 20,000 × 0.04 × 4 = 3,200, N_unit = 1; B = 14 MiB, N_buf = 1       
 N        = max(3, 4, 2, 1, 1) = 4, rounded to 6 Nodes of 4 vCPU; N_s = 4             (target)
 Upstream λ_u,node = 1.3 × 20,000 / 4 = 6,500 per second; A_u = 6,500 × 0.04 = 260     (target)
 C_up     = 60,000 legs per second × 0.04 s = 2,400 pooled connections in use       (target)
-M_node   = 1,243 + 1 + (1.3 × 12,000 × 96 KiB + 1.3 × 3,200 × 64 KiB                (target)
-           + 1.3 × 2,400 × 24 KiB) / 4 = 1,693 MiB                                    (target)
+M_node   = 1,258 + 1 + (1.3 × 12,000 × 96 KiB + 1.3 × 3,200 × 64 KiB                (target)
+           + 1.3 × 2,400 × 24 KiB) / 4 = 1,708 MiB                                    (target)
 C_cap    = 3,900 connections per survivor / 0.8 = 4,875                              (target)
-M_flood  = 1,243 + 1 + 1 + 500 + 4,875 × 592 KiB + 20,000 × 320 KiB + 20,000 × 24 KiB  (target) [H]
-         = 1,245 + 500 + 2,818 + 6,250 + 469 = 11,282 MiB                             (target) [H]
-container = 11,282 / 0.9 = 12,536 MiB, so 13 GiB with GOMEMLIMIT 11,981 MiB           (target) [H]
+M_flood  = 1,258 + 1 + 1 + 500 + 4,875 × 592 KiB + 20,000 × 320 KiB + 20,000 × 24 KiB  (target) [H]
+         = 1,260 + 500 + 2,818 + 6,250 + 469 = 11,297 MiB                             (target) [H]
+container = 11,297 / 0.9 = 12,552 MiB, so 13 GiB with GOMEMLIMIT 11,981 MiB           (target) [H]
 O        = 20,000 GCRA per second, 26,000 with h: 1 shard; N_max = 12 at 7,619 rps  (target) [H]
            per Node needs ceil(12 × 7,619 / 50,000) = 2 shards                        (target) [H]
 hottest key = 1.3 × 1,000 = 1,300 calls per second, under 25,000                      (target) [H]
@@ -287,11 +287,11 @@ N_unit   = ceil(1.3 × (500 × 1 / 0.5) / 10,000) = 1                           
 N        = 3 Nodes of 4 vCPU, the high-availability minimum; N_s = 2                  (target)
 Upstream A_u = 1.3 × 500 / 2 = 325 legs held; λ_u,node = 16 per second               (target)
 m_stream = 96 KiB client + 96 KiB provider TLS + 32 KiB share + 80 KiB prompt = 304 KiB  (target) [H]
-M_node   = 1,243 + 1.3 × 500 × 304 KiB / 2 = 1,340 MiB                               (target) [H]
+M_node   = 1,258 + 1.3 × 500 × 304 KiB / 2 = 1,355 MiB                               (target) [H]
 C_cap    = 325 / 0.8, rounded up to 500 connections                                   (target)
-M_flood  = 1,243 + 500 + 500 × 592 KiB + 20,000 × 320 KiB + 1,024 × 96 KiB             (target) [H]
-         = 1,243 + 500 + 289 + 6,250 + 96 = 8,378 MiB                                 (target) [H]
-container = 8,378 / 0.9 = 9,309 MiB, so 10 GiB with GOMEMLIMIT 9,216 MiB              (target) [H]
+M_flood  = 1,258 + 500 + 500 × 592 KiB + 20,000 × 320 KiB + 1,024 × 96 KiB             (target) [H]
+         = 1,258 + 500 + 289 + 6,250 + 96 = 8,393 MiB                                 (target) [H]
+container = 8,393 / 0.9 = 9,326 MiB, so 10 GiB with GOMEMLIMIT 9,216 MiB              (target) [H]
 reserved  = 500 × (2,000 + 4,096) = 3,048,000 tokens in flight                        (target)
 overshoot = 500 × 2,000 × e + (attempts − 1) × 3,048,000 + hidden reasoning above C  (target) [H]
           = 20,000 at e = 2%, 300,000 at e = 30%; attempts = 2 adds 3,048,000         (target) [H]
@@ -329,12 +329,12 @@ N_unit   = ceil(1.3 × (200,000 × 1 / 0.5) / 10,000) = 52; N_conn = 26         
 N        = 52, rounded to 54 Nodes of 2 vCPU; N_s = 36                                (target)
 U        = 40,000 × 12 µs + 56 × (142 + 20 + 500) µs = 0.52 vCPU                     (target) [H]
 survivor = 1.3 × 200,000 / 36 = 7,222 sessions, one unit each                        (target)
-M_node   = 1,243 + 7,222 × (96 + 24 + 68) KiB = 2,569 MiB, a session being its TLS   (target) [H]
+M_node   = 1,258 + 7,222 × (96 + 24 + 68) KiB = 2,584 MiB, a session being its TLS   (target) [H]
            connection, its Upstream connection and one unit for both directions      (target) [H]
 C_cap    = 7,222 / 0.8 = 9,028; maxConnections 9,028 for 7,222 legs held             (target)
-M_flood  = 1,243 + 500 + 9,028 × 592 KiB + 20,000 × 320 KiB + 9,028 × 24 KiB           (target) [H]
-         = 1,243 + 500 + 5,219 + 6,250 + 212 = 13,424 MiB                             (target) [H]
-container = 13,424 / 0.9 = 14,916 MiB, so 15 GiB with GOMEMLIMIT 13,824 MiB           (target) [H]
+M_flood  = 1,258 + 500 + 9,028 × 592 KiB + 20,000 × 320 KiB + 9,028 × 24 KiB           (target) [H]
+         = 1,258 + 500 + 5,219 + 6,250 + 212 = 13,439 MiB                             (target) [H]
+container = 13,439 / 0.9 = 14,932 MiB, so 15 GiB with GOMEMLIMIT 13,824 MiB           (target) [H]
 retirement storm, all-at-once, S_pinned = 200,000: λ_storm = 200,000 / 30 s = 6,667 per second  (target) [H]
            CPU 6,667 × 662 µs = 4.4 vCPU, 4.1% of 108; GCRA 8,667 with h, 17% of 50,000  (target) [H]
 W_rc,min = 200,000 × max(662 µs / 10.8 vCPU, 1.3 / 50,000) = max(12.3 s, 5.2 s) = 12.3 s  (target) [H]
@@ -390,11 +390,11 @@ VM host memory during a handover
                  Example 1: 2 × 13 GiB = 26 GiB                                   (target) [H]
   independent split: 0.45 × host ≥ M_flood at C_cap', so
                  C_cap' = (0.45 × host − M_flood without the C_cap × m_c term) / m_c  (hypothesis)
-                 Example 1 floor without connections: 1,245 + 500 + 6,250 + 469
-                 = 8,464 MiB > 0.45 × 13,312 = 5,990 MiB even at C_cap' = 0         (target) [H]
-                 Example 3: 1,243 + 500 + 6,250 + 212 = 8,205 MiB
+                 Example 1 floor without connections: 1,260 + 500 + 6,250 + 469
+                 = 8,479 MiB > 0.45 × 13,312 = 5,990 MiB even at C_cap' = 0         (target) [H]
+                 Example 3: 1,258 + 500 + 6,250 + 212 = 8,220 MiB
                  > 0.45 × 15,360 = 6,912 MiB                                       (target) [H]
-                 smallest Example 1 split host: 2 × 11,282 / 0.9 = 24.5 GiB, so
+                 smallest Example 1 split host: 2 × 11,297 / 0.9 = 24.5 GiB, so
                  no split below the 26 GiB of planning                            (target) [H]
 ```
 
@@ -429,7 +429,7 @@ The State Store is a Cell's only shared request-path dependency, so shards are s
 | `quota` | 1 reservation script | At most 1 refund | One per Consumer Quota and window |
 | `ai.token-budget` | 1 reservation | 1 settlement | One per Consumer Quota, or per key and `limits[]` entry, and window; one per request under way |
 | `cache` (Response Cache) | 1 lookup, pipelined when independent | 1 store per cacheable miss | One per entry |
-| `ai.semantic-cache` | 1 vector search, plus the declared embedding call | 1 store | One per vector |
+| `ai.semantic-cache` | 1 vector search, plus the declared embedding call | 1 store | Two per partition and two per principal; on valkey-search one more per entry |
 | `plugin` with State Store Host Functions | 1 per Policy | 1 `onLog` write | Plugin-defined |
 
 Consumptive calls whose keys share a hash tag run as one script (pack 8.7), so s can be below the Policy count; for an unknown mix, plan K-14.
@@ -447,6 +447,7 @@ Sizing rules:
 - Memory stays under 70% of `maxmemory` (target) with `noeviction` wherever limit, Quota or Token Budget keys live. `maxclients` MUST exceed 10 × N_serving above 900 Nodes and SHOULD exceed 10 × N_max (target).
 - Two of three zones reach a zonal primary at a 2 ms p99 (hypothesis); `stateStoreTimeout` stays at 5 to 10 ms (target).
 - Persistence SHOULD be on where Quota or Token Budget windows exceed one day (OQ-scalability-and-distributed-state-13); cache entries never share a deployment with Token Budget keys: beside them, `cache` and, Planned (M3: AI gateway), `ai.semantic-cache` run only on a `stateStore.cache` deployment ([Distributed caches](../architecture/11-scalability-and-distributed-state.md#distributed-caches)).
+- A Semantic Cache, Planned (M3: AI gateway), holds store rate × TTL × entry size bytes, up to 128 MiB per principal (target), and stores nothing above 70% of `maxmemory` (target). An entry takes about 1 KiB, 4 bytes per dimension and 4/3 of its completion, with valkey-search 1.2 almost twice that, and with the entry MAC key on Vector Sets 4/3 bytes more per dimension (hypothesis): 10 KB at 1,536 dimensions and a completion of 2 KiB ([Semantic Cache layout](../architecture/11-scalability-and-distributed-state.md#semantic-cache-layout)). Without a published Node count each Node stores at most 21 KB per 10 s for each GiB of `maxmemory` (hypothesis), so a small file-mode Cluster fills its cache slowly.
 - A layout change adds no calls (pack 8.7). Only Quota counters on the switch-boundary path may admit up to twice the Consumer quota for one window per Node lacking the signal (hypothesis); GCRA and Token Budget counters admit nothing extra ([Layout changes](../engineering/04-release-versioning-and-compatibility.md#state-store-layout-changes)).
 - Limits are exact only inside one Cell ([bounds](../architecture/11-scalability-and-distributed-state.md#consistency-and-accuracy-bounds)), so a Consumer reaching C_cells Cells gets up to C_cells × each limit (target), so a split pins each Consumer to one Cell by hostname or tenant, or divides limits with one Environment per Cell ([Divided](../architecture/11-scalability-and-distributed-state.md#regional-versus-global-quotas)).
 

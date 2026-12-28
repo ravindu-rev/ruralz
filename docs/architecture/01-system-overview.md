@@ -237,7 +237,7 @@ Three invariants:
 
 ### State Store access
 
-Before commit, each Policy makes at most one blocking round trip (pack 8.7), timed out at the smaller of its `stateStoreTimeout` and the time left in the per-request deadline; after that, remaining Policies apply `failureMode` without waiting. Consumptive calls (GCRA, Quota, Token Budget reservation) run in chain order and stop at the first deny. Post-commit writes (cache stores, settlement) use a bounded per-Node queue that drops with a counter and never delays a response; `onChunk` never calls the State Store. [Scalability and distributed state](11-scalability-and-distributed-state.md) owns accuracy bounds for dropped writes.
+Before commit, each Policy makes at most one blocking round trip (pack 8.7), timed out at the smaller of its `stateStoreTimeout` and the time left in the per-request deadline, which only these waits use up; after that, remaining Policies apply `failureMode` without waiting. Consumptive calls (GCRA, Quota, Token Budget reservation) run in chain order and stop at the first deny. Post-commit writes (cache stores, settlement) use a bounded per-Node queue that drops with a counter and never delays a response; `onChunk` never calls the State Store. [Scalability and distributed state](11-scalability-and-distributed-state.md) owns accuracy bounds for dropped writes.
 
 ### Worked example: a rate-limited Route in a brownout
 

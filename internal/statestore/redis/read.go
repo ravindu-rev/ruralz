@@ -20,20 +20,47 @@ import (
 const lookupFields = 3
 
 // Read runs Response Cache lookups and Plugin key reads as one pipelined
-// batch of read-only commands: per lookup a GET of the URI's generation
-// key (unless SkipToken), an HMGET of the partition's names, the
-// variant's store time and its MAC-verified entry, and TIME on the
-// partition's shard, from which the variant's resident time follows; per
-// Plugin read a GET of its rzplg: key. Every other kind is an error reply. A lookup whose shard's breaker is open is skipped (RZ-STS-003);
-// the round trip's timeout is the smallest of the batch, clamped by the
-// per-request deadline.
+// batch of read-only commands (readBatch), then each Semantic Cache lookup
+// as a round trip of its own on a dedicated connection (readSemantic).
 func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls []*statestore.Call) {
+	var obuf [8]*statestore.Call
+	others, first := obuf[:0], 0
+	for i, c := range calls {
+		if c.Kind == statestore.OpSemanticGet {
+			continue
+		}
+		if len(others) == 0 {
+			first = i
+		}
+		others = append(others, c)
+	}
+	d.readBatch(ctx, rb, others, first)
+	if len(others) == len(calls) {
+		return
+	}
+	for _, c := range calls {
+		if c.Kind == statestore.OpSemanticGet {
+			d.readSemantic(ctx, rb, c)
+		}
+	}
+}
+
+// readBatch runs calls as one pipelined batch: per Response Cache lookup a
+// GET of the URI's generation key (unless SkipToken), an HMGET of the
+// partition's names, the variant's store time and its MAC-verified entry,
+// and TIME on the partition's shard, from which the variant's resident time
+// follows; per Plugin read a GET of its rzplg: key. Every other kind is an
+// error reply. A lookup whose shard's breaker is open is skipped
+// (RZ-STS-003); the round trip's timeout is the smallest of the batch,
+// clamped by the per-request deadline. first is the index of the first call
+// among its caller's, which names a round trip that several share.
+func (d *Driver) readBatch(ctx context.Context, rb *statestore.RequestBudget, calls []*statestore.Call, first int) {
 	if len(calls) == 0 {
 		return
 	}
 	batch := -1
 	if len(calls) > 1 {
-		batch = 0
+		batch = first
 	}
 	timeout := calls[0].Timeout
 	for _, c := range calls {
@@ -127,6 +154,7 @@ func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls [
 		res = statestore.ResultError
 	}
 	out, elapsed := tr.wait(ctx, t)
+	spend(rb, elapsed)
 	if out != replied {
 		for _, c := range calls {
 			if c.Err == nil {
@@ -380,6 +408,11 @@ func serverMs(tr *trip, i int) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	return timeMs(m)
+}
+
+// timeMs returns a TIME reply as Unix milliseconds.
+func timeMs(m rueidis.RedisMessage) (int64, error) {
 	parts, err := m.ToArray()
 	if err != nil || len(parts) != 2 {
 		return 0, errBadTime

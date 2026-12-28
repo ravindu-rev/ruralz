@@ -107,9 +107,8 @@ func TestFakeDefaults(t *testing.T) {
 func TestFakeSpentBudgetAndClose(t *testing.T) {
 	ctx := context.Background()
 	f := &statestoretest.Fake{}
-	// A budget started an hour ago with a second to spend.
 	spent := statestore.NewRequestBudget(time.Second, 0)
-	spent.CallTimeout(ctx, time.Now().Add(-time.Hour), time.Second)
+	spent.Spend(time.Second)
 	c, l := quota(statestore.DigestOf("k")), lookup()
 	f.Consume(ctx, &spent, []*statestore.Call{c})
 	f.Read(ctx, &spent, []*statestore.Call{l})

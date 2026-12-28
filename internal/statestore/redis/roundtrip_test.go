@@ -94,7 +94,7 @@ func TestWriteBatchRoundTrips(t *testing.T) {
 	ws := []*statestore.Write{
 		{Kind: statestore.OpCacheInvalidate, Timeout: callTO, Invalidate: statestore.DigestOf("other"), Bump: statestore.Token{1}},
 		{Kind: statestore.OpRefund, Timeout: callTO, Refund: statestore.Refund{Name: "q", Window: time.Hour, WindowStart: start(), Digest: d}},
-		{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: statestore.CacheStore{
+		{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: &statestore.CacheStore{
 			Key: statestore.CacheKey{URI: d, Partition: d}, Names: "n", Variant: d, TTL: time.Hour, Entry: []byte("e"), Token: 1,
 			Generation: statestore.Token{2}, Create: true,
 		}},
@@ -119,7 +119,7 @@ func TestWriteBatchRoundTrips(t *testing.T) {
 	// A store whose generation step does not apply sends no partition
 	// step: one round trip.
 	seq = p.Snapshot().Seq
-	lost := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: statestore.CacheStore{
+	lost := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: &statestore.CacheStore{
 		Key: statestore.CacheKey{URI: d, Partition: d}, Names: "n", Variant: d, TTL: time.Hour, Entry: []byte("e"), Token: 2,
 		Generation: statestore.Token{3}, Create: true,
 	}}

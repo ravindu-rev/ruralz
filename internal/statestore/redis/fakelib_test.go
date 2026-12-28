@@ -73,6 +73,8 @@ func (s *fakeServer) library(keys, argv []string) string {
 		return s.libEndStale(keys, argv)
 	case opInvalidate:
 		return s.libInvalidate(keys, argv)
+	case opVectorSet, opSearchHash:
+		return s.libSemantic(op, keys, argv, nowMs)
 	default:
 		return bad("operation")
 	}
@@ -86,7 +88,8 @@ const (
 )
 
 // libCount is the library's count: the number of a Token Budget counter,
-// amount or charge written as INCRBY takes it, at most MAX_COUNT.
+// amount or charge, or of a Semantic Cache time, size or cap, written as
+// INCRBY takes it, at most MAX_COUNT.
 func libCount(v string) (float64, bool) {
 	if v == "" || strings.Trim(v, "0123456789") != "" || v[0] == '0' && v != "0" {
 		return 0, false
@@ -533,6 +536,8 @@ func (s *fakeServer) extend(key string, ttl float64) float64 {
 func (s *fakeServer) del(k string) {
 	delete(s.strs, k)
 	delete(s.hashes, k)
+	delete(s.zsets, k)
+	delete(s.vsets, k)
 }
 
 // pexpire sets k's TTL to ms milliseconds.

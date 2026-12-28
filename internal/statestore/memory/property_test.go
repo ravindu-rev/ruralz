@@ -318,14 +318,14 @@ func TestConcurrentMixedOps(t *testing.T) {
 				case 1:
 					d.Read(context.Background(), nil, []*statestore.Call{lookupCall(ck, v)})
 				case 2:
-					d.Write(context.Background(), []*statestore.Write{{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: statestore.CacheStore{
+					d.Write(context.Background(), []*statestore.Write{{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: &statestore.CacheStore{
 						Key: ck, Names: strconv.Itoa(r.IntN(2)), Variant: v, TTL: time.Minute, Entry: make([]byte, r.IntN(300)), Token: r.Uint64(),
 						Generation: gens[r.IntN(2)], Create: r.IntN(2) == 0,
 					}}})
 				case 3:
 					modes := []statestore.LeaseMode{statestore.LeaseTake, statestore.LeaseRefresh, statestore.LeaseEndStale}
 					mode := modes[r.IntN(len(modes))]
-					d.Write(context.Background(), []*statestore.Write{{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: statestore.CacheLease{
+					d.Write(context.Background(), []*statestore.Write{{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{
 						Key: ck, Variant: v, Mode: mode, Token: r.Uint64N(2), Entry: make([]byte, r.IntN(300)), TTL: time.Minute,
 						Generation: gens[r.IntN(2)],
 					}}})

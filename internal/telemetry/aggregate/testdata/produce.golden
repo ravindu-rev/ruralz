@@ -563,6 +563,12 @@ ruralz_state_call_duration_seconds{op="budget",zone="unknown"} count=0 sum=0 buc
 ruralz_state_call_duration_seconds{op="settle",zone="same"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_state_call_duration_seconds{op="settle",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_state_call_duration_seconds{op="settle",zone="unknown"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_get",zone="same"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_get",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_get",zone="unknown"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_set",zone="same"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_set",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_state_call_duration_seconds{op="semantic_set",zone="unknown"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 # ruralz_state_calls_total counter {calls} monotonic=true cumulative=true
 ruralz_state_calls_total{op="gcra",result="ok"} 1 start=0s
 ruralz_state_calls_total{op="gcra",result="error"} 0 start=0s
@@ -612,6 +618,14 @@ ruralz_state_calls_total{op="settle",result="ok"} 0 start=0s
 ruralz_state_calls_total{op="settle",result="error"} 0 start=0s
 ruralz_state_calls_total{op="settle",result="timeout"} 0 start=0s
 ruralz_state_calls_total{op="settle",result="skipped"} 0 start=0s
+ruralz_state_calls_total{op="semantic_get",result="ok"} 0 start=0s
+ruralz_state_calls_total{op="semantic_get",result="error"} 0 start=0s
+ruralz_state_calls_total{op="semantic_get",result="timeout"} 0 start=0s
+ruralz_state_calls_total{op="semantic_get",result="skipped"} 0 start=0s
+ruralz_state_calls_total{op="semantic_set",result="ok"} 0 start=0s
+ruralz_state_calls_total{op="semantic_set",result="error"} 0 start=0s
+ruralz_state_calls_total{op="semantic_set",result="timeout"} 0 start=0s
+ruralz_state_calls_total{op="semantic_set",result="skipped"} 0 start=0s
 # ruralz_state_ops_total counter {operations} monotonic=true cumulative=true
 ruralz_state_ops_total{kind="gcra"} 0 start=0s
 ruralz_state_ops_total{kind="quota"} 0 start=0s
@@ -625,12 +639,15 @@ ruralz_state_ops_total{kind="plugin_get"} 0 start=0s
 ruralz_state_ops_total{kind="plugin_incr"} 0 start=0s
 ruralz_state_ops_total{kind="budget"} 0 start=0s
 ruralz_state_ops_total{kind="settle"} 0 start=0s
+ruralz_state_ops_total{kind="semantic_get"} 0 start=0s
+ruralz_state_ops_total{kind="semantic_set"} 0 start=0s
 # ruralz_state_writes_dropped_total counter {writes} monotonic=true cumulative=true
 ruralz_state_writes_dropped_total{kind="refund"} 0 start=0s
 ruralz_state_writes_dropped_total{kind="cache_set"} 0 start=0s
 ruralz_state_writes_dropped_total{kind="cache_invalidate"} 0 start=0s
 ruralz_state_writes_dropped_total{kind="plugin_incr"} 0 start=0s
 ruralz_state_writes_dropped_total{kind="settle"} 0 start=0s
+ruralz_state_writes_dropped_total{kind="semantic_set"} 0 start=0s
 # ruralz_state_write_queue_items gauge {items}
 ruralz_state_write_queue_items{} 0 start=0s
 # ruralz_state_inflight_calls gauge {calls}
@@ -723,6 +740,7 @@ ruralz_node_degraded_info{reason="state_store_memory_fallback"} 0 start=0s
 ruralz_node_degraded_info{reason="state_store_unauthenticated"} 0 start=0s
 ruralz_node_degraded_info{reason="state_store_breaker_open"} 0 start=0s
 ruralz_node_degraded_info{reason="state_store_eviction_policy"} 0 start=0s
+ruralz_node_degraded_info{reason="semantic_cache_unsupported"} 0 start=0s
 ruralz_node_degraded_info{reason="upstream_panic"} 0 start=0s
 ruralz_node_degraded_info{reason="discovery_stale"} 0 start=0s
 ruralz_node_degraded_info{reason="balancer_budget"} 0 start=0s
@@ -749,7 +767,6 @@ ruralz_node_degraded_info{reason="revocation_file_stale"} 0 start=0s
 ruralz_node_degraded_info{reason="detached"} 0 start=0s
 ruralz_node_degraded_info{reason="state_store_memory_multi_node"} 0 start=0s
 ruralz_node_degraded_info{reason="node_count_unknown"} 0 start=0s
-ruralz_node_degraded_info{reason="semantic_cache_unsupported"} 0 start=0s
 # ruralz_node_buffered_bytes gauge By
 ruralz_node_buffered_bytes{} 0 start=0s
 # ruralz_node_revocation_mark_age_seconds gauge s
@@ -836,7 +853,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_semantic_cache_store_sk
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_guardrail_decisions_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_cache_markers_dropped_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 2793 start=0s
+ruralz_telemetry_series{state="live"} 2900 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s

@@ -17,7 +17,8 @@ import (
 )
 
 // advanceUntil advances the fake clock by step every millisecond of real
-// time until done closes.
+// time until done closes. A timeout passes that way whenever the scheduler
+// lets it, so a call that must be answered gets a step of 0: no time passes.
 func (f *fixture) advanceUntil(done <-chan struct{}, step time.Duration) {
 	f.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

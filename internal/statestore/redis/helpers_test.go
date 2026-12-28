@@ -330,32 +330,52 @@ func (f *fixture) ready() {
 	}
 }
 
-// awaitIdle waits until the maintenance goroutine finished its pass and
-// armed its next tick, the one timer a driver without a call or probe in
-// flight holds on the fake clock, so the next advance fires that tick
-// and never overtakes a pass still running.
-func (f *fixture) awaitIdle() {
+// awaitIdle waits until the maintenance goroutine of the fixture's Node, and
+// of the others on its clock, finished its pass and armed its next tick, the
+// one timer a driver without a call or probe in flight holds on the fake
+// clock, so the next advance fires that tick and never overtakes a pass
+// still running. A vector client is a driver of its own, whose upkeep passes
+// have ended then, too.
+func (f *fixture) awaitIdle(others ...*Driver) {
 	f.t.Helper()
+	drivers := append([]*Driver{f.d}, others...)
+	for _, d := range drivers {
+		if v := d.semantic.Load(); v != nil {
+			drivers = append(drivers, v)
+		}
+	}
 	ctx, cancel := context.WithTimeout(f.t.Context(), 10*time.Second)
 	defer cancel()
-	if err := f.clk.BlockUntil(ctx, 1); err != nil {
-		f.t.Fatalf("the maintenance goroutine never armed its next tick: %v", err)
+	if err := f.clk.BlockUntil(ctx, len(drivers)); err != nil {
+		f.t.Fatalf("a maintenance goroutine never armed its next tick: %v", err)
 	}
+	waitFor(f.t, "the upkeep passes to end", func() bool {
+		var buf [16]*shard
+		for _, d := range drivers {
+			for _, sh := range d.active(buf[:0]) {
+				if sh.vec != nil && sh.vec.passes.Load() != 0 {
+					return false
+				}
+			}
+		}
+		return true
+	})
 }
 
-// step lets d go by and waits until the maintenance has done what was due
-// (awaitIdle), so that time never outruns it, however slow the machine.
-func (f *fixture) step(d time.Duration) {
+// step lets d go by for the fixture's Node, and for the others on its clock,
+// and waits until their maintenance has done what was due (awaitIdle), so
+// that time never outruns it, however slow the machine.
+func (f *fixture) step(d time.Duration, others ...*Driver) {
 	f.t.Helper()
-	f.awaitIdle()
+	f.awaitIdle(others...)
 	f.clk.Advance(d)
-	f.awaitIdle()
+	f.awaitIdle(others...)
 }
 
-// steps lets one step of d after another go by until cond holds; it fails
-// once most went by without it. No pass runs while it asks cond, and the one
-// that makes it hold is the last.
-func (f *fixture) steps(what string, cond func() bool, d, most time.Duration) {
+// steps lets one step of d after another go by until cond holds, and returns
+// how long that took; it fails once most went by without it. No pass runs
+// while it asks cond, and the one that makes it hold is the last.
+func (f *fixture) steps(what string, cond func() bool, d, most time.Duration) time.Duration {
 	f.t.Helper()
 	from := f.clk.Now()
 	for f.awaitIdle(); !cond(); f.step(d) {
@@ -363,6 +383,7 @@ func (f *fixture) steps(what string, cond func() bool, d, most time.Duration) {
 			f.t.Fatalf("not within %v: %s", waited, what)
 		}
 	}
+	return f.clk.Since(from)
 }
 
 // awaitDropped waits until the State client dropped every connection it
@@ -452,4 +473,30 @@ func (f *fixture) openBreaker() {
 	if st := f.d.single.brk.State(); st != breaker.Open {
 		f.t.Fatalf("breaker %v after 20 failures, want open", st)
 	}
+}
+
+// moving runs cond again and again, until it holds, while the fake clock
+// moves on: cond may run a call that waits for paced dials and for upkeep
+// passes, which advanceWhile, whose clock stands still during cond, would
+// never let come. A step passes whenever the scheduler lets it, so each call
+// of cond allows a timeout of many.
+func (f *fixture) moving(what string, cond func() bool) {
+	f.t.Helper()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+				f.clk.Advance(50 * time.Millisecond)
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+	waitFor(f.t, what, cond)
 }

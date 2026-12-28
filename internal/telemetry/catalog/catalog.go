@@ -206,15 +206,16 @@ func statusClasses() []string { return []string{"1xx", "2xx", "3xx", "4xx", "5xx
 func SessionProtocols() []string { return []string{"sse", "websocket"} }
 
 // Ops returns the State Store op values: those of the core gateway, of the
-// Plugin host, then of Token Budgets.
+// Plugin host, of Token Budgets, then of the Semantic Cache.
 func Ops() []string {
-	return []string{"gcra", "quota", "cache_get", "script_multi", "pipeline", "cache_set", "cache_invalidate", "refund", "plugin_get", "plugin_incr", "budget", "settle"}
+	return []string{"gcra", "quota", "cache_get", "script_multi", "pipeline", "cache_set", "cache_invalidate", "refund", "plugin_get", "plugin_incr", "budget", "settle", "semantic_get", "semantic_set"}
 }
 
 // WriteKinds returns the dropped-write kinds: those of the core gateway,
-// the Plugin onLog increments, then the Token Budget settlements.
+// the Plugin onLog increments, the Token Budget settlements, then the
+// Semantic Cache stores.
 func WriteKinds() []string {
-	return []string{"refund", "cache_set", "cache_invalidate", "plugin_incr", "settle"}
+	return []string{"refund", "cache_set", "cache_invalidate", "plugin_incr", "settle", "semantic_set"}
 }
 
 // Zones returns the zone values of ruralz_state_call_duration_seconds in
@@ -634,6 +635,7 @@ const (
 	ReasonStateStoreUnauthenticated
 	ReasonStateStoreBreakerOpen
 	ReasonStateStoreEvictionPolicy
+	ReasonSemanticCacheUnsupported
 	ReasonUpstreamPanic
 	ReasonDiscoveryStale
 	ReasonBalancerBudget
@@ -666,9 +668,6 @@ const (
 	ReasonDetached
 	ReasonStateStoreMemoryMultiNode
 	ReasonNodeCountUnknown
-	// Semantic Cache reason (docs/architecture/06-ai-llm-gateway.md "Semantic
-	// Cache").
-	ReasonSemanticCacheUnsupported
 	NumReasons
 )
 
@@ -684,14 +683,14 @@ func (r Reason) String() string {
 func ReasonNames() []string {
 	return []string{
 		"lkg_boot", "lkg_write_failed", "state_store_memory_fallback", "state_store_unauthenticated",
-		"state_store_breaker_open", "state_store_eviction_policy", "upstream_panic", "discovery_stale",
-		"balancer_budget", "probes_skipped", "header_limit_capped", "snapshot_ending_overdue",
+		"state_store_breaker_open", "state_store_eviction_policy", "semantic_cache_unsupported",
+		"upstream_panic", "discovery_stale", "balancer_budget", "probes_skipped", "header_limit_capped",
+		"snapshot_ending_overdue",
 		"secret_rotation_failed", "jwks_stale", "cleartext_hop", "telemetry_export_failing", "crl_stale",
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off",
 		"plugin_signature_off", "oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
 		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
-		"semantic_cache_unsupported",
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/breaker"
+	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest"
 )
 
 // primaryAt reports whether the sentinel client sends to addr.
@@ -112,7 +113,7 @@ func TestSentinelFollowsSwitchMaster(t *testing.T) {
 	}
 	waitFor(t, "the event subscription", func() bool { return f.sent.subscribers() > 0 })
 	f.clk.Advance(time.Second) // a fresh dial budget for the new primary
-	f.sent.switchMaster("main", f.nodes[1].addr)
+	f.sent.switchMaster(f.nodes[1].addr)
 	waitFor(t, "the switch to the new primary", func() bool { return f.primaryAt(f.nodes[1].addr) })
 	c := gcraCall(statestore.DigestOf("k"), oneLimit())
 	if f.consume(c); c.Err != nil {
@@ -145,6 +146,41 @@ func TestSentinelDialFailuresBeforeTheClient(t *testing.T) {
 	if f.d.sentinels.brk.State() != breaker.Closed {
 		t.Error("the sentinels' pacing shard's breaker recorded the dials")
 	}
+}
+
+// TestSentinelSemanticFollowsTheSwitch: after a failover the lanes follow
+// the pipelined connection to the new primary. The old one, now a replica,
+// still answers searches, from what it held then, and gets none.
+func TestSentinelSemanticFollowsTheSwitch(t *testing.T) {
+	onEngines(t, func(t *testing.T, id fakeIdentity) {
+		f := newSemantic(t, 8, fixtureOptions{fake: fakeOptions{identity: id}, sentinel: 2, limits: quietLimits()})
+		v := statestoretest.Embedding("v", 8)
+		f.keep(v, "of the old primary")
+		f.allLanes()
+		waitFor(t, "both event subscriptions", func() bool { return f.sent.subscribers() > 1 })
+		f.nodes[0].setReplica(true)
+		f.sent.switchMaster(f.nodes[1].addr)
+		f.moving("the new primary to answer", func() bool {
+			w := f.store(v, "of the new primary")
+			w.Timeout, w.Semantic.Received = time.Minute, f.clk.Now()
+			f.write(w)
+			c := f.lookup(v, 0.99)
+			c.Timeout = time.Minute
+			f.read(c)
+			return w.Err == nil && c.Err == nil && string(c.Semantic.Entry.Completion) == "of the new primary"
+		})
+		f.allLanes()
+		searches := f.nodes[0].count(searchOf(id))
+		for range 2 * f.d.lanes() {
+			if l := f.look(v, 0.99); string(l.Entry.Completion) != "of the new primary" {
+				t.Fatalf("a lookup after the switch found %q", l.Entry.Completion)
+			}
+		}
+		if got := f.nodes[0].count(searchOf(id)); got != searches {
+			t.Errorf("the old primary answered %d more searches", got-searches)
+		}
+		waitFor(t, "the connections to the old primary to close", func() bool { return f.nodes[0].open() == 0 })
+	})
 }
 
 // checkLimits are quietLimits with the driver's sentinel check due every
@@ -193,7 +229,7 @@ func TestSentinelFrozenPrimaryDoesNotHoldTheSwitch(t *testing.T) {
 	f.nodes[0].inject(&fault{hold: make(chan struct{})})
 	t.Cleanup(f.nodes[0].clearFaults)
 	f.checkSentinelsNow(f.sent.count("SENTINEL GET-MASTER-ADDR-BY-NAME"), 1)
-	f.sent.switchMaster("main", f.nodes[1].addr)
+	f.sent.switchMaster(f.nodes[1].addr)
 	waitFor(t, "the switch to the primary the sentinel announced", func() bool { return f.primaryAt(f.nodes[1].addr) })
 	c := gcraCall(statestore.DigestOf("k"), oneLimit())
 	if f.consume(c); c.Err != nil || f.nodes[1].count("EVALSHA") != 1 {

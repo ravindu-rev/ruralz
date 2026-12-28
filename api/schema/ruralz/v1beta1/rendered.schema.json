@@ -5775,6 +5775,7 @@
       "properties": {
         "dimensions": {
           "description": "Dimensions is the length of the vectors the Node asks for and builds the index with.",
+          "maximum": 4096,
           "minimum": 1,
           "type": "integer"
         },

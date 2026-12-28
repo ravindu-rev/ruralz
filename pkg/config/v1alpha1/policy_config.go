@@ -907,6 +907,7 @@ type SemanticEmbedding struct {
 	// Dimensions is the length of the vectors the Node asks for and builds the index with.
 	// +ruralz:required
 	// +ruralz:minimum=1
+	// +ruralz:maximum=4096
 	// +ruralz:since=2
 	Dimensions int32 `json:"dimensions"`
 	// Timeout bounds the call; it is not zero.

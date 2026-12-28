@@ -47,24 +47,58 @@ const (
 	stepPartition
 )
 
+// takes reports a write that takes a revalidation lease.
+func takes(w *statestore.Write) bool {
+	return w.Kind == statestore.OpCacheSet && w.Lease != nil && w.Lease.Mode == statestore.LeaseTake
+}
+
 // twoStep reports a write that runs a generation step first: a store, a
 // refresh or an end-stale.
 func twoStep(w *statestore.Write) bool {
-	return w.Kind == statestore.OpCacheSet && w.Lease.Mode != statestore.LeaseTake
+	return w.Kind == statestore.OpCacheSet && !takes(w)
 }
 
-// Write sends one post-commit batch: refunds, Token Budget settlements,
-// cache stores, lease takes, refreshes and ends, invalidations and Plugin
-// increments, as one pipelined round trip, then a second one for the
-// partition steps of the two-step writes whose generation step applied. A
-// write whose timeout is 0 or whose context ended is not attempted
-// (RZ-STS-004), one to a shard whose breaker is open is skipped
+// Write sends one post-commit batch. Semantic Cache stores go through the
+// vector client's connections, after the other writes went through the State
+// client's (write).
+func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
+	stores := 0
+	for _, w := range batch {
+		if w.Kind == statestore.OpSemanticSet {
+			stores++
+		}
+	}
+	switch stores {
+	case 0:
+		d.write(ctx, batch)
+	case len(batch):
+		d.writeSemantic(ctx, batch)
+	default:
+		others, semantic := make([]*statestore.Write, 0, len(batch)-stores), make([]*statestore.Write, 0, stores)
+		for _, w := range batch {
+			if w.Kind == statestore.OpSemanticSet {
+				semantic = append(semantic, w)
+			} else {
+				others = append(others, w)
+			}
+		}
+		d.write(ctx, others)
+		d.writeSemantic(ctx, semantic)
+	}
+}
+
+// write sends refunds, Token Budget settlements, cache stores, lease takes,
+// refreshes and ends, invalidations, Plugin increments and, on the vector
+// client, Semantic Cache stores as one pipelined round trip, then a second
+// one for the partition steps of the two-step writes whose generation step
+// applied. A write whose timeout is 0 or whose context ended is not
+// attempted (RZ-STS-004), one to a shard whose breaker is open is skipped
 // (RZ-STS-003) without a call; the per-request deadline does not apply.
 // Both round trips together wait at most the smallest of the attempted
 // writes' timeouts; a partition step with no time left is not attempted.
 // Each round trip is labeled with its write's op, or pipeline when it
 // carried several commands; a write counts once in ruralz_state_ops_total.
-func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
+func (d *Driver) write(ctx context.Context, batch []*statestore.Write) {
 	var sbuf [64]uint8
 	steps := sbuf[:0]
 	if len(batch) > len(sbuf) {
@@ -73,6 +107,9 @@ func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 	var timeout time.Duration
 	for _, w := range batch {
 		w.Err, w.Applied = nil, false
+		if w.Semantic != nil {
+			w.Semantic.Outcome = 0
+		}
 		st := stepOne
 		if twoStep(w) {
 			st = stepGeneration
@@ -134,15 +171,19 @@ func (d *Driver) writeRound(ctx context.Context, batch []*statestore.Write, step
 			continue
 		}
 		sh, script, ok := own.stepShard(w, steps[i])
+		semantic := w.Kind == statestore.OpSemanticSet
 		switch {
 		case !ok:
 			d.skipWrite(w, statestore.ErrFailed)
 			continue
-		case script && sh.noScripts.Load():
+		case script && sh.noScripts.Load(), semantic && sh.vec.kind() == engineNone:
 			d.skipWrite(w, statestore.ErrUnsupported)
 			continue
 		case sh.brk.State() == breaker.Open:
 			d.skipWrite(w, statestore.ErrBreakerOpen)
+			continue
+		case semantic && !d.storable(ctx, sh, w.Semantic):
+			d.skipWrite(w, statestore.ErrFailed)
 			continue
 		}
 		shs = addShard(shs, sh)
@@ -225,24 +266,22 @@ func (d *Driver) writeRound(ctx context.Context, batch []*statestore.Write, step
 
 // stepShard returns the shard of w's command at step st and whether a
 // script writes it: the generation key's shard for a generation step, else
-// writeShard's. ok is false for a write of an unknown kind or lease mode.
+// writeShard's. ok is writeShard's too.
 func (o slotOwners) stepShard(w *statestore.Write, st uint8) (sh *shard, script, ok bool) {
 	if st != stepGeneration {
 		return o.writeShard(w)
 	}
-	switch w.Lease.Mode {
-	case 0:
-		return o.of(keys.DigestSlot(w.Cache.Key.URI)), true, true
-	case statestore.LeaseRefresh, statestore.LeaseEndStale:
-		return o.of(keys.DigestSlot(w.Lease.Key.URI)), true, true
-	default:
+	if _, _, ok = o.writeShard(w); !ok {
 		return nil, false, false
 	}
+	uri, _, _ := generation(w)
+	return o.of(keys.DigestSlot(uri)), true, true
 }
 
 // writeShard returns the shard of w's keys and whether a script writes
-// it; ok is false for a write of an unknown kind or lease mode, a refund
-// of negative units, or a settlement no reservation can have.
+// it; ok is false for a write of an unknown kind or lease mode, a cache write
+// with neither a store nor a lease, a refund of negative units, a settlement no
+// reservation can have, or an entry the Semantic Cache cannot hold.
 func (o slotOwners) writeShard(w *statestore.Write) (sh *shard, script, ok bool) {
 	slot := keys.WriteSlot(w)
 	if slot < 0 {
@@ -257,17 +296,17 @@ func (o slotOwners) writeShard(w *statestore.Write) (sh *shard, script, ok bool)
 	if w.Kind == statestore.OpSettle && !w.Settle.Valid() {
 		return nil, false, false
 	}
-	script = true
-	if w.Kind == statestore.OpCacheSet {
+	if w.Kind == statestore.OpSemanticSet && !w.Semantic.Valid() {
+		return nil, false, false
+	}
+	if w.Kind == statestore.OpCacheSet && w.Lease != nil {
 		switch w.Lease.Mode {
-		case 0, statestore.LeaseRefresh, statestore.LeaseEndStale:
-		case statestore.LeaseTake:
-			script = false
+		case statestore.LeaseTake, statestore.LeaseRefresh, statestore.LeaseEndStale:
 		default:
 			return nil, false, false
 		}
 	}
-	return o.of(uint16(slot)), script, true //nolint:gosec // G115: a slot below 16384
+	return o.of(uint16(slot)), !takes(w), true //nolint:gosec // G115: a slot below 16384
 }
 
 // encodeWrites writes the command of every write in the round whose shard
@@ -297,26 +336,28 @@ func (d *Driver) encodeWrites(tr *trip, own slotOwners, batch []*statestore.Writ
 	return sent, label
 }
 
-// encodeGeneration writes the generation step of a store (create when its
-// lookup found no generation key, else hold), a refresh (hold) or an
-// end-stale (check) for ticket k.
+// generation returns the generation step of a two-step write: its URI, the
+// token its entry is under, and what the step does with the key. A store creates
+// it when its lookup found none and holds it otherwise, as a refresh does; an
+// end-stale only checks it.
+func generation(w *statestore.Write) (uri statestore.Digest, tok statestore.Token, mode string) {
+	if l := w.Lease; l != nil {
+		if l.Mode == statestore.LeaseEndStale {
+			return l.Key.URI, l.Generation, genCheck
+		}
+		return l.Key.URI, l.Generation, genHold
+	}
+	if w.Cache.Create {
+		return w.Cache.Key.URI, w.Cache.Generation, genCreate
+	}
+	return w.Cache.Key.URI, w.Cache.Generation, genHold
+}
+
+// encodeGeneration writes the generation step of w (generation) for ticket k.
 func (d *Driver) encodeGeneration(tr *trip, k int, w *statestore.Write) {
 	var kb [keys.CacheGenerationLen]byte
 	var tb [keys.TokenLen]byte
-	uri, tok, mode := w.Lease.Key.URI, w.Lease.Generation, genHold
-	switch w.Lease.Mode {
-	case 0:
-		uri, tok = w.Cache.Key.URI, w.Cache.Generation
-		if w.Cache.Create {
-			mode = genCreate
-		}
-	case statestore.LeaseRefresh:
-		// A refresh holds the generation.
-	case statestore.LeaseEndStale:
-		mode = genCheck
-	case statestore.LeaseTake:
-		// A take has no generation step (twoStep).
-	}
+	uri, tok, mode := generation(w)
 	tr.cmd(k, "EVALSHA", d.sha, "1")
 	tr.key(string(keys.AppendCacheGeneration(kb[:0], uri)))
 	tr.arg(opGeneration)
@@ -374,10 +415,12 @@ func (d *Driver) encodeWrite(tr *trip, k int, w *statestore.Write) {
 		tr.arg(kindPlugin)
 		tr.arg(strconv.FormatInt(w.Plugin.Delta, 10))
 		tr.arg(strconv.FormatInt(w.Plugin.TTL.Milliseconds(), 10))
+	case statestore.OpSemanticSet:
+		d.encodeStore(tr, k, w.Semantic)
 	default: // statestore.OpCacheSet: writeShard accepts no other kind
-		l := &w.Lease
-		if l.Mode == 0 {
-			s := &w.Cache
+		l := w.Lease
+		if l == nil {
+			s := w.Cache
 			tr.cmd(k, "EVALSHA", d.sha, "2")
 			tr.key(string(keys.AppendCachePartition(kb[:0], s.Key)))
 			tr.key(string(keys.AppendCacheLease(lb[:0], s.Key)))
@@ -433,7 +476,8 @@ func (d *Driver) seal(k statestore.CacheKey, v statestore.Digest, entry []byte) 
 }
 
 // parseWrite reads reply i of w's command at step st: 1 or OK applied, 0
-// or null not applied; anything else is unparsable.
+// or null not applied, and for a Semantic Cache store its outcome; anything
+// else is unparsable.
 func (d *Driver) parseWrite(ctx context.Context, tr *trip, i int, w *statestore.Write, st uint8) (bool, *statestore.Error) {
 	m, null, err := tr.result(i)
 	if err != nil {
@@ -453,7 +497,7 @@ func (d *Driver) parseWrite(ctx context.Context, tr *trip, i int, w *statestore.
 		}
 		return true, nil
 	}
-	if st != stepGeneration && w.Kind == statestore.OpCacheSet && w.Lease.Mode == statestore.LeaseTake {
+	if st != stepGeneration && takes(w) {
 		if null {
 			return false, nil
 		}
@@ -464,6 +508,14 @@ func (d *Driver) parseWrite(ctx context.Context, tr *trip, i int, w *statestore.
 		return false, statestore.ErrFailed
 	}
 	n, err := m.ToInt64()
+	if w.Kind == statestore.OpSemanticSet {
+		if null || err != nil || n < int64(statestore.SemanticStored) || n > int64(statestore.SemanticPrincipalBytes) {
+			tr.fail(i)
+			return false, statestore.ErrFailed
+		}
+		w.Semantic.Outcome = statestore.SemanticOutcome(n)
+		return w.Semantic.Outcome == statestore.SemanticStored, nil
+	}
 	if null || err != nil || (n != 0 && n != 1) {
 		tr.fail(i)
 		return false, statestore.ErrFailed

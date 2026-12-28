@@ -50,6 +50,10 @@ type shard struct {
 
 	mem memory
 
+	// vec is what a vector client knows of the server, nil on the State
+	// client.
+	vec *vectors
+
 	// warmed is set once the maintenance goroutine began opening the
 	// shard's pipelined connections (warm).
 	warmed atomic.Bool
@@ -59,7 +63,7 @@ type shard struct {
 	// minRefreshGap.
 	reconnects, introductions rateLog
 
-	connLog, scriptLog, reconnectLog rateLog
+	connLog, scriptLog, reconnectLog, indexLog rateLog
 }
 
 // shardID returns ss- and the first 8 hex digits of the SHA-256 of addr.
@@ -69,9 +73,13 @@ func shardID(addr string) string {
 }
 
 // newShard returns the shard of addr with a closed breaker and a pacer
-// without failures.
+// without failures. The id of a vector client's shard ends in -v.
 func (d *Driver) newShard(addr string) *shard {
 	sh := &shard{id: shardID(addr), addr: addr}
+	if d.parent != nil {
+		sh.id += "-v"
+		sh.vec = newVectors(d.lanes())
+	}
 	lim := d.lim
 	sh.brk = breaker.New(d.clk, breaker.Config{
 		Window: lim.BreakerWindow, MinCalls: lim.BreakerMinCalls, FailureRatio: lim.BreakerFailureRatio,
@@ -86,10 +94,12 @@ func (d *Driver) newShard(addr string) *shard {
 }
 
 // breakerChanged logs a breaker transition: open at WARN, close at INFO,
-// half-open at DEBUG.
+// half-open at DEBUG. An open one ends the wait of the shard's lookups
+// (reach).
 func (d *Driver) breakerChanged(sh *shard, from, to breaker.State) {
 	switch to {
 	case breaker.Open:
+		d.changes.raise()
 		d.log.Warn("state store breaker opened", slog.String(catalog.KeyShard, sh.id), slog.String("from", from.String()))
 	case breaker.Closed:
 		d.log.Info("state store breaker closed", slog.String(catalog.KeyShard, sh.id))

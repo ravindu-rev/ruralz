@@ -194,3 +194,22 @@ func (d *Driver) AdmitStoreBytes(key statestore.CacheKey, n int) bool {
 	}
 	return d.shardOfSlot(keys.PartitionSlot(key)).mem.admit(n)
 }
+
+// AdmitSemanticBytes applies the same rules to a Semantic Cache store of n
+// bytes on the shard of key's principal, on either connection: its
+// deployment runs noeviction, so a full one would refuse every write
+// (docs/architecture/06-ai-llm-gateway.md "Semantic Cache", Bounds). On the
+// main connection both caches draw on the bytes one reading admits. What the
+// entry's tag and witness take on the shard's engine counts, too.
+func (d *Driver) AdmitSemanticBytes(key *statestore.SemanticKey, n int) bool {
+	if d.closed.Load() {
+		return false
+	}
+	slot, e := keys.DigestSlot(key.Principal), engineUnknown
+	if v := d.semantic.Load(); v != nil {
+		e = v.shardOfSlot(slot).vec.kind()
+	}
+	return d.shardOfSlot(slot).mem.admit(n + d.sealedSize(e, key.Index.Dimensions))
+}
+
+var _ statestore.SemanticAdmitter = (*Driver)(nil)

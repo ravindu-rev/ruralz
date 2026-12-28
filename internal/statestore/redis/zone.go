@@ -54,7 +54,15 @@ func (t *zoneTable) label(host *string) int {
 // it, while the driver keeps its connections, breakers and scripts. The
 // Manager calls it when a newer snapshot's first call reaches a driver a
 // Hot Reload kept (statestore.ZoneSetter).
-func (d *Driver) SetZones(z statestore.Zones) { d.zones.Store(newZoneTable(d.zone, z)) }
+func (d *Driver) SetZones(z statestore.Zones) {
+	t := newZoneTable(d.zone, z)
+	d.semanticMu.Lock()
+	defer d.semanticMu.Unlock()
+	d.zones.Store(t)
+	if v := d.semantic.Load(); v != nil {
+		v.zones.Store(t)
+	}
+}
 
 var _ statestore.ZoneSetter = (*Driver)(nil)
 

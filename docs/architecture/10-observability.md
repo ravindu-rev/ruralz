@@ -239,7 +239,7 @@ One goroutine's sections never overlap, and parallel `aggregate` legs overlap on
 | `state_store_unauthenticated` | A loopback `stateStore.url` carries no credentials; a non-loopback one is rejected with RZ-CFG-042 ([Security and identity](08-security-and-identity.md#transport-security)) |
 | `state_store_breaker_open` | The State client breaker is open |
 | `state_store_eviction_policy` | The State Store a `ratelimit` or `quota` Policy uses is not `noeviction`, or a `stateStore.cache` connection a `cache` Policy uses runs neither `noeviction` nor `volatile-ttl`. Planned (M3: AI gateway): a connection that holds a Semantic Cache does not run `noeviction` |
-| `semantic_cache_unsupported` | No vector commands; Planned (M3: AI gateway) |
+| `semantic_cache_unsupported` | The State Store that holds a Semantic Cache has no vector commands, or a version below the floors of [Semantic Cache](06-ai-llm-gateway.md#semantic-cache); Planned (M3: AI gateway) |
 | `upstream_panic`, `discovery_stale` | An Upstream is in panic mode; keeps its last Endpoint set |
 | `balancer_budget` | An Upstream fell back to weighted `random` at the 256 MiB balancer budget (target) |
 | `probes_skipped` | More than 10% of active health probes skipped for 1 minute (target) |

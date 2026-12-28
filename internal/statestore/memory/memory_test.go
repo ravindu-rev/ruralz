@@ -31,8 +31,10 @@ func TestOpen(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	// Memory reports noeviction, which suits limit keys and Response Cache
-	// entries alike, and no degraded concern.
-	if st := d.Status(); st != (statestore.Status{EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes}) {
+	// entries alike, no vector search, and no degraded concern.
+	if st := d.Status(); st != (statestore.Status{
+		EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes, SemanticSearch: statestore.No,
+	}) {
 		t.Fatalf("Status = %+v", st)
 	}
 	if d.RoundTrips() {
@@ -200,7 +202,7 @@ func TestEntryBound(t *testing.T) {
 		t.Fatalf("store on a full shard: %+v", *w)
 	}
 	inv := &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: time.Second, Invalidate: ck.URI}
-	take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: statestore.CacheLease{Key: ck, Mode: statestore.LeaseTake, Token: 1}}
+	take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{Key: ck, Mode: statestore.LeaseTake, Token: 1}}
 	f.write(inv, take)
 	if inv.Err != statestore.ErrFailed || take.Err != statestore.ErrFailed {
 		t.Fatalf("invalidate %v, lease %v on a full shard", inv.Err, take.Err)
@@ -329,8 +331,8 @@ func TestDroppedVariantReleased(t *testing.T) {
 		t.Fatal("store not applied")
 	}
 	f.clk.Advance(2 * time.Second)
-	take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: statestore.CacheLease{Key: ck, Variant: v, Mode: statestore.LeaseTake, Token: 2}}
-	end := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: statestore.CacheLease{Key: ck, Variant: v, Mode: statestore.LeaseEndStale, Token: 2, Generation: genToken(ck.URI)}}
+	take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{Key: ck, Variant: v, Mode: statestore.LeaseTake, Token: 2}}
+	end := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{Key: ck, Variant: v, Mode: statestore.LeaseEndStale, Token: 2, Generation: genToken(ck.URI)}}
 	f.write(take, end)
 	if !take.Applied || !end.Applied || f.d.bytes.Load() != 0 {
 		t.Fatalf("take %v end %v bytes %d", take.Applied, end.Applied, f.d.bytes.Load())
@@ -379,8 +381,8 @@ func TestCacheByteBound(t *testing.T) {
 	}
 	// A refresh that grows past the bound is refused.
 	f.clk.Advance(2 * time.Second)
-	take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: statestore.CacheLease{Key: a, Variant: v, Mode: statestore.LeaseTake, Token: 5}}
-	grow := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: statestore.CacheLease{Key: a, Variant: v, Mode: statestore.LeaseRefresh, Token: 5, Entry: bytes.Repeat([]byte{3}, 120), Generation: genToken(a.URI)}}
+	take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{Key: a, Variant: v, Mode: statestore.LeaseTake, Token: 5}}
+	grow := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{Key: a, Variant: v, Mode: statestore.LeaseRefresh, Token: 5, Entry: bytes.Repeat([]byte{3}, 120), Generation: genToken(a.URI)}}
 	f.write(take, grow)
 	if !take.Applied || grow.Err != statestore.ErrFailed {
 		t.Fatalf("take %+v, grow %+v", *take, *grow)
@@ -510,10 +512,18 @@ func TestPrecheck(t *testing.T) {
 			t.Errorf("%s: not-attempted call Done %v Elapsed %v", c.name, q.Done, q.Elapsed)
 		}
 	}
-	// The spent per-request deadline: 1 s from the first call.
+	// The per-request deadline, 1 s, is spent by waiting for a State Store:
+	// memory never waits, so neither its calls nor the time between them
+	// take any of it.
 	rb := budget(0)
 	f.d.Consume(context.Background(), rb, []*statestore.Call{quotaCall(time.Hour, 5, d)})
 	f.clk.Advance(time.Second)
+	second := quotaCall(time.Hour, 5, d)
+	f.d.Consume(context.Background(), rb, []*statestore.Call{second})
+	if second.Err != nil {
+		t.Fatalf("a second later: %v", second.Err)
+	}
+	rb.Spend(time.Second)
 	late := quotaCall(time.Hour, 5, d)
 	f.d.Consume(context.Background(), rb, []*statestore.Call{late})
 	if late.Err != statestore.ErrNotAttempted {
@@ -571,10 +581,11 @@ func TestWrongKinds(t *testing.T) {
 		t.Fatalf("sub-millisecond quota window: %v", q.Err)
 	}
 	unknown := &statestore.Write{Kind: statestore.OpGCRA, Timeout: time.Second}
-	badMode := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: statestore.CacheLease{Mode: 9}}
-	f.write(unknown, badMode)
-	if unknown.Err != statestore.ErrFailed || badMode.Err != statestore.ErrFailed {
-		t.Fatalf("unknown write %v, lease mode %v", unknown.Err, badMode.Err)
+	badMode := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{Mode: 9}}
+	none := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second}
+	f.write(unknown, badMode, none)
+	if unknown.Err != statestore.ErrFailed || badMode.Err != statestore.ErrFailed || none.Err != statestore.ErrFailed {
+		t.Fatalf("unknown write %v, lease mode %v, neither store nor lease %v", unknown.Err, badMode.Err, none.Err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -582,6 +593,82 @@ func TestWrongKinds(t *testing.T) {
 	f.d.Write(canceled, []*statestore.Write{w})
 	if w.Err != statestore.ErrNotAttempted {
 		t.Fatalf("write on an ended context: %v", w.Err)
+	}
+}
+
+func TestSemanticUnsupported(t *testing.T) {
+	// Without vector commands every Semantic Cache call is RZ-STS-005,
+	// counts as skipped under its own kind and leaves the calls and writes
+	// beside it alone.
+	f := newFixture(t, Options{}, nil)
+	if s := f.d.Status(); s.SemanticSearch != statestore.No {
+		t.Fatalf("Status().SemanticSearch = %v, want No", s.SemanticSearch)
+	}
+	if f.d.Supports(statestore.CapVectorSets) || f.d.Supports(statestore.CapValkeySearch) {
+		t.Fatal("memory reports vector commands")
+	}
+	key := statestore.SemanticKey{
+		Index:     statestore.SemanticIndex{AIModel: "chat", Provider: "p", Model: "m", Dimensions: 2},
+		Principal: statestore.DigestOf("a"), Partition: statestore.DigestOf("b"),
+	}
+	vector := []float32{1, 0}
+	stale := &statestore.SemanticLookup{
+		Key: key, Vector: vector, MinSimilarity: 0.9, MaxAge: time.Hour,
+		Found: true, Similarity: 1, Entry: statestore.SemanticEntry{Completion: []byte("earlier")}, Capped: true,
+	}
+	get := &statestore.Call{Kind: statestore.OpSemanticGet, Timeout: time.Second, Semantic: stale, Done: true}
+	without := &statestore.Call{Kind: statestore.OpSemanticGet, Timeout: time.Second}
+	d := statestore.DigestOf("k")
+	lookup := lookupCall(statestore.CacheKey{URI: d}, d)
+	f.d.Read(context.Background(), budget(3), []*statestore.Call{get, lookup, without})
+	for _, c := range []*statestore.Call{get, without} {
+		if c.Err != statestore.ErrUnsupported || c.Done || c.Trip != statestore.TripSingle || c.Batch != -1 {
+			t.Errorf("lookup: Err %v Done %v Trip %v Batch %d, want RZ-STS-005 as a call of its own", c.Err, c.Done, c.Trip, c.Batch)
+		}
+	}
+	if stale.Found || stale.Similarity != 0 || len(stale.Entry.Completion) != 0 || stale.Capped {
+		t.Errorf("the lookup keeps an earlier answer: %+v", *stale)
+	}
+	if lookup.Err != nil || !lookup.Done {
+		t.Errorf("the Response Cache lookup beside it: Err %v Done %v", lookup.Err, lookup.Done)
+	}
+
+	// Alone it is no round trip at all, whatever the deadline.
+	spent := budget(3)
+	spent.Spend(time.Hour)
+	alone := &statestore.Call{Kind: statestore.OpSemanticGet, Semantic: &statestore.SemanticLookup{Key: key, Vector: vector, MaxAge: time.Hour}}
+	f.d.Read(context.Background(), spent, []*statestore.Call{alone})
+	if alone.Err != statestore.ErrUnsupported {
+		t.Errorf("without time left: %v, want RZ-STS-005", alone.Err)
+	}
+
+	st := &statestore.SemanticStore{Key: key, Vector: vector, TTL: time.Hour, Outcome: statestore.SemanticStored}
+	set := &statestore.Write{Kind: statestore.OpSemanticSet, Timeout: time.Second, Semantic: st, Applied: true}
+	empty := &statestore.Write{Kind: statestore.OpSemanticSet, Timeout: time.Second}
+	inv := &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: time.Second, Invalidate: d}
+	f.write(set, inv, empty)
+	if set.Err != statestore.ErrUnsupported || set.Applied || st.Outcome != 0 || empty.Err != statestore.ErrUnsupported {
+		t.Errorf("stores: Err %v Applied %v Outcome %v, without a store %v", set.Err, set.Applied, st.Outcome, empty.Err)
+	}
+	if inv.Err != nil || !inv.Applied {
+		t.Errorf("the invalidation beside them: %+v", *inv)
+	}
+
+	calls := func(op, r int) uint64 { return f.m.calls[op][r].total() }
+	for _, c := range []struct {
+		name string
+		got  uint64
+		want uint64
+	}{
+		{"semantic_get skipped", f.m.calls[emit.StateOpSemanticGet][emit.StateResultSkipped].n[3].Load(), 3},
+		{"semantic_set skipped", calls(emit.StateOpSemanticSet, emit.StateResultSkipped), 2},
+		{"pipeline ok of the lookup beside", calls(emit.StateOpPipeline, emit.StateResultOK), 1},
+		{"cache_invalidate ok of the write beside", calls(emit.StateOpCacheInvalidate, emit.StateResultOK), 1},
+		{"semantic ops", f.m.ops[emit.StateOpSemanticGet].total() + f.m.ops[emit.StateOpSemanticSet].total(), 0},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %d, want %d", c.name, c.got, c.want)
+		}
 	}
 }
 
@@ -750,7 +837,7 @@ func TestExpiredOnAccess(t *testing.T) {
 	}
 	// The revalidation lease is fixed at 5 s; the take ignores
 	// CacheLease.TTL like the script, which takes no TTL.
-	take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: statestore.CacheLease{Key: ck, Mode: statestore.LeaseTake, Token: 2, TTL: 2 * time.Second}}
+	take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{Key: ck, Mode: statestore.LeaseTake, Token: 2, TTL: 2 * time.Second}}
 	f.write(take)
 	if !take.Applied {
 		t.Fatal("expired lease blocked a take")

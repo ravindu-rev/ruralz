@@ -59,12 +59,12 @@ func (d *Driver) refreshSlots(ctx context.Context, c rueidis.Client) error {
 // and c does not, such as one that joined the cluster. rueidis learns of a
 // server only when a command is redirected there, or with its own next
 // reading of the slot map up to 10 s later, and until then no call would find
-// a connection to it open. So introduce sends a command for a slot of sh, at
-// most once per minRefreshGap, to the server that rueidis takes for the slot's
-// owner: a MOVED reply names sh's, and a connection that fails makes rueidis
-// read the slot map again. The command, which every user of the driver may
-// run, is a call of the library without an operation, so a server that runs it
-// changes nothing.
+// a connection to it open and no lookup a lane. So introduce sends a command
+// for a slot of sh, at most once per minRefreshGap, to the server that
+// rueidis takes for the slot's owner: a MOVED reply names sh's, and a
+// connection that fails makes rueidis read the slot map again. The command,
+// which every user of the driver may run, is a call of the library without an
+// operation, so a server that runs it changes nothing.
 func (d *Driver) introduce(ctx context.Context, c rueidis.Client, sh *shard) {
 	if !sh.introductions.allowEvery(d.clk.Now(), minRefreshGap) {
 		return
@@ -91,7 +91,7 @@ func (d *Driver) keyOn(sh *shard) (string, bool) {
 	owners := d.owners()
 	for n := range slotTags {
 		if tag := strconv.Itoa(n); owners.of(keys.SlotString(tag)) == sh {
-			return keys.PrefixCache + "probe{" + tag + "}", true
+			return keys.SemanticProbe + "{" + tag + "}", true
 		}
 	}
 	return "", false
@@ -167,4 +167,5 @@ func (d *Driver) publishSlots(ranges []slotRange) {
 		}
 	}
 	d.slots.Store(m)
+	d.changes.raise()
 }

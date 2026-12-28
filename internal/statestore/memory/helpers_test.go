@@ -181,7 +181,7 @@ func (f *fixture) write(ws ...*statestore.Write) { f.d.Write(context.Background(
 // genToken(k.URI).
 func (f *fixture) store(k statestore.CacheKey, names string, v statestore.Digest, entry []byte, token uint64) *statestore.Write {
 	l := f.lookup(k, v).Lookup
-	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: statestore.CacheStore{
+	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Cache: &statestore.CacheStore{
 		Key: k, Names: names, Variant: v, TTL: time.Hour, Entry: entry, Token: token,
 		Generation: l.Token, Create: !l.HasToken,
 	}}

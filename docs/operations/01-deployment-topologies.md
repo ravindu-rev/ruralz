@@ -645,7 +645,7 @@ State Store calls    admitted rps × blocking calls per request = 60,000 × 1 GC
 Shards               ceil(78,000 / 50,000 at 50% of a shard) = 2, each with a replica  (hypothesis)
 Ruralz Control       3 voters; ceil(6 / 5,000) + 1 = 2 replicas → 3                   (hypothesis)
 Node memory          20,000 × 96 KiB + 256 MiB = 2.2 GiB                              (target)
-                     + 512 MiB maxBufferedBytes + about 475 MiB state tables ≈ 3.2 GiB (hypothesis)
+                     + 512 MiB maxBufferedBytes + about 490 MiB state tables ≈ 3.2 GiB (hypothesis)
                      idle connections only
 GOMEMLIMIT           ≥ max(M_node, M_flood), M_flood holding 6,250 MiB of in-flight
                      units on every Node, so the container exceeds 4 GiB               (hypothesis)

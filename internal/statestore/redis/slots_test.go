@@ -12,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/breaker"
 	"github.com/ravindu-rev/ruralz/internal/statestore/keys"
+	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -54,7 +55,9 @@ func TestJoinedPrimaryAnswersWithoutADial(t *testing.T) {
 // one of the slots once per minRefreshGap, and none while the breaker of that
 // primary is open.
 func TestUnknownPrimaryIsSoughtOncePerSecond(t *testing.T) {
-	f := newFixture(t, fixtureOptions{cluster: 2})
+	// The connection of a second seed that answers late closes, and the
+	// driver would read the slot map of the servers in place of the test's.
+	f := newFixture(t, fixtureOptions{cluster: 2, seeds: 1})
 	f.ready()
 	f.awaitIdle()
 	const unknown = "127.0.0.9:1"
@@ -162,13 +165,14 @@ func (m *midTrip) with(t *testing.T, step func(), trips func()) {
 func TestSlotMapReplacedDuringARoundTrip(t *testing.T) {
 	d, v, tok := statestore.DigestOf("k"), statestore.DigestOf("v"), statestore.Token{1}
 	k := statestore.CacheKey{URI: d, Partition: statestore.DigestOf("p")}
+	vector := statestoretest.Embedding("v", 8)
 	store := func() *statestore.Write {
-		return &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: statestore.CacheStore{
+		return &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Cache: &statestore.CacheStore{
 			Key: k, Names: "n", Variant: v, TTL: time.Hour, Entry: []byte("e"), Token: 1, Generation: tok, Create: true,
 		}}
 	}
 	lease := func(mode statestore.LeaseMode) *statestore.Write {
-		return &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: statestore.CacheLease{
+		return &statestore.Write{Kind: statestore.OpCacheSet, Timeout: callTO, Lease: &statestore.CacheLease{
 			Key: k, Variant: v, Mode: mode, Token: 9, Generation: tok, Entry: []byte("x"), TTL: time.Hour,
 		}}
 	}
@@ -192,23 +196,26 @@ func TestSlotMapReplacedDuringARoundTrip(t *testing.T) {
 	}
 	type trips struct {
 		name string
-		run  func(t *testing.T, f *fixture, midway func(func()))
+		// semantic marks a trip of the vector client, which makes none
+		// before it has a slot map.
+		semantic bool
+		run      func(t *testing.T, f *semanticFixture, midway func(func()))
 	}
 	cases := []trips{
-		{"lookup", func(t *testing.T, f *fixture, midway func(func())) {
+		{"lookup", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			f.write(store())
 			c := lookupCall(k, v)
 			midway(func() { f.read(c) })
 			found(t, c)
 		}},
-		{"lookup without its token", func(t *testing.T, f *fixture, midway func(func())) {
+		{"lookup without its token", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			f.write(store())
 			c := lookupCall(k, v)
 			c.Lookup.SkipToken = true
 			midway(func() { f.read(c) })
 			found(t, c)
 		}},
-		{"Plugin read", func(t *testing.T, f *fixture, midway func(func())) {
+		{"Plugin read", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			f.write(incr())
 			c := &statestore.Call{Kind: statestore.OpPluginGet, Timeout: callTO, Plugin: statestore.PluginState{Key: plugin.Key}}
 			midway(func() { f.read(c) })
@@ -216,7 +223,7 @@ func TestSlotMapReplacedDuringARoundTrip(t *testing.T) {
 				t.Errorf("Plugin read: Err %v, %+v", c.Err, c.Plugin)
 			}
 		}},
-		{"batch of reads", func(t *testing.T, f *fixture, midway func(func())) {
+		{"batch of reads", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			f.write(store(), incr())
 			a, b := lookupCall(k, v), lookupCall(statestore.CacheKey{URI: statestore.DigestOf("other")}, v)
 			c := &statestore.Call{Kind: statestore.OpPluginGet, Timeout: callTO, Plugin: statestore.PluginState{Key: plugin.Key}}
@@ -226,14 +233,14 @@ func TestSlotMapReplacedDuringARoundTrip(t *testing.T) {
 				t.Errorf("the others: %v %+v, %v %+v", b.Err, b.Lookup, c.Err, c.Plugin)
 			}
 		}},
-		{"limit", func(t *testing.T, f *fixture, midway func(func())) {
+		{"limit", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			c := gcraCall(d, oneLimit())
 			midway(func() { f.consume(c) })
 			if c.Err != nil || !c.Done || !c.GCRA.Allowed {
 				t.Errorf("limit: Err %v, Done %v, %+v", c.Err, c.Done, c.GCRA)
 			}
 		}},
-		{"refund", func(t *testing.T, f *fixture, midway func(func())) {
+		{"refund", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			q := quotaCall(time.Hour, 5, d)
 			f.consume(q)
 			w := &statestore.Write{Kind: statestore.OpRefund, Timeout: callTO, Refund: statestore.Refund{
@@ -242,40 +249,55 @@ func TestSlotMapReplacedDuringARoundTrip(t *testing.T) {
 			midway(func() { f.write(w) })
 			applied(t, w)
 		}},
-		{"settlement", func(t *testing.T, f *fixture, midway func(func())) {
+		{"settlement", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			c := budgetCall(1, 10, d)
 			f.consume(c)
 			w := settleWrite(c.Budget.Release())
 			midway(func() { f.write(w) })
 			applied(t, w)
 		}},
-		{"invalidation", func(t *testing.T, f *fixture, midway func(func())) {
+		{"invalidation", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			w := &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: callTO, Invalidate: d, Bump: tok}
 			midway(func() { f.write(w) })
 			applied(t, w)
 		}},
-		{"Plugin increment", func(t *testing.T, f *fixture, midway func(func())) {
+		{"Plugin increment", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			w := incr()
 			midway(func() { f.write(w) })
 			applied(t, w)
 		}},
-		{"store", func(t *testing.T, f *fixture, midway func(func())) {
+		{"store", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			w := store()
 			midway(func() { f.write(w) })
 			applied(t, w)
 		}},
-		{"lease", func(t *testing.T, f *fixture, midway func(func())) {
+		{"lease", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			f.write(store())
 			f.clk.Advance(1100 * time.Millisecond) // the store's own lease ends
 			take, refresh, end := lease(statestore.LeaseTake), lease(statestore.LeaseRefresh), lease(statestore.LeaseEndStale)
 			midway(func() { f.write(take); f.write(refresh); f.write(end) })
 			applied(t, take, refresh, end)
 		}},
-		{"batch of writes", func(t *testing.T, f *fixture, midway func(func())) {
+		{"batch of writes", false, func(t *testing.T, f *semanticFixture, midway func(func())) {
 			bump := &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: callTO, Invalidate: statestore.DigestOf("other"), Bump: tok}
 			a, b := store(), incr()
 			midway(func() { f.write(a, bump, b) })
 			applied(t, a, bump, b)
+		}},
+		{"Semantic Cache store", true, func(t *testing.T, f *semanticFixture, midway func(func())) {
+			f.keep(vector, "before")
+			f.clk.Advance(time.Millisecond)
+			w := f.store(vector, "after")
+			midway(func() { f.write(w) })
+			applied(t, w)
+		}},
+		{"Semantic Cache lookup", true, func(t *testing.T, f *semanticFixture, midway func(func())) {
+			f.keep(vector, "kept")
+			c := f.lookup(vector, 0.99)
+			midway(func() { f.read(c) })
+			if c.Err != nil || !c.Semantic.Found || string(c.Semantic.Entry.Completion) != "kept" {
+				t.Errorf("lookup: Err %v, %+v", c.Err, c.Semantic)
+			}
 		}},
 	}
 	for _, tc := range cases {
@@ -283,12 +305,17 @@ func TestSlotMapReplacedDuringARoundTrip(t *testing.T) {
 			name  string
 			first bool
 		}{{"the first map", true}, {"another owner", false}} {
+			if tc.semantic && m.first {
+				continue
+			}
 			t.Run(tc.name+"/"+m.name, func(t *testing.T) {
 				mid := &midTrip{}
 				gate := mid.gate()
-				f := newFixture(t, fixtureOptions{cluster: 2, gate: gate})
-				f.ready()
+				f := newSemantic(t, 8, fixtureOptions{fake: fakeOptions{identity: vectorSets()}, cluster: 2, gate: gate})
 				client := f.d
+				if tc.semantic {
+					client = f.d.semantic.Load()
+				}
 				tc.run(t, f, func(trip func()) {
 					t.Helper()
 					known, n := client.slots.Load(), 0
@@ -325,7 +352,7 @@ func TestSlotMapReplacedKeepsTheCharge(t *testing.T) {
 		trip func(f *fixture) *statestore.Error
 	}{
 		{"lookup", "GET", func(f *fixture) *statestore.Error {
-			c := lookupCall(f.splitKey(0, 1), statestore.DigestOf("v"))
+			c := lookupCall(f.splitKey(1), statestore.DigestOf("v"))
 			f.read(c)
 			return c.Err
 		}},

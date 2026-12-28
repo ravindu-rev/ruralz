@@ -117,6 +117,29 @@ func (d *Deployment) Kind() Kind { return d.kind }
 // stateStore.topology.
 func (d *Deployment) Topology() statestore.Topology { return d.kind.Topology() }
 
+// VectorSearch reports whether the deployment's servers offer the vector
+// search of the Semantic Cache: a local redis-server does by its version. A
+// kind with valkey-search whose servers have not loaded it is an error.
+func (d *Deployment) VectorSearch(ctx context.Context) (bool, error) {
+	info, err := d.Primary().Info(ctx, "server")
+	if err != nil || !offersVectorSearch(d.kind, info) {
+		return false, err
+	}
+	if d.kind.Image() != ImageValkeySearch {
+		return true, nil
+	}
+	for _, s := range d.nodes {
+		v, err := s.Do(ctx, "INFO", "modules")
+		if err == nil {
+			err = checkSearch(d.kind, v.Str)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // URL returns the stateStore.url of the deployment, with the first
 // user's credentials: redis://host:port, rediss:// with TLS, for a
 // cluster the seeds as in rediss://host:port?addr=host:port&addr=host:port,

@@ -24,6 +24,10 @@
 // ruralz_state_calls_total and ruralz_state_ops_total on the request's
 // stripe, never in ruralz_state_call_duration_seconds. A single-limit GCRA
 // call makes no heap allocation.
+//
+// memory has no vector commands: a Semantic Cache lookup or store is
+// RZ-STS-005 without being attempted, and Status reports that it offers no
+// vector search.
 package memory
 
 import (
@@ -31,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -185,12 +190,16 @@ func (d *Driver) Close(ctx context.Context) error {
 }
 
 // Status reports a noeviction store without breakers, TLS or credentials
-// concerns; noeviction suits Response Cache entries too.
+// concerns; noeviction suits Response Cache entries too. It offers no
+// vector search.
 func (d *Driver) Status() statestore.Status {
-	return statestore.Status{EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes}
+	return statestore.Status{
+		EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes, SemanticSearch: statestore.No,
+	}
 }
 
-// Supports reports the script command set; no vector search is served yet.
+// Supports reports the script command set alone: memory has no vector
+// commands.
 func (d *Driver) Supports(c statestore.Capability) bool { return c&^statestore.CapScripts == 0 }
 
 // RoundTrips is false: memory time stays gateway-added.
@@ -364,32 +373,53 @@ func (d *Driver) script(sh *shard, group []*statestore.Call, now instant, nodeMs
 // Read runs Response Cache lookups and Plugin key reads as one pipelined
 // batch: per lookup the generation token (unless SkipToken), the
 // partition's names, and the variant's MAC-verified entry with its
-// resident time on the server clock; per Plugin read the key's value.
-// Every other kind is an error reply.
+// resident time on the server clock; per Plugin read the key's value. A
+// Semantic Cache lookup is not attempted (RZ-STS-005), and every other kind
+// is an error reply.
 func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls []*statestore.Call) {
-	if len(calls) == 0 {
-		return
-	}
-	batch := -1
-	if len(calls) > 1 {
-		batch = 0
-	}
-	timeout := calls[0].Timeout
-	for _, c := range calls {
-		c.Done, c.Err, c.Elapsed, c.Batch, c.Trip = false, nil, 0, batch, statestore.TripPipeline
+	stripe := stripeOf(rb)
+	timeout := time.Duration(math.MaxInt64)
+	attempted, first := 0, -1
+	for i, c := range calls {
+		c.Done, c.Err, c.Elapsed, c.Batch, c.Trip = false, nil, 0, -1, statestore.TripPipeline
+		if c.Kind == statestore.OpSemanticGet {
+			if c.Semantic != nil {
+				c.Semantic.Reset()
+			}
+			c.Err, c.Trip = statestore.ErrUnsupported, statestore.TripSingle
+			d.count(stripe, emit.StateOpSemanticGet, statestore.ResultSkipped)
+			continue
+		}
+		if attempted++; attempted == 1 {
+			first = i
+		}
 		timeout = min(timeout, c.Timeout)
 	}
-	stripe := stripeOf(rb)
+	if attempted == 0 {
+		return
+	}
+	if attempted > 1 {
+		for _, c := range calls {
+			if c.Err == nil {
+				c.Batch = first
+			}
+		}
+	}
 	if err := d.precheck(ctx, rb, timeout); err != nil {
 		for _, c := range calls {
-			c.Err = err
-			d.count(stripe, c.Kind.Label(), err.Result())
+			if c.Err == nil {
+				c.Err = err
+				d.count(stripe, c.Kind.Label(), err.Result())
+			}
 		}
 		return
 	}
 	now := instantOf(d.server.Now())
 	res := statestore.ResultOK
 	for _, c := range calls {
+		if c.Err != nil {
+			continue
+		}
 		switch c.Kind {
 		case statestore.OpCacheGet:
 			d.lookup(ctx, &c.Lookup, now)
@@ -419,15 +449,24 @@ func lookupReads(l *statestore.CacheLookup) uint64 {
 // Write applies one post-commit batch: refunds, Token Budget settlements,
 // cache stores, leases (take, refresh, end-stale), invalidations and
 // Plugin onLog increments. A write whose timeout is 0 or whose context
-// ended is not attempted (RZ-STS-004); the per-request deadline does not
-// apply. The attempted writes are one round trip, labeled pipeline when
-// there are several.
+// ended is not attempted (RZ-STS-004), and neither is a Semantic Cache
+// store (RZ-STS-005); the per-request deadline does not apply. The
+// attempted writes are one round trip, labeled pipeline when there are
+// several.
 func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 	now := instantOf(d.server.Now())
 	attempted, label := 0, -1
 	res := statestore.ResultOK
 	for _, w := range batch {
 		w.Err, w.Applied = nil, false
+		if w.Kind == statestore.OpSemanticSet {
+			if w.Semantic != nil {
+				w.Semantic.Outcome = 0
+			}
+			w.Err = statestore.ErrUnsupported
+			d.count(0, emit.StateOpSemanticSet, statestore.ResultSkipped)
+			continue
+		}
 		if err := d.precheckWrite(ctx, w.Timeout); err != nil {
 			w.Err = err
 			d.count(0, w.Kind.Label(), err.Result())
@@ -442,10 +481,10 @@ func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 		case statestore.OpSettle:
 			w.Applied, ok = d.settle(w.Settle, now)
 		case statestore.OpCacheSet:
-			if w.Lease.Mode != 0 {
-				w.Applied, ok = d.lease(&w.Lease, now)
-			} else {
-				w.Applied, ok = d.store(&w.Cache, now)
+			if w.Lease != nil {
+				w.Applied, ok = d.lease(w.Lease, now)
+			} else if w.Cache != nil {
+				w.Applied, ok = d.store(w.Cache, now)
 			}
 		case statestore.OpCacheInvalidate:
 			w.Applied, ok = d.invalidate(w.Invalidate, w.Bump, now)

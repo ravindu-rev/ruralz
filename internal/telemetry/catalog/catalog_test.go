@@ -36,11 +36,11 @@ const (
 	reqProto     = proto + "|sse|websocket"
 	sessionProto = "protocol=sse|websocket"
 	ph           = "phase=onRequestHeaders|onRequestBody|onRoute|onUpstreamRequest|onUpstreamResponseHeaders|onUpstreamResponseBody|onResponse|onLog|onChunk"
-	ops          = "gcra|quota|cache_get|script_multi|pipeline|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle"
+	ops          = "gcra|quota|cache_get|script_multi|pipeline|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle|semantic_get|semantic_set"
 	// singleOps is the `kind` of ruralz_state_ops_total, "any
 	// single-operation op" in Observability: ops without the round-trip
 	// labels.
-	singleOps = "gcra|quota|cache_get|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle"
+	singleOps = "gcra|quota|cache_get|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle|semantic_get|semantic_set"
 )
 
 // contractDeviations lists the families whose committed labels differ
@@ -104,7 +104,7 @@ func m1Families() []family {
 		{StateCallDurationSeconds, Histogram, BoundsFast, "s", []string{"op=" + ops, "zone=same|cross|unknown"}, L, true},
 		{StateCallsTotal, Counter, BoundsNone, "{calls}", []string{"op=" + ops, "result=ok|error|timeout|skipped"}, L, true},
 		{StateOpsTotal, Counter, BoundsNone, "{operations}", []string{"kind=" + singleOps}, L, true},
-		{StateWritesDroppedTotal, Counter, BoundsNone, "{writes}", []string{"kind=refund|cache_set|cache_invalidate|plugin_incr|settle"}, L, false},
+		{StateWritesDroppedTotal, Counter, BoundsNone, "{writes}", []string{"kind=refund|cache_set|cache_invalidate|plugin_incr|settle|semantic_set"}, L, false},
 		{StateWriteQueueItems, Gauge, BoundsNone, "{items}", nil, L, false},
 		{StateInflightCalls, Gauge, BoundsNone, "{calls}", nil, L, false},
 		{PluginCallDurationSeconds, Histogram, BoundsFast, "s", []string{"policy", ph}, P, false},
@@ -357,21 +357,20 @@ func TestLookup(t *testing.T) {
 }
 
 func TestReasons(t *testing.T) {
-	// The M1 degraded reasons plus crl_stale and
-	// cache_revalidation_saturated, then the authz.geoip database's
+	// The M1 degraded reasons plus semantic_cache_unsupported, crl_stale
+	// and cache_revalidation_saturated, then the authz.geoip database's
 	// geoip_database_stale, the Plugin host's reasons, the artifact
-	// signing reasons, the revocation list's, those of Control mode and that
-	// of the Semantic Cache.
+	// signing reasons, the revocation list's and those of Control mode.
 	want := []string{
 		"lkg_boot", "lkg_write_failed", "state_store_memory_fallback", "state_store_unauthenticated",
-		"state_store_breaker_open", "state_store_eviction_policy", "upstream_panic", "discovery_stale",
-		"balancer_budget", "probes_skipped", "header_limit_capped", "snapshot_ending_overdue",
+		"state_store_breaker_open", "state_store_eviction_policy", "semantic_cache_unsupported",
+		"upstream_panic", "discovery_stale", "balancer_budget", "probes_skipped", "header_limit_capped",
+		"snapshot_ending_overdue",
 		"secret_rotation_failed", "jwks_stale", "cleartext_hop", "telemetry_export_failing", "crl_stale",
 		"cache_revalidation_saturated", "geoip_database_stale", "plugin_pool_degraded",
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off", "plugin_signature_off",
 		"oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
 		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
-		"semantic_cache_unsupported",
 	}
 	if !slices.Equal(ReasonNames(), want) {
 		t.Fatalf("ReasonNames = %v", ReasonNames())

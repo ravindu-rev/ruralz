@@ -66,9 +66,12 @@ type spec struct {
 // that replied, the goroutine one the caller left.
 type trip struct {
 	d *Driver
-	// node, when set, sends through that server's client (probes);
-	// otherwise the State client routes the commands.
+	// node, when set, sends through that server's client (probes), and lane
+	// on that dedicated connection, a lookup of index; otherwise the State
+	// client routes the commands.
 	node    string
+	lane    *lane
+	index   statestore.SemanticIndexID
 	words   []string
 	specs   []spec
 	cmds    []rueidis.Completed
@@ -101,7 +104,7 @@ func (d *Driver) getTrip() *trip {
 
 // putTrip clears tr and returns it to the pool.
 func (d *Driver) putTrip(tr *trip) {
-	tr.node = ""
+	tr.node, tr.lane, tr.index = "", nil, statestore.SemanticIndexID{}
 	clear(tr.words)
 	tr.words = tr.words[:0]
 	clear(tr.specs) // drops route keys
@@ -221,6 +224,24 @@ func (d *Driver) launch(ctx context.Context, tr *trip) bool {
 func (tr *trip) run(ctx context.Context) {
 	d := tr.d
 	defer d.goEnd()
+	if tr.lane != nil {
+		tr.ask(ctx)
+	} else {
+		tr.route(ctx)
+	}
+	d.gate.Release()
+	if tr.state.CompareAndSwap(tripRunning, tripReplied) {
+		tr.done <- struct{}{}
+		return
+	}
+	tr.settleLate(ctx)
+	d.putTrip(tr)
+}
+
+// route sends the commands through the State client once it exists, or
+// through node's.
+func (tr *trip) route(ctx context.Context) {
+	d := tr.d
 	c := d.awaitClient()
 	switch {
 	case c == nil:
@@ -234,22 +255,22 @@ func (tr *trip) run(ctx context.Context) {
 	default:
 		tr.send(ctx, c)
 	}
-	d.gate.Release()
-	if tr.state.CompareAndSwap(tripRunning, tripReplied) {
-		tr.done <- struct{}{}
-		return
-	}
-	tr.settleLate(ctx)
-	d.putTrip(tr)
 }
 
 // send builds the commands with c's builder, runs them through c and reports
-// whether the server answered every one.
+// whether the server answered every one. Those of a lane are marked blocking,
+// so that no PING of an idle connection waits behind them.
 func (tr *trip) send(ctx context.Context, c rueidis.CommandClient) bool {
 	b := c.B()
 	for _, sp := range tr.specs {
 		w := tr.words[sp.start : sp.start+sp.tok+sp.keys+sp.args]
-		cmd := b.Arbitrary(w[:sp.tok]...).Keys(w[sp.tok : sp.tok+sp.keys]...).Args(w[sp.tok+sp.keys:]...).Build()
+		words := b.Arbitrary(w[:sp.tok]...).Keys(w[sp.tok : sp.tok+sp.keys]...).Args(w[sp.tok+sp.keys:]...)
+		var cmd rueidis.Completed
+		if tr.lane != nil {
+			cmd = words.Blocking()
+		} else {
+			cmd = words.Build()
+		}
 		if sp.route != "" {
 			cmd = cmd.SetSlot(sp.route)
 		}
@@ -355,13 +376,41 @@ func (tr *trip) settleLate(ctx context.Context) {
 
 // react answers command i's error reply: NOSCRIPT schedules a script
 // reload, READONLY a reconnect of the shard, whose server a failover
-// demoted.
+// demoted. A lookup learns more from its server (misled).
 func (tr *trip) react(ctx context.Context, i int, err error) {
 	switch {
 	case isNoScript(err):
 		tr.d.requestScripts(ctx, tr.shardOf(i))
 	case isReadOnly(err):
 		tr.d.reconnect(ctx, tr.shardOf(i))
+	case tr.lane != nil:
+		tr.misled(i, err)
+	}
+}
+
+// misled answers the error reply of a lookup that went to a server which
+// does not take the command, lost the index, or does not own the slot any
+// more: the maintenance goroutine asks what the server is, creates the
+// index, or reads the slot map at once. The first two leave the shard a
+// failure, but a server that names the slot's owner is well.
+func (tr *trip) misled(i int, err error) {
+	re, ok := rueidis.IsRedisErr(err)
+	if !ok {
+		return
+	}
+	sh := tr.shardOf(i)
+	_, moved := re.IsMoved()
+	_, asked := re.IsAsk()
+	switch {
+	case moved, asked:
+		tr.tickets[tr.specs[i].ticket].failed = false
+		tr.d.requestRefresh()
+	case lacksCommandMsg(re.Error()):
+		sh.vec.forget()
+		tr.d.kick()
+	case lostIndexMsg(re.Error()):
+		sh.vec.lose(tr.index)
+		tr.d.kick()
 	}
 }
 

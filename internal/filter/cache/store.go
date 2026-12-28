@@ -155,7 +155,7 @@ func (f *Filter) finishRefresh(ctx context.Context, x filter.Exchange, st *state
 // of the post-commit queue, which owns the write from then on.
 func (f *Filter) enqueueStore(ctx context.Context, c *statestore.CacheStore) {
 	c.Token = f.f.uint64()
-	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: f.timeout, Cache: *c}
+	w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: f.timeout, Cache: c}
 	if !f.queue.Enqueue(statestore.ClassStore, w) {
 		f.log.DebugContext(ctx, "cache store dropped by the post-commit queue", catalog.KeyPolicy, f.policy)
 	}
