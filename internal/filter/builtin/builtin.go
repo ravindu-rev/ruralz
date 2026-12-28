@@ -37,6 +37,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/ai/guardrail"
 	"github.com/ravindu-rev/ruralz/internal/filter/ai/mcp"
 	"github.com/ravindu-rev/ruralz/internal/filter/ai/tokenbudget"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/apikey"
@@ -239,6 +240,7 @@ func New(o Options) (*filter.Registry, error) {
 		v1alpha1.PolicyTypePlugin:               pluginFactory{Factory: pluginhost.Factory{Engine: plugins, CEL: o.CEL}, environment: o.Environment},
 		v1alpha1.PolicyTypeAIMCP:                mcp.Factory{},
 		v1alpha1.PolicyTypeAITokenBudget:        tokenbudget.Factory{},
+		v1alpha1.PolicyTypeAIGuardrail:          guardrail.Factory{},
 	}
 	if o.OnCollect != nil {
 		o.OnCollect(plugins.PublishMetrics)

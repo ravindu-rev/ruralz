@@ -168,6 +168,14 @@ func TestChunkFailureModes(t *testing.T) {
 			return filter.Next()
 		}
 	}
+	// A Filter that has held back text lets it go on in front of the chunk.
+	passed := func(_ context.Context, x filter.Exchange) filter.Result {
+		c := x.Chunk()
+		if err := c.Replace([]byte("held, " + string(c.Data()))); err != nil {
+			return filter.Undecided("", err)
+		}
+		return filter.Result{Outcome: filter.CannotDecide, Err: errUndecidedTest, Passed: true}
+	}
 	const open, closed = v1alpha1.FailureModeOpen, v1alpha1.FailureModeClosed
 	for _, tc := range []struct {
 		name  string
@@ -181,6 +189,8 @@ func TestChunkFailureModes(t *testing.T) {
 		{"open", open, fail("", errUndecidedTest), false, "bad", "bad", errTypeInternal},
 		{"closed", closed, fail("", errUndecidedTest), false, "bad", "!RZ-PLG-001", errTypeInternal},
 		{"closed with a code", closed, fail("RZ-PLG-005", errUndecidedTest), false, "bad", "!RZ-PLG-005", errTypeInternal},
+		{"open, left as it goes on", open, passed, false, "bad", "held, bad", errTypeInternal},
+		{"closed, left as it goes on", closed, passed, false, "bad", "!RZ-PLG-001", errTypeInternal},
 		{"over the cap, closed", closed, replace(strings.Repeat("x", maxChunk+1)), false, "x", "!RZ-RT-013", errTypeTooLarge},
 		{"over the cap, open", open, replace(strings.Repeat("x", maxChunk+1)), false, "x", "!RZ-RT-013", errTypeTooLarge},
 		{"no budget, closed", closed, replace("y"), true, "x", "!RZ-RT-004", errTypeBudget},
@@ -249,6 +259,34 @@ func TestChunkFailureModes(t *testing.T) {
 				t.Errorf("span events %v, want %v", sp[0].events, events)
 			}
 		})
+	}
+}
+
+// TestChunkPassedEnds: a Filter that cannot let the chunk go on under
+// failureMode open, as one that has text of earlier chunks and no room for it,
+// ends the stream with a code of its own. The mode that is recorded is open.
+func TestChunkPassedEnds(t *testing.T) {
+	h := newHarness(t)
+	p := chunkPolicy("p", phase.ScopeRoute, h.filter("p", map[phase.Phase]result{
+		phase.OnChunk: func(_ context.Context, x filter.Exchange) filter.Result {
+			c := x.Chunk()
+			if err := c.Replace(nil); err != nil {
+				return filter.Undecided("", err)
+			}
+			c.End("RZ-AI-014")
+			return filter.Result{Outcome: filter.CannotDecide, Err: errUndecidedTest, Passed: true}
+		},
+	}))
+	p.FailureMode = v1alpha1.FailureModeOpen
+	r := h.e.Begin(h.st, chain([]*snapshot.Policy{p}, nil), nil)
+	defer r.Release()
+	s := h.stream(r, nil, nil)
+	if out := send(t, s, stream.ToClient, "x"); out != "!RZ-AI-014" {
+		t.Errorf("out %q, want the end with the code of the Filter", out)
+	}
+	s.Close()
+	if !slices.Equal(h.st.fails, []failRec{{"p", phase.OnChunk, v1alpha1.FailureModeOpen}}) {
+		t.Errorf("RecordFailure: %+v", h.st.fails)
 	}
 }
 

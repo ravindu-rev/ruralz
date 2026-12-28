@@ -130,6 +130,11 @@ type Result struct {
 	// outcome the Phase does not allow to invalid_result; anything else is
 	// internal.
 	Err error
+	// Passed says, with CannotDecide in onChunk, that the Filter has left the
+	// chunk as it is to go on under failureMode open: one that holds back text
+	// puts there what it has of earlier chunks, or ends the stream where it
+	// cannot. Without it the chunk goes on as the Filter got it.
+	Passed bool
 }
 
 // Next returns Continue.
@@ -380,7 +385,8 @@ type Chunk interface {
 	// of them gets the blank line it lacks, unless the event it stands for has
 	// none, which the client then drops with it. Replace returns ErrTooLarge
 	// over limits.maxChunkBytes and ErrBudget when the buffer budget has no
-	// room for b, leaving the chunk as it was.
+	// room for b, leaving the chunk as it was. An empty b needs none, so it
+	// always takes the place of the chunk.
 	Replace(b []byte) error
 	// End ends the stream after this chunk, in both directions: with an
 	// empty code as if it were complete, otherwise as the protocol ends a
@@ -656,7 +662,10 @@ type Exchange interface {
 	// later, in ruralz_cache_store_skipped_total on the calling Policy's
 	// handles, so the Filter counts neither.
 	TeeResponse(limit int64) Tee
-	// ReplaceResponse replaces the uncommitted response (stale-if-error).
+	// ReplaceResponse replaces the uncommitted response: with a stored one
+	// (stale-if-error), or with an error where the Policy does not let the
+	// response go on. The remaining Policies of onResponse run on it, those of an
+	// error as on any generated response.
 	ReplaceResponse(r *Response)
 	// AddRateLimitField records an applied limit of the calling Policy.
 	// The fields stay in request order of their Policies, each Policy's in
@@ -681,12 +690,13 @@ type Exchange interface {
 	SetCacheResult(result string)
 	// AddUsage records one model call of the request for the member ai of its
 	// access record (docs/architecture/10-observability.md "Usage in the
-	// access log"): what forwards to an ai Upstream records its call, a
-	// composition that of each ai step, and a Filter its cache embedding or
-	// moderation call. Each is recorded once, with its attempts settled, at
-	// the latest in Finish. A request with an attempt at an AIProvider is
-	// logged whatever accessLog.when selects. Legs may call it at the same
-	// time, and a leg view records on its request.
+	// access log"): what forwards to an ai Upstream records its call, with the
+	// cache embeddings and the moderation calls that Filters have made beside it
+	// (modelcall.Calls.Records), and a composition that of each ai step. Each is
+	// recorded once, with its attempts settled, at the latest in Finish. A
+	// request with an attempt at an AIProvider is logged whatever
+	// accessLog.when selects. Legs may call it at the same time, and a leg
+	// view records on its request.
 	AddUsage(r usage.Record)
 	// Annotate adds an attribute to the current Filter span.
 	Annotate(key string, v slog.Value)

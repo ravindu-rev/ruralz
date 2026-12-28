@@ -94,7 +94,7 @@ flowchart LR
 | T17 | Relay or stale replica withholding revocations or forging `Ack`s | TB-13 | Signed mark exposes withholding within 30 s (target); Nodes sign their revocation `Ack`s, so none can be forged |
 | T18 | Secret exfiltration, SSRF by a Bundle author | TB-3, TB-10 | [Secrets](#secrets) rules 5 to 8, including destination binding (RZ-CFG-041) |
 | T19 | Offline guessing of leaked key hashes | TB-8 | Private registries, key length; keyed hashing under OQ-security-and-identity-23 (b) |
-| T20 | Prompt injection, exfiltration through a model | TB-3 | Partial detection (`ai.guardrail`, validation Plugins); residual bounded by least-privilege tool authorization (`authz.cel`), response URL checks and no privileged action on model output, Planned (M3: AI gateway) |
+| T20 | Prompt injection, exfiltration through a model | TB-3 | Partial detection (`ai.guardrail`, which also refuses input that it cannot read unless its class is allowed, and validation Plugins); residual bounded by least-privilege tool authorization (`authz.cel`), response URL checks and no privileged action on model output, Planned (M3: AI gateway) |
 | T21 | Residency violation in generation, caches or telemetry | TB-3, TB-4, TB-12 | [Compliance](#compliance) fail-closed rule; client steering residual |
 | T22 | Authentication skipped by `when` | TB-1 | [Authentication](#authentication) rule 1 |
 | T23 | Another client of the CRD conversion webhook, which asks for no credential | TB-7 | Planned (M3): it converts what the client sends, reads and keeps nothing, and logs no content; its bounds hold for all clients together ([Conversion webhook](04-control-plane-and-gitops.md#conversion-webhook)); a network policy admits the control plane alone |

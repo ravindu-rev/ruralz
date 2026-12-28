@@ -3,20 +3,28 @@
 
 package detect
 
-import "math/bits"
+import (
+	"iter"
+	"math/bits"
+)
 
 // cover says which bytes of a text belong to a match, a bit for each, so
-// matches that overlap or touch are one run, and what it takes is an eighth
+// matches that overlap or touch are one run, and what it takes is a small part
 // of the text that is held, however many matches that has.
 type cover struct {
 	// base is the place in the text of the first bit, a multiple of 64.
 	base int
 	bits []uint64
-	// floor is where the text that is still held starts.
+	// floor is where the text starts that may still change: what is before it
+	// is settled, and a match that is certain later takes no part of it.
 	floor int
 	// from and to are the run that the last match belongs to.
 	from, to int
 }
+
+// coverCost is what the bits of n bytes take at most, in bytes, with the room
+// that a list doubles.
+func coverCost(n int) int64 { return int64(n)/4 + 32 }
 
 // reset forgets the text and starts another.
 func (c *cover) reset() { *c = cover{bits: c.bits[:0]} }
@@ -57,6 +65,20 @@ func (c *cover) mark(from, to int) {
 	}
 }
 
+// ranges yields the runs from from up to end, with places that count from
+// there.
+func (c *cover) ranges(from, end int) iter.Seq[Range] {
+	return func(yield func(Range) bool) {
+		for at := from; at < end; {
+			start, stop := c.next(at, end)
+			if start == stop || !yield(Range{From: start - from, To: stop - from}) {
+				return
+			}
+			at = stop
+		}
+	}
+}
+
 // next returns the first run at or after from that starts before end, cut
 // off there, or end twice when there is none.
 func (c *cover) next(from, end int) (start, stop int) {
@@ -64,8 +86,8 @@ func (c *cover) next(from, end int) (start, stop int) {
 	return start, c.scan(start, end, ^uint64(0))
 }
 
-// past returns the end of the run that the byte at is in, or at. Text that
-// has left is not looked at.
+// past returns the end of the run that the byte at is in, or at. Text that is
+// settled is not looked at.
 func (c *cover) past(at, end int) int { return c.scan(max(at, c.floor), end, ^uint64(0)) }
 
 // scan returns the first byte at or after from and before end whose bit is
@@ -87,7 +109,6 @@ func (c *cover) scan(from, end int, same uint64) int {
 
 // drop forgets the text before until, which has left.
 func (c *cover) drop(until int) {
-	c.floor = until
 	if words := (until - c.base) >> 6; words > 0 {
 		c.base += words << 6
 		c.bits = c.bits[:copy(c.bits, c.bits[min(words, len(c.bits)):])]

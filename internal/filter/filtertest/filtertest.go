@@ -120,6 +120,9 @@ type Budget struct {
 	// Reserved is what is reserved now, and Peak the most that was.
 	Reserved, Peak int64
 	Exhausted      bool
+	// Full, when not nil, says for each Reserve of n bytes that the budget has no
+	// room, as other requests may fill it at any time.
+	Full func(n int64) bool
 	// Calls counts the calls of Reserve; those beyond the first After ones are all
 	// refused, 0 for none.
 	Calls, After int
@@ -136,7 +139,8 @@ func (b *Budget) Reserve(n int64) error {
 		b.Heap.Compare(b.Reserved)
 	}
 	b.Calls++
-	if b.Exhausted || (b.Limit > 0 && b.Reserved+n > b.Limit) || (b.After > 0 && b.Calls > b.After) {
+	if b.Exhausted || (b.Limit > 0 && b.Reserved+n > b.Limit) || (b.After > 0 && b.Calls > b.After) ||
+		(b.Full != nil && b.Full(n)) {
 		return filter.ErrBudget
 	}
 	b.Reserved += n

@@ -125,6 +125,9 @@ func validCases() []configCase {
 		{typ: v1alpha1.PolicyTypeAITokenBudget, name: "a quota in a currency", config: `{"consumerQuota":"spend"}`},
 		{typ: v1alpha1.PolicyTypeAITokenBudget, name: "one shared budget", config: `{"limits":[{"tokens":1000000,"window":"1h"}]}`},
 		{typ: v1alpha1.PolicyTypeAITokenBudget, name: "budgets of tokens and money per key", config: `{"key":"consumer != null ? consumer.name : source.ip","limits":[{"tokens":100000,"window":"1m"},{"amount":"25.5","currency":"USD","window":"24h"},{"amount":"500","currency":"USD","calendar":"month"}]}`},
+		{typ: v1alpha1.PolicyTypeAIGuardrail, name: "a pattern", config: `{"detectors":[{"name":"card","pattern":"\\b\\d{13,16}\\b"}]}`},
+		{typ: v1alpha1.PolicyTypeAIGuardrail, name: "phrases to redact", config: `{"detectors":[{"name":"names","denyList":["project nightjar","é"]}],"action":"redact","streaming":"incremental"}`},
+		{typ: v1alpha1.PolicyTypeAIGuardrail, name: "a moderation, and every other field", config: `{"detectors":[{"name":"names","denyList":["x"]},{"name":"harm","moderation":{"provider":"` + aiModerator + `","model":"omni-moderation-latest","timeout":"1s"}}],"action":"flag","streaming":"buffer","allow":["by-reference","inline-media"]}`},
 	}
 }
 
@@ -278,6 +281,16 @@ func refusedCases() []configCase {
 		{v1alpha1.PolicyTypeAITokenBudget, "key does not compile", `{"key":"consumer.name +","limits":[{"tokens":1,"window":"1s"}]}`, codeCEL},
 		{v1alpha1.PolicyTypeAITokenBudget, "key not a string", `{"key":"1","limits":[{"tokens":1,"window":"1s"}]}`, codeCEL},
 		{v1alpha1.PolicyTypeAITokenBudget, "key reads the response", `{"key":"string(response.status)","limits":[{"tokens":1,"window":"1s"}]}`, codeCEL},
+		{v1alpha1.PolicyTypeAIGuardrail, "no detectors", `{}`, codeCFG5},
+		{v1alpha1.PolicyTypeAIGuardrail, "detectors written empty", `{"detectors":[]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAIGuardrail, "a detector that looks for nothing", `{"detectors":[{"name":"a"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAIGuardrail, "a detector of two kinds", `{"detectors":[{"name":"a","pattern":"x","denyList":["y"]}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAIGuardrail, "a pattern that is not RE2", `{"detectors":[{"name":"a","pattern":"(?=x)y"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAIGuardrail, "an empty phrase", `{"detectors":[{"name":"a","denyList":[""]}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAIGuardrail, "a phrase over 1 KiB", `{"detectors":[{"name":"a","denyList":["` + strings.Repeat("x", 1025) + `"]}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAIGuardrail, "patterns over the limit together", `{"detectors":[{"name":"a","pattern":"(?:` + strings.Repeat("a", 33) + `){1000}"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAIGuardrail, "a moderation without time", `{"detectors":[{"name":"a","moderation":{"provider":"` + aiModerator + `","model":"m","timeout":"0s"}}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAIGuardrail, "a moderation beside action redact", `{"detectors":[{"name":"a","moderation":{"provider":"` + aiModerator + `","model":"m"}}],"action":"redact"}`, codeCFG5},
 	}
 }
 

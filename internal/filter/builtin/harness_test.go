@@ -254,11 +254,15 @@ func toolRouteObject() *v1alpha1.Route {
 }
 
 // aiUpstream is the ai Upstream of the Route of a Policy that reads model
-// calls.
-const aiUpstream = "llm"
+// calls, and aiModerator the AIProvider that moderates them.
+const (
+	aiUpstream  = "llm"
+	aiModerator = "moderator"
+)
 
 // aiDocs is aiUpstream as a Bundle holds it, with the AIModel it serves, whose
-// output is capped, and the AIProvider of that, which prices it in USD.
+// output is capped, the AIProvider of that, which prices it in USD, and
+// aiModerator.
 func aiDocs() string {
 	return `---
 apiVersion: ruralz/v1alpha1
@@ -287,6 +291,14 @@ spec:
   dialect: ollama
   baseUrl: https://models.example
   pricing: {currency: USD, version: v1, models: [{model: small, inputPerMillionTokens: "1", outputPerMillionTokens: "2"}]}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: ` + aiModerator + `
+spec:
+  dialect: openai
+  credentials: {apiKey: {secretRef: {provider: env, name: MODERATION_KEY}}}
 `
 }
 
@@ -341,8 +353,9 @@ func (h *harness) attachScope(typ v1alpha1.PolicyType) phase.Scope {
 // and the Policy under test of type typ whose config is the JSON text
 // config, attached at scope (Route or Upstream). The Consumer defines the
 // requests quota "daily" for quota Policies, and "tokens" and "spend" for those
-// of ai.token-budget, whose Route calls aiUpstream. The Route of an ai.mcp Policy
-// has no Upstream, since the Policy answers it, and its tools call toolRoute.
+// of ai.token-budget, whose Route calls aiUpstream, as that of ai.guardrail
+// does. The Route of an ai.mcp Policy has no Upstream, since the Policy answers
+// it, and its tools call toolRoute.
 func bundle(typ v1alpha1.PolicyType, config string, scope phase.Scope) fstest.MapFS {
 	routePolicies, upstreamPolicies := "  policies:\n    - name: "+policyName+"\n", ""
 	if scope == phase.ScopeUpstream {
@@ -352,7 +365,7 @@ func bundle(typ v1alpha1.PolicyType, config string, scope phase.Scope) fstest.Ma
 	switch typ {
 	case v1alpha1.PolicyTypeAIMCP:
 		routeUpstreams, more = "", toolRouteDoc()
-	case v1alpha1.PolicyTypeAITokenBudget:
+	case v1alpha1.PolicyTypeAITokenBudget, v1alpha1.PolicyTypeAIGuardrail:
 		routeUpstreams, more = "  upstreams:\n    - name: "+aiUpstream+"\n", aiDocs()
 	default:
 	}

@@ -241,7 +241,7 @@ Whatever the Node allocates for a request or an answer, temporary copies include
 | Look for matches in a text | What the detectors keep, at most some 3 MiB with all patterns at their limit and twice that in a stream of arguments that are no JSON; under `redact` a quarter of the text; and a copy of arguments with escape sequences (target) | Less than 16 KiB for a hundred detectors (hypothesis) |
 | Replace the matches of a guardrail | 4 times the body or the frame, and 64 KiB, beside the list of the changes and a copy of the longest text that the body has in pieces (target). Before that, for the arguments of a tool call that are a JSON text in a string, 4 times these, and 64 KiB (target). In a stream that the Node holds, up to 12 times the body and 2.2 MiB beside the new one, which has at most twice its length and 32 KiB (target) | The new body, and less than 200 bytes for each match (hypothesis) |
 
-So an attempt for a request of 10 MiB with one long document takes some 11 MiB (hypothesis). A stream that keeps more than 1,024 texts and tool calls open at once (target) ends like one with a frame over `limits.maxChunkBytes`.
+So an attempt for a request of 10 MiB with one long document takes some 11 MiB (hypothesis). A stream that keeps more than 1,024 texts and tool calls open at once (target) ends like one with a frame over `limits.maxChunkBytes`. A string of [`partialArgs`](#arguments-of-tool-calls) that waits for another piece counts as one of them.
 
 ### Components inside a Node
 
@@ -709,6 +709,8 @@ spec:
 
 A `moderation` detector makes one call per Phase with all the inline text parts, within its `timeout`, default 2 s (target). It is a declared remote call (pack 8.7) that sends the text to that provider, so none runs unless configured. Its result names no position, so `action: redact` beside it is RZ-CFG-005.
 
+The provider gets each text as whoever reads it has it: [the arguments of a tool call](#arguments-of-tool-calls) without their escape sequences, and in both ways where they read in two. Left out are empty texts, what an answer repeats of its request, such as the `instructions` in one of Responses, and what the end of a stream gives a second time. A message without any other text makes no call.
+
 | Phase | Input seen | Actions |
 |---|---|---|
 | `onRequestBody` | Inline text parts, including tool results | Block (400, `RZ-AI-010`), redact in place before routing and caching, flag |
@@ -716,15 +718,21 @@ A `moderation` detector makes one call per Phase with all the inline text parts,
 | `onResponse` | Whole completion: non-streamed, replayed or held by `streaming: buffer` | Replace with an error before commit, redact, flag |
 | `onLog` (Plugins only) | Usage, decisions, sizes | Audit only |
 
-**Streamed output.** Under `streaming: incremental` the `pattern` and `denyList` detectors read the text in `onChunk` while it arrives ([Pattern and deny-list detectors](#pattern-and-deny-list-detectors)), so a late violation truncates a stream, and no `moderation` detector reads it. Under `buffer` the Node holds a streamed completion to its last event, within `maxResponseBodyBytes` (`RZ-AI-013` beyond), and every detector checks it whole in `onResponse` before anything is committed. Provider Fallback therefore applies until that last event. `perTryTimeout` still ends at the first content event, and the Route `timeout` bounds the rest.
+**Order.** A request is first looked at for [uninspected input](#uninspected-input). Then the `pattern` and `denyList` detectors read every text, and last the `moderation` ones ask their providers, one after the other in the order of `detectors`. Under `block` no text goes to a provider once the Node itself has found something, and the first provider that reports something settles the message; under `flag` every detector runs. Of two guardrails on one Route, each reads what the one before it has left.
 
-**Redacted streams.** The arguments of a tool call come in pieces of a JSON text, and a replacement goes into its strings only. Where a match goes over JSON syntax, punctuation, `true`, `false` and `null` stay and each digit becomes a 1, so the client can still read the arguments. No other byte of a match gets through: where the model wrote no JSON, or a match ends inside a word that two pieces share, the client gets arguments it cannot parse. The log probabilities of a redacted text are emptied, since they spell it out.
+**What the client learns.** The `detail` of a blocked request names the first field in which the Node has found something, as in `messages[2].content holds text that a guardrail refuses`, or only the body where a provider has reported it. Neither that nor the error that ends an answer names a detector: whoever learns which one has fired learns what to write instead.
 
-A block is a decision (`RZ-AI-010`), never `RZ-STS`. A Plugin trap or limit applies `failureMode` with an `RZ-PLG` code, a CEL error or a failed moderation call with `RZ-AI-014`: under `closed`, 503 in `onRequestBody`, 502 in `onResponse` and a stream end in `onChunk` (pack 8.10). Provider-side guardrails such as Bedrock `guardrailConfig` pass through natively; Ruralz hosts no classifier and never executes a model's tool calls.
+**Streamed output.** Under `streaming: incremental` the `pattern` and `denyList` detectors read the text in `onChunk` while it arrives ([Pattern and deny-list detectors](#pattern-and-deny-list-detectors)), so a late violation truncates a stream, and no `moderation` detector reads it: an operator who wants moderated streams sets `streaming: buffer`. Under `buffer` the Node holds a streamed completion to its last event, within `maxResponseBodyBytes` (`RZ-AI-013` beyond), and every detector checks it whole in `onResponse` before anything is committed. Provider Fallback therefore applies until that last event. `perTryTimeout` still ends at the first content event, and the Route `timeout` bounds the rest. One Policy with `buffer` in the effective chain has the Node hold the stream for all of its guardrails.
+
+**Beside a redacted text.** The log probabilities of a redacted text are emptied, since they spell it out. A signature that the provider gives beside a text stays as it came. Anthropic refuses a `thinking` block that comes back with another text ([source](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks)), so a client that got a redacted one has to leave the thinking of that turn out, which the API allows outside of a tool loop alone (OQ-ai-llm-gateway-27).
+
+A block is a decision (`RZ-AI-010`), never `RZ-STS`; what a guardrail cannot decide follows its `failureMode` ([Guardrail failures and decisions](#guardrail-failures-and-decisions)). Provider-side guardrails such as Bedrock `guardrailConfig` pass through natively; Ruralz hosts no classifier and never executes a model's tool calls.
 
 ### Pattern and deny-list detectors
 
-These two run in the Node, over one text at a time: a part of a request, or a run of output, which is one choice, one content block or the arguments of one tool call. No match goes from one text into the next.
+These two run in the Node, over one text at a time: a part of a request, or a run of output, which is one choice, one content block or the arguments of one tool call, or one string of these where the API gives each by itself ([Arguments of tool calls](#arguments-of-tool-calls)). No match goes from one text into the next.
+
+A run is one text however an answer cuts it. A stream cuts it into events, and an answer that is one document may have it in a list: the text parts that a Gemini candidate has side by side, the chunks of a Mistral `content`, with what they cite in between ([source](https://docs.mistral.ai/capabilities/citations/)), or a `citationsContent` of Converse ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CitationsContentBlock.html)). The `text` blocks in the `content` of a Converse `toolResult` are one text as well, whatever stands between them, for a stream gives them as pieces ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolResultBlockDelta.html)). Each string and each number of a `json` block there is a text of its own, and so is each text further in, in a `searchResult` or a `document`. In a shell call of Responses every command is a text, and so are the `stdout` and the `stderr` of each one ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_shell_call_output_content_delta_event.py)).
 
 | Rule | `pattern` | `denyList` |
 |---|---|---|
@@ -744,10 +752,12 @@ These two run in the Node, over one text at a time: a part of a request, or a ru
 | `action` | While a run arrives | Once a match is certain |
 |---|---|---|
 | `redact` | Holds back what may still become part of a match | The marker goes on, and the rest of the match does not |
-| `block` | The same, so that no text of a match has gone on when the stream ends | The stream ends; what is held never goes on |
+| `block` | The same, so that no text of a match has gone on when the stream ends | The stream ends in front of that event; what is held never goes on |
 | `flag` | Holds nothing | The detector is named |
 
-What is held is at most as long as the longest match any of the detectors can have, and at most 4 KiB (target); the end of the run releases it. A phrase always fits. Of a longer match, the text that the window has no room for has gone on when the match becomes certain; then `block` still ends the stream, `flag` still names the detector, and `redact` takes the part that is still held. An expression that any text may start, such as `.*secret`, holds back every line up to the whole window. `streaming: buffer` has no window.
+**What is held** goes on with the next piece of its run. Where the run ends without one, it goes on in an event of its own, which the Node writes as the provider writes a piece, in front of the event that ends the run. A stream that breaks off, or that another Policy ends, loses it. A text that belongs to no run, such as one in a member that the release was built without ([Uninspected input](#uninspected-input)), is read event by event.
+
+**The window.** What is held is at most as long as the longest match any of the detectors can have, and at most 4 KiB (target); the end of the run releases it. A phrase always fits. Of a longer match, the text that the window has no room for has gone on when the match becomes certain; then `block` still ends the stream, `flag` still names the detector, and `redact` takes the part that is still held. An expression that any text may start, such as `.*secret`, holds back every line up to the whole window. `streaming: buffer` has no window, and neither has a text that the API gives once more as a whole, as Responses does at its end.
 
 **Limits.** RZ-CFG-005 refuses a Policy beyond any of these, which keep its compiled detectors within 32 MiB (target):
 
@@ -760,6 +770,51 @@ What is held is at most as long as the longest match any of the detectors can ha
 | The phrases together | 1 MiB (target) |
 
 The work grows in proportion to the text, whatever an expression repeats and nests: for each character, at worst one step per instruction, and one pass for all phrases together. One core reads 1 MiB of prose in about 2 ms with one detector, 15 ms with ten and 40 ms with a hundred (target); an expression that any text may start adds about 3 ms by itself (target). A search looks at the request's context every few milliseconds of work at the latest (target), so it ends with its request.
+
+### Arguments of tool calls
+
+What a model calls a tool with is text too, in an answer and in the history that a client sends back. The detectors read it as whoever parses it does, and a redaction leaves it a value that can be parsed:
+
+| How the API gives the arguments | What is one text | What takes the place of a match |
+|---|---|---|
+| As a JSON value: Anthropic `tool_use`, Gemini `functionCall.args`, Bedrock `toolUse` in a request or a whole answer, Ollama | Each string, each number and each name of a member | The marker; for a number the string `"█"` |
+| As a JSON text in a string: `arguments` of Chat Completions and Responses | All of it | The marker in its strings; a number, `true`, `false` or `null` that a match touches becomes the string `"█"` |
+| As the pieces of a JSON text: a stream of Chat Completions, Responses, Anthropic or Bedrock | All pieces of the call | The marker in its strings; outside of these, punctuation, `true`, `false` and `null` in a match stay, and each digit of it becomes a 1 |
+| As `partialArgs` of Vertex AI, whose entries say with a `jsonPath` where they belong ([source](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/multimodal/function-calling)) | Each string, from all entries of the call that say its place, and each number | The marker; a `numberValue` becomes a `stringValue` |
+
+So the client can still read the arguments of a stream. No other byte of a match gets through: where the model wrote no JSON, or a match ends inside a word that two pieces share, the client gets arguments it cannot parse.
+
+**Escape sequences.** An escape sequence reads as the character it stands for, however deep its string is nested, and a match that has one of its characters takes all of it. What a string encodes once more, such as base64 data or a JSON text of its own, is read as it stands.
+
+**Arguments that are no JSON.** Some clients show such a text as the model wrote it, and others repair it and then read its escape sequences. From the first byte on that JSON does not have, the detectors therefore read it both ways, and what they find in either counts. The second way also takes `\'` for a single quote, as many languages do and JSON does not.
+
+**Places.** Entries of `partialArgs` belong to one string by the place that their paths say, not by how these are written: `$.a.b`, `$['a']['b']` and `$["\u0061"].b` are one place ([source](https://www.rfc-editor.org/rfc/rfc9535.html)), so no spelling takes a match apart. The path is a text of its own, whose escape sequences are read as those of the arguments that are no JSON. An event that gives the client held text has the path as the Policies have left it, whichever of them has held the text.
+
+A path may say no single place: one with a wildcard, a slice, a filter, a descendant or several selectors, one that counts from the end of an array, a text that is no JSONPath, or none at all. The Node does not guess then. The entry goes on with the string of its call that still waits for more and has had a piece last, and ends none. Without such a string all of these entries of the call are one text.
+
+### Guardrail failures and decisions
+
+What a detector has found is decided: under `block` it ends the request, the answer or the stream, whatever keeps the Policy from reading the rest. Otherwise `failureMode` applies to what a guardrail cannot decide (pack 8.10): under `closed` the message ends with 503 in `onRequestBody`, 502 in `onResponse` and the end of the stream in `onChunk`. A Plugin trap or limit has an `RZ-PLG` code, and a CEL error `RZ-AI-014`. For `ai.guardrail`, `open` applies to one text after the other:
+
+| What goes wrong | `closed` | `open` |
+|---|---|---|
+| A moderation call fails, is late, or gives no verdict | `RZ-AI-014` at the first one | The message goes on, unless a provider that is asked after it reports something |
+| A text cannot be looked through, or its markers take more memory than its size allows ([Memory of AI traffic](#memory-of-ai-traffic)) | `RZ-AI-014` | That text goes on as it is, and every other one with its markers |
+| An answer or an event is not what its API documents | `RZ-AI-014` | It goes on as it is |
+| `limits.maxBufferedBytes` has no room | `RZ-RT-004`, 503 before anything is sent | The same before anything is sent; in a stream the text goes on as it is |
+| Text that a stream has held back cannot go on | `RZ-AI-014`, or `RZ-RT-004` without room | The same, since the client would miss it and not know |
+
+These are no failures of the guardrail, and have their codes under either mode: an answer over `limits.maxResponseBodyBytes` (`RZ-AI-013`), a chunk over `limits.maxChunkBytes` or a stream with too many texts open (`RZ-RT-013`), and the end of the request. Neither is a redaction that leaves a request which its API does not have, with two members of one name in an object: that is 400 `RZ-AI-002`.
+
+**Decisions.** A decision says what has become of what was found:
+
+| Action | When |
+|---|---|
+| `block` | The message ends: with `action: block`, with uninspected input that is refused, and with a redaction whose message cannot go on |
+| `redact` | A marker has taken the place of a match |
+| `flag` | It goes on: with `action: flag`, uninspected input included, and with a redaction that `failureMode: open` lets go without the marker |
+
+A Policy counts each action once for a request, an answer or a stream, in `ruralz_ai_guardrail_decisions_total` and in the usage record ([AI metrics](10-observability.md#ai-metrics)). Only the span and a `debug` line of the process log name the detectors and the classes of uninspected input. No record of a decision holds the text.
 
 ### Uninspected input
 
@@ -775,7 +830,7 @@ Built-in detectors inspect only inline text. Three classes of input escape them:
 | Ollama | `tools[]` with `function` | `content`, `thinking`, tool call arguments | `images[]` | None | ([source](https://github.com/ollama/ollama/blob/main/api/types.go)) |
 | Mistral | `type: function` | String `content`, `text`, `thinking`, tool messages, tool call arguments | `image_url` or `document_url` with a `data:` URL, `input_audio` that is base64 | Any other `image_url`, `document_url` or `input_audio`, `file`, `reference`, `resource`, `resource_link` | ([source](https://docs.mistral.ai/openapi.yaml)) |
 
-Any other tool entry is a server tool, such as Chat Completions `web_search_options` or Bedrock `systemTool` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Tool.html)); any other part, item or stored-state field is by reference. So is a string in the place of data that is neither a `data:` URL nor base64, since a provider may fetch what it names. Cache markers (`cache_control`, `cachePoint`) and a signature beside inspected text (Anthropic `signature`, Gemini `thoughtSignature`) hold no input and are neither. Injection through an allowed class, or through content a provider fetches, remains a residual T20 risk.
+Any other tool entry is a server tool, such as Chat Completions `web_search_options` or Bedrock `systemTool` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Tool.html)); any other part, item or stored-state field is by reference. So is a string in the place of data that is neither a `data:` URL nor base64, since a provider may fetch what it names, and an input for embeddings that is a list of token IDs. Cache markers (`cache_control`, `cachePoint`) and a signature beside inspected text (Anthropic `signature`, Gemini `thoughtSignature`) hold no input and are neither. Injection through an allowed class, or through content a provider fetches, remains a residual T20 risk.
 
 Inside a shape it recognizes, the Node inspects as text whatever it does not know: the value and the name of a member that the release was built without, but for a plain name with a number, a switch or null. The definitions and schemas of tools are text as well, for the guardrails and for E.
 
@@ -1399,7 +1454,7 @@ The access log adds Consumer, candidate chain, per-attempt usage and cost, and c
 | RZ-AI-011 | Provider rejected the request as invalid | 400 |
 | RZ-AI-012 | Provider content-policy refusal | 400 |
 | RZ-AI-013 | A provider response the Node holds whole exceeds `maxResponseBodyBytes` | 502 |
-| RZ-AI-014 | An AI Policy could not decide (CEL error, failed declared remote call) under `failureMode: closed` | 503 before commit; 502 in `onResponse`; error event in `onChunk` |
+| RZ-AI-014 | An AI Policy could not decide (CEL error, failed declared remote call, text that a guardrail cannot read or redact) under `failureMode: closed`; under either mode, held text of a stream that cannot go on | 503 before commit; 502 in `onResponse`; error event in `onChunk` |
 | RZ-AI-015 | The Node's Region is unset or not in the `AIModel`'s `allowedRegions` | 403 |
 
 ## Security and data residency routing
@@ -1532,3 +1587,7 @@ spec:
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
 | OQ-ai-llm-gateway-23 | How does an operator let the Consumers of an authenticated Route share stored provider resources that the Node never returned, such as uploaded files? | (a) They are refused (current); (b) a set of shared IDs on `AIProvider` (proposed); (c) only on a Route without an auth-class Policy | security-and-identity | No |
+| OQ-ai-llm-gateway-24 | How many `moderation` detectors may one `ai.guardrail` Policy have? Each is a call of its own per Phase, one after the other, and a usage record | (a) As many as detectors, 1,000 (target) (current); (b) at most 8 (target), above which the Policy is RZ-CFG-005 (proposed) | ai-llm-gateway | No |
+| OQ-ai-llm-gateway-25 | Where does an operator find out which detector has fired on a request without a sampled span? | (a) Nowhere but in the `debug` line of the process log (current); (b) in a list `detectors` of each entry of `guardrails` in the usage record (proposed) | observability | No |
+| OQ-ai-llm-gateway-26 | What becomes of a request whose `partialArgs` have a `jsonPath` that says no single place? | (a) Its entry goes on with the string that is open (current); (b) the request is 400 `RZ-AI-002`, as one that a guardrail may read otherwise than the provider does; (c) as (b), but only on a Route with an `ai.guardrail` | ai-llm-gateway | No |
+| OQ-ai-llm-gateway-27 | How does `redact` treat a `thinking` block, whose signature Anthropic checks when the block comes back? | (a) As any text, so the provider refuses the block (current); (b) a `thinking` text in which something is found is emptied, which the API takes ([source](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks)), so a stream holds each such block back to its end (proposed); (c) `redact` ends such a message as `block` does | ai-llm-gateway | No |

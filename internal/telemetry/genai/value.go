@@ -45,6 +45,9 @@ type value struct {
 	// owned is set for a value that comes as one array or object, in a buffer of
 	// the purse. Any other text aliases the body, and may go on in later events.
 	owned bool
+	// list is set for one that is a list of pieces of the arguments of a call, which
+	// the next part of the call may go on with.
+	list bool
 	// cut is set for a text that has lost its end.
 	cut bool
 }
@@ -60,12 +63,16 @@ func (x *box) value(c *dialect.Content, i int) value {
 	case len(raw) == 0, p.Kind == dialect.KindMedia, p.Kind == dialect.KindReference:
 		return value{}
 	case raw[0] != '"':
-		return x.structured(raw, func(at int) bool {
+		v := x.structured(raw, func(at int) bool {
 			for len(texts) > 0 && texts[0].Start < p.Value.Start+at {
 				texts = texts[1:]
 			}
 			return len(texts) > 0 && texts[0].Start == p.Value.Start+at
 		})
+		if p.Partial() && raw[0] == '[' {
+			return x.list(v)
+		}
+		return v
 	case len(texts) == 0, p.Kind == dialect.KindToolCall && len(raw) == len(`""`):
 		return value{}
 	}
@@ -114,6 +121,23 @@ func (x *box) structured(raw []byte, shown func(at int) bool) value {
 	default:
 		return value{form: formValue, text: out, owned: true}
 	}
+}
+
+// list returns v, a list of pieces of the arguments of a call, as the text of a JSON
+// string, to which the other lists of the call add theirs. One without a piece has
+// nothing to show.
+func (x *box) list(v value) value {
+	switch {
+	case v.form == formNone:
+		return v
+	case len(v.text) <= len("[]"):
+		x.purse.free(v.text)
+		return value{}
+	case v.form == formValue:
+		v.text = x.escaped(v.text, len(v.text))
+	}
+	v.form, v.list = formJSON, true
+	return v
 }
 
 // escaped returns the first n bytes of text, a buffer of the purse that it gives

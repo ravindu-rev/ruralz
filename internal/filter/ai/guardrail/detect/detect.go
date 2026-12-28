@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package detect finds what the pattern and denyList detectors of an
-// ai.guardrail Policy look for, and takes it out of the text
+// ai.guardrail Policy look for
 // (docs/architecture/06-ai-llm-gateway.md "Guardrail hooks"). It knows text
 // and nothing else: no request, no dialect and no provider. A Set holds the
 // detectors of a Policy, a Scan takes it through the texts of one request or
-// one whole answer, and a Stream through a text that is still arriving.
+// one whole answer, and a Stream through a text that is still arriving. Each
+// says what is found and where: which text may go on, and what of it a Marker
+// takes the place of. The caller, who has the text, makes that of it.
 //
 // A pattern finds what regexp.Regexp.FindAllIndex finds: the leftmost match
 // and then the next one from its end on. A denyList finds every place where
@@ -75,8 +77,9 @@ type Set struct {
 	lists int
 	// moderations are the detectors that ask a provider.
 	moderations []v1alpha1.GuardrailDetector
-	// window is what Window returns.
+	// window is what Window returns, and cost what Cost does without a text.
 	window int
+	cost   int64
 
 	// words is how many words hold a bit for every pattern.
 	words int
@@ -143,7 +146,45 @@ func compile(cfg *v1alpha1.AIGuardrailConfig, b budget) (*Set, error) {
 	s.phrases = newPhrases(list)
 	b.fill(s.patterns)
 	s.index()
+	s.cost = s.measure()
 	return s, nil
+}
+
+// Cost returns how many bytes a Scan or a Stream takes at most beside the text,
+// which its caller has. n is the length of the longest text of the Scan, or the
+// most that the Stream is given in one call. Nothing that a text holds makes it
+// more, so whoever starts one knows what to reserve for it.
+func (s *Set) Cost(n int) int64 {
+	if s.action != v1alpha1.GuardrailActionRedact {
+		return s.cost
+	}
+	return s.cost + coverCost(n)
+}
+
+// measure returns what a tracker takes at most but for its cover, in bytes. Of
+// the lists that grow it counts what doubling them takes.
+func (s *Set) measure() int64 {
+	const (
+		fixed = 1 << 10 // The tracker itself.
+		each  = 64      // A lane.
+		first = 64      // The first match of a detector.
+		// What a state outside of the table takes for each instruction that
+		// may have a thread, and what a mover does.
+		thread, moving = 24, 72
+	)
+	n, longest := fixed+first*len(s.names)+8*(2*s.words+len(s.names)/64+1), 0
+	for _, p := range s.patterns {
+		n += each + 8*p.groups
+		if p.states != nil {
+			n += thread * len(p.insts)
+			longest = max(longest, len(p.insts))
+		}
+	}
+	n += moving * longest
+	if a := s.phrases; a != nil {
+		n += 8*a.ring() + len(a.phrase)/8 + 8
+	}
+	return int64(n)
 }
 
 // Moderations returns the moderation detectors, in config order. A Set has

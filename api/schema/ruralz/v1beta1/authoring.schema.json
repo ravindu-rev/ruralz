@@ -129,7 +129,7 @@
             }
           ],
           "default": "incremental",
-          "description": "Streaming is incremental or buffer.",
+          "description": "Streaming is incremental or buffer; a moderation detector reads a streamed answer only under buffer.",
           "x-ruralz-impact": [
             "ai"
           ]

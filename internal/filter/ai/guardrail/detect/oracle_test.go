@@ -5,6 +5,8 @@ package detect
 
 import (
 	"cmp"
+	"context"
+	"iter"
 	"math/rand/v2"
 	"regexp"
 	"slices"
@@ -128,37 +130,103 @@ func redacted(text string, all [][]Finding) string {
 	return out.String()
 }
 
+// marked appends text to dst, with a marker in the place of each of the ranges.
+// barred says that the text before ends with one, which stands for a range at the
+// start too, and what it returns the same of this text.
+func marked(dst, text []byte, ranges iter.Seq[Range], barred bool) ([]byte, bool) {
+	if len(text) == 0 {
+		return dst, barred
+	}
+	at := 0
+	for r := range ranges {
+		dst = append(dst, text[at:r.From]...)
+		if r.From > 0 || !barred {
+			dst = append(dst, Marker...)
+		}
+		at = r.To
+	}
+	return append(dst, text[at:]...), at == len(text)
+}
+
+// text takes c through the next text and returns that as it may go on.
+func (c *Scan) text(ctx context.Context, text []byte) (out []byte, err error) {
+	if err := c.Text(ctx, text); err != nil {
+		return nil, err
+	}
+	out, _ = marked(nil, text, c.Ranges(), false)
+	return out, nil
+}
+
 // scanned takes a scan of s through text and returns what is left of it.
 func scanned(t *testing.T, s *Set, text string) (string, []Finding) {
 	t.Helper()
 	scan := s.Scan()
-	out, changed, err := scan.Text(t.Context(), []byte(text))
+	out, err := scan.text(t.Context(), []byte(text))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if changed != (string(out) != text) {
-		t.Errorf("Text(%q) = %q, changed %v", text, out, changed)
+	if found := scan.Findings(); len(found) != scan.Found() {
+		t.Errorf("Found() = %d, Findings() = %+v", scan.Found(), found)
 	}
 	return string(out), scan.Findings()
+}
+
+// reader is a Stream with the text that it lets wait, as its caller holds it.
+type reader struct {
+	*Stream
+	held []byte
+	// barred is set while what has gone on ends with a marker, and fresh at the
+	// start of a run.
+	barred, fresh bool
+	// keep, when not nil, says how much of what may go on does.
+	keep func(text []byte) int
+}
+
+// reader returns a reader of a new stream.
+func (s *Set) reader() *reader { return &reader{Stream: s.Stream()} }
+
+// write gives the next piece of the run to the stream and appends to dst what
+// goes on.
+func (r *reader) write(ctx context.Context, dst, piece []byte) ([]byte, error) {
+	r.held = append(r.held, piece...)
+	return r.goOn(ctx, dst, false)
+}
+
+// end ends the run and appends to dst what is left of it.
+func (r *reader) end(ctx context.Context, dst []byte) ([]byte, error) { return r.goOn(ctx, dst, true) }
+
+func (r *reader) goOn(ctx context.Context, dst []byte, last bool) ([]byte, error) {
+	n, err := r.Read(ctx, r.held, last)
+	if r.keep != nil && err == nil && !last {
+		n = r.keep(r.held[:n])
+		r.Keep(n)
+	}
+	dst, r.barred = marked(dst, r.held[:n], r.Ranges(), r.barred && !r.fresh)
+	r.fresh = last
+	r.held = append(r.held[:0], r.held[n:]...)
+	return dst, err
 }
 
 // streamed takes a stream of s through pieces and returns what it lets go
 // on, with its findings and its error.
 func streamed(t *testing.T, s *Set, window int, pieces ...string) (string, []Finding, error) {
 	t.Helper()
-	stream := s.Stream()
+	stream := s.reader()
 	stream.window = window
 	var out []byte
 	var err error
 	for _, piece := range pieces {
-		if out, err = stream.Write(t.Context(), out, []byte(piece)); err != nil {
+		if out, err = stream.write(t.Context(), out, []byte(piece)); err != nil {
 			return string(out), stream.Findings(), err
 		}
-		if held := len(stream.buf) - stream.head; held > min(window, s.Window())+utf8.UTFMax-1 {
+		if held := len(stream.held); held > min(window, s.Window())+utf8.UTFMax-1 {
 			t.Fatalf("holds %d bytes with a window of %d, and Window() = %d", held, window, s.Window())
 		}
 	}
-	out, err = stream.End(out)
+	out, err = stream.end(t.Context(), out)
+	if found := stream.Findings(); len(found) != stream.Found() {
+		t.Errorf("Found() = %d, Findings() = %+v", stream.Found(), found)
+	}
 	return string(out), stream.Findings(), err
 }
 

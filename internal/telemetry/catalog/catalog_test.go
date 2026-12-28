@@ -524,6 +524,7 @@ func TestSpansAndKeys(t *testing.T) {
 		AttrOutcome, AttrFailureMode, AttrStateOp, AttrStateDuration, AttrStateBatch, AttrAttempt, AttrCompStep,
 		AttrCluster, AttrEnvironment, AttrRollout, AttrRolloutBatch, AttrRolloutNodes, AttrNode, AttrOperation,
 		AttrChunkCount, AttrChunkDuration, EventStreamEnded, AttrAICandidate, AttrAIProvider, AttrAICandidates,
+		AttrGuardrailAction, AttrGuardrailDetectors, AttrGuardrailUninspected,
 	}
 	attr := regexp.MustCompile(`^ruralz\.[a-z_]+(\.[a-z_]+)*$`)
 	for _, a := range attrs {
@@ -537,6 +538,7 @@ func TestSpansAndKeys(t *testing.T) {
 		KeyComponent, KeyNodeID, KeyRevision, KeyTraceID, KeySpanID, KeyCode, KeyError, KeyFile, KeyLine,
 		KeyColumn, KeyResourceKind, KeyResourceName, KeyPath, KeyProvider, KeyReference, KeyShard, KeyPolicy,
 		KeyUpstream, KeyListener, KeyReason, KeyPhase, KeyPanicType, KeyStack, KeyErrorType, KeyMetric, KeyCluster,
+		KeyAction, KeyDetectors, KeyUninspected,
 	}
 	snake := regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
 	seen := map[string]bool{}

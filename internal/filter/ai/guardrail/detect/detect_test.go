@@ -190,6 +190,73 @@ func TestSetMemory(t *testing.T) {
 	}
 }
 
+// TestCost: what a Scan, a Stream and a fork of one take stays within Cost,
+// whatever the detectors are and the text does to them, and grows with the text
+// by what says where the matches are alone.
+func TestCost(t *testing.T) {
+	many := make([]string, check.MaxDetectors)
+	for i := range many {
+		many[i] = "~" + strconv.Itoa(i) + "|[0-9]"
+	}
+	for _, tt := range []struct {
+		name      string
+		detectors []string
+		tables    budget
+		text      string
+	}{
+		{"typical ones", typical(100), tables(), prose(1 << 14)},
+		{"typical ones without tables", typical(100), budget{}, prose(1 << 14)},
+		{"as many as there may be", many, tables(), strings.Repeat("0123456789 ", 100)},
+		{"phrases", []string{strings.Repeat("a", 1<<10), "a", "ab|b"}, tables(), strings.Repeat("a", 3<<10) + "b"},
+		{"a thread for each instruction", []string{"~(?s).{0,1000}b.{0,1000}c", "~(?s)(?:.{0,30}a){20}.{300}d"}, tables(), strings.Repeat("a", 3<<10)},
+		{"a match at every other character", []string{"~a"}, tables(), strings.Repeat("a ", 1<<18)},
+		{"nothing", []string{Marker}, tables(), prose(1 << 10)},
+	} {
+		for _, action := range []v1alpha1.GuardrailAction{block, redact, flag} {
+			s, err := compile(config(action, tt.detectors...), tt.tables)
+			if err != nil {
+				t.Fatal(err)
+			}
+			took := func(tr *tracker) int64 {
+				own := *tr
+				own.set, own.phrases = nil, nil
+				m, _ := s.movers.Get().(*mover)
+				return int64(footprint(reflect.ValueOf(&own)) + footprint(reflect.ValueOf(m)))
+			}
+			scan, stream := s.Scan(), s.reader()
+			if err := scan.Text(t.Context(), []byte(tt.text)); err != nil {
+				t.Fatal(err)
+			}
+			if got, most := took(scan.t), s.Cost(len(tt.text)); got > most {
+				t.Errorf("%s: %s: a scan takes %d bytes, more than %d", action, tt.name, got, most)
+			}
+			longest := 0
+			for piece := range slices.Chunk([]byte(tt.text), 700) {
+				longest = max(longest, len(stream.held)+len(piece))
+				if _, err := stream.write(t.Context(), nil, piece); err != nil {
+					break
+				}
+				if got, most := took(stream.t), s.Cost(longest); got > most {
+					t.Fatalf("%s: %s: a stream takes %d bytes, more than %d", action, tt.name, got, most)
+				}
+				fork := stream.Fork()
+				if _, err := fork.Read(t.Context(), append(slices.Clone(stream.held), piece...), false); err != nil {
+					break
+				}
+				if got, most := took(fork.t), s.Cost(longest); got > most {
+					t.Fatalf("%s: %s: a fork of a stream takes %d bytes, more than %d", action, tt.name, got, most)
+				}
+			}
+			if grows := s.Cost(1<<20) - s.Cost(0); action == redact && grows > 1<<18 || action != redact && grows != 0 {
+				t.Errorf("%s: %s: 1 MiB of text takes %d bytes", action, tt.name, grows)
+			}
+		}
+	}
+	if n := compiled(t, redact, typical(10)...).Cost(0); n > 32<<10 {
+		t.Errorf("ten typical detectors take %d bytes", n)
+	}
+}
+
 // footprint returns about how many bytes what v refers to takes, for the
 // types that a Set is made of.
 func footprint(v reflect.Value) int {
@@ -286,8 +353,11 @@ func TestSearchAllocatesNothing(t *testing.T) {
 			}
 			scan := s.Scan()
 			whole := func() {
-				if _, changed, err := scan.Text(t.Context(), text); changed || err != nil {
-					t.Fatalf("%s: changed %v, %v", action, changed, err)
+				if err := scan.Text(t.Context(), text); err != nil {
+					t.Fatalf("%s: %v", action, err)
+				}
+				for r := range scan.Ranges() {
+					t.Fatalf("%s: a range %+v", action, r)
 				}
 			}
 			whole()
@@ -295,10 +365,10 @@ func TestSearchAllocatesNothing(t *testing.T) {
 				t.Errorf("%s with tables of up to %d bytes: Text allocates %v times", action, b.all, n)
 			}
 
-			stream, dst, at := s.Stream(), make([]byte, 0, 1<<14), 0
+			stream, dst, at := s.reader(), make([]byte, 0, 1<<14), 0
 			piece := func() {
 				var err error
-				if dst, err = stream.Write(t.Context(), dst[:0], text[at:at+7]); err != nil {
+				if dst, err = stream.write(t.Context(), dst[:0], text[at:at+7]); err != nil {
 					t.Fatalf("%s: %v", action, err)
 				}
 				at = (at + 7) % (len(text) - 7)
@@ -307,7 +377,7 @@ func TestSearchAllocatesNothing(t *testing.T) {
 				piece()
 			}
 			if n := testing.AllocsPerRun(1_000, piece); n != 0 {
-				t.Errorf("%s with tables of up to %d bytes: Write allocates %v times", action, b.all, n)
+				t.Errorf("%s with tables of up to %d bytes: Read allocates %v times", action, b.all, n)
 			}
 			if len(scan.Findings())+len(stream.Findings()) != 0 {
 				t.Errorf("%s: found %+v and %+v in a text without a match", action, scan.Findings(), stream.Findings())

@@ -972,7 +972,7 @@ type AIGuardrailConfig struct {
 	// +ruralz:impact=ai,security
 	// +ruralz:since=2
 	Action *GuardrailAction `json:"action,omitempty"`
-	// Streaming is incremental or buffer.
+	// Streaming is incremental or buffer; a moderation detector reads a streamed answer only under buffer.
 	// +ruralz:default=incremental
 	// +ruralz:impact=ai
 	// +ruralz:since=2

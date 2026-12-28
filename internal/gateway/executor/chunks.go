@@ -249,7 +249,8 @@ func (s *chunks) call(ctx context.Context, b *subscriber, c *stream.Chunk) error
 // the stream with RZ-RT-013 under either mode. Otherwise closed ends it, with
 // the Filter's code, RZ-RT-004 for a replacement the buffer budget has no room
 // for, or the default of the Policy's Filter class, and open passes the chunk
-// as the Filter got it: the Policy is asked again for the next one. The access
+// as the Filter got it, or as it has left it where the Filter says so
+// (Result.Passed): the Policy is asked again for the next one. The access
 // record names a mode once per stream, and the metric counts every failure.
 func (b *subscriber) fail(ctx context.Context, res filter.Result, c *stream.Chunk) error {
 	const ph = phase.OnChunk
@@ -273,7 +274,7 @@ func (b *subscriber) fail(ctx context.Context, res filter.Result, c *stream.Chun
 	b.code, b.errType = code, errorType(res.Err)
 	e.logUndecided(ctx, p, ph, b.errType, res.Err)
 	if mode == emit.ModeOpen {
-		if c != nil {
+		if c != nil && !res.Passed {
 			c.Restore()
 		}
 		return nil

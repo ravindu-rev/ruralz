@@ -193,6 +193,15 @@ func TestBudget(t *testing.T) {
 	if err := ex.Reserve(1); !errors.Is(err, filter.ErrBudget) {
 		t.Fatalf("Reserve on an exhausted budget = %v", err)
 	}
+	full := &Budget{Full: func(n int64) bool { return n == 2 }}
+	for n := int64(1); n <= 3; n++ {
+		if err := full.Reserve(n); errors.Is(err, filter.ErrBudget) != (n == 2) {
+			t.Errorf("Reserve(%d) = %v, want ErrBudget for the one that Full names", n, err)
+		}
+	}
+	if full.Reserved != 4 {
+		t.Errorf("reserved %d, want 4", full.Reserved)
+	}
 	two := &Budget{After: 2}
 	for i := range 4 {
 		if err := two.Reserve(1); errors.Is(err, filter.ErrBudget) != (i >= 2) {

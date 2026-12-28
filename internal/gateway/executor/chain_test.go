@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -677,6 +678,43 @@ func TestOnResponseReplacementContinues(t *testing.T) {
 	}
 	if pr.failures(phase.OnResponse, emit.ModeClosed) != 1 || len(h.st.fails) != 2 {
 		t.Fatalf("second failure not counted: %+v", h.st.fails)
+	}
+}
+
+// TestOnResponseReplacedByAPolicy: a Policy that does not let the response of an
+// Upstream go on puts an error in its place, which is a decision and no failure.
+// The Policies behind it run as on any generated response: transform.response,
+// cache, auth.jwt-sign and ai.semantic-cache do not, and a closed failure does
+// not replace it once more.
+func TestOnResponseReplacedByAPolicy(t *testing.T) {
+	h := newHarness(t)
+	on := []phase.Phase{phase.OnResponse}
+	blocked := &filter.Response{Status: 400, Code: "RZ-AI-010"}
+	guard := func(_ context.Context, x filter.Exchange) filter.Result {
+		x.ReplaceResponse(blocked)
+		h.st.x.Msg = &filtertest.Message{Code: blocked.Status, Gen: true}
+		return filter.Next()
+	}
+	// The order of a request: onResponse runs the other way round.
+	ps := []*snapshot.Policy{
+		policy(spec{name: "cors", class: phase.ClassCORS, phases: on, f: h.filter("cors", nil)}),
+		policy(spec{name: "sign", class: phase.ClassAuth, typ: v1alpha1.PolicyTypeAuthJWTSign, phases: on, f: h.filter("sign", nil)}),
+		policy(spec{name: "failing", class: phase.ClassAuthz, phases: on, f: h.filter("failing", map[phase.Phase]result{phase.OnResponse: undecided("")})}),
+		policy(spec{name: "cache", class: phase.ClassCache, typ: v1alpha1.PolicyTypeCache, phases: on, f: h.filter("cache", nil)}),
+		policy(spec{name: "sem", class: phase.ClassCache, typ: v1alpha1.PolicyTypeAISemanticCache, phases: on, f: h.filter("sem", nil)}),
+		policy(spec{name: "tr", class: phase.ClassTransform, typ: v1alpha1.PolicyTypeTransformResponse, phases: on, f: h.filter("tr", nil)}),
+		policy(spec{name: "guard", class: phase.ClassCustom, phases: on, f: h.filter("guard", map[phase.Phase]result{phase.OnResponse: guard})}),
+	}
+	r := h.e.Begin(h.st, chain(ps, nil), nil)
+	defer r.Release()
+	if repl := r.Response(context.Background(), ResponseUpstream); repl != nil || h.st.x.Replaced != blocked {
+		t.Errorf("replacement %v (exchange %v), want that of the Policy alone", repl, h.st.x.Replaced)
+	}
+	if evs, want := h.ev.list(), []string{"guard.onResponse", "failing.onResponse", "cors.onResponse"}; !slices.Equal(evs, want) {
+		t.Errorf("events %v, want %v", evs, want)
+	}
+	if want := []failRec{{"failing", phase.OnResponse, v1alpha1.FailureModeClosed}}; !slices.Equal(h.st.fails, want) {
+		t.Errorf("failures %+v, want that of the failing Policy alone", h.st.fails)
 	}
 }
 

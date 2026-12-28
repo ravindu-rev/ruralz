@@ -62,10 +62,11 @@ type piece struct {
 	role           dialect.Role
 	// server marks a tool that the provider runs.
 	server bool
-	// form is that of the value, cut is set once it has lost its end, and single
-	// for one that came as one array or object, which nothing goes on with.
-	form        form
-	cut, single bool
+	// form is that of the value, cut is set once it has lost its end, single for
+	// one that came as one array or object, which nothing goes on with, and list
+	// for the pieces of the arguments of a call, which more pieces go on with.
+	form              form
+	cut, single, list bool
 	// fixed is the length of all but the value.
 	fixed int
 	// typ is what the API calls the part, and for media their modality.
@@ -202,11 +203,18 @@ func (x *box) find(next *piece, v value) (at int, opened bool) {
 		if p.block != next.block || p.kind != next.kind {
 			continue
 		}
-		// Calls that come whole may all have one number, and no ID.
-		if other(p.id, next.id) || other(p.name, next.name) || p.form != formNone && (p.single || v.owned) {
+		switch nothing := len(next.id)+len(next.name) == 0 && v.form == formNone; {
+		case other(p.id, next.id), other(p.name, next.name):
 			return -1, true
+		case p.form == formNone, p.list && v.list, nothing:
+			// A part that has nothing may end a call.
+			return i, true
+		case p.single, p.list, v.owned:
+			// Calls that come whole may all have one number, and no ID.
+			return -1, true
+		default:
+			return i, true
 		}
-		return i, true
 	}
 	return -1, opened
 }
@@ -226,8 +234,8 @@ func (x *box) put(p piece, v value) bool {
 	return !x.purse.spent
 }
 
-// extend adds v, a part of a stream, to the value of the piece at, and reports
-// false where there is no room for it.
+// extend adds v, a part of a stream, to the value of the piece at. It reports false
+// where there is no room for it, and where p has a copy of it.
 func (x *box) extend(at int, v value) bool {
 	p := &x.pieces[at]
 	if p.cut || len(v.text) == 0 {
@@ -238,8 +246,14 @@ func (x *box) extend(at int, v value) bool {
 		p.cut, x.cut = true, true
 		return false
 	}
+	copies := p.list
+	if copies {
+		// The two lists become one.
+		p.value[len(p.value)-1] = ','
+		v.text, v.owned = v.text[len("["):], false
+	}
 	x.fill(at, v, length)
-	return !x.purse.spent
+	return !copies && !x.purse.spent
 }
 
 // fill adds v to the value of the piece at, once every value is cut to a length.
@@ -250,11 +264,11 @@ func (x *box) fill(at int, v value, length int) {
 	case p.cut:
 		return
 	case v.owned:
-		p.value, p.single, p.cut = v.text, true, v.cut
+		p.value, p.single, p.list, p.cut = v.text, !v.list, v.list, v.cut
 		x.values += len(v.text)
 	default:
 		text := dialect.Head(v.text, length-len(p.value))
-		p.value, p.cut = x.purse.extend(p.value, text), len(text) < len(v.text)
+		p.value, p.cut = x.purse.extend(p.value, text), v.cut || len(text) < len(v.text)
 		x.values += len(text)
 	}
 	p.form, x.cut = max(p.form, v.form), x.cut || p.cut

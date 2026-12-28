@@ -65,9 +65,12 @@ func TestScanRedacts(t *testing.T) {
 
 // TestScanTexts: each text is one of its own, that no match goes beyond and
 // whose start and end the assertions see. A finding says which one it is in,
-// and a text without a match comes back itself.
+// and the ranges are those of the last text alone.
 func TestScanTexts(t *testing.T) {
 	scan := compiled(t, redact, "~4111 ?1111", "~^end|start$", "nightjar").Scan()
+	for r := range scan.Ranges() {
+		t.Errorf("a range %+v before the first text", r)
+	}
 	for i, tt := range []struct{ text, want string }{
 		{"card 4111", "card 4111"},
 		{"1111 start", "1111 █"},
@@ -77,15 +80,11 @@ func TestScanTexts(t *testing.T) {
 		{"Nightjar 4111 1111 NIGHTJAR", "█ █ █"},
 	} {
 		text := []byte(tt.text)
-		out, changed, err := scan.Text(t.Context(), text)
-		if string(out) != tt.want || changed != (tt.want != tt.text) || err != nil {
-			t.Errorf("text %d: Text(%q) = %q, %v, %v, want %q", i, tt.text, out, changed, err, tt.want)
+		if out, err := scan.text(t.Context(), text); string(out) != tt.want || err != nil {
+			t.Errorf("text %d: Text(%q) = %q, %v, want %q", i, tt.text, out, err, tt.want)
 		}
 		if string(text) != tt.text {
 			t.Errorf("text %d is changed in place", i)
-		}
-		if len(text) > 0 && !changed && &out[0] != &text[0] {
-			t.Errorf("text %d is copied without a match", i)
 		}
 	}
 	want := []Finding{{"d0", 3, 4, 12}, {"d1", 1, 5, 10}, {"d2", 5, 0, 8}}
@@ -94,8 +93,8 @@ func TestScanTexts(t *testing.T) {
 	}
 }
 
-// TestScanNamesEveryDetector: under block and flag a scan leaves the texts
-// alone and names every detector that finds something, however early another
+// TestScanNamesEveryDetector: under block and flag a scan has nothing to
+// redact and names every detector that finds something, however early another
 // one has. Once all have, nothing that is left of the texts is looked at.
 func TestScanNamesEveryDetector(t *testing.T) {
 	long := strings.Repeat("- item\n", 1<<17)
@@ -103,8 +102,8 @@ func TestScanNamesEveryDetector(t *testing.T) {
 		s := compiled(t, action, "~card [0-9]+", "nightjar|bluebird", "~none")
 		scan := s.Scan()
 		for i, text := range []string{"card 41 and card 42", "bluebird, nightjar" + long} {
-			if out, changed, err := scan.Text(t.Context(), []byte(text)); string(out) != text || changed || err != nil {
-				t.Errorf("%s: text %d: changed %v, %v", action, i, changed, err)
+			if out, err := scan.text(t.Context(), []byte(text)); string(out) != text || err != nil {
+				t.Errorf("%s: text %d is changed, %v", action, i, err)
 			}
 			if scan.Done() {
 				t.Errorf("%s: done after text %d with a detector that has found nothing", action, i)
@@ -118,8 +117,8 @@ func TestScanNamesEveryDetector(t *testing.T) {
 		scan = compiled(t, action, "~card [0-9]+", "nightjar|bluebird").Scan()
 		ctx := &looks{last: 1 << 30}
 		for _, text := range []string{"the nightjar", "card 41 " + long, long} {
-			if out, changed, err := scan.Text(ctx, []byte(text)); string(out) != text || changed || err != nil {
-				t.Errorf("%s: changed %v, %v", action, changed, err)
+			if out, err := scan.text(ctx, []byte(text)); string(out) != text || err != nil {
+				t.Errorf("%s: a text is changed, %v", action, err)
 			}
 		}
 		if !scan.Done() || ctx.n > 2 {
@@ -133,7 +132,7 @@ func TestScanNamesEveryDetector(t *testing.T) {
 func TestScanRedactsToTheEnd(t *testing.T) {
 	scan := compiled(t, redact, "~[0-9]").Scan()
 	text := "1" + strings.Repeat("a", 5*step) + "2"
-	if out, _, err := scan.Text(t.Context(), []byte(text)); string(out) != Marker+text[1:len(text)-1]+Marker || err != nil || scan.Done() {
+	if out, err := scan.text(t.Context(), []byte(text)); string(out) != Marker+text[1:len(text)-1]+Marker || err != nil || scan.Done() {
 		t.Errorf("done %v, %v, or a match is left", scan.Done(), err)
 	}
 }
@@ -164,14 +163,14 @@ func TestFindingIsTheWholeMatch(t *testing.T) {
 }
 
 // TestScanEndsWithItsContext: a scan looks at its context before each step
-// of a text, and ends with its error, without a part of the text.
+// of a text, and ends with its error.
 func TestScanEndsWithItsContext(t *testing.T) {
 	s := compiled(t, redact, "~a", "b")
 	text := []byte(strings.Repeat("a c", 100*step))
 	for _, last := range []int{0, 1, 7} {
 		ctx := &looks{last: last}
-		if out, changed, err := s.Scan().Text(ctx, text); out != nil || changed || !errors.Is(err, context.Canceled) || ctx.n != last+1 {
-			t.Errorf("canceled after %d looks: Text = %d bytes, %v, %v after %d looks", last, len(out), changed, err, ctx.n)
+		if err := s.Scan().Text(ctx, text); !errors.Is(err, context.Canceled) || ctx.n != last+1 {
+			t.Errorf("canceled after %d looks: Text = %v after %d looks", last, err, ctx.n)
 		}
 	}
 }
@@ -198,7 +197,7 @@ func TestWorkIsLinear(t *testing.T) {
 		}
 		work := func(n int) int {
 			ctx := &looks{last: 1 << 30}
-			if _, _, err := s.Scan().Text(ctx, []byte(strings.Repeat("a", n))); err != nil {
+			if err := s.Scan().Text(ctx, []byte(strings.Repeat("a", n))); err != nil {
 				t.Fatal(err)
 			}
 			return ctx.n - (n+step-1)/step

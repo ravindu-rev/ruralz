@@ -6,6 +6,7 @@ package detect
 import (
 	"math"
 	"math/bits"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -118,6 +119,24 @@ func newTracker(s *Set) *tracker {
 		t.heard = make([]uint64, len(s.phrases.phrase)/64+1)
 	}
 	return t
+}
+
+// fork returns a tracker that has read what t has, in storage of its own. t is
+// between two calls.
+func (t *tracker) fork() *tracker {
+	f := *t
+	marks, words := slices.Concat(t.wanted, t.live, t.named), len(t.wanted)
+	f.wanted, f.live, f.named = marks[:words:words], marks[words:2*words:2*words], marks[2*words:]
+	f.lanes = slices.Clone(t.lanes)
+	for i := range f.lanes {
+		l := &f.lanes[i]
+		l.state = slices.Clone(l.state)
+		// A lane never has more groups than its pattern, so it never grows.
+		l.starts = append(make([]int, 0, cap(l.starts)), l.starts...)
+	}
+	f.starts, f.heard = slices.Clone(t.starts), slices.Clone(t.heard)
+	f.cover.bits, f.hits = slices.Clone(t.cover.bits), slices.Clone(t.hits)
+	return &f
 }
 
 // set sets the bit i, unset clears it and isSet returns it.

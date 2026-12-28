@@ -1,0 +1,81 @@
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "**Asking for the lamps**\n\n"
+      },
+      {
+        "type": "tool_call",
+        "id": "fc-2",
+        "name": "find_port",
+        "arguments": [
+          {
+            "jsonPath": "$.city",
+            "stringValue": "amber ",
+            "willContinue": true
+          },
+          {
+            "jsonPath": "$.city",
+            "stringValue": "port, \u00e9",
+            "willContinue": true
+          },
+          {
+            "jsonPath": "$.city",
+            "stringValue": ""
+          },
+          {
+            "jsonPath": "$.lamps[0].color",
+            "stringValue": "am",
+            "willContinue": true
+          },
+          {
+            "jsonPath": "$.lamps[0].color",
+            "stringValue": "ber"
+          },
+          {
+            "jsonPath": "$.lamps[0].count",
+            "numberValue": 4111
+          },
+          {
+            "jsonPath": "$.lamps[0].lit",
+            "boolValue": true
+          },
+          {
+            "jsonPath": "$.lamps[0]['the note']",
+            "nullValue": null
+          }
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "find_port",
+        "arguments": [
+          {
+            "jsonPath": "$.city",
+            "stringValue": "lamp"
+          }
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "lamp_on",
+        "arguments": {
+          "lamp": "amber"
+        }
+      }
+    ]
+  }
+]

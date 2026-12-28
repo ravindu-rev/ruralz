@@ -758,6 +758,12 @@ const (
 	// and the time its calls took.
 	AttrChunkCount    = "ruralz.chunk.count"
 	AttrChunkDuration = "ruralz.chunk.duration"
+	// The span of an ai.guardrail Policy that has decided: what it did, the
+	// names of the detectors that found something, and the classes of input
+	// that no detector read, each list with commas in between.
+	AttrGuardrailAction      = "ruralz.guardrail.action"
+	AttrGuardrailDetectors   = "ruralz.guardrail.detectors"
+	AttrGuardrailUninspected = "ruralz.guardrail.uninspected"
 
 	// Resource attributes of an enrolled Node, which the span of a batch of
 	// a Rollout has too.
@@ -860,4 +866,8 @@ const (
 	KeyRepository  = "repository"
 	KeyBranch      = "branch"
 	KeyCommit      = "commit"
+	// A decision of an ai.guardrail Policy, as its span has it.
+	KeyAction      = "action"
+	KeyDetectors   = "detectors"
+	KeyUninspected = "uninspected"
 )

@@ -330,6 +330,58 @@ func TestAnswerOverTheLimit(t *testing.T) {
 	})
 }
 
+// calling returns an event of a Gemini stream with a part of a call.
+func calling(call string) string {
+	return `data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":` + call + `}]}}]}` + "\n\n"
+}
+
+// TestPiecesOverTheLimit: the arguments of a call that came in pieces show as one
+// value and, where they are more than a span shows as one or than it has room for, as
+// the text of it.
+func TestPiecesOverTheLimit(t *testing.T) {
+	g := generation{dialect: v1alpha1.AIDialectGemini, path: "/v1beta/models/m:streamGenerateContent", query: "alt=sse", body: `{"contents":[{"role":"user","parts":[{"text":"Hi"}]}]}`}
+	for _, c := range []struct {
+		name   string
+		pieces int
+		text   string
+		// whole and value say that all of the pieces show, and as a JSON value.
+		whole, value bool
+	}{
+		{"as many as an array shows", maxEntries, "a b", true, true},
+		{"one more", maxEntries + 1, "a b", true, false},
+		{"longer than the span shows", 60, strings.Repeat("a\"b", 300), false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			piece := `{"jsonPath":"$.a","stringValue":` + quote(c.text) + `,"willContinue":true}`
+			events := [][]byte{[]byte(calling(`{"name":"f","willContinue":true}`))}
+			for range c.pieces {
+				events = append(events, []byte(calling(`{"partialArgs":[`+piece+`],"willContinue":true}`)))
+			}
+			events = append(events, []byte(calling(`{}`)))
+			messages := read[message](t, record(t, g.request(t), dialect.FramingSSE, events...).OutputMessages)
+			if len(messages) != 1 || len(messages[0].Parts) != 1 {
+				t.Fatalf("%d messages: %.200v", len(messages), messages)
+			}
+			args := messages[0].Parts[0]["arguments"]
+			all := "[" + strings.Repeat(piece+",", c.pieces-1) + piece + "]"
+			text, isText := args.(string)
+			if _, isList := args.([]any); isList != c.value || isText == c.value {
+				t.Fatalf("the arguments are %.200v", args)
+			}
+			if !isText {
+				b, err := json.Marshal(args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text = string(b)
+			}
+			if c.whole != (text == all) || !strings.HasPrefix(all, strings.TrimSuffix(text, "]")) || len(text) < min(len(all), maxText/2) {
+				t.Errorf("%d bytes of the arguments show, of %d: %.200s", len(text), len(all), text)
+			}
+		})
+	}
+}
+
 // TestAnswerParts: how the events of a stream make parts, where the fixtures do
 // not show it.
 func TestAnswerParts(t *testing.T) {
@@ -398,6 +450,35 @@ func TestAnswerParts(t *testing.T) {
 				"]",
 			},
 			`[{"role":"assistant","parts":[{"type":"text","content":"abcd"}]}]`,
+		},
+		{
+			"a call in pieces, some of them none",
+			generation{dialect: v1alpha1.AIDialectGemini, path: "/v1beta/models/m:streamGenerateContent", query: "alt=sse", body: `{"contents":[{"role":"user","parts":[{"text":"Hi"}]}]}`},
+			dialect.FramingSSE,
+			[]string{
+				calling(`{"id":"a","name":"f","willContinue":true}`),
+				calling(`{"partialArgs":[],"willContinue":true}`),
+				calling(`{"partialArgs":[{"jsonPath":"$.a","stringValue":"b","willContinue":true}],"willContinue":true}`),
+				calling(`{"partialArgs":[],"willContinue":true}`),
+				calling(`{"partialArgs":[{"stringValue":"\"c","jsonPath":"$.a"},{"jsonPath":"$.d","numberValue":1}],"willContinue":true}`),
+				calling(`{}`),
+				calling(`{"name":"g","willContinue":true}`),
+				calling(`{}`),
+				calling(`{"name":"h"}`),
+			},
+			`[{"role":"assistant","parts":[{"type":"tool_call","id":"a","name":"f","arguments":[{"jsonPath":"$.a","stringValue":"b","willContinue":true},{"stringValue":"\"c","jsonPath":"$.a"},{"jsonPath":"$.d","numberValue":1}]},{"type":"tool_call","name":"g"},{"type":"tool_call","name":"h"}]}]`,
+		},
+		{
+			"a call with whole arguments that goes on, with nothing and with pieces",
+			generation{dialect: v1alpha1.AIDialectGemini, path: "/v1beta/models/m:streamGenerateContent", query: "alt=sse", body: `{"contents":[{"role":"user","parts":[{"text":"Hi"}]}]}`},
+			dialect.FramingSSE,
+			[]string{
+				calling(`{"name":"f","args":{"a":1},"willContinue":true}`),
+				calling(`{}`),
+				calling(`{"name":"g","args":{"a":2},"willContinue":true}`),
+				calling(`{"partialArgs":[{"jsonPath":"$.a","stringValue":"b"}]}`),
+			},
+			`[{"role":"assistant","parts":[{"type":"tool_call","name":"f","arguments":{"a":1}},{"type":"tool_call","name":"g","arguments":{"a":2}},{"type":"tool_call","name":"functionCall","arguments":[{"jsonPath":"$.a","stringValue":"b"}]}]}]`,
 		},
 		{
 			"events that say nothing",
@@ -716,6 +797,9 @@ func TestReadCost(t *testing.T) {
 		{"log probabilities", openai, `{"choices":[{"message":{"content":"a"},"logprobs":{"content":[`, `{"token":"a b","bytes":[1,2],"top_logprobs":[{"token":"c d"}]}`, `]}}]}`},
 		{"short texts of Gemini", gemini, `{"candidates":[{"content":{"parts":[`, `{"text":"a"}`, `]}}]}`},
 		{"citations of Gemini", gemini, `{"candidates":[{"citationMetadata":{"citationSources":[`, `{"uri":"a b"}`, `]}}]}`},
+		{"pieces of arguments", gemini, `{"candidates":[{"content":{"parts":[{"functionCall":{"partialArgs":[`, `{"jsonPath":"$.a","stringValue":"b"}`, `]}}]}}]}`},
+		{"pieces of arguments that have no place", gemini, `{"candidates":[{"content":{"parts":[{"functionCall":{"partialArgs":[`, `{"stringValue":""}`, `]}}]}}]}`},
+		{"calls in pieces", gemini, `{"candidates":[{"content":{"parts":[`, `{"functionCall":{"partialArgs":[{"stringValue":""}],"willContinue":true}}`, `]}}]}`},
 		{"short texts of Messages", messages, `{"content":[`, `{"type":"text","text":"a"}`, `]}`},
 		{"numbers in arguments", messages, `{"content":[{"type":"tool_use","id":"a","name":"b","input":[`, `1`, `]}]}`},
 		{"short texts of Converse", converse, `{"output":{"message":{"content":[`, `{"text":"a"}`, `]}}}`},

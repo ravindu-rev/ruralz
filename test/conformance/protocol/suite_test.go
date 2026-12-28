@@ -41,6 +41,12 @@
 // last one. Streams run on every pairing as above, the ends the Node gives
 // them on every client protocol.
 //
+// Guardrails: docs/architecture/06-ai-llm-gateway.md "Guardrail hooks" and
+// "Uninspected input", with internal/testkit/mockai as an account of every
+// dialect and as the two that moderate. A case about what a client reads runs in
+// every API that one may use, native or façade, on a whole answer, on a stream
+// and on a stream that the Node holds.
+//
 // gRPC calls: docs/architecture/07-multi-protocol.md "gRPC" and the gRPC column of
 // "Termination per protocol", in gRPC, both forms of gRPC-Web and Connect, which the
 // suite writes and reads itself, on every client protocol that carries them, and with

@@ -71,7 +71,7 @@ func BenchmarkScan(b *testing.B) {
 			b.Run(fmt.Sprintf("%s/detectors=%d", action, n), func(b *testing.B) {
 				b.SetBytes(int64(len(text)))
 				for b.Loop() {
-					if _, _, err := s.Scan().Text(b.Context(), text); err != nil {
+					if err := s.Scan().Text(b.Context(), text); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -80,11 +80,11 @@ func BenchmarkScan(b *testing.B) {
 	}
 }
 
-// BenchmarkStream writes a piece of prose as long as a token to a stream.
+// BenchmarkStream gives a stream a piece of prose as long as a token.
 func BenchmarkStream(b *testing.B) {
 	text := []byte(prose(1 << 16))
 	for _, n := range []int{1, 10, 100} {
-		s := compiled(b, redact, typical(n)...).Stream()
+		s := compiled(b, redact, typical(n)...).reader()
 		b.Run(fmt.Sprintf("detectors=%d", n), func(b *testing.B) {
 			const piece = 4
 			b.SetBytes(piece)
@@ -92,7 +92,7 @@ func BenchmarkStream(b *testing.B) {
 			out, at := make([]byte, 0, 1<<10), 0
 			for b.Loop() {
 				var err error
-				if out, err = s.Write(b.Context(), out[:0], text[at:at+piece]); err != nil {
+				if out, err = s.write(b.Context(), out[:0], text[at:at+piece]); err != nil {
 					b.Fatal(err)
 				}
 				at = (at + piece) % len(text)
