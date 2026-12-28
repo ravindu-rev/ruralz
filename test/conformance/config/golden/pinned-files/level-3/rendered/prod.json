@@ -1,0 +1,120 @@
+[
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Gateway",
+    "metadata": {
+      "name": "edge"
+    },
+    "spec": {
+      "listeners": [
+        {
+          "name": "http",
+          "protocol": "http",
+          "port": 8080
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "orders"
+    },
+    "spec": {
+      "protocol": "grpc",
+      "endpoints": [
+        {
+          "address": "orders.shop.svc:9090"
+        }
+      ],
+      "grpc": {
+        "descriptors": {
+          "file": "raw/orders.binpb",
+          "digest": "sha256:2f39e8c3f2714435e73485719dee5cd2c3ed9c03572c65cee5c3f5342a92f83a"
+        }
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "products"
+    },
+    "spec": {
+      "protocol": "graphql",
+      "endpoints": [
+        {
+          "address": "products.shop.svc:4001"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "reviews"
+    },
+    "spec": {
+      "protocol": "graphql",
+      "endpoints": [
+        {
+          "address": "reviews.shop.svc:4002"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "graph-limits"
+    },
+    "spec": {
+      "type": "validation.graphql",
+      "config": {
+        "trustedDocuments": {
+          "file": "raw/trusted-prod.json",
+          "digest": "sha256:a54505150a2d3841e2d03491b90a0ab093a9c48c0a2c8deea7a1c35d89940535"
+        }
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "shop-graph"
+    },
+    "spec": {
+      "match": {
+        "path": {
+          "exact": "/graphql"
+        }
+      },
+      "graphql": {
+        "supergraph": {
+          "file": "raw/shop.graphql",
+          "digest": "sha256:de7cfee2c764eb79326fa7453cf20183351b241d7f1d3a9b0a8e729260af0f4f"
+        },
+        "subgraphs": [
+          {
+            "name": "products",
+            "upstream": "products"
+          },
+          {
+            "name": "reviews",
+            "upstream": "reviews"
+          }
+        ]
+      },
+      "policies": [
+        {
+          "name": "graph-limits"
+        }
+      ]
+    }
+  }
+]

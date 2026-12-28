@@ -1,0 +1,210 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  trustedProxies:
+    - "10.0.0.0/8"
+  admin:
+    port: 9901
+  policies:
+    - name: caller-key
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: advisor-large
+spec:
+  protocol: ai
+  ai:
+    surface: openai
+    models:
+      - name: advisor-large
+  policies:
+    - name: advisor-prompt
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: advisor-small
+spec:
+  protocol: ai
+  ai:
+    surface: openai
+    models:
+      - name: advisor-small
+  policies:
+    - name: advisor-prompt
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: advice-question
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      required:
+        - question
+      additionalProperties: false
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 2000
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: advisor-prompt
+spec:
+  type: transform.request
+  config:
+    body: "{\n  \"model\": upstream.name,\n  \"messages\": [\n    {\"role\": \"system\", \"content\": \"You advise the customers of an outdoor shop. Answer in at most three sentences.\"},\n    {\"role\": \"user\", \"content\": request.body.question}\n  ]\n}"
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: caller-key
+spec:
+  type: auth.api-key
+  config:
+    header: x-api-key
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: model-spend
+spec:
+  type: ai.token-budget
+  config:
+    consumerQuota: model-spend
+---
+apiVersion: ruralz/v1alpha1
+kind: Consumer
+metadata:
+  name: catalog-team
+spec:
+  credentials:
+    apiKeys:
+      - name: primary
+        hash: "sha256:afe06ee20db446f959d8bf6aae00618fa23f9b5500aa7134b8785d570b23b0fd"
+  quotas:
+    - name: model-spend
+      unit: currency
+      currency: USD
+      amount: "20.00"
+      window: "24h"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: anthropic
+spec:
+  dialect: anthropic
+  baseUrl: "https://api.anthropic.com"
+  credentials:
+    apiKey:
+      secretRef:
+        provider: env
+        name: RURALZ_SECRET_ANTHROPIC_KEY
+  tokenEstimate:
+    ratio: "1.15"
+  pricing:
+    currency: USD
+    version: "2026-09-01"
+    models:
+      - model: claude-sonnet-4-5
+        inputPerMillionTokens: "3.00"
+        outputPerMillionTokens: "15.00"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: openai
+spec:
+  dialect: openai
+  baseUrl: "https://api.openai.com"
+  credentials:
+    apiKey:
+      secretRef:
+        provider: env
+        name: RURALZ_SECRET_OPENAI_KEY
+  pricing:
+    currency: USD
+    version: "2026-09-01"
+    models:
+      - model: gpt-4.1-mini
+        inputPerMillionTokens: "0.40"
+        outputPerMillionTokens: "1.60"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: advisor-large
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: anthropic
+      model: claude-sonnet-4-5
+  limits:
+    maxOutputTokens: 400
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: advisor-small
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: openai
+      model: gpt-4.1-mini
+  limits:
+    maxOutputTokens: 400
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: compare-advice
+spec:
+  match:
+    hosts:
+      - api.shop.example
+    path:
+      exact: /v1/advice/compare
+    methods:
+      - POST
+  policies:
+    - name: advice-question
+    - name: model-spend
+  composition:
+    mode: aggregate
+    steps:
+      - name: small
+        upstream: advisor-small
+        path: "/v1/chat/completions?"
+        target: choices.0.message
+        select:
+          - content
+        rename:
+          content: answer
+        group: small
+        optional: true
+      - name: large
+        upstream: advisor-large
+        path: "/v1/chat/completions?"
+        target: choices.0.message
+        select:
+          - content
+        rename:
+          content: answer
+        group: large
+        optional: true
+  timeout: "60s"

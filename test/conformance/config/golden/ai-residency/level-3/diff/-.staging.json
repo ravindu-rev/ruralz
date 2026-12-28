@@ -1,0 +1,83 @@
+{
+  "format": "ruralz.diff.v1",
+  "from": {
+    "revision": "rev-142236ef7501",
+    "digest": "sha256:142236ef7501abab825d45724db7008569ff6e4390af1df5f2e8c4d42ef3dd1b"
+  },
+  "to": {
+    "revision": "rev-95a5dae0c218",
+    "bundle": "./ai-residency",
+    "digest": "sha256:95a5dae0c2180e02d67cc624c70e647a3dee34a6b447c7e07110a12b5e012e32"
+  },
+  "environment": "staging",
+  "resources": [
+    {
+      "kind": "Gateway",
+      "name": "edge",
+      "change": "modified",
+      "source": "ruralz.yaml",
+      "impact": [
+        "metadata"
+      ],
+      "ops": [
+        {
+          "op": "replace",
+          "path": [
+            "spec",
+            "telemetry",
+            "otlp",
+            "endpoint"
+          ],
+          "from": "https://otel-collector.observability:4317",
+          "to": "http://otel-collector.observability:4317"
+        }
+      ]
+    },
+    {
+      "kind": "AIModel",
+      "name": "support-chat",
+      "change": "modified",
+      "source": "chat.yaml",
+      "impact": [
+        "ai",
+        "security"
+      ],
+      "ops": [
+        {
+          "op": "replace",
+          "path": [
+            "spec",
+            "candidates",
+            {
+              "name": "eu-primary"
+            },
+            "when"
+          ],
+          "from": "consumer != null && \"eu\" in consumer.tags",
+          "to": "(consumer != null && \"eu\" in consumer.tags) || request.headers[\"x-residency\"] == \"eu\""
+        },
+        {
+          "op": "add",
+          "path": [
+            "spec",
+            "captureContent"
+          ],
+          "to": true
+        }
+      ]
+    }
+  ],
+  "effective": [],
+  "summary": {
+    "changed": 2,
+    "added": 0,
+    "removed": 0,
+    "modified": 2,
+    "routeChainsChanged": 0,
+    "impact": [
+      "ai",
+      "metadata",
+      "security"
+    ]
+  }
+}

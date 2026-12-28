@@ -1,0 +1,72 @@
+[
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "caller-key",
+    "type": "auth.api-key",
+    "filterClass": "auth",
+    "slot": "auth",
+    "from": "Gateway",
+    "reason": "slot auth, inherited"
+  },
+  {
+    "phase": "onRequestBody",
+    "leg": "client",
+    "policy": "model-spend",
+    "type": "ai.token-budget",
+    "filterClass": "admission",
+    "slot": "model-spend",
+    "from": "Route",
+    "reason": "own slot"
+  },
+  {
+    "phase": "onRequestBody",
+    "leg": "client",
+    "policy": "advice-question",
+    "type": "validation.json-schema",
+    "filterClass": "validation",
+    "slot": "validation",
+    "from": "Route",
+    "reason": "slot validation"
+  },
+  {
+    "phase": "onUpstreamRequest",
+    "leg": "advisor-small",
+    "policy": "advisor-prompt",
+    "type": "transform.request",
+    "filterClass": "transform",
+    "slot": "advisor-prompt",
+    "from": "Upstream advisor-small",
+    "reason": "leg advisor-small only"
+  },
+  {
+    "phase": "onUpstreamRequest",
+    "leg": "advisor-large",
+    "policy": "advisor-prompt",
+    "type": "transform.request",
+    "filterClass": "transform",
+    "slot": "advisor-prompt",
+    "from": "Upstream advisor-large",
+    "reason": "leg advisor-large only"
+  },
+  {
+    "phase": "onLog",
+    "leg": "client",
+    "policy": "model-spend",
+    "type": "ai.token-budget",
+    "filterClass": "admission",
+    "slot": "model-spend",
+    "from": "Route",
+    "reason": "own slot"
+  },
+  {
+    "phase": "onChunk",
+    "leg": "client",
+    "policy": "model-spend",
+    "type": "ai.token-budget",
+    "filterClass": "admission",
+    "slot": "model-spend",
+    "from": "Route",
+    "reason": "own slot"
+  }
+]

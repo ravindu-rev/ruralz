@@ -1,0 +1,6 @@
+PHASE             LEG     POLICY          FROM   REASON
+onRequestHeaders  client  shop-pages      Route  slot cors
+onRequestHeaders  client  shop-cache      Route  slot cache
+onRequestBody     client  page-documents  Route  slot graphql
+onResponse        client  shop-cache      Route  slot cache
+onResponse        client  shop-pages      Route  slot cors

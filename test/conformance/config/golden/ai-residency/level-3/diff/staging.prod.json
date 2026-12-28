@@ -1,0 +1,144 @@
+{
+  "format": "ruralz.diff.v1",
+  "from": {
+    "revision": "rev-95a5dae0c218",
+    "digest": "sha256:95a5dae0c2180e02d67cc624c70e647a3dee34a6b447c7e07110a12b5e012e32",
+    "environment": "staging"
+  },
+  "to": {
+    "revision": "rev-bffbc1427d7a",
+    "bundle": "./ai-residency",
+    "digest": "sha256:bffbc1427d7a2e04866c9d5a118f2dce5d16e1d6dd7a70b0601d6563464d231e",
+    "environment": "prod"
+  },
+  "resources": [
+    {
+      "kind": "Gateway",
+      "name": "edge",
+      "change": "modified",
+      "source": "ruralz.yaml",
+      "impact": [
+        "metadata"
+      ],
+      "ops": [
+        {
+          "op": "replace",
+          "path": [
+            "spec",
+            "telemetry",
+            "otlp",
+            "endpoint"
+          ],
+          "from": "http://otel-collector.observability:4317",
+          "to": "https://otel-collector.observability:4317"
+        }
+      ]
+    },
+    {
+      "kind": "Route",
+      "name": "support-chat",
+      "change": "modified",
+      "source": "chat.yaml",
+      "impact": [
+        "ai",
+        "traffic"
+      ],
+      "ops": [
+        {
+          "op": "add",
+          "path": [
+            "spec",
+            "policies"
+          ],
+          "to": [
+            {
+              "name": "answers"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "AIModel",
+      "name": "support-chat",
+      "change": "modified",
+      "source": "chat.yaml",
+      "impact": [
+        "ai",
+        "security"
+      ],
+      "ops": [
+        {
+          "op": "replace",
+          "path": [
+            "spec",
+            "candidates",
+            {
+              "name": "eu-primary"
+            },
+            "when"
+          ],
+          "from": "(consumer != null && \"eu\" in consumer.tags) || request.headers[\"x-residency\"] == \"eu\"",
+          "to": "consumer != null && \"eu\" in consumer.tags"
+        },
+        {
+          "op": "remove",
+          "path": [
+            "spec",
+            "captureContent"
+          ],
+          "from": true
+        }
+      ]
+    },
+    {
+      "kind": "AIModel",
+      "name": "support-chat-eu",
+      "change": "modified",
+      "source": "chat-eu.yaml",
+      "impact": [
+        "ai",
+        "security"
+      ],
+      "ops": [
+        {
+          "op": "add",
+          "path": [
+            "spec",
+            "captureContent"
+          ],
+          "to": true
+        }
+      ]
+    }
+  ],
+  "effective": [
+    {
+      "route": "support-chat",
+      "phase": "onRequestBody",
+      "op": "add",
+      "policy": "answers",
+      "filterClass": "cache"
+    },
+    {
+      "route": "support-chat",
+      "phase": "onResponse",
+      "op": "add",
+      "policy": "answers",
+      "filterClass": "cache"
+    }
+  ],
+  "summary": {
+    "changed": 4,
+    "added": 0,
+    "removed": 0,
+    "modified": 4,
+    "routeChainsChanged": 1,
+    "impact": [
+      "ai",
+      "metadata",
+      "security",
+      "traffic"
+    ]
+  }
+}

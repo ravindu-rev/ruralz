@@ -18,6 +18,19 @@ type AuthJWTConfig struct {
 	// +ruralz:minItems=1
 	// +ruralz:list=map,key=issuer
 	Issuers []JWTIssuer `json:"issuers"`
+	// Challenge is what a 401 of this Policy tells an OAuth 2.0 client that has to get a token first, in the parameters of its WWW-Authenticate field.
+	Challenge *JWTChallenge `json:"challenge,omitempty"`
+}
+
+// JWTChallenge holds the parameters that an auth.jwt Policy adds to the Bearer
+// challenge of its 401. It sets at least one.
+// +ruralz:minProperties=1
+type JWTChallenge struct {
+	// ResourceMetadata is the https URL of the document that names the authorization servers of this resource (RFC 9728), sent as resource_metadata.
+	ResourceMetadata *string `json:"resourceMetadata,omitempty"`
+	// Scopes are the scopes that a client asks a token for (RFC 6750), sent as scope.
+	// +ruralz:list=set
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 // JWTIssuer is one accepted token issuer.
@@ -364,6 +377,9 @@ type ValidationGraphQLConfig struct {
 	// +ruralz:default=10
 	// +ruralz:minimum=1
 	SessionOperationsPerSecond *int32 `json:"sessionOperationsPerSecond,omitempty"`
+	// KeepAlive is how long a GraphQL session or event stream may be silent before the Node sends its client a message without content, so that no proxy between them cuts it; 0 sends none.
+	// +ruralz:default=15s
+	KeepAlive *Duration `json:"keepAlive,omitempty"`
 }
 
 // CORSConfig is the config of a cors Policy. allowCredentials true with "*"

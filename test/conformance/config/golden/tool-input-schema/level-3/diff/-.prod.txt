@@ -1,0 +1,18 @@
+ruralz bundle diff: rev-2b364b2053e7 -> rev-544783cc2834 (environment: prod)
+
+~ Policy/order-body                             ruralz.yaml                  [security]
+    + spec.config.schema.maxProperties: 2
+    + spec.config.schema.minProperties: 1
+    + spec.config.schema.properties.note: {"type":"string"}
+    + spec.config.schema.properties.sku.maxLength: 20
+    - spec.config.schema.additionalProperties: false
+    - spec.config.schema.properties.quantity: {"minimum":1,"type":"integer"}
+~ Policy/shop-tools                             ruralz.yaml                  [ai, routing, traffic]
+    + spec.config.tools[name=put_order].inputSchema.maxProperties: 4
+    + spec.config.tools[name=put_order].inputSchema.minProperties: 3
+    + spec.config.tools[name=put_order].inputSchema.properties.note: {"type":"string"}
+    + spec.config.tools[name=put_order].inputSchema.properties.sku.maxLength: 20
+    - spec.config.tools[name=put_order].inputSchema.additionalProperties: false
+    - spec.config.tools[name=put_order].inputSchema.properties.quantity: {"minimum":1,"type":"integer"}
+
+2 resources changed: 0 added, 0 removed, 2 modified; 0 Route chains changed; impact: ai, routing, security, traffic

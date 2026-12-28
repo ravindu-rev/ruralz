@@ -1230,6 +1230,11 @@
     "AuthJWTConfig": {
       "description": "AuthJWTConfig is the config of an auth.jwt Policy.",
       "properties": {
+        "challenge": {
+          "$ref": "#/$defs/JWTChallenge",
+          "description": "Challenge is what a 401 of this Policy tells an OAuth 2.0 client that has to get a token first, in the parameters of its WWW-Authenticate field.",
+          "x-ruralz-since": 3
+        },
         "issuers": {
           "description": "Issuers are the accepted token issuers; the token's iss selects exactly one.",
           "items": {
@@ -3737,6 +3742,30 @@
       "required": [
         "issuer"
       ],
+      "type": "object"
+    },
+    "JWTChallenge": {
+      "additionalProperties": false,
+      "description": "JWTChallenge holds the parameters that an auth.jwt Policy adds to the Bearer challenge of its 401. It sets at least one.",
+      "minProperties": 1,
+      "properties": {
+        "resourceMetadata": {
+          "description": "ResourceMetadata is the https URL of the document that names the authorization servers of this resource (RFC 9728), sent as resource_metadata.",
+          "type": "string",
+          "x-ruralz-since": 3
+        },
+        "scopes": {
+          "description": "Scopes are the scopes that a client asks a token for (RFC 6750), sent as scope.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-ruralz-list": {
+            "type": "set"
+          },
+          "x-ruralz-since": 3
+        }
+      },
       "type": "object"
     },
     "JWTIssuer": {
@@ -6957,6 +6986,19 @@
           "default": "memory",
           "description": "Driver is memory or redis."
         },
+        "nodes": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "description": "Nodes is how many Nodes share this State Store and that of cache. The caches size what one Node may write by it. A Node of a Cluster learns the number from Ruralz Control and does not read it; without either, a Node counts with 1000. Driver redis only.",
+          "x-ruralz-since": 3
+        },
         "timeout": {
           "anyOf": [
             {
@@ -8050,6 +8092,17 @@
           "description": "Mode is direct or multiplex.",
           "x-ruralz-since": 2
         },
+        "subprotocols": {
+          "description": "Subprotocols are those the Node speaks for this Upstream: a client gets the first one it offers that is among them; multiplex only.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-ruralz-list": {
+            "type": "set"
+          },
+          "x-ruralz-since": 3
+        },
         "writeTimeout": {
           "anyOf": [
             {
@@ -8112,6 +8165,19 @@
             "security"
           ],
           "x-ruralz-since": 2
+        },
+        "keepAlive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "$ref": "#/$defs/Substitution"
+            }
+          ],
+          "default": "15s",
+          "description": "KeepAlive is how long a GraphQL session or event stream may be silent before the Node sends its client a message without content, so that no proxy between them cuts it; 0 sends none.",
+          "x-ruralz-since": 3
         },
         "maxAliases": {
           "anyOf": [

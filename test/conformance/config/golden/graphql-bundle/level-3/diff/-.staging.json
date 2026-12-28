@@ -1,0 +1,23 @@
+{
+  "format": "ruralz.diff.v1",
+  "from": {
+    "revision": "rev-24a2165e8b31",
+    "digest": "sha256:24a2165e8b3187348cbef010d562cc7c6b82d298a6b58251032fff58c44594f3"
+  },
+  "to": {
+    "revision": "rev-24a2165e8b31",
+    "bundle": "./graphql-bundle",
+    "digest": "sha256:24a2165e8b3187348cbef010d562cc7c6b82d298a6b58251032fff58c44594f3"
+  },
+  "environment": "staging",
+  "resources": [],
+  "effective": [],
+  "summary": {
+    "changed": 0,
+    "added": 0,
+    "removed": 0,
+    "modified": 0,
+    "routeChainsChanged": 0,
+    "impact": []
+  }
+}

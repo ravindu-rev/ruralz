@@ -460,6 +460,10 @@ spec:
                         - memory
                         - redis
                       type: string
+                    nodes:
+                      description: "Nodes is how many Nodes share this State Store and that of cache. The caches size what one Node may write by it. A Node of a Cluster learns the number from Ruralz Control and does not read it; without either, a Node counts with 1000. Driver redis only."
+                      minimum: 1
+                      type: integer
                     timeout:
                       description: "Timeout is the default of every Policy spec.stateStoreTimeout; 0 means no State Store call is attempted (RZ-STS-004). Default: \"50ms\"."
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
@@ -1277,6 +1281,12 @@ spec:
                         - direct
                         - multiplex
                       type: string
+                    subprotocols:
+                      description: "Subprotocols are those the Node speaks for this Upstream: a client gets the first one it offers that is among them; multiplex only."
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
                     writeTimeout:
                       description: "WriteTimeout bounds one blocked message write; it is not zero. Default: \"30s\"."
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"

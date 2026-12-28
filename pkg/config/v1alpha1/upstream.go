@@ -151,6 +151,10 @@ type UpstreamWebSocket struct {
 	// +ruralz:default=false
 	// +ruralz:since=2
 	Compression *bool `json:"compression,omitempty"`
+	// Subprotocols are those the Node speaks for this Upstream: a client gets the first one it offers that is among them; multiplex only.
+	// +ruralz:list=set
+	// +ruralz:since=3
+	Subprotocols []string `json:"subprotocols,omitempty"`
 }
 
 // GraphQLSubscriptions is the transport on which a graphql Upstream serves
