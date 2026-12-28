@@ -1,0 +1,25 @@
+stream false
+frame 0
+	{"id":"chatcmpl-Bb2","object":"chat.completion","created":1790000004,"model":"gpt-6-2026-09-01","choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"I cannot help with that."},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":7,"total_tokens":16}}
+		output "I cannot help with that.", end true
+end
+content true, ended true, complete true, refused false
+stop end "stop"
+usage final: {Input:9 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:7 Reasoning:0 WebSearches:0 WebFetches:0}
+
+stream true
+frame 0
+	data: {"id":"chatcmpl-Bb2","object":"chat.completion.chunk","created":1790000004,"model":"gpt-6-2026-09-01","choices":[{"index":0,"delta":{"role":"assistant","content":null,"refusal":"I cannot help with that."},"logprobs":null,"finish_reason":null}],"usage":null}
+		commits
+		output "I cannot help with that.", end true
+	data: {"id":"chatcmpl-Bb2","object":"chat.completion.chunk","created":1790000004,"model":"gpt-6-2026-09-01","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+		commits
+	data: {"id":"chatcmpl-Bb2","object":"chat.completion.chunk","created":1790000004,"model":"gpt-6-2026-09-01","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":7,"total_tokens":16}}
+		commits
+	data: [DONE]
+		commits
+end
+content true, ended true, complete true, refused false
+stop end "stop"
+usage final: {Input:9 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:7 Reasoning:0 WebSearches:0 WebFetches:0}
+

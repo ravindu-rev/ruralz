@@ -1,0 +1,29 @@
+field	"project nightjar"	"nightjar"
+{"added_later":...}	other text	other text
+{"added_later":{"items":[...]}}	other text	other text
+{...:true}	other text	-
+outputDimensionality	other text	other text
+content	refused	refused
+content{"added_later":...}	other text	other text
+content{"added_later":{"items":[...]}}	other text	other text
+content{...:true}	other text	-
+content.role	other text	other text
+content.parts	refused	refused
+content.parts[0]	refused	refused
+content.parts[0]{"added_later":...}	other text	other text
+content.parts[0]{"added_later":{"items":[...]}}	other text	other text
+content.parts[0]{...:true}	other text	-
+content.parts[0].text	text	text
+content.parts[1]	refused	refused
+content.parts[1]{"added_later":...}	other text	other text
+content.parts[1]{"added_later":{"items":[...]}}	other text	other text
+content.parts[1]{...:true}	other text	-
+content.parts[1].inline_data	refused	refused
+content.parts[1].inline_data{"added_later":...}	other text	other text
+content.parts[1].inline_data{"added_later":{"items":[...]}}	other text	other text
+content.parts[1].inline_data{...:true}	other text	-
+content.parts[1].inline_data.mime_type	other text	-
+content.parts[1].inline_data.data	inline-media	inline-media
+model	refused	refused
+task_type	other text	-
+title	text	text

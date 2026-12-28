@@ -96,4 +96,5 @@ const (
 	msgDepth        = "nesting too deep"
 	msgDuplicate    = "duplicate object member name"
 	msgTooLarge     = "decoded value over its limit"
+	msgObject       = "expected an object"
 )

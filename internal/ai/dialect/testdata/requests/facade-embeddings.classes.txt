@@ -1,0 +1,12 @@
+field	"project nightjar"	"nightjar"
+{"added_later":...}	other text	other text
+{"added_later":{"items":[...]}}	other text	other text
+{...:true}	other text	-
+model	model	model
+input	text	text
+input[0]	text	text
+input[0][0]	refused	refused
+input[0][1]	refused	refused
+input[1]	text	text
+input[1][0]	refused	refused
+encoding_format	other text	-

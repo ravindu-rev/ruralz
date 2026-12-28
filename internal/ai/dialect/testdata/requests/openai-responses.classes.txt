@@ -1,0 +1,776 @@
+field	"project nightjar"	"nightjar"
+{"added_later":...}	other text	other text
+{"added_later":{"items":[...]}}	other text	other text
+{...:true}	other text	-
+input	text	text
+input[0]	refused	refused
+input[0]{"added_later":...}	other text	other text
+input[0]{"added_later":{"items":[...]}}	other text	other text
+input[0]{...:true}	other text	-
+input[0].role	other text	other text
+input[0].content	text	text
+input[1]	refused	refused
+input[1]{"added_later":...}	other text	other text
+input[1]{"added_later":{"items":[...]}}	other text	other text
+input[1]{...:true}	other text	-
+input[1].type	by-reference	by-reference
+input[1].role	other text	other text
+input[1].status	other text	-
+input[1].content	text	text
+input[1].content[0]	refused	refused
+input[1].content[0]{"added_later":...}	other text	other text
+input[1].content[0]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[0]{...:true}	other text	-
+input[1].content[0].type	by-reference	by-reference
+input[1].content[0].text	text	text
+input[1].content[0].prompt_cache_breakpoint	other text	other text
+input[1].content[0].prompt_cache_breakpoint{"added_later":...}	other text	other text
+input[1].content[0].prompt_cache_breakpoint{"added_later":{"items":[...]}}	other text	other text
+input[1].content[0].prompt_cache_breakpoint{...:true}	other text	-
+input[1].content[0].prompt_cache_breakpoint.mode	other text	-
+input[1].content[0].prompt_cache_breakpoint.ttl	other text	-
+input[1].content[1]	refused	refused
+input[1].content[1]{"added_later":...}	other text	other text
+input[1].content[1]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[1]{...:true}	other text	-
+input[1].content[1].type	by-reference	by-reference
+input[1].content[1].detail	other text	-
+input[1].content[1].image_url	by-reference	by-reference
+input[1].content[2]	refused	refused
+input[1].content[2]{"added_later":...}	other text	other text
+input[1].content[2]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[2]{...:true}	other text	-
+input[1].content[2].type	by-reference	by-reference
+input[1].content[2].detail	other text	-
+input[1].content[2].image_url	by-reference	by-reference
+input[1].content[3]	refused	refused
+input[1].content[3]{"added_later":...}	other text	other text
+input[1].content[3]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[3]{...:true}	other text	-
+input[1].content[3].type	by-reference	by-reference
+input[1].content[3].detail	other text	-
+input[1].content[3].file_id	by-reference, stored ID	by-reference, stored ID
+input[1].content[4]	refused	refused
+input[1].content[4]{"added_later":...}	other text	other text
+input[1].content[4]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[4]{...:true}	other text	-
+input[1].content[4].type	by-reference	by-reference
+input[1].content[4].filename	other text	other text
+input[1].content[4].file_data	inline-media	inline-media
+input[1].content[5]	refused	refused
+input[1].content[5]{"added_later":...}	other text	other text
+input[1].content[5]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[5]{...:true}	other text	-
+input[1].content[5].type	by-reference	by-reference
+input[1].content[5].detail	other text	-
+input[1].content[5].file_url	by-reference	by-reference
+input[1].content[6]	refused	refused
+input[1].content[6]{"added_later":...}	other text	other text
+input[1].content[6]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[6]{...:true}	other text	-
+input[1].content[6].type	by-reference	by-reference
+input[1].content[6].file_id	by-reference, stored ID	by-reference, stored ID
+input[1].content[7]	refused	refused
+input[1].content[7]{"added_later":...}	other text	other text
+input[1].content[7]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[7]{...:true}	other text	-
+input[1].content[7].type	by-reference	by-reference
+input[1].content[7].input_audio	other text	other text
+input[1].content[7].input_audio{"added_later":...}	other text	other text
+input[1].content[7].input_audio{"added_later":{"items":[...]}}	other text	other text
+input[1].content[7].input_audio{...:true}	other text	-
+input[1].content[7].input_audio.data	inline-media	inline-media
+input[1].content[7].input_audio.format	other text	-
+input[1].content[8]	refused	refused
+input[1].content[8]{"added_later":...}	other text	other text
+input[1].content[8]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[8]{...:true}	other text	-
+input[1].content[8].type	by-reference	by-reference
+input[1].content[8].audio_url	by-reference	by-reference
+input[1].content[9]	refused	refused
+input[1].content[9]{"added_later":...}	other text	other text
+input[1].content[9]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[9]{...:true}	other text	-
+input[1].content[9].type	by-reference	by-reference
+input[1].content[9].file_id	by-reference, stored ID	by-reference, stored ID
+input[1].content[10]	refused	refused
+input[1].content[10]{"added_later":...}	by-reference	by-reference
+input[1].content[10]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[1].content[10]{...:true}	by-reference	by-reference
+input[1].content[10].type	by-reference	by-reference
+input[1].content[10].video_id	by-reference	by-reference
+input[2]	refused	refused
+input[2]{"added_later":...}	other text	other text
+input[2]{"added_later":{"items":[...]}}	other text	other text
+input[2]{...:true}	other text	-
+input[2].type	by-reference	by-reference
+input[2].id	other text, stored ID	stored ID
+input[2].role	other text	other text
+input[2].status	other text	-
+input[2].phase	other text	-
+input[2].content	text	text
+input[2].content[0]	refused	refused
+input[2].content[0]{"added_later":...}	other text	other text
+input[2].content[0]{"added_later":{"items":[...]}}	other text	other text
+input[2].content[0]{...:true}	other text	-
+input[2].content[0].type	by-reference	by-reference
+input[2].content[0].text	text	text
+input[2].content[0].annotations	refused	refused
+input[2].content[0].annotations[0]	refused	refused
+input[2].content[0].annotations[0]{"added_later":...}	other text	other text
+input[2].content[0].annotations[0]{"added_later":{"items":[...]}}	other text	other text
+input[2].content[0].annotations[0]{...:true}	other text	-
+input[2].content[0].annotations[0].type	other text	-
+input[2].content[0].annotations[0].url	other text	other text
+input[2].content[0].annotations[0].title	other text	other text
+input[2].content[0].annotations[0].start_index	other text	-
+input[2].content[0].annotations[0].end_index	other text	-
+input[2].content[0].annotations[1]	refused	refused
+input[2].content[0].annotations[1]{"added_later":...}	other text	other text
+input[2].content[0].annotations[1]{"added_later":{"items":[...]}}	other text	other text
+input[2].content[0].annotations[1]{...:true}	other text	-
+input[2].content[0].annotations[1].type	other text	-
+input[2].content[0].annotations[1].file_id	by-reference, stored ID	by-reference, stored ID
+input[2].content[0].annotations[1].filename	other text	other text
+input[2].content[0].annotations[1].index	other text	-
+input[2].content[0].annotations[2]	refused	refused
+input[2].content[0].annotations[2]{"added_later":...}	other text	other text
+input[2].content[0].annotations[2]{"added_later":{"items":[...]}}	other text	other text
+input[2].content[0].annotations[2]{...:true}	other text	-
+input[2].content[0].annotations[2].type	other text	-
+input[2].content[0].annotations[2].container_id	by-reference, stored ID	by-reference, stored ID
+input[2].content[0].annotations[2].file_id	by-reference, stored ID	by-reference, stored ID
+input[2].content[0].annotations[2].filename	other text	other text
+input[2].content[0].annotations[2].start_index	other text	-
+input[2].content[0].annotations[2].end_index	other text	-
+input[2].content[0].logprobs	other text	other text
+input[2].content[0].logprobs[0]	other text	other text
+input[2].content[0].logprobs[0]{"added_later":...}	other text	other text
+input[2].content[0].logprobs[0]{"added_later":{"items":[...]}}	other text	other text
+input[2].content[0].logprobs[0]{...:true}	other text	other text
+input[2].content[0].logprobs[0].token	other text	other text
+input[2].content[0].logprobs[0].bytes	other text	-
+input[2].content[0].logprobs[0].bytes[0]	other text	-
+input[2].content[0].logprobs[0].bytes[1]	other text	-
+input[2].content[0].logprobs[0].logprob	other text	-
+input[2].content[0].logprobs[0].top_logprobs	other text	other text
+input[2].content[0].logprobs[0].top_logprobs[0]	other text	other text
+input[2].content[0].logprobs[0].top_logprobs[0]{"added_later":...}	other text	other text
+input[2].content[0].logprobs[0].top_logprobs[0]{"added_later":{"items":[...]}}	other text	other text
+input[2].content[0].logprobs[0].top_logprobs[0]{...:true}	other text	other text
+input[2].content[0].logprobs[0].top_logprobs[0].token	other text	other text
+input[2].content[0].logprobs[0].top_logprobs[0].bytes	other text	-
+input[2].content[0].logprobs[0].top_logprobs[0].bytes[0]	other text	-
+input[2].content[0].logprobs[0].top_logprobs[0].logprob	other text	-
+input[2].content[1]	refused	refused
+input[2].content[1]{"added_later":...}	other text	other text
+input[2].content[1]{"added_later":{"items":[...]}}	other text	other text
+input[2].content[1]{...:true}	other text	-
+input[2].content[1].type	by-reference	by-reference
+input[2].content[1].refusal	refusal	refusal
+input[3]	refused	refused
+input[3]{"added_later":...}	other text	other text
+input[3]{"added_later":{"items":[...]}}	other text	other text
+input[3]{...:true}	other text	-
+input[3].type	by-reference	by-reference
+input[3].id	other text, stored ID	stored ID
+input[3].call_id	tool call	tool call
+input[3].name	tool call	tool call
+input[3].namespace	other text	other text
+input[3].arguments	tool call	tool call
+input[3].status	other text	-
+input[3].caller	other text	other text
+input[3].caller{"added_later":...}	other text	other text
+input[3].caller{"added_later":{"items":[...]}}	other text	other text
+input[3].caller{...:true}	other text	-
+input[3].caller.type	other text	-
+input[3].caller.caller_id	other text	other text
+input[3].async	other text	other text
+input[4]	refused	refused
+input[4]{"added_later":...}	other text	other text
+input[4]{"added_later":{"items":[...]}}	other text	other text
+input[4]{...:true}	other text	-
+input[4].type	by-reference	by-reference
+input[4].id	other text, stored ID	stored ID
+input[4].call_id	tool result	tool result
+input[4].name	tool result	tool result
+input[4].namespace	other text	other text
+input[4].output	tool result	tool result
+input[4].status	other text	-
+input[4].caller	other text	other text
+input[4].caller{"added_later":...}	other text	other text
+input[4].caller{"added_later":{"items":[...]}}	other text	other text
+input[4].caller{...:true}	other text	-
+input[4].caller.type	other text	-
+input[5]	refused	refused
+input[5]{"added_later":...}	other text	other text
+input[5]{"added_later":{"items":[...]}}	other text	other text
+input[5]{...:true}	other text	-
+input[5].type	by-reference	by-reference
+input[5].call_id	tool result	tool result
+input[5].output	tool result	tool result
+input[5].output[0]	refused	refused
+input[5].output[0]{"added_later":...}	other text	other text
+input[5].output[0]{"added_later":{"items":[...]}}	other text	other text
+input[5].output[0]{...:true}	other text	-
+input[5].output[0].type	by-reference	by-reference
+input[5].output[0].text	tool result	tool result
+input[5].output[1]	refused	refused
+input[5].output[1]{"added_later":...}	other text	other text
+input[5].output[1]{"added_later":{"items":[...]}}	other text	other text
+input[5].output[1]{...:true}	other text	-
+input[5].output[1].type	by-reference	by-reference
+input[5].output[1].file_id	by-reference, stored ID	by-reference, stored ID
+input[6]	refused	refused
+input[6]{"added_later":...}	other text	other text
+input[6]{"added_later":{"items":[...]}}	other text	other text
+input[6]{...:true}	other text	-
+input[6].type	by-reference	by-reference
+input[6].id	other text, stored ID	stored ID
+input[6].call_id	tool call	tool call
+input[6].name	tool call	tool call
+input[6].namespace	other text	other text
+input[6].input	tool call	tool call
+input[6].caller	other text	other text
+input[6].caller{"added_later":...}	other text	other text
+input[6].caller{"added_later":{"items":[...]}}	other text	other text
+input[6].caller{...:true}	other text	-
+input[6].caller.type	other text	-
+input[7]	refused	refused
+input[7]{"added_later":...}	other text	other text
+input[7]{"added_later":{"items":[...]}}	other text	other text
+input[7]{...:true}	other text	-
+input[7].type	by-reference	by-reference
+input[7].id	other text, stored ID	stored ID
+input[7].call_id	tool result	tool result
+input[7].output	tool result	tool result
+input[8]	refused	refused
+input[8]{"added_later":...}	other text, by-reference	other text, by-reference
+input[8]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[8]{...:true}	other text, by-reference	by-reference
+input[8].type	by-reference	by-reference
+input[8].id	other text, by-reference, stored ID	by-reference, stored ID
+input[8].summary	text, by-reference	text, by-reference
+input[8].summary[0]	refused	refused
+input[8].summary[0]{"added_later":...}	other text, by-reference	other text, by-reference
+input[8].summary[0]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[8].summary[0]{...:true}	other text, by-reference	by-reference
+input[8].summary[0].type	other text, by-reference	by-reference
+input[8].summary[0].text	reasoning, by-reference	reasoning, by-reference
+input[8].content	text, by-reference	text, by-reference
+input[8].content[0]	refused	refused
+input[8].content[0]{"added_later":...}	other text, by-reference	other text, by-reference
+input[8].content[0]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[8].content[0]{...:true}	other text, by-reference	by-reference
+input[8].content[0].type	other text, by-reference	by-reference
+input[8].content[0].text	reasoning, by-reference	reasoning, by-reference
+input[8].encrypted_content	other text, by-reference	by-reference
+input[8].status	other text, by-reference	by-reference
+input[9]	refused	refused
+input[9]{"added_later":...}	by-reference	by-reference
+input[9]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[9]{...:true}	by-reference	by-reference
+input[9].type	by-reference	by-reference
+input[9].id	by-reference, stored ID	by-reference, stored ID
+input[10]	refused	refused
+input[10]{"added_later":...}	by-reference	by-reference
+input[10]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[10]{...:true}	by-reference	by-reference
+input[10].id	by-reference, stored ID	by-reference, stored ID
+input[11]	refused	refused
+input[11]{"added_later":...}	by-reference	by-reference
+input[11]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[11]{...:true}	by-reference	by-reference
+input[11].type	by-reference	by-reference
+input[11].id	by-reference, stored ID	by-reference, stored ID
+input[11].status	by-reference	by-reference
+input[11].action	by-reference	by-reference
+input[11].action{"added_later":...}	by-reference	by-reference
+input[11].action{"added_later":{"items":[...]}}	by-reference	by-reference
+input[11].action{...:true}	by-reference	by-reference
+input[11].action.type	by-reference	by-reference
+input[11].action.query	by-reference	by-reference
+input[12]	refused	refused
+input[12]{"added_later":...}	by-reference	by-reference
+input[12]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[12]{...:true}	by-reference	by-reference
+input[12].type	by-reference	by-reference
+input[12].id	by-reference, stored ID	by-reference, stored ID
+input[12].queries	by-reference	by-reference
+input[12].queries[0]	by-reference	by-reference
+input[12].status	by-reference	by-reference
+input[12].results	by-reference	by-reference
+input[12].results[0]	by-reference	by-reference
+input[12].results[0]{"added_later":...}	by-reference	by-reference
+input[12].results[0]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[12].results[0]{...:true}	by-reference	by-reference
+input[12].results[0].file_id	by-reference, stored ID	by-reference, stored ID
+input[12].results[0].filename	by-reference	by-reference
+input[12].results[0].text	by-reference	by-reference
+input[12].results[0].score	by-reference	by-reference
+input[12].results[0].attributes	by-reference	by-reference
+input[12].results[0].attributes{"added_later":...}	by-reference	by-reference
+input[12].results[0].attributes{"added_later":{"items":[...]}}	by-reference	by-reference
+input[12].results[0].attributes{...:true}	by-reference	by-reference
+input[12].results[0].attributes.k	by-reference	by-reference
+input[13]	refused	refused
+input[13]{"added_later":...}	by-reference	by-reference
+input[13]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[13]{...:true}	by-reference	by-reference
+input[13].type	by-reference	by-reference
+input[13].id	by-reference, stored ID	by-reference, stored ID
+input[13].code	by-reference	by-reference
+input[13].container_id	by-reference, stored ID	by-reference, stored ID
+input[13].status	by-reference	by-reference
+input[13].outputs	by-reference	by-reference
+input[13].outputs[0]	by-reference	by-reference
+input[13].outputs[0]{"added_later":...}	by-reference	by-reference
+input[13].outputs[0]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[13].outputs[0]{...:true}	by-reference	by-reference
+input[13].outputs[0].type	by-reference	by-reference
+input[13].outputs[0].logs	by-reference	by-reference
+input[14]	refused	refused
+input[14]{"added_later":...}	by-reference	by-reference
+input[14]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[14]{...:true}	by-reference	by-reference
+input[14].type	by-reference	by-reference
+input[14].call_id	by-reference	by-reference
+input[14].output	by-reference	by-reference
+input[14].output{"added_later":...}	by-reference	by-reference
+input[14].output{"added_later":{"items":[...]}}	by-reference	by-reference
+input[14].output{...:true}	by-reference	by-reference
+input[14].output.type	by-reference	by-reference
+input[14].output.file_id	by-reference, stored ID	by-reference, stored ID
+input[15]	refused	refused
+input[15]{"added_later":...}	by-reference	by-reference
+input[15]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[15]{...:true}	by-reference	by-reference
+input[15].type	by-reference	by-reference
+input[15].id	by-reference, stored ID	by-reference, stored ID
+input[15].arguments	by-reference	by-reference
+input[15].name	by-reference	by-reference
+input[15].server_label	by-reference	by-reference
+input[16]	refused	refused
+input[16]{"added_later":...}	by-reference	by-reference
+input[16]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[16]{...:true}	by-reference	by-reference
+input[16].type	by-reference	by-reference
+input[16].approval_request_id	by-reference, stored ID	by-reference, stored ID
+input[16].approve	by-reference	by-reference
+input[16].reason	by-reference	by-reference
+input[17]	refused	refused
+input[17]{"added_later":...}	by-reference	by-reference
+input[17]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[17]{...:true}	by-reference	by-reference
+input[17].type	by-reference	by-reference
+input[17].id	by-reference, stored ID	by-reference, stored ID
+input[17].server_label	by-reference	by-reference
+input[17].tools	by-reference	by-reference
+input[17].tools[0]	by-reference	by-reference
+input[17].tools[0]{"added_later":...}	by-reference	by-reference
+input[17].tools[0]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[17].tools[0]{...:true}	by-reference	by-reference
+input[17].tools[0].name	by-reference	by-reference
+input[17].tools[0].description	by-reference	by-reference
+input[17].tools[0].input_schema	by-reference	by-reference
+input[17].tools[0].input_schema{"added_later":...}	by-reference	by-reference
+input[17].tools[0].input_schema{"added_later":{"items":[...]}}	by-reference	by-reference
+input[17].tools[0].input_schema{...:true}	by-reference	by-reference
+input[18]	refused	refused
+input[18]{"added_later":...}	by-reference	by-reference
+input[18]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[18]{...:true}	by-reference	by-reference
+input[18].type	by-reference	by-reference
+input[18].id	by-reference, stored ID	by-reference, stored ID
+input[18].role	by-reference	by-reference
+input[18].tools	refused	refused
+input[18].tools[0]	refused	refused
+input[18].tools[0]{"added_later":...}	tool definition, by-reference	tool definition, by-reference
+input[18].tools[0]{"added_later":{"items":[...]}}	tool definition, by-reference	tool definition, by-reference
+input[18].tools[0]{...:true}	tool definition, by-reference	tool definition, by-reference
+input[18].tools[0].type	by-reference, server-tools	by-reference, server-tools
+input[18].tools[0].name	tool definition, by-reference	tool definition, by-reference
+input[18].tools[0].description	tool definition, by-reference	tool definition, by-reference
+input[18].tools[0].parameters	tool definition, by-reference	tool definition, by-reference
+input[18].tools[0].parameters{"added_later":...}	tool definition, by-reference	tool definition, by-reference
+input[18].tools[0].parameters{"added_later":{"items":[...]}}	tool definition, by-reference	tool definition, by-reference
+input[18].tools[0].parameters{...:true}	tool definition, by-reference	tool definition, by-reference
+input[18].tools[0].parameters.type	tool definition, by-reference	tool definition, by-reference
+input[18].tools[1]	refused	refused
+input[18].tools[1]{"added_later":...}	by-reference, server-tools	by-reference, server-tools
+input[18].tools[1]{"added_later":{"items":[...]}}	by-reference, server-tools	by-reference, server-tools
+input[18].tools[1]{...:true}	by-reference, server-tools	by-reference, server-tools
+input[18].tools[1].type	by-reference, server-tools	by-reference, server-tools
+input[18].tools[1].vector_store_ids	by-reference, server-tools, stored ID	by-reference, server-tools, stored ID
+input[18].tools[1].vector_store_ids[0]	by-reference, server-tools, stored ID	by-reference, server-tools, stored ID
+input[19]	refused	refused
+input[19]{"added_later":...}	by-reference	by-reference
+input[19]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[19]{...:true}	by-reference	by-reference
+input[19].type	by-reference	by-reference
+input[19].id	by-reference, stored ID	by-reference, stored ID
+input[19].reasoning	by-reference	by-reference
+input[19].reasoning{"added_later":...}	by-reference	by-reference
+input[19].reasoning{"added_later":{"items":[...]}}	by-reference	by-reference
+input[19].reasoning{...:true}	by-reference	by-reference
+input[19].reasoning.effort	by-reference	by-reference
+input[19].tools	refused	refused
+input[19].tools{"added_later":...}	other text, by-reference	other text, by-reference
+input[19].tools{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[19].tools{...:true}	other text, by-reference	by-reference
+input[19].tools.add	other text, by-reference	other text, by-reference
+input[19].tools.add[0]	other text, by-reference	other text, by-reference
+input[19].tools.add[0]{"added_later":...}	other text, by-reference	other text, by-reference
+input[19].tools.add[0]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[19].tools.add[0]{...:true}	other text, by-reference	by-reference
+input[19].tools.add[0].definition	refused	refused
+input[19].tools.add[0].definition{"added_later":...}	tool definition, by-reference	tool definition, by-reference
+input[19].tools.add[0].definition{"added_later":{"items":[...]}}	tool definition, by-reference	tool definition, by-reference
+input[19].tools.add[0].definition{...:true}	tool definition, by-reference	tool definition, by-reference
+input[19].tools.add[0].definition.type	by-reference, server-tools	by-reference, server-tools
+input[19].tools.add[0].definition.name	tool definition, by-reference	tool definition, by-reference
+input[19].tools.add[0].definition.description	tool definition, by-reference	tool definition, by-reference
+input[19].tools.add[1]	other text, by-reference	other text, by-reference
+input[19].tools.add[1]{"added_later":...}	other text, by-reference	other text, by-reference
+input[19].tools.add[1]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[19].tools.add[1]{...:true}	other text, by-reference	by-reference
+input[19].tools.add[1].definition	refused	refused
+input[19].tools.add[1].definition{"added_later":...}	by-reference, server-tools	by-reference, server-tools
+input[19].tools.add[1].definition{"added_later":{"items":[...]}}	by-reference, server-tools	by-reference, server-tools
+input[19].tools.add[1].definition{...:true}	by-reference, server-tools	by-reference, server-tools
+input[19].tools.add[1].definition.type	by-reference, server-tools	by-reference, server-tools
+input[19].tools.add[2]	other text, by-reference	other text, by-reference
+input[19].tools.add[2]{"added_later":...}	other text, by-reference	other text, by-reference
+input[19].tools.add[2]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[19].tools.add[2]{...:true}	other text, by-reference	by-reference
+input[19].tools.add[2].reference	other text, by-reference	other text, by-reference
+input[19].tools.add[2].reference{"added_later":...}	other text, by-reference	other text, by-reference
+input[19].tools.add[2].reference{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[19].tools.add[2].reference{...:true}	other text, by-reference	by-reference
+input[19].tools.add[2].reference.type	other text, by-reference	other text, by-reference
+input[19].tools.add[2].reference.name	other text, by-reference	other text, by-reference
+input[19].tools.remove	other text, by-reference	other text, by-reference
+input[19].tools.remove[0]	other text, by-reference	other text, by-reference
+input[19].tools.remove[0]{"added_later":...}	other text, by-reference	other text, by-reference
+input[19].tools.remove[0]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[19].tools.remove[0]{...:true}	other text, by-reference	by-reference
+input[19].tools.remove[0].type	other text, by-reference	other text, by-reference
+input[19].tools.remove[0].server_label	other text, by-reference	other text, by-reference
+input[20]	refused	refused
+input[20]{"added_later":...}	by-reference	by-reference
+input[20]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[20]{...:true}	by-reference	by-reference
+input[20].type	by-reference	by-reference
+input[20].id	by-reference, stored ID	by-reference, stored ID
+input[20].encrypted_content	by-reference	by-reference
+model	model	model
+access_programs	other text	other text
+access_programs{"added_later":...}	other text	other text
+access_programs{"added_later":{"items":[...]}}	other text	other text
+access_programs{...:true}	other text	-
+access_programs.cyber	other text	-
+background	other text	other text
+background_options	other text	other text
+background_options{"added_later":...}	other text	other text
+background_options{"added_later":{"items":[...]}}	other text	other text
+background_options{...:true}	other text	-
+background_options.completion_window	other text	-
+background_options.continuation_id	other text	other text
+context_management	other text	other text
+context_management[0]	other text	other text
+context_management[0]{"added_later":...}	other text	other text
+context_management[0]{"added_later":{"items":[...]}}	other text	other text
+context_management[0]{...:true}	other text	-
+context_management[0].type	other text	-
+context_management[0].compact_threshold	other text	-
+conversation	by-reference, stored ID	by-reference, stored ID
+conversation{"added_later":...}	by-reference	by-reference
+conversation{"added_later":{"items":[...]}}	by-reference	by-reference
+conversation{...:true}	by-reference	by-reference
+conversation.id	by-reference, stored ID	by-reference, stored ID
+image	other text	other text
+image{"added_later":...}	other text	other text
+image{"added_later":{"items":[...]}}	other text	other text
+image{...:true}	other text	-
+image.context_compression	other text	-
+include	other text	-
+include[0]	other text	-
+include[1]	other text	-
+instructions	text	text
+max_output_tokens	refused	refused
+max_tool_calls	other text	other text
+metadata	other text	other text
+metadata{"added_later":...}	other text	other text
+metadata{"added_later":{"items":[...]}}	other text	other text
+metadata{...:true}	other text	other text
+metadata.ticket	other text	other text
+moderation	other text	other text
+moderation{"added_later":...}	other text	other text
+moderation{"added_later":{"items":[...]}}	other text	other text
+moderation{...:true}	other text	-
+moderation.model	other text	-
+moderation.policy	other text	other text
+moderation.policy{"added_later":...}	other text	other text
+moderation.policy{"added_later":{"items":[...]}}	other text	other text
+moderation.policy{...:true}	other text	-
+moderation.policy.input	other text	other text
+moderation.policy.input{"added_later":...}	other text	other text
+moderation.policy.input{"added_later":{"items":[...]}}	other text	other text
+moderation.policy.input{...:true}	other text	-
+moderation.policy.input.mode	other text	-
+parallel_tool_calls	other text	other text
+previous_response_id	by-reference, stored ID	by-reference, stored ID
+prompt	refused	refused
+prompt{"added_later":...}	other text	other text
+prompt{"added_later":{"items":[...]}}	other text	other text
+prompt{...:true}	other text	-
+prompt.id	by-reference, stored ID	by-reference, stored ID
+prompt.version	other text	other text
+prompt.variables	refused	refused
+prompt.variables{"added_later":...}	text	text
+prompt.variables{"added_later":{"items":[...]}}	by-reference	by-reference
+prompt.variables{...:true}	refused	refused
+prompt.variables.*	text	text
+prompt.variables.photo	text	text
+prompt.variables.photo{"added_later":...}	other text	other text
+prompt.variables.photo{"added_later":{"items":[...]}}	other text	other text
+prompt.variables.photo{...:true}	other text	other text
+prompt.variables.photo.type	by-reference	by-reference
+prompt.variables.photo.image_url	by-reference	by-reference
+prompt.variables.note	text	text
+prompt.variables.note{"added_later":...}	other text	other text
+prompt.variables.note{"added_later":{"items":[...]}}	other text	other text
+prompt.variables.note{...:true}	other text	other text
+prompt.variables.note.type	by-reference	by-reference
+prompt.variables.note.text	text	text
+prompt_cache_key	other text	other text
+prompt_cache_options	refused	refused
+prompt_cache_options{"added_later":...}	other text	other text
+prompt_cache_options{"added_later":{"items":[...]}}	other text	other text
+prompt_cache_options{...:true}	other text	-
+prompt_cache_options.mode	other text	-
+prompt_cache_options.ttl	other text	-
+prompt_cache_options.prewarm	other text	other text
+prompt_cache_options.comparison_response_id	by-reference, stored ID	by-reference, stored ID
+prompt_cache_retention	other text	-
+reasoning	other text	other text
+reasoning{"added_later":...}	other text	other text
+reasoning{"added_later":{"items":[...]}}	other text	other text
+reasoning{...:true}	other text	-
+reasoning.effort	other text	-
+reasoning.summary	other text	-
+reasoning.generate_summary	other text	-
+reasoning.context	other text	-
+reasoning.mode	other text	-
+reasoning.experimental	other text	other text
+reasoning.experimental{"added_later":...}	other text	other text
+reasoning.experimental{"added_later":{"items":[...]}}	other text	other text
+reasoning.experimental{...:true}	other text	-
+reasoning.experimental.persistent	other text	other text
+reasoning.experimental.persistent{"added_later":...}	other text	other text
+reasoning.experimental.persistent{"added_later":{"items":[...]}}	other text	other text
+reasoning.experimental.persistent{...:true}	other text	-
+reasoning.experimental.persistent.deadline	other text	-
+safety_identifier	other text	other text
+service_tier	other text	-
+storage_routing	other text	other text
+storage_routing{"added_later":...}	other text	other text
+storage_routing{"added_later":{"items":[...]}}	other text	other text
+storage_routing{...:true}	other text	other text
+storage_routing.routing_key	other text	other text
+store	other text	other text
+stream	refused	refused
+stream_options	other text	other text
+stream_options{"added_later":...}	other text	other text
+stream_options{"added_later":{"items":[...]}}	other text	other text
+stream_options{...:true}	other text	-
+stream_options.include_obfuscation	other text	-
+temperature	other text	other text
+text	refused	refused
+text{"added_later":...}	other text	other text
+text{"added_later":{"items":[...]}}	other text	other text
+text{...:true}	other text	-
+text.verbosity	other text	-
+text.format	other text	other text
+text.format{"added_later":...}	schema	schema
+text.format{"added_later":{"items":[...]}}	schema	schema
+text.format{...:true}	schema	schema
+text.format.type	other text	-
+text.format.name	schema	schema
+text.format.description	schema	schema
+text.format.strict	schema	schema
+text.format.schema	schema	schema
+text.format.schema{"added_later":...}	schema	schema
+text.format.schema{"added_later":{"items":[...]}}	schema	schema
+text.format.schema{...:true}	schema	schema
+text.format.schema.type	schema	schema
+text.format.schema.properties	schema	schema
+text.format.schema.properties{"added_later":...}	schema	schema
+text.format.schema.properties{"added_later":{"items":[...]}}	schema	schema
+text.format.schema.properties{...:true}	schema	schema
+text.format.schema.properties.files	schema	schema
+text.format.schema.properties.files{"added_later":...}	schema	schema
+text.format.schema.properties.files{"added_later":{"items":[...]}}	schema	schema
+text.format.schema.properties.files{...:true}	schema	schema
+text.format.schema.properties.files.type	schema	schema
+tool_choice	other text	-
+tool_choice{"added_later":...}	other text	other text
+tool_choice{"added_later":{"items":[...]}}	other text	other text
+tool_choice{...:true}	other text	-
+tool_choice.type	other text	-
+tool_choice.server_label	other text	other text
+tool_choice.name	other text	other text
+tools	refused	refused
+tools[0]	refused	refused
+tools[0]{"added_later":...}	tool definition	tool definition
+tools[0]{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0]{...:true}	tool definition	tool definition
+tools[0].type	server-tools	server-tools
+tools[0].name	tool definition	tool definition
+tools[0].description	tool definition	tool definition
+tools[0].parameters	tool definition	tool definition
+tools[0].parameters{"added_later":...}	tool definition	tool definition
+tools[0].parameters{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].parameters{...:true}	tool definition	tool definition
+tools[0].parameters.type	tool definition	tool definition
+tools[0].parameters.properties	tool definition	tool definition
+tools[0].parameters.properties{"added_later":...}	tool definition	tool definition
+tools[0].parameters.properties{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].parameters.properties{...:true}	tool definition	tool definition
+tools[0].parameters.properties.city	tool definition	tool definition
+tools[0].parameters.properties.city{"added_later":...}	tool definition	tool definition
+tools[0].parameters.properties.city{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].parameters.properties.city{...:true}	tool definition	tool definition
+tools[0].parameters.properties.city.type	tool definition	tool definition
+tools[0].strict	tool definition	tool definition
+tools[1]	refused	refused
+tools[1]{"added_later":...}	tool definition	tool definition
+tools[1]{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[1]{...:true}	tool definition	tool definition
+tools[1].type	server-tools	server-tools
+tools[1].name	tool definition	tool definition
+tools[1].description	tool definition	tool definition
+tools[1].format	tool definition	tool definition
+tools[1].format{"added_later":...}	tool definition	tool definition
+tools[1].format{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[1].format{...:true}	tool definition	tool definition
+tools[1].format.type	tool definition	-
+tools[2]	refused	refused
+tools[2]{"added_later":...}	server-tools	server-tools
+tools[2]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[2]{...:true}	server-tools	server-tools
+tools[2].type	server-tools	server-tools
+tools[2].search_context_size	server-tools	server-tools
+tools[2].filters	server-tools	server-tools
+tools[2].filters{"added_later":...}	server-tools	server-tools
+tools[2].filters{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[2].filters{...:true}	server-tools	server-tools
+tools[2].filters.allowed_domains	server-tools	server-tools
+tools[2].filters.allowed_domains[0]	server-tools	server-tools
+tools[3]	refused	refused
+tools[3]{"added_later":...}	server-tools	server-tools
+tools[3]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[3]{...:true}	server-tools	server-tools
+tools[3].type	server-tools	server-tools
+tools[3].vector_store_ids	server-tools, stored ID	server-tools, stored ID
+tools[3].vector_store_ids[0]	server-tools, stored ID	server-tools, stored ID
+tools[3].max_num_results	server-tools	server-tools
+tools[4]	refused	refused
+tools[4]{"added_later":...}	server-tools	server-tools
+tools[4]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[4]{...:true}	server-tools	server-tools
+tools[4].type	server-tools	server-tools
+tools[4].container	server-tools, stored ID	server-tools, stored ID
+tools[5]	refused	refused
+tools[5]{"added_later":...}	server-tools	server-tools
+tools[5]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[5]{...:true}	server-tools	server-tools
+tools[5].type	server-tools	server-tools
+tools[5].container	server-tools, stored ID	server-tools, stored ID
+tools[5].container{"added_later":...}	server-tools	server-tools
+tools[5].container{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[5].container{...:true}	server-tools	server-tools
+tools[5].container.type	server-tools	server-tools
+tools[5].container.file_ids	server-tools, stored ID	server-tools, stored ID
+tools[5].container.file_ids[0]	server-tools, stored ID	server-tools, stored ID
+tools[6]	refused	refused
+tools[6]{"added_later":...}	server-tools	server-tools
+tools[6]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[6]{...:true}	server-tools	server-tools
+tools[6].type	server-tools	server-tools
+tools[6].server_label	server-tools	server-tools
+tools[6].server_url	server-tools	server-tools
+tools[6].server_description	server-tools	server-tools
+tools[7]	refused	refused
+tools[7]{"added_later":...}	server-tools	server-tools
+tools[7]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[7]{...:true}	server-tools	server-tools
+tools[7].type	server-tools	server-tools
+tools[7].server_label	server-tools	server-tools
+tools[7].connector_id	server-tools	server-tools
+tools[7].authorization	server-tools	server-tools
+tools[8]	refused	refused
+tools[8]{"added_later":...}	server-tools	server-tools
+tools[8]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[8]{...:true}	server-tools	server-tools
+tools[8].type	server-tools	server-tools
+tools[8].server_label	server-tools	server-tools
+tools[8].tunnel_id	server-tools, stored ID	server-tools, stored ID
+tools[9]	refused	refused
+tools[9]{"added_later":...}	server-tools	server-tools
+tools[9]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[9]{...:true}	server-tools	server-tools
+tools[9].type	server-tools	server-tools
+tools[9].environment	server-tools	server-tools
+tools[9].environment{"added_later":...}	server-tools	server-tools
+tools[9].environment{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[9].environment{...:true}	server-tools	server-tools
+tools[9].environment.type	server-tools	server-tools
+tools[9].environment.file_ids	server-tools, stored ID	server-tools, stored ID
+tools[9].environment.file_ids[0]	server-tools, stored ID	server-tools, stored ID
+tools[9].environment.skills	server-tools	server-tools
+tools[9].environment.skills[0]	server-tools	server-tools
+tools[9].environment.skills[0]{"added_later":...}	server-tools	server-tools
+tools[9].environment.skills[0]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[9].environment.skills[0]{...:true}	server-tools	server-tools
+tools[9].environment.skills[0].type	server-tools	server-tools
+tools[9].environment.skills[0].skill_id	server-tools, stored ID	server-tools, stored ID
+tools[10]	refused	refused
+tools[10]{"added_later":...}	server-tools	server-tools
+tools[10]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[10]{...:true}	server-tools	server-tools
+tools[10].type	server-tools	server-tools
+tools[10].environment	server-tools	server-tools
+tools[10].environment{"added_later":...}	server-tools	server-tools
+tools[10].environment{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[10].environment{...:true}	server-tools	server-tools
+tools[10].environment.type	server-tools	server-tools
+tools[10].environment.container_id	server-tools, stored ID	server-tools, stored ID
+tools[11]	refused	refused
+tools[11]{"added_later":...}	server-tools	server-tools
+tools[11]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[11]{...:true}	server-tools	server-tools
+tools[11].type	server-tools	server-tools
+tools[11].input_image_mask	server-tools	server-tools
+tools[11].input_image_mask{"added_later":...}	server-tools	server-tools
+tools[11].input_image_mask{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[11].input_image_mask{...:true}	server-tools	server-tools
+tools[11].input_image_mask.file_id	server-tools, stored ID	server-tools, stored ID
+tools[12]	refused	refused
+tools[12]{"added_later":...}	server-tools	server-tools
+tools[12]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[12]{...:true}	server-tools	server-tools
+tools[12].type	server-tools	server-tools
+tools[12].name	server-tools	server-tools
+tools[12].description	server-tools	server-tools
+tools[12].tools	server-tools	server-tools
+tools[12].tools[0]	server-tools	server-tools
+tools[12].tools[0]{"added_later":...}	server-tools	server-tools
+tools[12].tools[0]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[12].tools[0]{...:true}	server-tools	server-tools
+tools[12].tools[0].type	server-tools	server-tools
+tools[12].tools[0].name	server-tools	server-tools
+top_logprobs	other text	other text
+top_p	other text	other text
+truncation	other text	-
+user	other text	other text

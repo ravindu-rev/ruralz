@@ -37,7 +37,7 @@ mindmap
       filter
       pluginhost
     pkg
-      config v1alpha1
+      config v1alpha1, v1beta1
     api
       proto
       schema
@@ -73,8 +73,11 @@ github.com/ravindu-rev/ruralz
 │   │                            package per noun
 │   ├── config/                  diag, tree, hub, revision, stages loader to canonical, pipeline
 │   ├── expr/, cel/              CEL contracts (stdlib only) and the cel-go implementation
+│   ├── grpc/                    descriptor sets, HTTP rules, the JSON form of messages, transcoding and the reach
+│   │                            of a Route, shared by configuration, Nodes and the CLI
 │   ├── ai/                      what the AI gateway shares with the CLI and Ruralz Control: usage and its record in
-│   │                            the access log, token estimates, prices, providers, the rules of MCP on tool schemas
+│   │                            the access log, token estimates, prices, providers, the rules of MCP on tool
+│   │                            schemas; the wire formats of the providers, dialect
 │   ├── filter/                  Filter SPI; built-in Filters, one package per Policy type; builtin
 │   ├── pluginhost/              wazero host, Host Functions, Capability gate, harness
 │   ├── kube/                    Kubernetes API client: EndpointSlices, CRD objects, Secrets, token issuers
@@ -93,11 +96,12 @@ github.com/ravindu-rev/ruralz
 │   │                            load, allocations
 │   └── tool/                    CI programs (Package layers); never linked into a binary
 ├── pkg/
-│   └── config/v1alpha1/         public Go types of the ten kinds; schema source
+│   ├── config/v1alpha1/         public Go types of the ten kinds; schema source of ruralz/v1alpha1
+│   └── config/v1beta1/          the same kinds; schema source of ruralz/v1beta1, Planned (M3)
 ├── api/
 │   ├── proto/ruralz/control/v1/ package ruralz.control.v1
 │   ├── proto/ruralz/plugin/v1/  package ruralz.plugin.v1
-│   ├── schema/                  embed package; ruralz/v1alpha1/ holds the generated JSON Schema
+│   ├── schema/                  embed package; ruralz/<version>/ holds the generated JSON Schema of an apiVersion
 │   └── openapi/                 REST API description for /api/v1/
 ├── sdk/                         Plugin PDKs: go/, rust/, typescript/, dotnet/; the Cargo workspace of
 │                                typescript/engine/
@@ -122,7 +126,7 @@ github.com/ravindu-rev/ruralz
 | `cmd/ruralz-control-kube` | `main` for the Helm chart's helper, `internal/chart` | [Deployment topologies](../operations/01-deployment-topologies.md#install-and-replacement-of-replicas) | M2 |
 | `cmd/ruralz` | `main` for the CLI | [CLI and API surface](../reference/01-cli-and-api-surface.md) | M1 |
 | `internal/` | Every non-public Go package; the default home for new code | Feature documents (content); this document (boundaries) | M0 |
-| `pkg/` | Public Go API, only `pkg/config/v1alpha1` at first; product SemVer from `1.0.0` | [Release](04-release-versioning-and-compatibility.md) | M0 |
+| `pkg/` | Public Go API: the configuration types of each apiVersion, `pkg/config/v1alpha1` and `pkg/config/v1beta1`; product SemVer from `1.0.0` | [Release](04-release-versioning-and-compatibility.md) | M0; `v1beta1` Planned (M3) |
 | `api/` | Protos, generated JSON Schema, OpenAPI; the importable `api/schema` package has the same promise as `pkg/` | This document (layout); contract owners (content) | M0 schema; M2 protos and OpenAPI |
 | `sdk/` | Plugin PDKs, each with the `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES` its published package carries ([Publishing the PDKs](04-release-versioning-and-compatibility.md#publishing-the-pdks)); the Go PDK is its own module, tagged `sdk/go/vX.Y.Z` on its own SemVer; the TypeScript PDK is an npm package with its engine's crate in `engine/` ([TypeScript PDK toolchain](#typescript-pdk-toolchain)) | [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) | M2 Go and Rust; TypeScript Planned (M3); C# Planned (M4) |
 | `console/` | Ruralz Console source, a React and TypeScript SPA | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md) (content); this document (toolchain) | M2 |
@@ -216,11 +220,13 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/{snapshot,rollout}
       gateway/stream{,/sse}    signed    controlstore
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
-      telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema}
+      telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema,/dialect,/dialect/eventstream}
+      ai/dialect/isolation    grpc/{wire,descriptor,httprule,message,transcode,reach}
       ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition
-      serviceaccount    pkg/config/v1alpha1    api/{schema,openapi}    console
+      serviceaccount    pkg/config/{v1alpha1,v1beta1}    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
 test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    cel/celtest    gateway/handler/handlertest
+      grpc/descriptor/descriptortest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest
       pluginhost/pluginhosttest    telemetry/aggregate/aggregatetest    cli/launch/launchtest    cli/restclient/resttest
       testkit/{binaries,proc,pki,faultproxy,canary,promtext,corpus,allocs}
@@ -380,7 +386,7 @@ All language-neutral contracts live under `api/`. Protobuf files are the source 
 | `api/proto/ruralz/control/v1/` | `ruralz.control.v1` | `control_stream.proto`: service `ControlStream` with unary `Enroll` and bidirectional `Stream`, and their messages ([ADR-0007](../adr/0007-control-stream-protocol.md)) | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#control-stream) | M2 |
 | `api/proto/ruralz/plugin/v1/` | `ruralz.plugin.v1` | `abi.proto`: the Plugin ABI v1 constants as enums, the Host Function error results, the `level`, `alg` and `chunk_read` direction values and the `request_info` and `consumer_info` field identifiers; `artifact.proto`: the artifact config message `ArtifactConfig`. Every PDK generates its constants from them ([ADR-0005](../adr/0005-plugin-abi-v1.md)) | [WASM plugin system](../architecture/05-wasm-plugin-system.md#contract) | M2 |
 | `api/openapi/` | None | REST API under `/api/v1/` on 8090: the hand-authored OpenAPI 3.1 document `ruralz-control-v1.yaml`, which a drift test holds to the routes Ruralz Control serves and their roles | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md) | M2 |
-| `api/schema/ruralz/v1alpha1/` | None | Generated JSON Schema ([Schema generation from Go types](#schema-generation-from-go-types)) | [Configuration model](../architecture/02-configuration-model.md) | M0 |
+| `api/schema/ruralz/v1alpha1/`, `api/schema/ruralz/v1beta1/` | None | Generated JSON Schema of each apiVersion ([Schema generation from Go types](#schema-generation-from-go-types)) | [Configuration model](../architecture/02-configuration-model.md) | M0; `v1beta1` Planned (M3) |
 
 The WASM import module `ruralz.plugin.v1` is the ABI contract; the proto package of the same name describes its constants and the artifact config message and never crosses the ABI, which passes raw buffers and canonical JSON ([WASM plugin system](../architecture/05-wasm-plugin-system.md#contract)).
 
@@ -449,46 +455,53 @@ Proto style: files are `lower_snake_case.proto`, messages and services `PascalCa
 
 ## Schema generation from Go types
 
-The Configuration model publishes one JSON Schema (draft 2020-12) in two views, authoring and rendered, "generated from one source" ([ADR-0003](../adr/0003-configuration-format.md), [schema keywords](../architecture/02-configuration-model.md#schema-keywords-that-drive-tooling)). This document fixes that source and the output:
+The Configuration model publishes one JSON Schema (draft 2020-12) per apiVersion in two views, authoring and rendered, "generated from one source" ([ADR-0003](../adr/0003-configuration-format.md), [schema keywords](../architecture/02-configuration-model.md#schema-keywords-that-drive-tooling)). This document fixes that source and the output:
 
 | Item | Value |
 |---|---|
-| Source package | `github.com/ravindu-rev/ruralz/pkg/config/v1alpha1` (directory `pkg/config/v1alpha1`): Go types for the envelope, the ten kinds and each Policy type's `config` |
-| Generator | `internal/tool/schemagen`, invoked by a `//go:generate` directive in `pkg/config/v1alpha1/doc.go` |
-| Output path | `api/schema/ruralz/v1alpha1/authoring.schema.json` and `api/schema/ruralz/v1alpha1/rendered.schema.json`, each holding one definition per kind; the served-feature table `internal/config/registry/planned_gen.go`, from the `+ruralz:planned` markers |
-| Embedding | Package `api/schema` embeds both files with `go:embed`, so every source-loading path validates against identical bytes |
-| Derived output | `deploy/crds/ruralz-crds.yaml` and `deploy/crds/control-only-checks.md`, from the rendered view ([Kubernetes definitions](#kubernetes-definitions)) |
-| Published | Committed under `api/schema/` and embedded in every binary; the two files also ship with every release ([Release artifacts](04-release-versioning-and-compatibility.md)); their `$id` uses a Revington-owned domain, an identifier that no binary fetches ([apiVersion lifecycle](04-release-versioning-and-compatibility.md#apiversion-lifecycle-and-deprecation-windows)) |
+| Source packages | One per apiVersion: `github.com/ravindu-rev/ruralz/pkg/config/v1alpha1` (directory `pkg/config/v1alpha1`) and, Planned (M3), `github.com/ravindu-rev/ruralz/pkg/config/v1beta1`. Each holds the Go types for the envelope, the ten kinds and each Policy type's `config` |
+| Generator | `internal/tool/schemagen`, invoked by a `//go:generate` directive in the `doc.go` of each package |
+| Output path | `authoring.schema.json` and `rendered.schema.json` in `api/schema/ruralz/<version>/`, each holding one definition per kind. The run of `pkg/config/v1alpha1`, whose field set the hub has, also writes the served-feature table `internal/config/registry/planned_gen.go`, from the `+ruralz:planned` markers |
+| Embedding | Package `api/schema` embeds the files of every apiVersion with `go:embed`, so every source-loading path validates against identical bytes; `internal/config/convert` says which apiVersions a build serves ([Release milestone and tracks](#release-milestone-and-tracks)) |
+| Derived output | `deploy/crds/ruralz-crds.yaml` and `deploy/crds/control-only-checks.md`, from the rendered view of `ruralz/v1alpha1` ([Kubernetes definitions](#kubernetes-definitions)) |
+| Published | Committed under `api/schema/` and embedded in every binary; the two files of each apiVersion a release serves also ship with it ([Release artifacts](04-release-versioning-and-compatibility.md)); their `$id` uses a Revington-owned domain, an identifier that no binary fetches ([apiVersion lifecycle](04-release-versioning-and-compatibility.md#apiversion-lifecycle-and-deprecation-windows)) |
 
-A later apiVersion adds a sibling source package (`pkg/config/v1beta1`) and output directory. Hub types and conversions stay in `internal/config/hub` and `internal/config/convert`, because the hub is never public ([Configuration model](../architecture/02-configuration-model.md#hub-and-spoke-conversion)).
+An apiVersion is a source package and an output directory of its own, and no package uses a type of another. The hub, whose Go types are those of `pkg/config/v1alpha1`, and the conversions stay in `internal/config/hub` and `internal/config/convert`, because the hub is never public ([Configuration model](../architecture/02-configuration-model.md#hub-and-spoke-conversion)).
 
-*Figure 2: one set of Go types generates both schema views and everything derived from them.*
+The packages of `ruralz/v1alpha1` and `ruralz/v1beta1` declare the same kinds, fields, types, defaults and checks, so a resource converts between the two as it stands. A change to one package is therefore made in the other too, all but the schema level: the fields of an apiVersion's first release are level 0, so `pkg/config/v1beta1` holds no `+ruralz:since` until a release has shipped `ruralz/v1beta1`. `TestVersionsAgree` compares the two packages, descriptions and markers included, and names the file, the field and the edit that make them agree. `go generate ./pkg/config/...` then regenerates both versions, and one commit holds both packages with their output.
+
+*Figure 2: the Go types of each apiVersion generate its two schema views, and those of `ruralz/v1alpha1` the served-feature table and the Kubernetes definitions too.*
 
 ```mermaid
 flowchart LR
-  types["pkg/config/v1alpha1 Go types and markers"]
+  alpha["pkg/config/v1alpha1 Go types and markers"]
+  beta["pkg/config/v1beta1 Go types and markers"]
   gen["internal/tool/schemagen"]
-  auth["authoring.schema.json"]
-  rend["rendered.schema.json"]
+  auth["authoring.schema.json of each version"]
+  rend["rendered.schema.json of each version"]
   emb["api/schema embed package"]
+  table["Served-feature table"]
   bins["ruralzd, ruralz-control, ruralz"]
   eds["Editors and YAML language servers"]
   crd["deploy/crds"]
-  drift["Unit tests: regenerate and diff"]
-  types --> gen
+  drift["Unit tests: compare the packages, regenerate and diff"]
+  alpha --> gen
+  beta --> gen
   gen --> auth
   gen --> rend
+  gen -- "v1alpha1" --> table
   auth --> emb
   rend --> emb
   emb --> bins
+  table --> bins
   auth --> eds
-  rend --> crd
+  rend -- "v1alpha1" --> crd
   gen -.-> drift
 ```
 
 ### Normative artifact
 
-The generated JSON Schema, not the Go types, is the contract every tool reads, keeping the Configuration model rule that "the JSON Schema is the single source of truth". Every source-loading path validates the parsed, substituted document against the embedded schema before decoding it into Go types ([Configuration model](../architecture/02-configuration-model.md#validation-and-diff-semantics)). Go types carry only `json` tags.
+The generated JSON Schema, not the Go types, is the contract every tool reads, keeping the Configuration model rule that "the JSON Schema is the single source of truth". Every source-loading path validates the parsed, substituted document against the embedded schema of its own apiVersion before decoding it into Go types ([Configuration model](../architecture/02-configuration-model.md#validation-and-diff-semantics)). Go types carry only `json` tags.
 
 ### Markers
 
@@ -513,7 +526,7 @@ Doc comments become `description`. Marker lines start with `+ruralz:`, are strip
 | `+ruralz:requiredIf=<field>,<member>=<value>` | `if` (member `const` value, `required`) and `then` (`required` field), on a type; the value must belong to the member's enum, or be `true` or `false` for a bool member, whose `const` is then the boolean | `+ruralz:requiredIf=url,driver=redis` on `StateStore`; `+ruralz:requiredIf=group,collection=true` on `CompositionStep` |
 | `+ruralz:planned=<milestone>`, or `<milestone>:<track>` for an item of one track | No schema keyword: an entry of the served-feature table, on a kind's spec type, a field or an enum `const` ([Release milestone and tracks](#release-milestone-and-tracks)) | `+ruralz:planned=M3:http3` on a listener's `HTTP3` |
 
-Markers on a type declaration apply to its definition; markers on a field apply to its property. A `+ruralz:planned` milestone later than the one the release serves marks a kind, field or enum value the release does not serve. schemagen writes one row of the served-feature table per kind, and per field or enum value at each schema path where a resource of a kind can hold it (`spec.listeners[].http3`, with the Policy type for a field of a Policy `config`). The Node's serve check walks every resource of a Revision with the hub schema and refuses each occurrence present with a value other than its schema default with RZ-CFG-040 ([Error codes](../architecture/02-configuration-model.md#error-codes)), so a default that stage G materializes never refuses a Revision; an unserved kind is one finding at the resource's `kind`, and nothing inside an unserved field is reported again. Policy types take their milestones from the Policy type registry instead. schemagen rejects an unknown marker, a list field without `+ruralz:list`, a `SecretValue` or `SecretRef` field without `+ruralz:secret`, an optional bool or number that is not a pointer, an optional field without `omitempty`, a `+ruralz:secret` field without a `+ruralz:impact` that includes `security`, a `+ruralz:default` value that fails its field's own `pattern`, `minLength`, `maxLength`, `minimum` or `maximum`, a `+ruralz:minLength` on a `+ruralz:cel` field, a `+ruralz:default` on a `+ruralz:required` field, a second `+ruralz:impact` marker on one field, or impact classes not listed once each in ascending byte order, and a `+ruralz:planned` value that is not a milestone after the release's own, up to `M5`, on a struct type other than a kind's spec type, or on a `Kind` or `PolicyType` constant; a constant takes no other marker.
+Markers on a type declaration apply to its definition; markers on a field apply to its property. A `+ruralz:planned` milestone later than the one the release serves marks a kind, field or enum value the release does not serve. schemagen writes one row of the served-feature table per kind, and per field or enum value at each schema path where a resource of a kind can hold it (`spec.listeners[].http3`, with the Policy type for a field of a Policy `config`). The rows are those of the hub's field set, which cover every apiVersion: the Node's serve check walks every resource of a Revision in the hub form, whichever apiVersion it is written in, with the hub's schema, and refuses each occurrence present with a value other than its schema default with RZ-CFG-040 ([Error codes](../architecture/02-configuration-model.md#error-codes)), so a default that stage G materializes never refuses a Revision; an unserved kind is one finding at the resource's `kind`, and nothing inside an unserved field is reported again. Policy types take their milestones from the Policy type registry instead. schemagen rejects an unknown marker, a list field without `+ruralz:list`, a `SecretValue` or `SecretRef` field without `+ruralz:secret`, an optional bool or number that is not a pointer, an optional field without `omitempty`, a `+ruralz:secret` field without a `+ruralz:impact` that includes `security`, a `+ruralz:default` value that fails its field's own `pattern`, `minLength`, `maxLength`, `minimum` or `maximum`, a `+ruralz:minLength` on a `+ruralz:cel` field, a `+ruralz:default` on a `+ruralz:required` field, a second `+ruralz:impact` marker on one field, or impact classes not listed once each in ascending byte order, and a `+ruralz:planned` value that is not a milestone after the release's own, up to `M5`, on a struct type other than a kind's spec type, or on a `Kind` or `PolicyType` constant; a constant takes no other marker.
 
 ### Release milestone and tracks
 
@@ -527,9 +540,10 @@ Markers on a type declaration apply to its definition; markers on a field apply 
 | HTTP/3 | `http3` | `+ruralz:planned=M3:http3` | `Planned (M3: HTTP/3)` |
 
 - An item is served once `Release` reaches its milestone, or its track is in the list. The served-feature table, the Policy type registry, the CLI command table, the languages of `ruralz plugin init` and `ruralz plugin build` and the case members and protocols of `ruralz test run` all decide by this one rule, and the message that refuses an item names its milestone and track in the form of the document tag.
+- The table of apiVersions in `internal/config/convert` follows the same rule. An apiVersion the build does not serve is refused like an unknown one, with RZ-CFG-007, and everything that lists apiVersions holds the served ones alone: the hint of that error, `ruralz version`, the schema levels a Node advertises, the targets of `ruralz bundle render --api-version`, and the schema files and notes of a release ([Release artifacts](04-release-versioning-and-compatibility.md#release-artifacts)).
 - An item several tracks need carries the tag of the one that exits first, in the order of the table and of [Steps](../roadmap/02-steps.md).
 - An M3 item outside the four tracks, such as the TypeScript PDK or `ruralz/v1beta1`, names no track, and is served when M3 exits.
-- The change that adds a track to the list also removes its markers and tags. When M3 exits, `Release` becomes 3 and the list is empty again.
+- The change that adds a track to the list also removes its markers, from every source package, and its tags. When M3 exits, `Release` becomes 3 and the list is empty again.
 - schemagen rejects a slug the table lacks, a track of another milestone, and a track already in the list.
 - The suites test a track on built binaries before it exits, with the test-only builds that serve the whole milestone in progress ([Preview builds](03-testing-and-quality-strategy.md#preview-builds)).
 
@@ -539,8 +553,8 @@ A Go zero value cannot tell an absent field from an explicit `false` or `0`, so:
 
 - `required` comes only from `+ruralz:required`, never from a missing `omitempty`.
 - Every optional bool and number, and every optional field whose default is not the Go zero value, is a pointer, so an authored `overridable: false` decodes as set.
-- Stage G (`internal/config/defaults`) applies the embedded schema's `default` values only to nil pointers and absent fields; the loader (`internal/config/loader`, stages A to E) writes no default, so an absent field stays absent until then.
-- The `ruralz.canonical.v1` encoder is schema-driven, never relying on `encoding/json` `omitempty`: it writes materialized defaults and omits a field with `x-ruralz-since` above 0 only when it equals its default ([canonical form](../architecture/02-configuration-model.md#canonical-form-and-revision)).
+- Stage G (`internal/config/defaults`) applies the `default` values of the embedded schema of a resource's own apiVersion only to nil pointers and absent fields; the loader (`internal/config/loader`, stages A to E) writes no default, so an absent field stays absent until then.
+- The `ruralz.canonical.v1` encoder is schema-driven, never relying on `encoding/json` `omitempty`: it writes materialized defaults and omits a field whose `x-ruralz-since` in the hub's schema is above 0 only when it equals its default ([canonical form](../architecture/02-configuration-model.md#canonical-form-and-revision)).
 - A golden test proves that an explicit `overridable: false` survives canonicalization and changes the Revision.
 
 A named string type with a `const` block becomes an `enum`; `Duration` and byte-size types get the syntax the Configuration model defines. The authoring view adds the `${VAR}` alternative to every substitutable non-string scalar and to every substitutable string constrained by an enum or a pattern. RZ-CFG-011 forbids substitution in keys, `apiVersion`, `kind`, `metadata.name` and `ref`, `secret` or `cel` fields; schemagen hard-codes the envelope fields and reads the markers for the rest.
@@ -581,7 +595,7 @@ type PolicySpec struct {
 
 ### Kubernetes definitions
 
-From the rendered view schemagen writes `deploy/crds/ruralz-crds.yaml`, one `CustomResourceDefinition` per kind, and `deploy/crds/control-only-checks.md`, the list of every check those definitions do not hold with its reason ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). Kubernetes takes only a structural schema ([source](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#specifying-a-structural-schema)), so each construct of the view has one form there. A construct or keyword without a row here fails generation, so no check is lost in silence.
+From the rendered view of `ruralz/v1alpha1` schemagen writes `deploy/crds/ruralz-crds.yaml`, one `CustomResourceDefinition` per kind, and `deploy/crds/control-only-checks.md`, the list of every check those definitions do not hold with its reason ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)). Kubernetes takes only a structural schema ([source](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#specifying-a-structural-schema)), so each construct of the view has one form there. A construct or keyword without a row here fails generation, so no check is lost in silence.
 
 | Rendered view | `CustomResourceDefinition` |
 |---|---|
@@ -603,8 +617,8 @@ The envelope of each definition follows ADR-0016: names, scope, category, the `s
 ### Generator rules
 
 - `schemagen` uses only the standard library (`reflect` for structure, `go/parser` and `go/doc` for comments and markers) and, for the CRDs, the YAML encoder of `internal/config/profile`. Adopting a third-party generator needs a catalog row first (foundation pack section 7).
-- Output is deterministic: keys sorted, two-space indentation, LF line endings, a trailing newline, no timestamps. Regenerating on any OS yields identical bytes, and `TestCommittedSchemaIsCurrent`, `TestCommittedCRDsAreCurrent` and `TestCommittedPlannedIsCurrent` fail on any diff from the committed files.
-- A Go test in `internal/config/schemaview` meta-validates both files against draft 2020-12 with `santhosh-tekuri/jsonschema/v6`. The example Bundle tests of the configuration conformance suite, in `test/conformance/config` ([Golden tests](03-testing-and-quality-strategy.md#golden-tests)), validate `examples/` through the configuration pipeline facade with `checks.Table()` and the CEL compiler, so every stage runs: every document of a Bundle or of `examples/control/` against the authoring view, and every Bundle rendered without `--env` and for each Environment of `examples/control/` with no diagnostic, warnings included. `examples/shop-bundle/` and `examples/control/` hold the Configuration model's [example Bundle](../architecture/02-configuration-model.md#complete-annotated-example-bundle), `examples/shop-rest-bundle/` its [REST example Bundle](../architecture/02-configuration-model.md#rest-example-bundle), each byte for byte, and the test fails when a file differs from its document or a configuration file is in none; it also checks that a Node serves the REST example Bundle.
+- Output is deterministic: keys sorted, two-space indentation, LF line endings, a trailing newline, no timestamps. Regenerating on any OS yields identical bytes, and `TestCommittedSchemaIsCurrent`, for the files of every apiVersion, `TestCommittedCRDsAreCurrent` and `TestCommittedPlannedIsCurrent` fail on any diff from the committed files.
+- A Go test in `internal/config/schemaview` meta-validates both files of every apiVersion against draft 2020-12 with `santhosh-tekuri/jsonschema/v6`. The example Bundle tests of the configuration conformance suite, in `test/conformance/config` ([Golden tests](03-testing-and-quality-strategy.md#golden-tests)), validate `examples/` through the configuration pipeline facade with `checks.Table()` and the CEL compiler, so every stage runs: every document of a Bundle or of `examples/control/` against the authoring view, and every Bundle rendered without `--env` and for each Environment of `examples/control/` with no diagnostic, warnings included. `examples/shop-bundle/` and `examples/control/` hold the Configuration model's [example Bundle](../architecture/02-configuration-model.md#complete-annotated-example-bundle), `examples/shop-rest-bundle/` its [REST example Bundle](../architecture/02-configuration-model.md#rest-example-bundle), each byte for byte, and the test fails when a file differs from its document or a configuration file is in none; it also checks that a Node serves the REST example Bundle.
 - A Plugin `configSchema` is authored by the Plugin publisher and never generated.
 
 ## Commits and pull requests

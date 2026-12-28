@@ -1,0 +1,9 @@
+Chat Completions embed, model "vectors", stream false, usage chunk false
+cap none, choices 1, cache key "" false, extended cache false, 0 markers
+approximate false
+-1.0  text input at input
+	text "The quick brown fox"
+-1.1  other text metadata at metadata
+	name "metadata"
+	name "ticket"
+	text "case 4711"

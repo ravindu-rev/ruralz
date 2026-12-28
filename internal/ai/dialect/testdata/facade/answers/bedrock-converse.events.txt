@@ -1,0 +1,57 @@
+stream true
+frame 0 messageStart
+frame 1 contentBlockDelta
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "The amber lamp first.", end false
+frame 2 contentBlockDelta
+frame 3 contentBlockStop
+frame 4 contentBlockDelta
+frame 5 contentBlockStop
+frame 6 contentBlockDelta
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"content":"The amber "},"finish_reason":null}],"usage":null}
+		commits
+		output "The amber ", end false
+frame 7 contentBlockDelta
+frame 8 contentBlockDelta
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"content":"lamp \u00abis\u00bb on"},"finish_reason":null}],"usage":null}
+		commits
+		output "lamp «is» on", end false
+frame 9 contentBlockStop
+frame 10 contentBlockStart
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"tooluse_1","type":"function","function":{"name":"find_port","arguments":""}}]},"finish_reason":null}],"usage":null}
+		output "find_port", end true
+frame 11 contentBlockDelta
+frame 12 contentBlockDelta
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\": \"amb"}}]},"finish_reason":null}],"usage":null}
+		commits
+		output "{\"city\": \"amb", end false
+frame 13 contentBlockDelta
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"er\", \"n\": 4111}"}}]},"finish_reason":null}],"usage":null}
+		commits
+		output "er\", \"n\": 4111}", end false
+frame 14 contentBlockStop
+frame 15 contentBlockStart
+	hidden
+		output "nova_grounding", end true
+frame 16 contentBlockDelta
+	hidden
+		commits
+		output "{\"query\":\"amber\"}", end false
+frame 17 contentBlockStop
+frame 18 contentBlockStart
+frame 19 contentBlockDelta
+frame 20 contentBlockStop
+frame 21 contentBlockStart
+frame 22 contentBlockDelta
+frame 23 contentBlockStop
+frame 24 messageStop
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}
+frame 25 metadata
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[],"usage":{"prompt_tokens":1050,"completion_tokens":75,"total_tokens":1125,"prompt_tokens_details":{"cached_tokens":300,"cache_write_tokens":700},"completion_tokens_details":{"reasoning_tokens":0}}}
+	data: [DONE]
+end
+content true, ended true, complete true, refused false
+stop tool "tool_use"
+usage final: {Input:50 CacheRead:300 CacheWrite:200 ExtendedCacheWrite:500 Output:75 Reasoning:0 WebSearches:0 WebFetches:0}
+

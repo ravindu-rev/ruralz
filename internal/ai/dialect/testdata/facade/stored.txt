@@ -1,0 +1,288 @@
+file of the Gemini API: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://generativelanguage.googleapis.com/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://generativelanguage.googleapis.com/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://generativelanguage.googleapis.com/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API in mixed case: by-reference
+  openai     {"type":"image_url","image_url":{"url":"HTTPS://GenerativeLanguage.GoogleAPIs.com/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"HTTPS://GenerativeLanguage.GoogleAPIs.com/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"HTTPS://GenerativeLanguage.GoogleAPIs.com/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API with a trailing dot: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://generativelanguage.googleapis.com./v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://generativelanguage.googleapis.com./v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://generativelanguage.googleapis.com./v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API behind user info: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://images.example@generativelanguage.googleapis.com/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://images.example@generativelanguage.googleapis.com/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://images.example@generativelanguage.googleapis.com/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API in front of user info: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://generativelanguage.googleapis.com/v1beta/files/abc@images.example"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://generativelanguage.googleapis.com/v1beta/files/abc@images.example"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://generativelanguage.googleapis.com/v1beta/files/abc@images.example"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API at a port: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://generativelanguage.googleapis.com:443/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://generativelanguage.googleapis.com:443/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://generativelanguage.googleapis.com:443/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API in JSON escapes: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https:\/\/\u0067enerativelanguage\u002egoogleapis.com\/v1beta\/files\/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https:\/\/\u0067enerativelanguage\u002egoogleapis.com\/v1beta\/files\/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https:\/\/\u0067enerativelanguage\u002egoogleapis.com\/v1beta\/files\/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API behind space: by-reference
+  openai     {"type":"image_url","image_url":{"url":" \n\thttps://generativelanguage.googleapis.com/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":" \n\thttps://generativelanguage.googleapis.com/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":" \n\thttps://generativelanguage.googleapis.com/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API in full-width letters: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://ｇｅｎｅｒａｔｉｖｅlanguage.googleapis.com/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://ｇｅｎｅｒａｔｉｖｅlanguage.googleapis.com/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://ｇｅｎｅｒａｔｉｖｅlanguage.googleapis.com/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API in full-width letters of a URL: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://%EF%BD%87enerativelanguage.googleapis.com/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://%EF%BD%87enerativelanguage.googleapis.com/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://%EF%BD%87enerativelanguage.googleapis.com/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API with an ideographic full stop: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://generativelanguage。googleapis.com/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://generativelanguage。googleapis.com/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://generativelanguage。googleapis.com/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API with a soft hyphen: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://generative­language.googleapis.com/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://generative­language.googleapis.com/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://generative­language.googleapis.com/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API of a region: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://us-central1-generativelanguage.googleapis.com/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://us-central1-generativelanguage.googleapis.com/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://us-central1-generativelanguage.googleapis.com/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API behind a backslash: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https:\\\\generativelanguage.googleapis.com/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https:\\\\generativelanguage.googleapis.com/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https:\\\\generativelanguage.googleapis.com/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file of the Gemini API with a line break: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://generative\nlanguage.googleapis.com/v1beta/files/abc"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://generative\nlanguage.googleapis.com/v1beta/files/abc"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://generative\nlanguage.googleapis.com/v1beta/files/abc"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+host in another alphabet: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://пример.example/a.png"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://пример.example/a.png"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://пример.example/a.png"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+image of user info: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://ann:secret@images.example/a.png"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://ann:secret@images.example/a.png"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://ann:secret@images.example/a.png"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+image without a host: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https:///a.png"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https:///a.png"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https:///a.png"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+image at an IPv4 address: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://192.0.2.7/a.png"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://192.0.2.7/a.png"}}
+  gemini     {"fileData":{"mimeType":"image/png","fileUri":"https://192.0.2.7/a.png"}}
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://192.0.2.7/a.png"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+image at an IPv6 address: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://[2001:db8::7]:8443/a.png"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://[2001:db8::7]:8443/a.png"}}
+  gemini     {"fileData":{"mimeType":"image/png","fileUri":"https://[2001:db8::7]:8443/a.png"}}
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://[2001:db8::7]:8443/a.png"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+image at an IPv6 address with a zone: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://[fe80::7%25eth0]/a.png"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://[fe80::7%25eth0]/a.png"}}
+  gemini     RZ-AI-002: messages[0].content[0].image_url.url names no host of the open web
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://[fe80::7%25eth0]/a.png"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+image at a host with a port: by-reference
+  openai     {"type":"image_url","image_url":{"url":"https://images-2.example.:8443/a.png"}}
+  anthropic  {"type":"image","source":{"type":"url","url":"https://images-2.example.:8443/a.png"}}
+  gemini     {"fileData":{"mimeType":"image/png","fileUri":"https://images-2.example.:8443/a.png"}}
+  bedrock    RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect bedrock takes no other
+  mistral    {"type":"image_url","image_url":{"url":"https://images-2.example.:8443/a.png"}}
+  ollama     RZ-AI-002: messages[0].content[0].image_url.url is no data URL, and dialect ollama takes no other
+
+file_data that is a URL: by-reference
+  openai     {"type":"file","file":{"filename":"a.pdf","file_data":"https://docs.example/a.pdf"}}
+  anthropic  RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  gemini     RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  bedrock    RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  mistral    RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  ollama     RZ-AI-002: messages[0].content[0] has no counterpart in dialect ollama
+
+file_data that is a URL behind space: by-reference
+  openai     {"type":"file","file":{"filename":"a.pdf","file_data":"                                                                                                    https://docs.example/a.pdf"}}
+  anthropic  RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  gemini     RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  bedrock    RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  mistral    RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  ollama     RZ-AI-002: messages[0].content[0] has no counterpart in dialect ollama
+
+file_data that is a URL of a file: by-reference
+  openai     {"type":"file","file":{"filename":"a.pdf","file_data":"file:///etc/passwd"}}
+  anthropic  RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  gemini     RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  bedrock    RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  mistral    RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  ollama     RZ-AI-002: messages[0].content[0] has no counterpart in dialect ollama
+
+file_data that is a URL without a scheme: by-reference
+  openai     {"type":"file","file":{"filename":"a.pdf","file_data":"//docs.example/a.pdf"}}
+  anthropic  RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  gemini     RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  bedrock    RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  mistral    RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  ollama     RZ-AI-002: messages[0].content[0] has no counterpart in dialect ollama
+
+file_data that is base64 alone: inline-media
+  openai     {"type":"file","file":{"filename":"a.pdf","file_data":"JVBERi0="}}
+  anthropic  RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  gemini     RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  bedrock    RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  mistral    RZ-AI-002: messages[0].content[0].file.file_data is no data URL
+  ollama     RZ-AI-002: messages[0].content[0] has no counterpart in dialect ollama
+
+file_data without a media type: inline-media
+  openai     {"type":"file","file":{"filename":"a.pdf","file_data":"data:;base64,JVBERi0="}}
+  anthropic  RZ-AI-002: messages[0].content[0].file.file_data is a data URL without a media type
+  gemini     RZ-AI-002: messages[0].content[0].file.file_data is a data URL without a media type
+  bedrock    RZ-AI-002: messages[0].content[0].file.file_data is a data URL without a media type
+  mistral    RZ-AI-002: messages[0].content[0].file.file_data is a data URL without a media type
+  ollama     RZ-AI-002: messages[0].content[0] has no counterpart in dialect ollama
+
+file_data that is no base64: inline-media
+  openai     {"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,JVBERi0=,https://docs.example"}}
+  anthropic  RZ-AI-002: messages[0].content[0].file.file_data is a data URL that holds no base64
+  gemini     RZ-AI-002: messages[0].content[0].file.file_data is a data URL that holds no base64
+  bedrock    RZ-AI-002: messages[0].content[0].file.file_data is a data URL that holds no base64
+  mistral    RZ-AI-002: messages[0].content[0].file.file_data is a data URL that holds no base64
+  ollama     RZ-AI-002: messages[0].content[0] has no counterpart in dialect ollama
+
+file_data of another character set: inline-media
+  openai     {"type":"file","file":{"filename":"a.pdf","file_data":"data:text/plain;charset=utf-16;base64,YQBiAA=="}}
+  anthropic  RZ-AI-002: messages[0].content[0].file.file_data is a data URL of a character set other than UTF-8
+  gemini     RZ-AI-002: messages[0].content[0].file.file_data is a data URL of a character set other than UTF-8
+  bedrock    RZ-AI-002: messages[0].content[0].file.file_data is a data URL of a character set other than UTF-8
+  mistral    RZ-AI-002: messages[0].content[0].file.file_data is a data URL of a character set other than UTF-8
+  ollama     RZ-AI-002: messages[0].content[0] has no counterpart in dialect ollama
+
+file_data in UTF-8: inline-media
+  openai     {"type":"file","file":{"filename":"a.pdf","file_data":"data:text/plain;charset=\"UTF-8\";base64,Y2Fmw6k="}}
+  anthropic  {"type":"document","source":{"type":"text","media_type":"text/plain","data":"café"},"title":"a.pdf"}
+  gemini     {"inlineData":{"mimeType":"text/plain","data":"Y2Fmw6k="}}
+  bedrock    {"document":{"format":"txt","name":"document-1","source":{"bytes":"Y2Fmw6k="}}}
+  mistral    {"type":"document_url","document_url":"data:text/plain;base64,Y2Fmw6k=","document_name":"a.pdf"}
+  ollama     RZ-AI-002: messages[0].content[0] has no counterpart in dialect ollama
+
+input_audio that is a URL: by-reference
+  openai     {"type":"input_audio","input_audio":{"data":"https://sounds.example/a.wav","format":"wav"}}
+  anthropic  RZ-AI-002: messages[0].content[0] has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  bedrock    RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  mistral    RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  ollama     RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+
+input_audio that is a URL behind space: by-reference
+  openai     {"type":"input_audio","input_audio":{"data":"                                                                                                    https://sounds.example/a.wav","format":"wav"}}
+  anthropic  RZ-AI-002: messages[0].content[0] has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  bedrock    RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  mistral    RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  ollama     RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+
+input_audio in the alphabet of URLs: inline-media
+  openai     {"type":"input_audio","input_audio":{"data":"UklGRg-_","format":"wav"}}
+  anthropic  RZ-AI-002: messages[0].content[0] has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  bedrock    RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  mistral    RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  ollama     RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+
+input_audio of nothing: inline-media
+  openai     {"type":"input_audio","input_audio":{"data":"","format":"wav"}}
+  anthropic  RZ-AI-002: messages[0].content[0] has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  bedrock    RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  mistral    RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+  ollama     RZ-AI-002: messages[0].content[0].input_audio.data is no base64
+
+input_audio in JSON escapes: inline-media
+  openai     {"type":"input_audio","input_audio":{"data":"UklGR\u0067\/=","format":"wav"}}
+  anthropic  RZ-AI-002: messages[0].content[0] has no counterpart in dialect anthropic
+  gemini     {"inlineData":{"mimeType":"audio/wav","data":"UklGRg/="}}
+  bedrock    {"audio":{"format":"wav","source":{"bytes":"UklGRg/="}}}
+  mistral    {"type":"input_audio","input_audio":"UklGRg/="}
+  ollama     {"type":"input_audio","input_audio":{"data":"UklGRg/=","format":"wav"}}
+

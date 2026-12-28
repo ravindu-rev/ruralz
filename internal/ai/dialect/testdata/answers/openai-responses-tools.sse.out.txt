@@ -1,0 +1,181 @@
+frame 0 
+	tag behind "resp_2" at response.id
+frame 1 
+0.0 assistant tool call function_call at item.arguments, id "call_1", name "find_port"
+	text "find_port"
+	JSON ""
+	output "find_port", end true
+	output "", end true
+	tag behind "fc_1" at item.id
+frame 2 , commits
+0.0 assistant tool call function_call_arguments at delta
+	partial JSON "{\"city\":\"am"
+	output "{\"city\":\"am", end false
+	tag behind "fc_1" at item_id
+frame 3 , commits
+0.0 assistant tool call function_call_arguments at delta
+	partial JSON "ber\",\"n\":41}"
+	output "ber\",\"n\":41}", end false
+	tag behind "fc_1" at item_id
+frame 4 
+0.0 assistant tool call function_call_arguments at arguments, name "find_port", repeats
+	text "find_port"
+	JSON "{\"city\":\"amber\",\"n\":41}"
+	tag behind "fc_1" at item_id
+frame 5 
+0.0 assistant tool call function_call at item.arguments, id "call_1", name "find_port", repeats
+	text "find_port"
+	JSON "{\"city\":\"amber\",\"n\":41}"
+	tag behind "fc_1" at item.id
+frame 6 
+0.1024 assistant tool call custom_tool_call at item.input, id "call_2", name "shell_words"
+	text "shell_words"
+	text ""
+	output "shell_words", end true
+	output "", end true
+	tag behind "ctc_1" at item.id
+frame 7 , commits
+0.1024 assistant tool call custom_tool_call_input at delta
+	text "list lamps"
+	output "list lamps", end false
+	tag behind "ctc_1" at item_id
+frame 8 
+0.1024 assistant tool call custom_tool_call_input at input, repeats
+	text "list lamps"
+	tag behind "ctc_1" at item_id
+frame 9 
+0.2048 assistant tool call code_interpreter_call at item.code
+	text ""
+	output "", end true
+	tag behind "ci_1" at item.id
+	tag behind "cntr_9" at item.container_id
+frame 10 
+	tag behind "ci_1" at item_id
+frame 11 , commits
+0.2048 assistant tool call code_interpreter_call_code at delta
+	text "print('amber')"
+	output "print('amber')", end false
+	tag behind "ci_1" at item_id
+frame 12 
+0.2048 assistant tool call code_interpreter_call_code at code, repeats
+	text "print('amber')"
+	tag behind "ci_1" at item_id
+frame 13 
+0.2048 assistant tool call code_interpreter_call at item.code, repeats
+	text "print('amber')"
+0.2048 assistant tool result code_interpreter_call at item.outputs
+	text "logs"
+	text "amber\n"
+	text "image"
+	text "https://example.com/plot.png"
+	tag behind "ci_1" at item.id
+	tag behind "cntr_9" at item.container_id
+frame 14 
+0.3072 assistant tool call mcp_call at item.arguments, name "berths"
+	text "berths"
+	JSON ""
+-1.0  other text server_label at item.server_label
+	text "harbor"
+	output "berths", end true
+	output "", end true
+	tag behind "mcp_1" at item.id
+frame 15 , commits
+0.3072 assistant tool call mcp_call_arguments at delta
+	partial JSON "{\"port\":\"amber bay\"}"
+	output "{\"port\":\"amber bay\"}", end false
+	tag behind "mcp_1" at item_id
+frame 16 
+0.3072 assistant tool call mcp_call_arguments at arguments, repeats
+	JSON "{\"port\":\"amber bay\"}"
+	tag behind "mcp_1" at item_id
+frame 17 
+0.3072 assistant tool call mcp_call at item.arguments, name "berths", repeats
+	text "berths"
+	JSON "{\"port\":\"amber bay\"}"
+0.3072 assistant tool result mcp_call at item.output
+	text "two free berths"
+-1.0  other text server_label at item.server_label
+	text "harbor"
+	tag behind "mcp_1" at item.id
+	tag behind "mcpr_4" at item.approval_request_id
+frame 18 
+	tag behind "ig_1" at item.id
+frame 19 
+0.4096 assistant media (inline-media) image_generation_call at partial_image_b64
+	tag behind "ig_1" at item_id
+frame 20 
+0.4096 assistant media (inline-media) image_generation_call at item.result, repeats
+-1.0  other text revised_prompt at item.revised_prompt
+	text "An amber lamp by the sea"
+	tag behind "ig_1" at item.id
+frame 21 
+0.5120 assistant tool call shell_call at item.action, id "call_5"
+	number "1000"
+	number "4096"
+	output "{\"commands\":[],\"timeout_ms\":1000,\"max_output_length\":4096}", end true
+	tag behind "sh_1" at item.id
+	tag behind "cntr_9" at item.environment.container_id
+frame 22 
+0.5120 assistant tool call shell_call_command at command
+	text ""
+	output "", end true
+frame 23 , commits
+0.5120 assistant tool call shell_call_command at delta
+	text "ls amber"
+	output "ls amber", end false
+frame 24 
+0.5120 assistant tool call shell_call_command at command, repeats
+	text "ls amber"
+frame 25 , commits
+0.6144 assistant tool result shell_call_output_content at delta
+	text "lamp one\n"
+	text ""
+	tag behind "sho_1" at item_id
+frame 26 
+0.6144 assistant tool result shell_call_output_content at output, repeats
+	text "lamp one\n"
+	text ""
+	text "exit"
+	number "0"
+	tag behind "sho_1" at item_id
+frame 27 
+	tag behind "msg_2" at item.id
+frame 28 , commits
+0.7168 assistant refusal refusal at delta
+	text "I will not"
+	output "I will not", end false
+	tag behind "msg_2" at item_id
+frame 29 
+0.7168 assistant refusal refusal at refusal, repeats
+	text "I will not"
+	tag behind "msg_2" at item_id
+frame 30 , commits
+0.8192 assistant reasoning reasoning_text at delta
+	text "thinking aloud"
+	output "thinking aloud", end false
+	tag behind "rs_2" at item_id
+frame 31 
+0.8192 assistant reasoning reasoning_text at text, repeats
+	text "thinking aloud"
+	tag behind "rs_2" at item_id
+frame 32 , commits
+0.0 assistant media (inline-media) audio at delta
+frame 33 , commits
+0.0 assistant text audio.transcript at delta
+	text "amber spoken"
+	output "amber spoken", end false
+frame 34 
+frame 35 , commits
+0.9216 assistant text murmur at delta
+	text "a kind of text to come"
+	output "a kind of text to come", end false
+	tag behind "mm_1" at item_id
+frame 36 
+	tag behind "cmp_1" at item_id
+frame 37 
+	tag behind "cmp_1" at item.id
+frame 38 
+	tag behind "resp_2" at response.id
+content true, ended true, complete true, refused false
+stop length "max_output_tokens"
+usage final: {Input:50 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:512 Reasoning:0 WebSearches:0 WebFetches:0}

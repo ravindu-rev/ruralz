@@ -1,0 +1,161 @@
+Anthropic Messages generate, model "assistant", stream true, usage chunk false
+cap 4000, choices 1, cache key "" false, extended cache false, 6 markers
+approximate true
+tool function "later" at messages[4].content[1].tool.definition
+tool server "web_fetch_20260309" at messages[4].content[2].tool.definition
+tool server "mcp_servers" at mcp_servers[0]
+tool function "look_up" at tools[0]
+tool function "other" at tools[1]
+tool server "web_search_20260209" at tools[2]
+tool server "bash_20250124" at tools[3]
+tool server "mcp_toolset" at tools[4]
+stored ID foreign "file_1" at messages[1].content[3].source.file_id
+stored ID foreign "file_2" at messages[1].content[9].source.file_id
+stored ID foreign "file_3" at messages[1].content[11].file_id
+stored ID returned "container_1" at container.id
+stored ID foreign "skill_1" at container.skills[1].skill_id
+stored ID returned "msg_1" at diagnostics.previous_message_id
+stored ID returned "msg_0" at thread.previous_message_id
+stored ID foreign "profile_1" at user_profile_id
+-1.0 system text text at system[0].text
+	text "Answer in one sentence."
+-1.1 system text text at system[1].text
+	text "Use the metric system."
+0.0 user text text at messages[0].content
+	text "Hello there"
+1.0 user text text at messages[1].content[0].text
+	text "What is in these?"
+1.1 user media (inline-media) image at messages[1].content[1].source.data
+1.2 user reference (by-reference) image at messages[1].content[2].source
+1.3 user reference (by-reference) image at messages[1].content[3].source
+1.4 user text title at messages[1].content[4].title
+	text "Report"
+1.5 user text context at messages[1].content[4].context
+	text "From the archive"
+1.6 user text document at messages[1].content[4].source.data
+	text "It rains in Bergen."
+1.7 user text text at messages[1].content[5].source.content[0].text
+	text "It snows in Oslo."
+1.8 user media (inline-media) image at messages[1].content[5].source.content[1].source.data
+1.9 user text text at messages[1].content[6].source.content
+	text "The sun shines."
+1.10 user media (inline-media) document at messages[1].content[7].source.data
+1.11 user reference (by-reference) document at messages[1].content[8].source
+1.12 user reference (by-reference) document at messages[1].content[9].source
+1.13 user text source at messages[1].content[10].source
+	text "https://example.com/a b"
+1.14 user text title at messages[1].content[10].title
+	text "A page"
+1.15 user text text at messages[1].content[10].content[0].text
+	text "What it says"
+1.16 user reference (by-reference) container_upload at messages[1].content[11]
+2.0 assistant reasoning thinking at messages[2].content[0].thinking
+	text "They want the weather."
+2.1 assistant reference (by-reference) redacted_thinking at messages[2].content[1]
+2.2 assistant text text at messages[2].content[2].text
+	text "It rains there."
+2.3 assistant tool call tool_use at messages[2].content[3].input, id "toolu_1", name "look_up"
+	text "toolu_1"
+	text "look_up"
+	name "city"
+	text "Oslo"
+	name "days"
+	number "3"
+2.4 assistant reference (by-reference) server_tool_use at messages[2].content[4]
+2.5 assistant reference (by-reference) web_search_tool_result at messages[2].content[5]
+2.6 assistant other text cited_text at messages[2].content[2].citations[0].cited_text
+	text "It rains in Bergen."
+2.7 assistant other text document_title at messages[2].content[2].citations[0].document_title
+	text "Report 1"
+2.8 assistant other text cited_text at messages[2].content[2].citations[1].cited_text
+	text "Rain all day"
+2.9 assistant other text url at messages[2].content[2].citations[1].url
+	text "https://example.com/a b"
+2.10 assistant other text title at messages[2].content[2].citations[1].title
+	text "A page"
+2.11 assistant other text cited_text at messages[2].content[2].citations[2].cited_text
+	text "What it says"
+2.12 assistant other text source at messages[2].content[2].citations[2].source
+	text "a source"
+2.13 assistant other text title at messages[2].content[2].citations[2].title
+	text "A page"
+2.14 assistant other text tool_id at messages[2].content[3].caller.tool_id
+	text "srvtoolu_0"
+3.0 user tool result text at messages[3].content[0].content[0].text, id "toolu_1"
+	text "7 degrees"
+3.1 user media (inline-media) image at messages[3].content[0].content[1].source.data, id "toolu_1"
+3.2 user reference (by-reference) tool_reference at messages[3].content[0].content[2], id "toolu_1"
+3.3 user tool result tool_result, id "toolu_1"
+	text "toolu_1"
+3.4 user tool result text at messages[3].content[1].content, id "toolu_2"
+	text "8 degrees"
+	text "toolu_2"
+3.5 user tool result tool_result, id "toolu_3"
+	text "toolu_3"
+4.0 system text text at messages[4].content[0].text
+	text "Mind the rain."
+-1.2  tool definition tool at messages[4].content[1].tool.definition
+	text "later"
+	text "Added later"
+	name "type"
+	text "object"
+4.1 system reference (by-reference) tool_addition at messages[4].content[3]
+4.2 system reference (by-reference) tool_removal at messages[4].content[4]
+-1.3  reference (by-reference) container at container
+-1.4  reference (by-reference) diagnostics at diagnostics.previous_message_id
+-1.5  schema json_schema at output_config.format.schema
+	name "type"
+	text "object"
+	name "properties"
+	name "files"
+	name "type"
+	text "integer"
+-1.6  schema json_schema at output_format.schema
+	name "type"
+	text "object"
+-1.7  reference (by-reference) resumption at resumption.token
+-1.8  reference (by-reference) thread at thread.previous_message_id
+-1.9  tool definition tool at tools[0]
+	text "look_up"
+	text "Weather of a city"
+	name "type"
+	text "object"
+	name "properties"
+	name "city"
+	name "type"
+	text "string"
+	name "city"
+	text "Oslo"
+-1.10  tool definition tool at tools[1]
+	text "other"
+	name "type"
+	text "object"
+-1.11  reference (by-reference) user_profile_id at user_profile_id
+-1.12  other text billing_policy at billing_policy
+	name "billing_policy"
+	name "type"
+	text "fallback"
+	name "bill_to"
+	text "the other one"
+-1.13  other text instructions at compaction.instructions
+	text "Keep the numbers."
+-1.14  other text exclude_tools at context_management.edits[0].exclude_tools[0]
+	text "look up"
+-1.15  other text instructions at context_management.edits[2].instructions
+	text "Keep the names."
+-1.16  other text fallback_credit_token at fallback_credit_token
+	name "fallback_credit_token"
+	text "a token"
+-1.17  other text fallbacks at fallbacks
+	name "fallbacks"
+	name "model"
+	text "claude-haiku-5-5"
+-1.18  other text metadata at metadata
+	name "metadata"
+	name "user_id"
+	text "user 42"
+-1.19  other text stop_sequences at stop_sequences
+	name "stop_sequences"
+	text "END OF"
+-1.20  other text name at tool_choice.name
+	text "look_up"

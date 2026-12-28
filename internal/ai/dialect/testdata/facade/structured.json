@@ -1,0 +1,18 @@
+{
+  "model": "assistant",
+  "messages": [
+    {"role": "system", "content": [{"type": "text", "text": "Read invoices.", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]},
+    {"role": "user", "content": [
+      {"type": "file", "file": {"filename": "invoice 7.pdf", "file_data": "data:application/pdf;base64,JVBERi0="}, "cache_control": {"type": "ephemeral"}},
+      {"type": "text", "text": "What is the total?"}
+    ]}
+  ],
+  "cache_control": {"type": "ephemeral"},
+  "response_format": {"type": "json_schema", "json_schema": {
+    "name": "invoice",
+    "description": "The sum of an invoice",
+    "strict": true,
+    "schema": {"type": "object", "properties": {"total": {"type": "number"}, "currency": {"type": "string"}}, "required": ["total", "currency"], "additionalProperties": false}
+  }},
+  "prompt_cache_key": "invoices"
+}

@@ -1,0 +1,48 @@
+frame 0 , commits
+0.0 assistant reasoning thinking at message.thinking
+	text "Which"
+0.0 assistant text content at message.content
+	text ""
+	output "Which", end false
+	output "", end false
+frame 1 , commits
+0.0 assistant reasoning thinking at message.thinking
+	text " lamp?"
+0.0 assistant text content at message.content
+	text ""
+	output " lamp?", end false
+	output "", end false
+frame 2 , commits
+0.0 assistant text content at message.content
+	text "The amber"
+0.0 assistant other text logprobs at logprobs, repeats
+	text "The amber"
+	text "The"
+	output "The amber", end false
+frame 3 , commits
+0.0 assistant text content at message.content
+	text " lamp"
+	output " lamp", end false
+frame 4 , commits
+0.0 assistant text content at message.content
+	text ""
+0.0 assistant tool call function at message.tool_calls[0].function.arguments, id "call_a1", name "find_port"
+	text "find_port"
+	name "city"
+	text "amber"
+	name "n"
+	number "4111"
+0.1 assistant tool call function at message.tool_calls[1].function.arguments, id "call_a2", name "lamp_on"
+	text "lamp_on"
+	output "", end false
+	output "find_port", end true
+	output "{\"city\":\"amber\",\"n\":4111}", end true
+	output "lamp_on", end true
+	output "{}", end true
+frame 5 
+0.0 assistant text content at message.content
+	text ""
+	output "", end false
+content true, ended true, complete true, refused false
+stop tool "stop"
+usage final: {Input:16 CacheRead:10 CacheWrite:0 ExtendedCacheWrite:0 Output:282 Reasoning:0 WebSearches:0 WebFetches:0}

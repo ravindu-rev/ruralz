@@ -149,6 +149,147 @@ func CheckNumber(lit json.Number) error {
 	return nil
 }
 
+// decimal is a number literal taken apart. It stands for value × 10^exp, value
+// being the integer of its significant digits, which neither start nor end with
+// a 0.
+type decimal struct {
+	neg bool
+	// value has the sign of the literal, and is the nearest bound of an int64
+	// where that has no room for it.
+	value int64
+	// head are the first digits, and n is the number of all of them, 0 for a
+	// literal that is zero.
+	head [19]byte
+	n    int
+	exp  int64
+}
+
+// add puts the digit c behind those of d.
+func (d *decimal) add(c byte) {
+	if d.n < len(d.head) {
+		d.head[d.n] = c
+	}
+	d.n++
+	d.value = shiftDigit(d.value, c, d.neg)
+}
+
+// shiftDigit returns v × 10 and the digit c, or the bound of an int64 that
+// this would pass. v is not above 0 with neg, and not below it without.
+func shiftDigit(v int64, c byte, neg bool) int64 {
+	digit := int64(c - '0')
+	switch {
+	case neg && v < (math.MinInt64+digit)/10:
+		return math.MinInt64
+	case neg:
+		return v*10 - digit
+	case v > (math.MaxInt64-digit)/10:
+		return math.MaxInt64
+	default:
+		return v*10 + digit
+	}
+}
+
+// readDecimal takes a valid number literal of any length apart, without a copy
+// of it.
+func readDecimal[T ~string | ~[]byte](lit T) decimal {
+	d := decimal{neg: lit[0] == '-'}
+	i := 0
+	if d.neg {
+		i = 1
+	}
+	// zeros are those behind the last digit that counts so far.
+	zeros, fraction := 0, 0
+	point := false
+	for ; i < len(lit) && lit[i] != 'e' && lit[i] != 'E'; i++ {
+		c := lit[i]
+		if c == '.' {
+			point = true
+			continue
+		}
+		if point {
+			fraction++
+		}
+		if c == '0' {
+			if d.n > 0 {
+				zeros++
+			}
+			continue
+		}
+		for ; zeros > 0; zeros-- {
+			d.add('0')
+		}
+		d.add(c)
+	}
+	exp, neg := int64(0), false
+	for i++; i < len(lit); i++ {
+		switch c := lit[i]; c {
+		case '+':
+		case '-':
+			neg = true
+		default:
+			// Past the bound the number is 0, or too large for every type.
+			exp = min(exp*10+int64(c-'0'), math.MaxInt32)
+		}
+	}
+	if neg {
+		exp = -exp
+	}
+	d.exp = exp - int64(fraction) + int64(zeros)
+	return d
+}
+
+// Integer returns the integer that the number literal lit stands for,
+// whatever its spelling: 1000, 1000.0 and 1e3 are one integer. One outside
+// the range of an int64 is returned as its nearest bound. ok is false when
+// lit is no RFC 8259 number or has a fraction.
+func Integer[T ~string | ~[]byte](lit T) (v int64, ok bool) {
+	if len(lit) == 0 {
+		return 0, false
+	}
+	if end, bad := scanNumber(lit, 0); bad >= 0 || end != len(lit) {
+		return 0, false
+	}
+	d := readDecimal(lit)
+	if d.n == 0 {
+		return 0, true
+	}
+	if d.exp < 0 {
+		return 0, false
+	}
+	v = d.value
+	for ; d.exp > 0 && v != math.MaxInt64 && v != math.MinInt64; d.exp-- {
+		v = shiftDigit(v, '0', d.neg)
+	}
+	return v, true
+}
+
+// Double returns the double that the number literal lit stands for. ok is false
+// when lit is no RFC 8259 number or out of the range of a double. Of a literal
+// with more than 19 digits it reads the first ones, so the double may be the
+// one next to the nearest. It takes no memory, however long the literal is.
+func Double[T ~string | ~[]byte](lit T) (v float64, ok bool) {
+	if len(lit) == 0 {
+		return 0, false
+	}
+	if end, bad := scanNumber(lit, 0); bad >= 0 || end != len(lit) {
+		return 0, false
+	}
+	d := readDecimal(lit)
+	// A sign, the digits and an exponent of at most 12 bytes: a string of that
+	// size needs no memory of its own.
+	var buf [32]byte
+	out := buf[:0]
+	if d.neg {
+		out = append(out, '-')
+	}
+	if d.n == 0 {
+		out = append(out, '0')
+	}
+	n := min(d.n, len(d.head))
+	out = append(append(out, d.head[:n]...), 'e')
+	return finiteDouble(string(strconv.AppendInt(out, d.exp+int64(d.n-n), 10)))
+}
+
 // safeInteger returns the magnitude of a valid number literal that is an
 // integer literal within ±MaxSafeInteger.
 func safeInteger(s string) (uint64, bool) {

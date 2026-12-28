@@ -1,0 +1,166 @@
+frame 0 
+0.0 assistant reasoning reasoning_text at output[0].content[0].text
+	text "A long thought"
+0.512 assistant reasoning summary_text at output[0].summary[0].text
+	text "First lamp"
+0.513 assistant reasoning summary_text at output[0].summary[1].text
+	text "Second lamp"
+0.1024 assistant tool call file_search_call at output[1].queries
+	text "amber lamps"
+0.1024 assistant tool result file_search_call at output[1].results
+	text "file-7"
+	text "lamp list.txt"
+	number "0.9"
+	text "amber lamp, two of them"
+	text "low shelf"
+0.2048 assistant tool call web_search_call at output[2].action
+	text "search"
+	text "amber lamp"
+0.3072 assistant tool call web_search_call at output[3].action
+	text "open_page"
+	text "https://example.com/lamps"
+0.4096 assistant tool call code_interpreter_call at output[4].code
+	text "1 + 1"
+0.4096 assistant tool result code_interpreter_call at output[4].outputs
+	text "logs"
+	text "two"
+0.5120 assistant other text server_label at output[5].server_label
+	text "harbor"
+0.5121 assistant other text tools at output[5].tools
+	text "berths"
+	text "Lists free berths"
+	text "object"
+0.6144 assistant tool call mcp_approval_request at output[6].arguments, name "berths"
+	text "berths"
+	JSON "{\"port\":\"amber bay\"}"
+0.6145 assistant other text server_label at output[6].server_label
+	text "harbor"
+0.7168 assistant tool call computer_call at output[7].action, id "call_6"
+	text "type"
+	text "amber words"
+0.7169 assistant other text pending_safety_checks at output[7].pending_safety_checks
+	text "sc_1"
+	text "malicious_instructions"
+	text "Look out for lamps"
+0.8192 assistant tool call local_shell_call at output[8].action, id "call_7"
+	text "exec"
+	text "ls"
+	text "amber dir"
+	text "on now"
+	number "1000"
+	text "/tmp"
+0.9216 assistant tool call apply_patch_call at output[9].operation, id "call_8"
+	text "update_file"
+	text "lamp.txt"
+	text "-off now\n+on now"
+0.10240 assistant tool call tool_search_call at output[10].arguments, id "call_9"
+	name "goal"
+	text "find lamps"
+0.11264 assistant other text tools at output[11].tools
+	text "function"
+	text "lamp_on"
+	text "Turns a lamp on"
+	text "object"
+0.13312 assistant text output_text at output[13].content[0].text
+	text "Two amber lamps"
+0.13313 assistant other text logprobs at output[13].content[0].logprobs, repeats
+	text "Two"
+0.13313 assistant refusal refusal at output[13].content[1].refusal
+	text "No third lamp"
+0.13314 assistant other text filename at output[13].content[0].annotations[0].filename
+	text "lamp list.txt"
+0.13315 assistant other text filename at output[13].content[0].annotations[1].filename
+	text "plot of lamps.png"
+-1.0  other text instructions at instructions, echo
+	name "type"
+	text "message"
+	name "role"
+	text "developer"
+	name "content"
+	name "type"
+	text "input_text"
+	name "text"
+	text "Answer in amber prose."
+-1.1  other text prompt_cache_key at prompt_cache_key, echo
+	text "lamp shop"
+-1.2  other text prompt_cache_options at prompt_cache_options, echo
+	name "mode"
+	text "implicit"
+	name "ttl"
+	text "30m"
+-1.3  other text reasoning at reasoning, echo
+	name "effort"
+	text "medium"
+	name "summary"
+	text "auto"
+-1.4  other text safety_identifier at safety_identifier, echo
+	text "shop visitor"
+-1.5  other text text at text, echo
+	name "format"
+	name "type"
+	text "json_schema"
+	name "name"
+	text "lamps"
+	name "schema"
+	name "type"
+	text "object"
+	name "title"
+	text "Lamps of the shop"
+	name "strict"
+	name "verbosity"
+	text "medium"
+-1.6  other text tool_choice at tool_choice, echo
+	text "auto"
+-1.7  other text tools at tools, echo
+	name "type"
+	text "code_interpreter"
+	name "type"
+	text "function"
+	name "name"
+	text "find_port"
+	name "description"
+	text "Finds a port"
+	name "parameters"
+	name "type"
+	text "object"
+	name "strict"
+-1.8  other text truncation at truncation, echo
+	text "disabled"
+-1.9  other text metadata at metadata, echo
+	name "shop"
+	text "amber lane"
+	output "A long thought", end true
+	output "First lamp", end true
+	output "Second lamp", end true
+	output "[\"amber lamps\"]", end true
+	output "{\"type\": \"search\", \"query\": \"amber lamp\"}", end true
+	output "{\"type\": \"open_page\", \"url\": \"https://example.com/lamps\"}", end true
+	output "1 + 1", end true
+	output "berths", end true
+	output "{\"port\":\"amber bay\"}", end true
+	output "{\"type\": \"type\", \"text\": \"amber words\"}", end true
+	output "{\"type\": \"exec\", \"command\": [\"ls\", \"amber dir\"], \"env\": {\"LAMP\": \"on now\"}, \"timeout_ms\": 1000, \"working_directory\": \"/tmp\"}", end true
+	output "{\"type\": \"update_file\", \"path\": \"lamp.txt\", \"diff\": \"-off now\\n+on now\"}", end true
+	output "{\"goal\": \"find lamps\"}", end true
+	output "Two amber lamps", end true
+	output "No third lamp", end true
+	tag behind "resp_5" at id
+	tag behind "rs_5" at output[0].id
+	tag behind "fs_1" at output[1].id
+	tag behind "ws_5" at output[2].id
+	tag behind "ws_6" at output[3].id
+	tag behind "ci_5" at output[4].id
+	tag behind "cntr_5" at output[4].container_id
+	tag behind "mcpl_1" at output[5].id
+	tag behind "mcpr_1" at output[6].id
+	tag behind "cu_1" at output[7].id
+	tag behind "ls_1" at output[8].id
+	tag behind "ap_1" at output[9].id
+	tag behind "tsc_1" at output[10].id
+	tag behind "tso_1" at output[11].id
+	tag behind "cmp_5" at output[12].id
+	tag behind "msg_5" at output[13].id
+	tag behind "resp_0" at prompt_cache_options.comparison_response_id
+content true, ended true, complete true, refused false
+stop tool "completed"
+usage final: {Input:16 CacheRead:0 CacheWrite:64 ExtendedCacheWrite:0 Output:40 Reasoning:30 WebSearches:1 WebFetches:0}

@@ -368,7 +368,16 @@ func AppendString(dst []byte, s string) ([]byte, error) {
 // appends the same bytes AppendString(dst, string(s)) does, without
 // converting s, so a caller decoding into reused scratch allocates nothing.
 func AppendStringBytes(dst, s []byte) ([]byte, error) {
-	dst = append(dst, '"')
+	dst, err := AppendEscaped(append(dst, '"'), s)
+	if err != nil {
+		return dst, err
+	}
+	return append(dst, '"'), nil
+}
+
+// AppendEscaped appends s as AppendStringBytes writes it between the quotes, so
+// a caller writes one string in pieces of whole characters.
+func AppendEscaped(dst, s []byte) ([]byte, error) {
 	start := 0
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -389,8 +398,22 @@ func AppendStringBytes(dst, s []byte) ([]byte, error) {
 		i++
 		start = i
 	}
-	dst = append(dst, s[start:]...)
-	return append(dst, '"'), nil
+	return append(dst, s[start:]...), nil
+}
+
+// EscapedLen returns the number of bytes that AppendString writes between the
+// quotes for s, a string that is valid UTF-8.
+func EscapedLen[T ~string | ~[]byte](s T) int {
+	n := len(s)
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c == '"', c == '\\', c == '\b', c == '\t', c == '\n', c == '\f', c == '\r':
+			n++
+		case c < 0x20:
+			n += len(`\u0000`) - 1
+		}
+	}
+	return n
 }
 
 // appendEscape appends the escape of an ASCII byte AppendString escapes:

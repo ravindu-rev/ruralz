@@ -1,0 +1,27 @@
+stream true
+frame 0
+	data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[{"index":0,"delta":{"role":"assistant","refusal":null},"finish_reason":null}]}
+		commits
+frame 1
+	data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[{"index":0,"delta":{"audio":{"id":"audio_9","transcript":"The amber"}},"finish_reason":null}]}
+		commits
+		output "The amber", end false
+frame 2
+	data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[{"index":0,"delta":{"audio":{"id":"audio_9","data":"AAECAwQF"}},"finish_reason":null}]}
+		commits
+frame 3
+	data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[{"index":0,"delta":{"audio":{"id":"audio_9","transcript":" light"}},"finish_reason":null}]}
+		commits
+		output " light", end false
+frame 4
+	data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[{"index":0,"delta":{"audio":{"id":"audio_9","expires_at":1790003600}},"finish_reason":"stop"}]}
+		commits
+frame 5
+	data: {"id":"chatcmpl-Aa3","object":"chat.completion.chunk","created":1790000002,"model":"gpt-audio-2","choices":[],"usage":{"prompt_tokens":14,"completion_tokens":60,"total_tokens":74,"completion_tokens_details":{"audio_tokens":48,"reasoning_tokens":0,"text_tokens":12}}}
+frame 6
+	data: [DONE]
+end
+content true, ended true, complete true, refused false
+stop end "stop"
+usage final: {Input:14 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:60 Reasoning:0 WebSearches:0 WebFetches:0}
+

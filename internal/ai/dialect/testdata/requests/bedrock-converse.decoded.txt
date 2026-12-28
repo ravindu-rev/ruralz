@@ -1,0 +1,145 @@
+Bedrock Converse generate, model "assistant", stream false, usage chunk false
+cap 4000, choices 1, cache key "" false, extended cache false, 5 markers
+approximate true
+tool server "web_search_20260209" at additionalModelRequestFields.tools[0]
+tool function "extra" at additionalModelRequestFields.tools[1]
+tool function "look_up" at toolConfig.tools[0].toolSpec
+tool server "nova_grounding" at toolConfig.tools[2].systemTool
+stored ID foreign "s3://bucket/cat.png" at messages[0].content[2].image.source.s3Location.uri
+stored ID foreign "s3://bucket/report.pdf" at messages[0].content[6].document.source.s3Location.uri
+stored ID foreign "s3://bucket/clip.mp4" at messages[0].content[8].video.source.s3Location.uri
+-1.0  tool definition tool at additionalModelRequestFields.tools[1]
+	text "extra"
+	text "Added beside"
+	name "type"
+	text "object"
+0.0 user text text at messages[0].content[0].text
+	text "What is in \"these\" files?"
+0.1 user media (inline-media) image at messages[0].content[1].image.source.bytes
+0.2 user reference (by-reference) image at messages[0].content[2].image.source.s3Location
+0.3 user other text name at messages[0].content[3].document.name
+	text "report q3"
+0.4 user text context at messages[0].content[3].document.context
+	text "From the archive"
+0.5 user media (inline-media) document at messages[0].content[3].document.source.bytes
+0.6 user other text name at messages[0].content[4].document.name
+	text "note"
+0.7 user text document at messages[0].content[4].document.source.text
+	text "It rains in Bergen."
+0.8 user other text name at messages[0].content[5].document.name
+	text "parts"
+0.9 user text text at messages[0].content[5].document.source.content[0].text
+	text "It snows in Oslo."
+0.10 user other text name at messages[0].content[6].document.name
+	text "far"
+0.11 user reference (by-reference) document at messages[0].content[6].document.source.s3Location
+0.12 user media (inline-media) video at messages[0].content[7].video.source.bytes
+0.13 user reference (by-reference) video at messages[0].content[8].video.source.s3Location
+0.14 user media (inline-media) audio at messages[0].content[9].audio.source.bytes
+0.15 user text guardContent at messages[0].content[11].guardContent.text.text
+	text "Only this is looked at."
+0.16 user media (inline-media) image at messages[0].content[12].guardContent.image.source.bytes
+0.17 user text source at messages[0].content[13].searchResult.source
+	text "https://example.com/a b"
+0.18 user text title at messages[0].content[13].searchResult.title
+	text "A page"
+0.19 user text text at messages[0].content[13].searchResult.content[0].text
+	text "What it says"
+1.0 assistant reasoning reasoningContent at messages[1].content[0].reasoningContent.reasoningText.text
+	text "They want the weather."
+1.1 assistant reference (by-reference) redactedContent at messages[1].content[1].reasoningContent.redactedContent
+1.2 assistant text text at messages[1].content[2].text
+	text "I will look it up."
+1.3 assistant tool call toolUse at messages[1].content[3].toolUse.input, id "tooluse_1", name "look_up"
+	text "tooluse_1"
+	text "look_up"
+	name "city"
+	text "Oslo"
+	name "days"
+	number "3"
+1.4 assistant tool call server_tool_use at messages[1].content[4].toolUse.input, id "tooluse_2", name "nova_grounding"
+	text "tooluse_2"
+	text "nova_grounding"
+1.5 assistant text text at messages[1].content[5].citationsContent.content[0].text
+	text "It rains there."
+1.6 assistant other text title at messages[1].content[5].citationsContent.citations[0].title
+	text "Report 1"
+1.7 assistant other text source at messages[1].content[5].citationsContent.citations[0].source
+	text "a source"
+1.8 assistant other text text at messages[1].content[5].citationsContent.citations[0].sourceContent[0].text
+	text "It rains in Bergen."
+1.9 assistant other text url at messages[1].content[5].citationsContent.citations[1].location.web.url
+	text "https://example.com/a b"
+1.10 assistant other text domain at messages[1].content[5].citationsContent.citations[1].location.web.domain
+	text "example dot com"
+2.0 user tool result text at messages[2].content[0].toolResult.content[0].text, id "tooluse_1"
+	text "7 degrees"
+2.1 user tool result json at messages[2].content[0].toolResult.content[1].json, id "tooluse_1"
+	name "temperature"
+	number "7"
+	name "sky"
+	text "clear all day"
+2.2 user media (inline-media) image at messages[2].content[0].toolResult.content[2].image.source.bytes, id "tooluse_1"
+2.3 user other text name at messages[2].content[0].toolResult.content[3].document.name, id "tooluse_1"
+	text "map"
+2.4 user media (inline-media) document at messages[2].content[0].toolResult.content[3].document.source.bytes, id "tooluse_1"
+2.5 user media (inline-media) video at messages[2].content[0].toolResult.content[4].video.source.bytes, id "tooluse_1"
+2.6 user tool result source at messages[2].content[0].toolResult.content[5].searchResult.source, id "tooluse_1"
+	text "s"
+2.7 user tool result title at messages[2].content[0].toolResult.content[5].searchResult.title, id "tooluse_1"
+	text "Another page"
+2.8 user tool result text at messages[2].content[0].toolResult.content[5].searchResult.content[0].text, id "tooluse_1"
+	text "What that says"
+	text "tooluse_1"
+2.9 user tool result json at messages[2].content[1].toolResult.content[0].json, id "tooluse_2"
+	text "plain"
+	text "tooluse_2"
+2.10 user reference (by-reference) toolAddition at messages[2].content[2].toolAddition
+2.11 user reference (by-reference) toolRemoval at messages[2].content[3].toolRemoval
+-1.1  schema jsonSchema at outputConfig.textFormat.structure.jsonSchema
+	JSON "{\"type\": \"object\", \"title\": \"The files\"}"
+	text "summary"
+	text "What the files hold"
+-1.2  text promptVariables at promptVariables.*
+	text "Ada L."
+-1.3 system text text at system[0].text
+	text "Answer in one sentence."
+-1.4 system text guardContent at system[2].guardContent.text.text
+	text "Mind the rain."
+-1.5  tool definition tool at toolConfig.tools[0].toolSpec
+	text "look_up"
+	text "Weather of a city"
+	name "type"
+	text "object"
+	name "properties"
+	name "city"
+	name "type"
+	text "string"
+-1.6  other text stopSequences at additionalModelRequestFields.generationConfig.stopSequences
+	name "stopSequences"
+	text "END OF"
+-1.7  other text note at additionalModelRequestFields.inferenceConfig.note
+	name "note"
+	text "to the model"
+-1.8  other text reasoning_config at additionalModelRequestFields.reasoning_config
+	name "reasoning_config"
+	name "type"
+	text "enabled"
+	name "budget_tokens"
+	number "1024"
+-1.9  other text stopSequences at additionalModelRequestFields.textGenerationConfig.stopSequences
+	name "stopSequences"
+	text "fin"
+-1.10  other text stopSequences at inferenceConfig.stopSequences[0]
+	text "END OF"
+-1.11  other text projectIdentifier at projectIdentifier
+	name "projectIdentifier"
+	text "the north project"
+-1.12  other text * at promptVariables.*
+	name "customer name"
+-1.13  other text requestMetadata at requestMetadata
+	name "requestMetadata"
+	name "ticket"
+	text "case 4711"
+-1.14  other text name at toolConfig.toolChoice.tool.name
+	text "look_up"

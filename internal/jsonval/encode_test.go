@@ -4,6 +4,7 @@
 package jsonval
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // Tests for the encoder: the compact form (ascending byte order of names,
@@ -329,6 +331,36 @@ func TestAppendString(t *testing.T) {
 		if err != nil || string(got) != want {
 			t.Fatalf("AppendString(%q) = %s, %v; want %s", in, got, err, want)
 		}
+	}
+}
+
+// TestAppendEscaped checks that a string written in pieces of whole characters
+// is what AppendString writes at once, and that its length is known before.
+func TestAppendEscaped(t *testing.T) {
+	var every []byte
+	for c := range byte(utf8.RuneSelf) {
+		every = append(every, c)
+	}
+	for _, s := range []string{"", "plain", string(every), "\u00e9\u20ac\U0001F600\"\\\x00", "\u2028\u2029"} {
+		whole, err := AppendString(nil, s)
+		if err != nil {
+			t.Fatalf("AppendString(%q) = %v", s, err)
+		}
+		pieces := []byte(`"`)
+		for _, r := range s {
+			if pieces, err = AppendEscaped(pieces, []byte(string(r))); err != nil {
+				t.Fatalf("AppendEscaped(%q) = %v", r, err)
+			}
+		}
+		if pieces = append(pieces, '"'); !bytes.Equal(pieces, whole) {
+			t.Errorf("the pieces of %q make %s, want %s", s, pieces, whole)
+		}
+		if n, m := EscapedLen(s), EscapedLen([]byte(s)); n != len(whole)-2 || m != n {
+			t.Errorf("EscapedLen(%q) = %d and %d, want %d", s, n, m, len(whole)-2)
+		}
+	}
+	if _, err := AppendEscaped(nil, []byte("a\xe9")); !errors.Is(err, ErrInvalidUTF8) {
+		t.Errorf("AppendEscaped of half a character = %v, want ErrInvalidUTF8", err)
 	}
 }
 

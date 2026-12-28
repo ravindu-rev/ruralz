@@ -1,0 +1,349 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package dialect
+
+import (
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
+)
+
+// The fields of Bedrock Converse that the decoder reads
+// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html).
+const (
+	converseFields = "messages system inferenceConfig toolConfig guardrailConfig additionalModelRequestFields " +
+		"additionalModelResponseFieldPaths promptVariables outputConfig performanceConfig serviceTier"
+	converseBlockFields = "text image document video audio toolUse toolResult guardContent cachePoint " +
+		"reasoningContent citationsContent searchResult json"
+	converseDocumentFields = "format name source context citations"
+	converseResultFields   = "source title content citations"
+)
+
+// The fields of additionalModelRequestFields that say what a field of the
+// Node's concern says too. Bedrock hands them to the model as parameters of
+// its own API, each model having names of its own
+// (https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters.html).
+const (
+	extraCaps = "max_tokens max_completion_tokens max_output_tokens max_tokens_to_sample max_gen_len " +
+		"max_new_tokens maxTokens maxTokenCount maxOutputTokens"
+	extraChoices = "n num_generations numResults candidateCount"
+	// extraConfigs are the objects that hold them in some of those APIs.
+	extraConfigs = "inferenceConfig textGenerationConfig generationConfig"
+	extraFields  = "anthropic_beta cache_control tools"
+)
+
+// converse reads the body of a Converse or ConverseStream request.
+func (d *decoder) converse() {
+	r := d.r
+	r.cap = d.field("inferenceConfig", d.get(0, "inferenceConfig"), "maxTokens")
+	for k, v := range d.members(0) {
+		switch d.name(k, converseFields) {
+		case "messages":
+			d.eachMessage(v, d.converseMessage)
+		case "system":
+			d.role = RoleSystem
+			d.converseBlocks(v)
+			d.sweep(v)
+			d.role = RoleNone
+		case "inferenceConfig":
+			if at := v; d.object(at) {
+				for k, v := range d.members(at) {
+					if d.name(k, "maxTokens temperature topP stopSequences") == "maxTokens" {
+						d.outputCap(at, k, v, false, false)
+					}
+				}
+			}
+		case "toolConfig":
+			if d.object(v) {
+				d.fields(v, "tools toolChoice")
+				d.converseTools(d.get(v, "tools"))
+				// What is left of the choice is the name of a tool.
+				d.shape(d.get(v, "toolChoice"), "auto any tool name", "")
+			}
+		case "guardrailConfig":
+			d.shape(v, "", "guardrailIdentifier guardrailVersion trace streamProcessingMode")
+		case "additionalModelRequestFields":
+			if d.object(v) {
+				d.converseExtra(v)
+			}
+		case "additionalModelResponseFieldPaths":
+			d.setting(v)
+		case "promptVariables":
+			// The values that go into a prompt stored with Bedrock, whose names
+			// are left to sweep.
+			if d.object(v) {
+				for _, e := range d.members(v) {
+					d.shape(e, "text", "")
+					d.value(KindText, "promptVariables", e)
+				}
+			}
+		case "outputConfig":
+			d.shape(v, "textFormat structure jsonSchema", "type effort")
+			d.converseFormat(d.get(v, "textFormat", "structure", "jsonSchema"))
+		case "performanceConfig", "serviceTier":
+			d.shape(v, "", "latency type")
+		default:
+		}
+	}
+}
+
+// converseFormat reads the JSON Schema of the answer, which is a string.
+func (d *decoder) converseFormat(v jsonval.Pos) {
+	d.outline(v, "schema name description", "")
+	first := len(d.c.Texts)
+	d.schema("jsonSchema", v)
+	if s := d.get(v, "schema"); d.x.Kind(s) == jsonval.KindString {
+		for i := first; i < len(d.c.Texts); i++ {
+			if d.c.Texts[i].Span == d.span(s) {
+				d.c.Texts[i].Form = FormJSON
+			}
+		}
+	}
+}
+
+// converseMessage reads one message.
+func (d *decoder) converseMessage(m jsonval.Pos) {
+	d.fields(m, "role content")
+	d.speaker(d.get(m, "role"))
+	d.converseBlocks(d.get(m, "content"))
+}
+
+// converseBlocks reads a list of content blocks: of a message, of the
+// system prompt or of the result of a tool. A block holds one thing, so the
+// one with a cache marker holds nothing else, and taking out the marker
+// takes out no content.
+func (d *decoder) converseBlocks(blocks jsonval.Pos) {
+	if !d.array(blocks) {
+		return
+	}
+	for _, b := range d.elements(blocks) {
+		if !d.object(b) {
+			continue
+		}
+		switch typ, v := d.union(b, converseBlockFields); typ {
+		case "":
+		case "cachePoint":
+			d.marker(d.element(blocks, b), v)
+		default:
+			d.converseBlock(typ, v)
+		}
+	}
+}
+
+// converseBlock reads the content block that has the member typ with the
+// value v. A block of a type the API did not have when this release was
+// built is by reference.
+func (d *decoder) converseBlock(typ string, v jsonval.Pos) {
+	switch typ {
+	case "text":
+		d.text(KindText, typ, v)
+	case "json":
+		d.value(KindToolResult, typ, v)
+	case "image", "video", "audio":
+		if d.object(v) {
+			d.fields(v, "format source error")
+			d.setting(d.get(v, "format"))
+			d.converseSource(typ, d.get(v, "source"))
+		}
+	case "document":
+		if d.object(v) {
+			d.fields(v, converseDocumentFields)
+			d.setting(d.get(v, "format"))
+			d.text(KindOther, "name", d.get(v, "name"))
+			d.text(KindText, "context", d.get(v, "context"))
+			d.converseSource(typ, d.get(v, "source"))
+		}
+	case "searchResult":
+		if d.object(v) {
+			d.fields(v, converseResultFields)
+			d.text(KindText, "source", d.get(v, "source"))
+			d.text(KindText, "title", d.get(v, "title"))
+			d.converseBlocks(d.get(v, "content"))
+		}
+	case "toolUse":
+		if d.object(v) {
+			d.fields(v, "toolUseId name input type")
+			if t := d.typeOf(v); t != "" {
+				// The call of a tool that Bedrock runs says so.
+				typ = t
+			}
+			d.call(typ, d.get(v, "toolUseId"), d.get(v, "name"), d.get(v, "input"))
+		}
+	case "toolResult":
+		if d.object(v) {
+			d.fields(v, "toolUseId content status type")
+			d.typeOf(v)
+			d.setting(d.get(v, "status"))
+			first := len(d.c.Parts)
+			d.converseBlocks(d.get(v, "content"))
+			d.result(typ, first, d.get(v, "toolUseId"), jsonval.NoPos)
+		}
+	case "guardContent":
+		if d.object(v) {
+			d.converseGuarded(v)
+		}
+	case "reasoningContent":
+		if d.object(v) {
+			d.converseReasoning(v)
+		}
+	case "citationsContent":
+		if d.object(v) {
+			d.fields(v, "content citations")
+			d.converseBlocks(d.get(v, "content"))
+			d.shape(d.get(v, "citations"), converseCitationNames, "")
+		}
+	default:
+		d.mark(v - 1)
+		d.uninspected(KindReference, typ, v)
+	}
+}
+
+// converseCitationNames are the fields of a citation: what it quotes and
+// where that is from, which is text.
+const converseCitationNames = "title source sourceContent text location web url domain documentChar " +
+	"documentPage documentChunk searchResultLocation"
+
+// converseGuarded reads guardContent, which is content that a guardrail of
+// Bedrock looks at.
+func (d *decoder) converseGuarded(v jsonval.Pos) {
+	const typ = "guardContent"
+	switch name, e := d.union(v, "text image"); name {
+	case "":
+	case "text":
+		if d.object(e) {
+			d.fields(e, "text qualifiers")
+			d.text(KindText, typ, d.get(e, "text"))
+			d.setting(d.get(e, "qualifiers"))
+		}
+	case "image":
+		d.converseBlock(name, e)
+	default:
+		d.mark(e - 1)
+		d.uninspected(KindReference, typ, e)
+	}
+}
+
+// converseReasoning reads reasoningContent.
+func (d *decoder) converseReasoning(v jsonval.Pos) {
+	const typ = "reasoningContent"
+	switch name, e := d.union(v, "reasoningText redactedContent"); name {
+	case "":
+	case "reasoningText":
+		if d.object(e) {
+			d.fields(e, "text signature")
+			d.text(KindReasoning, typ, d.get(e, "text"))
+			d.opaque(d.get(e, "signature"))
+		}
+	default:
+		d.mark(e - 1)
+		d.uninspected(KindReference, name, e)
+		d.opaque(e)
+	}
+}
+
+// converseSource reads the source of an image, a document, a video or a
+// sound.
+func (d *decoder) converseSource(typ string, s jsonval.Pos) {
+	if !d.object(s) {
+		return
+	}
+	switch name, v := d.union(s, "bytes s3Location text content"); name {
+	case "":
+	case "bytes":
+		d.uninspected(KindMedia, typ, v)
+	case "text":
+		d.text(KindText, typ, v)
+	case "content":
+		d.converseBlocks(v)
+	default:
+		if name == "s3Location" && d.object(v) {
+			d.storedID(d.get(v, "uri"), false)
+		}
+		d.mark(v - 1)
+		d.uninspected(KindReference, typ, v)
+	}
+}
+
+// converseTools reads toolConfig.tools. An entry is one tool or a cache
+// marker, never both.
+func (d *decoder) converseTools(tools jsonval.Pos) {
+	if !d.array(tools) {
+		return
+	}
+	for _, t := range d.elements(tools) {
+		if !d.object(t) {
+			continue
+		}
+		switch name, v := d.union(t, "toolSpec systemTool cachePoint"); name {
+		case "":
+		case "toolSpec":
+			d.outline(v, "name description inputSchema strict", "")
+			d.get(v, "inputSchema", "json")
+			d.function(v, d.get(v, "name"))
+		case "cachePoint":
+			d.marker(d.element(tools, t), v)
+		default:
+			// A systemTool says which one it is, any other entry does not.
+			tool := name
+			if name == "systemTool" {
+				if n := d.label(d.get(v, "name")); n != "" {
+					tool = n
+				}
+			}
+			d.mark(v - 1)
+			d.serverTool(v, tool)
+		}
+	}
+}
+
+// converseExtra reads additionalModelRequestFields, which Bedrock adds to
+// the request the model gets. A cap, a choice count, a beta, a tool or a
+// cache marker counts there as it does in its own place, and every other
+// text in it is input.
+func (d *decoder) converseExtra(p jsonval.Pos) {
+	d.converseLimits(p)
+	for k, v := range d.members(p) {
+		switch name := d.name(k, extraConfigs+" "+extraFields); {
+		case has(extraConfigs, name):
+			d.converseLimits(v)
+		case name == "anthropic_beta":
+			d.converseBetas(d.member(p, k, v), v)
+		case name == "cache_control":
+			d.memberMarker(p, name)
+		case name == "tools" && d.x.Kind(v) == jsonval.KindArrayStart:
+			d.messagesTools(v)
+		}
+	}
+}
+
+// converseBetas reads the betas of Anthropic that a body asks for, one or a
+// list of them. Those the operator has not listed never reach the provider.
+func (d *decoder) converseBetas(s slot, v jsonval.Pos) {
+	d.r.betaSlot = s
+	if d.x.Kind(v) == jsonval.KindString {
+		d.converseBeta(s, v)
+		return
+	}
+	if d.array(v) {
+		for _, b := range d.elements(v) {
+			d.converseBeta(d.element(v, b), b)
+		}
+	}
+}
+
+func (d *decoder) converseBeta(s slot, b jsonval.Pos) {
+	d.r.betas = push(&d.walker, d.r.betas, beta{s, d.span(b)}, betaSize)
+	d.claim(b)
+}
+
+// converseLimits reads the caps and the choice counts among the members of
+// the object at p.
+func (d *decoder) converseLimits(p jsonval.Pos) {
+	for k, v := range d.members(p) {
+		switch name := d.name(k, extraCaps+" "+extraChoices); {
+		case has(extraCaps, name):
+			d.outputCap(p, k, v, false, false)
+		case has(extraChoices, name):
+			d.choices(v)
+		}
+	}
+}

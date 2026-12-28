@@ -1,0 +1,32 @@
+{
+  "id": "cmpl-e5cc70bb28c444948073e77776eb30ee",
+  "object": "chat.completion",
+  "model": "mistral-large-latest",
+  "usage": {
+    "prompt_tokens": 16,
+    "completion_tokens": 34,
+    "total_tokens": 50,
+    "prompt_audio_seconds": null,
+    "prompt_tokens_details": {"cached_tokens": 8, "audio_tokens": 0},
+    "service_tier": "standard"
+  },
+  "created": 1790000021,
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "content": [
+          {"type": "thinking", "thinking": [{"type": "text", "text": "Which ?"}, {"type": "tool_reference", "tool": "web_search", "title": "All s", "url": "https://example.com/s"}], "closed": true},
+          {"type": "text", "text": "The [COLOR]\t"},
+          {"type": "reference", "reference_ids": [1, 2]}
+        ],
+        "tool_calls": [{"id": "D681PevKt", "type": "function", "function": {"name": "find_port", "arguments": {"city": "[COLOR]", "deep": [true, null, "[N]"]}}, "index": 0}],
+        "prefix": false,
+        "role": "assistant"
+      },
+      "logprobs": {"content": []},
+      "prompt_logprobs": {"content": []},
+      "finish_reason": "tool_calls"
+    }
+  ]
+}

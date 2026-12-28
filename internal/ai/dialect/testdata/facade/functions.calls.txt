@@ -1,0 +1,168 @@
+== openai
+POST /v1/chat/completions
+Anthropic-Beta: context-1m-2025-08-07
+Content-Type: application/json
+{
+  "model": "gpt-5.6",
+  "messages": [
+    {
+      "role": "user",
+      "content": "How warm is it in Oslo?"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "function_call": {
+        "name": "weather",
+        "arguments": "{\"city\":\"Oslo\"}"
+      }
+    },
+    {
+      "role": "function",
+      "name": "weather",
+      "content": "-3"
+    }
+  ],
+  "functions": [
+    {
+      "name": "weather",
+      "description": "The weather of a city",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "function_call": "auto",
+  "max_completion_tokens": 50
+}
+
+
+== anthropic
+POST /v1/messages
+Accept: application/json
+Anthropic-Beta: context-1m-2025-08-07
+Anthropic-Version: 2023-06-01
+Content-Type: application/json
+{
+  "model": "claude-opus-5-6",
+  "max_tokens": 50,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "How warm is it in Oslo?"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_1",
+          "name": "weather",
+          "input": {
+            "city": "Oslo"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_1",
+          "content": "-3"
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "weather",
+      "description": "The weather of a city",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "tool_choice": {
+    "type": "auto",
+    "disable_parallel_tool_use": true
+  }
+}
+
+== gemini
+RZ-AI-002: functions has no counterpart in dialect gemini
+
+== bedrock
+RZ-AI-002: functions has no counterpart in dialect bedrock
+
+== mistral
+POST /v1/chat/completions
+Accept: application/json
+Content-Type: application/json
+{
+  "model": "mistral-large-latest",
+  "max_tokens": 50,
+  "messages": [
+    {
+      "role": "user",
+      "content": "How warm is it in Oslo?"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "2ZxtuOiTe",
+          "type": "function",
+          "function": {
+            "name": "weather",
+            "arguments": "{\"city\":\"Oslo\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "-3",
+      "tool_call_id": "2ZxtuOiTe",
+      "name": "weather"
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "weather",
+        "description": "The weather of a city",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "parallel_tool_calls": false
+}
+
+== ollama
+RZ-AI-002: functions has no counterpart in dialect ollama
+

@@ -658,7 +658,7 @@ A fault outside any request, while the Node validates, compiles or activates a R
 
 ### Error response format
 
-This document owns the error response format (pack 8.6): an RFC 9457 problem document (`application/problem+json`) with extension members `code` and `requestId`, the request's OpenTelemetry trace ID ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)).
+This document owns the error response format (pack 8.6): an RFC 9457 problem document (`application/problem+json`) with extension members `code` and `requestId`, the request's OpenTelemetry trace ID ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)). On an AI Route the members in which the client's API has an error stand in front of them ([Error answers](06-ai-llm-gateway.md#error-answers)).
 
 ```json
 {"title": "No matching Route", "status": 404, "code": "RZ-RT-001", "requestId": "4bf92f3577b34da6a3ce929d0e0e4736"}
@@ -700,7 +700,7 @@ gRPC requests get the matching `grpc-status` and upgraded WebSockets a close cod
 | RZ-RT-026 | 416 | A Range request that the stored Response Cache entry cannot satisfy |
 | RZ-RT-027 | 500 | A redirect without a valid `Location`: its `locationExpression` failed at runtime or yielded an invalid `Location` |
 | RZ-RT-028 | 400 | A request body with a JSON media type that is not strict JSON, on a Route that reads it |
-| RZ-RT-029 | 400 | A transcoded request whose path, query or body does not fit the method's request message |
+| RZ-RT-029 | 400 | A transcoded request whose path, query or body does not fit the method's request message, or a message that no HTTP rule of its method carries ([HTTP/JSON transcoding](07-multi-protocol.md#httpjson-transcoding-and-reflection)) |
 | RZ-RT-030 | 426 | A plain request on a Route whose Upstream protocol is `websocket` |
 | RZ-RT-031 | 408 | The body prefix that `match.graphql` reads did not arrive in time |
 | RZ-RT-032 | 413 | A field `match.graphql` needs lies beyond the body prefix it reads |

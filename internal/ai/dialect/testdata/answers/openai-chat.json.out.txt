@@ -1,0 +1,38 @@
+frame 0 
+-1.0  other text metadata at metadata, echo
+	name "ticket"
+	text "amber lane"
+0.0 assistant text text at choices[0].message.content
+	text "The amber\tlight is \"on\""
+0.1 assistant media (inline-media) audio at choices[0].message.audio.data
+0.1 assistant text transcript at choices[0].message.audio.transcript
+	text "it is on"
+0.0 assistant tool call function at choices[0].message.tool_calls[0].function.arguments, id "call_3", name "find_port"
+	text "find_port"
+	JSON "{\"city\": \"Porto\", \"berth\": 4111}"
+0.1 assistant tool call custom at choices[0].message.tool_calls[1].custom.input, id "call_4", name "shell_words"
+	text "shell_words"
+	text "list lights"
+0.0 assistant tool call function_call at choices[0].message.function_call.arguments, name "old_way"
+	text "old_way"
+	JSON "{\"a\": [1, \"amber\"]}"
+0.1 assistant other text logprobs at choices[0].logprobs, repeats
+	text "The"
+-1.1  other text title at choices[0].message.annotations[0].url_citation.title
+	text "Field notes"
+-1.2  other text url at choices[0].message.annotations[0].url_citation.url
+	text "https://example.com/notes"
+-1.3  other text message at moderation.output.error.message
+	text "The check took too long"
+	output "The amber\tlight is \"on\"", end true
+	output "it is on", end true
+	output "find_port", end true
+	output "{\"city\": \"Porto\", \"berth\": 4111}", end true
+	output "shell_words", end true
+	output "list lights", end true
+	output "old_way", end true
+	output "{\"a\": [1, \"amber\"]}", end true
+	tag behind "audio_10" at choices[0].message.audio.id
+content true, ended true, complete true, refused false
+stop tool "tool_calls"
+usage final: {Input:72 CacheRead:128 CacheWrite:0 ExtendedCacheWrite:0 Output:50 Reasoning:20 WebSearches:0 WebFetches:0}

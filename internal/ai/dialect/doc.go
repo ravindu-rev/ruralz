@@ -1,0 +1,145 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+// Package dialect reads and writes the wire formats of the AI providers: the
+// surface decoders, the edits of a native request, the parsers of answers and
+// streams, and the translations of the OpenAI-compatible façade
+// (docs/architecture/06-ai-llm-gateway.md "Unified API").
+//
+// It knows bytes, HTTP header fields and the types of the configuration, and
+// nothing of the gateway: it starts no goroutine, reads no clock, writes no
+// log and calls no network. A value of one of its types is for one goroutine at
+// a time.
+//
+// # Decoder
+//
+// The surface decoder of a Route calls [Decode] for surface: native, with the
+// dialect that all candidates of its models share, and [DecodeFacade] for
+// surface: openai. The [Request] says which AIModel the client names, whether it
+// asks for a stream, its cap on the output, its tools and the stored state that
+// it names, and has every text in its [Content]. Request.CapOutput makes C of
+// the client's cap and limits.maxOutputTokens.
+//
+// What cannot be decoded is a [Refusal], whose code errcode.CodeOf finds and
+// whose Detail is for the client, or an error that matches jsonval.ErrTooLarge
+// for a body that needs more memory than Options.MaxCost. [Match] says the
+// [Endpoint] of any request, that of a refused one too, and Endpoint.Problem
+// writes the answer to it in the shape of its API.
+//
+// # Estimator
+//
+// Content.Pieces yields all text that counts as input. The parts beside it have
+// a Kind with a Class: media and references count by rules of their own, and
+// input that came as token IDs has its size in Part.Tokens.
+//
+// # Forwarder
+//
+// The Forwarder of a Route makes an [Attempt] for each candidate, and
+// Request.Call makes the [Call] of it: the method, the path, the query, the
+// header fields and the body, to which the Route adds the base URL and the
+// credential. On the façade a Refusal of Call is about the one candidate. A
+// [SizeError] says that the body would be larger than Attempt.MaxBody.
+//
+// Format.Classify reads an answer with an error status as a [Failure], whose
+// Class is a row of the fallback trigger matrix. Any other answer goes through a
+// [Framer] of the framing that Format.Framing says, and frame by frame through
+// a [Reader] on a native surface or a [Translator] on the façade. A [Scanner]
+// takes the place of both for a native answer that is one JSON document and that
+// nothing has to see whole.
+//
+//   - The first [Event] that Commits commits the response header. Until then the
+//     events are held, and a Failure, or an [Outcome] that Refused, may still go
+//     to the next candidate.
+//   - An event that is not Hidden goes to the client as Event.Bytes returns it.
+//   - At the end of the connection Outcome.Complete tells a whole answer from one
+//     that broke off. Reader.Problem and Translator.Problem write the event that
+//     ends a stream with an error.
+//
+// [AppendModels] answers a request of the façade for the model list, which goes
+// to no provider.
+//
+// # Streaming guard
+//
+// Event.Output yields what the model wrote in a frame, reasoning included, for
+// the guard to count against C. On the façade a Hidden event has output too:
+// that of which the client sees nothing.
+//
+// # Guardrail
+//
+// Content.TextBytes reads each of the Texts of a Request or an Event, and
+// Kind.Class and Request.ServerTools say what is in there that no detector can
+// read. The [Replacement] of each match goes to Content.Redact, after which the
+// new body is decoded like the one of the client, or to Event.Redact, whose
+// frame goes to the client in the place of Event.Bytes. The texts of a stream
+// arrive in pieces: those with the same Message, Block and Kind make one. On the
+// façade the events are those of the Translator, which hold what the client
+// reads. Part.Echo marks what an answer gives back of its request, which no
+// model wrote.
+//
+// # Usage record
+//
+// Outcome.Usage returns the ai.Usage of an attempt with a [UsageState]:
+// UsageFinal is what the attempt is settled with, and UsagePartial counts where
+// it is more than was reserved. Request.Approximate reports a request whose cost
+// no usage can say in full. Outcome.Stop says why the answer ended, and
+// Call.DroppedMarkers how many Prompt Cache markers were left out.
+//
+// # Shared accounts
+//
+// Package isolation keeps the callers of one AIProvider apart. Its Keeper makes
+// Attempt.StoredIDs of Request.StoredIDs, and AnswerOptions.Tag for the answer,
+// and its CacheKey is the Attempt.PromptCacheKey.
+//
+// # Semantic Cache
+//
+// [EmbeddingsCall] asks a provider for the vectors of texts, and Format.Vectors
+// reads them. An answer that is kept as the document that a client of the façade
+// has got is replayed through a Translator with FramingNone and the
+// Request.Format of the new request, as a document or as a stream, whichever
+// that asks for. It has its tags already, so the Translator gets no Tag.
+//
+// # Memory
+//
+// Whatever a function of this package allocates, copies that are gone when it
+// returns included, is within a bound that its caller sets or knows before,
+// so a Node reserves it from limits.maxBufferedBytes first
+// (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic"). A few KiB
+// that a call takes whatever it reads do not count, nor does the copy of a text
+// or an ID that the caller asks for by itself.
+//
+//   - Decode and DecodeFacade take no more than Options.MaxCost beside the
+//     body, and of that Request.Cost stays in use with the Request. A decode
+//     needs next to nothing for long texts, twice the body for messages of 200
+//     characters and 20 times the body for the shortest ones, so the bound
+//     is best a multiple of limits.maxRequestBodyBytes, not of the body at hand.
+//   - Request.Call takes Request.CallCost, which is known once the request is
+//     decoded, and Attempt.MaxBody for the body that it writes. Of these only
+//     the length of Call.Body is still in use when it has returned. A
+//     translation makes no copy of a text, a document or an image on its way
+//     from one body into the other, so its peak is the new body and the places
+//     of what is in the old one. In multiples of the client's body these are
+//     less than a tenth for a request of long texts or media, some 3 to 5 for
+//     one of many short messages, and never 10. The new body is hardly ever
+//     larger than the client's, and never more than 8 times as large but for 1
+//     KiB and what Attempt says of embeddings. So a request of 10 MiB with one
+//     long document takes some 11 MiB for a call. EmbeddingsCall takes its body
+//     alone.
+//   - Content.Redact and Event.Redact take no more than their maxCost, what they
+//     return included. 64 KiB and 4 times the length of the body or the frame
+//     will do for all but one that is full of matches.
+//   - A Framer holds one frame that is not whole yet, of at most the length
+//     that NewFramer is given.
+//   - Reader.Read takes no more than AnswerOptions.MaxCost beside the frame,
+//     with what Event.Bytes takes for the tags of stored IDs, and a Reader keeps
+//     less than 1 MiB from one frame to the next. A read needs several times the
+//     length of a short frame, so this bound is best a multiple of
+//     limits.maxChunkBytes, or of limits.maxResponseBodyBytes for a document.
+//   - A Scanner takes less than 2 MiB for an answer of any size.
+//   - Translator.Read and Translator.Close take no more than
+//     TranslatorOptions.MaxCost beside the frame, the chunks for the client
+//     included, and TranslatorOptions.MaxBody for the client's answer to a
+//     document. For embeddings they take what a Scanner takes instead of
+//     MaxCost. A Translator keeps less than 2 MiB from one frame to the next.
+//   - Format.Classify takes at most 1 MiB beside the body of the error, and
+//     Format.Vectors at most twice the body and 48 KiB.
+package dialect

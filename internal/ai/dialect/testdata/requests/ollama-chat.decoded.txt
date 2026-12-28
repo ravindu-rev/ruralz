@@ -1,0 +1,47 @@
+Ollama generate, model "assistant", stream true, usage chunk false
+cap 4000, choices 1, cache key "" false, extended cache false, 0 markers
+approximate false
+tool function "look_up" at tools[0]
+0.0 system text content at messages[0].content
+	text "Answer in one sentence."
+1.0 user text content at messages[1].content
+	text "What is in this?"
+1.1 user media (inline-media) images at messages[1].images[0]
+2.0 assistant text content at messages[2].content
+	text ""
+2.1 assistant reasoning thinking at messages[2].thinking
+	text "They want the weather."
+2.2 assistant tool call function at messages[2].tool_calls[0].function.arguments, id "call_1", name "look_up"
+	text "call_1"
+	text "look_up"
+	name "city"
+	text "Oslo"
+	name "days"
+	number "3"
+3.0 tool tool result content at messages[3].content, id "call_1", name "look_up"
+	text "7 degrees"
+	text "call_1"
+	text "look_up"
+4.0  text content at messages[4].content
+	text "4"
+4.1  other text role at messages[4].role
+	text "ipython"
+-1.0  schema format at format
+	name "type"
+	text "object"
+	name "properties"
+	name "files"
+	name "type"
+	text "integer"
+-1.1  tool definition tool at tools[0]
+	text "look_up"
+	text "Weather of a city"
+	name "type"
+	text "object"
+	name "properties"
+	name "city"
+	name "type"
+	text "string"
+-1.2  other text stop at options.stop
+	name "stop"
+	text "END OF"

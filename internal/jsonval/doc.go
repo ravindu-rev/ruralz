@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package jsonval is Ruralz's strict JSON library: an RFC 8259 scanner, a
-// mutable value tree, a deterministic encoder, the RFC 8785 number form and
-// the JSON media-type test.
+// mutable value tree, an index of positions, a deterministic encoder, the RFC
+// 8785 number form and the JSON media-type test.
 //
 // Every strict JSON reader in Ruralz goes through this package: the
 // configuration JSON front end, canonical decode, transforms,
@@ -31,6 +31,17 @@
 // (see [CostValue]) before it is built, so a caller bounds the memory a body
 // can take (CM "Body buffering and limits").
 //
+// # Index
+//
+// [Index] records where every value of a text sits and builds none of them.
+// It serves the readers that have to change a few bytes of a body and leave
+// every other as it is, and those that look at a few values of a large one
+// (docs/architecture/06-ai-llm-gateway.md "Native passthrough"). It takes the
+// memory that Index.Cost says and no more, and an [Unescaper] reads a string
+// of any length without a copy of it, so such a reader knows what a body takes
+// before it reads one. An [ObjectChecker] does what [Validate] does for the
+// JSON text of an object, within a bound of memory that is as well known.
+//
 // # Encoding
 //
 // [Append] writes a tree without insignificant whitespace, with object
@@ -52,8 +63,8 @@
 // # Concurrency
 //
 // Package functions are safe for concurrent use. A [Scanner], [Decoder],
-// [Encoder], [Compactor] or [Locator] is owned by one goroutine at a time. A tree may be
-// read by any number of goroutines while none changes it, since reading an
-// *[Object] never writes (a decoded body is shared by every reader);
-// changing a tree needs exclusive access.
+// [Index], [Encoder], [Compactor] or [Locator] is owned by one goroutine at a
+// time. A tree may be read by any number of goroutines while none changes
+// it, since reading an *[Object] never writes (a decoded body is shared by
+// every reader); changing a tree needs exclusive access.
 package jsonval

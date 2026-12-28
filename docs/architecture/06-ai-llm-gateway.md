@@ -92,7 +92,9 @@ A request that asks for a stream counts toward the Node's share of [long-lived o
 
 The decoder runs before `onRoute` picks an entry of `upstreams`, so an `ai` Upstream is the only entry of that list, else RZ-CFG-005; candidates and weights belong to the `AIModel`. On a `composition` each step decodes a request of its own ([Several models in one Route](#several-models-in-one-route)).
 
-**Strict JSON.** Every `request.body` decode that CEL, a Policy or the decoder reads MUST reject invalid UTF-8, nesting past 64 levels and repeated member names at any depth, compared byte for byte after unescaping, never case-insensitively, so no reader sees a different `model`, cap, `stream` or MCP `method`. In the decoder and in `ai.mcp`, a member equal to a recognized field under Unicode case folding but not exactly is `RZ-AI-002`, with fixtures per native API. The decoder recognizes `model`, a cap field, `stream`, `stream_options`, `n` and `candidateCount`; `ai.mcp` recognizes `jsonrpc`, `id`, `method`, `params`, `result` and `error`, and in `params` `name`, `arguments`, `cursor`, `protocolVersion` and `_meta`. The Gemini API is defined in protobuf ([source](https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta)), whose JSON parsers accept a field under its camelCase and its snake_case name ([source](https://protobuf.dev/programming-guides/json/)): behind `gemini` the Node reads and edits the two names as one field, and a body that sends both is `RZ-AI-002`. Outside `ai` Upstreams, a JSON body that a CEL field or a Policy reads and that is not strict gets 400 `RZ-RT-028` before any Policy reads it ([Transform Policies](03-data-plane.md#transform-policies)).
+**Strict JSON.** Every `request.body` decode that CEL, a Policy or the decoder reads MUST reject invalid UTF-8, nesting past 64 levels and repeated member names at any depth, compared byte for byte after unescaping, never case-insensitively, so no reader sees a different `model`, cap, `stream` or MCP `method`. In the decoder and in `ai.mcp`, a member equal to a field that is read there under Unicode case folding but not exactly is `RZ-AI-002`, with fixtures per native API. The decoder reads `model`, a cap field, `stream`, `stream_options`, `n`, `candidateCount` and every other field of the API that it knows; `ai.mcp` reads `jsonrpc`, `id`, `method`, `params`, `result` and `error`, and in `params` `name`, `arguments`, `cursor`, `protocolVersion` and `_meta`. The Gemini API is defined in protobuf ([source](https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta)), whose JSON parsers accept a field under its camelCase and its snake_case name ([source](https://protobuf.dev/programming-guides/json/)): behind `gemini` the Node reads and edits the two names as one field, and a body that sends both is `RZ-AI-002`, as is one whose `model` is not that of the path. Outside `ai` Upstreams, a JSON body that a CEL field or a Policy reads and that is not strict gets 400 `RZ-RT-028` before any Policy reads it ([Transform Policies](03-data-plane.md#transform-policies)).
+
+**One reading.** The decoder goes through a body once, in time linear in its size, and notes where the model, the cap, `stream`, the tools, the cache markers, the stored IDs and each text, medium and reference stand. It copies no text, so the estimator, the guardrails, the translator and the in-place editor all work on the client's own bytes. A refusal names its field in the `detail` of the problem document as a path, such as `messages[2].content[0].image_url`: names of the API and positions only, with `*` for a member name that is no plain word, and never a value.
 
 ### Several models in one Route
 
@@ -110,6 +112,65 @@ The Node buffers the step's response within its `maxBodyBytes` and never streams
 
 With `surface: openai`, the Node accepts Chat Completions, streamed or not, embeddings and the model list. It decodes the body into one internal form, encodes it for the candidate's dialect, and translates the response back into OpenAI chunks ending with `data: [DONE]`; a feature the dialect cannot express, such as Bedrock `guardrailConfig`, is `RZ-AI-002`. A non-streamed response is a gate within `maxResponseBodyBytes`, reserved from `maxBufferedBytes` ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)); a larger one gets 502 `RZ-AI-013`.
 
+A candidate of dialect `openai` gets the client's own body with the edits of [Native passthrough](#native-passthrough), and its answer passes as it is. For any other dialect the Node writes a new body in which each field of the client is translated, left out because the answer is the same without it, or refused with its name, so no request is answered as if a setting had been followed that was not.
+
+#### Façade requests
+
+| Chat Completions | `anthropic` | `gemini` | `bedrock` | `mistral` | `ollama` |
+|---|---|---|---|---|---|
+| `system` and `developer` messages | `system` blocks | `systemInstruction` | `system` blocks | Role `system`, in place | Role `system`, in place |
+| C | `max_tokens`; a request without C is refused | `maxOutputTokens` | `maxTokens` | `max_tokens` | `max_tokens` |
+| `temperature`, at most | 1 | 2 | 1 | 1.5 | 2 |
+| `stop` | `stop_sequences`, none of only space | `stopSequences` | `stopSequences` | Same | Same |
+| `presence_penalty`, `frequency_penalty` other than 0 | Refused | Same | Refused | Same | Same |
+| `seed` | Refused | Same, 32 bits | Refused | `random_seed`, not below 0 | Same |
+| `logprobs`, `top_logprobs` | Refused | `responseLogprobs`, `logprobs` | Refused | Same | Same |
+| `reasoning_effort` | `output_config.effort`, `minimal` as `low`; `none` disables thinking | `thinkingLevel`; `thinkingBudget` for models before Gemini 3 | `outputConfig.effort`, `minimal` as `low`; `none` for Claude models only | Same | Same |
+| `tools` | `input_schema` | `functionDeclarations` | `toolSpec` | Same | Same |
+| `strict: true` of a function | Same | Mode `VALIDATED` | Same | Same | Refused |
+| `tool_choice` of `required` or one function | `any`, `tool` | Mode `ANY` | `any`, `tool` | Same | Refused |
+| `tool_choice: none` | `none` | Mode `NONE` | No tools sent; refused in a conversation that has calls | Same | No tools sent |
+| `parallel_tool_calls: false`, `functions` | `disable_parallel_tool_use` | Refused | Refused | Same | Refused |
+| `response_format` of `json_schema` | `output_config.format` | `responseJsonSchema` | `outputConfig.textFormat` | Same | Same |
+| `response_format` of `json_object` | Refused | `responseMimeType` | Refused | Same | Same |
+| `image_url` with a `data:` URL | JPEG, PNG, GIF, WebP | Any type | JPEG, PNG, GIF, WebP | Any type | JPEG, PNG, WebP |
+| `image_url` with another URL | `url` source, `http` or `https` | `fileData`, `https` on the open web | Refused | Same, `http` or `https` | Refused |
+| `input_audio` | Refused | WAV, MP3, AIFF, AAC, OGG, FLAC | The formats of Converse | Same | Same |
+| `file` with `file_data` | PDF, plain text | Any type | PDF, Word, Excel, CSV, HTML, plain text, Markdown | `document_url` | Refused |
+| Embeddings | Refused | `batchEmbedContents` | Refused | Same, as numbers | Same |
+| Source | ([source](https://platform.claude.com/docs/en/api/messages/create)) ([source](https://platform.claude.com/docs/en/api/openai-sdk)) | ([source](https://ai.google.dev/api/generate-content)) ([source](https://aistudio.google.com/docs/openai)) | ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)) | ([source](https://docs.mistral.ai/openapi.yaml)) | ([source](https://docs.ollama.com/api/openai-compatibility)) ([source](https://github.com/ollama/ollama/blob/main/openai/openai.go)) |
+
+**Messages.** `anthropic`, `gemini` and `bedrock` take turns, so what one side says in several messages becomes one message, with the results of tools on the user's side. On `gemini` those are a content of their own in the order of their calls. Empty texts are left out, on `anthropic` and `bedrock` also those of nothing but space, and a request with nothing beside instructions is refused there.
+
+**Tool calls.** The arguments of a call MUST be the strict JSON of an object, since they become a part of the new body. A call has one result: a `tool` message that answers no call before it, or one that has its result, is refused. An ID that the dialect does not take, which is letters, digits, `_` and `-` up to 64 characters on `anthropic` and `bedrock` and 9 letters and digits on `mistral`, gives way to one made of its SHA-256, the same in every request of the conversation. With `allowed_tools` only those are sent, on `gemini` as `allowedFunctionNames`. The thought signature of a `gemini` call travels in `extra_content.google.thought_signature`, and from Gemini 3 on a call that another model made gets the stand-in that Google documents ([source](https://aistudio.google.com/docs/thought-signatures)).
+
+**Media.** `file_data` MUST be a `data:` URL with a media type and base64, and `input_audio` base64; both are checked before they are sent, since a provider may fetch what is neither. Documents for `bedrock` get neutral names, because the model reads them.
+
+**Left out.** `user`, `safety_identifier`, `store`, `service_tier`, `prediction`, `prompt_cache_options`, `prompt_cache_retention`, `stream_options.include_obfuscation`, `audio` without its modality and `annotations`; except on `mistral` also `metadata`, `prompt_cache_key` and the `detail` of an image.
+
+**Refused.** Custom tools, `file_id`, assistant `audio`, the `name` of a participant, a modality other than text, a `verbosity` other than `medium`, `web_search_options`, `moderation`, a `logit_bias` that is not empty, token IDs as the input of embeddings, more than 2,048 texts to embed ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/embedding_create_params.py)), and every field that OpenAI does not define but `cache_control` ([Prompt Cache](#prompt-cache)).
+
+**Model list.** The Node answers it itself with one entry for each name in `ai.models`, `owned_by: ruralz`, since a client can use no other name.
+
+#### Façade answers
+
+The client gets the text, the refusal, the calls of its own functions, the reason to stop and the usage, with the provider's own ID and model name where it gives them. Reasoning, media, citations and the calls of tools that a provider runs itself have no place in Chat Completions and are left out, though the [streaming guard](#streaming-guard) counts what the model wrote.
+
+A stream starts with the chunk that has the role, sent with the first content event, reasoning included. Each event of the provider then becomes at most one chunk with all it adds, followed by the reason to stop, the usage chunk if the client asked for it, and `data: [DONE]`. A provider that answers a request for a stream with one JSON document, and a stored completion, are replayed as such a stream.
+
+| `finish_reason` | `anthropic` | `gemini` | `bedrock` | `mistral`, `ollama` |
+|---|---|---|---|---|
+| `stop`, also for any reason not listed | `end_turn`, `stop_sequence` | `STOP` | `end_turn`, `stop_sequence` | `stop` |
+| `length` | `max_tokens`, `model_context_window_exceeded`, `pause_turn`, `server_timeout` | `MAX_TOKENS`, `CONTINUATION` | `max_tokens`, `model_context_window_exceeded` | `length`, `model_length` |
+| `tool_calls`, or `function_call` for `functions` | `tool_use` | `STOP` after a call | `tool_use` | `tool_calls` |
+| `content_filter` | `refusal` | `SAFETY`, `RECITATION`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `SPII`, their `IMAGE_` forms, any `blockReason` | `content_filtered`, `guardrail_intervened` | `content_filter` |
+| None: the attempt failed | `schema_enforcement_failed` | `MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`, `TOO_MANY_TOOL_CALLS`, `MISSING_THOUGHT_SIGNATURE`, `MALFORMED_RESPONSE` | `malformed_model_output`, `malformed_tool_use` | `error` |
+
+- **Usage.** `prompt_tokens` is all input, with the tokens read from the Prompt Cache in `cached_tokens` and those written to it in `cache_write_tokens`; `reasoning_tokens` is the part of the output that was reasoning.
+- **Calls.** A call without an ID, which `gemini` may send, gets one made of the answer's ID and its number. A call without arguments gets `{}`, and a client that sent `functions` gets the first call only, as its format has room for one.
+- **Log probabilities.** Those of `gemini`, `mistral` and `ollama` take the shape that OpenAI gives them.
+- **Embeddings.** Vectors come as numbers, or for `encoding_format: base64` as 32-bit floats in little-endian order, which the Node writes itself for `gemini` and `mistral`.
+
 ### Native passthrough
 
 With `surface: native`, the client speaks the provider's own API, limited to the operations and query parameters in [Native APIs, caps and events](#native-apis-caps-and-events); others are `RZ-AI-002` before any credential is attached. The Node edits bytes in place and MUST NOT re-serialize the body from a typed schema. The only edits:
@@ -118,21 +179,53 @@ With `surface: native`, the client speaks the provider's own API, limited to the
 |---|---|---|
 | Replace `model` or the model path segment | Always | Virtual to provider model |
 | Write C into the cap field; remove other cap fields | Always | Token Budget bound (pack 8.9) |
-| Set `stream_options.include_usage` | Streamed Chat Completions | Authoritative usage |
-| Keep only `content-type`, `accept`, `anthropic-version`, the values of `anthropic-beta` or `OpenAI-Beta` that the provider's `allowedBetas` lists, and the query parameters the API's row allows | Always, before credentials | No client credential, organization or project header, scope or field mask reaches a provider, and no beta the operator has not allowed |
+| Set `stream_options.include_usage` | Streamed Chat Completions of `openai` | Authoritative usage, which `mistral` reports unasked |
+| Keep only `content-type`, `accept`, `anthropic-version`, the values of `anthropic-beta`, `OpenAI-Beta` or the `anthropic_beta` of a Converse body that the provider's `allowedBetas` lists, and the query parameters the API's row allows | Always, before credentials | No client credential, organization or project header, scope or field mask reaches a provider, and no beta the operator has not allowed |
 | Write `prompt_cache_key`; tag stored IDs in responses, check and remove the tags in requests | A Route with an auth-class Policy | Callers kept apart on one account ([Shared provider accounts](#shared-provider-accounts)) |
 | Replace matched strings in place | `ai.guardrail` redaction | No rebuilding |
-| Remove explicit cache markers | `cache.prompt.mode: disabled` | Prompt Cache off |
+| Remove explicit cache markers: `cache_control`, `cachePoint`, `prompt_cache_breakpoint` | `cache.prompt.mode: disabled` | Prompt Cache off |
 
 Everything else, including unknown fields, key order and cache markers, passes unchanged; fixtures prove redaction keeps marker positions and `access_token`, `fields` and `key` never reach a provider. All candidates of an `AIModel` behind a native Upstream MUST share one dialect; validation refuses mixed ones with RZ-CFG-055.
 
+Two APIs need rules of their own. A Gemini path has the version `v1` or `v1beta`. A content block, a source and a tool entry of Converse are unions ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ContentBlock.html)), so one with two members is `RZ-AI-002`, and removing a marker never removes content with it. Bedrock adds `additionalModelRequestFields` to what the model gets ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)), so a cap, a choice count, a beta, a tool or a cache marker counts there as in its own place.
+
 ### Streaming
 
-The façade streams SSE; native passthrough keeps each provider's framing (SSE, AWS event stream, NDJSON), one `onChunk` call per event, message or line, each at most `limits.maxChunkBytes` ([Streaming](03-data-plane.md#streaming)).
+The façade streams SSE; native passthrough keeps each provider's framing (SSE, AWS event stream, NDJSON, or the JSON array of a Gemini stream without `alt=sse`), one `onChunk` call per event, message, line or element, each at most `limits.maxChunkBytes` ([Streaming](03-data-plane.md#streaming)).
 
 For `ai` Upstreams, headers commit at the first content event (per API, below), never at `message_start`, `ping` or a usage-only chunk. Earlier events are held, reserved from `maxBufferedBytes`, and beyond 64 KiB (target) the attempt commits early; fallback on them belongs to `onUpstreamResponseHeaders`, and `onResponse` runs at commit. `perTryTimeout` bounds the wait, during which the client receives nothing (OQ-data-plane-10).
 
 Gateway-added time to first token for bodies up to 16 KiB, excluding State Store, embedding, provider and estimator time: 1 ms or less at p99 (target); parsing, translation and estimation add per-KiB costs (hypothesis).
+
+### Error answers
+
+An error that the Node itself answers on an AI Route is the problem document of the [Error response format](03-data-plane.md#error-response-format), with those members in front of its own in which the client's API has an error, since the SDK of a provider reads no others. They say `<title>: <detail> (<code>)` and the API's own word for the status, such as `rate_limit_error`, `RESOURCE_EXHAUSTED` or `ThrottlingException` for 429. The media type stays `application/problem+json`. After commit the same document ends the stream in an event of its framing, while a JSON document that has begun can only be cut off.
+
+| API | Members in front | Event that ends a stream | Source |
+|---|---|---|---|
+| Chat Completions, façade included | `error` with `message`, `type`, `param`, `code`; for `mistral` also `object`, `message`, `type`, `param`, `raw_status_code` | SSE event `error` | ([source](https://developers.openai.com/api/docs/guides/error-codes)) ([source](https://docs.mistral.ai/resources/error-glossary)) |
+| Responses | `error` as above; in a stream also `type: error`, `sequence_number`, `message`, `param` | SSE event `error` | ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_error_event.py)) |
+| Anthropic Messages | `type: error`, `error` with `type`, `message` and `details.error_code`, `request_id` | SSE event `error` | ([source](https://platform.claude.com/docs/en/api/errors)) |
+| Gemini | `error` with `code`, `message`, `status` | SSE event without a name, since Google's SDKs read no error in a named one; without `alt=sse` one more element and the end of the array | ([source](https://aistudio.google.com/docs/api-errors)) ([source](https://github.com/googleapis/js-genai/blob/main/src/_api_client.ts)) ([source](https://github.com/googleapis/python-genai/blob/main/google/genai/_api_client.py)) |
+| Bedrock Converse | `message`, with the exception in the header `x-amzn-errortype` | Exception message | ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)) ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html)) |
+| Ollama | `error`, a string | Line | ([source](https://docs.ollama.com/api/errors)) |
+
+`param` is the field that a refusal names.
+
+### Memory of AI traffic
+
+Whatever the Node allocates for a request or an answer, temporary copies included, is within a bound that it knows before it starts, so it can reserve the memory from `limits.maxBufferedBytes` first ([Bounded resources](03-data-plane.md#bounded-resources)). Work that would need more ends with an error instead of a larger allocation. What the Node notes of a body or a frame may take 4 times the limit that it arrived under (target), as values decoded for CEL may ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)).
+
+| Work | Bound | Need |
+|---|---|---|
+| Decode a request | 4 times `limits.maxRequestBodyBytes` (target) | Next to nothing for long texts, twice the body for messages of 200 characters, 20 times the body for the shortest ones (hypothesis) |
+| Edit or translate it for one attempt | A cost that the decode yields, and the new body: at most 8 times the client's and 1 KiB (target), for embeddings on `gemini` also 256 bytes and the model's name for each text | Beside the new body less than a tenth of the client's for long texts and media, 3 to 5 times it for many short messages (hypothesis) |
+| Read a frame of a stream | 4 times `limits.maxChunkBytes`, and 2 MiB from one frame to the next (target) | Several times the length of a short frame (hypothesis) |
+| Read an answer whole | 4 times `limits.maxResponseBodyBytes` (target) | As a request |
+| Scan a native answer that nothing reads whole | 2 MiB, whatever the size of the answer (target) | The bound |
+| Replace the matches of a guardrail | 4 times the body or the frame, and 64 KiB (target) | The new body, and less than 200 bytes for each match (hypothesis) |
+
+So an attempt for a request of 10 MiB with one long document takes some 11 MiB (hypothesis). A stream that keeps more than 1,024 texts and tool calls open at once (target) ends like one with a frame over `limits.maxChunkBytes`.
 
 ### Components inside a Node
 
@@ -184,7 +277,7 @@ An `AIProvider` is one provider account (`dialect`, `baseUrl`, `credentials`, `a
 | `anthropic` | SSE `message_start`, `content_block_*`, `message_delta`, `message_stop`, `ping`, `error` | Input and cache fields in `message_start.message.usage`; cumulative `message_delta.usage` | Explicit `cache_control` (at most 4 breakpoints) or top-level automatic; TTL `5m` or `1h` | System messages to `system`, C to `max_tokens`, `cache_control` kept | ([source](https://platform.claude.com/docs/en/build-with-claude/streaming)) ([source](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)) |
 | `gemini` | SSE with `alt=sse` | `usageMetadata`: `promptTokenCount`, `candidatesTokenCount`, `cachedContentTokenCount`, `thoughtsTokenCount`, `toolUsePromptTokenCount` | Implicit (default from 2.5) plus explicit `cachedContents` | Native `generateContent` | ([source](https://ai.google.dev/api/generate-content)) ([source](https://ai.google.dev/gemini-api/docs/caching)) |
 | `bedrock` | AWS event stream: `messageStart`, `contentBlockDelta`, `messageStop`, `metadata` | `metadata`: `inputTokens` (uncached only), `outputTokens`, `cacheReadInputTokens`, `cacheWriteInputTokens` | Converse `cachePoint`; InvokeModel `cache_control` for Claude; at most 4 | Converse; `cache_control` becomes `cachePoint` | ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html)) ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html)) |
-| `mistral` | SSE ending `data: [DONE]` | `usage` in the final message, cached tokens in `prompt_tokens_details.cached_tokens` | `prompt_cache_key`; cached tokens billed at 10% | Model rewrite; OpenAI-shaped | ([source](https://docs.mistral.ai/api/)) ([source](https://docs.mistral.ai/openapi.yaml)) |
+| `mistral` | SSE ending `data: [DONE]` | `usage` in the final message, cached tokens in `prompt_tokens_details.cached_tokens` | `prompt_cache_key`; cached tokens billed at 10% | A new body, OpenAI-shaped, `seed` as `random_seed` | ([source](https://docs.mistral.ai/api/)) ([source](https://docs.mistral.ai/openapi.yaml)) |
 | `ollama` | NDJSON; `stream` defaults to true | Final `done: true` object: `prompt_eval_count`, `eval_count` | None: `cache_control` unavailable on `/v1/messages` | Its `/v1/` surface with `include_usage` ([source](https://docs.ollama.com/api/openai-compatibility)) | ([source](https://docs.ollama.com/api/chat)) ([source](https://docs.ollama.com/api/anthropic-compatibility)) |
 
 ### Native APIs, caps and events
@@ -196,7 +289,7 @@ Each row allows the listed operations and query parameters, with fixtures for ca
 | Chat Completions (`openai`, `mistral`) | `POST /v1/chat/completions`, `/v1/embeddings`; `GET /v1/models` | `max_completion_tokens` (`openai`) or `max_tokens` (`mistral`), the other removed | First chunk with a `choices` delta | Final chunk |
 | Responses (`openai`) | `POST /v1/responses` | `max_output_tokens` | First `response.*.delta` event | `response.usage` in `response.completed` ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_completed_event.py)) |
 | Anthropic Messages | `POST /v1/messages`; `GET /v1/models` | `max_tokens`, which also bounds thinking | First `content_block_delta`: text, tool input or thinking | `message_start` plus the last `message_delta.usage` |
-| Gemini | `models/{model}:generateContent`, `:streamGenerateContent`, `:embedContent`; `GET models`; query `alt` only | `generationConfig.maxOutputTokens` | First chunk with `candidates[].content.parts` | Last `usageMetadata` |
+| Gemini | `models/{model}:generateContent`, `:streamGenerateContent`, `:embedContent`; `GET models`; query `alt` only, `json` or for a stream `sse` | `generationConfig.maxOutputTokens` | First chunk with `candidates[].content.parts` | Last `usageMetadata` |
 | Bedrock Converse | `POST /model/{modelId}/converse`, `/converse-stream` | `inferenceConfig.maxTokens` | First `contentBlockDelta` | `metadata` event |
 | Bedrock InvokeModel, Planned (M4) | `POST /model/{modelId}/invoke`, `/invoke-with-response-stream`; Claude-family bodies only | As Anthropic Messages | As Anthropic Messages | As Anthropic Messages |
 | Ollama | `POST /api/chat`, `/api/embed`; `GET /api/tags` | `options.num_predict` | First object with `message` content | Final `done: true` object |
@@ -238,6 +331,22 @@ Fallback trigger matrix ("if exhausted" means no eligible candidate remains or `
 | Failure after commit | Reset, stream error, timeout | No | No | Stream ends, `RZ-AI-009` |
 
 Cooldowns honor `retry-after` and reset headers; they and breakers stay Node-local (P3, P4), so in a brownout each Node pays about one failed attempt per cooldown (hypothesis).
+
+**Signals.** The provider's own words say what an error is, and its status only where they do not: Anthropic reports a spend cap as a `rate_limit_error` with a code beside it, OpenAI one as 429. The classes are tried in the order of this table, so a word for one certain cause wins over one for many. An error on the provider's side that an event of a stream reports is one before content.
+
+| Error class | Words | Status |
+|---|---|---|
+| Content-policy refusal | `content_filter`, `content_filtered`, `ResponsibleAIPolicyViolation`, codes that end in `_policy` or `_policy_violation`, `invalid_prompt` where the message speaks of a policy | None |
+| Provider spend cap | `insufficient_quota`, `credit_balance_exhausted`, `billing_error`, codes for a spend or usage limit that is reached, `billing_*` of `mistral`, and Anthropic's message about a limit its customer has set | 402 |
+| Context window exceeded | `context_length_exceeded`, `invalid_request_prompt_too_long`, `request_too_large`, and the messages of Anthropic, Google, Bedrock and Ollama | 413 |
+| Provider credential failure | `authentication_error`, `permission_error`, `invalid_api_key`, `API_KEY_INVALID`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `FAILED_PRECONDITION`, `AccessDeniedException` and AWS's other names for one | 401, 403 |
+| Provider rate limit | `rate_limit_error`, `rate_limit_exceeded`, `rate_limited`, `slow_down`, `RESOURCE_EXHAUSTED`, `ThrottlingException`, `ServiceQuotaExceededException`, `ModelNotReadyException` | 429 |
+| Provider server error | `server_error`, `api_error`, `overloaded_error`, `INTERNAL`, `UNAVAILABLE`, `InternalServerException` and the like | 5xx, 408, 499 |
+| Invalid request | Any other | Other 4xx |
+
+Sources: OpenAI ([source](https://developers.openai.com/api/docs/guides/error-codes)), Anthropic ([source](https://platform.claude.com/docs/en/api/errors)), Google ([source](https://aistudio.google.com/docs/api-errors)), AWS ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/troubleshooting-api-error-codes.html)), Mistral ([source](https://docs.mistral.ai/resources/error-glossary)) and Ollama ([source](https://docs.ollama.com/api/errors)).
+
+A cooldown lasts as long as `retry-after-ms` or `retry-after` says, as a number or a date. Without them it ends at the last `anthropic-ratelimit-*-reset` of a limit that has nothing remaining, or after the `retryDelay` in a Google error. It is never longer than a year (target). OpenAI's `x-ratelimit-reset-*` say when a limit is full again ([source](https://developers.openai.com/api/docs/guides/rate-limits)), not when to come back, so they set none.
 
 **Content-policy refusals.** A refusal is an error status that the provider puts down to its content policy, or an answer that ends for that reason without any content, such as Anthropic `stop_reason: refusal` ([source](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/handle-streaming-refusals)), Gemini `promptFeedback.blockReason` ([source](https://github.com/googleapis/googleapis/blob/master/google/ai/generativelanguage/v1beta/generative_service.proto)) or Bedrock `stopReason: content_filtered` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)). The client gets it at once: an error status as 400 `RZ-AI-012`, an answer as the provider gave it. With `contentPolicyFallback: true` the Node tries the next candidate first, and answers that way only when none is left.
 
@@ -311,6 +420,8 @@ The guard counts output in `onChunk` with the attempted candidate's `tokenEstima
 ### Streaming final-usage chunk
 
 The extractor reads usage per attempt, in `onChunk` or `onUpstreamResponseBody` (scanning native bodies without buffering), with no State Store call. It keeps each field's latest value, since `anthropic` `message_delta.usage` is cumulative, so which event carries the usage does not matter. For `openai` Chat Completions the Node sets `include_usage` and hides the final chunk unless requested; "If the stream is interrupted, you may not receive the final usage chunk" ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_stream_options_param.py)). A client disconnect cancels the upstream request at once, since the provider keeps billing output.
+
+Usage is final when it comes with or after the reason to stop, in the chunk without `choices` or in a whole JSON document, or when `[DONE]` follows it. Any other is partial, as is that of an Anthropic answer whose input tokens never came, and [Settlement](#settlement) counts it only where it is more than R.
 
 *Figure 3: streaming token accounting with the final usage chunk (`openai` dialect, façade surface).*
 
@@ -513,13 +624,13 @@ The Prompt Cache is provider-side, set by `AIModel.spec.cache.prompt.mode` (`pas
 
 | Target dialect | Façade behavior |
 |---|---|
-| `anthropic` | Forwarded as `cache_control` on the mapped block |
-| `bedrock` (Claude models) | Converted to `cachePoint` |
-| `openai`, `mistral` | Dropped, since caching is automatic; `prompt_cache_key` follows [Shared provider accounts](#shared-provider-accounts) |
+| `anthropic` | Forwarded as `cache_control` on the mapped block, that of a part of a tool result on the `tool_result`, and that of the request on the request |
+| `bedrock` (model IDs with `anthropic.claude`) | Converted to a `cachePoint` with the same `ttl` behind the mapped block, that of the request at the end of the last message |
+| `openai`, `mistral`, other models of `bedrock` | Dropped, since caching is automatic or absent; `prompt_cache_key` follows [Shared provider accounts](#shared-provider-accounts) |
 | `gemini` | Dropped; implicit caching applies |
 | `ollama` | Dropped; no prompt cache |
 
-Dropped markers increment `ruralz_ai_cache_markers_dropped_total`; `disabled` cannot switch off implicit provider caching.
+OpenAI's own explicit marker, `prompt_cache_breakpoint` ([source](https://developers.openai.com/api/docs/guides/prompt-caching)), reaches `openai` and is dropped for every other dialect. Dropped markers increment `ruralz_ai_cache_markers_dropped_total`, those that `disabled` removes do not; `disabled` cannot switch off implicit provider caching.
 
 ### Semantic Cache
 
@@ -576,6 +687,8 @@ A `moderation` detector makes one call per Phase with all the inline text parts,
 
 **Streamed output.** Under `streaming: incremental` the `pattern` and `denyList` detectors read the text in `onChunk` while it arrives ([Pattern and deny-list detectors](#pattern-and-deny-list-detectors)), so a late violation truncates a stream, and no `moderation` detector reads it. Under `buffer` the Node holds a streamed completion to its last event, within `maxResponseBodyBytes` (`RZ-AI-013` beyond), and every detector checks it whole in `onResponse` before anything is committed. Provider Fallback therefore applies until that last event. `perTryTimeout` still ends at the first content event, and the Route `timeout` bounds the rest.
 
+**Redacted streams.** The arguments of a tool call come in pieces of a JSON text, and a replacement goes into its strings only. Where a match goes over JSON syntax, punctuation, `true`, `false` and `null` stay and each digit becomes a 1, so the client can still read the arguments. No other byte of a match gets through: where the model wrote no JSON, or a match ends inside a word that two pieces share, the client gets arguments it cannot parse. The log probabilities of a redacted text are emptied, since they spell it out.
+
 A block is a decision (`RZ-AI-010`), never `RZ-STS`. A Plugin trap or limit applies `failureMode` with an `RZ-PLG` code, a CEL error or a failed moderation call with `RZ-AI-014`: under `closed`, 503 in `onRequestBody`, 502 in `onResponse` and a stream end in `onChunk` (pack 8.10). Provider-side guardrails such as Bedrock `guardrailConfig` pass through natively; Ruralz hosts no classifier and never executes a model's tool calls.
 
 ### Pattern and deny-list detectors
@@ -623,15 +736,17 @@ Built-in detectors inspect only inline text. Three classes of input escape them:
 
 | API | Function tool | Inline text | Inline media | By reference | Source |
 |---|---|---|---|---|---|
-| Chat Completions | `tools[]` of `type: function` or `custom`, `functions[]` | String `content`, `text` and `refusal` parts, tool messages, tool call arguments | `image_url` with a `data:` URL, `input_audio`, `file` with `file_data` | Any other `image_url`, `file` with `file_id`, assistant `audio.id` | ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_content_part_param.py)) |
-| Responses | `type: function` or `custom` | `instructions`, string `input` and `content`, `input_text`, `output_text`, `refusal`, function and custom tool call inputs and outputs | `input_image` with a `data:` URL, `input_file` with `file_data` | `file_id`, `file_url`, any other `image_url`, `previous_response_id`, `conversation`, `prompt`, `item_reference`, `reasoning` items | ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_input_item_param.py)) |
+| Chat Completions | `tools[]` of `type: function` or `custom`, `functions[]` | String `content`, `text` and `refusal` parts, tool messages, tool call arguments | `image_url` with a `data:` URL; `input_audio`, and `file` with `file_data`, that is a `data:` URL or base64 | Any other `image_url`, `input_audio` or `file_data`, `file` with `file_id`, assistant `audio.id` | ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_content_part_param.py)) |
+| Responses | `type: function` or `custom` | `instructions`, string `input` and `content`, `input_text`, `output_text`, `refusal`, function and custom tool call inputs and outputs | `input_image` with a `data:` URL; `input_audio`, and `input_file` with `file_data`, that is a `data:` URL or base64 | `file_id`, `file_url`, any other `image_url`, `input_audio` or `file_data`, `previous_response_id`, `conversation`, `prompt`, `item_reference`, `reasoning` items | ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_input_item_param.py)) |
 | Anthropic Messages | No `type`, or `type: custom` | `system`, `text`, `thinking`, `tool_use` input, `tool_result` text, `search_result`, `document` with a `text` or `content` source | `image` or `document` with a `base64` source | A `url` or `file` source, `container`, `container_upload`, `redacted_thinking` | ([source](https://github.com/anthropics/anthropic-sdk-python/blob/main/src/anthropic/types/content_block_param.py)) |
 | Gemini | `functionDeclarations` | `systemInstruction`, `text`, `functionCall` arguments, `functionResponse.response` | `inlineData` | `fileData`, `cachedContent` | ([source](https://github.com/googleapis/googleapis/blob/master/google/ai/generativelanguage/v1beta/content.proto)) |
 | Bedrock Converse | `toolSpec` | `system` text, `text`, `reasoningContent` text, `citationsContent` text, `toolUse` input, `toolResult` text and JSON, `searchResult`, `guardContent` text, `document` with a `text` or `content` source | `image`, `document`, `audio` or `video` with a `bytes` source | An `s3Location` source | ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ContentBlock.html)) |
 | Ollama | `tools[]` with `function` | `content`, `thinking`, tool call arguments | `images[]` | None | ([source](https://github.com/ollama/ollama/blob/main/api/types.go)) |
-| Mistral | `type: function` | String `content`, `text`, `thinking`, tool messages, tool call arguments | `image_url` or `document_url` with a `data:` URL, `input_audio` that is no URL | Any other `image_url` or `document_url`, `file`, `reference`, `resource`, `resource_link` | ([source](https://docs.mistral.ai/openapi.yaml)) |
+| Mistral | `type: function` | String `content`, `text`, `thinking`, tool messages, tool call arguments | `image_url` or `document_url` with a `data:` URL, `input_audio` that is base64 | Any other `image_url`, `document_url` or `input_audio`, `file`, `reference`, `resource`, `resource_link` | ([source](https://docs.mistral.ai/openapi.yaml)) |
 
-Any other tool entry is a server tool, such as Chat Completions `web_search_options` or Bedrock `systemTool` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Tool.html)); any other part, item or stored-state field is by reference. Cache markers (`cache_control`, `cachePoint`) and a signature beside inspected text (Anthropic `signature`, Gemini `thoughtSignature`) hold no input and are neither. Injection through an allowed class, or through content a provider fetches, remains a residual T20 risk.
+Any other tool entry is a server tool, such as Chat Completions `web_search_options` or Bedrock `systemTool` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Tool.html)); any other part, item or stored-state field is by reference. So is a string in the place of data that is neither a `data:` URL nor base64, since a provider may fetch what it names. Cache markers (`cache_control`, `cachePoint`) and a signature beside inspected text (Anthropic `signature`, Gemini `thoughtSignature`) hold no input and are neither. Injection through an allowed class, or through content a provider fetches, remains a residual T20 risk.
+
+Inside a shape it recognizes, the Node inspects as text whatever it does not know: the value and the name of a member that the release was built without, but for a plain name with a number, a switch or null. The definitions and schemas of tools are text as well, for the guardrails and for E.
 
 ## MCP and A2A stance
 
@@ -1287,22 +1402,26 @@ Per [Trust boundaries](01-system-overview.md#trust-boundaries), on TB-3 every `A
 
 Consumers behind one `AIProvider` share its account, so one caller could reach what another left there: cached prompts, visible in cached-token counts and in the time to first token, and stored responses, files and containers, named by their IDs (T13). On a Route with an auth-class Policy the Node therefore keeps callers apart by principal, defined as for the caches ([Consumers and tiers](08-security-and-identity.md#consumers-and-tiers)).
 
-**Prompt cache.** The Node writes `prompt_cache_key` into every `openai` and `mistral` request: 43 characters, the base64url SHA-256 of the principal and of the client's own key, if it sent one. From GPT-5.6 on, OpenAI keeps separate cache accounting per key, against one caller probing for another's prompts ([source](https://developers.openai.com/api/docs/guides/prompt-caching)); the price is that Consumers no longer share cached prompts. The Node writes the key under `cache.prompt.mode: disabled` too, which cannot switch off implicit caching. The other dialects have no such field.
+**Prompt cache.** The Node writes `prompt_cache_key` into every `openai` and `mistral` request: 43 characters, the base64url SHA-256 of the principal, after its length in 8 big-endian bytes, and of the client's own key, if it sent one. From GPT-5.6 on, OpenAI keeps separate cache accounting per key, against one caller probing for another's prompts ([source](https://developers.openai.com/api/docs/guides/prompt-caching)); the price is that Consumers no longer share cached prompts. The Node writes the key under `cache.prompt.mode: disabled` too, which cannot switch off implicit caching. The other dialects have no such field.
 
-**Stored IDs the Node returned.** The Node appends a tag to each ID of stored state in a response: `~` and 22 characters, the first 16 bytes, in base64url, of an HMAC-SHA-256 over the principal, the `AIProvider` and the ID. The HMAC uses the key of `RURALZ_STATE_STORE_MAC_KEY_FILE` ([Secrets](08-security-and-identity.md#secrets) rule 9) under a label of its own. A request that names such an ID has to carry the tag. The Node computes it for each provider among the model's candidates, compares in constant time, removes it, and tries only candidates of the provider that matches, since only its account holds the state. An ID without a tag, one tagged for another caller, and IDs of two providers in one request get 400 `RZ-AI-002`, and nothing is sent.
+**Stored IDs the Node returned.** The Node appends a tag to each ID of stored state in a response: `~` and 22 characters, the first 16 bytes, in base64url, of an HMAC-SHA-256. The HMAC uses the key of `RURALZ_STATE_STORE_MAC_KEY_FILE` ([Secrets](08-security-and-identity.md#secrets) rule 9) and covers the label `ruralz-ai-stored-id-1`, the principal and the provider's name, each after its length in 8 big-endian bytes, and the ID. A request that names such an ID has to carry the tag. The Node computes it for each provider among the model's candidates, compares in constant time, removes it, and tries only candidates of the provider that matches, since only its account holds the state. An ID without a tag, one tagged for another caller, and IDs of two providers in one request get 400 `RZ-AI-002`, and nothing is sent.
 
 **Stored IDs it never returned**, such as those of uploaded files, say nothing about who may use them, so a request that names one is refused with the same code (OQ-ai-llm-gateway-23):
 
 | API | IDs the Node tags | Request fields that take a tagged ID | Request fields refused |
 |---|---|---|---|
-| Responses | The response `id`; each output item's `id`, also as the `item_id` of its events; `container_id` | `previous_response_id`, `prompt_cache_options.comparison_response_id`, `item_reference`, an input item's `id`, `container_id`, a code interpreter `container` given as an ID | `conversation`, a stored `prompt`, `file_id`, `file_ids`, `vector_store_ids`, `tunnel_id` |
-| Chat Completions | `audio.id` of the assistant message | `messages[].audio.id` | `file_id` |
-| Anthropic Messages | `container.id` | `container` as an ID, or its `id` | A `file` source, `container_upload`, a skill of `type: custom` |
-| Gemini | None | None | `cachedContent`, a `fileData` URI of the Files API |
+| Responses | The response `id`; each output item's `id`, also as the `item_id` of its events; the `container_id` of a code interpreter or shell call | `previous_response_id`, `prompt_cache_options.comparison_response_id`, `item_reference`, an input item's `id`, `approval_request_id`, `container_id`, a code interpreter `container` given as an ID | `conversation`, a stored `prompt`, `file_id`, `file_ids`, `vector_store_ids`, `tunnel_id`, `skill_id` |
+| Chat Completions | `audio.id` of the assistant message | `messages[].audio.id` | `file_id`, the ID of a custom voice |
+| Anthropic Messages | The message `id`, `container.id` | `container` as an ID, or its `id`; `previous_message_id` of `diagnostics` and `thread` | A `file` source, `container_upload`, a skill of `type: custom`, `user_profile_id` |
+| Gemini | None | None | `cachedContent`, a `fileData` URI that is not one of the open web, the file search stores, data stores, engines and RAG corpora of a tool |
 | Bedrock Converse | None | None | An `s3Location` source |
-| Mistral | None | None | A `file` part |
+| Mistral | None | None | A `file` part, `library_ids`, `connector_id` |
 
-URLs that a provider fetches from the open web, encrypted reasoning items and `redacted_thinking` name no stored state and pass. Without the MAC key the Node cannot tag: IDs in responses pass as they are, and a request that names stored state is refused. Every Node that may serve one caller needs the same key, and a new key refuses the IDs tagged under the old one. A request without a principal gets a random `prompt_cache_key`, and stored state is refused for it as well. On a Route without an auth-class Policy nothing tells callers apart, so keys and IDs pass both ways.
+An answer also holds what the client, a model or a tool wrote, under the same names. So the Node tags only where the API itself writes an ID it minted, never in tool definitions, arguments, results, metadata or citations, for a tag there would sign another caller's ID. An ID that a response repeats from its request, such as `previous_response_id`, gets its tag back only if that request carried it with a valid one. An ID over 1 KiB (target) gets none and is refused.
+
+URLs that a provider fetches from the open web, encrypted reasoning items and `redacted_thinking` name no stored state and pass. For Gemini, whose Files API has URLs of its own, a URI is one of the open web only if its scheme is `http` or `https`, it names no user, and its host is an IP literal, or ASCII letters, digits, dots and hyphens without `generativelanguage` in them, so no parser can read the host as another one. The façade sends Gemini no other image URL on any Route.
+
+Without the MAC key the Node cannot tag: IDs in responses pass as they are, and a request that names stored state is refused. Every Node that may serve one caller needs the same key, and a new key refuses the IDs tagged under the old one. A request without a principal gets a random `prompt_cache_key`, and stored state is refused for it as well. On a Route without an auth-class Policy nothing tells callers apart, so keys and IDs pass both ways.
 
 What stays shared is a residual T13 risk: the caches of dialects without `prompt_cache_key` and of older OpenAI models, for which the key only guides routing, account-wide rate limits, and a field that names stored state and that a provider adds after the release was built. Tenants that need full isolation use an account each. Per-call server tools are `RZ-AI-002` on budgeted Routes.
 

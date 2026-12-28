@@ -1,0 +1,20 @@
+{
+  "model": "assistant",
+  "messages": [
+    {"role": "system", "content": "Answer in one sentence."},
+    {"role": "User", "content": "What is in this?", "images": ["iVBORw0KGgo="]},
+    {"role": "assistant", "content": "", "thinking": "They want the weather.", "tool_calls": [{"id": "call_1", "function": {"index": 0, "name": "look_up", "arguments": {"city": "Oslo", "days": 3}}}]},
+    {"role": "tool", "tool_name": "look_up", "tool_call_id": "call_1", "content": "7 degrees"},
+    {"role": "ipython", "content": "4"}
+  ],
+  "format": {"type": "object", "properties": {"files": {"type": "integer"}}},
+  "keep_alive": "5m",
+  "logprobs": true,
+  "options": {"num_predict": 4000, "num_ctx": 8192, "seed": 7, "stop": ["END OF"], "temperature": 0.2},
+  "shift": true,
+  "stream": true,
+  "think": "low",
+  "tools": [{"type": "function", "function": {"name": "look_up", "description": "Weather of a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}],
+  "top_logprobs": 2,
+  "truncate": true
+}

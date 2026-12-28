@@ -1,0 +1,11 @@
+{
+  "model": "assistant",
+  "messages": [
+    {"role": "user", "content": "How warm is it in Oslo?"},
+    {"role": "assistant", "content": null, "function_call": {"name": "weather", "arguments": "{\"city\":\"Oslo\"}"}},
+    {"role": "function", "name": "weather", "content": "-3"}
+  ],
+  "functions": [{"name": "weather", "description": "The weather of a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}],
+  "function_call": "auto",
+  "max_tokens": 50
+}

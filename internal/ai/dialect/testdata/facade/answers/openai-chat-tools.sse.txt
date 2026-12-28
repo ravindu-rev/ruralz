@@ -1,0 +1,37 @@
+stream true
+frame 0
+	data: {"id":"chatcmpl-Aa2","object":"chat.completion.chunk","created":1790000001,"model":"gpt-6-2026-09-01","choices":[{"index":0,"delta":{"role":"assistant","content":null},"finish_reason":null}]}
+		commits
+frame 1
+	data: {"id":"chatcmpl-Aa2","object":"chat.completion.chunk","created":1790000001,"model":"gpt-6-2026-09-01","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"find_port","arguments":""}}]},"finish_reason":null}]}
+		commits
+		output "find_port", end true
+		output "", end false
+frame 2
+	data: {"id":"chatcmpl-Aa2","object":"chat.completion.chunk","created":1790000001,"model":"gpt-6-2026-09-01","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":\"Por"}}]},"finish_reason":null}]}
+		commits
+		output "{\"city\":\"Por", end false
+frame 3
+	data: {"id":"chatcmpl-Aa2","object":"chat.completion.chunk","created":1790000001,"model":"gpt-6-2026-09-01","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"to \\\"Leix\\u00f5es\\\"\",\"berth\":4111}"}}]},"finish_reason":null}]}
+		commits
+		output "to \\\"Leix\\u00f5es\\\"\",\"berth\":4111}", end false
+frame 4
+	data: {"id":"chatcmpl-Aa2","object":"chat.completion.chunk","created":1790000001,"model":"gpt-6-2026-09-01","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_2","type":"custom","custom":{"name":"shell_words","input":""}}]},"finish_reason":null}]}
+		commits
+		output "shell_words", end true
+		output "", end false
+frame 5
+	data: {"id":"chatcmpl-Aa2","object":"chat.completion.chunk","created":1790000001,"model":"gpt-6-2026-09-01","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"custom":{"input":"list the amber lights"}}]},"finish_reason":null}]}
+		commits
+		output "list the amber lights", end false
+frame 6
+	data: {"id":"chatcmpl-Aa2","object":"chat.completion.chunk","created":1790000001,"model":"gpt-6-2026-09-01","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+frame 7
+	data: {"id":"chatcmpl-Aa2","object":"chat.completion.chunk","created":1790000001,"model":"gpt-6-2026-09-01","choices":[],"usage":{"prompt_tokens":88,"completion_tokens":41,"total_tokens":129}}
+frame 8
+	data: [DONE]
+end
+content true, ended true, complete true, refused false
+stop tool "tool_calls"
+usage final: {Input:88 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:41 Reasoning:0 WebSearches:0 WebFetches:0}
+

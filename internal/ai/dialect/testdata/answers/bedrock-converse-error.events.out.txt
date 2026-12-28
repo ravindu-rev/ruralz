@@ -1,0 +1,7 @@
+frame 0 InternalFailure
+failure pre_content, status 0, code "InternalFailure"
+-1.0  other text message at [0]
+	text "The service is out of order"
+content false, ended true, complete true, refused false
+stop error "InternalFailure"
+usage none: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

@@ -1,0 +1,14 @@
+stream true
+frame 0
+	data: {"id":"chatcmpl-43","object":"chat.completion.chunk","created":1790000031,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "The", end false
+	data: {"id":"chatcmpl-43","object":"chat.completion.chunk","created":1790000031,"model":"gemma4","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"content":"The"},"finish_reason":null}],"usage":null}
+		commits
+frame 1
+	failure pre_content, status 0, code "api_error"
+end
+content true, ended true, complete true, refused false
+stop error "api_error"
+usage none: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}
+

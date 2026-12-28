@@ -1,0 +1,28 @@
+frame 0 , commits
+0.0 assistant text text at choices[0].delta.content
+	text ""
+	output "", end false
+frame 1 , commits
+0.0 assistant text text at choices[0].delta.content
+	text "The code is "
+0.0 assistant other text logprobs at choices[0].logprobs, repeats
+	text "The"
+	text "The"
+	text " code is "
+	output "The code is ", end false
+frame 2 
+frame 3 , commits
+0.0 assistant text text at choices[0].delta.content
+	text "amber\nété 🚀"
+	output "amber\nété 🚀", end false
+frame 4 , commits
+-1.0  other text title at choices[0].delta.annotations[0].url_citation.title
+	text "Field notes"
+-1.1  other text url at choices[0].delta.annotations[0].url_citation.url
+	text "https://example.com/notes?q=amber light"
+frame 5 
+frame 6 
+frame 7 
+content true, ended true, complete true, refused false
+stop end "stop"
+usage final: {Input:24 CacheRead:64 CacheWrite:32 ExtendedCacheWrite:0 Output:30 Reasoning:12 WebSearches:0 WebFetches:0}

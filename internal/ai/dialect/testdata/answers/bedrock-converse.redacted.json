@@ -1,0 +1,22 @@
+{
+  "additionalModelResponseFields": {"stop_sequence": "[COLOR] end"},
+  "metrics": {"latencyMs": 1024},
+  "output": {
+    "message": {
+      "content": [
+        {"reasoningContent": {"reasoningText": {"text": "Which ?", "signature": "EqQBCgIYAhIM1gbcDa9GJwZA2b3h"}}},
+        {"reasoningContent": {"redactedContent": "EmwKAhgBEgy3va3pzix/LafPsn4="}},
+        {"text": "The [COLOR]\t"},
+        {"citationsContent": {"content": [{"text": "It is warm"}], "citations": [{"title": "Lamp guide", "source": "guide of s", "sourceContent": [{"text": "[COLOR] s are warm"}], "location": {"web": {"url": "https://example.com/s", "domain": "example.com"}}}]}},
+        {"toolUse": {"toolUseId": "tooluse_3", "name": "find_port", "input": {"city": "[COLOR]", "deep": [true, null, "[N]"]}}},
+        {"image": {"format": "png", "source": {"bytes": "iVBORw0KGgo="}}}
+      ],
+      "role": "assistant"
+    }
+  },
+  "performanceConfig": {"latency": "standard"},
+  "serviceTier": {"type": "default"},
+  "stopReason": "tool_use",
+  "trace": {"promptRouter": {"invokedModelId": "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-5-6-v1:0"}},
+  "usage": {"cacheReadInputTokens": 0, "cacheWriteInputTokens": 0, "inputTokens": 125, "outputTokens": 60, "totalTokens": 185}
+}

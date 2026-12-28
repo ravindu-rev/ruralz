@@ -1,0 +1,61 @@
+frame 0 
+0.0 assistant reasoning thinking at content[0].thinking
+	text "Which lamp?"
+0.1 assistant reference (by-reference) redacted_thinking at content[1].data
+0.2 assistant text text at content[2].text
+	text "The amber\tlamp"
+0.3 assistant tool call server_tool_use at content[3].input, id "srvtoolu_02", name "code_execution"
+	text "code_execution"
+	name "code"
+	text "print('amber')"
+0.4 assistant tool result code_execution_tool_result at content[4].content, id "srvtoolu_02"
+	text "amber\n"
+	text ""
+0.5 assistant tool call server_tool_use at content[5].input, id "srvtoolu_03", name "web_fetch"
+	text "web_fetch"
+	name "url"
+	text "https://example.com/guide"
+0.6 assistant media (inline-media) web_fetch_tool_result at content[6].content.content.source.data
+0.6 assistant tool result web_fetch_tool_result at content[6].content, id "srvtoolu_03"
+	text "https://example.com/guide"
+	text "Lamp guide"
+0.7 assistant tool result web_search_tool_result at content[7].content, id "srvtoolu_04"
+0.8 assistant tool call mcp_tool_use at content[8].input, id "mcptoolu_01", name "berths"
+	text "berths"
+	name "port"
+	text "amber bay"
+0.9 assistant tool result mcp_tool_result at content[9].content, id "mcptoolu_01"
+	text "two free berths"
+0.11 assistant tool call tool_use at content[11].input, id "toolu_02", name "find_port"
+	text "find_port"
+	name "city"
+	text "amber"
+	name "deep"
+	number "4111"
+-1.0  other text cited_text at content[2].citations[0].cited_text
+	text "warm light"
+-1.1  other text document_title at content[2].citations[0].document_title
+	text "Lamp guide"
+-1.2  other text cited_text at content[2].citations[1].cited_text
+	text "cold light"
+-1.3  other text source at content[2].citations[1].source
+	text "https://example.com/cold"
+-1.4  other text title at content[2].citations[1].title
+	text "Cold lamps"
+-1.5  other text file_id at content[10].file_id
+	text "file_4"
+	output "Which lamp?", end true
+	output "The amber\tlamp", end true
+	output "code_execution", end true
+	output "{\"code\": \"print('amber')\"}", end true
+	output "web_fetch", end true
+	output "{\"url\": \"https://example.com/guide\"}", end true
+	output "berths", end true
+	output "{\"port\": \"amber bay\"}", end true
+	output "find_port", end true
+	output "{\"city\": \"amber\", \"deep\": [true, null, 4111]}", end true
+	tag behind "msg_02" at id
+	tag behind "container_02" at container.id
+content true, ended true, complete true, refused false
+stop tool "tool_use"
+usage final: {Input:60 CacheRead:40 CacheWrite:120 ExtendedCacheWrite:0 Output:77 Reasoning:33 WebSearches:0 WebFetches:1}
