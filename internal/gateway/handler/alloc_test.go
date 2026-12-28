@@ -32,6 +32,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
@@ -54,8 +55,9 @@ import (
 // net/http is replaced: no server parses the request, the canned transport
 // answers the leg, and the discard writer takes the response.
 
-// maxRequestAllocs bounds the allocations of one whole request.
-const maxRequestAllocs = 30
+// maxRequestAllocs is what one whole request allocates. A change that adds an
+// allocation to every request raises it, and so has to say what it is for.
+const maxRequestAllocs = 14
 
 // allocBundle is one GET Route without Policies to one Upstream at an
 // address the canned transport stands in for, with no OTLP export (the
@@ -420,6 +422,17 @@ func TestNoModelCallAllocations(t *testing.T) {
 	})
 	if got != 0 || len(span.Attrs) != 0 {
 		t.Errorf("%.1f allocations and the attributes %v for a request without a model call, want none", got, span.Attrs)
+	}
+}
+
+// TestAnsweredLegAllocations checks that a request whose leg was answered allocates
+// nothing for the Upstream, the Endpoint and the attempts of its access record, which
+// a failed leg has to look for in its error.
+func TestAnsweredLegAllocations(t *testing.T) {
+	st, u := &state{}, &snapshot.UpstreamResponse{Upstream: "items", Endpoint: "10.0.0.1:8080", Attempts: 2}
+	got := testing.AllocsPerRun(1000, func() { st.legOf(u, nil) })
+	if got != 0 || st.upstream != u.Upstream || st.endpoint != u.Endpoint || st.attempts != u.Attempts {
+		t.Errorf("%.1f allocations for %q, %q and %d attempts, want none for those of the leg", got, st.upstream, st.endpoint, st.attempts)
 	}
 }
 

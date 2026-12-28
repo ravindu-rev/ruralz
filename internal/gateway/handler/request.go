@@ -1081,18 +1081,16 @@ func (st *state) MirrorAttempt(r *http.Request) {
 }
 
 // legOf records the Upstream, last Endpoint and attempts of the leg that
-// returned u, or that a failed leg's error names, for the access record.
+// returned u, or that a failed leg's error names, for the access record. Every
+// request comes here, so one that was answered allocates nothing.
 func (st *state) legOf(u *snapshot.UpstreamResponse, err error) {
-	var (
-		le *upstream.LegError
-		ce *composition.Error
-	)
-	switch {
-	case u != nil:
+	if u != nil {
 		st.upstream, st.endpoint, st.attempts = u.Upstream, u.Endpoint, u.Attempts
-	case errors.As(err, &le):
+		return
+	}
+	if le, ok := errors.AsType[*upstream.LegError](err); ok {
 		st.upstream, st.endpoint, st.attempts = le.Upstream, le.Endpoint, le.Attempts
-	case errors.As(err, &ce):
+	} else if ce, ok := errors.AsType[*composition.Error](err); ok {
 		st.upstream, st.endpoint, st.attempts = ce.Upstream, ce.Endpoint, ce.Attempts
 	}
 }
