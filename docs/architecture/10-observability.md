@@ -462,7 +462,7 @@ The telemetry backend then holds personal data that clients put into prompts, in
 | `ruralz_ai_time_per_output_chunk_seconds` | Histogram, request | seconds | `aimodel`, `provider`, `model` | `gen_ai.client.inference.time_per_output_chunk` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)); added here |
 | `ruralz_ai_fallbacks_total` | Counter | fallbacks | `aimodel`, `from`, `to`, `error_class` | `AIProvider` names; connect, rate_limit, spend_cap, server_error, pre_content, credential, context_window, content_policy, unknown_model |
 | `ruralz_ai_failed_attempts_total`, `ruralz_ai_abandoned_attempts_total` | Counter | attempts | `provider`, `model` | Error status or abandoned, no usage |
-| `ruralz_ai_budget_decisions_total` | Counter | decisions | `policy`, `result` | reserved, denied, no_quota, fail_closed, fail_open; a Policy that takes an earlier Policy's decision for a Consumer quota already charged counts that decision |
+| `ruralz_ai_budget_decisions_total` | Counter | decisions | `policy`, `result` | reserved, denied, no_quota, fail_closed, fail_open; a Policy that takes an earlier Policy's decision for a Consumer quota already charged counts that decision; a request for the model list has none |
 | `ruralz_ai_settlements_total` | Counter | settlements | `provider`, `model` | Attempts settled with reported usage |
 | `ruralz_ai_usage_missing_total` | Counter | requests | `provider`, `model`, `reason` | disconnect, interrupted, none_reported, abandoned, oversized |
 | `ruralz_ai_estimate_error_ratio` | Histogram, ratio | ratio | `provider`, `model` | Estimate divided by actual input |

@@ -124,8 +124,18 @@ type Decoded struct {
 
 // Reserve fixes the share of a step of a composition before it has a request
 // (Upstream.Share). The Decoder of the Route calls it, and the cap that the step
-// sends is at most Share.Output.
+// sends is at most Share.Output. The zero Share, without a candidate, is that of a
+// step that can call no model.
 func (c *Call) Reserve(s Share) { c.share, c.reserved = s, true }
+
+// listsModels is ListsModels for this one call. A step has no request yet, but its
+// share says whether it can call a model.
+func (c *Call) listsModels() bool {
+	if c.reserved {
+		return c.share.Tokens() == 0 && len(c.share.Candidates) == 0
+	}
+	return c.decoded && c.endpoint.Operation == dialect.OpModels
+}
 
 // Decode records the request of the call: the Decoder of a Route does so before
 // the first onRequestBody Policy, and a step of a composition when it runs. The

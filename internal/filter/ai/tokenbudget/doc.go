@@ -33,6 +33,11 @@
 // headers"). An R of 0 is always covered; its reservation is made too, as the
 // settlement needs one to charge.
 //
+// A request for the model list costs nothing, whatever becomes of it. It passes
+// without a State Store call and without a decision, so also for a Consumer without
+// the quota and while the State Store is down. So does a composition in which no
+// step can call a model.
+//
 // A request charges a Consumer quota once (filter.Exchange.Charge): a later
 // ai.token-budget Policy that names a quota which an earlier one of the request
 // reserved in takes the decision of that one without a call, and has nothing to

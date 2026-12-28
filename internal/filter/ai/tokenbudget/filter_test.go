@@ -5,6 +5,7 @@ package tokenbudget
 
 import (
 	"maps"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -492,15 +493,84 @@ func TestZero(t *testing.T) {
 			t.Errorf("%d reservations settled, want that of the free request", applied)
 		}
 	})
-	t.Run("a request for the model list on a quota of nothing", func(t *testing.T) {
+	t.Run("a completion without input and output on a quota of nothing", func(t *testing.T) {
 		fx := newFixture(t)
 		f := fx.build(t, "budget", closed, quota("daily"))
-		calls := modelcall.New(modelcall.Options{Limits: modelcalltest.Limits(), Budgeted: true})
-		calls.Add("", &modelcall.Upstream{Name: "llm"})
-		x := &filtertest.Exchange{ProtocolV: calls, VarsV: &expr.Vars{Consumer: consumer(named("daily", tokens(0, time.Hour)))}}
-		r, _ := fx.admit(t, f, x)
+		x := modelcalltest.New(t, modelcalltest.Request{Body: `{"model":"chat","messages":[]}`, Models: []*modelcall.Model{chat(t)}, Output: ptr[int64](0)})
+		x.VarsV.Consumer = consumer(named("daily", tokens(0, time.Hour)))
+		r, call := fx.admit(t, f, x)
 		admitted(t, r)
+		if call == nil || call.Budget.Limits[0].Amount != 0 {
+			t.Errorf("call = %+v, want one that reserves 0", call)
+		}
 	})
+}
+
+// TestModelList: a request for the model list passes every Token Budget of its Route, on
+// either surface, without a call, without a decision and with nothing to settle, whatever
+// the budget says to a completion.
+func TestModelList(t *testing.T) {
+	const spent = "429 RZ-AI-006 after 2400"
+	hour := tokens(100_000, time.Hour)
+	lists := []modelcalltest.Request{
+		{Path: "/v1/models"},
+		{Dialect: v1alpha1.AIDialectOpenAI, Path: "/v1/models"},
+		{Dialect: v1alpha1.AIDialectAnthropic, Path: "/v1/models"},
+		{Dialect: v1alpha1.AIDialectGemini, Path: "/v1beta/models"},
+		{Dialect: v1alpha1.AIDialectMistral, Path: "/v1/models"},
+		{Dialect: v1alpha1.AIDialectOllama, Path: "/api/tags"},
+	}
+	for _, tt := range []struct {
+		name string
+		cfg  *v1alpha1.AITokenBudgetConfig
+		c    *expr.Consumer
+		// down is a State Store that answers no call.
+		down       bool
+		completion string
+	}{
+		{"a budget with room", limits(hour), nil, false, "admitted"},
+		{"a budget without room", limits(tokens(1, time.Hour)), nil, false, spent},
+		{"a Consumer quota of nothing", quota("daily"), consumer(named("daily", tokens(0, time.Hour))), false, spent},
+		{"a Consumer without the quota", quota("daily"), consumer(), false, "403 RZ-AI-007"},
+		{"no Consumer", quota("daily"), nil, false, "403 RZ-AI-007"},
+		{"a key that fails", keyed("consumer.name", hour), nil, false, "undecided RZ-AI-014"},
+		{"a budget while the State Store is down", limits(hour), nil, true, "undecided RZ-STS-002"},
+		{"a Consumer quota while the State Store is down", quota("daily"), consumer(named("daily", hour)), true, "undecided RZ-STS-002"},
+	} {
+		for _, mode := range []v1alpha1.FailureMode{closed, open} {
+			t.Run(tt.name+", "+string(mode), func(t *testing.T) {
+				fx := newFixture(t)
+				if tt.down {
+					fx.store.refuse(statestore.ErrFailed)
+				}
+				chain := []*Filter{fx.build(t, "first", mode, tt.cfg), fx.build(t, "second", mode, tt.cfg)}
+				for _, list := range lists {
+					list.Method = http.MethodGet
+					x := modelcalltest.New(t, list)
+					x.VarsV.Consumer = tt.c
+					for i, f := range chain {
+						seen := of(x, []string{"first", "second"}[i])
+						if r, call := fx.admit(t, f, seen); answer(r) != "admitted" || call != nil {
+							t.Errorf("the list of %q from Policy %d: %s with the call %+v, want it admitted without one", list.Dialect, i+1, answer(r), call)
+						}
+						f.Undo(seen)
+						end(t, f, seen)
+					}
+				}
+				for i, f := range chain {
+					if got := decided(f); len(got) != 0 {
+						t.Errorf("Policy %d has decided %v, want nothing", i+1, got)
+					}
+				}
+				if trips, writes := fx.store.roundTrips(), fx.queue.waiting(); trips != 0 || writes != 0 {
+					t.Errorf("%d round trips and %d settlements for lists, want none", trips, writes)
+				}
+				if r, _ := fx.admit(t, chain[0], asks(t, tt.c)); answer(r) != tt.completion {
+					t.Errorf("a completion: %s, want %s", answer(r), tt.completion)
+				}
+			})
+		}
+	}
 }
 
 // TestLargest: a budget counts up to 2^53 - 1, exactly. R never asks for more, and

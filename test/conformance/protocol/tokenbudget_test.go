@@ -25,7 +25,8 @@ const (
 	policyWhenAIVars = "docs/architecture/02-configuration-model.md#variables"
 )
 
-// apiCall is a call of one API, for a model that has the name of its dialect.
+// apiCall is a call of one API, for a model that has the name of its dialect. One without
+// a body is a GET.
 type apiCall struct {
 	name    string
 	dialect v1alpha1.AIDialect
@@ -163,9 +164,10 @@ type budgetedNode struct {
 	mocks []*mockai.Server
 }
 
-// startBudgeted starts a budgetedNode with policies, the specs of ai.token-budget
-// Policies by their names, each of which gets the lines of a when.
-func startBudgeted(t *testing.T, policies [][2]string) *budgetedNode {
+// startBudgeted starts a budgetedNode with policies, the specs of its Policies by their
+// names, each with a when that asks for X-Case. store is the address of its State Store, ""
+// for one in the memory of the Node.
+func startBudgeted(t *testing.T, store string, policies [][2]string) *budgetedNode {
 	t.Helper()
 	node.NeedServed(t, agentTraffic())
 	needsTestClock(t)
@@ -179,14 +181,23 @@ func startBudgeted(t *testing.T, policies [][2]string) *budgetedNode {
 	doc := func(kind, name, spec string) {
 		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: %s\nmetadata:\n  name: %s\nspec:%s\n", kind, name, spec)
 	}
+	secrets, names, shared := map[string][]byte{}, make([]string, 0, len(dialects())), ""
+	if store != "" {
+		const file = "/etc/ruralz/state-store-url"
+		secrets["file:"+file] = []byte("redis://node:" + top.Canary() + "@" + store)
+		shared = `
+  stateStore:
+    driver: redis
+    topology: standalone
+    url: {secretRef: {provider: file, name: ` + file + `}}`
+	}
 	doc("Gateway", "budgeted", `
   admin:
     port: 9901
   listeners:
     - name: web
       protocol: http
-      port: 8080`)
-	secrets, names := map[string][]byte{}, make([]string, 0, len(dialects()))
+      port: 8080`+shared)
 	for _, d := range dialects() {
 		name, key := string(d), top.Canary()
 		mock, err := mockai.Start(t.Context(), mockai.Config{Dialect: d, TLS: trusted, Credentials: mockai.Credentials{APIKey: key}})
@@ -239,7 +250,11 @@ func (n *budgetedNode) send(t testing.TB, c apiCall, name string) *response {
 	if c.facade {
 		header = append(header, [2]string{"X-Surface", "openai"})
 	}
-	return n.do(t, h1, request{Method: http.MethodPost, Target: c.target, Header: header, Body: []byte(c.body)})
+	method := http.MethodPost
+	if c.body == "" {
+		method = http.MethodGet
+	}
+	return n.do(t, h1, request{Method: method, Target: c.target, Header: header, Body: []byte(c.body)})
 }
 
 // calls returns how many calls the providers got so far.
@@ -278,7 +293,7 @@ func TestTokenBudgetRefusals(t *testing.T) {
   when: 'request.headers["x-case"] == "` + r.name + `"'
   config: ` + r.config}
 	}
-	n := startBudgeted(t, policies)
+	n := startBudgeted(t, "", policies)
 	for _, c := range apiCalls() {
 		t.Run(c.name, func(t *testing.T) {
 			before := n.calls()
@@ -304,6 +319,114 @@ func TestTokenBudgetRefusals(t *testing.T) {
 		want := float64(len(apiCalls()))
 		if a, b := metrics.Sum("ruralz_ai_budget_decisions_total", one), metrics.Sum("ruralz_ai_budget_decisions_total", all); a != want || b != want {
 			t.Errorf("%s decided %v of %v times as %s, want %v", r.name, a, b, r.result, want)
+		}
+	}
+}
+
+// deadStore returns the address of a State Store that is down: it ends each connection
+// before it has said a word.
+func deadStore(t *testing.T) string {
+	t.Helper()
+	ln, done := listenTCP(t), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-done
+	})
+	return ln.Addr().String()
+}
+
+// TestTokenBudgetModelList checks that a Token Budget has no part in a request for the
+// model list, on either surface: the client gets the list while the State Store is down,
+// without the quota and where the key of a budget fails. A completion is refused then, and
+// only that counts as decided. A Rate Limit of the Route that fails closed refuses both.
+func TestTokenBudgetModelList(t *testing.T) {
+	t.Parallel()
+	t.Logf("rule: %s", tokenBudgetDoc)
+	const budget, storeDown = "ai.token-budget", "RZ-STS-"
+	cases := []struct {
+		// name is that of the Policy. It refuses a request with status and a code that
+		// starts with code.
+		name, kind, config string
+		status             int
+		code               string
+	}{
+		{"store-down", budget, "{limits: [{tokens: 100000, window: 1h}]}", http.StatusServiceUnavailable, storeDown},
+		{"no-quota", budget, "{consumerQuota: tokens}", http.StatusForbidden, "RZ-AI-007"},
+		{
+			"undecided", budget, `{key: 'request.headers["x-missing"]', limits: [{tokens: 100000, window: 1h}]}`,
+			http.StatusServiceUnavailable, "RZ-AI-014",
+		},
+		{"rate", "ratelimit", "{key: source.ip, limits: [{requests: 1000, window: 1s}]}", http.StatusServiceUnavailable, storeDown},
+	}
+	policies := make([][2]string, len(cases))
+	for i, c := range cases {
+		policies[i] = [2]string{c.name, `
+  type: ` + c.kind + `
+  failureMode: closed
+  when: 'request.headers["x-case"] == "` + c.name + `"'
+  config: ` + c.config}
+	}
+	n := startBudgeted(t, deadStore(t), policies)
+
+	version := [][2]string{{"Anthropic-Version", "2023-06-01"}}
+	const message = `{"model":"anthropic","max_tokens":50,"messages":[{"role":"user","content":"Say hello."}]}`
+	completions := []apiCall{
+		{name: "messages", target: "/v1/messages", header: version, body: message},
+		{name: "facade", facade: true, target: "/v1/chat/completions", body: message},
+	}
+	lists := []struct {
+		apiCall
+		// holds is a name in the list, and calls how many calls of a provider it takes:
+		// that of the façade is the Node's own.
+		holds string
+		calls int
+	}{
+		{apiCall{name: "models of anthropic", target: "/v1/models", header: version}, "mock-model", 1},
+		{apiCall{name: "models of gemini", target: "/v1beta/models"}, "mock-model", 1},
+		{apiCall{name: "models of ollama", target: "/api/tags"}, "mock-model", 1},
+		{apiCall{name: "models of the façade", facade: true, target: "/v1/models"}, `"id":"bedrock"`, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			refused := func(call apiCall) {
+				before, r := n.calls(), n.send(t, call, c.name)
+				var doc problem
+				if err := json.Unmarshal(r.Body, &doc); err != nil || !r.isProblem() || r.Status != c.status || !strings.HasPrefix(doc.Code, c.code) {
+					t.Errorf("%s: response %v with %q, want a %d with a code %s", call.name, r, r.Body, c.status, c.code)
+				}
+				if got := n.calls() - before; got != 0 {
+					t.Errorf("%s: a provider got %d calls for a refused request", call.name, got)
+				}
+			}
+			for _, call := range completions {
+				refused(call)
+			}
+			for _, list := range lists {
+				if c.kind != budget {
+					refused(list.apiCall)
+					continue
+				}
+				before, r := n.calls(), n.send(t, list.apiCall, c.name)
+				if got := n.calls() - before; r.Status != http.StatusOK || !strings.Contains(string(r.Body), list.holds) || got != list.calls {
+					t.Errorf("%s: response %v with %q after %d calls, want 200 with %s after %d", list.name, r, r.Body, got, list.holds, list.calls)
+				}
+			}
+		})
+	}
+	metrics := n.metrics(guard(t, exchangeGuard), t)
+	for _, c := range cases {
+		if got := metrics.Sum("ruralz_ai_budget_decisions_total", promtext.L("policy", c.name)); c.kind == budget && got != float64(len(completions)) {
+			t.Errorf("%s has decided %v times, want once for each of the %d completions", c.name, got, len(completions))
 		}
 	}
 }
@@ -370,7 +493,7 @@ func TestTokenBudgetWhen(t *testing.T) {
   config:
     limits: [{tokens: 1, window: 1h}]`}
 	}
-	n := startBudgeted(t, policies)
+	n := startBudgeted(t, "", policies)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			call := apiCall{facade: true, target: "/v1/chat/completions", body: c.meets}

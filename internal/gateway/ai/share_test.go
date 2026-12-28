@@ -141,7 +141,8 @@ func TestSharesOfSteps(t *testing.T) {
 // TestSharesOfOperations: a step has input to pay for where it sends the body of the
 // client, which only one with the method of that does, and output where it may ask a
 // model to write. One whose path nobody knows yet, or for whose API the models have to
-// tell, counts as the largest of what it may turn out to be.
+// tell, counts as the largest of what it may turn out to be. One that asks for no
+// operation with a body can call no model, and no Token Budget decides about it.
 func TestSharesOfOperations(t *testing.T) {
 	const (
 		openai, mistral   = v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral
@@ -167,18 +168,21 @@ func TestSharesOfOperations(t *testing.T) {
 		// and "" for a step without any.
 		input  string
 		output int64
+		// idle is a step that can call no model.
+		idle bool
 	}{
-		{"a chat", nil, "POST", "", chatPath, text, " " + chatPath, 40},
-		{"a chat with a method of its own", nil, "POST", "POST", chatPath, text, " " + chatPath, 40},
-		{"a chat that sends nothing of the client", nil, "PUT", "POST", chatPath, text, "", 40},
-		{"another method", nil, "PUT", "", chatPath, text, "", 0},
-		{"embeddings", nil, "POST", "", vectors, text, " " + vectors, 0},
-		{"the model list", nil, "POST", "GET", "/v1/models", text, "", 0},
-		{"a path of no operation", nil, "POST", "", "/v1/bees", text, "", 0},
-		{"any path, where a chat counts more", nil, "POST", "", "", text, " " + chatPath, 40},
-		{"any path, where embeddings count more", nil, "POST", "", "", `{"messages":[1,2,3],"input":"Which bees sting?"}`, " " + vectors, 40},
-		{"models of two APIs, for a small image", []v1alpha1.AIDialect{openai, mistral}, "POST", "", chatPath, image(4), "mistral " + chatPath, 40},
-		{"models of two APIs, for a large one", []v1alpha1.AIDialect{openai, mistral}, "POST", "", chatPath, image(40_000), "openai " + chatPath, 40},
+		{"a chat", nil, "POST", "", chatPath, text, " " + chatPath, 40, false},
+		{"a chat with a method of its own", nil, "POST", "POST", chatPath, text, " " + chatPath, 40, false},
+		{"a chat that sends nothing of the client", nil, "PUT", "POST", chatPath, text, "", 40, false},
+		{"another method", nil, "PUT", "", chatPath, text, "", 0, true},
+		{"embeddings", nil, "POST", "", vectors, text, " " + vectors, 0, false},
+		{"embeddings that send nothing of the client", nil, "PUT", "POST", vectors, text, "", 0, false},
+		{"the model list", nil, "POST", "GET", "/v1/models", text, "", 0, true},
+		{"a path of no operation", nil, "POST", "", "/v1/bees", text, "", 0, true},
+		{"any path, where a chat counts more", nil, "POST", "", "", text, " " + chatPath, 40, false},
+		{"any path, where embeddings count more", nil, "POST", "", "", `{"messages":[1,2,3],"input":"Which bees sting?"}`, " " + vectors, 40, false},
+		{"models of two APIs, for a small image", []v1alpha1.AIDialect{openai, mistral}, "POST", "", chatPath, image(4), "mistral " + chatPath, 40, false},
+		{"models of two APIs, for a large one", []v1alpha1.AIDialect{openai, mistral}, "POST", "", chatPath, image(40_000), "openai " + chatPath, 40, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			step := func(native []v1alpha1.AIDialect, method, path string) *Steps {
@@ -193,14 +197,14 @@ func TestSharesOfOperations(t *testing.T) {
 				s.Add(Step{Name: "ask", Upstream: &Upstream{Upstream: up}, Method: method, Path: path})
 				return s
 			}
-			share := func(s *Steps, client string) modelcall.Share {
+			ask := func(s *Steps, client string) *modelcall.Calls {
 				x := sending(tt.body)
 				x.MethodV = client
 				v, refused := s.Decode(t.Context(), x)
 				if refused != nil {
 					t.Fatalf("the request is refused with %+v", refused)
 				}
-				return v.(*modelcall.Calls).Step("ask").Share()
+				return v.(*modelcall.Calls)
 			}
 			input := int64(0)
 			if d, path, ok := strings.Cut(tt.input, " "); ok {
@@ -208,12 +212,16 @@ func TestSharesOfOperations(t *testing.T) {
 				if d != "" {
 					native = []v1alpha1.AIDialect{v1alpha1.AIDialect(d)}
 				}
-				if input = share(step(native, "", path), http.MethodPost).Input; input == 0 {
+				if input = ask(step(native, "", path), http.MethodPost).Step("ask").Share().Input; input == 0 {
 					t.Fatal("the step to compare with has no input")
 				}
 			}
-			if got := share(step(tt.native, tt.method, tt.path), tt.client); got.Input != input || got.Output != tt.output {
+			calls := ask(step(tt.native, tt.method, tt.path), tt.client)
+			if got := calls.Step("ask").Share(); got.Input != input || got.Output != tt.output {
 				t.Errorf("the step may use %d + %d tokens, want %d + %d", got.Input, got.Output, input, tt.output)
+			}
+			if got := calls.ListsModels(); got != tt.idle {
+				t.Errorf("the step can call no model: %t, want %t", got, tt.idle)
 			}
 		})
 	}

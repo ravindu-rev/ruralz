@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -486,6 +487,53 @@ func TestOf(t *testing.T) {
 	}
 	if s := steps.Step("a"); s.Model() != nil || s.Vars() != nil || s.Step() != "a" || s.Upstream().Name != "a" || s.Endpoint() != (dialect.Endpoint{}) {
 		t.Error("a step that has not run has a request")
+	}
+}
+
+// TestListsModels: a request asks for nothing but the list of models where that is what
+// the client has called, on either surface, and a composition where none of its steps can
+// call a model. One that reserves nothing may call one all the same.
+func TestListsModels(t *testing.T) {
+	asked := func(r modelcalltest.Request) *modelcall.Calls { return modelcalltest.New(t, r).Calls }
+	list := func(d v1alpha1.AIDialect, path string) *modelcall.Calls {
+		return asked(modelcalltest.Request{Method: http.MethodGet, Dialect: d, Path: path})
+	}
+	steps := func(shares ...modelcall.Share) *modelcall.Calls {
+		of, order := map[string]modelcall.Share{}, make([]string, len(shares))
+		for i, s := range shares {
+			order[i] = strconv.Itoa(i)
+			of[order[i]] = s
+		}
+		return modelcalltest.Aggregate(of, order...)
+	}
+	able := modelcall.Share{Candidates: two(t, nil).Candidates}
+	undecoded := modelcall.New(modelcall.Options{})
+	undecoded.Add("", &modelcall.Upstream{Name: "llm"})
+	for _, c := range []struct {
+		name  string
+		calls *modelcall.Calls
+		want  bool
+	}{
+		{"the list of the façade", list("", "/v1/models"), true},
+		{"the list of openai", list(v1alpha1.AIDialectOpenAI, "/v1/models"), true},
+		{"the list of anthropic", list(v1alpha1.AIDialectAnthropic, "/v1/models"), true},
+		{"the list of gemini", list(v1alpha1.AIDialectGemini, "/v1beta/models"), true},
+		{"the list of mistral", list(v1alpha1.AIDialectMistral, "/v1/models"), true},
+		{"the list of ollama", list(v1alpha1.AIDialectOllama, "/api/tags"), true},
+		{"a completion", asked(modelcalltest.Request{Body: chat, Input: 7}), false},
+		{"a completion that reserves nothing", asked(modelcalltest.Request{Body: chat, Output: ptr(int64(0))}), false},
+		{"embeddings", asked(modelcalltest.Request{Path: "/v1/embeddings", Body: `{"model":"chat","input":"hello"}`}), false},
+		{"steps that can call no model", steps(modelcall.Share{}, modelcall.Share{}), true},
+		{"steps of which one can, and reserves nothing", steps(modelcall.Share{}, able), false},
+		{"a request that is not decoded yet", undecoded, false},
+		{"no call", modelcall.New(modelcall.Options{}), false},
+		{"no request of an AI Route", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.calls.ListsModels(); got != c.want {
+				t.Errorf("ListsModels() = %t, want %t", got, c.want)
+			}
+		})
 	}
 }
 

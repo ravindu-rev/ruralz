@@ -134,6 +134,13 @@ func (c *Calls) Streamed() bool {
 	return o != nil && o.Streamed()
 }
 
+// ListsModels reports a request that asks for nothing but the list of models, which
+// uses no tokens and costs nothing: each of its calls does, or is a step of a
+// composition that can call no model.
+func (c *Calls) ListsModels() bool {
+	return c != nil && len(c.calls) > 0 && !slices.ContainsFunc(c.calls, func(o *Call) bool { return !o.listsModels() })
+}
+
 // Tokens returns R, what a Token Budget in tokens reserves for the whole
 // request: E and C of every call
 // (docs/architecture/06-ai-llm-gateway.md "Token Budget"). It is never more than

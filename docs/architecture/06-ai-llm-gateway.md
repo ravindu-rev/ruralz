@@ -551,6 +551,7 @@ A Token Budget is an `ai.token-budget` Policy: Filter class admission, Phases `o
 - **Missing quota:** a null Consumer, or one without a quota of that name in tokens or currency, gets 403 `RZ-AI-007`, a decision, never `RZ-STS`.
 - **One charge per quota:** a request charges a Consumer quota once, as with [`quota`](09-traffic-management-and-resilience.md#quotas). A later `ai.token-budget` Policy that names a quota in which an earlier one reserved takes that Policy's decision without a State Store call, whatever its own `failureMode`, and only the Policy that reserved settles. One that its `when` leaves out, or that cannot tell R, has reserved nothing, so the next one decides for itself.
 - **Failures:** `closed` answers 503, with the `RZ-STS` code of a State Store failure, and with `RZ-AI-014` for a CEL error or a candidate without a price in the budget's currency; `open` admits unmetered.
+- **Model list:** a request for the model list, `GET /v1/models` of the façade or that of a native API, costs nothing. It passes the Policy without a State Store call and without a decision, so also for a Consumer without the quota and while the State Store is down. The other Policies of the Route run as on any request. A `composition` whose `ai` steps can ask for nothing else passes in the same way.
 
 ### Token-aware rate limits
 
