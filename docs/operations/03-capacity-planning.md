@@ -128,6 +128,7 @@ Each coefficient is this document's own (target) or (hypothesis), or a value its
 | K-20 | e, prompt estimate error (SM-10) | 2% (hypothesis) | [Vision](../vision/01-vision-and-positioning.md#success-metrics), with `tokenEstimate` ratios that `ruralz ai calibrate` measured |
 | K-21 | P_plg, `limits.maxPluginMemoryBytes` default | 2 GiB (target) | WASM plugin system |
 | K-22 | `GOMEMLIMIT` share of container; `maxmemory` use; shard GCRA share | 0.9; 0.7; 0.5 (target) | [Scale unit](../architecture/11-scalability-and-distributed-state.md#scale-unit) for 0.9; Cell sizing for 0.7 and 0.5 |
+| K-23 | Kernel memory: m_ks, a connection whose peer takes nothing; m_kr, a response from an HTTP/1.1 Upstream that its client does not take | 200 KiB; 512 KiB (hypothesis) | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
 
 ### Formulas
 
@@ -219,6 +220,25 @@ Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accep
 A response over HTTP/2 or HTTP/3 whose client does not take it holds up to 256 KiB more than m_unit and m_u say, and an HTTP/2 connection to an Upstream up to 64 KiB more than m_up for the frames that it reads (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)). M_flood grows by 5,000 MiB where every unit is such a response, and by 1,250 MiB more where each has a connection of its own (hypothesis).
 
 A QUIC connection, Planned (M3: HTTP/3), is 16 connections of this model: it takes 16 slots of C_max, and its worst case before a handler runs is 16 × m_c (hypothesis). M_flood leaves out what quic-go takes for a connection beside that ([Bounded resources](../architecture/03-data-plane.md#bounded-resources), OQ-data-plane-20). For planned traffic M_node holds: the 16 × m_tls it charges per QUIC connection, 1.5 MiB, leaves room for it (hypothesis).
+
+### Kernel memory
+
+What the kernel holds for the connections of a Node counts in the memory of its container, and neither `GOMEMLIMIT` nor `maxBufferedBytes` knows of it. While both sides of an exchange keep up, that is only what is on its way. For a side that does not, the Node bounds it on Linux ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)):
+
+| What the kernel holds | Memory of each connection |
+|---|---|
+| What the Node wrote to a client or an Upstream that takes nothing | m_ks, 200 KiB (hypothesis): the 128 KiB that wait to be sent, the last write and what packets need besides their data |
+| A response from an HTTP/1.1 Upstream that waits for its client | m_kr, 512 KiB, or 416 KiB where `net.core.rmem_max` is 208 KiB (hypothesis) |
+| What was on its way to a peer that took a large message and went silent | About the maximum of `net.ipv4.tcp_wmem`, 4 MiB by default, for about 100 s, or until the Route `timeout` where that is later (hypothesis) |
+
+A client that takes nothing of a large response from an HTTP/1.1 Upstream thus holds about 0.7 MiB, m_ks and m_kr together (hypothesis). The tenth of the container that K-22 leaves beside `GOMEMLIMIT` has room for about 145 of them in each GiB of the container (hypothesis). A flood in which every unit is such a response needs C_cap × m_ks + min(I_max, Σ_u maxConnections_u) × m_kr besides `GOMEMLIMIT`: 195 MiB for every 1,000 client connections and 10,000 MiB for 20,000 responses (hypothesis). Where the container has no room for that, a lower `circuitBreaker.maxConnections` of the HTTP/1.1 Upstreams bounds it.
+
+Two settings hold the kernel's own bounds, each a minimum, a default and a maximum in bytes ([source](https://www.kernel.org/doc/html/latest/networking/ip-sysctl.html)):
+
+- The maximum of `net.ipv4.tcp_wmem` bounds what the kernel holds of what a Node sent on one connection. A lower one also slows a large response to a client far away.
+- The maximum of `net.ipv4.tcp_rmem` bounds what the kernel holds of what came on a connection for which the Node sets no bound of its own. It is 6 MiB by default before Linux 6.18 and 32 MiB since (hypothesis). A lower one also slows a large upload from a client far away.
+
+Both belong to the network namespace, so a Pod sets them for itself in `securityContext.sysctls`. From Kubernetes 1.32 on, with Linux 4.15 or newer, it needs no allowance of the kubelet for them; older versions need `--allowed-unsafe-sysctls`, and a Pod with host networking cannot set them ([source](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/)). On a VM they belong in a file under `/etc/sysctl.d/`.
 
 ## Worked examples
 
@@ -376,7 +396,7 @@ Capacity covers peak plus h on the survivors of the largest single failure. Fail
 | Node loss | At least three Nodes; clients retry | N ≥ 3 (target) | [Gateway availability](../architecture/11-scalability-and-distributed-state.md#ruralz-gateway-availability) |
 | Zone loss | Survivors under 80% CPU, 80% of each ceiling and 80% of C_cap | u_z; f_z; C_cap (target) | [Autoscaling signals](../architecture/11-scalability-and-distributed-state.md#autoscaling-signals) |
 | Composite zone loss | Plus a State Store primary and a Ruralz Control replica | Survivor CPU plus storm ≤ 80% (target); `failureMode` for about 15 s; N_all / (replicas − ceil(replicas / Z)) streams per replica (hypothesis) | This document |
-| Header or stream flood | Memory holds every ceiling at once | `GOMEMLIMIT` ≥ M_flood (hypothesis) | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
+| Header or stream flood | Memory holds every ceiling at once | `GOMEMLIMIT` ≥ M_flood (hypothesis), and the container the [kernel's part](#kernel-memory) besides | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
 | Ruralz Control outage or quorum loss | No Enrollment, so autoscaling adds nothing | h = 30% (target) | [Ruralz Control availability](../architecture/11-scalability-and-distributed-state.md#ruralz-control-availability) |
 | Home Region loss, Planned (M4) | Active-active Cells across Regions, one per Region | Pre-provision R_g / (R_g − 1) × each Region's peak share (target) | [Topologies](../architecture/11-scalability-and-distributed-state.md#topologies) |
 | State Store primary failover | A replica per shard across zones | Rate Limits fail open within N_serving × ceiling for about 15 s (hypothesis), pack 8.8 | [State Store availability](../architecture/11-scalability-and-distributed-state.md#state-store-availability) |

@@ -69,10 +69,13 @@
 // for or decodes compression, and each caps a response header block at the
 // client header ceiling, 256 KiB (MaxResponseHeaderBytes). The body of a
 // request goes to an HTTP/2 server in frames of at most 32 KiB, as long as the
-// buffer that net/http holds for it (shortFrames), and a response over HTTP/2
-// or HTTP/3 comes at most 256 KiB ahead of who reads it (maxAhead). Connections
-// count in ruralz_upstream_pool_connections, active while an attempt uses them.
-// Idle connections close after 90 s (IdleConnTimeout).
+// buffer that net/http holds for it (shortFrames). A response comes about 256 KiB
+// ahead of who reads it (maxAhead): net/http holds that much of each one over
+// HTTP/2 and quic-go over HTTP/3, and over HTTP/1.1 the kernel of each connection
+// that no other session shares. Of what an Upstream does not take the kernel holds
+// 128 KiB unsent on each TCP connection (sockbuf.Unsent). Connections count in
+// ruralz_upstream_pool_connections, active while an attempt uses them. Idle
+// connections close after 90 s (IdleConnTimeout).
 //
 // # The attempt loop
 //

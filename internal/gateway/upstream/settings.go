@@ -74,9 +74,9 @@ type settings struct {
 	tls *tlsconf.ClientSpec
 	// conn holds the connection bounds of the Upstream's pools.
 	conn connBounds
-	// poolKey is the protocol, HTTP version, TLS and connection-bound part
-	// of the connection pool key (docs/architecture/03-data-plane.md
-	// "Upstream layer": pools are keyed by protocol, httpVersion, TLS
+	// poolKey is the part of the connection pool key that the Upstream sets
+	// (docs/architecture/03-data-plane.md "Upstream layer": pools are keyed by
+	// protocol, httpVersion, whether WebSocket sessions share a connection, TLS
 	// settings, connection bounds and Endpoint).
 	poolKey string
 }
@@ -170,7 +170,7 @@ func parseSettings(c *Config) (settings, error) {
 		st.tls = clientSpec(t)
 		st.conn.handshake = bound(t.HandshakeTimeout, resilience.DefaultHandshakeTimeout)
 	}
-	st.poolKey = poolKey(sp.Protocol, st.version, st.tls, st.conn)
+	st.poolKey = poolKey(sp.Protocol, st.version, st.ws, st.tls, st.conn)
 	return st, nil
 }
 
@@ -312,14 +312,17 @@ func clientSpec(t *v1alpha1.UpstreamTLS) *tlsconf.ClientSpec {
 	return cs
 }
 
-// poolKey is the pool key part of an Upstream's settings: the protocol; the
-// HTTP version when it is not auto; for a TLS setting (cs not nil) its SNI,
-// its references (never values) and its handshake bound; then the dial and
-// ping bounds. A Hot Reload that keeps them keeps the pools and their
-// connections.
-func poolKey(p v1alpha1.UpstreamProtocol, v v1alpha1.UpstreamHTTPVersion, cs *tlsconf.ClientSpec, conn connBounds) string {
+// poolKey is the pool key part of an Upstream's settings: the protocol; whether
+// WebSocket sessions share a connection; the HTTP version when it is not auto;
+// for a TLS setting (cs not nil) its SNI, its references (never values) and its
+// handshake bound; then the dial and ping bounds. A Hot Reload that keeps them
+// keeps the pools and their connections.
+func poolKey(p v1alpha1.UpstreamProtocol, v v1alpha1.UpstreamHTTPVersion, ws *webSocket, cs *tlsconf.ClientSpec, conn connBounds) string {
 	var b strings.Builder
 	b.WriteString(string(p))
+	if ws.shares() {
+		b.WriteString("|multiplex")
+	}
 	if v != v1alpha1.UpstreamHTTPVersionAuto {
 		b.WriteByte('|')
 		b.WriteString(string(v))

@@ -298,6 +298,18 @@ func TestParseSettingsDefaults(t *testing.T) {
 			t.Errorf("httpVersion %s: version %s, pool key %q; want %q", tc.version, st.version, st.poolKey, tc.key)
 		}
 	}
+	// So has a websocket Upstream whose sessions share connections.
+	for _, tc := range []struct {
+		u   *v1alpha1.Upstream
+		key string
+	}{
+		{chatUpstream("10.0.0.1:80"), "websocket|connect=1s|ping=5s"},
+		{sharedUpstream("10.0.0.1:80"), "websocket|multiplex|connect=1s|ping=5s"},
+	} {
+		if st, err := parseSettings(&Config{Upstream: tc.u}); err != nil || st.poolKey != tc.key {
+			t.Errorf("pool key %q, %v; want %q", st.poolKey, err, tc.key)
+		}
+	}
 
 	// A zero bound, which the schema admits, takes the default.
 	zero := newUpstream("orders", "10.0.0.1:80")

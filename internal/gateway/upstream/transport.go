@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/h3"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
+	"github.com/ravindu-rev/ruralz/internal/sockbuf"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -32,10 +33,11 @@ const IdleConnTimeout = 90 * time.Second
 // larger block fails the attempt as a protocol error, error kind reset.
 const MaxResponseHeaderBytes = listener.MaxHeaderBytes
 
-// maxAhead is how much of the body of a response an Upstream may send over
-// HTTP/2 or HTTP/3 before the client of the request takes any of it: net/http
-// and quic-go hold what came and nobody has read, 4 and 6 MiB of each response
-// by default (docs/architecture/03-data-plane.md "Bounded resources").
+// maxAhead is how much of the body of a response an Upstream may send before the
+// client of the request takes any of it (docs/architecture/03-data-plane.md
+// "Bounded resources"). What came and nobody has read waits in net/http over
+// HTTP/2 and in quic-go over HTTP/3, 4 and 6 MiB of each response by default, and
+// over HTTP/1.1 in the kernel, up to 32 MiB of a connection.
 const maxAhead = 256 << 10
 
 // maxReadFrame is the longest frame that the Node takes from an HTTP/2 server. A
@@ -88,6 +90,9 @@ type tlsEntry struct {
 	// version whose connections switch protocols
 	// (docs/architecture/07-multi-protocol.md "Upstream HTTP versions").
 	http1 bool
+	// shared marks the pools whose connections serve many WebSocket sessions each
+	// (docs/architecture/07-multi-protocol.md "Multiplexing").
+	shared bool
 	// conn bounds the dials, TLS handshakes and pings of its pools.
 	conn connBounds
 	// maxConns is circuitBreaker.maxConnections when the entry was made:
@@ -204,6 +209,7 @@ func (p *pool) transport() *http.Transport {
 		tr.DialTLSContext = p.dialTLS
 	default:
 		protos.SetHTTP1(true)
+		tr.DialContext = p.dialHTTP1
 	}
 	return tr
 }
@@ -272,7 +278,27 @@ func (p *pool) dial(ctx context.Context, network, _ string) (net.Conn, error) {
 	if err != nil {
 		return nil, &dialError{err: err}
 	}
+	sockbuf.LimitUnsent(c)
 	return p.track(c), nil
+}
+
+// dialHTTP1 dials like dial a server that speaks HTTP/1.1 in cleartext.
+func (p *pool) dialHTTP1(ctx context.Context, network, addr string) (net.Conn, error) {
+	c, err := p.dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	p.limitUnread(c)
+	return c, nil
+}
+
+// limitUnread bounds how far ahead of its client an Upstream comes on an HTTP/1.1
+// connection. A connection for many responses or sessions keeps the kernel's own
+// bound: the Node reads it at once, and all of them would share this one.
+func (p *pool) limitUnread(c net.Conn) {
+	if !p.entry.shared {
+		sockbuf.LimitUnread(trackedOf(c).Conn, maxAhead)
+	}
 }
 
 // dialH2C dials like dial a server that speaks HTTP/2 from its first byte on.
@@ -315,6 +341,7 @@ func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, err
 	if tc.ConnectionState().NegotiatedProtocol == alpnH2 {
 		return newSecureFrames(tc), nil
 	}
+	p.limitUnread(tc)
 	return tc, nil
 }
 

@@ -133,7 +133,7 @@ func newEndpoint(t *testing.T, v version, h http.HandlerFunc, o endpointOptions)
 	// Refused connections are expected; keep them out of the test output.
 	s.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
 	if v.tls {
-		s.EnableHTTP2 = true
+		s.EnableHTTP2 = v.proto == "HTTP/2.0"
 		s.TLS = cfg
 		s.StartTLS()
 	} else {

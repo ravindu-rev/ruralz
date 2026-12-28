@@ -44,6 +44,13 @@
 // so [Group.Pin] steers to a socket and [Group.SteerTo] to a position
 // after them, the socket a handover successor added.
 //
+// # Buffers of the kernel
+//
+// On Linux, a socket that [Listen] or [Bind] opens gives each connection that it
+// accepts the bounds of internal/sockbuf, since what the kernel holds for a client
+// counts toward the memory of the Node's container and toward no limit of the
+// Node's own (docs/architecture/03-data-plane.md "Bounded resources").
+//
 // # Platforms
 //
 // Linux supports all of it. On BSD and macOS (development only), Listen

@@ -99,7 +99,7 @@ Timeouts, retries, breakers, bulkheads, health checks and TLS settings mean the 
 
 The body of a request goes to an HTTP/2 server in frames of at most 32 KiB (target), whatever longer ones the server takes. `net/http` reads a body into a buffer as long as the longest frame of the server, up to 512 KiB, and holds it until the body has ended ([source](https://github.com/golang/go/blob/go1.27.0/src/net/http/internal/http2/transport.go)). So the Node lowers what a server says of its frames, and a request holds the [32 KiB for each direction](03-data-plane.md#bounded-resources) that it has under the other versions.
 
-A response over HTTP/2 or HTTP/3 comes at most 256 KiB (target) ahead of the client that takes it ([Bounded resources](03-data-plane.md#bounded-resources)). That is also the most that comes in one round trip, so a large response from an Upstream 50 ms away has 5 MB/s (hypothesis).
+A response comes about 256 KiB (target) ahead of the client that takes it, under every version ([Bounded resources](03-data-plane.md#bounded-resources)). About as much comes in one round trip, so one large response from an Upstream 50 ms away has 5 MB/s, from 10 ms away 25 MB/s and from 1 ms away 200 MB/s (hypothesis). Several at once do not share that bound: over HTTP/2 and HTTP/3 each response has its own, and over HTTP/1.1 its own connection.
 
 Requests share HTTP/3 connections as they share HTTP/2 ones. quic-go's own `http3.Transport` keeps one connection per host and lets requests wait at its stream limit, so the Node pools the connections itself:
 
