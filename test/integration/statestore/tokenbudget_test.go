@@ -262,7 +262,7 @@ func TestTokenBudgetFilter(t *testing.T) {
 			second := b.send()
 			to := d.serverTime()
 			second.gets("the second request", http.StatusTooManyRequests, tokenbudget.CodeExhausted)
-			end := from.Truncate(time.Duration(window)).Add(time.Duration(window))
+			end := from.Add(windowLeft(from, time.Duration(window)))
 			seconds := func(at time.Time) int { return int((end.Sub(at) + time.Second - 1) / time.Second) }
 			if got, err := strconv.Atoi(second.answer.Header.Get("Retry-After")); err != nil || got < seconds(to) || got > seconds(from) {
 				t.Errorf("Retry-After = %q, want the %d to %d s to the end of the window", second.answer.Header.Get("Retry-After"), seconds(to), seconds(from))
