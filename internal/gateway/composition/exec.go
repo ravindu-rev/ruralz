@@ -56,6 +56,10 @@ func (r *run) exec(ctx context.Context, i int) {
 		// body.
 		res.out.Body = nil
 	}
+	if st.gate() {
+		// The engine reads this body, whatever representation the client takes.
+		res.out.Readable = true
+	}
 	t := upstream.Target{Step: st.name, Method: method, Path: path, RawQuery: query, MaxBodyBytes: st.maxBody}
 	clk := r.c.e.clk
 	res.sent = clk.Now()
@@ -421,10 +425,10 @@ func withPartial(g *filter.Response) *filter.Response {
 	return &c
 }
 
-// jsonBody reports whether h says that the body is JSON
-// (jsonval.IsJSONContent); a field that names more than one media type is
+// jsonBody reports whether the body under the header h is JSON to the Node
+// (jsonval.IsJSONBody); a Content-Type that names more than one media type is
 // ambiguous.
-func jsonBody(h http.Header) bool { return jsonval.IsJSONContent(h["Content-Type"]) }
+func jsonBody(h http.Header) bool { return jsonval.IsJSONBody(h) }
 
 // nullBody is JSON null, what a later step reads as the body of a step
 // whose body is not JSON.

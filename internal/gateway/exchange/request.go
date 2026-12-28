@@ -236,18 +236,18 @@ func (x *Request) ParamBuf() []expr.Param { return x.params[:0] }
 // SetRoute fixes the matched Route rt and its template captures (the
 // MatchResult's Params): CEL route and request.pathParams, the Route's
 // metric handles, the State Store budget of its largest stateStoreTimeout
-// and whether its legs ask for a response without a content coding
-// (Outbound.Uncoded). A nil rt leaves the request unmatched.
+// and whether its legs ask for a response the Node can read
+// (Outbound.Readable). A nil rt leaves the request unmatched.
 func (x *Request) SetRoute(rt *snapshot.Route, params []expr.Param) {
 	x.route = rt
 	x.req.PathParams = params
 	if cap(params) > cap(x.params) {
 		x.params = params[:0]
 	}
-	x.vars.Route, x.out.Uncoded = nil, false
+	x.vars.Route, x.out.Readable = nil, false
 	maxWait := time.Duration(0)
 	if rt != nil {
-		x.vars.Route, x.out.Uncoded = rt.View, rt.Body.Chunks
+		x.vars.Route, x.out.Readable = rt.View, rt.Body.Readable
 		maxWait = rt.StateStoreMax
 	}
 	x.budget = statestore.NewRequestBudget(maxWait, x.stripe)
@@ -336,7 +336,7 @@ func (x *Request) SetProtocol(v any) { x.proto = v }
 // Outbound.Body.
 func (x *Request) RequestBody() *body.Request { return &x.reqBody }
 
-// Outbound returns the Forwarder's input with X, Body, Stripe, Uncoded and
+// Outbound returns the Forwarder's input with X, Body, Stripe, Readable and
 // Excluder (the request's gateway-added timer, which the Upstream layer marks
 // with its I/O) set; the handler sets Trace, Deadline and Hooks. It is x's
 // memory, valid until Put.
@@ -358,14 +358,18 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 
 // received returns the client request as it arrived (filter.Received):
 // the Host it named, its raw query before any Policy rewrote it, its
-// declared body length, whether the Node made it for a Filter and whether it
-// carried Authorization.
+// declared body length, whether the Node made it for a Filter, whether it
+// carried Authorization, and whether a Policy of its Route reads the body of the
+// client response (BodyNeeds.ResponseGate).
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
 		return filter.Received{}
 	}
-	out := filter.Received{Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made, Authorized: x.authorized}
+	out := filter.Received{
+		Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made, Authorized: x.authorized,
+		Whole: x.route != nil && x.route.Body.ResponseGate,
+	}
 	if r.URL != nil {
 		out.RawQuery = r.URL.RawQuery
 	}

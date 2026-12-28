@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"testing"
@@ -19,7 +20,7 @@ import (
 
 // Tests of a leg whose response is read as a stream: the leg goes on for its
 // onChunk Policies, another goroutine can end its read, and the Upstream is
-// asked for a response without a content coding.
+// asked for a response the Node can read.
 
 // TestLegGoesOnForItsStream checks that a leg with an onChunk Policy ends
 // with its response's stream, not with the call that ran it: after its body
@@ -199,40 +200,55 @@ func TestLegInterrupt(t *testing.T) {
 	}
 }
 
-// TestLegAsksForNoCoding checks that a leg whose response's events a Policy
-// reads asks for a response without a content coding, whatever the client
-// accepts, on every attempt, and that other legs pass the client's
-// Accept-Encoding through.
-func TestLegAsksForNoCoding(t *testing.T) {
+// TestLegAsksForAReadableResponse checks that a leg whose response the Node
+// reads asks for it whole, in no content coding and in no charset of the
+// client's choice, whatever the client asked for, and that any other leg passes
+// the client's fields through.
+func TestLegAsksForAReadableResponse(t *testing.T) {
 	srv := newServer(t, status(http.StatusOK, "ok"))
 	f := newFixture(t)
 	s := f.compile(nil, Config{Upstream: newUpstream("orders", srv.addr)})
+	client := http.Header{
+		"Accept-Encoding": {"gzip, br", "zstd"}, "Accept-Charset": {"utf-16"}, "Range": {"bytes=0-"}, "If-Range": {`"v1"`}, "A-Im": {"vcdiff"},
+		"Accept": {"text/plain"}, "If-None-Match": {`"v0"`},
+	}
+	both := http.Header{"Accept": {"text/plain"}, "If-None-Match": {`"v0"`}}
 	for _, tc := range []struct {
-		client  []string
-		uncoded bool
-		want    []string
+		name     string
+		client   http.Header
+		readable bool
+		want     http.Header
 	}{
-		{[]string{"gzip, br", "zstd"}, true, []string{"identity"}},
-		{nil, true, []string{"identity"}},
-		{[]string{"gzip, br", "zstd"}, false, []string{"gzip, br", "zstd"}},
-		{nil, false, nil},
+		{"what the client chose", client, true, http.Header{"Accept-Encoding": {"identity"}}},
+		{"nothing chosen", nil, true, http.Header{"Accept-Encoding": {"identity"}}},
+		{"a response nobody reads", client, false, client},
+		{"nothing chosen, nobody reads", nil, false, http.Header{}},
 	} {
 		x := exchange(http.MethodGet, "/")
-		if tc.client != nil {
-			x.Hdr["Accept-Encoding"] = tc.client
+		for k, vs := range tc.client {
+			x.Hdr[k] = slices.Clone(vs)
 		}
+		sent := x.Hdr.Clone()
 		o := outbound(x, nil)
-		o.Uncoded = tc.uncoded
+		o.Readable = tc.readable
 		r, err := f.upstream(s, "orders").Leg(t.Context(), o, Target{})
 		if err != nil {
-			t.Fatalf("Leg: %v", err)
+			t.Fatalf("%s: Leg: %v", tc.name, err)
 		}
 		readAll(t, r)
-		if got := srv.last().Header["Accept-Encoding"]; !slices.Equal(got, tc.want) {
-			t.Errorf("client %q, uncoded %v: Accept-Encoding = %q, want %q", tc.client, tc.uncoded, got, tc.want)
+		got := srv.last().Header
+		for _, k := range []string{"Accept-Encoding", "Accept-Charset", "Range", "If-Range", "A-Im"} {
+			if !slices.Equal(got[k], tc.want[k]) {
+				t.Errorf("%s: %s = %q, want %q", tc.name, k, got[k], tc.want[k])
+			}
 		}
-		if got := x.Hdr["Accept-Encoding"]; !slices.Equal(got, tc.client) {
-			t.Errorf("the client's header became %q", got)
+		for k, vs := range both {
+			if tc.client != nil && !slices.Equal(got[k], vs) {
+				t.Errorf("%s: %s = %q, want the client's %q", tc.name, k, got[k], vs)
+			}
+		}
+		if !maps.EqualFunc(x.Hdr, sent, slices.Equal) {
+			t.Errorf("%s: the client's header became %v", tc.name, x.Hdr)
 		}
 	}
 }

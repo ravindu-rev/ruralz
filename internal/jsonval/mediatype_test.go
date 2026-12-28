@@ -94,3 +94,29 @@ func TestContentTypeOfABody(t *testing.T) {
 		}
 	}
 }
+
+// TestIsJSONBody: a body is JSON to the Node when its Content-Type says so and
+// no content coding stands between the content and the bytes; one in a coding
+// still claims to be JSON.
+func TestIsJSONBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		h      map[string][]string
+		is     bool
+		claims bool
+	}{
+		{"JSON", map[string][]string{"Content-Type": {"application/json"}}, true, true},
+		{"identity", map[string][]string{"Content-Type": {"application/json"}, "Content-Encoding": {"Identity"}}, true, true},
+		{"gzip", map[string][]string{"Content-Type": {"application/json"}, "Content-Encoding": {"gzip"}}, false, true},
+		{"a coding on another line", map[string][]string{"Content-Type": {"application/problem+json"}, "Content-Encoding": {"identity", "br"}}, false, true},
+		{"an unknown coding", map[string][]string{"Content-Type": {"application/json"}, "Content-Encoding": {"x-acme"}}, false, true},
+		{"text", map[string][]string{"Content-Type": {"text/plain"}}, false, false},
+		{"coded text", map[string][]string{"Content-Type": {"text/plain"}, "Content-Encoding": {"gzip"}}, false, false},
+		{"no field", nil, false, false},
+	} {
+		if is, claims := IsJSONBody(tc.h), ClaimsJSON(tc.h["Content-Type"]); is != tc.is || claims != tc.claims {
+			t.Errorf("%s: IsJSONBody = %t, ClaimsJSON = %t; want %t and %t", tc.name, is, claims, tc.is, tc.claims)
+		}
+	}
+}

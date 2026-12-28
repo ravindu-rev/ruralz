@@ -233,7 +233,9 @@ func (b *build) boundListeners(rt *v1alpha1.Route) []string {
 // transform.response whose config or when reads the body, and for an
 // auth.jwt-sign Policy, which signs into it. It is teed for a cache
 // Policy's store. An event stream is read event by event when a Policy of
-// the client leg or of an Upstream leg subscribes to onChunk.
+// the client leg or of an Upstream leg subscribes to onChunk. The Upstreams
+// are asked for a response the Node can read when a Policy on either leg
+// reads its events or its body.
 func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 	n := snapshot.BodyNeeds{RequestGate: gate}
 	if ch == nil {
@@ -257,6 +259,7 @@ func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 		}
 		n.Chunks = n.Chunks || len(ch.Legs[i].Phases[phase.OnChunk]) > 0
 	}
+	n.Readable = n.Chunks || b.gatesResponse(ch)
 	return n
 }
 

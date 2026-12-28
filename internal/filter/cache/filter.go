@@ -80,6 +80,7 @@ func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
 		st.route = r.Name
 	}
 	rcv := x.Received()
+	st.whole = rcv.Whole
 	if rcv.ContentLength != 0 || st.req.NoStore {
 		return f.bypass(x, st)
 	}
@@ -289,11 +290,11 @@ func (f *Filter) validate(x filter.Exchange, st *state) filter.Result {
 }
 
 // miss forwards a request no stored response serves; with only-if-cached
-// it answers 504 instead. A GET without Range leads or follows the key's
-// coalesced flight, a HEAD or Range request only follows one, and a
-// request that asks for revalidation takes no part. A follower reuses the
-// leader's response like a hit when its own Vary-selected values match,
-// and otherwise fetches alone.
+// it answers 504 instead. A GET leads or follows the key's coalesced flight, a
+// HEAD or a request for a range only follows one, since its response is no whole
+// body, and a request that asks for revalidation takes no part. A follower
+// reuses the leader's response like a hit when its own Vary-selected values
+// match, and otherwise fetches alone.
 func (f *Filter) miss(ctx context.Context, x filter.Exchange, st *state) filter.Result {
 	st.result = emit.CacheMiss
 	if st.req.OnlyIfCached {
@@ -307,7 +308,7 @@ func (f *Filter) miss(ctx context.Context, x filter.Exchange, st *state) filter.
 	var tk coalesce.Ticket[*published]
 	switch {
 	case st.req.Revalidates():
-	case st.head || lines(h, "Range") > 0:
+	case st.head || !st.whole && lines(h, "Range") > 0:
 		tk = f.f.flights.Follow(k)
 	default:
 		tk = f.f.flights.Lead(k)

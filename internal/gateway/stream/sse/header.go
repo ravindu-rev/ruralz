@@ -28,13 +28,4 @@ func isMediaType(essence string) bool { return strings.EqualFold(essence, MediaT
 // Coded reports whether h names a content coding. A Node decodes none, so
 // nothing can tell the events of a coded stream apart, and nothing can be
 // added to them.
-func Coded(h http.Header) bool {
-	for _, v := range h["Content-Encoding"] {
-		for name := range strings.SplitSeq(v, ",") {
-			if name = strings.TrimSpace(name); name != "" && !strings.EqualFold(name, "identity") {
-				return true
-			}
-		}
-	}
-	return false
-}
+func Coded(h http.Header) bool { return httpfield.NamesCoding(h["Content-Encoding"]) }

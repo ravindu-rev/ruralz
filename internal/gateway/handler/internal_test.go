@@ -241,8 +241,8 @@ func TestInternalRequest(t *testing.T) {
 			if units != 2 {
 				t.Errorf("in-flight units while the Route forwards = %d, want one of each request", units)
 			}
-			if out.Via != map[int]string{1: "1.1 ruralz", 2: "2 ruralz"}[version] || out.Hints != nil || !out.Uncoded {
-				t.Errorf("Outbound = Via %q, hints %v, uncoded %t; want the client hop's Via, no 103 relay and a response the Node can read", out.Via, out.Hints, out.Uncoded)
+			if out.Via != map[int]string{1: "1.1 ruralz", 2: "2 ruralz"}[version] || out.Hints != nil || !out.Readable {
+				t.Errorf("Outbound = Via %q, hints %v, readable %t; want the client hop's Via, no 103 relay and a response the Node can read", out.Via, out.Hints, out.Readable)
 			}
 			if in.Route != "orders" || in.Status != http.StatusCreated || in.Consumer != "" || in.RequestBytes != 7 || in.ResponseBytes != 7 || in.ClientAddress != "192.0.2.10" {
 				t.Errorf("record of the internal request = %+v, want orders 201 for nobody, 7 bytes each way, from 192.0.2.10", in)

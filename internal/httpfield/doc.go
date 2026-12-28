@@ -55,6 +55,7 @@
 // type decides by its type, and anything else, several lines, a list or a
 // malformed value, names a type when any part between two commas does, commas
 // inside quotes included, since another reader may take any of the parts.
+// [NamesCoding] finds the content that is not the bytes a message carries.
 //
 // # Query editor
 //

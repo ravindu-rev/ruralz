@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
@@ -79,20 +80,22 @@ func (nullBody) AppendBody(dst []byte) ([]byte, error) { return append(dst, "nul
 func (nullBody) Native() (any, error) { return nil, nil }
 
 // decode decodes b, a body under the header h that arrived under rawLimit,
-// and charges the built values to acct. A body that is empty, whose
-// Content-Type is not JSON (jsonval.IsJSONContent), or that is not strict JSON
-// is not JSON (no value, no error). Past filter.DecodedLimitFactor times
+// and charges the built values to acct. A body that is empty, that the Node does
+// not read as JSON (jsonval.IsJSONBody), or that is not strict JSON is not JSON
+// (no value, no error). Past filter.DecodedLimitFactor times
 // rawLimit it is filter.ErrTooLarge, and a refused charge is filter.ErrBudget.
 func (p *Pool) decode(acct *body.Account, h http.Header, b []byte, rawLimit int64) decoded {
 	if len(b) == 0 || p.dec == nil {
 		return decoded{done: true}
 	}
-	switch lines := h["Content-Type"]; {
-	case jsonval.IsJSONContent(lines):
-	case jsonval.ClaimsJSON(lines):
-		return decoded{done: true, invalid: errMediaTypes}
-	default:
+	switch {
+	case jsonval.IsJSONBody(h):
+	case !jsonval.ClaimsJSON(h["Content-Type"]):
 		return decoded{done: true}
+	case httpfield.NamesCoding(h["Content-Encoding"]):
+		return decoded{done: true, invalid: errCoded}
+	default:
+		return decoded{done: true, invalid: errMediaTypes}
 	}
 	limit := body.DecodedCap(rawLimit)
 	if limit <= 0 {
@@ -115,15 +118,21 @@ func (p *Pool) decode(acct *body.Account, h http.Header, b []byte, rawLimit int6
 	return decoded{done: true, val: v, built: built}
 }
 
-// errMediaTypes is a body whose Content-Type names JSON but is not one media
-// type (jsonval.ClaimsJSON): which part of it counts is each reader's choice, so
-// no reader of the Node takes the body for JSON while the Upstream may.
-var errMediaTypes = fmt.Errorf("%w: its Content-Type is not one media type", filter.ErrInvalidJSON)
+// Bodies that claim to be JSON (jsonval.ClaimsJSON) and that no reader of the
+// Node takes for JSON, while the Upstream may.
+var (
+	// errMediaTypes is one whose Content-Type names JSON but is not one media
+	// type: which part of it counts is each reader's choice.
+	errMediaTypes = fmt.Errorf("%w: its Content-Type is not one media type", filter.ErrInvalidJSON)
+	// errCoded is one in a content coding, which the Node does not decode:
+	// bytes that happen to be JSON may stand for other content.
+	errCoded = fmt.Errorf("%w: it has a content coding", filter.ErrInvalidJSON)
+)
 
 // setBodyFields updates the fields a replaced body of n bytes makes wrong:
-// Content-Length is set, and Content-Encoding (limits count decoded bytes)
-// and the body digests (Content-Digest and Repr-Digest of RFC 9530, the
-// legacy Digest and Content-MD5) are removed.
+// Content-Length is set, and Content-Encoding (the Node writes a body in no
+// content coding) and the body digests (Content-Digest and Repr-Digest of RFC
+// 9530, the legacy Digest and Content-MD5) are removed.
 func setBodyFields(h http.Header, n int) {
 	if h == nil {
 		return

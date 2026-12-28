@@ -77,8 +77,8 @@ type Response struct {
 }
 
 // Received describes the client request as it arrived, before any Policy
-// changed it: what the Response Cache keys its URI with and checks for a
-// body.
+// changed it: what the Response Cache keys its URI with, checks for a body and
+// decides by which part of a stored response it may answer.
 type Received struct {
 	// Authority is the host and optional port the request named (HTTP/1.1
 	// Host, HTTP/2 :authority), as sent.
@@ -98,6 +98,12 @@ type Received struct {
 	// to such a request only under public, s-maxage or must-revalidate (RFC
 	// 9111 section 3.5).
 	Authorized bool
+	// Whole reports that a Policy of the Route reads the body of the client
+	// response, and a part of it would pass that Policy unread: the Response
+	// Cache answers no Range then, as no Upstream is sent one
+	// (docs/architecture/02-configuration-model.md "Body buffering and
+	// limits").
+	Whole bool
 }
 
 // Result is a Filter's answer for one Phase.
@@ -314,9 +320,10 @@ type Message interface {
 	// DecodedLimitFactor times the raw limit, and ErrInvalidJSON for a body
 	// that claims to be JSON, by a Content-Type that names application/json
 	// or a +json type, and is not strict JSON: invalid UTF-8, a member name
-	// twice in one object, more than 64 levels, no JSON at all, or a
-	// Content-Type that is not one well-formed media type, such as a list
-	// (jsonval.ClaimsJSON). CEL reads null for such a body, while another
+	// twice in one object, more than 64 levels, no JSON at all, a content
+	// coding, which the Node does not decode, or a Content-Type that is not one
+	// well-formed media type, such as a list (jsonval.ClaimsJSON). CEL reads
+	// null for such a body, while another
 	// JSON reader may take a value from it, so a Filter that decides on the
 	// body must not treat it as absent.
 	Decoded(ctx context.Context) (expr.Value, error)

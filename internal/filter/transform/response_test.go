@@ -92,10 +92,10 @@ func TestOrdersShape(t *testing.T) {
 	}
 }
 
-// TestResponseWithoutContent covers responses whose body is never
-// rewritten, to a HEAD request, with status 1xx, 204, 304 or 206, or with
-// Content-Range: config.body and every body entry are skipped, without
-// reading the body, and header entries still apply.
+// TestResponseWithoutContent covers responses that cannot have content, to a
+// HEAD request or with status 1xx, 204 or 304: config.body and every body entry
+// are skipped, without reading the body, and header entries still apply. A HEAD
+// request answered with a 206 is one of them.
 func TestResponseWithoutContent(t *testing.T) {
 	cfg := &v1alpha1.TransformResponseConfig{
 		Body:    `{"x": response.body.missing}`,
@@ -114,9 +114,7 @@ func TestResponseWithoutContent(t *testing.T) {
 		{"103", http.MethodGet, http.StatusEarlyHints, nil},
 		{"204", http.MethodGet, http.StatusNoContent, nil},
 		{"304", http.MethodGet, http.StatusNotModified, nil},
-		{"206", http.MethodGet, http.StatusPartialContent, nil},
-		{"Content-Range", http.MethodGet, http.StatusOK, http.Header{"Content-Range": {"bytes 0-1/2"}}},
-		{"content-range", http.MethodGet, http.StatusOK, http.Header{"content-range": {"bytes 0-1/2"}}},
+		{"HEAD of a part", http.MethodHead, http.StatusPartialContent, http.Header{"Content-Range": {"bytes 0-1/2"}}},
 	}
 	for _, tc := range cases {
 		h := tc.h
@@ -136,6 +134,60 @@ func TestResponseWithoutContent(t *testing.T) {
 	wantNext(t, "header reading the body", reads.Handle(context.Background(), phase.OnResponse, x))
 	if m.bodyReads != 1 || m.Hdr.Get("X-N") != "none" {
 		t.Errorf("reads %d, header %v", m.bodyReads, m.Hdr)
+	}
+}
+
+// TestPartialResponse covers a 206, which holds part of a body: a Policy with
+// body or any body entry cannot decide (null_body), reads nothing and leaves the
+// response as it was, since what it takes out may still be in the part; one that
+// edits header fields alone applies. A Content-Range means nothing on any other
+// status, whose body is a whole one.
+func TestPartialResponse(t *testing.T) {
+	header := []v1alpha1.TransformResponseSet{respSet("header", "x-a", `"v"`)}
+	for _, tc := range []struct {
+		name string
+		cfg  *v1alpha1.TransformResponseConfig
+		at   string // the entry the failure names
+	}{
+		{"body", &v1alpha1.TransformResponseConfig{Body: `{"x": 1}`, Set: header}, "config.body"},
+		{"set", &v1alpha1.TransformResponseConfig{Set: append(slices.Clone(header), respSet("body", "y", "1"))}, "config.set[1]"},
+		{"remove", &v1alpha1.TransformResponseConfig{Set: header, Remove: []v1alpha1.TransformResponseRemove{respRemove("header", "x-b"), respRemove("body", "card")}}, "config.remove[1]"},
+		{"arrayOps", &v1alpha1.TransformResponseConfig{Set: header, ArrayOps: []v1alpha1.ArrayOp{arrayOp("delete", "card", "")}}, "config.arrayOps[0]"},
+		{"replace a path", &v1alpha1.TransformResponseConfig{Set: header, Replace: []v1alpha1.Replace{literally("card", "4", "*")}}, "config.replace[0]"},
+		{"replace", &v1alpha1.TransformResponseConfig{Set: header, Replace: []v1alpha1.Replace{literally("", "4", "*")}}, "config.replace[0]"},
+	} {
+		for _, at := range []struct {
+			scope phase.Scope
+			p     phase.Phase
+		}{{phase.ScopeRoute, phase.OnResponse}, {phase.ScopeUpstream, phase.OnUpstreamResponseBody}} {
+			f := build(t, tc.cfg, at.scope)
+			const in = `{"card":"4111"}`
+			h := jsonHeader()
+			h["Content-Range"] = []string{"bytes 0-14/15"}
+			x, m := onResponse(t, http.StatusPartialContent, h, in)
+			res := f.Handle(context.Background(), at.p, x)
+			wantUndecided(t, tc.name, res, errTypeNullBody)
+			if !strings.Contains(res.Err.Error(), tc.at) {
+				t.Errorf("%s: %v does not name %s", tc.name, res.Err, tc.at)
+			}
+			if string(m.Raw) != in || m.bodyReads != 0 || h.Get("X-A") != "" {
+				t.Errorf("%s: body %q after %d reads, header %v", tc.name, m.Raw, m.bodyReads, h)
+			}
+
+			whole := jsonHeader()
+			whole["Content-Range"] = []string{"0-0/*"}
+			x, m = onResponse(t, http.StatusOK, whole, in)
+			wantNext(t, tc.name, f.Handle(context.Background(), at.p, x))
+			if string(m.Raw) == in || whole.Get("X-A") != "v" || whole.Get("Content-Range") != "0-0/*" {
+				t.Errorf("%s: a 200 with Content-Range: body %q, header %v; want it rewritten", tc.name, m.Raw, whole)
+			}
+		}
+	}
+	f := build(t, &v1alpha1.TransformResponseConfig{Set: header}, phase.ScopeRoute)
+	x, m := onResponse(t, http.StatusPartialContent, nil, "4111")
+	wantNext(t, "header alone", f.Handle(context.Background(), phase.OnResponse, x))
+	if m.Hdr.Get("X-A") != "v" || string(m.Raw) != "4111" {
+		t.Errorf("header alone: body %q, header %v", m.Raw, m.Hdr)
 	}
 }
 

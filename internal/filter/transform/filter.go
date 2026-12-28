@@ -39,6 +39,12 @@ var (
 	errNoMessage = errors.New("transform: no message to edit")
 	// errNullBody is a JSON operation on a body that is not JSON.
 	errNullBody = errors.New("JSON operation on a body that is not JSON")
+	// errCodedBody is a replace without path on a body in a content coding,
+	// which the Node does not decode: its pattern would read other bytes.
+	errCodedBody = errors.New("operation on a body that has a content coding")
+	// errPartialBody is a rewrite of a 206, which holds part of a body: a part
+	// is never rewritten, and what it is to be rid of may still be in it.
+	errPartialBody = errors.New("the response holds part of a body")
 	// errNotJSONResult is a config.body string or bytes result under a
 	// JSON contentType that is not one JSON value.
 	errNotJSONResult = errors.New("result under a JSON contentType is not one JSON value")
@@ -224,7 +230,10 @@ func (r *run) do() error {
 	if r.limit > 0 {
 		r.s.ed.Limit = int(min(r.limit, math.MaxInt))
 	}
-	bodyOK := f.side == Request || bodyAllowed(r.x, r.m, r.h)
+	bodyOK := f.side == Request || hasContent(r.x, r.m)
+	if bodyOK && f.side == Response && f.rewrites && partial(r.m) {
+		return r.fail(f.rewriteAt(), errTypeNullBody, errPartialBody)
+	}
 	if (bodyOK && f.needsBody) || f.valuesReadBody {
 		b, err := r.m.Body(r.ctx)
 		if err != nil {
@@ -258,17 +267,12 @@ func (r *run) do() error {
 	return r.commit()
 }
 
-// bodyAllowed reports whether a response's body may be rewritten: not on
-// a response that cannot have content, to a HEAD request or with status
-// 1xx, 204 or 304, nor on a 206 or a response with Content-Range, whose
-// body is never rewritten (package documentation, "Absent and empty
-// bodies").
-func bodyAllowed(x filter.Exchange, m filter.Message, h http.Header) bool {
+// hasContent reports whether a response can have content: not one to a HEAD
+// request or with status 1xx, 204 or 304 (package documentation, "Absent
+// bodies, partial bodies and validators").
+func hasContent(x filter.Exchange, m filter.Message) bool {
 	switch st := m.Status(); {
-	case st >= 100 && st < 200, st == http.StatusNoContent, st == http.StatusNotModified, st == http.StatusPartialContent:
-		return false
-	}
-	if hasField(h, keyContentRange) {
+	case st >= 100 && st < 200, st == http.StatusNoContent, st == http.StatusNotModified:
 		return false
 	}
 	method := x.Method()
@@ -278,9 +282,27 @@ func bodyAllowed(x filter.Exchange, m filter.Message, h http.Header) bool {
 	return method != http.MethodHead
 }
 
-// jsonContent reports whether h says that the body is JSON
-// (jsonval.IsJSONContent), the rule CEL request.body and response.body follow.
-func jsonContent(h http.Header) bool { return jsonval.IsJSONContent(h[keyContentType]) }
+// partial reports whether a response that can have content holds part of a body:
+// a 206. A Content-Range on any other status means nothing (RFC 9110 section
+// 14.4).
+func partial(m filter.Message) bool { return m.Status() == http.StatusPartialContent }
+
+// rewriteAt returns the first entry that may rewrite the body.
+func (f *Filter) rewriteAt() string {
+	if f.body != nil {
+		return "config.body"
+	}
+	for i := range f.ops {
+		if f.ops[i].body() {
+			return f.ops[i].at
+		}
+	}
+	return "config"
+}
+
+// jsonContent reports whether the body under the header h is JSON to the Node
+// (jsonval.IsJSONBody), the rule CEL request.body and response.body follow.
+func jsonContent(h http.Header) bool { return jsonval.IsJSONBody(h) }
 
 // evaluate runs every CEL field of the call before any edit, over the
 // message as it reached the Policy, so no entry reads another's output:
@@ -647,8 +669,13 @@ func (r *run) replace(o *op) error {
 	return nil
 }
 
-// replaceRaw rewrites the raw body, JSON or not.
+// replaceRaw rewrites the raw body, JSON or not. The message's own body in a
+// content coding is not the text the pattern is for, so it is null_body; one an
+// earlier operation wrote has no coding.
 func (r *run) replaceRaw(o *op) error {
+	if !r.changed && len(r.cur) > 0 && httpfield.NamesCoding(r.h[keyContentEncoding]) {
+		return r.fail(o.at, errTypeNullBody, errCodedBody)
+	}
 	i := r.spare(-1)
 	out, changed := o.repl.Replace(r.s.buf[i][:0], r.cur)
 	r.s.buf[i] = out

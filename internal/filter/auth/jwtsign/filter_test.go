@@ -312,10 +312,11 @@ func TestExpRule(t *testing.T) {
 	}
 }
 
-// TestBodyRules: a response that cannot have content, a 206, a response
-// with Content-Range and a generated response pass unchanged in both
-// modes; a non-JSON body cannot decide in paths mode; an empty body passes
-// in paths mode.
+// TestBodyRules: a response that cannot have content and a generated response
+// pass unchanged in both modes; a 206, whose part of a body may hold claims
+// nobody signed, cannot decide, while a Content-Range on another status means
+// nothing; a non-JSON body, one in a content coding included, cannot decide in
+// paths mode; an empty body passes in paths mode.
 func TestBodyRules(t *testing.T) {
 	ed := pkcs8(t, keys(t).ed)
 	paths := build(t, pathsConfig(v1alpha1.JWTSignAlgorithmEdDSA, "", "t"), newStore(ed))
@@ -331,9 +332,8 @@ func TestBodyRules(t *testing.T) {
 		{"204", http.StatusNoContent, http.MethodGet, nil, false},
 		{"304", http.StatusNotModified, http.MethodGet, nil, false},
 		{"103", http.StatusEarlyHints, http.MethodGet, nil, false},
-		{"206", http.StatusPartialContent, http.MethodGet, nil, false},
-		{"Content-Range", http.StatusOK, http.MethodGet, http.Header{"content-range": {"bytes 0-1/2"}}, false},
 		{"HEAD", http.StatusOK, http.MethodHead, nil, false},
+		{"HEAD of a part", http.StatusPartialContent, http.MethodHead, nil, false},
 		{"generated", http.StatusUnauthorized, http.MethodGet, nil, true},
 	}
 	for _, f := range []*Filter{paths, claims} {
@@ -350,11 +350,27 @@ func TestBodyRules(t *testing.T) {
 				t.Errorf("%s: body changed to %s", c.name, m.Raw)
 			}
 		}
+		h := jsonHeader()
+		h["Content-Range"] = []string{"bytes 0-9/10"}
+		x, m := onResponse(t, http.StatusPartialContent, h, body)
+		wantUndecided(t, "206", f.Handle(t.Context(), phase.OnResponse, x), errTypeNullBody)
+		if m.setBodies != 0 || string(m.Raw) != body {
+			t.Errorf("206: body changed to %s", m.Raw)
+		}
+		x, m = onResponse(t, http.StatusOK, h, body)
+		wantNext(t, "200 with Content-Range", f.Handle(t.Context(), phase.OnResponse, x))
+		if m.setBodies != 1 {
+			t.Errorf("200 with Content-Range: %d signed bodies, want 1", m.setBodies)
+		}
 	}
 	for _, ct := range [][]string{{"text/plain"}, {"application/json", "application/json"}, nil} {
 		x, _ := onResponse(t, http.StatusOK, http.Header{"Content-Type": ct}, body)
 		wantUndecided(t, "Content-Type "+strings.Join(ct, ", "), paths.Handle(t.Context(), phase.OnResponse, x), errTypeNullBody)
 	}
+	coded := jsonHeader()
+	coded["Content-Encoding"] = []string{"gzip"}
+	cx, _ := onResponse(t, http.StatusOK, coded, body)
+	wantUndecided(t, "a content coding", paths.Handle(t.Context(), phase.OnResponse, cx), errTypeNullBody)
 	x, m := onResponse(t, http.StatusOK, jsonHeader(), "")
 	wantNext(t, "empty body", paths.Handle(t.Context(), phase.OnResponse, x))
 	if m.setBodies != 0 {

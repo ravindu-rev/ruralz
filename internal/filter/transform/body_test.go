@@ -6,10 +6,12 @@ package transform
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -282,6 +284,7 @@ func TestNullBody(t *testing.T) {
 		{"two Content-Type lines", twice, `{"a": 1}`},
 		{"a list of Content-Types", list, `{"a": 1}`},
 		{"invalid UTF-8", jsonCT, "{\"a\": \"\xff\"}"},
+		{"a content coding", http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"deflate"}}, `{"a": 1}`},
 	}
 	for _, tc := range failing {
 		for _, cfg := range []*v1alpha1.TransformRequestConfig{
@@ -316,6 +319,76 @@ func TestNullBody(t *testing.T) {
 	textBody := build(t, &v1alpha1.TransformRequestConfig{Body: `"<a/>"`, ContentType: ptr("text/xml"), Remove: []v1alpha1.TransformRequestRemove{reqRemove("body", "x")}}, phase.ScopeRoute)
 	x, _ = onRequest(t, jsonHeader(), `{"x": 1}`, "")
 	wantUndecided(t, "JSON operation on a built text body", textBody.Handle(context.Background(), phase.OnRequestBody, x), errTypeNullBody)
+}
+
+// TestCodedBody covers a body in a content coding, on both sides: a replace
+// without path, which would match against the coded bytes, cannot decide
+// (null_body) and leaves the message as it was, whichever media type it has,
+// while a coding of identity is none, an empty body has no content to read, and
+// a replace applies to the body that body wrote in its place.
+func TestCodedBody(t *testing.T) {
+	const in = "card 4111 1111 1111 1111"
+	masks := func(side Side, body string) any {
+		rs := []v1alpha1.Replace{pattern("", `\d{4} \d{4} \d{4} \d{4}`, "****"), literally("", "secret", "")}
+		if side == Request {
+			return &v1alpha1.TransformRequestConfig{Body: body, ContentType: ptr("text/plain"), Replace: rs, Set: []v1alpha1.TransformRequestSet{reqSet("header", "x-a", `"1"`)}}
+		}
+		return &v1alpha1.TransformResponseConfig{Body: body, ContentType: ptr("text/plain"), Replace: rs, Set: []v1alpha1.TransformResponseSet{respSet("header", "x-a", `"1"`)}}
+	}
+	for _, at := range []struct {
+		side  Side
+		scope phase.Scope
+		p     phase.Phase
+	}{
+		{Request, phase.ScopeRoute, phase.OnRequestBody},
+		{Request, phase.ScopeUpstream, phase.OnUpstreamRequest},
+		{Response, phase.ScopeUpstream, phase.OnUpstreamResponseBody},
+		{Response, phase.ScopeRoute, phase.OnResponse},
+	} {
+		for _, tc := range []struct {
+			name   string
+			coding []string
+			built  string
+			in     string
+			want   string // "" when the Policy cannot decide
+		}{
+			{name: "gzip", coding: []string{"gzip"}, in: in},
+			{name: "a coding after identity", coding: []string{"identity", "BR"}, in: in},
+			{name: "a coding the Node has never heard of", coding: []string{"x-acme"}, in: in},
+			{name: "identity", coding: []string{"identity"}, in: in, want: "card ****"},
+			{name: "none", in: in, want: "card ****"},
+			{name: "a body the Policy wrote", coding: []string{"gzip"}, built: `"secret 1234 1234 1234 1234"`, in: in, want: " ****"},
+			{name: "an empty body", coding: []string{"gzip"}, want: "-"},
+		} {
+			for _, media := range []string{"text/plain", "application/json"} {
+				name := at.p.String() + ", " + media + ", " + tc.name
+				f := build(t, masks(at.side, tc.built), at.scope)
+				h := http.Header{"Content-Type": {media}}
+				if tc.coding != nil {
+					h["Content-Encoding"] = tc.coding
+				}
+				var x *filtertest.Exchange
+				var m *message
+				if at.side == Request {
+					x, m = onRequest(t, h, tc.in, "")
+				} else {
+					x, m = onResponse(t, http.StatusOK, h, tc.in)
+				}
+				res := f.Handle(context.Background(), at.p, x)
+				if tc.want == "" {
+					wantUndecided(t, name, res, errTypeNullBody)
+					if string(m.Raw) != tc.in || m.setBodies != 0 || h.Get("X-A") != "" || !slices.Equal(h["Content-Encoding"], tc.coding) {
+						t.Errorf("%s: edited after a failure: body %q, header %v", name, m.Raw, h)
+					}
+					continue
+				}
+				wantNext(t, name, res)
+				if want := strings.TrimPrefix(tc.want, "-"); string(m.Raw) != want || h.Get("X-A") != "1" {
+					t.Errorf("%s: body %q, header %v; want %q", name, m.Raw, h, want)
+				}
+			}
+		}
+	}
 }
 
 // TestEmptyBody covers an empty body: remove, replace with path, move and

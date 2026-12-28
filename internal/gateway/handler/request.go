@@ -821,7 +821,7 @@ func (st *state) outbound() *snapshot.Outbound {
 	if st.caller != nil {
 		// The Node itself reads the response, and the credentials the request
 		// carries are for the Policies that ran.
-		o.Uncoded, o.Withheld = true, st.withheld()
+		o.Readable, o.Withheld = true, st.withheld()
 	}
 	return o
 }

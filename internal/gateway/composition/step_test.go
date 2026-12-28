@@ -69,6 +69,44 @@ func TestStepRequest(t *testing.T) {
 	}
 }
 
+// TestStepReadable checks that a step whose body the engine reads, for the merge
+// or for a later step, asks its Upstream for a response the Node can read,
+// whatever the client takes (docs/architecture/03-data-plane.md "Composition
+// engine"), and that a step whose response goes to the client does not.
+func TestStepReadable(t *testing.T) {
+	merging := stepTo("s", "a", "/s")
+	merging.Group = "s"
+	reader := v1alpha1.CompositionStep{Name: "t", Upstream: "b", PathExpression: `"/t/" + string(steps.s.body.id)`}
+	for _, tt := range []struct {
+		name  string
+		comp  *v1alpha1.Composition
+		first bool
+	}{
+		{"a step of an aggregate", composition(v1alpha1.CompositionModeAggregate, stepTo("s", "a", "/s")), true},
+		{"a step that merges", composition(v1alpha1.CompositionModeSequential, merging), true},
+		{"a step that a later one reads", composition(v1alpha1.CompositionModeSequential, stepTo("s", "a", "/s"), reader), true},
+		{"a step whose response is the answer", composition(v1alpha1.CompositionModeSequential, stepTo("s", "a", "/s")), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, "a", "b")
+			f.leg("a").fn = answer(func() *snapshot.UpstreamResponse { return jsonResp(http.StatusOK, `{"id":1}`) })
+			resp, err := f.forward(f.compile(tt.comp))
+			if err != nil {
+				t.Fatal(err)
+			}
+			read(t, resp)
+			if c := f.leg("a").list()[0]; c.readable != tt.first {
+				t.Errorf("the first step asks for a readable response: %v, want %v", c.readable, tt.first)
+			}
+			for _, c := range f.leg("b").list() {
+				if c.readable {
+					t.Error("the final step, which streams, asks for a readable response")
+				}
+			}
+		})
+	}
+}
+
 // TestComputedPathRefused checks that a pathExpression result that is not
 // a hardened path fails the step with 502 RZ-RT-015 before any leg runs:
 // no leading slash, a "." or ".." segment in any spelling, %00, a raw or

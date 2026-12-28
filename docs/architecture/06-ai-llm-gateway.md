@@ -829,7 +829,7 @@ A few bytes of a tool may stand for a large schema, so these schemas count towar
 |---|---|
 | `GET`, `DELETE` and any method other than `POST`: there is no server stream and no session to end | 405 with `Allow: POST` |
 | An `Origin` outside `allowOrigins`, on any line of the header, `null` included, compared byte for byte | 403 |
-| Malformed JSON; a `Content-Type` that is not JSON; a batch, a client response or any other body that is no single request or notification | 400, with JSON-RPC error -32700 for malformed JSON, else -32600 |
+| Malformed JSON; a `Content-Type` that is not JSON; a content coding; a batch, a client response or any other body that is no single request or notification | 400, with JSON-RPC error -32700 for malformed JSON, else -32600 |
 | No `MCP-Protocol-Version` header, except on `initialize`, or more than one | 400, -32020 |
 | A version that is not served, on `initialize` too | 400, -32022 with `data.supported` and `data.requested` |
 | On 2026-07-28, a header that is missing or differs from the body: `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` on `tools/call`, and the `Mcp-Param-*` headers of the tool's `x-mcp-header` annotations, compared after decoding `=?base64?...?=`, integers by value. A notification may lack them but not differ, as MCP defines them for requests | 400, -32020 |

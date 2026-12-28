@@ -417,10 +417,13 @@ type BodyNeeds struct {
 	// ResponseTee copies the response for the Response Cache store.
 	ResponseTee bool
 	// Chunks is set when a Policy of the Route or of an Upstream it forwards
-	// to subscribes to onChunk: it reads the events of an event stream, so
-	// the legs ask their Upstreams for one without a content coding
-	// (Outbound.Uncoded).
+	// to subscribes to onChunk: it reads the events of an event stream.
 	Chunks bool
+	// Readable is set when a Policy of the Route or of an Upstream it forwards
+	// to reads what an Upstream answers, a body whole or the events of a
+	// stream (Chunks), so that the legs ask for a response the Node can read
+	// (Outbound.Readable).
+	Readable bool
 	// StrictJSON is set when a CEL field of the Route, or a Policy on its
 	// client leg or on an Upstream leg, reads the JSON of the request body: a
 	// body that claims to be JSON and is not strict JSON is refused before a
@@ -549,10 +552,16 @@ type Outbound struct {
 	// Replay marks a Response Cache revalidation (internal/gateway/replay):
 	// every leg removes the forwarding fields and adds none.
 	Replay bool
-	// Uncoded has every leg ask for a response without a content coding,
-	// Accept-Encoding: identity in place of the client's
-	// (BodyNeeds.Chunks).
-	Uncoded bool
+	// Readable has every leg ask for a response whose body the Node can read,
+	// since a Policy, the composition engine or a Filter's internal request
+	// does (BodyNeeds.Readable). The Node decodes no content coding, reads
+	// text as UTF-8 and rewrites no part of a body, and a client that chose
+	// one of these would take the body past its reader: a leg sends
+	// Accept-Encoding: identity in place of the client's, and none of its
+	// Accept-Charset, Range, If-Range and A-IM, which asks for a delta (RFC
+	// 3229) (docs/architecture/02-configuration-model.md "Body buffering and
+	// limits").
+	Readable bool
 	// Withheld holds, by the name of a header field in canonical form, how
 	// many of its values, counted from the first, no Upstream may get: the
 	// credentials an internal request carries for the Policies of its Route

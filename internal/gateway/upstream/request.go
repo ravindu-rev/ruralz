@@ -19,7 +19,11 @@ import (
 
 // Field names the outgoing request writes.
 const (
+	headerAIM            = "A-Im"
+	headerAcceptCharset  = "Accept-Charset"
 	headerAcceptEncoding = "Accept-Encoding"
+	headerIfRange        = "If-Range"
+	headerRange          = "Range"
 	headerUserAgent      = "User-Agent"
 	headerVia            = "Via"
 )
@@ -37,8 +41,8 @@ const (
 type outHeader struct {
 	h   http.Header
 	fwd clientaddr.Writer
-	// via, coding and agent hold the Via line, the Accept-Encoding line of an
-	// uncoded response and the empty User-Agent line.
+	// via, coding and agent hold the Via line, the Accept-Encoding line of a
+	// response the Node reads and the empty User-Agent line.
 	via    [1]string
 	coding [1]string
 	agent  [1]string
@@ -79,8 +83,9 @@ func (m *Manager) putOut(oh *outHeader) {
 //   - the Outbound's Via entry after the Via entries the client sent
 //     (docs/architecture/07-multi-protocol.md "HTTP intermediary
 //     behavior");
-//   - Accept-Encoding: identity in place of the client's when a Policy of the
-//     Route reads the response's events (Outbound.Uncoded);
+//   - Accept-Encoding: identity in place of the client's, and none of its
+//     Accept-Charset, Range, If-Range and A-IM, when the Node reads the
+//     response (Outbound.Readable);
 //   - the client body, opened for this attempt; GetBody only for a gated
 //     body, so net/http can resend it on a fresh connection; and the
 //     client's forwardable trailer fields after the body (withTrailer).
@@ -119,9 +124,13 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 			h[headerVia] = oh.via[:1:1]
 		}
 	}
-	if ls.o.Uncoded {
+	if ls.o.Readable {
 		oh.coding[0] = "identity"
 		h[headerAcceptEncoding] = oh.coding[:1:1]
+		delete(h, headerAcceptCharset)
+		delete(h, headerRange)
+		delete(h, headerIfRange)
+		delete(h, headerAIM)
 	}
 	if _, ok := h[headerUserAgent]; !ok {
 		h[headerUserAgent] = oh.agent[:1:1]

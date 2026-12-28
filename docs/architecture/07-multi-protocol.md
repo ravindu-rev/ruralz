@@ -1035,7 +1035,7 @@ A chunk is an event's own bytes, from its first field line to the blank line tha
 
 On a Route that reads the stream whole, for a gate or as a composition step, the `onChunk` Policies of the leg see each event as the Node reads it. Those of the client chain see the events of the body that `onResponse` left as the response goes out, and those of a stream the Response Cache serves the same way.
 
-The Node decodes no content coding, so it cannot tell the events of a coded stream apart. Every leg of a Route with an `onChunk` subscriber therefore asks for `Accept-Encoding: identity`. A stream that comes coded all the same leaves each subscriber unable to decide before commit: 502 under `closed`, and passed unread under `open`.
+The Node decodes no content coding, so it cannot tell the events of a coded stream apart. Every leg of a Route with an `onChunk` subscriber therefore asks for a stream in none ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)). A stream that comes coded all the same leaves each subscriber unable to decide before commit: 502 under `closed`, and passed unread under `open`.
 
 ### Early end of an event stream
 

@@ -100,21 +100,21 @@ func TestChunkOfAView(t *testing.T) {
 	}
 }
 
-// TestUncodedOutbound checks that the legs of a Route whose onChunk Policies
-// read events ask for a response without a content coding, and that a pooled
+// TestReadableOutbound checks that the legs of a Route whose Policies read what
+// an Upstream answers ask for a response the Node can read, and that a pooled
 // request forgets it.
-func TestUncodedOutbound(t *testing.T) {
+func TestReadableOutbound(t *testing.T) {
 	f := newFixture(t)
 	x := f.begin(serverRequest(http.MethodGet, "/", "", nil))
 	defer f.pool.Put(x)
-	for _, chunks := range []bool{true, false, true} {
-		x.SetRoute(testRoute("r", snapshot.BodyNeeds{Chunks: chunks}), nil)
-		if got := x.Outbound().Uncoded; got != chunks {
-			t.Errorf("Chunks %t: Uncoded = %t", chunks, got)
+	for _, readable := range []bool{true, false, true} {
+		x.SetRoute(testRoute("r", snapshot.BodyNeeds{Readable: readable}), nil)
+		if got := x.Outbound().Readable; got != readable {
+			t.Errorf("Body.Readable %t: Outbound.Readable = %t", readable, got)
 		}
 	}
 	x.SetRoute(nil, nil)
-	if x.Outbound().Uncoded {
-		t.Error("an unmatched request asks for no coding")
+	if x.Outbound().Readable {
+		t.Error("the legs of an unmatched request ask for a readable response")
 	}
 }

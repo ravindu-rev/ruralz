@@ -59,13 +59,14 @@
 // The Policy gates the response body (the snapshot compiler gates it for
 // every auth.jwt-sign attachment) and never runs on a generated response
 // (the executor skips it there). On a response that cannot have content,
-// to a HEAD request or with status 1xx, 204 or 304, and on a 206 or a
-// response with Content-Range, it signs nothing. A body is JSON when the
-// response's Content-Type is one well-formed media type that names JSON
-// (transform.JSONContent) and the bytes are strict JSON
-// (dotpath.Editor.Normalize). With config.paths an empty body passes
-// unchanged; with config.claims an empty body starts from an empty object
-// and takes Content-Type application/json. A rewritten body is the
+// to a HEAD request or with status 1xx, 204 or 304, it signs nothing, and on a
+// 206, which holds part of a body, it cannot decide: the part may hold claims
+// that were to be signed. The Upstreams of its Route are asked for no part. A
+// body is JSON when the response's Content-Type is one well-formed media type
+// that names JSON, it has no content coding (transform.JSONContent) and the
+// bytes are strict JSON (dotpath.Editor.Normalize). With config.paths an empty
+// body passes unchanged; with config.claims an empty body starts from an empty
+// object and takes Content-Type application/json. A rewritten body is the
 // response's own copy (filter.Message.SetBody recomputes Content-Length and
 // drops Content-Encoding and the body digests); each strong ETag turns weak
 // and Accept-Ranges is removed (transform.MarkRewritten). A body no path
@@ -87,7 +88,7 @@
 // A CEL runtime error (cel_error, or result_type for a result that is not
 // a map or has no JSON form), claims without exp or with one past
 // MaxExpiry (invalid_value), a path error (path_error), a body that is not
-// JSON but not empty (null_body), a body over limits.maxResponseBodyBytes
+// JSON but not empty and a 206 (null_body), a body over limits.maxResponseBodyBytes
 // (output_cap) and a signature that cannot be computed (internal) cannot
 // decide: the Policy is closed only, so the executor replaces the response
 // with 502 RZ-RT-012 and no unsigned claims reach the client. A spent

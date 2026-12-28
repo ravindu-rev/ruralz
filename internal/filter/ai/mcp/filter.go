@@ -15,6 +15,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/validation/jsonschema"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
@@ -117,6 +118,9 @@ func (f *Filter) serve(ctx context.Context, x filter.Exchange) filter.Result {
 	a, h := &answer{f: f, x: x}, msg.Header()
 	if !jsonval.IsJSONContent(h["Content-Type"]) {
 		return a.refuse(http.StatusBadRequest, rpcInvalidRequest, "Invalid Request: the body is not application/json")
+	}
+	if httpfield.NamesCoding(h["Content-Encoding"]) {
+		return a.refuse(http.StatusBadRequest, rpcInvalidRequest, "Invalid Request: the body has a content coding")
 	}
 	body, err := msg.Body(ctx)
 	if err != nil {
@@ -307,7 +311,7 @@ func (f *Filter) content(x filter.Exchange, t *tool, args []byte) ([]byte, error
 // answerOf returns the result that the response r of a tool's Route becomes.
 func (f *Filter) answerOf(ctx context.Context, a *answer, t *tool, r *filter.InternalResponse) filter.Result {
 	switch {
-	case len(r.Body) > 0 && !identity(r.Header["Content-Encoding"]):
+	case len(r.Body) > 0 && httpfield.NamesCoding(r.Header["Content-Encoding"]):
 		return a.unusable(CodeRefused, "the response of the tool's Route has a content coding")
 	case !utf8.Valid(r.Body):
 		return a.unusable(CodeRefused, "the response of the tool's Route is not UTF-8")
@@ -350,19 +354,6 @@ func keyword(at string) string {
 		return ""
 	}
 	return ", at " + at
-}
-
-// identity reports whether the Content-Encoding field lines name no coding but
-// the one that changes nothing.
-func identity(lines []string) bool {
-	for _, l := range lines {
-		for c := range strings.SplitSeq(l, ",") {
-			if c = strings.Trim(c, " \t"); c != "" && !strings.EqualFold(c, "identity") {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // read reads the message of body with a pooled reader.

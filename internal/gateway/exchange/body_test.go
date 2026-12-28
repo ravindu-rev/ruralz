@@ -176,7 +176,8 @@ func TestGateBody(t *testing.T) {
 func TestRequestSetBody(t *testing.T) {
 	f := newFixture(t)
 	h := jsonHeader()
-	for _, k := range []string{"Content-Encoding", "Content-Digest", "Repr-Digest", "Digest", "Content-Md5"} {
+	h.Set("Content-Encoding", "identity")
+	for _, k := range []string{"Content-Digest", "Repr-Digest", "Digest", "Content-Md5"} {
 		h.Set(k, "x")
 	}
 	x := f.gatedRequest(t, `{"a":1}`, h)
@@ -230,10 +231,10 @@ func TestRequestSetBody(t *testing.T) {
 // a JSON body (application/json or +json) decodes once per body version,
 // shared by Decoded and CEL; a body that is empty or of another media type is
 // not JSON (Decoded returns nil, CEL reads null), and one that claims to be
-// JSON and is not strict JSON, or whose Content-Type names JSON among several
-// lines or in a list, is filter.ErrInvalidJSON, where CEL reads null too; past
-// 4 times the raw limit it is filter.ErrTooLarge and a refused charge
-// filter.ErrBudget, and CEL then reads no body (a runtime error).
+// JSON and is not strict JSON, has a content coding, or whose Content-Type names
+// JSON among several lines or in a list, is filter.ErrInvalidJSON, where CEL
+// reads null too; past 4 times the raw limit it is filter.ErrTooLarge and a
+// refused charge filter.ErrBudget, and CEL then reads no body (a runtime error).
 func TestDecodedRequestBody(t *testing.T) {
 	dense := "[" + strings.Repeat("0,", 400) + "0]"
 	for _, tc := range []struct {
@@ -256,6 +257,10 @@ func TestDecodedRequestBody(t *testing.T) {
 		{"a list with a JSON content type", `{"a":1}`, http.Header{"Content-Type": {"text/plain, application/json"}}, false, true, filter.ErrInvalidJSON, 0},
 		{"a list of other content types", `{"a":1}`, http.Header{"Content-Type": {"text/plain, text/html"}}, false, true, nil, 0},
 		{"a quoted comma in a parameter", `{"a":1}`, http.Header{"Content-Type": {`application/json; a="x, y"`}}, true, false, nil, 1},
+		{"a content coding", `{"a":1}`, http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"deflate"}}, false, true, filter.ErrInvalidJSON, 0},
+		{"a content coding of another media type", `{"a":1}`, http.Header{"Content-Type": {"text/plain"}, "Content-Encoding": {"deflate"}}, false, true, nil, 0},
+		{"the coding identity", `{"a":1}`, http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"Identity"}}, true, false, nil, 1},
+		{"empty with a content coding", "", http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"gzip"}}, false, true, nil, 0},
 		{"invalid", `{"a":`, jsonHeader(), false, true, filter.ErrInvalidJSON, 1},
 		{"a member twice", `{"a":1,"a":2}`, jsonHeader(), false, true, filter.ErrInvalidJSON, 1},
 		{"empty", "", jsonHeader(), false, true, nil, 0},
@@ -286,6 +291,37 @@ func TestDecodedRequestBody(t *testing.T) {
 				t.Errorf("decoded %d times, want %d", n, tc.calls)
 			}
 		})
+	}
+}
+
+// TestBodyWrittenOverACodedOne checks a body that a Policy writes in place of one
+// in a content coding, on the client request and on the response: the coded body
+// is no JSON that the Node reads, while the written one, which has no coding, is.
+func TestBodyWrittenOverACodedOne(t *testing.T) {
+	ctx := t.Context()
+	coded := jsonHeader()
+	coded.Set("Content-Encoding", "gzip")
+	f := newFixture(t)
+	req := f.gatedRequest(t, "not JSON as it is", coded)
+	defer f.pool.Put(req)
+	req.Enter(testPolicy("p", 0, phase.ClassTransform, phase.ScopeRoute, 0), phase.OnRequestBody, nil)
+	resp := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("r", snapshot.BodyNeeds{ResponseGate: true}))
+	defer f.pool.Put(resp)
+	u, _ := upstreamReply(http.StatusOK, "not JSON as it is")
+	u.Header.Set("Content-Encoding", "gzip")
+	resp.SetResponse(u)
+	responder(resp)
+	for name, m := range map[string]filter.Message{"request": req.Exchange().Message(), "response": resp.Exchange().Message()} {
+		if v, err := m.Decoded(ctx); v != nil || !errors.Is(err, filter.ErrInvalidJSON) {
+			t.Errorf("%s: Decoded() of the coded body = %v, %v, want ErrInvalidJSON", name, v, err)
+		}
+		if err := m.SetBody(ctx, []byte(`{"a":2}`)); err != nil {
+			t.Fatalf("%s: SetBody() = %v", name, err)
+		}
+		v, err := m.Decoded(ctx)
+		if err != nil || !reflect.DeepEqual(numbersAsText(nativeOf(t, v)), map[string]any{"a": "2"}) {
+			t.Errorf("%s: Decoded() of the written body = %v, %v", name, v, err)
+		}
 	}
 }
 

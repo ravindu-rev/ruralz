@@ -273,27 +273,30 @@ func TestNoMessage(t *testing.T) {
 	}
 }
 
-// TestContentType: only a body that says it is JSON, once, is read as a message,
-// as only such a one is what an allow list saw.
+// TestContentType: only a body that says it is JSON, once, and in no content
+// coding is read as a message, as only such a one is what an allow list saw.
 func TestContentType(t *testing.T) {
 	const ping = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
 	f := server(t, orders)
 	for _, tc := range []struct {
-		name  string
-		types []string
-		ok    bool
+		name   string
+		types  []string
+		coding string
+		ok     bool
 	}{
-		{"JSON", []string{"application/json"}, true},
-		{"JSON with a charset", []string{"application/json; charset=utf-8"}, true},
-		{"none", nil, false},
-		{"text", []string{"text/plain"}, false},
-		{"a form", []string{"application/x-www-form-urlencoded"}, false},
-		{"two lines", []string{"application/json", "application/json"}, false},
-		{"a list", []string{"application/json, text/plain"}, false},
+		{"JSON", []string{"application/json"}, "", true},
+		{"JSON with a charset", []string{"application/json; charset=utf-8"}, "", true},
+		{"JSON as it is", []string{"application/json"}, "identity", true},
+		{"none", nil, "", false},
+		{"text", []string{"text/plain"}, "", false},
+		{"a form", []string{"application/x-www-form-urlencoded"}, "", false},
+		{"two lines", []string{"application/json", "application/json"}, "", false},
+		{"a list", []string{"application/json, text/plain"}, "", false},
+		{"a content coding", []string{"application/json"}, "deflate", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			x := request(ping, headerVersion, versionLatest)
-			x.Hdr["Content-Type"] = tc.types
+			x.Hdr["Content-Type"], x.Hdr["Content-Encoding"] = tc.types, []string{tc.coding}
 			r := handle(t, f, x)
 			if tc.ok {
 				if r.Status != http.StatusOK {
