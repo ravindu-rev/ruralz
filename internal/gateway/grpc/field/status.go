@@ -31,6 +31,16 @@ type Status struct {
 	Details []byte
 }
 
+// Of returns s as the fields of a response carry it. Without details they need no
+// google.rpc.Status, which would only repeat the other two.
+func Of(s *transcode.Status) *Status {
+	out := &Status{Code: s.Code, Message: s.Message}
+	if len(s.Details) > 0 {
+		out.Details = s.Encode()
+	}
+	return out
+}
+
 // Put writes s into the fields of h, in the place of any status there.
 func (s *Status) Put(h http.Header) {
 	h[StatusCode] = []string{strconv.FormatUint(uint64(s.Code), 10)}

@@ -4,6 +4,8 @@
 package validate
 
 import (
+	"context"
+
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
@@ -30,14 +32,15 @@ type unit struct {
 }
 
 // validate runs every per-resource rule of r: the schema walk (references
-// and secret uses), then the rules of its kind.
-func (u *unit) validate() {
+// and secret uses), then the rules of its kind. The end of ctx leaves out what is
+// left of a long one, since Run reports nothing then.
+func (u *unit) validate(ctx context.Context) {
 	u.walk()
 	switch u.r.Kind {
 	case v1alpha1.KindGateway:
 		u.gateway()
 	case v1alpha1.KindRoute:
-		u.route()
+		u.route(ctx)
 	case v1alpha1.KindUpstream:
 		u.upstream()
 	case v1alpha1.KindPolicy:

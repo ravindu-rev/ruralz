@@ -73,7 +73,7 @@ func unitsOf(t *testing.T, n int) (int, diag.List) {
 	var all []hub.SecretUse
 	for i, r := range ix.resources {
 		u := &unit{v: v, ix: ix, l: l, w: w, r: r, idx: i, f: l.newFinder(r, w), out: sink{k: keep, unit: uint64(i)}}
-		u.validate()
+		u.validate(t.Context())
 		all = append(all, u.secrets...)
 	}
 	v.checkCredentials(b, l, w, &sink{k: keep})

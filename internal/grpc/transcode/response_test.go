@@ -4,6 +4,7 @@
 package transcode_test
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -91,6 +92,9 @@ func TestResponses(t *testing.T) {
 			if res.Status != 200 || !slices.Equal(res.ContentType, tt.contentType) || string(res.Body) != tt.body {
 				t.Errorf("WriteResponse(%s) = %d %q %s, want 200 %q %s", tt.reply, res.Status, res.ContentType, res.Body, tt.contentType, tt.body)
 			}
+			if raw := strings.HasPrefix(tt.path, "/raw"); res.Raw != raw {
+				t.Errorf("WriteResponse(%s) says %t that the body is the content of a google.api.HttpBody, want %t", tt.reply, res.Raw, raw)
+			}
 			back := tt.back
 			if back == "" && !strings.Contains(tt.name, "not set") && !strings.Contains(tt.name, "without") {
 				back = tt.reply
@@ -164,6 +168,67 @@ func TestResponsesToMessages(t *testing.T) {
 	b, _ := s.table.Find("GET", "/name")
 	_, _, err := s.t.ReadResponse(nil, b, &transcode.Response{Status: 200, ContentType: json, Body: []byte(`"hello"`)}, 4)
 	checkError(t, err, "RZ-UP-010", `field "name" is over the limit when it is converted at byte 0`)
+}
+
+// TestContentCodings has bodies in a content coding, which no rule takes, in
+// both directions.
+func TestContentCodings(t *testing.T) {
+	json := []string{"application/json"}
+	t.Run("requests", func(t *testing.T) {
+		s := newService(t, refusing)
+		for _, tt := range []struct {
+			name, path  string
+			contentType []string
+			body        string
+			code, want  string
+		}{
+			{"JSON", "/all/a", json, `{"n":1}`, "RZ-RT-028", "the JSON text is in a content coding"},
+			{"JSON where the rule takes no body", "/none", json, `{}`, "RZ-RT-028", "the JSON text is in a content coding"},
+			{"another type", "/all/a", []string{"text/plain"}, `{}`, "RZ-RT-029", "the request has a body without one Content-Type of a JSON media type"},
+			{"raw content", "/raw", []string{"image/png"}, "a", "RZ-RT-029", "the body is in a content coding, which a google.api.HttpBody has no field for"},
+			{"no body", "/all/a", json, "", "", ""},
+			{"no raw content", "/raw", nil, "", "", ""},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				b, _ := s.table.Find(http.MethodPost, tt.path)
+				_, err := s.t.ReadRequest(nil, b, &transcode.Request{
+					Method: http.MethodPost, Path: tt.path, ContentType: tt.contentType, Body: []byte(tt.body), Coded: true,
+				}, noLimit)
+				if tt.want != "" {
+					checkError(t, err, tt.code, tt.want)
+				} else if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	})
+	t.Run("responses", func(t *testing.T) {
+		s := newService(t, replies)
+		for _, tt := range []struct{ name, path, body, want string }{
+			{"JSON", "/whole", `{}`, "the JSON text is in a content coding"},
+			{"raw content", "/raw", "a", "the body is in a content coding, which a google.api.HttpBody has no field for"},
+			{"no body", "/whole", "", ""},
+			{"no raw content", "/raw", "", ""},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				b, _ := s.table.Find(http.MethodGet, tt.path)
+				_, _, err := s.t.ReadResponse(nil, b, &transcode.Response{Status: 200, ContentType: json, Body: []byte(tt.body), Coded: true}, noLimit)
+				if tt.want != "" {
+					checkError(t, err, "RZ-UP-004", tt.want)
+				} else if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	})
+	t.Run("a status", func(t *testing.T) {
+		s := newService(t, replies)
+		b, _ := s.table.Find(http.MethodGet, "/whole")
+		_, status, err := s.t.ReadResponse(nil, b, &transcode.Response{Status: 409, ContentType: json, Body: []byte(`{"code":6,"message":"m"}`), Coded: true}, noLimit)
+		if err != nil || status == nil || status.Code != transcode.Aborted || status.Message == "m" {
+			t.Errorf("ReadResponse() = %+v, %v, want the status of the HTTP status alone", status, err)
+		}
+	})
 }
 
 // TestRequiredFieldsOfAReply refuses a response without a field that a proto2

@@ -121,10 +121,16 @@ type callNode struct {
 func startCalls(t *testing.T, o callOptions) *callNode {
 	t.Helper()
 	node.NeedServed(t, grpcRoutes())
-	g := &callNode{set: shopSet(t, callServices()...)}
-	pins := pinned{shopFile: g.set}
+	return startCallNode(t, pinned{shopFile: shopSet(t, callServices()...)}, func(g *callNode) []byte { return g.bundle(o) })
+}
+
+// startCallNode starts the shop, whose descriptors are the file shopFile of pins, and
+// one Node on the Bundle that bundle renders, which pins the files of pins.
+func startCallNode(t *testing.T, pins pinned, bundle func(g *callNode) []byte) *callNode {
+	t.Helper()
 	top := newTopology(t, pins)
-	g.shop, g.apiKey = startShop(t, top, g.set), top.Canary()
+	g := &callNode{gateway: &gateway{top: top, tls: top.ClientTLS()}, set: pins[shopFile], apiKey: top.Canary()}
+	g.shop = startShop(t, top, g.set)
 	raw, err := mockgrpc.StartRaw(context.WithoutCancel(t.Context()), nil, http.HandlerFunc(breakOff))
 	if err != nil {
 		t.Fatal(err)
@@ -139,12 +145,12 @@ func startCalls(t *testing.T, o callOptions) *callNode {
 		t.Fatal(err)
 	}
 	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{
-		Bundle: g.bundle(o), Pinned: pins, Secrets: map[string][]byte{refMainCert: cert, refMainKey: key},
+		Bundle: bundle(g), Pinned: pins, Secrets: map[string][]byte{refMainCert: cert, refMainKey: key},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.gateway = &gateway{top: top, node: nodes[0], tls: top.ClientTLS()}
+	g.node = nodes[0]
 	return g
 }
 
@@ -160,11 +166,10 @@ func breakOff(w http.ResponseWriter, r *http.Request) {
 	panic(http.ErrAbortHandler)
 }
 
-// bundle renders the calls Bundle: the listeners web and secure, the second with
-// http3, an Upstream per kind and a Route per service.
-func (g *callNode) bundle(o callOptions) []byte {
-	var b strings.Builder
-	fmt.Fprintf(&b, `apiVersion: ruralz/v1alpha1
+// callGateway returns the Gateway of a Bundle for calls: the listeners web and secure,
+// the second with http3, and the limits of callLimit, with the lines limits behind them.
+func callGateway(limits string) string {
+	return fmt.Sprintf(`apiVersion: ruralz/v1alpha1
 kind: Gateway
 metadata:
   name: calls
@@ -187,11 +192,25 @@ spec:
     maxRequestBodyBytes: 64Ki
     maxResponseBodyBytes: 64Ki
     maxChunkBytes: 64Ki
-`, http3Lines())
+%s`, http3Lines(), limits)
+}
+
+// describedBy returns the lines of an Upstream's spec that pin the descriptors set as
+// the file file.
+func describedBy(file string, set []byte) string {
+	return fmt.Sprintf("  grpc: {descriptors: {file: %s, digest: %q}}\n", file, revision.Sum(set).String())
+}
+
+// bundle renders the calls Bundle: callGateway, an Upstream per kind and a Route per
+// service.
+func (g *callNode) bundle(o callOptions) []byte {
+	limits := ""
 	if o.percent > 0 {
-		fmt.Fprintf(&b, "    maxLongLivedPercent: %d\n", o.percent)
+		limits = fmt.Sprintf("    maxLongLivedPercent: %d\n", o.percent)
 	}
-	described := fmt.Sprintf("  grpc: {descriptors: {file: %s, digest: %q}}\n", shopFile, revision.Sum(g.set).String())
+	var b strings.Builder
+	b.WriteString(callGateway(limits))
+	described := describedBy(shopFile, g.set)
 	// The legs that fail are the cases' own, so none counts as a failure of its
 	// Endpoint, which would be ejected, or of its Upstream, whose breaker would open.
 	const (

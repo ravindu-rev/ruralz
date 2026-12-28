@@ -65,7 +65,7 @@ func (ls *legState) newCall(rec *attemptRecord, a *resilience.Attempt, body io.R
 // framed returns the client's message as the call carries it: the GetBody of a
 // call.
 func (ls *legState) framed() (io.ReadCloser, error) {
-	return clientbody.Framed(ls.o.Body.Buffered()), nil
+	return clientbody.Framed(ls.body.Buffered()), nil
 }
 
 // headers records that the response headers of a unary call came: its Endpoint is

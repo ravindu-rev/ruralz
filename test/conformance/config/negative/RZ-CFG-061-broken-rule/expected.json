@@ -1,0 +1,29 @@
+[
+  {
+    "code": "RZ-CFG-061",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 33,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "upstreams",
+      {
+        "name": "orders"
+      }
+    ],
+    "message": "the google.api.http rule of method \"shop.orders.v1.OrderService.GetOrder\" binds the field \"id\" in the path, and message \"shop.orders.v1.GetOrderRequest\" has no field \"id\"",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 21,
+        "column": 7,
+        "message": "descriptors pinned in"
+      }
+    ]
+  }
+]

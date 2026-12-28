@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 )
 
 // RZ codes stage H raises; every one is registered in internal/errcode and
@@ -70,6 +71,10 @@ const (
 	// CodeToolRoute is RZ-CFG-060: an ai.mcp tool whose Route a request
 	// cannot match on headers alone, or that cannot serve a tool.
 	CodeToolRoute = "RZ-CFG-060"
+	// CodeTranscoding is RZ-CFG-061: a Route that transcodes between HTTP and
+	// gRPC to an Upstream whose descriptors are missing or serve it nothing. The
+	// hook that reads them reports a set that is none under the same code.
+	CodeTranscoding = descriptor.CodeUnusable
 	// CodeSupergraph is RZ-CFG-062: a graphql.supergraph that is missing
 	// or whose subgraphs are not mapped to graphql Upstreams.
 	CodeSupergraph = "RZ-CFG-062"
@@ -260,7 +265,7 @@ func (v *Validator) Run(ctx context.Context, b *hub.Bundle, files *tree.FileTabl
 				if i >= len(rs) {
 					return
 				}
-				if !v.runOne(ix, i, files, w, keep, outs, &st) {
+				if !v.runOne(ctx, ix, i, files, w, keep, outs, &st) {
 					return
 				}
 				w.check()
@@ -318,7 +323,7 @@ type runState struct {
 // gives the later stages; it returns false, after recording the stop in st,
 // when the resource panicked. A runtime.Goexit never returns here: the
 // deferred function records the stop, and the worker's goroutine then ends.
-func (v *Validator) runOne(ix *bundleIndex, i int, files *tree.FileTable, w *work, keep *keeper, outs []output, st *runState) (ok bool) {
+func (v *Validator) runOne(ctx context.Context, ix *bundleIndex, i int, files *tree.FileTable, w *work, keep *keeper, outs []output, st *runState) (ok bool) {
 	done := false
 	defer func() {
 		if done {
@@ -335,7 +340,7 @@ func (v *Validator) runOne(ix *bundleIndex, i int, files *tree.FileTable, w *wor
 		l := locator{files: files}
 		out := sink{k: keep, unit: uint64(i)} //nolint:gosec // G115: i is a resource index, never negative.
 		u := &unit{v: v, ix: ix, l: l, w: w, r: r, idx: i, f: l.newFinder(r, w), out: out}
-		u.validate()
+		u.validate(ctx)
 		outs[i] = output{secrets: u.secrets, schemas: u.schemas}
 	}
 	done = true

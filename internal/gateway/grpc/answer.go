@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 
 	"connectrpc.com/connect"
 
@@ -67,7 +66,7 @@ func (v *served) respond(ctx context.Context, u *snapshot.UpstreamResponse) {
 
 // conclude answers the call with r, what the response Phases left, as e has it.
 func (v *served) conclude(ctx context.Context, r snapshot.Reply, e ending) {
-	if r.Cached && r.Status == http.StatusNotModified {
+	if r.Status == http.StatusNotModified && (r.Cached || v.t.call.Get && !r.Generated) {
 		// A client that has the message of a Connect GET asked for one that is new:
 		// a success, whose HTTP status is no status of a call.
 		v.c.End(int(transcode.OK), "")
@@ -175,23 +174,20 @@ func (v *served) made(r *snapshot.Reply) ending {
 		code, _ := errcode.CodeOf(v.unfit)
 		return v.replace(r, code, detailOf(v.unfit))
 	}
-	limit := v.s.limits.MaxResponseBodyBytes
-	var msg []byte
-	if len(r.Body) > 0 {
-		if v.m == nil {
+	if v.m == nil {
+		if len(r.Body) > 0 {
 			return v.replace(r, codeUndecided, "a Policy answers with a body, and the descriptors do not have the method")
 		}
-		var err error
-		if msg, err = v.m.reply.AppendMessage(nil, nil, r.Body, limit); err != nil {
-			return v.replace(r, codeUndecided, notReply)
-		}
+		return ending{has: true}
 	}
-	if v.json() {
-		text, err := v.m.reply.AppendText(nil, msg, max(limit, int64(len("{}"))))
-		if err != nil {
-			return v.replace(r, codeUndecided, notReply)
-		}
-		msg = text
+	x, limit := v.c.Exchange(), v.s.limits.MaxResponseBodyBytes
+	msg, err := messageOf(x, v.m.reply, r.Body, limit)
+	if err == nil && v.json() {
+		msg, err = textOf(x, v.m.reply, msg, limit)
+	}
+	if err != nil {
+		no := v.s.lib.undecided(err)
+		return v.replace(r, no.Code, no.Detail)
 	}
 	return ending{message: msg, has: true}
 }
@@ -212,11 +208,7 @@ func (v *served) replace(r *snapshot.Reply, code, detail string) ending {
 // it, that are metadata of the call in the form a client gets them.
 func metadata(h http.Header) http.Header {
 	out := make(http.Header, len(h))
-	for name, values := range h {
-		if !field.Reserved(strings.ToLower(name)) {
-			out[name] = values
-		}
-	}
+	maps.Copy(out, h)
 	field.Clean(out)
 	return out
 }

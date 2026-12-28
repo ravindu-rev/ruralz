@@ -143,7 +143,7 @@ func (c *runCommand) launched(ctx context.Context, sio command.IO, lp launchPart
 	}
 	out.revision, out.testDigest = rend.Revision.String(), rend.TestDigest.String()
 	t := newTarget(plain, secure, lp.lo.Clock)
-	t.pinned = pinnedContent{bundle: c.bundle, data: lp.ws.DataDir()}.sets(pins)
+	t.pinned = pinnedContent{bundle: c.bundle, data: lp.ws.DataDir()}.sets(ctx, pins)
 	failed, err := t.run(ctx, files, out.report)
 	if err != nil {
 		if ctx.Err() != nil {

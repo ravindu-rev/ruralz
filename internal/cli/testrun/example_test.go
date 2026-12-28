@@ -110,7 +110,7 @@ func TestDocumentedCases(t *testing.T) {
 		t.Run(tc.section, func(t *testing.T) {
 			tg := targetAt(t, srv.URL, clocktest.New(epoch()))
 			tg.secure = &url.URL{Scheme: "https", Host: carts}
-			tg.pinned = pinnedContent{bundle: bundle}.sets([]descriptorPin{{upstream: "cart-grpc", content: pinOf("cart.pb", pinned)}})
+			tg.pinned = pinnedContent{bundle: bundle}.sets(t.Context(), []descriptorPin{{upstream: "cart-grpc", content: pinOf("cart.pb", pinned)}})
 			var passed []string
 			failed, err := tg.run(t.Context(), load(t, dir, documented(t, tc.section)), func(r result) error {
 				if r.Passed {

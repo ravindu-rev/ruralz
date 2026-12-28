@@ -536,6 +536,60 @@ func TestReplaySavedMessage(t *testing.T) {
 	}
 }
 
+// TestReplayTranscoded checks a replay on a Route that transcodes: the leg gets the
+// call that the saved request is, found by its own path and query, and a request that
+// is no call any more ends the replay before its leg, with the code of that.
+func TestReplayTranscoded(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"a call", nil, ""},
+		{"no call", errcode.Errorf("RZ-RT-001", "no rule takes the request"), "RZ-RT-001"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, 4)
+			made := &transcoding{}
+			var got []string
+			legs := &legRunner{fn: func(_ context.Context, _ string, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+				got = append(got, "leg")
+				if o.Transcoded != made {
+					t.Errorf("the leg has the call %v, want that of the saved request", o.Transcoded)
+				}
+				return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Upstream: "orders"}, nil
+			}}
+			rt := plainRoute(0)
+			rt.Protocol = v1alpha1.UpstreamProtocolGRPC
+			rt.Transcoder = handlertest.TranscoderFunc(func(_ context.Context, o *snapshot.Outbound) error {
+				path, query := filter.Target(o.X)
+				got = append(got, o.X.Method()+" "+path+"?"+query)
+				o.Transcoded = made
+				return tt.err
+			})
+			f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{rt}})
+			resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/v1/./orders/7?view=full", http.Header{}))
+			closeResponse(resp)
+			if code, _ := errcode.CodeOf(err); (err != nil) != (tt.err != nil) || code != tt.code {
+				t.Fatalf("Replay = %v, want %v", err, tt.err)
+			}
+			want := []string{"GET /v1/orders/7?view=full", "leg"}
+			if tt.err != nil {
+				want = want[:1]
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the replay ran %q, want %q", got, want)
+			}
+			if f.units.InUse() != 0 {
+				t.Errorf("units %d in use after the replay, want none", f.units.InUse())
+			}
+		})
+	}
+}
+
+// transcoding is a snapshot.Transcoding that nothing asks.
+type transcoding struct{ snapshot.Transcoding }
+
 // TestReplayDeadline checks the replay's deadline: the Route timeout from
 // the call's start on the Replayer's clock cancels the leg with
 // context.DeadlineExceeded.

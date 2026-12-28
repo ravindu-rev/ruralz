@@ -406,6 +406,36 @@ func TestJSONOfANewerVersion(t *testing.T) {
 	}
 }
 
+// TestUnknownMember checks that the error of a member that the message does not
+// declare says where its name is, and that no other error of a member claims
+// that.
+func TestUnknownMember(t *testing.T) {
+	s := newSchema(t)
+	for _, tt := range []struct {
+		name, typ, text string
+		unknown         bool
+		field           string
+		offset          int
+	}{
+		{"of the message", "t.Tree", `{"name":"a", "color":1}`, true, "", 13},
+		{"of a message inside", "t.Tree", `{"nodes":[{},{"left":{"c\u006flor":1}}]}`, true, "nodes[1].left", 22},
+		{"of a message in an Any", "t.Known", `{"any":{"@type":"x/t.Tree","color":1}}`, true, "any", 27},
+		{"twice, by two names", "t.Scalars", `{"fInt32":1,"f_int32":2}`, false, "f_int32", 12},
+		{"the second of a oneof", "t.Choice", `{"text":"a","number":1}`, false, "number", 12},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := s.codec.AppendWire(nil, s.message(t, tt.typ), []byte(tt.text), noLimit, message.Refuse)
+			e, ok := errors.AsType[*message.Error](err)
+			if !ok {
+				t.Fatalf("error %v, want a *message.Error", err)
+			}
+			if e.Unknown != tt.unknown || e.Field != tt.field || e.Offset != tt.offset {
+				t.Errorf("error %+v, want unknown %t of %q at %d", e, tt.unknown, tt.field, tt.offset)
+			}
+		})
+	}
+}
+
 // TestPartialCodec reads texts that lack required fields. The codec refuses each
 // of them, and a partial one takes it for the message without the fields. What
 // else is wrong with a text is an error for both, and so it is for a codec that

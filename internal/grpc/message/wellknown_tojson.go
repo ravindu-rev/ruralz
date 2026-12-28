@@ -268,7 +268,9 @@ func appendCamel(dst, path []byte) ([]byte, bool) {
 // any writes a google.protobuf.Any: the members of the message it holds beside
 // its type URL, or the JSON form of a type that has one of its own as the
 // member value. A message whose type no set declares is the base64 text of its
-// bytes, and so is one without a JSON form for a tolerant Codec.
+// bytes, and so is one without a JSON form for a tolerant Codec. For one that
+// explains, bytes that are no message of their type leave the Any without a
+// form, and not the message that holds it.
 func (w *walk) any(m *descriptor.Message, pieces []span) error {
 	url, value, err := w.two(m, pieces)
 	if err != nil {
@@ -299,7 +301,13 @@ func (w *walk) any(m *descriptor.Message, pieces []span) error {
 		if err == nil {
 			return w.close('}')
 		}
-		if e := (*Error)(nil); !w.codec.tolerant || !errors.As(err, &e) || e.Kind == TooLarge {
+		switch e, ok := errors.AsType[*Error](err); {
+		case !ok || e.Kind == TooLarge:
+			return err
+		case w.codec.explaining && e.Kind == NotMessage:
+			w.undo(before)
+			return w.fail(NoJSON, value.At, "is a google.protobuf.Any whose value is no message of its type")
+		case !w.codec.tolerant:
 			return err
 		}
 		w.undo(before)
@@ -345,7 +353,8 @@ func (w *walk) typed(t *descriptor.Message, value *wire.Record) error {
 		return w.members(t, content[:], nil, true)
 	}
 	w.out = append(w.out, `,"`+valueMember+`":`...)
-	return w.message(t, content[:], nil)
+	before := w.mark()
+	return w.explain(before, w.message(t, content[:], nil))
 }
 
 // ownForm reports whether a type has a JSON form of its own, which a

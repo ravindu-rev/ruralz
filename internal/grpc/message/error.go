@@ -69,6 +69,9 @@ type Error struct {
 	Field string
 	// Msg says what is wrong with the field, such as "is no integer".
 	Msg string
+	// Unknown is true for a member of a JSON text that the message does not
+	// declare. Its name is at Offset.
+	Unknown bool
 	// Offset is the byte offset of the fault in the JSON text or in the encoded
 	// message, or -1.
 	Offset int

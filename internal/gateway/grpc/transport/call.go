@@ -30,11 +30,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 )
 
-// headerContentType and contentType are the content type of a response whose
-// server named none.
+// contentType is the content type of a response whose server named none. A call has
+// it with the subtype of its codec.
 const (
 	headerContentType = "Content-Type"
 	contentType       = "application/grpc"
+	subtype           = "proto"
 )
 
 // Errors of a call whose server gave no status.
@@ -69,6 +70,17 @@ type Call struct {
 	// Upload tells that the server answers only when it has every message of the
 	// client: the method takes a stream and gives one reply.
 	Upload bool
+}
+
+// AsSent makes req, the request of a call, say what goes out of it: the fields that
+// are metadata, in the form that they have then, and the content type of a call. A
+// call has no length. So whoever signs req signs what the server gets.
+func AsSent(req *http.Request) {
+	field.Clean(req.Header)
+	req.Header[headerContentType] = []string{contentType + "+" + subtype}
+	if _, ok := req.Body.(Message); ok {
+		req.ContentLength = -1
+	}
 }
 
 // specKey is the context key of a Call.

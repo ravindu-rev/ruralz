@@ -120,7 +120,7 @@ func TestEnvelopes(t *testing.T) {
 				if tc.gone {
 					body = io.MultiReader(body, iotest.ErrReader(errGone))
 				}
-				e := &envelopes{body: source{r: chop(body)}, lib: NewLibrary(nil), gzip: tc.gzip}
+				e := &envelopes{body: source{r: chop(body)}, lib: NewLibrary(nil, nil), gzip: tc.gzip}
 				var (
 					got   []string
 					sizes []int64
@@ -175,7 +175,7 @@ func TestOnlyMessage(t *testing.T) {
 			if tc.gone {
 				body = io.MultiReader(body, iotest.ErrReader(errGone))
 			}
-			e := &envelopes{body: source{r: body}, lib: NewLibrary(nil), gzip: true}
+			e := &envelopes{body: source{r: body}, lib: NewLibrary(nil, nil), gzip: true}
 			defer e.release()
 			if _, err := e.next(); err != nil {
 				t.Fatal(err)
@@ -217,7 +217,7 @@ func TestInflated(t *testing.T) {
 			if tc.gone {
 				body = io.MultiReader(body, iotest.ErrReader(errGone))
 			}
-			m := &inflated{body: source{r: body}, lib: NewLibrary(nil)}
+			m := &inflated{body: source{r: body}, lib: NewLibrary(nil, nil)}
 			b, err := io.ReadAll(m)
 			if err == nil {
 				err = io.EOF
@@ -241,7 +241,7 @@ func TestInflated(t *testing.T) {
 // TestInflatersForget: a gzip reader that goes back to the Library neither keeps
 // the request that it read from nor hands anything of it to the next one.
 func TestInflatersForget(t *testing.T) {
-	l := NewLibrary(nil)
+	l := NewLibrary(nil, nil)
 	z := l.inflater()
 	if err := z.Reset(strings.NewReader(zip(t, "secret"))); err != nil {
 		t.Fatal(err)
@@ -275,7 +275,7 @@ func FuzzEnvelopes(f *testing.F) {
 		f.Add([]byte(s), true)
 		f.Add([]byte(s), false)
 	}
-	lib := NewLibrary(nil)
+	lib := NewLibrary(nil, nil)
 	f.Fuzz(func(t *testing.T, sent []byte, zipped bool) {
 		e := &envelopes{body: source{r: bytes.NewReader(sent)}, lib: lib, gzip: zipped}
 		defer e.release()

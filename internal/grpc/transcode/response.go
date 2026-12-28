@@ -16,8 +16,14 @@ type Response struct {
 	Status int
 	// ContentType are the values of the Content-Type field lines.
 	ContentType []string
-	// Body is the whole body, without its content coding.
+	// Body is the whole body.
 	Body []byte
+	// Coded says that the body is in a content coding, as Request.Coded does.
+	// WriteResponse and WriteStatus set none.
+	Coded bool
+	// Raw says of a response of WriteResponse that its body is the content of a
+	// google.api.HttpBody, and so memory of the message of the reply.
+	Raw bool
 }
 
 // WriteResponse returns the HTTP response with the reply that msg encodes, to a
@@ -25,7 +31,7 @@ type Response struct {
 // or of its field that response_body names. A google.api.HttpBody in the place
 // of either is the content of the response as it is, with its content type, or
 // application/octet-stream when it has none, so that nobody guesses one from
-// the bytes. The body may share the memory of msg then.
+// the bytes. The body shares the memory of msg then ([Response.Raw]).
 //
 // The error is [ErrStreams], [ErrNoRule] or that of [ReplyError] for a message
 // without such a form, or with one of more than limit bytes.
@@ -41,6 +47,7 @@ func (t *Transcoder) WriteResponse(b *httprule.Binding, msg []byte, limit int) (
 	}
 	switch {
 	case shape.HTTPBody():
+		res.Raw = true
 		var contentType string
 		contentType, res.Body, err = t.codec.RawBody(m, f, msg, limit)
 		switch {

@@ -112,10 +112,8 @@ func TestClean(t *testing.T) {
 	}
 	Clean(h)
 	want := http.Header{
-		"X-Text":           {"one"},
-		"X-Key-Bin":        {"AAEC", "/w"},
-		"Content-Type":     {"application/grpc"},
-		"Content-Encoding": {"caf\xc3\xa9"},
+		"X-Text":    {"one"},
+		"X-Key-Bin": {"AAEC", "/w"},
 	}
 	if !reflect.DeepEqual(h, want) {
 		t.Errorf("Clean() = %q, want %q", h, want)

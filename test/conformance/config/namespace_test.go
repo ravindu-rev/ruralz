@@ -360,7 +360,13 @@ func outOfNamespace() map[string]unreachable {
 		"RZ-CFG-025-deprecated-field":       noKind,
 		"RZ-CFG-027-pinned-file":            noPinned,
 		"RZ-CFG-030-overlay-api-version":    noOverlay,
+		"RZ-CFG-061-broken-rule":            noPinned,
+		"RZ-CFG-061-call-without-rule":      noPinned,
+		"RZ-CFG-061-equal-rules":            noPinned,
 		"RZ-CFG-061-missing-import":         noPinned,
+		"RZ-CFG-061-no-rule":                noPinned,
+		"RZ-CFG-061-rule-of-a-stream":       noPinned,
+		"RZ-CFG-061-rule-out-of-reach":      noPinned,
 		"RZ-CFG-063-descriptors-directory":  noPinned,
 		"RZ-CFG-063-overlay-documents":      noOverlay,
 		"RZ-CFG-063-supergraph-missing":     noPinned,
@@ -368,15 +374,16 @@ func outOfNamespace() map[string]unreachable {
 	}
 }
 
-// pinningEntries returns the golden entries whose Bundle pins files, which
-// the objects of a namespace cannot hold for any Environment.
-func pinningEntries() []string { return []string{corpus.GoldenDir + "/" + pinnedEntry} }
+// pinningBundles returns the golden entries, by their base (corpus.EntryBase),
+// and the examples whose Bundle pins files, which the objects of a namespace
+// cannot hold for any Environment.
+func pinningBundles() []string { return []string{pinnedEntry, transcodingBundle} }
 
 // TestNamespaceReach holds which Bundles the path of a Kubernetes namespace
 // leaves out (agree), so that none is left out unseen: the negative fixtures
 // of outOfNamespace, and of the entries that render and the examples each
 // run for an Environment whose overlay the Bundle holds and each run of
-// pinningEntries, no other.
+// pinningBundles, no other.
 func TestNamespaceReach(t *testing.T) {
 	s := mustSuite(t)
 	// left returns why the namespace cannot hold the runs of r, by their
@@ -421,8 +428,9 @@ func TestNamespaceReach(t *testing.T) {
 		t.Errorf("the list names %s, which the corpus does not hold", name)
 	}
 
-	renders := func(t *testing.T, bundle, envFile string, pins bool) {
+	renders := func(t *testing.T, name, bundle, envFile string) {
 		t.Helper()
+		pins := slices.Contains(pinningBundles(), name)
 		for _, r := range s.renders(t, envFile) {
 			var want unreachable
 			if _, err := os.Stat(filepath.Join(bundle, "overlays", r)); err == nil {
@@ -440,15 +448,16 @@ func TestNamespaceReach(t *testing.T) {
 		if e := &s.corpus.Entries[i]; e.Kind != corpus.Negative {
 			t.Run(strings.ReplaceAll(e.Name, "/", " "), func(t *testing.T) {
 				dir, envFile := entryDir(s, e)
+				base, _ := corpus.EntryBase(goldenName(e))
 				for _, b := range e.Bundles {
-					renders(t, filepath.Join(dir, b.Name), envFile, slices.Contains(pinningEntries(), e.Name))
+					renders(t, base, filepath.Join(dir, b.Name), envFile)
 				}
 			})
 		}
 	}
 	for _, x := range exampleBundles(t, s) {
 		t.Run(examplesDir+" "+x, func(t *testing.T) {
-			renders(t, s.path(examplesDir+"/"+x), s.path(examplesDir+"/"+controlDir+"/"+environmentsName), false)
+			renders(t, x, s.path(examplesDir+"/"+x), s.path(examplesDir+"/"+controlDir+"/"+environmentsName))
 		})
 	}
 }

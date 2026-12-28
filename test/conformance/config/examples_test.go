@@ -20,6 +20,10 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/descriptorpb"
+
 	"github.com/ravindu-rev/ruralz/api/schema"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -34,6 +38,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -62,10 +67,17 @@ const (
 	// modelComparisonBundle asks two models one question (AI gateway "Model
 	// comparison example Bundle").
 	modelComparisonBundle = "model-comparison-bundle"
+	// transcodingBundle has a Route for each direction of HTTP/JSON transcoding
+	// (multi-protocol "HTTP/JSON transcoding and reflection").
+	transcodingBundle = "transcoding-bundle"
 )
 
-// aiGatewayDoc shows the Bundles of agent and of model traffic.
-const aiGatewayDoc = "docs/architecture/06-ai-llm-gateway.md"
+const (
+	// aiGatewayDoc shows the Bundles of agent and of model traffic.
+	aiGatewayDoc = "docs/architecture/06-ai-llm-gateway.md"
+	// multiProtocolDoc shows the transcoding Bundle and the cases that call it.
+	multiProtocolDoc = "docs/architecture/07-multi-protocol.md"
+)
 
 // exampleSource is one document section that shows files of examples/: a
 // name its captions give relative to a Bundle root is a file of dir.
@@ -78,9 +90,10 @@ func exampleSources() []exampleSource {
 	return []exampleSource{
 		{configModelDoc, "## Complete annotated example Bundle", shopBundle},
 		{configModelDoc, "## REST example Bundle", shopRestBundle},
-		// Their captions name each file from the repository root.
+		// The captions of these name each file from the repository root.
 		{aiGatewayDoc, "## MCP and A2A stance", mcpGatewayBundle},
 		{aiGatewayDoc, "## Model comparison example Bundle", modelComparisonBundle},
+		{multiProtocolDoc, "### HTTP/JSON transcoding and reflection", transcodingBundle},
 	}
 }
 
@@ -910,11 +923,12 @@ func TestExampleBundlesServed(t *testing.T) {
 	}
 }
 
-// TestAIBundlesServed checks that a Node which serves the milestone in progress
-// serves the Bundles of agent and of model traffic in every render, with
-// secretRefs that need no Kubernetes. The Routes to an MCP server and to an A2A
-// agent are Routes like any other, so the release serves those two as well.
-func TestAIBundlesServed(t *testing.T) {
+// TestProtocolBundlesServed checks that a Node which serves the milestone in
+// progress serves the Bundles of agent traffic, of model traffic and of transcoding
+// in every render, with secretRefs that need no Kubernetes. The Routes to an MCP
+// server and to an A2A agent are Routes like any other, so the release serves those
+// two as well.
+func TestProtocolBundlesServed(t *testing.T) {
 	s := mustSuite(t)
 	preview, err := pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: s.cel,
@@ -931,6 +945,7 @@ func TestAIBundlesServed(t *testing.T) {
 		{a2aBundle, []*pipeline.Pipeline{s.node, preview}},
 		{mcpServerBundle, []*pipeline.Pipeline{preview}},
 		{modelComparisonBundle, []*pipeline.Pipeline{preview}},
+		{transcodingBundle, []*pipeline.Pipeline{preview}},
 	} {
 		renders := exampleRenders(t, s, tc.bundle)
 		for _, r := range sortedKeys(renders) {
@@ -947,6 +962,41 @@ func TestAIBundlesServed(t *testing.T) {
 			if ps := secretProblems(res); len(ps) > 0 {
 				t.Errorf("%s, render %s: secretRefs outside the limits of an example\n%s", tc.bundle, r, strings.Join(ps, "\n"))
 			}
+		}
+	}
+}
+
+// TestExampleProtos checks that the .proto texts of the transcoding Bundle are the
+// sources of the descriptor sets that it pins: each set holds the file that its text
+// compiles to.
+func TestExampleProtos(t *testing.T) {
+	s := mustSuite(t)
+	read := func(name string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(s.path(examplesDir + "/" + transcodingBundle + "/protos/" + name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	fileOf := func(set []byte, name string) *descriptorpb.FileDescriptorProto {
+		t.Helper()
+		var files descriptorpb.FileDescriptorSet
+		if err := proto.Unmarshal(set, &files); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(files.GetFile(), func(f *descriptorpb.FileDescriptorProto) bool { return f.GetName() == name })
+		if i < 0 {
+			t.Fatalf("the set holds no %s", name)
+		}
+		return files.GetFile()[i]
+	}
+	for _, name := range []string{"cart", "inventory"} {
+		source := "shop/" + name + "/v1/" + name + ".proto"
+		got := fileOf(read(name+".binpb"), source)
+		want := fileOf(descriptortest.Compile(t, descriptortest.Source{Name: source, Text: string(read(source))}), source)
+		if !proto.Equal(got, want) {
+			t.Errorf("%s.binpb holds\n%s\nand its text compiles to\n%s", name, prototext.Format(got), prototext.Format(want))
 		}
 	}
 }

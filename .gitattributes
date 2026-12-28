@@ -18,6 +18,10 @@ test/fixtures/**/raw/** -text
 test/conformance/config/** text eol=lf
 test/conformance/config/**/raw/** -text
 
+# Descriptor sets, which a Bundle pins by digest, are stored byte for byte, those
+# of the golden corpus too, whose rule above makes a file text.
+*.binpb binary
+
 # Upstream conformance suites and the OpenAPI corpus vendored by
 # scripts/update-test-suites.sh are stored byte for byte, as their pinned
 # archive or file digests describe them.

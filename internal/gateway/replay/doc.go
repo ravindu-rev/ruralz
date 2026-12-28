@@ -20,7 +20,8 @@
 //
 // A saved request has no body. On a Route whose Server frames its calls itself
 // (snapshot.Replayable) that Server finds the message in it, which a Connect GET
-// has in its query, and the leg sends that.
+// has in its query, and the leg sends that. On a Route with a Transcoder the leg
+// sends the call that the path and the query of the saved request stand for.
 //
 // The replay runs on a synthetic exchange: CEL request is the saved
 // request as the request Phases of the client's had left it, with the captures

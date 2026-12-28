@@ -106,7 +106,9 @@ func (r *Route) add(p pattern, err error) {
 }
 
 // Binding says how many of the requests that an HTTP rule describes the
-// criteria let through.
+// criteria let through. A rule for GET describes the HEAD requests that it
+// answers as well ([httprule.Table]), so criteria that let through HEAD and not GET
+// let through some.
 //
 // A path.regex is exact for a template that matches one path only. For one with
 // a wildcard it proves None where no path fits both, unless an assertion inside
@@ -124,10 +126,13 @@ func (r *Route) Binding(b *httprule.Binding) Level {
 func (r *Route) binding(b *httprule.Binding, w *walk) Level {
 	level := All
 	if len(r.methods) > 0 {
-		switch {
-		case b.HTTPMethod() == httprule.AnyMethod:
+		switch method := b.HTTPMethod(); {
+		case method == httprule.AnyMethod:
 			level = Some
-		case !routematch.MethodMatch(r.methods, b.HTTPMethod()):
+		case slices.Contains(r.methods, method):
+		case method == http.MethodGet && slices.Contains(r.methods, http.MethodHead):
+			level = Some
+		default:
 			return None
 		}
 	}

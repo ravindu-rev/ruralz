@@ -12,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/reach"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -22,7 +23,7 @@ import (
 // the online stage and at a Node's activation. The content of a field
 // without a hook is read and held against its pin, no more.
 //
-// Upstream.spec.grpc.descriptors becomes the *descriptor.Set that
+// Upstream.spec.grpc.descriptors becomes the *transcode.Shared that
 // [Descriptors] returns. The value of the trustedDocuments of
 // validation.graphql is a *graphql.Trusted, whose documents stage K checks
 // (docs/architecture/07-multi-protocol.md "Depth, complexity and persisted
@@ -63,18 +64,18 @@ func descriptors(ctx context.Context, data []byte) (any, []hub.PinnedFinding, er
 		}
 		return nil, nil, err
 	}
-	return set, nil, nil
+	return transcode.Share(set), nil, nil
 }
 
 // Descriptors returns the descriptor set that c, the grpc.descriptors of an
 // Upstream of b, pins, as the hook of [Pinned] read it: one set for every
-// Upstream that pins the content, which lives as long as b. It returns false
-// when the Upstream pins none, and when the set is not at hand, as that of an
-// image is not before the online stage and that of a set with an error is
-// never.
-func Descriptors(b *hub.Bundle, c *v1alpha1.PinnedContent) (*descriptor.Set, bool) {
+// Upstream that pins the content, which lives as long as b, and with it the one
+// Transcoder of all Routes that transcode by it. It returns false when the
+// Upstream pins none, and when the set is not at hand, as that of an image is not
+// before the online stage and that of a set with an error is never.
+func Descriptors(b *hub.Bundle, c *v1alpha1.PinnedContent) (*transcode.Shared, bool) {
 	v, _ := b.PinnedValue(hub.PinnedDescriptors, c)
-	set, ok := v.(*descriptor.Set)
+	set, ok := v.(*transcode.Shared)
 	return set, ok
 }
 
@@ -83,5 +84,11 @@ func Descriptors(b *hub.Bundle, c *v1alpha1.PinnedContent) (*descriptor.Set, boo
 // which each binary passes to the pipeline beside [Pinned]
 // (pipeline.Options.GRPCMethods).
 func GRPCMethods() precedence.MethodOracle {
-	return reach.Oracle[*hub.Bundle, *v1alpha1.PinnedContent](Descriptors)
+	return reach.Oracle[*hub.Bundle, *v1alpha1.PinnedContent](func(b *hub.Bundle, c *v1alpha1.PinnedContent) (*descriptor.Set, bool) {
+		shared, ok := Descriptors(b, c)
+		if !ok {
+			return nil, false
+		}
+		return shared.Set(), true
+	})
 }

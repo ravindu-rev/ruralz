@@ -194,11 +194,11 @@ func TestCostOfAMessage(t *testing.T) {
 	}
 }
 
-// TestCostOfATolerantCodec writes messages with values of a google.protobuf.Any
-// that turn out to have no JSON form when most of it is written.
-func TestCostOfATolerantCodec(t *testing.T) {
+// TestCostOfOtherForms writes messages with values of a google.protobuf.Any
+// that turn out to have no JSON form when most of it is written, by a codec that
+// is tolerant and by one that explains.
+func TestCostOfOtherForms(t *testing.T) {
 	s := newSchema(t)
-	tolerant := s.codec.Tolerant()
 	m := s.message(t, "t.Known")
 	packed := func(typ string, content []byte) []byte { return cat(data(1, "/"+typ), data(2, content)) }
 	// late is a message with an Any and behind it a time out of range.
@@ -221,17 +221,19 @@ func TestCostOfATolerantCodec(t *testing.T) {
 			return embed(1, data(1, bytes.Repeat([]byte("\xff/"), n)))
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			inputs := map[int][]byte{many: tc.data(many), 2 * many: tc.data(2 * many)}
-			checkCost(t, func(n int) (int, int) {
-				text, err := tolerant.AppendJSON(nil, m, inputs[n], noLimit)
-				if err != nil {
-					t.Fatal(err)
-				}
-				steps, _ := tolerant.StepsToJSON(m, inputs[n])
-				return len(inputs[n]) + len(text), steps
+		inputs := map[int][]byte{many: tc.data(many), 2 * many: tc.data(2 * many)}
+		for name, codec := range map[string]*message.Codec{"tolerant": s.codec.Tolerant(), "explaining": s.codec.Explaining()} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				checkCost(t, func(n int) (int, int) {
+					text, err := codec.AppendJSON(nil, m, inputs[n], noLimit)
+					if err != nil {
+						t.Fatal(err)
+					}
+					steps, _ := codec.StepsToJSON(m, inputs[n])
+					return len(inputs[n]) + len(text), steps
+				})
 			})
-		})
+		}
 	}
 }
 

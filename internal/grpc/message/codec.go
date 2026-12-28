@@ -22,8 +22,8 @@ const maxDepth = jsonval.DefaultMaxDepth
 // that a google.protobuf.Any holds in its descriptor sets. It is safe for
 // concurrent use.
 type Codec struct {
-	sets              []*descriptor.Set
-	tolerant, partial bool
+	sets                          []*descriptor.Set
+	tolerant, partial, explaining bool
 }
 
 // NewCodec returns a Codec that finds the types of a google.protobuf.Any in
@@ -37,7 +37,9 @@ func NewCodec(sets ...*descriptor.Set) *Codec { return &Codec{sets: sets} }
 // has to reach a reader whatever it holds, which an error does. A value whose
 // form by its type is over the limit is an error still.
 func (c *Codec) Tolerant() *Codec {
-	return &Codec{sets: c.sets, tolerant: true, partial: c.partial}
+	d := *c
+	d.tolerant = true
+	return &d
 }
 
 // Partial returns a Codec with the sets of c that reads a JSON text too that
@@ -45,7 +47,22 @@ func (c *Codec) Tolerant() *Codec {
 // some fields of a message, such as those that a test expects of a reply, and
 // not for one that stands for a message to send.
 func (c *Codec) Partial() *Codec {
-	return &Codec{sets: c.sets, tolerant: c.tolerant, partial: true}
+	d := *c
+	d.partial = true
+	return &d
+}
+
+// Explaining returns a Codec with the sets of c that has a JSON form for every
+// message. A value that has none by its type, such as a
+// google.protobuf.Timestamp beyond the year 9999 or a google.protobuf.Any whose
+// value is no message of its type, is a string that says why, and all that is
+// around it is as it is. It is for a text that a person reads, or whoever
+// compares some fields of a message, and never for one that a program takes for
+// the message.
+func (c *Codec) Explaining() *Codec {
+	d := *c
+	d.explaining = true
+	return &d
 }
 
 // typeOf returns the type that the type URL of a google.protobuf.Any names

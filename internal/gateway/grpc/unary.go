@@ -19,7 +19,7 @@ import (
 // client has no answer.
 func (v *served) unary(ctx context.Context) {
 	v.c.Unary(v.forms())
-	if !v.begin(ctx) || !v.gate(ctx) || !v.phase(ctx, phase.OnRequestBody) || !v.phase(ctx, phase.OnRoute) {
+	if !v.begin(ctx) || !v.gate(ctx) || !v.phase(ctx, phase.OnRequestBody) || !v.sends(ctx) || !v.phase(ctx, phase.OnRoute) {
 		return
 	}
 	u, err := v.s.forward.Forward(ctx, v.c.Outbound())
@@ -57,6 +57,9 @@ func (v *served) gate(ctx context.Context) bool {
 // is decompressed with, once it was read.
 func (v *served) message() (m *snapshot.Message, release func()) {
 	m, release = &snapshot.Message{Forms: v.forms()}, func() {}
+	if v.s.rules != nil {
+		m.Transcoded = &reversed{s: v.s, get: v.t.call.Get, form: v.m.reply}
+	}
 	switch c := v.t.call; {
 	case c.Protocol != protocol.ConnectUnary:
 		e := v.incoming()

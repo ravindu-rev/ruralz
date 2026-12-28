@@ -136,7 +136,6 @@ func TestTableFindsTheMostSpecificTemplate(t *testing.T) {
 		{"an unknown path", "GET", "/v9", "no path"},
 		{"another case", "GET", "/V3/y", "no path"},
 		{"another case of the HTTP method", "get", "/v3/y", "no method"},
-		{"HEAD is not GET", "HEAD", "/v3/y", "no method"},
 		{"an unknown HTTP method", "BREW", "/v1/shelves", "no method"},
 		{"a wildcard for a word that is a literal elsewhere", "GET", "/v3/y/x", "M18"},
 		{"a literal for a word that has a wildcard elsewhere", "GET", "/v3/y", "M18.1"},
@@ -153,6 +152,47 @@ func TestTableFindsTheMostSpecificTemplate(t *testing.T) {
 				t.Errorf("Find(%s %s) = %s, want %s", tt.method, tt.path, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestTableAnswersHEADByTheRulesOfGET proves that a HEAD finds the binding of
+// the GET that it asks about, unless the template has one for HEAD.
+func TestTableAnswersHEADByTheRulesOfGET(t *testing.T) {
+	table := newTable(t,
+		`get: "/v1/carts/{a}"`, // M0
+		`custom { kind: "HEAD" path: "/v1/carts/main" } additional_bindings { get: "/v1/carts/main" }`, // M1
+		`custom { kind: "*" path: "/v1/carts/any" } additional_bindings { get: "/v1/carts/any" }`,      // M2
+		`post: "/v1/orders" body: "*" additional_bindings { get: "/v1/{a=**}" }`,                       // M3
+		`post: "/v2/orders" body: "*"`,                                                       // M4
+		`custom { kind: "*" path: "/v2/{a}/x" }`,                                             // M5
+		`get: "/v3/{a}:sum" additional_bindings { custom { kind: "HEAD" path: "/v3/{a}" } }`, // M6
+		`custom { kind: "HEAD" path: "/v4/{a=**}" } additional_bindings { get: "/v4/{a}" }`,  // M7
+	)
+	for _, tt := range []struct{ name, path, want string }{
+		{"the rule of GET", "/v1/carts/7", "M0"},
+		{"a rule of its own", "/v1/carts/main", "M1"},
+		{"the rule of GET before one for every method", "/v1/carts/any", "M2.1"},
+		{"the rule of GET behind a template for POST", "/v1/orders", "M3.1"},
+		{"no rule of GET", "/v2/orders", "no method"},
+		{"a rule for every method", "/v2/7/x", "M5"},
+		{"the rule of GET with a verb", "/v3/7:sum", "M6"},
+		{"a rule of its own without the verb", "/v3/7", "M6.1"},
+		{"the rule of GET on a template before that of a rule of its own", "/v4/7", "M7.1"},
+		{"a rule of its own for the rest", "/v4/7/8", "M7"},
+		{"no path", "/v5", "no path"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := find(table, "HEAD", tt.path); got != tt.want {
+				t.Errorf("Find(HEAD %s) = %s, want %s", tt.path, got, tt.want)
+			}
+		})
+	}
+	if got := find(table, "GET", "/v3/7"); got != "no method" {
+		t.Errorf("a GET finds %s, want none by a rule for HEAD", got)
+	}
+	// A table without a rule for GET has none for HEAD.
+	if got := find(newTable(t, `post: "/v1"`), "HEAD", "/v1"); got != "no method" {
+		t.Errorf("a HEAD finds %s, want none", got)
 	}
 }
 
@@ -281,25 +321,30 @@ func slowFind(entries []entry, method, path string) (*httprule.Binding, httprule
 			matches = append(matches, e)
 		}
 	}
+	if len(matches) == 0 {
+		return nil, httprule.NoPath
+	}
 	slices.SortStableFunc(matches, compareEntries)
-	for i, e := range matches {
-		if e.binding.HTTPMethod() == method {
-			return e.binding, httprule.Found
-		}
+	kinds := []string{method, httprule.AnyMethod}
+	if method == "HEAD" {
+		kinds = []string{"HEAD", "GET", httprule.AnyMethod}
+	}
+	for len(matches) > 0 {
 		// The binding of the method itself goes first on one template.
-		if e.binding.HTTPMethod() == httprule.AnyMethod {
-			for _, same := range matches[i+1:] {
-				if compareEntries(e, same) == 0 && same.binding.HTTPMethod() == method {
-					return same.binding, httprule.Found
+		n := 1
+		for n < len(matches) && compareEntries(matches[0], matches[n]) == 0 {
+			n++
+		}
+		for _, kind := range kinds {
+			for _, e := range matches[:n] {
+				if e.binding.HTTPMethod() == kind {
+					return e.binding, httprule.Found
 				}
 			}
-			return e.binding, httprule.Found
 		}
+		matches = matches[n:]
 	}
-	if len(matches) > 0 {
-		return nil, httprule.NoMethod
-	}
-	return nil, httprule.NoPath
+	return nil, httprule.NoMethod
 }
 
 // TestTableAgreesWithTryingEveryTemplate compares tables of many random
@@ -331,7 +376,7 @@ func TestTableAgreesWithTryingEveryTemplate(t *testing.T) {
 			if random.IntN(4) == 0 {
 				template.WriteString(":" + pick(words))
 			}
-			kind := pick([]string{"GET", "POST", "*"})
+			kind := pick([]string{"GET", "POST", "HEAD", "*"})
 			if key := kind + template.String(); !seen[key] {
 				seen[key] = true
 				rules = append(rules, fmt.Sprintf(`custom { kind: %q path: %q }`, kind, template.String()))
@@ -357,7 +402,7 @@ func TestTableAgreesWithTryingEveryTemplate(t *testing.T) {
 			if random.IntN(3) == 0 {
 				path.WriteString(":" + pick(append(words, "x", "")))
 			}
-			method := pick([]string{"GET", "POST", "PUT"})
+			method := pick([]string{"GET", "POST", "PUT", "HEAD"})
 			got, answer := table.Find(method, path.String())
 			want, wantAnswer := slowFind(entries, method, path.String())
 			if got != want || answer != wantAnswer {

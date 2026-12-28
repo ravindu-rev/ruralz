@@ -23,8 +23,18 @@ type Request struct {
 	Query string
 	// ContentType are the values of the Content-Type field lines.
 	ContentType []string
-	// Body is the whole body, without its content coding.
+	// Body is the whole body.
 	Body []byte
+	// Coded says that the body is in a content coding. Nothing here decodes
+	// one, and a google.api.HttpBody has no field for it, so such a body fits no
+	// rule. WriteRequest sets none.
+	Coded bool
+	// Accept is the media type of the reply that a request of WriteRequest asks for,
+	// "" for a google.api.HttpBody, which takes any. ReadRequest does not look at it.
+	Accept string
+	// Raw says of a request of WriteRequest that its body is the content of a
+	// google.api.HttpBody, and so memory of the message of the call.
+	Raw bool
 }
 
 // ReadRequest appends the message of a call of the method of b to dst, in the
@@ -79,12 +89,15 @@ func (t *Transcoder) readRequest(dst []byte, b *httprule.Binding, s *message.Sha
 	}
 	switch {
 	case s.HTTPBody():
-		return appendContent(dst, msg, req.ContentType, req.Body)
+		return appendContent(dst, msg, req.ContentType, req.Body, req.Coded)
 	case len(req.Body) == 0:
 		return msg.Append(dst)
 	}
 	if err := checkJSON(req.ContentType); err != nil {
 		return dst, err
+	}
+	if req.Coded {
+		return dst, errCoded()
 	}
 	if b.Body() != httprule.BodyNone {
 		return msg.AppendJSON(dst, req.Body)
@@ -108,6 +121,12 @@ func checkJSON(lines []string) error {
 	default:
 		return fault("the request has a body without one Content-Type of a JSON media type")
 	}
+}
+
+// errCoded returns the error of a JSON text in a content coding, which is none
+// before somebody decodes it.
+func errCoded() error {
+	return &message.Error{Kind: message.NotJSON, Msg: "is in a content coding", Offset: -1}
 }
 
 // addQuery adds the parameters of a query to msg.
@@ -135,10 +154,12 @@ func addQuery(msg *message.Builder, query string) error {
 }
 
 // appendContent appends the message to dst whose google.api.HttpBody is the
-// body of an HTTP message with the Content-Type field lines. Neither a body nor
-// a content type is one that is not set.
-func appendContent(dst []byte, msg *message.Builder, lines []string, body []byte) ([]byte, error) {
+// body of an HTTP message with the Content-Type field lines, in a content coding
+// or not. Neither a body nor a content type is one that is not set.
+func appendContent(dst []byte, msg *message.Builder, lines []string, body []byte, coded bool) ([]byte, error) {
 	switch {
+	case coded && len(body) > 0:
+		return dst, fault("the body is in a content coding, which a google.api.HttpBody has no field for")
 	case len(lines) > 1:
 		return dst, fault("the body has more than one Content-Type")
 	case len(lines) == 1:

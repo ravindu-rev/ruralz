@@ -7,6 +7,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
@@ -21,8 +22,12 @@ import (
 // takes at most 1 KiB for each rule and 160 bytes for each path segment and
 // field name of the rules, of which [httprule.CompileAll] limits the number.
 type Transcoder struct {
+	set      *descriptor.Set
 	codec    *message.Codec
 	bindings []*httprule.Binding
+	// whole returns the table of all bindings, which the first Route that reaches
+	// every one of them makes for all such Routes.
+	whole    func() (*httprule.Table, error)
 	methods  map[*descriptor.Method]*rules
 	statuses *statuses
 }
@@ -39,7 +44,10 @@ func New(ctx context.Context, set *descriptor.Set) (*Transcoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Transcoder{codec: message.NewCodec(set), bindings: bindings, methods: map[*descriptor.Method]*rules{}, statuses: statuses}
+	t := &Transcoder{
+		set: set, codec: message.NewCodec(set), bindings: bindings, methods: map[*descriptor.Method]*rules{}, statuses: statuses,
+		whole: sync.OnceValues(func() (*httprule.Table, error) { return httprule.NewTable(bindings) }),
+	}
 	for rest := bindings; len(rest) > 0; {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -60,9 +68,28 @@ func New(ctx context.Context, set *descriptor.Set) (*Transcoder, error) {
 	return t, nil
 }
 
+// With returns a Transcoder with the rules and the types of t that knows the types
+// which a google.protobuf.Any holds from others as well: for a Route to several
+// Upstreams, each with a set of its own, any of which may give the reply. Of a type
+// that several sets declare, the first one counts, that of t before the others. The
+// two share all but a few pointers.
+func (t *Transcoder) With(others ...*descriptor.Set) *Transcoder {
+	sets := []*descriptor.Set{t.set}
+	for _, set := range others {
+		if !slices.Contains(sets, set) {
+			sets = append(sets, set)
+		}
+	}
+	if len(sets) == 1 {
+		return t
+	}
+	with := *t
+	with.codec, with.statuses = message.NewCodec(sets...), t.statuses.of(sets)
+	return &with
+}
+
 // Bindings returns the rules of every method of the set, those of methods that
-// stream included, for the [httprule.Table] of a Route. The caller does not
-// change them.
+// stream included, in the order of the set. The caller does not change them.
 func (t *Transcoder) Bindings() []*httprule.Binding { return t.bindings }
 
 // Codec returns the codec of the messages of the set, for calls whose messages

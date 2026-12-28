@@ -118,9 +118,7 @@ func (c *call) GateMessage(ctx context.Context, m *snapshot.Message) (*filter.Re
 		st.abort = true
 		return nil, false
 	}
-	refused := st.nodeResponse(code)
-	refused.Detail = detailOf(err)
-	return refused, true
+	return st.explained(code, err), true
 }
 
 // cutShort returns the code of what ended the time of a request whose message was

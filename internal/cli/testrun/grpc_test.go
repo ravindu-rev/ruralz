@@ -25,6 +25,7 @@ import (
 	_ "google.golang.org/grpc/encoding/gzip" // the server compresses with it once a case accepts it
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 )
@@ -33,7 +34,8 @@ import (
 // all of its messages.
 type call struct {
 	grpc.ServerStream
-	*method
+	set    *peer
+	output protoreflect.MessageDescriptor
 	// name is the method's own name, in are the messages, in the JSON form of
 	// Protocol Buffers, and header is the metadata of the call.
 	name   string
@@ -43,15 +45,11 @@ type call struct {
 
 // reply sends the message text, in the JSON form of Protocol Buffers.
 func (c *call) reply(text string) error {
-	v, ok := oneJSON([]byte(text))
-	if !ok {
-		return fmt.Errorf("%s is not one JSON value", text)
-	}
-	msg, err := c.fromJSON(c.desc.Output(), v, false)
+	msg, err := c.set.read(c.output, text)
 	if err != nil {
 		return err
 	}
-	return c.SendMsg(msg.Interface())
+	return c.SendMsg(msg)
 }
 
 // serveShop is serveSet with the services of shopSet.
@@ -64,20 +62,17 @@ func serveShop(t *testing.T, cfg *tls.Config, answer func(*call) error) string {
 // its own, over TLS when cfg is set, and returns the server's address.
 func serveSet(t *testing.T, descriptors *descriptorpb.FileDescriptorSet, cfg *tls.Config, answer func(*call) error) string {
 	t.Helper()
-	set, err := parseDescriptors([]byte(marshal(t, descriptors)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	set := peerOf(t, descriptors)
 	opts := []grpc.ServerOption{grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
 		path, _ := grpc.MethodFromServerStream(stream)
-		m, ok := set.method(path)
-		if !ok {
+		m := set.method(path)
+		if m == nil {
 			return status.Error(codes.Unimplemented, "unknown method "+path)
 		}
-		c := &call{ServerStream: stream, method: m, name: string(m.desc.Name())}
+		c := &call{ServerStream: stream, set: set, output: m.Output(), name: string(m.Name())}
 		c.header, _ = metadata.FromIncomingContext(stream.Context())
 		for {
-			msg := dynamicpb.NewMessage(m.desc.Input())
+			msg := dynamicpb.NewMessage(m.Input())
 			err := stream.RecvMsg(msg)
 			if errors.Is(err, io.EOF) {
 				return answer(c)
@@ -85,7 +80,11 @@ func serveSet(t *testing.T, descriptors *descriptorpb.FileDescriptorSet, cfg *tl
 			if err != nil {
 				return err
 			}
-			c.in = append(c.in, secrets(nil).text(m.ownForm(msg)))
+			text, err := set.text(msg)
+			if err != nil {
+				return err
+			}
+			c.in = append(c.in, text)
 		}
 	})}
 	if cfg != nil {
@@ -332,7 +331,7 @@ func TestCallAnswers(t *testing.T) {
 		{"a broken stream", `{messages: [{}]}`, answer{header: isGRPC, body: framed(0, cart), reset: true}, []string{"reading the response failed after 1 message: stream error: stream ID N; INTERNAL_ERROR; received from peer"}},
 
 		{"an undefined flag", `{messages: [{}, {}]}`, answer{header: isGRPC, body: framed(0, cart) + framed(2, cart), trailer: ok}, []string{"messages[1] has the flag 2, which gRPC does not define"}},
-		{"no message of its type", `{messages: [{}, {}]}`, answer{header: isGRPC, body: framed(0, "\x0a\x05a") + framed(0, cart), trailer: ok}, []string{"messages[0] is no shop.cart.v1.Cart: cannot parse invalid wire-format data"}},
+		{"no message of its type", `{messages: [{}, {}]}`, answer{header: isGRPC, body: framed(0, "\x0a\x05a") + framed(0, cart), trailer: ok}, []string{"messages[0] is no shop.cart.v1.Cart: the message ends inside a record at byte 0"}},
 
 		{"gzip", `{messages: [{id: "42"}, {id: "42"}]}`, answer{header: isGRPC + "\ngrpc-encoding: gzip", body: framed(1, gzipped(t, cart)) + framed(0, cart), trailer: ok}, nil},
 		{"compressed without a coding", `{messages: [{}]}`, answer{header: isGRPC, body: framed(1, gzipped(t, cart)), trailer: ok}, []string{"messages[0] is compressed, and the response names no grpc-encoding"}},
@@ -385,12 +384,12 @@ func TestCallAnswers(t *testing.T) {
 // returns, in the JSON form of Protocol Buffers.
 func marshalJSON(t *testing.T, path, text string) string {
 	t.Helper()
-	m := shopMethod(t, path)
-	msg, err := m.fromJSON(m.desc.Output(), decoded(t, text), false)
+	set := peerOf(t, shopSet())
+	msg, err := set.read(set.method(path).Output(), text)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("message %s: %v", text, err)
 	}
-	return marshal(t, msg.Interface())
+	return marshal(t, msg)
 }
 
 // TestCallsAreCompressedOnRequest checks that a case reads the gzip messages
@@ -556,7 +555,7 @@ func TestCallsEndWithTheirAnswer(t *testing.T) {
 		}()
 	})
 	tg := targetAt(t, base, still())
-	p, err := tg.prepare(load(t, t.TempDir(), caseFileOf("{name: c, protocol: grpc, request: {path: /a.B/C}, expect: {grpcStatus: 5}}"))[0].cases[0])
+	p, err := tg.prepare(t.Context(), load(t, t.TempDir(), caseFileOf("{name: c, protocol: grpc, request: {path: /a.B/C}, expect: {grpcStatus: 5}}"))[0].cases[0])
 	if err != nil {
 		t.Fatal(err)
 	}

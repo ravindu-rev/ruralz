@@ -100,7 +100,7 @@ func TestServingOfNothing(t *testing.T) {
 	for _, p := range []v1alpha1.UpstreamProtocol{
 		v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolGraphQL, v1alpha1.UpstreamProtocolKafka,
 	} {
-		if sv, r := b.servingOf(&v1alpha1.Route{}, nil, p); sv != (serving{}) || r != nil {
+		if sv, r := b.servingOf(t.Context(), &v1alpha1.Route{}, nil, p); sv != (serving{}) || r != nil {
 			t.Errorf("servingOf an empty %s Route = %+v, %v, want nothing", p, sv, r)
 		}
 	}
@@ -242,9 +242,11 @@ func TestServingWebSocketRefusals(t *testing.T) {
 }
 
 // TestServingGatesRequest covers what a Route serves with that needs the
-// whole request body: a composition that says so, and any Decoder.
+// whole request body: a composition that says so, any Decoder and any
+// Transcoder.
 func TestServingGatesRequest(t *testing.T) {
 	dec := handlertest.DecoderFunc(func(context.Context, filter.Exchange) (any, *filter.Response) { return nil, nil })
+	by := handlertest.TranscoderFunc(func(context.Context, *snapshot.Outbound) error { return nil })
 	srv := handlertest.ServerFunc(func(context.Context, snapshot.Call) {})
 	for _, tc := range []struct {
 		name string
@@ -255,6 +257,7 @@ func TestServingGatesRequest(t *testing.T) {
 		{"servers", serving{upgrade: srv, calls: srv}, false},
 		{"composition", serving{gate: true}, true},
 		{"decoder", serving{decoder: dec}, true},
+		{"transcoder", serving{transcoder: by}, true},
 	} {
 		if got := tc.sv.gatesRequest(); got != tc.want {
 			t.Errorf("%s: gatesRequest = %t, want %t", tc.name, got, tc.want)

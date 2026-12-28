@@ -115,12 +115,7 @@ type exemption struct {
 // exemptions returns the suite's exempt list: the offline rules on fields
 // and Policy types this release does not serve, none once every offline
 // rule has a fixture.
-func exemptions() []exemption {
-	grpcGraphQL := milestone.Item{Milestone: 3, Track: milestone.GRPCGraphQL}
-	return []exemption{
-		{"RZ-CFG-061", v1alpha1.KindRoute, "usable descriptors behind a transcoding Route", grpcGraphQL},
-	}
-}
+func exemptions() []exemption { return nil }
 
 // sources returns the values of a fixture's source: where the position of
 // its finding maps.

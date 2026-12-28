@@ -72,7 +72,7 @@ func TestCodec(t *testing.T) {
 func TestAnswerOutlivesItsCall(t *testing.T) {
 	ctx, cancel := context.WithDeadline(t.Context(), time.Unix(1, 0))
 	defer cancel()
-	l := NewLibrary(nil)
+	l := NewLibrary(nil, nil)
 	for media, want := range map[string]string{mediaGRPC: pack(0, "message"), mediaUnary: "message"} {
 		c, r := callOf(t, media)
 		terms, err := termsOf(c, r)
@@ -107,7 +107,7 @@ func (panicking) Read([]byte) (int, error) { panic(errors.New("hunter2 in a mess
 // (docs/architecture/03-data-plane.md "Streaming").
 func TestPanicInThePump(t *testing.T) {
 	var logged bytes.Buffer
-	l := NewLibrary(slog.New(slog.NewJSONHandler(&logged, nil)))
+	l := NewLibrary(slog.New(slog.NewJSONHandler(&logged, nil)), nil)
 	chunks, err := stream.Open(stream.Config{Budget: body.NewBudget(body.DefaultMaxBufferedBytes, nil), MaxChunk: 1 << 20})
 	if err != nil {
 		t.Fatal(err)

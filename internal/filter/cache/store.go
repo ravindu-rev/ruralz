@@ -53,16 +53,10 @@ func (f *Filter) startStore(x filter.Exchange, st *state) {
 		status: status, initialAge: age, route: st.route, method: x.Method(),
 		reqHeader: f.savedRequest(x.Header()), header: storedHeader(lh, st.received),
 	}
-	path, rawQuery := x.Path(), x.Received().RawQuery
-	if vars != nil {
-		if vars.Request != nil {
-			path, rawQuery = vars.Request.Path, vars.Request.RawQuery()
-		}
-		if vars.Upstream != nil && !vars.Upstream.Composed {
-			e.upstream = vars.Upstream.Name
-		}
+	if vars != nil && vars.Upstream != nil && !vars.Upstream.Composed {
+		e.upstream = vars.Upstream.Name
 	}
-	e.target = target(x, path, rawQuery)
+	e.target = target(x)
 	if st.credentialed {
 		e.flags |= flagCredentialed
 	}
@@ -214,16 +208,16 @@ func storedHeader(h http.Header, received time.Time) http.Header {
 }
 
 // target returns the saved request's target in absolute form: the scheme,
-// the authority as the client sent it, and the path and rawQuery as the
-// request Phases left them, which is what the leg sent. Where a Policy
-// rewrote the path, the one that the client asked for is the fragment, which
-// no request line carries: a replay reads request.pathParams from it
-// (filter.Replayer).
-func target(x filter.Exchange, path, rawQuery string) string {
+// the authority as the client sent it, and the path and query that its leg asked
+// the Upstream for. Where a Policy rewrote the path, the one that the client asked
+// for is the fragment, which no request line carries: a replay reads
+// request.pathParams from it (filter.Replayer).
+func target(x filter.Exchange) string {
 	authority := x.Received().Authority
 	if authority == "" {
 		authority = x.Host()
 	}
+	path, rawQuery := filter.Target(x)
 	t := x.Scheme() + "://" + authority + path
 	if rawQuery != "" {
 		t += "?" + rawQuery

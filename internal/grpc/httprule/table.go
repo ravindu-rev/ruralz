@@ -5,6 +5,7 @@ package httprule
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -34,7 +35,9 @@ const maxOverlap = 32
 // no segment too. A template with a custom verb goes before those without. A
 // template that does not have the HTTP method of the request gives way to the
 // next one, and a binding of the method itself goes before one of
-// [AnyMethod] on the same template.
+// [AnyMethod] on the same template. A HEAD asks for the header section that a GET
+// would get (https://www.rfc-editor.org/rfc/rfc9110.html#name-head): on a template
+// without a binding of its own it has the one of GET.
 //
 // A Table does not change after NewTable and is safe for concurrent use.
 type Table struct {
@@ -54,6 +57,10 @@ type Table struct {
 
 // pair is a node and a word or an HTTP method.
 type pair struct{ node, of int32 }
+
+// wanted are the numbers of the HTTP methods whose bindings a request takes, the
+// one that goes first ahead, 0 for none.
+type wanted [2]int32
 
 // node is a place in the tree: the segments that lead to it from a root.
 type node struct {
@@ -82,16 +89,20 @@ const (
 // ([routematch.NormalizePath]). [Template.Match] of its template says what the
 // variables hold. Find allocates nothing.
 func (t *Table) Find(method, path string) (*Binding, Answer) {
+	want := wanted{t.methods[method]}
+	if method == http.MethodHead {
+		want[1] = t.methods[http.MethodGet]
+	}
 	verb := NoPath
 	if colon := strings.LastIndexByte(path, ':'); colon > strings.LastIndexByte(path, '/') {
 		if root := t.verbs[path[colon+1:]]; root != 0 {
 			var b *Binding
-			if b, verb = t.find(root, method, path[:colon]); verb == Found {
+			if b, verb = t.find(root, want, path[:colon]); verb == Found {
 				return b, Found
 			}
 		}
 	}
-	b, answer := t.find(1, method, path)
+	b, answer := t.find(1, want, path)
 	if answer == NoPath {
 		answer = verb
 	}
@@ -99,8 +110,7 @@ func (t *Table) Find(method, path string) (*Binding, Answer) {
 }
 
 // find walks down from root.
-func (t *Table) find(root int32, method, path string) (*Binding, Answer) {
-	m := t.methods[method]
+func (t *Table) find(root int32, want wanted, path string) (*Binding, Answer) {
 	// at holds the nodes that the segments so far lead to, in the order of the
 	// templates. rest is the binding of a "**" that goes behind them, and
 	// known says that some template matches the path for other methods.
@@ -124,7 +134,7 @@ func (t *Table) find(root int32, method, path string) (*Binding, Answer) {
 			}
 			if leaf := t.nodes[n].rest; leaf != 0 {
 				known = true
-				if e := t.end(leaf, m); e != 0 {
+				if e := t.end(leaf, want); e != 0 {
 					// It matches whatever follows, before the nodes behind n.
 					rest = e
 					break
@@ -135,9 +145,9 @@ func (t *Table) find(root int32, method, path string) (*Binding, Answer) {
 	}
 	for _, n := range at {
 		known = known || t.nodes[n].accepts || t.nodes[n].rest != 0
-		e := t.end(n, m)
+		e := t.end(n, want)
 		if e == 0 {
-			e = t.end(t.nodes[n].rest, m)
+			e = t.end(t.nodes[n].rest, want)
 		}
 		if e != 0 {
 			return t.bindings[e-1], Found
@@ -153,14 +163,17 @@ func (t *Table) find(root int32, method, path string) (*Binding, Answer) {
 	}
 }
 
-// end returns the binding of the HTTP method m that ends at node n, or 0.
-func (t *Table) end(n, m int32) int32 {
+// end returns the binding that ends at node n for a request that wants one of
+// these HTTP methods, or 0.
+func (t *Table) end(n int32, want wanted) int32 {
 	if !t.nodes[n].accepts {
 		return 0
 	}
-	if m != 0 {
-		if e := t.ends[pair{n, m}]; e != 0 {
-			return e
+	for _, m := range want {
+		if m != 0 {
+			if e := t.ends[pair{n, m}]; e != 0 {
+				return e
+			}
 		}
 	}
 	return t.ends[pair{n, 0}]

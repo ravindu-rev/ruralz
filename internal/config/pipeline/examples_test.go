@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 )
 
 // examplesDir is the repository's examples/ directory, read in place: the
@@ -20,10 +21,13 @@ const examplesDir = "../../../examples"
 // TestExampleBundlesRunEveryStage runs every example Bundle through every
 // stage, without --env and for each Environment of examples/control: no
 // diagnostic, warnings included, a Revision, the same digest for one and
-// many workers, and canonical re-entry of the Revision to the same digest.
+// many workers, and canonical re-entry of the Revision, with the files that
+// it pins, to the same digest.
 func TestExampleBundlesRunEveryStage(t *testing.T) {
 	envs := loader.Source{Path: filepath.Join(examplesDir, "control", "environments.yaml")}
-	for _, name := range []string{"shop-bundle", "shop-rest-bundle", "mcp-gateway-bundle", "mcp-server-bundle", "a2a-bundle", "model-comparison-bundle"} {
+	for _, name := range []string{
+		"shop-bundle", "shop-rest-bundle", "mcp-gateway-bundle", "mcp-server-bundle", "a2a-bundle", "model-comparison-bundle", "transcoding-bundle",
+	} {
 		dir := filepath.Join(examplesDir, name)
 		if _, err := os.Stat(dir); err != nil {
 			t.Fatalf("example %s: %v", name, err)
@@ -48,6 +52,7 @@ func TestExampleBundlesRunEveryStage(t *testing.T) {
 					digests = append(digests, res.Validated.Revision.Digest.String())
 					back, err := p.FromCanonical(t.Context(), CanonicalRequest{
 						Content: res.Validated.Revision.Content, Digest: res.Validated.Revision.Digest, Name: "lkg.json",
+						Pinned: pinned.NewContents(res.Validated.PinnedFiles, ""),
 					})
 					if err != nil {
 						t.Fatalf("FromCanonical: %v", err)

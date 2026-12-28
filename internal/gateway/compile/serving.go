@@ -4,6 +4,7 @@
 package compile
 
 import (
+	"context"
 	"slices"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
+	"github.com/ravindu-rev/ruralz/internal/config/validate"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc"
@@ -19,25 +21,29 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // serving is what a Route serves its requests with beside its Filter
-// Chain: the Forwarder, Decoder, Upgrade and Calls of its snapshot.Route.
+// Chain: the Forwarder, Decoder, Transcoder, Upgrade and Calls of its
+// snapshot.Route.
 type serving struct {
-	forward snapshot.Forwarder
-	decoder snapshot.Decoder
-	upgrade snapshot.Server
-	calls   snapshot.Server
+	forward    snapshot.Forwarder
+	decoder    snapshot.Decoder
+	transcoder snapshot.Transcoder
+	upgrade    snapshot.Server
+	calls      snapshot.Server
 	// gate is set when a composition gates the client request body.
 	gate bool
 }
 
 // gatesRequest reports whether what the Route serves with needs the client
-// request body whole: its composition does, or its Decoder, which reads the
-// request before the first onRequestBody Policy.
-func (s serving) gatesRequest() bool { return s.gate || s.decoder != nil }
+// request body whole: its composition does, its Decoder, which reads the
+// request before the first onRequestBody Policy, or its Transcoder, which makes a
+// message of it behind the last one.
+func (s serving) gatesRequest() bool { return s.gate || s.decoder != nil || s.transcoder != nil }
 
 // protocolOf returns the protocol of a Route's upstreams, which validation
 // holds to one protocol: that of the first entry, graphql for a supergraph,
@@ -85,20 +91,27 @@ func timeoutsOf(rt *v1alpha1.Route, p v1alpha1.UpstreamProtocol) (timeout, strea
 // comes this far, since the serve check refused it with RZ-CFG-040; its
 // Route would serve nothing, and the handler would answer its requests as
 // an internal fault.
-func (b *build) servingOf(rt *v1alpha1.Route, res *hub.Resource, p v1alpha1.UpstreamProtocol) (serving, *refusal) {
+func (b *build) servingOf(ctx context.Context, rt *v1alpha1.Route, res *hub.Resource, p v1alpha1.UpstreamProtocol) (serving, *refusal) {
+	calls := rt.Spec.Match.GRPC != nil
 	switch p {
 	case v1alpha1.UpstreamProtocolHTTP:
 		if r := b.httpUnserved(rt, res); r != nil {
 			return serving{}, r
 		}
+		if calls {
+			return b.reverseServing(ctx, rt, res)
+		}
 		return b.httpServing(rt, res)
 	case v1alpha1.UpstreamProtocolWebSocket:
 		return b.webSocketServing(rt, res)
 	case v1alpha1.UpstreamProtocolGRPC:
-		if r := b.grpcUnserved(rt, res); r != nil {
-			return serving{}, r
+		if len(rt.Spec.Mirrors) > 0 {
+			return serving{}, unserved(res, specPath("mirrors"), mirrorsNoCalls)
 		}
-		return b.grpcServing(rt, res)
+		if calls {
+			return b.grpcServing(rt, res)
+		}
+		return b.transcodedServing(ctx, rt, res)
 	case v1alpha1.UpstreamProtocolAI:
 		return b.modelServing(rt), nil
 	case v1alpha1.UpstreamProtocolGraphQL:
@@ -199,12 +212,16 @@ func (b *build) httpServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *re
 	return serving{forward: f}, nil
 }
 
+// mirrorsNoCalls says why the release refuses the mirrors of a Route that serves
+// calls, or makes them.
+const mirrorsNoCalls = "this release mirrors no gRPC calls"
+
 // httpUnserved returns the refusal of what the release does not serve on a Route
-// to http Upstreams: gRPC calls, which would have to become HTTP requests, and a
-// mirror that is a grpc Upstream, for which a request would have to become a call.
+// to http Upstreams: a mirror of calls, and one that is a grpc Upstream, for which a
+// request would have to become a call.
 func (b *build) httpUnserved(rt *v1alpha1.Route, res *hub.Resource) *refusal {
-	if rt.Spec.Match.GRPC != nil {
-		return unserved(res, specPath("match", "grpc"), "gRPC calls go to grpc Upstreams only in this release")
+	if rt.Spec.Match.GRPC != nil && len(rt.Spec.Mirrors) > 0 {
+		return unserved(res, specPath("mirrors"), mirrorsNoCalls)
 	}
 	for _, m := range rt.Spec.Mirrors {
 		if u, ok := b.b.Upstream(m.Upstream); ok && u.Spec.Protocol == v1alpha1.UpstreamProtocolGRPC {
@@ -213,19 +230,6 @@ func (b *build) httpUnserved(rt *v1alpha1.Route, res *hub.Resource) *refusal {
 		}
 	}
 	return nil
-}
-
-// grpcUnserved returns the refusal of what the release does not serve on a Route
-// to grpc Upstreams: HTTP requests, which would have to become calls, and mirrors.
-func (b *build) grpcUnserved(rt *v1alpha1.Route, res *hub.Resource) *refusal {
-	switch {
-	case rt.Spec.Match.GRPC == nil:
-		return unserved(res, specPath("upstreams"), "grpc Upstreams take the calls of match.grpc only in this release")
-	case len(rt.Spec.Mirrors) > 0:
-		return unserved(res, specPath("mirrors"), "this release mirrors no gRPC calls")
-	default:
-		return nil
-	}
 }
 
 // unserved returns the RZ-CFG-040 of resource res at path.
@@ -239,13 +243,15 @@ func unserved(res *hub.Resource, path diag.Path, message string) *refusal {
 // balancing").
 func (b *build) grpcServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
 	name, ups := rt.Metadata.Name, rt.Spec.Upstreams
-	f, err := forward.New(name, ups, b.set, b.c.d.Rand)
-	if err != nil {
-		return serving{}, &refusal{res: res, path: specPath("upstreams"), err: err}
+	f, r := b.forwarderOf(rt, res)
+	if r != nil {
+		return serving{}, r
 	}
 	sets := make([]*descriptor.Set, len(ups))
 	for i := range ups {
-		sets[i] = b.descriptorsOf(ups[i].Name)
+		if shared := b.descriptorsOf(ups[i].Name); shared != nil {
+			sets[i] = shared.Set()
+		}
 	}
 	m := rt.Spec.Match.GRPC
 	return serving{calls: b.c.grpc.Server(grpc.Config{
@@ -254,15 +260,78 @@ func (b *build) grpcServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *re
 	})}, nil
 }
 
+// transcodedServing returns the serving of a Route with HTTP criteria to grpc
+// Upstreams: the Forwarder of its requests, and the Transcoder that makes calls of
+// them by the google.api.http rules in the descriptors of the Upstreams
+// (docs/architecture/07-multi-protocol.md "HTTP/JSON transcoding and reflection").
+func (b *build) transcodedServing(ctx context.Context, rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
+	f, r := b.forwarderOf(rt, res)
+	if r != nil {
+		return serving{}, r
+	}
+	by, r := b.transcodersOf(ctx, rt, res)
+	if r != nil {
+		return serving{}, r
+	}
+	rules, err := transcode.NewForward(validate.Reach(b.b, b.c.reg, b.gw, rt), by...)
+	if err != nil {
+		return serving{}, &refusal{res: res, path: specPath("upstreams"), err: err}
+	}
+	return serving{forward: f, transcoder: b.c.grpc.Transcoder(rules, b.limits)}, nil
+}
+
+// reverseServing returns the serving of a match.grpc Route to http Upstreams: a
+// Server of its calls, which makes requests of them by the same rules
+// (docs/architecture/07-multi-protocol.md "Reverse transcoding").
+func (b *build) reverseServing(ctx context.Context, rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
+	f, r := b.forwarderOf(rt, res)
+	if r != nil {
+		return serving{}, r
+	}
+	by, r := b.transcodersOf(ctx, rt, res)
+	if r != nil {
+		return serving{}, r
+	}
+	rules, err := transcode.NewReverse(validate.Reach(b.b, b.c.reg, b.gw, rt), by...)
+	if err != nil {
+		return serving{}, &refusal{res: res, path: specPath("upstreams"), err: err}
+	}
+	ups := make([]string, len(rt.Spec.Upstreams))
+	sets := make([]*descriptor.Set, len(ups))
+	for i, to := range rt.Spec.Upstreams {
+		ups[i], sets[i] = to.Name, b.descriptorsOf(to.Name).Set()
+	}
+	m := rt.Spec.Match.GRPC
+	return serving{calls: b.c.grpc.Server(grpc.Config{
+		Forward: f, Service: m.Service, Method: m.Method, Sets: sets, Rules: rules, Upstreams: ups, Limits: b.limits,
+	})}, nil
+}
+
+// transcodersOf returns the Transcoder of each Upstream of a Route that transcodes,
+// or the refusal of one without usable descriptors, which validation has refused.
+func (b *build) transcodersOf(ctx context.Context, rt *v1alpha1.Route, res *hub.Resource) ([]*transcode.Transcoder, *refusal) {
+	by := make([]*transcode.Transcoder, len(rt.Spec.Upstreams))
+	for i, to := range rt.Spec.Upstreams {
+		err := errcode.Errorf(descriptor.CodeUnusable, "Upstream %q has no descriptors to transcode by", to.Name)
+		if shared := b.descriptorsOf(to.Name); shared != nil {
+			by[i], err = shared.Transcoder(ctx)
+		}
+		if err != nil {
+			return nil, &refusal{res: res, path: specPath("upstreams").Append(diag.Keyed("name", to.Name)), err: err}
+		}
+	}
+	return by, nil
+}
+
 // descriptorsOf returns the descriptor set that the Upstream name pins, nil for one
 // without.
-func (b *build) descriptorsOf(name string) *descriptor.Set {
+func (b *build) descriptorsOf(name string) *transcode.Shared {
 	u, ok := b.b.Upstream(name)
 	if !ok || u.Spec.GRPC == nil || u.Spec.GRPC.Descriptors == nil || b.c.d.Descriptors == nil {
 		return nil
 	}
-	set, _ := b.c.d.Descriptors(b.b, u.Spec.GRPC.Descriptors)
-	return set
+	shared, _ := b.c.d.Descriptors(b.b, u.Spec.GRPC.Descriptors)
+	return shared
 }
 
 // wholeMessages reports whether a Policy or a CEL field reads or writes the

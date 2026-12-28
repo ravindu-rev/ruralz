@@ -101,7 +101,11 @@
 // request of its protocol from the gated body and refuses it, or leaves what
 // later Filters read from filter.Exchange.Protocol, and one that asks for a
 // stream is a long-lived operation from there on ("Streams"); onRequestBody
-// and onRoute run; then the Route's Forwarder (plain upstreams or
+// runs; the Route's Transcoder, on a Route with HTTP criteria to grpc Upstreams,
+// makes a call of the request as its Policies left it, or refuses it (404
+// RZ-RT-001 for one that no HTTP rule takes, 400 RZ-RT-028 or RZ-RT-029 for one
+// that does not fit the method, 413 RZ-RT-003 for a message over the limit);
+// onRoute runs; then the Route's Forwarder (plain upstreams or
 // composition; an MCP Server has none, since its ai.mcp Policy answers, and a
 // request that the Policy's when skipped is 403 RZ-AI-002) runs with the
 // executor's leg hooks, the request's sampling decision, the Route deadline,

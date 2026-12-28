@@ -38,7 +38,7 @@ type codec struct{}
 var _ encoding.CodecV2 = codec{}
 
 // Name returns the content subtype of every call.
-func (codec) Name() string { return "proto" }
+func (codec) Name() string { return subtype }
 
 // Marshal returns the bytes of an outgoing.
 func (codec) Marshal(v any) (mem.BufferSlice, error) {

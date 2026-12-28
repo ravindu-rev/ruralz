@@ -44,6 +44,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
 	"github.com/ravindu-rev/ruralz/internal/gateway/replay"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
+	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
@@ -61,6 +62,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
+	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -134,6 +136,8 @@ type bundle struct {
 	files map[string][]byte
 	// hooks are the Filters of the plugin Policies, by the name of the Policy.
 	hooks map[string]filter.Filter
+	// env are more variables of the environment of a Node that starts with the bundle.
+	env map[string]string
 }
 
 // doc returns a resource with the spec given, whose lines are indented by two.
@@ -349,9 +353,15 @@ func newNode(t testing.TB, b bundle) *node {
 	if err != nil {
 		t.Fatal(err)
 	}
+	vars := map[string]string{envCert: string(leaf.ChainPEM), envKey: string(leaf.KeyPEM), envSigning: "a key of the tests"}
+	maps.Copy(vars, b.env)
 	env := func(name string) (string, bool) {
-		v, ok := map[string]string{envCert: string(leaf.ChainPEM), envKey: string(leaf.KeyPEM), envSigning: "a key of the tests"}[name]
+		v, ok := vars[name]
 		return v, ok
+	}
+	guard, err := egress.ParseAllow("127.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	var running sync.WaitGroup
@@ -366,7 +376,10 @@ func newNode(t testing.TB, b bundle) *node {
 	}
 	t.Cleanup(func() { _ = n.rt.Shutdown(context.Background()) })
 	meter := n.rt.Meter()
-	table, err := filters(builtin.Options{Clock: clk, Logger: n.rt.Logger("filter"), Status: n.rt, Counter: meter.Counter, CEL: tc.cel}, n.hooks)
+	table, err := filters(builtin.Options{
+		Clock: clk, Logger: n.rt.Logger("filter"), Status: n.rt, Counter: meter.Counter, Guard: guard, TLS: tlsconf.Client(n.ca.Pool()),
+		GeoIPDatabaseFile: b.env[setting.EnvGeoIPDatabaseFile], CEL: tc.cel,
+	}, n.hooks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,10 +394,6 @@ func newNode(t testing.TB, b bundle) *node {
 		Deps: statestore.Deps{Clock: clk, NodeID: nodeID}, Openers: manager.Openers{Memory: memory.Open},
 	})
 	t.Cleanup(func() { _ = stores.Close(context.Background()) })
-	guard, err := egress.ParseAllow("127.0.0.0/8")
-	if err != nil {
-		t.Fatal(err)
-	}
 	ups := upstream.NewManager(upstream.Options{Clock: clk, Status: n.rt, Tracer: n.tracer, Rand: least{}, Guard: guard})
 	running.Go(func() { _ = ups.Run(ctx) })
 	n.units = admission.NewUnits(admission.DefaultUnits)
@@ -402,7 +411,7 @@ func newNode(t testing.TB, b bundle) *node {
 		t.Fatal(err)
 	}
 	n.comp, err = compile.New(compile.Deps{
-		Pipeline: tc.pipe, CEL: tc.cel, Filters: table, Engines: checks.Engines(), Descriptors: checks.Descriptors, Secrets: secrets, LookupEnv: env,
+		Pipeline: tc.pipe, CEL: tc.cel, Filters: table, Engines: checks.Engines(), Descriptors: checks.Descriptors, Budget: n.budget, Secrets: secrets, LookupEnv: env,
 		StateStores: stores, Upstreams: ups, Composition: composition.New(composition.Deps{Clock: clk, Budget: n.budget, Units: n.units, Decoder: tc.cel}),
 		Meter: meter, Status: n.rt, Clock: clk, Logger: n.rt.Logger("compile"), Replayer: replayer, Workers: 1,
 	})

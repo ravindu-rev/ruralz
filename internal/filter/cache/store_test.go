@@ -82,11 +82,12 @@ func TestStoredWithAuthorization(t *testing.T) {
 }
 
 // TestSavedRequest checks what a store saves of the request: its target in
-// absolute form with the query the request Phases left, and its header
-// without hop-by-hop fields, credential fields (Authorization,
-// Proxy-Authorization, Cookie and every auth.api-key header of the
-// Revision), preconditions or Range; a request with any credential stores
-// a credentialed entry.
+// absolute form with the path and the query the request Phases left, which the
+// Upstream answered, the path that the client asked for behind them, and its
+// header without hop-by-hop fields, credential fields (Authorization,
+// Proxy-Authorization, Cookie and every auth.api-key header of the Revision),
+// preconditions or Range; a request with any credential stores a credentialed
+// entry.
 func TestSavedRequest(t *testing.T) {
 	h := newHarness(t)
 	shopKey := "X-Shop-Key"
@@ -106,6 +107,7 @@ func TestSavedRequest(t *testing.T) {
 		"If-None-Match": {`"c"`}, "Range": {"bytes=0-1"},
 	}
 	x := h.get(req)
+	x.VarsV.Request.Path = "/catalog/v2"
 	x.VarsV.Request.SetRawQuery("page=2&rewritten=1")
 	o := h.do(x, leg{status: http.StatusOK, header: header("max-age=60", t0), body: "x"})
 	if !o.forwarded {
@@ -122,7 +124,7 @@ func TestSavedRequest(t *testing.T) {
 	if want := (http.Header{"Accept": {"application/json"}}); !equalHeader(e.reqHeader, want) {
 		t.Errorf("saved header %v, want %v", e.reqHeader, want)
 	}
-	if e.target != "https://shop.example/v1/catalog?page=2&rewritten=1" || e.flags != flagCredentialed {
+	if e.target != "https://shop.example/catalog/v2?page=2&rewritten=1#%2Fv1%2Fcatalog" || e.flags != flagCredentialed {
 		t.Errorf("target %q, flags %d", e.target, e.flags)
 	}
 }

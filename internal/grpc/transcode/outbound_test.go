@@ -4,6 +4,7 @@
 package transcode_test
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -113,6 +114,41 @@ func TestMessagesToRequests(t *testing.T) {
 				t.Errorf("WriteRequest() = %s beside an error", describe(req))
 			}
 		})
+	}
+}
+
+// TestWhatARequestAsksFor: a request takes JSON, or anything where the reply is a
+// google.api.HttpBody, and says of its own body whether it is memory of the message.
+func TestWhatARequestAsksFor(t *testing.T) {
+	s := newService(t, `
+		service S {
+			rpc JSON(M) returns (M) { option (google.api.http) = { post: "/json" body: "*" }; }
+			rpc Upload(M) returns (M) { option (google.api.http) = { post: "/upload" body: "raw" response_body: "text" }; }
+			rpc Download(M) returns (google.api.HttpBody) { option (google.api.http) = { get: "/download" }; }
+			rpc Part(M) returns (M) { option (google.api.http) = { post: "/part" body: "text" response_body: "raw" }; }
+		}
+		message M { string text = 1; google.api.HttpBody raw = 2; }`)
+	for _, tt := range []struct {
+		method, message, accept string
+		raw                     bool
+	}{
+		{"JSON", `text: "a"`, "application/json", false},
+		{"Upload", `raw { data: "abc" }`, "application/json", true},
+		{"Upload", ``, "application/json", false},
+		{"Download", `text: "a"`, "", false},
+		{"Part", `text: "a"`, "", false},
+	} {
+		msg := s.wire(t, "t.M", tt.message)
+		_, req, err := s.t.WriteRequest(s.set.Method("t.S", tt.method), msg, noLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.Accept != tt.accept || req.Raw != tt.raw {
+			t.Errorf("the request of %s {%s} accepts %q and is raw: %t, want %q and %t", tt.method, tt.message, req.Accept, req.Raw, tt.accept, tt.raw)
+		}
+		if tt.raw && &req.Body[0] != &msg[bytes.Index(msg, req.Body)] {
+			t.Errorf("the body of %s is a copy, and Raw says that it is memory of the message", tt.method)
+		}
 	}
 }
 

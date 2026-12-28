@@ -247,7 +247,7 @@ func sameNumber(a, b json.Number) bool {
 
 // kindOf names the JSON type of v.
 func kindOf(v any) string {
-	switch v.(type) {
+	switch v := v.(type) {
 	case map[string]any:
 		return "an object"
 	case []any:
@@ -256,6 +256,8 @@ func kindOf(v any) string {
 		return "a string"
 	case json.Number:
 		return "a number"
+	case noForm:
+		return strconv.Quote(string(v))
 	case bool:
 		return "a boolean"
 	default:

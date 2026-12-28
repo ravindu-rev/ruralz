@@ -109,7 +109,7 @@ github.com/ravindu-rev/ruralz
 ├── console/                     Ruralz Console TypeScript source
 ├── deploy/                      container/, systemd/, grafana/; helm/ chart, crds/ (generated)
 ├── test/                        conformance/, integration/, property/, t5/, study/, fixtures/
-├── examples/                    example Bundles, validated in CI; tests/, their cases; plugins/, example Plugins
+├── examples/                    example Bundles, validated in CI; tests/, their test cases; plugins/, example Plugins
 ├── docs/                        documentation (see Docs as code)
 ├── scripts/                     install-tools.sh (pinned CI tools), update-test-suites.sh (vendored suites)
 ├── .github/                     workflows/, dependabot.yml, CODEOWNERS, pull request template

@@ -97,13 +97,10 @@ func Add(h http.Header, md map[string][]string) {
 	}
 }
 
-// Clean takes out of h what [Metadata] leaves out, the reserved fields apart,
-// so that a client gets the rest as metadata in the form it has.
+// Clean takes out of h what [Metadata] leaves out and gives the rest the form in
+// which it goes out as metadata.
 func Clean(h http.Header) {
 	for name, values := range h {
-		if Reserved(strings.ToLower(name)) {
-			continue
-		}
 		key, ok := Name(name)
 		switch {
 		case !ok:

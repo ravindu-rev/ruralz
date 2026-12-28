@@ -193,6 +193,45 @@ func TestHost(t *testing.T) {
 	}
 }
 
+// TestAsSent checks that a request says of a call what its server gets, and that the call
+// is the same afterwards.
+func TestAsSent(t *testing.T) {
+	got := make(chan http.Header, 2)
+	s := raw(t, func(w http.ResponseWriter, req *http.Request) {
+		got <- req.Header
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set("Grpc-Status", "0")
+	})
+	r := newRig(t, s.Addr(), nil)
+	var sent []http.Header
+	for _, as := range []bool{false, true} {
+		req := r.request(t.Context(), &Call{MaxMessage: 1 << 10}, http.Header{
+			"X-Text": {"a", "caf\xc3\xa9"}, "Ticket-Bin": {"AP8="}, "Content-Type": {"application/json"}, "Content-Length": {"5"},
+			"Accept-Encoding": {"br"}, "Grpc-Timeout": {"1n"}, "Connect-Protocol-Version": {"1"}, "Bad!Name": {"1"},
+		}, &memory{b: []byte("hello")}, 5)
+		if as {
+			AsSent(req)
+			want := http.Header{"X-Text": {"a"}, "Ticket-Bin": {"AP8"}, "Content-Type": {"application/grpc+proto"}}
+			if !reflect.DeepEqual(req.Header, want) || req.ContentLength != -1 {
+				t.Errorf("the request has the fields %q and the length %d, want %q and none", req.Header, req.ContentLength, want)
+			}
+		}
+		// The server ends the call without a message, which is an error of the call.
+		if resp, err := r.RoundTrip(req); err == nil {
+			_ = resp.Body.Close()
+		}
+		sent = append(sent, <-got)
+		for name, values := range req.Header {
+			if as && !reflect.DeepEqual(sent[1][name], values) {
+				t.Errorf("the server got %s: %q, want %q", name, sent[1][name], values)
+			}
+		}
+	}
+	if !reflect.DeepEqual(sent[0], sent[1]) {
+		t.Errorf("the server got %q, want %q as before", sent[1], sent[0])
+	}
+}
+
 // TestGRPCTimeout checks that the server learns how much time the call has left,
 // on the pool's clock.
 func TestGRPCTimeout(t *testing.T) {

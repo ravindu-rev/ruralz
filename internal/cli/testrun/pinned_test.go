@@ -102,7 +102,10 @@ func TestPinnedSets(t *testing.T) {
 		{"a file of another digest", dir, pinOf("pb/cart.binpb", "another"), "pb/cart.binpb does not hash to its digest"},
 		{"a file that is absent", dir, pinOf("pb/none.binpb", set), "pb/none.binpb cannot be read: "},
 		{"a directory", dir, pinOf("pb", set), "pb cannot be read: "},
-		{"a file that holds no set", dir, pinOf("note.txt", "no set"), "note.txt is no binary FileDescriptorSet: "},
+		{
+			"a file that holds no set", dir, pinOf("note.txt", "no set"),
+			"note.txt: the content is no binary FileDescriptorSet: protoc --include_imports --descriptor_set_out=<file> writes one",
+		},
 		{"an image", dir, image(cached(t, data, manifest(layer))), ""},
 		{"an image that ruralzd did not keep", dir, image(absent), "registry.shop.example/cart:1.2@" + absent + " is not in the artifact cache of ruralzd: cannot be read: "},
 		{"an image without its layer", dir, image(cached(t, data, manifest(absent))), "@ is not in the artifact cache of ruralzd: cannot be read: "},
@@ -113,7 +116,7 @@ func TestPinnedSets(t *testing.T) {
 		{"an image whose layer has no digest", dir, image(cached(t, data, manifest("sha256:12"))), `@ names the digest "sha256:12", which is none`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := pinnedContent{bundle: tc.bundle, data: data}.sets([]descriptorPin{{upstream: "cart", content: tc.content}})
+			got := pinnedContent{bundle: tc.bundle, data: data}.sets(t.Context(), []descriptorPin{{upstream: "cart", content: tc.content}})
 			if len(got) != 1 || got[0].upstream != "cart" {
 				t.Fatalf("sets returned %d sets, want that of Upstream cart", len(got))
 			}
@@ -149,7 +152,7 @@ func TestPinnedSetBehindALink(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "cart.binpb")); err != nil {
 		t.Skipf("no symbolic link: %v", err)
 	}
-	got := pinnedContent{bundle: dir}.sets([]descriptorPin{{upstream: "cart", content: pinOf("cart.binpb", set)}})
+	got := pinnedContent{bundle: dir}.sets(t.Context(), []descriptorPin{{upstream: "cart", content: pinOf("cart.binpb", set)}})
 	if got[0].err != nil {
 		t.Errorf("the set failed: %v", got[0].err)
 	}
@@ -197,7 +200,7 @@ func TestCallsTakeThePinnedSets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tg := targetAt(t, "http://"+addr, still())
-			tg.pinned = pinnedContent{bundle: bundle}.sets(tc.pins)
+			tg.pinned = pinnedContent{bundle: bundle}.sets(t.Context(), tc.pins)
 			check(t, failures(t, tg, dir, tc.content), tc.want...)
 		})
 	}

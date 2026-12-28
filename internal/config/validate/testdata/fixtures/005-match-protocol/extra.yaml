@@ -24,6 +24,15 @@ spec:
 ---
 apiVersion: ruralz/v1alpha1
 kind: Upstream
+metadata: {name: stock}
+spec:
+  protocol: http
+  endpoints: [{address: "stock.shop.svc:8080"}]
+  grpc:
+    descriptors: {image: "registry.shop.example/protos/stock:3@sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
 metadata: {name: updates}
 spec:
   protocol: websocket
@@ -87,8 +96,8 @@ apiVersion: ruralz/v1alpha1
 kind: Route
 metadata: {name: grpc-to-http}
 spec:
-  match: {grpc: {service: shop.orders.v1.OrderService, method: GetOrder}}
-  upstreams: [{name: orders}]
+  match: {grpc: {service: shop.stock.v1.StockService, method: GetStock}}
+  upstreams: [{name: stock}]
 ---
 apiVersion: ruralz/v1alpha1
 kind: Route

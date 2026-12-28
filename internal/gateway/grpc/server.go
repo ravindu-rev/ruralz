@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/protocol"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -31,17 +32,23 @@ type Config struct {
 	// Validation has the descriptors prove every method unary then that the Route
 	// matches and they declare, so a call to any other method finds none.
 	Whole bool
+	// Rules say which request each call is to an http Upstream, and Upstreams names
+	// those of the Route in their order. Both are nil for grpc Upstreams.
+	Rules     *transcode.Reverse
+	Upstreams []string
 	// Limits are those of the Revision.
 	Limits snapshot.Limits
 }
 
 // Server serves the calls of one Route.
 type Server struct {
-	lib     *Library
-	forward snapshot.Forwarder
-	methods map[string]*method
-	whole   bool
-	limits  snapshot.Limits
+	lib       *Library
+	forward   snapshot.Forwarder
+	methods   map[string]*method
+	whole     bool
+	rules     *transcode.Reverse
+	upstreams []string
+	limits    snapshot.Limits
 }
 
 var (
@@ -51,7 +58,10 @@ var (
 
 // Server returns the Server of a Route.
 func (l *Library) Server(c Config) *Server {
-	return &Server{lib: l, forward: c.Forward, methods: methodsOf(c.Service, c.Method, c.Sets), whole: c.Whole, limits: c.Limits}
+	return &Server{
+		lib: l, forward: c.Forward, methods: methodsOf(c.Service, c.Method, c.Sets), whole: c.Whole,
+		rules: c.Rules, upstreams: c.Upstreams, limits: c.Limits,
+	}
 }
 
 // Serve implements snapshot.Server.
@@ -72,7 +82,7 @@ func (s *Server) Serve(ctx context.Context, c snapshot.Call) {
 	if v.unfit == nil {
 		v.unfit = v.unserved()
 	}
-	if p.Protocol == protocol.ConnectUnary || v.m != nil && v.m.unary {
+	if p.Protocol == protocol.ConnectUnary || s.rules != nil || v.m != nil && v.m.unary {
 		v.unary(ctx)
 		return
 	}
@@ -149,8 +159,10 @@ func (v *served) unserved() error {
 		return unserved("a JSON call needs descriptors of its method")
 	case c.Get && (v.m == nil || !v.m.safe):
 		return unserved("the method is not known to be free of side effects, so it takes no GET")
-	case v.s.whole && v.m == nil:
+	case v.m == nil && (v.s.whole || v.s.rules != nil):
 		return unserved("the descriptors do not have the method")
+	case v.s.rules != nil && !v.m.unary:
+		return unserved(transcode.ErrStreams.Error())
 	default:
 		return nil
 	}

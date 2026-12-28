@@ -207,12 +207,16 @@ func TestFormFaults(t *testing.T) {
 	}
 }
 
-// TestFormFaultWithoutKind: an error that is none of a conversion goes on as it is.
-func TestFormFaultWithoutKind(t *testing.T) {
+// TestExplainedOther: an error that is none of a conversion goes on as it is.
+func TestExplainedOther(t *testing.T) {
 	other := errors.New("other")
-	f := &form{coded: transcode.RequestError}
-	if err := f.fault(other); !errors.Is(err, other) || says(err) != ": " {
-		t.Errorf("fault() = %v with %q", err, says(err))
+	for _, coded := range []func(error) error{transcode.RequestError, transcode.ReplyError} {
+		if err := explained(other, coded); err != other { //nolint:errorlint // the very error.
+			t.Errorf("explained() = %v", err)
+		}
+	}
+	if err := explained(nil, transcode.RequestError); err != nil {
+		t.Errorf("explained(nil) = %v", err)
 	}
 }
 

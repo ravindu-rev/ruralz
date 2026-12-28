@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"path"
@@ -276,6 +277,7 @@ type origin struct {
 	release map[string]chan struct{}
 	feeds   map[string]chan piece
 	expects map[string]*expectation
+	given   map[string]given
 	// held counts the requests of a case the origin has under way, and peak
 	// the most it had at once.
 	held map[string]int
@@ -296,7 +298,7 @@ func startOrigin(t testing.TB, top *topology.Topology) *origin {
 	o := &origin{
 		t: t, seen: map[string][]seen{}, changed: make(chan struct{}),
 		release: map[string]chan struct{}{}, feeds: map[string]chan piece{}, expects: map[string]*expectation{},
-		held: map[string]int{}, peak: map[string]int{},
+		given: map[string]given{}, held: map[string]int{}, peak: map[string]int{},
 	}
 	for _, u := range upstreams() {
 		var tlsConfig *tls.Config
@@ -598,6 +600,63 @@ func (o *origin) session(w http.ResponseWriter, r *http.Request, id string) bool
 	return true
 }
 
+// given is an answer that a test gives the requests of a case, whatever path they
+// have.
+type given struct {
+	status  int
+	header  http.Header
+	body    string
+	trailer http.Header
+	// held says that the origin answers once the case is released, cut that it breaks
+	// the response off behind the body, and flaky that the first request of the case
+	// gets a 503.
+	held, cut, flaky bool
+}
+
+// answers has the origin answer every request of case id with a.
+func (o *origin) answers(id string, a given) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.given[id] = a
+}
+
+// give writes the answer that a test gave case id for the request number attempt of it,
+// and reports whether there is one.
+func (o *origin) give(w http.ResponseWriter, r *http.Request, id string, attempt int) bool {
+	o.mu.Lock()
+	a, ok := o.given[id]
+	o.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if a.flaky && attempt == 1 {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	}
+	if a.held {
+		select {
+		case <-o.holdChan(id):
+		case <-r.Context().Done():
+			return true
+		}
+	}
+	maps.Copy(w.Header(), a.header)
+	w.WriteHeader(a.status)
+	_, _ = io.WriteString(w, a.body)
+	if a.cut || len(a.trailer) > 0 {
+		// A short response over HTTP/1.1 has its length, and no trailer section, unless
+		// it goes out before its end.
+		_ = http.NewResponseController(w).Flush()
+	}
+	if a.cut {
+		panic(http.ErrAbortHandler)
+	}
+	for name, values := range a.trailer {
+		w.Header()[http.TrailerPrefix+name] = values
+	}
+	return true
+}
+
 // maxHeld returns the most requests of case id under way at once.
 func (o *origin) maxHeld(id string) int {
 	o.mu.Lock()
@@ -785,6 +844,9 @@ func (o *origin) handler(u upstream) http.Handler {
 		}
 		s.Body, s.Trailer = body, r.Trailer.Clone()
 		attempt := o.record(id, s)
+		if o.give(w, r, id, attempt) {
+			return
+		}
 		switch behavior {
 		case bEvents:
 			o.pieces(w, r, id, eventStreamType)

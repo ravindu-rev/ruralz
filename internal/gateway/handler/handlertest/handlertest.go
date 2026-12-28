@@ -74,9 +74,10 @@ type Route struct {
 	Body snapshot.BodyNeeds
 	// Protocol is the Upstream protocol; "" means http.
 	Protocol v1alpha1.UpstreamProtocol
-	// Decoder, Upgrade and Calls serve the Route's protocol beside Forward;
-	// nil for none.
+	// Decoder, Transcoder, Upgrade and Calls serve the Route's protocol beside
+	// Forward; nil for none.
 	Decoder        snapshot.Decoder
+	Transcoder     snapshot.Transcoder
 	Upgrade, Calls snapshot.Server
 	// Internal describes the internal requests its Policies make; nil for a
 	// Route that makes none.
@@ -192,8 +193,8 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 		rt := &snapshot.Route{
 			Index: int32(i), Name: r.Name, View: &expr.Route{Name: r.Name}, Listeners: r.Listeners,
 			Protocol: r.Protocol, Timeout: r.Timeout, StreamTimeout: r.StreamTimeout,
-			Forward: r.Forward, Decoder: r.Decoder, Upgrade: r.Upgrade, Calls: r.Calls, Redirect: r.Redirect, Mirrors: r.Mirrors,
-			Internal: r.Internal, Body: r.Body, Metrics: r.Metrics, Captures: captures,
+			Forward: r.Forward, Decoder: r.Decoder, Transcoder: r.Transcoder, Upgrade: r.Upgrade, Calls: r.Calls, Redirect: r.Redirect,
+			Mirrors: r.Mirrors, Internal: r.Internal, Body: r.Body, Metrics: r.Metrics, Captures: captures,
 		}
 		if rt.Protocol == "" {
 			rt.Protocol = v1alpha1.UpstreamProtocolHTTP
@@ -321,6 +322,12 @@ type DecoderFunc func(ctx context.Context, x filter.Exchange) (any, *filter.Resp
 func (f DecoderFunc) Decode(ctx context.Context, x filter.Exchange) (any, *filter.Response) {
 	return f(ctx, x)
 }
+
+// TranscoderFunc adapts a function to snapshot.Transcoder.
+type TranscoderFunc func(ctx context.Context, o *snapshot.Outbound) error
+
+// Transcode calls f.
+func (f TranscoderFunc) Transcode(ctx context.Context, o *snapshot.Outbound) error { return f(ctx, o) }
 
 // Respond returns a Forwarder that answers every request with status,
 // header and body from the named Upstream, running no leg Phase.

@@ -18,6 +18,8 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/protocol"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -36,10 +38,17 @@ type Library struct {
 	// inflaters holds the gzip readers that no request uses.
 	inflaters sync.Pool
 	log       *slog.Logger
+	// budget is charged with the answers that are made of those of an Upstream.
+	budget *body.Budget
+	// statusBudget and statusUndecided are the statuses of codeBudget and
+	// codeUndecided.
+	statusBudget, statusUndecided int
 }
 
-// NewLibrary returns a Library whose Servers log to log, nil for nowhere.
-func NewLibrary(log *slog.Logger) *Library {
+// NewLibrary returns a Library whose Servers log to log, nil for nowhere, and charge
+// budget with the answers that they make of those of an Upstream. A nil budget has
+// no room for any.
+func NewLibrary(log *slog.Logger, budget *body.Budget) *Library {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -60,7 +69,8 @@ func NewLibrary(log *slog.Logger) *Library {
 		}, options...),
 		errors:    protocol.NewErrors(),
 		inflaters: sync.Pool{New: func() any { return new(gzip.Reader) }},
-		log:       log,
+		log:       log, budget: budget,
+		statusBudget: errcode.Status(codeBudget), statusUndecided: errcode.Status(codeUndecided),
 	}
 }
 

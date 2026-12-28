@@ -218,6 +218,11 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 		c.timer = c.p.clk.AfterFunc(rt.Timeout, func() { cancel(context.DeadlineExceeded) })
 	}
 
+	if rt.Transcoder != nil {
+		if err := rt.Transcoder.Transcode(ctx, o); err != nil {
+			return nil, fmt.Errorf("replay: %w", err)
+		}
+	}
 	var u *snapshot.UpstreamResponse
 	if composed || whole {
 		if d := rt.Decoder; d != nil {

@@ -7,13 +7,13 @@ package protocol
 
 import (
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
@@ -21,43 +21,54 @@ import (
 
 // Services of the gRPC columns of the Phase mapping. The Route of the first goes
 // through a Policy of every Phase and lets only mPut pass, which its descriptors prove
-// unary, and that of the second through those that a stream may have.
+// unary, and that of the second through those that a stream may have. The two others
+// have the Policies of the first: a Route that makes calls of the requests of an HTTP
+// API, and one that makes such requests of the calls.
 const (
-	sWhole  = "Whole"
-	sStream = "Stream"
+	sWhole    = "Whole"
+	sStream   = "Stream"
+	sRequests = "Requests"
+	sAPI      = "API"
 )
 
 // callPhasesBundle returns base, the Bundle of the Phase mapping, with the Routes of
-// sWhole and sStream behind the Policies of base, and an Upstream of each at address,
-// whose first attempt fails and whose second one does not.
-func callPhasesBundle(base, set []byte, address string) []byte {
-	for _, r := range []struct{ service, method, policies, upstream string }{
-		{sWhole, ", method: " + mPut, "[{name: ph-auth}, {name: ph-quota}, {name: ph-route-headers}, {name: ph-body}, {name: ph-route}]", "[{name: ph-up-headers}, {name: ph-up-body}]"},
-		{sStream, "", "[{name: ph-auth}, {name: ph-quota}, {name: ph-route-headers}, {name: ph-route}]", "[{name: ph-up-headers}]"},
+// sWhole, sStream, sRequests and sAPI behind the Policies of base, and an Upstream of
+// each, at the address shop or api, whose first attempt fails and whose second one does
+// not. pins are the descriptors of the services.
+func callPhasesBundle(base []byte, pins pinned, shop, api string) []byte {
+	const (
+		whole    = "[{name: ph-auth}, {name: ph-quota}, {name: ph-route-headers}, {name: ph-body}, {name: ph-route}]"
+		upstream = "[{name: ph-up-headers}, {name: ph-up-body}]"
+		service  = "{grpc: {service: " + shopPackage + "."
+	)
+	for _, r := range []struct{ service, match, protocol, address, file, policies, upstream string }{
+		{sWhole, service + sWhole + ", method: " + mPut + "}}", "grpc", shop, shopFile, whole, upstream},
+		{sStream, service + sStream + "}}", "grpc", shop, shopFile, "[{name: ph-auth}, {name: ph-quota}, {name: ph-route-headers}, {name: ph-route}]", "[{name: ph-up-headers}]"},
+		{sRequests, "{path: {prefix: " + apiPath(sRequests) + "/}}", "grpc", shop, nextFile, whole, upstream},
+		{sAPI, service + sAPI + "}}", "http", api, nextFile, whole, upstream},
 	} {
 		base = fmt.Appendf(base, `---
 apiVersion: ruralz/v1alpha1
 kind: Upstream
 metadata: {name: %[1]s}
 spec:
-  protocol: grpc
-  connectTimeout: %[2]s
-  endpoints: [{address: %[3]q}]
-  grpc: {descriptors: {file: %[4]s, digest: %[5]q}}
-  retries:
+  protocol: %[2]s
+  connectTimeout: %[3]s
+  endpoints: [{address: %[4]q}]
+%[5]s  retries:
     attempts: 1
-    retryOn: 'response != null && "grpc-status" in response.headers && response.headers["grpc-status"] == "14"'
+    retryOn: 'response != null && response.status == 503'
   policies: %[6]s
 ---
 apiVersion: ruralz/v1alpha1
 kind: Route
 metadata: {name: %[1]s}
 spec:
-  match: {grpc: {service: %[7]s.%[8]s%[9]s}}
-  timeout: %[10]s
-  policies: %[11]s
+  match: %[7]s
+  timeout: %[8]s
+  policies: %[9]s
   upstreams: [{name: %[1]s}]
-`, strings.ToLower(r.service), originConnectTimeout, address, shopFile, revision.Sum(set).String(), r.upstream, shopPackage, r.service, r.method, callTimeout, r.policies)
+`, strings.ToLower(r.service), r.protocol, originConnectTimeout, r.address, describedBy(r.file, pins[r.file]), r.upstream, r.match, callTimeout, r.policies)
 	}
 	return base
 }
@@ -66,17 +77,17 @@ spec:
 // docs/architecture/07-multi-protocol.md "Filter Chain applicability per protocol",
 // each read from the ruralz.filter spans of one sampled call whose first attempt is
 // retried. A unary call runs the Phases that an HTTP exchange does, those of the bodies
-// among them, and never onChunk, which the Plugin subscribes. A stream runs those of the
-// header sections, the request ones before its client sent a message, and onChunk for
-// each message of either side, under one span. The Node writes one access record of
-// either, that of a stream with the number of its messages.
+// among them, and never onChunk, which the Plugin subscribes, and so do a request that
+// becomes a call and a call that becomes a request. A stream runs those of the header
+// sections, the request ones before its client sent a message, and onChunk for each
+// message of either side, under one span. The Node writes one access record of each,
+// that of a stream with the number of its messages.
 func TestCallPhases(t *testing.T) {
 	t.Parallel()
 	node.NeedServed(t, grpcRoutes())
-	set := shopSet(t, sWhole, sStream)
-	pins := pinned{shopFile: set}
+	pins := pinned{shopFile: shopSet(t, sWhole, sStream), nextFile: restSet(t, "items", sRequests, sAPI)}
 	top := newTopology(t, pins)
-	s := startShop(t, top, set)
+	s, o := startShop(t, top, pins[shopFile]), startOrigin(t, top)
 	sink, err := top.StartOTLPSink(otlpsink.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -84,13 +95,51 @@ func TestCallPhases(t *testing.T) {
 	apiKey := top.Canary()
 	image, trust := pushPlugin(t, top, phasesGuest())
 	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{
-		Bundle: callPhasesBundle(phasesBundle(startOrigin(t, top), sink, apiKey, image), set, s.addr(shopPlain)), Pinned: pins, Env: trust,
+		Bundle: callPhasesBundle(phasesBundle(o, sink, apiKey, image), pins, s.addr(shopPlain), o.addr(upH1)), Pinned: pins, Env: trust,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &callNode{gateway: &gateway{top: top, node: nodes[0], tls: top.ClientTLS()}, shop: s, apiKey: apiKey}
+	g := &callNode{gateway: &gateway{top: top, node: nodes[0], origin: o, tls: top.ClientTLS()}, shop: s, apiKey: apiKey}
+	whole := []phaseCall{
+		{"ph-auth", "onRequestHeaders", 0},
+		{"ph-quota", "onRequestHeaders", 0},
+		{"ph-route-headers", "onRequestHeaders", 0},
+		{"ph-body", "onRequestBody", 0},
+		{"ph-route", "onRoute", 0},
+		{"ph-up-headers", "onUpstreamRequest", 1},
+		{"ph-up-headers", "onUpstreamResponseHeaders", 1},
+		{"ph-up-headers", "onUpstreamRequest", 2},
+		{"ph-up-headers", "onUpstreamResponseHeaders", 2},
+		{"ph-up-body", "onUpstreamResponseBody", 2},
+		{"ph-route-headers", "onResponse", 0},
+	}
+	t.Run("a request that becomes a call", func(t *testing.T) {
+		t.Logf("rule: %s, columns HTTP and gRPC unary", phasesDoc)
+		ctx, trace := guard(t, spanWait), newTraceID(t)
+		req := request{Method: http.MethodPut, Target: apiPath(sRequests) + "/items/pen", Header: append(g.traced(trace), jsonBody()), Body: []byte("{}")}
+		var r *response
+		if err := advancing(ctx, top, func() error { r = g.do(t, h2c, req); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		wantJSON(t, r, http.StatusOK, `{"name":"pen","tags":["Put"]}`)
+		g.wantPhases(t, sink, trace, 0, whole)
+	})
 	for _, by := range speakers() {
+		t.Run("a call that becomes a request in "+by.String(), func(t *testing.T) {
+			t.Logf("rule: %s, columns HTTP and gRPC unary", phasesDoc)
+			ctx, trace := guard(t, spanWait), newTraceID(t)
+			a := jsonAnswer(http.StatusOK, `{"count":3}`)
+			a.flaky = true
+			o.answers(trace, a)
+			c := rpc{by: by, service: sAPI, method: mPut, header: g.traced(trace), msgs: []string{item("pen", 2)}}
+			var got *outcome
+			if err := advancing(ctx, top, func() error { got = g.invoke(t, h2c, c); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			c.wantReplies(t, got, []string{counted(3)})
+			g.wantPhases(t, sink, trace, 0, whole)
+		})
 		t.Run("gRPC unary in "+by.String(), func(t *testing.T) {
 			t.Logf("rule: %s, column gRPC unary", phasesDoc)
 			ctx, trace := guard(t, spanWait), newTraceID(t)
@@ -100,19 +149,7 @@ func TestCallPhases(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.wantReplies(t, o, replies(mPut, c.msgs))
-			g.wantPhases(t, sink, trace, 0, []phaseCall{
-				{"ph-auth", "onRequestHeaders", 0},
-				{"ph-quota", "onRequestHeaders", 0},
-				{"ph-route-headers", "onRequestHeaders", 0},
-				{"ph-body", "onRequestBody", 0},
-				{"ph-route", "onRoute", 0},
-				{"ph-up-headers", "onUpstreamRequest", 1},
-				{"ph-up-headers", "onUpstreamResponseHeaders", 1},
-				{"ph-up-headers", "onUpstreamRequest", 2},
-				{"ph-up-headers", "onUpstreamResponseHeaders", 2},
-				{"ph-up-body", "onUpstreamResponseBody", 2},
-				{"ph-route-headers", "onResponse", 0},
-			})
+			g.wantPhases(t, sink, trace, 0, whole)
 		})
 		t.Run("gRPC stream in "+by.String(), func(t *testing.T) {
 			t.Logf("rule: %s, column gRPC stream", phasesDoc)

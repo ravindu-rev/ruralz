@@ -146,6 +146,15 @@ func (r *reader) mismatch(t jsonval.Token, msg string) error {
 	return r.fail(Mismatch, t.Offset, msg)
 }
 
+// undeclared returns the error of a member, whose name is t, that the message
+// type m does not declare.
+func (r *reader) undeclared(m *descriptor.Message, t jsonval.Token) error {
+	return &Error{
+		Kind: Mismatch, Field: render(r.places), Msg: "has a member that is no field of message " + descriptor.Quote(m.Name()),
+		Unknown: true, Offset: t.Offset, Param: r.param,
+	}
+}
+
 // message reads the value that begins with t as a message of type m, and
 // appends the content of the message. node is the message in the tree, or
 // none.
@@ -207,7 +216,7 @@ func (r *reader) members(m *descriptor.Message, node int32, typed bool) error {
 		case r.unknown == Ignore:
 			r.skip(v)
 		default:
-			return r.mismatch(t, "has a member that is no field of message "+descriptor.Quote(m.Name()))
+			return r.undeclared(m, t)
 		}
 	}
 }

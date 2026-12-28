@@ -43,6 +43,17 @@ const (
 	mChat = "Chat"
 )
 
+// itemProto declares the message of those methods.
+const itemProto = `
+	message Item {
+		string name = 1;
+		int64 count = 2;
+		bytes blob = 3;
+		repeated string tags = 4;
+		repeated Item parts = 5;
+	}
+`
+
 // shopSet returns the descriptors of the services named: each has every method of
 // the shop, and stands for a Route of its own.
 func shopSet(t testing.TB, services ...string) []byte {
@@ -51,14 +62,7 @@ func shopSet(t testing.TB, services ...string) []byte {
 	b.WriteString(`
 		syntax = "proto3";
 		package ` + shopPackage + `;
-		message Item {
-			string name = 1;
-			int64 count = 2;
-			bytes blob = 3;
-			repeated string tags = 4;
-			repeated Item parts = 5;
-		}
-	`)
+	` + itemProto)
 	for _, name := range services {
 		b.WriteString(`
 			service ` + name + ` {
@@ -125,8 +129,10 @@ const doHeader = "x-conformance-do"
 
 // Behaviors of the shop. Without one it answers with replies.
 const (
-	// doFail ends the call with failure once the client sent its messages.
+	// doFail ends the call with failure once the client sent its messages, and
+	// doEnd with a number behind it as doFail does, with the code of that number.
 	doFail = "fail"
+	doEnd  = "end-"
 	// doFailLate ends it with failure behind the replies.
 	doFailLate = "fail-late"
 	// doBusy ends the first call of a case with UNAVAILABLE at once, before it
@@ -142,10 +148,10 @@ const (
 	doStep  = "step"
 )
 
-// failure is the status that doFail and doFailLate end a call with: a message
+// failure is the status that doFail, doFailLate and doEnd end a call with: a message
 // outside ASCII, with a percent sign, and one detail.
-func failure() error {
-	return mockgrpc.Status(uint32(codes.FailedPrecondition), failureText, wrapperspb.String(failureDetail))
+func failure(code codes.Code) error {
+	return mockgrpc.Status(uint32(code), failureText, wrapperspb.String(failureDetail))
 }
 
 const (
@@ -401,9 +407,16 @@ func (s *shop) answer(v *visit, do string) error {
 			return err
 		}
 	}
+	code, ends := strings.CutPrefix(do, doEnd)
 	switch {
 	case do == doFail:
-		return failure()
+		return failure(codes.FailedPrecondition)
+	case ends:
+		n, err := strconv.ParseUint(code, 10, 32)
+		if err != nil {
+			return err
+		}
+		return failure(codes.Code(n))
 	case do == doLarge:
 		return v.Send([]byte(item(strings.Repeat("l", largeMessage), 1)))
 	case method != mChat:
@@ -417,7 +430,7 @@ func (s *shop) answer(v *visit, do string) error {
 		}
 	}
 	if do == doFailLate {
-		return failure()
+		return failure(codes.FailedPrecondition)
 	}
 	return nil
 }

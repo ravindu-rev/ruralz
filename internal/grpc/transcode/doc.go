@@ -15,8 +15,11 @@
 //     [Transcoder.ReadResponse] the message or the status of the reply from the
 //     response.
 //
-// Which method a request calls is decided by an [httprule.Table] of the
-// [Transcoder.Bindings] that the Route can reach.
+// Which of them a Route makes use of follows from what its criteria let through
+// (package reach): a [Forward] finds the method that a request calls, and a [Reverse]
+// knows the calls that can be sent. Neither is there for a Route that the descriptors
+// serve nothing of, so validation learns from the same functions what the Node goes
+// by. A [Shared] has the Routes of one descriptor set share its Transcoder.
 //
 // Every function takes the limit of what it returns in bytes, with the meaning
 // that it has in package message: it includes what the conversion holds beside

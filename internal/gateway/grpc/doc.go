@@ -3,7 +3,9 @@
 
 // Package grpc serves the calls of match.grpc Routes: gRPC, gRPC-Web and Connect
 // toward the client, and gRPC over HTTP/2 toward a grpc Upstream
-// (docs/architecture/07-multi-protocol.md "gRPC").
+// (docs/architecture/07-multi-protocol.md "gRPC"). It also transcodes between such
+// calls and the requests of an HTTP API, in both directions
+// (docs/architecture/07-multi-protocol.md "HTTP/JSON transcoding and reflection").
 //
 // # A call
 //
@@ -55,4 +57,23 @@
 // that of the Upstream as it came, and for an answer of the Node or of a Policy the
 // one of its HTTP status, with the RZ code in the message. A Policy that answers a
 // call with success gives the JSON form of the reply.
+//
+// # Transcoding
+//
+// The rules and the conversions are those of internal/grpc/transcode; what is here
+// ties them to the Node. The seam is snapshot.Transcoding: what a leg sends in place
+// of the client's request, and the response of the request that the leg's stands for.
+// Both sides of it are whole messages, whose memory is charged to the buffer budget
+// before it is built (body.Build).
+//
+//   - The requests of a Route with HTTP criteria to grpc Upstreams become calls. A
+//     snapshot.Transcoder finds the rule and makes the message once, before onRoute,
+//     and every leg sends that message. A call that failed is a response with its
+//     google.rpc.Status, which the client gets for what the Upstream said; what the
+//     Node refuses stays a problem document.
+//   - The unary calls of a match.grpc Route to http Upstreams become requests. The
+//     Server serves them as any other, up to the leg, which makes the request by the
+//     rules of the Upstream it goes to. The attempts, their Policies and the breaker
+//     see the response of the API; the response Phases of the Route see the one to a
+//     call that it becomes.
 package grpc

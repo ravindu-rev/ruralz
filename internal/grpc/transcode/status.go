@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -159,7 +160,9 @@ type Detail struct {
 
 // statuses converts a google.rpc.Status between its wire format and JSON.
 type statuses struct {
-	// codec knows the types of the set and of google.rpc, and tolerant writes
+	// types holds the types of google.rpc.
+	types *descriptor.Set
+	// codec knows them and the types of the set, which go first, and tolerant writes
 	// the value of a detail as base64 text too that is not of its type.
 	codec, tolerant *message.Codec
 	// status is the type google.rpc.Status, detail google.protobuf.Any, and
@@ -173,11 +176,19 @@ func newStatuses(ctx context.Context, set *descriptor.Set) (*statuses, error) {
 	if err != nil {
 		return nil, err
 	}
-	codec := message.NewCodec(set, types)
-	return &statuses{
-		codec: codec, tolerant: codec.Tolerant(),
+	s := &statuses{
+		types:  types,
 		status: types.Message("google.rpc.Status"), detail: types.Message("google.protobuf.Any"), empty: types.Message("google.protobuf.Empty"),
-	}, nil
+	}
+	return s.of([]*descriptor.Set{set}), nil
+}
+
+// of returns the statuses beside sets.
+func (s *statuses) of(sets []*descriptor.Set) *statuses {
+	beside := *s
+	beside.codec = message.NewCodec(append(slices.Clip(sets), s.types)...)
+	beside.tolerant = beside.codec.Tolerant()
+	return &beside
 }
 
 // The fields of a google.rpc.Status and of a google.protobuf.Any.
@@ -217,8 +228,9 @@ func (s *Status) size() int {
 	return n
 }
 
-// encode returns s as a google.rpc.Status in the wire format.
-func (s *Status) encode() []byte {
+// Encode returns s as a google.rpc.Status in the wire format, which is what the
+// trailer field grpc-status-details-bin holds.
+func (s *Status) Encode() []byte {
 	dst := make([]byte, 0, s.size())
 	dst = protowire.AppendVarint(protowire.AppendTag(dst, statusCode, protowire.VarintType), uint64(s.Code))
 	if s.Message != "" {
@@ -269,7 +281,7 @@ func (t *Transcoder) WriteStatus(s *Status, limit int) (res *Response, whole boo
 		if room <= 0 {
 			continue
 		}
-		body, err := t.statuses.tolerant.AppendJSON(nil, t.statuses.status, part.encode(), room)
+		body, err := t.statuses.tolerant.AppendJSON(nil, t.statuses.status, part.Encode(), room)
 		if err == nil {
 			res.Body = body
 			return res, len(part.Details) == len(s.Details) && (part.Message != "" || s.Message == "")
@@ -339,7 +351,7 @@ func escapedSize(c byte) int {
 // API with codes of its own. Otherwise the HTTP status gives the code, and the
 // message says no more than that.
 func (s *statuses) read(res *Response) *Status {
-	if jsonval.IsJSONContent(res.ContentType) {
+	if !res.Coded && jsonval.IsJSONContent(res.ContentType) {
 		if status := s.parse(res); status != nil {
 			return status
 		}

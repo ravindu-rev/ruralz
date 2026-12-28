@@ -384,3 +384,49 @@ func TestDecompressedSize(t *testing.T) {
 		}
 	}
 }
+
+// TestUnreadMessages: on a Route where nothing reads messages, those of a Protobuf client
+// are forwarded unread, so a message is charged alone, and a request that becomes one
+// beside it. Where a rule reads request.body, its JSON form and what the rule reads of it
+// are charged as well (docs/architecture/07-multi-protocol.md "Policies on calls").
+func TestUnreadMessages(t *testing.T) {
+	var n *node
+	var held atomic.Int64
+	s := serve(t, mockgrpc.Unary(func(*mockgrpc.Call, []byte) ([]byte, error) {
+		held.Store(n.budget.Used() / body.Increment)
+		return nil, nil
+	}))
+	// The name takes two increments, whatever form it is in.
+	name := strings.Repeat("n", body.Increment+body.Increment/4)
+	for _, tc := range []struct {
+		name, rule string
+		// alone is what is charged of a call while the Upstream has it, and beside that
+		// of a request that becomes one.
+		alone, beside int64
+	}{
+		{"a rule that reads the path", `request.path != "/"`, 2, 4},
+		{"a rule that reads the message", `request.body.name != ""`, 0, 0},
+	} {
+		check := func(b bundle, call func(w wire) error, want int64) {
+			t.Helper()
+			n = newNode(t, b.with(policyDoc("rule", "authz.cel", "{rule: '"+tc.rule+"'}", "")))
+			if err := call(n.plain(2)); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if got := held.Load(); want > 0 && got != want || want == 0 && got <= 4 {
+				t.Errorf("%s: %d increments are charged while the Upstream has the call, want %d", tc.name, got, want)
+			}
+		}
+		b := cart(t, "", s.Addr())
+		b.docs[1] = routeDoc("cart", "Put", "shop", attached("rule"))
+		check(b, func(w wire) error {
+			return w.client(nativeGRPC).call(within(t), cartPut, unaryKind, nil, item(name, 0)).err
+		}, tc.alone)
+		check(rest(t, attached("rule"), s.Addr()), func(w wire) error {
+			if a := w.content(t, http.MethodPost, "/v1/items", mediaJSON, `{"name":"`+name+`"}`); a.status != http.StatusOK {
+				return fmt.Errorf("the answer is a %d with %s", a.status, a.body)
+			}
+			return nil
+		}, tc.beside)
+	}
+}

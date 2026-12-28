@@ -4,12 +4,8 @@
 package grpc
 
 import (
-	"errors"
-	"fmt"
 	"math"
 
-	"github.com/ravindu-rev/ruralz/internal/errcode"
-	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/message"
@@ -95,7 +91,7 @@ var _ snapshot.Form = (*form)(nil)
 func (f *form) AppendText(dst, msg []byte, limit int64) ([]byte, error) {
 	out, err := f.codec.AppendJSON(dst, f.typ, msg, bytesOf(limit))
 	if err != nil {
-		return nil, f.fault(err)
+		return nil, explained(err, f.coded)
 	}
 	return out, nil
 }
@@ -110,24 +106,9 @@ func (f *form) AppendMessage(dst, was, text []byte, limit int64) ([]byte, error)
 		dst, err = f.codec.AppendEdited(dst, f.typ, was, text, bytesOf(limit))
 	}
 	if err != nil {
-		return nil, f.fault(err)
+		return nil, explained(err, f.coded)
 	}
 	return dst, nil
-}
-
-// fault returns err, that of a conversion, as a Form reports it. What a
-// message.Error says holds nothing of the message, so the client may read it.
-func (f *form) fault(err error) error {
-	var of *message.Error
-	if !errors.As(err, &of) {
-		return err
-	}
-	coded := f.coded(err)
-	if of.Kind == message.TooLarge {
-		code, _ := errcode.CodeOf(coded)
-		coded = errcode.Wrap(code, fmt.Errorf("%w: %w", filter.ErrTooLarge, err))
-	}
-	return &fault{coded, of.Error()}
 }
 
 // bytesOf returns limit as the libraries take it.

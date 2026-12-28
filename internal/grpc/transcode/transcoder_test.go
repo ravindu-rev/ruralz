@@ -185,6 +185,58 @@ func TestLimitOfAMessage(t *testing.T) {
 	}
 }
 
+// TestTypesOfSeveralSets has the messages and the statuses of a Route to several
+// Upstreams hold what any of their sets declares, by the first one that does.
+func TestTypesOfSeveralSets(t *testing.T) {
+	const holder = `
+		service S { rpc Do(Holder) returns (Holder) { option (google.api.http) = { post: "/do" body: "*" }; } }
+		message Holder { google.protobuf.Any any = 1; }`
+	first := newService(t, holder+`message Both { string of_first = 1; }`)
+	second := newService(t, holder+`message Both { string of_second = 1; } message Own { string name = 1; }`)
+	both := first.t.With(second.set, first.set)
+	b := first.binding(t, "Do")
+	if got := both.Bindings(); len(got) != 1 || got[0] != b {
+		t.Fatalf("the rules are %v, want those of the first set", got)
+	}
+	for _, tt := range []struct {
+		name string
+		t    *transcode.Transcoder
+		any  string
+		want string
+	}{
+		{"a type of the second set", both, `{"@type":"x/t.Own","name":"a"}`, `{"@type":"x/t.Own","name":"a"}`},
+		{"a type of both", both, `{"@type":"x/t.Both","ofFirst":"a"}`, `{"@type":"x/t.Both","ofFirst":"a"}`},
+		{"a type of the second set without it", first.t, `{"@type":"x/t.Own","value":"CgFh"}`, `{"@type":"x/t.Own","value":"CgFh"}`},
+	} {
+		data, err := tt.t.ReadRequest(nil, b, request(t, "POST /do", `{"any":`+tt.any+`}`), noLimit)
+		if err != nil {
+			t.Errorf("%s: ReadRequest() = %v", tt.name, err)
+			continue
+		}
+		if res, err := tt.t.WriteResponse(b, data, noLimit); err != nil || string(res.Body) != `{"any":`+tt.want+`}` {
+			t.Errorf("%s: WriteResponse() = %+v, %v, want %s", tt.name, res, err, tt.want)
+		}
+		if text, err := tt.t.Codec().AppendJSON(nil, first.set.Message("t.Holder"), data, noLimit); err != nil || string(text) != `{"any":`+tt.want+`}` {
+			t.Errorf("%s: the codec has %s, %v, want %s", tt.name, text, err, tt.want)
+		}
+	}
+	status := &transcode.Status{Code: transcode.NotFound, Details: []transcode.Detail{
+		{TypeURL: "x/t.Own", Value: []byte("\x0a\x01a")},
+		{TypeURL: "x/google.rpc.ErrorInfo", Value: []byte("\x0a\x01R")},
+	}}
+	const want = `{"code":5,"details":[{"@type":"x/t.Own","name":"a"},{"@type":"x/google.rpc.ErrorInfo","reason":"R"}]}`
+	res, whole := both.WriteStatus(status, noLimit)
+	if string(res.Body) != want || !whole {
+		t.Errorf("WriteStatus() = %s, %v, want %s", res.Body, whole, want)
+	}
+	if _, back, err := both.ReadResponse(nil, b, res, noLimit); err != nil || !equalStatus(*back, *status) {
+		t.Errorf("ReadResponse(%s) = %+v, %v, want %+v", res.Body, back, err, status)
+	}
+	if first.t.With() != first.t || first.t.With(first.set, first.set) != first.t {
+		t.Error("With() of no other set makes another Transcoder")
+	}
+}
+
 // TestCodesOfErrors puts the error of each kind under the code of a request
 // and of a reply, and leaves alone what is no fault of either.
 func TestCodesOfErrors(t *testing.T) {

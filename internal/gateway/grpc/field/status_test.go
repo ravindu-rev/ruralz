@@ -48,6 +48,20 @@ func TestStatusFields(t *testing.T) {
 	}
 }
 
+// TestStatusOfTranscoder: the status that a response of an HTTP API says goes into the
+// fields with its details, and without any that repeat the code and the message.
+func TestStatusOfTranscoder(t *testing.T) {
+	st := &transcode.Status{Code: transcode.NotFound, Message: "no cart"}
+	if got := Of(st); !reflect.DeepEqual(got, &Status{Code: transcode.NotFound, Message: "no cart"}) {
+		t.Errorf("Of() = %+v without details", got)
+	}
+	st.Details = []transcode.Detail{{TypeURL: "a/t.Info", Value: []byte{8, 1}}, {TypeURL: "a/t.More"}}
+	got := Of(st)
+	if got.Code != st.Code || got.Message != st.Message || !reflect.DeepEqual(got.List(), st.Details) {
+		t.Errorf("Of() = %+v with the details %+v, want %+v", got, got.List(), st)
+	}
+}
+
 func TestStatusOf(t *testing.T) {
 	for _, tc := range []struct {
 		name string

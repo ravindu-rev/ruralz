@@ -150,17 +150,21 @@ func TestPathsOfARule(t *testing.T) {
 
 // TestHTTPMethodsOfARule compares the methods criterion with those of rules.
 func TestHTTPMethodsOfARule(t *testing.T) {
-	list := bindings(t, `get: "/v1"`, `post: "/v1"`, `custom: { kind: "LIST" path: "/v1" }`, `custom: { kind: "*" path: "/v1" }`)
+	list := bindings(t, `get: "/v1"`, `post: "/v1"`, `custom: { kind: "LIST" path: "/v1" }`, `custom: { kind: "*" path: "/v1" }`,
+		`custom: { kind: "HEAD" path: "/v1" }`)
 	for _, tc := range []struct {
 		methods []string
-		want    [4]reach.Level
+		want    [5]reach.Level
 	}{
-		{nil, [4]reach.Level{reach.All, reach.All, reach.All, reach.All}},
-		{[]string{"GET"}, [4]reach.Level{reach.All, reach.None, reach.None, reach.Some}},
-		{[]string{"PUT", "POST"}, [4]reach.Level{reach.None, reach.All, reach.None, reach.Some}},
-		{[]string{"LIST"}, [4]reach.Level{reach.None, reach.None, reach.All, reach.Some}},
-		// The Router compares methods exactly, and HEAD is no GET.
-		{[]string{"get", "HEAD"}, [4]reach.Level{reach.None, reach.None, reach.None, reach.Some}},
+		{nil, [5]reach.Level{reach.All, reach.All, reach.All, reach.All, reach.All}},
+		{[]string{"GET"}, [5]reach.Level{reach.All, reach.None, reach.None, reach.Some, reach.None}},
+		{[]string{"PUT", "POST"}, [5]reach.Level{reach.None, reach.All, reach.None, reach.Some, reach.None}},
+		{[]string{"LIST"}, [5]reach.Level{reach.None, reach.None, reach.All, reach.Some, reach.None}},
+		// The Router compares methods exactly.
+		{[]string{"get"}, [5]reach.Level{reach.None, reach.None, reach.None, reach.Some, reach.None}},
+		// The rule of a GET answers a HEAD.
+		{[]string{"HEAD"}, [5]reach.Level{reach.Some, reach.None, reach.None, reach.Some, reach.All}},
+		{[]string{"HEAD", "GET"}, [5]reach.Level{reach.All, reach.None, reach.None, reach.Some, reach.All}},
 	} {
 		route := reach.New(&routematch.Criteria{Methods: tc.methods})
 		for i, b := range list {

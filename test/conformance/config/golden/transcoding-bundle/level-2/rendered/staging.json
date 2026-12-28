@@ -1,0 +1,150 @@
+[
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Gateway",
+    "metadata": {
+      "name": "edge"
+    },
+    "spec": {
+      "listeners": [
+        {
+          "name": "http",
+          "protocol": "http",
+          "port": 8080
+        },
+        {
+          "name": "https",
+          "protocol": "https",
+          "port": 8443,
+          "hostnames": [
+            "api.shop.example"
+          ],
+          "tls": {
+            "certificates": [
+              {
+                "name": "api-shop",
+                "certificate": {
+                  "secretRef": {
+                    "provider": "file",
+                    "name": "/etc/ruralz/tls/tls.crt"
+                  }
+                },
+                "privateKey": {
+                  "secretRef": {
+                    "provider": "file",
+                    "name": "/etc/ruralz/tls/tls.key"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "admin": {
+        "port": 9901
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "cart"
+    },
+    "spec": {
+      "protocol": "grpc",
+      "endpoints": [
+        {
+          "address": "cart.shop.svc:9000"
+        }
+      ],
+      "tls": {
+        "sni": "cart.shop.svc",
+        "caCertificate": {
+          "secretRef": {
+            "provider": "file",
+            "name": "/etc/ruralz/ca/ca.crt"
+          }
+        }
+      },
+      "grpc": {
+        "descriptors": {
+          "file": "protos/cart.binpb",
+          "digest": "sha256:e41febccc08cac6a976dee2d092b67e82e4498dd9d208d6ea4c981cc0b08a39d"
+        }
+      },
+      "timeout": "2s"
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "inventory"
+    },
+    "spec": {
+      "protocol": "http",
+      "endpoints": [
+        {
+          "address": "inventory.shop.svc:8080"
+        }
+      ],
+      "grpc": {
+        "descriptors": {
+          "file": "protos/inventory.binpb",
+          "digest": "sha256:f691b86133151b8cb27b5cd8de3f7566fd06ab020a35f526bd9271c1ac1d4887"
+        }
+      },
+      "timeout": "2s"
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "cart-rest"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "api.shop.example"
+        ],
+        "path": {
+          "template": "/v1/carts/{cartId}"
+        },
+        "methods": [
+          "GET"
+        ]
+      },
+      "upstreams": [
+        {
+          "name": "cart"
+        }
+      ],
+      "timeout": "2s"
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "inventory-grpc"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "api.shop.example"
+        ],
+        "grpc": {
+          "service": "shop.inventory.v1.InventoryService"
+        }
+      },
+      "upstreams": [
+        {
+          "name": "inventory"
+        }
+      ],
+      "timeout": "2s"
+    }
+  }
+]

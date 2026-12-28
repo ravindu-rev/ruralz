@@ -4,6 +4,7 @@
 package validate
 
 import (
+	"context"
 	"slices"
 	"strconv"
 
@@ -17,11 +18,12 @@ import (
 // route checks a Route: its listeners name Gateway listeners
 // (RZ-CFG-009), its match criteria compile as the Router compiles them
 // (RZ-CFG-005), one thing answers its requests and the Upstreams it calls
-// speak protocols it can serve (RZ-CFG-005, RZ-CFG-062; protocol.go), its
+// speak protocols it can serve (RZ-CFG-005, RZ-CFG-062; protocol.go), the
+// descriptors of those it transcodes for serve it (RZ-CFG-061; transcoding.go), its
 // composition fits the Gateway limits (RZ-CFG-031, RZ-CFG-032), its
 // redirect builds a Location (RZ-CFG-005) and its mirrors copy an upstreams
 // leg (RZ-CFG-005).
-func (u *unit) route() {
+func (u *unit) route(ctx context.Context) {
 	rt, ok := hub.Object[v1alpha1.Route](u.r)
 	if !ok || rt == nil {
 		return
@@ -46,6 +48,7 @@ func (u *unit) route() {
 	u.forwarding(&rt.Spec, &t)
 	u.protocolMatch(&rt.Spec, &t)
 	u.graphQL(&rt.Spec, &t)
+	u.transcoding(ctx, rt, &t)
 	if c := rt.Spec.Composition; c != nil {
 		u.composition(c)
 	}

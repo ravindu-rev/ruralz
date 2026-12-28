@@ -55,6 +55,15 @@
 // call, the share of the in-flight units, a Drain, Hot Reloads and health checks have
 // a Node each.
 //
+// Transcoding: docs/architecture/07-multi-protocol.md "HTTP/JSON transcoding and
+// reflection" in both directions, on every client protocol, with the servers of the
+// gRPC calls and the origin as Upstreams: a request as the call that reaches the server,
+// a call as the request that reaches the origin, the answers and statuses of both, what
+// no rule takes, what does not fit and what is over a limit, files, Policies, the
+// Response Cache, retries and the end of one side; and a call that becomes a request
+// that becomes a call, which ends as one that the server gets at once. The time of a
+// call and Hot Reloads to other descriptors have a Node each.
+//
 // Agent traffic: docs/architecture/06-ai-llm-gateway.md "MCP and A2A stance"
 // and "MCP Server", on the example Bundles those sections show and on one of the
 // suite's own, with internal/testkit/mcpclient as the MCP client and with
@@ -113,8 +122,8 @@
 //
 // Phase mapping: the HTTP, SSE, WebSocket, gRPC and GraphQL query columns of
 // docs/architecture/07-multi-protocol.md "Filter Chain applicability per
-// protocol", read from the ruralz.filter spans an OTLP sink receives and the
-// access record onLog writes.
+// protocol", on Routes that transcode as well, read from the ruralz.filter spans an
+// OTLP sink receives and the access record onLog writes.
 //
 // HTTP/2 frames: Ruralz-written cases on the golang.org/x/net/http2
 // Framer for the HTTP/2 rows of docs/architecture/03-data-plane.md

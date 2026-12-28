@@ -25,13 +25,14 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/routing"
+	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
 	"github.com/ravindu-rev/ruralz/internal/graphql"
-	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore/manager"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -86,7 +87,10 @@ type Deps struct {
 	// an Upstream of b, pins, as the hook of the Pipeline read it
 	// (internal/filter/builtin/checks.Descriptors). nil has none for any
 	// Upstream, so the Node knows no method of one.
-	Descriptors func(b *hub.Bundle, c *v1alpha1.PinnedContent) (*descriptor.Set, bool)
+	Descriptors func(b *hub.Bundle, c *v1alpha1.PinnedContent) (*transcode.Shared, bool)
+	// Budget is the Node's buffer budget, which the replies of transcoded calls are
+	// charged to while the Node converts them. nil has room for none.
+	Budget *body.Budget
 	// Secrets resolves every secretRef of a Revision
 	// (internal/secret/resolver). Required.
 	Secrets secret.Resolver
@@ -150,7 +154,8 @@ type Compiler struct {
 	// webSockets makes the sessions of every snapshot, which share its
 	// memory.
 	webSockets *websocket.Engine
-	// grpc is what the Servers of match.grpc Routes share, in every snapshot.
+	// grpc is what the Servers of match.grpc Routes and the Transcoders share, in
+	// every snapshot.
 	grpc *grpc.Library
 	// estimator counts the tokens of every AI Route of the Node. Its
 	// vocabulary takes a while to load and stays in memory, so only the first
@@ -208,7 +213,7 @@ func New(d Deps) (*Compiler, error) {
 		c.lookupEnv = os.LookupEnv
 	}
 	c.webSockets = websocket.NewEngine(c.clk)
-	c.grpc = grpc.NewLibrary(c.log)
+	c.grpc = grpc.NewLibrary(c.log, d.Budget)
 	c.estimator = sync.OnceValues(func() (*estimate.Estimator, error) { return estimate.New(c.clk) })
 	c.documents = graphql.NewCache(graphql.CacheBytes)
 	c.routing = routing.New(routing.Options{Clock: c.clk, Rand: d.Rand})

@@ -81,6 +81,12 @@
 //     Upstreams nor a composition answer.
 //   - RZ-CFG-001: the ai.mcp tool whose inputSchemaFrom takes the schemas that
 //     field stands for past the size of the canonical form.
+//   - RZ-CFG-061: a Route with HTTP criteria to a grpc Upstream, or with
+//     match.grpc to an http one, where an Upstream has no grpc.descriptors, or
+//     where these, once they are at hand (hub.Bundle.PinnedValue), hold a
+//     google.api.http rule that breaks its specification, two equal ones within
+//     the reach of the Route, or none by which it reaches a unary method. The hook
+//     that reads a set finds what is wrong with it.
 //   - RZ-CFG-062: graphql.subgraphs beside a graphql.supergraph, each to a
 //     graphql Upstream; one for each subgraph of the supergraph and no other
 //     once its content is at hand (hub.Bundle.PinnedValue), and at least one

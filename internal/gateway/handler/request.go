@@ -704,7 +704,7 @@ func unserved(rt *snapshot.Route) bool {
 		// nothing to decode.
 		return rt.Decoder == nil && rt.Upgrade == nil && rt.Forward == nil
 	default:
-		return rt.Decoder == nil && rt.Upgrade == nil && rt.Calls == nil
+		return rt.Decoder == nil && rt.Transcoder == nil && rt.Upgrade == nil && rt.Calls == nil
 	}
 }
 
@@ -728,8 +728,9 @@ func (st *state) upgradeRequired() *filter.Response {
 // otherwise the request body, the Route's Decoder, which reads the request
 // for every Policy that follows or refuses it, and tells one that asks for a
 // stream, so a full share of long-lived operations refuses that before a
-// Policy reserves for it, onRequestBody and onRoute, unless the request
-// aborted.
+// Policy reserves for it, onRequestBody, the Route's Transcoder, which makes a
+// call of the request as these Policies left it or refuses it, and onRoute,
+// unless the request aborted.
 func (st *state) requestPhases(ctx context.Context, rt *snapshot.Route) *filter.Response {
 	if gen := st.run.Request(ctx, phase.OnRequestHeaders); gen != nil {
 		return gen
@@ -760,7 +761,24 @@ func (st *state) requestPhases(ctx context.Context, rt *snapshot.Route) *filter.
 	if gen := st.run.Request(ctx, phase.OnRequestBody); gen != nil || st.abort {
 		return gen
 	}
+	if rt.Transcoder != nil {
+		if err := rt.Transcoder.Transcode(ctx, st.x.Outbound()); err != nil {
+			code := requestCode(err)
+			if code == "" {
+				code = codeFault
+			}
+			return st.explained(code, err)
+		}
+	}
 	return st.run.Request(ctx, phase.OnRoute)
+}
+
+// explained returns the Node-generated response with code that says what err does
+// for the client to read (detailOf).
+func (st *state) explained(code string, err error) *filter.Response {
+	gen := st.nodeResponse(code)
+	gen.Detail = detailOf(err)
+	return gen
 }
 
 // respondEnded answers a matched request the ending protocol ended before
@@ -956,7 +974,12 @@ func (st *state) failed(err error) executor.ResponseKind {
 	if code == "" {
 		code = codeFault
 	}
-	st.x.SetGenerated(st.nodeResponse(code))
+	gen := st.nodeResponse(code)
+	var le *upstream.LegError
+	if errors.As(err, &le) {
+		gen.Detail = le.Detail
+	}
+	st.x.SetGenerated(gen)
 	return kindOf(code)
 }
 
@@ -1002,18 +1025,17 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 		return executor.ResponseGenerated
 	}
 	st.upTrailer = nil
-	refused := st.nodeResponse(code)
-	refused.Detail = detailOf(err)
-	x.SetGenerated(refused)
+	x.SetGenerated(st.explained(code, err))
 	return kindOf(code)
 }
 
 // gates reports whether the response of the request's leg, a stream of messages
 // or not, is read whole before the response Phases run: where a Policy of the
 // Route reads it so, for an internal request, whose caller gets it whole, and for a
-// unary call, whose reply is one message.
+// unary call, whose reply is one message, that of a transcoded request included,
+// which may have no form in the client's protocol.
 func (st *state) gates(streamed bool) bool {
-	return st.caller != nil || st.unary || st.route.Body.ResponseGate || st.route.Body.DocumentGate && !streamed
+	return st.caller != nil || st.unary || st.route.Body.ResponseGate || st.route.Transcoder != nil || st.route.Body.DocumentGate && !streamed
 }
 
 // redirectTo returns a redirect Route's answer, the response onResponse

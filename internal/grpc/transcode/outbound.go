@@ -32,7 +32,8 @@ const maxTries = 8
 //
 // A rule for every HTTP method sends POST, which promises nothing about what
 // the call does. The body is JSON with the content type application/json, or
-// the content of a google.api.HttpBody with its own type, or with none.
+// the content of a google.api.HttpBody with its own type, or with none. That body
+// shares the memory of msg ([Request.Raw]).
 //
 // The error is [ErrStreams], [ErrNoRule] or that of [RequestError] for a
 // request of more than limit bytes, or for a message that no rule carries: what
@@ -125,13 +126,20 @@ func (t *Transcoder) request(b *httprule.Binding, s *message.Shape, msg []byte, 
 			Offset: -1,
 		}
 	}
-	req := &Request{Method: b.HTTPMethod(), Path: string(path), Query: string(parts.Query), Body: parts.Body}
+	reply, err := responseShape(b)
+	if err != nil {
+		return nil, err
+	}
+	req := &Request{Method: b.HTTPMethod(), Path: string(path), Query: string(parts.Query), Body: parts.Body, Raw: parts.HasBody && s.HTTPBody()}
 	if req.Method == httprule.AnyMethod {
 		req.Method = http.MethodPost
 	}
+	if !reply.HTTPBody() {
+		req.Accept = jsonType
+	}
 	switch {
 	case !parts.HasBody:
-	case !s.HTTPBody():
+	case !req.Raw:
 		req.ContentType = []string{jsonType}
 	case parts.ContentType != "":
 		req.ContentType = []string{parts.ContentType}
@@ -148,7 +156,8 @@ func (t *Transcoder) request(b *httprule.Binding, s *message.Shape, msg []byte, 
 // its field that response_body names. A member or the name of an enum value
 // that the message does not declare is left out, since an API may gain some
 // before the descriptor set does. A google.api.HttpBody takes any content, and
-// a response without a body is a message whose fields are not set.
+// a response without a body is a message whose fields are not set. A body in a
+// content coding is no reply, and says nothing about a call that failed.
 //
 // Any other status ends the call. When the body is the JSON form of a
 // google.rpc.Status with a code of the HTTP status, or has it as its member
@@ -184,11 +193,13 @@ func (t *Transcoder) readReply(dst []byte, b *httprule.Binding, res *Response, l
 	m, f := b.Method().Output(), b.ResponseField()
 	switch {
 	case shape.HTTPBody():
-		return appendContent(dst, t.codec.NewBuilder(shape, limit), res.ContentType, res.Body)
+		return appendContent(dst, t.codec.NewBuilder(shape, limit), res.ContentType, res.Body, res.Coded)
 	case len(res.Body) == 0:
 		return t.codec.NewBuilder(shape, limit).Append(dst)
 	case !jsonval.IsJSONContent(res.ContentType):
 		return dst, fault("the response has a body without one Content-Type of a JSON media type")
+	case res.Coded:
+		return dst, errCoded()
 	case f != nil:
 		return t.codec.AppendFieldWire(dst, m, f, res.Body, limit, message.Ignore)
 	default:

@@ -27,7 +27,7 @@ const frameHeader = 5
 // whose body, and whose answer, is a sequence of framed messages. Its method
 // is looked up only where a message is sent or expected, since a call without
 // one needs no descriptors, as one to a method that nothing serves.
-func (p *prepared) encode(pinned []pinnedSet) error {
+func (p *prepared) encode(ctx context.Context, pinned []pinnedSet) error {
 	if p.header.Get("Content-Type") == "" {
 		p.header.Set("Content-Type", typeGRPC)
 	}
@@ -37,7 +37,7 @@ func (p *prepared) encode(pinned []pinnedSet) error {
 	if len(p.req.messages) == 0 && len(p.exp.messages) == 0 {
 		return nil
 	}
-	m, err := p.lookup(pinned)
+	m, err := p.lookup(ctx, pinned)
 	if err != nil {
 		return fmt.Errorf("descriptors: %w", err)
 	}
@@ -197,12 +197,12 @@ func (p *prepared) checkMessages(r *messageReader) []string {
 	var fails []string
 	for i, w := range want {
 		path := fmt.Sprintf("messages[%d]", i)
-		got, err := p.method.receive(r.messages[i])
+		got, err := p.method.receive(r.messages[i], w)
 		if err != nil {
-			fails = append(fails, path+" "+p.secrets.hide(err.Error()))
+			fails = append(fails, path+" "+err.Error())
 			continue
 		}
-		fails = append(fails, p.secrets.subset(path, p.method.form(w, p.expected[i]), p.method.form(w, got))...)
+		fails = append(fails, p.secrets.subset(path, p.expected[i], got)...)
 	}
 	return fails
 }

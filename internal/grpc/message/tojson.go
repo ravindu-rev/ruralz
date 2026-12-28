@@ -5,9 +5,11 @@ package message
 
 import (
 	"encoding/base64"
+	"errors"
 	"hash/maphash"
 	"math"
 	"strconv"
+	"strings"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -30,11 +32,24 @@ func (c *Codec) AppendJSON(dst []byte, m *descriptor.Message, data []byte, limit
 	if err != nil {
 		return dst, err
 	}
-	pieces := w.all()
-	if err := w.message(m, pieces[:], nil); err != nil {
+	before, pieces := w.mark(), w.all()
+	if err := w.explain(before, w.message(m, pieces[:], nil)); err != nil {
 		return dst, err
 	}
 	return w.out, nil
+}
+
+// explain takes the place of a value that turned out to have no JSON form, for
+// a Codec that explains: it writes why that is, as a string, over what the walk
+// wrote of the value since before. It returns err, the error of the value, when
+// that is another one, and for every other Codec.
+func (w *walk) explain(before mark, err error) error {
+	e, ok := errors.AsType[*Error](err)
+	if !ok || e.Kind != NoJSON || !w.codec.explaining {
+		return err
+	}
+	w.undo(before)
+	return w.quote([]byte(strings.TrimPrefix(e.Msg, "is ")), -1)
 }
 
 // AppendFieldJSON appends the JSON form of the value that field f has in the
@@ -63,8 +78,9 @@ func (w *walk) only(m *descriptor.Message, f *descriptor.Field, pieces []span) e
 	w.at(place{field: f})
 	for _, h := range w.held {
 		if h.field == f {
+			before := w.mark()
 			if ok, err := w.value(h, nil); ok || err != nil {
-				return err
+				return w.explain(before, err)
 			}
 		}
 	}
@@ -164,13 +180,16 @@ func (w *walk) members(m *descriptor.Message, pieces []span, p *plan, after bool
 			return w.fail(NoJSON, -1, "has a name that is no valid UTF-8")
 		}
 		w.out = append(w.out, ':')
-		start := len(w.out)
+		before := w.mark()
 		ok, err := w.value(h, child)
 		if err != nil {
-			return err
+			if err := w.explain(before, err); err != nil {
+				return err
+			}
+			ok = true
 		}
 		w.back()
-		if !ok || (child != nil && len(w.out)-start <= len("{}")) {
+		if !ok || (child != nil && len(w.out)-before.out <= len("{}")) {
 			// The value is a default one, or all that it holds is in the path.
 			w.out = w.out[:mark]
 			continue
@@ -257,13 +276,14 @@ func (w *walk) list(h held) (bool, error) {
 			continue
 		}
 		w.element(&n)
+		before := w.mark()
 		if f.IsMessage() {
 			pieces := payload(&rec)
 			err = w.message(f.Message(), pieces[:], nil)
 		} else {
 			err = w.record(f, &rec)
 		}
-		if err != nil {
+		if err := w.explain(before, err); err != nil {
 			return false, err
 		}
 		w.back()
@@ -501,12 +521,13 @@ func (w *walk) entry(f *descriptor.Field, rec *wire.Record) error {
 		return err
 	}
 	w.out = append(w.out, ':')
+	before := w.mark()
 	if value.first == 0 {
 		err = w.unset(f.MapValue())
 	} else {
 		err = w.entryValue(value)
 	}
-	if err != nil {
+	if err := w.explain(before, err); err != nil {
 		return err
 	}
 	w.release(base)

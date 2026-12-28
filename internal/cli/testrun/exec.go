@@ -16,8 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/reflect/protoreflect"
-
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 )
@@ -116,7 +114,7 @@ func (t *target) run(ctx context.Context, files []*caseFile, report func(result)
 // case with repeat; none when every run met them. What the case reads from
 // files is read once, before its first run.
 func (t *target) runCase(ctx context.Context, c *testCase) []string {
-	p, err := t.prepare(c)
+	p, err := t.prepare(ctx, c)
 	if err != nil {
 		return []string{err.Error()}
 	}
@@ -152,9 +150,10 @@ type prepared struct {
 	header http.Header
 	body   []byte
 	// method is the method of a gRPC case that sends or expects messages, and
-	// expected are the messages it expects, as method decodes them.
+	// expected are the messages it expects, in the form in which method returns
+	// those that come back.
 	method   *method
-	expected []protoreflect.Message
+	expected []any
 	// secrets are the values that the case reads from files.
 	secrets secrets
 }
@@ -162,7 +161,7 @@ type prepared struct {
 // prepare reads the files of c, encodes its request and chooses its client.
 // The request URL is the case path joined with the target's path, and a json
 // body sets Content-Type: application/json unless a header sets it.
-func (t *target) prepare(c *testCase) (*prepared, error) {
+func (t *target) prepare(ctx context.Context, c *testCase) (*prepared, error) {
 	base := t.plain
 	if c.tls != nil {
 		base = t.secure
@@ -182,7 +181,7 @@ func (t *target) prepare(c *testCase) (*prepared, error) {
 	}
 	switch {
 	case c.protocol == protocolGRPC:
-		if err := p.encode(t.pinned); err != nil {
+		if err := p.encode(ctx, t.pinned); err != nil {
 			return nil, err
 		}
 	case c.req.body != nil:

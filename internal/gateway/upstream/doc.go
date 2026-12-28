@@ -87,14 +87,18 @@
 //
 // Upstream.Leg runs one leg on the caller's goroutine: a Route deadline
 // already past is RZ-RT-007; an empty set RZ-UP-008 and an open breaker
-// RZ-UP-005 refuse the leg. Each attempt takes a bulkhead slot (a full
+// RZ-UP-005 refuse the leg. A leg that speaks another protocol than the client
+// (snapshot.Outbound.Transcoded) asks once, before its first attempt, for the
+// request that its attempts send in place of the client's, whose refusal ends the
+// leg with the code and the detail it has. Each attempt takes a bulkhead slot (a full
 // queue is RZ-UP-006; a waiter is bounded by its attempt context), picks an
 // Endpoint (ring-hash by the leg's hashKey; tried, suspect, stalled and
 // capped Endpoints avoided while another remains; ejected and unhealthy
 // ones only in panic mode), runs onUpstreamRequest, then the
 // transport-time signing hook (snapshot.LegRun.Sign: foundation pack
 // section 8.12 rule 6), the last step before the round trip, so a
-// request-signing Policy signs the request exactly as it is sent and a
+// request-signing Policy signs the request exactly as it is sent, which for a
+// call is what its transport makes of it (transport.AsSent), and a
 // signing failure ends the leg without retry, and sends the client
 // request through the copy-free forwarding writer: the client's fields
 // share their values with the outgoing request's pooled header, capped so

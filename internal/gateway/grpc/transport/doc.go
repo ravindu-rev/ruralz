@@ -32,6 +32,10 @@
 // own: a message goes out as it is, and a server may compress its messages with
 // gzip, the one coding a call offers it.
 //
+// The header section on the wire is not the one of the request: metadata holds less
+// than HTTP lets a field, and grpc-go writes some fields itself. [AsSent] returns the
+// request as its server gets it, for a Policy that signs it.
+//
 // # Connections
 //
 // grpc-go would resolve names, balance, retry, back off and dial as it sees

@@ -5,10 +5,11 @@ package grpc_test
 
 import (
 	"context"
-	"io"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockgrpc"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 )
@@ -188,6 +190,191 @@ func TestTelemetry(t *testing.T) {
 				}
 				if got := m.Sum("ruralz_http_request_duration_seconds_count", promtext.L("route", tc.route)); got != requests {
 					t.Errorf("%v requests are measured, want %v", got, requests)
+				}
+			})
+		}
+	}
+}
+
+// TestTranscodedTelemetry: a transcoded request is a request of its version of HTTP in the
+// access record, in the metrics and on the server span, with the client's path and the
+// HTTP status. Its attempts are calls, whose spans have the method and the gRPC status
+// (docs/architecture/10-observability.md "Naming and label rules" and "Span model").
+func TestTranscodedTelemetry(t *testing.T) {
+	s := serve(t, mockgrpc.Unary(func(c *mockgrpc.Call, m []byte) ([]byte, error) {
+		switch {
+		case c.Procedure == storeRead:
+			return []byte(httpBody("text/event-stream", "data: a\n\n")), nil
+		case string(m) == item("none", 0):
+			return nil, mockgrpc.Status(uint32(transcode.NotFound), "no such item")
+		default:
+			return m, nil
+		}
+	}))
+	b := rest(t, "", s.Addr())
+	for _, tc := range []struct {
+		name, target string
+		status       int
+		code, origin string
+		// method and rpc are what the span of the one attempt has, "" for no attempt.
+		method, rpc string
+		events      bool
+	}{
+		{name: "a reply", target: "/v1/items/pen", status: 200, origin: "upstream", method: storeGet, rpc: "OK"},
+		{name: "a status", target: "/v1/items/none", status: 404, origin: "upstream", method: storeGet, rpc: "NOT_FOUND"},
+		{name: "a refusal of the Node", target: "/v1/items/pen?color=red", status: 400, code: "RZ-RT-029", origin: "node"},
+		{name: "no rule", target: "/v1/orders", status: 404, code: "RZ-RT-001", origin: "node"},
+		{name: "a file of events", target: "/v1/files/a", status: 200, origin: "upstream", method: storeRead, rpc: "OK", events: true},
+	} {
+		for major, protocol := range map[int]string{1: "http1", 2: "http2", 3: "http3"} {
+			t.Run(tc.name+" over "+protocol, func(t *testing.T) {
+				n := newNode(t, b)
+				w, listener := n.plain(major), "plain"
+				if major == 3 {
+					w, listener = n.secure(major), "secure"
+				}
+				if a := w.get(t, tc.target, nil); a.status != tc.status {
+					t.Fatalf("the answer is %+v, want %d", a, tc.status)
+				}
+				if tc.events {
+					protocol = "sse"
+				}
+				path, _, _ := strings.Cut(tc.target, "?")
+				rec := n.lastRecord()
+				want := emit.AccessRecord{Protocol: protocol, Method: http.MethodGet, Path: path, Status: tc.status, Code: tc.code, Route: "rest"}
+				attempts := 0
+				if tc.method != "" {
+					attempts, want.Upstream, want.Endpoint, want.Attempts = 1, "shop", s.Addr(), 1
+				}
+				got := emit.AccessRecord{
+					Protocol: rec.Protocol, Method: rec.Method, Path: rec.Path, Status: rec.Status, Code: rec.Code, Route: rec.Route,
+					Upstream: rec.Upstream, Endpoint: rec.Endpoint, Attempts: rec.Attempts, Messages: rec.Messages,
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("the access record is %+v, want %+v", got, want)
+				}
+				server := n.tracer.Spans("server")
+				if len(server) != 1 || rpcOf(server[0]) != [3]string{} {
+					t.Fatalf("the request has %d server spans, the first of %q, want one that is of no call", len(server), rpcOf(server[0]))
+				}
+				if ended, status, code := server[0].Done(); !ended || status != tc.status || code != tc.code {
+					t.Errorf("the server span ended %t with %d %q, want %d %q", ended, status, code, tc.status, tc.code)
+				}
+				legs := n.tracer.Spans("upstream")
+				if len(legs) != attempts {
+					t.Fatalf("the request has %d spans of attempts, want %d", len(legs), attempts)
+				}
+				for _, leg := range legs {
+					if got, want := rpcOf(leg), [3]string{"grpc", tc.method[1:], tc.rpc}; got != want {
+						t.Errorf("the span %s has %q, want %q", leg.Name, got, want)
+					}
+				}
+				m, class := n.metrics(), fmt.Sprintf("%dxx", tc.status/100)
+				for _, f := range []struct {
+					name   string
+					labels []string
+					want   float64
+				}{
+					{"ruralz_http_requests_total", []string{"route", "rest", "status_class", class}, 1},
+					{"ruralz_http_listener_requests_total", []string{"listener", listener, "protocol", protocol, "status_class", class, "origin", tc.origin}, 1},
+					{"ruralz_upstream_attempts_total", []string{"upstream", "shop", "status_class", class}, float64(attempts)},
+				} {
+					if got := m.Sum(f.name, promtext.L(f.labels...)); got != f.want {
+						t.Errorf("%s with %q is %v, want %v", f.name, f.labels, got, f.want)
+					}
+					if all := m.Sum(f.name, promtext.L()); all != f.want {
+						t.Errorf("%s counts %v, want %v", f.name, all, f.want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestReverseTelemetry: a call to an API is a call in the access record, in the metrics and
+// on the server span, with the gRPC status that it ends with. Its attempts are requests,
+// whose spans and metrics have the HTTP status of the API
+// (docs/architecture/10-observability.md "Naming and label rules" and "Span model").
+func TestReverseTelemetry(t *testing.T) {
+	address := api(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", mediaJSON)
+		switch r.URL.Path {
+		case "/v1/items/none":
+			w.WriteHeader(http.StatusNotFound)
+		case "/v1/items/tea":
+			w.WriteHeader(http.StatusTeapot)
+		case "/v1/items/half":
+			_, _ = io.WriteString(w, `{"name":`)
+		default:
+			_, _ = io.WriteString(w, `{"name":"pen"}`)
+		}
+	})
+	b := calls(t, "", address)
+	for _, tc := range []struct {
+		name, path, item string
+		// status is that of gRPC, http the HTTP status that counts, and api that of the
+		// one attempt, 0 for no attempt.
+		status       transcode.Code
+		http, api    int
+		code, origin string
+	}{
+		{name: "a reply", path: storeGet, item: "pen", http: 200, api: 200, origin: "upstream"},
+		{name: "a status", path: storeGet, item: "none", status: transcode.NotFound, http: 404, api: 404, origin: "upstream"},
+		{name: "a status that gRPC lacks", path: storeGet, item: "tea", status: transcode.Unknown, http: 500, api: 418, origin: "upstream"},
+		{name: "a response that is no reply", path: storeGet, item: "half", status: transcode.Unavailable, http: 502, api: 200, code: "RZ-UP-004", origin: "dependency"},
+		{name: "a method without a request", path: storeCount, item: "pen", status: transcode.Unimplemented, http: 404, code: "RZ-RT-001", origin: "node"},
+	} {
+		for _, p := range every() {
+			t.Run(tc.name+" in "+string(p), func(t *testing.T) {
+				n := newNode(t, b)
+				if r := n.plain(2).client(p).call(within(t), tc.path, unaryKind, nil, item(tc.item, 0)); r.code != connect.Code(tc.status) {
+					t.Fatalf("the call ended with %v, want %v", r, tc.status)
+				}
+				rec := n.lastRecord()
+				want := emit.AccessRecord{Protocol: "grpc", Method: http.MethodPost, Path: tc.path, Status: int(tc.status), Code: tc.code, Route: "calls"}
+				attempts := 0
+				if tc.api != 0 {
+					attempts, want.Upstream, want.Endpoint, want.Attempts = 1, "api", address, 1
+				}
+				got := emit.AccessRecord{
+					Protocol: rec.Protocol, Method: rec.Method, Path: rec.Path, Status: rec.Status, Code: rec.Code, Route: rec.Route,
+					Upstream: rec.Upstream, Endpoint: rec.Endpoint, Attempts: rec.Attempts, Messages: rec.Messages,
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("the access record is %+v, want %+v", got, want)
+				}
+				server := n.tracer.Spans("server")
+				if len(server) != 1 || rpcOf(server[0]) != [3]string{"grpc", tc.path[1:], tc.status.String()} {
+					t.Fatalf("the call has %d server spans, the first of %q", len(server), rpcOf(server[0]))
+				}
+				if ended, status, code := server[0].Done(); !ended || status != tc.http || code != tc.code {
+					t.Errorf("the server span ended %t with %d %q, want %d %q", ended, status, code, tc.http, tc.code)
+				}
+				legs := n.tracer.Spans("upstream")
+				if len(legs) != attempts {
+					t.Fatalf("the call has %d spans of attempts, want %d", len(legs), attempts)
+				}
+				for _, leg := range legs {
+					if ended, status, code := leg.Done(); !ended || status != tc.api || code != "" || rpcOf(leg) != [3]string{} {
+						t.Errorf("the span %s ended %t with %d %q and has %q, want %d and nothing of a call", leg.Name, ended, status, code, rpcOf(leg), tc.api)
+					}
+				}
+				m, class := n.metrics(), func(status int) string { return fmt.Sprintf("%dxx", status/100) }
+				for _, f := range []struct {
+					name   string
+					labels []string
+					want   float64
+				}{
+					{"ruralz_http_requests_total", []string{"route", "calls", "status_class", class(tc.http)}, 1},
+					{"ruralz_http_listener_requests_total", []string{"listener", "plain", "protocol", "grpc", "status_class", class(tc.http), "origin", tc.origin}, 1},
+					{"ruralz_upstream_attempts_total", []string{"upstream", "api", "status_class", class(tc.api)}, float64(attempts)},
+				} {
+					if got := m.Sum(f.name, promtext.L(f.labels...)); got != f.want {
+						t.Errorf("%s with %q is %v, want %v", f.name, f.labels, got, f.want)
+					}
+					if all := m.Sum(f.name, promtext.L()); all != f.want {
+						t.Errorf("%s counts %v, want %v", f.name, all, f.want)
+					}
 				}
 			})
 		}

@@ -246,7 +246,7 @@ spec:
 		l := locator{files: table}
 		for i, r := range ix.resources {
 			u := &unit{v: v, ix: ix, l: l, w: w, r: r, idx: i, f: l.newFinder(r, w), out: sink{k: keep, unit: uint64(i)}}
-			u.validate()
+			u.validate(t.Context())
 		}
 		if ds := keep.list(); len(ds) > 0 {
 			t.Fatalf("the scale Bundle of %d has findings:\n%s", n, diagText(t, ds))

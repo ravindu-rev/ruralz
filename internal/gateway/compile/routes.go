@@ -191,13 +191,13 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 			}
 			out.Redirect = rd
 		case b.set != nil:
-			sv, r := b.servingOf(rt, res, protocol)
+			sv, r := b.servingOf(ctx, rt, res, protocol)
 			if r != nil {
 				if err := b.refuse(*r); err != nil {
 					return nil, err
 				}
 			}
-			out.Forward, out.Decoder, out.Upgrade, out.Calls = sv.forward, sv.decoder, sv.upgrade, sv.calls
+			out.Forward, out.Decoder, out.Transcoder, out.Upgrade, out.Calls = sv.forward, sv.decoder, sv.transcoder, sv.upgrade, sv.calls
 			gate = sv.gatesRequest()
 			if rt.Spec.Composition == nil && protocol != v1alpha1.UpstreamProtocolGraphQL {
 				out.Mirrors = b.mirrorsOf(rt, inFlight)
@@ -238,7 +238,7 @@ func (b *build) boundListeners(rt *v1alpha1.Route) []string {
 // attempts reads the same buffered input, when an auth.upstream-sigv4 of
 // an Upstream signs its payload, as each attempt signs the SHA-256 of the
 // body it sends, or when what the Route serves with does (gate): a
-// composition, or a Decoder. The client response is gated for a client
+// composition, a Decoder or a Transcoder. The client response is gated for a client
 // transform.response whose config or when reads the body, for an
 // auth.jwt-sign Policy, which signs into it, and for an ai.guardrail that
 // checks a stream whole; one that checks it event by event gates only a

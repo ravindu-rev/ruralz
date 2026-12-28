@@ -92,6 +92,9 @@ type LegError struct {
 	Kind resilience.Kind
 	// Err is the coded error.
 	Err error
+	// Detail says to the client why its request could not be made for this Upstream
+	// (snapshot.Explained), "" for every other error.
+	Detail string
 }
 
 // Error returns "upstream <name>: <coded error>".
@@ -148,6 +151,11 @@ const (
 // the responses: retryOn is asked only where the Caller allows a retry, the
 // response of an attempt that another one follows is dropped at once, and one
 // that is no answer ends the leg with ErrUnanswered.
+//
+// A leg whose request is transcoded (o.Transcoded) sends the request that comes
+// of it, and what it returns is made the client's afterwards, whether it came
+// from the Upstream or from a Policy of the leg. A request that cannot be made
+// for this Upstream ends the leg before any attempt.
 func (u *Upstream) Leg(ctx context.Context, o *snapshot.Outbound, t Target) (*snapshot.UpstreamResponse, error) {
 	if o == nil || o.X == nil {
 		return nil, errNoExchange
@@ -158,8 +166,18 @@ func (u *Upstream) Leg(ctx context.Context, o *snapshot.Outbound, t Target) (*sn
 	}
 	ls := m.getLeg()
 	defer m.putLeg(ls)
-	ls.init(u, o, t)
-	return ls.run(ctx)
+	if err := ls.init(ctx, u, o, t); err != nil {
+		le := &LegError{Upstream: u.name, Err: err}
+		if e, ok := errors.AsType[snapshot.Explained](err); ok {
+			le.Detail = e.Detail()
+		}
+		return nil, le
+	}
+	resp, err := ls.run(ctx)
+	if err != nil || o.Transcoded == nil {
+		return resp, err
+	}
+	return o.Transcoded.Response(ctx, resp), nil
 }
 
 // legState is one leg's working state, pooled by the Manager so a leg
@@ -169,9 +187,14 @@ type legState struct {
 	o    *snapshot.Outbound
 	t    Target
 	base *expr.Vars
-	// method, path and query are what every attempt sends.
+	// method, path, query, header and body are what every attempt sends.
 	method, path, query string
-	hooks               snapshot.LegRun
+	header              http.Header
+	body                snapshot.RequestBody
+	// asked is the method by which retryOn and failureWhen judge the attempts:
+	// the one they send, or the client's when its request is transcoded.
+	asked string
+	hooks snapshot.LegRun
 	// key is the ring-hash key; random is set when hashKey failed at run
 	// time, so every attempt picks a weighted random Endpoint.
 	key    uint64
@@ -251,7 +274,7 @@ func (m *Manager) putLeg(ls *legState) {
 	ls.leg.End(resilience.LegNotCounted)
 	ls.u, ls.o, ls.base, ls.hooks = nil, nil, nil, nil
 	ls.t = Target{}
-	ls.method, ls.path, ls.query = "", "", ""
+	ls.method, ls.asked, ls.path, ls.query, ls.header, ls.body = "", "", "", "", nil, nil
 	ls.key, ls.random = 0, false
 	clear(ls.tried)
 	ls.tried = ls.tried[:0]
@@ -269,41 +292,39 @@ func (m *Manager) putLeg(ls *legState) {
 	m.legs.Put(ls)
 }
 
-// init starts a leg of u for o.
-func (ls *legState) init(u *Upstream, o *snapshot.Outbound, t Target) {
+// init starts a leg of u for o. The error is that of a request that cannot be
+// transcoded for u.
+func (ls *legState) init(ctx context.Context, u *Upstream, o *snapshot.Outbound, t Target) error {
 	ls.u, ls.t = u, t
 	if ls.fleg = &ls.own; t.Caller != nil {
 		ls.fleg = new(filter.Leg)
 	}
 	ls.base = o.X.Vars()
 	ls.aim(o)
+	if o.Transcoded == nil {
+		return nil
+	}
+	sent, err := o.Transcoded.Request(ctx, o, u.name)
+	if err != nil {
+		return err
+	}
+	ls.method, ls.path, ls.query, ls.header, ls.body = sent.Method, sent.Path, sent.RawQuery, sent.Header, sent.Body
+	return nil
 }
 
 // aim has the attempts from here on send what o says.
 func (ls *legState) aim(o *snapshot.Outbound) {
-	ls.o = o
+	ls.o, ls.header, ls.body = o, o.X.Header(), o.Body
 	ls.method, ls.query = ls.t.Method, ""
 	if ls.method == "" {
 		ls.method = o.X.Method()
 	}
+	ls.asked = ls.method
 	if ls.t.Path != "" {
 		ls.path, ls.query = ls.t.Path, ls.t.RawQuery
 		return
 	}
-	// The client request message holds the forwarded path and query, as
-	// the request Phases left them: a transform.request set[] entry with
-	// target path at Gateway or Route scope rewrites the path every plain
-	// upstreams leg sends, while Exchange.Path keeps the client's
-	// (docs/architecture/03-data-plane.md "Transform Policies").
-	ls.path = o.X.Path()
-	if msg := o.X.Message(); msg != nil {
-		if p := msg.Path(); p != "" {
-			ls.path = p
-		}
-		ls.query = msg.RawQuery()
-	} else if v := o.X.Vars(); v != nil && v.Request != nil {
-		ls.query = v.Request.RawQuery()
-	}
+	ls.path, ls.query = filter.Target(o.X)
 }
 
 // gotConn counts the attempt on the connection the transport gave it
@@ -327,7 +348,7 @@ func (ls *legState) gotConn(info httptrace.GotConnInfo) {
 
 // reopen is the outgoing request's GetBody: a gated body reopens from the
 // first byte, so net/http may resend it on a fresh connection.
-func (ls *legState) reopen() (io.ReadCloser, error) { return ls.o.Body.Open() }
+func (ls *legState) reopen() (io.ReadCloser, error) { return ls.body.Open() }
 
 // deadlineTimer returns the state's attempt deadline timer, stopped; it is
 // made once, on the Manager's clock, so an attempt allocates no timer.
@@ -574,6 +595,9 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 		// Policy signs the very request the transport sends, after every
 		// onUpstreamRequest Filter of the attempt changed it, so nothing
 		// changes it once signed.
+		if gc != nil {
+			transport.AsSent(req)
+		}
 		ls.fleg.Request = req
 		if gen := ls.hooks.Sign(sctx, ls.fleg); gen != nil { //nolint:contextcheck // sctx is a context derived from ctx by begin.
 			closeBody(req)
@@ -751,7 +775,7 @@ func (ls *legState) choose() (ch balance.Choice, ep *epState, ok bool) {
 
 // openBody opens the request body for one attempt; a handshake has none.
 func (ls *legState) openBody() (io.ReadCloser, int64, error) {
-	b := ls.o.Body
+	b := ls.body
 	if b == nil || ls.u.ws != nil {
 		return http.NoBody, 0, nil
 	}
@@ -779,7 +803,7 @@ func (ls *legState) ownBody() []byte {
 }
 
 // replayable reports whether another attempt can send the body.
-func (ls *legState) replayable() bool { return ls.o.Body == nil || ls.o.Body.Replayable() }
+func (ls *legState) replayable() bool { return ls.body == nil || ls.body.Replayable() }
 
 // bodyOver reports whether an attempt ended because the client body passed
 // limits.maxRequestBodyBytes while it was sent: the body reader's
@@ -789,7 +813,7 @@ func (ls *legState) bodyOver(err error) bool {
 	if errors.Is(err, filter.ErrTooLarge) {
 		return true
 	}
-	ex, ok := ls.o.Body.(interface{ Exceeded() bool })
+	ex, ok := ls.body.(interface{ Exceeded() bool })
 	return ok && ex.Exceeded()
 }
 
@@ -797,7 +821,7 @@ func (ls *legState) bodyOver(err error) bool {
 // body failed while it was sent (body.Request.Broken): its framing broke,
 // it ended short of its declared length or its read deadline passed.
 func (ls *legState) bodyBroken() bool {
-	b, ok := ls.o.Body.(interface{ Broken() bool })
+	b, ok := ls.body.(interface{ Broken() bool })
 	return ok && b.Broken()
 }
 
@@ -1216,7 +1240,9 @@ func (ls *legState) drain(p *parked) {
 // response or the error, the attempt and the upstream (name and Endpoint).
 //
 // The method is the leg's own, since both fields ask what may be sent again: a
-// composition step, or the Node itself, may make a POST of a client's GET
+// composition step, or the Node itself, may make a POST of a client's GET. A
+// transcoded request is still the one that the client sent, in another protocol,
+// so its method stays the client's
 // (docs/architecture/09-traffic-management-and-resilience.md "Retries").
 func (ls *legState) legVars(attempt int, resp *http.Response, kind resilience.Kind, endpoint string) *expr.Vars {
 	v := &ls.vars
@@ -1225,8 +1251,8 @@ func (ls *legState) legVars(attempt int, resp *http.Response, kind resilience.Ki
 	} else {
 		*v = expr.Vars{}
 	}
-	if r := v.Request; r == nil || r.Method != ls.method {
-		ls.req = expr.Request{Method: ls.method}
+	if r := v.Request; r == nil || r.Method != ls.asked {
+		ls.req = expr.Request{Method: ls.asked}
 		if r != nil {
 			ls.req.Scheme, ls.req.Host, ls.req.Path, ls.req.PathParams, ls.req.Header = r.Scheme, r.Host, r.Path, r.PathParams, r.Header
 			ls.req.SetRawQuery(r.RawQuery())

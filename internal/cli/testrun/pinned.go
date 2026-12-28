@@ -4,6 +4,7 @@
 package testrun
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,16 +50,15 @@ type pinnedContent struct {
 }
 
 // sets reads the descriptor sets of pins.
-func (c pinnedContent) sets(pins []descriptorPin) []pinnedSet {
+func (c pinnedContent) sets(ctx context.Context, pins []descriptorPin) []pinnedSet {
 	out := make([]pinnedSet, 0, len(pins))
 	for _, pin := range pins {
 		s := pinnedSet{upstream: pin.upstream}
 		b, shown, err := c.read(pin.content)
-		if err == nil {
-			s.set, err = parseDescriptors(b)
-		}
 		if err != nil {
 			s.err = fmt.Errorf("%s %w", shown, err)
+		} else if s.set, err = parseDescriptors(ctx, b); err != nil {
+			s.err = fmt.Errorf("%s: %w", shown, err)
 		}
 		out = append(out, s)
 	}

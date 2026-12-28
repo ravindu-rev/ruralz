@@ -609,14 +609,20 @@ func exampleBundles(t testing.TB, s *suite) []string {
 
 // exampleFiles returns what an example entry holds for example x: bundle/
 // the Bundle's files of examples/x, its configuration and .ruralzignore
-// files (isExampleFile), so no other file beside them is an input;
-// environments.yaml that of examples/control; and for the example Bundle
-// its JSON twin.
+// files (isExampleFile) and those that a render of it pins, so no other file
+// beside them is an input; environments.yaml that of examples/control; and
+// for the example Bundle its JSON twin.
 func exampleFiles(t *testing.T, s *suite, x string) map[string][]byte {
 	t.Helper()
 	out := map[string][]byte{}
+	pinned := map[string]bool{}
+	for _, res := range exampleRenders(t, s, x) {
+		for _, f := range res.Validated.PinnedPaths() {
+			pinned[f.Path] = true
+		}
+	}
 	for name, data := range readTree(t, s.path(examplesDir+"/"+x)) {
-		if isExampleFile(name) {
+		if isExampleFile(name) || pinned[name] {
 			out[corpus.BundleDir+"/"+name] = data
 		}
 	}

@@ -1,0 +1,26 @@
+[
+  {
+    "code": "RZ-CFG-061",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 33,
+    "column": 5,
+    "resource": {
+      "kind": "Route",
+      "name": "count-orders"
+    },
+    "path": [
+      "spec",
+      "upstreams"
+    ],
+    "message": "no method that the Route matches has an HTTP request, such as \"shop.orders.v1.OrderService.CountOrders\", which has no google.api.http rule that says a whole path",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 21,
+        "column": 7,
+        "message": "descriptors pinned in"
+      }
+    ]
+  }
+]

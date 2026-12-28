@@ -10,6 +10,7 @@
 package filter
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -75,6 +76,24 @@ type Response struct {
 	// Upstream response, and Message.Generated reports false
 	// (docs/architecture/03-data-plane.md "Short-circuit"). Code is "".
 	Cached bool
+}
+
+// Target returns the path and the raw query that the legs of x's request ask their
+// Upstreams for: as the request Phases left them, with the rewrite of a
+// transform.request that has one, while Exchange.Path is the path that the client
+// asked for (docs/architecture/03-data-plane.md "Transform Policies"). It holds in
+// every Phase of the client chain.
+func Target(x Exchange) (path, rawQuery string) {
+	if m := x.Message(); m != nil {
+		// A response has neither.
+		if path, rawQuery = m.Path(), m.RawQuery(); path != "" || rawQuery != "" {
+			return cmp.Or(path, x.Path()), rawQuery
+		}
+	}
+	if v := x.Vars(); v != nil && v.Request != nil {
+		return cmp.Or(v.Request.Path, x.Path()), v.Request.RawQuery()
+	}
+	return x.Path(), x.Received().RawQuery
 }
 
 // Received describes the client request as it arrived, before any Policy

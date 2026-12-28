@@ -42,6 +42,10 @@ func TestDispatch(t *testing.T) {
 		served = append(served, "decoder")
 		return struct{}{}, nil
 	})
+	transcoder := handlertest.TranscoderFunc(func(context.Context, *snapshot.Outbound) error {
+		served = append(served, "transcoder")
+		return nil
+	})
 	forward := handlertest.ForwardFunc(func(context.Context, *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 		served = append(served, "forward")
 		return textResp(http.StatusOK, "hello"), nil
@@ -79,6 +83,8 @@ func TestDispatch(t *testing.T) {
 		{"graphql that nothing serves", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolGraphQL}, http11, "", 500, codeFault, nil, false},
 		{"grpc call", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolGRPC, Calls: calls}, http2, "", 200, "", []string{"calls"}, false},
 		{"grpc upgrade", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolGRPC, Calls: calls}, http11, "websocket", 400, codeWebSocket, nil, false},
+		{"transcoded request", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolGRPC, Transcoder: transcoder, Forward: forward, Body: gated}, http11, "", 200, "", []string{"transcoder", "forward"}, true},
+		{"transcoded upgrade", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolGRPC, Transcoder: transcoder, Forward: forward, Body: gated}, http11, "websocket", 400, codeWebSocket, nil, false},
 		{"ai request", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolAI, Decoder: decoder, Forward: forward, Body: gated}, http11, "", 200, "", []string{"decoder", "forward"}, true},
 		{"ai upgrade", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolAI, Decoder: decoder, Forward: forward, Body: gated}, http11, "websocket", 400, codeWebSocket, nil, false},
 		{"unserved protocol", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolKafka, Forward: forward}, http11, "", 500, codeFault, nil, false},

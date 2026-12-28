@@ -8,9 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -20,6 +23,8 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
+
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 )
 
 // messageOf returns the message name of fields, numbered from 1 on. A field is
@@ -148,10 +153,54 @@ func marshal(t *testing.T, m proto.Message) string {
 	return string(b)
 }
 
+// peer is a descriptor set as the protobuf library reads it. The servers of the
+// tests speak by it, so that what a case sends and how it reads what comes back
+// are held against another implementation.
+type peer struct {
+	files *protoregistry.Files
+	types *dynamicpb.Types
+}
+
+// peerOf returns the peer of set.
+func peerOf(t *testing.T, set *descriptorpb.FileDescriptorSet) *peer {
+	t.Helper()
+	files, err := protodesc.NewFiles(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &peer{files: files, types: dynamicpb.NewTypes(files)}
+}
+
+// method returns the method of path, or nil for none.
+func (p *peer) method(path string) protoreflect.MethodDescriptor {
+	d, err := p.files.FindDescriptorByName(protoreflect.FullName(strings.ReplaceAll(strings.TrimPrefix(path, "/"), "/", ".")))
+	if err != nil {
+		return nil
+	}
+	m, _ := d.(protoreflect.MethodDescriptor)
+	return m
+}
+
+// read returns the message of type md whose JSON form is text.
+func (p *peer) read(md protoreflect.MessageDescriptor, text string) (*dynamicpb.Message, error) {
+	msg := dynamicpb.NewMessage(md)
+	return msg, protojson.UnmarshalOptions{Resolver: p.types}.Unmarshal([]byte(text), msg)
+}
+
+// text returns the JSON form of msg on one line, its members in order.
+func (p *peer) text(msg proto.Message) (string, error) {
+	b, err := protojson.MarshalOptions{Resolver: p.types}.Marshal(msg)
+	if err != nil {
+		return "", err
+	}
+	v, _ := oneJSON(b)
+	return secrets(nil).text(v), nil
+}
+
 // shopMethod returns the method path of the services that the tests call.
 func shopMethod(t *testing.T, path string) *method {
 	t.Helper()
-	set, err := parseDescriptors([]byte(marshal(t, shopSet())))
+	set, err := parseDescriptors(t.Context(), []byte(marshal(t, shopSet())))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,23 +221,28 @@ func decoded(t *testing.T, text string) any {
 	return v
 }
 
-// compared returns how got, a message that the method returns, differs from
-// want, both in the JSON form of Protocol Buffers: got goes over the wire.
-func compared(t *testing.T, m *method, got, want string) []string {
+// compared returns how got, a message that the method path returns, differs
+// from want, both in the JSON form of Protocol Buffers: the protobuf library
+// puts got on the wire.
+func compared(t *testing.T, path, got, want string) []string {
 	t.Helper()
-	out, err := m.fromJSON(m.desc.Output(), decoded(t, got), false)
-	if err != nil {
-		t.Fatalf("message %s: %v", got, err)
-	}
-	msg, err := m.receive([]byte(marshal(t, out.Interface())))
-	if err != nil {
-		t.Fatalf("message %s: %v", got, err)
-	}
+	return received(t, path, marshalJSON(t, path, got), want)
+}
+
+// received returns how the message that the method path returned as b differs
+// from want, a message in the JSON form of Protocol Buffers.
+func received(t *testing.T, path, b, want string) []string {
+	t.Helper()
+	m := shopMethod(t, path)
 	exp, err := m.expect(decoded(t, want))
 	if err != nil {
 		t.Fatalf("expected message %s: %v", want, err)
 	}
-	return secrets(nil).subset("m", m.form(decoded(t, want), exp), m.form(decoded(t, want), msg))
+	got, err := m.receive([]byte(b), decoded(t, want))
+	if err != nil {
+		t.Fatalf("message %x: %v", b, err)
+	}
+	return secrets(nil).subset("m", exp, got)
 }
 
 // TestMessageForms checks the comparison of a message that came back with the
@@ -227,7 +281,7 @@ func TestMessageForms(t *testing.T) {
 			"null of what is set", `{"item": {"sku": "a", "quantity": 2}, "i32": 5, "numbers": [1, 2], "labels": {"a": "b"}, "maybe": 0, "left": "", "at": "2026-12-01T00:00:00Z", "textValue": "", "detail": {` + cart + `Item", "sku": "a"}, "empty": {}}`,
 			`{"item": null, "i32": null, "numbers": null, "labels": null, "maybe": null, "left": null, "at": null, "textValue": null, "detail": null, "empty": null}`,
 			[]string{
-				`m.at is "2026-12-01T00:00:00Z", want null`, `m.detail is {"@type":"type.googleapis.com/shop.cart.v1.Item"}, want null`, "m.empty is {}, want null", "m.i32 is 5, want null",
+				`m.at is "2026-12-01T00:00:00Z", want null`, `m.detail is {"@type":"type.googleapis.com/shop.cart.v1.Item","sku":"a"}, want null`, "m.empty is {}, want null", "m.i32 is 5, want null",
 				`m.item is {"quantity":2,"sku":"a"}, want null`, `m.labels is {"a":"b"}, want null`, `m.left is "", want null`, "m.maybe is 0, want null", "m.numbers is [1,2], want null", `m.textValue is "", want null`,
 			},
 		},
@@ -243,7 +297,7 @@ func TestMessageForms(t *testing.T) {
 		{"a longer list", `{"items": [{}, {}, {}]}`, `{"items": [{}]}`, []string{"m.items has 3 elements, want 1"}},
 		{
 			"some entries of a map", `{"labels": {"a": "1", "b": "2"}, "places": {"7": {"sku": "x", "quantity": 3}}, "blobs": {"true": "YQ=="}}`,
-			`{"labels": {"a": "1", "c": "3"}, "places": {"+007": {"sku": "y"}}, "blobs": {"true": "Yg==", "false": ""}}`,
+			`{"labels": {"a": "1", "c": "3"}, "places": {"7": {"sku": "y"}}, "blobs": {"true": "Yg==", "false": ""}}`,
 			[]string{"m.blobs.false missing", `m.blobs.true is "YQ==", want "Yg=="`, "m.labels.c missing", `m.places.7.sku is "x", want "y"`},
 		},
 
@@ -280,41 +334,77 @@ func TestMessageForms(t *testing.T) {
 			`{"detail": {"@type": "type.googleapis.com/google.protobuf.Any", "value": {` + cart + `Item", "sku": "b"}}}`,
 			[]string{`m.detail.value.sku is "a", want "b"`},
 		},
+		{"an Any without anything", `{"detail": {}}`, `{"detail": {` + cart + `Item"}}`, []string{`m.detail.@type is "", want "type.googleapis.com/shop.cart.v1.Item"`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			check(t, compared(t, shopMethod(t, "/shop.cart.v1.CartService/Echo"), tc.got, tc.want), tc.fails...)
+			check(t, compared(t, echo, tc.got, tc.want), tc.fails...)
 		})
 	}
+}
+
+// echo is the method whose message has a field of every kind.
+const echo = "/shop.cart.v1.CartService/Echo"
+
+// TestUndeclaredAny checks a google.protobuf.Any of a type that the set does
+// not declare: its bytes are the member value.
+func TestUndeclaredAny(t *testing.T) {
+	const typ = `"@type": "type.googleapis.com/shop.stock.v1.Lot"`
+	b := marshal(t, &anypb.Any{TypeUrl: "type.googleapis.com/shop.stock.v1.Lot", Value: []byte("abc")})
+	detail := shopMethod(t, echo).Output().ByName("detail").Number()
+	b = string(protowire.AppendString(protowire.AppendTag(nil, protowire.Number(detail), protowire.BytesType), b))
+	check(t, received(t, echo, b, `{"detail": {`+typ+`, "value": "YWJj"}}`))
+	check(t, received(t, echo, b, `{"detail": {`+typ+`}}`))
+	check(t, received(t, echo, b, `{"detail": {`+typ+`, "value": "YWI="}}`), `m.detail.value is "YWJj", want "YWI="`)
+	check(t, received(t, echo, b, `{"detail": null}`), `m.detail is {"@type":"type.googleapis.com/shop.stock.v1.Lot","value":"YWJj"}, want null`)
 }
 
 // TestMessageFormsOfProto2 checks what proto2 alone has: a required field,
 // which an expected message may leave out and a sent one may not, a field with
 // presence and an extension.
 func TestMessageFormsOfProto2(t *testing.T) {
-	m := shopMethod(t, "/shop.legacy.v1.LegacyService/Import")
-	const order = `{"id": "7", "[shop.legacy.v1.note]": "fragile"}`
-	check(t, compared(t, m, order, `{"[shop.legacy.v1.note]": "fragile"}`))
-	check(t, compared(t, m, order, `{"id": "8", "count": 0, "[shop.legacy.v1.note]": "heavy"}`),
+	const (
+		path  = "/shop.legacy.v1.LegacyService/Import"
+		order = `{"id": "7", "[shop.legacy.v1.note]": "fragile"}`
+	)
+	check(t, compared(t, path, order, `{"[shop.legacy.v1.note]": "fragile"}`))
+	check(t, compared(t, path, order, `{"id": "8", "count": 0, "[shop.legacy.v1.note]": "heavy"}`),
 		`m.[shop.legacy.v1.note] is "fragile", want "heavy"`, "m.count is null, want 0", `m.id is "7", want "8"`)
-	if _, err := m.encode(decoded(t, `{"count": 1}`)); err == nil || err.Error() != "is no shop.legacy.v1.Order: required field shop.legacy.v1.Order.id not set" {
+	if _, err := shopMethod(t, path).encode(decoded(t, `{"count": 1}`)); err == nil || err.Error() != `is no shop.legacy.v1.Order: field "id" is required, and is not set` {
 		t.Errorf("encode without the required field = %v", err)
 	}
+	// Bytes of a field without its message, and a string that is no text.
+	check(t, received(t, path, "\x0a\x01\xff", `{"count": null}`))
+	check(t, received(t, path, "\x0a\x01\xff", `{"id": "7"}`), `m.id is "a string that is no valid UTF-8", want "7"`)
 }
 
-// TestMessageWithoutAJSONForm checks that a value which JSON cannot show is
-// a difference with its reason.
+// TestMessageWithoutAJSONForm checks that a value which JSON cannot show is a
+// difference with its reason where a case names it, and nothing where the case
+// names other fields, at any level of the message.
 func TestMessageWithoutAJSONForm(t *testing.T) {
-	m := shopMethod(t, "/shop.cart.v1.CartService/Echo")
-	msg := dynamicpb.NewMessage(m.desc.Output())
-	at := msg.Mutable(m.desc.Output().Fields().ByName("at")).Message()
-	at.Set(at.Descriptor().Fields().ByName("seconds"), protoreflect.ValueOfInt64(1<<40))
-	want := decoded(t, `{"at": "2026-12-01T00:00:00Z"}`)
-	exp, err := m.expect(want)
+	const late = `"a google.protobuf.Timestamp outside the years 1 to 9999, or with nanoseconds that are no part of a second"`
+	set := peerOf(t, shopSet())
+	msg, err := set.read(set.method(echo).Output(), `{"text": "a", "inner": {"text": "b"}, "items": [{"sku": "c"}], "detail": {"@type": "type.googleapis.com/shop.cart.v1.Item", "sku": "d"}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(t, secrets(nil).subset("m", m.form(want, exp), m.form(want, msg)),
-		`m.at is "google.protobuf.Timestamp: seconds out of range 1099511627776", want "2026-12-01T00:00:00Z"`)
+	field := func(m protoreflect.Message, name protoreflect.Name) protoreflect.FieldDescriptor {
+		return m.Descriptor().Fields().ByName(name)
+	}
+	outer := msg.ProtoReflect()
+	for _, m := range []protoreflect.Message{outer, outer.Mutable(field(outer, "inner")).Message()} {
+		at := m.Mutable(field(m, "at")).Message()
+		at.Set(field(at, "seconds"), protoreflect.ValueOfInt64(1<<40))
+	}
+	detail := outer.Mutable(field(outer, "detail")).Message()
+	detail.Set(field(detail, "value"), protoreflect.ValueOfBytes([]byte("\x0a")))
+	b := marshal(t, msg)
+
+	check(t, received(t, echo, b, `{"text": "a", "inner": {"text": "b"}, "items": [{"sku": "c"}]}`))
+	check(t, received(t, echo, b, `{"at": "2026-12-01T00:00:00Z", "inner": {"at": "2026-12-01T00:00:00Z"}, "detail": {"@type": "type.googleapis.com/shop.cart.v1.Item"}}`),
+		`m.at is `+late+`, want "2026-12-01T00:00:00Z"`,
+		`m.detail is "a google.protobuf.Any whose value is no message of its type", want an object`,
+		`m.inner.at is `+late+`, want "2026-12-01T00:00:00Z"`)
+	check(t, received(t, echo, b, `{"inner": null}`), `m.inner is {"at":`+late+`,"text":"b"}, want null`)
 }
 
 // TestDescriptorProblems checks the failure of a case whose descriptor set
@@ -328,29 +418,36 @@ func TestDescriptorProblems(t *testing.T) {
 	write(t, dir, "empty.binpb", "")
 	write(t, dir, "text.proto", "syntax = \"proto3\";\n")
 	write(t, dir, "broken.binpb", marshal(t, &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{{
-		Name: new("a.proto"), Syntax: new("proto3"), MessageType: []*descriptorpb.DescriptorProto{messageOf("A", "Nothing b")},
+		Name: new("a.proto"), Syntax: new("proto3"), EnumType: []*descriptorpb.EnumDescriptorProto{{Name: new("State")}},
 	}}}))
-	const get = "/shop.cart.v1.CartService/GetCart"
+	const (
+		get   = "/shop.cart.v1.CartService/GetCart"
+		build = "protoc --include_imports --descriptor_set_out=<file> writes one"
+	)
 	for _, tc := range []struct{ name, path, set, messages, expect, want string }{
 		{"no file", get, "none.binpb", "[{}]", "{status: 200}", "descriptors: "},
-		{"no FileDescriptorSet", get, "./text.proto", "[{}]", "{status: 200}", "descriptors: ./text.proto is no binary FileDescriptorSet: cannot parse invalid wire-format data"},
-		{"an empty file", get, "empty.binpb", "[{}]", "{status: 200}", "descriptors: empty.binpb is a FileDescriptorSet without a file"},
-		{"no imports", get, "alone.binpb", "[{}]", "{status: 200}", "descriptors: alone.binpb lacks google/protobuf/any.proto, which shop/cart/v1/cart.proto imports: write it with its imports, as protoc --include_imports does"},
-		{"an invalid set", get, "broken.binpb", "[{}]", "{status: 200}", "descriptors: broken.binpb is an invalid FileDescriptorSet: "},
+		{"no FileDescriptorSet", get, "./text.proto", "[{}]", "{status: 200}", "descriptors: ./text.proto: the content is no binary FileDescriptorSet: " + build},
+		{"an empty file", get, "empty.binpb", "[{}]", "{status: 200}", "descriptors: empty.binpb: the content is empty, not a binary FileDescriptorSet: " + build},
+		{"no imports", get, "alone.binpb", "[{}]", "{status: 200}", `descriptors: alone.binpb: file "shop/cart/v1/cart.proto" imports "google/protobuf/any.proto", which the FileDescriptorSet does not hold: ` +
+			"build the set with protoc --include_imports --descriptor_set_out=<file>, or with buf build --as-file-descriptor-set"},
+		{"an invalid set", get, "broken.binpb", "[{}]", "{status: 200}", `descriptors: broken.binpb: enum "State" has no value`},
 		{"another method", "/shop.cart.v1.CartService/DropCart", "shop.binpb", "[{}]", "{status: 200}", "descriptors: shop.binpb has no method /shop.cart.v1.CartService/DropCart"},
 		{"another service", "/shop.cart.v2.CartService/GetCart", "shop.binpb", "[{}]", "{status: 200}", "descriptors: shop.binpb has no method /shop.cart.v2.CartService/GetCart"},
 		{"a message for a service", "/shop.cart.v1.Cart/id", "shop.binpb", "[{}]", "{status: 200}", "descriptors: shop.binpb has no method /shop.cart.v1.Cart/id"},
 		{"an unknown field", get, "shop.binpb", `[{}, {cart_idx: "42"}]`, "{status: 200}", `request messages[1] is no shop.cart.v1.GetCartRequest: unknown field "cart_idx"`},
-		{"a value of another type", get, "shop.binpb", "[{cartId: 42}]", "{status: 200}", "request messages[0] is no shop.cart.v1.GetCartRequest: invalid value for string field cartId: 42"},
-		{"a message that is no object", get, "shop.binpb", "[a]", "{status: 200}", `request messages[0] is no shop.cart.v1.GetCartRequest: unexpected token "a"`},
+		{"a value of another type", get, "shop.binpb", "[{cartId: 42}]", "{status: 200}", `request messages[0] is no shop.cart.v1.GetCartRequest: field "cart_id" is no string: 42`},
+		{"an object for a value", get, "shop.binpb", "[{cartId: {a: 1}}]", "{status: 200}", `request messages[0] is no shop.cart.v1.GetCartRequest: field "cart_id" is no string`},
+		{"a field under two names", get, "shop.binpb", `[{cartId: "42", cart_id: "43"}]`, "{status: 200}", `request messages[0] is no shop.cart.v1.GetCartRequest: field "cart_id" occurs twice, by two of its names: "cart_id"`},
+		{"a message that is no object", get, "shop.binpb", "[a]", "{status: 200}", `request messages[0] is no shop.cart.v1.GetCartRequest: the message is no object: "a"`},
 		{"an unknown expected field", get, "shop.binpb", "[{}]", "{messages: [{idx: a}]}", `expect messages[0] is no shop.cart.v1.Cart: unknown field "idx"`},
-		{"an expected enum value of no name", get, "shop.binpb", "[{}]", "{messages: [{state: SHUT}]}", `expect messages[0] is no shop.cart.v1.Cart: invalid value for enum field state: "SHUT"`},
+		{"an unknown field inside", get, "shop.binpb", "[{}]", "{messages: [{items: [{}, {size: 1}]}]}", `expect messages[0] is no shop.cart.v1.Cart: unknown field "size" in "items[1]"`},
+		{"an expected enum value of no name", get, "shop.binpb", "[{}]", "{messages: [{state: SHUT}]}", `expect messages[0] is no shop.cart.v1.Cart: field "state" is no name of a value of enum "shop.cart.v1.State": "SHUT"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := failures(t, targetAt(t, "http://127.0.0.1:1", still()), dir, caseFileOf(
 				"{name: c, protocol: grpc, request: {path: "+tc.path+", descriptors: {file: "+tc.set+"}, messages: "+tc.messages+"}, expect: "+tc.expect+"}"))
-			// Where the reason is the system's or the module's, its start says
-			// which file it is about.
+			// Where the reason is the system's, its start says which file it is
+			// about.
 			open := strings.HasSuffix(tc.want, ": ")
 			if len(got) != 1 || (!open && got[0] != tc.want) || (open && (!strings.HasPrefix(got[0], tc.want) || got[0] == tc.want)) {
 				t.Errorf("failures %q, want the one %q", got, tc.want)
@@ -359,24 +456,18 @@ func TestDescriptorProblems(t *testing.T) {
 	}
 }
 
-// TestProtoText checks that no failure shows the prefix of the protobuf
-// module, whose spaces vary, nor a position in a text that no file holds.
-func TestProtoText(t *testing.T) {
-	for in, want := range map[string]string{
-		"proto: (line 1:2): unknown field \"a\"":             `unknown field "a"`,
-		"proto:\u00a0(line 1:2): unknown field \"a\"":        `unknown field "a"`,
-		"proto:\u00a0syntax error (line 1:2): unexpected }":  "unexpected }",
-		"proto: cannot parse invalid wire-format data":       "cannot parse invalid wire-format data",
-		"google.protobuf.Duration: seconds out of range 1x":  "google.protobuf.Duration: seconds out of range 1x",
-		"proto: field (line 1:2): of a text stays as it is ": "field (line 1:2): of a text stays as it is ",
-	} {
-		if got := protoText(textError(in)); got != want {
-			t.Errorf("protoText(%q) = %q, want %q", in, got, want)
-		}
+// TestSetOverALimit checks that a case reads a descriptor set within the limits
+// of a Node: one that a Node refuses is none that a case takes.
+func TestSetOverALimit(t *testing.T) {
+	file := &descriptorpb.FileDescriptorProto{Name: new("a.proto"), Syntax: new("proto3")}
+	in := &file.MessageType
+	for range descriptor.DefaultLimits().Nesting + 2 {
+		m := &descriptorpb.DescriptorProto{Name: new("M")}
+		*in = append(*in, m)
+		in = &m.NestedType
+	}
+	_, err := parseDescriptors(t.Context(), []byte(marshal(t, &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{file}})))
+	if err == nil || !strings.HasSuffix(err.Error(), " declares messages more than 32 levels deep") {
+		t.Errorf("the set was read with the error %v, want that it nests too deep", err)
 	}
 }
-
-// textError is an error of its own text.
-type textError string
-
-func (e textError) Error() string { return string(e) }

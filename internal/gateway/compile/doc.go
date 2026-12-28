@@ -65,18 +65,21 @@
 // cannot diverge, with one shared LegChain per Upstream; its forwarder
 // (upstream/forward.New for upstreams, the composition engine for
 // composition), or, for a redirect Route, its redirect (internal/gateway/redirect,
-// with no forwarder and no body need); the mirrors of a Route with upstreams
-// of any protocol but graphql, in Upstream name order, each with the in-flight
-// counter of the previous snapshot's mirror of the same Route and Upstream, so
-// maxInFlight bounds the Node across Hot Reloads, and its
-// ruralz_upstream_mirrors_total handles; its Route timeout (15 s); the
+// with no forwarder and no body need); the Server of its sessions or calls; where
+// it has HTTP criteria and grpc Upstreams, or match.grpc and http Upstreams, the
+// google.api.http rules within its reach (validate.Reach), compiled from the
+// descriptors that the Upstreams pin, once for every Route that uses a set; the
+// mirrors of a Route with upstreams of any protocol but graphql, in Upstream name
+// order, each with the in-flight counter of the previous snapshot's mirror of the
+// same Route and Upstream, so maxInFlight bounds the Node across Hot Reloads, and
+// its ruralz_upstream_mirrors_total handles; its Route timeout (15 s); the
 // largest stateStoreTimeout of its State Store Policies; and its body
 // needs: the request body is gated when a client Policy gates it (an
 // onRequestBody Policy, a transform.request whose config needs the body),
-// when an Upstream-scope transform.request needs it, or when its composition
-// does, and a JSON body has to be strict JSON where a CEL field of the Route
-// reads request.body, or a Policy on its client leg or on an Upstream leg
-// reads the body, in a CEL field or by what its Filter says
+// when an Upstream-scope transform.request needs it, or when its composition,
+// its Decoder or its Transcoder does, and a JSON body has to be strict JSON where
+// a CEL field of the Route reads request.body, or a Policy on its client leg or on
+// an Upstream leg reads the body, in a CEL field or by what its Filter says
 // (filter.JSONReader), except on a Route with a Decoder, which refuses such a
 // body itself; the client response is gated for a client transform.response whose
 // config or when reads the body, and for an ai.guardrail, which leaves a stream

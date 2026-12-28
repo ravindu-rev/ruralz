@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -104,7 +105,9 @@ type rpc struct {
 func (c rpc) String() string { return c.service + "/" + c.method + " in " + c.by.String() }
 
 // unary reports a method with one message each way.
-func (c rpc) unary() bool { return c.method == mGet || c.method == mPut }
+func (c rpc) unary() bool {
+	return !slices.Contains([]string{mUpload, mWatch, mChat}, c.method)
+}
 
 // bare reports a call in the unary form of Connect, whose message is the whole
 // content of its request and its response.

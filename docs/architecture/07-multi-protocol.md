@@ -77,7 +77,7 @@ Toward the client the Node answers as the origin server, and toward the Upstream
 | Asterisk-form target | `OPTIONS *` matches no Route: 404 `RZ-RT-001`. The listeners' servers set `DisableGeneralOptionsHandler`, so `net/http` passes the request on instead of answering 200 itself ([source](https://pkg.go.dev/net/http#Server)), as quic-go does | RFC 9112 section 3.2.4 |
 | `Host` and `:authority` | An HTTP/2 request whose `Host` names another host than `:authority`, compared lowercased and without a default port, is malformed and gets 400 `RZ-RT-017`; an HTTP/3 request is malformed once the two are not the same letter for letter. `net/http` answers an HTTP/1.1 request without `Host`, or with two, with a plain 400 ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/server.go)). Toward the Upstream, `Host` is the Endpoint authority, and the client's host travels in `X-Forwarded-Host` ([Client address](08-security-and-identity.md#ip-filtering-and-geoip)) | RFC 9112 section 3.2; RFC 9113 section 8.3.1; RFC 9114 section 4.3.1 |
 | `Content-Length` | Equal repeated field lines count as one; differing values, or a comma-separated list, get a plain 400 from `net/http`, which closes the connection ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/transfer.go)). On HTTP/2, a `content-length` that differs from the DATA payload makes the request malformed, and the Upstream never receives it complete: `net/http` resets the stream with `PROTOCOL_ERROR` for DATA beyond the declared length, for differing `content-length` field lines and for content declared on a stream that ends with its HEADERS; a value that is not a decimal number, such as a comma-separated list, which its HTTP/2 server reads as 0, reaches the handler's framing check, 400 `RZ-RT-017` ([Data plane](03-data-plane.md#listeners-and-protocols)); a stream that ends short is reset with the `INTERNAL_ERROR` of an aborted request, since a handler cannot choose the reset code ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/net/http/internal/http2/server.go)). On HTTP/3, a length that differs from the content, field lines that differ and a value that is not one decimal number each make the request malformed. On both, content is known to end where it should only once the stream did, so the last of a declared length goes to the Upstream after that | RFC 9110 section 8.6; RFC 9112 section 6.3; RFC 9113 section 8.1.1; RFC 9114 section 4.1.2 |
-| `HEAD` and 304 | `methods` match literally: a HEAD meets a Route whose `methods` list HEAD, or that sets none. A forwarded HEAD stays HEAD, and its response keeps the Upstream's framing fields without content; a 304 has no content; a generated response to a HEAD sends its header section only | RFC 9110 sections 9.3.2 and 15.4.5; RFC 9112 section 6.3 |
+| `HEAD` and 304 | `methods` match literally: a HEAD meets a Route whose `methods` list HEAD, or that sets none. A forwarded HEAD stays HEAD, and its response keeps the Upstream's framing fields without content; a transcoded one is a call, of whose reply the client gets the header section ([HTTP rules](#http-rules)); a 304 has no content; a generated response to a HEAD sends its header section only | RFC 9110 sections 9.3.2 and 15.4.5; RFC 9112 section 6.3 |
 
 ### HTTP/3
 
@@ -125,7 +125,7 @@ Each WebSocket session, streamed gRPC call, SSE response and GraphQL subscriptio
 | Milestone | Planned (M3: gRPC and GraphQL) |
 | Use cases | Service and mobile RPC; browsers through gRPC-Web or Connect; REST clients through transcoding |
 | Kind mapping | `Route.spec.match.grpc.service`, optional `method`, or `path` and `methods` for transcoding; `Upstream.spec.protocol: grpc` (`http` for reverse transcoding); descriptors in `Upstream.spec.grpc.descriptors` |
-| Policy applicability | Header-Phase types read metadata as headers; body-Phase types and `cache` only on unary calls ([Policies on calls](#policies-on-calls)); `cors` only for browser clients |
+| Policy applicability | Header-Phase types read metadata as headers; body-Phase types and `cache` only on unary calls ([Policies on calls](#policies-on-calls)); `cors` only for browser clients. On requests that become calls, every type as on HTTP ([HTTP/JSON transcoding](#httpjson-transcoding-and-reflection)) |
 | Limits | The message of a unary call is a body, held to `limits.maxRequestBodyBytes` and `maxResponseBodyBytes`; each message of any other call, a native unary call without descriptors included, is a chunk, held to `limits.maxChunkBytes`. The Route `timeout` clamps the time a client gives its call. Native gRPC needs HTTP/2, or HTTP/1.1 for a call with one request message |
 
 ### Libraries and pass-through
@@ -180,7 +180,7 @@ An Upstream that ends a call before its first message has answered it. The respo
 
 A reply over `limits.maxResponseBodyBytes` is 502 `RZ-UP-010`, and a message of a stream over `limits.maxChunkBytes` ends it with `RZ-RT-013`; the client gets `RESOURCE_EXHAUSTED` for both. The Node charges a message of the Upstream once it is whole.
 
-Policies of the Upstream see an attempt as a request: a POST on `/<service>/<method>` with the metadata as header fields. What `auth.upstream-sigv4` signs as the body is what goes out, the message behind the five bytes that gRPC puts before one.
+Policies of the Upstream see an attempt as a request: a POST on `/<service>/<method>` with the metadata as header fields. `auth.upstream-sigv4` signs what goes out: the metadata in the form that a call gives it, the content type of gRPC, and as the body the message behind the five bytes that gRPC puts before one.
 
 ### Metadata and status
 
@@ -202,7 +202,7 @@ The compression of a client ends at the Node. A message goes to the Upstream unc
 
 ### Policies on calls
 
-Which Phases run is in [Filter Chain applicability per protocol](#filter-chain-applicability-per-protocol). In the body Phases of a unary call, Policies, Plugins and CEL know a message in one form, its [JSON form](#json-form-of-messages), whatever the client speaks:
+Which Phases run is in [Filter Chain applicability per protocol](#filter-chain-applicability-per-protocol). In the body Phases of a unary call, Policies, Plugins and CEL know a message in one form, its [JSON form](#json-form-of-messages), whatever the client speaks. Only the Policies of an `http` Upstream work on the messages of its API ([Reverse transcoding](#reverse-transcoding)):
 
 | Of a unary call | What a Policy finds, or what becomes of its answer |
 |---|---|
@@ -248,6 +248,8 @@ A request that no Route takes, or that is refused before the match, is answered 
 
 A Route matching HTTP criteria to a `grpc` Upstream transcodes unary calls: `google.api.http` annotations name the method, path parameters, query and JSON body build the request, and the reply becomes JSON. A `match.grpc` Route to an `http` Upstream applies them the other way ([Reverse transcoding](#reverse-transcoding)). The mapping is that of the comment in `google/api/http.proto` ([source](https://github.com/googleapis/googleapis/blob/master/google/api/http.proto)), and the JSON of a message is ProtoJSON ([source](https://protobuf.dev/programming-guides/json/)). Both leave cases open on which implementations differ, and the parts below say what a Node does in each.
 
+`examples/transcoding-bundle/cart.yaml`, a Route for REST clients to a service that speaks gRPC:
+
 ```yaml
 apiVersion: ruralz/v1alpha1
 kind: Route
@@ -276,13 +278,23 @@ spec:
   grpc:
     descriptors:
       file: protos/cart.binpb   # FileDescriptorSet carrying the google.api.http annotations
-      digest: "sha256:92743b066bff8238e590203210b92ddea02e26659db70750d976374a195d257a"
+      digest: "sha256:e41febccc08cac6a976dee2d092b67e82e4498dd9d208d6ea4c981cc0b08a39d"
   timeout: 2s
 ```
 
 `Upstream.spec.grpc.descriptors` holds exactly one of `file`, a Bundle-relative FileDescriptorSet with its `digest`, or `image`, an OCI reference with a required `@sha256:` digest ([Content pinned by digest](02-configuration-model.md#content-pinned-by-digest)). The pin sits in the resource, so the Revision digest covers the set, and content that does not hash to it is RZ-CFG-027. `grpc` Upstreams take it, and `http` Upstreams for reverse transcoding. Without usable descriptors validation refuses a transcoding Route with RZ-CFG-061, and a JSON-codec call on a `match.grpc` Route still gets `UNIMPLEMENTED` at runtime.
 
-The transcoder takes the request as its request Phases leave it, just before `onRoute`. So the Policies of the Gateway and the Route work on the client's HTTP messages, and those of the Upstream on the messages of the call, in their [JSON form](#json-form-of-messages). Where a `transform.request` rewrites the path, the HTTP rules read the path it wrote, the one an `http` Upstream would get.
+The transcoder takes the request as its request Phases leave it, just before `onRoute`. So the Policies of the Gateway and the Route work on the client's HTTP messages, and those of the Upstream on the messages of the call, in their [JSON form](#json-form-of-messages). Where a `transform.request` rewrites the path, the HTTP rules read the path it wrote, the one an `http` Upstream would get. To its client such a Route is one of an HTTP API, and only its legs are calls:
+
+| On a Route that transcodes requests | Rule |
+|---|---|
+| Request body | Held whole, since the message needs all of it. One over `limits.maxRequestBodyBytes` is refused before `onRequestBody`, whether or not a Policy reads bodies |
+| Header fields | The metadata of the call, by the rules of [Metadata and status](#metadata-and-status), as `onRoute` leaves them |
+| Policies of the Gateway and the Route | Every type works as on a Route to an `http` Upstream: `cors` answers the preflight, `cache` stores the HTTP response, and the body Policies read and write the client's JSON |
+| `retryOn`, `failureWhen` and passive ejection | `request` is that of the client, so a GET is repeated by default where a call is not; `response.status` is the HTTP status of the gRPC status |
+| Metrics, access record and spans | The HTTP version of the client and the HTTP status of the response; the spans of the attempts are those of calls ([Span model](10-observability.md#span-model)) |
+
+Every Upstream of a Route that transcodes pins descriptors. A Node reads a request before it picks one of the Upstreams, so the rules and the types of the first one in the list say what a request means, for the methods that the sets of all of them declare unary. A call becomes a request once the Upstream is picked, and by the rules of that one.
 
 Server reflection is an ordinary `match.grpc` Route for `grpc.reflection.v1.ServerReflection` to one Upstream, which answers for its own services; the Node synthesizes no view from `grpc.descriptors`.
 
@@ -366,6 +378,8 @@ A trailing slash makes an empty last segment, which only `**` matches. The value
 
 Where several templates match a path, the first segment from the left in which they differ decides: a literal goes before `*`, and `*` before `**`. A template that has the path's verb goes before all that have none, and one that ends before one that goes on with `**`. On one template a rule for the request's HTTP method goes before one of the kind `*`, and a template with neither gives way to the next. The rules of a Route form one tree, so finding one takes a time that grows with the path and not with their number: 87 to 126 ns among 65,000 rules on one AMD Ryzen 9 9950X3D (hypothesis). The rules of a set are compiled once for all its Routes, each into at most 1 KiB and 160 bytes for every segment and field name of its path (target).
 
+A HEAD takes a rule of its own kind, else that for GET, else one of the kind `*`, and its response has the header section of the reply, `Content-Length` included. Every other HTTP method takes a rule of its own kind or one of the kind `*`, and OPTIONS is no exception: a preflight that no `cors` Policy answers is a request like any other.
+
 For a Route that transcodes, every rule of the set has to hold, whichever methods the Route reaches. These are RZ-CFG-061, in one sentence that names the method:
 
 | Annotation | Reason |
@@ -401,7 +415,8 @@ The path is read first, then the query, then the body, and the first thing that 
 | A required field that is not set | Refused, but for one of the message in an `Any`, which its receiver checks |
 | `Content-Type` of a body | One JSON media type, as for [every body](03-data-plane.md#transform-policies) that the Node reads as JSON |
 | A body that is a `google.api.HttpBody` | Its bytes as they are; at most one `Content-Type` field line gives the `content_type` |
-| A body that is not strict JSON, or whose `Content-Type` names JSON and is not one media type | 400 `RZ-RT-028` |
+| A body in a content coding | Refused, since nothing decodes it and a message has no field for the coding |
+| A body that is not strict JSON or is JSON in a content coding, or whose `Content-Type` names JSON and is not one media type | 400 `RZ-RT-028` |
 | A message over `limits.maxRequestBodyBytes` | 413 `RZ-RT-003` |
 
 #### JSON form of messages
@@ -427,6 +442,8 @@ A conversion keeps no second copy of a message or a text, so its time and memory
 #### Transcoded responses and statuses
 
 A reply is a 200 with its message as `application/json`, or with the field of it that `response_body` names. A `google.api.HttpBody` in the place of either is the content of the response as it is, under its `content_type`, or under `application/octet-stream` when it has bytes and names none, so that no client guesses. A reply that is no message of the method, or that has no JSON form, is 502 `RZ-UP-004`, and one whose response passes `limits.maxResponseBodyBytes` 502 `RZ-UP-010`.
+
+The metadata that the Upstream sends ahead of its reply is the header section of the response, and what it sends behind the reply is the trailer section, for a call that fails as well. HTTP/1.1 frames a response with trailer fields as chunks, and an HTTP/1.0 client gets none of them. The fields that are [no metadata](#metadata-and-status) stay out of both, since the content is another one.
 
 A call that fails at the Upstream has the HTTP status of its gRPC status, by the mapping of `google/rpc/code.proto` ([source](https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto)), and its `google.rpc.Status` in JSON as the body. A detail whose type neither the set nor `google.rpc` declares, or that is no message of its type, has its bytes as base64 text. A body that would pass the limit loses the details, and then the message. What the Node itself refuses stays a problem document.
 
@@ -458,6 +475,46 @@ A call that fails at the Upstream has the HTTP status of its gRPC status, by the
 
 A unary call on a `match.grpc` Route to an `http` Upstream becomes the request of one of the rules of its method: the first one, that of the annotation before its `additional_bindings`, whose path holds the values of its fields and whose query holds every field that neither the path nor the body has.
 
+`examples/transcoding-bundle/inventory.yaml`, a Route for gRPC clients to a REST API:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: inventory-grpc
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    grpc: {service: shop.inventory.v1.InventoryService}
+  upstreams:
+    - name: inventory     # protocol http; its descriptors say which request a call becomes
+  timeout: 2s
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: inventory
+spec:
+  protocol: http
+  endpoints:
+    - address: "inventory.shop.svc:8080"
+  grpc:
+    descriptors:
+      file: protos/inventory.binpb
+      digest: "sha256:f691b86133151b8cb27b5cd8de3f7566fd06ab020a35f526bd9271c1ac1d4887"
+  timeout: 2s
+```
+
+To its client such a Route is one of calls, in all three protocols and both codecs, and only its legs are requests of the API:
+
+| On a Route that transcodes calls | Rule |
+|---|---|
+| Method | A unary one with a rule that names a whole path. Any other gets `UNIMPLEMENTED` with `RZ-RT-001`: once `onRequestHeaders` is over when it streams or is not in the descriptors, and just before `onRoute` when it has no such rule, since a `transform.request` that writes the path names another method |
+| Policies of the Gateway and the Route | They work on the call, as [Policies on calls](#policies-on-calls) says |
+| Policies of the Upstream | They work on the messages of the API: the request that the call became, and the response with the events of one that streams. A 2xx that such a Policy answers itself is read as the response of the API, and any other status ends the call by the table above, or with the `grpc-status` that the Policy sets |
+| `retryOn`, `failureWhen` and passive ejection | `response` is that of the API with its own status, and `request` that of the client. A call is a POST, so the default `retryOn` repeats one after an error of kind `connect` alone, and a Connect GET as any GET |
+| Metrics, access record and spans | Those of a call; the spans of the attempts are those of HTTP requests ([Span model](10-observability.md#span-model)) |
+
 | Part of the request | Rule |
 |---|---|
 | HTTP method | That of the rule, and POST for the kind `*`, since POST promises nothing about the call |
@@ -465,13 +522,14 @@ A unary call on a `match.grpc` Route to an `http` Upstream becomes the request o
 | Query | JSON names with points between them, one parameter for each element of a list, bytes in the URL alphabet of base64 |
 | What no query carries | A map, a list of messages and a message without a field that is set |
 | Body | `application/json`, or the bytes of a `google.api.HttpBody` under its own type |
+| Header fields | The metadata of the call and the `User-Agent` of its client; `Accept: application/json`, or none for a reply that is a `google.api.HttpBody`; `Accept-Encoding: identity`, and nothing of `accept-charset`, `range`, `if-range` and `a-im` in the metadata, since the Node [reads the response](02-configuration-model.md#body-buffering-and-limits) |
 | Size | At most 8 KiB of path and 64 KiB of query (target); `limits.maxRequestBodyBytes` for the whole request |
 
 A rule with a wildcard outside a variable names no path to send to and is passed over. Of the others the first 256 are looked at, and the first 8 of these whose paths fit are tried (target). A message that no rule carries ends the call with `INVALID_ARGUMENT` and `RZ-RT-029`. Fields that the descriptors do not declare have no name in a request and are left out.
 
-A response of the class 2xx is the reply. Its body is strict JSON under one JSON `Content-Type`, read as the message or as the field that `response_body` names. Members and enum values that the descriptors do not declare are left out, since an API may gain some before the set does. An empty body is a message without fields, and a `google.api.HttpBody` takes any content. A body that does not fit is `RZ-UP-004`, and a message over `limits.maxResponseBodyBytes` `RZ-UP-010`.
+A response of the class 2xx is the reply. Its body is strict JSON under one JSON `Content-Type`, read as the message or as the field that `response_body` names. Members and enum values that the descriptors do not declare are left out, since an API may gain some before the set does. An empty body is a message without fields, and a `google.api.HttpBody` takes any content. A body that does not fit, or that is in a content coding all the same, is `RZ-UP-004`, and a message over `limits.maxResponseBodyBytes` `RZ-UP-010`. The header fields of every response are the metadata ahead of the reply, and its trailer fields the metadata behind it.
 
-Every other response ends the call with the gRPC status of the table above. A body that is a `google.rpc.Status` in JSON, by itself or as the member `error` ([source](https://google.aip.dev/193)), gives its code, message and details, but only when its code has the HTTP status of the response. The first 64 details are read, and message and details are cut to 7 KiB of trailer fields (target), since a gRPC client may refuse more than 8 KiB of them ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md)). Without such a body the message names the HTTP status and nothing of the body.
+Every other response ends the call with the gRPC status of the table above. A body that is a `google.rpc.Status` in JSON gives its code, message and details, and so does the object `error` of AIP-193 ([source](https://google.aip.dev/193)), whose member `status` names the code; both only when the code has the HTTP status of the response. The first 64 details are read, and message and details are cut to 7 KiB of trailer fields (target), since a gRPC client may refuse more than 8 KiB of them ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md)). Without such a body the message names the HTTP status and nothing of the body. A 304 is the one status that is no failure: it answers a Connect GET whose client, or the Response Cache in its place, asked with `If-None-Match` or `If-Modified-Since`.
 
 #### JSON calls and edited messages
 
@@ -493,13 +551,76 @@ Which methods the requests of a Route can reach follows from its criteria, befor
 |---|---|
 | `path` with `exact`, `prefix` or `template`; `grpc` | Everything: the answer is always the right one |
 | `path.regex` | Everything for a rule that matches one path. For one with a wildcard, that no path fits both; an assertion such as `\b` counts as met. An expression of more than 16,384 instructions proves nothing, and neither does what is left after 2^24 steps over the rules (target) |
-| `methods` | Everything, compared as the Router compares them |
-| `path` where a Policy of the Route rewrites it | Nothing, since the HTTP rules read another path |
+| `methods` | Everything, compared as the Router compares them. HEAD reaches the rules of its own kind, of GET and of the kind `*` |
+| `path` and `grpc` where a Policy of the Route rewrites the path | Nothing, since the HTTP rules read another path |
 | `hosts`, `headers`, `when` and all others | Nothing, since they say nothing about a method |
 
 A native call to a method is a POST on `/<service>/<method>`, and for a unary method that is marked `NO_SIDE_EFFECTS` a Connect GET as well ([source](https://connectrpc.com/docs/protocol/#unary-get-request)).
 
 A Route that reaches no unary method with a rule is RZ-CFG-061, as is one to an `http` Upstream when no request can be made by such a rule. The rules within its reach, those of streaming methods included, are the ones that its requests are matched against. A request that none of them matches, by its path or only by its HTTP method, or whose method streams, is 404 `RZ-RT-001`. For [RZ-CFG-064](#validation-rules), a `match.grpc` Route is unary when the descriptors declare what it names and every method of it is unary; a service or a method that they lack proves nothing.
+
+#### Example Bundle
+
+`examples/transcoding-bundle/` holds the Routes `cart-rest` and `inventory-grpc` behind one Gateway. The Upstreams pin `protos/cart.binpb` and `protos/inventory.binpb`, and the `.proto` texts that these were compiled from are beside them. `AddItem` of the cart service has an HTTP rule as well, `POST /v1/carts/{cart_id}/items`, but no request that meets `cart-rest` has that path, so the Route publishes `GetCart` alone.
+
+`examples/transcoding-bundle/ruralz.yaml`:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http                    # gRPC clients without TLS speak HTTP/2 with prior knowledge here
+      port: 8080
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["api.shop.example"]
+      tls:
+        certificates:
+          - name: api-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  admin:
+    port: 9901
+```
+
+`examples/tests/transcoding.yaml`, the [cases](../reference/01-cli-and-api-surface.md#test-case-format) that `ruralz test run --bundle examples/transcoding-bundle examples/tests` sends in both directions:
+
+```yaml
+format: ruralz.test.v1
+name: transcoding
+cases:
+  - name: reads a cart as JSON
+    request: {method: GET, path: /v1/carts/c-42, headers: {host: api.shop.example}}
+    expect:
+      status: 200
+      headers: {content-type: application/json}
+      json: {cartId: c-42}
+  - name: names no cart that the service does not have
+    request: {method: GET, path: /v1/carts/none, headers: {host: api.shop.example}}
+    expect:
+      status: 404
+      json: {code: 5}                   # the gRPC status NOT_FOUND
+  - name: reads the stock of an article over gRPC
+    protocol: grpc
+    request:
+      path: /shop.inventory.v1.InventoryService/GetStock
+      headers: {host: api.shop.example}
+      messages: [{sku: a-1, warehouse: eu}]
+    expect:
+      messages: [{sku: a-1}]
+  - name: names no article that the API does not have
+    protocol: grpc
+    request:
+      path: /shop.inventory.v1.InventoryService/GetStock
+      headers: {host: api.shop.example}
+      messages: [{sku: none}]
+    expect: {grpcStatus: 5}             # the HTTP status 404
+```
 
 ## GraphQL
 
@@ -1314,7 +1435,7 @@ Ruralz Gateway mediates rather than proxying broker protocols, keeping every mes
 
 ## Filter Chain applicability per protocol
 
-"If subscribed" means an attached Policy or Plugin uses the Phase; `onChunk` runs in each direction. gRPC follows [Method types](#method-types-retries-and-balancing); on an Upstream in multiplexer mode a WebSocket dial attempt is that of the [shared connection](#shared-connections), so a session on an open one runs neither of its Phases; streaming AI Routes follow SSE but always run `onRequestBody`. A query or mutation on a WebSocket session follows the GraphQL subscription column.
+"If subscribed" means an attached Policy or Plugin uses the Phase; `onChunk` runs in each direction. gRPC follows [Method types](#method-types-retries-and-balancing); on an Upstream in multiplexer mode a WebSocket dial attempt is that of the [shared connection](#shared-connections), so a session on an open one runs neither of its Phases; streaming AI Routes follow SSE but always run `onRequestBody`. A Route that transcodes runs the Phases of its client's protocol: those of a unary call for calls that become requests, and for requests that become calls those of HTTP, or of SSE where a reply is a stream of events. A query or mutation on a WebSocket session follows the GraphQL subscription column.
 
 | Phase | HTTP | gRPC unary | gRPC stream | GraphQL query | GraphQL subscription | WebSocket | SSE | Topic publish | Topic ingress | MQTT embedded broker |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -1352,7 +1473,7 @@ An RZ-CFG-064 sits at the `PolicyRef` that attaches the Policy, with three excep
 | One protocol across `upstreams`; `composition` steps only to `http` and, Planned (M3: AI gateway), `ai` Upstreams | All Routes | Dispatch is per Route, and an `ai` step decodes the body it sends ([Several models in one Route](06-ai-llm-gateway.md#several-models-in-one-route)) | RZ-CFG-005 |
 | `match.grpc` only with `grpc` or `http` `upstreams` | All Routes | A gRPC call is forwarded or transcoded, and nothing else answers one | RZ-CFG-005 |
 | No `match.graphql` | `match.grpc` Routes, and Routes to a `websocket` Upstream | Neither a gRPC call nor an upgrade carries an operation the match could read, so the Route would match nothing | RZ-CFG-005 |
-| `grpc.descriptors` on the Upstream that a Node can read, whose [HTTP rules](#http-rules) hold, with a unary method that the Route [can reach](#what-a-route-reaches) by one of them and no two equal rules among those it reaches | Routes matching HTTP criteria to a `grpc` Upstream; `match.grpc` Routes to an `http` Upstream | Transcoding needs descriptors | RZ-CFG-061 |
+| `grpc.descriptors` on every Upstream of the Route, which a Node can read and whose [HTTP rules](#http-rules) hold, with a unary method that the Route [can reach](#what-a-route-reaches) by one of them and no two equal rules among those it reaches | Routes matching HTTP criteria to a `grpc` Upstream; `match.grpc` Routes to an `http` Upstream | Transcoding needs descriptors | RZ-CFG-061 |
 | A `graphql.supergraph` that parses, and each subgraph it names mapped once to a `graphql` Upstream | Routes with `graphql.supergraph` | Federation plans only against a pinned supergraph | RZ-CFG-062 |
 | One query or mutation within the operation limits | Routes with `graphql.operation` | A fixed document fails at validation, never per request | RZ-CFG-005 |
 
@@ -1379,7 +1500,7 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-14 | Should AMQP (consumer and producer), Azure Service Bus, Google Cloud Pub/Sub, Amazon SNS or Amazon SQS join `Upstream.spec.protocol`? | (a) Not planned in M0 to M5 (current); (b) New values by ADR; (c) Plugins | multi-protocol | No |
 | OQ-multi-protocol-18 | Should an ADR record the P7 exception for per-message routing and its pack 8.12 interaction, with a pack section 4 amendment for a Route-less `onRequestHeaders` at MQTT CONNECT? | (a) Yes (proposed); (b) A session Route at CONNECT, PUBLISH as `onChunk`, conforming to P7; (c) No per-message routing; (d) Exempt slot `auth` on `match.topic` Routes, which an `overridable: false` Gateway baseline blocks, and allow mixed Routes | vision-and-positioning | Yes, for event ingress, Planned (M4) |
 | OQ-multi-protocol-19 | Should the embedded broker offer persistent sessions, retained messages or SUBSCRIBE? | (a) No (current); (b) State Store-backed, under pack 8.7 limits; (c) A bridge from an external broker | multi-protocol | No |
-| OQ-multi-protocol-20 | Which answer gets a transcoded request that no HTTP rule within the Route's reach matches, or only one for another HTTP method, or whose method streams? | (a) 404 `RZ-RT-001` for all three (proposed); (b) A code of its own, and 405 with `Allow` where only the HTTP method differs | multi-protocol | Yes, for transcoding, Planned (M3: gRPC and GraphQL) |
+| OQ-multi-protocol-20 | Which answer gets a transcoded request that no HTTP rule within the Route's reach matches, or only one for another HTTP method, or whose method streams? | (a) 404 `RZ-RT-001` for all three, with a detail that tells them apart (current); (b) A code of its own, and 405 with `Allow` where only the HTTP method differs | multi-protocol | No |
 | OQ-multi-protocol-21 | Should a transcoded request with a query parameter that its message does not declare, such as one that a tracker adds, be refused? | (a) Yes, since a typo is an error then, and a `transform.request` can remove what is known to come (current); (b) No, the parameter is left out; (c) A list in the Upstream names the parameters to leave out | multi-protocol | No |
 | OQ-multi-protocol-22 | Should an Upstream choose how its messages look in JSON: default values written, enum values as numbers, names of the `.proto` file? | (a) No, one form for all (current); (b) Fields beside `grpc.descriptors` | multi-protocol | No |
 | OQ-multi-protocol-23 | Which body has the response to a transcoded call that fails at the Upstream? | (a) Its `google.rpc.Status` in JSON (current); (b) The object of AIP-193, `error` with the HTTP status, the name of the gRPC status, message and details; (c) A problem document with message and details as extensions | multi-protocol | No |
@@ -1395,8 +1516,12 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-33 | Should methods that the descriptors mark `NO_SIDE_EFFECTS` or `IDEMPOTENT` be retried by default as GET and PUT are? | (a) No, a call is a POST to the default `retryOn` (current); (b) Yes, for unary calls | traffic-management-and-resilience | No |
 | OQ-multi-protocol-34 | Should a retry wait for the time that a server names in `grpc-retry-pushback-ms` or in a `google.rpc.RetryInfo` detail? | (a) No, only for that of `retry-after` metadata (current); (b) Yes, both under the rules of `Retry-After` | traffic-management-and-resilience | No |
 | OQ-multi-protocol-35 | Should a message that is none of its method reach the Upstream on a Route where a Policy reads messages? | (a) No, `RZ-RT-029` before any body Phase (current); (b) Yes, and a Policy that reads it cannot decide | multi-protocol | No |
-| OQ-multi-protocol-36 | Should `mirrors` copy the calls of a `match.grpc` Route? | (a) No, RZ-CFG-040 (current); (b) Unary calls, whose one message a copy holds as it does a request body; (c) Streams as well, with a bounded queue of messages for each copy | traffic-management-and-resilience | No |
+| OQ-multi-protocol-36 | Should `mirrors` copy the calls of a `match.grpc` Route, and the requests of one that transcodes? | (a) No, RZ-CFG-040 (current); (b) Unary calls, whose one message a copy holds as it does a request body; (c) Streams as well, with a bounded queue of messages for each copy | traffic-management-and-resilience | No |
 | OQ-multi-protocol-37 | Should the Node serve the text form of gRPC-Web, `application/grpc-web-text`? | (a) Yes, since the JavaScript client of the gRPC project uses it by default and streams in no other (current); (b) No, `UNIMPLEMENTED`, so its users set the client to the binary form and do without streams | multi-protocol | No |
 | OQ-multi-protocol-38 | Where does a `GET` without any GraphQL parameter belong that meets a path with `match.graphql`, as of a browser that opens a page there? | (a) Nowhere: it is refused with `RZ-RT-033`, like any request in a form of GraphQL that holds none (current); (b) To the next Route without `match.graphql`, since it carries no operation (proposed) | multi-protocol | No |
 | OQ-multi-protocol-39 | How does a parameter that only the client sent reach the Upstream beside a GraphQL request? | (a) Through a Policy that writes it (current); (b) Also by its name in a list of `Route.spec.graphql` | multi-protocol | No |
 | OQ-multi-protocol-40 | May a page of another origin read an answer that comes before a Route is fixed, such as `PersistedQueryNotFound`? | (a) No, since no Policy runs on it (current); (b) Yes, under the `cors` Policy of the first Route in play | multi-protocol | No |
+| OQ-multi-protocol-44 | Should a HEAD request be transcoded by the rule for GET? | (a) Yes, as a server answers HEAD wherever it answers GET; the call is made for it (current); (b) Only by a rule of the kind HEAD or `*`, else 404 `RZ-RT-001` | multi-protocol | No |
+| OQ-multi-protocol-45 | Should a transcoded message take a body in a content coding, in either direction? | (a) No: 400 for a request, and `RZ-UP-004` for the response of an API, which is asked for none (current); (b) gzip, as the messages of a call do | multi-protocol | No |
+| OQ-multi-protocol-46 | How does the client of a transcoded request get the trailing metadata of the call? | (a) As trailer fields, which most HTTP clients leave unread (current); (b) As header fields with a prefix, since the response starts only once the call is over; (c) Not at all | multi-protocol | No |
+| OQ-multi-protocol-47 | By whose rules is a request transcoded on a Route with several `grpc` Upstreams? | (a) By those of the first one in the list, for the methods that all of them have (current); (b) By those of the Upstream that is picked, so a request may be a call at one and 404 at another | multi-protocol | No |

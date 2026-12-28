@@ -8,7 +8,10 @@ import (
 	"fmt"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/grpc/message"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 )
 
 // RZ codes of what the Server itself answers a call with.
@@ -59,6 +62,28 @@ func refusal(code, detail string) error {
 
 // unserved is the fault of a call that no procedure behind the Route takes.
 func unserved(detail string) error { return refusal(codeNoProcedure, detail) }
+
+// explained returns err, that of a conversion between a message and one of its other
+// forms, as whoever converts reports it: under the RZ code that coded puts it under,
+// and with what the client may read of it, since neither error of the conversions
+// holds a value of the message. That of a result over its limit wraps
+// filter.ErrTooLarge as well. Any other error comes back as it is.
+func explained(err error, coded func(error) error) error {
+	var of *message.Error
+	if errors.As(err, &of) {
+		err = coded(err)
+		if of.Kind == message.TooLarge {
+			code, _ := errcode.CodeOf(err)
+			err = errcode.Wrap(code, fmt.Errorf("%w: %w", filter.ErrTooLarge, of))
+		}
+		return &fault{err, of.Error()}
+	}
+	var misfit *transcode.Error
+	if errors.As(err, &misfit) {
+		return &fault{coded(err), misfit.Error()}
+	}
+	return err
+}
 
 // malformed is the fault of a call that breaks its protocol.
 func malformed(detail string) error { return refusal(codeMalformed, detail) }
