@@ -112,6 +112,12 @@ done
 case "$line" in
 "docker info"* | "docker buildx version"* | "docker buildx inspect"*) exit "${NO_DOCKER:-0}" ;;
 "go build -C "*) cp "${args[2]}/go.mod" "$out" ;;
+"go list "*)
+	some=some_test.go
+	[[ "$line" != *" integration,"* ]] || { some="$some some_integration_test.go"; echo "m/only [] [only_test.go]"; }
+	echo "m/some [$some] []"; echo "m/none [none_test.go] []"
+	[[ -z "${FAIL:-}" || "$line" != *"$FAIL"* ]]
+	exit ;;
 "go test "*) [[ -z "${RURALZ_TEST_RELEASED_DIR:-}" ]] || line="$line with ${RURALZ_TEST_RELEASED_DIR#"$ROOT"/}" ;;
 "go build "*) mkdir -p "$(dirname "$out")"; echo "$(git status --porcelain)" >"$out"; line="go build ${GOOS:-}/${GOARCH:-} ${args[$# - 1]} -o ${out#"$ROOT"/}" ;;
 "go run ./internal/tool/releasekit image "*) echo "sha256:$(basename "$dir")" ;;
@@ -518,9 +524,8 @@ func TestMakePDKTypeScript(t *testing.T) {
 		t.Errorf("engine.wasm: %v, %v; want the mode of a file no program runs", info, err)
 	}
 
-	tests := "go test -race -shuffle=on -tags integration,netgo,osusergo -timeout 30m ./..."
 	got, _ = f.make(true, nil, "integration")
-	wantCommands(t, got, append(buildPDKTypeScript(), tests))
+	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("")))
 	got, _ = f.make(false, []string{"FAIL=cargo clippy"}, "integration")
 	wantCommands(t, got, buildPDKTypeScript()[:3])
 }
@@ -537,6 +542,28 @@ func TestMakeTest(t *testing.T) {
 	}
 }
 
+// integrationTests is the test command that make integration ends with in a
+// fixture, with more flags. The stand-in of go lists one package besides, m/none,
+// which has the same files with the integration tag and without it.
+func integrationTests(more string) string {
+	return "go test -race -shuffle=on -tags integration,netgo,osusergo -timeout 30m " + more + "m/only m/some"
+}
+
+// TestMakeIntegration: make integration tests the packages with a file that
+// the integration tag adds, whose race tests differ from those of make
+// test-race, and no other. Without the list of packages it tests nothing.
+func TestMakeIntegration(t *testing.T) {
+	f := newMakeFixture(t)
+	got, _ := f.make(true, nil, "integration")
+	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("")))
+	got, _ = f.make(true, nil, "integration", "TEST_FLAGS=-run X")
+	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("-run X ")))
+	for _, tags := range []string{"-tags netgo,osusergo -f", "-tags integration,netgo,osusergo -f"} {
+		got, _ := f.make(false, []string{"FAIL=go list " + tags}, "integration")
+		wantCommands(t, got, buildPDKTypeScript())
+	}
+}
+
 // TestMakeReleased: make released builds the programs of the previous
 // release, the highest release tag besides the commit's own, from the files
 // of that tag and with its version, the servers on the controllable clock,
@@ -544,14 +571,11 @@ func TestMakeTest(t *testing.T) {
 // which fails in CI.
 func TestMakeReleased(t *testing.T) {
 	f := newMakeFixture(t)
-	const (
-		tests = "go test -race -shuffle=on -tags integration,netgo,osusergo -timeout 30m ./..."
-		no    = "this clone has no release tag before its commit"
-	)
+	const no = "this clone has no release tag before its commit"
 	released := filepath.Join(f.root, "dist", "released")
 	writeFile(t, filepath.Join(released, "ruralzd"), "an earlier build\n")
 	got, out := f.make(true, nil, "integration")
-	wantCommands(t, got, append(buildPDKTypeScript(), tests))
+	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("")))
 	if _, err := os.Stat(released); !os.IsNotExist(err) || !strings.Contains(out, "released: skip: "+no) {
 		t.Errorf("without a release: %v, %s", err, out)
 	}
@@ -580,7 +604,7 @@ func TestMakeReleased(t *testing.T) {
 		got, _ := f.make(true, []string{"CI=true"}, "integration")
 		wantCommands(t, got, append(buildPDKTypeScript(),
 			build(want, "ruralzd", "ruralz_testclock"), build(want, "ruralz-control", "ruralz_testclock"), build(want, "ruralz", ""),
-			tests+" with dist/released"))
+			integrationTests("")+" with dist/released"))
 		if got, want := filesBelow(t, released), []string{"ruralz", "ruralz-control", "ruralzd"}; !slices.Equal(got, want) {
 			t.Errorf("at %s: make released leaves %q, want %q", at, got, want)
 		}

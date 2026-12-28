@@ -30,12 +30,13 @@
 #                TypeScript PDK with the pinned Node.js, pnpm and C compiler
 #                for WASM it installs and runs its tests, and make released,
 #                which builds the programs of the previous release from its
-#                tag; then the integration-tagged tests, with a local
-#                redis-server, the runner's Docker, every PDK's toolchain,
-#                which the Plugin ABI suite requires, those programs, which
-#                the topology suite upgrades, the pinned Helm, which renders
-#                the chart, and the pinned npm and Scorecard, which the
-#                release tooling runs and reads
+#                tag; then the tests of the packages with some behind the tag
+#                integration, since unit has run the same tests of all others,
+#                with a local redis-server, the runner's Docker, every PDK's
+#                toolchain, which the Plugin ABI suite requires, those
+#                programs, which the topology suite upgrades, the pinned Helm,
+#                which renders the chart, and the pinned npm and Scorecard,
+#                which the release tooling runs and reads
 #   pr           passes only when every job before it passed; the one required
 #                status check
 # Every job but console installs the Rust toolchain

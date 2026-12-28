@@ -142,6 +142,11 @@ UNIT_TIMEOUT ?= 30m
 # removes that one fails, so here it waits INTEGRATION_TIMEOUT for the next.
 INTEGRATION_TIMEOUT ?= 30m
 
+# What go list prints of a package for make integration, which tests those with
+# a file that the integration tag adds. The race tests of every other package are
+# the same with the tag and without it, and make test-race runs them.
+TEST_FILES := {{.ImportPath}} {{.TestGoFiles}} {{.XTestGoFiles}}
+
 # Where make released puts the programs of the previous release.
 RELEASED_DIR := $(DIST)/released
 
@@ -364,9 +369,12 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 # Go PDK and of the TypeScript PDK, which pdk-typescript builds, the packages
 # npm makes and publishes, the chart's render tests, the test that releasekit
 # reads what Scorecard writes and the protocol suite's external cases.
-integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) pdk-typescript released ## make pdk-typescript and make released, then the integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the topology suite with its upgrade from the previous release, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
+integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) pdk-typescript released ## make pdk-typescript and make released, then the tests of every package with some behind the tag integration: the conformance suites (the Plugin ABI suite building each PDK's guests, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the topology suite with its upgrade from the previous release, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
 	if [[ -d "$(RELEASED_DIR)" ]]; then export RURALZ_TEST_RELEASED_DIR="$(RELEASED_DIR)"; fi; \
-	PATH="$(BIN):$$PATH" CGO_ENABLED=1 RYUK_RECONNECTION_TIMEOUT=$(INTEGRATION_TIMEOUT) go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
+	export CGO_ENABLED=1; \
+	without=$$(go list -tags netgo,osusergo -f '$(TEST_FILES)' ./...); \
+	packages=$$(go list -tags integration,netgo,osusergo -f '$(TEST_FILES)' ./... | awk 'NR == FNR { seen[$$0]; next } !($$0 in seen) { print $$1 }' <(echo "$$without") -); \
+	PATH="$(BIN):$$PATH" RYUK_RECONNECTION_TIMEOUT=$(INTEGRATION_TIMEOUT) go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) $$packages
 
 # The programs that the topology suite upgrades to the ones under test
 # (docs/engineering/03-testing-and-quality-strategy.md, "Topology suite"),
