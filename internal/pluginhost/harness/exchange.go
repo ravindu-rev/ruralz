@@ -106,7 +106,11 @@ func (m *message) Path() string                                { return m.path }
 func (m *message) SetPath(p string)                            { m.path = p }
 func (m *message) Status() int                                 { return m.status }
 func (m *message) Generated() bool                             { return m.sent }
-func (m *message) SetBody(_ context.Context, b []byte) error {
+func (m *message) SetBody(ctx context.Context, b []byte) error {
+	return m.SetReservedBody(ctx, b, 0)
+}
+
+func (m *message) SetReservedBody(_ context.Context, b []byte, _ int64) error {
 	m.body = append([]byte(nil), b...)
 	return nil
 }
@@ -152,7 +156,7 @@ func newExchange(p *Plugin, r Request) *Exchange {
 			Principal: c.Name,
 		}
 		if len(c.Claims) > 0 {
-			if v, _, err := p.cel.DecodeJSON(c.Claims, 0); err == nil {
+			if v, _, err := p.cel.DecodeJSON(c.Claims, 0, nil); err == nil {
 				x.ident.Claims = v
 			}
 		}
@@ -271,7 +275,7 @@ func (x *Exchange) StateBudget() *statestore.RequestBudget { return &x.budget }
 
 // Received implements filter.Exchange.
 func (x *Exchange) Received() filter.Received {
-	return filter.Received{Authority: x.req.Host, RawQuery: x.req.RawQuery, ContentLength: int64(len(x.req.Body))}
+	return filter.Received{Authority: x.req.Host, RawQuery: x.req.RawQuery, ContentLength: int64(len(x.req.Body)), Authorized: x.req.Header.Get("Authorization") != ""}
 }
 
 // Source implements filter.Exchange.

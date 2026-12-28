@@ -276,8 +276,8 @@ func (g *Generator) schedule(ctx context.Context) error {
 		if g.cfg.Duration > 0 && off >= g.cfg.Duration {
 			return nil
 		}
-		if now := g.clk.Since(g.start); now < off {
-			g.waitDue(ctx, timer, off-now)
+		if g.clk.Since(g.start) < off {
+			g.waitDue(ctx, timer, g.start.Add(off))
 			continue
 		}
 		g.dispatch(ctx)
@@ -285,9 +285,11 @@ func (g *Generator) schedule(ctx context.Context) error {
 	}
 }
 
-// waitDue waits for d or the context's end.
-func (g *Generator) waitDue(ctx context.Context, timer clock.Timer, d time.Duration) {
-	timer.Reset(d)
+// waitDue waits for the time due or the context's end. The timer is armed for that time
+// and not for what is left until it, which a clock that a test moves in between would make
+// that much too long.
+func (g *Generator) waitDue(ctx context.Context, timer clock.Timer, due time.Time) {
+	timer.ResetAt(due)
 	select {
 	case <-timer.C():
 		return

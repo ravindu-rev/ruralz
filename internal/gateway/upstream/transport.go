@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
+	"github.com/ravindu-rev/ruralz/internal/sockbuf"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
@@ -28,6 +29,19 @@ const IdleConnTimeout = 90 * time.Second
 // process header ceiling of client requests (listener.MaxHeaderBytes). A
 // larger block fails the attempt as a protocol error, error kind reset.
 const MaxResponseHeaderBytes = listener.MaxHeaderBytes
+
+// maxAhead is how much of the body of a response an Upstream may send before the
+// client of the request takes any of it (docs/architecture/03-data-plane.md
+// "Bounded resources"). Over HTTP/2 net/http holds what came and nobody has
+// read, 4 MiB of each response by default, and over HTTP/1.1 the kernel, up to
+// 32 MiB of a connection.
+const maxAhead = 256 << 10
+
+// maxReadFrame is the longest frame that the Node takes from an HTTP/2 server. A
+// connection holds a buffer as long as the longest one that came, but a response
+// of 100 KiB from a server that sends long frames takes a third more time in
+// frames of 16 KiB, the least that the protocol allows.
+const maxReadFrame = 64 << 10
 
 // ALPN protocols offered to TLS Upstreams: HTTP/2 by ALPN, else HTTP/1.1
 // (ADR-0009, Upstream layer row).
@@ -131,6 +145,8 @@ func newPool(rt *runtime, st *epState, e *tlsEntry) *pool {
 			SendPingTimeout:             health.PingAfter,
 			PingTimeout:                 e.conn.ping,
 			StrictMaxConcurrentRequests: false,
+			MaxReceiveBufferPerStream:   maxAhead,
+			MaxReadFrameSize:            maxReadFrame,
 		},
 	}
 	if e.cfg != nil {
@@ -172,6 +188,10 @@ func (p *pool) dial(ctx context.Context, network, _ string) (net.Conn, error) {
 	if err != nil {
 		return nil, &dialError{err: err}
 	}
+	sockbuf.LimitUnsent(c)
+	if p.entry.cfg == nil {
+		sockbuf.LimitUnread(c, maxAhead)
+	}
 	return p.rt.track(c), nil
 }
 
@@ -200,6 +220,12 @@ func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, err
 		}
 		return nil, &handshakeError{err: err}
 	}
+	if tc.ConnectionState().NegotiatedProtocol == alpnH2 {
+		// The kernel keeps its own bound: net/http reads what comes at once, and
+		// one bound would hold for all responses of the connection together.
+		return newSecureFrames(tc), nil
+	}
+	sockbuf.LimitUnread(trackedOf(raw).Conn, maxAhead)
 	return tc, nil
 }
 
@@ -276,14 +302,16 @@ func (c *trackedConn) Close() error {
 
 // trackedOf returns the trackedConn under a connection the transport
 // reports (httptrace.GotConnInfo.Conn): the connection itself for
-// cleartext, the one under the *tls.Conn for TLS.
+// cleartext, the one under the *tls.Conn for TLS, and for HTTP/2 the one under
+// its frames.
 func trackedOf(c net.Conn) *trackedConn {
 	switch x := c.(type) {
 	case *trackedConn:
 		return x
+	case *secureFrames:
+		return trackedOf(x.tls)
 	case *tls.Conn:
-		t, _ := x.NetConn().(*trackedConn)
-		return t
+		return trackedOf(x.NetConn())
 	default:
 		return nil
 	}

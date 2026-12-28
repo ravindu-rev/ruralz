@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // Tests for the strict scanner: RFC 8259 (one value, trailing whitespace
@@ -218,6 +220,49 @@ func TestScannerErrors(t *testing.T) {
 	}
 }
 
+// TestScannerStopsAtEveryByte puts each byte at each place of a string, among
+// characters that stand for themselves, and behind escapes and longer characters. The
+// string ends at a quote, and the scan fails at a byte that no string has.
+func TestScannerStopsAtEveryByte(t *testing.T) {
+	const places = 20
+	for _, before := range []string{"", `\n`, "\u00e9", "\u4e16\u754c, ", `\u00e9\\`, "\U0001f600" + `\"`} {
+		for at := range places {
+			head := `"` + before + strings.Repeat("a", at)
+			for c := range 256 {
+				text := head + string([]byte{byte(c)}) + strings.Repeat("b", places-at) + `"`
+				type found struct {
+					end, bad int
+					kind     error
+				}
+				want := found{end: len(text)}
+				switch {
+				case c == '"':
+					want.end = len(head) + 1
+				case c < 0x20:
+					want = found{bad: len(head), kind: ErrSyntax}
+				case c >= 0x80:
+					want = found{bad: len(head), kind: ErrInvalidUTF8}
+				default:
+					// A backslash makes the next character an escape.
+				}
+				var got found
+				token, err := NewScanner([]byte(text), ScanOptions{}).Next()
+				if e := (*Error)(nil); errors.As(err, &e) {
+					got.bad, got.kind = e.Offset, e.Kind
+				} else {
+					got.end = token.End
+				}
+				if got != want {
+					t.Fatalf("the string of %q ends at %d, or fails at %d with %v, want %d, or %d with %v", text, got.end, got.bad, got.kind, want.end, want.bad, want.kind)
+				}
+			}
+			if _, err := NewScanner([]byte(head), ScanOptions{}).Next(); !errors.Is(err, ErrSyntax) {
+				t.Fatalf("%q without a quote at its end: %v, want %v", head, err, ErrSyntax)
+			}
+		}
+	}
+}
+
 func TestErrorText(t *testing.T) {
 	// Messages never quote input.
 	secret := `{"password":"hunter2","password":"x"}`
@@ -276,7 +321,7 @@ func TestScannerDepth(t *testing.T) {
 
 func TestScannerDuplicates(t *testing.T) {
 	// Duplicates rejected with both offsets, compared after unescaping,
-	// per object, through the linear and the indexed paths.
+	// per object, as the names come and at the end of a large object.
 	names := func(n int, prefix string) []string {
 		out := make([]string, n)
 		for i := range out {
@@ -429,8 +474,8 @@ func scanTokens(s *Scanner, data []byte, o ScanOptions) (int, error) {
 
 func TestScannerZeroAllocsPerToken(t *testing.T) {
 	// No allocation per scanned token: a reused Scanner allocates nothing
-	// once its buffers have grown, with the duplicate check on and through
-	// the indexed path.
+	// once its buffers have grown, with the duplicate check on and for an
+	// object whose names it sorts.
 	big := make([]string, 200)
 	for i := range big {
 		big[i] = fmt.Sprintf(`"\u006b%d":{"a":%d,"b":"x\n"}`, i, i)
@@ -458,30 +503,50 @@ func TestScannerZeroAllocsPerToken(t *testing.T) {
 	}
 }
 
-func TestScannerDropsLargeScratch(t *testing.T) {
-	// Escaped names over 64 KiB are compared through scratch buffers that
-	// Reset drops, so a reused Scanner never pins them.
-	long := strings.Repeat(`\n`, 70<<10)
-	in := []byte(`{"` + long + `a":1,"` + long + `b":2}`)
-	s := NewScanner(in, ScanOptions{})
-	if _, err := scanTokens(s, in, ScanOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if cap(s.names.a) <= maxScratch && cap(s.names.b) <= maxScratch {
-		t.Fatal("test did not grow the scratch buffers")
-	}
-	s.Reset(nil, ScanOptions{})
-	if s.names.a != nil || s.names.b != nil || s.names.data != nil {
-		t.Fatal("Reset kept large scratch or the input")
+// TestDuplicateCheckMemory holds the check for duplicate member names to what
+// ScanOptions and docs/architecture/02-configuration-model.md "Body buffering
+// and limits" say: NameBytes for each member of the objects that are open at
+// one time, however long the names, and never more than about the size of the
+// text.
+func TestDuplicateCheckMemory(t *testing.T) {
+	// small is the storage that a Scanner keeps for reuse, and as much again
+	// that it leaves behind as it grows to that size.
+	const small = 160 << 10
+	inner := func(n int) string { return string(manyMembers(n)) }
+	open := strings.TrimSuffix(inner(20000), "}")
+	long := strings.Repeat(`\n`, 1<<20)
+	for _, c := range []struct {
+		name string
+		text string
+		// names is how many of the text are in open objects at one time.
+		names int
+	}{
+		{"one object of a million members", inner(1000000), 1000000},
+		{"many objects of 100 members", "[" + strings.Repeat(inner(100)+",", 5000) + "0]", 100},
+		{"many objects of 10,000 members", "[" + strings.Repeat(inner(10000)+",", 50) + "0]", 10000},
+		{"objects of 20,000 members in one another", strings.Repeat(open+`,"x":`, 10) + "0" + strings.Repeat("}", 10), 200010},
+		{"long names with escapes", `{"` + long + `a":1,"` + long + `b":2}`, 2},
+		{"a text that breaks off", strings.TrimSuffix(inner(500000), "}") + `,"`, 500000},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			text := []byte(c.text)
+			took := int64(allocs.Bytes(func() { _ = Validate(text, ScanOptions{}) })) //nolint:gosec // G115: a test allocates less than MaxInt64 bytes.
+			if limit := int64(c.names)*NameBytes + small; took > limit {
+				t.Errorf("the check takes %d bytes for %d names at a time, want at most %d", took, c.names, limit)
+			}
+			if limit := int64(len(text)) + small; took > limit {
+				t.Errorf("the check takes %d bytes for a text of %d", took, len(text))
+			}
+		})
 	}
 }
 
 func TestScannerReleasesNameScratch(t *testing.T) {
-	// Reset drops duplicate-name records, nesting-level slices and index
-	// maps over the scratch bounds, so a reused Scanner never pins memory
-	// sized by a large body; small scratch stays for reuse.
+	// Reset drops the member names and the nesting levels over the scratch
+	// bounds, so a reused Scanner never pins memory sized by a large body;
+	// small scratch stays for reuse.
 	var deepWide, veryDeep, veryDeepWide strings.Builder
-	members := strings.TrimSuffix(strings.TrimPrefix(string(manyMembers(100)), "{"), "}")
+	members := strings.TrimSuffix(strings.TrimPrefix(string(manyMembers(300)), "{"), "}")
 	for range DefaultMaxDepth - 1 {
 		deepWide.WriteString("{" + members + `,"x":`)
 	}
@@ -494,8 +559,8 @@ func TestScannerReleasesNameScratch(t *testing.T) {
 	}
 	veryDeep.WriteString("1" + strings.Repeat("}", levels))
 	veryDeepWide.WriteString("1" + strings.Repeat("}", levels))
-	// A duplicate in the innermost of 30 open objects of 100 members: the
-	// scan stops with every object open.
+	// A duplicate in an object inside of 30 open objects of 300 members: the
+	// scan stops with those open.
 	openWide := strings.Repeat("{"+members+`,"x":`, 30)
 	cases := []struct {
 		name    string
@@ -504,9 +569,9 @@ func TestScannerReleasesNameScratch(t *testing.T) {
 		wantErr error
 	}{
 		{"object of 200,000 members", manyMembers(200000), ScanOptions{}, nil},
-		{"index room over all levels", []byte(deepWide.String()), ScanOptions{}, nil},
+		{"names over all levels", []byte(deepWide.String()), ScanOptions{}, nil},
 		{"nesting past the level bound", []byte(veryDeep.String()), ScanOptions{MaxDepth: MaxDepthLimit}, nil},
-		{"indexes past the level bound", []byte(veryDeepWide.String()), ScanOptions{MaxDepth: MaxDepthLimit}, nil},
+		{"names and nesting past the bounds", []byte(veryDeepWide.String()), ScanOptions{MaxDepth: MaxDepthLimit}, nil},
 		{"duplicate with objects open", []byte(openWide + "{" + members + `,"k7":0}`), ScanOptions{}, ErrDuplicateName},
 	}
 	for _, c := range cases {
@@ -518,17 +583,12 @@ func TestScannerReleasesNameScratch(t *testing.T) {
 			if _, err := scanTokens(s, c.input, c.o); !errors.Is(err, c.wantErr) {
 				t.Fatalf("err = %v, want %v", err, c.wantErr)
 			}
-			grown := cap(s.names.recs) > maxScratchNames || cap(s.names.objs) > maxScratchLevels || cap(s.names.index) > maxScratchLevels
-			rooms := 0
-			for _, li := range s.names.index {
-				rooms += li.room
-			}
-			if !grown && rooms <= maxScratchNames {
+			if cap(s.names.keys) <= maxScratchNames && cap(s.names.from) <= maxScratchLevels {
 				t.Fatal("test did not grow the scratch past its bounds")
 			}
 			s.Reset(nil, ScanOptions{})
 			checkNamesReleased(t, &s.names)
-			if cap(s.stack) > MaxDepthLimit/64+1 {
+			if cap(s.stack) > 256 {
 				t.Fatalf("stack %d words", cap(s.stack))
 			}
 			// The Scanner still works after the release.

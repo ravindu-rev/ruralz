@@ -590,6 +590,8 @@ func (p *pool) invoke(ctx context.Context, b *binding, x filter.Exchange, ph pha
 	cr := callResult{result: o.result, code: o.code, err: o.err}
 	if o.code == "" && o.result == resultRespond {
 		cr.resp = c.response()
+	} else {
+		c.unsend()
 	}
 	return cr
 }

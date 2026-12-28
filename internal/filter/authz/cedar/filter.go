@@ -28,7 +28,8 @@
 //     attribute, an integer within int64 a Long, another number a decimal
 //     when it has at most four fraction digits within decimal's range and
 //     else a String of its JSON text, an array a Set, an object a Record,
-//     and source.ip an ipaddr.
+//     and source.ip an ipaddr. A Filter converts only the members that the
+//     policies name (check.Part), which they cannot tell from all of them.
 //
 // The principal and resource entities are added per request over the
 // Policy's entities, merging with a declared entity of the same uid: its
@@ -39,23 +40,45 @@
 //
 // The authorizer runs once per request, synchronously, in onRequestBody
 // when a policy reads context.request.body, which makes the body a gate,
-// else in onRequestHeaders. Allow admits; deny is 403 RZ-AUTH-012. Any
-// policy error in the authorizer's diagnostics cannot decide, 403
-// RZ-AUTH-015 under closed, so an erroring forbid never admits a request.
-// cedar-go takes no context: the Policy's caps bound an evaluation. Each
-// decision counts in ruralz_auth_decisions_total.
+// else in onRequestHeaders. Allow admits; deny is 403 RZ-AUTH-012. An
+// error of any policy cannot decide, 403 RZ-AUTH-015 under closed, so an
+// erroring forbid never admits a request.
+// cedar-go takes no context: the Policy's caps and what a request may take
+// ("Time") bound an evaluation. Each decision counts in
+// ruralz_auth_decisions_total.
+//
+// # Time
+//
+// cedar-go finds the elements of a set by a hash that a client can predict, so it can
+// send values that Cedar compares each with all others: minutes for a body of 1 MB. A
+// Filter counts these comparisons before it makes a set, and before the policies look for
+// values in the sets of the request (contains, containsAll and containsAny). A request
+// that takes more than 524,288 (target), some 5 ms, or 8 for each value that the policies
+// read of it where that is more, cannot decide, 403 RZ-AUTH-015. Few other sets take any.
+//
+// # Memory
+//
+// Cedar reads values of its own, so what the policies read of the decoded body is there a
+// second time while they run: some 110 bytes for an element of a set and some 370 for a
+// record of one attribute. A Filter reserves what that takes at most, by the shape of the
+// body, before it converts (docs/architecture/02-configuration-model.md "Body buffering and
+// limits"), and gives it back after the decision; a refused reservation is
+// filter.ErrBudget (503 RZ-RT-004), no decision. An evaluation takes no more memory for
+// a larger body, but for one thing: the error of a text that is no address or no decimal
+// quotes it. So the policies that parse a text of the body run one by one, up to the
+// first error, and a Filter reserves such an error too, for the longest of those texts of
+// this body.
 package cedar
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/cedar-policy/cedar-go"
 	"github.com/cedar-policy/cedar-go/types"
+	"github.com/cedar-policy/cedar-go/x/exp/eval"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -183,7 +206,7 @@ type Filter struct {
 var _ filter.Filter = (*Filter)(nil)
 
 // Handle decides in its Phase and continues in every other one (package
-// documentation, "Decision").
+// documentation, "Decision" and "Memory").
 func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != f.decide {
 		return filter.Next()
@@ -197,23 +220,63 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if err != nil {
 		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
 	}
-	req, ents := request(x.Vars(), in, f.prog.Entities)
-	decision, d := cedar.Authorize(f.prog.Policies, ents, req)
+	read, _ := f.prog.Context.Of(in).(map[string]any)
+	if body := bodyOf(read); body != nil {
+		held := sizeOf(body).bytes() + quoteSize(body, f.prog.Parsed)
+		if err := x.Reserve(held); err != nil {
+			return filter.Undecided("", err)
+		}
+		defer x.Release(held)
+	}
+	allow, err := f.evaluate(x.Vars(), in, read)
 	switch {
-	case len(d.Errors) > 0:
-		e := d.Errors[0]
-		return f.Undecided(x, "", &evalError{kind: errTypePolicy, err: fmt.Errorf("policy %s at %s errs", e.PolicyID, position(e.Position))})
-	case decision == cedar.Allow:
+	case err != nil:
+		return f.Undecided(x, "", err)
+	case allow:
 		return f.Allow(x)
 	default:
 		return f.Deny(x, CodeDenied)
 	}
 }
 
+// evaluate reports whether the policies allow the request whose base variables are
+// vars, as JSON in, of which they read the part read, by Cedar's rule: one permits it
+// and none forbids it. It keeps nothing of what it makes of them. The first error of a
+// policy ends it, as an *evalError, and so does a request whose sets take too long.
+func (f *Filter) evaluate(vars *expr.Vars, in, read map[string]any) (allow bool, err error) {
+	w := newWork(sizeOf(read).count, len(f.prog.Asked))
+	req, ents, err := request(vars, in, read, f.prog.Entities, w)
+	if err == nil {
+		err = w.look(f.prog.Asked, eval.Env{Entities: ents, Principal: req.Principal, Action: req.Action, Resource: req.Resource, Context: req.Context})
+	}
+	if err != nil {
+		return false, &evalError{kind: errTypeInput, err: err}
+	}
+	forbidden := false
+	for _, run := range f.prog.Runs {
+		decision, d := cedar.Authorize(run, ents, req)
+		switch {
+		case len(d.Errors) > 0:
+			e := d.Errors[0]
+			return false, &evalError{kind: errTypePolicy, err: fmt.Errorf("policy %s at %s errs", e.PolicyID, position(e.Position))}
+		case decision == cedar.Allow:
+			allow = true
+		case len(d.Reasons) > 0:
+			forbidden = true // Only a forbid has a reason for a denial.
+		}
+	}
+	return allow && !forbidden, nil
+}
+
 // request builds the Cedar request of a request whose base variables are
 // vars, as JSON in, over the declared entities (package documentation,
-// "Request").
-func request(vars *expr.Vars, in map[string]any, declared types.EntityMap) (cedar.Request, entityLayer) {
+// "Request"), with the part read of them as its context, within the work w:
+// errCompared where that is too little.
+func request(vars *expr.Vars, in, read map[string]any, declared types.EntityMap, w *work) (cedar.Request, entityLayer, error) {
+	rec, err := contextRecord(read, w)
+	if err != nil {
+		return cedar.Request{}, entityLayer{}, err
+	}
 	principal := types.Entity{UID: types.NewEntityUID(TypeAnonymous, ""), Attributes: types.NewRecord(nil)}
 	switch {
 	case vars != nil && vars.Consumer != nil:
@@ -258,9 +321,9 @@ func request(vars *expr.Vars, in map[string]any, declared types.EntityMap) (ceda
 		Principal: principal.UID,
 		Action:    types.NewEntityUID(TypeAction, types.String(method)),
 		Resource:  resource.UID,
-		Context:   contextRecord(in),
+		Context:   rec,
 	}
-	return req, entityLayer{base: declared, principal: principal, resource: resource}
+	return req, entityLayer{base: declared, principal: principal, resource: resource}, nil
 }
 
 // merge returns e merged with the declared entity of its uid: the
@@ -317,93 +380,6 @@ func (l entityLayer) Get(uid types.EntityUID) (types.Entity, bool) {
 	default:
 		return l.base.Get(uid)
 	}
-}
-
-// contextRecord maps the base variables in into the context record
-// (package documentation, "Request").
-func contextRecord(in map[string]any) types.Record {
-	rec, _ := toValue(in)
-	r, ok := rec.(types.Record)
-	if !ok {
-		return types.NewRecord(nil)
-	}
-	src, ok := in["source"].(map[string]any)
-	if !ok {
-		return r
-	}
-	ip, _ := src["ip"].(string)
-	m := r.Map()
-	s, ok := m["source"].(types.Record)
-	if !ok {
-		return r
-	}
-	sm := s.Map()
-	if addr, err := types.ParseIPAddr(ip); err == nil && ip != "" {
-		sm["ip"] = addr
-	} else {
-		delete(sm, "ip")
-	}
-	m["source"] = types.NewRecord(sm)
-	return types.NewRecord(m)
-}
-
-// toValue maps one JSON value to a Cedar value; false for null, an absent
-// attribute.
-func toValue(v any) (types.Value, bool) {
-	switch x := v.(type) {
-	case nil:
-		return nil, false
-	case string:
-		return types.String(x), true
-	case bool:
-		return types.Boolean(x), true
-	case json.Number:
-		return number(string(x)), true
-	case []any:
-		vals := make([]types.Value, 0, len(x))
-		for _, e := range x {
-			if cv, ok := toValue(e); ok {
-				vals = append(vals, cv)
-			}
-		}
-		return types.NewSet(vals...), true
-	case map[string]any:
-		m := make(types.RecordMap, len(x))
-		for k, e := range x {
-			if cv, ok := toValue(e); ok {
-				m[types.String(k)] = cv
-			}
-		}
-		return types.NewRecord(m), true
-	default:
-		return nil, false
-	}
-}
-
-// number maps a JSON number: an integer within int64 is a Long, another
-// number a decimal when it has at most four fraction digits within
-// decimal's range, and else a String of its text.
-func number(text string) types.Value {
-	if i, err := strconv.ParseInt(text, 10, 64); err == nil {
-		return types.Long(i)
-	}
-	whole, frac, ok := strings.Cut(strings.TrimPrefix(text, "-"), ".")
-	if ok && whole != "" && frac != "" && len(frac) <= 4 && digits(whole) && digits(frac) {
-		if d, err := types.ParseDecimal(text); err == nil {
-			return d
-		}
-	}
-	return types.String(text)
-}
-
-// digits reports whether s is ASCII decimal digits.
-func digits(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return s != ""
 }
 
 // position renders a policy position as file:line:column.

@@ -340,7 +340,7 @@ func bodyValue(tb testing.TB, h http.Header, body string) expr.Value {
 	if err != nil {
 		tb.Fatalf("cel.New: %v", err)
 	}
-	v, _, err := c.DecodeJSON([]byte(body), 0)
+	v, _, err := c.DecodeJSON([]byte(body), 0, nil)
 	if err != nil {
 		return celtypes.Null()
 	}
@@ -351,9 +351,9 @@ func bodyValue(tb testing.TB, h http.Header, body string) expr.Value {
 // them.
 type message struct {
 	filtertest.Message
-	// bodyErr fails Body, setBodyErr SetBody and decodedErr Decoded.
+	// bodyErr fails Body, setBodyErr SetReservedBody and decodedErr Decoded.
 	bodyErr, setBodyErr, decodedErr error
-	// setBodies counts the SetBody calls.
+	// setBodies counts the SetReservedBody calls.
 	setBodies int
 }
 
@@ -365,13 +365,13 @@ func (m *message) Body(ctx context.Context) ([]byte, error) {
 	return m.Message.Body(ctx)
 }
 
-// SetBody counts the write and fails with setBodyErr when set.
-func (m *message) SetBody(ctx context.Context, b []byte) error {
+// SetReservedBody counts the write and fails with setBodyErr when set.
+func (m *message) SetReservedBody(ctx context.Context, b []byte, held int64) error {
 	m.setBodies++
 	if m.setBodyErr != nil {
 		return m.setBodyErr
 	}
-	return m.Message.SetBody(ctx, b)
+	return m.Message.SetReservedBody(ctx, b, held)
 }
 
 // Decoded fails with decodedErr when set.

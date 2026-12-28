@@ -34,6 +34,9 @@ type Compiler struct {
 
 	// defaults is read-only after New.
 	defaults map[expr.PlaceID]*Program
+
+	// decoders are those of DecodeJSON (*jsonval.Decoder).
+	decoders sync.Pool
 }
 
 // Compile-time check of the contract.

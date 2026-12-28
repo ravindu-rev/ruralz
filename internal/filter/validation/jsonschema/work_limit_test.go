@@ -8,10 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"math/rand/v2"
-	"reflect"
 	"runtime"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -384,7 +381,7 @@ func TestUniqueItemsComparisons(t *testing.T) {
 // 10 MiB default, bodies that would take seconds of uncancellable work
 // (many evaluations at a wide object or a long string, comparisons with a
 // large const) are filter.ErrTooLarge before the library runs, without
-// reserving anything.
+// reserving anything for it.
 func TestHandleWorkBound(t *testing.T) {
 	var nums []string
 	for i := range 20000 {
@@ -407,13 +404,12 @@ func TestHandleWorkBound(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := buildFilter(t, tc.schema, 0)
 			x, _ := exchange("application/json", []byte(tc.body))
-			px := &peakExchange{Exchange: x}
-			r := f.Handle(t.Context(), phase.OnRequestBody, px)
+			r := f.Handle(t.Context(), phase.OnRequestBody, x)
 			if r.Outcome != filter.CannotDecide || !errors.Is(r.Err, errWorkTooLarge) || !errors.Is(r.Err, filter.ErrTooLarge) {
 				t.Fatalf("Handle = %+v, want CannotDecide with the work ErrTooLarge", r)
 			}
-			if px.peak != 0 || x.Budget.Reserved != 0 {
-				t.Errorf("reserved %d, left %d; want nothing", px.peak, x.Budget.Reserved)
+			if peak, _ := decoding(t, f, tc.body); x.Budget.Peak != peak || x.Budget.Reserved != 0 {
+				t.Errorf("reserved %d, left %d; want the %d of the decode, released", x.Budget.Peak, x.Budget.Reserved, peak)
 			}
 		})
 	}
@@ -429,13 +425,12 @@ const lineSchema = `{"type":"array","items":{"type":"object","required":["sku","
 // at 80% of the limit and a line-item array at 69% pass, the decoded values
 // (about 4.9 and 5.7 times the body) being what limits them, within the
 // reservation limit; a long string under a pattern, a base64-class string and
-// an array of enum values pass too. A valid body reserves the decoded values,
-// with the bytes their maps, arrays and strings hold beyond the decoder's
-// charge (TestHandleReservesDecodedMaps), and the decision pass's working set,
-// never the location pass's, which covers the live heap at Handle's peak, but
-// for heapNoise, and is at most two and a half times it, four and a half times
-// for the enum values, each of which the decision pass is charged an error it
-// may hold, 104 bytes against its 7; work is never reserved. The peak is
+// an array of enum values pass too. A valid body reserves the decoded values
+// (TestHandleReservesDecodedMaps) and the decision pass's working set, never
+// the location pass's, which covers the live heap at Handle's peak, but for
+// heapNoise, and is at most two and a half times it, four and a half times for
+// the enum values, each of which the decision pass is charged an error it may
+// hold, 104 bytes against its 7; work is never reserved. The peak is
 // measured at the reservation and in the decision pass as heapMeter schedules
 // it, with the largest copy the pass makes between two marks on top (for a
 // long string, a copy as large as the string, which the reservation charges
@@ -471,12 +466,11 @@ func TestHandleAcceptsLargeBodies(t *testing.T) {
 			if r.Outcome != filter.Continue {
 				t.Fatalf("Handle = %+v, want Continue", r)
 			}
-			_, scan := scanBody(t, f.schema, tc.body)
-			if _, cost, _ := f.decode([]byte(tc.body)); reserved != cost+scan.extra+scan.decideMemory() {
-				t.Errorf("reserved %d, want the decoded values %d, their maps and arrays %d and the decision pass's working set %d", reserved, cost, scan.extra, scan.decideMemory())
+			if held, working := reservations(t, f, tc.body); reserved != held+working {
+				t.Errorf("reserved %d, want the decoded values %d and the decision pass's working set %d", reserved, held, working)
 			}
 			peak := m.peak()
-			t.Logf("body %d bytes: reserved %d, live peak %d (%.2f), work %d of %d, copies %v", len(tc.body), reserved, peak, float64(reserved)/float64(peak), scan.work, f.limits.work, m.copies)
+			t.Logf("body %d bytes: reserved %d, live peak %d (%.2f), copies %v", len(tc.body), reserved, peak, float64(reserved)/float64(peak), m.copies)
 			if float64(reserved) > tc.most*float64(peak) {
 				t.Errorf("reserved %d, more than %.1f times the live peak %d", reserved, tc.most, peak)
 			}
@@ -490,16 +484,14 @@ func TestHandleAcceptsLargeBodies(t *testing.T) {
 // TestHandleReservesDecodedMaps pins that the reservation covers what the
 // decoded values hold beyond the decoder's cost: the hash table of every
 // object (internal/jsonval charges a one-member object 80 bytes; it holds
-// 336) and the spare capacity of every array: valid arrays of one-, two- and
-// nine-member objects and of five-item arrays, and one wide object, at about
-// a quarter of the limit, hold up to 3.8 times a reservation at the decoder's
-// cost (filter.Exchange.Reserve). Through Factory.Build and Handle at the
-// 10 MiB default, the reservation covers the decoded tree, measured after a
-// collection, and the live heap at Handle's peak, measured at the reservation
-// and in the decision pass as heapMeter schedules it, with the copies the
-// pass makes between two marks on top, both but for heapNoise; strings are
-// charged their allocation size class, or below 16 bytes their share of the
-// allocator's blocks (TestTinyBlocks).
+// 336) and the size class of every array and string: valid arrays of one-,
+// two- and nine-member objects and of five-item arrays, and one wide object,
+// at about a quarter of the limit, hold up to 3.8 times their cost
+// (filter.Exchange.Reserve). Through Factory.Build and Handle at the 10 MiB
+// default, the reservation covers the decoded tree, measured after a
+// collection, and the live heap at the peak of validation, measured at the
+// reservation and in the decision pass as heapMeter schedules it, with the
+// copies the pass makes between two marks on top, both but for heapNoise.
 func TestHandleReservesDecodedMaps(t *testing.T) {
 	requireMeter(t)
 	// The fractions are of the 10 MiB default.
@@ -534,238 +526,22 @@ func TestHandleReservesDecodedMaps(t *testing.T) {
 				t.Fatalf("Handle = %+v, want Continue", r)
 			}
 			base := liveHeap()
-			v, cost, err := f.decode([]byte(tc.body))
+			v, held, err := f.decode([]byte(tc.body), nil)
 			live := growth(liveHeap(), base)
 			runtime.KeepAlive(v)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, scan := scanBody(t, f.schema, tc.body)
 			peak := m.peak()
-			t.Logf("decoded tree %d, charged %d and %d for its maps, arrays and strings; reserved %d, live peak %d (%.2f)", live, cost, scan.extra, reserved, peak, float64(peak)/float64(reserved))
-			if exceeds(live, cost+scan.extra) {
-				t.Errorf("the decoded tree holds %d bytes, Handle reserves %d for it", live, cost+scan.extra)
+			t.Logf("decoded tree %d, %d reserved for it; reserved %d, live peak %d (%.2f)", live, held, reserved, peak, float64(peak)/float64(reserved))
+			if exceeds(live, held) {
+				t.Errorf("the decoded tree holds %d bytes, Handle reserves %d for it", live, held)
 			}
 			if exceeds(peak, reserved) {
 				t.Errorf("Handle held %d bytes at its peak, reserved %d", peak, reserved)
 			}
 		})
 	}
-	// The model: a map of up to 8 members is one group of 8 slots, larger
-	// ones a power of two slots filled to at most 7/8, and past one table
-	// of 1,024 slots, 96 bytes per member.
-	for _, tc := range []struct{ n, want int64 }{
-		{0, 0}, {1, 256}, {8, 32}, {9, 16*mapSlotBytes*5/4 + mapTableBytes - 9*32}, {897, 897 * (96 - 32)},
-	} {
-		if got := mapExtra(tc.n); got != tc.want {
-			t.Errorf("mapExtra(%d) = %d, want %d", tc.n, got, tc.want)
-		}
-	}
-	// A string: of one byte nothing more, then up to 15 bytes twice its
-	// bytes up to a whole tiny block (TestTinyBlocks), from 16 bytes its
-	// size class, whole pages past 32 KiB.
-	for _, tc := range []struct{ n, want int64 }{
-		{0, 0}, {1, 0}, {2, 2}, {5, 5}, {8, 8}, {9, 7}, {15, 1}, {16, 0}, {17, 7}, {33, 15}, {32 << 10, 0}, {32<<10 + 1, 8<<10 - 1},
-	} {
-		if got := stringExtra(tc.n); got != tc.want {
-			t.Errorf("stringExtra(%d) = %d, want %d", tc.n, got, tc.want)
-		}
-	}
-	// An array: the capacity append grows it to up to 1,023 items, then at
-	// most two thirds spare up to 4,095, 0.31 past.
-	for _, tc := range []struct{ n, want int64 }{{0, 0}, {1, 16}, {5, 3 * 16}, {33, 38 * 16}, {1023, 0}, {1536, 1152 * 16}, {8192, 3072 * 16}} {
-		if got := arrayExtra(tc.n); got != tc.want {
-			t.Errorf("arrayExtra(%d) = %d, want %d", tc.n, got, tc.want)
-		}
-	}
-}
-
-// tinyBlocks replays the allocator's tiny allocator (runtime mallocgcTiny
-// in Go 1.27, without -race) on allocations of sizes: each is
-// aligned to 8, 4 or 2 bytes when its size is a multiple of them and
-// placed in the current 16-byte block when it fits there, else in a new
-// block, which becomes the current one when it has more room left. It
-// returns the bytes each block holds and the current block's index.
-func tinyBlocks(sizes []int) (blocks []int, current int) {
-	current = -1
-	offset := 0
-	for _, size := range sizes {
-		align := 1
-		switch {
-		case size%8 == 0:
-			align = 8
-		case size%4 == 0:
-			align = 4
-		case size%2 == 0:
-			align = 2
-		}
-		at := (offset + align - 1) / align * align
-		if current >= 0 && at+size <= tinyBlockBytes {
-			blocks[current] += size
-			offset = at + size
-			continue
-		}
-		blocks = append(blocks, size)
-		if current < 0 || size < offset {
-			current, offset = len(blocks)-1, size
-		}
-	}
-	return blocks, current
-}
-
-// TestTinyBlocks covers the charge of a decoded string, member name or
-// number literal shorter than 16 bytes (charged its bytes alone, an array
-// of 9-byte strings, each alone in its tiny block, would hold more than
-// its reservation). A one-byte string takes nothing, being static. Every
-// block the tiny allocator leaves holds at least tinyBlockFill bytes of
-// allocations of 2 bytes or more, for every sequence of up to five sizes
-// and for random longer ones, the fewest in a block that holds a 2-, 4-
-// and 2-byte allocation before a 7-byte one needs a block of its own; so a
-// string is charged at most its own block or twice its bytes, and every
-// block but the current one is charged whole.
-//
-// The allocator itself, for strings of every such length, alone and in
-// the sequences that leave the most room unused, built as the decoder
-// builds them: the blocks their bytes lie in, counted by address, are the
-// replica's but for tinyApart, and are charged; the live heap they add
-// holds nothing besides those blocks, but for heapNoise (a thread the
-// scheduler starts under load adds to the live heap growth).
-func TestTinyBlocks(t *testing.T) {
-	least, at := tinyBlockBytes, []int(nil)
-	check := func(sizes []int) {
-		blocks, current := tinyBlocks(sizes)
-		for i, b := range blocks {
-			if i != current && b < least {
-				least, at = b, slices.Clone(sizes)
-			}
-		}
-	}
-	var sizes []int
-	var all func(depth int)
-	all = func(depth int) {
-		if depth == 0 {
-			return
-		}
-		for size := 2; size < tinyBlockBytes; size++ {
-			sizes = append(sizes, size)
-			check(sizes)
-			all(depth - 1)
-			sizes = sizes[:len(sizes)-1]
-		}
-	}
-	all(5)
-	rng := rand.New(rand.NewPCG(5, 6)) //nolint:gosec // G404: fixed-seed sequences make the test deterministic; nothing here is secret.
-	for range 20000 {
-		sizes = sizes[:0]
-		for range 1 + rng.IntN(60) {
-			sizes = append(sizes, 2+rng.IntN(tinyBlockBytes-2))
-		}
-		check(sizes)
-	}
-	if least != tinyBlockFill || !slices.Equal(at, []int{2, 4, 2, 7}) {
-		t.Errorf("the fewest bytes a block left holds: %d after %v, want %d after [2 4 2 7]", least, at, tinyBlockFill)
-	}
-	// With one-byte allocations, which strings never make, a block could
-	// be left holding 6 bytes.
-	if blocks, current := tinyBlocks([]int{1, 4, 1, 8}); current != 1 || blocks[0] != 6 {
-		t.Errorf("tinyBlocks(1, 4, 1, 8) = %v, current %d, want the first block left with 6 bytes", blocks, current)
-	}
-	// The race detector gives every small allocation a block of its own.
-	requireMeter(t)
-	for _, seq := range [][]int{
-		{1},
-		{2},
-		{3},
-		{4},
-		{5},
-		{6},
-		{7},
-		{8},
-		{9},
-		{10},
-		{11},
-		{12},
-		{13},
-		{14},
-		{15},
-		{2, 4, 2, 7},
-		{1, 4, 1, 8},
-		{9, 8},
-		{9, 2, 9},
-		{15, 2},
-		{10, 7},
-		{7, 10},
-		{3, 15},
-	} {
-		got := tinyCensus(seq)
-		t.Logf("%v: %d blocks, replica %d, live %d, charged %d (%.3f)", seq, got.blocks, got.replica, got.live, got.charged, float64(got.live)/float64(got.charged))
-		if whole := tinyBlockBytes * int64(max(got.replica-1, 0)); got.charged < whole {
-			t.Errorf("%v: %d strings charged %d, under the %d of the replica's blocks but the current one", seq, tinyStrings, got.charged, whole)
-		}
-		if got.blocks < got.replica-tinyApart || got.blocks > got.replica+tinyApart {
-			t.Errorf("%v: %d strings lie in %d blocks, the replica of the tiny allocator places them in %d", seq, tinyStrings, got.blocks, got.replica)
-		}
-		if got.statics > 1 {
-			t.Errorf("%v: the one-byte strings lie at %d addresses, want the one static byte", seq, got.statics)
-		}
-		if exceeds(got.live, tinyBlockBytes*int64(got.blocks)) {
-			t.Errorf("%v: %d strings added %d bytes to the live heap, their %d blocks hold %d", seq, tinyStrings, got.live, got.blocks, tinyBlockBytes*got.blocks)
-		}
-	}
-}
-
-// tinyStrings is how many strings tinyCensus builds, and tinyApart how
-// many blocks the allocator's may differ from the replica's by: the
-// allocator starts in its current block, which the replica does not know,
-// and when the scheduler runs another goroutine that allocates small
-// objects on the test's one processor (requireMeter), the strings go on
-// in another block.
-const tinyStrings, tinyApart = 60000, 8
-
-// census is what tinyCensus measures: the 16-byte blocks the strings'
-// bytes lie in and the blocks the replica places them in, the addresses
-// of the one-byte strings, the live heap growth and the charge.
-type census struct {
-	blocks, replica, statics int
-	live, charged            int64
-}
-
-// tinyCensus builds tinyStrings strings of the lengths of seq in turn, as
-// the decoder builds them, with the collector off so that no collection
-// starts a new block, and measures them.
-func tinyCensus(seq []int) census {
-	var c census
-	src := []byte(strings.Repeat("s", tinyBlockBytes))
-	sizes, allocated := make([]int, tinyStrings), make([]int, 0, tinyStrings)
-	for i := range sizes {
-		sizes[i] = seq[i%len(seq)]
-		c.charged += int64(sizes[i]) + stringExtra(int64(sizes[i]))
-		if sizes[i] > 1 {
-			allocated = append(allocated, sizes[i])
-		}
-	}
-	replica, _ := tinyBlocks(allocated)
-	c.replica = len(replica)
-	keep := make([]string, tinyStrings)
-	gc := debug.SetGCPercent(-1)
-	base := liveHeap()
-	for i := range keep {
-		keep[i] = string(src[:sizes[i]])
-	}
-	c.live = growth(liveHeap(), base)
-	debug.SetGCPercent(gc)
-	runtime.KeepAlive(sizes)
-	runtime.KeepAlive(src)
-	blocks, statics := map[uintptr]bool{}, map[uintptr]bool{}
-	for _, s := range keep {
-		if p := reflect.ValueOf(s).Pointer(); len(s) == 1 {
-			statics[p] = true
-		} else {
-			blocks[p/tinyBlockBytes] = true
-		}
-	}
-	c.blocks, c.statics = len(blocks), len(statics)
-	return c
 }
 
 // TestWorkLimit covers the work limit (proposed): WorkPerByte work units
@@ -817,14 +593,16 @@ func TestWorkLimit(t *testing.T) {
 // beyond the decoder's charge: a valid 2.15 MB array of one-member objects
 // would reserve 17.6 times the 10 MiB default (185 MB), and under a 24 MiB
 // limit a valid body would need more than a gate's share of the Node's
-// budget, 503 on an idle Node. What Handle reserves is at most
-// ReservationFactor times the raw limit, or the body is filter.ErrTooLarge
-// (413) before anything is reserved:
+// budget, 503 on an idle Node. What Handle reserves for validating a body is at
+// most ReservationFactor times the raw limit, or the body is
+// filter.ErrTooLarge (413) before anything is reserved but its values:
 //
 //   - a body whose reservation is at the limit validates, and one byte
 //     more is 413;
 //   - a failing body whose location pass would take the reservation past
 //     the limit is refused with DetailMismatch alone;
+//   - the header of an array of 64 items or more is reserved, but does not
+//     count (arrayHeaderBytes);
 //   - through Factory.Build, the largest valid array of one-member objects
 //     under a properties schema reserves at most ReservationFactor times
 //     the raw limit, and one more item is 413.
@@ -834,56 +612,74 @@ func TestHandleReservationLimit(t *testing.T) {
 	if f.limits.reserve != ReservationFactor*testLimit {
 		t.Fatalf("reservation limit %d, want %d", f.limits.reserve, ReservationFactor*testLimit)
 	}
-	reserve := func(f *Filter, body string) (filter.Result, int64) {
+	// reserve runs Handle, which reserves what decoding the body takes and then
+	// no more than want.
+	reserve := func(f *Filter, body string, want int64) filter.Result {
 		t.Helper()
 		x, _ := exchange("application/json", []byte(body))
-		px := &peakExchange{Exchange: x}
-		r := f.Handle(t.Context(), phase.OnRequestBody, px)
+		r := f.Handle(t.Context(), phase.OnRequestBody, x)
 		if x.Budget.Reserved != 0 {
 			t.Errorf("reservation left: %d", x.Budget.Reserved)
 		}
-		return r, px.peak
+		if peak, _ := decoding(t, f, body); x.Budget.Peak != max(peak, want) {
+			t.Errorf("reserved %d, want %d, or the %d of the decode", x.Budget.Peak, want, peak)
+		}
+		return r
 	}
-	_, scan := scanBody(t, f.schema, body)
-	_, cost, _ := f.decode([]byte(body))
-	n := cost + scan.extra + scan.decideMemory()
+	held, working := reservations(t, f, body)
+	n := held + working
 	f.limits.reserve = n
-	if r, peak := reserve(f, body); r.Outcome != filter.Continue || peak != n {
-		t.Errorf("at the reservation limit: %+v, reserved %d, want Continue reserving %d", r, peak, n)
+	if r := reserve(f, body, n); r.Outcome != filter.Continue {
+		t.Errorf("at the reservation limit: %+v, want Continue", r)
 	}
 	f.limits.reserve = n - 1
-	if r, peak := reserve(f, body); !errors.Is(r.Err, errReservationTooLarge) || !errors.Is(r.Err, filter.ErrTooLarge) || peak != 0 {
-		t.Errorf("one byte over the reservation limit: %+v, reserved %d, want the reservation ErrTooLarge reserving nothing", r, peak)
+	if r := reserve(f, body, 0); !errors.Is(r.Err, errReservationTooLarge) || !errors.Is(r.Err, filter.ErrTooLarge) {
+		t.Errorf("one byte over the reservation limit: %+v, want the reservation ErrTooLarge", r)
 	}
 	failing := strings.Replace(body, `"qty":1,`, `"qty":0,`, 1)
 	_, fs := scanBody(t, f.schema, failing)
-	_, fcost, _ := f.decode([]byte(failing))
-	decoded := fcost + fs.extra
-	if fs.locateMemory() <= fs.decideMemory() {
-		t.Fatalf("the location pass holds %d, the decision pass %d: want more", fs.locateMemory(), fs.decideMemory())
+	held, working = reservations(t, f, failing)
+	locating := fs.locateMemory()
+	if locating <= working {
+		t.Fatalf("the location pass holds %d, the decision pass %d: want more", locating, working)
 	}
-	f.limits.reserve = decoded + fs.locateMemory() - 1
-	if r, _ := reserve(f, failing); detailOf(t, r) != DetailMismatch {
+	f.limits.reserve = held + locating - 1
+	if r := reserve(f, failing, held+working); detailOf(t, r) != DetailMismatch {
 		t.Errorf("location pass over the reservation limit: %q, want DetailMismatch alone", detailOf(t, r))
 	}
-	f.limits.reserve = decoded + fs.locateMemory()
-	if r, _ := reserve(f, failing); detailOf(t, r) == DetailMismatch {
+	f.limits.reserve = held + locating
+	if r := reserve(f, failing, held+locating); detailOf(t, r) == DetailMismatch {
 		t.Errorf("location pass at the reservation limit: %q, want the location", detailOf(t, r))
 	}
 
+	// 100 arrays of 64 items, which their headers move from the size class of
+	// 1,024 bytes to that of 1,152.
+	const arrays = 100
+	long := denseArray(arrays, denseArray(roundedItems, `1`, 0), 0)
+	f = buildFilter(t, `{"type":"array"}`, testLimit)
+	held, working = reservations(t, f, long)
+	f.limits.reserve = held + working - (arrays+1)*arrayHeaderBytes
+	if r := reserve(f, long, held+working); r.Outcome != filter.Continue {
+		t.Errorf("arrays at the reservation limit but for their headers: %+v, want Continue", r)
+	}
+	f.limits.reserve--
+	if r := reserve(f, long, 0); !errors.Is(r.Err, errReservationTooLarge) {
+		t.Errorf("arrays over the reservation limit without their headers: %+v, want the reservation ErrTooLarge", r)
+	}
+
 	// An array of one-member objects at a raw limit of 1 MiB: the largest
-	// valid array that passes every limit before Handle reserves.
+	// valid array that passes every limit before Handle reserves the pass.
 	const raw = 1 << 20
 	f = buildFilter(t, `{"type":"array","items":{"type":"object","properties":{"a":{"type":"integer","minimum":0,"maximum":9}}}}`, raw)
 	fits := func(items int) bool {
-		v, cost, err := f.decode([]byte(denseArray(items, `{"a":1}`, 0)))
+		v, held, err := f.decode([]byte(denseArray(items, `{"a":1}`, 0)), nil)
 		if err != nil {
 			return false
 		}
 		scan := bodyScan{ws: &f.schema.work, numbers: f.schema.numbers, workLimit: f.limits.work}
 		scan.scan(v)
 		return !scan.bad && !scan.deep && scan.decideMemory() <= f.limits.workingSet && !scan.workOver() &&
-			addCap(addCap(cost, scan.extra), scan.decideMemory()) <= f.limits.reserve
+			held-scan.rounded+scan.decideMemory() <= f.limits.reserve
 	}
 	lo, hi := 1, raw/8
 	for hi-lo > 1 {
@@ -894,12 +690,13 @@ func TestHandleReservationLimit(t *testing.T) {
 		}
 	}
 	largest := denseArray(lo, `{"a":1}`, 0)
-	r, peak := reserve(f, largest)
-	if r.Outcome != filter.Continue || peak > ReservationFactor*raw {
-		t.Errorf("the largest valid array, %d items: %+v, reserved %d, want Continue within %d", lo, r, peak, ReservationFactor*raw)
+	held, working = reservations(t, f, largest)
+	r := reserve(f, largest, held+working)
+	if r.Outcome != filter.Continue || held+working > ReservationFactor*raw+arrayHeaderBytes {
+		t.Errorf("the largest valid array, %d items: %+v, reserved %d, want Continue within %d", lo, r, held+working, ReservationFactor*raw)
 	}
-	t.Logf("largest valid array of one-member objects: %d items, %.2f of the raw limit, reserving %.2f times it", lo, float64(len(largest))/raw, float64(peak)/raw)
-	if r, peak := reserve(f, denseArray(lo+1, `{"a":1}`, 0)); !errors.Is(r.Err, errReservationTooLarge) || peak != 0 {
-		t.Errorf("one item more: %+v, reserved %d, want the reservation ErrTooLarge", r, peak)
+	t.Logf("largest valid array of one-member objects: %d items, %.2f of the raw limit, reserving %.2f times it", lo, float64(len(largest))/raw, float64(held+working)/raw)
+	if r := reserve(f, denseArray(lo+1, `{"a":1}`, 0), 0); !errors.Is(r.Err, errReservationTooLarge) {
+		t.Errorf("one item more: %+v, want the reservation ErrTooLarge", r)
 	}
 }

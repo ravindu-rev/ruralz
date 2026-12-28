@@ -4,6 +4,7 @@
 package check
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -132,6 +133,141 @@ func TestReadsBody(t *testing.T) {
 			got, err := New().ReadsRequestBody(&v1alpha1.AuthzCedarConfig{Policies: tt.policies})
 			if err != nil || got != tt.want {
 				t.Errorf("ReadsRequestBody = %v, %v, want %v", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// programOf compiles inline policies, or stops the test.
+func programOf(t *testing.T, policies string) *Program {
+	t.Helper()
+	ce, fs, err := New().Inline(t.Context(), &v1alpha1.AuthzCedarConfig{Policies: policies})
+	if err != nil || len(fs) > 0 {
+		t.Fatalf("Inline: %+v, %v", fs, err)
+	}
+	return ce.Value.(*Program)
+}
+
+// TestPart checks which part of the context the policies read: the members that they
+// name, each with all that is in it, or only its type where they do no more than ask
+// whether it is there.
+func TestPart(t *testing.T) {
+	const (
+		source  = `{"ip":"192.0.2.1","port":7}`
+		deep    = `{"a":{"b":1,"c":2},"d":[1]}`
+		body    = `{"amount":1,"deep":` + deep + `,"lines":[{"sku":"a"}],"none":null}`
+		request = `{"body":` + body + `,"headers":{"x-a":"1","x-b":"2"},"method":"GET"}`
+		all     = `{"auth":null,"request":` + request + `,"source":` + source + `}`
+	)
+	inBody := func(members string) string { return `{"request":{"body":{` + members + `}}}` }
+	for when, want := range map[string]string{
+		`true`: `{}`,
+		`principal.tier == "gold" && resource in Ruralz::Route::"orders"`:       `{}`,
+		`context.request.body.amount == 1`:                                      inBody(`"amount":1`),
+		`context.request.body has amount`:                                       inBody(`"amount":1`),
+		`context.request.body has lines`:                                        inBody(`"lines":[]`),
+		`context.request.body has deep`:                                         inBody(`"deep":{}`),
+		`context.request has body.deep.d`:                                       inBody(`"deep":{"d":[]}`),
+		`context.request.body has deep && context.request.body.deep.a.b == 1`:   inBody(`"deep":{"a":{"b":1}}`),
+		`context.request.body.deep.a.b == 1 && context.request.body.deep == {}`: inBody(`"deep":` + deep),
+		`context.request.body.deep == {} && context.request.body.deep has a`:    inBody(`"deep":` + deep),
+		`context.request.body.lines.contains({"sku": "a"})`:                     inBody(`"lines":[{"sku":"a"}]`),
+		`context.request.body.lines.x == 1`:                                     inBody(`"lines":[]`),
+		`context.request.body.amount.x == 1`:                                    inBody(`"amount":1`),
+		`context.request.body.none == 1`:                                        inBody(`"none":null`),
+		`context.request.body.other == 1`:                                       inBody(``),
+		`context.request.body == {}`:                                            `{"request":{"body":` + body + `}}`,
+		`context.request == {}`:                                                 `{"request":` + request + `}`,
+		`context == {}`:                                                         all,
+		`context has request`:                                                   `{"request":{}}`,
+		`context.auth.claims.sub == "a"`:                                        `{"auth":null}`,
+		`context.request.headers["x-a"] like "1*"`:                              `{"request":{"headers":{"x-a":"1"}}}`,
+		`ip(context.source.ip).isLoopback()`:                                    `{"source":{"ip":"192.0.2.1"}}`,
+		`{"a": context.source}.a.port == 7`:                                     `{"source":` + source + `}`,
+		`[context.source.port].contains(7)`:                                     `{"source":{"port":7}}`,
+		`(if context.source.port == 7 then context.request.body.deep else context.request.headers).d == ["1"]`: `{"request":{"body":{"deep":` + deep + `},"headers":{"x-a":"1","x-b":"2"}},"source":{"port":7}}`,
+	} {
+		for _, policies := range []string{
+			`permit(principal, action, resource) when { ` + when + ` };`,
+			`forbid(principal, action, resource); permit(principal, action, resource) unless { ` + when + ` };`,
+		} {
+			var v any
+			if err := json.Unmarshal([]byte(all), &v); err != nil {
+				t.Fatal(err)
+			}
+			got, err := json.Marshal(programOf(t, policies).Context.Of(v))
+			if err != nil || string(got) != want {
+				t.Errorf("%s reads %s, %v, want %s", policies, got, err, want)
+			}
+		}
+	}
+}
+
+// TestAsked checks which operators the analysis lists that look for values in a set of
+// the request, each after those in its operands.
+func TestAsked(t *testing.T) {
+	for when, want := range map[string][]string{
+		`context.request.body.a.contains(1)`:                                                                                                  {"body.a one"},
+		`context.request.body.a.containsAll(context.request.body.b)`:                                                                          {"body.a all"},
+		`context.request.body.a.containsAny([1, 2])`:                                                                                          {"body.a any"},
+		`["a"].contains(context.request.body.a) || principal.tags.containsAll(["x"])`:                                                         nil,
+		`context.request.body.a == context.request.body.b`:                                                                                    nil,
+		`!context.auth.claims.groups.contains("a") && context.request.query.a.contains(1)`:                                                    {"query.a one", "claims.groups one"},
+		`(if context.request.body.a.contains(1) then context.request.body.b else [1]).containsAny([context.request.body.c.containsAll([2])])`: {"body.c all", "body.a one", "if any"},
+	} {
+		var got []string
+		for _, q := range programOf(t, `permit(principal, action, resource) when { `+when+` };`).Asked {
+			set, looks := "if", "one"
+			if _, path, ok := chain(q.Set); ok {
+				set = strings.Join(path[len(path)-2:], ".")
+			}
+			switch {
+			case q.Each && q.All:
+				looks = "all"
+			case q.Each:
+				looks = "any"
+			}
+			got = append(got, set+" "+looks)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s asks %q, want %q", when, got, want)
+		}
+	}
+}
+
+// TestParsed checks where in the request body the analysis finds the texts that a
+// policy has Cedar parse as an address or a decimal, whose error would quote them.
+func TestParsed(t *testing.T) {
+	for name, tt := range map[string]struct {
+		when string
+		want [][]string
+	}{
+		"none":               {`context.request.body.a == "x"`, nil},
+		"literals":           {`context.source.ip.isInRange(ip("192.0.2.0/24")) && context.request.body.n.lessThan(decimal("1.5"))`, nil},
+		"a header":           {`ip(context.request.headers["x-from"]).isIpv4()`, nil},
+		"a member":           {`decimal(context.request.body.amount).lessThan(decimal("1.5"))`, [][]string{{"amount"}}},
+		"members":            {`ip(context.request.body.from["the address"]).isIpv4() || decimal(context.request.body.a).lessThan(decimal(context.request.body.b))`, [][]string{{"a"}, {"b"}, {"from", "the address"}}},
+		"one twice":          {`ip(context.request.body.a).isIpv4() || ip(context.request.body.a).isIpv6()`, [][]string{{"a"}}},
+		"the body itself":    {`ip(context.request.body).isIpv4()`, [][]string{{}}},
+		"one of two":         {`ip(if context.request.body has b then context.request.body.b else context.request.body.c).isIpv4()`, [][]string{{"b"}, {"c"}}},
+		"of a part":          {`ip((if context.request.body.x then context.request.body.b else {"c": "1"}).c).isIpv4()`, [][]string{{"b"}, {"x"}}},
+		"of a record":        {`ip({"c": context.request.body.a}.c).isIpv4()`, [][]string{{"a"}}},
+		"of the request":     {`ip((if true then context.request else context.request).body.a).isIpv4()`, [][]string{{}}},
+		"of the context":     {`ip((if true then context else context).request.body.a).isIpv4()`, [][]string{{}}},
+		"a time, not quoted": {`datetime(context.request.body.at) < datetime("2026-01-01")`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prog := programOf(t, "permit(principal, action, resource) when { "+tt.when+" };")
+			if !slices.EqualFunc(prog.Parsed, tt.want, slices.Equal) {
+				t.Errorf("Parsed = %q, want %q", prog.Parsed, tt.want)
+			}
+			// The policy runs with the others, or alone.
+			run := 0
+			if len(tt.want) > 0 {
+				run = 1
+			}
+			if len(prog.Runs) != 1+run || prog.Runs[run].Get("policies:0") == nil {
+				t.Errorf("%d runs, want the policy in the one at %d", len(prog.Runs), run)
 			}
 		})
 	}

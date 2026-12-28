@@ -117,7 +117,11 @@ UNIT_TIMEOUT ?= 30m
 # process,container) and RURALZ_TEST_REDIS_SERVER select the State Store
 # flavors (docs/engineering/03-testing-and-quality-strategy.md,
 # "Integration tests"); INTEGRATION_TIMEOUT bounds each package, the
-# release tooling's among them.
+# release tooling's among them. The packages of a run share the container by
+# which testcontainers removes what a killed test leaves behind. By default it
+# ends 10 s after the last package that uses it, and a package that starts a
+# container while Docker removes that one fails, so here it waits
+# INTEGRATION_TIMEOUT for the next.
 INTEGRATION_TIMEOUT ?= 30m
 
 # The release. NOTICES_DIR receives depgate's per-artifact NOTICE and
@@ -317,7 +321,7 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 # the alert rule tests, the Go PDK's conformance guests, the chart's render
 # tests and the test that releasekit reads what Scorecard writes.
 integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) ## Integration tests (tag integration): the conformance suites (the Plugin ABI suite building each PDK's guests), the State Store, CLI and Node suites, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
-	PATH="$(BIN):$$PATH" CGO_ENABLED=1 go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
+	PATH="$(BIN):$$PATH" CGO_ENABLED=1 RYUK_RECONNECTION_TIMEOUT=$(INTEGRATION_TIMEOUT) go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) ./...
 
 # Ruralz Console (docs/engineering/02-repository-layout-and-conventions.md,
 # "Ruralz Console toolchain"). The pinned Node.js of bin/ comes first on

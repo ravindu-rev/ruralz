@@ -507,9 +507,14 @@ type Compiler interface {
 	// PlaceFailureWhen, used when the field is absent.
 	Default(p PlaceID) Program
 	// DecodeJSON decodes one JSON document into a Value for CEL (bodies,
-	// claims). built is the size charged to limits.maxBufferedBytes; past
-	// budget it returns ErrTooLarge.
-	DecodeJSON(data []byte, budget int64) (v Value, built int64, err error)
+	// claims). Past limit, which is not above 0 for none, it returns ErrTooLarge:
+	// the limit counts by a cost model, so that what a document may be does not
+	// depend on how the values are stored. The memory comes from b, or from no
+	// budget where b is nil: whatever the decode takes is reserved before it is
+	// taken, at the size that it has. held is what stays reserved for v until the
+	// caller releases it. On an error nothing does, and an error of b is returned
+	// as it is.
+	DecodeJSON(data []byte, limit int64, b Budget) (v Value, held int64, err error)
 	// PrepareRoute caches r's converted CEL values in r.Prepared; the
 	// snapshot compiler calls it once per snapshot for every Route before
 	// any evaluation reads r, and r must not change afterwards.
@@ -549,30 +554,48 @@ type Value interface {
 }
 
 // Tree is implemented by a Value backed by a decoded JSON tree that never
-// changes once built, such as verified JWT claims. Tree returns that tree
-// (map[string]any, []any, string, json.Number, bool or nil) for reading in
-// place, so the CEL implementation views it per evaluation without the
-// copy Native makes for editing. Callers never modify the returned tree.
+// changes once built, such as a decoded body or verified JWT claims. Tree returns
+// that tree (map[string]any, []any, string, json.Number, bool or nil) for reading
+// in place, so the CEL implementation views it per evaluation, and BaseJSON hands
+// it to a policy engine, without the copy Native makes for editing. Callers never
+// modify the returned tree.
 type Tree interface {
 	Value
 	Tree() any
 }
 
-// NestedJSON is implemented by a Value that writes itself as a JSON value
-// nested in a document, as a transform set[] entry with target body writes
-// its result (docs/architecture/03-data-plane.md "Transform Policies"):
-// where AppendBody writes a top-level string as its UTF-8 bytes and bytes
-// raw, AppendJSON writes a string as a JSON string and bytes as a base64
-// JSON string, and every other value as AppendBody does. The Values a
-// Program's EvalValue returns implement it; a value without a JSON form
-// is an error, as for AppendBody.
-type NestedJSON interface {
+// Text is implemented by a Value that tells how long its text is before anyone
+// makes room for it, as the Values do that a Program's EvalValue returns. So a
+// Policy that writes one into a body reserves the memory first.
+//
+// Both methods write the text into dst from its start, as far as dst reaches, and
+// return how long all of it is. They stop at a text of more than most bytes, and
+// return a number over most then. What they take beside dst, which is a list of
+// the names of each object that they are in, comes from b, or from no budget where
+// b is nil; an error of b is returned as it is, and nothing stays reserved.
+type Text interface {
 	Value
-	AppendJSON(dst []byte) ([]byte, error)
+	// PutBody writes what AppendBody appends.
+	PutBody(dst []byte, most int, b Budget) (n int, err error)
+	// PutJSON writes the value as a JSON value nested in a document, as a
+	// transform set[] entry with target body writes its result
+	// (docs/architecture/03-data-plane.md "Transform Policies"): where
+	// AppendBody writes a top-level string as its UTF-8 bytes and bytes raw, a
+	// string is a JSON string here and bytes are a base64 JSON string. Every
+	// other value is written as AppendBody writes it.
+	PutJSON(dst []byte, most int, b Budget) (n int, err error)
 }
 
-// ErrTooLarge is returned by DecodeJSON past its budget.
-var ErrTooLarge = errors.New("expr: decoded value over budget")
+// Budget is what the memory of a decoded document is taken from: the Node's
+// limits.maxBufferedBytes on the request path. An error of Reserve reserves
+// nothing.
+type Budget interface {
+	Reserve(n int64) error
+	Release(n int64)
+}
+
+// ErrTooLarge is returned by DecodeJSON past its limit.
+var ErrTooLarge = errors.New("expr: decoded value over its limit")
 
 // ErrorKind classifies a runtime error.
 type ErrorKind uint8

@@ -61,7 +61,7 @@ func Caps(routes []*expr.Route, consumers ...*expr.Consumer) expr.InputCaps {
 // stops the test on failure.
 func JSON(tb testing.TB, text string) expr.Value {
 	tb.Helper()
-	v, _, err := Compiler(tb).DecodeJSON([]byte(text), 0)
+	v, _, err := Compiler(tb).DecodeJSON([]byte(text), 0, nil)
 	if err != nil {
 		tb.Fatalf("celtest: decode %q: %v", text, err)
 	}

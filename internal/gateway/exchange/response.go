@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -209,14 +210,14 @@ func (x *Request) responseBody(ctx context.Context) ([]byte, error) {
 }
 
 // setResponseBody replaces the client response body with b in onResponse
-// (filter.Message.SetBody). A body that was not gated is replaced whole:
-// the response body is first bound, empty, to the budget b is reserved
-// from (an empty body reads nothing, so ctx is never used). The Response
+// (filter.Message.SetReservedBody), of which x's account has held bytes. A body
+// that was not gated is replaced whole: the response body is first bound, empty,
+// to the budget (an empty body reads nothing, so ctx is never used). The Response
 // Cache stores the body the leg delivered, so on a Route that tees, the
 // first replacement of a gated leg body keeps a copy of it, and a streamed
 // one replaced whole is lost to the store; a tee still copying the old
 // stream stops, while one already filled with the leg body stays.
-func (x *Request) setResponseBody(ctx context.Context, b []byte) error {
+func (x *Request) setResponseBody(ctx context.Context, b []byte, held int64) error {
 	if !x.resp.set {
 		return filter.ErrNotAvailable
 	}
@@ -224,7 +225,7 @@ func (x *Request) setResponseBody(ctx context.Context, b []byte) error {
 	if !x.resp.gated {
 		_ = x.respBody.Prepare(ctx, nil, 0, false, 0, x.pool.budget, x.stripe)
 	}
-	if err := x.respBody.Replace(b); err != nil {
+	if err := x.respBody.ReplaceReserved(b, held, &x.acct); err != nil {
 		return err
 	}
 	x.resp.gated, x.resp.gateErr, x.resp.literal = true, nil, nil
@@ -248,7 +249,7 @@ func (x *Request) keepLegBody() {
 		return
 	}
 	b, _ := x.respBody.Gated()
-	if err := x.acct.Reserve(int64(len(b))); err != nil {
+	if err := x.acct.Reserve(jsonval.AllocSize(int64(len(b)), false)); err != nil {
 		x.legLost, x.legLostBudget = true, true
 		return
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/cache/coalesce"
 	"github.com/ravindu-rev/ruralz/internal/filter/cache/revalidate"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 )
 
@@ -45,9 +46,11 @@ func fwdName(r uint8) string {
 // published is a leader's storable response as its coalesced followers
 // reuse it; it is shared and never modified.
 type published struct {
-	status     int
-	header     http.Header
+	status int
+	header http.Header
+	// body is the end of an entry of size bytes, all of which it keeps.
 	body       []byte
+	size       int
 	initialAge time.Duration
 	received   time.Time
 }
@@ -68,11 +71,13 @@ type state struct {
 	stored    bool
 	collapsed bool
 
-	// head marks a HEAD request. served marks a response the cache serves
+	// head marks a HEAD request, whole one whose Range counts for nothing,
+	// since a Policy reads the body of its response (filter.Received.Whole).
+	// served marks a response the cache serves
 	// from a stored one; forward a request sent to the Upstream; bypass
 	// one the cache stays out of; validating a forward carrying the stored
 	// response's validators.
-	head, served, forward, bypass, validating bool
+	head, whole, served, forward, bypass, validating bool
 
 	req          revalidate.Directives
 	route        string
@@ -97,7 +102,8 @@ type state struct {
 	age      time.Duration
 	lookedAt time.Time
 	storedAt time.Time
-	// reserved is the buffer budget a served response holds.
+	// reserved is the buffer budget that the stored response and the entries
+	// under way hold (hold).
 	reserved int64
 
 	call  statestore.Call
@@ -122,6 +128,28 @@ type state struct {
 	refresh      []byte
 	refreshTTL   time.Duration
 	refreshNames string
+}
+
+// hold reserves the memory of n bytes from x's buffer budget until Finish and
+// reports whether there was room for them.
+func (st *state) hold(x filter.Exchange, n int) bool {
+	size := jsonval.AllocSize(int64(n), false)
+	if err := x.Reserve(size); err != nil {
+		return false
+	}
+	st.reserved += size
+	return true
+}
+
+// encode returns the entry of st's encoded prefix and body, or nil when the
+// buffer budget has no room for it. It is held until Finish: the post-commit
+// queue counts the entries that it takes itself.
+func (st *state) encode(x filter.Exchange, body []byte) []byte {
+	n := len(st.prefix) + len(body)
+	if !st.hold(x, n) {
+		return nil
+	}
+	return append(append(make([]byte, 0, n), st.prefix...), body...)
 }
 
 // state returns a pooled state ready for one request.

@@ -9,13 +9,13 @@ import (
 	"strings"
 )
 
-// Canonical keys of the fields a transform writes besides its header
+// Canonical keys of the fields a transform reads or writes besides its header
 // entries.
 const (
-	keyContentType  = "Content-Type"
-	keyContentRange = "Content-Range"
-	keyETag         = "Etag"
-	keyAcceptRanges = "Accept-Ranges"
+	keyContentType     = "Content-Type"
+	keyContentEncoding = "Content-Encoding"
+	keyETag            = "Etag"
+	keyAcceptRanges    = "Accept-Ranges"
 )
 
 // headerEdit is one header edit, applied at commit in Policy order: line
@@ -92,21 +92,6 @@ func weakenETag(h http.Header) {
 	if out != nil {
 		h[keyETag] = out
 	}
-}
-
-// hasField reports whether h holds the field whose canonical key is key,
-// under that key or one that differs only in ASCII case, without
-// allocating.
-func hasField(h http.Header, key string) bool {
-	if _, ok := h[key]; ok {
-		return true
-	}
-	for k := range h {
-		if len(k) == len(key) && asciiEqualFold(k, key) {
-			return true
-		}
-	}
-	return false
 }
 
 // lenBit maps a key length to one bit: bit n for n below 64, bit 0 for 64

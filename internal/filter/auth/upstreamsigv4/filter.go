@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -122,7 +121,7 @@ func (fa Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter
 	if clk == nil {
 		clk = clock.Real()
 	}
-	return &Filter{p: paramsOf(cfg), signer: v4.NewSigner(), clock: clk, src: src}, nil
+	return &Filter{p: paramsOf(cfg), clock: clk, src: src}, nil
 }
 
 // Filter is a compiled auth.upstream-sigv4 Policy: in onUpstreamRequest it
@@ -130,10 +129,10 @@ func (fa Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter
 // signing hook it signs the attempt's request with them (filter.Signer).
 // It is safe for concurrent use.
 type Filter struct {
-	p      params
-	signer *v4.Signer
-	clock  clock.Clock
-	src    CredentialSource
+	p       params
+	signers signers
+	clock   clock.Clock
+	src     CredentialSource
 	// records pools the per-leg records of the credentials.
 	records sync.Pool
 	closed  atomic.Bool
@@ -201,7 +200,7 @@ func (f *Filter) Sign(ctx context.Context, x filter.Exchange) filter.Result {
 	if rec == nil || !rec.set {
 		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-sigv4: %w", errNotRecorded))
 	}
-	if err := f.p.sign(ctx, f.signer, l.Request, rec.creds, f.clock.Now()); err != nil {
+	if err := f.p.sign(ctx, f.signers.of(rec.creds.SecretAccessKey), l.Request, rec.creds, f.clock.Now()); err != nil {
 		return filter.Undecided(CodeUpstreamAuth, fmt.Errorf("auth.upstream-sigv4: %w", err))
 	}
 	return filter.Next()

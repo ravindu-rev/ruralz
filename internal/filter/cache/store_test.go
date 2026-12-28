@@ -126,28 +126,45 @@ func TestSavedRequest(t *testing.T) {
 	}
 }
 
-// TestCredentialsFromIdentity checks that a request auth.api-key or
-// auth.basic authenticated, which removed its credential field, stores a
-// credentialed entry, authorized for auth.basic.
-func TestCredentialsFromIdentity(t *testing.T) {
-	for method, want := range map[string]uint64{
-		filter.MethodAPIKey: flagCredentialed,
-		filter.MethodBasic:  flagCredentialed | flagAuthorized,
-		filter.MethodJWT:    0,
+// TestRemovedCredentials checks that a request whose credential field an
+// auth Policy removed stores a credentialed entry, and one that came with
+// Authorization, whichever Policy took it away, an authorized one, which
+// needs public, s-maxage or must-revalidate like any other.
+func TestRemovedCredentials(t *testing.T) {
+	for _, tt := range []struct {
+		name, method string
+		came         bool // with Authorization
+		want         uint64
+	}{
+		{"auth.api-key in a field of its own", filter.MethodAPIKey, false, flagCredentialed},
+		{"auth.api-key in Authorization", filter.MethodAPIKey, true, flagCredentialed | flagAuthorized},
+		{"auth.basic", filter.MethodBasic, true, flagCredentialed | flagAuthorized},
+		{"a bearer token that a transform removed", filter.MethodJWT, true, flagCredentialed | flagAuthorized},
+		{"no identity", "", true, flagCredentialed | flagAuthorized},
+		{"an identity without a field", filter.MethodMTLS, false, 0},
 	} {
-		h := newHarness(t)
-		x := h.get(nil)
-		x.Ident = &filter.Identity{Method: method, Principal: "acme"}
-		cc := "max-age=60"
-		if want&flagAuthorized != 0 {
-			cc = "public, max-age=60"
-		}
-		h.do(x, leg{status: http.StatusOK, header: header(cc, t0), body: "x"})
-		ws := h.queue.recorded()
-		var e entry
-		if len(ws) != 1 || decodeEntry(&e, ws[0].w.Cache.Entry) != nil || e.flags != want {
-			t.Errorf("%s: flags %d, want %d", method, e.flags, want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			for _, cc := range []string{"max-age=60", "public, max-age=60"} {
+				h := newHarness(t)
+				x := h.get(nil)
+				if tt.method != "" {
+					x.Ident = &filter.Identity{Method: tt.method, Principal: "acme"}
+				}
+				x.ReceivedV.Authorized = tt.came
+				h.do(x, leg{status: http.StatusOK, header: header(cc, t0), body: "x"})
+				ws := h.queue.recorded()
+				if tt.came && cc == "max-age=60" {
+					if len(ws) != 0 {
+						t.Errorf("%s: %d writes, want none", cc, len(ws))
+					}
+					continue
+				}
+				var e entry
+				if len(ws) != 1 || decodeEntry(&e, ws[0].w.Cache.Entry) != nil || e.flags != tt.want {
+					t.Errorf("%s: %d writes, flags %d, want one with %d", cc, len(ws), e.flags, tt.want)
+				}
+			}
+		})
 	}
 }
 

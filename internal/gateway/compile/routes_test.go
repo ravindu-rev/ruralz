@@ -218,12 +218,6 @@ func TestRouteSettings(t *testing.T) {
 // Upstream leg, the default for a Plugin that sets none; a Plugin no Route
 // runs does not count, and a Revision without Plugins has 0.
 func TestPluginTimeout(t *testing.T) {
-	plugin := func(name, phase, limits string) string {
-		return doc("Plugin", name, "  image: ghcr.io/acme/"+name+":1.0.0@sha256:"+strings.Repeat("a", 64)+"\n  abi: ruralz.plugin.v1\n  phases: ["+phase+"]\n"+limits)
-	}
-	runs := func(policy, plugin string) string {
-		return policyDoc(policy, "plugin", "{}", "  plugin: "+plugin+"\n")
-	}
 	for _, tc := range []struct {
 		name         string
 		route, up    string // Policies attached at the Route and at its Upstream
@@ -247,8 +241,8 @@ func TestPluginTimeout(t *testing.T) {
 			}
 			s := h.mustCompile(h.validate(
 				gateway(""), upstreamDoc("orders", "127.0.0.1:9001", at(tc.up)), routeDoc("a", "/a", "orders", at(tc.route)),
-				plugin("slow-plugin", "onRequestHeaders", tc.slow), runs("slow", "slow-plugin"),
-				plugin("faster-plugin", "onUpstreamRequest", tc.faster), runs("faster", "faster-plugin"),
+				pluginDoc("slow-plugin", "onRequestHeaders", tc.slow), pluginPolicyDoc("slow", "slow-plugin"),
+				pluginDoc("faster-plugin", "onUpstreamRequest", tc.faster), pluginPolicyDoc("faster", "faster-plugin"),
 			), nil).Snapshot
 			if s.PluginTimeout != tc.want {
 				t.Errorf("PluginTimeout = %v, want %v", s.PluginTimeout, tc.want)
@@ -272,7 +266,8 @@ func names2(rs []*snapshot.Route) []string {
 // transform.request that needs it, and for a composition that does; the
 // client response is gated for a client-scope transform.response whose
 // config or when reads the body, never for an Upstream-scope one; it is
-// teed for a cache Policy.
+// teed for a cache Policy. The legs ask for a response the Node can read for
+// a transform.response of either scope that reads a body.
 func TestBodyNeeds(t *testing.T) {
 	const (
 		bodyRule   = `{"rule":"request.body.amount < 100"}`
@@ -289,7 +284,7 @@ func TestBodyNeeds(t *testing.T) {
 		want             snapshot.BodyNeeds
 		compositionGates bool
 	}{
-		{name: "response when reads the body", typ: "transform.response", config: headerResp, when: "response.body.ok == true", want: snapshot.BodyNeeds{ResponseGate: true}},
+		{name: "response when reads the body", typ: "transform.response", config: headerResp, when: "response.body.ok == true", want: snapshot.BodyNeeds{ResponseGate: true, Readable: true}},
 		{name: "response when reads the status", typ: "transform.response", config: headerResp, when: "response.status == 200"},
 		{name: "headers", typ: "headers", config: headersConfig},
 		{name: "body rule", typ: "authz.cel", config: bodyRule, want: snapshot.BodyNeeds{RequestGate: true}},
@@ -297,9 +292,11 @@ func TestBodyNeeds(t *testing.T) {
 		{name: "client header transform", typ: "transform.request", config: headerTR},
 		{name: "upstream body transform", typ: "transform.request", config: bodyTR, upstream: true, want: snapshot.BodyNeeds{RequestGate: true}},
 		{name: "upstream header transform", typ: "transform.request", config: headerTR, upstream: true},
-		{name: "client body response", typ: "transform.response", config: bodyResp, want: snapshot.BodyNeeds{ResponseGate: true}},
+		{name: "client body response", typ: "transform.response", config: bodyResp, want: snapshot.BodyNeeds{ResponseGate: true, Readable: true}},
 		{name: "client header response", typ: "transform.response", config: headerResp},
-		{name: "upstream body response", typ: "transform.response", config: bodyResp, upstream: true},
+		{name: "upstream body response", typ: "transform.response", config: bodyResp, upstream: true, want: snapshot.BodyNeeds{Readable: true}},
+		{name: "upstream when reads the body", typ: "transform.response", config: headerResp, when: "response.body.ok == true", upstream: true, want: snapshot.BodyNeeds{Readable: true}},
+		{name: "upstream header response", typ: "transform.response", config: headerResp, upstream: true},
 		{name: "cache", typ: "cache", config: cacheConfig, want: snapshot.BodyNeeds{ResponseTee: true}},
 		{name: "composition", typ: "headers", config: headersConfig, compositionGates: true, want: snapshot.BodyNeeds{RequestGate: true}},
 	} {
@@ -324,6 +321,36 @@ func TestBodyNeeds(t *testing.T) {
 			), nil).Snapshot
 			if got := s.Routes[0].Body; got != tc.want {
 				t.Errorf("Body = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPluginReadsResponses covers BodyNeeds.Readable for a Plugin: one that runs
+// in onUpstreamResponseBody of an Upstream gets the body whole, so it sets the
+// flag on the Routes that forward there; one in another Phase does not.
+func TestPluginReadsResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase   string
+		route, up     string
+		direct, other bool
+	}{
+		{name: "bodies of an Upstream", phase: "onUpstreamResponseBody", up: attach("p"), direct: true},
+		{name: "header sections of an Upstream", phase: "onUpstreamResponseHeaders", up: attach("p")},
+		{name: "the client response, whose body no Plugin reads", phase: "onResponse", route: attach("p")},
+		{name: "nothing", phase: "onResponse"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			s := h.mustCompile(h.validate(
+				gateway(""), upstreamDoc("orders", "127.0.0.1:9001", tc.up), upstreamDoc("audit", "127.0.0.1:9002", ""),
+				routeDoc("direct", "/direct", "orders", tc.route), routeDoc("other", "/other", "audit", ""),
+				pluginDoc("guard", tc.phase, ""), pluginPolicyDoc("p", "guard"),
+			), nil).Snapshot
+			for name, want := range map[string]bool{"direct": tc.direct, "other": tc.other} {
+				if got := routeOf(t, s, name).Body; got != (snapshot.BodyNeeds{Readable: want}) {
+					t.Errorf("%s: Body = %+v, want Readable %v alone", name, got, want)
+				}
 			}
 		})
 	}

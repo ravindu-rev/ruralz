@@ -47,12 +47,17 @@ func (m *requestMessage) Body(context.Context) ([]byte, error) {
 
 // SetBody replaces the gated request body (body.Request.Replace) for the
 // later Policies and every leg; filter.ErrNotAvailable where Body is.
-func (m *requestMessage) SetBody(_ context.Context, b []byte) error {
+func (m *requestMessage) SetBody(ctx context.Context, b []byte) error {
+	return m.SetReservedBody(ctx, b, 0)
+}
+
+// SetReservedBody is SetBody with held bytes of the request's account.
+func (m *requestMessage) SetReservedBody(_ context.Context, b []byte, held int64) error {
 	x := (*Request)(m)
 	if _, ok := x.gatedRequest(); !ok || !x.requestPhase() {
 		return filter.ErrNotAvailable
 	}
-	if err := x.reqBody.Replace(b); err != nil {
+	if err := x.reqBody.ReplaceReserved(b, held, &x.acct); err != nil {
 		return err
 	}
 	setBodyFields(x.hdr, len(b))
@@ -127,11 +132,16 @@ func (m *responseMessage) Body(ctx context.Context) ([]byte, error) {
 // SetBody replaces the client response body in onResponse; every started
 // tee stops, since it copied the old response.
 func (m *responseMessage) SetBody(ctx context.Context, b []byte) error {
+	return m.SetReservedBody(ctx, b, 0)
+}
+
+// SetReservedBody is SetBody with held bytes of the request's account.
+func (m *responseMessage) SetReservedBody(ctx context.Context, b []byte, held int64) error {
 	x := (*Request)(m)
 	if x.ph != phase.OnResponse {
 		return filter.ErrNotAvailable
 	}
-	return x.setResponseBody(ctx, b)
+	return x.setResponseBody(ctx, b, held)
 }
 
 // Decoded returns the decoded client response body in onResponse, the
@@ -206,12 +216,17 @@ func (m *legRequestMessage) Body(context.Context) ([]byte, error) {
 
 // SetBody makes b this attempt's outgoing body in onUpstreamRequest; the
 // client's input is unchanged, so the next attempt starts from it again.
-func (m *legRequestMessage) SetBody(_ context.Context, b []byte) error {
+func (m *legRequestMessage) SetBody(ctx context.Context, b []byte) error {
+	return m.SetReservedBody(ctx, b, 0)
+}
+
+// SetReservedBody is SetBody with held bytes of the leg's account.
+func (m *legRequestMessage) SetReservedBody(_ context.Context, b []byte, held int64) error {
 	l := m.state()
 	if l == nil {
 		return filter.ErrNotAvailable
 	}
-	return l.setRequestBody(b)
+	return l.setRequestBody(b, held)
 }
 
 // Decoded returns the decoded body of this attempt's request in
@@ -324,11 +339,16 @@ func (m *legResponseMessage) Body(ctx context.Context) ([]byte, error) {
 
 // SetBody replaces the response body in onUpstreamResponseBody.
 func (m *legResponseMessage) SetBody(ctx context.Context, b []byte) error {
+	return m.SetReservedBody(ctx, b, 0)
+}
+
+// SetReservedBody is SetBody with held bytes of the leg's account.
+func (m *legResponseMessage) SetReservedBody(ctx context.Context, b []byte, held int64) error {
 	l := m.state()
 	if l == nil {
 		return filter.ErrNotAvailable
 	}
-	return l.setResponseBody(ctx, b)
+	return l.setResponseBody(ctx, b, held)
 }
 
 // Decoded returns the decoded response body in onUpstreamResponseBody, the

@@ -18,6 +18,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/ravindu-rev/ruralz/internal/sockbuf"
 )
 
 const (
@@ -119,7 +121,8 @@ func Probe(ctx context.Context, addr string) error {
 
 // configure sets the options every ruralzd listening socket carries:
 // SO_REUSEADDR (as net.Listen sets it), SO_REUSEPORT unless reusePort is
-// false (a probe) and, on IPv6, dual stack.
+// false (a probe), on IPv6 dual stack, and the bounds of what the kernel holds
+// for each client (sockbuf.Listening).
 func configure(fd, family int, reusePort bool) error {
 	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
 		return os.NewSyscallError("setsockopt", err)
@@ -134,6 +137,7 @@ func configure(fd, family int, reusePort bool) error {
 			return os.NewSyscallError("setsockopt", err)
 		}
 	}
+	sockbuf.Listening(fd)
 	return nil
 }
 

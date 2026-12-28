@@ -40,12 +40,13 @@
 // # Steps
 //
 // A step's method is its own, else the incoming one; a step whose method
-// is the incoming one sends the client body and any other sends none. Its
-// target is its path or pathExpression result: the first "?" starts the
-// raw query, sent as it is, and without one the client's raw query (after
-// the request Phases) is forwarded. A computed path that is not a
-// hardened path, or a computed query holding a raw control byte, fails
-// the step with RZ-RT-015.
+// is the incoming one sends the client body and any other sends none. A step
+// that gates its response asks for one the engine can read, whole and in no
+// content coding (snapshot.Outbound.Readable). Its target is its path or
+// pathExpression result: the first "?" starts the raw query, sent as it is, and
+// without one the client's raw query (after the request Phases) is forwarded. A
+// computed path that is not a hardened path, or a computed query holding a raw
+// control byte, fails the step with RZ-RT-015.
 //
 // A step fails on a leg without a response (its RZ-UP code, or RZ-RT-007
 // for a step started past the Route deadline), a CEL runtime error, a
@@ -88,15 +89,15 @@
 //
 // A merged body is decoded under the Transform Policies rule (a body that
 // is empty, not valid JSON or not JSON by its one Content-Type field line
-// fails the step) within filter.DecodedLimitFactor times maxBodyBytes,
-// charged to limits.maxBufferedBytes. target unwraps a nested value: a
-// missing value or a path through a scalar fails the step, and a "*"
-// segment collects, as a transform read does, the array of the matches,
-// over a missing array none. With collection the value must be an array
-// of objects, else an object; select keeps the named members and rename
-// renames them; the value then merges under group, or member by member at
-// the top level. When two steps write one key, the later in list order
-// wins and the key keeps the position of its first write; members are
+// fails the step) within filter.DecodedLimitFactor times maxBodyBytes, in
+// memory reserved from limits.maxBufferedBytes before the decoder takes it.
+// target unwraps a nested value: a missing value or a path through a scalar
+// fails the step, and a "*" segment collects, as a transform read does, the
+// array of the matches, over a missing array none. With collection the value
+// must be an array of objects, else an object; select keeps the named members
+// and rename renames them; the value then merges under group, or member by
+// member at the top level. When two steps write one key, the later in list
+// order wins and the key keeps the position of its first write; members are
 // written in step list order, then in each body's order.
 //
 // The merged response has status 200, Content-Type: application/json,
@@ -104,9 +105,10 @@
 // most restrictive Cache-Control and Vary of the steps it merges (RFC 9111
 // freshness less each step's current age); no other step field reaches
 // it. The merged body is capped by limits.maxResponseBodyBytes: a larger
-// one fails the request with 502 RZ-RT-015. The access log's upstream,
-// endpoint and attempts describe the last step in list order whose leg
-// ran (snapshot.UpstreamResponse, Error).
+// one fails the request with 502 RZ-RT-015, and one that the buffer budget has
+// no room for with 503 RZ-RT-004, before it is written. The access log's
+// upstream, endpoint and attempts describe the last step in list order whose
+// leg ran (snapshot.UpstreamResponse, Error).
 //
 // # Bodies and resources
 //

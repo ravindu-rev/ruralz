@@ -35,12 +35,38 @@
 // ruralz_auth_decisions_total. Before a body evaluation, a decoded body
 // over its cap is filter.ErrTooLarge (413 RZ-RT-003) and a refused buffer
 // reservation filter.ErrBudget (503 RZ-RT-004), no decision.
+//
+// # Time
+//
+// OPA looks for the deadline between the steps of an evaluation, and not while it converts
+// the input or within the call of a built-in. So a request that could make one of these
+// take long, whatever its size, cannot decide, 403 RZ-AUTH-015: one with a number of more
+// than 4,300 digits (target), those that its exponent stands for included, with exponents
+// that stand for more than 524,288 digits (target) in all, or with more than 64 names and
+// texts (target) that OPA's hash puts next to another one, which only happens on purpose.
+// A module can still call a built-in that takes long for a large body, such as sort.
+//
+// # Memory
+//
+// Rego reads values of OPA's own, so the decoded body is there a second time while
+// the query runs, as ast.InterfaceToValue makes it: some 40 bytes for an element of an
+// array and some 350 for an object of one member. A Filter reserves what that takes at
+// most, by the shape of the body, before it converts
+// (docs/architecture/02-configuration-model.md "Body buffering and limits"), and gives
+// it back after the decision; a refused reservation is filter.ErrBudget as above. Of
+// the query's result nothing is made but whether it is true, so a rule whose value is a
+// part of the body does not copy that part.
+//
+// What the evaluation makes beside the input, such as the parts of a string that a
+// module splits, is not reserved. The deadline bounds it, between the steps of an
+// evaluation.
 package opa
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"time"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -184,7 +210,7 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	}
 	return &Filter{
 		Decider: auth.NewAuthz(env.Metrics), query: pq, key: key, decide: decide,
-		body: decide == phase.OnRequestBody, deadline: deadline, clk: clk,
+		body: decide == phase.OnRequestBody, deadline: deadline, clk: clk, secret: maphash.Bytes(maphash.MakeSeed(), nil) | 1,
 	}, nil
 }
 
@@ -196,6 +222,7 @@ func prepareQuery(ctx context.Context, prog *check.Program, query string) (*rego
 		rego.Store(newStore(prog.Data)),
 		rego.Query(query),
 		rego.StrictBuiltinErrors(true),
+		rego.GenerateJSON(isTrue),
 	)
 	pq, err := r.PrepareForEval(ctx)
 	if err != nil {
@@ -205,6 +232,14 @@ func prepareQuery(ctx context.Context, prog *check.Program, query string) (*rego
 		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: config.query %q does not prepare: %v", query, err)
 	}
 	return &pq, nil
+}
+
+// isTrue makes the result of a query from its value: whether that is the boolean
+// true, which is all that a decision reads. The value itself may be as large as the
+// request body.
+func isTrue(t *ast.Term, _ *rego.EvalContext) (any, error) {
+	b, ok := t.Value.(ast.Boolean)
+	return ok && bool(b), nil
 }
 
 // decisionPhase returns the Phase the query decides in: onRequestBody when
@@ -235,12 +270,13 @@ type Filter struct {
 	body     bool
 	deadline time.Duration
 	clk      clock.Clock
+	secret   uint64 // An odd number (work).
 }
 
 var _ filter.Filter = (*Filter)(nil)
 
 // Handle decides in its Phase and continues in every other one (package
-// documentation, "Decision").
+// documentation, "Decision", "Time" and "Memory").
 func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != f.decide {
 		return filter.Next()
@@ -254,30 +290,50 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if err != nil {
 		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
 	}
-	v, err := ast.InterfaceToValue(in)
+	held, err := inputSize(in, f.secret)
 	if err != nil {
 		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
 	}
-	ectx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer f.clk.AfterFunc(f.deadline, cancel).Stop()
-	rs, err := f.query.Eval(ectx, rego.EvalParsedInput(v))
+	if held > 0 {
+		if err := x.Reserve(held); err != nil {
+			return filter.Undecided("", err)
+		}
+		defer x.Release(held)
+	}
+	allow, err := f.evaluate(ctx, in)
 	switch {
 	case err != nil:
-		kind := errTypeEval
-		if ectx.Err() != nil {
-			kind = errTypeDeadline
-		}
-		return f.Undecided(x, "", &evalError{kind: kind, err: redact(err)})
-	case allowed(rs):
+		return f.Undecided(x, "", err)
+	case allow:
 		return f.Allow(x)
 	default:
 		return f.Deny(x, CodeDenied)
 	}
 }
 
+// evaluate reports whether the query allows the request whose base variables are in.
+// It keeps nothing of what it makes of them. An error is an *evalError.
+func (f *Filter) evaluate(ctx context.Context, in map[string]any) (bool, error) {
+	v, err := ast.InterfaceToValue(in)
+	if err != nil {
+		return false, &evalError{kind: errTypeInput, err: err}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer f.clk.AfterFunc(f.deadline, cancel).Stop()
+	rs, err := f.query.Eval(ctx, rego.EvalParsedInput(v))
+	if err != nil {
+		kind := errTypeEval
+		if ctx.Err() != nil {
+			kind = errTypeDeadline
+		}
+		return false, &evalError{kind: kind, err: redact(err)}
+	}
+	return allowed(rs), nil
+}
+
 // allowed reports whether a query's results allow: exactly one result of
-// one expression, the boolean true.
+// one expression, the boolean true (isTrue).
 func allowed(rs rego.ResultSet) bool {
 	if len(rs) != 1 || len(rs[0].Expressions) != 1 {
 		return false

@@ -55,6 +55,10 @@ func (r *run) exec(ctx context.Context, i int) {
 		// body.
 		res.out.Body = nil
 	}
+	if st.gate() {
+		// The engine reads this body, whatever representation the client takes.
+		res.out.Readable = true
+	}
 	t := upstream.Target{Step: st.name, Method: method, Path: path, RawQuery: query, MaxBodyBytes: st.maxBody}
 	clk := r.c.e.clk
 	res.sent = clk.Now()
@@ -172,10 +176,11 @@ func (r *run) responded(ctx context.Context, i int, resp *snapshot.UpstreamRespo
 			return
 		}
 		// The merge holds decoded values, not the body's bytes.
-		if res.buf != nil {
-			res.buf.Release()
-		}
+		buf := res.buf
 		res.buf, res.data = nil, nil
+		if buf != nil {
+			buf.Release()
+		}
 	}
 }
 
@@ -248,9 +253,9 @@ func (r *run) bodyFailed(ctx context.Context, i int, err error) {
 
 // decodeForSteps decodes step i's body for later steps
 // (steps.<name>.body), within filter.DecodedLimitFactor times its
-// maxBodyBytes and charged to the buffer budget: JSON null for a body that
-// is empty, not JSON by its one Content-Type field line, or not valid
-// JSON, as request.body reads (docs/architecture/03-data-plane.md
+// maxBodyBytes and in memory reserved from the buffer budget: JSON null for a
+// body that is empty, not JSON by its one Content-Type field line, or not
+// valid JSON, as request.body reads (docs/architecture/03-data-plane.md
 // "Transform Policies").
 func (r *run) decodeForSteps(i int) error {
 	st, res := &r.c.steps[i], &r.res[i]
@@ -259,15 +264,14 @@ func (r *run) decodeForSteps(i int) error {
 	if len(res.data) == 0 || !jsonBody(res.header) || dec == nil {
 		return nil
 	}
-	v, built, err := dec.DecodeJSON(res.data, body.DecodedCap(st.maxBody))
+	v, _, err := dec.DecodeJSON(res.data, body.DecodedCap(st.maxBody), &res.acct)
 	switch {
 	case errors.Is(err, expr.ErrTooLarge):
 		return errcode.Errorf(CodeStepFailed, "decoded body over %d times maxBodyBytes: %w", filter.DecodedLimitFactor, err)
-	case err != nil, v == nil:
+	case errors.Is(err, body.ErrBudget):
+		return errcode.Wrap(CodeBudget, err)
+	case err != nil:
 		return nil //nolint:nilerr // a body that is not valid JSON reads as JSON null, not as a failed step.
-	}
-	if err := res.acct.ReserveDecoded(built, st.maxBody); err != nil {
-		return chargeError(err)
 	}
 	res.celBody = v
 	return nil
@@ -284,31 +288,37 @@ func (r *run) contribute(i int) error {
 	case !jsonBody(res.header):
 		return errcode.Errorf(CodeStepFailed, "merged body is not JSON by its Content-Type")
 	}
-	tree, cost, err := jsonval.Decode(res.data, jsonval.Options{MaxCost: body.DecodedCap(st.maxBody)})
+	tree, err := r.c.e.decode(res.data, body.DecodedCap(st.maxBody), &res.acct)
 	switch {
+	case errors.Is(err, body.ErrBudget):
+		return errcode.Wrap(CodeBudget, err)
 	case errors.Is(err, jsonval.ErrTooLarge):
 		return errcode.Errorf(CodeStepFailed, "decoded body over %d times maxBodyBytes: %w", filter.DecodedLimitFactor, err)
 	case err != nil:
 		return errcode.Errorf(CodeStepFailed, "merged body is not valid JSON: %w", err)
 	}
-	if err := res.acct.ReserveDecoded(cost, st.maxBody); err != nil {
-		return chargeError(err)
-	}
-	v, err := st.shape(tree)
-	if err != nil {
+	v, err := st.shape(tree, &res.acct)
+	switch {
+	case errors.Is(err, body.ErrBudget):
+		return errcode.Wrap(CodeBudget, err)
+	case err != nil:
 		return errcode.Wrap(CodeStepFailed, err)
 	}
 	res.contrib = v
 	return nil
 }
 
-// chargeError maps a refused charge of a decoded value: past its cap
-// RZ-RT-015, a spent budget RZ-RT-004.
-func chargeError(err error) error {
-	if errors.Is(err, body.ErrTooLarge) {
-		return errcode.Wrap(CodeStepFailed, err)
+// decode returns the value of a body that costs at most limit, for the caller to
+// change, in memory reserved on acct before it is taken.
+func (e *Engine) decode(data []byte, limit int64, acct *body.Account) (any, error) {
+	d, _ := e.decoders.Get().(*jsonval.Decoder)
+	if d == nil {
+		d = new(jsonval.Decoder)
 	}
-	return errcode.Wrap(CodeBudget, err)
+	defer e.decoders.Put(d)
+	d.Reset(jsonval.Options{MaxCost: limit})
+	v, _, _, err := d.DecodeWithin(data, acct)
+	return v, err
 }
 
 // statusError is the failure of step i's non-2xx result: RZ-UP-011 for an
@@ -382,12 +392,9 @@ func withPartial(g *filter.Response) *filter.Response {
 	return &c
 }
 
-// jsonBody reports whether h has exactly one Content-Type field line and
-// it names JSON (jsonval.IsJSONMediaType); a repeated one is ambiguous.
-func jsonBody(h http.Header) bool {
-	lines := h["Content-Type"]
-	return len(lines) == 1 && jsonval.IsJSONMediaType(lines[0])
-}
+// jsonBody reports whether the body under the header h is JSON to the Node
+// (jsonval.IsJSONBody); a repeated Content-Type is ambiguous.
+func jsonBody(h http.Header) bool { return jsonval.IsJSONBody(h) }
 
 // nullBody is JSON null, what a later step reads as the body of a step
 // whose body is not JSON.

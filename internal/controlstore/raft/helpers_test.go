@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
+	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
 // testStart is the start of the store clocks of these tests; certificates
@@ -85,28 +87,26 @@ func (p *testPKI) source(t *testing.T, id controlstore.ServerID) StaticTLS {
 	return StaticTLS{Cert: p.replicaCert(t, id), Pool: p.peer.Pool()}
 }
 
-// listen binds a loopback listener, on port when non-zero.
+// listen binds a loopback listener on port or, when that is empty, on one
+// that no other socket takes while the replica that listens there is down.
 func listen(t *testing.T, port string) net.Listener {
 	t.Helper()
 	if port == "" {
-		port = "0"
+		port = strconv.Itoa(proc.FreePort(t))
 	}
-	var ln net.Listener
-	var err error
 	deadline := time.Now().Add(waitBound)
 	for {
-		ln, err = (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort("127.0.0.1", port))
-		if err == nil || port == "0" || time.Now().After(deadline) {
-			break
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort("127.0.0.1", port))
+		if err == nil {
+			return ln
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
 		}
 		// A restarted replica rebinds its port once the old listener's
 		// close completes.
 		pollPause()
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ln
 }
 
 // pollPause is the pause between two polls of a condition.

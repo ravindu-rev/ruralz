@@ -70,8 +70,8 @@ func TrimOWS(v string) string {
 // HTAB, SP, VCHAR or obs-text, and v neither starts nor ends with SP or
 // HTAB. The empty value is valid. It does not check the length; see
 // [CheckValue].
-func ValidValue(v string) bool {
-	if v == "" {
+func ValidValue[T string | []byte](v T) bool {
+	if len(v) == 0 {
 		return true
 	}
 	if isOWS(v[0]) || isOWS(v[len(v)-1]) {

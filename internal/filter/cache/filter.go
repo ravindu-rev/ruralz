@@ -79,7 +79,9 @@ func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
 	if r := x.Route(); r != nil {
 		st.route = r.Name
 	}
-	if x.Received().ContentLength != 0 || st.req.NoStore {
+	rcv := x.Received()
+	st.whole = rcv.Whole
+	if rcv.ContentLength != 0 || st.req.NoStore {
 		return f.bypass(x, st)
 	}
 	value, ok := f.partition(ctx, x)
@@ -104,19 +106,22 @@ func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
 	if e == nil {
 		return f.miss(ctx, x, st)
 	}
+	// The request holds the stored response from here on, also while the
+	// Upstream validates it.
+	if !st.hold(x, len(lk.Entry)) {
+		return f.bypass(x, st)
+	}
 	st.e = e
 	st.age = e.initialAge + lk.Resident
 	st.fresh = revalidate.FreshnessOf(e.header, now.Add(-lk.Resident))
 	st.lookedAt, st.storedAt = now, now.Add(-lk.Resident)
 	switch st.fresh.Use(st.age, &st.req) {
 	case revalidate.UseFresh:
-		return f.serveStored(ctx, x, st, emit.CacheHit, len(lk.Entry))
+		return f.serveStored(x, st, emit.CacheHit)
 	case revalidate.UseStale:
 		if !e.credentialed() && f.replayer != nil {
-			r := f.serveStored(ctx, x, st, emit.CacheStale, len(lk.Entry))
-			if st.served {
-				f.revalidateLater(x, st, lk.Entry)
-			}
+			r := f.serveStored(x, st, emit.CacheStale)
+			f.revalidateLater(x, st, lk.Entry)
 			return r
 		}
 		st.fwd = fwdStale
@@ -151,22 +156,19 @@ func (f *Filter) partition(ctx context.Context, x filter.Exchange) (string, bool
 
 // credentialsOf reports whether the request carries credentials, a
 // credential field or an identity auth.api-key or auth.basic proved and
-// removed, and whether it carried Authorization.
+// removed, and whether it carries Authorization or did when it came: an
+// auth.api-key may read its key there, and any Policy may take it away.
 func (f *Filter) credentialsOf(x filter.Exchange, h http.Header) (credentialed, authorized bool) {
+	authorized = x.Received().Authorized
+	credentialed = authorized
 	for _, name := range f.credentials {
 		if lines(h, name) > 0 {
 			credentialed = true
 			authorized = authorized || name == fieldAuthorization
 		}
 	}
-	if id := x.Identity(); id != nil {
-		switch id.Method {
-		case filter.MethodBasic:
-			credentialed, authorized = true, true
-		case filter.MethodAPIKey:
-			credentialed = true
-		default:
-		}
+	if id := x.Identity(); id != nil && (id.Method == filter.MethodAPIKey || id.Method == filter.MethodBasic) {
+		credentialed = true
 	}
 	return credentialed, authorized
 }
@@ -238,14 +240,8 @@ func (f *Filter) classify(st *state, lk *statestore.CacheLookup) *entry {
 	return &st.found
 }
 
-// serveStored serves the stored response as result (hit or stale) after
-// reserving size bytes of the buffer budget; a refused reservation
-// bypasses the cache.
-func (f *Filter) serveStored(_ context.Context, x filter.Exchange, st *state, result, size int) filter.Result {
-	if err := x.Reserve(int64(size)); err != nil {
-		return f.bypass(x, st)
-	}
-	st.reserved = int64(size)
+// serveStored serves the stored response as result (hit or stale).
+func (f *Filter) serveStored(x filter.Exchange, st *state, result int) filter.Result {
 	st.result, st.hit, st.served = result, true, true
 	st.ttl, st.hasTTL = ttlOf(st.fresh, st.age), true
 	f.setResult(x, st)
@@ -291,11 +287,11 @@ func (f *Filter) validate(x filter.Exchange, st *state) filter.Result {
 }
 
 // miss forwards a request no stored response serves; with only-if-cached
-// it answers 504 instead. A GET without Range leads or follows the key's
-// coalesced flight, a HEAD or Range request only follows one, and a
-// request that asks for revalidation takes no part. A follower reuses the
-// leader's response like a hit when its own Vary-selected values match,
-// and otherwise fetches alone.
+// it answers 504 instead. A GET leads or follows the key's coalesced flight, a
+// HEAD or a request for a range only follows one, since its response is no whole
+// body, and a request that asks for revalidation takes no part. A follower
+// reuses the leader's response like a hit when its own Vary-selected values
+// match, and otherwise fetches alone.
 func (f *Filter) miss(ctx context.Context, x filter.Exchange, st *state) filter.Result {
 	st.result = emit.CacheMiss
 	if st.req.OnlyIfCached {
@@ -309,7 +305,7 @@ func (f *Filter) miss(ctx context.Context, x filter.Exchange, st *state) filter.
 	var tk coalesce.Ticket[*published]
 	switch {
 	case st.req.Revalidates():
-	case st.head || lines(h, "Range") > 0:
+	case st.head || !st.whole && lines(h, "Range") > 0:
 		tk = f.f.flights.Follow(k)
 	default:
 		tk = f.f.flights.Lead(k)
@@ -345,10 +341,9 @@ func (s selector) Variant(names string) statestore.Digest { return Variant(s.h, 
 // a hit, recorded coalesced; false when the buffer budget refuses it, so
 // the follower fetches alone.
 func (f *Filter) serveFlight(x filter.Exchange, st *state, p *published) (filter.Result, bool) {
-	if err := x.Reserve(int64(len(p.body))); err != nil {
+	if !st.hold(x, p.size) {
 		return filter.Result{}, false
 	}
-	st.reserved = int64(len(p.body))
 	st.result, st.collapsed, st.served = emit.CacheCoalesced, true, true
 	age := p.initialAge + max(f.clk.Now().Sub(p.received), 0)
 	f.setResult(x, st)
@@ -437,24 +432,24 @@ func (f *Filter) Substitute(_ context.Context, x filter.Exchange) *filter.Respon
 }
 
 // refreshed serves the stored response freshened by a 304 with header nm,
-// and prepares its refresh.
+// and prepares its refresh, for which it reserves a second copy of the body.
 func (f *Filter) refreshed(x filter.Exchange, st *state, nm http.Header) *filter.Response {
 	e := st.e
 	h, ok := revalidate.Freshen(e.header, nm, st.received)
 	if !ok {
 		return nil
 	}
-	if err := x.Reserve(int64(len(e.body))); err != nil {
-		return nil
-	}
-	st.reserved += int64(len(e.body))
 	fr := revalidate.FreshnessOf(h, st.received)
 	age := revalidate.InitialAge(h, st.requested, st.received)
 	if ttl := fr.TTL(age); ttl > 0 && Names(h) == Names(e.header) && revalidate.Storable(h, e.authorized()) {
 		re := *e
 		re.header, re.initialAge = h, age
-		if b := encodeEntry(&re); len(b) <= MaxEntry {
-			st.refresh, st.refreshTTL, st.refreshNames = b, ttl, Names(h)
+		st.prefix = appendPrefix(st.prefix[:0], &re)
+		if len(st.prefix)+len(e.body) <= MaxEntry {
+			st.refresh, st.refreshTTL, st.refreshNames = st.encode(x, e.body), ttl, Names(h)
+			if st.refresh == nil {
+				f.skip(x, emit.SkipBufferBudget)
+			}
 		}
 	}
 	st.served, st.fwdStatus = true, http.StatusNotModified
@@ -474,10 +469,6 @@ func (f *Filter) staleIfError(x filter.Exchange, st *state, status int, now time
 	if !st.fresh.ServesOnError(age, &st.req) {
 		return nil
 	}
-	if err := x.Reserve(int64(len(e.body))); err != nil {
-		return nil
-	}
-	st.reserved += int64(len(e.body))
 	st.result, st.served, st.fwdStatus = emit.CacheStaleError, true, status
 	if t := ttlOf(st.fresh, age); t < 0 {
 		st.ttl, st.hasTTL = t, true
@@ -511,7 +502,7 @@ func (f *Filter) Invalidate(ctx context.Context, x filter.Exchange) {
 
 // Finish counts the request's cache result, queues the store its tee
 // completed and the refresh a 304 prepared, resolves its flight, releases
-// the buffer budget a served response held and returns its state.
+// the buffer budget its responses held and returns its state.
 func (f *Filter) Finish(ctx context.Context, x filter.Exchange) {
 	st := stateOf(x)
 	if st == nil {

@@ -22,6 +22,10 @@ import (
 // reopened or reset: it never touches the client stream or recycled bytes.
 var errStale = errors.New("body: request body reader is stale")
 
+// errLonger is the failed read of a client stream that goes on past its
+// declared length.
+var errLonger = errors.New("body: the request body is longer than its declared length")
+
 // Request modes.
 const (
 	modeEmpty uint8 = iota
@@ -42,7 +46,9 @@ const (
 //     in progress; a second Open after that is
 //     snapshot.ErrNotReplayable; the stream is cut at its limit with
 //     ErrTooLarge (Exceeded), and a failed read of the client stream is
-//     recorded (Broken).
+//     recorded (Broken); the last of a declared length is read only once the
+//     client stream ended there, so a body that proves longer never looks
+//     complete.
 //
 // Closing an opened reader never closes the client stream. A Request lives
 // in the handler's pooled per-request state: Prepare (or SetGated,
@@ -83,8 +89,13 @@ var _ snapshot.RequestBody = (*Request)(nil)
 
 // stream is one client stream shared by the readers Open returns.
 type stream struct {
-	mu      sync.Mutex
-	lim     Limited
+	mu  sync.Mutex
+	lim Limited
+	// left is what is to come of the declared length, negative without one,
+	// and probe takes what comes past it. Like lim, they belong to the Read
+	// in progress.
+	left    int64
+	probe   [1]byte
 	cur     uint64 // id of the current reader
 	reading bool   // a Read is in progress
 	read    int64  // bytes returned
@@ -146,7 +157,7 @@ func (q *Request) SetGated(g *Buffer) {
 // SetStream makes body the streamed body, cut at limit bytes; declared is
 // its Content-Length (-1 when unknown).
 func (q *Request) SetStream(body io.Reader, declared, limit int64) {
-	st := &stream{}
+	st := &stream{left: declared}
 	st.lim.Reset(body, limit)
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -154,12 +165,12 @@ func (q *Request) SetStream(body io.Reader, declared, limit int64) {
 	q.mode, q.st, q.declared = modeStream, st, declared
 }
 
-// Replace replaces a gated body with b, a body rewritten by a transform: b
-// is reserved from the budget like a decoded value (ErrBudget, 503
-// RZ-RT-004, leaves the body unchanged), then the superseded body's
-// reservation is returned. Readers opened before are stale afterwards. q
-// takes b; the caller must not modify it. Replacing a streamed or empty
-// body makes it gated.
+// Replace replaces a gated body with b: what b takes, its spare capacity
+// included, is reserved from the budget (ErrBudget, 503 RZ-RT-004, leaves the
+// body unchanged), then the superseded body's reservation is returned. Readers
+// opened before are stale afterwards. q takes b; the caller must not modify it.
+// Replacing a streamed or empty body makes it gated. Whoever builds b for this
+// reserves its memory first and calls ReplaceReserved.
 //
 // b may be, or share memory with, the current gated body (a Filter passing
 // back the slice it got from Message.Body, unchanged, truncated, emptied or
@@ -171,15 +182,39 @@ func (q *Request) SetStream(body io.Reader, declared, limit int64) {
 func (q *Request) Replace(b []byte) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	var next Account
-	next.Bind(q.bud, Gate, q.stripe)
-	if err := next.Reserve(int64(len(b))); err != nil {
-		return err
-	}
+	return q.replaceLocked(b, 0, new(Account))
+}
+
+// ReplaceReserved is Replace with a body whose memory is reserved already: held of
+// the bytes that from has charged, which pass to q and go back with the body. After
+// an error they are still from's, which is bound to the budget that q got from
+// Prepare. A body that takes less than held leaves the rest to the budget.
+func (q *Request) ReplaceReserved(b []byte, held int64, from *Account) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.replaceLocked(b, min(max(held, 0), from.Charged()), from)
+}
+
+// replaceLocked makes b the body, of which held bytes are charged to from.
+func (q *Request) replaceLocked(b []byte, held int64, from *Account) error {
+	size, shared := int64(cap(b)), q.gate != nil && overlaps(b, q.gate.b)
 	switch {
 	case len(b) == 0:
-		b = []byte{}
-	case q.gate != nil && overlaps(b, q.gate.b):
+		b, size = []byte{}, 0
+	case shared:
+		size = int64(len(b))
+	}
+	var next Account
+	next.Bind(q.bud, Gate, q.stripe)
+	if err := next.Reserve(size - held); err != nil {
+		return err
+	}
+	if err := from.Move(held, &next); err != nil {
+		next.ReleaseAll()
+		return err
+	}
+	next.Release(next.Charged() - size)
+	if shared {
 		b = bytes.Clone(b)
 	}
 	q.clearLocked()
@@ -212,6 +247,7 @@ func (q *Request) Reset() {
 // clearLocked empties q and invalidates its readers.
 func (q *Request) clearLocked() {
 	q.gen++
+	q.mode, q.cur, q.declared = modeEmpty, nil, 0
 	if q.gate != nil {
 		q.gate.Release()
 		q.gate = nil
@@ -224,7 +260,6 @@ func (q *Request) clearLocked() {
 		q.st.mu.Unlock()
 		q.st = nil
 	}
-	q.mode, q.cur, q.declared = modeEmpty, nil, 0
 }
 
 // Gated returns the gated (or rewritten) body and true, or nil and false
@@ -280,10 +315,10 @@ func (q *Request) Exceeded() bool {
 
 // Broken reports whether reading a streamed body from the client failed
 // with an error other than its end or its limit: its framing broke, it
-// ended short of its declared length, its read deadline passed or the
-// client went away. The fault is the client's, never an Upstream's: the
-// attempt that sent the body is no Upstream failure, and the request,
-// whose body can no longer be read, aborts.
+// ended short of its declared length or went on past it, its read deadline
+// passed or the client went away. The fault is the client's, never an
+// Upstream's: the attempt that sent the body is no Upstream failure, and the
+// request, whose body can no longer be read, aborts.
 func (q *Request) Broken() bool {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
@@ -434,7 +469,7 @@ func (r *streamReader) Read(p []byte) (int, error) {
 	st.reading = true
 	st.mu.Unlock()
 
-	n, err := st.lim.Read(p)
+	n, err := st.take(p)
 
 	st.mu.Lock()
 	st.reading = false
@@ -449,6 +484,34 @@ func (r *streamReader) Read(p []byte) (int, error) {
 		st.broken = true
 	}
 	st.mu.Unlock()
+	return n, err
+}
+
+// take reads from the client stream. The read that takes in the last of a
+// declared length returns once the stream proved to end there, and returns
+// nothing when it does not: over HTTP/2 and HTTP/3, content past its
+// Content-Length makes a request malformed, which an intermediary must not
+// forward (RFC 9113 section 8.1.1, RFC 9114 section 4.1.2), and an Upstream
+// that got every declared byte would take the request for whole
+// (docs/architecture/07-multi-protocol.md "HTTP intermediary behavior"). The
+// body of an HTTP/1.1 request ends with its last byte, which net/http says
+// along with it.
+func (st *stream) take(p []byte) (int, error) {
+	n, err := st.lim.Read(p)
+	if st.left < 0 || n == 0 {
+		return n, err
+	}
+	if st.left -= int64(n); st.left > 0 {
+		return n, err
+	}
+	for past := 0; err == nil; {
+		if past, err = st.lim.Read(st.probe[:]); past > 0 {
+			err = errLonger
+		}
+	}
+	if !errors.Is(err, io.EOF) {
+		n = 0
+	}
 	return n, err
 }
 

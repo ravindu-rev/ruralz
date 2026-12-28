@@ -76,8 +76,8 @@ type Response struct {
 }
 
 // Received describes the client request as it arrived, before any Policy
-// changed it: what the Response Cache keys its URI with and checks for a
-// body.
+// changed it: what the Response Cache keys its URI with, checks for a body and
+// decides by which part of a stored response it may answer.
 type Received struct {
 	// Authority is the host and optional port the request named (HTTP/1.1
 	// Host, HTTP/2 :authority), as sent.
@@ -88,6 +88,17 @@ type Received struct {
 	// body of unknown length (a Transfer-Encoding, or an HTTP/2 or HTTP/3
 	// stream without content-length that carries data).
 	ContentLength int64
+	// Authorized reports that the request carried Authorization, whatever a
+	// Policy has made of the field since. A shared cache may keep the answer
+	// to such a request only under public, s-maxage or must-revalidate (RFC
+	// 9111 section 3.5).
+	Authorized bool
+	// Whole reports that a Policy of the Route reads the body of the client
+	// response, and a part of it would pass that Policy unread: the Response
+	// Cache answers no Range then, as no Upstream is sent one
+	// (docs/architecture/02-configuration-model.md "Body buffering and
+	// limits").
+	Whole bool
 }
 
 // Result is a Filter's answer for one Phase.
@@ -155,7 +166,8 @@ var (
 // body may cost at most DecodedLimitFactor times the raw limit it arrived
 // under (maxRequestBodyBytes, maxResponseBodyBytes or a composition step's
 // maxBodyBytes), measured as the jsonval cost of the values actually
-// built; past it the body is oversized (ErrTooLarge).
+// built; past it the body is oversized (ErrTooLarge). What
+// limits.maxBufferedBytes counts is the memory that the values take instead.
 const DecodedLimitFactor = 4
 
 // Identity methods (auth.method).
@@ -285,12 +297,19 @@ type Message interface {
 	// Body returns the whole body when the Phase is a gate for it;
 	// ErrNotAvailable otherwise; nil for an empty body.
 	Body(ctx context.Context) ([]byte, error)
-	// SetBody replaces the body: it reserves b from the buffer budget
+	// SetBody replaces the body with one that is there already: it reserves
+	// what b takes, its spare capacity included, from the buffer budget
 	// (ErrBudget), sets Content-Length, removes Content-Encoding and body
 	// digests, and invalidates the decoded body and CEL views.
 	SetBody(ctx context.Context, b []byte) error
+	// SetReservedBody is SetBody for a body that the Filter wrote, into memory
+	// that it reserved with Exchange.Reserve before: held bytes of that
+	// reservation pass to the message, which releases them with the body. After
+	// an error they are still the Filter's, and the body is as it was.
+	SetReservedBody(ctx context.Context, b []byte, held int64) error
 	// Decoded returns the shared read-only decoded JSON body (nil when not
-	// JSON); ErrTooLarge past DecodedLimitFactor times the raw limit.
+	// JSON, as a body in a content coding is, which the Node does not decode);
+	// ErrTooLarge past DecodedLimitFactor times the raw limit.
 	Decoded(ctx context.Context) (expr.Value, error)
 	// RawQuery returns the raw query of a request message; "" otherwise.
 	RawQuery() string
@@ -504,7 +523,11 @@ type Exchange interface {
 	// StateBudget returns the per-request State Store deadline (pack 8.7
 	// rule 2); stores and the post-commit queue come from BuildEnv.
 	StateBudget() *statestore.RequestBudget
-	// Reserve and Release charge decoded values to limits.maxBufferedBytes.
+	// Reserve reserves n bytes of limits.maxBufferedBytes, and is ErrBudget
+	// where they are not free; Release gives n bytes back. A Filter reserves
+	// what it builds from a body before it builds it, at the size that the
+	// allocator gives it (jsonval.AllocSize): decoded values, a body it writes,
+	// and every copy on the way there, for as long as it has them.
 	Reserve(n int64) error
 	Release(n int64)
 	// LegResponse returns the status and header of the response the

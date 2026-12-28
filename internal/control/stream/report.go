@@ -343,7 +343,7 @@ func (l *local) answered(a reportAnswer) (superseded, refused []*session) {
 // heartbeats. An empty report still goes with each aggregate, so the leader
 // knows that the replica is there and answers which streams end. A retired
 // replica serves nobody: it reports how its streams ended, if a leader
-// still takes that, and nothing after.
+// still takes that, and nothing after, no empty report either.
 func (s *Service) report(ctx context.Context) {
 	if s.retired.Load() {
 		return
@@ -377,7 +377,7 @@ func (s *Service) report(ctx context.Context) {
 		}
 		retired := s.retired.Load()
 		last := retired && s.local.streams() == 0
-		err := s.flush(ctx, aggregate)
+		err := s.flush(ctx, aggregate && !last)
 		if ctx.Err() != nil || last || retired && err != nil {
 			return
 		}

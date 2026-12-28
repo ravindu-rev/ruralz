@@ -552,10 +552,8 @@ func TestUnknownMessage(t *testing.T) {
 	st.Heartbeat(t)
 	st.Send(t, &controlv1.StreamResponse{})
 	get(r, "the Node to be attached", r.loader.answered)
+	r.eventually("the message in the log", func() bool { return r.log.count("DEBUG", "a message this version does not know") == 1 })
 	r.quiet(st)
-	if n := r.log.count("DEBUG", "a message this version does not know"); n != 1 {
-		t.Errorf("%d records of the unknown message; the log:\n%s", n, r.log)
-	}
 }
 
 // TestMismatch: a mismatched re-hash is reported by a Nack without a nonce,

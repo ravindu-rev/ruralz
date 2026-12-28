@@ -3,6 +3,8 @@
 
 package compile
 
+import "strings"
+
 // doc returns one resource of kind and name whose spec is the YAML block
 // spec, indented by two spaces.
 func doc(kind, name, spec string) string {
@@ -32,6 +34,17 @@ func routeDoc(name, prefix, up, extra string) string {
 // text config, with the spec lines extra.
 func policyDoc(name, typ, config, extra string) string {
 	return doc("Policy", name, "  type: "+typ+"\n  config: "+config+"\n"+extra)
+}
+
+// pluginDoc returns a Plugin document that runs in phase; extra is appended to
+// its spec.
+func pluginDoc(name, phase, extra string) string {
+	return doc("Plugin", name, "  image: ghcr.io/acme/"+name+":1.0.0@sha256:"+strings.Repeat("a", 64)+"\n  abi: ruralz.plugin.v1\n  phases: ["+phase+"]\n"+extra)
+}
+
+// pluginPolicyDoc returns the plugin Policy name that runs Plugin plugin.
+func pluginPolicyDoc(name, plugin string) string {
+	return policyDoc(name, "plugin", "{}", "  plugin: "+plugin+"\n")
 }
 
 // attach returns the spec.policies lines attaching names.

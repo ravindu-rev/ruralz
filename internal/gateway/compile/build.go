@@ -50,9 +50,11 @@ type attachment struct {
 	// the body, or is an auth.upstream-sigv4 that signs its payload
 	// (pipeline.Pipeline.PolicySite).
 	gatesBody bool
-	// readsResponse is set for a client-scope transform.response whose
-	// config needs the response body, or whose when reads it, and for
-	// every auth.jwt-sign attachment, which signs into the body.
+	// readsResponse is set when the attachment reads a response body whole,
+	// the client response's at Gateway and Route scope and its leg's at
+	// Upstream scope: a transform.response whose config needs the body or
+	// whose when reads it, every auth.jwt-sign, which signs into the body,
+	// and a Plugin in onUpstreamResponseBody.
 	readsResponse bool
 	when          expr.Program
 	filter        filter.Filter

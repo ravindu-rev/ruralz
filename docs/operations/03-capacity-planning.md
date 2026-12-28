@@ -128,6 +128,7 @@ Each coefficient is this document's own (target) or (hypothesis), or a value its
 | K-20 | e, prompt estimate error (SM-10) | 2% (hypothesis) | [Vision](../vision/01-vision-and-positioning.md#success-metrics); OQ-vision-and-positioning-15 |
 | K-21 | P_plg, `limits.maxPluginMemoryBytes` default | 2 GiB (target) | WASM plugin system |
 | K-22 | `GOMEMLIMIT` share of container; `maxmemory` use; shard GCRA share | 0.9; 0.7; 0.5 (target) | [Scale unit](../architecture/11-scalability-and-distributed-state.md#scale-unit) for 0.9; Cell sizing for 0.7 and 0.5 |
+| K-23 | Kernel memory: m_ks, a connection whose peer takes nothing; m_kc, a client that sends what nobody reads; m_kr, a response from an HTTP/1.1 Upstream that its client does not take | 200 KiB; 512 KiB; 512 KiB (hypothesis) | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
 
 ### Formulas
 
@@ -141,7 +142,7 @@ CPU per Node class (vCPU): V vCPU per Node, Z zones, h headroom
 Ceilings: C_max, I_max (K-9), maxBufferedBytes, stream share (K-10)
   f_z    = min(0.5, u_z)                ceiling fraction; 0.4 at Z = 2, 0.5 at Z ≥ 3    (target)
   I      = Σ_r λ_r × W_r × (1 + q_r)  +  S × u_s
-  B      = Σ_r λ_r × W_r × b_r  +  S_sub × m_share          b_r: buffered bytes per request
+  B      = Σ_r λ_r × W_r × b_r  +  S_sub × m_share          b_r: bytes a request reserves at once
   N_conn = ceil((1 + h) × C / (f_z × C_max))
   N_unit = ceil((1 + h) × I / (f_z × I_max))
   N_buf  = ceil((1 + h) × B / (f_z × maxBufferedBytes)), and S_sub within f_z of K-10
@@ -208,7 +209,31 @@ Ruralz Control deployment
   volume   ≥ (D_store + s_git) / 0.7                                                    (target)
 ```
 
+b_r counts each body that the Node reads whole and what it builds from it, each in whole 32 KiB (target) increments: a typical JSON body takes 5.6 to 7.4 times its length (target) while a Policy reads it, and more for a Policy that rewrites it or has OPA or Cedar decide on it ([Body buffering and limits](../architecture/02-configuration-model.md#body-buffering-and-limits)). `maxBufferedBytes` bounds what is live. The garbage of bodies comes on top of it, up to as much again before the collector runs, unless `GOMEMLIMIT` makes it run earlier; M_node has no room for garbage of its own, so set `GOMEMLIMIT` on every Node that reads bodies whole.
+
 Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accepts h2c ([Listeners](../architecture/03-data-plane.md#listeners-and-protocols)), so 80 connections can hold all 20,000 units (target): an L4 connection cap alone does not bound memory, and M_flood charges I_max × m_u, 6,250 MiB (hypothesis), on every Node until OQ-capacity-planning-5 closes. `ruralz_http_active_requests` counts requests and sessions, not parallel steps or pumps, undercounting units by (1 + q_r) on composition Routes and by u_s on streams.
+
+A response over HTTP/2 whose client does not take it holds up to 256 KiB more than m_unit and m_u say, and an HTTP/2 connection to an Upstream up to 64 KiB more than m_up for the frames that it reads (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)). M_flood grows by 5,000 MiB where every unit is such a response, and by 1,250 MiB more where each has a connection of its own (hypothesis).
+
+### Kernel memory
+
+What the kernel holds for the connections of a Node counts in the memory of its container, and neither `GOMEMLIMIT` nor `maxBufferedBytes` knows of it. While both sides of an exchange keep up, that is only what is on its way. For a side that does not, the Node bounds it on Linux ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)):
+
+| What the kernel holds | Memory of each connection |
+|---|---|
+| What the Node wrote to a client or an Upstream that takes nothing | m_ks, 200 KiB (hypothesis): the 128 KiB that wait to be sent, the last write and what packets need besides their data |
+| What a client sent and nobody has read: a body that the Upstream does not take, or bytes behind an HTTP/1.1 request that the Node answers | m_kc, 512 KiB, or 416 KiB where `net.core.rmem_max` is 208 KiB (hypothesis) |
+| A response from an HTTP/1.1 Upstream that waits for its client | m_kr, as much as m_kc (hypothesis) |
+| What was on its way to a peer that took a large message and went silent | About the maximum of `net.ipv4.tcp_wmem`, 4 MiB by default, for about 100 s, or until the Route `timeout` where that is later (hypothesis) |
+
+A client that takes nothing of a large response from an HTTP/1.1 Upstream thus holds about 0.7 MiB, m_ks and m_kr together, and 1.2 MiB if it goes on sending (hypothesis). The tenth of the container that K-22 leaves beside `GOMEMLIMIT` has room for about 145 of the first or 85 of the second in each GiB of the container (hypothesis). A flood in which every unit is such a response and every client goes on sending needs C_cap × (m_ks + m_kc) + min(I_max, Σ_u maxConnections_u) × m_kr besides `GOMEMLIMIT`: 695 MiB for every 1,000 client connections and 10,000 MiB for 20,000 responses (hypothesis). Where the container has no room for that, a lower `circuitBreaker.maxConnections` of the HTTP/1.1 Upstreams bounds it.
+
+Two settings hold the kernel's own bounds, each a minimum, a default and a maximum in bytes ([source](https://www.kernel.org/doc/html/latest/networking/ip-sysctl.html)):
+
+- The maximum of `net.ipv4.tcp_wmem` bounds what the kernel holds of what a Node sent on one connection. A lower one also slows a large response to a client far away.
+- The maximum of `net.ipv4.tcp_rmem` bounds what the kernel holds of what came on a connection for which the Node sets no bound of its own, such as one to an HTTP/2 Upstream or to the State Store. The Node reads those at once, so little waits there. It is 6 MiB by default before Linux 6.18 and 32 MiB since (hypothesis). A lower one also slows large responses from an HTTP/2 Upstream far away.
+
+Both belong to the network namespace, so a Pod sets them for itself in `securityContext.sysctls`. From Kubernetes 1.32 on, with Linux 4.15 or newer, it needs no allowance of the kubelet for them; older versions need `--allowed-unsafe-sysctls`, and a Pod with host networking cannot set them ([source](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/)). On a VM they belong in a file under `/etc/sysctl.d/`.
 
 ## Worked examples
 
@@ -221,7 +246,7 @@ A partner API aggregates three Upstreams over HTTP/2 and TLS at 20,000 rps (targ
 | Input | Value |
 |---|---|
 | Route shape | `composition.mode: aggregate`, k = 3, q = 3 parallel steps (target) |
-| Bodies | 1 KiB per step, 3 KiB merged; b = 18 KiB buffered (target) [H] |
+| Bodies | 1 KiB per step, 3 KiB merged; b = 192 KiB, six increments (target) [H] |
 | Mean duration W | 40 ms, the slowest leg (target) |
 | Connections; new TLS per second | 12,000 HTTP/2; 200 (target) |
 | Upstreams | Three, cleartext HTTP/1.1, Endpoints in every zone (target) |
@@ -232,7 +257,7 @@ A partner API aggregates three Upstreams over HTTP/2 and TLS at 20,000 rps (targ
 c_r      = 142 + 20 + 2 × 14 + 3 × 30 = 280 µs                                       (target) [H]
 U        = 20,000 × 280 µs + 200 × 500 µs = 5.7 vCPU                                 (target) [H]
 N_cpu    = ceil(1.3 × 5.7 / (4 × 0.53)) = 4; N_conn = ceil(1.3 × 12,000 / 10,000) = 2  (target)
-I        = 20,000 × 0.04 × 4 = 3,200, N_unit = 1; B = 14 MiB, N_buf = 1              (target)
+I        = 20,000 × 0.04 × 4 = 3,200, N_unit = 1; B = 150 MiB, N_buf = 1             (target)
 N        = max(3, 4, 2, 1, 1) = 4, rounded to 6 Nodes of 4 vCPU; N_s = 4             (target)
 Upstream λ_u,node = 1.3 × 20,000 / 4 = 6,500 per second; A_u = 6,500 × 0.04 = 260     (target)
 C_up     = 60,000 legs per second × 0.04 s = 2,400 pooled connections in use       (target)
@@ -364,7 +389,7 @@ Capacity covers peak plus h on the survivors of the largest single failure. Fail
 | Node loss | At least three Nodes; clients retry | N ≥ 3 (target) | [Gateway availability](../architecture/11-scalability-and-distributed-state.md#ruralz-gateway-availability) |
 | Zone loss | Survivors under 80% CPU, 80% of each ceiling and 80% of C_cap | u_z; f_z; C_cap (target) | [Autoscaling signals](../architecture/11-scalability-and-distributed-state.md#autoscaling-signals) |
 | Composite zone loss | Plus a State Store primary and a Ruralz Control replica | Survivor CPU plus storm ≤ 80% (target); `failureMode` for about 15 s; N_all / (replicas − ceil(replicas / Z)) streams per replica (hypothesis) | This document |
-| Header or stream flood | Memory holds every ceiling at once | `GOMEMLIMIT` ≥ M_flood (hypothesis) | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
+| Header or stream flood | Memory holds every ceiling at once | `GOMEMLIMIT` ≥ M_flood (hypothesis), and the container the [kernel's part](#kernel-memory) besides | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
 | Ruralz Control outage or quorum loss | No Enrollment, so autoscaling adds nothing | h = 30% (target) | [Ruralz Control availability](../architecture/11-scalability-and-distributed-state.md#ruralz-control-availability) |
 | Home Region loss, Planned (M4) | Active-active Cells across Regions, one per Region | Pre-provision R_g / (R_g − 1) × each Region's peak share (target) | [Topologies](../architecture/11-scalability-and-distributed-state.md#topologies) |
 | State Store primary failover | A replica per shard across zones | Rate Limits fail open within N_serving × ceiling for about 15 s (hypothesis), pack 8.8 | [State Store availability](../architecture/11-scalability-and-distributed-state.md#state-store-availability) |

@@ -193,7 +193,7 @@ L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    fil
       signed    controlstore
 L0    errcode    buildinfo    clock    phase    problem    adminapi    config/{diag,revision}    telemetry/catalog
       ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref
-      serviceaccount    pkg/config/v1alpha1    api/{schema,openapi}    console
+      serviceaccount    sockbuf    pkg/config/v1alpha1    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
 test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    cel/celtest    gateway/handler/handlertest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest

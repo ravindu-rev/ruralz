@@ -41,9 +41,17 @@
 // decoded JSON tree (map[string]any, []any, string, json.Number, bool, nil)
 // without copying it: objects iterate in ascending key order, integer
 // literals within int64 read as CEL int and every other number as double.
-// [FromVal] wraps a dyn result. AppendBody writes the transform body form,
-// AppendJSON the form of a value nested in a document (a string quoted,
-// bytes as base64) and Native the equivalent tree.
+// [NewDocument] does the same for a decoded body, whose [Document] gives the tree
+// to others that only read it (expr.Tree).
+// [FromVal] wraps a dyn result. AppendBody and PutBody write the transform body
+// form, PutJSON writes the form of a value nested in a document (a string quoted,
+// bytes as base64), and Native returns the equivalent tree.
+//
+// The Put methods count the text and write as much of it as the caller has room
+// for (expr.Text), so a caller that has to answer for the memory makes one array of
+// the size that it takes. Beside it they hold a list of the names of each object
+// that they are in, 16 bytes a name, which they reserve from the caller's budget
+// where such lists pass 4 KiB together.
 //
 // # Errors
 //

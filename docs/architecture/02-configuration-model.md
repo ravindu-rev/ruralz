@@ -351,9 +351,33 @@ Every body streams unless something must read it whole. Buffering, whose AI trig
 | Gate: nothing is forwarded until the body is complete, so the response is still uncommitted | Steps: every `aggregate` step, since merging needs whole bodies, and any step with `target`, `select`, `rename` or `group` or read later through `steps`; the request body of a composition Route on which two or more steps may send it, since a streamed body is sent once ([Composition engine](03-data-plane.md#composition-engine)). CEL reading `request.body` or `response.body`. Policies: `authz.*` in `onRequestBody`, `validation.json-schema`, `transform.request` and `transform.response` whose `config` needs the body (`body`, `arrayOps[]`, `replace[]`, a `set[]` or `remove[]` entry with target `body`, or CEL reading a body; [Transform Policies](03-data-plane.md#transform-policies)), `ai.token-budget` and `ai.guardrail` outside `onChunk`, the request side of `ai.semantic-cache`, `auth.jwt-sign`, which signs into the Upstream response body ([JWT signing](08-security-and-identity.md#jwt-signing)), and `auth.upstream-sigv4` unless its `config.payload` is `unsigned`, since each attempt signs the SHA-256 of its body ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). An `ai` Upstream, which parses the request. A Plugin with `onRequestBody` or `onUpstreamResponseBody` in `phases` | Always before commit: 413 for the request body; a failed step, decided by `optional`; 502 for another response body; 503 with an `RZ-RT-<NNN>` code when the Node budget is spent |
 | Tee: a copy is kept while the body streams on to the client | The store side of `cache` (Response Cache) and `ai.semantic-cache`, including a streamed SSE completion | Stops copying, skips the store, keeps streaming and increments `ruralz_cache_store_skipped_total` for `cache` or `ruralz_ai_semantic_cache_store_skipped_total` for `ai.semantic-cache` ([Observability](10-observability.md); a `buffer_budget` reason for the latter is proposed there) |
 
-Limits count bytes after content decoding. A body decoded into Go values for CEL (`request.body`, `response.body`, `steps[].body`) or for a merge is charged at the size of the values the decoder builds, about 3 times the raw size for typical JSON and up to about 21 times for degenerate arrays (hypothesis), and fails as oversized above 4 times the raw limit it arrived under (target), so dense bodies fail well below the raw limit. The merged aggregate output is one more copy, capped as the client response by `maxResponseBodyBytes`.
+Limits count the bytes a message carries: the Node decodes no content coding, and a body in one is neither JSON nor text to it. Where something reads a response body whole, every leg of the Route therefore asks for a response that the Node can read, with `Accept-Encoding: identity` in place of the client's and without the client's `Accept-Charset`, `Range`, `If-Range` and `A-IM`. Passed on, any of them would let the client choose a form of the response in which a Policy finds nothing to take out. The client gets the whole response uncompressed instead, as a server may ignore a `Range` ([source](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.2)) and a response in no content coding suits every `Accept-Encoding` that does not exclude it ([source](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3)).
 
-A step without `maxBodyBytes` gets an equal share of what `maxResponseBodyBytes` leaves after explicit values, so a Route's step bodies together fit in one `maxResponseBodyBytes`; explicit values that break this are RZ-CFG-032. Per request, raw buffering is at most `maxRequestBodyBytes` plus twice `maxResponseBodyBytes` (step bodies, then the response): 30 MiB with the proposed defaults, 150 MiB counting decoded values (target). Across requests, all of it is reserved from `maxBufferedBytes`, one budget per Node: a gate that cannot reserve gets the 503 above, whose code [Data plane](03-data-plane.md) owns, and a tee skips the store.
+A body decoded into Go values, for CEL (`request.body`, `response.body`, `steps[].body`), JSON Schema, a policy engine or a merge, also has a limit of decoded values: it fails as oversized above 4 times the raw limit it arrived under (target). This limit counts a fixed cost for each value, the same with every Go version and on every platform, so dense bodies fail well below the raw limit. `maxBufferedBytes` counts the memory that the values take instead, at the peak of the decode: the tables and arrays that the decoder outgrows are part of it, and so are, for the strict JSON check, 8 bytes for each member name in the objects that are open at one time, to find one that repeats. For each byte of a body, as the tests of `internal/jsonval` measure with Go 1.27 on a 64-bit platform:
+
+| Body | Cost | Memory | Memory of the longest body that passes |
+|---|---|---|---|
+| Long strings | 1.0 | 1.1 | 1.1 times the raw limit (target) |
+| Typical API documents | 2.7 to 3.7 | 4.6 to 6.4 | 4.6 to 6.4 times the raw limit (target) |
+| One object of many short names | 6.1 | 14 | 9 times the raw limit (target) |
+| List of objects of ten numbers | 9.1 | 14 | 6 times the raw limit (target) |
+| List of objects of one number | 14 | 48 | 14 times the raw limit (target) |
+| List of one-digit numbers | 17 | 24 | 6 times the raw limit (target) |
+| List of empty objects, the highest cost | 21 | 27 | 5 times the raw limit (target) |
+| Objects of one member nested in each other, the most memory | 16 | 67 | 17 times the raw limit (target) |
+
+The merged aggregate output is one more copy, capped as the client response by `maxResponseBodyBytes`.
+
+A step without `maxBodyBytes` gets an equal share of what `maxResponseBodyBytes` leaves after explicit values, so a Route's step bodies together fit in one `maxResponseBodyBytes`; explicit values that break this are RZ-CFG-032. Per request, raw buffering is at most `maxRequestBodyBytes` plus twice `maxResponseBodyBytes` (step bodies, then the response): 30 MiB with the proposed defaults (target), and 170 to 220 MiB with the decoded values of typical JSON.
+
+Across requests, `maxBufferedBytes` is one budget per Node for whatever the Node builds from bodies, and memory is reserved before it is taken: a raw body as it arrives, its values while they are decoded, the arrays in which a Policy rewrites a body, what OPA and Cedar convert one into, a Plugin's body, a mirror's copy, and each copy that a request holds of a stored response. However many clients send whatever bodies at once, the live heap is thus at most what the Node holds without bodies plus this budget. A gate that cannot reserve gets the 503 above, whose code [Data plane](03-data-plane.md) owns, also in the middle of a decode, and a tee skips the store. An idle Node with the proposed defaults has room for any single body that passes its limits: with its text it takes at most 18 times the raw limit, and 35 times while OPA or Cedar read it (target), which is 350 MiB of the 384 MiB that gates may take ([Streaming](03-data-plane.md#streaming)).
+
+The budget leaves out:
+
+- garbage that the collector has yet to free, for which [Capacity planning](../operations/03-capacity-planning.md#formulas) sizes `GOMEMLIMIT`;
+- idle arrays of at most 64 KiB (target) each that wait in a pool for the next body;
+- one array per Node: a buffer that grows while the budget has no room for both its arrays keeps the smaller one until its bytes are copied, one buffer at a time;
+- what a CEL expression or a Rego policy computes while it runs, which its [cost limit](#limits) or its [deadline](08-security-and-identity.md#opa-and-cedar-schemas) bounds.
 
 ### Upstream
 
@@ -469,7 +493,7 @@ Each type's full `config` schema is authored by its feature document and registe
 | `quota` | `consumerQuota` (a Consumer quota with `unit: requests`), `key` (CEL; default `consumer.name`) |
 | `cache`, `ai.semantic-cache` | `key` (CEL; partitions entries, for example per Consumer) |
 | `headers` | `request` and `response`, each with `set[]` (`map` keyed by `name`), `add[]` (`atomic`) and `remove[]` (`set` of names); `set[]` and `add[]` entries have `name` and exactly one of `value` or `valueExpression` (CEL) |
-| `validation.json-schema` | `schema` (required): an inline JSON Schema draft 2020-12 document, an object or a boolean |
+| `validation.json-schema` | `schema` (required): an inline JSON Schema draft 2020-12 document, an object or a boolean. No body that is empty, in a content coding or not JSON matches one |
 | `ai.token-budget` | `consumerQuota` (a Consumer quota with `unit: tokens`) |
 | `auth.upstream-oauth2` | `tokenUrl`, `clientId`, `clientSecret` (`SecretValue`), `scopes` |
 | `plugin` | Whatever the Plugin's `configSchema` defines |

@@ -218,7 +218,7 @@ func (c *apiClient) controlStore(headers map[string]string) controlStoreAnswer {
 // verifies past its fork record, and the restore hold. It then backs up
 // and takes a joining replica as any deployment does.
 func TestBackupAndRestore(t *testing.T) {
-	h := newHarness(t)
+	h := newGroup(t)
 	root := newOfflineRoot(t)
 	public, private := backupKey(t, ecdh.X25519())
 	standby, _ := backupKey(t, ecdh.P256())

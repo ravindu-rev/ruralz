@@ -293,10 +293,10 @@ func TestNumber(t *testing.T) {
 			t.Errorf("number(%s) = %v, want %v", tt.in, got, tt.want)
 		}
 	}
-	if v, ok := toValue(json.Number("2")); !ok || !v.Equal(types.Long(2)) {
-		t.Errorf("toValue(2) = %v, %v", v, ok)
+	if v, ok := valueOf(json.Number("2")); !ok || !v.Equal(types.Long(2)) {
+		t.Errorf("the value of 2 is %v, %v", v, ok)
 	}
-	if _, ok := toValue(nil); ok {
+	if _, ok := valueOf(nil); ok {
 		t.Error("null maps to a value")
 	}
 }

@@ -356,6 +356,10 @@ type BodyNeeds struct {
 	ResponseGate bool
 	// ResponseTee copies the response for the Response Cache store.
 	ResponseTee bool
+	// Readable is set when a Policy of the Route or of an Upstream it forwards
+	// to reads the body an Upstream answers with, so that the legs ask for a
+	// response the Node can read (Outbound.Readable).
+	Readable bool
 }
 
 // Chain is a Route's compiled Filter Chain, built from hub.Chain.
@@ -478,6 +482,16 @@ type Outbound struct {
 	// Replay marks a Response Cache revalidation (internal/gateway/replay):
 	// every leg removes the forwarding fields and adds none.
 	Replay bool
+	// Readable has every leg ask for a response whose body the Node can read,
+	// since a Policy or the composition engine does (BodyNeeds.Readable). The
+	// Node decodes no content coding, reads text as UTF-8 and rewrites no part
+	// of a body, and a client that chose one of these would take the body past
+	// its reader: a leg sends Accept-Encoding: identity in place of the
+	// client's, and none of its Accept-Charset, Range, If-Range and A-IM, which
+	// asks for a delta (RFC 3229)
+	// (docs/architecture/02-configuration-model.md "Body buffering and
+	// limits").
+	Readable bool
 	// Hints relays the 103 Early Hints responses of a plain upstreams leg
 	// to the client before the final response; nil relays none, and a
 	// composition step never relays.

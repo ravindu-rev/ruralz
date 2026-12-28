@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 
@@ -173,11 +172,11 @@ func Build(ctx context.Context, env filter.BuildEnv, s Spec) (*Filter, error) {
 		if literal(r) {
 			o.repl = &literalReplacer{old: []byte(r.Pattern), repl: []byte(r.Replacement)}
 		} else {
-			re, err := regexp.Compile(r.Pattern)
+			repl, err := newPatternReplacer(r.Pattern, r.Replacement)
 			if err != nil {
 				return nil, errcode.Errorf(CodeConfig, "%s: %s.pattern: %v", typ, o.at, err)
 			}
-			o.repl = &patternReplacer{re: re, repl: []byte(r.Replacement)}
+			o.repl = repl
 		}
 		f.ops = append(f.ops, o)
 	}

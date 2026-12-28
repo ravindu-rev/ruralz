@@ -45,6 +45,10 @@
 // [StripNamed] applies the options read from a header section to the
 // message's trailer section before it is forwarded.
 //
+// # Content codings
+//
+// [NamesCoding] finds the content that is not the bytes a message carries.
+//
 // # Query editor
 //
 // [Query] edits a raw query string without reordering or re-encoding the

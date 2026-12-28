@@ -97,3 +97,8 @@ const (
 	msgDuplicate    = "duplicate object member name"
 	msgTooLarge     = "decoded value over its limit"
 )
+
+// tooLarge returns the error of a text that goes over its budget at offset.
+func tooLarge(offset int) error {
+	return &Error{Kind: ErrTooLarge, Msg: msgTooLarge, Offset: offset, Other: -1}
+}

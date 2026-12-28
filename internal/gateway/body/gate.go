@@ -17,7 +17,8 @@ import (
 // forwarded. Its backing array is reserved from the budget (Gate kind) in
 // whole increments before it is allocated, so the reservation always
 // covers the memory the gate holds (the backing array's capacity is at most
-// Reserved()). The reservation lasts until Release.
+// Reserved()), while a larger array takes its place included
+// (Budget.Beside). The reservation lasts until Release.
 type Buffer struct {
 	bud    *Budget
 	b      []byte
@@ -53,9 +54,10 @@ func (g *Buffer) Release() {
 		g.b, g.held = nil, 0
 		return
 	}
-	bud.release(Gate, g.held, g.stripe)
-	bud.recycle(g.b)
+	b, held := g.b, g.held
 	g.bud, g.b, g.held = nil, nil, 0
+	bud.recycle(b)
+	bud.release(Gate, held, g.stripe)
 }
 
 // ReadGate reads the whole body from r within limit bytes: declared is the
@@ -191,9 +193,10 @@ func (g *Buffer) probeEnd(r io.Reader) (done bool, err error) {
 // empty, so an empty gate holds nothing.
 func (g *Buffer) dropEmpty() {
 	if len(g.b) == 0 && g.held > 0 {
-		g.bud.release(Gate, g.held, g.stripe)
-		g.bud.recycle(g.b)
+		b, held := g.b, g.held
 		g.b, g.held = nil, 0
+		g.bud.recycle(b)
+		g.bud.release(Gate, held, g.stripe)
 	}
 }
 
@@ -220,9 +223,6 @@ func (g *Buffer) grow(declared, limit int64) bool {
 	if got == 0 {
 		return false
 	}
-	g.held += got
-	nb := append(g.bud.array(g.held*Increment), g.b...)
-	g.bud.recycle(g.b)
-	g.b = nb
+	g.bud.enlarge(&g.b, &g.held, got, g.stripe)
 	return true
 }

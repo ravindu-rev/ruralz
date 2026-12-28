@@ -80,6 +80,8 @@ type Request struct {
 	stripe   emit.Stripe
 	limits   snapshot.Limits
 	hreq     *http.Request
+	// authorized is set when hreq came with Authorization.
+	authorized bool
 
 	route  *snapshot.Route
 	budget statestore.RequestBudget
@@ -109,8 +111,11 @@ type Request struct {
 	shared map[string]*filter.SharedSlot
 
 	ident *filter.Identity
-	// acct charges decoded values and Filter reservations.
+	// acct charges decoded values, a kept leg body and Filter reservations.
 	acct body.Account
+	// replies charges, under rec.mu, what the Filters of ended legs reserved for
+	// the responses that they made.
+	replies body.Account
 
 	// The request body, whether PrepareBody gated it, and its decoded view.
 	reqBody body.Request
@@ -165,6 +170,7 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	x.start, x.listener, x.path = s.Time, s.Listener, s.Path
 	x.src, x.tls, x.stripe, x.limits = s.Source, s.TLS, s.Stripe, s.Limits
 	x.hdr = r.Header
+	x.authorized = len(x.hdr["Authorization"]) > 0
 	if x.hdr == nil {
 		x.hdr = http.Header{}
 		r.Header = x.hdr
@@ -184,6 +190,7 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	x.timer.Reset(s.Time)
 
 	x.acct.Bind(x.pool.budget, body.Gate, s.Stripe)
+	x.replies.Bind(x.pool.budget, body.Gate, s.Stripe)
 	x.out = snapshot.Outbound{X: (*view)(x), Body: &x.reqBody, Stripe: s.Stripe, Excluder: &x.timer}
 }
 
@@ -207,18 +214,19 @@ func (x *Request) ParamBuf() []expr.Param { return x.params[:0] }
 
 // SetRoute fixes the matched Route rt and its template captures (the
 // MatchResult's Params): CEL route and request.pathParams, the Route's
-// metric handles and the State Store budget of its largest
-// stateStoreTimeout. A nil rt leaves the request unmatched.
+// metric handles, the State Store budget of its largest stateStoreTimeout
+// and whether its legs ask for a response the Node can read
+// (Outbound.Readable). A nil rt leaves the request unmatched.
 func (x *Request) SetRoute(rt *snapshot.Route, params []expr.Param) {
 	x.route = rt
 	x.req.PathParams = params
 	if cap(params) > cap(x.params) {
 		x.params = params[:0]
 	}
-	x.vars.Route = nil
+	x.vars.Route, x.out.Readable = nil, false
 	maxWait := time.Duration(0)
 	if rt != nil {
-		x.vars.Route = rt.View
+		x.vars.Route, x.out.Readable = rt.View, rt.Body.Readable
 		maxWait = rt.StateStoreMax
 	}
 	x.budget = statestore.NewRequestBudget(maxWait, x.stripe)
@@ -252,9 +260,9 @@ func (x *Request) PrepareBody(ctx context.Context) error {
 // Outbound.Body.
 func (x *Request) RequestBody() *body.Request { return &x.reqBody }
 
-// Outbound returns the Forwarder's input with X, Body, Stripe and Excluder
-// (the request's gateway-added timer, which the Upstream layer marks with
-// its I/O) set; the handler sets Trace, Deadline and Hooks. It is x's
+// Outbound returns the Forwarder's input with X, Body, Stripe, Readable and
+// Excluder (the request's gateway-added timer, which the Upstream layer marks
+// with its I/O) set; the handler sets Trace, Deadline and Hooks. It is x's
 // memory, valid until Put.
 func (x *Request) Outbound() *snapshot.Outbound { return &x.out }
 
@@ -273,14 +281,18 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 }
 
 // received returns the client request as it arrived (filter.Received):
-// the Host it named, its raw query before any Policy rewrote it, and its
-// declared body length.
+// the Host it named, its raw query before any Policy rewrote it, its
+// declared body length, whether it carried Authorization, and whether a Policy
+// of its Route reads the body of the client response (BodyNeeds.ResponseGate).
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
 		return filter.Received{}
 	}
-	out := filter.Received{Authority: r.Host, ContentLength: r.ContentLength}
+	out := filter.Received{
+		Authority: r.Host, ContentLength: r.ContentLength, Authorized: x.authorized,
+		Whole: x.route != nil && x.route.Body.ResponseGate,
+	}
 	if r.URL != nil {
 		out.RawQuery = r.URL.RawQuery
 	}
@@ -454,12 +466,11 @@ func (x *Request) routeMetrics() *emit.RouteMetrics {
 	return &x.pool.noop
 }
 
-// reset drops everything x holds for the next request, keeping memory;
-// endLegs has ended its legs.
+// reset drops everything x holds for the next request, keeping memory, and then
+// what was reserved for it; endLegs has ended its legs.
 func (x *Request) reset() {
 	x.reqBody.Reset()
 	x.respBody.Reset()
-	x.acct.ReleaseAll()
 	for _, t := range x.tees {
 		t.Release()
 	}
@@ -503,4 +514,6 @@ func (x *Request) reset() {
 	}
 	x.legStatus, x.legHdr, x.legBody = 0, nil, x.legBody[:0]
 	x.legKept, x.legLost, x.legLostBudget = false, false, false
+	x.acct.ReleaseAll()
+	x.replies.ReleaseAll()
 }
