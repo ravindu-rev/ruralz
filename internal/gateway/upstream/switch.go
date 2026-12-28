@@ -33,6 +33,9 @@ type webSocket struct {
 	// compression is Upstream.spec.websocket.compression, which offers the
 	// Endpoint permessage-deflate.
 	compression bool
+	// multiplex is mode: multiplex. An attempt then opens a connection for all
+	// sessions on the Endpoint, whose one subprotocol is that of the envelopes.
+	multiplex bool
 }
 
 // webSocketOf returns the handshake settings of an Upstream; nil for one of
@@ -42,11 +45,15 @@ func webSocketOf(sp *v1alpha1.UpstreamSpec) *webSocket {
 		return nil
 	}
 	w := &webSocket{}
-	if ws := sp.WebSocket; ws != nil && ws.Compression != nil {
-		w.compression = *ws.Compression
+	if ws := sp.WebSocket; ws != nil {
+		w.compression = ws.Compression != nil && *ws.Compression
+		w.multiplex = ws.Mode != nil && *ws.Mode == v1alpha1.WebSocketModeMultiplex
 	}
 	return w
 }
+
+// shares reports whether the sessions of the Upstream share their connections to it.
+func (w *webSocket) shares() bool { return w != nil && w.multiplex }
 
 // open returns the handshake of one attempt; nil when the Upstream takes
 // ordinary requests.
@@ -54,7 +61,11 @@ func (w *webSocket) open() *handshake.Request {
 	if w == nil {
 		return nil
 	}
-	return &handshake.Request{Key: handshake.NewKey(), Deflate: w.compression}
+	r := &handshake.Request{Key: handshake.NewKey(), Deflate: w.compression}
+	if w.multiplex {
+		r.Protocol = handshake.Multiplexed
+	}
+	return r
 }
 
 // switched settles a 101 that answered req, whose handshake was ask, nil

@@ -506,7 +506,7 @@ func TestWebSocketStall(t *testing.T) {
 				ctx := guard(t, deadlineWait)
 				s := g.open(t, p, "/copied/slow/"+bSession, nil, nil)
 				for _, c := range []*wspeer.Peer{s.client, s.upstream} {
-					_ = c.Conn().SetDeadline(time.Now().Add(deadlineWait))
+					c.Within(deadlineWait)
 				}
 				from, to, code := s.upstream, s.client, ""
 				if slow == "Upstream" {
@@ -669,7 +669,7 @@ func TestWebSocketRetired(t *testing.T) {
 		for i, route := range []string{"copied/ws", "marked/wss"} {
 			s := g.open(t, h1Protos()[i], "/"+route+"/"+bSession, nil, nil)
 			for _, c := range []*wspeer.Peer{s.client, s.upstream} {
-				_ = c.Conn().SetDeadline(time.Now().Add(deadlineWait))
+				c.Within(deadlineWait)
 			}
 			began = append(began, s)
 		}

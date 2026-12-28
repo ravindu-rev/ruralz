@@ -140,10 +140,31 @@ func Open(cfg Config) (*Stream, error) {
 // their subscribers and forwards them.
 func (s *Stream) Half(d Direction) *Half { return &s.halfs[d] }
 
+// Reserve charges n bytes to the stream for a message that waits beside its
+// chunks, in a queue that is the protocol's own: from the moment it is there
+// until Release, so also while a Half runs it and it is forwarded. Reserve
+// never waits, since what waits for the message is a peer: it reports false when
+// neither the stream share nor free general budget has the bytes, and on a
+// closed stream. Any goroutine may call it.
+func (s *Stream) Reserve(n int) bool { return s.acct.park(int64(n)) }
+
+// Release gives back n of the bytes Reserve charged. What is left of them ends
+// with the stream.
+func (s *Stream) Release(n int) { s.acct.unpark(int64(n)) }
+
+// Lend has n of the bytes that the stream holds, in a chunk or reserved, stay
+// reserved beyond its Close, until Return: for whoever still reads them then,
+// such as a goroutine that writes the last message of one session to a
+// connection it shares with others.
+func (s *Stream) Lend(n int) { s.acct.lend(int64(n)) }
+
+// Return ends what Lend began, for n bytes.
+func (s *Stream) Return(n int) { s.acct.lend(-int64(n)) }
+
 // Close ends the stream, the subscribers' run and every wait for bytes, and
-// returns what the stream reserved. It waits for a Run in progress, whose
-// bytes may still go out; from then on neither Half forwards or reserves
-// anything (ErrClosed). A second Close does nothing.
+// returns what the stream reserved, but for what it lent. It waits for a Run in
+// progress, whose bytes may still go out; from then on neither Half forwards or
+// reserves anything (ErrClosed). A second Close does nothing.
 func (s *Stream) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

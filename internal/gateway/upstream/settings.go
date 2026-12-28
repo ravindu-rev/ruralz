@@ -28,8 +28,7 @@ const (
 	// without hashKey.
 	codeSchema = "RZ-CFG-005"
 	// codeUnserved is a feature this Node release does not serve: a
-	// protocol other than http and websocket, and WebSocket sessions that
-	// share a connection.
+	// protocol other than http and websocket.
 	codeUnserved = "RZ-CFG-040"
 )
 
@@ -132,9 +131,6 @@ func parseSettings(c *Config) (settings, error) {
 	case v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket:
 	default:
 		return settings{}, errcode.Errorf(codeUnserved, "Upstream %q: protocol %q is not served by this release", name, sp.Protocol)
-	}
-	if ws := sp.WebSocket; ws != nil && ws.Mode != nil && *ws.Mode != v1alpha1.WebSocketModeDirect {
-		return settings{}, errcode.Errorf(codeUnserved, "Upstream %q: websocket.mode %q is not served by this release", name, *ws.Mode)
 	}
 	st := settings{name: name, scheme: "http", passive: health.PassivePolicy{}.WithDefaults(), ws: webSocketOf(sp)}
 	var err error

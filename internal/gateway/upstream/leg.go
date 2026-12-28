@@ -119,7 +119,8 @@ const (
 // (snapshot.LegRun.Sign) and sends the request on the Endpoint's pool: to a
 // websocket Upstream the opening handshake of a connection of its own, whose
 // valid 101 is a response like any other but for its Body
-// (snapshot.Switched). After
+// (snapshot.Switched), or, in multiplex mode, nothing where another leg opened a
+// connection that has a place for the session (legState.join). After
 // the attempt, failureWhen feeds passive ejection, then
 // onUpstreamResponseHeaders (with the response, or without one and the
 // attempt's error kind) and retryOn (or a Filter's retry) decide on a
@@ -198,7 +199,10 @@ type legState struct {
 	// mirrored is set once the leg's first sent attempt was offered to the
 	// Route's mirrors (snapshot.Outbound.Mirror).
 	mirrored bool
-	delay    time.Duration
+	// dialing is what others learn of the attempt, while it is the dial of a
+	// connection that they wait for too; nil for every other one.
+	dialing *dialFailure
+	delay   time.Duration
 	// park holds a response the leg decided to retry, kept until the retry
 	// attempt runs: when the retry cannot start, the leg returns it.
 	park parked
@@ -240,20 +244,27 @@ func (m *Manager) putLeg(ls *legState) {
 	ls.armed.Store(nil)
 	ls.endpoint, ls.kind, ls.failed, ls.responded = "", resilience.KindNone, false, false
 	ls.cause, ls.canceled, ls.over, ls.broken, ls.mirrored, ls.delay = nil, false, false, false, false, 0
+	ls.dialing = nil
 	ls.park = parked{}
 	m.legs.Put(ls)
 }
 
 // init starts a leg of u for o.
 func (ls *legState) init(u *Upstream, o *snapshot.Outbound, t Target) {
-	ls.u, ls.o, ls.t = u, o, t
+	ls.u, ls.t = u, t
 	ls.base = o.X.Vars()
-	ls.method = t.Method
+	ls.aim(o)
+}
+
+// aim has the attempts from here on send what o says.
+func (ls *legState) aim(o *snapshot.Outbound) {
+	ls.o = o
+	ls.method, ls.query = ls.t.Method, ""
 	if ls.method == "" {
 		ls.method = o.X.Method()
 	}
-	if t.Path != "" {
-		ls.path, ls.query = t.Path, t.RawQuery
+	if ls.t.Path != "" {
+		ls.path, ls.query = ls.t.Path, ls.t.RawQuery
 		return
 	}
 	// The client request message holds the forwarded path and query, as
@@ -267,8 +278,8 @@ func (ls *legState) init(u *Upstream, o *snapshot.Outbound, t Target) {
 			ls.path = p
 		}
 		ls.query = msg.RawQuery()
-	} else if ls.base != nil && ls.base.Request != nil {
-		ls.query = ls.base.Request.RawQuery()
+	} else if v := o.X.Vars(); v != nil && v.Request != nil {
+		ls.query = v.Request.RawQuery()
 	}
 }
 
@@ -316,7 +327,17 @@ func (ls *legState) onDeadline() {
 // run is the attempt loop.
 func (ls *legState) run(ctx context.Context) (*snapshot.UpstreamResponse, error) {
 	u := ls.u
-	if g := ls.leg.Begin(u.rt.res, &u.res, ls.o.Deadline, u.bal.bal.Len()); g != resilience.GateNone {
+	shares := u.ws.shares()
+	var g resilience.Gate
+	switch {
+	case !shares:
+		g = ls.leg.Begin(u.rt.res, &u.res, ls.o.Deadline, u.bal.bal.Len())
+	case ls.o.Shares != nil:
+		g = ls.leg.BeginShared(u.rt.res, &u.res, ls.o.Deadline, u.bal.bal.Len())
+	default:
+		return nil, &LegError{Upstream: u.name, Err: errcode.Wrap(codeFault, errNoShares)}
+	}
+	if g != resilience.GateNone {
 		return nil, &LegError{Upstream: u.name, Err: g.Err()}
 	}
 	ls.hashKey()
@@ -330,7 +351,14 @@ loop:
 			ls.leg.AbandonAttempt(resilience.GateNone)
 			break
 		}
-		next, resp, err := ls.attempt(ctx, &a)
+		var next step
+		var resp *snapshot.UpstreamResponse
+		var err error
+		if shares {
+			next, resp, err = ls.join(ctx, &a)
+		} else {
+			next, resp, err = ls.attempt(ctx, &a)
+		}
 		switch next {
 		case stepDone:
 			return resp, err
@@ -377,46 +405,68 @@ func (ls *legState) sleep(ctx context.Context) error {
 // attempt runs one attempt StartAttempt counted: the bulkhead slot, the
 // Endpoint pick, onUpstreamRequest and the round trip.
 func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *snapshot.UpstreamResponse, error) {
-	u, rt := ls.u, ls.u.rt
-	m := rt.m
-	// The attempt context is the attempt's record, the one allocation of
-	// an attempt besides its cancellation: a child of the leg context
-	// whose Deadline is armed in place on the state's reused timer.
-	rec := &attemptRecord{probe: m.traceProbe}
+	end := ls.begin(ctx, a)
+	if next, _ := ls.slot(ctx, a, &end); next != stepDone {
+		return next, nil, nil
+	}
+	ch, ep, ok := ls.choose()
+	if !ok {
+		end.finish()
+		ls.leg.AbandonAttempt(resilience.GateNoEndpoint)
+		return stepStop, nil, nil
+	}
+	return ls.send(ctx, a, &end, ch, ep)
+}
+
+// begin returns what the attempt a holds, which is no more than its context and
+// deadline at first: its record, the one allocation of an attempt besides its
+// cancellation, is a child of the leg context whose Deadline is armed in place on
+// the state's reused timer.
+func (ls *legState) begin(ctx context.Context, a *resilience.Attempt) attemptEnd {
+	u, m := ls.u, ls.u.rt.m
 	cctx, cancel := context.WithCancelCause(ctx)
-	actx := rec.derive(cctx)
+	rec := &attemptRecord{Context: cctx, probe: m.traceProbe}
 	ls.armed.Store(&rec.dl)
 	rec.dl.Init(cancel, m.clk, a.Deadline, a.Cause, ls.deadlineTimer())
-	end := attemptEnd{rt: rt, rec: rec, dl: &rec.dl, metrics: u.metrics, stripe: ls.o.Stripe, trace: ls.o.Trace}
-	if err := rt.res.Bulkhead().Acquire(actx, &u.res.Bulkhead); err != nil {
-		if errors.Is(err, resilience.ErrBulkheadFull) {
-			end.finish()
-			ls.leg.AbandonAttempt(resilience.GateBulkhead)
-			return stepStop, nil, nil
-		}
-		// The attempt context ended while the attempt waited for a slot: a
-		// timeout before any Endpoint, or the client went away.
-		return ls.onError(ctx, actx, a, err, &end, false, "")
+	return attemptEnd{rt: u.rt, rec: rec, dl: &rec.dl, metrics: u.metrics, stripe: ls.o.Stripe, trace: ls.o.Trace}
+}
+
+// slot takes the bulkhead slot of the attempt a, waiting for one within the
+// attempt's context, and returns stepDone. Without one the attempt is over, and
+// next is what the leg does then; full says that there was no room to wait either
+// (503 RZ-UP-006), so the attempt did not run.
+func (ls *legState) slot(ctx context.Context, a *resilience.Attempt, end *attemptEnd) (next step, full bool) {
+	rec, b := end.rec, ls.u.rt.res.Bulkhead()
+	err := b.Acquire(rec, &ls.u.res.Bulkhead) //nolint:contextcheck // rec is a context derived from ctx by begin.
+	if errors.Is(err, resilience.ErrBulkheadFull) {
+		end.finish()
+		ls.leg.AbandonAttempt(resilience.GateBulkhead)
+		return stepStop, true
 	}
 	// A slot granted at or after the attempt deadline, before the timer's
 	// function ran (or with the cancellation), is a timeout before any
 	// Endpoint as well: fire a due deadline (Fire ignores an early call)
 	// and hand the slot on, so an attempt never reaches an Endpoint past
 	// its deadline.
-	if rec.dl.Fire(); actx.Err() != nil {
-		rt.res.Bulkhead().Release()
-		return ls.onError(ctx, actx, a, fmt.Errorf("resilience: waiting for a bulkhead slot: %w", context.Cause(actx)), &end, false, "")
+	if err == nil {
+		if rec.dl.Fire(); rec.Err() == nil {
+			end.slot = true
+			return stepDone, false
+		}
+		b.Release()
+		err = fmt.Errorf("resilience: waiting for a bulkhead slot: %w", context.Cause(rec)) //nolint:contextcheck // rec is a context derived from ctx by begin.
 	}
-	end.slot = true
-	set := u.bal.bal.Load()
-	tab, _ := set.Payload().(*table)
-	ch, ok := ls.choose(set, tab)
-	if !ok {
-		end.finish()
-		ls.leg.AbandonAttempt(resilience.GateNoEndpoint)
-		return stepStop, nil, nil
-	}
-	ep := tab.eps[ch.Index].st
+	// The attempt context ended while the attempt waited for a slot: a
+	// timeout before any Endpoint, or the client went away. No Phase runs on
+	// one, so nothing answers in its place.
+	next, _, _ = ls.onError(ctx, rec, a, err, end, false, "")
+	return next, false
+}
+
+// send runs the attempt a, which has its slot, on the Endpoint ep that ch chose:
+// onUpstreamRequest and the round trip.
+func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemptEnd, ch balance.Choice, ep *epState) (step, *snapshot.UpstreamResponse, error) {
+	u, rt, m, rec := ls.u, ls.u.rt, ls.u.rt.m, end.rec
 	body, cl, err := ls.openBody()
 	if err != nil {
 		// The body cannot be sent (a streamed body another reader took):
@@ -428,13 +478,12 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *
 	// This attempt runs: the response parked by the previous one is
 	// discarded.
 	ls.unpark()
-	ls.tried = append(ls.tried, ep.identity)
-	sctx, span := m.tracer.StartUpstream(actx, u.spanName, emit.UpstreamAttrs{Attempt: a.Number, Endpoint: ep.identity, Step: ls.t.Step})
+	sctx, span := m.tracer.StartUpstream(rec, u.spanName, emit.UpstreamAttrs{Attempt: a.Number, Endpoint: ep.identity, Step: ls.t.Step})
 	end.span = span
 	rctx := ls.traced(sctx, rec)
 	end.out = m.getOut()
-	req := ls.newRequest(rctx, rec, end.out, ep, body, cl)
-	m.tracer.Inject(sctx, ls.o.Trace, req.Header)
+	req := ls.newRequest(rctx, rec, end.out, ep, body, cl) //nolint:contextcheck // rctx and rec are contexts derived from ctx by begin.
+	m.tracer.Inject(sctx, ls.o.Trace, req.Header)          //nolint:contextcheck // sctx is a context derived from ctx by begin.
 	ask := u.ws.open()
 	if ask != nil {
 		ask.Write(req.Header)
@@ -444,7 +493,7 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *
 		ls.hooks = ls.o.Hooks.BeginLeg(ctx, u.name, ls.t.Step)
 	}
 	if ls.hooks != nil {
-		if gen := ls.hooks.OnUpstreamRequest(sctx, &ls.fleg); gen != nil {
+		if gen := ls.hooks.OnUpstreamRequest(sctx, &ls.fleg); gen != nil { //nolint:contextcheck // sctx is a context derived from ctx by begin.
 			closeBody(req)
 			end.status = gen.Status
 			end.finish()
@@ -454,7 +503,7 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *
 		if r := ls.fleg.Request; r != nil && r != req {
 			req = r
 			if req.Context() != rctx {
-				req = req.WithContext(rctx)
+				req = req.WithContext(rctx) //nolint:contextcheck // rctx is a context derived from ctx by begin.
 			}
 		}
 		if ask != nil {
@@ -468,7 +517,7 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *
 		// onUpstreamRequest Filter of the attempt changed it, so nothing
 		// changes it once signed.
 		ls.fleg.Request = req
-		if gen := ls.hooks.Sign(sctx, &ls.fleg); gen != nil {
+		if gen := ls.hooks.Sign(sctx, &ls.fleg); gen != nil { //nolint:contextcheck // sctx is a context derived from ctx by begin.
 			closeBody(req)
 			end.status = gen.Status
 			end.finish()
@@ -505,10 +554,10 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt) (step, *
 		ex.Leave(m.clk.Now())
 	}
 	end.conn = ls.conn.Swap(nil)
-	if resp, err = answered(actx, end.dl, ask, req, resp, err); err != nil {
-		return ls.onError(ctx, actx, a, err, &end, tracked, ep.identity)
+	if resp, err = answered(rec, end.dl, ask, req, resp, err); err != nil { //nolint:contextcheck // rec is a context derived from ctx by begin.
+		return ls.onError(ctx, rec, a, err, end, tracked, ep.identity)
 	}
-	return ls.onResponse(ctx, sctx, a, resp, &end, tracked, ep.identity)
+	return ls.onResponse(ctx, sctx, a, resp, end, tracked, ep.identity)
 }
 
 // answered settles the round trip of an attempt whose context is actx, whose
@@ -576,25 +625,29 @@ func (r *attemptRecord) got1xx(code int, h textproto.MIMEHeader) error {
 	return nil
 }
 
-// choose picks the attempt's Endpoint on set, whose payload is tab, with
-// the per-attempt view; false when the set is empty (503 RZ-UP-008).
-func (ls *legState) choose(set *balance.Set, tab *table) (balance.Choice, bool) {
-	if tab == nil || set.Len() == 0 {
-		return balance.Choice{}, false
-	}
+// choose picks the attempt's Endpoint with the per-attempt view, which later
+// attempts avoid; false when the set is empty (503 RZ-UP-008).
+func (ls *legState) choose() (ch balance.Choice, ep *epState, ok bool) {
 	u := ls.u
+	set := u.bal.bal.Load()
+	tab, _ := set.Payload().(*table)
+	if tab == nil || set.Len() == 0 {
+		return balance.Choice{}, nil, false
+	}
 	ls.view = attemptView{tab: tab, hv: u.rt.tracker.View(ls.now()), tried: ls.tried, maxConns: u.res.Bulkhead.MaxConnections}
 	src := u.rt.m.rand
-	var (
-		ch  balance.Choice
-		err error
-	)
+	var err error
 	if ls.random {
 		ch, err = set.SelectRandom(src, &ls.view)
 	} else {
 		ch, err = set.Select(ls.key, src, &ls.view)
 	}
-	return ch, err == nil
+	if err != nil {
+		return balance.Choice{}, nil, false
+	}
+	ep = tab.eps[ch.Index].st
+	ls.tried = append(ls.tried, ep.identity)
+	return ch, ep, true
 }
 
 // openBody opens the request body for one attempt; a handshake has none.
@@ -765,6 +818,9 @@ func (ls *legState) onResponse(ctx, sctx context.Context, a *resilience.Attempt,
 		return stepDone, ls.generated(ctx, replace, result), nil
 	}
 	in := resilience.RetryInput{FilterRetry: filterRetry, Replayable: ls.replayable(), RetryAfter: resp.Header.Get("Retry-After")}
+	if ls.dialing != nil {
+		return ls.onAnswer(ctx, resp, end, v, in)
+	}
 	if !filterRetry {
 		in.RetryOn = ls.retryOn(v)
 	}
@@ -780,6 +836,11 @@ func (ls *legState) onResponse(ctx, sctx context.Context, a *resilience.Attempt,
 
 // decide applies the retry rule and counts a retry the budget refused.
 func (ls *legState) decide(in resilience.RetryInput) step {
+	if f := ls.dialing; f != nil {
+		// Each of those who wait for the connection decides on the same, with a
+		// retryOn of its own.
+		f.in = in
+	}
 	dec := ls.leg.Decide(in)
 	if dec.Reason == resilience.ReasonBudget {
 		ls.u.metrics.RetryBudgetExhausted.Add(ls.o.Stripe, 1)
@@ -1061,13 +1122,6 @@ type attemptRecord struct {
 	token uint64
 }
 
-// derive makes the record a child of parent, the attempt's cancel
-// context, and returns it as the attempt context.
-func (r *attemptRecord) derive(parent context.Context) context.Context {
-	r.Context = parent
-	return r
-}
-
 // Value answers httptrace's client trace key with the attempt's hook set,
 // so the attempt needs no context.WithValue for it, and every other key
 // through the embedded context: the cancellation keys reach the embedded
@@ -1102,6 +1156,9 @@ type attemptEnd struct {
 	status  int
 	errType string
 	slot    bool
+	// shared is set for a connection that many sessions share, which counts for
+	// the balancer by those (epState.shared).
+	shared bool
 	// connOpts holds the response's Connection field values, read before the
 	// header strip: they name hop-by-hop fields of its trailer section
 	// too, which net/http completes only as the body ends.
@@ -1116,6 +1173,10 @@ func (e *attemptEnd) release() {
 		e.slot = false
 	}
 	if e.ep != nil {
+		if e.shared {
+			e.ep.shared.Add(-1)
+			e.shared = false
+		}
 		e.ep.inflight.Add(-1)
 		e.ep = nil
 	}

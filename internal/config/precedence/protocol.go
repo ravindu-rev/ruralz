@@ -285,17 +285,37 @@ func (s *state) checkLegs(w *worker, res *hub.Resource, str *stream, legs []hub.
 	}
 }
 
+// shares reports whether the clients of the websocket Upstream up share
+// connections to it.
+func shares(up *v1alpha1.Upstream) bool {
+	ws := up.Spec.WebSocket
+	return ws != nil && ws.Mode != nil && *ws.Mode == v1alpha1.WebSocketModeMultiplex
+}
+
 // checkSessions offers to w the Policies of the websocket Upstream res that
-// no session can run, each at its PolicyRef, whichever Routes reach it.
-func (s *state) checkSessions(w *worker, res *hub.Resource, items []attached) {
+// no session can run, each at its PolicyRef, whichever Routes reach it. Those
+// of an Upstream whose clients share connections, as shared says, run once
+// for each connection and see no message, which is of one client
+// (docs/architecture/07-multi-protocol.md "Multiplexing").
+func (s *state) checkSessions(w *worker, res *hub.Resource, items []attached, shared bool) {
 	str := stream{upstream: res.Name}
 	for i := range items {
 		w.charge(siteSessionItem, 1)
 		it := &items[i]
-		if need := legNeed(it, false); need != "" && w.admits(it.entry.Ref, CodeProtocol) {
+		msg, hint := legNeed(it, false), ""
+		switch {
+		case msg != "":
+			msg += ", " + str.why()
+		case shared && it.entry.Phases.Has(phase.OnChunk):
+			msg = fmt.Sprintf("needs onChunk, which runs for each client, while the Policies of websocket Upstream %q run once for the connection that its clients share", res.Name)
+			hint = "attach it to the Route or the Gateway, or set spec.websocket.mode: direct"
+		default:
+			continue
+		}
+		if w.admits(it.entry.Ref, CodeProtocol) {
 			w.offer(diag.Diagnostic{
 				Code: CodeProtocol, Severity: diag.SeverityError, Location: it.entry.Ref, Resource: res.ResourceID(),
-				Path: entryPath(fieldPolicies, it.entry.Policy), Message: policyText(&it.entry) + " " + need + ", " + str.why(),
+				Path: entryPath(fieldPolicies, it.entry.Policy), Message: policyText(&it.entry) + " " + msg, Hint: hint,
 			})
 		}
 	}

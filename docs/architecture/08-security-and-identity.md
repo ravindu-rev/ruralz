@@ -274,6 +274,8 @@ spec:
 
 Signing replaces `Authorization`, `X-Amz-Date`, `X-Amz-Security-Token` and `X-Amz-Content-Sha256`, and signs every other header field but `User-Agent`, `X-Amzn-Trace-Id`, `Expect` and `Transfer-Encoding`, the host without a default port, and the query in its canonical form, which the request then carries. The path goes out in the form AWS SDKs send, each segment URI-encoded; Amazon S3 (`config.service: s3`) checks it as sent, every other service with its dot and empty segments resolved. The body is buffered within `limits.maxRequestBodyBytes` and its SHA-256 signed in `X-Amz-Content-Sha256`, or, with `payload: unsigned`, it streams and the field reads UNSIGNED-PAYLOAD, which only services that accept it take. Credentials the Node cannot obtain and a body it cannot hash are 401 RZ-AUTH-020 before any byte is sent.
 
+The handshake of a [shared WebSocket connection](07-multi-protocol.md#shared-connections) is one leg attempt. Its credentials, a client certificate toward the Upstream included, stand for the sessions of all clients on it until it closes.
+
 An `ai` Upstream takes no `auth.upstream-*` Policy (RZ-CFG-057): Planned (M3: AI gateway), an `AIProvider` of `dialect: bedrock` signs with its own `credentials.sigv4`, through the same signer, hook and credential sources, for the service `bedrock` and always over the body. One of any other dialect may hold `credentials.oauth2`, with the `config` fields of `auth.upstream-oauth2` and its token lifetimes, refresh and fetch rules; the Node keeps one token per provider. Credentials it cannot obtain fail that candidate's attempt with RZ-AUTH-020, not the request ([Credentials and trust boundaries](06-ai-llm-gateway.md#credentials-and-trust-boundaries)).
 
 `config.credentials` selects the source of the credentials a Node signs with:
@@ -475,7 +477,7 @@ A `Consumer` is a Bundle caller identity with credentials, a Tier, Quotas and ta
 | Binding | API keys by digest; JWTs by issuer plus `subject` or `claims`; OAuth clients by `client_id`, else `azp`, when `iss` is in that Consumer's `credentials.jwt`, so `oauthClients` without `credentials.jwt` is RZ-CFG-005; two matching Consumers are 401 RZ-AUTH-002 |
 | Keys | SHA-256 digests only; `secretRef`-held keys are hashed at load and rejected under 22 base64url characters, with RZ-CFG-026 until OQ-security-and-identity-23 names a code. Keys SHOULD carry 128 random bits; OCI registries holding Revisions MUST be private |
 | Tier | A label Policies read; it grants nothing |
-| Upstream identity | An Upstream `headers` Policy `set` overwrites client identity headers |
+| Upstream identity | An Upstream `headers` Policy `set` overwrites client identity headers. An Upstream in WebSocket multiplexer mode learns of the client only in the `open` envelope, which the Node alone writes ([Envelope format](07-multi-protocol.md#envelope-format)) |
 | Cache partitioning | Authenticated Routes key `cache` and `ai.semantic-cache` entries by principal, so entries grow with principals (hypothesis); sharing needs a field (OQ-security-and-identity-25). The principal is the bound Consumer's name, else `jwt:<iss>#<sub>` for a non-empty string `sub`, else `mtls:<subject>` (RFC 4514) for a non-empty subject. Without one, an authenticated request bypasses `cache` unless `config.key` replaces the principal (OQ-security-and-identity-32) |
 
 ```yaml

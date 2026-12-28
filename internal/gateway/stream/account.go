@@ -36,19 +36,26 @@ type Budget interface {
 // let go of them.
 var errCovered = errors.New("stream: covered by the bytes the stream holds")
 
-// account charges the chunks of both directions of one stream to the buffer
-// budget: Reservation bytes from open to close, and the further increments
-// larger chunks take, for as long as they take them.
+// account charges the chunks of both directions of one stream, and the messages
+// that wait beside them, to the buffer budget: Reservation bytes from open to
+// close, and the further increments larger ones take, for as long as they take
+// them.
 type account struct {
 	budget Budget
 	stripe emit.Stripe
 
 	mu sync.Mutex
-	// held is what the buffers of each direction take with a chunk in them.
-	held [numDirections]int64
+	// held is what the buffers of each direction take with a chunk in them,
+	// and parked what the messages take that wait beside them.
+	held   [numDirections]int64
+	parked int64
+	// lent is how many of all these bytes somebody reads who may still do so
+	// once the stream is closed.
+	lent int64
 	// units are the increments reserved: one or more while the stream is
-	// open, and no more than held needs, so a stream that waits for bytes
-	// keeps none that another stream waits for.
+	// open, and no more than held and parked need, so a stream that waits for
+	// bytes keeps none that another stream waits for. A closed one has those
+	// that lent needs.
 	units int64
 	waits [numDirections]waiting
 	// closed is set once, with mu held, and from then on the account
@@ -80,7 +87,7 @@ func (a *account) open(b Budget, s emit.Stripe) error {
 // lack returns the increments the stream must still reserve for the buffers
 // of d to take n bytes, 0 or less when its own cover them.
 func (a *account) lack(d Direction, n int64) int64 {
-	return increments(a.held[d.other()]+n) - a.units
+	return increments(a.held[d.other()]+a.parked+n) - a.units
 }
 
 // hold makes the buffers of d take most bytes, or as many of them as the
@@ -102,10 +109,10 @@ func (a *account) hold(ctx context.Context, d Direction, least, most int64) (int
 		}
 		a.units += got / Reservation
 		if covered || a.lack(d, least) <= 0 {
-			return a.take(d, min(most, a.units*Reservation-a.held[d.other()])), nil
+			return a.take(d, min(most, a.units*Reservation-a.held[d.other()]-a.parked)), nil
 		}
-		// What the other direction took meanwhile makes this one ask again,
-		// for all of it: it must not wait and keep a part.
+		// What the stream took meanwhile for something else makes this one ask
+		// again, for all of it: it must not wait and keep a part.
 		a.take(d, a.held[d])
 		if err != nil {
 			return a.held[d], err
@@ -155,27 +162,82 @@ func (a *account) shrink(d Direction, n int64) {
 	}
 }
 
-// take records n bytes for d, which the reserved increments cover, and
-// returns the increments that takes none of to the budget, whose waiting
-// streams get them in turn. When the other direction waits and what is left
+// take records n bytes for d, which the reserved increments cover, and lets go
+// of what that takes none of: when the other direction waits and what is left
 // covers it, it gets its bytes here. take returns n.
 func (a *account) take(d Direction, n int64) int64 {
 	a.held[d] = n
-	o := d.other()
-	need := max(increments(n+a.held[o]), 1)
+	a.trim()
+	a.cover(d.other())
+	return n
+}
+
+// trim returns the increments that nothing of the stream takes any more to the
+// budget, whose waiting streams get them in turn.
+func (a *account) trim() {
+	need := increments(a.lent)
+	if !a.closed.Load() {
+		need = max(need, increments(a.held[ToClient]+a.held[ToUpstream]+a.parked), 1)
+	}
 	if k := a.units - need; k > 0 {
 		a.units = need
 		a.budget.ReleaseStream(k*Reservation, a.stripe)
 	}
-	if w := &a.waits[o]; w.cancel != nil && !w.covered && a.lack(o, w.least) <= 0 {
-		w.covered, a.held[o] = true, w.least
-		w.cancel(errCovered)
-	}
-	return n
 }
 
-// close returns everything the stream reserved; a direction that still waits
-// stops waiting.
+// cover gives d the bytes it waits for, if it does, once the increments that
+// the stream has cover them.
+func (a *account) cover(d Direction) {
+	if w := &a.waits[d]; w.cancel != nil && !w.covered && a.lack(d, w.least) <= 0 {
+		w.covered, a.held[d] = true, w.least
+		w.cancel(errCovered)
+	}
+}
+
+// park takes n bytes for a message that waits beside the chunks, when that
+// needs no waiting, and reports whether it did.
+func (a *account) park(n int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed.Load() {
+		return false
+	}
+	if k := increments(a.held[ToClient]+a.held[ToUpstream]+a.parked+n) - a.units; k > 0 {
+		if a.budget.ReserveStream(k*Reservation, a.stripe) != nil {
+			return false
+		}
+		a.units += k
+	}
+	a.parked += n
+	return true
+}
+
+// unpark gives back n bytes that park took. A direction that waits gets its
+// bytes when what the stream keeps covers them.
+func (a *account) unpark(n int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed.Load() {
+		return
+	}
+	a.parked -= n
+	a.trim()
+	for d := range numDirections {
+		a.cover(d)
+	}
+}
+
+// lend changes by n how many of the stream's bytes stay reserved after its end.
+func (a *account) lend(n int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lent += n; n < 0 {
+		a.trim()
+	}
+}
+
+// close returns everything the stream reserved but for what is lent; a
+// direction that still waits stops waiting.
 func (a *account) close() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -187,8 +249,7 @@ func (a *account) close() {
 			w.cancel(ErrClosed)
 		}
 	}
-	a.budget.ReleaseStream(a.units*Reservation, a.stripe)
-	a.units = 0
+	a.trim()
 }
 
 // increments returns the increments covering n bytes.

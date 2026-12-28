@@ -233,32 +233,48 @@ type sessions struct {
 	apiKey string
 	// bundle renders the Bundle, a Revision of its own for each note.
 	bundle func(note string) []byte
+	// trust has the Node trust the registry of the Plugin.
+	trust []string
 }
 
 // startSessions starts one Node on the WebSocket Bundle with the origin behind
 // it, or skips the test on a release that serves no sessions.
 func startSessions(t *testing.T, percent int) *sessions {
 	t.Helper()
+	g := newSessions(t, percent)
+	g.start(t)
+	return g
+}
+
+// newSessions returns what startSessions starts its Node on, for a test whose Node
+// takes more than the WebSocket Bundle.
+func newSessions(t *testing.T, percent int) *sessions {
+	t.Helper()
 	node.NeedServed(t, webSockets())
 	top := newTopology(t)
-	o := startOrigin(t, top)
+	g := &sessions{gateway: &gateway{top: top, origin: startOrigin(t, top), tls: top.ClientTLS()}, apiKey: top.Canary()}
 	image, trust := pushPlugin(t, top, messagesGuest())
-	cert, key, err := top.ServerCertificate()
+	g.trust = trust
+	g.bundle = func(note string) []byte { return sessionsBundle(g.origin, image, g.apiKey, percent, note) }
+	return g
+}
+
+// start starts the Node.
+func (g *sessions) start(t *testing.T) {
+	t.Helper()
+	cert, key, err := g.top.ServerCertificate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &sessions{apiKey: top.Canary()}
-	g.bundle = func(note string) []byte { return sessionsBundle(o, image, g.apiKey, percent, note) }
-	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{
+	nodes, err := g.top.AddNodes(t.Context(), 1, topology.NodeOptions{
 		Bundle:  g.bundle("first"),
 		Secrets: map[string][]byte{refMainCert: cert, refMainKey: key},
-		Env:     trust,
+		Env:     g.trust,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.gateway = &gateway{top: top, node: nodes[0], origin: o, tls: top.ClientTLS()}
-	return g
+	g.node = nodes[0]
 }
 
 // session is a WebSocket session through the Node, whose two peers the case
@@ -283,24 +299,42 @@ type session struct {
 // caller reads and closes.
 func (g *gateway) begin(t testing.TB, p proto, target string, header, answer http.Header) (*session, *http.Response) {
 	t.Helper()
-	s := &session{t: t, g: g, id: g.origin.newCase(), trace: newTraceID(t), marked: strings.HasPrefix(target, "/marked/")}
+	s := g.newSession(t)
+	s.marked = strings.HasPrefix(target, "/marked/")
 	servers := g.origin.expectSessions(t, s.id, answer)
-	h := http.Header{caseHeader: {s.id}, "Traceparent": {"00-" + s.trace + "-00f067aa0ba902b7-01"}}
-	maps.Copy(h, header)
-	conn := g.dial(t, p, "http/1.1")
-	t.Cleanup(func() { _ = conn.Close() })
-	client, res := wspeer.Open(t, conn, target, h)
-	if client == nil {
+	res := s.ask(p, target, header)
+	if s.client == nil {
 		return nil, res
 	}
-	_ = res.Body.Close()
-	s.client, s.header = client, res.Header
 	select {
 	case s.upstream = <-servers:
 	case <-guard(t, exchangeGuard).Done():
 		t.Fatalf("GET %s over %v: the client got a 101 that the Upstream did not send", target, p)
 	}
 	return s, res
+}
+
+// newSession returns a session that is yet to begin.
+func (g *gateway) newSession(t testing.TB) *session {
+	t.Helper()
+	return &session{t: t, g: g, id: g.origin.newCase(), trace: newTraceID(t)}
+}
+
+// ask sends the opening handshake of the session for target over p, with the
+// fields of header, and returns the answer. Without a 101 there is no client, and
+// the caller reads and closes the body of the answer.
+func (s *session) ask(p proto, target string, header http.Header) *http.Response {
+	s.t.Helper()
+	h := http.Header{caseHeader: {s.id}, "Traceparent": {"00-" + s.trace + "-00f067aa0ba902b7-01"}}
+	maps.Copy(h, header)
+	conn := s.g.dial(s.t, p, "http/1.1")
+	s.t.Cleanup(func() { _ = conn.Close() })
+	client, res := wspeer.Open(s.t, conn, target, h)
+	if client != nil {
+		_ = res.Body.Close()
+		s.client, s.header = client, res.Header
+	}
+	return res
 }
 
 // open opens a session as begin does, which has to come about.
@@ -391,13 +425,16 @@ func wantMessages(t testing.TB, rec map[string]any, in, out int) {
 // record waits for the access record of trace and returns it.
 func (g *gateway) record(t testing.TB, trace string) map[string]any {
 	t.Helper()
-	re := regexp.MustCompile(`.*"msg":"access","trace_id":"` + trace + `".*`)
+	// A Node writes thousands of lines in a test, all of which a wait goes through: a
+	// pattern that begins with what is unique to one line costs little on the others.
+	// The time and the level of the record stand before it.
+	re := regexp.MustCompile(`"msg":"access","trace_id":"` + trace + `".*\n`)
 	line, err := g.node.Process().WaitOutput(guard(t, exchangeGuard), re)
 	if err != nil {
 		t.Fatalf("no access record of trace %s: %v", trace, err)
 	}
 	var rec map[string]any
-	if err := json.Unmarshal([]byte(line[0]), &rec); err != nil {
+	if err := json.Unmarshal([]byte("{"+line[0]), &rec); err != nil {
 		t.Fatalf("access record %q: %v", line[0], err)
 	}
 	return rec

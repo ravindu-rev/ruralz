@@ -159,6 +159,27 @@
 // emit.Tracer.ContextWithSpan, and the span stays open until such a Phase
 // ends.
 //
+// # Shared connections
+//
+// The attempts of a leg to a websocket Upstream in multiplex mode
+// (docs/architecture/07-multi-protocol.md "Multiplexing") pick their Endpoint
+// first, by the request of the session, and then ask snapshot.Outbound.Shares for
+// a place on the connection there. Where there is one, the attempt sends nothing:
+// it takes no slot, asks no breaker and no retry budget, runs no Policy and counts
+// nowhere but in the Endpoint's load, for as long as the session has its place.
+// Where there is none, one leg gets the dial (snapshot.SharedDial) and the others
+// wait for it, each within its own attempt deadline. The dial is an attempt as any
+// other, with the breaker, the budget, the bulkhead, the Policies of the Upstream,
+// the span and the metrics of one, but on a request of the Node's own, so nothing
+// of the client that came first is on a connection that others share. Whatever it
+// comes to counts once for the Upstream, and is the end of the attempt of everybody
+// who waited: each of them then decides on a retry by its own request, attempts and
+// deadline (dialFailure). A dial that its leg gives up for a reason of its own, its
+// client, deadline, budget or a fault, goes to one of the others instead. An answer
+// other than 101 refuses the connection, and no client sees it. An open connection
+// keeps the slot of its attempt until it closes, and nothing else of the request
+// (switchedBody.detach).
+//
 // Times come from the injected clock.Clock and randomness from the
 // injected source, so tests run on clocktest.Fake. The package logs
 // nothing: errors reach the caller, telemetry and /debug/upstreams

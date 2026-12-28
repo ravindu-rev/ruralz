@@ -155,9 +155,10 @@ func genBundle(data []byte) *hub.Bundle {
 // genProtocols draws what the protocol rules read, after everything else,
 // so an input found for another law keeps the Bundle it had: up to seven
 // Policies of the types these rules single out, each added to one list; the
-// protocol of each Upstream of us and the descriptors of a grpc one; and on
+// protocol of each Upstream of us and the descriptors of a grpc one; on
 // each Route match.grpc, a supergraph over any of upstreams, and mode:
-// aggregate of its composition.
+// aggregate of its composition; and whether the clients of each websocket
+// Upstream share connections.
 func genProtocols(g *gen, b *builder, gw *v1alpha1.Gateway, us []*v1alpha1.Upstream, routes []*v1alpha1.Route, upstreams []string) {
 	lists := []*[]v1alpha1.PolicyRef{&gw.Spec.Policies}
 	for _, rt := range routes {
@@ -217,6 +218,11 @@ func genProtocols(g *gen, b *builder, gw *v1alpha1.Gateway, us []*v1alpha1.Upstr
 		}
 		if rt.Spec.Composition != nil && g.flip() {
 			rt.Spec.Composition.Mode = v1alpha1.CompositionModeAggregate
+		}
+	}
+	for _, u := range us {
+		if u.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket && g.flip() {
+			sharing(u)
 		}
 	}
 }
@@ -533,6 +539,11 @@ func fuzzSeeds(tb testing.TB) [][]byte {
 		// a Route reaches (RZ-CFG-018 with the first entry related, and
 		// one Policy per slot on that leg).
 		"8fba7119f58e990a7e9ec76efa65294b7387707422541aa6dde0fd80192b1543b5724a7e1cec8770803dc3528c89de89a20721b3229ce97a6c4a80437341b3e6f10eecd58c0b03d78aa94446e2d1b62ba774fca1d867ef6ea8ebe4fb66061264d253754321335df1a001ed2c16e6c5ee9b1e8c3bdda66d9b42a4a90644642804f6f386c9e2438fee07a3e431772bd52eb2b5ecf5b239abbc21355faf1078066e",
+		// A Policy that runs in onChunk on an Upstream whose clients share
+		// connections, which is a finding, and one on an Upstream whose
+		// clients have connections of their own, which is none.
+		"d60fbabe1db23c2bc6dc04bffe57e3febf720f8982d4b0c901599e007d2a937402500ea1a3215f34bfc4adf0495615bc0f12a0dee5fd23875b9a969b3ffd3f7660cd4b1b4f2081fdfd3ef8e9233707e96a0dcf326e9ae88b97995595bb535591883a41ab354f04b0c5d3687d30f6e9897d367f5c48bb774addf0e4667f17caadbd9c55a3aba6d20ce63b9b5c938105f901",
+		"ff56a92ad0b667b2618c490af9ad8cd314de9e647f0601ea6e113906e15e3fdd1645285071aaad82682f66ec7d617d337a6a2e297409887e659331eb63763ff1f4c2b536a51b7f392781a2caf6f68804493708bcedb4b8539f2813b03276fc02c4039cc056993f7656866bd3c025401e47c894787aea7b340ef91a",
 	} {
 		seed, err := hex.DecodeString(h)
 		if err != nil {
@@ -553,6 +564,9 @@ func lawsOf(t *testing.T, b *hub.Bundle, chains map[string]*hub.Chain, ds diag.L
 		got[d.Code+" at "+d.Resource.Kind+" "+d.Path[1].Name] = true
 		if d.Code == CodeSlot && len(d.Related) > 0 {
 			got["RZ-CFG-018 with the first entry related at "+d.Resource.Kind] = true
+		}
+		if d.Code == CodeProtocol && strings.Contains(d.Message, "needs onChunk") {
+			got["064: messages on a shared connection"] = true
 		}
 		// RZ-CFG-018 on an Upstream that a Route reaches, for a Policy
 		// that would run there: the leg must still hold one per slot.
@@ -676,6 +690,10 @@ func lawsOf(t *testing.T, b *hub.Bundle, chains map[string]*hub.Chain, ds diag.L
 			for _, l := range c.Legs {
 				if len(l.Phases[p]) >= 2 {
 					got[orderLaw("leg", p)] = true
+				}
+				if up, ok := modelUpstream(b, l.Upstream); ok && p == phase.OnChunk && len(l.Phases[p]) > 0 &&
+					up.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket && !shares(up) {
+					got["leg: messages on a WebSocket connection of one client"] = true
 				}
 			}
 		}
@@ -846,7 +864,7 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 		"gRPC: descriptors unary.binpb", "gRPC: descriptors stream.binpb", "gRPC: descriptors not at hand",
 		"removed: not served", "removed: not served though locked",
 		"chain: Gateway Policy joins for its protocol", "chain: Route Policy beside a missing Upstream",
-		"leg: subgraph",
+		"leg: subgraph", "064: messages on a shared connection", "leg: messages on a WebSocket connection of one client",
 	}
 	for p := range phase.Count {
 		if p.ClientLeg() {
@@ -856,8 +874,8 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 			laws = append(laws, orderLaw("leg", p))
 		}
 	}
-	if len(laws) != 58 {
-		t.Errorf("%d laws, want 58 (22 findings and inputs, 2 sharing, 3 related locations, 4 repeated names, 17 of protocols, 6 client and 4 leg order laws)", len(laws))
+	if len(laws) != 60 {
+		t.Errorf("%d laws, want 60 (22 findings and inputs, 2 sharing, 3 related locations, 4 repeated names, 19 of protocols, 6 client and 4 leg order laws)", len(laws))
 	}
 	for _, law := range laws {
 		if !covered[law] {

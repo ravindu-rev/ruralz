@@ -7,7 +7,9 @@
 // in the test (docs/engineering/03-testing-and-quality-strategy.md "Protocol
 // conformance"). A Peer does what the test tells it to and nothing else: outside
 // of Echo it answers no ping and no close frame by itself, and it sends whatever
-// bytes it is given, those that break the protocol included.
+// bytes it is given, those that break the protocol included. A Mux is a server whose
+// messages are the envelopes of ruralz.mux.v1, in which the sessions of many clients
+// come to it on one connection.
 //
 // A Peer that waits for what does not come fails its test after Watchdog of real
 // time. Nothing else depends on time.
@@ -52,26 +54,38 @@ type Peer struct {
 	// fed is closed once what Feed got last is written, nil before it got
 	// anything.
 	fed chan struct{}
+	// dog ends the waits of the Peer (watch).
+	dog *time.Timer
 }
 
 // NewClient returns the client at the end conn of a connection.
 func NewClient(tb testing.TB, conn net.Conn) *Peer {
 	tb.Helper()
-	return newPeer(tb, conn, bufio.NewReader(conn), true)
+	return newPeer(tb, conn, bufio.NewReader(conn), true, watch(tb, conn))
 }
 
 // NewServer returns the server at the end conn of a connection.
 func NewServer(tb testing.TB, conn net.Conn) *Peer {
 	tb.Helper()
-	return newPeer(tb, conn, bufio.NewReader(conn), false)
+	return newPeer(tb, conn, bufio.NewReader(conn), false, watch(tb, conn))
 }
 
-// newPeer returns the Peer at the end conn, whose bytes br reads.
-func newPeer(tb testing.TB, conn net.Conn, br *bufio.Reader, client bool) *Peer {
+// newPeer returns the Peer at the end conn, whose bytes br reads and which dog watches.
+func newPeer(tb testing.TB, conn net.Conn, br *bufio.Reader, client bool, dog *time.Timer) *Peer {
 	tb.Helper()
 	tb.Cleanup(func() { _ = conn.Close() })
-	_ = conn.SetDeadline(time.Now().Add(Watchdog))
-	return &Peer{tb: tb, conn: conn, br: br, client: client}
+	return &Peer{tb: tb, conn: conn, br: br, client: client, dog: dog}
+}
+
+// watch returns the timer that fails what waits on conn once Watchdog is over, with
+// os.ErrDeadlineExceeded, and which the end of the test stops. A deadline of conn alone
+// would outlive the test: net.Pipe takes none back once one of its ends is closed, so
+// its timer goes off within some later test, and what it holds goes from the heap there,
+// whatever that one measures.
+func watch(tb testing.TB, conn net.Conn) *time.Timer {
+	dog := time.AfterFunc(Watchdog, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	tb.Cleanup(func() { dog.Stop() })
+	return dog
 }
 
 // Open sends an opening handshake for target on conn, with the fields of header
@@ -80,7 +94,7 @@ func newPeer(tb testing.TB, conn net.Conn, br *bufio.Reader, client bool) *Peer 
 // reads and closes the answer's body.
 func Open(tb testing.TB, conn net.Conn, target string, header http.Header) (*Peer, *http.Response) {
 	tb.Helper()
-	_ = conn.SetDeadline(time.Now().Add(Watchdog))
+	dog := watch(tb, conn)
 	h := http.Header{
 		"Connection": {"Upgrade"}, "Upgrade": {"websocket"},
 		"Sec-Websocket-Key": {UpgradeKey}, "Sec-Websocket-Version": {"13"},
@@ -118,7 +132,8 @@ func Open(tb testing.TB, conn net.Conn, target string, header http.Header) (*Pee
 	if got := res.Header.Get("Sec-WebSocket-Accept"); got != AcceptKey {
 		tb.Errorf("Sec-WebSocket-Accept = %q, want %q", got, AcceptKey)
 	}
-	return newPeer(tb, conn, br, true), res
+	dog.Reset(Watchdog)
+	return newPeer(tb, conn, br, true, dog), res
 }
 
 // Upgrade answers the opening handshake r with a 101 that has the fields of
@@ -140,7 +155,7 @@ func Upgrade(tb testing.TB, w http.ResponseWriter, r *http.Request, header http.
 	if err := brw.Flush(); err != nil {
 		tb.Errorf("the server answers the handshake: %v", err)
 	}
-	return newPeer(tb, conn, brw.Reader, false)
+	return newPeer(tb, conn, brw.Reader, false, watch(tb, conn))
 }
 
 // Accept returns the Sec-WebSocket-Accept that answers key.
@@ -162,6 +177,10 @@ func (p *Peer) Conn() net.Conn { return p.conn }
 
 // Client reports whether the Peer is a client.
 func (p *Peer) Client() bool { return p.client }
+
+// Within has the Peer wait for d from now on, in the place of Watchdog, for a test that
+// takes longer.
+func (p *Peer) Within(d time.Duration) { p.dog.Reset(d) }
 
 // Leave ends the connection without a word.
 func (p *Peer) Leave() { _ = p.conn.Close() }
@@ -273,7 +292,7 @@ func (p *Peer) Echo() error {
 		key = make([]byte, 4)
 	}
 	for b := []byte(nil); ; {
-		_ = p.conn.SetDeadline(time.Now().Add(Watchdog))
+		p.dog.Reset(Watchdog)
 		first, theirs, n, err := header(p.br)
 		if err != nil {
 			return err

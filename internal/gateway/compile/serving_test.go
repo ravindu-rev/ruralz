@@ -191,9 +191,42 @@ func TestServingWebSocket(t *testing.T) {
 	}
 }
 
-// TestServingWebSocketRefusals covers the refusals of a Route to websocket
-// Upstreams: one the forwarder refuses, at the Route, and a mode the release does
-// not serve, at the Upstream.
+// TestServingMultiplexed covers the Routes with a websocket Upstream in multiplex
+// mode: the connections that their sessions share outlive the sessions, so they are
+// among the resources of the snapshot, which ends them after its Filters and before the
+// Upstream set whose Endpoints they are on. A Route in direct mode leaves nothing.
+func TestServingMultiplexed(t *testing.T) {
+	h := previewHarness(t)
+	s := h.mustCompile(h.validate(
+		gateway(""),
+		webSocketDoc("alone", ""),
+		webSocketDoc("shared", "  websocket: {mode: multiplex, claims: [sub]}\n"),
+		routeDoc("a", "/a", "alone", ""),
+		routeDoc("b", "/b", "shared", ""),
+		routeDoc("c", "/c", "alone", "    - name: shared\n"),
+	), nil).Snapshot
+	if len(s.Resources) != 2 {
+		t.Fatalf("Resources = %v, want the Upstream set and the shared connections", s.Resources)
+	}
+	got, ok := s.Resources[1].(sharers)
+	if !ok || len(got) != 2 {
+		t.Fatalf("Resources[1] = %T of %d, want the Servers of two Routes", s.Resources[1], len(got))
+	}
+	for i, name := range []string{"b", "c"} {
+		if srv := routeOf(t, s, name).Upgrade; srv != snapshot.Server(got[i]) || !got[i].Shares() {
+			t.Errorf("the Server %d is not that of the Route %s", i, name)
+		}
+	}
+	if srv, _ := routeOf(t, s, "a").Upgrade.(*websocket.Server); srv.Shares() {
+		t.Error("a Route in direct mode shares connections")
+	}
+	if err := got.Close(); err != nil {
+		t.Errorf("Close = %v", err)
+	}
+}
+
+// TestServingWebSocketRefusals covers the refusal of a Route to websocket Upstreams
+// that the forwarder refuses, at the Route.
 func TestServingWebSocketRefusals(t *testing.T) {
 	h := previewHarness(t)
 	res := h.validate(gateway(""), webSocketDoc("chat", ""), routeDoc("a", "/a", "chat", ""))
@@ -202,10 +235,6 @@ func TestServingWebSocketRefusals(t *testing.T) {
 	a.Spec.Upstreams = append(a.Spec.Upstreams, a.Spec.Upstreams[0])
 	if got := h.rejects(res); len(got) != 1 || !strings.Contains(got[0], `error RZ-CFG-005 Route/a spec.upstreams: Route "a": upstreams names Upstream "chat" twice`) {
 		t.Errorf("findings %q, want RZ-CFG-005 at the Route", got)
-	}
-	got := h.rejects(h.validate(gateway(""), webSocketDoc("chat", "  websocket: {mode: multiplex}\n"), routeDoc("a", "/a", "chat", "")))
-	if len(got) != 1 || !strings.Contains(got[0], `error RZ-CFG-040 Upstream/chat spec: Upstream "chat": websocket.mode "multiplex" is not served by this release`) {
-		t.Errorf("findings %q, want RZ-CFG-040 at the Upstream", got)
 	}
 }
 

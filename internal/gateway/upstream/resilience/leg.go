@@ -189,6 +189,10 @@ type Decision struct {
 // sibling composition step canceled the shared context; Canceled) is not
 // an Upstream failure: the core skips failureWhen, passive ejection and
 // the retry decision for it and ends the leg with End(LegNotCounted).
+//
+// A leg that BeginShared starts takes a place on a connection that others share,
+// or opens it when nobody does: it asks the breaker and the retry budget only for
+// what it sends itself, with Admit after StartAttempt.
 type Leg struct {
 	rt       *Runtime
 	cfg      *Config
@@ -197,6 +201,11 @@ type Leg struct {
 	deadline time.Time
 	attempts int
 	retries  int
+	// shared is set by BeginShared, and permitted once Admit gave such a leg its
+	// permit. sent counts the attempts Admit let through, and asked says that the
+	// last one is among them.
+	shared, permitted, asked bool
+	sent                     int
 	// gate is the gate that refused the leg's last attempt that could not
 	// start; GateNone when none.
 	gate Gate
@@ -219,6 +228,21 @@ type Leg struct {
 // Begin on a Leg that is still active first ends it with LegNotCounted, so
 // a pooled Leg reused without End frees its probe slot and budget units.
 func (l *Leg) Begin(rt *Runtime, cfg *Config, route time.Time, endpoints int) Gate {
+	return l.begin(rt, cfg, route, endpoints, false)
+}
+
+// BeginShared is Begin for a leg whose attempts may send nothing: each finds a
+// connection that others share, waits until somebody else has opened it, or opens
+// it (docs/architecture/07-multi-protocol.md "Multiplexing"). An open breaker keeps
+// nobody from a connection that is there, so the breaker is not asked here but by
+// Admit, for each attempt that sends something; nor is the retry budget by Decide.
+// End records the leg with the breaker only when it did send something, so what
+// many waited for counts once.
+func (l *Leg) BeginShared(rt *Runtime, cfg *Config, route time.Time, endpoints int) Gate {
+	return l.begin(rt, cfg, route, endpoints, true)
+}
+
+func (l *Leg) begin(rt *Runtime, cfg *Config, route time.Time, endpoints int, shared bool) Gate {
 	if l.active {
 		l.End(LegNotCounted)
 	}
@@ -228,9 +252,12 @@ func (l *Leg) Begin(rt *Runtime, cfg *Config, route time.Time, endpoints int) Ga
 	}
 	now := rt.clk.Now()
 	deadline := LegDeadline(route, now, cfg.Timeout)
-	permit, ok := rt.breaker.AllowLease(&cfg.Breaker, deadline)
-	if !ok {
-		return GateBreaker
+	var permit Permit
+	if !shared {
+		var ok bool
+		if permit, ok = rt.breaker.AllowLease(&cfg.Breaker, deadline); !ok {
+			return GateBreaker
+		}
 	}
 	*l = Leg{
 		rt:       rt,
@@ -238,6 +265,7 @@ func (l *Leg) Begin(rt *Runtime, cfg *Config, route time.Time, endpoints int) Ga
 		permit:   permit,
 		start:    now,
 		deadline: deadline,
+		shared:   shared,
 		active:   true,
 	}
 	rt.budget.BeginLeg()
@@ -256,7 +284,8 @@ func (l *Leg) Begin(rt *Runtime, cfg *Config, route time.Time, endpoints int) Ga
 // computed now, from the leg time left and the retries left after this
 // attempt.
 func (l *Leg) StartAttempt() (Attempt, Gate) {
-	if !l.rt.breaker.Admits(l.permit) {
+	l.asked = false
+	if !l.shared && !l.rt.breaker.Admits(l.permit) {
 		l.gate = GateBreaker
 		l.pending = false
 		return Attempt{}, GateBreaker
@@ -274,6 +303,33 @@ func (l *Leg) StartAttempt() (Attempt, Gate) {
 	return Attempt{Number: l.attempts, Start: now, PerTry: perTry, Deadline: deadline, Cause: cause}, GateNone
 }
 
+// Admit asks for the attempt StartAttempt last counted, of a leg that BeginShared
+// started, whether it may send something: ReasonRetry when it may. A second attempt
+// takes a unit of the retry budget, held until End, and is refused with ReasonBudget
+// without one; ReasonBreakerOpen is a breaker that is open, or half-open with another
+// leg as its probe. A refused attempt is abandoned, with GateBreaker for the breaker.
+func (l *Leg) Admit() Reason {
+	if l.attempts > 1 {
+		if !l.rt.budget.TryRetry() {
+			l.AbandonAttempt(GateNone)
+			return ReasonBudget
+		}
+		l.retries++
+	}
+	ok := l.permitted && l.rt.breaker.Admits(l.permit)
+	if !l.permitted {
+		l.permit, ok = l.rt.breaker.AllowLease(&l.cfg.Breaker, l.deadline)
+		l.permitted = ok
+	}
+	if !ok {
+		l.AbandonAttempt(GateBreaker)
+		return ReasonBreakerOpen
+	}
+	l.asked = true
+	l.sent++
+	return ReasonRetry
+}
+
 // AbandonAttempt uncounts the attempt StartAttempt last counted when one
 // of the Upstream core's own gates refused it before it ran: g is
 // GateNoEndpoint for an empty Endpoint set or GateBulkhead for a full
@@ -287,6 +343,10 @@ func (l *Leg) AbandonAttempt(g Gate) {
 	}
 	l.pending = false
 	l.attempts--
+	if l.asked {
+		l.asked = false
+		l.sent--
+	}
 	if g != GateNone {
 		l.gate = g
 	}
@@ -304,7 +364,8 @@ func (l *Leg) AbandonAttempt(g Gate) {
 // checked last, so a retry refused for another reason takes nothing. A
 // refused retry ends the leg with the attempt result it has. The breaker
 // can change during the delay, so the retry attempt still passes
-// StartAttempt's breaker gate when it starts.
+// StartAttempt's breaker gate when it starts. For a leg that BeginShared
+// started, Admit applies (3) in its place.
 func (l *Leg) Decide(in RetryInput) Decision {
 	l.pending = false // the attempt ran: AbandonAttempt keeps it
 	switch {
@@ -331,6 +392,9 @@ func (l *Leg) Decide(in RetryInput) Decision {
 	}
 	if !l.deadline.IsZero() && !now.Add(delay).Before(l.deadline) {
 		return Decision{Reason: ReasonDeadline}
+	}
+	if l.shared {
+		return Decision{Retry: true, Delay: delay, Reason: ReasonRetry}
 	}
 	if !l.rt.breaker.Admits(l.permit) {
 		return Decision{Reason: ReasonBreakerOpen}
@@ -364,7 +428,13 @@ func (l *Leg) End(r LegResult) {
 	if !l.active {
 		return
 	}
-	l.rt.breaker.Record(&l.cfg.Breaker, l.permit, r)
+	if l.shared && l.sent == 0 {
+		// How it ended says what somebody else's attempt came to.
+		r = LegNotCounted
+	}
+	if !l.shared || l.permitted {
+		l.rt.breaker.Record(&l.cfg.Breaker, l.permit, r)
+	}
 	l.rt.budget.EndLeg(l.retries)
 	*l = Leg{}
 }
@@ -381,8 +451,8 @@ func (l *Leg) Deadline() time.Time { return l.deadline }
 // Start returns when the leg began.
 func (l *Leg) Start() time.Time { return l.start }
 
-// Retries returns the retries Decide admitted, which is the retry budget
-// units the leg holds until End.
+// Retries returns the retries Decide or Admit admitted, which is the retry
+// budget units the leg holds until End.
 func (l *Leg) Retries() int { return l.retries }
 
 // Probe reports whether the leg is the breaker's half-open probe.

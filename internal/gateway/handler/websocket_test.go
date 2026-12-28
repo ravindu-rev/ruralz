@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -34,10 +35,15 @@ import (
 // Tests for docs/architecture/07-multi-protocol.md "WebSocket" of what a direct
 // session is to the request it began with: what refuses it, its Phases, its place
 // in the share, its end by the Node, and its records. What passes within a session
-// is tested in package websocket.
+// is tested in package websocket, and those that share their connections to the
+// Upstream are in multiplexed_test.go.
 
-// chatWrites is the writeTimeout of the Upstream of a chat.
-const chatWrites = 10 * time.Second
+const (
+	// chatWrites is the writeTimeout of the Upstream of a chat.
+	chatWrites = 10 * time.Second
+	// chatMessage is limits.maxChunkBytes, which bounds its messages.
+	chatMessage = 1 << 20
+)
 
 // opened is the connection a leg of a test opened to an Upstream.
 type opened struct {
@@ -68,11 +74,16 @@ func (o *opened) Interrupt() { _ = o.Conn.Close() }
 // Window implements snapshot.Switched.
 func (*opened) Window() int { return 0 }
 
-// chat is a kit that serves direct sessions with an Upstream named chat, as the
-// Forwarder of its Route.
+// chat is a kit that serves sessions with an Upstream named chat, as the Forwarder
+// of its Route.
 type chat struct {
 	*kit
 	snap *snapshot.Snapshot
+	// multiplex has the sessions share their connections, which server has.
+	multiplex bool
+	server    *websocket.Server
+	// sessions counts those on shared connections.
+	sessions atomic.Int64
 	// answer replaces what the Upstream answers a leg with.
 	answer func() (*snapshot.UpstreamResponse, error)
 	// header is that of the Upstream's 101.
@@ -89,8 +100,24 @@ type chat struct {
 	conns []*opened
 }
 
+// Enter implements snapshot.SharedEndpoint.
+func (c *chat) Enter() { c.sessions.Add(1) }
+
+// Leave implements snapshot.SharedEndpoint.
+func (c *chat) Leave() { c.sessions.Add(-1) }
+
 // Forward implements snapshot.Forwarder.
-func (c *chat) Forward(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+func (c *chat) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+	if o.Shares != nil {
+		place, d, err := o.Shares.Join(ctx, "chat", c)
+		if d != nil {
+			place, err = c.open(ctx, d)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &snapshot.UpstreamResponse{Status: http.StatusSwitchingProtocols, Header: http.Header{}, Body: place, Upstream: "chat"}, nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.seen = append(c.seen, o.X.Message().Header().Clone())
@@ -102,6 +129,21 @@ func (c *chat) Forward(_ context.Context, o *snapshot.Outbound) (*snapshot.Upstr
 	c.conns = append(c.conns, conn)
 	c.upstreams <- far
 	return &snapshot.UpstreamResponse{Status: http.StatusSwitchingProtocols, Header: c.header.Clone(), Body: conn, Upstream: "chat"}, nil
+}
+
+// open is the leg that opens a shared connection.
+func (c *chat) open(ctx context.Context, d snapshot.SharedDial) (io.ReadCloser, error) {
+	out, err := d.Outbound(ctx)
+	if err != nil {
+		d.Fail(err)
+		return nil, err
+	}
+	res, err := c.Forward(ctx, out)
+	if err != nil {
+		d.Fail(err)
+		return nil, err
+	}
+	return d.Open(ctx, res.Body.(snapshot.Switched))
 }
 
 // legs returns what the legs so far got, and the connections they opened.
@@ -124,9 +166,14 @@ func newChat(t *testing.T, mod func(*chat), ps ...*snapshot.Policy) *chat {
 	if mod != nil {
 		mod(c)
 	}
-	direct := websocket.NewEngine(c.clk).NewDirect(c, map[string]websocket.Settings{"chat": {WriteTimeout: chatWrites}})
+	c.server = websocket.NewEngine(c.clk).NewServer(websocket.Config{
+		Route: "r", Forward: c, Upstreams: map[string]websocket.Settings{"chat": {WriteTimeout: chatWrites, Multiplex: c.multiplex}},
+		MaxMessage: chatMessage, Logger: slog.New(c.logs),
+	})
+	// It runs once the test closed the far end of every connection.
+	t.Cleanup(func() { _ = c.server.Close() })
 	c.snap = c.publish(handlertest.Spec{Routes: []handlertest.Route{{
-		Name: "r", Protocol: v1alpha1.UpstreamProtocolWebSocket, Upgrade: direct, Policies: ps, StreamTimeout: time.Hour,
+		Name: "r", Protocol: v1alpha1.UpstreamProtocolWebSocket, Upgrade: c.server, Policies: ps, StreamTimeout: time.Hour,
 	}}})
 	return c
 }
@@ -173,7 +220,14 @@ func dial(t *testing.T, addr string, header http.Header) (*wspeer.Peer, *http.Re
 // begin begins a session whose client and Upstream the test plays, over pipes.
 func (c *chat) begin() (client, upstream *wspeer.Peer, over <-chan struct{}) {
 	c.t.Helper()
-	w := newPipeWriter()
+	client, over = c.arrive(newPipeWriter())
+	return client, wspeer.NewServer(c.t, <-c.upstreams), over
+}
+
+// arrive has a client at the far end of w ask for a session. over is closed once the
+// handler is through with the request.
+func (c *chat) arrive(w *pipeWriter) (client *wspeer.Peer, over <-chan struct{}) {
+	c.t.Helper()
 	r := httptest.NewRequestWithContext(c.t.Context(), http.MethodGet, "http://api.example/chat", nil)
 	for name, v := range map[string]string{
 		"Connection": "Upgrade", "Upgrade": "websocket", "Sec-Websocket-Key": wspeer.UpgradeKey, "Sec-Websocket-Version": "13",
@@ -191,13 +245,17 @@ func (c *chat) begin() (client, upstream *wspeer.Peer, over <-chan struct{}) {
 		c.h.ServeHTTP(w, r)
 	}()
 	c.t.Cleanup(func() {
+		ends := []net.Conn{w.conn, w.peer}
 		_, conns := c.legs()
-		for _, conn := range append([]net.Conn{w.conn, w.peer}, conns[len(conns)-1].Conn) {
+		for _, conn := range conns {
+			ends = append(ends, conn.Conn)
+		}
+		for _, conn := range ends {
 			_ = conn.Close()
 		}
 		<-done
 	})
-	return wspeer.NewClient(c.t, w.peer), wspeer.NewServer(c.t, <-c.upstreams), done
+	return wspeer.NewClient(c.t, w.peer), done
 }
 
 // served waits until the handler is through with every request.
@@ -459,19 +517,24 @@ func TestWebSocketPolicyFails(t *testing.T) {
 	}
 }
 
-// TestWebSocketEndedByTheNode checks how a session ends for the reasons its Node
-// has: what both peers get, and what is recorded.
-func TestWebSocketEndedByTheNode(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		end  func(c *chat)
-		// told is the close code both peers get.
-		told, status int
-		code         string
-	}{
-		{"its snapshot retires", func(c *chat) { goodbyes(c.kit, c.snap)[codeGrace]() }, 1001, 1001, ""},
-		{"its Node drains", func(c *chat) { goodbyes(c.kit, c.snap)[codeDrain]() }, 1001, 1001, ""},
-		{"the Route timeout", func(c *chat) { c.clk.Advance(time.Hour) }, 1001, 1001, ""},
+// nodeEnd is an end of a session for a reason its Node has.
+type nodeEnd struct {
+	name string
+	end  func(c *chat)
+	// told is the close code both peers get.
+	told, status int
+	code         string
+	// why is the RZ code that an Upstream gets for a reason, where the sessions of
+	// many clients share the connection to it.
+	why string
+}
+
+// nodeEnds returns every nodeEnd there is but a fault.
+func nodeEnds() []nodeEnd {
+	return []nodeEnd{
+		{"its snapshot retires", func(c *chat) { goodbyes(c.kit, c.snap)[codeGrace]() }, 1001, 1001, "", codeGrace},
+		{"its Node drains", func(c *chat) { goodbyes(c.kit, c.snap)[codeDrain]() }, 1001, 1001, "", codeDrain},
+		{"the Route timeout", func(c *chat) { c.clk.Advance(time.Hour) }, 1001, 1001, "", ""},
 		{"the end of the grace period", func(c *chat) {
 			ctx, cancel := context.WithCancel(context.WithoutCancel(c.t.Context()))
 			retired := make(chan error, 1)
@@ -490,9 +553,15 @@ func TestWebSocketEndedByTheNode(t *testing.T) {
 			if err := <-retired; err != nil {
 				c.t.Errorf("Run: %v", err)
 			}
-		}, wspeer.None, 1006, codeGrace},
-		{"the Drain deadline", func(c *chat) { c.ended(c.t.Context()) }, wspeer.None, 1006, codeDrain},
-	} {
+		}, wspeer.None, 1006, codeGrace, codeGrace},
+		{"the Drain deadline", func(c *chat) { c.ended(c.t.Context()) }, wspeer.None, 1006, codeDrain, codeDrain},
+	}
+}
+
+// TestWebSocketEndedByTheNode checks how a session ends for the reasons its Node
+// has: what both peers get, and what is recorded.
+func TestWebSocketEndedByTheNode(t *testing.T) {
+	for _, tt := range nodeEnds() {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newChat(t, nil)
 			client, upstream, over := c.begin()
@@ -571,9 +640,10 @@ func heap() int64 {
 // it had before.
 func TestWebSocketLeavesNothing(t *testing.T) {
 	const batches, atOnce = 20, 50
-	// perSession is less than the smallest buffer of a hop. The records of the
-	// test's own telemetry fit in it.
-	const perSession = 2 << 10
+	// perSession is less than the smallest buffer of a hop. The numbers that the
+	// kit's metrics keep of a session fit in it, and what the runtime keeps of the
+	// goroutines of the busiest moment.
+	const perSession = 1 << 10
 	c := newChat(t, nil)
 	addr := c.serve()
 	ways := []func(client, upstream *wspeer.Peer){
@@ -615,24 +685,28 @@ func TestWebSocketLeavesNothing(t *testing.T) {
 			ways[i%len(ways)](client, upstreams[i])
 		}
 	}
-	settled := func() (goroutines int, bytes int64) {
+	// settled checks that so many sessions are recorded, and has the test let go of
+	// what it keeps of them itself.
+	settled := func(sessions int) (goroutines int, bytes int64) {
 		c.served()
+		if n := len(c.alog.Records()); n != sessions {
+			t.Errorf("%d sessions recorded, want %d", n, sessions)
+		}
+		c.alog.Forget()
+		c.tracer.Forget()
 		c.mu.Lock()
 		c.seen, c.conns = nil, nil
 		c.mu.Unlock()
 		return runtime.NumGoroutine(), heap()
 	}
 	t.Run("before", batch)
-	goroutines, bytes := settled()
+	goroutines, bytes := settled(atOnce)
 	for range batches {
 		t.Run("batch", batch)
 	}
 	waitUntil(t, "the end of every goroutine", func() bool { return runtime.NumGoroutine() <= goroutines })
-	if _, after := settled(); after-bytes > batches*atOnce*perSession {
+	if _, after := settled(batches * atOnce); after-bytes > batches*atOnce*perSession {
 		t.Errorf("the heap went from %d to %d bytes over %d sessions", bytes, after, batches*atOnce)
-	}
-	if n := len(c.alog.Records()); n != (batches+1)*atOnce {
-		t.Errorf("%d sessions recorded, want %d", n, (batches+1)*atOnce)
 	}
 	c.wantIdle()
 }

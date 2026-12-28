@@ -251,6 +251,14 @@ type Call interface {
 	// stream share the request's exchange with those of a Phase, so the
 	// response Phases run before its first message does.
 	Stream(o StreamConfig) (*stream.Stream, error)
+	// Apart begins an exchange of the Node's own beside the request, on the
+	// request's snapshot and Route, whose legs open what more than this request
+	// uses, such as a connection that many sessions share. It has nothing of the
+	// client: no identity, header field, address or forwarding field, a path of
+	// "/", and a trace of its own that is not sampled. Its Upstream I/O is out of
+	// the request's gateway-added time all the same. The error of one that finds
+	// no room in the buffer budget has RZ-RT-004.
+	Apart(ctx context.Context) (*Apart, error)
 	// Operation takes the in-flight unit of an operation the session carries
 	// beside its own, such as a GraphQL operation, and one of the long-lived
 	// share for one that lasts, such as a subscription. done gives them back,

@@ -8,14 +8,15 @@
 //
 // # A direct session
 //
-// Direct is the snapshot.Server of a Route to websocket Upstreams in direct
-// mode. The request Phases admit the session, which is a long-lived operation
-// from then on; a leg opens the connection to the Upstream; the response Phases
-// run on what that answered; and a 101 that is left of it commits the session.
-// Then two relays run, one for each direction, on a goroutine each: a relay
-// reads a message, passes it through the onChunk Policies and writes it, and
-// only then reads the next one. A peer that takes nothing so stops the reads of
-// the other, whose own TCP connection pushes back.
+// Server is the snapshot.Server of a Route to websocket Upstreams, each in direct
+// or in multiplex mode. The request Phases admit the session, which is a
+// long-lived operation from then on; a leg opens the connection to the Upstream,
+// or finds the session a place on one; the response Phases run on what that
+// answered; and a 101 that is left of it commits the session. In direct mode two
+// relays run then, one for each direction, on a goroutine each: a relay reads a
+// message, passes it through the onChunk Policies and writes it, and only then
+// reads the next one. A peer that takes nothing so stops the reads of the other,
+// whose own TCP connection pushes back.
 //
 // A message no Policy subscribes to is copied through a buffer of 32 KiB as it
 // comes, whatever its size, and a fragment goes on without a wait for the next.
@@ -23,9 +24,34 @@
 // stream's reservation and limits.maxChunkBytes, both of which count what a
 // compressed message decompresses to.
 //
+// # Sessions that share a connection
+//
+// In multiplex mode the sessions of many clients share one connection to an
+// Endpoint, each message in an envelope that names its session
+// (docs/architecture/07-multi-protocol.md "Multiplexing"). A share has the
+// connections of one Route on one snapshot, and the snapshot closes it at its own
+// end. A leg asks it for a place through snapshot.Sharer. The first one to an
+// Endpoint gets the dial instead, whose handshake is no client's, and those that
+// come meanwhile wait for how that goes. A place is a seat, the Body of the 101 of
+// its leg, and gives itself back when it is closed.
+//
+// The connection is a shared. Its loop is a Session of its own without a client,
+// which goes away when the share closes, and has two Tasks. The one that reads
+// hands each envelope to the session it names and waits for nobody. The one that
+// writes sends one envelope at a time, of the session whose turn it is. The session
+// of a client has no hop to an Upstream. Its relay writes to the seat, which has one
+// envelope wait for its turn, so a slow Upstream pushes back on every client. What
+// comes for the client waits in the inbox of the seat, which is bounded, so a
+// client that takes too little loses its session and holds nobody up.
+//
+// An intake reads the text of an envelope and a codec what it says. All that the
+// connection and its sessions hold is reserved in their streams, and whatever
+// refers to a buffer lets go of it before its bytes go back: a message or an
+// envelope may wait longer than the session it is of.
+//
 // # Hops
 //
-// A session has two hops, each a Conn: Engine.Accept makes the client's and
+// A direct session has two hops, each a Conn: Engine.Accept makes the client's and
 // Engine.Dial the Upstream's. What is of one hop alone stays on it: pings and
 // pongs, close frames, masking, fragments and compression. Conn.Next returns the
 // next message, whose payload is read as it comes and held to UTF-8 when it is
@@ -64,6 +90,11 @@
 //
 // # Close codes
 //
+// Those of a direct session. A session that shares its connection has the same for
+// its client, and a close envelope for the Upstream; that table and the one of the
+// connection are in docs/architecture/07-multi-protocol.md "End of a multiplexed
+// session" and "End of a shared connection".
+//
 //	What ends the session                 To the client      To the Upstream    Recorded
 //	A close frame of the client           Its code, echoed   Its code, reason   Its code, 1005 for none
 //	A close frame of the Upstream         Its code, reason   Its code, echoed   Its code, 1005 for none
@@ -94,7 +125,7 @@
 // the peer still has CloseTimeout to take what is on its way and the close frame
 // behind it. The request handler's own bound of a client's write (snapshot.
 // LongLived.WriteTimeout), which fails the write and with it the connection,
-// has to be longer by more than that, as that of Direct is.
+// has to be longer by more than that, as that of Server is.
 //
 // # Going away
 //
@@ -105,7 +136,7 @@
 //
 // # Another protocol on the loop
 //
-// A Server whose sessions are no direct ones, the multiplexer and GraphQL
+// A protocol whose sessions are none of Server, such as that of GraphQL
 // subscriptions, takes these steps on the request's goroutine:
 //
 //	if gen := Check(c, r); gen != nil { ... }          // before any Phase
@@ -115,13 +146,10 @@
 //	end := s.Run(ctx, read, write)                     // Tasks of its own
 //	c.End(int(end.Status), end.Code)
 //
-// Either hop may be missing. The session of a client whose messages go into a
-// connection that others share has none to an Upstream: End.Upstream then says
-// what to put in its close envelope. The shared connection is a session of its
-// own without a client, whose Owner is what keeps it. A read Task calls Conn.Next
-// and hands the message to stream.Half.Read, which holds it whole; a write Task
-// takes what waits for the client from a bounded queue and calls Conn.Write,
-// under the same write bound. A protocol with close codes of its own returns an
-// End that has them, and one that records another RZ code for an end of the loop's
-// own replaces it in what Run returns.
+// Either hop may be missing, as on both sides of a shared connection. A read Task
+// calls Conn.Next and hands the message to stream.Half.Read, which holds it whole;
+// a write Task takes what waits for the client from a bounded queue and calls
+// Conn.Write, under the same write bound. A protocol with close codes of its own
+// returns an End that has them, and one that records another RZ code for an end of
+// the loop's own replaces it in what Run returns.
 package websocket

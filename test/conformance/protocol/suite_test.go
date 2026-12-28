@@ -52,6 +52,12 @@
 // every row of "Session end", which TestWebSocketEndsCovered holds to the
 // document. The test plays both peers, frame by frame (internal/testkit/wspeer).
 //
+// Multiplexed sessions: docs/architecture/07-multi-protocol.md "Multiplexing", on
+// the same hops: the connection that the sessions of many clients share, the
+// envelopes on it, and one case for every row of "End of a multiplexed session" and
+// of "End of a shared connection", which TestMultiplexerEndsCovered holds to the
+// document. The test plays the Upstream envelope by envelope (wspeer.Mux).
+//
 // Autobahn: every case of the Autobahn test suite against each hop of a
 // session, with and without compression. The suite is a container, so its cases
 // run with the container flavor of RURALZ_TEST_STATESTORE; those that may come

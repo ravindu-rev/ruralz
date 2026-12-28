@@ -65,8 +65,7 @@ const (
 // payload returns the payload of the close frame that says c, and that of
 // CodeInternal in the place of a code no frame may carry, such as one an
 // Upstream puts in an envelope (docs/architecture/07-multi-protocol.md
-// "Multiplexing"). A reason too long for the frame is cut between two
-// characters.
+// "Multiplexing").
 func (c Close) payload() []byte {
 	switch {
 	case c.Code == CodeNoStatus:
@@ -74,17 +73,16 @@ func (c Close) payload() []byte {
 	case !c.Code.sendable():
 		c = Close{Code: CodeInternal}
 	}
-	reason := strings.ToValidUTF8(c.Reason, string(utf8.RuneError))
-	if len(reason) > maxReason {
-		end := maxReason
-		for !utf8.RuneStart(reason[end]) {
-			end--
-		}
-		reason = reason[:end]
-	}
+	reason := c.reason()
 	b := make([]byte, 2, 2+len(reason))
 	binary.BigEndian.PutUint16(b, uint16(c.Code))
 	return append(b, reason...)
+}
+
+// reason returns the reason as a close frame has it: UTF-8, and one too long for
+// the frame cut between two characters.
+func (c Close) reason() string {
+	return cut(strings.ToValidUTF8(c.Reason, string(utf8.RuneError)), maxReason)
 }
 
 // readClose reads p, the payload of a close frame. bad is the code that

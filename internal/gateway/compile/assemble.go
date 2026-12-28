@@ -149,6 +149,10 @@ func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 func (b *build) result() *Compiled {
 	hs := b.opened.handles
 	res := []io.Closer{b.set}
+	if len(b.sharers) > 0 {
+		// The shared connections are of the Upstream set, and end before it.
+		res = append(res, b.sharers)
+	}
 	res = append(res, b.closers()...)
 	s := &snapshot.Snapshot{
 		Revision: b.v.Revision, Validated: b.v, Gateway: b.gateway, Listeners: b.listeners,

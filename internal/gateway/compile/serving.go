@@ -4,6 +4,7 @@
 package compile
 
 import (
+	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -106,7 +107,28 @@ func (b *build) webSocketServing(rt *v1alpha1.Route, res *hub.Resource) (serving
 			settings[to.Name] = websocket.SettingsOf(u.Spec.WebSocket)
 		}
 	}
-	return serving{upgrade: b.c.webSockets.NewDirect(f, settings)}, nil
+	srv := b.c.webSockets.NewServer(websocket.Config{
+		Route: rt.Metadata.Name, Forward: f, Upstreams: settings, MaxMessage: b.limits.MaxChunkBytes, Logger: b.c.log,
+	})
+	if srv.Shares() {
+		b.sharers = append(b.sharers, srv)
+	}
+	return serving{upgrade: srv}, nil
+}
+
+// sharers are the Servers of a snapshot whose sessions share connections, which
+// outlive them. They end all at once, so that a freed snapshot waits no longer for
+// many Routes than for one.
+type sharers []*websocket.Server
+
+// Close implements io.Closer.
+func (s sharers) Close() error {
+	var ended sync.WaitGroup
+	for _, srv := range s {
+		ended.Go(func() { _ = srv.Close() })
+	}
+	ended.Wait()
+	return nil
 }
 
 // forwarderOf returns the plain-upstreams forwarder of a Route.

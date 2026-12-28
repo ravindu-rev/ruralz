@@ -122,6 +122,7 @@ type build struct {
 
 	// compile fills these.
 	set           *upstream.Set
+	sharers       sharers
 	routes        []*snapshot.Route
 	routers       map[string]snapshot.Router
 	legChains     map[string]*snapshot.LegChain

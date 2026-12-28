@@ -108,7 +108,7 @@ Requests share HTTP/3 connections as they share HTTP/2 ones. quic-go's own `http
 
 Chunked encoding, DATA frames and QUIC packets are never `onChunk` units.
 
-Streams follow the [Data plane](03-data-plane.md#streaming) chunk rule: a subscribed stream reserves 32 KiB (target) from the stream share of `maxBufferedBytes` before it commits, else 503 `RZ-RT-004`. Each chunk, one event or message, grows the reservation toward the Gateway's `limits.maxChunkBytes`, default 1 MiB (target); an unreservable chunk pauses reads on its sending side, bounded by the Route `timeout`, and only a chunk over the cap ends the stream (`RZ-RT-013`). Unsubscribed WebSocket and SSE streams copy through 32 KiB (target) buffers, uncapped; gRPC streams and GraphQL subscription operations always reserve, since the pass-through codec and the engine hold messages and events whole. Services that stream larger messages raise the cap: grpc-go clients accept 4 MiB by default ([source](https://pkg.go.dev/google.golang.org/grpc#MaxCallRecvMsgSize)).
+Streams follow the [Data plane](03-data-plane.md#streaming) chunk rule: a subscribed stream reserves 32 KiB (target) of `maxBufferedBytes` before it commits, from the stream share or else from free general budget, and gets 503 `RZ-RT-004` where neither has room. Each chunk, one event or message, grows the reservation toward the Gateway's `limits.maxChunkBytes`, default 1 MiB (target); an unreservable chunk pauses reads on its sending side, bounded by the Route `timeout`, and only a chunk over the cap ends the stream (`RZ-RT-013`). Unsubscribed WebSocket and SSE streams copy through 32 KiB (target) buffers, uncapped; gRPC streams and GraphQL subscription operations always reserve, since the pass-through codec and the engine hold messages and events whole. Services that stream larger messages raise the cap: grpc-go clients accept 4 MiB by default ([source](https://pkg.go.dev/google.golang.org/grpc#MaxCallRecvMsgSize)).
 
 Each WebSocket session, streamed gRPC call, SSE response and GraphQL subscription operation holds one in-flight unit, for both directions, up to the Route `timeout`. Together they take at most `limits.maxLongLivedPercent` of the Node's units, default 50% (target), so they never starve ordinary requests; one past the share gets 503 `RZ-RT-005` before commit, or a GraphQL `error` on its session ([Bounded resources](03-data-plane.md#bounded-resources)). The default stream share holds about 4,000 subscribed streams per Node (hypothesis).
 
@@ -611,8 +611,8 @@ sequenceDiagram
 | Milestone | Planned (M3: WebSocket and SSE) |
 | Use cases | Chat, collaboration, live feeds; many clients sharing one Upstream connection (multiplexer mode) |
 | Kind mapping | A Route matching the HTTP/1.1 upgrade; `Upstream.spec.protocol: websocket`; mode (direct or multiplexer) and session settings in `Upstream.spec.websocket` |
-| Policy applicability | Header-Phase types run once at the upgrade, so `ratelimit` and `quota` admit sessions; `cache` and anything using `onRequestBody` are rejected; data messages run `onChunk` Plugins |
-| Limits | A message read by an `onChunk` subscriber is a chunk, at most `limits.maxChunkBytes`, close 1009 beyond; session bounded by Route `timeout`; one in-flight unit of the long-lived share per session |
+| Policy applicability | Header-Phase types run once at the upgrade, so `ratelimit` and `quota` admit sessions; `cache` and anything using `onRequestBody` are rejected; data messages run `onChunk` Plugins. The `policies` of an Upstream in multiplexer mode run once for each [shared connection](#shared-connections) |
+| Limits | A message that an `onChunk` subscriber reads, and each one on a shared connection, is a chunk, at most `limits.maxChunkBytes`, close 1009 beyond; session bounded by Route `timeout`; one in-flight unit of the long-lived share per session |
 
 coder/websocket ([source](https://github.com/coder/websocket)) answers the client's opening handshake and puts the messages of both hops together. The handshake with an Upstream is its leg's, and the frames are the Node's: it checks those of a peer before the library reads them, and writes its own. The library would hold a compressor of over 1 MB for every message it sends (hypothesis), time its close frames on the machine's clock, report a violation of the protocol and a lost connection alike, and pass on a text that is not UTF-8 or a compressed message that was cut short.
 
@@ -649,7 +649,7 @@ With `compression`, each side compresses a message without the ones before it. T
 
 ### Session end
 
-The first of these events ends a session. Each peer gets a close frame, the access record a status and, for a failure, an `RZ` code:
+The first of these events ends a session in direct mode; [End of a multiplexed session](#end-of-a-multiplexed-session) has those of the other. Each peer gets a close frame, the access record a status and, for a failure, an `RZ` code:
 
 | What ends the session | To the client | To the Upstream | Recorded |
 |---|---|---|---|
@@ -682,23 +682,43 @@ A Policy subscribed to `onChunk` reads each message whole and decompressed, text
 
 ### Multiplexing
 
-The multiplexer mode, Planned (M3: WebSocket and SSE), keeps one Upstream connection per Route and Endpoint per Node, wrapping client messages in envelopes with a session identifier. `websocket.mode: multiplex` selects it; `direct`, the default, keeps one Upstream connection per client. The envelope below is fixed by this document, not configurable.
+The multiplexer mode, Planned (M3: WebSocket and SSE), keeps one Upstream connection per Route and Endpoint on a Node, which the sessions of all clients there share: each message crosses it in an envelope that names its session. `websocket.mode: multiplex` selects it; `direct`, the default, keeps one Upstream connection per client. The envelope below is fixed by this document, not configurable.
 
-- Dial: the shared connection offers the subprotocol `ruralz.mux.v1`; an Upstream that does not select it fails the dial as a leg failure. Balancing picks the Endpoint per session. The first session on a Route and Endpoint waits for the shared dial before its 101, so it gets direct mode's retries, breakers and 502; later sessions get 101 after their admission Phases. A shared connection closes 60 s (target) after its last session ends.
-- Phases: the shared dial runs `onUpstreamRequest` and `onUpstreamResponseHeaders` once, so Upstream-scoped Policies run only there. Each client runs the upgrade Phases and `onChunk`; its identity reaches the Upstream only in the `open` envelope.
-- Bounds: each client session takes one in-flight unit; queued outbound bytes are reserved while held, in 32 KiB (target) increments up to `limits.maxChunkBytes` per session. The shared reader never pauses, so overflow closes only that client with 1013 and `RZ-RT-013`, and a failed reservation or a write blocked past `writeTimeout` closes it with 1013 and `RZ-RT-035`, each sending a `close` envelope.
-- Client to Upstream: envelopes queue on the shared writer one per session, so a slow Upstream pushes back on every client through TCP. A shared write blocked past `writeTimeout` ends the shared connection as a failure (below).
+#### Shared connections
+
+| Aspect | Rule |
+|---|---|
+| Endpoint | Balancing picks it for each session, by the client's request. For `least-request` the sessions on a shared connection count, not the connection. An Endpoint that left the set gets no new session |
+| Dial | The first session on a Route and Endpoint opens the connection, and those that come meanwhile wait for the same dial, each within its own deadlines. It is one attempt: the breaker, the retry budget and the bulkhead admit it, and it has the timeouts, the TLS settings, the span and the metrics of any other. A failure is that of everybody who waited: each retries, or gets its 502, as after an attempt of its own. A dial whose own session gave up, since its client left or its deadline passed, goes to one of those that wait |
+| Handshake | A request of the Node's own, `GET /`, which offers the subprotocol `ruralz.mux.v1` and, with `compression`, permessage-deflate. It has nothing of a client: no header field, `Origin`, credential or address. An Endpoint that answers with anything but a 101 that selects the subprotocol fails the attempt with error kind `reset`, and no client sees that answer |
+| Phases | The Policies of the Upstream run once, on this handshake, without a Consumer or claims: `onUpstreamRequest` and `onUpstreamResponseHeaders`. They give it the fields and credentials that the Upstream asks for, or a path other than `/` through `transform.request` (OQ-multi-protocol-28). Those of the Gateway and the Route run for each client, at the upgrade and in `onChunk` |
+| Later sessions | A session that finds the connection open sends the Upstream nothing before its 101. No breaker, retry budget or bulkhead applies, and no attempt counts in the metrics |
+| A client's 101 | It holds what the Policies of the Gateway and the Route set, and no field of the Endpoint. The subprotocols a client offers go unanswered unless one of these Policies sets `Sec-WebSocket-Protocol` to one of them (OQ-multi-protocol-27) |
+| Cost | A connection holds one `circuitBreaker.maxConnections` slot and 32 KiB (target) of the stream share while it is open, however many sessions it has, and no in-flight unit |
+| Revisions | Each snapshot has connections of its own, so the sessions of two Revisions never share one |
+
+#### Sessions on a shared connection
+
+A session opens in the steps of [Session lifecycle](#session-lifecycle), where a place on the shared connection stands for the dial. The Upstream learns of the client and its identity only in the `open` envelope.
+
+| Bound | Rule |
+|---|---|
+| Per session | One in-flight unit, and 32 KiB (target) of the stream share from before its 101 to its end, which grows with what the session holds. The default share alone admits about 4,000 sessions per Node (hypothesis); one without room is refused with 503 `RZ-RT-004` ([Streaming](03-data-plane.md#streaming)) |
+| Per message | The Node wraps a message whole, so each is a chunk of at most `limits.maxChunkBytes`, whether an `onChunk` subscriber reads it or not |
+| Client to Upstream | Each session has one envelope at a time wait for the shared writer, in the order they came, and reads the client's next message once that one went out. A slow Upstream so pushes back on every client through TCP, and a client that sends without end takes one turn like any other |
+| Upstream to client | The shared reader never pauses. What a client did not take yet waits in its session's queue, reserved while it does in 32 KiB (target) increments. The queue takes one message of any length, and more while all of them together, with 64 bytes (target) for each, fit in `limits.maxChunkBytes`. A client too far behind loses its session, and no other client waits for it |
+| Writes | One to a client that stays blocked for `writeTimeout` ends its session; one to the Upstream ends the shared connection |
 
 #### Envelope format
 
-Each envelope is one JSON object in one text frame on the shared connection; nothing crosses it unwrapped.
+Each envelope is one JSON object in one text message on the shared connection, which either side may send in fragments; nothing crosses it unwrapped.
 
 | Field | In | Content |
 |---|---|---|
 | `type` | All | `open`, `message` or `close` |
 | `session` | All | A ULID the Node assigns at the upgrade, unique across Nodes and never reused |
-| `route`, `consumer`, `claims`, `path` | `open` | The Route name; the Consumer name, or null; the auth claims `websocket.claims` names, none by default; the request path with its query |
-| `data` | `message` | The client or Upstream message: a text frame as a JSON string, a binary frame base64-encoded |
+| `route`, `consumer`, `claims`, `path` | `open` | The Route name; the Consumer name, or null; an object with the auth claims that `websocket.claims` names and the client has, none by default; the path and query of the request as the request Phases left them |
+| `data` | `message` | The client or Upstream message: one of text as a JSON string, a binary one base64-encoded |
 | `binary` | `message` | `true` when `data` is base64; omitted for text |
 | `code`, `reason` | `close` | A WebSocket close code and a reason, truncated to fit a close frame |
 
@@ -709,16 +729,50 @@ Each envelope is one JSON object in one text frame on the shared connection; not
 {"type": "close", "session": "01K5ZQ8M2V3T9B7C4D6E8F0G1H", "code": 1000, "reason": ""}
 ```
 
-- Order: the Node sends `open` before a session's first `message` and `close` last. Only the Node opens sessions; an Upstream `message` or `close` for an unknown or closed session is dropped.
-- Size: every multiplexed message is a reserved chunk, subscriber or not, since the Node wraps it whole. `limits.maxChunkBytes` applies to the decoded payload in each direction: a client message over it closes that client with 1009 and `RZ-RT-013`, and an Upstream one closes that session the same way. The shared connection's read limit fits a base64 payload at the cap with its fields: four thirds of the cap plus 32 KiB, rounded up to a multiple of 8 KiB, so 1,400 KiB by default (target).
-- Protocol errors: a frame that is binary, over the read limit or not a valid envelope, or an Upstream `open`, closes the shared connection with 1002. Every session on a failed or lost shared connection closes with 1011; none moves to a new connection.
+- Order: the Node sends `open` before a session's first `message` and `close` last. Only the Node opens sessions. An envelope and a `close` may cross on the way, so either side drops a `message` or `close` for a session that is unknown to it or over.
+- Members: the Node takes them in any order, each once, and no others: one that is misspelled would else go unnoticed. An Upstream may send `binary` as `false` and leave out `reason`. Base64 has the standard alphabet, padding and no line breaks ([source](https://www.rfc-editor.org/rfc/rfc4648#section-4)). An escape of half a surrogate pair, which an Upstream writes that cuts a text by its UTF-16 units, stands for U+FFFD, as such a half does in a browser's `send` ([source](https://websockets.spec.whatwg.org/#dom-websocket-send)).
+- Size: `limits.maxChunkBytes` applies to the decoded payload in each direction. An envelope is at most six times the cap plus 32 KiB long, rounded up to a multiple of 8 KiB, so 6,176 KiB by default (target) and never over 2 GiB: a JSON string takes up to six bytes for one of its text, as in `\u0001`, and a serializer that writes ASCII alone escapes every other character. Base64 takes a third more than its payload, so it fits unless a serializer escapes most of it. This is the read limit of the shared connection and the longest envelope the Node sends, so an Upstream sets its own read limit no lower: a lower one lets the message of one client end the connection under every session. What the Node holds of an envelope is reserved while it does, in 32 KiB (target) increments, so a short one costs what it needs.
+- Long envelopes: one over the read limit ends the session it names, and no other, as a payload over the cap does; for a session that is unknown or over it is dropped. The Node reads it to its end, however many frames it has, keeps nothing more of it, and finds `session` wherever it stands, behind `data` too.
+- Protocol errors: a message that is binary or not a valid envelope, or an Upstream `open`, ends the shared connection with 1002, whose reason says which rule was broken and nothing of what came. An envelope over the read limit is one only when it cannot be the `message` of a session, as far as that can be told without its strings: no JSON object, no `session` or two, or another `type`.
 
-| Close starts at | To the client | To the Upstream |
-|---|---|---|
-| Client close frame | The close is echoed | `close` with the client's code and reason; 1005 when the frame had no code, 1006 when the client connection dropped without one |
-| Upstream `close` envelope | A close frame with its code and reason; 1005 as a frame without a code; 1006, 1015 and codes invalid in a close frame as 1011 | Nothing further for that session |
-| Node limit, write deadline, `onChunk` failure, retired snapshot or Drain | 1009, 1013, 1011 or 1001, as in direct mode | `close` with the same code and the `RZ` code as `reason` |
-| Shared connection failure | 1011 | The shared connection closes, 1002 on a protocol error |
+#### End of a multiplexed session
+
+The first of these events ends a session. The client gets a close frame as in [direct mode](#session-end), the Upstream a `close` envelope with a code and, where the Node ends the session with an `RZ` code, that code as the `reason`:
+
+| What ends the session | To the client | `close` envelope | Recorded |
+|---|---|---|---|
+| A close frame of the client | Its code, echoed | Its code and reason, 1005 for a frame without a code | Its code, 1005 for a frame without one |
+| A client that breaks the protocol | 1002, or 1007 for data that is not what it says | The same code | The same code |
+| A client that vanishes | Nothing | 1006 | 1006 |
+| A `close` envelope of the Upstream | Its code and reason; a frame without a code for 1005, and 1011 for a code no frame may carry, such as 1006 and 1015 | None | What the client got |
+| A message over `limits.maxChunkBytes`, or an envelope over the read limit | 1009 | 1009, `RZ-RT-013` | 1009, `RZ-RT-013` |
+| More messages than the client's queue takes | 1013 | 1013, `RZ-RT-013` | 1013, `RZ-RT-013` |
+| An Upstream message that the buffer budget has no room for | 1013 | 1013, `RZ-RT-035` | 1013, `RZ-RT-035` |
+| A client that takes nothing for `writeTimeout` | 1013 | 1013, `RZ-RT-035` | 1013, `RZ-RT-035` |
+| A Policy that fails under `failureMode: closed` | 1011 | 1011 with its code | 1011 with its code |
+| A Policy that ends the session | 1000, or 1011 when it gives a code | The same, with that code | The same, with that code |
+| A retired snapshot or a Drain | 1001 | 1001, `RZ-RT-014` or `RZ-RT-016` | 1001 |
+| The Route `timeout` | 1001 | 1001 | 1001 |
+| The end of the grace period or the Drain deadline | Nothing | 1006, `RZ-RT-014` or `RZ-RT-016` | 1006, `RZ-RT-014` or `RZ-RT-016` |
+| An internal fault | 1011 | 1011, `RZ-RT-025` | No record; `RZ-RT-025` in the process log and the metrics |
+| The end of the shared connection | 1011 | None | 1011, `RZ-UP-009`, or `RZ-RT-025` after an internal fault of the connection |
+
+- A `close` envelope of the Upstream, its message over the cap and the end of the shared connection come behind the messages that wait for the client, which it still gets. A retired snapshot and a Drain let those pass for up to 5 s (target), as the messages in hand of a direct session. Every other end drops them.
+- The `close` envelope waits for its turn as a message does and is the last of its session. A session that is over before its `open` went out leaves no trace at the Upstream.
+
+#### End of a shared connection
+
+| What ends the connection | To the Upstream |
+|---|---|
+| 60 s (target) without a session | 1000 |
+| The end of its snapshot, whose sessions are over by then | 1001, behind the envelopes that wait |
+| A close frame of the Upstream | Its code, echoed |
+| An Upstream that vanishes | Nothing |
+| An Upstream that takes nothing for `writeTimeout` | 1001 |
+| An Upstream that breaks the protocol of WebSocket or of the envelopes | 1002, or 1007 for data that is not what it says |
+| An internal fault | 1011 |
+
+The connections of a snapshot that is over have 1 s (target) to end and are cut then, so an Upstream that takes nothing leaves a Drain the time for its last steps. The first two events find no session on the connection. Each other one ends every session there: none of them moves to another connection, and the next session opens a new one.
 
 The `chat` example runs in direct mode, the default.
 
@@ -980,7 +1034,7 @@ Ruralz Gateway mediates rather than proxying broker protocols, keeping every mes
 
 ## Filter Chain applicability per protocol
 
-"If subscribed" means an attached Policy or Plugin uses the Phase; `onChunk` runs in each direction. gRPC follows [Method types](#method-types-retries-and-balancing) and WebSocket is direct mode ([Multiplexing](#multiplexing)); streaming AI Routes follow SSE but always run `onRequestBody`. A query or mutation on a WebSocket session follows the GraphQL subscription column.
+"If subscribed" means an attached Policy or Plugin uses the Phase; `onChunk` runs in each direction. gRPC follows [Method types](#method-types-retries-and-balancing); on an Upstream in multiplexer mode a WebSocket dial attempt is that of the [shared connection](#shared-connections), so a session on an open one runs neither of its Phases; streaming AI Routes follow SSE but always run `onRequestBody`. A query or mutation on a WebSocket session follows the GraphQL subscription column.
 
 | Phase | HTTP | gRPC unary | gRPC stream | GraphQL query | GraphQL subscription | WebSocket | SSE | Topic publish | Topic ingress | MQTT embedded broker |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -1006,6 +1060,7 @@ An RZ-CFG-064 sits at the `PolicyRef` that attaches the Policy, with three excep
 | No `cache` or `onRequestBody` Policy or Plugin | Routes to `websocket` Upstreams | Messages are chunks; nothing is cacheable | RZ-CFG-064 |
 | No response-body gate | Routes to `websocket` Upstreams | A gate would buffer an unbounded stream | RZ-CFG-064 |
 | No `onUpstreamResponseBody` Policy or Plugin, and no `transform.request` that needs the body | `policies` of `websocket` Upstreams | As on the Route. A signed `auth.upstream-sigv4` signs the upgrade, whose body is empty | RZ-CFG-064 |
+| No `onChunk` Policy or Plugin | `policies` of `websocket` Upstreams with `mode: multiplex` | They run once for a [shared connection](#shared-connections), and a message belongs to one client. On the Route or the Gateway the Policy sees every message | RZ-CFG-064 |
 | Body-Phase Policies and Plugins and `cache`, and on the Upstream a `transform.request` that needs the body and a signed `auth.upstream-sigv4`, need descriptors proving every matched method unary | `match.grpc` Routes to `grpc` Upstreams | Otherwise every enveloped call is a stream | RZ-CFG-064 |
 | No response-body gate | Routes to `kafka`, `nats` and `mqtt` Upstreams | A broker answers with an acknowledgment, which has no body | RZ-CFG-064 |
 | No effective `auth`-slot, `quota`, `cors` or `cache` Policy, an `overridable: false` one included | Topic-ingress `match.topic` Routes | No per-message credential or Consumer (OQ-multi-protocol-18) | RZ-CFG-064 |
@@ -1051,3 +1106,5 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-24 | Should a method without a `google.api.http` annotation have an HTTP form? | (a) No, since a Connect call in JSON on a `match.grpc` Route is a plain POST on `/<service>/<method>` (current); (b) That POST on a Route with HTTP criteria as well, chosen by a field of the Upstream | multi-protocol | No |
 | OQ-multi-protocol-25 | How does a Route choose between two services of one set with equal HTTP rules? | (a) By a narrower match, else RZ-CFG-061 (current); (b) By a list of services beside `grpc.descriptors` | multi-protocol | No |
 | OQ-multi-protocol-26 | Should a call that streams its replies have an HTTP form? | (a) No (current); (b) One JSON object per line; (c) Server-Sent Events | multi-protocol | No |
+| OQ-multi-protocol-27 | How does the client of a multiplexed session get an answer to the subprotocols it offers? A browser fails a session whose offer goes unanswered ([source](https://websockets.spec.whatwg.org/#websocket-opening-handshake)) | (a) From a Policy that sets one of them on the 101 (current); (b) A list in `websocket` names those the Node selects from; (c) The `open` envelope carries the offer and the Upstream selects one, so each 101 waits for its answer | multi-protocol | No |
+| OQ-multi-protocol-28 | Which path has the handshake of a shared connection? | (a) `/`, unless a `transform.request` of the Upstream sets another (current); (b) That of a field in `websocket`, `/` by default | multi-protocol | No |

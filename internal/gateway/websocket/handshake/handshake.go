@@ -39,6 +39,10 @@ const (
 	Upgrade = "Upgrade"
 	// Version is the one version of the protocol there is.
 	Version = "13"
+	// Multiplexed is the subprotocol of a connection to an Endpoint that the
+	// sessions of many clients share
+	// (docs/architecture/07-multi-protocol.md "Multiplexing").
+	Multiplexed = "ruralz.mux.v1"
 )
 
 const (
@@ -53,6 +57,7 @@ var (
 	errNotSwitched = errors.New("handshake: the 101 does not switch to websocket")
 	errAccept      = errors.New("handshake: the 101 does not answer the key of the request")
 	errProtocol    = errors.New("handshake: the 101 selects a subprotocol nobody offered")
+	errUnspoken    = errors.New("handshake: the 101 does not select the subprotocol of the connection")
 )
 
 // NewKey returns the Sec-WebSocket-Key of one handshake: random, and used
@@ -108,12 +113,15 @@ type Request struct {
 	Key string
 	// Deflate offers permessage-deflate.
 	Deflate bool
+	// Protocol is the one subprotocol the connection can have, which the
+	// Endpoint has to select; "" leaves that to the client and the Endpoint.
+	Protocol string
 }
 
 // Write puts the fields of r in h, the header section of the attempt's
 // request, in the place of any that are there, and takes out every other
 // extension: a hop agrees on its extensions for itself. The subprotocols
-// stay as h offers them.
+// stay as h offers them, unless r has one.
 func (r Request) Write(h http.Header) {
 	h[FieldConnection] = []string{Upgrade}
 	h[FieldUpgrade] = []string{Token}
@@ -122,6 +130,9 @@ func (r Request) Write(h http.Header) {
 	delete(h, FieldExtensions)
 	if r.Deflate {
 		h[FieldExtensions] = []string{Offer}
+	}
+	if r.Protocol != "" {
+		h[FieldProtocol] = []string{r.Protocol}
 	}
 }
 
@@ -141,6 +152,9 @@ func (r Request) Check(sent, answer http.Header) (window int, err error) {
 		if p := strings.TrimSpace(v[0]); len(v) != 1 || p != "" && !Has(sent, FieldProtocol, p) {
 			return 0, errProtocol
 		}
+	}
+	if r.Protocol != "" && !Has(answer, FieldProtocol, r.Protocol) {
+		return 0, errUnspoken
 	}
 	if window, err = agreed(answer, r.Deflate); err != nil {
 		return 0, fmt.Errorf("handshake: the 101's extensions: %w", err)

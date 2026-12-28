@@ -175,12 +175,18 @@ func (w *writer) closing() bool {
 
 // answer has a pong with the payload p go out, unless the hop closes.
 func (w *writer) answer(p []byte) {
+	w.note(p)
+	w.flush()
+}
+
+// note has a pong with the payload p wait for the next frame or flush, unless
+// the hop closes.
+func (w *writer) note(p []byte) {
 	w.asked.Lock()
+	defer w.asked.Unlock()
 	if w.bye == nil {
 		w.pongLen, w.ponging = copy(w.pong[:], p), true
 	}
-	w.asked.Unlock()
-	w.flush()
 }
 
 // close has the close frame that says c go out, the first one asked for, and

@@ -14,18 +14,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
 )
 
-// placeholder is the URL the library dials. A leg finds its own way.
+// placeholder is the URL the library dials. The connection is there already.
 const placeholder = "ws://upstream.invalid/"
 
-// Errors of a dial.
-var (
-	// errNotSwitched ends the library's dial for a leg that opened no
-	// connection, whose result is the caller's.
-	errNotSwitched = errors.New("websocket: the leg switched to no session")
-	// errUpgrade is a library that took no connection from a leg that opened
-	// one.
-	errUpgrade = errors.New("websocket: the library refused the connection of a leg")
-)
+// errUpgrade is a library that took no connection from a leg that opened one.
+var errUpgrade = errors.New("websocket: the library refused the connection of a leg")
 
 // Dial opens the hop to the Upstream: a leg f runs over o, with the breaker,
 // bulkhead, retries, TLS and credentials of every leg, whose request is an
@@ -37,49 +30,46 @@ var (
 // connection is res.Body, and without one c is nil, and res any other
 // response to answer the client with. err is that of a leg without a response.
 func (e *Engine) Dial(ctx context.Context, f snapshot.Forwarder, o *snapshot.Outbound, settings func(upstream string) Settings) (c *Conn, res *snapshot.UpstreamResponse, err error) {
-	l := &leg{e: e, forward: f, out: o, settings: settings}
+	if res, err = f.Forward(ctx, o); err != nil {
+		return nil, res, err
+	}
+	sw, ok := res.Body.(snapshot.Switched)
+	if !ok || res.Generated != nil {
+		return nil, res, nil
+	}
+	if c, err = e.adopt(ctx, sw, settings(res.Upstream)); err != nil {
+		return nil, nil, err
+	}
+	return c, res, nil
+}
+
+// adopt returns the hop on sw, the connection that a leg opened to an Upstream.
+// Without one it closes sw.
+func (e *Engine) adopt(ctx context.Context, sw snapshot.Switched, s Settings) (*Conn, error) {
+	c := e.overUpstream(sw, s)
 	lib, resp, err := coder.Dial(ctx, placeholder, &coder.DialOptions{
-		HTTPClient: &http.Client{Transport: l}, CompressionMode: coder.CompressionDisabled,
+		HTTPClient: &http.Client{Transport: opened{c}}, CompressionMode: coder.CompressionDisabled,
 	})
 	if resp != nil && resp.Body != nil {
 		defer func() { _ = resp.Body.Close() }()
 	}
-	switch {
-	case l.conn == nil:
-		return nil, l.res, l.err
-	case err != nil:
-		_ = l.res.Body.Close()
-		return nil, nil, errors.Join(errUpgrade, err)
+	if err != nil {
+		_ = sw.Close()
+		return nil, errors.Join(errUpgrade, err)
 	}
 	lib.SetReadLimit(-1)
-	l.conn.lib = lib
-	return l.conn, l.res, nil
+	c.lib = lib
+	return c, nil
 }
 
-// leg is the way the library opens a connection: a leg of the Route, which
-// makes the handshake with the Endpoint itself, one for each attempt
-// (package upstream). What the library asked for is answered in its place.
-type leg struct {
-	e        *Engine
-	forward  snapshot.Forwarder
-	out      *snapshot.Outbound
-	settings func(upstream string) Settings
-
-	conn *Conn
-	res  *snapshot.UpstreamResponse
-	err  error
-}
+// opened is the way the library opens the connection of conn, which a leg of the
+// Route did before: the leg makes the handshake with the Endpoint itself, one for
+// each attempt (package upstream), so what the library asks for is answered in its
+// place.
+type opened struct{ conn *Conn }
 
 // RoundTrip implements http.RoundTripper.
-func (l *leg) RoundTrip(r *http.Request) (*http.Response, error) {
-	if l.res, l.err = l.forward.Forward(r.Context(), l.out); l.err != nil {
-		return nil, errNotSwitched
-	}
-	sw, ok := l.res.Body.(snapshot.Switched)
-	if !ok || l.res.Generated != nil {
-		return nil, errNotSwitched
-	}
-	l.conn = l.e.overUpstream(sw, l.settings(l.res.Upstream))
+func (o opened) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{
 		StatusCode: http.StatusSwitchingProtocols,
 		Header: http.Header{
@@ -87,7 +77,7 @@ func (l *leg) RoundTrip(r *http.Request) (*http.Response, error) {
 			handshake.FieldUpgrade:    {handshake.Token},
 			handshake.FieldAccept:     {handshake.Accept(r.Header.Get(handshake.FieldKey))},
 		},
-		Body:    &feed{wire: &l.conn.in},
+		Body:    &feed{wire: &o.conn.in},
 		Request: r,
 	}, nil
 }

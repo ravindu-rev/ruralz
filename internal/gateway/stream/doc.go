@@ -40,6 +40,14 @@
 // that ends with the Route's deadline, and cancel it to end a wait or, with
 // the read, a stream that has to go away.
 //
+// A protocol whose source must not wait for a slow reader, because others read
+// from it too, holds messages in a queue of its own. Stream.Reserve charges each
+// of them beside the chunks, without a wait, and Stream.Release gives its bytes
+// back once it was forwarded; what the queue may hold, and what becomes of a
+// stream whose message finds no bytes, is the protocol's. Stream.Lend and Return
+// keep the bytes of a message reserved that somebody still reads once its stream
+// is closed.
+//
 // # Subscribers
 //
 // Run passes a chunk through the onChunk Policies of its direction on the

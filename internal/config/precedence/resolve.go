@@ -608,7 +608,7 @@ func (s *state) attachUpstreams(ctx context.Context) error {
 		legs[i].up = up
 		fill(w, &legs[i].phases, entries)
 		if up.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket {
-			s.checkSessions(w, s.upstreamRes[i], l.items)
+			s.checkSessions(w, s.upstreamRes[i], l.items, shares(up))
 		}
 	})
 	if err != nil {

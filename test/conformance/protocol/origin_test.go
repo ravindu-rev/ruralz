@@ -522,35 +522,46 @@ func (o *origin) send(ctx context.Context, id string, p piece) error {
 	}
 }
 
-// expectation is what the origin answers the upgrades of a case with: a 101
-// that has the fields of header, whose connection the server of the session
-// takes to servers.
+// expectation is what the origin answers the upgrades of a case with: each of the
+// first ones with the status that refusals has for it, and the others with a 101
+// that has the fields of header, whose connection the server of the session takes
+// to servers.
 type expectation struct {
-	t       testing.TB
-	header  http.Header
-	servers chan *wspeer.Peer
+	t        testing.TB
+	header   http.Header
+	refusals []int
+	servers  chan *wspeer.Peer
 }
 
-// expectSessions has the origin begin a session for each upgrade of case id,
-// the fields of header in its 101, and returns the channel the servers of the
-// sessions come on, which ends with the test t.
-func (o *origin) expectSessions(t testing.TB, id string, header http.Header) <-chan *wspeer.Peer {
+// expectSessions has the origin refuse as many upgrades of case id as refusals has
+// statuses and begin a session for each that follows, the fields of header in its
+// 101. It returns the channel the servers of the sessions come on, which ends with
+// the test t.
+func (o *origin) expectSessions(t testing.TB, id string, header http.Header, refusals ...int) <-chan *wspeer.Peer {
 	t.Helper()
-	e := &expectation{t: t, header: header, servers: make(chan *wspeer.Peer, 1)}
+	e := &expectation{t: t, header: header, refusals: refusals, servers: make(chan *wspeer.Peer, 1)}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.expects[id] = e
 	return e.servers
 }
 
-// session begins the session that a test expects for case id, and reports
+// session answers the upgrade that a test expects for case id, and reports
 // whether one does.
 func (o *origin) session(w http.ResponseWriter, r *http.Request, id string) bool {
+	refusal := 0
 	o.mu.Lock()
 	e := o.expects[id]
+	if e != nil && len(e.refusals) > 0 {
+		refusal, e.refusals = e.refusals[0], e.refusals[1:]
+	}
 	o.mu.Unlock()
-	if e == nil {
+	switch {
+	case e == nil:
 		return false
+	case refusal != 0:
+		w.WriteHeader(refusal)
+		return true
 	}
 	h := http.Header{originHeader: {w.Header().Get(originHeader)}}
 	for name, v := range e.header {
@@ -751,7 +762,9 @@ func (o *origin) handler(u upstream) http.Handler {
 			o.events(w, r, id)
 			return
 		}
-		if (behavior == bSession || behavior == bFlakySession && attempt > 1) && o.session(w, r, id) {
+		// The handshake of a connection that sessions share has the path of none.
+		shared := r.Header.Get("Sec-WebSocket-Protocol") == wspeer.Multiplexed
+		if (behavior == bSession || behavior == bFlakySession && attempt > 1 || shared) && o.session(w, r, id) {
 			return
 		}
 		o.respond(w, r, u, behavior, attempt)

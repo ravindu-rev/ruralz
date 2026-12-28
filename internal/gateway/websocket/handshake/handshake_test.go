@@ -154,6 +154,40 @@ func TestRequestCheck(t *testing.T) {
 	}
 }
 
+// TestRequestOfASharedConnection checks the handshake of a connection that has one
+// subprotocol: it offers that alone, whatever is there, and an Endpoint that does not
+// select it has not opened the connection.
+func TestRequestOfASharedConnection(t *testing.T) {
+	r := Request{Key: "dGhlIHNhbXBsZSBub25jZQ==", Protocol: Multiplexed}
+	sent := http.Header{FieldProtocol: {"chat.v1", "chat.v2"}}
+	r.Write(sent)
+	if want := []string{"ruralz.mux.v1"}; !slices.Equal(sent[FieldProtocol], want) {
+		t.Fatalf("Write() offers %q, want %q", sent[FieldProtocol], want)
+	}
+	for _, tt := range []struct {
+		name   string
+		answer []string
+		err    error
+	}{
+		{name: "selected", answer: []string{"ruralz.mux.v1"}},
+		{name: "not selected", err: errUnspoken},
+		{name: "an empty selection", answer: []string{""}, err: errUnspoken},
+		{name: "another one", answer: []string{"chat.v1"}, err: errProtocol},
+		{name: "beside another one", answer: []string{"ruralz.mux.v1, chat.v1"}, err: errProtocol},
+		{name: "twice", answer: []string{"ruralz.mux.v1", "ruralz.mux.v1"}, err: errProtocol},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			answer := http.Header{FieldConnection: {"Upgrade"}, FieldUpgrade: {"websocket"}, FieldAccept: {Accept(r.Key)}}
+			if tt.answer != nil {
+				answer[FieldProtocol] = tt.answer
+			}
+			if _, err := r.Check(sent, answer); !errors.Is(err, tt.err) {
+				t.Errorf("Check() = %v, want %v", err, tt.err)
+			}
+		})
+	}
+}
+
 // TestAnswer checks what the Node answers the offers of a client with.
 func TestAnswer(t *testing.T) {
 	const plain = "permessage-deflate; server_no_context_takeover; client_no_context_takeover"

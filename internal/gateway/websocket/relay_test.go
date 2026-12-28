@@ -327,15 +327,15 @@ func TestRelayHoldsNothingBack(t *testing.T) {
 		src, dst := newScript(c.parts(rnd)...), newScript()
 		e, plain, zipped := NewEngine(clocktest.New(epoch())), pipeSettings(), pipeSettings()
 		zipped.Compression = zips
-		var r *relay
+		var from, to *Conn
 		if client {
-			r = &relay{from: clientHopOver(t, e, zipped, src), to: upstreamHopOver(t, e, plain, 0, dst)}
+			from, to = clientHopOver(t, e, zipped, src), upstreamHopOver(t, e, plain, 0, dst)
 		} else {
 			window := 0
 			if zips {
 				window = 15
 			}
-			r = &relay{from: upstreamHopOver(t, e, plain, window, src), to: clientHopOver(t, e, plain, dst)}
+			from, to = upstreamHopOver(t, e, plain, window, src), clientHopOver(t, e, plain, dst)
 		}
 		var got []byte
 		src.waits = func() {
@@ -353,12 +353,13 @@ func TestRelayHoldsNothingBack(t *testing.T) {
 				t.Errorf("seed %d, client %t, compressed %t: the Node waits with %d bytes passed on, want the %d that came", seed, client, zips, len(got), due)
 			}
 		}
+		r := &relay{from: from, to: to}
 		r.run(t.Context())
 		if !bytes.Equal(got, c.want) || r.count != c.messages {
 			t.Errorf("seed %d, client %t, compressed %t: %d messages of %d bytes arrive, want %d of %d", seed, client, zips, r.count, len(got), c.messages, len(c.want))
 		}
-		r.from.Dismiss()
-		r.to.Dismiss()
+		from.Dismiss()
+		to.Dismiss()
 	}
 }
 

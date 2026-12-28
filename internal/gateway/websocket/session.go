@@ -50,6 +50,9 @@ type End struct {
 	// what ended it: a failed write tells nothing of the close frame that
 	// came first.
 	early bool
+	// cause is the RZ code of the signal that asked the session to go away, ""
+	// without one. That is no failure, so it is not recorded.
+	cause string
 }
 
 // Both returns the End of a session whose peers both get code, recorded with
@@ -145,6 +148,12 @@ type Session struct {
 	client, upstream *Conn
 	owner            Owner
 	gate             *gate
+	// slow is the RZ code recorded for a client that takes nothing in time, ""
+	// where its own pace is no failure.
+	slow string
+	// decided, unless it is nil, gets the end of the session before the hops say
+	// goodbye.
+	decided func(End)
 
 	// ended takes what End was called with first, and stalls the hops whose
 	// peer took nothing in time, each once.
@@ -213,6 +222,7 @@ func (s *Session) Run(ctx context.Context, tasks ...Task) End {
 	}
 	end, left := s.wait(ctx, done, len(tasks))
 	stop(errClosing)
+	s.blame(s.tell(end))
 	s.close(ctx, end)
 	for ; left > 0; left-- {
 		s.blame((<-done).fault)
@@ -232,6 +242,15 @@ func (s *Session) blame(f *snapshot.Fault) {
 	if s.fault == nil {
 		s.fault = f
 	}
+}
+
+// tell has decided get the end and recovers it.
+func (s *Session) tell(end End) (fault *snapshot.Fault) {
+	defer func() { fault = recovered(recover()) }()
+	if s.decided != nil {
+		s.decided(end)
+	}
+	return nil
 }
 
 // recovered returns v, what recover returned to the function that calls it,
@@ -308,10 +327,12 @@ func (s *Session) wait(ctx context.Context, done <-chan outcome, left int) (End,
 		case e := <-s.ended:
 			return e, left
 		case c := <-s.stalls:
-			return stalled(c), left
-		case <-away:
+			return s.stalled(c), left
+		case why := <-away:
 			away = nil
-			settle(Both(CodeGoingAway, ""))
+			gone := Both(CodeGoingAway, "")
+			gone.cause = why
+			settle(gone)
 			empty = s.gate.close()
 		case <-empty:
 			return last, left
@@ -325,9 +346,9 @@ func (s *Session) wait(ctx context.Context, done <-chan outcome, left int) (End,
 
 // stalled returns the end of a session of which the peer of c took nothing in
 // time. The client may come back later either way. Its own pace is no failure,
-// that of the Upstream is.
-func stalled(c *Conn) End {
-	e := End{Client: Close{Code: CodeTryAgain}, Upstream: Close{Code: CodeGoingAway}, Status: CodeTryAgain}
+// but on a connection that others share, and that of the Upstream is one.
+func (s *Session) stalled(c *Conn) End {
+	e := End{Client: Close{Code: CodeTryAgain}, Upstream: Close{Code: CodeGoingAway}, Status: CodeTryAgain, Code: s.slow}
 	if c.upstream {
 		e.Code = codeUpstream
 	}

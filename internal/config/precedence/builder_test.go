@@ -69,6 +69,12 @@ func (b *builder) speaking(p v1alpha1.UpstreamProtocol, name string, policies ..
 	return u
 }
 
+// sharing has the clients of the websocket Upstream u share connections.
+func sharing(u *v1alpha1.Upstream) {
+	mode := v1alpha1.WebSocketModeMultiplex
+	u.Spec.WebSocket = &v1alpha1.UpstreamWebSocket{Mode: &mode}
+}
+
 // policy adds a Policy of typ with a typed config (nil for the type's
 // zero config); mods edit the spec before the registry defaults are
 // materialized.

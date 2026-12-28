@@ -582,6 +582,10 @@ type Outbound struct {
 	// pointer, so it holds for the whole request
 	// (filter.Final.UpstreamReached).
 	Reached *atomic.Bool
+	// Shares has the connections that a leg to an Upstream takes its place on
+	// whose sessions share them (websocket.mode multiplex). The Server of a
+	// Route with such an Upstream sets it; every other leg leaves it alone.
+	Shares Sharer
 }
 
 // EarlyHints relays an Upstream's 103 Early Hints responses to the client

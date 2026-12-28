@@ -29,7 +29,7 @@ Collect one row per Route class: Routes sharing protocol, Filter Chain (`ruralz 
 | Plugin Phase calls per request | p_r | `Plugin.spec.phases` of attached `plugin` Policies |
 | Mean duration with Upstream; session lifetime | W_r; L | `ruralz_http_request_duration_seconds` (unary); access-log `duration` |
 | Client connections, a QUIC connection, Planned (M3: HTTP/3), counted as the 16 connection slots it takes; new TLS and QUIC connections per second | C; λ_hs | `ruralz_listener_open_connections`, its `protocol="http3"` series times 16; `ruralz_listener_connections_total` |
-| Stream opens per second; streams; subscribed streams | λ_open; S; S_sub | `ruralz_http_requests_total` of streaming Routes; S = λ_open × L; S_sub on chains with `onChunk` |
+| Stream opens per second; streams; subscribed streams | λ_open; S; S_sub | `ruralz_http_requests_total` of streaming Routes; S = λ_open × L; S_sub on chains with `onChunk`, and multiplexed WebSocket sessions |
 | Chunks or messages per stream per second | r_chunk | `ruralz_ai_time_per_output_chunk_seconds` or message rate |
 | State Store calls: blocking, post-commit, per open | s_r; w_r; s_open | [State Store sizing](#state-store-sizing); `ruralz_state_calls_total` by `op` checks them |
 | Calls of the hottest key; hash slot | λ_key; λ_slot | min(offered, 2 × `requests`) per second of the busiest `config.key` ([hot keys](../architecture/11-scalability-and-distributed-state.md#distributed-rate-limits)) |
@@ -115,7 +115,7 @@ Each coefficient is this document's own (target) or (hypothesis), or a value its
 | K-7 | m_unit, one in-flight unit: a request, a step, or a stream or session with both its directions | 64 KiB plus headers (hypothesis) | [Data plane](../architecture/03-data-plane.md#streaming) |
 | K-8 | Flood: m_c per connection; m_u per unit at a 256 KiB header block | 592 KiB; 320 KiB (hypothesis) | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
 | K-9 | C_max; I_max; n_str per HTTP/2 connection; M_rej, 2,000 pre-routing writes of 256 KiB | 20,000; 20,000; 250; 500 MiB (target) | Data plane |
-| K-10 | m_share, 32 KiB per subscribed stream from a 128 MiB share | About 4,000 streams (hypothesis) | Data plane |
+| K-10 | m_share, 32 KiB per subscribed stream, and per WebSocket session or connection in [multiplexer mode](../architecture/07-multi-protocol.md#multiplexing), from a 128 MiB share | About 4,000 streams (hypothesis) | Data plane |
 | K-11 | u_s, units per stream or WebSocket session, plus one per running GraphQL operation of a session; a_ll, the share of I_max that long-lived operations may hold | 1; 0.5, the default of `limits.maxLongLivedPercent` (target) | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
 | K-12 | q_shard, GCRA calls per shard at 70% script CPU | About 100,000 per second (hypothesis) | [Cell sizing](../architecture/11-scalability-and-distributed-state.md#cell-sizing) |
 | K-13 | State Store connections per shard per Node | 2 plus 8 (target) | Scalability |
@@ -150,7 +150,8 @@ Ceilings: C_max, I_max (K-9), long-lived share a_ll (K-11), maxBufferedBytes, st
 
 Upstreams: per Upstream u and survivor Node
   λ_u,node = (1 + h) × λ_u / N_s        attempts per second
-  A_u      = (1 + h) × λ_u × W_u / N_s  attempts in flight; a stream or WebSocket leg holds one for life
+  A_u      = (1 + h) × λ_u × W_u / N_s  attempts in flight; a stream or WebSocket leg holds one for life,
+           and a WebSocket connection that clients share one for all their sessions
   maxConnections_u ≥ max(λ_u,node, A_u) (target), with at least three Endpoints,
            since one Endpoint holds at most 50% of maxConnections                       (target)
 

@@ -408,9 +408,11 @@ func TestStreamExclusion(t *testing.T) {
 // streams. Those of a websocket Upstream that read a body whole, or run in
 // onUpstreamResponseBody as each transform.response there does, are
 // findings of its own list, once, whatever Routes reach it, and one that
-// signs its payload is none, since the body of an upgrade is empty. Those
-// of a grpc Upstream are findings of each match.grpc Route whose calls are
-// streams, at its entry for the Upstream, the signing one included.
+// signs its payload is none, since the body of an upgrade is empty. Where
+// the clients share connections, so is one that runs in onChunk, which it
+// may do on the Route and the Gateway. Those of a grpc Upstream are
+// findings of each match.grpc Route whose calls are streams, at its entry
+// for the Upstream, the signing one included.
 func TestUpstreamPolicies(t *testing.T) {
 	const session = `which a session with websocket Upstream "up" never has: its messages are chunks`
 	const plain = `which a gRPC stream never has: Upstream "up" has no grpc.descriptors that prove every matched method unary`
@@ -420,14 +422,19 @@ func TestUpstreamPolicies(t *testing.T) {
 		"t-resp-body": "(transform.response) needs onUpstreamResponseBody", "t-rhead": "(transform.response) needs onUpstreamResponseBody",
 		"x-pl-up": "(plugin) needs onUpstreamResponseBody",
 	}
-	var sessions, streams []string
+	var sessions, shared, streams []string
 	for _, name := range all {
 		need, ok := needs[name]
+		if name == "x-pl-chunk" {
+			shared = append(shared, `RZ-CFG-064 Upstream/up spec.policies[name=x-pl-chunk]: Policy "x-pl-chunk" (plugin) needs onChunk, which runs for each client, `+
+				`while the Policies of websocket Upstream "up" run once for the connection that its clients share (attach it to the Route or the Gateway, or set spec.websocket.mode: direct)`)
+		}
 		if !ok {
 			continue
 		}
 		if name != "sigv4" {
-			sessions = append(sessions, fmt.Sprintf("RZ-CFG-064 Upstream/up spec.policies[name=%s]: Policy %q %s, %s", name, name, need, session))
+			session := fmt.Sprintf("RZ-CFG-064 Upstream/up spec.policies[name=%s]: Policy %q %s, %s", name, name, need, session)
+			sessions, shared = append(sessions, session), append(shared, session)
 		}
 		streams = append(streams, fmt.Sprintf(`RZ-CFG-064 Route/r spec.upstreams[name=up]: Upstream Policy %q %s, %s (set spec.grpc.descriptors on Upstream "up")`, name, need, plain))
 	}
@@ -443,6 +450,16 @@ func TestUpstreamPolicies(t *testing.T) {
 			b.route("s", nil, nil, []string{"up"})
 		}, sessions},
 		{"websocket, unsigned payload", func(b *builder) { b.speaking(v1alpha1.UpstreamProtocolWebSocket, "up", "sigv4-unsigned") }, nil},
+		{"websocket with shared connections", func(b *builder) {
+			sharing(b.speaking(v1alpha1.UpstreamProtocolWebSocket, "up", all...))
+			b.route("r", nil, nil, []string{"up"})
+		}, shared},
+		{"websocket with shared connections, onChunk elsewhere", func(b *builder) {
+			sharing(b.speaking(v1alpha1.UpstreamProtocolWebSocket, "up", "headers"))
+			b.gateway("x-pl-chunk")
+			b.route("r", nil, nil, []string{"up"})
+			b.route("s", []string{"x-pl-chunk"}, []string{"x-pl-chunk"}, []string{"up"})
+		}, nil},
 		{"grpc on match.grpc", func(b *builder) {
 			b.speaking(v1alpha1.UpstreamProtocolGRPC, "up", all...)
 			grpcCalls(b.route("r", nil, nil, []string{"up"}))

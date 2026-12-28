@@ -36,6 +36,10 @@ type Settings struct {
 	WriteTimeout time.Duration
 	// Compression agrees with a client that offers it on permessage-deflate.
 	Compression bool
+	// Multiplex has the sessions share a connection to each Endpoint, and Claims
+	// are the claims of a client that the Upstream then learns.
+	Multiplex bool
+	Claims    []string
 }
 
 // SettingsOf returns the settings of an Upstream's websocket object, nil for
@@ -49,6 +53,9 @@ func SettingsOf(ws *v1alpha1.UpstreamWebSocket) Settings {
 		s.WriteTimeout = time.Duration(*t)
 	}
 	s.Compression = ws.Compression != nil && *ws.Compression
+	if ws.Mode != nil && *ws.Mode == v1alpha1.WebSocketModeMultiplex {
+		s.Multiplex, s.Claims = true, ws.Claims
+	}
 	return s
 }
 
@@ -58,6 +65,9 @@ func SettingsOf(ws *v1alpha1.UpstreamWebSocket) Settings {
 // for concurrent use.
 type Engine struct {
 	clk clock.Clock
+	// entropy is what the ids of multiplexed sessions are made of, nil for that of
+	// crypto/rand.
+	entropy io.Reader
 	// buffers are *buffer, readers *bufio.Reader of readBuffer bytes and
 	// inflaters *inflater.
 	buffers, readers, inflaters sync.Pool

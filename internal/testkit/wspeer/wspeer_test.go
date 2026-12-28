@@ -10,9 +10,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
 // TestFramesOfTheRFC checks the frames against the examples of RFC 6455 section
@@ -137,6 +142,57 @@ func ends(t *testing.T) (client, server net.Conn) {
 		t.Fatal(err)
 	}
 	return client, server
+}
+
+// TestWatchdog checks how long a Peer waits for what does not come: for Watchdog, or for
+// as long as the test says.
+func TestWatchdog(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		set  func(p *Peer)
+		want time.Duration
+	}{
+		{"a Peer", func(*Peer) {}, Watchdog},
+		{"one that waits longer", func(p *Peer) { p.Within(3 * Watchdog) }, 3 * Watchdog},
+		{"one that echoes", func(p *Peer) {
+			time.Sleep(Watchdog / 2)
+			go func() { _ = p.Echo() }()
+			synctest.Wait()
+		}, Watchdog + Watchdog/2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				near, far := net.Pipe()
+				defer func() { _ = far.Close() }()
+				p, begin := NewClient(t, near), time.Now()
+				tt.set(p)
+				_, err := near.Read(make([]byte, 1))
+				if took := time.Since(begin); !errors.Is(err, os.ErrDeadlineExceeded) || took != tt.want {
+					t.Errorf("a read of nothing = %v after %v, want a timeout after %v", err, took, tt.want)
+				}
+			})
+		})
+	}
+}
+
+// TestPeerEndsWithItsTest checks that nothing is left of a Peer after its test, which
+// would go from the heap in the middle of another one that measures it: the timer of its
+// watchdog has stopped, whichever end of the connection was closed before.
+func TestPeerEndsWithItsTest(t *testing.T) {
+	const peers = 200
+	left := allocs.Held(func() any {
+		t.Run("the test of the Peers", func(t *testing.T) {
+			for range peers / 2 {
+				near, far := net.Pipe()
+				NewClient(t, near)
+				NewServer(t, far).Leave()
+			}
+		})
+		return nil
+	})
+	if most := int64(peers * 64); left > most {
+		t.Errorf("%d Peers leave %d bytes behind, want less than %d", peers, left, most)
+	}
 }
 
 // TestFeedKeepsOrder checks that what a Peer is fed arrives in the order it got it,

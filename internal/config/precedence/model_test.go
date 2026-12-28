@@ -150,7 +150,8 @@ func modelOf(t *testing.T, b *hub.Bundle) *precedenceModel {
 		}
 	}
 	// Every list is checked once, whether or not a Route reaches it, and
-	// that of a websocket Upstream for what no session can run.
+	// that of a websocket Upstream for what no session can run, or none that
+	// shares its connection.
 	var gwRes *hub.Resource
 	var gw []modelItem
 	ups := map[string][]modelItem{}
@@ -167,7 +168,8 @@ func modelOf(t *testing.T, b *hub.Bundle) *precedenceModel {
 			}
 			ups[res.Name] = m.list(res, phase.ScopeUpstream, u.Spec.Policies)
 			for _, it := range ups[res.Name] {
-				if u.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket && it.unfitLeg(false) {
+				shared := u.Spec.WebSocket != nil && *u.Spec.WebSocket.Mode == v1alpha1.WebSocketModeMultiplex
+				if u.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket && (it.unfitLeg(false) || shared && it.set.Has(phase.OnChunk)) {
 					m.add(CodeProtocol, v1alpha1.KindUpstream, res.Name, specPath(fieldPolicies, it.name))
 				}
 			}
