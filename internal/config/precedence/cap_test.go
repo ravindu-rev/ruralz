@@ -191,7 +191,7 @@ func capCases() []capCase {
 			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws")
 			ps := names("t", 4)
 			for _, p := range ps {
-				b.policy(p, v1alpha1.PolicyTypeTransformRequest, headerReqCfg())
+				b.policy(p, v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
 			}
 			b.gateway(ps...)
 			for _, r := range names("r", (n+3)/4) {

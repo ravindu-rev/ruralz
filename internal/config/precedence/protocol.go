@@ -17,7 +17,8 @@ import (
 // "Validation rules"). A stream, which is a WebSocket session or a gRPC
 // call that is not proven unary, has no body a Policy could read whole and
 // nothing to cache, and an ai.* type reads the one decoded request of its
-// Route.
+// Route. The upgrade that begins a session is a request like any other but
+// for its body, so a transform.request that reads none runs on it.
 
 // MethodOracle reads the descriptor sets that Upstream.spec.grpc.descriptors
 // pins, which tell whether a method takes and returns one message each.
@@ -35,11 +36,11 @@ type fit struct {
 	// protocol is the one protocol whose requests the type reads
 	// (registry.Entry.Protocol), or "".
 	protocol v1alpha1.UpstreamProtocol
-	// gates is set when the Policy reads whole the body its Phases do not
-	// tell: the client response's at Gateway and Route scope, the
-	// request's at Upstream scope. It stays false in a Bundle that carries
-	// no stream (state.streams), where nothing reads it.
-	gates bool
+	// request is set when the Policy reads the request body whole, and
+	// response when it reads that of the client response, which no Policy
+	// does at Upstream scope. Both stay false in a Bundle that carries no
+	// stream (state.streams), where nothing reads them.
+	request, response bool
 }
 
 // served is what the Upstreams of a Route say about the protocols it
@@ -152,15 +153,20 @@ func (s *state) streamOf(w *worker, rt *v1alpha1.Route, v served, legs []hub.Leg
 	return nil
 }
 
-// clientNeed names what the client-leg entry it needs that no stream has,
-// or "": a response to cache, or a body to read whole.
-func clientNeed(it *attached) string {
+// clientNeed names what the client-leg entry it needs that a stream lacks,
+// or "": a response to cache, or a body to read whole, as every Policy does
+// that runs in onRequestBody but a transform.request, whose config decides. A
+// gRPC stream, with grpc set, lacks that Phase, so what fits one fits a
+// session too.
+func clientNeed(it *attached, grpc bool) string {
 	switch {
 	case it.entry.Type == v1alpha1.PolicyTypeCache:
 		return "needs a response to cache"
-	case it.entry.Phases.Has(phase.OnRequestBody):
+	case it.entry.Phases.Has(phase.OnRequestBody) && (grpc || it.entry.Type != v1alpha1.PolicyTypeTransformRequest):
 		return "needs onRequestBody"
-	case it.fit.gates:
+	case it.fit.request:
+		return "needs the whole request body"
+	case it.fit.response:
 		return "needs the whole response body"
 	default:
 		return ""
@@ -174,7 +180,7 @@ func legNeed(it *attached, grpc bool) string {
 	switch {
 	case it.entry.Phases.Has(phase.OnUpstreamResponseBody):
 		return "needs onUpstreamResponseBody"
-	case it.fit.gates && (grpc || it.entry.Type != v1alpha1.PolicyTypeAuthUpstreamSigV4):
+	case it.fit.request && (grpc || it.entry.Type != v1alpha1.PolicyTypeAuthUpstreamSigV4):
 		return "needs the whole request body"
 	default:
 		return ""
@@ -336,7 +342,7 @@ func misfit(it *attached, composed *v1alpha1.Composition, str *stream) (code, ms
 		}
 	}
 	if str != nil {
-		if need := clientNeed(it); need != "" {
+		if need := clientNeed(it, str.grpc); need != "" {
 			return CodeProtocol, policyText(&it.entry) + " " + need + ", " + str.why(), str.hint()
 		}
 	}

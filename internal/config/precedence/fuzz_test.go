@@ -97,7 +97,7 @@ func genBundle(data []byte) *hub.Bundle {
 		case v1alpha1.PolicyTypeHeaders:
 			cfg = headersCfg(g.flip(), g.flip())
 		case v1alpha1.PolicyTypeTransformRequest:
-			cfg = &v1alpha1.TransformRequestConfig{Body: []string{"", "x"}[g.next(2)]}
+			cfg = []*v1alpha1.TransformRequestConfig{{}, {Body: "x"}, headerReqCfg()}[g.next(3)]
 		case v1alpha1.PolicyTypeTransformResponse:
 			cfg = &v1alpha1.TransformResponseConfig{Body: []string{"", "x"}[g.next(2)]}
 		case v1alpha1.PolicyTypeAuthzCEL:
@@ -544,6 +544,9 @@ func fuzzSeeds(tb testing.TB) [][]byte {
 		// clients have connections of their own, which is none.
 		"d60fbabe1db23c2bc6dc04bffe57e3febf720f8982d4b0c901599e007d2a937402500ea1a3215f34bfc4adf0495615bc0f12a0dee5fd23875b9a969b3ffd3f7660cd4b1b4f2081fdfd3ef8e9233707e96a0dcf326e9ae88b97995595bb535591883a41ab354f04b0c5d3687d30f6e9897d367f5c48bb774addf0e4667f17caadbd9c55a3aba6d20ce63b9b5c938105f901",
 		"ff56a92ad0b667b2618c490af9ad8cd314de9e647f0601ea6e113906e15e3fdd1645285071aaad82682f66ec7d617d337a6a2e297409887e659331eb63763ff1f4c2b536a51b7f392781a2caf6f68804493708bcedb4b8539f2813b03276fc02c4039cc056993f7656866bd3c025401e47c894787aea7b340ef91a",
+		// A transform.request that reads no body on a Route whose requests
+		// are sessions, which is no finding.
+		"67b39092699249c559370de580ab8b48ade7c82b1a964926833410512ab1ca343b1be4a4b501babf5e6fc3b5bb4a843e74951c25c684c57b5ca03db48e0dd2c2eb21d1e2665ab77c748994aefee6aa0b9161ce51353a",
 	} {
 		seed, err := hex.DecodeString(h)
 		if err != nil {
@@ -731,6 +734,13 @@ func protocolLaws(b *hub.Bundle, rt *v1alpha1.Route, c *hub.Chain, ds diag.List)
 		}
 		got["gRPC: descriptors "+cmp.Or(up.Spec.GRPC.Descriptors.File, "not at hand")] = true
 	}
+	for _, e := range c.Client[phase.OnRequestBody] {
+		if session && e.Type == v1alpha1.PolicyTypeTransformRequest && !slices.ContainsFunc(ds, func(d diag.Diagnostic) bool {
+			return d.Code == CodeProtocol && d.Resource.Kind == string(v1alpha1.KindRoute) && d.Resource.Name == c.Route && d.Path[2].Key == e.Policy
+		}) {
+			got["chain: a transform on the upgrade of a session"] = true
+		}
+	}
 	for p := range phase.Count {
 		for _, e := range c.Client[p] {
 			en, _ := reg.Lookup(e.Type)
@@ -865,6 +875,7 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 		"removed: not served", "removed: not served though locked",
 		"chain: Gateway Policy joins for its protocol", "chain: Route Policy beside a missing Upstream",
 		"leg: subgraph", "064: messages on a shared connection", "leg: messages on a WebSocket connection of one client",
+		"chain: a transform on the upgrade of a session",
 	}
 	for p := range phase.Count {
 		if p.ClientLeg() {
@@ -874,8 +885,8 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 			laws = append(laws, orderLaw("leg", p))
 		}
 	}
-	if len(laws) != 60 {
-		t.Errorf("%d laws, want 60 (22 findings and inputs, 2 sharing, 3 related locations, 4 repeated names, 19 of protocols, 6 client and 4 leg order laws)", len(laws))
+	if len(laws) != 61 {
+		t.Errorf("%d laws, want 61 (22 findings and inputs, 2 sharing, 3 related locations, 4 repeated names, 20 of protocols, 6 client and 4 leg order laws)", len(laws))
 	}
 	for _, law := range laws {
 		if !covered[law] {

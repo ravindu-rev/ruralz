@@ -232,10 +232,12 @@ func TestGatewayPolicyJoins(t *testing.T) {
 	}
 }
 
-// streamPolicies adds one Policy per way to need, or not to need, what no
-// stream has, and returns the names of those that need it on the client
-// leg, and what each needs.
-func streamPolicies(b *builder) (unfit []string, needs map[string]string) {
+// streamPolicies adds one Policy per way to need, or not to need, what a
+// stream lacks, and returns the names of those that need it on the client
+// leg of a session or, with grpc set, of a gRPC stream, and what each needs.
+// The latter has no onRequestBody, which a session has at its upgrade, for a
+// transform.request that reads no body.
+func streamPolicies(b *builder, grpc bool) (unfit []string, needs map[string]string) {
 	for name, p := range map[string]v1alpha1.Phase{
 		"pl-body": v1alpha1.PhaseOnRequestBody, "pl-head": v1alpha1.PhaseOnRequestHeaders, "pl-resp": v1alpha1.PhaseOnResponse,
 		"pl-chunk": v1alpha1.PhaseOnChunk, "pl-up": v1alpha1.PhaseOnUpstreamResponseBody,
@@ -246,7 +248,14 @@ func streamPolicies(b *builder) (unfit []string, needs map[string]string) {
 	b.policy("cache", v1alpha1.PolicyTypeCache, nil)
 	b.policy("schema", v1alpha1.PolicyTypeValidationJSONSchema, nil)
 	b.policy("t-head", v1alpha1.PolicyTypeTransformRequest, headerReqCfg())
+	b.policy("t-path", v1alpha1.PolicyTypeTransformRequest, &v1alpha1.TransformRequestConfig{
+		Set:    []v1alpha1.TransformRequestSet{{Target: v1alpha1.TransformRequestTargetPath, ValueExpression: "'/v2' + request.path"}},
+		Remove: []v1alpha1.TransformRequestRemove{{Target: v1alpha1.TransformRequestTargetQuery, Name: "token"}},
+	})
 	b.policy("t-req-body", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
+	b.policy("t-req-value", v1alpha1.PolicyTypeTransformRequest, &v1alpha1.TransformRequestConfig{Set: []v1alpha1.TransformRequestSet{
+		{Target: v1alpha1.TransformRequestTargetQuery, Name: "id", ValueExpression: "request.body.id"},
+	}})
 	b.policy("authz-body", v1alpha1.PolicyTypeAuthzCEL, authzCfg("request.body.ok"))
 	b.policy("authz-head", v1alpha1.PolicyTypeAuthzCEL, authzCfg("auth.ok"))
 	b.policy("sign", v1alpha1.PolicyTypeAuthJWTSign, nil)
@@ -264,10 +273,15 @@ func streamPolicies(b *builder) (unfit []string, needs map[string]string) {
 	b.policy("sigv4", v1alpha1.PolicyTypeAuthUpstreamSigV4, nil)
 	b.policy("sigv4-unsigned", v1alpha1.PolicyTypeAuthUpstreamSigV4, sigV4Cfg(v1alpha1.SigV4PayloadUnsigned))
 	b.policy("oauth2", v1alpha1.PolicyTypeAuthUpstreamOAuth2, nil)
-	const response, request = "needs the whole response body", "needs onRequestBody"
+	const response, request, whole = "needs the whole response body", "needs onRequestBody", "needs the whole request body"
 	needs = map[string]string{
-		"authz-body": request, "cache": "needs a response to cache", "schema": request, "sign": response, "t-head": request,
-		"t-req-body": request, "t-resp-body": response, "t-resp-value": response, "t-resp-when": response, "x-pl-body": request,
+		"authz-body": request, "cache": "needs a response to cache", "schema": request, "sign": response, "t-req-body": whole,
+		"t-req-value": whole, "t-resp-body": response, "t-resp-value": response, "t-resp-when": response, "x-pl-body": request,
+	}
+	if grpc {
+		for _, name := range []string{"t-head", "t-path", "t-req-body", "t-req-value"} {
+			needs[name] = request
+		}
 	}
 	for name := range needs {
 		unfit = append(unfit, name)
@@ -280,7 +294,7 @@ func streamPolicies(b *builder) (unfit []string, needs map[string]string) {
 // may attach, less cache and sign for a Gateway.
 func clientPolicies(gateway bool) []string {
 	out := []string{
-		"authz-body", "authz-head", "cors", "headers", "jwt", "limit", "quota", "t-head", "t-req-body", "t-rhead",
+		"authz-body", "authz-head", "cors", "headers", "jwt", "limit", "quota", "t-head", "t-path", "t-req-body", "t-req-value", "t-rhead",
 		"t-resp-body", "t-resp-status", "t-resp-value", "t-resp-when", "x-pl-body", "x-pl-chunk", "x-pl-head", "x-pl-resp",
 	}
 	if !gateway {
@@ -293,7 +307,8 @@ func clientPolicies(gateway bool) []string {
 // websocket Upstream or a gRPC call no descriptors prove unary: every
 // Policy that caches or reads a body whole is RZ-CFG-064, at its PolicyRef
 // when the Route attaches it and at spec.excludePolicies when it inherits
-// it, and no other Policy is.
+// it. So is a transform.request that sets the path, the query or header
+// fields on a gRPC call, but not on a session, and no other Policy is.
 func TestStreamPolicies(t *testing.T) {
 	const (
 		session  = `which a session with websocket Upstream "up" never has: its messages are chunks`
@@ -302,8 +317,8 @@ func TestStreamPolicies(t *testing.T) {
 	)
 	types := map[string]string{
 		"authz-body": "authz.cel", "cache": "cache", "schema": "validation.json-schema", "sign": "auth.jwt-sign", "t-head": "transform.request",
-		"t-req-body": "transform.request", "t-resp-body": "transform.response", "t-resp-value": "transform.response",
-		"t-resp-when": "transform.response", "x-pl-body": "plugin",
+		"t-path": "transform.request", "t-req-body": "transform.request", "t-req-value": "transform.request",
+		"t-resp-body": "transform.response", "t-resp-value": "transform.response", "t-resp-when": "transform.response", "x-pl-body": "plugin",
 	}
 	for _, tc := range []struct {
 		name  string
@@ -332,7 +347,7 @@ func TestStreamPolicies(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/inherited=%v", tc.name, inherited), func(t *testing.T) {
 				var want []string
 				_, got := runFit(t, func(b *builder) {
-					unfit, needs := streamPolicies(b)
+					unfit, needs := streamPolicies(b, tc.grpc)
 					tc.up(b)
 					attached := clientPolicies(inherited)
 					var own []string
@@ -502,7 +517,7 @@ func TestUpstreamPolicies(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, got := runFit(t, func(b *builder) {
-				streamPolicies(b)
+				streamPolicies(b, true)
 				b.speaking(v1alpha1.UpstreamProtocolHTTP, "web")
 				tc.build(b)
 			})
@@ -584,8 +599,8 @@ func TestCompositionPolicies(t *testing.T) {
 func TestProtocolLocations(t *testing.T) {
 	b := newBuilder()
 	b.policy("other", v1alpha1.PolicyTypeRateLimit, nil)
-	b.policy("t-gw", v1alpha1.PolicyTypeTransformRequest, headerReqCfg())
-	b.policy("t-own", v1alpha1.PolicyTypeTransformRequest, headerReqCfg())
+	b.policy("t-gw", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
+	b.policy("t-own", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
 	b.policy("t-up", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
 	b.gateway("other", "t-gw")
 	b.speaking(v1alpha1.UpstreamProtocolGRPC, "calls", "other-up", "t-up")
@@ -699,6 +714,10 @@ func TestRefsNeededOnStreams(t *testing.T) {
 		{"Route transform.response, a websocket Upstream", func(b *builder) {
 			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws")
 			b.route("r", []string{"t-rhead"}, nil, nil)
+		}, true},
+		{"Route transform.request, a websocket Upstream", func(b *builder) {
+			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws")
+			b.route("r", []string{"t-head"}, nil, []string{"ws"})
 		}, true},
 		{"Upstream transform.request, a match.grpc Route", func(b *builder) {
 			b.upstream("up", "t-head")

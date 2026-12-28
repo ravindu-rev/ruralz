@@ -91,6 +91,8 @@ func messagesGuest() []byte {
 //   - /open/ with the same Plugin under failureMode open;
 //   - /headers/ to wss, with a Policy that sets a field of the request and one
 //     of the response;
+//   - /rewritten/ with the Policy rewrite, a transform.request that moves the
+//     request to a path below /rooms and gives it another query string and a field;
 //   - /limited/ and /quota/, whose Policy admits sessionLimit sessions, the
 //     latter those of the Consumer that has apiKey;
 //   - /brief/ with a timeout of briefTimeout.
@@ -158,6 +160,18 @@ spec:
 ---
 apiVersion: ruralz/v1alpha1
 kind: Policy
+metadata: {name: rewrite}
+spec:
+  type: transform.request
+  config:
+    set:
+      - {target: path, valueExpression: "'/rooms' + request.path"}
+      - {target: query, name: tenant, valueExpression: "request.headers['x-tenant']"}
+      - {target: header, name: x-route-request, valueExpression: "'rewritten'"}
+    remove: [{target: query, name: token}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
 metadata: {name: few}
 spec: {type: ratelimit, config: {limits: [{requests: %[2]d, window: 24h}]}}
 ---
@@ -220,6 +234,7 @@ spec:
 	}
 	route("open", "/open/", "ws", "{name: mark-open}", liveTimeout)
 	route("headers", "/headers/", "wss", "{name: fields}", liveTimeout)
+	route("rewritten", "/rewritten/", "ws", "{name: rewrite}", liveTimeout)
 	route("limited", "/limited/", "ws", "{name: few}", liveTimeout)
 	route("quota", "/quota/", "ws", "{name: api-key}, {name: daily}", liveTimeout)
 	route("brief", "/brief/", "ws", "", briefTimeout)
@@ -481,6 +496,7 @@ func TestWebSockets(t *testing.T) {
 		run  func(t *testing.T, g *sessions)
 	}{
 		{"the opening handshake", caseHandshake},
+		{"a transform.request runs on the upgrade", caseRewritten},
 		{"a request that opens no session", caseNoHandshake},
 		{"extended CONNECT", caseExtendedConnect},
 		{"an Upstream that opens no session", caseNoSession},
@@ -543,6 +559,31 @@ func caseHandshake(t *testing.T, g *sessions) {
 			t.Errorf("the Upstream gets %s %s over %s, ALPN %q, want GET %s over HTTP/1.1", up.Method, up.RequestURI, up.Proto, up.ALPN, target)
 		}
 		s.works()
+	})
+}
+
+// caseRewritten checks a Route whose transform.request sets the path, the query and a
+// field of the request: the handshake that the Upstream gets has them, beside what the
+// client sent, and the session works as any other. One that cannot decide refuses the
+// session, and no Upstream hears of it.
+func caseRewritten(t *testing.T, g *sessions) {
+	eachProto(t, h1Protos(), func(t *testing.T, p proto) {
+		s := g.open(t, p, "/rewritten/"+bSession+"?token=secret&room=7", http.Header{"X-Tenant": {"acme"}, "Origin": {pageOrigin}}, nil)
+		up := g.origin.only(t, s.id)
+		if want := "/rooms/rewritten/" + bSession + "?room=7&tenant=acme"; up.RequestURI != want {
+			t.Errorf("the handshake of the Upstream is for %s, want %s", up.RequestURI, want)
+		}
+		if got := up.Header.Get("X-Route-Request"); got != "rewritten" || up.Header.Get("Origin") != pageOrigin {
+			t.Errorf("the handshake of the Upstream has %v, want the client's with X-Route-Request: rewritten", up.Header)
+		}
+		s.works()
+
+		id := g.origin.newCase()
+		wantProblem(t, g.do(t, p, request{Target: "/rewritten/" + bSession, Header: withCase(id, handshakeFields(wspeer.UpgradeKey, "13")...)}),
+			http.StatusServiceUnavailable, "RZ-RT-011")
+		if n := len(g.origin.requests(id)); n != 0 {
+			t.Errorf("the Upstream saw %d requests of a client that the Policy refused, want none", n)
+		}
 	})
 }
 

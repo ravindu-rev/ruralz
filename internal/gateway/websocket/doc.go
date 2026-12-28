@@ -161,7 +161,7 @@
 // A protocol whose sessions are none of Server, such as those of package graphql, takes
 // these steps on the request's goroutine:
 //
-//	r, ok := Admit(ctx, c, timeout)                     // Check, the request Phases, Call.LongLived
+//	r, ok := Admit(ctx, c, timeout, phases...)          // Check, the request Phases, Call.LongLived
 //	messages, err := c.Stream(config)                   // room for the messages; Fail(ctx, c, err) without
 //	client, ok := e.Welcome(ctx, c, r, res, settings)   // the response Phases, the page, Accept
 //	s := e.NewSession(client, nil, c)

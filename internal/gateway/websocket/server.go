@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
@@ -88,9 +89,11 @@ func (s *Server) Close() error {
 // Serve implements snapshot.Server: the request Phases admit the session,
 // which counts among the long-lived operations from then on; a leg opens the
 // connection to the Upstream, or takes a place on one; the response Phases run on what
-// it answered; and a 101 begins the session.
+// it answered; and a 101 begins the session. What runs in onRequestBody reads no body,
+// which an upgrade does not have: a transform.request that sets the path, the query or
+// header fields (docs/architecture/07-multi-protocol.md "Validation rules").
 func (s *Server) Serve(ctx context.Context, c snapshot.Call) {
-	r, ok := Admit(ctx, c, s.window)
+	r, ok := Admit(ctx, c, s.window, phase.OnRequestHeaders, phase.OnRequestBody, phase.OnRoute)
 	if !ok {
 		return
 	}

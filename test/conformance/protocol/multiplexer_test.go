@@ -66,6 +66,7 @@ type sharedRoute struct {
 //   - fields with Policies that set a field of the request and one of the
 //     response, and the subprotocol, and spoken-fields with the same ones to an
 //     Upstream for which the Node speaks subprotocols;
+//   - rewritten with the Policy rewrite, which sets the path and the query;
 //   - pages-ws and pages-wss with a cors Policy for the pages of pageOrigin, with
 //     credentials;
 //   - brief with a timeout of briefTimeout.
@@ -88,6 +89,7 @@ func sharedRoutes() []sharedRoute {
 		{name: "open", upstream: "ws", policies: "{name: mark-open}"},
 		{name: "fields", upstream: "ws", policies: "{name: fields}, {name: answer}"},
 		{name: "spoken-fields", upstream: "spoken", policies: "{name: fields}, {name: answer}"},
+		{name: "rewritten", upstream: "ws", policies: "{name: rewrite}"},
 		{name: "pages-ws", upstream: "ws", policies: "{name: pages}"},
 		{name: "pages-wss", upstream: "wss", policies: "{name: pages}"},
 		{name: "brief", upstream: "ws", timeout: briefTimeout},
@@ -592,7 +594,8 @@ func caseSharedCrowd(t *testing.T, g *multiplexer) {
 
 // caseSharedPolicies checks where the Policies run. Those of the Upstream run once,
 // on the handshake of the connection, whose path and fields they set, and no client
-// has anything of that. Those of the Route run for each client, on its answer, and
+// has anything of that. Those of the Route run for each client, on its request, whose
+// path and query the Upstream then learns in the open envelope, and on its answer, and
 // never on that handshake.
 func caseSharedPolicies(t *testing.T, g *multiplexer) {
 	t.Run("of the Upstream", func(t *testing.T) {
@@ -619,6 +622,20 @@ func caseSharedPolicies(t *testing.T, g *multiplexer) {
 		for _, s := range []*member{one, two} {
 			if got := s.header.Get("X-Route-Response"); got != "applied" {
 				t.Errorf("a client gets X-Route-Response %q, want what the Policy set", got)
+			}
+			s.works()
+		}
+	})
+	t.Run("a transform.request of the Route", func(t *testing.T) {
+		before := len(g.handshakes("rewritten", 0))
+		l, one := g.connect(t, h1, "rewritten", http.Header{"X-Tenant": {"acme"}})
+		two := l.join(h1TLS, http.Header{"X-Tenant": {"initech"}})
+		if all := g.handshakes("rewritten", before); len(all) != 1 || all[0].RequestURI != "/" || all[0].Header.Get("X-Route-Request") != "" {
+			t.Errorf("the Upstream saw the handshakes %+v, want one that no Policy of the Route changed", all)
+		}
+		for i, s := range []*member{one, two} {
+			if want := "/rooms" + sharedTarget("rewritten") + "&tenant=" + []string{"acme", "initech"}[i]; s.open.Path != want {
+				t.Errorf("a session has the path %q, want %q", s.open.Path, want)
 			}
 			s.works()
 		}

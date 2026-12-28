@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -148,7 +149,7 @@ type session struct {
 
 // Serve implements snapshot.Server.
 func (on *sessions) Serve(ctx context.Context, c snapshot.Call) {
-	r, ok := websocket.Admit(ctx, c, websocket.DefaultWriteTimeout)
+	r, ok := websocket.Admit(ctx, c, websocket.DefaultWriteTimeout, phase.OnRequestHeaders, phase.OnRoute)
 	if !ok {
 		return
 	}

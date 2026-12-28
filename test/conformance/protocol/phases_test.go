@@ -41,9 +41,9 @@ func phasesGuest() []byte {
 // the Plugin of image, to an Upstream that answers 503 to a case's first
 // attempt and 200 to the retry, and OTLP trace export to sink. A Node that
 // serves WebSocket sessions gets a second Route, /sessions/, to a websocket
-// Upstream with the same Policies, but for the two that read a body, which
-// validation refuses there, and one that serves GraphQL a Route /operations/ to
-// a graphql Upstream with all of them. The Route timeouts and the connectTimeouts
+// Upstream with the same Policies, but for the one that reads the body of a
+// response, which validation refuses there, and one that serves GraphQL a Route
+// /operations/ to a graphql Upstream with all of them. The Route timeouts and the connectTimeouts
 // run on the Node clock, which the test moves while the request runs, so they are
 // set well beyond it.
 func phasesBundle(o *origin, sink *otlpsink.Sink, apiKey, image string) []byte {
@@ -250,6 +250,7 @@ spec:
     - name: ph-auth
     - name: ph-quota
     - name: ph-route-headers
+    - name: ph-body
     - name: ph-route
   upstreams:
     - name: sessions
@@ -368,7 +369,8 @@ func phaseSubscription(t *testing.T, g *gateway, apiKey string) (id, trace strin
 // attempt's ruralz.upstream span, onUpstreamResponseBody once, for the
 // final response, and onResponse once, in the fixed Phase order with
 // Policies in Filter class order. A WebSocket session, whose attempts are its
-// dials, has neither Phase that reads a body.
+// dials, has no onUpstreamResponseBody, and onRequestBody for the
+// transform.request, which reads no body.
 //
 // A GraphQL subscription, whose attempts are the connections to its service, has no
 // onUpstreamResponseBody. Over Server-Sent Events the rest is as for a query. A GraphQL
@@ -430,7 +432,7 @@ func TestPhaseMapping(t *testing.T) {
 		},
 		{
 			name: "WebSocket", needs: webSockets(), exchange: phaseSession,
-			calls: slices.Concat(headers, route, retried, response, messages), attempts: []int{1, 2}, in: 2, out: 3, chunks: []int{5},
+			calls: slices.Concat(headers, body, route, retried, response, messages), attempts: []int{1, 2}, in: 2, out: 3, chunks: []int{5},
 		},
 		{
 			name: "SSE", needs: eventStreams(), exchange: phaseRequest("/phases/" + bFlakyEvents),

@@ -150,7 +150,7 @@ func TestAdmitsAtEverySite(t *testing.T) {
 			routes(b, files, ps, nil)
 		}},
 		{"checkInherited", CodeProtocol, func(b *builder, files *tree.FileTable) {
-			b.policy("t", v1alpha1.PolicyTypeTransformRequest, headerReqCfg())
+			b.policy("t", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
 			b.gateway("t")
 			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws")
 			for _, r := range names("r", n) {
