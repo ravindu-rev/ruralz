@@ -192,6 +192,7 @@ func (d *Driver) consume(ctx context.Context, rb *statestore.RequestBudget, grou
 	}
 	// From here the server may hold the group's reservations.
 	offer(group, node)
+	begin(rb, tr.start)
 	out, elapsed := tr.wait(ctx, t)
 	spend(rb, elapsed)
 	if out != replied {

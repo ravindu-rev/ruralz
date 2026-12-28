@@ -21,30 +21,32 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/genai"
 )
 
-// upstreamClock is the Excluder the Upstream layer marks its I/O on: it
-// excludes each section from the request's gateway-added time and also
-// measures their union on its own, the access record's upstream_duration.
-type upstreamClock struct {
-	gw *emit.GatewayTimer
-	up emit.GatewayTimer
+// waitClock is the Excluder on which the Upstream layer marks its I/O, or a
+// State Store driver its round trips: it excludes each section from the
+// request's gateway-added time and also measures their union on its own, the
+// access record's upstream_duration and state_store_duration
+// (docs/architecture/10-observability.md "Gateway-added time").
+type waitClock struct {
+	gw  *emit.GatewayTimer
+	own emit.GatewayTimer
 }
 
-// Enter opens an Upstream I/O section on both timers.
-func (u *upstreamClock) Enter(now time.Time) {
-	u.gw.Enter(now)
-	u.up.Enter(now)
+// Enter opens a section on both timers.
+func (w *waitClock) Enter(now time.Time) {
+	w.gw.Enter(now)
+	w.own.Enter(now)
 }
 
 // Leave closes it on both.
-func (u *upstreamClock) Leave(now time.Time) {
-	u.gw.Leave(now)
-	u.up.Leave(now)
+func (w *waitClock) Leave(now time.Time) {
+	w.gw.Leave(now)
+	w.own.Leave(now)
 }
 
-// spent returns the union of the Upstream I/O sections of a request that
-// ended at end; 0 for a clock anomaly.
-func (u *upstreamClock) spent(start, end time.Time) time.Duration {
-	d, ok := u.up.Result(end)
+// spent returns the union of the sections of a request that ran from start to
+// end; 0 for a clock anomaly.
+func (w *waitClock) spent(start, end time.Time) time.Duration {
+	d, ok := w.own.Result(end)
 	if !ok {
 		return 0
 	}
@@ -194,7 +196,7 @@ func (st *state) accessRecord(status int, dur time.Duration, end time.Time, gw t
 	rec.RequestBytes, rec.ResponseBytes = st.requestBytes(), st.respBytes
 	rec.Messages, rec.MessagesIn, rec.MessagesOut = st.counted, st.in, st.out
 	rec.GatewayDuration, rec.GatewayDurationSkipped = gw, !gwOK
-	rec.UpstreamDuration = st.up.spent(st.start, end)
+	rec.UpstreamDuration, rec.StateStoreDuration = st.up.spent(st.start, end), st.state.spent(st.start, end)
 	rec.ClientAddress = addrText(st.src, st.r.RemoteAddr)
 	rec.TLSVersion = tlsVersion(st.r.TLS)
 	rec.Upstream, rec.Endpoint, rec.Attempts = st.upstream, st.endpoint, st.attempts

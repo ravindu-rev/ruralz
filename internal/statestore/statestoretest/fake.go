@@ -104,6 +104,11 @@ func (f *Fake) attempt(ctx context.Context, rb *statestore.RequestBudget, policy
 	if f.closed {
 		return statestore.ErrFailed
 	}
+	if rb != nil {
+		// The answer takes no time.
+		rb.Begin(f.now())
+		rb.Spend(0)
+	}
 	return nil
 }
 

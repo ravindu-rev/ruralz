@@ -584,6 +584,7 @@ func conformanceCases() []conformanceCase {
 	cs = append(cs, cacheCases()...)
 	cs = append(cs, pluginCases()...)
 	cs = append(cs, semanticCases()...)
+	cs = append(cs, clockCases()...)
 	return cs
 }
 

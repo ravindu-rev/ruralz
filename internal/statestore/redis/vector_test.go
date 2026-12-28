@@ -380,6 +380,70 @@ func TestLookupTimeoutReplacesTheLane(t *testing.T) {
 	})
 }
 
+// TestRoundTripsOfTheRequest checks how much time the clock of a request is
+// told of, for each kind of round trip: up to the reply however late it comes,
+// and up to the timeout when none comes before it
+// (docs/architecture/10-observability.md "Gateway-added time").
+func TestRoundTripsOfTheRequest(t *testing.T) {
+	f := newSemantic(t, 8, fixtureOptions{fake: fakeOptions{identity: vectorSets()}})
+	v := statestoretest.Embedding("v", 8)
+	f.keep(v, "x")
+	f.allLanes()
+	consume := func(rb *statestore.RequestBudget, c *statestore.Call) {
+		f.d.Consume(context.Background(), rb, []*statestore.Call{c})
+	}
+	read := func(rb *statestore.RequestBudget, c *statestore.Call) {
+		f.d.Read(context.Background(), rb, []*statestore.Call{c})
+	}
+	for _, x := range []struct {
+		name, cmd string
+		call      func() *statestore.Call
+		run       func(rb *statestore.RequestBudget, c *statestore.Call)
+	}{
+		{"limit", "EVALSHA", func() *statestore.Call { return gcraCall(statestore.DigestOf("k"), oneLimit()) }, consume},
+		{"Response Cache", "HMGET", func() *statestore.Call { return lookupCall(cacheKey(), statestore.DigestOf("v")) }, read},
+		{"Semantic Cache", "VSIM", func() *statestore.Call { return f.lookup(v, 0.9) }, read},
+	} {
+		for _, late := range []time.Duration{3 * time.Millisecond, callTO} {
+			clock := &statestoretest.Trips{}
+			rb := budget()
+			rb.Measure(clock)
+			hold := f.srv.inject(&fault{cmd: x.cmd, hold: make(chan struct{}), times: 1})
+			before, c := f.srv.count(x.cmd), x.call()
+			done := background(func() { x.run(rb, c) })
+			waitFor(t, "the command to be sent", func() bool { return f.srv.count(x.cmd) > before })
+			if late < callTO {
+				f.clk.Advance(late)
+				close(hold.hold)
+				<-done
+			} else {
+				f.advanceUntil(done, 10*time.Millisecond)
+				close(hold.hold)
+			}
+			if timedOut := c.Err == statestore.ErrTimeout; timedOut != (late == callTO) || c.Elapsed != late {
+				t.Fatalf("%s after %v: Err %v, Elapsed %v", x.name, late, c.Err, c.Elapsed)
+			}
+			if !slices.Equal(clock.Took, []time.Duration{late}) || clock.Open != 0 {
+				t.Errorf("%s: marked %v with %d open, want one round trip of %v", x.name, clock.Took, clock.Open, late)
+			}
+			waitFor(t, "the slot of the call", func() bool { return f.gate.Len() == 0 })
+			f.srv.clearFaults()
+		}
+	}
+
+	// A lookup that gets no lane waited all the same.
+	for range f.d.lanes() {
+		<-f.vectorsOf().free
+	}
+	clock := &statestoretest.Trips{}
+	rb, c := budget(), f.lookup(v, 0.9)
+	rb.Measure(clock)
+	f.advanceUntil(background(func() { read(rb, c) }), 10*time.Millisecond)
+	if !slices.Equal(clock.Took, []time.Duration{c.Elapsed}) || c.Elapsed != callTO || clock.Open != 0 {
+		t.Errorf("without a lane: marked %v with %d open after %v (%v), want the timeout", clock.Took, clock.Open, c.Elapsed, c.Err)
+	}
+}
+
 // TestUnreadableSearchReplies checks that every reply that is no answer of
 // the server's search or clock is RZ-STS-002 with nothing in the lookup.
 func TestUnreadableSearchReplies(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -110,6 +111,43 @@ func TestSetRouteFixesRouteAndBudget(t *testing.T) {
 	y.SetRoute(nil, nil)
 	if _, ok := y.Budget().CallTimeout(ctx, testStart(), time.Second); ok {
 		t.Error("an unmatched request has a State Store budget")
+	}
+}
+
+// TestStateStoreRoundTripsAreMarked checks on which clock the State Store
+// round trips of a request and of its legs are marked: the one it was begun
+// with, or its own Timer, which the next request of the pooled state has
+// again.
+func TestStateStoreRoundTripsAreMarked(t *testing.T) {
+	f := newFixture(t)
+	const trip, total = 4 * time.Millisecond, 30 * time.Millisecond
+	for _, given := range []bool{true, false} {
+		clock := &emit.GatewayTimer{}
+		clock.Reset(testStart())
+		s := start("/v1/orders")
+		if given {
+			s.StateClock = clock
+		}
+		x := f.pool.Get()
+		x.Begin(serverRequest(http.MethodGet, "/v1/orders", "", nil), s)
+		x.SetRoute(testRoute("orders", snapshot.BodyNeeds{}), nil)
+		l := x.Leg("orders", "")
+		for i, b := range []*statestore.RequestBudget{x.Exchange().StateBudget(), l.Exchange().StateBudget()} {
+			b.Begin(testStart().Add(time.Duration(i) * 10 * time.Millisecond))
+			b.Spend(trip)
+		}
+		marked, other := x.Timer(), clock
+		if given {
+			marked, other = clock, x.Timer()
+		}
+		if d, ok := marked.Result(testStart().Add(total)); !ok || d != total-2*trip {
+			t.Errorf("clock given %t: %v, %t outside the round trips, want %v", given, d, ok, total-2*trip)
+		}
+		if d, ok := other.Result(testStart().Add(total)); !ok || d != total {
+			t.Errorf("clock given %t: the other clock has %v, %t, want all of %v", given, d, ok, total)
+		}
+		l.Release()
+		f.pool.Put(x)
 	}
 }
 

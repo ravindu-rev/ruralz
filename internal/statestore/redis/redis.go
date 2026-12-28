@@ -511,6 +511,14 @@ func (d *Driver) callTimeout(ctx context.Context, rb *statestore.RequestBudget, 
 	return policy, policy > 0
 }
 
+// begin tells the request's budget that a round trip began at now; spend ends
+// it.
+func begin(rb *statestore.RequestBudget, now time.Time) {
+	if rb != nil {
+		rb.Begin(now)
+	}
+}
+
 // spend takes the time a round trip took from the per-request deadline.
 func spend(rb *statestore.RequestBudget, elapsed time.Duration) {
 	if rb != nil {

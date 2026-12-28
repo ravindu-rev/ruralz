@@ -96,6 +96,41 @@ func TestCallTimeoutNoBudget(t *testing.T) {
 	}
 }
 
+// TestRoundTripsAreNotGatewayTime checks what the clock of a request hears of
+// its round trips: each from its start until the request goes on, in the
+// budget and in the copy of it that a leg has, and nothing of a wait that no
+// round trip began.
+func TestRoundTripsAreNotGatewayTime(t *testing.T) {
+	var gw emit.GatewayTimer
+	gw.Reset(t0())
+	b := NewRequestBudget(50*time.Millisecond, 0)
+	b.Measure(&gw)
+
+	b.Begin(t0().Add(2 * time.Millisecond))
+	b.Spend(7 * time.Millisecond)
+	b.Spend(3 * time.Millisecond)
+	leg := b
+	leg.Begin(t0().Add(20 * time.Millisecond))
+	leg.Spend(5 * time.Millisecond)
+	// A clock that went back while the call was on its way.
+	b.Begin(t0().Add(30 * time.Millisecond))
+	b.Spend(-time.Second)
+	if d, ok := gw.Result(t0().Add(40 * time.Millisecond)); !ok || d != 28*time.Millisecond {
+		t.Errorf("gateway-added time = %v, %v; want the 40ms without the 7ms and the 5ms of the round trips", d, ok)
+	}
+	if d, ok := b.CallTimeout(context.Background(), t0(), time.Second); !ok || d != 40*time.Millisecond {
+		t.Errorf("CallTimeout = %v, %v; want 40ms, the budget without the 10ms spent", d, ok)
+	}
+
+	// Without a clock a round trip only spends.
+	quiet := NewRequestBudget(50*time.Millisecond, 0)
+	quiet.Begin(t0())
+	quiet.Spend(time.Millisecond)
+	if d, _ := quiet.CallTimeout(context.Background(), t0(), time.Second); d != 49*time.Millisecond {
+		t.Errorf("CallTimeout without a clock = %v, want 49ms", d)
+	}
+}
+
 func TestStripe(t *testing.T) {
 	for _, s := range []emit.Stripe{0, 1, 7, 255} {
 		b := NewRequestBudget(time.Second, s)

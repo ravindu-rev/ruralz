@@ -121,7 +121,13 @@ func (r *refDriver) budget(ctx context.Context, rb *statestore.RequestBudget, t 
 	if ctx.Err() != nil || rb == nil {
 		return t > 0 && ctx.Err() == nil
 	}
-	_, ok := rb.CallTimeout(ctx, r.clk.Now(), t)
+	now := r.clk.Now()
+	_, ok := rb.CallTimeout(ctx, now, t)
+	if ok {
+		// The answer takes no time.
+		rb.Begin(now)
+		rb.Spend(0)
+	}
 	return ok
 }
 

@@ -211,6 +211,43 @@ func TestAccessRecordFields(t *testing.T) {
 	}
 }
 
+// TestStateStoreTime checks the time of a request whose Policy waits for the
+// State Store: it is the record's state_store_duration, and neither
+// gateway-added nor Upstream I/O (docs/architecture/10-observability.md
+// "Gateway-added time"). The next request starts from none.
+func TestStateStoreTime(t *testing.T) {
+	k := newKit(t)
+	trip := 7 * time.Millisecond
+	limit := handlertest.Policy("limit", phase.ClassAdmission, v1alpha1.PolicyTypeRateLimit, filterFunc(func(_ context.Context, _ phase.Phase, x filter.Exchange) filter.Result {
+		if trip > 0 {
+			b := x.StateBudget()
+			b.Begin(k.clk.Now())
+			k.clk.Advance(trip)
+			b.Spend(trip)
+		}
+		k.clk.Advance(time.Millisecond)
+		return filter.Next()
+	}), phase.OnRequestHeaders)
+	rt := route("r", handlertest.ForwardFunc(func(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+		o.Excluder.Enter(k.clk.Now())
+		k.clk.Advance(30 * time.Millisecond)
+		o.Excluder.Leave(k.clk.Now())
+		return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{"Content-Length": {"2"}}, Body: newTracked("ok"), Upstream: "orders"}, nil
+	}))
+	rt.Policies = []*snapshot.Policy{limit}
+	k.publish(handlertest.Spec{Routes: []handlertest.Route{rt}})
+	for i, want := range []time.Duration{trip, 0} {
+		trip = want
+		k.get("/r")
+		recs := k.alog.Records()
+		rec := recs[len(recs)-1]
+		if len(recs) != i+1 || rec.StateStoreDuration != want || rec.UpstreamDuration != 30*time.Millisecond ||
+			rec.GatewayDuration != time.Millisecond || rec.Duration != want+31*time.Millisecond {
+			t.Errorf("request %d: State Store %v, Upstream %v, gateway %v of %v, want %v, 30ms and 1ms", i, rec.StateStoreDuration, rec.UpstreamDuration, rec.GatewayDuration, rec.Duration, want)
+		}
+	}
+}
+
 // TestServerSpan checks the server span: its attributes at start, the
 // matched Route, the Revision, and the status and code at its end.
 func TestServerSpan(t *testing.T) {

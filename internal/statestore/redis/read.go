@@ -153,6 +153,7 @@ func (d *Driver) readBatch(ctx context.Context, rb *statestore.RequestBudget, ca
 	if invalid {
 		res = statestore.ResultError
 	}
+	begin(rb, tr.start)
 	out, elapsed := tr.wait(ctx, t)
 	spend(rb, elapsed)
 	if out != replied {

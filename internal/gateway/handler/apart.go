@@ -32,7 +32,7 @@ func (c *call) Apart(ctx context.Context) (*snapshot.Apart, error) {
 	x := h.pool.Get()
 	x.Begin(r, &exchange.Start{
 		TraceID: trace.TraceID, Time: h.clk.Now(), Scheme: "http", Path: r.URL.Path,
-		Stripe: st.stripe, Limits: snap.Gateway.Limits,
+		Stripe: st.stripe, Limits: snap.Gateway.Limits, StateClock: &st.state,
 	})
 	x.SetRoute(st.route, nil)
 	if err := x.PrepareBody(ctx); err != nil {

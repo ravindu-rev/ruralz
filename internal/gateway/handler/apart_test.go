@@ -117,8 +117,8 @@ func TestCallApartRunsTheLegPhases(t *testing.T) {
 }
 
 // TestCallApartCountsForTheRequest checks what does stay with the request that waits:
-// the time its Upstream takes is none that the gateway added, and an Upstream that
-// was reached was reached for it.
+// the time its Upstream takes, and the State Store for a Policy of that Upstream, is
+// none that the gateway added, and an Upstream that was reached was reached for it.
 func TestCallApartCountsForTheRequest(t *testing.T) {
 	k := newKit(t)
 	var final filter.Final
@@ -132,6 +132,10 @@ func TestCallApartCountsForTheRequest(t *testing.T) {
 		a.Out.Excluder.Enter(k.clk.Now())
 		k.clk.Advance(30 * time.Millisecond)
 		a.Out.Excluder.Leave(k.clk.Now())
+		b := a.Out.X.StateBudget()
+		b.Begin(k.clk.Now())
+		k.clk.Advance(7 * time.Millisecond)
+		b.Spend(7 * time.Millisecond)
 		a.Done()
 		a.Held.Close()
 		k.clk.Advance(5 * time.Millisecond)
@@ -139,8 +143,8 @@ func TestCallApartCountsForTheRequest(t *testing.T) {
 		c.Answer(ctx)
 	}, handlertest.Policy("quota", phase.ClassAdmission, v1alpha1.PolicyTypeQuota, &finisher{f: func(x filter.Exchange) { final = x.Final() }}, phase.OnRequestHeaders, phase.OnLog))}})
 	k.get("/")
-	if rec := k.record(); rec.UpstreamDuration != 30*time.Millisecond || rec.GatewayDuration != 5*time.Millisecond {
-		t.Errorf("durations = upstream %v, gateway %v, want 30ms and 5ms", rec.UpstreamDuration, rec.GatewayDuration)
+	if rec := k.record(); rec.UpstreamDuration != 30*time.Millisecond || rec.StateStoreDuration != 7*time.Millisecond || rec.GatewayDuration != 5*time.Millisecond {
+		t.Errorf("durations = upstream %v, State Store %v, gateway %v, want 30ms, 7ms and 5ms", rec.UpstreamDuration, rec.StateStoreDuration, rec.GatewayDuration)
 	}
 	if !final.UpstreamReached {
 		t.Error("Final.UpstreamReached = false, want true")

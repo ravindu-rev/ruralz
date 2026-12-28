@@ -569,13 +569,14 @@ func (d *Driver) look(ctx context.Context, rb *statestore.RequestBudget, c *stat
 		skip(statestore.ErrFailed)
 		return
 	}
-	begin := d.clk.Now()
+	start := d.clk.Now()
+	begin(rb, start)
 	tr := d.getTrip()
 	tr.index = l.Key.Index.ID()
 	tr.timer.Reset(t)
 	sh, ln, e, err := d.reach(ctx, tr.timer, slot, tr.index)
 	tr.drainTimer()
-	waited := min(d.clk.Since(begin), t)
+	waited := min(d.clk.Since(start), t)
 	if err != nil {
 		d.putTrip(tr)
 		c.Elapsed, l.Capped = waited, err == statestore.ErrNotAttempted

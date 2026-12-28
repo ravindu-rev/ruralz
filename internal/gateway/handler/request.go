@@ -121,8 +121,9 @@ type state struct {
 	stream       io.ReadCloser
 	upTrailer    http.Header
 	trailerKeys  []string
-	// up is the Excluder the Upstream layer marks its I/O on.
-	up upstreamClock
+	// up is the Excluder the Upstream layer marks its I/O on, and state the
+	// one for the State Store round trips of the Policies.
+	up, state waitClock
 	// reached records that an attempt reached an Upstream (Outbound.Reached).
 	reached atomic.Bool
 
@@ -240,7 +241,8 @@ func (st *state) begin(w http.ResponseWriter, r *http.Request, conn Conn, start 
 	}
 	st.rc = *http.NewResponseController(w)
 	st.rec.RC, st.rec.Cancel = &st.rc, st.cancelFn
-	st.up.up.Reset(start)
+	st.up.own.Reset(start)
+	st.state.own.Reset(start)
 	st.reached.Store(false)
 	st.hints = st.caller == nil && r.ProtoAtLeast(1, 1)
 	st.wmu.Lock()
@@ -411,13 +413,13 @@ func (st *state) handle(ctx context.Context) {
 	begin := exchange.Start{
 		TraceID: st.decision.TraceID, Time: st.start, Listener: st.listenerName, Scheme: st.scheme,
 		Path: st.path, Source: st.src, TLS: st.connTLS(), Stripe: st.stripe, Limits: snap.Gateway.Limits,
-		Made: st.caller != nil,
+		Made: st.caller != nil, StateClock: &st.state,
 	}
 	if !begin.Made {
 		begin.Internal = st.internalFn
 	}
 	x.Begin(r, &begin)
-	st.up.gw = x.Timer()
+	st.up.gw, st.state.gw = x.Timer(), x.Timer()
 	if code := st.harden(); code != "" {
 		st.preRouting(sctx, code)
 		return

@@ -823,12 +823,17 @@ func (e *Error) Result() Result {
 // remote call of a Policy (pack 8.7 rule 6), between two calls costs the
 // second one none of its time. Policies of one request run sequentially, so
 // it needs no lock. It also carries the request's metric stripe, which
-// drivers use for emit.StateMetrics. The zero value means no State Store
-// Policy.
+// drivers use for emit.StateMetrics, and the clock that leaves its round
+// trips out of what the gateway adds (Measure). The zero value means no State
+// Store Policy.
 type RequestBudget struct {
 	max    time.Duration
 	spent  time.Duration
 	stripe emit.Stripe
+	// clock marks each round trip, and begun is when the one on its way
+	// began, zero while there is none.
+	clock emit.Excluder
+	begun time.Time
 }
 
 // NewRequestBudget returns a budget of routeMax (compile-time RouteMax)
@@ -850,10 +855,33 @@ func (b *RequestBudget) CallTimeout(ctx context.Context, now time.Time, policy t
 	return t, t > 0
 }
 
+// Measure has clock mark each round trip of the request, whose time is none
+// that the gateway adds (docs/architecture/10-observability.md
+// "Gateway-added time").
+func (b *RequestBudget) Measure(clock emit.Excluder) { b.clock = clock }
+
+// Begin says that a round trip began at now, for the clock of the request. The
+// driver that makes the round trip calls it once and then Spend, which ends it;
+// a driver without round trips calls neither.
+func (b *RequestBudget) Begin(now time.Time) {
+	if b.clock != nil {
+		b.clock.Enter(now)
+		b.begun = now
+	}
+}
+
 // Spend takes waited, the time one round trip took or the timeout it ran
-// into, from the budget. The driver that made the round trip calls it once;
-// round trips that ran at the same time spend the longest of them.
-func (b *RequestBudget) Spend(waited time.Duration) { b.spent += max(waited, 0) }
+// into, from the budget, and ends the round trip that Begin began. The driver
+// that made the round trip calls it once; round trips that ran at the same
+// time spend the longest of them.
+func (b *RequestBudget) Spend(waited time.Duration) {
+	waited = max(waited, 0)
+	b.spent += waited
+	if !b.begun.IsZero() {
+		b.clock.Leave(b.begun.Add(waited))
+		b.begun = time.Time{}
+	}
+}
 
 // RouteMax returns the largest effective stateStoreTimeout of the Route's
 // State Store Policies: ratelimit, quota, ai.token-budget, cache,

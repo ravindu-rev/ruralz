@@ -55,6 +55,9 @@ type Start struct {
 	Internal func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
 	// Made marks an internal request itself (filter.Received.Internal).
 	Made bool
+	// StateClock marks the State Store round trips of the request's Policies,
+	// on its legs too; nil is the request's Timer.
+	StateClock emit.Excluder
 }
 
 // Request is one client request's pooled state: the snapshot.RequestState
@@ -96,8 +99,10 @@ type Request struct {
 	// authorized is set when hreq came with Authorization.
 	authorized bool
 
-	route  *snapshot.Route
-	budget statestore.RequestBudget
+	route *snapshot.Route
+	// budget is the State Store budget, whose round trips stateClock marks.
+	budget     statestore.RequestBudget
+	stateClock emit.Excluder
 	// uncached is what the Decoder of the Route says of the request
 	// (filter.Received.Uncached).
 	uncached bool
@@ -218,7 +223,10 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 		x.hdr = http.Header{}
 		r.Header = x.hdr
 	}
-	x.budget = statestore.NewRequestBudget(0, s.Stripe)
+	if x.stateClock = s.StateClock; x.stateClock == nil {
+		x.stateClock = &x.timer
+	}
+	x.setBudget(0)
 
 	x.req = expr.Request{
 		Method: r.Method, Scheme: s.Scheme, Host: routematch.NormalizeHost(r.Host),
@@ -235,6 +243,12 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	x.acct.Bind(x.pool.budget, body.Gate, s.Stripe)
 	x.replies.Bind(x.pool.budget, body.Gate, s.Stripe)
 	x.out = snapshot.Outbound{X: (*view)(x), Body: &x.reqBody, Written: &x.written, Stripe: s.Stripe, Excluder: &x.timer}
+}
+
+// setBudget gives the request maxWait for the State Store.
+func (x *Request) setBudget(maxWait time.Duration) {
+	x.budget = statestore.NewRequestBudget(maxWait, x.stripe)
+	x.budget.Measure(x.stateClock)
 }
 
 // tlsVersion returns the negotiated TLS version, 0 on cleartext.
@@ -276,7 +290,7 @@ func (x *Request) SetRoute(rt *snapshot.Route, params []expr.Param) {
 			x.uncached = !d.Cacheable(x.hreq)
 		}
 	}
-	x.budget = statestore.NewRequestBudget(maxWait, x.stripe)
+	x.setBudget(maxWait)
 }
 
 // Route returns the matched Route, nil when none.
@@ -696,7 +710,7 @@ func (x *Request) reset() {
 	x.start, x.listener, x.path = time.Time{}, "", ""
 	x.hdr, x.src, x.tls, x.stripe, x.limits, x.hreq = nil, filter.Source{}, nil, 0, snapshot.Limits{}, nil
 	x.internal, x.made, x.uncached = nil, false, false
-	x.route, x.budget = nil, statestore.RequestBudget{}
+	x.route, x.budget, x.stateClock = nil, statestore.RequestBudget{}, nil
 	x.vars, x.req, x.srcView, x.auth = expr.Vars{}, expr.Request{}, expr.Source{}, expr.Auth{}
 	x.respV, x.up = expr.Response{}, expr.Upstream{}
 	x.written.Reset("")
