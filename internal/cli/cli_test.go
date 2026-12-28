@@ -57,9 +57,15 @@ type result struct {
 // execute runs ruralz args... over Registry(o) on goos.
 func execute(t *testing.T, o Options, goos string, args ...string) result {
 	t.Helper()
+	return executeOf(t, Registry(o), goos, args...)
+}
+
+// executeOf runs ruralz args... over the command table specs on goos.
+func executeOf(t *testing.T, specs []command.Spec, goos string, args ...string) result {
+	t.Helper()
 	var out, errOut bytes.Buffer
 	sio := command.NewIO(&out, &errOut, []string{"HOME=/home/test"}, epoch, goos)
-	code := command.Execute(t.Context(), sio, Program, Registry(o), args)
+	code := command.Execute(t.Context(), sio, Program, specs, args)
 	return result{code: code, stdout: out.String(), stderr: errOut.String()}
 }
 
@@ -175,7 +181,7 @@ func TestPreviewRunsTheBuiltCommands(t *testing.T) {
 			built = append(built, s.Name())
 		}
 	}
-	if want := []string{"ai models"}; !slices.Equal(built, want) {
+	if want := []string{"ai calibrate", "ai cost", "ai models"}; !slices.Equal(built, want) {
 		t.Errorf("the preview build runs %q beside the released commands, want %q", built, want)
 	}
 }
@@ -687,6 +693,32 @@ func TestCompletionCoversRegistry(t *testing.T) {
 		for _, planned := range []string{"cost", "models", "calibrate"} {
 			if strings.Contains(r.stdout, planned) {
 				t.Errorf("%s script completes the Planned ruralz ai %s", sh, planned)
+			}
+		}
+	}
+}
+
+// TestCompletionOfThePreview: a build that serves the milestone in progress
+// completes the commands of it that are built, with their flags.
+func TestCompletionOfThePreview(t *testing.T) {
+	specs := registry(testOptions(), milestone.Preview())
+	for _, sh := range completion.ShellNames() {
+		r := executeOf(t, specs, "linux", "completion", sh)
+		if r.code != ExitOK || r.stderr != "" {
+			t.Fatalf("completion %s = exit %d, stderr %q", sh, r.code, r.stderr)
+		}
+		for _, s := range specs {
+			if s.New == nil || s.Path[0] != "ai" {
+				continue
+			}
+			words := slices.Clone(s.Path)
+			for _, f := range command.FlagSpecsOf(s) {
+				words = append(words, f.Name)
+			}
+			for _, w := range words {
+				if !strings.Contains(r.stdout, w) {
+					t.Errorf("the %s script lacks %q of ruralz %s", sh, w, s.Name())
+				}
 			}
 		}
 	}

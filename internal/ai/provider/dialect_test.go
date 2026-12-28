@@ -90,6 +90,26 @@ func TestKeyHeader(t *testing.T) {
 	}
 }
 
+// TestKey: the key without the white space around it, and no key where it is
+// empty or holds what no header field carries as it is.
+func TestKey(t *testing.T) {
+	for _, tt := range []struct{ name, value, want string }{
+		{"a key", "sk-1.~", "sk-1.~"},
+		{"the line of a key file", " \tsk-1\r\n", "sk-1"},
+		{"nothing", "", ""},
+		{"white space alone", " \r\n", ""},
+		{"a space within", "sk 1", ""},
+		{"a second line", "sk-1\nsk-2", ""},
+		{"a control byte", "sk-\x7f", ""},
+		{"a letter outside ASCII", "sk-\u00e9", ""},
+	} {
+		got, err := Key([]byte(tt.value))
+		if got != tt.want || (err == nil) != (tt.want != "") || (err != nil && !errors.Is(err, ErrKey)) {
+			t.Errorf("%s: Key = %q, %v; want %q", tt.name, got, err, tt.want)
+		}
+	}
+}
+
 // TestParseBaseURL: only an https URL with a host is a base URL.
 func TestParseBaseURL(t *testing.T) {
 	for _, raw := range []string{"https://llm.example", "HTTPS://llm.example:8443/v1", "https://[2001:db8::1]/"} {

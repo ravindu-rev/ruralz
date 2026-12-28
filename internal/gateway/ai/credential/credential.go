@@ -58,7 +58,6 @@
 package credential
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -97,7 +96,6 @@ var (
 	// base URL.
 	ErrOrigin = errors.New("the request does not go to the origin of the provider's base URL")
 	errGone   = errors.New("credentials.apiKey has no resolved value")
-	errKey    = errors.New("credentials.apiKey is empty or holds a character that no key has")
 )
 
 // Factory builds the Credentials of a Node's AIProviders. Its fields are
@@ -173,11 +171,11 @@ func (Factory) key(c *Credential, d v1alpha1.AIDialect, ref secret.Ref, secrets 
 		if !ok {
 			return errcode.Wrap(CodeNotObtained, errGone)
 		}
-		key := bytes.TrimSpace(v.Reveal())
-		if len(key) == 0 || slices.ContainsFunc(key, func(b byte) bool { return b <= ' ' || b > '~' }) {
-			return errcode.Wrap(CodeNotObtained, errKey)
+		key, err := provider.Key(v.Reveal())
+		if err != nil {
+			return errcode.Wrap(CodeNotObtained, err)
 		}
-		name, value := provider.KeyHeader(d, string(key))
+		name, value := provider.KeyHeader(d, key)
 		r.Header[name] = []string{value}
 		return nil
 	}

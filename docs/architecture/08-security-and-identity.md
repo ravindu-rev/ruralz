@@ -514,7 +514,7 @@ A `RURALZ_VAULT_*` setting without `RURALZ_VAULT_ADDR`, an address that is not a
 
 Components MUST follow rules 1 to 9.
 
-1. Only Nodes resolve Bundle secrets; Ruralz Control and the CLI see references.
+1. Only Nodes resolve Bundle secrets; Ruralz Control and the CLI see references. One command differs, Planned (M3: AI gateway): `ruralz ai calibrate` resolves the `credentials` of the `AIProvider`s it measures in the operator's own environment, under rules 2, 5, 6 and 8 ([AI verbs in detail](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)). It has no `kubernetes` provider, signs nothing with `sigv4` and writes no value to disk.
 2. Resolved values never appear in a Revision, diff, Last-Known-Good, `/config/dump`, log, trace, metric label or `/tap`, which also redacts credential headers.
 3. An unresolvable reference is RZ-CFG-026: the Node rejects the Revision (a NACK in Control mode) and keeps its active one.
 4. After a cold start, `/readyz` waits for every reference, so TLS keys and the State Store URL SHOULD use `file` or `env`. Nodes persist no resolved secret through Planned (M3) (OQ-configuration-model-15), and cloud secret managers are reached through `vault` (OQ-configuration-model-5).

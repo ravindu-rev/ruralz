@@ -291,16 +291,18 @@ A client cap above `limits.maxOutputTokens` is lowered, never refused, and the c
 - adds 1,500 tokens (hypothesis) for each inline media part, which no ratio scales;
 - sets E to `limits.maxInputTokens` when a part is by reference ([Uninspected input](#uninspected-input) lists them), since the Node cannot see its size; a model that leaves that limit unset refuses such a request with `RZ-AI-002` on a Route with `ai.token-budget`, and on any other its parts by reference count nothing.
 
-**Calibration.** `ruralz ai calibrate`, Planned (M3: AI gateway), measures the ratios off the request path. For each candidate model it divides the count the provider's own endpoint gives for sample text by the `o200k_base` count, and prints the `tokenEstimate` to author. Prose, code and other languages give different ratios, so `--prompts FILE` measures on the operator's own text instead of the sample the CLI carries; the CLI then sends that text to every provider it measures. Until a Bundle carries measured ratios, budgets over other dialects than `openai` can overshoot: Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)).
+**Calibration.** `ruralz ai calibrate`, Planned (M3: AI gateway), measures the ratios off the request path. For each candidate model it divides the count the provider's own endpoint gives for sample text, sent as one user message, by the `o200k_base` count, and prints the `tokenEstimate` to author, each ratio rounded up to two decimals ([AI verbs in detail](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)). Prose, code and other languages give different ratios, so `--prompts FILE` measures on the operator's own text instead of the sample the CLI carries; the CLI then sends that text to every provider it measures. Until a Bundle carries measured ratios, budgets over other dialects than `openai` can overshoot: Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)).
 
-| `dialect` | Count endpoint | Source |
-|---|---|---|
-| `openai` | `POST /v1/responses/input_tokens` | ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/input_token_count_params.py)) |
-| `anthropic` | `POST /v1/messages/count_tokens` | ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)) |
-| `gemini` | `models/{model}:countTokens` | ([source](https://github.com/googleapis/googleapis/blob/master/google/ai/generativelanguage/v1beta/generative_service.proto)) |
-| `bedrock` | `POST /model/{modelId}/count-tokens` | ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CountTokens.html)) |
-| `mistral` | `POST /v1/responses/input_tokens` | ([source](https://docs.mistral.ai/openapi.yaml)) |
-| `ollama` | None documented: the input usage of a completion capped at one output token | ([source](https://docs.ollama.com/api/chat)) |
+| `dialect` | Count endpoint | Count | Source |
+|---|---|---|---|
+| `openai` | `POST /v1/responses/input_tokens` | `input_tokens` | ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/input_token_count_params.py)) |
+| `anthropic` | `POST /v1/messages/count_tokens` | `input_tokens` | ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)) |
+| `gemini` | `POST /v1beta/models/{model}:countTokens` | `totalTokens` | ([source](https://github.com/googleapis/googleapis/blob/master/google/ai/generativelanguage/v1beta/generative_service.proto)) |
+| `bedrock` | `POST /model/{model}/count-tokens` | `inputTokens` | ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CountTokens.html)) |
+| `mistral` | `POST /v1/responses/input_tokens` | `input_tokens` | ([source](https://docs.mistral.ai/openapi.yaml)) |
+| `ollama` | None documented: the input usage of a completion by `POST /api/chat`, capped at one output token, with `truncate: false`, so that a text longer than the model's context fails instead of being cut | `prompt_eval_count` | ([source](https://docs.ollama.com/api/chat)) ([source](https://github.com/ollama/ollama/blob/main/api/types.go)) |
+
+The endpoint's path follows the path of `baseUrl`, whose query stays. Where the path of a `gemini` `baseUrl` holds a version of the API, as on Vertex AI, the endpoint's starts with `/models`. Some Claude models, such as those that Amazon Bedrock serves only by cross-Region inference, have no count endpoint at `bedrock-runtime`; an `AIProvider` with `dialect: anthropic`, the `baseUrl` `https://bedrock-mantle.<region>.api.aws/anthropic` and an Amazon Bedrock API key measures them ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/count-tokens.html)).
 
 ### Streaming guard
 
@@ -495,9 +497,9 @@ cost = ( inputTokens                   x inputPerMillionTokens
 | `bedrock` | 5 minutes; 1 hour | `cacheDetails[]`, each with `ttl` and `inputTokens` | ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CacheDetail.html)) |
 | `gemini`, `mistral`, `ollama` | None reported | None | None |
 
-**Versioning.** `pricing.version` is required with `pricing`; a price change is a new Revision whose `ruralz bundle diff` carries impact `ai`. Cost records carry the Revision digest, `AIProvider`, `pricing.version`, currency and provider model, so re-pricing is offline. No Revington service supplies prices.
+**Versioning.** `pricing.version` is required with `pricing`; a price change is a new Revision whose `ruralz bundle diff` carries impact `ai`. A usage record carries the `AIProvider`, `pricing.version`, currency, provider model and tokens of each attempt, and the access log record around it the Revision, so re-pricing is offline. No Revington service supplies prices.
 
-**Attribution.** Usage records carry Consumer, Tier, Route, `AIModel`, provider, provider model, Revision and currency; metrics omit Consumer. `ruralz ai cost`, Planned (M3: AI gateway), adds up the usage records in JSON access logs or in an OpenTelemetry log export, and a Node logs every request with AI usage, whatever `accessLog.when` selects ([Access logs](10-observability.md#access-logs)). Embedding and moderation calls are usage records of their own `AIProvider`, priced like any other and never charged to a Token Budget. Unpriced requests still record usage and increment `ruralz_ai_unpriced_requests_total`.
+**Attribution.** Usage records carry `AIModel`, provider, provider model and currency, and the access log record that holds them Consumer, Tier, Route and Revision ([Usage in the access log](10-observability.md#usage-in-the-access-log)); metrics omit Consumer. `ruralz ai cost`, Planned (M3: AI gateway), adds up the usage records in JSON access logs or in an OpenTelemetry log export, and a Node logs every request with AI usage, whatever `accessLog.when` selects ([Access logs](10-observability.md#access-logs)). Embedding and moderation calls are usage records of their own `AIProvider`, priced like any other and never charged to a Token Budget. Unpriced requests still record usage and increment `ruralz_ai_unpriced_requests_total`.
 
 ## Prompt caching and semantic caching
 

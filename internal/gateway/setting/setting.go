@@ -39,6 +39,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/secret/vault"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
@@ -175,8 +176,9 @@ once at start:
 var (
 	// ErrUsage reports a command-line argument; ruralzd takes none.
 	ErrUsage = errors.New("ruralzd accepts no arguments or flags")
-	// ErrRequired reports an unset required setting.
-	ErrRequired = errors.New("required setting is not set")
+	// ErrRequired reports an unset required setting, the Vault client's
+	// included.
+	ErrRequired = vault.ErrRequired
 	// ErrControlAddress reports a ruralz-control:// RURALZ_CONFIG that
 	// names no HOST:PORT.
 	ErrControlAddress = errors.New("not a ruralz-control://HOST:PORT address")
@@ -203,8 +205,9 @@ var (
 	// ErrLogLevel reports a log level other than debug, info, warn or
 	// error.
 	ErrLogLevel = errors.New("log level must be debug, info, warn or error")
-	// ErrNotAbsolute reports a path setting that must be absolute.
-	ErrNotAbsolute = errors.New("not an absolute path")
+	// ErrNotAbsolute reports a path setting that must be absolute, the Vault
+	// client's included.
+	ErrNotAbsolute = vault.ErrNotAbsolute
 	// ErrInsideSecretRoot reports a protected path that is
 	// RURALZ_SECRET_ROOT or lies inside it.
 	ErrInsideSecretRoot = errors.New("must lie outside " + EnvSecretRoot)
@@ -428,7 +431,7 @@ func (s *Settings) Protected() []ProtectedPath {
 		{EnvStateStoreMACKeyFile, s.MACKeyFile},
 		{EnvEnrollmentTokenFile, s.EnrollmentTokenFile},
 		{EnvRegistryAuthFile, s.RegistryAuthFile},
-	}, s.Vault.protected()...) {
+	}, protectedVault(s.Vault)...) {
 		if p.Path != "" {
 			out = append(out, p)
 		}
@@ -527,7 +530,7 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 		// secret root, where a secretRef could name it.
 		s.EnrollmentTokenFile = l.makeAbs(EnvEnrollmentTokenFile, v)
 	}
-	s.Vault = l.vault(get)
+	s.Vault = vault.ParseSettings(get, l.fail)
 	if s.SecretRoot != "" {
 		for _, p := range s.Protected() {
 			if within(p.Path, s.SecretRoot) {

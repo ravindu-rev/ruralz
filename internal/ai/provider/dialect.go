@@ -4,6 +4,8 @@
 package provider
 
 import (
+	"bytes"
+	"errors"
 	"slices"
 	"strings"
 
@@ -76,6 +78,21 @@ func CredentialHeader(name string) bool {
 	return slices.ContainsFunc([]string{"authorization", "x-api-key", "x-goog-api-key"}, func(h string) bool {
 		return strings.EqualFold(name, h)
 	})
+}
+
+// ErrKey refuses a credentials.apiKey that is no key; it does not repeat it.
+var ErrKey = errors.New("credentials.apiKey is empty or holds a character that no key has")
+
+// Key returns the API key in value, what the secret of credentials.apiKey
+// holds, without the white space around it, as a key file ends with a
+// newline. An empty key, and one with anything but visible ASCII, which no
+// header field could carry as it is, is ErrKey.
+func Key(value []byte) (string, error) {
+	key := bytes.TrimSpace(value)
+	if len(key) == 0 || slices.ContainsFunc(key, func(b byte) bool { return b <= ' ' || b > '~' }) {
+		return "", ErrKey
+	}
+	return string(key), nil
 }
 
 // KeyHeader returns the header field that carries key, the API key of a

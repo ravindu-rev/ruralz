@@ -110,6 +110,23 @@ func nativePaths(env []string) []string {
 	return out
 }
 
+// TestFetchAllow: a command that calls what a Bundle names does so under the
+// allowance the child would get from the same environment.
+func TestFetchAllow(t *testing.T) {
+	ws := &Workspace{root: "/private"}
+	for name, environ := range map[string][]string{
+		"unset": nil,
+		"empty": {"RURALZ_FETCH_ALLOW="},
+		"set":   {"RURALZ_FETCH_ALLOW=10.0.0.0/8,env-proxy"},
+	} {
+		got := FetchAllow(func(key string) (string, bool) { return Lookup(environ, key) })
+		want, ok := Lookup(Environ(environ, ws, false, ""), "RURALZ_FETCH_ALLOW")
+		if !ok || got != want {
+			t.Errorf("%s: FetchAllow = %q, the child gets %q", name, got, want)
+		}
+	}
+}
+
 // TestEnvironName checks entry names, Windows "=C:" entries included.
 func TestEnvironName(t *testing.T) {
 	for kv, want := range map[string]string{"A=1": "A", "A==1": "A", "=C:=C:\\": "=C:", "NOVALUE": "NOVALUE", "": ""} {

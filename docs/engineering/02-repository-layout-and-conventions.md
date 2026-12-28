@@ -73,8 +73,8 @@ github.com/ravindu-rev/ruralz
 │   │                            package per noun
 │   ├── config/                  diag, tree, hub, revision, stages loader to canonical, pipeline
 │   ├── expr/, cel/              CEL contracts (stdlib only) and the cel-go implementation
-│   ├── ai/                      what the AI gateway shares with the CLI and Ruralz Control: usage, token estimates,
-│   │                            prices, providers, the rules of MCP on tool schemas
+│   ├── ai/                      what the AI gateway shares with the CLI and Ruralz Control: usage and its record in
+│   │                            the access log, token estimates, prices, providers, the rules of MCP on tool schemas
 │   ├── filter/                  Filter SPI; built-in Filters, one package per Policy type; builtin
 │   ├── pluginhost/              wazero host, Host Functions, Capability gate, harness
 │   ├── kube/                    Kubernetes API client: EndpointSlices, CRD objects, Secrets, token issuers
@@ -216,7 +216,7 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/{snapshot,rollout}
       gateway/stream{,/sse}    signed    controlstore
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
-      telemetry/catalog    ai{,/estimate,/price,/provider,/mcpschema}
+      telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema}
       ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition
       serviceaccount    pkg/config/v1alpha1    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
@@ -244,7 +244,7 @@ Wiring injects what an import would climb for: the admin server's `/metrics`, `/
 | `internal/chart` never imports `internal/control` itself, `internal/control/config`, a Control Store implementation below `internal/controlstore`, `internal/gateway/...` or `internal/cli/...` | The Helm chart's helper shares with Ruralz Control the packages of a replica's data directory and of joining, never the replica, its Control Store or the signer SDKs | depguard `charthelper`; depgate's denylist over `go list -deps ./cmd/ruralz-control-kube` |
 | `internal/config/...`, `internal/expr` and `internal/cel` never import `internal/gateway`, `internal/filter`, `internal/statestore` or `internal/cli` | Every binary runs one configuration pipeline; Policy checks are injected | depguard `config` |
 | `internal/filter/...`, `internal/identity` and `internal/statestore/...` never import `internal/gateway` or `internal/cli` | The gateway implements their contracts | depguard `filter` |
-| Only `ruralzd` imports `internal/secret/resolver` | Only Nodes resolve secret values | depguard `secretresolver` |
+| Only `ruralzd` and `internal/cli/ai` import `internal/secret/resolver` | Only Nodes resolve secret values, and `ruralz ai calibrate` those of the providers it measures ([Secrets](../architecture/08-security-and-identity.md#secrets) rule 1) | depguard `secretresolver` |
 | Leaf contracts (`phase`, `expr`, `clock`, `problem`, `adminapi`, `milestone`, `telemetry/{catalog,emit}`, `config/{diag,revision}`) import only the standard library, `pkg/config/v1alpha1`, `phase`, `errcode` and `telemetry/catalog` | Every layer builds on them | depguard `contracts` (strict) |
 | Production code never imports test support (`internal/testkit`, `*test` packages) or `internal/tool` | Nothing test-only ships | depguard `testsupport` and `tools`; depgate |
 | Every third-party import is on the admitted list, which mirrors the catalog rows | Admission ([tech stack](01-tech-stack-and-libraries.md#admission)) | depguard `admitted` (strict) |

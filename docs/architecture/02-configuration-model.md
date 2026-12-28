@@ -679,7 +679,7 @@ credentials:
     scopes: [https://www.googleapis.com/auth/cloud-platform]
 ```
 
-`tokenEstimate` corrects the Node's estimate, never a charge ([Authoritative usage and estimates](06-ai-llm-gateway.md#authoritative-usage-and-estimates)); `ruralz ai calibrate` measures its ratios. A break of these rules, or a ratio that is not a decimal above zero, is RZ-CFG-005.
+`tokenEstimate` corrects the Node's estimate, never a charge ([Authoritative usage and estimates](06-ai-llm-gateway.md#authoritative-usage-and-estimates)); `ruralz ai calibrate` measures its ratios and prints them as `AIProvider` documents that hold nothing else, so its output also serves as a file of an overlay. A break of these rules, or a ratio that is not a decimal above zero, is RZ-CFG-005.
 
 ### AIModel
 
@@ -1028,7 +1028,7 @@ password:
 | `kubernetes` | Secret in the Node's namespace | Data key, required | API watch |
 | `vault` | API path after `/v1/`, such as `secret/data/app` or `database/creds/app`, under a `RURALZ_VAULT_ALLOWED_PREFIXES` prefix | String field, required; of `data.data` for KV version 2 | Lease renewal and re-read; a secret without a lease every 5 minutes |
 
-Cloud secret managers are OQ-configuration-model-5. Only Nodes resolve secrets, at load and on rotation, and keep resolved values in memory across Hot Reloads ([Secrets](08-security-and-identity.md#secrets)). A literal in a `SecretValue` field is RZ-CFG-012, and so is a `kubernetes` or `vault` reference without `key`; a credential-shaped literal elsewhere warns (RZ-CFG-013). An unresolvable reference, including an `env` or `file` name outside those limits, is RZ-CFG-026: the Node rejects the Revision (a NACK in Control mode) and keeps serving its active Revision.
+Cloud secret managers are OQ-configuration-model-5. Only Nodes resolve secrets, at load and on rotation, and keep resolved values in memory across Hot Reloads; of the CLI's commands only `ruralz ai calibrate`, Planned (M3: AI gateway), resolves any, those of the providers it measures ([Secrets](08-security-and-identity.md#secrets)). A literal in a `SecretValue` field is RZ-CFG-012, and so is a `kubernetes` or `vault` reference without `key`; a credential-shaped literal elsewhere warns (RZ-CFG-013). An unresolvable reference, including an `env` or `file` name outside those limits, is RZ-CFG-026: the Node rejects the Revision (a NACK in Control mode) and keeps serving its active Revision.
 
 A failed rotation keeps the last value and increments `ruralz_config_secret_rotation_failures_total`. Rotating a value needs no Rollout; changing the reference is a normal diff with impact `security`.
 

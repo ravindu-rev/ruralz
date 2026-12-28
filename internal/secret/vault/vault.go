@@ -4,7 +4,9 @@
 // Package vault is the Node's HashiCorp Vault client, the secretRef
 // provider vault (docs/architecture/08-security-and-identity.md
 // "Secrets"): Ruralz code on net/http against Vault's HTTP API, linking no
-// Vault SDK. Only ruralzd links it.
+// Vault SDK. ruralz ai calibrate reads the credentials of the providers it
+// calls with it too, under the same settings (ParseSettings), and follows
+// none.
 //
 // # Authentication
 //

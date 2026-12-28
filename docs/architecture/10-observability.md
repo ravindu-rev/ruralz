@@ -444,9 +444,53 @@ The telemetry backend then holds personal data that clients put into prompts, in
 
 ### Usage in the access log
 
-The access log field `ai`, Planned (M3: AI gateway), is a list of usage records, one object per model call. A Route with an `ai` Upstream has one, and a `composition` one for each `ai` step that ran, with the name of the step. Each cache embedding and each moderation call adds one that names its `AIProvider` and no virtual model.
+The access log field `ai`, Planned (M3: AI gateway), is a list of usage records, one object per model call. A Route with an `ai` Upstream has one, and a `composition` one for each `ai` step that ran, with the name of the step. Each cache embedding and each moderation call adds one that names its `AIProvider` and no virtual model. The Consumer, Tier, Route and Revision of a usage record are those of the access log record around it.
 
-An object holds the virtual model, the candidates tried with the usage and cost of each attempt, the currency, `pricing.version`, and the cache, settlement and guardrail results. It is at most 1 KiB (target), which does not count toward the record's 4 KiB. Attempts that do not fit are added up into one last entry per currency, flagged in `truncated`, so the usage and cost of a request are always complete.
+An object holds the virtual model, the candidates tried with the usage and cost of each attempt, the currency, `pricing.version`, and the cache, settlement and guardrail results. A member without a value is left out, and so is a count of zero:
+
+| Member | Content |
+|---|---|
+| `step` | The `composition` step that made the call |
+| `aimodel` | The `AIModel`, the virtual model that was called |
+| `cache` | What the Semantic Cache answered: `hit`, `miss` or `bypass` |
+| `attempts` | The attempts at a provider, in order, each an object of the members below; none when the Semantic Cache or a guardrail answered |
+| `guardrails` | The decisions of the `ai.guardrail` Policies, each with its `policy`, `phase` and `action`: `block`, `redact` or `flag` |
+| `truncated` | What was cut to fit: `step` or `aimodel` for a shortened name, `attempts` for attempts added up, `guardrails` for decisions left out |
+
+| Member of an attempt | Content |
+|---|---|
+| `candidate` | The candidate of the `AIModel`; a cache embedding or a moderation call has none |
+| `provider`, `model` | The `AIProvider`, and the model by the provider's own name |
+| `settlement` | `reported` for the provider's final usage, `failed` for an attempt that never reached the provider or got an error status, else why the final usage is lost, by the `reason` of `ruralz_ai_usage_missing_total` |
+| `input`, `cache_read`, `cache_write`, `extended_cache_write`, `output`, `reasoning` | The tokens the provider reported, those of an attempt that lost its final usage included, as [Cost tracking and attribution](06-ai-llm-gateway.md#cost-tracking-and-attribution) defines them: `input` without cached tokens, `output` with `reasoning` |
+| `web_search`, `web_fetch` | Calls of the provider's server tools |
+| `currency`, `pricing_version`, `cost` | `pricing.currency` and `pricing.version` of the `AIProvider`, and the exact cost by its prices, a decimal string; none of them for a model without a price |
+| `approximate` | `true` when the `pricing` lacks a price of its own for some of the usage |
+| `summed`, `usage_missing` | Only on an entry that adds up attempts: how many, and how many of those lost their final usage |
+
+This is the `ai` field of a request whose first candidate failed, with the prices of the [AIProvider](02-configuration-model.md#aiprovider) example:
+
+```json
+[
+  {
+    "aimodel": "support-chat",
+    "cache": "miss",
+    "attempts": [
+      {"candidate": "primary", "provider": "openai-prod", "model": "gpt-4.1-mini", "settlement": "failed"},
+      {
+        "candidate": "backup", "provider": "anthropic-prod", "model": "claude-sonnet-4-5", "settlement": "reported",
+        "input": 812, "cache_read": 4096, "output": 230,
+        "currency": "USD", "pricing_version": "2026-09-01", "cost": "0.0071148"
+      }
+    ],
+    "guardrails": [{"policy": "redact-pii", "phase": "onRequestBody", "action": "redact"}]
+  }
+]
+```
+
+An object is at most 1 KiB (target), which does not count toward the record's 4 KiB, and its `step` and `aimodel` take at most 128 bytes each (target). Attempts that do not fit are added up into one last entry per currency, flagged in `truncated`, so the usage and cost of a request are always complete; only such entries in many currencies make an object longer. They hold no `candidate`, `provider`, `model`, `settlement` or `pricing_version`. An attempt too long for any object is added up first, then those that used nothing, those that lost their usage and last those with reported usage, the earliest of each first. Guardrail decisions get the room the attempts leave.
+
+In the OTLP export the attribute `ai` of the log record holds the same list, as an array of maps. `ruralz ai cost` reads both forms ([CLI and API surface](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)). A reader MUST ignore members it does not know.
 
 ## Grafana dashboards and SLOs
 

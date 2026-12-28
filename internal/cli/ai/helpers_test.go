@@ -5,6 +5,8 @@ package ai
 
 import (
 	"bytes"
+	"errors"
+	"flag"
 	"io"
 	"os"
 	"path/filepath"
@@ -40,21 +42,34 @@ type result struct {
 // serves the milestone in progress.
 func run(t *testing.T, environ []string, args ...string) result {
 	t.Helper()
+	return runWith(t, Options{}, environ, args...)
+}
+
+// runWith is run with the options o.
+func runWith(t *testing.T, o Options, environ []string, args ...string) result {
+	t.Helper()
 	var out bytes.Buffer
-	r := runTo(t, &out, environ, args...)
+	r := runTo(t, o, &out, environ, args...)
 	r.stdout = out.String()
 	return r
 }
 
-// runTo is run with standard output on w, which the result leaves out.
-func runTo(t *testing.T, w io.Writer, environ []string, args ...string) result {
+// runTo is runWith with standard output on w, which the result leaves out.
+// Without a clock or a pipeline of its own, o gets those of the tests.
+func runTo(t *testing.T, o Options, w io.Writer, environ []string, args ...string) result {
 	t.Helper()
-	p, err := sharedPipeline()
-	if err != nil {
-		t.Fatal(err)
+	if o.Clock == nil {
+		o.Clock = clocktest.New(epoch())
+	}
+	if o.Pipeline == nil {
+		p, err := sharedPipeline()
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.Pipeline = p
 	}
 	var errOut bytes.Buffer
-	specs := command.Serve(Specs(Options{Clock: clocktest.New(epoch()), Pipeline: p}), milestone.Preview())
+	specs := command.Serve(Specs(o), milestone.Preview())
 	code := command.Execute(t.Context(), command.NewIO(w, &errOut, environ, epoch, "linux"), "ruralz", specs, args)
 	return result{code: code, stderr: errOut.String()}
 }
@@ -68,6 +83,34 @@ func (r result) want(t *testing.T, what string, code int, stdout, stderr string)
 			what, r.code, r.stdout, r.stderr, code, stdout, stderr)
 	}
 }
+
+// update rewrites the golden files: go test ./internal/cli/ai -update.
+var update = flag.Bool("update", false, "rewrite testdata golden files")
+
+// golden returns the content of the golden file name, which it writes from
+// got first with -update.
+func golden(t *testing.T, name, got string) string {
+	t.Helper()
+	path := filepath.Join("testdata", name)
+	if *update {
+		if err := os.WriteFile(path, []byte(got), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path) //nolint:gosec // G304: a golden file of the package.
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(want)
+}
+
+// errFull is a full disk behind standard output.
+var errFull = errors.New("no space left on device")
+
+// full refuses every write.
+type full struct{}
+
+func (full) Write([]byte) (int, error) { return 0, errFull }
 
 // writeFile writes the file name in a new directory and returns its path.
 func writeFile(t *testing.T, name, content string) string {

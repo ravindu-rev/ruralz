@@ -71,7 +71,8 @@ type Options struct {
 	// Version is the CLI's build version; empty is
 	// buildinfo.Get().Version.
 	Version string
-	// Stdin is what a Bundle source "-" reads; nil is os.Stdin.
+	// Stdin is what a Bundle source "-" and ruralz ai cost without a FILE
+	// read; nil is os.Stdin.
 	Stdin io.Reader
 	// Dev holds the launcher's and the signals' dependencies of ruralz dev
 	// run; its Clock, Rand and Version come from these Options.
@@ -113,8 +114,7 @@ func registry(o Options, s milestone.Serving) []command.Spec {
 	co.Clock = o.Clock
 	specs = append(specs, control.Specs(co)...)
 	specs = append(specs, rollout.Specs(rollout.Options{Clock: o.Clock})...)
-	specs = append(specs, ai.Specs(ai.Options{Clock: o.Clock})...)
-	specs = append(specs, plannedSpecs()...)
+	specs = append(specs, ai.Specs(ai.Options{Clock: o.Clock, Stdin: o.Stdin})...)
 	specs = append(specs, versionSpec(o))
 	comp := completion.Spec(Program, func() []command.Spec { return registry(o, s) })
 	comp.Summary = "Shell completion script"
@@ -132,14 +132,4 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	sio := command.NewIO(stdout, stderr, os.Environ(), clock.Real().Now, "")
 	return command.Execute(ctx, sio, Program, Registry(Options{}), args)
-}
-
-// plannedSpecs returns the commands no noun package has, each a Planned row
-// (docs/reference/01-cli-and-api-surface.md "Command table").
-func plannedSpecs() []command.Spec {
-	gateway := milestone.Item{Milestone: 3, Track: milestone.AI}
-	return []command.Spec{
-		{Path: []string{"ai", "cost"}, Summary: "Cost attribution from provider-reported usage", Planned: gateway},
-		{Path: []string{"ai", "calibrate"}, Summary: "Measure tokenEstimate ratios with each provider's own token counts", Planned: gateway},
-	}
 }

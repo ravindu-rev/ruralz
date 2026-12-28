@@ -30,6 +30,16 @@ const (
 // mocks.
 const loopbackFetchAllow = "127.0.0.0/8,::1"
 
+// FetchAllow returns the RURALZ_FETCH_ALLOW under which a command that calls
+// what a Bundle names does so itself, as ruralz ai calibrate does: the one the
+// child gets, so the command reaches what the child would.
+func FetchAllow(lookupEnv func(string) (string, bool)) string {
+	if v, ok := lookupEnv(envFetchAllow); ok && v != "" {
+		return v
+	}
+	return loopbackFetchAllow
+}
+
 // Environ returns the child's environment
 // (docs/reference/01-cli-and-api-surface.md "Local ruralzd launched by the
 // CLI", Environment): the CLI's environ, in os.Environ form, with

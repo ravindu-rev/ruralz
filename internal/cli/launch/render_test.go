@@ -553,6 +553,51 @@ func TestOverrideFiles(t *testing.T) {
 	}
 }
 
+// TestReadOverrides: a command that reads the values itself gets the local
+// file of a reference, relative to the overrides file, a reference without an
+// entry fails with the message of a render, an entry that nothing asked for
+// is a warning, and an unusable file exits 2.
+func TestReadOverrides(t *testing.T) {
+	dir := t.TempDir()
+	a := writeTestFile(t, dir, "secrets/a", "a")
+	b := writeTestFile(t, t.TempDir(), "b", "b")
+	file := writeTestFile(t, dir, "overrides.yaml", "file:/a: secrets/a\nenv:B: "+b+"\n")
+	o, err := ReadOverrides(t.Context(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnA := "warning: --secret-overrides " + file + ": file:/a overrides no secretRef"
+	warnB := "warning: --secret-overrides " + file + ": env:B overrides no secretRef"
+	if got, want := o.Unused(), []string{warnA, warnB}; !slices.Equal(got, want) {
+		t.Errorf("Unused before a File = %q, want %q", got, want)
+	}
+	if got, ok := o.File("file", "/a"); !ok || got != a {
+		t.Errorf("File(file, /a) = %q, %v, want %q", got, ok, a)
+	}
+	if got, want := o.Unused(), []string{warnB}; !slices.Equal(got, want) {
+		t.Errorf("Unused after file:/a = %q, want %q", got, want)
+	}
+	if got, ok := o.File("env", "B"); !ok || got != b {
+		t.Errorf("File(env, B) = %q, %v, want %q", got, ok, b)
+	}
+	if got := o.Unused(); len(got) != 0 {
+		t.Errorf("Unused after every File = %q", got)
+	}
+	for _, ref := range [][2]string{{"file", "/b"}, {"env", "/a"}, {"file", "a"}} {
+		if got, ok := o.File(ref[0], ref[1]); ok {
+			t.Errorf("File(%s, %s) = %q, want no entry", ref[0], ref[1], got)
+		}
+	}
+	want := "secretRef file:/b has no entry in --secret-overrides " + file + "; with overrides every file reference needs one"
+	if got := o.Missing("file", "/b"); got != want {
+		t.Errorf("Missing = %q, want %q", got, want)
+	}
+	missing := filepath.Join(dir, "absent.yaml")
+	if _, err := ReadOverrides(t.Context(), missing); command.Code(t.Context(), err) != command.ExitNoResult || !strings.HasPrefix(err.Error(), "--secret-overrides "+missing+": ") {
+		t.Errorf("ReadOverrides of a missing file: %v", err)
+	}
+}
+
 // TestRenderFailure: an invalid Bundle fails the render with its
 // diagnostics and stages nothing.
 func TestRenderFailure(t *testing.T) {

@@ -375,13 +375,13 @@ The signatures over the backup and its revocation list, by the online key, verif
 
 `ruralz dev run` loads Plugins only by digest from a registry, possibly local, since `Plugin.spec.image` requires a digest (RZ-CFG-021) and one fetch path keeps development like production. Only `ruralz dev run` verifies Plugin and policy artifact signatures under `warn`: it gives the `ruralzd` it launches the trust policy file `trust-policy.json` in its private directory, a copy of the CLI's `RURALZ_TRUST_POLICY_FILE` decoded as a Node decodes it, its `plugins` policy in mode `warn` and its `trustedRoot` and `keys[]` paths made absolute, or, when the setting is unset or empty, a file holding only `plugins: {mode: warn}`; a file that cannot be read or decoded exits 2. `ruralz test run --bundle` passes the setting unchanged.
 
-`ruralz ai cost` adds up the usage records in the access log's `ai` field, as metrics carry no Consumer label. A Node logs every request that used a provider, whatever `accessLog.when` selects ([Usage in the access log](../architecture/10-observability.md#usage-in-the-access-log)). `--group-by` takes `consumer`, `tier`, `route`, `aimodel` or `provider`. Totals are per currency, unconverted and `approximate`, listing unpriced requests apart.
+`ruralz ai cost` adds up the usage records in the access log's `ai` field, as metrics carry no Consumer label. A Node logs every request that used a provider, whatever `accessLog.when` selects ([Usage in the access log](../architecture/10-observability.md#usage-in-the-access-log)). `--group-by` takes `consumer`, `tier`, `route`, `aimodel` or `provider`; without it a row stands for all usage in one currency. Totals are per currency, exact and unconverted, and `approximate` where a price is missing, listing usage without any price apart ([AI verbs in detail](#ai-verbs-in-detail)).
 
-Each line of `FILE...` or of standard input is a JSON access log record as a Node writes it to standard output, or a batch of OTLP JSON as the Collector's file exporter writes it, one batch per line ([source](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/exporter/fileexporter/README.md)). Lines and records of other kinds, such as process logs, are skipped, and their number prints on standard error. A Node's requests are in both its output and its OTLP export, so feeding the command both counts them twice. A record that a full queue dropped is missing: `ruralz_telemetry_logs_dropped_total` counts those, and `ruralz_ai_cost_total` includes their cost.
+Each line of `FILE...` or of standard input is a JSON access log record as a Node writes it to standard output, or a batch of OTLP JSON as the Collector's file exporter writes it, one batch per line ([source](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/exporter/fileexporter/README.md)). Lines and records of other kinds, such as process logs, are skipped, and their number prints on standard error. The command reads a log as a stream, so its memory grows with the rows it prints, never with the log. A Node's requests are in both its output and its OTLP export, so feeding the command both counts them twice. A record that a full queue dropped is missing: `ruralz_telemetry_logs_dropped_total` counts those, and `ruralz_ai_cost_total` includes their cost.
 
 `ruralz ai models` lists the candidates of every `AIModel` of a Bundle, or with `--revision` of a Revision of the Ruralz Control that `--control` and `--token-file` name. It prints one row per candidate: the `AIModel` resources in name order, and the candidates of each in list order, the order in which `strategy: fallback` tries them. A row holds the `dialect` and `region` of the candidate's `AIProvider`, and the prices that provider's `pricing` has for the candidate's model. `--revision` takes the full digest or `rev-<12 hex>`; with it, `--env` names the Environment that must have recorded the Revision, as on a Revision side of `ruralz bundle diff`, and `[DIR]` and `--environments` are usage errors, since a Revision is rendered already. A Bundle without an `AIModel` prints the table's header alone, or `[]`.
 
-`ruralz ai calibrate` renders the Bundle and measures every `AIProvider` and model pair that an `AIModel` names as a candidate. It sends the sample text the CLI carries to the provider's count endpoint, divides the count it gets by its own `o200k_base` count, and prints the `tokenEstimate` to author; it changes no file ([Authoritative usage and estimates](../architecture/06-ai-llm-gateway.md#authoritative-usage-and-estimates)). It calls each provider at its `baseUrl` with the provider's `credentials`, whose references resolve by the Node's rules or from `--secret-overrides FILE` ([Local ruralzd launched by the CLI](#local-ruralzd-launched-by-the-cli)). A pair whose count fails prints its cause on standard error, the others are still measured, and the command exits 2.
+`ruralz ai calibrate` renders the Bundle and measures every `AIProvider` and model pair that an `AIModel` names as a candidate. It sends the sample text the CLI carries to the provider's count endpoint, divides the count it gets by its own `o200k_base` count, and prints the `tokenEstimate` to author; it changes no file ([Authoritative usage and estimates](../architecture/06-ai-llm-gateway.md#authoritative-usage-and-estimates)). It calls each provider at its `baseUrl` with the provider's `credentials`, whose references resolve by the Node's rules or from `--secret-overrides FILE` ([AI verbs in detail](#ai-verbs-in-detail)). A pair whose count fails prints its cause on standard error, the others are still measured, and the command exits 2.
 
 A ratio depends on the text it is measured on: prose, code and other languages give different ones. `--prompts FILE` measures the operator's own text in place of the sample, UTF-8 of at most 1 MiB (target); a longer, empty or undecodable file is a usage error. That text goes to every provider the command measures.
 
@@ -390,6 +390,85 @@ A ratio depends on the text it is measured on: prose, code and other languages g
 The text form prints one line per event, `<time> <status> <method> <host><path> route=<route> upstream=<upstream> code=<code> <durationMs>ms`, leaving out members that are empty, and, when the event carries headers, one line per value indented by two spaces, in name order: `> <name>: <value>` for a request header and `< <name>: <value>` for a response header, redacted as `/tap` gives them. The Node's text prints by the rule of [Output formats and exit codes](#output-formats-and-exit-codes), control and bidirectional formatting characters as U+FFFD, so a line cannot break the form or drive a terminal, and a line that is no event warns on standard error. `--output json` re-emits every line as received, `{"dropped":N}` lines included.
 
 When the Node ends the stream, as at a Drain or shutdown, an admin port move or a missed write deadline, `ruralz dev tap` says so on standard error and subscribes again with backoff from 1 s, doubling to 30 s (target) and starting over once a subscription is accepted, reading the token file again each time, until Ctrl-C. The first subscription must succeed, else exit 2. A Node that cannot be reached, a refused or reset connection or a missed connection or header deadline, only lengthens the backoff, while a later subscription the Node refuses, with 401, 503 `RZ-RT-019` or any other problem document, redirect or unexpected status, exits 2.
+
+### AI verbs in detail
+
+The AI verbs are Planned (M3: AI gateway). Take an access log `access.log` with these two records, shown without the members that `ruralz ai cost` ignores:
+
+```json
+{"msg":"access","route":"chat","consumer":"web-shop","tier":"gold","ai":[{"aimodel":"support-chat","attempts":[{"candidate":"primary","provider":"anthropic-prod","model":"claude-sonnet-4-5","settlement":"reported","input":2000,"output":512,"currency":"USD","pricing_version":"2026-09-01","cost":"0.01368"}]}]}
+{"msg":"access","route":"chat","consumer":"mobile","tier":"silver","ai":[{"aimodel":"support-chat","attempts":[{"candidate":"primary","provider":"anthropic-prod","model":"claude-sonnet-4-5","settlement":"interrupted","input":1200,"currency":"USD","pricing_version":"2026-09-01","cost":"0.0036"},{"candidate":"local","provider":"ollama","model":"llama3.2","settlement":"reported","input":1180,"output":140}]}]}
+```
+
+`ruralz ai cost --group-by consumer access.log` prints one table per currency and, last, one for the model without a price:
+
+```text
+CURRENCY  CONSUMER  REQUESTS  INPUT  CACHE READ  CACHE WRITE  OUTPUT  USAGE MISSING  COST     APPROXIMATE
+USD       mobile    1         1200   0           0            0       1              0.0036   no
+USD       web-shop  1         2000   0           0            512     0              0.01368  no
+USD       TOTAL     2         3200   0           0            512     1              0.01728  no
+
+CURRENCY  CONSUMER  REQUESTS  INPUT  CACHE READ  CACHE WRITE  OUTPUT  USAGE MISSING  COST  APPROXIMATE
+-         mobile    1         1180   0           0            140     0              -     -
+-         TOTAL     1         1180   0           0            140     0              -     -
+```
+
+| Column | JSON and CSV | Content |
+|---|---|---|
+| `CURRENCY`, `COST` | `currency`, `cost` | The currency and the exact decimal cost; for usage without a price `-`, no member in JSON and an empty cell in CSV |
+| `CONSUMER`, `TIER`, `ROUTE`, `AIMODEL` or `PROVIDER` | `consumer`, `tier`, `route`, `aiModel` or `provider` | The name the row stands for, only with `--group-by`. Rows are in name order; usage without such a name, as of a request without a Consumer, comes last and is marked as a missing price is |
+| `REQUESTS` | `requests` | The requests with such usage, each counted once in a row and once in `TOTAL`, however many calls it made |
+| `INPUT`, `CACHE READ`, `OUTPUT` | `inputTokens`, `cacheReadInputTokens`, `outputTokens` | The tokens as [Cost tracking and attribution](../architecture/06-ai-llm-gateway.md#cost-tracking-and-attribution) counts them, input without cached tokens and output with reasoning |
+| `CACHE WRITE` | `cacheWriteInputTokens`, `extendedCacheWriteInputTokens` | The input written to the Prompt Cache; the table adds up both lifetimes |
+| `USAGE MISSING` | `usageMissing` | The attempts that lost their final usage, for which the provider may bill more than the row shows |
+| `APPROXIMATE` | `approximate` | `yes`, or `true` in JSON and CSV, when the `pricing` lacks a price of its own for some of the usage |
+| None | `reasoningTokens`, `webSearches`, `webFetches` | The reasoning in the output, and the calls of server tools |
+
+JSON and CSV hold the rows without `TOTAL`, and an attempt that used nothing, such as a failed one, is in no row. A log without usage gives the header alone, or `[]`. `--output csv` puts a single quote before a name whose first character after white space is `=`, `+`, `-` or `@`, or the full-width form of one, so that a spreadsheet takes no name of the log for a formula; the table and `--output json` show the name without it. It encloses a name in double quotes unless that holds only letters, digits, `-`, `_` and `.`, since some spreadsheets split a line at semicolons too.
+
+What the command leaves out it says on standard error, and still exits 0:
+
+- A damaged line, and a record whose usage records cannot be read, are left out. One warning gives their number, and the place and the reason of the first, never its text.
+- Usage whose name a Node cut to keep a record within its limit is in the row without a name, since the start of a name may be that of another thing. A warning counts those access records.
+
+A `FILE` that cannot be read, a directory, and one that is compressed, binary or UTF-16 text exit 2 without a total, since a sum of the other files would look whole. Without a `FILE` standard input is read, and `-` as `FILE` is a usage error.
+
+`ruralz ai calibrate --env prod --environments control/environments.yaml ./bundle` prints one `AIProvider` document for each provider it measured:
+
+```yaml
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: anthropic-prod
+spec:
+  tokenEstimate:
+    models:
+      - model: claude-sonnet-4-5
+        ratio: "1.15"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: openai-prod
+spec:
+  tokenEstimate:
+    models:
+      - model: gpt-4.1-mini
+        ratio: "1.01"
+```
+
+The lines below `spec` go into the resource of that name, or the whole output into a file of `overlays/prod/`. The Bundle names the `baseUrl` that its credentials go to, so the command SHOULD run only on a Bundle whose authors may hold them.
+
+| Concern | Rule |
+|---|---|
+| Text | Goes to the provider as one user message, whose frame counts too, so a text of some thousand tokens gives a better ratio than a short one. The sample is about 1,450 tokens of prose, code and several languages |
+| Ratio | The provider's count divided by the CLI's own, rounded up to two decimals, since an estimate that is too low overshoots a Token Budget |
+| Calls | One per pair, never retried, at most 8 providers at a time and the models of each one after another (target). A count ends after 30 s, an `ollama` completion, for which the server may load the model, after 5 min, and an answer holds at most 1 MiB (targets) |
+| Addresses | Only the origin of `baseUrl` and, for `credentials.oauth2`, the endpoints its grant type gets the token from, under the egress rule of a Node ([Secrets](../architecture/08-security-and-identity.md#secrets) rule 6), and no redirect is followed. `RURALZ_FETCH_ALLOW` is `127.0.0.0/8,::1` when the CLI's environment leaves it unset |
+| Credentials | Only those of the providers it measures are read, under the rules and the process settings of a Node: `RURALZ_SECRET_*` variables, `RURALZ_SECRET_ROOT` and `RURALZ_VAULT_*`. `--secret-overrides FILE` puts local files in their place by the rules of [Local ruralzd launched by the CLI](#local-ruralzd-launched-by-the-cli). A `kubernetes` reference needs an entry there, as the CLI has no Kubernetes client, and so does a `file` reference on Windows, where its path names no file |
+| `credentials.sigv4` | Cannot be measured, as the CLI links no AWS signer. An Environment for the measurement whose overlay sets `credentials.sigv4` to null, `credentials.apiKey` to an Amazon Bedrock API key and `baseUrl` to the runtime endpoint can |
+| Failure | One line per pair on standard error, such as `ruralz ai calibrate: AIProvider openai-prod, model gpt-4.1-mini: a limit of the account is reached (HTTP status 429)`. The cause never repeats a credential, the text or what the provider wrote |
+| Nothing to measure | A Bundle without an `AIModel` says so on standard error, prints no document, or `[]`, and exits 0 |
 
 ### Plugin verbs in detail
 
@@ -789,9 +868,9 @@ Data goes to standard output; progress, warnings and prompts to standard error. 
 | `ruralz node list` | A table: `NODE`, `CLUSTER`, `STATE`, `ACTIVE`, `LAST-KNOWN-GOOD`, `VERSION`, `LAST SEEN` | One object whose `nodes` holds the Nodes |
 | `ruralz node token` | The token, alone; nothing with `--output-file` | `id`, `cluster`, `token` (absent with `--output-file`), `expires`, `serverCaFingerprint`, `trustRootFingerprint` |
 | `ruralz node revoke` | One line: `node <id> of Cluster <name> is revoked since <time>` | The Node |
-| `ruralz ai cost` | Table per currency; also `--output csv` | Rows with `currency` and `approximate` |
+| `ruralz ai cost` | A table per currency, then one for usage without a price ([columns](#ai-verbs-in-detail)); also `--output csv` | Rows with the `--group-by` name, `currency` and `cost` when priced, `approximate` and the counts |
 | `ruralz ai models` | A table: `AIMODEL`, `STRATEGY`, `CANDIDATE`, `PROVIDER`, `DIALECT`, `REGION`, `MODEL`, `WEIGHT`, `INPUT` and `OUTPUT` (the prices of a million tokens), `CURRENCY`, `WHEN`; `-` for what is not set | Rows with `aiModel`, `strategy`, `candidate`, `provider`, `dialect`, `model` and, when set, `region`, `weight`, `price` and `when`; `price` holds `currency`, `version` and the prices of the model's `pricing` entry |
-| `ruralz ai calibrate` | The `tokenEstimate` of each `AIProvider`, as YAML to paste into its resource | Rows with `provider`, `model` and `ratio` |
+| `ruralz ai calibrate` | The `tokenEstimate` of each `AIProvider`, as YAML to paste into its resource (`--output yaml`) | Rows with `provider`, `model` and `ratio` |
 | `ruralz dev run` | At readiness, one block: `revision` (`rev-<12 hex>` and the full digest), `testDigest`, `admin` (the URL), `adminTokenFile`, one `listener <name>: <URL>` line per listener, the port mapping, and a `ruralz dev tap` command line to paste; after each reload, `active rev-<12 hex>` or `rejected, still serving rev-<12 hex>` | One NDJSON object per event: `event` (`ready`, `active` or `rejected`), `revision`, `digest`, `testDigest`, `admin`, `adminTokenFile`, `listeners` (`name`, `url`), `ports` (`name`, `port`, `testPort`; `[]` without a rewrite), describing the test render the Node serves after the event: the new one for `ready` and `active`, the one it still serves for `rejected` |
 | `ruralz dev tap` | One line per event, its headers on indented lines | Every `/tap` line as received, `{"dropped":N}` included |
 | `ruralz node drain` | One line on standard error; nothing on standard output | `nodeId`, `pid`, `seconds`, `result` (`drained` or `timeout`) |
@@ -800,7 +879,7 @@ Data goes to standard output; progress, warnings and prompts to standard error. 
 
 `pluginAbi` and `controlStream` name the Plugin ABI and the Control Stream protocol that the binaries of its release serve, `ruralz.plugin.v1` and `ruralz.control.v1`; `apiVersions` lists the configuration apiVersions the binary serves, and `schemaLevels` maps each to the highest schema level the binary serves, such as `{"ruralz/v1alpha1": 1}`, which the text form prints as `ruralz/v1alpha1=1`.
 
-`ruralz bundle validate` prints its diagnostics as its data. `ruralz bundle render`, `build`, `push` and `diff`, and `ruralz ai models`, print theirs, errors and warnings alike, as text lines on standard error in every mode, `diff` prefixing each line with `from:` or `to:` for its side. With `--output json`, a `render` or `diff` that fails on diagnostics also prints them as one array on standard output, each `diff` entry carrying `side` (`from` or `to`), and exits as an invalid Bundle does: 1 for `render`, 2 for `diff`; the objects of `build` and `push` carry them in `diagnostics`.
+`ruralz bundle validate` prints its diagnostics as its data. `ruralz bundle render`, `build`, `push` and `diff`, and `ruralz ai models` and `ruralz ai calibrate`, print theirs, errors and warnings alike, as text lines on standard error in every mode, `diff` prefixing each line with `from:` or `to:` for its side. With `--output json`, a `render` or `diff` that fails on diagnostics also prints them as one array on standard output, each `diff` entry carrying `side` (`from` or `to`), and exits as an invalid Bundle does: 1 for `render`, 2 for `diff`; the objects of `build` and `push` carry them in `diagnostics`.
 
 Human output is colored only when its stream is a terminal that takes ANSI color (`TERM` is not `dumb`; on Windows, a console with virtual terminal processing) and `NO_COLOR` is unset or empty: in the human diff, `+` lines green, `-` lines red, `~` and `>` lines yellow; diagnostic severities, `error` red and `warning` yellow; and `ruralz dev tap` statuses, 2xx and 3xx green, 4xx yellow and 5xx red. JSON, files and pipes are never colored.
 

@@ -1,11 +1,13 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package secret is the contract for resolved secretRef values. Only Nodes
-// resolve secrets (Security and identity, "Secrets" rule 1); the resolver
-// lives in internal/secret/resolver, which ruralz and ruralz-control never
-// import (depguard). A Value never prints its bytes: every formatting,
-// logging and encoding path yields "[REDACTED]".
+// Package secret is the contract for resolved secretRef values. Nodes resolve
+// secrets, and so does ruralz ai calibrate, for the credentials of the
+// providers it calls (docs/architecture/08-security-and-identity.md "Secrets",
+// rule 1); the resolver lives in internal/secret/resolver, which
+// ruralz-control and the other commands of ruralz never import (depguard). A
+// Value never prints its bytes: every formatting, logging and encoding path
+// yields "[REDACTED]".
 package secret
 
 import (

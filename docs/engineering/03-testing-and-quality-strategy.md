@@ -467,7 +467,7 @@ Unit cases script chunks, gates, token counts and at most one fault per stream; 
 
 Recorded request bodies show that C reached the upstream output-token limit, `cache_control` markers arrived byte for byte on native passthrough (SM-11), and, for `openai` Chat Completions, the Node set `stream_options.include_usage` and hid the usage chunk from clients that did not ask ([AI/LLM gateway](../architecture/06-ai-llm-gateway.md)).
 
-The mock also serves the endpoints that Ruralz calls on its own account: embeddings for `ai.semantic-cache`, the `ollama` ones for air-gapped tests among them; the moderation endpoints of `openai` and `mistral` for `ai.guardrail`; and the count endpoint of every dialect that has one, all but `ollama`, for `ruralz ai calibrate`. An embedding is made from its text, so equal texts are equal vectors, and a test may fix the vector of a text. Model lists name the models of the account.
+The mock also serves the endpoints that Ruralz calls on its own account: embeddings for `ai.semantic-cache`, the `ollama` ones for air-gapped tests among them; the moderation endpoints of `openai` and `mistral` for `ai.guardrail`; and the count endpoint of every dialect that has one, all but `ollama`, whose completion reports its input instead, for `ruralz ai calibrate`. An embedding is made from its text, so equal texts are equal vectors, and a test may fix the vector of a text. Model lists name the models of the account.
 
 *Figure 2: a Token Budget test against the AI provider mock, with a stream that loses its usage chunk.*
 

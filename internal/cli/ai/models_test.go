@@ -7,10 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"flag"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -249,19 +246,11 @@ func TestModelsUnreadable(t *testing.T) {
 		want(t, "a file without an Environment", command.ExitNoResult, "", "ruralz ai models: no Environment in "+envs+"\n")
 }
 
-// errFull is a full disk behind standard output.
-var errFull = errors.New("no space left on device")
-
-// full refuses every write.
-type full struct{}
-
-func (full) Write([]byte) (int, error) { return 0, errFull }
-
 // TestModelsUnwritten exits 2 when the list cannot be written.
 func TestModelsUnwritten(t *testing.T) {
 	dir := writeBundle(t, modelsBundle())
 	for _, format := range []string{"text", "json"} {
-		runTo(t, full{}, nil, "ai", "models", "--output", format, dir).want(t, format, command.ExitNoResult, "",
+		runTo(t, Options{}, full{}, nil, "ai", "models", "--output", format, dir).want(t, format, command.ExitNoResult, "",
 			"ruralz ai models: write standard output: no space left on device\n")
 	}
 }
@@ -437,25 +426,17 @@ func TestModelsMilestone(t *testing.T) {
 		t.Errorf("before the track exits = exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
 	}
 	r := run(t, nil, "ai", "--help")
-	if r.code != command.ExitOK || !strings.Contains(r.stdout, "  models  List AIModel candidates\n") {
+	if r.code != command.ExitOK || !strings.Contains(r.stdout, "  models     List AIModel candidates\n") {
 		t.Errorf("ruralz ai --help = exit %d, %q", r.code, r.stdout)
 	}
 }
 
-// update rewrites the golden files: go test ./internal/cli/ai -update.
-var update = flag.Bool("update", false, "rewrite testdata golden files")
-
-// TestModelsHelp pins the help of ruralz ai models.
-func TestModelsHelp(t *testing.T) {
-	path := filepath.Join("testdata", "models-help.golden")
-	if *update {
-		if err := os.WriteFile(path, []byte(run(t, nil, "ai", "models", "--help").stdout), 0o600); err != nil {
-			t.Fatal(err)
-		}
+// TestHelp pins the help of every command.
+func TestHelp(t *testing.T) {
+	for _, name := range []string{"calibrate", "cost", "models"} {
+		t.Run(name, func(t *testing.T) {
+			r := run(t, nil, "ai", name, "--help")
+			r.want(t, "--help", command.ExitOK, golden(t, name+"-help.golden", r.stdout), "")
+		})
 	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run(t, nil, "ai", "models", "--help").want(t, "--help", command.ExitOK, string(want), "")
 }

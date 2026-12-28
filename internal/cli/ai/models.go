@@ -166,14 +166,14 @@ type row struct {
 	Weight *int32 `json:"weight,omitempty"`
 	// Price is what the AIProvider's pricing says of the model, absent when
 	// it says nothing.
-	Price *price `json:"price,omitempty"`
+	Price *priceEntry `json:"price,omitempty"`
 	// When is the expression that admits the candidate, absent when it has
 	// none.
 	When string `json:"when,omitempty"`
 }
 
-// price is the entry of an AIProvider's pricing for one model.
-type price struct {
+// priceEntry is the entry of an AIProvider's pricing for one model.
+type priceEntry struct {
 	// Currency and Version are the price table's.
 	Currency string `json:"currency"`
 	Version  string `json:"version"`
@@ -202,7 +202,7 @@ func candidates(b *hub.Bundle) []row {
 			if p, ok := hub.Object[v1alpha1.AIProvider](res); ok && p != nil {
 				one.Dialect, one.Region = p.Spec.Dialect, p.Spec.Region
 				if e := provider.Price(&p.Spec, c.Model); e != nil {
-					one.Price = &price{Currency: p.Spec.Pricing.Currency, Version: p.Spec.Pricing.Version, ModelPrice: *e}
+					one.Price = &priceEntry{Currency: p.Spec.Pricing.Currency, Version: p.Spec.Pricing.Version, ModelPrice: *e}
 				}
 			}
 			rows = append(rows, one)

@@ -322,8 +322,7 @@ func (r *Renderer) rewrite(ctx context.Context, res *pipeline.Result, out *Rende
 				failed = append(failed, diag.Diagnostic{
 					Code: codeSecret, Severity: diag.SeverityError,
 					Location: res.Files.Location(ref.Pos), Resource: resource, Path: c.Path(),
-					Message: fmt.Sprintf("secretRef %s:%s has no entry in --secret-overrides %s; with overrides every file reference needs one",
-						provider, name, ov.file),
+					Message: ov.missing(provider, name),
 				})
 			}
 			return schemaidx.ErrSkipChildren

@@ -89,10 +89,12 @@ func (f *Flags) String(p *string, name, placeholder, value, usage string, c Comp
 }
 
 // Enum binds a string flag whose value must be one of values; its
-// placeholder lists them (yaml|json). The check runs after parsing, so
-// modes added by EnumMode can depend on flags given later on the line.
+// placeholder lists them (yaml|json). An empty value is no default: *p stays
+// empty without the flag, which itself never takes an empty value. The check
+// runs after parsing, so modes added by EnumMode can depend on flags given
+// later on the line.
 func (f *Flags) Enum(p *string, name, value string, values []string, usage string) {
-	if !slices.Contains(values, value) {
+	if value != "" && !slices.Contains(values, value) {
 		panic(fmt.Sprintf("command: default %q of --%s is not one of its values", value, name))
 	}
 	*p = value
