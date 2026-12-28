@@ -17,27 +17,20 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 )
 
-// withoutEngine writes into dir an overlay of the go command that takes the
-// hooks of pinned content out of internal/filter/builtin/checks, through which
-// every binary links the engine, and returns its path. The study measures what
-// the engine adds to a binary that lacks it.
+// withoutEngine writes into dir an overlay of the go command that leaves of
+// internal/graphql/planner, the one package that imports the engine
+// (docs/adr/0012-graphql-engine-graphql-go-tools.md), its API alone, and returns
+// its path. The study measures what the engine adds to a binary that lacks it.
 func withoutEngine(t *testing.T, dir string) string {
 	t.Helper()
-	hooks, err := filepath.Abs(filepath.Join("..", "..", "..", "internal", "filter", "builtin", "checks", "pinned.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stub := filepath.Join(dir, "pinned.go")
-	data, err := json.Marshal(map[string]map[string]string{"Replace": {hooks: stub}})
+	planner := filepath.Join("..", "..", "..", "internal", "graphql", "planner")
+	data, err := json.Marshal(map[string]map[string]string{"Replace": apiOnly(t, planner, dir)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	overlay := filepath.Join(dir, "overlay.json")
-	const source = "package checks\n\nimport \"github.com/ravindu-rev/ruralz/internal/config/hub\"\n\n// Pinned returns no hook.\nfunc Pinned() hub.PinnedHooks { return nil }\n"
-	for path, content := range map[string]string{stub: source, overlay: string(data)} {
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(overlay, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	return overlay
 }
@@ -101,6 +94,11 @@ func TestBinaryGrowth(t *testing.T) {
 		t.Logf("%s: %d bytes, %d with the engine: %+.1f MiB", tc.binary, base, probe, float64(probe-base)/mib)
 		if probe-base > tc.ceiling {
 			t.Errorf("%s grows %.1f MiB with the engine, over its %d MiB ceiling", tc.binary, float64(probe-base)/mib, tc.ceiling/mib)
+		}
+	}
+	for _, binary := range []string{"./cmd/ruralzd", "./cmd/ruralz", "./cmd/ruralz-control"} {
+		if i := slices.IndexFunc(deps(t, binary, overlay), func(p string) bool { return strings.HasPrefix(p, "github.com/wundergraph/") }); i >= 0 {
+			t.Errorf("%s links the engine without internal/graphql/planner", binary)
 		}
 	}
 	planning := deps(t, "./test/study/graphql/testdata/probe/ruralz", overlay)
