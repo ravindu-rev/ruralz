@@ -611,9 +611,11 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 	return nil
 }
 
-// buildDrain builds the Drain and its steps after the deadline: the admin
-// server, the Filter Components, the State Store manager and the
-// telemetry runtime, in that order.
+// buildDrain builds the Drain and what it stops after the deadline, in this
+// order: the Filter Components and the admin server with the open requests,
+// then the State Store manager and the telemetry runtime, which have the last
+// writes of the Node. An admin request may hang, so the admin server comes
+// after the Components, which need a moment to end.
 func (n *node) buildDrain(ctx context.Context) *refusal {
 	loopCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	n.loopCtx, n.stop = loopCtx, stop
@@ -621,12 +623,14 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 	compCtx, stopComps := context.WithCancel(context.WithoutCancel(ctx))
 	n.stopComps = stopComps
 	n.components = newSupervisor(compCtx, n.log, n.failed)
-	steps := []drain.Step{
-		{Name: "admin server", Run: n.stopAdmin},
+	stops := []drain.Step{
 		{Name: "filter components", Run: func(ctx context.Context) error {
 			n.stopComps()
 			return n.components.wait(ctx)
 		}},
+		{Name: "admin server", Run: n.stopAdmin},
+	}
+	steps := []drain.Step{
 		{Name: "state store", Run: n.stores.Close},
 		{Name: "telemetry", Run: n.rt.Shutdown},
 	}
@@ -634,7 +638,7 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 	n.drainer, err = drain.New(drain.Config{
 		Readiness: n.tracker, Listeners: n.set, Retirer: n.retirer, Notifier: n.notifier, Lock: n.lock,
 		StopSource: n.loader.Stop, GoAway: n.streams.Drain,
-		Connections: n.conns.Open, Steps: steps, Clock: n.clk, Rand: n.p.rand,
+		Connections: n.conns.Open, Stops: stops, Steps: steps, Clock: n.clk, Rand: n.p.rand,
 		Logger: n.rt.Logger(componentDrain),
 	})
 	if err != nil {

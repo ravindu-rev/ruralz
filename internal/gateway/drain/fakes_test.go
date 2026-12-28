@@ -103,31 +103,56 @@ type fakeLock struct {
 
 func (l *fakeLock) Release() error { l.ev.add("lock"); return l.err }
 
+// slow is how a part that takes its time goes on once it recorded its event,
+// by the event's name; nil returns at once.
+type slow func(ctx context.Context, part string) error
+
+func (s slow) wait(ctx context.Context, part string) error {
+	if s == nil {
+		return nil
+	}
+	return s(ctx, part)
+}
+
 type fakeListeners struct {
 	ev    *events
 	bound bool
+	slow  slow
 }
 
-func (l *fakeListeners) Bound() bool         { return l.bound }
-func (l *fakeListeners) StopAccepting()      { l.ev.add("stop") }
+func (l *fakeListeners) Bound() bool { return l.bound }
+func (l *fakeListeners) StopAccepting() {
+	l.ev.add("stop")
+	_ = l.slow.wait(context.Background(), "stop")
+}
 func (l *fakeListeners) ShutdownShard(i int) { l.ev.add(fmt.Sprintf("shard%d", i)) }
-func (l *fakeListeners) Shutdown(context.Context) error {
+func (l *fakeListeners) Shutdown(ctx context.Context) error {
 	l.ev.add("shutdown")
-	return nil
+	return l.slow.wait(ctx, "shutdown")
 }
-func (l *fakeListeners) Close() error { l.ev.add("close"); return nil }
 
-type fakeRetirer struct{ ev *events }
+func (l *fakeListeners) Close() error {
+	l.ev.add("close")
+	return l.slow.wait(context.Background(), "close")
+}
 
-func (r *fakeRetirer) EndAll(_ context.Context, reason snapshot.EndReason) (int, error) {
+type fakeRetirer struct {
+	ev   *events
+	slow slow
+}
+
+func (r *fakeRetirer) EndAll(ctx context.Context, reason snapshot.EndReason) (int, error) {
 	if reason != snapshot.EndDrain {
 		return 0, errors.New("not the drain reason")
 	}
 	r.ev.add("endall")
-	return 3, nil
+	return 3, r.slow.wait(ctx, "endall")
 }
 
-func (r *fakeRetirer) Close(context.Context) error { r.ev.add("retirer"); return nil }
+func (r *fakeRetirer) Close(ctx context.Context) error {
+	r.ev.add("retirer")
+	return r.slow.wait(ctx, "retirer")
+}
 
 // captureHandler keeps every record as "LEVEL message key=value ...".
 type captureHandler struct {
@@ -179,7 +204,7 @@ type rig struct {
 }
 
 // newRig returns a Drainer over fakes: a Node seen ready, with a listener
-// bound, two shutdown steps and the middle of every wave drawn.
+// bound, a part to stop, a shutdown step and the middle of every wave drawn.
 func newRig(t *testing.T, mod ...func(*rig, *Config)) *rig {
 	t.Helper()
 	clk := clocktest.New(time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC))
@@ -201,13 +226,11 @@ func newRig(t *testing.T, mod ...func(*rig, *Config)) *rig {
 		Lock:       r.lock,
 		StopSource: func() { ev.add("source") },
 		GoAway:     func(window time.Duration) { ev.add("goaway " + window.String()) },
-		Steps: []Step{
-			{Name: "admin", Run: func(context.Context) error { ev.add("step:admin"); return nil }},
-			{Name: "telemetry", Run: func(context.Context) error { ev.add("step:telemetry"); return nil }},
-		},
-		Clock:  clk,
-		Rand:   half,
-		Logger: slog.New(r.logs),
+		Stops:      []Step{{Name: "admin", Run: func(context.Context) error { ev.add("step:admin"); return nil }}},
+		Steps:      []Step{{Name: "telemetry", Run: func(context.Context) error { ev.add("step:telemetry"); return nil }}},
+		Clock:      clk,
+		Rand:       half,
+		Logger:     slog.New(r.logs),
 	}
 	for _, m := range mod {
 		m(r, &cfg)
@@ -265,7 +288,7 @@ func waveAt(stop time.Duration, i int) time.Duration {
 
 // deadlineEvents are the deadline phase's events at offset at: every shard
 // left shut down, the remaining work ended, the retirer and the listeners
-// closed, then the steps.
+// closed, then the part to stop and the step.
 func deadlineEvents(at time.Duration) []string {
 	evs := []string{fmt.Sprintf("stop@%v", at)}
 	for i := range Waves {

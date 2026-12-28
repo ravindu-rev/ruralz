@@ -111,11 +111,12 @@
 //
 // Run returns the Drain's exit code (internal/gateway/drain): 0 after a
 // stop signal or an accepted handover, 1 after a failed part. The end of
-// Run's context counts as a stop signal. After the Drain deadline its
-// steps shut down, in order, the admin server, the Filter Components (once
-// the last snapshot retired), the State Store manager with its post-commit
-// queue, and the telemetry runtime with its final flush; Run then stops
-// every remaining goroutine before it returns.
+// Run's context counts as a stop signal. After the Drain deadline it stops,
+// in order, the Filter Components (once the last snapshot retired) and the
+// admin server, then the State Store manager with its post-commit queue, and
+// the telemetry runtime with its final flush, which wait 2 s at most for what
+// comes before them; Run then stops every remaining goroutine before it
+// returns.
 //
 // # Several Nodes in one process
 //

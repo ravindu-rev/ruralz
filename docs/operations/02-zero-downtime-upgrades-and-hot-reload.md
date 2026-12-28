@@ -251,8 +251,11 @@ Before, Kubernetes    preStop sleep hook: 5 s                                   
                       connections, spread uniformly                                     (target)
 25 s                  Drain deadline, 20 s after stop-accepting: remaining work ends
                       with RZ-RT-016 through the Data plane ending protocol             (target)
-25 to 30 s            flush the post-commit queue and telemetry, 5 s at most, then exit
-                      0; exit bound 30 s after SIGTERM                                  (target)
+25 to 27 s            the last requests end and the admin server stops, 2 s at most;
+                      the connections still open 1.5 s after the deadline close         (target)
+25 to 30 s            once that is over, at 27 s at the latest: flush the post-commit
+                      queue and telemetry, 3 s at least, then exit 0; exit bound 30 s
+                      after SIGTERM                                                     (target)
 Kubernetes            terminationGracePeriodSeconds 45 s                                (target)
 systemd               TimeoutStopSec 40 s                                               (target)
 ```
@@ -260,6 +263,8 @@ systemd               TimeoutStopSec 40 s                                       
 The Drain sends one GOAWAY per HTTP/2 connection, not the RFC 9113 pair ([source](https://www.rfc-editor.org/rfc/rfc9113.html)), and one per HTTP/3 connection, Planned (M3: HTTP/3): a request that crosses it on the way is refused with `H3_REQUEST_REJECTED`, so its client may send it again on a new connection ([source](https://www.rfc-editor.org/rfc/rfc9114.html#section-5.2)). `Server.Shutdown` closes a server's listeners and idle connections and sends every one of its GOAWAYs at once, and ignores hijacked connections such as WebSockets ([source](https://pkg.go.dev/net/http#Server.Shutdown)). So each client listener serves through K = 8 `http.Server` shards (target) that share the handler: a dispatching listener accepts every connection and hands it round-robin to the shards' channel-fed listeners, in one turn order every client listener of the Node shares, so shard i of every listener together holds an eighth of the Node's connections, and the Drain shuts the shards down one at a time across the window. A listener with `http3: true`, Planned (M3: HTTP/3), has K HTTP/3 shards beside them, which its QUIC connections join in the same turn order. Clients thus reconnect in K waves, without a per-connection GOAWAY API or the banned `golang.org/x/net/http2` Server.
 
 The Node keeps a registry of its long-lived streams and sessions, hijacked connections included, since a GOAWAY ends none of them. At stop-accepting the Drain gives each a uniformly random time within the jitter window, and one that opens later a time within what is left of it. A stream told to go away ends behind the chunk in hand, in the words of its protocol. A model's completion and a gRPC call end by themselves and are not told, and a Drain that a second signal sends to its deadline tells none.
+
+What still runs at the deadline cannot take the time of the Node's last writes, such as Quota settlements, access records and spans. After 1.5 s (target) the Node closes the client connections still open, so a request whose client takes nothing ends there and still leaves its own records. After 2 s (target) the flush begins whatever still runs, such as an admin request that hangs.
 
 Kubernetes runs preStop before SIGTERM inside the grace period ([source](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/)), 30 s by default ([source](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/)), too short here:
 `terminationGracePeriodSeconds` MUST exceed the preStop wait plus the exit bound (Drain deadline plus flush), 45 s against 5 s plus 30 s (target), as `TimeoutStopSec` exceeds 30 s (target).
@@ -289,7 +294,8 @@ gantt
     WebSocket 1001 and SSE end, jittered      :s1, 10, 10s
     section In-flight work
     Requests finish before the deadline       :w1, 10, 20s
-    Flush post-commit queue and telemetry     :w2, 30, 5s
+    What still runs ends, 2 s at most         :w2, 30, 2s
+    Flush post-commit queue and telemetry     :w3, 32, 3s
     section Margin
     Exited, margin before SIGKILL             :m1, 35, 10s
 ```

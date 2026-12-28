@@ -19,9 +19,8 @@ import (
 
 // RetireTimeout is how long the shared connections of a Route have to end once its
 // snapshot is over (target; docs/architecture/07-multi-protocol.md "Multiplexing").
-// The last snapshot of a Node is over at the deadline of its Drain, which leaves 5 s
-// for this and for what the Node still has to write, so an Upstream that takes nothing
-// gets a part of them.
+// The last snapshot of a Node is over at the deadline of its Drain, which leaves 2 s for
+// all that still runs, so an Upstream that takes nothing gets a part of them.
 const RetireTimeout = time.Second
 
 // share has the shared connections of one Route on one snapshot, one for each

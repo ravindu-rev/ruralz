@@ -232,6 +232,78 @@ func TestEndAllErrors(t *testing.T) {
 	x.unpin(p)
 }
 
+// TestEndAllKeepsToItsContext: a request whose handler holds its mutex, as
+// while it writes its header section to a client that takes nothing, holds up
+// EndAll no longer than its context. The other requests are ended by then and
+// counted; the callback of this one goes on, Close and Unpin wait for it, and
+// it ends the request once the handler lets go.
+func TestEndAllKeepsToItsContext(t *testing.T) {
+	x := newHarness(t, Config{}, false)
+	a := newSnap("a", nil)
+	x.publish(a)
+	free, held := x.pin(0), x.pin(1)
+	held.rec.Mu.Lock()
+	type result struct {
+		n   int
+		err error
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan result, 1)
+	go func() {
+		n, err := x.h.EndAll(ctx, snapshot.EndDrain)
+		done <- result{n, err}
+	}()
+	waitFor(t, "the callback of the held request alone", func() bool {
+		x.h.ws.mu.Lock()
+		defer x.h.ws.mu.Unlock()
+		_, waits := x.h.ws.active[held.rec]
+		return waits && free.cancels.Load() == 1 && len(x.h.sem) == 1
+	})
+	select {
+	case r := <-done:
+		t.Fatalf("EndAll = %d, %v while a callback waits for its request", r.n, r.err)
+	default:
+	}
+	cancel()
+	select {
+	case r := <-done:
+		if r.n != 1 || !errors.Is(r.err, context.Canceled) {
+			t.Errorf("EndAll = %d, %v at the end of its context; want 1, Canceled", r.n, r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("EndAll outlasts its context")
+	}
+	x.unpin(free)
+
+	unpinned := make(chan struct{})
+	go func() {
+		x.unpin(held)
+		close(unpinned)
+	}()
+	waitFor(t, "the last pin to go", func() bool { return a.Pins.Count() == 0 })
+	if err := x.h.Close(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Close = %v while a callback runs, want Canceled", err)
+	}
+	select {
+	case <-unpinned:
+		t.Fatal("Unpin returned while the request's callback was running")
+	case <-time.After(20 * time.Millisecond):
+	}
+	held.rec.Mu.Unlock()
+	select {
+	case <-unpinned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Unpin did not return after the callback finished")
+	}
+	if ended(held.rec) != snapshot.EndDrain || held.cancels.Load() != 1 {
+		t.Errorf("the held request ended %d with %d cancels, want EndDrain once", ended(held.rec), held.cancels.Load())
+	}
+	if err := x.h.Close(t.Context()); err != nil {
+		t.Errorf("Close = %v once every callback is over, want nil", err)
+	}
+}
+
 // TestEndingGoroutinesAreBounded holds every request mutex so the
 // callbacks block: no more than MaxEnding run at once, and all complete
 // once the mutexes are released.
