@@ -4,6 +4,7 @@
 package dev
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/cli/restclient/resttest"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 )
@@ -350,6 +352,32 @@ func TestRunFailureColors(t *testing.T) {
 		inv.wait(t)
 		if !strings.Contains(inv.stderr.String(), c.want) {
 			t.Errorf("%q: stderr %q lacks %q", c.environ, inv.stderr, c.want)
+		}
+	}
+}
+
+// TestDiagnosticsArePrintable: what a diagnostic quotes from a Bundle or an
+// artifact stays on its line and cannot drive the terminal, with and without
+// color.
+func TestDiagnosticsArePrintable(t *testing.T) {
+	ds := diag.List{{
+		Code: "RZ-CFG-005", Severity: diag.SeverityWarning, Location: diag.Location{File: "a\x1b[2J.yaml", Line: 3, Column: 7},
+		Message: "the value is \"\x1b]0;title\a\u202e\r\nerror\"",
+	}}
+	for _, c := range []struct {
+		name  string
+		color bool
+		want  string
+	}{
+		{"plain", false, "a\ufffd[2J.yaml:3:7 warning RZ-CFG-005: "},
+		{"colored", true, "a\ufffd[2J.yaml:3:7 \x1b[33mwarning\x1b[0m RZ-CFG-005: "},
+	} {
+		var out bytes.Buffer
+		r := &runner{errw: command.NewLineWriter(&out), colorErr: c.color}
+		r.printDiagnostics(ds)
+		text, ok := strings.CutPrefix(out.String(), c.want)
+		if !ok || strings.Count(text, "\n") != 1 || !strings.HasSuffix(text, "\n") || strings.ContainsAny(text, "\x1b\a\r\u202e") {
+			t.Errorf("%s: printed %q, want one line without control characters after %q", c.name, out.String(), c.want)
 		}
 	}
 }

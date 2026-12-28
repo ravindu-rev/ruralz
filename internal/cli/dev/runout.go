@@ -149,11 +149,12 @@ func (r *runner) printFailure(err error) {
 }
 
 // printDiagnostics writes one text line per diagnostic on standard error,
-// its severity colored on a terminal that takes color: error red, warning
-// yellow.
+// printable (command.Printable), since a message may quote the Bundle or an
+// artifact it pins, its severity colored on a terminal that takes color: error
+// red, warning yellow.
 func (r *runner) printDiagnostics(ds diag.List) {
 	for _, d := range ds {
-		line := d.AppendText(nil)
+		line := []byte(command.Printable(string(d.AppendText(nil))))
 		if r.colorErr {
 			line = colorSeverity(line, d)
 		}
