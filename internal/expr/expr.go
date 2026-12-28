@@ -536,6 +536,10 @@ type Compiler interface {
 	// Residency returns what src, the when of an AIModel candidate, has to
 	// do with data residency; an error when src does not check there.
 	Residency(src string) (Residency, error)
+	// ClientText reports whether src, the body of a transform.request,
+	// writes text of a client as it is and not as a JSON string; an error
+	// when src does not check there.
+	ClientText(src string) (bool, error)
 	// NewBuilder starts a snapshot's program set under the snapshot's
 	// input caps, which decide whether each program needs cost tracking;
 	// prev may be nil, and the zero InputCaps counts every input as

@@ -260,7 +260,8 @@ func (p *Pipeline) Schemas() *schemaidx.Set { return p.schemas }
 func (p *Pipeline) HubIndex() *schemaidx.Index { return p.hub }
 
 // CEL returns the CEL compiler the stages share, which ruralz bundle audit
-// asks for the residency terms of a candidate (expr.Compiler.Residency).
+// asks for the residency terms of a candidate (expr.Compiler.Residency) and
+// for the text of a client in a body (expr.Compiler.ClientText).
 func (p *Pipeline) CEL() expr.Compiler { return p.cel }
 
 // Registry returns the Policy type registry the stages share.

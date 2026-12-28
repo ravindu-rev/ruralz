@@ -37,7 +37,8 @@ const (
 // positions of the run into locations; idx, the hub schema index the run
 // used, supplies the schema defaults of the limits a resource leaves out,
 // since stage G creates no absent object; cel, the compiler the run used,
-// tells the residency terms of a candidate. Findings name no Environment.
+// tells the residency terms of a candidate and the text of a client in a
+// body. Findings name no Environment.
 func Check(v *hub.Validated, files *tree.FileTable, idx *schemaidx.Index, cel expr.Compiler) []Finding {
 	if v == nil || v.Bundle == nil {
 		return nil
@@ -56,6 +57,7 @@ func Check(v *hub.Validated, files *tree.FileTable, idx *schemaidx.Index, cel ex
 			c.plugin(r)
 		case v1alpha1.KindPolicy:
 			c.policy(r)
+			c.promptText(r)
 		case v1alpha1.KindAIModel:
 			c.aiModel(r)
 		default:
@@ -74,7 +76,9 @@ type checker struct {
 	cel   expr.Compiler
 	// models holds what residency learned about each AIModel, by name.
 	models map[string]*modelResidency
-	out    []Finding
+	// prompts holds what promptUses found, nil before.
+	prompts map[string]promptUse
+	out     []Finding
 }
 
 // add records a finding of rule about r at path, located at the path's

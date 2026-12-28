@@ -83,6 +83,15 @@
 //     Policy and serves such a model is ai-residency-semantic-cache
 //     (warning), at the Policy's entry, unless every AIModel it serves sets
 //     allowedRegions.
+//   - ai-prompt-raw-text (warning): a transform.request in front of an ai
+//     Upstream that takes text as it is, so that text of a client can add
+//     messages to the prompt (docs/architecture/03-data-plane.md "Transform
+//     Policies"): at its body when the result is text with text of a client
+//     in it (expr.Compiler.ClientText), and at each replace entry without a
+//     path. A Policy is in front of an ai Upstream when that Upstream
+//     attaches it, or when a Route that runs it sends its body there: in its
+//     upstreams, or in a step that may have the method of the client. The
+//     message names the first such Route.
 //
 // Key-like values in plaintext Plugin config are the run's own RZ-CFG-013
 // warnings, which the audit prints with the rest of its findings.
@@ -142,6 +151,9 @@ const (
 	// RuleAIResidencySemanticCache is a Semantic Cache on a Route whose
 	// candidates split on residency.
 	RuleAIResidencySemanticCache = "ai-residency-semantic-cache"
+	// RuleAIPromptRawText is a transform.request that writes text into the
+	// request of a model as it is.
+	RuleAIPromptRawText = "ai-prompt-raw-text"
 )
 
 // RuleInfo describes one rule of Check: its name and the severity of
@@ -170,6 +182,7 @@ func Rules() []RuleInfo {
 		{RuleAIContentCapture, diag.SeverityWarning},
 		{RuleAIResidencyMixedTerm, diag.SeverityWarning},
 		{RuleAIResidencySemanticCache, diag.SeverityWarning},
+		{RuleAIPromptRawText, diag.SeverityWarning},
 	}
 }
 

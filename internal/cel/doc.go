@@ -58,7 +58,9 @@
 // program, for decisions taken before Filters are built, such as whether
 // a transform's CEL field reads the body it acts on. Residency tells the
 // residency terms of an AIModel candidate's when, and what they read
-// besides Consumer tags, Tier and route, for ruralz bundle audit.
+// besides Consumer tags, Tier and route, and ClientText whether the body of
+// a transform.request writes text of a client as it is, both for ruralz
+// bundle audit.
 //
 // # Cost
 //

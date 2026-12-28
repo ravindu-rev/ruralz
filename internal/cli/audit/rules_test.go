@@ -545,7 +545,7 @@ spec:
 		route("orders", "  policies: [{name: open}, {name: q-run}, {name: r-run}]\n"),
 		aiProvider("eu", "eu"), aiProvider("us", "us"),
 		aiModel("chat", "  captureContent: true\n", candidate{"eu", "eu", whenMixed}, candidate{"us", "us", whenOther}),
-		aiUpstream("llm", "chat"), semanticCachePolicy(), aiRoute("llm", "llm", "cache"),
+		aiUpstream("llm", "chat"), semanticCachePolicy(), transform("ask", textBody, ""), aiRoute("llm", "llm", "cache", "ask"),
 	}
 	fs := audited(t, docs...)
 	seen := map[string]bool{}
