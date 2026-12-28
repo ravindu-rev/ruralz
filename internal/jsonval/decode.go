@@ -88,9 +88,9 @@ func Decode(data []byte, o Options) (v any, cost int64, err error) {
 // Decoder decodes JSON texts with fixed options, reusing its scanner and
 // scratch buffers between calls; the zero Decoder uses the zero Options.
 // After each call it drops its reference to the input and every scratch
-// structure over about 64 KiB (the unescape buffer and the scanner's
-// duplicate-name records and indexes, see Scanner), so a Decoder a caller
-// keeps in a sync.Pool never pins a large body.
+// structure over about 64 KiB (the unescape buffer and the scanner's member
+// names, see Scanner), so a Decoder a caller keeps in a sync.Pool never pins a
+// large body.
 type Decoder struct {
 	opts Options
 	s    Scanner

@@ -574,11 +574,11 @@ func FuzzIndex(f *testing.F) {
 		if invalid == nil {
 			c.Grow(MemberNames(quoted[1 : len(quoted)-1]))
 		}
-		room := cap(c.names)
+		room := cap(c.scan.names.keys)
 		object := bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{"))
 		if err := c.Check(data); (err == nil) != (want == nil && object) {
 			t.Fatalf("Check = %v, Validate = %v", err, want)
-		} else if invalid == nil && cap(c.names) != room {
+		} else if invalid == nil && cap(c.scan.names.keys) != room {
 			t.Fatalf("a text has more than %d names", room)
 		}
 		if err != nil {

@@ -26,10 +26,6 @@ const NoPos Pos = -1
 // IndexEntryBytes is what an Index holds for each value and member name.
 const IndexEntryBytes = 16
 
-// indexKeyBytes is what an Index takes for each member of an object of more
-// than linearNames, until it has compared their names.
-const indexKeyBytes = 8
-
 // firstEntries is the number of entries that an Index has room for before it
 // counts those of a text.
 const firstEntries = 256
@@ -110,7 +106,7 @@ func (x *Index) Reset(data []byte, o IndexOptions) error {
 	x.data = data
 	err := x.build(o)
 	x.scan.Reset(nil, ScanOptions{})
-	if cap(x.keys) > maxScratch/indexKeyBytes {
+	if cap(x.keys) > maxScratchNames {
 		x.keys = nil
 	}
 	x.visits = 0
@@ -234,7 +230,7 @@ func (x *Index) distinct(p Pos, maxCost int64) error {
 	if n <= len(few) {
 		return nil
 	}
-	if x.cost += int64(n) * indexKeyBytes; maxCost > 0 && x.cost > maxCost {
+	if x.cost += int64(n) * NameBytes; maxCost > 0 && x.cost > maxCost {
 		return tooLarge(int(x.nodes[p].start))
 	}
 	if n > cap(x.keys) {
@@ -243,12 +239,15 @@ func (x *Index) distinct(p Pos, maxCost int64) error {
 	if !x.seeded {
 		x.seed, x.seeded = maphash.MakeSeed(), true
 	}
-	keys := x.keys[:0]
+	keys, split := x.keys[:0], splitFor(len(x.nodes))
 	for k := range x.Members(p) {
-		keys = append(keys, newNameKey(x.Hash(x.seed, k), int32(k)))
+		keys = append(keys, split.key(x.Hash(x.seed, k), int(k)))
 	}
-	if first, second, ok := repeated(keys, func(a, b int32) bool { return x.Same(Pos(a), Pos(b)) }); ok {
-		return x.duplicate(Pos(first), Pos(second))
+	same := func(a, b int) bool {
+		return x.Same(Pos(a), Pos(b)) //nolint:gosec // both are places that key got from a Pos
+	}
+	if first, second, ok := repeated(keys, split, same); ok {
+		return x.duplicate(Pos(first), Pos(second)) //nolint:gosec // both are places that key got from a Pos
 	}
 	return nil
 }
@@ -269,9 +268,9 @@ func (x *Index) Data() []byte { return x.data }
 func (x *Index) Entries() int { return len(x.nodes) }
 
 // Cost returns the memory that Reset took for the text, in bytes:
-// IndexEntryBytes for each value and member name, and 8 more for each member
-// of an object of more than 16, which are gone after the check for duplicate
-// names. Beside that an Index has a few KiB that do not depend on the text.
+// IndexEntryBytes for each value and member name, and NameBytes more for each
+// member of an object of more than 16, which are gone after the check for
+// duplicate names. Beside that an Index has a few KiB that do not depend on the text.
 func (x *Index) Cost() int64 { return x.cost }
 
 // Visits returns how many values and member names the methods of the Index

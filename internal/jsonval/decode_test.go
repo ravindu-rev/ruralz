@@ -290,29 +290,15 @@ func manyMembers(n int) []byte {
 	return []byte(b.String())
 }
 
-// checkNamesReleased fails when a reset nameSet keeps scratch over the
-// bounds: records, nesting-level slices, or index maps holding room for
-// more than maxScratchNames entries in total.
+// checkNamesReleased fails when a reset nameSet has open objects or keeps
+// scratch over the bounds.
 func checkNamesReleased(t *testing.T, ns *nameSet) {
 	t.Helper()
-	if ns.data != nil || cap(ns.recs) > maxScratchNames || cap(ns.objs) > maxScratchLevels || cap(ns.index) > maxScratchLevels {
-		t.Fatalf("kept the input or records %d, levels %d, indexes %d", cap(ns.recs), cap(ns.objs), cap(ns.index))
+	if len(ns.keys) != 0 || len(ns.from) != 0 {
+		t.Fatalf("%d names of %d objects are left", len(ns.keys), len(ns.from))
 	}
-	if cap(ns.a) > maxScratch || cap(ns.b) > maxScratch {
-		t.Fatalf("kept unescape buffers of %d and %d bytes", cap(ns.a), cap(ns.b))
-	}
-	total := 0
-	for i, li := range ns.index {
-		if li.m == nil {
-			continue
-		}
-		if len(li.m) != 0 {
-			t.Fatalf("level %d index not cleared", i)
-		}
-		total += li.room
-	}
-	if total > maxScratchNames {
-		t.Fatalf("kept index room for %d names", total)
+	if cap(ns.keys) > maxScratchNames || cap(ns.from) > maxScratchLevels {
+		t.Fatalf("kept room for %d names and %d levels", cap(ns.keys), cap(ns.from))
 	}
 }
 
@@ -334,7 +320,7 @@ func TestDecoderReuse(t *testing.T) {
 	if _, _, err := d.Decode(big); err != nil {
 		t.Fatal(err)
 	}
-	if d.buf != nil || d.s.data != nil || d.s.names.data != nil {
+	if d.buf != nil || d.s.data != nil {
 		t.Fatalf("decoder kept %d bytes of scratch or the input", cap(d.buf))
 	}
 	small := []byte(`"\n"`)
@@ -348,9 +334,8 @@ func TestDecoderReuse(t *testing.T) {
 
 func TestDecoderReleasesNameScratch(t *testing.T) {
 	// A strict decoder (validation.json-schema, JWT claims) checks duplicate
-	// names through records and per-level index maps; after an object of
-	// 200,000 members it keeps neither the records nor the grown index map,
-	// while small inputs keep their scratch for reuse.
+	// names; after an object of 200,000 members it does not keep the room for
+	// them, while small inputs keep their scratch for reuse.
 	huge := manyMembers(200000)
 	for _, o := range []Options{{MapObjects: true}, {}} {
 		d := NewDecoder(o)
@@ -362,8 +347,8 @@ func TestDecoderReleasesNameScratch(t *testing.T) {
 		}
 		ns := &d.s.names
 		checkNamesReleased(t, ns)
-		if ns.recs != nil || len(ns.index) > 0 && ns.index[0].m != nil {
-			t.Fatalf("%+v: kept records %d or the level 0 index", o, cap(ns.recs))
+		if ns.keys != nil {
+			t.Fatalf("%+v: kept room for %d names", o, cap(ns.keys))
 		}
 		if len(d.s.stack) != 0 || cap(d.s.stack) > MaxDepthLimit/64+1 {
 			t.Fatalf("%+v: stack %d words", o, cap(d.s.stack))
@@ -372,7 +357,7 @@ func TestDecoderReleasesNameScratch(t *testing.T) {
 		if _, _, err := d.Decode(manyMembers(100)); err != nil {
 			t.Fatal(err)
 		}
-		if ns.recs == nil || ns.index[0].m == nil || ns.index[0].room != 100 {
+		if cap(ns.keys) < 100 {
 			t.Fatalf("%+v: small scratch not kept", o)
 		}
 	}
