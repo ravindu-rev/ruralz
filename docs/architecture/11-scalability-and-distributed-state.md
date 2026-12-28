@@ -394,7 +394,7 @@ Bounds hold per Cell. N_serving counts serving Nodes, N_published is the publish
 | Quota | State Store failing, `open` | Unmetered; such Routes SHOULD also carry a `ratelimit` |
 | Quota | Dropped refunds | Over-charge by the drops only (target) |
 | Quota, Token Budget | Cell evacuation or active-standby failover | One extra `limit` per receiving Cell per open window, up to 720 h (target) |
-| Token Budget | Healthy, `closed` | Overshoot at most the sum of input-estimate errors across concurrent requests, plus (attempts − 1) × R per concurrent request, plus hidden reasoning above C on `gemini`; SM-10, owned by [AI/LLM gateway](06-ai-llm-gateway.md#settlement) (hypothesis) |
+| Token Budget | Healthy, `closed` | Overshoot at most the sum of input-estimate errors across concurrent requests, plus (attempts − 1) × R per concurrent request, plus hidden reasoning above C on `gemini`, plus what a Semantic Cache hit under `chargeHits: true` costs above R; SM-10, owned by [AI/LLM gateway](06-ai-llm-gateway.md#settlement) (hypothesis) |
 | Token Budget | Dropped settlement, crash, or a lost reply whose release overtook the reservation | Over-charge of R minus usage each (target) |
 | Token Budget | Failover with lag L | Over-spend up to L × reserved tokens per second per key (hypothesis) |
 | Response Cache | Dropped invalidation | Stale variant up to 25 h (target) |

@@ -28,10 +28,9 @@
 // sampled request, one per Policy and stream in onChunk and none in onLog;
 // RequestState.RecordShortCircuit and RecordFailure only feed the access
 // record and /tap. Every Filter call is preceded by RequestState.Enter for
-// its Policy (Handle and spec.when with the Phase being run, Prepare, Complete
-// and Undo with onRequestHeaders, Finish with onLog), so the Exchange's
-// Message, Vars, PolicyState and Annotate refer to the Policy being run, and a
-// panic in a Filter is recovered as cannot decide.
+// its Policy (with the Phase being run, and Finish with onLog), so the
+// Exchange's Message, Vars, PolicyState and Annotate refer to the Policy being
+// run, and a panic in a Filter is recovered as cannot decide.
 package executor
 
 import (
@@ -285,33 +284,35 @@ func (e *Executor) signCall(ctx context.Context, p *snapshot.Policy, s filter.Si
 	return s.Sign(ctx, x)
 }
 
-// prepare calls Consumptive.Prepare, recovering a panic as cannot decide.
-func (e *Executor) prepare(ctx context.Context, p *snapshot.Policy, c filter.Consumptive, x filter.Exchange, call *statestore.Call) (r filter.Result, done bool) {
+// prepare calls Consumptive.Prepare in ph, recovering a panic as cannot
+// decide.
+func (e *Executor) prepare(ctx context.Context, p *snapshot.Policy, ph phase.Phase, c filter.Consumptive, x filter.Exchange, call *statestore.Call) (r filter.Result, done bool) {
 	defer func() {
 		if v := recover(); v != nil {
-			e.logPanic(ctx, p, phase.OnRequestHeaders, v)
+			e.logPanic(ctx, p, ph, v)
 			r, done = filter.Undecided("", ErrPanic), true
 		}
 	}()
 	return c.Prepare(ctx, x, call)
 }
 
-// complete calls Consumptive.Complete, recovering a panic as cannot decide.
-func (e *Executor) complete(ctx context.Context, p *snapshot.Policy, c filter.Consumptive, x filter.Exchange, call *statestore.Call) (r filter.Result) {
+// complete calls Consumptive.Complete in ph, recovering a panic as cannot
+// decide.
+func (e *Executor) complete(ctx context.Context, p *snapshot.Policy, ph phase.Phase, c filter.Consumptive, x filter.Exchange, call *statestore.Call) (r filter.Result) {
 	defer func() {
 		if v := recover(); v != nil {
-			e.logPanic(ctx, p, phase.OnRequestHeaders, v)
+			e.logPanic(ctx, p, ph, v)
 			r = filter.Undecided("", ErrPanic)
 		}
 	}()
 	return c.Complete(ctx, x, call)
 }
 
-// undo calls Consumptive.Undo, recovering a panic.
-func (e *Executor) undo(ctx context.Context, p *snapshot.Policy, c filter.Consumptive, x filter.Exchange) {
+// undo calls Consumptive.Undo in ph, recovering a panic.
+func (e *Executor) undo(ctx context.Context, p *snapshot.Policy, ph phase.Phase, c filter.Consumptive, x filter.Exchange) {
 	defer func() {
 		if v := recover(); v != nil {
-			e.logPanic(ctx, p, phase.OnRequestHeaders, v)
+			e.logPanic(ctx, p, ph, v)
 		}
 	}()
 	c.Undo(x)

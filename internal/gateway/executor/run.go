@@ -123,11 +123,11 @@ func (r *Run) Release() {
 // sentinel, or Security rule 1), after which the handler goes to
 // onResponse; nil lets the request continue.
 //
-// In onRequestHeaders, a run of consecutive Consumptive Policies is
-// batched into shared State Store round trips (pack 8.7 rule 3), and once
-// the auth-class Policies are past, a chain whose every auth-class Policy
-// was skipped by spec.when fails with 401 RZ-AUTH-001 carrying each auth
-// Policy's challenge (Security rule 1).
+// A run of consecutive Consumptive Policies whose first Phase this is, is
+// batched into shared State Store round trips (pack 8.7 rule 3). In
+// onRequestHeaders, once the auth-class Policies are past, a chain whose
+// every auth-class Policy was skipped by spec.when fails with 401
+// RZ-AUTH-001 carrying each auth Policy's challenge (Security rule 1).
 func (r *Run) Request(ctx context.Context, ph phase.Phase) *filter.Response {
 	if r.chain == nil || !ph.CanShortCircuit() || !ph.ClientLeg() {
 		return nil
@@ -145,12 +145,12 @@ func (r *Run) Request(ctx context.Context, ph phase.Phase) *filter.Response {
 				return r.shortCircuit(resp)
 			}
 		}
-		if ph == phase.OnRequestHeaders && p.Consumptive != nil {
+		if batched(p, ph) {
 			j := i + 1
-			for j < len(list) && list[j].Consumptive != nil {
+			for j < len(list) && batched(list[j], ph) {
 				j++
 			}
-			if resp := r.batch(ctx, list[i:j]); resp != nil {
+			if resp := r.batch(ctx, ph, list[i:j]); resp != nil {
 				return r.shortCircuit(resp)
 			}
 			i = j

@@ -19,7 +19,9 @@
 // drivers in process: the redis driver of each kind and the memory driver
 // answer one history alike, and streams that run side by side stay within
 // the overshoot bound (docs/architecture/06-ai-llm-gateway.md "Overshoot
-// bound").
+// bound"). The ai.token-budget Filter runs in process too, on the redis
+// driver of each kind: what it reserves, settles, denies and gives back is
+// read from the servers, also when one is slow, full, a replica or gone.
 package statestore
 
 import (

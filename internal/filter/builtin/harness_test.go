@@ -253,6 +253,43 @@ func toolRouteObject() *v1alpha1.Route {
 	}
 }
 
+// aiUpstream is the ai Upstream of the Route of a Policy that reads model
+// calls.
+const aiUpstream = "llm"
+
+// aiDocs is aiUpstream as a Bundle holds it, with the AIModel it serves, whose
+// output is capped, and the AIProvider of that, which prices it in USD.
+func aiDocs() string {
+	return `---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: ` + aiUpstream + `
+spec:
+  protocol: ai
+  ai: {models: [{name: chat}]}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: chat
+spec:
+  strategy: fallback
+  candidates:
+    - {name: primary, provider: local, model: small}
+  limits: {maxOutputTokens: 100}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: local
+spec:
+  dialect: ollama
+  baseUrl: https://models.example
+  pricing: {currency: USD, version: v1, models: [{model: small, inputPerMillionTokens: "1", outputPerMillionTokens: "2"}]}
+`
+}
+
 // harnessPlugins is the harness's Plugin artifact source: the guest for
 // every image.
 type harnessPlugins struct{}
@@ -303,16 +340,21 @@ func (h *harness) attachScope(typ v1alpha1.PolicyType) phase.Scope {
 // bundle returns a Bundle with one Gateway, Upstream, Consumer and Route
 // and the Policy under test of type typ whose config is the JSON text
 // config, attached at scope (Route or Upstream). The Consumer defines the
-// requests quota "daily" for quota Policies. The Route of an ai.mcp Policy has
-// no Upstream, since the Policy answers it, and its tools call toolRoute.
+// requests quota "daily" for quota Policies, and "tokens" and "spend" for those
+// of ai.token-budget, whose Route calls aiUpstream. The Route of an ai.mcp Policy
+// has no Upstream, since the Policy answers it, and its tools call toolRoute.
 func bundle(typ v1alpha1.PolicyType, config string, scope phase.Scope) fstest.MapFS {
 	routePolicies, upstreamPolicies := "  policies:\n    - name: "+policyName+"\n", ""
 	if scope == phase.ScopeUpstream {
 		routePolicies, upstreamPolicies = "", "  policies:\n    - name: "+policyName+"\n"
 	}
-	routeUpstreams, tools := "  upstreams:\n    - name: up\n", ""
-	if typ == v1alpha1.PolicyTypeAIMCP {
-		routeUpstreams, tools = "", toolRouteDoc()
+	routeUpstreams, more := "  upstreams:\n    - name: up\n", ""
+	switch typ {
+	case v1alpha1.PolicyTypeAIMCP:
+		routeUpstreams, more = "", toolRouteDoc()
+	case v1alpha1.PolicyTypeAITokenBudget:
+		routeUpstreams, more = "  upstreams:\n    - name: "+aiUpstream+"\n", aiDocs()
+	default:
 	}
 	root := `apiVersion: ruralz/v1alpha1
 kind: Gateway
@@ -347,6 +389,15 @@ spec:
       unit: requests
       limit: 1000
       window: 24h
+    - name: tokens
+      unit: tokens
+      limit: 100000
+      window: 1h
+    - name: spend
+      unit: currency
+      amount: "25"
+      currency: USD
+      calendar: month
 ---
 apiVersion: ruralz/v1alpha1
 kind: Route
@@ -356,7 +407,7 @@ spec:
   match:
     path:
       prefix: /
-` + routeUpstreams + routePolicies + tools
+` + routeUpstreams + routePolicies + more
 	pol := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"` + policyName + `"},` +
 		`"spec":{"type":"` + string(typ) + `","config":` + config + `}}`
 	if typ == v1alpha1.PolicyTypePlugin {

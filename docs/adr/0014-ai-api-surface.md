@@ -16,7 +16,7 @@ Two questions need one answer: which wire format clients speak, and which token 
 
 - **P8, AI traffic is API traffic**: the same Routes, Policies, Consumers and State Store govern AI calls ([Principles](../vision/01-vision-and-positioning.md#principles)).
 - **Prompt Cache fidelity**: unless `cache.prompt.mode: disabled`, native requests keep every cache marker in 100% of conformance cases (target; SM-11).
-- **Budget safety**: reservation, streaming guard and settlement follow [pack 8.9](../_meta/foundation-pack.md#89-token-budgets-adr-0014); overshoot is at most the sum of concurrent input-estimate errors plus (attempts - 1) x R per concurrent request, plus hidden reasoning above C on `gemini` (hypothesis; SM-10), as [Settlement](../architecture/06-ai-llm-gateway.md#settlement) states.
+- **Budget safety**: reservation, streaming guard and settlement follow [pack 8.9](../_meta/foundation-pack.md#89-token-budgets-adr-0014); overshoot is at most the sum of concurrent input-estimate errors plus (attempts - 1) x R per concurrent request, plus hidden reasoning above C on `gemini`, plus what a charged Semantic Cache hit costs above R (hypothesis; SM-10), as [Settlement](../architecture/06-ai-llm-gateway.md#settlement) states.
 - **P3, no control-plane or peer dependency on the request path**: one blocking State Store call per Policy before commit, none in `onChunk`; any other remote call is declared on its Policy.
 - **Client portability**: SDKs written for OpenAI Chat Completions reach every dialect.
 - **P1 and P2, everything is free and the gateway stands alone**: prices ship in `AIProvider.spec.pricing`; no Revington service or entitlement supplies prices or counts.

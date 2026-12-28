@@ -467,10 +467,10 @@ func (f Final) Refunds() bool {
 	return f.RejectedAfter || (!f.UpstreamReached && (f.Code != "" || f.Status == 0))
 }
 
-// Counter identifies one Quota counter a request charges
-// (docs/architecture/09-traffic-management-and-resilience.md "Quotas"):
-// the Consumer quota, its window and the SHA-256 digest of the
-// config.key value. A request charges each counter once.
+// Counter identifies one counter of a Consumer quota that a request charges
+// (docs/architecture/09-traffic-management-and-resilience.md "Quotas"): the
+// Consumer quota, its window and the SHA-256 digest of the value the counter
+// belongs to. A request charges each counter once.
 type Counter struct {
 	// Quota is the Consumer quota's name.
 	Quota string
@@ -478,21 +478,24 @@ type Counter struct {
 	// month.
 	Window time.Duration
 	Month  bool
-	// Key is the SHA-256 digest of the config.key value.
+	// Key is the SHA-256 digest of the config.key value of a quota Policy, or
+	// of consumer.name for an ai.token-budget Policy.
 	Key statestore.Digest
 }
 
 // Charge is a request's record of one Counter (Exchange.Charge): the
 // Policy that charged it and, once known, the decision it took, which a
-// later quota Policy whose counter it is takes without a call.
+// later Policy whose counter it is takes without a call. Both are of one
+// type, as the unit of a Consumer quota is that of one: quota counts
+// requests, ai.token-budget tokens and currency.
 type Charge struct {
 	// Counter is the counter charged.
 	Counter Counter
 	// Policy is the charging Policy's name.
 	Policy string
 	// Decided is set once the charging Policy decided, with Result its
-	// decision, an emit.Quota* result index; a Policy whose round trip
-	// was never sent never decides.
+	// decision, the index of a result of its type (emit.Quota* for quota); a
+	// Policy whose round trip was never sent never decides.
 	Decided bool
 	Result  int
 }
@@ -637,11 +640,11 @@ type Exchange interface {
 	// a batched member that completes after a later member decided in
 	// Prepare still lists first.
 	AddRateLimitField(f RateLimitField)
-	// Charge returns the request's record of Quota counter c and whether
-	// the calling Policy is the first to charge it, which makes it the
-	// charging Policy: a later quota Policy whose counter an earlier
-	// Policy charged takes that Policy's decision without a call, and
-	// only the charging Policy refunds
+	// Charge returns the request's record of counter c of a Consumer quota
+	// and whether the calling Policy is the first to charge it, which makes it
+	// the charging Policy: a later quota or ai.token-budget Policy whose
+	// counter an earlier Policy charged takes that Policy's decision without a
+	// call, and only the charging Policy refunds or settles
 	// (docs/architecture/09-traffic-management-and-resilience.md
 	// "Quotas"). The record is the exchange's memory, valid until the
 	// request ends; a leg view keeps none and returns nil and true.
@@ -784,11 +787,14 @@ type Substituter interface {
 }
 
 // Consumptive is implemented by admission Filters whose decision needs one
-// consumptive State Store call (ratelimit, quota). The executor batches a
-// run of consecutive Consumptive Filters of onRequestHeaders into shared
-// round trips (pack 8.7 rule 3) instead of calling Handle, selecting each
+// consumptive State Store call (ratelimit, quota, ai.token-budget). In the
+// first Phase such a Filter runs in, the executor batches a run of
+// consecutive Consumptive Filters into shared round trips (pack 8.7 rule 3)
+// instead of calling Handle, which gets every later Phase. It selects each
 // member's PolicyState before Prepare, Complete and Undo; a member keeps in
-// it what Undo and onLog need (the call is the executor's and is reused).
+// it what Undo and onLog need. The call is the executor's: a member may keep
+// a pointer to it from Prepare until its Complete or Undo returns, and not
+// longer, as the next batch reuses it.
 type Consumptive interface {
 	Filter
 	// Prepare runs every Node-local step. It either decides (done true,
@@ -796,13 +802,19 @@ type Consumptive interface {
 	Prepare(ctx context.Context, x Exchange, call *statestore.Call) (r Result, done bool)
 	// Complete applies the reply (call.Err set on failure) and decides.
 	Complete(ctx context.Context, x Exchange, call *statestore.Call) Result
-	// Undo returns the local tokens Prepare took when the member will not
-	// be completed. That happens when an earlier member denied or failed
-	// closed, or when the member was waiting for its round trip and a later
-	// member's Prepare denied or failed closed locally, so the round trip
-	// was never sent. Complete never runs for a member that gets Undo. A
-	// member that decided in Prepare gets Undo only when an earlier member
-	// denied or failed closed.
+	// Undo gives back what the member holds when it will not be completed:
+	// the local tokens Prepare took. That happens when an earlier member
+	// denied or failed closed, or when the member was waiting for its round
+	// trip and a later member's Prepare denied or failed closed locally, so
+	// the round trip was never sent. Complete never runs for a member that
+	// gets Undo. A member that decided in Prepare gets Undo only when an
+	// earlier member denied or failed closed.
+	//
+	// The round trip of a member that gets Undo may have run when an earlier
+	// member of the same script failed closed. The member's call then holds
+	// its answer, as in Complete, and a reservation that the State Store may
+	// hold after a lost reply (statestore.Budget.Offered) is the member's to
+	// release.
 	Undo(x Exchange)
 }
 

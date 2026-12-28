@@ -18,9 +18,10 @@
 // them. The Rate Limit target runs the ratelimit Filter the snapshot
 // compiler builds from a Bundle on N simulated Nodes, each with its own
 // key table, through the Filter Chain executor over one shared State
-// Store. The Token Budget target runs the estimates, prices and charges of
-// internal/ai and the reservations of a State Store driver, with the
-// requests, their providers and the State Store's failures simulated. The
+// Store. The Token Budget target runs the ai.token-budget Filters that their
+// Factory builds, through the Filter Chain executor over a State Store
+// driver, with the estimates, prices and model calls of internal/ai; the
+// requests, their providers and the State Store's failures are simulated. The
 // Rollout target runs the Rollout engine (internal/control/rollout) over a
 // Control Store in memory, with Clusters of Nodes simulated through
 // fleet.Live. The Last-Known-Good targets run internal/gateway/source, reload

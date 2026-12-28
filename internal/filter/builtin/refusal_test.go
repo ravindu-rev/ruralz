@@ -121,6 +121,10 @@ func validCases() []configCase {
 		{typ: v1alpha1.PolicyTypePlugin, name: "a config its configSchema and rule admit", config: `{"mode":"allow","limit":10}`},
 		{typ: v1alpha1.PolicyTypeAIMCP, name: "a tool with schemas of its own", config: mcpTool(`"inputSchema":{"type":"object","properties":{"id":{"type":"string"},"region":{"type":"string","x-mcp-header":"Region"}}},"outputSchema":{"type":"object"}`)},
 		{typ: v1alpha1.PolicyTypeAIMCP, name: "every other field, and the schema of the Route", config: `{"serverName":"shop","instructions":"Ask for one order.","allowOrigins":["https://shop.example","null"],"tools":[{"name":"get_order","route":"` + toolRoute + `","method":"GET","description":"Return one order","inputSchemaFrom":"openapi"},{"name":"change_order","route":"` + toolRoute + `","method":"POST","description":"Change one order","inputSchemaFrom":"openapi"}]}`},
+		{typ: v1alpha1.PolicyTypeAITokenBudget, name: "a quota in tokens", config: `{"consumerQuota":"tokens"}`},
+		{typ: v1alpha1.PolicyTypeAITokenBudget, name: "a quota in a currency", config: `{"consumerQuota":"spend"}`},
+		{typ: v1alpha1.PolicyTypeAITokenBudget, name: "one shared budget", config: `{"limits":[{"tokens":1000000,"window":"1h"}]}`},
+		{typ: v1alpha1.PolicyTypeAITokenBudget, name: "budgets of tokens and money per key", config: `{"key":"consumer != null ? consumer.name : source.ip","limits":[{"tokens":100000,"window":"1m"},{"amount":"25.5","currency":"USD","window":"24h"},{"amount":"500","currency":"USD","calendar":"month"}]}`},
 	}
 }
 
@@ -255,6 +259,25 @@ func refusedCases() []configCase {
 		{v1alpha1.PolicyTypeAIMCP, "an output schema for another type", mcpTool(`"inputSchema":{"type":"object"},"outputSchema":{"type":"string"}`), codeCFG5},
 		{v1alpha1.PolicyTypeAIMCP, "a header annotation MCP forbids", mcpTool(`"inputSchema":{"type":"object","properties":{"a":{"type":"number","x-mcp-header":"A"}}}`), codeCFG5},
 		{v1alpha1.PolicyTypeAIMCP, "no method for a Route with two", `{"serverName":"shop","tools":[{"name":"get_order","route":"` + toolRoute + `","description":"Return one order","inputSchema":{"type":"object"}}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "no budget", `{}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "no limits", `{"limits":[]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "a quota and limits", `{"consumerQuota":"tokens","limits":[{"tokens":1,"window":"1s"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "a quota and a key", `{"consumerQuota":"tokens","key":"source.ip"}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "nine limits", `{"limits":[` + strings.Join(budgets(9), ",") + `]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "two equal budgets", `{"limits":[{"tokens":1,"window":"60s"},{"tokens":2,"window":"1m"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "tokens and an amount", `{"limits":[{"tokens":1,"amount":"1","currency":"USD","window":"1s"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "tokens of a currency", `{"limits":[{"tokens":1,"currency":"USD","window":"1s"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "neither tokens nor an amount", `{"limits":[{"window":"1s"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "an amount without a currency", `{"limits":[{"amount":"1","window":"1s"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "an amount of zero", `{"limits":[{"amount":"0","currency":"USD","window":"1s"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "an amount below a millionth", `{"limits":[{"amount":"0.0000001","currency":"USD","window":"1s"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "a window below 1s", `{"limits":[{"tokens":1,"window":"500ms"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "a window not in whole seconds", `{"limits":[{"tokens":1,"window":"1500ms"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "a window and a calendar", `{"limits":[{"tokens":1,"window":"1s","calendar":"month"}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "neither a window nor a calendar", `{"limits":[{"tokens":1}]}`, codeCFG5},
+		{v1alpha1.PolicyTypeAITokenBudget, "key does not compile", `{"key":"consumer.name +","limits":[{"tokens":1,"window":"1s"}]}`, codeCEL},
+		{v1alpha1.PolicyTypeAITokenBudget, "key not a string", `{"key":"1","limits":[{"tokens":1,"window":"1s"}]}`, codeCEL},
+		{v1alpha1.PolicyTypeAITokenBudget, "key reads the response", `{"key":"string(response.status)","limits":[{"tokens":1,"window":"1s"}]}`, codeCEL},
 	}
 }
 
@@ -263,6 +286,15 @@ func limits(n int) []string {
 	var out []string
 	for i := range n {
 		out = append(out, `{"requests":`+strconv.Itoa(i+1)+`,"window":"1s"}`)
+	}
+	return out
+}
+
+// budgets returns n distinct limits[] entries of ai.token-budget.
+func budgets(n int) []string {
+	var out []string
+	for i := range n {
+		out = append(out, `{"tokens":1,"window":"`+strconv.Itoa(i+1)+`s"}`)
 	}
 	return out
 }

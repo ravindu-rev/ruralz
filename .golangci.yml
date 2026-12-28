@@ -320,7 +320,7 @@ linters:
             - pkg: github.com/testcontainers
               desc: test tooling, never linked into a binary
         testsupport:
-          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**", "!**/internal/grpc/descriptor/descriptortest/**"]
+          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**", "!**/internal/grpc/descriptor/descriptortest/**", "!**/internal/ai/modelcall/modelcalltest/**"]
           deny:
             - pkg: github.com/ravindu-rev/ruralz/internal/testkit
               desc: test support is imported by tests only
@@ -342,6 +342,8 @@ linters:
             - pkg: github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest
+              desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/ai/modelcall/modelcalltest
               desc: test support is imported by tests only
         secretresolver:
           files: ["**/internal/cli/**", "!**/internal/cli/ai/**", "**/internal/config/**", "**/internal/control/**", "**/internal/filter/**"]

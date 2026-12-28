@@ -206,7 +206,7 @@ L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,co
       filter/auth/{jwt,jwt/jwks,jwtsign,apikey,basic,mtls,upstreamoauth2,upstreamsigv4}
       filter/authz/{ip,cel,geoip,opa,cedar}    filter/cors
       filter/validation/jsonschema    filter/header    filter/transform{,/dotpath,/request,/response}
-      filter/{ratelimit,quota,cache}    filter/cache/{revalidate,coalesce}    filter/ai/mcp{,/check}
+      filter/{ratelimit,quota,cache}    filter/cache/{revalidate,coalesce}    filter/ai/{tokenbudget,mcp{,/check}}
       control/{config,keys,backup,pki,join,access,fleet,registry,relay,signer,satoken}
 L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    filter/auth/upstreamcred
       filter/auth/{jwt,upstreamsigv4}/check    filter/authz/{geoip,opa,cedar}/check

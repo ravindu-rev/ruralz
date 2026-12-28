@@ -60,18 +60,11 @@ type direct struct {
 func openRedis(t *testing.T, k redisserver.Kind) *direct {
 	t.Helper()
 	dep := redisserver.Start(t, k, redisserver.Options{})
-	now, err := dep.Nodes()[0].Do(t.Context(), "TIME")
-	if err != nil || len(now.Elems) != 2 {
-		t.Fatalf("TIME = %v, %v", now, err)
-	}
-	// Redis and Valkey answer strings, Dragonfly integers.
-	sec, err := strconv.ParseInt(strings.Trim(now.Elems[0].String(), `"`), 10, 64)
-	if err != nil {
-		t.Fatalf("TIME = %v: %v", now, err)
-	}
-	d := &direct{t: t, dep: dep, node: clocktest.New(time.Unix(sec, 0).UTC())}
+	d := &direct{t: t, dep: dep}
+	d.node = clocktest.New(d.serverTime().Truncate(time.Second))
 	storeURL := dep.URL()
 	if dep.Topology() == statestore.TopologyStandalone {
+		var err error
 		if d.proxy, err = respproxy.Start(t.Context(), respproxy.Config{Fault: faultproxy.Config{Upstream: dep.Primary().Addr()}}); err != nil {
 			t.Fatal(err)
 		}
@@ -85,6 +78,23 @@ func openRedis(t *testing.T, k redisserver.Kind) *direct {
 	}
 	d.use(redis.Open(context.Background(), statestore.Config{Driver: statestore.DriverRedis, Topology: dep.Topology(), URL: storeURL}, statestore.Deps{Clock: d.node}))
 	return d
+}
+
+// serverTime returns the TIME of the deployment's servers.
+func (d *direct) serverTime() time.Time {
+	d.t.Helper()
+	now, err := d.dep.Nodes()[0].Do(d.t.Context(), "TIME")
+	if err != nil || len(now.Elems) != 2 {
+		d.t.Fatalf("TIME = %v, %v", now, err)
+	}
+	// Redis and Valkey answer strings, Dragonfly integers.
+	var parts [2]int64
+	for i, e := range now.Elems {
+		if parts[i], err = strconv.ParseInt(strings.Trim(e.String(), `"`), 10, 64); err != nil {
+			d.t.Fatalf("TIME = %v: %v", now, err)
+		}
+	}
+	return time.Unix(parts[0], parts[1]*int64(time.Microsecond)).UTC()
 }
 
 // openMemory opens the memory driver on the Node clock node. A nil server
