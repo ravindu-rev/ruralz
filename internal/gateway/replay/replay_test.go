@@ -670,6 +670,93 @@ func TestReplayComposition(t *testing.T) {
 	}
 }
 
+// modelForwarder is what calls a model for a Route or a step of a composition, and
+// records what the Decoder of the Route has left for it.
+type modelForwarder struct{ got []any }
+
+// Upstream implements snapshot.LegForwarder.
+func (*modelForwarder) Upstream() string { return "llm" }
+
+// Forward implements snapshot.Forwarder.
+func (m *modelForwarder) Forward(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+	m.got = append(m.got, o.X.Protocol())
+	return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("models")), Upstream: "llm"}, nil
+}
+
+// Leg implements composition.Leg.
+func (m *modelForwarder) Leg(ctx context.Context, o *snapshot.Outbound, _ upstream.Target) (*snapshot.UpstreamResponse, error) {
+	return m.Forward(ctx, o)
+}
+
+// TestReplayDecodes checks the replays whose Forwarder sends what a Decoder has read:
+// the model call of an AI Route, which no LegRunner makes, and a composition with a step
+// that calls a model. The Decoder has the saved request, as that of a client in
+// onRequestBody, before the Forwarder runs. Its refusal ends the replay with the code,
+// and so does an entry from another Upstream than the one of the Route.
+func TestReplayDecodes(t *testing.T) {
+	refused := &filter.Response{Status: http.StatusNotFound, Code: "RZ-AI-001"}
+	for _, tt := range []struct {
+		name     string
+		composed bool
+		upstream string
+		refused  *filter.Response
+		err      error
+		code     string
+	}{
+		{name: "AI Route", upstream: "llm"},
+		{name: "AI Route refuses", upstream: "llm", refused: refused, err: ErrGenerated, code: refused.Code},
+		{name: "entry of another Upstream", upstream: "other", err: filter.ErrNotAvailable},
+		{name: "composition", composed: true},
+		{name: "composition refuses", composed: true, refused: refused, err: ErrGenerated, code: refused.Code},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, m, legs := newFixture(t, 4), &modelForwarder{}, &legRunner{}
+			const read = "what the request asks for"
+			rt := handlertest.Route{Name: "chat", Forward: m, Body: snapshot.BodyNeeds{RequestGate: true}}
+			rt.Decoder = handlertest.DecoderFunc(func(ctx context.Context, x filter.Exchange) (any, *filter.Response) {
+				if b, err := x.Message().Body(ctx); err != nil || len(b) != 0 || x.Path() != "/v1/models" {
+					t.Errorf("the Decoder reads %q of %s, %v; want the saved request, which has no body", b, x.Path(), err)
+				}
+				return read, tt.refused
+			})
+			if tt.composed {
+				e := composition.New(composition.Deps{Clock: f.clk, Budget: f.budget, Units: f.units, Decoder: celtest.Compiler(t)})
+				comp, err := e.Compile(composition.Input{
+					Route: "chat", Composition: &v1alpha1.Composition{
+						Mode: v1alpha1.CompositionModeSequential, Steps: []v1alpha1.CompositionStep{{Name: "ask", Upstream: "llm", Path: "/v1/models"}},
+					},
+					Upstream: func(string) (composition.Leg, bool) { return m, true },
+					Builder:  celtest.Compiler(t).NewBuilder(nil, expr.InputCaps{}), Limits: handlertest.DefaultLimits(),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rt.Forward = comp
+			}
+			snap := f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{rt}})
+			resp, err := f.p.Replay(t.Context(), "chat", tt.upstream, saved(t, "http://api.example/v1/models", http.Header{}))
+			code, _ := errcode.CodeOf(err)
+			if !errors.Is(err, tt.err) || code != tt.code {
+				t.Fatalf("Replay = %v, want %v with the code %q", err, tt.err, tt.code)
+			}
+			var want []any
+			if tt.err == nil {
+				want = []any{read}
+				if b, err := io.ReadAll(resp.Body); err != nil || string(b) != "models" {
+					t.Errorf("the replay answers %q, %v; want the answer of the model call", b, err)
+				}
+				closeResponse(resp)
+			}
+			if !slices.Equal(m.got, want) || len(legs.list()) != 0 {
+				t.Errorf("the Forwarder got %v, and the LegRunner %d legs, want %v and none", m.got, len(legs.list()), want)
+			}
+			if pins(snap) != 0 || f.units.InUse() != 0 || f.budget.Used() != 0 {
+				t.Errorf("pins %d, units %d and %d bytes after the replay, want none", pins(snap), f.units.InUse(), f.budget.Used())
+			}
+		})
+	}
+}
+
 // legPolicy is an upstream-leg Filter recording what its onUpstreamRequest
 // sees.
 type legPolicy struct {

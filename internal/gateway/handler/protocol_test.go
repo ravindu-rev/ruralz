@@ -488,7 +488,8 @@ func TestStreamsOfAnAPI(t *testing.T) {
 }
 
 // TestStreamOfAnAPIGoesAway checks a stream in the framing of its API whose
-// snapshot retires: its Source says so to the client, and it is no failure.
+// snapshot retires: its Source says so to the client, which cannot go on with an
+// answer that stopped, so the record has the code that the client got.
 func TestStreamOfAnAPIGoesAway(t *testing.T) {
 	k := newKit(t)
 	up := newLive()
@@ -505,7 +506,7 @@ func TestStreamOfAnAPIGoesAway(t *testing.T) {
 	if body, aborted := c.ends(); aborted || body != "a\nend "+codeGrace+"\n" {
 		t.Errorf("aborted %t, the client got %q, want the end in the words of the Source", aborted, body)
 	}
-	if rec := k.record(); rec.Code != "" {
-		t.Errorf("record code = %q, want none: nothing failed", rec.Code)
+	if rec := k.record(); rec.Status != http.StatusOK || rec.Code != codeGrace {
+		t.Errorf("record = %d %q, want 200 %s", rec.Status, rec.Code, codeGrace)
 	}
 }

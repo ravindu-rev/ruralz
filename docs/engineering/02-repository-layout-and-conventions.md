@@ -197,7 +197,7 @@ L6    gateway/{reload,lkg,source,session,enrollment}    cli/{ai,bundle,launch,de
       control/{gitops,crd,conversion,stream,rest}
 L5    config/pipeline    gateway/{handler,handover,compile}    filter/builtin    filter/builtin/checks
       cli/{node,rollout,envflags}    control/{builder,rollout}
-L4    config/{loader,validate,diff,render,delta}    gateway/{composition,drain,graphql,replay}    gateway/upstream/forward
+L4    config/{loader,validate,diff,render,delta}    gateway/{ai,composition,drain,graphql,replay}    gateway/upstream/forward
       cli/{adminclient,ociclient,openapi,trust}    cli/plugin/typescript    control/{definition,revocation}
 L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,convert,precedence,canonical}
       statestore/{memory,redis,manager,postcommit}

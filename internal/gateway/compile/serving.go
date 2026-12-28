@@ -165,9 +165,13 @@ func (b *build) forwarderOf(rt *v1alpha1.Route, res *hub.Resource) (*forward.For
 // nothing.
 func (b *build) httpServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
 	if comp := rt.Spec.Composition; comp != nil {
+		steps := b.modelSteps(rt)
 		c, err := b.c.d.Composition.Compile(composition.Input{
 			Route: rt.Metadata.Name, Composition: comp, Methods: rt.Spec.Match.Methods,
 			Upstream: func(n string) (composition.Leg, bool) {
+				if b.callsModels(n) {
+					return steps, true
+				}
 				u, ok := b.set.Upstream(n)
 				if !ok {
 					return nil, false
@@ -179,7 +183,11 @@ func (b *build) httpServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *re
 		if err != nil {
 			return serving{}, &refusal{res: res, path: specPath("composition"), err: err}
 		}
-		return serving{forward: c, gate: c.RequestGate()}, nil
+		out := serving{forward: c, gate: c.RequestGate()}
+		if steps != nil {
+			out.decoder = steps
+		}
+		return out, nil
 	}
 	if len(rt.Spec.Upstreams) == 0 {
 		return serving{}, nil

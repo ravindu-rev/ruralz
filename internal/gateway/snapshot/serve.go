@@ -117,6 +117,16 @@ type Replayer interface {
 	Replay(x filter.Exchange, h http.Header, body []byte) stream.Source
 }
 
+// LegForwarder is a Forwarder that makes every leg to the one Upstream of its Route
+// itself, as that of an AI Route does, which asks one candidate of a model after the
+// other. No LegRunner knows such an Upstream, so a request that the Response Cache sends
+// there again by itself (filter.Replayer) goes through the Forwarder too.
+type LegForwarder interface {
+	Forwarder
+	// Upstream returns the name of the Upstream.
+	Upstream() string
+}
+
 // Keeper is what the value of a Decoder implements that keeps what it has read
 // of a body, for the Policies after the one that asked for it first. When
 // another body, or another response, is about to take the place of the request's,

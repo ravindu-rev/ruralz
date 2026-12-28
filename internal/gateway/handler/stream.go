@@ -326,10 +326,10 @@ func (st *state) streamEnds(err error, frame func(stream.End) []byte) (done, who
 }
 
 // endEarly ends a committed stream before its end: with a goodbye when it has
-// to go away, which is no failure and leaves no code, else with the code of
-// err. A stream whose protocol has no words for it where it stands is cut, so
-// its client never takes it for whole, and so is one whose client nobody can
-// write to any more.
+// to go away and its client can take it up again, which is no failure and leaves
+// no code, else with the code of err or of why it has to go away. A stream whose
+// protocol has no words for it where it stands is cut, so its client never takes
+// it for whole, and so is one whose client nobody can write to any more.
 func (st *state) endEarly(err error, frame func(stream.End) []byte) {
 	e := stream.End{Code: st.streamCode(err)}
 	if st.endedCode() != "" || e.Code == "" {
@@ -337,7 +337,10 @@ func (st *state) endEarly(err error, frame func(stream.End) []byte) {
 		return
 	}
 	if errors.Is(err, errAway) {
-		e.Code, e.Retry = awayCode(stream.Reason(st.away.Load())), st.h.streams.Retry() //nolint:gosec // G115: away holds a Reason.
+		e.Code = awayCode(stream.Reason(st.away.Load())) //nolint:gosec // G115: away holds a Reason.
+		if st.resumable() {
+			e.Retry = st.h.streams.Retry()
+		}
 	}
 	st.problemDoc(e.Code, "", st.h.statusOf(e.Code))
 	e.Problem = st.scratch
@@ -349,6 +352,18 @@ func (st *state) endEarly(err error, frame func(stream.End) []byte) {
 		return
 	}
 	st.code, st.abort = e.Code, true
+}
+
+// resumable reports whether the client can take up the stream again where it
+// ended, as that of an event stream does with Last-Event-ID. Nobody can go on with
+// an answer of an API that a Source of its leg reads
+// (docs/architecture/06-ai-llm-gateway.md "Error answers").
+func (st *state) resumable() bool {
+	if st.feed == nil {
+		return true
+	}
+	_, own := st.feed.(*sse.Source)
+	return own
 }
 
 // endSource frames the end of a stream its Source reads. Those the handler

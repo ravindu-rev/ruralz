@@ -27,7 +27,9 @@ type parser interface {
 	complete() bool
 	// kept is what the parser holds between two frames.
 	kept() int64
-	// problem is the frame that ends the stream with an error, nil where none can.
+	// sent says that the client has got e, and problem is the frame that ends the
+	// stream with an error behind it, nil where none can.
+	sent(e *dialect.Event)
 	problem(p problem.Problem) []byte
 }
 
@@ -57,6 +59,7 @@ func (n native) again(data []byte, maxFrame int, m dialect.Memory) ([]*dialect.E
 func (n native) outcome() *dialect.Outcome        { return &n.r.Outcome }
 func (n native) complete() bool                   { return n.r.Complete() }
 func (n native) kept() int64                      { return n.r.Kept() }
+func (n native) sent(e *dialect.Event)            { n.r.Sent(e) }
 func (n native) problem(p problem.Problem) []byte { return n.r.Problem(p) }
 
 // facade reads an answer that the client gets as OpenAI would give it.
@@ -76,6 +79,9 @@ func (f facade) outcome() *dialect.Outcome        { return f.t.Outcome() }
 func (f facade) complete() bool                   { return f.t.Outcome().Complete() }
 func (f facade) kept() int64                      { return f.t.Kept() }
 func (f facade) problem(p problem.Problem) []byte { return f.t.Problem(p) }
+
+// The events of Chat Completions have no numbers.
+func (facade) sent(*dialect.Event) {}
 
 // given reads the events of a stream that the client gets as they are: every
 // Policy has read them, and one may have made something of them that the API does

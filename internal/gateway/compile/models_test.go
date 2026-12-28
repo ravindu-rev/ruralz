@@ -9,6 +9,7 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
@@ -229,6 +231,50 @@ func TestModelRoute(t *testing.T) {
 	}
 }
 
+// TestModelSteps covers the compositions with steps to an ai Upstream: those steps, and
+// no other one, are the Decoder of the Route, which gates the request body for them. A
+// composition without any has no Decoder.
+func TestModelSteps(t *testing.T) {
+	h := aiHarness(t)
+	digest := func(name string, upstreams ...string) string {
+		steps := ""
+		for i, up := range upstreams {
+			steps += "      - {name: s" + strconv.Itoa(i+1) + ", upstream: " + up + ", path: /v1/chat/completions, group: g" + strconv.Itoa(i+1) + "}\n"
+		}
+		return doc("Route", name, "  match:\n    path:\n      prefix: /"+name+"\n    methods: [POST]\n  composition:\n    mode: sequential\n    steps:\n"+steps)
+	}
+	b := builtOf(h, h.validate(chatDocs(
+		upstreamDoc("orders", "127.0.0.1:9001", ""),
+		digest("a", "llm"), digest("b", "orders", "llm", "llm"), digest("c", "orders"),
+	)...))
+	for i, want := range [][]string{{"s1"}, {"s2", "s3"}, nil} {
+		rt := b.routes[i]
+		if _, ok := rt.Forward.(*composition.Composition); !ok || rt.Body.RequestGate != (want != nil) {
+			t.Errorf("Route %s serves with %T and needs %+v, want a composition with a body that is there for %v", rt.Name, rt.Forward, rt.Body, want)
+		}
+		if want == nil {
+			if rt.Decoder != nil {
+				t.Errorf("Route %s has the Decoder %T, want none", rt.Name, rt.Decoder)
+			}
+			continue
+		}
+		v, refused := rt.Decoder.Decode(t.Context(), nil)
+		calls, ok := v.(*modelcall.Calls)
+		if !ok || refused != nil {
+			t.Fatalf("Route %s: Decode = %T, %+v, want the calls of its steps", rt.Name, v, refused)
+		}
+		var got []string
+		for _, c := range calls.All() {
+			if got = append(got, c.Step()); c.Upstream() != b.ai.upstreams["llm"].Upstream {
+				t.Errorf("Route %s: the step %s calls %+v, want llm", rt.Name, c.Step(), c.Upstream())
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("Route %s has calls for the steps %q, want %q", rt.Name, got, want)
+		}
+	}
+}
+
 // TestModelEnv covers what the calls of an AI Route know of their Node and their Gateway:
 // each field comes from the Deps or from spec.limits, and none is left out but the
 // reports, without which a Node reports nothing. Without its Region a Node would refuse
@@ -345,6 +391,7 @@ func TestModelOptions(t *testing.T) {
 		policyDoc("answers", "ai.semantic-cache", `{"embedding":{"provider":"openai","model":"text-embedding-3-small","dimensions":256}}`, ""),
 		policyDoc("keys", "auth.api-key", `{}`, ""),
 		policyDoc("rewrite", "transform.response", `{"remove":[{"target":"body","name":"secret"}]}`, ""),
+		policyDoc("stamp", "transform.response", header, ""),
 		policyDoc("long", "ai.token-budget", budget, estimate),
 		policyDoc("mini", "ai.token-budget", budget, model),
 		policyDoc("tells", "transform.request", header, estimate),
@@ -358,6 +405,8 @@ func TestModelOptions(t *testing.T) {
 		upstream []string
 		want     ai.Options
 		body     snapshot.BodyNeeds
+		// gated says that a Policy of the Upstream reads a stream whole.
+		gated bool
 	}{
 		{name: "nothing", body: snapshot.BodyNeeds{}},
 		{name: "a Token Budget", attached: []string{"budget"}, want: ai.Options{Budgeted: true, Chunks: true}, body: budgeted},
@@ -384,6 +433,8 @@ func TestModelOptions(t *testing.T) {
 		{name: "a when that reads the model", attached: []string{"mini"}, want: ai.Options{Budgeted: true, Chunks: true}, body: budgeted},
 		{name: "a Policy of the Upstream that reads the estimate", upstream: []string{"tells"}, want: ai.Options{Estimated: true}},
 		{name: "a Policy of the Upstream that reads the model", upstream: []string{"names"}},
+		{name: "a Policy of the Upstream that reads the answer", upstream: []string{"rewrite"}, want: ai.Options{HoldDocuments: true}, body: snapshot.BodyNeeds{Readable: true}, gated: true},
+		{name: "a Policy of the Upstream that sets a header", upstream: []string{"stamp"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h.t = t
@@ -410,7 +461,7 @@ func TestModelOptions(t *testing.T) {
 			if got := b.routes[0].Body; got != tt.body {
 				t.Errorf("the Route needs %+v, want %+v", got, tt.body)
 			}
-			if got := h.meter.lastShape(t).GatedRoutes; (len(got) == 1) != tt.body.ResponseGate {
+			if got := h.meter.lastShape(t).GatedRoutes; (len(got) == 1) != (tt.gated || tt.body.ResponseGate) {
 				t.Errorf("the Routes %q count buffered event streams, want that of a gate", got)
 			}
 		})

@@ -511,7 +511,7 @@ func stepField(s *expr.Step, i int) (any, error) {
 	}
 }
 
-// aiField returns field i of a (declared for validation; evaluated from M3).
+// aiField returns field i of a.
 func aiField(a *expr.AI, i int) ref.Val {
 	switch i {
 	case aiModel:

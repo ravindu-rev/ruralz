@@ -856,7 +856,10 @@ type RequestState interface {
 	// Enter selects the Policy and Phase of the next Filter call and the
 	// span Annotate writes to (nil when the request is not sampled).
 	Enter(p *Policy, ph phase.Phase, span emit.Span)
-	// SetLeg sets the attempt of a leg state (Leg and Message follow it).
+	// SetLeg sets the attempt of a leg state (Leg and Message follow it), which
+	// its number tells from the one before. nil ends an attempt: the next one
+	// starts from the client's input again even with the same number, as one
+	// does that follows a request nobody sent.
 	SetLeg(l *filter.Leg)
 	// SetChunk sets the chunk of the onChunk call that follows, nil after it
 	// (Chunk follows it).

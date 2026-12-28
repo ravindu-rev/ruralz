@@ -42,8 +42,10 @@ type events struct {
 	opened bool
 	tail   string
 
-	// left is what a Read has still to give out.
+	// left is what a Read has still to give out, and room how much it gives out in
+	// all: whoever reads the stream like that holds it whole.
 	left []byte
+	room int64
 
 	// over is the error of the end, once the client gets nothing more, and off
 	// reports that the client has left.
@@ -95,6 +97,9 @@ func (s *events) Sent(b []byte) {
 	if len(b) > 0 {
 		s.opened = s.opened || len(bytes.TrimSpace(b)) > 0
 		s.tail = s.Tail(stream.ToClient, b)
+		if s.at.e != nil {
+			s.f.read.sent(s.at.e)
+		}
 	}
 	s.let()
 }
@@ -134,7 +139,7 @@ func past(b io.Reader) {
 // finish notes the end. left says that nobody waits for more.
 func (s *events) finish(err error, left bool) {
 	s.over = ending(err, left || s.off != nil && s.off())
-	s.end()
+	s.end(err)
 }
 
 // End implements stream.Source: the event with which the API says an error, or nil
@@ -205,7 +210,8 @@ func (s *events) again(data []byte) ([]*dialect.Event, error) {
 	})
 }
 
-// Read implements io.Reader: the events as Next has them.
+// Read implements io.Reader: the events as Next has them, for whoever reads the stream
+// whole before the client gets any of it. That may have limits.maxResponseBodyBytes.
 func (s *events) Read(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
@@ -224,8 +230,13 @@ func (s *events) Read(b []byte) (int, error) {
 			s.f.fill()
 		}
 	}
-	n := copy(b, s.left)
-	s.left = s.left[n:]
+	if s.room == 0 {
+		s.left, s.f.over = nil, filter.ErrTooLarge
+		s.finish(s.f.over, false)
+		return 0, s.over
+	}
+	n := copy(b[:min(int64(len(b)), s.room)], s.left)
+	s.left, s.room = s.left[n:], s.room-int64(n)
 	return n, nil
 }
 
@@ -235,7 +246,7 @@ func (s *events) Close() error {
 		return nil
 	}
 	if s.over == nil {
-		s.finish(io.ErrClosedPipe, true)
+		s.finish(errClosed, true)
 	}
 	err := s.raw.Close()
 	s.let()
@@ -258,11 +269,15 @@ func (s *events) result() (*dialect.Outcome, error) {
 	return s.f.read.outcome(), s.f.over
 }
 
+// reported implements answer.
+func (s *events) reported() *dialect.Failure { return s.f.failure }
+
 // giving returns the Source of a stream that every Policy has read whole, framed as
 // framing says in the format f, which r has. Its events go out as they are.
 func giving(clk clock.Clock, f dialect.Format, framing dialect.Framing, r io.Reader, limits modelcall.Limits) *events {
 	return &events{
 		form: framing,
+		room: limits.ResponseBody,
 		raw:  io.NopCloser(r),
 		f: &flow{
 			clock:   clk,

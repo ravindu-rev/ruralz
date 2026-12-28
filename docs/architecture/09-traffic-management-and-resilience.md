@@ -121,7 +121,7 @@ Each bound clamps those below:
 
 | Bound | Field | On expiry |
 |---|---|---|
-| Request, streamed body included | `Route.spec.timeout` | `RZ-RT-007` before any attempt, `RZ-UP-003` during one, `RZ-RT-034` while a gate reads an event stream, `RZ-UP-009` after commit |
+| Request, streamed body included | `Route.spec.timeout` | `RZ-RT-007` before any attempt, `RZ-UP-003` during one, `RZ-RT-034` while a gate reads an event stream, `RZ-UP-009` after commit, on an AI Route `RZ-AI-009` |
 | Leg, attempts and backoff included, to the final response headers | `Upstream.spec.timeout` | `RZ-UP-003` |
 | Attempt, to the last response header byte | `retries.perTryTimeout` | Error kind `timeout`; `retryOn` decides |
 | Dial, every address of the Endpoint included; TLS handshake | `Upstream.spec.connectTimeout`; `Upstream.spec.tls.handshakeTimeout` | Error kind `connect`; `tls` |

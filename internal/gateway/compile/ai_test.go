@@ -78,11 +78,7 @@ func TestAIShape(t *testing.T) {
 		tierDoc("hooli", "c", "  tier: gold\n"),
 		tierDoc("initech", "d", "  tags: [eu]\n"),
 	)
-	// Admission comes before the Upstreams, so it does not depend on what
-	// serves the ai one.
-	if c, _, err := h.compile(res, nil); err == nil && c != nil {
-		t.Cleanup(c.Discard)
-	}
+	h.mustCompile(res, nil)
 	s := h.meter.lastShape(t)
 	mini := emit.AICallShape{Provider: "openai", Model: "gpt-4.1-mini", Currency: "USD"}
 	if want := []emit.AIModelShape{

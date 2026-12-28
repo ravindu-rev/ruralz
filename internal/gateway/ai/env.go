@@ -111,7 +111,8 @@ type Options struct {
 	// accounts").
 	Isolated bool
 	// HoldStreams has the Node hold a stream to its last event, because a Policy
-	// reads it whole in onResponse, and HoldDocuments any other answer.
+	// reads it whole in onResponse, and HoldDocuments any other answer, which a
+	// Policy of the Upstream may read whole too.
 	HoldStreams, HoldDocuments bool
 	// Chunks reports an onChunk Policy, for whom the events of a stream say which
 	// texts end with them.

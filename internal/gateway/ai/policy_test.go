@@ -433,6 +433,116 @@ func TestUpstreamPoliciesReadTheAnswer(t *testing.T) {
 	}
 }
 
+// TestUpstreamPoliciesReadAnAnswerThatFails: the client gets an answer that a Policy of the
+// Upstream reads whole behind the end of it, and until then another candidate can answer
+// (docs/architecture/06-ai-llm-gateway.md "Streaming"), whether that Policy fails closed or
+// open on what it could not read. Its answer goes through the Policies as the first one.
+func TestUpstreamPoliciesReadAnAnswerThatFails(t *testing.T) {
+	two := []string{"one ", "two"}
+	fault := func(f mockai.Fault) mockai.Answer {
+		f.At = mockai.AfterPiece(1)
+		return mockai.Answer{Text: two, Fault: &f}
+	}
+	cut, reported := fault(mockai.Fault{Kind: mockai.Cut}), fault(mockai.Fault{Kind: mockai.Report, Failure: mockai.Broken})
+	large := mockai.Answer{Text: slices.Repeat([]string{strings.Repeat("a", 60<<10)}, 20)}
+	for _, tc := range []struct {
+		name           string
+		native, stream bool
+		options        Options
+		spec           v1alpha1.AIModelSpec
+		acme           mockai.Answer
+		settled        string
+		falls          bool
+		code           string
+	}{
+		{name: "a stream that breaks off", stream: true, acme: cut, settled: "interrupted", falls: true, code: "RZ-AI-005"},
+		{name: "a native stream that breaks off", native: true, stream: true, acme: cut, settled: "interrupted", falls: true, code: "RZ-AI-005"},
+		{name: "a stream that reports an error", stream: true, acme: reported, settled: "interrupted", falls: true, code: "RZ-AI-005"},
+		{name: "a stream over its cap", stream: true, spec: capped(), acme: mockai.Answer{Text: words(50)}, settled: "interrupted", code: "RZ-AI-008"},
+		{name: "a stream that is too large", stream: true, acme: large, settled: "oversized", code: "RZ-AI-013"},
+		{name: "a native document that breaks off", native: true, options: Options{HoldDocuments: true}, acme: mockai.Answer{Text: two, Fault: &mockai.Fault{At: mockai.BeforeUsage(), Kind: mockai.Cut}}, settled: "interrupted", falls: true, code: "RZ-AI-005"},
+		{name: "a native document that is too large", native: true, options: Options{HoldDocuments: true}, acme: large, settled: "oversized", code: "RZ-AI-013"},
+	} {
+		for _, second := range []bool{false, true} {
+			for _, mode := range []v1alpha1.FailureMode{v1alpha1.FailureModeClosed, v1alpha1.FailureModeOpen} {
+				t.Run(fmt.Sprintf("%s, a second candidate: %v, failing %s", tc.name, second, mode), func(t *testing.T) {
+					g := newRig(t)
+					g.provider("acme", v1alpha1.AIDialectOpenAI)
+					g.enqueue("acme", tc.acme)
+					names := []string{"acme"}
+					if second {
+						g.provider("second", v1alpha1.AIDialectOpenAI)
+						names = append(names, "second")
+					}
+					q := setup{options: tc.options, models: []*modelcall.Model{g.model("chat", tc.spec, names...)}}
+					if tc.native {
+						q.native = v1alpha1.AIDialectOpenAI
+					}
+					whole := 0
+					h := &hooks{body: func(leg *filter.Leg) *filter.Response {
+						b, err := io.ReadAll(leg.Response.Body)
+						switch {
+						case err == nil:
+							whole++
+							leg.Response.Body = io.NopCloser(bytes.NewReader(b))
+							return nil
+						case mode == v1alpha1.FailureModeClosed:
+							return refusing()
+						default:
+							return nil
+						}
+					}}
+					s := g.send(g.route(q), request{body: chat(fmt.Sprintf(`"stream":%v`, tc.stream)), hooks: h})
+					want := []string{"acme " + tc.settled}
+					if tc.falls && second {
+						want = append(want, "second reported")
+						if s.status() != http.StatusOK || s.code() != "" || whole != 1 || readChat(t, s.got.String(), tc.stream).text != hello {
+							t.Errorf("answered %d %s after the Policy read %d whole answers: %s, want the answer of the second candidate", s.status(), s.code(), whole, s.got.String())
+						}
+					} else if s.status() != http.StatusBadGateway || s.code() != tc.code {
+						t.Errorf("answered %d %s, want 502 %s", s.status(), s.code(), tc.code)
+					}
+					if got := s.attempts(); !slices.Equal(got, want) {
+						t.Errorf("the attempts are %v, want %v", got, want)
+					}
+					if h.ended != h.begun {
+						t.Errorf("%d legs began and %d ended", h.begun, h.ended)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestUpstreamPoliciesAnswerUnread: what a Policy of the Upstream puts in the place of an
+// answer goes to the client, also where it has not read that, which has not failed then.
+func TestUpstreamPoliciesAnswerUnread(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("streamed %v", stream), func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", v1alpha1.AIDialectOpenAI)
+			g.provider("second", v1alpha1.AIDialectOpenAI)
+			g.enqueue("acme", mockai.Answer{Text: words(2 << 10)})
+			own, want := `{"object":"chat.completion"}`, "acme interrupted"
+			if stream {
+				own = "data: " + `{"object":"chat.completion.chunk"}` + "\n\ndata: [DONE]\n\n"
+			}
+			h := &hooks{body: func(leg *filter.Leg) *filter.Response {
+				leg.Response.Body = io.NopCloser(strings.NewReader(own))
+				return nil
+			}}
+			r := g.route(setup{native: v1alpha1.AIDialectOpenAI, models: []*modelcall.Model{g.model("chat", v1alpha1.AIModelSpec{}, "acme", "second")}})
+			s := g.send(r, request{body: chat(fmt.Sprintf(`"stream":%v`, stream)), hooks: h})
+			if s.status() != http.StatusOK || s.code() != "" || s.got.String() != own {
+				t.Errorf("answered %d %s: the client reads %q, want %q", s.status(), s.code(), s.got.String(), own)
+			}
+			if got := s.attempts(); !slices.Equal(got, []string{want}) || h.begun != 1 || h.ended != 1 {
+				t.Errorf("the attempts are %v in %d legs, of which %d ended, want %s in one", got, h.begun, h.ended, want)
+			}
+		})
+	}
+}
+
 // TestUpstreamPoliciesReadEvents: an onChunk Policy of the Upstream gets the events of
 // a stream, whoever holds it, and its leg ends with the stream and once.
 func TestUpstreamPoliciesReadEvents(t *testing.T) {
@@ -561,6 +671,46 @@ func TestUpstreamPoliciesOfARefusal(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestARefusalBehindAnAnswerThatFails: a refusal that the client gets since the answer of
+// the next candidate has failed behind its first content goes through the Phases of the
+// Upstream too, whose Policies have had a leg for that answer.
+func TestARefusalBehindAnAnswerThatFails(t *testing.T) {
+	for name, hold := range map[string]bool{"a Policy of the Upstream reads it": false, "the Node holds it": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", v1alpha1.AIDialectAnthropic)
+			g.provider("second", v1alpha1.AIDialectOpenAI)
+			g.enqueue("acme", declined())
+			g.enqueue("second", mockai.Answer{Text: []string{"one ", "two"}, Fault: &mockai.Fault{At: mockai.AfterPiece(1), Kind: mockai.Cut}})
+			spec := capped()
+			spec.ContentPolicyFallback = ptr(true)
+			var read []int
+			h := &hooks{body: func(leg *filter.Leg) *filter.Response {
+				read = append(read, leg.Attempt)
+				if hold && leg.Attempt == 2 {
+					return nil
+				}
+				b, err := io.ReadAll(leg.Response.Body)
+				if err != nil {
+					return refusing()
+				}
+				leg.Response.Body = io.NopCloser(bytes.NewReader(bytes.ReplaceAll(b, []byte("content_filter"), []byte("stop"))))
+				return nil
+			}}
+			s := g.send(g.route(setup{options: Options{HoldStreams: hold}, models: []*modelcall.Model{g.model("chat", spec, "acme", "second")}}), request{body: chat(`"stream":true`), hooks: h})
+			if s.status() != http.StatusOK || s.code() != "" || !strings.Contains(s.got.String(), `"stop"`) || strings.Contains(s.got.String(), "content_filter") {
+				t.Errorf("answered %d %s: %s, want the refusal as the Policy has left it", s.status(), s.code(), s.got.String())
+			}
+			if !slices.Equal(read, []int{2, 1}) || h.begun != 2 || h.ended != 2 {
+				t.Errorf("the Policies saw the answers %v in %d legs, of which %d ended, want 2 and 1 in a leg each", read, h.begun, h.ended)
+			}
+			if got := s.attempts(); !slices.Equal(got, []string{"acme reported", "second interrupted"}) {
+				t.Errorf("the attempts are %v", got)
+			}
+		})
 	}
 }
 

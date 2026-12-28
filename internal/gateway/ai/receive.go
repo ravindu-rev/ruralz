@@ -80,7 +80,7 @@ func (r *run) fail(err error, whole bool) {
 	case errors.Is(err, filter.ErrBudget):
 		f.Err = errcode.Wrap(codeMemory, err)
 	case errors.Is(err, filter.ErrTooLarge), whole && tooLarge(err):
-		f.Err = errcode.Wrap(codeOversized, err)
+		f.Err = errcode.Wrap(r.tooLong(), err)
 	case tooLarge(err):
 		f.Class, f.Err = dialect.FailurePreContent, errcode.Wrap(codeFrame, err)
 	default:
@@ -88,6 +88,20 @@ func (r *run) fail(err error, whole bool) {
 	}
 	r.failure = f
 	r.cut = errors.Is(err, errCoded) || errors.Is(err, dialect.ErrMalformed) || tooLarge(err) || f.Class == dialect.FailureInvalid
+}
+
+// early judges the last answer where over ends it before the client gets any of it, for
+// the Node or a Policy of the Upstream reads it whole first, and asks the routing what
+// follows where it has failed (docs/architecture/06-ai-llm-gateway.md "Streaming"). Who
+// closes one before its end knows why.
+func (r *run) early(ctx context.Context, over error) {
+	if errors.Is(over, errClosed) {
+		return
+	}
+	said, _ := r.answer.result()
+	_, r.held = r.answer.(*events)
+	r.judge(over, said, r.answer.reported(), !r.held)
+	r.spoil(ctx)
 }
 
 // judge says of an answer that ends with over before the client has got any of it
@@ -125,6 +139,15 @@ func (r *run) largest() int64 {
 		return r.most
 	}
 	return r.env.Limits.ResponseBody
+}
+
+// tooLong is the code of an answer that is longer. That of a step is over maxBodyBytes,
+// which fails any step of a composition alike.
+func (r *run) tooLong() string {
+	if r.step != "" {
+		return codeStep
+	}
+	return codeOversized
 }
 
 // options returns how to read the answer, for which each frame may take most bytes.
@@ -193,7 +216,7 @@ func (r *run) stream(resp *http.Response, framing dialect.Framing) {
 
 // events returns the answer that f reads, in the framing form for the client.
 func (r *run) events(f *flow, form dialect.Framing, raw io.Closer) *events {
-	s := &events{f: f, form: form, raw: raw, off: r.off}
+	s := &events{f: f, form: form, room: r.largest(), raw: raw, off: r.off}
 	if r.chunks() {
 		s.shown = r.call.NewStream(s.again)
 	}
@@ -224,7 +247,10 @@ func declared(resp *http.Response) int64 {
 // begun reports whether b holds any of a JSON document. Blank lines hold none: some
 // providers send them while their model works
 // (https://api-docs.deepseek.com/quick_start/rate_limit).
-func begun(b []byte) bool { return len(bytes.TrimLeft(b, " \t\r\n")) > 0 }
+func begun(b []byte) bool { return len(unblank(b)) > 0 }
+
+// unblank returns b from the first byte on that is no blank of JSON.
+func unblank(b []byte) []byte { return bytes.TrimLeft(b, " \t\r\n") }
 
 // stamped notes when the first bytes of a document come out of r.
 type stamped struct {

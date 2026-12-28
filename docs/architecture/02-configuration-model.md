@@ -400,6 +400,8 @@ The budget leaves out:
 - one array per Node: a buffer that grows while the budget has no room for both its arrays keeps the smaller one until its bytes are copied, one buffer at a time;
 - what a CEL expression or a Rego policy computes while it runs, which its [cost limit](#limits) or its [deadline](08-security-and-identity.md#opa-and-cedar-schemas) bounds.
 
+Behind `surface: native`, an `ai` Upstream by itself reads a response whole only for an `AIModel` with `contentPolicyFallback: true`, and only one that does not stream ([Streaming](06-ai-llm-gateway.md#streaming)).
+
 ### Upstream
 
 A target service: Endpoints or discovery, protocol, load balancing, health checks, retries, circuit breaking and TLS.

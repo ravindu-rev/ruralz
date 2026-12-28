@@ -232,7 +232,12 @@ func aiModel(name, spec string, providers ...string) string {
 // aiUpstream returns the ai Upstream llm with the fields spec, which serves the models on
 // surface and trusts the mocks.
 func aiUpstream(surface v1alpha1.AISurface, spec string, models ...string) string {
-	return document("Upstream", "llm", "{protocol: ai, tls: {caCertificate: {secretRef: {provider: env, name: RURALZ_SECRET_CA}}}, "+
+	return aiUpstreamNamed("llm", surface, spec, models...)
+}
+
+// aiUpstreamNamed is aiUpstream for the Upstream name.
+func aiUpstreamNamed(name string, surface v1alpha1.AISurface, spec string, models ...string) string {
+	return document("Upstream", name, "{protocol: ai, tls: {caCertificate: {secretRef: {provider: env, name: RURALZ_SECRET_CA}}}, "+
 		"ai: {surface: "+string(surface)+", models: [{name: "+strings.Join(models, "}, {name: ")+"}]}"+member(spec)+"}")
 }
 

@@ -64,11 +64,14 @@ type legRun struct {
 
 var _ snapshot.LegRun = (*legRun)(nil)
 
-// OnUpstreamRequest runs onUpstreamRequest for one attempt. A non-nil
-// response ends the leg without retry: a Filter's Respond, or a closed
-// failure (503 RZ-RT-011, 401 RZ-AUTH-020 for upstream-auth).
+// OnUpstreamRequest runs onUpstreamRequest for one attempt, from the client's
+// input each time: a request that was never sent leaves its number to the next
+// one, and nothing of what the Policies made of it. A non-nil response ends the
+// leg without retry: a Filter's Respond, or a closed failure (503 RZ-RT-011,
+// 401 RZ-AUTH-020 for upstream-auth).
 func (l *legRun) OnUpstreamRequest(ctx context.Context, leg *filter.Leg) *filter.Response {
 	const ph = phase.OnUpstreamRequest
+	l.rs.SetLeg(nil)
 	l.rs.SetLeg(leg)
 	for _, p := range l.chain.Phases[ph] {
 		run, whenErr := l.admit(ctx, p, ph)

@@ -212,7 +212,7 @@ func All() []Code {
 		{ID: "RZ-RT-031", Area: AreaRT, Status: 408, Meaning: "The body prefix that `match.graphql` reads did not arrive in time"},
 		{ID: "RZ-RT-032", Area: AreaRT, Status: 413, Meaning: "A field `match.graphql` needs lies beyond the body prefix it reads"},
 		{ID: "RZ-RT-033", Area: AreaRT, StatusNote: "400 before commit; GraphQL `error` on a session", Meaning: "A GraphQL operation was refused: its syntax, the supergraph's schema, an operation limit, no plan across the subgraphs, an untrusted document or a session bound"},
-		{ID: "RZ-RT-034", Area: AreaRT, Status: 504, Meaning: "A buffered `text/event-stream` response did not end within the Route `timeout`"},
+		{ID: "RZ-RT-034", Area: AreaRT, Status: 504, Meaning: "A buffered event stream, on an AI Route in any framing, did not end within the Route `timeout`"},
 		{ID: "RZ-RT-035", Area: AreaRT, StatusNote: "None; session closed", Meaning: "The WebSocket multiplexer closed a session: a failed reservation or the write deadline"},
 		{ID: "RZ-UP-001", Area: AreaUP, Status: 502, Meaning: "Connect failed or dial timed out, no retry"},
 		{ID: "RZ-UP-002", Area: AreaUP, Status: 502, Meaning: "TLS handshake or verification failed or timed out, no retry"},

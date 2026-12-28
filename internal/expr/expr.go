@@ -70,10 +70,10 @@ const (
 	PlaceRetryOn                PlaceID = "Upstream.spec.retries.retryOn"
 	PlaceFailureWhen            PlaceID = "Upstream.spec.circuitBreaker.failureWhen"
 	PlaceAccessLogWhen          PlaceID = "Gateway.spec.telemetry.accessLog.when"
-	PlaceSemanticCacheKey       PlaceID = "ai.semantic-cache config.key"   // validation only until M3
-	PlaceTokenBudgetKey         PlaceID = "ai.token-budget config.key"     // validation only until M3
-	PlaceCandidateWhen          PlaceID = "AIModel.spec.candidates[].when" // validation only until M3
-	PlaceMessagingKey           PlaceID = "Upstream.spec.messaging.key"    // validation only until M4
+	PlaceSemanticCacheKey       PlaceID = "ai.semantic-cache config.key"
+	PlaceTokenBudgetKey         PlaceID = "ai.token-budget config.key"
+	PlaceCandidateWhen          PlaceID = "AIModel.spec.candidates[].when"
+	PlaceMessagingKey           PlaceID = "Upstream.spec.messaging.key" // validation only until M4
 	// PlaceValidationRule is the rule of an x-ruralz-validations entry in a
 	// Plugin configSchema: CEL inside a schema the Bundle authors, so the
 	// one place that is no field of the Ruralz schema.
@@ -108,8 +108,8 @@ const (
 	VarAttempt
 	VarSteps
 	VarDuration
-	VarAI     // declared for validation; evaluated from M3
-	VarRegion // declared for validation; evaluated from M3
+	VarAI     // the request of an AI Route, once the surface decoder has read it
+	VarRegion // the Node's Region, for the when of a candidate
 	VarSelf   // the value an x-ruralz-validations rule validates
 )
 
@@ -884,7 +884,8 @@ func (s *Steps) Names() []string { return s.names }
 // Reset clears s for reuse.
 func (s *Steps) Reset() { s.names, s.steps = s.names[:0], s.steps[:0] }
 
-// AI is the ai variable (declared for validation; evaluated from M3).
+// AI is the ai variable: what the surface decoder has read of the request of an AI
+// Route (docs/architecture/06-ai-llm-gateway.md "Surface decoder").
 type AI struct {
 	Model                string
 	EstimatedInputTokens int64

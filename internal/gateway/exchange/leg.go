@@ -391,10 +391,12 @@ func (l *leg) replyForm() snapshot.Form {
 
 // setLeg makes a the current attempt (snapshot.RequestState.SetLeg). A new
 // attempt number starts from the client's input again: no rewritten
-// request body, no gated response, the outgoing request's view.
+// request body, no gated response, the outgoing request's view. So does the
+// attempt behind a nil a, whatever its number.
 func (l *leg) setLeg(a *filter.Leg) {
 	l.attempt = a
 	if a == nil {
+		l.attemptN = noAttempt
 		return
 	}
 	if a.Attempt != l.attemptN {

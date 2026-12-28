@@ -96,11 +96,15 @@ The decoder runs before `onRoute` picks an entry of `upstreams`, so an `ai` Upst
 
 **One reading.** The decoder goes through a body once, in time linear in its size, and notes where the model, the cap, `stream`, the tools, the cache markers, the stored IDs and each text, medium and reference stand. It copies no text, so the estimator, the guardrails, the translator and the in-place editor all work on the client's own bytes. A refusal names its field in the `detail` of the problem document as a path, such as `messages[2].content[0].image_url`: names of the API and positions only, with `*` for a member name that is no plain word, and never a value.
 
+**Policies behind the decoder.** Every Policy reads the request in the API of the client, one of the Upstream again for each attempt. A body that a Policy replaces is decoded anew by the same rules and refused with the same codes. The model, its candidates and whether the answer is a stream are settled by then: another `model` in the new body, or another path, changes nothing, and another `stream` is `RZ-AI-002`.
+
 ### Several models in one Route
 
 The steps of a `composition` ([Composition engine](03-data-plane.md#composition-engine)) may call `ai` Upstreams, so one request can ask several models and get their answers merged into one response. When such a step runs, the surface decoder reads the body the step sends, after the Upstream-scoped `transform.request` Policies that give each step its own `model`. From there the step routes, falls back and records its usage as a request of its own does.
 
 The Node buffers the step's response within its `maxBodyBytes` and never streams it. A step whose request asks for a stream fails with 400 `RZ-AI-002`: `stream: true` in the body, Gemini `:streamGenerateContent`, Bedrock `/converse-stream`, or an Ollama body without `stream: false`.
+
+The `onUpstreamRequest` Policies of the step's Upstream run before the decoder, when the step has no candidate yet, so `upstream.endpoint` is empty there. The first attempt takes over what they have changed, and every later one runs them again on the client's own request. A step also sends the client's query unless its `path` has one ([Composition engine](03-data-plane.md#composition-engine)), and the decoder refuses a parameter that the API does not have; a `path` that ends with `?` sends none. The default `timeout` of the Route is that of any other `composition`, 15 s (target), which many answers of a model exceed ([Deadlines](09-traffic-management-and-resilience.md#deadlines)).
 
 **Policies.** Of the `ai.*` types only `ai.token-budget` works on such a Route, and only in `mode: aggregate`; any other in its effective chain is RZ-CFG-005, since it reads the one decoded request of its Route. A Gateway-scoped `ai.guardrail` is no exception: the Route has to name it in `excludePolicies`, so nobody takes the merged answers for checked ones, and one with `overridable: false` keeps such Routes out of the Bundle. Validation-class `plugin` Policies run as on any Route, on the client's body and on the merged response.
 
@@ -201,11 +205,17 @@ Of the header of a provider's answer the client gets only the fields below, on b
 
 Two APIs need rules of their own. A Gemini path has the version `v1` or `v1beta`. A content block, a source and a tool entry of Converse are unions ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ContentBlock.html)), so one with two members is `RZ-AI-002`, and removing a marker never removes content with it. Bedrock adds `additionalModelRequestFields` to what the model gets ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)), so a cap, a choice count, a beta, a tool or a cache marker counts there as in its own place.
 
+A reason to stop for which the façade fails the attempt, such as Bedrock `malformed_tool_use`, reaches a native client as it is, since its API has a word for it. Only `finish_reason: error`, with which `mistral` reports a failure of its own, fails the attempt there too.
+
 ### Streaming
 
-The façade streams SSE; native passthrough keeps each provider's framing (SSE, AWS event stream, NDJSON, or the JSON array of a Gemini stream without `alt=sse`), one `onChunk` call per event, message, line or element, each at most `limits.maxChunkBytes` ([Streaming](03-data-plane.md#streaming)).
+The façade streams SSE; native passthrough keeps each provider's framing (SSE, AWS event stream, NDJSON, or the JSON array of a Gemini stream without `alt=sse`), one `onChunk` call per event, message, line or element, each at most `limits.maxChunkBytes` ([Streaming](03-data-plane.md#streaming)). A longer one ends the stream with `RZ-RT-013`; before the first content event the next candidate is tried instead, and 502 `RZ-RT-013` is the answer only where none is left.
 
 For `ai` Upstreams, headers commit at the first content event (per API, below), never at `message_start`, `ping` or a usage-only chunk. Earlier events are held, reserved from `maxBufferedBytes`, and beyond 64 KiB (target) the attempt commits early; fallback on them belongs to `onUpstreamResponseHeaders`, and `onResponse` runs at commit. `perTryTimeout` bounds the wait, during which the client receives nothing (OQ-data-plane-10).
+
+A native answer that is one JSON document commits at the first byte of that document, and a failure behind it cuts the document off. Blank lines that a provider sends before it while its model works ([source](https://api-docs.deepseek.com/quick_start/rate_limit)) are no content: they stay with the Node, count against `limits.maxResponseBodyBytes`, and a failure behind them still falls back. An answer that begins with anything but a JSON object, such as the page of a proxy, is none, and falls back as a stream error before content does.
+
+**Answers read whole.** The Node holds some answers to their end, within `limits.maxResponseBodyBytes` (`RZ-AI-013` beyond), and commits them only then, so a failure anywhere in them falls back, and so does a content-policy refusal at the end of a stream under `contentPolicyFallback: true`. These are a document behind the façade or under `contentPolicyFallback: true`, the answer of a composition step, and any answer that a Policy reads whole in `onResponse` or, on the Upstream, in `onUpstreamResponseBody`. An answer that fails while a Policy of the Upstream reads it goes to nobody, whatever that Policy or its `failureMode` makes of it, and the answer of the next candidate goes through the same Policies. A stream that the Node still holds at the Route `timeout` ends the request with 504 `RZ-RT-034`.
 
 Gateway-added time to first token for bodies up to 16 KiB, excluding State Store, embedding, provider and estimator time: 1 ms or less at p99 (target); parsing, translation and estimation add per-KiB costs (hypothesis).
 
@@ -222,7 +232,9 @@ An error that the Node itself answers on an AI Route is the problem document of 
 | Bedrock Converse | `message`, with the exception in the header `x-amzn-errortype` | Exception message | ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)) ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html)) |
 | Ollama | `error`, a string | Line | ([source](https://docs.ollama.com/api/errors)) |
 
-`param` is the field that a refusal names.
+`param` is the field that a refusal names, and `sequence_number` goes on from the last event that the client got.
+
+A closing snapshot ends a stream with such an event as well, and `RZ-RT-014` is the code in the event and in the access record. Other event streams get a `retry` hint instead ([Early end of an event stream](07-multi-protocol.md#early-end-of-an-event-stream)), but nobody can take up a completion where it stopped. A Drain lets the stream go on to its own end, until the Drain deadline.
 
 ### Memory of AI traffic
 
@@ -242,6 +254,8 @@ Whatever the Node allocates for a request or an answer, temporary copies include
 | Replace the matches of a guardrail | 4 times the body or the frame, and 64 KiB, beside the list of the changes and a copy of the longest text that the body has in pieces (target). Before that, for the arguments of a tool call that are a JSON text in a string, 4 times these, and 64 KiB (target). In a stream that the Node holds, up to 12 times the body and 2.2 MiB beside the new one, which has at most twice its length and 32 KiB (target) | The new body, and less than 200 bytes for each match (hypothesis) |
 
 So an attempt for a request of 10 MiB with one long document takes some 11 MiB (hypothesis). A stream that keeps more than 1,024 texts and tool calls open at once (target) ends like one with a frame over `limits.maxChunkBytes`. A string of [`partialArgs`](#arguments-of-tool-calls) that waits for another piece counts as one of them.
+
+The Node gives the memory back with the part that it was for: that of a request once the provider has read it, that of an event once the client has it, and the rest at the end of the answer. A stream that waits for its provider therefore holds no event. A step of a composition also holds its own decoded request, with a body that a Policy of its Upstream has made, until its answer is read.
 
 ### Components inside a Node
 
@@ -333,6 +347,8 @@ Model routing runs in `onRoute`. Body-dependent criteria choose only among the `
 
 `retries` and `circuitBreaker` apply per candidate, so a request makes at most (`retries.attempts` + 1) x candidates attempts. `limits.maxAttempts` caps the attempts of one request over all candidates; where an `AIModel` leaves it unset, a Route with `ai.token-budget` allows 2 (target), since every attempt that loses its usage costs R ([Settlement](#settlement)). A request that reaches the cap without an answer fails with `RZ-AI-005`, or with the refusal of a provider that gave one for its content policy ([Provider Fallback](#provider-fallback)).
 
+Each candidate has a runtime of its own, whose one Endpoint is the host of `baseUrl`, with its own connections, breaker and health. `/debug/upstreams` lists it as `<upstream>/<AIModel>/<candidate>` ([Admin endpoints](03-data-plane.md#admin-endpoints)), while the metrics of the Upstream count its candidates together. The `timeout` of the Upstream bounds the wait for the response header over all of them. An attempt goes to the path of its API behind the path of `baseUrl`, by the rule for the [count endpoints](#authoritative-usage-and-estimates). Where a provider answers with an error status, the Policies of the Upstream, `retryOn` and `failureWhen` see that status and the header, but never the body, which may quote the prompt.
+
 ### Provider Fallback
 
 Provider Fallback moves a request to the next eligible candidate after a fallback-class failure, only before commit; after commit a failure ends the stream with `RZ-AI-009`, because bytes already sent to the client cannot be retracted. Abandoned attempts are cancelled at once ([Settlement](#settlement)).
@@ -356,7 +372,7 @@ Fallback trigger matrix ("if exhausted" means no eligible candidate remains or `
 
 Cooldowns honor `retry-after` and reset headers; they and breakers stay Node-local (P3, P4), so in a brownout each Node pays about one failed attempt per cooldown (hypothesis).
 
-**Signals.** The provider's own words say what an error is, and its status only where they do not: Anthropic reports a spend cap as a `rate_limit_error` with a code beside it, OpenAI one as 429. The classes are tried in the order of this table, so a word for one certain cause wins over one for many. An error on the provider's side that an event of a stream reports is one before content.
+**Signals.** The provider's own words say what an error is, and its status only where they do not: Anthropic reports a spend cap as a `rate_limit_error` with a code beside it, OpenAI one as 429. The classes are tried in the order of this table, so a word for one certain cause wins over one for many. An error on the provider's side that an event of a stream reports is one before content. The type `api_error` says no more than the status beside it, since the OpenAI endpoints of Ollama give it to every error but a bad request and a model that is not there ([source](https://github.com/ollama/ollama/blob/main/openai/openai.go)).
 
 | Error class | Words | Status |
 |---|---|---|
@@ -366,7 +382,7 @@ Cooldowns honor `retry-after` and reset headers; they and breakers stay Node-loc
 | Unknown model | `model_not_found`, `invalid_model`, `ResourceNotFoundException`, `DeploymentNotFound`, Bedrock's message about an invalid model identifier, and `not_found_error` or `NOT_FOUND` with a message about a model | 404 with a message about a model |
 | Provider credential failure | `authentication_error`, `permission_error`, `invalid_api_key`, `API_KEY_INVALID`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `FAILED_PRECONDITION`, `AccessDeniedException` and AWS's other names for one | 401, 403 |
 | Provider rate limit | `rate_limit_error`, `rate_limit_exceeded`, `rate_limited`, `slow_down`, `RESOURCE_EXHAUSTED`, `ThrottlingException`, `ServiceQuotaExceededException`, `ModelNotReadyException` | 429 |
-| Provider server error | `server_error`, `api_error`, `overloaded_error`, `INTERNAL`, `UNAVAILABLE`, `InternalServerException` and the like | 5xx, 408, 499 |
+| Provider server error | `server_error`, `overloaded_error`, `INTERNAL`, `UNAVAILABLE`, `InternalServerException` and the like | 5xx, 408, 499 |
 | Invalid request | Any other | Other 4xx |
 
 Sources: OpenAI ([source](https://developers.openai.com/api/docs/guides/error-codes)), Anthropic ([source](https://platform.claude.com/docs/en/api/errors)), Google ([source](https://aistudio.google.com/docs/api-errors)), AWS ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/troubleshooting-api-error-codes.html)), Mistral ([source](https://docs.mistral.ai/resources/error-glossary)) and Ollama ([source](https://docs.ollama.com/api/errors)).
@@ -420,7 +436,7 @@ These rules implement [ADR-0014](../adr/0014-ai-api-surface.md) and pack 8.9 ([T
 2. Tokenizer counts serve only E and the streaming guard, and are never billed.
 3. C is the smaller of the client's cap field and `limits.maxOutputTokens`, or whichever of the two is set; R = E + C.
 
-A client cap above `limits.maxOutputTokens` is lowered, never refused, and the client sees the provider's ordinary length stop. An Anthropic request with a fixed thinking budget that is not below the lowered C is refused by the provider ([source](https://platform.claude.com/docs/en/build-with-claude/extended-thinking)) with `RZ-AI-011`.
+A client cap above `limits.maxOutputTokens` is lowered, never refused, and the client sees the provider's ordinary length stop. Embeddings and a model list have no output, so their C is 0. An Anthropic request with a fixed thinking budget that is not below the lowered C is refused by the provider ([source](https://platform.claude.com/docs/en/build-with-claude/extended-thinking)) with `RZ-AI-011`.
 
 `tiktoken-go/tokenizer` embeds OpenAI encodings only ([source](https://pkg.go.dev/github.com/tiktoken-go/tokenizer)); Anthropic publishes no tokenizer ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)). So the text part of E is the `o200k_base` count times the largest `tokenEstimate` ratio among the `AIModel`'s candidates, rounded up. A provider's `models[]` entry wins over its `ratio`, and a ratio nobody set is 1.0. No count endpoint runs on the request path. The estimator reads the text of every part, JSON escapes decoded, and:
 
@@ -496,6 +512,8 @@ sequenceDiagram
 | Attempt reached the provider and ended without its final usage | `perTryTimeout`, reset, stream error, interruption, client disconnect before or after commit, `RZ-AI-013` | R, or the partial usage read when that is larger | `ruralz_ai_usage_missing_total` by reason; `ruralz_ai_abandoned_attempts_total` when Provider Fallback cancelled it |
 | Attempt answered with an error status, or never sent | 4xx or 5xx; connect or TLS failure | Nothing | `ruralz_ai_failed_attempts_total` |
 | No attempt after the reservation | Guardrail block, `RZ-AI-004`, Semantic Cache hit | Nothing; a hit under `chargeHits: true` costs the stored completion's usage or cost ([Semantic Cache](#semantic-cache)) | None |
+
+An attempt is over, and settled, before the first `onLog` Policy runs, whatever has ended it: its last event, a Policy, the client, the Route `timeout` or a Drain. It counts as `abandoned` only where the Node itself has given it up for another one, as at `perTryTimeout`; one that its provider broke off is `interrupted`. A model list costs nothing, so a whole one counts as reported, without usage.
 
 **Overshoot bound.** Under `failureMode: closed`, a budget is overshot by at most what the requests under way at its last admission are charged above their R: the sum of their input-estimate errors (hypothesis; SM-10 in [Success metrics](../vision/01-vision-and-positioning.md#success-metrics)), plus (attempts - 1) x R per request ([Model routing](#model-routing); hypothesis), plus hidden reasoning above C on `gemini`, plus what a Semantic Cache hit under `chargeHits: true` costs above R. Provider spend can exceed the charges by the same amounts for each request whose usage or settlement was lost, since that one is charged R. Google documents that a cap counts thinking tokens only for its Interactions API ([source](https://ai.google.dev/gemini-api/docs/thinking)), while `ollama` counts every generated token against `num_predict` ([source](https://github.com/ollama/ollama)). Under `open`, a State Store outage admits unmetered. A dropped settlement (pack 8.7) leaves R charged.
 
@@ -1481,6 +1499,8 @@ A credential that the Node cannot obtain, under `oauth2` as under `sigv4`, and a
 **Bedrock.** A Bedrock API key is a bearer token governed by `bedrock:CallWithBearerToken` ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html)). `credentials.sigv4` instead signs each attempt, its body included, with AWS Signature Version 4 for the service `bedrock`, through the signer and the transport-time hook of `auth.upstream-sigv4` ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). The field sits on the provider rather than on the Upstream, so one `AIModel` can fall back between AWS Regions and accounts.
 
 **OAuth2.** `credentials.oauth2` obtains an access token as `auth.upstream-oauth2` does, with its grant types, token lifetimes and fetch limits, and sends it as a bearer token to the `baseUrl` origin only. It serves the providers that take no lasting key: with `grantType: metadata-server` or `token-exchange`, a Node calls Vertex AI ([source](https://docs.cloud.google.com/gemini/platform/machine-learning/authentication)) without holding a stored key at all.
+
+**Calls of Policies.** The embeddings of `ai.semantic-cache` and the moderations of `ai.guardrail` go to their `AIProvider` with the same credential. Each is one request, without a retry and without following a redirect, under the egress rule of [Secrets](08-security-and-identity.md#secrets) rule 6 and over at most 1,024 connections for each provider of a snapshot (target). What it sends and what it reads is reserved from `limits.maxBufferedBytes`. An answer over `limits.maxResponseBodyBytes`, or without exactly one result for each text, is a failed call.
 
 Per [Trust boundaries](01-system-overview.md#trust-boundaries), on TB-3 every `AIProvider` `baseUrl`, `ollama` included, MUST use TLS, and one that is not `https` is RZ-CFG-058. Semantic Cache entries may hold personal data, so TB-4 needs TLS and authentication on whichever connection holds them. TB-12 carries prompt content only for an `AIModel` with `captureContent`, and `ruralz dev tap` SHOULD show AI bodies only as sizes and token counts.
 

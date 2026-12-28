@@ -511,6 +511,9 @@ func TestFilterRetryOnlyInResponseHeaders(t *testing.T) {
 	if h.st.legs[0].setLegs != 4 {
 		t.Fatalf("SetLeg calls = %d, want one per hook", h.st.legs[0].setLegs)
 	}
+	if h.st.legs[0].ended != 2 {
+		t.Fatalf("attempts ended = %d, want the one before each onUpstreamRequest", h.st.legs[0].ended)
+	}
 }
 
 func TestAuthRuleEveryAuthPolicySkipped(t *testing.T) {

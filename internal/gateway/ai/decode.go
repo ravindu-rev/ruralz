@@ -38,23 +38,23 @@ type decoder struct {
 
 // decode reads in and records it in call. The error of a refused request is one
 // that Call.Refuse knows, or filter.ErrBudget.
-func (d *decoder) decode(call *modelcall.Call, in dialect.Input) error {
+func (d *decoder) decode(call *modelcall.Call, in dialect.Input) (*dialect.Request, error) {
 	endpoint, err := d.up.Endpoint(in.Method, in.Path)
 	call.Addressed(endpoint)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	r, err := d.read(call, in)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	out, err := d.resolve(call, in, r)
 	if err != nil {
 		d.memory.Release(r.Cost())
-		return err
+		return nil, err
 	}
 	call.Decode(out)
-	return nil
+	return r, nil
 }
 
 // read decodes in within the memory that a request may take beside its body, and
@@ -317,7 +317,7 @@ func (r *Route) Decode(ctx context.Context, x filter.Exchange) (v any, refused *
 	body, err := x.Message().Body(ctx)
 	if err == nil {
 		d := decoder{env: r.env, up: r.up, o: r.o, memory: x, principal: principal(x)}
-		err = d.decode(call, dialect.Input{
+		_, err = d.decode(call, dialect.Input{
 			Method: x.Method(), Path: path(x), Query: x.Message().RawQuery(), Header: x.Header(), Body: body,
 		})
 	}

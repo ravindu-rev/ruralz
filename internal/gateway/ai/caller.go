@@ -26,17 +26,26 @@ var _ upstream.Caller = (*run)(nil)
 
 // Hooks implements upstream.Caller.
 func (r *run) Hooks(ctx context.Context) snapshot.LegRun {
+	r.hook(ctx)
+	if r.hooks != nil && r.draft != nil {
+		return stepHooks{r.hooks, r}
+	}
+	return r.hooks
+}
+
+// hook begins the Phases of a leg, unless one is open.
+func (r *run) hook(ctx context.Context) {
 	if r.hooks == nil && r.out.Hooks != nil {
 		r.hooks = r.out.Hooks.BeginLeg(ctx, r.up.Name, r.step)
 	}
-	return r.hooks
 }
 
 // Request implements upstream.Caller: the request in the API of the client, at the
 // origin of the provider, with those fields of the client that a provider may get.
 func (r *run) Request(ctx context.Context, a upstream.CallAttempt) *http.Request {
-	r.span, r.attempt, r.answer, r.response, r.failure, r.more = a.Span, nil, nil, nil, nil, false
-	h := dialect.ProviderHeader(r.msg.header, r.to.Provider.Spec.AllowedBetas)
+	r.span, r.attempt, r.answer, r.response, r.failure, r.broken, r.more = a.Span, nil, nil, nil, nil, false, false
+	allowed := r.to.Provider.Spec.AllowedBetas
+	h := dialect.ProviderHeader(r.msg.header, allowed)
 	r.shown = h.Clone()
 	q := &http.Request{
 		Method: r.msg.method, URL: &url.URL{Scheme: r.target.Base.Scheme, Host: r.target.Base.Host, RawQuery: r.msg.query},
@@ -44,6 +53,9 @@ func (r *run) Request(ctx context.Context, a upstream.CallAttempt) *http.Request
 		Body: unread{}, ContentLength: int64(len(r.msg.body)),
 	}
 	routematch.SetRequestPath(q.URL, r.msg.path)
+	if r.draft != nil {
+		r.redraft(q, allowed)
+	}
 	return q.WithContext(ctx)
 }
 
@@ -123,6 +135,9 @@ func (r *run) Receive(ctx context.Context, resp *http.Response) (*http.Response,
 	case r.failure != nil && !r.declined():
 		_ = r.answer.Close()
 	default:
+		if r.failure == nil {
+			r.answer.commit(func(over error) { r.early(ctx, over) }, nil)
+		}
 		resp.Body = r.answer
 		return resp, nil
 	}

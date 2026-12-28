@@ -384,6 +384,25 @@ func (b *build) modelServing(rt *v1alpha1.Route) serving {
 	return serving{forward: r, decoder: r}
 }
 
+// callsModels reports whether name is an ai Upstream of the Revision that was compiled.
+func (b *build) callsModels(name string) bool { return b.ai != nil && b.ai.upstreams[name] != nil }
+
+// modelSteps returns those steps of the composition of rt that call ai Upstreams, which
+// decode the request of each of them when it runs, and nil where none does.
+func (b *build) modelSteps(rt *v1alpha1.Route) *ai.Steps {
+	var steps *ai.Steps
+	for _, st := range rt.Spec.Composition.Steps {
+		if !b.callsModels(st.Upstream) {
+			continue
+		}
+		if steps == nil {
+			steps = ai.NewSteps(b.modelEnv(rt), b.modelOptions(rt))
+		}
+		steps.Add(st.Name, b.ai.upstreams[st.Upstream])
+	}
+	return steps
+}
+
 // modelOptions returns what the Policies and the expressions of rt ask of its model
 // calls.
 func (b *build) modelOptions(rt *v1alpha1.Route) ai.Options {
@@ -392,6 +411,7 @@ func (b *build) modelOptions(rt *v1alpha1.Route) ai.Options {
 		return ai.Options{}
 	}
 	needs := b.bodyNeeds(ch, true)
+	// A stream that a Policy of an Upstream reads whole is held by that alone.
 	return ai.Options{
 		Budgeted:  holds(ch, v1alpha1.PolicyTypeAITokenBudget),
 		Estimated: b.estimatesInput(ch),
@@ -399,7 +419,7 @@ func (b *build) modelOptions(rt *v1alpha1.Route) ai.Options {
 			return (&snapshot.Policy{Class: e.Class, Phases: e.Phases}).Authenticates()
 		}),
 		HoldStreams:   needs.ResponseGate,
-		HoldDocuments: needs.ResponseGate || needs.DocumentGate,
+		HoldDocuments: needs.DocumentGate || b.gatesResponse(ch),
 		Chunks:        needs.Chunks,
 	}
 }

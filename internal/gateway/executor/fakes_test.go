@@ -92,8 +92,9 @@ type fakeState struct {
 	shorts   []shortRec
 	fails    []failRec
 	enters   int
-	setLegs  int
-	released bool
+	// setLegs counts the attempts that SetLeg got, and ended the nil ones.
+	setLegs, ended int
+	released       bool
 
 	upstream, step string
 	// chunk is the chunk of the current onChunk call, and streams the budget
@@ -136,7 +137,10 @@ func (s *fakeState) Enter(p *snapshot.Policy, ph phase.Phase, span emit.Span) {
 }
 
 func (s *fakeState) SetLeg(l *filter.Leg) {
-	s.x.LegV = l
+	if s.x.LegV = l; l == nil {
+		s.ended++
+		return
+	}
 	s.setLegs++
 }
 

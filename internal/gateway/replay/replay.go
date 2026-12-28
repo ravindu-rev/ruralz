@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -109,12 +110,12 @@ type call struct {
 }
 
 // Replay sends req, the saved request, to upstream on route in the
-// published snapshot (filter.Replayer): one leg to the named Upstream, or
-// for a composition entry, whose upstream is empty, the Route's whole
-// composition. The path that the client asked for, which request.pathParams are
-// captures of, is the fragment of the URL of req where a Policy rewrote it. The
-// response holds the pin and the in-flight unit until
-// the caller closes its body; only StatusCode, Status, Header, Trailer
+// published snapshot (filter.Replayer): one leg to the named Upstream, on an
+// AI Route a model call, or for a composition entry, whose upstream is empty,
+// the Route's whole composition. The path that the client asked for, which
+// request.pathParams are captures of, is the fragment of the URL of req where a
+// Policy rewrote it. The response holds the pin and the in-flight unit until the
+// caller closes its body; only StatusCode, Status, Header, Trailer
 // (filled once the body was read to its end), ContentLength, Body and
 // Request are set. req is not modified.
 func (p *Replayer) Replay(ctx context.Context, route, upstream string, req *http.Request) (*http.Response, error) {
@@ -152,12 +153,15 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 		return nil, fmt.Errorf("replay: route %q: %w", route, filter.ErrNotAvailable)
 	}
 	_, composed := rt.Forward.(*composition.Composition)
+	own, whole := rt.Forward.(snapshot.LegForwarder)
 	switch {
 	case upstreamName == "" && !composed:
 		return nil, fmt.Errorf("replay: route %q no longer runs a composition: %w", route, filter.ErrNotAvailable)
 	case upstreamName != "" && composed:
 		return nil, fmt.Errorf("replay: route %q now runs a composition: %w", route, filter.ErrNotAvailable)
-	case upstreamName != "" && c.snap.Legs == nil:
+	case whole && own.Upstream() != upstreamName:
+		return nil, fmt.Errorf("replay: route %q no longer goes to upstream %q: %w", route, upstreamName, filter.ErrNotAvailable)
+	case upstreamName != "" && !whole && c.snap.Legs == nil:
 		return nil, fmt.Errorf("replay: upstream %q: %w", upstreamName, filter.ErrNotAvailable)
 	}
 	path, err := routematch.NormalizePath(routematch.RequestPath(req.URL))
@@ -215,7 +219,15 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 	}
 
 	var u *snapshot.UpstreamResponse
-	if composed {
+	if composed || whole {
+		if d := rt.Decoder; d != nil {
+			// Its Forwarder sends what the Decoder has read, as for a client's request.
+			x.Enter(nil, phase.OnRequestBody, nil)
+			v, refused := d.Decode(ctx, x.Exchange())
+			if x.SetProtocol(v); refused != nil {
+				return nil, generated(refused)
+			}
+		}
 		u, err = rt.Forward.Forward(ctx, o)
 	} else {
 		u, err = c.snap.Legs.RunLeg(ctx, upstreamName, o)

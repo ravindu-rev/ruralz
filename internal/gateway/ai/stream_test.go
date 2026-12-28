@@ -102,6 +102,65 @@ func TestStreamFailsBehindContent(t *testing.T) {
 	}
 }
 
+// TestErrorEventCountsOn: the events of a stream of Responses have numbers, and the one
+// with which the Node ends it has the number of the event that the client gets it in the
+// place of, not of one that the provider has sent and that the client never sees
+// (docs/architecture/06-ai-llm-gateway.md "Error answers").
+func TestErrorEventCountsOn(t *testing.T) {
+	all := streams()
+	o := all[slices.IndexFunc(all, func(o operation) bool { return o.name == "responses, streamed" })]
+	for _, tc := range []struct {
+		name   string
+		answer mockai.Answer
+		chunk  func(filter.Chunk)
+		code   string
+	}{
+		{
+			name:   "a provider that breaks off",
+			answer: mockai.Answer{Text: []string{"one ", "two "}, Fault: &mockai.Fault{At: mockai.AfterPiece(1), Kind: mockai.Cut}}, code: "RZ-AI-009",
+		},
+		{
+			name:   "a provider that reports an error",
+			answer: mockai.Answer{Text: []string{"one ", "two "}, Fault: &mockai.Fault{At: mockai.AfterPiece(1), Kind: mockai.Report, Failure: mockai.Broken}}, code: "RZ-AI-009",
+		},
+		{name: "more than the cap", answer: mockai.Answer{Text: words(50)}, code: "RZ-AI-008"},
+		{
+			name: "a Policy", answer: mockai.Answer{Text: []string{"one ", "secret ", "two "}}, code: "RZ-AI-010",
+			chunk: func(c filter.Chunk) {
+				if bytes.Contains(c.Data(), []byte("secret ")) {
+					c.End("RZ-AI-010")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			r := g.native(o, Options{Chunks: tc.chunk != nil})
+			g.enqueue("acme", tc.answer)
+			q := o.q
+			q.chunk = tc.chunk
+			s := g.send(r, q)
+			if s.code() != tc.code {
+				t.Fatalf("ended with %q (%v), want %s", s.code(), s.over, tc.code)
+			}
+			frames := framed(t, o, s.u.Header.Get("Content-Type"), s.got.String())
+			for i, frame := range frames {
+				var event struct {
+					Number *int   `json:"sequence_number"`
+					Code   string `json:"code"`
+				}
+				_, data, _ := strings.Cut(frame, "data: ")
+				if err := json.Unmarshal([]byte(data), &event); err != nil || event.Number == nil || *event.Number != i {
+					t.Errorf("event %d of %d is %q (%v), want the number %d", i, len(frames), frame, err, i)
+				}
+				if last := i == len(frames)-1; (event.Code == tc.code) != last {
+					t.Errorf("event %d of %d is %q, want the problem at the end alone", i, len(frames), frame)
+				}
+			}
+		})
+	}
+}
+
 // TestStreamFailsBeforeContent: as long as no content has come, the next candidate can
 // answer, whatever the provider has sent before.
 func TestStreamFailsBeforeContent(t *testing.T) {

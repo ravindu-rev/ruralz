@@ -25,28 +25,31 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// tapped is the runtime of a candidate that has f change what the provider answers
-// before the Node reads it.
+// tapped is the runtime of a candidate that calls before with what the provider answers
+// ahead of the Node, which may change it, and after once the Node has read as much of it
+// as says whether it is an answer.
 type tapped struct {
 	Runtime
-	f func(*http.Response)
+	before func(*http.Response)
+	after  func()
 }
 
 // Leg implements Runtime.
 func (r tapped) Leg(ctx context.Context, o *snapshot.Outbound, t upstream.Target) (*snapshot.UpstreamResponse, error) {
-	t.Caller = tappedCaller{t.Caller, r.f}
+	t.Caller = tappedCaller{t.Caller, r}
 	return r.Runtime.Leg(ctx, o, t)
 }
 
 // tappedCaller is the upstream.Caller of a tapped runtime.
 type tappedCaller struct {
 	upstream.Caller
-	f func(*http.Response)
+	r tapped
 }
 
 // Receive implements upstream.Caller.
 func (c tappedCaller) Receive(ctx context.Context, resp *http.Response) (*http.Response, error) {
-	c.f(resp)
+	c.r.before(resp)
+	defer c.r.after()
 	return c.Caller.Receive(ctx, resp)
 }
 
@@ -54,7 +57,14 @@ func (c tappedCaller) Receive(ctx context.Context, resp *http.Response) (*http.R
 // it.
 func amend(r *Route, f func(*http.Response)) {
 	t := r.up.Targets[r.up.Models[0].Candidates[0]]
-	t.Runtime = tapped{t.Runtime, f}
+	t.Runtime = tapped{t.Runtime, f, func() {}}
+}
+
+// overtake calls f whenever the Node has read the head of an answer of the first
+// candidate of r, and before the upstream layer takes it.
+func overtake(r *Route, f func()) {
+	t := r.up.Targets[r.up.Models[0].Candidates[0]]
+	t.Runtime = tapped{t.Runtime, func(*http.Response) {}, f}
 }
 
 // tappedBody is a body that calls wait whenever the Node is about to read on in it.

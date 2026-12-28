@@ -25,6 +25,16 @@
 // provider has reported, or with why there is none. It is settled before the onLog
 // Policies run, for they charge what it has used.
 //
+// # Steps
+//
+// Steps are those steps of a composition that call ai Upstreams, each with a run of its
+// own. The request of a step is not there before the step runs, so the Decoder of such a
+// Route has nothing to read yet, and the run does it: it drafts the request, has the
+// Policies of the Upstream change that, and gives what they leave to the surface decoder
+// before it asks a candidate. A refusal is the answer of the step. The decoded request
+// belongs to the run and not to the exchange, which the steps of an aggregate share, and
+// goes with the answer, which the composition engine reads whole.
+//
 // # Answers
 //
 // Nothing of an answer goes to the client before its first content event, so that

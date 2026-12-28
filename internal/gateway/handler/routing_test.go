@@ -154,6 +154,46 @@ func TestConditionOfACandidate(t *testing.T) {
 	}
 }
 
+// TestModelStepRouting covers what a Node says of the candidates that the steps of a
+// composition ask, as it does for an AI Route: it counts a Provider Fallback by the AIModel
+// of the step and a candidate whose when fails by the ai Upstream of the step, and the
+// access record has the usage record of each step.
+func TestModelStepRouting(t *testing.T) {
+	const path = "/v1/chat/completions"
+	n := newModelNode(t, "")
+	limited(t, n.provider("acme", v1alpha1.AIDialectOpenAI, ""))
+	n.provider("side", v1alpha1.AIDialectOpenAI, "")
+	n.serve(
+		aiModel("quick", "", "acme", "side"), aiUpstreamNamed("quick", v1alpha1.AISurfaceOpenAI, "policies: [{name: ask-quick}]", "quick"), choosing("ask-quick", "quick"),
+		document("AIModel", "deep", `{strategy: fallback, candidates: [{name: gold, provider: acme, model: large, when: 'request.headers["x-tier"] == "gold"'}, `+
+			`{name: rest, provider: side, model: small}]}`),
+		aiUpstreamNamed("deep", v1alpha1.AISurfaceOpenAI, "policies: [{name: ask-deep}]", "deep"), choosing("ask-deep", "deep"),
+		stepRoute("POST", "aggregate", "", modelStep("first", "quick", path, "group: first"), modelStep("second", "deep", path, "group: second")),
+	)
+	if res := n.do(n.chatRequest(prompt)); res.Code != http.StatusOK {
+		t.Fatalf("%d %s, want the merged answers of side", res.Code, res.Body)
+	}
+	for model, want := range map[string]map[[3]int]int64{"quick": {{0, 1, emit.AIErrorRateLimit}: 1}, "deep": {}} {
+		if got := n.plan.AIModelHandles("digest", model).Fallbacks(); !reflect.DeepEqual(got, want) {
+			t.Errorf("the fallbacks of %s counted by candidates and class are %v, want %v", model, got, want)
+		}
+	}
+	for upstream, want := range map[string]int64{"quick": 0, "deep": 1} {
+		if got := n.plan.UpstreamHandles(upstream).CELErrors[emit.CELWhen].Value(); got != want {
+			t.Errorf("%s counts %d errors of a when, want %d", upstream, got, want)
+		}
+	}
+	asked := map[string][]string{}
+	for _, r := range n.record().AI {
+		for _, a := range r.Attempts {
+			asked[r.Step] = append(asked[r.Step], a.Candidate)
+		}
+	}
+	if want := map[string][]string{"first": {"acme", "side"}, "second": {"rest"}}; !reflect.DeepEqual(asked, want) {
+		t.Errorf("the access record has the candidates %v by step, want %v", asked, want)
+	}
+}
+
 // TestUsageRecords covers which requests of an AI Route have a usage record, each once: one
 // that a provider has answered, with the calls that a Policy has made beside it, one that a
 // Policy refuses before any attempt, which names the model alone and leaves the access

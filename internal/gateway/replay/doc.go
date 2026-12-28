@@ -31,14 +31,17 @@
 // one that does not is an error. On
 // a Route with upstreams it runs one leg to the named Upstream through the
 // snapshot's snapshot.LegRunner, with that Upstream's upstream-leg
-// Policies, breaker, bulkhead and retries; on a composition Route it runs
-// the Route's composition, every step under the composition engine's
-// rules. Every leg removes the forwarding fields of the saved request and
-// adds none, and adds no Via entry, since a replay has no client hop
-// (snapshot.Outbound.Replay). The deadline is the call's start plus the
-// Route timeout on the Replayer's clock; the caller's context, the
-// revalidation worker's own bound, still cancels it, and so does the
-// ending protocol.
+// Policies, breaker, bulkhead and retries; on an AI Route a model call of its
+// Forwarder, which makes the legs to the Upstream itself
+// (snapshot.LegForwarder); on a composition Route it runs the Route's
+// composition, every step under the composition engine's rules. What the last
+// two ask of a model is decoded as for the request of a client, and as no onLog
+// runs, no Token Budget is charged for it. Every leg removes the forwarding
+// fields of the saved request and adds none, and adds no Via entry, since a
+// replay has no client hop (snapshot.Outbound.Replay). The deadline is the call's
+// start plus the Route timeout on the Replayer's clock; the caller's context, the
+// revalidation worker's own bound, still cancels it, and so does the ending
+// protocol.
 //
 // The response is what a live leg would give the Response Cache: the messages
 // of a stream pass the onChunk Policies of the leg as the body is read, and

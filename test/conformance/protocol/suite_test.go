@@ -72,6 +72,14 @@
 // each member of ai in the when of a Policy. What a budget counts is a matter of
 // test/integration/statestore.
 //
+// AI dialects: the native surface and the façade of
+// docs/architecture/06-ai-llm-gateway.md, with internal/testkit/mockai as an
+// account of every dialect: what the provider gets of a request and the client of
+// the answer, streamed and not, the errors of each API, the markers of the Prompt
+// Cache in every place that an API has for one, Consumers who share an account,
+// and the Region of a Node. What a client has to read of a native answer comes
+// from a second mock, which the Node does not know.
+//
 // WebSocket sessions: docs/architecture/07-multi-protocol.md "WebSocket" in
 // direct mode, over HTTP/1.1 and HTTP/1.1 over TLS, to an Upstream in cleartext
 // and to one over TLS: the opening handshake, the messages, and one case for

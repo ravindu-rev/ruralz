@@ -186,6 +186,40 @@ func TestLegOwnRequest(t *testing.T) {
 	}
 }
 
+// TestLegRequestNeverSent checks that a request with the number of the last
+// one, which nobody has sent, starts from the client's input again, once the
+// attempt was ended: its body, its header fields and its query.
+func TestLegRequestNeverSent(t *testing.T) {
+	f := newFixture(t)
+	x := f.gatedRequest(t, `{"a":1}`, jsonHeader())
+	defer f.pool.Put(x)
+	ctx := context.Background()
+	l := x.Leg("orders", "")
+	defer l.Release()
+	m := l.Exchange().Message
+	l.SetLeg(&filter.Leg{Upstream: "orders", Attempt: 1, Request: outRequest(t, x, "v=1")})
+	l.Enter(legPolicy(), phase.OnUpstreamRequest, nil)
+	if err := m().SetBody(ctx, []byte(`{"b":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	m().SetPath("/other")
+	out := outRequest(t, x, "v=2")
+	out.Header.Set("X-Out", "2")
+	l.SetLeg(nil)
+	l.SetLeg(&filter.Leg{Upstream: "orders", Attempt: 1, Request: out})
+	l.Enter(legPolicy(), phase.OnUpstreamRequest, nil)
+	if b, err := m().Body(ctx); err != nil || string(b) != `{"a":1}` {
+		t.Errorf("Body() = %q, %v, want the client's input", b, err)
+	}
+	r := l.Exchange().Vars().Request
+	if got := nativeOf(t, r.Body); !reflect.DeepEqual(numbersAsText(got), map[string]any{"a": "1"}) {
+		t.Errorf("request.body = %v, want the client's", got)
+	}
+	if r.Path != "/v1/orders" || r.Query()["v"] != "2" || r.Header.Get("X-Out") != "2" {
+		t.Errorf("request = path %q query %v header %v, want those of the new request", r.Path, r.Query(), r.Header)
+	}
+}
+
 // decodedReserved returns what the client's decoded body reserved beyond
 // the gate (whole increments).
 func decodedReserved(x *Request) int64 { return x.acct.Reserved() }

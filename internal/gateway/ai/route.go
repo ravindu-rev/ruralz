@@ -28,15 +28,18 @@ type Route struct {
 }
 
 var (
-	_ snapshot.Decoder   = (*Route)(nil)
-	_ snapshot.Forwarder = (*Route)(nil)
-	_ snapshot.Problems  = (*Route)(nil)
-	_ snapshot.Replayer  = (*Route)(nil)
-	_ snapshot.Streamed  = (*modelcall.Calls)(nil)
+	_ snapshot.Decoder      = (*Route)(nil)
+	_ snapshot.LegForwarder = (*Route)(nil)
+	_ snapshot.Problems     = (*Route)(nil)
+	_ snapshot.Replayer     = (*Route)(nil)
+	_ snapshot.Streamed     = (*modelcall.Calls)(nil)
 )
 
 // NewRoute returns the Route that calls up for a Route with the Policies of o.
 func NewRoute(env *Env, up *Upstream, o Options) *Route { return &Route{env: env, up: up, o: o} }
+
+// Upstream implements snapshot.LegForwarder.
+func (r *Route) Upstream() string { return r.up.Name }
 
 // errUndecoded reports a request that reaches the Forwarder without its Decoder.
 var errUndecoded = errors.New("ai: the request was not decoded")
@@ -48,9 +51,9 @@ func (r *Route) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.Up
 		return nil, errUndecoded
 	}
 	if call.Model() == nil {
-		return r.list(), nil
+		return modelList(r.env, r.up), nil
 	}
-	n := &run{env: r.env, up: r.up, o: r.o, call: call, principal: principal(o.X)}
+	n := &run{env: r.env, up: r.up, o: r.o, call: call, principal: principal(o.X), vars: o.X.Vars()}
 	if err := n.prompt(ctx, o); err != nil {
 		g := refusal(call, err)
 		return &snapshot.UpstreamResponse{Status: g.Status, Generated: g, Upstream: r.up.Name}, nil
@@ -105,20 +108,20 @@ func (r *run) identify() (err error) {
 	return err
 }
 
-// list answers a request of the façade for the model list, which names the only
-// models that a client can use (docs/architecture/06-ai-llm-gateway.md
+// modelList answers a request of the façade of up for the model list, which names the
+// only models that a client can use (docs/architecture/06-ai-llm-gateway.md
 // "OpenAI-compatible façade").
-func (r *Route) list() *snapshot.UpstreamResponse {
-	names := make([]string, len(r.up.Models))
-	for i, m := range r.up.Models {
+func modelList(env *Env, up *Upstream) *snapshot.UpstreamResponse {
+	names := make([]string, len(up.Models))
+	for i, m := range up.Models {
 		names[i] = m.Name
 	}
 	g := &filter.Response{Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
 	var err error
-	if g.Body, err = dialect.AppendModels(nil, names, r.env.Created); err != nil {
+	if g.Body, err = dialect.AppendModels(nil, names, env.Created); err != nil {
 		g = &filter.Response{Status: http.StatusInternalServerError, Code: codeFault}
 	}
-	return &snapshot.UpstreamResponse{Status: g.Status, Generated: g, Upstream: r.up.Name}
+	return &snapshot.UpstreamResponse{Status: g.Status, Generated: g, Upstream: up.Name}
 }
 
 // Problem implements snapshot.Problems. A request that nobody has decoded yet has an

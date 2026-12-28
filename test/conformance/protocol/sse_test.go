@@ -192,11 +192,11 @@ type eventStream struct {
 	t testing.TB
 	g *gateway
 	p proto
-	// target and id name the stream: the request, and the case under which
-	// the origin feeds it.
-	target, id string
-	status     int
-	header     http.Header
+	// method and target name the request, and id the case under which the origin
+	// feeds the stream, if it does.
+	method, target, id string
+	status             int
+	header             http.Header
 
 	// h1, h2 or h3 is the connection, on the HTTP/2 stream, str the HTTP/3
 	// one, and body the body of an HTTP/1.1 response.
@@ -226,8 +226,17 @@ var (
 // response is in.
 func (g *gateway) openEvents(ctx context.Context, t testing.TB, p proto, target string, header ...[2]string) *eventStream {
 	t.Helper()
-	s := &eventStream{t: t, g: g, p: p, target: target, id: g.origin.newCase()}
-	req := request{Target: target, Header: withCase(s.id, header...)}
+	id := g.origin.newCase()
+	s := g.openStream(ctx, t, p, request{Target: target, Header: withCase(id, header...)})
+	s.id = id
+	return s
+}
+
+// openStream sends req over p and returns once the header section of the response
+// is in, whose content the test reads as it arrives.
+func (g *gateway) openStream(ctx context.Context, t testing.TB, p proto, req request) *eventStream {
+	t.Helper()
+	s := &eventStream{t: t, g: g, p: p, method: req.method(), target: req.Target}
 	switch {
 	case p.isH1():
 		s.h1 = g.dialH1(t, p) //nolint:contextcheck // the connection is dialed on the test's context.
@@ -262,7 +271,7 @@ func (g *gateway) openEvents(ctx context.Context, t testing.TB, p proto, target 
 }
 
 // String names the stream for a failure.
-func (s *eventStream) String() string { return "GET " + s.target + " over " + s.p.String() }
+func (s *eventStream) String() string { return s.method + " " + s.target + " over " + s.p.String() }
 
 // read takes what arrives next.
 func (s *eventStream) read(ctx context.Context) {

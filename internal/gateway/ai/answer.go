@@ -6,6 +6,7 @@ package ai
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -24,23 +25,32 @@ type answer interface {
 	io.ReadCloser
 	// result returns what the provider has said so far, and why nothing follows:
 	// nil as long as it goes on, and io.EOF behind a whole answer. It is there after
-	// Close too, for the attempt may be settled later.
+	// Close too, for the attempt may be settled later. reported is the failure that
+	// the provider itself has named.
 	result() (*dialect.Outcome, error)
-	// commit says that the client gets the answer. ended is called as soon as the
-	// end of it is there, and closed when nobody reads it any more.
-	commit(ended, closed func())
+	reported() *dialect.Failure
+	// commit says who gets to know what becomes of the answer. ended is called as soon
+	// as the end of it is there, with io.EOF behind a whole one and errClosed for one
+	// that nobody reads so far, and closed when nobody reads it any more.
+	commit(ended func(over error), closed func())
 }
 
+// errClosed is why nothing follows of an answer that was closed before its end.
+var errClosed = errors.New("ai: nobody reads the rest of the answer")
+
 // fate is who has to know what becomes of an answer.
-type fate struct{ ended, closed func() }
+type fate struct {
+	ended  func(over error)
+	closed func()
+}
 
 // commit implements answer.
-func (f *fate) commit(ended, closed func()) { f.ended, f.closed = ended, closed }
+func (f *fate) commit(ended func(over error), closed func()) { f.ended, f.closed = ended, closed }
 
-// end says that the answer is over.
-func (f *fate) end() {
+// end says that the answer is over, and why nothing follows.
+func (f *fate) end(over error) {
 	if f.ended != nil {
-		f.ended()
+		f.ended(over)
 	}
 }
 
@@ -91,10 +101,14 @@ func (s *scanned) reserve(n int64) error {
 	return nil
 }
 
+// errNoObject reports an answer that is none of its API, such as the page of a proxy:
+// all of them answer with a JSON object.
+var errNoObject = fmt.Errorf("%w: the answer is no JSON object", dialect.ErrMalformed)
+
 // start reads the answer up to the first bytes of its document, which commit it, and
 // returns how many blank ones before them the client does not get. More than most of
-// those are too many, and s.over says then, as for any other failure, that there is no
-// answer.
+// those are too many, and s.over says then, as for any other failure and for anything
+// but a document, that there is no answer.
 func (s *scanned) start(most int64) (blank int64) {
 	room := int64(minBuffer)
 	if s.tagged {
@@ -122,6 +136,10 @@ func (s *scanned) start(most int64) (blank int64) {
 func (s *scanned) feed(p []byte) []byte {
 	n, err := s.raw.Read(p)
 	if s.first.IsZero() && begun(p[:n]) {
+		if unblank(p[:n])[0] != '{' {
+			s.finish(errNoObject)
+			return nil
+		}
 		s.first = s.clock.Now()
 	}
 	out, failed := s.scan.FeedWith(p[:n], s.reserve)
@@ -146,7 +164,7 @@ func (s *scanned) finish(err error) {
 		return
 	}
 	s.over, s.said = err, ending(err, s.off())
-	s.end()
+	s.end(err)
 }
 
 // Read implements io.Reader.
@@ -175,7 +193,7 @@ func (s *scanned) Read(b []byte) (int, error) {
 
 // Close implements io.Closer.
 func (s *scanned) Close() error {
-	s.finish(io.ErrClosedPipe)
+	s.finish(errClosed)
 	err := s.raw.Close()
 	s.left = nil
 	s.memory.Release(s.charged)
@@ -186,6 +204,9 @@ func (s *scanned) Close() error {
 
 // result implements answer.
 func (s *scanned) result() (*dialect.Outcome, error) { return &s.scan.Outcome, s.over }
+
+// reported implements answer.
+func (s *scanned) reported() *dialect.Failure { return s.scan.Failure }
 
 // document is an answer that the Node holds whole.
 type document struct {
@@ -204,7 +225,7 @@ type document struct {
 // Read implements io.Reader.
 func (d *document) Read(b []byte) (int, error) {
 	if d.r == nil {
-		return 0, io.ErrClosedPipe
+		return 0, errClosed
 	}
 	return d.r.Read(b)
 }
@@ -239,6 +260,9 @@ func (d *document) Close() (err error) {
 
 // result implements answer.
 func (d *document) result() (*dialect.Outcome, error) { return d.out, io.EOF }
+
+// reported implements answer. A document that says so is none.
+func (*document) reported() *dialect.Failure { return nil }
 
 // joined is a body that a Policy has made of another one, which closes with it.
 type joined struct {

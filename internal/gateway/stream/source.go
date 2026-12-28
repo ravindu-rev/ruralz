@@ -44,7 +44,9 @@ type End struct {
 	// "Error response format"), on one line.
 	Problem []byte
 	// Retry is set when nothing failed: the snapshot of the stream retires,
-	// or its Node drains, and the client is to connect again after Retry.
+	// or its Node drains, and the client is to connect again after Retry. It is
+	// 0 for a stream that its client cannot take up again where it stopped, for
+	// which that is a failure as any other.
 	Retry time.Duration
 }
 

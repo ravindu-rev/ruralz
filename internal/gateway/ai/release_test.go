@@ -46,7 +46,7 @@ func ways() []way {
 		{name: "a document that passes", dialect: openai, native: true},
 		{name: "a document whose stored IDs get tags", dialect: openai, native: true, options: Options{Isolated: true}},
 		{name: "a document that a Policy of the Route reads", dialect: openai, native: true, options: hold, whole: true},
-		{name: "a document that a Policy of the Upstream reads", dialect: openai, native: true, read: true},
+		{name: "a document that a Policy of the Upstream reads", dialect: openai, native: true, options: Options{HoldDocuments: true}, read: true, whole: true},
 		{name: "a document of the façade", dialect: openai, whole: true},
 		{name: "a translated document", dialect: anthropic, whole: true},
 		{name: "a document that becomes a stream", dialect: openai, stream: true, one: true, whole: true},
@@ -54,7 +54,7 @@ func ways() []way {
 		{name: "a translated stream", dialect: anthropic, stream: true},
 		{name: "a stream that a Policy of the Route reads", dialect: openai, native: true, stream: true, options: hold, whole: true},
 		{name: "a translated stream that a Policy of the Route reads", dialect: anthropic, stream: true, options: hold, whole: true},
-		{name: "a stream that a Policy of the Upstream reads", dialect: openai, stream: true, read: true},
+		{name: "a stream that a Policy of the Upstream reads", dialect: openai, stream: true, read: true, whole: true},
 		{name: "a stream that Policies of both read", dialect: openai, stream: true, options: hold, read: true, whole: true},
 		{name: "a stream whose events a Policy of the Upstream reads", dialect: anthropic, stream: true, chunk: true},
 		{name: "a stream whose events a Policy of the Upstream reads and that the Node holds", dialect: openai, stream: true, options: hold, chunk: true, whole: true},
@@ -122,7 +122,7 @@ func (g *rig) setup(w way, fallback bool) (*Route, request) {
 // Node held of it by then, nothing stays reserved from limits.maxBufferedBytes behind
 // the request (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic").
 func TestEveryEndGivesTheMemoryBack(t *testing.T) {
-	const answered, broken, refused = "", "RZ-AI-009", "RZ-RT-012"
+	const answered, broken = "", "RZ-AI-009"
 	type end struct {
 		code     string
 		attempts []string
@@ -149,7 +149,7 @@ func TestEveryEndGivesTheMemoryBack(t *testing.T) {
 		{
 			name: "the client reads none of it", acme: long, do: (*session).close,
 			want: func(w way) end {
-				if w.whole || w.read {
+				if w.whole {
 					return end{answered, good}
 				}
 				return end{answered, []string{"acme interrupted"}}
@@ -189,20 +189,16 @@ func TestEveryEndGivesTheMemoryBack(t *testing.T) {
 		{
 			name: "it breaks off", acme: mockai.Answer{Text: short.Text, Fault: &mockai.Fault{At: mockai.AfterPiece(1), Kind: mockai.Cut}}, second: other,
 			want: func(w way) end {
-				switch {
-				case w.read:
-					return end{refused, []string{"acme interrupted"}}
-				case w.whole:
+				if w.whole {
 					return end{answered, []string{"acme interrupted", "second reported"}}
-				default:
-					return end{broken, []string{"acme interrupted"}}
 				}
+				return end{broken, []string{"acme interrupted"}}
 			},
 		},
 		{
 			name: "it is longer than an answer may be", acme: mockai.Answer{Text: slices.Repeat([]string{strings.Repeat("a", 60<<10)}, 20)}, second: other,
 			want: func(w way) end {
-				if w.whole && !w.read {
+				if w.whole {
 					return end{"RZ-AI-013", []string{"acme oversized"}}
 				}
 				return end{answered, good}
@@ -211,9 +207,6 @@ func TestEveryEndGivesTheMemoryBack(t *testing.T) {
 		{
 			name: "the client leaves meanwhile", acme: short, ends: (*session).leave,
 			want: func(w way) end {
-				if w.read {
-					return end{refused, []string{"acme disconnect"}}
-				}
 				if w.whole {
 					return end{"RZ-UP-003", []string{"acme disconnect"}}
 				}
@@ -224,8 +217,6 @@ func TestEveryEndGivesTheMemoryBack(t *testing.T) {
 			name: "the time of the Route is over meanwhile", acme: short, ends: func(s *session) { s.g.clk.Advance(time.Minute) },
 			want: func(w way) end {
 				switch {
-				case w.read:
-					return end{refused, []string{"acme interrupted"}}
 				case w.whole && w.stream && !w.one:
 					return end{"RZ-RT-034", []string{"acme interrupted"}}
 				case w.whole:
@@ -251,8 +242,9 @@ func TestEveryEndGivesTheMemoryBack(t *testing.T) {
 					gate := mockai.NewGate()
 					t.Cleanup(gate.Open)
 					acme.Holds = []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}
-					if w.whole && !w.read {
-						// The Node reads a document in the leg, and holds a stream behind it.
+					if w.whole && (!w.read || !w.stream) {
+						// The Node reads a document in the leg, and holds a stream behind it,
+						// unless a Policy of the Upstream reads that.
 						holds := func(context.Context) error { return nil }
 						if w.stream && !w.one {
 							holds = await(r)
@@ -272,7 +264,7 @@ func TestEveryEndGivesTheMemoryBack(t *testing.T) {
 				switch {
 				case tc.do != nil:
 					tc.do(s)
-				case tc.ends != nil && !w.whole && !w.read:
+				case tc.ends != nil && !w.whole:
 					tc.ends(s)
 					s.rest()
 				default:

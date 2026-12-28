@@ -1155,6 +1155,8 @@ A stream that ends before its Upstream ended it says so in its own words, and th
 
 An `error` event needs a place between two events. A stream that no Policy reads is forwarded as it arrives, so its Upstream can fail inside an event; the client then gets a closed connection on HTTP/1.1 or a reset on HTTP/2 and HTTP/3 instead, and never takes part of an event for all of it. A stream in a content coding has room for neither form and is cut in both cases, as every stream is that is still open when its snapshot's grace period ends (`RZ-RT-014`) or at the Drain deadline (`RZ-RT-016`).
 
+The stream of an AI Route ends in the words of its own API, whatever its framing is ([Error answers](06-ai-llm-gateway.md#error-answers)). A closing snapshot ends it with `RZ-RT-014` and without a `retry` field, since no client can resume a completion, and a Drain lets it go on until its deadline.
+
 ## Kafka, NATS JetStream and MQTT
 
 | Aspect | Kafka | NATS JetStream | MQTT |

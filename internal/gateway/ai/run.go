@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -43,10 +44,13 @@ type run struct {
 	up   *Upstream
 	o    Options
 	call *modelcall.Call
-	// step is the step of a composition that makes the call, and most the largest
-	// answer that it may have.
-	step string
-	most int64
+	// step is the step of a composition that makes the call, most the largest answer
+	// that it may have, and draft its request before it had a candidate.
+	step  string
+	most  int64
+	draft *draft
+	// vars are what the conditions of the candidates read.
+	vars *expr.Vars
 	// out is the Outbound of every leg: that of the request with the deadline of
 	// the call and without a body, which each attempt brings itself. route is the
 	// deadline of the Route, and whole says that an attempt of the request has
@@ -104,8 +108,12 @@ type run struct {
 	response *http.Response
 	failure  *modelcall.Failure
 	verdict  modelcall.Verdict
-	// held says that the Node has begun to read the stream of the last candidate to
-	// its end, so that the time for the response header no longer matters.
+	// broken says that the answer has failed while the Node or a Policy of the
+	// Upstream read it, so nothing that came of it goes to the client.
+	broken bool
+	// held says that the stream of the last candidate is read to its end before the
+	// client gets any of it, so that the time for the response header no longer
+	// matters.
 	held bool
 	// cut says that the Node, and not its provider, has ended the last attempt.
 	cut bool
@@ -170,7 +178,7 @@ func (r *run) begin(ctx context.Context, o *snapshot.Outbound) {
 // forward asks one candidate after the other.
 func (r *run) forward(ctx context.Context) (*snapshot.UpstreamResponse, error) {
 	r.routing = r.up.Routers[r.call.Model()].Route(modelcall.Query{
-		Call: r.call, Vars: r.out.X.Vars(), Report: r.env.Report,
+		Call: r.call, Vars: r.vars, Report: r.env.Report,
 		Open: func(c *modelcall.Candidate) bool { return r.up.Targets[c].Runtime.Open() },
 	})
 	for r.follow() {
@@ -213,11 +221,20 @@ func (r *run) ask(ctx context.Context, c *modelcall.Candidate) (*snapshot.Upstre
 	if p := r.refused; p != nil && p.attempt == r.attempt {
 		p.endpoint = r.endpoint
 	}
-	if u != nil && u.Generated == nil {
+	switch {
+	case u == nil:
+	case r.broken, ctx.Err() != nil:
+		// Whatever a Policy says of an answer that it could not read, there is none, nor
+		// is there one once the request has ended.
+		r.held = r.held || u.Generated != nil && u.Generated.Code == codeHeld
+		r.discard(ctx, u)
+		u = nil
+	case u.Generated == nil:
 		if u = r.give(ctx, u); u != nil {
 			r.routing.Served(r.attempt)
 			return u, nil
 		}
+	default:
 	}
 	switch {
 	case u != nil:
@@ -225,9 +242,11 @@ func (r *run) ask(ctx context.Context, c *modelcall.Candidate) (*snapshot.Upstre
 		r.leave(ctx)
 		u.Attempts = len(r.call.Attempts())
 		return u, nil
+	case ctx.Err() != nil:
+		return nil, r.ended(ctx)
 	case r.fatal != nil:
 		return r.answered(ctx, r.fatal), nil
-	case ctx.Err() != nil, r.late():
+	case r.late():
 		return nil, r.ended(ctx)
 	case r.failure != nil && r.verdict == modelcall.Fail:
 		return r.none(ctx)
@@ -372,7 +391,7 @@ func (r *run) hand(ctx context.Context, u *snapshot.UpstreamResponse) {
 	leg := u.Leg
 	leg.Before(r.settle)
 	r.hooks = nil
-	r.answer.commit(r.settle, func() {
+	r.answer.commit(func(error) { r.settle() }, func() {
 		// The end of the body is that of a leg that nobody has ended, as behind a fault
 		// of the Node.
 		leg.End(ctx)
@@ -419,28 +438,15 @@ func (r *run) release() {
 // the answer has failed by then, which another candidate may make good, and keeps a
 // refusal for the case that none does.
 func (r *run) hold(ctx context.Context, u *snapshot.UpstreamResponse, s *events, read bool) *snapshot.UpstreamResponse {
-	ended := func() {
-		said, over := s.result()
-		r.judge(over, said, s.f.failure, false)
-		r.spoil(ctx)
-	}
-	if read {
-		ended()
-	} else {
+	if !read {
 		r.held = true
-		s.commit(ended, nil)
 		if err := r.gate(ctx, u.Body, -1, r.env.Limits.ResponseBody); err != nil && r.failure == nil {
 			r.fail(err, true)
 			r.spoil(ctx)
 		}
-		s.commit(nil, nil)
 	}
 	if r.failure != nil && !r.declined() {
-		r.release()
-		_ = u.Body.Close()
-		// The next candidate gets a leg of its own then.
-		u.Leg.End(ctx)
-		r.open = nil
+		r.discard(ctx, u)
 		return nil
 	}
 	if !read {
@@ -471,10 +477,27 @@ func (r *run) hold(ctx context.Context, u *snapshot.UpstreamResponse, s *events,
 	return u
 }
 
-// spoil ends the attempt whose answer the Node holds, and asks the routing what
-// follows where that answer has failed. A request that has ended judges nobody, and
-// the answer of a refusal was judged before.
+// discard lets go of u, the response with an answer that has failed before the client
+// got any of it. The Policies of the Upstream have had their Phases for that answer, so
+// the next one gets to them in a leg of its own.
+func (r *run) discard(ctx context.Context, u *snapshot.UpstreamResponse) {
+	r.release()
+	if u.Body != nil {
+		_ = u.Body.Close()
+	}
+	if u.Leg != nil {
+		u.Leg.End(ctx)
+		r.hooks = nil
+	}
+	r.unhook(ctx)
+	r.open = nil
+}
+
+// spoil ends the attempt whose answer was read whole before the client gets any of it,
+// and asks the routing what follows where that answer has failed. A request that has
+// ended judges nobody, and the answer of a refusal was judged before.
 func (r *run) spoil(ctx context.Context) {
+	r.broken = r.failure != nil && !r.declined()
 	if r.failure == nil || r.taken || ctx.Err() != nil {
 		r.settle()
 		return
@@ -512,6 +535,8 @@ func (r *run) take(ctx context.Context, p *refused) (*snapshot.UpstreamResponse,
 		Request: p.asked, Response: p.response, MaxBodyBytes: r.most,
 	}
 	u := &snapshot.UpstreamResponse{Upstream: r.up.Name, Endpoint: p.endpoint}
+	// The leg of a candidate whose answer has failed since is over.
+	r.hook(ctx)
 	if r.hooks != nil && (r.step != "" || r.out.Admit == nil || r.out.Admit(p.response.StatusCode, p.response.Header)) {
 		if g := r.hooks.OnUpstreamResponseBody(ctx, leg); g != nil {
 			_ = p.answer.Close()
@@ -522,7 +547,7 @@ func (r *run) take(ctx context.Context, p *refused) (*snapshot.UpstreamResponse,
 	if u.Body != io.ReadCloser(p.answer) {
 		u.Body = &joined{ReadCloser: u.Body, under: p.answer}
 	}
-	if r.hooks != nil && r.hooks.Keep(leg, p.span) {
+	if r.hooks != nil && r.step == "" && r.hooks.Keep(leg, p.span) {
 		u.Leg, r.hooks = snapshot.NewLegStream(r.hooks, nil), nil
 	}
 	if u = r.give(ctx, u); u != nil {
@@ -547,7 +572,7 @@ func (r *run) settle() {
 	oversized := false
 	if r.failure != nil {
 		code, _ := errcode.CodeOf(r.failure.Err)
-		oversized = code == codeOversized
+		oversized = code == r.tooLong()
 	}
 	switch {
 	case !r.reached.Load(), a.Status != 0 && a.Status/100 != 2:
@@ -616,6 +641,13 @@ func (r *run) forget() {
 func (r *run) done() {
 	r.drop()
 	r.release()
+	if d := r.draft; d != nil {
+		// Its request belongs to the step, and not to the exchange.
+		r.call.Forget()
+		if r.draft, r.request = nil, nil; d.body != nil {
+			d.body.Release()
+		}
+	}
 	r.memory.ReleaseAll()
 }
 

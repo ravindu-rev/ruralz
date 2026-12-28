@@ -11,6 +11,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
@@ -30,6 +31,7 @@ const (
 	codeUndecided = "RZ-AI-014"
 	codeRegion    = "RZ-AI-015"
 
+	codeStep       = composition.CodeStepFailed
 	codeFault      = "RZ-RT-025"
 	codeHeld       = executor.CodeStreamTimeout
 	codeCredential = credential.CodeNotObtained

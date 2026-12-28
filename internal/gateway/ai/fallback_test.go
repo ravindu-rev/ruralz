@@ -153,6 +153,14 @@ func TestProviderFallback(t *testing.T) {
 			settled: usage.SettlementNoneReported, status: 502, code: "RZ-AI-005",
 		},
 		{
+			name: "a page that would pass as it is", native: true, answer: ptr(raw("\r\n<!doctype html>\n", "Content-Type", "text/html")), falls: true,
+			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a string that would pass as it is", native: true, answer: ptr(raw(`"the service is not available"`, "Content-Type", "application/json")), falls: true,
+			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
 			name: "a stream of no events", more: `"stream":true`, answer: ptr(raw("data: <html>\n\n")), falls: true,
 			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
 		},
@@ -189,9 +197,12 @@ func TestProviderFallback(t *testing.T) {
 					g.provider("second", v1alpha1.AIDialectOpenAI)
 					names = append(names, "second")
 				}
-				spec := tc.spec
+				spec, native := tc.spec, v1alpha1.AIDialect("")
 				spec.Limits = &v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(40))}
-				r := g.route(setup{models: []*modelcall.Model{g.model("chat", spec, names...)}, retryOn: anyFailure})
+				if tc.native {
+					native = d
+				}
+				r := g.route(setup{native: native, models: []*modelcall.Model{g.model("chat", spec, names...)}, retryOn: anyFailure})
 				s := g.send(r, request{body: chat(tc.more)})
 
 				want := []string{"acme " + string(tc.settled)}
@@ -577,6 +588,49 @@ func TestDeadlines(t *testing.T) {
 			t.Errorf("ended with %s (%v) after %v, want RZ-RT-007 without an attempt", s.code(), s.err, s.attempts())
 		}
 	})
+}
+
+// TestAnswerBehindTheEnd: an answer whose head the Node has just read as the attempt or
+// the request ends is none
+// (docs/architecture/09-traffic-management-and-resilience.md "Deadlines"), and its attempt
+// ends like any other that got no answer.
+func TestAnswerBehindTheEnd(t *testing.T) {
+	const try = 5 * time.Second
+	for _, tc := range []struct {
+		name string
+		end  func(*session)
+		code string
+		want []string
+	}{
+		{"perTryTimeout", func(s *session) { s.g.clk.Advance(try) }, "", []string{"acme abandoned", "second reported"}},
+		{"the timeout of the Route", func(s *session) { s.g.clk.Advance(time.Minute) }, "RZ-UP-003", []string{"acme interrupted"}},
+		{"the client leaves", (*session).leave, "RZ-UP-003", []string{"acme disconnect"}},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, streamed %v", tc.name, stream), func(t *testing.T) {
+				g := newRig(t)
+				g.provider("acme", v1alpha1.AIDialectOpenAI)
+				g.provider("second", v1alpha1.AIDialectOpenAI)
+				gate := mockai.NewGate()
+				t.Cleanup(gate.Open)
+				at := mockai.BeforeUsage()
+				if stream {
+					at = mockai.AfterPiece(1)
+				}
+				g.enqueue("acme", mockai.Answer{Text: []string{"one ", "two"}, Holds: []mockai.Hold{{At: at, Gate: gate}}})
+				r := g.route(setup{
+					native: v1alpha1.AIDialectOpenAI, models: []*modelcall.Model{g.model("chat", capped(), "acme", "second")},
+					spec: v1alpha1.UpstreamSpec{Retries: &v1alpha1.Retries{PerTryTimeout: dur(try)}},
+				})
+				var s *session
+				overtake(r, func() { tc.end(s) })
+				g.send(r, request{body: chat(fmt.Sprintf(`"stream":%v`, stream)), started: func(v *session) { s = v }})
+				if s.code() != tc.code || !slices.Equal(s.attempts(), tc.want) {
+					t.Errorf("ended with %q (%v) after %v, want %q after %v", s.code(), s.err, s.attempts(), tc.code, tc.want)
+				}
+			})
+		}
+	}
 }
 
 // TestClientLeavesBeforeTheAnswer: a client that leaves ends the attempt at once, and
