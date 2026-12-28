@@ -46,6 +46,45 @@ const (
 // notesTitle is the first line of the notes.
 func notesTitle(version string) string { return "# Ruralz " + version }
 
+// roadmapFile is the document that says what each milestone and each track
+// delivers.
+const roadmapFile = "docs/roadmap/01-roadmap-and-milestones.md"
+
+// servingNote returns the paragraph of the notes that says what of the
+// roadmap a release of the commit, serving s, serves: the milestones up to
+// its own and, of the one in progress, the tracks that have exited. The lists
+// of the notes hold every change of the range, so they also name what the
+// release still refuses
+// (docs/engineering/02-repository-layout-and-conventions.md "Release
+// milestone and tracks").
+func servingNote(s milestone.Serving, commit string) string {
+	note := fmt.Sprintf("This release serves the milestones of the [roadmap](%s/blob/%s/%s) up to M%d", repoURL, commit, roadmapFile, s.Release)
+	if s.Release >= milestone.Last {
+		return note + "."
+	}
+	next := milestone.Item{Milestone: s.Release + 1}.Label()
+	var items []milestone.Item
+	for _, t := range s.Exited {
+		items = append(items, milestone.Item{Milestone: s.Release + 1, Track: t})
+	}
+	slices.SortFunc(items, milestone.Compare)
+	var names []string
+	for _, i := range items {
+		names = append(names, strings.TrimPrefix(i.Label(), next+": "))
+	}
+	rest := next
+	switch len(names) {
+	case 0:
+	case 1:
+		note += fmt.Sprintf(" and, of %s, the track %s", next, names[0])
+		rest = "the rest of " + next
+	default:
+		note += fmt.Sprintf(" and, of %s, these tracks: %s", next, strings.Join(names, "; "))
+		rest = "the rest of " + next
+	}
+	return note + ". What the lists below name of " + rest + " is in the code and not served yet: a Bundle or a command that needs it is refused."
+}
+
 // notesOptions are the flags of `releasekit notes`.
 type notesOptions struct {
 	root, version, from, to, out string
@@ -167,6 +206,9 @@ type noteItem struct {
 // notesInput is everything the notes render.
 type notesInput struct {
 	Version, Commit, From string
+	// Serving is the paragraph on the milestones and tracks that the release
+	// serves (servingNote).
+	Serving string
 	Features, Fixes, Performance, Dependencies,
 	Deprecations, Upgrades []noteItem
 	Schema   []string
@@ -277,9 +319,10 @@ func writeItems(b *strings.Builder, items []noteItem) {
 // renderNotes renders the release notes in Markdown. The sections follow
 // the Release notes row of
 // docs/engineering/04-release-versioning-and-compatibility.md, "Release
-// artifacts": the artifacts, features, fixes, performance changes,
-// dependency updates, deprecations, upgrade notes, schema, ABI and Control
-// Stream changes, the OpenSSF Scorecard, and verification steps.
+// artifacts": what the release serves, the artifacts, features, fixes,
+// performance changes, dependency updates, deprecations, upgrade notes,
+// schema, ABI and Control Stream changes, the OpenSSF Scorecard, and
+// verification steps.
 func renderNotes(in notesInput) string {
 	var b strings.Builder
 	b.WriteString(notesTitle(in.Version) + "\n\n")
@@ -290,6 +333,7 @@ func renderNotes(in notesInput) string {
 	}
 	fmt.Fprintf(&b, "%s %s of Ruralz, built from commit [`%s`](%s/commit/%s); changes since %s.\n",
 		kind, in.Version, short(in.Commit), repoURL, in.Commit, from)
+	b.WriteString("\n" + in.Serving + "\n")
 
 	b.WriteString("\n## Artifacts\n\n")
 	b.WriteString("| Archive | Platform | Support |\n|---|---|---|\n")
@@ -652,7 +696,7 @@ func runNotes(ctx context.Context, o notesOptions, git gitRunner) error {
 		return err
 	}
 	in := notesInput{
-		Version: o.version, Commit: toCommit,
+		Version: o.version, Commit: toCommit, Serving: servingNote(milestone.Released(), toCommit),
 		Archives: artifacts(), Files: fileAssets(), Images: images(o.version), Chart: chartPlan(o.version),
 		GenAI: releasedGenAINote(),
 	}

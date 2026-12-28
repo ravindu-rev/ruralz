@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 func TestParseTitle(t *testing.T) {
@@ -161,6 +163,7 @@ func sampleImages(version string) []imagePlan {
 func sampleNotes(version string) notesInput {
 	return notesInput{
 		Version: version, Commit: fixtureCommit, From: "v0.0.9",
+		Serving:  servingNote(milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.AI}}, fixtureCommit),
 		Archives: artifacts(), Files: fileAssets(), Images: sampleImages(version), Chart: sampleChart(version),
 		PDKs:     []string{"Go `github.com/ravindu-rev/ruralz/sdk/go` v1.2.0", "Rust `ruralz-pdk` 1.1.0"},
 		Features: []noteItem{{Scope: "cli", Text: "add the version command", Hash: fixtureCommit}},
@@ -196,7 +199,8 @@ func TestRenderNotes(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Release 0.1.0 of Ruralz, built from commit [`0123456789ab`]",
-		"changes since `v0.0.9`",
+		"changes since `v0.0.9`.\n\nThis release serves the milestones of the [roadmap](",
+		"not served yet: a Bundle or a command that needs it is refused.\n\n## Artifacts\n",
 		"| `ruralzd_0.1.0_darwin_arm64.tar.gz` | darwin/arm64 | Development only |",
 		"| `ruralz-control_0.1.0_linux_arm64.tar.gz` | linux/arm64 | Production |",
 		"| `ruralz-control_0.1.0_darwin_amd64.tar.gz` | darwin/amd64 | Development only |",
@@ -299,6 +303,42 @@ func TestRenderNotesKinds(t *testing.T) {
 	if got := renderNotes(bare); strings.Contains(got, "\n4. ") || strings.Contains(got, "The chart is") ||
 		!strings.Contains(got, "- Helm chart `oci://ghcr.io/ravindu-rev/charts/ruralz`") {
 		t.Errorf("notes without a manifest:\n%s", got)
+	}
+}
+
+// TestServingNote: the notes say which milestones a release serves and which
+// tracks of the one in progress, in the order in which the tracks exit, and
+// that it refuses what else the lists of the notes name of it.
+func TestServingNote(t *testing.T) {
+	const (
+		serves  = "This release serves the milestones of the [roadmap](https://github.com/ravindu-rev/ruralz/blob/" + fixtureCommit + "/docs/roadmap/01-roadmap-and-milestones.md) up to "
+		refuses = " is in the code and not served yet: a Bundle or a command that needs it is refused."
+	)
+	for _, c := range []struct {
+		name    string
+		serving milestone.Serving
+		want    string
+	}{
+		{"no track has exited", milestone.Serving{Release: 2}, serves + "M2. What the lists below name of M3" + refuses},
+		{
+			"one track has exited",
+			milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.AI}},
+			serves + "M2 and, of M3, the track AI gateway. What the lists below name of the rest of M3" + refuses,
+		},
+		{
+			"three tracks have exited",
+			milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.WebSocketSSE, milestone.AI, milestone.GRPCGraphQL}},
+			serves + "M2 and, of M3, these tracks: AI gateway; gRPC and GraphQL; WebSocket and SSE. What the lists below name of the rest of M3" + refuses,
+		},
+		{"the milestone has exited", milestone.Serving{Release: 3}, serves + "M3. What the lists below name of M4" + refuses},
+		{"the last milestone has exited", milestone.Serving{Release: milestone.Last}, serves + "M5."},
+	} {
+		if got := servingNote(c.serving, fixtureCommit); got != c.want {
+			t.Errorf("%s:\n%s\nwant\n%s", c.name, got, c.want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(roadmapFile))); err != nil {
+		t.Errorf("the notes link to %s: %v", roadmapFile, err)
 	}
 }
 
@@ -428,6 +468,7 @@ func TestRunNotesOnRepository(t *testing.T) {
 	got := string(data)
 	for _, want := range []string{
 		"# Ruralz 0.2.0", "changes since `v0.1.0`",
+		"\n\n" + servingNote(milestone.Released(), gitIn(t, dir, "rev-parse", "HEAD")) + "\n\n",
 		"**gateway:** handle \\<script\\> in hosts", "**gateway:** cut an allocation", "**deps:** raise example.com/m to v1.2.0",
 		"**cli:** rename the output flag", "**cli:** --old is now --new and scripts must change.",
 		"**cli:** --legacy-output; removed in 0.4.0",
