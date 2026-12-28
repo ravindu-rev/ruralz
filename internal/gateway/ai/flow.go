@@ -70,8 +70,10 @@ type flow struct {
 	over    error
 	// failure is what the provider says has failed, when over says that it did.
 	failure *dialect.Failure
-	// first is when the first content event came.
+	// first is when the first content event came, and pace takes the time of each
+	// frame with one, unless nobody measures them.
 	first time.Time
+	pace  func(now time.Time)
 
 	// cost is the memory of the events that the client has not got, and charged
 	// what of it, of the buffer and of the parser the account holds.
@@ -263,6 +265,7 @@ func (f *flow) add(events []*dialect.Event, frame []byte, own bool) {
 			return
 		}
 	}
+	content := false
 	for _, e := range events {
 		ev := event{e: e, data: frame}
 		if e != nil {
@@ -271,8 +274,9 @@ func (f *flow) add(events []*dialect.Event, frame []byte, own bool) {
 				f.failure = e.Failure
 				f.end(errProvider)
 				return
-			case e.Commits && f.first.IsZero():
-				f.first = f.clock.Now()
+			case e.Commits && !content:
+				content = true
+				f.content()
 			}
 			if e.Hidden {
 				continue
@@ -293,6 +297,21 @@ func (f *flow) add(events []*dialect.Event, frame []byte, own bool) {
 		}
 		f.pending = append(f.pending, ev)
 		f.cost += ev.cost
+	}
+}
+
+// content notes a frame of the provider with a content event, however many events the
+// client gets for it.
+func (f *flow) content() {
+	if f.pace == nil && !f.first.IsZero() {
+		return
+	}
+	now := f.clock.Now()
+	if f.first.IsZero() {
+		f.first = now
+	}
+	if f.pace != nil {
+		f.pace(now)
 	}
 }
 

@@ -405,7 +405,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Attempt duration",
-      "description": "From the start of an attempt until its answer, a streamed one included, was received whole or ended otherwise.",
+      "description": "From sending the request of an attempt until its answer, a streamed one included, was received whole or ended otherwise.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -470,7 +470,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Time to first token",
-      "description": "Streamed answers: from the start of the attempt to the first content event.",
+      "description": "Streamed answers: from sending the request to the first content event.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

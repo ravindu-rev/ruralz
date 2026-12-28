@@ -73,9 +73,9 @@ func aiDashboard() dashboardDef {
 			ts("Attempts by model", unitOps,
 				q(`sum by (provider, model) (rate(`+catalog.AIRequestDurationSeconds+`_count`+sel(called)+`))`, "{{provider}} {{model}}")),
 			ts("Attempt duration", unitSeconds, quantiles(catalog.AIRequestDurationSeconds, called, 50, 99)...).
-				withDescription("From the start of an attempt until its answer, a streamed one included, was received whole or ended otherwise."),
+				withDescription("From sending the request of an attempt until its answer, a streamed one included, was received whole or ended otherwise."),
 			ts("Time to first token", unitSeconds, quantiles(catalog.AITimeToFirstTokenSeconds, called, 50, 99)...).
-				withDescription("Streamed answers: from the start of the attempt to the first content event."),
+				withDescription("Streamed answers: from sending the request to the first content event."),
 			ts("Time per output chunk", unitSeconds, quantiles(catalog.AITimePerOutputChunkSeconds, called, 50, 99)...).
 				withDescription("Streamed answers: from each content event to the next."),
 			ts("Provider Fallbacks", unitShort,

@@ -1542,6 +1542,8 @@ What stays shared is a residual T13 risk: the caches of dialects without `prompt
 
 Names are the operator's own and are compared byte for byte, so a model served by Nodes in `eu-central-1` through a provider marked `eu` lists both. Without `allowedRegions` neither check runs, while an empty list allows no Region at all.
 
+The decoder makes the second check for every call of the model, whoever asks: a client, a step of a `composition`, or such a step in the Route of an [`ai.mcp`](#mcp-server) tool, which an internal request runs. On a Node outside the list no provider hears of the call, and the result of the tool holds the 403 `RZ-AI-015`, with `isError: true`.
+
 **Candidate terms.** Candidate `when` expressions over Consumer tags route by residency inside one model; Provider Fallback never reaches a candidate whose `when` is false, so the request fails with `RZ-AI-004`, or `RZ-AI-005` after a failed attempt, rather than leave its Region, and a null-Consumer guard fails anonymous requests closed. As [Security and identity](08-security-and-identity.md#compliance) requires (T21), residency terms MUST read only Consumer tags, Tier and `route`, never `request`, `auth.claims`, `ai` or `region`, which may only narrow them with `&&`, since a client controls the first three and picks the Node it reaches; `ruralz bundle audit` reports violations as `ai-residency-mixed-term` and tells the terms apart on the checked expression ([Bundle audit](../reference/01-cli-and-api-surface.md#bundle-audit)). Such a model has candidates in several Regions, so `allowedRegions` cannot tell its classes apart, and only the audit covers it. Strict residency therefore uses one model per class, each with its own `allowedRegions`, as `support-chat-eu` below does.
 
 ```yaml

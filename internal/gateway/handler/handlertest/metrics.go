@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/price"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -243,19 +244,86 @@ func NewUpstream() *UpstreamHandles {
 	return u
 }
 
-// maxCandidates is how many candidates an AIModel of a test may have.
-const maxCandidates = 8
+// Money is a readable emit.MoneyCounter.
+type Money struct {
+	mu  sync.Mutex
+	sum price.Cost
+}
+
+// Add implements emit.MoneyCounter.
+func (m *Money) Add(_ emit.Stripe, c price.Cost) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sum = m.sum.Add(c)
+}
+
+// Value returns the sum.
+func (m *Money) Value() price.Cost {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sum
+}
+
+// maxCandidates is how many candidates an AIModel of a test may have, and maxTiers how
+// many Tiers its Consumers.
+const (
+	maxCandidates = 8
+	maxTiers      = 4
+)
+
+// AICallHandles are the readable handles of a candidate; M is what a call of it records
+// into.
+type AICallHandles struct {
+	M *emit.AICallMetrics
+	// Tokens are indexed by the emit.AITokens* type, Cost by the index of the Tier and
+	// UsageMissing by the emit.AIUsage* reason.
+	Tokens                                               [emit.NumAITokenTypes]*Counter
+	Cost                                                 [maxTiers]*Money
+	UsageMissing                                         [emit.NumAIUsageMissingReasons]*Counter
+	Unpriced, MarkersDropped, Settled, Failed, Abandoned *Counter
+	Duration, FirstToken, PerOutputChunk, EstimateError  *Histogram
+}
+
+// newAICall returns readable handles of a candidate.
+func newAICall() *AICallHandles {
+	h := &AICallHandles{
+		Unpriced: &Counter{}, MarkersDropped: &Counter{}, Settled: &Counter{}, Failed: &Counter{}, Abandoned: &Counter{},
+		Duration: &Histogram{}, FirstToken: &Histogram{}, PerOutputChunk: &Histogram{}, EstimateError: &Histogram{},
+	}
+	h.M = &emit.AICallMetrics{Cost: make([]emit.MoneyCounter, maxTiers), AIModelCallMetrics: &emit.AIModelCallMetrics{
+		Unpriced: h.Unpriced, Duration: h.Duration, FirstToken: h.FirstToken, PerOutputChunk: h.PerOutputChunk, MarkersDropped: h.MarkersDropped,
+		AIProviderMetrics: &emit.AIProviderMetrics{Settled: h.Settled, Failed: h.Failed, Abandoned: h.Abandoned, EstimateError: h.EstimateError},
+	}}
+	for i := range h.Tokens {
+		h.Tokens[i] = &Counter{}
+		h.M.Tokens[i] = h.Tokens[i]
+	}
+	for i := range h.Cost {
+		h.Cost[i] = &Money{}
+		h.M.Cost[i] = h.Cost[i]
+	}
+	for i := range h.UsageMissing {
+		h.UsageMissing[i] = &Counter{}
+		h.M.UsageMissing[i] = h.UsageMissing[i]
+	}
+	return h
+}
 
 // AIModelHandles are the readable handles of an AIModel on a Route; M is what the
-// compiler takes, whose Candidates record nothing.
+// compiler takes, and Candidates are those of its candidates.
 type AIModelHandles struct {
-	M *emit.AIModelMetrics
+	M          *emit.AIModelMetrics
+	Candidates [maxCandidates]*AICallHandles
 }
 
 // NewAIModel returns readable handles for an AIModel of at most maxCandidates
 // candidates.
 func NewAIModel() *AIModelHandles {
-	m := emit.NoopAIModel(maxCandidates)
+	h := &AIModelHandles{M: &emit.AIModelMetrics{Candidates: make([]*emit.AICallMetrics, maxCandidates)}}
+	for i := range h.Candidates {
+		h.Candidates[i] = newAICall()
+		h.M.Candidates[i] = h.Candidates[i].M
+	}
 	f := &emit.AIFallbackMetrics{
 		Provider: make([]int, maxCandidates), Providers: maxCandidates, Counters: make([][emit.NumAIErrorClasses]emit.Counter, maxCandidates*maxCandidates),
 	}
@@ -267,8 +335,8 @@ func NewAIModel() *AIModelHandles {
 			f.Counters[i][class] = &Counter{}
 		}
 	}
-	m.Fallbacks = f
-	return &AIModelHandles{M: m}
+	h.M.Fallbacks = f
+	return h
 }
 
 // Fallbacks returns every Provider Fallback counted, how often by the indexes of the

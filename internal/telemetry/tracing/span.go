@@ -71,11 +71,14 @@ type span struct {
 	rpc    string // rpc.response.status_code of a call, which decides on its error
 	attrs  []attribute.KeyValue
 
-	// content is the text the span ends with, or nil, proc what takes it then,
-	// and ended is set once that has happened.
+	// content is the text the span is exported with, or nil, and proc what takes
+	// it then. ended is set by End, and awaits as long as the span waits for its
+	// text: one that has ended meanwhile was over at that time.
 	content *content
 	proc    *Processor
 	ended   bool
+	awaits  bool
+	over    time.Time
 }
 
 // Spans with their attribute buffer in the same allocation.
@@ -217,7 +220,7 @@ func (s *span) End(status int, code, errorType string) {
 	if failed {
 		s.sdk.SetStatus(codes.Error, "")
 	}
-	s.finish()
+	s.end()
 }
 
 // put buffers kv, replacing an earlier value of the same key. A string

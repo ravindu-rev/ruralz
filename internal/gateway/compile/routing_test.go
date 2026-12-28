@@ -4,6 +4,7 @@
 package compile
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -14,9 +15,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai"
+	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate/aggregatetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -155,6 +158,57 @@ func TestRoutingWithoutModels(t *testing.T) {
 	b := builtOf(h, h.validate(chatDocs(upstreamDoc("orders", "127.0.0.1:9001", ""), routeDoc("a", "/a", "orders", ""))...))
 	if b.ai != nil || len(b.opened.models) != 0 {
 		t.Errorf("the compile has opened %v for model calls that no Route makes", b.opened.models)
+	}
+}
+
+// TestModelTelemetry covers what is told of the calls that a Route makes: for each
+// AIModel that it reaches, through its one ai Upstream or through those of the steps of
+// its composition, and for no other one, the metrics that carry the name of the Route,
+// and what the span of an attempt says of each candidate
+// (docs/architecture/10-observability.md "AI observability").
+func TestModelTelemetry(t *testing.T) {
+	h := aiHarness(t)
+	const composed = "  match:\n    path:\n      prefix: /c\n    methods: [POST]\n  composition:\n    mode: sequential\n    steps:\n" +
+		"      - {name: order, upstream: orders, path: /orders}\n" +
+		"      - {name: text, upstream: llm, path: /v1/chat/completions}\n" +
+		"      - {name: check, upstream: spare, path: /v1/chat/completions}\n"
+	b := builtOf(h, h.validate(chatDocs(
+		aiModelDoc("claude", "  limits: {maxOutputTokens: 64}\n", "name: only, provider: anthropic, model: claude-haiku-4-5"),
+		aiUpstreamDoc("spare", "claude", "chat"), upstreamDoc("orders", "127.0.0.1:9001", ""),
+		routeDoc("a", "/a", "llm", ""), routeDoc("b", "/b", "spare", ""), doc("Route", "c", composed),
+	)...))
+	h.meter.Bind(b.plan)
+	said := map[string][]string{
+		"chat":   {"primary openai gpt-4.1-mini openai", "backup anthropic claude-sonnet-4-5 anthropic"},
+		"claude": {"only anthropic claude-haiku-4-5 anthropic"},
+	}
+	for _, rt := range b.b.Routes() {
+		route := rt.Metadata.Name
+		want := map[string][]string{"a": {"chat"}, "b": {"chat", "claude"}, "c": {"chat", "claude"}}[route]
+		got := map[string][]string{}
+		for m, told := range b.modelEnv(rt).Telemetry {
+			if told.Metrics != b.plan.AIModel(route, m.Name) || len(told.Metrics.Candidates) != len(m.Candidates) {
+				t.Errorf("Route %s counts the calls to %s in %+v, want its own metrics of that AIModel", route, m.Name, told.Metrics)
+			}
+			for _, c := range m.Candidates {
+				var tracer handlertest.Tracer
+				_, span := tracer.StartUpstream(t.Context(), "llm", emit.UpstreamAttrs{})
+				told.Spans.Candidate(c.Index).Start(span, dialect.Format{API: dialect.APIChat, Operation: dialect.OpGenerate})
+				attrs, words := tracer.Spans("upstream")[0].Attributes(), ""
+				for _, key := range []string{catalog.AttrAICandidate, catalog.AttrAIProvider, catalog.AttrGenAIRequestModel, catalog.AttrGenAIProvider} {
+					words += " " + attrs[key]
+				}
+				got[m.Name] = append(got[m.Name], words[1:])
+			}
+		}
+		if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, want) {
+			t.Errorf("Route %s tells of the calls to %q, want %q", route, names, want)
+		}
+		for name, words := range got {
+			if !slices.Equal(words, said[name]) {
+				t.Errorf("Route %s: the spans say %q of the candidates of %s, want %q", route, words, name, said[name])
+			}
+		}
 	}
 }
 

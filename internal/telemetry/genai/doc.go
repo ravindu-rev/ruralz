@@ -22,18 +22,21 @@
 // # Content
 //
 // The text of the prompt and of the answer goes on one span of a call whose
-// AIModel sets captureContent ("Content capture"), through a Recorder:
+// AIModel sets captureContent ("Content capture"), through a Recorder. Which
+// attempt answers, and what the client gets of that answer, is often known only
+// when its span is over, so the span waits for the text:
 //
-//   - Model.Record once per model call, on the span of its first attempt, with
-//     the request as the onRequestBody Filters left it. Every other request
-//     gets a nil Recorder, whose methods do nothing.
-//   - Recorder.Sent with what the client gets: the events of a stream as
-//     stream.Source.Sent is told of them, or the body of an answer that does
-//     not stream, once the onResponse Filters are done with it. What a
-//     guardrail blocks never comes there.
-//   - Recorder.Attach on the span of the attempt that answered, or of the last
-//     one where none did, before its End.
-//   - Recorder.Drop is deferred, for the calls that end on another way.
+//   - Model.Record as an attempt begins, with the request that the provider gets.
+//     Every request without such a model, or that is not sampled, gets a nil
+//     Recorder, whose methods do nothing.
+//   - Recorder.Follow as another attempt begins with the same request, whose span
+//     takes the text over.
+//   - Recorder.Sent with what the client got (snapshot.UpstreamResponse.Sent),
+//     once all Filters are done with it. What a guardrail blocks never comes
+//     there.
+//   - Recorder.Attach once the client gets nothing more, for the attempt that
+//     answered, or for the last one where none did.
+//   - Recorder.Drop for any other attempt.
 //
 // A Recorder reads the answer with a dialect.Reader of its own, since the one
 // that counts the usage reads what the provider sent, which the guardrails have

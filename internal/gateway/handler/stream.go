@@ -256,6 +256,7 @@ func (st *state) runStream(ctx context.Context, body io.ReadCloser) bool {
 			if len(out) > 0 && !st.send(out) {
 				return false
 			}
+			st.got(out, false)
 			st.feed.Sent(out)
 			h.Done()
 		} else {
@@ -282,6 +283,7 @@ func (st *state) copyEvents(src io.ReadCloser) bool {
 			if !st.send(p) {
 				return false
 			}
+			st.got(p, false)
 			st.at.Write(p)
 		}
 		if err != nil {
@@ -314,6 +316,7 @@ func (st *state) streamEnds(err error, frame func(stream.End) []byte) (done, who
 	case err == nil:
 		return false, false
 	case errors.Is(err, io.EOF):
+		st.got(nil, true)
 		st.completeTees()
 		return true, true
 	case errors.Is(err, stream.ErrEnd):

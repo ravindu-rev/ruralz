@@ -19,9 +19,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
@@ -32,11 +34,13 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/manager"
 	"github.com/ravindu-rev/ruralz/internal/statestore/memory"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/genai"
 )
 
 // One whole request makes at most maxRequestAllocs allocations in Ruralz
@@ -221,9 +225,12 @@ type nodeParts struct {
 	upstream http.RoundTripper
 	// buffers is the Node's buffer budget; nil has the default size.
 	buffers *body.Budget
+	// serving is what the build serves; nil is what the release does.
+	serving *milestone.Serving
 }
 
-// newNode assembles a Node and publishes the compiled snapshot of its Bundle.
+// newNode assembles a Node and publishes the compiled snapshot of its Bundle, for
+// which it has a secret called RURALZ_SECRET_ACME.
 func newNode(tb testing.TB, p nodeParts) *Handler {
 	tb.Helper()
 	ctx, clk := tb.Context(), p.clock
@@ -240,7 +247,7 @@ func newNode(tb testing.TB, p nodeParts) *Handler {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	pipe, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc})
+	pipe, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Serving: p.serving})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -248,7 +255,8 @@ func newNode(tb testing.TB, p nodeParts) *Handler {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	res, err := resolver.NewResolver(resolver.Config{Root: tb.TempDir(), Clock: clk, Logger: rt.Logger("secret"), Status: rt})
+	secrets := func(name string) (string, bool) { return "key", name == "RURALZ_SECRET_ACME" }
+	res, err := resolver.NewResolver(resolver.Config{Root: tb.TempDir(), LookupEnv: secrets, Clock: clk, Logger: rt.Logger("secret"), Status: rt})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -273,6 +281,10 @@ func newNode(tb testing.TB, p nodeParts) *Handler {
 	compiler, err := compile.New(compile.Deps{
 		Pipeline: pipe, CEL: celc, Filters: filters, Secrets: res, StateStores: stores, Upstreams: ups,
 		Composition: engine, Meter: meter, Status: rt, Clock: clk, Logger: rt.Logger("compile"),
+		Models: compile.ModelDeps{
+			Credentials: credential.Factory{Registry: upstreamcred.NewRegistry(upstreamcred.Options{Clock: clk}), Clock: clk},
+			Budget:      budget,
+		},
 	})
 	if err != nil {
 		tb.Fatal(err)
@@ -308,12 +320,21 @@ func newNode(tb testing.TB, p nodeParts) *Handler {
 	return h
 }
 
-// newAllocNode assembles the Node that serves allocBundle.
-func newAllocNode(tb testing.TB) *allocNode {
+// newAllocNode assembles the Node that serves allocBundle. With more documents beside
+// that, it is one of a build that serves the milestone in progress.
+func newAllocNode(tb testing.TB, more ...string) *allocNode {
 	tb.Helper()
 	access := &accessSignal{ch: make(chan struct{}, 1024)}
 	canned := newCannedUpstream()
-	h := newNode(tb, nodeParts{bundle: allocBundle, clock: clock.Real(), stdout: access, upstream: canned})
+	parts := nodeParts{
+		bundle: strings.Join(append([]string{allocBundle}, more...), "---\n"),
+		clock:  clock.Real(), stdout: access, upstream: canned,
+	}
+	if len(more) > 0 {
+		preview := milestone.Preview()
+		parts.serving = &preview
+	}
+	h := newNode(tb, parts)
 	req := (&http.Request{
 		Method: http.MethodGet, URL: &url.URL{Path: "/v1/items/1k"}, RequestURI: "/v1/items/1k",
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Host: "shop.example:8080", RemoteAddr: "10.1.0.7:40000",
@@ -352,6 +373,53 @@ func TestRequestAllocations(t *testing.T) {
 	t.Logf("allocations per request: %.1f (at most %d)", got, maxRequestAllocs)
 	if got > maxRequestAllocs {
 		t.Errorf("allocations per request = %.1f, want at most %d", got, maxRequestAllocs)
+	}
+}
+
+// TestAllocationsBesideAI checks that a request to a Route without AI makes no
+// allocation more on a Node that serves AI Routes, with prices and captureContent, than on
+// one without.
+func TestAllocationsBesideAI(t *testing.T) {
+	if raceEnabled {
+		t.Skip("sync.Pool drops items at random under -race")
+	}
+	measure := func(more ...string) float64 {
+		n := newAllocNode(t, more...)
+		for range 200 {
+			n.serve()
+		}
+		if n.w.status != http.StatusOK || n.w.n != len(allocBody) {
+			t.Fatalf("the request answered %d with %d bytes, want 200 with %d", n.w.status, n.w.n, len(allocBody))
+		}
+		return testing.AllocsPerRun(1000, n.serve)
+	}
+	alone := measure()
+	beside := measure(
+		document("AIProvider", "acme", `{dialect: openai, baseUrl: "https://provider.example", credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ACME}}}, `+
+			`pricing: {currency: USD, version: "1", models: [{model: acme-model, inputPerMillionTokens: "2"}]}}`),
+		aiModel("chat", "captureContent: true", "acme"),
+		document("Upstream", "llm", "{protocol: ai, ai: {surface: openai, models: [{name: chat}]}}"),
+		aiRoute(""),
+	)
+	t.Logf("allocations per request: %.1f, and %.1f beside an AI Route", alone, beside)
+	if beside > alone {
+		t.Errorf("allocations per request = %.1f beside an AI Route, want the %.1f without one", beside, alone)
+	}
+}
+
+// TestNoModelCallAllocations checks that what every request does for the telemetry of
+// the AI gateway allocates nothing where it has called no model, sampled or not.
+func TestNoModelCallAllocations(t *testing.T) {
+	pool := exchange.NewPool(exchange.Deps{Budget: body.NewBudget(body.DefaultMaxBufferedBytes, nil)})
+	st, span, part := &state{x: pool.Get()}, &handlertest.Span{Attrs: map[string]string{}}, []byte("part")
+	got := testing.AllocsPerRun(1000, func() {
+		st.got(part, false)
+		st.got(nil, true)
+		st.modelUsage()
+		genai.Request(span, st.x.ModelCalls())
+	})
+	if got != 0 || len(span.Attrs) != 0 {
+		t.Errorf("%.1f allocations and the attributes %v for a request without a model call, want none", got, span.Attrs)
 	}
 }
 

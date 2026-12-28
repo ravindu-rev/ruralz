@@ -27,7 +27,18 @@ type Content struct {
 // a caller asks for one before it reads or copies a text.
 type ContentSpan interface {
 	Span
-	// SetContent gives the span its text, in place of what it had. It comes
-	// before End.
+	// Await has the span wait for its text, which may be there only once what the
+	// span measures is long over: it is exported when both End and SetContent have
+	// come, whichever is first, with the attributes and the time of End. It comes
+	// before End, and whoever calls it calls SetContent, with an empty Content where
+	// there is no text in the end.
+	Await()
+	// SetContent gives the span its text, in place of what it had, and none with an
+	// empty Content. It comes before End, but for a span that waits for it.
 	SetContent(c Content)
+}
+
+// Empty reports whether c has no text for any attribute.
+func (c *Content) Empty() bool {
+	return len(c.SystemInstructions) == 0 && len(c.InputMessages) == 0 && len(c.OutputMessages) == 0
 }

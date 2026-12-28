@@ -32,16 +32,21 @@ const outputSlack = 512
 // recorderBytes is what a Recorder takes itself.
 const recorderBytes = 1 << 10
 
-// Recorder takes the text of one model call for the span of its attempt. It has
-// one user at a time. A nil Recorder is that of a call whose text no span shows,
-// and its methods do nothing.
+// Recorder takes the text of a model call for the span of one of its attempts,
+// which waits for it (emit.ContentSpan.Await) until Attach or Drop. It has one
+// user at a time. A nil Recorder is that of a call whose text no span shows, and
+// its methods do nothing.
 //
 // It takes no memory that it has not reserved before. Once a reservation is
 // refused it gives back all it has, and the span holds no text of the call.
 type Recorder struct {
+	// span is the one that waits, and nil once nothing more is recorded for it.
+	span    emit.ContentSpan
 	purse   purse
 	content emit.Content
 	format  dialect.Format
+	// page holds what the client has got so far of an answer that is one document.
+	page []byte
 	// reader reads the answer as the client gets it, and kept is what of the
 	// purse is for the state that it has between two frames.
 	reader *dialect.Reader
@@ -51,20 +56,21 @@ type Recorder struct {
 	ended bool
 }
 
-// Record starts to record a call whose AIModel sets captureContent, and copies
-// the prompt: r is the request as the ai.guardrail Policies left it, and s the
-// span of the first attempt. A caller records a call once, whatever number of
-// attempts it takes, and none whose prompt a guardrail blocked. The memory is
-// reserved from b, on the stripe of the request.
+// Record starts to record an attempt at an AIModel that sets captureContent, and
+// copies the prompt: r is the request that the provider gets, as the ai.guardrail
+// Policies left it, and s the span of the attempt. A caller records no prompt that
+// a guardrail blocked. The memory is reserved from b, on the stripe of the
+// request.
 //
 // It returns nil where no span shows a text: for a model without
 // captureContent, for a request that is not sampled, on a Node that exports no
 // spans, for an operation that generates nothing, and where b has no room.
 func (m *Model) Record(s emit.Span, b Budget, stripe emit.Stripe, r *dialect.Request) *Recorder {
-	if _, ok := s.(emit.ContentSpan); !ok || !m.capture || r.Operation != dialect.OpGenerate {
+	to, ok := s.(emit.ContentSpan)
+	if !ok || !m.capture || r.Operation != dialect.OpGenerate {
 		return nil
 	}
-	rec := &Recorder{purse: purse{budget: b, stripe: stripe}, format: r.Format()}
+	rec := &Recorder{span: to, purse: purse{budget: b, stripe: stripe}, format: r.Format()}
 	rec.purse.take(recorderBytes)
 	rec.content.SystemInstructions = systemOf(&rec.purse, r)
 	rec.settle()
@@ -73,7 +79,26 @@ func (m *Model) Record(s emit.Span, b Budget, stripe emit.Stripe, r *dialect.Req
 	if rec.purse.spent {
 		return nil
 	}
+	to.Await()
 	return rec
+}
+
+// Follow has the text go on s, the span of another attempt with the same request.
+// The one before has given the client nothing, so its span waits no more and shows
+// no text.
+func (r *Recorder) Follow(s emit.Span) {
+	if r == nil || r.span == nil {
+		return
+	}
+	to, ok := s.(emit.ContentSpan)
+	if !ok {
+		// The Node has stopped to export spans since.
+		r.Drop()
+		return
+	}
+	r.span.SetContent(emit.Content{})
+	r.span = to
+	to.Await()
 }
 
 // systemOf returns the parts of the system prompt that the API of r keeps apart
@@ -103,13 +128,25 @@ func inputOf(p *purse, r *dialect.Request) []byte {
 	return x.messages()
 }
 
-// Sent records what the client got: the bytes of an answer that is one JSON
-// document, after the onResponse Filters, with dialect.FramingNone, or those of
-// one or more events of a stream, as stream.Source.Sent is told of them. f is
-// how all of the answer splits into frames. What a guardrail blocked never comes
-// here, and of what it redacted only what it put in its place.
-func (r *Recorder) Sent(f dialect.Framing, b []byte) {
-	if r == nil || r.ended || len(b) == 0 {
+// Sent records b, what the client got of the answer, after all Filters. f is how
+// all of the answer splits into frames: of a stream b are whole events, and of one
+// JSON document, with dialect.FramingNone, any piece, last with the end of it.
+// Nobody can read a part of a document, so it is held until then, and one that the
+// client never got whole does not show. What a guardrail blocked never comes here,
+// and of what it redacted only what it put in its place.
+func (r *Recorder) Sent(f dialect.Framing, b []byte, last bool) {
+	if r == nil || r.ended {
+		return
+	}
+	if f == dialect.FramingNone && (!last || len(r.page) > 0) {
+		r.page = r.purse.extend(r.page, b)
+		b = r.page
+	}
+	switch {
+	case r.purse.spent:
+		r.Drop()
+		return
+	case len(b) == 0, f == dialect.FramingNone && !last:
 		return
 	}
 	limit := readCost(b)
@@ -126,7 +163,8 @@ func (r *Recorder) Sent(f dialect.Framing, b []byte) {
 		r.kept = r.reader.Kept()
 		r.purse.take(r.kept)
 	}
-	if r.purse.spent {
+	r.purse.free(r.page)
+	if r.page = nil; r.purse.spent {
 		r.Drop()
 	}
 }
@@ -174,40 +212,40 @@ func (r *Recorder) frame(b []byte) bool {
 	return true
 }
 
-// Attach gives s the text: the span of the attempt that answered or, where none
-// did, that of the last one, before its End. The Recorder has nothing left then,
-// and the reservation goes with the span until that is exported or dropped.
-func (r *Recorder) Attach(s emit.Span) {
-	if r == nil {
-		return
-	}
-	defer r.Drop()
-	to, ok := s.(emit.ContentSpan)
-	if !ok || r.purse.held == 0 {
+// Attach gives the span what was recorded: that of the attempt that answered or,
+// where none did, of the last one. It comes once the client gets nothing more. The
+// Recorder has nothing left then, and the reservation goes with the span until that
+// is exported or dropped.
+func (r *Recorder) Attach() {
+	if r == nil || r.span == nil {
 		return
 	}
 	if r.reader != nil {
 		r.content.OutputMessages = r.out.answer()
 	}
 	r.settle()
-	c := r.content
-	if r.purse.spent || len(c.SystemInstructions)+len(c.InputMessages)+len(c.OutputMessages) == 0 {
+	if r.purse.spent || r.content.Empty() {
+		r.Drop()
 		return
 	}
+	c, to := r.content, r.span
 	b, n, stripe := r.purse.budget, r.purse.held, r.purse.stripe
 	c.Release = func() { b.ReleaseCapture(n, stripe) }
-	r.purse.held = 0
+	*r = Recorder{ended: true}
 	to.SetContent(c)
 }
 
-// Drop gives back what the Recorder still has. A caller defers it, for the ways
-// out of a call on which no span gets the text.
+// Drop lets go of the text and of its span, which shows none: that of an attempt
+// whose answer nobody gets while another one follows.
 func (r *Recorder) Drop() {
 	if r == nil {
 		return
 	}
 	r.purse.give(r.purse.held)
-	*r = Recorder{ended: true}
+	to := r.span
+	if *r = (Recorder{ended: true}); to != nil {
+		to.SetContent(emit.Content{})
+	}
 }
 
 // settle gives back all but what the texts that are done take, and that too once

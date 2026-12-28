@@ -11,9 +11,11 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -22,17 +24,41 @@ import (
 
 var _ emit.ContentSpan = (*span)(nil)
 
+// Await implements emit.ContentSpan.
+func (s *span) Await() { s.awaits = !s.ended }
+
 // SetContent gives the span its text. It stays beside the SDK's span, whose
 // limit of a few hundred characters holds for every string in a structured
 // value too.
 func (s *span) SetContent(c emit.Content) {
 	if s.content != nil {
 		s.content.release()
-	}
-	s.content = &content{Content: c}
-	if s.ended {
-		s.content.release()
 		s.content = nil
+	}
+	awaited := s.awaits && s.ended
+	s.awaits = false
+	switch text := (&content{Content: c}); {
+	case c.Empty(), s.ended && !awaited:
+		text.release()
+	default:
+		s.content = text
+	}
+	if awaited {
+		s.finish()
+	}
+}
+
+// end ends the span, or has it wait for its text as it is now.
+func (s *span) end() {
+	s.ended = true
+	if !s.awaits {
+		s.finish()
+		return
+	}
+	if r, ok := s.sdk.(sdktrace.ReadOnlySpan); ok {
+		// The SDK takes the end of a span by the monotonic clock, from its start on.
+		start := r.StartTime()
+		s.over = start.Add(time.Since(start))
 	}
 }
 
@@ -40,13 +66,18 @@ func (s *span) SetContent(c emit.Content) {
 // the text under the span's ID while the SDK hands it the ended span.
 func (s *span) finish() {
 	c := s.content
-	s.content, s.ended = nil, true
-	if c == nil {
+	s.content = nil
+	if c != nil {
+		s.proc.texts.put(s.id, c)
+	}
+	if s.over.IsZero() {
 		s.sdk.End()
+	} else {
+		s.sdk.End(trace.WithTimestamp(s.over))
+	}
+	if c == nil {
 		return
 	}
-	s.proc.texts.put(s.id, c)
-	s.sdk.End()
 	// A tracer provider that is shut down hands an ended span to nobody.
 	if c = s.proc.texts.take(s.id); c != nil {
 		c.release()

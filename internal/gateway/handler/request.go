@@ -119,6 +119,7 @@ type state struct {
 	endpoint     string
 	attempts     int
 	stream       io.ReadCloser
+	sent         func(b []byte, last bool)
 	upTrailer    http.Header
 	trailerKeys  []string
 	// up is the Excluder the Upstream layer marks its I/O on, and state the
@@ -194,7 +195,7 @@ func (st *state) reset() {
 	st.redirect, st.offer = snapshot.RedirectRequest{}, mirror.Offer{}
 	clear(st.locHdr)
 	st.status, st.code, st.generated, st.fromUpstream, st.abort, st.respBytes = 0, "", false, false, false, 0
-	st.upstream, st.endpoint, st.attempts, st.stream, st.upTrailer = "", "", 0, nil, nil
+	st.upstream, st.endpoint, st.attempts, st.stream, st.sent, st.upTrailer = "", "", 0, nil, nil, nil
 	st.proto, st.callIO, st.hijacked, st.endStatus, st.endSet, st.unary = 0, nil, nil, 0, false, false
 	st.streaming = streaming{}
 	st.caller, st.only = nil, ""
@@ -966,7 +967,7 @@ func (st *state) failed(err error) executor.ResponseKind {
 // client that went away meanwhile aborts.
 func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) executor.ResponseKind {
 	x := st.x
-	st.stream, st.leg = u.Body, u.Leg
+	st.stream, st.sent, st.leg = u.Body, u.Sent, u.Leg
 	if u.Generated != nil {
 		if st.clientGone() {
 			st.abort = true

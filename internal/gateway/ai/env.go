@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect/isolation"
 	"github.com/ravindu-rev/ruralz/internal/ai/estimate"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
@@ -18,7 +17,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
-	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // Env is what the AI Routes of a snapshot take from their Node. It never
@@ -46,15 +44,11 @@ type Env struct {
 	// Created is since when the model list of the façade says that its models are
 	// there.
 	Created time.Time
-	// Started takes each attempt as it begins, with what is about to be sent, and
-	// Ended when it is over and settled: span is open in both, and ends right after
-	// Ended. more says that another attempt follows, which tells the last one of a
-	// call without an answer apart. Report hears what becomes of the candidates. The
-	// three are the one place from which a Node reports the calls of its AI Routes,
-	// and nil reports nothing.
-	Started func(c *modelcall.Call, a *modelcall.Attempt, span emit.Span, sent *dialect.Call)
-	Ended   func(c *modelcall.Call, a *modelcall.Attempt, span emit.Span, more bool)
-	Report  modelcall.Report
+	// Telemetry is what the Node tells of the calls to each AIModel that the Route
+	// serves, and Report hears what becomes of the candidates. Without them nobody
+	// is told.
+	Telemetry map[*modelcall.Model]*Telemetry
+	Report    modelcall.Report
 }
 
 // Upstream is an ai Upstream with all that a call of one of its candidates needs.

@@ -23,7 +23,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
-	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -672,7 +671,7 @@ func TestClientLeavesBeforeTheAnswer(t *testing.T) {
 	}
 }
 
-// heard writes down what a Node learns of the attempts of its calls.
+// heard writes down what the Report of a Node learns of the attempts of its calls.
 type heard struct{ lines []string }
 
 func (h *heard) say(format string, a ...any) { h.lines = append(h.lines, fmt.Sprintf(format, a...)) }
@@ -692,26 +691,9 @@ func (h *heard) Fallback(from, to *modelcall.Attempt) {
 	h.say("fallback %d %s to %d %s", from.Number, from.Candidate.Name, to.Number, to.Candidate.Name)
 }
 
-// listen has the Node of g report to h.
-func (g *rig) listen(h *heard) {
-	g.env.Report = h
-	g.env.Started = func(c *modelcall.Call, a *modelcall.Attempt, s emit.Span, sent *dialect.Call) {
-		if s == nil || sent == nil || sent.Format.Dialect != a.Candidate.Provider.Spec.Dialect || c.Attempts()[a.Number-1] != a {
-			g.t.Errorf("the attempt %d starts with the span %v and the call %+v", a.Number, s, sent)
-		}
-		h.say("started %d %s", a.Number, a.Candidate.Name)
-	}
-	g.env.Ended = func(_ *modelcall.Call, a *modelcall.Attempt, s emit.Span, more bool) {
-		if of, _ := s.(*span); of == nil || of.ended != 0 {
-			g.t.Errorf("the span of the attempt %d has ended when the Node learns of that", a.Number)
-		}
-		h.say("ended %d %s %s, more: %v", a.Number, a.Candidate.Name, a.Settlement, more)
-	}
-}
-
-// TestReports: a Node learns of every attempt once as it begins and once when it is
-// settled, with its span still open, and then whether another one follows: that tells
-// the last attempt of a call without an answer from the others.
+// TestReports: a Node learns of each attempt that fails, once it is settled, and of each
+// candidate that is asked behind another one, before that is asked. An answer that the
+// client gets has not failed, whatever becomes of it then.
 func TestReports(t *testing.T) {
 	broken := mockai.Answer{Failure: mockai.Broken}
 	for _, tc := range []struct {
@@ -724,58 +706,42 @@ func TestReports(t *testing.T) {
 		want         []string
 	}{
 		{
-			name: "an answer", want: []string{"started 1 acme", "ended 1 acme reported, more: false"},
+			name: "an answer",
 		},
 		{
-			name: "a stream", more: `"stream":true`, want: []string{"started 1 acme", "ended 1 acme reported, more: false"},
+			name: "a stream", more: `"stream":true`,
 		},
 		{
-			name: "a native document that passes", native: true, want: []string{"started 1 acme", "ended 1 acme reported, more: false"},
+			name: "a native document that passes", native: true,
 		},
 		{
 			name: "a retry", acme: []mockai.Answer{broken},
-			want: []string{"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: true", "started 2 acme", "ended 2 acme reported, more: false"},
+			want: []string{"failed 1 acme failed"},
 		},
 		{
 			name: "a fallback", acme: []mockai.Answer{broken, broken},
-			want: []string{
-				"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: true",
-				"started 2 acme", "failed 2 acme failed", "ended 2 acme failed, more: true",
-				"fallback 2 acme to 3 second", "started 3 second", "ended 3 second reported, more: false",
-			},
+			want: []string{"failed 1 acme failed", "failed 2 acme failed", "fallback 2 acme to 3 second"},
 		},
 		{
 			name: "no answer at all", acme: []mockai.Answer{broken, broken}, second: []mockai.Answer{broken, broken},
-			want: []string{
-				"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: true",
-				"started 2 acme", "failed 2 acme failed", "ended 2 acme failed, more: true",
-				"fallback 2 acme to 3 second", "started 3 second", "failed 3 second failed", "ended 3 second failed, more: true",
-				"started 4 second", "failed 4 second failed", "ended 4 second failed, more: false",
-			},
+			want: []string{"failed 1 acme failed", "failed 2 acme failed", "fallback 2 acme to 3 second", "failed 3 second failed", "failed 4 second failed"},
 		},
 		{
 			name: "an invalid request", acme: []mockai.Answer{{Failure: mockai.Invalid}},
-			want: []string{"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: false"},
+			want: []string{"failed 1 acme failed"},
 		},
 		{
 			name: "a stream that breaks off before any content", more: `"stream":true`,
 			acme: []mockai.Answer{{Text: []string{"Hi"}, Fault: &mockai.Fault{At: mockai.BeforeContent(), Kind: mockai.Cut}}},
-			want: []string{
-				"started 1 acme", "failed 1 acme interrupted", "ended 1 acme interrupted, more: true",
-				"fallback 1 acme to 2 second", "started 2 second", "ended 2 second reported, more: false",
-			},
+			want: []string{"failed 1 acme interrupted", "fallback 1 acme to 2 second"},
 		},
 		{
 			name: "a stream that breaks off behind some content", more: `"stream":true`,
 			acme: []mockai.Answer{{Text: []string{"Hi", " there"}, Fault: &mockai.Fault{At: mockai.AfterPiece(1), Kind: mockai.Cut}}},
-			want: []string{"started 1 acme", "ended 1 acme interrupted, more: false"},
 		},
 		{
 			name: "a refusal, then an answer", fallback: true, acme: []mockai.Answer{{Failure: mockai.PolicyRefused}},
-			want: []string{
-				"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: true",
-				"fallback 1 acme to 2 second", "started 2 second", "ended 2 second reported, more: false",
-			},
+			want: []string{"failed 1 acme failed", "fallback 1 acme to 2 second"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -785,7 +751,7 @@ func TestReports(t *testing.T) {
 			g.enqueue("acme", tc.acme...)
 			g.enqueue("second", tc.second...)
 			var h heard
-			g.listen(&h)
+			g.env.Report = &h
 			spec := capped()
 			spec.ContentPolicyFallback = &tc.fallback
 			o := setup{models: []*modelcall.Model{g.model("chat", spec, "acme", "second")}, retryOn: anyFailure}
@@ -802,12 +768,12 @@ func TestReports(t *testing.T) {
 		g := newRig(t)
 		g.provider("acme", v1alpha1.AIDialectOpenAI)
 		var h heard
-		g.listen(&h)
+		g.env.Report = &h
 		m := g.model("chat", capped(), "acme")
 		r := g.route(setup{models: []*modelcall.Model{m}, retryOn: anyFailure})
 		r.up.Targets[m.Candidates[0]].Credential = failing{credential.ErrOrigin}
 		g.send(r, request{body: chat("")})
-		if want := []string{"started 1 acme", "failed 1 acme failed", "ended 1 acme failed, more: false"}; !slices.Equal(h.lines, want) {
+		if want := []string{"failed 1 acme failed"}; !slices.Equal(h.lines, want) {
 			t.Errorf("the Node learns %q, want %q", h.lines, want)
 		}
 	})

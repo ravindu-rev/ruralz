@@ -14,11 +14,9 @@ import (
 	"testing"
 	"weak"
 
-	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
-	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -92,6 +90,20 @@ func (b markedBody) Read(p []byte) (int, error) {
 	return b.ReadCloser.Read(p)
 }
 
+// markedCall is the credential of a candidate that marks the body of each call to it.
+type markedCall struct {
+	Credential
+	into *marks
+}
+
+// Attach implements Credential.
+func (c markedCall) Attach(ctx context.Context, r *http.Request) error {
+	if p, ok := r.Body.(*payloadReader); ok {
+		c.into.add(p.p.data)
+	}
+	return c.Credential.Attach(ctx, r)
+}
+
 // TestMemoryOfAFallback: while the next candidate is asked, and once that has
 // answered, a request holds what it would hold had nobody been asked before. Neither
 // the call of a candidate that failed nor what the Node has read of its answer stays
@@ -159,9 +171,7 @@ func TestMemoryOfAFallback(t *testing.T) {
 					calls[c.Name], answers[c.Name] = &marks{}, &marks{}
 					target := r.up.Targets[c]
 					target.Runtime = marked{target.Runtime, answers[c.Name]}
-				}
-				g.env.Started = func(_ *modelcall.Call, a *modelcall.Attempt, _ emit.Span, sent *dialect.Call) {
-					calls[a.Candidate.Name].add(sent.Body)
+					target.Credential = markedCall{target.Credential, calls[c.Name]}
 				}
 
 				gone := func(when, what string, m *marks) {

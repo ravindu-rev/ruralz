@@ -596,13 +596,17 @@ func TestRecordsNothing(t *testing.T) {
 		if (rec == nil) != c.empty || c.empty && b.calls > 0 {
 			t.Errorf("%s: recorded %v with %d reservations", c.name, rec != nil, b.calls)
 		}
-		rec.Sent(dialect.FramingNone, []byte(`{"choices":[{"message":{"content":"a"}}]}`))
+		rec.Sent(dialect.FramingNone, []byte(`{"choices":[{"message":{"content":"a"}}]}`), true)
+		if sampled.waits == c.empty {
+			t.Errorf("%s: the span waits for a text: %v", c.name, sampled.waits)
+		}
 		if c.empty {
-			rec.Attach(sampled)
+			rec.Follow(sampled)
+			rec.Attach()
 		}
 		rec.Drop()
-		if b.held != 0 || sampled.sets != 0 {
-			t.Errorf("%s: %d bytes are reserved, and the span got %d texts", c.name, b.held, sampled.sets)
+		if b.held != 0 || sampled.sets != 0 || sampled.waits || sampled.empties > 0 == c.empty {
+			t.Errorf("%s: %d bytes are reserved, and the span got %d texts and %d empty ones", c.name, b.held, sampled.sets, sampled.empties)
 		}
 	}
 }
@@ -623,51 +627,108 @@ func TestCaptureContent(t *testing.T) {
 	}
 }
 
-// TestAttach: a span gets the text once, with a reservation that nobody else
-// gives back, and a span that takes none loses nothing.
+// TestAttach: a span gets the text once, with a reservation that nobody else gives
+// back, and one span at a time waits for it.
 func TestAttach(t *testing.T) {
-	start := func() (*budget, *Recorder) {
-		b := new(budget)
-		rec := capturing().Record(newContentSpan(), b, 0, chat(user("Hi")).request(t))
-		rec.Sent(dialect.FramingNone, []byte(`{"choices":[{"message":{"content":"a"}}]}`))
-		return b, rec
+	const answer = `{"choices":[{"message":{"content":"a"}}]}`
+	start := func() (*budget, *contentSpan, *Recorder) {
+		b, s := new(budget), newContentSpan()
+		return b, s, capturing().Record(s, b, 0, chat(user("Hi")).request(t))
 	}
 	t.Run("once", func(t *testing.T) {
-		b, rec := start()
-		first, second := newContentSpan(), newContentSpan()
-		rec.Attach(first)
+		b, s, rec := start()
+		rec.Sent(dialect.FramingNone, []byte(answer), true)
+		rec.Attach()
 		held := b.held
-		rec.Attach(second)
-		rec.Sent(dialect.FramingNone, []byte(`{"choices":[{"message":{"content":"b"}}]}`))
+		other := newContentSpan()
+		rec.Attach()
+		rec.Sent(dialect.FramingNone, []byte(`{"choices":[{"message":{"content":"b"}}]}`), true)
+		rec.Follow(other)
+		rec.Attach()
 		rec.Drop()
-		if first.sets != 1 || second.sets != 0 || held == 0 || b.held != held {
-			t.Errorf("the spans got %d and %d texts, and %d of %d bytes are reserved", first.sets, second.sets, b.held, held)
+		if s.sets != 1 || s.empties != 0 || other.waits || other.sets+other.empties != 0 || held == 0 || b.held != held {
+			t.Errorf("the spans got %d and %d texts, and %d of %d bytes are reserved", s.sets, other.sets, b.held, held)
 		}
-		if first.content.Release(); b.held != 0 {
+		if !strings.Contains(string(s.content.OutputMessages), `"content":"a"`) {
+			t.Errorf("the answer is %s", s.content.OutputMessages)
+		}
+		if s.content.Release(); b.held != 0 {
 			t.Errorf("%d bytes are reserved after the release", b.held)
 		}
 	})
-	t.Run("a span that takes no text", func(t *testing.T) {
-		b, rec := start()
-		if rec.Attach(newSpan()); b.held != 0 {
-			t.Errorf("%d bytes are reserved", b.held)
+	t.Run("the span of the next attempt takes it over", func(t *testing.T) {
+		b, s, rec := start()
+		held, next := b.held, newContentSpan()
+		rec.Follow(next)
+		if s.waits || s.sets != 0 || s.empties != 1 || !next.waits || b.held != held {
+			t.Errorf("the first span waits: %v, with %d texts, the second one waits: %v, and %d of %d bytes are reserved", s.waits, s.sets, next.waits, b.held, held)
+		}
+		rec.Sent(dialect.FramingNone, []byte(answer), true)
+		if rec.Attach(); next.waits || next.sets != 1 || s.sets != 0 || !strings.Contains(string(next.content.OutputMessages), `"content":"a"`) {
+			t.Errorf("the spans got %d and %d texts, the second one %s", s.sets, next.sets, next.content.OutputMessages)
+		}
+		if next.content.Release(); b.held != 0 {
+			t.Errorf("%d bytes are reserved after the release", b.held)
 		}
 	})
-	t.Run("no span", func(t *testing.T) {
-		b, rec := start()
+	t.Run("the span of the next attempt takes no text", func(t *testing.T) {
+		b, s, rec := start()
+		rec.Follow(newSpan())
+		rec.Attach()
+		if b.held != 0 || s.waits || s.sets != 0 {
+			t.Errorf("%d bytes are reserved, and the span before waits: %v, with %d texts", b.held, s.waits, s.sets)
+		}
+	})
+	t.Run("nobody gets the answer", func(t *testing.T) {
+		b, s, rec := start()
 		rec.Drop()
-		s := newContentSpan()
-		if rec.Attach(s); b.held != 0 || s.sets != 0 {
-			t.Errorf("%d bytes are reserved, and a span got %d texts", b.held, s.sets)
+		rec.Attach()
+		if b.held != 0 || s.waits || s.sets != 0 || s.empties != 1 {
+			t.Errorf("%d bytes are reserved, and the span waits: %v, with %d texts and %d empty ones", b.held, s.waits, s.sets, s.empties)
 		}
 	})
 	t.Run("a prompt without a message", func(t *testing.T) {
 		b, s := new(budget), newContentSpan()
 		rec := capturing().Record(s, b, 0, chat("").request(t))
-		if rec.Attach(s); b.held != 0 || s.sets != 0 {
-			t.Errorf("%d bytes are reserved, and the span got %d texts", b.held, s.sets)
+		if rec.Attach(); b.held != 0 || s.sets != 0 || s.waits {
+			t.Errorf("%d bytes are reserved, and the span got %d texts and waits: %v", b.held, s.sets, s.waits)
 		}
 	})
+}
+
+// TestDocumentInPieces: an answer that is one document shows as it does at once,
+// whatever pieces it goes to the client in, and not at all where the client never
+// got its end. What came of it is reserved until then.
+func TestDocumentInPieces(t *testing.T) {
+	const answer = `{"choices":[{"message":{"content":"an \u00e9t\u00e9 \"b\""},"finish_reason":"stop"}]}`
+	r := chat(user("Hi")).request(t)
+	want := record(t, r, dialect.FramingNone, []byte(answer))
+	if want.OutputMessages == nil {
+		t.Fatal("the answer does not show")
+	}
+	for n := range len(answer) + 1 {
+		got := record(t, r, dialect.FramingNone, []byte(answer[:n]), []byte(answer[n:]))
+		if !bytes.Equal(got.OutputMessages, want.OutputMessages) || !bytes.Equal(got.InputMessages, want.InputMessages) {
+			t.Errorf("cut behind %d bytes the answer shows as %s, want %s", n, got.OutputMessages, want.OutputMessages)
+		}
+	}
+	if got := record(t, r, dialect.FramingNone, append(slices.Collect(slices.Chunk([]byte(answer), 1)), nil)...); !bytes.Equal(got.OutputMessages, want.OutputMessages) {
+		t.Errorf("byte by byte, and its end alone, the answer shows as %s, want %s", got.OutputMessages, want.OutputMessages)
+	}
+
+	b, s := new(budget), newContentSpan()
+	rec := capturing().Record(s, b, 0, r)
+	held := b.held
+	rec.Sent(dialect.FramingNone, []byte(answer), false)
+	if b.held < held+int64(len(answer)) {
+		t.Errorf("%d bytes are reserved for an answer of %d that is not over", b.held-held, len(answer))
+	}
+	if rec.Attach(); s.content.OutputMessages != nil || !bytes.Equal(s.content.InputMessages, want.InputMessages) {
+		t.Errorf("an answer without its end shows as %s behind the prompt %s", s.content.OutputMessages, s.content.InputMessages)
+	}
+	if s.content.Release(); b.held != 0 {
+		t.Errorf("%d bytes are reserved after the release", b.held)
+	}
 }
 
 // TestNoRoom: whichever reservation the budget refuses, the span gets no text at
@@ -681,22 +742,36 @@ func TestNoRoom(t *testing.T) {
 		events = append(events, []byte(`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"`+strings.Repeat("a", 2000)+`"}}`+"\n\n"),
 			[]byte(`data: {"type":"content_block_start","index":9,"content_block":{"type":"web_search_tool_result","tool_use_id":"t","content":[{"title":"`+strings.Repeat("b", 9000)+`"}]}}`+"\n\n"))
 	}
-	for full := 1; ; full++ {
-		b, s := &budget{full: full}, newContentSpan()
-		rec := capturing().Record(s, b, 0, g.request(t))
-		for _, e := range events {
-			rec.Sent(framing, e)
-		}
-		rec.Attach(s)
-		if b.calls < full {
-			if s.sets != 1 || full < 100 {
-				t.Errorf("with room for all %d reservations the span gets %d texts", b.calls, s.sets)
+	document := []byte(`{"content":[{"type":"text","text":"` + strings.Repeat("a", 20_000) + `"}],"stop_reason":"end_turn"}`)
+	for _, c := range []struct {
+		name    string
+		framing dialect.Framing
+		pieces  [][]byte
+		// least is how many reservations there are at the least.
+		least int
+	}{
+		{"a stream", framing, events, 100},
+		{"a document in pieces", dialect.FramingNone, slices.Collect(slices.Chunk(document, 500)), 15},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for full := 1; ; full++ {
+				b, s := &budget{full: full}, newContentSpan()
+				rec := capturing().Record(s, b, 0, g.request(t))
+				for i, p := range c.pieces {
+					rec.Sent(c.framing, p, i == len(c.pieces)-1)
+				}
+				rec.Attach()
+				if b.calls < full {
+					if s.sets != 1 || full < c.least {
+						t.Errorf("with room for all %d reservations the span gets %d texts", b.calls, s.sets)
+					}
+					return
+				}
+				if s.sets != 0 || s.waits || b.held != 0 {
+					t.Fatalf("without room for reservation %d the span gets %d texts, waits: %v, and %d bytes stay reserved", full, s.sets, s.waits, b.held)
+				}
 			}
-			return
-		}
-		if s.sets != 0 || b.held != 0 {
-			t.Fatalf("without room for reservation %d the span gets %d texts and %d bytes stay reserved", full, s.sets, b.held)
-		}
+		})
 	}
 }
 
@@ -749,7 +824,7 @@ func TestReservesWhatItTakes(t *testing.T) {
 			}
 			held := b.held
 			b.all = 0
-			if took := allocated(func() { rec.Attach(s) }); took > b.all+few || b.held > held {
+			if took := allocated(rec.Attach); took > b.all+few || b.held > held {
 				t.Errorf("the span takes %d bytes, and %d were reserved", took, b.all)
 			}
 			if b.held > 3*maxText+recorderBytes {
@@ -763,7 +838,7 @@ func TestReservesWhatItTakes(t *testing.T) {
 		rec := capturing().Record(s, b, 0, g.request(t))
 		for i, f := range frames(t, framing, body) {
 			b.all = 0
-			if took := allocated(func() { rec.Sent(framing, f) }); took > b.all+few {
+			if took := allocated(func() { rec.Sent(framing, f, true) }); took > b.all+few {
 				t.Errorf("%s: event %d of %d bytes takes %d, and %d were reserved", file, i, len(f), took, b.all)
 			}
 			if rec.ended {
@@ -771,7 +846,7 @@ func TestReservesWhatItTakes(t *testing.T) {
 			}
 		}
 		b.all = 0
-		if took := allocated(func() { rec.Attach(s) }); took > b.all+few {
+		if took := allocated(rec.Attach); took > b.all+few {
 			t.Errorf("%s: the span takes %d bytes, and %d were reserved", file, took, b.all)
 		}
 	}
@@ -808,7 +883,7 @@ func TestReadCost(t *testing.T) {
 			b := new(budget)
 			rec := capturing().Record(newContentSpan(), b, 0, c.g.request(t))
 			body := c.before + strings.Join(slices.Repeat([]string{c.block}, n), ",") + c.after
-			rec.Sent(dialect.FramingNone, []byte(body))
+			rec.Sent(dialect.FramingNone, []byte(body), true)
 			if rec.ended {
 				t.Errorf("%s: an answer with %d of them cannot be read", c.name, n)
 			}

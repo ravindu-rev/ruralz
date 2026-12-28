@@ -9,6 +9,7 @@ package aggregatetest
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -65,4 +66,75 @@ func at[N int64 | float64](points []metricdata.DataPoint[N], series attribute.Se
 		}
 	}
 	return 0, false
+}
+
+// Series is one series that a registry exports.
+type Series struct {
+	Name string
+	// Labels are the values of its labels, in the order of the catalog.
+	Labels []string
+	// Value is that of a counter or a gauge, and the sum of what a histogram has
+	// recorded Count times.
+	Value float64
+	Count uint64
+}
+
+// Moved returns the series of the families whose names begin with prefix that
+// are not at 0, in the order in which the registry exports them: what a request
+// has moved, when nothing else has come before it. The caller moves the
+// registry's clock before a second call, as for Value.
+func Moved(ctx context.Context, r *aggregate.Registry, prefix string) ([]Series, error) {
+	scopes, err := r.Producer().Produce(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("aggregatetest: %w", err)
+	}
+	defer r.Producer().Release(scopes)
+	var out []Series
+	for _, s := range scopes {
+		for _, m := range s.Metrics {
+			if !strings.HasPrefix(m.Name, prefix) {
+				continue
+			}
+			f, ok := catalog.Lookup(m.Name)
+			if !ok {
+				return nil, fmt.Errorf("aggregatetest: the catalog holds no family %s", m.Name)
+			}
+			switch data := m.Data.(type) {
+			case metricdata.Sum[float64]:
+				out = appendMoved(out, &f, data.DataPoints)
+			case metricdata.Gauge[int64]:
+				out = appendMoved(out, &f, data.DataPoints)
+			case metricdata.Histogram[float64]:
+				for _, p := range data.DataPoints {
+					if p.Count > 0 {
+						out = append(out, Series{Name: f.Name, Labels: labelsOf(&f, &p.Attributes), Value: p.Sum, Count: p.Count})
+					}
+				}
+			default:
+				return nil, fmt.Errorf("aggregatetest: %s is a %T", m.Name, data)
+			}
+		}
+	}
+	return out, nil
+}
+
+// appendMoved appends the points of f that are not at 0.
+func appendMoved[N int64 | float64](out []Series, f *catalog.Family, points []metricdata.DataPoint[N]) []Series {
+	for _, p := range points {
+		if p.Value != 0 {
+			out = append(out, Series{Name: f.Name, Labels: labelsOf(f, &p.Attributes), Value: float64(p.Value)})
+		}
+	}
+	return out
+}
+
+// labelsOf returns the values of the labels of f in set, "" for one that is not
+// there.
+func labelsOf(f *catalog.Family, set *attribute.Set) []string {
+	out := make([]string, len(f.Labels))
+	for i, l := range f.Labels {
+		v, _ := set.Value(attribute.Key(l.Name))
+		out[i] = v.AsString()
+	}
+	return out
 }

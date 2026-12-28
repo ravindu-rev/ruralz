@@ -6,7 +6,9 @@ package tracing
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
@@ -130,6 +133,66 @@ func TestContentSpans(t *testing.T) {
 	}
 }
 
+// TestAwaitedContent: a span that waits for its text is exported once it has ended
+// and the text is there, whichever comes first, as it was at its end.
+func TestAwaitedContent(t *testing.T) {
+	const text = "a late answer"
+	for _, c := range []struct {
+		name string
+		// before and after are the texts that come before the end of the span and
+		// behind it, nil for none.
+		before, after *emit.Content
+		exported      bool
+		want          string
+	}{
+		{"a text behind the end", nil, &emit.Content{InputMessages: []byte(`[{"content":"` + text + `"}]`)}, true, text},
+		{"a text before the end", &emit.Content{InputMessages: []byte(`[{"content":"` + text + `"}]`)}, nil, true, text},
+		{"no text behind the end", nil, &emit.Content{}, true, ""},
+		{"no text before the end", &emit.Content{}, nil, true, ""},
+		{"nobody has said yet", nil, nil, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tr, mem := newMemTracer(t, Options{})
+			_, up := attempt(t, tr)
+			up.Await()
+			if c.before != nil {
+				up.SetContent(*c.before)
+			}
+			up.SetAttr(catalog.AttrAICandidate, slog.StringValue("backup"))
+			up.End(http.StatusBadGateway, "", "reset")
+			ended := time.Now()
+			if got := flushed(t.Context(), t, tr, mem); (len(got) > 0) != (c.before != nil) {
+				t.Errorf("%d spans are exported before the text comes", len(got))
+			}
+			for !time.Now().After(ended) {
+				// The text comes later than the end, by the clock of the span.
+				runtime.Gosched()
+			}
+			if c.after != nil {
+				up.SetContent(*c.after)
+			}
+			spans := flushed(t.Context(), t, tr, mem)
+			if (len(spans) == 1) != c.exported || len(spans) > 1 {
+				t.Fatalf("%d spans are exported", len(spans))
+			}
+			if !c.exported {
+				return
+			}
+			s := spans[0]
+			if s.EndTime.After(ended) || s.EndTime.Before(s.StartTime) {
+				t.Errorf("the span runs from %s to %s, and ended before %s", s.StartTime, s.EndTime, ended)
+			}
+			got := attrs(s)
+			if got[catalog.AttrAICandidate].AsString() != "backup" || got["error.type"].AsString() != "reset" || s.Status.Code != codes.Error {
+				t.Errorf("the span has the attributes %v and the status %v", s.Attributes, s.Status)
+			}
+			if v, ok := got[catalog.AttrGenAIInputMessages]; ok != (c.want != "") || !strings.Contains(v.String(), c.want) {
+				t.Errorf("the span has the text %s, want %q", v.String(), c.want)
+			}
+		})
+	}
+}
+
 // TestContentIsReleased: whatever becomes of a span, the memory of its text is
 // given back, and once.
 func TestContentIsReleased(t *testing.T) {
@@ -239,6 +302,35 @@ func TestContentIsReleased(t *testing.T) {
 			up.End(0, "", "")
 			stop(tr)
 			return 2
+		}},
+		{"awaited and set after the end", func(t *testing.T, n *atomic.Int64) int64 {
+			tr := newTracerOf(t, Options{}, discardExporter{})
+			_, up := attempt(t, tr)
+			up.Await()
+			up.End(0, "", "")
+			up.SetContent(textOf(n, "a"))
+			stop(tr)
+			// Nothing waits for another one.
+			up.SetContent(textOf(n, "b"))
+			return 2
+		}},
+		{"awaited and set once the Node has stopped", func(t *testing.T, n *atomic.Int64) int64 {
+			tr := newTracerOf(t, Options{}, discardExporter{})
+			_, up := attempt(t, tr)
+			up.Await()
+			up.End(0, "", "")
+			stop(tr)
+			up.SetContent(textOf(n, "a"))
+			return 1
+		}},
+		{"awaited and empty", func(t *testing.T, n *atomic.Int64) int64 {
+			tr := newTracerOf(t, Options{}, discardExporter{})
+			_, up := attempt(t, tr)
+			up.Await()
+			up.SetContent(emit.Content{Release: func() { n.Add(1) }})
+			up.End(0, "", "")
+			stop(tr)
+			return 1
 		}},
 		{"set after the end", func(t *testing.T, n *atomic.Int64) int64 {
 			tr := newTracerOf(t, Options{}, discardExporter{})

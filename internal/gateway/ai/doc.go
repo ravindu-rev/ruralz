@@ -52,6 +52,17 @@
 // and for the answers that come as one document where the client has asked for a
 // stream.
 //
+// # Telemetry
+//
+// A run tells what becomes of its call (watch). The span of an attempt gets its
+// attributes as the attempt begins and as it ends. The metrics count an attempt from its
+// usage record, once, when nothing changes that any more: as the next one begins, and
+// the last one before the first onLog Policy. Where the AIModel has captureContent, a
+// genai.Recorder follows the call from attempt to attempt and hears what the client
+// gets, so the text is on the span of the attempt that has answered, or of the last one
+// where none has. Its exporter waits for that until the run is done
+// (docs/architecture/10-observability.md "AI observability").
+//
 // # Memory
 //
 // Whatever a call takes is reserved before, in the account of the run or, once the

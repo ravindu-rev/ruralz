@@ -51,9 +51,9 @@
 //
 // A replay starts a new, unsampled root trace, whatever traceparent the
 // saved request carries, and writes no access record and no Route request
-// metrics: only the Upstream metrics count it. A response the Node
-// generates instead of an Upstream, such as a leg Filter's 401 or a closed
-// failure's 502, returns as an error (ErrGenerated, with the response's
-// code), as a replay without a response does, so the caller keeps its
-// entry.
+// metrics: only the Upstream metrics count it, and the metrics of the AI
+// gateway its model calls. A response the Node generates instead of an
+// Upstream, such as a leg Filter's 401 or a closed failure's 502, returns as
+// an error (ErrGenerated, with the response's code), as a replay without a
+// response does, so the caller keeps its entry.
 package replay

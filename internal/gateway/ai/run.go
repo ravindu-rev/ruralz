@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/genai"
 )
 
 // message is a request as the client and the Policies of the Route have made it,
@@ -117,9 +118,7 @@ type run struct {
 	held bool
 	// cut says that the Node, and not its provider, has ended the last attempt.
 	cut bool
-	// more says that another attempt follows the last one, and next is its candidate
-	// where that is another one.
-	more bool
+	// next is the candidate that is asked next.
 	next *modelcall.Candidate
 
 	// buffer is an answer that the Node has read whole, as long as it has no owner.
@@ -136,6 +135,8 @@ type run struct {
 	fatal *filter.Response
 	// endpoint is the last Endpoint that an attempt went to.
 	endpoint string
+
+	watch
 }
 
 // refused is an attempt that the content policy of its provider has ended.
@@ -146,6 +147,8 @@ type refused struct {
 	asked    *http.Request
 	span     emit.Span
 	endpoint string
+	// text records for the span, whose attempt may be the one that answers.
+	text *genai.Recorder
 	// held is the response with a stream that said so behind its first event, when the
 	// Node had it whole: its Phases are over.
 	held *snapshot.UpstreamResponse
@@ -173,6 +176,7 @@ func (r *run) begin(ctx context.Context, o *snapshot.Outbound) {
 		r.out.Deadline = resilience.Earliest(o.Deadline, r.env.Clock.Now().Add(t))
 	}
 	r.memory.Bind(r.env.Budget, body.Gate, o.Stripe)
+	r.tier = tierOf(o.X)
 }
 
 // forward asks one candidate after the other.
@@ -372,6 +376,9 @@ func (r *run) give(ctx context.Context, u *snapshot.UpstreamResponse) *snapshot.
 		// The provider is done, however long the client takes to read this.
 		d.past(u.Body)
 	}
+	if r.step != "" && u.Sent != nil {
+		u.Body, u.Sent = &overheard{ReadCloser: u.Body, sent: u.Sent}, nil
+	}
 	return u
 }
 
@@ -389,7 +396,11 @@ func (r *run) hand(ctx context.Context, u *snapshot.UpstreamResponse) {
 		u.Leg = snapshot.NewLegStream(r.hooks, nil)
 	}
 	leg := u.Leg
-	leg.Before(r.settle)
+	leg.Before(func() {
+		r.settle()
+		r.count()
+	})
+	r.overhear(u)
 	r.hooks = nil
 	r.answer.commit(func(error) { r.settle() }, func() {
 		// The end of the body is that of a leg that nobody has ended, as behind a fault
@@ -451,7 +462,7 @@ func (r *run) hold(ctx context.Context, u *snapshot.UpstreamResponse, s *events,
 	}
 	if !read {
 		said, _ := s.result()
-		d := &document{r: bytes.NewReader(r.buffer.Bytes()), first: s.f.first, out: said}
+		d := &document{r: bytes.NewReader(r.buffer.Bytes()), form: s.form, first: s.f.first, out: said}
 		if d.buffer, r.buffer = r.buffer, nil; u.Leg != nil {
 			d.under = u.Body
 		} else {
@@ -471,7 +482,7 @@ func (r *run) hold(ctx context.Context, u *snapshot.UpstreamResponse, s *events,
 	}
 	if r.declined() {
 		r.forget()
-		r.refused, r.open = &refused{attempt: r.attempt, answer: r.answer, endpoint: u.Endpoint, held: u}, nil
+		r.refused, r.text, r.open = &refused{attempt: r.attempt, answer: r.answer, endpoint: u.Endpoint, text: r.text, held: u}, nil, nil
 		return nil
 	}
 	return u
@@ -503,7 +514,6 @@ func (r *run) spoil(ctx context.Context) {
 		return
 	}
 	r.reroute()
-	r.more = r.others()
 }
 
 // reread returns the Source of a stream in the framing form that a Policy of the
@@ -522,6 +532,8 @@ func (r *run) reread(form dialect.Framing, stream io.Reader) *events {
 // the leg that an answer goes through.
 func (r *run) take(ctx context.Context, p *refused) (*snapshot.UpstreamResponse, error) {
 	r.refused, r.taken, r.attempt, r.response, r.answer, r.failure = nil, true, p.attempt, p.response, p.answer, nil
+	r.text.Drop()
+	r.text = p.text
 	if u := p.held; u != nil {
 		if r.open = u; u.Leg != nil {
 			// The leg of the candidates that were asked meanwhile.
@@ -615,6 +627,7 @@ func (r *run) lost() usage.Settlement {
 // leave ends the call where the client gets no answer of a provider.
 func (r *run) leave(ctx context.Context) {
 	r.settle()
+	r.count()
 	r.forget()
 	r.unhook(ctx)
 	r.done()
@@ -631,14 +644,25 @@ func (r *run) unhook(ctx context.Context) {
 // forget lets go of a refusal that the client does not get, and of the leg that a
 // Policy waits in for its events.
 func (r *run) forget() {
-	if p := r.refused; p != nil {
-		p.close()
+	p := r.refused
+	if p == nil {
+		return
 	}
+	p.close()
 	r.refused = nil
+	if attempts := r.call.Attempts(); attempts[len(attempts)-1] != p.attempt {
+		p.text.Drop()
+		return
+	}
+	// The call may still end without an answer, and with this attempt as its last.
+	r.text = p.text
 }
 
 // done gives back all that the call holds, once its answer is over.
 func (r *run) done() {
+	r.count()
+	r.text.Attach()
+	r.text = nil
 	r.drop()
 	r.release()
 	if d := r.draft; d != nil {
@@ -652,11 +676,20 @@ func (r *run) done() {
 }
 
 // fault gives back what the call holds where the Node itself has failed at it. The
-// request handler answers for that, and knows of no response that it could close.
+// request handler answers for that, and knows of no response that it could close, while
+// a composition may go on without the step, whose usage its onLog Policies and the
+// access log read. The span of the attempt may never end, so it gets no text.
 func (r *run) fault(ctx context.Context) {
 	defer r.done()
 	defer r.unhook(ctx)
-	defer r.forget()
+	defer func() {
+		r.forget()
+		r.text.Drop()
+	}()
+	defer func() {
+		r.settle()
+		r.count()
+	}()
 	if u := r.open; u != nil {
 		defer u.Leg.End(ctx)
 		_ = u.Body.Close()

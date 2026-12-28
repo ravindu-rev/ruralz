@@ -276,9 +276,9 @@ func TestModelSteps(t *testing.T) {
 }
 
 // TestModelEnv covers what the calls of an AI Route know of their Node and their Gateway:
-// each field comes from the Deps or from spec.limits, and none is left out but the
-// reports, without which a Node reports nothing. Without its Region a Node would refuse
-// every AIModel that has allowedRegions.
+// each field comes from the Deps or from spec.limits, and none is left out but what is
+// told of the calls, which each Route has for itself (TestModelTelemetry). Without its
+// Region a Node would refuse every AIModel that has allowedRegions.
 func TestModelEnv(t *testing.T) {
 	keeper, err := isolation.NewKeeper([]byte(strings.Repeat("k", 32)))
 	if err != nil {
@@ -306,7 +306,7 @@ func TestModelEnv(t *testing.T) {
 	if want := t0.Add(time.Hour); !env.Created.Equal(want) {
 		t.Errorf("the models are there since %v, want the time of the compile, %v", env.Created, want)
 	}
-	without := []string{"Started", "Ended", "Report"}
+	without := []string{"Telemetry", "Report"}
 	for _, v := range []reflect.Value{reflect.ValueOf(env), reflect.ValueOf(env.Limits)} {
 		for f, value := range v.Fields() {
 			if value.IsZero() != slices.Contains(without, f.Name) {

@@ -924,6 +924,13 @@ type UpstreamResponse struct {
 	// finds its messages again (Replayer): the onChunk Policies of the client
 	// chain then see them behind onResponse, as it left them.
 	Held bool
+	// Sent takes what the client has got of the response, as the Filters have left
+	// it: piece by piece as it was written, whole messages of a stream that a Source
+	// reads, and last once the client has all of it, which may come without a byte.
+	// b is valid during the call alone. A response that a Filter or the Response
+	// Cache puts in the place of this one goes by without it, as does one whose
+	// client gets no body. nil is for nobody who asks.
+	Sent func(b []byte, last bool)
 	// Leg is the leg the response came from while a Policy of it still waits
 	// for the messages of Body, or something else for the end of the response
 	// (LegStream.Before); nil when the leg ended.

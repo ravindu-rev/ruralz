@@ -27,14 +27,26 @@ var update = flag.Bool("update", false, "rewrite the golden files under testdata
 type contentSpan struct {
 	fakeSpan
 	content emit.Content
-	sets    int
+	// waits says that the span waits for its text, sets is how often it got one,
+	// and empties how often it was told that there is none.
+	waits         bool
+	sets, empties int
 }
 
 // newContentSpan returns the span of a sampled request on a Node that exports
 // spans.
 func newContentSpan() *contentSpan { return &contentSpan{fakeSpan: *newSpan()} }
 
-func (s *contentSpan) SetContent(c emit.Content) { s.content, s.sets = c, s.sets+1 }
+func (s *contentSpan) Await() { s.waits = true }
+
+func (s *contentSpan) SetContent(c emit.Content) {
+	s.content, s.waits = c, false
+	if c.Empty() {
+		s.empties++
+	} else {
+		s.sets++
+	}
+}
 
 // budget is a Budget that counts what is reserved.
 type budget struct {
@@ -265,16 +277,22 @@ func record(tb testing.TB, r *dialect.Request, f dialect.Framing, answer ...[]by
 		tb.Fatal("nothing is recorded")
 	}
 	body := bytes.Clone(r.Body)
-	for _, piece := range answer {
+	for i, piece := range answer {
 		// The bytes of a chunk are gone once the client has it.
 		sent := bytes.Clone(piece)
-		rec.Sent(f, sent)
+		rec.Sent(f, sent, i == len(answer)-1)
 		clear(sent)
 	}
 	clear(r.Body)
-	rec.Attach(s)
+	if !s.waits {
+		tb.Error("the span does not wait for its text")
+	}
+	rec.Attach()
 	copy(r.Body, body)
 	checkContent(tb, s.content)
+	if s.waits || s.sets+s.empties != 1 {
+		tb.Errorf("the span got %d texts and %d empty ones", s.sets, s.empties)
+	}
 	if s.sets == 0 {
 		return emit.Content{}
 	}

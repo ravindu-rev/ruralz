@@ -152,7 +152,9 @@ func TestMemoryOfAWaitingStream(t *testing.T) {
 				send = all[slices.IndexFunc(all, func(o operation) bool { return o.dialect == tc.dialect })].q
 				send.body = strings.Replace(send.body, `"max_tokens":50`, `"max_tokens":1000000`, 1)
 			}
-			q.models = []*modelcall.Model{g.model("chat", limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(1 << 20))}), "acme")}
+			spec := limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(1 << 20))})
+			spec.CaptureContent = ptr(false)
+			q.models = []*modelcall.Model{g.model("chat", spec, "acme")}
 			r := g.route(q)
 			if tc.policy {
 				send.chunk = policy(t, func(text *modelcall.Text) {
@@ -253,7 +255,9 @@ func TestMemoryOfAWholeAnswer(t *testing.T) {
 			g.env.Limits.Chunk = 1 << 20
 			g.provider("acme", tc.dialect)
 			g.enqueue("acme", mockai.Answer{Text: []string{strings.Repeat("a", size)}})
-			q := setup{options: tc.options, models: []*modelcall.Model{g.model("chat", limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(1 << 20))}), "acme")}}
+			spec := limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(1 << 20))})
+			spec.CaptureContent = ptr(false)
+			q := setup{options: tc.options, models: []*modelcall.Model{g.model("chat", spec, "acme")}}
 			if tc.native {
 				q.native = tc.dialect
 			}
@@ -281,7 +285,7 @@ func TestMemoryOfAPassingAnswer(t *testing.T) {
 	for _, isolated := range []bool{false, true} {
 		g := newRig(t)
 		g.provider("acme", v1alpha1.AIDialectOpenAI)
-		r := g.route(setup{native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: isolated}, models: []*modelcall.Model{g.model("chat", v1alpha1.AIModelSpec{}, "acme")}})
+		r := g.route(setup{native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: isolated}, models: []*modelcall.Model{g.model("chat", v1alpha1.AIModelSpec{CaptureContent: ptr(false)}, "acme")}})
 		most := int64(0)
 		tap(r, func() { most = max(most, g.budget.Used()) })
 		var took []int64
@@ -314,7 +318,9 @@ func TestMemoryOfARequest(t *testing.T) {
 	gate := mockai.NewGate()
 	t.Cleanup(gate.Open)
 	g.enqueue("acme", mockai.Answer{Text: []string{"one ", "two "}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}})
-	r := g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
+	spec := capped()
+	spec.CaptureContent = ptr(false)
+	r := g.route(setup{models: []*modelcall.Model{g.model("chat", spec, "acme")}})
 	before, waiting := int64(0), int64(-1)
 	var s *session
 	tap(r, func() {

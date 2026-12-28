@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -37,6 +36,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/routing"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
@@ -110,62 +110,20 @@ func secretOf(name string) *v1alpha1.SecretValue {
 	return &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: v1alpha1.SecretProviderEnv, Name: name}}
 }
 
-// span is an emit.Span that counts its ends.
-type span struct {
-	of    *spans
-	attrs emit.UpstreamAttrs
-	ended int
-	err   string
-}
-
-// SetAttr implements emit.Span.
-func (*span) SetAttr(string, slog.Value) {}
-
-// Event implements emit.Span.
-func (*span) Event(string, string) {}
-
-// SpanID implements emit.Span.
-func (*span) SpanID() [8]byte { return [8]byte{1} }
-
-// End implements emit.Span.
-func (s *span) End(_ int, _, errType string) {
-	s.of.mu.Lock()
-	defer s.of.mu.Unlock()
-	s.ended++
-	s.err = errType
-}
-
-// spans is the emit.Tracer of these tests.
-type spans struct {
-	emit.Tracer
-	mu  sync.Mutex
-	all []*span
-}
-
-// StartUpstream implements emit.Tracer.
-func (t *spans) StartUpstream(ctx context.Context, _ string, a emit.UpstreamAttrs) (context.Context, emit.Span) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	s := &span{of: t, attrs: a}
-	t.all = append(t.all, s)
-	return ctx, s
-}
-
-// ContextWithSpan implements emit.Tracer.
-func (*spans) ContextWithSpan(ctx context.Context, _ emit.Span) context.Context { return ctx }
+// spans is the emit.Tracer of these tests, whose spans fail loudly when they end twice.
+type spans struct{ handlertest.Tracer }
 
 // Inject implements emit.Tracer.
 func (*spans) Inject(_ context.Context, _ *emit.Decision, h http.Header) {
 	h["Traceparent"] = []string{"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}
 }
 
-// open returns the attempts whose span has not ended, or has more than once.
+// open returns the attempts whose span has not ended, or still waits for its text.
 func (t *spans) open() (out []int) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for _, s := range t.all {
-		if s.ended != 1 {
-			out = append(out, s.attrs.Attempt)
+	for _, s := range t.Spans("") {
+		ended, _, _ := s.Done()
+		if _, _, _, awaits := s.Texts(); !ended || awaits {
+			out = append(out, s.Upstream.Attempt)
 		}
 	}
 	return out
@@ -189,11 +147,18 @@ type rig struct {
 	prefix    string
 	providers map[string]*modelcall.Provider
 	mocks     map[string]*mockai.Server
+
+	// metrics are what the Node counts of each model, and calls the model calls that it
+	// has made.
+	metrics map[*modelcall.Model]*handlertest.AIModelHandles
+	calls   []*modelcall.Calls
+	// textless says that the budget of the Node has no room for the text of a call.
+	textless bool
 }
 
 // newRig returns a rig whose Gateway sets limits of 1 MiB for bodies and 64 KiB for
 // chunks, and which checks in the end that nothing is left over: no reserved byte,
-// no open span.
+// no open span, and no attempt that the metrics have not counted once.
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	// Certificates are read against the real clock, and the fake one starts
@@ -216,7 +181,7 @@ func newRig(t *testing.T) *rig {
 			secret.RefOf(secretOf("CA").SecretRef):  secret.NewValue(ca.CertPEM),
 			secret.RefOf(secretOf("KEY").SecretRef): secret.NewValue([]byte(providerKey)),
 		},
-		providers: map[string]*modelcall.Provider{}, mocks: map[string]*mockai.Server{},
+		providers: map[string]*modelcall.Provider{}, mocks: map[string]*mockai.Server{}, metrics: map[*modelcall.Model]*handlertest.AIModelHandles{},
 	}
 	var d net.Dialer
 	g.manager = upstream.NewManager(upstream.Options{Clock: g.clk, Rand: lowSource{}, Dial: d.DialContext, Tracer: g.spans})
@@ -225,9 +190,10 @@ func newRig(t *testing.T) *rig {
 	g.env = Env{
 		Clock: g.clk, Region: "eu-west-1", Estimator: estimator, Keeper: keeper, Budget: g.budget, Random: &counting{},
 		Limits:  modelcall.Limits{RequestBody: 1 << 20, ResponseBody: 1 << 20, Chunk: 64 << 10},
-		Created: epoch(),
+		Created: epoch(), Telemetry: map[*modelcall.Model]*Telemetry{},
 	}
 	t.Cleanup(func() {
+		g.counted()
 		if n := g.budget.Used(); n != 0 {
 			t.Errorf("%d bytes stay reserved", n)
 		}
@@ -268,9 +234,13 @@ func (g *rig) provider(name string, d v1alpha1.AIDialect, change ...func(*v1alph
 }
 
 // model returns the AIModel name, whose candidates are called like the providers
-// that they are at, each with a model of its own there.
+// that they are at, each with a model of its own there. The spans take the text of its
+// calls unless spec says something else.
 func (g *rig) model(name string, spec v1alpha1.AIModelSpec, providers ...string) *modelcall.Model {
 	g.t.Helper()
+	if spec.CaptureContent == nil {
+		spec.CaptureContent = ptr(true)
+	}
 	for _, p := range providers {
 		spec.Candidates = append(spec.Candidates, v1alpha1.AIModelCandidate{Name: p, Provider: p, Model: p + "-model"})
 	}
@@ -319,6 +289,7 @@ func (g *rig) route(s setup) *Route {
 	}
 	var configs []upstream.Config
 	for _, m := range s.models {
+		g.measure(m)
 		up.Routers[m] = g.routing.Router(m, openDuration)
 		for _, c := range m.Candidates {
 			t := &Target{}
@@ -375,6 +346,8 @@ type hooks struct {
 	// Phase saw.
 	begun, ended int
 	legs         []filter.Leg
+	// log is what an onLog Policy does.
+	log func()
 }
 
 // BeginLeg implements snapshot.LegHooks.
@@ -424,7 +397,12 @@ func (h *hooks) Keep(*filter.Leg, emit.Span) bool { return h.chunk != nil }
 func (*hooks) Join(*filter.Leg, emit.Span) {}
 
 // End implements snapshot.LegRun.
-func (h *hooks) End(context.Context) { h.ended++ }
+func (h *hooks) End(context.Context) {
+	h.ended++
+	if h.log != nil {
+		h.log()
+	}
+}
 
 // request is what a client sends.
 type request struct {
@@ -445,13 +423,20 @@ type request struct {
 	forward func(*filtertest.Exchange)
 	// started takes the session as the Forwarder begins.
 	started func(*session)
+	// trace is the sampling decision for the request, nil for none.
+	trace *emit.Decision
+	// read is how a composition reads the answer of its step before it closes that, whole
+	// by default.
+	read func(io.Reader) ([]byte, error)
 }
 
 // session is a request on its way through a Route, as the request handler takes it
 // there.
 type session struct {
-	g    *rig
-	x    *filtertest.Exchange
+	g *rig
+	x *filtertest.Exchange
+	// span is the server span, which those of the attempts begin in.
+	span emit.Span
 	ctx  context.Context
 	end  context.CancelCauseFunc
 	gone atomic.Bool
@@ -520,6 +505,7 @@ func (g *rig) open(r *Route, q request) *session {
 	}
 	s := &session{g: g, x: x}
 	s.ctx, s.end = context.WithCancelCause(context.WithoutCancel(g.t.Context()))
+	s.ctx, s.span = g.spans.StartServer(s.ctx, &emit.Decision{}, q.method, emit.ServerAttrs{})
 	deadline := g.clk.Now().Add(q.timeout)
 	timer := g.clk.AfterFuncAt(deadline, func() { s.end(context.DeadlineExceeded) })
 	g.t.Cleanup(func() {
@@ -532,7 +518,9 @@ func (g *rig) open(r *Route, q request) *session {
 	})
 
 	v, refused := r.Decode(s.ctx, x)
-	s.calls, _ = v.(*modelcall.Calls)
+	if s.calls, _ = v.(*modelcall.Calls); s.calls != nil {
+		g.calls = append(g.calls, s.calls)
+	}
 	x.ProtocolV = v
 	if refused != nil {
 		s.refuse(r, refused)
@@ -544,7 +532,7 @@ func (g *rig) open(r *Route, q request) *session {
 	if q.started != nil {
 		q.started(s)
 	}
-	o := &snapshot.Outbound{X: x, Deadline: deadline, Gone: s.gone.Load}
+	o := &snapshot.Outbound{X: x, Deadline: deadline, Gone: s.gone.Load, Trace: q.trace}
 	if q.hooks != nil {
 		o.Hooks = q.hooks
 	}
@@ -599,6 +587,9 @@ func (s *session) next() (string, bool) {
 	}
 	p, err := s.u.Source.Next(s.ctx, s.half)
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			s.sent(nil, true)
+		}
 		s.over = err
 		s.goodbye(err)
 		return "", false
@@ -609,6 +600,7 @@ func (s *session) next() (string, bool) {
 	out, err := s.half.Run(s.ctx, p)
 	sent := string(out)
 	s.got.WriteString(sent)
+	s.sent(out, false)
 	s.u.Source.Sent(out)
 	s.half.Done()
 	if err != nil {
@@ -616,6 +608,20 @@ func (s *session) next() (string, bool) {
 		s.goodbye(err)
 	}
 	return sent, true
+}
+
+// sent says what the client has got, as the request handler does.
+func (s *session) sent(b []byte, last bool) {
+	if s.u.Sent != nil {
+		s.u.Sent(b, last)
+	}
+}
+
+// Write implements io.Writer: the client gets b of an answer that is no stream.
+func (s *session) Write(b []byte) (int, error) {
+	n, err := s.got.Write(b)
+	s.sent(b, false)
+	return n, err
 }
 
 // goodbye tells the client why the stream ends with err, as the request handler
@@ -660,6 +666,14 @@ func (s *session) close() {
 	if s.u != nil && s.u.Body != nil {
 		_ = s.u.Body.Close()
 	}
+	s.span.End(s.status(), s.code(), "")
+	if s.calls != nil {
+		left := told{calls: s.calls, path: s.x.PathV, got: s.got.String(), generated: s.refused != nil}
+		if s.u != nil {
+			left.endpoint = s.u.Endpoint
+		}
+		s.g.told(s.span, left)
+	}
 }
 
 // beside runs f, which plays the world of a request, beside the test, and returns a
@@ -694,8 +708,10 @@ func (s *session) rest() {
 			_, ok = s.next()
 		}
 	default:
-		if _, err := io.Copy(&s.got, s.u.Body); err != nil {
+		if _, err := io.Copy(s, s.u.Body); err != nil {
 			s.over = err
+		} else {
+			s.sent(nil, true)
 		}
 	}
 	s.close()

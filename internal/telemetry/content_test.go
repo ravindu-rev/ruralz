@@ -95,13 +95,14 @@ func chatCall(t *testing.T, r *Runtime, b genai.Budget, ratio float64) [8]byte {
 	handles.Fallback(0, 0, 1, emit.AIErrorCredential)
 
 	_, answers := tr.StartUpstream(ctx, catalog.UpstreamSpanName("support-chat"), emit.UpstreamAttrs{Attempt: 2})
+	rec.Follow(answers)
 	model.Candidate(1).Start(answers, req.Format())
 	for _, word := range []string{answerWord, " is", " it"} {
-		rec.Sent(dialect.FramingSSE, []byte(`data: {"choices":[{"index":0,"delta":{"content":"`+word+`"}}]}`+"\n\n"))
+		rec.Sent(dialect.FramingSSE, []byte(`data: {"choices":[{"index":0,"delta":{"content":"`+word+`"}}]}`+"\n\n"), false)
 	}
-	rec.Attach(answers)
 	model.Candidate(1).End(answers, req.Format(), &calls[0].Attempts[1], &dialect.Outcome{})
 	answers.End(http.StatusOK, "", "")
+	rec.Attach()
 
 	genai.Request(server, calls)
 	server.End(http.StatusOK, "", "")

@@ -196,6 +196,7 @@ func (r *run) stream(resp *http.Response, framing dialect.Framing) {
 		read = newNative(r.made.Format, framing, r.options(most))
 	}
 	f := r.flow(resp.Body, framing, read)
+	f.pace = r.pace()
 	// Without content the stream is held as long as that is not too much. One that the
 	// Node holds anyway goes on to its end.
 	limit := int64(maxHeld)

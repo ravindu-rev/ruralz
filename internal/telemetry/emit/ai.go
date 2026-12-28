@@ -23,11 +23,11 @@ import (
 //   - Plan.Policy(policy).AI is what a Token Budget and a guardrail record,
 //     with the IDs of the provider calls that the Policy makes.
 //
-// During a request, an attempt records its duration once it ended, and for a
-// streamed answer the time to its first content event and between the content
-// events (AIModelCallMetrics); a Provider Fallback is counted as it happens
-// (AIModelMetrics.Fallback). In onLog, Settle takes the usage.Attempt that
-// the access log gets, once per attempt, and Estimated the input tokens that
+// During a request, a streamed answer records the time to its first content
+// event and between the content events (AIModelCallMetrics), and a Provider
+// Fallback is counted as it happens (AIModelMetrics.Fallback). Once nothing
+// changes an attempt any more, it records its duration, Settle takes the
+// usage.Attempt that the access log gets, and Estimated the input tokens that
 // the Node estimated for it.
 
 // Token types, in catalog.AITokenTypes() order: input, cache_read,
@@ -145,15 +145,15 @@ type AIModelCallMetrics struct {
 	// AICallMetrics.Settle.
 	Unpriced Counter
 	// Duration records ruralz_ai_request_duration_seconds: one attempt, from
-	// its start until its answer was received whole or it ended otherwise,
-	// which is how long its span lasts.
+	// sending its request until its answer was received whole or it ended
+	// otherwise.
 	Duration Histogram
-	// FirstToken records ruralz_ai_time_to_first_token_seconds: from the
-	// start of the attempt to the first content event of a streamed answer.
+	// FirstToken records ruralz_ai_time_to_first_token_seconds: from sending
+	// the request to the first content event of a streamed answer.
 	FirstToken Histogram
 	// PerOutputChunk records ruralz_ai_time_per_output_chunk_seconds: once
-	// for each content event of a streamed answer after the first, the time
-	// since the one before it.
+	// for each event with content that the provider sends after the first, the
+	// time since the one before it.
 	PerOutputChunk Histogram
 	// MarkersDropped counts ruralz_ai_cache_markers_dropped_total: the
 	// Prompt Cache markers that a translation left out.
@@ -174,8 +174,8 @@ type AICallMetrics struct {
 
 // Settle counts what the attempt a used, what that cost and how it ended
 // (docs/architecture/06-ai-llm-gateway.md "Settlement"). It is called once
-// per attempt, in onLog, with the attempt as the usage record holds it. tier
-// is expr.Consumer.TierIndex, or 0 for a request without a Consumer.
+// per attempt, with the attempt as the usage record holds it. tier is
+// expr.Consumer.TierIndex, or 0 for a request without a Consumer.
 func (m *AICallMetrics) Settle(s Stripe, tier int, a *usage.Attempt) {
 	u := &a.Usage
 	for typ, n := range [NumAITokenTypes]int64{

@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -420,27 +421,38 @@ func parseTraceparent(v string) (tid [16]byte, sampled, ok bool) {
 
 // StartServer implements emit.Tracer.
 func (t *Tracer) StartServer(ctx context.Context, d *emit.Decision, method string, a emit.ServerAttrs) (context.Context, emit.Span) {
-	return ctx, t.add(&Span{Kind: "server", Name: method, Server: a, Sampled: d.Sampled, ID: d.ServerSpanID, Parent: d.ParentSpanID})
+	return t.start(ctx, &Span{Kind: "server", Name: method, Server: a, Sampled: d.Sampled, ID: d.ServerSpanID, Parent: d.ParentSpanID})
 }
 
 // StartRouteMatch implements emit.Tracer.
 func (t *Tracer) StartRouteMatch(ctx context.Context) (context.Context, emit.Span) {
-	return ctx, t.add(&Span{Kind: "match", Name: catalog.SpanRouteMatch})
+	return t.start(ctx, &Span{Kind: "match", Name: catalog.SpanRouteMatch})
 }
 
 // StartFilter implements emit.Tracer.
 func (t *Tracer) StartFilter(ctx context.Context, name string, _ emit.FilterAttrs) (context.Context, emit.Span) {
-	return ctx, t.add(&Span{Kind: "filter", Name: name})
+	return t.start(ctx, &Span{Kind: "filter", Name: name})
 }
 
 // StartUpstream implements emit.Tracer.
-func (t *Tracer) StartUpstream(ctx context.Context, name string, _ emit.UpstreamAttrs) (context.Context, emit.Span) {
-	return ctx, t.add(&Span{Kind: "upstream", Name: name})
+func (t *Tracer) StartUpstream(ctx context.Context, name string, a emit.UpstreamAttrs) (context.Context, emit.Span) {
+	return t.start(ctx, &Span{Kind: "upstream", Name: name, Upstream: a})
 }
 
-// ContextWithSpan implements emit.Tracer: spans record no parent, so ctx
-// is returned.
-func (*Tracer) ContextWithSpan(ctx context.Context, _ emit.Span) context.Context { return ctx }
+// spanKey is the context key of the span that the next one begins in.
+type spanKey struct{}
+
+// start records s, which begins in the span of ctx.
+func (t *Tracer) start(ctx context.Context, s *Span) (context.Context, emit.Span) {
+	s.Under, _ = ctx.Value(spanKey{}).(*Span)
+	t.add(s)
+	return context.WithValue(ctx, spanKey{}, s), s
+}
+
+// ContextWithSpan implements emit.Tracer.
+func (*Tracer) ContextWithSpan(ctx context.Context, s emit.Span) context.Context {
+	return context.WithValue(ctx, spanKey{}, s)
+}
 
 // Inject implements emit.Tracer: it writes the decision's traceparent.
 func (*Tracer) Inject(_ context.Context, d *emit.Decision, h http.Header) {
@@ -451,12 +463,11 @@ func (*Tracer) Inject(_ context.Context, d *emit.Decision, h http.Header) {
 	h["Traceparent"] = []string{"00-" + hex.EncodeToString(d.TraceID[:]) + "-" + hex.EncodeToString(d.ServerSpanID[:]) + "-" + flags}
 }
 
-func (t *Tracer) add(s *Span) *Span {
+func (t *Tracer) add(s *Span) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s.Attrs = map[string]string{}
 	t.spans = append(t.spans, s)
-	return s
 }
 
 // Spans returns the spans started so far, of kind when it is not empty.
@@ -483,23 +494,92 @@ func (t *Tracer) Forget() {
 type Span struct {
 	Kind, Name string
 	Server     emit.ServerAttrs
+	Upstream   emit.UpstreamAttrs
 	Sampled    bool
 	// ID and Parent are the span IDs of a server span's decision.
 	ID, Parent [8]byte
+	// Under is the span that this one began in, and nil for a server span.
+	Under *Span
 
 	mu     sync.Mutex
 	Attrs  map[string]string
 	Events []string
 	Status int
 	Code   string
-	Ended  bool
+	// Error is the error.type with which it ended.
+	Error string
+	Ended bool
+	// System, Input and Output are its text, as far as it has one, whose memory it
+	// has given back.
+	System, Input, Output string
+	// content is the text that it has while it is open, or waits.
+	content emit.Content
+	awaits  bool
 }
 
-// SetAttr implements emit.Span.
+var _ emit.ContentSpan = (*Span)(nil)
+
+// SetAttr implements emit.Span. An attribute that comes behind the end fails loudly,
+// for it is lost.
 func (s *Span) SetAttr(key string, v slog.Value) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.Ended {
+		panic("handlertest: " + key + " of a span that has ended")
+	}
 	s.Attrs[key] = v.String()
+}
+
+// Await implements emit.ContentSpan.
+func (s *Span) Await() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.awaits = !s.Ended
+}
+
+// SetContent implements emit.ContentSpan. A text for a span that has ended and waits
+// for none fails loudly, for it is lost.
+func (s *Span) SetContent(c emit.Content) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Ended && !s.awaits {
+		panic("handlertest: a text for a span that has ended")
+	}
+	s.drop()
+	s.content, s.awaits = c, false
+	s.finish()
+}
+
+// finish exports the span once it has ended and waits for nothing.
+func (s *Span) finish() {
+	if !s.Ended || s.awaits {
+		return
+	}
+	s.System, s.Input, s.Output = string(s.content.SystemInstructions), string(s.content.InputMessages), string(s.content.OutputMessages)
+	s.drop()
+}
+
+// drop gives back the memory of the text.
+func (s *Span) drop() {
+	if s.content.Release != nil {
+		s.content.Release()
+	}
+	s.content = emit.Content{}
+}
+
+// Texts returns the text of the span, which is there once it is exported, and whether
+// that still waits for it.
+func (s *Span) Texts() (system, input, output string, awaits bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.System, s.Input, s.Output, s.awaits
+}
+
+// Attributes returns a copy of the attributes.
+func (s *Span) Attributes() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.Attrs)
 }
 
 // Event implements emit.Span: Events gets "<name> <code>".
@@ -513,13 +593,14 @@ func (s *Span) Event(name, code string) {
 func (*Span) SpanID() [8]byte { return [8]byte{1} }
 
 // End implements emit.Span; a second End fails loudly.
-func (s *Span) End(status int, code, _ string) {
+func (s *Span) End(status int, code, errorType string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.Ended {
 		panic("handlertest: span ended twice")
 	}
-	s.Status, s.Code, s.Ended = status, code, true
+	s.Status, s.Code, s.Error, s.Ended = status, code, errorType, true
+	s.finish()
 }
 
 // Attr returns the attribute key.

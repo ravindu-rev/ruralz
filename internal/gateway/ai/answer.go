@@ -214,6 +214,8 @@ type document struct {
 	r     *bytes.Reader
 	out   *dialect.Outcome
 	first time.Time
+	// form is the framing of a stream that the Node has read to its end.
+	form dialect.Framing
 	// memory holds charged bytes for what r reads, or buffer has it. under is what
 	// the answer was read from, when that is still open.
 	memory  *body.Account

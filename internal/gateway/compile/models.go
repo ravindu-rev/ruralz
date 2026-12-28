@@ -32,6 +32,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/netaddr"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/genai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -58,6 +59,8 @@ type ModelDeps struct {
 // refused is nil.
 type modelSet struct {
 	env ai.Env
+	// spans is what the spans of the calls to each model say of it.
+	spans map[*modelcall.Model]*genai.Model
 	// routing is what the snapshot names of the model routing of the Node.
 	routing   *routing.Set
 	accounts  map[string]*account
@@ -174,6 +177,7 @@ func (b *build) openModels() error {
 			},
 			Created: b.c.clk.Now(),
 		},
+		spans:    map[*modelcall.Model]*genai.Model{},
 		routing:  b.c.routing.NewSet(),
 		accounts: map[string]*account{}, models: map[string]*modelcall.Model{}, upstreams: map[string]*ai.Upstream{},
 	}
@@ -271,6 +275,7 @@ func (b *build) modelOf(name string) (*modelcall.Model, error) {
 		return nil, b.refuse(refusal{res: res, path: specPath(), err: err})
 	}
 	b.ai.models[name] = out
+	b.ai.spans[out] = genai.NewModel(&m.Spec, func(name string) *v1alpha1.AIProviderSpec { return providers[name].Spec })
 	return out, nil
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -74,6 +75,8 @@ func (g *rig) step(r *Route, most int64, q request) (s *stepped, fault any) {
 	}
 	ctx, end := context.WithCancel(g.t.Context())
 	defer end()
+	ctx, span := g.spans.StartServer(ctx, &emit.Decision{}, http.MethodPost, emit.ServerAttrs{})
+	defer func() { span.End(http.StatusOK, "", "") }()
 	steps := NewSteps(&g.env, r.o)
 	steps.Add("ask", r.up)
 	v, refused := steps.Decode(ctx, s.x)
@@ -81,6 +84,7 @@ func (g *rig) step(r *Route, most int64, q request) (s *stepped, fault any) {
 		g.t.Fatalf("Decode refuses the request with %+v, before the step runs", refused)
 	}
 	s.x.ProtocolV, s.calls = v, v.(*modelcall.Calls)
+	g.calls = append(g.calls, s.calls)
 	o := &snapshot.Outbound{X: s.x, Deadline: g.clk.Now().Add(time.Minute)}
 	if q.body != "" {
 		o.Body = clientBody{}
@@ -90,19 +94,28 @@ func (g *rig) step(r *Route, most int64, q request) (s *stepped, fault any) {
 	}
 	defer func() { fault = recover() }()
 	u, err := steps.Leg(ctx, o, upstream.Target{Step: "ask", Method: q.method, Path: q.path, RawQuery: q.query, MaxBodyBytes: most})
+	left := told{calls: s.calls, path: q.path}
 	switch {
 	case err != nil:
 		s.err = err
 		s.problem, _ = errcode.CodeOf(err)
 	case u.Generated != nil:
-		s.status, s.problem = u.Generated.Status, u.Generated.Code
+		s.status, s.problem, left.generated = u.Generated.Status, u.Generated.Code, true
 	default:
 		s.status, s.header = u.Status, u.Header
-		b, err := io.ReadAll(u.Body)
+		read := q.read
+		if read == nil {
+			read = io.ReadAll
+		}
+		b, err := read(u.Body)
 		if s.got = string(b); err != nil {
 			g.t.Errorf("reading the answer: %v", err)
 		}
 		_ = u.Body.Close()
+		left.got, left.endpoint = s.got, u.Endpoint
+	}
+	if q.read == nil {
+		g.told(span, left)
 	}
 	for _, record := range s.calls.Records() {
 		for _, a := range record.Attempts {

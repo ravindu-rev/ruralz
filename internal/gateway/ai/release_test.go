@@ -323,6 +323,7 @@ func (g *rig) survive(r *Route, q request) (s *session, fault any) {
 		if s.u != nil && s.u.Body != nil {
 			_ = s.u.Body.Close()
 		}
+		s.span.End(http.StatusInternalServerError, "", "")
 	}()
 	return g.send(r, q), nil
 }

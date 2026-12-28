@@ -40,6 +40,8 @@
 // The span of an attempt at an AIProvider takes the text of the call
 // (emit.ContentSpan, "Content capture"). It travels beside the SDK's span,
 // whose limit for strings would cut it, and becomes a structured attribute
-// while it is exported. A batch goes out in as many messages as its texts need,
-// and the memory of a text is given back once its span is exported or dropped.
+// while it is exported. A span that waits for its text goes to the Processor
+// once that is there, with the time at which it ended. A batch goes out in as
+// many messages as its texts need, and the memory of a text is given back once
+// its span is exported or dropped.
 package tracing

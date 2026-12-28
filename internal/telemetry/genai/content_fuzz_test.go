@@ -71,10 +71,10 @@ func FuzzRecorder(f *testing.F) {
 		texts := func(pieces ...[]byte) emit.Content {
 			b, s := new(budget), newContentSpan()
 			rec := capturing().Record(s, b, 0, r)
-			for _, p := range pieces {
-				rec.Sent(k.framing, p)
+			for i, p := range pieces {
+				rec.Sent(k.framing, p, i == len(pieces)-1)
 			}
-			rec.Attach(s)
+			rec.Attach()
 			checkContent(t, s.content)
 			if s.sets > 0 {
 				s.content.Release()

@@ -74,9 +74,16 @@ func (st *state) commit(ctx context.Context) {
 // place.
 func (st *state) writeBody(ctx context.Context, reply *snapshot.Reply) bool {
 	own := reply.Generated || reply.Cached
+	if own {
+		st.sent = nil
+	}
 	switch {
 	case reply.Buffered:
-		return st.writeClient(reply.Body)
+		if !st.writeClient(reply.Body) {
+			return false
+		}
+		st.got(reply.Body, true)
+		return true
 	case st.feed != nil && (st.replay || !own):
 		return st.runStream(ctx, reply.Stream)
 	case own || reply.Stream == nil:
@@ -85,6 +92,14 @@ func (st *state) writeBody(ctx context.Context, reply *snapshot.Reply) bool {
 		return st.copyEvents(reply.Stream)
 	default:
 		return st.copyBody(reply.Stream, flushes(st.w.Header()))
+	}
+}
+
+// got tells the leg of the response what the client has got of it
+// (snapshot.UpstreamResponse.Sent).
+func (st *state) got(b []byte, last bool) {
+	if st.sent != nil {
+		st.sent(b, last)
 	}
 }
 
@@ -343,10 +358,12 @@ func (st *state) copyBody(src io.Reader, flush bool) bool {
 			if werr != nil {
 				return false
 			}
+			st.got(p, false)
 		}
 		switch {
 		case rerr == nil:
 		case errors.Is(rerr, io.EOF):
+			st.got(nil, true)
 			st.completeTees()
 			return true
 		case errors.Is(rerr, stream.ErrEnd):

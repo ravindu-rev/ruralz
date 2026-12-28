@@ -43,7 +43,7 @@ func (r *run) hook(ctx context.Context) {
 // Request implements upstream.Caller: the request in the API of the client, at the
 // origin of the provider, with those fields of the client that a provider may get.
 func (r *run) Request(ctx context.Context, a upstream.CallAttempt) *http.Request {
-	r.span, r.attempt, r.answer, r.response, r.failure, r.broken, r.more = a.Span, nil, nil, nil, nil, false, false
+	r.span, r.attempt, r.answer, r.response, r.failure, r.broken = a.Span, nil, nil, nil, nil, false
 	allowed := r.to.Provider.Spec.AllowedBetas
 	h := dialect.ProviderHeader(r.msg.header, allowed)
 	r.shown = h.Clone()
@@ -90,9 +90,7 @@ func (r *run) Send(ctx context.Context, q *http.Request) (*http.Request, error) 
 	r.abandon()
 	r.reached.Store(false)
 	r.attempt = r.call.Begin(r.to, r.env.Clock.Now())
-	if r.env.Started != nil {
-		r.env.Started(r.call, r.attempt, r.span, r.made)
-	}
+	r.begun()
 	// Nothing changes, logs or copies the request behind its credential.
 	if err := r.target.Credential.Attach(ctx, out); err != nil {
 		if ctx.Err() == nil || resilience.Expired(ctx) {
@@ -186,9 +184,6 @@ func (r *run) reroute() {
 	r.verdict = r.routing.Failed(r.attempt)
 }
 
-// others reports whether another candidate is asked after a failed attempt.
-func (r *run) others() bool { return r.verdict != modelcall.Fail && r.follow() }
-
 // errAsked is why the answer of an attempt went nowhere that did not fail. Its
 // Failure has no class, since nothing is wrong with the candidate.
 var errAsked = errors.New("ai: a Policy of the Upstream asks for another attempt")
@@ -207,7 +202,6 @@ func (r *run) Done(again bool) bool {
 		_ = r.answer.Close()
 		r.reroute()
 	}
-	r.more = again || r.others()
 	return false
 }
 
@@ -216,9 +210,7 @@ func (r *run) Done(again bool) bool {
 func (r *run) Ended(s emit.Span, status int, errType string) {
 	defer s.End(status, "", errType)
 	r.settle()
-	if r.attempt != nil && r.env.Ended != nil {
-		r.env.Ended(r.call, r.attempt, s, r.more)
-	}
+	r.over(s)
 }
 
 // park keeps what the attempt has been refused with, in the place of an earlier one.
@@ -228,5 +220,7 @@ func (r *run) park() {
 		// It is whole, and its connection goes with the attempt.
 		_ = s.raw.Close()
 	}
-	r.refused = &refused{attempt: r.attempt, response: r.response, answer: r.answer, asked: r.asked, span: r.span}
+	r.refused, r.text = &refused{
+		attempt: r.attempt, response: r.response, answer: r.answer, asked: r.asked, span: r.span, text: r.text,
+	}, nil
 }

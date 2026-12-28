@@ -31,10 +31,29 @@ func (b *build) routeModels(up *ai.Upstream, sp *v1alpha1.UpstreamSpec) {
 }
 
 // modelEnv returns the ai.Env of rt, which reaches an ai Upstream. Each Route has one of
-// its own, for what is told apart by Route.
+// its own, for what is told apart by Route: the telemetry of all calls that it makes,
+// through its one ai Upstream, or through those of the steps of its composition, which
+// may name several that share a model.
 func (b *build) modelEnv(rt *v1alpha1.Route) *ai.Env {
-	env := b.ai.env
-	env.Report = b.reportOf(rt)
+	env, report := b.ai.env, &modelReport{conditions: map[string]emit.Counter{}, models: map[*modelcall.Candidate]*emit.AIModelMetrics{}}
+	env.Telemetry, env.Report = map[*modelcall.Model]*ai.Telemetry{}, report
+	for _, name := range aiUpstreams(b.b, rt) {
+		up := b.ai.upstreams[name]
+		if up == nil {
+			continue
+		}
+		report.conditions[name] = b.plan.Upstream(name).CELErrors[emit.CELWhen]
+		for _, m := range up.Models {
+			if env.Telemetry[m] != nil {
+				continue
+			}
+			metrics := b.plan.AIModel(rt.Metadata.Name, m.Name)
+			env.Telemetry[m] = &ai.Telemetry{Spans: b.ai.spans[m], Metrics: metrics}
+			for _, c := range m.Candidates {
+				report.models[c] = metrics
+			}
+		}
+	}
 	return &env
 }
 
@@ -50,26 +69,6 @@ type modelReport struct {
 
 var _ modelcall.Report = (*modelReport)(nil)
 
-// reportOf returns the Report of all calls that rt makes: those through its one ai
-// Upstream, or those of the steps of its composition, which may name several.
-func (b *build) reportOf(rt *v1alpha1.Route) *modelReport {
-	r := &modelReport{conditions: map[string]emit.Counter{}, models: map[*modelcall.Candidate]*emit.AIModelMetrics{}}
-	for _, name := range aiUpstreams(b.b, rt) {
-		up := b.ai.upstreams[name]
-		if up == nil {
-			continue
-		}
-		r.conditions[name] = b.plan.Upstream(name).CELErrors[emit.CELWhen]
-		for _, m := range up.Models {
-			metrics := b.plan.AIModel(rt.Metadata.Name, m.Name)
-			for _, c := range m.Candidates {
-				r.models[c] = metrics
-			}
-		}
-	}
-	return r
-}
-
 // Skipped implements modelcall.Report. A Report has no request whose stripe it could
 // add to, and both counters move only when something has failed.
 func (r *modelReport) Skipped(call *modelcall.Call, _ *modelcall.Candidate, _ error) {
@@ -77,7 +76,7 @@ func (r *modelReport) Skipped(call *modelcall.Call, _ *modelcall.Candidate, _ er
 }
 
 // Failed implements modelcall.Report. A failed attempt is counted from its usage
-// record, in onLog (emit.AICallMetrics.Settle).
+// record, as every other one (ai.Telemetry).
 func (*modelReport) Failed(*modelcall.Attempt) {}
 
 // Fallback implements modelcall.Report.
