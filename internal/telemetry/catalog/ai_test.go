@@ -36,7 +36,7 @@ func aiFamilySpecs() []family {
 		{AIEstimateErrorRatio, Histogram, BoundsRatio, "1", labels(aiProviderLabels), V, false},
 		{AISemanticCacheRequestsTotal, Counter, BoundsNone, "{requests}", labels("route", "result=hit|miss|bypass"), R, false},
 		{AISemanticCacheStoreSkippedTotal, Counter, BoundsNone, "{stores}", labels("route", "reason=error|truncated|blocked|size_limit|buffer_budget|cap|memory|queue_full"), R, false},
-		{AIGuardrailDecisionsTotal, Counter, BoundsNone, "{decisions}", labels("policy", ph, "action=block|redact|flag"), P, false},
+		{AIGuardrailDecisionsTotal, Counter, BoundsNone, "{decisions}", labels("policy", ph, "action=block|redact|flag|skip"), P, false},
 		{AICacheMarkersDroppedTotal, Counter, BoundsNone, "{markers}", labels(aiModelLabels), M, false},
 	}
 }

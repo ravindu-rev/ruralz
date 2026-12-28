@@ -47,7 +47,7 @@ func TestDocumentMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	object, attempt := map[string]bool{}, map[string]bool{}
-	decision := map[string]bool{string(GuardrailBlock): true, string(GuardrailRedact): true, string(GuardrailFlag): true}
+	decision := map[string]bool{string(GuardrailBlock): true, string(GuardrailRedact): true, string(GuardrailFlag): true, string(GuardrailSkip): true}
 	for _, r := range records {
 		for name := range r {
 			object[name] = true

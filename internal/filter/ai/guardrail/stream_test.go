@@ -530,11 +530,15 @@ func TestStreamThatIsNotForIt(t *testing.T) {
 		acc := &modelcalltest.Accounts{Flagged: true}
 		r.Options.Accounts = acc
 		x := modelcalltest.New(t, r)
+		before := x.Budget.Reserved
 		f := flow(t.Context(), t, x, s, events, p)
 		if f.code != c.code || c.code == "" && strings.Join(f.sent, "") != s.frame(t, events) || len(acc.Moderations) != 0 {
 			t.Errorf("%s: the client gets %q and the code %q after %d questions, want the code %q", c.name, f.sent, f.code, len(acc.Moderations), c.code)
 		}
-		if p.state != nil {
+		if x.Budget.Reserved != before {
+			t.Errorf("%s: the Policy reserves %d bytes", c.name, x.Budget.Reserved-before)
+		}
+		if p.finish(t.Context(), x); p.state != nil {
 			t.Errorf("%s: the Policy keeps %v", c.name, p.state)
 		}
 	}

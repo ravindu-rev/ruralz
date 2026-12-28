@@ -96,7 +96,7 @@ const KeyResult = "result"
 
 // AIGuardrailActions returns the action values of
 // ruralz_ai_guardrail_decisions_total in label order.
-func AIGuardrailActions() []string { return []string{"block", "redact", "flag"} }
+func AIGuardrailActions() []string { return []string{"block", "redact", "flag", "skip"} }
 
 // aiFamilies returns the families of the AI gateway. The label aimodel is
 // empty on what a Policy calls a provider for: a cache embedding or a

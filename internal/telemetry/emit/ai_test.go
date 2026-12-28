@@ -36,7 +36,7 @@ func TestAILabelIndexes(t *testing.T) {
 		{catalog.AIUsageMissingTotal, "reason", "disconnect interrupted none_reported abandoned oversized", []int{AIUsageDisconnect, AIUsageInterrupted, AIUsageNoneReported, AIUsageAbandoned, AIUsageOversized}, NumAIUsageMissingReasons},
 		{catalog.AISemanticCacheRequestsTotal, "result", "hit miss bypass", []int{AICacheHit, AICacheMiss, AICacheBypass}, NumAICacheResults},
 		{catalog.AISemanticCacheStoreSkippedTotal, "reason", "error truncated blocked size_limit buffer_budget cap memory queue_full", []int{AISkipError, AISkipTruncated, AISkipBlocked, AISkipSizeLimit, AISkipBufferBudget, AISkipCap, AISkipMemory, AISkipQueueFull}, NumAISkipReasons},
-		{catalog.AIGuardrailDecisionsTotal, "action", "block redact flag", []int{AIGuardrailBlock, AIGuardrailRedact, AIGuardrailFlag}, NumAIGuardrailActions},
+		{catalog.AIGuardrailDecisionsTotal, "action", "block redact flag skip", []int{AIGuardrailBlock, AIGuardrailRedact, AIGuardrailFlag, AIGuardrailSkip}, NumAIGuardrailActions},
 	} {
 		t.Run(tt.family+"/"+tt.label, func(t *testing.T) {
 			values, want := labelValues(t, tt.family, tt.label), strings.Fields(tt.want)
@@ -92,7 +92,7 @@ func TestAILabelsOfRecords(t *testing.T) {
 		{catalog.AIFallbacksTotal, "error_class", classes},
 		{catalog.AIFailedAttemptsTotal, "error_class", attempts},
 		{catalog.AISemanticCacheRequestsTotal, "result", []string{string(usage.CacheHit), string(usage.CacheMiss), string(usage.CacheBypass)}},
-		{catalog.AIGuardrailDecisionsTotal, "action", []string{string(usage.GuardrailBlock), string(usage.GuardrailRedact), string(usage.GuardrailFlag)}},
+		{catalog.AIGuardrailDecisionsTotal, "action", []string{string(usage.GuardrailBlock), string(usage.GuardrailRedact), string(usage.GuardrailFlag), string(usage.GuardrailSkip)}},
 	} {
 		if want := labelValues(t, tt.family, tt.label); !slices.Equal(tt.got, want) {
 			t.Errorf("%s{%s} takes %v, and the records hold %v", tt.family, tt.label, want, tt.got)
@@ -365,12 +365,13 @@ func TestPolicyAI(t *testing.T) {
 		{Policy: "pii", Phase: phase.OnRequestBody, Action: usage.GuardrailRedact},
 		{Policy: "pii", Phase: phase.OnChunk, Action: usage.GuardrailBlock},
 		{Policy: "pii", Phase: phase.OnResponse, Action: usage.GuardrailFlag},
+		{Policy: "pii", Phase: phase.OnChunk, Action: usage.GuardrailSkip},
 		{Policy: "pii", Phase: phase.OnResponse, Action: "allow"},
 		{Policy: "pii", Phase: phase.Count, Action: usage.GuardrailBlock},
 	} {
 		m.Decided(0, g)
 	}
-	want := map[string]uint64{"onRequestBody redact": 1, "onChunk block": 1, "onResponse flag": 1}
+	want := map[string]uint64{"onRequestBody redact": 1, "onChunk block": 1, "onResponse flag": 1, "onChunk skip": 1}
 	if !maps.Equal(got.counts, want) {
 		t.Errorf("counted %v, want %v", got.counts, want)
 	}

@@ -615,12 +615,14 @@ func TestRequestWithoutACall(t *testing.T) {
 		ProtocolV: modelcalltest.Aggregate(map[string]modelcall.Share{"a": {}}, "a"), Msg: &filtertest.Message{},
 	}}
 	for _, ph := range phases() {
-		p := newPolicy(t, "guard", closed, detectors(block))
 		if ph == phase.OnResponse {
 			x.Msg = &filtertest.Message{Code: http.StatusOK}
 		}
-		if r := p.Handle(t.Context(), ph, x); r.Outcome != filter.CannotDecide || r.Code != CodeUndecided {
-			t.Errorf("%s: %+v, want RZ-AI-014", ph, r)
+		for _, cfg := range []*v1alpha1.AIGuardrailConfig{detectors(block), moderated(block, "asked")} {
+			p := newPolicy(t, "guard", closed, cfg)
+			if r := p.Handle(t.Context(), ph, x); r.Outcome != filter.CannotDecide || r.Code != CodeUndecided {
+				t.Errorf("%s: %+v, want RZ-AI-014", ph, r)
+			}
 		}
 	}
 }

@@ -37,10 +37,12 @@ type Filter struct {
 	// open is failureMode open.
 	open bool
 	// set holds the pattern and denyList detectors, of which there are local, and
-	// moderators are the moderation ones.
+	// moderators are the moderation ones. These read no events: skip is the decision
+	// about an answer that comes in events.
 	set        *detect.Set
 	local      int
 	moderators []moderator
+	skip       usage.Guardrail
 	// names are those of all detectors in the order of the config, and places where
 	// each stands there.
 	names  []string
@@ -182,11 +184,11 @@ func (flt *Filter) conclude(ctx context.Context, x filter.Exchange, call *modelc
 }
 
 // decide records that the Policy has done action because of v, in the Phase p:
-// every decision goes through here. An action counts once for a request, an answer
-// or a stream, in the usage record of the call and in the metric. A stream that goes
-// on after its first finding adds the names of the detectors that find something
-// later to the usage record, to its span and to the debug log. None of them tells what
-// was found.
+// every decision about what was found goes through here. An action counts once for a
+// request, an answer or a stream, in the usage record of the call and in the metric. A
+// stream that goes on after its first finding adds the names of the detectors that find
+// something later to the usage record, to its span and to the debug log. None of them
+// tells what was found.
 func (flt *Filter) decide(ctx context.Context, x filter.Exchange, call *modelcall.Call, p phase.Phase, action v1alpha1.GuardrailAction, v *verdict) {
 	done := usage.GuardrailAction(action)
 	i := slices.IndexFunc(v.decided, func(d decision) bool { return d.action == done })

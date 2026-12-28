@@ -320,7 +320,7 @@ func (d *decoder) guardrail(at string, v any) Guardrail {
 		g.Phase = p
 	}
 	m.required(memberAction)
-	g.Action = known(m, memberAction, GuardrailBlock, GuardrailRedact, GuardrailFlag)
+	g.Action = known(m, memberAction, GuardrailBlock, GuardrailRedact, GuardrailFlag, GuardrailSkip)
 	if v, ok := m.o.Get(memberDetectors); ok {
 		g.Detectors = list(d, at+"."+memberDetectors, v, maxNames, d.name)
 	}

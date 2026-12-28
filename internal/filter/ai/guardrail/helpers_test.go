@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/ai/guardrail/detect"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -129,8 +130,8 @@ func newPolicy(t testing.TB, name string, mode v1alpha1.FailureMode, cfg *v1alph
 	e.Clock = p.clock
 	e.Metrics = &emit.PolicyMetrics{AI: emit.NoopPolicyAI()}
 	for _, ph := range phases() {
-		for i, a := range []v1alpha1.GuardrailAction{block, redact, flag} {
-			e.Metrics.AI.Guardrail[ph][i] = counter{p.counts, ph.String() + " " + string(a)}
+		for i, a := range catalog.AIGuardrailActions() {
+			e.Metrics.AI.Guardrail[ph][i] = counter{p.counts, ph.String() + " " + a}
 		}
 	}
 	p.route.AI = emit.NoopRouteAI()

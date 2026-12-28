@@ -843,7 +843,7 @@ The provider gets each text as whoever reads it has it: text parts [side by side
 
 **What the client learns.** The `detail` of a blocked request names the first field in which the Node has found something, as in `messages[2].content holds text that a guardrail refuses`, for a match over several parts the one where it starts, or only the body where a provider has reported it. Neither that nor the error that ends an answer names a detector: whoever learns which one has fired learns what to write instead.
 
-**Streamed output.** Under `streaming: incremental` the `pattern` and `denyList` detectors read the text in `onChunk` while it arrives ([Pattern and deny-list detectors](#pattern-and-deny-list-detectors)), so a late violation truncates a stream, and no `moderation` detector reads it: an operator who wants moderated streams sets `streaming: buffer`. Under `buffer` the Node holds a streamed completion to its last event, within `maxResponseBodyBytes` (`RZ-AI-013` beyond), and every detector checks it whole in `onResponse` before anything is committed. Provider Fallback therefore applies until that last event. `perTryTimeout` still ends at the first content event, and the Route `timeout` bounds the rest. One Policy with `buffer` in the effective chain has the Node hold the stream for all of its guardrails.
+**Streamed output.** Under `streaming: incremental` the `pattern` and `denyList` detectors read the text in `onChunk` while it arrives ([Pattern and deny-list detectors](#pattern-and-deny-list-detectors)), so a late violation truncates a stream. No `moderation` detector reads it, and the Policy records that as [`skip`](#guardrail-failures-and-decisions): an operator who wants moderated streams sets `streaming: buffer`. Under `buffer` the Node holds a streamed completion to its last event, within `maxResponseBodyBytes` (`RZ-AI-013` beyond), and every detector checks it whole in `onResponse` before anything is committed. Provider Fallback therefore applies until that last event. `perTryTimeout` still ends at the first content event, and the Route `timeout` bounds the rest. One Policy with `buffer` in the effective chain has the Node hold the stream for all of its guardrails.
 
 **Beside a redacted text.** The log probabilities of a redacted text are emptied, since they spell it out. A signature that the provider gives beside a text stays as it came.
 
@@ -938,15 +938,16 @@ What a detector has found is decided: under `block` it ends the request, the ans
 
 These are no failures of the guardrail, and have their codes under either mode: an answer over `limits.maxResponseBodyBytes` (`RZ-AI-013`), a chunk over `limits.maxChunkBytes` or a stream with too many texts open (`RZ-RT-013`), and the end of the request. Neither is a redaction that leaves a request which its API does not have, with two members of one name in an object: that is 400 `RZ-AI-002`.
 
-**Decisions.** A decision says what has become of what was found:
+**Decisions.** A decision says what has become of what was found, or that detectors have not looked:
 
 | Action | When |
 |---|---|
 | `block` | The message ends: with `action: block`, with uninspected input that is refused, and with a redaction whose message cannot go on |
 | `redact` | A marker has taken the place of a match, or a signed `thinking` has lost its text |
 | `flag` | It goes on: with `action: flag`, uninspected input included, and with a redaction that `failureMode: open` lets go without the marker |
+| `skip` | A streamed answer goes to the client under `streaming: incremental`, so the `moderation` detectors of the Policy do not read it |
 
-A Policy counts each action once for a request, an answer or a stream, in `ruralz_ai_guardrail_decisions_total` ([AI metrics](10-observability.md#ai-metrics)) and in the [usage record](10-observability.md#usage-in-the-access-log). The usage record names the detectors that have found something, also those that do so later in a stream that goes on. The span and a `debug` line of the process log name them too, and the classes of uninspected input. No record of a decision holds the text.
+A Policy counts each action once for a request, an answer or a stream, in `ruralz_ai_guardrail_decisions_total` ([AI metrics](10-observability.md#ai-metrics)) and in the [usage record](10-observability.md#usage-in-the-access-log). The usage record names the detectors that have found something, also those that do so later in a stream that goes on, and for `skip` the `moderation` detectors. The span and a `debug` line of the process log tell of each decision but `skip`, with the same names and the classes of uninspected input. No record of a decision holds the text.
 
 ### Uninspected input
 

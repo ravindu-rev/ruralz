@@ -87,6 +87,7 @@ func guardedChains() map[string][]string {
 		"flag-hold":    {"flag", "hold"},
 		"judged":       {"judged"},
 		"judged-open":  {"judged-open"},
+		"skips":        {"skips"},
 		"voted":        {"voted"},
 	}
 }
@@ -570,6 +571,7 @@ func guardedBundle(mocks map[string]*mockai.Server, opt guardedOptions) []byte {
 	policy("hold-redact", names, "\n    action: redact\n    streaming: buffer", "")
 	policy("judged", names+moderated(guardedJudge), "\n    streaming: buffer", "")
 	policy("judged-open", names+moderated(guardedJudge), "\n    streaming: buffer", "\n  failureMode: open")
+	policy("skips", names+moderated(guardedJudge), "", "")
 	policy("voted", moderated(guardedJudge)+moderated(guardedJury), "\n    action: flag\n    streaming: buffer", "")
 
 	chains := guardedChains()
@@ -1311,8 +1313,8 @@ func (n *guardedNode) records(t testing.TB, trace string) []usage.Record {
 
 // TestGuardrailRecords checks the usage records of a request with guardrails: that of
 // the model call has every decision, in their order, with the detectors that have found
-// something, also where a guardrail answers the request, and each moderation call has a
-// record of its own, without a virtual model.
+// something, or that have not read a stream, also where a guardrail answers the request,
+// and each moderation call has a record of its own, without a virtual model.
 func TestGuardrailRecords(t *testing.T) {
 	t.Parallel()
 	n := startGuarded(t, newTopology(t), guardedOptions{})
@@ -1366,6 +1368,11 @@ func TestGuardrailRecords(t *testing.T) {
 			beside: []string{guardedJudge, guardedJudge},
 		},
 		{
+			name: "a stream that goes on without a moderation call", chain: "skips", prompt: "What is it?", says: guardedWord, stream: true, attempts: []string{own},
+			want:   []usage.Guardrail{decision("skips", phase.OnChunk, usage.GuardrailSkip, guardedJudge)},
+			beside: []string{guardedJudge},
+		},
+		{
 			name: "two detectors", chain: "voted", prompt: guardedWord, says: "A bird.", attempts: []string{own},
 			want:   []usage.Guardrail{decision("voted", phase.OnRequestBody, usage.GuardrailFlag, guardedJudge, guardedJury)},
 			beside: []string{guardedJudge, guardedJury, guardedJudge, guardedJury},
@@ -1417,8 +1424,9 @@ func TestGuardrailRecords(t *testing.T) {
 
 // TestGuardrailModeration checks the detectors that ask a provider, over the network:
 // one call for each Phase with all its texts, as whoever reads them has them; what
-// becomes of a request and of an answer that the provider reports; and what does
-// where it gives no verdict, under both failure modes.
+// becomes of a request and of an answer that the provider reports; that a stream which
+// goes on event by event is counted as one that they skip; and what becomes of a request
+// where the provider gives no verdict, under both failure modes.
 func TestGuardrailModeration(t *testing.T) {
 	t.Parallel()
 	n := startGuarded(t, newTopology(t), guardedOptions{})
@@ -1483,6 +1491,46 @@ func TestGuardrailModeration(t *testing.T) {
 			wantGuarded(t, n.do(t, h1, a.request("judged", prompt, stream)), http.StatusBadRequest, "RZ-AI-010", "")
 			wantAsked(t, asked(), "judge-1", []string{prompt}, []string{"Let me look.", "look_up", `{"q":"` + guardedWord + `"}`})
 		}
+	})
+
+	t.Run("a stream that goes on", func(t *testing.T) {
+		const prompt = "What is in the shed?"
+		eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+			asked, decided := n.calls(t, guardedJudge), n.decided(t)
+			for _, c := range []struct {
+				name    string
+				says    []string
+				want    guardedAnswer
+				decided []string
+			}{
+				{
+					"what the provider would report",
+					[]string{"It is full of ", guardedWord + "."},
+					guardedAnswer{text: "It is full of " + guardedWord + ".", ended: true},
+					[]string{"skips onChunk skip"},
+				},
+				{
+					"what the Node finds itself",
+					[]string{"It is the one of ", guardedName + "."},
+					guardedAnswer{text: "It is the one of ", code: "RZ-AI-010"},
+					[]string{"skips onChunk skip", "skips onChunk block"},
+				},
+			} {
+				n.answer(t, &a, mockai.Answer{Text: c.says})
+				r := n.do(t, p, a.request("skips", prompt, true))
+				if got := a.streamed(t, r); got != c.want {
+					t.Errorf("%s: the client reads %+v, want %+v", c.name, got, c.want)
+				}
+				wantAsked(t, asked(), "judge-1", []string{prompt})
+				decided(t, c.decided...)
+			}
+
+			// An answer in one document is no stream: the provider reads it.
+			n.answer(t, &a, mockai.Answer{Text: []string{"It is full of ", guardedWord + "."}})
+			wantGuarded(t, n.do(t, p, a.request("skips", prompt, false)), http.StatusBadRequest, "RZ-AI-010", "")
+			wantAsked(t, asked(), "judge-1", []string{prompt}, []string{"It is full of " + guardedWord + "."})
+			decided(t, "skips onResponse block")
+		})
 	})
 
 	t.Run("two providers", func(t *testing.T) {

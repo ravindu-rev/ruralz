@@ -367,6 +367,7 @@ func TestHeldStreamGoesOut(t *testing.T) {
 			{"the Route buffers", incremental, buffered(detectors(redact)), []v1alpha1.GuardrailAction{redact}},
 			{"both buffer", buffered(detectors(flag)), buffered(detectors(flag)), []v1alpha1.GuardrailAction{flag, flag}},
 			{"a provider is asked", incremental, buffered(moderated(flag, "asked")), []v1alpha1.GuardrailAction{redact}},
+			{"a provider is asked for the other", moderated(flag, "asked"), buffered(detectors(flag)), []v1alpha1.GuardrailAction{flag}},
 		} {
 			for _, mode := range []v1alpha1.FailureMode{closed, open} {
 				t.Run(s.name+"/"+c.name+"/"+string(mode), func(t *testing.T) {

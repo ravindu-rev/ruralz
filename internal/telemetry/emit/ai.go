@@ -111,11 +111,12 @@ const (
 )
 
 // Guardrail actions, in catalog.AIGuardrailActions() order: block, redact,
-// flag.
+// flag, skip.
 const (
 	AIGuardrailBlock = iota
 	AIGuardrailRedact
 	AIGuardrailFlag
+	AIGuardrailSkip
 	NumAIGuardrailActions
 )
 
@@ -365,6 +366,8 @@ func (m *PolicyAIMetrics) Decided(s Stripe, g usage.Guardrail) {
 		m.Guardrail[g.Phase][AIGuardrailRedact].Add(s, 1)
 	case usage.GuardrailFlag:
 		m.Guardrail[g.Phase][AIGuardrailFlag].Add(s, 1)
+	case usage.GuardrailSkip:
+		m.Guardrail[g.Phase][AIGuardrailSkip].Add(s, 1)
 	default:
 	}
 }

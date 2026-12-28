@@ -105,9 +105,6 @@ func (flt *Filter) chunk(ctx context.Context, x filter.Exchange) filter.Result {
 	if flt.buffer {
 		return flt.released(ctx, x)
 	}
-	if flt.local == 0 {
-		return filter.Next()
-	}
 	calls := modelcall.Of(x)
 	call := calls.One()
 	if call == nil {
@@ -118,6 +115,11 @@ func (flt *Filter) chunk(ctx context.Context, x filter.Exchange) filter.Result {
 		st = &stream{flt: flt, runs: map[dialect.Run]*run{}, most: int(calls.Limits().Chunk / signedShare)}
 		st.whole = finder{flt: flt, memory: &st.memory, phase: phase.OnChunk}
 		*x.PolicyState() = st
+		if len(flt.moderators) > 0 && call.Passing() {
+			// The answer goes to the client without a look of the moderation detectors.
+			call.Decide(flt.skip)
+			flt.metrics.Decided(x.Stripe(), flt.skip)
+		}
 	}
 	if st.settled() {
 		return filter.Next()
@@ -165,10 +167,10 @@ func (flt *Filter) Finish(_ context.Context, x filter.Exchange) {
 	}
 }
 
-// settled reports that nothing more can be found: under flag, which leaves the text
-// alone, once every detector has found something.
+// settled reports that nothing more can be found: without a detector that reads events,
+// and under flag, which leaves the text alone, once every one has found something.
 func (st *stream) settled() bool {
-	return st.flt.action == v1alpha1.GuardrailActionFlag && st.v.n == st.flt.local
+	return st.flt.local == 0 || st.flt.action == v1alpha1.GuardrailActionFlag && st.v.n == st.flt.local
 }
 
 // drop lets go of the texts, and gives back what they took.

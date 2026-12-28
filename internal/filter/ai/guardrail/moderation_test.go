@@ -6,6 +6,7 @@ package guardrail
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -191,9 +192,9 @@ func TestModerationReads(t *testing.T) {
 
 // TestModerationOfStreams: the client reads a stream while it arrives unless the
 // config says otherwise, so no provider is asked about it, and one that a provider
-// would flag goes on as it is. Under streaming: buffer there is one call about the
-// whole text, in onResponse and so before anything is committed: the client gets
-// nothing of a stream that the provider flags, and all of any other.
+// would flag goes on as it is, with the decision skip. Under streaming: buffer there is
+// one call about the whole text, in onResponse and so before anything is committed: the
+// client gets nothing of a stream that the provider flags, and all of any other.
 func TestModerationOfStreams(t *testing.T) {
 	incremental := func(cfg *v1alpha1.AIGuardrailConfig) *v1alpha1.AIGuardrailConfig {
 		cfg.Streaming = ptr(v1alpha1.GuardrailStreamingIncremental)
@@ -223,8 +224,11 @@ func TestModerationOfStreams(t *testing.T) {
 				if got := strings.Join(f.sent, ""); f.code != "" || got != body {
 					t.Errorf("the client gets %q and the code %q, want the stream as it is", got, f.code)
 				}
-				if len(acc.Moderated) != 0 || len(decisions(x)) != 0 {
-					t.Errorf("the provider is asked about %q, with the decisions %v, want never", acc.Moderated, decisions(x))
+				if len(acc.Moderated) != 0 {
+					t.Errorf("the provider is asked about %q, want never", acc.Moderated)
+				}
+				if got := detectorsOf(x); !slices.Equal(got, []string{"skip asked"}) {
+					t.Errorf("the usage record names %q, want that asked is skipped", got)
 				}
 			})
 		}
@@ -250,6 +254,104 @@ func TestModerationOfStreams(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestModerationSkips: an answer that the client gets event by event, and that so no
+// moderation detector has read, is one decision skip, however many events it has and
+// whatever the other detectors find in it. The usage record names the moderation
+// detectors, sorted, and the metric counts it. The span and the debug log tell of what is
+// found alone.
+func TestModerationSkips(t *testing.T) {
+	s := chatSurface()
+	for _, c := range []struct {
+		name string
+		mode v1alpha1.FailureMode
+		cfg  *v1alpha1.AIGuardrailConfig
+		// record is what the usage record has, and found what the span and the log do.
+		record []string
+		found  string
+	}{
+		{"nothing but moderation", closed, moderated(block, "b", "a"), []string{"skip a b"}, ""},
+		{"under failureMode open", open, moderated(flag, "a"), []string{"skip a"}, ""},
+		{"beside a detector that blocks", closed, asking(detectors(block), "b", "a"), []string{"skip a b", "block words"}, "words"},
+		{"beside one that flags", closed, asking(detectors(flag), "a"), []string{"skip a", "flag words"}, "words"},
+		{"without moderation", closed, detectors(flag), []string{"flag words"}, "words"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			acc := &modelcalltest.Accounts{Flagged: true}
+			r := s.streaming()
+			r.Options.Accounts = acc
+			x := modelcalltest.New(t, r)
+			before := x.Budget.Reserved
+			p := newPolicy(t, "guard", c.mode, c.cfg)
+			flow(t.Context(), t, x, s, s.stream([]string{"a bird, ", "a nightjar", " and a nightjar"}, nil), p)
+			if got := detectorsOf(x); !slices.Equal(got, c.record) {
+				t.Errorf("the usage record names %q, want %q", got, c.record)
+			}
+			counts := map[string]uint64{}
+			for _, d := range decisions(x) {
+				counts["onChunk "+string(d.action)] = 1
+				if d.policy != "guard" || d.phase != phase.OnChunk {
+					t.Errorf("the decision %v is none of the Policy in onChunk", d)
+				}
+			}
+			if !maps.Equal(p.counts, counts) {
+				t.Errorf("the metric has %v, want %v", p.counts, counts)
+			}
+			if got := x.Annotations[catalog.AttrGuardrailDetectors].String(); c.found == "" && len(x.Annotations) != 0 || c.found != "" && got != c.found {
+				t.Errorf("the span has %v, want the detectors %q", x.Annotations, c.found)
+			}
+			if got := p.logs.String(); strings.Contains(got, "skip") || (got == "") != (c.found == "") {
+				t.Errorf("the log has %q, want the detectors %q", got, c.found)
+			}
+			if len(acc.Moderations) != 0 || len(p.failed) != 0 {
+				t.Errorf("the provider is asked %d times and the failures are %+v, want none", len(acc.Moderations), p.failed)
+			}
+			if p.finish(t.Context(), x); p.state != nil || x.Budget.Reserved != before {
+				t.Errorf("the Policy keeps %v and %d bytes", p.state, x.Budget.Reserved-before)
+			}
+		})
+	}
+}
+
+// TestModerationSkipsNoWholeAnswer: an answer that the moderation detectors have read in
+// onResponse is no decision skip: a document, a stream that the Node holds for another
+// Policy, and one of the Semantic Cache. The events of the last two go out behind that.
+func TestModerationSkipsNoWholeAnswer(t *testing.T) {
+	s := chatSurface()
+	stream := s.frame(t, s.stream([]string{"one ", "text"}, nil))
+	for _, c := range []struct {
+		name              string
+		r                 modelcalltest.Request
+		contentType, body string
+		cached            bool
+	}{
+		{"a document", s.request(fill(s.ask, "fine")), "application/json", fill(s.answer, "one text"), false},
+		{"a stream that is held", s.streaming(), s.media, stream, false},
+		{"a stream of the Semantic Cache", s.streaming(), s.media, stream, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			acc := new(modelcalltest.Accounts)
+			c.r.Options.Accounts = acc
+			x := modelcalltest.New(t, c.r)
+			if c.cached {
+				x.Call.Cached(usage.CacheHit, &modelcall.Hit{})
+			}
+			x.Answer(c.contentType, c.body)
+			p := newPolicy(t, "guard", closed, asking(detectors(block), "asked"))
+			if resp := respond(t.Context(), x, p); resp != nil {
+				t.Fatalf("the response is %+v, want the answer to go on", resp)
+			}
+			if c.contentType == s.media {
+				if out := x.Replay(t.Context(), t, p); strings.Join(out.Sent, "") != c.body {
+					t.Errorf("the client gets %q, want %q", out.Sent, c.body)
+				}
+			}
+			if len(acc.Moderations) != 1 || len(decisions(x)) != 0 || p.counts["onChunk skip"] != 0 {
+				t.Errorf("the provider is asked %d times, with the decisions %v and the counts %v, want once and no decision", len(acc.Moderations), decisions(x), p.counts)
+			}
+		})
 	}
 }
 

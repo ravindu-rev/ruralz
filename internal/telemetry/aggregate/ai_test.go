@@ -139,7 +139,7 @@ func TestAIFamiliesPrecreated(t *testing.T) {
 		catalog.AIUsageMissingTotal:              {6 * 5, 5},
 		catalog.AIEstimateErrorRatio:             {4, 1},
 		catalog.AIBudgetDecisionsTotal:           {5, 5},
-		catalog.AIGuardrailDecisionsTotal:        {4 * 3, 3 * 3}, // moderate in three Phases, idle in one
+		catalog.AIGuardrailDecisionsTotal:        {4 * 4, 3 * 4}, // moderate in three Phases, idle in one
 		catalog.AISemanticCacheRequestsTotal:     {3, 3},
 		catalog.AISemanticCacheStoreSkippedTotal: {8, 8},
 	}
@@ -298,7 +298,7 @@ func TestAIRecords(t *testing.T) {
 			map[string]float64{fmt.Sprintf(`ruralz_ai_budget_decisions_total{policy="budget",result=%q}`, name): 1})
 	}
 	for _, p := range []phase.Phase{phase.OnRequestBody, phase.OnResponse, phase.OnChunk} {
-		for _, a := range []usage.GuardrailAction{usage.GuardrailBlock, usage.GuardrailRedact, usage.GuardrailFlag} {
+		for _, a := range []usage.GuardrailAction{usage.GuardrailBlock, usage.GuardrailRedact, usage.GuardrailFlag, usage.GuardrailSkip} {
 			add(fmt.Sprintf("a guardrail's %s in %s", a, p), func(pl *Plan) {
 				pl.Policy("moderate").AI.Decided(0, usage.Guardrail{Policy: "moderate", Phase: p, Action: a})
 			}, map[string]float64{fmt.Sprintf(`ruralz_ai_guardrail_decisions_total{action=%q,phase=%q,policy="moderate"}`, a, p): 1})
@@ -557,7 +557,7 @@ func TestAIFolding(t *testing.T) {
 				catalog.AITokensTotal: 25, catalog.AICostTotal: 4, catalog.AIUnpricedRequestsTotal: 1, catalog.AIRequestDurationSeconds: 5,
 				catalog.AITimeToFirstTokenSeconds: 3, catalog.AITimePerOutputChunkSeconds: 3, catalog.AIEstimateErrorRatio: 3,
 				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 25, catalog.AIFailedAttemptsTotal: 60,
-				catalog.AIAbandonedAttemptsTotal: 1, catalog.AISettlementsTotal: 1, catalog.AIGuardrailDecisionsTotal: 9,
+				catalog.AIAbandonedAttemptsTotal: 1, catalog.AISettlementsTotal: 1, catalog.AIGuardrailDecisionsTotal: 12,
 				catalog.AISemanticCacheStoreSkippedTotal: 8,
 			},
 			want: map[string]float64{
@@ -581,7 +581,7 @@ func TestAIFolding(t *testing.T) {
 				catalog.AITokensTotal: 30, catalog.AICostTotal: 8, catalog.AIUnpricedRequestsTotal: 5, catalog.AIRequestDurationSeconds: 6,
 				catalog.AITimeToFirstTokenSeconds: 4, catalog.AITimePerOutputChunkSeconds: 4, catalog.AIEstimateErrorRatio: 4,
 				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 30, catalog.AIFailedAttemptsTotal: 60,
-				catalog.AIAbandonedAttemptsTotal: 6, catalog.AISettlementsTotal: 6, catalog.AIGuardrailDecisionsTotal: 12,
+				catalog.AIAbandonedAttemptsTotal: 6, catalog.AISettlementsTotal: 6, catalog.AIGuardrailDecisionsTotal: 16,
 				catalog.AIBudgetDecisionsTotal: 5, catalog.AISemanticCacheRequestsTotal: 3, catalog.AISemanticCacheStoreSkippedTotal: 8,
 				catalog.AICacheMarkersDroppedTotal: 4,
 			},

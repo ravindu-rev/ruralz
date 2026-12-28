@@ -206,13 +206,15 @@ type Guardrail struct {
 	Phase phase.Phase
 	// Action is what it did.
 	Action GuardrailAction
-	// Detectors are the names of the detectors that have found something, sorted,
-	// each once. A decision about input that no detector reads has none.
+	// Detectors are the names of the detectors that have found something, or under
+	// GuardrailSkip of those that do not read the answer, sorted, each once. A
+	// decision about input that no detector reads has none.
 	Detectors []string
 }
 
-// GuardrailAction is what an ai.guardrail Policy did with what it found,
-// under the name ruralz_ai_guardrail_decisions_total counts it by.
+// GuardrailAction is what an ai.guardrail Policy did with what it found, or that
+// some of its detectors did not look, under the name
+// ruralz_ai_guardrail_decisions_total counts it by.
 type GuardrailAction string
 
 // Guardrail actions.
@@ -223,6 +225,9 @@ const (
 	GuardrailRedact GuardrailAction = "redact"
 	// GuardrailFlag only recorded it.
 	GuardrailFlag GuardrailAction = "flag"
+	// GuardrailSkip let a streamed answer pass by its moderation detectors, which
+	// read no events.
+	GuardrailSkip GuardrailAction = "skip"
 )
 
 // Names of the members of the object, in the order Append writes them.

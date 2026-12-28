@@ -7,8 +7,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -108,6 +110,11 @@ func (Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, e
 		flt.name = p.Metadata.Name
 		flt.open = p.Spec.FailureMode != nil && *p.Spec.FailureMode == v1alpha1.FailureModeOpen
 	}
+	flt.skip = usage.Guardrail{Policy: flt.name, Phase: phase.OnChunk, Action: usage.GuardrailSkip}
+	for _, m := range flt.moderators {
+		flt.skip.Detectors = append(flt.skip.Detectors, m.name)
+	}
+	slices.Sort(flt.skip.Detectors)
 	if flt.clock == nil {
 		flt.clock = clock.Real()
 	}

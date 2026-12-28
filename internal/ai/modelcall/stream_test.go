@@ -1135,7 +1135,7 @@ func TestAnswerValues(t *testing.T) {
 }
 
 // TestNoAnswer: what no model wrote, and what onChunk has already shown, has no
-// texts in onResponse.
+// texts in onResponse. Passing tells the last one apart.
 func TestNoAnswer(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -1156,6 +1156,9 @@ func TestNoAnswer(t *testing.T) {
 			x.Msg = &c.message
 			if a, err := x.Call.Answer(t.Context(), x); a != nil || err != nil {
 				t.Errorf("Answer = %v, %v, want none", a, err)
+			}
+			if got := x.Call.Passing(); got != c.passing {
+				t.Errorf("Passing = %v, want %v", got, c.passing)
 			}
 		})
 	}

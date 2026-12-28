@@ -49,7 +49,7 @@ func TestDecodeReadsWhatAppendWrites(t *testing.T) {
 		records = append(records, Record{AIModel: "support-chat", Cache: c})
 	}
 	for p := phase.OnRequestHeaders; p < phase.Count; p++ {
-		for _, a := range []GuardrailAction{GuardrailBlock, GuardrailRedact, GuardrailFlag} {
+		for _, a := range []GuardrailAction{GuardrailBlock, GuardrailRedact, GuardrailFlag, GuardrailSkip} {
 			records = append(records, Record{Guardrails: []Guardrail{{Policy: "g", Phase: p, Action: a}}})
 		}
 	}

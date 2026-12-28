@@ -51,6 +51,11 @@ func (c *Call) NewStream(again func(data []byte) ([]*dialect.Event, error)) *Str
 	return &Stream{again: again, seed: maphash.MakeSeed(), signed: c.format.API.SignsReasoning()}
 }
 
+// Passing reports, in onChunk, that the event at hand is of an answer which goes to the
+// Policies event by event. It is false for one that they have read whole in onResponse
+// (Replayed).
+func (c *Call) Passing() bool { return c.passing }
+
 // Next says that e is the event at hand, which goes to the client as data.
 func (s *Stream) Next(e *dialect.Event, data []byte) {
 	s.Clear()

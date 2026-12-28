@@ -34,7 +34,7 @@
 // that, and onChunk lets them pass.
 //
 // Any other stream is read in onChunk, event by event, by the pattern and denyList
-// detectors. Under redact and block the end of a run of text waits while it may
+// detectors alone. Under redact and block the end of a run of text waits while it may
 // still become part of a match, and goes out with the next piece of the run, or in
 // front of the event that ends it. A signed thinking waits as a whole under redact, up to
 // a quarter of limits.maxChunkBytes: nobody can take back the part that has gone out. A
@@ -71,8 +71,11 @@
 // Each action counts once for a request, an answer or a stream. All of them go to the
 // usage record, the metric, the span and the debug log in one place (Filter.decide).
 // All but the metric name the detectors that have found something, and the span and the
-// log the classes of input that none has read, but nothing holds a byte of the text. The
-// calls of the moderation detectors have metrics of their own.
+// log the classes of input that none has read, but nothing holds a byte of the text.
+//
+// A stream that the moderation detectors do not read is one more decision, skip, with its
+// first event. The usage record, which names them, and the metric alone have it. The calls
+// of these detectors have metrics of their own.
 //
 // # Memory
 //
