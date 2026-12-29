@@ -42,6 +42,9 @@ type Rank struct {
 	// Constraints counts which of methods, headers, grpc, graphql and when are
 	// set (0 to 5).
 	Constraints int
+	// Particular is set for a Route that names the method in grpc or the
+	// operation in graphql, and not the service or the type alone.
+	Particular bool
 	// Name is the Route's metadata.name.
 	Name string
 }
@@ -50,7 +53,7 @@ type Rank struct {
 // through host (the zero pattern for a Route without hosts). It fails, with
 // [CodeInvalid], only for a template or prefix that validation rejects.
 func RankOf(host HostPattern, c *Criteria, name string) (Rank, error) {
-	r := Rank{Host: host, Path: PathAny, Constraints: Constraints(c), Name: name}
+	r := Rank{Host: host, Path: PathAny, Constraints: Constraints(c), Particular: particular(c), Name: name}
 	switch p := c.Path; {
 	case p == nil:
 	case p.Exact != "":
@@ -95,6 +98,12 @@ func Constraints(c *Criteria) int {
 	return n
 }
 
+// particular reports whether c names one method of a service or one operation:
+// precedence rank 6.
+func particular(c *Criteria) bool {
+	return c.GRPC != nil && c.GRPC.Method != "" || c.GraphQL != nil && c.GraphQL.OperationName != ""
+}
+
 // Compare returns a negative number when a takes precedence over b, a
 // positive number when b does, and 0 only for equal positions. The order is
 // total, highest first (DP "Precedence"):
@@ -107,9 +116,11 @@ func Constraints(c *Criteria) int {
 //     trailing slash counts as a final literal segment).
 //  4. Within prefix: the longer prefix first.
 //  5. More of methods, headers, grpc, graphql and when set first.
-//  6. metadata.name in byte order.
+//  6. A Route that names the method in grpc or the operation in graphql before
+//     one that does not.
+//  7. metadata.name in byte order.
 //
-// Ranks 3 and 4 do not apply to regex paths, which order by ranks 5 and 6
+// Ranks 3 and 4 do not apply to regex paths, which order by ranks 5 to 7
 // only. Two templates that both match one path have the same number of
 // segments, so rank 3 there is exactly the literal-before-parameter rule.
 func Compare(a, b Rank) int {
@@ -135,6 +146,12 @@ func Compare(a, b Rank) int {
 	}
 	if c := cmp.Compare(b.Constraints, a.Constraints); c != 0 {
 		return c
+	}
+	if a.Particular != b.Particular {
+		if a.Particular {
+			return -1
+		}
+		return 1
 	}
 	return strings.Compare(a.Name, b.Name)
 }

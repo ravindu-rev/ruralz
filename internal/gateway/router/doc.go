@@ -15,7 +15,7 @@
 // entry. The index is a segment trie of exact paths, templates and
 // prefixes, then the regex paths, then the Routes without a path. Compile
 // adds the Routes in precedence order (routematch.Compare), so Match meets
-// the candidates of a request in the total order of ranks 1 to 6 of
+// the candidates of a request in the total order of ranks 1 to 7 of
 // "Precedence" whatever the order of its input. Compile also rejects what
 // validation rejects for the listener: invalid criteria (RZ-CFG-005),
 // identical criteria (RZ-CFG-023), and topic criteria, which are about events

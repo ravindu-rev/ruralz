@@ -39,6 +39,7 @@ const (
 	callsDoc      = "docs/architecture/07-multi-protocol.md#grpc"
 	callTypesDoc  = "docs/architecture/07-multi-protocol.md#method-types-retries-and-balancing"
 	callStatusDoc = "docs/architecture/07-multi-protocol.md#status-mapping"
+	precedenceDoc = "docs/architecture/03-data-plane.md#precedence"
 )
 
 // grpcRoutes returns the item whose release serves gRPC calls.
@@ -86,11 +87,13 @@ const (
 	// sBeside has a Route for operations on its paths, one behind that for a GET of the
 	// path of mPut and for any request on that of mGet, and one for its calls.
 	sBeside = "Beside"
+	// sNamed has a Route that lets nobody pass, and one for its calls of mPut alone.
+	sNamed = "Named"
 )
 
 // callServices returns the services whose descriptors the Node has.
 func callServices() []string {
-	return []string{sPlain, sSecure, sGuarded, sDenied, sRated, sStamped, sEdited, sTwins, sDead, sBroken, sCached, sBrief, sBeside}
+	return []string{sPlain, sSecure, sGuarded, sDenied, sRated, sStamped, sEdited, sTwins, sDead, sBroken, sCached, sBrief, sBeside, sNamed}
 }
 
 // callOptions vary the calls Bundle.
@@ -286,6 +289,8 @@ func (g *callNode) bundle(o callOptions) []byte {
 	} {
 		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match: {path: {exact: /%s.%s/%s}%s}\n  upstreams: [{name: pages}]\n", r[0], shopPackage, sBeside, r[1], r[2])
 	}
+	route(sNamed, "", "plain", callTimeout, "nobody")
+	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: named-put}\nspec:\n  match: {grpc: {service: %s.%s, method: %s}}\n  upstreams: [{name: plain}]\n", shopPackage, sNamed, mPut)
 	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: reflection}\nspec:\n  match: {grpc: {service: %s}}\n  upstreams: [{name: opaque}]\n", grpc_reflection_v1.ServerReflection_ServiceDesc.ServiceName)
 	return []byte(b.String())
 }
@@ -334,6 +339,7 @@ func TestCalls(t *testing.T) {
 		{callsDoc, "metadata", caseCallMetadata},
 		{callStatusDoc, "the status of an Upstream", caseUpstreamStatus},
 		{callStatusDoc, "the outcomes of the Node", caseCallRefusals},
+		{precedenceDoc, "the Route of one method", caseNamedMethod},
 		{callsDoc, "the text form of gRPC-Web", caseTextForm},
 		{callsDoc, "compression", caseCallCompression},
 		{callsDoc, "JSON calls", caseJSONCalls},
@@ -596,6 +602,17 @@ func caseCallRefusals(t *testing.T, g *callNode) {
 			req.Header = append(req.Header, [2]string{"X-Api-Key", g.apiKey})
 			c.wantRefused(t, c.read(t, g.do(t, p, req)), codes.InvalidArgument, "RZ-RT-017", "as the call says it is")
 		}
+	})
+}
+
+// caseNamedMethod checks two Routes of one service: a call of the method that one of them
+// names is that one's, and a call of any other method is the other's.
+func caseNamedMethod(t *testing.T, g *callNode) {
+	eachCall(t, protos(), func(t *testing.T, p proto, by speaker) {
+		c := rpc{by: by, service: sNamed, method: mPut, header: asCase(g.shop.newCase()), msgs: []string{item("pen", 2)}}
+		c.wantReplies(t, g.invoke(t, p, c), replies(mPut, c.msgs))
+		c.method, c.header = mGet, asCase(g.shop.newCase())
+		c.wantRefused(t, g.invoke(t, p, c), codes.PermissionDenied, "RZ-AUTH-010", "")
 	})
 }
 

@@ -277,10 +277,10 @@ func (n *operationNode) bundle() []byte {
 	b.route("plain", "path: {prefix: /plain/}", toUpstream("plain"))
 	b.route("nobody", "path: {prefix: /nobody/}", toUpstream("nobody"))
 	for name, match := range map[string]string{
-		"checkout":  "{operationType: mutation, operationName: Checkout}",
-		"mutations": "{operationType: mutation}",
-		"queries":   "{operationType: query}",
-		"rest":      "",
+		"changes":  "{operationType: mutation}",
+		"checkout": "{operationType: mutation, operationName: Checkout}",
+		"queries":  "{operationType: query}",
+		"rest":     "",
 	} {
 		b.policy("name-"+name, "headers", fmt.Sprintf("{response: {set: [{name: %s, value: %s}]}}", routeField, name))
 		service, criteria := "graphql-h1", "path: {exact: /selected/graphql}, graphql: "+match
@@ -507,8 +507,9 @@ func caseNoOperation(t *testing.T, n *operationNode) {
 }
 
 // caseOperationRoute checks which of four Routes on one path takes a request, by the
-// type and the name of its operation: found before the match in the first 64 KiB of
-// the body, however long that is, or by the hash of a document that the Node knows.
+// type and the name of its operation, the one that has both before the one that has the
+// type alone: found before the match in the first 64 KiB of the body, however long that
+// is, or by the hash of a document that the Node knows.
 // Where neither says it, the request gets no Route, and one that carries no operation
 // that of any request.
 func caseOperationRoute(t *testing.T, n *operationNode) {
@@ -524,7 +525,7 @@ func caseOperationRoute(t *testing.T, n *operationNode) {
 		for _, c := range []struct{ name, contentType, body, route string }{
 			{"an anonymous query", jsonType, operationBody("{me}"), "queries"},
 			{"a named query", jsonType, operationBody("query Checkout{me}"), "queries"},
-			{"an anonymous mutation", jsonType, operationBody("mutation{pay}"), "mutations"},
+			{"an anonymous mutation", jsonType, operationBody("mutation{pay}"), "changes"},
 			{"a mutation of a Route's name", jsonType, operationBody("mutation Checkout{pay}"), "checkout"},
 			{"the one of two that operationName names", jsonType, operationBody("mutation Refund{a}mutation Checkout{pay}", `"operationName":"Checkout"`), "checkout"},
 			{"a subscription", jsonType, operationBody("subscription{s}"), "rest"},
@@ -533,7 +534,7 @@ func caseOperationRoute(t *testing.T, n *operationNode) {
 		} {
 			id := n.origin.newCase()
 			routed(t, c.name, n.post(t, p, target, c.contentType, c.body, [2]string{caseHeader, id}), c.route)
-			if s := n.origin.only(t, id); string(s.Body) != c.body && c.route != "checkout" && c.route != "mutations" && c.route != "queries" {
+			if s := n.origin.only(t, id); string(s.Body) != c.body && c.route != "checkout" && c.route != "changes" && c.route != "queries" {
 				t.Errorf("%s: the origin got %d bytes, want the %d of the client", c.name, len(s.Body), len(c.body))
 			}
 		}

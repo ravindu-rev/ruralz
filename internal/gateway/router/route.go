@@ -26,7 +26,7 @@ type route struct {
 	name  string
 	key   routematch.Key
 	// rank is the precedence position through the any-host entry; within
-	// one host entry it orders Routes by ranks 2 to 6.
+	// one host entry it orders Routes by ranks 2 to 7.
 	rank routematch.Rank
 	// hosts are the distinct host entries; the any-host pattern alone for
 	// a Route without hosts.

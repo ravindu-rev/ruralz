@@ -85,9 +85,13 @@ func TestGraphQLCriteria(t *testing.T) {
 		spec{"a-named", v1alpha1.RouteMatch{Path: exactPath("/named"), GraphQL: byOperation("", "GetOrder")}},
 		spec{"b-typed", v1alpha1.RouteMatch{Path: exactPath("/named"), GraphQL: byOperation("query", "")}},
 
-		spec{"a-typed", v1alpha1.RouteMatch{Path: exactPath("/typed"), GraphQL: byOperation("query", "")}},
+		spec{"b-typed-post", v1alpha1.RouteMatch{Path: exactPath("/typed"), Methods: []string{http.MethodPost}, GraphQL: byOperation("query", "")}},
 		spec{"b-named", v1alpha1.RouteMatch{Path: exactPath("/typed"), GraphQL: byOperation("", "GetOrder")}},
 		spec{"rest", v1alpha1.RouteMatch{Path: exactPath("/typed")}},
+
+		spec{"a-changes", v1alpha1.RouteMatch{Path: exactPath("/first"), GraphQL: byOperation("mutation", "")}},
+		spec{"b-all", v1alpha1.RouteMatch{Path: exactPath("/first"), GraphQL: &v1alpha1.GraphQLMatch{}}},
+		spec{"z-buy", v1alpha1.RouteMatch{Path: exactPath("/first"), GraphQL: byOperation("mutation", "Buy")}},
 
 		spec{"any", v1alpha1.RouteMatch{Path: exactPath("/any"), GraphQL: &v1alpha1.GraphQLMatch{}}},
 		spec{"other", v1alpha1.RouteMatch{Path: exactPath("/any")}},
@@ -112,9 +116,13 @@ func TestGraphQLCriteria(t *testing.T) {
 		{"neither name nor type", "/named", op(syntax.Mutation, "Other"), "", []graphql.Needs{theName, theType}},
 		{"no operation and no other Route", "/named", nil, "", []graphql.Needs{theName}},
 
-		{"type alone decides", "/typed", op(syntax.Query, "GetOrder"), "a-typed", []graphql.Needs{theType}},
+		{"type alone decides", "/typed", op(syntax.Query, "GetOrder"), "b-typed-post", []graphql.Needs{theType}},
 		{"name is read when the type differs", "/typed", op(syntax.Mutation, "GetOrder"), "b-named", []graphql.Needs{theType, theName}},
 		{"neither type nor name", "/typed", op(syntax.Mutation, ""), "rest", []graphql.Needs{theType, theName}},
+
+		{"the Route that names the operation first", "/first", op(syntax.Mutation, "Buy"), "z-buy", []graphql.Needs{both}},
+		{"its type behind that", "/first", op(syntax.Mutation, "Sell"), "a-changes", []graphql.Needs{both}},
+		{"any operation behind both", "/first", op(syntax.Query, "Buy"), "b-all", []graphql.Needs{both}},
 
 		{"any operation", "/any", op(syntax.Mutation, ""), "any", []graphql.Needs{nothing}},
 		{"any but no operation", "/any", nil, "other", []graphql.Needs{nothing}},

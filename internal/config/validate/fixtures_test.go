@@ -124,6 +124,7 @@ func TestFixtures(t *testing.T) {
 		{"023-normalized", "criteria equal after host and path normalization", []string{CodeDuplicateMatch}},
 		{"023-other-listener", "identical criteria on disjoint listeners are accepted", nil},
 		{"023-shared-listener", "identical criteria sharing one listener", []string{CodeDuplicateMatch}},
+		{"023-particular", "Routes for a service and for one method of it, and on one path for any operation, for a type, for one operation of that type and for one of any type, are accepted", nil},
 		{"041-api-key-to-token-url", "a Consumer API key secret also sent to a tokenUrl", []string{CodeDestination}},
 		{"041-env-key", "an env secret whose ignored key differs", []string{CodeDestination}},
 		{"041-file-member", "a whole file and one of its keys with two destinations", []string{CodeDestination}},

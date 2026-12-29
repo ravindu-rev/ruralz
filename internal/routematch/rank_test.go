@@ -55,6 +55,10 @@ func TestCompareRanks(t *testing.T) {
 		GRPC: &GRPCCriteria{Service: "s"}, When: "true",
 	}
 	byOperation := &Criteria{GraphQL: &GraphQLCriteria{OperationName: "Orders"}}
+	byType := &Criteria{GraphQL: &GraphQLCriteria{OperationType: "query"}}
+	byBoth := &Criteria{GraphQL: &GraphQLCriteria{OperationType: "query", OperationName: "Orders"}}
+	byMethod := &Criteria{GRPC: &GRPCCriteria{Service: "s", Method: "m"}}
+	byService := &Criteria{GRPC: &GRPCCriteria{Service: "s"}}
 	threeConstraints := &Criteria{
 		Methods: []string{"GET", "POST", "PUT"}, Headers: []HeaderCriteria{{Name: "a", Exact: "b"}, {Name: "c", Exact: "d"}},
 		When: "true",
@@ -79,10 +83,18 @@ func TestCompareRanks(t *testing.T) {
 		{"4 normalized prefix length", mustRank(t, "", pathC("prefix", "/v1/o"), "z"), mustRank(t, "", pathC("prefix", "/v1/%6F/.."), "a")},
 		{"5 more constraints first", mustRank(t, "", fourConstraints, "z"), mustRank(t, "", threeConstraints, "a")},
 		{"5 graphql before none", mustRank(t, "", byOperation, "z"), mustRank(t, "", &Criteria{}, "a")},
-		{"5 graphql counts once", mustRank(t, "", &Criteria{GraphQL: &GraphQLCriteria{OperationType: "query"}}, "a"), mustRank(t, "", &Criteria{GraphQL: &GraphQLCriteria{OperationType: "query", OperationName: "Orders"}}, "b")},
+		{"5 graphql counts once", mustRank(t, "", &Criteria{GraphQL: byType.GraphQL, Methods: []string{"POST"}}, "z"), mustRank(t, "", byBoth, "a")},
+		{"5 grpc counts once", mustRank(t, "", &Criteria{GRPC: byService.GRPC, When: "true"}, "z"), mustRank(t, "", byMethod, "a")},
 		{"5 regex by constraints only", mustRank(t, "", regexMore, "z"), mustRank(t, "", pathC("regex", "^/v1/orders/[0-9]+$"), "a")},
-		{"6 name in byte order", mustRank(t, "", pathC("prefix", "/v1"), "B"), mustRank(t, "", pathC("prefix", "/v2"), "a")},
-		{"6 regex by name", mustRank(t, "", pathC("regex", "z"), "a"), mustRank(t, "", pathC("regex", "a"), "b")},
+		{"6 method before service", mustRank(t, "", byMethod, "z"), mustRank(t, "", byService, "a")},
+		{"6 operation before type", mustRank(t, "", byOperation, "z"), mustRank(t, "", byType, "a")},
+		{"6 operation of a type before type", mustRank(t, "", byBoth, "z"), mustRank(t, "", byType, "a")},
+		{"6 operation before any operation", mustRank(t, "", byOperation, "z"), mustRank(t, "", &Criteria{GraphQL: &GraphQLCriteria{}}, "a")},
+		{"6 operation before another criterion", mustRank(t, "", byOperation, "z"), mustRank(t, "", &Criteria{Methods: []string{"POST"}}, "a")},
+		{"7 name in byte order", mustRank(t, "", pathC("prefix", "/v1"), "B"), mustRank(t, "", pathC("prefix", "/v2"), "a")},
+		{"7 regex by name", mustRank(t, "", pathC("regex", "z"), "a"), mustRank(t, "", pathC("regex", "a"), "b")},
+		{"7 operations by name", mustRank(t, "", byOperation, "a"), mustRank(t, "", byBoth, "b")},
+		{"7 type and any operation by name", mustRank(t, "", &Criteria{GraphQL: &GraphQLCriteria{}}, "a"), mustRank(t, "", byType, "b")},
 		{"catch-all when true ranks after path routes", mustRank(t, "", pathC("prefix", "/"), "z"), mustRank(t, "", &Criteria{When: "true"}, "a")},
 	}
 	for _, tc := range cases {
@@ -120,6 +132,14 @@ func TestCompareTotalOrder(t *testing.T) {
 			}
 			if (i+j)%3 == 0 {
 				c.When = "true"
+			}
+			switch (i + 2*j) % 5 {
+			case 1:
+				c.GraphQL = &GraphQLCriteria{OperationName: "Orders"}
+			case 2:
+				c.GraphQL = &GraphQLCriteria{OperationType: "query"}
+			case 3:
+				c.GRPC = &GRPCCriteria{Service: "s", Method: "m"}
 			}
 			ranks = append(ranks, mustRank(t, h, c, string(rune('a'+(i*7+j)%5))))
 		}
@@ -159,8 +179,13 @@ func TestRankOf(t *testing.T) {
 		Path: &PathCriteria{Prefix: "/v1/%6Frders"}, Methods: []string{"GET"}, Headers: []HeaderCriteria{{Name: "a", Exact: "b"}},
 		GRPC: &GRPCCriteria{Service: "s"}, When: "true",
 	}, "r")
-	if r.Path != PathPrefix || r.Prefix != "/v1/orders" || r.Constraints != 4 || r.Host.Tier() != HostWildcard || r.Name != "r" {
+	if r.Path != PathPrefix || r.Prefix != "/v1/orders" || r.Constraints != 4 || r.Particular || r.Host.Tier() != HostWildcard || r.Name != "r" {
 		t.Errorf("RankOf = %+v", r)
+	}
+	for _, c := range []*Criteria{{GRPC: &GRPCCriteria{Service: "s", Method: "m"}}, {GraphQL: &GraphQLCriteria{OperationName: "Orders"}}} {
+		if r := mustRank(t, "", c, "r"); !r.Particular || r.Constraints != 1 {
+			t.Errorf("RankOf a Route for one method or operation = %+v, want a particular one with one constraint", r)
+		}
 	}
 	for _, c := range []*Criteria{
 		{Path: &PathCriteria{Template: "/v1/{}"}},

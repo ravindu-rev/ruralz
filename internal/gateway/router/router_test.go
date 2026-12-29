@@ -271,7 +271,7 @@ func TestPrefixSegmentBoundaries(t *testing.T) {
 	}
 }
 
-// TestConstraintsThenName checks ranks 5 and 6: more of methods, headers,
+// TestConstraintsThenName checks ranks 5 and 7: more of methods, headers,
 // grpc and when first, then metadata.name in byte order.
 func TestConstraintsThenName(t *testing.T) {
 	f := newFixture(t, nil,
@@ -289,8 +289,29 @@ func TestConstraintsThenName(t *testing.T) {
 	f.expect(t, req{method: http.MethodDelete, path: "/x"}, "a-none")
 }
 
+// TestNamedMethodFirst checks rank 6 for calls: the Route that names the method
+// comes before the one for the whole service, whatever their names are, unless
+// that has more constraints.
+func TestNamedMethodFirst(t *testing.T) {
+	cart := func(method string) *v1alpha1.GRPCMatch {
+		return &v1alpha1.GRPCMatch{Service: "shop.v1.Cart", Method: method}
+	}
+	gold := []v1alpha1.HeaderMatch{{Name: "x-tier", Exact: "gold"}}
+	f := newFixture(t, nil,
+		spec{"a-service", v1alpha1.RouteMatch{GRPC: cart("")}},
+		spec{"b-gold", v1alpha1.RouteMatch{GRPC: cart(""), Headers: gold}},
+		spec{"z-method", v1alpha1.RouteMatch{GRPC: cart("Get")}},
+	)
+	get, put := req{method: http.MethodPost, path: "/shop.v1.Cart/Get"}, req{method: http.MethodPost, path: "/shop.v1.Cart/Put"}
+	f.expect(t, get, "z-method")
+	f.expect(t, put, "a-service")
+	get.header, put.header = http.Header{"X-Tier": {"gold"}}, http.Header{"X-Tier": {"gold"}}
+	f.expect(t, get, "b-gold")
+	f.expect(t, put, "b-gold")
+}
+
 // TestRegexOrderIgnoresSpecificity checks that regex paths order by ranks
-// 5 and 6 only: a broader expression with the smaller name wins.
+// 5 to 7 only: a broader expression with the smaller name wins.
 func TestRegexOrderIgnoresSpecificity(t *testing.T) {
 	f := newFixture(t, nil,
 		spec{"b-narrow", v1alpha1.RouteMatch{Path: regexPath("/v1/orders/[0-9]+")}},
