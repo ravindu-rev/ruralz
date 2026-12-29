@@ -385,6 +385,8 @@ func TestCall(t *testing.T) {
 		{"models of anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "", "GET", "/v1/models", ""},
 		{"a page of the models of anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "limit=1000&after_id=claude-a", "GET", "/v1/models", "limit=1000&after_id=claude-a"},
 		{"the page before of the models of anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "before_id=claude-a", "GET", "/v1/models", "before_id=claude-a"},
+		{"the models of anthropic of a beta call", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta=true", "GET", "/v1/models", "beta=true"},
+		{"a page of the models of anthropic of a beta call", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta=true&limit=20&after_id=claude-a", "GET", "/v1/models", "beta=true&limit=20&after_id=claude-a"},
 		{"the models of anthropic in one stage", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "lifecycle[]=" + longest, "GET", "/v1/models", "lifecycle[]=" + longest},
 		{
 			"a page of the models of anthropic in every stage", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "lifecycle%5B%5D=retired&limit=5&lifecycle[]=active&lifecycle%5b%5d=deprecated",

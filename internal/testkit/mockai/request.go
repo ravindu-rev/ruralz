@@ -209,7 +209,7 @@ func (q *request) parameters(d v1alpha1.AIDialect) []string {
 	case d == v1alpha1.AIDialectOpenAI && q.op == ListModels:
 		return []string{"limit", "order", "after"}
 	case d == v1alpha1.AIDialectAnthropic && q.op == ListModels:
-		return []string{"limit", "before_id", "after_id", stages}
+		return []string{"beta", "limit", "before_id", "after_id", stages}
 	case d == v1alpha1.AIDialectMistral && q.op == ListModels:
 		return []string{"provider", "model"}
 	case d == v1alpha1.AIDialectAnthropic && q.op == Generate:

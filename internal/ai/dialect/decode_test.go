@@ -460,7 +460,14 @@ func TestDecodeRefusesBeforeTheBody(t *testing.T) {
 		{"beta twice", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta=true&beta=true", "", "query.beta"},
 		{"beta beside a key", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta=true&key=x", "", "query"},
 		{"beta of another name", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "Beta=true", "", "query"},
-		{"beta of the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta=true", "", "query"},
+		{"beta=false at the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "limit=5&beta=false", "", "query.beta"},
+		{"beta without a value at the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta", "", "query.beta"},
+		{"beta twice at the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta=true&beta=true", "", "query.beta"},
+		{"beta of another name at the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "BETA=true", "", "query"},
+		{"beta of the models of openai", v1alpha1.AIDialectOpenAI, "GET", "/v1/models", "beta=true", "", "query"},
+		{"beta of the models of mistral", v1alpha1.AIDialectMistral, "GET", "/v1/models", "beta=true", "", "query"},
+		{"beta of the models of gemini", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "beta=true", "", "query"},
+		{"beta of the models of ollama", v1alpha1.AIDialectOllama, "GET", "/api/tags", "beta=true", "", "query"},
 		{"beta of Responses", v1alpha1.AIDialectOpenAI, "POST", responsesPath, "beta=true", "", "query"},
 		{"a page of messages", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "limit=5", "", "query"},
 		{"a page of chats", v1alpha1.AIDialectOpenAI, "POST", chatPath, "limit=5", "", "query"},
@@ -521,7 +528,7 @@ func TestDecodeFacadeRefuses(t *testing.T) {
 		t.Errorf("the model list is %+v, %v", r, err)
 	}
 	// The Node answers the list itself, and whole.
-	for _, query := range []string{"limit=5", "lifecycle[]=active", "provider=a", "model=a"} {
+	for _, query := range []string{"limit=5", "beta=true", "lifecycle[]=active", "provider=a", "model=a"} {
 		_, err = DecodeFacade(Input{Method: "GET", Path: "/v1/models", Query: query}, Options{})
 		checkRefusal(t, err, "query")
 	}

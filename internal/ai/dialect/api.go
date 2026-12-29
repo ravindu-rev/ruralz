@@ -333,7 +333,7 @@ func (e Endpoint) params() []string {
 	case e.API == APIChat && list && e.Dialect == v1alpha1.AIDialectMistral:
 		return []string{"provider", "model"}
 	case e.API == APIMessages && list:
-		return []string{"limit", "before_id", "after_id", stagesFilter}
+		return []string{"beta", "limit", "before_id", "after_id", stagesFilter}
 	case e.API == APIMessages:
 		return []string{"beta"}
 	case e.API == APIGemini && list:

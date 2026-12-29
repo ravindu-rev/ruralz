@@ -264,6 +264,7 @@ func TestQueryParameters(t *testing.T) {
 	}{
 		{v1alpha1.AIDialectAnthropic, "/v1/messages?beta=true", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`},
 		{v1alpha1.AIDialectAnthropic, "/v1/models?limit=5&after_id=a", ""},
+		{v1alpha1.AIDialectAnthropic, "/v1/models?beta=true&limit=5", ""},
 		{v1alpha1.AIDialectAnthropic, "/v1/models?before_id=a", ""},
 		{v1alpha1.AIDialectAnthropic, "/v1/models?lifecycle[]=active&lifecycle%5B%5D=deprecated&lifecycle[]=retired", ""},
 		{v1alpha1.AIDialectMistral, "/v1/models?provider=a&model=b", ""},
