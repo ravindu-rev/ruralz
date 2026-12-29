@@ -245,7 +245,16 @@ Two settings hold the kernel's own bounds, each a minimum, a default and a maxim
 - The maximum of `net.ipv4.tcp_wmem` bounds what the kernel holds of what a Node sent on one connection. A lower one also slows a large response to a client far away.
 - The maximum of `net.ipv4.tcp_rmem` bounds what the kernel holds of what came on a connection for which the Node sets no bound of its own, such as one to an HTTP/2 Upstream or to the State Store. The Node reads those at once, so little waits there. It is 6 MiB by default before Linux 6.18 and 32 MiB since (hypothesis). A lower one also slows large responses from an HTTP/2 Upstream far away.
 
-Both belong to the network namespace, so a Pod sets them for itself in `securityContext.sysctls`. From Kubernetes 1.32 on, with Linux 4.15 or newer, it needs no allowance of the kubelet for them; older versions need `--allowed-unsafe-sysctls`, and a Pod with host networking cannot set them ([source](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/)). On a VM they belong in a file under `/etc/sysctl.d/`.
+Both belong to the network namespace, so a Pod sets them for itself in `securityContext.sysctls`, which the Helm chart takes for the Nodes from `nodes.sysctls` ([Chart values](01-deployment-topologies.md#chart-values)). From Kubernetes 1.32 on, with Linux 4.15 or newer, it needs no allowance of the kubelet for them; older versions need `--allowed-unsafe-sysctls`, and a Pod with host networking cannot set them ([source](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/)). On a VM they belong in a file under `/etc/sysctl.d/`.
+
+These chart values bound what the kernel holds of what a Node sent on one connection to 1 MiB (target), with the minimum and the default that Linux has:
+
+```yaml
+nodes:
+  sysctls:
+    - name: net.ipv4.tcp_wmem
+      value: "4096 16384 1048576"
+```
 
 ## Worked examples
 

@@ -118,6 +118,41 @@ func TestPodSecurity(t *testing.T) {
 	})
 }
 
+// TestNodeSysctls passes nodes.sysctls to the Nodes' pods as they are, beside
+// the chart's own security settings, and to no other pod. The default sets
+// none, and neither do the values of an earlier chart, which lack the key.
+func TestNodeSysctls(t *testing.T) {
+	own := get[*appsv1.StatefulSet](t, render(t, "crd"), release+"-control").Spec.Template.Spec.SecurityContext
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []corev1.Sysctl
+	}{
+		{"the default", nil, nil},
+		{"the values of an earlier chart, which lack the value", []string{"--set", "nodes.sysctls=null"}, nil},
+		{
+			"values that YAML reads as numbers, and an empty one",
+			[]string{"--set-json", `nodes.sysctls=[{"name":"net.ipv4.tcp_fin_timeout","value":"30"},{"name":"net/ipv4/tcp_retries2","value":"0x8"},{"name":"net.ipv4.ip_local_reserved_ports","value":""}]`},
+			[]corev1.Sysctl{{Name: "net.ipv4.tcp_fin_timeout", Value: "30"}, {Name: "net/ipv4/tcp_retries2", Value: "0x8"}, {Name: "net.ipv4.ip_local_reserved_ports"}},
+		},
+		{
+			"what docs/operations/03-capacity-planning.md shows",
+			[]string{"--values", documentedValues(t, "03-capacity-planning.md", "### Kernel memory")},
+			[]corev1.Sysctl{{Name: "net.ipv4.tcp_wmem", Value: "4096 16384 1048576"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, p := range pods(render(t, "crd", tc.args...)) {
+				want := own.DeepCopy()
+				if p.owner == "StatefulSet "+release+"-nodes" {
+					want.Sysctls = tc.want
+				}
+				equal(t, p.owner+": securityContext", p.template.Spec.SecurityContext, want)
+			}
+		})
+	}
+}
+
 // TestVolumes holds every pod to volumes it can mount: each mount names a
 // volume and each volume is mounted, and a Secret or ConfigMap the chart
 // does not render is optional, but for the fingerprints a Node pod waits

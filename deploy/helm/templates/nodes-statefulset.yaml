@@ -43,6 +43,10 @@ spec:
       terminationGracePeriodSeconds: 45
       securityContext:
         {{- include "ruralz.podSecurity" . | nindent 8 }}
+        {{- with .Values.nodes.sysctls }}
+        sysctls:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
       topologySpreadConstraints:
         {{- include "ruralz.spread" $labels | nindent 8 }}
       containers:

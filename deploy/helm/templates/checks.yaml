@@ -18,6 +18,13 @@ object.
 {{- if lt (int $scale.maxReplicas) (int $scale.minReplicas) }}
 {{- fail (printf "nodes.autoscaling.maxReplicas %d is less than minReplicas %d" (int $scale.maxReplicas) (int $scale.minReplicas)) }}
 {{- end }}
+{{- $sysctls := dict }}
+{{- range $i, $entry := .Values.nodes.sysctls }}
+{{- if hasKey $sysctls $entry.name }}
+{{- fail (printf "nodes.sysctls[%d] sets %s again: Kubernetes takes one entry for each name" $i $entry.name) }}
+{{- end }}
+{{- $_ := set $sysctls $entry.name true }}
+{{- end }}
 {{- if .Values.control.enabled }}
 {{- $config := .Values.control.config }}
 {{- if (get $config "bootstrap" | default dict).adminCredentialFile }}
