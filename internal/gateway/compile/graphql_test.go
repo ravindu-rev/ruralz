@@ -9,13 +9,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/config/loader"
+	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -158,6 +163,57 @@ func TestSessionRoutes(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"any", "both", "federated"}; !slices.Equal(got, want) {
 		t.Errorf("SessionRoutes = %v, want %v", got, want)
+	}
+}
+
+// TestOperationRoutes: validation and the Router read match.graphql alike. Routes that
+// differ in it alone stand beside each other in every combination of its members, and an
+// operation goes to the one that says most of it, whatever the names of the Routes are. Two
+// Routes with the same members are RZ-CFG-023, so no Router ever has to choose between them
+// (docs/architecture/03-data-plane.md "Precedence").
+func TestOperationRoutes(t *testing.T) {
+	h := servingHarness(t)
+	route := func(name, match string) string {
+		if match != "" {
+			match = "    graphql: " + match + "\n"
+		}
+		return doc("Route", name, "  match:\n    path:\n      exact: /graphql\n"+match+"  upstreams:\n    - name: shop\n")
+	}
+	// The Routes in their order, the first highest.
+	matches := []string{"{operationType: query, operationName: Orders}", "{operationName: Orders}", "{operationType: query}", "{}", ""}
+	for _, names := range []string{"abcde", "edcba"} {
+		docs := []string{gateway(""), graphQLDoc("shop")}
+		for i, m := range matches {
+			docs = append(docs, route(names[i:i+1], m))
+		}
+		s := h.mustCompile(h.validate(docs...), nil).Snapshot
+		for i, op := range []snapshot.Operation{
+			{Selector: gql.Selector{Type: syntax.Query, Name: "Orders"}},
+			{Selector: gql.Selector{Type: syntax.Mutation, Name: "Orders"}},
+			{Selector: gql.Selector{Type: syntax.Query, Name: "Items"}},
+			{Selector: gql.Selector{Type: syntax.Mutation}},
+			{None: true},
+		} {
+			op.Read, op.Known = true, gql.Needs{Type: true, Name: true}
+			header := http.Header{}
+			res := s.Routers["http"].Match(&snapshot.MatchRequest{
+				Host: "shop.example", Path: "/graphql", Method: http.MethodPost, Header: header, Operation: op,
+				Vars: &expr.Vars{Request: &expr.Request{Method: http.MethodPost, Host: "shop.example", Path: "/graphql", Header: header}, Now: t0},
+			}, nil)
+			if res.Route < 0 || s.Routes[res.Route].Name != names[i:i+1] || res.Err != nil {
+				t.Errorf("with the names %s operation %+v gets %+v, want the Route with match.graphql %q", names, op.Selector, res, matches[i])
+			}
+		}
+	}
+	for _, m := range matches {
+		bundle := strings.Join([]string{gateway(""), graphQLDoc("shop"), route("a", m), route("b", m)}, "---\n")
+		res, err := h.tc.pipe.Run(t.Context(), pipeline.Request{Source: loader.Source{FS: fstest.MapFS{"ruralz.yaml": {Data: []byte(bundle)}}, Path: "."}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ds := res.Diagnostics; res.Validated != nil || len(ds) != 1 || ds[0].Code != "RZ-CFG-023" {
+			t.Errorf("two Routes with match.graphql %q give %q, want RZ-CFG-023 alone", m, lines(ds))
+		}
 	}
 }
 

@@ -4,6 +4,7 @@
 package router
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
@@ -26,13 +27,13 @@ import (
 // (docs/engineering/03-testing-and-quality-strategy.md "Fuzzing": matches
 // equal those of a reference matcher). It reads docs/architecture/
 // 03-data-plane.md "Precedence" and Figure 2 literally: every (Route,
-// host entry) pair whose host and path match is ranked with
-// routematch.Compare, and the first whose other criteria hold wins; a
-// match.when error stops. A Route with match.graphql has the operation of the
-// request read, as far as it compares it, and only when everything else about
-// the Route matches. Once a call in JSON came to such a Route, the first that matches
-// it gets it only with match.grpc. It shares only the routematch primitives with the
-// Router, not its trie or its lists.
+// host entry) pair whose host and path match is ranked with refCompare, and
+// the first whose other criteria hold wins; a match.when error stops. A Route
+// with match.graphql has the operation of the request read, as far as it
+// compares it, and only when everything else about the Route matches. Once a
+// call in JSON came to such a Route, the first that matches it gets it only
+// with match.grpc. It shares only the routematch primitives with the Router,
+// not its trie, its lists or its order by criteria.
 
 // refRoute is a Route as the reference matcher sees it.
 type refRoute struct {
@@ -53,6 +54,47 @@ type refResult struct {
 	known graphql.Needs
 }
 
+// refCandidate is a Route reached through one of its host entries.
+type refCandidate struct {
+	rt     *refRoute
+	rank   routematch.Rank
+	params []expr.Param
+}
+
+// refCompare orders two candidates by the ranks of "Precedence": 1 to 4, the host and
+// the path, with routematch.Compare, and 5 to 8 by what it reads in their criteria.
+func refCompare(a, b refCandidate) int {
+	place := func(r routematch.Rank) routematch.Rank {
+		return routematch.Rank{Host: r.Host, Path: r.Path, Template: r.Template, Prefix: r.Prefix}
+	}
+	ca, cb := refCriteria(&a.rt.c), refCriteria(&b.rt.c)
+	return cmp.Or(routematch.Compare(place(a.rank), place(b.rank)), slices.Compare(cb[:], ca[:]), strings.Compare(a.rt.name, b.rt.name))
+}
+
+// refCriteria is what ranks 5 to 7 compare, more of each first: how many of methods,
+// headers, grpc, graphql and when are set, whether a method or an operation is named, and
+// how many members graphql has.
+func refCriteria(c *routematch.Criteria) (ranks [3]int) {
+	for _, set := range []bool{len(c.Methods) > 0, len(c.Headers) > 0, c.GRPC != nil, c.GraphQL != nil, c.When != ""} {
+		if set {
+			ranks[0]++
+		}
+	}
+	if c.GRPC != nil && c.GRPC.Method != "" {
+		ranks[1] = 1
+	}
+	if g := c.GraphQL; g != nil {
+		if g.OperationName != "" {
+			ranks[1] = 1
+			ranks[2]++
+		}
+		if g.OperationType != "" {
+			ranks[2]++
+		}
+	}
+	return ranks
+}
+
 // referenceMatch answers one request, which carries op, nil or jsonCall for no
 // operation.
 func referenceMatch(hostnames []string, routes []refRoute, method, rawHost, path string, h http.Header, op *graphql.Selector) refResult {
@@ -64,12 +106,7 @@ func referenceMatch(hostnames []string, routes []refRoute, method, rawHost, path
 	}) {
 		return none
 	}
-	type candidate struct {
-		rt     *refRoute
-		rank   routematch.Rank
-		params []expr.Param
-	}
-	var cands []candidate
+	var cands []refCandidate
 	for i := range routes {
 		rt := &routes[i]
 		patterns := []routematch.HostPattern{{}}
@@ -89,10 +126,10 @@ func referenceMatch(hostnames []string, routes []refRoute, method, rawHost, path
 			if err != nil {
 				panic(err)
 			}
-			cands = append(cands, candidate{rt: rt, rank: rank, params: params})
+			cands = append(cands, refCandidate{rt: rt, rank: rank, params: params})
 		}
 	}
-	slices.SortStableFunc(cands, func(a, b candidate) int { return routematch.Compare(a.rank, b.rank) })
+	slices.SortStableFunc(cands, refCompare)
 	// "Compiled structure": a CORS preflight, an OPTIONS request with
 	// Origin and Access-Control-Request-Method, meets methods when they
 	// list the method it asks for or OPTIONS.
@@ -346,17 +383,26 @@ func genMatch(g *gen) v1alpha1.RouteMatch {
 	if i := g.n(len(whenSources()) + 3); i < len(whenSources()) {
 		m.When = whenSources()[i]
 	}
+	m.GraphQL = genGraphQL(g)
+	return m
+}
+
+// genGraphQL returns a generated match.graphql, nil for none.
+func genGraphQL(g *gen) *v1alpha1.GraphQLMatch {
 	switch g.n(8) {
 	case 1:
-		m.GraphQL = byOperation("query", "")
+		return byOperation("query", "")
 	case 2:
-		m.GraphQL = byOperation("", "Orders")
+		return byOperation("", "Orders")
 	case 3:
-		m.GraphQL = byOperation("mutation", "Orders")
+		return byOperation("mutation", "Orders")
 	case 4:
-		m.GraphQL = &v1alpha1.GraphQLMatch{}
+		return byOperation("", "")
+	case 5:
+		return byOperation("query", "Orders")
+	default:
+		return nil
 	}
-	return m
 }
 
 // genOperation returns the operation of a generated request, nil or jsonCall for none.
@@ -471,6 +517,11 @@ func checkReference(t *testing.T, progs map[string]expr.Program, data []byte) {
 	)
 	for range 1 + g.n(8) {
 		m := genMatch(g)
+		if len(matches) > 0 && g.n(4) == 1 {
+			// One that differs from another Route in match.graphql alone.
+			m = matches[g.n(len(matches))]
+			m.GraphQL = genGraphQL(g)
+		}
 		name := fmt.Sprintf("%c-%d", 'a'+g.n(3), idx)
 		routes = append(routes, Route{Index: idx, Name: name, Match: &m, When: progs[m.When]})
 		refs = append(refs, refRoute{index: idx, name: name, c: routematch.CriteriaOf(&m), when: progs[m.When]})

@@ -268,6 +268,65 @@ func TestCallInJSON(t *testing.T) {
 	}
 }
 
+// TestOperationMembersFirst checks precedence ranks 5 to 7 for every two values of
+// match.graphql: of two Routes that differ in it alone, the one that names the operation
+// comes first, and of two that both do or both do not the one with more members, whatever
+// their names are. The other one gets the operations that the first does not match. Two
+// Routes with equal values are refused, so names never decide between two that both match
+// (docs/architecture/03-data-plane.md "Precedence").
+func TestOperationMembersFirst(t *testing.T) {
+	matches := func(m *v1alpha1.GraphQLMatch, op *graphql.Selector) bool {
+		return m == nil || op != nil && (m.OperationType == "" || string(m.OperationType) == string(op.Type)) &&
+			(m.OperationName == "" || m.OperationName == op.Name)
+	}
+	// The values in their order, the first highest.
+	order := []struct {
+		name  string
+		value *v1alpha1.GraphQLMatch
+	}{
+		{"type and name", byOperation("query", "Orders")},
+		{"name", byOperation("", "Orders")},
+		{"type", byOperation("query", "")},
+		{"any operation", byOperation("", "")},
+		{"no match.graphql", nil},
+	}
+	for i, first := range order {
+		for j, then := range order[i:] {
+			for _, names := range [][2]string{{"a", "z"}, {"z", "a"}} {
+				t.Run(first.name+" and "+then.name+", named "+names[0]+" and "+names[1], func(t *testing.T) {
+					routes := compileSpecs(t, []spec{
+						{names[1], v1alpha1.RouteMatch{Path: exactPath("/graphql"), GraphQL: then.value}},
+						{names[0], v1alpha1.RouteMatch{Path: exactPath("/graphql"), GraphQL: first.value}},
+					})
+					r, err := Compile(nil, routes)
+					if j == 0 {
+						if code := errCode(err); code != codeDuplicate {
+							t.Errorf("Compile of two equal Routes = %v, want %s", err, codeDuplicate)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, op := range []*graphql.Selector{
+						op(syntax.Query, "Orders"), op(syntax.Mutation, "Orders"), op(syntax.Query, "Items"), op(syntax.Mutation, "Items"), op(syntax.Query, ""), nil,
+					} {
+						want := int32(-1)
+						if matches(first.value, op) {
+							want = 1
+						} else if matches(then.value, op) {
+							want = 0
+						}
+						if res, _ := choose(t, r, matchRequest(http.MethodPost, "shop.example", "/graphql", nil), op); res.Route != want || res.Err != nil {
+							t.Errorf("operation %v gets Route %d (%v), want %d", op, res.Route, res.Err, want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 // TestGraphQLBeforePlainRoute checks precedence rank 5: of two Routes that
 // differ in match.graphql alone the one with it comes first, whatever their
 // names are.

@@ -31,7 +31,7 @@ type Route struct {
 	// Index is the Route's position in snapshot.Snapshot.Routes, which
 	// Match returns.
 	Index int32
-	// Name is metadata.name, precedence rank 7.
+	// Name is metadata.name, precedence rank 8.
 	Name string
 	// Match is Route.spec.match; nil matches every request.
 	Match *v1alpha1.RouteMatch
@@ -83,7 +83,7 @@ func Compile(hostnames []string, routes []Route) (*Router, error) {
 		}
 	}
 	// Two Routes in one list share their host entry and path, so the
-	// precedence order restricted to a list is ranks 5 to 7; adding the
+	// precedence order restricted to a list is ranks 5 to 8; adding the
 	// Routes sorted keeps every list in that order.
 	slices.SortStableFunc(compiled, func(a, b *route) int { return routematch.Compare(a.rank, b.rank) })
 	for _, rt := range compiled {

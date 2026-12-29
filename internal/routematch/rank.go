@@ -45,6 +45,8 @@ type Rank struct {
 	// Particular is set for a Route that names the method in grpc or the
 	// operation in graphql, and not the service or the type alone.
 	Particular bool
+	// Members counts the members of graphql that are set (0 to 2).
+	Members int
 	// Name is the Route's metadata.name.
 	Name string
 }
@@ -53,7 +55,7 @@ type Rank struct {
 // through host (the zero pattern for a Route without hosts). It fails, with
 // [CodeInvalid], only for a template or prefix that validation rejects.
 func RankOf(host HostPattern, c *Criteria, name string) (Rank, error) {
-	r := Rank{Host: host, Path: PathAny, Constraints: Constraints(c), Particular: particular(c), Name: name}
+	r := Rank{Host: host, Path: PathAny, Constraints: Constraints(c), Particular: particular(c), Members: members(c), Name: name}
 	switch p := c.Path; {
 	case p == nil:
 	case p.Exact != "":
@@ -104,6 +106,21 @@ func particular(c *Criteria) bool {
 	return c.GRPC != nil && c.GRPC.Method != "" || c.GraphQL != nil && c.GraphQL.OperationName != ""
 }
 
+// members returns how many of operationType and operationName the graphql
+// criterion of c sets, 0 without one: precedence rank 7.
+func members(c *Criteria) int {
+	n := 0
+	if c.GraphQL != nil {
+		if c.GraphQL.OperationType != "" {
+			n++
+		}
+		if c.GraphQL.OperationName != "" {
+			n++
+		}
+	}
+	return n
+}
+
 // Compare returns a negative number when a takes precedence over b, a
 // positive number when b does, and 0 only for equal positions. The order is
 // total, highest first (DP "Precedence"):
@@ -118,11 +135,15 @@ func particular(c *Criteria) bool {
 //  5. More of methods, headers, grpc, graphql and when set first.
 //  6. A Route that names the method in grpc or the operation in graphql before
 //     one that does not.
-//  7. metadata.name in byte order.
+//  7. More of operationType and operationName of graphql set first.
+//  8. metadata.name in byte order.
 //
-// Ranks 3 and 4 do not apply to regex paths, which order by ranks 5 to 7
+// Ranks 3 and 4 do not apply to regex paths, which order by ranks 5 to 8
 // only. Two templates that both match one path have the same number of
 // segments, so rank 3 there is exactly the literal-before-parameter rule.
+//
+// Two Routes that differ in graphql alone and both match an operation never
+// come to rank 8, so their names decide nothing.
 func Compare(a, b Rank) int {
 	if c := cmp.Compare(a.Host.Tier(), b.Host.Tier()); c != 0 {
 		return c
@@ -152,6 +173,9 @@ func Compare(a, b Rank) int {
 			return -1
 		}
 		return 1
+	}
+	if c := cmp.Compare(b.Members, a.Members); c != 0 {
+		return c
 	}
 	return strings.Compare(a.Name, b.Name)
 }

@@ -237,9 +237,12 @@ Two Routes with identical match criteria on a common listener are rejected at va
 | 4 | Within `prefix` | Longer prefix first |
 | 5 | Constraint count | More of `methods`, `headers`, `grpc`, `graphql`, `when` set first; each counts once, whatever it holds |
 | 6 | One method or operation | A Route that names the method in `grpc`, or the operation in `graphql`, before one that does not, such as one that names the service or the type alone; Planned (M3: gRPC and GraphQL) |
-| 7 | Tie-break | `metadata.name` in byte order |
+| 7 | Members of `graphql` | More of `operationType` and `operationName` set first; a Route without `graphql`, or with an empty one, sets none; Planned (M3: gRPC and GraphQL) |
+| 8 | Tie-break | `metadata.name` in byte order |
 
-Regex specificity is undecidable, so `regex` paths are ordered only by ranks 5 to 7. The Router picks the first candidate whose remaining criteria match, falling through when `methods`, `headers`, `grpc` or `graphql` fails or `when` is false; none left gives 404 `RZ-RT-001`. `when` sees the candidate's template captures as `request.pathParams`. A `match.when` runtime error returns 500 `RZ-RT-006` without fallthrough, so an erroring guard cannot divert traffic to a less protected Route. The span is `ruralz.route.match`.
+Names thus never decide between two Routes that differ in `match.graphql` alone and both match an operation: the Route that sets the type and the name comes first, then the name alone, then the type alone, then an empty `match.graphql`, then none.
+
+Regex specificity is undecidable, so `regex` paths are ordered only by ranks 5 to 8. The Router picks the first candidate whose remaining criteria match, falling through when `methods`, `headers`, `grpc` or `graphql` fails or `when` is false; none left gives 404 `RZ-RT-001`. `when` sees the candidate's template captures as `request.pathParams`. A `match.when` runtime error returns 500 `RZ-RT-006` without fallthrough, so an erroring guard cannot divert traffic to a less protected Route. The span is `ruralz.route.match`.
 
 *Figure 2: Route selection from a request's headers, and from its GraphQL operation where a Route compares it.*
 

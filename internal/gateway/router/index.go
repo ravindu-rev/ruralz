@@ -111,7 +111,7 @@ func (e *entry) add(rt *route) {
 }
 
 // match tries the entry's candidates for the request in precedence ranks
-// 2 to 7: exact, template, prefix, regex, no path. It reports whether
+// 2 to 8: exact, template, prefix, regex, no path. It reports whether
 // matching is over.
 func (e *entry) match(m *matcher) bool {
 	path := m.q.Path

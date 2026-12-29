@@ -271,7 +271,7 @@ func TestPrefixSegmentBoundaries(t *testing.T) {
 	}
 }
 
-// TestConstraintsThenName checks ranks 5 and 7: more of methods, headers,
+// TestConstraintsThenName checks ranks 5 and 8: more of methods, headers,
 // grpc and when first, then metadata.name in byte order.
 func TestConstraintsThenName(t *testing.T) {
 	f := newFixture(t, nil,
@@ -311,7 +311,7 @@ func TestNamedMethodFirst(t *testing.T) {
 }
 
 // TestRegexOrderIgnoresSpecificity checks that regex paths order by ranks
-// 5 to 7 only: a broader expression with the smaller name wins.
+// 5 to 8 only: a broader expression with the smaller name wins.
 func TestRegexOrderIgnoresSpecificity(t *testing.T) {
 	f := newFixture(t, nil,
 		spec{"b-narrow", v1alpha1.RouteMatch{Path: regexPath("/v1/orders/[0-9]+")}},
