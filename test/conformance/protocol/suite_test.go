@@ -40,6 +40,10 @@
 // trailer sections, on every client protocol, and what the Response Cache
 // keeps of such answers.
 //
+// Rego: what a client gets of a Route whose authz.opa Policy decides
+// (docs/architecture/08-security-and-identity.md "OPA and Cedar schemas"), also with
+// values that would take the engine too long, which count only where the Rego reads them.
+//
 // Event streams: docs/architecture/07-multi-protocol.md "Server-Sent Events"
 // and the HTTP and SSE column of "Termination per protocol", one step at a
 // time: the origin sends a piece only once the client got what came of the

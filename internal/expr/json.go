@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -27,79 +27,133 @@ import (
 // there twice, and the caller never modifies what BaseJSON returns. An error is
 // a Value that cannot be converted.
 func BaseJSON(v *Vars, withBody bool) (map[string]any, error) {
-	out := map[string]any{"request": nil, "source": nil, "route": nil, "consumer": nil, "auth": nil}
-	if v == nil {
-		return out, nil
-	}
-	if r := v.Request; r != nil {
-		req, err := requestJSON(r, withBody)
-		if err != nil {
-			return nil, err
-		}
-		out["request"] = req
-	}
-	if s := v.Source; s != nil {
-		out["source"] = map[string]any{
-			"ip":                ipString(s),
-			"port":              json.Number(fmt.Sprint(s.Port)),
-			"tlsVersion":        tlsVersion(s.TLSVersion),
-			"clientCertSubject": s.ClientCertSubject,
-		}
-	}
-	if r := v.Route; r != nil {
-		out["route"] = map[string]any{"name": r.Name, "labels": stringMap(r.Labels)}
-	}
-	if c := v.Consumer; c != nil {
-		out["consumer"] = map[string]any{
-			"name": c.Name, "tier": c.Tier, "tags": stringList(c.Tags), "labels": stringMap(c.Labels), "quotas": stringList(c.Quotas),
-		}
-	}
-	if a := v.Auth; a != nil {
-		claims := any(map[string]any{})
-		if a.Claims != nil {
-			n, err := treeOf(a.Claims)
-			if err != nil {
-				return nil, fmt.Errorf("expr: auth.claims: %w", err)
-			}
-			if n != nil {
-				claims = n
-			}
-		}
-		out["auth"] = map[string]any{"method": a.Method, "claims": claims}
-	}
-	return out, nil
+	return Whole().BaseJSON(v, withBody)
 }
 
-// requestJSON is request as BaseJSON writes it.
-func requestJSON(r *Request, withBody bool) (map[string]any, error) {
-	params := make(map[string]any, len(r.PathParams))
-	raw := make(map[string]any, len(r.PathParams))
-	for _, p := range r.PathParams {
-		// The first capture of a name wins, as in CEL.
-		if _, dup := params[p.Name]; !dup {
-			params[p.Name], raw[p.Name] = p.Value, p.Raw
+// BaseJSON returns the part p of what the function BaseJSON returns, and makes nothing
+// else: the claims of a token, say, are not looked at where p does not hold them.
+func (p *Excerpt) BaseJSON(v *Vars, withBody bool) (map[string]any, error) {
+	if v == nil {
+		v = &Vars{}
+	}
+	return p.object([]string{"request", "source", "route", "consumer", "auth"}, func(name string, p *Excerpt) (any, error) {
+		switch {
+		case name == "request" && v.Request != nil:
+			return requestJSON(v.Request, p, withBody)
+		case name == "source" && v.Source != nil:
+			return sourceJSON(v.Source, p)
+		case name == "route" && v.Route != nil:
+			return routeJSON(v.Route, p)
+		case name == "consumer" && v.Consumer != nil:
+			return consumerJSON(v.Consumer, p)
+		case name == "auth" && v.Auth != nil:
+			return authJSON(v.Auth, p)
+		default:
+			return nil, nil
 		}
+	})
+}
+
+// requestJSON is the part p of request as BaseJSON writes it.
+func requestJSON(r *Request, p *Excerpt, withBody bool) (map[string]any, error) {
+	names := []string{"method", "scheme", "host", "path", "pathParams", "rawPathParams", "query", "headers", "body"}
+	if !withBody {
+		names = names[:len(names)-1]
 	}
-	query := map[string]any{}
-	for k, val := range r.Query() {
-		query[k] = val
-	}
-	req := map[string]any{
-		"method": r.Method, "scheme": r.Scheme, "host": r.Host, "path": r.Path,
-		"pathParams": params, "rawPathParams": raw, "query": query, "headers": requestHeaders(r.Header),
-	}
-	if withBody {
-		var body any
-		if r.Body != nil {
-			n, err := treeOf(r.Body)
+	return p.object(names, func(name string, p *Excerpt) (any, error) {
+		switch name {
+		case "method":
+			return r.Method, nil
+		case "scheme":
+			return r.Scheme, nil
+		case "host":
+			return r.Host, nil
+		case "path":
+			return r.Path, nil
+		case "pathParams":
+			return pathParams(r.PathParams, p, func(c *Param) string { return c.Value }), nil
+		case "rawPathParams":
+			return pathParams(r.PathParams, p, func(c *Param) string { return c.Raw }), nil
+		case "query":
+			return stringMap(r.Query(), p), nil
+		case "headers":
+			return requestHeaders(r.Header, p), nil
+		default:
+			if r.Body == nil {
+				return nil, nil
+			}
+			body, err := treeOf(r.Body)
 			if err != nil {
 				return nil, fmt.Errorf("expr: request.body: %w", err)
 			}
-			body = n
+			return p.Of(body), nil
 		}
-		req["body"] = body
-	}
-	return req, nil
+	})
+}
+
+// sourceJSON is the part p of source as BaseJSON writes it.
+func sourceJSON(s *Source, p *Excerpt) (map[string]any, error) {
+	return p.object([]string{"ip", "port", "tlsVersion", "clientCertSubject"}, func(name string, _ *Excerpt) (any, error) {
+		switch name {
+		case "ip":
+			return ipString(s), nil
+		case "port":
+			return json.Number(strconv.Itoa(s.Port)), nil
+		case "tlsVersion":
+			return tlsVersion(s.TLSVersion), nil
+		default:
+			return s.ClientCertSubject, nil
+		}
+	})
+}
+
+// routeJSON is the part p of route as BaseJSON writes it.
+func routeJSON(r *Route, p *Excerpt) (map[string]any, error) {
+	return p.object([]string{"name", "labels"}, func(name string, p *Excerpt) (any, error) {
+		if name == "name" {
+			return r.Name, nil
+		}
+		return stringMap(r.Labels, p), nil
+	})
+}
+
+// consumerJSON is the part p of consumer as BaseJSON writes it.
+func consumerJSON(c *Consumer, p *Excerpt) (map[string]any, error) {
+	return p.object([]string{"name", "tier", "tags", "labels", "quotas"}, func(name string, p *Excerpt) (any, error) {
+		switch name {
+		case "name":
+			return c.Name, nil
+		case "tier":
+			return c.Tier, nil
+		case "tags":
+			return p.Of(stringList(c.Tags)), nil
+		case "labels":
+			return stringMap(c.Labels, p), nil
+		default:
+			return p.Of(stringList(c.Quotas)), nil
+		}
+	})
+}
+
+// authJSON is the part p of auth as BaseJSON writes it: a method without claims has an
+// empty object of them.
+func authJSON(a *Auth, p *Excerpt) (map[string]any, error) {
+	return p.object([]string{"method", "claims"}, func(name string, p *Excerpt) (any, error) {
+		if name == "method" {
+			return a.Method, nil
+		}
+		var claims any
+		if a.Claims != nil {
+			var err error
+			if claims, err = treeOf(a.Claims); err != nil {
+				return nil, fmt.Errorf("expr: auth.claims: %w", err)
+			}
+		}
+		if claims == nil {
+			return map[string]any{}, nil
+		}
+		return p.Of(claims), nil
+	})
 }
 
 // treeOf returns v as a JSON tree for reading: the tree that it is made of, or
@@ -111,20 +165,38 @@ func treeOf(v Value) (any, error) {
 	return v.Native()
 }
 
-// requestHeaders is request.headers: lowercased names in ascending byte
-// order, each the field JoinedHeader reads, Host left out.
-func requestHeaders(h http.Header) map[string]any {
-	out := make(map[string]any, len(h))
-	names := make([]string, 0, len(h))
-	for k := range h {
-		if n := strings.ToLower(k); n != "host" {
-			names = append(names, n)
+// pathParams is the part p of the captures of the path, the text of each by value: of two
+// with one name the first wins, as in CEL.
+func pathParams(params []Param, p *Excerpt, value func(*Param) string) map[string]any {
+	out := make(map[string]any, len(params))
+	for i := range params {
+		name := params[i].Name
+		if _, dup := out[name]; !dup && p.Has(name) {
+			out[name] = value(&params[i])
 		}
 	}
-	slices.Sort(names)
-	for _, n := range slices.Compact(names) {
-		if val, ok := JoinedHeader(h, n); ok {
-			out[n] = val
+	return out
+}
+
+// requestHeaders is the part p of request.headers: lowercased names, each the field
+// JoinedHeader reads, Host left out.
+func requestHeaders(h http.Header, p *Excerpt) map[string]any {
+	names := make([]string, 0, max(len(h), len(p.members)))
+	for name := range p.members {
+		if name == strings.ToLower(name) {
+			names = append(names, name)
+		}
+	}
+	if p.whole {
+		names = names[:0]
+		for k := range h {
+			names = append(names, strings.ToLower(k))
+		}
+	}
+	out := make(map[string]any, len(names))
+	for _, name := range names {
+		if val, ok := JoinedHeader(h, name); ok && name != "host" {
+			out[name] = val
 		}
 	}
 	return out
@@ -151,11 +223,13 @@ func tlsVersion(v uint16) string {
 	}
 }
 
-// stringMap converts m to a JSON object; nil is the empty object.
-func stringMap(m map[string]string) map[string]any {
+// stringMap is the part p of m as a JSON object; nil is the empty object.
+func stringMap(m map[string]string, p *Excerpt) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		out[k] = v
+		if p.Has(k) {
+			out[k] = v
+		}
 	}
 	return out
 }

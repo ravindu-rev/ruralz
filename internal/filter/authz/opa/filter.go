@@ -24,10 +24,12 @@
 // # Decision
 //
 // The query runs once per request, on the request goroutine, in
-// onRequestBody when the engine may read input.request.body, which makes
+// onRequestBody when it may read input.request.body, which makes
 // the body a gate, else in onRequestHeaders. Its input is the base
 // variables as JSON (expr.BaseJSON), with request.body only in
-// onRequestBody. Only true allows; false, undefined or a value that is no
+// onRequestBody. A Filter makes and converts only the members that the
+// Rego refers to (check.Program.Reads), which it cannot tell from all of
+// them. Only true allows; false, undefined or a value that is no
 // boolean denies with 403 RZ-AUTH-011. An evaluation error, a built-in's
 // error included (strict built-in errors), or the deadline, the smaller of
 // the time left in the request and Deadline, cannot decide: 403
@@ -55,14 +57,15 @@
 // than 4,300 digits (target), those that its exponent stands for included, with exponents
 // that stand for more than 524,288 digits (target) in all, or with more than 64 names and
 // texts (target) that OPA's hash puts next to another one, which only happens on purpose.
-// A module can still call a built-in that takes long for a large body, such as sort.
+// What the Rego does not read of the request does not count. A module can still call a
+// built-in that takes long for a large body, such as sort.
 //
 // # Memory
 //
-// Rego reads values of OPA's own, so the decoded body is there a second time while
-// the query runs, as ast.InterfaceToValue makes it: some 40 bytes for an element of an
-// array and some 350 for an object of one member. A Filter reserves what that takes at
-// most, by the shape of the body, before it converts
+// Rego reads values of OPA's own, so what it reads of the decoded body is there a second
+// time while the query runs, as ast.InterfaceToValue makes it: some 40 bytes for an element
+// of an array and some 350 for an object of one member. A Filter reserves what that takes
+// at most, by the shape of the body, before it converts
 // (docs/architecture/02-configuration-model.md "Body buffering and limits"), and gives
 // it back after the decision; a refused reservation is filter.ErrBudget as above. Of
 // the query's result nothing is made but whether it is true, so a rule whose value is a
@@ -190,9 +193,6 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	if !ok || prog == nil {
 		return nil, fmt.Errorf("%w: the engine is %T", ErrNoEngine, eng.Value)
 	}
-	if prog.ReadsBody && decide != phase.OnRequestBody {
-		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: the Rego reads input.request.body, which %s does not provide", decide)
-	}
 	deadline := f.Deadline
 	if deadline <= 0 {
 		deadline = Deadline
@@ -202,7 +202,7 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 		clk = clock.Real()
 	}
 	key := preparedKey{engine: prog.Key, query: cfg.Query}
-	var pq *rego.PreparedEvalQuery
+	var pq *prepared
 	if prev, ok := env.Previous.(*Filter); ok && prev != nil && prev.key == key {
 		pq = prev.query
 	}
@@ -217,7 +217,10 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 		if err != nil {
 			return nil, err
 		}
-		pq = v.(*rego.PreparedEvalQuery)
+		pq = v.(*prepared)
+	}
+	if decide != phase.OnRequestBody && pq.reads.Has("request", "body") {
+		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: the Rego reads input.request.body, which %s does not provide", decide)
 	}
 	return &Filter{
 		Decider: auth.NewAuthz(env.Metrics), query: pq, key: key, decide: decide,
@@ -225,9 +228,16 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	}, nil
 }
 
+// prepared is a query as a Filter evaluates it.
+type prepared struct {
+	rego.PreparedEvalQuery
+	// reads is the part of the input that it can read.
+	reads *expr.Excerpt
+}
+
 // prepareQuery prepares query on prog's compiler over its data: RZ-CFG-053
 // when it does not prepare.
-func prepareQuery(ctx context.Context, prog *check.Program, query string) (*rego.PreparedEvalQuery, error) {
+func prepareQuery(ctx context.Context, prog *check.Program, query string) (*prepared, error) {
 	r := rego.New(
 		rego.Compiler(prog.Compiler),
 		rego.Store(newStore(prog.Data)),
@@ -242,7 +252,7 @@ func prepareQuery(ctx context.Context, prog *check.Program, query string) (*rego
 		}
 		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: config.query %q does not prepare: %v", query, err)
 	}
-	return &pq, nil
+	return &prepared{PreparedEvalQuery: pq, reads: prog.Reads(query)}, nil
 }
 
 // isTrue makes the result of a query from its value: whether that is the boolean
@@ -275,7 +285,7 @@ func decisionPhase(env filter.BuildEnv) (phase.Phase, error) {
 // concurrent use: a prepared query evaluates concurrently.
 type Filter struct {
 	*auth.Decider
-	query    *rego.PreparedEvalQuery
+	query    *prepared
 	key      preparedKey
 	decide   phase.Phase
 	body     bool
@@ -301,7 +311,7 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 			return r
 		}
 	}
-	in, err := expr.BaseJSON(x.Vars(), f.body)
+	in, err := f.query.reads.BaseJSON(x.Vars(), f.body)
 	if err != nil {
 		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
 	}
@@ -326,8 +336,8 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	}
 }
 
-// evaluate reports whether the query allows the request whose base variables are in.
-// It keeps nothing of what it makes of them. An error is an *evalError.
+// evaluate reports whether the query allows the request, of which in is what it can read.
+// It keeps nothing of what it makes of that. An error is an *evalError.
 func (f *Filter) evaluate(ctx context.Context, in map[string]any) (bool, error) {
 	v, err := ast.InterfaceToValue(in)
 	if err != nil {

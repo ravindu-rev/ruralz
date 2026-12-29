@@ -6,13 +6,13 @@
 // docs/adr/0019-expressions-authorization-comprehension-stop.md): the Rego
 // compile every binary runs, under the built-in allowlist and the Policy's
 // caps, at stage J for an inline module and at the online stage and the
-// Node's activation for a policy artifact; the body analysis that places
-// the Policy in its Phase; and the stage H config rules. It links OPA's ast
-// package alone, never the evaluator, so the CLI and Ruralz Control
-// validate Rego without linking what the evaluator links, while the
-// authz.opa Filter, which only ruralzd links, prepares what this package
-// compiled (docs/engineering/01-tech-stack-and-libraries.md "Dependency
-// graph").
+// Node's activation for a policy artifact; the analysis of what the Rego
+// reads of a request, which places the Policy in its Phase; and the stage H
+// config rules. It links OPA's ast package alone, never the evaluator, so the
+// CLI and Ruralz Control validate Rego without linking what the evaluator
+// links, while the authz.opa Filter, which only ruralzd links, prepares what
+// this package compiled
+// (docs/engineering/01-tech-stack-and-libraries.md "Dependency graph").
 //
 // # Compile
 //
@@ -34,15 +34,19 @@
 // layer, a layer of another media type, or a missing, malformed or
 // repeated title is RZ-CFG-054.
 //
-// # Body
+// # Input
 //
-// A module reads the request body when it refers to input.request.body,
-// or to input or input.request whole or by a key computed at evaluation,
-// which may be body: the analysis over-approximates, so a Policy that
-// might read the body decides in onRequestBody, where the body exists. An
-// inline module is analyzed; a bundle declares it with readsBody, and a
-// fetched module that reads the body without that declaration is
-// RZ-CFG-053, since it would read null.
+// What the modules and the query refer to under input, once they are compiled, is all that
+// they can read of it: a member that a reference names by constant names, with everything
+// in it, and the whole of a value that a reference takes a key of that is computed at
+// evaluation, or that is used as it is, as in walk(input.request.body, x). A Node makes no
+// more of the input for them (Program.Reads).
+//
+// So Rego reads the request body when it refers to input.request.body, or to input or
+// input.request whole or by a key computed at evaluation, which may be body. A Policy that
+// might read the body decides in onRequestBody, where the body exists. An inline module is
+// analyzed; a bundle declares it with readsBody, and Rego that reads the body of a bundle
+// without that declaration is RZ-CFG-053, since it would read null.
 package check
 
 import (
@@ -63,6 +67,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -90,11 +95,16 @@ type Program struct {
 	Compiler *ast.Compiler
 	// Data is the data document, an object.
 	Data ast.Object
-	// ReadsBody reports whether a module may read input.request.body.
-	ReadsBody bool
 	// Key is the engine key, as hub.EngineUsage.Key.
 	Key string
 }
+
+// Reads returns the part of the input that query can read, by itself and through the
+// modules (package documentation, "Input").
+func (p *Program) Reads(query string) *expr.Excerpt { return reads(p.Compiler, query) }
+
+// ReadsBody reports whether query can read input.request.body.
+func (p *Program) ReadsBody(query string) bool { return readsBody(p.Reads(query)) }
 
 // Engine is the authz.opa hub.Engine. Build it with New; it is immutable
 // and safe for concurrent use.
@@ -124,9 +134,9 @@ func config(cfg any) *v1alpha1.AuthzOPAConfig {
 	}
 }
 
-// ReadsRequestBody reports whether cfg's inline module may read the
-// request body; a module that does not compile reads none, as stage J
-// reports it. A config naming a bundle, or of another type, reads none
+// ReadsRequestBody reports whether cfg's query over its inline module may
+// read the request body; a module that does not compile reads none, as stage
+// J reports it. A config naming a bundle, or of another type, reads none
 // here: readsBody declares a bundle's.
 func (e *Engine) ReadsRequestBody(cfg any) (bool, error) {
 	c := config(cfg)
@@ -137,7 +147,7 @@ func (e *Engine) ReadsRequestBody(cfg any) (bool, error) {
 	if len(errs) > 0 {
 		return false, nil
 	}
-	return readsBody(compiler), nil
+	return readsBody(reads(compiler, c.Query)), nil
 }
 
 // Inline compiles cfg's inline module and data (package documentation,
@@ -242,10 +252,10 @@ func (e *Engine) Artifact(ctx context.Context, cfg any, layers []hub.PolicyLayer
 	if err != nil || ce == nil {
 		return ce, fs, err
 	}
-	if ce.Value.(*Program).ReadsBody && (c.ReadsBody == nil || !*c.ReadsBody) {
+	if ce.Value.(*Program).ReadsBody(c.Query) && (c.ReadsBody == nil || !*c.ReadsBody) {
 		return nil, []hub.EngineFinding{{
 			Code: hub.CodeEngineCompile, Path: bundle,
-			Message: "policy artifact " + c.Bundle + " has Rego that reads input.request.body, which readsBody does not declare",
+			Message: "policy artifact " + c.Bundle + ": its Rego or the query reads input.request.body, which readsBody does not declare",
 			Hint:    "set readsBody: true, so the Policy decides in onRequestBody, where the body exists",
 		}}, nil
 	}
@@ -279,7 +289,7 @@ func (e *Engine) compile(ctx context.Context, mods []module, data map[string]any
 	key, size := engineKey(mods, doc)
 	return &hub.CompiledEngine{
 		Usage: hub.EngineUsage{Key: key, MemoryBytes: size * hub.EngineMemoryFactor},
-		Value: &Program{Compiler: compiler, Data: obj, ReadsBody: readsBody(compiler), Key: key},
+		Value: &Program{Compiler: compiler, Data: obj, Key: key},
 	}, nil, nil
 }
 
@@ -385,69 +395,54 @@ func holds(data ast.Object, p []string) bool {
 	return true
 }
 
-// readsBody reports whether the compiled modules may read
-// input.request.body (package documentation, "Body").
-func readsBody(c *ast.Compiler) bool {
-	found := false
+// reads returns the part of the input that query can read, by itself and through the
+// modules of c (package documentation, "Input").
+func reads(c *ast.Compiler, query string) *expr.Excerpt {
+	p := &expr.Excerpt{}
 	var visit func(x any) bool
+	walk := func(x any) { ast.NewGenericVisitor(visit).Walk(x) }
 	visit = func(x any) bool {
-		if found {
-			return true
-		}
 		switch v := x.(type) {
 		case ast.Ref:
-			if refReadsBody(v) {
-				found = true
-				return true
+			if v.HasPrefix(ast.InputRootRef) {
+				p.Add(names(v[1:]), true)
+				v = v[1:] // The head is no use of input as a whole.
 			}
-			// The head is the root document, never the bare input; keys
-			// are terms of their own.
-			for _, t := range v[1:] {
-				ast.NewGenericVisitor(visit).Walk(t)
+			for _, t := range v {
+				walk(t)
 			}
 			return true
 		case ast.Var:
 			if v.Equal(ast.InputRootDocument.Value) {
-				found = true
+				p.Add(nil, true)
 			}
 		}
 		return false
 	}
-	names := make([]string, 0, len(c.Modules))
-	for name := range c.Modules {
-		names = append(names, name)
+	for _, m := range c.Modules {
+		walk(m)
 	}
-	slices.Sort(names)
-	for _, name := range names {
-		ast.NewGenericVisitor(visit).Walk(c.Modules[name])
-		if found {
-			return true
-		}
+	if ref, err := ast.ParseRef(query); err == nil {
+		walk(ref)
 	}
-	return false
+	return p
 }
 
-// refReadsBody reports whether r, a reference, may read the request body:
-// one into input that reaches input.request.body, stops at input or
-// input.request, or takes a key computed at evaluation on the way.
-func refReadsBody(r ast.Ref) bool {
-	if len(r) == 0 || !r[0].Equal(ast.InputRootDocument) {
-		return false
-	}
-	for i, want := range []string{"request", "body"} {
-		if len(r) <= i+1 {
-			return true
-		}
-		k, ok := r[i+1].Value.(ast.String)
+// names returns the constant names that the keys of a reference start with.
+func names(keys ast.Ref) []string {
+	var out []string
+	for _, key := range keys {
+		name, ok := key.Value.(ast.String)
 		if !ok {
-			return true
+			break
 		}
-		if string(k) != want {
-			return false
-		}
+		out = append(out, string(name))
 	}
-	return true
+	return out
 }
+
+// readsBody reports whether the part p of the input holds something of the request body.
+func readsBody(p *expr.Excerpt) bool { return p.Has("request", "body") }
 
 // engineKey returns the engine key of mods over the canonical data doc,
 // and the canonical bytes the estimate counts: the sources and the data.

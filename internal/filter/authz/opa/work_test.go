@@ -88,7 +88,8 @@ func ordinary(n int) []string {
 
 // TestCostlyRequestsDoNotDecide sends bodies and claims with which OPA would compute for
 // longer than it looks for its deadline. They cannot decide, before anything is reserved
-// for them, and requests that are next to them decide.
+// for them, and requests that are next to them decide. Where the Rego does not read them,
+// each of them decides.
 func TestCostlyRequestsDoNotDecide(t *testing.T) {
 	const hash = 1 << 40
 	same := textsWithHash(hash, 200)
@@ -135,20 +136,29 @@ func TestCostlyRequestsDoNotDecide(t *testing.T) {
 			onBody := withBody(t, tt.body)
 			onClaims := vars(t)
 			onClaims.Auth = &expr.Auth{Method: filter.MethodJWT, Claims: celtest.JSON(t, `{"a":`+tt.body+`}`)}
-			for p, v := range map[phase.Phase]*expr.Vars{phase.OnRequestBody: onBody, phase.OnRequestHeaders: onClaims} {
-				f := build(t, Factory{}, env(t, "package ruralz\nallow if input.route.name", nil, phase.Set(1<<p), rec))
-				x := exchange(v, nil)
-				res := f.Handle(t.Context(), p, x)
+			for reads, v := range map[string]*expr.Vars{"input.request.body": onBody, "input.auth.claims.a": onClaims} {
+				p := phase.OnRequestHeaders
+				if v == onBody {
+					p = phase.OnRequestBody
+				}
+				decide := func(rego string) (filter.Result, int) {
+					x := exchange(v, nil)
+					f := build(t, Factory{}, env(t, "package ruralz\nallow if "+rego, nil, phase.Set(1<<p), rec))
+					return f.Handle(t.Context(), p, x), x.Budget.Calls
+				}
+				if res, calls := decide("input.route.name == \"orders\""); res.Outcome != filter.Continue || calls != 0 {
+					t.Errorf("Rego that does not read %s: %+v after %d reservations, want an allow without one", reads, res, calls)
+				}
+				res, calls := decide(reads + " == 0")
 				if tt.err == nil {
-					// The value of the rule is a text, which allows nothing.
-					if res.Outcome == filter.CannotDecide {
-						t.Errorf("%v: %+v, want a decision", p, res)
+					if res.Outcome != filter.Respond {
+						t.Errorf("%s: %+v, want a denial", reads, res)
 					}
 					continue
 				}
 				ee, ok := errors.AsType[*evalError](res.Err)
-				if res.Outcome != filter.CannotDecide || !ok || ee.ErrorType() != errTypeInput || !errors.Is(ee, tt.err) || x.Budget.Calls != 0 {
-					t.Errorf("%v: %+v after %d reservations, want %v without one", p, res, x.Budget.Calls, tt.err)
+				if res.Outcome != filter.CannotDecide || !ok || ee.ErrorType() != errTypeInput || !errors.Is(ee, tt.err) || calls != 0 {
+					t.Errorf("%s: %+v after %d reservations, want %v without one", reads, res, calls, tt.err)
 				}
 			}
 		})
