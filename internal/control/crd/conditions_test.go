@@ -84,6 +84,10 @@ func TestErrorsBecomeConditions(t *testing.T) {
 			"Policy/opa":    {ok, "False RefNotFound: RZ-CFG-054: wrong"},
 			"Plugin/signed": {ok, "False RefNotFound: RZ-CFG-033: wrong"},
 		}, [2]string{ok, resolves}},
+		{"pinned content", diag.List{about("Upstream/order", "RZ-CFG-027", "spec", "grpc", "descriptors"), about("Route/orders", "RZ-CFG-063", "spec", "graphql", "supergraph")}, false, map[string][2]string{
+			"Upstream/order": {ok, "False RefNotFound: RZ-CFG-027 at spec.grpc.descriptors: wrong"},
+			"Route/orders":   {ok, "False RefNotFound: RZ-CFG-063 at spec.graphql.supergraph: wrong"},
+		}, [2]string{ok, resolves}},
 		{"Plugin without a digest", diag.List{about("Plugin/geo", "RZ-CFG-021", "spec", "image"), about("Plugin/signed", "RZ-CFG-021", "spec", "configSchema"), about("Policy/opa", "RZ-CFG-021", "spec", "image")}, false, map[string][2]string{
 			"Plugin/geo":    {ok, "False PluginDigestMissing: RZ-CFG-021 at spec.image: wrong"},
 			"Plugin/signed": {"False InvalidSpec: RZ-CFG-021 at spec.configSchema: wrong", later},

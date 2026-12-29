@@ -33,6 +33,20 @@ func pinOf(path, content string) string {
 	return "{file: " + path + ", digest: \"" + controlstore.Sum([]byte(content)).String() + "\"}"
 }
 
+// reasons returns the reasons of the conditions Accepted and ResolvedRefs that
+// the findings of a build give.
+func reasons(t *testing.T, b fleet.Build) string {
+	t.Helper()
+	conditions, err := fleet.SpecConditions(b.Diagnostics)
+	if err != nil || len(conditions) != 2 {
+		t.Fatalf("SpecConditions = %+v, %v", conditions, err)
+	}
+	return conditions[0].Reason + " " + conditions[1].Reason
+}
+
+// unresolved is reasons of a build whose content is not what its pins say.
+const unresolved = fleet.ConditionAccepted + " " + fleet.ReasonRefNotFound
+
 // record returns the record of a Revision of Environment prod.
 func (r *rig) record(t *testing.T, d controlstore.Digest) controlstore.RevisionRecord {
 	t.Helper()
@@ -114,7 +128,8 @@ func TestPinnedFiles(t *testing.T) {
 // TestPinnedFindings fails a build whose pinned files are not what the
 // Bundle says, at the pin's field, for every kind of source: nothing is
 // recorded but the build, and since no later read of the same files gives
-// another answer it is not tried again.
+// another answer it is not tried again. The resource is accepted, and its
+// reference is one that does not resolve.
 func TestPinnedFindings(t *testing.T) {
 	cart := descriptortest.Named("cart")
 	crd := fleet.Source{Kind: fleet.SourceCRD, Name: "shop/edge", Ref: "sha256:bb", Time: testTime()}
@@ -135,6 +150,9 @@ func TestPinnedFindings(t *testing.T) {
 			b, err := r.Build(t.Context(), prod(), Change{Files: tree(t, files), Source: tt.source})
 			if err != nil || b.Succeeded() || b.Code != tt.code || b.Retry {
 				t.Fatalf("Build = %+v, %v, want %s without a retry", b, err, tt.code)
+			}
+			if got := reasons(t, b); got != unresolved {
+				t.Errorf("the conditions have the reasons %s, want %s", got, unresolved)
 			}
 			for _, want := range []string{tt.message, `"file":"grpc.yaml","line":7,"column":23`, `"path":["spec","grpc","descriptors"]`} {
 				if !strings.Contains(string(b.Diagnostics), want) {
@@ -164,9 +182,10 @@ func (f *imagesFake) Fetch(_ context.Context, image string, _ int64) ([]byte, er
 // all that pin it, and names it in the record with its signers as every
 // artifact, and with its size. An image nobody can vouch for fails the build
 // with RZ-CFG-063, which is audited for each resource that pins it; like any
-// failure of the online check that one is tried again. One that passes the
-// source limit is RZ-CFG-001 and stays that, so it is not. A preview without
-// the online check fetches nothing.
+// failure of the online check that one is tried again, and so is one of another
+// digest, RZ-CFG-027: each is a reference that does not resolve. One that
+// passes the source limit is RZ-CFG-001 and stays that, so it is not. A preview
+// without the online check fetches nothing.
 func TestPinnedImages(t *testing.T) {
 	images := &imagesFake{data: descriptortest.Named("cart")}
 	named := "ghcr.example/acme/cart@" + strings.SplitN(pinnedImage, "@", 2)[1]
@@ -193,19 +212,23 @@ func TestPinnedImages(t *testing.T) {
 		t.Errorf("the record has the sizes %v, want %v", meta.PinnedBytes, want)
 	}
 	for name, tt := range map[string]struct {
-		err   error
-		code  string
-		retry bool
+		err     error
+		code    string
+		retry   bool
+		reasons string
 	}{
-		"no answer":      {errors.New("dial tcp: connection refused"), hub.CodePinnedContent, true},
-		"no signature":   {errcode.Wrap(hub.CodePinnedContent, errcode.Errorf(hub.CodePluginSignature, "no Sigstore bundle referrer")), hub.CodePinnedContent, true},
-		"another digest": {errcode.Errorf(hub.CodePinnedDigest, "the layer does not hash to its digest"), hub.CodePinnedDigest, true},
-		"past the limit": {errcode.Errorf(hub.CodePinnedLimit, "the layer has more bytes"), hub.CodePinnedLimit, false},
+		"no answer":      {errors.New("dial tcp: connection refused"), hub.CodePinnedContent, true, unresolved},
+		"no signature":   {errcode.Wrap(hub.CodePinnedContent, errcode.Errorf(hub.CodePluginSignature, "no Sigstore bundle referrer")), hub.CodePinnedContent, true, unresolved},
+		"another digest": {errcode.Errorf(hub.CodePinnedDigest, "the layer does not hash to its digest"), hub.CodePinnedDigest, true, unresolved},
+		"past the limit": {errcode.Errorf(hub.CodePinnedLimit, "the layer has more bytes"), hub.CodePinnedLimit, false, fleet.ReasonInvalidSpec + " " + fleet.ReasonNotChecked},
 	} {
 		images.err = tt.err
 		b, err := r.Build(t.Context(), prod(), Change{Files: tree(t, files), Source: commit("of " + name)})
 		if err != nil || b.Code != tt.code || b.Retry != tt.retry {
 			t.Errorf("%s: Build = %+v, %v, want %s and another try %t", name, b, err, tt.code, tt.retry)
+		}
+		if got := reasons(t, b); got != tt.reasons {
+			t.Errorf("%s: the conditions have the reasons %s, want %s", name, got, tt.reasons)
 		}
 	}
 	failed := slices.DeleteFunc(r.audits(t), func(e string) bool { return !strings.Contains(e, "signature.failed") })
