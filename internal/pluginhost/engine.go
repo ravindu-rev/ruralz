@@ -65,8 +65,8 @@ type Options struct {
 	Procs int
 	// Source fetches artifacts; nil fails every fetch with RZ-CFG-028.
 	Source Source
-	// MemLimit returns the Go runtime's memory limit (GOMEMLIMIT); nil
-	// reads runtime/debug.SetMemoryLimit.
+	// MemLimit returns the Go runtime's memory limit; nil reads
+	// runtime/debug.SetMemoryLimit.
 	MemLimit func() int64
 	// Measure returns the native code a compile mapped, for the measured
 	// overrun check; nil measures on Linux and nowhere else.

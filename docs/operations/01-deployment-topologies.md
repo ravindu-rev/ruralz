@@ -359,6 +359,8 @@ CRD kinds keep the Bundle kind names and join category `ruralz`, with short name
 
 The binary and the helper install as `/usr/local/bin/ruralzd` and `/usr/local/bin/ruralzd-handover`, `systemd-sysusers` creates the user from the sysusers.d entry, and the admin token file then takes the group `ruralz`. `systemctl reload ruralzd` after replacing the binary runs the [handover](02-zero-downtime-upgrades-and-hot-reload.md#handover-under-systemd); `systemctl stop` Drains both processes during one, so `TimeoutStopSec` MUST exceed the 30 s exit bound (target) ([Drain timeline](02-zero-downtime-upgrades-and-hot-reload.md#drain-timeline-defaults)).
 
+Set `GOMEMLIMIT` in `ruralzd.env` ([Capacity planning](03-capacity-planning.md#formulas)). The unit has no memory limit that `ruralzd` could take it from, and one that a drop-in adds with `MemoryMax=` has to have room for both processes of a handover, which is too much for one of them.
+
 In Control mode `ruralzd.env` names Ruralz Control and the Enrollment token instead of a Bundle directory, `RURALZ_CONFIG=ruralz-control://HOST:8091` and `RURALZ_ENROLLMENT_TOKEN_FILE`, whose file takes mode 0640 with group `ruralz` outside `RURALZ_SECRET_ROOT` ([Node process configuration](../architecture/04-control-plane-and-gitops.md#node-process-configuration)); the unit, the handover and the stop are the same.
 
 Ruralz Control replicas run on VMs too, one per host, alone or beside a Node. Linux `ruralz-control` archives ship the replica's files of `deploy/systemd/`:
@@ -621,7 +623,7 @@ Starting points; [Capacity planning](03-capacity-planning.md) replaces them with
 |---|---|---|
 | Node container | 4 vCPU (target); 4 GiB (hypothesis) fits only idle TLS connections and the default buffered-bytes and state-table ceilings; the fixed ceilings' worst case, about 19 GiB plus snapshots, needs 32 GiB (hypothesis, [Bounded resources](../architecture/03-data-plane.md#bounded-resources)). Size memory by `GOMEMLIMIT` below; an L4 connection cap does not bound it (OQ-capacity-planning-5). Plugins add `limits.maxPluginMemoryBytes`, 2 GiB by default (target) | [Capacity planning](03-capacity-planning.md); [Data plane](../architecture/03-data-plane.md#bounded-resources) |
 | Planning throughput | 16,000 rps per 4-vCPU Node of HTTP/1.1 traffic with `auth.jwt` and `ratelimit`, at half saturation (target) | [Capacity planning](03-capacity-planning.md#coefficients) |
-| `GOMEMLIMIT` | At least max(M_node, M_flood), 90% of the container limit (target) | [Capacity planning](03-capacity-planning.md#formulas) |
+| `GOMEMLIMIT` | At least max(M_node, M_flood), 90% of the container limit (target), which `ruralzd` sets itself where it is unset | [Capacity planning](03-capacity-planning.md#formulas) |
 | Nodes per Cluster | At least three in two or more equal zones (target), scaling out at 40% CPU with two zones, 53% with three, 60% with four (target); unequal zones at 80% × (N − N_largest_zone) / N (target) | [Autoscaling signals](../architecture/11-scalability-and-distributed-state.md#autoscaling-signals) |
 | Nodes per Cell | 1,000 at most (target) | [Cell sizing](../architecture/11-scalability-and-distributed-state.md#cell-sizing) |
 | State Store calls per Cell | 800,000 per second (hypothesis), binding at about 160 Nodes of 5,000 calls per second (hypothesis) | [Bottlenecks](../architecture/11-scalability-and-distributed-state.md#cell-and-cluster-bottlenecks) |

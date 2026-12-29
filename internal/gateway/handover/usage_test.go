@@ -6,8 +6,6 @@ package handover
 import (
 	"errors"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -35,7 +33,7 @@ func (c *fakeCeiling) last() int64 {
 	return c.set[len(c.set)-1]
 }
 
-// fakeMemory is a soft memory limit and a cgroup memory.max.
+// fakeMemory is a soft memory limit and the memory limit of a cgroup.
 type fakeMemory struct {
 	mu        sync.Mutex
 	limit     int64 // the current limit
@@ -104,7 +102,7 @@ func TestMeterUsage(t *testing.T) {
 
 // TestSharedCeilings checks the new process's shared ceilings: each
 // ceiling lowered by the holder's usage, never below 0; the soft memory
-// limit at 90% of the cgroup's memory.max minus the holder's resident
+// limit at 90% of the cgroup's memory limit minus the holder's resident
 // set, else GOMEMLIMIT minus it, else unchanged, never below 0; and on
 // restore every ceiling and the process's own limit back.
 func TestSharedCeilings(t *testing.T) {
@@ -185,6 +183,21 @@ func TestSharedRestoreWithoutUsage(t *testing.T) {
 	}
 }
 
+// TestSharedWithoutAMemoryLimit checks a process that leaves the soft memory
+// limit alone: the ceilings are lowered and restored all the same, and what its
+// cgroup says is not read.
+func TestSharedWithoutAMemoryLimit(t *testing.T) {
+	conns := &fakeCeiling{}
+	s := newShared(Ceilings{Conns: conns, MemoryMax: func() (int64, bool, error) { return 0, false, errors.New("boom") }})
+	if err := s.apply(Usage{Connections: 7, RSSBytes: 100}); err != nil {
+		t.Errorf("apply error = %v, want none", err)
+	}
+	s.restore()
+	if want := []int64{7, 0}; !slices.Equal(conns.set, want) {
+		t.Errorf("the connection ceiling was lowered by %v, want %v", conns.set, want)
+	}
+}
+
 // TestParseStatm checks the resident set read from /proc/self/statm.
 func TestParseStatm(t *testing.T) {
 	if got, err := parseStatm([]byte("1000 250 30 4 0 60 0\n"), 4096); err != nil || got != 250*4096 {
@@ -194,56 +207,5 @@ func TestParseStatm(t *testing.T) {
 		if _, err := parseStatm([]byte(bad), 4096); err == nil {
 			t.Errorf("parseStatm(%q) succeeded", bad)
 		}
-	}
-}
-
-// TestMemoryMaxAt checks the cgroup v2 memory.max read: the "0::" path
-// of /proc/self/cgroup under the cgroup root, "max" as none, no limit
-// for a process in no cgroup v2 or without the files, and an error for
-// an unparsable value.
-func TestMemoryMaxAt(t *testing.T) {
-	root := t.TempDir()
-	unit := filepath.Join(root, "system.slice", "ruralzd.service")
-	if err := os.MkdirAll(unit, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	write := func(path, s string) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	proc := filepath.Join(root, "cgroup")
-	tests := []struct {
-		name    string
-		proc    string // "" leaves no /proc file
-		max     string // "" leaves no memory.max
-		want    int64
-		has     bool
-		wantErr bool
-	}{
-		{name: "limit", proc: "0::/system.slice/ruralzd.service\n", max: "1073741824\n", want: 1 << 30, has: true},
-		{name: "max", proc: "0::/system.slice/ruralzd.service\n", max: "max\n"},
-		{name: "hybrid hierarchy", proc: "12:memory:/x\n0::/system.slice/ruralzd.service\n", max: "2048\n", want: 2048, has: true},
-		{name: "cgroup v1 only", proc: "4:memory:/system.slice/ruralzd.service\n", max: "2048\n"},
-		{name: "no memory.max", proc: "0::/system.slice/ruralzd.service\n"},
-		{name: "no /proc file"},
-		{name: "unparsable", proc: "0::/system.slice/ruralzd.service\n", max: "lots\n", wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_ = os.Remove(proc)
-			_ = os.Remove(filepath.Join(unit, "memory.max"))
-			if tt.proc != "" {
-				write(proc, tt.proc)
-			}
-			if tt.max != "" {
-				write(filepath.Join(unit, "memory.max"), tt.max)
-			}
-			got, has, err := memoryMaxAt(proc, root)
-			if (err != nil) != tt.wantErr || got != tt.want || has != tt.has {
-				t.Errorf("memoryMaxAt = %d, %t, %v, want %d, %t, error %t", got, has, err, tt.want, tt.has, tt.wantErr)
-			}
-		})
 	}
 }

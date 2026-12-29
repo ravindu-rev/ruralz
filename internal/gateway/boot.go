@@ -224,7 +224,11 @@ func (n *node) handover(ctx context.Context) {
 		Active: n.loader.Active, Reload: n.loader.Reload, Bound: n.loader.Bound(),
 		Pinners: []handover.Pinner{n.set, n.adminSock}, Record: rec, Notifier: n.notifier,
 		Clock: n.clk, Logger: n.rt.Logger(componentHandover),
-		Ceilings: handover.Ceilings{Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins}, NodeCount: adopt,
+		Ceilings: handover.Ceilings{
+			Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins,
+			SetMemoryLimit: n.p.setMemoryLimit, MemoryMax: n.cgroupMemory,
+		},
+		NodeCount: adopt,
 	})
 	if err != nil {
 		n.failed(fmt.Errorf("handover: %w", err))

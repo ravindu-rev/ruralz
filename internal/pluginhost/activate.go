@@ -179,8 +179,9 @@ func (e *Engine) poolHealthChanged() {
 	e.status.SetDegraded(catalog.ReasonPluginPoolDegraded, "pluginhost", degraded)
 }
 
-// checkMemLimit raises plugin_memlimit while Plugins are active and
-// GOMEMLIMIT is unset or below the Plugin memory cap plus M_fix
+// checkMemLimit raises plugin_memlimit while Plugins are active and the Go
+// runtime has no memory limit, from GOMEMLIMIT or the Node's cgroup, or one
+// below the Plugin memory cap plus M_fix
 // (docs/operations/03-capacity-planning.md "Formulas"; ADR-0004).
 func (e *Engine) checkMemLimit() {
 	if e.status == nil {
@@ -195,7 +196,7 @@ func (e *Engine) checkMemLimit() {
 	e.status.SetDegraded(catalog.ReasonPluginMemlimit, "pluginhost", active && low)
 }
 
-// unsetMemLimit is the Go runtime's limit without GOMEMLIMIT: math.MaxInt64.
+// unsetMemLimit is the Go runtime's limit when nothing set one: math.MaxInt64.
 const unsetMemLimit = 1<<63 - 1
 
 // fixedMemory is M_fix, the Node's memory outside Plugins and bodies that

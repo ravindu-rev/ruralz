@@ -275,6 +275,7 @@ func (n *node) build(ctx context.Context, stdout io.Writer) *refusal {
 	for _, name := range s.Unused {
 		n.log.WarnContext(ctx, "process setting unused in this mode", "setting", name, "mode", s.Mode.String())
 	}
+	n.limitMemory(ctx)
 	if r := n.buildIdentity(ctx); r != nil {
 		return r
 	}

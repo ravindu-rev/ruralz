@@ -64,7 +64,7 @@ So a Node can be killed at any instant: the worst outcomes are an over-charged Q
 
 ### Scale unit
 
-The Node is the scale unit: a Cluster adds Nodes without peer coordination (P4) until its [Cell](#cells-and-blast-radius) ceiling saturates, then a new Cluster forms another Cell. Run one `ruralzd` per network namespace with container CPU limits, which Go 1.25 reads for `GOMAXPROCS` ([source](https://go.dev/doc/go1.25)), and `GOMEMLIMIT` at about 90% of the memory limit (target) ([source](https://go.dev/doc/gc-guide)).
+The Node is the scale unit: a Cluster adds Nodes without peer coordination (P4) until its [Cell](#cells-and-blast-radius) ceiling saturates, then a new Cluster forms another Cell. Run one `ruralzd` per network namespace with a CPU and a memory limit on its container: Go 1.25 reads the first for `GOMAXPROCS` ([source](https://go.dev/doc/go1.25)), and `ruralzd` gives the Go runtime 90% of the second (target) as its memory limit where `GOMEMLIMIT` is unset ([Capacity planning](../operations/03-capacity-planning.md#formulas)).
 
 ### SO_REUSEPORT and listeners
 

@@ -176,6 +176,9 @@ func TestOptionsProcess(t *testing.T) {
 	if p.signals == nil || !p.libraryErrors || p.pid != os.Getpid() || p.hosts != nil {
 		t.Errorf("the process of the zero Options: signals %v, library errors %v, pid %d, hosts %v; want true, true, %d and none", p.signals != nil, p.libraryErrors, p.pid, p.hosts, os.Getpid())
 	}
+	if p.files == nil || p.setMemoryLimit == nil {
+		t.Errorf("the process of the zero Options reads its cgroups %v and sets the Go memory limit %v, want both", p.files != nil, p.setMemoryLimit != nil)
+	}
 	t.Setenv("RURALZ_TEST_OPTIONS", "the process's")
 	if v, ok := p.lookupEnv("RURALZ_TEST_OPTIONS"); !ok || v != "the process's" {
 		t.Errorf("lookupEnv of the zero Options = %q, %v; want the process environment's value", v, ok)
@@ -193,8 +196,8 @@ func TestOptionsProcess(t *testing.T) {
 	if clk, err := p.clock(); err != nil || clk != clock.Clock(fake) {
 		t.Errorf("clock = %v, %v; want the one of Options", clk, err)
 	}
-	if p.signals != nil || p.libraryErrors {
-		t.Errorf("an embedded Node registers signals %v and library errors %v, want neither", p.signals != nil, p.libraryErrors)
+	if p.signals != nil || p.libraryErrors || p.setMemoryLimit != nil {
+		t.Errorf("an embedded Node registers signals %v and library errors %v and sets the Go memory limit %v, want none of them", p.signals != nil, p.libraryErrors, p.setMemoryLimit != nil)
 	}
 	if !slices.Equal(p.hosts, []string{"127.0.0.7"}) {
 		t.Errorf("hosts = %v, want 127.0.0.7", p.hosts)

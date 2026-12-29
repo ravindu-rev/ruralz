@@ -19,8 +19,3 @@ func residentBytes() (int64, error) {
 	}
 	return parseStatm(b, os.Getpagesize())
 }
-
-// cgroupMemoryMax returns memory.max of this process's cgroup v2.
-func cgroupMemoryMax() (int64, bool, error) {
-	return memoryMaxAt("/proc/self/cgroup", "/sys/fs/cgroup")
-}

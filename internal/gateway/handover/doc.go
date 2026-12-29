@@ -111,8 +111,8 @@
 // the protocol, and the process gives up as when refused. It passes the
 // holder's nodeCount on ([SuccessorConfig].NodeCount), lowers each
 // Node-wide ceiling by the holder's usage ([Ceilings]) and sets a soft
-// memory limit (debug.SetMemoryLimit) of [MemorySharePercent] of its
-// cgroup's memory.max minus the holder's rssBytes, or without a cgroup
+// memory limit (debug.SetMemoryLimit) of 90% of its cgroup's memory limit
+// (cgroup.GoShare) minus the holder's rssBytes, or without a cgroup
 // limit GOMEMLIMIT minus rssBytes, and none with neither; it listens,
 // still pinned to the holder, and sends listening. On released it takes
 // the lock, retrying while another process holds it, pins its groups,

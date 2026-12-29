@@ -21,7 +21,9 @@
 // on any invalid one, naming each on standard error; it opens the data
 // directory (identity/ and lkg/ created 0700) and the Node's node.id, and
 // starts the telemetry runtime, whose process logs go to standard output
-// as JSON lines. An admin token file, admin TLS directory or secret root
+// as JSON lines. Where GOMEMLIMIT is unset it then gives the Go runtime 90%
+// of the memory limit of the process's cgroups (internal/cgroup) and logs the
+// value. An admin token file, admin TLS directory or secret root
 // it cannot use refuses start too, exit 2, as does a Control-mode Node that
 // holds no identity and has no Enrollment token file to get one with.
 //
@@ -132,8 +134,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"os"
+	"runtime/debug"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -196,8 +200,9 @@ type Options struct {
 	RootCAs *x509.CertPool
 	// Embedded marks a Node that shares its process with others: it
 	// registers no process signal, so the end of its context is what stops
-	// it, and leaves the OpenTelemetry SDK's error handler, a library
-	// global, alone.
+	// it, and leaves alone what the whole process has one of: the
+	// OpenTelemetry SDK's error handler and the memory limit of the Go
+	// runtime.
 	Embedded bool
 	// Serving is what the Node serves of the roadmap; nil is what this build
 	// serves. A test passes milestone.Preview() to reach the items of the
@@ -228,7 +233,7 @@ func (o Options) process() process {
 		}
 	}
 	if o.Embedded {
-		p.signals, p.libraryErrors = nil, false
+		p.signals, p.libraryErrors, p.setMemoryLimit = nil, false, nil
 	}
 	p.hosts, p.roots, p.serving = o.Hosts, o.RootCAs, o.Serving
 	return p
@@ -261,6 +266,11 @@ type process struct {
 	hosts []string
 	// fileLimit returns the soft RLIMIT_NOFILE; nil reads the process's.
 	fileLimit func() (uint64, bool)
+	// files is the root directory of the process, which has the files of its
+	// cgroups, and setMemoryLimit sets the memory limit of the Go runtime
+	// (debug.SetMemoryLimit), one for the whole process; nil leaves it alone.
+	files          fs.FS
+	setMemoryLimit func(int64) int64
 	// rand draws the Drain jitter, of the server shards and of the long-lived
 	// streams, the retry hints, the retry backoffs and the sampling of the
 	// Routes' mirrors; it is safe for concurrent use. nil means the
@@ -289,11 +299,13 @@ func osProcess() process {
 		wall:  clock.Real(),
 		// Snapshot the environment, then remove every OTEL_* variable
 		// before any OpenTelemetry constructor runs (ADR-0018).
-		variables:     func() subst.Source { return telemetry.ScrubOTELEnvironment() },
-		lookupEnv:     os.LookupEnv,
-		pid:           os.Getpid(),
-		signals:       forwardSignals,
-		libraryErrors: true,
+		variables:      func() subst.Source { return telemetry.ScrubOTELEnvironment() },
+		lookupEnv:      os.LookupEnv,
+		pid:            os.Getpid(),
+		signals:        forwardSignals,
+		libraryErrors:  true,
+		files:          os.DirFS("/"),
+		setMemoryLimit: debug.SetMemoryLimit,
 	}
 }
 

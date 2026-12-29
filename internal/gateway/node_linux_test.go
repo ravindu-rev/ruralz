@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -654,6 +655,65 @@ func TestRunHandsOverToSuccessor(t *testing.T) {
 	}
 	if code := succ.stop(); code != ExitOK {
 		t.Errorf("the successor's Run() = %d, want %d", code, ExitOK)
+	}
+}
+
+// memoryLimits is the memory limit of a Go runtime, and what it was set to in turn.
+type memoryLimits struct {
+	mu  sync.Mutex
+	now int64
+	set []int64
+}
+
+// limit is debug.SetMemoryLimit.
+func (m *memoryLimits) limit(n int64) int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	before := m.now
+	if n >= 0 {
+		m.now = n
+		m.set = append(m.set, n)
+	}
+	return before
+}
+
+// all returns what the limit was set to, in order.
+func (m *memoryLimits) all() []int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]int64(nil), m.set...)
+}
+
+// TestRunKeepsToTheMemoryLimitOfTheCgroup checks the memory limit that a Node gives
+// the Go runtime where its cgroup has one: 90% of that from the start, as the process
+// log says, less the holder's resident set while it takes over from another process,
+// and 90% again once that process is gone.
+func TestRunKeepsToTheMemoryLimitOfTheCgroup(t *testing.T) {
+	const share = 61847529062 // 90% of 64 GiB
+	up := upstreamServer(t)
+	f := newFixture(t, up.Listener.Addr().String())
+	holder := startHolderNode(t, f, nil)
+	limits := &memoryLimits{now: math.MaxInt64}
+	succ := startNode(t, f.env(nil), func(p *process) {
+		p.files, p.setMemoryLimit = cgroupFiles("68719476736"), limits.limit
+	})
+	waitLog(t, succ, "Go memory limit set from the cgroup")
+	if set := records(succ.logs.String(), "Go memory limit set from the cgroup"); len(set) != 1 || set[0]["bytes"] != float64(share) || set[0]["cgroup_bytes"] != float64(64<<30) {
+		t.Errorf("the records of the memory limit are %v, want one with 90%% of 64 GiB, %d", set, share)
+	}
+	handOver(t, holder, succ)
+	succ.eventually("the memory limit without the holder", func() bool {
+		all := limits.all()
+		return len(all) > 2 && all[len(all)-1] == share
+	})
+	all := limits.all()
+	if all[0] != share {
+		t.Errorf("the Node started with the memory limit %d, want %d", all[0], share)
+	}
+	for _, beside := range all[1 : len(all)-1] {
+		if beside <= 0 || beside >= share {
+			t.Errorf("beside the holder the memory limit was %d, want less than %d", beside, share)
+		}
 	}
 }
 
