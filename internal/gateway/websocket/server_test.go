@@ -56,7 +56,8 @@ func (v native) Native() (any, error) { return v.v, v.err }
 // TestOpenEnvelope checks what an Upstream learns of a client, once and nowhere else
 // (docs/architecture/07-multi-protocol.md "Envelope format"): the Route, the Consumer
 // or null, the claims that websocket.claims names and the token has, and the path with
-// the query as the request Phases left them.
+// the query as the request Phases left them. TestOpenEnvelopeNamesTheSubprotocol has the
+// rest.
 func TestOpenEnvelope(t *testing.T) {
 	token := map[string]any{
 		"sub": "u1", "scope": []any{"read", "write"}, "level": json.Number("3"), "admin": false, "nothing": nil,
@@ -128,9 +129,12 @@ func TestOpenEnvelope(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tt.name, err)
 		}
-		got, err := o.envelope(sessionID, 1<<20, new(allocs.Ledger))
-		if want := `{"type":"open","session":"` + sessionID + `","route":"chat-route",` + tt.want + `}`; string(got) != want || err != nil {
-			t.Errorf("%s: the open envelope is %s, %v, want %s", tt.name, got, err, want)
+		open, err := o.envelope(sessionID, 1<<20, new(allocs.Ledger))
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if got, want := open.settle(""), `{"type":"open","session":"`+sessionID+`","route":"chat-route",`+tt.want+`,"subprotocol":null}`; string(got) != want {
+			t.Errorf("%s: the open envelope is %s, want %s", tt.name, got, want)
 		}
 	}
 	bad := errors.New("no value")
@@ -142,12 +146,17 @@ func TestOpenEnvelope(t *testing.T) {
 
 // TestSessionThatNeverBegins checks each reason for which a client of a shared
 // connection gets no session: what it is answered with, that the Upstream never hears
-// of it, and that nothing is kept for it.
+// of it, and that nothing is kept for it. The response Phases run once, so whatever the
+// Node itself refuses the session for comes before they run on the 101: they then run on
+// the error.
 func TestSessionThatNeverBegins(t *testing.T) {
 	claimed := func(n int) func(*visit) {
 		return func(v *visit) {
 			v.x.Ident = &filter.Identity{Claims: jsonTree{map[string]any{"groups": strings.Repeat("g", n)}}}
 		}
+	}
+	offering := func(n int) func(*visit) {
+		return func(v *visit) { v.r.Header["Sec-Websocket-Protocol"] = []string{"chat.v1, " + strings.Repeat("s", n)} }
 	}
 	full := errcode.Wrap("RZ-RT-005", errors.New("the share is full"))
 	for _, tt := range []struct {
@@ -164,6 +173,8 @@ func TestSessionThatNeverBegins(t *testing.T) {
 		{name: "no bytes for its messages", total: 32 * kib, visit: func(*visit) {}, code: "RZ-RT-004"},
 		{name: "no bytes for its open envelope", total: 64 * kib, visit: claimed(100 * kib), code: "RZ-RT-004"},
 		{name: "an open envelope over the limit", visit: claimed(224 * kib), code: "RZ-RT-013"},
+		{name: "no bytes for its subprotocol", total: 64 * kib, visit: offering(100 * kib), code: "RZ-RT-004"},
+		{name: "a subprotocol that takes the open envelope over the limit", visit: offering(224 * kib), code: "RZ-RT-013"},
 		{
 			name: "no entropy for its id", visit: func(*visit) {}, code: "RZ-RT-025",
 			change: func(l *lobby) { l.e.entropy = iotest.ErrReader(errors.New("no entropy")) },
@@ -198,6 +209,13 @@ func TestSessionThatNeverBegins(t *testing.T) {
 			code, _ := errcode.CodeOf(g.failed)
 			if code != tt.code || g.answered != (tt.status == 0) || g.w.status != tt.status || g.status != 0 {
 				t.Errorf("the client got an answer (%t) for %v with status %d, want %q", g.answered, g.failed, g.w.status, tt.code)
+			}
+			switched := 0
+			if tt.code == "" {
+				switched = 1
+			}
+			if len(g.asked) != switched {
+				t.Errorf("the response Phases ran on %d answers of 101, want %d", len(g.asked), switched)
 			}
 			u.wantWorks(other)
 			if n, held := l.ep.sessions.Load(), l.budget.Used(); n != 1 || held != stream.Reservation {

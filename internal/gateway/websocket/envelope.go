@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -411,7 +412,8 @@ func (p payload) check() error {
 	return nil
 }
 
-// introduction is what the open envelope of a session tells its Upstream.
+// introduction is what the open envelope of a session tells its Upstream. Which of the
+// subprotocols the client gets is settled later (draft).
 type introduction struct {
 	route string
 	// consumer is the name of the Consumer, "" for a client that is none.
@@ -421,6 +423,39 @@ type introduction struct {
 	claims []claim
 	// path is the path of the request with its query.
 	path string
+	// offers are the subprotocols that the client offers.
+	offers []string
+}
+
+// draft is the open envelope of a session before the client has its 101. Only the last
+// member waits: the subprotocol, on which the response Phases have the last word. There is
+// room for any that the client may get, so nothing can go wrong with the envelope once
+// they ran, and each of its errors is a response that they run on.
+type draft struct {
+	// text is the envelope with the longest subprotocol that the client may get, or null.
+	text []byte
+	// at is where the value of the subprotocol begins in text.
+	at int
+	// offers are the subprotocols that the client offers.
+	offers []string
+}
+
+// settle returns the envelope with got, the subprotocol of the client's 101 or "" for
+// none, in the memory of text. The name is as the client wrote it: a Policy may have it in
+// another case.
+func (d draft) settle(got string) []byte {
+	name := ""
+	for _, p := range d.offers {
+		if p == got || name == "" && strings.EqualFold(p, got) {
+			name = p
+		}
+	}
+	b := d.text[:d.at]
+	if name == "" {
+		return append(b, "null}"...)
+	}
+	b, _ = jsonval.AppendString(b, percentEncoded(name)) // The error is for text that is not UTF-8.
+	return append(b, '}')
 }
 
 // claim is a claim of a verified token: its name and its value, a tree value of
@@ -431,24 +466,28 @@ type claim struct {
 }
 
 // envelope returns the open envelope of the session id with o, in memory from b that is
-// no more than it takes. One of more than limit bytes is jsonval.ErrOutputTooLarge, and
-// an error of b comes back as it is.
-func (o introduction) envelope(id string, limit int, b jsonval.Budget) ([]byte, error) {
+// no more than it may take. One that may have more than limit bytes is
+// jsonval.ErrOutputTooLarge, and an error of b comes back as it is.
+func (o introduction) envelope(id string, limit int, b jsonval.Budget) (draft, error) {
 	claims := jsonval.NewObject(len(o.claims))
 	for _, c := range o.claims {
 		claims.Set(c.name, c.value)
 	}
-	var consumer any
-	if o.consumer != "" {
-		consumer = o.consumer
+	longest, room := "", len("null")
+	for _, p := range o.offers {
+		p = percentEncoded(p)
+		if n := jsonval.EscapedLen(p) + len(`""`); n > room {
+			longest, room = p, n
+		}
 	}
 	members := []jsonval.Member{
 		{Name: "type", Value: "open"},
 		{Name: "session", Value: id},
 		{Name: "route", Value: o.route},
-		{Name: "consumer", Value: consumer},
+		{Name: "consumer", Value: orNull(o.consumer)},
 		{Name: "claims", Value: claims},
 		{Name: "path", Value: percentEncoded(o.path)},
+		{Name: "subprotocol", Value: orNull(longest)},
 	}
 	open := jsonval.NewObject(len(members))
 	for _, m := range members {
@@ -457,26 +496,35 @@ func (o introduction) envelope(id string, limit int, b jsonval.Budget) ([]byte, 
 	e := jsonval.Encoder{Options: jsonval.EncodeOptions{Order: jsonval.OrderInsertion, MaxBytes: limit}}
 	text, _, err := e.Encode(open, b)
 	if err != nil {
-		return nil, fmt.Errorf("websocket: the open envelope of a session: %w", err)
+		return draft{}, fmt.Errorf("websocket: the open envelope of a session: %w", err)
 	}
-	return text, nil
+	return draft{text: text, at: len(text) - room - len("}"), offers: o.offers}, nil
 }
 
-// percentEncoded returns path with the bytes percent-encoded that are not
-// UTF-8, which a request target may have and a JSON string does not.
-func percentEncoded(path string) string {
-	if utf8.ValidString(path) {
-		return path
+// orNull returns the value of a member that has name, or null when that is empty.
+func orNull(name string) any {
+	if name == "" {
+		return nil
 	}
-	b := make([]byte, 0, len(path)+8)
-	for len(path) > 0 {
-		r, n := utf8.DecodeRuneInString(path)
+	return name
+}
+
+// percentEncoded returns s with the bytes percent-encoded that are not UTF-8,
+// which a request may have in its target and its header fields, and a JSON
+// string does not.
+func percentEncoded(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	b := make([]byte, 0, len(s)+8)
+	for len(s) > 0 {
+		r, n := utf8.DecodeRuneInString(s)
 		if r == utf8.RuneError && n == 1 {
-			b = fmt.Appendf(b, "%%%02X", path[0])
+			b = fmt.Appendf(b, "%%%02X", s[0])
 		} else {
-			b = append(b, path[:n]...)
+			b = append(b, s[:n]...)
 		}
-		path = path[n:]
+		s = s[n:]
 	}
 	return string(b)
 }

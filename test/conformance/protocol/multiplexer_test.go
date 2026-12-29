@@ -642,9 +642,10 @@ func caseSharedPolicies(t *testing.T, g *multiplexer) {
 	})
 }
 
-// caseSharedProtocols checks the subprotocols of a client, which no Upstream hears
-// of: the Node selects the first one that the Upstream's list has, unless a Policy sets
-// one of them, and leaves them unanswered without either.
+// caseSharedProtocols checks the subprotocols of a client, of which the handshake of the
+// connection has none: the Node selects the first one that the Upstream's list has, unless
+// a Policy sets one of them, and leaves them unanswered without either. The Upstream learns
+// in the open envelope which one the client has, if any.
 func caseSharedProtocols(t *testing.T, g *multiplexer) {
 	const offered = "chat.v1, " + chosenProtocol
 	for _, tt := range []struct{ name, route, offer, want string }{
@@ -665,10 +666,11 @@ func caseSharedProtocols(t *testing.T, g *multiplexer) {
 					h["Sec-Websocket-Protocol"] = []string{tt.offer}
 				}
 				before := len(g.handshakes(tt.route, 0))
-				_, s := g.connect(t, p, tt.route, h)
+				l, s := g.connect(t, p, tt.route, h)
 				if got := s.header.Get("Sec-WebSocket-Protocol"); got != tt.want {
 					t.Errorf("a client that offers %q is answered %q, want %q", tt.offer, got, tt.want)
 				}
+				l.WantSubprotocol(s.open, tt.want)
 				for _, up := range g.handshakes(tt.route, before) {
 					if got := up.Header.Get("Sec-WebSocket-Protocol"); got != wspeer.Multiplexed {
 						t.Errorf("the Upstream is offered %q, want %q", got, wspeer.Multiplexed)

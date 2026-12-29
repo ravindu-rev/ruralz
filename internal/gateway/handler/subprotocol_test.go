@@ -6,6 +6,7 @@ package handler
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
@@ -37,8 +38,9 @@ func wantSpoken(t *testing.T, g *guest, want string) {
 
 // TestSubprotocolOfASharedConnection covers which subprotocol a client gets: the first
 // one it offers that the Upstream's list has, byte for byte, or none. The response Phases
-// see that one, and a Policy has the last word. It is the same for the page of another
-// origin, on whose 101 they run before there is a place on the connection.
+// see that one, and a Policy has the last word. The Upstream learns of the one that the
+// client has in the end. It is the same for the page of another origin, on whose 101 they
+// run before there is a place on the connection.
 func TestSubprotocolOfASharedConnection(t *testing.T) {
 	const field = "Sec-WebSocket-Protocol"
 	for _, tt := range []struct {
@@ -95,10 +97,11 @@ func TestSubprotocolOfASharedConnection(t *testing.T) {
 				g := n.join("/chat", tt.offers, fields...)
 				s := n.socket()
 				u := wspeer.Mux{Peer: s.Peer}
-				id := u.WantOpen().Session
-				works(g.Peer, u, id)
+				open := u.WantOpen()
+				u.WantSubprotocol(open, tt.want)
+				works(g.Peer, u, open.Session)
 				g.leaves()
-				u.WantClosed(id, 1000, "")
+				u.WantClosed(open.Session, 1000, "")
 				s.Leave()
 				wantSpoken(t, g, tt.want)
 				if got := g.w.Header()["X-Seen"]; !slices.Equal(got, []string{tt.seen}) {
@@ -149,10 +152,11 @@ func TestSubprotocolOfTheUpstreamThatServes(t *testing.T) {
 				t.Fatalf("the session went to %s, want the second Upstream", s.asked.host)
 			}
 			u := wspeer.Mux{Peer: s.Peer}
-			id := u.WantOpen().Session
-			works(g.Peer, u, id)
+			open := u.WantOpen()
+			u.WantSubprotocol(open, tt.want)
+			works(g.Peer, u, open.Session)
 			g.leaves()
-			u.WantClosed(id, 1000, "")
+			u.WantClosed(open.Session, 1000, "")
 			s.Leave()
 			wantSpoken(t, g, tt.want)
 
@@ -160,6 +164,47 @@ func TestSubprotocolOfTheUpstreamThatServes(t *testing.T) {
 			other.leaves()
 			busy.WantClosed(otherID, 1000, "")
 			busy.Leave()
+		})
+	}
+}
+
+// TestSubprotocolTooLongForTheEnvelope checks a client that offers a subprotocol with
+// which its open envelope would be longer than any may be. It gets 502 RZ-RT-013 in the
+// place of its 101, and the response Phases ran once for it as well: on the 502, or for the
+// page of another origin on the 101 that it would have got. The Upstream hears nothing of
+// it, and the sessions on the connection go on.
+func TestSubprotocolTooLongForTheEnvelope(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		fields []string
+	}{
+		{name: "a client"},
+		{name: "the page of another origin", fields: []string{"Origin", shopPage}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// An envelope has at most six times limits.maxChunkBytes and 32 KiB.
+			n := talks{edge: smallChunks + "    maxRequestHeaderBytes: 256Ki\n", docs: []string{
+				corsRule(`{allowOrigins: ["https://shop.example"], allowMethods: [GET]}`, "").doc,
+				fieldRule("served", `{response: {add: [{name: X-Served, value: once}]}}`).doc,
+				resource("Upstream", "chat", speaking("chat.v1")+"    - address: \"chat.example:9000\"\n"),
+				resource("Route", "chat", "  match:\n    path:\n      exact: /chat\n  upstreams:\n    - name: chat\n"+attached("origins", "served")),
+			}}.open(t)
+			other := n.join("/chat", "chat.v1")
+			s := n.socket()
+			u := wspeer.Mux{Peer: s.Peer}
+			id := u.WantOpen().Session
+
+			g := n.join("/chat", "chat.v1, "+strings.Repeat("s", 224<<10), tt.fields...)
+			<-g.over
+			wantProblem(t, result{ResponseRecorder: g.w.ResponseRecorder}, http.StatusBadGateway, "RZ-RT-013")
+			if got := g.w.Header()["X-Served"]; !slices.Equal(got, []string{"once"}) {
+				t.Errorf("the refusal has X-Served %q, want what the response Phases left, once", got)
+			}
+
+			works(other.Peer, u, id)
+			other.leaves()
+			u.WantClosed(id, 1000, "")
+			s.Leave()
 		})
 	}
 }

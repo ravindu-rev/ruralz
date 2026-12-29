@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -16,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
@@ -165,8 +167,9 @@ func (s *Server) direct(ctx context.Context, c snapshot.Call, r *http.Request, s
 // multiplexed serves the session that has the place p on a shared connection, in
 // answer to the handshake r. res is the 101 of its leg, which no response Phase of an
 // Upstream's Policy ran on: those run once, on that of the connection. It has nothing of
-// the Endpoint, so the subprotocol in it is the Node's choice
-// (docs/architecture/07-multi-protocol.md "Multiplexing").
+// the Endpoint, so the subprotocol in it is the Node's choice, and what the client has in
+// the end goes into the open envelope (docs/architecture/07-multi-protocol.md
+// "Multiplexing").
 func (s *Server) multiplexed(ctx context.Context, c snapshot.Call, r *http.Request, p *seat, res *snapshot.UpstreamResponse) {
 	defer func() { _ = p.Close() }()
 	settings := s.cfg.Upstreams[res.Upstream]
@@ -178,7 +181,7 @@ func (s *Server) multiplexed(ctx context.Context, c snapshot.Call, r *http.Reque
 		return
 	}
 	defer chunks.Close()
-	open, err := s.introduce(c.Exchange(), p, chunks, settings.Claims)
+	open, err := s.introduce(c.Exchange(), r, p, chunks, settings.Claims)
 	if err != nil {
 		res.Leg.End(ctx)
 		Fail(ctx, c, err)
@@ -195,32 +198,34 @@ func (s *Server) multiplexed(ctx context.Context, c snapshot.Call, r *http.Reque
 		c.Count(client.Traffic())
 	}()
 	session := s.e.NewSession(client, nil, c)
-	p.begin(session, chunks, open)
+	p.begin(session, chunks, open.settle(client.subprotocol))
 	end := session.Run(ctx, in.run, p.deliver)
 	c.End(int(end.Status), end.Code)
 }
 
 // introduce gives the session on p its id and returns its open envelope, of which
 // every byte of memory is reserved in chunks before it is taken: what an Upstream
-// learns of the client that x is the exchange of, once and nowhere else.
-func (s *Server) introduce(x filter.Exchange, p *seat, chunks *stream.Stream, claims []string) ([]byte, error) {
+// learns of the client with the handshake r, which x is the exchange of, once and
+// nowhere else.
+func (s *Server) introduce(x filter.Exchange, r *http.Request, p *seat, chunks *stream.Stream, claims []string) (draft, error) {
 	id, err := ulid.New(s.e.clk.Now(), s.e.entropy)
 	if err != nil {
-		return nil, errcode.Wrap(codeFault, err)
+		return draft{}, errcode.Wrap(codeFault, err)
 	}
 	p.id = id.String()
 	o, err := introductionOf(x, s.cfg.Route, claims)
 	if err != nil {
-		return nil, errcode.Wrap(codeFault, err)
+		return draft{}, errcode.Wrap(codeFault, err)
 	}
+	o.offers = slices.Collect(handshake.Tokens(r.Header, handshake.FieldProtocol))
 	open, err := o.envelope(p.id, p.c.limit, reserving{chunks})
 	switch {
 	case errors.Is(err, jsonval.ErrOutputTooLarge):
-		return nil, errcode.Wrap(stream.CodeTooLarge, errEnvelopeLimit)
+		return draft{}, errcode.Wrap(stream.CodeTooLarge, errEnvelopeLimit)
 	case errors.Is(err, filter.ErrBudget):
-		return nil, errcode.Wrap(stream.CodeBudget, err)
+		return draft{}, errcode.Wrap(stream.CodeBudget, err)
 	case err != nil:
-		return nil, errcode.Wrap(codeFault, err)
+		return draft{}, errcode.Wrap(codeFault, err)
 	}
 	return open, nil
 }

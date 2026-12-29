@@ -1514,13 +1514,15 @@ The multiplexer mode keeps one Upstream connection per Route and Endpoint on a N
 | Phases | The Policies of the Upstream run once, on this handshake, without a Consumer or claims: `onUpstreamRequest` and `onUpstreamResponseHeaders`. They give it the fields and credentials that the Upstream asks for, or a path other than `/` through `transform.request` (OQ-multi-protocol-28). Those of the Gateway and the Route run for each client, at the upgrade and in `onChunk` |
 | Later sessions | A session that finds the connection open sends the Upstream nothing before its 101. No breaker, retry budget or bulkhead applies, and no attempt counts in the metrics |
 | A client's 101 | It holds what the Policies of the Gateway and the Route set, and no field of the Endpoint. A page of another origin gets one only where it could read it ([Pages of other origins](#pages-of-other-origins)) |
-| A client's subprotocol | The first one that the client offers and `websocket.subprotocols` holds, byte for byte. `onResponse` runs on the 101 with it, so a Policy that sets `Sec-WebSocket-Protocol` or removes it has the last word; a value that the client did not offer is dropped. A browser fails a session whose offer goes unanswered ([source](https://websockets.spec.whatwg.org/#websocket-opening-handshake)). No envelope tells the Upstream which one it is |
+| A client's subprotocol | The first one that the client offers and `websocket.subprotocols` holds, byte for byte. `onResponse` runs on the 101 with it, so a Policy that sets `Sec-WebSocket-Protocol` or removes it has the last word; a value that the client did not offer is dropped. A browser fails a session whose offer goes unanswered ([source](https://websockets.spec.whatwg.org/#websocket-opening-handshake)). The `open` envelope tells the Upstream which one the client has |
 | Cost | A connection holds one `circuitBreaker.maxConnections` slot and 32 KiB (target) of the stream share while it is open, however many sessions it has, and no in-flight unit. Where the Upstream agreed on `compression` it holds 64 KiB (target), 48 KiB of them to decompress what comes, since its reader never waits. The dial reserves as much as the connection may need before it sends anything; without room for that the sessions that wait for it get 503 `RZ-RT-004` |
 | Revisions | Each snapshot has connections of its own, so the sessions of two Revisions never share one |
 
 #### Sessions on a shared connection
 
 A session opens in the steps of [Session lifecycle](#session-lifecycle), where a place on the shared connection stands for the dial. The Upstream learns of the client and its identity only in the `open` envelope.
+
+The Node makes that envelope before the response Phases run, with room for the longest subprotocol that the client offers, and fills in the one that the 101 selects once they ran. Whatever goes wrong with the envelope is therefore an ordinary response to the client: 502 `RZ-RT-013` where it could be longer than [one may be](#envelope-format), and 503 `RZ-RT-004` where the buffer budget has no room for it.
 
 | Bound | Rule |
 |---|---|
@@ -1539,12 +1541,13 @@ Each envelope is one JSON object in one text message on the shared connection, w
 | `type` | All | `open`, `message` or `close` |
 | `session` | All | A ULID the Node assigns at the upgrade, unique across Nodes and never reused |
 | `route`, `consumer`, `claims`, `path` | `open` | The Route name; the Consumer name, or null; an object with the auth claims that `websocket.claims` names and the client has, none by default; the path and query of the request as the request Phases left them |
+| `subprotocol` | `open` | The subprotocol that the client's 101 selects, spelled as the client offers it, or null |
 | `data` | `message` | The client or Upstream message: one of text as a JSON string, a binary one base64-encoded |
 | `binary` | `message` | `true` when `data` is base64; omitted for text |
 | `code`, `reason` | `close` | A WebSocket close code and a reason, truncated to fit a close frame |
 
 ```text
-{"type": "open", "session": "01K5ZQ8M2V3T9B7C4D6E8F0G1H", "route": "chat-ws", "consumer": "partner-app", "claims": {"sub": "user-42"}, "path": "/v1/chat/ws?room=7"}
+{"type": "open", "session": "01K5ZQ8M2V3T9B7C4D6E8F0G1H", "route": "chat-ws", "consumer": "partner-app", "claims": {"sub": "user-42"}, "path": "/v1/chat/ws?room=7", "subprotocol": "chat.v2"}
 {"type": "message", "session": "01K5ZQ8M2V3T9B7C4D6E8F0G1H", "data": "hello"}
 {"type": "message", "session": "01K5ZQ8M2V3T9B7C4D6E8F0G1H", "data": "AAEC/w==", "binary": true}
 {"type": "close", "session": "01K5ZQ8M2V3T9B7C4D6E8F0G1H", "code": 1000, "reason": ""}

@@ -258,7 +258,7 @@ func TestMultiplexedSessionPasses(t *testing.T) {
 	g.Send(fin|ping, "client")
 	g.Want(fin|pong, "client")
 	g.Send(fin|cont, "tion")
-	u.Want(fin|text, `{"type":"open","session":"01M8RQKQG00000000000000000","route":"chat-route","consumer":null,"claims":{},"path":"/chat"}`)
+	u.Want(fin|text, `{"type":"open","session":"01M8RQKQG00000000000000000","route":"chat-route","consumer":null,"claims":{},"path":"/chat","subprotocol":null}`)
 	u.Want(fin|text, `{"type":"message","session":"01M8RQKQG00000000000000000","data":"a question"}`)
 	g.Send(fin|binry, "\x00\xff\xfe")
 	u.Want(fin|text, `{"type":"message","session":"01M8RQKQG00000000000000000","data":"AP/+","binary":true}`)

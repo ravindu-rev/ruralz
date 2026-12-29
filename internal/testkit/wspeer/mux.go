@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 )
@@ -26,16 +27,17 @@ const (
 // Envelope is an envelope of Multiplexed as it was read, with the zero value for a
 // member that it does not have.
 type Envelope struct {
-	Type     string         `json:"type"`
-	Session  string         `json:"session"`
-	Route    string         `json:"route"`
-	Consumer *string        `json:"consumer"`
-	Claims   map[string]any `json:"claims"`
-	Path     string         `json:"path"`
-	Data     string         `json:"data"`
-	Binary   bool           `json:"binary"`
-	Code     int            `json:"code"`
-	Reason   string         `json:"reason"`
+	Type        string         `json:"type"`
+	Session     string         `json:"session"`
+	Route       string         `json:"route"`
+	Consumer    *string        `json:"consumer"`
+	Claims      map[string]any `json:"claims"`
+	Path        string         `json:"path"`
+	Subprotocol *string        `json:"subprotocol"`
+	Data        string         `json:"data"`
+	Binary      bool           `json:"binary"`
+	Code        int            `json:"code"`
+	Reason      string         `json:"reason"`
 }
 
 // Mux is an Upstream that speaks Multiplexed on the connection of its Peer: the server
@@ -45,7 +47,7 @@ type Envelope struct {
 type Mux struct{ *Peer }
 
 // Envelope reads the next message, which has to be one envelope in text, without a
-// member that no envelope has.
+// member that no envelope has. One that opens a session has all of its members.
 func (m Mux) Envelope() Envelope {
 	m.tb.Helper()
 	op, b, _ := m.Message()
@@ -58,10 +60,28 @@ func (m Mux) Envelope() Envelope {
 			err = errors.New("something follows the envelope")
 		}
 	}
+	if err == nil && e.Type == OpenEnvelope {
+		err = whole(b)
+	}
 	if op != Text || err != nil {
 		m.tb.Fatalf("%s got a message with the opcode %#x that is no envelope: %.200q, %v", m, op, b, err)
 	}
 	return e
+}
+
+// whole returns an error for b, an open envelope, that lacks a member: the Node says null
+// where a client has nothing, and leaves nothing out.
+func whole(b []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(b, &members); err != nil {
+		return fmt.Errorf("the members of an open envelope: %w", err)
+	}
+	for _, name := range []string{"session", "route", "consumer", "claims", "path", "subprotocol"} {
+		if members[name] == nil {
+			return errors.New("an open envelope without " + name)
+		}
+	}
+	return nil
 }
 
 // WantOpen reads the envelope that opens a session and returns it.
@@ -72,6 +92,18 @@ func (m Mux) WantOpen() Envelope {
 		m.tb.Fatalf("%s got %+v, want the open envelope of a session", m, e)
 	}
 	return e
+}
+
+// WantSubprotocol checks that e, an open envelope, names the subprotocol want of its
+// client, or has null for "".
+func (m Mux) WantSubprotocol(e Envelope, want string) {
+	m.tb.Helper()
+	switch got := e.Subprotocol; {
+	case got == nil && want != "":
+		m.tb.Errorf("%s learns of a client without a subprotocol, want %q", m, want)
+	case got != nil && (want == "" || *got != want):
+		m.tb.Errorf("%s learns of a client with the subprotocol %q, want %q", m, *got, want)
+	}
 }
 
 // WantText reads the envelope with the text message data of session.

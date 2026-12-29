@@ -756,7 +756,7 @@ A committed event stream carries the problem document in an `error` event; its `
 | RZ-RT-010 | 404 | A composition ran no step: no `conditional` or `sequential` step's `when` is true |
 | RZ-RT-011 | 503 | A Policy could not decide under `closed` without a code of its own: `cors`, `validation.*`, `headers`, `transform.*`, a recovered fault in an admission or cache Policy, or a Policy's own answer to a gRPC call that is no reply of its method ([Policies on calls](07-multi-protocol.md#policies-on-calls)) |
 | RZ-RT-012 | 502 | A response-Phase Policy failed under `closed`, or reads a response body, which a GraphQL subscription does not have |
-| RZ-RT-013 | 502 before commit; stream ended after | A streamed chunk, or what a GraphQL event is made of, exceeded its cap, or the messages that wait for the client of a multiplexed WebSocket session did |
+| RZ-RT-013 | 502 before commit; stream ended after | A streamed chunk, or what a GraphQL event is made of, exceeded its cap, or the `open` envelope of a multiplexed WebSocket session or the messages that wait for its client did |
 | RZ-RT-014 | 503 before commit; stream ended after | The pinned snapshot's grace period ended |
 | RZ-RT-015 | 502 | A composition step, or a Route's fixed GraphQL operation, failed on a CEL runtime error, a computed path request hardening refuses, a body over `maxBodyBytes`, a body the merge rules cannot take or a recovered fault; or the subgraph answers to a federated GraphQL operation do not fit together or exceed their bound; or what a service sends for a GraphQL subscription, or for an operation on a session, is no GraphQL result or breaks the protocol of the subscription |
 | RZ-RT-016 | 503 before commit; stream ended after | The Drain deadline was reached |
