@@ -8,17 +8,22 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
+	"github.com/ravindu-rev/ruralz/internal/gateway/listener/h3"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
@@ -161,6 +166,93 @@ func TestHTTP3Slots(t *testing.T) {
 	waitFor(t, "the closed connection's slots", func() bool { return conns.Open() == admission.QUICSlots+1 })
 	if n := m.count(emit.ProtoHTTP3, emit.ConnRefused); n != refused {
 		t.Errorf("refused http3 connections = %d, want %d", n, refused)
+	}
+}
+
+// TestHTTP3UnreadLimit closes a connection whose unread request data takes
+// too much memory with H3_EXCESSIVE_LOAD: its slots come back, the error log
+// says so, and the connection beside it goes on.
+func TestHTTP3UnreadLimit(t *testing.T) {
+	p := newTestPKI(t)
+	logs := &captureHandler{}
+	h := newHarness(t, func(o *Options) { o.ErrorLog = logs })
+	h.activate(t, snap(h3Listener("api", 0, p.cert(t, "api", "127.0.0.1"))), p.secrets)
+	addr := h.addr(t, "api")
+	other := dialQUIC(t, addr, p.quicTLS())
+
+	sent := newSentTrace()
+	tr, to := quicTransport(t, addr, nil)
+	qc, err := tr.Dial(t.Context(), to, p.quicTLS(), &quic.Config{Tracer: sent.trace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := (&http3.Transport{}).NewClientConn(qc)
+	streams := make([]*http3.RequestStream, 4)
+	for i := range streams {
+		req, err := http.NewRequestWithContext(t.Context(), "REPORT", "https://"+addr+"/block", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if streams[i], err = c.OpenRequestStream(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := streams[i].SendRequestHeader(req); err != nil {
+			t.Fatal(err)
+		}
+		recv(t, "the request", h.handler.entered)
+	}
+	if n := h.conns.Open(); n != 2*admission.QUICSlots {
+		t.Fatalf("2 QUIC connections hold %d slots", n)
+	}
+	// Half a window of small packets takes more than the limit.
+	const size = 200
+	for n := range h3.MaxConnWindow / 2 / size {
+		if sent.write(t.Context(), streams[n%len(streams)], make([]byte, size)) != nil {
+			break
+		}
+	}
+	recv(t, "the connection to close", qc.Context().Done())
+	var ae *quic.ApplicationError
+	if err := context.Cause(qc.Context()); !errors.As(err, &ae) || !ae.Remote || ae.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad) {
+		t.Errorf("the connection ended with %v, want H3_EXCESSIVE_LOAD", err)
+	}
+	waitFor(t, "the closed connection's slots", func() bool { return h.conns.Open() == admission.QUICSlots })
+	if status, _ := other.get(t); status != http.StatusOK {
+		t.Errorf("the other connection got %d", status)
+	}
+	if !logs.has(slog.LevelWarn, "too much unread request data") {
+		t.Error("the error log does not say why the connection closed")
+	}
+}
+
+// TestHTTP3KeptRequest checks that nothing holds a QUIC connection that ended
+// while something still has a request of it, as a dial to an Upstream has it
+// that goes on without the request. The record in the request's context still
+// tells the client's address.
+func TestHTTP3KeptRequest(t *testing.T) {
+	p := newTestPKI(t)
+	kept := make(chan *http.Request, 1)
+	conns := make(chan weak.Pointer[h3.Conn], 1)
+	h := newHarness(t, func(o *Options) {
+		o.Handler = http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			kept <- r
+			conns <- weak.Make(ConnFrom(r.Context()).Conn.(*quicConn).conn.Load())
+		})
+	})
+	h.activate(t, snap(h3Listener("api", 0, p.cert(t, "api", "127.0.0.1"))), p.secrets)
+	c := dialQUIC(t, h.addr(t, "api"), p.quicTLS())
+	r, conn := <-kept, <-conns
+	runtime.GC()
+	if conn.Value() == nil {
+		t.Fatal("nothing holds the open connection")
+	}
+	_ = c.qc.CloseWithError(0, "")
+	waitFor(t, "the ended connection to leave the memory", func() bool {
+		runtime.GC()
+		return conn.Value() == nil
+	})
+	if got := ConnFrom(r.Context()).RemoteAddr().String(); got != c.local.String() {
+		t.Errorf("the client of the connection is %s, want %s", got, c.local)
 	}
 }
 
@@ -662,8 +754,11 @@ func TestHTTP3SocketFailure(t *testing.T) {
 	u := h.quicOf(t).socks[0]
 	_ = u.conn.Close()
 	waitFor(t, "the lost connection to leave its slots", func() bool { return h.conns.Open() == 0 })
+	now, cancel := context.WithCancel(t.Context())
+	cancel()
 	for i, wait := range []time.Duration{acceptRetryMin, 2 * acceptRetryMin} {
-		if err := h.clk.BlockUntil(t.Context(), 1); err != nil {
+		at := h.clk.Now().Add(wait)
+		if err := h.clk.BlockUntilDue(t.Context(), at); err != nil {
 			t.Fatal(err)
 		}
 		if n := log.count("HTTP/3 accept error, retrying"); n != i+1 {
@@ -680,7 +775,7 @@ func TestHTTP3SocketFailure(t *testing.T) {
 			u.mu.Unlock()
 		}
 		h.clk.Advance(wait - 1)
-		if h.clk.Pending() != 1 {
+		if h.clk.BlockUntilDue(now, at) != nil {
 			t.Errorf("wait %d ended before %v", i+1, wait)
 		}
 		h.clk.Advance(1)

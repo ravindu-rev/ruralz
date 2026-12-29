@@ -13,16 +13,24 @@
 // "Bounded resources" that quic-go enforces: [MaxStreams] requests and
 // [MaxUniStreams] unidirectional streams at once, [MaxConnWindow] of unread
 // request data per connection and [MaxStreamWindow] per stream, the
-// handshake's time and the idle time. 0-RTT is off, so no request is ever
-// replayed, and so are HTTP datagrams. [Config.Admit] sees each connection
-// before its handshake starts and may refuse it.
+// handshake's time and the idle time. It counts what this data takes in
+// memory from the events that quic-go records for a tracer (unread). 0-RTT is
+// off, so no request is ever replayed, and so are HTTP datagrams.
+// [Config.Admit] sees each connection before its handshake starts and may
+// refuse it.
 //
 // # Server
 //
 // A [Server] is one server shard of a listener. [Server.Serve] runs one
-// connection to its end; [Server.Shutdown] sends GOAWAY on every connection,
-// after which a connection closes once it runs no request, and
+// connection to its end. It closes a connection that has carried no request
+// for Options.IdleTimeout, and one whose unread request data takes more than
+// [MaxUnreadMemory], which it logs. [Server.Shutdown] sends GOAWAY on every
+// connection, after which a connection closes once it runs no request, and
 // [Server.Close] closes them all at once.
+//
+// The memory of a connection is free as it ends, even while something still
+// has one of its requests: net/http completes a dial to an Upstream, for later
+// requests, after the request that began it ended.
 //
 // # Requests
 //
@@ -51,6 +59,8 @@
 //   - At most [MaxStreams] handlers run per connection. A client may open a
 //     new stream once both halves of an old one ended, which a handler can
 //     outlive, so the limit on open streams alone does not bound them.
+//   - What came of a request and nobody read is dropped once its handler
+//     returned, before the client has the whole response.
 //
 // http.ErrAbortHandler and any other panic of the handler reset both
 // directions of the stream with H3_INTERNAL_ERROR, or H3_MESSAGE_ERROR for a

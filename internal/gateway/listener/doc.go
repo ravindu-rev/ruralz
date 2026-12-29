@@ -103,7 +103,9 @@
 // connection under http3 from the start: accepted, tls_failure and refused,
 // open connections and the handshake duration, which runs from the client's
 // first packet to the handshake's end. Its Conn.Peer follows a client that
-// moves to another address, once QUIC has validated the new one.
+// moves to another address, once QUIC has validated the new one. A connection
+// whose unread request data takes more than h3.MaxUnreadMemory is closed with
+// H3_EXCESSIVE_LOAD, and the error log says so with the client's address.
 //
 // # Hot Reload
 //

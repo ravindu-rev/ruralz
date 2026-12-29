@@ -46,7 +46,9 @@ type writer struct {
 
 	// owesContinue is set while the client waits for 100 Continue.
 	owesContinue atomic.Bool
-	// over is set once the handler returned.
+	// gate orders finish with SetWriteDeadline; over is set under it, once
+	// the handler returned.
+	gate sync.Mutex
 	over atomic.Bool
 
 	// mu orders the handler's writes with a 100 Continue, which goes out on
@@ -298,6 +300,8 @@ func (w *writer) SetReadDeadline(t time.Time) error {
 // a Write missed its deadline, every later one fails and the end of the
 // handler resets the stream.
 func (w *writer) SetWriteDeadline(t time.Time) error {
+	w.gate.Lock()
+	defer w.gate.Unlock()
 	if w.over.Load() {
 		return errOver
 	}
@@ -311,7 +315,9 @@ func (w *writer) SetWriteDeadline(t time.Time) error {
 // failed or missed its deadline, or less content was written than
 // Content-Length says.
 func (w *writer) finish(completed bool) bool {
+	w.gate.Lock()
 	w.over.Store(true)
+	w.gate.Unlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !completed || w.err != nil {

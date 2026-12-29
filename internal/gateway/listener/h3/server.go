@@ -56,15 +56,16 @@ type Options struct {
 	// ReadHeaderTimeout resets a stream whose header section is not complete
 	// that long after it opened.
 	ReadHeaderTimeout time.Duration
-	// IdleTimeout closes a connection that carries no request.
+	// IdleTimeout closes a connection that has carried no request for that
+	// long.
 	IdleTimeout time.Duration
 	// MaxHeaderBytes is the most memory the header section of a stream takes
 	// as it is read, a power of two. A section within headerSpare bytes of it
 	// or above gets a plain 431 before the handler.
 	MaxHeaderBytes int
-	// Clock times the close of connections after GOAWAY and the deadlines
-	// this package sets on streams, so it must track wall time; nil means
-	// clock.Real().
+	// Clock times the close of connections without a request and the
+	// deadlines this package sets on streams, so it must track wall time;
+	// nil means clock.Real().
 	Clock clock.Clock
 	// ErrorLog receives the errors of the HTTP/3 server; nil discards them.
 	ErrorLog slog.Handler
@@ -73,10 +74,10 @@ type Options struct {
 // Server is one server shard: it serves the connections it is given with one
 // http.Handler. A Server is never changed once serving.
 type Server struct {
-	h   http.Handler
-	clk clock.Clock
-	log *slog.Logger
-	srv *http3.Server
+	opts Options
+	clk  clock.Clock
+	log  *slog.Logger
+	srv  *http3.Server
 
 	mu sync.Mutex
 	// conns are the connections quic-go serves for this Server.
@@ -93,7 +94,7 @@ type Server struct {
 // never does needs no Close.
 func NewServer(o Options) *Server {
 	s := &Server{
-		h:     o.Handler,
+		opts:  o,
 		clk:   o.Clock,
 		conns: make(map[*quic.Conn]*served),
 		left:  make(chan struct{}),
@@ -110,7 +111,6 @@ func NewServer(o Options) *Server {
 		Handler:           http.HandlerFunc(s.serveHTTP),
 		MaxHeaderBytes:    o.MaxHeaderBytes - headerSpare,
 		ReadHeaderTimeout: o.ReadHeaderTimeout,
-		IdleTimeout:       o.IdleTimeout,
 		ConnContext:       s.connContext,
 		Logger:            s.log,
 	}
@@ -140,8 +140,15 @@ func (h atLeastWarn) WithGroup(name string) slog.Handler {
 // Serve serves c until the connection ended and every handler it ran
 // returned. It returns false, with c untouched, when the Server takes no
 // connections any more, so the caller can give c to another one.
+//
+// It closes a connection whose unread request data takes more than
+// MaxUnreadMemory.
 func (s *Server) Serve(c *Conn) bool {
+	var closing sync.WaitGroup
+	c.unread.whenFull(func() { closing.Go(func() { s.closeFull(c) }) })
 	_ = s.srv.ServeQUICConn(c.qc)
+	c.unread.whenFull(nil)
+	closing.Wait()
 	if !s.forget(c.qc) {
 		// quic-go refused the connection before connContext saw it, as a
 		// server does that is shutting down.
@@ -154,19 +161,27 @@ func (s *Server) Serve(c *Conn) bool {
 	return true
 }
 
+// closeFull closes a connection that holds too much unread request data.
+func (s *Server) closeFull(c *Conn) {
+	s.log.Warn("HTTP/3 connection closed: too much unread request data", catalog.KeyAddress, c.RemoteAddr().String())
+	_ = c.qc.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "too much unread request data")
+}
+
 // connContext is quic-go's ConnContext: it records a connection the server
 // took and puts its record in the context its requests derive from.
 func (s *Server) connContext(ctx context.Context, qc *quic.Conn) context.Context {
-	c := &served{qc: qc, clk: s.clk, slots: make(chan struct{}, MaxStreams)}
+	c := &served{opts: &s.opts, clk: s.clk, slots: make(chan struct{}, MaxStreams), qc: qc, unread: unreadOf(ctx)}
 	s.mu.Lock()
 	s.conns[qc] = c
 	leaving, closing := s.leaving, s.closing
 	s.mu.Unlock()
 	switch {
 	case closing:
-		closeConn(qc)
+		closeConn(qc, "")
 	case leaving:
 		c.leave()
+	default:
+		c.rest()
 	}
 	return context.WithValue(ctx, servedKey{}, c)
 }
@@ -239,27 +254,31 @@ func (s *Server) closeConns() {
 	s.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, c := range conns {
-		wg.Go(func() { closeConn(c.qc) })
+		wg.Go(func() { c.close("") })
 	}
 	wg.Wait()
 }
 
 // served is one connection the Server serves.
 type served struct {
-	qc  *quic.Conn
-	clk clock.Clock
+	opts *Options // the Server's
+	clk  clock.Clock
 	// slots holds one token per running handler.
 	slots chan struct{}
 
 	mu sync.Mutex
+	// qc and unread are nil once the connection ended, so whatever still
+	// has its served, such as a stopped timer, holds none of its memory.
+	qc     *quic.Conn
+	unread *unread
 	// active counts the requests between begin and end, those waiting for a
 	// slot included, and answered is when the last one ended.
 	active   int
 	answered time.Time
-	// leaving is set once GOAWAY was sent; ended once the connection did.
-	leaving, ended bool
-	// quiet runs while the connection is leaving without a request; round
-	// tells its latest timer from one that fired as a request began.
+	// leaving is set once GOAWAY was sent.
+	leaving bool
+	// quiet runs while the connection carries no request; round tells its
+	// latest timer from one that fired as a request began.
 	quiet clock.Timer
 	round int
 }
@@ -281,41 +300,79 @@ func (c *served) end() {
 	defer c.mu.Unlock()
 	c.active--
 	c.answered = c.clk.Now()
-	c.rest()
+	c.startQuiet()
 }
 
-// leave closes the connection as soon as it has been without a request for
-// the quiet time.
+// rest begins the quiet time of a connection that carried no request yet.
+func (c *served) rest() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.startQuiet()
+}
+
+// leave turns to the quiet time of a connection that is leaving.
 func (c *served) leave() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.leaving = true
-	c.rest()
+	c.stopQuiet()
+	c.startQuiet()
 }
 
-// gone stops the timer of a connection that ended.
+// gone lets go of a connection that ended.
 func (c *served) gone() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.ended = true
 	c.stopQuiet()
+	c.qc, c.unread = nil, nil
 }
 
-// rest starts the quiet time of a leaving connection without a request; the
-// caller holds c.mu.
-func (c *served) rest() {
-	if !c.leaving || c.ended || c.active > 0 || c.quiet != nil {
-		return
+// close closes the connection, unless it ended.
+func (c *served) close(reason string) {
+	c.mu.Lock()
+	qc := c.qc
+	c.mu.Unlock()
+	if qc != nil {
+		closeConn(qc, reason)
 	}
+}
+
+// startQuiet begins the quiet time of a connection without a request; the
+// caller holds c.mu.
+func (c *served) startQuiet() {
+	if c.qc != nil && c.active == 0 && c.quiet == nil {
+		c.closeIn(c.quietTime())
+	}
+}
+
+// closeIn closes the connection after d, unless a request begins by then. The
+// caller holds c.mu.
+func (c *served) closeIn(d time.Duration) {
 	round := c.round
-	c.quiet = c.clk.AfterFunc(c.quietTime(), func() {
-		c.mu.Lock()
-		still := c.round == round
-		c.mu.Unlock()
-		if still {
-			closeConn(c.qc)
+	c.quiet = c.clk.AfterFunc(d, func() {
+		if reason, ok := c.quietOver(round); ok {
+			c.close(reason)
 		}
 	})
+}
+
+// quietOver reports whether the connection is to close at the end of the
+// quiet time of round, and why. An idle one waits on for a request whose
+// header section is still coming in.
+func (c *served) quietOver(round int) (reason string, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case c.round != round: // A request began, or the connection ended.
+		return "", false
+	case c.leaving:
+		return "", true
+	case c.unread.opening():
+		c.closeIn(c.opts.ReadHeaderTimeout)
+		return "", false
+	default:
+		return "idle timeout", true
+	}
 }
 
 // stopQuiet ends the quiet time, if one runs; the caller holds c.mu.
@@ -327,10 +384,14 @@ func (c *served) stopQuiet() {
 	}
 }
 
-// quietTime returns quietProbes probe timeouts of the connection, at least
-// minQuiet and at least what is left of the readTime of its last response; the
-// caller holds c.mu.
+// quietTime returns how long the connection stays open without a request: the
+// idle time, or for one that is leaving quietProbes of its probe timeouts, at
+// least minQuiet and at least what is left of the readTime of its last
+// response. The caller holds c.mu.
 func (c *served) quietTime() time.Duration {
+	if !c.leaving {
+		return c.opts.IdleTimeout
+	}
 	st := c.qc.ConnectionStats()
 	quiet := max(minQuiet, quietProbes*(st.SmoothedRTT+max(4*st.MeanDeviation, time.Millisecond)+maxAckDelay))
 	if c.answered.IsZero() {
@@ -343,9 +404,9 @@ func (c *served) quietTime() time.Duration {
 // runs the Server's handler on it, in one of the connection's slots.
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	c := r.Context().Value(servedKey{}).(*served)
-	x := newExchange(s.clk, w, r)
 	c.begin()
 	defer c.end()
+	x := newExchange(s.clk, c.unread, w, r)
 	select {
 	case c.slots <- struct{}{}:
 	case <-r.Context().Done():
@@ -371,6 +432,6 @@ func (s *Server) run(x *exchange) {
 		}
 		x.end(completed)
 	}()
-	s.h.ServeHTTP(x.w, x.r)
+	s.opts.Handler.ServeHTTP(x.w, x.r)
 	completed = true
 }

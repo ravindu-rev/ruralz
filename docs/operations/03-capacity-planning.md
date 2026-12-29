@@ -225,7 +225,7 @@ A response over HTTP/2 or HTTP/3 whose client does not take it holds up to 256 K
 
 A Node whose Routes serve GraphQL adds up to 32 MiB to M_fix for the documents that its clients register, and with a supergraph as much again for its plans (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)).
 
-A QUIC connection, Planned (M3: HTTP/3), is 40 connections of this model: it takes 40 slots of C_max, and its worst case is 40 × m_c, what its client has not acknowledged of the responses included (hypothesis). M_flood leaves out what request data takes beside its window ([Bounded resources](../architecture/03-data-plane.md#bounded-resources), OQ-data-plane-20). For planned traffic M_node holds: the 40 × m_tls it charges per QUIC connection, 3.75 MiB, leaves room for it (hypothesis).
+A QUIC connection, Planned (M3: HTTP/3), is 40 connections of this model: it takes 40 slots of C_max, and its worst case is 40 × m_c, what its client has not acknowledged of the responses included (hypothesis). Unread request data may take 3 MiB more, so M_flood grows by 1,500 MiB where all 20,000 slots are 500 QUIC connections (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)). For planned traffic M_node holds: the 40 × m_tls it charges per QUIC connection, 3.75 MiB, leaves room for it (hypothesis).
 
 ### Kernel memory
 

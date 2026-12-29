@@ -4,6 +4,7 @@
 package h3
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -98,19 +99,69 @@ func TestHandshakeTimeout(t *testing.T) {
 }
 
 // TestIdleConnection closes a connection that carries no request after the
-// idle timeout, whether its client keeps it alive or is gone.
+// idle timeout, whether its client keeps it alive or is gone, and leaves one
+// that carries a request open.
 func TestIdleConnection(t *testing.T) {
+	keptAlive := &quic.Config{KeepAlivePeriod: 15 * time.Second, MaxIdleTimeout: time.Hour}
+	// closes has the server close the connection wait after start.
+	closes := func(t *testing.T, qc *quic.Conn, start time.Time, wait time.Duration) {
+		t.Helper()
+		if code := closeCode(t, qc); code != http3.ErrCodeNoError {
+			t.Errorf("closed with %v, want H3_NO_ERROR", code)
+		}
+		within(t, "the connection closed", time.Since(start), wait)
+	}
 	t.Run("kept alive", func(t *testing.T) {
 		bubble(t, func(t *testing.T, w *world) {
 			w.start(ok)
-			c := w.dialWith(t, &quic.Config{KeepAlivePeriod: 15 * time.Second, MaxIdleTimeout: time.Hour})
+			c := w.dialWith(t, keptAlive)
 			time.Sleep(time.Minute)
 			c.get("/")
-			start := time.Now()
-			if code := closeCode(t, c.qc); code != http3.ErrCodeNoError {
-				t.Errorf("closed with %v, want H3_NO_ERROR", code)
+			closes(t, c.qc, time.Now(), idleTimeout)
+		})
+	})
+	t.Run("without any request", func(t *testing.T) {
+		bubble(t, func(t *testing.T, w *world) {
+			w.start(ok)
+			closes(t, w.rawWith(t, keptAlive), time.Now(), idleTimeout)
+		})
+	})
+	t.Run("after a long request", func(t *testing.T) {
+		bubble(t, func(t *testing.T, w *world) {
+			w.start(func(rw http.ResponseWriter, r *http.Request) { time.Sleep(3 * idleTimeout); ok(rw, r) })
+			c := w.dialWith(t, keptAlive)
+			if body := c.get("/"); body != "ok" {
+				t.Errorf("the long request got %q", body)
 			}
-			within(t, "the connection closed", time.Since(start), idleTimeout)
+			closes(t, c.qc, time.Now(), idleTimeout)
+		})
+	})
+	t.Run("as a request comes in", func(t *testing.T) {
+		bubble(t, func(t *testing.T, w *world) {
+			w.start(ok)
+			qc := w.rawWith(t, keptAlive)
+			time.Sleep(idleTimeout - time.Second)
+			head := headers(http.MethodGet, "/")
+			str := openRaw(t, qc, head[:10])
+			time.Sleep(5 * time.Second)
+			if _, err := str.Write(head[10:]); err != nil {
+				t.Fatalf("write the rest of the header section: %v", err)
+			}
+			_ = str.Close()
+			if b, err := io.ReadAll(str); err != nil || !bytes.Contains(b, []byte("ok")) {
+				t.Errorf("the response is %q, %v", b, err)
+			}
+			closes(t, qc, time.Now(), idleTimeout)
+		})
+	})
+	t.Run("as a request does not come", func(t *testing.T) {
+		bubble(t, func(t *testing.T, w *world) {
+			w.start(ok)
+			qc := w.rawWith(t, keptAlive)
+			start := time.Now()
+			time.Sleep(idleTimeout - time.Second)
+			openRaw(t, qc, headers(http.MethodGet, "/")[:10])
+			closes(t, qc, start, idleTimeout+headerTimeout)
 		})
 	})
 	t.Run("gone", func(t *testing.T) {

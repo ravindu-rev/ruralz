@@ -615,6 +615,7 @@ func (q *quicEndpoint) take(c *h3.Conn) {
 				s.log.Error("HTTP/3 connection panicked", catalog.KeyListener, rec.listener, catalog.KeyError, fmt.Sprint(v))
 			}
 			c.Close()
+			qc.over()
 		}()
 		qc.group.serve(c, turn)
 	}()
@@ -640,16 +641,30 @@ type quicConn struct {
 	group *shardGroup
 	// remote is the address the client's first packet named.
 	remote, local net.Addr
-	// conn is set once the handshake is complete.
+	// conn is set once the handshake is complete, until the connection ended,
+	// and last is the client's address then.
 	conn atomic.Pointer[h3.Conn]
+	last atomic.Pointer[net.Addr]
 	// settled is set once the handshake ended, either way.
 	settled atomic.Bool
+}
+
+// over lets go of the connection, which ended. Something may still have a
+// request with the record, such as a dial to an Upstream that net/http completes
+// for later ones, and must not hold the memory of the connection.
+func (c *quicConn) over() {
+	addr := c.RemoteAddr()
+	c.last.Store(&addr)
+	c.conn.Store(nil)
 }
 
 // RemoteAddr returns the client's address, following a client that moved.
 func (c *quicConn) RemoteAddr() net.Addr {
 	if qc := c.conn.Load(); qc != nil {
 		return qc.RemoteAddr()
+	}
+	if last := c.last.Load(); last != nil {
+		return *last
 	}
 	return c.remote
 }
