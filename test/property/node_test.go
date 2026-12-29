@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/manager"
@@ -82,7 +83,7 @@ func newNodeCompiler(t testing.TB, clk *clocktest.Fake, parts nodeParts) *nodeCo
 	}
 	comp, err := compile.New(compile.Deps{
 		Pipeline: tc.pipe, CEL: tc.cel, Filters: filters, Secrets: res, LookupEnv: func(string) (string, bool) { return "", false },
-		StateStores: stores, Upstreams: upstream.NewManager(upstream.Options{Clock: clk, Rand: fixedSource{}}),
+		StateStores: stores, Upstreams: upstream.NewManager(upstream.Options{Clock: clk, Resolver: discoverytest.NoNames{}, Rand: fixedSource{}}),
 		Composition: composition.New(composition.Deps{Clock: clk}), Meter: meter, Clock: clk, Rand: fixedSource{}, Workers: 1,
 	})
 	if err != nil {

@@ -49,6 +49,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -396,7 +397,7 @@ func newNode(t testing.TB, b bundle) *node {
 	})
 	t.Cleanup(func() { _ = stores.Close(context.Background()) })
 	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nil)
-	ups := upstream.NewManager(upstream.Options{Clock: clk, Status: n.rt, Tracer: n.tracer, Rand: least{}, Guard: guard, Bodies: n.budget})
+	ups := upstream.NewManager(upstream.Options{Clock: clk, Resolver: discoverytest.NoNames{}, Status: n.rt, Tracer: n.tracer, Rand: least{}, Guard: guard, Bodies: n.budget})
 	running.Go(func() { _ = ups.Run(ctx) })
 	n.units = admission.NewUnits(admission.DefaultUnits)
 	exchanges := exchange.NewPool(exchange.Deps{Budget: n.budget, Decoder: tc.cel})

@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
@@ -336,7 +337,7 @@ func TestWarnings(t *testing.T) {
 
 	t.Run("balancer budget", func(t *testing.T) {
 		h := newHarness(t, func(d *Deps) {
-			d.Upstreams = upstream.NewManager(upstream.Options{Clock: d.Clock, Rand: fixedSource{}, Dial: noDial, BalancerBudget: 1})
+			d.Upstreams = upstream.NewManager(upstream.Options{Clock: d.Clock, Resolver: discoverytest.NoNames{}, Rand: fixedSource{}, Dial: noDial, BalancerBudget: 1})
 		})
 		h.ups = h.deps.Upstreams
 		c := h.mustCompile(h.validate(gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""), upstreamDoc("audit", "127.0.0.1:9002", ""),

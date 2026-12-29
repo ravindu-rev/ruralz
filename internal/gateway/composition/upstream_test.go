@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -76,7 +77,7 @@ func TestOverUpstreamLayer(t *testing.T) {
 	audit := newRecorder(t, `{"logged":true}`)
 	f := newFixture(t)
 	var d net.Dialer
-	m := upstream.NewManager(upstream.Options{Clock: f.clk, Rand: fixedSource{}, Dial: d.DialContext})
+	m := upstream.NewManager(upstream.Options{Clock: f.clk, Resolver: discoverytest.NoNames{}, Rand: fixedSource{}, Dial: d.DialContext})
 	ups := func(name, addr string) upstream.Config {
 		return upstream.Config{Upstream: &v1alpha1.Upstream{
 			Metadata: v1alpha1.ObjectMeta{Name: name},

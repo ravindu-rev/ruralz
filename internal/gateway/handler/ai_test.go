@@ -33,6 +33,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
@@ -136,7 +137,7 @@ func newModelNode(t *testing.T, region string, edit ...func(*compile.Deps)) *mod
 	var d net.Dialer
 	deps := compile.Deps{
 		Pipeline: tools.pipe, CEL: tools.cel, Filters: filter.NewRegistry(factories), Secrets: res, LookupEnv: lookup, StateStores: stores,
-		Upstreams:   upstream.NewManager(upstream.Options{Clock: k.clk, Rand: lowDraws{}, Dial: d.DialContext, Tracer: k.tracer}),
+		Upstreams:   upstream.NewManager(upstream.Options{Clock: k.clk, Resolver: discoverytest.NoNames{}, Rand: lowDraws{}, Dial: d.DialContext, Tracer: k.tracer}),
 		Composition: composition.New(composition.Deps{Clock: k.clk, Budget: k.budget, Units: k.units, Decoder: tools.cel}),
 		Meter:       planMeter{plan: k.plan}, Clock: k.clk, Region: region,
 		Models: compile.ModelDeps{

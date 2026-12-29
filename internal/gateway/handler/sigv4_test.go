@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -121,7 +122,7 @@ func TestSigV4EndToEnd(t *testing.T) {
 		}
 		return http.StatusOK
 	})
-	m := upstream.NewManager(upstream.Options{Clock: k.clk, Rand: lowDraws{}, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+	m := upstream.NewManager(upstream.Options{Clock: k.clk, Resolver: discoverytest.NoNames{}, Rand: lowDraws{}, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, network, address)
 	}})

@@ -40,6 +40,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/problem"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -184,7 +185,7 @@ func newRig(t *testing.T) *rig {
 		providers: map[string]*modelcall.Provider{}, mocks: map[string]*mockai.Server{}, metrics: map[*modelcall.Model]*handlertest.AIModelHandles{},
 	}
 	var d net.Dialer
-	g.manager = upstream.NewManager(upstream.Options{Clock: g.clk, Rand: lowSource{}, Dial: d.DialContext, Tracer: g.spans})
+	g.manager = upstream.NewManager(upstream.Options{Clock: g.clk, Resolver: discoverytest.NoNames{}, Rand: lowSource{}, Dial: d.DialContext, Tracer: g.spans})
 	g.routing = routing.New(routing.Options{Clock: g.clk, Rand: lowSource{}}).NewSet()
 	g.factory = credential.Factory{Registry: upstreamcred.NewRegistry(upstreamcred.Options{Clock: g.clk}), Clock: g.clk}
 	g.env = Env{

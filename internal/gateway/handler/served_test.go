@@ -33,6 +33,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/replay"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -133,7 +134,7 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	n.compiler, err = compile.New(compile.Deps{
 		Pipeline: tools.pipe, CEL: tools.cel, Filters: filter.NewRegistry(factories), Secrets: secrets,
 		LookupEnv: lookup, StateStores: stores,
-		Upstreams:   upstream.NewManager(upstream.Options{Clock: n.clk, Rand: lowDraws{}, Send: n.ups}),
+		Upstreams:   upstream.NewManager(upstream.Options{Clock: n.clk, Resolver: discoverytest.NoNames{}, Rand: lowDraws{}, Send: n.ups}),
 		Composition: composition.New(composition.Deps{Clock: n.clk, Budget: n.budget, Units: n.units, Decoder: tools.cel}),
 		GraphQL:     graphql.NewEngine(t.Context(), graphql.EngineConfig{Clock: n.clk, Budget: n.budget, Units: n.units, Logger: slog.New(n.logs)}),
 		Meter:       meter, Clock: n.clk, Rand: lowDraws{}, Replayer: replayer,

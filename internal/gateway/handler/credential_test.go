@@ -33,6 +33,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/identity"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -106,7 +107,7 @@ func newWires(t *testing.T, k *kit, refuse int, names ...string) *wires {
 		}})
 	}
 	var d net.Dialer
-	set, err := upstream.NewManager(upstream.Options{Clock: k.clk, Rand: lowDraws{}, Dial: d.DialContext}).Compile(t.Context(), upstream.Input{Upstreams: cfgs})
+	set, err := upstream.NewManager(upstream.Options{Clock: k.clk, Resolver: discoverytest.NoNames{}, Rand: lowDraws{}, Dial: d.DialContext}).Compile(t.Context(), upstream.Input{Upstreams: cfgs})
 	if err != nil {
 		t.Fatal(err)
 	}
