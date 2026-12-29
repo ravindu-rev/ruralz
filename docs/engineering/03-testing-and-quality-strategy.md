@@ -430,7 +430,7 @@ The MCP client of the agent traffic cases is `internal/testkit/mcpclient`, which
 
 Its AI dialect fixtures verify Prompt Cache marker preservation in 100% of cases (target) (SM-11).
 
-Two external suites, Planned (M3: HTTP/3), run beside the Ruralz-written frame cases. Each is a client that `make tools` installs ([CI tooling](01-tech-stack-and-libraries.md#ci-tooling)) and that the suite points at a listener of the Node. A checked-in list per suite names each case left out, with the reason: a rule that `net/http` or quic-go meets in another way or not at all, or a case the client cannot run against the listener's settings. Any other case that fails or does not run fails the suite, and so does a listed one that passes or that the report lacks, so the list never outgrows its reasons. A suite skips with a reason on a platform its client has no release for.
+Two external suites, Planned (M3: HTTP/3), run beside the Ruralz-written frame cases. Each is a client that `make tools` installs ([CI tooling](01-tech-stack-and-libraries.md#ci-tooling)) and that the suite points at a listener of the Node. It runs in a fixed environment, so its report reads the same on a CI runner as anywhere else. A checked-in list per suite names each case left out, with the reason: a rule that `net/http` or quic-go meets in another way or not at all, or a case the client cannot run against the listener's settings. Any other case that fails or does not run fails the suite, and so does a listed one that passes or that the report lacks, so the list never outgrows its reasons. A suite skips with a reason on a platform its client has no release for.
 
 | Suite | Listener | Cases left out |
 |---|---|---|
