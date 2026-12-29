@@ -183,6 +183,9 @@ func (d *decoder) check(call *modelcall.Call, m *modelcall.Model) func(*dialect.
 			}
 			return dialect.Refuse(field, "asks for a stream, which no step of a composition can merge")
 		}
+		if m.Spec.AllowedRegions != nil && r.InferenceGeo.End > 0 {
+			return dialect.Refuse(r.Field(r.InferenceGeo), "chooses where the provider runs the model, which is up to the operator for a model with allowedRegions")
+		}
 		if !d.o.Budgeted {
 			return nil
 		}

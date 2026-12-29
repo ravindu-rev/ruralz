@@ -41,7 +41,7 @@
   "max_tokens": 5000,
   "metadata": {"ticket": "case 4711"},
   "modalities": ["text", "audio"],
-  "moderation": {"model": "omni-moderation-latest", "policy": {"input": {"mode": "score"}, "output": {"mode": "block"}}},
+  "moderation": {"model": null, "policy": {"input": {"mode": "score"}, "output": {"mode": "block"}}},
   "n": 1,
   "parallel_tool_calls": false,
   "prediction": {"type": "content", "content": [{"type": "text", "text": "The <*****> hold a cat."}]},

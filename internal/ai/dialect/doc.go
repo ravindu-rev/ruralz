@@ -16,9 +16,9 @@
 // The surface decoder of a Route calls [Decode] for surface: native, with the
 // dialect that all candidates of its models share, and [DecodeFacade] for
 // surface: openai. The [Request] says which AIModel the client names, whether it
-// asks for a stream, its cap on the output, its tools and the stored state that
-// it names, and has every text in its [Content]. Request.CapOutput makes C of
-// the client's cap and limits.maxOutputTokens.
+// asks for a stream, its cap on the output, its tools, where it wants the model to
+// run and the stored state that it names, and has every text in its [Content].
+// Request.CapOutput makes C of the client's cap and limits.maxOutputTokens.
 //
 // What cannot be decoded is a [Refusal], whose code errcode.CodeOf finds and
 // whose Detail is for the client, or an error that matches jsonval.ErrTooLarge

@@ -13,8 +13,8 @@ import (
 const (
 	messagesFields = "model fallbacks max_tokens messages system tools tool_choice stream n thinking " +
 		"cache_control container output_config output_format mcp_servers diagnostics thread resumption " +
-		"context_management compaction user_profile_id " + messagesSettings
-	messagesSettings = "service_tier speed inference_geo"
+		"context_management compaction user_profile_id billing_policy inference_geo " + messagesSettings
+	messagesSettings = "service_tier speed"
 
 	messagesBlockFields = "type text citations thinking signature source title context content id name input " +
 		"caller tool_use_id file_id tool cache_control"
@@ -22,10 +22,6 @@ const (
 	messagesToolFields   = "type name description input_schema cache_control strict input_examples " +
 		"allowed_callers defer_loading eager_input_streaming"
 )
-
-// otherModels is the reason to refuse fallbacks: the provider would answer from a model
-// that the AIModel does not list.
-const otherModels = "names other models, which is up to the operator"
 
 // messages reads the body of an Anthropic Messages request.
 func (d *decoder) messages() {
@@ -54,7 +50,7 @@ func (d *decoder) messages() {
 		case "mcp_servers":
 			if d.array(v) {
 				for _, s := range d.elements(v) {
-					d.serverTool(s, name)
+					d.mcpServer(name, s)
 				}
 			}
 		case "stream":
@@ -100,12 +96,52 @@ func (d *decoder) messages() {
 			}
 		case "user_profile_id":
 			d.stored(name, v, v, false)
+		case "billing_policy":
+			d.billing(v)
+		case "inference_geo":
+			d.geo(v)
 		default:
 			if has(messagesSettings, name) {
 				d.setting(v)
 			}
 		}
 	}
+}
+
+// billing reads billing_policy, with which a request may name a customer of the operator
+// as the one who pays.
+func (d *decoder) billing(v jsonval.Pos) {
+	if !d.object(v) {
+		return
+	}
+	d.fields(v, "type bill_to")
+	d.typeOf(v)
+	to := d.get(v, "bill_to")
+	if d.x.Is(to, "self") {
+		d.setting(to)
+		return
+	}
+	d.forbid(to, "names another payer, which is up to the operator")
+}
+
+// geo reads inference_geo, the place where the provider runs the model. Whether a request
+// may choose that is up to the AIModel.
+func (d *decoder) geo(v jsonval.Pos) {
+	if d.present(v) {
+		d.r.InferenceGeo = d.span(v)
+		d.setting(v)
+	}
+}
+
+// mcpServer reads the entry at s of mcp_servers. One behind a tunnel is a private server of
+// the account
+// (https://platform.claude.com/docs/en/agents-and-tools/mcp-tunnels/claude-platform/overview).
+func (d *decoder) mcpServer(name string, s jsonval.Pos) {
+	d.fields(s, "url")
+	if url := d.get(s, "url"); d.x.Kind(url) == jsonval.KindString && !openWeb(d.inside(url), tunnelHost) {
+		d.storedID(url, false)
+	}
+	d.serverTool(s, name)
 }
 
 // messagesFormat reads the JSON Schema the answer has to follow.
@@ -253,7 +289,10 @@ func (d *decoder) messagesTool(t jsonval.Pos) {
 	d.memberMarker(t, "cache_control")
 	if typ == "" || typ == "custom" {
 		d.function(t, d.get(t, "name"))
-	} else {
-		d.serverTool(t, typ)
+		return
 	}
+	// The advisor is a model of its own.
+	d.fields(t, "model")
+	d.forbid(d.get(t, "model"), otherModel)
+	d.serverTool(t, typ)
 }

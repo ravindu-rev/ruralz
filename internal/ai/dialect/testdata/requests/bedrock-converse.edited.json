@@ -1,8 +1,10 @@
 {
   "additionalModelRequestFields": {
     "anthropic_beta": ["context-1m-2025-08-07"],
+    "billing_policy": {"type": "billing_policy", "bill_to": "self"},
     "generationConfig": {"candidateCount": 1, "stopSequences": ["END OF"]},
     "inferenceConfig": {"topK": 20, "note": "to the model"},
+    "inference_geo": "us",
     "reasoning_config": {"type": "enabled", "budget_tokens": 1024},
     "textGenerationConfig": {"stopSequences": ["fin"]},
     "tools": [
@@ -12,13 +14,13 @@
     "top_k": 5
   },
   "additionalModelResponseFieldPaths": ["/stop_sequence"],
-  "guardrailConfig": {"guardrailIdentifier": "arn:aws:bedrock:eu-north-1:111122223333:guardrail/abc", "guardrailVersion": "DRAFT", "trace": "enabled", "streamProcessingMode": "async"},
+  "guardrailConfig": {"guardrailIdentifier": "gr1abc2def3g", "guardrailVersion": "DRAFT", "trace": "enabled", "streamProcessingMode": "async"},
   "inferenceConfig": {"maxTokens": 1000, "stopSequences": ["END OF"], "temperature": 0.2, "topP": 0.9},
   "messages": [
     {"role": "user", "content": [
       {"text": "What is in \u0022these\u0022 files?"},
       {"image": {"format": "png", "source": {"bytes": "iVBORw0KGgo="}}},
-      {"image": {"format": "png", "source": {"s3Location": {"uri": "own-s3://bucket/cat.png", "bucketOwner": "111122223333"}}}},
+      {"image": {"format": "png", "source": {"s3Location": {"uri": "own-s3://bucket/cat.png", "bucketOwner": null}}}},
       {"document": {"format": "pdf", "name": "report q3", "source": {"bytes": "JVBERi0="}, "context": "From the archive", "citations": {"enabled": true}}},
       {"document": {"format": "txt", "name": "note", "source": {"text": "It rains in Bergen."}}},
       {"document": {"name": "parts", "source": {"content": [{"text": "It snows in Oslo."}]}}},

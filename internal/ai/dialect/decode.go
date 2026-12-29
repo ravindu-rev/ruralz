@@ -471,6 +471,14 @@ func (d *decoder) choices(p jsonval.Pos) {
 	}
 }
 
+// The reasons to refuse what is up to the operator, where several fields have the same.
+const (
+	otherModels  = "names other models, which is up to the operator"
+	otherModel   = "chooses another model, which is up to the operator"
+	otherAccount = "names an account, which is up to the operator"
+	otherStore   = "names where the provider stores the answer, which is up to the operator"
+)
+
 // forbid refuses a field with which a request goes around the configuration of the
 // operator, so that its usage, its cost or its residency could not be held to that
 // (docs/architecture/06-ai-llm-gateway.md "Native passthrough"). One that is null was

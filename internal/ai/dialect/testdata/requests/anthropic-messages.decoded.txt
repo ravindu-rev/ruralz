@@ -4,17 +4,20 @@ approximate true
 tool function "later" at messages[4].content[1].tool.definition
 tool server "web_fetch_20260309" at messages[4].content[2].tool.definition
 tool server "mcp_servers" at mcp_servers[0]
+tool server "mcp_servers" at mcp_servers[1]
 tool function "look_up" at tools[0]
 tool function "other" at tools[1]
 tool server "web_search_20260209" at tools[2]
 tool server "bash_20250124" at tools[3]
-tool server "mcp_toolset" at tools[4]
+tool server "advisor_20260301" at tools[4]
+tool server "mcp_toolset" at tools[5]
 stored ID foreign "file_1" at messages[1].content[3].source.file_id
 stored ID foreign "file_2" at messages[1].content[9].source.file_id
 stored ID foreign "file_3" at messages[1].content[11].file_id
 stored ID returned "container_1" at container.id
 stored ID foreign "skill_1" at container.skills[1].skill_id
 stored ID returned "msg_1" at diagnostics.previous_message_id
+stored ID foreign "https://docs.abc123.tunnel.anthropic.com/mcp" at mcp_servers[1].url
 stored ID returned "msg_0" at thread.previous_message_id
 stored ID foreign "profile_1" at user_profile_id
 -1.0 system text text at system[0].text
@@ -131,27 +134,21 @@ stored ID foreign "profile_1" at user_profile_id
 	name "type"
 	text "object"
 -1.11  reference (by-reference) user_profile_id at user_profile_id
--1.12  other text billing_policy at billing_policy
-	name "billing_policy"
-	name "type"
-	text "fallback"
-	name "bill_to"
-	text "the other one"
--1.13  other text instructions at compaction.instructions
+-1.12  other text instructions at compaction.instructions
 	text "Keep the numbers."
--1.14  other text exclude_tools at context_management.edits[0].exclude_tools[0]
+-1.13  other text exclude_tools at context_management.edits[0].exclude_tools[0]
 	text "look up"
--1.15  other text instructions at context_management.edits[2].instructions
+-1.14  other text instructions at context_management.edits[2].instructions
 	text "Keep the names."
--1.16  other text fallback_credit_token at fallback_credit_token
+-1.15  other text fallback_credit_token at fallback_credit_token
 	name "fallback_credit_token"
 	text "a token"
--1.17  other text metadata at metadata
+-1.16  other text metadata at metadata
 	name "metadata"
 	name "user_id"
 	text "user 42"
--1.18  other text stop_sequences at stop_sequences
+-1.17  other text stop_sequences at stop_sequences
 	name "stop_sequences"
 	text "END OF"
--1.19  other text name at tool_choice.name
+-1.18  other text name at tool_choice.name
 	text "look_up"

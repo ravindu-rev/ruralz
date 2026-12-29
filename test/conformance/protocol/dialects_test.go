@@ -586,12 +586,33 @@ func caseNativeCalls(t *testing.T, n *dialectNode) {
 	// Nor does a field of the body with which a request goes around the configuration of the
 	// operator. The client learns which one it is.
 	const said, blocks = `"messages":[{"role":"user","content":"Say hello."}]`, `"messages":[{"role":"user","content":[{"text":"Say hello."}]}]`
+	const contents = `"contents":[{"parts":[{"text":"Say hello."}]}]`
 	for field, c := range map[string]nativeCall{
 		"background":        {dialect: v1alpha1.AIDialectOpenAI, path: "/v1/responses", body: `{"model":"%m","input":"Say hello.","background":true}`},
+		"moderation.model":  {dialect: v1alpha1.AIDialectOpenAI, path: "/v1/chat/completions", body: `{"model":"%m",` + said + `,"moderation":{"model":"moderation-of-the-client"}}`},
+		"tools[0].model":    {dialect: v1alpha1.AIDialectOpenAI, path: "/v1/responses", body: `{"model":"%m","input":"Say hello.","tools":[{"type":"image_generation","model":"image-of-the-client"}]}`},
 		"fallbacks":         {dialect: v1alpha1.AIDialectAnthropic, path: "/v1/messages", body: `{"model":"%m","max_tokens":5,` + said + `,"fallbacks":[{"model":"claude-of-the-client"}]}`},
 		"projectIdentifier": {dialect: v1alpha1.AIDialectBedrock, path: "/model/%m/converse", body: `{` + blocks + `,"projectIdentifier":"project-of-the-client"}`},
 		"additionalModelRequestFields.fallbacks": {
 			dialect: v1alpha1.AIDialectBedrock, path: "/model/%m/converse", body: `{` + blocks + `,"additionalModelRequestFields":{"fallbacks":"default"}}`,
+		},
+		"billing_policy.bill_to": {
+			dialect: v1alpha1.AIDialectAnthropic, path: "/v1/messages", body: `{"model":"%m","max_tokens":5,` + said + `,"billing_policy":{"type":"billing_policy","bill_to":"user_profile"}}`,
+		},
+		"guardrailConfig.guardrailIdentifier": {
+			dialect: v1alpha1.AIDialectBedrock, path: "/model/%m/converse",
+			body: `{` + blocks + `,"guardrailConfig":{"guardrailIdentifier":"arn:aws:bedrock:eu-west-1:111122223333:guardrail/abc","guardrailVersion":"1"}}`,
+		},
+		"generationConfig.routingConfig": {
+			dialect: v1alpha1.AIDialectGemini, path: "/v1beta/models/%m:generateContent",
+			body: `{` + contents + `,"generationConfig":{"routingConfig":{"manualMode":{"modelName":"gemini-of-the-client"}}}}`,
+		},
+		"tools[0].retrieval.vertexAiSearch.datastore": {
+			dialect: v1alpha1.AIDialectGemini, path: "/v1beta/models/%m:generateContent",
+			body: `{` + contents + `,"tools":[{"retrieval":{"vertexAiSearch":{"datastore":"projects/p/locations/l/collections/c/dataStores/d"}}}]}`,
+		},
+		"guardrails[0].moderation_llm_v2.model_name": {
+			dialect: v1alpha1.AIDialectMistral, path: "/v1/chat/completions", body: `{"model":"%m",` + said + `,"guardrails":[{"moderation_llm_v2":{"model_name":"moderation-of-the-client"}}]}`,
 		},
 	} {
 		t.Run("refused "+string(c.dialect)+" "+field, func(t *testing.T) {

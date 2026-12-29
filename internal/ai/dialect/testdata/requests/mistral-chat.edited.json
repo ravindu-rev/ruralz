@@ -25,7 +25,7 @@
     {"role": "tool", "tool_call_id": "call_1", "name": "look_up", "content": "7 degrees"}
   ],
   "frequency_penalty": 0,
-  "guardrails": [{"block_on_error": true, "moderation_llm_v2": {"custom_category_thresholds": {"pii": 0.2}, "action": "block"}}],
+  "guardrails": [{"block_on_error": true, "moderation_llm_v2": {"model_name": null, "custom_category_thresholds": {"pii": 0.2}, "action": "block"}}],
   "max_tokens": 1000,
   "metadata": {"ticket": "case 4711"},
   "min_tokens": 1,

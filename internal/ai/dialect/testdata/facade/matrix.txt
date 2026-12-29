@@ -420,12 +420,20 @@ prediction
   ollama     nothing
 
 moderation
-  openai     moderation.model = "omni-moderation-latest"
+  openai     moderation.policy.input.mode = "score"
   anthropic  RZ-AI-002: moderation has no counterpart in dialect anthropic
   gemini     RZ-AI-002: moderation has no counterpart in dialect gemini
   bedrock    RZ-AI-002: moderation has no counterpart in dialect bedrock
   mistral    RZ-AI-002: moderation has no counterpart in dialect mistral
   ollama     RZ-AI-002: moderation has no counterpart in dialect ollama
+
+moderation by a model of the client
+  openai     RZ-AI-002: moderation.model chooses another model, which is up to the operator
+  anthropic  RZ-AI-002: moderation.model chooses another model, which is up to the operator
+  gemini     RZ-AI-002: moderation.model chooses another model, which is up to the operator
+  bedrock    RZ-AI-002: moderation.model chooses another model, which is up to the operator
+  mistral    RZ-AI-002: moderation.model chooses another model, which is up to the operator
+  ollama     RZ-AI-002: moderation.model chooses another model, which is up to the operator
 
 web_search_options
   openai     web_search_options = {}

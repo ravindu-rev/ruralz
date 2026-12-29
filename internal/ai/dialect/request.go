@@ -54,6 +54,9 @@ type Request struct {
 	Tools []Tool
 	// StoredIDs are the IDs of stored provider state the request names.
 	StoredIDs []StoredID
+	// InferenceGeo is the value with which the request chooses where the provider runs
+	// the model, or empty.
+	InferenceGeo Span
 	// CacheMarkers is the number of explicit Prompt Cache markers.
 	CacheMarkers int
 	Content

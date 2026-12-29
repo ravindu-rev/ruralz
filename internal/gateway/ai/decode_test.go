@@ -189,6 +189,12 @@ func TestDecodeRefuses(t *testing.T) {
 // nothing, the provider gets it as it is.
 func TestRequestsKeepToTheConfiguration(t *testing.T) {
 	const blocks = `{"messages":[{"role":"user","content":[{"text":"Say hello."}]}]`
+	const (
+		responses = `{"model":"chat","input":"Say hello."`
+		messages  = `{"model":"chat","max_tokens":9,"messages":[{"role":"user","content":"Say hello."}]`
+		contents  = `{"contents":[{"role":"user","parts":[{"text":"Say hello."}]}]`
+		chats     = `{"model":"chat","messages":[{"role":"user","content":"Say hello."}]`
+	)
 	for _, f := range []struct {
 		name    string
 		dialect v1alpha1.AIDialect
@@ -197,23 +203,111 @@ func TestRequestsKeepToTheConfiguration(t *testing.T) {
 		// refused and passes are the field with a value that is refused and with one that
 		// is not, and detail is what the client learns.
 		refused, passes, detail string
+		// region is the one that the model allows, or "" for a model that is served anywhere.
+		region v1alpha1.RegionName
 	}{
 		{
-			"an answer in the background", v1alpha1.AIDialectOpenAI, "/v1/responses", `{"model":"chat","input":"Say hello."`,
-			`,"background":true`, `,"background":false`, "background asks for an answer that comes later",
+			"an answer in the background", v1alpha1.AIDialectOpenAI, "/v1/responses", responses,
+			`,"background":true`, `,"background":false`, "background asks for an answer that comes later", "",
 		},
 		{
-			"fallbacks", v1alpha1.AIDialectAnthropic, "/v1/messages", `{"model":"chat","max_tokens":9,"messages":[{"role":"user","content":"Say hello."}]`,
-			`,"fallbacks":[{"model":"claude-of-the-client"}]`, `,"fallbacks":null`, "fallbacks names other models",
+			"another model for the moderation", v1alpha1.AIDialectOpenAI, "/v1/chat/completions", chats,
+			`,"moderation":{"model":"moderation-of-the-client"}`, `,"moderation":{"model":null}`, "moderation.model chooses another model", "",
+		},
+		{
+			"another model for images", v1alpha1.AIDialectOpenAI, "/v1/responses", responses,
+			`,"tools":[{"type":"image_generation","model":"image-of-the-client"}]`, `,"tools":[{"type":"image_generation"}]`,
+			"tools[0].model chooses another model", "",
+		},
+		{
+			"fallbacks", v1alpha1.AIDialectAnthropic, "/v1/messages", messages,
+			`,"fallbacks":[{"model":"claude-of-the-client"}]`, `,"fallbacks":null`, "fallbacks names other models", "",
+		},
+		{
+			"another model as the advisor", v1alpha1.AIDialectAnthropic, "/v1/messages", messages,
+			`,"tools":[{"type":"advisor_20260301","name":"advisor","model":"claude-of-the-client"}]`, `,"tools":[{"type":"bash_20250124","name":"bash"}]`,
+			"tools[0].model chooses another model", "",
+		},
+		{
+			"another payer", v1alpha1.AIDialectAnthropic, "/v1/messages", messages,
+			`,"billing_policy":{"type":"billing_policy","bill_to":"user_profile"}`, `,"billing_policy":{"type":"billing_policy","bill_to":"self"}`,
+			"billing_policy.bill_to names another payer", "",
+		},
+		{
+			"a place for a model with allowedRegions", v1alpha1.AIDialectAnthropic, "/v1/messages", messages,
+			`,"inference_geo":"global"`, `,"inference_geo":null`, "inference_geo chooses where the provider runs the model", "eu",
+		},
+		{
+			"another model by a router", v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", contents,
+			`,"generationConfig":{"routingConfig":{"manualMode":{"modelName":"gemini-of-the-client"}}}`,
+			`,"generationConfig":{"routingConfig":null,"maxOutputTokens":40}`,
+			"generationConfig.routingConfig chooses another model", "",
+		},
+		{
+			"other checks of Model Armor", v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", contents,
+			`,"modelArmorConfig":{"promptTemplateName":"projects/p/locations/l/templates/t"}`, `,"modelArmorConfig":null`,
+			"modelArmorConfig chooses the checks of Model Armor", "",
+		},
+		{
+			"another place for the answer", v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", contents,
+			`,"outputConfig":{"outputUriPrefix":"gs://bucket-of-the-client"}`, `,"outputConfig":{}`,
+			"outputConfig.outputUriPrefix names where the provider stores the answer", "",
+		},
+		{
+			"another place for a video", v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", contents,
+			`,"generationConfig":{"responseFormat":[{"video":{"delivery":"URI","gcsUri":"gs://bucket-of-the-client/video"}}]}`,
+			`,"generationConfig":{"responseFormat":[{"video":{"delivery":"INLINE","gcsUri":null}}],"maxOutputTokens":40}`,
+			"generationConfig.responseFormat[0].video.gcsUri names where the provider stores the answer", "",
+		},
+		{
+			"data of a project", v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", contents,
+			`,"tools":[{"retrieval":{"vertexAiSearch":{"datastore":"projects/p/locations/l/collections/c/dataStores/d"}}}]`,
+			`,"tools":[{"retrieval":{"externalApi":{"endpoint":"https://search.example"}}}]`, "tools[0].retrieval.vertexAiSearch.datastore names data of a project", "",
+		},
+		{
+			"a secret of a project", v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", contents,
+			`,"tools":[{"googleMaps":{"authConfig":{"apiKeyConfig":{"apiKeySecret":"projects/p/secrets/s/versions/1"}}}}]`, `,"tools":[{"googleMaps":{}}]`,
+			"tools[0].googleMaps.authConfig.apiKeyConfig.apiKeySecret names a secret of a project", "",
+		},
+		{
+			"a service account of a project", v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", contents,
+			`,"tools":[{"retrieval":{"externalApi":{"authConfig":{"authType":"GOOGLE_SERVICE_ACCOUNT_AUTH"}}}}]`,
+			`,"tools":[{"retrieval":{"externalApi":{"authConfig":{"authType":"NO_AUTH"}}}}]`,
+			"tools[0].retrieval.externalApi.authConfig.authType has the provider act as a service account", "",
 		},
 		{
 			"fallbacks for the model of Bedrock", v1alpha1.AIDialectBedrock, "/model/chat/converse", blocks,
 			`,"additionalModelRequestFields":{"fallbacks":"default"}`, `,"additionalModelRequestFields":{"fallbacks":null}`,
-			"additionalModelRequestFields.fallbacks names other models",
+			"additionalModelRequestFields.fallbacks names other models", "",
+		},
+		{
+			"another payer for the model of Bedrock", v1alpha1.AIDialectBedrock, "/model/chat/converse", blocks,
+			`,"additionalModelRequestFields":{"billing_policy":{"bill_to":"user_profile"}}`, `,"additionalModelRequestFields":{"billing_policy":{"bill_to":"self"}}`,
+			"additionalModelRequestFields.billing_policy.bill_to names another payer", "",
+		},
+		{
+			"a place for the model of Bedrock with allowedRegions", v1alpha1.AIDialectBedrock, "/model/chat/converse", blocks,
+			`,"additionalModelRequestFields":{"inference_geo":"us"}`, `,"additionalModelRequestFields":{"inference_geo":null}`,
+			"additionalModelRequestFields.inference_geo chooses where the provider runs the model", "eu",
 		},
 		{
 			"a project", v1alpha1.AIDialectBedrock, "/model/chat/converse", blocks,
-			`,"projectIdentifier":"project-of-the-client"`, `,"projectIdentifier":null`, "projectIdentifier names a project",
+			`,"projectIdentifier":"project-of-the-client"`, `,"projectIdentifier":null`, "projectIdentifier names a project", "",
+		},
+		{
+			"a guardrail of an account", v1alpha1.AIDialectBedrock, "/model/chat/converse", blocks,
+			`,"guardrailConfig":{"guardrailIdentifier":"arn:aws:bedrock:eu-west-1:111122223333:guardrail/abc","guardrailVersion":"1"}`,
+			`,"guardrailConfig":{"guardrailIdentifier":"abc","guardrailVersion":"1"}`, "guardrailConfig.guardrailIdentifier names an account", "",
+		},
+		{
+			"a bucket of an account", v1alpha1.AIDialectBedrock, "/model/chat/converse", blocks,
+			`,"system":[{"guardContent":{"image":{"format":"png","source":{"s3Location":{"uri":"s3://b/c","bucketOwner":"111122223333"}}}}}]`, `,"system":[]`,
+			"system[0].guardContent.image.source.s3Location.bucketOwner names an account", "",
+		},
+		{
+			"another model for a guardrail", v1alpha1.AIDialectMistral, "/v1/chat/completions", chats,
+			`,"guardrails":[{"moderation_llm_v2":{"model_name":"moderation-of-the-client"}}]`, `,"guardrails":[{"moderation_llm_v2":{"action":"block"}}]`,
+			"guardrails[0].moderation_llm_v2.model_name chooses another model", "",
 		},
 	} {
 		// plain is what the client sends where a Policy puts the field in.
@@ -272,7 +366,11 @@ func TestRequestsKeepToTheConfiguration(t *testing.T) {
 			t.Run(f.name+" "+way.name, func(t *testing.T) {
 				g := newRig(t)
 				g.provider("acme", f.dialect)
-				r := g.route(setup{native: f.dialect, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
+				spec := capped()
+				if f.region != "" {
+					g.env.Region, spec.AllowedRegions = string(f.region), []v1alpha1.RegionName{f.region}
+				}
+				r := g.route(setup{native: f.dialect, models: []*modelcall.Model{g.model("chat", spec, "acme")}})
 				if a := way.send(g, r, f.body+f.refused+"}"); a.status != http.StatusBadRequest || a.code != "RZ-AI-002" || !strings.HasPrefix(a.detail, f.detail) {
 					t.Errorf("answered %d %s: %s, want 400 RZ-AI-002: %s", a.status, a.code, a.detail, f.detail)
 				}
@@ -287,6 +385,78 @@ func TestRequestsKeepToTheConfiguration(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestInferenceGeo: where the provider runs the model is up to the client for a model
+// without allowedRegions, whose configuration says nothing about places.
+func TestInferenceGeo(t *testing.T) {
+	g := newRig(t)
+	g.env.Region = "eu-west-1"
+	g.provider("acme", v1alpha1.AIDialectAnthropic)
+	r := g.route(setup{native: v1alpha1.AIDialectAnthropic, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
+	const geo = `"inference_geo":"us"`
+	s := g.send(r, request{
+		path: "/v1/messages", header: http.Header{"Anthropic-Version": {"2023-06-01"}},
+		body: `{"model":"chat","max_tokens":9,"messages":[{"role":"user","content":"Say hello."}],` + geo + `}`,
+	})
+	if s.status() != http.StatusOK {
+		t.Fatalf("answered %d %s, want 200", s.status(), s.code())
+	}
+	if got := string(g.call("acme", 0).Body); !strings.Contains(got, geo) {
+		t.Errorf("the provider reads %s, want %s in it", got, geo)
+	}
+}
+
+// TestStateOfTheAccount: what the operator has made with the provider for somebody is
+// refused on a Route with an auth-class Policy, since no answer of the Node has given its
+// name to the caller. On a Route without one, nothing tells the callers apart, and the
+// provider gets the name as it is.
+func TestStateOfTheAccount(t *testing.T) {
+	const contents = `{"contents":[{"role":"user","parts":[{"text":"Say hello."}]}],`
+	for _, tc := range []struct {
+		name    string
+		dialect v1alpha1.AIDialect
+		path    string
+		// body is a request, whose member names holds the name at field.
+		body, names, field string
+	}{
+		{
+			"the storage of a customer", v1alpha1.AIDialectOpenAI, "/v1/responses", `{"model":"chat","input":"Say hello.",`,
+			`"storage_routing":{"routing_key":"customer-7"}`, "storage_routing.routing_key",
+		},
+		{
+			"a private server behind a tunnel", v1alpha1.AIDialectAnthropic, "/v1/messages", `{"model":"chat","max_tokens":9,"messages":[{"role":"user","content":"Say hello."}],`,
+			`"mcp_servers":[{"type":"url","name":"docs","url":"https://docs.abc.tunnel.anthropic.com/mcp"}]`, "mcp_servers[0].url",
+		},
+		{
+			"a voice of the project", v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", contents,
+			`"generationConfig":{"maxOutputTokens":9,"speechConfig":{"voiceConfig":{"voice":"voice_7"}}}`, "generationConfig.speechConfig.voiceConfig.voice",
+		},
+		{
+			"a cache of the project", v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", contents,
+			`"cachedContent":"projects/7/locations/eu/cachedContents/8"`, "cachedContent",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", tc.dialect).Store("projects/7/locations/eu/cachedContents/8")
+			models := []*modelcall.Model{g.model("chat", capped(), "acme")}
+			q := request{path: tc.path, header: http.Header{"Anthropic-Version": {"2023-06-01"}}, body: tc.body + tc.names + "}", principal: "alice"}
+			s := g.send(g.route(setup{native: tc.dialect, options: Options{Isolated: true}, models: models}), q)
+			if s.status() != http.StatusBadRequest || s.code() != "RZ-AI-002" || !strings.HasPrefix(s.refused.Detail, tc.field+" names stored provider state") {
+				t.Errorf("a Route with an auth-class Policy answers %d %s, want 400 RZ-AI-002 about %s", s.status(), s.code(), tc.field)
+			}
+			if n := len(g.mocks["acme"].Calls()); n != 0 {
+				t.Errorf("the provider has got %d calls", n)
+			}
+			if s = g.send(g.route(setup{native: tc.dialect, models: models}), q); s.status() != http.StatusOK {
+				t.Fatalf("a Route without one answers %d %s, want 200", s.status(), s.code())
+			}
+			if got := string(g.call("acme", 0).Body); !strings.Contains(got, tc.names) {
+				t.Errorf("the provider reads %s, want %s in it", got, tc.names)
+			}
+		})
 	}
 }
 

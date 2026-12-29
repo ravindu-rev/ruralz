@@ -4,6 +4,8 @@
 package dialect
 
 import (
+	"math"
+
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
@@ -29,7 +31,7 @@ const (
 	extraChoices = "n num_generations numResults candidateCount"
 	// extraConfigs are the objects that hold them in some of those APIs.
 	extraConfigs = "inferenceConfig textGenerationConfig generationConfig"
-	extraFields  = "anthropic_beta cache_control tools fallbacks"
+	extraFields  = "anthropic_beta cache_control tools fallbacks billing_policy inference_geo"
 )
 
 // converse reads the body of a Converse or ConverseStream request.
@@ -61,7 +63,7 @@ func (d *decoder) converse() {
 				d.shape(d.get(v, "toolChoice"), "auto any tool name", "")
 			}
 		case "guardrailConfig":
-			d.shape(v, "", "guardrailIdentifier guardrailVersion trace streamProcessingMode")
+			d.converseGuardrail(v)
 		case "additionalModelRequestFields":
 			if d.object(v) {
 				d.converseExtra(v)
@@ -87,6 +89,18 @@ func (d *decoder) converse() {
 		default:
 		}
 	}
+}
+
+// converseGuardrail reads guardrailConfig. An ID, which is letters and digits, names a
+// guardrail of the operator's account, and an ARN may name one of another account.
+func (d *decoder) converseGuardrail(v jsonval.Pos) {
+	const fields = "guardrailIdentifier guardrailVersion trace streamProcessingMode"
+	d.fields(v, fields)
+	id := d.get(v, "guardrailIdentifier")
+	if d.x.Kind(id) == jsonval.KindString && !madeOf(d.inside(id), alphanumeric, 0, math.MaxInt) {
+		d.forbid(id, otherAccount)
+	}
+	d.shape(v, "", fields)
 }
 
 // converseFormat reads the JSON Schema of the answer, which is a string.
@@ -283,6 +297,8 @@ func (d *decoder) converseSource(typ string, s jsonval.Pos) {
 		d.converseBlocks(v, false)
 	default:
 		if name == "s3Location" && d.object(v) {
+			d.fields(v, "uri bucketOwner")
+			d.forbid(d.get(v, "bucketOwner"), otherAccount)
 			d.storedID(d.get(v, "uri"), false)
 		}
 		d.mark(v - 1)
@@ -323,9 +339,9 @@ func (d *decoder) converseTools(tools jsonval.Pos) {
 }
 
 // converseExtra reads additionalModelRequestFields, which Bedrock adds to
-// the request the model gets. A cap, a choice count, a beta, fallbacks, a tool
-// or a cache marker counts there as it does in its own place, and every other
-// text in it is input.
+// the request the model gets. A cap, a choice count, a beta, a tool, a cache
+// marker, or a field that is up to the operator counts there as it does in its
+// own place, and every other text in it is input.
 func (d *decoder) converseExtra(p jsonval.Pos) {
 	d.converseLimits(p)
 	for k, v := range d.members(p) {
@@ -338,6 +354,10 @@ func (d *decoder) converseExtra(p jsonval.Pos) {
 			d.memberMarker(p, name)
 		case name == "fallbacks":
 			d.forbid(v, otherModels)
+		case name == "billing_policy":
+			d.billing(v)
+		case name == "inference_geo":
+			d.geo(v)
 		case name == "tools" && d.x.Kind(v) == jsonval.KindArrayStart:
 			d.messagesTools(v)
 		}

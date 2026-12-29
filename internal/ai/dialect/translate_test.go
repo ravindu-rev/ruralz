@@ -179,7 +179,8 @@ func cells() []cell {
 		{"store", `"store":true`, ""},
 		{"service_tier", `"service_tier":"flex"`, ""},
 		{"prediction", `"prediction":{"type":"content","content":"Hello"}`, ""},
-		{"moderation", `"moderation":{"model":"omni-moderation-latest"}`, ""},
+		{"moderation", `"moderation":{"policy":{"input":{"mode":"score"}}}`, ""},
+		{"moderation by a model of the client", `"moderation":{"model":"omni-moderation-latest"}`, ""},
 		{"web_search_options", `"web_search_options":{}`, ""},
 		{"prompt_cache_key", `"prompt_cache_key":"k-1"`, ""},
 		{"prompt_cache_options", `"prompt_cache_options":{"mode":"explicit","ttl":"30m"}`, ""},
@@ -491,7 +492,7 @@ func TestOpenWeb(t *testing.T) {
 		{"longest authority that is read", `https://` + strings.Repeat("a", urlHead-9) + `/a.png`, true},
 		{"authority without an end in sight", `https://` + strings.Repeat("a", urlHead-8) + `/a.png`, false},
 	} {
-		if got := openWeb([]byte(c.url)); got != c.open {
+		if got := openWeb([]byte(c.url), geminiHost); got != c.open {
 			t.Errorf("%s: openWeb(%.60s) = %v, want %v", c.name, c.url, got, c.open)
 		}
 	}

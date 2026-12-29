@@ -377,6 +377,29 @@ tools[7].googleMaps{"added_later":...}	server-tools	server-tools
 tools[7].googleMaps{"added_later":{"items":[...]}}	server-tools	server-tools
 tools[7].googleMaps{...:true}	server-tools	server-tools
 tools[7].googleMaps.enableWidget	server-tools	server-tools
+tools[7].googleMaps.authConfig	server-tools	server-tools
+tools[7].googleMaps.authConfig{"added_later":...}	server-tools	server-tools
+tools[7].googleMaps.authConfig{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[7].googleMaps.authConfig{...:true}	server-tools	server-tools
+tools[7].googleMaps.authConfig.authType	refused	refused
+tools[7].googleMaps.authConfig.apiKeyConfig	server-tools	server-tools
+tools[7].googleMaps.authConfig.apiKeyConfig{"added_later":...}	server-tools	server-tools
+tools[7].googleMaps.authConfig.apiKeyConfig{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[7].googleMaps.authConfig.apiKeyConfig{...:true}	server-tools	server-tools
+tools[7].googleMaps.authConfig.apiKeyConfig.apiKeyString	server-tools	server-tools
+tools[7].googleMaps.authConfig.apiKeyConfig.apiKeySecret	refused	refused
+tools[7].googleMaps.authConfig.googleServiceAccountConfig	refused	refused
+tools[7].googleMaps.authConfig.httpBasicAuthConfig	server-tools	server-tools
+tools[7].googleMaps.authConfig.httpBasicAuthConfig{"added_later":...}	server-tools	server-tools
+tools[7].googleMaps.authConfig.httpBasicAuthConfig{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[7].googleMaps.authConfig.httpBasicAuthConfig{...:true}	server-tools	server-tools
+tools[7].googleMaps.authConfig.httpBasicAuthConfig.credentialSecret	refused	refused
+tools[7].googleMaps.authConfig.oauthConfig	server-tools	server-tools
+tools[7].googleMaps.authConfig.oauthConfig{"added_later":...}	server-tools	server-tools
+tools[7].googleMaps.authConfig.oauthConfig{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[7].googleMaps.authConfig.oauthConfig{...:true}	server-tools	server-tools
+tools[7].googleMaps.authConfig.oauthConfig.accessToken	server-tools	server-tools
+tools[7].googleMaps.authConfig.oauthConfig.serviceAccount	refused	refused
 tools[8]	refused	refused
 tools[8]{"added_later":...}	server-tools	server-tools
 tools[8]{"added_later":{"items":[...]}}	server-tools	server-tools
@@ -389,15 +412,87 @@ tools[8].retrieval.vertexAiSearch	server-tools	server-tools
 tools[8].retrieval.vertexAiSearch{"added_later":...}	server-tools	server-tools
 tools[8].retrieval.vertexAiSearch{"added_later":{"items":[...]}}	server-tools	server-tools
 tools[8].retrieval.vertexAiSearch{...:true}	server-tools	server-tools
-tools[8].retrieval.vertexAiSearch.datastore	server-tools, stored ID	server-tools, stored ID
+tools[8].retrieval.vertexAiSearch.datastore	refused	refused
+tools[8].retrieval.vertexAiSearch.engine	refused	refused
+tools[8].retrieval.vertexAiSearch.dataStoreSpecs	server-tools	server-tools
+tools[8].retrieval.vertexAiSearch.dataStoreSpecs[0]	server-tools	server-tools
+tools[8].retrieval.vertexAiSearch.dataStoreSpecs[0]{"added_later":...}	server-tools	server-tools
+tools[8].retrieval.vertexAiSearch.dataStoreSpecs[0]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[8].retrieval.vertexAiSearch.dataStoreSpecs[0]{...:true}	server-tools	server-tools
+tools[8].retrieval.vertexAiSearch.dataStoreSpecs[0].dataStore	refused	refused
+tools[8].retrieval.vertexAiSearch.dataStoreSpecs[0].filter	server-tools	server-tools
+tools[8].retrieval.vertexAiSearch.maxResults	server-tools	server-tools
 tools[9]	refused	refused
 tools[9]{"added_later":...}	server-tools	server-tools
 tools[9]{"added_later":{"items":[...]}}	server-tools	server-tools
 tools[9]{...:true}	server-tools	server-tools
-tools[9].enterpriseWebSearch	server-tools	server-tools
-tools[9].enterpriseWebSearch{"added_later":...}	server-tools	server-tools
-tools[9].enterpriseWebSearch{"added_later":{"items":[...]}}	server-tools	server-tools
-tools[9].enterpriseWebSearch{...:true}	server-tools	server-tools
+tools[9].retrieval	server-tools	server-tools
+tools[9].retrieval{"added_later":...}	server-tools	server-tools
+tools[9].retrieval{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[9].retrieval{...:true}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore	server-tools	server-tools
+tools[9].retrieval.vertexRagStore{"added_later":...}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore{...:true}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragCorpora	refused	refused
+tools[9].retrieval.vertexRagStore.ragResources	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragResources[0]	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragResources[0]{"added_later":...}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragResources[0]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragResources[0]{...:true}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragResources[0].ragCorpus	refused	refused
+tools[9].retrieval.vertexRagStore.ragResources[0].ragFileIds	refused	refused
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig{"added_later":...}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig{...:true}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.topK	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking{"added_later":...}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking{...:true}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking.rankService	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking.rankService{"added_later":...}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking.rankService{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking.rankService{...:true}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking.rankService.modelName	refused	refused
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking.llmRanker	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking.llmRanker{"added_later":...}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking.llmRanker{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking.llmRanker{...:true}	server-tools	server-tools
+tools[9].retrieval.vertexRagStore.ragRetrievalConfig.ranking.llmRanker.modelName	refused	refused
+tools[10]	refused	refused
+tools[10]{"added_later":...}	server-tools	server-tools
+tools[10]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[10]{...:true}	server-tools	server-tools
+tools[10].retrieval	server-tools	server-tools
+tools[10].retrieval{"added_later":...}	server-tools	server-tools
+tools[10].retrieval{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[10].retrieval{...:true}	server-tools	server-tools
+tools[10].retrieval.externalApi	server-tools	server-tools
+tools[10].retrieval.externalApi{"added_later":...}	server-tools	server-tools
+tools[10].retrieval.externalApi{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[10].retrieval.externalApi{...:true}	server-tools	server-tools
+tools[10].retrieval.externalApi.apiSpec	server-tools	server-tools
+tools[10].retrieval.externalApi.endpoint	server-tools	server-tools
+tools[10].retrieval.externalApi.apiAuth	server-tools	server-tools
+tools[10].retrieval.externalApi.apiAuth{"added_later":...}	server-tools	server-tools
+tools[10].retrieval.externalApi.apiAuth{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[10].retrieval.externalApi.apiAuth{...:true}	server-tools	server-tools
+tools[10].retrieval.externalApi.apiAuth.apiKeyConfig	server-tools	server-tools
+tools[10].retrieval.externalApi.apiAuth.apiKeyConfig{"added_later":...}	server-tools	server-tools
+tools[10].retrieval.externalApi.apiAuth.apiKeyConfig{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[10].retrieval.externalApi.apiAuth.apiKeyConfig{...:true}	server-tools	server-tools
+tools[10].retrieval.externalApi.apiAuth.apiKeyConfig.apiKeyString	server-tools	server-tools
+tools[10].retrieval.externalApi.apiAuth.apiKeyConfig.apiKeySecretVersion	refused	refused
+tools[11]	refused	refused
+tools[11]{"added_later":...}	server-tools	server-tools
+tools[11]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[11]{...:true}	server-tools	server-tools
+tools[11].enterpriseWebSearch	server-tools	server-tools
+tools[11].enterpriseWebSearch{"added_later":...}	server-tools	server-tools
+tools[11].enterpriseWebSearch{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[11].enterpriseWebSearch{...:true}	server-tools	server-tools
 toolConfig	other text	other text
 toolConfig{"added_later":...}	other text	other text
 toolConfig{"added_later":{"items":[...]}}	other text	other text
@@ -469,7 +564,7 @@ generationConfig._responseJsonSchema{"added_later":{"items":[...]}}	schema	schem
 generationConfig._responseJsonSchema{...:true}	schema	schema
 generationConfig._responseJsonSchema.type	schema	schema
 generationConfig._responseJsonSchema.title	schema	schema
-generationConfig.responseFormat	schema	schema
+generationConfig.responseFormat	refused	refused
 generationConfig.responseFormat{"added_later":...}	schema	schema
 generationConfig.responseFormat{"added_later":{"items":[...]}}	schema	schema
 generationConfig.responseFormat{...:true}	schema	schema
@@ -484,6 +579,12 @@ generationConfig.responseFormat.text.schema{"added_later":{"items":[...]}}	schem
 generationConfig.responseFormat.text.schema{...:true}	schema	schema
 generationConfig.responseFormat.text.schema.type	schema	schema
 generationConfig.responseFormat.text.schema.title	schema	schema
+generationConfig.responseFormat.video	schema	schema
+generationConfig.responseFormat.video{"added_later":...}	schema	schema
+generationConfig.responseFormat.video{"added_later":{"items":[...]}}	schema	schema
+generationConfig.responseFormat.video{...:true}	schema	schema
+generationConfig.responseFormat.video.delivery	schema	schema
+generationConfig.responseFormat.video.gcsUri	refused	refused
 generationConfig.presencePenalty	other text	other text
 generationConfig.frequencyPenalty	other text	other text
 generationConfig.responseLogprobs	other text	other text
@@ -505,6 +606,7 @@ generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig{"added_later":...}
 generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig{"added_later":{"items":[...]}}	other text	other text
 generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig{...:true}	other text	-
 generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName	other text	-
+generationConfig.speechConfig.voiceConfig.voice	other text	-
 generationConfig.speechConfig.multiSpeakerVoiceConfig	other text	other text
 generationConfig.speechConfig.multiSpeakerVoiceConfig{"added_later":...}	other text	other text
 generationConfig.speechConfig.multiSpeakerVoiceConfig{"added_later":{"items":[...]}}	other text	other text
@@ -545,8 +647,16 @@ generationConfig.imageConfig.imageOutputOptions{...:true}	other text	-
 generationConfig.imageConfig.imageOutputOptions.mimeType	other text	-
 generationConfig.imageConfig.imageOutputOptions.compressionQuality	other text	other text
 generationConfig.mediaResolution	other text	-
+generationConfig.routingConfig	refused	refused
+generationConfig.modelConfig	refused	refused
 generationConfig.audioTimestamp	other text	other text
 cachedContent	by-reference, stored ID	by-reference, stored ID
+modelArmorConfig	refused	refused
+outputConfig	refused	refused
+outputConfig{"added_later":...}	other text	other text
+outputConfig{"added_later":{"items":[...]}}	other text	other text
+outputConfig{...:true}	other text	-
+outputConfig.outputUriPrefix	refused	refused
 serviceTier	other text	-
 store	other text	other text
 continuationToken	by-reference	by-reference

@@ -59,21 +59,12 @@ stored ID foreign "conn_1" at tools[3].connector_id
 	text "Weather of a city"
 	name "type"
 	text "object"
--1.3  other text guardrails at guardrails
-	name "guardrails"
-	name "block_on_error"
-	name "moderation_llm_v2"
-	name "custom_category_thresholds"
-	name "pii"
-	number "0.2"
-	name "action"
-	text "block"
--1.4  other text metadata at metadata
+-1.3  other text metadata at metadata
 	name "metadata"
 	name "ticket"
 	text "case 4711"
--1.5  other text prompt_cache_key at prompt_cache_key
+-1.4  other text prompt_cache_key at prompt_cache_key
 	text "thread 17"
--1.6  other text stop at stop
+-1.5  other text stop at stop
 	name "stop"
 	text "END OF"

@@ -195,7 +195,7 @@ func refusals() []refused {
 		ollama    = v1alpha1.AIDialectOllama
 	)
 	deep := strings.Repeat(`{"a":`, 64) + "1" + strings.Repeat("}", 64)
-	return []refused{
+	return append(operators(), []refused{
 		{"no JSON", openai, chatPath, `model=m`, ""},
 		{"no object", openai, chatPath, `[{"model":"m"}]`, ""},
 		{"two documents", openai, chatPath, `{"model":"m"}{}`, ""},
@@ -332,7 +332,7 @@ func refusals() []refused {
 			"a known and an unknown content", bedrock, conversePath,
 			`{"messages":[{"content":[{"text":"x","addedLater":"y"}]}]}`, "messages[0].content[0].addedLater",
 		},
-	}
+	}...)
 }
 
 // TestDecodeRefuses: every request that is invalid or that two parsers may

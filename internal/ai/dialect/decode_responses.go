@@ -14,7 +14,7 @@ import (
 const (
 	responsesFields = "model input instructions max_output_tokens n stream background tools tool_choice text reasoning " +
 		"previous_response_id conversation prompt prompt_cache_key prompt_cache_options moderation " +
-		"context_management access_programs background_options stream_options image " + responsesSettings
+		"storage_routing context_management access_programs background_options stream_options image " + responsesSettings
 	responsesSettings = "service_tier truncation include prompt_cache_retention"
 
 	responsesItemFields = "type id role content status phase arguments input name call_id caller output summary " +
@@ -75,7 +75,13 @@ func (d *decoder) responses() {
 		case "reasoning":
 			d.shape(v, "experimental persistent", "effort summary generate_summary context mode deadline")
 		case "moderation":
-			d.shape(v, "policy input output", "model mode")
+			d.moderation(v)
+		case "storage_routing":
+			// The key says whose storage takes the safety records of the request.
+			if d.object(v) {
+				d.fields(v, "routing_key")
+				d.storedID(d.get(v, "routing_key"), false)
+			}
 		case "context_management":
 			d.shape(v, "", "type compact_threshold")
 		case "access_programs", "background_options", "stream_options", "image":
@@ -306,6 +312,11 @@ func (d *decoder) responsesTool(t jsonval.Pos) {
 		d.function(t, d.get(t, "name"))
 		return
 	}
+	// A tool that makes images has one model for them, and one more for an SVG.
+	d.fields(t, "model svg")
+	d.forbid(d.get(t, "model"), otherModel)
+	d.fields(d.get(t, "svg"), "model")
+	d.forbid(d.get(t, "svg", "model"), otherModel)
 	d.state(t, jsonval.NoPos, responsesReturned, responsesForeign)
 	// The container of a code interpreter is an object that describes a new
 	// one, or the ID of one that exists.

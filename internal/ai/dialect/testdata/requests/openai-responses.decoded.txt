@@ -50,6 +50,7 @@ stored ID foreign "conv_1" at conversation.id
 stored ID returned "resp_1" at previous_response_id
 stored ID foreign "pmpt_1" at prompt.id
 stored ID returned "resp_0" at prompt_cache_options.comparison_response_id
+stored ID foreign "north or south" at storage_routing.routing_key
 stored ID foreign "vs_1" at tools[3].vector_store_ids[0]
 stored ID returned "cntr_3" at tools[4].container
 stored ID foreign "file-doc5" at tools[5].container.file_ids[0]
@@ -213,9 +214,7 @@ stored ID foreign "file-mask1" at tools[11].input_image_mask.file_id
 -1.20  other text safety_identifier at safety_identifier
 	name "safety_identifier"
 	text "user 42"
--1.21  other text storage_routing at storage_routing
-	name "storage_routing"
-	name "routing_key"
+-1.21  other text routing_key at storage_routing.routing_key
 	text "north or south"
 -1.22  other text server_label at tool_choice.server_label
 	text "mail"
