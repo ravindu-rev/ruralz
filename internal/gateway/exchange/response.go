@@ -96,6 +96,11 @@ func (x *Request) SetGenerated(r *filter.Response) {
 	x.setGenerated(r)
 }
 
+// SetEnded makes r, which the client got in the place of its response because
+// the ending protocol ended the request before the commit, the response onLog
+// reads. CEL upstream stays that of the last leg.
+func (x *Request) SetEnded(r *filter.Response) { x.setGenerated(r) }
+
 // setGenerated replaces the client response with r, keeping the Upstream
 // stream for the handler to close; any gate or Filter body is dropped.
 func (x *Request) setGenerated(r *filter.Response) {

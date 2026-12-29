@@ -57,6 +57,7 @@ func (st *state) commit(ctx context.Context) {
 	}
 	doc := reply.Generated && reply.Code != "" && !reply.Buffered
 	if end := st.writeHead(&reply, doc); end != "" || doc {
+		st.replaced(end)
 		st.writeScratch()
 		st.endGateway(st.h.clk.Now())
 		return
@@ -201,27 +202,39 @@ func (st *state) commitBare(code string) bool {
 // commitBareStatus is commitBare for a code whose status depends on what it
 // refuses.
 func (st *state) commitBareStatus(code string, status int) bool {
-	if !st.headBare(code, status) {
+	end, ok := st.headBare(code, status)
+	if !ok {
 		return false
 	}
+	st.replaced(end)
 	st.writeScratch()
 	st.endGateway(st.h.clk.Now())
 	return true
 }
 
+// replaced has accessLog.when judge what the client got: the answer with the end
+// code, if the ending protocol put one in the place of the response. A fault may
+// come before the exchange is there.
+func (st *state) replaced(end string) {
+	if end != "" && st.x != nil {
+		st.x.SetEnded(st.nodeResponse(end))
+	}
+}
+
 // headBare writes the bare problem's header section under the commit
-// locks; false when something was committed already.
-func (st *state) headBare(code string, status int) bool {
+// locks; false when something was committed already. A request the ending protocol
+// ended first gets its end code instead, which headBare returns.
+func (st *state) headBare(code string, status int) (end string, ok bool) {
 	st.wmu.Lock()
 	defer st.wmu.Unlock()
 	if st.committed {
-		return false
+		return "", false
 	}
 	st.rec.Mu.Lock()
 	defer st.rec.Mu.Unlock()
 	st.rec.Committed, st.committed = true, true
-	if c := retire.Code(st.endReason()); c != "" {
-		code, status = c, st.h.statusOf(c)
+	if end = retire.Code(st.endReason()); end != "" {
+		code, status = end, st.h.statusOf(end)
 	}
 	hdr := st.w.Header()
 	clear(hdr)
@@ -230,7 +243,7 @@ func (st *state) headBare(code string, status int) bool {
 	} else {
 		st.problemHead(hdr, code, status)
 	}
-	return true
+	return end, true
 }
 
 // problemHead fills hdr for the problem document of code with status, with
