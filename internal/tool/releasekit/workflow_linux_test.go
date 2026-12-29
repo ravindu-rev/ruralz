@@ -90,6 +90,22 @@ exit "$CODE"
 	}
 }
 
+// TestRequiredCheckStep: the one required check passes only when every job
+// before it passed.
+func TestRequiredCheckStep(t *testing.T) {
+	script := workflowStep(t, prWorkflow, "ci, unit, console and integration passed")
+	for results, passes := range map[string]bool{
+		"success success success success": true,
+		"success success success failure": false,
+		"failure skipped skipped skipped": false,
+		"success skipped skipped skipped": false,
+	} {
+		if out, ok := runStep(t, prWorkflow, t.TempDir(), script, "RESULTS="+results); ok != passes {
+			t.Errorf("after %q the check passes: %v, want %v:\n%s", results, ok, passes, out)
+		}
+	}
+}
+
 // TestTagStep: the tag job pushes the annotated tags of the product and of
 // a due Go PDK on the released commit, a later attempt only what is
 // missing, and none once the decision of the version job no longer holds.

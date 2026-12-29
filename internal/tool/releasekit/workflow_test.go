@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -41,14 +42,15 @@ func workflowJobs(t *testing.T, file string) map[string]string {
 // TestReleaseWorkflowJobs: the jobs of the release run in the documented
 // order, and each holds only the permissions its work needs: one that names
 // none has the workflow's contents: read, as the one that measures the
-// OpenSSF Scorecard. A PDK is published by the release workflow alone, whose
+// OpenSSF Scorecard, and the one that decides the version also reads the runs
+// of the PR pipeline. A PDK is published by the release workflow alone, whose
 // file crates.io and npm trust, before the release that pins it, and no job
 // reads a stored secret.
 func TestReleaseWorkflowJobs(t *testing.T) {
 	type job struct{ needs, permissions string }
 	for file, want := range map[string]map[string]job{
 		releaseWorkflow: {
-			"version": {},
+			"version": {"", "actions: read, contents: read"},
 			"pr":      {"version", "contents: read"},
 			"build":   {"[version, pr]", "contents: read, id-token: write, attestations: write, packages: write"},
 			"tag":     {"[version, build]", "contents: write"},
@@ -104,6 +106,28 @@ func TestReleaseWorkflowJobs(t *testing.T) {
 	}
 }
 
+// TestNoJobOfAReleaseIsSkipped: once a version is due, no job of the release
+// has a condition that could skip it. GitHub skips a job when one far before
+// it was skipped, also where every job between them passed, and the run passes
+// all the same, so the release would be missing without a word.
+func TestNoJobOfAReleaseIsSkipped(t *testing.T) {
+	conditions := map[string]string{}
+	for _, file := range []string{releaseWorkflow, releaseBuildWorkflow, prWorkflow} {
+		for name, text := range workflowJobs(t, file) {
+			if m := regexp.MustCompile(`(?m)^    if: (.*)$`).FindStringSubmatch(text); m != nil {
+				conditions[path.Base(file)+" "+name] = m[1]
+			}
+		}
+	}
+	want := map[string]string{
+		"release.yml pr": "needs.version.outputs.version != ''", // Without a version the run ends there.
+		"pr.yml pr":      "always()",
+	}
+	if !maps.Equal(conditions, want) {
+		t.Errorf("the jobs with a condition are %q, want %q", conditions, want)
+	}
+}
+
 // workflowShell is the shell of every workflow's steps: with it, a step fails
 // when any command of a pipe does. GitHub's own default looks at the last one
 // alone, so a version that releasekit next refuses, piped into the run
@@ -124,7 +148,9 @@ func TestWorkflowShell(t *testing.T) {
 // order (docs/engineering/02-repository-layout-and-conventions.md, "CI
 // stages"), and pr, the one required check, needs each of them. Together the
 // two jobs of unit run what make test does, and integration has the release
-// tags, without which make released fails there.
+// tags, without which make released fails there. When a release takes over the
+// tests of its pull request, unit, console and integration leave out each of
+// their steps.
 func TestPRWorkflowJobs(t *testing.T) {
 	jobs := workflowJobs(t, prWorkflow)
 	needs := map[string]string{}
@@ -139,6 +165,20 @@ func TestPRWorkflowJobs(t *testing.T) {
 	}
 	if !strings.Contains(jobs["pr"], "\n    if: always()\n") || !strings.Contains(jobs["pr"], "${{ join(needs.*.result, ' ') }}") {
 		t.Error("pr does not judge the result of every job")
+	}
+
+	for name, text := range jobs {
+		steps, want := strings.Count(text, "\n      - "), 0
+		if name != "ci" && name != "pr" {
+			want = steps
+		}
+		if left := strings.Count(text, "\n        if: ${{ !inputs.tested }}\n"); steps == 0 || left != want {
+			t.Errorf("job %s leaves out %d of its %d steps in the release of a tested pull request, want %d", name, left, steps, want)
+		}
+	}
+	if prWorkflow != ".github/workflows/"+prPipeline || !strings.Contains(workflowJobs(t, releaseWorkflow)["pr"],
+		"\n    uses: ./"+prWorkflow+"\n    with:\n      tested: ${{ needs.version.outputs.tested == 'true' }}\n") {
+		t.Errorf("the release does not tell %s what releasekit tested found in the runs of %s", prWorkflow, prPipeline)
 	}
 
 	matrix := regexp.MustCompile(`\n        tests: \[(.*)\]\n`).FindStringSubmatch(jobs["unit"])

@@ -31,9 +31,9 @@ A defect found in a higher layer MUST add a regression test at the lowest layer 
 
 One workflow, the PR pipeline, runs on every pull request to `main`, with no path filter. Its jobs run in order, each once the one before passed: `ci` runs golangci-lint with the repository's `.golangci.yml`, also on the Go PDK and the Go example Plugins, `cargo fmt` and `cargo clippy` on the Rust workspaces, actionlint on the workflows, the [buf rules](02-repository-layout-and-conventions.md#buf-rules) checks (format, lint, breaking changes and the generated protobuf code), `helm lint --strict` on the Helm chart, the DCO sign-off check of the pull request's own non-merge commits, Dependabot's exempt, `go mod verify`, govulncheck and depgate, also over what each PDK ships; `unit` is two jobs side by side, on the module and the Go PDK: one runs `go test -race -shuffle=on ./...` with cgo, the other `CGO_ENABLED=0 go test -shuffle=on ./...` and the Rust PDK's `cargo test`; `integration` builds and tests the TypeScript PDK, Planned (M3), with its [toolchain](02-repository-layout-and-conventions.md#typescript-pdk-toolchain), builds the programs of the previous release for the [upgrade test](#topology-suite), then runs `go test -race -tags integration` on the packages with integration tests, on Ubuntu with a local `redis-server`, the runner's Docker for the testcontainers cases, TinyGo, Rust and Node.js for the Plugin ABI suite, and the pinned Helm for the [Helm chart suite](#helm-chart-suite). A job of its own, `console`, starts beside `unit` and runs `make console`, the [Ruralz Console toolchain](02-repository-layout-and-conventions.md#ruralz-console-toolchain). A last job, `pr`, needs every other job and is the one required status check. [CI stages](02-repository-layout-and-conventions.md#ci-stages) owns the workflow and its make targets.
 
-Every push to `main` runs the same pipeline again on the merged commit, through `workflow_call`, and the release flow tags, builds and publishes that commit only after it passed and only when its commits call for a release ([Release pipeline](04-release-versioning-and-compatibility.md#release-pipeline)).
+A push to `main` whose commits call for a release runs the same pipeline on the merged commit, through `workflow_call`, and the release flow builds, tags and publishes that commit only after it passed. Tests that passed on the same files in the run of the pull request do not run again; `ci` always does ([Release pipeline](04-release-versioning-and-compatibility.md#release-pipeline)).
 
-*Figure 1: the PR pipeline, and the release flow that runs it again on the merged commit.*
+*Figure 1: the PR pipeline, and the release flow that takes over its result for the merged commit.*
 
 ```mermaid
 flowchart LR
@@ -46,8 +46,10 @@ flowchart LR
     ci --> cons["console: Ruralz Console toolchain"]
     cons --> req
     req --> merge["Merge to main"]
-    merge --> again["Release: the PR pipeline on the main commit"]
-    again --> pub["Tag, build, sign and publish when the commits call for a release"]
+    merge --> again["Release, when the commits call for one: ci on the main commit"]
+    again --> pub["Build, sign, tag and publish"]
+    merge -. "no passed run for the same files" .-> tests["the whole PR pipeline on the main commit"]
+    tests -.-> pub
 ```
 
 Shipped binaries come only from the release build, with `CGO_ENABLED=0` for every production platform ([tech stack](01-tech-stack-and-libraries.md#selection-criteria) gate G1, [ADR-0001](../adr/0001-implementation-language-go.md)). Tests of `internal/cli`, `internal/buildinfo` and `pkg/` MUST also pass on Windows and macOS, where the CLI ships.
