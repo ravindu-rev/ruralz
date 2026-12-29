@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/crd"
+	"github.com/ravindu-rev/ruralz/internal/control/deployment"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -115,7 +116,7 @@ type KeeperOptions struct {
 	// and the new one.
 	CAs func() ([]byte, error)
 	// Service is the Service of this deployment's webhook, zero for none.
-	Service Service
+	Service deployment.Service
 	// Connect returns the API of the cluster Ruralz Control runs in.
 	Connect func() (API, error)
 	// Converters are those of the build; nil selects convert.Default().
@@ -196,7 +197,7 @@ func (k *Keeper) wishes() (wishes, error) {
 		w.versions = append(w.versions, version)
 	}
 	slices.Sort(w.versions)
-	if k.o.Service == (Service{}) {
+	if k.o.Service == (deployment.Service{}) {
 		return w, nil
 	}
 	if w.cas, err = k.o.CAs(); err == nil && len(w.cas) == 0 {
@@ -244,7 +245,7 @@ func (k *Keeper) Lead(ctx context.Context) {
 // are not ready any more, so the Service leads the API server to none of them.
 // It returns once no definition names the webhook, or when ctx ends.
 func (k *Keeper) Leave(ctx context.Context) {
-	if s := k.o.Settings(); k.o.Service == (Service{}) || len(s.Bindings) == 0 && !s.ControlKinds {
+	if s := k.o.Settings(); k.o.Service == (deployment.Service{}) || len(s.Bindings) == 0 && !s.ControlKinds {
 		return
 	}
 	t := newTerm(k)
@@ -369,8 +370,8 @@ func (t *term) look(ctx context.Context, w wishes, now time.Time) time.Duration 
 		return LookInterval
 	}
 	l := &look{term: t, w: w, now: now}
-	if t.k.o.Service != (Service{}) {
-		l.own = t.k.o.Service.webhook(w.cas)
+	if s := t.k.o.Service; s != (deployment.Service{}) {
+		l.own = webhookAt(s, w.cas)
 	}
 	all := resources()
 	defs, states := make([]kube.Definition, len(all)), make([]State, len(all))
@@ -437,7 +438,7 @@ func (l *look) keep(ctx context.Context, res kube.Resource, def *kube.Definition
 		return l.write(ctx, def, nil, Unnamed, "the webhook of this deployment fails, and is named again once it answers: "+err.Error())
 	case l.k.owns(named):
 		// It is this deployment's, with other certificates or by hand.
-	case !deployment(named):
+	case !ofDeployment(named):
 		return Foreign, "it names a webhook that is not of Ruralz Control"
 	default:
 		err := l.ask(ctx, named, versions)
@@ -660,9 +661,9 @@ func (k *Keeper) owns(w *kube.ConversionWebhook) bool {
 	return w.LeadsTo(k.o.Service.Namespace, k.o.Service.Name)
 }
 
-// deployment reports a webhook that a deployment of the Helm chart serves.
-func deployment(w *kube.ConversionWebhook) bool {
-	return w.URL == "" && strings.HasSuffix(w.Service, webhookSuffix) && w.Path == Path && w.Port == Port
+// ofDeployment reports a webhook that a deployment of the Helm chart serves.
+func ofDeployment(w *kube.ConversionWebhook) bool {
+	return w.URL == "" && strings.HasSuffix(w.Service, deployment.WebhookSuffix) && w.Path == Path && w.Port == Port
 }
 
 // same reports that two definitions with these webhooks say the same.
@@ -679,6 +680,6 @@ func nameOf(w *kube.ConversionWebhook) string {
 	case w.URL != "":
 		return w.URL
 	default:
-		return Service{Namespace: w.Namespace, Name: w.Service}.String()
+		return deployment.Service{Namespace: w.Namespace, Name: w.Service}.String()
 	}
 }

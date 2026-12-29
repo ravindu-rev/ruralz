@@ -26,6 +26,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/control/conversion"
+	"github.com/ravindu-rev/ruralz/internal/control/deployment"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 )
@@ -164,12 +165,13 @@ func TestConversionWebhook(t *testing.T) {
 				c := container(t, set.Spec.Template.Spec, "ruralz-control")
 				equal(t, "pod port", targetPort(t, c, s.Spec.Ports[0].TargetPort), int32(conversion.Port))
 
-				// The name that a replica derives from its address, which its
-				// certificate and the definitions hold, is the Service's.
+				// The names that a replica derives from its address, which its
+				// certificates and the definitions hold, are the Services'.
 				address := strings.NewReplacer("$(POD_NAME)", set.Name+"-0", "$(POD_NAMESPACE)", namespace).Replace(env(c)["RURALZ_ADVERTISE"])
-				got, ok := conversion.ServiceOf(address)
-				equal(t, "Service of a replica at "+address, got, conversion.Service{Namespace: s.Namespace, Name: s.Name})
-				equal(t, "a replica of the chart has a Service", ok, true)
+				d, ok := deployment.Of(address)
+				equal(t, "a replica at "+address+" is of a deployment of the chart", ok, true)
+				equal(t, "its webhook's Service", d.Webhook(), deployment.Service{Namespace: s.Namespace, Name: s.Name})
+				equal(t, "the Service of its API", d.API(), deployment.Service{Namespace: api.Namespace, Name: api.Name})
 			}
 			role, named := find[*rbacv1.ClusterRole](after, namespace+"-"+release+"-control-crds")
 			equal(t, "a release that reads objects may name the webhook", named, reads)

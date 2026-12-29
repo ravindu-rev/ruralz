@@ -6,6 +6,7 @@
 package chart
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/ravindu-rev/ruralz/internal/control/deployment"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 )
 
@@ -143,6 +145,31 @@ func TestNotes(t *testing.T) {
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the notes lack %q:\n%s", want, text)
+			}
+		}
+	})
+	t.Run("the names and the CA of the certificate of port 8090", func(t *testing.T) {
+		m := render(t, "defaults")
+		api := get[*corev1.Service](t, m, release+"-control-api")
+		spec := get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec
+		pins := volume(t, spec, container(t, spec, "ruralzd"), "/etc/ruralzd/enrollment").Projected.Sources[1].ConfigMap
+		service := deployment.Service{Namespace: api.Namespace, Name: api.Name}
+		hints := []string{
+			"names " + service.Host() + ",\nand localhost",
+			fmt.Sprintf("kubectl -n %s port-forward service/%s %d\n", namespace, api.Name, api.Spec.Ports[0].Port),
+			"kubectl -n " + namespace + " get configmap " + pins.Name + " \\\n    -o jsonpath='{.data." + pins.Items[0].Key + "}'",
+		}
+		text := section(notes(t, "defaults"), "FIRST ADMINISTRATORS")
+		for _, want := range hints {
+			if !strings.Contains(text, want) {
+				t.Errorf("the notes lack %q:\n%s", want, text)
+			}
+		}
+		// The operator's own certificate has the names and the CA they chose.
+		text = section(notes(t, "defaults", "--set", "control.config.api.tlsCertFile=/etc/ruralz/files/tls.crt,control.config.api.tlsKeyFile=/etc/ruralz/files/tls.key"), "FIRST ADMINISTRATORS")
+		for _, other := range hints {
+			if strings.Contains(text, other) {
+				t.Errorf("the notes say %q of a certificate of the operator's:\n%s", other, text)
 			}
 		}
 	})

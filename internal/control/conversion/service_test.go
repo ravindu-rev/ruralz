@@ -14,39 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/control/deployment"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
-
-// The Service of the webhook follows from the address that the Helm chart
-// gives a replica; no other address has one.
-func TestServiceOf(t *testing.T) {
-	for address, want := range map[string]Service{
-		"ruralz-control-0.ruralz-control-peers.gateways.svc:8092":               {Namespace: "gateways", Name: "ruralz-control-webhook"},
-		"edge-control-2.edge-control-peers.gw.svc:8092":                         {Namespace: "gw", Name: "edge-control-webhook"},
-		"a.b-control-peers.c.svc:1":                                             {Namespace: "c", Name: "b-control-webhook"},
-		"control-1.example.com:8092":                                            {},
-		"192.0.2.7:8092":                                                        {},
-		"[2001:db8::7]:8092":                                                    {},
-		"ruralz-control-0.ruralz-control-peers.gateways.svc":                    {},
-		"ruralz-control-0.ruralz-control-peers.gateways.svc.cluster.local:8092": {},
-		"ruralz-control-0.ruralz-control-api.gateways.svc:8092":                 {},
-		"ruralz-control-0.-control-peers.gateways.svc:8092":                     {},
-		"ruralz-control-0.ruralz-control-peers..svc:8092":                       {},
-		".ruralz-control-peers.gateways.svc:8092":                               {},
-		"ruralz-control-peers.gateways.svc:8092":                                {},
-		"":                                                                      {},
-	} {
-		if got, ok := ServiceOf(address); got != want || ok != (want != Service{}) {
-			t.Errorf("ServiceOf(%q) = %v, %t, want %v", address, got, ok, want)
-		}
-	}
-	s := Service{Namespace: "gateways", Name: "ruralz-control-webhook"}
-	if s.Host() != "ruralz-control-webhook.gateways.svc" || s.String() != "gateways/ruralz-control-webhook" {
-		t.Errorf("Host = %s and String = %s", s.Host(), s)
-	}
-}
 
 // newCA returns a CA whose certificates are valid from an hour before start.
 func newCA(t *testing.T) *pki.CA {
@@ -77,7 +49,7 @@ func leafOf(t *testing.T, ca *pki.CA, host string) *tls.Certificate {
 // object from each version to each other one as the contract has it.
 func TestAsk(t *testing.T) {
 	ca, other := newCA(t), newCA(t)
-	own := Service{Namespace: "gateways", Name: "ruralz-control-webhook"}
+	own := deployment.Service{Namespace: "gateways", Name: "ruralz-control-webhook"}
 	wanted := []string{"v1alpha1", "v1beta1"}
 	const host = "ruralz-control-webhook.gateways.svc:8093: "
 	answer := func(status int, body string) http.HandlerFunc {
@@ -154,7 +126,7 @@ func TestAsk(t *testing.T) {
 				asked = address
 				return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
 			}}
-			err = c.ask(t.Context(), own.webhook(cas), wanted)
+			err = c.ask(t.Context(), webhookAt(own, cas), wanted)
 			switch {
 			case asked != strings.TrimSuffix(host, ": "):
 				t.Errorf("the leader asks at %s", asked)
@@ -168,7 +140,7 @@ func TestAsk(t *testing.T) {
 	c := caller{now: start, dial: func(context.Context, string, string) (net.Conn, error) {
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: io.ErrUnexpectedEOF}
 	}}
-	if err := c.ask(t.Context(), own.webhook(ca.CertPEM), wanted); err == nil || err.Error() != host+"dial tcp: unexpected EOF" {
+	if err := c.ask(t.Context(), webhookAt(own, ca.CertPEM), wanted); err == nil || err.Error() != host+"dial tcp: unexpected EOF" {
 		t.Errorf("ask of a Service that is not reached = %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

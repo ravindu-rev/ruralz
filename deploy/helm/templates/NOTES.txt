@@ -47,6 +47,23 @@ security-admin at POST /api/v1/access/users of port 8090, the Service
 
   kubectl -n {{ $namespace }} get secret {{ $release }}-control-bootstrap \
     -o jsonpath='{.data.credential}' | base64 -d
+{{- if not (get .Values.control.config "api" | default dict).tlsCertFile }}
+
+The certificate of port 8090 names {{ $release }}-control-api.{{ $namespace }}.svc,
+and localhost for a forwarded port:
+
+  kubectl -n {{ $namespace }} port-forward service/{{ $release }}-control-api 8090
+
+The CA of Ruralz Control issued it, and is the last certificate that the port
+shows. Save the CA, and give the file to ruralz as --ca-file once the last two
+commands print the same fingerprint:
+
+  openssl s_client -connect localhost:8090 -showcerts </dev/null 2>/dev/null |
+    awk '/BEGIN CERTIFICATE/ {n++} n == 2' | openssl x509 -out ruralz-ca.pem
+  openssl x509 -in ruralz-ca.pem -outform DER | openssl dgst -sha256
+  kubectl -n {{ $namespace }} get configmap {{ $release }}-enrollment-pins \
+    -o jsonpath='{.data.serverCaSha256}'
+{{- end }}
 
 LOST VOLUMES
 

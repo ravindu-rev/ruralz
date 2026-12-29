@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/config"
-	"github.com/ravindu-rev/ruralz/internal/control/conversion"
+	"github.com/ravindu-rev/ruralz/internal/control/deployment"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
@@ -57,6 +57,22 @@ type credential struct {
 	host   string
 	issued chan struct{}
 	once   sync.Once
+	// others are names that its certificate is to have beside the replica's
+	// own; the 8090 credential alone has any. unnamed tells that the current
+	// one lacks some of them: it serves until the leader issues another.
+	others  []string
+	unnamed atomic.Bool
+}
+
+// apiNames returns what the 8090 certificate of a replica at this address
+// names beside the address: for one of the Helm chart the Service that leads
+// to 8090, and localhost, where kubectl port-forward serves it.
+func apiNames(address string) []string {
+	d, ok := deployment.Of(address)
+	if !ok {
+		return nil
+	}
+	return []string{d.API().Host(), "localhost"}
 }
 
 // get returns the current certificate.
@@ -75,6 +91,17 @@ func (c *credential) leaf() *x509.Certificate {
 	return nil
 }
 
+// lacks returns the first of the other names that the leaf of a chain does not
+// hold though the CA behind it may certify the name, "" when it holds all.
+func (c *credential) lacks(chain []*x509.Certificate) string {
+	for _, name := range c.others {
+		if chain[0].VerifyHostname(name) != nil && pki.Permits(chain[len(chain)-1], name) {
+			return name
+		}
+	}
+	return ""
+}
+
 // set installs a key and its chain, leaf first.
 func (c *credential) set(key *ecdsa.PrivateKey, chain []*x509.Certificate) {
 	cert := &tls.Certificate{PrivateKey: key, Leaf: chain[0]}
@@ -82,6 +109,7 @@ func (c *credential) set(key *ecdsa.PrivateKey, chain []*x509.Certificate) {
 		cert.Certificate = append(cert.Certificate, x.Raw)
 	}
 	c.cur.Store(cert)
+	c.unnamed.Store(c.lacks(chain) != "")
 	if c.issued != nil {
 		c.once.Do(func() { close(c.issued) })
 	}
@@ -101,10 +129,11 @@ type credentials struct {
 // loadCredentials loads what the data directory holds, and the operator's
 // 8090 credential when process configuration names one. webhookHost is the
 // name that the 8093 certificate has, "" on a replica that serves no
-// conversion webhook.
-func loadCredentials(dir replicadir.Dir, cfg *config.Config, webhookHost string) (*credentials, error) {
+// conversion webhook, and names are the other names of the 8090 certificate.
+func loadCredentials(dir replicadir.Dir, cfg *config.Config, webhookHost string, names ...string) (*credentials, error) {
 	c := &credentials{
-		dir: dir, peer: &credential{kind: replicadir.Peer}, server: &credential{kind: replicadir.Server}, api: &credential{kind: replicadir.API},
+		dir: dir, peer: &credential{kind: replicadir.Peer}, server: &credential{kind: replicadir.Server},
+		api: &credential{kind: replicadir.API, others: names},
 	}
 	for _, cred := range []*credential{c.peer, c.server} {
 		if err := c.load(cred); err != nil {
@@ -198,6 +227,11 @@ func (p peerSource) Certificate() (*tls.Certificate, error) { return p.c.peer.ge
 // PeerCAs returns the peer CA pool.
 func (p peerSource) PeerCAs() *x509.CertPool { return pool(&p.c.peerPool) }
 
+// renewAt returns when a leaf falls due, at two thirds of its validity.
+func renewAt(leaf *x509.Certificate) time.Time {
+	return leaf.NotBefore.Add(leaf.NotAfter.Sub(leaf.NotBefore) * 2 / 3)
+}
+
 // due returns the credentials to renew now, a missing one at once and an
 // issued one from two thirds of its validity, and when the next falls
 // due, zero when none will.
@@ -213,7 +247,7 @@ func (c *credentials) due(now time.Time) ([]replicadir.Kind, time.Time) {
 			kinds = append(kinds, cred.kind)
 			continue
 		}
-		at := leaf.NotBefore.Add(leaf.NotAfter.Sub(leaf.NotBefore) * 2 / 3)
+		at := renewAt(leaf)
 		if !now.Before(at) {
 			kinds = append(kinds, cred.kind)
 			continue
@@ -281,9 +315,10 @@ func (r *replica) addressOf(id string) string {
 
 // issue issues the requested certificates for replica id, on the leader:
 // the peer certificate names the replica and the address the membership
-// records for it, the 8091 and 8090 certificates that address's host, and the
-// 8093 certificate the webhook's Service of the deployment the address is of,
-// never a name the replica asks for.
+// records for it, the 8091 and 8090 certificates that address's host, the 8090
+// certificate also what apiNames returns for the address, and the 8093
+// certificate the webhook's Service of the deployment the address is of, never
+// a name the replica asks for.
 func (r *replica) issue(id string, req certificatesRequest) (certificatesAnswer, error) {
 	address := r.addressOf(id)
 	if address == "" {
@@ -293,7 +328,7 @@ func (r *replica) issue(id string, req certificatesRequest) (certificatesAnswer,
 	if err != nil {
 		return certificatesAnswer{}, err
 	}
-	webhook, ok := conversion.ServiceOf(address)
+	d, ok := deployment.Of(address)
 	if !ok && len(req.Webhook) > 0 {
 		return certificatesAnswer{}, errcode.Errorf(join.CodeRefused, "no Service leads to the conversion webhook of a replica at %s, which is no address of the Helm chart", address)
 	}
@@ -310,14 +345,15 @@ func (r *replica) issue(id string, req certificatesRequest) (certificatesAnswer,
 		a.Peer, a.PeerCA = [][]byte{leaf, ca.Raw}, ca.Raw
 	}
 	for _, s := range []struct {
-		csr  []byte
-		host string
-		out  *[][]byte
-	}{{req.Server, host, &a.Server}, {req.API, host, &a.API}, {req.Webhook, webhook.Host(), &a.Webhook}} {
+		csr    []byte
+		host   string
+		others []string
+		out    *[][]byte
+	}{{req.Server, host, nil, &a.Server}, {req.API, host, apiNames(address), &a.API}, {req.Webhook, d.Webhook().Host(), nil, &a.Webhook}} {
 		if len(s.csr) == 0 {
 			continue
 		}
-		leaf, err := r.ca.IssueServer(s.csr, s.host)
+		leaf, err := r.ca.IssueServer(s.csr, s.host, s.others...)
 		if err != nil {
 			return certificatesAnswer{}, err
 		}
@@ -451,32 +487,60 @@ func (r *replica) tryRenew(ctx context.Context, kinds ...replicadir.Kind) bool {
 		return err == nil
 	}
 	lvl := slog.LevelWarn
+	order, known := r.leaderRelease()
 	if controlstore.CodeOf(err) == controlstore.CodeNoLeader || errors.Is(err, pki.ErrNoCA) ||
-		slices.Contains(kinds, replicadir.Webhook) && r.leaderIsEarlier() {
+		(slices.Contains(kinds, replicadir.Webhook) || errors.Is(err, errUnnamed)) && known && order < 0 {
 		lvl = slog.LevelDebug
 	}
 	r.log.Log(ctx, lvl, "certificate renewal failed", slog.String(catalog.KeyError, err.Error()))
 	return false
 }
 
-// leaderIsEarlier reports whether the leader is of an earlier release than
-// this replica, as while an upgrade restarts one replica after the other.
-func (r *replica) leaderIsEarlier() bool {
+// errUnnamed refuses an 8090 certificate that lacks a name it is to have.
+var errUnnamed = errors.New("the certificate does not name")
+
+// toRenew returns the credentials to renew now, and when to look again, zero
+// for never: those that fell due, and an 8090 certificate that lacks a name. A
+// leader of an earlier release knows of no such name, so the replica asks for
+// it once one of its own release or a later one leads.
+func (r *replica) toRenew() ([]replicadir.Kind, time.Time) {
+	now := r.clk.Now()
+	kinds, next := r.creds.due(now)
+	if !r.creds.api.unnamed.Load() || slices.Contains(kinds, replicadir.API) {
+		return kinds, next
+	}
+	if order, known := r.leaderRelease(); known && order >= 0 {
+		return append(kinds, replicadir.API), next
+	}
+	if again := now.Add(renewRetry); next.IsZero() || again.Before(next) {
+		next = again
+	}
+	return kinds, next
+}
+
+// leaderRelease compares the release of the leader with this replica's: below
+// zero for an earlier one, as while an upgrade restarts one replica after the
+// other. It is known once the leader reported it.
+func (r *replica) leaderRelease() (order int, known bool) {
 	leader, _ := r.store.Leader()
+	if string(leader) == r.id {
+		return 0, true
+	}
 	var report controlstore.ReplicaReport
 	if err := r.store.View(func(v controlstore.View) { report = v.Reports()[leader] }); err != nil {
-		return false
+		return 0, false
 	}
 	theirs, err := controlstore.ParseVersion(report.BinaryVersion)
 	if err != nil {
-		return false
+		return 0, false
 	}
 	ours, err := controlstore.ParseVersion(r.version)
-	return err == nil && theirs.Compare(ours) < 0
+	return theirs.Compare(ours), err == nil
 }
 
 // install stores an issued chain, checks it names this replica, and
-// serves it.
+// serves it. One without a name that the credential is to have does not take
+// the place of a certificate that is not due yet.
 func (r *replica) install(k replicadir.Kind, chain [][]byte, peerCA []byte) error {
 	if len(chain) == 0 {
 		return fmt.Errorf("the leader issued no %s certificate", k)
@@ -501,8 +565,14 @@ func (r *replica) install(k replicadir.Kind, chain [][]byte, peerCA []byte) erro
 			return err
 		}
 		r.creds.setPool(&r.creds.peerPool, ca)
-	} else if err := certs[0].VerifyHostname(cmp.Or(r.creds.of(k).host, r.host)); err != nil {
-		return fmt.Errorf("the issued %s certificate: %w", k, err)
+	} else {
+		cred := r.creds.of(k)
+		if err := certs[0].VerifyHostname(cmp.Or(cred.host, r.host)); err != nil {
+			return fmt.Errorf("the issued %s certificate: %w", k, err)
+		}
+		if name, leaf := cred.lacks(certs), cred.leaf(); name != "" && leaf != nil && r.clk.Now().Before(renewAt(leaf)) {
+			return fmt.Errorf("the issued %s certificate: %w %s", k, errUnnamed, name)
+		}
 	}
 	if err := r.dir.WriteChain(k, chain); err != nil {
 		return err
@@ -517,12 +587,12 @@ func (r *replica) install(k replicadir.Kind, chain [][]byte, peerCA []byte) erro
 }
 
 // renewLoop keeps the credentials issued: a missing one at once, an
-// issued one from two thirds of its validity, retrying a failure at the
-// status report cadence or when kicked.
+// issued one from two thirds of its validity and one that lacks a name,
+// retrying a failure at the status report cadence or when kicked.
 func (r *replica) renewLoop(ctx context.Context) {
 	for {
 		r.creds.refreshPools(r.ca)
-		kinds, next := r.creds.due(r.clk.Now())
+		kinds, next := r.toRenew()
 		var t interface {
 			C() <-chan time.Time
 			Stop() bool

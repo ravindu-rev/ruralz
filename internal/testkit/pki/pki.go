@@ -49,6 +49,9 @@ type CAOptions struct {
 	// NotBefore and NotAfter default to now - DefaultBackdate and
 	// NotBefore + DefaultValidity.
 	NotBefore, NotAfter time.Time
+	// PermittedDNS and ExcludedDNS are the domains that the CA's name
+	// constraints bind it to and keep it from.
+	PermittedDNS, ExcludedDNS []string
 }
 
 // CA is a certificate authority.
@@ -119,6 +122,10 @@ func newCA(o CAOptions, parent *CA) (*CA, error) {
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
+
+		PermittedDNSDomainsCritical: true,
+		PermittedDNSDomains:         o.PermittedDNS,
+		ExcludedDNSDomains:          o.ExcludedDNS,
 	}
 	issuerCert, issuerKey := tmpl, key
 	if parent != nil {

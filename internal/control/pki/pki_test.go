@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
+	pkiTest "github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
 // rig is an authority over an in-memory Control Store.
@@ -192,5 +194,118 @@ func TestIssue(t *testing.T) {
 	forged[len(forged)-1] ^= 1
 	if _, err := a.IssueServer(forged, "control.example"); err == nil {
 		t.Error("a forged CSR was signed")
+	}
+}
+
+// supplied returns a CA of an operator with the name constraints of o, and the
+// files that supply it.
+func supplied(t *testing.T, o pkiTest.CAOptions) (*pkiTest.CA, Supplied) {
+	t.Helper()
+	o.NotBefore, o.NotAfter = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2036, 1, 1, 0, 0, 0, 0, time.UTC)
+	ca, err := pkiTest.NewCA(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Supplied{CertFile: filepath.Join(t.TempDir(), "ca.crt"), KeyFile: filepath.Join(t.TempDir(), "ca.key")}
+	for name, b := range map[string][]byte{s.CertFile: ca.CertPEM, s.KeyFile: ca.KeyPEM} {
+		if err := os.WriteFile(name, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ca, s
+}
+
+// The names that a CA with name constraints may certify are those for which a
+// client accepts a certificate of it.
+func TestPermits(t *testing.T) {
+	const api, letters = "ruralz-control-api.gateways.svc", "Ruralz-Control-API.Gateways.SVC"
+	names := []string{"localhost", "a.localhost", "svc", api, letters, "ruralz-control-api.edge.svc", "xsvc", "control.example.com"}
+	for name, tc := range map[string]struct{ permitted, excluded, want []string }{
+		"a CA for every name":            {want: names},
+		"a domain":                       {permitted: []string{"svc"}, want: []string{"svc", api, letters, "ruralz-control-api.edge.svc"}},
+		"a domain in other letters":      {permitted: []string{"GateWays.Svc"}, want: []string{api, letters}},
+		"the names below a domain":       {permitted: []string{".svc"}, want: []string{api, letters, "ruralz-control-api.edge.svc"}},
+		"several domains":                {permitted: []string{"example.com", "localhost"}, want: []string{"localhost", "a.localhost", "control.example.com"}},
+		"all but a domain":               {excluded: []string{"localhost"}, want: []string{"svc", api, letters, "ruralz-control-api.edge.svc", "xsvc", "control.example.com"}},
+		"all but the names below one":    {excluded: []string{".localhost"}, want: []string{"localhost", "svc", api, letters, "ruralz-control-api.edge.svc", "xsvc", "control.example.com"}},
+		"a domain but for a part of it":  {permitted: []string{"svc"}, excluded: []string{"edge.svc"}, want: []string{"svc", api, letters}},
+		"a domain that is excluded too":  {permitted: []string{"svc"}, excluded: []string{"svc"}},
+		"every name, by an empty domain": {permitted: []string{""}, want: names},
+		"no name, by an empty domain":    {excluded: []string{""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ca, _ := supplied(t, pkiTest.CAOptions{PermittedDNS: tc.permitted, ExcludedDNS: tc.excluded})
+			roots := x509.NewCertPool()
+			roots.AddCert(ca.Cert)
+			for _, host := range names {
+				leaf, err := ca.Issue(pkiTest.LeafOptions{DNSNames: []string{host}, Server: true, NotBefore: ca.Cert.NotBefore, NotAfter: ca.Cert.NotAfter})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = leaf.Cert.Verify(x509.VerifyOptions{Roots: roots, DNSName: host, CurrentTime: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)})
+				want := slices.Contains(tc.want, host)
+				if got := Permits(ca.Cert, host); got != want || (err == nil) != want {
+					t.Errorf("Permits(%s) = %t, and a client says %v, want %t", host, got, err, want)
+				}
+			}
+		})
+	}
+}
+
+// A server certificate names the replica's host first and then those of the
+// other names that the CA may certify, so that it verifies for each name in it.
+func TestIssueServerNames(t *testing.T) {
+	const host, api = "ruralz-control-0.ruralz-control-peers.gateways.svc", "ruralz-control-api.gateways.svc"
+	for name, tc := range map[string]struct {
+		ca    pkiTest.CAOptions
+		host  string
+		names []string
+		want  []string
+	}{
+		"no other name":             {host: host, want: []string{host}},
+		"two other names":           {host: host, names: []string{api, "localhost"}, want: []string{host, api, "localhost"}},
+		"an address and a name":     {host: "10.0.0.7", names: []string{"localhost"}, want: []string{"10.0.0.7", "localhost"}},
+		"a CA for the cluster":      {ca: pkiTest.CAOptions{PermittedDNS: []string{"svc"}}, host: host, names: []string{api, "localhost"}, want: []string{host, api}},
+		"a CA for the replicas":     {ca: pkiTest.CAOptions{PermittedDNS: []string{"ruralz-control-peers.gateways.svc"}}, host: host, names: []string{api, "localhost"}, want: []string{host}},
+		"a CA that keeps one out":   {ca: pkiTest.CAOptions{ExcludedDNS: []string{api}}, host: host, names: []string{api, "localhost"}, want: []string{host, "localhost"}},
+		"another that is no name":   {host: host, names: []string{"a name"}},
+		"a host that is no name":    {host: "a name", names: []string{"localhost"}},
+		"another that is an ending": {host: host, names: []string{".svc"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ca, files := supplied(t, tc.ca)
+			a, _ := rig(t)
+			if err := a.Bootstrap(t.Context(), map[string]Supplied{KindServer: files}); err != nil {
+				t.Fatal(err)
+			}
+			der, err := a.IssueServer(csr(t, elliptic.P256()), tc.host, tc.names...)
+			if tc.want == nil {
+				if err == nil {
+					t.Error("the certificate is issued")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaf, err := x509.ParseCertificate(der)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := slices.Clone(leaf.DNSNames)
+			for _, ip := range leaf.IPAddresses {
+				got = append([]string{ip.String()}, got...)
+			}
+			if !slices.Equal(got, tc.want) || leaf.Subject.CommonName != tc.host {
+				t.Errorf("the certificate of %s names %v, want %v", leaf.Subject.CommonName, got, tc.want)
+			}
+			roots := x509.NewCertPool()
+			roots.AddCert(ca.Cert)
+			for _, name := range tc.want {
+				if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: name, CurrentTime: time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)}); err != nil {
+					t.Errorf("a client that calls %s: %v", name, err)
+				}
+			}
+		})
 	}
 }

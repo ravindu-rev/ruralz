@@ -155,6 +155,22 @@ func newOperator(t *testing.T, serverCA string, addr func() netip.Addr) *operato
 	return &operator{t: t, addr: addr, http: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
 }
 
+// serverCA returns the CA certificate that the replica at addr shows on 8090,
+// once it is the pinned one: the file that ruralz takes as --ca-file.
+func serverCA(t *testing.T, pin string, addr netip.Addr) *x509.CertPool {
+	t.Helper()
+	d := &tls.Dialer{Config: capin.Client(func() []string { return []string{pin} }, time.Now)}
+	conn, err := d.DialContext(t.Context(), "tcp", net.JoinHostPort(addr.String(), "8090"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	chain := conn.(*tls.Conn).ConnectionState().PeerCertificates
+	pool := x509.NewCertPool()
+	pool.AddCert(chain[len(chain)-1])
+	return pool
+}
+
 // do sends in as JSON and decodes the answer into out, failing on another
 // status than want. It returns the cookies set.
 func (o *operator) do(method, path string, headers map[string]string, in any, want int, out any) ([]*http.Cookie, error) {
@@ -352,6 +368,21 @@ func TestControlPods(t *testing.T) {
 		t.Error("the bootstrap Job left no install marker")
 	} else {
 		equal(t, "keys of the install marker", keys(marker), []string{"installedAt", "joined"})
+	}
+
+	// Every replica answers for the Service of 8090, which a client inside the
+	// cluster calls, and for localhost, where kubectl port-forward serves it.
+	roots := serverCA(t, pins["serverCaSha256"], pods[0].addr)
+	for _, p := range pods {
+		for _, name := range []string{get[*corev1.Service](t, m, set+"-api").Name + "." + namespace + ".svc", "localhost"} {
+			d := &tls.Dialer{Config: &tls.Config{RootCAs: roots, ServerName: name, MinVersion: tls.VersionTLS13}}
+			conn, err := d.DialContext(t.Context(), "tcp", net.JoinHostPort(p.addr.String(), "8090"))
+			if err != nil {
+				t.Errorf("a client that calls %s by %s: %v", p.name, name, err)
+				continue
+			}
+			_ = conn.Close()
+		}
 	}
 
 	// The operator's one step: a standing token for the replacement Job.
